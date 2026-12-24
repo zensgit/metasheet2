@@ -11,6 +11,8 @@
  *   登记表 79 → 80 条 / platform 70 → 71 条（挂载点此前已登记，当时零条写路由）。
  * 2026-12-17：MO-A1b 新增目录来源的四条写路由（`POST /sources/enforcement`、`POST /sources/:sourceId/unbind`、
  *   `POST /sources/:sourceId/rebind`、`DELETE /sources/:sourceId`），登记表 89 → 93 条 / platform 80 → 84 条。
+ * 2026-12-19（MO-A2b）：新增组织挂载（`this.app.use('/api/admin/orgs', adminOrgsRouter())`）：建组织、关闭注册表、
+ *   暂停 / 恢复 / 关闭组织 5 条写路由，处理器首句 `ensurePlatformAdmin`；登记表 93 → 98 条 / platform 84 → 89 条。
  * 2026-12-05：新增企业档案根挂载（`this.app.use(orgProfileRouter())`，`PUT /api/admin/org-profile`），
  *   登记表 81 → 82 条 / platform 72 → 73 条。它的处理器包在 `answering` 里：RBAC 判据抛错时答固定 503，
  *   不是挂住，所以不进下面「拒绝传播、无响应」那张硬编码清单，另有一条专门用例。
@@ -196,6 +198,8 @@ vi.mock('../../src/directory/department-binding-reconciliation', async (importOr
   probe.wrap(await importOriginal<Record<string, unknown>>(), 'department-binding-reconciliation'))
 vi.mock('../../src/directory/org-transfer-service', async (importOriginal) =>
   probe.wrap(await importOriginal<Record<string, unknown>>(), 'org-transfer-service'))
+vi.mock('../../src/org/org-registry', async (importOriginal) =>
+  probe.wrap(await importOriginal<Record<string, unknown>>(), 'org-registry'))
 vi.mock('../../src/directory/access-graph-mutex', async (importOriginal) =>
   probe.wrap(await importOriginal<Record<string, unknown>>(), 'access-graph-mutex'))
 vi.mock('../../src/services/ApprovalDirectoryOrg', async (importOriginal) =>
@@ -246,6 +250,7 @@ import { adminDirectoryRoutingPolicyRouter } from '../../src/routes/admin-direct
 import { adminUsersRouter } from '../../src/routes/admin-users'
 import { canaryRoutes } from '../../src/routes/canary-routes'
 import { orgProfileRouter } from '../../src/routes/org-profile'
+import { adminOrgsRouter } from '../../src/routes/admin-orgs'
 import { permissionsRouter } from '../../src/routes/permissions'
 
 // ---------------------------------------------------------------------------
@@ -303,6 +308,7 @@ type MountKey =
   | 'admin-notification-verifications'
   | 'canary'
   | 'org-profile'
+  | 'admin-orgs'
   | 'permissions'
 
 /**
@@ -372,6 +378,13 @@ const MOUNTS: Record<MountKey, MountSpec> = {
     factory: adminNotificationVerificationsRouter,
     routeFile: 'routes/admin-notification-verifications.ts',
     build: () => adminNotificationVerificationsRouter(),
+  },
+  'admin-orgs': {
+    mountPath: '/api/admin/orgs',
+    source: "this.app.use('/api/admin/orgs', adminOrgsRouter())",
+    factory: adminOrgsRouter,
+    routeFile: 'routes/admin-orgs.ts',
+    build: () => adminOrgsRouter(),
   },
   'admin-directory-integration-capabilities': {
     mountPath: '/api/admin/directory/integration-capabilities',
@@ -525,7 +538,7 @@ function parseGate(gate: string): { file: string; branches: string[][] } | null 
 }
 
 // ---------------------------------------------------------------------------
-// 登记表（94 条）——`reg` = 注册文件，`gate` = 注册文件 + 门函数名链；均由「fixture 自检」对源码自证
+// 登记表（99 条）——`reg` = 注册文件，`gate` = 注册文件 + 门函数名链；均由「fixture 自检」对源码自证
 // ---------------------------------------------------------------------------
 
 interface WriteRouteEntry {
@@ -662,6 +675,12 @@ const REGISTRY: readonly WriteRouteEntry[] = [
   { mount: 'canary', method: 'post', path: '/promote/:topic', reg: 'routes/canary-routes.ts', gate: 'routes/canary-routes.ts requireAdminRole（中间件首位）', family: 'middleware' },
   { mount: 'canary', method: 'post', path: '/rollback/:topic', reg: 'routes/canary-routes.ts', gate: 'routes/canary-routes.ts requireAdminRole（中间件首位）', family: 'middleware' },
 
+  // --- routes/admin-orgs.ts（MO-A2b，5 条；处理器的首句检查平台管理员，answering 只映射库的拒绝与固定 500） ---
+  { mount: 'admin-orgs', method: 'post', path: '/', reg: 'routes/admin-orgs.ts', gate: 'routes/admin-orgs.ts ensurePlatformAdmin', family: P },
+  { mount: 'admin-orgs', method: 'post', path: '/registry/close', reg: 'routes/admin-orgs.ts', gate: 'routes/admin-orgs.ts ensurePlatformAdmin', family: P },
+  { mount: 'admin-orgs', method: 'post', path: '/:orgId/suspend', reg: 'routes/admin-orgs.ts', gate: 'routes/admin-orgs.ts suspendOrganization -> ensurePlatformAdmin', family: P },
+  { mount: 'admin-orgs', method: 'post', path: '/:orgId/resume', reg: 'routes/admin-orgs.ts', gate: 'routes/admin-orgs.ts resumeOrganization -> ensurePlatformAdmin', family: P },
+  { mount: 'admin-orgs', method: 'post', path: '/:orgId/close', reg: 'routes/admin-orgs.ts', gate: 'routes/admin-orgs.ts closeOrganization -> ensurePlatformAdmin', family: P },
   // --- routes/org-profile.ts（3 条；处理器的首句检查平台管理员，answering 将依赖错误映射为 503） ---
   { mount: 'org-profile', method: 'put', path: '/api/admin/org-profile', reg: 'routes/org-profile.ts', gate: 'routes/org-profile.ts ensurePlatformAdmin', family: P },
   { mount: 'org-profile', method: 'put', path: '/api/admin/org-profile/logo', reg: 'routes/org-profile.ts', gate: 'routes/org-profile.ts writeLogo -> ensurePlatformAdmin', family: P },
@@ -738,6 +757,7 @@ const PARAM_VALUES: Readonly<Record<string, string>> = {
   sourceId: '66666666-6666-4666-8666-666666666666',
   departmentId: 'dept-1',
   membershipId: 'mem-1',
+  orgId: 'org-target',
   transferId: 'tr-1',
   purpose: 'approval',
   topic: 'topic-1',
@@ -943,12 +963,12 @@ describe('/api/admin 挂载点写路由守卫 — fixture 自检', () => {
     }
   })
 
-  it('登记表条数与分族口径固定：94 条 / 85 条平台门 / 9 条本地目录 / 2 条委派例外 / 4 条中间件门 / 1 条事务门 / 2 条操作门', () => {
-    expect(REGISTRY).toHaveLength(94)
+  it('登记表条数与分族口径固定：99 条 / 90 条平台门 / 9 条本地目录 / 2 条委派例外 / 4 条中间件门 / 1 条事务门 / 2 条操作门', () => {
+    expect(REGISTRY).toHaveLength(99)
     expect(REGISTRY.filter((e) => e.family === 'delegation')).toHaveLength(2)
     expect(REGISTRY.filter((e) => e.family === 'middleware')).toHaveLength(4)
     expect(REGISTRY.filter((e) => e.family === 'inline')).toHaveLength(1)
-    expect(REGISTRY.filter((e) => e.family === 'platform')).toHaveLength(85)
+    expect(REGISTRY.filter((e) => e.family === 'platform')).toHaveLength(90)
     expect(REGISTRY.filter((e) => e.mount === 'admin-directory-local')).toHaveLength(9)
     expect(REGISTRY.filter((e) => e.family === 'operation')).toHaveLength(2)
     // 每条都必须带来源：reg = 该挂载点的注册文件；gate 可解析，且每条分支链的最后一环是本族的门函数

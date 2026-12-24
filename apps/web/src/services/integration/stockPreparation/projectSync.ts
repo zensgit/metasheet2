@@ -190,6 +190,8 @@ export type StockPreparationProjectSyncReason =
   // written" nor "rows landed" can be claimed (F1). And: the token was minted unbound (a preview by a
   // caller without write rights, or one from before the lock existed) — not "a newer preview exists" (F6).
   | 'WRITE_STOPPED_UNCONFIRMED'
+  // No answer to the write (the connection dropped, or a gateway gave up first): the server may well have finished it.
+  | 'WRITE_ANSWER_LOST'
   | 'WRITE_TOKEN_UNBOUND'
   // S2 (R-36, Q4): the puller looked at the preview of a freshly created sheet and chose not to write.
   // Nothing was written; the new sheet stays (empty, 「还没拉过」) — there is no 「撤销新建」.
@@ -252,6 +254,8 @@ export type StockPreparationProjectSyncReason =
   // archive). Its own reason because BATCH_ARCHIVE_NOT_ATTEMPTED says nothing was written, and here
   // some rows were.
   | 'BATCH_ARCHIVE_WRITE_INCOMPLETE'
+  // The write's answer was lost (WRITE_ANSWER_LOST): all, some or none of the rows may be in the sheet.
+  | 'BATCH_ARCHIVE_WRITE_UNCONFIRMED'
 
 export interface StockPreparationProjectSyncStepDescriptor {
   id: StockPreparationProjectSyncStepId
@@ -555,6 +559,8 @@ export type StockPreparationProjectSyncVerdict =
   // rows may already be in the sheet. Never `blocked`, whose headline is 「数据没有变化」 (G-4: `blocked` is reserved
   // for runs where nothing was written).
   | 'interrupted'
+  // WRITE_ANSWER_LOST: whether the write finished is not known. Not `interrupted`, which says that it stopped part-way.
+  | 'write_unconfirmed'
   | 'blocked'
   | 'not_run'
 
@@ -1006,6 +1012,7 @@ const STOCK_PREP_WRITE_MAY_HAVE_LANDED_REASONS: readonly StockPreparationProject
   'WRITE_LOCK_FAILED_MIDWAY',
   'WRITE_ROW_CHANGED_MIDWAY',
   'WRITE_STOPPED_UNCONFIRMED',
+  'WRITE_ANSWER_LOST',
 ])
 const STOCK_PREP_WRITE_NEUTRAL_STOP_REASONS: readonly StockPreparationProjectSyncReason[] = Object.freeze([
   'WRITE_ROW_CHANGED',
@@ -1059,6 +1066,7 @@ export function summarizeProjectSync(
   else if (plan?.reason === 'PLAN_REVIEW_PENDING' || write?.reason === 'WRITE_REVIEW_PENDING') verdict = 'review_pending'
   else if (plan?.reason === 'PLAN_RECOVERY_PENDING' || write?.reason === 'WRITE_RECOVERY_PENDING') verdict = 'awaiting_recovery'
   // PR-8 review fix B1: a write that stopped after rows may have landed never reads 「数据没有变化」.
+  else if (write?.reason === 'WRITE_ANSWER_LOST') verdict = 'write_unconfirmed'
   else if (applyStepMayHaveLanded(write)) verdict = 'interrupted'
   else if (steps.length > 0) verdict = 'blocked'
 
@@ -1352,10 +1360,13 @@ export class StockPreparationProjectSyncCallError extends Error {
   /** True when the transport succeeded and the payload was not this API's envelope. */
   malformed: boolean
 
+  /** True when the call failed and its body was not this API's envelope (an error page, a cut-off answer). */
+  unreadable: boolean
+
   constructor(
     status: number,
     route: string,
-    options: { code?: string | null; malformed?: boolean; detailTarget?: string | null; detailReason?: string | null; detailPartial?: unknown; detailHoldCount?: unknown; detailPendingReviews?: unknown } = {},
+    options: { code?: string | null; malformed?: boolean; unreadable?: boolean; detailTarget?: string | null; detailReason?: string | null; detailPartial?: unknown; detailHoldCount?: unknown; detailPendingReviews?: unknown } = {},
   ) {
     super(`stock-preparation project sync call failed (${route} -> ${status})`)
     this.name = 'StockPreparationProjectSyncCallError'
@@ -1371,6 +1382,7 @@ export class StockPreparationProjectSyncCallError extends Error {
       ? options.detailPendingReviews
       : null
     this.malformed = options.malformed === true
+    this.unreadable = options.unreadable === true
   }
 }
 
@@ -1380,6 +1392,17 @@ function statusOf(error: unknown): number {
 
 function codeOf(error: unknown): string | null {
   return error instanceof StockPreparationProjectSyncCallError ? error.code : null
+}
+
+/**
+ * The write was sent and this server's own answer never came: nothing arrived, it could not be read (a 4xx refused the
+ * request, readable or not), or a gateway answered in its place (502 / 503 / 504 without this server's code). An apply reads the whole BOM again, so on a slow
+ * PLM the gateway can give up while the server goes on writing.
+ */
+function writeAnswerLost(error: unknown): boolean {
+  if (codeOf(error) !== null) return false
+  if (isMalformed(error) || [0, 502, 503, 504].includes(statusOf(error))) return true
+  return error instanceof StockPreparationProjectSyncCallError && error.unreadable && error.status >= 500
 }
 
 function isMalformed(error: unknown): boolean {
@@ -1777,7 +1800,8 @@ export async function runStockPreparationProjectSync(
       writeOk = true
       writePartial = true
     } else {
-      record(result(3, 'apply', 'fail', 'WRITE_FAILED', detail))
+      // An answer without a status this page knows does not say whether rows were written.
+      record(result(3, 'apply', 'fail', applyStatus === STOCK_PREPARATION_UNKNOWN_TOKEN ? 'WRITE_ANSWER_LOST' : 'WRITE_FAILED', detail))
     }
   } catch (error) {
     const detail: Record<string, string | number> = { status: statusOf(error) }
@@ -1815,7 +1839,7 @@ export async function runStockPreparationProjectSync(
       if (pendingReviews !== null) detail.pendingReviews = pendingReviews
       record(result(3, 'apply', 'skip', 'WRITE_REVIEW_PENDING', detail))
     } else {
-      record(result(3, 'apply', 'fail', lockReason ?? refreshReason ?? 'WRITE_FAILED', detail))
+      record(result(3, 'apply', 'fail', lockReason ?? refreshReason ?? (writeAnswerLost(error) ? 'WRITE_ANSWER_LOST' : 'WRITE_FAILED'), detail))
     }
   }
 
@@ -1825,7 +1849,7 @@ export async function runStockPreparationProjectSync(
     // be false — the archive is skipped as an incomplete write instead (its own sentence: some rows did not land).
     const write = steps.find((step) => step.id === 'apply')
     if (applyStepMayHaveLanded(write)) {
-      record(result(4, 'archive', 'skip', 'BATCH_ARCHIVE_WRITE_INCOMPLETE', {}))
+      record(result(4, 'archive', 'skip', write?.reason === 'WRITE_ANSWER_LOST' ? 'BATCH_ARCHIVE_WRITE_UNCONFIRMED' : 'BATCH_ARCHIVE_WRITE_INCOMPLETE', {}))
       return done()
     }
     record(result(4, 'archive', 'skip', 'BATCH_ARCHIVE_NOT_ATTEMPTED', {}))
@@ -1987,6 +2011,7 @@ async function readEnvelope<T>(response: Response | undefined, route: string): P
       : {}
     throw new StockPreparationProjectSyncCallError(status, route, {
       code: clampErrorCode(envelope?.error?.code),
+      unreadable: envelope === null,
       // Clamped to lower_snake tokens inside the constructor; anything else is dropped.
       detailTarget: typeof detailRecord.target === 'string' ? detailRecord.target : null,
       detailReason: typeof detailRecord.reason === 'string' ? detailRecord.reason : null,

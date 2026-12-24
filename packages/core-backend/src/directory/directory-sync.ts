@@ -2611,6 +2611,8 @@ export interface DirectoryIntegrationWriteOptions {
   /**
    * MO-A1b: the organization a new connection belongs to. Set by the create route only while
    * MULTI_ORG_DIRECTORY_SOURCES_ENABLED is exactly 'true'; absent, the connection is created in `default` as before.
+   * MO-A2b: in strict mode the route passes its acting organization (the session's), never one named in the body.
+   * Used exactly as given (never trimmed or folded).
    */
   orgId?: string
 }
