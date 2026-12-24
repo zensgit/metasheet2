@@ -1274,7 +1274,7 @@ const COVERED: Record<string, CoveredFile> = {
         'await loadBatchSources(query, access, req.params.sheetId, input.recordIds)',
         'if (!auth.capabilities.canManageAutomation) denied()', 'await loadWorkflow(', 'await snapshot()', 'await snapshot()'),
       'POST /sheets/:sheetId/batch-pushes/preview': batchRoute(
-        'await loadBatchSources(query, access, req.params.sheetId, parsed.data.recordIds)',
+        'await loadBatchSources(query, access, req.params.sheetId, parsed.data.recordIds, true, repeated)',
         'await resolveWorkflowLink(query, req.params.sheetId,', 'await workflowSelection(query, req.params.sheetId, source, link)',
         'await createBatchPlan(', 'await resolveWorkflowLink(query, req.params.sheetId,', 'await loadWorkflow(', 'await createBatchPlan('),
       'GET /sheets/:sheetId/batch-pushes': batchRoute(
@@ -1284,7 +1284,7 @@ const COVERED: Record<string, CoveredFile> = {
       'POST /batch-pushes/:pushId/groups/:groupId/refresh': batchPlanRoute('UPDATE multitable_batch_push_groups SET records='),
       'POST /batch-pushes/:pushId/groups/:groupId/send': batchPlanRoute(
         'await submitBatchGroup(', 'async authorize(q, records, pinned)', 'await lockRecordLinkMultiTargetCreatePathOnQuery(q,',
-        'await loadBatchSources(q, access, loaded.plan.sheet_id, records.map(record => record.id))', 'UPDATE multitable_batch_push_groups'),
+        'await loadBatchSources(q, access, loaded.plan.sheet_id, records.map(record => record.id), true, true)', 'UPDATE multitable_batch_push_groups'),
       'GET /batch-push-context/:instanceId': batchContextRoute(
         'if (!(await canReadApprovalInstance({ query }, access.userId!, req.params.instanceId))) missing()',
         'const group = await resultGroup(query, req.params.instanceId)',

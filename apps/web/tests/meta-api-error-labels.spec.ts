@@ -44,6 +44,9 @@ describe('meta-api-error-labels', () => {
       'error.automationConditionValueInvalid',
       // 字段类型转换第 3 刀: 409 FIELD_SCHEMA_CHANGED.
       'error.fieldSchemaChanged',
+      // 批量下推: 409 BATCH_SOURCE_CHANGED / BATCH_RECORD_DELETED.
+      'error.batchSourceChanged',
+      'error.batchRecordDeleted',
     ])
 
     for (const key of META_API_ERROR_LABEL_KEYS) {
@@ -126,8 +129,22 @@ describe('meta-api-error-labels', () => {
     expect(en).toContain('not saved')
   })
 
-  it('FIELD_SCHEMA_CHANGED is the ONLY code whose copy the client owns: every other code leaves the server message alone', () => {
-    for (const code of ['VERSION_CONFLICT', 'RECOVERY_IN_PROGRESS', 'LINK_WRITER_FENCE_PLAN_CHANGED', 'VALIDATION_ERROR', 'FORBIDDEN', 'FIELD_RETYPE_NOT_LOSSLESS', 'field_schema_changed', 'SOMETHING_NEW', '']) {
+  // 批量下推: the server writes these two refusals in Chinese only, and both tell the user what to do next.
+  it('BATCH_SOURCE_CHANGED and BATCH_RECORD_DELETED: one sentence per locale, owned by the client, values-free', () => {
+    const copy = {
+      BATCH_SOURCE_CHANGED: ['记录已变化，请重新读取本组并确认后重试。', 'The records changed. Reload this group and check it before sending again.'],
+      BATCH_RECORD_DELETED: ['本组有记录已被删除，不能下推。请恢复记录后刷新状态，或重新选择记录建立批次。',
+        'A record in this group was deleted, so the group cannot be sent. Restore the record and refresh the status, or select records for a new batch.'],
+    }
+    for (const [code, [zh, en]] of Object.entries(copy)) {
+      expect([apiCodeOwnedErrorMessage(code, true), apiCodeOwnedErrorMessage(code, false), apiCodeOwnedErrorMessage(code)]).toEqual([zh, en, en])
+      for (const sentence of [zh, en]) expect(sentence).not.toMatch(/BATCH_|409|rec[_-]|revision/)
+    }
+  })
+
+  it('only FIELD_SCHEMA_CHANGED and the two batch refusals have copy the client owns: every other code leaves the server message alone', () => {
+    for (const code of ['VERSION_CONFLICT', 'RECOVERY_IN_PROGRESS', 'LINK_WRITER_FENCE_PLAN_CHANGED', 'VALIDATION_ERROR', 'FORBIDDEN', 'FIELD_RETYPE_NOT_LOSSLESS', 'field_schema_changed',
+      'BATCH_REQUEST_CHANGED', 'BATCH_OWNER_CHANGED', 'BATCH_DRY_RUN_SOURCE_CHANGED', 'batch_source_changed', 'SOMETHING_NEW', '']) {
       expect([code, apiCodeOwnedErrorMessage(code, true)]).toEqual([code, null])
     }
     expect(apiCodeOwnedErrorMessage(undefined, true)).toBeNull()

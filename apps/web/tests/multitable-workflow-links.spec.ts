@@ -1,7 +1,7 @@
 import { createApp, h, nextTick, type App } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useLocale } from '../src/composables/useLocale'
-import type { MultitableApiClient } from '../src/multitable/api/client'
+import { MultitableApiClient } from '../src/multitable/api/client'
 import type { TemplateLinkRef } from '../src/multitable/api/batch-workflow-links'
 import MetaLinkedWorkflowStart from '../src/multitable/components/MetaLinkedWorkflowStart.vue'
 import MetaWorkflowLinks from '../src/multitable/components/MetaWorkflowLinks.vue'
@@ -44,7 +44,7 @@ function mount(render: () => ReturnType<typeof h>) {
 function plan(input: { recordIds: string[]; templateLink: TemplateLinkRef }, instanceId: string | null = null) {
   return { id: 'plan', sheetId: 's/1', workflow: { templateLink: input.templateLink },
     fields: [{ id: 'person', type: 'person' }, { id: 'title', type: 'string' }], groups: [{
-    id: 'group', instanceId, records: input.recordIds.map(id => ({
+    id: 'group', instanceId, revision: 'reviewed', records: input.recordIds.map(id => ({
       id, label: 'internal-person-id', data: { person: 'internal-person-id', title: 'Material ' + id }, changed: false,
     })),
   }] }
@@ -103,7 +103,7 @@ describe('start a linked workflow', () => {
     confirm.click(); confirm.click()
     await flush()
     expect(client.sendBatchPushGroup).toHaveBeenCalledTimes(1)
-    expect(client.sendBatchPushGroup).toHaveBeenCalledWith('plan', 'group', { templateId: 'b', definitionId: 'v2', formData: { memo: 'review' } })
+    expect(client.sendBatchPushGroup).toHaveBeenCalledWith('plan', 'group', { templateId: 'b', definitionId: 'v2', formData: { memo: 'review' } }, 'reviewed')
     expect(get('linked-workflow-detail').getAttribute('href')).toBe('/approvals/instance')
   })
   it('preselects one workflow but still requires human confirmation; retries reuse operation id and recover lost acknowledgements', async () => {
@@ -123,6 +123,63 @@ describe('start a linked workflow', () => {
     await click('record-approval-submit')
     expect(get('linked-workflow-detail').getAttribute('href')).toBe('/approvals/saved')
     expect(client.sendBatchPushGroup).toHaveBeenCalledTimes(1)
+  })
+  it('asks for a new review when another window refreshed the batch, then sends what was reviewed', async () => {
+    fetchApi.mockResolvedValue(ok({ version: 5, links: [templates[0]] }))
+    const client = start()
+    const refreshed = (input: Parameters<typeof plan>[0]) => { const next = plan(input); next.groups[0].revision = 'newer'; return next }
+    await click('linked-workflow-start')
+    await change('record-approval-field-memo', 'check')
+    await click('record-approval-submit')
+    const input = client.previewBatchPush.mock.calls[0][1]
+    client.sendBatchPushGroup.mockRejectedValueOnce(new Error('Records changed'))
+    client.getBatchPush.mockResolvedValueOnce(refreshed(input))
+    await click('record-approval-submit')
+    expect(get('record-approval-submit-error').textContent).toContain('Reopen and review')
+    ;[...document.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Cancel')!.click(); await flush()
+    client.previewBatchPush.mockImplementationOnce(async (_sheet, next) => refreshed(next))
+    await click('linked-workflow-start')
+    await change('record-approval-field-memo', 'check')
+    await click('record-approval-submit')
+    expect(client.previewBatchPush.mock.calls[1][1].operationId).toBe(input.operationId)
+    await click('record-approval-submit')
+    expect(client.sendBatchPushGroup.mock.calls.map(call => (call as unknown[])[3])).toEqual(['reviewed', 'newer'])
+    expect(get('linked-workflow-detail').getAttribute('href')).toBe('/approvals/instance')
+  })
+  it('says that the records changed or that one was deleted, in the user\u2019s language, unless an approval exists', async () => {
+    fetchApi.mockResolvedValue(ok({ version: 5, links: [templates[0]] }))
+    const client = start()
+    const refreshed = (input: Parameters<typeof plan>[0]) => { const next = plan(input); next.groups[0].revision = 'newer'; return next }
+    // The refusal as the real client gives it: its sentence is chosen by the code.
+    const refuse = (code: string) => () => new MultitableApiClient({
+      fetchFn: (async () => new Response(JSON.stringify({ ok: false, error: { code, message: '只有中文的服务端原文' } }), { status: 409 })) as unknown as typeof fetch,
+      isZh: useLocale().isZh.value,
+    }).sendBatchPushGroup('plan', 'group')
+    await click('linked-workflow-start')
+    await change('record-approval-field-memo', 'check')
+    await click('record-approval-submit')
+    const input = client.previewBatchPush.mock.calls[0][1]
+    for (const [code, en, zh] of [
+      ['BATCH_SOURCE_CHANGED', 'The records changed.', '记录已变化'],
+      ['BATCH_RECORD_DELETED', 'A record in this group was deleted', '本组有记录已被删除'],
+    ]) {
+      for (const [locale, text] of [['en', en], ['zh-CN', zh]] as const) {
+        useLocale().setLocale(locale); await flush()
+        client.sendBatchPushGroup.mockImplementationOnce(refuse(code))
+        // The refused group is shown with another revision than the reviewed one.
+        client.getBatchPush.mockResolvedValueOnce(refreshed(input))
+        await click('record-approval-submit')
+        const shown = get('record-approval-submit-error').textContent
+        expect(shown).toContain(text)
+        expect(shown).not.toMatch(/permissions changed|权限已变化/)
+      }
+    }
+    // The answer of a successful start was lost and the repeat is refused: the existing approval still wins.
+    useLocale().setLocale('en'); await flush()
+    client.sendBatchPushGroup.mockImplementationOnce(refuse('BATCH_SOURCE_CHANGED'))
+    client.getBatchPush.mockResolvedValueOnce(plan(input, 'saved'))
+    await click('record-approval-submit')
+    expect(get('linked-workflow-detail').getAttribute('href')).toBe('/approvals/saved')
   })
   it('requires explicit batch selection without checked rows and never truncates an oversized batch', async () => {
     fetchApi.mockResolvedValue(ok({ version: 7, links: [templates[0]], pullBatches: [

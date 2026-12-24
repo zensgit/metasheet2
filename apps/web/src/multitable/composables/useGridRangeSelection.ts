@@ -42,6 +42,7 @@ export function useGridRangeSelection(options: Options) {
   ]))
   let drag: Drag | null = null
   let generation = 0
+  let pasteTurn = 0
   let copying: symbol | null = null
   let clipboardRead: { offerShortcut: boolean } | null = null
   let nativePaste: PasteTarget | typeof STALE_PASTE | null = null
@@ -240,6 +241,7 @@ export function useGridRangeSelection(options: Options) {
   async function paste(read = readClipboardText) {
     if (!enabled.value || busy.value || options.editing() || !selection.value) return
     clearPendingPaste()
+    pasteTurn++
     const target = capturePasteTarget(selection.value)
     if (!canReadClipboardText()) {
       requestNativePaste(target)
@@ -353,6 +355,6 @@ export function useGridRangeSelection(options: Options) {
   onBeforeUnmount(() => { clear(); window.removeEventListener('mouseup', pointerUp); window.removeEventListener('blur', cancelDrag) })
   return { enabled, selection, mode, busy, status, clear, select, pointerDown, pointerEnter, startFill,
     copy, paste, pasteText, pastePendingText, invalidatePaste, clearPendingPaste,
-    bindSelection, hasPendingPaste: () => nativePaste !== null || !!clipboardRead?.offerShortcut,
+    pasteTurn: () => pasteTurn, bindSelection, hasPendingPaste: () => nativePaste !== null || !!clipboardRead?.offerShortcut,
     keydown, selected, previewed, handleAt }
 }
