@@ -1408,13 +1408,34 @@ test('#7366: an empty, blank or absent optional choice cell is left out and stay
   assert.equal(f.state[OP].length, drafts)
 })
 
-test('#7366: a value without a matching option, a repeated option, a repeated column or one column for two fields is refused before any draft row, as before', async () => {
+test('#7366: a value without a matching option has its own verdict; mixed with another issue, a repeated option, a repeated column or one column for two fields stays closed; never a draft row', async () => {
   const [, , { createYidaProtocolExample }] = await modules
   const f = await fixture(), drafts = f.state[OP].length
   const single = (rule, cell) => choiceSource(f.source, [CHOICE_FIELDS.find(field => field.id === rule)], () => cell)
-  const refused = [
-    single('select_map', 'C'), single('radio_map', 'a'), single('multiSelect_map', 'A '), single('checkbox_map', '甲'),
-    single('select_direct', '丁'), single('multiSelect_direct', '甲,乙'), single('checkbox_direct', 7),
+  // Only a cell value without an option: its own closed verdict (SOURCE_OPTION_UNMAPPED), on every row or on one of them.
+  const oneRow = single('select_map', 'C')
+  oneRow.rowsText = oneRow.rowsText.replace('"col_select_map":"C"', '"col_select_map":"A"')
+  const unmapped = [single('select_map', 'C'), single('radio_map', 'a'), single('multiSelect_map', 'A '), single('checkbox_map', '甲'),
+    single('select_direct', '丁'), single('multiSelect_direct', '甲,乙'), oneRow]
+  assert.deepEqual(JSON.parse(oneRow.rowsText).map(row => row.col_select_map), ['A', 'C'])
+  for (const source of unmapped) {
+    const verdict = f.port.validateDraftSource(source)
+    assert.deepEqual(verdict, { valid: false, code: 'SOURCE_OPTION_UNMAPPED' })
+    assert.equal(Object.isFrozen(verdict), true)
+    await rejected(f.port.prepareDraftInTransaction(f.trx, source))
+    assert.throws(() => f.port.draftSendBudget(source), { code: 'YIDA_SEND_AUTHORITY_UNAVAILABLE' })
+  }
+  // The send entry only: initialization and registration (compileYidaDraft) keep the generic PLAN. The error holds no value.
+  const [, { compileYidaDraft, compileYidaSendDraft, yidaDraftPlanErrorKind }] = await modules
+  const kind = compile => { try { compile(oneRow) } catch (error) { assert.deepEqual(Object.keys(error).sort(), ['code', 'name']); return yidaDraftPlanErrorKind(error) } }
+  assert.deepEqual([kind(compileYidaSendDraft), kind(compileYidaDraft)], ['SOURCE_OPTION_UNMAPPED', 'PLAN'])
+  // Mixed with any other issue (a missing required field, a wrong type, a repeated key) the answer is the closed one it was.
+  const mixed = [0, 1, 2].map(() => single('select_map', 'C'))
+  mixed[0].config.fieldMap.at(-1).required = mixed[0].config.fieldCatalog.at(-1).required = true
+  mixed[0].rowsText = mixed[0].rowsText.replace('"col_select_map":"C"', '"col_select_map":""')
+  mixed[1].rowsText = mixed[1].rowsText.replace('"col_select_map":"C"', '"col_select_map":7')
+  mixed[2].rowsText = JSON.stringify(JSON.parse(mixed[2].rowsText).map((row, _, rows) => ({ ...rows[0], col_select_map: row === rows[0] ? 'C' : 'A' })))
+  const refused = [...mixed, single('checkbox_direct', 7),
     choiceSource(f.source, [{ id: 'twice', column: 'col_twice', control: 'checkbox', selection: { mode: 'fixed', values: ['甲', '甲'] } }]),
     choiceSource(f.source, [{ id: 'none', column: 'col_none', control: 'multiSelect', selection: { mode: 'fixed', values: [] } }]),
     choiceSource(f.source, [{ id: 'other', column: 'col_other', control: 'select', selection: { mode: 'fixed', values: ['丁'] } }])]
@@ -1435,6 +1456,7 @@ test('#7366: a value without a matching option, a repeated option, a repeated co
   const good = identityChoiceSource(createYidaProtocolExample(), [CHOICE_FIELDS.find(field => field.id === 'checkbox_map')])
   const b = await fixture('original', undefined, good.registration)
   assert.equal(registration.rowsText.includes('"col_checkbox_map":"C"'), true)
+  assert.deepEqual(b.port.validateDraftSource(source), { valid: false, code: 'SOURCE_OPTION_UNMAPPED' })
   assert.throws(() => b.port.draftSendBudget(source), { code: 'YIDA_SEND_AUTHORITY_UNAVAILABLE' })
   await rejected(b.port.prepareDraftInTransaction(b.trx, source))
   assert.deepEqual(b.port.draftSendBudget(good.source), { withinBudget: true })

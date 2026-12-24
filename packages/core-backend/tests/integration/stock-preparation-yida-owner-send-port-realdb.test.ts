@@ -1168,8 +1168,8 @@ databaseSuite('SA05 internal owner send port — actual authority and synthetic-
   it('#7366 product key: a value without a matching option is refused before any draft row; a selection that changes a key field is refused before any grant', async () => {
     await slot()
     const before = await draftCounts()
-    await rejected(first.authority.prepareDraft(choices(input(), { col_grade: 'C' })), 'YIDA_SEND_APPROVAL_UNAVAILABLE')
-    await rejected(first.authority.prepareDraft(choices(input(), { col_tags: 'y,z' })), 'YIDA_SEND_APPROVAL_UNAVAILABLE')
+    await rejected(first.authority.prepareDraft(choices(input(), { col_grade: 'C' })), 'YIDA_SEND_APPROVAL_SOURCE_OPTION_UNMAPPED')
+    await rejected(first.authority.prepareDraft(choices(input(), { col_tags: 'y,z' })), 'YIDA_SEND_APPROVAL_SOURCE_OPTION_UNMAPPED')
     expect(await draftCounts()).toEqual(before)
     // `line` is one of the slot's key fields. The create fence records the key of the sheet value, and a record that is
     // already in the form is known by the value in the form: a mapping that changes it stays refused.
@@ -1230,7 +1230,7 @@ databaseSuite('SA05 internal owner send port — actual authority and synthetic-
         .map(entry => [entry.source, 'fld_' + entry.source])) },
       records: [{ recordId: 'synthetic-record-1', keyValue: 'SYN-KEY-1', projectNo: 'DEMO-P1' }] } })
     const before = await draftCounts()
-    await rejected(active.authority.prepareDraft(bound(managed({ col_flags: 'F9' }))), 'YIDA_SEND_APPROVAL_UNAVAILABLE')
+    await rejected(active.authority.prepareDraft(bound(managed({ col_flags: 'F9' }))), 'YIDA_SEND_APPROVAL_SOURCE_OPTION_UNMAPPED')
     // Decision C1 holds for a managed target: the lists are assessed as they will be sent, when the draft is created.
     await rejected(active.authority.prepareDraft(bound(managed({}, 6))), 'YIDA_SEND_APPROVAL_LIMIT')
     expect(await draftCounts()).toEqual(before)
@@ -1423,7 +1423,7 @@ databaseSuite('SA05 internal owner send port — actual authority and synthetic-
     let verdict: unknown = Object.freeze({ valid: true })
     const probe = await session(context(), undefined, { validateDraftSource: () => verdict })
     const before = await draftCounts()
-    for (const code of ['SOURCE_UNBOUND', 'SOURCE_PROJECT_MISMATCH', 'SOURCE_KEY_MISMATCH', 'SOURCE_KEY_FIELD_MISMATCH']) {
+    for (const code of ['SOURCE_UNBOUND', 'SOURCE_PROJECT_MISMATCH', 'SOURCE_KEY_MISMATCH', 'SOURCE_KEY_FIELD_MISMATCH', 'SOURCE_OPTION_UNMAPPED']) {
       verdict = Object.freeze({ valid: false, code })
       await rejected(probe.authority.prepareDraft(liftV3(input())), `YIDA_SEND_APPROVAL_${code}`)
     }

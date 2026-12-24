@@ -10,9 +10,9 @@ import { buildYidaProjectAllocationPreview, YidaAllocationError } from './stock-
 const { stableCanonicalStringify, deepCloneFrozenCanonical } = canonical
 const INPUT_BUDGET = Object.freeze({ bytes: 2 * 1024 * 1024, depth: 12, nodes: 20000 })
 const OUTPUT_BUDGET = Object.freeze({ bytes: 4 * 1024 * 1024, depth: 16, nodes: 50000 })
-// The four SOURCE_* kinds are the deterministic source-validation refusals of the persistent send entry (ROW_PROBLEM).
+// The SOURCE_* kinds are the deterministic source-validation refusals of the persistent send entry (ROW_PROBLEM).
 const ERROR_KINDS = new Set(['INPUT', 'CONFIG', 'PLAN', 'LIMIT',
-  'SOURCE_UNBOUND', 'SOURCE_PROJECT_MISMATCH', 'SOURCE_KEY_MISMATCH', 'SOURCE_KEY_FIELD_MISMATCH'])
+  'SOURCE_UNBOUND', 'SOURCE_PROJECT_MISMATCH', 'SOURCE_KEY_MISMATCH', 'SOURCE_KEY_FIELD_MISMATCH', 'SOURCE_OPTION_UNMAPPED'])
 const ownErrors = new WeakMap()
 // Source binding (design baseline v2.3 §7.2, decision D1 a′). The host attaches it ONLY when the rows were
 // read by the server from a registered project sheet; a pasted rowsText never carries one. The binding is
@@ -37,11 +37,16 @@ const MAX_KEY_VALUE_LENGTH = 4096
 //   SOURCE_KEY_FIELD_MISMATCH - a bound draft whose preset rowIdOf does not NAME the bound key field (the direct target
 //                              whose source column the binding maps to keyFieldId): a column that merely holds the key's
 //                              value today may hold another value tomorrow (external review 2026-11-08, hardening).
+//   SOURCE_OPTION_UNMAPPED   - (#7366 follow-up) the ONLY row issues of the plan are FIELD_OPTION_INVALID: a cell whose value
+//                              has no option in its choice field (no map entry, not one of the options). The send entry
+//                              only; every other entry, and any mix with another issue, keeps PLAN. Like the others it
+//                              carries no field, row or cell value.
 //   Reachability (YE): parseSourceBinding refuses a binding whose keyValue is not the row's key cell and the structural
 //   SOURCE_KEY_FIELD_MISMATCH rule runs first, so SOURCE_KEY_MISMATCH fires only if the planner's direct string
 //   projection ever stopped copying the key cell verbatim; it stays as the second, per-row check.
 const ROW_PROBLEM = Object.freeze({ SOURCE_UNBOUND: 'SOURCE_UNBOUND', SOURCE_PROJECT_MISMATCH: 'SOURCE_PROJECT_MISMATCH',
-  SOURCE_KEY_MISMATCH: 'SOURCE_KEY_MISMATCH', SOURCE_KEY_FIELD_MISMATCH: 'SOURCE_KEY_FIELD_MISMATCH' })
+  SOURCE_KEY_MISMATCH: 'SOURCE_KEY_MISMATCH', SOURCE_KEY_FIELD_MISMATCH: 'SOURCE_KEY_FIELD_MISMATCH',
+  SOURCE_OPTION_UNMAPPED: 'SOURCE_OPTION_UNMAPPED' })
 
 export class YidaDraftPlanError extends Error {
   constructor(kind = 'INPUT') {
@@ -232,17 +237,25 @@ function bindRow(binding, origin, fieldDependencies) {
   }
 }
 
-function assertValidPlan(plan, intent) {
+// Returns how many rows are refused ONLY for an unmapped option (send entry; 0 everywhere else, and 0 as soon as
+// any row has another issue). Those rows are counted as invalid and skipped below; every other row, and the plan
+// around them, must be exactly as valid as before. The caller refuses the draft with SOURCE_OPTION_UNMAPPED.
+function assertValidPlan(plan, intent, purpose) {
   if (plan.kind !== 'static_preview' || plan.status !== 'not_applyable'
     || plan.canApply !== false || plan.tokenIssued !== false || plan.lookupExecuted !== false
     || plan.externalWriteAttempted !== false || !Array.isArray(plan.rows) || plan.rows.length === 0) fail('PLAN')
   if (plan.rows.length > 100) fail('LIMIT')
-  if (plan.evidence.rowCount !== plan.rows.length || plan.evidence.invalid !== 0
+  const unmapped = purpose === 'send' && plan.rows.every(row => Array.isArray(row.issues)
+    && row.issues.every(issue => issue.code === 'FIELD_OPTION_INVALID'))
+    ? plan.rows.filter(row => row.issues.length !== 0).length : 0
+  const planned = plan.rows.length - unmapped
+  if (plan.evidence.rowCount !== plan.rows.length || plan.evidence.invalid !== unmapped
     || plan.evidence.duplicateKeyCount !== 0
-    || plan.evidence.plannedCreate !== (intent === 'create' ? plan.rows.length : 0)
-    || plan.evidence.plannedUpdate !== (intent === 'update' ? plan.rows.length : 0)) fail('PLAN')
+    || plan.evidence.plannedCreate !== (intent === 'create' ? planned : 0)
+    || plan.evidence.plannedUpdate !== (intent === 'update' ? planned : 0)) fail('PLAN')
   for (let index = 0; index < plan.rows.length; index += 1) {
     const row = plan.rows[index]
+    if (unmapped && row.issues.length !== 0 && row.index === index && row.status === 'invalid') continue
     // The form transport refuses an empty form after the durable claim; a row
     // with no sendable field must never become a draft that can be approved.
     if (row.index !== index || row.status !== `planned_${intent}` || row.remoteState !== 'unverified'
@@ -251,6 +264,7 @@ function assertValidPlan(plan, intent) {
       || !row.protocolPreview || row.protocolPreview.contract !== 'dingtalk-yida-1.0-data-only'
       || row.protocolPreview.completeness !== 'data_fields_only') fail('PLAN')
   }
+  return unmapped
 }
 
 // Registration, configuration edits and send selection must derive the same
@@ -312,7 +326,7 @@ function compile(input, versions, purpose = 'local') {
     const legacyRounding = allocation.mode !== 'original' && allocation.quantityRounding === 'legacy-1dp'
     const { plan, sourceRows, origins, binding: projectedBinding } = compilePlan(config, owned.rowsText, allocation,
       sourceOnly && hasBinding ? owned.sourceBinding : undefined)
-    assertValidPlan(plan, config.intent)
+    const unmapped = assertValidPlan(plan, config.intent, purpose)
     const binding = projectedBinding ?? (hasBinding ? parseSourceBinding(owned.sourceBinding, sourceRows) : null)
     // The persistent send entry refuses a generated field on an unbound row, whatever its template (addendum
     // 2026-11-06; row problem SOURCE_UNBOUND, its own kind since slice YE). A binding covers every row of a draft or
@@ -331,6 +345,8 @@ function compile(input, versions, purpose = 'local') {
     // the binding are draft-wide. G1 already makes rowIdOf a string direct target, so the primary exists.
     if (binding && presetParts.some(part => config.fieldMap.find(entry => entry.transform === 'direct' && entry.target === part.rowIdOf)?.source
       !== binding.keyAlias)) fail(ROW_PROBLEM.SOURCE_KEY_FIELD_MISMATCH)
+    // After every draft-wide check above (each keeps its own answer), before any row payload is read.
+    if (unmapped) fail(ROW_PROBLEM.SOURCE_OPTION_UNMAPPED)
     const source = { config, rowsText: owned.rowsText, allocation, ...(hasBinding ? { sourceBinding: owned.sourceBinding } : {}) }
     const { locator, locatorDigest, keyDefinition, keyDefinitionDigest } = targetDefinition(config)
     // A bound row adds its two digests and its per-row binding (§7.2); an unbound row's spec is byte-identical

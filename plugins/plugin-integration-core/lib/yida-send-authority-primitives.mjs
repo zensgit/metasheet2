@@ -33,9 +33,11 @@ const GENERATED_LAYOUT_EVENTS = new Set(['approve', 'admit'])
 const GENERATED_LAYOUT_PKEY = 'integration_yida_generated_layout_pkey'
 const LAYOUT_CONFLICT = Object.freeze({ admissible: false, code: 'GENERATED_LAYOUT_CONFLICT' })
 const layoutAdmissible = sealed => Object.freeze({ admissible: true, sealed })
-// Slice YE (external review recommendation 2, 2026-11-08): the compiler's four deterministic source-validation kinds.
+// Slice YE (external review recommendation 2, 2026-11-08): the compiler's deterministic source-validation kinds
+// (SOURCE_OPTION_UNMAPPED since the #7366 follow-up: a cell value without an option in its choice field).
 // validateDraftSource answers exactly these as a verdict; every other compile failure keeps its closed UNAVAILABLE.
-const SOURCE_PROBLEMS = new Set(['SOURCE_UNBOUND', 'SOURCE_PROJECT_MISMATCH', 'SOURCE_KEY_MISMATCH', 'SOURCE_KEY_FIELD_MISMATCH'])
+const SOURCE_PROBLEMS = new Set(['SOURCE_UNBOUND', 'SOURCE_PROJECT_MISMATCH', 'SOURCE_KEY_MISMATCH', 'SOURCE_KEY_FIELD_MISMATCH',
+  'SOURCE_OPTION_UNMAPPED'])
 const SOURCE_VALID = Object.freeze({ valid: true })
 const DIGEST_RE = /^[0-9a-f]{64}$/
 const ERROR_CODES = new Set(['INPUT', 'UNAVAILABLE', 'NOT_FOUND', 'CONFLICT'])
@@ -355,7 +357,7 @@ function createPrimitives(options) {
   }
   // Slice YE (external review recommendation 2, 2026-11-08): the deterministic source-validation refusals of the persisted
   // compile, answered BEFORE draftSendBudget (which compiles too and would close them to UNAVAILABLE). Pure and synchronous,
-  // like draftSendBudget: one frozen verdict, { valid: true } or { valid: false, code } with code one of the compiler's four
+  // like draftSendBudget: one frozen verdict, { valid: true } or { valid: false, code } with code one of the compiler's
   // SOURCE_* kinds (read through its own WeakMap reader, never a message or code property). Any other compile failure, and
   // any malformed input, stays the closed UNAVAILABLE / INPUT it was; the host maps the verdict to its own fixed codes.
   function validateDraftSource(input) {
