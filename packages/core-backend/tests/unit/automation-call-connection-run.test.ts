@@ -568,6 +568,15 @@ describe('a rule', () => {
       expect(result.execution.error).toBe('failed(transform_failed)')
       expect(result.jobs).toEqual(['0.branch.yes.0 success', '0.branch.yes.1 failed', '0.branch.yes.2 failed', '0.branch.yes.3 skipped', '0.branch.yes.4 success', '0 failed', '1 skipped'])
       expect(reads.map(({ automation }) => automation.stepPath)).toEqual(['0.branch.yes.0', '0.branch.yes.4'])
+      // The branch's own log entry says how each step ended; only reads and conversions bring their reason and counts.
+      const { branchSteps } = result.execution.steps[0].output as { branchSteps: Array<{ actionType: string; status: string; output?: { reason?: string } }> }
+      expect(branchSteps.map(({ actionType, status, output }) => [actionType, status, output?.reason])).toEqual([
+        ['call_connection', 'success', 'ok'],
+        ['transform_records', 'failed', 'transform_failed'],
+        ['call_connection', 'failed', 'input_unresolved'],
+        [click.type, 'skipped', undefined],
+        ['call_connection', 'success', 'ok'],
+      ])
       expect(JSON.stringify(result)).not.toContain('SENTINEL')
     })
 
