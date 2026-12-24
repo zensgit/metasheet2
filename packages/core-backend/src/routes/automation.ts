@@ -14,6 +14,7 @@
  *   POST /api/multitable/sheets/:sheetId/automations/dingtalk-person-recipient-status
  *   GET  /api/multitable/sheets/:sheetId/automations/integration-preview/catalog   (C1/S2, default OFF)
  *   POST /api/multitable/sheets/:sheetId/automations/:ruleId/integration-preview  (C1/S2, default OFF)
+ *   POST /api/multitable/sheets/:sheetId/automations/:ruleId/steps-preview        (iPaaS S4-d, default OFF)
  *
  * Response shapes (match apps/web/src/multitable/api/client.ts):
  *   test  → AutomationExecution (flat object)
@@ -36,6 +37,9 @@ import {
 } from '../multitable/attendance-mirror-access'
 import { redactAutomationExecutionForResponse } from '../multitable/automation-log-service'
 import { syntheticPreviewErrorCode } from '../integration/automation-synthetic-preview'
+import { readPickedRow } from '../integration/automation-picked-row'
+import { StepsPreviewError, type StepsPreviewCode } from '../integration/automation-steps-preview'
+import { createYidaSheetSourceHostDependencies } from '../integration/yida-sheet-source-host'
 import { describeSyntheticPreviewCatalog } from '../integration/automation-operation-catalog'
 import type { AutomationExecution, AutomationStepResult } from '../multitable/automation-executor'
 import { legacyAutomationStatusToJobStatus } from '../multitable/workflow-job-contract'
@@ -1159,6 +1163,74 @@ export function createAutomationRoutes(
       return sendIntegrationPreviewRefusal(res, code)
     } finally {
       res.off('close', onClose)
+    }
+  })
+
+  // ── iPaaS S4-d: manual steps preview (a real read; default OFF) ───────────
+  //
+  // Runs only the saved rule's call_connection / transform_records steps, for its owner, and returns the last step's
+  // rows (integration/automation-steps-preview.ts). no-store on every answer; the body is exactly {} or { recordId };
+  // every refusal is a fixed, values-free body.
+
+  const stepsPreviewRateLimiter = createRateLimiter({
+    windowMs: 60_000,
+    maxRequests: 20,
+    keyPrefix: 'automation-steps-preview',
+    keyFn: (req) => req.user?.id?.toString() ?? req.user?.sub?.toString() ?? req.user?.userId?.toString() ?? undefined,
+    onLimited: (_req, res, retryAfterSeconds) => {
+      res.set('Cache-Control', 'no-store')
+      res.status(429).json({ ok: false, error: { code: 'RATE_LIMITED', retryAfter: retryAfterSeconds } })
+    },
+  })
+
+  const STEPS_PREVIEW_REFUSALS: Record<StepsPreviewCode, { status: number; message: string }> = {
+    INPUT: { status: 400, message: 'The preview takes { recordId } when the rule reads from a picked row, and nothing otherwise' },
+    DISABLED: { status: 404, message: 'The steps preview is not enabled' },
+    DENIED: { status: 403, message: 'Only the owner of the rule, with integration access, can preview it' },
+    NOT_FOUND: { status: 404, message: 'Automation rule not found' },
+    NOT_PREVIEWABLE: { status: 400, message: 'The rule has no connection step that can be previewed' },
+    CANCELLED: { status: 409, message: 'The preview was cancelled' },
+    INACTIVE: { status: 503, message: 'The preview is not available right now' },
+    UNAVAILABLE: { status: 503, message: 'The preview is not available right now' },
+  }
+
+  router.post('/sheets/:sheetId/automations/:ruleId/steps-preview', stepsPreviewRateLimiter, async (req: Request, res: Response) => {
+    res.set('Cache-Control', 'no-store')
+    const refuse = (code: StepsPreviewCode) => {
+      const { status, message } = STEPS_PREVIEW_REFUSALS[code]
+      return res.status(status).json({ ok: false, error: { code: `STEPS_PREVIEW_${code}`, message } })
+    }
+    const sheetId = typeof req.params.sheetId === 'string' ? req.params.sheetId.trim() : ''
+    const ruleId = typeof req.params.ruleId === 'string' ? req.params.ruleId.trim() : ''
+    if (!sheetId || !ruleId) return refuse('INPUT')
+    // Listening before the first wait: a page closed during it must not still cause a read.
+    const controller = new AbortController()
+    res.on('close', () => { if (!res.writableEnded) controller.abort() })
+    try {
+      const pool = poolManager.get()
+      const { capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
+      if (!capabilities.canManageAutomation) return sendForbidden(res)
+      if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
+    } catch {
+      return refuse('UNAVAILABLE')
+    }
+    if (controller.signal.aborted) return undefined
+    const svc = resolve()
+    if (!svc) return refuse('UNAVAILABLE')
+    const actorId = req.user?.id?.toString() ?? req.user?.sub?.toString() ?? req.user?.userId?.toString() ?? ''
+    // The verified tenant claim only, never a header or the body.
+    const tenantId = typeof req.authenticatedTenantId === 'string' ? req.authenticatedTenantId.trim() : ''
+    if (!actorId || !tenantId) return refuse('DENIED')
+
+    try {
+      const result = await svc.previewSteps({ actorId, tenantId, sheetId, ruleId }, req.body, {
+        clientSignal: controller.signal,
+        readRow: (recordId, columns) => readPickedRow(req, { sheetId, recordId, columns }, createYidaSheetSourceHostDependencies()),
+      })
+      return res.json({ ok: true, preview: result })
+    } catch (error) {
+      if (res.writableEnded || res.destroyed) return undefined
+      return refuse(error instanceof StepsPreviewError ? error.previewCode : 'UNAVAILABLE')
     }
   })
 

@@ -139,7 +139,7 @@ async function partialWriteKeepsWhatItOmits() {
   await registry.upsertExternalSystem({ ...minimal, status: 'active', lastError: null })
   assert.deepEqual(stored(), ['p1', tested.lastTestedAt, null], 'null still clears')
 
-  await registry.upsertExternalSystem({ ...minimal, config: { baseUrl: 'https://two.example.test' } })
+  await registry.upsertExternalSystem({ ...minimal, config: { baseUrl: 'https://two.example.test' }, credentials: { bearerToken: 'second' } })
   assert.deepEqual(stored(), ['p1', null, null], 'a changed endpoint has not been tested')
 
   await registry.upsertExternalSystem({ ...minimal, projectId: null })
@@ -166,7 +166,9 @@ async function aSaveNeverUndoesAnother() {
   const [row] = h.rows
   assert.deepEqual([row.name, row.status, row.project_id, row.last_tested_at, row.capabilities],
     ['renamed', 'inactive', 'p1', '2026-12-01T00:00:00.000Z', { read: true }])
-  interleave(h, () => h.registry.upsertExternalSystem({ ...minimal, id, config: { baseUrl: 'https://two.example.test' } }))
+  interleave(h, () => h.registry.upsertExternalSystem({
+    ...minimal, id, config: { baseUrl: 'https://two.example.test' }, credentials: { bearerToken: 'second' },
+  }))
   await h.registry.upsertExternalSystem({ ...minimal, id, status: 'active' })
   assert.equal(row.config.baseUrl, 'https://two.example.test')
 
@@ -259,11 +261,11 @@ async function publicConfigHidesCredentialsAndSurvivesARoundTrip() {
 
   // The workbench edits the projection as JSON and posts all of it.
   const form = JSON.parse(JSON.stringify(created.config))
-  form.baseUrl = 'https://two.example.test'
+  form.baseUrl = 'https://one.example.test/v2'
   form.nested.appKey = 'typed-app-key'
   await registry.upsertExternalSystem(http({ id: created.id, config: form, credentials: undefined }))
   assert.deepEqual(rows[0].config, {
-    ...config, baseUrl: 'https://two.example.test', nested: { ...config.nested, appKey: 'typed-app-key' },
+    ...config, baseUrl: 'https://one.example.test/v2', nested: { ...config.nested, appKey: 'typed-app-key' },
   })
 }
 

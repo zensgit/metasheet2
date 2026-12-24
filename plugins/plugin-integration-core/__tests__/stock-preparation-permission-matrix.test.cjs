@@ -2577,6 +2577,8 @@ function theRailVocabularyAndTheLandingRuleHold() {
   // were always on. 旧「仪表盘」(dashboard), 旧「备料行」(prep-line) and 旧「异常队列」(exception-queue) were
   // retired on 2026-10-27 (owner: 「不用就去掉」); their backend routes and tables stay.
   const deploy = STOCK_PREP_RAIL_GROUPS.find((group) => group.group === 'deploy')
+  assert.deepEqual(deploy.items.find(item => item.key === 'material-rules'),
+    { key: 'material-rules', gate: STOCK_PREP_RAIL_GATE_PULL }, 'rail: 物料变更规则 stays on the PULL tier')
   assert.equal(deploy.advancedGate, 'platform-admin', 'rail: 深度工具 stays platform-admin')
   assert.deepEqual([...deploy.advanced].sort(), [
     'bom-snapshot-diff',
@@ -2592,8 +2594,7 @@ function theRailVocabularyAndTheLandingRuleHold() {
     { name: 'read', permissions: [STOCK_PREP_READ], expected: { route: true, 'operator-board': false, 'workbench-admin': false, 'platform-admin': false, pull: false } },
     { name: 'orphan operate', permissions: [STOCK_PREP_OPERATE], expected: { route: false, 'operator-board': false, 'workbench-admin': false, 'platform-admin': false, pull: false } },
     { name: 'confirm', permissions: [STOCK_PREP_READ, STOCK_PREP_OPERATE], expected: { route: true, 'operator-board': true, 'workbench-admin': false, 'platform-admin': false, pull: false } },
-    // R-33 said "the pull code re-tiers NO rail item". PR-7 (R-62 ①) reverses that for exactly ONE item: the 拉取人员
-    // additionally opens 拉取待确认 (the `pull` gate); every other item answers exactly as for the operator.
+    // The puller additionally opens 拉取待确认 and 物料变更规则.
     { name: 'puller', permissions: [STOCK_PREP_READ, STOCK_PREP_OPERATE, STOCK_PREP_PULL], expected: { route: true, 'operator-board': true, 'workbench-admin': false, 'platform-admin': false, pull: true } },
     { name: 'orphan pull', permissions: [STOCK_PREP_PULL], expected: { route: false, 'operator-board': false, 'workbench-admin': false, 'platform-admin': false, pull: false } },
     // The legacy write tier is NOT the pull tier (design §13's "or legacy integration:write" corrected, R-62 ①).

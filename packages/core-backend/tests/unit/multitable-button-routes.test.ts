@@ -30,6 +30,7 @@ const RECORD_ID = 'rec_btn'
 const FIELDS = [
   { id: 'fld_btn', name: 'Run', type: 'button', property: { actionType: 'record_click', label: 'Go', actionConfig: {} }, order: 1 },
   { id: 'fld_btn_webhook', name: 'Hook', type: 'button', property: { actionType: 'send_webhook', actionConfig: {} }, order: 2 },
+  { id: 'fld_btn_call', name: 'Call', type: 'button', property: { actionType: 'call_connection', actionConfig: {} }, order: 2 },
   { id: 'fld_btn_unconf', name: 'Unconf', type: 'button', property: {}, order: 3 },
   { id: 'fld_text', name: 'Text', type: 'string', property: {}, order: 4 },
   // B1-S1 D0-A: send_notification buttons. `u_member` / `u_editor` are members; `u_outsider` is NOT.
@@ -136,6 +137,12 @@ describe('B1-a1 button/run route (mock pool)', () => {
     const res = await request(pinned.url()).post(runUrl('fld_btn_unconf')).send({})
     expect(res.status).toBe(400)
     expect(res.body.error.code).toBe('BUTTON_NOT_CONFIGURED')
+  })
+
+  it('a call_connection button is not an enabled action (iPaaS S3-a1)', async () => {
+    const res = await request(pinned.url()).post(runUrl('fld_btn_call')).send({ requestId: 'req_call_1' })
+    expect(res.status).toBe(400)
+    expect(res.body.error.code).toBe('BUTTON_ACTION_NOT_ENABLED')
   })
 
   it('send_webhook is now enabled but EGRESS-gated: a reader (no admin / no multitable:send_webhook) → 403', async () => {

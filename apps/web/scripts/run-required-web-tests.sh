@@ -1709,6 +1709,20 @@ npx vitest run attendance-punch-outcome --reporter=dot || exit $?
 # because `attendanceDefaultRulePreflight` alone would match all three. Each matches exactly one file under
 # apps/web/tests, and a substring check in BOTH directions over every manifest token finds none. The manifest
 # was regenerated with `node scripts/ops/required-web-lane-token-manifest.mjs --write`.
+# Connector catalog (2026-12-22): FIVE tokens added, each a new spec that no CI entry ran before.
+# `connectorWizard.test.ts` covers the SQL / HTTP / K3 save helpers; `dataSourcesRouteRedirect` the
+# one-hop `/data-sources` redirect onto `/integrations/workbench?connect=sql`;
+# `IntegrationConnectorCatalogView` the default catalog page; `IntegrationConnectorWizard` the typed
+# connect wizard; `integrationWorkbenchSectionLanding` the legacy `#int-sec-*` / `?section=` hop onto
+# the implementer page. Inserted at their case-insensitive positions: `connectorWizard.test.ts`
+# between `conditional-formatting-dialog-i18n` and `data-sources-api-preview`;
+# `dataSourcesRouteRedirect` between `dataSourcesLoadFailedReseal` and `dingtalk-auth-callback`;
+# `IntegrationConnectorCatalogView` and `IntegrationConnectorWizard` between
+# `guardPolicy.managementScope.spec.ts` and `integrationErrorCodeLabels`;
+# `integrationWorkbenchSectionLanding` between `IntegrationStockPrepPanel` and
+# `IntegrationWorkbenchView`. Each matches exactly one file under apps/web/tests, and a substring
+# check in BOTH directions over every manifest token finds none. The manifest was regenerated with
+# `node scripts/ops/required-web-lane-token-manifest.mjs --write`.
 # Default-zone prefill and offset labels (2026-12-14): TWO tokens added, each a new spec that no CI entry ran before.
 # `attendanceDefaultRuleTimezonePrefill.spec.ts` checks that an organization with no saved default rule is never
 # preset to UTC, that an unconfirmed zone stays empty, that Save refuses any unconfirmed UTC-like zone, and that
@@ -1718,6 +1732,14 @@ npx vitest run attendance-punch-outcome --reporter=dot || exit $?
 # full file names at their case-insensitive positions, each matches exactly one file under apps/web/tests, and a
 # substring check in BOTH directions over every manifest token finds none. The manifest was regenerated with
 # `node scripts/ops/required-web-lane-token-manifest.mjs --write`.
+# iPaaS S3-b2 (2026-12-23): `multitable-call-connection-step-view.spec.ts`, a full file name at its
+# case-insensitive position before `multitable-capabilities`; no token contains it or is contained in it.
+# iPaaS S4-d (2026-12-23): `multitable-automation-steps-preview.spec.ts`, a full file name at its case-insensitive
+# position after `multitable-automation-rule-editor`; no token contains it or is contained in it.
+# iPaaS S3-b1 (2026-12-23): `multitable-call-connection-editor.spec.ts`, a full file name at its case-insensitive
+# position before `multitable-call-connection-step-view.spec.ts`; no token contains it or is contained in it.
+# iPaaS SQL read panel (2026-12-23): `IntegrationSqlReadConfigPanel.spec.ts`, a full file name at its
+# case-insensitive position after `IntegrationRunDetail`; no token contains it or is contained in it.
 # Company-zone display (2026-12-17): TWO tokens added, each a new spec that no CI entry ran before.
 # `attendanceCompanyZoneDisplay.spec.ts` checks the company-zone helpers (system_default source only, offset-based
 # "differs", device-local line, page hints, DST, no UTC/GMT letters); it goes between
@@ -1927,9 +1949,11 @@ exec npx vitest run \
   clipboard-no-bare-navigator-clipboard \
   comment-affordance-color-consistency \
   conditional-formatting-dialog-i18n \
+  connectorWizard.test.ts \
   data-sources-api-preview \
   data-sources-ui \
   dataSourcesLoadFailedReseal \
+  dataSourcesRouteRedirect \
   deferredSummary.spec.ts \
   dingtalk-auth-callback \
   dingtalk-internal-view-link-warnings \
@@ -1946,11 +1970,15 @@ exec npx vitest run \
   ForcePasswordChangeView.spec.ts \
   formViewValidation \
   guardPolicy.managementScope.spec.ts \
+  IntegrationConnectorCatalogView \
+  IntegrationConnectorWizard \
   integrationErrorCodeLabels \
   IntegrationK3WiseSetupView \
   IntegrationPipelineRunSection \
   IntegrationRunDetail \
+  IntegrationSqlReadConfigPanel.spec.ts \
   IntegrationStockPrepPanel \
+  integrationWorkbenchSectionLanding \
   IntegrationWorkbenchView \
   lineDerivation \
   localePreference.spec.ts \
@@ -2011,6 +2039,7 @@ exec npx vitest run \
   multitable-automation-manager \
   multitable-automation-manager-roundtrip \
   multitable-automation-rule-editor \
+  multitable-automation-steps-preview.spec.ts \
   multitable-automation-trigger-time \
   multitable-b4-field-always-readonly \
   multitable-barcode-field \
@@ -2026,6 +2055,8 @@ exec npx vitest run \
   multitable-button-run-client \
   multitable-calendar-drag-reschedule \
   multitable-calendar-view \
+  multitable-call-connection-editor.spec.ts \
+  multitable-call-connection-step-view.spec.ts \
   multitable-capabilities \
   multitable-cell-button \
   multitable-cell-renderer-person-inactive \
@@ -2298,6 +2329,7 @@ exec npx vitest run \
   StockPreparationRefreshState \
   StockPreparationReviewOriginContract.spec.ts \
   StockPreparationRouteFailedPlain \
+  StockPreparationRuleMatrix \
   StockPreparationScenarioBAcceptance \
   StockPreparationSnapshotDiffView \
   StockPreparationSourceBinding \
@@ -2307,6 +2339,8 @@ exec npx vitest run \
   StockPreparationUnconfirmableHold \
   StockPreparationUnitConfirmView \
   StockPreparationWorkspace \
+  StockPreparationYidaConnectionReuse \
+  StockPreparationYidaOptions \
   StockPreparationYidaOwnerSend \
   StockPreparationYidaPreview \
   StockPreparationYidaPushHistory \

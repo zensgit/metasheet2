@@ -158,6 +158,7 @@ export type AutomationLabelKey =
   | 'editor.libraryDescStartApproval'
   | 'editor.libraryDescFwb'
   | 'editor.libraryDescRunIntegrationJob'
+  | 'editor.libraryDescCallConnection'
   | 'editor.libraryComingConnectionCall'
   | 'editor.libraryComingFieldTransform'
   | 'editor.libraryComingCode'
@@ -173,6 +174,29 @@ export type AutomationLabelKey =
   | 'editor.libraryLockRunJobSwitchOff'
   | 'editor.libraryLockRunJobTrigger'
   | 'editor.libraryLockRunJobSole'
+  | 'editor.libraryLockCallConnectionSwitchOff'
+  | 'editor.libraryLockCallConnectionTrigger'
+  | 'editor.libraryLockCallConnectionSuspending'
+  | 'callConnection.disabled'
+  | 'callConnection.stepOutputsOff'
+  | 'callConnection.readLabel'
+  | 'callConnection.readPlaceholder'
+  | 'callConnection.forbidden'
+  | 'callConnection.listEmpty'
+  | 'callConnection.listError'
+  | 'callConnection.retry'
+  | 'callConnection.selectedKept'
+  | 'callConnection.keyLabel'
+  | 'callConnection.keyModeLiteral'
+  | 'callConnection.keyModeReference'
+  | 'callConnection.stepNameLabel'
+  | 'callConnection.stepNameHint'
+  | 'callConnection.intervalHint'
+  | 'callConnection.cronHint'
+  | 'callConnection.modeSingle'
+  | 'callConnection.modeList'
+  | 'callConnection.rowCount'
+  | 'callConnection.unnamedRead'
   | 'editor.gatesHint'
   | 'editor.gatesStateOn'
   | 'editor.gatesStateOff'
@@ -544,6 +568,8 @@ export type AutomationLabelKey =
   | 'runs.rerunError.integrationRunFinishedCreatorUnauthorized'
   | 'runs.rerunError.integrationRunFinishedRetryUnauthorized'
   | 'runs.rerunError.runIntegrationJobRetryUnauthorized'
+  | 'runs.rerunError.callConnectionDisabled'
+  | 'runs.rerunError.callConnectionUserUnauthorized'
   // Round-2 B5: the route's requireAdminRole() 403 body carries `code` BESIDE the string `error`,
   // so the shared normalizer keys the thrown error as `AccessDenied` and the raw English server
   // string would otherwise render verbatim in a zh session.
@@ -662,6 +688,7 @@ export const AUTOMATION_LABEL_KEYS: readonly AutomationLabelKey[] = [
   'editor.libraryDescStartApproval',
   'editor.libraryDescFwb',
   'editor.libraryDescRunIntegrationJob',
+  'editor.libraryDescCallConnection',
   'editor.libraryComingConnectionCall',
   'editor.libraryComingFieldTransform',
   'editor.libraryComingCode',
@@ -677,6 +704,29 @@ export const AUTOMATION_LABEL_KEYS: readonly AutomationLabelKey[] = [
   'editor.libraryLockRunJobSwitchOff',
   'editor.libraryLockRunJobTrigger',
   'editor.libraryLockRunJobSole',
+  'editor.libraryLockCallConnectionSwitchOff',
+  'editor.libraryLockCallConnectionTrigger',
+  'editor.libraryLockCallConnectionSuspending',
+  'callConnection.disabled',
+  'callConnection.stepOutputsOff',
+  'callConnection.readLabel',
+  'callConnection.readPlaceholder',
+  'callConnection.forbidden',
+  'callConnection.listEmpty',
+  'callConnection.listError',
+  'callConnection.retry',
+  'callConnection.selectedKept',
+  'callConnection.keyLabel',
+  'callConnection.keyModeLiteral',
+  'callConnection.keyModeReference',
+  'callConnection.stepNameLabel',
+  'callConnection.stepNameHint',
+  'callConnection.intervalHint',
+  'callConnection.cronHint',
+  'callConnection.modeSingle',
+  'callConnection.modeList',
+  'callConnection.rowCount',
+  'callConnection.unnamedRead',
   'editor.gatesHint',
   'editor.gatesStateOn',
   'editor.gatesStateOff',
@@ -1029,6 +1079,8 @@ export const AUTOMATION_LABEL_KEYS: readonly AutomationLabelKey[] = [
   'runs.rerunError.integrationRunFinishedCreatorUnauthorized',
   'runs.rerunError.integrationRunFinishedRetryUnauthorized',
   'runs.rerunError.runIntegrationJobRetryUnauthorized',
+  'runs.rerunError.callConnectionDisabled',
+  'runs.rerunError.callConnectionUserUnauthorized',
   'runs.rerunError.adminRequired',
   'runs.rerunError.generic',
   'resultWriteback.title',
@@ -1181,6 +1233,7 @@ const LABELS: Record<AutomationLabelKey, { en: string; zh: string }> = {
   'editor.libraryDescStartApproval': { en: 'Start an approval from a template', zh: '用审批模板发起审批' },
   'editor.libraryDescFwb': { en: 'Create a record from approved form values', zh: '把审批通过的表单值写成新记录' },
   'editor.libraryDescRunIntegrationJob': { en: 'Run an integration job (dry run only)', zh: '运行集成作业（只试算）' },
+  'editor.libraryDescCallConnection': { en: 'Read one approved external source on a schedule, for later steps to use', zh: '按计划读取一份已批准的外部数据，供后面的步骤使用' },
   'editor.libraryComingConnectionCall': { en: 'Call a connection (approved named operations only)', zh: '调用连接（只调已批准的具名操作）' },
   'editor.libraryComingFieldTransform': { en: 'Field transform', zh: '字段转换' },
   'editor.libraryComingCode': { en: 'Code node', zh: '代码节点' },
@@ -1196,6 +1249,32 @@ const LABELS: Record<AutomationLabelKey, { en: string; zh: string }> = {
   'editor.libraryLockRunJobSwitchOff': { en: 'The run-integration-job switch is off (integrationAutomationRunAction)', zh: '运行集成任务开关未开（integrationAutomationRunAction）' },
   'editor.libraryLockRunJobTrigger': { en: 'Only on a scheduled (cron) trigger', zh: '只能用于「定时（cron）」触发' },
   'editor.libraryLockRunJobSole': { en: 'Must be the rule\'s only step: remove the other steps first', zh: '必须是规则唯一的步骤：先删除其他步骤' },
+  'editor.libraryLockCallConnectionSwitchOff': { en: 'Read an external connection is switched off (integrationAutomationCallConnection)', zh: '本部署没有开启「读取外部连接」（integrationAutomationCallConnection）' },
+  'editor.libraryLockCallConnectionTrigger': { en: 'Only on a clock schedule or a timed interval', zh: '只能用在按钟点或按间隔的定时触发上' },
+  'editor.libraryLockCallConnectionSuspending': { en: 'Cannot share a rule with start approval or wait for callback', zh: '不能和发起审批或等待回调放在同一条规则里' },
+  'callConnection.disabled': { en: 'This deployment has not enabled reading an external connection. The action stays as it was, and the rule cannot be saved.', zh: '本部署没有开启「读取外部连接」。这条规则里的动作会原样显示，但不能保存。' },
+  'callConnection.stepOutputsOff': { en: 'Step results are off on this deployment. The step name and any number taken from an earlier step stay as they are, and the rule cannot be saved.', zh: '本部署没有开步骤结果。步骤名和用前面步骤填的编号都先留着，但不能保存。' },
+  'callConnection.readLabel': { en: 'Approved read', zh: '已批准的读取' },
+  'callConnection.readPlaceholder': { en: 'Choose an approved read', zh: '请选择一个已批准的读取' },
+  'callConnection.forbidden': { en: 'You cannot see read configurations. Ask an integration administrator.', zh: '你看不到读取配置，请联系集成管理员。' },
+  'callConnection.listEmpty': {
+    en: 'This workspace has no approved read of a database yet. Add one in the data workbench and approve it first.',
+    zh: '这个工作区还没有已批准的数据库读取。请先在数据工厂里新建并批准一个。',
+  },
+  'callConnection.listError': { en: 'The list of reads did not load. Try again.', zh: '读取列表暂时没取到，可以再试一次。' },
+  'callConnection.retry': { en: 'Try again', zh: '再试一次' },
+  'callConnection.selectedKept': { en: 'The selected read', zh: '已选择的读取' },
+  'callConnection.keyLabel': { en: 'Number', zh: '编号' },
+  'callConnection.keyModeLiteral': { en: 'Type it in', zh: '直接填写' },
+  'callConnection.keyModeReference': { en: 'Use an earlier step\'s result', zh: '用前面步骤的结果' },
+  'callConnection.stepNameLabel': { en: 'Step name', zh: '步骤名' },
+  'callConnection.stepNameHint': { en: 'Later steps can use this name to take this step\'s result. Start with a letter; at most 32 letters, digits or underscores.', zh: '后面的步骤可以用这个名字取这一步的结果。以字母开头，最长 32 位，只含字母、数字和下划线。' },
+  'callConnection.intervalHint': { en: 'Read an external connection waits at least 15 minutes between runs. A shorter gap cannot be saved.', zh: '读取外部连接两次运行至少隔 15 分钟。间隔更短时不能保存。' },
+  'callConnection.cronHint': { en: 'On a clock schedule, runs must be at least 15 minutes apart. Once an hour is fine; every 5 minutes is not.', zh: '按钟点运行时，相邻两次至少隔 15 分钟。例如每小时一次可以，每 5 分钟一次不行。' },
+  'callConnection.modeSingle': { en: 'One record', zh: '单条' },
+  'callConnection.modeList': { en: 'A list', zh: '列表' },
+  'callConnection.rowCount': { en: 'Row count', zh: '行数' },
+  'callConnection.unnamedRead': { en: 'Unnamed read', zh: '未命名的读取' },
   'editor.gatesHint': { en: 'Read only: the switches and gates this draft touches.', zh: '只读：列出当前草稿涉及的开关与门。' },
   'editor.gatesStateOn': { en: 'On', zh: '开' },
   'editor.gatesStateOff': { en: 'Off', zh: '关' },
@@ -1716,6 +1795,8 @@ const LABELS: Record<AutomationLabelKey, { en: string; zh: string }> = {
   },
   'runs.rerunError.integrationRunFinishedRetryUnauthorized': { en: "Re-running this execution needs the integration read permission in the rule's tenant.", zh: '重新执行此执行需要你在规则所属租户内具备集成读取权限。' },
   'runs.rerunError.runIntegrationJobRetryUnauthorized': { en: "Re-running this execution needs the job permission in the rule's tenant, or it could not be checked.", zh: '重新执行此执行需要你在规则所属租户内具备运行任务的权限，或权限无法校验。' },
+  'runs.rerunError.callConnectionDisabled': { en: 'Calling a connection from an automation is turned off on this deployment, so this execution cannot be re-run.', zh: '本部署未开启自动化调用连接，无法重新执行此执行。' },
+  'runs.rerunError.callConnectionUserUnauthorized': { en: "Re-running this execution needs your own access to the rule's connection operations, or it could not be checked.", zh: '重新执行此执行需要你本人有权使用该规则调用的连接操作，或者暂时无法核实。' },
   'runs.rerunError.adminRequired': { en: 'Re-running an execution requires admin privileges.', zh: '重新执行需要管理员权限。' },
   'runs.rerunError.generic': { en: 'Re-run failed.', zh: '重新执行失败。' },
   'resultWriteback.title': { en: 'Approval-result writeback (optional)', zh: '审批结果写回（可选）' },
@@ -1880,6 +1961,119 @@ export function automationStepOutputView(output: unknown, isZh: boolean): Automa
   return { reason: automationLabel(key, isZh), output: Object.keys(rest).length > 0 ? rest : null }
 }
 
+export function callConnectionUnlistedText(count: number, isZh: boolean): string {
+  return isZh
+    ? `有 ${count} 条已批准的读取对不上系统种类，没有列出来。`
+    : `${count} approved reads did not match a system kind and are not listed.`
+}
+
+export function callConnectionReferenceChoiceLabel(stepName: string, column: string | null, isZh: boolean): string {
+  if (column === null) {
+    const rows = automationLabel('callConnection.rowCount', isZh)
+    return isZh ? `${stepName} 的${rows}` : `${rows} of ${stepName}`
+  }
+  return isZh ? `${stepName} 的「${column}」` : `${stepName}: ${column}`
+}
+
+/** One line for a step. No internal ids. The fallback is the action name alone. */
+export function callConnectionSummaryText(objectLabel: string, isZh: boolean): string {
+  const label = automationActionTypeLabel('call_connection', isZh)
+  const name = objectLabel.trim()
+  if (!name) return label
+  return isZh ? `${label}：${name}` : `${label}: ${name}`
+}
+
+/** Everyday save-block copy. `index` is 0-based; null for a reason about the whole rule. */
+export function callConnectionBlockText(code: string, index: number | null, isZh: boolean): string {
+  const step = index === null ? '' : (isZh ? `动作 ${index + 1}：` : `Action ${index + 1}: `)
+  const zh = isZh
+  switch (code) {
+    case 'switch_off':
+      return zh
+        ? '本部署没有开启「读取外部连接」，带这个动作的规则不能保存。'
+        : 'This deployment has not enabled reading an external connection, so a rule that has it cannot be saved.'
+    case 'step_outputs':
+      return zh
+        ? '本部署没有开步骤结果。请去掉步骤名，也不要用前面步骤的结果当编号。'
+        : 'Step results are off on this deployment. Remove the step name, and do not fill the number from an earlier step.'
+    case 'trigger_type':
+      return zh
+        ? '「读取外部连接」只能用在按钟点或按间隔的定时触发上。'
+        : 'Read an external connection only runs on a clock schedule or a timed interval.'
+    case 'too_often_interval':
+      return zh
+        ? '读取外部连接两次运行至少隔 15 分钟。请把间隔改到 15 分钟或更长。'
+        : 'Read an external connection must wait at least 15 minutes between runs. Set the interval to 15 minutes or more.'
+    case 'too_often_cron':
+      return zh
+        ? '按钟点运行时，相邻两次至少隔 15 分钟。请改成更疏的钟点。'
+        : 'On a clock schedule, runs must be at least 15 minutes apart. Choose a sparser clock.'
+    case 'cron':
+      return zh
+        ? '钟点需要写成 5 段，现在这组不能用。'
+        : 'The clock needs five fields. This one cannot be used.'
+    case 'timezone':
+      return zh
+        ? '按钟点运行需要一个有效的时区。'
+        : 'A clock schedule needs a valid time zone.'
+    case 'conditions':
+      return zh
+        ? '带「读取外部连接」的规则不能设置条件。定时触发没有记录可判断，请去掉所有条件。'
+        : 'A rule that reads an external connection cannot have conditions. A schedule has no record to test, so remove every condition.'
+    case 'nested':
+      return zh
+        ? '「读取外部连接」只能放在最外层，不能放进分支里。'
+        : 'Read an external connection can only stand at the top level, not inside a branch.'
+    case 'pair':
+      return zh
+        ? '规则的第一个动作也必须是「读取外部连接」。'
+        : 'The first action of the rule must also be Read an external connection.'
+    case 'max':
+      return zh
+        ? '一条规则最多 8 个「读取外部连接」。'
+        : 'A rule can have at most 8 Read an external connection actions.'
+    case 'suspending':
+      return zh
+        ? '「读取外部连接」不能和发起审批、等待回调放在同一条规则里。'
+        : 'Read an external connection cannot share a rule with start approval or wait for callback.'
+    case 'foreign_steps':
+      return step + (zh
+        ? '只有「读取外部连接」的编号能用前面步骤的结果。请从其他动作里去掉这种引用。'
+        : 'only the number on Read an external connection can use an earlier step. Remove that from the other actions.')
+    case 'key_required':
+      return step + (zh ? '单条读取必须填写编号。' : 'a single-record read must have a number.')
+    case 'key_unused':
+      return step + (zh ? '这个读取不用填编号，请留空。' : 'this read does not use a number. Leave it empty.')
+    case 'key_plain':
+      return step + (zh ? '编号请填 1 到 128 个字，不要带控制字符。' : 'the number must be 1 to 128 characters, with no control characters.')
+    case 'key_reference':
+    case 'key_type':
+      return step + (zh ? '用前面步骤的结果时，整段必须是那一步的某一列，或那一步的行数。' : 'a value taken from an earlier step must be exactly one column of that step, or that step\'s row count.')
+    case 'step_key':
+      return step + (zh ? '步骤名要以字母开头，后面只含字母、数字和下划线，最长 32 位。' : 'the step name must start with a letter, then only letters, digits or underscores, at most 32 characters.')
+    case 'step_key_duplicate':
+      return step + (zh ? '这个步骤名和规则里另一个步骤重了。' : 'this step name is already used by another step in the rule.')
+    case 'step_key_invalid':
+      return step + (zh ? '这个步骤名不能用。请换一个以字母开头的名字。' : 'this step name cannot be used. Pick another name that starts with a letter.')
+    case 'forward':
+      return step + (zh ? '编号只能用更前面步骤的结果。' : 'the number can only use the result of an earlier step.')
+    case 'ref_unknown':
+      return step + (zh ? '编号用到的步骤或列不存在。' : 'the number names a step or a column that does not exist.')
+    case 'ref_self':
+      return step + (zh ? '不能用自己这一步的结果。' : 'a step cannot use its own result.')
+    case 'foreign_step_key':
+      return step + (zh ? '只有「读取外部连接」可以填写步骤名。' : 'only Read an external connection can have a step name.')
+    case 'choose_read':
+    case 'config_id':
+    case 'not_object':
+    case 'kind':
+    case 'operation_required':
+      return step + (zh ? '请选择一个已批准的读取。' : 'choose an approved read.')
+    default:
+      return step + (zh ? '这一步的填写无法保存，请重新选择读取并检查编号。' : 'this step cannot be saved. Choose the read again and check the number.')
+  }
+}
+
 export function automationActionTypeLabel(type: AutomationActionType | UnknownAutomationString, isZh: boolean): string {
   switch (type) {
     case 'update_record':
@@ -1917,6 +2111,8 @@ export function automationActionTypeLabel(type: AutomationActionType | UnknownAu
     case 'run_integration_job':
       // R-69 1b-iii: dry run only (the save refuses any apply mode).
       return isZh ? '运行集成任务（仅预演）' : 'Run integration job (dry run)'
+    case 'call_connection':
+      return isZh ? '读取外部连接' : 'Read an external connection'
     case 'update_field':
       return isZh ? '更新字段值' : 'Update field value'
     default:

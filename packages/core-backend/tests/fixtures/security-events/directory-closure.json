@@ -1432,6 +1432,14 @@
       "57a6ac753aa534e88bb7abf3d236f76e76c84c0289c2e9be1b45dffdb5552ecf"
     ],
     [
+      "scripts/ops/r90/yida/yida-mode.mjs",
+      "<non-literal>",
+      "dynamic-import",
+      "false",
+      "ops",
+      "0bd2fcd70224fe7cdf386c1d03b1f6cda5bbe49cd0912fafdb23c1d877b44e9b"
+    ],
+    [
       "scripts/ops/run-sealed-export-s2-sqlserver-evidence.cjs",
       "createRequire",
       "loader-reference",
@@ -3186,6 +3194,22 @@
     },
     {
       "file": "packages/core-backend/src/directory/directory-sync-scheduler.ts",
+      "symbol": "runScheduledSync",
+      "category": "warning-or-error",
+      "ordinal": 1,
+      "sha256": "b539a552604e4382f269bafc95372ca7f41a3dec790e92c2eba9aa04e4d27d12",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/directory/directory-sync-scheduler.ts",
+      "symbol": "scheduleHandler",
+      "category": "warning-or-error",
+      "ordinal": 1,
+      "sha256": "b2fa6668d594e45225e9fdfdad1a28a9fa0d3828cb138b7007cd47455d8457ad",
+      "coverage": "adapter_ready_callsite_pending"
+    },
+    {
+      "file": "packages/core-backend/src/directory/directory-sync-scheduler.ts",
       "symbol": "applySchedule",
       "category": "warning-or-error",
       "ordinal": 1,
@@ -3600,10 +3624,26 @@
     },
     {
       "file": "packages/core-backend/src/multitable/attachment-orphan-retention.ts",
+      "symbol": "purgeClaimedDraft",
+      "category": "warning-or-error",
+      "ordinal": 1,
+      "sha256": "23db80f4d20dee4a1505dec673db55e544513959e51af52f21628cf16db65b36",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/multitable/attachment-orphan-retention.ts",
+      "symbol": "purgeClaimedDraft",
+      "category": "warning-or-error",
+      "ordinal": 2,
+      "sha256": "9a0b1db4cb9af22398ce42bb6ace5d11c121861f57cc9a03b92af99387944a4c",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/multitable/attachment-orphan-retention.ts",
       "symbol": "cleanupOrphanMultitableAttachments",
       "category": "warning-or-error",
       "ordinal": 1,
-      "sha256": "d0a41d4d652534d495e844af7d39819281ad4735d6d3cfd00d6e1a921dec87fa",
+      "sha256": "179cd9e41bd305b332160df8ff863fadf432191cf69e4bc5a33c4a70d03fbefc",
       "coverage": "pending_other_source"
     },
     {
@@ -3617,30 +3657,6 @@
     {
       "file": "packages/core-backend/src/multitable/attachment-orphan-retention.ts",
       "symbol": "cleanupOrphanMultitableAttachments",
-      "category": "warning-or-error",
-      "ordinal": 3,
-      "sha256": "e2e851891f7777933d7c0b691db7c63a06a7a2977e7933e06a928990b1964e29",
-      "coverage": "pending_other_source"
-    },
-    {
-      "file": "packages/core-backend/src/multitable/attachment-orphan-retention.ts",
-      "symbol": "cleanupOrphanMultitableAttachmentsWithSourcePinGuard",
-      "category": "warning-or-error",
-      "ordinal": 1,
-      "sha256": "f8d6f992be21ad4c2c31fd41d74aa9ebd764e97ad59ea5e780e400bd05046b05",
-      "coverage": "pending_other_source"
-    },
-    {
-      "file": "packages/core-backend/src/multitable/attachment-orphan-retention.ts",
-      "symbol": "cleanupOrphanMultitableAttachmentsWithSourcePinGuard",
-      "category": "warning-or-error",
-      "ordinal": 2,
-      "sha256": "7ea78afcb3858f6a6e01684bdf208ec42e8b2cec8d544c8878b03eaec62fe99d",
-      "coverage": "pending_other_source"
-    },
-    {
-      "file": "packages/core-backend/src/multitable/attachment-orphan-retention.ts",
-      "symbol": "cleanupOrphanMultitableAttachmentsWithSourcePinGuard",
       "category": "warning-or-error",
       "ordinal": 3,
       "sha256": "e2e851891f7777933d7c0b691db7c63a06a7a2977e7933e06a928990b1964e29",
@@ -3771,7 +3787,7 @@
       "symbol": "resolveIntegrationRunPrincipal",
       "category": "warning-or-error",
       "ordinal": 1,
-      "sha256": "c8c0da5698e7109e7eca39ebb1161e1b4318bef2b67820b88f2f4e7e3fdb26d8",
+      "sha256": "6c3e3b4d50fd2077303c4923be2c57da1f32acce4226068da7e1ccc858623aaa",
       "coverage": "pending_other_source"
     },
     {
@@ -3963,7 +3979,7 @@
       "symbol": "deps",
       "category": "warning-or-error",
       "ordinal": 1,
-      "sha256": "a9045667449d1fc152c9896a8edca68e1c17ddb73b2391a685c83220822dfe58",
+      "sha256": "cffd74a113ea8e8d0d0dcb66ecb681adbe72acc6e50be36116898f33c589d3b9",
       "coverage": "pending_other_source"
     },
     {
@@ -4115,7 +4131,7 @@
       "symbol": "readRunIntegrationJobEditorAuthority",
       "category": "warning-or-error",
       "ordinal": 1,
-      "sha256": "939e8e2cbb81e4fe2fbf759a76c1d8580c2fe8a0263702b780a58dcc418ce8ce",
+      "sha256": "7350dbc291cc71daf85ba86ee1c65343db6bebb5f2f427a34a23f8e6cf94f399",
       "coverage": "pending_other_source"
     },
     {
@@ -5761,10 +5777,18 @@
     },
     {
       "file": "packages/core-backend/src/routes/admin-directory.ts",
+      "symbol": "auditSourceCommand",
+      "category": "audit-call",
+      "ordinal": 1,
+      "sha256": "302f4dec6b0739633f7e3810d634f639f023e5d4d8a5069920212bb6f7aaa480",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/routes/admin-directory.ts",
       "symbol": "adminDirectoryRouter",
       "category": "audit-call",
       "ordinal": 4,
-      "sha256": "13e6f7877fbffd4c9ece5b06618e446554f871da6fd0eda95253befcecbbb572",
+      "sha256": "e8ea2e40054a1c147daa92081a12e726867300d4820d4647682a3d9237ab56dd",
       "coverage": "pending_other_source"
     },
     {
@@ -5772,7 +5796,7 @@
       "symbol": "adminDirectoryRouter",
       "category": "audit-call",
       "ordinal": 5,
-      "sha256": "aff28916abac17a4a692a43a296eee687803c2945044835eeb066fd0e6c08179",
+      "sha256": "13e6f7877fbffd4c9ece5b06618e446554f871da6fd0eda95253befcecbbb572",
       "coverage": "pending_other_source"
     },
     {
@@ -5780,7 +5804,7 @@
       "symbol": "adminDirectoryRouter",
       "category": "audit-call",
       "ordinal": 6,
-      "sha256": "1d5ed151f74b180ae32b20cd847927a489d02feb7d84a14a9f7e5c0a85c57f4e",
+      "sha256": "aff28916abac17a4a692a43a296eee687803c2945044835eeb066fd0e6c08179",
       "coverage": "pending_other_source"
     },
     {
@@ -5788,7 +5812,7 @@
       "symbol": "adminDirectoryRouter",
       "category": "audit-call",
       "ordinal": 7,
-      "sha256": "1a4d8439f34e7e84ec2b338fde9de1674f4ff1447a5cbfca84b1496edc44124a",
+      "sha256": "1d5ed151f74b180ae32b20cd847927a489d02feb7d84a14a9f7e5c0a85c57f4e",
       "coverage": "pending_other_source"
     },
     {
@@ -5796,7 +5820,7 @@
       "symbol": "adminDirectoryRouter",
       "category": "audit-call",
       "ordinal": 8,
-      "sha256": "7745c66931afdad7f51352febc123bbb65660dccf53696fdb134d306a2f55818",
+      "sha256": "1a4d8439f34e7e84ec2b338fde9de1674f4ff1447a5cbfca84b1496edc44124a",
       "coverage": "pending_other_source"
     },
     {
@@ -5804,7 +5828,7 @@
       "symbol": "adminDirectoryRouter",
       "category": "audit-call",
       "ordinal": 9,
-      "sha256": "8582109524732d3a6474f4dc8241539e8ebb5b88673021c0740ec90f4c27d7c3",
+      "sha256": "7745c66931afdad7f51352febc123bbb65660dccf53696fdb134d306a2f55818",
       "coverage": "pending_other_source"
     },
     {
@@ -5812,7 +5836,7 @@
       "symbol": "adminDirectoryRouter",
       "category": "audit-call",
       "ordinal": 10,
-      "sha256": "40174da39f5df3b642fa423f97d0056f13e6f64d06c8ac9a320c505cd958f4d5",
+      "sha256": "8582109524732d3a6474f4dc8241539e8ebb5b88673021c0740ec90f4c27d7c3",
       "coverage": "pending_other_source"
     },
     {
@@ -5820,7 +5844,7 @@
       "symbol": "adminDirectoryRouter",
       "category": "audit-call",
       "ordinal": 11,
-      "sha256": "1adee2c2ab2da22d104755e8120f7398787a33794a41e9329428e01e21d6113a",
+      "sha256": "40174da39f5df3b642fa423f97d0056f13e6f64d06c8ac9a320c505cd958f4d5",
       "coverage": "pending_other_source"
     },
     {
@@ -5828,7 +5852,7 @@
       "symbol": "adminDirectoryRouter",
       "category": "audit-call",
       "ordinal": 12,
-      "sha256": "69b0d838b1065356872aeb43529676b618c2890eea1e2faabaac988691157629",
+      "sha256": "1adee2c2ab2da22d104755e8120f7398787a33794a41e9329428e01e21d6113a",
       "coverage": "pending_other_source"
     },
     {
@@ -5836,7 +5860,7 @@
       "symbol": "adminDirectoryRouter",
       "category": "audit-call",
       "ordinal": 13,
-      "sha256": "1ed6d9a16b369fccee211feacb0ce446990eca7f188b16da409bd72c9841056e",
+      "sha256": "69b0d838b1065356872aeb43529676b618c2890eea1e2faabaac988691157629",
       "coverage": "pending_other_source"
     },
     {
@@ -5844,7 +5868,7 @@
       "symbol": "adminDirectoryRouter",
       "category": "audit-call",
       "ordinal": 14,
-      "sha256": "c64fc69e41afe79e97772c0ef94ef3e91aedb3b9dbb5363cbb3cd50c6f24bdd4",
+      "sha256": "1ed6d9a16b369fccee211feacb0ce446990eca7f188b16da409bd72c9841056e",
       "coverage": "pending_other_source"
     },
     {
@@ -5852,6 +5876,14 @@
       "symbol": "adminDirectoryRouter",
       "category": "audit-call",
       "ordinal": 15,
+      "sha256": "c64fc69e41afe79e97772c0ef94ef3e91aedb3b9dbb5363cbb3cd50c6f24bdd4",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/routes/admin-directory.ts",
+      "symbol": "adminDirectoryRouter",
+      "category": "audit-call",
+      "ordinal": 16,
       "sha256": "c31d276fe7d9bb38c974bf01d8489e542c78dd6de9b0da6a3453137c57872753",
       "coverage": "pending_other_source"
     },
@@ -5893,6 +5925,38 @@
       "category": "audit-call",
       "ordinal": 2,
       "sha256": "54939dba149f020dd1d4004bb2815106e20c1c1d965cc8350dcb59164c452901",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/routes/admin-orgs.ts",
+      "symbol": "<module>",
+      "category": "audit-reference",
+      "ordinal": 1,
+      "sha256": "c46c39f1cf9be62a7abbb6c03051558600daac5bd5753e67690f4c761faa2448",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/routes/admin-orgs.ts",
+      "symbol": "runStatusCommand",
+      "category": "audit-call",
+      "ordinal": 1,
+      "sha256": "a20102fa397cd9da485c58ee3aba33843091bed08cb425dd21c14f53a351121f",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/routes/admin-orgs.ts",
+      "symbol": "adminOrgsRouter",
+      "category": "audit-call",
+      "ordinal": 1,
+      "sha256": "03af7186f4435e0728f27051cf395b99e6e2e815a499e7296fec010a56c5b2fe",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/routes/admin-orgs.ts",
+      "symbol": "adminOrgsRouter",
+      "category": "audit-call",
+      "ordinal": 2,
+      "sha256": "021a796557e07fdeabadcf4c58809250246ca01c59329b29d775d631372ddba4",
       "coverage": "pending_other_source"
     },
     {

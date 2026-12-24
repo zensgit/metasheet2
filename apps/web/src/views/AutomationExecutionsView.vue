@@ -202,6 +202,7 @@ import type { AutomationActionType, AutomationRunView, AutomationRunStepView, Wo
 import { automationActionTypeLabel, automationLabel, automationStatusLabel, automationStepErrorText, automationStepOutputView, type AutomationLabelKey, type AutomationStepOutputView } from '../multitable/utils/meta-automation-labels'
 import { redactString, redactValue, summarizeStepError, summarizeStepOutput } from '../multitable/utils/automation-log-redact'
 import { formatBusinessTimestamp } from '../multitable/utils/business-timezone'
+import { CALL_CONNECTION_ACTION_TYPE, callConnectionStepText, isConnectionStepType, looksLikeCallConnectionOutput } from '../multitable/callConnectionStepView'
 import { RUN_INTEGRATION_JOB_ACTION_TYPE, runIntegrationJobStepView, type RunIntegrationJobStepView } from '../multitable/runIntegrationJobAuthoring'
 import StatusTag from '../components/status/StatusTag.vue'
 import EmptyState from '../components/status/EmptyState.vue'
@@ -284,13 +285,14 @@ function stepOutputView(step: AutomationRunStepView): AutomationStepOutputView {
   // R-69 1b-iii (I4 verifier F1): run_integration_job reads as a values-free sentence, exactly as in the rule's
   // run log; its output JSON is never rendered raw (each unit's scopeKey carries the tenant id).
   if (isRunIntegrationJobStep(step)) return { reason: rijStepView(step)?.text ?? null, output: null }
+  if (isCallConnectionStep(step)) return { reason: callConnectionStepText(step.result, isZh.value), output: null }
   return automationStepOutputView(step.result, isZh.value)
 }
 // 客户反馈 2026-10-21 item 1 follow-up: same step-error text as the rule's run log (no raw user ids from legacy
 // DingTalk errors; zh shows the count sentence alone).
 function stepErrorText(step: AutomationRunStepView): string {
   // R-69 1b-iii: the executor's error line repeats the outcome/reason codes in English; the sentence says it.
-  if (rijStepView(step)) return ''
+  if (rijStepView(step) || (isCallConnectionStep(step) && callConnectionStepText(step.result, isZh.value))) return ''
   return summarizeStepError(automationStepErrorText(step.error, step.result, isZh.value))
 }
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -303,19 +305,23 @@ function asRecord(value: unknown): Record<string, unknown> | null {
  * a `units` array (automation-executor.ts aggregateRunIntegrationJobUnits), so a result with one is treated the same.
  */
 function isRunIntegrationJobStep(step: AutomationRunStepView): boolean {
-  if (/^\d+$/.test(step.stepKey)) {
-    const actions = asRecord(detail.value?.ruleSnapshot)?.actions
-    const action = Array.isArray(actions) ? asRecord(actions[Number(step.stepKey)]) : null
-    if (action?.type === RUN_INTEGRATION_JOB_ACTION_TYPE) return true
-  }
-  return Array.isArray(asRecord(step.result)?.units)
+  return snapshotActionType(step) === RUN_INTEGRATION_JOB_ACTION_TYPE || Array.isArray(asRecord(step.result)?.units)
+}
+function snapshotActionType(step: AutomationRunStepView): unknown {
+  if (!/^\d+$/.test(step.stepKey)) return undefined
+  const actions = asRecord(detail.value?.ruleSnapshot)?.actions
+  return Array.isArray(actions) ? asRecord(actions[Number(step.stepKey)])?.type : undefined
+}
+/** iPaaS S3-b2: also top-level only, with the same floor for a missing snapshot. */
+function isCallConnectionStep(step: AutomationRunStepView): boolean {
+  return isConnectionStepType(snapshotActionType(step)) || looksLikeCallConnectionOutput(step.result)
 }
 function rijStepView(step: AutomationRunStepView): RunIntegrationJobStepView | null {
   if (!isRunIntegrationJobStep(step)) return null
   return runIntegrationJobStepView(step.result, isZh.value)
 }
 /**
- * The persisted run_integration_job config carries the server-stamped `binding` (creator principal id + tenant id).
+ * The persisted run_integration_job / call_connection config carries the server-stamped `binding` (creator principal id + tenant id).
  * The snapshot pane shows it as a fixed marker; every other part of the snapshot is rendered as before.
  */
 function ruleSnapshotForDisplay(snapshot: unknown): unknown {
@@ -326,7 +332,8 @@ function ruleSnapshotForDisplay(snapshot: unknown): unknown {
     actions: rule.actions.map((entry) => {
       const action = asRecord(entry)
       const config = asRecord(action?.config)
-      if (!action || action.type !== RUN_INTEGRATION_JOB_ACTION_TYPE || !config || !('binding' in config)) return entry
+      const bound = action?.type === RUN_INTEGRATION_JOB_ACTION_TYPE || action?.type === CALL_CONNECTION_ACTION_TYPE
+      if (!action || !bound || !config || !('binding' in config)) return entry
       return { ...action, config: { ...config, binding: RUN_INTEGRATION_JOB_BINDING_MARKER } }
     }),
   }
@@ -505,6 +512,9 @@ const RERUN_ERROR_LABELS: Record<string, AutomationLabelKey> = {
   INTEGRATION_RUN_FINISHED_RETRY_CREATOR_UNAUTHORIZED: 'runs.rerunError.integrationRunFinishedCreatorUnauthorized',
   INTEGRATION_RUN_FINISHED_RETRY_UNAUTHORIZED: 'runs.rerunError.integrationRunFinishedRetryUnauthorized',
   RUN_INTEGRATION_JOB_RETRY_UNAUTHORIZED: 'runs.rerunError.runIntegrationJobRetryUnauthorized',
+  // iPaaS S3-a1: items 16-17 of the enumeration below.
+  CALL_CONNECTION_DISABLED: 'runs.rerunError.callConnectionDisabled',
+  CALL_CONNECTION_USER_UNAUTHORIZED: 'runs.rerunError.callConnectionUserUnauthorized',
   // Round-2 B5 — the route guard's 403 body is `{ error: 'AccessDenied', code: 'ADMIN_REQUIRED',
   // message: '<English>' }` (routes/automation.ts:793 requireAdminRole). The SHARED normalizer
   // (multitable/api/client.ts normalizeApiErrorPayload) only reads a top-level `code` when `error`
@@ -586,7 +596,11 @@ function mapRerunError(err: unknown): string {
  *      authority in the rule's tenant (a live server read; `isAdmin` says nothing about a tenant).
  *  15. 409 RUN_INTEGRATION_JOB_RETRY_UNAUTHORIZED  R2 — the re-running admin lacks the job authority in the
  *      rule's tenant, or it could not be checked (a live server read).
- *      12-15: nothing runs or is recorded and the first-retry marker is not spent.
+ *  16. 409 CALL_CONNECTION_DISABLED  iPaaS S3-a1 — the rule calls a connection while
+ *      INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED is not 'true' (a deployment switch, not on the run view).
+ *  17. 409 CALL_CONNECTION_USER_UNAUTHORIZED  S3-a1 — the re-running admin may not use one of the rule's connection
+ *      operations in the rule's tenant, or it could not be checked (a live server read).
+ *      12-17: nothing runs or is recorded and the first-retry marker is not spent.
  *  (400 CONFIRM_SIDE_EFFECTS_REQUIRED is not a row property — this client always sends the flag;
  *   403 ADMIN_REQUIRED is mirrored by `isAdmin`, an approximation — see the B4 disclosure.)
  */
@@ -642,7 +656,7 @@ const RERUN_LEAF_TYPES: Record<Exclude<AutomationActionType, 'condition_branch' 
   update_record: true, create_record: true, send_webhook: true, send_notification: true,
   start_approval: true, send_email: true, send_dingtalk_group_message: true,
   send_dingtalk_person_message: true, send_dingtalk_approval_card: true, delete_record: true,
-  lock_record: true, wait_for_callback: true, write_approval_form_values: true,
+  lock_record: true, wait_for_callback: true, write_approval_form_values: true, call_connection: true,
   // R-69 1b-iii: a top-level leaf; a re-run lists it like any other action (it re-runs the dry run only).
   run_integration_job: true,
   notify: true, update_field: true,

@@ -1474,6 +1474,7 @@ async function testDiscoveryRoutes() {
   const dataSourceMetadata = res.body.data.find((adapter) => adapter.kind === 'data-source:sql-readonly')
   assert.equal(dataSourceMetadata.label, 'Read-only SQL data source')
   assert.equal(dataSourceMetadata.advanced, true)
+  assert.equal(dataSourceMetadata.readSetup, 'sql_table')
   assert.deepEqual(dataSourceMetadata.roles, ['source'], 'data-source:sql-readonly is source-only (NOT source/target/bidirectional)')
   assert.deepEqual(dataSourceMetadata.supports, ['testConnection', 'listObjects', 'getSchema', 'read'], 'data-source:sql-readonly supports has no upsert')
   assert.equal(dataSourceMetadata.supports.includes('upsert'), false, 'data-source:sql-readonly never advertises upsert')
