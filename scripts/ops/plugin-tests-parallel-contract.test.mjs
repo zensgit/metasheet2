@@ -559,7 +559,12 @@ function assertParallelWorkflow(doc) {
         const callConnectionAddition = '  tests/integration/multitable-automation-call-connection-realdb.test.ts \\\n'
         assert.equal(step.run.split(callConnectionAddition).length - 1, 1, 'call_connection real-DB suite must run exactly once')
         assert.ok(step.run.includes(runJobAddition + callConnectionAddition), 'Keep the call_connection suite right after the run_integration_job suite')
-        step.run = step.run.replace(leaseAddition, '').replace(runJobAddition, '').replace(callConnectionAddition, '')
+        // iPaaS C3: the shared data source real-DB suite, right after the data-source re-seal suite.
+        const sharedTargetAddition = '  tests/integration/data-source-shared-target-realdb.test.ts \\\n'
+        const sharedTargetPredecessor = '  tests/integration/data-source-reseal-load-failed-realdb.test.ts \\\n'
+        assert.equal(step.run.split(sharedTargetAddition).length - 1, 1, 'shared data source real-DB suite must run exactly once')
+        assert.ok(step.run.includes(sharedTargetPredecessor + sharedTargetAddition), 'Keep the shared data source suite right after the re-seal suite')
+        step.run = step.run.replace(leaseAddition, '').replace(runJobAddition, '').replace(callConnectionAddition, '').replace(sharedTargetAddition, '')
       }
       if (suite === 'runtime-db' && step.id === lockProtocolStepId) {
         const tail = `  --reporter=verbose${lockProtocolJsonReporter}\n${lockProtocolZeroSkipLine}`
