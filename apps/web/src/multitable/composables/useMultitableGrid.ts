@@ -948,13 +948,15 @@ export function useMultitableGrid(opts: {
   // The grouping of the most recent setGroupFields call — what every overlapping edit re-asserts once it settles.
   let newestGroupEdit: string[] = []
   // What the view named here stores, as last read or last accepted by the server: a hide-column / grouping edit that
-  // was not saved goes back to it (canSaveViewState).
-  let storedViewState: { viewId: string; hiddenFieldIds: string[]; groupFieldIds: string[] } | null = null
+  // was not saved goes back to it (canSaveViewState). Every load installs a NEW object, so an answer that arrives after
+  // one (another view, another account, personal mode, a plain reload) finds its own gone and leaves the screen alone.
+  // `hiddenEdit`: the number of the newest hide-column edit `hiddenFieldIds` contains.
+  let storedViewState: { viewId: string; hiddenFieldIds: string[]; groupFieldIds: string[]; hiddenEdit: number } | null = null
   // The latest grouping / hide-column edit sent for each view: an older one that fails is not reported, because the
   // newer one sends the whole list again. Per view, so an edit made after a switch is not taken for it.
   const latestGroupEdits = new Map<string, string[]>()
-  // `open`: not answered yet. A read that went out before the answer may not contain the edit (syncFromView).
-  const latestHiddenEdits = new Map<string, { sent: string[]; personal: boolean; identity: GridWriteIdentity; open: boolean }>()
+  const latestHiddenEdits = new Map<string, { failed: boolean }>()
+  let hiddenEdits = 0
   const groupFieldId = computed<string | null>(() => groupFieldIds.value[0] ?? null)
   // Ordered, de-referenced group fields (drops ids that no longer resolve to a loaded field).
   const groupFields = computed(() =>
@@ -1081,8 +1083,6 @@ export function useMultitableGrid(opts: {
       loadIdentity = readGridWriteIdentity()
       const ahead = [...unsettledWrites].filter(write => write.viewId === vid)
       const overtook = { sort: ahead.some(write => write.sort), filter: ahead.some(write => write.filter) }
-      const hiddenEditAtRead = vid ? latestHiddenEdits.get(vid) : undefined
-      const hiddenOpenAtRead = hiddenEditAtRead?.open === true
       const current = () => isCurrentRequest() && contextId === rangeContextId
         && sameGridWriteIdentity(loadIdentity, readGridWriteIdentity())
         && (!reload || (conflict.value === reload.conflict && sameGridWriteIdentity(loadIdentity, rowsIdentity)))
@@ -1148,9 +1148,7 @@ export function useMultitableGrid(opts: {
       // No view ⇒ the server applied no sort/filter/hidden columns/grouping, so the grid must not claim any
       // (客户反馈 2026-09-24 #5). It stays "not known" too (no baseline, no viewStateLoadedFor): with no view to
       // compare against, nothing may be persisted.
-      if (data.view) syncFromView(data.view, vid || undefined, loadIdentity, {
-        ...overtook, hidden: hiddenOpenAtRead || (!!vid && latestHiddenEdits.get(vid) !== hiddenEditAtRead),
-      })
+      if (data.view) syncFromView(data.view, vid || undefined, loadIdentity, overtook)
       else resetViewState()
       if (contextId === rangeContextId) loadedRangeContextId = contextId
       return current
@@ -1398,8 +1396,8 @@ export function useMultitableGrid(opts: {
   // Edits staged in the toolbar on this same view, by the same account, stay staged per facet over the rules just read.
   // `overtook`: the facets a write was still carrying when this read went out (SORT_FILTER_WRITE_WAIT_MS), so what was
   // read may be about to change. A staged edit of such a facet stays staged and is sent on 应用 whatever was read; else
-  // undoing the write would look like no change. `hidden`: a hide-column edit was open, or made, while this was read.
-  function syncFromView(view: { id?: string; filterInfo?: Record<string, unknown>; sortInfo?: Record<string, unknown>; hiddenFieldIds?: string[]; fieldOrder?: string[] }, forViewId?: string, identity = readGridWriteIdentity(), overtook = { sort: false, filter: false, hidden: false }) {
+  // undoing the write would look like no change.
+  function syncFromView(view: { id?: string; filterInfo?: Record<string, unknown>; sortInfo?: Record<string, unknown>; hiddenFieldIds?: string[]; fieldOrder?: string[] }, forViewId?: string, identity = readGridWriteIdentity(), overtook = { sort: false, filter: false }) {
     const loadedViewId = typeof view.id === 'string' && view.id ? view.id : (forViewId ?? opts.viewId.value)
     const staged = stagedOn(loadedViewId)
     const before = staged && sameBinding(staged.identity, identity) ? staged : null
@@ -1427,13 +1425,7 @@ export function useMultitableGrid(opts: {
     showSortFilter(loadedSortFilter)
     // Authoritative like sort/filter (#6075 round 2): no hidden list on the loaded view ⇒ every column shown,
     // never "keep the previous view's hidden columns".
-    // Except while a hide-column edit of this same view overlaps the read, which may not contain it: the list on screen
-    // and the last accepted one both stay. Each edit sends the whole list, so the next one would undo it for good.
-    const hiddenEdit = overtook.hidden && viewStateLoadedFor === loadedViewId ? latestHiddenEdits.get(loadedViewId) : undefined
-    const keepHidden = !!hiddenEdit && hiddenEdit.personal === isPersonalConfig(loadedViewId)
-      && sameBinding(hiddenEdit.identity, identity) && storedViewState?.viewId === loadedViewId
-    if (!keepHidden) hiddenFieldIds.value = Array.isArray(view.hiddenFieldIds) ? [...view.hiddenFieldIds] : []
-    const storedHidden = keepHidden ? storedViewState!.hiddenFieldIds : [...hiddenFieldIds.value]
+    hiddenFieldIds.value = Array.isArray(view.hiddenFieldIds) ? [...view.hiddenFieldIds] : []
     // Slice 3b: capture the effective (server-resolved, personal-overlay-applied) column order for this view.
     // Only string ids are kept; membership is NOT validated here — visibleFields fail-softs stale/unknown ids.
     fieldOrder.value = Array.isArray(view.fieldOrder)
@@ -1474,7 +1466,7 @@ export function useMultitableGrid(opts: {
     // …and the column / grouping state now IS that view's too (the gate persistHiddenFields / setGroupFields use).
     viewStateLoadedFor = loadedViewId || null
     storedViewState = loadedViewId
-      ? { viewId: loadedViewId, hiddenFieldIds: storedHidden, groupFieldIds: [...groupFieldIds.value] }
+      ? { viewId: loadedViewId, hiddenFieldIds: [...hiddenFieldIds.value], groupFieldIds: [...groupFieldIds.value], hiddenEdit: 0 }
       : null
   }
 
@@ -1697,30 +1689,30 @@ export function useMultitableGrid(opts: {
     // column while the view's load is in flight or has failed would replace its stored hidden columns.
     if (viewStateLoadedFor !== vid) return
     const sent = [...hiddenFieldIds.value]
-    const personal = isPersonalConfig(vid)
-    const reportsFailure = opts.canSaveViewState?.() === true
-    const edit = { sent, personal, identity: readGridWriteIdentity(), open: true }
+    const number = ++hiddenEdits
+    const edit = { failed: false }
     latestHiddenEdits.set(vid, edit)
-    const isLatest = () => latestHiddenEdits.get(vid) === edit
-    const isShown = () => opts.viewId.value === vid && viewStateLoadedFor === vid && isPersonalConfig(vid) === personal
+    const reportsFailure = opts.canSaveViewState?.() === true
+    const stored = storedViewState
+    const showStored = () => {
+      if (stored && storedViewState === stored && opts.viewId.value === vid && viewStateLoadedFor === vid) hiddenFieldIds.value = [...stored.hiddenFieldIds]
+    }
     try {
-      // Queued behind the view's other writes in flight, like grouping: each edit sends the whole list, so they must
-      // reach the server, and answer, in the order they were made.
-      await enqueueSortFilterWrite(vid, () => persistViewConfig(vid, { hiddenFieldIds: sent }, checkSession, personal))
-      edit.open = false
-      if (storedViewState?.viewId === vid) storedViewState.hiddenFieldIds = [...sent]
-      // The view was left and opened again meanwhile, and that read was answered from before this write.
-      if (isLatest() && isShown() && JSON.stringify(hiddenFieldIds.value) !== JSON.stringify(sent)) hiddenFieldIds.value = [...sent]
+      await persistViewConfig(vid, { hiddenFieldIds: sent }, checkSession)
+      if (stored && number > stored.hiddenEdit) {
+        stored.hiddenEdit = number
+        stored.hiddenFieldIds = sent
+        // The newest edit was refused before this older one was answered: this is what the view stores now.
+        if (latestHiddenEdits.get(vid)?.failed) showStored()
+      }
     } catch (e) {
-      edit.open = false
       // Not saved. A viewer without view management keeps the local list (silent — will retry on next toggle).
       if ((e as { code?: string })?.code === 'SESSION_CHANGED' || !reportsFailure) return
       // A newer toggle sends the whole list again, this one included: nothing to undo or report here.
-      if (!isLatest()) return
+      if (latestHiddenEdits.get(vid) !== edit) return
+      edit.failed = true
       opts.onSortFilterWriteFailed?.(vid, 'hiddenFields')
-      if (isShown() && storedViewState?.viewId === vid) {
-        hiddenFieldIds.value = [...storedViewState.hiddenFieldIds]
-      }
+      showStored()
     }
   }
 
