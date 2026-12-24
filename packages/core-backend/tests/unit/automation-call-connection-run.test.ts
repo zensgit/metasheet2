@@ -215,6 +215,49 @@ describe('one step', () => {
     expect(reads).toHaveLength(1)
   })
 
+  describe('a read that waited for its turn', () => {
+    // As the port does it: it waits, passes the checkpoint, and only then sends; a refusal comes back as its own error.
+    let sent: number
+    let current: ConnectionCallPort | undefined
+    const late = (ms: number, meanwhile: () => void) => {
+      sent = 0
+      const clock = vi.spyOn(performance, 'now')
+      readAnswer = async ({ checkpoint }) => {
+        const now = performance.now()
+        clock.mockReturnValue(now + ms)
+        meanwhile()
+        await checkpoint().catch(() => { throw new Error('GOVERNED_ENTRY_ABORTED') })
+        sent += 1
+        return answer(ONE)
+      }
+      return clock
+    }
+
+    it.each([
+      ['nothing changed', 5_000, () => {}, 'ok'],
+      ['the creator lost the right', 5_000, () => { authority = { ok: false, reason: 'principal_unauthorized' } }, 'principal_unauthorized'],
+      ['the plugin was disabled', 0, () => { current = undefined }, 'port_inactive'],
+      ['the plugin was reloaded', 0, () => { current = { ...port } }, 'port_inactive'],
+    ] as const)('%s', async (_name, ms, meanwhile, reason) => {
+      current = port
+      const clock = late(ms, meanwhile)
+      try {
+        expect(await step(undefined, { port: () => current })).toMatchObject({ reason })
+        expect(sent).toBe(reason === 'ok' ? 1 : 0)
+      } finally { clock.mockRestore() }
+    })
+
+    it('the owner of a shared connection was disabled', async () => {
+      describeAnswer = () => described({ share: SHARE })
+      let owner: 'principal_unauthorized' | null = null
+      const clock = late(5_000, () => { owner = 'principal_unauthorized' })
+      try {
+        expect(await step(shared, { checkOwner: async () => owner })).toMatchObject({ reason: 'principal_unauthorized' })
+        expect(sent).toBe(0)
+      } finally { clock.mockRestore() }
+    })
+  })
+
   it('leaves nothing attached to the service\'s shutdown signal', async () => {
     const { signal } = new AbortController()
     const [added, removed] = [vi.spyOn(signal, 'addEventListener'), vi.spyOn(signal, 'removeEventListener')]

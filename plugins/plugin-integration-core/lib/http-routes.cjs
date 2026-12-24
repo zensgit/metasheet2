@@ -2220,9 +2220,11 @@ const {
 } = require('./connection-call-admission.cjs')
 const { connectionOwnerIdFor, resolveReadPrincipal } = require('./connection-read-principal.cjs')
 const CONFIGURED_READ_SLOTS = Symbol.for('metasheet.integration-core.configured-read-slots')
+const CONFIGURED_READ_QUEUES = Symbol.for('metasheet.integration-core.configured-read-queues')
 // How long a scheduled read waits for the read before it. Nobody is there to try again, and rules on the same clock
-// minute meet at one connection; a person's preview is told at once instead.
-const CONFIGURED_READ_WAIT_MS = 60_000
+// minute meet at one connection; a person's preview is told at once instead. Inside the 30 seconds the host gives a
+// step (CALL_CONNECTION_STEP_TIMEOUT_MS), so that a wait that ran out is reported as busy and not as a timeout.
+const CONFIGURED_READ_WAIT_MS = 20_000
 const GOVERNED_CONFIGURED_READ_OPTION_KEYS = Object.freeze(['signal', 'checkpoint', 'readPurpose', 'readRun', 'rowCap', 'grantId'])
 const GOVERNED_CONFIGURED_READ_REQUEST_KEYS = Object.freeze(['configId', 'workspaceId', 'inputs', 'rowSource'])
 
@@ -9521,21 +9523,23 @@ function requireStockPreparationAudit() {
   // the deployment is a single fork. Process-wide, because a plugin reload purges this module while a request
   // it started may still be running at the source.
   // `wait` = null: a taken slot refuses at once. Otherwise the read queues, first come first served, until its turn,
-  // CONFIGURED_READ_WAIT_MS or its own stop. A taken slot holds the turns of those waiting for it.
-  const configuredReadSlots = (globalThis[CONFIGURED_READ_SLOTS] ??= new Map())
+  // CONFIGURED_READ_WAIT_MS or its own stop. The queues are kept apart from the slots: the set of slots is shared with
+  // a version of this module from before a reload, which knows nothing of queues.
+  const configuredReadSlots = (globalThis[CONFIGURED_READ_SLOTS] ??= new Set())
+  const configuredReadQueues = (globalThis[CONFIGURED_READ_QUEUES] ??= new Map())
   async function withConfiguredReadSlot(tenantId, systemId, run, wait) {
     const slot = JSON.stringify([tenantId, systemId])
-    const waiting = configuredReadSlots.get(slot)
-    if (waiting) {
-      if (!wait || !await turnInConfiguredReadSlot(waiting, wait.signal)) {
+    const taken = configuredReadSlots.has(slot)
+    if (taken) {
+      if (!wait || !await turnInConfiguredReadSlot(slot, wait.signal)) {
         throw new HttpRouteError(409, 'CONFIGURED_READ_BUSY', 'a read of this system is already in progress')
       }
     } else {
-      configuredReadSlots.set(slot, [])
+      configuredReadSlots.add(slot)
     }
     // The slot passes straight to the next one waiting, so that no other read slips in between.
     const release = () => {
-      const next = configuredReadSlots.get(slot).shift()
+      const next = configuredReadQueues.get(slot)?.shift()
       if (next) next()
       else configuredReadSlots.delete(slot)
     }
@@ -9548,7 +9552,7 @@ function requireStockPreparationAudit() {
       },
     })
     try {
-      return await run(track, waiting !== undefined)
+      return await run(track, taken)
     } finally {
       if (sourceCall) sourceCall.then(release, release)
       else release()
@@ -9556,7 +9560,9 @@ function requireStockPreparationAudit() {
   }
 
   /** True once the slot is this read's; false when the wait ran out. A stopped caller gets its own abort error. */
-  async function turnInConfiguredReadSlot(waiting, signal) {
+  async function turnInConfiguredReadSlot(slot, signal) {
+    if (!configuredReadQueues.has(slot)) configuredReadQueues.set(slot, [])
+    const waiting = configuredReadQueues.get(slot)
     // Joins in the same turn of the event loop that saw the slot taken: after an await it could be free already.
     const turn = await new Promise((resolve) => {
       const settle = (mine) => {
