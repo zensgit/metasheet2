@@ -1129,6 +1129,20 @@
       "120ecfa2abd52659a2d1b918d8f9db7dfc7e779100cafb8c9e4749643cb2fc9f"
     ],
     [
+      "scripts/ops/data-source-upgrade-precheck.mjs",
+      "createRequire",
+      "loader-reference",
+      "<module>",
+      "020b366bee6457449d5cd1a77a497c9a90f88ebb4c7616e299ca43f2775b236a"
+    ],
+    [
+      "scripts/ops/data-source-upgrade-precheck.mjs",
+      "createRequire",
+      "loader-reference",
+      "{ Client }",
+      "c0808edd9375fc8b7c66bd984c4df7e80bef269852451416ec6a936680ba09e6"
+    ],
+    [
       "scripts/ops/fixtures/integration-k3wise/run-mock-poc-demo.mjs",
       "createRequire",
       "loader-reference",

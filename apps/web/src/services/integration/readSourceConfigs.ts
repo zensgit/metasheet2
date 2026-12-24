@@ -1,5 +1,5 @@
 import { apiFetch } from '../../utils/api'
-import type { IntegrationScope } from './workbench'
+import { fetchEveryIntegrationPage, type IntegrationScope } from './workbench'
 
 // External-API read self-service (#1709) — S3 consultant UI service layer.
 //
@@ -553,18 +553,21 @@ export function normalizeReadSourceConfigRow(value: unknown): ReadSourceConfigRo
 
 // --- API calls (consultant tier) --------------------------------------------
 
+/** The newest 100, or with `all` every one: a list to choose from must not end at the server's default page. */
 export async function listReadSourceConfigs(
   scope: IntegrationScope,
-  filters: { systemId?: string; status?: string } = {},
+  filters: { systemId?: string; status?: string; all?: boolean } = {},
 ): Promise<ReadSourceConfigRow[]> {
-  const query = buildQuery({
+  const request = (page?: { limit: number; offset?: number }) => apiFetch(`/api/integration/read-source-configs${buildQuery({
     tenantId: scope.tenantId,
     workspaceId: scope.workspaceId,
     systemId: filters.systemId,
     status: filters.status,
-  })
-  const response = await apiFetch(`/api/integration/read-source-configs${query}`)
-  const data = await parseReadSourceResponse<unknown[]>(response)
+    ...page,
+  })}`)
+  const data = filters.all
+    ? await fetchEveryIntegrationPage(async (page) => await parseReadSourceResponse<unknown[]>(await request(page)))
+    : await parseReadSourceResponse<unknown[]>(await request())
   return (Array.isArray(data) ? data : [])
     .map(normalizeReadSourceConfigRow)
     .filter((row): row is ReadSourceConfigRow => row !== null)

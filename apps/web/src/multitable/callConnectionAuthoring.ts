@@ -36,7 +36,7 @@ const CONFIG_ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/
 // eslint-disable-next-line no-control-regex -- control characters are what this refuses, as on the server
 const ID = /^(?!\s)[^\u0000-\u001f\u007f]{1,255}(?<!\s)$/
 const MAX_PAGE_INDEX = 10
-const ROW_INPUT_MAX_COLUMNS = 16
+export const ROW_INPUT_MAX_COLUMNS = 16
 const ROW_TEMPLATE = /\{\{\s*row\s*\./
 const ROW_REFERENCE = /^\{\{row\.([A-Za-z_][A-Za-z0-9_]{0,63})\}\}$/
 const STEP_TEMPLATE = /\{\{\s*steps\s*\./
@@ -227,6 +227,37 @@ export function rowReferenceColumn(value: string): string | null {
 
 export function usesStepOutputs(request: Pick<CallConnectionRequest, 'stepKey' | 'inputs' | 'rowInput'>): boolean {
   return request.stepKey !== undefined || request.rowInput !== undefined || (request.inputs.key?.includes('{{') ?? false)
+}
+
+/** Field types a picked-row column may name. The same set as YIDA_SHEET_SOURCE_FIELD_TYPES. */
+export const PICKED_ROW_FIELD_TYPES: ReadonlySet<string> = new Set([
+  'string', 'number', 'boolean', 'select', 'date', 'currency', 'percent', 'rating', 'url', 'email', 'phone',
+])
+
+/** Byte-identical to the server's ROW_INPUT_PREVIEW_ONLY.message. */
+export const ROW_INPUT_PREVIEW_ONLY_MESSAGE =
+  'a rule that reads from a picked row can only be previewed; save it switched off'
+
+export function pickedRowFieldTypeError(path: string, name: string): string {
+  return `${path}.rowInput.columns.${name} must be a plain text, number, date or choice field of this sheet`
+}
+
+export function pickedRowCheckboxKeyError(path: string): string {
+  return `${path}.inputs.key cannot use a checkbox field: yes or no is not a key to look up`
+}
+
+export function pickedRowUndeclaredKeyError(path: string): string {
+  return `${path}.inputs.key names a row column that rowInput does not declare`
+}
+
+export function pickedRowLateError(path: string): string {
+  return `${path}.rowInput belongs on the first call_connection step of the rule`
+}
+
+/** Whole-value `{{row.<name>}}` only. */
+export function rewriteCallConnectionRowColumn(value: string, from: string, to: string): string {
+  if (from === to || rowReferenceColumn(value) !== from) return value
+  return `{{row.${to}}}`
 }
 
 export function topLevelSteps(shape: CallConnectionRuleShape): Array<{ type: string; config: unknown }> {
@@ -473,8 +504,12 @@ function isPlanStepKey(value: unknown): value is string {
   return typeof value === 'string' && STEP_KEY.test(value) && !RESERVED_NAMES.has(value)
 }
 
-function isColumnName(value: unknown): value is string {
+export function isUsableColumnName(value: unknown): value is string {
   return typeof value === 'string' && COLUMN_SHAPE.test(value) && !RESERVED_NAMES.has(value)
+}
+
+function isColumnName(value: unknown): value is string {
+  return isUsableColumnName(value)
 }
 
 function parseColumns(value: unknown): readonly string[] | string {
@@ -593,12 +628,17 @@ export function callConnectionPlanMessage(steps: ReadonlyArray<{ type: string; c
 
 // ── Draft <-> the client's half of the config ─────────────────────────────────────────────────────────
 
+export interface CallConnectionRowColumn {
+  name: string
+  fieldId: string
+}
+
 export interface CallConnectionDraft {
   ccConfigId: string
   ccWorkspaceId: string | null
   ccObjectLabel: string
   ccMode: string
-  ccKeyMode: 'literal' | 'reference'
+  ccKeyMode: 'literal' | 'reference' | 'row'
   ccKey: string
   ccStepKey: string
   ccStepKeyApplied: string
@@ -606,7 +646,9 @@ export interface CallConnectionDraft {
   /** true: the number is required; false: the read has no number column; null: not known yet. */
   ccNeedsKey: boolean | null
   ccColumns: string[]
-  /** Kept as loaded: this editor does not change it yet, and must not lose it. */
+  /** Name → field id, in the order the author listed them. Absent only when a loaded rowInput could not be read as columns. */
+  ccRowColumns?: CallConnectionRowColumn[]
+  /** The loaded rowInput, kept only when it is not a columns map, so a save does not drop it. */
   ccRowInput?: Record<string, unknown>
   /** False while the selected read's columns are not known. A loaded output's columns count as known. */
   ccColumnsKnown: boolean
@@ -624,8 +666,16 @@ export function defaultCallConnectionDraft(): CallConnectionDraft {
     ccStepKeyApplied: '',
     ccNeedsKey: null,
     ccColumns: [],
+    ccRowColumns: [],
     ccColumnsKnown: false,
   }
+}
+
+function storedRowColumns(rowInput: unknown): CallConnectionRowColumn[] | null {
+  if (!isRecord(rowInput) || Object.keys(rowInput).join() !== 'columns' || !isRecord(rowInput.columns)) return null
+  const entries = Object.entries(rowInput.columns)
+  if (entries.some(([, fieldId]) => typeof fieldId !== 'string')) return null
+  return entries.map(([name, fieldId]) => ({ name, fieldId: fieldId as string }))
 }
 
 export function callConnectionDraftFromConfig(config: Record<string, unknown>): CallConnectionDraft {
@@ -643,7 +693,7 @@ export function callConnectionDraftFromConfig(config: Record<string, unknown>): 
     ccWorkspaceId: typeof operation.workspaceId === 'string' ? operation.workspaceId : null,
     ccObjectLabel: '',
     ccMode: '',
-    ccKeyMode: key !== '' && isStepReference(key) ? 'reference' : 'literal',
+    ccKeyMode: rowReferenceColumn(key) !== null ? 'row' : key !== '' && isStepReference(key) ? 'reference' : 'literal',
     ccKey: key,
     ccStepKey: stepKey,
     ccStepKeyApplied: isCallConnectionStepKey(stepKey) ? stepKey : '',
@@ -652,7 +702,10 @@ export function callConnectionDraftFromConfig(config: Record<string, unknown>): 
     ccColumnsKnown: rawColumns !== null,
   }
   if (typeof inputs.pageIndex === 'number') draft.ccPageIndex = inputs.pageIndex
-  if (isRecord(config.rowInput)) draft.ccRowInput = config.rowInput
+  const rowColumns = storedRowColumns(config.rowInput)
+  if (rowColumns && rowColumns.length > 0) draft.ccRowColumns = rowColumns
+  else if (isRecord(config.rowInput)) draft.ccRowInput = config.rowInput
+  else draft.ccRowColumns = []
   return draft
 }
 
@@ -663,9 +716,20 @@ export function buildCallConnectionConfig(draft: Partial<CallConnectionDraft> | 
   const inputs: Record<string, unknown> = {}
   if (draft.ccNeedsKey !== false && key !== '') inputs.key = key
   if (typeof draft.ccPageIndex === 'number') inputs.pageIndex = draft.ccPageIndex
+  const rowColumns = Array.isArray(draft.ccRowColumns) ? draft.ccRowColumns as CallConnectionRowColumn[] : null
+  let rowInput: Record<string, unknown> | undefined
+  if (rowColumns && rowColumns.length > 0) {
+    rowInput = {
+      columns: Object.fromEntries(rowColumns
+        .filter((entry) => typeof entry?.name === 'string')
+        .map((entry) => [entry.name, typeof entry.fieldId === 'string' ? entry.fieldId : ''])),
+    }
+  } else if (isRecord(draft.ccRowInput)) {
+    rowInput = draft.ccRowInput
+  }
   return {
     ...(stepKey !== '' ? { stepKey } : {}),
-    ...(isRecord(draft.ccRowInput) ? { rowInput: draft.ccRowInput } : {}),
+    ...(rowInput !== undefined ? { rowInput } : {}),
     operation: {
       kind: 'read_source_config',
       configId: typeof draft.ccConfigId === 'string' ? draft.ccConfigId : '',
@@ -701,16 +765,39 @@ export interface CallConnectionDraftStep {
   key?: string
   /** null: column names are not known, so a column reference is not judged. */
   columns: readonly string[] | null
+  /** Set on a transform step: the step it reads from. */
+  fromStep?: string
 }
 
 export interface CallConnectionDraftIssue {
-  code: 'step_key_duplicate' | 'step_key_invalid' | 'foreign_step_key' | 'ref_self' | 'forward' | 'ref_unknown'
+  code: 'step_key_duplicate' | 'step_key_many' | 'step_key_invalid' | 'foreign_step_key' | 'ref_self' | 'forward' | 'ref_unknown'
   index: number
+  /** The step name the reference uses, when there is one. */
+  name?: string
+  via?: 'key' | 'fromStep'
+}
+
+function linkProducer(
+  producers: ReadonlyMap<string, { index: number; columns: readonly string[] | null }>,
+  index: number,
+  stepKey: string,
+  column: string | null,
+  via: 'key' | 'fromStep',
+): CallConnectionDraftIssue | null {
+  const producer = producers.get(stepKey)
+  if (!producer) return { code: 'ref_unknown', index, name: stepKey, via }
+  if (producer.index === index) return { code: 'ref_self', index, name: stepKey, via }
+  if (producer.index > index) return { code: 'forward', index, name: stepKey, via }
+  if (column !== null && producer.columns !== null && !producer.columns.includes(column)) {
+    return { code: 'ref_unknown', index, name: stepKey, via }
+  }
+  return null
 }
 
 /**
  * Reference and step-name checks the editor can decide without describeRead.
- * Column membership is judged only when that earlier step's columns are known.
+ * A named read or a named reshape step is a producer. Column membership is judged only when that
+ * earlier step's columns are known. A reshape step's source is judged the same way as a number.
  */
 export function checkCallConnectionDraftReferences(steps: readonly CallConnectionDraftStep[]): CallConnectionDraftIssue | null {
   const producers = new Map<string, { index: number; columns: readonly string[] | null }>()
@@ -718,23 +805,24 @@ export function checkCallConnectionDraftReferences(steps: readonly CallConnectio
     const step = steps[index]
     const named = typeof step.stepKey === 'string' && step.stepKey !== ''
     if (!named) continue
-    if (step.type !== CALL_CONNECTION_ACTION_TYPE) return { code: 'foreign_step_key', index }
+    if (!PRODUCER_TYPES.has(step.type)) return { code: 'foreign_step_key', index }
     if (!isCallConnectionStepKey(step.stepKey as string)) return { code: 'step_key_invalid', index }
     if (producers.has(step.stepKey as string)) return { code: 'step_key_duplicate', index }
     producers.set(step.stepKey as string, { index, columns: step.columns })
+    if (producers.size > STEP_KEY_MAX_PER_RULE) return { code: 'step_key_many', index }
   }
   for (let index = 0; index < steps.length; index += 1) {
     const step = steps[index]
-    if (step.type !== CALL_CONNECTION_ACTION_TYPE || typeof step.key !== 'string' || step.key === '') continue
-    if (!isStepReference(step.key)) continue
-    const ref = describeCallConnectionReference(step.key)
-    if (!ref) continue
-    const producer = producers.get(ref.stepKey)
-    if (!producer) return { code: 'ref_unknown', index }
-    if (producer.index === index) return { code: 'ref_self', index }
-    if (producer.index > index) return { code: 'forward', index }
-    if (ref.column !== null && producer.columns !== null && !producer.columns.includes(ref.column)) {
-      return { code: 'ref_unknown', index }
+    if (step.type === CALL_CONNECTION_ACTION_TYPE && typeof step.key === 'string' && step.key !== '' && isStepReference(step.key)) {
+      const ref = describeCallConnectionReference(step.key)
+      if (ref) {
+        const issue = linkProducer(producers, index, ref.stepKey, ref.column, 'key')
+        if (issue) return issue
+      }
+    }
+    if (step.type === TRANSFORM_RECORDS_ACTION_TYPE && typeof step.fromStep === 'string' && step.fromStep !== '') {
+      const issue = linkProducer(producers, index, step.fromStep, null, 'fromStep')
+      if (issue) return issue
     }
   }
   return null
