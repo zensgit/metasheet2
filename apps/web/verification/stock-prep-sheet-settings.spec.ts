@@ -193,7 +193,7 @@ test('从多维表「表设置」打开批次标识：模态、焦点归还，�
   let reads = 0
   let holdRead = false
   let releaseRead = () => {}
-  await page.route(url => url.pathname === settingsPath, async route => {
+  await page.route('**/api/integration/stock-preparation/pull-batch/settings*', async route => {
     reads += 1
     const held = holdRead
     holdRead = false
