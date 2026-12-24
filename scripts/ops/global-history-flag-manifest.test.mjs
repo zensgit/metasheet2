@@ -658,7 +658,7 @@ function globalHistoryFlagsInSource() {
   // where automation-run-integration-job.ts declares them, so the registration is deliberate, not phantom.
   const integrationAutomationRun = grepFlagTokens('INTEGRATION_AUTOMATION_RUN_[A-Z_0-9]+_ENABLED')
   // iPaaS S1-b (ADR §7.8): read in the plugin's lib, which the default scan does not cover.
-  const integrationAutomationCall = grepPluginFlagTokens('INTEGRATION_AUTOMATION_CALL_[A-Z_0-9]+_ENABLED')
+  const integrationAutomationCall = [grepPluginFlagTokens, grepFlagTokens].flatMap((grep) => grep('INTEGRATION_AUTOMATION_CALL_[A-Z_0-9]+_ENABLED'))
   // The leave cancel-round launch flag (AGENTS.md: every new env flag; reviewer finding F3, 2026-10-08) is
   // read by the attendance PLUGIN, not under packages/core-backend/src. Only this one family is scanned
   // there: the plugin's older env flags go through its lenient parseBoolean and are NOT registered here.
@@ -1009,7 +1009,7 @@ test('DELEGATED_SCOPE_EXACT_DEPARTMENT_ENABLED: exact true, danger high, indepen
 })
 
 test('completeness (source-derived, non-tautological): manifest covers every Global-History flag read in packages/core-backend/src, plus plugins/plugin-attendance/index.cjs for the ATTENDANCE_CANCEL_ROUND_ family', () => {
-  const sourceGH = [...new Set([...globalHistoryFlagsInSource(), ...automationFlagsInSource(), ...dingtalkIntegrationScopedFlagsInSource(), ...securityActionFlagsInSource(), ...directoryIntegrationCapabilitiesFlagsInSource(), ...userNotificationFlagsInSource(), ...approvalRoutingFlagsInSource(), ...delegatedScopeFlagsInSource(), ...grepFlagTokens('ACCOUNT_CENTER_READ_ENABLED'), ...grepFlagTokens('BUSINESS_ASSISTANT_ENABLED'), ...grepFlagTokens('ATTENDANCE_APPROVAL_CENTER_ENABLED')])].sort()
+  const sourceGH = [...new Set([...globalHistoryFlagsInSource(), ...automationFlagsInSource(), ...dingtalkIntegrationScopedFlagsInSource(), ...securityActionFlagsInSource(), ...directoryIntegrationCapabilitiesFlagsInSource(), ...userNotificationFlagsInSource(), ...approvalRoutingFlagsInSource(), ...multiOrgFlagsInSource(), ...delegatedScopeFlagsInSource(), ...grepFlagTokens('ACCOUNT_CENTER_READ_ENABLED'), ...grepFlagTokens('BUSINESS_ASSISTANT_ENABLED'), ...grepFlagTokens('ATTENDANCE_APPROVAL_CENTER_ENABLED')])].sort()
   assert.ok(
     sourceGH.length >= 20,
     `expected >=20 Global-History flags derived from source, got ${sourceGH.length} — the denylist is too broad or grep broke`,
@@ -1694,6 +1694,7 @@ test('automation flags: the read-site scan finds every registered automation key
   assert.deepEqual(automationFlagsInSource(), [
     'AUTOMATION_CLASSA_CLAIM_ENABLED',
     'AUTOMATION_DURABLE_DELIVERY_ENABLED',
+    'AUTOMATION_STEP_OUTPUTS_ENABLED',
     'AUTOMATION_SYNTHETIC_INTEGRATION_PREVIEW_ENABLED',
     'AUTOMATION_WEBHOOK_MAX_RETRIES',
     'AUTOMATION_WEBHOOK_TIMEOUT_MS',
@@ -1852,6 +1853,39 @@ test('INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED: exact true, danger high, p
   const service = readRepoSource('plugins/plugin-integration-core/lib/connection-call-service.cjs')
   assert.match(service, /if \(!isCallConnectionEnabled\(env\)\) return settle\('action_disabled'\)/)
   assert.match(readRepoSource('.env.example'), /\n# INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED=false\n/)
+})
+
+const CALL_CONNECTION_MODULE = 'packages/core-backend/src/multitable/automation-call-connection.ts'
+test('call_connection: core reads switches 1 and 3 as exact literals at save and on every run, and nothing reads the write switch', () => {
+  const module = readRepoSource(CALL_CONNECTION_MODULE)
+  const readers = {
+    INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED: 'isCallConnectionActionEnabled',
+    AUTOMATION_STEP_OUTPUTS_ENABLED: 'isAutomationStepOutputsEnabled',
+  }
+  const gate = readRepoSource('packages/core-backend/src/multitable/automation-call-connection-save.ts')
+  const run = readRepoSource('packages/core-backend/src/multitable/automation-call-connection-run.ts')
+  for (const [key, name] of Object.entries(readers)) {
+    const reader = new RegExp(`\\nexport function ${name}\\([^)]*\\): boolean \\{\\n([\\s\\S]*?)\\n\\}\\n`).exec(module)
+    assert.ok(reader, `${name} is found`)
+    assert.equal(reader[1].trim(), `return env.${key} === 'true'`, 'exact literal, its own key only')
+    assert.ok(gate.includes(`!${name}()`), `the save gate reads ${name}`)
+    assert.ok(run.includes(`!${name}()`), `every run reads ${name}`)
+    assert.match(readRepoSource('.env.example'), new RegExp(`\\n# ${key}=false\\n`))
+  }
+  const outputs = GLOBAL_HISTORY_FLAG_BY_KEY.AUTOMATION_STEP_OUTPUTS_ENABLED
+  assert.equal(outputs.danger, 'medium')
+  assert.equal(outputs.source, `${CALL_CONNECTION_MODULE}#isAutomationStepOutputsEnabled`)
+  for (const value of ['TRUE', ' true', '1', '', undefined]) assert.equal(isActivated(outputs, value), false, String(value))
+
+  const write = 'INTEGRATION_AUTOMATION_CALL_CONNECTION_WRITE_ENABLED'
+  assert.equal(GLOBAL_HISTORY_FLAG_BY_KEY[write].danger, 'high')
+  assert.match(GLOBAL_HISTORY_FLAG_BY_KEY[write].purpose, /REGISTERED, NOT READ/)
+  assert.equal(GLOBAL_HISTORY_FLAG_BY_KEY[write].source, `${CALL_CONNECTION_MODULE}#CALL_CONNECTION_FLAGS_NOT_READ`)
+  assert.equal(hasReadSite(`env[.]${write}`), false, 'nothing reads the write switch')
+  assert.match(readRepoSource('.env.example'), new RegExp(`\\n# ${write}=false\\n`))
+
+  const migration = migrationOnDisk(/^zzzz\d{14}_add_call_connection_automation_action\.ts$/)
+  assert.ok(GLOBAL_HISTORY_FLAG_BY_KEY.INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED.purpose.includes(migration.slice(0, 18)))
 })
 
 const PLUGIN_RUN_EVENTS_MODULE = 'plugins/plugin-integration-core/lib/integration-run-events.cjs'
@@ -2373,4 +2407,39 @@ test('account center read flag is independent and exact true', () => {
   assert.match(readFileSync(path.join(REPO_ROOT, spec.source.split('#')[0]), 'utf8'), /export function isAccountCenterReadEnabled\(/)
   for (const value of [undefined, '', 'false', 'TRUE', ' true', 'true ', '1', 'yes']) assert.equal(isActivated(spec, value), false)
   assert.equal(isActivated(spec, 'true'), true)
+})
+
+// ── MO-A1b: the multi-organization family (ADR v5 C.0). Later slices add their keys (MULTI_ORG_ENABLED, MO-S1). ──
+
+function multiOrgTokensInSource() {
+  return grepFlagTokens('MULTI_ORG_[A-Z_0-9]+').sort()
+}
+
+function multiOrgFlagsInSource() {
+  return [...new Set(multiOrgTokensInSource().filter((t) => t.endsWith('_ENABLED')))].sort()
+}
+
+test('multi-organization family: the read-site scan finds exactly the registered key (non-vacuous), the refusal code is filtered out', () => {
+  assert.deepEqual(multiOrgFlagsInSource(), ['MULTI_ORG_DIRECTORY_SOURCES_ENABLED'])
+  assert.ok(multiOrgTokensInSource().includes('MULTI_ORG_DISABLED'), 'the family prefix also matches the refusal code; the suffix filter must be what excludes it')
+  assert.ok(multiOrgFlagsInSource().every((t) => GLOBAL_HISTORY_FLAG_KEYS.includes(t)))
+})
+
+test('MULTI_ORG_DIRECTORY_SOURCES_ENABLED: exact true (no case folding), danger high, independent, the predicate compares the literal', () => {
+  const key = 'MULTI_ORG_DIRECTORY_SOURCES_ENABLED'
+  const spec = GLOBAL_HISTORY_FLAG_BY_KEY[key]
+  assert.ok(spec, `${key} must be registered in the manifest`)
+  assert.equal(spec.type, 'boolean')
+  assert.equal(spec.activationValue, 'true')
+  assert.equal(spec.caseInsensitive, undefined, 'byte-exact: the reader neither trims nor lowercases')
+  assert.equal(spec.danger, 'high')
+  assert.deepEqual(spec.dependsOn, [])
+  assert.deepEqual(spec.conflictsWith, [])
+  assert.equal(spec.source, 'packages/core-backend/src/directory/org-directory-sources.ts#isDirectorySourceCommandsEnabled')
+  const module = readRepoSource(spec.source.split('#')[0])
+  assert.match(module, /export function isDirectorySourceCommandsEnabled\(\): boolean \{\n  return process\.env\.MULTI_ORG_DIRECTORY_SOURCES_ENABLED === 'true'\n\}/)
+  assert.match(spec.purpose, /Default OFF/)
+  assert.match(spec.purpose, /never relaxes the database/)
+  assert.equal(isActivated(spec, 'true'), true)
+  for (const value of ['TRUE', ' true', 'true ', '1', 'yes', '', undefined]) assert.equal(isActivated(spec, value), false, String(value))
 })

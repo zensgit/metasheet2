@@ -1,0 +1,136 @@
+import type { Request } from 'express'
+import { describe, expect, it, vi } from 'vitest'
+import type { Queryable } from '../../src/multitable/automation-durable-dispatcher'
+import { createYidaTargetSettings } from '../../src/integration/yida-target-settings'
+import type { YidaSheetSourceDependencies } from '../../src/integration/yida-sheet-source'
+
+type Row = Record<string, unknown>
+const actor = { actorId: 'synthetic-owner', tenantId: 'synthetic-tenant', workspaceId: null }
+const scope = { targetRef: '00000000-0000-4000-8000-000000000001', sheetId: 'sheet' }
+const connectionId = '00000000-0000-4000-8000-000000000002'
+const target = { appType: 'APP_SYN', formUuid: 'FORM-SYN' }
+const options = ['甲', '乙']
+const fixed = { mode: 'fixed', values: ['甲'] }
+const mapped = { mode: 'map', entries: [{ from: '备料', values: ['乙', '甲'] }] }
+function definition(control: string, extra: Row = {}) {
+  return { name: '合成表', connectionId, columns: [{ fieldId: 'column', source: 'status' }], config: {
+    version: 2, kind: 'yida-form-protocol-static', intent: 'create', target,
+    fieldCatalog: [{ id: 'choice', control, required: false, options, ...extra } as Row],
+    fieldMap: [{ source: 'status', target: 'choice', type: 'string', required: false }],
+    businessKey: ['idempotencyKey'], emptyKeyFields: [],
+  } }
+}
+
+// Exercise the actual save/read projections against JSON storage. No network, external store or send port.
+function fixture(type = 'string') {
+  let stored: Row | undefined
+  let operation: Row | undefined
+  const data = { key: 'synthetic-key', column: '备料' }
+  const query: Queryable['query'] = async (sql, params = []) => {
+    let rows: Row[] = []
+    if (sql.includes('transaction_isolation')) rows = [{ isolation: 'read committed' }]
+    else if (sql.includes('pg_current_xact_id')) rows = [{ xid: 'synthetic-xid' }]
+    else if (sql.includes('pg_advisory_xact_lock')) rows = [{}]
+    else if (/FROM user_roles\b/u.test(sql)) rows = [{ role_id: 'admin' }]
+    else if (/FROM (role_permissions|user_permissions|user_namespace_admissions)\b/u.test(sql)) rows = []
+    else if (/FROM users\b/u.test(sql)) rows = [{ id: actor.actorId, role: 'admin', is_active: true, activation_status: 'activated', permissions: [] }]
+    else if (/FROM user_orgs\b/u.test(sql)) rows = [{ user_id: actor.actorId, org_id: actor.tenantId, is_active: true }]
+    else if (sql.includes('integration_yida_initialization_anchor')) rows = [{ command_id: 'synthetic-command' }]
+    else if (sql.includes('FROM public.integration_yida_target_settings')) rows = stored ? [structuredClone(stored)] : []
+    else if (/^(INSERT INTO|UPDATE) public.integration_yida_target_settings/u.test(sql)) {
+      stored = { target_ref: params[3], version: Number(stored?.version ?? 0) + 1, enabled: params[4],
+        definition: params[5] === null ? stored?.definition : JSON.parse(String(params[5])) }
+      rows = [structuredClone(stored)]
+    } else if (sql.includes('INSERT INTO public.integration_yida_setting_operations')) {
+      operation = { sheet_id: params[2], version: params[4], record_id: params[5], source_digest: params[7] }
+    } else if (sql.includes('FROM public.integration_yida_setting_operations')) {
+      rows = [{ ...operation, current_version: stored?.version, enabled: stored?.enabled, view_id: null }]
+    } else if (sql.includes('FROM public.meta_records')) rows = [{ data }]
+    else throw new Error('Unexpected synthetic query')
+    return { rows, rowCount: rows.length }
+  }
+  const verifyTargetConnection = vi.fn(async () => ({ connectionVersion: 1 }))
+  const hasVerifiedFormRead = vi.fn(() => true)
+  const prepare = vi.fn(async () => ({ operationId: 'synthetic-operation' }))
+  const settings = createYidaTargetSettings({
+    enabled: () => true, database: { transaction: work => work({ query }) }, verifyTargetConnection, hasVerifiedFormRead,
+    resolveSavedConnection: async () => ({ connectionId, appType: target.appType, version: 1,
+      material: { appKey: 'synthetic', appSecret: 'synthetic', systemToken: 'synthetic', userId: 'synthetic' } }),
+    security: { decrypt: async () => { throw new Error('No history read') } },
+    reauthorizeSourceBinding: async () => { throw new Error('No history read') },
+  })
+  const sheet = {
+    resolveAccess: async () => ({ userId: actor.actorId, live: true, canRead: true, canExport: true, bounded: false }),
+    resolveProjectSheet: async () => ({ projectNo: 'SYN' }),
+    loadFields: async () => [{ id: 'key', type: 'string', property: { stockPreparation: { key: true } } }, { id: 'column', type }],
+    readableFieldIds: async () => new Set(['key', 'column']),
+    loadRecord: async () => [{ id: 'record', data }], readableRecordIds: async () => new Set(['record']),
+  } as unknown as YidaSheetSourceDependencies
+  const execute = (action: Parameters<typeof settings.execute>[4]) => settings.execute({} as Request, actor, sheet,
+    [{ slot: 2, targetRef: scope.targetRef, ...target }], action, new AbortController().signal, prepare)
+  return { execute, prepare, verifyTargetConnection, hasVerifiedFormRead,
+    save: (input: unknown) => execute({ kind: 'save', ...scope, expectedVersion: 0, enabled: true, definition: input }) }
+}
+
+describe('YiDa target settings v2 choice catalogue', () => {
+  it.each([
+    ['select', {}], ['radio', { selection: fixed }], ['multiSelect', { selection: mapped }],
+    ['checkbox', { selection: { mode: 'fixed', values: options } }], ['multiSelect', {}],
+  ] as const)('retains %s through save, list, state and selected-row draft', async (control, extra) => {
+    const f = fixture()
+    const input = definition(control, extra)
+    const saved = await f.save(input)
+    expect(saved).toEqual({ ...scope, ...input, version: 1, enabled: true })
+    expect(f.verifyTargetConnection).toHaveBeenCalledWith(actor, { targetRef: scope.targetRef, connectionId, config: input.config }, expect.anything())
+    expect(f.hasVerifiedFormRead).toHaveBeenCalledWith(actor, expect.objectContaining({ draft: { config: input.config } }))
+    expect(await f.execute({ kind: 'list', sheetId: scope.sheetId })).toEqual({ settings: [saved] })
+    expect(await f.execute({ kind: 'state', ...scope, expectedVersion: 1, enabled: false })).toMatchObject({ config: input.config, version: 2, enabled: false })
+    await f.execute({ kind: 'state', ...scope, expectedVersion: 2, enabled: true })
+    await f.execute({ kind: 'draft', ...scope, version: 3, recordId: 'record' })
+    expect(f.prepare).toHaveBeenCalledWith(expect.objectContaining({ config: input.config,
+      rowsText: JSON.stringify([{ status: '备料', idempotencyKey: 'synthetic-key' }]) }))
+  })
+
+  it('retains the inclusive bounds of 64 options, values and entries', async () => {
+    const values = Array.from({ length: 64 }, (_, i) => String(i))
+    const entries = values.map(from => ({ from, values }))
+    const input = definition('multiSelect', { options: values, selection: { mode: 'map', entries } })
+    expect(await fixture().save(input)).toMatchObject({ config: input.config })
+  })
+
+  it('rejects an expired form read and a changed connection version without storing the rule', async () => {
+    const f = fixture()
+    const input = definition('checkbox', { selection: mapped })
+    f.hasVerifiedFormRead.mockReturnValueOnce(false)
+    await expect(f.save(input)).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_FORM_READ_REQUIRED' })
+    f.verifyTargetConnection.mockResolvedValueOnce({ connectionVersion: 2 })
+    await expect(f.save(input)).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_CONFLICT' })
+    expect(await f.execute({ kind: 'list', sheetId: scope.sheetId })).toEqual({ settings: [] })
+  })
+
+  it('rejects unbound or untyped choices and malformed rules before verifying any target', async () => {
+    const f = fixture()
+    const inherited = Object.assign(Object.create({ values: ['甲'] }), { mode: 'fixed' })
+    const getter = Object.defineProperty({ mode: 'fixed' }, 'values', { enumerable: true, get() { throw new Error('Never read') } })
+    const invalid: unknown[] = [null, {}, { mode: 'raw' }, { ...fixed, entries: [] }, { ...mapped, values: [] },
+      inherited, getter, { ...fixed, [Symbol('extra')]: true }, new Proxy(fixed, {}),
+      { ...fixed, extra: true }, { mode: 'map', entries: [] }, { mode: 'map', entries: [...mapped.entries, ...mapped.entries] },
+      { mode: 'map', entries: Array.from({ length: 65 }, (_, i) => ({ from: String(i), values: ['甲'] })) },
+      { mode: 'map', entries: [{ ...mapped.entries[0], extra: true }] },
+      ...['', '  ', ' a', 'a ', 'a\nb', 'a\u200bb', 'a'.repeat(129), 2].map(from => ({ mode: 'map', entries: [{ from, values: ['甲'] }] })),
+      ...[null, [], ['甲', '甲'], ['甲', '丙'], [[1]], [true], Array(1), [' 甲'], ['甲\n'], ['甲'.repeat(129)]].map(values => ({ mode: 'fixed', values }))]
+    const unbound = definition('select')
+    unbound.config.fieldCatalog.push({ id: 'unused', control: 'select', required: false, options, selection: fixed })
+    const wrongType = definition('checkbox', { selection: fixed })
+    wrongType.config.fieldMap[0].type = 'number'
+    const textControl = definition('text', { selection: fixed })
+    delete textControl.config.fieldCatalog[0].options
+    for (const input of [...invalid.map(selection => definition('multiSelect', { selection })), textControl,
+      definition('select', { selection: mapped }), definition('radio', { selection: { ...fixed, values: options } }),
+      definition('checkbox', { options: ['甲', '甲'] }), definition('multiSelect', { options: [] }), unbound, wrongType]) {
+      await expect(f.save(input)).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_INPUT' })
+    }
+    expect(f.verifyTargetConnection).not.toHaveBeenCalled()
+    await expect(fixture('number').save(definition('checkbox', { selection: fixed }))).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_INPUT' })
+  })
+})

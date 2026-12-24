@@ -273,9 +273,16 @@ describe('typed clipboard conversion and whole-operation refusal', () => {
     ['number', 'Infinity'], ['number', 'NaN'], ['number', '0x10'], ['number', '1e309'],
     ['number', ' 12'], ['number', '12 '], ['number', ' '],
     ['boolean', 'maybe'], ['date', '2023-02-29'], ['date', '02/29/2024'],
-    ['dateTime', '2024-02-29T12:30:00'], ['dateTime', '2024-02-30T12:30:00Z'],
+    ['dateTime', '2024-02-29T12:30:00'], ['dateTime', '2024-02-30T12:30:00Z'], ['dateTime', '2024-02-30 12:30'],
   ] as const)('rejects invalid %s value %j', (type, value) => {
     expectCode(() => paste([[value]], field(type)), 'INVALID_VALUE')
+  })
+
+  it('reads a date-time as the grid shows it, in the zone of the field', () => {
+    const at = (text: string, extra?: Partial<MetaField>) => paste([[text]], field('dateTime', extra))[0].value
+    expect(at('2024-02-29 20:30')).toBe(Date.parse('2024-02-29T12:30:00Z'))
+    expect(at('2024-02-29 20:30:15')).toBe(Date.parse('2024-02-29T12:30:15Z'))
+    expect(at('2024-02-29 21:30', { property: { timezone: 'Asia/Tokyo' } })).toBe(Date.parse('2024-02-29T12:30:00Z'))
   })
 
   it('requires an existing select option for paste and repeat, without creating options', () => {

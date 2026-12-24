@@ -1522,7 +1522,7 @@ describe('StockPreparationProjectSyncPanel', () => {
       expect(onSynced).toHaveBeenCalledTimes(1)
     })
 
-    // R78 known limitation a: a 「新建」 / 「重新拉取」 / 「确认写入」 question belongs to the run that asked it. A yes
+    // R78 known limitation a: a 「重新拉取」 / 「确认写入」 question belongs to the run that asked it. A yes
     // continues that run's flow for ITS project, so after the board has moved it is answered no — open or late.
     const promptOf = (root: HTMLElement) => root.querySelector('[data-testid="stock-prep-project-sync-target-prompt"]')?.getAttribute('data-prompt') ?? null
     const runButton = (root: HTMLElement) => root.querySelector('[data-testid="stock-prep-project-sync-run"]') as HTMLButtonElement
@@ -1555,14 +1555,12 @@ describe('StockPreparationProjectSyncPanel', () => {
       expect(runButton(root).textContent).not.toContain('正在')
     })
 
-    it('R78-a2: the 「确认写入」 question open on A (after 「新建」 on A) is answered no when the board opens B — the sheet stands, nothing is written', async () => {
+    it('R78-a2: the 「确认写入」 question open on A (after automatic creation on A) is answered no when the board opens B — the sheet stands, nothing is written', async () => {
       const log: string[] = []
       const double = api({ dryRun: vi.fn().mockResolvedValue(PLAN) })
       const { root, board, onSynced, onProjectTargetChanged } = mountOnBoard({ api: double, targetApi: absentTarget(log) })
       await flushUi()
       await press(root, 'stock-prep-project-sync-run')
-      expect(promptOf(root)).toBe('create')
-      await press(root, 'stock-prep-project-target-create')
       expect(promptOf(root)).toBe('write')
       expect(log).toEqual(['target.get', 'target.create'])
       expect((double.dryRun as ReturnType<typeof vi.fn>).mock.calls[0][0]).toBe(PROJECT_A)
@@ -1587,7 +1585,6 @@ describe('StockPreparationProjectSyncPanel', () => {
       const { root, board, onSynced, onProjectTargetChanged } = mountOnBoard({ api: double, targetApi: absentTarget(log) })
       await flushUi()
       await press(root, 'stock-prep-project-sync-run')
-      await press(root, 'stock-prep-project-target-create')
       expect(log).toEqual(['target.get', 'target.create'])
       expect(double.dryRun).toHaveBeenCalledTimes(1)
       expect(promptOf(root), 'A\'s trial is still running: nothing asked yet').toBeNull()
@@ -1603,7 +1600,7 @@ describe('StockPreparationProjectSyncPanel', () => {
       expect(runButton(root).disabled).toBe(false)
     })
 
-    it('R78-a4: a 「新建」 question A\'s sheet read asks after the board opened B is answered no and never shown — nothing is created', async () => {
+    it('R78-a4: A\'s registry lookup returns after the board opened B — nothing is created', async () => {
       const log: string[] = []
       let releaseRead: () => void = () => {}
       const target = absentTarget(log, { gate: () => new Promise<void>((done) => { releaseRead = done }) })
@@ -1663,29 +1660,47 @@ describe('StockPreparationProjectSyncPanel', () => {
 
     const promptProjectNo = (root: HTMLElement) => root.querySelector('[data-testid="stock-prep-project-sync-target-prompt-project-no"]')?.textContent ?? null
 
-    it('R78-a8: the 「新建」 question open on A is answered no when the board opens B — nothing is created, and B\'s own 同步 asks about B by name', async () => {
+    it('checks PLM before the first preview and clears the pending source read on a project switch', async () => {
       const log: string[] = []
       const double = api({ dryRun: vi.fn().mockResolvedValue(PLAN) })
       const target = absentTarget(log)
-      const { root, board, onSynced, onProjectTargetChanged } = mountOnBoard({ api: double, targetApi: target })
+      const checking = held({ status: 'active', created: true })
+      vi.mocked(target.create).mockImplementationOnce(checking.fn)
+      const { root, board, onSynced } = mountOnBoard({ api: double, targetApi: target })
       await flushUi()
       await press(root, 'stock-prep-project-sync-run')
-      expect(promptOf(root)).toBe('create')
-      expect(promptProjectNo(root)).toBe(PROJECT_A)
-      board.projectNo = PROJECT_B
-      await flushUi(12)
-      expect(promptOf(root), 'no 「新建」 question about A on B\'s board').toBeNull()
-      expect(target.create).not.toHaveBeenCalled()
+      const sourceStatus = () => root.querySelector('[data-testid="stock-prep-project-sync-source-status"]')
+      expect(sourceStatus()?.textContent).toContain('正在查询 PLM')
+      expect(promptOf(root)).toBeNull()
       expect(double.dryRun).not.toHaveBeenCalled()
-      expect(noticeOf(root)).toBeNull()
+      board.projectNo = PROJECT_B
+      await flushUi()
+      expect(sourceStatus()).toBeNull()
+      checking.release()
+      await flushUi(12)
+      expect(double.dryRun).not.toHaveBeenCalled()
       expect(onSynced).not.toHaveBeenCalled()
-      expect(onProjectTargetChanged).not.toHaveBeenCalled()
-      expect(runButton(root).disabled).toBe(false)
       await press(root, 'stock-prep-project-sync-run')
-      expect(promptOf(root)).toBe('create')
-      expect(promptProjectNo(root), 'B\'s own question names B').toBe(PROJECT_B)
-      expect((target.get as ReturnType<typeof vi.fn>).mock.calls.map((call) => call[0])).toEqual([PROJECT_A, PROJECT_B])
-      expect(target.create).not.toHaveBeenCalled()
+      expect(promptOf(root)).toBe('write')
+      expect(promptProjectNo(root)).toBe(PROJECT_B)
+      expect(double.apply).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      [404, 'STOCK_PREPARATION_PLM_PROJECT_NOT_FOUND', 'PLM 中未找到该项目'],
+      [422, 'STOCK_PREPARATION_PLM_PROJECT_EMPTY', '没有可拉取的物料'],
+      [503, 'STOCK_PREPARATION_PLM_PROJECT_CHECK_FAILED', '暂时无法查询 PLM'],
+    ] as const)('explains the PLM source check result (%i) before presenting a write', async (status, code, text) => {
+      const target = absentTarget([])
+      vi.mocked(target.create).mockRejectedValue(new StockPreparationProjectTargetCallError(status, 'target', { code }))
+      const double = api()
+      const { root } = mountOnBoard({ api: double, targetApi: target })
+      await flushUi()
+      await press(root, 'stock-prep-project-sync-run')
+      expect(noticeOf(root)?.textContent).toContain(text)
+      expect(promptOf(root)).toBeNull()
+      expect(double.dryRun).not.toHaveBeenCalled()
+      expect(double.apply).not.toHaveBeenCalled()
     })
 
     it.each([
@@ -1726,14 +1741,13 @@ describe('StockPreparationProjectSyncPanel', () => {
       expect(onSynced).toHaveBeenCalledTimes(1)
     })
 
-    it('R78-a11: 「新建」 confirmed on A, and A\'s trial lands after A → B → A — its 「确认写入」 question is not shown even back on A, and nothing is written', async () => {
+    it('R78-a11: A\'s table was created, and A\'s trial lands after A → B → A — its 「确认写入」 question is not shown even back on A, and nothing is written', async () => {
       const log: string[] = []
       const plan = held(PLAN)
       const double = api({ dryRun: plan.fn as never })
       const { root, board, onSynced, onProjectTargetChanged } = mountOnBoard({ api: double, targetApi: absentTarget(log) })
       await flushUi()
       await press(root, 'stock-prep-project-sync-run')
-      await press(root, 'stock-prep-project-target-create')
       expect(log).toEqual(['target.get', 'target.create'])
       expect(promptOf(root), 'A\'s trial is still running: nothing asked yet').toBeNull()
       board.projectNo = PROJECT_B

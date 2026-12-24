@@ -9,9 +9,11 @@ import { EXPLICIT_SESSION_ORG_KEY } from '../src/utils/explicitSessionOrg'
 import { authHeaders } from '../src/utils/api'
 
 // `patchCell` sends a record's writes one at a time. The stand-in answers the way the real `/patch` does
-// (record-write-service): it checks every write against the record's version and moves it one version on; its answer
-// carries the new version and the link summaries of every link field of the record, never the field just written;
-// a view load returns what it stores. It answers only when the test says so (a slow server).
+// (record-write-service): it checks every write that names a version against the record's and moves it one version
+// on; a change that names no value stores nothing; its answer carries the new version and the link summaries of every
+// link field of the record, never the field just written; a view load returns what it stores. The manual row route
+// (PATCH …/manual-fields) is the same for one record, and refuses a save that names no field. It answers a write only
+// when the test says so (a slow server); a record, and the history of its writes, it gives at once.
 
 type Change = { recordId: string; fieldId: string; value: unknown; expectedVersion: number }
 
@@ -25,6 +27,8 @@ type ServerOptions = {
   reject?: (change: Change) => boolean
   /** The version an accepted write moves the record to (the real server: one on). */
   nextVersion?: (version: number) => number
+  /** What the server stores for a value written (it cleans some types up, and does not say so in its answer). */
+  normalize?: (value: unknown) => unknown
 }
 
 function strictServer(records: MetaRecord[], pageIds: string[], options: ServerOptions = {}) {
@@ -33,26 +37,51 @@ function strictServer(records: MetaRecord[], pageIds: string[], options: ServerO
   const resolvers: Array<(response: Response) => void> = []
   const held: Array<() => void> = []
   const sent: Array<Change & { sheetId?: string }> = []
+  // What the record history lists: the fields each stored write named, by the version it moved the record to.
+  const revisions = new Map<string, Array<{ version: number; changedFieldIds: string[] }>>()
+  const revise = (recordId: string, version: number, changedFieldIds: string[]) => {
+    revisions.set(recordId, [...(revisions.get(recordId) ?? []), { version, changedFieldIds }])
+  }
   const fetchFn = vi.fn((input: string, init?: RequestInit) => {
     const method = String(init?.method ?? 'GET')
-    if (input.startsWith('/api/multitable/patch') && method === 'POST') {
+    const manual = method === 'PATCH' ? /^\/api\/multitable\/records\/([^/]+)\/manual-fields$/.exec(input) : null
+    if (manual || (input.startsWith('/api/multitable/patch') && method === 'POST')) {
       const body = JSON.parse(String(init?.body))
-      const change = body.changes[0] as Change
+      const changes: Change[] = manual
+        ? Object.keys(body.data).map((fieldId) => ({ recordId: manual[1], fieldId, value: body.data[fieldId], expectedVersion: body.expectedVersion }))
+        : body.changes
+      const change = changes[0] ?? { recordId: manual![1], fieldId: '', value: undefined, expectedVersion: body.expectedVersion }
       sent.push({ ...change, sheetId: body.sheetId })
       return new Promise<Response>((resolve) => {
         resolvers.push(resolve)
         waiting.push(() => {
           const record = stored.get(change.recordId)!
+          if (!changes.length) return json({ ok: false, error: { code: 'VALIDATION_ERROR', message: 'data must name at least one field' } }, 400)
           if (options.reject?.(change)) return json({ ok: false, error: { code: 'VALIDATION_ERROR', message: 'Rejected' } }, 400)
-          if (record.version !== change.expectedVersion) {
+          if (change.expectedVersion !== undefined && record.version !== change.expectedVersion) {
             return json({ ok: false, error: { code: 'VERSION_CONFLICT', message: 'Changed elsewhere', serverVersion: record.version } }, 409)
           }
           record.version = options.nextVersion ? options.nextVersion(record.version) : record.version + 1
-          for (const each of body.changes as Change[]) record.data[each.fieldId] = each.value
+          for (const each of changes) {
+            if ('value' in each) record.data[each.fieldId] = options.normalize ? options.normalize(each.value) : each.value
+          }
+          revise(change.recordId, record.version, changes.map((each) => each.fieldId))
           const links = Array.isArray(record.data.f_link) ? { [change.recordId]: { f_link: (record.data.f_link as string[]).map(summary) } } : undefined
           return json({ ok: true, data: { updated: [{ recordId: change.recordId, version: record.version }], ...(links ? { linkSummaries: links } : {}) } })
         })
       })
+    }
+    const history = /^\/api\/multitable\/sheets\/[^/]+\/records\/([^/]+)\/history/.exec(input)
+    if (history) {
+      const items = [...(revisions.get(history[1]) ?? [])].reverse()
+        .map((revision) => ({ id: `rev_${history[1]}_${revision.version}`, sheetId: 'sheet_1', recordId: history[1], action: 'update', ...revision }))
+      return Promise.resolve(json({ ok: true, data: { items } }))
+    }
+    const one = method === 'GET' ? /^\/api\/multitable\/records\/([^/?]+)(\?|$)/.exec(input) : null
+    if (one) {
+      const record = stored.get(one[1])!
+      const links = Array.isArray(record.data.f_link) ? { f_link: (record.data.f_link as string[]).map(summary) } : undefined
+      return Promise.resolve(json({ ok: true, data: { record: { id: one[1], version: record.version, data: { ...record.data } }, ...(links ? { linkSummaries: links } : {}) } }))
     }
     // A view load: what the server stores for the page's records (another sheet has none of them).
     const ids = input.includes('sheetId=sheet_2') ? [] : pageIds
@@ -67,6 +96,13 @@ function strictServer(records: MetaRecord[], pageIds: string[], options: ServerO
     sent,
     fetchFn,
     tick,
+    /** Someone else's save of the record: one version on, with the fields it named in the record's history. */
+    other(recordId: string, data: Record<string, unknown>) {
+      const record = stored.get(recordId)!
+      record.version += 1
+      Object.assign(record.data, data)
+      revise(recordId, record.version, Object.keys(data))
+    },
     /** Answer the oldest request. */
     async answer(answer?: Response) {
       expect(waiting.length).toBeGreaterThan(0)
@@ -104,6 +140,7 @@ const FIELDS = [
   { id: 'f_due', name: 'Due', type: 'date' as const },
   { id: 'f_qty', name: 'Qty', type: 'number' as const },
   { id: 'f_link', name: 'Parts', type: 'link' as const },
+  { id: 'f_state', name: 'State', type: 'select' as const },
 ]
 
 async function setup(records: MetaRecord[], options: ServerOptions & { server?: MetaRecord[] } = {}) {
@@ -120,6 +157,44 @@ async function setup(records: MetaRecord[], options: ServerOptions & { server?: 
 const r1 = (): MetaRecord => ({ id: 'r1', version: 1, data: { f1: 'a', f2: 'x', f3: 'k', f_due: '2031-01-02', f_qty: 5, f_link: ['p_a'] } })
 const r2 = (): MetaRecord => ({ id: 'r2', version: 7, data: { f1: 'other', f2: '' } })
 const row = (grid: ReturnType<typeof useMultitableGrid>, id = 'r1') => grid.rows.value.find((record) => record.id === id)!
+
+const REPLAY_CHANGED = 'This record changed after your edit. To avoid overwriting newer data, this step was not applied and was removed from the undo history.'
+const REPLAY_NOT_DONE = 'This step could not be completed and was removed from the undo history.'
+
+/** A grid whose undo history is made by real edits. `failed` is told every undo or redo that was not applied. */
+async function setupHistory(records: MetaRecord[] = [r1(), r2()], options: ServerOptions & { pageIds?: string[] } = {}) {
+  const server = strictServer(records, options.pageIds ?? records.map((record) => record.id), options)
+  const failed = vi.fn()
+  const sheetId = ref('sheet_1')
+  // The cells that write through the manual row route, as the workbench decides them.
+  const manualCells = ref<string[]>([])
+  const client = new MultitableApiClient({ fetchFn: server.fetchFn })
+  const grid = useMultitableGrid({
+    sheetId, viewId: ref('view_1'), client, onHistoryReplayFailed: failed,
+    resolveManualCellWrite: (recordId, fieldId) => manualCells.value.includes(`${recordId}:${fieldId}`) ? { required: false } : null,
+  })
+  await grid.loadViewData(0)
+  /** A saved edit of a cell on the page. */
+  async function edit(recordId: string, fieldId: string, value: unknown, writeOptions?: Parameters<typeof grid.patchCell>[4]) {
+    const write = grid.patchCell(recordId, fieldId, value, row(grid, recordId).version, writeOptions)
+    await server.answerAll()
+    expect(await write).toBeNull()
+  }
+  /** An undo or redo, with every request it makes answered. */
+  async function step(action: 'undo' | 'redo') {
+    let done = false
+    void grid[action]().then(() => { done = true })
+    while (!done) await server.answerAll()
+  }
+  /** The realtime merge of the record, as the server stores it. */
+  function merge(recordId: string) {
+    const record = server.stored.get(recordId)!
+    grid.mergeRemoteRecord({ id: recordId, version: record.version, data: { ...record.data } })
+  }
+  /** The writes sent since `from`. */
+  const sentSince = (from: number) => server.sent.slice(from).map((change) => [change.recordId, change.fieldId, change.value, change.expectedVersion])
+  return { grid, server, client, failed, sheetId, manualCells, edit, step, merge, sentSince }
+}
 
 describe('useMultitableGrid.patchCell — a record\'s writes go out one at a time', () => {
   beforeEach(() => {
@@ -418,7 +493,8 @@ describe('useMultitableGrid.patchCell — a record\'s writes go out one at a tim
     grid.rows.value = [r1()]
     await server.answerAll()
     expect(await second).toBeNull()
-    expect(row(grid).version).toBe(3)
+    // With the first write's value, which that version holds.
+    expect(row(grid)).toMatchObject({ version: 3, data: { f1: 'b', f2: 'y' } })
     const third = grid.patchCell('r1', 'f3', 'z', row(grid).version)
     await server.answerAll()
     expect(await third).toBeNull()
@@ -1209,18 +1285,20 @@ describe('grid writes stay bound to the session they were made in', () => {
     expect(server.sent).toHaveLength(2)
   })
 
-  it('keeps the older waiting baseline when the same account replaces a write after a token refresh', async () => {
+  it.each([
+    ['the row as it was', 1, 'a'], ['a newer row someone else saved', 2, 'elsewhere'],
+  ])('a write that replaces a waiting one after a token refresh and a load of %s is undone to what that row held', async (_row, version, held) => {
     const { grid, server, client } = await setup([r1()])
     const first = grid.patchCell('r1', 'f2', 'a-notes-2', 1)
     const replaced = grid.patchCell('r1', 'f1', 'a-title-2', 1)
     setGridSession('account-a', 2)
-    await replaceRows(grid, client, { ...r1(), data: { ...r1().data, f1: 'elsewhere' } })
-    const second = grid.patchCell('r1', 'f1', 'a-title-3', 1)
+    await replaceRows(grid, client, { ...r1(), version, data: { ...r1().data, f1: held } })
+    const second = grid.patchCell('r1', 'f1', 'a-title-3', version)
     expect(await replaced).toBe(CELL_WRITE_SUPERSEDED)
     await server.answerAll()
     expect(await first).toBeNull()
     expect(await second).toBeNull()
-    expect(grid.editHistory.value[1]).toMatchObject({ oldValue: 'a', newValue: 'a-title-3' })
+    expect(grid.editHistory.value[1]).toMatchObject({ oldValue: held, newValue: 'a-title-3' })
     expect(server.sent.map((change) => change.expectedVersion)).toEqual([1, 2])
   })
 
@@ -1322,17 +1400,17 @@ describe('grid writes stay bound to the session they were made in', () => {
     expect(grid.conflict.value).toBeNull()
   })
 
-  it('rolls a rejected replacement back to the older waiting baseline after a same-account replacing load', async () => {
+  it('rolls a rejected replacement back to the value of the newer row it was made on, not to the one before', async () => {
     const { grid, server, client } = await setup([r1()], { reject: (change) => change.value === 'a-title-3' })
     const first = grid.patchCell('r1', 'f2', 'a-notes-2', 1)
     const replaced = grid.patchCell('r1', 'f1', 'a-title-2', 1)
-    await replaceRows(grid, client, { ...r1(), data: { ...r1().data, f1: 'elsewhere' } })
-    const second = grid.patchCell('r1', 'f1', 'a-title-3', 1)
+    await replaceRows(grid, client, { ...r1(), version: 2, data: { ...r1().data, f1: 'elsewhere' } })
+    const second = grid.patchCell('r1', 'f1', 'a-title-3', 2)
     expect(await replaced).toBe(CELL_WRITE_SUPERSEDED)
     await server.answerAll()
     expect(await first).toBeNull()
     expect(await second).toMatchObject({ code: 'VALIDATION_ERROR' })
-    expect(row(grid).data.f1).toBe('a')
+    expect(row(grid).data.f1).toBe('elsewhere')
     expect(server.sent.map((change) => change.expectedVersion)).toEqual([1, 2])
   })
 
@@ -2625,5 +2703,519 @@ describe('grid writes stay bound to the session they were made in', () => {
       expect(await currentSessionWrite).toBeNull()
       expect(server.sent).toHaveLength(1)
     }
+  })
+
+  it('an undo still waiting for its record\'s turn is not sent once the account changed, and the user is told', async () => {
+    const { grid, server, failed, edit, sentSince } = await setupHistory()
+    await edit('r1', 'f1', 'b')
+    await edit('r1', 'f2', 'y')
+    const from = server.sent.length
+    const undos = [grid.undo(), grid.undo()]
+    expect(sentSince(from)).toHaveLength(1)
+    setGridSession('account-b')
+    await server.answerAll()
+    await Promise.all(undos)
+    expect(sentSince(from)).toEqual([['r1', 'f2', 'x', 3]])
+    expect(server.stored.get('r1')!.data).toMatchObject({ f1: 'b', f2: 'x' })
+    expect(row(grid).data.f1).toBe('b')
+    expect(failed.mock.calls).toEqual([[sessionChangedMessage]])
+  })
+
+  it('an undo pressed under another account does not run when the first account returns; the one pressed before the switch still does', async () => {
+    const { grid, server, failed, edit, sentSince } = await setupHistory()
+    await edit('r1', 'f1', 'b')
+    await edit('r1', 'f2', 'y')
+    await edit('r1', 'f3', 'z')
+    const from = server.sent.length
+    const undos = [grid.undo(), grid.undo()]
+    expect(sentSince(from)).toHaveLength(1)
+    setGridSession('account-b')
+    undos.push(grid.undo())
+    setGridSession()
+    await server.answerAll()
+    await Promise.all(undos)
+    expect(sentSince(from)).toEqual([['r1', 'f3', 'k', 4], ['r1', 'f2', 'x', 5]])
+    expect(server.stored.get('r1')!.data).toMatchObject({ f1: 'b', f2: 'x', f3: 'k' })
+    // The refused press changed nothing: its step is still the next one.
+    expect(grid.historyIndex.value).toBe(0)
+    expect(failed.mock.calls).toEqual([[sessionChangedMessage]])
+  })
+
+  it('an undo refused by the server does not read the record history under another account, which may see fewer fields', async () => {
+    const { grid, server, client, failed, edit, sentSince } = await setupHistory()
+    await edit('r1', 'f1', 'b')
+    server.other('r1', { f1: 'theirs' })
+    // What an account that may not see f1 is told, answered once the first account is back.
+    let release = () => {}
+    const history = vi.spyOn(client, 'listRecordHistory').mockImplementation(() => new Promise((resolve) => {
+      release = () => resolve([{ id: 'rev', sheetId: 'sheet_1', recordId: 'r1', version: 3, action: 'update', source: 'rest', actorId: 'u_2', changedFieldIds: [], patch: {}, snapshot: null, createdAt: '' }])
+    }))
+    const from = server.sent.length
+    const undo = grid.undo()
+    setGridSession('account-b')
+    await server.answerAll()
+    setGridSession('account-a')
+    release()
+    await server.answerAll()
+    await undo
+    expect(history).not.toHaveBeenCalled()
+    expect(sentSince(from)).toHaveLength(1)
+    expect(server.stored.get('r1')!.data.f1).toBe('theirs')
+    expect(failed).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['the sheet', 'the account'] as const)('an undo whose record history is still being read when %s changes is not sent again', async (what) => {
+    const { grid, server, client, failed, sheetId, edit, sentSince } = await setupHistory()
+    await edit('r1', 'f1', 'b')
+    server.other('r1', { f2: 'theirs' })
+    let release = () => {}
+    vi.spyOn(client, 'listRecordHistory').mockImplementationOnce(() => new Promise((resolve) => {
+      release = () => resolve([{ id: 'rev', sheetId: 'sheet_1', recordId: 'r1', version: 3, action: 'update', source: 'rest', actorId: 'u_2', changedFieldIds: ['f2'], patch: {}, snapshot: null, createdAt: '' }])
+    }))
+    const from = server.sent.length
+    const undo = grid.undo()
+    await server.answerAll()
+    if (what === 'the sheet') {
+      sheetId.value = 'sheet_2'
+      await nextTick()
+    } else setGridSession('account-b')
+    release()
+    await server.answerAll()
+    await undo
+    expect(sentSince(from)).toEqual([['r1', 'f1', 'a', 2]])
+    expect(server.stored.get('r1')!.data.f1).toBe('b')
+    expect(failed).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('undo and redo go out in their record\'s turn, from the version the edit left, and never over someone else\'s save', () => {
+  beforeEach(() => {
+    useLocale().setLocale('en')
+  })
+
+  it.each(['undo', 'redo'] as const)('%s of a cell someone else saved since is refused: their value stays on the server and on the page, the user is told, and the other steps still run', async (action) => {
+    const { grid, server, failed, edit, step, merge, sentSince } = await setupHistory()
+    await edit('r2', 'f1', 'mine too')
+    await edit('r1', 'f1', 'b')
+    if (action === 'redo') await step('undo')
+    server.other('r1', { f1: 'theirs' })
+    merge('r1')
+    const from = server.sent.length
+    await step(action)
+    expect(server.stored.get('r1')!.data.f1).toBe('theirs')
+    expect(row(grid)).toMatchObject({ version: server.stored.get('r1')!.version, data: { f1: 'theirs' } })
+    expect(failed.mock.calls).toEqual([[REPLAY_CHANGED]])
+    // The step left the history; the edit of the other record is still undone.
+    expect(grid.canRedo.value).toBe(false)
+    await step('undo')
+    expect(sentSince(from).at(-1)).toEqual(['r2', 'f1', 'other', 8])
+    expect(server.stored.get('r2')!.data.f1).toBe('other')
+    expect(failed).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['that reached the page', true],
+    ['the page does not show yet', false],
+  ] as const)('a save of another field by someone else %s does not stop undo or redo, and the row ends with what the server holds', async (_name, merged) => {
+    const { grid, server, failed, edit, step, merge } = await setupHistory()
+    await edit('r1', 'f1', 'b')
+    server.other('r1', { f2: 'theirs' })
+    if (merged) merge('r1')
+    await step('undo')
+    expect(server.stored.get('r1')).toMatchObject({ version: 4, data: { f1: 'a', f2: 'theirs' } })
+    expect(row(grid)).toMatchObject({ version: 4, data: { f1: 'a', f2: 'theirs' } })
+    await step('redo')
+    expect(server.stored.get('r1')).toMatchObject({ version: 5, data: { f1: 'b', f2: 'theirs' } })
+    expect(row(grid)).toMatchObject({ version: 5, data: { f1: 'b', f2: 'theirs' } })
+    expect(failed).not.toHaveBeenCalled()
+  })
+
+  it('the own saves made after someone else\'s are not taken for theirs: every step of the record is still undone and redone', async () => {
+    const { server, failed, edit, step, merge } = await setupHistory()
+    await edit('r1', 'f1', 'b')
+    server.other('r1', { f2: 'theirs' })
+    merge('r1')
+    await edit('r1', 'f1', 'c')
+    await step('undo')
+    await step('undo')
+    expect(server.stored.get('r1')!.data).toMatchObject({ f1: 'a', f2: 'theirs' })
+    await step('redo')
+    await step('redo')
+    expect(server.stored.get('r1')!.data).toMatchObject({ f1: 'c', f2: 'theirs' })
+    expect(failed).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['a version its history does not list (a lock, for one)', (server: ReturnType<typeof strictServer>) => {
+      server.stored.get('r1')!.version += 1
+    }],
+    ['a history that cannot be read', (server: ReturnType<typeof strictServer>, client: MultitableApiClient) => {
+      server.other('r1', { f2: 'theirs' })
+      vi.spyOn(client, 'listRecordHistory').mockRejectedValueOnce(new Error('Forbidden'))
+    }],
+  ] as const)('a record that moved on with %s: the step is refused, not guessed', async (_name, move) => {
+    const { grid, server, client, failed, edit, step, sentSince } = await setupHistory()
+    await edit('r1', 'f1', 'b')
+    move(server, client)
+    const from = server.sent.length
+    await step('undo')
+    expect(sentSince(from)).toEqual([['r1', 'f1', 'a', 2]])
+    expect(server.stored.get('r1')!.data.f1).toBe('b')
+    expect(row(grid)).toMatchObject({ version: 3, data: { f1: 'b' } })
+    expect(failed.mock.calls).toEqual([[REPLAY_CHANGED]])
+    expect(grid.canUndo.value).toBe(false)
+  })
+
+  it('someone else saves again while the record\'s history is read: the step is refused, not sent a third time', async () => {
+    const { grid, server, client, failed, edit, step, sentSince } = await setupHistory()
+    await edit('r1', 'f1', 'b')
+    server.other('r1', { f2: 'theirs' })
+    vi.spyOn(client, 'listRecordHistory').mockImplementationOnce(async (...args) => {
+      const listed = await MultitableApiClient.prototype.listRecordHistory.apply(client, args)
+      server.other('r1', { f3: 'theirs too' })
+      return listed
+    })
+    const from = server.sent.length
+    await step('undo')
+    expect(sentSince(from)).toEqual([['r1', 'f1', 'a', 2], ['r1', 'f1', 'a', 3]])
+    const held = { version: 4, data: { f1: 'b', f2: 'theirs', f3: 'theirs too' } }
+    expect(server.stored.get('r1')).toMatchObject(held)
+    expect(row(grid)).toMatchObject(held)
+    expect(failed.mock.calls).toEqual([[REPLAY_CHANGED]])
+    expect(grid.canUndo.value).toBe(false)
+  })
+
+  it('a single user: edits of several cells and records are all undone and all redone, pressed faster than the server answers, with the echo of every own write merged as it is stored; nothing is refused or sent twice', async () => {
+    const { grid, server, failed, edit, merge } = await setupHistory()
+    await edit('r1', 'f1', 'b')
+    await edit('r1', 'f2', 'y')
+    await edit('r2', 'f1', 'mine')
+    await edit('r1', 'f1', 'c')
+    const echo = () => {
+      merge('r1')
+      merge('r2')
+    }
+    const press = async (action: 'undo' | 'redo') => {
+      echo()
+      const steps = [grid[action](), grid[action](), grid[action](), grid[action]()]
+      for (const _step of steps) {
+        await server.answer()
+        echo()
+      }
+      await Promise.all(steps)
+    }
+    await press('undo')
+    expect(server.stored.get('r1')!.data).toMatchObject({ f1: 'a', f2: 'x' })
+    expect(server.stored.get('r2')!.data.f1).toBe('other')
+    expect(grid.canUndo.value).toBe(false)
+    await press('redo')
+    expect(server.stored.get('r1')!.data).toMatchObject({ f1: 'c', f2: 'y' })
+    expect(server.stored.get('r2')!.data.f1).toBe('mine')
+    expect(grid.canRedo.value).toBe(false)
+    for (const id of ['r1', 'r2']) expect(row(grid, id)).toMatchObject(server.stored.get(id)!)
+    expect(server.sent).toHaveLength(12)
+    expect(failed).not.toHaveBeenCalled()
+  })
+
+  it('saves of a cell rolled back by a conflict leave the value someone else stored, loaded meanwhile, on the page; undo does not put an older one over it', async () => {
+    const { grid, server, failed, edit, step } = await setupHistory()
+    await edit('r1', 'f1', 'b')
+    const sent = grid.patchCell('r1', 'f1', 'c', 2)
+    const waiting = grid.patchCell('r1', 'f1', 'd', 2)
+    server.other('r1', { f1: 'theirs' })
+    await grid.loadViewData(0)
+    await server.answerAll()
+    expect(await sent).toMatchObject({ code: 'VERSION_CONFLICT' })
+    expect(await waiting).toMatchObject({ code: 'VERSION_CONFLICT' })
+    expect(row(grid)).toMatchObject({ version: 3, data: { f1: 'theirs' } })
+    await step('undo')
+    expect(server.stored.get('r1')).toMatchObject({ version: 3, data: { f1: 'theirs' } })
+    expect(row(grid)).toMatchObject({ version: 3, data: { f1: 'theirs' } })
+    expect(failed.mock.calls).toEqual([[REPLAY_CHANGED]])
+  })
+
+  it('a rejected save does not hand the value before it to an edit made on a value loaded since: that edit is undone to the loaded value', async () => {
+    const { grid, server, failed, step } = await setupHistory()
+    const rejected = grid.patchCell('r1', 'f1', 'b', 1)
+    server.other('r1', { f1: 'theirs' })
+    await grid.loadViewData(0)
+    const made = grid.patchCell('r1', 'f1', 'c', row(grid).version)
+    await server.answerAll()
+    expect(await rejected).toMatchObject({ code: 'VERSION_CONFLICT' })
+    expect(await made).toBeNull()
+    expect(grid.editHistory.value.map((entry) => [entry.oldValue, entry.newValue])).toEqual([['theirs', 'c']])
+    await step('undo')
+    expect(server.stored.get('r1')!.data.f1).toBe('theirs')
+    expect(row(grid).data.f1).toBe('theirs')
+    expect(failed).not.toHaveBeenCalled()
+  })
+
+  it('each undo reverts the edit it was pressed for, also when an edit of another record is saved before its turn', async () => {
+    const { grid, server, failed, edit, sentSince } = await setupHistory()
+    await edit('r1', 'f1', 'b')
+    await edit('r1', 'f2', 'y')
+    const from = server.sent.length
+    const undos = [grid.undo(), grid.undo()]
+    // The second waits for the first: one request is out.
+    expect(sentSince(from)).toEqual([['r1', 'f2', 'x', 3]])
+    server.store()
+    const later = grid.patchCell('r2', 'f1', 'mine', 7)
+    await server.answer()
+    expect(await later).toBeNull()
+    await server.release()
+    await server.answerAll()
+    await Promise.all(undos)
+    expect(sentSince(from)).toEqual([['r1', 'f2', 'x', 3], ['r2', 'f1', 'mine', 7], ['r1', 'f1', 'a', 4]])
+    expect(server.stored.get('r1')!.data).toMatchObject({ f1: 'a', f2: 'x' })
+    expect(server.stored.get('r2')!.data.f1).toBe('mine')
+    expect(grid.editHistory.value.map((entry) => [entry.recordId, entry.newValue])).toEqual([['r2', 'mine']])
+    expect(failed).not.toHaveBeenCalled()
+  })
+
+  it('a save made while an undo of its record is out waits for it and goes with the version it returned: no conflict for a single user', async () => {
+    const { grid, server, failed, edit, step, sentSince } = await setupHistory()
+    await edit('r1', 'f1', 'b')
+    const from = server.sent.length
+    const undo = grid.undo()
+    const save = grid.patchCell('r1', 'f1', 'c', row(grid).version)
+    expect(sentSince(from)).toEqual([['r1', 'f1', 'a', 2]])
+    await server.answerAll()
+    await undo
+    expect(await save).toBeNull()
+    expect(sentSince(from)).toEqual([['r1', 'f1', 'a', 2], ['r1', 'f1', 'c', 3]])
+    expect(grid.conflict.value).toBeNull()
+    expect(server.stored.get('r1')).toMatchObject({ version: 4, data: { f1: 'c' } })
+    // The save was made on the undone value, and is undone to it.
+    expect(grid.editHistory.value.map((entry) => [entry.oldValue, entry.newValue])).toEqual([['a', 'c']])
+    await step('undo')
+    expect(server.stored.get('r1')!.data.f1).toBe('a')
+    expect(failed).not.toHaveBeenCalled()
+  })
+
+  it('a read of the record from before two undos that lands between their answers: the row ends with the data of the version it takes', async () => {
+    const { grid, server, failed, edit, step } = await setupHistory()
+    await edit('r1', 'f1', 'b')
+    await edit('r1', 'f2', 'y')
+    const read = { id: 'r1', version: 3, data: { ...server.stored.get('r1')!.data } }
+    const undos = [grid.undo(), grid.undo()]
+    await server.answer()
+    grid.mergeRemoteRecord(read)
+    await server.answerAll()
+    await Promise.all(undos)
+    expect(server.stored.get('r1')).toMatchObject({ version: 5, data: { f1: 'a', f2: 'x' } })
+    expect(row(grid)).toMatchObject({ version: 5, data: { f1: 'a', f2: 'x' } })
+    // So the next edit of the second cell is undone to what the cell holds.
+    await edit('r1', 'f2', 'w')
+    await step('undo')
+    expect(server.stored.get('r1')!.data.f2).toBe('x')
+    expect(failed).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['a text cell', 'f2', 'filled', null],
+    ['a select cell (the server takes only text for it)', 'f_state', 'open', ''],
+    ['a manual row cell (its route refuses a save that names no value)', 'f2', 'filled', null],
+  ] as const)('undo of the first fill of %s sends an explicit empty value, and the cell is empty again', async (name, fieldId, value, empty) => {
+    const { server, failed, manualCells, edit, step, sentSince } = await setupHistory([{ id: 'r1', version: 1, data: { f1: 'a' } }], {
+      reject: (change) => change.fieldId === 'f_state' && typeof change.value !== 'string',
+    })
+    if (name.startsWith('a manual row')) manualCells.value = [`r1:${fieldId}`]
+    await edit('r1', fieldId, value)
+    const from = server.sent.length
+    await step('undo')
+    expect(sentSince(from)).toEqual([['r1', fieldId, empty, 2]])
+    expect(server.stored.get('r1')).toMatchObject({ version: 3, data: { [fieldId]: empty } })
+    await step('redo')
+    expect(server.stored.get('r1')).toMatchObject({ version: 4, data: { [fieldId]: value } })
+    expect(failed).not.toHaveBeenCalled()
+  })
+
+  it('a save of a record that is not on the page is undone to the value the caller\'s copy held; without one it stays out of the history', async () => {
+    const { grid, server, failed, step, sentSince } = await setupHistory([r1(), r2()], { pageIds: ['r2'] })
+    const save = grid.patchCell('r1', 'f1', 'b', 1, { chainVersion: false, previousValue: 'a' })
+    await server.answerAll()
+    expect(await save).toBeNull()
+    expect(grid.editHistory.value.map((entry) => [entry.oldValue, entry.newValue])).toEqual([['a', 'b']])
+    const from = server.sent.length
+    await step('undo')
+    expect(sentSince(from)).toEqual([['r1', 'f1', 'a', 2]])
+    expect(server.stored.get('r1')).toMatchObject({ version: 3, data: { f1: 'a' } })
+    const blind = grid.patchCell('r1', 'f2', 'y', 3, { chainVersion: false })
+    await server.answerAll()
+    expect(await blind).toBeNull()
+    expect(grid.canUndo.value).toBe(false)
+    expect(failed).not.toHaveBeenCalled()
+  })
+
+  it.each(['a save', 'an undo'] as const)('the late answer of %s leaves a row loaded since alone: its version, its value and its link chips', async (what) => {
+    const { grid, server, failed, edit } = await setupHistory()
+    grid.linkSummaries.value = { r1: { f_link: [summary('p_a')] } }
+    if (what === 'an undo') await edit('r1', 'f_link', ['p_b'], { nextLinkSummaries: [summary('p_b')] })
+    const late = what === 'an undo'
+      ? grid.undo()
+      : grid.patchCell('r1', 'f_link', ['p_b'], 1, { nextLinkSummaries: [summary('p_b')] })
+    server.store()
+    server.other('r1', { f_link: ['p_c'] })
+    const theirs = server.stored.get('r1')!
+    grid.mergeRemoteRecord({ id: 'r1', version: theirs.version, data: { ...theirs.data } }, { linkSummaries: { f_link: [summary('p_c')] } })
+    await server.release()
+    await late
+    expect(row(grid)).toMatchObject({ version: theirs.version, data: { f_link: ['p_c'] } })
+    expect(grid.linkSummaries.value.r1.f_link).toEqual([summary('p_c')])
+    expect(failed).not.toHaveBeenCalled()
+  })
+
+  it('an undo of a manual row cell whose route is gone is refused out loud, never sent to the ordinary route, and takes the cell\'s other steps with it', async () => {
+    const { grid, server, failed, manualCells, edit, step, sentSince } = await setupHistory()
+    manualCells.value = ['r1:f1']
+    await edit('r1', 'f1', 'b')
+    await edit('r1', 'f1', 'c')
+    const from = server.sent.length
+    manualCells.value = []
+    await step('undo')
+    expect(failed.mock.calls).toEqual([[REPLAY_NOT_DONE]])
+    // With the route back, the older step would put the first value over the last.
+    manualCells.value = ['r1:f1']
+    await step('undo')
+    expect(sentSince(from)).toEqual([])
+    expect(server.stored.get('r1')!.data.f1).toBe('c')
+    expect(row(grid).data.f1).toBe('c')
+    expect(grid.canUndo.value).toBe(false)
+    expect(failed).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['reloaded with it', true],
+    ['not on the page yet', false],
+  ] as const)('a value the server cleaned up when storing it is still undone and redone after someone else saved another cell (%s)', async (_name, reloaded) => {
+    const { grid, server, failed, edit, step } = await setupHistory(undefined, {
+      normalize: (value) => typeof value === 'string' ? value.trim() : value,
+    })
+    await edit('r1', 'f3', ' CODE ')
+    server.other('r1', { f2: 'theirs' })
+    if (reloaded) await grid.loadViewData(0)
+    await step('undo')
+    expect(server.stored.get('r1')!.data).toMatchObject({ f3: 'k', f2: 'theirs' })
+    await step('redo')
+    expect(server.stored.get('r1')!.data).toMatchObject({ f3: 'CODE', f2: 'theirs' })
+    expect(row(grid)).toMatchObject({ version: 5, data: { f2: 'theirs' } })
+    expect(failed).not.toHaveBeenCalled()
+  })
+
+  it('an undo still waiting when the sheet changes is never sent: one request before the move, the same one after it', async () => {
+    const { grid, server, failed, sheetId, edit, sentSince } = await setupHistory()
+    await edit('r1', 'f1', 'b')
+    await edit('r1', 'f2', 'y')
+    const from = server.sent.length
+    const undos = [grid.undo(), grid.undo()]
+    expect(sentSince(from)).toEqual([['r1', 'f2', 'x', 3]])
+    sheetId.value = 'sheet_2'
+    await nextTick()
+    await server.answerAll()
+    await Promise.all(undos)
+    expect(sentSince(from)).toEqual([['r1', 'f2', 'x', 3]])
+    expect(server.stored.get('r1')!.data).toMatchObject({ f1: 'b', f2: 'x' })
+    expect(grid.canUndo.value).toBe(false)
+    expect(failed.mock.calls).toEqual([[REPLAY_NOT_DONE]])
+  })
+
+  it('an undo that fails after an edit of another record was saved: the cell shows what it held, the user is told, and the newer edit is the next undone', async () => {
+    const { grid, server, failed, edit, step, sentSince } = await setupHistory()
+    await edit('r1', 'f1', 'b')
+    const from = server.sent.length
+    const undo = grid.undo()
+    const later = grid.patchCell('r2', 'f1', 'mine', 7)
+    await server.answer(json({ ok: false, error: { code: 'BAD_GATEWAY', message: 'Request failed' } }, 502))
+    await undo
+    await server.answerAll()
+    expect(await later).toBeNull()
+    expect(failed.mock.calls).toEqual([[REPLAY_NOT_DONE]])
+    expect(row(grid)).toMatchObject({ version: 2, data: { f1: 'b' } })
+    expect(grid.editHistory.value.map((entry) => [entry.recordId, entry.newValue])).toEqual([['r2', 'mine']])
+    await step('undo')
+    expect(sentSince(from).at(-1)).toEqual(['r2', 'f1', 'other', 8])
+    expect(server.stored.get('r2')!.data.f1).toBe('other')
+    expect(failed).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['the row then shows what the server holds', true],
+    ['when the record cannot be read again, the row shows what it held before the presses, at its old version', false],
+  ] as const)('a refused undo stops the undo of the same cell that waits behind it; %s', async (_name, reloaded) => {
+    const { grid, server, client, failed, edit, sentSince } = await setupHistory()
+    await edit('r1', 'f1', 'b')
+    await edit('r1', 'f1', 'c')
+    server.other('r1', { f1: 'theirs' })
+    if (!reloaded) vi.spyOn(client, 'getRecord').mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    const from = server.sent.length
+    const undos = [grid.undo(), grid.undo()]
+    await server.answerAll()
+    await Promise.all(undos)
+    expect(sentSince(from)).toEqual([['r1', 'f1', 'b', 3]])
+    expect(server.stored.get('r1')!.data.f1).toBe('theirs')
+    expect(row(grid)).toMatchObject(reloaded ? { version: 4, data: { f1: 'theirs' } } : { version: 3, data: { f1: 'c' } })
+    expect(failed.mock.calls).toEqual([[REPLAY_CHANGED]])
+    expect(grid.canUndo.value).toBe(false)
+    expect(grid.canRedo.value).toBe(false)
+  })
+
+  it('an undo of a record that left the page is still sent from the version its edit left, never without one', async () => {
+    const { grid, server, failed, edit, step, sentSince } = await setupHistory()
+    await edit('r1', 'f1', 'b')
+    await edit('r1', 'f2', 'y')
+    grid.rows.value = grid.rows.value.filter((record) => record.id !== 'r1')
+    const from = server.sent.length
+    await step('undo')
+    expect(sentSince(from)).toEqual([['r1', 'f2', 'x', 3]])
+    expect(server.stored.get('r1')).toMatchObject({ version: 4, data: { f1: 'b', f2: 'x' } })
+    server.other('r1', { f1: 'theirs' })
+    await step('undo')
+    expect(server.stored.get('r1')!.data.f1).toBe('theirs')
+    expect(failed.mock.calls).toEqual([[REPLAY_CHANGED]])
+  })
+
+  it('a step whose entry holds no version is refused: nothing is sent that the server would not check', async () => {
+    const { grid, server, failed } = await setupHistory()
+    grid.editHistory.value = [{ recordId: 'r1', fieldId: 'f1', oldValue: 'old', newValue: 'a', version: Number.NaN }]
+    grid.historyIndex.value = 0
+    await grid.undo()
+    expect(server.sent).toEqual([])
+    expect(row(grid).data.f1).toBe('a')
+    expect(failed.mock.calls).toEqual([[REPLAY_NOT_DONE]])
+    expect(grid.canUndo.value).toBe(false)
+  })
+
+  it('a refusal is told in the language of the page', async () => {
+    useLocale().setLocale('zh-CN')
+    const { server, failed, edit, step } = await setupHistory()
+    await edit('r1', 'f1', 'b')
+    server.other('r1', { f1: 'theirs' })
+    await step('undo')
+    expect(failed.mock.calls).toEqual([['这条记录在您编辑之后又有改动。为避免覆盖较新的内容，这一步没有执行，并已从撤销记录中移除。']])
+  })
+
+  it.each(['undo', 'redo'] as const)('%s the server never answered is reported, and the cell shows what it held', async (action) => {
+    const { grid, server, failed, edit, step } = await setupHistory()
+    await edit('r1', 'f1', 'b')
+    if (action === 'redo') await step('undo')
+    const shown = row(grid).data.f1
+    server.fetchFn.mockImplementationOnce(() => Promise.reject(new TypeError('Failed to fetch')))
+    await grid[action]()
+    expect(failed.mock.calls).toEqual([[REPLAY_NOT_DONE]])
+    expect(row(grid).data.f1).toBe(shown)
+    expect(grid.canUndo.value).toBe(false)
+    expect(grid.canRedo.value).toBe(false)
+  })
+
+  it('a step of a row the user may no longer edit is refused and the user is told; the step stays for later', async () => {
+    const { grid, server, failed, edit, step, sentSince } = await setupHistory()
+    await edit('r1', 'f1', 'b')
+    grid.rowActionOverrides.value = { r1: { canEdit: false, canDelete: false, canComment: true } }
+    const from = server.sent.length
+    await step('undo')
+    expect(sentSince(from)).toEqual([])
+    expect(failed.mock.calls).toEqual([['Record editing is not allowed for this row.']])
+    expect(row(grid).data.f1).toBe('b')
+    expect(grid.canUndo.value).toBe(true)
   })
 })

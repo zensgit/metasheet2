@@ -1,6 +1,6 @@
 <template>
   <section class="order-disposition" data-testid="stock-prep-project-material-change-rules-status">
-    <h5 ref="heading" tabindex="-1">{{ bi('物料变更对照', 'Material changes') }}</h5>
+    <h5 ref="heading" tabindex="-1">{{ settingsOnly ? bi('后续批次规则', 'Rules for future batches') : bi('物料变更对照', 'Material changes') }}</h5>
     <p v-if="loading" role="status">{{ bi('读取本订单的处置方式…', 'Reading the order plan…') }}</p>
     <template v-else>
       <p v-if="problem" role="alert">
@@ -17,7 +17,7 @@
         </button>
       </p>
       <p v-if="compareFailed" role="status">{{ bi('暂时读不到最新方案，本地修改仍保留。', 'Latest plan unavailable. Your edits are still here.') }}</p>
-      <p v-if="saved" role="status">{{ bi('已保存到本订单，仅用于变更分级。', 'Order plan saved for classification only.') }}</p>
+      <p v-if="saved" role="status">{{ settingsOnly ? bi('已保存到本订单，将用于后续批次。', 'Order plan saved for future batches.') : bi('已保存到本订单，仅用于变更分级。', 'Order plan saved for classification only.') }}</p>
       <p v-else-if="recovered && !problem && panel?.hasEdits" class="note" role="status">
         {{ bi('已恢复本页未保存的方案草稿。请核对后再保存。', 'Your unsaved plan was restored on this page. Review it before saving.') }}
       </p>
@@ -26,6 +26,7 @@
         ref="panel"
         :inert="blocked || undefined"
         :rows="rows"
+        :settings-only="settingsOnly"
         :is-zh="isZh"
         :scope-key="state.targetId"
         :configuration="state.rules"
@@ -66,6 +67,7 @@ const props = defineProps<{
   binding: StockPrepMaterialRulesBinding
   api: MaterialRulesApi
   rows: DispositionRow[]
+  settingsOnly?: boolean
   isZh: boolean
   levelFilter?: 'all' | DispositionLevel
   blocked?: boolean
