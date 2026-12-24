@@ -75,6 +75,8 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
   const columns = ['projectNo', 'componentCode', 'componentName', 'specification', 'material']
     .map((source, i) => ({ fieldId: 'source' + i, source }))
   const qty = { fieldId: 'numberField_qty', label: '数量', componentName: 'NumberField', required: true }
+  // #7366: one multi-choice component, fed by the sheet's plain `memo` column through a value mapping.
+  const flags = { fieldId: 'checkboxField_flags', label: '标记', componentName: 'CheckboxField', required: true }
   const fields = [...columns.map(c => ({ id: c.fieldId, type: 'string' })), { id: 'plmQty', type: 'number' },
     { id: 'memo', type: 'string' }, { id: 'line', type: 'string', property: { stockPreparation: { key: true } } }]
   const delivered: Row[] = []
@@ -404,10 +406,12 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
     expect(tokenBodies).toEqual([]); expect(await counts()).toEqual(sealed)
   })
 
-  async function managedTarget(withQuantity = false) {
+  async function managedTarget(withQuantity = false, withChoice = false) {
     multi = true
     if (withQuantity) controls = [...components, qty]
-    const mappedColumns = withQuantity ? [...columns, { fieldId: 'plmQty', source: 'quantity' }] : columns
+    if (withChoice) controls = [...components, flags]
+    const mappedColumns = withQuantity ? [...columns, { fieldId: 'plmQty', source: 'quantity' }]
+      : withChoice ? [...columns, { fieldId: 'memo', source: 'memo' }] : columns
     await admin.query(readFileSync(path.join(root, 'packages/core-backend/migrations/087_create_integration_stock_prep_project_target.sql'), 'utf8'))
     await admin.query(YIDA_TARGET_SETTINGS_UP_SQL.replaceAll('public.', ident(schema) + '.'))
     await admin.query(YIDA_SEND_RETRY_EVENTS_UP_SQL)
@@ -422,7 +426,7 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
       VALUES('reg',$1,'project',$2,'synthetic-object')`, [owner.tenantId, sheetId])
     const viewId = 'synthetic-view'
     await admin.query(`INSERT INTO meta_views VALUES($1,$2,'{"conjunction":"and","conditions":[{"fieldId":"source0","operator":"is","value":"project"}]}')`, [viewId, sheetId])
-    const values = ['project', 'drawing', 'part', 'spec', 'material', ...(withQuantity ? [10] : [])]
+    const values = ['project', 'drawing', 'part', 'spec', 'material', ...(withQuantity ? [10] : withChoice ? ['F1'] : [])]
     for (const id of ['shown', 'second', 'excluded', 'blocked']) {
       await admin.query('INSERT INTO meta_records(id,sheet_id,data) VALUES($1,$2,$3::jsonb)', [id, sheetId, JSON.stringify({
         line: withQuantity && id === 'shown'
@@ -435,7 +439,9 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
     const old = await sealedTargetSnapshot()
     const { connectionId, appType } = data(await importConnection(initial), 200)
     data(await readSecondForm(initial.commandId, connectionId), 200)
-    const fieldCatalog = controls.map(f => ({ id: f.fieldId, control: f.componentName === 'NumberField' ? 'number' : 'text', required: true }))
+    const fieldCatalog = controls.map(f => (f === flags ? { id: f.fieldId, control: 'checkbox', required: true, options: ['x', 'y', 'z'],
+      selection: { mode: 'map', entries: [{ from: 'F1', values: ['y', 'x'] }, { from: 'F2', values: ['z'] }] } }
+      : { id: f.fieldId, control: f.componentName === 'NumberField' ? 'number' : 'text', required: true }))
     const fieldMap = mappedColumns.map((c, i) => ({ source: c.source, target: fieldCatalog[i].id,
       type: c.source === 'quantity' ? 'number' : 'string', required: true }))
     const config = { version: 2, kind: 'yida-form-protocol-static', intent: 'create', target: { appType, formUuid: secondForm },
@@ -547,6 +553,28 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
     ]))
     expect(delivered).toHaveLength(1)
     expect(await sealedTargetSnapshot()).toEqual(old)
+  }, 30000)
+
+  it('#7366: a managed target with a mapped multi-choice field drafts its row, previews and approves the mapped list and sends it once', async () => {
+    const { targetRef, save, post, prepare, values } = await managedTarget(false, true)
+    data(await post('save', save), 200)
+    // The setting as the dialog saves it: one sheet value per row, mapped to a list of options.
+    const draft = data(await prepare('shown'), 200).draft as Row
+    const selected = { operationId: draft.operationId, rowKey: (draft.rows as Row[])[0].rowKey, targetRef }
+    const preview = data(await http('POST', '/preview', selected), 200)
+    expect(preview.payload).toEqual({ ...Object.fromEntries(components.map((c, i) => [c.fieldId, values[i]])), [flags.fieldId]: ['y', 'x'] })
+    const grant = data(await http('POST', '/approvals', { ...selected, confirmationId: randomUUID(), acknowledgeOnce: true }), 201)
+    expect(delivered).toEqual([])
+    const submission = { grantId: grant.grantId, submissionId: randomUUID() }
+    expect(data(await http('POST', '/submissions', submission), 200)).toMatchObject({ status: 'acknowledged', reused: false })
+    expect(data(await http('POST', '/submissions', submission), 200)).toMatchObject({ status: 'acknowledged', reused: true })
+    expect(delivered).toEqual([{ form: secondForm, values: preview.payload }])
+    // A sheet value with no matching option still blocks its row before any draft row is written (the generic refusal, as before).
+    await admin.query(`UPDATE meta_records SET data=data || '{"memo":"F9"}' WHERE id='second'`)
+    const before = await counts()
+    denied(await prepare('second'), 503, 'YIDA_SEND_APPROVAL_UNAVAILABLE')
+    expect(await counts()).toEqual(before)
+    expect(delivered).toHaveLength(1)
   }, 30000)
 
   async function reviewedItem(targetRef: unknown, recordId: string) {
