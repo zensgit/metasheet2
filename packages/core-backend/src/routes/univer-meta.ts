@@ -22581,6 +22581,12 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
     }
   })
 
+  /** The id the upload route stores as a file's uploader (`created_by`). */
+  function attachmentUploaderId(req: Request): string {
+    const userIdRaw = req.user?.sub || req.user?.userId || req.user?.id || 'anonymous'
+    return typeof userIdRaw === 'number' ? String(userIdRaw) : userIdRaw
+  }
+
   async function ensureAttachmentDownloadReadable(
     req: Request,
     res: Response,
@@ -22607,9 +22613,31 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       return false
     }
 
-    if (metadata.recordId && !access.isAdminRole && await loadRowLevelReadDenyEnabled(query, metadata.sheetId)) {
-      const denied = await loadDeniedRecordIds(query, metadata.sheetId, access.userId)
-      if (denied.has(metadata.recordId)) {
+    if (!access.isAdminRole && await loadRowLevelReadDenyEnabled(query, metadata.sheetId)) {
+      let readable: boolean
+      if (metadata.recordId) {
+        readable = !(await loadDeniedRecordIds(query, metadata.sheetId, access.userId)).has(metadata.recordId)
+      } else {
+        // A file with no record (not saved yet, or kept after its record let go of it) is no more open than the
+        // rows are: to its uploader, as the preview in a create form needs, and to whoever can read a record
+        // that lists it.
+        const uploader = await query('SELECT created_by FROM multitable_attachments WHERE id = $1', [metadata.id])
+        readable = (uploader.rows[0] as { created_by?: unknown } | undefined)?.created_by === attachmentUploaderId(req)
+        if (!readable) {
+          const listings = await findAttachmentListingsShared({
+            query,
+            sheetId: metadata.sheetId,
+            attachments: [{ id: metadata.id, fieldId: metadata.fieldId }],
+            rowLimit: ATTACHMENT_LISTING_ROW_LIMIT,
+          })
+          const listedBy = listings.recordIds.get(metadata.id) ?? []
+          const denied = listedBy.length > 0
+            ? await loadDeniedRecordIds(query, metadata.sheetId, access.userId, listedBy)
+            : new Set<string>()
+          readable = listedBy.some((recordId) => !denied.has(recordId))
+        }
+      }
+      if (!readable) {
         res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `Attachment not found: ${metadata.id}` } })
         return false
       }
@@ -22706,8 +22734,6 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           }
 
           const storage = getAttachmentStorageService()
-          const userIdRaw = req.user?.sub || req.user?.userId || req.user?.id || 'anonymous'
-          const userId = typeof userIdRaw === 'number' ? String(userIdRaw) : userIdRaw
           const { row: attachmentRow } = await storeAttachmentShared({
             query: pool.query.bind(pool),
             storage,
@@ -22715,7 +22741,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
             recordId,
             fieldId,
             file,
-            uploaderId: userId,
+            uploaderId: attachmentUploaderId(req),
             idGenerator: () => buildId('att').slice(0, 50),
           })
           return res.status(201).json({

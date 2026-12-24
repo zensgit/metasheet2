@@ -998,6 +998,51 @@ describeIfDatabase('draft attachments are bound to the record they are saved int
         expect(await attachmentRow(file)).toMatchObject({ record_id: copy, deleted_at: null })
         expect(await onDisk(file)).toBe(true)
       })
+
+      test('a file kept with no record opens for its uploader and for a reader of a row that lists it, for nobody else', async () => {
+        asUser(MEMBER)
+        const hiddenRow = await createRecord({ [FLD_NAME]: 'hidden' })
+        const file = await uploadTo(hiddenRow, 'kept-without-record.txt')
+        await setFiles(hiddenRow, [file])
+        await hideFrom(OTHER, hiddenRow)
+        asUser(OTHER)
+        expect((await open(file)).status).toBe(404)
+
+        // Taken off its row while a deleted copy in the recycle bin lists it: the file is kept, with no record.
+        asUser(MEMBER)
+        const copy = await duplicate(hiddenRow)
+        expect((await request(app).delete(`/api/multitable/records/${copy}`)).status).toBe(200)
+        expect((await remove(file, hiddenRow)).status).toBe(200)
+        expect(await attachmentRow(file)).toMatchObject({ record_id: null, deleted_at: null })
+
+        const forUploader = await open(file)
+        expect(forUploader.status).toBe(200)
+        expect(forUploader.text).toBe('content of kept-without-record.txt')
+        asUser(OTHER)
+        const refused = await open(file)
+        expect(refused.status).toBe(404)
+        expect(JSON.stringify(refused.body)).toBe(JSON.stringify((await open(ABSENT_FILE)).body).replace(ABSENT_FILE, file))
+
+        // A live row lists it again, saved there by someone who did not upload it, so it stays without a record:
+        // the readers of that row open the file, those the row is hidden from do not.
+        const lister = await createRecord({ [FLD_NAME]: 'lists it again', [FLD_FILES]: [file] })
+        expect(await attachmentRow(file)).toMatchObject({ record_id: null })
+        expect((await open(file)).status).toBe(200)
+        await hideFrom(OWN_ONLY, lister)
+        asUser(OWN_ONLY)
+        expect((await open(file)).status).toBe(404)
+      })
+
+      test('a file just uploaded in a create form opens for its uploader, saved or not', async () => {
+        asUser(OTHER)
+        const draft = await uploadDraft('preview.txt')
+        const preview = await open(draft)
+        expect(preview.status).toBe(200)
+        expect(preview.text).toBe('content of preview.txt')
+
+        asUser(MEMBER)
+        expect((await open(draft)).status).toBe(404)
+      })
     })
   })
 })
