@@ -6,7 +6,7 @@
  * What the client may choose is the approved read, its business key / page and the step's name. Everything
  * else in the stored config is written by the server from `describeRead`, and a client's value is dropped.
  */
-import type { ConnectionCallDescription } from '../core/connection-call-port'
+import { CONNECTION_CALL_ID as ID, type ConnectionCallDescription } from '../core/connection-call-port'
 import { isValidIanaTimeZone } from './automation-timezone'
 import { isStepOnError, ON_ERROR_MESSAGE, TRANSFORM_RECORDS_ACTION_TYPE, type TransformRecordsConfig } from './automation-transform-records'
 import { parseCronExpression } from './automation-scheduler'
@@ -74,9 +74,6 @@ const OPERATION_KEYS: ReadonlySet<string> = new Set(['kind', 'configId', 'worksp
 const INPUT_KEYS: ReadonlySet<string> = new Set(['key', 'pageIndex'])
 const STEP_KEY = /^[A-Za-z][A-Za-z0-9_]{0,31}$/
 const CONFIG_ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/
-/** Any identifier the stores accept: a workspace or tenant id may hold spaces or non-ASCII letters. */
-// eslint-disable-next-line no-control-regex -- control characters are what this refuses
-const ID = /^(?!\s)[^\u0000-\u001f\u007f]{1,255}(?<!\s)$/
 const MAX_PAGE_INDEX = 10
 /** Both spellings an existing action would silently render as blank: a template, and a bare path expression. */
 const STEP_TEMPLATE = /\{\{\s*steps\s*\./
@@ -108,7 +105,7 @@ export interface CallConnectionConfig {
   operation: { kind: 'read_source_config'; configId: string; workspaceId: string | null; contentKey: string }
   inputs: { key?: string; pageIndex?: number }
   rowSource: 'raw_containers' | 'adapter_records'
-  connection: { systemId: string }
+  connection: { systemId: string; grantId?: string | null }
   output: { columns: string[] }
   binding: CallConnectionBinding
 }
@@ -245,7 +242,7 @@ export function stampCallConnectionConfig(
       },
       inputs: { ...request.inputs },
       rowSource: described.rowSource,
-      connection: { systemId: described.systemId },
+      connection: { systemId: described.systemId, ...(described.share ? { grantId: described.share.grantId } : {}) },
       output: { columns: [...described.columns] },
       binding: { principalId: binding.principalId, tenantId: binding.tenantId },
     },
@@ -267,11 +264,16 @@ export function parsePersistedCallConnectionConfig(config: unknown): CallConnect
     || typeof binding.principalId !== 'string' || !ID.test(binding.principalId)
     || typeof binding.tenantId !== 'string' || !ID.test(binding.tenantId)
   ) return null
+  let grantId: string | null = null
+  if (Object.hasOwn(connection, 'grantId')) {
+    if (typeof connection.grantId !== 'string' || !ID.test(connection.grantId)) return null
+    grantId = connection.grantId
+  }
   return {
     ...parsed.request,
     operation: { ...parsed.request.operation, contentKey: operation.contentKey },
     rowSource,
-    connection: { systemId: connection.systemId },
+    connection: { systemId: connection.systemId, grantId },
     output: { columns: [...output.columns] as string[] },
     binding: { principalId: binding.principalId, tenantId: binding.tenantId },
   }

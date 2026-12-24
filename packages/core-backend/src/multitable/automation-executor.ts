@@ -55,6 +55,7 @@ import { isIntegrationAutomationRunEventEnabled, publishIntegrationRunFinished }
 import { buildAutomationRunFinishedEvents } from './automation-run-finished-events'
 import {
   buildIntegrationRunPrincipalContext,
+  checkConnectionOwnerMembership,
   resolveIntegrationRunPrincipalOnTransaction,
   type IntegrationRunPrincipalResolution,
 } from '../integration/automation-run-authority'
@@ -4356,6 +4357,7 @@ export class AutomationExecutor {
       readAuthority: async (binding) => (transaction
         ? this.resolveIntegrationRunPrincipal(binding, transaction)
         : { ok: false, reason: 'authority_unavailable' }),
+      checkOwner: (binding) => checkConnectionOwnerMembership(transaction, binding),
       ...(this.deps.shutdownSignal ? { shutdownSignal: this.deps.shutdownSignal } : {}),
       track: (task) => this.trackIntegrationJob(task),
     })

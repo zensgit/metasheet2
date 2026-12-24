@@ -56,7 +56,9 @@ export type CallConnectionRefusal = Readonly<{ code: CallConnectionRefusalCode; 
 export const CALL_CONNECTION_FORBIDDEN_CODES: ReadonlySet<string> = new Set(['CALL_CONNECTION_DISABLED', 'CALL_CONNECTION_SCHEDULE_DISABLED', 'STEP_OUTPUTS_DISABLED', 'ROW_WRITEBACK_DISABLED', 'STEP_ON_ERROR_DISABLED'])
 
 export interface CallConnectionReadDeps {
+  /** Each check commits its own transaction before the next port call. */
   readAuthority(principal: CallConnectionBinding): Promise<IntegrationRunPrincipalResolution>
+  checkOwner(binding: CallConnectionBinding): Promise<'principal_unauthorized' | 'authority_unavailable' | null>
   port(): ConnectionCallPort | undefined
 }
 
@@ -139,12 +141,18 @@ async function describeAs(principal: CallConnectionBinding, deps: CallConnection
   const { user } = resolution
   return async ({ operation, inputs }) => {
     try {
-      return sanitizeConnectionCallDescription(await port.describeRead({
+      const described = sanitizeConnectionCallDescription(await port.describeRead({
         context: buildIntegrationRunPrincipalContext(user, {}),
+        acceptShared: true,
         // The content key is an answer here, not a claim: only a run compares it.
         operation: { ...operation, contentKey: '' },
         ...(inputs.pageIndex !== undefined ? { inputs: { pageIndex: inputs.pageIndex } } : {}),
       }))
+      if (described.ok && described.share) {
+        const reason = await deps.checkOwner({ principalId: described.share.ownerId, tenantId: principal.tenantId })
+        if (reason) return { ok: false, reason }
+      }
+      return described
     } catch {
       return { ok: false, reason: 'source_error' }
     }
