@@ -910,8 +910,8 @@
       "specifier": "<non-literal>",
       "typeOnly": false,
       "kind": "dynamic-import",
-      "sourceHash": "55b6e25c298e3f13f965c2f1deec4b9101e1f11d094d98ed1dab3fb5ab030cad",
-      "review": "Computed loader target is outside the literal-load proof. Pin this occurrence and full source digest; do not infer that its runtime destination is safe."
+      "sourceHash": "b4039d77fe972e0385f0830aae48450700bba703a9e1e4d33ee7cd3eb8cac6a2",
+      "review": "Computed loader target is outside the literal-load proof. Pin this occurrence and full source digest; do not infer that its runtime destination is safe. Now exported: its second caller, transform-engine-loader.ts, passes only the fixed repository path of transform-engine.cjs, never a request or stored value."
     },
     {
       "from": "packages/core-backend/src/multitable/stock-preparation-row-handoff.ts",

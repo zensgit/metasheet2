@@ -1,9 +1,12 @@
 /**
- * iPaaS S3-b2 — how a `call_connection` step reads in the run log, the runs page and the support packet: one sentence
+ * iPaaS S3-b2 — how a `call_connection` or `transform_records` (S4-a) step reads in the run log, the runs page and the support packet: one sentence
  * from the closed outcome / reason codes and the row and column counts. Nothing else of the output is shown.
  * Zero imports on purpose: a core-backend unit test loads it next to the server's code list.
  */
 export const CALL_CONNECTION_ACTION_TYPE: string = 'call_connection'
+export const TRANSFORM_RECORDS_ACTION_TYPE: string = 'transform_records'
+/** Both write the same closed output, so both read through this file. */
+export const isConnectionStepType = (type: unknown): boolean => type === CALL_CONNECTION_ACTION_TYPE || type === TRANSFORM_RECORDS_ACTION_TYPE
 
 type Label = Readonly<{ zh: string; en: string }>
 
@@ -11,7 +14,7 @@ const OUTCOME_LABELS: Readonly<Record<string, Label>> = Object.freeze({
   completed: { zh: '读取完成', en: 'Read finished' },
   skipped: { zh: '没有执行', en: 'Not run' },
   not_started: { zh: '没能开始', en: 'Could not start' },
-  failed: { zh: '读取失败', en: 'Read failed' },
+  failed: { zh: '执行失败', en: 'Failed' },
 })
 
 /** Every reason of the server's STEP_OUTPUT_REASON_OUTCOME table, in its order. */
@@ -68,6 +71,7 @@ function sentence(outcome: string, reason: unknown, errorClass: unknown, isZh: b
 
 /** The step's sentence, or null when the output does not have the executor's shape. */
 export function callConnectionStepText(output: unknown, isZh: boolean): string | null {
+  if (isRecord(output) && output.dryRun === true && isRecord(output.plan) && 'targetFields' in output.plan) return isZh ? '试运行：不会真正转换' : 'Trial run: nothing is converted'
   if (isRecord(output) && output.dryRun === true) return isZh ? '试运行：不会真正读取' : 'Trial run: nothing is read'
   if (!isRecord(output) || !has(OUTCOME_LABELS, output.outcome)) return null
   if (output.outcome !== 'completed') return sentence(output.outcome, output.reason, output.errorClass, isZh)
@@ -75,7 +79,8 @@ export function callConnectionStepText(output: unknown, isZh: boolean): string |
   const rows = count(counts.rows)
   const columns = count(counts.columns)
   if (rows === null || columns === null) return OUTCOME_LABELS.completed[isZh ? 'zh' : 'en']
-  return isZh ? `读取完成：${rows} 行，${columns} 列` : `Read finished: ${rows} rows, ${columns} columns`
+  const done = isRecord(output.operation) ? OUTCOME_LABELS.completed : { zh: '转换完成', en: 'Conversion finished' }
+  return isZh ? `${done.zh}：${rows} 行，${columns} 列` : `${done.en}: ${rows} rows, ${columns} columns`
 }
 
 /** A run whose step stopped it carries `outcome(reason)` as its error. Null: not one of those. */
@@ -84,7 +89,8 @@ export function callConnectionErrorText(error: unknown, isZh: boolean): string |
   return has(OUTCOME_LABELS, outcome) && has(CALL_CONNECTION_REASON_LABELS, reason) ? sentence(outcome, reason, undefined, isZh) : null
 }
 
-/** For a step whose action type is not known: only this action's output names a read operation. */
+/** For a step whose action type is not known: only these two write a closed reason beside counts of rows, columns and bytes. */
 export function looksLikeCallConnectionOutput(output: unknown): boolean {
-  return isRecord(output) && isRecord(output.operation) && output.operation.kind === 'read_source_config'
+  return isRecord(output) && has(OUTCOME_LABELS, output.outcome) && has(CALL_CONNECTION_REASON_LABELS, output.reason)
+    && isRecord(output.counts) && ['rows', 'columns', 'bytes'].every((key) => has(output.counts as object, key))
 }

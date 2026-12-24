@@ -1,9 +1,10 @@
 import { Logger } from '../core/logger'
 import { query } from '../db/pg'
 import { SchedulerServiceImpl } from '../services/SchedulerService'
-import { DirectorySyncFrozenByTransferError, DirectorySyncInProgressError, reclaimStaleDirectorySyncRuns, syncDirectoryIntegration } from './directory-sync'
+import { DirectoryNotFoundError, DirectorySyncFrozenByTransferError, DirectorySyncInProgressError, reclaimStaleDirectorySyncRuns, syncDirectoryIntegration } from './directory-sync'
 import { deliverDirectoryInactiveLinkedAlert } from './directory-sync-alert-delivery'
 import { resolveDirectoryScheduleTimezone } from './directory-sync-timezone'
+import { DirectorySourceRefusedError } from './org-directory-sources'
 
 type DirectoryScheduleRow = {
   id: string
@@ -95,6 +96,20 @@ async function runScheduledSync(integrationId: string, integrationName: string):
       logger.info(`Skipped scheduled directory sync for ${integrationId}: ${error.message}`)
       return
     }
+    // MO-A1b: the database refused to start the run under the source rules (an unbound source, or another
+    // connection of the enterprise owns its accounts). A standing state an administrator resolves, not a failure of
+    // this tick: skip with the stable code, never the driver text.
+    if (error instanceof DirectorySourceRefusedError) {
+      logger.warn(`Skipped scheduled directory sync for ${integrationId}: ${error.code}`)
+      return
+    }
+    // MO-A1b: the connection is gone (discarded on this or another replica). Stop its job here instead of failing every
+    // tick against a deleted row.
+    if (error instanceof DirectoryNotFoundError && (await getScheduleRow(integrationId)) === null) {
+      if (scheduler) await scheduler.unschedule(buildJobName(integrationId))
+      logger.info(`Unscheduled directory sync job of a deleted connection: ${buildJobName(integrationId)}`)
+      return
+    }
     throw error
   }
 
@@ -117,10 +132,11 @@ type ApplyScheduleOptions = {
   onInvalidCron?: (report: InvalidCronReport) => void
 }
 
-async function applySchedule(row: DirectoryScheduleRow | null, options: ApplyScheduleOptions = {}): Promise<void> {
+async function applySchedule(row: DirectoryScheduleRow | null, options: ApplyScheduleOptions = {}, integrationId?: string): Promise<void> {
   if (!scheduler) return
 
-  const jobName = buildJobName(normalizeText(row?.id))
+  // MO-A1b: a connection that no longer exists has no row; its job is still found by the id the caller asked for.
+  const jobName = buildJobName(normalizeText(row?.id ?? integrationId))
   const existingJob = jobName ? await scheduler.getJob(jobName) : null
 
   if (!shouldSchedule(row)) {
@@ -225,7 +241,7 @@ export async function refreshDirectoryIntegrationSchedule(integrationId: string)
 
   try {
     const row = await getScheduleRow(normalizedIntegrationId)
-    await applySchedule(row)
+    await applySchedule(row, {}, normalizedIntegrationId)
   } catch (error) {
     logger.warn(`Failed to refresh directory sync schedule for ${normalizedIntegrationId}: ${error instanceof Error ? error.message : String(error)}`)
   }

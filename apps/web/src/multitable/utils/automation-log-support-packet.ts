@@ -6,7 +6,7 @@ import {
   summarizeStepOutput,
 } from './automation-log-redact'
 import { automationStepErrorText } from './meta-automation-labels'
-import { CALL_CONNECTION_ACTION_TYPE, callConnectionErrorText, callConnectionStepText } from '../callConnectionStepView'
+import { callConnectionErrorText, callConnectionStepText, isConnectionStepType } from '../callConnectionStepView'
 import { RUN_INTEGRATION_JOB_ACTION_TYPE, runIntegrationJobStepView } from '../runIntegrationJobAuthoring'
 
 /** English, values-free: the step sentence plus one "project: outcome (reason)" part per unit. */
@@ -20,7 +20,7 @@ function runIntegrationJobStepSummaryLine(output: unknown): string {
 function stepSummaryLine(actionType: string, output: unknown): string {
   // Both name the tenant or an internal id in their output, so the packet gets the run log's sentence instead.
   if (actionType === RUN_INTEGRATION_JOB_ACTION_TYPE) return runIntegrationJobStepSummaryLine(output)
-  if (actionType === CALL_CONNECTION_ACTION_TYPE) return callConnectionStepText(output, false) ?? ''
+  if (isConnectionStepType(actionType)) return callConnectionStepText(output, false) ?? ''
   return summarizeStepOutput(output)
 }
 
