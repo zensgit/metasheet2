@@ -1494,6 +1494,7 @@ const grid = useMultitableGrid({
   // An undo or redo that was not applied (someone else saved the cell since, the server refused it, the session
   // changed): undo and redo return nothing, so this toast is the only way the user learns of it.
   onHistoryReplayFailed: (message) => showError(message),
+  onHistoryReplayStored: (recordId, fieldId, value, version) => copyTakesReplay(recordId, fieldId, value, version),
   // 人工补充行 B3 (ADR §3.4, N12): the six fillable cells of a manual row write through PATCH …/manual-fields — edit,
   // undo, redo and the conflict retry alike (see `resolveManualCellWrite` below; gated on the /context block).
   resolveManualCellWrite: (recordId, fieldId) => resolveManualCellWrite(recordId, fieldId),
@@ -5138,6 +5139,18 @@ async function runManualDrawerPatch(recordId: string, fieldId: string, value: un
     await step
   } finally {
     if (manualDrawerWriteTails.get(recordId) === tail) manualDrawerWriteTails.delete(recordId)
+  }
+}
+
+// An undo or redo of the record the drawer holds a copy of: the copy takes the stored value, and its version by the rule
+// of a drawer save (see the end of `commitDrawerPatch`): only as the step after its own. Behind another change it keeps
+// its version, so the next save on it conflicts. A copy already past the step holds it, or more. A form keeps its own
+// record (a replaced one drops what was typed).
+function copyTakesReplay(recordId: string, fieldId: string, value: unknown, version: number) {
+  const copy = deepLinkedRecord.value
+  if (copy?.id !== recordId || version <= copy.version || activeViewType.value === 'form') return
+  deepLinkedRecord.value = {
+    ...copy, version: version === copy.version + 1 ? version : copy.version, data: { ...copy.data, [fieldId]: value },
   }
 }
 
