@@ -1207,36 +1207,52 @@ export function createAutomationRoutes(
     UNAVAILABLE: { status: 503, message: 'The preview is not available right now' },
   }
 
-  type StepsPreviewScopeOf = { sheetId: string; ruleId: string; actorId: string }
-  /** Admits the request, runs the preview for it and answers with what `finish` returns. */
-  async function answerWithStepsPreview(
-    req: Request,
-    res: Response,
-    previewBody: unknown,
-    finish: (preview: StepsPreviewResult, scope: StepsPreviewScopeOf) => Promise<Record<string, unknown>>,
-    before: (sheetId: string) => Promise<void> = async () => {},
-  ) {
+  function sendStepsPreviewRefusal(res: Response, code: StepsPreviewCode) {
+    const { status, message } = STEPS_PREVIEW_REFUSALS[code]
+    return res.status(status).json({ ok: false, error: { code: `STEPS_PREVIEW_${code}`, message } })
+  }
+
+  type StepsPreviewTarget = { sheetId: string; ruleId: string; signal: AbortSignal }
+  /** Path sheet capability + liveness for the preview and its confirmation. Returns null once it answered. */
+  async function authorizeStepsPreview(req: Request, res: Response): Promise<StepsPreviewTarget | null> {
     res.set('Cache-Control', 'no-store')
-    const refuse = (code: StepsPreviewCode) => {
-      const { status, message } = STEPS_PREVIEW_REFUSALS[code]
-      return res.status(status).json({ ok: false, error: { code: `STEPS_PREVIEW_${code}`, message } })
-    }
     const sheetId = typeof req.params.sheetId === 'string' ? req.params.sheetId.trim() : ''
     const ruleId = typeof req.params.ruleId === 'string' ? req.params.ruleId.trim() : ''
-    if (!sheetId || !ruleId) return refuse('INPUT')
+    if (!sheetId || !ruleId) {
+      sendStepsPreviewRefusal(res, 'INPUT')
+      return null
+    }
     // Listening before the first wait: a page closed during it must not still cause a read.
     const controller = new AbortController()
     res.on('close', () => { if (!res.writableEnded) controller.abort() })
     try {
       const pool = poolManager.get()
       const { capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
-      if (!capabilities.canManageAutomation) return sendForbidden(res)
-      if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
-      await before(sheetId)
+      if (!capabilities.canManageAutomation) {
+        sendForbidden(res)
+        return null
+      }
+      if (sheetLiveness !== 'live') {
+        sendSheetNotLive(res, sheetLiveness)
+        return null
+      }
     } catch {
-      return refuse('UNAVAILABLE')
+      sendStepsPreviewRefusal(res, 'UNAVAILABLE')
+      return null
     }
-    if (controller.signal.aborted) return undefined
+    return { sheetId, ruleId, signal: controller.signal }
+  }
+
+  /** Runs the preview for an authorized request and answers with what `finish` returns. */
+  async function answerWithStepsPreview(
+    req: Request,
+    res: Response,
+    { sheetId, ruleId, signal }: StepsPreviewTarget,
+    previewBody: unknown,
+    finish: (preview: StepsPreviewResult, actorId: string) => Promise<Record<string, unknown>>,
+  ) {
+    const refuse = (code: StepsPreviewCode) => sendStepsPreviewRefusal(res, code)
+    if (signal.aborted) return undefined
     const svc = resolve()
     if (!svc) return refuse('UNAVAILABLE')
     const actorId = req.user?.id?.toString() ?? req.user?.sub?.toString() ?? req.user?.userId?.toString() ?? ''
@@ -1246,11 +1262,11 @@ export function createAutomationRoutes(
 
     try {
       const preview = await svc.previewSteps({ actorId, tenantId, sheetId, ruleId }, previewBody, {
-        clientSignal: controller.signal,
+        clientSignal: signal,
         readRow: (recordId, columns) => readPickedRow(req, { sheetId, recordId, columns }, createYidaSheetSourceHostDependencies()),
       })
-      if (controller.signal.aborted) return undefined
-      return res.json({ ok: true, ...await finish(preview, { sheetId, ruleId, actorId }) })
+      if (signal.aborted) return undefined
+      return res.json({ ok: true, ...await finish(preview, actorId) })
     } catch (error) {
       if (res.writableEnded || res.destroyed) return undefined
       if (error instanceof RowWriteBackError) {
@@ -1278,7 +1294,7 @@ export function createAutomationRoutes(
     const pool = poolManager.get()
     return {
       query: pool.query.bind(pool),
-      buildContext: buildRecordPatchContext,
+      buildPatchContext: buildRecordPatchContext,
       writer: createManualRecordWriter,
       readCurrent: (recordId, fieldIds) => readPickedRow(
         req, { sheetId, recordId, columns: Object.fromEntries(fieldIds.map((id) => [id, id])) }, createYidaSheetSourceHostDependencies(),
@@ -1287,18 +1303,24 @@ export function createAutomationRoutes(
   }
 
   router.post('/sheets/:sheetId/automations/:ruleId/steps-preview', stepsPreviewRateLimiter, async (req: Request, res: Response) => {
+    const target = await authorizeStepsPreview(req, res)
+    if (!target) return undefined
+    const { sheetId, ruleId } = target
     const recordId = (req.body as { recordId?: unknown } | undefined)?.recordId
     let row: RowState | null = null
-    return answerWithStepsPreview(req, res, req.body, async ({ writeBack, rowFields, ...preview }, { sheetId, ruleId }) => {
+    // Before the read, so that any later change to the row fails the write.
+    if (isRowWriteBackEnabled() && typeof recordId === 'string') {
+      try {
+        const pool = poolManager.get()
+        row = await readRowState(pool.query.bind(pool), sheetId, recordId)
+      } catch {
+        return sendStepsPreviewRefusal(res, 'UNAVAILABLE')
+      }
+    }
+    return answerWithStepsPreview(req, res, target, req.body, async ({ writeBack, rowFields, ...preview }) => {
       if (!writeBack || typeof recordId !== 'string' || row === null) return { preview }
       const offer = await offerRowWriteBack(req, { sheetId, ruleId, recordId, row }, { ...preview, writeBack, rowFields }, await rowWriteBackDeps(req, sheetId))
       return { preview: { ...preview, writeBack: offer } }
-    }, async (sheetId) => {
-      // Before the read, so that any later change to the row fails the write.
-      if (isRowWriteBackEnabled() && typeof recordId === 'string') {
-        const pool = poolManager.get()
-        row = await readRowState(pool.query.bind(pool), sheetId, recordId)
-      }
     })
   })
 
@@ -1321,8 +1343,11 @@ export function createAutomationRoutes(
     } catch {
       return refuse('INPUT')
     }
-    return answerWithStepsPreview(req, res, { recordId: confirmation.recordId }, async (preview, scope) => (
-      { written: await writeRowBack(req, scope, confirmation, preview, await rowWriteBackDeps(req, scope.sheetId)) }
+    const target = await authorizeStepsPreview(req, res)
+    if (!target) return undefined
+    const { sheetId, ruleId } = target
+    return answerWithStepsPreview(req, res, target, { recordId: confirmation.recordId }, async (preview, actorId) => (
+      { written: await writeRowBack(req, { sheetId, ruleId, actorId }, confirmation, preview, await rowWriteBackDeps(req, sheetId)) }
     ))
   })
 

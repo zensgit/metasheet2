@@ -112,7 +112,7 @@ export interface RowWriteBackDeps {
   query: QueryFn
   /** The fields' present values, read with the person's own rights; null when any of them may not be read. */
   readCurrent(recordId: string, fieldIds: readonly string[]): Promise<Readonly<Record<string, RunValueScalar>> | null>
-  buildContext: typeof import('../routes/univer-meta').buildRecordPatchContext
+  buildPatchContext: typeof import('../routes/univer-meta').buildRecordPatchContext
   writer: typeof import('../routes/univer-meta').createManualRecordWriter
 }
 
@@ -131,7 +131,7 @@ export async function readRowState(query: QueryFn, sheetId: string, recordId: st
 async function writeContext(req: Request, sheetId: string, fieldIds: readonly string[], deps: RowWriteBackDeps) {
   const { access, capabilities, sheetScope, sheetLiveness } = await resolveSheetCapabilities(req, deps.query, sheetId)
   if (!access.userId || !capabilities.canEditRecord || sheetLiveness !== 'live') return null
-  const context = await deps.buildContext(req, deps.query, sheetId, access, capabilities)
+  const context = await deps.buildPatchContext(req, deps.query, sheetId, access, capabilities)
   if (!context) return null
   const { fields, fieldPermissions } = context
   if (listHumanWriteLockedFieldIds(fields, [...fieldIds], () => true).length > 0) return null
