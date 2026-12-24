@@ -35,6 +35,8 @@ export type ScheduleCallback = (rule: AutomationRule) => void | Promise<void>
  * chunk) keeps every wait that is legal today on exactly its previous single-timer path.
  */
 export const MAX_TIMER_DELAY_MS = 2_147_483_647
+/** How far before its target a timer may wake and still be waiting for it (see armRuleTimer). */
+const EARLY_WAKE_TOLERANCE_MS = 1_000
 
 /** The smallest `schedule.interval` period `register` arms; below it the rule is logged and skipped. */
 export const MIN_SCHEDULE_INTERVAL_MS = 1000
@@ -563,13 +565,15 @@ export class AutomationScheduler {
     const delayMs = finalLeg ? Math.max(0, remainingMs) : MAX_TIMER_DELAY_MS
     const timer = setTimeout(() => {
       if (this.destroyed || this.timers.get(ruleId) !== timer) return
-      if (finalLeg && Date.now() >= targetMs) {
+      const earlyMs = targetMs - Date.now()
+      // Node can fire a timer about 1 ms before the wall clock gets there. Running then would make the caller's next
+      // occurrence, computed from now, this very instant again: the rule would run twice for it. More than a second is
+      // no early timer but a clock that was set back; the target is stale then, and the caller goes on from now.
+      if (finalLeg && (earlyMs <= 0 || earlyMs > EARLY_WAKE_TOLERANCE_MS)) {
         onDue()
         return
       }
-      // Intermediate wake, or one the wall clock says is early (Node can fire a timer about 1 ms before it): re-arm
-      // toward the SAME target; the rule does not run here. Running early would make the caller's next occurrence,
-      // computed from now, this very instant again, and the rule would run twice for it.
+      // Intermediate or early wake: re-arm toward the SAME target; the rule does not run here.
       this.armRuleTimer(ruleId, targetMs, onDue)
     }, delayMs)
     if (typeof timer.unref === 'function') {
