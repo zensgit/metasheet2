@@ -1709,15 +1709,6 @@ npx vitest run attendance-punch-outcome --reporter=dot || exit $?
 # because `attendanceDefaultRulePreflight` alone would match all three. Each matches exactly one file under
 # apps/web/tests, and a substring check in BOTH directions over every manifest token finds none. The manifest
 # was regenerated with `node scripts/ops/required-web-lane-token-manifest.mjs --write`.
-# Default-zone prefill and offset labels (2026-12-14): TWO tokens added, each a new spec that no CI entry ran before.
-# `attendanceDefaultRuleTimezonePrefill.spec.ts` checks that an organization with no saved default rule is never
-# preset to UTC, that an unconfirmed zone stays empty, that Save refuses any unconfirmed UTC-like zone, and that
-# other forms keep their defaults; it goes right after `attendanceDefaultRulePreflightSave.spec.ts`.
-# `attendanceTimezoneLabelGuard.spec.ts` checks that attendance timezone labels read "+07:00 · place" with no
-# UTC/GMT letters; it goes between `attendanceShellSections.spec.ts` and `attendanceTimezonePolicyPanel`. Both are
-# full file names at their case-insensitive positions, each matches exactly one file under apps/web/tests, and a
-# substring check in BOTH directions over every manifest token finds none. The manifest was regenerated with
-# `node scripts/ops/required-web-lane-token-manifest.mjs --write`.
 # Connector catalog (2026-12-22): FIVE tokens added, each a new spec that no CI entry ran before.
 # `connectorWizard.test.ts` covers the SQL / HTTP / K3 save helpers; `dataSourcesRouteRedirect` the
 # one-hop `/data-sources` redirect onto `/integrations/workbench?connect=sql`;
@@ -1731,6 +1722,15 @@ npx vitest run attendance-punch-outcome --reporter=dot || exit $?
 # `integrationWorkbenchSectionLanding` between `IntegrationStockPrepPanel` and
 # `IntegrationWorkbenchView`. Each matches exactly one file under apps/web/tests, and a substring
 # check in BOTH directions over every manifest token finds none. The manifest was regenerated with
+# `node scripts/ops/required-web-lane-token-manifest.mjs --write`.
+# Default-zone prefill and offset labels (2026-12-14): TWO tokens added, each a new spec that no CI entry ran before.
+# `attendanceDefaultRuleTimezonePrefill.spec.ts` checks that an organization with no saved default rule is never
+# preset to UTC, that an unconfirmed zone stays empty, that Save refuses any unconfirmed UTC-like zone, and that
+# other forms keep their defaults; it goes right after `attendanceDefaultRulePreflightSave.spec.ts`.
+# `attendanceTimezoneLabelGuard.spec.ts` checks that attendance timezone labels read "+07:00 · place" with no
+# UTC/GMT letters; it goes between `attendanceShellSections.spec.ts` and `attendanceTimezonePolicyPanel`. Both are
+# full file names at their case-insensitive positions, each matches exactly one file under apps/web/tests, and a
+# substring check in BOTH directions over every manifest token finds none. The manifest was regenerated with
 # `node scripts/ops/required-web-lane-token-manifest.mjs --write`.
 # iPaaS SQL read panel (2026-12-23): `IntegrationSqlReadConfigPanel.spec.ts`, a full file name at its
 # case-insensitive position after `IntegrationRunDetail`; no token contains it or is contained in it.

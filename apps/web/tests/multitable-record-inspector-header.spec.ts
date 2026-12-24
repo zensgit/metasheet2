@@ -424,6 +424,40 @@ describe('MetaRecordInspector header v3 (PR-A §1.2)', () => {
     })
   })
 
+  describe('the menu belongs to the record it was opened on', () => {
+    const deleteItem = () => document.querySelector<HTMLElement>('.meta-record-drawer__btn--danger')
+
+    it('closes when the drawer moves to another record or to none, and stays open when the same record is read again', async () => {
+      const record = ref<MetaRecord | null>(RECORD)
+      const onDelete = vi.fn()
+      const apiClient = fakeApiClient() as any
+      const { container } = mountApp(() => h(MetaRecordInspector, {
+        visible: true, record: record.value, fields: FIELDS, canEdit: true, canComment: false, canDelete: true,
+        recordIds: ['rec_1', 'rec_2'], sheetId: 'sheet_1', apiClient, onDelete,
+      }))
+      await openKebab(container)
+      record.value = { ...RECORD, version: 2 }
+      await flushUi()
+      expect(deleteItem()).not.toBeNull()
+      record.value = { ...RECORD, id: 'rec_2' }
+      await flushUi()
+      expect(menuItems()).toHaveLength(0)
+      await openKebab(container)
+      record.value = null
+      await flushUi()
+      expect(menuItems()).toHaveLength(0)
+      expect(onDelete).not.toHaveBeenCalled()
+    })
+
+    it('offers no delete while the drawer shows no record', async () => {
+      const { container } = mountInspector({ record: null, canDelete: true, canManageAutomation: true })
+      await openKebab(container)
+      expect(menuItems().length).toBeGreaterThan(0)
+      expect(deleteItem()).toBeNull()
+      expect(document.querySelector('.meta-record-drawer__menu-separator')).toBeNull()
+    })
+  })
+
   describe('MtMenu roving + Escape', () => {
     it('ArrowDown/ArrowUp/Home/End move focus among menu items', async () => {
       const { container } = mountInspector({ canEdit: true, rowActions: null })
