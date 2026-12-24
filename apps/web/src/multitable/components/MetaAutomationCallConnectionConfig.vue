@@ -201,7 +201,8 @@ async function load(): Promise<void> {
   listed.value = partitioned.listed
   unmatched.value = partitioned.unmatched
   listState.value = 'ready'
-  const selected = partitioned.listed.find((row) => row.id === cfg.ccConfigId)
+  // Also one that can no longer be offered: it is still approved, so what it is called and needs is known.
+  const selected = readsResult.value.find((row) => row.id === cfg.ccConfigId)
   if (selected) applyListedRow(selected)
 }
 

@@ -2344,6 +2344,11 @@ const saving = ref(false)
 // G-B2-22: root of the drawer's scrollable body, scoped so scroll-to-reason navigation never
 // reaches outside this editor instance.
 const editorBodyRef = ref<HTMLElement | null>(null)
+// The refusal is written above the form, and Save is below it: whoever saved from a lower step would not see it.
+watch(() => error.value || props.saveError, (message) => {
+  const shown = message ? editorBodyRef.value?.querySelector('[data-field="saveError"]') : null
+  if (shown && typeof shown.scrollIntoView === 'function') shown.scrollIntoView({ block: 'nearest' })
+}, { flush: 'post' })
 const featureFlags = useFeatureFlags()
 // FWB production authoring — surfaces APPROVAL_FWB_WRITEBACK_ENABLED (default OFF).
 const fwbWritebackEnabled = computed(() => featureFlags.hasFeature('approvalFwbWriteback'))
