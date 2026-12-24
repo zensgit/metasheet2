@@ -200,6 +200,14 @@ export function resolveYidaSelection(field, value) {
   return multiple ? [...values] : values[0]
 }
 
+// #7366: a selection (fixed or mapped) replaces the row value and a multi-choice control sends a
+// list, so the payload of such a config no longer says what its row columns held. Only a v2 CREATE
+// catalog can carry either; every config that was valid before #7366 answers false.
+export function yidaUsesSelectionMapping(config) {
+  return config.version === 2
+    && config.fieldCatalog.some(item => item.selection !== undefined || MULTI_CONTROLS.has(item.control))
+}
+
 // The existing v2 update and v3 catalog keep their original four controls.
 function protocolCatalog(root, issues, createSelections = false) {
   const rawCatalog = dataArray(root.fieldCatalog?.value, 32)

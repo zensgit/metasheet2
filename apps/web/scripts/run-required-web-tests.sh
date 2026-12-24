@@ -1734,6 +1734,10 @@ npx vitest run attendance-punch-outcome --reporter=dot || exit $?
 # `node scripts/ops/required-web-lane-token-manifest.mjs --write`.
 # iPaaS S3-b2 (2026-12-23): `multitable-call-connection-step-view.spec.ts`, a full file name at its
 # case-insensitive position before `multitable-capabilities`; no token contains it or is contained in it.
+# iPaaS S4-d (2026-12-23): `multitable-automation-steps-preview.spec.ts`, a full file name at its case-insensitive
+# position after `multitable-automation-rule-editor`; no token contains it or is contained in it.
+# iPaaS S3-b1 (2026-12-23): `multitable-call-connection-editor.spec.ts`, a full file name at its case-insensitive
+# position before `multitable-call-connection-step-view.spec.ts`; no token contains it or is contained in it.
 # iPaaS SQL read panel (2026-12-23): `IntegrationSqlReadConfigPanel.spec.ts`, a full file name at its
 # case-insensitive position after `IntegrationRunDetail`; no token contains it or is contained in it.
 # Company-zone display (2026-12-17): TWO tokens added, each a new spec that no CI entry ran before.
@@ -2035,6 +2039,7 @@ exec npx vitest run \
   multitable-automation-manager \
   multitable-automation-manager-roundtrip \
   multitable-automation-rule-editor \
+  multitable-automation-steps-preview.spec.ts \
   multitable-automation-trigger-time \
   multitable-b4-field-always-readonly \
   multitable-barcode-field \
@@ -2050,6 +2055,7 @@ exec npx vitest run \
   multitable-button-run-client \
   multitable-calendar-drag-reschedule \
   multitable-calendar-view \
+  multitable-call-connection-editor.spec.ts \
   multitable-call-connection-step-view.spec.ts \
   multitable-capabilities \
   multitable-cell-button \
@@ -2334,6 +2340,7 @@ exec npx vitest run \
   StockPreparationUnitConfirmView \
   StockPreparationWorkspace \
   StockPreparationYidaConnectionReuse \
+  StockPreparationYidaFieldValue \
   StockPreparationYidaOptions \
   StockPreparationYidaOwnerSend \
   StockPreparationYidaPreview \

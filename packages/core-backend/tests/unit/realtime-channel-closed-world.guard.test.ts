@@ -311,6 +311,8 @@ const EXPECTED: Record<string, Entry> = {
       'process.on(\'SIGINT\')',
       'process.on(\'SIGTERM\')',
       'this.httpServer.once(\'error\')',
+      // MO-A2b: the fenced start binds the HTTP server on its own (listenHttp); a server event, not a connection.
+      'this.httpServer.once(\'error\')',
     ],
     rooms: [
       'keys.join(\', \')',

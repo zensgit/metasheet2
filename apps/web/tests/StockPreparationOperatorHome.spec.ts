@@ -856,6 +856,42 @@ describe('首页项目的表格入口和设置', () => {
     } finally { unmount() }
   })
 
+  it.each([
+    ['未开启按项目建表：点项目名', 'row', { none: 'disabled' }, 'opens'],
+    ['未开启按项目建表：输入项目号', 'typed', { none: 'disabled' }, 'opens'],
+    ['列表里有表，之后关闭了按项目建表：点项目名', 'listed', { none: 'disabled' }, 'opens'],
+    ['列表里有表，登记却不在了：点项目名', 'listed', { none: 'absent' }, 'stays'],
+    ['没有单独建表：输入项目号', 'typed', { none: 'absent' }, 'opens'],
+    ['没有单独建表：点项目名', 'row', { none: 'absent' }, 'stays'],
+    ['读不到：输入项目号', 'typed', null, 'stays'],
+  ] as const)('%s', async (_label, how, answer, result) => {
+    const readVerifiedSheet = vi.fn().mockResolvedValue(answer)
+    const onOpenMultitable = vi.fn()
+    const onOpenProject = vi.fn()
+    const { root, unmount } = mountIsolated(StockPreparationOperatorHome, {
+      scope: SCOPE, canPull: false, directory: directoryWith({}), directoryLoaded: true,
+      ...(how === 'listed' ? { projectTargets: targetList(1, 0, 'active') } : {}),
+      targetApi: { readVerifiedSheet }, onOpenMultitable, onOpenProject,
+    })
+    try {
+      const wanted = how === 'typed' ? 'SYN-TYPED-01' : PROJECT_NO
+      if (how === 'typed') {
+        const search = root.querySelector<HTMLInputElement>('[data-testid="stock-prep-operator-home-search"]')!
+        search.value = wanted
+        search.dispatchEvent(new Event('input', { bubbles: true }))
+        await nextTick()
+        await click(root, 'stock-prep-home-quick-open')
+      } else await click(root, title)
+      await vi.waitFor(() => expect(readVerifiedSheet).toHaveBeenCalledTimes(1))
+      await new Promise(resolve => setTimeout(resolve))
+      expect(onOpenProject.mock.calls).toEqual(result === 'opens' ? [[wanted]] : [])
+      expect(onOpenMultitable).not.toHaveBeenCalled()
+      const hint = how === 'typed' ? 'stock-prep-home-pull-error' : unavailable
+      if (result === 'opens') expect(find(root, hint)).toBeNull()
+      else expect(find(root, hint)?.textContent).toContain('暂时无法打开表格')
+    } finally { unmount() }
+  })
+
   it.each(['workspace', 'sheet', 'account'])('切换 %s 后拒绝旧核验结果', async change => {
     let finish!: (result: typeof handle) => void
     const readVerifiedSheet = vi.fn((_no: string, _sheet: string | null, _current: () => boolean) =>

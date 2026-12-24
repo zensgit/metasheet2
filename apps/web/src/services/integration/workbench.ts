@@ -27,6 +27,11 @@ export interface IntegrationAdapterMetadata {
    * Today's list omits it; absence means not callable.
    */
   automationCallable?: boolean
+  /**
+   * Which catalog read-setup panel this kind opens.
+   * Omitted unless the server names one of the two panels. Absence means no button.
+   */
+  readSetup?: 'sql_table' | 'http_path'
   guardrails?: {
     read?: Record<string, unknown>
     write?: Record<string, unknown>
@@ -1175,6 +1180,37 @@ export async function deleteWorkbenchExternalSystem(
     method: 'DELETE',
   })
   return parseIntegrationResponse<WorkbenchExternalSystemDeleteResult>(response)
+}
+
+/** Only the connections whose sharing this person can change. */
+export async function listConnectionSharing(scope: IntegrationScope = {}): Promise<{ id: string; shared: boolean }[]> {
+  const suffix = buildQuerySuffix({ tenantId: scope.tenantId, workspaceId: scope.workspaceId, view: 'sharing' })
+  const response = await apiFetch(`/api/integration/external-systems${suffix}`)
+  const data = await parseIntegrationResponse<{ id: string; shared: boolean }[]>(response)
+  return Array.isArray(data) ? data : []
+}
+
+export async function shareWorkbenchExternalSystem(
+  systemId: string,
+  scope: IntegrationScope = {},
+): Promise<{ shared: boolean }> {
+  const suffix = buildQuerySuffix({ tenantId: scope.tenantId, workspaceId: scope.workspaceId })
+  const response = await apiFetch(`/api/integration/external-systems/${encodeURIComponent(systemId)}/share${suffix}`, {
+    method: 'POST',
+    body: JSON.stringify({ shared: true }),
+  })
+  return parseIntegrationResponse<{ shared: boolean }>(response)
+}
+
+export async function unshareWorkbenchExternalSystem(
+  systemId: string,
+  scope: IntegrationScope = {},
+): Promise<{ shared: boolean }> {
+  const suffix = buildQuerySuffix({ tenantId: scope.tenantId, workspaceId: scope.workspaceId })
+  const response = await apiFetch(`/api/integration/external-systems/${encodeURIComponent(systemId)}/share${suffix}`, {
+    method: 'DELETE',
+  })
+  return parseIntegrationResponse<{ shared: boolean }>(response)
 }
 
 export async function listExternalSystemObjects(
