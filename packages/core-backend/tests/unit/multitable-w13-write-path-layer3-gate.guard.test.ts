@@ -1674,14 +1674,16 @@ describe('W1-3 GW7 — durable structural guard: every record write port is enum
     // turn a red into a wall of YAML.
     const coreStepShown = coreStep.split('\n').slice(0, 40).join('\n')
 
-    //    3a. The step lives inside the `unit` dependency of the required `test` job — the job the r2 review's "which job runs it?" question
+    //    3a. The step lives inside the `core-backend` dependency of the required `test` job — the job the r2 review's "which job runs it?" question
     //        was about. Bounded by the next TOP-LEVEL job key (two-space indent), so a step that moved to
     //        another job cannot keep this green.
-    requiredSuiteJob(workflow, 'unit')
-    const testJobAt = workflow.indexOf('\n  unit:\n')
+    //        `requiredSuiteJob` also proves the shard matrix is exactly 1..N of the `--shard=<i>/N` command,
+    //        so whichever shard this file hashes into is one that runs.
+    requiredSuiteJob(workflow, 'core-backend')
+    const testJobAt = workflow.indexOf('\n  core-backend:\n')
     expect(
       testJobAt,
-      'plugin-tests.yml no longer declares a top-level `unit:` job — the job this guard rides in is gone or renamed.',
+      'plugin-tests.yml no longer declares a top-level `core-backend:` job — the job this guard rides in is gone or renamed.',
     ).toBeGreaterThanOrEqual(0)
     const nextTopLevelJob = /\n {2}[A-Za-z_][A-Za-z0-9_-]*:\n/g
     nextTopLevelJob.lastIndex = testJobAt + 1
@@ -1689,7 +1691,7 @@ describe('W1-3 GW7 — durable structural guard: every record write port is enum
     const testJobEnd = nextJobMatch === null ? workflow.length : nextJobMatch.index
     expect(
       coreStepAt > testJobAt && coreStepAt < testJobEnd,
-      'the "Run core-backend tests" step is no longer inside plugin-tests.yml\'s required `unit` job (the job that runs ' +
+      'the "Run core-backend tests" step is no longer inside plugin-tests.yml\'s required `core-backend` job (the job that runs ' +
         'on every pull_request with no `paths:` filter). It may now sit in a job with its own trigger or ' +
         `condition — re-verify what executes this guard. The step slice read was:\n${coreStepShown}`,
     ).toBe(true)
@@ -1698,11 +1700,11 @@ describe('W1-3 GW7 — durable structural guard: every record write port is enum
     //        a failure's "Received" is these ≤40 lines rather than the entire workflow file.
     expect(
       coreStepShown,
-      'the "Run core-backend tests" step no longer runs `pnpm --filter @metasheet/core-backend test` verbatim ' +
-        '(extra flags such as a narrowed reporter, a `--project`, or a path list would change WHAT it ' +
+      'the "Run core-backend tests" step no longer runs `pnpm --filter @metasheet/core-backend run test` with only the ' +
+        'complete-shard flag (extra flags such as a narrowed reporter, a `--project`, or a path list would change WHAT it ' +
         'collects). Re-verify that this guard still runs, then update this assertion. Received below is the ' +
         'step slice this test read.',
-    ).toContain('pnpm --filter @metasheet/core-backend test\n')
+    ).toMatch(/\n {10}pnpm --filter @metasheet\/core-backend run test --shard=\$\{\{ matrix\.shard \}\}\/\d\n/)
 
     //    3c. …and it carries NO step-level condition. A step key sits at 8 spaces, so `\n        if:`
     //        inside this slice is this step's own `if:`.
