@@ -13,6 +13,8 @@ const STOCK_PREP_ACTION_ID = 'plm.stock-preparation.pull-bom.v1'
 const STOCK_PREP_ACTIONS_ENV = 'INTEGRATION_CORE_STOCK_PREPARATION_TABLE_ACTIONS_JSON'
 const LEGACY_TABLE_ACTIONS_ENV = 'INTEGRATION_CORE_TABLE_ACTIONS_JSON'
 
+// Trimmed as String.prototype.trim does for the characters that occur.
+const POINTER = `btrim(s.config ->> 'dataSourceId', E' \\t\\n\\r\\f\\v')`
 // The MySQL driver reads dates in the source's own timezone when it has one, whatever the process runs in.
 const OWN_TIMEZONE = `lower(type) = 'mysql' AND COALESCE(config #>> '{options,timezone}', 'local') NOT IN ('local', 'Z', '+00:00', '-00:00')`
 
@@ -41,7 +43,7 @@ const QUERY_ALLOWLIST = Object.freeze({
             THEN jsonb_array_length(p.idempotency_key_fields) END AS field_count
           FROM integration_pipelines p
           JOIN integration_external_systems s ON s.id = p.source_system_id
-          JOIN data_sources d ON d.id::text = COALESCE(s.connection_id::text, btrim(s.config ->> 'dataSourceId'))
+          JOIN data_sources d ON d.id::text = COALESCE(s.connection_id::text, ${POINTER})
           WHERE lower(d.type) IN ('postgres', 'postgresql', 'mysql')
           ORDER BY p.id`,
   },
@@ -51,7 +53,7 @@ const QUERY_ALLOWLIST = Object.freeze({
             THEN jsonb_array_length(p.idempotency_key_fields) END AS field_count
           FROM integration_pipelines p
           JOIN integration_external_systems s ON s.id = p.source_system_id
-          JOIN data_sources d ON d.id::text = btrim(s.config ->> 'dataSourceId')
+          JOIN data_sources d ON d.id::text = ${POINTER}
           WHERE lower(d.type) IN ('postgres', 'postgresql', 'mysql')
           ORDER BY p.id`,
   },
@@ -64,7 +66,7 @@ const QUERY_ALLOWLIST = Object.freeze({
             ELSE 'OTHER' END AS source_type
           FROM integration_stock_prep_source_binding b
           LEFT JOIN integration_external_systems s ON s.id = b.external_system_id
-          LEFT JOIN data_sources d ON d.id::text = COALESCE(s.connection_id::text, btrim(s.config ->> 'dataSourceId'))
+          LEFT JOIN data_sources d ON d.id::text = COALESCE(s.connection_id::text, ${POINTER})
           WHERE b.action_id = $1
           ORDER BY b.id`,
   },
@@ -77,7 +79,7 @@ const QUERY_ALLOWLIST = Object.freeze({
             ELSE 'OTHER' END AS source_type
           FROM integration_stock_prep_source_binding b
           LEFT JOIN integration_external_systems s ON s.id = b.external_system_id
-          LEFT JOIN data_sources d ON d.id::text = btrim(s.config ->> 'dataSourceId')
+          LEFT JOIN data_sources d ON d.id::text = ${POINTER}
           WHERE b.action_id = $1
           ORDER BY b.id`,
   },
@@ -88,7 +90,7 @@ const QUERY_ALLOWLIST = Object.freeze({
             WHEN d.id IS NULL THEN 'UNRESOLVED'
             ELSE 'OTHER' END AS source_type
           FROM integration_external_systems s
-          LEFT JOIN data_sources d ON d.id::text = COALESCE(s.connection_id::text, btrim(s.config ->> 'dataSourceId'))
+          LEFT JOIN data_sources d ON d.id::text = COALESCE(s.connection_id::text, ${POINTER})
           WHERE s.id = $1`,
   },
   'select.stock_prep_default.without_connection_id': {
@@ -98,7 +100,7 @@ const QUERY_ALLOWLIST = Object.freeze({
             WHEN d.id IS NULL THEN 'UNRESOLVED'
             ELSE 'OTHER' END AS source_type
           FROM integration_external_systems s
-          LEFT JOIN data_sources d ON d.id::text = btrim(s.config ->> 'dataSourceId')
+          LEFT JOIN data_sources d ON d.id::text = ${POINTER}
           WHERE s.id = $1`,
   },
   'list.error_connections': {
@@ -218,7 +220,8 @@ function readStockPreparationConfig(env) {
   if (!defaultSystemId) throw new Error('PRECHECK_STOCK_PREP_CONFIG_INVALID')
 
   const part = source.readPlan?.part
-  const mapped = part?.createTimeField
+  // Falsy means unmapped to the backend.
+  const mapped = part?.createTimeField || undefined
   if (mapped !== undefined && (typeof mapped !== 'string' || !mapped.trim())) {
     throw new Error('PRECHECK_STOCK_PREP_CONFIG_INVALID')
   }
@@ -433,7 +436,7 @@ function renderHumanSummary(report) {
   const { timezone, dataSources, pipelines, stockPreparation, errorConnections } = report.checks
   lines.push(`1. Process timezone: ${timezone.process.status}; current offset minutes=${timezone.process.currentOffsetMinutes}; non-UTC days=${timezone.process.nonUtcDayCount}`)
   lines.push(`   Database session: ${timezone.databaseSession.status}; current offset seconds=${timezone.databaseSession.currentOffsetSeconds}`)
-  lines.push('   Run this script with the same environment as the backend process. If that process runs in UTC and no MySQL source has a timezone of its own, items 2 to 4 need no action.')
+  lines.push('   Run this script with the same environment as the backend process. If that process runs in UTC and no MySQL source has a timezone of its own, items 2 to 4 need no action even where they are listed for review.')
 
   if (dataSources.status === 'INCOMPLETE') lines.push('2. Data sources: INCOMPLETE (required schema is unavailable)')
   else {
@@ -490,24 +493,21 @@ function printHelp() {
   ].join('\n'))
 }
 
-async function createPgExecutor(databaseUrl) {
+/** As the backend's connection-config.ts. */
+function databaseSsl(env) {
+  if (env.NODE_ENV !== 'production' || ['false', '0', 'off', 'no'].includes((env.DB_SSL || '').trim().toLowerCase())) return false
+  return { rejectUnauthorized: env.DB_SSL_REJECT_UNAUTHORIZED !== 'false', ca: env.DB_SSL_CA, cert: env.DB_SSL_CERT, key: env.DB_SSL_KEY }
+}
+
+async function createPgExecutor(databaseUrl, env) {
   // The repository root has no pg of its own.
-  const pg = createRequire(new URL('../../packages/core-backend/package.json', import.meta.url))('pg')
-  const pool = new pg.Pool({ connectionString: databaseUrl, max: 1 })
-  let client
-  try {
-    client = await pool.connect()
-  } catch (error) {
-    await pool.end().catch(() => {})
-    throw error
-  }
-  return {
-    exec: (sql, params) => client.query(sql, params),
-    close: async () => {
-      client.release()
-      await pool.end()
-    },
-  }
+  const { Client } = createRequire(new URL('../../packages/core-backend/package.json', import.meta.url))('pg')
+  const client = new Client({ connectionString: databaseUrl, ssl: databaseSsl(env) })
+  // A dropped connection also rejects the query in flight or the next one. Unheard, this event would end the process
+  // with exit code 1, which means "confirm by hand".
+  client.on('error', () => {})
+  await client.connect()
+  return { exec: (sql, params) => client.query(sql, params), close: () => client.end() }
 }
 
 function sqlState(error) {
@@ -534,6 +534,11 @@ async function main(argv = process.argv.slice(2), env = process.env, { executorF
     printHelp()
     return 0
   }
+  if (env.SECRET_PROVIDER === 'file' && env.SECRET_FILE_PATH) {
+    // The backend takes its database from that file; DATABASE_URL here may be another one.
+    process.stderr.write('PRECHECK_DATABASE_URL_IN_SECRET_FILE: set SECRET_PROVIDER=env and DATABASE_URL to the backend\'s database\n')
+    return 2
+  }
   if (typeof env.DATABASE_URL !== 'string' || !env.DATABASE_URL.trim()) {
     process.stderr.write('PRECHECK_DATABASE_URL_REQUIRED\n')
     return 2
@@ -543,7 +548,7 @@ async function main(argv = process.argv.slice(2), env = process.env, { executorF
   let failure = null
   let report = null
   try {
-    executor = await executorFactory(env.DATABASE_URL)
+    executor = await executorFactory(env.DATABASE_URL, env)
     await runTransaction(executor.exec, BEGIN_READ_ONLY)
     try {
       report = await buildReport({ exec: executor.exec, env })
@@ -598,6 +603,7 @@ export {
   inspectProcessTimezone,
   readStockPreparationConfig,
   probeSchema,
+  databaseSsl,
   buildReport,
   renderHumanSummary,
   parseArgs,

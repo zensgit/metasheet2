@@ -1,7 +1,7 @@
 /** The shipped queries against PostgreSQL, run through the command line. Needs PRECHECK_TEST_DATABASE_URL (a throwaway database, superuser). */
 import { after, before, beforeEach, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { mkdtempSync, rmSync, symlinkSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -24,12 +24,13 @@ const TABLES = {
 let client
 let folder
 
-function run({ role, env = {}, script = SCRIPT } = {}) {
+function childEnv(role, env = {}) {
   const url = new URL(DATABASE_URL)
   url.searchParams.set('options', `-c search_path=${SCHEMA}${role ? ` -c role=${role}` : ''}`)
-  const child = spawnSync(process.execPath, [script, '--json'], {
-    encoding: 'utf8', env: { PATH: process.env.PATH, TZ: 'UTC', DATABASE_URL: url.href, ...env },
-  })
+  return { PATH: process.env.PATH, TZ: 'UTC', DATABASE_URL: url.href, ...env }
+}
+function run({ role, env, script = SCRIPT } = {}) {
+  const child = spawnSync(process.execPath, [script, '--json'], { encoding: 'utf8', env: childEnv(role, env) })
   return { code: child.status, stderr: child.stderr, report: child.stdout ? JSON.parse(child.stdout) : null }
 }
 const source = (id, type, config = {}) => client.query('INSERT INTO data_sources VALUES ($1, $2, $3)', [id, type, config])
@@ -69,7 +70,7 @@ test('pipelines are found through either pointer, whatever the case and padding;
   await source('my', 'MySQL')
   await source('ms', 'sqlserver')
   await system('by-id', { connectionId: 'pg' })
-  await system('by-config', { config: { dataSourceId: '  my ' } })
+  await system('by-config', { config: { dataSourceId: ' \t my\n' } })
   await system('ms-system', { connectionId: 'ms' })
   await pipeline('p1', 'by-id')
   await pipeline('p2', 'by-config')
@@ -103,4 +104,44 @@ test('a login that may not read a column fails; it does not report an older data
   const { code, stderr, report } = run({ role: ROLE })
   assert.deepEqual([code, report], [2, null])
   assert.match(stderr, /"sqlstate":"42501"/)
+})
+
+test('a workspace binding asks for review by itself, and a database without connection_id is read by its config', { skip }, async () => {
+  await source('ms', 'sqlserver')
+  await source('pg', 'postgres')
+  await system('default', { config: { dataSourceId: 'ms' } })
+  await system('bound', { config: { dataSourceId: ' pg ' } })
+  await pipeline('p1', 'bound')
+  const action = { source: { externalSystemId: 'default', readPlan: { part: { createTimeField: 'x' } } } }
+  const env = { INTEGRATION_CORE_STOCK_PREPARATION_TABLE_ACTIONS_JSON: JSON.stringify([action]) }
+  const conclusion = () => run({ env }).report.checks.stockPreparation.conclusion
+  assert.equal(conclusion(), 'NO_AFFECTED_SOURCE')
+  await client.query("INSERT INTO integration_stock_prep_source_binding VALUES ('b1', 'plm.stock-preparation.pull-bom.v1', 'bound')")
+  assert.equal(conclusion(), 'MANUAL_CONFIRMATION_REQUIRED')
+  await client.query('ALTER TABLE integration_external_systems DROP COLUMN connection_id; ALTER TABLE data_sources DROP COLUMN deleted_at')
+  try {
+    const { report } = run({ env })
+    assert.deepEqual([report.checks.stockPreparation.conclusion, report.checks.pipelines.count, report.incompleteItems], ['MANUAL_CONFIRMATION_REQUIRED', 1, []])
+  } finally {
+    await client.query('ALTER TABLE integration_external_systems ADD COLUMN connection_id text; ALTER TABLE data_sources ADD COLUMN deleted_at timestamptz')
+  }
+})
+
+test('a connection dropped during the check is a check that did not finish', { skip }, async () => {
+  await client.query('BEGIN; LOCK TABLE integration_external_systems IN ACCESS EXCLUSIVE MODE')
+  const child = spawn(process.execPath, [SCRIPT, '--json'], { env: childEnv() })
+  let stderr = ''
+  child.stderr.on('data', (chunk) => { stderr += chunk })
+  const closed = new Promise((resolve) => { child.on('close', resolve) })
+  try {
+    for (;;) {
+      const { rows } = await client.query("SELECT pg_terminate_backend(pid) FROM pg_locks WHERE NOT granted AND relation = 'integration_external_systems'::regclass")
+      if (rows.length > 0 || child.exitCode !== null) break
+      await new Promise((resolve) => { setTimeout(resolve, 50) })
+    }
+    assert.equal(await closed, 2)
+    assert.match(stderr, /^\{"status":"INCOMPLETE"[^\n]*\}\n$/)
+  } finally {
+    await client.query('ROLLBACK')
+  }
 })

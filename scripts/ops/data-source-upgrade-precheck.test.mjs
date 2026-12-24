@@ -8,6 +8,7 @@ import {
   assertReadOnlyAllowlist,
   runTransaction,
   inspectProcessTimezone,
+  databaseSsl,
   buildReport,
   renderHumanSummary,
   parseArgs,
@@ -405,5 +406,20 @@ describe('values-free output and failure closure', () => {
     assert.doesNotMatch(captured.stderr, /fake-host-sensitive|fake-password|fake-user/)
     assert.deepEqual(JSON.parse(captured.stderr), { status: 'INCOMPLETE', reason: 'PRECHECK_FAILED', sqlstate: '28P01' })
     assert.equal(calls.at(-1).sql, ROLLBACK)
+  })
+})
+
+describe('the same database as the backend', () => {
+  test('TLS follows the backend settings', () => {
+    assert.equal(databaseSsl({ DB_SSL: 'true' }), false)
+    assert.equal(databaseSsl({ NODE_ENV: 'production', DB_SSL: ' Off ' }), false)
+    assert.deepEqual(databaseSsl({ NODE_ENV: 'production', DB_SSL_CA: 'ca' }), { rejectUnauthorized: true, ca: 'ca', cert: undefined, key: undefined })
+  })
+
+  test('a database named in a secret file is not guessed from DATABASE_URL', async () => {
+    const { result, stderr, calls } = await runMain({ env: { SECRET_PROVIDER: 'file', SECRET_FILE_PATH: '/private/secret-path' } })
+    assert.deepEqual([result, calls], [2, []])
+    assert.match(stderr, /^PRECHECK_DATABASE_URL_IN_SECRET_FILE/)
+    assert.doesNotMatch(stderr, /secret-path/)
   })
 })
