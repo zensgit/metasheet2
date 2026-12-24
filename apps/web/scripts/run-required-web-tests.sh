@@ -1718,6 +1718,8 @@ npx vitest run attendance-punch-outcome --reporter=dot || exit $?
 # full file names at their case-insensitive positions, each matches exactly one file under apps/web/tests, and a
 # substring check in BOTH directions over every manifest token finds none. The manifest was regenerated with
 # `node scripts/ops/required-web-lane-token-manifest.mjs --write`.
+# iPaaS SQL read panel (2026-12-23): `IntegrationSqlReadConfigPanel.spec.ts`, a full file name at its
+# case-insensitive position after `IntegrationRunDetail`; no token contains it or is contained in it.
 # Company-zone display (2026-12-17): TWO tokens added, each a new spec that no CI entry ran before.
 # `attendanceCompanyZoneDisplay.spec.ts` checks the company-zone helpers (system_default source only, offset-based
 # "differs", device-local line, page hints, DST, no UTC/GMT letters); it goes between
@@ -1950,6 +1952,7 @@ exec npx vitest run \
   IntegrationK3WiseSetupView \
   IntegrationPipelineRunSection \
   IntegrationRunDetail \
+  IntegrationSqlReadConfigPanel.spec.ts \
   IntegrationStockPrepPanel \
   IntegrationWorkbenchView \
   lineDerivation \
