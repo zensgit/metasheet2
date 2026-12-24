@@ -485,11 +485,13 @@ describe('optional model advice', () => {
     ask('生成管理摘要')
     await vi.waitFor(() => expect(root.textContent).toContain('正在生成辅助建议'))
     ask(BOARD_QUESTIONS.find(q => q.id === 'active_rows')!.zh)
-    await vi.waitFor(() => expect(root.querySelector('[role=status]')?.textContent).toContain('17'))
+    const activeRowsAnswer = () => root.querySelector('[role=status] > p')?.textContent?.trim()
+    const expectedAnswer = '当前项目有 17 行有效备料记录。'
+    await vi.waitFor(() => expect(activeRowsAnswer()).toBe(expectedAnswer))
     deny(Object.assign(new Error('Access denied'), { status: 403 }))
     await Promise.resolve()
     await nextTick()
-    expect(root.querySelector('[role=status]')?.textContent).toContain('17')
+    expect(activeRowsAnswer()).toBe(expectedAnswer)
   })
 
   it.each([true, false])('keeps analysis of the same report when advice arrives (analysis first %s)', async first => {

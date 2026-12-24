@@ -21,6 +21,7 @@ const SRC = path.join(BACKEND, 'src')
 const NOTIFICATIONS = path.join(SRC, 'notifications') + path.sep
 
 const read = (file: string): string => readFileSync(file, 'utf8')
+const sourcePath = (file: string): string => path.relative(SRC, file).split(path.sep).join('/')
 
 /** Files outside notifications/ that load a module of notifications/, and which module. */
 function importersFromOutside(): ImportEdge[] {
@@ -31,13 +32,13 @@ function importersFromOutside(): ImportEdge[] {
     if (!/notifications/.test(source)) continue
     for (const specifier of importSpecifiers(source, file)) {
       if (specifier === NON_LITERAL_SPECIFIER) {
-        edges.push([path.relative(SRC, file), specifier])
+        edges.push([sourcePath(file), specifier])
         continue
       }
       if (!specifier.startsWith('.')) continue
       const target = path.resolve(path.dirname(file), specifier)
       if (target.startsWith(NOTIFICATIONS) || target === NOTIFICATIONS.slice(0, -1)) {
-        edges.push([path.relative(SRC, file), path.relative(SRC, target)])
+        edges.push([sourcePath(file), sourcePath(target)])
       }
     }
   }
@@ -155,7 +156,7 @@ describe('imports of the notification modules', () => {
         if (specifier === NON_LITERAL_SPECIFIER) offenders.push(`${path.relative(SRC, file)} -> ${specifier}`)
         else if (/(^|\/)task-[^/]*$/.test(specifier) || /(^|\/)tasks\//.test(specifier)) {
           if (path.resolve(path.dirname(file), specifier) === path.join(SRC, 'tasks/task-delivery-protocol')) {
-            protocolEdges.push([path.relative(SRC, file), specifier])
+            protocolEdges.push([sourcePath(file), specifier])
           } else offenders.push(`${path.relative(SRC, file)} -> ${specifier}`)
         }
       }

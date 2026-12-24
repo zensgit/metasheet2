@@ -195,6 +195,47 @@ components:
           type: integer
           minimum: 0
           description: Current policy revision. Zero only for an absent disabled policy.
+    AttendanceDisplayTimezones:
+      type: object
+      additionalProperties: false
+      required:
+        - timezones
+        - version
+      properties:
+        timezones:
+          type: array
+          maxItems: 3
+          items:
+            type: string
+          description: >-
+            City timezones in display order. Empty when the organization shows
+            only its company timezone.
+        version:
+          type: integer
+          minimum: 0
+          description: >-
+            Zero only while nothing was ever saved. Clearing the list is a save
+            and raises the version.
+    AttendanceDisplayTimezonesWrite:
+      type: object
+      additionalProperties: false
+      required:
+        - timezones
+        - expectedVersion
+      properties:
+        timezones:
+          type: array
+          maxItems: 3
+          items:
+            type: string
+          description: >-
+            IANA city timezones in display order, for example Europe/London,
+            stored as sent. UTC, GMT, Etc ids, fixed offsets and the saved
+            company timezone are refused, and so is the same timezone twice.
+        expectedVersion:
+          type: integer
+          minimum: 0
+          description: The version last read. Zero when nothing was ever saved.
     AttendanceEmployeeTimezoneOverrideCreate:
       type: object
       additionalProperties: false
@@ -4310,13 +4351,11 @@ components:
     StockPreparationSnapshotChangeCounts:
       type: object
       description: >-
-        Q4c: values-free per-changeType tally over one snapshot-batch diff's
-        evidence (changeCountsFromEvidence,
-        stock-preparation-snapshot-reads.cjs:263). Exactly these 10 keys; each
-        defaults to 0 when the engine's evidence carries no rows of that
-        changeType. `componentCodeChanged`/`materialChanged` (added Q3c) are
-        independent of `fingerprintChanged` — a row can carry more than one
-        changeType, so these two do not subtract from it.
+        Counts of detected changes in the read-only comparison of two snapshots.
+        A row may contribute to multiple categories. Counts contain no source
+        values. The optional specChanged count requires
+        X-Stock-Prep-Snapshot-Spec set to 1. Older servers omit this count even
+        if requested.
       properties:
         added:
           type: integer
@@ -4347,6 +4386,14 @@ components:
             In-place material substitution at an otherwise unchanged path (Q3c
             fingerprint decomposition); previously only visible folded into
             fingerprintChanged.
+        specChanged:
+          type: integer
+          minimum: 0
+          description: >-
+            Matched parts with the same known drawing number and different
+            nonblank specifications in both snapshots. Zero means no differences
+            were detected among the comparable rows. Missing specifications are
+            never inferred.
       required:
         - added
         - removed
@@ -4418,9 +4465,10 @@ components:
             - ready
             - held
           description: >-
-            'held' iff changeTypes includes at least one BLOCKING_CHANGE_TYPES
-            entry (reviewStatusForChangeTypes,
-            stock-preparation-snapshot-diff.cjs:240).
+            The original synchronization verdict. Read-only annotations preserve
+            this status. A specification difference alone can appear as changed
+            and ready. Neither value establishes whether any rows have been
+            dispatched.
         changeTypes:
           type: array
           items:
@@ -4435,6 +4483,7 @@ components:
               - parent_changed
               - material_changed
               - component_code_changed
+              - spec_changed
               - source_fingerprint_changed
               - invalid_qty
               - missing_child_bom
@@ -8029,6 +8078,7 @@ components:
         - id
         - position
         - values
+        - revision
         - records
         - instanceId
         - status
@@ -8046,6 +8096,13 @@ components:
           type: array
           items: {}
           description: Normalized values in grouping-field order.
+        revision:
+          type: string
+          description: >-
+            Identifies the saved record versions of this group and the record
+            data returned with it. Pass it back on send to refuse a group that
+            was refreshed, or whose returned data changed, after it was
+            reviewed.
         records:
           type: array
           items:
@@ -8055,6 +8112,7 @@ components:
               - label
               - data
               - changed
+              - missing
             properties:
               id:
                 type: string
@@ -8066,7 +8124,14 @@ components:
                 description: Current data masked to readable fields.
               changed:
                 type: boolean
-                description: Current record version differs from the saved snapshot.
+                description: >-
+                  Current record version differs from the saved snapshot. Also
+                  true for a missing record.
+              missing:
+                type: boolean
+                description: >-
+                  The record was deleted. Its data is empty and an unsent group
+                  that contains it cannot be sent or refreshed.
         instanceId:
           type: string
           format: uuid
@@ -8144,6 +8209,14 @@ components:
           description: >-
             Request form values, treated as empty when omitted. With owner
             routing, batch_handler_users is server-managed.
+        revision:
+          type: string
+          minLength: 1
+          maxLength: 200
+          description: >-
+            Group revision that was reviewed. A mismatch on an unsent group
+            returns 409. When omitted the saved record versions are still
+            checked.
     MultitableBatchRoutePreviewRequest:
       type: object
       additionalProperties: false
@@ -15642,6 +15715,71 @@ components:
             baseId:
               type: string
               nullable: true
+    TaskActivityEvent:
+      type: object
+      additionalProperties: false
+      required:
+        - eventType
+        - occurredAt
+        - actorName
+      properties:
+        eventType:
+          type: string
+          enum:
+            - created
+            - title_changed
+            - description_changed
+            - due_changed
+            - start_changed
+            - remind_changed
+            - assignee_added
+            - assignee_removed
+            - follower_added
+            - follower_removed
+            - completion_mode_changed
+            - self_completed
+            - self_reopened
+            - completed
+            - completed_by_any
+            - reopened
+            - deleted
+            - left
+            - parent_set
+            - parent_cleared
+            - commented
+            - attachment_added
+            - attachment_removed
+            - field_value_changed
+            - list_added
+            - list_removed
+            - group_changed
+            - milestone_set
+            - milestone_cleared
+            - dependency_added
+            - dependency_removed
+            - recurrence_set
+            - recurrence_cleared
+            - recurrence_spawned
+        occurredAt:
+          type: string
+          format: date-time
+        actorName:
+          type: string
+          nullable: true
+    TaskActivityPage:
+      type: object
+      additionalProperties: false
+      required:
+        - items
+        - nextCursor
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/TaskActivityEvent'
+        nextCursor:
+          type: string
+          nullable: true
     TaskCreate:
       type: object
       required:
@@ -16298,6 +16436,27 @@ components:
         name:
           type: string
           minLength: 1
+    TaskGroupOrderInput:
+      type: object
+      additionalProperties: false
+      required:
+        - expectedOrder
+        - order
+      properties:
+        expectedOrder:
+          type: array
+          maxItems: 50
+          uniqueItems: true
+          items:
+            type: string
+            pattern: ^[!-~]+$
+        order:
+          type: array
+          maxItems: 50
+          uniqueItems: true
+          items:
+            type: string
+            pattern: ^[!-~]+$
     TaskListGroup:
       type: object
       additionalProperties: false
@@ -16459,6 +16618,2008 @@ components:
         total:
           type: integer
           minimum: 0
+    StockPrepProjectBatchPage:
+      type: object
+      additionalProperties: false
+      required:
+        - batches
+        - page
+      properties:
+        batches:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required:
+              - snapshotBatchId
+              - snapshotVersion
+            properties:
+              snapshotBatchId:
+                type: string
+                minLength: 1
+              snapshotVersion:
+                type: integer
+                minimum: 1
+          maxItems: 20
+        page:
+          type: object
+          additionalProperties: false
+          required:
+            - index
+            - next
+          properties:
+            index:
+              type: integer
+              minimum: 0
+            next:
+              type: integer
+              minimum: 1
+              nullable: true
+    StockPrepSnapshotDeferral:
+      type: object
+      additionalProperties: false
+      required:
+        - snapshotLineId
+        - deferredAt
+      properties:
+        snapshotLineId:
+          type: string
+          minLength: 1
+        deferredAt:
+          type: string
+          format: date-time
+    StockPrepSnapshotReceivedLines:
+      type: object
+      additionalProperties: false
+      required:
+        - snapshotBatchId
+        - snapshotVersion
+        - receivedCount
+        - page
+        - rows
+      properties:
+        snapshotBatchId:
+          type: string
+          minLength: 1
+        snapshotVersion:
+          type: integer
+          minimum: 1
+        receivedCount:
+          type: integer
+          minimum: 0
+        page:
+          type: object
+          additionalProperties: false
+          required:
+            - index
+            - count
+            - next
+          properties:
+            index:
+              type: integer
+              minimum: 0
+            count:
+              type: integer
+              minimum: 1
+            next:
+              type: integer
+              minimum: 1
+              nullable: true
+        rows:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required:
+              - snapshotLineId
+              - componentCode
+              - componentName
+              - specification
+              - sourceVersion
+              - designUnit
+              - receivedQuantity
+            properties:
+              snapshotLineId:
+                type: string
+                minLength: 1
+              componentCode:
+                type: string
+                nullable: true
+              componentName:
+                type: string
+                nullable: true
+              specification:
+                type: string
+                nullable: true
+              sourceVersion:
+                type: string
+                nullable: true
+              designUnit:
+                type: string
+                nullable: true
+              receivedQuantity:
+                type: number
+                nullable: true
+          maxItems: 100
+        selectedDeferrals:
+          type: array
+          items:
+            $ref: '#/components/schemas/StockPrepSnapshotDeferral'
+        standaloneDeferrals:
+          type: array
+          items:
+            $ref: '#/components/schemas/StockPrepSnapshotDeferral'
+        protectedSpecReviews:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required:
+              - snapshotLineId
+              - confirmedAt
+              - invalidatedAt
+              - deferredAt
+            properties:
+              snapshotLineId:
+                type: string
+                minLength: 1
+              confirmedAt:
+                type: string
+                format: date-time
+              invalidatedAt:
+                type: string
+                format: date-time
+              deferredAt:
+                type: string
+                format: date-time
+                nullable: true
+              planRecordCount:
+                type: integer
+                enum:
+                  - 2
+        appliedSpecChanges:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required:
+              - snapshotLineId
+              - beforeSpecification
+              - afterSpecification
+              - confirmedAt
+              - writtenAt
+              - reviewedAt
+            properties:
+              snapshotLineId:
+                type: string
+                minLength: 1
+              beforeSpecification:
+                type: string
+                nullable: true
+              afterSpecification:
+                type: string
+                minLength: 1
+              confirmedAt:
+                type: string
+                format: date-time
+              writtenAt:
+                type: string
+                format: date-time
+              reviewedAt:
+                type: string
+                format: date-time
+                nullable: true
+        appliedNameChanges:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required:
+              - snapshotLineId
+              - beforeName
+              - afterName
+              - confirmedAt
+              - writtenAt
+              - reviewedAt
+            properties:
+              snapshotLineId:
+                type: string
+                minLength: 1
+              beforeName:
+                type: string
+                nullable: true
+              afterName:
+                type: string
+                minLength: 1
+              confirmedAt:
+                type: string
+                format: date-time
+              writtenAt:
+                type: string
+                format: date-time
+              reviewedAt:
+                type: string
+                format: date-time
+                nullable: true
+    StockPrepSnapshotChangePage:
+      type: object
+      additionalProperties: false
+      required:
+        - snapshotBatchId
+        - snapshotVersion
+        - baseSnapshotVersion
+        - counts
+        - reviewCount
+        - page
+        - rows
+      properties:
+        snapshotBatchId:
+          type: string
+          minLength: 1
+        snapshotVersion:
+          type: integer
+          minimum: 1
+        baseSnapshotVersion:
+          type: integer
+          minimum: 1
+          nullable: true
+        counts:
+          type: object
+          additionalProperties: false
+          required:
+            - added
+            - removed
+            - increased
+            - decreased
+            - specChanged
+          properties:
+            added:
+              type: integer
+              minimum: 0
+            removed:
+              type: integer
+              minimum: 0
+            increased:
+              type: integer
+              minimum: 0
+            decreased:
+              type: integer
+              minimum: 0
+            specChanged:
+              type: integer
+              minimum: 0
+        reviewCount:
+          type: integer
+          minimum: 0
+        page:
+          type: object
+          additionalProperties: false
+          required:
+            - index
+            - count
+            - next
+          properties:
+            index:
+              type: integer
+              minimum: 0
+            count:
+              type: integer
+              minimum: 1
+            next:
+              type: integer
+              minimum: 1
+              nullable: true
+        rows:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required:
+              - snapshotLineId
+              - componentCode
+              - componentName
+              - designUnit
+              - beforeQuantity
+              - afterQuantity
+              - beforeSpecification
+              - afterSpecification
+              - changes
+            properties:
+              snapshotLineId:
+                type: string
+                minLength: 1
+              componentCode:
+                type: string
+                nullable: true
+              componentName:
+                type: string
+                nullable: true
+              designUnit:
+                type: string
+                nullable: true
+              beforeQuantity:
+                type: number
+                nullable: true
+              afterQuantity:
+                type: number
+                nullable: true
+              beforeSpecification:
+                type: string
+                nullable: true
+              afterSpecification:
+                type: string
+                nullable: true
+              changes:
+                type: array
+                items:
+                  type: string
+                  enum:
+                    - added
+                    - removed
+                    - increased
+                    - decreased
+                    - specChanged
+                minItems: 1
+                uniqueItems: true
+          maxItems: 100
+    StockPrepSnapshotDispatchHistory:
+      type: object
+      additionalProperties: false
+      required:
+        - snapshotBatchId
+        - snapshotVersion
+        - dispatchedCount
+        - rows
+      properties:
+        snapshotBatchId:
+          type: string
+          minLength: 1
+        snapshotVersion:
+          type: integer
+          minimum: 1
+        dispatchedCount:
+          type: integer
+          minimum: 0
+        registeredTarget:
+          type: object
+          additionalProperties: false
+          required:
+            - projectNo
+            - sheetId
+            - registrationId
+          properties:
+            projectNo:
+              type: string
+              minLength: 1
+            sheetId:
+              type: string
+              minLength: 1
+            registrationId:
+              type: string
+              minLength: 1
+        rows:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required:
+              - snapshotLineId
+              - componentCode
+              - designUnit
+              - receivedQuantity
+              - comparisonQuantity
+              - dispatchedQuantity
+              - recordId
+              - mode
+            properties:
+              snapshotLineId:
+                type: string
+                minLength: 1
+              componentCode:
+                type: string
+                nullable: true
+              designUnit:
+                type: string
+                minLength: 1
+              receivedQuantity:
+                type: integer
+                minimum: 1
+              comparisonQuantity:
+                type: integer
+                minimum: 1
+                nullable: true
+              comparisonBasisBatchVersion:
+                type: integer
+                minimum: 1
+              modelChange:
+                type: object
+                additionalProperties: false
+                required:
+                  - priorModel
+                  - receivedModel
+                properties:
+                  priorModel:
+                    type: string
+                    minLength: 1
+                  receivedModel:
+                    type: string
+                    minLength: 1
+              dispatchedQuantity:
+                type: integer
+                minimum: 1
+              recordId:
+                type: string
+                minLength: 1
+              mode:
+                type: string
+                enum:
+                  - independent
+                  - supplement
+    StockPrepMaterialDispositionPlan:
+      type: object
+      additionalProperties: false
+      required:
+        - preset
+        - name
+        - overrides
+      properties:
+        preset:
+          type: string
+          enum:
+            - std
+            - custom
+            - spare
+        name:
+          type: string
+          minLength: 1
+          maxLength: 32
+        overrides:
+          type: object
+          additionalProperties: false
+          properties:
+            added:
+              type: string
+              enum:
+                - must
+                - warn
+                - auto
+            version_changed:
+              type: string
+              enum:
+                - must
+                - warn
+                - log
+            parent_changed:
+              type: string
+              enum:
+                - must
+                - warn
+                - log
+            name_changed:
+              type: string
+              enum:
+                - must
+                - warn
+                - log
+            path_changed:
+              type: string
+              enum:
+                - must
+                - warn
+            material_changed:
+              type: string
+              enum:
+                - must
+                - warn
+            spec_changed:
+              type: string
+              enum:
+                - must
+                - warn
+            material_type_changed:
+              type: string
+              enum:
+                - must
+                - warn
+            blank_type_changed:
+              type: string
+              enum:
+                - must
+                - warn
+            removed:
+              type: string
+              enum:
+                - must
+            quantity_changed:
+              type: string
+              enum:
+                - must
+            unit_changed:
+              type: string
+              enum:
+                - must
+            component_code_changed:
+              type: string
+              enum:
+                - must
+            source_fingerprint_changed:
+              type: string
+              enum:
+                - must
+            invalid_qty:
+              type: string
+              enum:
+                - must
+            missing_child_bom:
+              type: string
+              enum:
+                - must
+            duplicate_path_key:
+              type: string
+              enum:
+                - must
+            missing_path_key:
+              type: string
+              enum:
+                - must
+        actions:
+          type: object
+          description: Suggested actions only. They do not authorize execution or review.
+          minProperties: 1
+          additionalProperties: false
+          properties:
+            quantity_increase:
+              type: string
+              enum:
+                - choose
+                - update
+                - supplement
+                - independent
+            quantity_decrease:
+              type: string
+              enum:
+                - choose
+                - update
+            added:
+              type: string
+              enum:
+                - choose
+                - append
+            spec_changed:
+              type: string
+              enum:
+                - choose
+                - update
+                - independent
+            material_changed:
+              type: string
+              enum:
+                - choose
+                - update
+                - independent
+            designer_changed:
+              type: string
+              enum:
+                - must
+                - warn
+                - log
+            remark_changed:
+              type: string
+              enum:
+                - must
+                - warn
+                - log
+        manual:
+          type: object
+          description: Suggested handling of manually entered fields.
+          minProperties: 1
+          additionalProperties: false
+          properties:
+            lead_days:
+              type: string
+              enum:
+                - keep
+                - clear
+                - reconfirm
+            purchase_reply:
+              type: string
+              enum:
+                - keep
+                - clear
+                - reconfirm
+            arrival_date:
+              type: string
+              enum:
+                - keep
+                - recalculate
+                - reconfirm
+            warehouse_status:
+              type: string
+              enum:
+                - keep
+                - initialize
+                - reconfirm
+            owner:
+              type: string
+              enum:
+                - keep
+                - reassign
+    StockPrepMaterialChangeRules:
+      type: object
+      additionalProperties: false
+      required:
+        - active
+        - saved
+      properties:
+        active:
+          $ref: '#/components/schemas/StockPrepMaterialDispositionPlan'
+        saved:
+          type: array
+          items:
+            $ref: '#/components/schemas/StockPrepMaterialDispositionPlan'
+          maxItems: 20
+          description: Names must be unique and must not use reserved preset names.
+        builtinOverrides:
+          type: object
+          additionalProperties: false
+          description: >-
+            Order-specific replacements for individual built-in plans. An
+            omitted preset uses its default. Names must be unique across plans
+            and copies, and each reserved name belongs to its original preset.
+          properties:
+            std:
+              allOf:
+                - $ref: '#/components/schemas/StockPrepMaterialDispositionPlan'
+                - type: object
+                  properties:
+                    preset:
+                      type: string
+                      enum:
+                        - std
+            custom:
+              allOf:
+                - $ref: '#/components/schemas/StockPrepMaterialDispositionPlan'
+                - type: object
+                  properties:
+                    preset:
+                      type: string
+                      enum:
+                        - custom
+            spare:
+              allOf:
+                - $ref: '#/components/schemas/StockPrepMaterialDispositionPlan'
+                - type: object
+                  properties:
+                    preset:
+                      type: string
+                      enum:
+                        - spare
+    StockPrepMaterialChangeRulesWrite:
+      type: object
+      additionalProperties: false
+      required:
+        - expectedTargetId
+        - expectedVersion
+        - rules
+      properties:
+        expectedTargetId:
+          type: string
+          minLength: 1
+        expectedVersion:
+          type: integer
+          minimum: 0
+        rules:
+          $ref: '#/components/schemas/StockPrepMaterialChangeRules'
+    StockPrepMaterialChangeRulesState:
+      type: object
+      additionalProperties: false
+      required:
+        - projectNo
+        - targetId
+        - sheetId
+        - status
+        - version
+        - rules
+        - may
+      properties:
+        projectNo:
+          type: string
+          minLength: 1
+        targetId:
+          type: string
+          minLength: 1
+        sheetId:
+          type: string
+          minLength: 1
+        status:
+          type: string
+          enum:
+            - active
+            - archived
+        version:
+          type: integer
+          minimum: 0
+        rules:
+          $ref: '#/components/schemas/StockPrepMaterialChangeRules'
+        may:
+          type: object
+          additionalProperties: false
+          required:
+            - set
+          properties:
+            set:
+              type: boolean
+    StockPrepMaterialChangeRulesSaved:
+      type: object
+      additionalProperties: false
+      required:
+        - projectNo
+        - targetId
+        - sheetId
+        - status
+        - version
+        - rules
+        - may
+        - written
+      properties:
+        projectNo:
+          type: string
+          minLength: 1
+        targetId:
+          type: string
+          minLength: 1
+        sheetId:
+          type: string
+          minLength: 1
+        status:
+          type: string
+          enum:
+            - active
+            - archived
+        version:
+          type: integer
+          minimum: 0
+        rules:
+          $ref: '#/components/schemas/StockPrepMaterialChangeRules'
+        may:
+          type: object
+          additionalProperties: false
+          required:
+            - set
+          properties:
+            set:
+              type: boolean
+        written:
+          type: boolean
+    StockPrepMaterialChangeRulesHistory:
+      type: object
+      additionalProperties: false
+      required:
+        - projectNo
+        - targetId
+        - sheetId
+        - status
+        - version
+        - history
+      properties:
+        projectNo:
+          type: string
+          minLength: 1
+        targetId:
+          type: string
+          minLength: 1
+        sheetId:
+          type: string
+          minLength: 1
+        status:
+          type: string
+          enum:
+            - active
+            - archived
+        version:
+          type: integer
+          minimum: 0
+        history:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required:
+              - version
+              - active
+            properties:
+              version:
+                type: integer
+                minimum: 1
+              active:
+                $ref: '#/components/schemas/StockPrepMaterialDispositionPlan'
+          maxItems: 10
+    StockPrepCurrentChangePlan:
+      type: object
+      required:
+        - refresh
+        - proposal
+        - current
+        - readReceipt
+      properties:
+        refresh:
+          type: object
+          additionalProperties: true
+        proposal:
+          type: object
+          additionalProperties: true
+          required:
+            - blocked
+            - records
+            - recordPage
+          properties:
+            blocked:
+              type: string
+              nullable: true
+            records:
+              type: array
+              items:
+                type: object
+                additionalProperties: true
+            recordPage:
+              type: object
+              required:
+                - index
+                - count
+                - size
+                - next
+              properties:
+                index:
+                  type: integer
+                  minimum: 0
+                count:
+                  type: integer
+                  minimum: 1
+                size:
+                  type: integer
+                  minimum: 1
+                  maximum: 200
+                next:
+                  type: integer
+                  minimum: 0
+                  nullable: true
+        current:
+          type: object
+          required:
+            - confirmed
+            - written
+          properties:
+            confirmed:
+              type: object
+              nullable: true
+              additionalProperties: true
+            written:
+              type: object
+              nullable: true
+              additionalProperties: true
+        readReceipt:
+          type: object
+          nullable: true
+          additionalProperties: true
+        materialRulesBinding:
+          type: object
+          required:
+            - projectNo
+            - targetId
+            - sheetId
+            - version
+            - status
+          properties:
+            projectNo:
+              type: string
+              minLength: 1
+            targetId:
+              type: string
+              minLength: 1
+            sheetId:
+              type: string
+              minLength: 1
+            version:
+              type: integer
+              minimum: 0
+            status:
+              type: string
+              enum:
+                - active
+                - archived
+        materialRulesAtReceipt:
+          type: object
+          nullable: true
+          description: >-
+            Historical rules at receipt. An unbound page may omit this field. A
+            missing or null snapshot requires manual review and must not be
+            inferred from current settings.
+          additionalProperties: false
+          required:
+            - version
+            - active
+          properties:
+            version:
+              type: integer
+              minimum: 0
+            active:
+              $ref: '#/components/schemas/StockPrepMaterialDispositionPlan'
+    StockPrepLatestQuantityReview:
+      type: object
+      required:
+        - rows
+      properties:
+        registeredTarget:
+          type: object
+          required:
+            - projectNo
+            - sheetId
+            - registrationId
+          properties:
+            projectNo:
+              type: string
+              minLength: 1
+            sheetId:
+              type: string
+              minLength: 1
+            registrationId:
+              type: string
+              minLength: 1
+        rows:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+    StockPrepDeferredSummary:
+      type: object
+      additionalProperties: false
+      required:
+        - openCount
+        - deferredCount
+      properties:
+        openCount:
+          type: integer
+          minimum: 0
+          maximum: 5000
+        deferredCount:
+          type: integer
+          minimum: 0
+          maximum: 5000
+    StockPrepSelectedDispatchRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - confirmProjectNo
+        - holdIds
+        - deferredHoldIds
+        - planFingerprint
+        - holdSetFingerprint
+        - sourceContentDigest
+        - readReceipt
+        - decisionVersion
+        - disposition
+      properties:
+        tenantId:
+          type: string
+          minLength: 1
+        confirmProjectNo:
+          type: string
+          minLength: 1
+        holdIds:
+          type: array
+          items:
+            type: string
+            minLength: 1
+          uniqueItems: true
+          minItems: 1
+        deferredHoldIds:
+          type: array
+          items:
+            type: string
+            minLength: 1
+          uniqueItems: true
+        planFingerprint:
+          type: string
+          minLength: 1
+        holdSetFingerprint:
+          type: string
+          minLength: 1
+        sourceContentDigest:
+          type: string
+          minLength: 1
+        readReceipt:
+          type: string
+          minLength: 1
+        decisionVersion:
+          type: integer
+          minimum: 0
+        disposition:
+          oneOf:
+            - type: object
+              additionalProperties: false
+              required:
+                - mode
+                - holdId
+              properties:
+                mode:
+                  type: string
+                  enum:
+                    - independent
+                holdId:
+                  type: string
+                  minLength: 1
+            - type: object
+              additionalProperties: false
+              required:
+                - mode
+                - holdId
+                - comparisonSelection
+              properties:
+                mode:
+                  type: string
+                  enum:
+                    - supplement
+                holdId:
+                  type: string
+                  minLength: 1
+                comparisonSelection:
+                  $ref: '#/components/schemas/StockPrepReductionSelection'
+                treatment:
+                  type: string
+                  enum:
+                    - increment
+    StockPrepSelectedDispatchResult:
+      type: object
+      additionalProperties: false
+      required:
+        - state
+        - decisionVersion
+        - selectedHoldIds
+        - deferredHoldIds
+        - receipt
+      properties:
+        state:
+          type: string
+          enum:
+            - selection_applied
+        decisionVersion:
+          type: integer
+          minimum: 1
+        selectedHoldIds:
+          type: array
+          items:
+            type: string
+            minLength: 1
+          minItems: 1
+          maxItems: 1
+        deferredHoldIds:
+          type: array
+          items:
+            type: string
+            minLength: 1
+          uniqueItems: true
+        receipt:
+          type: object
+          additionalProperties: false
+          required:
+            - mode
+            - operationId
+            - recordId
+            - recordVersion
+            - quantity
+            - replayed
+          properties:
+            mode:
+              type: string
+              enum:
+                - independent
+                - supplement
+            operationId:
+              type: string
+              minLength: 1
+            recordId:
+              type: string
+              minLength: 1
+            recordVersion:
+              type: integer
+              minimum: 1
+            quantity:
+              type: integer
+              minimum: 1
+            replayed:
+              type: boolean
+    StockPrepConfirmationCell:
+      oneOf:
+        - type: string
+          nullable: true
+        - type: number
+        - type: boolean
+    StockPrepExecutionConfirmationPage:
+      type: object
+      additionalProperties: false
+      required:
+        - executionId
+        - planFingerprint
+        - confirmedAt
+        - recordCount
+        - recordCursor
+        - nextCursor
+        - records
+      properties:
+        executionId:
+          type: string
+          minLength: 1
+        planFingerprint:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+        confirmedAt:
+          type: string
+          format: date-time
+        recordCount:
+          type: integer
+          minimum: 1
+          maximum: 5000
+        recordCursor:
+          type: integer
+          minimum: 0
+          multipleOf: 20
+          maximum: 4980
+        nextCursor:
+          type: integer
+          minimum: 0
+          multipleOf: 20
+          nullable: true
+        records:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required:
+              - key
+              - fields
+            properties:
+              key:
+                type: string
+                minLength: 1
+              fields:
+                type: object
+                minProperties: 1
+                additionalProperties:
+                  type: object
+                  additionalProperties: false
+                  required:
+                    - before
+                    - after
+                  properties:
+                    before:
+                      $ref: '#/components/schemas/StockPrepConfirmationCell'
+                    after:
+                      $ref: '#/components/schemas/StockPrepConfirmationCell'
+          minItems: 1
+          maxItems: 20
+        queueEvidence:
+          type: object
+          additionalProperties: false
+          required:
+            - firstOpenedAt
+            - lastOpenedAt
+            - holdCount
+            - directCount
+            - candidateCount
+            - relationshipCount
+          properties:
+            firstOpenedAt:
+              type: string
+              format: date-time
+            lastOpenedAt:
+              type: string
+              format: date-time
+            holdCount:
+              type: integer
+              minimum: 1
+            directCount:
+              type: integer
+              minimum: 0
+            candidateCount:
+              type: integer
+              minimum: 0
+            relationshipCount:
+              type: integer
+              minimum: 0
+    StockPrepReductionRecord:
+      type: object
+      additionalProperties: false
+      required:
+        - recordId
+        - recordVersion
+      properties:
+        recordId:
+          type: string
+          minLength: 1
+        recordVersion:
+          type: integer
+          minimum: 1
+          maximum: 9007199254740991
+    StockPrepReductionAllocation:
+      type: object
+      additionalProperties: false
+      required:
+        - recordId
+        - recordVersion
+        - reduceBy
+      properties:
+        recordId:
+          type: string
+          minLength: 1
+        recordVersion:
+          type: integer
+          minimum: 1
+          maximum: 9007199254740991
+        reduceBy:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+    StockPrepReductionSelection:
+      type: object
+      additionalProperties: false
+      required:
+        - demandId
+        - snapshotBatchId
+        - snapshotVersion
+        - snapshotLineId
+        - candidateSetFingerprint
+        - references
+      properties:
+        demandId:
+          type: string
+          minLength: 1
+        snapshotBatchId:
+          type: string
+          minLength: 1
+        snapshotVersion:
+          type: integer
+          minimum: 1
+          maximum: 9007199254740991
+        snapshotLineId:
+          type: string
+          minLength: 1
+        candidateSetFingerprint:
+          type: string
+          minLength: 1
+        comparisonFingerprint:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+        references:
+          type: array
+          items:
+            $ref: '#/components/schemas/StockPrepReductionRecord'
+          minItems: 1
+    StockPrepReductionDisposition:
+      type: object
+      additionalProperties: false
+      required:
+        - holdId
+        - mode
+        - treatment
+        - comparisonSelection
+        - fingerprint
+        - allocations
+      properties:
+        holdId:
+          type: string
+          minLength: 1
+        mode:
+          type: string
+          enum:
+            - reduce
+        treatment:
+          type: string
+          enum:
+            - keep
+        comparisonSelection:
+          $ref: '#/components/schemas/StockPrepReductionSelection'
+        fingerprint:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+        allocations:
+          type: array
+          items:
+            $ref: '#/components/schemas/StockPrepReductionAllocation'
+          minItems: 1
+          description: >-
+            Same length, order and record versions as
+            comparisonSelection.references. Enter zero to retain a record.
+    StockPrepReductionPreflightRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - confirmProjectNo
+        - holdIds
+        - deferredHoldIds
+        - holdSetFingerprint
+        - planFingerprint
+        - sourceContentDigest
+        - readReceipt
+        - decisionVersion
+        - disposition
+      properties:
+        tenantId:
+          type: string
+          minLength: 1
+        confirmProjectNo:
+          type: string
+          minLength: 1
+        holdIds:
+          type: array
+          items:
+            type: string
+            minLength: 1
+          minItems: 1
+          uniqueItems: true
+        deferredHoldIds:
+          type: array
+          items:
+            type: string
+            minLength: 1
+          uniqueItems: true
+        holdSetFingerprint:
+          type: string
+          minLength: 1
+        planFingerprint:
+          type: string
+          minLength: 1
+        sourceContentDigest:
+          type: string
+          minLength: 1
+        readReceipt:
+          type: string
+          minLength: 1
+        decisionVersion:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+        disposition:
+          $ref: '#/components/schemas/StockPrepReductionDisposition'
+    StockPrepReductionApplyRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - confirmProjectNo
+        - holdIds
+        - deferredHoldIds
+        - holdSetFingerprint
+        - planFingerprint
+        - sourceContentDigest
+        - readReceipt
+        - decisionVersion
+        - disposition
+        - confirmReduction
+        - operationId
+      properties:
+        tenantId:
+          type: string
+          minLength: 1
+        confirmProjectNo:
+          type: string
+          minLength: 1
+        holdIds:
+          type: array
+          items:
+            type: string
+            minLength: 1
+          minItems: 1
+          uniqueItems: true
+        deferredHoldIds:
+          type: array
+          items:
+            type: string
+            minLength: 1
+          uniqueItems: true
+        holdSetFingerprint:
+          type: string
+          minLength: 1
+        planFingerprint:
+          type: string
+          minLength: 1
+        sourceContentDigest:
+          type: string
+          minLength: 1
+        readReceipt:
+          type: string
+          minLength: 1
+        decisionVersion:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+        disposition:
+          $ref: '#/components/schemas/StockPrepReductionDisposition'
+        confirmReduction:
+          type: boolean
+          enum:
+            - true
+        operationId:
+          type: string
+          format: uuid
+          pattern: >-
+            ^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$
+    StockPrepReductionVerified:
+      type: object
+      additionalProperties: false
+      required:
+        - status
+        - canApply
+        - holdId
+        - demandId
+        - fingerprint
+        - requestedReduction
+        - allocations
+      properties:
+        status:
+          type: string
+          enum:
+            - verified
+        canApply:
+          type: boolean
+          enum:
+            - false
+        applyEnabled:
+          type: boolean
+          enum:
+            - true
+        holdId:
+          type: string
+          minLength: 1
+        demandId:
+          type: string
+          minLength: 1
+        fingerprint:
+          type: string
+          pattern: ^[a-f0-9]{64}$
+        requestedReduction:
+          type: integer
+          minimum: 1
+          maximum: 9007199254740991
+        allocations:
+          type: array
+          items:
+            $ref: '#/components/schemas/StockPrepReductionAllocation'
+          minItems: 1
+    StockPrepReductionApplied:
+      type: object
+      additionalProperties: false
+      required:
+        - state
+        - decisionVersion
+        - selectedHoldIds
+        - deferredHoldIds
+        - receipt
+      properties:
+        state:
+          type: string
+          enum:
+            - selection_applied
+        decisionVersion:
+          type: integer
+          minimum: 1
+          maximum: 9007199254740991
+        selectedHoldIds:
+          type: array
+          items:
+            type: string
+            minLength: 1
+          minItems: 1
+          maxItems: 1
+        deferredHoldIds:
+          type: array
+          items:
+            type: string
+            minLength: 1
+        receipt:
+          type: object
+          additionalProperties: false
+          required:
+            - mode
+            - operationId
+            - holdId
+            - demandId
+            - requestedReduction
+            - replayed
+            - allocations
+          properties:
+            mode:
+              type: string
+              enum:
+                - reduce
+            operationId:
+              type: string
+              pattern: ^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$
+            holdId:
+              type: string
+              minLength: 1
+            demandId:
+              type: string
+              minLength: 1
+            requestedReduction:
+              type: integer
+              minimum: 1
+              maximum: 9007199254740991
+            replayed:
+              type: boolean
+            allocations:
+              type: array
+              items:
+                type: object
+                additionalProperties: false
+                required:
+                  - recordId
+                  - recordVersion
+                  - reduceBy
+                  - afterQuantity
+                  - afterVersion
+                properties:
+                  recordId:
+                    type: string
+                    minLength: 1
+                  recordVersion:
+                    type: integer
+                    minimum: 1
+                    maximum: 9007199254740991
+                  reduceBy:
+                    type: integer
+                    minimum: 0
+                    maximum: 9007199254740991
+                  afterQuantity:
+                    type: integer
+                    minimum: 1
+                    maximum: 9007199254740991
+                  afterVersion:
+                    type: integer
+                    minimum: 1
+                    maximum: 9007199254740991
+              minItems: 1
+    StockPrepReductionRecovered:
+      allOf:
+        - $ref: '#/components/schemas/StockPrepReductionApplied'
+        - type: object
+          properties:
+            receipt:
+              type: object
+              properties:
+                replayed:
+                  type: boolean
+                  enum:
+                    - true
+    StockPrepReductionHistoryRow:
+      type: object
+      additionalProperties: false
+      required:
+        - operationId
+        - committedAt
+        - snapshotBatchId
+        - snapshotVersion
+        - snapshotLineId
+        - designUnit
+        - beforeQuantity
+        - requestedReduction
+        - afterQuantity
+        - allocations
+      properties:
+        operationId:
+          type: string
+          pattern: ^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$
+        committedAt:
+          type: string
+          format: date-time
+        snapshotBatchId:
+          type: string
+          minLength: 1
+        snapshotVersion:
+          type: integer
+          minimum: 1
+          maximum: 9007199254740991
+        snapshotLineId:
+          type: string
+          minLength: 1
+        designUnit:
+          type: string
+          minLength: 1
+        beforeQuantity:
+          type: integer
+          minimum: 1
+          maximum: 9007199254740991
+        requestedReduction:
+          type: integer
+          minimum: 1
+          maximum: 9007199254740991
+        afterQuantity:
+          type: integer
+          minimum: 1
+          maximum: 9007199254740991
+        allocations:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required:
+              - recordId
+              - recordVersion
+              - reduceBy
+              - model
+              - beforeQuantity
+              - afterQuantity
+              - afterVersion
+            properties:
+              recordId:
+                type: string
+                minLength: 1
+              recordVersion:
+                type: integer
+                minimum: 1
+                maximum: 9007199254740991
+              reduceBy:
+                type: integer
+                minimum: 0
+                maximum: 9007199254740991
+              model:
+                type: string
+                minLength: 1
+              beforeQuantity:
+                type: integer
+                minimum: 1
+                maximum: 9007199254740991
+              afterQuantity:
+                type: integer
+                minimum: 1
+                maximum: 9007199254740991
+              afterVersion:
+                type: integer
+                minimum: 1
+                maximum: 9007199254740991
+          minItems: 1
+    StockPrepReductionHistoryPage:
+      type: object
+      additionalProperties: false
+      required:
+        - registeredTarget
+        - page
+        - rows
+      properties:
+        registeredTarget:
+          type: object
+          additionalProperties: false
+          required:
+            - projectNo
+            - sheetId
+            - registrationId
+          properties:
+            projectNo:
+              type: string
+              minLength: 1
+            sheetId:
+              type: string
+              minLength: 1
+            registrationId:
+              type: string
+              minLength: 1
+        page:
+          type: object
+          additionalProperties: false
+          required:
+            - index
+            - next
+          properties:
+            index:
+              type: integer
+              minimum: 0
+              maximum: 9007199254740991
+            next:
+              type: integer
+              minimum: 1
+              maximum: 9007199254740991
+              nullable: true
+        rows:
+          type: array
+          items:
+            $ref: '#/components/schemas/StockPrepReductionHistoryRow'
+          maxItems: 20
+    StockPrepMyReductionLookup:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required:
+            - page
+          properties:
+            page:
+              type: integer
+              minimum: 0
+              maximum: 450359962737049
+            tenantId:
+              type: string
+              minLength: 1
+        - type: object
+          additionalProperties: false
+          required:
+            - page
+            - operationId
+          properties:
+            page:
+              type: integer
+              enum:
+                - 0
+            tenantId:
+              type: string
+              minLength: 1
+            operationId:
+              type: string
+              pattern: ^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$
+    StockPrepMyReductionPage:
+      type: object
+      additionalProperties: false
+      required:
+        - view
+        - registeredTarget
+        - page
+        - rows
+      properties:
+        view:
+          type: string
+          enum:
+            - my_reductions
+        registeredTarget:
+          type: object
+          additionalProperties: false
+          required:
+            - projectNo
+            - sheetId
+            - registrationId
+          properties:
+            projectNo:
+              type: string
+              minLength: 1
+            sheetId:
+              type: string
+              minLength: 1
+            registrationId:
+              type: string
+              minLength: 1
+        page:
+          type: object
+          additionalProperties: false
+          required:
+            - index
+            - next
+          properties:
+            index:
+              type: integer
+              minimum: 0
+              maximum: 9007199254740991
+            next:
+              type: integer
+              minimum: 1
+              maximum: 9007199254740991
+              nullable: true
+        rows:
+          type: array
+          items:
+            $ref: '#/components/schemas/StockPrepReductionHistoryRow'
+          maxItems: 20
+    StockPrepExecutionCheckRead:
+      type: object
+      additionalProperties: false
+      required:
+        - recordId
+        - recordVersion
+      properties:
+        recordId:
+          type: string
+          minLength: 1
+          maxLength: 255
+        recordVersion:
+          type: integer
+          minimum: 1
+          maximum: 9007199254740991
+    StockPrepExecutionCheckUpdate:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required:
+            - recordId
+            - recordVersion
+            - registrationId
+            - snapshotBatchId
+            - snapshotVersion
+            - expectedRevision
+            - role
+            - action
+            - quantity
+          properties:
+            recordId:
+              type: string
+              minLength: 1
+              maxLength: 255
+            recordVersion:
+              type: integer
+              minimum: 1
+              maximum: 9007199254740991
+            registrationId:
+              type: string
+              minLength: 1
+              maxLength: 255
+            snapshotBatchId:
+              type: string
+              minLength: 1
+              maxLength: 255
+            snapshotVersion:
+              type: integer
+              minimum: 1
+              maximum: 9007199254740991
+            expectedRevision:
+              type: integer
+              minimum: 0
+              maximum: 9007199254740991
+            role:
+              type: string
+              enum:
+                - procurement
+                - warehouse
+            action:
+              type: string
+              enum:
+                - confirm
+            quantity:
+              type: integer
+              minimum: 0
+              maximum: 9007199254740991
+        - type: object
+          additionalProperties: false
+          required:
+            - recordId
+            - recordVersion
+            - registrationId
+            - snapshotBatchId
+            - snapshotVersion
+            - expectedRevision
+            - role
+            - action
+          properties:
+            recordId:
+              type: string
+              minLength: 1
+              maxLength: 255
+            recordVersion:
+              type: integer
+              minimum: 1
+              maximum: 9007199254740991
+            registrationId:
+              type: string
+              minLength: 1
+              maxLength: 255
+            snapshotBatchId:
+              type: string
+              minLength: 1
+              maxLength: 255
+            snapshotVersion:
+              type: integer
+              minimum: 1
+              maximum: 9007199254740991
+            expectedRevision:
+              type: integer
+              minimum: 0
+              maximum: 9007199254740991
+            role:
+              type: string
+              enum:
+                - procurement
+                - warehouse
+            action:
+              type: string
+              enum:
+                - withdraw
+    StockPrepExecutionCheckState:
+      type: object
+      additionalProperties: false
+      required:
+        - available
+        - sheetId
+        - recordId
+        - recordVersion
+        - registrationId
+        - snapshotBatchId
+        - snapshotVersion
+        - componentSpec
+        - totalQuantity
+        - designUnit
+        - revision
+        - status
+        - roles
+      properties:
+        available:
+          type: boolean
+          enum:
+            - true
+        sheetId:
+          type: string
+          minLength: 1
+        recordId:
+          type: string
+          minLength: 1
+          maxLength: 255
+        recordVersion:
+          type: integer
+          minimum: 1
+          maximum: 9007199254740991
+        registrationId:
+          type: string
+          minLength: 1
+          maxLength: 255
+        snapshotBatchId:
+          type: string
+          minLength: 1
+          maxLength: 255
+        snapshotVersion:
+          type: integer
+          minimum: 1
+          maximum: 9007199254740991
+        componentSpec:
+          type: string
+          minLength: 1
+        totalQuantity:
+          type: integer
+          minimum: 1
+          maximum: 9007199254740991
+        designUnit:
+          type: string
+          minLength: 1
+        revision:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+        status:
+          type: string
+          enum:
+            - pending
+            - matched
+            - conflict
+            - unverified
+        roles:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required:
+              - role
+              - quantity
+              - canConfirm
+              - canWithdraw
+            properties:
+              role:
+                type: string
+                enum:
+                  - procurement
+                  - warehouse
+              quantity:
+                type: integer
+                minimum: 0
+                maximum: 9007199254740991
+                nullable: true
+              canConfirm:
+                type: boolean
+              canWithdraw:
+                type: boolean
+          minItems: 2
+          maxItems: 2
+    StockPrepExecutionCheckReadResult:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required:
+            - available
+          properties:
+            available:
+              type: boolean
+              enum:
+                - false
+        - $ref: '#/components/schemas/StockPrepExecutionCheckState'
   responses:
     ElearningError:
       description: 'Values-free e-learning error `{ error: "<code>" }`'
@@ -19399,6 +21560,8 @@ paths:
         selects schedule rules; attendanceTimeContext is resolved independently
         for one captured server instant, which also supplies resolvedAt. A
         missing or conflicting timezone source fails explicitly.
+        displayTimezones is the organization's display-only list and never
+        affects the other fields.
       security:
         - bearerAuth: []
       parameters:
@@ -19444,6 +21607,16 @@ paths:
                         format: date
                       attendanceTimeContext:
                         $ref: '#/components/schemas/AttendanceCurrentTimeContext'
+                      displayTimezones:
+                        type: array
+                        minItems: 1
+                        maxItems: 3
+                        items:
+                          type: string
+                        description: >-
+                          Additional city timezones the organization shows
+                          beside company time, in display order. Absent when the
+                          list is empty or could not be read in time.
                       assignment:
                         type: object
                       runtimeRule:
@@ -22809,6 +24982,147 @@ paths:
             Preview unavailable due to a missing default, an unexpired trip
             outside the active membership, a time budget overrun, or a source
             failure.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/attendance/display-timezones:
+    x-plugin: plugin-attendance
+    get:
+      summary: Read the organization's additional display timezones
+      description: >-
+        Requires attendance:admin, an active membership and a database grant in
+        the authenticated organization. The list is display only. Calculation,
+        rules, punches and approvals use only the company timezone.
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: The saved list, or an empty list at version zero
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - ok
+                  - data
+                properties:
+                  ok:
+                    type: boolean
+                    enum:
+                      - true
+                  data:
+                    $ref: '#/components/schemas/AttendanceDisplayTimezones'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: >-
+            FORBIDDEN without attendance:admin, without a session organization
+            or with an inactive membership. ATTENDANCE_TIMEZONE_FORBIDDEN
+            without a database grant, or when the membership ends during the
+            request.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Organization selector mismatch
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: >-
+            DB_NOT_READY before the migration has run.
+            ATTENDANCE_TIMEZONE_STORE_UNAVAILABLE for any other failure.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    put:
+      summary: Save the organization's additional display timezones
+      description: >-
+        Replaces the whole list. An empty list shows only the company timezone.
+        Organization and administrator come from the authenticated session; the
+        same permission rules as for reading apply. A save changes no rule,
+        timezone policy or attendance record. An error never repeats the
+        submitted timezones.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AttendanceDisplayTimezonesWrite'
+      responses:
+        '200':
+          description: Saved at the returned version
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                  - ok
+                  - data
+                properties:
+                  ok:
+                    type: boolean
+                    enum:
+                      - true
+                  data:
+                    $ref: '#/components/schemas/AttendanceDisplayTimezones'
+        '400':
+          description: >-
+            ATTENDANCE_TIMEZONE_INVALID_INPUT for a missing, unknown or wrongly
+            typed field. ATTENDANCE_DISPLAY_TIMEZONES_TOO_MANY for more than
+            three entries. ATTENDANCE_DISPLAY_TIMEZONES_INVALID_ZONE for an
+            entry that is not a city timezone.
+            ATTENDANCE_DISPLAY_TIMEZONES_DUPLICATE for the same timezone twice.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: >-
+            FORBIDDEN without attendance:admin, without a session organization
+            or with an inactive membership. ATTENDANCE_TIMEZONE_FORBIDDEN
+            without a database grant, or when the membership ends during the
+            request.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Organization selector mismatch
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: >-
+            ATTENDANCE_TIMEZONE_CONFIG_CHANGED. expectedVersion is no longer the
+            saved version.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: >-
+            ATTENDANCE_DISPLAY_TIMEZONES_COMPANY_ZONE. An entry is the saved
+            company timezone.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: >-
+            DB_NOT_READY before the migration has run.
+            ATTENDANCE_TIMEZONE_STORE_UNAVAILABLE for any other failure.
           content:
             application/json:
               schema:
@@ -35065,6 +37379,812 @@ paths:
                     error:
                       code: RUN_READ_NOT_IMPLEMENTED
                       message: Run read is not implemented
+  /api/integration/stock-preparation/projects/{projectNo}/snapshot-batches:
+    get:
+      operationId: listStockPreparationRegisteredBatches
+      summary: List received batches for a registered project
+      description: >-
+        Requires the pull role. The list uses the live project registration,
+        with up to 20 batches per page.
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: projectNo
+          required: true
+          schema:
+            type: string
+            minLength: 1
+        - in: query
+          name: page
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        '200':
+          description: Successful result for the current project scope
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                  - private, no-store
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - ok
+                  - data
+                properties:
+                  ok:
+                    type: boolean
+                    enum:
+                      - true
+                  data:
+                    $ref: '#/components/schemas/StockPrepProjectBatchPage'
+        '400':
+          description: Invalid request or selector
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '501':
+          description: Required backend service is unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/integration/stock-preparation/snapshot-batches/{snapshotBatchId}/dispatch-history:
+    get:
+      operationId: readStockPreparationSnapshotDispatchHistory
+      summary: Read dispatch receipts for a received batch
+      description: >-
+        Requires the pull role. The registered target is present only when the
+        source receipt verifies the active registration.
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: snapshotBatchId
+          required: true
+          schema:
+            type: string
+            minLength: 1
+        - in: query
+          name: tenantId
+          schema:
+            type: string
+            minLength: 1
+        - in: query
+          name: workspaceId
+          schema:
+            type: string
+            minLength: 1
+        - in: query
+          name: projectId
+          schema:
+            type: string
+            minLength: 1
+      responses:
+        '200':
+          description: Successful result for the current project scope
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                  - private, no-store
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - ok
+                  - data
+                properties:
+                  ok:
+                    type: boolean
+                    enum:
+                      - true
+                  data:
+                    $ref: '#/components/schemas/StockPrepSnapshotDispatchHistory'
+        '400':
+          description: Invalid request or selector
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '501':
+          description: Required backend service is unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/integration/stock-preparation/snapshot-batches/{snapshotBatchId}/received-lines:
+    get:
+      operationId: readStockPreparationSnapshotReceivedLines
+      summary: Read received material lines for a batch
+      description: >-
+        Requires the pull role and a retained receipt for the registered
+        project. Pages contain up to 100 lines. Historical annotations appear
+        only when verified.
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: snapshotBatchId
+          required: true
+          schema:
+            type: string
+            minLength: 1
+        - in: query
+          name: tenantId
+          schema:
+            type: string
+            minLength: 1
+        - in: query
+          name: workspaceId
+          schema:
+            type: string
+            minLength: 1
+        - in: query
+          name: projectId
+          schema:
+            type: string
+            minLength: 1
+        - in: query
+          name: page
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        '200':
+          description: Successful result for the current project scope
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                  - private, no-store
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - ok
+                  - data
+                properties:
+                  ok:
+                    type: boolean
+                    enum:
+                      - true
+                  data:
+                    $ref: '#/components/schemas/StockPrepSnapshotReceivedLines'
+        '400':
+          description: Invalid request or selector
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '501':
+          description: Required backend service is unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/integration/stock-preparation/snapshot-batches/{snapshotBatchId}/changes:
+    get:
+      operationId: readStockPreparationSnapshotChanges
+      summary: Read changes against the preceding received batch
+      description: >-
+        Requires the pull role. The server resolves the preceding receipt in the
+        same registration. Each page contains up to 100 changed lines.
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: snapshotBatchId
+          required: true
+          schema:
+            type: string
+            minLength: 1
+        - in: query
+          name: page
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        '200':
+          description: Successful result for the current project scope
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                  - private, no-store
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - ok
+                  - data
+                properties:
+                  ok:
+                    type: boolean
+                    enum:
+                      - true
+                  data:
+                    $ref: '#/components/schemas/StockPrepSnapshotChangePage'
+        '400':
+          description: Invalid request or selector
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '501':
+          description: Required backend service is unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/integration/stock-preparation/projects/{projectNo}/target/material-change-rules:
+    get:
+      operationId: readStockPreparationMaterialChangeRules
+      summary: Read the registered project’s material change rules
+      description: >-
+        Requires the pull role. Supply history=previous for a bounded list of
+        earlier settings.
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: projectNo
+          required: true
+          schema:
+            type: string
+            minLength: 1
+        - in: query
+          name: tenantId
+          schema:
+            type: string
+            minLength: 1
+        - in: query
+          name: workspaceId
+          schema:
+            type: string
+            minLength: 1
+        - in: query
+          name: history
+          schema:
+            type: string
+            enum:
+              - previous
+      responses:
+        '200':
+          description: Successful result for the current project scope
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                  - private, no-store
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - ok
+                  - data
+                properties:
+                  ok:
+                    type: boolean
+                    enum:
+                      - true
+                  data:
+                    oneOf:
+                      - $ref: '#/components/schemas/StockPrepMaterialChangeRulesState'
+                      - $ref: >-
+                          #/components/schemas/StockPrepMaterialChangeRulesHistory
+        '400':
+          description: Invalid request or selector
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '501':
+          description: Required backend service is unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    post:
+      operationId: saveStockPreparationMaterialChangeRules
+      summary: Save the registered project’s material change rules
+      description: >-
+        Requires the stock preparation administrator role. Supply the expected
+        registration and version. An identical document returns written=false
+        and retains the current version.
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: projectNo
+          required: true
+          schema:
+            type: string
+            minLength: 1
+        - in: query
+          name: tenantId
+          schema:
+            type: string
+            minLength: 1
+        - in: query
+          name: workspaceId
+          schema:
+            type: string
+            minLength: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StockPrepMaterialChangeRulesWrite'
+      responses:
+        '200':
+          description: Successful result for the current project scope
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                  - private, no-store
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - ok
+                  - data
+                properties:
+                  ok:
+                    type: boolean
+                    enum:
+                      - true
+                  data:
+                    $ref: '#/components/schemas/StockPrepMaterialChangeRulesSaved'
+        '400':
+          description: Invalid request or selector
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '501':
+          description: Required backend service is unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/integration/stock-preparation/projects/{projectNo}/refresh/deferred-summary:
+    get:
+      operationId: readStockPreparationDeferredSummary
+      summary: Count open and deferred change items
+      description: >-
+        Requires the pull role and an active registration. This summary does not
+        issue a page read receipt.
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: projectNo
+          required: true
+          schema:
+            type: string
+            minLength: 1
+        - in: query
+          name: tenantId
+          schema:
+            type: string
+            minLength: 1
+      responses:
+        '200':
+          description: Successful result for the current project scope
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                  - private, no-store
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - ok
+                  - data
+                properties:
+                  ok:
+                    type: boolean
+                    enum:
+                      - true
+                  data:
+                    $ref: '#/components/schemas/StockPrepDeferredSummary'
+        '400':
+          description: Invalid request or selector
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '501':
+          description: Required backend service is unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/integration/stock-preparation/projects/{projectNo}/refresh/change-plans/current:
+    get:
+      operationId: readStockPreparationCurrentChangePlan
+      summary: Read the private change plan and available receipt rules
+      description: >-
+        Requires the pull role. Reads are audited. Use quantityReview=latest
+        with only the optional tenantId for the latest quantity review instead
+        of a paginated change plan.
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: projectNo
+          required: true
+          schema:
+            type: string
+            minLength: 1
+        - in: query
+          name: tenantId
+          schema:
+            type: string
+            minLength: 1
+        - in: query
+          name: recordCursor
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 1000000
+        - in: query
+          name: recordLimit
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+        - in: query
+          name: receipt
+          schema:
+            type: string
+            pattern: ^[0-9a-f]{32}$
+        - in: query
+          name: quantityReview
+          schema:
+            type: string
+            enum:
+              - latest
+      responses:
+        '200':
+          description: >-
+            Current plan page or the latest quantity review for this
+            registration
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                  - private, no-store
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - ok
+                  - data
+                properties:
+                  ok:
+                    type: boolean
+                    enum:
+                      - true
+                  data:
+                    oneOf:
+                      - $ref: '#/components/schemas/StockPrepCurrentChangePlan'
+                      - $ref: '#/components/schemas/StockPrepLatestQuantityReview'
+        '400':
+          description: Invalid request or selector combination
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          description: Internal server error
+        '501':
+          description: Read receipts or the change plan store are unavailable
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/integration/stock-preparation/projects/{projectNo}/refresh/change-plans/dispatch-selected:
+    post:
+      operationId: dispatchStockPreparationSelectedChange
+      summary: Dispatch one selected change and defer the others
+      description: >-
+        Requires the pull role and sandbox dispatch policy. The selection must
+        identify exactly one non-deferred hold. Supplementing uses the selected
+        comparison and independent demand preserves existing records.
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: projectNo
+          required: true
+          schema:
+            type: string
+            minLength: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StockPrepSelectedDispatchRequest'
+      responses:
+        '200':
+          description: Successful result for the current project scope
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                  - private, no-store
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - ok
+                  - data
+                properties:
+                  ok:
+                    type: boolean
+                    enum:
+                      - true
+                  data:
+                    $ref: '#/components/schemas/StockPrepSelectedDispatchResult'
+        '400':
+          description: Invalid request or selector
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '501':
+          description: Required backend service is unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/integration/stock-preparation/projects/{projectNo}/refresh/executions/{executionId}/confirmed-changes:
+    get:
+      operationId: readStockPreparationExecutionConfirmation
+      summary: Read the changes confirmed for an execution
+      description: >-
+        Requires the pull role. Reads the immutable confirmed plan in pages of
+        20 records. Archived project history is eligible.
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: projectNo
+          required: true
+          schema:
+            type: string
+            minLength: 1
+        - in: path
+          name: executionId
+          required: true
+          schema:
+            type: string
+            pattern: ^[A-Za-z0-9_.:-]{1,128}$
+        - in: query
+          name: tenantId
+          schema:
+            type: string
+            minLength: 1
+        - in: query
+          name: recordCursor
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 4980
+            multipleOf: 20
+            default: 0
+      responses:
+        '200':
+          description: Successful result for the current project scope
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                  - private, no-store
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - ok
+                  - data
+                properties:
+                  ok:
+                    type: boolean
+                    enum:
+                      - true
+                  data:
+                    $ref: '#/components/schemas/StockPrepExecutionConfirmationPage'
+        '400':
+          description: Invalid request or selector
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '501':
+          description: Required backend service is unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /api/integration/stock-preparation/project-delete/access:
     get:
       operationId: getStockPreparationProjectDeleteAccess
@@ -35487,6 +38607,142 @@ paths:
           description: Tenant membership verification unavailable
         '503':
           description: Project recreation unavailable
+  /api/integration/stock-preparation/projects/{projectNo}/refresh/change-plans/selection-check:
+    post:
+      operationId: checkStockPreparationChangePlanSelection
+      summary: >-
+        Check whether selected material changes can be separated from deferred
+        changes
+      description: >-
+        Requires the pull role on the active project registration and a complete
+        read receipt for all open change items. Checks the decision version,
+        proposal fingerprints and item dependencies under the registration lock.
+        Records an audit entry for the check. The existing plan, sheet rows and
+        open items retain their state.
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: projectNo
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - confirmProjectNo
+                - holdIds
+                - holdSetFingerprint
+                - planFingerprint
+                - sourceContentDigest
+                - readReceipt
+                - decisionVersion
+                - deferredHoldIds
+              properties:
+                tenantId:
+                  type: string
+                confirmProjectNo:
+                  type: string
+                holdIds:
+                  type: array
+                  minItems: 1
+                  maxItems: 5000
+                  uniqueItems: true
+                  description: Every open content hold covered by the receipt
+                  items:
+                    type: string
+                    minLength: 1
+                holdSetFingerprint:
+                  type: string
+                  minLength: 1
+                planFingerprint:
+                  type: string
+                  minLength: 1
+                sourceContentDigest:
+                  type: string
+                  minLength: 1
+                readReceipt:
+                  type: string
+                  minLength: 1
+                decisionVersion:
+                  type: integer
+                  minimum: 0
+                deferredHoldIds:
+                  type: array
+                  minItems: 1
+                  maxItems: 5000
+                  uniqueItems: true
+                  description: The explicit deferred subset of holdIds
+                  items:
+                    type: string
+                    minLength: 1
+      responses:
+        '200':
+          description: >-
+            Checked against the current plan. Selected and deferred items remain
+            open.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                  - private, no-store
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - ok
+                  - data
+                properties:
+                  ok:
+                    type: boolean
+                    enum:
+                      - true
+                  data:
+                    type: object
+                    additionalProperties: false
+                    required:
+                      - state
+                      - decisionVersion
+                      - selectedHoldIds
+                      - deferredHoldIds
+                    properties:
+                      state:
+                        type: string
+                        enum:
+                          - selection_checked
+                      decisionVersion:
+                        type: integer
+                        minimum: 0
+                      selectedHoldIds:
+                        type: array
+                        items:
+                          type: string
+                      deferredHoldIds:
+                        type: array
+                        items:
+                          type: string
+        '400':
+          description: Invalid selection request
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: Changed scope or plan
+          incomplete receipt: null
+          incompatible items: null
+          or project recovery pending: null
+        '501':
+          description: The project registration or audit service is unavailable
+        '503':
+          description: The dependency or policy check is temporarily unavailable
   /api/integration/stock-preparation/snapshot-batches:
     get:
       summary: List a project's immutable BOM snapshot batches (stock-prep view 2)
@@ -35634,20 +38890,31 @@ paths:
         immutable predecessor (auto-picked: same business project, highest
         snapshotVersion strictly below the current one) or an explicit
         caller-chosen `baseSnapshotBatchId`. The business project used for the
-        predecessor search is read from the CURRENT batch row itself (the FE
-        diff call sends no `projectId`); the `projectId` query param is only a
-        fallback used when that batch row cannot be read. `workspaceId` is
-        accepted by the query allowlist but has no effect on the result (same
-        dead-parameter note as the LIST route). H-1 gate: BOTH the current and
-        the resolved base batch must be structurally complete (at least one line
-        AND a matching run row) — an incomplete side fails loud with 409
-        SNAPSHOT_DIFF_BATCH_INCOMPLETE rather than serving a partial/fabricated
-        diff. An unprovisioned substrate (no batch/line/exception sheet exists
-        at all) degrades gracefully to zero counts and `baseSnapshotBatchId:
-        null`, unless an explicit base was requested (then 404).
+        predecessor search is read from the current batch row itself. When
+        supplied, `projectId` must match that stored owner. It cannot replace a
+        missing owner. `workspaceId` is accepted by the query allowlist but has
+        no effect on the result (same dead-parameter note as the LIST route).
+        H-1 gate: BOTH the current and the resolved base batch must be
+        structurally complete (at least one line AND a matching run row) — an
+        incomplete side fails loud with 409 SNAPSHOT_DIFF_BATCH_INCOMPLETE
+        rather than serving a partial/fabricated diff. An unprovisioned
+        substrate (no batch/line/exception sheet exists at all) degrades
+        gracefully to zero counts and `baseSnapshotBatchId: null`, unless an
+        explicit base was requested (then 404).
       security:
         - bearerAuth: []
       parameters:
+        - in: header
+          name: X-Stock-Prep-Snapshot-Spec
+          required: false
+          description: >-
+            Send exactly 1 on both comparison requests to include specification
+            changes. Otherwise the server omits specChanged and uses the
+            original comparison.
+          schema:
+            type: string
+            enum:
+              - '1'
         - in: path
           name: snapshotBatchId
           required: true
@@ -35671,10 +38938,8 @@ paths:
           name: projectId
           required: false
           description: >-
-            Fallback business-project id, used only when the current batch row
-            cannot be read (the normal path reads the project from that row).
-            Does not filter or narrow the diffed batch itself (the batch id
-            already rode the path).
+            Optional business-project constraint. If a stored batch is found, a
+            missing or conflicting owner makes the comparison incomplete.
           schema:
             type: string
         - in: query
@@ -35828,6 +39093,17 @@ paths:
       security:
         - bearerAuth: []
       parameters:
+        - in: header
+          name: X-Stock-Prep-Snapshot-Spec
+          required: false
+          description: >-
+            Send exactly 1 on both comparison requests to include spec_changed
+            on matched rows. Without this opt-in, the original diff types,
+            filters and counts apply.
+          schema:
+            type: string
+            enum:
+              - '1'
         - in: path
           name: snapshotBatchId
           required: true
@@ -35870,7 +39146,7 @@ paths:
         - in: query
           name: projectId
           required: false
-          description: Same fallback semantics as the counts diff route's `projectId`.
+          description: Same owner constraint as the counts diff route's `projectId`.
           schema:
             type: string
         - in: query
@@ -36006,6 +39282,374 @@ paths:
                     error:
                       code: SNAPSHOT_READS_PROVISIONING_API_UNAVAILABLE
                       message: multitable provisioning API is not available
+  /api/integration/stock-preparation/projects/{projectNo}/refresh/change-plans/preflight-reduction:
+    post:
+      operationId: preflightStockPreparationReduction
+      summary: Check a proposed reduction by record
+      description: >-
+        Requires the pull role on the registered project. Echo the full current
+        hold partition and its read receipt. Only the selected hold is excluded
+        from deferredHoldIds. Preflight preserves all quantities. applyEnabled
+        is present only when a separate apply is available.
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: projectNo
+          required: true
+          schema:
+            type: string
+            minLength: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StockPrepReductionPreflightRequest'
+      responses:
+        '200':
+          description: Verified result for the current session and target
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - ok
+                  - data
+                properties:
+                  ok:
+                    type: boolean
+                    enum:
+                      - true
+                  data:
+                    $ref: '#/components/schemas/StockPrepReductionVerified'
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                  - private, no-store
+        '400':
+          description: Invalid request or selector
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '501':
+          description: Required backend capability is unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/integration/stock-preparation/projects/{projectNo}/refresh/change-plans/apply-reduction:
+    post:
+      operationId: applyStockPreparationReduction
+      summary: Apply a verified reduction to the opted-in sandbox
+      description: >-
+        Requires the pull role on the registered project. Requires sandbox
+        policy, an enabled writer, explicit confirmation, current two-role
+        execution evidence and the original per-record comparison. Reuse of an
+        identical committed command returns its original receipt.
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: projectNo
+          required: true
+          schema:
+            type: string
+            minLength: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StockPrepReductionApplyRequest'
+      responses:
+        '200':
+          description: Verified result for the current session and target
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - ok
+                  - data
+                properties:
+                  ok:
+                    type: boolean
+                    enum:
+                      - true
+                  data:
+                    $ref: '#/components/schemas/StockPrepReductionApplied'
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                  - private, no-store
+        '400':
+          description: Invalid request or selector
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '501':
+          description: Required backend capability is unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/integration/stock-preparation/projects/{projectNo}/refresh/change-plans/recover-reduction:
+    post:
+      operationId: recoverStockPreparationReduction
+      summary: Verify a reduction after a lost response
+      description: >-
+        Requires the pull role on the registered project. Submit the exact
+        original command including its operation ID. A verified receipt has
+        replayed=true. An unverified receipt returns 409. This lookup never
+        submits another reduction. Use the request body only, with no query
+        parameters. Verification requires a successful audit of the read.
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: projectNo
+          required: true
+          schema:
+            type: string
+            minLength: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StockPrepReductionApplyRequest'
+      responses:
+        '200':
+          description: Verified result for the current session and target
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - ok
+                  - data
+                properties:
+                  ok:
+                    type: boolean
+                    enum:
+                      - true
+                  data:
+                    $ref: '#/components/schemas/StockPrepReductionRecovered'
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                  - private, no-store
+        '400':
+          description: Invalid request or selector
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '501':
+          description: Required backend capability is unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/integration/stock-preparation/projects/{projectNo}/refresh/reductions:
+    get:
+      operationId: readStockPreparationReductions
+      summary: Read verified project or batch reduction history
+      description: >-
+        Requires the pull role on the registered project. Provide
+        snapshotBatchId and snapshotVersion together to restrict the read to one
+        batch. Page numbers start at zero. Rows are sorted by descending
+        snapshot version, then ascending operation ID. Verification requires a
+        successful audit of the read.
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: projectNo
+          required: true
+          schema:
+            type: string
+            minLength: 1
+        - in: query
+          name: tenantId
+          required: false
+          schema:
+            type: string
+            minLength: 1
+        - in: query
+          name: page
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 450359962737049
+            default: 0
+        - in: query
+          name: snapshotBatchId
+          required: false
+          schema:
+            type: string
+            minLength: 1
+        - in: query
+          name: snapshotVersion
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 9007199254740991
+      responses:
+        '200':
+          description: Verified result for the current session and target
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - ok
+                  - data
+                properties:
+                  ok:
+                    type: boolean
+                    enum:
+                      - true
+                  data:
+                    $ref: '#/components/schemas/StockPrepReductionHistoryPage'
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                  - private, no-store
+        '400':
+          description: Invalid request or selector
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '501':
+          description: Required backend capability is unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/integration/stock-preparation/projects/{projectNo}/refresh/change-plans/recover-my-reductions:
+    post:
+      operationId: recoverMyStockPreparationReductions
+      summary: Find the signed-in operator’s reduction receipts
+      description: >-
+        Requires the pull role on the registered project. Supply selectors in
+        the body. An operation ID requires page zero. The server derives the
+        actor from the session and returns 409 for an unverifiable operation.
+        Verification requires a successful audit of the read.
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: projectNo
+          required: true
+          schema:
+            type: string
+            minLength: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StockPrepMyReductionLookup'
+      responses:
+        '200':
+          description: Verified result for the current session and target
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - ok
+                  - data
+                properties:
+                  ok:
+                    type: boolean
+                    enum:
+                      - true
+                  data:
+                    $ref: '#/components/schemas/StockPrepMyReductionPage'
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                  - private, no-store
+        '400':
+          description: Invalid request or selector
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '501':
+          description: Required backend capability is unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /api/me/notification-endpoints:
     get:
       summary: >-
@@ -36628,6 +40272,8 @@ paths:
         by the caller. Requires table read, approval submission, readable source
         records and grouping fields, and readable scope for any configured
         template. Approval instances are created by the group send operation.
+        Repeating an operation ID with the same selection returns its saved
+        plan. A record deleted since then is marked missing in it.
       security:
         - bearerAuth: []
       parameters:
@@ -36778,7 +40424,8 @@ paths:
       summary: Read a batch push plan
       description: >-
         Requires plan ownership, table read, approval submission and readable
-        source records and grouping fields.
+        source records and grouping fields. Deleted records are marked missing
+        in their group.
       security:
         - bearerAuth: []
       parameters:
@@ -36814,7 +40461,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Plan or source unavailable to the caller
+          description: Plan or source sheet unavailable to the caller
           content:
             application/json:
               schema:
@@ -36896,13 +40543,15 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Plan, unsent group, source or requester unavailable
+          description: Plan, unsent group, source sheet or requester unavailable
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '409':
-          description: Publication or owner routing has changed
+          description: >-
+            Publication or owner routing has changed, or a source record was
+            deleted
           content:
             application/json:
               schema:
@@ -36925,9 +40574,10 @@ paths:
       description: >-
         Requires plan ownership, table and source read access, approval
         submission, readable template scope and approval creation authority. A
-        new request requires the active definition ID. An empty object retries
-        the exact prepared request. A group already bound to an approval can
-        return that binding without creating a duplicate.
+        new request requires the active definition ID. A body without request
+        content retries the exact prepared request. Either may carry the
+        reviewed group revision. A group already bound to an approval can return
+        that binding without creating a duplicate.
       security:
         - bearerAuth: []
       parameters:
@@ -36951,8 +40601,15 @@ paths:
                 - $ref: '#/components/schemas/MultitableBatchApprovalRequest'
                 - type: object
                   additionalProperties: false
-                  maxProperties: 0
                   description: Retry the exact saved request for this group.
+                  properties:
+                    revision:
+                      type: string
+                      minLength: 1
+                      maxLength: 200
+                      description: >-
+                        Group revision that was reviewed. A mismatch on an
+                        unsent group returns 409.
       responses:
         '200':
           description: Current plan and group states
@@ -36992,8 +40649,8 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '409':
           description: >-
-            Prepared request, source snapshot, publication or result
-            configuration conflict
+            Prepared request, reviewed revision, source snapshot, publication or
+            result configuration conflict, or a deleted source record
           content:
             application/json:
               schema:
@@ -37059,13 +40716,15 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '404':
-          description: Plan, group or source unavailable
+          description: Plan, group or source sheet unavailable
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '409':
-          description: Owner field unavailable or group owners changed
+          description: >-
+            Owner field unavailable, group owners changed or a source record was
+            deleted
           content:
             application/json:
               schema:
@@ -39271,6 +42930,16 @@ paths:
           required: true
           schema:
             type: string
+        - in: query
+          name: recordId
+          schema:
+            type: string
+          description: >-
+            The record to remove the file from; by default the record the file
+            belongs to. Required (400 otherwise) while a record the file does
+            not belong to lists it, such as a copied row, or any record when the
+            file belongs to none. The stored file is deleted once no record
+            lists it, a deleted row that can still be restored included.
       responses:
         '200':
           description: OK
@@ -40199,6 +43868,150 @@ paths:
           description: Sheet or project access denied
         '404':
           description: Sheet is unavailable
+  /api/multitable/sheets/{sheetId}/stock-prep-fill-progress:
+    post:
+      operationId: readStockPreparationFillProgress
+      summary: Read which authorized project rows still need fields filled
+      description: >-
+        Read-only progress for the requested visible rows. Existing approvals
+        and sequential handoffs keep their own progress. The response carries
+        record versions and field identifiers without cell values.
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: sheetId
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - recordIds
+              properties:
+                recordIds:
+                  type: array
+                  minItems: 1
+                  maxItems: 200
+                  description: >-
+                    Current page or selected row IDs. Duplicate IDs are counted
+                    once.
+                  items:
+                    type: string
+                    minLength: 1
+                    maxLength: 255
+      responses:
+        '200':
+          description: >-
+            Authorized coverage or a minimal unavailable response when progress
+            cannot be shown
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                  - private, no-store
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - ok
+                  - data
+                properties:
+                  ok:
+                    type: boolean
+                    enum:
+                      - true
+                  data:
+                    oneOf:
+                      - type: object
+                        additionalProperties: false
+                        required:
+                          - available
+                        properties:
+                          available:
+                            type: boolean
+                            enum:
+                              - false
+                      - type: object
+                        additionalProperties: false
+                        required:
+                          - available
+                          - sheetId
+                          - rows
+                          - roles
+                        properties:
+                          available:
+                            type: boolean
+                            enum:
+                              - true
+                          executionCheckAvailable:
+                            type: boolean
+                            enum:
+                              - true
+                          sheetId:
+                            type: string
+                          rows:
+                            type: array
+                            minItems: 1
+                            maxItems: 200
+                            items:
+                              type: object
+                              additionalProperties: false
+                              required:
+                                - id
+                                - version
+                              properties:
+                                id:
+                                  type: string
+                                version:
+                                  type: integer
+                                  minimum: 0
+                          roles:
+                            type: array
+                            minItems: 1
+                            items:
+                              type: object
+                              additionalProperties: false
+                              required:
+                                - stepKey
+                                - mine
+                                - fieldIds
+                                - pendingIds
+                              properties:
+                                stepKey:
+                                  type: string
+                                mine:
+                                  type: boolean
+                                fieldIds:
+                                  type: array
+                                  minItems: 1
+                                  uniqueItems: true
+                                  items:
+                                    type: string
+                                pendingIds:
+                                  type: array
+                                  maxItems: 200
+                                  uniqueItems: true
+                                  description: >-
+                                    IDs from rows with at least one unfilled
+                                    field for this role
+                                  items:
+                                    type: string
+        '400':
+          description: Invalid row selection
+        '401':
+          description: Authentication required
+        '403':
+          description: Sheet or project access denied
+        '404':
+          description: Sheet is unavailable
   /api/multitable/sheets/{sheetId}/stock-prep-handoffs:
     get:
       parameters:
@@ -40583,6 +44396,138 @@ paths:
           missing or unreadable approval instance or source sheet: null
         '410':
           description: Source sheet is deleted
+  /api/multitable/sheets/{sheetId}/stock-prep-execution-checks/read:
+    post:
+      operationId: readStockPreparationExecutionCheck
+      summary: Read execution checks for one visible row
+      description: >-
+        Requires current sheet and handoff access with the execution fields
+        visible. An unavailable or stale row may return available=false.
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: sheetId
+          required: true
+          schema:
+            type: string
+            minLength: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StockPrepExecutionCheckRead'
+      responses:
+        '200':
+          description: Verified result for the current session and target
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - ok
+                  - data
+                properties:
+                  ok:
+                    type: boolean
+                    enum:
+                      - true
+                  data:
+                    $ref: '#/components/schemas/StockPrepExecutionCheckReadResult'
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                  - private, no-store
+        '400':
+          description: Invalid request or selector
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          description: The execution check could not be completed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/multitable/sheets/{sheetId}/stock-prep-execution-checks:
+    post:
+      operationId: changeStockPreparationExecutionCheck
+      summary: Confirm or withdraw a role’s unexecuted quantity
+      description: >-
+        Requires the assigned role, an active registration, current row and
+        expected revision. Confirmation requires a quantity between zero and the
+        row total. Withdrawal omits quantity. The two roles must be confirmed by
+        different people.
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: sheetId
+          required: true
+          schema:
+            type: string
+            minLength: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StockPrepExecutionCheckUpdate'
+      responses:
+        '200':
+          description: Verified result for the current session and target
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - ok
+                  - data
+                properties:
+                  ok:
+                    type: boolean
+                    enum:
+                      - true
+                  data:
+                    $ref: '#/components/schemas/StockPrepExecutionCheckState'
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                  - private, no-store
+        '400':
+          description: Invalid request or selector
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          description: The execution check could not be completed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /api/admin/org-profile/logo:
     put:
       tags:
@@ -45509,6 +49454,67 @@ paths:
                 oneOf:
                   - $ref: '#/components/schemas/TaskError'
                   - $ref: '#/components/schemas/ElearningError'
+  /api/task-lists/{id}/groups/order:
+    put:
+      summary: Persist the exact group order of a task list.
+      operationId: reorderTaskListGroups
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TaskGroupOrderInput'
+      responses:
+        '200':
+          description: Persisted task list groups
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskListGroupPage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/ErrorResponse'
+                  - $ref: '#/components/schemas/ElearningError'
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskError'
+        '409':
+          description: The expected group order is stale
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskError'
+        '422':
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskError'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/TaskError'
+                  - $ref: '#/components/schemas/ElearningError'
   /api/task-lists/{id}/groups/{groupId}:
     patch:
       summary: Rename a group in a task list.
@@ -45827,6 +49833,55 @@ paths:
                 anyOf:
                   - $ref: '#/components/schemas/ErrorResponse'
                   - $ref: '#/components/schemas/ElearningError'
+        '422':
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskError'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/TaskError'
+                  - $ref: '#/components/schemas/ElearningError'
+  /api/task-groups/order:
+    put:
+      summary: Persist the exact order of personal task groups.
+      operationId: reorderUserTaskGroups
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TaskGroupOrderInput'
+      responses:
+        '200':
+          description: Persisted personal task groups
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskGroupPage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/ErrorResponse'
+                  - $ref: '#/components/schemas/ElearningError'
+        '409':
+          description: The expected group order is stale
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskError'
         '422':
           description: Invalid request
           content:
@@ -46521,6 +50576,72 @@ paths:
                 $ref: '#/components/schemas/TaskError'
         '422':
           description: Unprocessable entity
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskError'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/TaskError'
+                  - $ref: '#/components/schemas/ElearningError'
+  /api/tasks/{id}/events:
+    get:
+      summary: List task activity
+      operationId: listTaskEvents
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 100
+        - name: cursor
+          in: query
+          schema:
+            type: string
+            maxLength: 512
+      responses:
+        '200':
+          description: >-
+            A cursor-paginated page of task activity with no payload or entity
+            identifiers
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskActivityPage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: Forbidden
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: '#/components/schemas/ErrorResponse'
+                  - $ref: '#/components/schemas/ElearningError'
+        '404':
+          description: Missing, deleted, cross-org or invisible task
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskError'
+        '422':
+          description: >-
+            INVALID_LIMIT or INVALID_CURSOR for malformed or repeated values,
+            INVALID_OFFSET for offset alone, INVALID_CURSOR for cursor with
+            offset; checked after task visibility
           content:
             application/json:
               schema:

@@ -204,6 +204,27 @@ describe('StockPreparationLargeBomPullPanel', () => {
     expect(errorCode.textContent).toBe('LARGE_BOM_APPLY_TARGET_REQUIRED')
   })
 
+  it('keeps completed chunk counts and explains the review when a later chunk finds batch splits', async () => {
+    const code = 'STOCK_PREP_SELECTED_APPEND_REVIEW_REQUIRED'
+    const api = doneApi({
+      runApplyChunk: vi.fn()
+        .mockResolvedValueOnce({ jobId: 'job-apply-1', status: 'running', counts: { created: 3 } })
+        .mockRejectedValueOnce(new StockPreparationProjectSyncCallError(409, 'run', { code, detailPartial: false })),
+    })
+    const onSynced = vi.fn()
+    const root = mountPanel({ api, onSynced })
+    await flushUi(12)
+
+    expect(phaseOf(root)).toBe('failed')
+    const status = root.querySelector('[data-testid="stock-prep-large-bom-status"]')
+    expect(status?.textContent).toContain('按批次拆分下发')
+    expect(status?.textContent).toContain('与备料负责人核对已下发批次和数量')
+    expect(root.querySelector('[data-testid="stock-prep-large-bom-tech-error-code"]')?.textContent).toBe(code)
+    expect(root.querySelector('[data-testid="stock-prep-large-bom-apply-counts"]')?.textContent).toContain('新增 3 行')
+    expect(api.runApplyChunk).toHaveBeenCalledTimes(2)
+    expect(onSynced).not.toHaveBeenCalled()
+  })
+
   // PR #6501 (Codex review P1-b): in the large lane a superseded plan is fixed only by expanding again —
   // the generation is bound at expansion time, so the panel says so (never "re-approve").
   it('D-03b: a superseded plan (stale expansion) tells the operator to expand again before planning', async () => {

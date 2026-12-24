@@ -71,6 +71,20 @@ it('reopens quick search after Escape with a fresh read-only listing for a publi
   trigger.click()
   await vi.waitFor(() => expect(dialog.querySelector('.members li')).toBeTruthy())
   expect(dialog.showModal).toHaveBeenCalledOnce()
+  const search = dialog.querySelector<HTMLInputElement>('input[type="search"]')!
+  search.focus()
+  search.value = 'zhang'
+  search.dispatchEvent(new Event('input', { bubbles: true }))
+  for (const ime of [{ isComposing: true }, { keyCode: 229 }]) {
+    const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true, ...ime })
+    search.dispatchEvent(escape)
+    await nextTick()
+    expect(escape.defaultPrevented).toBe(true)
+    expect(dialog.close).not.toHaveBeenCalled()
+    expect(document.activeElement).toBe(search)
+    expect(search.value).toBe('zhang')
+    expect(request).toHaveBeenCalledOnce()
+  }
   dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
   await nextTick()
   expect(dialog.close).toHaveBeenCalledOnce()
@@ -1559,6 +1573,53 @@ async function openGroups() {
   expect(String(request.mock.calls[1][0])).toContain('/phone-settings?scope=groups')
   expect(root.querySelector('dialog input[type=tel]')).toBeNull()
 }
+
+it.each([
+  ['删除规则', 1, 3, '名片范围', 1],
+  ['删除规则', 2, 3, '名片范围', 1],
+  ['移除此范围', 1, 3, '查看范围', 1],
+  ['移除此范围', 2, 3, '查看范围', 1],
+  ['移除此范围', 0, 2, '查看范围', 0],
+  ['删除规则', 0, 1, '', 0],
+  ['清空规则', 0, 3, '', 0],
+] as const)('moves focus off %s at index %i of %i after removal', async (label, index, size, field, position) => {
+  const groups = Array.from({ length: size }, () => ({
+    owner: { kind: 'department', id: deptId },
+    viewers: Array.from({ length: size }, () => ({ kind: 'manager', level: 'masked' })),
+    other: 'hidden',
+  }))
+  request.mockResolvedValueOnce(phoneList()).mockResolvedValueOnce(reply({ ...groupSettings, groups }))
+  document.body.appendChild(root)
+  onTestFinished(() => root.remove())
+  await openGroups()
+  const container = label === '移除此范围' ? root.querySelectorAll('dialog article')[1] : root.querySelector('dialog')!
+  const target = Array.from(container.querySelectorAll<HTMLButtonElement>('button'))
+    .filter(el => el.textContent?.trim() === label)[index]
+  target.focus()
+  target.click()
+  await nextTick()
+  const remaining = container.querySelectorAll(field ? `select[aria-label="${field}"]` : 'article')
+  expect(remaining).toHaveLength(field ? size - 1 : 0)
+  const expected = field ? remaining[position] : container.querySelector('.groups > .toolbar b')
+  expect(document.activeElement === expected).toBe(true)
+  expect(request).toHaveBeenCalledTimes(2)
+})
+
+it('leaves focus alone when the user moves before the rule list refreshes', async () => {
+  const group = { owner: { kind: 'all' }, viewers: [{ kind: 'manager', level: 'hidden' }], other: 'hidden' }
+  request.mockResolvedValueOnce(phoneList()).mockResolvedValueOnce(reply({ ...groupSettings, groups: [group] }))
+  document.body.appendChild(root)
+  onTestFinished(() => root.remove())
+  await openGroups()
+  const remove = button('删除规则')
+  remove.focus()
+  remove.click()
+  const cancel = button('取消')
+  cancel.focus()
+  await nextTick()
+  expect(document.activeElement === cancel).toBe(true)
+  expect(request).toHaveBeenCalledTimes(2)
+})
 
 it('keeps the selected scope identity readable for duplicate names after swaps and row removal', async () => {
   const second = groupSettings.departments[1].id

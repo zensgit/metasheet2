@@ -8,7 +8,7 @@
     </svg>
   </button>
   <Teleport to="body">
-    <dialog ref="dialog" aria-labelledby="directory-dialog-title" @keydown.esc.capture.prevent="dialog?.close()" @close="opened = false">
+    <dialog ref="dialog" aria-labelledby="directory-dialog-title" @keydown.esc.capture.prevent="!isInputMethodKey($event) && dialog?.close()" @close="opened = false">
       <header>
         <h2 id="directory-dialog-title">{{ isZh ? '内部通讯录' : 'Employee directory' }}</h2>
         <button type="button" @click="dialog?.close()">{{ isZh ? '关闭' : 'Close' }}</button>
@@ -22,6 +22,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, ref } from 'vue'
+import { isInputMethodKey } from '../../tasks/focusTrap'
 import EmployeeDirectoryView from '../../views/EmployeeDirectoryView.vue'
 
 const props = defineProps<{ isZh: boolean }>()

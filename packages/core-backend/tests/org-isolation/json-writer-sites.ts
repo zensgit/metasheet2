@@ -1,0 +1,253 @@
+/**
+ * MO-S2b, acceptance item E11, closed world (attack round 4, 2026-12-16): the writer bound to a json row is only proof
+ * if every place that writes the column is inside that writer's closure. Attack round 4 found two real SQL writers
+ * (the after-sales approval bridge's INSERT into approval_instances, RecordWriteService.patchRecords' UPDATE of
+ * meta_records.data) outside their rows' bindings: a reference field added there left the guard green.
+ *
+ * This finds every write of a json column whose row names a writer, in packages/core-backend/src (not
+ * src/db/migrations: a migration runs once and is history) and — attack round 5 — in every plugin under plugins/ (their
+ * own code, not node_modules or tests), in these shapes:
+ *   - SQL text (a string or template literal): `INSERT INTO <table> [AS alias] (... <column> ...)` and
+ *     `UPDATE <table> [alias] SET ... <column> = ...`; a SET whose assignments are spliced in (`SET ${clauses}`) counts
+ *     every literal `<column> = …` of the enclosing function (attack round 5: ApprovalProductService.updateTemplate);
+ *   - Kysely: `.insertInto('<table>') ... .values({ <column>: ... })` and `.updateTable('<table>') ... .set({ <column>: ... })`,
+ *     the table name also behind a type assertion (`'data_sources' as never`, attack round 5); values handed over as a
+ *     variable count for every bound json column of the table.
+ * A site is bound when one of its enclosing declarations (function, method, class, variable statement) is in the
+ * closure of its row's writer (payload-digest.ts), so a change there changes the pinned digest. The sites that are not
+ * are named one by one, `<row key> | <file> | <enclosing function> | <id of the write>`; the guard compares them with the
+ * known backlog (manifests/unbound-json-writers.ts), so a new unbound write turns it red and the backlog only shrinks.
+ */
+import { createHash } from 'node:crypto'
+import fs from 'node:fs'
+import path from 'node:path'
+import ts from 'typescript'
+import type { PersistedReferenceEntry } from './manifests/types'
+import { closureEntry, payloadWriterClosure, type PayloadWriter } from './payload-digest'
+
+export interface JsonWriterSite { key: string; file: string; fn: string; line: number; ancestors: string[]; text: string }
+
+const printer = ts.createPrinter({ removeComments: true })
+/** The write itself, as text that does not move with the lines around it: SQL with its whitespace collapsed, a Kysely
+ *  call printed without comments. */
+const siteText = (node: ts.Node, source: ts.SourceFile): string => {
+  const sql = sqlText(node)
+  return (sql ?? printer.printNode(ts.EmitHint.Unspecified, node, source)).replace(/\s+/g, ' ').trim()
+}
+
+const SQL_INSERT = /INSERT INTO (?:public\.)?"?(\w+)"?(?: AS (?:"\w+"|\w+))? ?\(([^)]*)\)/gi
+const SQL_UPDATE = /(?:^|[^\w])UPDATE (?:public\.)?"?(\w+)"?(?: (?:AS )?(?!SET\b)\w+)? SET (.*?)(?= WHERE | RETURNING | FROM |$)/gi
+
+function sqlText(node: ts.Node): string | null {
+  if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) return node.text
+  if (ts.isTemplateExpression(node)) return node.head.text + node.templateSpans.map(span => ` $X ${span.literal.text}`).join('')
+  return null
+}
+
+/** `Class.method` / `function` / `const` names from the outermost declaration in, for the site's name. */
+function enclosingName(node: ts.Node, source: ts.SourceFile): string {
+  const names: string[] = []
+  for (let at: ts.Node | undefined = node; at; at = at.parent) {
+    if ((ts.isFunctionDeclaration(at) || ts.isMethodDeclaration(at) || ts.isPropertyDeclaration(at)) && at.name) names.push(at.name.getText(source))
+    else if (ts.isClassDeclaration(at) && at.name) names.push(at.name.text)
+    else if (ts.isVariableDeclaration(at) && ts.isIdentifier(at.name) && at.initializer
+      && (ts.isArrowFunction(at.initializer) || ts.isFunctionExpression(at.initializer))) names.push(at.name.text)
+  }
+  return names.reverse().join('.') || '<module>'
+}
+
+function ancestorsOf(root: string, node: ts.Node): string[] {
+  const out: string[] = []
+  for (let at: ts.Node | undefined = node; at; at = at.parent) {
+    if (ts.isFunctionDeclaration(at) || ts.isMethodDeclaration(at) || ts.isClassDeclaration(at)
+      || ts.isVariableStatement(at) || ts.isPropertyDeclaration(at)) out.push(closureEntry(root, at))
+  }
+  return out
+}
+
+/**
+ * `const data = { … }` in the same function, handed to `.values(data)` / `.set(data)`: its keys, plus every
+ * `data.key = …` there. A computed key (`data[k] = …`) makes it dynamic (every bound column counts).
+ */
+function localObject(id: ts.Identifier): { literal: ts.ObjectLiteralExpression; assigned: string[]; dynamic: boolean } | null {
+  const scope = enclosingFunction(id)
+  if (!scope) return null
+  let literal: ts.ObjectLiteralExpression | null = null
+  const assigned: string[] = []
+  let dynamic = false
+  const look = (node: ts.Node): void => {
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === id.text && node.initializer) {
+      let init: ts.Expression = node.initializer
+      while (ts.isAsExpression(init) || ts.isSatisfiesExpression(init) || ts.isParenthesizedExpression(init)) init = init.expression
+      if (ts.isObjectLiteralExpression(init)) literal = init
+    }
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+      const target = node.left
+      if (ts.isPropertyAccessExpression(target) && ts.isIdentifier(target.expression) && target.expression.text === id.text) assigned.push(target.name.text)
+      if (ts.isElementAccessExpression(target) && ts.isIdentifier(target.expression) && target.expression.text === id.text) {
+        if (ts.isStringLiteralLike(target.argumentExpression)) assigned.push(target.argumentExpression.text)
+        else dynamic = true
+      }
+    }
+    ts.forEachChild(node, look)
+  }
+  look(scope)
+  return literal ? { literal, assigned, dynamic } : null
+}
+
+/** Every write of a bound json column in the backend source (see the header for the shapes). */
+const PLUGIN_SOURCE = /\.(?:c|m)?[jt]s$/
+const NOT_PLUGIN_SOURCE = /\.(?:test|spec)\.|\.d\.ts$/
+const NOT_PLUGIN_DIR = new Set(['node_modules', 'dist', 'build', 'coverage', 'test', 'tests', '__tests__'])
+
+/** Every plugin's own source files (absolute paths). */
+function pluginSources(root: string): string[] {
+  const out: string[] = []
+  const walk = (dir: string) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name)
+      if (entry.isDirectory()) { if (!NOT_PLUGIN_DIR.has(entry.name)) walk(full) }
+      else if (PLUGIN_SOURCE.test(entry.name) && !NOT_PLUGIN_SOURCE.test(entry.name)) out.push(full)
+    }
+  }
+  const plugins = path.join(root, 'plugins')
+  if (fs.existsSync(plugins)) walk(plugins)
+  return out.sort()
+}
+
+/** A table name behind `as …`, `<…>`, `satisfies …`, `!` or parentheses. */
+function tableLiteral(node: ts.Expression | undefined): string | null {
+  let at: ts.Expression | undefined = node
+  while (at && (ts.isAsExpression(at) || ts.isTypeAssertionExpression(at) || ts.isParenthesizedExpression(at)
+    || ts.isSatisfiesExpression(at) || ts.isNonNullExpression(at))) at = at.expression
+  return at && ts.isStringLiteralLike(at) ? at.text.split(' ')[0] : null
+}
+
+function enclosingFunction(node: ts.Node): ts.Node | undefined {
+  for (let at: ts.Node | undefined = node.parent; at; at = at.parent) {
+    if (ts.isFunctionLike(at) && !ts.isFunctionTypeNode(at)) return at
+  }
+  return undefined
+}
+
+/** Every write of a bound json column in the backend source and the plugins (see the header for the shapes). */
+export function jsonWriterSites(root: string, rows: Readonly<Record<string, PersistedReferenceEntry>>, program: ts.Program): JsonWriterSite[] {
+  program.getTypeChecker() // binds every file: parent pointers for the enclosing declarations
+  const columns = new Map<string, Set<string>>()
+  for (const [key, row] of Object.entries(rows)) {
+    if (!row.writer) continue
+    const [table, column] = key.split('.')
+    if (!columns.has(table)) columns.set(table, new Set())
+    columns.get(table)!.add(column)
+  }
+  const src = path.join(root, 'packages/core-backend/src') + path.sep
+  const migrations = path.join(src, 'db/migrations') + path.sep
+  const sources: ts.SourceFile[] = []
+  for (const source of program.getSourceFiles()) {
+    const fileName = path.resolve(source.fileName)
+    if (!fileName.startsWith(src) || fileName.startsWith(migrations) || source.isDeclarationFile) continue
+    sources.push(source)
+  }
+  for (const fileName of pluginSources(root)) {
+    // A plugin file the program holds (a bound writer) is read from it, so its declarations print as in the closures.
+    const held = program.getSourceFile(fileName)
+    if (held) { sources.push(held); continue }
+    const kind = /\.ts$/.test(fileName) ? ts.ScriptKind.TS : ts.ScriptKind.JS
+    sources.push(ts.createSourceFile(fileName, fs.readFileSync(fileName, 'utf8'), ts.ScriptTarget.ES2022, true, kind))
+  }
+  const sites: JsonWriterSite[] = []
+  for (const source of sources) {
+    // Repository-relative with `/` on every OS, as payload-digest.ts and manifests/unbound-json-writers.ts write it.
+    const file = path.relative(root, path.resolve(source.fileName)).split(path.sep).join('/')
+    const add = (table: string, column: string, node: ts.Node) => sites.push({
+      key: `${table}.${column}`, file, fn: enclosingName(node, source),
+      line: source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1, ancestors: ancestorsOf(root, node),
+      text: siteText(node, source),
+    })
+    // `UPDATE t SET ${clauses}`: the assignments are literals elsewhere in the same function.
+    const splicedAssignments = (table: string, bound: Set<string>, at: ts.Node) => {
+      const scope = enclosingFunction(at) ?? source
+      const look = (node: ts.Node): void => {
+        const text = sqlText(node)
+        if (text) for (const column of bound) if (new RegExp(`^\\s*"?${column}"?\\s*=`).test(text)) add(table, column, node)
+        ts.forEachChild(node, look)
+      }
+      look(scope)
+    }
+    const visit = (node: ts.Node): void => {
+      const text = sqlText(node)
+      if (text) {
+        const sql = text.replace(/\s+/g, ' ')
+        for (const m of sql.matchAll(SQL_INSERT)) {
+          const bound = columns.get(m[1].toLowerCase())
+          if (!bound) continue
+          for (const column of m[2].split(',').map(c => c.trim().replace(/"/g, ''))) if (bound.has(column)) add(m[1].toLowerCase(), column, node)
+        }
+        for (const m of sql.matchAll(SQL_UPDATE)) {
+          const bound = columns.get(m[1].toLowerCase())
+          if (!bound) continue
+          if (/^\s*\$X/.test(m[2])) { splicedAssignments(m[1].toLowerCase(), bound, node); continue }
+          for (const column of bound) if (new RegExp(`(?:^|[ ,(])"?${column}"? ?=`).test(m[2])) add(m[1].toLowerCase(), column, node)
+        }
+      }
+      if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)
+        && (node.expression.name.text === 'values' || node.expression.name.text === 'set')) {
+        let inner: ts.Expression = node.expression.expression
+        let table: string | null = null
+        while (ts.isCallExpression(inner) && ts.isPropertyAccessExpression(inner.expression)) {
+          const name = inner.expression.name.text
+          if (name === 'insertInto' || name === 'updateTable') { table = tableLiteral(inner.arguments[0]); break }
+          inner = inner.expression.expression
+        }
+        const bound = table ? columns.get(table) : undefined
+        let value: ts.Expression | undefined = node.arguments[0]
+        while (value && (ts.isAsExpression(value) || ts.isTypeAssertionExpression(value) || ts.isParenthesizedExpression(value)
+          || ts.isSatisfiesExpression(value))) value = value.expression
+        if (table && bound && value) {
+          const local = ts.isIdentifier(value) ? localObject(value) : null
+          const objects = local ? [local.literal] : ts.isObjectLiteralExpression(value) ? [value]
+            : ts.isArrayLiteralExpression(value) ? value.elements.filter(ts.isObjectLiteralExpression) : []
+          const names = new Set(objects.flatMap(o => o.properties.map(p => p.name && (ts.isIdentifier(p.name) || ts.isStringLiteral(p.name)) ? p.name.text : '')))
+          for (const name of local?.assigned ?? []) names.add(name)
+          const spread = objects.some(o => o.properties.some(p => ts.isSpreadAssignment(p))) || !!local?.dynamic
+          for (const column of bound) if (objects.length === 0 || spread || names.has(column)) add(table, column, node)
+        }
+      }
+      ts.forEachChild(node, visit)
+    }
+    visit(source)
+  }
+  return sites
+}
+
+/**
+ * The sites outside their row's writer closure, one entry per write (final review: one entry per function hid a second
+ * write in the same function): `<row key> | <file> | <enclosing function> | <id>`, sorted. The id is the first 8 hex
+ * digits of the SHA-256 of the write's text (siteText), so it does not move with the lines around it; identical writes
+ * in one function are told apart by order (`~2`, `~3`). A new write anywhere, also a second one beside a listed one, is a
+ * new entry; a changed write is a new id (its row's refs are re-read), a removed one leaves the list.
+ */
+export function unboundJsonWriterSites(root: string, rows: Readonly<Record<string, PersistedReferenceEntry>>, program: ts.Program): string[] {
+  return unboundJsonWriterSiteList(root, rows, program).map(site => site.id)
+}
+
+/** The same sites with where they are (for reports and for checking an id against the source). */
+export function unboundJsonWriterSiteList(root: string, rows: Readonly<Record<string, PersistedReferenceEntry>>, program: ts.Program): Array<JsonWriterSite & { id: string }> {
+  const closures = new Map<string, Set<string>>()
+  const closureOf = (key: string) => {
+    if (!closures.has(key)) closures.set(key, new Set(payloadWriterClosure(root, rows[key].writer as PayloadWriter, program) ?? []))
+    return closures.get(key)!
+  }
+  const unbound = jsonWriterSites(root, rows, program)
+    .filter(site => !site.ancestors.some(entry => closureOf(site.key).has(entry)))
+    .sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line || a.key.localeCompare(b.key))
+  const seen = new Map<string, number>()
+  const out: Array<JsonWriterSite & { id: string }> = []
+  for (const site of unbound) {
+    const base = `${site.key} | ${site.file} | ${site.fn} | ${createHash('sha256').update(site.text).digest('hex').slice(0, 8)}`
+    const n = (seen.get(base) ?? 0) + 1
+    seen.set(base, n)
+    out.push({ ...site, id: n === 1 ? base : `${base}~${n}` })
+  }
+  return out.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+}

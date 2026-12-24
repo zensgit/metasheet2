@@ -145,6 +145,451 @@ suite('generic batch push with real approvals and PostgreSQL', () => {
     expect(changedRequest.status).toBe(409)
   })
 
+  const getPlan = (planId: string) => request(app).get(`${root}/batch-pushes/${planId}`)
+  const refreshGroup = (planId: string, groupId: string) => request(app).post(`${root}/batch-pushes/${planId}/groups/${groupId}/refresh`).send({})
+  const storedGroup = async (groupId: string) => (await q('SELECT records,request,instance_id,error_code FROM multitable_batch_push_groups WHERE id=$1', [groupId])).rows[0]
+  async function withRecords(projects: string[], run: (ids: string[]) => Promise<void>) {
+    const ids = projects.map(() => 'batch-extra-' + randomUUID())
+    for (const [index, id] of ids.entries()) await insertRecord(id, projects[index])
+    try { await run(ids) }
+    finally { await q('DELETE FROM meta_records WHERE id=ANY($1::text[])', [ids]) }
+  }
+  const insertRecord = (id: string, project: string, version = 1) => q('INSERT INTO meta_records(id,sheet_id,version,data,created_by) VALUES($1,$2,$3,$4::jsonb,$5)',
+    [id, sheet, version, JSON.stringify({ [titleField]: 'Extra ' + project, [projectField]: project }), sender])
+
+  it('keeps a batch usable after a record is deleted and refuses only the group that contains it', async () => {
+    await withRecords(['A', 'B', 'C', 'C'], async ids => {
+      const plan = await preview([projectField], ids)
+      const [a, b, c] = plan.groups
+      const sent = await send(plan.id, a.id)
+      expect(sent.status, JSON.stringify(sent.body)).toBe(200)
+      const instance = sent.body.data.groups[0].instanceId
+      const failing = vi.spyOn(ApprovalProductService.prototype, 'createApproval').mockRejectedValueOnce(new Error('Synthetic failure'))
+      try { expect((await send(plan.id, c.id)).status).toBe(500) } finally { failing.mockRestore() }
+      const prepared = await storedGroup(c.id)
+      expect(prepared.request.templateId).toBe(templateId)
+
+      await q('DELETE FROM meta_records WHERE id=$1', [ids[2]])
+      const opened = await getPlan(plan.id)
+      expect(opened.status, JSON.stringify(opened.body)).toBe(200)
+      expect(opened.body.data.groups[0].instanceId).toBe(instance)
+      type Row = { id: string; data: unknown; changed: boolean; missing: boolean }
+      const states = opened.body.data.groups.map((group: { records: Row[] }) => group.records.map(row => [row.id, row.changed, row.missing]))
+      expect(states).toEqual([[[ids[0], false, false]], [[ids[1], false, false]], [[ids[2], true, true], [ids[3], false, false]]])
+      expect(opened.body.data.groups[2].records[0].data).toEqual({})
+
+      const template = await request(app).get(`${root}/sheets/${sheet}/batch-workflow-template/${templateId}`)
+      const route = (groupIds: string[]) => request(app).post(`${root}/batch-pushes/${plan.id}/route-preview`).send({ ...body(), definitionId: template.body.data.definitionId, groupIds })
+      expect((await route([b.id])).status).toBe(200)
+      for (const refused of [await route([b.id, c.id]), await refreshGroup(plan.id, c.id), await send(plan.id, c.id, {}), await send(plan.id, c.id)]) {
+        expect([refused.status, refused.body.error.code]).toEqual([409, 'BATCH_RECORD_DELETED'])
+        expect(refused.body.error.message).toContain('已被删除')
+      }
+      expect(await storedGroup(c.id)).toEqual(prepared)
+
+      expect((await refreshGroup(plan.id, b.id)).status).toBe(200)
+      const second = await send(plan.id, b.id)
+      expect(second.status, JSON.stringify(second.body)).toBe(200)
+      expect(second.body.data.groups[1].instanceId).toBeTruthy()
+
+      // A sent group stays sent, and its retry still answers with the same approval.
+      await q('DELETE FROM meta_records WHERE id=$1', [ids[0]])
+      const replay = await send(plan.id, a.id, {})
+      expect(replay.status, JSON.stringify(replay.body)).toBe(200)
+      expect(replay.body.data.groups[0]).toMatchObject({ instanceId: instance, records: [{ missing: true }] })
+
+      // The recycle bin puts the same record back one version higher.
+      await insertRecord(ids[2], 'C', 2)
+      expect((await getPlan(plan.id)).body.data.groups[2].records[0]).toMatchObject({ missing: false, changed: true })
+      expect((await send(plan.id, c.id, {})).body.error.code).toBe('BATCH_SOURCE_CHANGED')
+      expect((await refreshGroup(plan.id, c.id)).status).toBe(200)
+      expect((await storedGroup(c.id)).records).toEqual([{ id: ids[2], version: 2 }, { id: ids[3], version: 1 }])
+      expect((await send(plan.id, c.id, {})).body.data.groups[2].instanceId).toBeTruthy()
+    })
+  })
+
+  it('refuses a batch with an unreadable record instead of reporting that record as deleted', async () => {
+    await withRecords(['A', 'B', 'C'], async ids => {
+      const plan = await preview([projectField], ids)
+      await q('DELETE FROM meta_records WHERE id=$1', [ids[1]])
+      await q('UPDATE meta_sheets SET row_level_read_permissions_enabled=true WHERE id=$1', [sheet])
+      await q("INSERT INTO record_permissions(sheet_id,record_id,subject_type,subject_id,access_level) VALUES($1,$2,'user',$3,'none')", [sheet, ids[2], sender])
+      try {
+        for (const refused of [await getPlan(plan.id), await refreshGroup(plan.id, plan.groups[0].id), await send(plan.id, plan.groups[0].id)]) {
+          expect([refused.status, refused.body.error.code]).toEqual([403, 'FORBIDDEN'])
+          expect(refused.body).not.toHaveProperty('data')
+        }
+      } finally {
+        await q('DELETE FROM record_permissions WHERE sheet_id=$1', [sheet])
+        await q('UPDATE meta_sheets SET row_level_read_permissions_enabled=false WHERE id=$1', [sheet])
+      }
+      const groups = (await getPlan(plan.id)).body.data.groups as Array<{ records: Array<{ missing: boolean }> }>
+      expect(groups.map(group => group.records[0].missing)).toEqual([false, true, false])
+    })
+  })
+
+  it('refuses a send or retry that was reviewed before another window refreshed the group', async () => {
+    await withRecords(['A'], async ids => {
+      const plan = await preview([], ids)
+      const group = plan.groups[0]; const reviewed = group.revision
+      expect(reviewed).toEqual(expect.any(String))
+      expect((await getPlan(plan.id)).body.data.groups[0].revision).toBe(reviewed)
+      const change = () => q('UPDATE meta_records SET version=version+1 WHERE id=$1', [ids[0]])
+      const code = async (payload: unknown) => { const result = await send(plan.id, group.id, payload); return [result.status, result.body.error?.code] }
+
+      await change()
+      const refreshed = (await refreshGroup(plan.id, group.id)).body.data.groups[0].revision
+      expect(refreshed).not.toBe(reviewed)
+      const untouched = await storedGroup(group.id)
+      expect(await code({ ...body(), revision: reviewed })).toEqual([409, 'BATCH_SOURCE_CHANGED'])
+      // The refused form is not saved, so it can still be corrected after the review.
+      expect(await storedGroup(group.id)).toEqual(untouched)
+      for (const revision of ['', null, 1]) expect((await code({ ...body(), revision }))[0]).toBe(400)
+
+      // The other window refreshes after the first check: the check under the group lock refuses.
+      const original = ApprovalProductService.prototype.createApproval
+      const spy = vi.spyOn(ApprovalProductService.prototype, 'createApproval').mockImplementationOnce(async function (...args) {
+        await change()
+        expect((await refreshGroup(plan.id, group.id)).status).toBe(200)
+        return original.apply(this, args)
+      })
+      try {
+        expect(await code({ ...body(), revision: refreshed })).toEqual([409, 'BATCH_SOURCE_CHANGED'])
+        expect(spy).toHaveBeenCalledTimes(1)
+      } finally { spy.mockRestore() }
+      // That form was filled in for other contents. It is not kept, so the group still takes a corrected one.
+      const released = await storedGroup(group.id)
+      expect([released.instance_id, released.request]).toEqual([null, null])
+
+      expect(await code({ revision: refreshed })).toEqual([409, 'BATCH_SOURCE_CHANGED'])
+      const current = (await getPlan(plan.id)).body.data.groups[0].revision
+      expect(await code({ revision: current })).toEqual([400, 'BATCH_REQUEST_REQUIRED'])
+      const corrected = { templateId, formData: { request_details: 'Corrected after the review' } }
+      const accepted = await send(plan.id, group.id, { ...corrected, revision: current })
+      expect(accepted.status, JSON.stringify(accepted.body)).toBe(200)
+      const instance = accepted.body.data.groups[0].instanceId
+      expect(instance).toBeTruthy()
+      const sent = (await storedGroup(group.id)).request
+      expect(sent).toMatchObject(corrected)
+      expect(sent).not.toHaveProperty('revision')
+      // Once sent, an older window learns the existing approval.
+      expect((await send(plan.id, group.id, { revision: reviewed })).body.data.groups[0].instanceId).toBe(instance)
+    })
+  })
+
+  it('accepts a request without a revision from a page opened before the upgrade', async () => {
+    await withRecords(['A'], async ids => {
+      const plan = await preview([], ids)
+      await q('UPDATE meta_records SET version=version+1 WHERE id=$1', [ids[0]])
+      expect((await refreshGroup(plan.id, plan.groups[0].id)).status).toBe(200)
+      expect((await send(plan.id, plan.groups[0].id)).status).toBe(200)
+    })
+  })
+
+  it('refuses a send when a shown value changed without a new record version', async () => {
+    await withRecords(['A', 'B'], async ids => {
+      const plan = await preview([], [ids[0]])
+      const group = plan.groups[0]; const reviewed = group.revision
+      const shown = async () => (await getPlan(plan.id)).body.data.groups[0]
+      const code = async (payload: unknown) => { const result = await send(plan.id, group.id, payload); return [result.status, result.body.error?.code] }
+      // A recalculated formula writes its value and leaves the record version alone.
+      const recalculate = (id: string, value: string) => q('UPDATE meta_records SET data=jsonb_set(data,ARRAY[$2],to_jsonb($3::text)) WHERE id=$1', [id, titleField, value])
+
+      // Unchanged data keeps its revision, also when the same values are written again in another order.
+      await q('UPDATE meta_records SET data=$2::jsonb WHERE id=$1', [ids[0], JSON.stringify({ [projectField]: 'A', [titleField]: 'Extra A' })])
+      expect((await shown()).revision).toBe(reviewed)
+
+      await recalculate(ids[0], 'Recalculated')
+      const next = await shown()
+      expect(next.records[0]).toMatchObject({ changed: false, data: { [titleField]: 'Recalculated' } })
+      expect(next.revision).not.toBe(reviewed)
+      expect(await code({ ...body(), revision: reviewed })).toEqual([409, 'BATCH_SOURCE_CHANGED'])
+      expect((await storedGroup(group.id)).request).toBeNull()
+
+      // The value changes after the first check: the locked rows are compared again and the form is not kept.
+      const original = ApprovalProductService.prototype.createApproval
+      const spy = vi.spyOn(ApprovalProductService.prototype, 'createApproval').mockImplementationOnce(async function (...args) {
+        await recalculate(ids[0], 'Recalculated again')
+        return original.apply(this, args)
+      })
+      try {
+        expect(await code({ ...body(), revision: next.revision })).toEqual([409, 'BATCH_SOURCE_CHANGED'])
+        expect(spy).toHaveBeenCalledTimes(1)
+      } finally { spy.mockRestore() }
+      const released = await storedGroup(group.id)
+      expect([released.instance_id, released.request]).toEqual([null, null])
+      expect((await q("SELECT count(*)::int AS total FROM approval_instances WHERE metadata->>'multitableBatchGroupId'=$1", [group.id])).rows[0].total).toBe(0)
+
+      const current = await shown()
+      expect(current.records[0].data[titleField]).toBe('Recalculated again')
+      const accepted = await send(plan.id, group.id, { ...body(), revision: current.revision })
+      expect(accepted.status, JSON.stringify(accepted.body)).toBe(200)
+      expect(accepted.body.data.groups[0].instanceId).toBeTruthy()
+
+      // A page from before revisions sends none. It is checked by record version, as before.
+      const legacy = await preview([], [ids[1]])
+      await recalculate(ids[1], 'Recalculated')
+      expect((await send(legacy.id, legacy.groups[0].id)).status).toBe(200)
+    })
+  })
+
+  it('answers 409 and keeps a prepared request when a record is deleted while the group is retried', async () => {
+    await withRecords(['A', 'A', 'B'], async ids => {
+      const plan = await preview([], ids.slice(0, 2))
+      const group = plan.groups[0]
+      const instances = async (groupId: string) => (await q("SELECT count(*)::int AS total FROM approval_instances WHERE metadata->>'multitableBatchGroupId'=$1", [groupId])).rows[0].total
+      const original = ApprovalProductService.prototype.createApproval
+      // The record is deleted after the first check and before the creation transaction.
+      async function deletedMeanwhile(id: string, sending: () => ReturnType<typeof send>) {
+        const spy = vi.spyOn(ApprovalProductService.prototype, 'createApproval').mockImplementationOnce(async function (...args) {
+          await q('DELETE FROM meta_records WHERE id=$1', [id])
+          return original.apply(this, args)
+        })
+        try {
+          const refused = await sending()
+          expect(spy).toHaveBeenCalledTimes(1)
+          return refused
+        } finally { spy.mockRestore() }
+      }
+
+      const failing = vi.spyOn(ApprovalProductService.prototype, 'createApproval').mockRejectedValueOnce(new Error('Synthetic failure'))
+      try { expect((await send(plan.id, group.id, { ...body(), revision: group.revision })).status).toBe(500) } finally { failing.mockRestore() }
+      const prepared = await storedGroup(group.id)
+      expect(prepared.request.templateId).toBe(templateId)
+
+      const refused = await deletedMeanwhile(ids[1], () => send(plan.id, group.id, { revision: group.revision }))
+      expect([refused.status, refused.body.error?.code], JSON.stringify(refused.body)).toEqual([409, 'BATCH_RECORD_DELETED'])
+      expect(await storedGroup(group.id)).toMatchObject({ request: prepared.request, instance_id: null, error_code: 'BATCH_RECORD_DELETED' })
+      expect(await instances(group.id)).toBe(0)
+
+      // The recycle bin puts the record back one version higher. After a reload the exact retry is sent, once.
+      await insertRecord(ids[1], 'A', 2)
+      expect((await send(plan.id, group.id, {})).body.error?.code).toBe('BATCH_SOURCE_CHANGED')
+      const reloaded = await refreshGroup(plan.id, group.id)
+      expect(reloaded.status, JSON.stringify(reloaded.body)).toBe(200)
+      const retried = await send(plan.id, group.id, { revision: reloaded.body.data.groups[0].revision })
+      expect(retried.status, JSON.stringify(retried.body)).toBe(200)
+      const instance = retried.body.data.groups[0].instanceId
+      expect(instance).toBeTruthy()
+      // Its answer is lost and the record is deleted again: the same retry still learns the one approval.
+      await q('DELETE FROM meta_records WHERE id=$1', [ids[1]])
+      for (const payload of [{ revision: reloaded.body.data.groups[0].revision }, {}, { ...body(), revision: group.revision }]) {
+        const again = await send(plan.id, group.id, payload)
+        expect(again.status, JSON.stringify(again.body)).toBe(200)
+        expect(again.body.data.groups[0].instanceId).toBe(instance)
+      }
+      expect(await instances(group.id)).toBe(1)
+
+      // A first send had nothing prepared. Its form was filled in for the deleted record and is not kept.
+      const fresh = await preview([], [ids[2]])
+      const first = await deletedMeanwhile(ids[2], () => send(fresh.id, fresh.groups[0].id, { ...body(), revision: fresh.groups[0].revision }))
+      expect([first.status, first.body.error?.code], JSON.stringify(first.body)).toEqual([409, 'BATCH_RECORD_DELETED'])
+      expect(await storedGroup(fresh.groups[0].id)).toMatchObject({ request: null, instance_id: null })
+      expect(await instances(fresh.groups[0].id)).toBe(0)
+    })
+  })
+
+  it('returns the saved plan when a preview is repeated after a record was deleted, and keeps a new preview strict', async () => {
+    await withRecords(['A', 'B'], async ids => {
+      const input = { operationId: randomUUID(), recordIds: ids, groupFieldIds: [projectField] }
+      const post = (payload: unknown, user = sender) => request(app).post(`${root}/sheets/${sheet}/batch-pushes/preview`).set('x-test-user', user).send(payload)
+      const first = await post(input)
+      expect(first.status, JSON.stringify(first.body)).toBe(200)
+      // The answer is lost. One record is deleted before the page asks again.
+      await q('DELETE FROM meta_records WHERE id=$1', [ids[1]])
+      const repeated = await post(input)
+      expect(repeated.status, JSON.stringify(repeated.body)).toBe(200)
+      expect(repeated.body.data.id).toBe(first.body.data.id)
+      type Row = { id: string; missing: boolean }
+      expect(repeated.body.data.groups.map((group: { id: string; records: Row[] }) => [group.id, group.records.map(row => [row.id, row.missing])]))
+        .toEqual([[first.body.data.groups[0].id, [[ids[0], false]]], [first.body.data.groups[1].id, [[ids[1], true]]]])
+
+      // Another operation, selection, grouping or owner is a new preview. It needs every record.
+      for (const other of [{ ...input, operationId: randomUUID() }, { ...input, recordIds: [...ids].reverse() }, { ...input, groupFieldIds: [] }]) {
+        const refused = await post(other)
+        expect([refused.status, refused.body.error?.code], JSON.stringify(refused.body)).toEqual([404, 'NOT_FOUND'])
+      }
+      const foreign = await post(input, stranger)
+      expect([foreign.status, foreign.body.error?.code]).toEqual([404, 'NOT_FOUND'])
+      expect((await q('SELECT count(*)::int AS total FROM multitable_batch_push_groups WHERE push_id=$1', [input.operationId])).rows[0].total).toBe(2)
+    })
+  })
+
+  it('keeps refusing a batch after a record hidden by a read rule is deleted', async () => {
+    await withRecords(['A', 'Hidden', 'B'], async ids => {
+      const plan = await preview([projectField], ids)
+      const others = await preview([projectField], [ids[0], ids[2]])
+      const rule = [{ id: 'hide', fieldId: projectField, operator: 'eq', value: 'Hidden', effect: 'deny_read' }]
+      // A normal delete moves the record to the recycle bin with its values.
+      const recycle = async (id: string) => {
+        await q(`INSERT INTO meta_records_trash(record_id,sheet_id,base_id,data,original_version,created_by,deleted_by)
+          SELECT id,sheet_id,sheet_id,data,version,created_by,created_by FROM meta_records WHERE id=$1`, [id])
+        await q('DELETE FROM meta_records WHERE id=$1', [id])
+      }
+      const refused = async (step: string) => {
+        for (const result of [await getPlan(plan.id), await refreshGroup(plan.id, plan.groups[0].id), await send(plan.id, plan.groups[0].id)]) {
+          expect([result.status, result.body.error?.code], step + ' ' + JSON.stringify(result.body)).toEqual([403, 'FORBIDDEN'])
+          expect(result.body).not.toHaveProperty('data')
+        }
+      }
+      await q('UPDATE meta_sheets SET row_level_read_permissions_enabled=true,conditional_read_rules=$2::jsonb WHERE id=$1', [sheet, JSON.stringify(rule)])
+      try {
+        await refused('hidden')
+        await recycle(ids[1])
+        await refused('hidden and deleted')
+        // With no values left to evaluate the rule on, the record is not assumed readable.
+        await q('DELETE FROM meta_records_trash WHERE record_id=$1', [ids[1]])
+        await refused('hidden and purged')
+
+        // A deleted record the rule does not hide is still reported as deleted.
+        await recycle(ids[2])
+        const opened = await getPlan(others.id)
+        expect(opened.status, JSON.stringify(opened.body)).toBe(200)
+        expect(opened.body.data.groups.map((group: { records: Array<{ missing: boolean }> }) => group.records[0].missing)).toEqual([false, true])
+      } finally {
+        await q("UPDATE meta_sheets SET row_level_read_permissions_enabled=false,conditional_read_rules='[]'::jsonb WHERE id=$1", [sheet])
+        await q('DELETE FROM meta_records_trash WHERE sheet_id=$1', [sheet])
+      }
+      const groups = (await getPlan(plan.id)).body.data.groups as Array<{ records: Array<{ missing: boolean }> }>
+      expect(groups.map(group => group.records[0].missing)).toEqual([false, true, true])
+    })
+  })
+
+  it('keeps refusing a batch when a hidden record is restored while its recycle bin values are read', async () => {
+    await withRecords(['A', 'Hidden'], async ids => {
+      const plan = await preview([projectField], ids)
+      const pool = poolManager.get(); const original = pool.query.bind(pool)
+      const recycle = async () => {
+        await original(`INSERT INTO meta_records_trash(record_id,sheet_id,base_id,data,original_version,created_by,deleted_by)
+          SELECT id,sheet_id,sheet_id,data,version,created_by,created_by FROM meta_records WHERE id=$1`, [ids[1]])
+        await original('DELETE FROM meta_records WHERE id=$1', [ids[1]])
+      }
+      // The recycle bin puts the record back one version higher and drops its own row.
+      const restore = async () => {
+        await original(`INSERT INTO meta_records(id,sheet_id,version,data,created_by)
+          SELECT record_id,sheet_id,original_version+1,data,created_by FROM meta_records_trash WHERE record_id=$1`, [ids[1]])
+        await original('DELETE FROM meta_records_trash WHERE record_id=$1', [ids[1]])
+      }
+      const liveRead = /^SELECT id,version,data FROM meta_records\b/; const binRead = /^\s*SELECT\b.*\bFROM meta_records_trash\b/is
+      // Sends the group of the hidden record. Each step runs right after the next read of that kind by the request.
+      async function sendDuring(...steps: Array<[RegExp, () => Promise<void>]>) {
+        const spy = vi.spyOn(pool, 'query').mockImplementation((async (sql: string, params?: unknown[]) => {
+          const result = await original(sql, params)
+          if (steps[0]?.[0].test(sql)) await steps.shift()![1]()
+          return result
+        }) as typeof pool.query)
+        try {
+          const result = await send(plan.id, plan.groups[1].id)
+          expect(steps, 'every step ran').toEqual([])
+          return [result.status, result.body.error?.code]
+        } finally { spy.mockRestore() }
+      }
+      await q('UPDATE meta_sheets SET row_level_read_permissions_enabled=true,conditional_read_rules=$2::jsonb WHERE id=$1',
+        [sheet, JSON.stringify([{ id: 'hide', fieldId: projectField, operator: 'eq', value: 'Hidden', effect: 'deny_read' }])])
+      try {
+        await recycle()
+        expect(await sendDuring()).toEqual([403, 'FORBIDDEN'])
+        // An administrator restores the record between two reads. It was hidden all the time, so it is not reported as deleted.
+        expect(await sendDuring([binRead, restore])).toEqual([403, 'FORBIDDEN'])
+        await recycle()
+        // Restored and deleted again, around the reads: a recycle bin row the rules were not evaluated on does not count.
+        expect(await sendDuring([binRead, restore], [binRead, recycle])).toEqual([403, 'FORBIDDEN'])
+        expect(await sendDuring([liveRead, restore], [binRead, recycle])).toEqual([403, 'FORBIDDEN'])
+        expect((await storedGroup(plan.groups[1].id)).request).toBeNull()
+      } finally {
+        await q("UPDATE meta_sheets SET row_level_read_permissions_enabled=false,conditional_read_rules='[]'::jsonb WHERE id=$1", [sheet])
+        await q('DELETE FROM meta_records_trash WHERE sheet_id=$1', [sheet])
+      }
+    })
+  })
+
+  it('releases the form of a send with a revision when a record has another version and the same values', async () => {
+    await withRecords(['A', 'A', 'A'], async ids => {
+      const stored = async (groupId: string) => (await storedGroup(groupId)).request
+      const corrected = { templateId, formData: { request_details: 'Corrected after the review' } }
+
+      // Deleted and restored unchanged: one version higher, the same values, so the same revision.
+      const plan = await preview([], [ids[0]])
+      const group = plan.groups[0]
+      await q('DELETE FROM meta_records WHERE id=$1', [ids[0]])
+      await insertRecord(ids[0], 'A', 2)
+      const shown = (await getPlan(plan.id)).body.data.groups[0]
+      expect([shown.revision, shown.records[0].changed]).toEqual([group.revision, true])
+      const refused = await send(plan.id, group.id, { ...body(), revision: group.revision })
+      expect([refused.status, refused.body.error?.code], JSON.stringify(refused.body)).toEqual([409, 'BATCH_SOURCE_CHANGED'])
+      expect(await stored(group.id)).toBeNull()
+      const reloaded = await refreshGroup(plan.id, group.id)
+      expect(reloaded.status, JSON.stringify(reloaded.body)).toBe(200)
+      const accepted = await send(plan.id, group.id, { ...corrected, revision: reloaded.body.data.groups[0].revision })
+      expect(accepted.status, JSON.stringify(accepted.body)).toBe(200)
+      expect(await stored(group.id)).toMatchObject(corrected)
+
+      // The version changes after the first check: the locked rows are compared again and the form is not kept.
+      const late = await preview([], [ids[1]])
+      const original = ApprovalProductService.prototype.createApproval
+      const spy = vi.spyOn(ApprovalProductService.prototype, 'createApproval').mockImplementationOnce(async function (...args) {
+        await q('UPDATE meta_records SET version=version+1 WHERE id=$1', [ids[1]])
+        return original.apply(this, args)
+      })
+      try {
+        const locked = await send(late.id, late.groups[0].id, { ...body(), revision: late.groups[0].revision })
+        expect([locked.status, locked.body.error?.code], JSON.stringify(locked.body)).toEqual([409, 'BATCH_SOURCE_CHANGED'])
+        expect(spy).toHaveBeenCalledTimes(1)
+      } finally { spy.mockRestore() }
+      expect(await storedGroup(late.groups[0].id)).toMatchObject({ request: null, instance_id: null })
+
+      // A page from before revisions sends none. Its form stays for the retry after a reload, as before.
+      const legacy = await preview([], [ids[2]])
+      await q('UPDATE meta_records SET version=version+1 WHERE id=$1', [ids[2]])
+      const old = await send(legacy.id, legacy.groups[0].id)
+      expect([old.status, old.body.error?.code]).toEqual([409, 'BATCH_SOURCE_CHANGED'])
+      expect(await stored(legacy.groups[0].id)).toMatchObject(body())
+      expect((await refreshGroup(legacy.id, legacy.groups[0].id)).status).toBe(200)
+      expect((await send(legacy.id, legacy.groups[0].id, {})).status).toBe(200)
+    })
+  })
+
+  it('sends a retry without content only with the request its sender had read', async () => {
+    await withRecords(['A'], async ids => {
+      const plan = await preview([], ids)
+      const group = plan.groups[0]
+      const instances = async () => (await q("SELECT count(*)::int AS total FROM approval_instances WHERE metadata->>'multitableBatchGroupId'=$1", [group.id])).rows[0].total
+      const failing = vi.spyOn(ApprovalProductService.prototype, 'createApproval').mockRejectedValueOnce(new Error('Synthetic failure'))
+      try { expect((await send(plan.id, group.id, { ...body(), revision: group.revision })).status).toBe(500) } finally { failing.mockRestore() }
+      const prepared = (await storedGroup(group.id)).request
+      expect(prepared.formData).toEqual(body().formData)
+
+      // After the retry has read the prepared request, another send puts its own form in its place
+      // (the prepared one was released as stale, and the other form was saved).
+      const other = { ...prepared, formData: { request_details: 'Another form' } }
+      const pool = poolManager.get(); const original = pool.query.bind(pool)
+      let reads = 0
+      const spy = vi.spyOn(pool, 'query').mockImplementation((async (sql: string, params?: unknown[]) => {
+        if (/FROM multitable_batch_push_groups g\b/.test(sql) && ++reads === 2) await original('UPDATE multitable_batch_push_groups SET request=$2::jsonb WHERE id=$1', [group.id, JSON.stringify(other)])
+        return original(sql, params)
+      }) as typeof pool.query)
+      try {
+        const retried = await send(plan.id, group.id, { revision: group.revision })
+        expect(reads).toBeGreaterThanOrEqual(2)
+        expect([retried.status, retried.body.error?.code], JSON.stringify(retried.body)).toEqual([409, 'BATCH_REQUEST_CHANGED'])
+      } finally { spy.mockRestore() }
+      expect(await storedGroup(group.id)).toMatchObject({ request: other, instance_id: null })
+      expect(await instances()).toBe(0)
+
+      // A retry that reads the other form sends that one. Its lost answer is learned by every exact retry.
+      const sent = await send(plan.id, group.id, { revision: group.revision })
+      expect(sent.status, JSON.stringify(sent.body)).toBe(200)
+      const instance = sent.body.data.groups[0].instanceId
+      expect(instance).toBeTruthy()
+      expect((await q('SELECT form_snapshot FROM approval_instances WHERE id=$1', [instance])).rows[0].form_snapshot).toMatchObject(other.formData)
+      for (const payload of [{}, { revision: group.revision }, other]) {
+        const again = await send(plan.id, group.id, payload)
+        expect([again.status, again.body.data?.groups[0].instanceId], JSON.stringify(again.body)).toEqual([200, instance])
+      }
+      expect(await instances()).toBe(1)
+    })
+  })
+
   it('rechecks current submit permission and refuses another actor’s saved plan', async () => {
     const plan = await preview()
     expect((await request(app).get(`${root}/batch-pushes/${plan.id}`).set('x-test-user', stranger)).status).toBe(404)
@@ -1088,6 +1533,16 @@ suite('generic batch push with real approvals and PostgreSQL', () => {
         expect((await request(app).post(previewUrl).send(input)).body.data.groups[0].instanceId).toBe(instance)
         return instance
       }
+      // A linked preview is repeated in the same way after one of its records was deleted. Another link is a new preview.
+      await withRecords(['A', 'A'], async extra => {
+        const input = { operationId: randomUUID(), recordIds: extra, templateLink: { templateId, definitionId, version: 1 } }
+        expect((await request(app).post(previewUrl).send(input)).status).toBe(200)
+        await q('DELETE FROM meta_records WHERE id=$1', [extra[0]])
+        const repeated = await request(app).post(previewUrl).send(input)
+        expect(repeated.status, repeated.text).toBe(200)
+        expect(repeated.body.data.groups[0].records.map((row: { missing: boolean }) => row.missing)).toEqual([true, false])
+        expect((await request(app).post(previewUrl).send({ ...input, templateLink: { ...input.templateLink, version: 2 } })).status).toBe(404)
+      })
       const instance = await launch(first, definitionId)
       const bridge = new ApprovalBridgeService()
       const progress = async (id: string) => (await bridge.getApproval(id, sender))!.batchPost!.postProgress
