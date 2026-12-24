@@ -8343,6 +8343,7 @@ function requireStockPreparationAudit() {
     if (!system || system.kind !== preparedRead.plan.requiredKind) {
       throw new HttpRouteError(409, 'STOCK_PREPARATION_SOURCE_KIND_MISMATCH', 'approved source-run system kind does not match its config')
     }
+    assertReadSourceSystemEnabled(system)
     return {
       preparedRead,
       system,
@@ -8792,7 +8793,10 @@ function requireStockPreparationAudit() {
       Object.prototype.hasOwnProperty.call(options, 'principal') ? options.principal : null,
     )
     const system = await loadSystem(scopedAdapterInput(req, sourceScope, principal))
-    if (options.requireActive === true && (!system || system.status !== 'active')) {
+    // `inactive` is somebody's decision and refuses. `error` only records that the last connection test
+    // failed — the read below finds out for itself whether the source answers, and the dry-run and
+    // apply that precede an archive never looked at it. Any other or missing status still refuses.
+    if (options.requireActive === true && (!system || !['active', 'error'].includes(system.status))) {
       throw new HttpRouteError(409, 'TABLE_ACTION_SOURCE_NOT_ACTIVE', 'configured table action source is not active')
     }
     if (!system || system.kind !== action.source.kind) {
@@ -15338,6 +15342,7 @@ function requireStockPreparationAudit() {
       const effectiveSourceProblem = effective
         ? sourceBindingRefusalReason(effectiveSystem, {
             requiredKind,
+            alreadyBound: true,
             dataSourceAccessible: dataSourceAccessibility
               ? dataSourceAccessibility.get(effective.externalSystemId)
               : undefined,
