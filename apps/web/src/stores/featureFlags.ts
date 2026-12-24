@@ -1,6 +1,8 @@
 import { computed, reactive, readonly } from 'vue'
 import { useAuth } from '../composables/useAuth'
+import { canOpenStockPrepHome } from '../services/integration/stockPreparation/workbenchAccess'
 import { apiFetch } from '../utils/api'
+import { prefersStockPrepHome } from '../utils/siteHome'
 
 export type ProductMode = 'platform' | 'attendance' | 'plm-workbench'
 
@@ -583,7 +585,8 @@ async function loadProductFeatures(
   options: LoadProductFeatureOptions = {},
 ): Promise<ProductFeatures> {
   const requiresSessionProbe = !options.skipSessionProbe
-  if (state.loaded && !force && (!requiresSessionProbe || state.sessionAwareLoaded)) return state.features
+  // The public login screen must not inherit the previous user's focused homepage.
+  if (state.loaded && !force && requiresSessionProbe === state.sessionAwareLoaded) return state.features
   if (state.loading && loadPromise) return loadPromise
 
   state.loading = true
@@ -610,7 +613,7 @@ async function loadProductFeatures(
         }
       }
 
-      if (needsPluginInference(backendFeatures)) {
+      if ((requiresSessionProbe || currentToken) && needsPluginInference(backendFeatures)) {
         const pluginRes = await apiFetch('/api/plugins').catch(() => null)
         if (pluginRes?.ok) {
           pluginPayload = await pluginRes.json()
@@ -672,6 +675,15 @@ function isPlmWorkbenchFocused(): boolean {
 function resolveHomePath(): string {
   if (isAttendanceFocused()) return '/attendance'
   if (isPlmWorkbenchFocused()) return '/plm'
+  // Keep /home reachable for everyone, including queue-only and unassigned users.
+  // Use the same literal permission check as the board so a denial cannot redirect to itself.
+  if (prefersStockPrepHome()) {
+    try {
+      if (canOpenStockPrepHome(useAuth().getAccessSnapshot())) return '/stock-prep'
+    } catch {
+      // Without a readable principal, fall back to My Apps.
+    }
+  }
   return '/home'
 }
 

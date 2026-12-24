@@ -363,10 +363,10 @@ async function applyHostOverrides(context: ContextSnapshot, requestedContext?: C
   }
   delete nextQuery.recordId
   delete nextQuery.mode
-  // A handoff notification belongs to the original table and view. A host navigation
-  // must never turn the outgoing batch into a deep link for the destination.
+  // Both entry requests belong to the original sheet and view, even while their access checks are pending.
   if (routeContext.sheetId !== context.sheetId || routeContext.viewId !== context.viewId) {
     delete nextQuery.stockPrepHandoff
+    delete nextQuery.stockPrepYida
   }
   await router.replace({
     name: AppRouteNames.MULTITABLE,

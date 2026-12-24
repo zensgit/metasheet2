@@ -506,6 +506,14 @@ describe('a rule', () => {
       }
     })
 
+    it('work that would grow far past the limit is refused before the engine starts', async () => {
+      readAnswer = () => answer([{ code: 'x'.repeat(100 * 1024), qty: 1 }])
+      const engine = vi.fn()
+      const grown = shape([{ targetField: 'a', transform: [{ fn: 'concat', args: { fields: Array(200).fill('code') } }] }])
+      expect((await fire([list(), grown], 'live', { loadTransformRecord: (async () => engine) as never })).steps[1]).toBe('failed failed(output_too_large)')
+      expect(engine).not.toHaveBeenCalled()
+    })
+
     it('its output has the same size limit as a read', async () => {
       readAnswer = () => answer([{ code: 'x'.repeat(700 * 1024), qty: 1 }])
       const twice = shape([{ sourceField: 'code', targetField: 'a' }, { sourceField: 'code', targetField: 'b' }])
