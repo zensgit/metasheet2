@@ -14089,7 +14089,7 @@ export interface paths {
         put?: never;
         /**
          * Create or reload a batch push plan
-         * @description Saves the selected records, their versions and grouping as a plan owned by the caller. Requires table read, approval submission, readable source records and grouping fields, and readable scope for any configured template. Approval instances are created by the group send operation.
+         * @description Saves the selected records, their versions and grouping as a plan owned by the caller. Requires table read, approval submission, readable source records and grouping fields, and readable scope for any configured template. Approval instances are created by the group send operation. Repeating an operation ID with the same selection returns its saved plan. A record deleted since then is marked missing in it.
          */
         post: {
             parameters: {
@@ -14269,7 +14269,7 @@ export interface paths {
         };
         /**
          * Read a batch push plan
-         * @description Requires plan ownership, table read, approval submission and readable source records and grouping fields.
+         * @description Requires plan ownership, table read, approval submission and readable source records and grouping fields. Deleted records are marked missing in their group.
          */
         get: {
             parameters: {
@@ -14305,7 +14305,7 @@ export interface paths {
                         "application/json": components["schemas"]["ErrorResponse"];
                     };
                 };
-                /** @description Plan or source unavailable to the caller */
+                /** @description Plan or source sheet unavailable to the caller */
                 404: {
                     headers: {
                         [name: string]: unknown;
@@ -14398,7 +14398,7 @@ export interface paths {
                         "application/json": components["schemas"]["ErrorResponse"];
                     };
                 };
-                /** @description Plan, unsent group, source or requester unavailable */
+                /** @description Plan, unsent group, source sheet or requester unavailable */
                 404: {
                     headers: {
                         [name: string]: unknown;
@@ -14407,7 +14407,7 @@ export interface paths {
                         "application/json": components["schemas"]["ErrorResponse"];
                     };
                 };
-                /** @description Publication or owner routing has changed */
+                /** @description Publication or owner routing has changed, or a source record was deleted */
                 409: {
                     headers: {
                         [name: string]: unknown;
@@ -14453,7 +14453,7 @@ export interface paths {
         put?: never;
         /**
          * Send one batch group to approval
-         * @description Requires plan ownership, table and source read access, approval submission, readable template scope and approval creation authority. A new request requires the active definition ID. An empty object retries the exact prepared request. A group already bound to an approval can return that binding without creating a duplicate.
+         * @description Requires plan ownership, table and source read access, approval submission, readable template scope and approval creation authority. A new request requires the active definition ID. A body without request content retries the exact prepared request. Either may carry the reviewed group revision. A group already bound to an approval can return that binding without creating a duplicate.
          */
         post: {
             parameters: {
@@ -14467,7 +14467,10 @@ export interface paths {
             };
             requestBody?: {
                 content: {
-                    "application/json": components["schemas"]["MultitableBatchApprovalRequest"] | Record<string, never>;
+                    "application/json": components["schemas"]["MultitableBatchApprovalRequest"] | {
+                        /** @description Group revision that was reviewed. A mismatch on an unsent group returns 409. */
+                        revision?: string;
+                    };
                 };
             };
             responses: {
@@ -14512,7 +14515,7 @@ export interface paths {
                         "application/json": components["schemas"]["ErrorResponse"];
                     };
                 };
-                /** @description Prepared request, source snapshot, publication or result configuration conflict */
+                /** @description Prepared request, reviewed revision, source snapshot, publication or result configuration conflict, or a deleted source record */
                 409: {
                     headers: {
                         [name: string]: unknown;
@@ -14595,7 +14598,7 @@ export interface paths {
                         "application/json": components["schemas"]["ErrorResponse"];
                     };
                 };
-                /** @description Plan, group or source unavailable */
+                /** @description Plan, group or source sheet unavailable */
                 404: {
                     headers: {
                         [name: string]: unknown;
@@ -14604,7 +14607,7 @@ export interface paths {
                         "application/json": components["schemas"]["ErrorResponse"];
                     };
                 };
-                /** @description Owner field unavailable or group owners changed */
+                /** @description Owner field unavailable, group owners changed or a source record was deleted */
                 409: {
                     headers: {
                         [name: string]: unknown;
@@ -26191,6 +26194,8 @@ export interface components {
             position: number;
             /** @description Normalized values in grouping-field order. */
             values: unknown[];
+            /** @description Identifies the saved record versions of this group and the record data returned with it. Pass it back on send to refuse a group that was refreshed, or whose returned data changed, after it was reviewed. */
+            revision: string;
             records: {
                 id: string;
                 label: string;
@@ -26198,8 +26203,10 @@ export interface components {
                 data: {
                     [key: string]: unknown;
                 };
-                /** @description Current record version differs from the saved snapshot. */
+                /** @description Current record version differs from the saved snapshot. Also true for a missing record. */
                 changed: boolean;
+                /** @description The record was deleted. Its data is empty and an unsent group that contains it cannot be sent or refreshed. */
+                missing: boolean;
             }[];
             /** Format: uuid */
             instanceId: string | null;
@@ -26235,6 +26242,8 @@ export interface components {
             formData?: {
                 [key: string]: unknown;
             };
+            /** @description Group revision that was reviewed. A mismatch on an unsent group returns 409. When omitted the saved record versions are still checked. */
+            revision?: string;
         };
         MultitableBatchRoutePreviewRequest: {
             templateId: string;
