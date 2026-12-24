@@ -40,6 +40,9 @@ export type AutomationActionType =
   // read. Config shape and rules: automation-call-connection.ts. Default OFF
   // (INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED, exact 'true').
   | 'call_connection'
+  // iPaaS S4-a (ADR §6.1): turn the rows a call_connection step read into named columns; no I/O. Shape and rules:
+  // automation-transform-records.ts. Needs AUTOMATION_STEP_OUTPUTS_ENABLED as well.
+  | 'transform_records'
 
 export const ALL_ACTION_TYPES: AutomationActionType[] = [
   'update_record',
@@ -60,6 +63,7 @@ export const ALL_ACTION_TYPES: AutomationActionType[] = [
   'write_approval_form_values',
   'run_integration_job',
   'call_connection',
+  'transform_records',
 ]
 
 /**
