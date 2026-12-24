@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 
 import { createRequire } from 'node:module'
-import path from 'node:path'
+import { realpathSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
-const BEGIN_READ_ONLY = 'BEGIN TRANSACTION READ ONLY'
+// One snapshot for every item: a change made while this runs is seen by all of them or by none.
+const BEGIN_READ_ONLY = 'BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY'
 const ROLLBACK = 'ROLLBACK'
 const TRANSACTION_STATEMENTS = new Set([BEGIN_READ_ONLY, ROLLBACK])
 const AFFECTED_TYPES = new Set(['postgres', 'postgresql', 'mysql'])
@@ -12,90 +13,96 @@ const STOCK_PREP_ACTION_ID = 'plm.stock-preparation.pull-bom.v1'
 const STOCK_PREP_ACTIONS_ENV = 'INTEGRATION_CORE_STOCK_PREPARATION_TABLE_ACTIONS_JSON'
 const LEGACY_TABLE_ACTIONS_ENV = 'INTEGRATION_CORE_TABLE_ACTIONS_JSON'
 
+// The MySQL driver reads dates in the source's own timezone when it has one, whatever the process runs in.
+const OWN_TIMEZONE = `lower(type) = 'mysql' AND COALESCE(config #>> '{options,timezone}', 'local') NOT IN ('local', 'Z', '+00:00', '-00:00')`
+
+// Tables are named without a schema, so they resolve through the search_path as the backend's do. The probes read
+// pg_catalog, not information_schema: that one hides a column this login may not read, which would look like an
+// older database instead of failing.
 const QUERY_ALLOWLIST = Object.freeze({
   'session.timezone': {
     sql: `SELECT EXTRACT(TIMEZONE FROM NOW())::int AS offset_seconds`,
   },
   'probe.table_exists': {
-    sql: `SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = $1 AND table_type = 'BASE TABLE' LIMIT 1`,
+    sql: `SELECT 1 FROM pg_catalog.pg_class WHERE oid = to_regclass($1) AND relkind IN ('r', 'p')`,
   },
   'probe.columns': {
-    sql: `SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1`,
+    sql: `SELECT attname AS column_name FROM pg_catalog.pg_attribute WHERE attrelid = to_regclass($1) AND attnum > 0 AND NOT attisdropped`,
   },
   'count.data_sources.with_deleted_at': {
-    sql: `SELECT type, count(*)::bigint AS n FROM public.data_sources WHERE deleted_at IS NULL GROUP BY type`,
+    sql: `SELECT lower(type) AS type, count(*)::bigint AS n, count(*) FILTER (WHERE ${OWN_TIMEZONE})::bigint AS own_timezone FROM data_sources WHERE deleted_at IS NULL GROUP BY lower(type)`,
   },
   'count.data_sources.without_deleted_at': {
-    sql: `SELECT type, count(*)::bigint AS n FROM public.data_sources GROUP BY type`,
+    sql: `SELECT lower(type) AS type, count(*)::bigint AS n, count(*) FILTER (WHERE ${OWN_TIMEZONE})::bigint AS own_timezone FROM data_sources GROUP BY lower(type)`,
   },
   'list.pipelines.with_connection_id': {
     sql: `SELECT p.id AS pipeline_id,
           CASE WHEN jsonb_typeof(p.idempotency_key_fields) = 'array'
             THEN jsonb_array_length(p.idempotency_key_fields) END AS field_count
-          FROM public.integration_pipelines p
-          JOIN public.integration_external_systems s ON s.id = p.source_system_id
-          JOIN public.data_sources d ON d.id::text = COALESCE(s.connection_id::text, s.config ->> 'dataSourceId')
-          WHERE d.type IN ('postgres', 'postgresql', 'mysql')
+          FROM integration_pipelines p
+          JOIN integration_external_systems s ON s.id = p.source_system_id
+          JOIN data_sources d ON d.id::text = COALESCE(s.connection_id::text, btrim(s.config ->> 'dataSourceId'))
+          WHERE lower(d.type) IN ('postgres', 'postgresql', 'mysql')
           ORDER BY p.id`,
   },
   'list.pipelines.without_connection_id': {
     sql: `SELECT p.id AS pipeline_id,
           CASE WHEN jsonb_typeof(p.idempotency_key_fields) = 'array'
             THEN jsonb_array_length(p.idempotency_key_fields) END AS field_count
-          FROM public.integration_pipelines p
-          JOIN public.integration_external_systems s ON s.id = p.source_system_id
-          JOIN public.data_sources d ON d.id::text = s.config ->> 'dataSourceId'
-          WHERE d.type IN ('postgres', 'postgresql', 'mysql')
+          FROM integration_pipelines p
+          JOIN integration_external_systems s ON s.id = p.source_system_id
+          JOIN data_sources d ON d.id::text = btrim(s.config ->> 'dataSourceId')
+          WHERE lower(d.type) IN ('postgres', 'postgresql', 'mysql')
           ORDER BY p.id`,
   },
   'list.stock_prep_bindings.with_connection_id': {
     sql: `SELECT b.id AS binding_id,
           CASE
-            WHEN d.type IN ('postgres', 'postgresql', 'mysql') THEN 'POSTGRESQL_MYSQL'
-            WHEN d.type = 'sqlserver' THEN 'SQLSERVER'
+            WHEN lower(d.type) IN ('postgres', 'postgresql', 'mysql') THEN 'POSTGRESQL_MYSQL'
+            WHEN lower(d.type) = 'sqlserver' THEN 'SQLSERVER'
             WHEN d.id IS NULL THEN 'UNRESOLVED'
             ELSE 'OTHER' END AS source_type
-          FROM public.integration_stock_prep_source_binding b
-          LEFT JOIN public.integration_external_systems s ON s.id = b.external_system_id
-          LEFT JOIN public.data_sources d ON d.id::text = COALESCE(s.connection_id::text, s.config ->> 'dataSourceId')
+          FROM integration_stock_prep_source_binding b
+          LEFT JOIN integration_external_systems s ON s.id = b.external_system_id
+          LEFT JOIN data_sources d ON d.id::text = COALESCE(s.connection_id::text, btrim(s.config ->> 'dataSourceId'))
           WHERE b.action_id = $1
           ORDER BY b.id`,
   },
   'list.stock_prep_bindings.without_connection_id': {
     sql: `SELECT b.id AS binding_id,
           CASE
-            WHEN d.type IN ('postgres', 'postgresql', 'mysql') THEN 'POSTGRESQL_MYSQL'
-            WHEN d.type = 'sqlserver' THEN 'SQLSERVER'
+            WHEN lower(d.type) IN ('postgres', 'postgresql', 'mysql') THEN 'POSTGRESQL_MYSQL'
+            WHEN lower(d.type) = 'sqlserver' THEN 'SQLSERVER'
             WHEN d.id IS NULL THEN 'UNRESOLVED'
             ELSE 'OTHER' END AS source_type
-          FROM public.integration_stock_prep_source_binding b
-          LEFT JOIN public.integration_external_systems s ON s.id = b.external_system_id
-          LEFT JOIN public.data_sources d ON d.id::text = s.config ->> 'dataSourceId'
+          FROM integration_stock_prep_source_binding b
+          LEFT JOIN integration_external_systems s ON s.id = b.external_system_id
+          LEFT JOIN data_sources d ON d.id::text = btrim(s.config ->> 'dataSourceId')
           WHERE b.action_id = $1
           ORDER BY b.id`,
   },
   'select.stock_prep_default.with_connection_id': {
     sql: `SELECT CASE
-            WHEN d.type IN ('postgres', 'postgresql', 'mysql') THEN 'POSTGRESQL_MYSQL'
-            WHEN d.type = 'sqlserver' THEN 'SQLSERVER'
+            WHEN lower(d.type) IN ('postgres', 'postgresql', 'mysql') THEN 'POSTGRESQL_MYSQL'
+            WHEN lower(d.type) = 'sqlserver' THEN 'SQLSERVER'
             WHEN d.id IS NULL THEN 'UNRESOLVED'
             ELSE 'OTHER' END AS source_type
-          FROM public.integration_external_systems s
-          LEFT JOIN public.data_sources d ON d.id::text = COALESCE(s.connection_id::text, s.config ->> 'dataSourceId')
+          FROM integration_external_systems s
+          LEFT JOIN data_sources d ON d.id::text = COALESCE(s.connection_id::text, btrim(s.config ->> 'dataSourceId'))
           WHERE s.id = $1`,
   },
   'select.stock_prep_default.without_connection_id': {
     sql: `SELECT CASE
-            WHEN d.type IN ('postgres', 'postgresql', 'mysql') THEN 'POSTGRESQL_MYSQL'
-            WHEN d.type = 'sqlserver' THEN 'SQLSERVER'
+            WHEN lower(d.type) IN ('postgres', 'postgresql', 'mysql') THEN 'POSTGRESQL_MYSQL'
+            WHEN lower(d.type) = 'sqlserver' THEN 'SQLSERVER'
             WHEN d.id IS NULL THEN 'UNRESOLVED'
             ELSE 'OTHER' END AS source_type
-          FROM public.integration_external_systems s
-          LEFT JOIN public.data_sources d ON d.id::text = s.config ->> 'dataSourceId'
+          FROM integration_external_systems s
+          LEFT JOIN data_sources d ON d.id::text = btrim(s.config ->> 'dataSourceId')
           WHERE s.id = $1`,
   },
   'list.error_connections': {
-    sql: `SELECT id FROM public.integration_external_systems WHERE status = 'error' ORDER BY id`,
+    sql: `SELECT id FROM integration_external_systems WHERE status = 'error' ORDER BY id`,
   },
 })
 
@@ -104,7 +111,7 @@ for (const entry of Object.values(QUERY_ALLOWLIST)) Object.freeze(entry)
 const TABLE_SPECS = Object.freeze({
   dataSources: {
     name: 'data_sources',
-    required: ['id', 'type'],
+    required: ['id', 'type', 'config'],
     optional: ['deleted_at'],
   },
   externalSystems: {
@@ -182,6 +189,11 @@ function actionList(value) {
   throw new Error('PRECHECK_STOCK_PREP_CONFIG_INVALID')
 }
 
+/** As the backend reads it: trimmed, and an action without an id is this one. */
+function actionIdOf(action) {
+  return (typeof action.actionId === 'string' && action.actionId.trim()) || STOCK_PREP_ACTION_ID
+}
+
 function readStockPreparationConfig(env) {
   const primary = typeof env[STOCK_PREP_ACTIONS_ENV] === 'string' ? env[STOCK_PREP_ACTIONS_ENV].trim() : ''
   const legacy = typeof env[LEGACY_TABLE_ACTIONS_ENV] === 'string' ? env[LEGACY_TABLE_ACTIONS_ENV].trim() : ''
@@ -194,7 +206,7 @@ function readStockPreparationConfig(env) {
   } catch {
     throw new Error('PRECHECK_STOCK_PREP_CONFIG_INVALID')
   }
-  const actions = actionList(parsed).filter(action => action && action.actionId === STOCK_PREP_ACTION_ID)
+  const actions = actionList(parsed).filter(action => action && actionIdOf(action) === STOCK_PREP_ACTION_ID)
   if (actions.length === 0) return { actionStatus: 'NOT_CONFIGURED', mappingStatus: 'ABSENT', defaultSystemId: null }
   if (actions.length !== 1) throw new Error('PRECHECK_STOCK_PREP_CONFIG_INVALID')
 
@@ -250,7 +262,7 @@ function connectionSuffix(schema) {
 }
 
 function bucketDataSources(rows) {
-  const counts = { postgresql: 0, mysql: 0, sqlserver: 0, other: 0, affectedTotal: 0 }
+  const counts = { postgresql: 0, mysql: 0, sqlserver: 0, other: 0, affectedTotal: 0, ownTimezone: 0 }
   for (const row of rows) {
     const n = normalizeCount(row.n)
     if (row.type === 'postgres' || row.type === 'postgresql') counts.postgresql += n
@@ -258,12 +270,13 @@ function bucketDataSources(rows) {
     else if (row.type === 'sqlserver') counts.sqlserver += n
     else counts.other += n
     if (AFFECTED_TYPES.has(row.type)) counts.affectedTotal += n
+    counts.ownTimezone += normalizeCount(row.own_timezone)
   }
   return counts
 }
 
 async function checkDataSources(exec, schema) {
-  if (!hasSchema(schema, 'dataSources', ['id', 'type'])) return incomplete(2)
+  if (!hasSchema(schema, 'dataSources', ['id', 'type', 'config'])) return incomplete(2)
   const tag = schema.dataSources.columns.deleted_at
     ? 'count.data_sources.with_deleted_at'
     : 'count.data_sources.without_deleted_at'
@@ -272,7 +285,7 @@ async function checkDataSources(exec, schema) {
 }
 
 async function checkPipelines(exec, schema) {
-  if (!hasSchema(schema, 'dataSources', ['id', 'type'])
+  if (!hasSchema(schema, 'dataSources', ['id', 'type', 'config'])
     || !hasSchema(schema, 'externalSystems', ['id'])
     || !hasSchema(schema, 'pipelines', ['id', 'source_system_id', 'idempotency_key_fields'])
     || !connectionPointerAvailable(schema)) return incomplete(3)
@@ -309,7 +322,7 @@ async function checkStockPreparation(exec, schema, env) {
   } catch {
     return incomplete(4)
   }
-  if (!hasSchema(schema, 'dataSources', ['id', 'type'])
+  if (!hasSchema(schema, 'dataSources', ['id', 'type', 'config'])
     || !hasSchema(schema, 'externalSystems', ['id'])
     || !hasSchema(schema, 'stockPrepBindings', ['id', 'action_id', 'external_system_id'])
     || !connectionPointerAvailable(schema)) return incomplete(4)
@@ -372,9 +385,8 @@ function finalizeReport(checks) {
   const incompleteItems = Object.values(checks).filter(check => check.status === 'INCOMPLETE').map(check => check.item)
   const manualItems = []
   const sources = checks.dataSources
-  if (checks.timezone.process.status === 'NON_UTC' && sources.status === 'OK' && sources.counts.affectedTotal > 0) {
-    manualItems.push(2)
-  }
+  if (sources.status === 'OK' && (sources.counts.ownTimezone > 0
+    || (checks.timezone.process.status === 'NON_UTC' && sources.counts.affectedTotal > 0))) manualItems.push(2)
   // Even when this process runs in UTC: it may not have been given the backend's environment.
   if (checks.pipelines.conclusion === 'MANUAL_CONFIRMATION_REQUIRED') manualItems.push(3)
   if (checks.stockPreparation.conclusion === 'MANUAL_CONFIRMATION_REQUIRED') manualItems.push(4)
@@ -421,12 +433,12 @@ function renderHumanSummary(report) {
   const { timezone, dataSources, pipelines, stockPreparation, errorConnections } = report.checks
   lines.push(`1. Process timezone: ${timezone.process.status}; current offset minutes=${timezone.process.currentOffsetMinutes}; non-UTC days=${timezone.process.nonUtcDayCount}`)
   lines.push(`   Database session: ${timezone.databaseSession.status}; current offset seconds=${timezone.databaseSession.currentOffsetSeconds}`)
-  lines.push('   Run this script with the same environment as the backend process. If that process runs in UTC, items 2 to 4 need no action.')
+  lines.push('   Run this script with the same environment as the backend process. If that process runs in UTC and no MySQL source has a timezone of its own, items 2 to 4 need no action.')
 
   if (dataSources.status === 'INCOMPLETE') lines.push('2. Data sources: INCOMPLETE (required schema is unavailable)')
   else {
     const counts = dataSources.counts
-    lines.push(`2. Data sources: PostgreSQL=${counts.postgresql}; MySQL=${counts.mysql}; SQL Server=${counts.sqlserver}; other=${counts.other}; affected total=${counts.affectedTotal}`)
+    lines.push(`2. Data sources: PostgreSQL=${counts.postgresql}; MySQL=${counts.mysql}; SQL Server=${counts.sqlserver}; other=${counts.other}; affected total=${counts.affectedTotal}; MySQL with a timezone of its own=${counts.ownTimezone}`)
   }
 
   if (pipelines.status === 'INCOMPLETE') lines.push('3. Pipeline idempotency keys: INCOMPLETE (required schema is unavailable)')
@@ -558,8 +570,16 @@ async function main(argv = process.argv.slice(2), env = process.env, { executorF
   return report.exitCode
 }
 
-const entryPath = process.argv[1] ? path.resolve(process.argv[1]) : null
-if (entryPath && entryPath === fileURLToPath(import.meta.url)) {
+/** Through a symbolic link argv keeps the link while import.meta.url has the target. */
+function isEntryPoint() {
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))
+  } catch {
+    return false
+  }
+}
+
+if (isEntryPoint()) {
   main().then(code => {
     process.exitCode = code
   }, () => {

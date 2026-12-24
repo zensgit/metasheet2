@@ -18,7 +18,7 @@ const SQL_TO_TAG = new Map(Object.entries(QUERY_ALLOWLIST).map(([tag, entry]) =>
 const TRANSACTIONS = new Set([BEGIN_READ_ONLY, ROLLBACK])
 
 const FULL_SCHEMA = Object.freeze({
-  data_sources: { exists: true, columns: ['id', 'type', 'deleted_at'] },
+  data_sources: { exists: true, columns: ['id', 'type', 'config', 'deleted_at'] },
   integration_external_systems: { exists: true, columns: ['id', 'status', 'config', 'connection_id'] },
   integration_pipelines: { exists: true, columns: ['id', 'source_system_id', 'idempotency_key_fields'] },
   integration_stock_prep_source_binding: { exists: true, columns: ['id', 'action_id', 'external_system_id'] },
@@ -117,7 +117,8 @@ describe('read-only statement guards', () => {
     }
     await runTransaction(exec, BEGIN_READ_ONLY)
     await runTransaction(exec, ROLLBACK)
-    assert.deepEqual(calls, [BEGIN_READ_ONLY, ROLLBACK])
+    // Spelled out: compared with the script's own constant, a writable transaction would pass.
+    assert.deepEqual(calls, ['BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY', 'ROLLBACK'])
   })
 
   test('every non-SELECT or stacked query is rejected', () => {
@@ -175,8 +176,8 @@ describe('report findings', () => {
       exec: createFakeExec({
         rows: {
           'count.data_sources.with_deleted_at': [
-            { type: 'sqlserver', n: '4' },
-            { type: 'http', n: 2 },
+            { type: 'sqlserver', n: '4', own_timezone: 0 },
+            { type: 'http', n: 2, own_timezone: 0 },
           ],
         },
       }),
@@ -186,8 +187,8 @@ describe('report findings', () => {
     assert.equal(report.checks.dataSources.counts.other, 2)
     assert.equal(report.checks.dataSources.counts.affectedTotal, 0)
     assert.equal(report.exitCode, 0)
-    assert.match(QUERY_ALLOWLIST['list.pipelines.with_connection_id'].sql, /d\.type IN \('postgres', 'postgresql', 'mysql'\)/)
-    assert.doesNotMatch(QUERY_ALLOWLIST['list.pipelines.with_connection_id'].sql, /d\.type IN \([^)]*sqlserver/)
+    assert.match(QUERY_ALLOWLIST['list.pipelines.with_connection_id'].sql, /lower\(d\.type\) IN \('postgres', 'postgresql', 'mysql'\)/)
+    assert.doesNotMatch(QUERY_ALLOWLIST['list.pipelines.with_connection_id'].sql, /lower\(d\.type\) IN \([^)]*sqlserver/)
   })
 
   test('pipeline ids and idempotency-key field counts require manual confirmation', async () => {
@@ -264,7 +265,7 @@ describe('report findings', () => {
     try {
       process.env.TZ = 'Asia/Shanghai'
       const report = await buildReport({
-        exec: createFakeExec({ rows: { 'count.data_sources.with_deleted_at': [{ type: 'mysql', n: 1 }] } }),
+        exec: createFakeExec({ rows: { 'count.data_sources.with_deleted_at': [{ type: 'mysql', n: 1, own_timezone: 0 }] } }),
         env: {},
       })
       assert.equal(report.checks.timezone.process.status, 'NON_UTC')
@@ -314,7 +315,7 @@ describe('legacy schema variants and CLI', () => {
   test('legacy schemas without deleted_at or connection_id use their verified fallbacks', async () => {
     const calls = []
     const schema = cloneSchema({
-      data_sources: { columns: ['id', 'type'] },
+      data_sources: { columns: ['id', 'type', 'config'] },
       integration_external_systems: { columns: ['id', 'status', 'config'] },
     })
     const report = await buildReport({ exec: createFakeExec({ schema, calls }), env: {} })
@@ -366,7 +367,7 @@ describe('values-free output and failure closure', () => {
       },
     }])
     const rows = {
-      'count.data_sources.with_deleted_at': [{ type: 'mysql', n: 1, host: sentinels[0], password: sentinels[1] }],
+      'count.data_sources.with_deleted_at': [{ type: 'mysql', n: 1, own_timezone: 0, host: sentinels[0], password: sentinels[1] }],
       'select.stock_prep_default.with_connection_id': [{ source_type: 'POSTGRESQL_MYSQL', config: sentinels.join(':') }],
       'list.error_connections': [{ id: 'error-id', raw_config: sentinels.join(':') }],
     }
