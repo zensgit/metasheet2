@@ -1113,14 +1113,13 @@ export async function runStockPreparationProjectPull(
     } catch (error) {
       const code = projectTargetErrorCode(error)
       if (isStockPrepProjectSheetsDisabled(error)) return legacy()
-      if (createAnswerLost(error)) {
-        // Look once, never create again. A sheet that is there is this project's one sheet, as for EXISTS below.
-        const found = await rereadCounts(api, projectNo, deps.isCurrent)
-        if (found?.status !== 'active') return { kind: 'create_unconfirmed' }
-      } else if (code !== STOCK_PREP_PROJECT_TARGET_EXISTS_CODE) {
+      if (!createAnswerLost(error) && code !== STOCK_PREP_PROJECT_TARGET_EXISTS_CODE) {
         return { kind: 'create_refused', status: projectTargetErrorStatus(error), code }
       }
-      // EXISTS: a colleague's create won the race — it is this project's one sheet; carry on.
+      // Look once, never create again. A sheet that is there is this project's one sheet, whoever made it. EXISTS too:
+      // the create that won the race may still be at work, and until it is done a preview finds no sheet.
+      const found = await rereadCounts(api, projectNo, deps.isCurrent)
+      if (found?.status !== 'active') return { kind: 'create_unconfirmed' }
     } finally {
       deps.onSourceChecked?.()
     }

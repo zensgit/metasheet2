@@ -674,8 +674,8 @@ describe('PT-FLOW — runStockPreparationProjectPull', () => {
     const raceLog: string[] = []
     const race = deps(raceLog, [ABSENT(), targetState()], {}, true, async () => { throw new StockPreparationProjectTargetCallError(409, 'POST', { code: 'STOCK_PREPARATION_PROJECT_TARGET_EXISTS' }) })
     const raced = await runStockPreparationProjectPull(race.deps, PROJECT)
-    expect(raced.kind).toBe('synced')
-    expect(raceLog).toContain('dryRun')
+    expect(raced).toMatchObject({ kind: 'synced', createdSheet: false })
+    expect(raceLog.slice(0, 4)).toEqual(['target.get', 'target.create', 'target.get', 'dryRun'])
 
     const offLog: string[] = []
     const off = deps(offLog, [ABSENT()], {}, true, async () => { throw disabledError() })
@@ -690,6 +690,7 @@ describe('PT-FLOW — runStockPreparationProjectPull', () => {
     ['an answer that cannot be read', new StockPreparationProjectTargetCallError(201, 'POST', { malformed: true })],
     ['a 409 whose code did not arrive', new StockPreparationProjectTargetCallError(409, 'POST')],
   ]
+  const EXISTS = new StockPreparationProjectTargetCallError(409, 'POST', { code: 'STOCK_PREPARATION_PROJECT_TARGET_EXISTS' })
   it.each(LOST_CREATES)('a create whose answer was lost (%s): looks once and carries on with the sheet it finds, asking before the write', async (_name, error) => {
     const log: string[] = []
     const { deps: d } = deps(log, [ABSENT(), targetState()], { write: false }, true, async () => { throw error })
@@ -701,6 +702,7 @@ describe('PT-FLOW — runStockPreparationProjectPull', () => {
   it.each([
     ...LOST_CREATES.map(([name, error]) => [name, error, ABSENT()] as const),
     ['a gateway timeout, then no answer to the look either', LOST_CREATES[1][1], new TypeError('synthetic connection reset')] as const,
+    ['EXISTS while the create that won is still at work', EXISTS, ABSENT()] as const,
   ])('a create whose answer was lost (%s) and no sheet found: the outcome is unknown, nothing is created or planned again', async (_name, error, second) => {
     const log: string[] = []
     const { deps: d } = deps(log, [ABSENT(), second], {}, true, async () => { throw error })

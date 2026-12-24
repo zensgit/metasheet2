@@ -278,6 +278,8 @@ async function provisionProjectSheet({ context, projectId, tenantId, projectNo, 
     // Two first creates at once: the other one made this sheet after ours looked and has already marked its columns,
     // which the host refuses to overwrite. The sheet is the other create's (it may even be archived by now), so this
     // one stops here, before it writes anything onto it. Every other failure stays one.
+    // Known gap: only a create the host REFUSES stops here. One whose ensure lands before the other's first column mark
+    // still runs the steps below (they store the same values again) and gets EXISTS from the registry.
     if (!error || error.code !== 'MULTITABLE_ENSURE_FIELDS_REFUSED') throw error
     const winner = await inspectStockPreparationCanonicalTarget({ context, projectId, permission: 'admin', template })
     if (!winner.ready) throw error
