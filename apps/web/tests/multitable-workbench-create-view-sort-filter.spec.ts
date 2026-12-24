@@ -28,7 +28,10 @@
  * useMultitableSheetRealtime.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { computed, createApp, defineComponent, h, nextTick, ref, type App as VueApp, type Component } from 'vue'
+import { compileStyle, parse } from 'vue/compiler-sfc'
 
 vi.mock('vue-router', async () => {
   const actual = await vi.importActual<typeof import('vue-router')>('vue-router')
@@ -48,6 +51,7 @@ function stubComponent(name: string) {
 }
 
 let workbenchMock: any
+let canManageViews = true
 
 vi.mock('../src/multitable/composables/useMultitableWorkbench', () => ({
   useMultitableWorkbench: () => workbenchMock,
@@ -61,7 +65,7 @@ vi.mock('../src/multitable/composables/useMultitableCapabilities', () => ({
     canDeleteRecord: ref(true),
     canManageFields: ref(true),
     canManageSheetAccess: ref(true),
-    canManageViews: ref(true),
+    canManageViews: ref(canManageViews),
     canComment: ref(true),
     canManageAutomation: ref(false), canExport: ref(true),
   }),
@@ -123,6 +127,8 @@ vi.mock('../src/multitable/components/MetaGridTable.vue', () => ({
       viewSettingsLockedHint: { type: String, default: null },
       rowDensity: { type: String, default: '' },
       collapsedGroupKeys: { type: Array, default: () => [] },
+      columnWidths: { type: Object, default: () => ({}) },
+      visibleFields: { type: Array, default: () => [] },
     },
     emits: ['reorder-field', 'toggle-sort', 'set-frozen', 'set-frozen-rows', 'set-aggregation', 'resize-column', 'toggle-group'],
     setup(props, { emit }) {
@@ -132,6 +138,8 @@ vi.mock('../src/multitable/components/MetaGridTable.vue', () => ({
         'data-stub-MetaGridTable': 'true', 'data-sort-rules': JSON.stringify(props.sortRules),
         'data-sort-locked': String(props.sortLocked), 'data-view-locked-hint': props.viewSettingsLockedHint ?? '',
         'data-row-density': props.rowDensity, 'data-collapsed': JSON.stringify(props.collapsedGroupKeys),
+        'data-widths': JSON.stringify(props.columnWidths),
+        'data-columns': (props.visibleFields as Array<{ id: string }>).map((field) => field.id).join(' '),
       })
     },
   }),
@@ -181,6 +189,7 @@ vi.mock('../src/multitable/components/MetaToast.vue', () => ({
 }))
 
 import MultitableWorkbench from '../src/multitable/views/MultitableWorkbench.vue'
+import MetaToolbar from '../src/multitable/components/MetaToolbar.vue'
 import { multitableClient } from '../src/multitable/api/client'
 import { useMultitableSheetRealtime } from '../src/multitable/composables/useMultitableSheetRealtime'
 import { useLocale } from '../src/composables/useLocale'
@@ -782,7 +791,7 @@ describe('MultitableWorkbench #6075 round 3: rejected sort/filter writes are sho
     env.forbiddenUpdates.add('view_grid')
     await saveDialogDroppingFirstSortRule(container!, 'All Records')
     expect(env.workbenchUpdateView).toHaveBeenCalledTimes(1)
-    expect(showErrorSpy).toHaveBeenCalledWith('Forbidden')
+    expect(showErrorSpy).toHaveBeenCalledWith('The change could not be saved to the view')
     expect(env.store.view_grid).toEqual(allRecords())
     expect(gridSortRules(container!)).toEqual([])
 
@@ -900,6 +909,7 @@ describe('MultitableWorkbench: a view whose shared settings this member may not 
     container = null
     document.body.innerHTML = ''
     showErrorSpy.mockReset()
+    canManageViews = true
     useLocale().setLocale('en')
     vi.restoreAllMocks()
     vi.useRealTimers()
@@ -1211,5 +1221,105 @@ describe('MultitableWorkbench: a view whose shared settings this member may not 
     sortTrigger(container!).click()
     await flushUi()
     expect(toolbarHint()).toBe(HINT_EN)
+  })
+
+  it('the buttons of a locked panel look disabled, those of its child components too', async () => {
+    // The styles are not loaded in jsdom: apply the component's own.
+    const { descriptor } = parse(readFileSync(join(__dirname, '../src/multitable/components/MetaToolbar.vue'), 'utf8'))
+    const style = document.createElement('style')
+    style.textContent = compileStyle({
+      source: descriptor.styles[0].content, filename: 'MetaToolbar.vue', scoped: true,
+      id: (MetaToolbar as unknown as { __scopeId: string }).__scopeId,
+    }).code
+    document.head.appendChild(style)
+    const buttonLooks = async (opts: Parameters<typeof setup>[0]) => {
+      await mountWorkbench(opts)
+      filterTrigger(container!).click()
+      await flushUi()
+      const buttons = Array.from(document.querySelectorAll('.meta-toolbar__filter-panel button'))
+      const looks = buttons.map((button) => [button.textContent?.trim(), getComputedStyle(button).opacity, getComputedStyle(button).pointerEvents])
+      app!.unmount()
+      app = null
+      return looks
+    }
+    try {
+      const names = ['×', '+ Add filter', '+ Add condition group', 'Clear all', 'Apply filters']
+      expect(await buttonLooks({ readOnlyViews: ['view_grid'] })).toEqual(names.map((name) => [name, '0.45', 'none']))
+      expect((await buttonLooks({})).map(([, opacity]) => opacity)).not.toContain('0.45')
+    } finally {
+      style.remove()
+    }
+  })
+
+  // The grant is lowered while the view is open: the page still offers the settings, the server refuses them.
+  async function mountThenLowerGrant(viewId = 'view_grid') {
+    const FULL = { canAccess: true, canConfigure: true, canDelete: true }
+    const loadedViewPermissions = { view_grid: FULL, view_gal_a: FULL }
+    const env = await mountWorkbench({ galleries: true, loadedViewPermissions })
+    env.activeViewId.value = viewId
+    await flushUi()
+    expect(gridStub(container!)?.dataset.viewLockedHint ?? '').toBe('')
+    env.forbiddenUpdates.add(viewId)
+    loadedViewPermissions[viewId as 'view_grid'] = { canAccess: true, canConfigure: false, canDelete: false }
+    return env
+  }
+  async function resizeTitle(width: number) {
+    vi.useFakeTimers()
+    gridTableProbe.emit!('resize-column', 'fld_title', width)
+    vi.advanceTimersByTime(1000)
+    vi.useRealTimers()
+    await flushUi()
+  }
+
+  it.each(['en', 'zh-CN'])('a refused width or density change says why, shows the stored value and locks the view (%s)', async (locale) => {
+    useLocale().setLocale(locale as 'en')
+    const hint = locale === 'en' ? HINT_EN : HINT_ZH
+    const env = await mountThenLowerGrant()
+    await resizeTitle(280)
+    expect(env.workbenchUpdateView).toHaveBeenCalledTimes(1)
+    expect(showErrorSpy.mock.calls).toEqual([[hint]])
+    expect(gridStub(container!).dataset).toMatchObject({ widths: '{}', viewLockedHint: hint })
+    // From here on the member is a read-only one: the width is their own, nothing is sent and nothing is said.
+    await resizeTitle(300)
+    expect(gridStub(container!).dataset.widths).toBe('{"fld_title":300}')
+    expect(env.workbenchUpdateView).toHaveBeenCalledTimes(1)
+    expect(showErrorSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('a refused density change goes back to the stored density', async () => {
+    const env = await mountThenLowerGrant()
+    toolbarEmit(container!, 'set-row-density', 'expanded')
+    expect(env.workbenchUpdateView).toHaveBeenCalledTimes(1)
+    await flushUi()
+    expect(showErrorSpy.mock.calls).toEqual([[HINT_EN]])
+    expect(gridStub(container!).dataset).toMatchObject({ rowDensity: 'normal', viewLockedHint: HINT_EN })
+  })
+
+  it('a member who never could save them keeps a local width and density, silently', async () => {
+    canManageViews = false
+    const env = await mountWorkbench()
+    env.forbiddenUpdates.add('view_grid')
+    const loads = env.loadView.mock.calls.length
+    await resizeTitle(280)
+    toolbarEmit(container!, 'set-row-density', 'expanded')
+    await flushUi()
+    expect(env.workbenchUpdateView).toHaveBeenCalledTimes(2)
+    expect(gridStub(container!).dataset).toMatchObject({ widths: '{"fld_title":280}', rowDensity: 'expanded' })
+    expect(showErrorSpy).not.toHaveBeenCalled()
+    expect(env.loadView).toHaveBeenCalledTimes(loads)
+  })
+
+  it('a refused column pin or gallery setting is reported in the interface language, not with the server text', async () => {
+    useLocale().setLocale('zh-CN')
+    const env = await mountThenLowerGrant()
+    gridTableProbe.emit!('set-frozen', ['fld_title'])
+    await flushUi()
+    env.forbiddenUpdates.add('view_gal_a')
+    env.activeViewId.value = 'view_gal_a'
+    await flushUi()
+    galleryProbe.emitConfig!({ columns: 1 })
+    await flushUi()
+    expect(env.workbenchUpdateView).toHaveBeenCalledTimes(2)
+    expect(showErrorSpy.mock.calls).toEqual([['更改未能保存到视图'], ['更改未能保存到视图']])
   })
 })

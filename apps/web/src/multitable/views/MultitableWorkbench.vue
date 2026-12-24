@@ -5775,6 +5775,8 @@ function onSetFrozenRows(frozenTopRowCount: number) {
 // sees this write) but NOT loadViewData (no flicker / no wasted page query). Best-effort + silent:
 // a non-canManageViews viewer's PATCH is rejected server-side; the optimistic local ref already gave
 // instant feedback, and a toast on every failed resize-drag would be noise (owner-deferred decision).
+// A member who has canManageViews is refused only when this view's grant was lowered while it was open: they are told,
+// the stored values come back, and both reads below fetch the grant again, so the view is locked from then on.
 async function persistDisplayPref(config: Record<string, unknown>) {
   const viewId = workbench.activeViewId.value
   if (!viewId) return
@@ -5783,7 +5785,15 @@ async function persistDisplayPref(config: Record<string, unknown>) {
   try {
     await workbench.client.updateView(viewId, { config })
     await workbench.loadSheetMeta(workbench.activeSheetId.value)
-  } catch { /* best-effort: local ref already reflects the change */ }
+  } catch (e: any) {
+    if (e?.code !== 'FORBIDDEN' || !caps.canManageViews.value || viewId !== workbench.activeViewId.value) return
+    showError(metaCoreLabel('view.settingsLocked', isZh.value))
+    columnWidthOverrides.value = {}
+    seededDisplayPrefs = null
+    seedDisplayPrefs()
+    await workbench.loadSheetMeta(workbench.activeSheetId.value)
+    await grid.loadViewData(grid.page.value.offset)
+  }
 }
 
 // Column widths: persisted set merged with the live in-drag overrides (overrides win so a column
@@ -5846,18 +5856,19 @@ function onToggleGroup(key: string) {
 // while what the view STORES is unchanged. So the grouping is compared by value (every reload hands a fresh array) and
 // each pref is re-seeded only when its stored value moved or the view did.
 let seededDisplayPrefs: { viewId: string; density: RowDensity; collapsed: string } | null = null
+function seedDisplayPrefs() {
+  const viewId = workbench.activeViewId.value
+  const density = parseRowDensity(workbench.activeView.value?.config)
+  const collapsedKeys = resolveActiveCollapsedKeysForFields(workbench.activeView.value?.config, grid.groupFieldIds.value)
+  const collapsed = JSON.stringify([grid.groupFieldIds.value, collapsedKeys])
+  const sameView = seededDisplayPrefs?.viewId === viewId
+  if (!sameView || seededDisplayPrefs?.density !== density) rowDensity.value = density
+  if (!sameView || seededDisplayPrefs?.collapsed !== collapsed) collapsedGroupKeys.value = collapsedKeys
+  seededDisplayPrefs = { viewId, density, collapsed }
+}
 watch(
   [() => workbench.activeViewId.value, () => workbench.activeView.value?.config, () => JSON.stringify(grid.groupFieldIds.value)],
-  () => {
-    const viewId = workbench.activeViewId.value
-    const density = parseRowDensity(workbench.activeView.value?.config)
-    const collapsedKeys = resolveActiveCollapsedKeysForFields(workbench.activeView.value?.config, grid.groupFieldIds.value)
-    const collapsed = JSON.stringify([grid.groupFieldIds.value, collapsedKeys])
-    const sameView = seededDisplayPrefs?.viewId === viewId
-    if (!sameView || seededDisplayPrefs?.density !== density) rowDensity.value = density
-    if (!sameView || seededDisplayPrefs?.collapsed !== collapsed) collapsedGroupKeys.value = collapsedKeys
-    seededDisplayPrefs = { viewId, density, collapsed }
-  },
+  seedDisplayPrefs,
   { immediate: true },
 )
 // Clear in-drag width overrides ONLY on a view switch (so view A's widths can't bleed into view B).
@@ -6078,7 +6089,7 @@ async function updateViewInternal(
     await workbench.client.updateView(viewId, input)
   } catch (e: any) {
     restoreToolbarEdits?.()
-    showError(e.message ?? wb('toast.viewUpdateFailed', isZh.value))
+    showError(e.code === 'FORBIDDEN' ? wb('toast.viewSettingSaveFailed', isZh.value) : e.message ?? wb('toast.viewUpdateFailed', isZh.value))
     return false
   }
   // …and again once it succeeded: an edit staged WHILE the PATCH was in flight (a realtime reload may have re-synced the
