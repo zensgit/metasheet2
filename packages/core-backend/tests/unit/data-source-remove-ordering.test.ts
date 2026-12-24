@@ -312,6 +312,7 @@ function makeHarness(): Harness {
   const db = {
     ...makeExecutor('db', rows),
     transaction: () => ({
+      setIsolationLevel() { return this },
       execute: async <T>(cb: (trx: unknown) => Promise<T>): Promise<T> => {
         const record: TransactionRecord = { committed: false, error: undefined }
         transactions.push(record)
@@ -376,6 +377,9 @@ function seedPool(m: DataSourceManager, id: string): void {
 async function managerWith(id: string, harness: Harness) {
   const m = new DataSourceManager({ db: harness.db as never })
   await m.addDataSource(pgConfig(id), { ownerId: 'alice' })
+  // Creating the source ran a transaction of its own.
+  harness.ops.length = 0
+  harness.transactions.length = 0
   seedPool(m, id)
   const adapter = m.getDataSource(id)
   return { m, adapter }

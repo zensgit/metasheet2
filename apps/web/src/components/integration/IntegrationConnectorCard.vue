@@ -92,7 +92,7 @@
         @click="emit('test')"
       >{{ testing ? bi('测试中…', 'Testing…') : bi('测试连接', 'Test connection') }}</button>
       <button
-        v-if="isSqlKind"
+        v-if="readSetup === 'sql_table'"
         type="button"
         class="connector-card__button"
         :data-testid="`connector-card-read-setup-${system.id}`"
@@ -151,6 +151,7 @@ import { computed, ref } from 'vue'
 import { useLocale } from '../../composables/useLocale'
 import type { ReadSourceConfigRow } from '../../services/integration/readSourceConfigs'
 import type {
+  IntegrationAdapterMetadata,
   IntegrationHubBilingualLabel,
   IntegrationHubConsumer,
   IntegrationHubSystem,
@@ -160,6 +161,8 @@ const props = defineProps<{
   system: IntegrationHubSystem
   operations: ReadSourceConfigRow[]
   flowCallable: boolean
+  /** From the adapter list for this kind. Missing means the catalog must not offer read setup. */
+  readSetup?: IntegrationAdapterMetadata['readSetup']
   operationsStatus: 'loading' | 'ready' | 'failed'
   writeBlockReason?: string
   testing?: boolean
@@ -268,6 +271,8 @@ const isPlmKind = computed(() => kindToken.value.startsWith('plm:'))
 
 const isYidaKind = computed(() => kindToken.value.includes('yida'))
 
+// SQL identity for the database-change note and the extra write-fence sentence.
+// Whether a read can be set up is `readSetup`, not this.
 const isSqlKind = computed(() => kindToken.value.includes('sql'))
 
 function operationLabel(op: ReadSourceConfigRow): string {
