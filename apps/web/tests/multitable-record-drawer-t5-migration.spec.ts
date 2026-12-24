@@ -266,7 +266,7 @@ describe('MetaRecordDrawer T5-safe MtButton migration', () => {
       expect(await checked()).toBe('false')
     })
 
-    it('does not show the state, or a late error, of what was open before once the sheet or the client changes', async () => {
+    it.each(['sheet_2', undefined])('sheet_1 → %s: shows neither the state nor a late error of what was open before', async (nextSheet) => {
       let refuse!: (error: Error) => void
       const client = fakeApiClient({
         getRecordSubscriptionStatus: vi.fn().mockResolvedValueOnce({ subscribed: true, subscription: null })
@@ -280,12 +280,12 @@ describe('MetaRecordDrawer T5-safe MtButton migration', () => {
       expect(watchBtn()!.getAttribute('aria-checked')).toBe('true')
       watchBtn()!.click()
       await flushUi()
-      options.sheetId = 'sheet_2'
+      options.sheetId = nextSheet
       await flushUi()
-      await openKebabMenu(container!)
-      expect(watchBtn()!.getAttribute('aria-checked')).toBe('false')
-      options.sheetId = undefined
-      await flushUi()
+      if (nextSheet) {
+        await openKebabMenu(container!)
+        expect(watchBtn()!.getAttribute('aria-checked')).toBe('false')
+      }
       refuse(new Error('late refusal'))
       await flushUi()
       expect(container!.textContent).not.toContain('late refusal')
