@@ -4306,12 +4306,15 @@ async function addCopiedRows(clip: CopiedRows, ask: boolean) {
 /** Also after leaving and coming back: the page shown may have been read before the rows were added. */
 async function refreshAfterPaste(isCurrent: () => boolean) {
   // A page the user has just asked for arrives first; reading the old one now would replace it.
-  if (grid.loading.value) {
-    await new Promise<void>((resolve) => {
-      const stop = watch(grid.loading, (loading) => { if (!loading) { stop(); resolve() } }, { flush: 'sync' })
-    })
-  }
+  await gridLoadSettled()
   if (isCurrent()) await grid.loadViewData(grid.page.value.offset)
+}
+
+async function gridLoadSettled() {
+  if (!grid.loading.value) return
+  await new Promise<void>((resolve) => {
+    const stop = watch(grid.loading, (loading) => { if (!loading) { stop(); resolve() } }, { flush: 'sync' })
+  })
 }
 
 async function onDeleteMenuRows(recordIds: string[], selected = recordIds.length) {
@@ -5668,7 +5671,13 @@ async function onCreateField(input: { sheetId: string; name: string; type: MetaF
   } catch (e: any) { showError(e.message ?? wb('toast.fieldCreateFailed', isZh.value)) }
 }
 
-async function onUpdateField(fieldId: string, input: { name?: string; order?: number; type?: string; property?: Record<string, unknown> }) {
+async function onUpdateField(fieldId: string, input: { name?: string; takePlaceOf?: string; type?: string; property?: Record<string, unknown> }) {
+  if (input.takePlaceOf) {
+    await moveSharedField(workbench.fields.value, fieldId, input.takePlaceOf)
+    // Also overtakes a refresh of the open dialog that read the order before the move.
+    if (!openFieldMoves) await workbench.loadSheetMeta(workbench.activeSheetId.value)
+    return
+  }
   try {
     await workbench.client.updateField(fieldId, input)
     await workbench.loadSheetMeta(workbench.activeSheetId.value)
@@ -7171,48 +7180,111 @@ function onAutoFitColumns() {
 // --- Field reorder ---
 // Slice 3c: route by personal-vs-shared. Personal mode ON → write ONLY personal-config.fieldOrder (never the
 // shared field.order); OFF → the shared path. Logic + goldens live in utils/reorder-view-fields.ts.
-// One drag at a time: the next one starts from the order the one before it left on screen.
-let fieldReorders: Promise<void> = Promise.resolve()
 function onReorderField(fromId: string, toId: string) {
-  const sheetId = workbench.activeSheetId.value
   const viewId = workbench.activeViewId.value
-  fieldReorders = fieldReorders.then(() => saveFieldReorder(sheetId, viewId, fromId, toId))
+  const inPersonalMode = () => personalViewsEnabled.value && personalView.isPersonalMode(viewId)
+  if (inPersonalMode()) void reorderPersonalFields(viewId, fromId, toId)
+  else void moveSharedField(grid.fields.value, fromId, toId, () => !inPersonalMode())
 }
-async function saveFieldReorder(sheetId: string, viewId: string, fromId: string, toId: string): Promise<void> {
-  if (sheetId !== workbench.activeSheetId.value) return
-  const isPersonal = personalViewsEnabled.value && personalView.isPersonalMode(viewId)
+
+function reportFieldOrderFailure(error: unknown) {
+  showError(wb(isWriteRefused(error) ? 'toast.fieldOrderSaveFailed' : 'toast.fieldOrderUnconfirmed', isZh.value))
+}
+
+// A personal order that failed to save → the one shown before it.
+const failedPersonalOrders = new WeakMap<string[], string[]>()
+async function reorderPersonalFields(viewId: string, fromId: string, toId: string) {
   // 客户反馈 2026-09-24 #5 / #6075 round 2: a personal order is the WHOLE visible-column list, derived from the grid's
   // hidden / order state. While the view's load is in flight or has failed that state is not the view's own (it
   // was reset on the switch), so writing it would replace the view's stored personal order — drop the drag.
-  if (isPersonal && !grid.isViewStateLoadedFor(viewId)) return
-  const before = grid.fields.value
+  if (!grid.isViewStateLoadedFor(viewId)) return
+  let before = grid.fieldOrder.value
   let shown = before
-  let saved = true
   try {
     await reorderViewFields({
       fromId,
       toId,
-      isPersonal,
+      isPersonal: true,
       viewId,
-      sharedFields: before,
+      sharedFields: grid.fields.value,
       visibleFieldIds: grid.visibleFields.value.map((f) => f.id),
       client: workbench.client,
-      onSharedOrder: (arr) => {
-        grid.fields.value = arr
-        shown = grid.fields.value
+      onSharedOrder: () => {},
+      onPersonalOrder: (ids) => {
+        grid.fieldOrder.value = ids
+        shown = grid.fieldOrder.value
       },
-      onPersonalOrder: (ids) => { grid.fieldOrder.value = ids },
     })
-  } catch {
-    saved = false
-    showError(wb('toast.fieldOrderSaveFailed', isZh.value))
+  } catch (error) {
+    reportFieldOrderFailure(error)
+    failedPersonalOrders.set(shown, before)
+    if (grid.fieldOrder.value !== shown) return // a newer drag or a reload
+    while (failedPersonalOrders.has(before)) before = failedPersonalOrders.get(before)!
+    grid.fieldOrder.value = before
   }
-  if (sheetId !== workbench.activeSheetId.value) return
-  // Not saved: show what is stored. The same when a reload replaced the fields meanwhile: it may have read them half saved.
-  const replaced = grid.fields.value !== shown
-  if (saved && !replaced) return
-  if (!replaced) grid.fields.value = before
-  await grid.loadViewData(grid.page.value.offset)
+}
+
+// The shared order. Every move is shown at once and sent after the ones before it; after the last one the stored order
+// is read and shown, since another member may have moved a field too.
+let openFieldMoves = 0
+let sentFieldMoves: Promise<void> = Promise.resolve()
+let fieldsBeforeMoves: MetaField[] = []
+let fieldMoveFailed = false
+async function moveSharedField(fields: MetaField[], fromId: string, toId: string, isWanted = () => true) {
+  const identity = beginRowEdit()
+  if (!identity) return
+  const sheetId = workbench.activeSheetId.value
+  const isCurrent = () => sheetId === workbench.activeSheetId.value && grid.isWriteIdentityCurrent(identity)
+  if (!openFieldMoves) {
+    fieldsBeforeMoves = fields
+    fieldMoveFailed = false
+  }
+  openFieldMoves += 1
+  const previous = sentFieldMoves
+  sentFieldMoves = reorderViewFields({
+    fromId,
+    toId,
+    isPersonal: false,
+    viewId: workbench.activeViewId.value,
+    sharedFields: fields,
+    visibleFieldIds: [],
+    client: {
+      getPersonalViewConfig: (id) => workbench.client.getPersonalViewConfig(id),
+      putPersonalViewConfig: (id, overlay) => workbench.client.putPersonalViewConfig(id, overlay),
+      updateField: async (id, input) => {
+        await previous
+        if (isCurrent() && isWanted()) await workbench.client.updateField(id, input)
+      },
+    },
+    onSharedOrder: showFieldOrder,
+    onPersonalOrder: () => {},
+  }).catch((error) => {
+    fieldMoveFailed = true
+    reportFieldOrderFailure(error)
+  }).then(() => { openFieldMoves -= 1 })
+  await sentFieldMoves
+
+  const isLast = () => !openFieldMoves && isCurrent()
+  if (!isLast()) return
+  await gridLoadSettled() // it may have read the order before the move
+  if (!isLast()) return
+  let stored: MetaField[] | null = null
+  try {
+    stored = (await workbench.client.listFields(sheetId)).fields
+  } catch {
+    if (fieldMoveFailed) stored = fieldsBeforeMoves
+  }
+  if (stored && isLast()) showFieldOrder(stored)
+}
+
+/** The grid and the field manager hold a list each. Only the order is taken over; a field `ordered` lacks goes last. */
+function showFieldOrder(ordered: readonly MetaField[]) {
+  const places = new Map(ordered.map((field, index) => [field.id, index]))
+  const arrange = (fields: MetaField[]) => fields
+    .map((field) => ({ ...field, order: places.get(field.id) ?? places.size }))
+    .sort((a, b) => a.order - b.order)
+  grid.fields.value = arrange(grid.fields.value)
+  workbench.fields.value = arrange(workbench.fields.value)
 }
 
 // --- Bulk import ---

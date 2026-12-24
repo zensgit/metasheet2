@@ -148,7 +148,21 @@ vi.mock('../src/multitable/components/MetaFormView.vue', () => ({ default: stubC
 vi.mock('../src/multitable/components/MetaRecordInspector.vue', () => ({ default: stubComponent('MetaRecordInspector') }))
 vi.mock('../src/multitable/components/MetaCommentsDrawer.vue', () => ({ default: stubComponent('MetaCommentsDrawer') }))
 vi.mock('../src/multitable/components/MetaLinkPicker.vue', () => ({ default: stubComponent('MetaLinkPicker') }))
-vi.mock('../src/multitable/components/MetaFieldManager.vue', () => ({ default: stubComponent('MetaFieldManager') }))
+const fieldManagerProbe = vi.hoisted(() => ({ fields: [] as string[], move: null as null | ((id: string, takePlaceOf: string) => void) }))
+vi.mock('../src/multitable/components/MetaFieldManager.vue', () => ({
+  default: defineComponent({
+    name: 'MetaFieldManager',
+    props: { fields: { type: Array, default: () => [] } },
+    emits: ['update-field'],
+    setup(props, { emit }) {
+      fieldManagerProbe.move = (id, takePlaceOf) => emit('update-field', id, { takePlaceOf })
+      return () => {
+        fieldManagerProbe.fields = (props.fields as Array<{ id: string }>).map((field) => field.id)
+        return h('div', { 'data-stub-MetaFieldManager': 'true' })
+      }
+    },
+  }),
+}))
 vi.mock('../src/multitable/components/MetaKanbanView.vue', () => ({ default: stubComponent('MetaKanbanView') }))
 // MetaGalleryView stub that renders what the workbench hands every in-place-settings view (the active view's id and
 // stored config, the lock hint, the refused-write count) and can emit update-view-config.
@@ -377,6 +391,7 @@ function setup(opts: {
       createField: vi.fn(),
       preparePersonField: vi.fn(),
       updateField: vi.fn(),
+      listFields: vi.fn(async () => ({ fields: FIELDS })),
       deleteField: vi.fn(),
       createView,
       deleteView,
@@ -1378,30 +1393,42 @@ describe('MultitableWorkbench: a column drag that moves the shared field order',
     container = null
     document.body.innerHTML = ''
     showErrorSpy.mockReset()
+    localStorage.removeItem('auth_token')
     useLocale().setLocale('en')
     vi.restoreAllMocks()
   })
 
-  // The sheet's fields as stored; PATCH /fields/:id waits until the test answers it.
-  async function mountDrag() {
-    const env = setup()
-    const stored = [['fld_title', 0], ['fld_key', 1], ['fld_owner', 2]] as Array<[string, number]>
+  const refused = () => Object.assign(new Error('Forbidden'), { status: 403, code: 'FORBIDDEN' })
+  const drag = (fromId: string, toId: string) => gridTableProbe.emitReorder!(fromId, toId)
+
+  // A server that keeps the order of the sheet's fields. PATCH /fields/:id waits until the test answers it: `stores`
+  // says whether the move happened, `error` what the page is told.
+  async function mountDrag(opts: Parameters<typeof setup>[0] = {}) {
+    const env = setup(opts)
+    let stored = FIELDS.map((field) => field.id)
+    const listed = () => stored.map((id, order) => ({ ...FIELDS.find((field) => field.id === id)!, order }))
     const loadView = env.loadView.getMockImplementation()!
-    env.loadView.mockImplementation(async (params) => ({
-      ...await loadView(params),
-      fields: [...stored].sort((a, b) => a[1] - b[1]).map(([id, order]) => ({ ...FIELDS.find((f) => f.id === id)!, order })),
-    }) as never)
-    const answers: Array<(error?: Error) => void> = []
-    workbenchMock.client.updateField.mockImplementation((id: string, { order }: { order: number }) => new Promise<void>((resolve, reject) => {
-      answers.push((error) => {
-        if (error) return reject(error)
-        const current = stored.find(([field]) => field === id)![1]
-        for (const row of stored) {
-          if (row[0] === id) row[1] = order
-          else if (row[1] >= order && row[1] < current) row[1] += 1
-          else if (row[1] > current && row[1] <= order) row[1] -= 1
+    env.loadView.mockImplementation(async (params) => {
+      const fields = listed() // read now, delivered when `loadView` lets go
+      return { ...await loadView(params), fields } as never
+    })
+    const listFields = workbenchMock.client.listFields as ReturnType<typeof vi.fn>
+    listFields.mockImplementation(async () => ({ fields: listed() }))
+    const loadSheetMeta = workbenchMock.loadSheetMeta.getMockImplementation()!
+    workbenchMock.loadSheetMeta.mockImplementation(async () => {
+      workbenchMock.fields.value = listed()
+      return loadSheetMeta()
+    })
+    const answers: Array<(error?: Error, stores?: boolean) => void> = []
+    workbenchMock.client.updateField.mockImplementation((id: string, { takePlaceOf }: { takePlaceOf: string }) => new Promise<void>((resolve, reject) => {
+      answers.push((error, stores = !error) => {
+        if (stores) {
+          const next = [...stored]
+          next.splice(stored.indexOf(takePlaceOf), 0, ...next.splice(stored.indexOf(id), 1))
+          stored = next
         }
-        resolve()
+        if (error) reject(error)
+        else resolve()
       })
     }))
     container = document.createElement('div')
@@ -1411,65 +1438,184 @@ describe('MultitableWorkbench: a column drag that moves the shared field order',
     await flushUi()
     const columns = () => (container!.querySelector('[data-stub-MetaGridTable]') as HTMLElement).dataset.columns
     expect(columns()).toBe('fld_title fld_key fld_owner')
-    const calls = () => workbenchMock.client.updateField.mock.calls as Array<[string, { order: number }]>
-    return { env, answers, columns, calls }
+    const loads = env.loadView.mock.calls.length
+    return {
+      env, answers, columns, listFields,
+      calls: () => workbenchMock.client.updateField.mock.calls as Array<[string, { takePlaceOf: string }]>,
+      /** The page of rows was not read again: paging, ticked rows and the scroll position stay. */
+      expectNoReload: () => expect(env.loadView).toHaveBeenCalledTimes(loads),
+      moveStored: (ids: string[]) => { stored = ids },
+    }
   }
 
-  it('a refused or failed write is reported and the stored order is shown again', async () => {
-    useLocale().setLocale('zh-CN')
-    const { env, answers, columns } = await mountDrag()
-    const loads = env.loadView.mock.calls.length
-    gridTableProbe.emitReorder!('fld_owner', 'fld_title')
+  it('one request names the field it was dropped on, then the stored order is read once', async () => {
+    const { answers, columns, calls, listFields, expectNoReload, moveStored } = await mountDrag()
+    drag('fld_owner', 'fld_title')
     await flushUi()
     expect(columns()).toBe('fld_owner fld_title fld_key')
-    answers[0](new Error('Failed to update field'))
-    await flushUi()
-    expect(showErrorSpy.mock.calls).toEqual([['列顺序未能保存']])
-    expect(env.loadView).toHaveBeenCalledTimes(loads + 1)
-    expect(columns()).toBe('fld_title fld_key fld_owner')
-  })
-
-  it('a second drag waits for the first and starts from the order it left', async () => {
-    const { env, answers, columns, calls } = await mountDrag()
-    const loads = env.loadView.mock.calls.length
-    gridTableProbe.emitReorder!('fld_owner', 'fld_title')
-    gridTableProbe.emitReorder!('fld_key', 'fld_title')
-    await flushUi()
-    expect(calls()).toEqual([['fld_owner', { order: 0 }]])
+    expect(calls()).toEqual([['fld_owner', { takePlaceOf: 'fld_title' }]])
+    expect(listFields).not.toHaveBeenCalled()
+    moveStored(['fld_key', 'fld_title', 'fld_owner']) // another member was faster
     answers[0]()
     await flushUi()
-    expect(calls()).toEqual([['fld_owner', { order: 0 }], ['fld_key', { order: 1 }]])
-    answers[1]()
-    await flushUi()
-    expect(columns()).toBe('fld_owner fld_key fld_title')
-    expect(env.loadView).toHaveBeenCalledTimes(loads) // saved: nothing to read again
-    await realtimeReload()
-    expect(columns()).toBe('fld_owner fld_key fld_title')
+    expect(columns()).toBe('fld_key fld_owner fld_title')
+    expect(listFields.mock.calls).toEqual([['sheet_orders']])
+    expectNoReload()
     expect(showErrorSpy).not.toHaveBeenCalled()
   })
 
-  it('a second drag after a failed first one starts from the stored order', async () => {
-    const { answers, columns, calls } = await mountDrag()
-    gridTableProbe.emitReorder!('fld_owner', 'fld_title')
-    gridTableProbe.emitReorder!('fld_key', 'fld_title')
+  it.each([
+    ['zh-CN', 'refused', '列顺序未能保存'],
+    ['en', 'refused', 'The column order could not be saved'],
+    ['zh-CN', 'unanswered', '未能确认列顺序是否已保存'],
+    ['en', 'unanswered', 'Could not confirm that the column order was saved'],
+  ])('%s: a move that was %s is reported and the stored order is shown', async (locale, how, message) => {
+    useLocale().setLocale(locale as 'en')
+    const { answers, columns, expectNoReload } = await mountDrag()
+    drag('fld_owner', 'fld_title')
     await flushUi()
-    answers[0](new Error('Failed to update field'))
+    // Without an answer the move may have been stored all the same.
+    if (how === 'refused') answers[0](refused())
+    else answers[0](new TypeError('Failed to fetch'), true)
     await flushUi()
-    expect(calls().slice(1)).toEqual([['fld_key', { order: 0 }]])
-    answers[1]()
-    await flushUi()
-    expect(columns()).toBe('fld_key fld_title fld_owner')
-    expect(showErrorSpy).toHaveBeenCalledTimes(1)
+    expect(showErrorSpy.mock.calls).toEqual([[message]])
+    expect(columns()).toBe(how === 'refused' ? 'fld_title fld_key fld_owner' : 'fld_owner fld_title fld_key')
+    expectNoReload()
   })
 
-  it('a reload that read the fields before the order was saved does not stay on screen', async () => {
-    const { answers, columns } = await mountDrag()
-    gridTableProbe.emitReorder!('fld_owner', 'fld_title')
+  it('the fields cannot be read either: a refused move is taken back, a stored one stays', async () => {
+    const { answers, columns, listFields } = await mountDrag()
+    listFields.mockRejectedValue(new Error('offline'))
+    drag('fld_owner', 'fld_title')
     await flushUi()
-    await realtimeReload()
-    expect(columns()).toBe('fld_title fld_key fld_owner')
     answers[0]()
     await flushUi()
     expect(columns()).toBe('fld_owner fld_title fld_key')
+    drag('fld_key', 'fld_owner')
+    await flushUi()
+    answers[1](refused())
+    await flushUi()
+    expect(columns()).toBe('fld_owner fld_title fld_key')
+  })
+
+  it('quick drags are shown at once and sent one after another', async () => {
+    const { answers, columns, calls, listFields } = await mountDrag()
+    drag('fld_owner', 'fld_title')
+    drag('fld_key', 'fld_title')
+    await flushUi()
+    expect(columns()).toBe('fld_owner fld_key fld_title')
+    expect(calls()).toEqual([['fld_owner', { takePlaceOf: 'fld_title' }]])
+    answers[0]()
+    await flushUi()
+    expect(columns()).toBe('fld_owner fld_key fld_title')
+    expect(calls().slice(1)).toEqual([['fld_key', { takePlaceOf: 'fld_title' }]])
+    expect(listFields).not.toHaveBeenCalled()
+    answers[1]()
+    await flushUi()
+    expect(columns()).toBe('fld_owner fld_key fld_title')
+    expect(listFields).toHaveBeenCalledTimes(1)
+    expect(showErrorSpy).not.toHaveBeenCalled()
+  })
+
+  it('a reload already under way that read the old order does not bring it back', async () => {
+    const { env, answers, columns, listFields } = await mountDrag()
+    const release = env.holdLoadsFor('view_grid')
+    void realtimeReload()
+    await flushUi()
+    drag('fld_owner', 'fld_title')
+    await flushUi()
+    answers[0]()
+    await flushUi()
+    expect(listFields).not.toHaveBeenCalled()
+    release()
+    await flushUi(20)
+    expect(columns()).toBe('fld_owner fld_title fld_key')
+    expect(listFields).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['the sheet', 'the account', 'the mode'])('a waiting drag is dropped once %s changed', async (what) => {
+    const { answers, calls, columns } = await mountDrag({ personal: true })
+    drag('fld_owner', 'fld_title')
+    drag('fld_key', 'fld_title')
+    await flushUi()
+    if (what === 'the sheet') workbenchMock.activeSheetId.value = 'sheet_other'
+    if (what === 'the account') localStorage.setItem('auth_token', 'synthetic-session-b')
+    if (what === 'the mode') workbenchMock.personalOverrideViewIds.value = ['view_grid']
+    await flushUi()
+    answers[0]()
+    await flushUi()
+    expect(calls()).toEqual([['fld_owner', { takePlaceOf: 'fld_title' }]])
+    if (what === 'the mode') expect(columns()).toBe('fld_owner fld_title fld_key')
+  })
+
+  it('field manager: a second click on the arrow starts from the order the first one left', async () => {
+    const { answers, columns, calls } = await mountDrag()
+    fieldManagerProbe.move!('fld_owner', 'fld_key')
+    await nextTick()
+    expect(fieldManagerProbe.fields).toEqual(['fld_title', 'fld_owner', 'fld_key'])
+    fieldManagerProbe.move!('fld_owner', 'fld_title')
+    await flushUi()
+    answers[0]()
+    await flushUi()
+    expect(calls()).toEqual([['fld_owner', { takePlaceOf: 'fld_key' }], ['fld_owner', { takePlaceOf: 'fld_title' }]])
+    expect(fieldManagerProbe.fields).toEqual(['fld_owner', 'fld_title', 'fld_key'])
+    answers[1]()
+    await flushUi()
+    expect(fieldManagerProbe.fields).toEqual(['fld_owner', 'fld_title', 'fld_key'])
+    expect(columns()).toBe('fld_owner fld_title fld_key')
+  })
+
+  describe('in personal mode', () => {
+    /** view_other hides 唯一键: two columns. Each PUT of the personal order waits for its answer. */
+    async function mountPersonal() {
+      const page = await mountDrag({ personal: true })
+      const puts: Array<(error?: Error) => void> = []
+      page.env.putPersonalViewConfig.mockImplementation((() => new Promise<void>((resolve, reject) => {
+        puts.push((error) => (error ? reject(error) : resolve()))
+      })) as never)
+      page.env.activeViewId.value = 'view_other'
+      await flushUi()
+      expect(page.columns()).toBe('fld_title fld_owner')
+      return { ...page, puts }
+    }
+
+    it('a drag is saved at once, never waits, and never moves the shared order, not even after a reset to shared', async () => {
+      const { env, puts, columns, calls } = await mountPersonal()
+      drag('fld_owner', 'fld_title')
+      drag('fld_title', 'fld_owner')
+      await flushUi()
+      expect(env.putPersonalViewConfig.mock.calls).toEqual([
+        ['view_other', { fieldOrder: ['fld_owner', 'fld_title'] }],
+        ['view_other', { fieldOrder: ['fld_title', 'fld_owner'] }],
+      ])
+      workbenchMock.personalOverrideViewIds.value = []
+      await flushUi()
+      puts.forEach((answer) => answer())
+      await flushUi()
+      expect(columns()).toBe('fld_title fld_owner')
+      expect(calls()).toEqual([])
+      expect(showErrorSpy).not.toHaveBeenCalled()
+    })
+
+    it('a failure is reported and the last order that was not refused is shown again', async () => {
+      const { puts, columns } = await mountPersonal()
+      drag('fld_owner', 'fld_title')
+      await flushUi()
+      puts[0](refused())
+      await flushUi()
+      expect(columns()).toBe('fld_title fld_owner')
+      expect(showErrorSpy.mock.calls).toEqual([['The column order could not be saved']])
+      // Two in a row, neither saved, answered in either order.
+      for (const [first, second] of [[1, 2], [4, 3]]) {
+        drag('fld_owner', 'fld_title')
+        drag('fld_owner', 'fld_title')
+        await flushUi()
+        puts[first](refused())
+        await flushUi()
+        puts[second](refused())
+        await flushUi()
+        expect(columns()).toBe('fld_title fld_owner')
+      }
+    })
   })
 })
