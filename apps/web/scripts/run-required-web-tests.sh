@@ -2301,6 +2301,7 @@ exec npx vitest run \
   StockPreparationRefreshState \
   StockPreparationReviewOriginContract.spec.ts \
   StockPreparationRouteFailedPlain \
+  StockPreparationRuleMatrix \
   StockPreparationScenarioBAcceptance \
   StockPreparationSnapshotDiffView \
   StockPreparationSourceBinding \
@@ -2310,6 +2311,8 @@ exec npx vitest run \
   StockPreparationUnconfirmableHold \
   StockPreparationUnitConfirmView \
   StockPreparationWorkspace \
+  StockPreparationYidaConnectionReuse \
+  StockPreparationYidaOptions \
   StockPreparationYidaOwnerSend \
   StockPreparationYidaPreview \
   StockPreparationYidaPushHistory \
