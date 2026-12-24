@@ -1315,6 +1315,12 @@ describe('generic workflow member identity displays', () => {
     await flush()
     expect(directory.ensureUserNamesResolved).toHaveBeenCalledWith([knownId, unknownId])
     const save = document.querySelector<HTMLButtonElement>('[data-testid="workflow-links-save"]')!
+    // An unchanged list has nothing to save. Edit it, so that only the unresolved names hold the button.
+    const label = document.querySelector<HTMLInputElement>('[data-testid="workflow-post-name"]')!
+    label.value = 'Renamed office'
+    label.dispatchEvent(new Event('input'))
+    await flush()
+    expect(save.disabled).toBe(true)
     expect(document.body.textContent).toContain('Handler 1 (name unavailable)')
     expectNoMemberIds()
     names[knownId] = 'Resolved colleague'

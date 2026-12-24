@@ -14,7 +14,7 @@
       <template v-if="rowFieldId">
         <label class="meta-steps-preview__field">
           <span>{{ t('search') }}</span>
-          <input v-model="search" type="search" data-steps-preview-search="true" :disabled="running" @keydown.enter.prevent="loadRecords" @change="loadRecords">
+          <input v-model="search" type="search" data-steps-preview-search="true" :disabled="running" @keydown.enter.prevent="loadRecords()" @change="loadRecords()">
         </label>
         <label class="meta-steps-preview__field">
           <span>{{ t('record') }}</span>
@@ -23,6 +23,7 @@
             <option v-for="record in records" :key="record.id" :value="record.id">{{ record.display || t('emptyRecord') }}</option>
           </select>
         </label>
+        <MtButton v-if="moreRecords" data-steps-preview-more="true" :disabled="running || loadingMore" @click="loadRecords(true)">{{ t('moreRecords') }}</MtButton>
       </template>
       <MtButton data-steps-preview-run="true" :disabled="running || !ruleId || (rowFieldId !== null && !recordId)" @click="run">{{ t('run') }}</MtButton>
       <MtButton v-if="running" data-steps-preview-cancel="true" @click="cancel">{{ t('cancel') }}</MtButton>
@@ -80,6 +81,7 @@ const LABELS = {
   record: ['选一行', 'Row'],
   pickRecord: ['请选择', 'Choose'],
   noRecords: ['没有找到', 'Nothing found'],
+  moreRecords: ['更多行', 'More rows'],
   emptyRecord: ['（空）', '(empty)'],
   recordsFailed: ['行列表没有加载出来，请重新查找。', 'The rows could not be loaded. Search again.'],
   run: ['开始预览', 'Preview'],
@@ -127,6 +129,8 @@ const search = ref('')
 const records = shallowRef<Array<{ id: string; display: string }>>([])
 const recordsLoaded = ref(false)
 const recordsFailed = ref(false)
+const moreRecords = ref(false)
+const loadingMore = ref(false)
 const recordId = ref('')
 let recordsTicket = 0
 
@@ -167,20 +171,29 @@ function forget() {
   clear()
 }
 
-async function loadRecords() {
+/** Rows with the same label cannot be told apart by a search, so the list has to go on past its first page. */
+async function loadRecords(more = false) {
   const ticket = ++recordsTicket
-  recordId.value = ''
-  records.value = []
-  recordsLoaded.value = false
+  const shown = more ? records.value : []
+  if (!more) {
+    recordId.value = ''
+    records.value = []
+    recordsLoaded.value = false
+    moreRecords.value = false
+  }
   recordsFailed.value = false
+  loadingMore.value = more
   if (!props.client || !rowFieldId.value) return
   try {
-    const page = await props.client.listRecordSummaries({ sheetId: props.sheetId, displayFieldId: rowFieldId.value, search: search.value.trim() || undefined, limit: 50 })
+    const page = await props.client.listRecordSummaries({ sheetId: props.sheetId, displayFieldId: rowFieldId.value, search: search.value.trim() || undefined, limit: 50, ...(more ? { offset: shown.length } : {}) })
     if (ticket !== recordsTicket) return
-    records.value = page.records.map(({ id, display: label }) => ({ id, display: label }))
+    records.value = [...shown, ...page.records.map(({ id, display: label }) => ({ id, display: label }))]
+    moreRecords.value = page.page.hasMore === true
     recordsLoaded.value = true
   } catch {
     if (ticket === recordsTicket) recordsFailed.value = true
+  } finally {
+    if (ticket === recordsTicket) loadingMore.value = false
   }
 }
 
