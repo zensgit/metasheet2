@@ -37,6 +37,14 @@ export class MaterialRulesHistoryChangedError extends Error {
   }
 }
 
+/** The check that precedes the write could not be answered (network, server busy): nothing was sent. */
+export class MaterialRulesNotSentError extends Error {
+  constructor() {
+    super('The project registration could not be checked; the rules were not sent')
+    this.name = 'MaterialRulesNotSentError'
+  }
+}
+
 export interface MaterialRulesApi {
   read(projectNo: string): Promise<MaterialRulesState>
   history?(current: MaterialRulesState): Promise<MaterialRulesHistoryEntry[]>

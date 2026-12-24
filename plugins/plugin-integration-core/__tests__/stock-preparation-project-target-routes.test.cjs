@@ -561,6 +561,8 @@ for (const [scenario, status, code] of [
   ['source returned a different project', 503, 'STOCK_PREPARATION_PLM_PROJECT_CHECK_FAILED'],
   ['project without material', 422, 'STOCK_PREPARATION_PLM_PROJECT_EMPTY'],
   ['source fails reading material', 503, 'STOCK_PREPARATION_PLM_PROJECT_CHECK_FAILED'],
+  ['assembly without components', 422, 'STOCK_PREPARATION_PLM_PROJECT_INCOMPLETE'],
+  ['assembly whose components cannot be read', 503, 'STOCK_PREPARATION_PLM_PROJECT_CHECK_FAILED'],
 ]) {
   test(`First pull: ${scenario} leaves neither a new sheet nor a registry row`, async () => {
     const h = mountProjectSheetRoutes({ tenantId: TENANT, projectNo: PROJECT })
@@ -575,6 +577,12 @@ for (const [scenario, status, code] of [
       if (scenario === 'project without material' && input.object === 'DN_PDM_OrderDetailInfo') {
         return { records: [], done: true }
       }
+      if (scenario.startsWith('assembly') && input.object === 'DN_PDM_BomHeadInfo') {
+        return { records: [{ part_id: 'PART-SYN', bom_id: 'BOM-SYN', SysVer: 'V1', bom_able: true }], done: true }
+      }
+      if (scenario === 'assembly whose components cannot be read' && input.object === 'DN_PDM_BomDetailsInfo') {
+        throw new Error('synthetic-private-driver-detail')
+      }
       if (scenario === 'source fails reading material' && input.object === 'DN_PDM_PartLibraryInfo') {
         throw new Error('synthetic-private-driver-detail')
       }
@@ -585,7 +593,7 @@ for (const [scenario, status, code] of [
       const response = await createTarget(h.routes, PULLER, requestedProject, { purpose: 'pull' })
       assert.equal(response.statusCode, status, JSON.stringify(response.body))
       assert.equal(response.body.error.code, code)
-      assert.doesNotMatch(JSON.stringify(response.body), /synthetic-private-driver-detail|PATH-SYN|SYN-0001/)
+      assert.doesNotMatch(JSON.stringify(response.body), /synthetic-private-driver-detail|PATH-SYN|SYN-0001|BOM-SYN|PART-SYN/)
       assert.deepEqual(reads[0]?.filters, { FileCode: requestedProject })
       assert.equal(h.provisioning.objects.size, 0)
       assert.ok(!h.provisioning.calls.some(([method]) => method.startsWith('ensure')))

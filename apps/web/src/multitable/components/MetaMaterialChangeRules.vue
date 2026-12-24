@@ -36,11 +36,11 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch } from 'vue'
 import StockPreparationOrderDisposition from '../../components/integration/stockPreparation/StockPreparationOrderDisposition.vue'
-import { createRuleDraftSession, ruleDraftKey } from '../../components/integration/stockPreparation/materialRulesDraft'
+import { createRuleDraftSession, ruleDraftKey, rulesReadInterrupted } from '../../components/integration/stockPreparation/materialRulesDraft'
 import { onAuthPrincipalChange, readAuthSessionSignature } from '../../composables/authPrincipal'
 import { getDefaultIntegrationScope, type IntegrationScope } from '../../services/integration/workbench'
 import { createStockPreparationProjectTargetApi } from '../../services/integration/stockPreparation/projectTarget'
-import { createMaterialRulesApi, type MaterialRulesApi } from '../../services/integration/stockPreparation/materialChangeRules'
+import { createMaterialRulesApi, MaterialRulesNotSentError, type MaterialRulesApi } from '../../services/integration/stockPreparation/materialChangeRules'
 import type { StockPrepMaterialRulesBinding } from '../../services/integration/stockPreparation/refreshChangePlan'
 import { readStockPrepBrowserScope } from '../../utils/stockPrepBrowserScope'
 
@@ -122,7 +122,9 @@ async function resolve() {
         if (!sameOrder(state, binding)) throw new Error('Sheet registration changed')
         return state
       } catch (error) {
-        if (own === generation) reset()
+        // Only an answer about the registration or the access to it retires the editor. A read that failed for a
+        // moment says neither, and must not cost the edits.
+        if (own === generation && !(current() && rulesReadInterrupted(error))) reset()
         throw error
       }
     }
@@ -143,7 +145,9 @@ async function resolve() {
         async save(state, values) {
           // The POST separately fences the targetId and version inside the authorized write.
           if (!sameOrder(state, binding)) throw new Error('Sheet registration changed')
-          const latest = await checkRegistration()
+          const latest = await checkRegistration().catch(error => {
+            throw current() && rulesReadInterrupted(error) ? new MaterialRulesNotSentError() : error
+          })
           if (!latest.canSave) { reset(); throw new Error('Rules editing unavailable') }
           return rules.save(state, values)
         },

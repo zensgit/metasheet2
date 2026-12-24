@@ -553,6 +553,7 @@ import {
 import {
   createStockPreparationProjectTargetApi,
   ensureStockPreparationProjectOverview,
+  isStockPrepProjectSheetsDisabled,
   probeStockPreparationProjectOverviewReadable,
   refreshStockPreparationProjectOverview,
   stockPrepProjectOverviewOpenTarget,
@@ -1125,6 +1126,18 @@ watch([visibleCards, archivedCards, targetRows, () => props.targetApi, () => pro
 }, { flush: 'sync' })
 onBeforeUnmount(() => { sheetAttempt++ })
 
+// No sheet of its own is registered. Where projects have none at all (the site does not use project sheets) the
+// project's page is where it is worked on, as it is for a number typed in that has no row here to open settings from.
+// Anything else stays unverified: a sheet that cannot be read is never replaced by another page.
+async function worksWithoutOwnSheet(no: string, typed: boolean, current: () => boolean): Promise<boolean> {
+  try {
+    const target = await targetApiOf().get?.(no, current)
+    return typed && target?.status === 'absent'
+  } catch (error) {
+    return isStockPrepProjectSheetsDisabled(error)
+  }
+}
+
 async function openSheet(no: string, fromSearch = false) {
   if (!no || openingSheet.value || props.pullingProjectNo || !deferredSession.current()) return
   const attempt = ++sheetAttempt
@@ -1148,6 +1161,8 @@ async function openSheet(no: string, fromSearch = false) {
     if (!current()) return
     if (checked?.sheetId && checked.viewId && (!sheet || checked.sheetId === sheet)) {
       emit('open-multitable', checked)
+    } else if (!row && await worksWithoutOwnSheet(no, fromSearch, current)) {
+      if (current()) emit('open-project', no)
     } else unavailable()
   } catch {
     unavailable()

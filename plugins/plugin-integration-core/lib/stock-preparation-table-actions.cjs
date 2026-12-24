@@ -2815,11 +2815,13 @@ async function checkStockPreparationProjectSource(input) {
     b2aTrialRegistration, b2aSourceObjects, b2aClaimStore: input.b2aClaimStore, b2aNow: input.now,
   })
   if (expansion.status === 'not_found' && !expansion.errors.length) return 'not_found'
-  if (!(expansion.summary.rootMatches > 0) || hasHardApplyBlockingRowErrors(expansion)) return 'failed'
+  if (!(expansion.summary.rootMatches > 0)) return 'failed'
   // The regular preview can route a large BOM to background processing, or refer individual
   // rows for review. Neither is permission to write. A read fault or timeout is never a match.
   if (expansion.errors.length && (!isLargeBomBoundedExpansion(expansion)
     || expansion.errors.some(error => error.type === 'read_time_limit_exceeded'))) return 'failed'
+  // PLM answered, and an assembly in it has no components: trying again changes nothing until PLM is completed.
+  if (hasHardApplyBlockingRowErrors(expansion)) return 'incomplete'
   if (expansion.rows.length > 0) return 'ready'
   return expansion.status === 'expanded' ? 'empty' : 'failed'
 }

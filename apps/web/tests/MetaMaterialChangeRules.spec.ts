@@ -172,6 +172,63 @@ describe('material change rules in sheet settings', () => {
     expect(writes).toEqual([])
   })
 
+  it.each([
+    ['the registry answers 502', registryPath, () => Response.json({ ok: false }, { status: 502 })],
+    ['the rules answer 503', rulesPath, () => Response.json({ ok: false }, { status: 503 })],
+    ['the network is down', registryPath, () => { throw new TypeError('Failed to fetch') }],
+  ])('keeps the edits and can save them again when the check before the write fails for a moment: %s', async (_label, failing, answer) => {
+    mount()
+    await choosePlan()
+    const normal = request.getMockImplementation()!
+    let failures = 1
+    request.mockImplementation(async (path, options) => {
+      if (failures && path.split('?')[0] === failing) { failures -= 1; return answer() }
+      return normal(path, options)
+    })
+    await click('保存')
+    await vi.waitFor(() => expect(host.textContent).toContain('还没有保存'))
+    expect(host.querySelector('[data-testid="stock-prep-rule-name"]')?.getAttribute('value')).toBe('非标设备')
+    expect(writes).toEqual([])
+    await click('保存')
+    await vi.waitFor(() => expect(host.textContent).toContain('订单方案 v5'))
+    expect(host.textContent).not.toContain('还没有保存')
+    expect(writes).toEqual([expect.objectContaining({ expectedVersion: 4, expectedTargetId: registration.targetId })])
+  })
+
+  it('keeps the edits when reading the history fails for a moment', async () => {
+    mount()
+    await choosePlan()
+    request.mockImplementationOnce(async () => Response.json({ ok: false }, { status: 502 }))
+    await click('查看历史方案')
+    await new Promise(resolve => setTimeout(resolve))
+    expect(host.querySelector('[data-testid="stock-prep-rule-name"]')?.getAttribute('value')).toBe('非标设备')
+    await click('保存')
+    await vi.waitFor(() => expect(host.textContent).toContain('订单方案 v5'))
+  })
+
+  it.each([401, 403, 404, 409])('an answer about the access or the registration (%i) before the write still discards the editor', async status => {
+    mount()
+    await choosePlan()
+    request.mockImplementationOnce(async () => Response.json({ ok: false }, { status }))
+    await click('保存')
+    await vi.waitFor(() => expect(host.textContent).toContain('当前无法核实'))
+    expect(host.textContent).not.toContain('订单方案 v4')
+    expect(writes).toEqual([])
+  })
+
+  it('a write whose answer was lost is not offered again as if nothing had been sent', async () => {
+    mount()
+    await choosePlan()
+    const normal = request.getMockImplementation()!
+    request.mockImplementation(async (path, options) => {
+      if (options?.method === 'POST') throw new TypeError('Failed to fetch')
+      return normal(path, options)
+    })
+    await click('保存')
+    await vi.waitFor(() => expect(host.textContent).toContain('保存结果未确认'))
+    expect(host.textContent).not.toContain('还没有保存')
+  })
+
   it('revalidates the sheet before saving and discards an editor whose registration changed', async () => {
     mount()
     await choosePlan()

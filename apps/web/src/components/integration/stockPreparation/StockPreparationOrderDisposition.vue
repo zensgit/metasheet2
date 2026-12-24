@@ -17,6 +17,9 @@
         </button>
       </p>
       <p v-if="compareFailed" role="status">{{ bi('暂时读不到最新方案，本地修改仍保留。', 'Latest plan unavailable. Your edits are still here.') }}</p>
+      <p v-if="notSent && !problem" role="alert">
+        {{ bi('暂时无法核对项目登记，还没有保存。您的修改仍在，请稍后再点保存。', 'The project registration could not be checked, so nothing was saved. Your edits are still here. Try saving again.') }}
+      </p>
       <p v-if="saved" role="status">{{ settingsOnly ? bi('已保存到本订单，将用于后续批次。', 'Order plan saved for future batches.') : bi('已保存到本订单，仅用于变更分级。', 'Order plan saved for classification only.') }}</p>
       <p v-else-if="recovered && !problem && panel?.hasEdits" class="note" role="status">
         {{ bi('已恢复本页未保存的方案草稿。请核对后再保存。', 'Your unsaved plan was restored on this page. Review it before saving.') }}
@@ -58,7 +61,7 @@ import { computed, inject, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { StockPreparationConfirmApiError } from '../../../services/integration/stockPreparation/confirmApi'
 import type { DispositionLevel, DispositionPlan, DispositionRow } from '../../../services/integration/stockPreparation/materialDisposition'
 import { operatorChangeTypes } from '../../../services/integration/stockPreparation/proposalDisposition'
-import { MaterialRulesHistoryChangedError, sameRules, type MaterialChangeRules, type MaterialRulesApi, type MaterialRulesState } from '../../../services/integration/stockPreparation/materialChangeRules'
+import { MaterialRulesHistoryChangedError, MaterialRulesNotSentError, sameRules, type MaterialChangeRules, type MaterialRulesApi, type MaterialRulesState } from '../../../services/integration/stockPreparation/materialChangeRules'
 import type { StockPrepMaterialRulesBinding } from '../../../services/integration/stockPreparation/refreshChangePlan'
 import StockPreparationDispositionPanel from './StockPreparationDispositionPanel.vue'
 import { ruleDraftKey, rulesAccessLost, type RuleEditorDraft } from './materialRulesDraft'
@@ -88,6 +91,7 @@ const recovered = shallowRef<RuleEditorDraft>()
 const loading = ref(false)
 const saving = ref(false)
 const saved = ref(false)
+const notSent = ref(false)
 const comparing = ref(false)
 const compareFailed = ref(false)
 const latest = shallowRef<MaterialRulesState>()
@@ -232,7 +236,7 @@ async function reload() {
   emit('preview', null)
   problem.value = ''
   loading.value = true
-  saving.value = saved.value = false
+  saving.value = saved.value = notSent.value = false
   try {
     const result = await props.api.read(props.binding.projectNo)
     if (ticket === generation && sessionCurrent()) acceptRead(result)
@@ -248,7 +252,7 @@ async function save(rules: MaterialChangeRules) {
   if (!state.value?.canSave || saving.value || problem.value || props.blocked || !sessionCurrent()) return
   const ticket = ++generation
   saving.value = true
-  saved.value = false
+  saved.value = notSent.value = false
   try {
     const result = await props.api.save(state.value, rules)
     if (ticket !== generation || !sessionCurrent()) return
@@ -256,7 +260,9 @@ async function save(rules: MaterialChangeRules) {
     saved.value = accept(result)
   } catch (error) {
     if (ticket !== generation || !sessionCurrent()) return
-    if (rulesAccessLost(error)) invalidate('read', true)
+    // Nothing was sent, so the same save can be made again. After a write whose answer was lost it cannot.
+    if (error instanceof MaterialRulesNotSentError) notSent.value = true
+    else if (rulesAccessLost(error)) invalidate('read', true)
     else invalidate(error instanceof StockPreparationConfirmApiError && error.status === 409 ? 'conflict' : 'save')
   } finally {
     if (ticket === generation) saving.value = false
