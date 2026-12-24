@@ -10,11 +10,12 @@
       </header>
       <div class="workflow-links__body">
         <p>{{ tr('选择本表允许发起的流程。办理人和顺序由流程模板决定，修改关联只影响之后发起的批次。', 'Choose workflows for this sheet. Templates control handlers and order. Changes apply to future batches.') }}</p>
+        <p>{{ tr('关联流程后，新批次改用「发起流程」，不再使用「批次下推与办理设置」里的分组、负责人和结果列。', 'Once a workflow is linked, new batches use Start workflow. The grouping, owner and result columns in Batch workflow settings no longer apply.') }}</p>
         <p v-if="loading" role="status">{{ tr('正在读取关联…', 'Loading links…') }}</p>
         <p v-if="error" role="alert">{{ error }}</p>
         <fieldset v-if="settings" :disabled="saving || loading">
           <div class="workflow-links__row">
-            <select v-model="candidate" data-testid="workflow-link-template" :aria-label="tr('已发布的流程', 'Published workflows')">
+            <select v-model="candidate" data-testid="workflow-link-template" @change="notice = ''" :aria-label="tr('已发布的流程', 'Published workflows')">
               <option value="">{{ tr('选择已发布的流程', 'Choose a published workflow') }}</option>
               <option v-for="item in choices" :key="item.id" :value="item.id">{{ item.name || tr('未命名流程', 'Untitled workflow') }}</option>
             </select>
@@ -28,7 +29,7 @@
             <div class="workflow-links__row">
               <strong>{{ link.name || tr('不可用的流程', 'Unavailable workflow') }}</strong>
               <a v-if="canDesign && !link.unavailable" :href="'/approval-templates/' + encodeURIComponent(link.templateId) + '/edit'" target="_blank" rel="noopener">{{ tr('编辑流程', 'Edit workflow') }}</a>
-              <MtButton size="sm" data-testid="workflow-link-remove" @click="settings.links.splice(i, 1)">{{ tr('移除关联', 'Unlink') }}</MtButton>
+              <MtButton size="sm" data-testid="workflow-link-remove" @click="settings.links.splice(i, 1); notice = ''">{{ tr('移除关联', 'Unlink') }}</MtButton>
             </div>
             <p v-if="link.unavailable" role="alert">{{ tr('请检查发布状态和权限。若流程人员或环节已变化，请先移除关联，再重新添加并配置岗位。', 'Check publication and permissions. If handlers or steps changed, unlink and add the workflow again to reassign roles.') }}</p>
             <template v-else>
@@ -66,10 +67,10 @@
         </fieldset>
       </div>
       <footer>
-        <span v-if="problem">{{ problem }}</span>
+        <span v-if="problem || notice" role="status" data-testid="workflow-links-notice">{{ problem || notice }}</span>
         <MtButton v-if="!settings || error" :disabled="loading || saving" @click="load">{{ tr('重新读取', 'Reload') }}</MtButton>
         <MtButton :disabled="saving" @click="close">{{ tr('取消', 'Cancel') }}</MtButton>
-        <MtButton variant="primary" data-testid="workflow-links-save" :disabled="loading || saving || !settings || !!problem" @click="save">
+        <MtButton variant="primary" data-testid="workflow-links-save" :disabled="loading || saving || !settings || !!problem || (!changed && !candidate)" @click="save">
           {{ tr('保存关联', 'Save links') }}
         </MtButton>
       </footer>
@@ -90,7 +91,7 @@ import { getWorkflowLinks, saveWorkflowLinks, type WorkflowLink, type WorkflowLi
 import { MtButton, MtIconButton } from '../ui'
 
 const props = defineProps<{ sheetId: string; sheetName: string; client: MultitableApiClient; fields: MetaField[] }>()
-const emit = defineEmits<{ (event: 'close'): void; (event: 'saved'): void }>()
+const emit = defineEmits<{ (event: 'close'): void; (event: 'saved', count: number): void }>()
 const { isZh } = useLocale()
 const tr = (zh: string, en: string) => isZh.value ? zh : en
 const { canManageTemplates: canDesign } = useApprovalPermissions()
@@ -98,9 +99,15 @@ const panel = ref<HTMLDialogElement>()
 const loading = ref(false)
 const saving = ref(false)
 const error = ref('')
+const notice = ref('')
 const settings = ref<WorkflowLinkSettings>()
 const templates = shallowRef<MetaApprovalTemplateSummary[]>([])
 const candidate = ref('')
+// What the server sent, before the published versions are read: a version published since then still has to be saved.
+// `unavailable` counts, because unlinking a broken link and adding the workflow again is how it is repaired.
+const baseline = ref('')
+const snapshot = (links: WorkflowLink[]) => JSON.stringify(links.map(({ templateId, definitionId, posts, unavailable }) => ({ templateId, definitionId, posts, unavailable: !!unavailable })))
+const changed = computed(() => !!settings.value && snapshot(settings.value.links) !== baseline.value)
 type Step = { key: string; name: string; users: string[] }
 const nodes = ref(new Map<string, Step[]>())
 const choices = computed(() => templates.value.filter(item => (!item.status || item.status === 'published') && !settings.value?.links.some(link => link.templateId === item.id)))
@@ -174,11 +181,13 @@ async function load() {
   const own = ++generation
   settings.value = undefined
   error.value = ''
+  notice.value = ''
   loading.value = true
   try {
     const data = await getWorkflowLinks(props.sheetId, () => own === generation)
     if (own !== generation) return
     settings.value = data
+    baseline.value = snapshot(data.links)
     await refresh(own)
   } catch {
     if (own === generation) error.value = tr('读取关联流程失败，请检查权限后重试。', 'Cannot read workflow links. Check access and retry.')
@@ -192,6 +201,7 @@ async function refresh(initial?: number | MouseEvent) {
   const own = typeof initial === 'number' ? initial : ++generation
   loading.value = true
   error.value = ''
+  notice.value = ''
   candidate.value = ''
   try {
     const list = await props.client.listApprovalTemplates({ status: 'published', pageSize: 200 })
@@ -205,20 +215,24 @@ async function refresh(initial?: number | MouseEvent) {
   }
 }
 
-async function add() {
+/** True only when the selected workflow is now in the list. */
+async function add(): Promise<boolean> {
   const item = choices.value.find(choice => choice.id === candidate.value)
-  if (!item || !settings.value || loading.value || settings.value.links.length >= 20) return
+  if (!item || !settings.value || loading.value || settings.value.links.length >= 20) return false
   const own = ++generation
   const link = { templateId: item.id, definitionId: '', name: item.name ?? '', posts: [] }
   loading.value = true
   error.value = ''
+  notice.value = ''
   try {
     await inspect(link, own)
-    if (own !== generation) return
+    if (own !== generation) return false
     settings.value.links.push(link)
     candidate.value = ''
+    return true
   } catch {
     if (own === generation) error.value = tr('流程不可用，请刷新后重试。', 'Workflow unavailable. Refresh and retry.')
+    return false
   } finally {
     if (own === generation) loading.value = false
   }
@@ -226,12 +240,30 @@ async function add() {
 
 async function save() {
   if (!settings.value || problem.value || loading.value || saving.value) return
+  // A workflow that is selected but not yet added is what the manager means to link. Saving without it
+  // would report success for a list that does not contain it.
+  if (candidate.value) {
+    const id = candidate.value
+    if (settings.value.links.length >= 20) {
+      notice.value = tr('每张表最多关联 20 个流程，请先移除一个再添加。', 'A sheet can link up to 20 workflows. Unlink one first.')
+      return
+    }
+    if (!await add()) return
+    if (nodes.value.get(id)?.length) {
+      notice.value = tr('已添加，尚未保存。此流程可以按岗位填写原表，请核对岗位设置，再点击「保存关联」。', 'Added but not saved yet. This workflow can fill the sheet by role. Review the role settings, then save again.')
+      return
+    }
+    if (problem.value) return
+  }
+  if (!changed.value) return
   const own = ++generation
   saving.value = true
   error.value = ''
+  notice.value = ''
   try {
+    const { length } = settings.value.links
     await saveWorkflowLinks(props.sheetId, settings.value, () => own === generation)
-    if (own === generation) emit('saved')
+    if (own === generation) emit('saved', length)
   } catch (reason) {
     if (own === generation) error.value = (reason as { status?: number }).status === 409
       ? tr('关联或流程版本已变化，请重新读取后核对。', 'Links or published versions changed. Reload and review.')

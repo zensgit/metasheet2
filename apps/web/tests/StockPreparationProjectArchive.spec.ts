@@ -1,3 +1,4 @@
+import { createRequire } from 'node:module'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, nextTick, ref, type App as VueApp, type Component } from 'vue'
 
@@ -94,6 +95,8 @@ import {
   STOCK_PREP_PROJECT_TARGET_PLAIN,
   STOCK_PREP_SYNC_REASON_PLAIN,
   stockPrepErrorPlain,
+  STOCK_PREP_PILOT_CONDITION_PLAIN,
+  stockPrepPilotConditionPlain,
 } from '../src/services/integration/stockPreparation/plainLanguage'
 import {
   STOCK_PREP_WORKBENCH_CAPABILITIES,
@@ -873,7 +876,9 @@ describe('PB-ALIGN — the pilot status line and 「启用分批拉取试点」 
     const line = testid(root, 'stock-prep-project-pilot-status')!
     expect(line.dataset.pilotEnabled).toBe('false')
     expect(line.dataset.pilotReady).toBe('false')
-    expect(Array.from(root.querySelectorAll('[data-testid="stock-prep-project-pilot-failing"]')).map((node) => node.textContent)).toEqual(['continuation_support_version', 'export_closure_port'])
+    expect(Array.from(root.querySelectorAll('[data-testid="stock-prep-project-pilot-failing"]')).map((node) => node.textContent))
+      .toEqual([STOCK_PREP_PILOT_CONDITION_PLAIN.continuation_support_version.zh, STOCK_PREP_PILOT_CONDITION_PLAIN.export_closure_port.zh])
+    expect(testid(root, 'stock-prep-project-pilot-failing-tech')!.textContent).toContain('continuation_support_version')
     expect(testid(root, 'stock-prep-project-pilot-enable')).toBeNull()
     unmountAll()
     routeBoardApi()
@@ -883,6 +888,55 @@ describe('PB-ALIGN — the pilot status line and 「启用分批拉取试点」 
     expect(testid(absentRoot, 'stock-prep-project-pilot-status')).toBeNull()
     expect(api.getPilot).not.toHaveBeenCalled()
     unmountAll()
+  })
+
+  it('is titled as the button that leads here, and opens the rules of this project', async () => {
+    h.roles = ['admin']
+    h.permissions = ['integration:admin']
+    routeBoardApi()
+    const stages: unknown[][] = []
+    const root = mount(StockPreparationProjectBoardView as Component, { scope: SCOPE, projectNo: PROJECT,
+      projectTargetApi: pilotGatedTargetApi(targetState(), readyPilotState()), onNavigateStage: (...args: unknown[]) => stages.push(args) })
+    await flush()
+    expect(testid(root, 'stock-prep-project-settings-title')!.textContent).toBe('表设置')
+    await press(root, 'stock-prep-project-target-open-rules')
+    expect(stages).toEqual([['material-rules', PROJECT]])
+    unmountAll()
+  })
+
+  it.each(['archived', 'absent'] as const)('offers no rules entry on an %s sheet', async status => {
+    h.roles = ['admin']
+    h.permissions = ['integration:admin']
+    routeBoardApi()
+    const root = mount(StockPreparationProjectBoardView as Component, { scope: SCOPE, projectNo: PROJECT,
+      projectTargetApi: pilotGatedTargetApi({ ...targetState(), status }, readyPilotState()) })
+    await flush()
+    expect(testid(root, 'stock-prep-project-target-open-rules')).toBeNull()
+    unmountAll()
+  })
+
+  it('offers no rules entry to a caller without the pull right', async () => {
+    h.roles = []
+    h.permissions = ['stock-prep:read', 'stock-prep:operate']
+    routeBoardApi()
+    const root = mount(StockPreparationProjectBoardView as Component, { scope: SCOPE, projectNo: PROJECT,
+      projectTargetApi: pilotGatedTargetApi(targetState(), readyPilotState()) })
+    await flush()
+    expect(testid(root, 'stock-prep-project-target-status')).not.toBeNull()
+    expect(testid(root, 'stock-prep-project-target-open-rules')).toBeNull()
+    unmountAll()
+  })
+})
+
+describe('pilot conditions in plain language', () => {
+  it('has a sentence in both languages for every id the server can send, and no other', () => {
+    const server = createRequire(import.meta.url)('../../../plugins/plugin-integration-core/lib/stock-preparation-pilot-readiness.cjs') as { PILOT_READINESS_CHECK_IDS: string[] }
+    expect(Object.keys(STOCK_PREP_PILOT_CONDITION_PLAIN).sort()).toEqual([...server.PILOT_READINESS_CHECK_IDS].sort())
+    for (const { zh, en } of Object.values(STOCK_PREP_PILOT_CONDITION_PLAIN)) {
+      expect(zh).toMatch(/[\u4e00-\u9fff]/)
+      expect(en).not.toMatch(/_|[\u4e00-\u9fff]/)
+    }
+    expect(stockPrepPilotConditionPlain('from_a_newer_server')).toMatchObject({ zh: '其他启用条件', known: false })
   })
 })
 
@@ -971,7 +1025,9 @@ describe('PB-FLOW — 「启用分批拉取试点」: typed confirmation, the ro
     expect(result.dataset.result).toBe('refused')
     expect(result.textContent).toContain(stockPrepErrorPlain('STOCK_PREP_PILOT_NOT_READY').zh)
     expect(result.textContent).toContain('STOCK_PREP_PILOT_NOT_READY')
-    expect(Array.from(root.querySelectorAll('[data-testid="stock-prep-project-pilot-refused-failing"]')).map((node) => node.textContent)).toEqual(['continuation_support_version'])
+    expect(Array.from(root.querySelectorAll('[data-testid="stock-prep-project-pilot-refused-failing"]')).map((node) => node.textContent))
+      .toEqual([STOCK_PREP_PILOT_CONDITION_PLAIN.continuation_support_version.zh])
+    expect(testid(root, 'stock-prep-project-pilot-refused-failing-tech')!.textContent).toContain('continuation_support_version')
     expect(testid(root, 'stock-prep-project-pilot-status')!.dataset.pilotEnabled).toBe('false')
     unmountAll()
   })

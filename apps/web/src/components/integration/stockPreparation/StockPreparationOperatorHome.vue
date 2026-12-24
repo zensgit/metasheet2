@@ -184,7 +184,7 @@
               {{ bi('这台电脑上次打开时的状态', 'As last known on this computer') }}
             </p>
             <p v-else-if="card.posture.key === 'unknown'" class="sp-home__card-note">
-              {{ bi('可在此表设置中核对进度', 'Check progress in sheet settings') }}
+              {{ bi('可在表设置中核对进度', 'Check progress in sheet settings') }}
             </p>
             <p
               v-if="workNote(card)" class="sp-home__card-note"
@@ -220,7 +220,7 @@
               data-testid="stock-prep-operator-home-card-open"
               @click="emit('open-project', card.projectNo)"
             >
-              {{ bi('此表设置', 'Sheet settings') }}
+              {{ bi('表设置', 'Sheet settings') }}
             </button>
             <button
               v-if="offersDeferredLookup(card)" type="button" class="sp-home__card-open"
@@ -344,7 +344,7 @@
             data-testid="stock-prep-operator-home-archived-open"
             @click="emit('open-project', card.projectNo)"
           >
-            {{ bi('此表设置', 'Sheet settings') }}
+            {{ bi('表设置', 'Sheet settings') }}
           </button>
           <p
             v-if="missingSheet === card.projectNo" class="sp-home__card-notice sp-home__card-notice--error"
@@ -461,7 +461,7 @@
       </div>
       <details class="sp-home__quick-open" data-testid="stock-prep-operator-home-quick-open">
         <summary>{{ bi('列表说明', 'About this list') }}</summary>
-        <p>{{ bi('点击项目名称、项目号或「打开表格」进入备料表。通过「此表设置」查看项目进度和配置。', 'Select a project name, number or Open table to view its sheet. Use Sheet settings for project progress and options.') }}</p>
+        <p>{{ bi('点击项目名称、项目号或「打开表格」进入备料表。通过「表设置」查看项目进度和配置。', 'Select a project name, number or Open table to view its sheet. Use Sheet settings for project progress and options.') }}</p>
         <h3 class="sp-home__quick-open-title">{{ canPull ? bi('拉一个新项目', 'Pull a new project in') : bi('打开一个项目', 'Open a project') }}</h3>
         <p class="sp-home__quick-open-hint" data-testid="stock-prep-operator-home-quick-open-hint">
           <template v-if="projectTargets">{{ bi(oneSheetPerProject.zhNext ?? '', oneSheetPerProject.enNext ?? '') }}</template>
@@ -1107,7 +1107,7 @@ const visibleCards = computed(() => {
 const openingSheet = ref('')
 const missingSheet = ref('')
 const sheetUnavailable = computed(() => bi(
-  '暂时无法打开表格。请在「此表设置」中核对是否已建表及访问权限。',
+  '暂时无法打开表格。请在「表设置」中核对是否已建表及访问权限。',
   'Cannot open this table. Check the sheet and your access in Sheet settings.',
 ))
 function sheetLinkLabel(card: StockPrepHomeCard) {
@@ -1691,6 +1691,7 @@ async function exportCard(projectNo: string): Promise<void> {
 .sp-home__footer summary:is(:hover, :focus-visible) { color: var(--blue); }
 .sp-home__footer details[open] > :not(summary) { line-height: 1.65; }
 .sp-home__export-dialog {
+  margin: auto;
   width: min(370px, 82vw);
   border-radius: 16px;
   border: 1px solid var(--line);

@@ -118,6 +118,10 @@ export interface YidaHistoryItem {
   readonly changes: readonly Readonly<{ fieldId: string; before: HistoryCell; after: HistoryCell }>[]
   readonly reviewToken: string | null
   readonly reviewedAt: string | null
+  /** Only on a prepared delivery. Locates its authorization; never proves that a retry is allowed. */
+  readonly grantId?: string
+  /** The row or the target's filter changed after the authorization, so the server will refuse its retry. */
+  readonly sourceChanged?: true
 }
 export interface YidaOwnerObservation {
   /** Present only when the server has proof that a prepared delivery failed before creation. */
@@ -260,12 +264,15 @@ function historyCell(value: unknown): HistoryCell {
 }
 function historyItem(value: unknown, version: number): YidaHistoryItem {
   const row = object(value, ['recordId', 'sourceKind', 'ledgerId', 'status', 'updatedAt', 'settingVersion', 'comparison',
-    'changes', 'reviewToken', 'reviewedAt'])
+    'changes', 'reviewToken', 'reviewedAt'], ['grantId', 'sourceChanged'])
+  const located = Object.prototype.hasOwnProperty.call(row, 'grantId')
+  const moved = Object.prototype.hasOwnProperty.call(row, 'sourceChanged')
   const { status, comparison, sourceKind } = row
   if (sourceKind !== 'sheet' && (sourceKind !== 'plm' || status === 'filtered')) invalid()
   if (typeof status !== 'string' || ![...deliveryStates, 'reconciled_existing', 'unsubmitted', 'filtered'].includes(status)
     || typeof comparison !== 'string' || !['none', 'unchanged', 'changed', 'reviewed', 'unavailable'].includes(comparison)
-    || !Array.isArray(row.changes) || row.changes.length > 64) invalid()
+    || !Array.isArray(row.changes) || row.changes.length > 64 || (located && status !== 'prepared')
+    || (moved && (!located || row.sourceChanged !== true))) invalid()
   const noDelivery = status === 'unsubmitted' || status === 'filtered'
   const reviewed = comparison === 'reviewed'
   const reviewable = status === 'acknowledged' && comparison === 'changed'
@@ -282,7 +289,8 @@ function historyItem(value: unknown, version: number): YidaHistoryItem {
     status: status as YidaHistoryItem['status'], updatedAt: noDelivery ? null : historyTime(row.updatedAt),
     settingVersion: integer(row.settingVersion, 1, version), comparison: comparison as YidaHistoryItem['comparison'],
     changes: Object.freeze(changes), reviewToken: reviewable ? digest(row.reviewToken) : null,
-    reviewedAt: reviewed ? historyTime(row.reviewedAt) : null })
+    reviewedAt: reviewed ? historyTime(row.reviewedAt) : null, ...(located ? { grantId: uuid(row.grantId) } : {}),
+    ...(moved ? { sourceChanged: true as const } : {}) })
 }
 function sheetSource(value: unknown): YidaOwnerSheetSource {
   const row = object(value, ['kind', 'sheetId', 'columns'], ['viewId'])
@@ -419,7 +427,7 @@ export function createYidaOwnerClient(options: { onInvalidated?: (code?: string)
   window.addEventListener('storage', onStorage)
   window.addEventListener('focus', checkSession)
   const assertSession = () => { checkSession(); if (disposed) throw new YidaOwnerClientError('YIDA_OWNER_SESSION_CHANGED') }
-  async function request<T>(path: string, method: 'GET' | 'POST', status: number, parse: (value: unknown) => T, body?: unknown, signal?: AbortSignal, timeoutMs = requestTimeoutMs): Promise<T> {
+  async function request<T>(path: string, method: 'GET' | 'POST', status: number, parse: (value: unknown) => T, body?: unknown, signal?: AbortSignal, timeoutMs = requestTimeoutMs, extraHeaders: Record<string, string> = {}): Promise<T> {
     assertSession()
     const controller = new AbortController()
     const abort = () => controller.abort()
@@ -434,7 +442,7 @@ export function createYidaOwnerClient(options: { onInvalidated?: (code?: string)
       try {
         response = await fetch(`${prefix}${path}`, { method, credentials: 'omit', mode: 'same-origin', redirect: 'error', cache: 'no-store',
           referrerPolicy: 'no-referrer', signal: controller.signal,
-          headers: { Accept: 'application/json', Authorization: `Bearer ${token}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+          headers: { Accept: 'application/json', Authorization: `Bearer ${token}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...extraHeaders },
           ...(body === undefined ? {} : { body: JSON.stringify(body) }),
         })
       } catch { current(); throw new YidaOwnerClientError('YIDA_OWNER_UNAVAILABLE') }
@@ -575,7 +583,7 @@ export function createYidaOwnerClient(options: { onInvalidated?: (code?: string)
         })
         if (records.size !== body.recordIds.length) invalid()
         return Object.freeze(items)
-      }, body, signal)
+      }, body, signal, requestTimeoutMs, { 'X-MetaSheet-Yida-History-Version': '2' })
     },
     reviewChange(input: HistoryReview, signal?: AbortSignal): Promise<YidaHistoryItem> {
       const body = checkedInput(() => {
