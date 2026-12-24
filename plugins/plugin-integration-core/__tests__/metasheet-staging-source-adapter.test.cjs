@@ -321,6 +321,19 @@ const readTests = {
     await refusal(readWorld({ port: hiddenName, object: { fieldIdMap: { code: 'fld_code' }, fieldDetails: [{ id: 'code' }, { id: 'fld_name' }] } }).read())
     await refusal(readWorld({ port: hiddenName, object: { fieldIdMap: { code: 'fld_code', fld_name: 'fld_name' }, fieldDetails: [{ id: 'code' }] } }).read())
   },
+  async 'a hidden column the config names is refused on the column list, before the row query: no row carries its key, or there is no row'() {
+    const port = sheetReadPort({ readableFieldIds: ['fld_code', 'fld_quantity'], hiddenFieldIds: ['fld_name'] })
+    for (const rows of [[{ id: 'r1', sheetId: 'sheet_materials', version: 1, data: { fld_code: 'MAT-001' } }], []]) {
+      const world = readWorld({ port, rows })
+      await refusal(world.read())
+      assert.deepEqual(world.calls, [])
+    }
+    // Named by the id map the host resolves for the project.
+    const { context, calls } = createContext({ port, provisioning: { async resolveFieldIds() { return { name: 'fld_name' } } } })
+    const adapter = createMetaSheetStagingSourceAdapter({ system: createSystem({ projectId: 'default:integration-core' }), context, operatorId })
+    await refusal(adapter.read({ object: 'standard_materials', limit: 10 }))
+    assert.deepEqual(calls, [])
+  },
   async 'a hidden column the config does not name: left out, the read goes on'() {
     const rows = [{ id: 'r1', sheetId: 'sheet_materials', version: 1, data: { fld_code: 'MAT-001', fld_other: 'not for this reader' } }]
     const page = await readWorld({ rows, port: sheetReadPort({ ...READABLE, hiddenFieldIds: ['fld_other'] }) }).read()
