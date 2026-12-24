@@ -946,6 +946,14 @@ describeIfDatabase('draft attachments are bound to the record they are saved int
       expect((await remove(file, record)).status).toBe(200)
       expect((await stored(record)).files).toEqual([])
       expect(await onDisk(file)).toBe(false)
+
+      // The way out the project deletion of stock preparation names for a file a deleted row holds (it refuses
+      // while such a file is not purged): the file is purged now, and the row, deleted again, lists none.
+      const purged = await q('SELECT blob_purged_at FROM multitable_attachments WHERE id = $1 AND deleted_at IS NOT NULL', [file])
+      expect((purged.rows[0] as { blob_purged_at: unknown } | undefined)?.blob_purged_at).not.toBeNull()
+      expect((await request(app).delete(`/api/multitable/records/${record}`)).status).toBe(200)
+      const snapshots = await q('SELECT data FROM meta_records_trash WHERE record_id = $1', [record])
+      expect(snapshots.rows.map((row) => (row as { data: Record<string, unknown> }).data[FLD_FILES])).toEqual([[]])
     })
 
     test('the draft sweep removes a stored file only after its tombstone is committed, and comes back to one it could not remove', async () => {
