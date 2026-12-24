@@ -2220,6 +2220,9 @@ const {
 } = require('./connection-call-admission.cjs')
 const { connectionOwnerIdFor, resolveReadPrincipal } = require('./connection-read-principal.cjs')
 const CONFIGURED_READ_SLOTS = Symbol.for('metasheet.integration-core.configured-read-slots')
+// How long a scheduled read waits for the read before it. Nobody is there to try again, and rules on the same clock
+// minute meet at one connection; a person's preview is told at once instead.
+const CONFIGURED_READ_WAIT_MS = 60_000
 const GOVERNED_CONFIGURED_READ_OPTION_KEYS = Object.freeze(['signal', 'checkpoint', 'readPurpose', 'readRun', 'rowCap', 'grantId'])
 const GOVERNED_CONFIGURED_READ_REQUEST_KEYS = Object.freeze(['configId', 'workspaceId', 'inputs', 'rowSource'])
 
@@ -9422,9 +9425,26 @@ function requireStockPreparationAudit() {
       throw new HttpRouteError(400, 'READ_SOURCE_READ_CONTRACT_INVALID', 'configured read request is invalid', { reason: error && typeof error.reason === 'string' ? error.reason : 'invalid' })
     }
     if (automation && automation.readRun) {
-      return await withConfiguredReadSlot(scopedInput(req).tenantId, row.systemId, (track) => executeRow(track))
+      return await withConfiguredReadSlot(scopedInput(req).tenantId, row.systemId, async (track, waited) => {
+        if (waited) await assertApprovedConfigUnchanged()
+        return executeRow(track)
+      }, automation.readRun.attended ? null : { signal: governedEntry && governedEntry.signal })
     }
     return await executeRow(null)
+
+    // The approval was read before the wait; it may have been withdrawn during it. Credential, connection state and
+    // sharing are read after the wait anyway (executeRow).
+    async function assertApprovedConfigUnchanged() {
+      let current
+      try {
+        current = await readSourceConfigs.getForRuntime(scopedInput(req, { id: configId, ...workspaceHint }))
+      } catch (error) {
+        throw mapReadSourceConfigError(error)
+      }
+      if (current.systemId !== row.systemId || JSON.stringify(current.config) !== JSON.stringify(row.config)) {
+        throw new HttpRouteError(409, 'CONFIGURED_READ_GRANT_CHANGED', 'the approved configuration changed while the read waited')
+      }
+    }
 
     async function executeRow(trackAdapter) {
       if (governedEntry) await passGovernedCheckpoint(governedEntry, 'load')
@@ -9500,14 +9520,25 @@ function requireStockPreparationAudit() {
   // when the read's own timeout answers: the timeout does not stop the underlying request. In-process only —
   // the deployment is a single fork. Process-wide, because a plugin reload purges this module while a request
   // it started may still be running at the source.
-  const configuredReadSlots = (globalThis[CONFIGURED_READ_SLOTS] ??= new Set())
-  async function withConfiguredReadSlot(tenantId, systemId, run) {
+  // `wait` = null: a taken slot refuses at once. Otherwise the read queues, first come first served, until its turn,
+  // CONFIGURED_READ_WAIT_MS or its own stop. A taken slot holds the turns of those waiting for it.
+  const configuredReadSlots = (globalThis[CONFIGURED_READ_SLOTS] ??= new Map())
+  async function withConfiguredReadSlot(tenantId, systemId, run, wait) {
     const slot = JSON.stringify([tenantId, systemId])
-    if (configuredReadSlots.has(slot)) {
-      throw new HttpRouteError(409, 'CONFIGURED_READ_BUSY', 'a read of this system is already in progress')
+    const waiting = configuredReadSlots.get(slot)
+    if (waiting) {
+      if (!wait || !await turnInConfiguredReadSlot(waiting, wait.signal)) {
+        throw new HttpRouteError(409, 'CONFIGURED_READ_BUSY', 'a read of this system is already in progress')
+      }
+    } else {
+      configuredReadSlots.set(slot, [])
     }
-    configuredReadSlots.add(slot)
-    const release = () => { configuredReadSlots.delete(slot) }
+    // The slot passes straight to the next one waiting, so that no other read slips in between.
+    const release = () => {
+      const next = configuredReadSlots.get(slot).shift()
+      if (next) next()
+      else configuredReadSlots.delete(slot)
+    }
     let sourceCall = null
     // The executor's whole use of an adapter is `read`.
     const track = (adapter) => ({
@@ -9517,11 +9548,36 @@ function requireStockPreparationAudit() {
       },
     })
     try {
-      return await run(track)
+      return await run(track, waiting !== undefined)
     } finally {
       if (sourceCall) sourceCall.then(release, release)
       else release()
     }
+  }
+
+  /** True once the slot is this read's; false when the wait ran out. A stopped caller gets its own abort error. */
+  async function turnInConfiguredReadSlot(waiting, signal) {
+    // Joins in the same turn of the event loop that saw the slot taken: after an await it could be free already.
+    const turn = await new Promise((resolve) => {
+      const settle = (mine) => {
+        clearTimeout(timer)
+        if (signal) signal.removeEventListener('abort', giveUp)
+        resolve(mine)
+      }
+      const take = () => settle(true)
+      const giveUp = () => {
+        const at = waiting.indexOf(take)
+        if (at < 0) return
+        waiting.splice(at, 1)
+        settle(false)
+      }
+      const timer = setTimeout(giveUp, CONFIGURED_READ_WAIT_MS)
+      waiting.push(take)
+      if (signal && signal.aborted) giveUp()
+      else if (signal) signal.addEventListener('abort', giveUp, { once: true })
+    })
+    if (!turn && signal) await passGovernedCheckpoint({ signal }, 'load')
+    return turn
   }
 
   // The B2a fence for an automation read, ahead of the credential load. Dormant deployment: null, no extra read.
