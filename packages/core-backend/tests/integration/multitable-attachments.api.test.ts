@@ -85,6 +85,18 @@ async function createApp(args: {
   return { app, mockPool, publishSpy, downloadSpy }
 }
 
+/**
+ * The statements of the delete route's per-subject field gate (the one PATCH /records/:recordId has): the sheet
+ * has one attachment field, and no rule narrows it for anyone.
+ */
+function fieldGateRows(sql: string): { rows: unknown[] } | null {
+  if (sql.includes('SELECT id, name, type, property, "order" FROM meta_fields WHERE sheet_id = $1')) {
+    return { rows: [{ id: 'fld_files', name: 'Files', type: 'attachment', property: {}, order: 1 }] }
+  }
+  if (sql.includes('FROM field_permissions')) return { rows: [] }
+  return null
+}
+
 describe('Multitable attachment API', () => {
   afterEach(() => {
     vi.restoreAllMocks()
@@ -687,6 +699,8 @@ describe('Multitable attachment API', () => {
           }
           // A: approval-projection read-guard lookup — no projection sheet in this test
           if (/FROM meta_sheets WHERE id = ANY[\s\S]*base_id/i.test(sql)) return { rows: [] }
+          const fieldGate = fieldGateRows(sql)
+          if (fieldGate) return fieldGate
           throw new Error(`Unhandled SQL in test: ${sql}`)
         },
       })
@@ -817,6 +831,8 @@ describe('Multitable attachment API', () => {
           }
           // A: approval-projection read-guard lookup — no projection sheet in this test
           if (/FROM meta_sheets WHERE id = ANY[\s\S]*base_id/i.test(sql)) return { rows: [] }
+          const fieldGate = fieldGateRows(sql)
+          if (fieldGate) return fieldGate
           throw new Error(`Unhandled SQL in test: ${sql}`)
         },
       })
@@ -897,6 +913,8 @@ describe('Multitable attachment API', () => {
           }
           // A: approval-projection read-guard lookup — no projection sheet in this test
           if (/FROM meta_sheets WHERE id = ANY[\s\S]*base_id/i.test(sql)) return { rows: [] }
+          const fieldGate = fieldGateRows(sql)
+          if (fieldGate) return fieldGate
           throw new Error(`Unhandled SQL in test: ${sql}`)
         },
       })
@@ -946,6 +964,8 @@ describe('Multitable attachment API', () => {
           }
           // A: approval-projection read-guard lookup — no projection sheet in this test
           if (/FROM meta_sheets WHERE id = ANY[\s\S]*base_id/i.test(sql)) return { rows: [] }
+          const fieldGate = fieldGateRows(sql)
+          if (fieldGate) return fieldGate
           throw new Error(`Unhandled SQL in test: ${sql}`)
         },
       })

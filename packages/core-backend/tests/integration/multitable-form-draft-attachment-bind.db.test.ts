@@ -160,6 +160,7 @@ describeIfDatabase('draft attachments are bound to the record they are saved int
 
   afterAll(async () => {
     await q('DELETE FROM spreadsheet_permissions WHERE sheet_id = $1', [SHEET]).catch(() => {})
+    await q('DELETE FROM field_permissions WHERE sheet_id = $1', [SHEET]).catch(() => {})
     await q('DELETE FROM meta_records_trash WHERE sheet_id = $1', [SHEET]).catch(() => {})
     await q('DELETE FROM multitable_attachments WHERE sheet_id = $1', [SHEET]).catch(() => {})
     await q('DELETE FROM meta_record_revisions WHERE sheet_id = $1', [SHEET]).catch(() => {})
@@ -447,6 +448,48 @@ describeIfDatabase('draft attachments are bound to the record they are saved int
       asUser(MEMBER)
       await setFiles(original, [pending])
       expect(await attachmentRow(pending)).toMatchObject({ record_id: original, deleted_at: null })
+    })
+
+    test('a column the caller may not write: the removal is refused like the PATCH, and tells nothing more', async () => {
+      const { original, copy, files: [file] } = await originalAndCopy()
+      const unchanged = async () => {
+        expect((await stored(original)).files).toEqual([file])
+        expect((await stored(copy)).files).toEqual([file])
+        expect(await attachmentRow(file)).toMatchObject({ record_id: original, deleted_at: null })
+        expect(await onDisk(file)).toBe(true)
+      }
+      const rule = (visible: boolean, readOnly: boolean) => q(
+        `INSERT INTO field_permissions (sheet_id, field_id, subject_type, subject_id, visible, read_only)
+         VALUES ($1, $2, 'user', $3, $4, $5)
+         ON CONFLICT (sheet_id, field_id, subject_type, subject_id) DO UPDATE SET visible = EXCLUDED.visible, read_only = EXCLUDED.read_only`,
+        [SHEET, FLD_FILES, OTHER, visible, readOnly],
+      )
+
+      try {
+        asUser(OTHER)
+        // Read-only for this member, then hidden from them.
+        for (const [visible, readOnly] of [[true, true], [false, false]] as const) {
+          await rule(visible, readOnly)
+          const patched = await request(app).patch(`/api/multitable/records/${copy}`).send({ sheetId: SHEET, data: { [FLD_FILES]: [] } })
+          expect(patched.status, JSON.stringify(patched.body)).toBe(403)
+
+          // Whatever record is named, one that does not exist too: the same answer, without the column's id.
+          const answers = [await remove(file, copy), await remove(file, original), await remove(file), await remove(file, `rec_o2bind_absent_${TS}`)]
+          for (const res of answers) {
+            expect(res.status, JSON.stringify(res.body)).toBe(403)
+            expect(res.body).toEqual(answers[0].body)
+            expect(JSON.stringify(res.body)).not.toContain(FLD_FILES)
+          }
+          await unchanged()
+        }
+      } finally {
+        await q('DELETE FROM field_permissions WHERE sheet_id = $1', [SHEET])
+      }
+
+      // Without the rule the same member removes the file from the copy.
+      expect((await remove(file, copy)).status).toBe(200)
+      expect((await stored(copy)).files).toEqual([])
+      expect((await stored(original)).files).toEqual([file])
     })
 
     test('a caller cannot destroy another member\'s file by listing it in two records of their own', async () => {

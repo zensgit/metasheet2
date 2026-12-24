@@ -22849,6 +22849,19 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         return sendSheetNotLive(res, sheetCapabilities.sheetLiveness)
       }
       if (!sheetCapabilities.capabilities.canEditRecord) return sendForbidden(res)
+      // The per-subject field gate of PATCH /records/:recordId, from the same factory (buildRecordPatchContext,
+      // isFieldWriteForbidden): removing a file empties a cell of its field, and takes the file from every record
+      // that lists it. PATCH refused a column that is read-only for the caller or hidden from them; this did not.
+      // As there, before any record is looked up, so a record's existence is not told either; and without the
+      // field's id, which the caller did not send.
+      if (attachmentRow.fieldId) {
+        const patchContext = await buildRecordPatchContext(
+          req, pool.query.bind(pool), attachmentRow.sheetId, access, sheetCapabilities.capabilities,
+        )
+        if (!patchContext || isFieldWriteForbidden(patchContext.fieldPermissions[attachmentRow.fieldId])) {
+          return sendForbidden(res, 'Attachment field is not writable for this user')
+        }
+      }
       const draftDeletable = ensureRecordWriteAllowed(
         sheetCapabilities.capabilities,
         sheetCapabilities.sheetScope,
