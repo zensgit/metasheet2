@@ -272,6 +272,40 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
       expect(find('sp-push-history-panel')).toBeNull()
       expect(sent('/submissions')).toEqual([])
     })
+    it('retries a failed delivery from the records only while sending is on, and holds the dialog until it settles', async () => {
+      availableRows.value = [visibleRows[0]]
+      const scope = { sheetId: 'sheet1', targetRef: id(1), version: 1 }, grantId = id(51), ledgerId = id(41)
+      const failed = { recordId: 'record1', sourceKind: 'plm', status: 'prepared', ledgerId, updatedAt: '2026-12-24T08:00:00.000Z',
+        settingVersion: 1, comparison: 'none', changes: [], reviewToken: null, reviewedAt: null, grantId }
+      const expiresAt = Date.now() + 600000
+      const observed = { retryAvailable: true, delivery: { id: ledgerId, status: 'prepared', durable: true },
+        approval: { grantId, operationId: id(52), rowKey: id(53), targetRef: id(1), approvedAt: expiresAt - 900000, expiresAt,
+          maxAttempts: 1, remainingAttempts: 0, status: 'admitted', revoked: false, admissionId: id(54), ledgerId,
+          canSend: false, externalWriteAttempted: false } }
+      await mount({ sendEnabled: false })
+      await menu([setting(1)])
+      fetchSpy.mockResolvedValueOnce(ok({ ...scope, items: [failed] }))
+      await click('sp-push-history')
+      expect(q('sp-push-history-panel').textContent).toContain('发送开关未开启，不能重试')
+      expect(find('sp-history-retry-check')).toBeNull()
+      app.unmount()
+      await mount()
+      await menu([setting(1)])
+      fetchSpy.mockResolvedValueOnce(ok({ ...scope, items: [failed] }))
+      await click('sp-push-history')
+      fetchSpy.mockResolvedValueOnce(ok(observed))
+      await click('sp-history-retry-check')
+      await click('sp-history-retry-confirm')
+      let lose!: (reason: Error) => void
+      fetchSpy.mockImplementationOnce(() => new Promise((_, reject) => { lose = reject }))
+        .mockRejectedValueOnce(new TypeError('offline'))
+      await click('sp-history-retry')
+      expect(q('sp-target-close').disabled).toBe(true)
+      lose(new TypeError('offline'))
+      await flush()
+      expect(q('sp-target-close').disabled).toBe(false)
+      expect(sent('/submissions/retry')).toHaveLength(1)
+    })
     it('hides retained labels and payloads after denied history, without losing revocation or retrying the read', async () => {
       availableRows.value = visibleRows
       await open([1]); await prepare([1]); await approve(1)
@@ -507,6 +541,40 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
     expect(q('sp-target-mapping-2').textContent).toContain('待办记录')
     expect(sent('/submissions')).toEqual([])
   })
+  describe('a refused save', () => {
+    async function refuse(code: string, status: number) {
+      await open([1, 2], [1, 2])
+      fetchSpy.mockResolvedValueOnce(ok({ connections: [connection] }))
+      await click('sp-target-edit-2')
+      await readForm(2)
+      await click('sp-target-confirm')
+      fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({ ok: false, error: { code } }), { status, headers: { 'content-type': 'application/json' } }))
+      await click('sp-target-save')
+    }
+    it.each([
+      ['YIDA_INITIALIZATION_CONFLICT', 409, '登记此目标时不一致'],
+      ['YIDA_INITIALIZATION_FORM_READ_REQUIRED', 409, '重新读取表单字段'],
+      ['YIDA_INITIALIZATION_CONNECTION_REVOKED', 409, '换一个可用的连接'],
+      ['YIDA_INITIALIZATION_APP_MISMATCH', 409, '另一个宜搭应用'],
+      ['YIDA_INITIALIZATION_INPUT', 400, '不符合要求'],
+      ['YIDA_INITIALIZATION_UNAVAILABLE', 503, '未确认配置保存结果'],
+    ])('%s: says what to do beside the save button and moves focus there', async (code, status, text) => {
+      await refuse(code, status)
+      const note = q('sp-target-error')
+      expect(note.textContent).toContain(text)
+      expect(document.activeElement).toBe(note)
+      expect(note.nextElementSibling?.contains(q('sp-target-save'))).toBe(true)
+      expect(note.nextElementSibling?.textContent).toContain('重新勾选确认')
+      expect(q('sp-target-save').disabled).toBe(true)
+    })
+    it('closes the window on a denied save, but leaves the reason until it is dismissed', async () => {
+      await refuse('YIDA_INITIALIZATION_DENIED', 403)
+      expect(find('sp-target-dialog')).toBeNull()
+      expect(q('sp-target-closed').textContent).toContain('此表已启用分批拉取试点')
+      await click('sp-target-closed-dismiss')
+      expect(find('sp-target-closed')).toBeNull()
+    })
+  })
   it('locks required fields returned by the catalog and refuses to save without their source column', async () => {
     await open()
     fetchSpy.mockResolvedValueOnce(ok({ connections: [connection] }))
@@ -708,6 +776,8 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
         const entry = list.querySelectorAll('li')[index]
         expect(entry.textContent).toContain(item.response.target.formUuid)
         expect(entry.textContent).toContain(item.response.payload.component0)
+        // The owner approves this list, so each value names its source column, not only the component id.
+        expect(entry.querySelector('dt')!.textContent).toMatch(/\S → component0$/u)
       })
       for (const item of items) fetchSpy.mockResolvedValueOnce(ok(item.grant(), 201))
       const button = q('sp-batch-confirm')
@@ -1066,6 +1136,7 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
     window.dispatchEvent(new StorageEvent('storage', { key: 'tenantId' }))
     finish(ok({ matched: true, draft: draft(2) })); await flush()
     expect(find('sp-target-dialog')).toBeNull()
+    expect(find('sp-target-closed')).toBeNull()
     expect(sent('/preview')).toEqual([])
   })
 })

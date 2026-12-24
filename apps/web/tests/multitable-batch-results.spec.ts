@@ -8,6 +8,8 @@ import type { BatchPushContext, BatchResultConfig } from '../src/multitable/api/
 import BatchResultEditor from '../src/views/approval/BatchResultEditor.vue'
 import MetaBatchResultConfig from '../src/multitable/components/MetaBatchResultConfig.vue'
 import BatchPushContext from '../src/views/approval/BatchPushContext.vue'
+import { createMemoryHistory, createRouter } from 'vue-router'
+import { ROUTE_PATHS } from '../src/router/types'
 
 let app: ReturnType<typeof createApp> | undefined
 const flush = async () => { for (let i = 0; i < 8; i++) await new Promise(resolve => setTimeout(resolve, 0)) }
@@ -37,6 +39,20 @@ function mountBatchContext() {
   app = createApp({ render: () => h(BatchPushContext, props) }); app.mount(host)
   return props
 }
+it('opens the source table through the real multitable route, and offers no link without a view', async () => {
+  const get = vi.spyOn(multitableClient, 'getBatchPushContext').mockResolvedValue({ ...context(), sheetId: 's/1', viewId: 'v 1', handling: null })
+  const props = mountBatchContext()
+  await flush()
+  const href = document.querySelector('[data-testid="batch-open-source"]')!.getAttribute('href')!
+  expect(href).toBe('/multitable/s%2F1/v%201')
+  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: ROUTE_PATHS.MULTITABLE, name: 'sheet', component: {} }] })
+  expect(router.resolve(href)).toMatchObject({ name: 'sheet', params: { sheetId: 's/1', viewId: 'v 1' } })
+  get.mockResolvedValue({ ...context(), handling: null })
+  props.version = 2
+  await flush()
+  expect(document.querySelector('[data-testid="batch-push-context"]')!.textContent).toContain('Batch records')
+  expect(document.querySelector('[data-testid="batch-open-source"]')).toBeNull()
+})
 function deferredContext() {
   let resolve!: (value: BatchPushContext | null) => void
   const promise = new Promise<BatchPushContext | null>(done => { resolve = done })

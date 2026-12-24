@@ -127,6 +127,21 @@ describe('asking', () => {
     expect(listed.at(-1)).toContain('search=abc')
   })
 
+  it('offers the rows after the first page, and keeps the picked one', async () => {
+    const page = (ids: string[], hasMore: boolean) => () => json(200, { ok: true, data: { records: ids.map((id) => ({ id, display: 'Same' })), displayMap: {}, page: { hasMore } } })
+    listAnswer = page(['rec_1', 'rec_2'], true)
+    await mount()
+    await choose('record', 'rec_2')
+    listAnswer = page(['rec_3'], false)
+    await click('more')
+    expect(new URL(listed.at(-1)!, 'http://x').searchParams.get('offset')).toBe('2')
+    expect(el<HTMLSelectElement>('record')!.value).toBe('rec_2')
+    expect(el('more')).toBeNull()
+    await choose('record', 'rec_3')
+    await click('run')
+    expect(posts[0].body).toMatchObject({ recordId: 'rec_3' })
+  })
+
   it('a row list that fails says so', async () => {
     listAnswer = () => json(500, { ok: false, error: { code: 'X', message: 'SECRET-HOST' } })
     await mount()

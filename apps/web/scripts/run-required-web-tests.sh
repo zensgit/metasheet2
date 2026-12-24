@@ -1738,6 +1738,8 @@ npx vitest run attendance-punch-outcome --reporter=dot || exit $?
 # position after `multitable-automation-rule-editor`; no token contains it or is contained in it.
 # iPaaS S3-b1 (2026-12-23): `multitable-call-connection-editor.spec.ts`, a full file name at its case-insensitive
 # position before `multitable-call-connection-step-view.spec.ts`; no token contains it or is contained in it.
+# iPaaS S4-c (2026-12-23): `multitable-transform-records-editor.spec.ts`, a full file name at its case-insensitive
+# position between `multitable-timeline-view` and `multitable-trash-fe`; no token contains it or is contained in it.
 # iPaaS SQL read panel (2026-12-23): `IntegrationSqlReadConfigPanel.spec.ts`, a full file name at its
 # case-insensitive position after `IntegrationRunDetail`; no token contains it or is contained in it.
 # Company-zone display (2026-12-17): TWO tokens added, each a new spec that no CI entry ran before.
@@ -2206,6 +2208,7 @@ exec npx vitest run \
   multitable-template-detail-view \
   multitable-template-save-as \
   multitable-timeline-view \
+  multitable-transform-records-editor.spec.ts \
   multitable-trash-fe \
   multitable-ui \
   multitable-view-display-prefs-util \
