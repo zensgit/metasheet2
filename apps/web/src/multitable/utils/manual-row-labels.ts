@@ -52,10 +52,10 @@ const MANUAL_ROW_LABELS: Record<ManualRowLabelKey, { en: string; zh: string }> =
   'entry.addChild': { en: 'Add a child to this component', zh: '在此组件下新增子件' },
   'parent.selectChild': { en: 'Please reselect a child row with an identifiable parent drawing number.', zh: '请重新选择能确认父组件图号的子件行。' },
   'parent.selectComponent': { en: 'Please reselect a component with a drawing number.', zh: '请重新选择有图号的组件行。' },
-  'parent.changed': { en: 'The parent component of this row may have changed. Refresh the sheet and copy the row again.', zh: '这一行的父组件可能已变化，请刷新后重新复制。' },
+  'parent.changed': { en: 'This row or its parent component may have changed. Refresh the sheet and copy the row again.', zh: '这一行或它的父组件可能已变化，请刷新后重新复制。' },
   'parent.unlinked': {
-    en: 'The parent component of this row may have changed, or the row may have lost its link to it (for example when it was deleted and restored). Refresh and try again. If it is refused again, set the parent with "Change parent" in the record details, then copy the row.',
-    zh: '这一行的父组件可能已变化，或者与父组件的关联已丢失（例如删除后又恢复）。请刷新后重试；仍不行，请在记录详情里用「修改父组件」重新设置父组件，再复制。',
+    en: 'This row or its parent component may have changed, or the row may have lost its link to it (for example when it was deleted and restored). Refresh and try again. If it is refused again, set the parent with "Change parent" in the record details, then copy the row.',
+    zh: '这一行或它的父组件可能已变化，或者与父组件的关联已丢失（例如删除后又恢复）。请刷新后重试；仍不行，请在记录详情里用「修改父组件」重新设置父组件，再复制。',
   },
   'reason.menuSibling': {
     en: 'This row has no usable parent component.',
