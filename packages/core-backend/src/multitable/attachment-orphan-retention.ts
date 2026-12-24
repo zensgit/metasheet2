@@ -2,7 +2,7 @@ import * as fs from 'fs/promises'
 import * as path from 'path'
 import { Logger } from '../core/logger'
 import { query, transaction } from '../db/pg'
-import { fenceWriterEntry, type FenceQuery } from './canonical-sheet-fence'
+import { fenceWriterEntry, type FenceQuery, SheetWriterBlockedError } from './canonical-sheet-fence'
 import { isDatabaseSchemaError } from '../utils/database-errors'
 import { resolveWithinBase } from '../services/StorageService'
 import { findAttachmentListings, normalizeAttachmentIds } from './attachment-service'
@@ -337,6 +337,8 @@ export async function cleanupOrphanMultitableAttachments(
         if (isDatabaseSchemaError(error)) throw error
         skipped += draftIds.length
         logger.warn(`Multitable attachment cleanup failed for ${draftIds.length} draft(s) of one sheet`, error as Error)
+        // An archive or a recovery holds this sheet: change none of its rows. The next run looks again.
+        if (error instanceof SheetWriterBlockedError) continue
         await queryFn(
           `UPDATE multitable_attachments
               SET updated_at = now()

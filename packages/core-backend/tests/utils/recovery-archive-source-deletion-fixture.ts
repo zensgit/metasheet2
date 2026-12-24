@@ -145,7 +145,11 @@ export async function createSourceDeletionFixture(admin: Pool, caseCode: string)
       return binding
     }
     async function eligible(kind: DeletionKind) {
-      if (kind === 'orphan') await fixture.query("UPDATE multitable_attachments SET record_id=NULL,created_at=clock_timestamp()-interval '48 hours' WHERE id=$1", [fixture.attachmentId])
+      if (kind === 'orphan') {
+        // An orphan is old and no record lists it. Cleanup keeps a draft that a record still lists.
+        await fixture.query('UPDATE meta_records SET data=jsonb_set(data,ARRAY[$2::text],$3::jsonb) WHERE id=$1', [recordId, fieldId, '[]'])
+        await fixture.query("UPDATE multitable_attachments SET record_id=NULL,created_at=clock_timestamp()-interval '48 hours',updated_at=clock_timestamp()-interval '48 hours' WHERE id=$1", [fixture.attachmentId])
+      }
       if (kind === 'direct' || kind === 'blob') await fixture.query("UPDATE multitable_attachments SET deleted_at=clock_timestamp()-interval '48 hours' WHERE id=$1", [fixture.attachmentId])
     }
     const queryFn = fixture.query as typeof postgresQuery
