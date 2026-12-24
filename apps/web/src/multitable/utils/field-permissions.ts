@@ -45,6 +45,20 @@ export function isFieldHumanWriteLocked(field: Pick<MetaField, 'property'> | nul
   return property?.[FIELD_HUMAN_WRITE_LOCK_PROPERTY_KEY] === FIELD_HUMAN_WRITE_LOCK_PLM_SYSTEM
 }
 
+/**
+ * Client mirror of `resolvePullMaintainedFieldIds` (packages/core-backend/src/multitable/plm-row-delete-guard.ts):
+ * the columns a recovery never rewrites. The server decides; this only keeps them from being offered.
+ */
+export function pullMaintainedFieldIds(fields: ReadonlyArray<{ id: string; property?: Record<string, unknown> }>): Set<string> {
+  const ids = new Set(fields.filter((field) => isFieldHumanWriteLocked(field)).map((field) => field.id))
+  if (ids.size === 0) return ids
+  for (const field of fields) {
+    const stanza = field.property?.stockPreparation as Record<string, unknown> | null | undefined
+    if (stanza?.extension === true && stanza.ownership === 'plm_system' && stanza.preserveOnRefresh !== true) ids.add(field.id)
+  }
+  return ids
+}
+
 export function filterPropertyVisibleFields<T extends Pick<MetaField, 'property'>>(fields: T[]): T[] {
   return fields.filter((field) => !isPropertyHiddenField(field))
 }

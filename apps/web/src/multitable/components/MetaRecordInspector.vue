@@ -266,8 +266,8 @@
           <!-- gate P2 (kept verbatim): the danger class anchor stays a stable spec/test anchor even
                though the bespoke `--danger` background rule it once fought is gone in this MtMenuItem
                host — see this class's own style rule below for the current (menu-row) styling. -->
-          <hr v-if="resolvedCanDelete || deleteBlockedReason" class="meta-record-drawer__menu-separator" />
-          <MtMenuItem v-if="resolvedCanDelete" class="meta-record-drawer__btn--danger" @select="emit('delete')">{{ l('record.delete') }}</MtMenuItem>
+          <hr v-if="(record && resolvedCanDelete) || deleteBlockedReason" class="meta-record-drawer__menu-separator" />
+          <MtMenuItem v-if="record && resolvedCanDelete" class="meta-record-drawer__btn--danger" @select="emit('delete')">{{ l('record.delete') }}</MtMenuItem>
           <!-- R-66: a PLM row (rowActions.deleteBlockedReason, server-derived) cannot be deleted by anyone; the entry
                stays visible but DISABLED with the reason inline, and it emits nothing (the route refuses anyway). -->
           <MtMenuItem
@@ -529,6 +529,7 @@
           :reply-to-comment-id="commentReplyToId"
           :editing-comment-id="commentEditingId"
           :submitting="commentSubmitting"
+          :composer-disabled="commentComposerDisabled"
           :error="commentsError"
           :resolving-ids="commentResolvingIds"
           :updating-ids="commentUpdatingIds"
@@ -804,6 +805,7 @@ const props = withDefaults(defineProps<{
   commentEditingId?: string | null
   commentUnreadCount?: number
   commentSubmitting?: boolean
+  commentComposerDisabled?: boolean
   commentsError?: string | null
   commentResolvingIds?: string[]
   commentUpdatingIds?: string[]
@@ -861,6 +863,7 @@ const props = withDefaults(defineProps<{
   commentEditingId: null,
   commentUnreadCount: 0,
   commentSubmitting: false,
+  commentComposerDisabled: false,
   commentsError: null,
   commentResolvingIds: () => [],
   commentUpdatingIds: () => [],
@@ -1580,6 +1583,8 @@ watch(() => props.record, (next, prev) => {
   showApprovalSubmit.value = false
   showRecordPermissions.value = false
   showTaskDispatch.value = false
+  // An open menu would run its commands (delete among them) on a record it was not opened for.
+  kebabMenuRef.value?.close()
 })
 
 watch(

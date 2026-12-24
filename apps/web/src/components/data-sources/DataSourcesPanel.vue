@@ -471,7 +471,7 @@ const emit = defineEmits<{ (e: 'changed'): void; (e: 'show-bindings'): void }>()
 // route itself now redirects there).
 const BINDINGS_SECTION_ID = 'int-sec-connection'
 const bindingsHref = computed(() =>
-  props.embedded ? '#' + BINDINGS_SECTION_ID : '/integrations/workbench#' + BINDINGS_SECTION_ID,
+  props.embedded ? '#' + BINDINGS_SECTION_ID : '/integrations/workbench/advanced#' + BINDINGS_SECTION_ID,
 )
 
 const PREVIEW_ROW_LIMIT = 100

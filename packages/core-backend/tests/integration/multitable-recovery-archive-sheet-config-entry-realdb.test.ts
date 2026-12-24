@@ -222,7 +222,7 @@ native('genuine archive admission at existing sheet_config REST entries', () => 
     f.control.hook = async (phase, sql, params, client) => {
       if (phase === 'operation' && canonical(sql, params)) { entered.release(); await finish.promise }
       if (phase === 'claim' && canonical(sql, params)) { claimEntered.release(); await claimFinish.promise }
-      if (phase === 'claim' && sql.includes('WHERE s.id=$1 AND s.base_id=$2 AND b.workspace_id=$3')) {
+      if (phase === 'claim' && sql.includes('WHERE s.id=$1 AND s.base_id=$2 AND stock_prep_archive_scope.sheet_workspace(s.id)=$3')) {
         // Read-only observer on the SAME real claim client AFTER its original fulfilled live-scope query.
         claimObserved = {
           config: (await client.query('SELECT name,row_level_read_permissions_enabled,conditional_read_rules FROM meta_sheets WHERE id=$1', [f.sheetId])).rows,

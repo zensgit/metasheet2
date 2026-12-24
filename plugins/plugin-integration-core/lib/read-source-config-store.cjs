@@ -236,7 +236,7 @@ function createReadSourceConfigStore({ db, idGenerator = crypto.randomUUID } = {
 
     // S1 validation is THE gate — invalid configs never reach the table, and its errors are already
     // values-free { code, field, reason } tuples.
-    const result = validateReadSourceConfig(input.config)
+    const result = validateReadSourceConfig(input.config, { authoring: true })
     if (!result.valid) {
       throw new ReadSourceConfigValidationError('read-source config is invalid', { errors: result.errors })
     }

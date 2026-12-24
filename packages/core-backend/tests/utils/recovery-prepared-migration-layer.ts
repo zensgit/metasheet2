@@ -6,6 +6,7 @@ import * as attachmentStages from '../../src/db/migrations/zzzz20260919160000_cr
 
 import * as abandonedBindings from '../../src/db/migrations/zzzz20261001120000_add_archive_abandoned_object_bindings'
 import * as cleanupAnchor from '../../src/db/migrations/zzzz20261007120000_amend_recovery_archive_cleanup_anchor'
+import * as claimScope from '../../src/db/migrations/zzzz20261224121000_stock_prep_archive_claim_scope'
 
 const suspended = new WeakSet<Kysely<unknown>>()
 
@@ -16,6 +17,7 @@ export async function suspendPreparedMigrationLayer(db: Kysely<unknown>): Promis
   if (!result.rows[0]?.present) return
   // The production down refuses populated storage; never force-drop test or retained payloads.
   await db.transaction().execute(async (tx) => {
+    await claimScope.down(tx)
     await cleanupAnchor.down(tx)
     await abandonedBindings.down(tx)
     await attachmentStages.down(tx)
@@ -42,6 +44,7 @@ export async function restorePreparedMigrationLayer(db: Kysely<unknown>): Promis
     await attachmentStages.up(tx)
     await abandonedBindings.up(tx)
     await cleanupAnchor.up(tx)
+    await claimScope.up(tx)
   })
   suspended.delete(db)
 }

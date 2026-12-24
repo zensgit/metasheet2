@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick, ref, type App } from 'vue'
 
-const mock = vi.hoisted(() => ({ apiFetch: vi.fn(), replace: vi.fn(), query: {} as Record<string, string>, admin: true }))
+const mock = vi.hoisted(() => ({ apiFetch: vi.fn(), replace: vi.fn(), query: {} as Record<string, string>, admin: true, locale: 'zh-CN' }))
 
 vi.mock('../src/utils/api', async (original) => ({
   ...await original<typeof import('../src/utils/api')>(),
@@ -15,7 +15,7 @@ vi.mock('../src/composables/useAuth', () => ({
     hasPermission: () => false,
   }),
 }))
-vi.mock('../src/composables/useLocale', () => ({ useLocale: () => ({ locale: ref('zh-CN') }) }))
+vi.mock('../src/composables/useLocale', () => ({ useLocale: () => ({ locale: ref(mock.locale) }) }))
 vi.mock('vue-router', async (original) => ({
   ...await original<typeof import('vue-router')>(),
   useRoute: () => ({ query: mock.query }),
@@ -124,6 +124,10 @@ function find<T extends HTMLElement = HTMLElement>(suffix: string): T | null {
   return root.querySelector<T>(`[data-testid="${ID_PREFIX}${suffix}"]`)
 }
 
+function homeCard(projectNo: string) {
+  return root.querySelector(`[data-testid="stock-prep-operator-home-card"][data-project-no="${projectNo}"]`)
+}
+
 function callsFor(suffix: string) {
   return mock.apiFetch.mock.calls.filter(([path]) => String(path).split('?')[0].endsWith(suffix))
 }
@@ -147,6 +151,7 @@ beforeEach(() => {
   mock.replace.mockReset()
   mock.query = {}
   mock.admin = true
+  mock.locale = 'zh-CN'
   resetStockPreparationOperatorHomeDirectoryThrottle()
   localStorage.clear()
   Object.defineProperties(HTMLDialogElement.prototype, {
@@ -240,7 +245,7 @@ describe('备料项目交付清理工作台', () => {
     expect(callsFor('/delete/confirm')).toHaveLength(1)
   })
 
-  it.each([['attachment', '未清理的附件'], ['recovery', '恢复档案']])('explains the %s retention blocker before issuing a code', async (reason, label) => {
+  it.each([['attachment', '附件'], ['recovery', '恢复档案']])('explains the %s retention blocker before issuing a code', async (reason, label) => {
     mockRoutes({ preview: () => new Response(JSON.stringify({ ok: false, error: {
       code: 'STOCK_PREPARATION_PROJECT_DELETE_DEPENDENCY', details: { reason },
     } }), { status: 409 }) })
@@ -249,6 +254,26 @@ describe('备料项目交付清理工作台', () => {
     await click('open')
     await vi.waitFor(() => expect(find('error')?.textContent).toContain(label))
     expect(find('confirm')).toBeNull()
+  })
+
+  // The file of a row in the recycle bin is kept for as long as the row can be restored, so this refusal does
+  // not clear by waiting: the message has to say what to do.
+  it.each([
+    ['zh-CN', ['把附件从行中移除', '回收站', '恢复该行', '移除附件', '再次删除该行', '重新预览']],
+    ['en', ['Remove the files from the rows', 'recycle bin', 'restore the row', 'remove the file', 'delete the row again', 'preview again']],
+  ])('says the way out of the attachment blocker (%s)', async (locale, steps) => {
+    mock.locale = locale
+    mockRoutes({ preview: () => new Response(JSON.stringify({ ok: false, error: {
+      code: 'STOCK_PREPARATION_PROJECT_DELETE_DEPENDENCY', details: { reason: 'attachment' },
+    } }), { status: 409 }) })
+    mount(() => h(StockPreparationProjectDelete, { projectNo: PROJECT, scope }))
+    await vi.waitFor(() => expect(find('open')).not.toBeNull())
+    await click('open')
+    await vi.waitFor(() => expect(find('error')).not.toBeNull())
+    const text = find('error')?.textContent ?? ''
+    const places = steps.map((step) => text.indexOf(step))
+    expect(places.every((place) => place >= 0)).toBe(true)
+    expect(places).toEqual([...places].sort((a, b) => a - b))
   })
 
   it('reads the original audit counts after a lost response without submitting a second confirmation', async () => {
@@ -289,7 +314,7 @@ describe('备料项目交付清理工作台', () => {
     mount(() => h(StockPreparationProjectBoardView, {
       scope, projectNo: projectNo.value, onSelectProjectNo: (next: string) => { projectNo.value = next }, onProjectDeleted: deleted,
     }))
-    await vi.waitFor(() => expect(root.querySelector('datalist')?.textContent).toContain('删除示例'))
+    await vi.waitFor(() => expect(homeCard(PROJECT)?.textContent).toContain('删除示例'))
     projectNo.value = PROJECT
     await vi.waitFor(() => expect(find<HTMLButtonElement>('open')?.disabled).toBe(false))
     await click('open')
@@ -301,8 +326,8 @@ describe('备料项目交付清理工作台', () => {
     await vi.waitFor(() => expect(find('dialog')?.textContent).toContain('original-audit'))
     await click('dismiss')
     await vi.waitFor(() => expect(callsFor('/operator/projects').filter(([path]) => String(path).includes('includePullTargets=1'))).toHaveLength(2))
-    await vi.waitFor(() => expect(root.querySelector('datalist')?.textContent).toContain('保留示例'))
-    expect(Boolean(root.querySelector(`datalist option[value="${PROJECT}"]`))).toBe(recreated)
+    await vi.waitFor(() => expect(homeCard(NEIGHBOR)?.textContent).toContain('保留示例'))
+    expect(Boolean(homeCard(PROJECT))).toBe(recreated)
     expect(readStockPrepRecentProjects(scope).some(entry => entry.projectNo === PROJECT)).toBe(recreated)
     expect(deleted).not.toHaveBeenCalled()
     expect(callsFor('/delete/confirm')).toHaveLength(1)
@@ -334,7 +359,7 @@ describe('备料项目交付清理工作台', () => {
       onSelectProjectNo: (number: string) => { projectNo.value = number },
       onProjectDeleted: deleted,
     }))
-    await vi.waitFor(() => expect(root.querySelector('datalist')?.textContent).toContain('删除示例'))
+    await vi.waitFor(() => expect(homeCard(PROJECT)?.textContent).toContain('删除示例'))
     projectNo.value = PROJECT
     await vi.waitFor(() => expect(find<HTMLButtonElement>('open')?.disabled).toBe(false))
     await click('open')
@@ -342,8 +367,8 @@ describe('备料项目交付清理工作台', () => {
     await typeCode(CODE)
     await click('confirm')
     await vi.waitFor(() => expect(find('success')?.textContent).toContain('项目及全部备料数据已删除'))
-    await vi.waitFor(() => expect(root.querySelector('datalist')?.textContent).toContain('保留示例'))
-    expect(root.querySelector(`datalist option[value="${PROJECT}"]`)).toBeNull()
+    await vi.waitFor(() => expect(homeCard(NEIGHBOR)?.textContent).toContain('保留示例'))
+    expect(homeCard(PROJECT)).toBeNull()
     expect(deleted).toHaveBeenCalledTimes(1)
     expect(projectNo.value).toBe('')
     expect(readStockPrepRecentProjects(scope).map((entry) => entry.projectNo)).toEqual([NEIGHBOR])

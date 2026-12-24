@@ -1,6 +1,8 @@
 import { computed, reactive, readonly } from 'vue'
 import { useAuth } from '../composables/useAuth'
+import { canOpenStockPrepHome } from '../services/integration/stockPreparation/workbenchAccess'
 import { apiFetch } from '../utils/api'
+import { prefersStockPrepHome } from '../utils/siteHome'
 
 export type ProductMode = 'platform' | 'attendance' | 'plm-workbench'
 
@@ -90,6 +92,10 @@ export interface ProductFeatures {
    * (or the authorized dev override). Never inferred from role/mode.
    */
   integrationAutomationRunEvent: boolean
+  /** iPaaS S3-a1: the editor offers the call_connection action only when true. Default OFF. */
+  integrationAutomationCallConnection: boolean
+  /** iPaaS S3-a1: the editor offers step names and steps.* values only when true. Default OFF. */
+  automationStepOutputs: boolean
   mode: ProductMode
 }
 
@@ -133,6 +139,8 @@ const DEFAULT_FEATURES: ProductFeatures = {
   tasks: false,
   integrationAutomationRunAction: false,
   integrationAutomationRunEvent: false,
+  integrationAutomationCallConnection: false,
+  automationStepOutputs: false,
   mode: 'platform',
 }
 
@@ -331,6 +339,10 @@ export function extractFeaturesFromPayload(payload: any): Partial<ProductFeature
       typeof featuresNode.integrationAutomationRunAction === 'boolean' ? featuresNode.integrationAutomationRunAction : undefined,
     integrationAutomationRunEvent:
       typeof featuresNode.integrationAutomationRunEvent === 'boolean' ? featuresNode.integrationAutomationRunEvent : undefined,
+    integrationAutomationCallConnection:
+      typeof featuresNode.integrationAutomationCallConnection === 'boolean' ? featuresNode.integrationAutomationCallConnection : undefined,
+    automationStepOutputs:
+      typeof featuresNode.automationStepOutputs === 'boolean' ? featuresNode.automationStepOutputs : undefined,
     mode: normalizeMode(
       featuresNode.mode ??
       featuresNode.productMode ??
@@ -494,6 +506,14 @@ function resolveFeatures(
     override.integrationAutomationRunEvent,
     backend.integrationAutomationRunEvent,
   )
+  const integrationAutomationCallConnection = boolOrDefault(
+    override.integrationAutomationCallConnection,
+    backend.integrationAutomationCallConnection,
+  )
+  const automationStepOutputs = boolOrDefault(
+    override.automationStepOutputs,
+    backend.automationStepOutputs,
+  )
 
   return {
     attendance,
@@ -514,6 +534,8 @@ function resolveFeatures(
     tasks,
     integrationAutomationRunAction,
     integrationAutomationRunEvent,
+    integrationAutomationCallConnection,
+    automationStepOutputs,
     mode,
   }
 }
@@ -523,7 +545,8 @@ async function loadProductFeatures(
   options: LoadProductFeatureOptions = {},
 ): Promise<ProductFeatures> {
   const requiresSessionProbe = !options.skipSessionProbe
-  if (state.loaded && !force && (!requiresSessionProbe || state.sessionAwareLoaded)) return state.features
+  // The public login screen must not inherit the previous user's focused homepage.
+  if (state.loaded && !force && requiresSessionProbe === state.sessionAwareLoaded) return state.features
   if (state.loading && loadPromise) return loadPromise
 
   state.loading = true
@@ -550,7 +573,7 @@ async function loadProductFeatures(
         }
       }
 
-      if (needsPluginInference(backendFeatures)) {
+      if ((requiresSessionProbe || currentToken) && needsPluginInference(backendFeatures)) {
         const pluginRes = await apiFetch('/api/plugins').catch(() => null)
         if (pluginRes?.ok) {
           pluginPayload = await pluginRes.json()
@@ -612,6 +635,15 @@ function isPlmWorkbenchFocused(): boolean {
 function resolveHomePath(): string {
   if (isAttendanceFocused()) return '/attendance'
   if (isPlmWorkbenchFocused()) return '/plm'
+  // Keep /home reachable for everyone, including queue-only and unassigned users.
+  // Use the same literal permission check as the board so a denial cannot redirect to itself.
+  if (prefersStockPrepHome()) {
+    try {
+      if (canOpenStockPrepHome(useAuth().getAccessSnapshot())) return '/stock-prep'
+    } catch {
+      // Without a readable principal, fall back to My Apps.
+    }
+  }
   return '/home'
 }
 

@@ -114,6 +114,11 @@ const TARGET_FILES = [
   // inspector files named in the same §4 item (INS / FP / History / Attachments / Provenance) are
   // PR-B3's migration and enrol there, not here.
   'src/multitable/components/MetaRecordFieldSection.vue',
+  // Connector catalog slice: new default Data Factory page, card, and typed wizard are born
+  // token-only (var(--ms-*)/--el-* exclusively).
+  'src/views/IntegrationConnectorCatalogView.vue',
+  'src/components/integration/IntegrationConnectorCard.vue',
+  'src/components/integration/IntegrationConnectorWizard.vue',
 ] as const
 
 // Per-file allowlist for counts that are legitimately un-clearable. Keep this EMPTY unless a

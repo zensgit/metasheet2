@@ -23,7 +23,7 @@ export async function createOwnedComposerFixture(admin: Pool) {
   await db.transaction().execute((await import('../../src/db/migrations/zzzz20260919130000_extend_archive_nonce_object_identity')).up)
   await db.transaction().execute((await import('../../src/db/migrations/zzzz20261001120000_add_archive_abandoned_object_bindings')).up)
   await db.transaction().execute((await import('../../src/db/migrations/zzzz20261007120000_amend_recovery_archive_cleanup_anchor')).up)
-  console.log('actualOwnedComposerMigrationUps=61 originalG4Ups=55 additionalCryptoCoveragePreparedNonceAbandonedBindingsAndCleanupAnchorUps=6')
+  console.log('actualOwnedComposerMigrationUps=62 originalG4Ups=56 additionalCryptoCoveragePreparedNonceAbandonedBindingsAndCleanupAnchorUps=6')
   let depth = 0
   const diagnostics = createRecoveryArchiveNativeDiagnostics()
   const control: { external?: (phase: string) => Promise<void>; query?: (sql: string, params: unknown[] | undefined, client: PoolClient, execute: () => Promise<QueryResult>) => Promise<QueryResult>; defaultRR: boolean; inheritedRR: boolean } = { defaultRR: false, inheritedRR: false }

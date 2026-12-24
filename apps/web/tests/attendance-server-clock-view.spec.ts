@@ -174,6 +174,96 @@ describe('AttendanceView server clock and aligned rules', () => {
     expect(timezone()).toBe('Attendance timezone: -05:00 · America/New_York · System default')
     expect(timezone()).not.toMatch(/utc|gmt/i)
   })
+  describe('other display zones of the organization', () => {
+    const otherZones = () => container.querySelector('[data-attendance-other-zones]')?.textContent?.replace(/\s/g, ' ') ?? null
+    const sent = () => requests.map(url => url.pathname + url.search)
+    function listZones(displayTimezones: unknown) {
+      rulesReply = async url => response({ ok: true, data: rules(url, { displayTimezones }) })
+    }
+
+    it.each([
+      ['Asia/Shanghai', ['Asia/Tokyo', 'America/New_York', 'Europe/London'], '10:00:00',
+        'Other zones: Tokyo 04-15 11:00 · New York 04-14 22:00 · London 04-15 03:00', '其他时区：东京 04-15 11:00 · 纽约 04-14 22:00 · 伦敦 04-15 03:00'],
+      ['America/New_York', ['Europe/London', 'Asia/Kolkata'], '22:00:00',
+        'Other zones: London 04-15 03:00 · Kolkata 04-15 07:30', '其他时区：伦敦 04-15 03:00 · 加尔各答 04-15 07:30'],
+    ])('company %s: one line below the clock and both punch buttons, and no other request', async (company, listed, clock, en, zh) => {
+      zone = company
+      await mount()
+      expect(time()).toBe(clock)
+      expect(otherZones()).toBeNull()
+      const withoutList = sent()
+      const heroWithoutList = container.querySelector('[data-testid="attendance-hero-punch"]')!.childElementCount
+      app?.unmount()
+      requests.length = 0
+
+      listZones([])
+      await mount()
+      expect(otherZones()).toBeNull()
+      expect(container.querySelector('[data-testid="attendance-hero-punch"]')!.childElementCount).toBe(heroWithoutList)
+      expect(sent()).toEqual(withoutList)
+      app?.unmount()
+      requests.length = 0
+
+      listZones(listed)
+      await mount()
+      expect(time()).toBe(clock)
+      expect(otherZones()).toBe(en)
+      expect(sent()).toEqual(withoutList)
+      const line = container.querySelector('[data-attendance-other-zones]')!
+      const hero = container.querySelector('[data-testid="attendance-hero-punch"]')!
+      expect(hero.contains(line)).toBe(true)
+      expect(hero.childElementCount).toBe(heroWithoutList + 1)
+      for (const above of ['[data-testid="attendance-hero-time"]', '[data-attendance-hero-cta="check_in"]', '[data-attendance-hero-cta="check_out"]']) {
+        expect(hero.querySelector(above)!.compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING, above).toBeTruthy()
+      }
+      useLocale().setLocale('zh-CN')
+      await flush()
+      expect(otherZones()).toBe(zh)
+    })
+
+    it('follows the minute of the clock, and goes away with it', async () => {
+      listZones(['Asia/Tokyo'])
+      serverEpoch += 58_000
+      await mount()
+      expect([time(), otherZones()]).toEqual(['10:00:58', 'Other zones: Tokyo 11:00'])
+      await tick(1_000)
+      expect([time(), otherZones()]).toEqual(['10:00:59', 'Other zones: Tokyo 11:00'])
+      await tick(1_000)
+      expect([time(), otherZones()]).toEqual(['10:01:00', 'Other zones: Tokyo 11:01'])
+      visibility(true); await tick(1_000)
+      expect(otherZones()).toBeNull()
+    })
+
+    it('takes a changed list with the next resample, about a minute later', async () => {
+      listZones(['Asia/Tokyo'])
+      await mount()
+      expect(otherZones()).toBe('Other zones: Tokyo 11:00')
+      listZones(['Asia/Tokyo', 'Asia/Kolkata'])
+      await tick(60_000)
+      expect(otherZones()).toBe('Other zones: Tokyo 11:01 · Kolkata 07:31')
+      listZones([])
+      await tick(60_000)
+      expect(otherZones()).toBeNull()
+    })
+
+    it('shows nothing when the clock and the company zone are unavailable', async () => {
+      rulesReply = async url => response({ ok: false, data: rules(url, { displayTimezones: ['Asia/Tokyo'] }) }, 503)
+      await mount()
+      expect(time()).toBe('Server time unavailable')
+      expect(otherZones()).toBeNull()
+    })
+
+    it('shows nothing beside a zone that is not the company zone (an approved trip)', async () => {
+      rulesReply = async url => {
+        const data = rules(url, { displayTimezones: ['Asia/Tokyo'] })
+        return response({ ok: true, data: { ...data, attendanceTimeContext: {
+          ...data.attendanceTimeContext, timezoneSource: 'trip', mode: 'multi_timezone' } } })
+      }
+      await mount()
+      expect(time()).toBe('10:00:00')
+      expect(otherZones()).toBeNull()
+    })
+  })
   it.each([
     { ruleZone: 'America/Los_Angeles', deviceLocal: '2026-06-01T11:00:00', workDate: '2026-05-31', month: 'May 2026',
       historyFrom: '2026-05-02', visibleRange: ['2026-04-27', '2026-05-31'] },

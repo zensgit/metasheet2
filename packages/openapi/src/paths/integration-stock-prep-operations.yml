@@ -373,6 +373,46 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorResponse'}
         '503': {$ref: '#/components/responses/ServiceUnavailable'}
+  /api/integration/stock-preparation/projects/{projectNo}/refresh/change-plans/current:
+    get:
+      operationId: readStockPreparationCurrentChangePlan
+      summary: 'Read the private change plan and available receipt rules'
+      description: >-
+        Requires the pull role. Reads are audited. Use quantityReview=latest with only the
+        optional tenantId for the latest quantity review instead of a paginated change plan.
+      security: [{bearerAuth: []}]
+      parameters:
+        - {in: path, name: projectNo, required: true, schema: {type: string, minLength: 1}}
+        - {in: query, name: tenantId, schema: {type: string, minLength: 1}}
+        - {in: query, name: recordCursor, schema: {type: integer, minimum: 0, maximum: 1000000}}
+        - {in: query, name: recordLimit, schema: {type: integer, minimum: 1, maximum: 200}}
+        - {in: query, name: receipt, schema: {type: string, pattern: '^[0-9a-f]{32}$'}}
+        - {in: query, name: quantityReview, schema: {type: string, enum: [latest]}}
+      responses:
+        '200':
+          description: 'Current plan page or the latest quantity review for this registration'
+          headers:
+            Cache-Control:
+              schema: {type: string, enum: ['private, no-store']}
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: {type: boolean, enum: [true]}
+                  data:
+                    oneOf:
+                      - {$ref: '#/components/schemas/StockPrepCurrentChangePlan'}
+                      - {$ref: '#/components/schemas/StockPrepLatestQuantityReview'}
+        '400': {description: 'Invalid request or selector combination'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '500': {description: 'Internal server error'}
+        '501': {description: 'Read receipts or the change plan store are unavailable'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
   /api/integration/stock-preparation/projects/{projectNo}/refresh/change-plans/dispatch-selected:
     post:
       operationId: dispatchStockPreparationSelectedChange

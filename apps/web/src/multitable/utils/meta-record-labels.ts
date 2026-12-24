@@ -117,6 +117,7 @@ export type MetaRecordLabelKey =
   | 'record.resetConfirmErrorTrustRequired' | 'record.resetConfirmErrorSchemaDrift'
   | 'record.resetConfirmErrorLinkIntegrity' | 'record.resetConfirmErrorValueInvalid'
   | 'record.resetConfirmErrorInboundUnprovable' | 'record.resetConfirmErrorRetentionConflict'
+  | 'record.recoveryErrorStockPrepManaged' | 'record.recoveryErrorStockPrepHandoff'
   | 'record.revertConfirmDialogAria' | 'record.revertConfirmErrorDisabled'
   | 'record.revertConfirmErrorForbidden' | 'record.revertConfirmErrorTooLarge'
   | 'record.revertConfirmErrorTrustRequired' | 'record.revertConfirmErrorGeneric'
@@ -419,6 +420,14 @@ const META_RECORD_LABELS: Record<MetaRecordLabelKey, { en: string; zh: string }>
   'record.resetConfirmErrorLinkIntegrity': {
     en: 'A related link target is missing or invalid — nothing was changed.',
     zh: '相关联的链接目标缺失或无效——未做任何更改。',
+  },
+  'record.recoveryErrorStockPrepManaged': {
+    en: 'This would rewrite columns or material rows maintained by the stock-preparation pull, so nothing was changed. Change quantities and materials through a new pull or the reduction process.',
+    zh: '此操作会改写由备料拉取维护的列或物料行，已拒绝，未做任何更改。数量和物料请通过重新拉取或核减流程处理。',
+  },
+  'record.recoveryErrorStockPrepHandoff': {
+    en: 'This includes materials already handed off or under approval, so nothing was changed. Correct or withdraw them in the stock-preparation process first.',
+    zh: '范围内有已交接或提交审批的物料，未做任何更改。请先在备料业务办理入口更正或撤回这些物料。',
   },
   'record.resetConfirmErrorValueInvalid': {
     en: 'A target value is no longer valid for the current schema — nothing was changed.',

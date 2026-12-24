@@ -198,6 +198,7 @@ test('approval workflow creates a stable PR and merge-queue context with a real 
     // The approval center, detail and attendance approval pages read and show the company zone.
     'apps/web/src/views/attendance/useAttendanceCompanyTimezone.ts',
     'apps/web/src/views/attendance/attendanceCompanyZoneDisplay.ts',
+    'apps/web/src/views/attendance/AttendanceOtherZonesLine.vue',
     ...approvalSpecs.map((spec) => `apps/web/${spec}`),
   ]) {
     assert.equal(

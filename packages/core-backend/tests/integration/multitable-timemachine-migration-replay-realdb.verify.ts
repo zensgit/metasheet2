@@ -42,6 +42,7 @@ import * as retypeConvertTombstoneReason from '../../src/db/migrations/zzzz20260
 import * as projectDeleteScopedFences from '../../src/db/migrations/zzzz20261128090000_stock_prep_project_delete_scoped_fences'
 import * as projectDeleteBusinessFences from '../../src/db/migrations/zzzz20261128090100_stock_prep_project_delete_business_fences'
 import * as projectDeleteRuntimeFences from '../../src/db/migrations/zzzz20261128090200_stock_prep_project_delete_runtime_fences'
+import * as archiveClaimScope from '../../src/db/migrations/zzzz20261224121000_stock_prep_archive_claim_scope'
 
 type MigrationModule = {
   up(db: Kysely<unknown>): Promise<void>
@@ -272,6 +273,14 @@ const MIGRATIONS: NamedMigration[] = [
     module: {
       up: (db) => db.transaction().execute(projectDeleteRuntimeFences.up),
       down: (db) => db.transaction().execute(projectDeleteRuntimeFences.down),
+    },
+  },
+  // Splits the claim-anchor row trigger, which every earlier archive amendment audits in its original shape.
+  {
+    name: 'zzzz20261224121000_stock_prep_archive_claim_scope',
+    module: {
+      up: (db) => db.transaction().execute(archiveClaimScope.up),
+      down: (db) => db.transaction().execute(archiveClaimScope.down),
     },
   },
 ]
@@ -666,6 +675,7 @@ const ARCHIVE_OBJECT_RECEIPT_TRIGGERS = [
 const ARCHIVE_CLAIM_ANCHOR_TRIGGERS = [
   'trg_meta_recovery_archives_claim_anchor_guard_row',
   'trg_meta_recovery_archives_claim_anchor_reservation_guard',
+  'trg_meta_recovery_archives_claim_scope_guard_insert',
   'trg_mrho_claim_anchor_delete_guard',
 ]
 const ARCHIVE_LEGAL_HOLD_TRIGGERS = [

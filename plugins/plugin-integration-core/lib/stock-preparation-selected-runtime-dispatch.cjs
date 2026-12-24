@@ -103,6 +103,24 @@ function createSelectedRuntimeDispatch({ db, host, currentArchive, originalArchi
     return captured && { scope, captured }
   }
 
+  async function readReceiptRules(ctx, page) {
+    const expected = readBinding(ctx)
+    const { proposal, refresh } = page
+    const state = ctx.consult.state
+    if (!expected || !ctx.registrationId || !ctx.actorId || ctx.action.extensionFieldIds?.length
+      || proposal.blocked !== null || page.current.confirmed || page.current.written
+      || expected.sourceContentDigest !== proposal.sourceContentDigest || expected.holdSetFingerprint !== proposal.holdSetFingerprint
+      || !expected.holdSetFingerprint || state.decisionVersion !== refresh.decisionVersion) return null
+    const ids = new Set(proposal.holdIds)
+    if (!ids.size || ids.size !== proposal.holdIds.length || ids.size !== ctx.consult.holds.length
+      || !ctx.consult.holds.every(h => h.status === 'open' && h.kind === 'content_change' && ids.has(h.id))) return null
+    const binding = { ...ctx.scope, registrationId: ctx.registrationId, actorId: ctx.actorId, ...expected, decisionVersion: state.decisionVersion }
+    return db.transaction(async trx => {
+      const bundle = await currentArchive.readWithin(trx, binding, ctx.action, { includeReceiptRules: true })
+      return bundle?.materialRulesAtReceipt ?? null
+    })
+  }
+
   async function readEvidenceWithin(trx, ctx, expected) {
     const capture = await readCaptureWithin(trx, ctx, expected)
     if (!capture) return null
@@ -328,7 +346,7 @@ function createSelectedRuntimeDispatch({ db, host, currentArchive, originalArchi
         projectHolds: async ({ holds }) => projectObservedHolds(scope, captured, ledger, holds) }
     })
   }
-  return { ...dispatch, projectReview,
+  return { ...dispatch, projectReview, readReceiptRules,
     readRestoredQuantityReviews: ctx => withRestoredQuantityReviews(ctx),
     captureRestoredPreview: (ctx, intake) => withRestoredQuantityReviews(ctx, intake),
   }

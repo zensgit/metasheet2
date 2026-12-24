@@ -11,6 +11,7 @@ import * as viewConfig from '../../src/db/migrations/zzzz20260326124000_add_conf
 import * as autoNumber from '../../src/db/migrations/zzzz20260505110000_create_meta_field_auto_number_sequences'
 import * as tombstones from '../../src/db/migrations/zzzz20260708090000_create_meta_tombstone_tables'
 import * as blobPurged from '../../src/db/migrations/zzzz20260711090000_add_multitable_attachments_blob_purged_at'
+import * as archiveSheetScopes from '../../src/db/migrations/zzzz20261224120000_stock_prep_archive_sheet_scopes'
 import { canonicalSheetFenceKey } from '../../src/multitable/canonical-sheet-fence'
 import { readRecoveryArchiveBoundedCaptureSource } from '../../src/multitable/recovery-archive-bounded-source'
 import { captureRecoveryArchiveBoundedDatabaseSource } from '../../src/multitable/recovery-archive-capture-executor'
@@ -118,14 +119,14 @@ describeRealDb('D-H2 bounded RR source prerequisite (real DB)', () => {
     url.pathname = `/${DATABASE}`
     pool = new Pool({ connectionString: url.toString(), max: 4, connectionTimeoutMillis: 100 })
     db = new Kysely<unknown>({ dialect: new PostgresDialect({ pool }) })
-    for (const migration of [core, bases, attachments, viewConfig, autoNumber, tombstones, blobPurged]) {
+    for (const migration of [core, bases, attachments, viewConfig, autoNumber, tombstones, blobPurged, archiveSheetScopes]) {
       await migration.up(db)
     }
   })
 
   beforeEach(async () => {
     await pool.query(`TRUNCATE multitable_attachments,meta_link_tombstones,meta_field_value_tombstones,
-      meta_field_auto_number_sequences,meta_links,meta_records,meta_views,meta_fields,meta_sheets,meta_bases`)
+      meta_field_auto_number_sequences,meta_links,meta_records,meta_views,meta_fields,stock_prep_archive_sheet_scopes,meta_sheets,meta_bases`)
     await seed()
   })
 

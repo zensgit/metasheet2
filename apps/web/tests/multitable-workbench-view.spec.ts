@@ -2315,6 +2315,25 @@ describe('MultitableWorkbench view wiring', () => {
     expect(banner?.getAttribute('data-capability-origin-source')).toBe('sheet-scope')
     expect(banner?.textContent).toContain('Restricted sheet access')
     expect(banner?.textContent).toContain('record creation, editing, deletion, field changes, and sheet access changes are limited on this sheet')
+
+    useLocale().setLocale('zh-CN')
+    await nextTick()
+    expect(banner?.querySelector('strong')?.textContent).toBe('此数据表的权限受限')
+    expect(banner?.querySelector('span')?.textContent).toBe('此数据表限制了您的工作区权限，不能使用：新增记录、编辑、删除、修改字段、修改数据表权限。')
+  })
+
+  it.each([
+    ['admin', '管理员权限', '您以管理员身份访问此数据表。'],
+    ['global-rbac', '工作区角色权限', '您在此数据表的权限由工作区角色决定。'],
+  ] as const)('shows the %s access notice in Chinese', async (source, title, message) => {
+    workbenchMock.capabilityOrigin.value = { source, hasSheetAssignments: false }
+    useLocale().setLocale('zh-CN')
+    mountWorkbench()
+    await flushUi()
+
+    const banner = container!.querySelector('[data-capability-origin-banner="true"]')
+    expect(banner?.querySelector('strong')?.textContent).toBe(title)
+    expect(banner?.querySelector('span')?.textContent).toBe(message)
   })
 
   it.each(['createRecord', 'duplicateRecord'] as const)('ignores a stale row response from %s when another owner has an error', async (action) => {
@@ -4470,7 +4489,7 @@ describe('MultitableWorkbench view wiring', () => {
     await flushUi(8)
     container!.querySelector<HTMLButtonElement>(`[data-form-remove-attachment="${attachmentId}"]`)!.click()
     await flushUi()
-    expect(workbenchMock.client.deleteAttachment).toHaveBeenCalledWith(attachmentId)
+    expect(workbenchMock.client.deleteAttachment).toHaveBeenCalledWith(attachmentId, 'rec_1')
     container!.querySelector<HTMLButtonElement>('[data-form-submit="true"]')!.click()
     await flushUi()
     expect(workbenchMock.client.submitForm).toHaveBeenCalledWith('view_form', expect.objectContaining({ recordId: 'rec_1', expectedVersion }))
@@ -4497,7 +4516,7 @@ describe('MultitableWorkbench view wiring', () => {
     const loads = workbenchMock.client.loadFormContext.mock.calls.length
     await expect(formStubSeen.deleteAttachmentFn!('att_new', { recordId: 'rec_1', fieldId: 'fld_files' })).resolves.toBeUndefined()
     await flushUi()
-    expect(workbenchMock.client.deleteAttachment).toHaveBeenCalledWith('att_new')
+    expect(workbenchMock.client.deleteAttachment).toHaveBeenCalledWith('att_new', 'rec_1')
     expect(workbenchMock.client.loadFormContext).toHaveBeenCalledTimes(loads)
     expect(formStubSeen.record).toBe(before)
   })
@@ -7486,7 +7505,7 @@ describe('MultitableWorkbench view wiring', () => {
 
       container!.querySelector<HTMLButtonElement>('[data-delete-record="true"]')!.click()
       await flushUi()
-      expect(gridMock.deleteRecord).toHaveBeenCalledWith('rec_1')
+      expect(gridMock.deleteRecord).toHaveBeenCalledWith('rec_1', 1)
       expect(container!.querySelector('[data-record-drawer]')).toBeNull() // force-closed by the watcher, not via onCloseDrawer
 
       const commentBtnC = document.createElement('button')
@@ -7547,7 +7566,7 @@ describe('MultitableWorkbench view wiring', () => {
       await flushUi()
       container!.querySelector<HTMLButtonElement>('[data-delete-record="true"]')!.click()
       await flushUi()
-      expect(gridMock.deleteRecord).toHaveBeenCalledWith('rec_1')
+      expect(gridMock.deleteRecord).toHaveBeenCalledWith('rec_1', 1)
 
       gridMock.isWriteIdentityCurrent.mockReturnValue(false)
       gridOptions.onRowsOwnerChanged()
@@ -7581,7 +7600,7 @@ describe('MultitableWorkbench view wiring', () => {
 
       container!.querySelector<HTMLButtonElement>('[data-delete-record="true"]')!.click()
       await flushUi()
-      expect(gridMock.deleteRecord).toHaveBeenCalledWith('rec_1')
+      expect(gridMock.deleteRecord).toHaveBeenCalledWith('rec_1', 1)
       expect(container!.querySelector('[data-record-drawer]')).toBeNull() // panel closed by the delete
 
       // The discriminating step: a PLAIN cursor move (not expand-record) on a DIFFERENT record must
@@ -7747,7 +7766,8 @@ describe('MultitableWorkbench view wiring', () => {
         return null
       })
     }
-    const COPY_SAVE = { ...ROW_SAVE, chainVersion: false }
+    // A save made on a copy also names the value the copy held (`previousValue`), asserted where the copy is known.
+    const COPY_SAVE = expect.objectContaining({ ...ROW_SAVE, chainVersion: false })
 
     it('422 with fieldErrors → NO toast, inline error under that field (no success toast either)', async () => {
       await openRec1()
@@ -8161,7 +8181,7 @@ describe('MultitableWorkbench view wiring', () => {
       // The removal is answered while the save is still out.
       const removal = inspectorStubSeen.deleteAttachmentFn!('att_new', { recordId: 'rec_1', fieldId: 'fld_files' })
       await flushUi()
-      expect(workbenchMock.client.deleteAttachment).toHaveBeenCalledWith('att_new')
+      expect(workbenchMock.client.deleteAttachment).toHaveBeenCalledWith('att_new', 'rec_1')
       answers[0](null)
       await expect(removal).resolves.toBeUndefined()
       await flushUi()
@@ -8460,6 +8480,8 @@ describe('MultitableWorkbench view wiring', () => {
       await flushUi(8)
       expect(container!.querySelector('[data-record-drawer="rec_far"]')).toBeTruthy()
       expect(gridMock.patchCell.mock.calls).toEqual([['rec_remote', 'fld_title', 'typed on rec_remote', 4, COPY_SAVE]])
+      // The grid has no row of this record: the value the copy held is what it undoes the save to.
+      expect(gridMock.patchCell.mock.calls[0][4]).toHaveProperty('previousValue', 'Remote')
       expect(document.activeElement).toBe(field)
     })
 
@@ -8940,7 +8962,7 @@ describe('MultitableWorkbench view wiring', () => {
       workbenchMock.client.deleteAttachment = vi.fn().mockResolvedValue({ deleted: 'att_1' })
       await inspectorStubSeen.deleteAttachmentFn!('att_1', { recordId: 'rec_remote', fieldId: 'fld_files' })
       await flushUi()
-      expect(workbenchMock.client.deleteAttachment).toHaveBeenCalledWith('att_1')
+      expect(workbenchMock.client.deleteAttachment).toHaveBeenCalledWith('att_1', 'rec_remote')
       acceptNextPatch()
       await patchFor('rec_remote')
       // version 4, plus one for the delete that ended while rec_2 was shown
@@ -8974,6 +8996,8 @@ describe('MultitableWorkbench view wiring', () => {
         ['rec_remote', 'fld_files', ['att_2'], 4, COPY_SAVE],
         ['rec_remote', 'fld_files', ['att_2'], 5, COPY_SAVE],
       ])
+      // Each names what the copy held when it was made: the second is undone to the first, not to nothing.
+      expect(gridMock.patchCell.mock.calls.map((call) => call[4].previousValue)).toEqual([['att_1', 'att_2'], ['att_2']])
     })
 
     it('an attachment delete on the page record rec_2 leaves the deep-linked rec_remote copy alone: its later patch carries its own version 4', async () => {
@@ -8981,7 +9005,7 @@ describe('MultitableWorkbench view wiring', () => {
       workbenchMock.client.deleteAttachment = vi.fn().mockResolvedValue({ deleted: 'att_9' })
       await inspectorStubSeen.deleteAttachmentFn!('att_9', { recordId: 'rec_2', fieldId: 'fld_files' })
       await flushUi()
-      expect(workbenchMock.client.deleteAttachment).toHaveBeenCalledWith('att_9')
+      expect(workbenchMock.client.deleteAttachment).toHaveBeenCalledWith('att_9', 'rec_2')
       acceptNextPatch()
       await patchFor('rec_remote')
       expect(gridMock.patchCell.mock.calls).toEqual([['rec_remote', 'fld_files', ['att_2'], 4, COPY_SAVE]])
@@ -8992,7 +9016,7 @@ describe('MultitableWorkbench view wiring', () => {
       workbenchMock.client.deleteAttachment = vi.fn().mockResolvedValue({ deleted: 'att_new' })
       await inspectorStubSeen.deleteAttachmentFn!('att_new', { recordId: 'rec_remote', fieldId: 'fld_files' })
       await flushUi()
-      expect(workbenchMock.client.deleteAttachment).toHaveBeenCalledWith('att_new')
+      expect(workbenchMock.client.deleteAttachment).toHaveBeenCalledWith('att_new', 'rec_remote')
       acceptNextPatch()
       await patchFor('rec_remote')
       expect(gridMock.patchCell.mock.calls).toEqual([['rec_remote', 'fld_files', ['att_2'], 4, COPY_SAVE]])
@@ -9014,7 +9038,7 @@ describe('MultitableWorkbench view wiring', () => {
       // Awaited directly, so a rejected delete fails here as an assertion.
       await expect(inspectorStubSeen.deleteAttachmentFn!('att_1', { recordId: 'rec_remote', fieldId: 'fld_files' })).resolves.toBeUndefined()
       await flushUi()
-      expect(workbenchMock.client.deleteAttachment).toHaveBeenCalledWith('att_1')
+      expect(workbenchMock.client.deleteAttachment).toHaveBeenCalledWith('att_1', 'rec_remote')
       expect(inspectorStubSeen.record).toMatchObject({ id: 'rec_remote', version: 5, data: { fld_files: [] } })
       expect(container!.querySelector('[data-record-drawer="rec_remote"]')).toBeTruthy()
       acceptNextPatch()
@@ -10594,6 +10618,14 @@ describe('MultitableWorkbench view wiring', () => {
         workbenchMock.client.deleteAttachment = vi.fn(() => Promise.reject(new Error('delete failed')))
         await expect(inspectorStubSeen.deleteAttachmentFn!('att_2', context)).rejects.toThrow('delete failed')
         expect(held()).toBe(false)
+      })
+
+      it('an undo or redo the grid did not apply is shown as an error toast: nothing else tells the user', async () => {
+        mountWorkbench()
+        await flushUi()
+        expect(showErrorSpy).not.toHaveBeenCalled()
+        gridOptions.onHistoryReplayFailed('This step was not applied.')
+        expect(showErrorSpy).toHaveBeenCalledWith('This step was not applied.')
       })
 
       it('a removal or Clear all that the grid cell editor has not patched into its cell yet holds the grid undo and redo, while the grid is shown', async () => {

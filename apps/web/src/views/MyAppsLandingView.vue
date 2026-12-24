@@ -66,7 +66,7 @@
           data-testid="my-apps-landing-base-card"
         >
           <div class="my-apps-landing__base-icon" :style="{ background: base.color || '#2563eb' }">
-            {{ (base.icon || base.name.slice(0, 1)).toUpperCase() }}
+            {{ baseIconText(base.icon, base.name) }}
           </div>
           <div class="my-apps-landing__base-body">
             <h3>{{ base.name }}</h3>
@@ -100,6 +100,7 @@ import { onAuthSessionSwitch, readAuthSessionSignature } from '../composables/au
 import { useFeatureFlags } from '../stores/featureFlags'
 import { buildRouteGuardContext, buildRouteGuardInput, resolveRouteGuardDecision } from '../router/guardPolicy'
 import { multitableClient } from '../multitable/api/client'
+import { baseIconText } from '../multitable/utils/base-icon'
 import type { MetaBase, MetaContext, MetaSheet, MetaView } from '../multitable/types'
 import {
   decorateAndSortBases,

@@ -1218,28 +1218,31 @@ describe('BOM备料 接入向导「开始使用」(P0-4)', () => {
   // 整合切片 (2026-09-09) + ①拆分 (2026-09-10): the two off-page step-① links
   // ---------------------------------------------------------------------------
 
-  it('①a links to the folded-in 连接管理 section of 数据工厂, not the retired standalone page', async () => {
+  it('①a links to the Data Factory connector catalog, not the retired standalone page', async () => {
     // The standalone /data-sources page is gone (it now redirects). A link left on the bare
     // path would still "work" via that redirect, so this pins the DIRECT target: the one step
-    // this wizard cannot perform itself must land the reader on the section that can.
+    // this wizard cannot perform itself must land the reader on the catalog wizard that can.
     const root = await mount({ canOpenDataFactory: true })
     const link = root.querySelector('[data-testid="stock-prep-getting-started-link-data-sources"]') as HTMLAnchorElement | null
     expect(link).toBeTruthy()
     const href = link?.getAttribute('href') ?? ''
-    expect(href).toContain('/integrations/workbench')
-    expect(href).toContain('int-sec-connection')
+    expect(href).toBe('/integrations/workbench?connect=sql')
     expect(href).not.toBe('/data-sources')
-    // The label has to name where it goes — an unchanged 「去外接数据源页」 would send the reader
-    // looking for a page that no longer exists.
+    // The label has to name where it goes — an unchanged old ledger wording would send the
+    // reader looking for a control the catalog wizard replaced.
     expect(link?.textContent).toContain('数据工厂')
+    expect(link?.textContent).toContain('连接系统')
   })
 
-  it('①a renders the English label for the same folded-in target', async () => {
+  it('①a renders the English label for the same connector-catalog target', async () => {
     h.locale = 'en'
     const root = await mount({ canOpenDataFactory: true })
     const link = root.querySelector('[data-testid="stock-prep-getting-started-link-data-sources"]') as HTMLAnchorElement | null
-    expect(link?.getAttribute('href')).toBe('/integrations/workbench#int-sec-connection')
+    expect(link?.getAttribute('href')).toBe('/integrations/workbench?connect=sql')
     expect(link?.textContent).toContain('Data Factory')
+    expect(link?.textContent).toContain('Connect a system')
+    expect(root.textContent ?? '').not.toContain('外接数据源')
+    expect(root.textContent ?? '').not.toContain('新增连接草稿')
   })
 
   // —— the base slice's three denied cases, now pointing at ①a's half of the split ——
@@ -1284,20 +1287,23 @@ describe('BOM备料 接入向导「开始使用」(P0-4)', () => {
   // —— the ① split's own cases ——
   // ①b — THE HALF THAT USED TO HAVE NO ROW OF ITS OWN. Deleting this step (or folding it back into
   // ①a) reddens this case, the seven-step order case, and the four-combination case above.
-  it('①b has its own row, its own link into the SAME section, and names 「新增连接草稿」', async () => {
+  it('①b has its own row, its own link into the SAME catalog, and names the connected system', async () => {
     const root = await mount({ canOpenDataFactory: true })
     const row = root.querySelector('[data-testid="stock-prep-getting-started-step-source-connect"]') as HTMLElement | null
     expect(row, '①b must render its own hint row').toBeTruthy()
-    // The sentence has to say WHICH control in that section, because ①a points at the same anchor.
-    expect(row?.textContent).toContain('新增连接草稿')
-    expect(row?.textContent).toContain('引用')
+    // After the system is connected, stock-prep can use that connection.
+    expect(row?.textContent).toContain('系统连上之后')
+    expect(row?.textContent).toContain('这条连接')
     const link = root.querySelector('[data-testid="stock-prep-getting-started-link-connection-draft"]') as HTMLAnchorElement | null
     expect(link, '①b must have a link of its own').toBeTruthy()
-    expect(link?.getAttribute('href')).toBe('/integrations/workbench#int-sec-connection')
+    expect(link?.getAttribute('href')).toBe('/integrations/workbench?connect=sql')
+    expect(link?.textContent).toContain('数据工厂')
+    expect(link?.textContent).toContain('已连接的系统')
     // ...and it is NOT ①a's element: two steps, two testids, two destinations named in words.
     const registerLink = root.querySelector('[data-testid="stock-prep-getting-started-link-data-sources"]')
     expect(registerLink).toBeTruthy()
     expect(registerLink).not.toBe(link)
+    expect((registerLink as HTMLAnchorElement).getAttribute('href')).toBe('/integrations/workbench?connect=sql')
   })
 
   it('①a and ①b render as a bilingual PAIR', async () => {
@@ -1305,11 +1311,17 @@ describe('BOM备料 接入向导「开始使用」(P0-4)', () => {
     const root = await mount({ canOpenDataFactory: true })
     const register = root.querySelector('[data-testid="stock-prep-getting-started-step-source-register"]') as HTMLElement
     const draft = root.querySelector('[data-testid="stock-prep-getting-started-step-source-connect"]') as HTMLElement
-    expect(register.textContent).toContain('sign-in credentials')
-    expect(draft.textContent).toContain('references the data source')
-    // No Chinese leaks into the English rendering of either row.
+    expect(register, 'register row still exists').toBeTruthy()
+    expect(draft, 'connect row still exists').toBeTruthy()
+    expect(register.textContent).toContain('connect the customer database')
+    expect(draft.textContent).toContain('stock-prep can use that connection')
+    // No old Chinese ledger words leak into the English rendering of either row.
     expect(register.textContent ?? '').not.toContain('外接数据源')
     expect(draft.textContent ?? '').not.toContain('新增连接草稿')
+    expect(register.textContent ?? '').not.toContain('新增连接草稿')
+    expect(draft.textContent ?? '').not.toContain('外接数据源')
+    expect(root.textContent ?? '').not.toContain('外接数据源')
+    expect(root.textContent ?? '').not.toContain('新增连接草稿')
   })
 
   // R-11 for a LINK, over BOTH halves: a destination this caller cannot open is a sentence, never

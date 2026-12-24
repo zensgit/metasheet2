@@ -373,7 +373,7 @@
                   class="meta-view-mgr__select"
                   @change="updateSortField(idx, ($event.target as HTMLSelectElement).value)"
                 >
-                  <option v-for="field in configTargetFields" :key="field.id" :value="field.id">{{ field.name }}</option>
+                  <option v-for="field in configTargetFields" :key="field.id" :value="field.id" :disabled="field.id !== rule.fieldId && isSorted(field.id)">{{ field.name }}</option>
                 </select>
                 <select
                   :value="rule.direction"
@@ -386,7 +386,7 @@
                 <button class="meta-view-mgr__action meta-view-mgr__action--danger" @click="removeSortRule(idx)">&times;</button>
               </div>
             </div>
-            <MtButton variant="plain" v-if="configTargetFields.length" data-sort-add="true" @click="addSortRule">{{ ml('view.addSort') }}</MtButton>
+            <MtButton variant="plain" v-if="configTargetFields.length" :disabled="!nextSortField" data-sort-add="true" @click="addSortRule">{{ ml('view.addSort') }}</MtButton>
           </div>
 
           <label v-if="configTarget.type !== 'kanban' && configTarget.type !== 'gantt' && configTarget.type !== 'hierarchy'" class="meta-view-mgr__field">
@@ -1129,10 +1129,11 @@ function removeFilterRule(index: number) {
   filterDraft.conditions.splice(index, 1)
 }
 
+const isSorted = (fieldId: string) => sortDraft.rules.some((rule) => rule.fieldId === fieldId)
+const nextSortField = computed(() => configTargetFields.value.find((field) => !isSorted(field.id)))
 function addSortRule() {
-  const firstField = configTargetFields.value[0]
-  if (!firstField) return
-  sortDraft.rules.push({ fieldId: firstField.id, direction: 'asc' })
+  if (!nextSortField.value) return
+  sortDraft.rules.push({ fieldId: nextSortField.value.id, direction: 'asc' })
 }
 
 function updateSortField(index: number, fieldId: string) {
