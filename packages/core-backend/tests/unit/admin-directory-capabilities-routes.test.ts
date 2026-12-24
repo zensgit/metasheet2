@@ -870,7 +870,11 @@ describe('production router', () => {
     expect(text.match(/capabilityGates/g)).toHaveLength(1)
     expect(text).toContain('resolveDescriptor: resolveProviderCapabilityDescriptor,')
     expect(text).toContain('isImplementationAvailable: isCapabilityImplementationAvailable,')
-    expect(text).toContain('export function adminDirectoryCapabilitiesRouter(): Router {')
+    // MO-A2b: the one argument is the mode (strict only through a test factory); it reaches `multiOrg` and nothing else.
+    expect(text).toContain('export function adminDirectoryCapabilitiesRouter(options: MultiOrgModeOptions = {}): Router {')
+    const factory = text.slice(text.indexOf('export function adminDirectoryCapabilitiesRouter('))
+    expect(factory.slice(0, factory.indexOf('\n}\n')).match(/\boptions\b/g)).toHaveLength(2)
+    expect(factory).toContain('    multiOrg: options,\n')
     const specifiers = importSpecifiers(text, ROUTE_FILE)
     expect(specifiers.filter((specifier) => /integration-capability-resolve|lifecycle/.test(specifier))).toEqual([])
     expect(specifiers).toContain('../integrations/directory-integration-capabilities-write-service')
