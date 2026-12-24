@@ -89,6 +89,7 @@ export type MetaCoreLabelKey =
   | 'grid.errorContextRequired'
   | 'grid.copyUnconfirmed' | 'grid.errorCreateRecord' | 'grid.errorDeleteRecord' | 'grid.errorDuplicateRecord'
   | 'grid.errorCellUpdatedElsewhere' | 'grid.errorPatchCell' | 'grid.errorSessionChanged'
+  | 'grid.errorReplayChangedElsewhere' | 'grid.errorReplayNotDone'
   | 'grid.errorRecordVersionUnavailable' | 'grid.errorPatchFailed'
   // --- MetaCellEditor static (T3A2) ---
   | 'cell.editing'
@@ -311,6 +312,15 @@ const META_CORE_LABELS: Record<MetaCoreLabelKey, { en: string; zh: string }> = {
   },
   'grid.errorPatchCell': { en: 'Failed to patch cell', zh: '更新单元格失败' },
   'grid.errorSessionChanged': { en: 'You switched accounts, so this change was not saved. Refresh the page and try again.', zh: '账号已切换，这次修改没有保存。请刷新页面后再改。' },
+  // An undo or redo that was not applied (the grid's `onHistoryReplayFailed`).
+  'grid.errorReplayChangedElsewhere': {
+    en: 'This record changed after your edit. To avoid overwriting newer data, this step was not applied and was removed from the undo history.',
+    zh: '这条记录在您编辑之后又有改动。为避免覆盖较新的内容，这一步没有执行，并已从撤销记录中移除。',
+  },
+  'grid.errorReplayNotDone': {
+    en: 'This step could not be completed and was removed from the undo history.',
+    zh: '这一步未能执行，并已从撤销记录中移除。',
+  },
   'grid.errorRecordVersionUnavailable': {
     en: 'The latest record version is not available on this page anymore.',
     zh: '此页面已无法获取该记录的最新版本。',
