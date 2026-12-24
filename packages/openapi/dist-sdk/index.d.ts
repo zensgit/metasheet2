@@ -1522,7 +1522,7 @@ export interface paths {
         };
         /**
          * Read the authenticated employee's attendance rules and current timezone
-         * @description The employee and organization come from the authenticated session. asOf selects schedule rules; attendanceTimeContext is resolved independently for one captured server instant, which also supplies resolvedAt. A missing or conflicting timezone source fails explicitly.
+         * @description The employee and organization come from the authenticated session. asOf selects schedule rules; attendanceTimeContext is resolved independently for one captured server instant, which also supplies resolvedAt. A missing or conflicting timezone source fails explicitly. displayTimezones is the organization's display-only list and never affects the other fields.
          */
         get: {
             parameters: {
@@ -1552,6 +1552,8 @@ export interface paths {
                                 /** Format: date */
                                 resolvedForDate: string;
                                 attendanceTimeContext: components["schemas"]["AttendanceCurrentTimeContext"];
+                                /** @description Additional city timezones the organization shows beside company time, in display order. Absent when the list is empty or could not be read in time. */
+                                displayTimezones?: string[];
                                 assignment?: Record<string, never>;
                                 runtimeRule?: Record<string, never>;
                                 configuredGroupRule?: Record<string, never> | null;
@@ -4471,6 +4473,163 @@ export interface paths {
                 };
             };
         };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/attendance/display-timezones": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the organization's additional display timezones
+         * @description Requires attendance:admin, an active membership and a database grant in the authenticated organization. The list is display only. Calculation, rules, punches and approvals use only the company timezone.
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description The saved list, or an empty list at version zero */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            /** @enum {boolean} */
+                            ok: true;
+                            data: components["schemas"]["AttendanceDisplayTimezones"];
+                        };
+                    };
+                };
+                401: components["responses"]["Unauthorized"];
+                /** @description FORBIDDEN without attendance:admin, without a session organization or with an inactive membership. ATTENDANCE_TIMEZONE_FORBIDDEN without a database grant, or when the membership ends during the request. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                /** @description Organization selector mismatch */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                /** @description DB_NOT_READY before the migration has run. ATTENDANCE_TIMEZONE_STORE_UNAVAILABLE for any other failure. */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+            };
+        };
+        /**
+         * Save the organization's additional display timezones
+         * @description Replaces the whole list. An empty list shows only the company timezone. Organization and administrator come from the authenticated session; the same permission rules as for reading apply. A save changes no rule, timezone policy or attendance record. An error never repeats the submitted timezones.
+         */
+        put: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["AttendanceDisplayTimezonesWrite"];
+                };
+            };
+            responses: {
+                /** @description Saved at the returned version */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            /** @enum {boolean} */
+                            ok: true;
+                            data: components["schemas"]["AttendanceDisplayTimezones"];
+                        };
+                    };
+                };
+                /** @description ATTENDANCE_TIMEZONE_INVALID_INPUT for a missing, unknown or wrongly typed field. ATTENDANCE_DISPLAY_TIMEZONES_TOO_MANY for more than three entries. ATTENDANCE_DISPLAY_TIMEZONES_INVALID_ZONE for an entry that is not a city timezone. ATTENDANCE_DISPLAY_TIMEZONES_DUPLICATE for the same timezone twice. */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                401: components["responses"]["Unauthorized"];
+                /** @description FORBIDDEN without attendance:admin, without a session organization or with an inactive membership. ATTENDANCE_TIMEZONE_FORBIDDEN without a database grant, or when the membership ends during the request. */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                /** @description Organization selector mismatch */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                /** @description ATTENDANCE_TIMEZONE_CONFIG_CHANGED. expectedVersion is no longer the saved version. */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                /** @description ATTENDANCE_DISPLAY_TIMEZONES_COMPANY_ZONE. An entry is the saved company timezone. */
+                422: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+                /** @description DB_NOT_READY before the migration has run. ATTENDANCE_TIMEZONE_STORE_UNAVAILABLE for any other failure. */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorResponse"];
+                    };
+                };
+            };
+        };
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -10421,12 +10580,81 @@ export interface paths {
          * Report e-learning master and capability flags
          * @description Plugin route. JWT session is required by the global `/api` gate.
          *     Returns `{ enabled, capabilities }` with keys content, assignment,
-         *     assessment, incentive, analytics, media, enrollment. V0.1 readiness is enabled
+         *     assessment, incentive, analytics, media, enrollment, and an optional
+         *     assignmentResultsExport capability for managers. V0.1 readiness is enabled
          *     plus content/assignment/assessment/media only; incentive and analytics
          *     stay parked. Secondary master-off after registration is a values-free
          *     404 FEATURE_DISABLED (no flag names, no capabilities object).
          */
         get: operations["getElearningCapabilities"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/elearning/assignment-results/cohorts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List learning assignments whose complete roster the caller may export
+         * @description Requires a live organization-bound session and learning management authority.
+         *     A delegated manager needs tracking access and scope over every learner.
+         *     Versions with exams also require assessment to be enabled and grade management authority.
+         *     A page may be empty while nextCursor points to more assignments.
+         */
+        get: operations["listElearningAssignmentResultCohorts"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/elearning/assignments/{assignmentId}/result-export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create or refresh the caller's private learning results sheet
+         * @description Exports one row for every learner in the selected assignment. Results reflect
+         *     current attainment for the assigned course version. Repeating the same export
+         *     preserves the sheet and row identities. The caller must confirm the roster count.
+         *     Versions with exams also require assessment to be enabled and grade management authority.
+         */
+        post: operations["exportElearningAssignmentResults"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/elearning/assignment-results/exports/{sheetId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the caller's private learning results sheet
+         * @description Returns saved native rows after checking the caller's current authority
+         *     over the assignment and every stored learner.
+         *     Versions with exams also require assessment to be enabled and grade management authority.
+         */
+        get: operations["getElearningAssignmentResultAnalysis"];
         put?: never;
         post?: never;
         delete?: never;
@@ -10903,7 +11131,9 @@ export interface paths {
          * @description Admin composite publish. RBAC `elearning:admin`. Requires watch gate plus
          *     ASSESSMENT. JSON limit 1 MiB (just over is values-free 413 payload_too_large).
          *     Actor/org are injected from JWT, never from the body. Unknown top-level
-         *     keys are invalid_input. Learner responses never echo answer keys.
+         *     keys are invalid_input. Select a published fixed-paper exam from the current
+         *     organization using existingExamId, or provide inline questions and scoring rules.
+         *     A linked exam retains its published settings. Learner responses never echo answer keys.
          */
         post: operations["publishElearningCourse"];
         delete?: never;
@@ -11040,7 +11270,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * Find published fixed-paper exams available to link to a video course
+         * @description Requires elearning:admin in the current organization. Results contain exam metadata only.
+         */
+        get: operations["listElearningPublishedExams"];
         put?: never;
         /**
          * Publish exam rules bound to an immutable paper
@@ -11413,6 +11647,66 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/elearning/admin/scope-courses": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Search published courses the current teacher may manage for self-enrollment
+         * @description Requires content and write access. Results are limited to the active organization, course ownership or a scope grant, or an organization-wide administrator. Search accepts a literal case-insensitive title substring or an exact course ID.
+         */
+        get: operations["listElearningScopeCourses"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/elearning/courses/{courseId}/scope/assignees": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Search people a teacher can include in the selected course audience
+         * @description Requires course scope authority and write access. Results are active organization members. Delegated teachers see only people covered by their active department scopes.
+         */
+        get: operations["searchElearningCourseScopeAssignees"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/elearning/courses/{courseId}/scope/options": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Search eligible people, departments and positions by name or pinyin
+         * @description Requires course scope authority and write access. Delegated teachers see only people and departments in their active management scopes. Position choices require global e-learning administration. An empty query lists choices. Chinese display names match full pinyin or initials.
+         */
+        get: operations["searchElearningCourseScopeOptions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/elearning/courses/{courseId}/scope": {
         parameters: {
             query?: never;
@@ -11420,7 +11714,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * Read the active course visibility rules for editing
+         * @description Requires content, write access and course scope authority. A delegated teacher may only read an audience inside their management scope. Revision zero represents a course with no configured audience.
+         */
+        get: operations["getElearningCourseScope"];
         /**
          * Append and activate a course visibility-scope revision
          * @description L2 content operation. RBAC requires `elearning:write` or
@@ -11763,6 +12061,235 @@ export interface paths {
          */
         put: operations["publishElearningPortalSettings"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/elearning/admin/gradebook/courses": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List course versions with visible submitted attempts
+         * @description Requires the master, CONTENT and ASSESSMENT capabilities and `elearning:admin`.
+         *     Counts only submitted attempts in the actor's current organization and management scope.
+         *     When sharing is enabled, revocable lists only this owner's tables with existing
+         *     grants and no visible submissions. These entries permit revocation only.
+         */
+        get: operations["listElearningGradebookCourses"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/elearning/admin/gradebook/{courseVersionId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read submitted scores for one course version
+         * @description Requires the master, CONTENT and ASSESSMENT capabilities and `elearning:admin`.
+         *     Uses the current organization and management scope. More than 5000 matching attempts
+         *     returns 413 `too_many_rows` without a partial result.
+         */
+        get: operations["getElearningGradebook"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/elearning/admin/gradebook/{courseVersionId}/private-table": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create or reopen the actor's private gradebook table
+         * @description Requires the assessment gates, `elearning:admin`, active membership and current
+         *     management scope. Repeating this request for the same organization, actor and course
+         *     version returns the same table identifier. The table stores its definition and
+         *     teacher-entered content. Scores come from the current source records.
+         *     There is no public sharing link or entry in the general multitable catalog.
+         */
+        post: operations["createElearningPrivateGradebookTable"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/elearning/admin/gradebook/private-tables/{tableId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read current scores in the owner's private table
+         * @description Rechecks the assessment gates, `elearning:admin`, active membership, ownership and
+         *     management scope on each read. An unknown table or a table belonging to another
+         *     actor or organization returns 404, including for other administrators. Results
+         *     reflect the latest scores and are limited to 5000 attempts.
+         */
+        get: operations["getElearningPrivateGradebookTable"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Edit one private gradebook column or cell
+         * @description Requires the same capabilities, membership, ownership and scope as a read.
+         *     Source grades and formula results are read-only. Only text and number columns
+         *     accept cell edits for a currently visible attempt. Use null to clear a value.
+         *     Invalid requests return 400 invalid_input. A stale revision returns 409
+         *     revision_conflict. Invalid columns, duplicate names, invalid formulas, removing
+         *     a referenced column or exceeding 20 columns return 422 invalid_column.
+         */
+        patch: operations["patchElearningPrivateGradebookTable"];
+        trace?: never;
+    };
+    "/api/elearning/admin/gradebook/private-tables/{tableId}/members": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List collaborators on a teacher-owned grade table
+         * @description Requires the assessment gates, an active installation and ELEARNING_GRADE_SHARING_ENABLED=true.
+         *     Only the owner with `elearning:admin` in the current organization may inspect
+         *     grants. The revision is shared with edits to the same table.
+         *     Members may include a department attributable to this organization.
+         *     With no visible submissions the owner can still list and revoke grants.
+         */
+        get: operations["listElearningGradeTableMembers"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Grant, change or revoke one grade table membership
+         * @description Requires the assessment gates, an active installation and ELEARNING_GRADE_SHARING_ENABLED=true.
+         *     Only the owner with `elearning:admin` may manage access. Grant viewer or editor
+         *     to an active member of the same organization. Use revoke to remove access.
+         *     Access covers the current and future visible submissions for this version.
+         *     Stale revisions return 409 and invalid recipients return 422.
+         */
+        patch: operations["changeElearningGradeTableMember"];
+        trace?: never;
+    };
+    "/api/elearning/grade-tables": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List grade tables shared with the current member
+         * @description Requires the assessment gates, an active installation and ELEARNING_GRADE_SHARING_ENABLED=true.
+         *     Only includes invitations for the authenticated member in the current organization.
+         *     The owner must retain access to the grades.
+         */
+        get: operations["listElearningSharedGradeTables"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/elearning/grade-tables/{tableId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read a grade table as an invited member
+         * @description Requires the assessment gates, an active installation and ELEARNING_GRADE_SHARING_ENABLED=true.
+         *     The authenticated member must hold a viewer or editor grant for this table.
+         *     Results follow the owner's authorized scope and include newly submitted attempts.
+         *     More than 5000 visible attempts returns 413 without a partial result.
+         */
+        get: operations["getElearningSharedGradeTable"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Edit one custom cell as an invited editor
+         * @description Requires the assessment gates, an active installation and ELEARNING_GRADE_SHARING_ENABLED=true.
+         *     Editors may set or clear an existing text or number cell on a visible attempt.
+         *     Viewers cannot edit. Grades, formula results, column definitions and memberships
+         *     remain read-only for invitees. A stale table revision returns 409.
+         */
+        patch: operations["patchElearningSharedGradeCell"];
+        trace?: never;
+    };
+    "/api/elearning/admin/gradebook/{courseVersionId}/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Download an audited gradebook workbook
+         * @description Rechecks the assessment gates, `elearning:admin`, active membership and management scope.
+         *     The workbook contains up to 5000 submitted attempts and omits answers and grading comments.
+         *     Larger exports return 413 `too_many_rows`. The service retains no workbook.
+         */
+        post: operations["exportElearningGradebook"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/elearning/admin/analytics/departments/{departmentId}/daily/{statsDate}/multitable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Synchronize a department daily aggregate to the managed multitable
+         * @description Requires enabled analytics and a global administrator with active membership in the
+         *     current organization. Reuses the existing daily projection and small-group suppression.
+         *     An unchanged daily aggregate is idempotent. No individual scores are projected.
+         */
+        post: operations["projectElearningDepartmentDailyStats"];
         delete?: never;
         options?: never;
         head?: never;
@@ -12518,6 +13045,190 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/integration/stock-preparation/projects/{projectNo}/snapshot-batches": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List received batches for a registered project
+         * @description Requires the pull role. The list uses the live project registration, with up to 20 batches per page.
+         */
+        get: operations["listStockPreparationRegisteredBatches"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/integration/stock-preparation/snapshot-batches/{snapshotBatchId}/dispatch-history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read dispatch receipts for a received batch
+         * @description Requires the pull role. The registered target is present only when the source receipt verifies the active registration.
+         */
+        get: operations["readStockPreparationSnapshotDispatchHistory"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/integration/stock-preparation/snapshot-batches/{snapshotBatchId}/received-lines": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read received material lines for a batch
+         * @description Requires the pull role and a retained receipt for the registered project. Pages contain up to 100 lines. Historical annotations appear only when verified.
+         */
+        get: operations["readStockPreparationSnapshotReceivedLines"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/integration/stock-preparation/snapshot-batches/{snapshotBatchId}/changes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read changes against the preceding received batch
+         * @description Requires the pull role. The server resolves the preceding receipt in the same registration. Each page contains up to 100 changed lines.
+         */
+        get: operations["readStockPreparationSnapshotChanges"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/integration/stock-preparation/projects/{projectNo}/target/material-change-rules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the registered project’s material change rules
+         * @description Requires the pull role. Supply history=previous for a bounded list of earlier settings.
+         */
+        get: operations["readStockPreparationMaterialChangeRules"];
+        put?: never;
+        /**
+         * Save the registered project’s material change rules
+         * @description Requires the stock preparation administrator role. Supply the expected registration and version. An identical document returns written=false and retains the current version.
+         */
+        post: operations["saveStockPreparationMaterialChangeRules"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/integration/stock-preparation/projects/{projectNo}/refresh/deferred-summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Count open and deferred change items
+         * @description Requires the pull role and an active registration. This summary does not issue a page read receipt.
+         */
+        get: operations["readStockPreparationDeferredSummary"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/integration/stock-preparation/projects/{projectNo}/refresh/change-plans/current": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the private change plan and available receipt rules
+         * @description Requires the pull role. Reads are audited. Use quantityReview=latest with only the optional tenantId for the latest quantity review instead of a paginated change plan.
+         */
+        get: operations["readStockPreparationCurrentChangePlan"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/integration/stock-preparation/projects/{projectNo}/refresh/change-plans/dispatch-selected": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Dispatch one selected change and defer the others
+         * @description Requires the pull role and sandbox dispatch policy. The selection must identify exactly one non-deferred hold. Supplementing uses the selected comparison and independent demand preserves existing records.
+         */
+        post: operations["dispatchStockPreparationSelectedChange"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/integration/stock-preparation/projects/{projectNo}/refresh/executions/{executionId}/confirmed-changes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the changes confirmed for an execution
+         * @description Requires the pull role. Reads the immutable confirmed plan in pages of 20 records. Archived project history is eligible.
+         */
+        get: operations["readStockPreparationExecutionConfirmation"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/integration/stock-preparation/project-delete/access": {
         parameters: {
             query?: never;
@@ -12616,6 +13327,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/integration/stock-preparation/projects/{projectNo}/refresh/change-plans/selection-check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Check whether selected material changes can be separated from deferred changes
+         * @description Requires the pull role on the active project registration and a complete read receipt for all open change items. Checks the decision version, proposal fingerprints and item dependencies under the registration lock. Records an audit entry for the check. The existing plan, sheet rows and open items retain their state.
+         */
+        post: operations["checkStockPreparationChangePlanSelection"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/integration/stock-preparation/snapshot-batches": {
         parameters: {
             query?: never;
@@ -12704,21 +13435,24 @@ export interface paths {
         };
         /**
          * Values-free counts diff of one snapshot batch vs its base (stock-prep view 2)
-         * @description Read-only, values-free diff of the named snapshot batch against its immutable predecessor (auto-picked: same business project, highest snapshotVersion strictly below the current one) or an explicit caller-chosen `baseSnapshotBatchId`. The business project used for the predecessor search is read from the CURRENT batch row itself (the FE diff call sends no `projectId`); the `projectId` query param is only a fallback used when that batch row cannot be read. `workspaceId` is accepted by the query allowlist but has no effect on the result (same dead-parameter note as the LIST route). H-1 gate: BOTH the current and the resolved base batch must be structurally complete (at least one line AND a matching run row) — an incomplete side fails loud with 409 SNAPSHOT_DIFF_BATCH_INCOMPLETE rather than serving a partial/fabricated diff. An unprovisioned substrate (no batch/line/exception sheet exists at all) degrades gracefully to zero counts and `baseSnapshotBatchId: null`, unless an explicit base was requested (then 404).
+         * @description Read-only, values-free diff of the named snapshot batch against its immutable predecessor (auto-picked: same business project, highest snapshotVersion strictly below the current one) or an explicit caller-chosen `baseSnapshotBatchId`. The business project used for the predecessor search is read from the current batch row itself. When supplied, `projectId` must match that stored owner. It cannot replace a missing owner. `workspaceId` is accepted by the query allowlist but has no effect on the result (same dead-parameter note as the LIST route). H-1 gate: BOTH the current and the resolved base batch must be structurally complete (at least one line AND a matching run row) — an incomplete side fails loud with 409 SNAPSHOT_DIFF_BATCH_INCOMPLETE rather than serving a partial/fabricated diff. An unprovisioned substrate (no batch/line/exception sheet exists at all) degrades gracefully to zero counts and `baseSnapshotBatchId: null`, unless an explicit base was requested (then 404).
          */
         get: {
             parameters: {
                 query?: {
                     /** @description Caller-chosen base pair, overriding the predecessor auto-pick. Must differ from `snapshotBatchId` (400 SNAPSHOT_DIFF_BASE_INVALID), must exist (404 SNAPSHOT_DIFF_BASE_NOT_FOUND) and must belong to the same business project as the diffed batch (409 SNAPSHOT_DIFF_BASE_PROJECT_MISMATCH). Only verifiable when the diffed batch's own row exists — a caller-chosen pair against a ghost current id is also 404 SNAPSHOT_DIFF_BASE_NOT_FOUND. */
                     baseSnapshotBatchId?: string;
-                    /** @description Fallback business-project id, used only when the current batch row cannot be read (the normal path reads the project from that row). Does not filter or narrow the diffed batch itself (the batch id already rode the path). */
+                    /** @description Optional business-project constraint. If a stored batch is found, a missing or conflicting owner makes the comparison incomplete. */
                     projectId?: string;
                     /** @description Optional echo of the caller's own tenant. Must equal the authenticated tenant (403 TENANT_MISMATCH otherwise); only a tenantless platform admin may name another. */
                     tenantId?: string;
                     /** @description Accepted by the query allowlist but has no effect on the response. */
                     workspaceId?: string;
                 };
-                header?: never;
+                header?: {
+                    /** @description Send exactly 1 on both comparison requests to include specification changes. Otherwise the server omits specChanged and uses the original comparison. */
+                    "X-Stock-Prep-Snapshot-Spec"?: "1";
+                };
                 path: {
                     /** @description The snapshot batch being diffed (the "current" side). */
                     snapshotBatchId: string;
@@ -12808,14 +13542,17 @@ export interface paths {
                     reviewStatus?: "ready" | "held";
                     /** @description Restrict rows to one diffType. A value outside the vocabulary is a 400 (STOCK_PREPARATION_SNAPSHOT_DIFF_ROWS_REQUEST_INVALID), not an empty result. */
                     diffType?: "added" | "removed" | "changed" | "unchanged" | "held";
-                    /** @description Same fallback semantics as the counts diff route's `projectId`. */
+                    /** @description Same owner constraint as the counts diff route's `projectId`. */
                     projectId?: string;
                     /** @description Optional echo of the caller's own tenant. Must equal the authenticated tenant (403 TENANT_MISMATCH otherwise); only a tenantless platform admin may name another. */
                     tenantId?: string;
                     /** @description Accepted by the query allowlist but has no effect on the response. */
                     workspaceId?: string;
                 };
-                header?: never;
+                header?: {
+                    /** @description Send exactly 1 on both comparison requests to include spec_changed on matched rows. Without this opt-in, the original diff types, filters and counts apply. */
+                    "X-Stock-Prep-Snapshot-Spec"?: "1";
+                };
                 path: {
                     /** @description The snapshot batch being diffed (the "current" side). */
                     snapshotBatchId: string;
@@ -12888,6 +13625,106 @@ export interface paths {
         };
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/integration/stock-preparation/projects/{projectNo}/refresh/change-plans/preflight-reduction": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Check a proposed reduction by record
+         * @description Requires the pull role on the registered project. Echo the full current hold partition and its read receipt. Only the selected hold is excluded from deferredHoldIds. Preflight preserves all quantities. applyEnabled is present only when a separate apply is available.
+         */
+        post: operations["preflightStockPreparationReduction"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/integration/stock-preparation/projects/{projectNo}/refresh/change-plans/apply-reduction": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Apply a verified reduction to the opted-in sandbox
+         * @description Requires the pull role on the registered project. Requires sandbox policy, an enabled writer, explicit confirmation, current two-role execution evidence and the original per-record comparison. Reuse of an identical committed command returns its original receipt.
+         */
+        post: operations["applyStockPreparationReduction"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/integration/stock-preparation/projects/{projectNo}/refresh/change-plans/recover-reduction": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Verify a reduction after a lost response
+         * @description Requires the pull role on the registered project. Submit the exact original command including its operation ID. A verified receipt has replayed=true. An unverified receipt returns 409. This lookup never submits another reduction. Use the request body only, with no query parameters. Verification requires a successful audit of the read.
+         */
+        post: operations["recoverStockPreparationReduction"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/integration/stock-preparation/projects/{projectNo}/refresh/reductions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read verified project or batch reduction history
+         * @description Requires the pull role on the registered project. Provide snapshotBatchId and snapshotVersion together to restrict the read to one batch. Page numbers start at zero. Rows are sorted by descending snapshot version, then ascending operation ID. Verification requires a successful audit of the read.
+         */
+        get: operations["readStockPreparationReductions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/integration/stock-preparation/projects/{projectNo}/refresh/change-plans/recover-my-reductions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Find the signed-in operator’s reduction receipts
+         * @description Requires the pull role on the registered project. Supply selectors in the body. An operation ID requires page zero. The server derives the actor from the session and returns 409 for an unverifiable operation. Verification requires a successful audit of the read.
+         */
+        post: operations["recoverMyStockPreparationReductions"];
         delete?: never;
         options?: never;
         head?: never;
@@ -13272,7 +14109,7 @@ export interface paths {
         put?: never;
         /**
          * Create or reload a batch push plan
-         * @description Saves the selected records, their versions and grouping as a plan owned by the caller. Requires table read, approval submission, readable source records and grouping fields, and readable scope for any configured template. Approval instances are created by the group send operation.
+         * @description Saves the selected records, their versions and grouping as a plan owned by the caller. Requires table read, approval submission, readable source records and grouping fields, and readable scope for any configured template. Approval instances are created by the group send operation. Repeating an operation ID with the same selection returns its saved plan. A record deleted since then is marked missing in it.
          */
         post: {
             parameters: {
@@ -13452,7 +14289,7 @@ export interface paths {
         };
         /**
          * Read a batch push plan
-         * @description Requires plan ownership, table read, approval submission and readable source records and grouping fields.
+         * @description Requires plan ownership, table read, approval submission and readable source records and grouping fields. Deleted records are marked missing in their group.
          */
         get: {
             parameters: {
@@ -13488,7 +14325,7 @@ export interface paths {
                         "application/json": components["schemas"]["ErrorResponse"];
                     };
                 };
-                /** @description Plan or source unavailable to the caller */
+                /** @description Plan or source sheet unavailable to the caller */
                 404: {
                     headers: {
                         [name: string]: unknown;
@@ -13581,7 +14418,7 @@ export interface paths {
                         "application/json": components["schemas"]["ErrorResponse"];
                     };
                 };
-                /** @description Plan, unsent group, source or requester unavailable */
+                /** @description Plan, unsent group, source sheet or requester unavailable */
                 404: {
                     headers: {
                         [name: string]: unknown;
@@ -13590,7 +14427,7 @@ export interface paths {
                         "application/json": components["schemas"]["ErrorResponse"];
                     };
                 };
-                /** @description Publication or owner routing has changed */
+                /** @description Publication or owner routing has changed, or a source record was deleted */
                 409: {
                     headers: {
                         [name: string]: unknown;
@@ -13636,7 +14473,7 @@ export interface paths {
         put?: never;
         /**
          * Send one batch group to approval
-         * @description Requires plan ownership, table and source read access, approval submission, readable template scope and approval creation authority. A new request requires the active definition ID. An empty object retries the exact prepared request. A group already bound to an approval can return that binding without creating a duplicate.
+         * @description Requires plan ownership, table and source read access, approval submission, readable template scope and approval creation authority. A new request requires the active definition ID. A body without request content retries the exact prepared request. Either may carry the reviewed group revision. A group already bound to an approval can return that binding without creating a duplicate.
          */
         post: {
             parameters: {
@@ -13650,7 +14487,10 @@ export interface paths {
             };
             requestBody?: {
                 content: {
-                    "application/json": components["schemas"]["MultitableBatchApprovalRequest"] | Record<string, never>;
+                    "application/json": components["schemas"]["MultitableBatchApprovalRequest"] | {
+                        /** @description Group revision that was reviewed. A mismatch on an unsent group returns 409. */
+                        revision?: string;
+                    };
                 };
             };
             responses: {
@@ -13695,7 +14535,7 @@ export interface paths {
                         "application/json": components["schemas"]["ErrorResponse"];
                     };
                 };
-                /** @description Prepared request, source snapshot, publication or result configuration conflict */
+                /** @description Prepared request, reviewed revision, source snapshot, publication or result configuration conflict, or a deleted source record */
                 409: {
                     headers: {
                         [name: string]: unknown;
@@ -13778,7 +14618,7 @@ export interface paths {
                         "application/json": components["schemas"]["ErrorResponse"];
                     };
                 };
-                /** @description Plan, group or source unavailable */
+                /** @description Plan, group or source sheet unavailable */
                 404: {
                     headers: {
                         [name: string]: unknown;
@@ -13787,7 +14627,7 @@ export interface paths {
                         "application/json": components["schemas"]["ErrorResponse"];
                     };
                 };
-                /** @description Owner field unavailable or group owners changed */
+                /** @description Owner field unavailable, group owners changed or a source record was deleted */
                 409: {
                     headers: {
                         [name: string]: unknown;
@@ -15977,7 +16817,10 @@ export interface paths {
         /** Delete a multitable attachment */
         delete: {
             parameters: {
-                query?: never;
+                query?: {
+                    /** @description The record to remove the file from; by default the record the file belongs to. Required (400 otherwise) while a record the file does not belong to lists it, such as a copied row, or any record when the file belongs to none. The stored file is deleted once no record lists it, a deleted row that can still be restored included. */
+                    recordId?: string;
+                };
                 header?: never;
                 path: {
                     attachmentId: string;
@@ -16752,6 +17595,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/multitable/sheets/{sheetId}/stock-prep-fill-progress": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Read which authorized project rows still need fields filled
+         * @description Read-only progress for the requested visible rows. Existing approvals and sequential handoffs keep their own progress. The response carries record versions and field identifiers without cell values.
+         */
+        post: operations["readStockPreparationFillProgress"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/multitable/sheets/{sheetId}/stock-prep-handoffs": {
         parameters: {
             query?: never;
@@ -16852,6 +17715,46 @@ export interface paths {
         get: operations["getStockPreparationFlowContext"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/multitable/sheets/{sheetId}/stock-prep-execution-checks/read": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Read execution checks for one visible row
+         * @description Requires current sheet and handoff access with the execution fields visible. An unavailable or stale row may return available=false.
+         */
+        post: operations["readStockPreparationExecutionCheck"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/multitable/sheets/{sheetId}/stock-prep-execution-checks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Confirm or withdraw a role’s unexecuted quantity
+         * @description Requires the assigned role, an active registration, current row and expected revision. Confirmation requires a quantity between zero and the row total. Withdrawal omits quantity. The two roles must be confirmed by different people.
+         */
+        post: operations["changeStockPreparationExecutionCheck"];
         delete?: never;
         options?: never;
         head?: never;
@@ -20158,6 +21061,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/task-lists/{id}/groups/order": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Persist the exact group order of a task list. */
+        put: operations["reorderTaskListGroups"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/task-lists/{id}/groups/{groupId}": {
         parameters: {
             query?: never;
@@ -20222,6 +21142,23 @@ export interface paths {
         put?: never;
         /** Create a personal task group. */
         post: operations["createUserTaskGroup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/task-groups/order": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Persist the exact order of personal task groups. */
+        put: operations["reorderUserTaskGroups"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -20383,6 +21320,23 @@ export interface paths {
         head?: never;
         /** Update a task */
         patch: operations["updateTask"];
+        trace?: never;
+    };
+    "/api/tasks/{id}/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List task activity */
+        get: operations["listTaskEvents"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/tasks/{id}/complete": {
@@ -22190,6 +23144,18 @@ export interface components {
             /** @description Current policy revision. Zero only for an absent disabled policy. */
             expectedVersion: number;
         };
+        AttendanceDisplayTimezones: {
+            /** @description City timezones in display order. Empty when the organization shows only its company timezone. */
+            timezones: string[];
+            /** @description Zero only while nothing was ever saved. Clearing the list is a save and raises the version. */
+            version: number;
+        };
+        AttendanceDisplayTimezonesWrite: {
+            /** @description IANA city timezones in display order, for example Europe/London, stored as sent. UTC, GMT, Etc ids, fixed offsets and the saved company timezone are refused, and so is the same timezone twice. */
+            timezones: string[];
+            /** @description The version last read. Zero when nothing was ever saved. */
+            expectedVersion: number;
+        };
         AttendanceEmployeeTimezoneOverrideCreate: {
             /** @description Valid IANA attendance timezone; no device fallback. */
             timezone: string;
@@ -23829,7 +24795,7 @@ export interface components {
             batchCount: number;
             batches: components["schemas"]["StockPreparationSnapshotBatchSummary"][];
         };
-        /** @description Q4c: values-free per-changeType tally over one snapshot-batch diff's evidence (changeCountsFromEvidence, stock-preparation-snapshot-reads.cjs:263). Exactly these 10 keys; each defaults to 0 when the engine's evidence carries no rows of that changeType. `componentCodeChanged`/`materialChanged` (added Q3c) are independent of `fingerprintChanged` — a row can carry more than one changeType, so these two do not subtract from it. */
+        /** @description Counts of detected changes in the read-only comparison of two snapshots. A row may contribute to multiple categories. Counts contain no source values. The optional specChanged count requires X-Stock-Prep-Snapshot-Spec set to 1. Older servers omit this count even if requested. */
         StockPreparationSnapshotChangeCounts: {
             added: number;
             removed: number;
@@ -23844,6 +24810,8 @@ export interface components {
             componentCodeChanged: number;
             /** @description In-place material substitution at an otherwise unchanged path (Q3c fingerprint decomposition); previously only visible folded into fingerprintChanged. */
             materialChanged: number;
+            /** @description Matched parts with the same known drawing number and different nonblank specifications in both snapshots. Zero means no differences were detected among the comparable rows. Missing specifications are never inferred. */
+            specChanged?: number;
         };
         /** @description Q4c: `data` of GET /api/integration/stock-preparation/snapshot-batches/{snapshotBatchId}/diff (getSnapshotDiff, stock-preparation-snapshot-reads.cjs:404). Values-free counts-only diff of the named batch against its resolved base (predecessor or caller-chosen). An unprovisioned substrate (no batch/line/exception sheet at all) degrades gracefully to zero counts and a null baseSnapshotBatchId rather than an error. */
         StockPreparationSnapshotDiffResult: {
@@ -23861,11 +24829,11 @@ export interface components {
             /** @enum {string} */
             diffType: "added" | "removed" | "changed" | "unchanged" | "held";
             /**
-             * @description 'held' iff changeTypes includes at least one BLOCKING_CHANGE_TYPES entry (reviewStatusForChangeTypes, stock-preparation-snapshot-diff.cjs:240).
+             * @description The original synchronization verdict. Read-only annotations preserve this status. A specification difference alone can appear as changed and ready. Neither value establishes whether any rows have been dispatched.
              * @enum {string}
              */
             reviewStatus: "ready" | "held";
-            changeTypes: ("added" | "removed" | "quantity_changed" | "unit_changed" | "version_changed" | "path_changed" | "parent_changed" | "material_changed" | "component_code_changed" | "source_fingerprint_changed" | "invalid_qty" | "missing_child_bom" | "duplicate_path_key" | "missing_path_key")[];
+            changeTypes: ("added" | "removed" | "quantity_changed" | "unit_changed" | "version_changed" | "path_changed" | "parent_changed" | "material_changed" | "component_code_changed" | "spec_changed" | "source_fingerprint_changed" | "invalid_qty" | "missing_child_bom" | "duplicate_path_key" | "missing_path_key")[];
             /** @description Fixed diagnostic token naming which diff rule produced this row (e.g. matched_path_changed, missing_from_current_snapshot, new_in_current_snapshot, previous_missing_path_key). Closed set today but not asserted stable across engine versions, so left as a free string rather than an enum. */
             reason: string;
             /** @description Usually 1 (one source line); >1 only for a duplicate_path_key collision row, where it is the number of raw rows collapsed into this one diagnostic entry. */
@@ -25249,6 +26217,8 @@ export interface components {
             position: number;
             /** @description Normalized values in grouping-field order. */
             values: unknown[];
+            /** @description Identifies the saved record versions of this group and the record data returned with it. Pass it back on send to refuse a group that was refreshed, or whose returned data changed, after it was reviewed. */
+            revision: string;
             records: {
                 id: string;
                 label: string;
@@ -25256,8 +26226,10 @@ export interface components {
                 data: {
                     [key: string]: unknown;
                 };
-                /** @description Current record version differs from the saved snapshot. */
+                /** @description Current record version differs from the saved snapshot. Also true for a missing record. */
                 changed: boolean;
+                /** @description The record was deleted. Its data is empty and an unsent group that contains it cannot be sent or refreshed. */
+                missing: boolean;
             }[];
             /** Format: uuid */
             instanceId: string | null;
@@ -25293,6 +26265,8 @@ export interface components {
             formData?: {
                 [key: string]: unknown;
             };
+            /** @description Group revision that was reviewed. A mismatch on an unsent group returns 409. When omitted the saved record versions are still checked. */
+            revision?: string;
         };
         MultitableBatchRoutePreviewRequest: {
             templateId: string;
@@ -26075,6 +27049,59 @@ export interface components {
             media: boolean;
             /** @description Reported from ELEARNING_ENROLLMENT_ENABLED. Requires content and gates audit-only self-study registration. */
             enrollment: boolean;
+            /**
+             * @description Available for managers when private assignment result export is enabled.
+             * @enum {boolean}
+             */
+            assignmentResultsExport?: true;
+        };
+        ElearningAssignmentResultCohortPage: {
+            /** @description Instance IANA timezone for the native grid. */
+            businessTimezone: string;
+            cohorts: {
+                /** Format: uuid */
+                assignmentId: string;
+                /** Format: uuid */
+                courseVersionId: string;
+                courseVersionTitle: string;
+                /** Format: date-time */
+                assignedAt: string;
+                memberCount: number;
+            }[];
+            nextCursor: string | null;
+        };
+        ElearningAssignmentResultExport: {
+            baseId: string;
+            sheetId: string;
+            total: number;
+            created: number;
+            updated: number;
+            unchanged: number;
+        };
+        ElearningAssignmentResultAnalysis: {
+            /** @description Instance IANA timezone for the native grid. */
+            businessTimezone: string;
+            courseVersionTitle: string;
+            /** Format: date-time */
+            assignedAt: string;
+            total: number;
+            fields: {
+                id: string;
+                name: string;
+                /** @enum {string} */
+                type: "string" | "dateTime" | "number";
+            }[];
+            records: {
+                id: string;
+                data: {
+                    [key: string]: (string | null) | number;
+                };
+                version: number;
+                /** Format: date-time */
+                createdAt: string;
+                /** Format: date-time */
+                updatedAt: string;
+            }[];
         };
         ElearningAppInstallation: {
             /** @enum {string} */
@@ -26704,7 +27731,25 @@ export interface components {
             status: "published";
             totalPoints: number;
         };
-        ElearningCoursePublishRequest: {
+        ElearningCoursePublishRequest: components["schemas"]["ElearningInlineCoursePublishRequest"] | components["schemas"]["ElearningExistingExamCoursePublishRequest"];
+        ElearningExistingExamCoursePublishRequest: {
+            requestId: components["schemas"]["ElearningUuid"];
+            title: string;
+            mediaId: components["schemas"]["ElearningUuid"];
+            existingExamId: components["schemas"]["ElearningUuid"];
+        };
+        ElearningPublishedExamList: {
+            items: {
+                examId: components["schemas"]["ElearningUuid"];
+                title: string;
+                questionCount: number;
+                totalScore: number;
+            }[];
+            page: number;
+            pageSize: number;
+            total: number;
+        };
+        ElearningInlineCoursePublishRequest: {
             requestId: components["schemas"]["ElearningUuid"];
             title: string;
             mediaId: components["schemas"]["ElearningUuid"];
@@ -26912,6 +27957,8 @@ export interface components {
             includeChildren?: false;
         };
         ElearningScopeUpdateRequest: {
+            /** @description If supplied, replace the audience only when this is the current revision. Use zero for the first edit. */
+            expectedRevision?: number;
             reason: string;
             /** @description Empty array is the explicit auditable visible-to-nobody revision. */
             rules: components["schemas"]["ElearningScopeRule"][];
@@ -26968,6 +28015,8 @@ export interface components {
             attemptNo: number;
             /** @enum {string} */
             status: "started" | "submitted" | "awaiting_manual" | "graded" | "expired";
+            /** @description Final points earned across objective and manually graded questions. Returned only for a graded attempt when includeGradedScore is true. */
+            earnedScore?: number;
             /** @description Objective-question score once auto-grading has run; null before submission. */
             autoScore: number | null;
             /** @description Maximum score available on the frozen paper; null until final grading completes. */
@@ -27273,6 +28322,165 @@ export interface components {
             totalScore: number;
             passed: boolean;
             questions: components["schemas"]["ElearningExamReviewQuestion"][];
+        };
+        ElearningGradebookCourses: {
+            items: {
+                courseVersionId: components["schemas"]["ElearningUuid"];
+                title: string;
+                version: number;
+                attemptCount: number;
+                /**
+                 * Format: uuid
+                 * @description The authenticated actor's private table for this version, or null.
+                 */
+                privateTableId: string | null;
+            }[];
+            revocable?: {
+                courseVersionId: components["schemas"]["ElearningUuid"];
+                title: string;
+                version: number;
+                privateTableId: components["schemas"]["ElearningUuid"];
+            }[];
+        };
+        ElearningGradebookResult: {
+            items: components["schemas"]["ElearningGradebookItems"];
+        };
+        ElearningPrivateGradebookReference: {
+            tableId: components["schemas"]["ElearningUuid"];
+        };
+        ElearningGradebookItems: {
+            learnerName: string;
+            examTitle: string;
+            attemptNo: number;
+            /** Format: date-time */
+            submittedAt: string;
+            autoScore: number;
+            manualScore: number | null;
+            earnedScore: number | null;
+            paperMaxScore: number | null;
+            /** @enum {string} */
+            status: "graded" | "awaiting_manual";
+            passed: boolean | null;
+        }[];
+        /** @description A text or numeric value, or null for a blank cell. */
+        ElearningPrivateGradebookCell: (string | null) | number;
+        ElearningPrivateGradebookColumn: {
+            id: components["schemas"]["ElearningUuid"];
+            name: string;
+            /** @enum {string} */
+            type: "text" | "number";
+        } | {
+            id: components["schemas"]["ElearningUuid"];
+            name: string;
+            /** @enum {string} */
+            type: "formula";
+            expression: string;
+        };
+        ElearningPrivateGradebookResult: {
+            courseVersionId: components["schemas"]["ElearningUuid"];
+            revision: number;
+            columns: components["schemas"]["ElearningPrivateGradebookColumn"][];
+            items: {
+                learnerName: string;
+                examTitle: string;
+                attemptNo: number;
+                /** Format: date-time */
+                submittedAt: string;
+                autoScore: number;
+                manualScore: number | null;
+                earnedScore: number | null;
+                paperMaxScore: number | null;
+                /** @enum {string} */
+                status: "graded" | "awaiting_manual";
+                passed: boolean | null;
+                attemptId: components["schemas"]["ElearningUuid"];
+                cells: {
+                    [key: string]: components["schemas"]["ElearningPrivateGradebookCell"];
+                };
+            }[];
+        };
+        /**
+         * @description Use the revision returned by the last read or edit. Column names must be
+         *     unique after trimming and case folding. Reserved names, braces and control
+         *     characters are invalid. Formulas allow arithmetic (+, -, *, /) and parentheses.
+         *     Reference at least one numeric field in braces. Valid fields are earnedScore,
+         *     paperMaxScore, autoScore, manualScore, attemptNo and number column UUIDs from
+         *     this table. Missing operands and division by zero produce an empty result.
+         */
+        ElearningPrivateGradebookChange: {
+            revision: number;
+            /** @enum {string} */
+            op: "addColumn";
+            name: string;
+            /** @enum {string} */
+            type: "text" | "number";
+        } | {
+            revision: number;
+            /** @enum {string} */
+            op: "addColumn";
+            name: string;
+            /** @enum {string} */
+            type: "formula";
+            expression: string;
+        } | {
+            revision: number;
+            /** @enum {string} */
+            op: "setCell";
+            attemptId: components["schemas"]["ElearningUuid"];
+            columnId: components["schemas"]["ElearningUuid"];
+            value: (string | null) | number;
+        } | {
+            revision: number;
+            /** @enum {string} */
+            op: "removeColumn";
+            columnId: components["schemas"]["ElearningUuid"];
+        };
+        ElearningGradeTableMemberChange: {
+            revision: number;
+            userId: string;
+            /** @enum {string} */
+            role: "viewer" | "editor" | "revoke";
+        };
+        ElearningGradeTableMembers: {
+            revision: number;
+            members: {
+                userId: string;
+                name: string;
+                department?: string;
+                /** @enum {string} */
+                role: "viewer" | "editor";
+            }[];
+        };
+        ElearningSharedGradeTables: {
+            items: {
+                tableId: components["schemas"]["ElearningUuid"];
+                courseVersionId: components["schemas"]["ElearningUuid"];
+                title: string;
+                version: number;
+                ownerName: string;
+                /** @enum {string} */
+                role: "viewer" | "editor";
+            }[];
+        };
+        ElearningSharedGradeTable: {
+            /** @enum {string} */
+            role: "viewer" | "editor";
+            table: components["schemas"]["ElearningPrivateGradebookResult"];
+        };
+        ElearningSharedGradeCellChange: {
+            revision: number;
+            /** @enum {string} */
+            op: "setCell";
+            attemptId: components["schemas"]["ElearningUuid"];
+            columnId: components["schemas"]["ElearningUuid"];
+            value: (string | null) | number;
+        };
+        ElearningDailyProjectionResult: {
+            /** @enum {string} */
+            outcome: "projected" | "noop";
+            baseId: string;
+            sheetId: string;
+            suppressed: boolean;
         };
         ElearningAnalyticsExportCreateRequest: {
             requestId: components["schemas"]["ElearningUuid"];
@@ -27608,6 +28816,17 @@ export interface components {
                 baseId: string | null;
             };
         };
+        TaskActivityEvent: {
+            /** @enum {string} */
+            eventType: "created" | "title_changed" | "description_changed" | "due_changed" | "start_changed" | "remind_changed" | "assignee_added" | "assignee_removed" | "follower_added" | "follower_removed" | "completion_mode_changed" | "self_completed" | "self_reopened" | "completed" | "completed_by_any" | "reopened" | "deleted" | "left" | "parent_set" | "parent_cleared" | "commented" | "attachment_added" | "attachment_removed" | "field_value_changed" | "list_added" | "list_removed" | "group_changed" | "milestone_set" | "milestone_cleared" | "dependency_added" | "dependency_removed" | "recurrence_set" | "recurrence_cleared" | "recurrence_spawned";
+            /** Format: date-time */
+            occurredAt: string;
+            actorName: string | null;
+        };
+        TaskActivityPage: {
+            items: components["schemas"]["TaskActivityEvent"][];
+            nextCursor: string | null;
+        };
         TaskCreate: {
             title: string;
             assignees?: string[];
@@ -27628,6 +28847,8 @@ export interface components {
                 baseId?: string | null;
             };
             dispatchKey?: string;
+            /** @description Retry identity for one ordinary create. Reuse only the identical normalized payload after an uncertain response. Never combine with source or dispatchKey. */
+            createKey?: string;
         };
         TaskCreated: {
             id: string;
@@ -27829,6 +29050,10 @@ export interface components {
         TaskGroupNameInput: {
             name: string;
         };
+        TaskGroupOrderInput: {
+            expectedOrder: string[];
+            order: string[];
+        };
         TaskListGroup: {
             id: string;
             /** @enum {string} */
@@ -27882,6 +29107,600 @@ export interface components {
             items: components["schemas"]["TaskGroupPlacement"][];
             total: number;
         };
+        StockPrepProjectBatchPage: {
+            batches: {
+                snapshotBatchId: string;
+                snapshotVersion: number;
+            }[];
+            page: {
+                index: number;
+                next: number | null;
+            };
+        };
+        StockPrepSnapshotDeferral: {
+            snapshotLineId: string;
+            /** Format: date-time */
+            deferredAt: string;
+        };
+        StockPrepSnapshotReceivedLines: {
+            snapshotBatchId: string;
+            snapshotVersion: number;
+            receivedCount: number;
+            page: {
+                index: number;
+                count: number;
+                next: number | null;
+            };
+            rows: {
+                snapshotLineId: string;
+                componentCode: string | null;
+                componentName: string | null;
+                specification: string | null;
+                sourceVersion: string | null;
+                designUnit: string | null;
+                receivedQuantity: number | null;
+            }[];
+            selectedDeferrals?: components["schemas"]["StockPrepSnapshotDeferral"][];
+            standaloneDeferrals?: components["schemas"]["StockPrepSnapshotDeferral"][];
+            protectedSpecReviews?: {
+                snapshotLineId: string;
+                /** Format: date-time */
+                confirmedAt: string;
+                /** Format: date-time */
+                invalidatedAt: string;
+                /** Format: date-time */
+                deferredAt: string | null;
+                /** @enum {integer} */
+                planRecordCount?: 2;
+            }[];
+            appliedSpecChanges?: {
+                snapshotLineId: string;
+                beforeSpecification: string | null;
+                afterSpecification: string;
+                /** Format: date-time */
+                confirmedAt: string;
+                /** Format: date-time */
+                writtenAt: string;
+                /** Format: date-time */
+                reviewedAt: string | null;
+            }[];
+            appliedNameChanges?: {
+                snapshotLineId: string;
+                beforeName: string | null;
+                afterName: string;
+                /** Format: date-time */
+                confirmedAt: string;
+                /** Format: date-time */
+                writtenAt: string;
+                /** Format: date-time */
+                reviewedAt: string | null;
+            }[];
+        };
+        StockPrepSnapshotChangePage: {
+            snapshotBatchId: string;
+            snapshotVersion: number;
+            baseSnapshotVersion: number | null;
+            counts: {
+                added: number;
+                removed: number;
+                increased: number;
+                decreased: number;
+                specChanged: number;
+            };
+            reviewCount: number;
+            page: {
+                index: number;
+                count: number;
+                next: number | null;
+            };
+            rows: {
+                snapshotLineId: string;
+                componentCode: string | null;
+                componentName: string | null;
+                designUnit: string | null;
+                beforeQuantity: number | null;
+                afterQuantity: number | null;
+                beforeSpecification: string | null;
+                afterSpecification: string | null;
+                changes: ("added" | "removed" | "increased" | "decreased" | "specChanged")[];
+            }[];
+        };
+        StockPrepSnapshotDispatchHistory: {
+            snapshotBatchId: string;
+            snapshotVersion: number;
+            dispatchedCount: number;
+            registeredTarget?: {
+                projectNo: string;
+                sheetId: string;
+                registrationId: string;
+            };
+            rows: {
+                snapshotLineId: string;
+                componentCode: string | null;
+                designUnit: string;
+                receivedQuantity: number;
+                comparisonQuantity: number | null;
+                comparisonBasisBatchVersion?: number;
+                modelChange?: {
+                    priorModel: string;
+                    receivedModel: string;
+                };
+                dispatchedQuantity: number;
+                recordId: string;
+                /** @enum {string} */
+                mode: "independent" | "supplement";
+            }[];
+        };
+        StockPrepMaterialDispositionPlan: {
+            /** @enum {string} */
+            preset: "std" | "custom" | "spare";
+            name: string;
+            overrides: {
+                /** @enum {string} */
+                added?: "must" | "warn" | "auto";
+                /** @enum {string} */
+                version_changed?: "must" | "warn" | "log";
+                /** @enum {string} */
+                parent_changed?: "must" | "warn" | "log";
+                /** @enum {string} */
+                name_changed?: "must" | "warn" | "log";
+                /** @enum {string} */
+                path_changed?: "must" | "warn";
+                /** @enum {string} */
+                material_changed?: "must" | "warn";
+                /** @enum {string} */
+                spec_changed?: "must" | "warn";
+                /** @enum {string} */
+                material_type_changed?: "must" | "warn";
+                /** @enum {string} */
+                blank_type_changed?: "must" | "warn";
+                /** @enum {string} */
+                removed?: "must";
+                /** @enum {string} */
+                quantity_changed?: "must";
+                /** @enum {string} */
+                unit_changed?: "must";
+                /** @enum {string} */
+                component_code_changed?: "must";
+                /** @enum {string} */
+                source_fingerprint_changed?: "must";
+                /** @enum {string} */
+                invalid_qty?: "must";
+                /** @enum {string} */
+                missing_child_bom?: "must";
+                /** @enum {string} */
+                duplicate_path_key?: "must";
+                /** @enum {string} */
+                missing_path_key?: "must";
+            };
+            /** @description Suggested actions only. They do not authorize execution or review. */
+            actions?: {
+                /** @enum {string} */
+                quantity_increase?: "choose" | "update" | "supplement" | "independent";
+                /** @enum {string} */
+                quantity_decrease?: "choose" | "update";
+                /** @enum {string} */
+                added?: "choose" | "append";
+                /** @enum {string} */
+                spec_changed?: "choose" | "update" | "independent";
+                /** @enum {string} */
+                material_changed?: "choose" | "update" | "independent";
+                /** @enum {string} */
+                designer_changed?: "must" | "warn" | "log";
+                /** @enum {string} */
+                remark_changed?: "must" | "warn" | "log";
+            };
+            /** @description Suggested handling of manually entered fields. */
+            manual?: {
+                /** @enum {string} */
+                lead_days?: "keep" | "clear" | "reconfirm";
+                /** @enum {string} */
+                purchase_reply?: "keep" | "clear" | "reconfirm";
+                /** @enum {string} */
+                arrival_date?: "keep" | "recalculate" | "reconfirm";
+                /** @enum {string} */
+                warehouse_status?: "keep" | "initialize" | "reconfirm";
+                /** @enum {string} */
+                owner?: "keep" | "reassign";
+            };
+        };
+        StockPrepMaterialChangeRules: {
+            active: components["schemas"]["StockPrepMaterialDispositionPlan"];
+            /** @description Names must be unique and must not use reserved preset names. */
+            saved: components["schemas"]["StockPrepMaterialDispositionPlan"][];
+            /** @description Order-specific replacements for individual built-in plans. An omitted preset uses its default. Names must be unique across plans and copies, and each reserved name belongs to its original preset. */
+            builtinOverrides?: {
+                std?: components["schemas"]["StockPrepMaterialDispositionPlan"] & {
+                    /** @enum {string} */
+                    preset?: "std";
+                };
+                custom?: components["schemas"]["StockPrepMaterialDispositionPlan"] & {
+                    /** @enum {string} */
+                    preset?: "custom";
+                };
+                spare?: components["schemas"]["StockPrepMaterialDispositionPlan"] & {
+                    /** @enum {string} */
+                    preset?: "spare";
+                };
+            };
+        };
+        StockPrepMaterialChangeRulesWrite: {
+            expectedTargetId: string;
+            expectedVersion: number;
+            rules: components["schemas"]["StockPrepMaterialChangeRules"];
+        };
+        StockPrepMaterialChangeRulesState: {
+            projectNo: string;
+            targetId: string;
+            sheetId: string;
+            /** @enum {string} */
+            status: "active" | "archived";
+            version: number;
+            rules: components["schemas"]["StockPrepMaterialChangeRules"];
+            may: {
+                set: boolean;
+            };
+        };
+        StockPrepMaterialChangeRulesSaved: {
+            projectNo: string;
+            targetId: string;
+            sheetId: string;
+            /** @enum {string} */
+            status: "active" | "archived";
+            version: number;
+            rules: components["schemas"]["StockPrepMaterialChangeRules"];
+            may: {
+                set: boolean;
+            };
+            written: boolean;
+        };
+        StockPrepMaterialChangeRulesHistory: {
+            projectNo: string;
+            targetId: string;
+            sheetId: string;
+            /** @enum {string} */
+            status: "active" | "archived";
+            version: number;
+            history: {
+                version: number;
+                active: components["schemas"]["StockPrepMaterialDispositionPlan"];
+            }[];
+        };
+        StockPrepCurrentChangePlan: {
+            refresh: {
+                [key: string]: unknown;
+            };
+            proposal: {
+                blocked: string | null;
+                records: {
+                    [key: string]: unknown;
+                }[];
+                recordPage: {
+                    index: number;
+                    count: number;
+                    size: number;
+                    next: number | null;
+                };
+            } & {
+                [key: string]: unknown;
+            };
+            current: {
+                confirmed: {
+                    [key: string]: unknown;
+                } | null;
+                written: {
+                    [key: string]: unknown;
+                } | null;
+            };
+            readReceipt: {
+                [key: string]: unknown;
+            } | null;
+            materialRulesBinding?: {
+                projectNo: string;
+                targetId: string;
+                sheetId: string;
+                version: number;
+                /** @enum {string} */
+                status: "active" | "archived";
+            };
+            /** @description Historical rules at receipt. An unbound page may omit this field. A missing or null snapshot requires manual review and must not be inferred from current settings. */
+            materialRulesAtReceipt?: {
+                version: number;
+                active: components["schemas"]["StockPrepMaterialDispositionPlan"];
+            } | null;
+        };
+        StockPrepLatestQuantityReview: {
+            registeredTarget?: {
+                projectNo: string;
+                sheetId: string;
+                registrationId: string;
+            };
+            rows: {
+                [key: string]: unknown;
+            }[];
+        };
+        StockPrepDeferredSummary: {
+            openCount: number;
+            deferredCount: number;
+        };
+        StockPrepSelectedDispatchRequest: {
+            tenantId?: string;
+            confirmProjectNo: string;
+            holdIds: string[];
+            deferredHoldIds: string[];
+            planFingerprint: string;
+            holdSetFingerprint: string;
+            sourceContentDigest: string;
+            readReceipt: string;
+            decisionVersion: number;
+            disposition: {
+                /** @enum {string} */
+                mode: "independent";
+                holdId: string;
+            } | {
+                /** @enum {string} */
+                mode: "supplement";
+                holdId: string;
+                comparisonSelection: components["schemas"]["StockPrepReductionSelection"];
+                /** @enum {string} */
+                treatment?: "increment";
+            };
+        };
+        StockPrepSelectedDispatchResult: {
+            /** @enum {string} */
+            state: "selection_applied";
+            decisionVersion: number;
+            selectedHoldIds: string[];
+            deferredHoldIds: string[];
+            receipt: {
+                /** @enum {string} */
+                mode: "independent" | "supplement";
+                operationId: string;
+                recordId: string;
+                recordVersion: number;
+                quantity: number;
+                replayed: boolean;
+            };
+        };
+        StockPrepConfirmationCell: (string | null) | number | boolean;
+        StockPrepExecutionConfirmationPage: {
+            executionId: string;
+            planFingerprint: string;
+            /** Format: date-time */
+            confirmedAt: string;
+            recordCount: number;
+            recordCursor: number;
+            nextCursor: number | null;
+            records: {
+                key: string;
+                fields: {
+                    [key: string]: {
+                        before: components["schemas"]["StockPrepConfirmationCell"];
+                        after: components["schemas"]["StockPrepConfirmationCell"];
+                    };
+                };
+            }[];
+            queueEvidence?: {
+                /** Format: date-time */
+                firstOpenedAt: string;
+                /** Format: date-time */
+                lastOpenedAt: string;
+                holdCount: number;
+                directCount: number;
+                candidateCount: number;
+                relationshipCount: number;
+            };
+        };
+        StockPrepReductionRecord: {
+            recordId: string;
+            recordVersion: number;
+        };
+        StockPrepReductionAllocation: {
+            recordId: string;
+            recordVersion: number;
+            reduceBy: number;
+        };
+        StockPrepReductionSelection: {
+            demandId: string;
+            snapshotBatchId: string;
+            snapshotVersion: number;
+            snapshotLineId: string;
+            candidateSetFingerprint: string;
+            comparisonFingerprint?: string;
+            references: components["schemas"]["StockPrepReductionRecord"][];
+        };
+        StockPrepReductionDisposition: {
+            holdId: string;
+            /** @enum {string} */
+            mode: "reduce";
+            /** @enum {string} */
+            treatment: "keep";
+            comparisonSelection: components["schemas"]["StockPrepReductionSelection"];
+            fingerprint: string;
+            /** @description Same length, order and record versions as comparisonSelection.references. Enter zero to retain a record. */
+            allocations: components["schemas"]["StockPrepReductionAllocation"][];
+        };
+        StockPrepReductionPreflightRequest: {
+            tenantId?: string;
+            confirmProjectNo: string;
+            holdIds: string[];
+            deferredHoldIds: string[];
+            holdSetFingerprint: string;
+            planFingerprint: string;
+            sourceContentDigest: string;
+            readReceipt: string;
+            decisionVersion: number;
+            disposition: components["schemas"]["StockPrepReductionDisposition"];
+        };
+        StockPrepReductionApplyRequest: {
+            tenantId?: string;
+            confirmProjectNo: string;
+            holdIds: string[];
+            deferredHoldIds: string[];
+            holdSetFingerprint: string;
+            planFingerprint: string;
+            sourceContentDigest: string;
+            readReceipt: string;
+            decisionVersion: number;
+            disposition: components["schemas"]["StockPrepReductionDisposition"];
+            /** @enum {boolean} */
+            confirmReduction: true;
+            /** Format: uuid */
+            operationId: string;
+        };
+        StockPrepReductionVerified: {
+            /** @enum {string} */
+            status: "verified";
+            /** @enum {boolean} */
+            canApply: false;
+            /** @enum {boolean} */
+            applyEnabled?: true;
+            holdId: string;
+            demandId: string;
+            fingerprint: string;
+            requestedReduction: number;
+            allocations: components["schemas"]["StockPrepReductionAllocation"][];
+        };
+        StockPrepReductionApplied: {
+            /** @enum {string} */
+            state: "selection_applied";
+            decisionVersion: number;
+            selectedHoldIds: string[];
+            deferredHoldIds: string[];
+            receipt: {
+                /** @enum {string} */
+                mode: "reduce";
+                operationId: string;
+                holdId: string;
+                demandId: string;
+                requestedReduction: number;
+                replayed: boolean;
+                allocations: {
+                    recordId: string;
+                    recordVersion: number;
+                    reduceBy: number;
+                    afterQuantity: number;
+                    afterVersion: number;
+                }[];
+            };
+        };
+        StockPrepReductionRecovered: components["schemas"]["StockPrepReductionApplied"] & {
+            receipt?: {
+                /** @enum {boolean} */
+                replayed?: true;
+            };
+        };
+        StockPrepReductionHistoryRow: {
+            operationId: string;
+            /** Format: date-time */
+            committedAt: string;
+            snapshotBatchId: string;
+            snapshotVersion: number;
+            snapshotLineId: string;
+            designUnit: string;
+            beforeQuantity: number;
+            requestedReduction: number;
+            afterQuantity: number;
+            allocations: {
+                recordId: string;
+                recordVersion: number;
+                reduceBy: number;
+                model: string;
+                beforeQuantity: number;
+                afterQuantity: number;
+                afterVersion: number;
+            }[];
+        };
+        StockPrepReductionHistoryPage: {
+            registeredTarget: {
+                projectNo: string;
+                sheetId: string;
+                registrationId: string;
+            };
+            page: {
+                index: number;
+                next: number | null;
+            };
+            rows: components["schemas"]["StockPrepReductionHistoryRow"][];
+        };
+        StockPrepMyReductionLookup: {
+            page: number;
+            tenantId?: string;
+        } | {
+            /** @enum {integer} */
+            page: 0;
+            tenantId?: string;
+            operationId: string;
+        };
+        StockPrepMyReductionPage: {
+            /** @enum {string} */
+            view: "my_reductions";
+            registeredTarget: {
+                projectNo: string;
+                sheetId: string;
+                registrationId: string;
+            };
+            page: {
+                index: number;
+                next: number | null;
+            };
+            rows: components["schemas"]["StockPrepReductionHistoryRow"][];
+        };
+        StockPrepExecutionCheckRead: {
+            recordId: string;
+            recordVersion: number;
+        };
+        StockPrepExecutionCheckUpdate: {
+            recordId: string;
+            recordVersion: number;
+            registrationId: string;
+            snapshotBatchId: string;
+            snapshotVersion: number;
+            expectedRevision: number;
+            /** @enum {string} */
+            role: "procurement" | "warehouse";
+            /** @enum {string} */
+            action: "confirm";
+            quantity: number;
+        } | {
+            recordId: string;
+            recordVersion: number;
+            registrationId: string;
+            snapshotBatchId: string;
+            snapshotVersion: number;
+            expectedRevision: number;
+            /** @enum {string} */
+            role: "procurement" | "warehouse";
+            /** @enum {string} */
+            action: "withdraw";
+        };
+        StockPrepExecutionCheckState: {
+            /** @enum {boolean} */
+            available: true;
+            sheetId: string;
+            recordId: string;
+            recordVersion: number;
+            registrationId: string;
+            snapshotBatchId: string;
+            snapshotVersion: number;
+            componentSpec: string;
+            totalQuantity: number;
+            designUnit: string;
+            revision: number;
+            /** @enum {string} */
+            status: "pending" | "matched" | "conflict" | "unverified";
+            roles: {
+                /** @enum {string} */
+                role: "procurement" | "warehouse";
+                quantity: number | null;
+                canConfirm: boolean;
+                canWithdraw: boolean;
+            }[];
+        };
+        StockPrepExecutionCheckReadResult: {
+            /** @enum {boolean} */
+            available: false;
+        } | components["schemas"]["StockPrepExecutionCheckState"];
     };
     responses: {
         /** @description Values-free e-learning error `{ error: "<code>" }` */
@@ -29844,6 +31663,125 @@ export interface operations {
             };
         };
     };
+    listElearningAssignmentResultCohorts: {
+        parameters: {
+            query?: {
+                cursor?: string;
+                courseVersionId?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of eligible assignment cohorts. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ElearningAssignmentResultCohortPage"];
+                };
+            };
+            400: components["responses"]["ElearningError"];
+            /** @description A live organization-bound session is required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: components["responses"]["ElearningError"];
+            404: components["responses"]["ElearningError"];
+            503: components["responses"]["ElearningError"];
+        };
+    };
+    exportElearningAssignmentResults: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                assignmentId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    expectedMemberCount: number;
+                };
+            };
+        };
+        responses: {
+            /** @description Private sheet identity and row change counts. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ElearningAssignmentResultExport"];
+                };
+            };
+            400: components["responses"]["ElearningError"];
+            /** @description A live organization-bound session is required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: components["responses"]["ElearningError"];
+            404: components["responses"]["ElearningError"];
+            /** @description Roster changed since confirmation, or the snapshot cannot be updated safely. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        error: "ROSTER_CHANGED" | "conflict";
+                    };
+                };
+            };
+            503: components["responses"]["ElearningError"];
+        };
+    };
+    getElearningAssignmentResultAnalysis: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sheetId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Private native analysis sheet. */
+            200: {
+                headers: {
+                    "Cache-Control"?: "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ElearningAssignmentResultAnalysis"];
+                };
+            };
+            /** @description A live organization-bound session is required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: components["responses"]["ElearningError"];
+            404: components["responses"]["ElearningError"];
+            409: components["responses"]["ElearningError"];
+            503: components["responses"]["ElearningError"];
+        };
+    };
     listElearningCreditRules: {
         parameters: {
             query?: never;
@@ -30623,7 +32561,7 @@ export interface operations {
             403: components["responses"]["ElearningError"];
             /** @description Exam/publish surface flags off */
             404: components["responses"]["ElearningError"];
-            /** @description media_unavailable or conflict */
+            /** @description media_unavailable, exam_unavailable or conflict */
             409: components["responses"]["ElearningError"];
             /** @description JSON body exceeds 1 MiB */
             413: {
@@ -30910,6 +32848,36 @@ export interface operations {
             /** @description internal_error */
             500: components["responses"]["ElearningError"];
             /** @description unavailable */
+            503: components["responses"]["ElearningError"];
+        };
+    };
+    listElearningPublishedExams: {
+        parameters: {
+            query?: {
+                /** @description Case-insensitive literal substring of the exam title. */
+                q?: string;
+                page?: number;
+                pageSize?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Matching published exams. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ElearningPublishedExamList"];
+                };
+            };
+            400: components["responses"]["ElearningError"];
+            401: components["responses"]["ElearningAuthError"];
+            403: components["responses"]["ElearningError"];
+            404: components["responses"]["ElearningError"];
             503: components["responses"]["ElearningError"];
         };
     };
@@ -31489,6 +33457,161 @@ export interface operations {
             503: components["responses"]["ElearningError"];
         };
     };
+    listElearningScopeCourses: {
+        parameters: {
+            query?: {
+                q?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Matching course choices, ordered by title and ID. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: {
+                            courseId: components["schemas"]["ElearningUuid"];
+                            title: string;
+                        }[];
+                    };
+                };
+            };
+            400: components["responses"]["ElearningError"];
+            401: components["responses"]["ElearningAuthError"];
+            403: components["responses"]["ElearningError"];
+            404: components["responses"]["ElearningError"];
+            500: components["responses"]["ElearningError"];
+        };
+    };
+    searchElearningCourseScopeAssignees: {
+        parameters: {
+            query?: {
+                q?: string;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                courseId: components["schemas"]["ElearningUuid"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Matching people, ordered by display name and ID. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: {
+                            id: string;
+                            name: string | null;
+                            email: string | null;
+                        }[];
+                    };
+                };
+            };
+            400: components["responses"]["ElearningError"];
+            401: components["responses"]["ElearningAuthError"];
+            403: components["responses"]["ElearningError"];
+            404: components["responses"]["ElearningError"];
+            500: components["responses"]["ElearningError"];
+            503: components["responses"]["ElearningError"];
+        };
+    };
+    searchElearningCourseScopeOptions: {
+        parameters: {
+            query: {
+                type: "user" | "department" | "position";
+                q?: string;
+                limit?: number;
+                /** @description Number of matching authorized choices to skip. Supply zero for the first page. */
+                offset?: number;
+            };
+            header?: never;
+            path: {
+                courseId: components["schemas"]["ElearningUuid"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Matching choices, ordered by label and ID. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @description Present on requests with offset and true when another matching choice follows this page. */
+                        hasMore?: boolean;
+                        items: {
+                            id: string;
+                            label: string;
+                            detail?: string;
+                        }[];
+                    };
+                };
+            };
+            400: components["responses"]["ElearningError"];
+            401: components["responses"]["ElearningAuthError"];
+            403: components["responses"]["ElearningError"];
+            404: components["responses"]["ElearningError"];
+            500: components["responses"]["ElearningError"];
+            503: components["responses"]["ElearningError"];
+        };
+    };
+    getElearningCourseScope: {
+        parameters: {
+            query?: {
+                /** @description Include current directory labels for the saved rules. */
+                includeLabels?: boolean;
+            };
+            header?: never;
+            path: {
+                courseId: components["schemas"]["ElearningUuid"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The current revision and its complete audience. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        courseId: components["schemas"]["ElearningUuid"];
+                        revision: number;
+                        rules: components["schemas"]["ElearningScopeRule"][];
+                        /** @description Display information available for saved people and departments within the teacher's current directory scope. A missing label preserves the saved rule. */
+                        labels?: {
+                            /** @enum {string} */
+                            subjectType: "department" | "user";
+                            subjectRef: string;
+                            label: string;
+                            detail?: string;
+                        }[];
+                    };
+                };
+            };
+            400: components["responses"]["ElearningError"];
+            401: components["responses"]["ElearningAuthError"];
+            403: components["responses"]["ElearningError"];
+            404: components["responses"]["ElearningError"];
+            500: components["responses"]["ElearningError"];
+            503: components["responses"]["ElearningError"];
+        };
+    };
     setElearningCourseScope: {
         parameters: {
             query?: never;
@@ -31521,6 +33644,8 @@ export interface operations {
             403: components["responses"]["ElearningError"];
             /** @description Content surface flags off, course not found, or audience subject not found */
             404: components["responses"]["ElearningError"];
+            /** @description scope_conflict when the supplied revision is stale, or scope_busy while another course operation holds its lock. No changes are applied. */
+            409: components["responses"]["ElearningError"];
             /** @description unsupported_subject for role rules without org-scoped role membership */
             422: components["responses"]["ElearningError"];
             /** @description internal_error */
@@ -31531,7 +33656,10 @@ export interface operations {
     };
     listMyElearningCourses: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Include final earnedScore on the current learner's latest attempt when grading is complete. */
+                includeGradedScore?: boolean;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -32062,6 +34190,358 @@ export interface operations {
             503: components["responses"]["ElearningError"];
         };
     };
+    listElearningGradebookCourses: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Course versions and scoped attempt counts. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ElearningGradebookCourses"];
+                };
+            };
+            400: components["responses"]["ElearningError"];
+            401: components["responses"]["ElearningAuthError"];
+            403: components["responses"]["ElearningError"];
+            404: components["responses"]["ElearningError"];
+            500: components["responses"]["ElearningError"];
+        };
+    };
+    getElearningGradebook: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                courseVersionId: components["schemas"]["ElearningUuid"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One row per visible attempt, newest submission first. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ElearningGradebookResult"];
+                };
+            };
+            400: components["responses"]["ElearningError"];
+            401: components["responses"]["ElearningAuthError"];
+            403: components["responses"]["ElearningError"];
+            404: components["responses"]["ElearningError"];
+            413: components["responses"]["ElearningError"];
+            500: components["responses"]["ElearningError"];
+        };
+    };
+    createElearningPrivateGradebookTable: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                courseVersionId: components["schemas"]["ElearningUuid"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Newly created or existing private table reference. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ElearningPrivateGradebookReference"];
+                };
+            };
+            400: components["responses"]["ElearningError"];
+            401: components["responses"]["ElearningAuthError"];
+            403: components["responses"]["ElearningError"];
+            404: components["responses"]["ElearningError"];
+            413: components["responses"]["ElearningError"];
+            500: components["responses"]["ElearningError"];
+        };
+    };
+    getElearningPrivateGradebookTable: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tableId: components["schemas"]["ElearningUuid"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current revision, private column definitions and visible attempts with cells keyed by column UUID. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ElearningPrivateGradebookResult"];
+                };
+            };
+            400: components["responses"]["ElearningError"];
+            401: components["responses"]["ElearningAuthError"];
+            403: components["responses"]["ElearningError"];
+            404: components["responses"]["ElearningError"];
+            413: components["responses"]["ElearningError"];
+            500: components["responses"]["ElearningError"];
+        };
+    };
+    patchElearningPrivateGradebookTable: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tableId: components["schemas"]["ElearningUuid"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ElearningPrivateGradebookChange"];
+            };
+        };
+        responses: {
+            /** @description Updated private table with its new revision and recalculated cells. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ElearningPrivateGradebookResult"];
+                };
+            };
+            400: components["responses"]["ElearningError"];
+            401: components["responses"]["ElearningAuthError"];
+            403: components["responses"]["ElearningError"];
+            404: components["responses"]["ElearningError"];
+            409: components["responses"]["ElearningError"];
+            413: components["responses"]["ElearningError"];
+            422: components["responses"]["ElearningError"];
+            500: components["responses"]["ElearningError"];
+        };
+    };
+    listElearningGradeTableMembers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tableId: components["schemas"]["ElearningUuid"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current grants without email addresses or grade data. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ElearningGradeTableMembers"];
+                };
+            };
+            400: components["responses"]["ElearningError"];
+            401: components["responses"]["ElearningAuthError"];
+            403: components["responses"]["ElearningError"];
+            404: components["responses"]["ElearningError"];
+            500: components["responses"]["ElearningError"];
+        };
+    };
+    changeElearningGradeTableMember: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tableId: components["schemas"]["ElearningUuid"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ElearningGradeTableMemberChange"];
+            };
+        };
+        responses: {
+            /** @description Membership list and table revision after the request. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ElearningGradeTableMembers"];
+                };
+            };
+            400: components["responses"]["ElearningError"];
+            401: components["responses"]["ElearningAuthError"];
+            403: components["responses"]["ElearningError"];
+            404: components["responses"]["ElearningError"];
+            409: components["responses"]["ElearningError"];
+            422: components["responses"]["ElearningError"];
+            500: components["responses"]["ElearningError"];
+        };
+    };
+    listElearningSharedGradeTables: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Accessible table references and granted roles without learner data. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ElearningSharedGradeTables"];
+                };
+            };
+            400: components["responses"]["ElearningError"];
+            401: components["responses"]["ElearningAuthError"];
+            403: components["responses"]["ElearningError"];
+            404: components["responses"]["ElearningError"];
+            500: components["responses"]["ElearningError"];
+        };
+    };
+    getElearningSharedGradeTable: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tableId: components["schemas"]["ElearningUuid"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Granted role, table revision and visible rows. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ElearningSharedGradeTable"];
+                };
+            };
+            400: components["responses"]["ElearningError"];
+            401: components["responses"]["ElearningAuthError"];
+            403: components["responses"]["ElearningError"];
+            404: components["responses"]["ElearningError"];
+            413: components["responses"]["ElearningError"];
+            500: components["responses"]["ElearningError"];
+        };
+    };
+    patchElearningSharedGradeCell: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tableId: components["schemas"]["ElearningUuid"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ElearningSharedGradeCellChange"];
+            };
+        };
+        responses: {
+            /** @description Current editor role and updated table with recalculated results. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ElearningSharedGradeTable"];
+                };
+            };
+            400: components["responses"]["ElearningError"];
+            401: components["responses"]["ElearningAuthError"];
+            403: components["responses"]["ElearningError"];
+            404: components["responses"]["ElearningError"];
+            409: components["responses"]["ElearningError"];
+            413: components["responses"]["ElearningError"];
+            500: components["responses"]["ElearningError"];
+        };
+    };
+    exportElearningGradebook: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                courseVersionId: components["schemas"]["ElearningUuid"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description XLSX attachment for the selected course version. */
+            200: {
+                headers: {
+                    "Content-Disposition"?: string;
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": string;
+                };
+            };
+            400: components["responses"]["ElearningError"];
+            401: components["responses"]["ElearningAuthError"];
+            403: components["responses"]["ElearningError"];
+            404: components["responses"]["ElearningError"];
+            413: components["responses"]["ElearningError"];
+            500: components["responses"]["ElearningError"];
+        };
+    };
+    projectElearningDepartmentDailyStats: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                departmentId: components["schemas"]["ElearningUuid"];
+                statsDate: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ElearningEmptyObject"];
+            };
+        };
+        responses: {
+            /** @description Projection status and destination identifiers. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ElearningDailyProjectionResult"];
+                };
+            };
+            400: components["responses"]["ElearningError"];
+            401: components["responses"]["ElearningAuthError"];
+            403: components["responses"]["ElearningError"];
+            404: components["responses"]["ElearningError"];
+            500: components["responses"]["ElearningError"];
+            503: components["responses"]["ElearningError"];
+        };
+    };
     getElearningAnalyticsExportAvailability: {
         parameters: {
             query?: never;
@@ -32180,6 +34660,630 @@ export interface operations {
             409: components["responses"]["ElearningError"];
             410: components["responses"]["ElearningError"];
             503: components["responses"]["ElearningError"];
+        };
+    };
+    listStockPreparationRegisteredBatches: {
+        parameters: {
+            query?: {
+                page?: number;
+            };
+            header?: never;
+            path: {
+                projectNo: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful result for the current project scope */
+            200: {
+                headers: {
+                    "Cache-Control"?: "private, no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {boolean} */
+                        ok: true;
+                        data: components["schemas"]["StockPrepProjectBatchPage"];
+                    };
+                };
+            };
+            /** @description Invalid request or selector */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Required backend service is unavailable */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    readStockPreparationSnapshotDispatchHistory: {
+        parameters: {
+            query?: {
+                tenantId?: string;
+                workspaceId?: string;
+                projectId?: string;
+            };
+            header?: never;
+            path: {
+                snapshotBatchId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful result for the current project scope */
+            200: {
+                headers: {
+                    "Cache-Control"?: "private, no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {boolean} */
+                        ok: true;
+                        data: components["schemas"]["StockPrepSnapshotDispatchHistory"];
+                    };
+                };
+            };
+            /** @description Invalid request or selector */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Required backend service is unavailable */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    readStockPreparationSnapshotReceivedLines: {
+        parameters: {
+            query?: {
+                tenantId?: string;
+                workspaceId?: string;
+                projectId?: string;
+                page?: number;
+            };
+            header?: never;
+            path: {
+                snapshotBatchId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful result for the current project scope */
+            200: {
+                headers: {
+                    "Cache-Control"?: "private, no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {boolean} */
+                        ok: true;
+                        data: components["schemas"]["StockPrepSnapshotReceivedLines"];
+                    };
+                };
+            };
+            /** @description Invalid request or selector */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Required backend service is unavailable */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    readStockPreparationSnapshotChanges: {
+        parameters: {
+            query?: {
+                page?: number;
+            };
+            header?: never;
+            path: {
+                snapshotBatchId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful result for the current project scope */
+            200: {
+                headers: {
+                    "Cache-Control"?: "private, no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {boolean} */
+                        ok: true;
+                        data: components["schemas"]["StockPrepSnapshotChangePage"];
+                    };
+                };
+            };
+            /** @description Invalid request or selector */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Required backend service is unavailable */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    readStockPreparationMaterialChangeRules: {
+        parameters: {
+            query?: {
+                tenantId?: string;
+                workspaceId?: string;
+                history?: "previous";
+            };
+            header?: never;
+            path: {
+                projectNo: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful result for the current project scope */
+            200: {
+                headers: {
+                    "Cache-Control"?: "private, no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {boolean} */
+                        ok: true;
+                        data: components["schemas"]["StockPrepMaterialChangeRulesState"] | components["schemas"]["StockPrepMaterialChangeRulesHistory"];
+                    };
+                };
+            };
+            /** @description Invalid request or selector */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Required backend service is unavailable */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    saveStockPreparationMaterialChangeRules: {
+        parameters: {
+            query?: {
+                tenantId?: string;
+                workspaceId?: string;
+            };
+            header?: never;
+            path: {
+                projectNo: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StockPrepMaterialChangeRulesWrite"];
+            };
+        };
+        responses: {
+            /** @description Successful result for the current project scope */
+            200: {
+                headers: {
+                    "Cache-Control"?: "private, no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {boolean} */
+                        ok: true;
+                        data: components["schemas"]["StockPrepMaterialChangeRulesSaved"];
+                    };
+                };
+            };
+            /** @description Invalid request or selector */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Required backend service is unavailable */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    readStockPreparationDeferredSummary: {
+        parameters: {
+            query?: {
+                tenantId?: string;
+            };
+            header?: never;
+            path: {
+                projectNo: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful result for the current project scope */
+            200: {
+                headers: {
+                    "Cache-Control"?: "private, no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {boolean} */
+                        ok: true;
+                        data: components["schemas"]["StockPrepDeferredSummary"];
+                    };
+                };
+            };
+            /** @description Invalid request or selector */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Required backend service is unavailable */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    readStockPreparationCurrentChangePlan: {
+        parameters: {
+            query?: {
+                tenantId?: string;
+                recordCursor?: number;
+                recordLimit?: number;
+                receipt?: string;
+                quantityReview?: "latest";
+            };
+            header?: never;
+            path: {
+                projectNo: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current plan page or the latest quantity review for this registration */
+            200: {
+                headers: {
+                    "Cache-Control"?: "private, no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {boolean} */
+                        ok: true;
+                        data: components["schemas"]["StockPrepCurrentChangePlan"] | components["schemas"]["StockPrepLatestQuantityReview"];
+                    };
+                };
+            };
+            /** @description Invalid request or selector combination */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Read receipts or the change plan store are unavailable */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    dispatchStockPreparationSelectedChange: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                projectNo: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StockPrepSelectedDispatchRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful result for the current project scope */
+            200: {
+                headers: {
+                    "Cache-Control"?: "private, no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {boolean} */
+                        ok: true;
+                        data: components["schemas"]["StockPrepSelectedDispatchResult"];
+                    };
+                };
+            };
+            /** @description Invalid request or selector */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Required backend service is unavailable */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    readStockPreparationExecutionConfirmation: {
+        parameters: {
+            query?: {
+                tenantId?: string;
+                recordCursor?: number;
+            };
+            header?: never;
+            path: {
+                projectNo: string;
+                executionId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful result for the current project scope */
+            200: {
+                headers: {
+                    "Cache-Control"?: "private, no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {boolean} */
+                        ok: true;
+                        data: components["schemas"]["StockPrepExecutionConfirmationPage"];
+                    };
+                };
+            };
+            /** @description Invalid request or selector */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Required backend service is unavailable */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     getStockPreparationProjectDeleteAccess: {
@@ -32574,6 +35678,356 @@ export interface operations {
                 };
                 content?: never;
             };
+        };
+    };
+    checkStockPreparationChangePlanSelection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                projectNo: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    tenantId?: string;
+                    confirmProjectNo: string;
+                    /** @description Every open content hold covered by the receipt */
+                    holdIds: string[];
+                    holdSetFingerprint: string;
+                    planFingerprint: string;
+                    sourceContentDigest: string;
+                    readReceipt: string;
+                    decisionVersion: number;
+                    /** @description The explicit deferred subset of holdIds */
+                    deferredHoldIds: string[];
+                };
+            };
+        };
+        responses: {
+            /** @description Checked against the current plan. Selected and deferred items remain open. */
+            200: {
+                headers: {
+                    "Cache-Control"?: "private, no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {boolean} */
+                        ok: true;
+                        data: {
+                            /** @enum {string} */
+                            state: "selection_checked";
+                            decisionVersion: number;
+                            selectedHoldIds: string[];
+                            deferredHoldIds: string[];
+                        };
+                    };
+                };
+            };
+            /** @description Invalid selection request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            /** @description Changed scope or plan */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The project registration or audit service is unavailable */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The dependency or policy check is temporarily unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    preflightStockPreparationReduction: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                projectNo: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StockPrepReductionPreflightRequest"];
+            };
+        };
+        responses: {
+            /** @description Verified result for the current session and target */
+            200: {
+                headers: {
+                    "Cache-Control"?: "private, no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {boolean} */
+                        ok: true;
+                        data: components["schemas"]["StockPrepReductionVerified"];
+                    };
+                };
+            };
+            /** @description Invalid request or selector */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            /** @description Required backend capability is unavailable */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    applyStockPreparationReduction: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                projectNo: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StockPrepReductionApplyRequest"];
+            };
+        };
+        responses: {
+            /** @description Verified result for the current session and target */
+            200: {
+                headers: {
+                    "Cache-Control"?: "private, no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {boolean} */
+                        ok: true;
+                        data: components["schemas"]["StockPrepReductionApplied"];
+                    };
+                };
+            };
+            /** @description Invalid request or selector */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            /** @description Required backend capability is unavailable */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    recoverStockPreparationReduction: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                projectNo: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StockPrepReductionApplyRequest"];
+            };
+        };
+        responses: {
+            /** @description Verified result for the current session and target */
+            200: {
+                headers: {
+                    "Cache-Control"?: "private, no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {boolean} */
+                        ok: true;
+                        data: components["schemas"]["StockPrepReductionRecovered"];
+                    };
+                };
+            };
+            /** @description Invalid request or selector */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            /** @description Required backend capability is unavailable */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    readStockPreparationReductions: {
+        parameters: {
+            query?: {
+                tenantId?: string;
+                page?: number;
+                snapshotBatchId?: string;
+                snapshotVersion?: number;
+            };
+            header?: never;
+            path: {
+                projectNo: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Verified result for the current session and target */
+            200: {
+                headers: {
+                    "Cache-Control"?: "private, no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {boolean} */
+                        ok: true;
+                        data: components["schemas"]["StockPrepReductionHistoryPage"];
+                    };
+                };
+            };
+            /** @description Invalid request or selector */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            /** @description Required backend capability is unavailable */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    recoverMyStockPreparationReductions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                projectNo: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StockPrepMyReductionLookup"];
+            };
+        };
+        responses: {
+            /** @description Verified result for the current session and target */
+            200: {
+                headers: {
+                    "Cache-Control"?: "private, no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {boolean} */
+                        ok: true;
+                        data: components["schemas"]["StockPrepMyReductionPage"];
+                    };
+                };
+            };
+            /** @description Invalid request or selector */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            /** @description Required backend capability is unavailable */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     listMyNotificationEndpoints: {
@@ -33074,6 +36528,88 @@ export interface operations {
             };
         };
     };
+    readStockPreparationFillProgress: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sheetId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @description Current page or selected row IDs. Duplicate IDs are counted once. */
+                    recordIds: string[];
+                };
+            };
+        };
+        responses: {
+            /** @description Authorized coverage or a minimal unavailable response when progress cannot be shown */
+            200: {
+                headers: {
+                    "Cache-Control"?: "private, no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {boolean} */
+                        ok: true;
+                        data: {
+                            /** @enum {boolean} */
+                            available: false;
+                        } | {
+                            /** @enum {boolean} */
+                            available: true;
+                            /** @enum {boolean} */
+                            executionCheckAvailable?: true;
+                            sheetId: string;
+                            rows: {
+                                id: string;
+                                version: number;
+                            }[];
+                            roles: {
+                                stepKey: string;
+                                mine: boolean;
+                                fieldIds: string[];
+                                /** @description IDs from rows with at least one unfilled field for this role */
+                                pendingIds: string[];
+                            }[];
+                        };
+                    };
+                };
+            };
+            /** @description Invalid row selection */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Sheet or project access denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Sheet is unavailable */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     listStockPreparationRowHandoffs: {
         parameters: {
             query?: never;
@@ -33538,6 +37074,112 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    readStockPreparationExecutionCheck: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sheetId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StockPrepExecutionCheckRead"];
+            };
+        };
+        responses: {
+            /** @description Verified result for the current session and target */
+            200: {
+                headers: {
+                    "Cache-Control"?: "private, no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {boolean} */
+                        ok: true;
+                        data: components["schemas"]["StockPrepExecutionCheckReadResult"];
+                    };
+                };
+            };
+            /** @description Invalid request or selector */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            /** @description The execution check could not be completed */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    changeStockPreparationExecutionCheck: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sheetId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StockPrepExecutionCheckUpdate"];
+            };
+        };
+        responses: {
+            /** @description Verified result for the current session and target */
+            200: {
+                headers: {
+                    "Cache-Control"?: "private, no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {boolean} */
+                        ok: true;
+                        data: components["schemas"]["StockPrepExecutionCheckState"];
+                    };
+                };
+            };
+            /** @description Invalid request or selector */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            /** @description The execution check could not be completed */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
             };
         };
     };
@@ -34922,6 +38564,78 @@ export interface operations {
             };
         };
     };
+    reorderTaskListGroups: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TaskGroupOrderInput"];
+            };
+        };
+        responses: {
+            /** @description Persisted task list groups */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskListGroupPage"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"] | components["schemas"]["ElearningError"];
+                };
+            };
+            /** @description Not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description The expected group order is stale */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Invalid request */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"] | components["schemas"]["ElearningError"];
+                };
+            };
+        };
+    };
     deleteTaskListGroup: {
         parameters: {
             query?: never;
@@ -35275,6 +38989,67 @@ export interface operations {
             };
         };
     };
+    reorderUserTaskGroups: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TaskGroupOrderInput"];
+            };
+        };
+        responses: {
+            /** @description Persisted personal task groups */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskGroupPage"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"] | components["schemas"]["ElearningError"];
+                };
+            };
+            /** @description The expected group order is stale */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Invalid request */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"] | components["schemas"]["ElearningError"];
+                };
+            };
+        };
+    };
     listUserTaskGroupItems: {
         parameters: {
             query?: {
@@ -35598,7 +39373,16 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"] | components["schemas"]["ElearningError"];
                 };
             };
-            /** @description Unprocessable entity */
+            /** @description The create key belongs to a different payload or a deleted task */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Unprocessable entity, including an invalid createKey or a createKey combined with source/dispatchKey */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -35983,6 +39767,68 @@ export interface operations {
                 };
             };
             /** @description Unprocessable entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"] | components["schemas"]["ElearningError"];
+                };
+            };
+        };
+    };
+    listTaskEvents: {
+        parameters: {
+            query?: {
+                limit?: number;
+                cursor?: string;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A cursor-paginated page of task activity with no payload or entity identifiers */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskActivityPage"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"] | components["schemas"]["ElearningError"];
+                };
+            };
+            /** @description Missing, deleted, cross-org or invisible task */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskError"];
+                };
+            };
+            /** @description INVALID_LIMIT or INVALID_CURSOR for malformed or repeated values, INVALID_OFFSET for offset alone, INVALID_CURSOR for cursor with offset; checked after task visibility */
             422: {
                 headers: {
                     [name: string]: unknown;

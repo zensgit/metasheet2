@@ -124,6 +124,15 @@ describe('elearning product feature resolution', () => {
     expect(features.elearning).toBe(true)
   })
 
+  it.each([
+    [{ elearning: true }, false],
+    [{ elearningGradeSharing: true }, false],
+    [{ elearning: true, elearningGradeSharing: true }, true],
+    [{ elearning: true, elearningGradeSharing: 'true' }, false],
+  ] as const)('requires explicit classroom and sharing flags for %j', async (features, expected) => {
+    expect((await loadWithSessionFeatures(features)).elearningGradeSharing).toBe(expected)
+  })
+
   it('keeps elearning off when the backend explicitly sends false', async () => {
     const features = await loadWithSessionFeatures({ elearning: false })
     expect(features.elearning).toBe(false)
@@ -287,5 +296,18 @@ describe('integrationAutomationRunEvent feature flag', () => {
     expect(hasFeature('integrationAutomationRunEvent')).toBe(true)
     // independent of the action switch's key
     expect(features.integrationAutomationRunAction).toBe(false)
+  })
+
+  // iPaaS S3-a1: the two call_connection switches follow the same rule, each on its own.
+  it.each([
+    ['integrationAutomationCallConnection', 'automationStepOutputs'],
+    ['automationStepOutputs', 'integrationAutomationCallConnection'],
+  ] as const)('%s turns on only from an explicit boolean true', async (feature, other) => {
+    for (const [sent, expected] of [[undefined, false], ['true', false], [1, false], [false, false], [true, true]] as const) {
+      vi.resetModules()
+      const { features, hasFeature } = await loadWith({ [feature]: sent }, 'user')
+      expect([features[feature], features[other]], String(sent)).toEqual([expected, false])
+      expect(hasFeature(feature)).toBe(expected)
+    }
   })
 })

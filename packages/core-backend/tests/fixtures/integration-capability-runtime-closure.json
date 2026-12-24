@@ -52,9 +52,11 @@
     "packages/core-backend/src/routes/elearning-analytics.ts",
     "packages/core-backend/src/routes/elearning-app-installation.ts",
     "packages/core-backend/src/routes/elearning-assessment-admin.ts",
+    "packages/core-backend/src/routes/elearning-assignment-results.ts",
     "packages/core-backend/src/routes/elearning-content.ts",
     "packages/core-backend/src/routes/elearning-credit.ts",
     "packages/core-backend/src/routes/elearning-enrollment.ts",
+    "packages/core-backend/src/routes/elearning-gradebook.ts",
     "packages/core-backend/src/routes/elearning-manual-grading-read.ts",
     "packages/core-backend/src/routes/elearning-manual-grading.ts",
     "packages/core-backend/src/routes/elearning-media-playback.ts",
@@ -99,6 +101,7 @@
     "packages/core-backend/src/routes/spreadsheet-permissions.ts",
     "packages/core-backend/src/routes/spreadsheets.ts",
     "packages/core-backend/src/routes/stock-preparation-row-handoffs.ts",
+    "packages/core-backend/src/routes/task-group-order.ts",
     "packages/core-backend/src/routes/tasks-http.ts",
     "packages/core-backend/src/routes/tasks-lists.ts",
     "packages/core-backend/src/routes/tasks-settings.ts",
@@ -800,8 +803,8 @@
       "specifier": "<non-literal>",
       "typeOnly": false,
       "kind": "dynamic-import",
-      "sourceHash": "55b6e25c298e3f13f965c2f1deec4b9101e1f11d094d98ed1dab3fb5ab030cad",
-      "review": "Computed loader target is outside the literal-load proof. Pin this occurrence and full source digest; do not infer that its runtime destination is safe."
+      "sourceHash": "b4039d77fe972e0385f0830aae48450700bba703a9e1e4d33ee7cd3eb8cac6a2",
+      "review": "Computed loader target is outside the literal-load proof. Pin this occurrence and full source digest; do not infer that its runtime destination is safe. Now exported: its second caller, transform-engine-loader.ts, passes only the fixed repository path of transform-engine.cjs, never a request or stored value."
     },
     {
       "from": "packages/core-backend/src/multitable/stock-preparation-row-handoff.ts",
@@ -1020,6 +1023,30 @@
       "review": "The standalone acceptance command loads the v15 installer from the operator-selected trusted bundle. This import precedes its own package checks, so operators must independently verify the bundle source."
     },
     {
+      "from": "scripts/ops/r88-yida-upgrade-build.mjs",
+      "specifier": "<non-literal>",
+      "typeOnly": false,
+      "kind": "dynamic-import",
+      "sourceHash": "7d4ec0d17ffc6e2d857e9b820ca6c0c56e41f6145261cfde9a074f8b9d904327",
+      "review": "The offline builder still imports only metasheet-r88-test-package.mjs from the new trusted bundle directory to verify the compiled payload. The pinned template uses the R88 profile with installer-managed YiDa switches disabled and rechecks the v15 baseline under the install lock."
+    },
+    {
+      "from": "scripts/ops/r90/verify/Verify-R90-Runtime.mjs",
+      "specifier": "./R90-YiDa/metasheet-r88-test-package.mjs",
+      "typeOnly": false,
+      "kind": "dynamic-import",
+      "sourceHash": "c2dd8f15df5a39e2255089769dd6329645aea31c2c3cd62768cd2f28a26264b7",
+      "review": "The R90 builder supplies this fixed sibling helper in the verified offline kit. Check the outer digest and kit manifest before execution. The runtime verifier compares the frozen commit after loading, checks package state with sending disabled and reads PM2 status."
+    },
+    {
+      "from": "scripts/ops/r90/yida/yida-mode.mjs",
+      "specifier": "<non-literal>",
+      "typeOnly": false,
+      "kind": "dynamic-import",
+      "sourceHash": "b69c71d7509ae37a45d6df4378bae7ac47dec1cc46ea0892345b2d37b719a8d4",
+      "review": "This operator CLI loads only scripts/ops/metasheet-r88-test-package.mjs from a separately trusted reference release. It checks path separation, matching installed files, commit and force-off metadata before import. The authorized transition uses the package lock and can update local configuration and restart PM2."
+    },
+    {
       "from": "scripts/ops/staging-attendance-auto-shift-a2-smoke.mjs",
       "specifier": "<non-literal>",
       "typeOnly": false,
@@ -1191,7 +1218,7 @@
   "resolutionInputs": [
     {
       "path": "packages/core-backend/package.json",
-      "sha256": "a31b07e4a2d9531c1fa8b293676b1e34fd8fd0d0217b9cf64b07f7fcb53a358c"
+      "sha256": "0e0a7e146e4987412f1d9060af654cfd441a91e2a0a9a2bd4d0dbf2885cf45e5"
     },
     {
       "path": "packages/core-backend/tsconfig.json",

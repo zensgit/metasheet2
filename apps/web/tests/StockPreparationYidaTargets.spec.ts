@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, nextTick, ref, type App } from 'vue'
+import { createApp, h, nextTick, ref, shallowRef, type App } from 'vue'
 import StockPreparationYidaTargets from '../src/components/integration/stockPreparation/StockPreparationYidaTargets.vue'
 import { approval, catalog, commandId, connection, draft, fields, id, initialized, list, observation,
   ok, preview, setting, submitted, token } from './fixtures/yidaTargetSettings'
@@ -8,9 +8,12 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
   let app: App, root: HTMLDivElement
   const fetchSpy = vi.fn()
   const selectedIds = ref(['record1'])
+  const availableRows = shallowRef<{ id: string; label: string }[]>()
+  const visibleRows = [{ id: 'record1', label: '物料甲' }, { id: 'record2', label: '物料乙' }]
   beforeEach(() => {
     root = document.createElement('div'); document.body.append(root)
     selectedIds.value = ['record1']
+    availableRows.value = undefined
     localStorage.setItem('auth_token', token); vi.stubGlobal('fetch', fetchSpy); fetchSpy.mockReset()
   })
   afterEach(() => { app.unmount(); root.remove(); vi.unstubAllGlobals() })
@@ -31,15 +34,39 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
     .map(([, req]) => JSON.parse(req.body))
   async function mount(options = {}) {
     fetchSpy.mockResolvedValueOnce(ok({ ...initialized, ...options }))
-    app = createApp(StockPreparationYidaTargets, { sheetId: 'sheet1', fields, views: [{ id: 'view1', sheetId: 'sheet1', name: '待办记录', type: 'grid' }],
-      selectedIds: selectedIds.value, labels: { record1: '齿轮', record2: '底座' } })
+    app = createApp({ render: () => h(StockPreparationYidaTargets, { sheetId: 'sheet1', fields, views: [{ id: 'view1', sheetId: 'sheet1', name: '待办记录', type: 'grid' }],
+      availableRows: availableRows.value, selectedIds: selectedIds.value, labels: { record1: '齿轮', record2: '底座' } }) })
     app.mount(root)
     await flush()
+    // Vue ignores a nested MtButton click at the outer MtPopover if its timestamp
+    // equals the mount time. Cross that millisecond before a synthetic click.
+    const mounted = Date.now()
+    await vi.waitUntil(() => Date.now() > mounted, { interval: 1, timeout: 500 })
   }
+  it('opens the shared settings from a project without drafting, approving or sending anything', async () => {
+    fetchSpy.mockResolvedValueOnce(ok(initialized)).mockResolvedValueOnce(ok(list([1])))
+      .mockResolvedValueOnce(ok({ settings: [setting(1)] }))
+    const onSettingsEntry = vi.fn()
+    app = createApp(() => h(StockPreparationYidaTargets, {
+      sheetId: 'sheet1', fields, views: [], availableRows: [], selectedIds: [], labels: {},
+      openSettingsOnEntry: true, onSettingsEntry,
+    }))
+    app.mount(root)
+    await flush()
+    expect(onSettingsEntry).toHaveBeenCalledWith(true)
+    expect(q('sp-target-dialog').textContent).toContain('宜搭推送与配置')
+    expect(q('sp-target-edit-1').textContent).toContain('编辑')
+    expect(fetchSpy).toHaveBeenCalledTimes(3)
+    expect(sent('/target-settings/draft')).toEqual([])
+    expect(sent('/approvals')).toEqual([])
+    expect(sent('/submissions')).toEqual([])
+  })
+
   async function open(slots = [1, 2, 3], configured = slots, options = {}) {
     await mount(options)
     fetchSpy.mockResolvedValueOnce(ok(list(slots))).mockResolvedValueOnce(ok({ settings: configured.map(slot => setting(slot)) }))
-    await click('sp-target-open')
+    await click('sp-push-open')
+    await click('sp-push-settings')
   }
   async function readForm(slot: number) {
     fetchSpy.mockResolvedValueOnce(ok({ commandId, mode: 'saved', outcome: 'ok', tokenIssued: true,
@@ -64,15 +91,370 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
   it('keeps the entry hidden while multi-target is off', async () => {
     await mount({ multiTargetEnabled: false })
     expect(find('sp-target-open')).toBeNull()
+    expect(find('sp-push-open')).toBeNull()
     expect(fetchSpy).toHaveBeenCalledTimes(1)
   })
+  it('maximizes and restores the same editor, preserving the draft, scroll and keyboard controls', async () => {
+    await open([1], [])
+    fetchSpy.mockResolvedValueOnce(ok({ connections: [connection] }))
+    await click('sp-target-edit-1')
+    await type('sp-target-name', '合成映射草稿')
+    const editor = q('sp-yida-target-editor')
+    const panel = q('sp-target-dialog')
+    const body = editor.parentElement!
+    const toggle = q('sp-target-resize')
+    const close = q('sp-target-close')
+    const calls = fetchSpy.mock.calls.length
+    const expanded = () => panel.parentElement!.classList.contains('sp-yida-targets__overlay--maximized')
+    // jsdom has no layout. Model the smaller maximum scrollTop of a taller viewport.
+    let offset = 360
+    Object.defineProperty(body, 'scrollTop', {
+      get: () => {
+        offset = Math.min(offset, expanded() ? 100 : 360)
+        return offset
+      },
+      set: (value: number) => { offset = value },
+    })
+
+    expect(toggle.textContent).toBe('最大化')
+    toggle.focus()
+    await click('sp-target-resize')
+    expect(expanded()).toBe(true)
+    expect(toggle.textContent).toBe('还原')
+    expect(document.activeElement).toBe(toggle)
+    expect(body.scrollTop).toBe(100)
+    await click('sp-target-resize')
+    expect(expanded()).toBe(false)
+    expect(toggle.textContent).toBe('最大化')
+    expect(body.scrollTop).toBe(360)
+    expect(document.activeElement).toBe(toggle)
+
+    await click('sp-target-resize')
+    body.scrollTop = 45
+    await click('sp-target-resize')
+    expect(body.scrollTop).toBe(45)
+    expect(q('sp-yida-target-editor')).toBe(editor)
+    expect(q('sp-target-name').value).toBe('合成映射草稿')
+    expect(fetchSpy).toHaveBeenCalledTimes(calls)
+
+    await click('sp-target-resize')
+    expect(close.disabled).toBe(false)
+    toggle.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Escape' }))
+    await flush()
+    expect(panel.parentElement!.style.display).toBe('none')
+    expect(document.activeElement).toBe(q('sp-push-open'))
+    expect(expanded()).toBe(false)
+  })
+  describe('stock-preparation push menu', () => {
+    async function menu(settings = [setting(1), setting(2), setting(3)]) {
+      fetchSpy.mockResolvedValueOnce(ok(list())).mockResolvedValueOnce(ok({ settings }))
+      await click('sp-push-open')
+    }
+    it('offers only enabled mappings for this sheet and previews exactly the checked targets on explicit action', async () => {
+      availableRows.value = visibleRows
+      selectedIds.value = ['offpage', 'record1']
+      await mount()
+      expect(fetchSpy).toHaveBeenCalledTimes(1)
+      expect(root.querySelectorAll('button')).toHaveLength(1)
+      expect(root.textContent).not.toContain('推送与配置')
+      expect(find('sp-target-open')).toBeNull()
+      await menu([setting(1), setting(2, { enabled: false }), setting(3)])
+      expect(q('sp-push-open').getAttribute('aria-expanded')).toBe('true')
+      expect(q('sp-push-menu').textContent).toContain('目标1')
+      expect(find('sp-push-pick-2')).toBeNull()
+      expect(q('sp-push-preview').disabled).toBe(true)
+      await click('sp-push-pick-3')
+      await click('sp-push-pick-1')
+      expect(q('sp-push-preview').textContent).toContain('预览 1 条记录 · 2 个目标')
+      expect(sent('/target-settings/draft')).toEqual([])
+      for (const slot of [1, 3]) {
+        fetchSpy.mockResolvedValueOnce(ok({ matched: true, draft: draft(slot) })).mockResolvedValueOnce(ok(preview(slot)))
+      }
+      await click('sp-push-preview')
+      expect(find('sp-push-menu')).toBeNull()
+      expect(sent('/target-settings/draft')).toEqual([1, 3].map(slot => ({
+        sheetId: 'sheet1', recordId: 'record1', version: 1, targetRef: id(slot),
+      })))
+      expect(q('sp-batch-counts').textContent).toContain('可授权 2')
+      expect(q('sp-target-send-approved').disabled).toBe(true)
+      expect(sent('/approvals')).toEqual([])
+      expect(sent('/submissions')).toEqual([])
+      await click('sp-target-settings')
+      expect(q('sp-target-pick-3').checked).toBe(true)
+      expect(q('sp-target-pick-2').disabled).toBe(true)
+      await click('sp-target-close')
+      expect(document.activeElement).toBe(q('sp-push-open'))
+    })
+    it('lets a read-only owner choose rows after choosing a target without auto-preview or altering the grid', async () => {
+      selectedIds.value = []
+      availableRows.value = visibleRows
+      await mount()
+      await menu([setting(2)])
+      expect(find('sp-push-pick-1')).toBeNull()
+      await click('sp-push-pick-2')
+      expect(q('sp-push-preview').textContent).toContain('选择记录')
+      await click('sp-push-preview')
+      expect(q('sp-source-toggle').closest('details')?.open).toBe(true)
+      await click('sp-source-row-record2')
+      expect(q('sp-target-preview').disabled).toBe(false)
+      expect(sent('/target-settings/draft')).toEqual([])
+      fetchSpy.mockResolvedValueOnce(ok({ matched: true, draft: draft(2) })).mockResolvedValueOnce(ok(preview(2)))
+      await click('sp-target-preview')
+      expect(sent('/target-settings/draft')).toEqual([{ sheetId: 'sheet1', recordId: 'record2', version: 1, targetRef: id(2) }])
+      expect(selectedIds.value).toEqual([])
+      expect(sent('/approvals')).toEqual([])
+      expect(sent('/submissions')).toEqual([])
+    })
+    it('clears old choices on a source change or dismissal and rechecks the settings on next open', async () => {
+      availableRows.value = visibleRows
+      await mount()
+      await menu()
+      await click('sp-push-pick-1')
+      availableRows.value = [...visibleRows]
+      await flush()
+      expect(q('sp-push-preview').disabled).toBe(true)
+      await click('sp-push-pick-1')
+      q('sp-push-menu').dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Escape' }))
+      await flush()
+      expect(find('sp-push-menu')).toBeNull()
+      expect(document.activeElement).toBe(q('sp-push-open'))
+      await menu([setting(1), setting(3, { enabled: false })])
+      expect(find('sp-push-pick-3')).toBeNull()
+      expect(q('sp-push-pick-1').checked).toBe(false)
+      await click('sp-push-settings')
+      expect(q('sp-target-dialog').textContent).toContain('宜搭推送与配置')
+      expect(q('sp-target-pick-3').disabled).toBe(true)
+      expect(fetchSpy).toHaveBeenCalledTimes(5)
+    })
+    it('keeps the history and settings accessible with sending off, including when no targets are enabled', async () => {
+      await mount({ sendEnabled: false })
+      await menu([setting(2)])
+      expect(q('sp-push-pick-2').disabled).toBe(true)
+      expect(find('sp-push-preview')).toBeNull()
+      await click('sp-push-history')
+      expect(q('sp-target-dialog').getAttribute('aria-label')).toBe('推送记录')
+      expect(find('sp-target-preview')).toBeNull()
+      await click('sp-target-close')
+      await menu([])
+      expect(q('sp-push-menu').textContent).toContain('尚未启用')
+      await click('sp-push-settings')
+      expect(q('sp-target-add').disabled).toBe(false)
+      expect(sent('/target-settings/draft')).toEqual([])
+    })
+    it('drops the live send list on entry to history while preserving revocation in settings', async () => {
+      await open([1])
+      await prepare([1]); await approve(1)
+      expect(q('sp-target-send-approved').disabled).toBe(false)
+      await click('sp-target-history')
+      expect(q('sp-target-dialog').getAttribute('aria-label')).toBe('推送记录')
+      await click('sp-target-settings')
+      expect(q('sp-target-send-approved').disabled).toBe(true)
+      expect(find('sp-send')).toBeNull()
+      expect(q('sp-revoke', row(1))).toBeTruthy()
+      expect(sent('/submissions')).toEqual([])
+    })
+    it('opens durable records from the menu for the visible page even without send, then unloads the list', async () => {
+      availableRows.value = visibleRows
+      selectedIds.value = ['record1', 'offpage']
+      await mount({ sendEnabled: false })
+      await menu([setting(1)])
+      const scope = { sheetId: 'sheet1', targetRef: id(1), version: 1 }
+      fetchSpy.mockResolvedValueOnce(ok({ ...scope, items: visibleRows.map(row => ({
+        recordId: row.id, sourceKind: 'plm', status: 'unsubmitted', ledgerId: null, updatedAt: null, settingVersion: 1,
+        comparison: 'none', changes: [], reviewToken: null, reviewedAt: null,
+      })) }))
+      await click('sp-push-history')
+      expect(sent('/target-settings/history')).toEqual([{ ...scope, recordIds: ['record1', 'record2'] }])
+      expect(q('sp-push-history-panel').textContent).toContain('物料乙')
+      expect(q('sp-push-history-panel').textContent).toContain('未推送')
+      expect(sent('/target-settings/draft')).toEqual([])
+      await click('sp-target-close')
+      expect(find('sp-push-history-panel')).toBeNull()
+      expect(sent('/submissions')).toEqual([])
+    })
+    it('hides retained labels and payloads after denied history, without losing revocation or retrying the read', async () => {
+      availableRows.value = visibleRows
+      await open([1]); await prepare([1]); await approve(1)
+      expect(row(1).textContent).toContain('物料甲')
+      expect(row(1).textContent).toContain('示例-1-1')
+      fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({ ok: false, error: { code: 'YIDA_SHEET_SOURCE_DENIED' } }),
+        { status: 403, headers: { 'Content-Type': 'application/json' } }))
+      await click('sp-target-history')
+      expect(q('sp-target-dialog').textContent).not.toContain('物料甲')
+      await click('sp-target-settings')
+      expect(q('sp-target-dialog').textContent).not.toContain('物料甲')
+      expect(q('sp-target-dialog').textContent).not.toContain('示例-1-1')
+      expect(q('sp-revoke', row(1))).toBeTruthy()
+      expect(sent('/target-settings/history')).toHaveLength(1)
+      expect(sent('/submissions')).toEqual([])
+    })
+    it('does not offer loaded targets if a later list cannot be verified', async () => {
+      await mount()
+      await menu()
+      await click('sp-push-pick-1')
+      await click('sp-push-open')
+      fetchSpy.mockResolvedValueOnce(ok(list([1]))).mockResolvedValueOnce(ok({ settings: [setting(2)] }))
+      await click('sp-push-open')
+      expect(q('sp-push-menu').textContent).toContain('无法读取')
+      expect(find('sp-push-pick-1')).toBeNull()
+      expect(find('sp-push-preview')).toBeNull()
+      expect(sent('/target-settings/draft')).toEqual([])
+    })
+  })
   it('permits settings without opening send, and hides editing without saved connections', async () => {
+    availableRows.value = visibleRows
     await open([1], [1], { sendEnabled: false, savedConnectionsEnabled: false })
+    expect(find('sp-source-toggle')).toBeNull()
     expect(find('sp-target-add')).toBeNull()
     expect(find('sp-target-edit-1')).toBeNull()
     expect(find('sp-target-preview')).toBeNull()
     expect(q('sp-target-pick-1').disabled).toBe(true)
   })
+  it('lets an owner without grid selection select only visible rows without changing the grid or making requests', async () => {
+    selectedIds.value = []
+    availableRows.value = [...visibleRows, visibleRows[0]]
+    await open([1], [1], { savedConnectionsEnabled: false })
+    expect(q('sp-source-toggle').closest('details')?.open).toBe(true)
+    expect(document.querySelectorAll('[data-testid^="sp-source-row-"]')).toHaveLength(2)
+    const requests = fetchSpy.mock.calls.length
+    await click('sp-target-pick-1')
+    expect(q('sp-target-preview').disabled).toBe(true)
+    await click('sp-source-row-record1')
+    expect(q('sp-source-all').indeterminate).toBe(true)
+    expect(q('sp-target-preview').textContent).toContain('1 条记录')
+    await click('sp-source-all')
+    expect(q('sp-target-preview').textContent).toContain('2 条记录')
+    await click('sp-source-all')
+    expect(q('sp-target-preview').disabled).toBe(true)
+    expect(fetchSpy).toHaveBeenCalledTimes(requests)
+    expect(selectedIds.value).toEqual([])
+  })
+  it('intersects grid defaults with the current page, discarding panel overrides when reopened', async () => {
+    selectedIds.value = ['record2', 'offpage', 'record2']
+    availableRows.value = visibleRows
+    await open([1])
+    expect(q('sp-source-row-record2').checked).toBe(true)
+    expect(q('sp-target-dialog').textContent).not.toContain('offpage')
+    await click('sp-source-row-record2')
+    await click('sp-source-row-record1')
+    await prepare([1])
+    expect(sent('/target-settings/draft').map(i => i.recordId)).toEqual(['record1'])
+    expect(row(1).textContent).toContain('物料甲')
+    await click('sp-batch-all'); await click('sp-batch-review')
+    expect(find('sp-batch-final')).toBeTruthy()
+    await click('sp-source-row-record2')
+    expect(find('sp-batch-final')).toBeNull()
+    expect(find('sp-batch-counts')).toBeNull()
+    await click('sp-target-close')
+    fetchSpy.mockResolvedValueOnce(ok(list([1]))).mockResolvedValueOnce(ok({ settings: [setting(1)] }))
+    await click('sp-push-open')
+    await click('sp-push-settings')
+    expect(q('sp-source-row-record1').checked).toBe(false)
+    expect(q('sp-source-row-record2').checked).toBe(true)
+    expect(selectedIds.value).toEqual(['record2', 'offpage', 'record2'])
+    expect(sent('/approvals')).toEqual([])
+  })
+  it('drops the send list and old labels on a source refresh even when ids match', async () => {
+    availableRows.value = visibleRows
+    await open([1]); await prepare([1]); await approve(1)
+    expect(q('sp-target-send-approved').disabled).toBe(false)
+    availableRows.value = [{ id: 'record1', label: 'record1' }]
+    await flush()
+    expect(q('sp-target-send-approved').disabled).toBe(true)
+    expect(find('sp-observe')).toBeNull()
+    expect(q('sp-target-dialog').textContent).not.toContain('物料甲')
+    expect(q('sp-target-preview').disabled).toBe(true)
+    expect(q('sp-source-row-record1').checked).toBe(false)
+    expect(sent('/submissions')).toEqual([])
+  })
+  it('cancels a pending preview when rows disappear without trapping the owner in the panel', async () => {
+    availableRows.value = visibleRows
+    await open([1]); await click('sp-target-pick-1')
+    let finish!: (value: Response) => void
+    fetchSpy.mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve }))
+    await click('sp-target-preview')
+    expect(q('sp-source-row-record1').disabled).toBe(true)
+    availableRows.value = []
+    await flush()
+    finish(ok({ matched: true, draft: draft(1) }))
+    await flush()
+    expect(find('sp-source-row-record1')).toBeNull()
+    expect(q('sp-target-preview').disabled).toBe(true)
+    expect(q('sp-target-close').disabled).toBe(false)
+    expect(find('sp-batch-counts')).toBeNull()
+    expect(q('sp-target-dialog').textContent).toContain('本次清单已清除')
+    expect(sent('/previews')).toEqual([])
+  })
+  it('withholds row labels on a denied preview and hides the picker on a denied reload', async () => {
+    availableRows.value = visibleRows
+    await open([1]); await click('sp-target-pick-1')
+    const denied = () => new Response(JSON.stringify({ ok: false, error: { code: 'YIDA_SHEET_SOURCE_DENIED' } }),
+      { status: 403, headers: { 'Content-Type': 'application/json' } })
+    fetchSpy.mockResolvedValueOnce(denied())
+    await click('sp-target-preview')
+    expect(q('sp-target-dialog').textContent).not.toContain('物料甲')
+    expect(q('sp-target-dialog').textContent).toContain('物料乙')
+    // A local grouping change is not proof that access to a denied title has returned.
+    const requests = fetchSpy.mock.calls.length
+    availableRows.value = [visibleRows[0]]
+    await flush()
+    expect(q('sp-source-row-record1').closest('label')?.textContent).not.toContain('物料甲')
+    availableRows.value = visibleRows
+    await flush()
+    expect(q('sp-target-dialog').textContent).not.toContain('物料甲')
+    expect(q('sp-target-dialog').textContent).toContain('物料乙')
+    expect(fetchSpy).toHaveBeenCalledTimes(requests)
+    fetchSpy.mockResolvedValueOnce(denied())
+    await click('sp-target-reload')
+    expect(find('sp-source-toggle')).toBeNull()
+    expect(q('sp-target-dialog').textContent).not.toContain('物料乙')
+  })
+  it('maps the product form without a second set of selectors and preserves the complete saved business key', async () => {
+    await open([1], [])
+    fetchSpy.mockResolvedValueOnce(ok({ connections: [connection] }))
+    await click('sp-target-edit-1')
+    await readForm(1)
+    expect(q('sp-yida-target-editor').textContent).toContain('当前备料表字段')
+    expect(find('sp-target-meaning-component0')).toBeNull()
+    const calls = fetchSpy.mock.calls.length
+    await click('sp-target-preview-example')
+    expect(q('sp-target-example-panel').textContent).toContain('传动轴')
+    await click('sp-target-confirm')
+    expect(q('sp-target-save').disabled).toBe(false)
+    await type('sp-target-column-component6', '')
+    expect(find('sp-target-example-panel')).toBeNull()
+    expect(q('sp-target-confirm').checked).toBe(false)
+    expect(q('sp-target-save').disabled).toBe(true)
+    await click('sp-target-auto-match')
+    expect(q('sp-target-column-component6').value).toBe('column6')
+    expect(fetchSpy).toHaveBeenCalledTimes(calls)
+    await click('sp-target-confirm')
+    fetchSpy.mockResolvedValueOnce(ok(setting(1)))
+    await click('sp-target-save')
+    expect(sent('/target-settings/save')[0]).toMatchObject({
+      columns: setting(1).columns, config: setting(1).config, targetRef: id(1), expectedVersion: 0,
+    })
+    expect(sent('/target-settings/draft')).toEqual([])
+    expect(sent('/approvals')).toEqual([])
+    expect(sent('/submissions')).toEqual([])
+  })
+
+  it('requires a manual meaning for conflicting primary fields and never overwrites the chosen column', async () => {
+    await open([1])
+    fetchSpy.mockResolvedValueOnce(ok({ connections: [connection] }))
+    await click('sp-target-edit-1')
+    await readForm(1)
+    await type('sp-target-column-component1', '')
+    await type('sp-target-column-component2', 'column1')
+    expect(q('sp-target-meaning-component2').value).toBe('')
+    await click('sp-target-auto-match')
+    expect(q('sp-target-column-component2').value).toBe('column1')
+    expect(q('sp-target-meaning-component2').value).toBe('')
+    expect(q('sp-target-preview-example').disabled).toBe(true)
+    expect(q('sp-target-save').disabled).toBe(true)
+    expect(sent('/target-settings/save')).toEqual([])
+  })
+
   it('registers B with a synthetic sample and saves the selected mapping only after explicit review', async () => {
     await open([1], [1])
     fetchSpy.mockResolvedValueOnce(ok({ connections: [connection] }))
@@ -243,6 +625,371 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
     expect(commands[1]).toEqual(commands[0])
     expect(find('sp-retry')).toBeNull()
   })
+  describe('#7279 reviewed row and target batches', () => {
+    function pair(slot: number, record: number) {
+      const code = slot + (record - 1) * 4
+      const recordId = 'record' + record, targetRef = id(slot)
+      const source = draft(code), data = preview(slot)
+      const binding = { targetRef, operationId: source.operationId, rowKey: source.rows[0].rowKey,
+        planDigest: code.toString(16).padStart(64, 'a'), rowPayloadDigest: code.toString(16).padStart(64, 'b') }
+      const response = { ...data, operationId: binding.operationId, rowKey: binding.rowKey,
+        planDigest: binding.planDigest, rowPayloadDigest: binding.rowPayloadDigest,
+        payload: { ...data.payload, component0: 'source-' + recordId } }
+      const grant = () => ({ ...approval(code), targetRef, reused: false })
+      const result = (status: string, retry = false) => {
+        const value = submitted(code, status, retry)
+        return { ...value, approval: { ...value.approval, targetRef } }
+      }
+      return { slot, recordId, targetRef, source, binding, response, grant, result, card: () => row(slot, recordId) }
+    }
+    const a1 = pair(1, 1), a2 = pair(1, 2), b1 = pair(2, 1), b2 = pair(2, 2)
+    const grid = [a1, a2, b1, b2]
+    function matched(item: typeof a1) {
+      fetchSpy.mockResolvedValueOnce(ok({ matched: true, draft: item.source })).mockResolvedValueOnce(ok(item.response))
+    }
+    function denied(code: string, status = 409) {
+      return new Response(JSON.stringify({ ok: false, error: { code } }), { status, headers: { 'Content-Type': 'application/json' } })
+    }
+    it('uses the existing four-item review and explicit send for two independently selected records', async () => {
+      availableRows.value = visibleRows
+      selectedIds.value = []
+      await open([1, 2])
+      await click('sp-source-all')
+      for (const slot of [1, 2]) await click('sp-target-pick-' + slot)
+      grid.forEach(matched)
+      await click('sp-target-preview')
+      await click('sp-batch-all')
+      await confirm(grid)
+      await send(grid)
+      expect(selectedIds.value).toEqual([])
+    })
+    async function arrange(filtered = false) {
+      selectedIds.value = ['record1', 'record2']
+      await open()
+      for (const slot of [1, 2]) await click('sp-target-pick-' + slot)
+      for (const item of grid) {
+        if (filtered && item === b2) fetchSpy.mockResolvedValueOnce(ok({ matched: false, draft: null }))
+        else matched(item)
+      }
+      await click('sp-target-preview')
+      await flush()
+      expect(sent('/target-settings/draft').map(i => [i.targetRef, i.recordId])).toEqual(grid.map(i => [i.targetRef, i.recordId]))
+      expect(sent('/approvals')).toEqual([])
+      expect(sent('/submissions')).toEqual([])
+    }
+    async function confirm(items: typeof grid) {
+      await click('sp-batch-review')
+      const list = q('sp-batch-final')
+      expect(list.querySelectorAll('li')).toHaveLength(items.length)
+      items.forEach((item, index) => {
+        const entry = list.querySelectorAll('li')[index]
+        expect(entry.textContent).toContain(item.response.target.formUuid)
+        expect(entry.textContent).toContain(item.response.payload.component0)
+      })
+      for (const item of items) fetchSpy.mockResolvedValueOnce(ok(item.grant(), 201))
+      const button = q('sp-batch-confirm')
+      button.click(); button.click()
+      await flush()
+      expect(sent('/submissions')).toEqual([])
+    }
+    async function send(items: typeof grid) {
+      for (const item of items) fetchSpy.mockResolvedValueOnce(ok(item.result('acknowledged')))
+      const button = q('sp-target-send-approved')
+      button.click(); button.click()
+      await flush()
+      expect(sent('/submissions').map(i => i.grantId)).toEqual(items.map(i => i.grant().grantId))
+    }
+
+    it('confirms four independent grants once, then sends only the four reviewed pairs on a separate click', async () => {
+      await arrange()
+      expect(q('sp-batch-review').disabled).toBe(true)
+      expect(q('sp-batch-counts').textContent).toContain('可授权 4')
+      await click('sp-batch-all')
+      expect(q('sp-batch-size').textContent).toContain('2 行 · 2 个目标 · 4 项')
+      await click('sp-batch-review')
+      expect(find('sp-target-send-approved')).toBeNull()
+      await click('sp-batch-back')
+      expect(sent('/approvals')).toEqual([])
+      await confirm(grid)
+      const commands = sent('/approvals')
+      expect(commands).toHaveLength(4)
+      expect(new Set(commands.map(item => item.confirmationId)).size).toBe(4)
+      grid.forEach((item, i) => expect(commands[i]).toEqual({ ...item.binding,
+        confirmationId: expect.any(String), acknowledgeOnce: true, ttlMs: 900000 }))
+      expect(q('sp-batch-send-list').querySelectorAll('li')).toHaveLength(4)
+      await send(grid)
+      expect(q('sp-target-send-approved').disabled).toBe(true)
+      expect(q('sp-batch-progress').textContent).toContain('收到应答 4')
+    })
+
+    it('omits B2 outside the view and A1 deselected by the user, with distinct row and target counts', async () => {
+      await arrange(true)
+      expect(b2.card().textContent).toContain('已跳过')
+      expect(q('sp-batch-counts').textContent).toContain('已过滤 1')
+      await click('sp-batch-target', q('sp-batch-group-' + id(2)))
+      expect(q('sp-batch-size').textContent).toContain('1 行 · 1 个目标 · 1 项')
+      await click('sp-batch-target', q('sp-batch-group-' + id(1)))
+      await click('sp-batch-pick', a1.card())
+      expect(q('sp-batch-all').indeterminate).toBe(true)
+      expect(q('sp-batch-size').textContent).toContain('2 行 · 2 个目标 · 2 项')
+      await confirm([a2, b1])
+      expect(sent('/approvals').map(i => i.rowKey)).toEqual([a2.binding.rowKey, b1.binding.rowKey])
+      await send([a2, b1])
+    })
+
+    it('summarizes duplicate identities, denied and stale items separately and excludes them from all selections', async () => {
+      selectedIds.value = ['record1', 'record2', 'record1']
+      await open()
+      for (const slot of [1, 2]) await click('sp-target-pick-' + slot)
+      matched(a1)
+      fetchSpy.mockResolvedValueOnce(ok({ matched: true, draft: a2.source }))
+        .mockResolvedValueOnce(denied('YIDA_SEND_APPROVAL_IDENTITY_RESERVED'))
+        .mockResolvedValueOnce(denied('YIDA_SHEET_SOURCE_DENIED', 403))
+        .mockResolvedValueOnce(denied('YIDA_SEND_APPROVAL_CONFLICT'))
+      await click('sp-target-preview')
+      expect(sent('/target-settings/draft')).toHaveLength(4)
+      expect(q('sp-batch-counts').textContent).toContain('可授权 1 · 已过滤 0 · 重复 1 · 无权 1 · 待核对 1')
+      await click('sp-batch-all')
+      await confirm([a1])
+      expect(sent('/approvals')).toHaveLength(1)
+      await send([a1])
+    })
+
+    it('continues independent grants after drift, shows only successes and never retries successful or unknown submissions', async () => {
+      await arrange()
+      await click('sp-batch-all'); await click('sp-batch-review')
+      fetchSpy.mockResolvedValueOnce(ok(a1.grant(), 201)).mockResolvedValueOnce(denied('YIDA_SEND_APPROVAL_CONFLICT'))
+        .mockResolvedValueOnce(ok(b1.grant(), 201)).mockResolvedValueOnce(ok(b2.grant(), 201))
+      await click('sp-batch-confirm')
+      expect(a2.card().textContent).toContain('重新预览')
+      expect(a2.card().querySelector('dl')).toBeNull()
+      expect(a2.card().textContent).not.toContain('底座')
+      expect(q('sp-batch-progress').textContent).toContain('已授权 3 项 · 失败或失效 1 项')
+      expect(q('sp-batch-send-list').querySelectorAll('li')).toHaveLength(3)
+      expect(sent('/submissions')).toEqual([])
+      fetchSpy.mockResolvedValueOnce(ok(a1.result('acknowledged'))).mockResolvedValueOnce(ok(b1.result('prepared', true)))
+        .mockResolvedValueOnce(ok(b2.result('outcome_unknown')))
+      await click('sp-target-send-approved')
+      expect(sent('/submissions').map(i => i.grantId)).toEqual([a1, b1, b2].map(i => i.grant().grantId))
+      expect(q('sp-batch-progress').textContent).toContain('收到应答 1 项 · 明确失败 1 项')
+      expect(b2.card().textContent).toContain('禁止重发')
+      expect(document.querySelectorAll('[data-testid=sp-retry]')).toHaveLength(1)
+      await click('sp-retry-check', b1.card())
+      fetchSpy.mockResolvedValueOnce(ok(b1.result('acknowledged')))
+      await click('sp-retry', b1.card())
+      expect(sent('/submissions/retry').map(i => i.grantId)).toEqual([b1.grant().grantId])
+      expect(find('sp-retry')).toBeNull()
+    })
+
+    it('keeps a prior live grant visible for revocation but never adds it to a later send list', async () => {
+      await arrange()
+      await approve(1)
+      await click('sp-target-pick-1'); await click('sp-target-pick-1')
+      expect(q('sp-target-send-approved').disabled).toBe(true)
+      for (const item of [a2, b1, b2]) matched(item)
+      await click('sp-target-preview')
+      expect(q('sp-revoke', a1.card())).toBeTruthy()
+      expect(q('sp-batch-counts').textContent).toContain('重复 1')
+      await click('sp-batch-pick', b1.card())
+      await confirm([b1])
+      expect(q('sp-target-send-approved').textContent).toContain('1')
+      await send([b1])
+    })
+
+    it('does not pull an earlier individual approval from this preview into a confirmed batch', async () => {
+      await arrange()
+      await approve(1)
+      await click('sp-batch-pick', b1.card())
+      await confirm([b1])
+      expect(q('sp-send', a1.card())).toBeTruthy()
+      await send([b1])
+    })
+
+    it('retains an ambiguous approval across previews and reuses its exact command only after explicit reconfirmation', async () => {
+      await open(); await prepare([1])
+      await click('sp-batch-all'); await click('sp-batch-review')
+      fetchSpy.mockRejectedValueOnce(new Error('lost response'))
+      await click('sp-batch-confirm')
+      expect(a1.card().textContent).toContain('授权结果待核对')
+      await click('sp-target-preview')
+      expect(sent('/target-settings/draft')).toHaveLength(1)
+      expect(sent('/approvals')).toHaveLength(1)
+      fetchSpy.mockResolvedValueOnce(ok({ ...a1.grant(), reused: true }, 201))
+      await click('sp-approve-check', a1.card()); await click('sp-approve', a1.card())
+      const [first, retry] = sent('/approvals')
+      expect(retry).toEqual(first)
+      expect(q('sp-observe', a1.card())).toBeTruthy()
+      expect(q('sp-target-send-approved').disabled).toBe(true)
+      expect(sent('/submissions')).toEqual([])
+    })
+
+    it('restores a lost approval in its exact reviewed position without discarding other successes or including prior grants', async () => {
+      await arrange()
+      await approve(1)
+      await click('sp-batch-all'); await click('sp-batch-review')
+      fetchSpy.mockResolvedValueOnce(ok(a2.grant(), 201))
+        .mockResolvedValueOnce(denied('YIDA_OWNER_RUNTIME_UNAVAILABLE', 503))
+        .mockResolvedValueOnce(ok(b2.grant(), 201))
+      await click('sp-batch-confirm')
+      expect(q('sp-batch-send-list').querySelectorAll('li')).toHaveLength(2)
+      expect(b1.card().querySelector('dl')).toBeNull()
+      await click('sp-approve-check', b1.card())
+      fetchSpy.mockResolvedValueOnce(ok({ ...b1.grant(), reused: true }, 201))
+      await click('sp-approve', b1.card())
+      const commands = sent('/approvals')
+      expect(commands[4]).toEqual(commands[2])
+      const entries = [...q('sp-batch-send-list').querySelectorAll('li')]
+      expect(entries).toHaveLength(3)
+      const recovered = [a2, b1, b2]
+      recovered.forEach((item, i) => {
+        expect(entries[i].textContent).toContain(item.response.payload.component0)
+        expect(entries[i].textContent).toContain(item.response.target.formUuid)
+      })
+      expect(sent('/submissions')).toEqual([])
+      await send(recovered)
+    })
+
+    it('does not replace or expand a newer batch when recovering an earlier approval from the same preview', async () => {
+      await arrange()
+      await click('sp-batch-pick', a1.card()); await click('sp-batch-review')
+      fetchSpy.mockRejectedValueOnce(new Error('lost response'))
+      await click('sp-batch-confirm')
+      await click('sp-batch-pick', b1.card()); await confirm([b1])
+      await click('sp-approve-check', a1.card())
+      fetchSpy.mockResolvedValueOnce(ok({ ...a1.grant(), reused: true }, 201))
+      await click('sp-approve', a1.card())
+      expect(sent('/approvals')[2]).toEqual(sent('/approvals')[0])
+      expect(q('sp-batch-send-list').querySelectorAll('li')).toHaveLength(1)
+      await send([b1])
+    })
+
+    it('lets a revised setting recheck an ambiguous earlier operation with the server without replaying it', async () => {
+      await open(); await prepare([1])
+      await click('sp-batch-all'); await click('sp-batch-review')
+      fetchSpy.mockRejectedValueOnce(new Error('lost response'))
+      await click('sp-batch-confirm')
+      fetchSpy.mockResolvedValueOnce(ok(list())).mockResolvedValueOnce(ok({ settings: [setting(1, { version: 2 })] }))
+      await click('sp-target-reload')
+      expect(find('sp-approve')).toBeNull()
+      fetchSpy.mockResolvedValueOnce(ok({ matched: true, draft: a2.source }))
+        .mockResolvedValueOnce(denied('YIDA_SEND_APPROVAL_IDENTITY_RESERVED'))
+      await click('sp-target-preview')
+      expect(sent('/target-settings/draft').map(i => i.version)).toEqual([1, 2])
+      expect(q('sp-batch-counts').textContent).toContain('重复 1')
+      expect(q('sp-target-send-approved').disabled).toBe(true)
+      fetchSpy.mockResolvedValueOnce(ok({ matched: true, draft: a2.source }))
+        .mockResolvedValueOnce(ok({ ...a2.response, payload: a1.response.payload }))
+      await click('sp-target-preview')
+      expect(q('sp-batch-counts').textContent).toContain('可授权 1')
+      expect(sent('/approvals')).toHaveLength(1)
+      expect(sent('/submissions')).toEqual([])
+      expect(find('sp-batch-send-list')).toBeNull()
+    })
+
+    it('invalidates the review on selection changes and halts a running list even when the selection returns', async () => {
+      await arrange()
+      await click('sp-batch-all'); await click('sp-batch-review')
+      selectedIds.value.push('record3')
+      await flush()
+      expect(find('sp-batch-confirm')).toBeNull()
+      expect(sent('/approvals')).toEqual([])
+      selectedIds.value.pop()
+      await flush()
+      for (const item of grid) matched(item)
+      await click('sp-target-preview'); await flush()
+      await click('sp-batch-all'); await click('sp-batch-review')
+      let finish!: (r: Response) => void
+      fetchSpy.mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve }))
+      await click('sp-batch-confirm')
+      expect(q('sp-batch-progress').textContent).toContain('正在授权 1/4')
+      selectedIds.value.splice(0, 1)
+      await flush()
+      selectedIds.value.unshift('record1')
+      await flush()
+      finish(ok(a1.grant(), 201))
+      await flush()
+      expect(sent('/approvals')).toHaveLength(1)
+      expect(q('sp-observe', a1.card())).toBeTruthy()
+      expect(q('sp-target-send-approved').disabled).toBe(true)
+      expect(sent('/submissions')).toEqual([])
+    })
+
+    it('drops expired grants from the visible queue without a new selection or network call', async () => {
+      vi.useFakeTimers()
+      try {
+        await open(); await prepare([1]); await approve(1)
+        expect(q('sp-target-send-approved').textContent).toContain('1')
+        await vi.advanceTimersByTimeAsync(900001)
+        await flush()
+        expect(q('sp-target-send-approved').disabled).toBe(true)
+        expect(find('sp-batch-send-list')).toBeNull()
+        expect(a1.card().textContent).toContain('已过期')
+        expect(sent('/submissions')).toEqual([])
+      } finally { vi.useRealTimers() }
+    })
+
+    it('rechecks every expiry before transport, including when a previous send is still running', async () => {
+      vi.useFakeTimers()
+      try {
+        await open(); await prepare([1, 2])
+        await click('sp-batch-all'); await click('sp-batch-review')
+        fetchSpy.mockResolvedValueOnce(ok(a1.grant(), 201))
+          .mockResolvedValueOnce(ok({ ...b1.grant(), expiresAt: Date.now() + 1000 }, 201))
+        await click('sp-batch-confirm')
+        let finish!: (r: Response) => void
+        fetchSpy.mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve }))
+        await click('sp-target-send-approved')
+        expect(q('sp-batch-progress').textContent).toContain('正在发送 1/2')
+        await vi.advanceTimersByTimeAsync(1200)
+        finish(ok(a1.result('acknowledged'))); await flush()
+        expect(b1.card().textContent).toContain('已过期')
+        expect(sent('/submissions').map(i => i.grantId)).toEqual([a1.grant().grantId])
+        expect(q('sp-target-send-approved').disabled).toBe(true)
+      } finally { vi.useRealTimers() }
+    })
+
+    it.each([
+      ['YIDA_SHEET_SOURCE_DENIED', 403],
+      ['YIDA_SEND_APPROVAL_CONFLICT', 409],
+      ['YIDA_OWNER_RUNTIME_UNAVAILABLE', 503],
+    ] as const)('hides source content after %s and never restores it from grant metadata alone', async (code, status) => {
+      await open(); await prepare([1]); await approve(1)
+      expect(a1.card().querySelector('dl')).toBeTruthy()
+      fetchSpy.mockResolvedValueOnce(denied(code, status))
+      await click('sp-target-send-approved')
+      expect(a1.card().querySelector('dl')).toBeNull()
+      expect(a1.card().textContent).not.toContain('齿轮')
+      fetchSpy.mockResolvedValueOnce(ok({ approval: approval(1), delivery: null }))
+      await click('sp-observe', a1.card())
+      expect(a1.card().querySelector('dl')).toBeNull()
+      expect(a1.card().textContent).not.toContain('齿轮')
+      expect(find('sp-batch-send-list')).toBeNull()
+      expect(find('sp-send')).toBeNull()
+      expect(q('sp-revoke', a1.card())).toBeTruthy()
+      expect(sent('/submissions')).toHaveLength(1)
+    })
+
+    it('does not resubmit a refused item or expose its payload after losing row access', async () => {
+      await open()
+      for (const slot of [1, 2]) await click('sp-target-pick-' + slot)
+      matched(a1); matched(b1)
+      await click('sp-target-preview')
+      await click('sp-batch-all'); await confirm([a1, b1])
+      fetchSpy.mockResolvedValueOnce(denied('YIDA_SHEET_SOURCE_DENIED', 403))
+        .mockResolvedValueOnce(denied('YIDA_SEND_APPROVAL_CONFLICT'))
+      await click('sp-target-send-approved')
+      expect(a1.card().textContent).toContain('无权')
+      expect(a1.card().querySelector('dl')).toBeNull()
+      expect(b1.card().textContent).toContain('重新预览')
+      expect(find('sp-retry')).toBeNull()
+      await click('sp-target-send-approved')
+      await click('sp-target-preview')
+      expect(sent('/submissions')).toHaveLength(2)
+      expect(sent('/target-settings/draft')).toHaveLength(2)
+      expect(sent('/submissions/retry')).toEqual([])
+    })
+  })
+
   it('clears the panel and ignores pending previews after a tenant change', async () => {
     await open(); await click('sp-target-pick-2')
     let finish!: (r: Response) => void

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { useLocale } from '../src/composables/useLocale'
 import { createApp, defineComponent, h, nextTick, type App as VueApp } from 'vue'
 
 async function flushUi(cycles = 4): Promise<void> {
@@ -56,6 +57,7 @@ describe('PublicMultitableFormView', () => {
 
   afterEach(() => {
     if (app) app.unmount()
+    useLocale().setLocale('en')
     if (container) container.remove()
     app = null
     container = null
@@ -283,7 +285,62 @@ describe('PublicMultitableFormView', () => {
     app.mount(container)
   }
 
+  it.each([
+    ['en', 'Public multitable form', 'Missing public token'],
+    ['zh-CN', '多维表格公开表单', '缺少公开表单访问凭证'],
+  ])('localizes the title fallback and missing-token error in %s', async (locale, header, message) => {
+    useLocale().setLocale(locale)
+    const { default: PublicMultitableFormView } = await import('../src/views/PublicMultitableFormView.vue')
+    mountPublicForm(PublicMultitableFormView, { publicToken: ' ' })
+    await flushUi()
+    expect(container!.querySelector('.public-multitable-form__eyebrow')?.textContent).toBe(header)
+    expect(container!.querySelector('h1')?.textContent).toBe(header)
+    expect(container!.querySelector('.public-multitable-form__state-message')?.textContent).toBe(message)
+    expect(container!.querySelector('.public-multitable-form__subtitle')).toBeNull()
+    expect(loadFormContextSpy).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    [new Error(), '公开表单加载失败'],
+    [new Error('Form closed'), 'Form closed'],
+  ])('keeps server messages and localizes load failures without one (%s)', async (error, message) => {
+    useLocale().setLocale('zh-CN')
+    loadFormContextSpy.mockRejectedValue(error)
+    const { default: PublicMultitableFormView } = await import('../src/views/PublicMultitableFormView.vue')
+    mountPublicForm(PublicMultitableFormView, {})
+    await flushUi()
+    expect(container!.querySelector('.public-multitable-form__state-message')?.textContent).toBe(message)
+    expect(container!.querySelector('.public-multitable-form__subtitle')).toBeNull()
+  })
+
+  it('localizes submission defaults and preserves form names and server errors', async () => {
+    useLocale().setLocale('zh-CN')
+    loadFormContextSpy.mockResolvedValue(baseFormContext())
+    submitFormSpy.mockRejectedValueOnce(new Error()).mockRejectedValueOnce(new Error('Form closed'))
+      .mockResolvedValueOnce({ mode: 'create', record: { id: 'rec_1' } })
+    const { default: PublicMultitableFormView } = await import('../src/views/PublicMultitableFormView.vue')
+    mountPublicForm(PublicMultitableFormView, {})
+    await flushUi()
+    expect(container!.querySelector('h1')?.textContent).toBe('Request form')
+    expect(container!.textContent).toContain('Orders · Request form')
+    const submit = container!.querySelector<HTMLButtonElement>('[data-submit]')!
+    submit.click()
+    await flushUi()
+    expect(container!.querySelector('[data-error]')?.textContent).toBe('公开表单提交失败')
+    submit.click()
+    await flushUi()
+    expect(container!.querySelector('[data-error]')?.textContent).toBe('Form closed')
+    submit.click()
+    await flushUi()
+    expect(container!.querySelector('h2')?.textContent).toBe('已收到提交')
+    expect(container!.textContent).toContain('您的回复已成功提交。')
+    expect(container!.textContent).toContain('记录 ID')
+    expect(container!.querySelector('code')?.textContent).toBe('rec_1')
+    expect(container!.querySelector('.public-multitable-form__button')?.textContent).toContain('再提交一份')
+  })
+
   it('renders the author-customized thank-you title/body after submit', async () => {
+    useLocale().setLocale('zh-CN')
     loadFormContextSpy.mockResolvedValue(baseFormContext({
       formLayout: { confirmation: { title: 'All done!', body: 'We received your request.' } },
     }))
@@ -299,6 +356,7 @@ describe('PublicMultitableFormView', () => {
     expect(container!.textContent).toContain('All done!')
     expect(container!.textContent).toContain('We received your request.')
     expect(container!.textContent).not.toContain('Submission received')
+    expect(container!.textContent).not.toContain('已收到提交')
   })
 
   it('falls back to the default English thank-you copy when unset', async () => {

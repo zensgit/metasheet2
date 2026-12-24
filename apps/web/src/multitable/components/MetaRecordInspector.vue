@@ -266,8 +266,8 @@
           <!-- gate P2 (kept verbatim): the danger class anchor stays a stable spec/test anchor even
                though the bespoke `--danger` background rule it once fought is gone in this MtMenuItem
                host — see this class's own style rule below for the current (menu-row) styling. -->
-          <hr v-if="resolvedCanDelete || deleteBlockedReason" class="meta-record-drawer__menu-separator" />
-          <MtMenuItem v-if="resolvedCanDelete" class="meta-record-drawer__btn--danger" @select="emit('delete')">{{ l('record.delete') }}</MtMenuItem>
+          <hr v-if="(record && resolvedCanDelete) || deleteBlockedReason" class="meta-record-drawer__menu-separator" />
+          <MtMenuItem v-if="record && resolvedCanDelete" class="meta-record-drawer__btn--danger" @select="emit('delete')">{{ l('record.delete') }}</MtMenuItem>
           <!-- R-66: a PLM row (rowActions.deleteBlockedReason, server-derived) cannot be deleted by anyone; the entry
                stays visible but DISABLED with the reason inline, and it emits nothing (the route refuses anyway). -->
           <MtMenuItem
@@ -529,6 +529,7 @@
           :reply-to-comment-id="commentReplyToId"
           :editing-comment-id="commentEditingId"
           :submitting="commentSubmitting"
+          :composer-disabled="commentComposerDisabled"
           :error="commentsError"
           :resolving-ids="commentResolvingIds"
           :updating-ids="commentUpdatingIds"
@@ -804,6 +805,7 @@ const props = withDefaults(defineProps<{
   commentEditingId?: string | null
   commentUnreadCount?: number
   commentSubmitting?: boolean
+  commentComposerDisabled?: boolean
   commentsError?: string | null
   commentResolvingIds?: string[]
   commentUpdatingIds?: string[]
@@ -861,6 +863,7 @@ const props = withDefaults(defineProps<{
   commentEditingId: null,
   commentUnreadCount: 0,
   commentSubmitting: false,
+  commentComposerDisabled: false,
   commentsError: null,
   commentResolvingIds: () => [],
   commentUpdatingIds: () => [],
@@ -899,6 +902,7 @@ const emit = defineEmits<{
   (e: 'patch', ...args: MetaDrawerPatchArgs): void
   (e: 'toggle-lock', payload: { recordId: string; locked: boolean }): void
   (e: 'toggle-comments'): void
+  (e: 'comments-visible', visible: boolean): void
   (e: 'comment-field', field: MetaField): void
   (e: 'open-automation'): void
   (e: 'open-link-picker', field: MetaField): void
@@ -1077,6 +1081,10 @@ function resolveDefaultTab(): InspectorTab {
 }
 
 const activeTab = ref<InspectorTab>(resolveDefaultTab())
+
+watch(() => props.visible && activeTab.value === 'comments', visible => {
+  emit('comments-visible', visible)
+}, { immediate: true })
 
 // OD-W2-2, second half: re-apply the same signal on any LATER true-transition while this shell stays
 // mounted across a record change (`v-if="!!selectedRecordId"` in the workbench only toggles the whole
@@ -1551,9 +1559,9 @@ const subscriptionLoading = ref(false)
 const subscriptionError = ref('')
 let subscriptionRequestId = 0
 
-// Per-record state must not leak into the next row. The subscription half resets on EVERY replacement
-// (unchanged: a re-read can legitimately carry a new subscription state for the same row, so it is
-// re-fetched by the watcher below).
+// Per-record state must not leak into the next row. The watch state is per record too, and is cleared where it is
+// fetched (`loadRecordSubscription`, by record id, sheet and client): a fresh object of the SAME row (each save
+// hands one in) fetches nothing, and clearing it here made a watched record read 「关注」 again after every save.
 //
 // The two CHILD DIALOG flags are the part that was missing. This shell is mounted UNCONDITIONALLY by
 // MultitableWorkbench.vue and NEVER unmounts (see the open/focus section's own comment above) — only
@@ -1569,12 +1577,12 @@ let subscriptionRequestId = 0
 // row after any patch/re-read, and slamming a half-filled 送审 form shut on an unrelated background
 // refresh would be its own bug. `next?.id === prev?.id` is the line between the two.
 watch(() => props.record, (next, prev) => {
-  recordSubscribed.value = false
-  subscriptionError.value = ''
   if (next?.id === prev?.id) return
   showApprovalSubmit.value = false
   showRecordPermissions.value = false
   showTaskDispatch.value = false
+  // An open menu would run its commands (delete among them) on a record it was not opened for.
+  kebabMenuRef.value?.close()
 })
 
 watch(
@@ -1749,15 +1757,12 @@ async function loadRecordSubscription() {
   const apiClient = props.apiClient
   const sheetId = props.sheetId
   const recordId = props.record?.id
-  if (!apiClient || !sheetId || !recordId) {
-    recordSubscribed.value = false
-    subscriptionLoading.value = false
-    subscriptionError.value = ''
-    return
-  }
+  // Whatever is on screen or still under way belongs to what was shown before.
   const requestId = ++subscriptionRequestId
-  subscriptionLoading.value = true
+  recordSubscribed.value = false
   subscriptionError.value = ''
+  subscriptionLoading.value = !!(apiClient && sheetId && recordId)
+  if (!apiClient || !sheetId || !recordId) return
   try {
     const status = await apiClient.getRecordSubscriptionStatus(sheetId, recordId)
     if (requestId !== subscriptionRequestId) return

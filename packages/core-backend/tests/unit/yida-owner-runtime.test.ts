@@ -964,6 +964,20 @@ describe('Yida owner runtime control paths (NOT positive authority proof)', () =
 // preview, approvals) or a proveDraftOwner call is refused as INPUT before any core authority is built.
 describe('Y2 multi-target switch (owner runtime): exact literal, default OFF, never authority', () => {
   const targetRef = 'synthetic-target'
+  it('forwards a reviewed item only with both lowercase digests and a named target', async () => {
+    const f = await active({ readMultiTarget: () => 'true' })
+    try {
+      const planDigest = 'a'.repeat(64), rowPayloadDigest = '0'.repeat(64)
+      for (const supplied of [{ planDigest, rowPayloadDigest }, { targetRef, planDigest }, { targetRef, rowPayloadDigest },
+        { targetRef, planDigest: 'A'.repeat(64), rowPayloadDigest }, { targetRef, planDigest, rowPayloadDigest: '0' }]) {
+        await expect(f.runtime.approve(actor, { ...approved, ...supplied })).rejects.toMatchObject({ code: 'YIDA_OWNER_RUNTIME_INPUT' })
+      }
+      expect(f.authority.approvals.approve).not.toHaveBeenCalled()
+      const input = { ...approved, targetRef, planDigest, rowPayloadDigest }
+      await f.runtime.approve(actor, input)
+      expect(f.authority.approvals.approve).toHaveBeenCalledWith(input)
+    } finally { await f.runtime.stop() }
+  })
   const offReaders: Array<[string, (() => unknown) | undefined]> = [['absent reader', undefined], ['undefined', () => undefined],
     ['false', () => 'false'], ['TRUE', () => 'TRUE'], [' true', () => ' true'], ['true ', () => 'true '], ['boolean true', () => true],
     ['number 1', () => 1], ['String object', () => new String('true')], ['promise of true', () => Promise.resolve('true')],

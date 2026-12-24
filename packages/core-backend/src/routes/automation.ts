@@ -14,6 +14,7 @@
  *   POST /api/multitable/sheets/:sheetId/automations/dingtalk-person-recipient-status
  *   GET  /api/multitable/sheets/:sheetId/automations/integration-preview/catalog   (C1/S2, default OFF)
  *   POST /api/multitable/sheets/:sheetId/automations/:ruleId/integration-preview  (C1/S2, default OFF)
+ *   POST /api/multitable/sheets/:sheetId/automations/:ruleId/steps-preview        (iPaaS S4-d, default OFF)
  *
  * Response shapes (match apps/web/src/multitable/api/client.ts):
  *   test  → AutomationExecution (flat object)
@@ -26,10 +27,19 @@ import express, { Router, type Request, type Response } from 'express'
 import {
   AutomationTestRunRejectedError,
   type AutomationService,
+  type AutomationStoredRunSheetCheck,
   type AutomationTestRunSampleRecord,
 } from '../multitable/automation-service'
+import {
+  isAttendanceMirrorReadable,
+  loadAttendanceMirrorVerdicts,
+  type AttendanceMirrorQueryFn,
+} from '../multitable/attendance-mirror-access'
 import { redactAutomationExecutionForResponse } from '../multitable/automation-log-service'
 import { syntheticPreviewErrorCode } from '../integration/automation-synthetic-preview'
+import { readPickedRow } from '../integration/automation-picked-row'
+import { StepsPreviewError, type StepsPreviewCode } from '../integration/automation-steps-preview'
+import { createYidaSheetSourceHostDependencies } from '../integration/yida-sheet-source-host'
 import { describeSyntheticPreviewCatalog } from '../integration/automation-operation-catalog'
 import type { AutomationExecution, AutomationStepResult } from '../multitable/automation-executor'
 import { legacyAutomationStatusToJobStatus } from '../multitable/workflow-job-contract'
@@ -315,6 +325,68 @@ async function safeResolveExecutionNameMaps(
     )
   } catch {
     return { ruleNames: new Map(), sheetNames: new Map() }
+  }
+}
+
+// ── AOI-13: the attendance mirror fence on the runs API ─────────────────────────────────────────────────────────
+//
+// A stored execution of a rule on an attendance mirror holds the mirror row's values (trigger event, steps, rule
+// snapshot). Under ATTENDANCE_SESSION_ORG_ENFORCE_V1 the runs API (list, detail, retry, resume) treats such an
+// execution exactly like an absent one unless the session's organization may read the mirror, for every caller,
+// administrators included: 404 on detail, retry and resume, left out of the list. These routes are addressed by an
+// execution id or a resume token, so the check reads the sheet stored on the execution or the suspension. The
+// organization is the verified claim only. With the switch off the fence issues no statement and these routes
+// behave as before.
+
+/** The fence's registry read on the main pool. Taken only when the fence asks (never with the switch off). */
+const runsMirrorFenceQuery: AttendanceMirrorQueryFn = (sql, params) => poolManager.get().query(sql, params)
+
+/** The organization the fence compares with: the verified tenant claim; never a header, the query or the body. */
+function runsSessionOrgId(req: Request): string {
+  return typeof req.authenticatedTenantId === 'string' ? req.authenticatedTenantId.trim() : ''
+}
+
+/** May this session read a stored run of this sheet? No sheet (an older run) or not a mirror: yes. */
+function runsSheetReadCheck(req: Request): AutomationStoredRunSheetCheck {
+  const sessionOrgId = runsSessionOrgId(req)
+  return async (sheetId) => {
+    const verdicts = await loadAttendanceMirrorVerdicts(runsMirrorFenceQuery, [sheetId])
+    return isAttendanceMirrorReadable(typeof sheetId === 'string' ? verdicts.get(sheetId) : undefined, sessionOrgId)
+  }
+}
+
+/** Re-reads of the list without the refused sheets before the last read is filtered as it is. */
+const RUNS_LIST_REFILL_ROUNDS = 8
+
+/**
+ * The newest `limit` executions this session may read, newest first: the page it would get if the executions of
+ * the mirrors it may not read did not exist. Refused rows go before any name lookup or view is built. A full read
+ * that held refused rows is repeated with those sheets excluded in SQL, so the page refills; if refused sheets still
+ * turn up after RUNS_LIST_REFILL_ROUNDS repeats, the last read is filtered and the page may be short (the list has
+ * no total and no offset). Switch off: one read, no registry statement, the rows as read.
+ */
+async function listReadableExecutions(
+  svc: AutomationService,
+  filter: { sheetId?: string; ruleId?: string; status?: string; limit: number },
+  sessionOrgId: string,
+): Promise<AutomationExecution[]> {
+  const readableBySheet = new Map<string, boolean>()
+  const refused: string[] = []
+  let batch = await svc.logs.listExecutions(filter)
+  for (let round = 0; ; round += 1) {
+    const unjudged = [...new Set(batch.map((e) => e.sheetId))]
+      .filter((sheetId): sheetId is string => typeof sheetId === 'string' && !readableBySheet.has(sheetId))
+    const verdicts = await loadAttendanceMirrorVerdicts(runsMirrorFenceQuery, unjudged)
+    const newlyRefused: string[] = []
+    for (const sheetId of unjudged) {
+      const readable = isAttendanceMirrorReadable(verdicts.get(sheetId), sessionOrgId)
+      readableBySheet.set(sheetId, readable)
+      if (!readable) newlyRefused.push(sheetId)
+    }
+    const page = batch.filter((e) => typeof e.sheetId !== 'string' || readableBySheet.get(e.sheetId) === true)
+    if (newlyRefused.length === 0 || batch.length < filter.limit || round >= RUNS_LIST_REFILL_ROUNDS) return page
+    refused.push(...newlyRefused)
+    batch = await svc.logs.listExecutions({ ...filter, excludeSheetIds: refused })
   }
 }
 
@@ -1094,6 +1166,74 @@ export function createAutomationRoutes(
     }
   })
 
+  // ── iPaaS S4-d: manual steps preview (a real read; default OFF) ───────────
+  //
+  // Runs only the saved rule's call_connection / transform_records steps, for its owner, and returns the last step's
+  // rows (integration/automation-steps-preview.ts). no-store on every answer; the body is exactly {} or { recordId };
+  // every refusal is a fixed, values-free body.
+
+  const stepsPreviewRateLimiter = createRateLimiter({
+    windowMs: 60_000,
+    maxRequests: 20,
+    keyPrefix: 'automation-steps-preview',
+    keyFn: (req) => req.user?.id?.toString() ?? req.user?.sub?.toString() ?? req.user?.userId?.toString() ?? undefined,
+    onLimited: (_req, res, retryAfterSeconds) => {
+      res.set('Cache-Control', 'no-store')
+      res.status(429).json({ ok: false, error: { code: 'RATE_LIMITED', retryAfter: retryAfterSeconds } })
+    },
+  })
+
+  const STEPS_PREVIEW_REFUSALS: Record<StepsPreviewCode, { status: number; message: string }> = {
+    INPUT: { status: 400, message: 'The preview takes { recordId } when the rule reads from a picked row, and nothing otherwise' },
+    DISABLED: { status: 404, message: 'The steps preview is not enabled' },
+    DENIED: { status: 403, message: 'Only the owner of the rule, with integration access, can preview it' },
+    NOT_FOUND: { status: 404, message: 'Automation rule not found' },
+    NOT_PREVIEWABLE: { status: 400, message: 'The rule has no connection step that can be previewed' },
+    CANCELLED: { status: 409, message: 'The preview was cancelled' },
+    INACTIVE: { status: 503, message: 'The preview is not available right now' },
+    UNAVAILABLE: { status: 503, message: 'The preview is not available right now' },
+  }
+
+  router.post('/sheets/:sheetId/automations/:ruleId/steps-preview', stepsPreviewRateLimiter, async (req: Request, res: Response) => {
+    res.set('Cache-Control', 'no-store')
+    const refuse = (code: StepsPreviewCode) => {
+      const { status, message } = STEPS_PREVIEW_REFUSALS[code]
+      return res.status(status).json({ ok: false, error: { code: `STEPS_PREVIEW_${code}`, message } })
+    }
+    const sheetId = typeof req.params.sheetId === 'string' ? req.params.sheetId.trim() : ''
+    const ruleId = typeof req.params.ruleId === 'string' ? req.params.ruleId.trim() : ''
+    if (!sheetId || !ruleId) return refuse('INPUT')
+    // Listening before the first wait: a page closed during it must not still cause a read.
+    const controller = new AbortController()
+    res.on('close', () => { if (!res.writableEnded) controller.abort() })
+    try {
+      const pool = poolManager.get()
+      const { capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
+      if (!capabilities.canManageAutomation) return sendForbidden(res)
+      if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
+    } catch {
+      return refuse('UNAVAILABLE')
+    }
+    if (controller.signal.aborted) return undefined
+    const svc = resolve()
+    if (!svc) return refuse('UNAVAILABLE')
+    const actorId = req.user?.id?.toString() ?? req.user?.sub?.toString() ?? req.user?.userId?.toString() ?? ''
+    // The verified tenant claim only, never a header or the body.
+    const tenantId = typeof req.authenticatedTenantId === 'string' ? req.authenticatedTenantId.trim() : ''
+    if (!actorId || !tenantId) return refuse('DENIED')
+
+    try {
+      const result = await svc.previewSteps({ actorId, tenantId, sheetId, ruleId }, req.body, {
+        clientSignal: controller.signal,
+        readRow: (recordId, columns) => readPickedRow(req, { sheetId, recordId, columns }, createYidaSheetSourceHostDependencies()),
+      })
+      return res.json({ ok: true, preview: result })
+    } catch (error) {
+      if (res.writableEnded || res.destroyed) return undefined
+      return refuse(error instanceof StepsPreviewError ? error.previewCode : 'UNAVAILABLE')
+    }
+  })
+
   // ── Execution logs ──────────────────────────────────────────────────────
 
   router.get('/sheets/:sheetId/automations/:ruleId/logs', async (req: Request, res: Response) => {
@@ -1167,12 +1307,13 @@ export function createAutomationRoutes(
       // so `?limit=0` clamps to 1 rather than falling back to the default.
       const rawLimit = parseInt(String(req.query.limit), 10)
       const limit = Math.min(Math.max(Number.isFinite(rawLimit) ? rawLimit : 50, 1), 200)
-      const executions = await svc.logs.listExecutions({
+      // AOI-13: the mirror fence applies here, before the name lookup and the views.
+      const executions = await listReadableExecutions(svc, {
         sheetId: typeof req.query.sheetId === 'string' ? req.query.sheetId : undefined,
         ruleId: typeof req.query.ruleId === 'string' ? req.query.ruleId : undefined,
         status: statusFilter.kind === 'legacy' ? statusFilter.value : undefined,
         limit,
-      })
+      }, runsSessionOrgId(req))
       // B3-11: additive ruleName/sheetName for the monitoring list — batched (not
       // N+1), and a lookup failure never masks the underlying execution list (see
       // safeResolveExecutionNameMaps); each row degrades to its raw id on its own.
@@ -1201,7 +1342,9 @@ export function createAutomationRoutes(
 
     try {
       const execution = await svc.logs.getById(executionId)
-      if (!execution) {
+      // AOI-13: an execution on a mirror this session may not read answers exactly like an absent one, before any
+      // job read or view.
+      if (!execution || !(await runsSheetReadCheck(req)(execution.sheetId))) {
         return res.status(404).json({ error: 'execution not found' })
       }
       // A6-1: prefer persisted jobs for the detail step view (empty/unreadable for
@@ -1240,7 +1383,8 @@ export function createAutomationRoutes(
     const initiatedBy = req.user?.id?.toString() ?? req.user?.sub?.toString() ?? req.user?.userId?.toString() ?? ''
 
     try {
-      const result = await svc.retryExecution(executionId, initiatedBy)
+      // AOI-13: the mirror fence runs inside, right after the execution is loaded (an absent execution's answer).
+      const result = await svc.retryExecution(executionId, initiatedBy, runsSheetReadCheck(req))
       if ('status' in result) {
         return res.status(result.status).json({ ok: false, error: { code: result.code, message: result.message } })
       }
@@ -1293,7 +1437,8 @@ export function createAutomationRoutes(
     const initiatedBy = req.user?.id?.toString() ?? req.user?.sub?.toString() ?? req.user?.userId?.toString() ?? ''
 
     try {
-      const result = await svc.resumeExecution(resumeToken, initiatedBy)
+      // AOI-13: the mirror fence runs inside, right after the suspension is loaded (an unknown token's answer).
+      const result = await svc.resumeExecution(resumeToken, initiatedBy, runsSheetReadCheck(req))
       if ('status' in result) {
         return res.status(result.status).json({ ok: false, error: { code: result.code, message: result.message } })
       }

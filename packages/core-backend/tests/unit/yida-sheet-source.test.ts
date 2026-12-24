@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url'
 import type { Request } from 'express'
 import { beforeAll, describe, expect, it } from 'vitest'
 import {
-  parseYidaSheetSourceInput, readYidaSelectedRow, readYidaSheetSourceRows, YIDA_SHEET_SOURCE_LIMITS,
+  parseYidaSheetSourceInput, readYidaHistoryPage, readYidaSelectedRow, readYidaSheetSourceRows, YIDA_SHEET_SOURCE_LIMITS,
   type YidaSheetSourceAccess, type YidaSheetSourceDependencies, type YidaSheetSourceField,
 } from '../../src/integration/yida-sheet-source'
 import { yidaSheetViewFilter } from '../../src/integration/yida-sheet-source-host'
@@ -229,6 +229,40 @@ describe('YiDa sheet/view source (Y2)', () => {
       async loadRecords() { throw new Error('unexpected full scan') },
     }, 'rec_1', 1)
   }
+  it('reads a bounded history page once, checks every id, and never reuses decisions on refresh', async () => {
+    const input = source({ viewId: 'view_synthetic', columns: columns.filter(c => c.fieldId !== 'fld_line') })
+    const ids = ['rec_1', 'rec_2']
+    const access = { readableRecords: [...ids], view: { sheetId: input.sheetId, filterInfo: viewFilter } }
+    const { dependencies, calls } = registered(access)
+    const query = () => readYidaHistoryPage(req, input, {
+      ...dependencies, filter: yidaSheetViewFilter,
+      async loadSelectedRecords(sheetId, selected) {
+        calls.push('page')
+        expect([sheetId, selected]).toEqual([input.sheetId, ids])
+        return [record('rec_2', 'SYN-L2', 7, { fld_status: 'closed' }), record('rec_1', 'SYN-L1', 6)]
+      },
+      async loadRecords() { throw new Error('unexpected full scan') },
+    }, ids, 1)
+    const page = await query()
+    expect(page.map(item => [item.recordId, item.read?.rowCount ?? 0])).toEqual([['rec_1', 1], ['rec_2', 0]])
+    for (const key of ['page', 'fields', 'view:view_synthetic', 'record-permissions:synthetic-owner']) {
+      expect(calls.filter(item => item === key)).toHaveLength(1)
+    }
+    access.readableRecords.pop()
+    expect(await code(query())).toBe('YIDA_SHEET_SOURCE_DENIED')
+    expect(calls.filter(item => item === 'page')).toHaveLength(2)
+    expect(await code(readYidaHistoryPage(req, input, dependencies, Array.from({ length: 21 }, (_, i) => String(i)), 1)))
+      .toBe('YIDA_SHEET_SOURCE_INPUT')
+  })
+  it('a missing or unreadable selected row gets one denial, distinct from a readable filtered row', async () => {
+    const input = source({ columns: columns.filter(c => c.fieldId !== 'fld_line') })
+    for (const records of [[], [record('rec_1', 'SYN-L1', 6)]]) {
+      const { dependencies } = registered({ readableRecords: [] })
+      expect(await code(readYidaSelectedRow(req, input, { ...dependencies, async loadRecord() { return records } }, 'rec_1', 1)))
+        .toBe('YIDA_SHEET_SOURCE_DENIED')
+    }
+    expect(await selected({ conditions: [{ ...visible, value: 'closed' }] })).toBeNull()
+  })
   it('managed views reject dropped conditions, incompatible operators and unreadable filter-only columns', async () => {
     for (const filter of [{}, { conditions: [] }, viewFilter, { conditions: [viewFilter, { fieldId: 'fld_qty', operator: 'between', value: [5, 7] }] }]) {
       const result = await selected(filter)

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { computed, createApp, h, nextTick, ref, type App as VueApp, type Component } from 'vue'
+import { computed, createApp, defineComponent, h, nextTick, ref, type App as VueApp, type Component } from 'vue'
 import type { PendingItem } from '../src/todo/api'
 import { compareTodoItems } from '../src/todo/todoSort'
 import { TOKEN_KEYS } from '../src/composables/authPrincipal'
@@ -43,13 +43,45 @@ vi.mock('../src/todo/api', async (importOriginal) => {
 const quick = vi.hoisted(() => ({
   canWrite: false, get: vi.fn(), post: vi.fn(), viewer: vi.fn(), notify: vi.fn(),
 }))
+// Company-zone display (2026-12-17): attendance todo items. `attendanceRead` gates the company-zone
+// read; the device zone is pinned so the fallback text does not follow the host zone.
+const zoneMocks = vi.hoisted(() => ({
+  attendanceRead: true,
+  deviceZone: 'America/New_York' as string | null,
+  deviceZoneReads: 0,
+  rowLabels: 0,
+  listApprovals: vi.fn(),
+  realListApprovals: undefined as unknown as typeof import('../src/approvals/api').listApprovals,
+}))
+// `approvals/api.ts` reads this once at load; without it the real `listApprovals` answers from its
+// dev mock data and never reaches `fetch`.
+vi.hoisted(() => { (globalThis as { __APPROVAL_MOCK__?: boolean }).__APPROVAL_MOCK__ = false })
+vi.mock('../src/approvals/api', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/approvals/api')>()
+  zoneMocks.realListApprovals = actual.listApprovals
+  return { ...actual, listApprovals: (...args: unknown[]) => zoneMocks.listApprovals(...args) }
+})
+vi.mock('../src/views/attendance/attendanceCompanyZoneDisplay', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/views/attendance/attendanceCompanyZoneDisplay')>()
+  return {
+    ...actual,
+    readDeviceTimezone: () => { zoneMocks.deviceZoneReads += 1; return zoneMocks.deviceZone },
+    formatAttendanceRowInstant: (...args: Parameters<typeof actual.formatAttendanceRowInstant>) => {
+      zoneMocks.rowLabels += 1
+      return actual.formatAttendanceRowInstant(...args)
+    },
+  }
+})
 vi.mock('../src/tasks/tasksApi', async importOriginal => ({
   ...await importOriginal<typeof import('../src/tasks/tasksApi')>(),
   getTask: quick.get, completeTask: quick.post,
 }))
 vi.mock('../src/tasks/tasksBadgeBus', () => ({ notifyTasksChanged: quick.notify }))
 vi.mock('../src/composables/useAuth', () => ({
-  useAuth: () => ({ hasPermission: (code: string) => code !== 'tasks:write' || quick.canWrite, getCurrentUserId: quick.viewer }),
+  useAuth: () => ({
+    hasPermission: (code: string) => code === 'attendance:read' ? zoneMocks.attendanceRead : (code !== 'tasks:write' || quick.canWrite),
+    getCurrentUserId: quick.viewer,
+  }),
 }))
 vi.mock('../src/stores/featureFlags', () => ({
   useFeatureFlags: () => ({ hasFeature: () => true, isAttendanceFocused: () => false, isPlmWorkbenchFocused: () => false }),
@@ -59,10 +91,12 @@ type CountsCallback = (payload: { count: number; sources: Record<string, string>
 
 let capturedOnCountsUpdated: CountsCallback | null = null
 let capturedOnTasksCountsUpdated: (() => void) | null = null
+let capturedOnReconnected: (() => void) | null = null
 vi.mock('../src/todo/useTodoCountsRealtime', () => ({
-  useTodoCountsRealtime: (options: { onCountsUpdated: CountsCallback; onTasksCountsUpdated?: () => void }) => {
+  useTodoCountsRealtime: (options: { onCountsUpdated: CountsCallback; onTasksCountsUpdated?: () => void; onReconnected?: () => void }) => {
     capturedOnCountsUpdated = options.onCountsUpdated
     capturedOnTasksCountsUpdated = options.onTasksCountsUpdated ?? null
+    capturedOnReconnected = options.onReconnected ?? null
     return { reconnect: vi.fn(), disconnect: vi.fn() }
   },
 }))
@@ -91,11 +125,17 @@ describe('todo center view', () => {
   beforeEach(() => {
     mocks.isZh = true
     quick.canWrite = false
+    zoneMocks.attendanceRead = true
+    zoneMocks.deviceZone = 'America/New_York'
+    zoneMocks.deviceZoneReads = 0
+    zoneMocks.rowLabels = 0
+    zoneMocks.listApprovals.mockReset().mockResolvedValue({ data: [], total: 0 })
     getTodoItemsSpy.mockReset()
     getTaskPageSpy.mockReset()
     getTodoItemsSpy.mockResolvedValue({ items: [], sources: {} })
     capturedOnCountsUpdated = null
     capturedOnTasksCountsUpdated = null
+    capturedOnReconnected = null
     // 判据 E tests drive `getAuthPrincipalKey()` through real storage — start clean.
     for (const key of TOKEN_KEYS) localStorage.removeItem(key)
   })
@@ -107,6 +147,7 @@ describe('todo center view', () => {
     container = null
     capturedOnCountsUpdated = null
     capturedOnTasksCountsUpdated = null
+    capturedOnReconnected = null
     vi.useRealTimers()
     for (const key of TOKEN_KEYS) localStorage.removeItem(key)
     vi.clearAllMocks()
@@ -117,12 +158,12 @@ describe('todo center view', () => {
     container = document.createElement('div')
     document.body.appendChild(container)
     app = createApp(TodoCenterView as Component)
-    app.component('router-link', {
-      props: ['to'],
+    app.component('RouterLink', defineComponent({
+      props: { to: { type: String, required: true } },
       render() {
         return h('a', { href: this.$props.to, 'data-router-link-to': this.$props.to }, this.$slots.default ? this.$slots.default() : [])
       },
-    })
+    }))
     app.mount(container)
     await flushUi()
     return container
@@ -573,6 +614,36 @@ describe('todo center view', () => {
   // REALTIME (B-2 step 8) — see file header. `useTodoCountsRealtime` is mocked; its own
   // normalizer/socket lifecycle is exercised for real in `todoCountsRealtime.spec.ts`.
   // ───────────────────────────────────────────────────────────────────────────
+  it('keeps background loading out of the layout after rows have rendered', async () => {
+    let finishInitial!: (value: unknown) => void
+    getTodoItemsSpy.mockReturnValueOnce(new Promise(resolve => { finishInitial = resolve }))
+    const root = await mountView()
+    const initial = root.querySelector<HTMLElement>('[data-testid="todo-center-loading"]')!
+    expect(initial.textContent).toBe('加载中…')
+    expect(initial.classList).not.toContain('todo-center__status--background')
+
+    const response = { items: rows('approval', 1), sources: { approval: 'ok' } }
+    finishInitial(response)
+    await flushUi()
+    expect(root.querySelector('[data-testid="todo-center-item"]')).not.toBeNull()
+    expect(root.querySelector('[data-testid="todo-center-loading"]')).toBeNull()
+
+    let finishRefresh!: (value: unknown) => void
+    getTodoItemsSpy.mockReturnValueOnce(new Promise(resolve => { finishRefresh = resolve }))
+    capturedOnCountsUpdated!({ count: 1, sources: { approval: 'ok' } })
+    await flushUi()
+    const background = root.querySelector<HTMLElement>('[data-testid="todo-center-loading"]')!
+    expect(background.textContent).toBe('加载中…')
+    expect(background.getAttribute('role')).toBe('status')
+    expect(background.classList).toContain('todo-center__status--background')
+    expect(root.querySelector('[data-testid="todo-center-item"]')).not.toBeNull()
+
+    finishRefresh(response)
+    await flushUi()
+    expect(root.querySelector('[data-testid="todo-center-loading"]')).toBeNull()
+    expect(root.querySelector('[data-testid="todo-center-item"]')).not.toBeNull()
+  })
+
   it('re-runs the same generation-guarded refresh on a todo:counts-updated push, rather than judging the pushed payload directly', async () => {
     getTodoItemsSpy.mockResolvedValueOnce({ items: [], sources: { approval: 'ok' } })
     const root = await mountView()
@@ -592,6 +663,31 @@ describe('todo center view', () => {
     // never happen and the list would stay empty.
     expect(getTodoItemsSpy).toHaveBeenCalledTimes(2)
     expect(groupOf(root, 'approval')?.textContent).toContain('推送到达')
+  })
+
+  it('refreshes a task-only search into mixed sources after reconnect without a following event', async () => {
+    vi.useFakeTimers()
+    const oldTask = { ...rows('task', 1)[0], title: 'Needle old' }
+    const freshTask = { ...rows('task', 1)[0], id: 'task-fresh', href: '/tasks/task-fresh', title: 'Needle fresh' }
+    const approval = { ...rows('approval', 1)[0], title: 'Needle approval' }
+    getTodoItemsSpy.mockResolvedValueOnce({ items: [oldTask], sources: { task: 'ok' } })
+      .mockResolvedValueOnce({ items: [freshTask, approval], sources: { task: 'ok', approval: 'ok' } })
+    const root = await mountView()
+    await search(root, 'needle')
+    expect(root.querySelector('a[href="/tasks/task-0"]')).not.toBeNull()
+
+    capturedOnReconnected!()
+    await vi.advanceTimersByTimeAsync(499)
+    expect(getTodoItemsSpy).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1)
+    await flushUi(8)
+
+    expect(getTodoItemsSpy).toHaveBeenCalledTimes(2)
+    expect(root.querySelector<HTMLInputElement>('[data-testid="todo-search"]')?.value).toBe('needle')
+    expect(root.querySelector('a[href="/tasks/task-0"]')).toBeNull()
+    expect(root.querySelector('a[href="/tasks/task-fresh"]')).not.toBeNull()
+    expect(root.querySelector('a[href="/approvals/approval-0"]')).not.toBeNull()
+    expect(root.querySelector('[data-testid="todo-filter-all"] span')?.textContent).toBe('2')
   })
 
   it('a push landing on the still-open socket after a CONFIRMED sign-out must not issue a new read (mirrors the badge\'s E3)', async () => {
@@ -830,6 +926,117 @@ describe('todo center view', () => {
     expect(counts()).toEqual(['106', '1', '105'])
     expect(getTodoItemsSpy).toHaveBeenCalledTimes(1)
     expect(getTaskPageSpy).toHaveBeenCalledTimes(1)
+  })
+
+  describe('search index and order reuse', () => {
+    it('preserves normalized matching, stable updated ties, and due order with missing or invalid dates', async () => {
+      const items: PendingItem[] = [
+        { source: 'task', id: 'stable-task', title: 'Needle stable task', href: '/tasks/stable-task', updatedAt: '2026-01-03T00:00:00Z' },
+        { source: 'approval', id: 'stable-approval', title: 'needle stable approval', href: '/approvals/stable-approval', updatedAt: '2026-01-03T00:00:00Z', dueAt: 'invalid' },
+        { source: 'task', id: 'timed', title: 'NEEDLE timed', href: '/tasks/timed', updatedAt: '2026-01-02T00:00:00Z', dueAt: '2026-01-03T00:00:00Z' },
+        { source: 'task', id: 'all-day', title: 'ＮＥＥＤＬＥ all day', href: '/tasks/all-day', updatedAt: '2026-01-04T00:00:00Z', dueDate: '2026-01-01', dueTime: null },
+        { source: 'approval', id: 'invalid-updated', title: 'needle invalid updated', href: '/approvals/invalid-updated', updatedAt: 'invalid' },
+      ]
+      getTodoItemsSpy.mockResolvedValue({ items, sources: { task: 'ok', approval: 'ok' } })
+      const root = await mountView()
+      const ids = () => Array.from(root.querySelectorAll('[data-testid="todo-center-item"]'), link => link.getAttribute('href')?.split('/').pop())
+
+      await search(root, 'needle')
+      expect(ids()).toEqual(['all-day', 'stable-task', 'stable-approval', 'timed', 'invalid-updated'])
+      await search(root, '  ＮＥＥＤＬＥ　')
+      expect(ids()).toEqual(['all-day', 'stable-task', 'stable-approval', 'timed', 'invalid-updated'])
+
+      const sort = root.querySelector<HTMLSelectElement>('[data-testid="todo-sort"]')!
+      sort.value = 'due'
+      sort.dispatchEvent(new Event('change'))
+      await flushUi()
+      expect(ids()).toEqual(['all-day', 'timed', 'stable-approval', 'stable-task', 'invalid-updated'])
+
+      root.querySelector<HTMLElement>('[data-testid="todo-filter-task"]')!.click()
+      await flushUi()
+      expect(ids()).toEqual(['all-day', 'timed', 'stable-task'])
+      expect(root.querySelector('[data-testid="todo-filter-all"] span')?.textContent).toBe('5')
+      expect(root.querySelector('[data-testid="todo-filter-approval"] span')?.textContent).toBe('2')
+      expect(root.querySelector('[data-testid="todo-filter-task"] span')?.textContent).toBe('3')
+    })
+
+    it('does not reindex titles or parse sort dates for repeated queries, and rebuilds on a data change', async () => {
+      const items = rows('task', 4).map((item, index) => ({ ...item, title: `${index === 0 ? 'Old unique' : 'Shared'} needle ${index}` }))
+      const titles = new Set(items.map(item => item.title))
+      const originalNormalize = String.prototype.normalize
+      let titleNormalizations = 0
+      const normalizeSpy = vi.spyOn(String.prototype, 'normalize').mockImplementation(function (this: string, form?: string) {
+        if (titles.has(String(this))) titleNormalizations += 1
+        return originalNormalize.call(this, form)
+      })
+      const parseSpy = vi.spyOn(Date, 'parse')
+      try {
+        getTodoItemsSpy.mockResolvedValue({ items, sources: { task: 'ok' } })
+        const root = await mountView()
+        expect(titleNormalizations).toBe(items.length)
+        const initialParses = parseSpy.mock.calls.length
+
+        await search(root, 'needle')
+        await search(root, 'NEEDLE')
+        await search(root, '')
+        await search(root, '  needle  ')
+        root.querySelector<HTMLElement>('[data-testid="todo-filter-task"]')!.click()
+        await flushUi()
+        root.querySelector<HTMLElement>('[data-testid="todo-filter-all"]')!.click()
+        await flushUi()
+        expect(titleNormalizations).toBe(items.length)
+        expect(parseSpy).toHaveBeenCalledTimes(initialParses)
+
+        const sort = root.querySelector<HTMLSelectElement>('[data-testid="todo-sort"]')!
+        sort.value = 'due'
+        sort.dispatchEvent(new Event('change'))
+        await flushUi()
+        const dueParses = parseSpy.mock.calls.length
+        expect(dueParses).toBeGreaterThan(initialParses)
+        await search(root, 'shared')
+        await search(root, 'needle')
+        await search(root, '')
+        expect(titleNormalizations).toBe(items.length)
+        expect(parseSpy).toHaveBeenCalledTimes(dueParses)
+
+        sort.value = 'updated'
+        sort.dispatchEvent(new Event('change'))
+        await flushUi()
+        sort.value = 'due'
+        sort.dispatchEvent(new Event('change'))
+        await flushUi()
+        expect(parseSpy).toHaveBeenCalledTimes(dueParses)
+
+        const replacement = { ...items[0], title: 'Fresh replacement' }
+        titles.add(replacement.title)
+        getTodoItemsSpy.mockResolvedValueOnce({ items: [replacement, ...items.slice(1)], sources: { task: 'ok' } })
+        capturedOnCountsUpdated!({ count: items.length, sources: { task: 'ok' } })
+        await flushUi()
+        expect(titleNormalizations).toBe(items.length * 2)
+        expect(parseSpy.mock.calls.length).toBeGreaterThan(dueParses)
+        expect(root.textContent).not.toContain('Old unique needle')
+
+        const rebuiltParses = parseSpy.mock.calls.length
+        await search(root, 'old unique')
+        expect(root.querySelectorAll('[data-testid="todo-center-item"]')).toHaveLength(0)
+        await search(root, 'fresh')
+        expect(root.querySelector('[data-testid="todo-center-item"]')?.textContent).toContain('Fresh replacement')
+        await search(root, '')
+        expect(titleNormalizations).toBe(items.length * 2)
+        expect(parseSpy).toHaveBeenCalledTimes(rebuiltParses)
+
+        // The inactive order was also built before the refresh.
+        sort.value = 'updated'
+        sort.dispatchEvent(new Event('change'))
+        await flushUi()
+        expect(root.textContent).toContain('Fresh replacement')
+        expect(root.textContent).not.toContain('Old unique needle')
+        expect(titleNormalizations).toBe(items.length * 2)
+      } finally {
+        normalizeSpy.mockRestore()
+        parseSpy.mockRestore()
+      }
+    })
   })
 
   it('waits for Chinese composition to finish and keeps the search across count refreshes', async () => {
@@ -1148,6 +1355,399 @@ describe('todo center view', () => {
     expect(getTodoItemsSpy).toHaveBeenCalledTimes(1)
   })
 
+  describe('due date filters', () => {
+    const localInstant = (day: string, time = '12:00:00.000') => new Date(`${day}T${time}`).toISOString()
+    const ids = (root: HTMLElement) => Array.from(
+      root.querySelectorAll('[data-testid="todo-center-item"]'),
+      item => item.getAttribute('href')?.split('/').pop(),
+    )
+    const dueItem = (id: string, fields: Partial<PendingItem> = {}): PendingItem => ({
+      ...rows('task', 1)[0], id, title: id, href: `/tasks/${id}`, ...fields,
+    })
+
+    async function chooseDue(root: HTMLElement, value: string): Promise<void> {
+      const select = root.querySelector<HTMLSelectElement>('[data-testid="todo-due-filter"]')!
+      select.value = value
+      select.dispatchEvent(new Event('change'))
+      await flushUi()
+    }
+
+    async function enterDueDate(root: HTMLElement, value: string): Promise<void> {
+      const input = root.querySelector<HTMLInputElement>('[data-testid="todo-due-date"]')!
+      input.value = value
+      input.dispatchEvent(new Event('input'))
+      await flushUi()
+    }
+
+    it('offers every mode and never reuses an old custom day for an empty or invalid draft', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      vi.setSystemTime(new Date('2026-12-16T12:00:00.000'))
+      getTodoItemsSpy.mockResolvedValue({
+        items: [
+          dueItem('undated'),
+          dueItem('selected', { dueDate: '2026-12-16', dueTime: null }),
+          dueItem('other', { dueDate: '2026-12-17', dueTime: null }),
+        ],
+        sources: { task: 'ok' },
+      })
+      const root = await mountView()
+      const select = root.querySelector<HTMLSelectElement>('[data-testid="todo-due-filter"]')!
+      expect(Array.from(select.options, option => option.value)).toEqual(['all', 'today', 'tomorrow', 'week', 'overdue', 'date'])
+      expect(root.querySelector('[data-testid="todo-due-date"]')).toBeNull()
+      expect(ids(root)).toEqual(['undated', 'selected', 'other'])
+
+      await chooseDue(root, 'date')
+      const input = root.querySelector<HTMLInputElement>('[data-testid="todo-due-date"]')!
+      expect(input.value).toBe('')
+      expect(ids(root)).toEqual([])
+      await enterDueDate(root, '20261216')
+      expect(input.value).toBe('2026-12-16')
+      expect(ids(root)).toEqual(['selected'])
+
+      await enterDueDate(root, '2027-02-29')
+      expect(input.value).toBe('2027-02-29')
+      expect(input.getAttribute('aria-invalid')).toBe('true')
+      expect(ids(root)).toEqual([])
+      await enterDueDate(root, '')
+      expect(select.value).toBe('all')
+      expect(root.querySelector('[data-testid="todo-due-date"]')).toBeNull()
+      expect(ids(root)).toEqual(['undated', 'selected', 'other'])
+    })
+
+    it('keeps an invalid custom draft through a failed refresh and accepts a new valid day on retry', async () => {
+      getTodoItemsSpy.mockResolvedValue({
+        items: [
+          dueItem('day-a', { dueDate: '2026-12-16', dueTime: null }),
+          dueItem('day-b', { dueDate: '2026-12-17', dueTime: null }),
+        ],
+        sources: { task: 'ok' },
+      })
+      const root = await mountView()
+      await chooseDue(root, 'date')
+      await enterDueDate(root, '2026-12-16')
+      expect(ids(root)).toEqual(['day-a'])
+      await enterDueDate(root, '2027-02-29')
+      expect(ids(root)).toEqual([])
+
+      getTodoItemsSpy.mockRejectedValueOnce(new Error('offline'))
+      capturedOnCountsUpdated!({ count: 2, sources: { task: 'ok' } })
+      await flushUi(8)
+      expect(root.querySelector('[data-testid="todo-center-load-failed"]')).not.toBeNull()
+      expect(getTodoItemsSpy).toHaveBeenCalledTimes(2)
+      root.querySelector<HTMLElement>('[data-testid="todo-center-load-failed"] button')!.click()
+      await flushUi(8)
+
+      const retried = root.querySelector<HTMLInputElement>('[data-testid="todo-due-date"]')!
+      expect(root.querySelector<HTMLSelectElement>('[data-testid="todo-due-filter"]')?.value).toBe('date')
+      expect(retried.value).toBe('2027-02-29')
+      expect(retried.getAttribute('aria-invalid')).toBe('true')
+      expect(ids(root)).toEqual([])
+      await enterDueDate(root, '2026-12-17')
+      expect(retried.value).toBe('2026-12-17')
+      expect(retried.getAttribute('aria-invalid')).not.toBe('true')
+      expect(ids(root)).toEqual(['day-b'])
+      expect(getTodoItemsSpy).toHaveBeenCalledTimes(3)
+    })
+
+    it('shows a confirmed empty result for a valid custom day without requiring a keyword', async () => {
+      getTodoItemsSpy.mockResolvedValue({
+        items: [dueItem('day-a', { dueDate: '2026-12-16', dueTime: null })],
+        sources: { task: 'ok' },
+      })
+      const root = await mountView()
+      await chooseDue(root, 'date')
+      await enterDueDate(root, '2026-12-17')
+      expect(root.querySelector<HTMLInputElement>('[data-testid="todo-search"]')?.value).toBe('')
+      expect(ids(root)).toEqual([])
+      expect(root.querySelector('[data-testid="todo-no-match"]')).not.toBeNull()
+    })
+
+    it('uses the stored day for all-day tasks and the viewer-local day for timed tasks', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      vi.setSystemTime(new Date('2026-12-16T12:00:00.000'))
+      getTodoItemsSpy.mockResolvedValue({
+        items: [
+          dueItem('undated'),
+          dueItem('all-day-today', { dueDate: '2026-12-16', dueTime: null, dueAt: localInstant('2026-12-15', '23:00:00.000') }),
+          dueItem('all-day-other', { dueDate: '2026-12-15', dueTime: null, dueAt: localInstant('2026-12-16', '13:00:00.000') }),
+          dueItem('timed-today', { dueDate: '2026-12-17', dueTime: '09:00:00', dueAt: localInstant('2026-12-16', '23:59:59.999') }),
+          dueItem('timed-other', { dueDate: '2026-12-16', dueTime: '09:00:00', dueAt: localInstant('2026-12-17', '00:00:00.000') }),
+          dueItem('timed-before-midnight', { dueAt: localInstant('2026-12-15', '23:59:59.999'), dueTime: '23:59:59' }),
+        ],
+        sources: { task: 'ok' },
+      })
+      const root = await mountView()
+
+      await chooseDue(root, 'today')
+      expect(ids(root)).toEqual(['all-day-today', 'timed-today'])
+      await chooseDue(root, 'tomorrow')
+      expect(ids(root)).toEqual(['timed-other'])
+      await chooseDue(root, 'date')
+      await enterDueDate(root, '2026-12-15')
+      expect(ids(root)).toEqual(['all-day-other', 'timed-before-midnight'])
+      await chooseDue(root, 'all')
+      expect(ids(root)).toContain('undated')
+    })
+
+    it('includes Monday through the instant before next Monday in this week', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      vi.setSystemTime(new Date('2026-12-16T12:00:00.000'))
+      getTodoItemsSpy.mockResolvedValue({
+        items: [
+          dueItem('undated'),
+          dueItem('previous-sunday', { dueDate: '2026-12-13', dueTime: null }),
+          dueItem('monday', { dueDate: '2026-12-14', dueTime: null }),
+          dueItem('sunday', { dueDate: '2026-12-20', dueTime: null }),
+          dueItem('next-monday', { dueDate: '2026-12-21', dueTime: null }),
+          dueItem('timed-sunday', { dueAt: localInstant('2026-12-20', '23:59:59.999'), dueTime: '23:59:59' }),
+          dueItem('timed-next-monday', { dueAt: localInstant('2026-12-21', '00:00:00.000'), dueTime: '00:00:00' }),
+        ],
+        sources: { task: 'ok' },
+      })
+      const root = await mountView()
+      await chooseDue(root, 'week')
+      expect(ids(root)).toEqual(['monday', 'sunday', 'timed-sunday'])
+    })
+
+    it('uses strict overdue instants and re-evaluates deadlines and civil days on visibility', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      vi.setSystemTime(new Date('2026-12-16T23:59:59.999'))
+      const previousVisibility = Object.getOwnPropertyDescriptor(document, 'visibilityState')
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' })
+      try {
+        getTodoItemsSpy.mockResolvedValue({
+          items: [
+            dueItem('undated'),
+            dueItem('yesterday', { dueDate: '2026-12-15', dueTime: null, dueAt: localInstant('2027-01-01') }),
+            dueItem('today', { dueDate: '2026-12-16', dueTime: null, dueAt: localInstant('2026-01-01') }),
+            dueItem('before', { dueAt: localInstant('2026-12-16', '23:59:59.998'), dueTime: '23:59:59' }),
+            dueItem('equal', { dueAt: localInstant('2026-12-16', '23:59:59.999'), dueTime: '23:59:59' }),
+            dueItem('next', { dueAt: localInstant('2026-12-17', '00:00:00.000'), dueTime: '00:00:00' }),
+            dueItem('tomorrow', { dueDate: '2026-12-17', dueTime: null }),
+          ],
+          sources: { task: 'ok' },
+        })
+        const root = await mountView()
+        await chooseDue(root, 'overdue')
+        expect(ids(root)).toEqual(['yesterday', 'before'])
+
+        vi.setSystemTime(new Date('2026-12-17T00:00:00.000'))
+        document.dispatchEvent(new Event('visibilitychange'))
+        await flushUi()
+        expect(ids(root)).toEqual(['yesterday', 'today', 'before', 'equal'])
+        await chooseDue(root, 'today')
+        expect(ids(root)).toEqual(['next', 'tomorrow'])
+        expect(getTodoItemsSpy).toHaveBeenCalledTimes(1)
+      } finally {
+        if (previousVisibility) Object.defineProperty(document, 'visibilityState', previousVisibility)
+        else Reflect.deleteProperty(document, 'visibilityState')
+      }
+    })
+
+    it('uses the new day for Today when the calendar stays open past midnight', async () => {
+      vi.useFakeTimers()
+      vi.setSystemTime(new Date('2026-12-16T23:59:59.900'))
+      getTodoItemsSpy.mockResolvedValue({
+        items: [dueItem('next', { dueDate: '2026-12-17', dueTime: null })], sources: { task: 'ok' },
+      })
+      const root = await mountView()
+      await chooseDue(root, 'date')
+      root.querySelector<HTMLButtonElement>('[data-ms-date-button]')!.click()
+      await flushUi()
+      await vi.advanceTimersByTimeAsync(101)
+      root.querySelector<HTMLButtonElement>('[data-ms-date-quick="today"]')!.click()
+      await flushUi()
+      expect(ids(root)).toEqual(['next'])
+      expect(getTodoItemsSpy).toHaveBeenCalledTimes(1)
+    })
+
+    it('clamps a restored page at midnight even if a continuation still needs a retry', async () => {
+      vi.useFakeTimers()
+      vi.setSystemTime(new Date('2026-12-16T23:59:59.900'))
+      const { createRouter, createMemoryHistory } = await import('vue-router')
+      const { installTodoReturn, rememberTodoPosition } = await import('../src/todo/todoReturn')
+      const router = createRouter({ history: createMemoryHistory(), routes: [
+        { path: '/todo', name: 'todo-center', component: {} },
+        { path: '/tasks/:id', name: 'task-detail', component: {} },
+      ] })
+      localStorage.setItem(TOKEN_KEYS[0], 'viewer')
+      const stop = installTodoReturn(router)
+      try {
+        await router.push('/todo')
+        rememberTodoPosition('/tasks/x', { scrollTop: 0, source: 'task', sort: 'due', page: 2, query: '', due: 'today' })
+        await router.push('/tasks/x')
+        await router.push('/todo')
+        const tasks = rows('task', 199).map((item, i) => ({
+          ...item, dueDate: i === 0 ? '2026-12-17' : '2026-12-16', dueTime: null,
+        }))
+        getTodoItemsSpy.mockResolvedValue({ items: tasks.slice(0, 100), sources: { task: 'ok' } })
+        getTaskPageSpy.mockResolvedValueOnce({ items: tasks.slice(99), total: 205 })
+          .mockRejectedValueOnce(new Error('offline'))
+        const root = await mountView()
+        await flushUi(8)
+        expect(ids(root)).toHaveLength(98)
+        await vi.advanceTimersByTimeAsync(101)
+        await flushUi()
+        expect(ids(root)).toEqual(['task-0'])
+        expect(root.querySelector('[data-testid="todo-more-failed"]')).not.toBeNull()
+        expect(getTaskPageSpy).toHaveBeenCalledTimes(2)
+      } finally {
+        stop()
+      }
+    })
+
+    it('refreshes overdue and civil-day membership on foreground timers without another read', async () => {
+      vi.useFakeTimers()
+      vi.setSystemTime(new Date('2026-12-16T23:59:59.998'))
+      const previousVisibility = Object.getOwnPropertyDescriptor(document, 'visibilityState')
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' })
+      try {
+        getTodoItemsSpy.mockResolvedValue({
+          items: [
+            dueItem('all-day-today', { dueDate: '2026-12-16', dueTime: null }),
+            dueItem('timed-deadline', { dueAt: localInstant('2026-12-16', '23:59:59.999'), dueTime: '23:59:59' }),
+            dueItem('all-day-tomorrow', { dueDate: '2026-12-17', dueTime: null }),
+          ],
+          sources: { task: 'ok' },
+        })
+        const root = await mountView()
+        await chooseDue(root, 'overdue')
+        expect(ids(root)).toEqual([])
+
+        await vi.advanceTimersByTimeAsync(1)
+        await flushUi()
+        expect(ids(root)).toEqual([])
+        await vi.advanceTimersByTimeAsync(1)
+        await flushUi()
+        expect(ids(root)).toEqual(['all-day-today', 'timed-deadline'])
+        expect(getTodoItemsSpy).toHaveBeenCalledTimes(1)
+        expect(getTaskPageSpy).not.toHaveBeenCalled()
+      } finally {
+        if (previousVisibility) Object.defineProperty(document, 'visibilityState', previousVisibility)
+        else Reflect.deleteProperty(document, 'visibilityState')
+      }
+    })
+
+    it('shares date filtering with counts, search, due sorting and lexicographic pagination without another read', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      vi.setSystemTime(new Date('2026-12-16T12:00:00.000'))
+      const tasks: PendingItem[] = rows('task', 105).map(item => ({
+        ...item, dueDate: '2026-12-16', dueTime: null, dueAt: localInstant('2026-12-17'),
+      }))
+      tasks[0] = { ...tasks[0], dueTime: '08:00:00', dueAt: localInstant('2026-12-16', '08:00:00.000') }
+      tasks[103].title = 'Needle last'
+      tasks[104] = { ...tasks[104], dueDate: null, dueTime: null, dueAt: null }
+      const approval = { ...rows('approval', 1)[0], dueAt: localInstant('2026-12-17') }
+      getTodoItemsSpy.mockResolvedValue({ items: [...tasks.slice(0, 100), approval], sources: { task: 'ok', approval: 'ok' } })
+      getTaskPageSpy.mockResolvedValue({ items: tasks.slice(99), total: tasks.length })
+      const root = await mountView()
+      const counts = () => ['all', 'task', 'approval'].map(key =>
+        root.querySelector(`[data-testid="todo-filter-${key}"] span`)?.textContent)
+
+      await chooseDue(root, 'today')
+      expect(counts()).toEqual(['104', '104', '0'])
+      const sort = root.querySelector<HTMLSelectElement>('[data-testid="todo-sort"]')!
+      sort.value = 'due'
+      sort.dispatchEvent(new Event('change'))
+      await flushUi()
+      expect(ids(root)[0]).toBe('task-0')
+      await search(root, 'task 104')
+      expect(ids(root)).toEqual([])
+      expect(root.querySelector('[data-testid="todo-no-match"]')).not.toBeNull()
+      await search(root, 'needle last')
+      expect(ids(root)).toEqual(['task-103'])
+      expect(counts()).toEqual(['1', '1', '0'])
+      await search(root, '')
+      expect(ids(root)).toHaveLength(100)
+      root.querySelector<HTMLElement>('[data-testid="todo-next"]')!.click()
+      await flushUi()
+      expect(ids(root)).toEqual(['task-96', 'task-97', 'task-98', 'task-99'])
+      expect(getTodoItemsSpy).toHaveBeenCalledTimes(1)
+      expect(getTaskPageSpy).toHaveBeenCalledTimes(1)
+    })
+
+    it('does not repaint a selected-day task after withdrawal while its continuation is pending', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      vi.setSystemTime(new Date('2026-12-16T12:00:00.000'))
+      localStorage.setItem(TOKEN_KEYS[0], 'viewer')
+      const tasks = rows('task', 100).map(item => ({ ...item, dueDate: '2026-12-16', dueTime: null }))
+      const approval = { ...rows('approval', 1)[0], dueAt: localInstant('2026-12-16', '13:00:00.000') }
+      let finishContinuation!: (value: unknown) => void
+      getTodoItemsSpy.mockResolvedValueOnce({ items: tasks, sources: { task: 'ok' } })
+        .mockResolvedValueOnce({ items: [approval], sources: { approval: 'ok' } })
+      getTaskPageSpy.mockReturnValueOnce(new Promise(resolve => { finishContinuation = resolve }))
+      const root = await mountView()
+      await chooseDue(root, 'date')
+      await enterDueDate(root, '2026-12-16')
+      expect(root.querySelector('a[href="/tasks/task-0"]')).not.toBeNull()
+      expect(getTaskPageSpy).toHaveBeenCalledTimes(1)
+
+      capturedOnCountsUpdated!({ count: 1, sources: { approval: 'ok' } })
+      await flushUi(8)
+      expect(root.querySelector('a[href="/tasks/task-0"]')).toBeNull()
+      expect(root.querySelector('a[href="/approvals/approval-0"]')).not.toBeNull()
+      finishContinuation({ items: tasks.slice(99), total: tasks.length })
+      await flushUi(8)
+      expect(root.querySelector('a[href^="/tasks/"]')).toBeNull()
+      expect(root.querySelector('a[href="/approvals/approval-0"]')).not.toBeNull()
+      expect(root.querySelector<HTMLSelectElement>('[data-testid="todo-due-filter"]')?.value).toBe('date')
+      expect(root.querySelector<HTMLInputElement>('[data-testid="todo-due-date"]')?.value).toBe('2026-12-16')
+      expect(getTodoItemsSpy).toHaveBeenCalledTimes(2)
+      expect(getTaskPageSpy).toHaveBeenCalledTimes(1)
+    })
+
+    it('restores a custom day after detail return and clears it on identity switch', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      vi.setSystemTime(new Date('2026-12-16T12:00:00.000'))
+      const { createRouter, createMemoryHistory } = await import('vue-router')
+      const { installTodoReturn } = await import('../src/todo/todoReturn')
+      const router = createRouter({
+        history: createMemoryHistory(),
+        routes: [
+          { path: '/todo', name: 'todo-center', component: {} },
+          { path: '/tasks/:id', name: 'task-detail', component: {} },
+        ],
+      })
+      localStorage.setItem(TOKEN_KEYS[0], 'viewer-a')
+      const stop = installTodoReturn(router)
+      try {
+        await router.push('/todo')
+        getTodoItemsSpy.mockResolvedValue({
+          items: [
+            dueItem('selected', { dueDate: '2026-12-16', dueTime: null }),
+            dueItem('other', { dueDate: '2026-12-17', dueTime: null }),
+            dueItem('undated'),
+          ],
+          sources: { task: 'ok' },
+        })
+        const first = await mountView()
+        await chooseDue(first, 'date')
+        await enterDueDate(first, '2026-12-16')
+        const link = first.querySelector('[data-testid="todo-center-item"]')!
+        link.addEventListener('click', event => event.preventDefault(), { once: true })
+        link.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+        await router.push('/tasks/selected')
+        await router.push('/todo')
+        app?.unmount()
+        container?.remove()
+
+        const restored = await mountView()
+        expect(restored.querySelector<HTMLSelectElement>('[data-testid="todo-due-filter"]')?.value).toBe('date')
+        expect(restored.querySelector<HTMLInputElement>('[data-testid="todo-due-date"]')?.value).toBe('2026-12-16')
+        expect(ids(restored)).toEqual(['selected'])
+
+        localStorage.setItem(TOKEN_KEYS[0], 'viewer-b')
+        window.dispatchEvent(new StorageEvent('storage', { key: TOKEN_KEYS[0] }))
+        await flushUi(8)
+        expect(restored.querySelector<HTMLSelectElement>('[data-testid="todo-due-filter"]')?.value).toBe('all')
+        expect(restored.querySelector('[data-testid="todo-due-date"]')).toBeNull()
+        expect(ids(restored)).toEqual(['selected', 'other', 'undated'])
+      } finally {
+        stop()
+      }
+    })
+  })
+
   describe('personal task completion', () => {
     const item = { source: 'task', id: 'tsk_1', title: 'Review', href: '/tasks/tsk_1', updatedAt: '2026-12-10T00:00:00Z' }
     const list = { sources: { task: 'ok' }, items: [item] }
@@ -1203,6 +1803,141 @@ describe('todo center view', () => {
       expect(quick.post).not.toHaveBeenCalled()
       expect(confirm(root)).toBeNull()
       expect(button(root).disabled).toBe(false)
+    })
+
+    it('retires an old confirmation when reconnect finds task permission revoked', async () => {
+      vi.useFakeTimers()
+      quick.get.mockResolvedValueOnce({ kind: 'ok', task: { ...detail, completionMode: 'any' } })
+      const root = await mountView()
+      button(root).click()
+      await flushUi(10)
+      expect(confirm(root)).not.toBeNull()
+
+      getTodoItemsSpy.mockResolvedValueOnce({ items: [], sources: { approval: 'ok' } })
+      capturedOnReconnected!()
+      await vi.advanceTimersByTimeAsync(500)
+      await flushUi(10)
+
+      expect(quick.post).not.toHaveBeenCalled()
+      expect(confirm(root)).toBeNull()
+      expect(button(root)).toBeNull()
+      expect(groupOf(root, 'task')).toBeNull()
+    })
+
+    it.each(['absent', 'no longer actionable'])('retires the confirmation when the task is %s after reconnect', async state => {
+      vi.useFakeTimers()
+      quick.get.mockResolvedValue({ kind: 'ok', task: { ...detail, completionMode: 'any' } })
+      const root = await mountView()
+      button(root).click()
+      await flushUi(10)
+      expect(confirm(root)).not.toBeNull()
+
+      const items = state === 'absent' ? [] : [{ ...item, actionable: false }]
+      getTodoItemsSpy.mockResolvedValueOnce({ items, sources: { task: 'ok' } })
+        .mockResolvedValueOnce(list)
+      capturedOnReconnected!()
+      await vi.advanceTimersByTimeAsync(TASKS_SIGNAL_WINDOW_MS)
+      await flushUi(10)
+      expect(root.querySelectorAll('a[href="/tasks/tsk_1"]')).toHaveLength(items.length)
+      expect(confirm(root)).toBeNull()
+
+      capturedOnCountsUpdated!({ count: 1, sources: { task: 'ok' } })
+      await flushUi(10)
+      expect(confirm(root)).toBeNull()
+      expect(button(root)).not.toBeNull()
+
+      button(root).click()
+      await flushUi(10)
+      expect(quick.get).toHaveBeenCalledTimes(2)
+      expect(quick.post).not.toHaveBeenCalled()
+      expect(confirm(root)).not.toBeNull()
+    })
+
+    it('retires a late pre-submit detail read when a complete reconnect read omits the row', async () => {
+      vi.useFakeTimers()
+      let finish!: (value: unknown) => void
+      quick.get.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+      const root = await mountView()
+      button(root).click()
+      await flushUi()
+      expect(quick.get).toHaveBeenCalledTimes(1)
+
+      getTodoItemsSpy.mockResolvedValueOnce({ items: [], sources: { task: 'ok' } })
+      capturedOnReconnected!()
+      await vi.advanceTimersByTimeAsync(TASKS_SIGNAL_WINDOW_MS)
+      await flushUi(10)
+      expect(button(root)).toBeNull()
+
+      // Reassignment can restore exactly the same ID and version before the old GET returns.
+      getTodoItemsSpy.mockResolvedValueOnce(list)
+      capturedOnCountsUpdated!({ count: 1, sources: { task: 'ok' } })
+      await flushUi(10)
+      finish({ kind: 'ok', task: detail })
+      await flushUi(10)
+      expect(quick.post).not.toHaveBeenCalled()
+      expect(notice(root)).toBeNull()
+      expect(button(root).disabled).toBe(false)
+      expect(confirm(root)).toBeNull()
+    })
+
+    it.each(['loaded', 'interrupted'])('keeps a hidden confirmation during pagination when the next page is %s', async state => {
+      vi.useFakeTimers()
+      quick.get.mockResolvedValueOnce({ kind: 'ok', task: { ...detail, completionMode: 'any' } })
+      const root = await mountView()
+      button(root).click()
+      await flushUi(10)
+      expect(confirm(root)).not.toBeNull()
+      await search(root, 'Review 2')
+
+      const tasks = Array.from({ length: 101 }, (_, index) => index === 100 ? item : {
+        ...item,
+        id: `tsk_${index + 2}`,
+        title: `Review ${index + 2}`,
+        href: `/tasks/tsk_${index + 2}`,
+      })
+      let finish!: (value: unknown) => void
+      getTodoItemsSpy.mockResolvedValueOnce({ items: tasks.slice(0, 100), sources: { task: 'ok' } })
+      getTaskPageSpy.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+      capturedOnReconnected!()
+      await vi.advanceTimersByTimeAsync(TASKS_SIGNAL_WINDOW_MS)
+      await flushUi(10)
+      expect(getTaskPageSpy).toHaveBeenCalledWith(99)
+
+      finish({ items: state === 'loaded' ? tasks.slice(99) : [], total: 101 })
+      await flushUi(12)
+      if (state === 'interrupted') {
+        expect(root.querySelector('[data-testid="todo-more-failed"]')).not.toBeNull()
+        capturedOnCountsUpdated!({ count: 1, sources: { task: 'ok' } })
+        await flushUi(10)
+      }
+      await search(root, '')
+      if (state === 'loaded') root.querySelector<HTMLElement>('[data-testid="todo-next"]')!.click()
+      await flushUi()
+      expect(confirm(root)).not.toBeNull()
+      expect(quick.post).not.toHaveBeenCalled()
+    })
+
+    it('keeps an already-sent POST alive through an empty authoritative refresh and shows its result', async () => {
+      vi.useFakeTimers()
+      let release!: (value: unknown) => void
+      quick.post.mockReturnValueOnce(new Promise(resolve => { release = resolve }))
+      const root = await mountView()
+      button(root).click()
+      await flushUi(10)
+      expect(quick.post).toHaveBeenCalledTimes(1)
+
+      const empty = { items: [], sources: { task: 'ok' } }
+      getTodoItemsSpy.mockResolvedValueOnce(empty).mockResolvedValueOnce(empty)
+      capturedOnReconnected!()
+      await vi.advanceTimersByTimeAsync(TASKS_SIGNAL_WINDOW_MS)
+      await flushUi(10)
+      expect(notice(root)).toBeNull()
+
+      release({ kind: 'ok', done: false })
+      await flushUi(12)
+      expect(quick.notify).toHaveBeenCalledTimes(1)
+      expect(notice(root)?.textContent).toContain('已完成')
+      expect(quick.post).toHaveBeenCalledTimes(1)
     })
 
     it('keeps details separate and reloads personal pending even if the team is not done', async () => {
@@ -1373,6 +2108,278 @@ describe('todo center view', () => {
       expect(quick.post).not.toHaveBeenCalled()
       expect(button(root)).toBeNull()
       expect(notice(root)).toBeNull()
+    })
+  })
+
+  describe('attendance items in the company zone (owner ruling 2026-12-17)', () => {
+    const UPDATED = '2026-12-05T02:00:00.000Z'
+    const attendanceItem = (id: string, request = 'r1') => ({ source: 'approval', id, title: '考勤审批 · 请假', href: `/approval/attendance?requestId=${request}`,
+      updatedAt: UPDATED, actionable: true, workflowKey: 'attendance.request' })
+    const nativeItem = { source: 'approval', id: 'apv_native', title: '采购申请', href: '/approvals/apv_native', updatedAt: UPDATED,
+      actionable: true, workflowKey: 'approval-product-template' }
+    // The company-zone read goes through the real apiFetch; only the network is replaced.
+    let fetchSpy: ReturnType<typeof vi.spyOn> | null = null
+    afterEach(() => { fetchSpy?.mockRestore(); fetchSpy = null })
+    const rulesMeCalls = () => (fetchSpy?.mock.calls ?? []).filter(([input]) => String(input).includes('/api/attendance/rules/me'))
+    const rulesMe = (zone = 'Asia/Shanghai') => new Response(JSON.stringify({ ok: true, data: { orgId: 'org-a', attendanceTimeContext: {
+      resolvedForInstant: UPDATED, effectiveTimezone: zone, timezoneSource: 'system_default', mode: 'default_only',
+      policyVersion: 1, referenceId: 'rule-a', version: 1, nextEffectiveBoundary: null,
+      currentLocalDate: new Intl.DateTimeFormat('en-CA', { timeZone: zone }).format(new Date(UPDATED)),
+    } } }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    const pendingList = (orgs: Record<string, string>) => ({
+      data: Object.entries(orgs).map(([id, orgId]) => ({ id, workflowKey: 'attendance.request', formSnapshot: { orgId } })),
+      total: Object.keys(orgs).length,
+    })
+    function serveZone(orgs: Record<string, string>, answer: () => Response | Promise<Response> = () => rulesMe()) {
+      fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => String(input).includes('/api/attendance/rules/me')
+        ? answer() : new Response('{}', { status: 404 }))
+      zoneMocks.listApprovals.mockResolvedValue(pendingList(orgs))
+    }
+    const DEVICE_TIME = '更新于 2026/12/4 21:00:00 (-05:00 · 纽约)'
+    const COMPANY_TIME = '更新于 2026/12/5 10:00:00 (+08:00 · 北京)'
+    const ITEM = '/approval/attendance?requestId=r1'
+    async function listRefresh(cycles = 12): Promise<void> {
+      capturedOnCountsUpdated!({ count: 1, sources: { approval: 'ok' } })
+      await flushUi(cycles)
+    }
+    const updated = (root: HTMLElement, href: string) => Array.from(root.querySelectorAll('[data-testid="todo-center-item"]'))
+      .find(el => el.getAttribute('data-router-link-to') === href)
+      ?.querySelector('[data-testid="todo-center-item-updated-at"]')?.textContent?.trim()
+
+    it('shows an attendance item of the reader\'s organization in the company zone; other items unchanged', async () => {
+      serveZone({ apv_att: 'org-a' })
+      getTodoItemsSpy.mockResolvedValue({ items: [attendanceItem('apv_att'), nativeItem], sources: { approval: 'ok' } })
+      const root = await mountView()
+      await vi.waitFor(() => expect(updated(root, '/approval/attendance?requestId=r1')).toBe('更新于 2026/12/5 10:00:00 (+08:00 · 北京)'))
+
+      expect(updated(root, '/approvals/apv_native')).toBe(`更新于 ${new Date(UPDATED).toLocaleString('zh-CN')}`)
+      expect(zoneMocks.listApprovals).toHaveBeenCalledWith(
+        expect.objectContaining({ tab: 'pending', workflowKey: 'attendance.request' }), expect.any(Function))
+      expect(rulesMeCalls()).toHaveLength(1)
+    })
+
+    it('labels the device zone for an attendance item the pending list does not return, and does not ask again', async () => {
+      serveZone({ apv_other: 'org-a' })
+      getTodoItemsSpy.mockImplementation(async () => ({ items: [attendanceItem('apv_att')], sources: { approval: 'ok' } }))
+      const root = await mountView()
+      await vi.waitFor(() => expect(updated(root, ITEM)).toBe(DEVICE_TIME))
+      expect(zoneMocks.listApprovals).toHaveBeenCalledTimes(1)
+
+      await listRefresh()
+      expect(updated(root, ITEM)).toBe(DEVICE_TIME)
+      expect(zoneMocks.listApprovals).toHaveBeenCalledTimes(1)
+
+      // A new item is asked for once; the one the list did not return is not what triggers a read.
+      zoneMocks.listApprovals.mockResolvedValue(pendingList({ apv_new: 'org-a' }))
+      getTodoItemsSpy.mockImplementation(async () => ({ items: [attendanceItem('apv_att'), attendanceItem('apv_new', 'r2')], sources: { approval: 'ok' } }))
+      await listRefresh()
+      expect(updated(root, '/approval/attendance?requestId=r2')).toBe(COMPANY_TIME)
+      expect(updated(root, ITEM)).toBe(DEVICE_TIME)
+      await listRefresh()
+      expect(zoneMocks.listApprovals).toHaveBeenCalledTimes(2)
+    })
+
+    it('a new attendance item waits alone: items whose organization is known keep their time', async () => {
+      serveZone({ apv_att: 'org-a' })
+      getTodoItemsSpy.mockResolvedValue({ items: [attendanceItem('apv_att')], sources: { approval: 'ok' } })
+      const root = await mountView()
+      await vi.waitFor(() => expect(updated(root, ITEM)).toBe(COMPANY_TIME))
+
+      let release!: (value: unknown) => void
+      zoneMocks.listApprovals.mockReturnValue(new Promise(resolve => { release = resolve }))
+      getTodoItemsSpy.mockResolvedValue({ items: [attendanceItem('apv_att'), attendanceItem('apv_new', 'r2')], sources: { approval: 'ok' } })
+      await listRefresh()
+      expect(updated(root, ITEM)).toBe(COMPANY_TIME)
+      expect(updated(root, '/approval/attendance?requestId=r2')).toBe('更新于 …')
+
+      release(pendingList({ apv_att: 'org-a', apv_new: 'org-a' }))
+      await flushUi(12)
+      expect(updated(root, ITEM)).toBe(COMPANY_TIME)
+      expect(updated(root, '/approval/attendance?requestId=r2')).toBe(COMPANY_TIME)
+    })
+
+    it('a list refresh reads the zone again after a failed read, shows the device time meanwhile, then stops asking', async () => {
+      let release!: (value: Response) => void
+      const answers = [
+        () => new Response('{}', { status: 503 }),
+        () => new Response('{}', { status: 503 }),
+        () => new Promise<Response>(resolve => { release = resolve }),
+      ]
+      serveZone({ apv_att: 'org-a' }, () => answers.shift()!())
+      getTodoItemsSpy.mockImplementation(async () => ({ items: [attendanceItem('apv_att')], sources: { approval: 'ok' } }))
+      const root = await mountView()
+      await vi.waitFor(() => expect(updated(root, ITEM)).toBe(DEVICE_TIME))
+      await flushUi(12)
+      expect(rulesMeCalls()).toHaveLength(1)
+
+      await listRefresh()
+      expect(rulesMeCalls()).toHaveLength(2)
+      await listRefresh()
+      expect(rulesMeCalls()).toHaveLength(3)
+      expect(updated(root, ITEM)).toBe(DEVICE_TIME)
+
+      release(rulesMe())
+      await vi.waitFor(() => expect(updated(root, ITEM)).toBe(COMPANY_TIME))
+      await listRefresh()
+      expect(rulesMeCalls()).toHaveLength(3)
+      expect(zoneMocks.listApprovals).toHaveBeenCalledTimes(1)
+    })
+
+    it('a list refresh repeats a failed organization lookup, shows the device time meanwhile, then stops asking', async () => {
+      serveZone({})
+      let release!: (value: unknown) => void
+      zoneMocks.listApprovals.mockReset()
+        .mockRejectedValueOnce(new Error('503'))
+        .mockRejectedValueOnce(new Error('503'))
+        .mockReturnValueOnce(new Promise(resolve => { release = resolve }))
+      getTodoItemsSpy.mockImplementation(async () => ({ items: [attendanceItem('apv_att')], sources: { approval: 'ok' } }))
+      const root = await mountView()
+      await vi.waitFor(() => expect(updated(root, ITEM)).toBe(DEVICE_TIME))
+      await flushUi(12)
+      expect(zoneMocks.listApprovals).toHaveBeenCalledTimes(1)
+
+      await listRefresh()
+      expect(zoneMocks.listApprovals).toHaveBeenCalledTimes(2)
+      await listRefresh()
+      expect(zoneMocks.listApprovals).toHaveBeenCalledTimes(3)
+      expect(updated(root, ITEM)).toBe(DEVICE_TIME)
+      // The lookup is still running: another refresh does not send a second one.
+      await listRefresh()
+      expect(zoneMocks.listApprovals).toHaveBeenCalledTimes(3)
+
+      release(pendingList({ apv_att: 'org-a' }))
+      await vi.waitFor(() => expect(updated(root, ITEM)).toBe(COMPANY_TIME))
+      await listRefresh()
+      expect(zoneMocks.listApprovals).toHaveBeenCalledTimes(3)
+      expect(rulesMeCalls()).toHaveLength(1)
+    })
+
+    it('a default rule saved as UTC is a company zone that is not set: the item uses the labeled device zone', async () => {
+      serveZone({ apv_att: 'org-a' }, () => rulesMe('UTC'))
+      getTodoItemsSpy.mockImplementation(async () => ({ items: [attendanceItem('apv_att')], sources: { approval: 'ok' } }))
+      const root = await mountView()
+      await vi.waitFor(() => expect(rulesMeCalls()).toHaveLength(1))
+      await flushUi(12)
+      expect(updated(root, ITEM)).toBe(DEVICE_TIME)
+      await listRefresh()
+      expect(rulesMeCalls()).toHaveLength(1)
+    })
+
+    it('a New York company: items from both halves of the year each carry their own offset', async () => {
+      zoneMocks.deviceZone = 'Asia/Kolkata'
+      serveZone({ apv_att: 'org-a', apv_new: 'org-a' }, () => rulesMe('America/New_York'))
+      getTodoItemsSpy.mockResolvedValue({ items: [
+        attendanceItem('apv_att'), { ...attendanceItem('apv_new', 'r2'), updatedAt: '2026-07-05T02:00:00.000Z' },
+      ], sources: { approval: 'ok' } })
+      const root = await mountView()
+      await vi.waitFor(() => expect(updated(root, ITEM)).toBe('更新于 2026/12/4 21:00:00 (-05:00 · 纽约)'))
+      expect(updated(root, '/approval/attendance?requestId=r2')).toBe('更新于 2026/7/4 22:00:00 (-04:00 · 纽约)')
+    })
+
+    it('typing in the search box rebuilds no attendance label, and the device zone is read once', async () => {
+      serveZone({ apv_att: 'org-a', apv_new: 'org-a' })
+      getTodoItemsSpy.mockImplementation(async () => ({
+        items: [attendanceItem('apv_att'), attendanceItem('apv_new', 'r2'), nativeItem], sources: { approval: 'ok' },
+      }))
+      const root = await mountView()
+      await vi.waitFor(() => expect(updated(root, ITEM)).toBe(COMPANY_TIME))
+      await flushUi(12)
+
+      const built = zoneMocks.rowLabels
+      expect(built).toBeGreaterThan(0)
+      for (const text of ['考', '考勤', '考勤审批']) await search(root, text)
+      expect(updated(root, ITEM)).toBe(COMPANY_TIME)
+      expect(zoneMocks.rowLabels).toBe(built)
+      await listRefresh()
+      expect(zoneMocks.deviceZoneReads).toBe(1)
+    })
+
+    it('labels the device zone for an attendance item of another organization', async () => {
+      serveZone({ apv_att: 'org-b' })
+      getTodoItemsSpy.mockResolvedValue({ items: [attendanceItem('apv_att')], sources: { approval: 'ok' } })
+      const root = await mountView()
+      await vi.waitFor(() => expect(zoneMocks.listApprovals).toHaveBeenCalled())
+      await flushUi()
+      expect(updated(root, '/approval/attendance?requestId=r1')).toBe('更新于 2026/12/4 21:00:00 (-05:00 · 纽约)')
+    })
+
+    it('without attendance read: no reads, and the attendance item uses the labeled device zone', async () => {
+      zoneMocks.attendanceRead = false
+      serveZone({ apv_att: 'org-a' })
+      getTodoItemsSpy.mockResolvedValue({ items: [attendanceItem('apv_att')], sources: { approval: 'ok' } })
+      const root = await mountView()
+
+      expect(updated(root, '/approval/attendance?requestId=r1')).toBe('更新于 2026/12/4 21:00:00 (-05:00 · 纽约)')
+      expect(rulesMeCalls()).toHaveLength(0)
+      expect(zoneMocks.listApprovals).not.toHaveBeenCalled()
+    })
+
+    it('a page without attendance items sends no company-zone read', async () => {
+      serveZone({})
+      getTodoItemsSpy.mockResolvedValue({ items: [nativeItem], sources: { approval: 'ok' } })
+      await mountView()
+      expect(rulesMeCalls()).toHaveLength(0)
+      expect(zoneMocks.listApprovals).not.toHaveBeenCalled()
+    })
+
+    it('attendance read granted after the first render switches the item to the company zone', async () => {
+      localStorage.setItem(TOKEN_KEYS[0], 'viewer')
+      zoneMocks.attendanceRead = false
+      serveZone({ apv_att: 'org-a' })
+      getTodoItemsSpy.mockImplementation(async () => ({ items: [attendanceItem('apv_att')], sources: { approval: 'ok' } }))
+      const root = await mountView()
+      expect(updated(root, '/approval/attendance?requestId=r1')).toBe('更新于 2026/12/4 21:00:00 (-05:00 · 纽约)')
+      expect(rulesMeCalls()).toHaveLength(0)
+
+      zoneMocks.attendanceRead = true
+      window.dispatchEvent(new StorageEvent('storage', { key: 'user_permissions' }))
+      await flushUi(12)
+      expect(updated(root, '/approval/attendance?requestId=r1')).toBe('更新于 2026/12/5 10:00:00 (+08:00 · 北京)')
+      expect(rulesMeCalls()).toHaveLength(1)
+      expect(zoneMocks.listApprovals).toHaveBeenCalledTimes(1)
+    })
+
+    describe('a 401 for one of the two extra reads, both sent through the real clients', () => {
+      const RULES_ME = '/api/attendance/rules/me'
+      const PENDING_LIST = '/api/approvals?'
+      let release: () => void = () => {}
+      beforeEach(() => {
+        // apiFetch ignores further 401s for 3 s after one sign-out; a fake timer ends that window
+        // between cases, so an unguarded 401 is seen in every case.
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      })
+      afterEach(() => { vi.runOnlyPendingTimers() })
+
+      async function mountWithHeld401(held: string): Promise<void> {
+        const gate = new Promise<void>((resolve) => { release = resolve })
+        fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+          if (!String(input).includes(held)) return new Response('{}', { status: 404 })
+          await gate
+          return new Response('{}', { status: 401 })
+        })
+        zoneMocks.listApprovals.mockImplementation(zoneMocks.realListApprovals)
+        getTodoItemsSpy.mockResolvedValue({ items: [attendanceItem('apv_att')], sources: { approval: 'ok' } })
+        localStorage.setItem(TOKEN_KEYS[0], 'viewer-one')
+        await mountView()
+        const sent = fetchSpy.mock.calls.filter(([input]) => String(input).includes(held))
+        expect(sent).toHaveLength(1)
+        expect(new Headers(sent[0]![1]?.headers).get('Authorization')).toBe('Bearer viewer-one')
+      }
+
+      it.each([RULES_ME, PENDING_LIST])('%s: a retired session\'s late 401 does not sign out the new account', async (held) => {
+        await mountWithHeld401(held)
+        localStorage.setItem(TOKEN_KEYS[0], 'viewer-two')
+        release()
+        await flushUi(12)
+        expect(localStorage.getItem(TOKEN_KEYS[0])).toBe('viewer-two')
+      })
+
+      it.each([RULES_ME, PENDING_LIST])('%s: a 401 for the current session still signs it out', async (held) => {
+        await mountWithHeld401(held)
+        release()
+        await flushUi(12)
+        expect(localStorage.getItem(TOKEN_KEYS[0])).toBeNull()
+      })
     })
   })
 })

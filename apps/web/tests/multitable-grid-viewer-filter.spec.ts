@@ -87,12 +87,13 @@ afterEach(() => {
 
 async function mountGrid(server: ReturnType<typeof makeServer>, opts: { personal?: boolean; viewId?: string } = {}) {
   const viewId = ref(opts.viewId ?? 'view_fill')
+  const sessionEpoch = ref(0)
   let grid!: ReturnType<typeof useMultitableGrid>
   const Harness = defineComponent({
     setup() {
       grid = useMultitableGrid({
         sheetId: ref('sheet_vf'),
-        viewId,
+        viewId, sessionEpoch,
         client: server.client,
         pageSize: 50,
         isPersonalMode: opts.personal ? () => true : undefined,
@@ -105,10 +106,42 @@ async function mountGrid(server: ReturnType<typeof makeServer>, opts: { personal
   mounted = createApp(Harness)
   mounted.mount(el)
   await flush()
-  return { grid, viewId }
+  return { grid, viewId, sessionEpoch }
 }
 
 const lastLoad = (server: ReturnType<typeof makeServer>) => server.loadView.mock.calls.at(-1)![0]
+
+describe('available rows must match the loaded query', () => {
+  it('rejects cached rows during search debounce, load failure, view and session changes', async () => {
+    const server = makeServer()
+    const { grid, viewId, sessionEpoch } = await mountGrid(server)
+    expect(grid.rowsMatchQuery.value).toBe(true)
+    vi.useFakeTimers()
+    try {
+      grid.setSearchQuery('S-01')
+      expect(grid.loading.value).toBe(false)
+      expect(grid.rowsMatchQuery.value).toBe(false)
+      await vi.advanceTimersByTimeAsync(200)
+      expect(grid.rowsMatchQuery.value).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+    server.loadView.mockRejectedValueOnce(new Error('network failure'))
+    await grid.setViewerFilter(CHILDREN_OF_S01)
+    expect(grid.rows.value.length).toBeGreaterThan(0)
+    expect(grid.rowsMatchQuery.value).toBe(false)
+    await grid.clearViewerFilter()
+    expect(grid.rowsMatchQuery.value).toBe(true)
+    viewId.value = 'view_all'
+    expect(grid.rowsMatchQuery.value).toBe(false)
+    await flush()
+    expect(grid.rowsMatchQuery.value).toBe(true)
+    sessionEpoch.value++
+    expect(grid.rowsMatchQuery.value).toBe(false)
+    await grid.loadViewData(0)
+    expect(grid.rowsMatchQuery.value).toBe(true)
+  })
+})
 
 describe('V-01 transience: no view-config write, ever', () => {
   for (const personal of [false, true]) {

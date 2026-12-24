@@ -28,6 +28,7 @@ export interface HandoffRow {
   audit: { action: string; at: string; actorId: string; stepKey: string | null; reason: string | null; result: string | null; changes: { fieldId: string; name: string; before: unknown; after: unknown }[] }[]
 }
 export interface HandoffBatch extends HandoffSummary {
+  sheetId: string
   version: number
   rows: HandoffRow[]
   canComplete: boolean
@@ -60,6 +61,14 @@ export interface HandoffList {
   available: boolean
   canCreate: boolean
   batches: HandoffSummary[]
+}
+/** Read-only coverage of ordinary sheet cells. Never a handoff decision or a completion event. */
+export type StockPrepFillProgress = { available: false } | {
+  available: true
+  sheetId: string
+  executionCheckAvailable?: true
+  rows: { id: string; version: number }[]
+  roles: { stepKey: string; mine: boolean; fieldIds: string[]; pendingIds: string[] }[]
 }
 export interface HandoffUpdate {
   operationId: string

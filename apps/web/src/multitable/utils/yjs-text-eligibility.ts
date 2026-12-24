@@ -13,10 +13,10 @@ const DATE_FIELD_NAMES = /date|time|deadline|due|start|end|created|updated|birth
  * True when a `string` field renders as the date-like `<input type="date">`
  * branch (by field-name convention, or because the current value already
  * looks like an ISO date) rather than the plain text editor. Any other field
- * type is never date-like by definition.
+ * type is never date-like. Explicitly plain-text columns keep the text editor even for ISO-looking notes.
  */
-export function isDateLikeStringField(field: Pick<MetaField, 'type' | 'name'>, value: unknown): boolean {
-  if (field.type !== 'string') return false
+export function isDateLikeStringField(field: Pick<MetaField, 'type' | 'name' | 'property'>, value: unknown): boolean {
+  if (field.type !== 'string' || field.property?.plainText === true) return false
   if (DATE_FIELD_NAMES.test(field.name)) return true
   if (typeof value === 'string' && DATE_RE.test(value)) return true
   return false

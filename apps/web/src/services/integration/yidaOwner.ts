@@ -61,7 +61,7 @@ export interface YidaOwnerPreview extends YidaOwnerSelection {
     appType: string
     formUuid: string
   }>
-  readonly payload: Readonly<Record<string, string | number | boolean>>
+  readonly payload: Readonly<Record<string, string | number | boolean | readonly string[]>>
   readonly policy: Readonly<{
     intent: 'create'
     maxAttempts: 1
@@ -72,11 +72,14 @@ export interface YidaOwnerPreview extends YidaOwnerSelection {
   readonly canSend: false
   readonly externalWriteAttempted: false
 }
-export interface YidaOwnerApprovalInput extends YidaOwnerSelection {
+export type YidaOwnerApprovalInput = YidaOwnerSelection & {
   readonly confirmationId: string
   readonly acknowledgeOnce: true
   readonly ttlMs?: number
-}
+} & (
+  | { readonly planDigest?: never; readonly rowPayloadDigest?: never }
+  | { readonly targetRef: string } & Pick<YidaOwnerPreview, 'planDigest' | 'rowPayloadDigest'>
+)
 export interface YidaOwnerApproval {
   readonly grantId: string
   readonly operationId: string
@@ -94,6 +97,28 @@ export interface YidaOwnerApproval {
   readonly externalWriteAttempted: false
 }
 export type YidaOwnerDeliveryStatus = 'prepared' | 'dispatching' | 'acknowledged' | 'outcome_unknown' | 'not_sent'
+export const YIDA_HISTORY_PAGE_SIZE = 20
+type HistoryScope = Pick<YidaTargetSetting, 'sheetId' | 'targetRef' | 'version'>
+type HistoryQuery = HistoryScope & { readonly recordIds: readonly string[] }
+type HistoryReview = HistoryScope & {
+  readonly recordId: string
+  readonly ledgerId: string
+  readonly reviewToken: string
+  readonly confirmReviewed: true
+}
+type HistoryCell = string | number | boolean | null
+export interface YidaHistoryItem {
+  readonly recordId: string
+  readonly sourceKind: 'plm' | 'sheet'
+  readonly ledgerId: string | null
+  readonly status: YidaOwnerDeliveryStatus | 'reconciled_existing' | 'unsubmitted' | 'filtered'
+  readonly updatedAt: string | null
+  readonly settingVersion: number
+  readonly comparison: 'none' | 'unchanged' | 'changed' | 'reviewed' | 'unavailable'
+  readonly changes: readonly Readonly<{ fieldId: string; before: HistoryCell; after: HistoryCell }>[]
+  readonly reviewToken: string | null
+  readonly reviewedAt: string | null
+}
 export interface YidaOwnerObservation {
   /** Present only when the server has proof that a prepared delivery failed before creation. */
   readonly retryAvailable?: true
@@ -214,6 +239,50 @@ function changedSetting(value: unknown, body: YidaTargetState): YidaTargetSettin
   if (setting.targetRef !== body.targetRef || setting.enabled !== body.enabled || setting.version !== body.expectedVersion + 1) invalid()
   return setting
 }
+function historyScope(row: Row): HistoryScope {
+  return { sheetId: canonical(row.sheetId), targetRef: uuid(row.targetRef), version: integer(row.version, 1, 2147483647) }
+}
+function historyData(value: unknown, scope: HistoryScope, key: 'items' | 'item') {
+  const row = object(value, ['sheetId', 'targetRef', 'version', key])
+  if (row.sheetId !== scope.sheetId || row.targetRef !== scope.targetRef || row.version !== scope.version) invalid()
+  return row[key]
+}
+function historyTime(value: unknown) {
+  const text = canonical(value), time = new Date(text)
+  if (!Number.isFinite(time.valueOf()) || time.toISOString() !== text) invalid()
+  return text
+}
+function historyCell(value: unknown): HistoryCell {
+  if (value === null || typeof value === 'string' || typeof value === 'boolean'
+    || (typeof value === 'number' && Number.isFinite(value))) return value
+  invalid()
+}
+function historyItem(value: unknown, version: number): YidaHistoryItem {
+  const row = object(value, ['recordId', 'sourceKind', 'ledgerId', 'status', 'updatedAt', 'settingVersion', 'comparison',
+    'changes', 'reviewToken', 'reviewedAt'])
+  const { status, comparison, sourceKind } = row
+  if (sourceKind !== 'sheet' && (sourceKind !== 'plm' || status === 'filtered')) invalid()
+  if (typeof status !== 'string' || ![...deliveryStates, 'reconciled_existing', 'unsubmitted', 'filtered'].includes(status)
+    || typeof comparison !== 'string' || !['none', 'unchanged', 'changed', 'reviewed', 'unavailable'].includes(comparison)
+    || !Array.isArray(row.changes) || row.changes.length > 64) invalid()
+  const noDelivery = status === 'unsubmitted' || status === 'filtered'
+  const reviewed = comparison === 'reviewed'
+  const reviewable = status === 'acknowledged' && comparison === 'changed'
+  if (noDelivery !== (row.ledgerId === null) || noDelivery !== (row.updatedAt === null)
+    || (status === 'acknowledged') !== (comparison !== 'none') || reviewed !== (row.reviewedAt !== null)
+    || reviewable !== (row.reviewToken !== null) || (reviewed || comparison === 'changed') !== !!row.changes.length) invalid()
+  const changes = row.changes.map(item => {
+    const change = object(item, ['fieldId', 'before', 'after'])
+    if (change.before === change.after) invalid()
+    return Object.freeze({ fieldId: canonical(change.fieldId), before: historyCell(change.before), after: historyCell(change.after) })
+  })
+  if (new Set(changes.map(change => change.fieldId)).size !== changes.length) invalid()
+  return Object.freeze({ recordId: canonical(row.recordId), sourceKind, ledgerId: noDelivery ? null : uuid(row.ledgerId),
+    status: status as YidaHistoryItem['status'], updatedAt: noDelivery ? null : historyTime(row.updatedAt),
+    settingVersion: integer(row.settingVersion, 1, version), comparison: comparison as YidaHistoryItem['comparison'],
+    changes: Object.freeze(changes), reviewToken: reviewable ? digest(row.reviewToken) : null,
+    reviewedAt: reviewed ? historyTime(row.reviewedAt) : null })
+}
 function sheetSource(value: unknown): YidaOwnerSheetSource {
   const row = object(value, ['kind', 'sheetId', 'columns'], ['viewId'])
   if (row.kind !== 'sheet' || !Array.isArray(row.columns) || row.columns.length < 1 || row.columns.length > 64) invalid()
@@ -251,9 +320,16 @@ function preview(value: unknown, selected: YidaOwnerSelection): YidaOwnerPreview
   if (!row.payload || typeof row.payload !== 'object' || Array.isArray(row.payload)) invalid()
   const fields = Object.entries(row.payload)
   if (!fields.length || fields.length > 100) invalid()
-  const payload: Record<string, string | number | boolean> = Object.create(null)
+  const payload: Record<string, string | number | boolean | readonly string[]> = Object.create(null)
   for (const [key, value] of fields) {
     canonical(key)
+    if (Array.isArray(value)) {
+      if (!value.length || value.length > 64 || new Set(value).size !== value.length
+        || value.some(item => typeof item !== 'string' || !item || item.length > 128
+          || item.trim() !== item || /[\p{Cc}\p{Cf}\p{Cs}]/u.test(item))) invalid()
+      payload[key] = Object.freeze([...value])
+      continue
+    }
     if (!(typeof value === 'string' || typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value)))) invalid()
     payload[key] = value
   }
@@ -473,6 +549,46 @@ export function createYidaOwnerClient(options: { onInvalidated?: (code?: string)
       })
       return request('/target-settings/state', 'POST', 200, value => changedSetting(value, body), body, signal)
     },
+    history(input: HistoryQuery, signal?: AbortSignal): Promise<readonly YidaHistoryItem[]> {
+      const body = checkedInput(() => {
+        const row = object(input, ['sheetId', 'targetRef', 'version', 'recordIds'])
+        if (!Array.isArray(row.recordIds) || !row.recordIds.length || row.recordIds.length > YIDA_HISTORY_PAGE_SIZE) invalid()
+        const recordIds = Array.from(row.recordIds, canonical)
+        if (new Set(recordIds).size !== recordIds.length) invalid()
+        return { ...historyScope(row), recordIds }
+      })
+      return request('/target-settings/history', 'POST', 200, value => {
+        const data = historyData(value, body, 'items')
+        if (!Array.isArray(data)) invalid()
+        // Every requested row must be accounted for. Never infer "not pushed" from a missing result.
+        const records = new Map<string, boolean>(), ledgers = new Set<string>()
+        const items = data.map(raw => {
+          const item = historyItem(raw, body.version)
+          if (!body.recordIds.includes(item.recordId) || (records.has(item.recordId) && (!records.get(item.recordId) || !item.ledgerId))) invalid()
+          records.set(item.recordId, !!item.ledgerId)
+          if (item.ledgerId) {
+            if (ledgers.has(item.ledgerId)) invalid()
+            ledgers.add(item.ledgerId)
+          }
+          return item
+        })
+        if (records.size !== body.recordIds.length) invalid()
+        return Object.freeze(items)
+      }, body, signal)
+    },
+    reviewChange(input: HistoryReview, signal?: AbortSignal): Promise<YidaHistoryItem> {
+      const body = checkedInput(() => {
+        const row = object(input, ['sheetId', 'targetRef', 'version', 'recordId', 'ledgerId', 'reviewToken', 'confirmReviewed'])
+        if (row.confirmReviewed !== true) invalid()
+        return { ...historyScope(row), recordId: canonical(row.recordId), ledgerId: uuid(row.ledgerId),
+          reviewToken: digest(row.reviewToken), confirmReviewed: true }
+      })
+      return request('/target-settings/review', 'POST', 200, value => {
+        const item = historyItem(historyData(value, body, 'item'), body.version)
+        if (item.ledgerId !== body.ledgerId || item.recordId !== body.recordId || item.comparison !== 'reviewed') invalid()
+        return item
+      }, body, signal)
+    },
     settingDraft(input: YidaTargetDraftInput, signal?: AbortSignal): Promise<YidaOwnerDraft | null> {
       const body = checkedInput(() => {
         const row = object(input, ['sheetId', 'targetRef', 'version', 'recordId'])
@@ -498,11 +614,16 @@ export function createYidaOwnerClient(options: { onInvalidated?: (code?: string)
     },
     approve(input: YidaOwnerApprovalInput, signal?: AbortSignal): Promise<YidaOwnerApprovalResult> {
       const body = checkedInput(() => {
-        const row = object(input, ['operationId', 'rowKey', 'confirmationId', 'acknowledgeOnce'], ['ttlMs', 'targetRef'])
+        const row = object(input, ['operationId', 'rowKey', 'confirmationId', 'acknowledgeOnce'],
+          ['ttlMs', 'targetRef', 'planDigest', 'rowPayloadDigest'])
         if (row.acknowledgeOnce !== true) invalid()
+        const has = (key: string) => Object.prototype.hasOwnProperty.call(row, key)
+        const bound = has('planDigest') || has('rowPayloadDigest')
+        if (bound && (!has('targetRef') || !has('planDigest') || !has('rowPayloadDigest'))) invalid()
         return { operationId: uuid(row.operationId), rowKey: uuid(row.rowKey), confirmationId: uuid(row.confirmationId), acknowledgeOnce: true,
-          ...(Object.prototype.hasOwnProperty.call(row, 'ttlMs') ? { ttlMs: integer(row.ttlMs, 1, 900000) } : {}),
-          ...(Object.prototype.hasOwnProperty.call(row, 'targetRef') ? { targetRef: uuid(row.targetRef) } : {}) }
+          ...(bound ? { planDigest: digest(row.planDigest), rowPayloadDigest: digest(row.rowPayloadDigest) } : {}),
+          ...(has('ttlMs') ? { ttlMs: integer(row.ttlMs, 1, 900000) } : {}),
+          ...(has('targetRef') ? { targetRef: uuid(row.targetRef) } : {}) }
       })
       return request('/approvals', 'POST', 201, value => {
         const result = approvalResult(value)

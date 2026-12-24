@@ -10,12 +10,14 @@ import { toJsonValue } from '../db/type-helpers'
 import { AUTOMATION_EXECUTION_SCHEMA_VERSION } from './automation-executor'
 import type { AutomationExecution, AutomationStepResult } from './automation-executor'
 import { redactString, redactValue } from './automation-log-redact'
+import { buildStepOutput } from './automation-step-outputs'
+import type { StepsPreviewLogEntry } from '../integration/automation-steps-preview'
 
 /**
  * Rows that are not rule executions and stay out of the rule-monitoring reads (getRecent, listExecutions):
- * button runs (B1-S1 D0-A §6) and synthetic integration previews (C1/S2). Both remain readable by getById.
+ * button runs (B1-S1 D0-A §6), synthetic integration previews (C1/S2) and step previews (iPaaS S4-d). All remain readable by getById.
  */
-const NON_RULE_EXECUTION_TRIGGERS = ['button', 'integration_preview']
+const NON_RULE_EXECUTION_TRIGGERS = ['button', 'integration_preview', 'steps_preview']
 
 /** Minimal query surface a transaction client satisfies (pg `QueryResult` shape). */
 export type ExecutionLogQueryFn = (
@@ -187,6 +189,27 @@ export class AutomationLogService {
   }
 
   /**
+   * iPaaS S4-d: one values-free row for a manual step preview. A step's output is the closed structure of
+   * buildStepOutput (codes and counts). trigger_event and rule_snapshot are not written and
+   * stay NULL, so no retry gate accepts the row.
+   */
+  async recordStepsPreviewSummary(query: ExecutionLogQueryFn, entry: StepsPreviewLogEntry): Promise<void> {
+    await query(
+      `INSERT INTO multitable_automation_executions (
+         id, rule_id, triggered_by, triggered_at, status, steps, error, duration,
+         sheet_id, finished_at, schema_version, initiated_by
+       ) VALUES ($1, $2, 'steps_preview', $3, $4, $5::jsonb, $6, $7, $8, $9, $10, $11)`,
+      [
+        entry.executionId, entry.ruleId, entry.triggeredAt, entry.error === null ? 'success' : 'failed',
+        JSON.stringify(entry.steps.map(({ type, output }) => ({
+          actionType: type, status: output.outcome === 'completed' ? 'success' : 'failed', durationMs: output.durationMs, output: buildStepOutput(output),
+        }))),
+        entry.error, entry.durationMs, entry.sheetId, entry.finishedAt, AUTOMATION_EXECUTION_SCHEMA_VERSION, entry.actorId,
+      ],
+    )
+  }
+
+  /**
    * Update an already-inserted execution row. A6-1 uses this after pre-creating
    * the parent execution before job/action side effects, so job rows never become
    * invisible orphans just because final execution persistence is delayed.
@@ -217,13 +240,15 @@ export class AutomationLogService {
   }
 
   /**
-   * Get executions for a specific rule, newest first.
+   * Get executions for a specific rule, newest first. The newest one is shown as the rule's last run, so a
+   * steps preview (iPaaS S4-d) is left out.
    */
   async getByRule(ruleId: string, limit = 50): Promise<AutomationExecution[]> {
     const rows = await db
       .selectFrom('multitable_automation_executions')
       .selectAll()
       .where('rule_id', '=', ruleId)
+      .where('triggered_by', '!=', 'steps_preview')
       .orderBy('created_at', 'desc')
       .limit(limit)
       .execute()
@@ -255,9 +280,11 @@ export class AutomationLogService {
    * List executions across rules with optional filters (A2 read-only runs API).
    * `status` is the LEGACY stored value — the route resolves C1↔legacy (and the
    * "future-state → empty" case) before calling, so this stays a plain equality.
+   * `excludeSheetIds` (AOI-13): leave out the executions of these sheets; executions without a sheet stay in.
+   * Empty or absent adds nothing to the statement.
    */
   async listExecutions(
-    filters: { sheetId?: string; ruleId?: string; status?: string; limit?: number } = {},
+    filters: { sheetId?: string; ruleId?: string; status?: string; limit?: number; excludeSheetIds?: readonly string[] } = {},
   ): Promise<AutomationExecution[]> {
     const limit = Math.min(Math.max(filters.limit ?? 50, 1), 200)
     let q = db.selectFrom('multitable_automation_executions').selectAll()
@@ -269,6 +296,11 @@ export class AutomationLogService {
     if (filters.sheetId) q = q.where('sheet_id', '=', filters.sheetId)
     if (filters.ruleId) q = q.where('rule_id', '=', filters.ruleId)
     if (filters.status) q = q.where('status', '=', filters.status)
+    const excluded = filters.excludeSheetIds ?? []
+    if (excluded.length > 0) {
+      // `NOT IN` alone would also drop the NULL-sheet rows (NULL NOT IN (...) is not true).
+      q = q.where((eb) => eb.or([eb('sheet_id', 'is', null), eb('sheet_id', 'not in', [...excluded])]))
+    }
     const rows = await q.orderBy('created_at', 'desc').limit(limit).execute()
     return rows.map(toExecution)
   }
@@ -300,8 +332,8 @@ export class AutomationLogService {
         sql<number>`COALESCE(AVG(duration) FILTER (WHERE duration > 0), 0)::int`.as('avg_duration'),
       ])
       .where('rule_id', '=', ruleId)
-      // C1/S2: a synthetic integration preview is not a rule execution; button rows keep their behaviour here.
-      .where('triggered_by', '!=', 'integration_preview')
+      // C1/S2, iPaaS S4-d: a preview is not a rule execution; button rows keep their behaviour here.
+      .where('triggered_by', 'not in', ['integration_preview', 'steps_preview'])
       .executeTakeFirst()
 
     if (!row) {

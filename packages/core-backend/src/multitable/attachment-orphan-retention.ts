@@ -5,6 +5,7 @@ import { query, transaction } from '../db/pg'
 import { fenceWriterEntry, type FenceQuery } from './canonical-sheet-fence'
 import { isDatabaseSchemaError } from '../utils/database-errors'
 import { resolveWithinBase } from '../services/StorageService'
+import { findAttachmentListings, normalizeAttachmentIds } from './attachment-service'
 import { hasActiveArchiveSourcePin, markAttachmentPurgeClaim, stampClaimedAttachmentPurge } from './attachment-purge-claim'
 
 type AttachmentTransaction = <T>(work: (client: { query: FenceQuery }) => Promise<T>) => Promise<T>
@@ -21,14 +22,12 @@ export type MultitableAttachmentCleanupOptions = {
   }
 }
 
-type AttachmentCleanupRow = {
+type DraftAttachmentRow = {
   id: string
+  sheet_id: string
+  field_id: string | null
   storage_file_id: string
   storage_path: string
-}
-
-type GuardedAttachmentCleanupRow = AttachmentCleanupRow & {
-  sheet_id: string
 }
 
 type AttachmentCleanupResult = {
@@ -95,41 +94,136 @@ function isArchiveSourcePinGuardEnabled(): boolean {
 
 // Admission takes the same sheet fence and rejects durable purge claims, including deleted rows.
 
-async function claimOrphanAttachmentForPurge(
-  transactionFn: AttachmentTransaction,
-  row: GuardedAttachmentCleanupRow,
-): Promise<GuardedAttachmentCleanupRow | null> {
-  return transactionFn(async ({ query: transactionQuery }) => {
-    await fenceWriterEntry(transactionQuery, row.sheet_id)
+/** The key under which every one of the given records that lists the attachment lists it, or null when they differ. */
+async function soleListingFieldId(queryFn: FenceQuery, attachmentId: string, recordIds: string[]): Promise<string | null> {
+  const records = await queryFn('SELECT data FROM meta_records WHERE id = ANY($1::text[])', [recordIds])
+  const keys = new Set<string>()
+  for (const record of records.rows as Array<{ data?: unknown }>) {
+    const data = record.data && typeof record.data === 'object' ? record.data as Record<string, unknown> : {}
+    for (const [key, cell] of Object.entries(data)) {
+      if (normalizeAttachmentIds(cell).includes(attachmentId)) keys.add(key)
+    }
+  }
+  return keys.size === 1 ? Array.from(keys)[0] : null
+}
+
+/**
+ * Settles the old drafts of one sheet in one transaction: a draft a live record lists is bound to such a record
+ * (so it is no draft any more and the sweep does not come back to it), the others are deleted. A draft only a
+ * deleted row in the recycle bin lists is kept for the restore of that row, and put off: with a new `updated_at`
+ * it is looked at again after another retention time, not on every run.
+ *
+ * The draft rows are locked first and the records read after. A write that lists a draft holds its row until it
+ * commits (holdListedAttachments), so this waits for that write and then sees its record; a write that comes
+ * later finds the draft deleted and is refused. The records are read once for all the drafts of the sheet.
+ *
+ * No stored file is removed here: were the transaction rolled back after that, its drafts would be live again
+ * and their files gone. A draft to delete gets its tombstone and a purge claim, and the caller removes the stored
+ * file once both are committed (`claimed`, purgeClaimedDraft). With the archive source-pin guard this runs under
+ * the sheet fence, and a pinned draft is left alone.
+ */
+async function settleSheetDrafts(input: {
+  transactionFn: AttachmentTransaction
+  sheetId: string
+  draftIds: string[]
+  sourcePinGuard: boolean
+}): Promise<{ skipped: number; claimed: DraftAttachmentRow[] }> {
+  const { sheetId, sourcePinGuard } = input
+  return input.transactionFn(async ({ query: transactionQuery }) => {
+    if (sourcePinGuard) await fenceWriterEntry(transactionQuery, sheetId)
     const locked = await transactionQuery(
-      `SELECT id, sheet_id, storage_file_id, storage_path
+      `SELECT id, sheet_id, field_id, storage_file_id, storage_path
          FROM multitable_attachments
-        WHERE id = $1
+        WHERE sheet_id = $1
+          AND id = ANY($2::text[])
           AND record_id IS NULL
           AND deleted_at IS NULL
+        ORDER BY id
         FOR UPDATE`,
-      [row.id],
+      [sheetId, input.draftIds],
     )
-    const attachment = locked.rows[0] as GuardedAttachmentCleanupRow | undefined
-    if (
-      !attachment
-      || attachment.sheet_id !== row.sheet_id
-      || await hasActiveArchiveSourcePin(transactionQuery, attachment.id)
-    ) return null
+    const drafts = locked.rows as DraftAttachmentRow[]
+    let skipped = input.draftIds.length - drafts.length
+    const claimed: DraftAttachmentRow[] = []
+    if (drafts.length === 0) return { skipped, claimed }
 
-    const updated = await transactionQuery(
-      `UPDATE multitable_attachments
-          SET deleted_at = now(),
-              updated_at = now()
-        WHERE id = $1
-          AND deleted_at IS NULL
-        RETURNING id, sheet_id, storage_file_id, storage_path`,
-      [attachment.id],
-    )
-    const claimed = (updated.rows[0] as GuardedAttachmentCleanupRow | undefined) ?? null
-    if (claimed) await markAttachmentPurgeClaim(transactionQuery, claimed.id)
-    return claimed
+    const listings = await findAttachmentListings({
+      query: transactionQuery,
+      sheetId,
+      attachments: drafts.map((draft) => ({ id: String(draft.id), fieldId: draft.field_id ? String(draft.field_id) : null })),
+    })
+    for (const draft of drafts) {
+      const listedBy = listings.recordIds.get(String(draft.id))
+      if (listedBy) {
+        // SKIP LOCKED: a write that holds one of these records may be waiting for this draft's row. With none
+        // free the draft stays one, and is looked at again after another retention time.
+        // A draft with no field gets the one field all its lists are in, when there is one: the download then
+        // checks that field, and a removal reads it alone.
+        const fieldId = draft.field_id ? null : await soleListingFieldId(transactionQuery, String(draft.id), listedBy)
+        await transactionQuery(
+          `UPDATE multitable_attachments
+              SET record_id = (SELECT id FROM meta_records WHERE id = ANY($2::text[]) ORDER BY id LIMIT 1 FOR KEY SHARE SKIP LOCKED),
+                  field_id = COALESCE(field_id, (SELECT id FROM meta_fields WHERE id = $3 AND sheet_id = $4 AND lower(btrim(type)) = 'attachment')),
+                  updated_at = now()
+            WHERE id = $1`,
+          [draft.id, listedBy, fieldId, sheetId],
+        )
+        skipped += 1
+        continue
+      }
+      if (listings.inRecycleBin.has(String(draft.id))) {
+        await transactionQuery('UPDATE multitable_attachments SET updated_at = now() WHERE id = $1', [draft.id])
+        skipped += 1
+        continue
+      }
+
+      if (sourcePinGuard && await hasActiveArchiveSourcePin(transactionQuery, String(draft.id))) {
+        skipped += 1
+        continue
+      }
+      const updated = await transactionQuery(
+        `UPDATE multitable_attachments
+            SET deleted_at = now(),
+                updated_at = now()
+          WHERE id = $1
+            AND deleted_at IS NULL
+          RETURNING id, sheet_id, field_id, storage_file_id, storage_path`,
+        [draft.id],
+      )
+      const tombstoned = updated.rows[0] as DraftAttachmentRow | undefined
+      if (!tombstoned) {
+        skipped += 1
+        continue
+      }
+      await markAttachmentPurgeClaim(transactionQuery, String(tombstoned.id))
+      claimed.push(tombstoned)
+    }
+    return { skipped, claimed }
   })
+}
+
+/**
+ * Removes the stored file of a draft whose tombstone and purge claim are committed, and stamps the row. False
+ * when the file is still there: the row keeps its claim, and the draft sweep comes back to it.
+ */
+async function purgeClaimedDraft(input: {
+  queryFn: typeof query
+  storage: { delete(storageFileId: string, storagePath: string): Promise<void> }
+  logger: Logger
+  sourcePinGuard: boolean
+  claimed: DraftAttachmentRow
+}): Promise<boolean> {
+  const { claimed } = input
+  try {
+    await input.storage.delete(String(claimed.storage_file_id), String(claimed.storage_path))
+  } catch (error) {
+    if (!isMissingStorageFile(error)) {
+      if (input.sourcePinGuard) input.logger.warn('MULTITABLE_ATTACHMENT_STORAGE_DELETE_FAILED')
+      else input.logger.warn(`Failed to delete orphan attachment storage ${claimed.storage_file_id}`, error as Error)
+      return false
+    }
+  }
+  return stampClaimedAttachmentPurge(input.queryFn, String(claimed.id), claimed.storage_path)
 }
 
 async function claimAttachmentBlobPurge(
@@ -160,138 +254,117 @@ async function claimAttachmentBlobPurge(
   })
 }
 
+/**
+ * Deletes drafts (no record) past the retention time. A file a live record still lists is kept, and so is one a
+ * deleted row in the recycle bin lists: deleting a row unbinds its files (`record_id` ON DELETE SET NULL), while a
+ * copy of the row, or the row once restored, lists them.
+ *
+ * The drafts are taken whether listed or not, the one not touched for longest first, and settled sheet by sheet
+ * (settleSheetDrafts). A draft that is kept leaves the set, bound to a record or with a new `updated_at`, so the
+ * kept drafts cannot hold the batch and every draft gets its turn. A sheet that fails is put off the same way and
+ * does not stop the others.
+ *
+ * A deleted draft is a tombstone with a purge claim first, and loses its stored file after that is committed.
+ * When the file cannot be removed the tombstone stays claimed, and each run starts with those: this sweep is the
+ * one that retries them, as the blob purge sweep is off unless asked for.
+ */
 export async function cleanupOrphanMultitableAttachments(
   options: MultitableAttachmentCleanupOptions = {},
 ): Promise<AttachmentCleanupResult> {
   const logger = options.logger ?? new Logger('MultitableAttachmentCleanup')
   const queryFn = options.queryFn ?? query
+  // A caller that brings its own `queryFn` and no transaction (tests) runs the statements one by one through it.
+  const transactionFn: AttachmentTransaction = options.transactionFn
+    ?? (options.queryFn ? (work) => work({ query: queryFn as FenceQuery }) : transaction)
   const storage = options.storage ?? { delete: deleteLocalAttachment }
   const retentionHours = options.retentionHours ?? parseRetentionHours(process.env.MULTITABLE_ATTACHMENT_RETENTION_HOURS)
   const batchSize = options.batchSize ?? parseBatchSize(process.env.MULTITABLE_ATTACHMENT_CLEANUP_BATCH_SIZE)
-
-  if (isArchiveSourcePinGuardEnabled()) {
-    return cleanupOrphanMultitableAttachmentsWithSourcePinGuard({
-      logger,
-      queryFn,
-      transactionFn: options.transactionFn ?? transaction,
-      storage,
-      retentionHours,
-      batchSize,
-    })
-  }
+  const sourcePinGuard = isArchiveSourcePinGuardEnabled()
 
   try {
-    const rows = await queryFn<AttachmentCleanupRow>(
-      `SELECT id, storage_file_id, storage_path
+    let deleted = 0
+    let skipped = 0
+    let retried = 0
+    // The tombstones of earlier runs whose stored file is still there (its removal failed, or the run ended
+    // before it): the purge claim marks them. The one not tried for longest first. With the source-pin guard
+    // they are the blob purge sweep's, which takes the sheet fence again.
+    if (!sourcePinGuard) {
+      const pending = await queryFn<DraftAttachmentRow>(
+        `SELECT id, sheet_id, field_id, storage_file_id, storage_path
+           FROM multitable_attachments
+          WHERE record_id IS NULL
+            AND deleted_at IS NOT NULL
+            AND blob_purge_claimed_at IS NOT NULL
+            AND blob_purged_at IS NULL
+          ORDER BY updated_at ASC, id ASC
+          LIMIT $1`,
+        [batchSize],
+      )
+      retried = pending.rows.length
+      for (const claimed of pending.rows) {
+        if (await purgeClaimedDraft({ queryFn, storage, logger, sourcePinGuard, claimed })) {
+          deleted += 1
+          continue
+        }
+        skipped += 1
+        await queryFn('UPDATE multitable_attachments SET updated_at = now() WHERE id = $1', [claimed.id]).catch(() => undefined)
+      }
+    }
+
+    const rows = await queryFn<DraftAttachmentRow>(
+      `SELECT id, sheet_id, field_id, storage_file_id, storage_path
          FROM multitable_attachments
         WHERE record_id IS NULL
           AND deleted_at IS NULL
           AND created_at < now() - make_interval(hours => $1)
-        ORDER BY created_at ASC
+          AND updated_at < now() - make_interval(hours => $1)
+        ORDER BY updated_at ASC, id ASC
         LIMIT $2`,
       [retentionHours, batchSize],
     )
 
-    let deleted = 0
-    let skipped = 0
-
+    const draftIdsBySheet = new Map<string, string[]>()
     for (const row of rows.rows) {
-      try {
-        await storage.delete(String(row.storage_file_id), String(row.storage_path))
-      } catch (error) {
-        if (!isMissingStorageFile(error)) {
-          skipped += 1
-          logger.warn(`Failed to delete orphan attachment storage ${row.storage_file_id}`, error as Error)
-          continue
-        }
-      }
+      const sheetId = String(row.sheet_id)
+      draftIdsBySheet.set(sheetId, [...(draftIdsBySheet.get(sheetId) ?? []), String(row.id)])
+    }
 
-      // F9 design-lock GF9-2 ⚠ connected change (owner CHANGES-REQUESTED P2-1②): also stamp
-      // `blob_purged_at` here. This draft sweep already deletes the blob by `storage_path` (index-free,
-      // no drift) before tombstoning the row, so the physical delete IS confirmed at this point — without
-      // this stamp, the row would flip `deleted_at` NULL→NOT NULL and immediately become a fresh candidate
-      // for `sweepMultitableAttachmentBlobPurge` (`deleted_at IS NOT NULL AND blob_purged_at IS NULL`),
-      // re-attempting an already-done delete on every future tick.
-      await queryFn(
-        `UPDATE multitable_attachments
-            SET deleted_at = now(),
-                updated_at = now(),
-                blob_purged_at = now()
-          WHERE id = $1
-            AND deleted_at IS NULL`,
-        [row.id],
-      )
-      deleted += 1
+    for (const [sheetId, draftIds] of draftIdsBySheet) {
+      let settled: Awaited<ReturnType<typeof settleSheetDrafts>>
+      try {
+        settled = await settleSheetDrafts({ transactionFn, sheetId, draftIds, sourcePinGuard })
+      } catch (error) {
+        if (isDatabaseSchemaError(error)) throw error
+        skipped += draftIds.length
+        logger.warn(`Multitable attachment cleanup failed for ${draftIds.length} draft(s) of one sheet`, error as Error)
+        await queryFn(
+          `UPDATE multitable_attachments
+              SET updated_at = now()
+            WHERE id = ANY($1::text[])
+              AND record_id IS NULL
+              AND deleted_at IS NULL`,
+          [draftIds],
+        ).catch(() => undefined)
+        continue
+      }
+      skipped += settled.skipped
+
+      // The tombstones and their purge claims are committed, now the stored files.
+      for (const claimed of settled.claimed) {
+        if (await purgeClaimedDraft({ queryFn, storage, logger, sourcePinGuard, claimed })) deleted += 1
+        else skipped += 1
+      }
     }
 
     if (deleted > 0 || skipped > 0) {
-      logger.info(`Multitable attachment cleanup processed ${rows.rows.length} row(s), deleted=${deleted}, skipped=${skipped}`)
+      logger.info(`Multitable attachment cleanup processed ${retried + rows.rows.length} row(s), deleted=${deleted}, skipped=${skipped}`)
     }
 
     return {
-      inspected: rows.rows.length,
+      inspected: retried + rows.rows.length,
       deleted,
       skipped,
     }
-  } catch (error) {
-    if (isDatabaseSchemaError(error)) {
-      logger.warn('Multitable attachment cleanup skipped: multitable_attachments not ready', error as Error)
-      return { inspected: 0, deleted: 0, skipped: 0 }
-    }
-    logger.warn('Multitable attachment cleanup failed', error as Error)
-    return { inspected: 0, deleted: 0, skipped: 0 }
-  }
-}
-
-async function cleanupOrphanMultitableAttachmentsWithSourcePinGuard(input: {
-  logger: Logger
-  queryFn: typeof query
-  transactionFn: AttachmentTransaction
-  storage: { delete(storageFileId: string, storagePath: string): Promise<void> }
-  retentionHours: number
-  batchSize: number
-}): Promise<AttachmentCleanupResult> {
-  const { logger, queryFn, transactionFn, storage, retentionHours, batchSize } = input
-  try {
-    const rows = await queryFn<GuardedAttachmentCleanupRow>(
-      `SELECT id, sheet_id, storage_file_id, storage_path
-         FROM multitable_attachments
-        WHERE record_id IS NULL
-          AND deleted_at IS NULL
-          AND created_at < now() - make_interval(hours => $1)
-        ORDER BY created_at ASC
-        LIMIT $2`,
-      [retentionHours, batchSize],
-    )
-
-    let deleted = 0
-    let skipped = 0
-    for (const row of rows.rows) {
-      const claimed = await claimOrphanAttachmentForPurge(transactionFn, row)
-      if (!claimed) {
-        skipped += 1
-        continue
-      }
-      try {
-        await storage.delete(String(claimed.storage_file_id), String(claimed.storage_path))
-      } catch (error) {
-        if (!isMissingStorageFile(error)) {
-          skipped += 1
-          logger.warn('MULTITABLE_ATTACHMENT_STORAGE_DELETE_FAILED')
-          continue
-        }
-      }
-      if (!await stampClaimedAttachmentPurge(queryFn, claimed.id, claimed.storage_path)) {
-        skipped += 1
-        continue
-      }
-      deleted += 1
-    }
-
-    if (deleted > 0 || skipped > 0) {
-      logger.info(`Multitable attachment cleanup processed ${rows.rows.length} row(s), deleted=${deleted}, skipped=${skipped}`)
-    }
-    return { inspected: rows.rows.length, deleted, skipped }
   } catch (error) {
     if (isDatabaseSchemaError(error)) {
       logger.warn('Multitable attachment cleanup skipped: multitable_attachments not ready', error as Error)

@@ -71,17 +71,25 @@ export type MetaCoreLabelKey =
   //     opens the record inspector — distinct from grid.expandRow above, which toggles the
   //     pre-existing inline row-detail preview and is unrelated to the inspector panel.
   | 'grid.openRecord'
+  | 'grid.contextComments' | 'grid.contextCopyCell' | 'grid.contextCopyRange'
+  | 'grid.contextEditCell' | 'grid.contextPaste' | 'grid.contextPasteRange'
+  | 'grid.contextRowsCopied' | 'grid.contextRowsCopiedText' | 'grid.contextRowsCopiedInApp' | 'grid.contextRowsNotPasted'
+  | 'grid.contextCopied' | 'grid.contextClipboardError' | 'grid.contextClipboardEmpty'
+  | 'grid.contextCopyPending' | 'grid.contextCopyUncertain'
+  | 'grid.contextPasteShortcut' | 'grid.contextTargetChanged' | 'grid.contextPasteInvalid'
   // --- Record locking (design #2278 follow-up) ---
   | 'grid.lockRow' | 'grid.unlockRow' | 'grid.lockedIndicator'
   | 'grid.errorLockRow' | 'grid.errorUnlockRow'
   | 'grid.prev' | 'grid.next' | 'grid.loading'
   | 'grid.pageSize' | 'grid.pageSizeAria'
   | 'grid.jumpToRow' | 'grid.jumpToRowAria' | 'grid.jumpToRowGo'
+  | 'grid.jumpToLastRow' | 'grid.jumpToLastRowTitle' | 'grid.lastPageCollapsed'
   | 'grid.errorLoadViewData'
   | 'grid.errorEditRowBlocked' | 'grid.errorDeleteRowBlocked'
   | 'grid.errorContextRequired'
-  | 'grid.errorCreateRecord' | 'grid.errorDeleteRecord' | 'grid.errorDuplicateRecord'
+  | 'grid.copyUnconfirmed' | 'grid.errorCreateRecord' | 'grid.errorDeleteRecord' | 'grid.errorDuplicateRecord'
   | 'grid.errorCellUpdatedElsewhere' | 'grid.errorPatchCell' | 'grid.errorSessionChanged'
+  | 'grid.errorReplayChangedElsewhere' | 'grid.errorReplayNotDone'
   | 'grid.errorRecordVersionUnavailable' | 'grid.errorPatchFailed'
   // --- MetaCellEditor static (T3A2) ---
   | 'cell.editing'
@@ -110,6 +118,7 @@ export type MetaCoreLabelKey =
   // --- Realtime record documents ---
   | 'yjs.clientOutdated'
   | 'yjs.recordLocked'
+  | 'yjs.invalidChange'
 
 const META_CORE_LABELS: Record<MetaCoreLabelKey, { en: string; zh: string }> = {
   'presence.collaboratingNow': { en: 'Collaborating now', zh: '正在协作' },
@@ -221,7 +230,7 @@ const META_CORE_LABELS: Record<MetaCoreLabelKey, { en: string; zh: string }> = {
   'grid.noRecordsTitle': { en: 'No records yet', zh: '暂无记录' },
   // Empty hint is split so the inline <strong>+ New Record</strong> emphasis
   // is preserved while the surrounding sentence is localized (MD §5.5 note).
-  'grid.noRecordsHintPrefix': { en: 'Click', zh: '点击' },
+  'grid.noRecordsHintPrefix': { en: 'Below, click', zh: '点击下方的' },
   'grid.noRecordsHintAction': { en: '+ New Record', zh: '+ 新建记录' },
   'grid.noRecordsHintSuffix': { en: 'to add your first row', zh: '添加第一行' },
   'grid.addRecordInline': { en: 'New record', zh: '新建记录' },
@@ -235,6 +244,33 @@ const META_CORE_LABELS: Record<MetaCoreLabelKey, { en: string; zh: string }> = {
   'grid.collapseRow': { en: 'Collapse row', zh: '收起行' },
   'grid.expandRow': { en: 'Expand row', zh: '展开行' },
   'grid.openRecord': { en: 'Open record', zh: '打开记录' },
+  'grid.contextComments': { en: 'Open comments', zh: '打开评论' },
+  'grid.contextCopyCell': { en: 'Copy cell', zh: '复制单元格' },
+  'grid.contextCopyRange': { en: 'Copy range', zh: '复制选区' },
+  'grid.contextEditCell': { en: 'Edit cell', zh: '编辑单元格' },
+  'grid.contextPaste': { en: 'Paste', zh: '粘贴' },
+  'grid.contextPasteRange': { en: 'Paste into range', zh: '粘贴到选区' },
+  'grid.contextRowsCopied': {
+    en: 'Rows copied. Right-click a row’s checkbox or number and choose "Paste as new rows", or paste into a spreadsheet.',
+    zh: '已复制整行。在行首的选择框或行号上右键选「粘贴为新行」，也可以直接粘贴到 Excel。',
+  },
+  'grid.contextRowsCopiedText': { en: 'Rows copied. Paste them into a spreadsheet.', zh: '已复制整行，可粘贴到 Excel。' },
+  'grid.contextRowsCopiedInApp': {
+    en: 'Rows copied for this sheet. Right-click a row’s checkbox or number and choose "Paste as new rows".',
+    zh: '已复制整行，可在本表行首的选择框或行号上右键选「粘贴为新行」。浏览器未允许写入系统剪贴板，不能粘贴到 Excel。',
+  },
+  'grid.contextRowsNotPasted': {
+    en: 'The clipboard holds whole rows and they cannot be added here, so nothing was changed.',
+    zh: '剪贴板里是整行，这里不能新增行，内容没有改动。',
+  },
+  'grid.contextCopied': { en: 'Cell copied.', zh: '已复制单元格。' },
+  'grid.contextCopyPending': { en: 'Copy in progress. Wait for it to finish before pasting.', zh: '正在复制，请等待复制完成后再粘贴。' },
+  'grid.contextCopyUncertain': { en: 'Clipboard contents could not be confirmed. Copy again before pasting.', zh: '无法确认剪贴板内容，请重新复制后再粘贴。' },
+  'grid.contextClipboardError': { en: 'Could not copy to the clipboard.', zh: '无法复制到剪贴板。' },
+  'grid.contextClipboardEmpty': { en: 'The clipboard has no text to paste.', zh: '剪贴板没有可粘贴的文字。' },
+  'grid.contextPasteShortcut': { en: 'Press Ctrl+V (⌘V on Mac) to paste here.', zh: '请按 Ctrl+V（Mac 为 ⌘V）粘贴。' },
+  'grid.contextTargetChanged': { en: 'The cell changed. Select it again to paste.', zh: '目标单元格已变化，请重新选择后粘贴。' },
+  'grid.contextPasteInvalid': { en: 'This value cannot be pasted into the field.', zh: '该值无法粘贴到此字段。' },
   'grid.lockRow': { en: 'Lock row', zh: '锁定此行' },
   'grid.unlockRow': { en: 'Unlock row', zh: '解锁此行' },
   'grid.lockedIndicator': { en: 'Row is locked', zh: '该行已锁定' },
@@ -248,6 +284,9 @@ const META_CORE_LABELS: Record<MetaCoreLabelKey, { en: string; zh: string }> = {
   'grid.jumpToRow': { en: 'Go to row', zh: '跳转到第' },
   'grid.jumpToRowAria': { en: 'Row number to go to', zh: '要跳转到的行号' },
   'grid.jumpToRowGo': { en: 'Go', zh: '前往' },
+  'grid.jumpToLastRow': { en: 'Last row', zh: '末行' },
+  'grid.jumpToLastRowTitle': { en: 'Go to the last visible row on the final page', zh: '跳转到末页最后一条可见记录' },
+  'grid.lastPageCollapsed': { en: 'Expand a group on the last page to see its rows.', zh: '末页分组已全部折叠，请先展开分组。' },
   'grid.loading': { en: 'Loading data', zh: '正在加载数据' },
   // Frontend-owned composable fallbacks. Backend/user messages still win via `e.message ?? fallback`.
   'grid.errorLoadViewData': { en: 'Failed to load view data', zh: '加载视图数据失败' },
@@ -260,6 +299,10 @@ const META_CORE_LABELS: Record<MetaCoreLabelKey, { en: string; zh: string }> = {
     zh: '该行不允许删除记录。',
   },
   'grid.errorContextRequired': { en: 'sheetId or viewId is required', zh: '需要 sheetId 或 viewId' },
+  'grid.copyUnconfirmed': {
+    en: 'It is not certain whether the row was added. Check the sheet before copying it again.',
+    zh: '不确定这一行是否已新增，请先在表中核对，避免重复。',
+  },
   'grid.errorCreateRecord': { en: 'Failed to create record', zh: '创建记录失败' },
   'grid.errorDeleteRecord': { en: 'Failed to delete record', zh: '删除记录失败' },
   'grid.errorDuplicateRecord': { en: 'Failed to duplicate record', zh: '复制记录失败' },
@@ -269,6 +312,15 @@ const META_CORE_LABELS: Record<MetaCoreLabelKey, { en: string; zh: string }> = {
   },
   'grid.errorPatchCell': { en: 'Failed to patch cell', zh: '更新单元格失败' },
   'grid.errorSessionChanged': { en: 'You switched accounts, so this change was not saved. Refresh the page and try again.', zh: '账号已切换，这次修改没有保存。请刷新页面后再改。' },
+  // An undo or redo that was not applied (the grid's `onHistoryReplayFailed`).
+  'grid.errorReplayChangedElsewhere': {
+    en: 'This record changed after your edit. To avoid overwriting newer data, this step was not applied and was removed from the undo history.',
+    zh: '这条记录在您编辑之后又有改动。为避免覆盖较新的内容，这一步没有执行，并已从撤销记录中移除。',
+  },
+  'grid.errorReplayNotDone': {
+    en: 'This step could not be completed and was removed from the undo history.',
+    zh: '这一步未能执行，并已从撤销记录中移除。',
+  },
   'grid.errorRecordVersionUnavailable': {
     en: 'The latest record version is not available on this page anymore.',
     zh: '此页面已无法获取该记录的最新版本。',
@@ -283,6 +335,7 @@ const META_CORE_LABELS: Record<MetaCoreLabelKey, { en: string; zh: string }> = {
   // Used by useYjsDocument.ts when the server refuses a subscription as CLIENT_OUTDATED: the page
   // was loaded before the server was updated.
   'yjs.clientOutdated': { en: 'This page is out of date. Refresh it to edit together in real time.', zh: '页面版本已过期，请刷新页面后再使用实时协作编辑。' },
+  'yjs.invalidChange': { en: 'This change was not saved. Reopen the record.', zh: '本次修改未保存，请重新打开记录。' },
   'yjs.recordLocked': { en: 'This record is locked. Only the person who locked it and its creator can edit it.', zh: '该记录已锁定，只有加锁人和创建人可以编辑。' },
 
   // MetaCellEditor (T3A2): shallow chrome inside the grid cell editor.
@@ -353,6 +406,24 @@ export function jumpToRowSuffix(isZh: boolean): string {
 export function jumpToRowTotal(n: number, isZh: boolean): string {
   if (isZh) return `共 ${n} 行`
   return `${n} row${n === 1 ? '' : 's'} in total`
+}
+
+// Row context menu. The counts are the rows the command covers.
+export function copyRowsLabel(n: number, isZh: boolean): string {
+  if (n > 1) return isZh ? `复制选中的 ${n} 行` : `Copy selected rows (${n})`
+  return isZh ? '复制此行' : 'Copy row'
+}
+export function copyAsNewRowsLabel(n: number, isZh: boolean): string {
+  return isZh ? `复制为新行（${n} 行）` : `Copy as new rows (${n})`
+}
+export function pasteRowsLabel(n: number, isZh: boolean): string {
+  return isZh ? `粘贴为新行（${n} 行）` : `Paste as new rows (${n})`
+}
+/** `selected` above `n`: some ticked rows cannot be deleted, so 「此行」 could name a row that stays. */
+export function deleteRowsLabel(n: number, isZh: boolean, selected = n): string {
+  if (selected > n) return isZh ? `删除选中行里可删除的 ${n} 行` : `Delete the deletable selected rows (${n} of ${selected})`
+  if (n > 1) return isZh ? `删除选中的 ${n} 行` : `Delete selected rows (${n})`
+  return isZh ? '删除此行' : 'Delete row'
 }
 
 // selectedCount: bulk-bar count. en "selected" does not inflect; zh uses 条.

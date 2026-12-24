@@ -572,8 +572,9 @@ test('every dry-run status the server can answer has a named branch', async () =
   const bodyOf = (name) => {
     const start = source.indexOf(`function ${name}(`)
     assert.ok(start > 0, `${name} in the table-actions source`)
-    const end = source.indexOf('\nfunction ', start + 1)
-    return source.slice(start, end > start ? end : undefined)
+    const end = source.indexOf('\n}', start + 1)
+    assert.ok(end > start, `${name} closing brace`)
+    return source.slice(start, end)
   }
   const live = new Set()
   for (const name of ['dryRunStatus', 'withReviewStatus']) {
@@ -582,8 +583,13 @@ test('every dry-run status the server can answer has a named branch', async () =
       if (match[2]) live.add(match[2])
     }
   }
-  const recovery = source.match(/\bstatus: recovery \? '([a-z_]+)'/)
+  // Only count the status that flows into the public preview, including the review overlay.
+  const preview = bodyOf('dryRunStockPreparationAction')
+  const recovery = preview.match(/^  const status = recovery \? '([a-z_]+)' : withReviewStatus\(dryRunStatus\(dryRun, refreshOutcome\), review\)$/m)
   assert.ok(recovery, 'the preview answer\'s recovery status')
+  const answer = preview.slice(recovery.index + recovery[0].length)
+  assert.match(answer, /^  return \{\n    action: publicActionMetadata\(action\),\n    status,\n/m, 'return the computed status')
+  assert.doesNotMatch(answer, /^    status\s*:/m, 'do not override the computed status')
   live.add(recovery[1])
   const expected = {
     ready: 'applied',

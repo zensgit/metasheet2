@@ -740,6 +740,22 @@ const WRITE_PORTS: Record<PortId, Port> = {
             'Enforced, not asserted in prose: see the attendance smoke test below.',
         },
       ],
+      'multitable/stock-preparation-selected-reduction.ts': [
+        {
+          disposition: 'EXEMPT',
+          reason:
+            'A PLM system correction, authorized by the live puller and verified against both desks. Only the ' +
+            'canonical, human-locked plm_system totalQuantity can change, under the lease and exact row version.',
+        },
+      ],
+      'multitable/stock-preparation-selected-archive.ts': [
+        {
+          disposition: 'EXEMPT',
+          reason:
+            'The admin-only archive unit of work updates the internal project pointer on the registered ' +
+            'project sheet with its expected version. This port cannot patch a selected project data row.',
+        },
+      ],
       'index.ts': [
         {
           disposition: 'UNGATED_CHARACTERIZED',
@@ -773,6 +789,22 @@ const WRITE_PORTS: Record<PortId, Port> = {
     member: 'createRecord',
     scan: { mode: 'importBinding', module: RECORDS_MODULE, needle: 'createRecord' },
     sites: {
+      'multitable/stock-preparation-selected-append.ts': [
+        {
+          disposition: 'EXEMPT',
+          reason:
+            'The live puller authorizes a PLM import. The system creates only canonical plm_system cells ' +
+            'whose schema and human write locks are verified under the registered project lease.',
+        },
+      ],
+      'multitable/stock-preparation-selected-archive.ts': [
+        {
+          disposition: 'EXEMPT',
+          reason:
+            'The admin-only archive writer persists system snapshots, lines, runs and project metadata ' +
+            'only inside the locked unit of work for the four plugin-owned archive sheets.',
+        },
+      ],
       'index.ts': [
         {
           disposition: 'UNGATED_CHARACTERIZED',
@@ -1009,6 +1041,138 @@ describe('W1-3 GW7 — durable structural guard: every record write port is enum
   })
 
   // ── THE SMOKE LAYER: the dispositions that point AWAY from the call site must still hold ────────
+  // The actor grants permission to run a system operation. The actor is not the editor of the
+  // destination cells. permission-derivation.ts deliberately makes humanWriteLock read-only for
+  // people, including admins. A pull grant alone must never authorize arbitrary field edits.
+  describe('selected PLM system writes', () => {
+    const host = read('services/integration-selected-append-context.ts')
+    const archive = read('multitable/stock-preparation-selected-archive.ts')
+    function inOrder(source: string, ...steps: string[]) {
+      const code = source.replace(/^\s*\/\/.*$/gm, '').replace(/\s+/g, ' ')
+      let offset = 0
+      for (const step of steps) {
+        const index = code.indexOf(step, offset)
+        expect(index, 'missing or out of order: ' + step).toBeGreaterThanOrEqual(offset)
+        offset = index + step.length
+      }
+    }
+
+    test('the private host requires live tenant membership and limits archival to administrators', () => {
+      inOrder(host,
+        'async function authorizeSelectedDispatch(',
+        'const user = await readStrictPrincipal(query, actorId)',
+        "if (!user || user.id !== actorId || user.role === 'disabled') return false",
+        'WHERE user_id = $1 AND org_id = $2 AND is_active = TRUE FOR SHARE',
+        'if (membership.rows.length !== 1) return false',
+        'if (await hasLiveRbacAdmin(query, actorId)) return true',
+        "if (permissions.includes('integration:admin')) return true",
+        'if (archive) return false',
+        "return permissions.includes('stock-prep:admin') || ['stock-prep:read', 'stock-prep:operate', 'stock-prep:pull'].every(code => permissions.includes(code))",
+        'createIntegrationSelectedAppendContext(pluginName, host, authorizeSelectedDispatch)',
+      )
+      inOrder(host,
+        'runArchiveWithin<T>(',
+        "if (process.env.MULTITABLE_STOCK_PREP_TABLE_ACTION_MVP_PERSIST_ENABLED !== 'true' || !await authorizeSelectedDispatch(query, scope, true)) refuse('NOT_ALLOWED')",
+        'await check() const result = await runSelectedArchiveWithin(query, scope, operation) await check()',
+      )
+    })
+
+    test('append creates only system-owned PLM cells after validating the exact payload and live schema', () => {
+      const append = read('multitable/stock-preparation-selected-append.ts')
+      inOrder(append,
+        'assertStockPreparationReplacementFence(input.sheetId, writeFence)',
+        '!Object.keys(map).every(key => columns.some(col => col === key))',
+        'fields.length !== new Set(fields).size || fields.length !== Object.keys(data).length',
+        "!fields.every(id => text(id) && Object.hasOwn(data, id))) refuse('INVALID')",
+        'await assertPluginWriteFence(query, input.writeFence)',
+        'await acquireCanonicalSheetFence(query, input.sheetId)',
+        'await assertSheetLiveForUpdate(query, input.sheetId)',
+        'async function lockFields(',
+        'FROM meta_fields WHERE sheet_id = $1 ORDER BY id FOR SHARE',
+        'const id = getObjectFieldId(target.project_id, target.object_id, key)',
+        'input.fieldIdMap[key] !== id',
+        "humanWriteLockKindOfProperty(field.property) !== 'plm_system' || stanza?.ownership !== 'plm_system'",
+        "refuse('SCHEMA_CHANGED')",
+      )
+      inOrder(append,
+        'const input = snapshot(raw)',
+        "await authorize(query, input) !== true) refuse('AUTHORITY_REVOKED')",
+        'const target = await lockTarget(query, input) await checkAuthority() const ids = await lockFields(query, input, target)',
+        'await lockAndCheckRows(query, input, ids)',
+        'const created = await createRecord({ query, sheetId: input.sheetId, data: input.data })',
+        'INSERT INTO public.integration_stock_prep_selected_append_receipt',
+        'await checkAuthority()',
+      )
+    })
+
+    test('reduction patches only the system quantity on the checked row version and rechecks at commit', () => {
+      const reduction = read('multitable/stock-preparation-selected-reduction.ts')
+      inOrder(reduction,
+        'assertStockPreparationReplacementFence(b.sheetId, writeFence)',
+        "const qty = fields.find(f => f.id === field('totalQuantity'))",
+        "humanWriteLockKindOfProperty(qty.property) !== 'plm_system'",
+        "property.ownership !== 'plm_system') conflict()",
+        'm.version !== a.recordVersion || m.created_by !== null',
+        '(m.locked && a.reduceBy > 0)) conflict()',
+        'await assertPluginWriteFence(query, writeFence)',
+        'await lockDecision(query, request, target)',
+        'await acquireCanonicalSheetFence(query, r.sheetId)',
+        'await assertSheetLiveForUpdate(query, r.sheetId)',
+        'await checkAuthority(query, r, authorize)',
+        'await lockRows(query, r, target, line)',
+        'await verifyMembership(query, r, original)',
+        'await verifyEvidence(query, request, protectedRows)',
+        'await checkAuthority(query, r, authorize)',
+        "const quantity = target.field('totalQuantity')",
+        'if (a.reduceBy === 0) continue const changes = { [quantity]: a.afterQuantity }',
+        'const updated = await patchRecord({ query, sheetId: r.sheetId, recordId: a.recordId, expectedVersion: a.recordVersion, changes })',
+        'INSERT INTO public.integration_stock_prep_selected_reduction_receipt',
+        'await checkAuthority(query, r, authorize)',
+        'async function verifySelectedReductionCommit(',
+        'await checkAuthority(query, r, authorize)',
+      )
+      inOrder(host, 'if (scope.reduced)', 'await verifySelectedReductionCommit(', 'scope.reduced, authorizeSelectedDispatch)', 'return result')
+      inOrder(host, 'scope.lease !== writeFence', 'await reduceStockPreparationSelectedWithin(query, { ...payload, writeFence }, authorizeSelectedDispatch)', 'scope.reduced = receipt')
+    })
+
+    test('archive opens its private writer only after registration, ownership and unit-of-work locks', () => {
+      inOrder(archive,
+        'generation_token = $2 AND lease_id IS NULL',
+        "const objects = ['bom_snapshot_batch', 'bom_snapshot_line', 'run', 'project']",
+        'const sheets = objects.map(object => getObjectSheetId(project, object))',
+        'const [batchSheet, , , projectSheet] = sheets',
+        "AND status = 'active' FOR SHARE",
+        'if (registration.rows.length !== 1) conflict()',
+        "WHERE r.plugin_name = 'plugin-integration-core' AND r.project_id = $1",
+        'if (ownership.rows.length !== 4 || !sheets.every(',
+        'registered.sheet_id === id && registered.object_id === objects[i]',
+        'createRecord: () => guard(async () => conflict())',
+        'patchRecord: () => guard(async () => conflict())',
+        'const input = validateStockPreparationPersistUnitOfWorkInput(raw)',
+        'input.sheetIds.some(id => !sheets.includes(id))) conflict()',
+        'await validateSheets() await acquireStockPreparationPersistUnitOfWorkLocks(query, input) writing = true',
+        'try { return await persist(Object.freeze(records)) } finally { writing = false }',
+        'if (failed || pending || (batchId && !result)) conflict()',
+        'if (proof.rows.length !== 1) conflict()',
+      )
+    })
+
+    test('archive create rejects writes outside the declared internal sheets', () => {
+      inOrder(archive, 'createRecord: raw => guard(async () => {',
+        "refusePluginWriteFenceOnUnfencedSurface(raw, 'selectedArchive.createRecord')",
+        'if (!writing || !sheets.includes(sheetId)) conflict() return createRecord({ query, sheetId, data })',
+      )
+    })
+
+    test('archive patch is versioned and confined to the internal project sheet', () => {
+      inOrder(archive, 'patchRecord: raw => guard(async () => {',
+        "refusePluginWriteFenceOnUnfencedSurface(raw, 'selectedArchive.patchRecord')",
+        'if (!writing || sheetId !== projectSheet || writeCondition !== undefined) conflict()',
+        'return patchRecord({ query, sheetId, recordId, expectedVersion, changes })',
+      )
+    })
+  })
+
   test('smoke: the Yjs bridge write-input builder (index.ts) textually contains the GATED_BY_CALLER gate the allowlist above relies on', () => {
     const indexTs = read('index.ts')
     expect(indexTs).toContain('loadFieldPermissionScopeMap(')
@@ -1114,7 +1278,10 @@ describe('W1-3 GW7 — durable structural guard: every record write port is enum
     const route = source.split("router.post('/batch-push-context/:instanceId/results'")[1].split('\n  })')[0]
     const [before, guarded] = route.split('const preWriteGuard = async (q: BatchQuery) => {')
     expect(before).toMatch(/const before = await resultAuthority\(req, query, group, \[row\.id\]\)\s+if \(!before\.editable\.includes\(row\.id\)\) denied\(\)/)
-    expect(before).toContain('const changesByRecord = batchResultChanges(row, group.result_fields,')
+    expect(before).toContain('const post = postFor(storedGroup, input.nodeKey, access.userId!)')
+    expect(before).toContain('result_fields: post?.fields ?? effectiveBatchResultFields(storedGroup, input.nodeKey)')
+    expect(before).toContain('const draftFields = post ? post.fields.map(field => ({ ...field, required: false })) : group.result_fields')
+    expect(before).toContain('const changesByRecord = batchResultChanges(row, draftFields,')
     // The recheck must use the transaction query, not the pool query used for the preflight.
     const [guard, writes] = guarded.split('\n          }')
     const authorityLock = guard.indexOf('await lockRecordLinkMultiTargetAuthorityPhasedOnQuery(q,')
@@ -1128,7 +1295,7 @@ describe('W1-3 GW7 — durable structural guard: every record write port is enum
     const checked = guard.slice(recheck, receipt)
     expect(checked).toContain("if (!fresh.editable.includes(row.id) || (!fresh.source.access.isAdminRole && !hasPermission(fresh.source.access.permissions, 'approvals:act'))) denied()")
     expect(checked).toMatch(/recordPermissionScopes\.clear\(\)\s+for \(const \[id, scope\] of fresh\.grants\) recordPermissionScopes\.set\(id, scope\)/)
-    expect(writes).toContain('if (active.independent) await pool.transaction(({ query }) => preWriteGuard(query))')
+    expect(writes).toContain('if (active.independent && !post) await pool.transaction(({ query }) => preWriteGuard(query))')
     expect(writes).toMatch(/else await writer\.patchRecords\(\{[^}]*recordPermissionScopes, changesByRecord, preWriteGuard,/)
   })
 
@@ -1338,6 +1505,8 @@ describe('W1-3 GW7 — durable structural guard: every record write port is enum
         'to the owner in the PR; NOT covered by this lock.',
       'multitable/approval-record-projection-service.ts':
         'OUT OF SCOPE — approval projection INSERTs a system-authored row.',
+      'services/elearning-assignment-results-snapshot.ts':
+        'OUT OF SCOPE — the export checks the entire assignment roster and projects course results into a fixed system-owned sheet.',
       'services/elearning-stats-multitable-projection.ts':
         'OUT OF SCOPE — e-learning stats projection INSERTs a system-authored row.',
     }

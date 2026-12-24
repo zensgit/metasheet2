@@ -167,7 +167,10 @@ async function fakeFetch(path: string, init?: FetchInit): Promise<Response> {
   if (method === 'POST' && pathname === '/api/tasks') return h_.createReply(init?.body)
   if (method === 'GET' && pathname === '/api/tasks') {
     const params = new URLSearchParams(query)
-    return h_.tasksReply(params.get('view'), params.get('status'), params.get('q'))
+    return h_.tasksReply(params.get('view'), params.get('status'), params.get('q'), {
+      cursor: params.get('cursor'),
+      offset: params.get('offset') === null ? null : Number(params.get('offset')),
+    })
   }
   unexpected.push(`${method} ${path}`)
   return jsonResponse(599, {})
@@ -337,7 +340,7 @@ beforeEach(() => {
   h_.apiFetch.mockReset().mockImplementation(fakeFetch)
   h_.loadTasksContext.mockReset().mockResolvedValue({ state: 'ready', orgId: 'org1' })
   h_.notifyTasksChanged.mockReset()
-  h_.createReply.mockReset().mockImplementation(() => jsonResponse(200, { id: 'fresh-task' }))
+  h_.createReply.mockReset().mockImplementation(() => jsonResponse(200, { id: 'fresh-task', version: 1 }))
   h_.getCurrentUserId.mockReset().mockResolvedValue('u1')
   h_.listReply.mockReset().mockImplementation((id: string) => (lists[id] ? jsonResponse(200, lists[id]) : NOT_FOUND()))
   h_.renameReply.mockReset().mockImplementation((id: string, body: string) => {
@@ -2161,9 +2164,12 @@ describe('list page — activity — scoped names', () => {
 // ---------------------------------------------------------------------------------------------
 
 describe('list page — a task picked by title', () => {
+  afterEach(() => { localStorage.removeItem('auth_token') })
   const pause = () => new Promise<void>((resolve) => setTimeout(resolve, 350))
 
   const found = (rows: Array<Record<string, unknown>>, total = rows.length) => jsonResponse(200, { items: rows, total })
+  const cursorFound = (rows: Array<Record<string, unknown>>, nextCursor: string | null, total = rows.length) => jsonResponse(200, { items: rows, total, nextCursor })
+  type SearchPage = { cursor: string | null; offset: number | null }
 
   function taskSearches(): Array<{ view: string | null; status: string | null; q: string | null }> {
     return fetchCalls()
@@ -2171,6 +2177,15 @@ describe('list page — a task picked by title', () => {
       .map(([path]) => {
         const params = new URLSearchParams(path.split('?')[1])
         return { view: params.get('view'), status: params.get('status'), q: params.get('q') }
+      })
+  }
+
+  function taskSearchPages(): Array<{ view: string | null; cursor: string | null; offset: string | null }> {
+    return fetchCalls()
+      .filter(([path, init]) => path.startsWith('/api/tasks?') && (init?.method ?? 'GET') === 'GET')
+      .map(([path]) => {
+        const params = new URLSearchParams(path.split('?')[1])
+        return { view: params.get('view'), cursor: params.get('cursor'), offset: params.get('offset') }
       })
   }
 
@@ -2358,7 +2373,7 @@ describe('list page — a task picked by title', () => {
     expect(itemReads()).toBe(1)
   })
 
-  it('more than 50 rows, or a view read only in part, ask for more of the title', async () => {
+  it('reveals more than 50 buffered rows locally and offers continuation for a partial stream', async () => {
     h_.tasksReply.mockImplementation((view: string, _status: string, q: string) => {
       if (q === 'Many') return view === 'created' ? found(Array.from({ length: 51 }, (_, i) => item(`m${i}`, `Many ${i}`))) : found([])
       return view === 'assigned' ? found([item('t5', 'Cut five')], 120) : found([])
@@ -2367,10 +2382,276 @@ describe('list page — a task picked by title', () => {
     await openTaskPicker(el)
     await searchTasks(el, 'Many')
     expect(shownAll(el, 'task-picker-row')).toHaveLength(50)
-    expect(text(el, 'task-picker-more')).toBe('匹配的任务较多，请输入更完整的标题')
+    const reads = taskSearches().length
+    await click(el, 'task-picker-load-more')
+    expect(shownAll(el, 'task-picker-row')).toHaveLength(51)
+    expect(taskSearches()).toHaveLength(reads)
+    expect(shown(el, 'task-picker-load-more')).toBeNull()
     await searchTasks(el, 'Cut')
     expect(pickerRowIds(el)).toEqual(['t5'])
-    expect(text(el, 'task-picker-more')).toBe('匹配的任务较多，请输入更完整的标题')
+    expect(text(el, 'task-picker-load-more')).toBe('加载更多')
+  })
+
+  it('continues created by cursor and assigned by offset independently, keeping duplicate titles and the choice stable', async () => {
+    h_.tasksReply.mockImplementation((view: string, _status: string, _q: string, page: SearchPage) => {
+      if (view === 'assigned') {
+        const offset = page.offset ?? 0
+        return found([item(`a${offset}`, 'Same')], 3)
+      }
+      if (page.cursor === 'after-c0') return cursorFound([item('c1', 'Same')], 'after-c1', 3)
+      if (page.cursor === 'after-c1') return cursorFound([item('c2', 'Same')], null, 3)
+      return cursorFound([item('c0', 'Same')], 'after-c0', 3)
+    })
+    const el = await mountAt('/task-lists/tl_1')
+    await openTaskPicker(el)
+    await searchTasks(el, 'Same')
+    expect(pickerRowIds(el)).toEqual(['c0', 'a0'])
+    expect(shownAll(el, 'task-picker-id').map((node) => node.textContent)).toEqual(['c0', 'a0'])
+    choose(el, 'c0')
+    await flush()
+    await click(el, 'task-picker-load-more')
+    expect(pickerRowIds(el)).toEqual(['c0', 'a0', 'c1', 'a1'])
+    await click(el, 'task-picker-load-more')
+    expect(pickerRowIds(el)).toEqual(['c0', 'a0', 'c1', 'a1', 'c2', 'a2'])
+    expect(shownAll(el, 'task-picker-id')).toHaveLength(6)
+    expect((must(el, 'task-picker-confirm') as HTMLButtonElement).disabled).toBe(false)
+    expect((el.querySelector('[data-task-id="c0"] input[type="radio"]') as HTMLInputElement).checked).toBe(true)
+    expect(shown(el, 'task-picker-load-more')).toBeNull()
+    expect(taskSearchPages()).toEqual([
+      { view: 'created', cursor: null, offset: null },
+      { view: 'assigned', cursor: null, offset: null },
+      { view: 'created', cursor: 'after-c0', offset: null },
+      { view: 'assigned', cursor: null, offset: '1' },
+      { view: 'created', cursor: 'after-c1', offset: null },
+      { view: 'assigned', cursor: null, offset: '2' },
+    ])
+  })
+
+  it.each([0, 1])('keeps focus in the picker when a remote continuation disables and removes the button (click detail %i)', async (detail) => {
+    const late = deferred<Response>()
+    h_.tasksReply.mockImplementation((view: string, _status: string, _q: string, page: SearchPage) => {
+      if (view === 'assigned') return found([])
+      return page.cursor === 'after-c0' ? late.promise : cursorFound([item('c0', 'Created zero')], 'after-c0', 2)
+    })
+    const el = await mountAt('/task-lists/tl_1')
+    await openTaskPicker(el)
+    await searchTasks(el, 'Task')
+    const loadMore = must(el, 'task-picker-load-more') as HTMLButtonElement
+    loadMore.focus()
+    expect(document.activeElement).toBe(loadMore)
+    loadMore.dispatchEvent(new MouseEvent('click', { bubbles: true, detail }))
+    await flush()
+    expect(loadMore.disabled).toBe(true)
+    expect(document.activeElement).not.toBe(loadMore)
+    expect(must(el, 'task-picker').contains(document.activeElement)).toBe(true)
+    late.resolve(cursorFound([item('c1', 'Created one')], null, 2))
+    await flush()
+    expect(pickerRowIds(el)).toEqual(['c0', 'c1'])
+    expect(shown(el, 'task-picker-load-more')).toBeNull()
+    expect(must(el, 'task-picker').contains(document.activeElement)).toBe(true)
+  })
+
+  it('deduplicates and excludes ids across streams and pages by raw offsets', async () => {
+    h_.tasksReply.mockImplementation((view: string, _status: string, _q: string, page: SearchPage) => {
+      if (view === 'created') {
+        return page.cursor === 'more-created'
+          ? cursorFound([item('t2', 'Excluded'), item('c0', 'Duplicate'), item('c1', 'Created one')], null, 4)
+          : cursorFound([item('t1', 'Excluded'), item('c0', 'Duplicate')], 'more-created', 4)
+      }
+      return page.offset === 1
+        ? found([item('a0', 'Duplicate assigned'), item('a1', 'Assigned one')], 2)
+        : found([item('a0', 'Duplicate assigned')], 2)
+    })
+    const el = await mountAt('/task-lists/tl_1')
+    await openTaskPicker(el)
+    await searchTasks(el, 'Task')
+    expect(pickerRowIds(el)).toEqual(['c0', 'a0'])
+    await click(el, 'task-picker-load-more')
+    expect(pickerRowIds(el)).toEqual(['c0', 'a0', 'c1', 'a1'])
+    expect(taskSearchPages().slice(2)).toEqual([
+      { view: 'created', cursor: 'more-created', offset: null },
+      { view: 'assigned', cursor: null, offset: '1' },
+    ])
+  })
+
+  it('offers the next server page when every loaded row is excluded', async () => {
+    h_.tasksReply.mockImplementation((view: string, _status: string, _q: string, page: SearchPage) => {
+      if (view === 'assigned') return found([])
+      return page.cursor === 'after-excluded'
+        ? cursorFound(Array.from({ length: 51 }, (_, index) => item(`c${index}`, `Visible ${index}`)), null)
+        : cursorFound([item('t1', 'Excluded')], 'after-excluded')
+    })
+    const el = await mountAt('/task-lists/tl_1')
+    await openTaskPicker(el)
+    await searchTasks(el, 'Task')
+    expect(pickerRowIds(el)).toEqual([])
+    must(el, 'task-picker-empty')
+    await click(el, 'task-picker-load-more')
+    expect(shownAll(el, 'task-picker-row')).toHaveLength(50)
+    await click(el, 'task-picker-load-more')
+    expect(shownAll(el, 'task-picker-row')).toHaveLength(51)
+    expect(shown(el, 'task-picker-load-more')).toBeNull()
+  })
+
+  it.each(['cursor', 'offset'] as const)('stops a %s stream after an empty page even if its metadata promises more', async (mode) => {
+    h_.tasksReply.mockImplementation((view: string, _status: string, _q: string, page: SearchPage) => {
+      if (view === 'assigned') return found([])
+      if (mode === 'cursor') {
+        return page.cursor === 'after-c0' ? cursorFound([], 'after-empty', 2) : cursorFound([item('c0', 'Created')], 'after-c0', 2)
+      }
+      return page.offset === 1 ? found([], 2) : found([item('c0', 'Created')], 2)
+    })
+    const el = await mountAt('/task-lists/tl_1')
+    await openTaskPicker(el)
+    await searchTasks(el, 'Task')
+    await click(el, 'task-picker-load-more')
+    expect(pickerRowIds(el)).toEqual(['c0'])
+    expect(shown(el, 'task-picker-load-more')).toBeNull()
+    expect(taskSearchPages()).toHaveLength(3)
+  })
+
+  it('stops a cursor stream whose next page closes an A-B-A cycle', async () => {
+    h_.tasksReply.mockImplementation((view: string, _status: string, _q: string, page: SearchPage) => {
+      if (view === 'assigned') return found([])
+      if (page.cursor === 'A') return cursorFound([item('c1', 'Created one')], 'B', 4)
+      if (page.cursor === 'B') return cursorFound([item('c2', 'Created two')], 'A', 4)
+      return cursorFound([item('c0', 'Created zero')], 'A', 4)
+    })
+    const el = await mountAt('/task-lists/tl_1')
+    await openTaskPicker(el)
+    await searchTasks(el, 'Task')
+    await click(el, 'task-picker-load-more')
+    await click(el, 'task-picker-load-more')
+    expect(pickerRowIds(el)).toEqual(['c0', 'c1', 'c2'])
+    expect(shown(el, 'task-picker-load-more')).toBeNull()
+    expect(taskSearchPages().filter((call) => call.view === 'created').map((call) => call.cursor)).toEqual([null, 'A', 'B'])
+  })
+
+  it('keeps rows and the choice after a transient page failure and retries the same cursor', async () => {
+    let continuation = 0
+    h_.tasksReply.mockImplementation((view: string, _status: string, _q: string, page: SearchPage) => {
+      if (view === 'assigned') return found([])
+      if (page.cursor === 'after-c0') {
+        continuation += 1
+        return continuation === 1 ? jsonResponse(500, {}) : cursorFound([item('c1', 'Created one')], null, 2)
+      }
+      return cursorFound([item('c0', 'Created zero')], 'after-c0', 2)
+    })
+    const el = await mountAt('/task-lists/tl_1')
+    await openTaskPicker(el)
+    await searchTasks(el, 'Task')
+    choose(el, 'c0')
+    await flush()
+    await click(el, 'task-picker-load-more')
+    expect(pickerRowIds(el)).toEqual(['c0'])
+    expect(text(el, 'task-picker-load-more-error')).toBe('加载任务失败，请稍后重试')
+    expect(disabled(el, 'task-picker-confirm')).toBe(false)
+    await click(el, 'task-picker-load-more')
+    expect(pickerRowIds(el)).toEqual(['c0', 'c1'])
+    expect(disabled(el, 'task-picker-confirm')).toBe(false)
+    expect(taskSearchPages().filter((call) => call.view === 'created').map((call) => call.cursor)).toEqual([null, 'after-c0', 'after-c0'])
+  })
+
+  it.each([
+    [401, 500, '您没有权限修改此任务'],
+    [404, 403, '您没有权限修改此任务'],
+    [500, 404, '加载任务失败，请稍后重试'],
+    ['org_missing', 500, '请先选择一个组织后再查看任务'],
+    ['predicate_error', 500, '加载任务失败，请稍后重试'],
+  ] as const)('clears all rows and the choice when continuation answers %s and %s', async (createdStatus, assignedStatus, copy) => {
+    h_.tasksReply.mockImplementation((view: string, _status: string, _q: string, page: SearchPage) => {
+      if (view === 'created') {
+        if (page.cursor !== 'after-c0') return cursorFound([item('c0', 'Created zero')], 'after-c0', 2)
+        return typeof createdStatus === 'number'
+          ? jsonResponse(createdStatus, {})
+          : jsonResponse(200, { degraded: true, reason: createdStatus, items: [], total: 0 })
+      }
+      return page.offset === 1 ? jsonResponse(assignedStatus, {}) : found([item('a0', 'Assigned zero')], 2)
+    })
+    const el = await mountAt('/task-lists/tl_1')
+    await openTaskPicker(el)
+    await searchTasks(el, 'Task')
+    choose(el, 'c0')
+    await flush()
+    await click(el, 'task-picker-load-more')
+    expect(text(el, 'task-picker-error')).toBe(copy)
+    expect(pickerRowIds(el)).toEqual([])
+    expect(shown(el, 'task-picker-load-more')).toBeNull()
+    expect(shown(el, 'task-picker-load-more-error')).toBeNull()
+    expect(disabled(el, 'task-picker-confirm')).toBe(true)
+  })
+
+  it('clears the rows and choice as soon as one continuation is denied, before the other stream settles', async () => {
+    const assignedContinuation = deferred<Response>()
+    h_.tasksReply.mockImplementation((view: string, _status: string, _q: string, page: SearchPage) => {
+      if (view === 'created') {
+        return page.cursor === 'after-c0'
+          ? jsonResponse(403, { error: 'Insufficient permissions' })
+          : cursorFound([item('c0', 'Created zero')], 'after-c0', 2)
+      }
+      return page.offset === 1 ? assignedContinuation.promise : found([item('a0', 'Assigned zero')], 2)
+    })
+    const el = await mountAt('/task-lists/tl_1')
+    await openTaskPicker(el)
+    await searchTasks(el, 'Task')
+    choose(el, 'c0')
+    await flush()
+    expect(disabled(el, 'task-picker-confirm')).toBe(false)
+    await click(el, 'task-picker-load-more')
+    expect(taskSearchPages().slice(2)).toEqual([
+      { view: 'created', cursor: 'after-c0', offset: null },
+      { view: 'assigned', cursor: null, offset: '1' },
+    ])
+    await click(el, 'task-picker-confirm')
+    expect(requests('POST', '/api/task-lists/tl_1/items')).toHaveLength(0)
+    expect(text(el, 'task-picker-error')).toBe('您没有权限修改此任务')
+    expect(pickerRowIds(el)).toEqual([])
+    expect(disabled(el, 'task-picker-confirm')).toBe(true)
+    assignedContinuation.resolve(found([item('a1', 'Assigned one')], 2))
+    await flush()
+    expect(text(el, 'task-picker-error')).toBe('您没有权限修改此任务')
+    expect(pickerRowIds(el)).toEqual([])
+    expect(shown(el, 'task-picker-load-more')).toBeNull()
+    expect(shown(el, 'task-picker-load-more-error')).toBeNull()
+    expect(disabled(el, 'task-picker-confirm')).toBe(true)
+  })
+
+  it('a late continuation denial cannot clear the new query or its choice', async () => {
+    const late = deferred<Response>()
+    h_.tasksReply.mockImplementation((view: string, _status: string, query: string, page: SearchPage) => {
+      if (view === 'assigned') return found([])
+      if (query === 'Fresh') return found([item('fresh', 'Fresh')])
+      return page.cursor === 'after-c0' ? late.promise : cursorFound([item('c0', 'Created zero')], 'after-c0', 2)
+    })
+    const el = await mountAt('/task-lists/tl_1')
+    await openTaskPicker(el)
+    await searchTasks(el, 'Created')
+    await click(el, 'task-picker-load-more')
+    await searchTasks(el, 'Fresh')
+    choose(el, 'fresh')
+    late.resolve(jsonResponse(403, {}))
+    await flush()
+    expect(pickerRowIds(el)).toEqual(['fresh'])
+    expect(disabled(el, 'task-picker-confirm')).toBe(false)
+  })
+
+  it.each(['switch', 'logout'] as const)('drops a late continuation after a silent account %s', async (change) => {
+    localStorage.setItem('auth_token', 'picker-reader-a')
+    const late = deferred<Response>()
+    h_.tasksReply.mockImplementation((view: string, _status: string, _q: string, page: SearchPage) => {
+      if (view === 'assigned') return found([])
+      return page.cursor === 'after-c0' ? late.promise : cursorFound([item('c0', 'Old account')], 'after-c0', 2)
+    })
+    const el = await mountAt('/task-lists/tl_1')
+    await openTaskPicker(el)
+    await searchTasks(el, 'Task')
+    await click(el, 'task-picker-load-more')
+    if (change === 'switch') localStorage.setItem('auth_token', 'picker-reader-b')
+    else localStorage.removeItem('auth_token')
+    late.resolve(cursorFound([item('c1', 'Denied late title')], null, 2))
+    await flush()
+    await expectFreshPickerWithoutAdd(el)
+    expect(shown(el, 'tasks-list-detail-add-task-error')).toBeNull()
   })
 
   it('a route edge closes the picker, folds the form, and an answer for the old list is not shown', async () => {
@@ -2492,7 +2773,8 @@ describe('list page — a task picked by title', () => {
 describe('creating a task in the current list', () => {
   const titleInput = (el: HTMLElement) => must(el, 'list-create-title') as HTMLInputElement
   const writeBodies = () => writes().map(([path, init]) => [path, JSON.parse(init?.body ?? '{}')])
-  const createWrite = ['/api/tasks', { title: 'Plan' }]
+  const CREATE_KEY = /^[0-9a-f-]{36}$/
+  const createWrite = ['/api/tasks', { title: 'Plan', createKey: expect.stringMatching(CREATE_KEY) }]
   const addWrite = ['/api/task-lists/tl_1/items', { taskId: 'fresh-task' }]
   const createdNotAdded = '任务已创建，但没有加入这个清单。'
   const retryHowToContinue = '操作失败，请稍后重试'
@@ -2544,7 +2826,7 @@ describe('creating a task in the current list', () => {
     expect(writeBodies()).toEqual([createWrite])
     expect(titleInput(el).disabled).toBe(true)
     expect(disabled(el, 'tasks-list-detail-pick-task')).toBe(true)
-    create.resolve(jsonResponse(200, { id: 'fresh-task' }))
+    create.resolve(jsonResponse(200, { id: 'fresh-task', version: 1 }))
     await flush()
     expect(writeBodies()).toEqual([createWrite, addWrite])
     expect(h_.notifyTasksChanged).toHaveBeenCalledTimes(1)
@@ -2663,7 +2945,7 @@ describe('creating a task in the current list', () => {
     await typeInto(el, 'list-create-title', 'Revised')
     expect(shown(el, 'list-create-message')).toBeNull()
     await click(el, 'list-create-submit')
-    expect(writeBodies()).toEqual([createWrite, ['/api/tasks', { title: 'Revised' }], addWrite])
+    expect(writeBodies()).toEqual([createWrite, ['/api/tasks', { title: 'Revised', createKey: expect.stringMatching(CREATE_KEY) }], addWrite])
   })
 
   it.each([
@@ -2683,7 +2965,7 @@ describe('creating a task in the current list', () => {
     await start(el)
     expect(shown(el, 'tasks-list-detail-add-task-error')).toBeNull()
     expect(shown(el, 'tasks-list-detail-banner')).toBeNull()
-    create.resolve(jsonResponse(200, { id: 'fresh-task' }))
+    create.resolve(jsonResponse(200, { id: 'fresh-task', version: 1 }))
     await flush()
     expect(text(el, 'tasks-list-detail-banner')).toBe(copy)
     expectRetryOffer(el)
@@ -2745,13 +3027,13 @@ describe('creating a task in the current list', () => {
     expect(writeBodies()).toEqual([createWrite, addWrite])
     expect(h_.notifyTasksChanged).toHaveBeenCalledTimes(1)
     expect(itemRows(el).map(([id]) => id)).toEqual(['t1', 't2'])
-    h_.createReply.mockResolvedValueOnce(jsonResponse(200, { id: 'next-task' }))
+    h_.createReply.mockResolvedValueOnce(jsonResponse(200, { id: 'next-task', version: 1 }))
     await typeInto(el, 'list-create-title', 'Next')
     await submit(el, 'list-create-form')
     expect(writeBodies()).toEqual([
       createWrite,
       addWrite,
-      ['/api/tasks', { title: 'Next' }],
+      ['/api/tasks', { title: 'Next', createKey: expect.stringMatching(CREATE_KEY) }],
       ['/api/task-lists/tl_1/items', { taskId: 'next-task' }],
     ])
     expect(writes().filter(([, init]) => init?.method === 'DELETE')).toEqual([])
@@ -2771,13 +3053,13 @@ describe('creating a task in the current list', () => {
   })
 
   it('the retry links the trimmed title to the created task', async () => {
-    h_.createReply.mockResolvedValueOnce(jsonResponse(200, { id: 'task_kept' }))
+    h_.createReply.mockResolvedValueOnce(jsonResponse(200, { id: 'task_kept', version: 1 }))
     h_.addItemReply.mockResolvedValueOnce(jsonResponse(422, { error: { code: 'INVALID_TASK' } }))
     const el = await mountAt('/task-lists/tl_1')
     await typeInto(el, 'list-create-title', '  Alpha Beta  ')
     await submit(el, 'list-create-form')
     expect(writeBodies()).toEqual([
-      ['/api/tasks', { title: 'Alpha Beta' }],
+      ['/api/tasks', { title: 'Alpha Beta', createKey: expect.stringMatching(CREATE_KEY) }],
       ['/api/task-lists/tl_1/items', { taskId: 'task_kept' }],
     ])
     expect(titleInput(el).value).toBe('  Alpha Beta  ')
@@ -2845,7 +3127,7 @@ describe('creating a task in the current list', () => {
     await start(el)
     await go('/task-lists/tl_2')
     await typeInto(el, 'list-create-title', 'Other draft')
-    create.resolve(jsonResponse(200, { id: 'fresh-task' }))
+    create.resolve(jsonResponse(200, { id: 'fresh-task', version: 1 }))
     await flush()
     expect(writeBodies()).toEqual([createWrite])
     expect(h_.notifyTasksChanged).toHaveBeenCalledTimes(1)
@@ -2866,6 +3148,53 @@ describe('creating a task in the current list', () => {
     expect(shown(el, 'list-create-message')).toBeNull()
     expect(titleInput(el).value).toBe('')
     expect(text(el, 'list-create-submit')).toBe('创建并加入清单')
+  })
+
+  it('C3 reuses one createKey through lost and bad responses without adding until the original id returns', async () => {
+    h_.createReply
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockResolvedValueOnce(jsonResponse(422, { error: { code: 'INACTIVE_ORG_MEMBER' } }))
+      .mockResolvedValueOnce(jsonResponse(503, {}))
+      .mockResolvedValueOnce(jsonResponse(200, { id: 'fresh-task' }))
+      .mockResolvedValueOnce(jsonResponse(200, {}))
+      .mockResolvedValueOnce(jsonResponse(200, { id: 'fresh-task', version: 1 }))
+    const el = await mountAt('/task-lists/tl_1')
+    await start(el)
+    const firstKey = JSON.parse(requests('POST', '/api/tasks')[0][1]?.body ?? '{}').createKey as string
+    expect(firstKey).toMatch(CREATE_KEY)
+    for (let i = 0; i < 4; i++) await click(el, 'list-create-submit')
+    expect(requests('POST', '/api/task-lists/tl_1/items')).toHaveLength(0)
+    await click(el, 'list-create-submit')
+    const keys = requests('POST', '/api/tasks').map(([, init]) => JSON.parse(init?.body ?? '{}').createKey)
+    expect(keys).toEqual(Array(6).fill(firstKey))
+    expect(writeBodies().at(-1)).toEqual(addWrite)
+    expect(h_.notifyTasksChanged).toHaveBeenCalledTimes(1)
+  })
+
+  it('C3 rotates createKey for different intent', async () => {
+    h_.createReply.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    const el = await mountAt('/task-lists/tl_1')
+    await start(el)
+    const firstKey = JSON.parse(requests('POST', '/api/tasks')[0][1]?.body ?? '{}').createKey
+    await typeInto(el, 'list-create-title', 'Revised')
+    await click(el, 'list-create-submit')
+    const second = JSON.parse(requests('POST', '/api/tasks')[1][1]?.body ?? '{}')
+    expect(second.title).toBe('Revised')
+    expect(second.createKey).not.toBe(firstKey)
+  })
+
+  it('C3 rotates createKey on a list switch and never adds the stale result to the new list', async () => {
+    h_.createReply.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    const el = await mountAt('/task-lists/tl_1')
+    await start(el)
+    const firstKey = JSON.parse(requests('POST', '/api/tasks')[0][1]?.body ?? '{}').createKey
+    await go('/task-lists/tl_2')
+    await start(el)
+    const creates = requests('POST', '/api/tasks')
+    expect(creates).toHaveLength(2)
+    expect(JSON.parse(creates[1][1]?.body ?? '{}').createKey).not.toBe(firstKey)
+    expect(requests('POST', '/api/task-lists/tl_1/items')).toHaveLength(0)
+    expect(requests('POST', '/api/task-lists/tl_2/items')).toHaveLength(1)
   })
 
   describe('account changes', () => {
@@ -2949,11 +3278,25 @@ describe('creating a task in the current list', () => {
       signIn('viewer')
       notifyAuthPrincipalChange()
       await flush()
-      create.resolve(jsonResponse(200, { id: 'fresh-task' }))
+      create.resolve(jsonResponse(200, { id: 'fresh-task', version: 1 }))
       await flush()
       expect(writeBodies()).toEqual([createWrite])
       expect(titleInput(el).value).toBe('')
       expect(shown(el, 'list-create-message')).toBeNull()
+    })
+
+    it('C3 drops the previous account’s uncertain create key', async () => {
+      h_.createReply.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      const el = await mountAt('/task-lists/tl_1')
+      await start(el)
+      const firstKey = JSON.parse(requests('POST', '/api/tasks')[0][1]?.body ?? '{}').createKey
+      signIn('other')
+      notifyAuthPrincipalChange()
+      await flush()
+      await start(el)
+      const creates = requests('POST', '/api/tasks')
+      expect(creates).toHaveLength(2)
+      expect(JSON.parse(creates[1][1]?.body ?? '{}').createKey).not.toBe(firstKey)
     })
 
     it('a silent account change before retry clears the previous title and sends nothing', async () => {

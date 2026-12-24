@@ -1,0 +1,132 @@
+:root {
+  font: 15px/1.6 "Microsoft YaHei", "Segoe UI", sans-serif;
+  color: #162b41; background: #f3f6fb;
+  --ms-text-1: #162b41; --ms-text-2: #3f546e; --ms-text-3: #506480; --ms-text-secondary: #526780;
+  --ms-color-primary: #2357cd; --ms-color-danger: #aa382d; --ms-bg-page: #f4f7fb;
+  --ms-border-1: #dce4ee; --ms-border-light: #dce4ee; --ms-space-1: 4px; --ms-space-2: 8px;
+  --ms-space-3: 12px; --ms-space-4: 16px; --blue: #245bda; --muted: #536986; --line: #dce4ee;
+}
+* { box-sizing: border-box; }
+body, h1, h2, p { margin: 0; }
+button, select, input, textarea { font: inherit; color: inherit; max-width: 100%; }
+button, summary, label:has(input[type=checkbox]) { cursor: pointer; }
+button { border: 0; padding: 0; background: none; }
+button:disabled { cursor: not-allowed; opacity: .55; }
+button:focus-visible, summary:focus-visible, input:focus-visible, select:focus-visible {
+  outline: 3px solid #80acff; outline-offset: 3px;
+}
+input[type=checkbox] { accent-color: var(--blue); margin: 0 8px 0 0; width: 16px; height: 16px; vertical-align: middle; }
+.wrap { width: min(1160px, calc(100% - 76px)); margin: 0 auto; }
+.mast { background: white; border-bottom: 1px solid var(--line); }
+.mast-inner, .brand, .headrow, .context, .line, .actions, .project-name, .home-foot, .switch {
+  display: flex; gap: 14px; align-items: center; flex-wrap: wrap;
+}
+.mast-inner { min-height: 74px; }
+.brand { font: 700 21px "Segoe UI", sans-serif; gap: 10px; letter-spacing: -.5px; }
+.brand span { width: 35px; line-height: 35px; border-radius: 10px; color: white; background: linear-gradient(135deg,#528aff,#1644c8); }
+.brand-section { border-left: 1px solid #cdd8e7; padding-left: 16px; color: var(--muted); }
+.mast .tag { margin-left: auto; }
+.link { padding: 3px 0; color: var(--blue); font-size: 14px; font-weight: 500; }
+.link:hover, .brand:hover { text-decoration: underline; }
+.headrow, .line, .actions, .home-foot { justify-content: space-between; }
+.headrow { margin: 25px 0 19px; }
+h1 { font-size: clamp(23px, 3vw, 29px); line-height: 1.55; outline: none; }
+h2 { font-size: 19px; }
+.context, .home-foot, footer, .actions, small { color: var(--muted); font-size: 14px; }
+.surface { background: white; padding: 24px; border: 1px solid var(--line); border-radius: 14px; min-width: 0; }
+.home { padding: 0; }
+.home h2, .home-foot { padding: 17px 24px; }
+.home h2 { color: var(--blue); font-size: 17px; }
+.project { display: grid; grid-template-columns: 1.5fr 1fr 1.25fr 1.45fr auto; align-items: center; gap: 16px;
+  padding: 26px 24px; border-block: 1px solid var(--line); }
+.project small, .ledger small { display: block; font-size: 13px; font-weight: 400; }
+.project small { margin-bottom: 4px; }
+.project strong { font-size: 18px; }
+.project svg { width: 46px; color: var(--blue); background: #f1f5ff; border-radius: 11px; padding: 5px; }
+.tag { display: inline-flex; border-radius: 6px; align-items: center; gap: 6px; background: #e9f5ed; color: #116846;
+  padding: 3px 10px; font-size: 13px; font-weight: 500; }
+.tag::before { content: ""; flex: 0 0 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.tag.amber { background: #fff1e1; color: #9a4906; }
+.tag.quiet { background: #eff3f9; color: var(--muted); }
+.primary, .compare .sp-plan__button--primary { padding: 9px 18px; color: white; background: var(--blue);
+  font-size: 15px; font-weight: 600; border-radius: 8px; border: 0; }
+.primary span { margin-left: 10px; }
+.primary:not(:disabled):hover { background: #154ac6; }
+nav { display: grid; grid-template-columns: repeat(6, minmax(0,1fr)); gap: 4px; margin-bottom: 17px; }
+nav button { color: #3d506e; padding: 10px 0; border-bottom: 3px solid #d8e1f0; text-align: left; font-weight: 500; }
+nav button span { display: inline-block; width: 23px; line-height: 23px; border-radius: 50%; text-align: center;
+  background: #dfe8f8; margin-right: 7px; font-size: 13px; }
+nav [aria-current=step] { color: var(--blue); border-color: currentColor; font-weight: 700; }
+nav [aria-current=step] span { color: white; background: var(--blue); }
+nav button:not(:disabled):hover, .switch button:hover { color: var(--blue); }
+.explain { margin: 12px 0 20px; font-size: 14px; color: #425876; }
+.actions { margin-top: 20px; }
+.follow-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 5px 16px;
+  background: #f2f6ff; padding: 8px 14px; border-radius: 8px; font-size: 14px; }
+.switch { border-bottom: 1px solid var(--line); gap: 22px; margin: 8px 0 12px; }
+.switch button { padding: 8px 2px; color: #445c75; border-bottom: 3px solid transparent; }
+.switch [aria-pressed=true] { color: var(--blue); border-color: currentColor; font-weight: bold; }
+.grid-wrap { border: 1px solid var(--line); border-radius: 9px; overflow-wrap: anywhere; }
+.ledger, .compare .sp-plan__table { width: 100%; border-collapse: collapse; font-size: 14px; text-align: left; }
+.ledger thead, .compare .sp-plan__table thead { background: #f4f7fb; color: #415979; }
+.ledger td, .ledger th, .compare .sp-plan__table td, .compare .sp-plan__table th { padding: 10px 13px; }
+.ledger tbody tr { border-top: 1px solid var(--line); }
+.ledger .marked { background: #f1f6ff; }
+.mode-pick select { background: white; width: 100%; border-radius: 6px; padding: 6px; border: 1px solid #97adca; }
+.mode-pick small { margin-top: 5px; }
+.mode-pick b { color: var(--blue); white-space: nowrap; }
+@media (min-width: 681px) { .dispatch td:last-child { width: 37%; } }
+.ledger tbody tr:hover { background: #f7faff; }
+.ledger label { display: flex; align-items: center; }
+.ledger label + small { padding-left: 24px; }
+.surface.compare { padding-block: 16px; }
+.compare .explain { margin-block: 6px 8px; }
+.compare .sp-plan__head { flex-wrap: wrap; gap: 8px; }
+.compare .sp-plan__button:not(.sp-plan__button--primary), .compare .sp-plan__typed input {
+  background: white; border: 1px solid #b5c6dc; border-radius: 6px; padding: 6px 10px;
+}
+.compare .sp-plan__typed, .compare .sp-plan__pager { flex-wrap: wrap; }
+.compare .sp-plan__ack { align-items: flex-start; }
+.compare .sp-plan__ack input { flex-shrink: 0; margin: 3px 0 0; }
+.compare .sp-plan__table, .compare .sp-plan__block { overflow-wrap: anywhere; }
+.empty { text-align: center; padding: 26px 12px; color: var(--muted); }
+.walk-snapshot { margin-top: 24px; border-top: 1px solid var(--line); padding-top: 20px; min-width: 0; }
+.walk-snapshot .sp-snap { min-width: 0; }
+footer { font-size: 13px; margin: 17px 0 30px; }
+@media (max-width: 940px) {
+  .wrap { width: calc(100% - 36px); }
+  .project { grid-template-columns: 1.25fr 1fr; }
+  .project .primary { grid-column: 1 / -1; }
+  nav { grid-template-columns: repeat(3, minmax(0,1fr)); }
+  .compare .sp-plan__table td, .compare .sp-plan__table th { padding: 6px; }
+}
+@media (max-width: 680px) {
+  :root { font-size: 14px; }
+  .wrap { width: calc(100% - 22px); }
+  .mast-inner { min-height: 58px; gap: 10px; }
+  .brand { font-size: 18px; gap: 6px; }
+  .brand span { width: 28px; line-height: 28px; border-radius: 8px; }
+  .brand-section, .project svg { display: none; }
+  .headrow { margin: 14px 0 9px; gap: 8px; }
+  .context { font-size: 12px; gap: 6px; }
+  .tag { padding: 3px 6px; font-size: 12px; }
+  nav { margin-bottom: 12px; }
+  nav button { font-size: 13px; padding: 7px 0; }
+  nav button span { font-size: 11px; width: 17px; line-height: 17px; margin-right: 4px; }
+  .surface:not(.home), .home h2, .project, .home-foot { padding: 14px 12px; }
+  .project { gap: 14px 8px; grid-template-columns: 1fr 1fr; }
+  .project strong { font-size: 16px; }
+  .line { gap: 8px; }
+  .actions .primary { width: 100%; }
+  .ledger, .ledger tbody, .ledger tr, .ledger th { display: block; }
+  .ledger thead { display: none; }
+  .ledger tbody tr { padding: 10px 12px; }
+  .ledger tbody tr:first-child { border: 0; }
+  .ledger td, .ledger th { padding: 3px 0; }
+  .ledger th { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px; }
+  .ledger td { display: grid; grid-template-columns: 95px minmax(0,1fr); align-items: baseline; }
+  .ledger td::before { content: attr(data-name); color: var(--muted); font-size: 13px; }
+  .ledger .tag { justify-self: start; }
+  .ledger label + small { padding: 0; }
+  .compare .sp-plan__table td { padding: 2px 4px; }
+}

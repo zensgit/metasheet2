@@ -85,6 +85,7 @@ export const SYSTEM_SHEET_KINDS = [
   'people_directory',
   'approval_projection',
   'elearning_projection',
+  'elearning_assignment_results',
   'stock_prep_overview',
 ] as const
 export type SystemSheetKind = (typeof SYSTEM_SHEET_KINDS)[number]

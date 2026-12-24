@@ -1,45 +1,107 @@
 <template>
-  <PageShell width="wide">
-    <PageHeader
-      :title="bi('备料工作台', 'Stock Preparation')"
-      :subtitle="bi(
-        '从 PLM 读项目和 BOM、从 ERP·K3 读物料,拿不准的地方交给人确认,再生成备料明细。全程不改动这两个系统里的数据。',
-        'Reads projects and BOMs from PLM and materials from ERP/K3, brings anything uncertain to a person, then builds the prep lines. It changes nothing inside either of those systems.',
-      )"
-    />
+  <PageShell width="wide" class="stock-prep">
+    <header class="stock-prep__header" data-testid="stock-prep-workbench-header">
+      <div class="stock-prep__bar">
+        <div class="stock-prep__brand" data-testid="stock-prep-standalone-brand">
+          <span aria-hidden="true">M</span>MetaSheet
+        </div>
+        <StockPreparationRail
+          v-if="!expired"
+          :groups="railGroups"
+          :active-key="effectiveKey"
+          :counts="railCounts"
+          @click.capture="guardInteraction"
+          @select="handleRailSelect"
+        />
+        <div v-if="headingNo" class="stock-prep__project" data-testid="stock-prep-project-context">
+          <span aria-hidden="true">/</span>
+          <strong>{{ headingName || headingNo }}</strong>
+          <small v-if="headingName">{{ headingNo }}</small>
+        </div>
+        <button
+          ref="helpButton"
+          type="button"
+          class="stock-prep__help-button"
+          data-testid="stock-prep-workbench-help"
+          :aria-label="bi('备料帮助', 'Stock preparation help')"
+          aria-haspopup="dialog"
+          aria-controls="stock-prep-workbench-help-dialog"
+          @click="openHelp"
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="9" />
+            <path d="M9 9a3 3 0 1 1 4 2.83c-1 .4-1 1-1 2M12 17h.01" />
+          </svg>
+          {{ bi('帮助', 'Help') }}
+        </button>
+      </div>
+    </header>
 
-    <!-- THE FENCE SENTENCE. It keeps every promise the old one made; what changed is that it makes
-         them to the customer admin who has to trust them rather than to the reviewer who wrote them.
-         The API-shaped original is one click away, unedited, because "no K3 Save / Submit / Audit"
-         is the phrasing an implementer matches against the K3 documentation. -->
-    <div class="stock-prep__boundary" data-testid="stock-prep-boundary">
-      <p class="stock-prep__boundary-text">
-        {{ bi(
-          '本工作台只读:不会改动您 ERP/K3 里的任何数据,不会自动去 ERP 新建物料,也没有直接执行 SQL 的入口。这里生成或写回的内容,只落在本系统自己的表里。',
-          'This workspace only reads: it changes nothing inside your ERP/K3, never creates a material there on its own, and offers no direct SQL entry point. Anything it generates or writes lands only in this system\'s own tables.',
-        ) }}
-      </p>
-      <StockPrepTechnicalDetails testid="stock-prep-boundary-tech">
-        {{ bi(
-          '本工作台只读:不做 ERP/K3 写入,不触发 K3 Save / Submit / Audit,不自动创建 ERP 物料,不提供原始 SQL 入口。生成/写回仅为 multitable 内部表操作。',
-          'This workspace is readonly: no ERP/K3 write, no K3 Save / Submit / Audit, no automatic ERP material creation, no raw SQL entry point. Any generate/write is a multitable-internal table op only.',
-        ) }}
-      </StockPrepTechnicalDetails>
-    </div>
+    <!-- Keep the help contents mounted. Opening them neither changes tabs nor reloads a project. -->
+    <dialog
+      id="stock-prep-workbench-help-dialog"
+      ref="helpDialog"
+      class="stock-prep__drawer"
+      data-testid="stock-prep-workbench-help-dialog"
+      aria-labelledby="stock-prep-workbench-help-title"
+      @cancel.prevent="closeHelp"
+      @keydown.esc.stop.prevent="closeHelp"
+      @close="helpButton?.focus({ preventScroll: true })"
+    >
+      <header class="stock-prep__drawer-header">
+        <h2 id="stock-prep-workbench-help-title">{{ bi('备料帮助', 'Stock preparation help') }}</h2>
+        <button
+          ref="helpClose"
+          type="button"
+          class="stock-prep__help-button"
+          data-testid="stock-prep-workbench-help-close"
+          :aria-label="bi('关闭备料帮助', 'Close stock preparation help')"
+          @click="closeHelp"
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6" /></svg>
+        </button>
+      </header>
+      <section v-if="activeView && !expired && !landingPending" :key="activeView.key">
+        <h3>{{ bi(activeView.zh, activeView.en) }}</h3>
+        <p :data-testid="operatorPanel ? `stock-prep-desc-${effectiveKey}` : undefined">
+          {{ bi(activeView.zhDesc, activeView.enDesc) }}
+        </p>
+        <div v-if="!activeView.noEndpointBadge" class="stock-prep__panel-endpoint" data-testid="stock-prep-panel-endpoint">
+          <p>{{ effectLabel(activeView) }}</p>
+          <StockPrepTechnicalDetails testid="stock-prep-panel-endpoint-tech">
+            <span class="stock-prep__badge">{{ badgeLabel(activeView) }}</span>
+            <code>{{ activeView.endpoint }}</code>
+          </StockPrepTechnicalDetails>
+        </div>
+      </section>
+      <section class="stock-prep__boundary" data-testid="stock-prep-boundary">
+        <h3>{{ bi('数据来源与写入范围', 'Data sources and changes') }}</h3>
+        <p>{{ bi(
+          '工作台从 PLM 读取项目和 BOM，从 ERP/K3 读取物料。需要核实的内容由您确认，再生成备料明细。',
+          'The workbench reads projects and BOMs from PLM and materials from ERP/K3. Review uncertain items before generating preparation lines.',
+        ) }}</p>
+        <p class="stock-prep__boundary-text">{{ bi(
+          '工作台对 PLM 和 ERP/K3 只读，不会自动创建 ERP 物料。备料明细保存在本系统的表里。',
+          'PLM and ERP/K3 access is read-only. The workbench never creates ERP materials automatically. Preparation lines are saved in this system.',
+        ) }}</p>
+        <p>{{ bi(
+          '打开项目或预览不会发送数据到宜搭。手动推送需要管理员权限、开启发送并单独确认。',
+          'Opening a project or preview sends nothing to Yida. Manual delivery requires admin access, an enabled send switch and separate confirmation.',
+        ) }}</p>
+        <StockPrepTechnicalDetails testid="stock-prep-boundary-tech">
+          {{ bi(
+            '工作台不做 ERP/K3 写入，不触发 K3 Save / Submit / Audit，不提供原始 SQL 入口。',
+            'The workbench cannot write to ERP/K3, trigger K3 Save / Submit / Audit, or run raw SQL.',
+          ) }}
+        </StockPrepTechnicalDetails>
+      </section>
+    </dialog>
 
-    <!-- P1-1 (设计稿 §2.2 / D3=A): the horizontal strip became a GROUPED LEFT RAIL. It is the same
-         tablist under the same testids — see StockPreparationRail.vue's header — so what moved is the
-         direction and the grouping, not the navigation contract. The FILTERED list is still computed
-         here (`visibleViews`), because permission decisions belong beside the predicates and not
-         inside a presentational component. -->
-    <div class="stock-prep__layout">
-      <StockPreparationRail
-        :groups="railGroups"
-        :active-key="effectiveKey"
-        :counts="railCounts"
-        @select="handleRailSelect"
-      />
-
+    <p v-if="expired" role="alert" data-testid="stock-prep-session-expired">
+      {{ bi('登录状态已变化，已关闭原项目。', 'Your session changed. The previous project was closed.') }}
+      <button type="button" @click="restartWorkspace">{{ bi('重新进入备料工作台', 'Reopen workbench') }}</button>
+    </p>
+    <div v-else class="stock-prep__layout" @click.capture="guardInteraction" @submit.capture="guardInteraction">
       <div class="stock-prep__content">
     <!--
       D2=A, THE HELD LANDING. For a workbench-admin the landing depends on ONE read — the existing
@@ -65,28 +127,23 @@
     </p>
     <section
       v-else-if="activeView"
+      id="stock-prep-panel"
       class="stock-prep__panel"
+      :class="{ 'stock-prep__panel--operator': operatorPanel }"
       role="tabpanel"
+      :aria-labelledby="`stock-prep-tab-${effectiveKey}`"
       data-testid="stock-prep-panel"
       :data-active="effectiveKey"
     >
-      <h2 class="stock-prep__panel-title">{{ bi(activeView.zh, activeView.en) }}</h2>
-      <p class="stock-prep__panel-desc" :data-testid="`stock-prep-desc-${effectiveKey}`">
-        {{ bi(activeView.zhDesc, activeView.enDesc) }}
-      </p>
-      <!-- A tab that aggregates several existing reads client-side (ops, members, help) has no single
-           endpoint to badge, so this line is skipped for it (`noEndpointBadge`).
-
-           What this line says first is now WHAT THIS TAB CAN CHANGE — the only part of it a customer
-           admin has a use for. The shape badge and the route path are what an implementer greps, so
-           they stay, one click down. -->
-      <div v-if="!activeView.noEndpointBadge" class="stock-prep__panel-endpoint" data-testid="stock-prep-panel-endpoint">
-        <p class="stock-prep__panel-effect">{{ effectLabel(activeView) }}</p>
-        <StockPrepTechnicalDetails testid="stock-prep-panel-endpoint-tech">
-          <span class="stock-prep__badge">{{ badgeLabel(activeView) }}</span>
-          <code>{{ activeView.endpoint }}</code>
-        </StockPrepTechnicalDetails>
-      </div>
+      <!-- Home and project details have their own headings and actions. Other tools retain
+           their instructions and any provisioning or confirmation warning next to the controls. -->
+      <template v-if="!operatorPanel">
+        <h2 class="stock-prep__panel-title">{{ bi(activeView.zh, activeView.en) }}</h2>
+        <p class="stock-prep__panel-desc" :data-testid="`stock-prep-desc-${effectiveKey}`">
+          {{ bi(activeView.zhDesc, activeView.enDesc) }}
+        </p>
+        <p v-if="!activeView.noEndpointBadge" class="stock-prep__panel-effect">{{ effectLabel(activeView) }}</p>
+      </template>
       <!-- O1' §附: the confirmation queue is what this page WAS ADOPTED FOR — the human confirmation
            loop's operator entry. It is the only tab a customer operator (stock-prep:read) sees; the
            six MVP tabs below were explicitly not revived by that ruling and stay platform-admin. -->
@@ -104,9 +161,12 @@
         :review-key="stockReviewKey" :scope="scope" @open-project="handleProjectNoSelect"
       />
       <StockPreparationProjectBoardView
+        ref="projectBoard"
         v-else-if="effectiveKey === 'home' || effectiveKey === 'project-board'"
         :scope="scope"
         :project-no="effectiveKey === 'home' ? '' : selectedProjectNo"
+        :open-batch-history="effectiveKey === 'project-board' && batchHistoryProjectNo === selectedProjectNo"
+        @batch-history-opened="batchHistoryProjectNo = null"
         @navigate-stage="handleNavigateStage"
         @open-multitable="handleOpenFillTarget"
         @select-project-no="handleProjectNoSelect"
@@ -120,8 +180,17 @@
            through the SAME `navigate-stage` the stepper and the wizard use — one nav surface. -->
       <StockPreparationProjectQueryView
         v-else-if="effectiveKey === 'project-query'"
+        ref="projectQuery"
         :scope="scope"
         @navigate-stage="handleNavigateStage"
+      />
+      <StockPreparationMaterialRulesView
+        v-else-if="effectiveKey === 'material-rules'"
+        ref="materialRules"
+        :scope="scope"
+        :project-no="selectedProjectNo"
+        :is-zh="locale === 'zh-CN'"
+        @select-project-no="handleProjectNoSelect"
       />
       <!-- 确认队列's two platform-admin controls (建账本 / 重新扫描) emit; the SHELL calls. They
            emitted into nothing until now, so pressing either did nothing and said nothing — the
@@ -140,8 +209,11 @@
            chain (see the chain-split warning at its end). PULL tier only (`visibleViews`). -->
       <StockPreparationRefreshQueueView
         v-else-if="effectiveKey === 'refresh-queue'"
+        ref="refreshQueue"
         :scope="scope"
         :project-no="selectedProjectNo"
+        :open-dispatched-todo="openDispatchedTodo"
+        :open-dispatched-history="openDispatchedHistory"
         @navigate-stage="handleNavigateStage"
         @refresh-changed="onRefreshChanged"
       />
@@ -266,12 +338,12 @@
 // Boundary (mutation-tested gates): READONLY-FIRST — this shell has no write path, calls no service,
 // and only renders values-free copy. NAMING — the snapshot surface uses 快照批次 / "snapshot batch"
 // to avoid colliding with PLM view-state "snapshot" and k3WiseSetup "mapping" vocabularies.
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { useRoute, useRouter, type LocationQueryRaw } from 'vue-router'
+import { computed, inject, onBeforeUnmount, ref, watch } from 'vue'
+import { matchedRouteKey, onBeforeRouteLeave, useRoute, useRouter, type LocationQueryRaw } from 'vue-router'
 import { useLocale } from '../../../composables/useLocale'
+import { AppRouteNames } from '../../../router/types'
 import { getDefaultIntegrationScope } from '../../../services/integration/workbench'
 import PageShell from '../../layout/PageShell.vue'
-import PageHeader from '../../layout/PageHeader.vue'
 import StockPreparationProjectWorkspaceView from './StockPreparationProjectWorkspaceView.vue'
 import StockPreparationSnapshotDiffView from './StockPreparationSnapshotDiffView.vue'
 import StockPreparationMappingConfirmView from './StockPreparationMappingConfirmView.vue'
@@ -280,6 +352,7 @@ import StockPreparationConfirmationQueueView from './StockPreparationConfirmatio
 import StockPreparationOccurrenceReview from './StockPreparationOccurrenceReview.vue'
 import StockPreparationProjectBoardView from './StockPreparationProjectBoardView.vue'
 import StockPreparationProjectQueryView from './StockPreparationProjectQueryView.vue'
+import StockPreparationMaterialRulesView from './StockPreparationMaterialRulesView.vue'
 import StockPreparationRefreshQueueView from './StockPreparationRefreshQueueView.vue'
 import StockPreparationInstallView from './StockPreparationInstallView.vue'
 import StockPreparationOpsPanel from './StockPreparationOpsPanel.vue'
@@ -289,6 +362,8 @@ import StockPreparationHelpCard from './StockPreparationHelpCard.vue'
 import StockPreparationRail from './StockPreparationRail.vue'
 import StockPrepTechnicalDetails from './StockPrepTechnicalDetails.vue'
 import { useAuth } from '../../../composables/useAuth'
+import { useStockPrepSessionGuard } from '../../../composables/useStockPrepSessionGuard'
+import { prefersStockPrepHome } from '../../../utils/siteHome'
 import {
   STOCK_PREP_RAIL_GROUPS,
   canOpenStockPrepHelp,
@@ -318,6 +393,30 @@ import {
 const { locale } = useLocale()
 const auth = useAuth()
 const scope = getDefaultIntegrationScope()
+const { expired, current: sessionCurrent, guardInteraction } = useStockPrepSessionGuard()
+const refreshQueue = ref<InstanceType<typeof StockPreparationRefreshQueueView>>()
+const projectQuery = ref<InstanceType<typeof StockPreparationProjectQueryView>>()
+const materialRules = ref<InstanceType<typeof StockPreparationMaterialRulesView>>()
+const helpButton = ref<HTMLButtonElement | null>(null)
+const helpDialog = ref<HTMLDialogElement | null>(null)
+const helpClose = ref<HTMLButtonElement | null>(null)
+
+function openHelp(): void {
+  const dialog = helpDialog.value
+  if (!dialog || dialog.open) return
+  dialog.showModal()
+  dialog.scrollTop = 0
+  helpClose.value?.focus({ preventScroll: true })
+}
+
+function closeHelp(): void {
+  if (helpDialog.value?.open) helpDialog.value.close()
+}
+
+function mayLeaveRules(): boolean {
+  return !sessionCurrent() || ((refreshQueue.value?.confirmRuleLeave() ?? true)
+    && (materialRules.value?.confirmRuleLeave() ?? true))
+}
 
 // Same synchronous locale pattern as the rest of the integration surface (IntegrationHelpView /
 // errorCodeLabels): read `locale.value` directly in the template.
@@ -340,6 +439,7 @@ type StockPreparationViewKey =
   | 'confirmation-queue'
   // 备料分批拉取第一期 step 4 PR-7 (R-62 ①): 拉取待确认.
   | 'refresh-queue'
+  | 'material-rules'
   | 'install'
   | 'project-workspace'
   | 'bom-snapshot-diff'
@@ -407,10 +507,10 @@ interface StockPreparationViewTab {
    */
   membersPage?: boolean
   /**
-   * 拉取待确认 (备料分批拉取第一期 step 4 PR-7, R-62 ①). Gated on the PULL tier exactly
+   * 拉取待确认 and 物料变更规则. Gated on the PULL tier exactly
    * (`canOpenStockPrepRefreshQueue` — the six routes' own gate; never `integration:write`).
    */
-  pullQueue?: boolean
+  pullOnly?: boolean
 }
 
 // Tab order follows the MVP business loop (design §"MVP Goal"). Descriptions are values-free — they
@@ -431,8 +531,8 @@ const views: StockPreparationViewTab[] = [
     operatorBoard: true,
     zh: '今天要处理',
     en: 'Today',
-    zhDesc: '今天有哪些项目在等您,按「该干什么」排好。点一张卡片就进那个项目;下面还有一个按号码直接打开的入口。',
-    enDesc: 'The projects waiting for you today, grouped by what they need. Click a card to open that project; there is also a box below for opening one by its number.',
+    zhDesc: '按项目号或名称搜索，也可以按待办状态筛选。选择项目查看明细，或直接处理对应的待办。',
+    enDesc: 'Search by project number or name, or filter by status. Select a project to view details or act on a pending task.',
     endpoint: '/api/integration/stock-preparation/operator/projects',
   },
   {
@@ -481,12 +581,22 @@ const views: StockPreparationViewTab[] = [
   // PR-9 (R-77 ①): the change plan (变更计划) and the review (变更复核) are sections of this page, not a new rail item.
   {
     key: 'refresh-queue',
-    pullQueue: true,
+    pullOnly: true,
     zh: '拉取待确认',
     en: 'Pull Holds',
     zhDesc: '分批拉取:整次挂起的拉取在这里逐项看清新旧对照和需求依据,由拉取人员确认沿用、确认内容变更计划、完成变更复核、暂不处理或结束沿用关系;处理完要重新试算。',
     enDesc: 'Batch refresh: a suspended pull lists each held item here with its old-versus-new comparison and demand evidence; the puller confirms a relationship, confirms the content change plan, completes the change review, keeps an item for now, or ends a relationship — then previews again.',
     endpoint: '/api/integration/stock-preparation/projects/:projectNo/refresh/holds',
+    confirmWrites: true,
+  },
+  {
+    key: 'material-rules',
+    pullOnly: true,
+    zh: '物料变更规则',
+    en: 'Material change rules',
+    zhDesc: '按项目调整物料变更的处理方式。保存的规则用于本表后续的变更确认。',
+    enDesc: 'Set how future material changes are reviewed for this project table.',
+    endpoint: '/api/integration/stock-preparation/projects/:projectNo/target/material-change-rules',
     confirmWrites: true,
   },
   // §14 (docs/development/platform-overall-design/multitable-application-model-20260830.md):
@@ -557,8 +667,8 @@ const views: StockPreparationViewTab[] = [
     legacyMvp: true,
     zh: '项目工作台',
     en: 'Project Workspace',
-    zhDesc: '按项目看备料进度:同步过几批、有几件事待处理、有多少行可以用、多少行卡着。',
-    enDesc: 'Progress per project: how many syncs have run, how many things are waiting to be handled, how many lines are usable and how many are stuck.',
+    zhDesc: '按项目查看归档快照数、待办事项、可用行数和受阻行数。',
+    enDesc: 'See archived snapshots, pending tasks, usable rows and blocked rows for each project.',
     endpoint: '/api/integration/stock-preparation/projects',
   },
   {
@@ -566,8 +676,8 @@ const views: StockPreparationViewTab[] = [
     legacyMvp: true,
     zh: 'BOM 快照批次与差异',
     en: 'BOM Snapshot Batch & Diff',
-    zhDesc: '每次从 PLM 同步都会存下当时的样子,旧的一份都不会被覆盖。这里可以拿最新一份和上一份比,看这次到底改了什么。',
-    enDesc: 'Every sync from PLM keeps a copy of what it saw, and older copies are never overwritten. Compare the latest with the one before it to see exactly what changed.',
+    zhDesc: '选择一份 BOM 快照，与上一版对照。拉取成功也可能没有新快照。',
+    enDesc: 'Compare a BOM snapshot with the previous version. A successful pull may leave the archive unchanged.',
     endpoint: '/api/integration/stock-preparation/snapshot-batches',
   },
   {
@@ -648,8 +758,7 @@ const visibleViews = computed(() => {
     if (view.workbenchAdminOnly) return canOpenStockPrepInstallView(principal)
     // S5b: the permission half AND the server's answer — see `membersOutcome`.
     if (view.membersPage) return canOpenStockPrepMembersPage(principal) && membersPageAvailable.value
-    // PR-7: 拉取待确认 rides its OWN named predicate — the rail manifest's `pull` gate (F-09 pins the two equal).
-    if (view.pullQueue) return canOpenStockPrepRefreshQueue(principal)
+    if (view.pullOnly) return canOpenStockPrepRefreshQueue(principal)
     // 项目查询 rides its OWN named predicate rather than the board's, even though the two are one
     // expression today: the rail manifest gates it on its own token, and a shell that consulted a
     // different predicate than the manifest names is precisely the drift F-09 exists to catch.
@@ -668,6 +777,7 @@ const visibleViews = computed(() => {
 const currentRefresh = ref<StockPrepRefreshStanza | null>(null)
 
 function onRefreshChanged(stanza: StockPrepRefreshStanza | null): void {
+  if (!sessionCurrent()) return
   currentRefresh.value = stanza
 }
 
@@ -727,15 +837,11 @@ const deepLinkedProjectBoard = computed<boolean>(() => (
   && visibleViews.value.some((view) => view.key === 'project-board')
 ))
 
-/**
- * THE LANDING TAB. It used to be "the first VISIBLE one", which was the same thing for everybody
- * because there was only one tab an operator could see. 项目备料页 makes the two audiences differ:
- * an operator lands on the board they came for, a platform admin keeps today's landing (确认队列),
- * because moving an admin's landing is a change nobody asked for.
- *
- * Computed rather than captured at setup so it survives permissions arriving after the first render,
- * and folded through `visibleViews` so it can never name a tab this principal cannot see.
- */
+// Only override the role-based landing. Explicit tabs, projects and reviews keep their own routes.
+const defaultToProjectList = computed(() => prefersStockPrepHome()
+  && !deepLinkedProjectBoard.value && !selectedProjectId.value && !stockReviewKey.value
+  && visibleViews.value.some(view => view.key === 'home'))
+
 const landingKey = computed<StockPreparationViewKey>(() => {
   const visible = visibleViews.value
   if (visible.length === 0) return views[0].key
@@ -755,6 +861,7 @@ const landingKey = computed<StockPreparationViewKey>(() => {
   // watcher with a number in their URL still lands on the queue, because 项目备料 is not theirs.
   //
   if (deepLinkedProjectBoard.value) return 'project-board'
+  if (defaultToProjectList.value) return 'home'
   // D2=A. The whole decision is one call into workbenchAccess.ts, which is what lets the ruling be
   // asserted against the predicate and against the DOM without either restating the other.
   const preferred = stockPrepLandingKey(principal, deploymentReady.value)
@@ -811,7 +918,7 @@ async function readDeploymentPosture(): Promise<void> {
   // is never consulted — and the tab it opens (项目备料页) reads nothing from the preflight. Placed
   // AFTER the `activeKey` short-circuit and read as a value (never at setup time) because
   // `deepLinkedProjectBoard` is declared further up as a computed over `selectedProjectNo`.
-  if (deepLinkedProjectBoard.value) return
+  if (deepLinkedProjectBoard.value || defaultToProjectList.value) return
   const principal = auth.getAccessSnapshot()
   // Only the tier whose landing depends on it pays for it. An operator's landing (今天要处理) and a
   // queue watcher's (确认队列) are decided from permissions alone, so they issue nothing.
@@ -908,12 +1015,15 @@ const activeView = computed(() => {
 // activeKey ref — otherwise a hidden legacy key would title the panel "Confirmation Queue" while
 // mounting the admin-only dashboard beneath it.
 const effectiveKey = computed<StockPreparationViewKey | null>(() => activeView.value?.key ?? null)
+const operatorPanel = computed(() => effectiveKey.value === 'home' || effectiveKey.value === 'project-board'
+  || effectiveKey.value === 'material-rules')
 
 // Shared project context (view 1 → view 2). The shell is the single owner of the selected
 // projectId: view 1 emits it (row action), view 2 receives it as a prop, and the `?projectId=`
 // route query seeds/mirrors it so a reload or shared link keeps the same project scope. The
 // projectId is an internal MetaSheet handle — kept in state/URL, never rendered (values-free).
 const route = useRoute()
+if (route.matched?.length && inject(matchedRouteKey, null)?.value) onBeforeRouteLeave(mayLeaveRules)
 const router = useRouter()
 const stockReviewKey = computed(() => typeof route.query?.bomReview === 'string' ? route.query.bomReview : '')
 
@@ -955,6 +1065,7 @@ const PROJECT_QUERY_STATE_KEYS = ['q', 'status', 'source', 'sel'] as const
  */
 function hasStaleProjectQueryState(): boolean {
   if (effectiveKey.value === 'project-query') return false
+  if (route.query?.tab === 'material-rules' && effectiveKey.value !== 'material-rules') return true
   if (route.query?.tab === 'project-query') return true
   return PROJECT_QUERY_STATE_KEYS.some((key) => route.query?.[key] !== undefined)
 }
@@ -968,6 +1079,8 @@ function hasStaleProjectQueryState(): boolean {
 function shellQueryBase(): LocationQueryRaw {
   const query: LocationQueryRaw = { ...route.query }
   delete query.bomReview
+  if (effectiveKey.value === 'material-rules') query.tab = 'material-rules'
+  else if (query.tab === 'material-rules') delete query.tab
   if (effectiveKey.value === 'project-query') return query
   for (const key of PROJECT_QUERY_STATE_KEYS) delete query[key]
   if (query.tab === 'project-query') delete query.tab
@@ -995,7 +1108,7 @@ function dropStaleProjectQueryState(): void {
  * `replace.mock.calls[0]`), and a landing-time replace would insert a call ahead of every one of
  * them. Deep links in, no URL churn out — see the PR body's 「没做/偏离」.
  *
- * ONE PANEL IS THE EXCEPTION, AND THE ASYMMETRY IS ON PURPOSE. 项目查询 writes `tab=project-query`
+ * The shell keeps the rules tab with its project number. 项目查询 writes `tab=project-query`
  * itself, because its four filter keys are worthless in a URL that reopens on somebody else's
  * landing tab. It is the WRITER; the shell is the CLEANER (`hasStaleProjectQueryState` /
  * `shellQueryBase` above), so no unmount-time replace from the panel can race one of the shell's.
@@ -1026,6 +1139,7 @@ const selectedProjectId = ref<string | undefined>(projectIdFromQuery())
  */
 function projectNoFromQuery(): string {
   const raw = route.query?.projectNo
+  if (tabFromQuery() === 'material-rules' && Array.isArray(raw)) return ''
   const value = Array.isArray(raw) ? raw[0] : raw
   return typeof value === 'string' && value.length > 0 ? value : ''
 }
@@ -1042,11 +1156,29 @@ watch(selectedProjectNo, () => {
 // deep link never paints the landing first.
 activeKey.value = tabFromQuery()
 
+const projectBoard = ref<InstanceType<typeof StockPreparationProjectBoardView> | null>(null)
+const headingNo = computed(() => {
+  if (expired.value || landingPending.value || stockReviewKey.value) return ''
+  if (!visibleViews.value.some(view => view.key === 'project-board')) return ''
+  const tab = effectiveKey.value
+  return tab === 'project-board' || tab === 'refresh-queue' || tab === 'confirmation-queue' || tab === 'material-rules'
+    ? selectedProjectNo.value.trim()
+    : ''
+})
+// A queue replaces the board component. Carry across its verified label only while the
+// same project remains selected and accessible. A direct link cannot supply its own name.
+const headingName = ref('')
+watch([headingNo, projectBoard, () => projectBoard.value?.projectNameFor?.(headingNo.value)],
+  ([no, source, name], [previousNo]) => {
+    if (!no || no !== previousNo) headingName.value = ''
+    if (no && source) headingName.value = name ?? ''
+  }, { flush: 'sync' })
+
 // D2's one read, fired during setup for the same reason: the landing hold is shortest when the
 // request starts before the first paint rather than in `onMounted` after it.
-void readDeploymentPosture()
+if (sessionCurrent()) void readDeploymentPosture()
 // S5b: the members page's existence read, fired alongside it (workbench-admin tier only).
-void readMembersPosture()
+if (sessionCurrent()) void readMembersPosture()
 
 /**
  * P0-8's handle onto the mounted queue instance — the shell's only way to tell it "reload now" after
@@ -1058,6 +1190,17 @@ const confirmationQueueEl = ref<InstanceType<typeof StockPreparationConfirmation
 
 /** A rail click. The rail decides nothing — it names a key and this is what acts on it. */
 function handleRailSelect(key: string): void {
+  if (!sessionCurrent() || !visibleViewKeys.value.includes(key) || (key !== effectiveKey.value && !mayLeaveRules())) return
+  if (key === 'material-rules') {
+    const current = effectiveKey.value
+    if (current === key) return
+    // The query view has its own selection. Never reuse an older board number when it has none.
+    const no = current === 'project-query' ? projectQuery.value?.selection ?? ''
+      : current === 'home' || stockReviewKey.value ? '' : selectedProjectNo.value
+    activeKey.value = key
+    handleProjectNoSelect(no)
+    return
+  }
   if (stockReviewKey.value) void router.replace({ query: { ...shellQueryBase(), tab: key } })
   activeKey.value = key as StockPreparationViewKey
   // 今天要处理 MEANS 「没有项目打开」, so picking it clears the state bit that says otherwise.
@@ -1075,6 +1218,11 @@ function handleRailSelect(key: string): void {
 }
 
 function handleProjectNoSelect(projectNo: string): void {
+  if (!sessionCurrent()) return
+  // The board and snapshot picker do not supply a verified number-to-handle mapping.
+  // On a new selection, drop the other context from both the shell and its reload URL.
+  const changed = selectedProjectNo.value.trim() !== projectNo.trim()
+  if (changed) selectedProjectId.value = undefined
   selectedProjectNo.value = projectNo
   // 今天要处理 ⇄ 项目备料 FOLLOW THE NUMBER. The two rail items are one component switched by a prop
   // (see the panel branch), so opening a project from the home page has to move the RAIL as well —
@@ -1100,17 +1248,27 @@ function handleProjectNoSelect(projectNo: string): void {
   // empty value is not the same URL as one that carries none — reloading or sharing it would land
   // on a page whose own reading of "is a project open" disagreed with the shell's.
   const query = shellQueryBase()
-  if (projectNo) query.projectNo = projectNo
-  else delete query.projectNo
+  if (changed) delete query.projectId
+  if (projectNo) {
+    query.projectNo = projectNo
+    // A tab left over from the incoming link would override the newly opened project on reload.
+    if (effectiveKey.value === 'project-board' && query.tab !== 'project-board') delete query.tab
+  } else delete query.projectNo
   void router.replace({ query })
 }
 
 function handleProjectSelect(projectId: string): void {
+  if (!sessionCurrent()) return
+  const changed = selectedProjectId.value !== projectId
+  if (changed) selectedProjectNo.value = ''
   selectedProjectId.value = projectId
   // Jump straight into view 2 already scoped — no re-select there.
   activeKey.value = 'bom-snapshot-diff'
   // Mirror the handle into the query (replace: selecting is not a history step).
-  void router.replace({ query: { ...shellQueryBase(), projectId } })
+  const query = shellQueryBase()
+  if (changed) delete query.projectNo
+  query.projectId = projectId
+  void router.replace({ query })
 }
 
 // H2: the stepper / recommend-action navigates by reusing this SAME activeKey ref — a satellite of
@@ -1118,21 +1276,29 @@ function handleProjectSelect(projectId: string): void {
 // boundary (STOCK_PREPARATION_STAGE_VIEW_KEY) to avoid a circular type import; every value it can
 // hold is one of this file's own StockPreparationViewKey literals.
 //
-// P0-9: `projectNo` is a NEW, OPTIONAL third argument — every existing caller (the board's own
-// stepper, the install wizard, the dashboard, the getting-started completion card) still calls this
-// with one argument and is unaffected. Only the confirmation queue's `nothing_pending` closure button
-// passes a number, so the destination tab reopens the SAME project rather than whatever the shell last
-// had selected (§2.3's `?projectNo=` state bit) — routed through the same `handleProjectNoSelect` the
-// board's own row-open path uses, so the query mirroring stays the one implementation.
-function handleNavigateStage(viewKey: string, projectNo?: string): void {
+// Home queue shortcuts, project lookup and confirmation completion can name a project.
+// Apply the tab and number together so the destination never reads the previous project.
+function handleNavigateStage(viewKey: string, projectNo?: string): boolean {
+  if (!sessionCurrent()) return false
+  if ((viewKey !== effectiveKey.value || (projectNo?.trim() && projectNo.trim() !== selectedProjectNo.value)) && !mayLeaveRules()) return false
   activeKey.value = viewKey as StockPreparationViewKey
   if (typeof projectNo === 'string' && projectNo.trim().length > 0) {
     // One replace, made by `handleProjectNoSelect` — whose query already comes from `shellQueryBase()`,
     // so 项目查询's bits are dropped in the SAME navigation rather than in a second one racing it.
     handleProjectNoSelect(projectNo.trim())
-    return
-  }
-  dropStaleProjectQueryState()
+  } else dropStaleProjectQueryState()
+  return true
+}
+
+const batchHistoryProjectNo = ref<string | null>(null)
+watch([effectiveKey, selectedProjectNo, expired], ([tab, projectNo, sessionExpired]) => {
+  if (tab !== 'project-board' || projectNo !== batchHistoryProjectNo.value || sessionExpired) batchHistoryProjectNo.value = null
+}, { flush: 'sync' })
+
+function openDispatchedHistory(projectNo: string): void {
+  if (!projectNo || effectiveKey.value !== 'refresh-queue' || selectedProjectNo.value !== projectNo
+    || !canOpenStockPrepRefreshQueue(auth.getAccessSnapshot())) return
+  if (handleNavigateStage('project-board', projectNo)) batchHistoryProjectNo.value = projectNo
 }
 
 /**
@@ -1156,6 +1322,24 @@ const workspaceFillTarget = ref<StockPreparationFillTarget | null>(null)
 let workspaceFillTargetRequested = false
 let workspaceFillTargetGeneration = 0
 
+// Do not carry project identifiers or a selection into the next session, even on a reload.
+watch(expired, closed => {
+  if (!closed) return
+  closeHelp()
+  workspaceFillTargetGeneration++
+  workspaceFillTarget.value = null
+  selectedProjectNo.value = ''
+  selectedProjectId.value = undefined
+  currentRefresh.value = null
+  const query: LocationQueryRaw = { ...route.query }
+  for (const key of [...PROJECT_QUERY_STATE_KEYS, 'tab', 'bomReview', 'projectNo', 'projectId']) delete query[key]
+  void router.replace({ query })
+}, { immediate: true, flush: 'sync' })
+
+function restartWorkspace(): void {
+  window.location.replace(router.resolve({ path: route.path }).href)
+}
+
 function onProjectDeleted(): void {
   activeKey.value = 'home'
 }
@@ -1178,12 +1362,12 @@ const stopProjectDelete = onStockPrepProjectDeleteCommitted((commit) => {
 onBeforeUnmount(stopProjectDelete)
 
 async function loadWorkspaceFillTarget(): Promise<void> {
-  if (workspaceFillTargetRequested) return
+  if (!sessionCurrent() || workspaceFillTargetRequested) return
   workspaceFillTargetRequested = true
   const mine = ++workspaceFillTargetGeneration
   try {
     const directory = await readStockPreparationOperatorHomeDirectory(scope)
-    if (mine !== workspaceFillTargetGeneration) return
+    if (mine !== workspaceFillTargetGeneration || !sessionCurrent() || directory.tenantId !== scope.tenantId) return
     const target = directory.fillTarget
     workspaceFillTarget.value = target
       && typeof target.sheetId === 'string' && target.sheetId.length > 0
@@ -1220,14 +1404,31 @@ watch(effectiveKey, (key) => {
  * composed sync panel renders its own 「到多维表看数据」 off the run verdict, which knows nothing
  * about deep-link handles, so without this fallback that button was a silent no-op on this tab.
  */
-function handleOpenFillTarget(target: { sheetId: string; viewId: string } | null): void {
+function handleOpenFillTarget(target: { sheetId: string; viewId: string; yidaSettings?: true } | null): void {
+  if (!sessionCurrent()) return
   if (!target || !target.sheetId || !target.viewId) {
     void router.push({ path: '/multitable' })
     return
   }
   void router.push({
+    ...(target.yidaSettings === true ? { query: { stockPrepYida: 'settings' } } : {}),
     path: `/multitable/${encodeURIComponent(target.sheetId)}/${encodeURIComponent(target.viewId)}`,
   })
+}
+
+// This receipt belongs to the puller's current project. Never fall back to the shared table.
+function openDispatchedTodo(projectNo: string, target: StockPreparationFillTarget, recordId?: string): void {
+  if (!sessionCurrent() || effectiveKey.value !== 'refresh-queue' || selectedProjectNo.value !== projectNo
+    || !canOpenStockPrepRefreshQueue(auth.getAccessSnapshot()) || !target.sheetId || !target.viewId) return
+  if (recordId) {
+    void router.push({
+      name: AppRouteNames.MULTITABLE,
+      params: { sheetId: target.sheetId, viewId: target.viewId },
+      query: { recordId },
+    })
+    return
+  }
+  handleOpenFillTarget(target)
 }
 
 // ---------------------------------------------------------------------------
@@ -1344,6 +1545,12 @@ function badgeLabel(view: StockPreparationViewTab): string {
  * · GET" is what an implementer matches against the route table.
  */
 function effectLabel(view: StockPreparationViewTab): string {
+  if (view.key === 'home') {
+    return bi(
+      '查看项目不会修改数据。有权限的人员可以创建或刷新本系统的项目总览表。',
+      'Browsing projects makes no changes. Authorized users can create or refresh the project overview in this system.',
+    )
+  }
   if (view.provisioning) {
     return bi(
       '这一页会读取安装清单;建表由平台管理员执行,重复运行不会重复建。',
@@ -1361,30 +1568,255 @@ function effectLabel(view: StockPreparationViewTab): string {
 </script>
 
 <style scoped>
-.stock-prep__boundary {
-  margin: 0 0 var(--ms-space-4);
-  padding: var(--ms-space-3);
-  border: 1px solid var(--ms-border-light);
-  border-radius: 8px;
+.ms-page-shell.stock-prep { padding: 0; }
+
+.stock-prep {
+  --ms-text-1: #19283d;
+  --ms-text-2: #596b82;
+  --ms-text-3: var(--ms-text-2);
+  --ms-color-primary: #245dce;
+  --ms-border-light: #e3e9f1;
+  --ms-bg-page: #f4f6fa;
+  --ms-bg-card: #fff;
+  --sp-selected: #edf4ff;
+  --sp-accent: var(--ms-color-primary);
+  box-sizing: border-box;
+  /* .app-main is the flex space left after the wrapping application navigation. */
+  min-height: 100%;
+  font: 14px/1.55 system-ui, "Microsoft YaHei", sans-serif;
   background: var(--ms-bg-page);
-  color: var(--ms-text-2);
-  font-size: 13px;
-  line-height: 1.6;
+  color: var(--ms-text-1);
 }
 
-/* 左栏 + 右侧内容。窄屏(<900px)折成上下两段 —— DOM 不变,rail 仍是同一个 tablist。
-   容器无条件渲染:R11 记的是 ApprovalCenterView 那次把分栏容器做成有条件的 no-op div 的事故。 */
-.stock-prep__layout {
-  display: grid;
-  grid-template-columns: 200px minmax(0, 1fr);
-  gap: var(--ms-space-4);
-  align-items: start;
-}
-
-@media (max-width: 899px) {
-  .stock-prep__layout {
-    grid-template-columns: minmax(0, 1fr);
+@supports (color: light-dark(black, white)) {
+  .stock-prep {
+    color-scheme: light dark;
+    --ms-text-1: light-dark(#19283d, #eaf0fa);
+    --ms-text-2: light-dark(#596b82, #a9b9ce);
+    --ms-border: light-dark(#d1d5db, #465671);
+    --ms-border-light: light-dark(#e3e9f1, #313b4e);
+    --ms-bg-page: light-dark(#f4f6fa, #111723);
+    --ms-bg-card: light-dark(#fff, #181e29);
+    --sp-selected: light-dark(#edf4ff, #22334e);
+    --sp-accent: light-dark(#245dce, #8db8ff);
   }
+
+  :global(.dark .stock-prep),
+  :global([data-theme="dark"] .stock-prep) { color-scheme: dark; }
+  :global([data-theme="light"] .stock-prep) { color-scheme: light; }
+}
+
+.stock-prep__header {
+  background: var(--ms-bg-card);
+  border-bottom: 1px solid var(--ms-border-light);
+}
+
+.stock-prep__bar,
+.stock-prep__layout {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 1440px;
+  margin-inline: auto;
+}
+
+.stock-prep__bar {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 54px;
+  padding: 9px clamp(14px, 2vw, 24px);
+}
+
+.stock-prep__brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  font-size: 16px;
+  font-weight: 680;
+  letter-spacing: -.35px;
+}
+
+.stock-prep__brand span {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  background: linear-gradient(145deg, #518bff, #1542b7);
+  color: white;
+  font-size: 16px;
+  font-weight: 750;
+}
+
+.stock-prep__brand::after {
+  content: '';
+  height: 20px;
+  margin-left: 8px;
+  border-right: 1px solid var(--ms-border-light);
+}
+
+/* The full application already provides the brand immediately above this workspace. */
+.app-nav ~ .app-main .stock-prep__brand {
+  display: none;
+}
+
+.stock-prep__project {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.stock-prep__project span,
+.stock-prep__project small {
+  color: var(--ms-text-2);
+}
+
+.stock-prep__project strong { font-weight: 650; }
+.stock-prep__project small { font-size: 12px; }
+.stock-prep__bar > button {
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+@media (min-width: 641px) {
+  .stock-prep__bar {
+    min-height: 70px;
+    gap: 16px;
+    padding-inline: clamp(14px, 3.2vw, 34px);
+  }
+  .stock-prep__brand { font-size: 21px; gap: 10px; }
+  .stock-prep__brand span { width: 34px; height: 34px; border-radius: 9px; font-size: 21px; }
+  .stock-prep__brand::after { height: 26px; margin-left: 10px; }
+  .stock-prep__project,
+  .stock-prep__bar :deep(.sp-rail__trigger) { font-size: 17px; }
+  .stock-prep__project small { font-size: 14px; }
+  .stock-prep__bar > button { font-size: 15px; }
+
+  .app-nav ~ .app-main .stock-prep__bar { min-height: 54px; }
+}
+
+.stock-prep__help-button {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  justify-content: center;
+  min-height: 36px;
+  min-width: 36px;
+  padding: 6px 9px;
+  border: 0;
+  border-radius: var(--ms-radius-sm);
+  background: transparent;
+  color: var(--ms-text-2);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.stock-prep__help-button:hover,
+.stock-prep__help-button:focus-visible {
+  background: var(--sp-selected);
+  color: var(--sp-accent);
+}
+
+.stock-prep__help-button:focus-visible {
+  outline: 2px solid var(--sp-accent);
+}
+
+.stock-prep__help-button svg {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+}
+
+.stock-prep__drawer {
+  position: fixed;
+  inset: 0 0 0 auto;
+  box-sizing: border-box;
+  width: min(400px, 100%);
+  max-width: 100%;
+  height: 100%;
+  max-height: 100%;
+  margin: 0;
+  padding: 0 20px 24px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  border: 0;
+  border-left: 1px solid var(--ms-border-light);
+  background: var(--ms-bg-card);
+  color: var(--ms-text-2);
+  font-size: 14px;
+  line-height: 1.75;
+}
+
+.stock-prep__drawer::backdrop {
+  background: rgb(16 31 55 / 28%);
+}
+
+.stock-prep__drawer-header {
+  position: sticky;
+  top: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--ms-border-light);
+  background: var(--ms-bg-card);
+}
+
+.stock-prep__drawer h2,
+.stock-prep__drawer h3 {
+  margin: 0;
+  color: var(--ms-text-1);
+  font-size: 17px;
+}
+
+.stock-prep__drawer h3 {
+  margin-top: 20px;
+  font-size: 15px;
+}
+
+.stock-prep__drawer p {
+  margin: 8px 0 0;
+}
+
+@media (max-width: 560px) {
+  .stock-prep__drawer {
+    inset: auto 0 0;
+    width: 100%;
+    height: auto;
+    max-height: 82vh;
+    max-height: 82dvh;
+    padding: 0 16px calc(18px + env(safe-area-inset-bottom));
+    border: 0;
+    border-radius: 16px 16px 0 0;
+  }
+}
+
+.stock-prep__layout {
+  padding: 22px clamp(14px, 3.2vw, 34px) 24px;
+}
+
+@media (max-width: 640px) {
+  .stock-prep__layout { padding: 16px 14px 24px; }
+  .stock-prep__bar { flex-wrap: wrap; gap: 4px 8px; }
+  .stock-prep__brand { font-size: 14px; gap: 6px; }
+  .stock-prep__brand::after { margin-left: 4px; }
+  .stock-prep__bar > button { padding-inline: 4px; }
+  .stock-prep__project {
+    order: 1;
+    flex-basis: 100%;
+    flex-wrap: wrap;
+    gap: 2px 8px;
+  }
+  .stock-prep__project span { display: none; }
 }
 
 .stock-prep__content {
@@ -1412,10 +1844,9 @@ function effectLabel(view: StockPreparationViewTab): string {
   border-top: 1px solid var(--ms-border-light);
 }
 
-.stock-prep__panel {
+.stock-prep__panel:not(.stock-prep__panel--operator) {
   padding: var(--ms-space-4);
-  border: 1px solid var(--ms-border-light);
-  border-radius: 8px;
+  border-radius: var(--ms-radius-md);
   background: var(--ms-bg-card);
 }
 
@@ -1431,18 +1862,8 @@ function effectLabel(view: StockPreparationViewTab): string {
   line-height: 1.6;
 }
 
-.stock-prep__boundary-text {
-  margin: 0;
-}
-
-.stock-prep__panel-endpoint {
-  margin: 0 0 var(--ms-space-3);
-  font-size: 12px;
-  color: var(--ms-text-3);
-}
-
 .stock-prep__panel-effect {
-  margin: 0;
+  margin: 0 0 var(--ms-space-3);
   color: var(--ms-text-2);
   font-size: 13px;
   line-height: 1.6;
@@ -1458,7 +1879,7 @@ function effectLabel(view: StockPreparationViewTab): string {
   align-items: center;
   padding: 2px 8px;
   border-radius: 999px;
-  background: var(--el-fill-color-light);
+  background: var(--ms-bg-page);
   color: var(--ms-text-2);
   font-weight: var(--ms-font-weight-title);
 }

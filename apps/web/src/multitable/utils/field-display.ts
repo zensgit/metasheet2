@@ -10,7 +10,7 @@ import {
   resolvePercentFieldProperty,
   resolveRatingFieldProperty,
 } from './field-config'
-import { isSystemFieldType } from './system-fields'
+import { userNameLabel } from './meta-comment-labels'
 import { isEmptyValue } from './conditional-formatting'
 import {
   businessTodayKey,
@@ -232,7 +232,10 @@ export function formatFieldDisplay(params: {
   // System timestamps carry no field zone: the business timezone, same format as a dateTime cell.
   if (field.type === 'createdTime' || field.type === 'modifiedTime') return formatDateTime(value, getBusinessTimezone())
   if (field.type === 'autoNumber') return formatAutoNumber(value, field.property)
-  if (isSystemFieldType(field.type)) return String(value)
+  if (field.type === 'createdBy' || field.type === 'modifiedBy') {
+    const summary = personSummaries?.find(entry => entry.id === value)
+    return userNameLabel(summary?.display, String(value), isZh)
+  }
   if (field.type === 'boolean') return isZh ? (value ? '是' : '否') : (value ? 'Yes' : 'No')
 
   if (field.type === 'number') {

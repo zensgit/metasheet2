@@ -89,6 +89,40 @@ describe('MetaCommentsPanel (W2 S4 extraction)', () => {
       expect(container.querySelectorAll('.meta-comments-drawer__reply-item')).toHaveLength(1)
     })
 
+    it('shows localized unknown user labels for threads, replies, and banners', async () => {
+      const thread = {
+        id: 'comment-1', containerId: 'container-1', targetId: 'target-1', mentions: [],
+        authorId: 'user-1', content: 'Thread body', resolved: false, createdAt: '2026-01-01T00:00:00Z',
+      }
+      const comments = [thread, {
+        ...thread, id: 'comment-2', parentId: thread.id, authorId: 'user-2', authorName: ' ', content: 'Reply body',
+      }]
+      const wrapper = mount({ ...baseProps(), comments, replyToCommentId: 'comment-1' })
+      const editing = mount({ ...baseProps(), comments, editingCommentId: 'comment-2' })
+      const authorTexts = () => Array.from(wrapper.querySelectorAll('.meta-comments-drawer__author'), el => el.textContent)
+      const bannerText = (el: HTMLElement) => el.querySelector('.meta-comments-drawer__reply-banner-copy span')?.textContent
+      await flushUi()
+      expect(authorTexts()).toEqual(['Unknown user', 'Unknown user'])
+      expect(bannerText(wrapper)).toBe('Replying to Unknown user')
+      expect(bannerText(editing)).toBe('Editing Unknown user')
+
+      useLocale().setLocale('zh-CN')
+      await flushUi()
+      expect(authorTexts()).toEqual(['未知用户', '未知用户'])
+      expect(bannerText(wrapper)).toBe('正在回复 未知用户')
+      expect(bannerText(editing)).toBe('正在编辑 未知用户')
+    })
+
+    it('keeps the text of a composer that is closed for a while, and does not say that it is being sent', async () => {
+      const container = mount({ ...baseProps(), draft: 'half a comment', composerDisabled: true })
+      await flushUi()
+      expect(container.querySelector('textarea')!.disabled).toBe(true)
+      expect(container.querySelector('textarea')!.value).toBe('half a comment')
+      const send = container.querySelector<HTMLButtonElement>('.meta-comment-composer__submit')!
+      expect(send.disabled).toBe(true)
+      expect(send.textContent).not.toContain('Sending')
+    })
+
     it('shows the loading state and the empty state', async () => {
       const loadingContainer = mount({ ...baseProps(), loading: true })
       await flushUi()

@@ -1,10 +1,175 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createYidaOwnerClient } from '../src/services/integration/yidaOwner'
-import { buildTargetMapping, registrationRows, sourceColumnType, targetMappingRows } from '../src/services/integration/yidaTargetSettings'
+import { autoMatchYidaRows, buildTargetMapping, inferYidaSource, registrationRows, sourceColumnType,
+  targetMappingRows } from '../src/services/integration/yidaTargetSettings'
 import { buildYidaStaticPlan, parseYidaStaticRows } from '../../../plugins/plugin-integration-core/lib/yida-static-plan.mjs'
-import { catalog, connection, draft, fields, id, list, observation, ok, setting, submitted, token } from './fixtures/yidaTargetSettings'
+import { catalog, connection, draft, fields, id, list, observation, ok, preview, setting, submitted, token } from './fixtures/yidaTargetSettings'
 
 describe('#7251 sheet mappings', () => {
+  const standard = ['projectNo', 'componentCode', 'componentName', 'specification', 'material', 'version', 'parentCode', 'quantity']
+  const template = ['项目号', '图号', '名称', '组件规格', '材料', '源版本', '父组件图号', '总用量']
+  const columns = (names: string[]) => names.map((name, i) => ({ ...fields[i], name }))
+
+  it.each([
+    ['中文业务名', ['项目编号', '产品图号', '产品名称', '型号规格', '材质', '版本号', '父图号', '备料数量']],
+    ['英文标准键', standard],
+    ['英文工作表列名', ['Project No', 'Component Code', 'Component Name', 'Component Specification', 'Material',
+      'PLM Source Version', 'Parent Component Code', 'Total Quantity']],
+  ] as const)('maps %s to the working sheet and keeps the primary contract', (_, labels) => {
+    const form = catalog(1)
+    form.fields.forEach((item, i) => { item.label = labels[i] })
+    const sheet = columns(template)
+    const rows = targetMappingRows(form, sheet, true)
+    expect(rows.map(row => row.fieldId)).toEqual(sheet.map(field => field.id))
+    expect(rows.map(row => row.source)).toEqual(standard)
+    const { config } = buildTargetMapping(form, rows, sheet, true)
+    expect(config.fieldMap.map(item => item.required)).toEqual([true, true, true, true, true, true, false, true])
+    expect(config.businessKey).toEqual(standard.slice(0, 7))
+    expect(config.emptyKeyFields).toEqual(['parentCode'])
+    rows[6].fieldId = ''
+    expect(() => buildTargetMapping(form, rows, sheet, true)).toThrow('父组件图号')
+  })
+
+  it('prefers a unique exact label regardless of order and never steals an existing choice', () => {
+    const form = catalog(2)
+    form.fields[0].label = '物料名称'
+    form.fields[1].label = '名称'
+    form.fields.splice(2)
+    const sheet = [fields[2]]
+    const rows = targetMappingRows(form, sheet, false)
+    expect(rows.map(row => row.fieldId)).toEqual(['', fields[2].id])
+    expect(autoMatchYidaRows(rows.reverse(), sheet, false)).toBe(0)
+    const other = { ...fields[2], name: '物料名称', id: 'other' }
+    expect(autoMatchYidaRows(rows, [other, ...sheet], false)).toBe(1)
+    expect(rows.map(row => [row.source, row.fieldId])).toEqual([['col2', fields[2].id], ['col1', 'other']])
+  })
+
+  it('skips ambiguous columns, duplicate receivers and incompatible types without guessing from order', () => {
+    const form = catalog(2)
+    form.fields[1].label = '物料图号'
+    form.fields[2].label = '物料名称'
+    form.fields[4].label = '规格'
+    const sheet = [fields[0], { ...fields[0], id: 'duplicate' }, fields[1], { ...fields[1], name: '产品图号', id: 'alias' },
+      { ...fields[7], name: '物料名称' }, fields[3]]
+    for (const primary of [true, false]) {
+      const rows = targetMappingRows(form, sheet, primary)
+      expect(rows.every(row => !row.fieldId)).toBe(true)
+      expect(autoMatchYidaRows(rows, sheet, primary)).toBe(0)
+    }
+  })
+
+  it('never assigns the same primary business field to two different columns', () => {
+    const form = catalog(2)
+    form.fields.splice(2)
+    form.fields[1].label = '项目编号'
+    const sheet = [fields[0], { ...fields[0], name: '项目编号', id: 'second' }]
+    const rows = targetMappingRows(form, sheet, true)
+    expect(rows.every(row => !row.fieldId && !row.source)).toBe(true)
+    rows[1].fieldId = 'second'
+    expect(autoMatchYidaRows(rows, sheet, true)).toBe(0)
+    expect(rows[1]).toMatchObject({ source: 'projectNo', fieldId: 'second' })
+    expect(rows[0]).toMatchObject({ source: '', fieldId: '' })
+  })
+
+  it('uses only the supplied view and never substitutes raw quantity or an obsolete pack copy', () => {
+    const form = catalog(1)
+    form.fields[7].label = '需求数量'
+    const sheet = columns(template)
+    const legacy = [
+      { ...fields[3], id: 'old-spec', property: { stockPreparation: { extension: true } } },
+      { ...fields[6], id: 'ext_parentDrawingNo' },
+      { ...fields[7], id: 'raw', name: '单层用量' },
+      { ...fields[7], id: 'key', name: '需求数量', property: { stockPreparation: { key: true } } },
+    ]
+    const rows = targetMappingRows(form, legacy, true)
+    expect(rows.every(row => !row.fieldId)).toBe(true)
+    expect(autoMatchYidaRows(rows, [...legacy, ...sheet], true)).toBe(8)
+    expect(rows.map(row => row.fieldId)).toEqual(sheet.map(field => field.id))
+    expect(autoMatchYidaRows(rows, sheet, true)).toBe(0)
+  })
+
+  it('infers a manual primary assignment from either side and refuses contradictions or inaccessible columns', () => {
+    const row = targetMappingRows(catalog(1), fields, true)[1]
+    expect(inferYidaSource({ ...row, label: '自定义接收列' }, fields)).toBe('componentCode')
+    expect(inferYidaSource(row, [{ ...fields[1], name: '自定义来源列' }])).toBe('componentCode')
+    expect(inferYidaSource({ ...row, label: '产品名称' }, fields)).toBe('')
+    expect(inferYidaSource({ ...row, label: '数量' }, fields)).toBe('')
+    expect(inferYidaSource(row, [])).toBe('')
+    expect(inferYidaSource(row, [{ ...fields[1], type: 'formula' }])).toBe('')
+    row.source = ''
+    expect(autoMatchYidaRows([row], fields, true)).toBe(0)
+    expect(row.source).toBe('componentCode')
+    row.source = 'material'
+    row.fieldId = ''
+    expect(autoMatchYidaRows([row], fields, true)).toBe(0)
+    expect(row).toMatchObject({ fieldId: '', source: 'material' })
+  })
+
+  it('restores only saved assignments, including unavailable columns, until explicitly asked to fill gaps', () => {
+    const form = catalog(2)
+    const original = setting(2)
+    const previous = { ...original, columns: original.columns.slice(1), config: {
+      ...original.config, fieldMap: original.config.fieldMap.slice(1),
+    } }
+    const sheet = fields.filter((_, i) => i !== 1)
+    const rows = targetMappingRows(form, sheet, false, previous)
+    expect(rows[0].fieldId).toBe('')
+    expect(rows[1].fieldId).toBe(fields[1].id)
+    expect(autoMatchYidaRows(rows, sheet, false)).toBe(1)
+    expect(rows[0].fieldId).toBe(fields[0].id)
+    expect(() => buildTargetMapping(form, rows, sheet, false)).toThrow('不可用')
+  })
+
+  it.each(['SelectField', 'RadioField', 'MultiSelectField', 'CheckboxField'])('maps a project number to %s without replacing its business identity', componentName => {
+    const form = catalog(1)
+    Object.assign(form.fields[0], { label: '设备编号', componentName })
+    const rows = targetMappingRows(form, fields, true)
+    expect(rows[0].fieldId).toBe('')
+    rows[0].fieldId = fields[0].id
+    rows[0].source = inferYidaSource(rows[0], fields)
+    expect(rows[0].source).toBe('projectNo')
+    rows[0].optionsText = '设备甲\n设备乙'
+    const multi = ['MultiSelectField', 'CheckboxField'].includes(componentName)
+    const values = multi ? ['设备乙', '设备甲'] : ['设备乙']
+    rows[0].selection = { mode: 'map', entries: [{ from: 'SYN-01', values }] }
+    const data = buildTargetMapping(form, rows, fields, true)
+    const saved = setting(1, data)
+    const restored = targetMappingRows(form, fields, true, saved)
+    expect(restored[0].selection).toEqual(rows[0].selection)
+    if (restored[0].selection?.mode === 'map') restored[0].selection.entries[0].from = 'SYN-02'
+    expect(data.config.fieldCatalog[0].selection).toEqual(rows[0].selection)
+    const raw = { projectNo: 'SYN-01', componentCode: 'D', componentName: '零件', specification: 'S',
+      material: 'M', version: 'V1', quantity: 2, parentCode: 'P' }
+    const planned = buildYidaStaticPlan({ config: data.config, rows: [raw] }).rows[0]
+    expect(planned.payload?.component0).toEqual(multi ? values : values[0])
+    expect(planned.localBusinessKey).toContain('SYN-01')
+    const bad = buildYidaStaticPlan({ config: data.config, rows: [{ ...raw, projectNo: 'SYN-02' }] }).rows[0]
+    expect(bad.issues.map(issue => issue.code)).toContain('FIELD_OPTION_INVALID')
+    expect(bad.payload).toBeUndefined()
+  })
+
+  it('keeps the selected option rules specific to the sheet and validates before registration', () => {
+    const form = catalog(2)
+    form.fields[0].componentName = 'MultiSelectField'
+    const rows = targetMappingRows(form, fields, false)
+    rows[0].optionsText = '装配\n调试'
+    rows[0].selection = { mode: 'fixed', values: ['装配', '调试'] }
+    const fixed = buildTargetMapping(form, rows, fields, false)
+    expect(buildYidaStaticPlan({ config: fixed.config, rows: JSON.parse(registrationRows(fixed.config, id(1))) }).rows[0].payload?.component0).toEqual(['装配', '调试'])
+    rows[0].selection = { mode: 'map', entries: [{ from: 'F', values: ['调试'] }] }
+    const { config } = buildTargetMapping(form, rows, fields, false)
+    const sample = JSON.parse(registrationRows(config, id(1)))
+    expect(sample[0][rows[0].source]).toEqual('F')
+    expect(buildYidaStaticPlan({ config, rows: sample }).rows[0].payload?.component0).toEqual(['调试'])
+    rows[0].selection.entries.push({ from: 'F', values: ['装配'] })
+    expect(() => buildTargetMapping(form, rows, fields, false)).toThrow('一个备料值')
+    rows[0].selection.entries.pop()
+    rows[0].optionsText = '装配'
+    expect(() => buildTargetMapping(form, rows, fields, false)).toThrow('重新选择')
+    rows[0].fieldId = ''
+    expect(buildTargetMapping(form, rows, fields, false).config.fieldCatalog.some(f => f.id === rows[0].target)).toBe(false)
+  })
+
   it('keeps the seven legacy identity fields and requires quantity on A', () => {
     const result = setting(1)
     expect(result.config.businessKey).toEqual(['projectNo', 'componentCode', 'componentName', 'specification', 'material', 'version', 'parentCode'])
@@ -52,6 +217,29 @@ describe('#7251 owner settings client', () => {
     client = createYidaOwnerClient()
   })
   afterEach(() => { client.dispose(); vi.unstubAllGlobals() })
+  it('displays the reviewed multi-choice payload, rejecting malformed option arrays', async () => {
+    const { operationId, rowKey } = preview(1)
+    const show = (value: unknown) => {
+      fetchSpy.mockResolvedValueOnce(ok({ ...preview(1), payload: { device: value } }))
+      return client.preview({ operationId, rowKey })
+    }
+    const review = await show(['A', 'B'])
+    expect(review.payload.device).toEqual(['A', 'B'])
+    expect(Object.isFrozen(review.payload.device)).toBe(true)
+    for (const value of [[], [''], ['A', 'A'], [' A'], ['A\nB'], [1], [{}], [['A']], ['A'.repeat(129)]]) {
+      await expect(show(value)).rejects.toThrow()
+    }
+  })
+
+  it('requires both preview digests and an explicit target when binding approvals', () => {
+    const command = { operationId: id(21), rowKey: id(31), confirmationId: id(67), acknowledgeOnce: true }
+    const planDigest = 'a'.repeat(64), rowPayloadDigest = 'b'.repeat(64), targetRef = id(1)
+    for (const partial of [{ planDigest }, { targetRef, planDigest }, { targetRef, rowPayloadDigest },
+      { planDigest, rowPayloadDigest }, { targetRef, planDigest, rowPayloadDigest: 'bad' }]) {
+      expect(() => client.approve({ ...command, ...partial } as never)).toThrow('YIDA_OWNER_INPUT_INVALID')
+    }
+    expect(fetchSpy).not.toHaveBeenCalled()
+  })
   it('registers a new slot once using only the saved connection and a synthetic draft', async () => {
     const commandId = id(72)
     fetchSpy.mockResolvedValueOnce(ok(list([1, 2], { commandId, slot: 2, targetRef: id(2), draft: draft(2) }), 201))

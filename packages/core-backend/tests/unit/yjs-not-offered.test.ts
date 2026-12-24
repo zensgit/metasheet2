@@ -66,8 +66,18 @@ describe('on which sheets realtime editing is offered', () => {
     expect(db.reads).toEqual(['record', 'sheet', 'projection'])
   })
 
+  it('never offers a private assignment result sheet or record, even before the snapshot exists', async () => {
+    const db = ordinary()
+    const suffix = 'a'.repeat(32)
+    await expect(isRealtimeEditingOfferedOnSheet(queryOf(db), `sht_el_res_${suffix}`)).resolves.toBe(false)
+    await expect(isRealtimeEditingOfferedForRecord(queryOf(db), `rec_el_res_${suffix}`)).resolves.toBe(false)
+    expect(db.reads).toEqual([])
+  })
+
   it('a sheet of every system kind is not offered', async () => {
-    expect([...SYSTEM_SHEET_KINDS].sort()).toEqual(['approval_projection', 'elearning_projection', 'people_directory', 'stock_prep_overview'])
+    expect([...SYSTEM_SHEET_KINDS].sort()).toEqual([
+      'approval_projection', 'elearning_assignment_results', 'elearning_projection', 'people_directory', 'stock_prep_overview',
+    ])
     for (const kind of SYSTEM_SHEET_KINDS) {
       const db = ordinary()
       db.sheets.set('sheet_1', { system_kind: kind })

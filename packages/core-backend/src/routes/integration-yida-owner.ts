@@ -8,7 +8,6 @@ import { knownYidaFormReadCode, yidaConnectionTestErrorCode, type YidaConnection
 import { yidaSavedConnectionErrorCode } from '../integration/yida-saved-connection-runtime'
 import { captureYidaSetupDraftContent, yidaSetupDraftErrorCode } from '../integration/yida-setup-draft-runtime'
 import { yidaReconciliationErrorCode, type YidaReconciliationInput } from '../integration/yida-reconciliation-runtime'
-import { YIDA_OWNER_HTTP_PREFIX as PREFIX } from '../integration/yida-owner-http-observation'
 import { YIDA_SEND_REQUEST_MAX_BYTES } from '../integration/yida-send-budget'
 import {
   parseYidaSheetSourceInput, readYidaSheetSourceRows, yidaSheetSourceErrorCode, type YidaSheetSourceBinding,
@@ -131,7 +130,7 @@ function record(value: unknown, keys: readonly string[], optional: readonly stri
 }
 function literalId(value: unknown): string {
   if (typeof value !== 'string' || !value || value.length > 128 || value.trim() !== value
-    || /[\u0000-\u001f\u007f]/u.test(value)) fail()
+    || Array.from(value).some(char => char < ' ' || char === '\u007f')) fail()
   return value
 }
 // Pasted credential text (appKey/appSecret/systemToken/userId). The connection test exchanges it and L4
@@ -209,6 +208,20 @@ function draft(value: unknown) {
     return { rowKey: id(member.rowKey), index }
   }) }
 }
+function previewChoices(value: unknown[]): string[] {
+  if (types.isProxy(value) || Object.getPrototypeOf(value) !== Array.prototype || value.length < 1 || value.length > 64
+    || Reflect.ownKeys(value).length !== value.length + 1) fail()
+  const choices: string[] = []
+  for (let index = 0; index < value.length; index++) {
+    const item = Object.getOwnPropertyDescriptor(value, index)
+    if (!item?.enumerable || !Object.hasOwn(item, 'value')) fail()
+    const choice: unknown = item.value
+    if (typeof choice !== 'string' || !choice || choice.length > 128 || choice.trim() !== choice
+      || /[\p{Cc}\p{Cf}\p{Cs}]/u.test(choice) || choices.includes(choice)) fail()
+    choices.push(choice)
+  }
+  return choices
+}
 function preview(value: unknown) {
   const row = record(value, ['operationId', 'rowKey', 'planDigest', 'rowPayloadDigest', 'target', 'payload', 'policy', 'canSend', 'externalWriteAttempted'])
   const target = record(row.target, ['targetRef', 'identityKind', 'evidenceVersion', 'reviewRef', 'appType', 'formUuid'], ['organizationId'])
@@ -229,8 +242,9 @@ function preview(value: unknown) {
     const property = descriptors[key]
     if (!property.enumerable || !Object.hasOwn(property, 'value')) fail()
     const value = property.value
-    if (!(typeof value === 'string' || typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value)))) fail()
-    projected[key] = value
+    if (Array.isArray(value)) projected[key] = previewChoices(value)
+    else if (typeof value === 'string' || typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value))) projected[key] = value
+    else fail()
   }
   if (Buffer.byteLength(JSON.stringify(projected), 'utf8') > YIDA_SEND_REQUEST_MAX_BYTES) fail()
   return { operationId: id(row.operationId), rowKey: id(row.rowKey), planDigest: digest(row.planDigest),
@@ -333,8 +347,10 @@ function connectionTestInput(value: unknown, formFieldsRead = false, savedConnec
     return { commandId: id(parsed.commandId), mode: 'saved', connectionId: id(parsed.connectionId),
       form: { appType: target.appType as string, formUuid: target.formUuid as string } }
   }
-  const parsed = record(value, ['commandId', 'mode', 'material'], formFieldsRead ? ['form'] : [])
+  const parsed = record(value, ['commandId', 'mode', 'material'],
+    formFieldsRead && savedConnections ? ['form', 'purpose'] : formFieldsRead ? ['form'] : [])
   if (parsed.mode !== 'candidate') fail()
+  if (Object.hasOwn(parsed, 'purpose') && (parsed.purpose !== 'add-connection' || !Object.hasOwn(parsed, 'form'))) fail()
   const material = record(parsed.material, ['appKey', 'appSecret'])
   for (const key of Object.keys(material)) credential(material[key], 4096)
   if (Buffer.byteLength(JSON.stringify(material), 'utf8') > 16 * 1024) fail()
@@ -348,6 +364,7 @@ function connectionTestInput(value: unknown, formFieldsRead = false, savedConnec
     form = { appType: target.appType as string, formUuid: target.formUuid as string, systemToken, userId }
   }
   return { commandId: id(parsed.commandId), mode: 'candidate' as const,
+    ...(parsed.purpose === 'add-connection' ? { purpose: 'add-connection' as const } : {}),
     material: { appKey: material.appKey as string, appSecret: material.appSecret as string }, ...(form ? { form } : {}) }
 }
 // Issue #7066 saved-connection DTOs: the id, the name, appType, organizationId and the two masked hints only.
@@ -425,7 +442,7 @@ function formReadView(value: unknown, includeRejection: boolean) {
     if (Object.hasOwn(field, 'required') && field.required !== true) fail()
     if (typeof field.fieldId !== 'string' || !YIDA_FIELD_ID.test(field.fieldId) || seen.has(field.fieldId)
       || typeof field.componentName !== 'string' || !YIDA_COMPONENT.test(field.componentName)
-      || typeof field.label !== 'string' || field.label.length > 256 || /[\u0000-\u001f\u007f-\u009f]/u.test(field.label)
+      || typeof field.label !== 'string' || field.label.length > 256 || /\p{Cc}/u.test(field.label)
       || (field.parentId !== null && (typeof field.parentId !== 'string' || !YIDA_FIELD_ID.test(field.parentId)))) fail()
     seen.add(field.fieldId)
     return { fieldId: field.fieldId, label: field.label, componentName: field.componentName, parentId: field.parentId,
@@ -696,10 +713,14 @@ export function createIntegrationYidaOwnerRouter(port: YidaOwnerHttpPort, initia
   }))
   router.post('/approvals', route(201, async (req, owner) => {
     const multi = multiTargetEnabled()
-    const input = record(req.body, ['operationId', 'rowKey', 'confirmationId', 'acknowledgeOnce'], multi ? ['ttlMs', 'targetRef'] : ['ttlMs'])
+    const input = record(req.body, ['operationId', 'rowKey', 'confirmationId', 'acknowledgeOnce'],
+      multi ? ['ttlMs', 'targetRef', 'planDigest', 'rowPayloadDigest'] : ['ttlMs'])
     if (input.acknowledgeOnce !== true) fail()
+    const reviewed = Object.hasOwn(input, 'planDigest') || Object.hasOwn(input, 'rowPayloadDigest')
+    if (reviewed && !Object.hasOwn(input, 'targetRef')) fail()
     const result = await port.approve(owner, { operationId: id(input.operationId), rowKey: id(input.rowKey),
       confirmationId: id(input.confirmationId), ...(Object.hasOwn(input, 'ttlMs') ? { ttlMs: integer(input.ttlMs, 1, 900000) } : {}),
+      ...(reviewed ? { planDigest: digest(input.planDigest), rowPayloadDigest: digest(input.rowPayloadDigest) } : {}),
       ...(Object.hasOwn(input, 'targetRef') ? { targetRef: id(input.targetRef) } : {}) })
     return dto(() => metadata(result, true))
   }))
@@ -756,7 +777,7 @@ export function createIntegrationYidaOwnerRouter(port: YidaOwnerHttpPort, initia
   })))
   // Resolve the authoritative target list before any sheet read. The server owns the configuration,
   // bindings and preview, the client selects only one version and one record per operation.
-  function settingRoute(kind: 'list' | 'save' | 'state' | 'draft') {
+  function settingRoute(kind: 'list' | 'save' | 'state' | 'draft' | 'history' | 'review') {
     return whenMultiTarget(route(200, async (req, owner, signal) => {
       if (!sheetSource || !initializationPort?.targets || !targetSettings) fail('YIDA_OWNER_HTTP_UNAVAILABLE')
       const data = await initializationPort.targets(owner, { signal })
@@ -767,6 +788,20 @@ export function createIntegrationYidaOwnerRouter(port: YidaOwnerHttpPort, initia
           return draft(result)
         })
       if (kind === 'list') return perform({ kind, sheetId: literalId(record(req.body, ['sheetId']).sheetId) })
+      if (kind === 'history' || kind === 'review') {
+        const body = record(req.body, ['sheetId', 'targetRef', 'version', ...(kind === 'history'
+          ? ['recordIds'] : ['recordId', 'ledgerId', 'reviewToken', 'confirmReviewed'])])
+        const scope = { sheetId: literalId(body.sheetId), targetRef: id(body.targetRef), version: integer(body.version, 1, 2147483647) }
+        if (kind === 'review') {
+          if (body.confirmReviewed !== true) fail()
+          return perform({ kind, ...scope, recordId: literalId(body.recordId), ledgerId: id(body.ledgerId),
+            reviewToken: digest(body.reviewToken) })
+        }
+        if (!Array.isArray(body.recordIds) || !body.recordIds.length || body.recordIds.length > 20) fail()
+        const recordIds = body.recordIds.map(literalId)
+        if (new Set(recordIds).size !== recordIds.length) fail()
+        return perform({ kind, ...scope, recordIds })
+      }
       if (kind === 'draft') {
         const body = record(req.body, ['sheetId', 'targetRef', 'version', 'recordId'])
         if (!sendEnabled()) fail('YIDA_OWNER_RUNTIME_DISABLED')
@@ -791,6 +826,8 @@ export function createIntegrationYidaOwnerRouter(port: YidaOwnerHttpPort, initia
   router.post('/target-settings/save', settingRoute('save'))
   router.post('/target-settings/state', settingRoute('state'))
   router.post('/target-settings/draft', settingRoute('draft'))
+  router.post('/target-settings/history', settingRoute('history'))
+  router.post('/target-settings/review', settingRoute('review'))
   router.get('/targets', whenMultiTarget(route(200, async (req, owner, signal) => {
     empty(req.body)
     if (!initializationPort?.targets) fail('YIDA_OWNER_HTTP_UNAVAILABLE')
@@ -839,12 +876,14 @@ export function createIntegrationYidaOwnerRouter(port: YidaOwnerHttpPort, initia
         ...(after === undefined ? {} : { after }) })
       return dto(() => writebackRun(result))
   })))
-  // Owner-run token-only connection test before initialization. The runtime authorizes; the route
+  // Owner-run connection test. Only an explicit add-connection candidate may follow initialization.
+  // The runtime authorizes; the route
   // only closes the body and the DTO. No send authority, no form write, nothing persisted; with its own
   // switch ON it may also read the named form's component definitions once (ADR addendum 2026-11-23).
   router.post('/initialization/connection-test', route(200, async (req, owner, signal) => {
     const input = connectionTestInput(req.body, formFieldsReadEnabled(), savedConnectionsEnabled())
     if (!connectionTestPort) fail('YIDA_OWNER_HTTP_UNAVAILABLE')
+    if (input.mode === 'candidate' && input.purpose === 'add-connection' && !connectionTestEnabled()) fail('YIDA_CONNECTION_TEST_DISABLED')
     const result = await connectionTestPort.test(owner, input, { signal })
     const includeRejection = req.headers['x-metasheet-yida-form-read-version'] === '2'
     return dto(() => connectionTestView(result, input.commandId, Object.hasOwn(input, 'form'), input.mode, includeRejection))

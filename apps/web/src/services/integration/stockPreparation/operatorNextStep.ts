@@ -180,8 +180,8 @@ function refreshNextStep(input: OperatorNextStepInput, canPull: boolean): Operat
     if (puller) {
       return {
         key: 'refresh',
-        zh: '本项目有一次已写入的内容变更等您复核;复核前正式导出暂停。',
-        en: 'A written content change of this project awaits your review; the formal export is paused until then.',
+        zh: '本项目有内容变更等您复核。复核前暂停正式导出。',
+        en: 'This project has a content change awaiting your review. Formal export is paused until then.',
         actionZh: '去复核',
         actionEn: 'Review it',
         action: 'go-refresh-queue',

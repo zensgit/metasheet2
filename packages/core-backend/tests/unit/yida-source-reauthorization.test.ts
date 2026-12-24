@@ -252,7 +252,7 @@ describe('yida-send-approval-service: D21 wiring of approve()', () => {
       config: { version: 2 }, selectedRow: { lineId: 'LINE-1' }, source: { rowsText: '[]' }, plan: { rows: [] },
     })
   }
-  function service(options: { bound: boolean; reauthorizer?: unknown; omit?: boolean }) {
+  function service(options: { bound: boolean; reauthorizer?: unknown; omit?: boolean; multiTarget?: boolean; liveGrant?: boolean }) {
     const statements: string[] = []
     const inserted: Data[] = []
     const reauthorizations: Array<{ trx: unknown; actor: unknown; binding: unknown }> = []
@@ -273,6 +273,7 @@ describe('yida-send-approval-service: D21 wiring of approve()', () => {
       if (sql.includes('FROM user_orgs')) return { rows: [{ user_id: context.ownerId, org_id: context.tenantId, is_active: true }], rowCount: 1 }
       if (sql.includes('FROM user_namespace_admissions')) return { rows: [{ namespace: 'integration', enabled: true }], rowCount: 1 }
       if (sql.startsWith('SELECT slot, target_ref')) return { rows: [{ slot: 1, target_ref: targetRef, tenant_id: context.tenantId, workspace_id: null, owner_id: context.ownerId, evidence_version: 1, status: 'manually_confirmed' }], rowCount: 1 }
+      if (options.liveGrant && sql.includes('FROM integration_yida_send_approvals a')) return { rows: [{ occupied: 1 }], rowCount: 1 }
       if (sql.includes('FROM integration_yida_send_') || sql.includes('FROM integration_yida_delivery_ledger')) return { rows: [], rowCount: 0 }
       if (sql.startsWith('WITH instant')) return { rows: [{ approved_at_ms: String(instant), expires_at_ms: String(instant + Number(params[0])) }], rowCount: 1 }
       if (sql.includes('clock_timestamp()')) return { rows: [{ now_ms: String(instant) }], rowCount: 1 }
@@ -305,6 +306,7 @@ describe('yida-send-approval-service: D21 wiring of approve()', () => {
       database: { async transaction<T>(callback: (trx: Queryable) => Promise<T>) { transactionTrx = { query }; return callback(transactionTrx) } },
       security: { async encrypt(text) { return 'enc:' + Buffer.from(text).toString('base64') }, async decrypt(value) { return Buffer.from(value.slice(4), 'base64').toString() } },
       context: { actorId: context.ownerId, tenantId: context.tenantId, workspaceId: null },
+      ...(options.multiTarget !== undefined ? { multiTarget: options.multiTarget, checkSetting: async () => true } : {}),
       primitives, ...(reauthorizeSourceBinding ? { reauthorizeSourceBinding } : {}),
     })
     const approve = () => approvals.approve({ operationId: 'synthetic-operation', rowKey: 'synthetic-row', confirmationId: 'synthetic-confirmation' })
@@ -334,6 +336,20 @@ describe('yida-send-approval-service: D21 wiring of approve()', () => {
     expect(s.statements[1]).toMatch(/^INSERT INTO subject_authorization_versions \(subject_id\)/)
     expect(s.statements[2]).toMatch(/FROM subject_authorization_versions WHERE subject_id = \$1 FOR SHARE$/)
     expect(s.statements.findIndex(sql => sql.includes('FROM user_roles'))).toBeGreaterThan(2)
+  })
+
+  it('checks live reservations for bound multi-target approvals even with the old slot-1 command', async () => {
+    const options = { liveGrant: true, reauthorizer: Object.freeze({ authorized: true }) }
+    const s = service({ ...options, multiTarget: true, bound: true })
+    expect(await codeOf(s.approve())).toBe('YIDA_SEND_APPROVAL_IDENTITY_RESERVED')
+    expect(s.reauthorizations).toHaveLength(1)
+    expect(s.inserted).toEqual([])
+    const denied = service({ ...options, multiTarget: true, bound: true, reauthorizer: Object.freeze({ authorized: false, code: 'SHEET' }) })
+    expect(await codeOf(denied.approve())).toBe('YIDA_SEND_APPROVAL_CONFLICT')
+    expect(denied.statements.some(sql => sql.includes('FROM integration_yida_send_approvals a'))).toBe(false)
+    for (const mode of [{ multiTarget: false, bound: true }, { multiTarget: true, bound: false }]) {
+      expect((await service({ ...options, ...mode }).approve()).status).toBe('approved')
+    }
   })
 
   it('a refused check or a lock conflict is CONFLICT; a protocol gap, a malformed or foreign verdict, a thrown re-authorizer or an absent one is UNAVAILABLE; nothing is written in any of them', async () => {

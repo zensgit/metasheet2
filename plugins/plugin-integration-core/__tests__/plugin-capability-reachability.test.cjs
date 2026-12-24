@@ -194,6 +194,10 @@ const CAPABILITY_ENTRY_POINTS = Object.freeze([
  */
 const SERVER_CONFIG_KEYS = Object.freeze([
   {
+    key: 'stockPrepApplySandbox',
+    why: 'the live registered sandbox policy that gates selected dispatch and quantity reduction',
+  },
+  {
     key: 'stockPreparationTableActions',
     why: 'the PLM refresh action config; without it every table-action route answers TABLE_ACTION_NOT_CONFIGURED',
   },
@@ -481,9 +485,20 @@ function hostReturnedConfigObject() {
   const text = stripNonCode(fs.readFileSync(HOST_RUNTIME_CONFIG, 'utf8'))
   const functionStart = text.indexOf('export function resolvePluginRuntimeConfig')
   assert.notEqual(functionStart, -1, 'the host resolver must still be named resolvePluginRuntimeConfig')
-  const returnStart = text.indexOf('\n  return {', functionStart)
-  assert.notEqual(returnStart, -1, 'the host resolver must end in a returned config object literal')
-  const open = text.indexOf('{', returnStart)
+  const baseStart = text.indexOf('\n  const config = {', functionStart)
+  assert.notEqual(baseStart, -1, 'the resolver must build the shared config object')
+  const base = objectLiteralAt(text, baseStart)
+  const tail = text.slice(text.indexOf('{', baseStart) + base.length)
+  assert.match(tail, /^\s*if \(!resolveSelectedDispatchSandbox\(env\)\) return config\s+return \{/,
+    'without sandbox admission, return exactly the shared config')
+  const overlay = objectLiteralAt(tail, tail.indexOf('return {'))
+  assert.match(overlay, /^\{\s*\.\.\.config,\s*get stockPrepApplySandbox\(\) \{\s*return resolveSelectedDispatchSandbox\(env\)\s*\},?\s*\}$/,
+    'when admitted, preserve every base key and re-evaluate the live sandbox policy on every read')
+  return base + overlay
+}
+
+function objectLiteralAt(text, start) {
+  const open = text.indexOf('{', start)
   let depth = 0
   for (let index = open; index < text.length; index += 1) {
     if (text[index] === '{') depth += 1

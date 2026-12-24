@@ -38,6 +38,18 @@ describe('task response validation', () => {
     expect(() => validate({ ...task, title: null })).toThrow('Response mismatch')
   })
 
+  it('accepts only the minimal task activity shape', () => {
+    const event = { eventType: 'created', occurredAt: '2026-12-18T00:00:00.123456Z', actorName: null }
+    const validate = (body: unknown) => assertTaskResponse('GET', '/api/tasks/{id}/events', 200, body)
+    validate({ items: [event], nextCursor: null })
+    for (const body of [
+      { items: [{ ...event, id: 'tev_1' }], nextCursor: null },
+      { items: [{ ...event, actorId: 'usr_1' }], nextCursor: null },
+      { items: [{ ...event, payload: { secret: true } }], nextCursor: null },
+      { items: [event] },
+    ]) expect(() => validate(body)).toThrow('Response mismatch')
+  })
+
   it('accepts a complete settings response and a nullable time zone', () => {
     assertTaskResponse('GET', '/api/task-settings', 200, settings)
   })

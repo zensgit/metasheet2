@@ -15,12 +15,18 @@ function stubComponent(name: string) {
 let workbenchMock: any
 let gridMock: any
 let capsMock: any
+const yidaRoute = {
+  path: '/table', params: { sheetId: 'sheet_1', viewId: 'view_1' },
+  query: { stockPrepYida: undefined as string | undefined, keep: 'old' }, hash: '#tab',
+}
+const replaceRoute = vi.fn().mockResolvedValue(undefined)
+const toastError = vi.fn()
 
 vi.mock('vue-router', async () => {
   const actual = await vi.importActual<typeof import('vue-router')>('vue-router')
   return {
     ...actual,
-    useRouter: () => ({ push: vi.fn().mockResolvedValue(undefined) }),
+    useRouter: () => ({ push: vi.fn().mockResolvedValue(undefined), currentRoute: { value: yidaRoute }, replace: replaceRoute }),
     RouterLink: defineComponent({ props: ['to'], setup(_, { slots }) { return () => h('a', {}, slots.default?.()) } }),
   }
 })
@@ -48,6 +54,7 @@ vi.mock('../src/multitable/composables/useMultitableCommentRealtime', () => ({
 }))
 vi.mock('../src/composables/useAuth', () => ({
   useAuth: () => ({
+    hasPermission: (name: string) => name === 'integration:admin',
     getCurrentUserId: vi.fn().mockResolvedValue('user_1'),
     getAccessSnapshot: () => ({ userId: 'user_1', isAdmin: false, permissions: [] }),
     // useMultitableSheetPresence calls auth.getToken() unconditionally before opening the
@@ -60,14 +67,36 @@ vi.mock('../src/composables/useToast', () => ({
 }))
 
 // Stub heavy sub-components that aren't under test
-vi.mock('../src/multitable/components/MetaGridTable.vue', () => ({ default: stubComponent('MetaGridTable') }))
+vi.mock('../src/multitable/components/MetaGridTable.vue', () => ({
+  default: defineComponent({
+    inheritAttrs: false,
+    emits: ['selection-change'],
+    setup(_, { expose, emit, attrs }) {
+      expose({ displayedRecords: gridMock.displayedRecords })
+      return () => h('button', {
+        'data-test-grid': String(attrs['enable-multi-select']),
+        onClick: () => emit('selection-change', ['visible', 'collapsed', 'old-page']),
+      })
+    },
+  }),
+}))
+let yidaProps: { openSettingsOnEntry?: boolean; availableRows?: unknown; labels?: unknown; selectedIds?: unknown }
+vi.mock('../src/components/integration/stockPreparation/StockPreparationYidaTargets.vue', () => ({
+  default: defineComponent({
+    inheritAttrs: false,
+    props: ['availableRows', 'selectedIds', 'labels', 'openSettingsOnEntry'],
+    setup(props) {
+      yidaProps = props
+      return () => h('div', { 'data-test-yida': '' })
+    },
+  }),
+}))
 vi.mock('../src/multitable/components/MetaFormView.vue', () => ({ default: stubComponent('MetaFormView') }))
 vi.mock('../src/multitable/components/MetaKanbanView.vue', () => ({ default: stubComponent('MetaKanbanView') }))
 vi.mock('../src/multitable/components/MetaGalleryView.vue', () => ({ default: stubComponent('MetaGalleryView') }))
 vi.mock('../src/multitable/components/MetaCalendarView.vue', () => ({ default: stubComponent('MetaCalendarView') }))
 vi.mock('../src/multitable/components/MetaTimelineView.vue', () => ({ default: stubComponent('MetaTimelineView') }))
 vi.mock('../src/multitable/components/MetaSheetViewRail.vue', () => ({ default: stubComponent('MetaSheetViewRail') }))
-vi.mock('../src/multitable/components/MetaToolbar.vue', () => ({ default: stubComponent('MetaToolbar') }))
 // W2 S3: MultitableWorkbench.vue now renders MetaRecordInspector.vue directly (MetaRecordDrawer.vue
 // is a deprecated thin compat shell no longer mounted by the workbench, OD-W2-7=b).
 vi.mock('../src/multitable/components/MetaRecordInspector.vue', () => ({ default: stubComponent('MetaRecordInspector') }))
@@ -76,7 +105,12 @@ vi.mock('../src/multitable/components/MetaLinkPicker.vue', () => ({ default: stu
 vi.mock('../src/multitable/components/MetaFieldManager.vue', () => ({ default: stubComponent('MetaFieldManager') }))
 vi.mock('../src/multitable/components/MetaViewManager.vue', () => ({ default: stubComponent('MetaViewManager') }))
 vi.mock('../src/multitable/components/MetaImportModal.vue', () => ({ default: stubComponent('MetaImportModal') }))
-vi.mock('../src/multitable/components/MetaToast.vue', () => ({ default: stubComponent('MetaToast') }))
+vi.mock('../src/multitable/components/MetaToast.vue', () => ({
+  default: defineComponent({ setup(_, { expose }) {
+    expose({ showError: toastError })
+    return () => h('div')
+  } }),
+}))
 vi.mock('../src/multitable/components/MetaBasePicker.vue', () => ({ default: stubComponent('MetaBasePicker') }))
 // Do NOT mock MetaSheetPermissionManager — we want to test the real component
 
@@ -161,6 +195,7 @@ function createWorkbenchMock() {
 function createGridMock() {
   return {
     fields: ref(fields), rows: ref([]), loading: ref(false),
+    displayedRecords: ref([]), rowsMatchQuery: ref(true),
     currentPage: ref(1), totalPages: ref(1),
     page: ref({ offset: 0, limit: 50, total: 0, hasMore: false }),
     visibleFields: ref(fields), sortRules: ref([]), filterRules: ref([]),
@@ -182,6 +217,10 @@ function createGridMock() {
     setColumnWidth: vi.fn(), setSearchQuery: vi.fn(),
   }
 }
+
+// Load the full workbench once after mocks are registered. Cold transforms belong to
+// module collection, not the timeout budget of whichever test runs first.
+const MultitableWorkbench = (await import('../src/multitable/views/MultitableWorkbench.vue')).default
 
 describe('MultitableWorkbench -> MetaSheetPermissionManager wiring', () => {
   let app: VueApp | null = null
@@ -211,12 +250,85 @@ describe('MultitableWorkbench -> MetaSheetPermissionManager wiring', () => {
     if (app) app.unmount()
     if (container) container.remove()
     app = null; container = null
+    yidaRoute.query.stockPrepYida = undefined
     vi.clearAllMocks()
   })
 
-  it('opens Access panel and loads field/view permission entries via client API', async () => {
-    const MultitableWorkbench = (await import('../src/multitable/views/MultitableWorkbench.vue')).default
+  it('acknowledges a project settings link when the Yida toolbar is denied', async () => {
+    yidaRoute.query.stockPrepYida = 'settings'
+    workbenchMock.capabilities.value.canExport = false
+    app = createApp(MultitableWorkbench as Component, yidaRoute.params)
+    app.mount(container!)
+    await flushUi()
+    expect(container!.querySelector('[data-test-yida]')).toBeNull()
+    expect(replaceRoute).toHaveBeenCalledWith({ path: '/table', query: { stockPrepYida: undefined, keep: 'old' }, hash: '#tab' })
+    expect(toastError).toHaveBeenCalledWith(expect.stringMatching(/宜搭|Yida/))
+  })
 
+  it('leaves an eligible project settings link for the mounted Yida dialog', async () => {
+    yidaRoute.query.stockPrepYida = 'settings'
+    gridMock.fields.value = [...fields, { id: 'marker', property: { stockPreparation: { key: true } } }]
+    app = createApp(MultitableWorkbench as Component, yidaRoute.params)
+    app.mount(container!)
+    await flushUi()
+    expect(container!.querySelector('[data-test-yida]')).not.toBeNull()
+    expect(yidaProps.openSettingsOnEntry).toBe(true)
+    expect(replaceRoute).not.toHaveBeenCalled()
+  })
+
+  it('limits YiDa choices to displayed readable rows independently of edit and delete rights', async () => {
+    // Nor may this user add rows: copying alone would show the grid's checkboxes too.
+    capsMock.canCreateRecord.value = workbenchMock.capabilities.value.canCreateRecord = false
+    capsMock.canEditRecord.value = capsMock.canDeleteRecord.value = false
+    workbenchMock.capabilities.value.canEditRecord = workbenchMock.capabilities.value.canDeleteRecord = false
+    gridMock.fields.value = [...fields, { id: 'marker', property: { stockPreparation: { key: true } } }]
+    gridMock.rows.value = [
+      { id: 'visible', version: 1, data: { marker: 'secret', fld_1: 'Visible title', fld_2: 'Next' } },
+      { id: 'collapsed', version: 1, data: { fld_1: 'Collapsed title' } },
+    ]
+    gridMock.displayedRecords.value = [{ id: 'visible', version: 1 }, { id: 'old-page', version: 1 }]
+    app = createApp(MultitableWorkbench as Component)
+    app.mount(container!)
+    await flushUi()
+    const gridButton = container!.querySelector<HTMLButtonElement>('[data-test-grid]')!
+    expect(gridButton.dataset.testGrid).toBe('false')
+    const initial = yidaProps.availableRows
+    expect(initial).toEqual([{ id: 'visible', label: 'Visible title' }])
+    expect(yidaProps.selectedIds).toEqual([])
+    gridButton.click()
+    await nextTick()
+    expect(yidaProps.availableRows).toBe(initial)
+    expect(yidaProps.selectedIds).toEqual(['visible'])
+    gridMock.rows.value[0].version++
+    await nextTick()
+    expect(yidaProps.availableRows).toEqual([])
+    gridMock.displayedRecords.value[0].version++
+    await nextTick()
+    expect(yidaProps.availableRows).toEqual(initial)
+    expect(yidaProps.availableRows).not.toBe(initial)
+    workbenchMock.fieldPermissions.value = { fld_1: { visible: false } }
+    await nextTick()
+    expect(yidaProps.labels).toEqual({ visible: 'Next' })
+    gridMock.fieldPermissions.value = { fld_2: { visible: false } }
+    await nextTick()
+    expect(yidaProps.labels).toEqual({ visible: 'visible' })
+    gridMock.rowsMatchQuery.value = false
+    await nextTick()
+    expect(yidaProps.availableRows).toEqual([])
+    expect(yidaProps.selectedIds).toEqual([])
+    gridMock.rowsMatchQuery.value = true
+    gridMock.viewPermission.value = { canAccess: false }
+    await nextTick()
+    expect(yidaProps.availableRows).toEqual([])
+    gridMock.viewPermission.value = { canAccess: true }
+    await nextTick()
+    expect(yidaProps.availableRows).toEqual([{ id: 'visible', label: 'visible' }])
+    workbenchMock.capabilities.value.canExport = false
+    await nextTick()
+    expect(container!.querySelector('[data-test-yida]')).toBeNull()
+  })
+
+  it('opens Access panel and loads field/view permission entries via client API', async () => {
     app = createApp(defineComponent({
       setup() { return () => h(MultitableWorkbench as Component) },
     }))

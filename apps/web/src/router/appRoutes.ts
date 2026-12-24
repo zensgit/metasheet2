@@ -173,6 +173,27 @@ export const appRoutes: RouteRecordRaw[] = [
     meta: { title: 'Multitable', titleZh: '多维表', requiresAuth: true },
   },
   {
+    path: '/multitable/my-grades',
+    name: 'multitable-my-grades',
+    component: () => import('../views/ElearningGradebookSection.vue'),
+    props: route => ({ workspace: true, initialTableId: typeof route.query.tableId === 'string' ? route.query.tableId : undefined }),
+    meta: { title: 'My grade tables', titleZh: '我的成绩表', requiresAuth: true, requiredFeature: 'elearning', permissions: ['elearning:admin'] },
+  },
+  {
+    path: '/multitable/shared-grades',
+    name: 'multitable-shared-grades',
+    component: () => import('../views/ElearningSharedGradeTable.vue'),
+    props: route => ({ tableId: typeof route.query.tableId === 'string' ? route.query.tableId : '' }),
+    meta: { title: 'Shared grade table', titleZh: '协作成绩表', requiresAuth: true, requiredFeature: 'elearning' },
+  },
+  {
+    path: ROUTE_PATHS.MULTITABLE_LEARNING_RESULTS,
+    name: AppRouteNames.MULTITABLE_LEARNING_RESULTS,
+    component: () => import('../multitable/views/MultitableLearningResultsView.vue'),
+    props: true,
+    meta: { title: 'Learning Results', titleZh: '学习结果', requiresAuth: true, requiredFeature: 'elearning' },
+  },
+  {
     path: ROUTE_PATHS.MULTITABLE_TEMPLATES,
     name: AppRouteNames.MULTITABLE_TEMPLATES,
     component: () => import('../views/MultitableTemplateCenterView.vue'),
@@ -208,7 +229,7 @@ export const appRoutes: RouteRecordRaw[] = [
     // already allows (router/guardPolicy.ts), so PLM-focused orgs are not bounced by the fold.
     path: '/data-sources',
     name: 'data-sources',
-    redirect: { path: '/integrations/workbench', hash: '#int-sec-connection' },
+    redirect: { path: '/integrations/workbench', query: { connect: 'sql' } },
     meta: { title: 'Data Sources', titleZh: '外接数据源', requiresAuth: true },
   },
   buildPublicMultitableFormRoute(() => import('../views/PublicMultitableFormView.vue')),
@@ -315,8 +336,14 @@ export const appRoutes: RouteRecordRaw[] = [
   {
     path: '/integrations/workbench',
     name: AppRouteNames.INTEGRATION_WORKBENCH,
-    component: () => import('../views/IntegrationWorkbenchView.vue'),
+    component: () => import('../views/IntegrationConnectorCatalogView.vue'),
     meta: { title: 'Data Factory', titleZh: '数据工厂', requiresAuth: true, permissions: ['integration:write'] }
+  },
+  {
+    path: '/integrations/workbench/advanced',
+    name: AppRouteNames.INTEGRATION_WORKBENCH_ADVANCED,
+    component: () => import('../views/IntegrationWorkbenchView.vue'),
+    meta: { title: 'Data Factory Settings', titleZh: '实施设置', requiresAuth: true, permissions: ['integration:write'] }
   },
   {
     // IU-6c (design-lock docs/development/integration-ux-workbench-redesign-design-lock-20260706.md,

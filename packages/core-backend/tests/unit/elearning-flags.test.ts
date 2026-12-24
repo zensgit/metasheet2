@@ -5,6 +5,7 @@ import {
   isElearningAnalyticsSurfaceEnabled,
   isElearningAssessmentSurfaceEnabled,
   isElearningEnabled,
+  isElearningGradeSharingEnabled,
   isElearningEnrollmentSurfaceEnabled,
   isElearningExamSurfaceEnabled,
   isElearningFlagEnabled,
@@ -37,7 +38,7 @@ describe('elearning V0.1 flags', () => {
     vi.resetModules()
   })
 
-  it('canonical list is exactly the nine contract names and has no TASKS/STATS aliases', () => {
+  it('canonical list is exactly the contract names and has no TASKS/STATS aliases', () => {
     expect([...ELEARNING_FLAG_NAMES]).toEqual([
       'ELEARNING_ENABLED',
       'ELEARNING_CONTENT_ENABLED',
@@ -48,6 +49,8 @@ describe('elearning V0.1 flags', () => {
       'ELEARNING_MEDIA_ENABLED',
       'ELEARNING_WATCH_CHALLENGE_ENABLED',
       'ELEARNING_ENROLLMENT_ENABLED',
+      'ELEARNING_GRADE_SHARING_ENABLED',
+      'ELEARNING_ASSIGNEE_PINYIN_ENABLED',
     ])
     const joined = ELEARNING_FLAG_NAMES.join(' ')
     expect(joined).not.toMatch(/TASKS|STATS/)
@@ -126,6 +129,13 @@ describe('elearning V0.1 flags', () => {
     }
   })
 
+  it('requires assessment and a separate explicit switch for grade collaboration', () => {
+    const env = { ELEARNING_ENABLED: 'true', ELEARNING_CONTENT_ENABLED: 'true',
+      ELEARNING_ASSESSMENT_ENABLED: 'true', ELEARNING_GRADE_SHARING_ENABLED: 'true' } as NodeJS.ProcessEnv
+    expect(isElearningGradeSharingEnabled(env)).toBe(true)
+    for (const key of Object.keys(env)) expect(isElearningGradeSharingEnabled({ ...env, [key]: 'TRUE' })).toBe(false)
+  })
+
   it('gates online enrollment with master, content, and exact enrollment true', () => {
     const enabled = {
       ELEARNING_ENABLED: 'true',
@@ -142,7 +152,7 @@ describe('elearning V0.1 flags', () => {
     }
   })
 
-  it('FEATURE_FLAGS registers the nine names, default OFF, exact true only', async () => {
+  it('FEATURE_FLAGS registers the contract names, default OFF, exact true only', async () => {
     for (const name of ELEARNING_FLAG_NAMES) {
       delete process.env[name]
     }

@@ -8,6 +8,8 @@ import {
 export type ElearningScopeErrorCode =
   | 'invalid_input'
   | 'not_found'
+  | 'scope_conflict'
+  | 'scope_busy'
   | 'subject_not_found'
   | 'unsupported_subject'
   | 'unavailable'
@@ -37,6 +39,7 @@ export interface SetElearningCourseScopeInput {
   actorId: string
   courseId: string
   reason: string
+  expectedRevision?: number
   rules: ElearningScopeRuleInput[]
 }
 
@@ -80,6 +83,10 @@ export async function setElearningCourseScope(
   const actorId = requireText(input.actorId)
   const courseId = requireUuid(input.courseId)
   const reason = requireText(input.reason)
+  if (input.expectedRevision !== undefined &&
+      (!Number.isSafeInteger(input.expectedRevision) || input.expectedRevision < 0)) {
+    fail('invalid_input')
+  }
 
   return db.transaction(async (tx) => {
     try {
@@ -88,12 +95,14 @@ export async function setElearningCourseScope(
          SELECT pg_advisory_xact_lock(hashtext($1))`,
         [`elearning-scope:${orgId}:${courseId}`],
       )
+      // Assignment and ACL operations can already hold a shared course lock.
+      // Return a retryable conflict instead of waiting while holding their authorization locks.
       const course = await tx.query(
         `/* elearning-scope:lock-course */
          SELECT scope_id
            FROM elearning_courses
           WHERE org_id = $1 AND id = $2
-          FOR UPDATE`,
+          FOR UPDATE NOWAIT`,
         [orgId, courseId],
       )
       if (!course.rows[0]) fail('not_found')
@@ -145,6 +154,9 @@ export async function setElearningCourseScope(
       if (typeof previous !== 'number' || !Number.isSafeInteger(previous) || previous < 0) {
         fail('unavailable')
       }
+      if (input.expectedRevision !== undefined && input.expectedRevision !== previous) {
+        fail('scope_conflict')
+      }
       const revision = previous + 1
       const revisionId = randomUUID()
       await tx.query(
@@ -187,6 +199,9 @@ export async function setElearningCourseScope(
       if (activated.rowCount !== 1) fail('unavailable')
       return { courseId, scopeId, revisionId, revision, ruleIds }
     } catch (error) {
+      if (typeof error === 'object' && error !== null && 'code' in error && error.code === '55P03') {
+        fail('scope_busy')
+      }
       if (error instanceof ElearningScopeError) throw error
       if (error instanceof ElearningAudienceResolverError) {
         if (error.code === 'invalid_input') fail('invalid_input')

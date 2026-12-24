@@ -77,9 +77,15 @@ describeDb('F9 multitable-attachments blob-purge compensation (real DB, isolated
         created_by TEXT NULL,
         created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
         updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-        deleted_at TIMESTAMPTZ NULL
+        deleted_at TIMESTAMPTZ NULL,
+        -- zzzz20260919120000: the draft sweep marks a tombstone with it until the stored file is removed.
+        blob_purge_claimed_at TIMESTAMPTZ NULL
       )
     `.execute(testDb)
+    // The draft sweep looks up which records and deleted rows list a file, in the sheet's attachment fields; none do here.
+    await sql`CREATE TABLE meta_records (id TEXT PRIMARY KEY, sheet_id TEXT NOT NULL, data JSONB NOT NULL)`.execute(testDb)
+    await sql`CREATE TABLE meta_fields (id TEXT PRIMARY KEY, sheet_id TEXT NOT NULL, type TEXT NOT NULL)`.execute(testDb)
+    await sql`CREATE TABLE meta_records_trash (record_id TEXT NOT NULL, sheet_id TEXT NOT NULL, data JSONB NOT NULL)`.execute(testDb)
 
     storageRoot = await fsp.mkdtemp(path.join(os.tmpdir(), 'f9-attachment-blob-'))
     storage = StorageServiceImpl.createLocalService(storageRoot, 'http://localhost:8900/files')
@@ -376,9 +382,9 @@ describeDb('F9 multitable-attachments blob-purge compensation (real DB, isolated
       // condition (`record_id IS NULL AND deleted_at IS NULL AND created_at < now() - retention`).
       await sql`
         INSERT INTO multitable_attachments
-          (id, sheet_id, record_id, field_id, storage_file_id, filename, mime_type, storage_path, created_by, created_at, deleted_at)
+          (id, sheet_id, record_id, field_id, storage_file_id, filename, mime_type, storage_path, created_by, created_at, updated_at, deleted_at)
         VALUES
-          ('draft-1', 'sheet-1', NULL, NULL, 'draft-1-file', 'a.txt', 'text/plain', ${key}, 'user-1', now() - interval '48 hours', NULL)
+          ('draft-1', 'sheet-1', NULL, NULL, 'draft-1-file', 'a.txt', 'text/plain', ${key}, 'user-1', now() - interval '48 hours', now() - interval '48 hours', NULL)
       `.execute(testDb)
 
       const draftStorage = {

@@ -365,6 +365,8 @@ function refreshHoldStanza(plan, outcome) {
     confirmableCount: Number(summary.confirmable || 0),
     kinds: { ...(isPlainObject(summary.kinds) ? summary.kinds : {}) },
     holdSetFingerprint: outcome && outcome.result && nonBlankString(outcome.result.holdSetFingerprint) ? outcome.result.holdSetFingerprint : null,
+    ...(open > 0 && outcome.result.changePlan?.invalidated === true && outcome.result.changePlan.reason === 'protected_spec_change'
+      ? { reopenedReason: 'protected_spec_change' } : {}),
   })
 }
 
@@ -413,7 +415,7 @@ function settlementForComputation({ consult, dryRun, template }) {
  * `decision_version` (409 STATE_MOVED), its hold race (409) and its failures (503) propagate: a preview never
  * answers "clean" with an unrecorded state (E09).
  */
-async function reconcileComputation(dryRun, { lane, settle } = {}) {
+async function reconcileComputation(dryRun, { lane, settle, prepareProtectedSpecReopen } = {}) {
   const refresh = dryRun && dryRun.refresh
   if (!refresh || refresh.governed !== true || refresh.complete !== true) return null
   const { consult, handle } = refresh
@@ -425,6 +427,10 @@ async function reconcileComputation(dryRun, { lane, settle } = {}) {
   // state-row lock (a `matches` re-asserts the plan is still confirmed; a `stale` invalidates it — with its audit row,
   // the handle's `auditWithin` — unless an execution bound to it is running).
   const changePlanVerdict = changePlanVerdictOf(dryRun)
+  const protectedSpec = changePlanVerdict?.verdict === 'stale' && changePlanVerdict.reason === 'protected_spec_change'
+  const protection = protectedSpec && typeof prepareProtectedSpecReopen === 'function'
+    ? await prepareProtectedSpecReopen(consult.scope) : null
+  const auditWithin = typeof handle.auditWithin === 'function' ? handle.auditWithin : undefined
   const result = await handle.store.reconcileHolds({
     tenantId: consult.scope.tenantId,
     sheetId: consult.scope.sheetId,
@@ -439,8 +445,19 @@ async function reconcileComputation(dryRun, { lane, settle } = {}) {
     },
     verdicts: isPlainObject(plan.continuation) && isPlainObject(plan.continuation.verdicts) ? plan.continuation.verdicts : {},
     ...(settlement ? { settlement } : {}),
-    ...(changePlanVerdict ? { changePlan: { id: changePlanVerdict.id, verdict: changePlanVerdict.verdict } } : {}),
-  }, typeof handle.auditWithin === 'function' ? { auditWithin: handle.auditWithin } : {})
+    ...(changePlanVerdict ? { changePlan: {
+      id: changePlanVerdict.id, verdict: changePlanVerdict.verdict,
+      ...(protectedSpec ? { reason: 'protected_spec_change' } : {}),
+    } } : {}),
+  }, {
+    ...(auditWithin ? {
+      async auditWithin(trx, event) {
+        await auditWithin(trx, event)
+        if (protection) await protection.recheckAccess()
+      },
+    } : {}),
+    ...(protection ? { lockProtectedSpecRegistrationWithin: protection.checkWithin } : {}),
+  })
   const outcome = { result }
   return Object.freeze({
     result,
@@ -635,7 +652,10 @@ function assertChangePlanCurrent(tokenRecord, changePlanVerdict) {
     : null
   if (!bound) return
   if (!changePlanVerdict || changePlanVerdict.id !== bound) throw changePlanStale('plan_replaced')
-  if (changePlanVerdict.verdict !== 'matches') throw changePlanStale('plan_invalidated', changePlanVerdict.reason ? { planReason: changePlanVerdict.reason } : {})
+  if (changePlanVerdict.verdict !== 'matches') {
+    if (changePlanVerdict.reason === 'protected_spec_change') throw changePlanStale('protected_spec_change')
+    throw changePlanStale('plan_invalidated', changePlanVerdict.reason ? { planReason: changePlanVerdict.reason } : {})
+  }
 }
 
 /**

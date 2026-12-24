@@ -236,6 +236,37 @@ for (const value of ['0', null, false, [0], { value: 0 }, 1]) {
   })
 }
 
+for (const control of ['multiSelect', 'checkbox']) {
+  test(`${control} readback compares an unordered set of exact choice strings and leaves identity scalar`, async () => {
+    const h = await fixture()
+    const field = h.config.fieldCatalog.find(item => item.id === 'priority')
+    field.control = control
+    field.selection = control === 'multiSelect'
+      ? { mode: 'fixed', values: ['normal', 'rush'] }
+      : { mode: 'map', entries: [{ from: 'normal', values: ['normal', 'rush'] }] }
+    const payload = h.plan().rows[0].payload
+    assert.deepEqual(payload.priority, ['normal', 'rush'])
+    const read = async patch => {
+      const { observation } = await fetchObservation(h, wire({ ...payload, ...patch }))
+      return h.compare({ observation })
+    }
+    fullMatch(await read({}))
+    fullMatch(await read({ priority: ['rush', 'normal'] }))
+    for (const priority of [[], ['normal'], ['normal', 'normal'], ['normal', 'rush', 'normal'],
+      ['normal', 'other'], ['normal ', 'rush'], 'normal,rush', null, false, 1, {}, ['normal', 1], ['normal', ['rush']]]) {
+      assertResult(await read({ priority }), { status: 'observed_mismatch', mismatchedFieldCount: 1,
+        matchedFieldCount: 8, missingFieldCount: 0, businessKeyMismatchCount: 0, reasonCodes: ['FIELD_MISMATCH'] })
+    }
+    assertResult(await read({ priority: undefined }), { status: 'observed_mismatch', missingFieldCount: 1,
+      mismatchedFieldCount: 0, reasonCodes: ['FIELD_MISSING'] })
+    assertResult(await read({ project: [payload.project] }), {
+      status: 'observed_mismatch', mismatchedFieldCount: 1, businessKeyMismatchCount: 1 })
+    delete field.selection
+    fullMatch(await read({ priority: ['normal'] }))
+    assertResult(await read({ priority: 'normal' }), { status: 'observed_mismatch', mismatchedFieldCount: 1 })
+  })
+}
+
 test('string comparison does not trim either compared value', async () => {
   const h = await fixture()
   const observation = h.observation(); observation.formData.project += ' '

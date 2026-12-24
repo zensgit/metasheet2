@@ -40,7 +40,7 @@ const {
 } = require('./stock-preparation-continuation-store.cjs')
 const { classifyExecutionIntent, intentKeyDigest, bandDigest } = require('./stock-preparation-execution-intent.cjs')
 const { DECISIONS, EXISTING_ROW_RECORD_REF } = require('./stock-preparation-conflict-planner.cjs')
-const { EXISTING_ROW_PULL_BATCH } = require('./stock-preparation-pull-batch.cjs')
+const { EXISTING_ROW_PULL_BATCH, parsePullBatchLabel, PULL_BATCH_SOURCE_DIGEST_PATTERN } = require('./stock-preparation-pull-batch.cjs')
 const { STOCK_PREPARATION_MAIN_TABLE_TEMPLATE, normalizeStockPreparationTemplate } = require('./stock-preparation-templates.cjs')
 const pairing = require('./stock-preparation-continuation-pairing.cjs')
 const { REFRESH_DECISION_AUDIT, REFRESH_DECISION_ERROR_CODES, StockPreparationRefreshDecisionError } = require('./stock-preparation-refresh-decisions.cjs')
@@ -442,6 +442,35 @@ function boundedListLimit(value) {
   return n
 }
 
+// A batch is an allocation, not proof of writes. Only the original small apply can allocate
+// a governed link. Pre-106 executions have the run reference but no journal or source digest.
+function executionBatchOf(execution, link) {
+  if (!link || link.linked !== true) return null
+  const { history, label, batchNo, status, sourceDigest } = link
+  const parsed = parsePullBatchLabel(label)
+  const legacy = execution.intentVersion === null && execution.intentDigest === null
+    && execution.intentEntryCount === null && execution.pullBatchSourceDigest === null
+  if (![execution.tenantId, execution.sheetId, execution.projectNo, link.batchId].every(nonBlankString)
+    || link.batchId !== link.batchId.trim() || !history || history.origin !== 'live'
+    || execution.lane !== 'small_apply' || history.lane !== execution.lane
+    || !nonBlankString(execution.leaseRunId) || history.executionRef !== `small:${execution.leaseRunId.trim()}`
+    || typeof sourceDigest !== 'string' || !PULL_BATCH_SOURCE_DIGEST_PATTERN.test(sourceDigest)
+    || (!legacy && execution.pullBatchSourceDigest !== sourceDigest)
+    || parsed.kind !== 'live' || parsed.n !== batchNo || label !== label.trim()
+    || (parsed.day !== null && parsed.day !== history.displayDay)
+    || !['open', 'closed', 'void'].includes(status)) {
+    return { batchNo: null, label: null, status: null }
+  }
+  // Batch numbers and labels may be reused after a void. This read-only equality
+  // token represents a scoped ledger row, never a BOM snapshot or a write result.
+  // Do not project the ledger id or attach any of this evidence to the audit.
+  const groupRef = 'pbg_' + sha256(canonicalJson({
+    scheme: 'stock-preparation/execution-batch/v1',
+    tenantId: execution.tenantId, sheetId: execution.sheetId, projectNo: execution.projectNo, batchId: link.batchId,
+  }))
+  return { batchNo, label, status, groupRef }
+}
+
 /**
  * The audited executions list. `ctx` is the route's decision context (scope, actor, consult, store, audit); `batchLinkOf`
  * is 批次标识's readBatchLink, handed ONLY while the switch is on (off => no `batch` key on any item, zero ledger IO).
@@ -457,7 +486,7 @@ async function listExecutionsRead(ctx, query = {}, { batchLinkOf = null } = {}) 
   }
   const limit = boundedListLimit(query.limit)
   const cursor = query.cursor === undefined || query.cursor === null || query.cursor === '' ? null : String(query.cursor)
-  const listed = await ctx.store.listExecutions({ ...ctx.scope, limit, cursor })
+  const listed = await ctx.store.listExecutions({ ...ctx.scope, limit, cursor, includeBatchEvidence: typeof batchLinkOf === 'function' })
   const liveLeaseId = liveLeaseIdOf(ctx.consult)
   const items = []
   for (const execution of listed.items) {
@@ -484,7 +513,7 @@ async function listExecutionsRead(ctx, query = {}, { batchLinkOf = null } = {}) 
     }
     if (typeof batchLinkOf === 'function') {
       const link = await batchLinkOf(execution.id)
-      item.batch = link && link.linked === true ? { batchNo: link.batchNo, label: link.label, status: link.status } : null
+      item.batch = executionBatchOf(execution, link)
     }
     items.push(Object.freeze(item))
   }

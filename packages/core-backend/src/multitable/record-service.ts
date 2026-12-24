@@ -8,6 +8,8 @@ import type { MultitableCapabilities } from './access'
 import {
   bindOwnDraftAttachments,
   ensureAttachmentIdsExist as ensureAttachmentIdsExistShared,
+  holdListedAttachments,
+  holdListedAttachmentsOrError,
   normalizeAttachmentIds as normalizeAttachmentIdsShared,
 } from './attachment-service'
 import {
@@ -24,6 +26,7 @@ import {
   serializeFieldRow,
   type MultitableField,
 } from './field-codecs'
+import { cellInputError } from './cell-input'
 import { createPersonMemberResolver, personRestrictGroupIds } from './person-field-restriction'
 import { insertCommittedAuditInTxn, type OapiWriteAuditContext } from './oapi-write-audit'
 import {
@@ -59,6 +62,7 @@ import {
   assertManualRowCreateInTransaction,
   assertManualRowParentPairForCreate,
   isMintedManualRowCreateExtension,
+  manualRowQuantityErrors,
   rewriteManualRowValidation,
   type ManualRowCreateExtension,
   type ManualRowsSheet,
@@ -815,6 +819,10 @@ export class RecordService {
           throw new RecordFieldForbiddenError(`Field is readonly: ${fieldId}`, fieldId)
         }
 
+        // A sheet copy retains historical inputs under CS-21.
+        const inputError = copy ? null : cellInputError(field.type, value)
+        if (inputError) throw new RecordValidationError(inputError, 'VALIDATION_ERROR', fieldId)
+
         if (field.type === 'person') {
           if (copy) {
             // CS-21: shape only — the roster / group restriction is a WRITE-time gate for new input; the
@@ -970,8 +978,11 @@ export class RecordService {
           manualSheet ? rewriteManualRowValidation(validationFields, manualSheet) : validationFields,
           patch,
         )
-        if (!directValidationResult.valid) {
-          throw new RecordValidationFailedError(directValidationResult.errors)
+        const fieldErrors = manualSheet
+          ? [...directValidationResult.errors, ...manualRowQuantityErrors(manualSheet, validationFields, data)]
+          : directValidationResult.errors
+        if (fieldErrors.length > 0) {
+          throw new RecordValidationFailedError(fieldErrors)
         }
       }
 
@@ -1029,6 +1040,14 @@ export class RecordService {
             }
           }
         }
+      }
+
+      // The files listed are held until this write commits: a removal from another record that lists one of them
+      // would not see this row yet and delete the file (holdListedAttachments). One removed since it was checked
+      // above is refused the same way.
+      const goneAttachment = await holdListedAttachmentsOrError({ query, sheetId, attachmentIdsByField: attachmentWrites })
+      if (goneAttachment) {
+        throw new RecordValidationError(goneAttachment.message, 'VALIDATION_ERROR', goneAttachment.fieldId)
       }
 
       // A file uploaded before this record existed is a draft (`record_id` NULL) that the draft sweep deletes after
@@ -1473,6 +1492,7 @@ export class RecordService {
     // twoWay link (`isFieldAlwaysReadOnly` ⇒ `mirrorOf`). The spine invariant (mirror never owns a meta_links row)
     // must not depend on snapshot hygiene; an explicit skip makes it structural.
     const linkFieldIds = sheetFields.filter((f) => f.type === 'link' && !isFieldAlwaysReadOnly(f)).map((f) => f.id)
+    const attachmentFieldIds = sheetFields.filter((f) => f.type === 'attachment').map((f) => f.id)
 
     let inboundOut: (InboundReplayResult & { recoverable: boolean }) | undefined
     const inboundEnabled = isRecordUndeleteInboundEnabled()
@@ -1578,6 +1598,14 @@ export class RecordService {
         }
         throw err
       }
+      // The row lists its files again, and they are held until the commit so that a removal from another record
+      // cannot decide in between that no record lists them (holdListedAttachments). A file that is gone already
+      // does not stop the restore: the row comes back as it was deleted.
+      await holdListedAttachments({
+        query,
+        sheetId,
+        attachmentIdsByField: attachmentFieldIds.map((fieldId) => [fieldId, normalizeAttachmentIdsShared(snapshot[fieldId])] as const),
+      })
       if (restoreLinkFencePlan) {
         try {
           await assertRecordLinkRestoreTargetsLive(query, restoreLinkFencePlan)
@@ -1722,6 +1750,11 @@ export class RecordService {
       }
       if (field.readOnly === true || field.type === 'lookup' || field.type === 'rollup') {
         fieldErrors[fieldId] = 'Field is readonly'
+        continue
+      }
+      const inputError = cellInputError(field.type, value)
+      if (inputError) {
+        fieldErrors[fieldId] = inputError
         continue
       }
       if (field.type === 'person') {
@@ -2029,6 +2062,13 @@ export class RecordService {
         if (ids.length === 0) {
           await query('DELETE FROM meta_links WHERE field_id = $1 AND record_id = $2', [fieldId, recordId])
         }
+      }
+
+      // The files listed are held until this write commits, and one removed since it was checked (before this
+      // transaction) is refused: see createRecord and holdListedAttachments.
+      const goneAttachment = await holdListedAttachmentsOrError({ query, sheetId, attachmentIdsByField: attachmentWrites })
+      if (goneAttachment) {
+        throw new RecordPatchFieldValidationError({ [goneAttachment.fieldId]: goneAttachment.message })
       }
 
       // The writer's own draft uploads (stored with no record) written into this record are bound to it, so the
