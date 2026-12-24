@@ -544,6 +544,8 @@ export type AutomationLabelKey =
   | 'runs.rerunError.integrationRunFinishedCreatorUnauthorized'
   | 'runs.rerunError.integrationRunFinishedRetryUnauthorized'
   | 'runs.rerunError.runIntegrationJobRetryUnauthorized'
+  | 'runs.rerunError.callConnectionDisabled'
+  | 'runs.rerunError.callConnectionUserUnauthorized'
   // Round-2 B5: the route's requireAdminRole() 403 body carries `code` BESIDE the string `error`,
   // so the shared normalizer keys the thrown error as `AccessDenied` and the raw English server
   // string would otherwise render verbatim in a zh session.
@@ -1029,6 +1031,8 @@ export const AUTOMATION_LABEL_KEYS: readonly AutomationLabelKey[] = [
   'runs.rerunError.integrationRunFinishedCreatorUnauthorized',
   'runs.rerunError.integrationRunFinishedRetryUnauthorized',
   'runs.rerunError.runIntegrationJobRetryUnauthorized',
+  'runs.rerunError.callConnectionDisabled',
+  'runs.rerunError.callConnectionUserUnauthorized',
   'runs.rerunError.adminRequired',
   'runs.rerunError.generic',
   'resultWriteback.title',
@@ -1716,6 +1720,8 @@ const LABELS: Record<AutomationLabelKey, { en: string; zh: string }> = {
   },
   'runs.rerunError.integrationRunFinishedRetryUnauthorized': { en: "Re-running this execution needs the integration read permission in the rule's tenant.", zh: '重新执行此执行需要你在规则所属租户内具备集成读取权限。' },
   'runs.rerunError.runIntegrationJobRetryUnauthorized': { en: "Re-running this execution needs the job permission in the rule's tenant, or it could not be checked.", zh: '重新执行此执行需要你在规则所属租户内具备运行任务的权限，或权限无法校验。' },
+  'runs.rerunError.callConnectionDisabled': { en: 'Calling a connection from an automation is turned off on this deployment, so this execution cannot be re-run.', zh: '本部署未开启自动化调用连接，无法重新执行此执行。' },
+  'runs.rerunError.callConnectionUserUnauthorized': { en: "Re-running this execution needs your own access to the rule's connection operations, or it could not be checked.", zh: '重新执行此执行需要你本人有权使用该规则调用的连接操作，或者暂时无法核实。' },
   'runs.rerunError.adminRequired': { en: 'Re-running an execution requires admin privileges.', zh: '重新执行需要管理员权限。' },
   'runs.rerunError.generic': { en: 'Re-run failed.', zh: '重新执行失败。' },
   'resultWriteback.title': { en: 'Approval-result writeback (optional)', zh: '审批结果写回（可选）' },

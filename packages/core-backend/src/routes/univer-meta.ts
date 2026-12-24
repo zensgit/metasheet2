@@ -527,6 +527,7 @@ import {
   preflightDingTalkAutomationCreate,
   serializeAutomationRule,
 } from '../multitable/automation-service'
+import { CALL_CONNECTION_FORBIDDEN_CODES } from '../multitable/automation-call-connection-save'
 import { withAutomationEventId } from '../multitable/automation-event-dedup'
 import { enqueueRecordEventIfDurable, emitRecordEventIfLegacy } from '../multitable/automation-producer-emit'
 import { createRecoveryArchiveWorkerRecordEvents, enqueueRecoveryMutationEvent } from '../multitable/recovery-mutation-events'
@@ -17820,83 +17821,83 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `View not found: ${viewId}` } })
       }
 
-      const row: any = current.rows[0]
-      const { capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), String(row.sheet_id))
+      const sheetId = String((current.rows[0] as any).sheet_id)
+      const { capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
       if (!capabilities.canManageViews) return sendForbidden(res)
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
-      const beforeView = viewConfigSnapshotFromRow(row)
-      // #2068 re-save guard: compute the writer's allowed-field set up front, then merge the incoming
-      // filterInfo against the current DB filter so a redacted denied condition (echoed back with NO `value`)
-      // preserves the persisted literal instead of erasing it; reject 400 on a structural mismatch.
-      const allowedFieldIds = await loadAllowedFieldIds(pool.query.bind(pool), String(row.sheet_id), (await resolveRequestAccess(req)).userId, capabilities)
-      const nextName = parsed.data.name ?? String(row.name)
-      const nextType = parsed.data.type ?? String(row.type ?? 'grid')
-      let nextFilter: Record<string, unknown> = normalizeJson(row.filter_info)
-      if (parsed.data.filterInfo !== undefined) {
-        const mergedFilter = mergeRedactedFilterInfoForUpdate(parsed.data.filterInfo, normalizeJson(row.filter_info), allowedFieldIds)
-        if (mergedFilter === null) {
-          return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: 'Cannot re-save a hidden filter value that no longer matches the saved view; resubmit an explicit value or remove the condition.' } })
-        }
-        nextFilter = mergedFilter
-      }
-      const nextSort = parsed.data.sortInfo ?? normalizeJson(row.sort_info)
-      const nextGroup = parsed.data.groupInfo ?? normalizeJson(row.group_info)
-      const nextHiddenFieldIds = parsed.data.hiddenFieldIds ?? normalizeJsonArray(row.hidden_field_ids)
-      const nextConfig = normalizeHierarchyViewConfig(
-        nextType,
-        parsed.data.config ?? normalizeJson(row.config),
-      )
-      const incomingRules = (nextConfig as Record<string, unknown>).conditionalFormattingRules
-      if (Array.isArray(incomingRules) && incomingRules.length > CONDITIONAL_FORMATTING_RULE_LIMIT) {
-        return res.status(400).json({
-          ok: false,
-          error: {
-            code: 'VALIDATION_ERROR',
-            message: `conditionalFormattingRules exceeds limit of ${CONDITIONAL_FORMATTING_RULE_LIMIT}`,
-          },
-        })
-      }
-      if (incomingRules !== undefined) {
-        ;(nextConfig as Record<string, unknown>).conditionalFormattingRules =
-          sanitizeConditionalFormattingRules(incomingRules)
-      }
-      if (parsed.data.config !== undefined || parsed.data.type !== undefined) {
-        const ganttConfigError = await validateGanttDependencyConfig(
-          pool.query.bind(pool),
-          String(row.sheet_id),
-          nextType,
-          nextConfig as Record<string, unknown>,
-        )
-        if (ganttConfigError) {
-          return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: ganttConfigError } })
-        }
-        const hierarchyConfigError = await validateHierarchyParentLinkConfig(
-          pool.query.bind(pool),
-          String(row.sheet_id),
-          nextType,
-          nextConfig as Record<string, unknown>,
-        )
-        if (hierarchyConfigError) {
-          return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: hierarchyConfigError } })
-        }
-      }
+      // #2068 re-save guard: the writer's allowed-field set, as it was when the request was accepted. A field that
+      // becomes visible while the save waits below must not turn a redacted (value-less) condition into an erased one.
+      const allowedFieldIds = await loadAllowedFieldIds(pool.query.bind(pool), sheetId, (await resolveRequestAccess(req)).userId, capabilities)
 
-      const view: UniverMetaViewConfig = {
-        id: viewId,
-        sheetId: String(row.sheet_id),
-        name: nextName,
-        type: nextType,
-        filterInfo: nextFilter ?? {},
-        sortInfo: nextSort ?? {},
-        groupInfo: nextGroup ?? {},
-        hiddenFieldIds: nextHiddenFieldIds ?? [],
-        config: nextConfig ?? {},
-      }
-      const afterView = viewConfigSnapshot(view)
-      await pool.transaction(async ({ query }) => {
+      const view = await pool.transaction(async ({ query }) => {
         // D-H1: view patch is a config/view source writer. Fence-before-check on the view's sheet,
         // then UPDATE. Flag-off ⇒ no-op / byte-identical.
-        await fenceWriterEntry(query, String(row.sheet_id))
+        await fenceWriterEntry(query, sheetId)
+        // The UPDATE below writes every column, so whatever this request leaves out must come from the row as it is
+        // now, not from the unlocked read above: another save may have committed in between. FOR NO KEY UPDATE is the
+        // lock that UPDATE takes anyway; FOR UPDATE would also block personal-config inserts (FK on meta_views).
+        const locked = await query(
+          'SELECT id, sheet_id, name, type, filter_info, sort_info, group_info, hidden_field_ids, config FROM meta_views WHERE id = $1 FOR NO KEY UPDATE',
+          [viewId],
+        )
+        const row: any = locked.rows[0]
+        if (!row || String(row.sheet_id) !== sheetId) throw new NotFoundError(`View not found: ${viewId}`)
+        const beforeView = viewConfigSnapshotFromRow(row)
+        // #2068: merge the incoming filterInfo against the current DB filter so a redacted denied condition (echoed
+        // back with NO `value`) preserves the persisted literal instead of erasing it; reject 400 on a structural mismatch.
+        const nextName = parsed.data.name ?? String(row.name)
+        const nextType = parsed.data.type ?? String(row.type ?? 'grid')
+        let nextFilter: Record<string, unknown> = normalizeJson(row.filter_info)
+        if (parsed.data.filterInfo !== undefined) {
+          const mergedFilter = mergeRedactedFilterInfoForUpdate(parsed.data.filterInfo, normalizeJson(row.filter_info), allowedFieldIds)
+          if (mergedFilter === null) {
+            throw new ValidationError('Cannot re-save a hidden filter value that no longer matches the saved view; resubmit an explicit value or remove the condition.')
+          }
+          nextFilter = mergedFilter
+        }
+        const nextSort = parsed.data.sortInfo ?? normalizeJson(row.sort_info)
+        const nextGroup = parsed.data.groupInfo ?? normalizeJson(row.group_info)
+        const nextHiddenFieldIds = parsed.data.hiddenFieldIds ?? normalizeJsonArray(row.hidden_field_ids)
+        const nextConfig = normalizeHierarchyViewConfig(
+          nextType,
+          parsed.data.config ?? normalizeJson(row.config),
+        )
+        const incomingRules = (nextConfig as Record<string, unknown>).conditionalFormattingRules
+        if (Array.isArray(incomingRules) && incomingRules.length > CONDITIONAL_FORMATTING_RULE_LIMIT) {
+          throw new ValidationError(`conditionalFormattingRules exceeds limit of ${CONDITIONAL_FORMATTING_RULE_LIMIT}`)
+        }
+        if (incomingRules !== undefined) {
+          (nextConfig as Record<string, unknown>).conditionalFormattingRules =
+            sanitizeConditionalFormattingRules(incomingRules)
+        }
+        if (parsed.data.config !== undefined || parsed.data.type !== undefined) {
+          const ganttConfigError = await validateGanttDependencyConfig(
+            query,
+            sheetId,
+            nextType,
+            nextConfig as Record<string, unknown>,
+          )
+          if (ganttConfigError) throw new ValidationError(ganttConfigError)
+          const hierarchyConfigError = await validateHierarchyParentLinkConfig(
+            query,
+            sheetId,
+            nextType,
+            nextConfig as Record<string, unknown>,
+          )
+          if (hierarchyConfigError) throw new ValidationError(hierarchyConfigError)
+        }
+
+        const view: UniverMetaViewConfig = {
+          id: viewId,
+          sheetId,
+          name: nextName,
+          type: nextType,
+          filterInfo: nextFilter ?? {},
+          sortInfo: nextSort ?? {},
+          groupInfo: nextGroup ?? {},
+          hiddenFieldIds: nextHiddenFieldIds ?? [],
+          config: nextConfig ?? {},
+        }
         await query(
           `UPDATE meta_views
            SET name = $2, type = $3, filter_info = $4::jsonb, sort_info = $5::jsonb, group_info = $6::jsonb, hidden_field_ids = $7::jsonb, config = $8::jsonb
@@ -17912,10 +17913,10 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
             JSON.stringify(nextConfig ?? {}),
           ],
         )
-        const diff = configUpdateDiff(beforeView, afterView, VIEW_CONFIG_HISTORY_KEYS)
+        const diff = configUpdateDiff(beforeView, viewConfigSnapshot(view), VIEW_CONFIG_HISTORY_KEYS)
         if (diff) {
           await recordConfigRevision(query, {
-            sheetId: String(row.sheet_id),
+            sheetId,
             entityType: 'view',
             entityId: viewId,
             action: 'update',
@@ -17926,11 +17927,19 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
             actorId: getRequestActorId(req),
           })
         }
+        return view
       })
 
-      metaViewConfigCache.set(viewId, view)
+      // Dropped, not set: two saves can get here in the opposite order of their commits.
+      invalidateViewConfigCache(viewId)
       return res.json({ ok: true, data: { view: redactViewConfigFilterLiterals(view, allowedFieldIds) } })
     } catch (err) {
+      if (err instanceof NotFoundError) {
+        return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: err.message } })
+      }
+      if (err instanceof ValidationError) {
+        return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: err.message } })
+      }
       if (err instanceof SheetWriterBlockedError) {
         return res.status(409).json({ ok: false, error: { code: 'RECOVERY_IN_PROGRESS', message: 'Another recovery operation is in progress on this sheet; retry shortly.' } })
       }
@@ -24782,8 +24791,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       })
     } catch (err) {
       if (err instanceof AutomationRuleValidationError) {
-        // R-69 1b-ii (ADR §7): the run_integration_job switch refusal is a 403; every other save refusal stays 400.
-        return res.status(err.code === 'RUN_ACTION_DISABLED' ? 403 : 400).json({ ok: false, error: { code: err.code, message: err.message } })
+        // R-69 1b-ii (ADR §7), iPaaS S3-a1: a switch that is off is a 403; every other save refusal stays 400.
+        return res.status(err.code === 'RUN_ACTION_DISABLED' || CALL_CONNECTION_FORBIDDEN_CODES.has(err.code) ? 403 : 400).json({ ok: false, error: { code: err.code, message: err.message } })
       }
       const hint = getDbNotReadyMessage(err)
       if (hint) return res.status(503).json({ ok: false, error: { code: 'DB_NOT_READY', message: hint } })
@@ -24852,8 +24861,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       return res.json({ ok: true, data: { rule: serializeAutomationRule(updated) } })
     } catch (err) {
       if (err instanceof AutomationRuleValidationError) {
-        // R-69 1b-ii (ADR §7): the run_integration_job switch refusal is a 403; every other save refusal stays 400.
-        return res.status(err.code === 'RUN_ACTION_DISABLED' ? 403 : 400).json({ ok: false, error: { code: err.code, message: err.message } })
+        // R-69 1b-ii (ADR §7), iPaaS S3-a1: a switch that is off is a 403; every other save refusal stays 400.
+        return res.status(err.code === 'RUN_ACTION_DISABLED' || CALL_CONNECTION_FORBIDDEN_CODES.has(err.code) ? 403 : 400).json({ ok: false, error: { code: err.code, message: err.message } })
       }
       const hint = getDbNotReadyMessage(err)
       if (hint) return res.status(503).json({ ok: false, error: { code: 'DB_NOT_READY', message: hint } })

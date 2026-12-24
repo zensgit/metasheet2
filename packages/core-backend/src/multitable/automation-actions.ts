@@ -36,6 +36,10 @@ export type AutomationActionType =
   // under a fenced heartbeat job lease. DRY-RUN ONLY in this slice; save-gated by the default-OFF
   // INTEGRATION_AUTOMATION_RUN_ACTION_ENABLED (exact 'true'); R-69 is OPEN.
   | 'run_integration_job'
+  // iPaaS S3-a1 (ADR adr-ipaas-steps-s1-s4-20261116 §4): read an external system through ONE approved configured
+  // read. Config shape and rules: automation-call-connection.ts. Default OFF
+  // (INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED, exact 'true').
+  | 'call_connection'
 
 export const ALL_ACTION_TYPES: AutomationActionType[] = [
   'update_record',
@@ -55,6 +59,7 @@ export const ALL_ACTION_TYPES: AutomationActionType[] = [
   'record_click',
   'write_approval_form_values',
   'run_integration_job',
+  'call_connection',
 ]
 
 /**
