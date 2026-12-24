@@ -5,6 +5,7 @@
 // stored secret would be sent to an address nobody entered it for. Only the `http` kind is covered so far: the
 // other kinds derive their origin and their credentials from other keys.
 
+const { isDeepStrictEqual } = require('node:util')
 const { SANITIZATION_MARKER_PATTERN } = require('./payload-redaction.cjs')
 
 const REBIND_REQUIRED_CODE = 'EXTERNAL_SYSTEM_CREDENTIAL_REBIND_REQUIRED'
@@ -27,13 +28,22 @@ function httpOrigin(config) {
 
 const isFilled = (value) => (value !== null && typeof value === 'object' ? Object.keys(value).length > 0 : isSet(value))
 
-/** Request headers, fixed query values, or a path with a query of its own, at any depth. */
-function carriesMaterial(key, value) {
-  if (key === 'headers' || key === 'apiKeyHeader' || key === 'query') return isFilled(value)
-  if (typeof value === 'string') return /path$/i.test(key) && value.includes('?')
-  // `objects: { orders: '/orders' }` is short for a `path`.
-  if (key === 'objects' && isObject(value) && Object.values(value).some((path) => typeof path === 'string' && path.includes('?'))) return true
-  return value !== null && typeof value === 'object' && Object.entries(value).some(([name, child]) => carriesMaterial(name, child))
+/** Request headers, fixed query values, and paths with a query of their own, at any depth: where they are -> value. */
+function authMaterial(config) {
+  const found = new Map()
+  const walk = (name, value, at) => {
+    if (name === 'headers' || name === 'apiKeyHeader' || name === 'query') {
+      if (isFilled(value)) found.set(JSON.stringify(at), value)
+    } else if (typeof value === 'string') {
+      // `objects: { orders: '/orders' }` is short for a `path`.
+      const isPath = /path$/i.test(name) || (at.length === 2 && at[0] === 'objects')
+      if (isPath && value.includes('?')) found.set(JSON.stringify(at), value)
+    } else if (value !== null && typeof value === 'object') {
+      for (const [key, child] of Object.entries(value)) walk(key, child, [...at, key])
+    }
+  }
+  walk('', isObject(config) ? config : {}, [])
+  return found
 }
 
 /** A form that echoes the public projection stands for the stored secret, so it states nothing. */
@@ -53,10 +63,22 @@ function movesOrigin(storedConfig, nextConfig) {
  */
 function unstatedAuthMaterial({ kind, storedConfig, sentConfig, nextConfig, credentialsStored, credentialsSent }) {
   if (kind !== 'http' || !movesOrigin(storedConfig, nextConfig)) return []
-  const missing = Object.keys(storedConfig || {})
-    .filter((key) => carriesMaterial(key, storedConfig[key]))
+  const keys = new Set([...authMaterial(storedConfig).keys()].map((at) => JSON.parse(at)[0]))
+  const missing = [...keys]
     .filter((key) => !has(sentConfig, key) || holdsRedaction(sentConfig[key]))
   return credentialsStored && !credentialsSent ? ['credentials', ...missing] : missing
 }
 
-module.exports = { REBIND_REQUIRED_CODE, httpOrigin, movesOrigin, unstatedAuthMaterial }
+/**
+ * Who a connection's reads run for: the last person to give it authentication material or an address. Undefined
+ * when that is nobody known (a write without a signed-in person).
+ */
+function connectionOwner({ storedConfig, nextConfig, credentialsSent, principal }) {
+  const next = JSON.parse(JSON.stringify(nextConfig || {}))
+  const unchanged = storedConfig && !credentialsSent && !movesOrigin(storedConfig, next)
+    && isDeepStrictEqual(authMaterial(storedConfig), authMaterial(next))
+  const owner = unchanged ? storedConfig.connectionOwnerId : principal
+  return typeof owner === 'string' && owner.trim() ? owner.trim() : undefined
+}
+
+module.exports = { REBIND_REQUIRED_CODE, httpOrigin, connectionOwner, movesOrigin, unstatedAuthMaterial }

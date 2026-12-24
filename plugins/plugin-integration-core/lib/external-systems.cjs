@@ -16,11 +16,12 @@ const crypto = require('node:crypto')
 // restarts and removes the account set from anything that might leak.
 const INSTANCE_DIGEST_KEY = crypto.randomBytes(32)
 const { hasUnresolvedRedaction, projectPublicConfig, restoreRedactedConfig } = require('./external-system-config-projection.cjs')
-const { REBIND_REQUIRED_CODE, movesOrigin, unstatedAuthMaterial } = require('./external-system-rebind.cjs')
+const { REBIND_REQUIRED_CODE, connectionOwner, movesOrigin, unstatedAuthMaterial } = require('./external-system-rebind.cjs')
 const { pinLockProtocolIsolation } = require('./external-system-pointer-lock.cjs')
 
 const TABLE = 'integration_external_systems'
 const SQL_READONLY_SOURCE_KIND = 'data-source:sql-readonly'
+const HTTP_KIND = 'http'
 const K3_WISE_WEBAPI_KIND = 'erp:k3-wise-webapi'
 const PRIVATE_CONFIG_KEYS_BY_KIND = new Map([
   [SQL_READONLY_SOURCE_KIND, new Set(['lookupProjection'])],
@@ -32,7 +33,8 @@ const VALID_STATUSES = new Set(['active', 'inactive', 'error'])
 // server-side after the binder validates config.dataSourceId (P2-A); since the update path now
 // MERGES a payload over the stored config, an accepted client value would overwrite the stored
 // stamp and re-attribute somebody else's pin. Stripped at the single normalize choke point.
-const SERVER_OWNED_CONFIG_KEYS = new Set(['dataSourceOwnerId'])
+// `connectionOwnerId` is the same for an `http` system, whose credentials live here (see connectionOwner).
+const SERVER_OWNED_CONFIG_KEYS = new Set(['dataSourceOwnerId', 'connectionOwnerId'])
 // The binding side's PARTICIPATION in the data-source delete lock protocol (#5784 ②, PR-B) is the
 // foreign key on `connection_id`, not a SELECT of this module's own: `lib/db.cjs` is scoped to
 // `integration_*` tables and must not be widened to reach `data_sources`. Since core-backend
@@ -446,6 +448,19 @@ function hasPrivateConfigMutation(kind, config) {
 function patchConfig(existingConfig, nextConfig) {
   if (!isPlainObject(existingConfig) || !isPlainObject(nextConfig)) return nextConfig
   return { ...existingConfig, ...nextConfig }
+}
+
+function withConnectionOwner(config, storedConfig, input) {
+  const { connectionOwnerId: _previous, ...rest } = config || {}
+  const owner = connectionOwner({
+    storedConfig,
+    nextConfig: rest,
+    credentialsSent: input.credentials !== undefined,
+    principal: input.principal,
+  })
+  // Untouched when nothing changes, so that an equal config still compares equal as text.
+  if (config && owner === config.connectionOwnerId) return config
+  return owner === undefined ? rest : { ...rest, connectionOwnerId: owner }
 }
 
 async function maybeEncryptCredentials(credentialStore, credentials) {
@@ -940,6 +955,9 @@ function createExternalSystemRegistry({
           { id: existing.id, fields: unstated, code: REBIND_REQUIRED_CODE },
         )
       }
+      if (normalized.kind === HTTP_KIND && (input.config !== undefined || input.credentials !== undefined)) {
+        updateRow.config = withConnectionOwner(updateRow.config, existing.config, input)
+      }
       if (input.capabilities === undefined) updateRow.capabilities = existing.capabilities
       assertLegacyBindingRepointCarriesCanonicalConnection(existing, normalized)
       // The other half of the same rule: a write that MOVES a rollback-eligible row's binding to a
@@ -1016,7 +1034,7 @@ function createExternalSystemRegistry({
         }
       }
       // An address and the secret for it belong together: neither lands beside one somebody else just saved.
-      if (normalized.kind === 'http' && (input.config !== undefined || input.credentials !== undefined)) {
+      if (normalized.kind === HTTP_KIND && (input.config !== undefined || input.credentials !== undefined)) {
         guard.config = existing.config ?? null
         if (movesOrigin(existing.config, updateRow.config ?? existing.config)) {
           guard.credentials_encrypted = existing.credentials_encrypted ?? null
@@ -1076,6 +1094,7 @@ function createExternalSystemRegistry({
       })
     } else {
       insertConfig = await withValidatedDataSourceBinding(insertConfig, input)
+      if (normalized.kind === HTTP_KIND) insertConfig = withConnectionOwner(insertConfig, null, input)
     }
     const insertRow = {
       id: normalized.id || idGenerator(),
