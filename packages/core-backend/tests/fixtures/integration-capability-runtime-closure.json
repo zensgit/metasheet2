@@ -1031,6 +1031,22 @@
       "review": "The offline builder still imports only metasheet-r88-test-package.mjs from the new trusted bundle directory to verify the compiled payload. The pinned template uses the R88 profile with installer-managed YiDa switches disabled and rechecks the v15 baseline under the install lock."
     },
     {
+      "from": "scripts/ops/r90/verify/Verify-R90-Runtime.mjs",
+      "specifier": "./R90-YiDa/metasheet-r88-test-package.mjs",
+      "typeOnly": false,
+      "kind": "dynamic-import",
+      "sourceHash": "c2dd8f15df5a39e2255089769dd6329645aea31c2c3cd62768cd2f28a26264b7",
+      "review": "The R90 builder supplies this fixed sibling helper in the verified offline kit. Check the outer digest and kit manifest before execution. The runtime verifier compares the frozen commit after loading, checks package state with sending disabled and reads PM2 status."
+    },
+    {
+      "from": "scripts/ops/r90/yida/yida-mode.mjs",
+      "specifier": "<non-literal>",
+      "typeOnly": false,
+      "kind": "dynamic-import",
+      "sourceHash": "b69c71d7509ae37a45d6df4378bae7ac47dec1cc46ea0892345b2d37b719a8d4",
+      "review": "This operator CLI loads only scripts/ops/metasheet-r88-test-package.mjs from a separately trusted reference release. It checks path separation, matching installed files, commit and force-off metadata before import. The authorized transition uses the package lock and can update local configuration and restart PM2."
+    },
+    {
       "from": "scripts/ops/staging-attendance-auto-shift-a2-smoke.mjs",
       "specifier": "<non-literal>",
       "typeOnly": false,

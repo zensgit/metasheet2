@@ -245,9 +245,11 @@ categoryCandidateInput
 clipboard-no-bare-navigator-clipboard
 comment-affordance-color-consistency
 conditional-formatting-dialog-i18n
+connectorWizard.test.ts
 data-sources-api-preview
 data-sources-ui
 dataSourcesLoadFailedReseal
+dataSourcesRouteRedirect
 deferredSummary.spec.ts
 dingtalk-auth-callback
 dingtalk-internal-view-link-warnings
@@ -268,11 +270,15 @@ formViewValidation
 fwb-rule-authoring
 fwb-rule-authoring-helpers
 guardPolicy.managementScope.spec.ts
+IntegrationConnectorCatalogView
+IntegrationConnectorWizard
 integrationErrorCodeLabels
 IntegrationK3WiseSetupView
 IntegrationPipelineRunSection
 IntegrationRunDetail
+IntegrationSqlReadConfigPanel.spec.ts
 IntegrationStockPrepPanel
+integrationWorkbenchSectionLanding
 IntegrationWorkbenchView
 lineDerivation
 localePreference.spec.ts
@@ -349,6 +355,7 @@ multitable-button-field-config
 multitable-button-run-client
 multitable-calendar-drag-reschedule
 multitable-calendar-view
+multitable-call-connection-step-view.spec.ts
 multitable-capabilities
 multitable-cell-button
 multitable-cell-renderer-person-inactive

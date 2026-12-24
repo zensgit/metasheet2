@@ -1,4 +1,5 @@
 import type { MetaField, MetaRecord } from '../types'
+import { parseDateTimeTextToUtcMs, resolveDateTimeTimezone } from './business-timezone'
 import { isFieldAlwaysReadOnly, isFieldHumanWriteLocked, isPropertyHiddenField } from './field-permissions'
 import { resolveAttachmentFieldProperty, resolveLinkFieldProperty, resolveRatingFieldProperty, resolveSelectFieldOptions } from './field-config'
 import { isPersonSingleRecordField } from './person-fields'
@@ -63,11 +64,11 @@ function matrixShape(matrix: unknown[][], limit = LIMIT): { height: number; widt
 }
 
 /** TSV quoting uses doubled quotes; a single optional final record terminator is not an extra row. */
-export function parseClipboardMatrix(text: string): string[][] {
+export function parseClipboardMatrix(text: string, limit = LIMIT): string[][] {
   const matrix: string[][] = []
   let row: string[] = [], cell = '', quoted = false, closed = false, count = 0
-  const pushCell = () => { row.push(cell); cell = ''; closed = false; if (++count > LIMIT) fail('TOO_LARGE') }
-  const pushRow = () => { pushCell(); matrix.push(row); row = []; if (matrix.length > LIMIT) fail('TOO_LARGE') }
+  const pushCell = () => { row.push(cell); cell = ''; closed = false; if (++count > limit) fail('TOO_LARGE') }
+  const pushRow = () => { pushCell(); matrix.push(row); row = []; if (matrix.length > limit) fail('TOO_LARGE') }
   for (let i = 0; i < text.length; i++) {
     const char = text[i]
     if (quoted) {
@@ -81,7 +82,7 @@ export function parseClipboardMatrix(text: string): string[][] {
     if (char === '\r' || char === '\n') {
       if (char === '\r' && text[i + 1] === '\n') i++
       pushRow()
-      if (i === text.length - 1) { matrixShape(matrix); return matrix }
+      if (i === text.length - 1) { matrixShape(matrix, limit); return matrix }
       continue
     }
     if (closed) fail('INVALID_CLIPBOARD')
@@ -92,7 +93,7 @@ export function parseClipboardMatrix(text: string): string[][] {
   }
   if (quoted) fail('INVALID_CLIPBOARD')
   pushRow()
-  matrixShape(matrix)
+  matrixShape(matrix, limit)
   return matrix
 }
 
@@ -231,7 +232,11 @@ function clipboardValue(text: string, field: MetaField): unknown {
   } else if (field.type === 'boolean') {
     if (!/^(true|false)$/i.test(text)) fail('INVALID_VALUE')
     value = text.toLowerCase() === 'true'
-  } else if (field.type === 'dateTime') value = instant(text)
+  } else if (field.type === 'dateTime') {
+    // As the grid shows it, which is also how a copied row and a spreadsheet write it: a wall clock in the field's zone.
+    value = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}(?::\d{2})?$/.test(text)
+      ? parseDateTimeTextToUtcMs(text, resolveDateTimeTimezone(field.property)) ?? fail('INVALID_VALUE') : instant(text)
+  }
   return normalizeRangeValue(value, field)
 }
 

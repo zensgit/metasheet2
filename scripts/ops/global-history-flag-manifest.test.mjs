@@ -1695,6 +1695,7 @@ test('automation flags: the read-site scan finds every registered automation key
   assert.deepEqual(automationFlagsInSource(), [
     'AUTOMATION_CLASSA_CLAIM_ENABLED',
     'AUTOMATION_DURABLE_DELIVERY_ENABLED',
+    'AUTOMATION_STEP_OUTPUTS_ENABLED',
     'AUTOMATION_SYNTHETIC_INTEGRATION_PREVIEW_ENABLED',
     'AUTOMATION_WEBHOOK_MAX_RETRIES',
     'AUTOMATION_WEBHOOK_TIMEOUT_MS',
@@ -1877,6 +1878,39 @@ test('INTEGRATION_CONNECTION_SHARING_ENABLED: exact true, danger high, plugin re
   }
   assert.equal(isConnectionSharingEnabled({ [key]: true }), false)
   assert.match(readRepoSource('.env.example'), /\n# INTEGRATION_CONNECTION_SHARING_ENABLED=false\n/)
+})
+
+const CALL_CONNECTION_MODULE = 'packages/core-backend/src/multitable/automation-call-connection.ts'
+test('call_connection: core reads switches 1 and 3 as exact literals at save and on every run, and nothing reads the write switch', () => {
+  const module = readRepoSource(CALL_CONNECTION_MODULE)
+  const readers = {
+    INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED: 'isCallConnectionActionEnabled',
+    AUTOMATION_STEP_OUTPUTS_ENABLED: 'isAutomationStepOutputsEnabled',
+  }
+  const gate = readRepoSource('packages/core-backend/src/multitable/automation-call-connection-save.ts')
+  const run = readRepoSource('packages/core-backend/src/multitable/automation-call-connection-run.ts')
+  for (const [key, name] of Object.entries(readers)) {
+    const reader = new RegExp(`\\nexport function ${name}\\([^)]*\\): boolean \\{\\n([\\s\\S]*?)\\n\\}\\n`).exec(module)
+    assert.ok(reader, `${name} is found`)
+    assert.equal(reader[1].trim(), `return env.${key} === 'true'`, 'exact literal, its own key only')
+    assert.ok(gate.includes(`!${name}()`), `the save gate reads ${name}`)
+    assert.ok(run.includes(`!${name}()`), `every run reads ${name}`)
+    assert.match(readRepoSource('.env.example'), new RegExp(`\\n# ${key}=false\\n`))
+  }
+  const outputs = GLOBAL_HISTORY_FLAG_BY_KEY.AUTOMATION_STEP_OUTPUTS_ENABLED
+  assert.equal(outputs.danger, 'medium')
+  assert.equal(outputs.source, `${CALL_CONNECTION_MODULE}#isAutomationStepOutputsEnabled`)
+  for (const value of ['TRUE', ' true', '1', '', undefined]) assert.equal(isActivated(outputs, value), false, String(value))
+
+  const write = 'INTEGRATION_AUTOMATION_CALL_CONNECTION_WRITE_ENABLED'
+  assert.equal(GLOBAL_HISTORY_FLAG_BY_KEY[write].danger, 'high')
+  assert.match(GLOBAL_HISTORY_FLAG_BY_KEY[write].purpose, /REGISTERED, NOT READ/)
+  assert.equal(GLOBAL_HISTORY_FLAG_BY_KEY[write].source, `${CALL_CONNECTION_MODULE}#CALL_CONNECTION_FLAGS_NOT_READ`)
+  assert.equal(hasReadSite(`env[.]${write}`), false, 'nothing reads the write switch')
+  assert.match(readRepoSource('.env.example'), new RegExp(`\\n# ${write}=false\\n`))
+
+  const migration = migrationOnDisk(/^zzzz\d{14}_add_call_connection_automation_action\.ts$/)
+  assert.ok(GLOBAL_HISTORY_FLAG_BY_KEY.INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED.purpose.includes(migration.slice(0, 18)))
 })
 
 const PLUGIN_RUN_EVENTS_MODULE = 'plugins/plugin-integration-core/lib/integration-run-events.cjs'
