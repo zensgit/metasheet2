@@ -355,6 +355,7 @@ multitable-button-field-config
 multitable-button-run-client
 multitable-calendar-drag-reschedule
 multitable-calendar-view
+multitable-call-connection-step-view.spec.ts
 multitable-capabilities
 multitable-cell-button
 multitable-cell-renderer-person-inactive

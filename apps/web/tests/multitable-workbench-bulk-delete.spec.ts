@@ -157,7 +157,7 @@ function createGridMock() {
   return {
     captureWriteIdentity: vi.fn(() => ({ principal: 'account-a', tenant: 'org-a', orgClaim: '' })),
     isWriteIdentityCurrent: vi.fn(() => true),
-    fields: ref([]), rows: ref([]), loading: ref(false), currentPage: ref(1), totalPages: ref(1),
+    fields: ref([]), rows: ref([]), loading: ref(false), loadingMore: ref(false), currentPage: ref(1), totalPages: ref(1),
     page: ref({ offset: 0, limit: 50, total: 0, hasMore: false }), visibleFields: ref([]), sortRules: ref([]),
     filterRules: ref([]), filterConjunction: ref('and'), filterGroups: ref([]), canLoadMore: ref(false), canUndo: ref(false), canRedo: ref(false),
     groupFieldId: ref<string | null>(null), groupFieldIds: ref([]), groupField: ref(null), groupFields: ref([]), hiddenFieldIds: ref<string[]>([]),

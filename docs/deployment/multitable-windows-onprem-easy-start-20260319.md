@@ -278,9 +278,10 @@ bash scripts/ops/multitable-onprem-network-selfcheck.sh --base-url http://<your-
 `-BaseUrl` / `--base-url` is the front door people type in the browser: scheme, host and optional
 port only, with no path, query, credentials or fragment.
 
-To add the one authenticated business-path check, put a session token in the environment variable
-`MULTITABLE_SELFCHECK_TOKEN` for that one run. The token is never a command-line argument, never
-printed, and only used for a single `GET /api/auth/me`:
+For full acceptance, put a session token in the environment variable `MULTITABLE_SELFCHECK_TOKEN` for
+that one run. The token is never a command-line argument and never printed. It is sent with checks 1-5
+and with check 7 (`GET /api/auth/me`), always to the address given in the base URL; the health check
+does not carry it:
 
 ```powershell
 $env:MULTITABLE_SELFCHECK_TOKEN = '<token>'
