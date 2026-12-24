@@ -1,3 +1,4 @@
+import { types } from 'node:util'
 import type { Request } from 'express'
 import { lockSubjectAuthorizationVersionForAdmission } from '../multitable/authz-version-protocol'
 import { projectYidaHistory, type HistoryAction, type HistoryDependencies } from './yida-material-history'
@@ -26,8 +27,13 @@ type Dependencies = HistoryDependencies & {
 const productKey = ['projectNo', 'componentCode', 'componentName', 'specification', 'material', 'version', 'parentCode']
 function fail(code: YidaInitializationCode = 'INPUT'): never { throw new YidaInitializationError(code) }
 function object(raw: unknown, keys: string[], optional: string[] = []): Row {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw) || keys.some(key => !Object.hasOwn(raw, key))
-    || Object.keys(raw).some(key => !keys.includes(key) && !optional.includes(key))) fail()
+  if (!raw || typeof raw !== 'object' || types.isProxy(raw) || Array.isArray(raw)
+    || ![Object.prototype, null].includes(Object.getPrototypeOf(raw)) || keys.some(key => !Object.hasOwn(raw, key))) fail()
+  for (const key of Reflect.ownKeys(raw)) {
+    if (typeof key !== 'string' || (!keys.includes(key) && !optional.includes(key))) fail()
+    const item = Object.getOwnPropertyDescriptor(raw, key)
+    if (!item?.enumerable || !Object.hasOwn(item, 'value')) fail()
+  }
   return raw as Row
 }
 function text(value: unknown): string {
@@ -40,10 +46,36 @@ function identifier(value: unknown) {
   return name
 }
 function list(value: unknown, max = 32): unknown[] {
-  if (!Array.isArray(value) || !value.length || value.length > max) fail()
+  if (types.isProxy(value) || !Array.isArray(value) || Object.getPrototypeOf(value) !== Array.prototype
+    || !value.length || value.length > max) fail()
+  // JSON lists have one enumerable data property per position, without gaps or extra metadata.
+  if (Reflect.ownKeys(value).length !== value.length + 1) fail()
+  for (let index = 0; index < value.length; index++) {
+    const item = Object.getOwnPropertyDescriptor(value, index)
+    if (!item?.enumerable || !Object.hasOwn(item, 'value')) fail()
+  }
   return value
 }
 function required(value: unknown) { return typeof value === 'boolean' ? value : fail() }
+
+function selection(input: unknown, options: readonly string[], multiple: boolean) {
+  function values(raw: unknown) {
+    const selected = list(raw, multiple ? 64 : 1).map(text)
+    if (new Set(selected).size !== selected.length || selected.some(value => !options.includes(value))) fail()
+    return selected
+  }
+  const rule = object(input, ['mode'], ['values', 'entries'])
+  if (rule.mode === 'fixed' && !Object.hasOwn(rule, 'entries')) {
+    return { mode: 'fixed' as const, values: values(rule.values) }
+  }
+  if (rule.mode !== 'map' || Object.hasOwn(rule, 'values')) fail()
+  const entries = list(rule.entries, 64).map(raw => {
+    const entry = object(raw, ['from', 'values'])
+    return { from: text(entry.from), values: values(entry.values) }
+  })
+  if (new Set(entries.map(entry => entry.from)).size !== entries.length) fail()
+  return { mode: 'map' as const, entries }
+}
 
 // Only a direct, typed create mapping may be stored. Never retain sample rows, remote replies or credentials.
 function mapping(input: unknown, target: YidaTargetSummary, source: YidaSheetSourceInput) {
@@ -52,12 +84,17 @@ function mapping(input: unknown, target: YidaTargetSummary, source: YidaSheetSou
   if (locator.appType !== target.appType || locator.formUuid !== target.formUuid) fail('APP_MISMATCH')
   if (raw.version !== 2 || raw.kind !== 'yida-form-protocol-static' || raw.intent !== 'create') fail()
   const fieldCatalog = list(raw.fieldCatalog).map(item => {
-    const field = object(item, ['id', 'control', 'required'], ['options'])
+    const field = object(item, ['id', 'control', 'required'], ['options', 'selection'])
     const control = text(field.control)
-    if (!['text', 'number', 'select', 'radio'].includes(control)) fail()
-    const options = ['select', 'radio'].includes(control) ? list(field.options, 64).map(text) : undefined
-    if (options ? new Set(options).size !== options.length : Object.hasOwn(field, 'options')) fail()
-    return { id: identifier(field.id), control, required: required(field.required), ...(options ? { options } : {}) }
+    const multiple = control === 'multiSelect' || control === 'checkbox'
+    const choice = multiple || control === 'select' || control === 'radio'
+    if (!choice && control !== 'text' && control !== 'number') fail()
+    if (!choice && (Object.hasOwn(field, 'options') || Object.hasOwn(field, 'selection'))) fail()
+    const options = choice ? list(field.options, 64).map(text) : undefined
+    if (options && new Set(options).size !== options.length) fail()
+    const rule = options && Object.hasOwn(field, 'selection') ? selection(field.selection, options, multiple) : undefined
+    return { id: identifier(field.id), control, required: required(field.required),
+      ...(options ? { options } : {}), ...(rule ? { selection: rule } : {}) }
   })
   if (new Set(fieldCatalog.map(f => f.id)).size !== fieldCatalog.length) fail()
   const fieldMap = list(raw.fieldMap).map(item => {
@@ -70,7 +107,9 @@ function mapping(input: unknown, target: YidaTargetSummary, source: YidaSheetSou
   })
   if (source.columns.length !== fieldMap.length || new Set(fieldMap.map(m => m.source)).size !== fieldMap.length
     || new Set(fieldMap.map(m => m.target)).size !== fieldMap.length
-    || fieldCatalog.some(f => f.required && !fieldMap.some(m => m.target === f.id && m.required))) fail()
+    || fieldCatalog.some(f => f.required && !fieldMap.some(m => m.target === f.id && m.required))
+    || fieldCatalog.some(f => (f.selection || f.control === 'multiSelect' || f.control === 'checkbox')
+      && !fieldMap.some(m => m.target === f.id))) fail()
   const businessKey = target.slot === 1 ? productKey : ['idempotencyKey']
   const emptyKeyFields = target.slot === 1 && !fieldMap.find(m => m.source === 'parentCode')?.required ? ['parentCode'] : []
   if (JSON.stringify(raw.businessKey) !== JSON.stringify(businessKey)

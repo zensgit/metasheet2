@@ -2510,6 +2510,7 @@ jobs:
             tests/integration/data-source-c3-keyset-realdb.test.ts \
             tests/integration/data-source-test-ephemeral-realdb.test.ts \
             tests/integration/data-source-reseal-load-failed-realdb.test.ts \
+            tests/integration/data-source-shared-target-realdb.test.ts \
             tests/integration/multitable-personal-views-slice1-realdb.test.ts \
             tests/integration/multitable-personal-views-slice2-fieldorder-realdb.test.ts \
             tests/integration/multitable-personal-views-slice3-context-overlay-realdb.test.ts \
@@ -2526,6 +2527,7 @@ jobs:
             tests/integration/multitable-automation-outbound-intent-realdb.test.ts \
             tests/integration/multitable-automation-job-lease-realdb.test.ts \
             tests/integration/multitable-automation-run-integration-job-realdb.test.ts \
+            tests/integration/multitable-automation-call-connection-realdb.test.ts \
             tests/integration/notification-delivery-result.db.test.ts \
             tests/integration/multitable-fwb-write-action-realdb.test.ts \
             tests/integration/multitable-fwb-activation-realdb.test.ts \
@@ -2869,12 +2871,17 @@ jobs:
             tests/integration/org-directory-sources-attacks.db.test.ts \
             tests/integration/org-directory-sources-regression.db.test.ts \
             tests/integration/org-directory-sources-attacks-round5.db.test.ts \
+            tests/integration/org-directory-sources-enforcing.db.test.ts \
             tests/integration/org-reference-manifests.db.test.ts \
             tests/integration/org-reference-manifests-attacks.db.test.ts \
             tests/integration/org-reference-manifests-regression.db.test.ts \
             tests/integration/org-reference-manifests-attacks-round5.db.test.ts \
             tests/integration/org-reference-manifests-regression-round5.db.test.ts \
             tests/integration/org-registry.db.test.ts \
+            tests/integration/org-lifecycle.db.test.ts \
+            tests/integration/directory-acting-org.db.test.ts \
+            tests/integration/directory-compat-responses.db.test.ts \
+            tests/integration/multi-org-latch-fallback.db.test.ts \
             tests/integration/directory-source-freeze-lock-correctness.db.test.ts \
             tests/integration/invite-accept-concurrency-rollback.db.test.ts \
             tests/integration/directory-account-external-key-collision-mechanism.db.test.ts \

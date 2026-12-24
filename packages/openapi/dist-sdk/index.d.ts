@@ -13169,6 +13169,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/integration/stock-preparation/projects/{projectNo}/refresh/change-plans/current": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the private change plan and available receipt rules
+         * @description Requires the pull role. Reads are audited. Use quantityReview=latest with only the optional tenantId for the latest quantity review instead of a paginated change plan.
+         */
+        get: operations["readStockPreparationCurrentChangePlan"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/integration/stock-preparation/projects/{projectNo}/refresh/change-plans/dispatch-selected": {
         parameters: {
             query?: never;
@@ -14089,7 +14109,7 @@ export interface paths {
         put?: never;
         /**
          * Create or reload a batch push plan
-         * @description Saves the selected records, their versions and grouping as a plan owned by the caller. Requires table read, approval submission, readable source records and grouping fields, and readable scope for any configured template. Approval instances are created by the group send operation.
+         * @description Saves the selected records, their versions and grouping as a plan owned by the caller. Requires table read, approval submission, readable source records and grouping fields, and readable scope for any configured template. Approval instances are created by the group send operation. Repeating an operation ID with the same selection returns its saved plan. A record deleted since then is marked missing in it.
          */
         post: {
             parameters: {
@@ -14269,7 +14289,7 @@ export interface paths {
         };
         /**
          * Read a batch push plan
-         * @description Requires plan ownership, table read, approval submission and readable source records and grouping fields.
+         * @description Requires plan ownership, table read, approval submission and readable source records and grouping fields. Deleted records are marked missing in their group.
          */
         get: {
             parameters: {
@@ -14305,7 +14325,7 @@ export interface paths {
                         "application/json": components["schemas"]["ErrorResponse"];
                     };
                 };
-                /** @description Plan or source unavailable to the caller */
+                /** @description Plan or source sheet unavailable to the caller */
                 404: {
                     headers: {
                         [name: string]: unknown;
@@ -14398,7 +14418,7 @@ export interface paths {
                         "application/json": components["schemas"]["ErrorResponse"];
                     };
                 };
-                /** @description Plan, unsent group, source or requester unavailable */
+                /** @description Plan, unsent group, source sheet or requester unavailable */
                 404: {
                     headers: {
                         [name: string]: unknown;
@@ -14407,7 +14427,7 @@ export interface paths {
                         "application/json": components["schemas"]["ErrorResponse"];
                     };
                 };
-                /** @description Publication or owner routing has changed */
+                /** @description Publication or owner routing has changed, or a source record was deleted */
                 409: {
                     headers: {
                         [name: string]: unknown;
@@ -14453,7 +14473,7 @@ export interface paths {
         put?: never;
         /**
          * Send one batch group to approval
-         * @description Requires plan ownership, table and source read access, approval submission, readable template scope and approval creation authority. A new request requires the active definition ID. An empty object retries the exact prepared request. A group already bound to an approval can return that binding without creating a duplicate.
+         * @description Requires plan ownership, table and source read access, approval submission, readable template scope and approval creation authority. A new request requires the active definition ID. A body without request content retries the exact prepared request. Either may carry the reviewed group revision. A group already bound to an approval can return that binding without creating a duplicate.
          */
         post: {
             parameters: {
@@ -14467,7 +14487,10 @@ export interface paths {
             };
             requestBody?: {
                 content: {
-                    "application/json": components["schemas"]["MultitableBatchApprovalRequest"] | Record<string, never>;
+                    "application/json": components["schemas"]["MultitableBatchApprovalRequest"] | {
+                        /** @description Group revision that was reviewed. A mismatch on an unsent group returns 409. */
+                        revision?: string;
+                    };
                 };
             };
             responses: {
@@ -14512,7 +14535,7 @@ export interface paths {
                         "application/json": components["schemas"]["ErrorResponse"];
                     };
                 };
-                /** @description Prepared request, source snapshot, publication or result configuration conflict */
+                /** @description Prepared request, reviewed revision, source snapshot, publication or result configuration conflict, or a deleted source record */
                 409: {
                     headers: {
                         [name: string]: unknown;
@@ -14595,7 +14618,7 @@ export interface paths {
                         "application/json": components["schemas"]["ErrorResponse"];
                     };
                 };
-                /** @description Plan, group or source unavailable */
+                /** @description Plan, group or source sheet unavailable */
                 404: {
                     headers: {
                         [name: string]: unknown;
@@ -14604,7 +14627,7 @@ export interface paths {
                         "application/json": components["schemas"]["ErrorResponse"];
                     };
                 };
-                /** @description Owner field unavailable or group owners changed */
+                /** @description Owner field unavailable, group owners changed or a source record was deleted */
                 409: {
                     headers: {
                         [name: string]: unknown;
@@ -16794,7 +16817,10 @@ export interface paths {
         /** Delete a multitable attachment */
         delete: {
             parameters: {
-                query?: never;
+                query?: {
+                    /** @description The record to remove the file from; by default the record the file belongs to. Required (400 otherwise) while a record the file does not belong to lists it, such as a copied row, or any record when the file belongs to none. The stored file is deleted once no record lists it, a deleted row that can still be restored included. */
+                    recordId?: string;
+                };
                 header?: never;
                 path: {
                     attachmentId: string;
@@ -26191,6 +26217,8 @@ export interface components {
             position: number;
             /** @description Normalized values in grouping-field order. */
             values: unknown[];
+            /** @description Identifies the saved record versions of this group and the record data returned with it. Pass it back on send to refuse a group that was refreshed, or whose returned data changed, after it was reviewed. */
+            revision: string;
             records: {
                 id: string;
                 label: string;
@@ -26198,8 +26226,10 @@ export interface components {
                 data: {
                     [key: string]: unknown;
                 };
-                /** @description Current record version differs from the saved snapshot. */
+                /** @description Current record version differs from the saved snapshot. Also true for a missing record. */
                 changed: boolean;
+                /** @description The record was deleted. Its data is empty and an unsent group that contains it cannot be sent or refreshed. */
+                missing: boolean;
             }[];
             /** Format: uuid */
             instanceId: string | null;
@@ -26235,6 +26265,8 @@ export interface components {
             formData?: {
                 [key: string]: unknown;
             };
+            /** @description Group revision that was reviewed. A mismatch on an unsent group returns 409. When omitted the saved record versions are still checked. */
+            revision?: string;
         };
         MultitableBatchRoutePreviewRequest: {
             templateId: string;
@@ -29241,11 +29273,56 @@ export interface components {
                 /** @enum {string} */
                 missing_path_key?: "must";
             };
+            /** @description Suggested actions only. They do not authorize execution or review. */
+            actions?: {
+                /** @enum {string} */
+                quantity_increase?: "choose" | "update" | "supplement" | "independent";
+                /** @enum {string} */
+                quantity_decrease?: "choose" | "update";
+                /** @enum {string} */
+                added?: "choose" | "append";
+                /** @enum {string} */
+                spec_changed?: "choose" | "update" | "independent";
+                /** @enum {string} */
+                material_changed?: "choose" | "update" | "independent";
+                /** @enum {string} */
+                designer_changed?: "must" | "warn" | "log";
+                /** @enum {string} */
+                remark_changed?: "must" | "warn" | "log";
+            };
+            /** @description Suggested handling of manually entered fields. */
+            manual?: {
+                /** @enum {string} */
+                lead_days?: "keep" | "clear" | "reconfirm";
+                /** @enum {string} */
+                purchase_reply?: "keep" | "clear" | "reconfirm";
+                /** @enum {string} */
+                arrival_date?: "keep" | "recalculate" | "reconfirm";
+                /** @enum {string} */
+                warehouse_status?: "keep" | "initialize" | "reconfirm";
+                /** @enum {string} */
+                owner?: "keep" | "reassign";
+            };
         };
         StockPrepMaterialChangeRules: {
             active: components["schemas"]["StockPrepMaterialDispositionPlan"];
             /** @description Names must be unique and must not use reserved preset names. */
             saved: components["schemas"]["StockPrepMaterialDispositionPlan"][];
+            /** @description Order-specific replacements for individual built-in plans. An omitted preset uses its default. Names must be unique across plans and copies, and each reserved name belongs to its original preset. */
+            builtinOverrides?: {
+                std?: components["schemas"]["StockPrepMaterialDispositionPlan"] & {
+                    /** @enum {string} */
+                    preset?: "std";
+                };
+                custom?: components["schemas"]["StockPrepMaterialDispositionPlan"] & {
+                    /** @enum {string} */
+                    preset?: "custom";
+                };
+                spare?: components["schemas"]["StockPrepMaterialDispositionPlan"] & {
+                    /** @enum {string} */
+                    preset?: "spare";
+                };
+            };
         };
         StockPrepMaterialChangeRulesWrite: {
             expectedTargetId: string;
@@ -29287,6 +29364,59 @@ export interface components {
             history: {
                 version: number;
                 active: components["schemas"]["StockPrepMaterialDispositionPlan"];
+            }[];
+        };
+        StockPrepCurrentChangePlan: {
+            refresh: {
+                [key: string]: unknown;
+            };
+            proposal: {
+                blocked: string | null;
+                records: {
+                    [key: string]: unknown;
+                }[];
+                recordPage: {
+                    index: number;
+                    count: number;
+                    size: number;
+                    next: number | null;
+                };
+            } & {
+                [key: string]: unknown;
+            };
+            current: {
+                confirmed: {
+                    [key: string]: unknown;
+                } | null;
+                written: {
+                    [key: string]: unknown;
+                } | null;
+            };
+            readReceipt: {
+                [key: string]: unknown;
+            } | null;
+            materialRulesBinding?: {
+                projectNo: string;
+                targetId: string;
+                sheetId: string;
+                version: number;
+                /** @enum {string} */
+                status: "active" | "archived";
+            };
+            /** @description Historical rules at receipt. An unbound page may omit this field. A missing or null snapshot requires manual review and must not be inferred from current settings. */
+            materialRulesAtReceipt?: {
+                version: number;
+                active: components["schemas"]["StockPrepMaterialDispositionPlan"];
+            } | null;
+        };
+        StockPrepLatestQuantityReview: {
+            registeredTarget?: {
+                projectNo: string;
+                sheetId: string;
+                registrationId: string;
+            };
+            rows: {
+                [key: string]: unknown;
             }[];
         };
         StockPrepDeferredSummary: {
@@ -34967,6 +35097,65 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
+            };
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    readStockPreparationCurrentChangePlan: {
+        parameters: {
+            query?: {
+                tenantId?: string;
+                recordCursor?: number;
+                recordLimit?: number;
+                receipt?: string;
+                quantityReview?: "latest";
+            };
+            header?: never;
+            path: {
+                projectNo: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current plan page or the latest quantity review for this registration */
+            200: {
+                headers: {
+                    "Cache-Control"?: "private, no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {boolean} */
+                        ok: true;
+                        data: components["schemas"]["StockPrepCurrentChangePlan"] | components["schemas"]["StockPrepLatestQuantityReview"];
+                    };
+                };
+            };
+            /** @description Invalid request or selector combination */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Read receipts or the change plan store are unavailable */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             503: components["responses"]["ServiceUnavailable"];
         };

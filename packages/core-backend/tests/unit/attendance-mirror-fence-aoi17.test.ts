@@ -1588,6 +1588,7 @@ describe('AOI-17 mirror fence — values through another sheet where the fence d
       'routes/univer-meta.ts::patch /records/:recordId#1': 'writes',
       'routes/univer-meta.ts::patch /records/:recordId/manual-fields#1': 'writes',
       'routes/univer-meta.ts::patch /records/:recordId/manual-fields#2': 'writes',
+      'routes/univer-meta.ts::delete /attachments/:attachmentId#1': 'ids', // the field write gate: permissions only
       'routes/univer-meta.ts::post /crossbase/mirror-link#1': 'writes',
       'routes/univer-meta.ts::post /patch#1': 'writes',
     }

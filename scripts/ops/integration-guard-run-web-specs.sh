@@ -128,6 +128,13 @@
 # `StockPreparationMembers` — S5b's new spec (the members client, the members page, the switch-gated rail
 # item, SMW-ALIGN), in the same position the required lane gives it. 过滤词唯一: it is a substring of exactly
 # one spec path, and it neither contains nor is contained by any other token here.
+#
+# 物料变更规则 note (#7366 follow-up, 2026-12-24): FOUR tokens added: `materialChangeRules.spec.ts`,
+# `materialRulesHistoryContract.spec.ts`, `MetaMaterialChangeRules.spec.ts` and `StockPreparationRuleMatrix`.
+# vitest matches filters case-insensitively, so the first token already selects MetaMaterialChangeRules.spec.ts
+# too. The third stays explicit because the wiring contract matches roster specs to tokens case-sensitively;
+# vitest still runs that file once. The four .spec.ts files, and MetaMaterialChangeRules.vue (outside the
+# stockPreparation `/**` entries), are in the roster and on.push.paths.
 set -euo pipefail
 
 #
@@ -188,7 +195,10 @@ pnpm --filter @metasheet/web exec vitest run \
   IntegrationWorkbenchView \
   JsonAssist \
   k3-endpoint-vocab-mirror \
+  materialChangeRules.spec.ts \
+  materialRulesHistoryContract.spec.ts \
   MetaIntegrationFieldRuleAuthoring \
+  MetaMaterialChangeRules.spec.ts \
   multitable-resolver-vocab-mirror \
   optionSetsStructured \
   readSourceCompositions.service \
@@ -213,6 +223,7 @@ pnpm --filter @metasheet/web exec vitest run \
   StockPreparationProjectTarget \
   StockPreparationProjectWorkspaceView \
   StockPreparationRouteFailedPlain \
+  StockPreparationRuleMatrix \
   StockPreparationScenarioBAcceptance \
   StockPreparationSnapshotDiffView \
   StockPreparationSourceBinding \
@@ -220,6 +231,8 @@ pnpm --filter @metasheet/web exec vitest run \
   StockPreparationStageStepper \
   StockPreparationUnitConfirmView \
   StockPreparationWorkspace \
+  StockPreparationYidaConnectionReuse \
+  StockPreparationYidaOptions \
   StockPreparationYidaOwnerSend \
   StockPreparationYidaPreview \
   StockPreparationYidaPushHistory \

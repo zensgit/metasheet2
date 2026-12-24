@@ -699,6 +699,8 @@ const DATA_SOURCE_SQL_READONLY_ADAPTER_METADATA = {
   roles: ['source'],
   supports: ['testConnection', 'listObjects', 'getSchema', 'read'],
   advanced: true,
+  // Catalog "set up a read" opens the SQL table panel. 'http_path' stays unused until that panel exists.
+  readSetup: 'sql_table',
   guardrails: {
     read: {
       readOnlyBindingOnly: true,

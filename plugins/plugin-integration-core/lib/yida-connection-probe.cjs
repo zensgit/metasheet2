@@ -71,11 +71,11 @@ const FORM_MAX_FIELDS = 256
 const PATH_ID = /^[A-Za-z0-9_-]{1,128}$/
 const FIELD_ID = /^[A-Za-z0-9_-]{1,128}$/
 const COMPONENT = /^[A-Za-z][A-Za-z0-9]{0,63}$/
-const TYPED_CONTROLS = new Set(['TextField', 'TextareaField', 'NumberField', 'SelectField', 'RadioField'])
+const TYPED_CONTROLS = new Set(['TextField', 'TextareaField', 'NumberField', 'SelectField', 'RadioField', 'MultiSelectField', 'CheckboxField'])
 const LOCALIZED_COMPONENTS = new Map([
   ['单行文本', 'TextField'], ['多行文本', 'TextareaField'],
   ['数值', 'NumberField'], ['数字', 'NumberField'],
-  ['下拉单选', 'SelectField'], ['单选', 'RadioField'],
+  ['下拉单选', 'SelectField'], ['单选', 'RadioField'], ['下拉多选', 'MultiSelectField'], ['多选', 'CheckboxField'],
 ])
 // eslint-disable-next-line no-control-regex -- refuse control characters in the private query values and labels.
 const CONTROL = /[\u0000-\u001f\u007f-\u009f]/

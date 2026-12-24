@@ -29,6 +29,11 @@ import {
   startJobLeaseHeartbeat,
   type JobLeaseHeartbeatOptions,
 } from './automation-job-lease'
+import { runCallConnectionStep, runTransformRecordsStep, withCallConnectionOutputs } from './automation-call-connection-run'
+import type { StepOutput } from './automation-step-outputs'
+import type { TransformRecordFn } from './automation-transform-records'
+import { loadTransformRecord } from '../integration/transform-engine-loader'
+import type { ConnectionCallPort } from '../core/connection-call-port'
 import {
   isIntegrationAutomationRunActionEnabled,
   jobLeaseHolderId,
@@ -49,6 +54,7 @@ import { isIntegrationAutomationRunEventEnabled, publishIntegrationRunFinished }
 import { buildAutomationRunFinishedEvents } from './automation-run-finished-events'
 import {
   buildIntegrationRunPrincipalContext,
+  checkConnectionOwnerMembership,
   resolveIntegrationRunPrincipalOnTransaction,
   type IntegrationRunPrincipalResolution,
 } from '../integration/automation-run-authority'
@@ -1029,6 +1035,8 @@ function simulationDisposition(actionType: AutomationActionType): 'execute' | 's
     case 'start_approval':
     case 'write_approval_form_values':
     case 'run_integration_job': // R-69 1b-ii: a test run must never reach the integration port (no PLM read from a test run)
+    case 'call_connection': // a test run never reads an external system
+    case 'transform_records': // so a transform has no rows to turn
       return 'simulate'
   }
 
@@ -1565,6 +1573,14 @@ function simulatedWriteApprovalFormValuesPlan(
   }
 }
 
+/** Every outcome but `completed` fails the step, and a failed step stops the rule. */
+const connectionStepResult = (actionType: 'call_connection' | 'transform_records', output: StepOutput): AutomationStepResult => ({
+  actionType,
+  status: output.outcome === 'completed' ? 'success' : 'failed',
+  output: { ...output },
+  ...(output.outcome === 'completed' ? {} : { error: `${output.outcome}(${output.reason})` }),
+})
+
 function simulatedStep(action: AutomationAction, context: ExecutionContext): AutomationStepResult {
   if (action.type === 'wait_for_callback') {
     return {
@@ -1587,6 +1603,36 @@ function simulatedStep(action: AutomationAction, context: ExecutionContext): Aut
   if (classAPlan) return classAPlan
   const genericClassBPlan = simulatedGenericClassBPlan(action, context)
   if (genericClassBPlan) return genericClassBPlan
+  if (action.type === 'call_connection') {
+    // The references the run would resolve are named, never given a sample value.
+    const { operation, inputs } = action.config as { operation?: { kind?: unknown; configId?: unknown }; inputs?: Record<string, unknown> }
+    const references = Object.values(inputs ?? {}).filter((value) => typeof value === 'string' && value.includes('{{'))
+    return {
+      actionType: action.type,
+      status: 'success',
+      simulated: true,
+      output: {
+        dryRun: true,
+        dispatched: false,
+        plan: {
+          operation: { kind: operation?.kind, configId: operation?.configId },
+          inputs: Object.keys(inputs ?? {}),
+          unresolvedReferences: references,
+        },
+      },
+      durationMs: 0,
+    }
+  }
+  if (action.type === 'transform_records') {
+    const { output } = action.config as { output?: { columns?: unknown } }
+    return {
+      actionType: action.type,
+      status: 'success',
+      simulated: true,
+      output: { dryRun: true, dispatched: false, plan: { targetFields: output?.columns } },
+      durationMs: 0,
+    }
+  }
   const startApprovalPlan = simulatedStartApprovalPlan(action, context)
   if (startApprovalPlan) return startApprovalPlan
   const writeApprovalFormValuesPlan = simulatedWriteApprovalFormValuesPlan(action, context)
@@ -1778,6 +1824,10 @@ export interface AutomationDeps {
    * the run_integration_job step fails closed as `port_inactive`.
    */
   integrationRunPort?: () => IntegrationRunPort | null
+  /** iPaaS S3-a2 — the plugin-registered ConnectionCallPort, late-bound the same way; absent ⇒ `port_inactive`. */
+  connectionCallPort?: () => ConnectionCallPort | undefined
+  /** iPaaS S4-a test seam; production loads the pipelines' engine. */
+  loadTransformRecord?: () => Promise<TransformRecordFn>
   /** R-69 1b-ii — aborted by AutomationService.stopProducerAdmissions() BEFORE the scheduler is destroyed (I-4). */
   shutdownSignal?: AbortSignal
   /**
@@ -2142,7 +2192,11 @@ export class AutomationExecutor {
 
     // Execute actions in sequence
     try {
-      const { suspended } = await this.executeActions(rule.actions, context, execution.steps, jobLifecycle)
+      const { suspended } = await withCallConnectionOutputs(
+        executionId,
+        dispatchMode === 'simulate' ? [] : rule.actions,
+        () => this.executeActions(rule.actions, context, execution.steps, jobLifecycle),
+      )
       if (suspended) {
         // A6-2 (D2): paused waiting on an external callback. Leave status 'running' (the suspended
         // state lives out-of-band in the C1 job + suspension table) and do NOT stamp finishedAt —
@@ -3071,6 +3125,15 @@ export class AutomationExecutor {
           // timeout | shutdown | lostSignal → settle → fenced Tx B. The identity is required (the intent row
           // is ALWAYS written for this action, independent of AUTOMATION_CLASSB_OUTBOUND_ENABLED).
           result = await this.executeRunIntegrationJob(action.config, context, identity)
+          break
+        case 'call_connection':
+          // iPaaS S3-a2 (default OFF): every outcome but `completed` fails the step, which stops the rule.
+          result = await this.executeCallConnection(action.config, context, identity)
+          break
+        case 'transform_records':
+          result = connectionStepResult('transform_records', (await runTransformRecordsStep({
+            config: action.config, executionId: context.executionId, stepPath: identity?.structuralPath,
+          }, this.deps.loadTransformRecord ?? loadTransformRecord)).output)
           break
         default:
           result = {
@@ -4258,9 +4321,34 @@ export class AutomationExecutor {
     } catch (error) {
       // Values-free: the error's code or name only (never its message, never the binding), so the reason a
       // trigger stopped at not_started(authority_unavailable) is readable in the log without the ledger.
-      logger.warn('run_integration_job live-authority read failed; unit not_started(authority_unavailable)', { errorClass: integrationRunErrorClass(error) })
+      logger.warn('Automation live-authority read failed; not_started(authority_unavailable)', { errorClass: integrationRunErrorClass(error) })
       return { ok: false, reason: 'authority_unavailable' }
     }
+  }
+
+  private async executeCallConnection(
+    config: Record<string, unknown>,
+    context: ExecutionContext,
+    identity: ClassAActionIdentity | undefined,
+  ): Promise<AutomationStepResult> {
+    const { transaction } = this.deps
+    const output = await runCallConnectionStep({
+      config,
+      executionId: context.executionId,
+      sheetId: context.sheetId,
+      ruleCreatedBy: context.ruleCreatedBy,
+      stepPath: identity?.structuralPath,
+    }, {
+      port: () => this.deps.connectionCallPort?.(),
+      query: this.deps.queryFn,
+      readAuthority: async (binding) => (transaction
+        ? this.resolveIntegrationRunPrincipal(binding, transaction)
+        : { ok: false, reason: 'authority_unavailable' }),
+      checkOwner: (binding) => checkConnectionOwnerMembership(transaction, binding),
+      ...(this.deps.shutdownSignal ? { shutdownSignal: this.deps.shutdownSignal } : {}),
+      track: (task) => this.trackIntegrationJob(task),
+    })
+    return connectionStepResult('call_connection', output)
   }
 
   private trackIntegrationJob(task: Promise<unknown>): void {

@@ -124,6 +124,29 @@ it('keeps revisions private to each registration across permission changes and s
   expect(h.source.calls).toEqual([])
 })
 
+it('round trips a renamed template, its separate active copy and prior order snapshots', async ({ onTestFinished }) => {
+  const { api, as, h } = setup(onTestFinished)
+  as(admin)
+  const original = await api.read(orderA)
+  const other = await api.read(orderB)
+  const renamed = { ...defaultPlan('std'), name: 'Workshop A' }
+  const templates = { std: renamed }
+  const first = await api.save(original, { active: renamed, saved: [], builtinOverrides: templates })
+  expect(first.version).toBe(1)
+  expect((await api.read(orderA)).rules.builtinOverrides).toEqual({ std: renamed })
+  const duplicate = { ...renamed, name: 'Workshop B' }
+  const second = await api.save(first, { active: duplicate, saved: [duplicate], builtinOverrides: templates })
+  expect((await api.read(orderA)).rules).toEqual({ active: duplicate, saved: [duplicate], builtinOverrides: templates })
+  const updated = { ...renamed, name: 'Workshop C' }
+  const third = await api.save(second, { ...second.rules, builtinOverrides: { std: updated } })
+  expect(third.version).toBe(3)
+  expect(await api.save(third, third.rules)).toEqual(third)
+  expect(await api.history!(third)).toEqual([{ version: 2, active: duplicate }, { version: 1, active: renamed }])
+  expect(await api.read(orderB)).toEqual(other)
+  expect(h.auditAppends).toHaveLength(3)
+  expect(JSON.stringify(h.auditAppends)).not.toContain('Workshop')
+})
+
 it('round trips only the last ten earlier active plans, newest first, without advancing on a no-op', async ({ onTestFinished }) => {
   const { api, as, h } = setup(onTestFinished)
   as(admin)
