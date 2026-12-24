@@ -3,6 +3,7 @@
     <strong>{{ t('手动归档', 'Manual archive') }}</strong>
     <p class="manual-archive__table">{{ sheetName || sheetId }}</p>
     <p v-if="status" role="status" data-test="manual-archive-status">{{ stateLabel }}</p>
+    <p v-if="status?.state === 'incomplete'" data-test="manual-archive-incomplete-hint">{{ t('如果这张表一直提示正在恢复或归档、无法编辑，请点击“准备新归档”并重新创建一次。新归档完成后，表格会恢复可编辑。', 'If this table still says a recovery or archive is running and cannot be edited, select “New archive” and create it again. The table becomes editable once the new archive finishes.') }}</p>
     <p v-if="error" role="alert" data-test="manual-archive-error">{{ error }}</p>
     <label v-if="!status || status.state === 'pending'">
       <input v-model="confirmed" type="checkbox" :disabled="busy" data-test="manual-archive-confirm" />

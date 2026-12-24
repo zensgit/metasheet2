@@ -366,9 +366,9 @@
     "reason": "provision inserts a grid only after inserting a new assignment result sheet, under the target fence."
   },
   {
-    "key": "services/elearning-assignment-results-snapshot.ts#saveResultSnapshot#caller#services/elearning-assignment-results-snapshot.ts#provision#f486f70782b70250d8331b1b3c73cfdb1a523a413c3f9c207b8d185b24dd4390",
+    "key": "services/elearning-assignment-results-snapshot.ts#saveResultSnapshot#caller#services/elearning-assignment-results-snapshot.ts#provision#f91045d9ecb480de3fc65144bde561d2d5d44a49c1c724e9f238e10d57b19632",
     "count": 1,
     "disposition": "inherited-admission",
-    "reason": "saveResultSnapshot locks and checks the target before provisioning an unbound result snapshot in the same transaction."
+    "reason": "saveResultSnapshot locks and checks the target, or admits its proven absence, before provisioning an unbound result snapshot in the same transaction. provision then proves the new row belongs to that transaction."
   }
 ]

@@ -473,6 +473,19 @@ describe('IntegrationSqlReadConfigPanel', () => {
     expect(approved.mock.calls[0][0]).toMatchObject({ id: 'cfg_1', status: 'approved', config: saveBody.config })
   })
 
+  it('R6: cannot approve while another save is still out', async () => {
+    installApi()
+    const { root } = mountPanel()
+    await prepareProbed(root)
+    q<HTMLButtonElement>(root, 'sql-save').click()
+    await flushUi()
+    expect(q<HTMLButtonElement>(root, 'sql-approve').disabled).toBe(false)
+    installApi({ save: new Promise<Response>(() => {}) })
+    q<HTMLButtonElement>(root, 'sql-save').click()
+    await flushUi()
+    expect(q<HTMLButtonElement>(root, 'sql-approve').disabled).toBe(true)
+  })
+
   it('R6: accepts an already-approved save response without offering approval again', async () => {
     installApi({ save: { id: 'cfg_approved', version: 1, status: 'approved', reused: false, contentKey: 'content_2' } })
     const { root, approved } = mountPanel()

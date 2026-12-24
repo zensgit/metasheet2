@@ -4659,6 +4659,8 @@ const TEST_CONNECTION_RESULT_KEYS = new Set([
 // scrubber (payload-redaction.cjs `scrubSecretStringValue`). See redactSecretText below.
 const DEFAULT_ADAPTER_SUPPORTS = ['testConnection', 'listObjects', 'getSchema', 'read', 'upsert']
 const DEFAULT_ADAPTER_ROLES = ['source', 'target', 'bidirectional']
+// Only panels the catalog can open. Any other metadata value is dropped so a typo cannot advertise one.
+const READ_SETUP_VALUES = new Set(['sql_table', 'http_path'])
 const DANGEROUS_JSON_KEYS = new Set(['__proto__', 'prototype', 'constructor'])
 
 // Route-level secret-text redaction delegates to the shared scrubber
@@ -4677,6 +4679,7 @@ function cloneJson(value) {
 
 function describeAdapterKind(kind, adapterMetadata) {
   const metadata = adapterMetadata || {}
+  const readSetup = READ_SETUP_VALUES.has(metadata.readSetup) ? metadata.readSetup : undefined
   return {
     kind,
     label: metadata.label || kind,
@@ -4685,6 +4688,7 @@ function describeAdapterKind(kind, adapterMetadata) {
     advanced: metadata.advanced === true,
     // True only where a rule can really use this kind today: the action's switch is on and the kind is admitted.
     automationCallable: isCallConnectionEnabled() && isAutomationCallableKind(kind),
+    ...(readSetup ? { readSetup } : {}),
     ...(metadata.guardrails ? { guardrails: cloneJson(metadata.guardrails) } : {}),
   }
 }
@@ -9102,6 +9106,9 @@ function requireStockPreparationAudit() {
     }
     if (verdict === 'empty') {
       throw new HttpRouteError(422, 'STOCK_PREPARATION_PLM_PROJECT_EMPTY', 'PLM project has no material rows')
+    }
+    if (verdict === 'incomplete') {
+      throw new HttpRouteError(422, 'STOCK_PREPARATION_PLM_PROJECT_INCOMPLETE', 'PLM project has an active BOM without component rows')
     }
     if (verdict !== 'ready' || res.destroyed) {
       throw new HttpRouteError(503, 'STOCK_PREPARATION_PLM_PROJECT_CHECK_FAILED', 'PLM project check did not complete')
@@ -18076,6 +18083,8 @@ module.exports = {
     asPositiveInt,
     redactSecretText,
     sanitizeTestConnectionResult,
+    // Kind listing fields. Exported so readSetup filtering can be asserted without mounting every route.
+    describeAdapterKind,
     stockPreparationExportFilename,
     stockPreparationExportSheetName,
     stockPreparationExportSafeToken,
