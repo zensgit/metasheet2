@@ -50,6 +50,7 @@
           :write-block-reason="writeBlockReason(system)"
           :testing="testingId === system.id"
           :acting="actingId === system.id"
+          :can-write="auth.hasPermission('integration:write')"
           :test-message="testMessages[system.id] || ''"
           :action-message="actionMessages[system.id] || ''"
           @test="testConnection(system.id)"
@@ -58,6 +59,8 @@
           @delete="deleteSystem(system)"
           @rename="(name: string) => onRename(system, name)"
           @configure-read="readSetupId = system.id"
+          @share="setSystemSharing(system, true)"
+          @unshare="setSystemSharing(system, false)"
         />
       </div>
 
@@ -104,7 +107,10 @@ import {
   getDefaultIntegrationScope,
   integrationApiErrorCode,
   listIntegrationAdapters,
+  listWorkbenchExternalSystems,
+  shareWorkbenchExternalSystem,
   testExternalSystemConnection,
+  unshareWorkbenchExternalSystem,
   upsertWorkbenchExternalSystem,
   type IntegrationAdapterMetadata,
   type IntegrationHubSystem,
@@ -193,9 +199,17 @@ async function refresh(): Promise<void> {
   scope.value = currentScope
 
   try {
-    const overview = await fetchIntegrationHubOverview(currentScope)
+    const [overview, externalSystems] = await Promise.all([
+      fetchIntegrationHubOverview(currentScope),
+      // Only the sharing controls need this list; without it the catalog still works.
+      listWorkbenchExternalSystems(currentScope).catch(() => []),
+    ])
     if (ticket !== requestId) return
-    systems.value = overview.systems
+    const sharingBySystemId = new Map(externalSystems.map((system) => [system.id, system.shared]))
+    systems.value = overview.systems.map((system) => {
+      const shared = sharingBySystemId.get(system.id)
+      return typeof shared === 'boolean' ? { ...system, shared } : system
+    })
   } catch {
     if (ticket !== requestId) return
     systems.value = []
@@ -385,6 +399,69 @@ async function deleteSystem(system: IntegrationHubSystem): Promise<void> {
     }
   } finally {
     actingId.value = null
+  }
+}
+
+function confirmSharing(system: IntegrationHubSystem, shared: boolean): boolean {
+  if (typeof window === 'undefined' || typeof window.confirm !== 'function') return true
+  const name = connectorName(system)
+  return window.confirm(shared
+    ? bi(
+      `开启共享「${name}」？本租户内有集成读权限的成员只能在自动化规则里使用已批准的读取；读取数据时使用你的数据库账号，不能直接查询你的数据库。`,
+      `Share "${name}"? Members of this tenant with integration read permission can only use approved reads in automation rules. Reads use your database account; they cannot query your database directly.`,
+    )
+    : bi(
+      `取消共享「${name}」？其他成员用到这个连接的规则会停止。重新共享后，那些规则也要各自重新保存一次才能继续。`,
+      `Stop sharing "${name}"? Rules owned by other members that use this connection will stop. After you share it again, each of those rules must be saved again before it can continue.`,
+    ))
+}
+
+function sharingFailureCopy(error: unknown, shared: boolean): { zh: string; en: string } {
+  const code = integrationApiErrorCode(error)
+  if (code === 'CONNECTION_SHARING_DISABLED') {
+    return { zh: '共享功能未开启。', en: 'Connection sharing is not enabled.' }
+  }
+  if (code === 'FORBIDDEN') {
+    return shared
+      ? { zh: '只有连接的所有者可以开启共享。', en: 'Only the connection owner can enable sharing.' }
+      : {
+        zh: '只有连接的所有者或集成管理员可以取消共享。',
+        en: 'Only the connection owner or an integration administrator can stop sharing.',
+      }
+  }
+  return {
+    zh: '共享状态暂时不可用，请稍后重试。',
+    en: 'Connection sharing is temporarily unavailable. Please try again later.',
+  }
+}
+
+function sameIntegrationScope(left: IntegrationScope, right: IntegrationScope): boolean {
+  return left.tenantId === right.tenantId && (left.workspaceId ?? null) === (right.workspaceId ?? null)
+}
+
+async function setSystemSharing(system: IntegrationHubSystem, shared: boolean): Promise<void> {
+  if (actingId.value === system.id) return
+  if (shared && !auth.hasPermission('integration:write')) return
+  if (!confirmSharing(system, shared)) return
+  const requestScope = getDefaultIntegrationScope()
+  scope.value = requestScope
+  actingId.value = system.id
+  actionMessages.value = { ...actionMessages.value, [system.id]: '' }
+  const sameScope = () => sameIntegrationScope(requestScope, getDefaultIntegrationScope())
+  try {
+    if (shared) await shareWorkbenchExternalSystem(system.id, requestScope)
+    else await unshareWorkbenchExternalSystem(system.id, requestScope)
+    if (!sameScope()) return
+    await refresh()
+  } catch (error) {
+    if (!sameScope()) return
+    const copy = sharingFailureCopy(error, shared)
+    actionMessages.value = {
+      ...actionMessages.value,
+      [system.id]: bi(copy.zh, copy.en),
+    }
+  } finally {
+    if (actingId.value === system.id) actingId.value = null
   }
 }
 

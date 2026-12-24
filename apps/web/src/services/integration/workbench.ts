@@ -50,6 +50,7 @@ export interface WorkbenchExternalSystem {
   hasCredentials?: boolean
   lastTestedAt?: string | null
   lastError?: string | null
+  shared?: boolean
 }
 
 export interface PlmIntegrationCapabilityFeature {
@@ -965,6 +966,7 @@ export interface IntegrationHubSystem {
   id: string
   name: string | null
   kind: string
+  shared?: boolean
   kindLabel: IntegrationHubBilingualLabel
   kindRegistered: boolean
   role: string | null
@@ -1175,6 +1177,29 @@ export async function deleteWorkbenchExternalSystem(
     method: 'DELETE',
   })
   return parseIntegrationResponse<WorkbenchExternalSystemDeleteResult>(response)
+}
+
+export async function shareWorkbenchExternalSystem(
+  systemId: string,
+  scope: IntegrationScope = {},
+): Promise<{ shared: boolean }> {
+  const suffix = buildQuerySuffix({ tenantId: scope.tenantId, workspaceId: scope.workspaceId })
+  const response = await apiFetch(`/api/integration/external-systems/${encodeURIComponent(systemId)}/share${suffix}`, {
+    method: 'POST',
+    body: JSON.stringify({}),
+  })
+  return parseIntegrationResponse<{ shared: boolean }>(response)
+}
+
+export async function unshareWorkbenchExternalSystem(
+  systemId: string,
+  scope: IntegrationScope = {},
+): Promise<{ shared: boolean }> {
+  const suffix = buildQuerySuffix({ tenantId: scope.tenantId, workspaceId: scope.workspaceId })
+  const response = await apiFetch(`/api/integration/external-systems/${encodeURIComponent(systemId)}/share${suffix}`, {
+    method: 'DELETE',
+  })
+  return parseIntegrationResponse<{ shared: boolean }>(response)
 }
 
 export async function listExternalSystemObjects(

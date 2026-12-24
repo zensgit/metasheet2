@@ -77,6 +77,34 @@
       :data-testid="`connector-card-write-block-${system.id}`"
     >{{ writeBlockReason }}</p>
 
+    <div
+      v-if="sharingKnown"
+      class="connector-card__sharing"
+      :data-testid="`connector-card-sharing-${system.id}`"
+    >
+      <p
+        v-if="system.shared"
+        class="connector-card__sharing-status"
+        :data-testid="`connector-card-shared-${system.id}`"
+      >{{ bi('已共享给本租户内有集成读权限的成员', 'Shared with members of this tenant who have integration read permission') }}</p>
+      <button
+        v-if="system.shared"
+        type="button"
+        class="connector-card__button"
+        :data-testid="`connector-card-unshare-${system.id}`"
+        :disabled="busy"
+        @click="emit('unshare')"
+      >{{ bi('取消共享', 'Stop sharing') }}</button>
+      <button
+        v-else-if="canWrite"
+        type="button"
+        class="connector-card__button"
+        :data-testid="`connector-card-share-${system.id}`"
+        :disabled="busy"
+        @click="emit('share')"
+      >{{ bi('共享', 'Share') }}</button>
+    </div>
+
     <p
       v-if="actionMessage"
       class="connector-card__action-message"
@@ -164,6 +192,7 @@ const props = defineProps<{
   writeBlockReason?: string
   testing?: boolean
   acting?: boolean
+  canWrite?: boolean
   testMessage?: string
   actionMessage?: string
 }>()
@@ -175,9 +204,12 @@ const emit = defineEmits<{
   delete: []
   rename: [name: string]
   configureRead: []
+  share: []
+  unshare: []
 }>()
 
 const busy = computed(() => Boolean(props.testing || props.acting))
+const sharingKnown = computed(() => typeof props.system.shared === 'boolean')
 const writeBlocked = computed(() => Boolean(props.writeBlockReason))
 const renameOpen = ref(false)
 const renameDraft = ref('')
@@ -353,6 +385,18 @@ function operationLabel(op: ReadSourceConfigRow): string {
 .connector-card__write-block {
   margin: 0;
   color: var(--ms-color-danger);
+}
+
+.connector-card__sharing {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--ms-space-2);
+}
+
+.connector-card__sharing-status {
+  margin: 0;
+  color: var(--ms-text-2);
 }
 
 .connector-card__rename-form {

@@ -4,9 +4,17 @@ import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 import { useLocale } from '../src/composables/useLocale'
 
 const apiFetchMock = vi.fn()
+let externalSystemsListHandler: (url: string) => Promise<Response> = async () => jsonResponse([])
 
 vi.mock('../src/utils/api', () => ({
-  apiFetch: (...args: unknown[]) => apiFetchMock(...args),
+  apiFetch: (url: string, init?: RequestInit) => {
+    const path = String(url)
+    if ((path === '/api/integration/external-systems' || path.startsWith('/api/integration/external-systems?'))
+      && (!init?.method || init.method === 'GET')) {
+      return externalSystemsListHandler(path)
+    }
+    return apiFetchMock(url, init)
+  },
   apiGet: vi.fn(),
 }))
 
@@ -150,6 +158,7 @@ describe('IntegrationConnectorCatalogView', () => {
 
   beforeEach(() => {
     apiFetchMock.mockReset()
+    externalSystemsListHandler = async () => jsonResponse([])
     permissions.clear()
     if (typeof localStorage?.clear === 'function') localStorage.clear()
     useLocale().setLocale('zh-CN')
@@ -861,6 +870,299 @@ describe('IntegrationConnectorCatalogView', () => {
     ;(root.querySelector('[data-testid="connector-card-read-setup-sys_1"]') as HTMLElement).click()
     await flushUi()
     expect(root.querySelector('[data-testid="sql-readonly-reason"]')).not.toBeNull()
+  })
+
+  it('shows sharing controls only for boolean state and lets a read-only owner stop sharing', async () => {
+    defaultFetch({
+      systems: [
+        hubSystem({ id: 'sys_absent' }),
+        hubSystem({ id: 'sys_non_boolean' }),
+        hubSystem({ id: 'sys_unshared' }),
+        hubSystem({ id: 'sys_shared' }),
+      ],
+      configs: [],
+    })
+    externalSystemsListHandler = async () => jsonResponse([
+      { id: 'sys_absent' },
+      { id: 'sys_non_boolean', shared: 'false' },
+      { id: 'sys_unshared', shared: false },
+      { id: 'sys_shared', shared: true },
+    ])
+    const root = await mount()
+    expect({
+      absentBlock: root.querySelector('[data-testid="connector-card-sharing-sys_absent"]') !== null,
+      nonBooleanBlock: root.querySelector('[data-testid="connector-card-sharing-sys_non_boolean"]') !== null,
+      unsharedBlock: root.querySelector('[data-testid="connector-card-sharing-sys_unshared"]') !== null,
+      shareWithoutWrite: root.querySelector('[data-testid="connector-card-share-sys_unshared"]') !== null,
+      unshareWithoutWrite: root.querySelector('[data-testid="connector-card-unshare-sys_shared"]') !== null,
+      sharedStatus: root.querySelector('[data-testid="connector-card-shared-sys_shared"]')?.textContent?.trim(),
+    }).toEqual({
+      absentBlock: false,
+      nonBooleanBlock: false,
+      unsharedBlock: true,
+      shareWithoutWrite: false,
+      unshareWithoutWrite: true,
+      sharedStatus: '已共享给本租户内有集成读权限的成员',
+    })
+  })
+
+  it('keeps the catalog when the sharing state cannot be read, without sharing controls', async () => {
+    defaultFetch({ configs: [] })
+    externalSystemsListHandler = async () => errorResponse(503, 'CONNECTION_SHARING_UNAVAILABLE', 'failed')
+    const root = await mount()
+    expect(root.querySelector('[data-testid="connector-card-test-sys_1"]')).not.toBeNull()
+    expect(root.querySelector('[data-testid="connector-card-sharing-sys_1"]')).toBeNull()
+  })
+
+  it('shows the new state even if the list was refreshed while the request was out', async () => {
+    permissions.add('integration:write')
+    defaultFetch({ configs: [] })
+    let shared = false
+    externalSystemsListHandler = async () => jsonResponse([{ id: 'sys_1', shared }])
+    let finish = (): void => {}
+    const baseFetch = apiFetchMock.getMockImplementation()
+    apiFetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (String(url).includes('/sys_1/share')) {
+        await new Promise<void>((resolve) => { finish = resolve })
+        shared = true
+        return jsonResponse({ shared })
+      }
+      return baseFetch?.(url, init)
+    })
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const root = await mount()
+    const click = (id: string) => (root.querySelector(`[data-testid="${id}"]`) as HTMLElement).click()
+    click('connector-card-share-sys_1')
+    await flushUi(2)
+    click('connector-catalog-add')
+    await flushUi(2)
+    click('connector-wizard-stub-close')
+    await flushUi()
+    finish()
+    await flushUi()
+    confirmSpy.mockRestore()
+    expect(root.querySelector('[data-testid="connector-card-shared-sys_1"]')).not.toBeNull()
+  })
+
+  it('requires both sharing confirmations and explains the tenant scope and rule consequences', async () => {
+    permissions.add('integration:write')
+    defaultFetch({
+      systems: [hubSystem({ id: 'sys_unshared' }), hubSystem({ id: 'sys_shared' })],
+      configs: [],
+    })
+    externalSystemsListHandler = async () => jsonResponse([
+      { id: 'sys_unshared', shared: false },
+      { id: 'sys_shared', shared: true },
+    ])
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    const root = await mount()
+    ;(root.querySelector('[data-testid="connector-card-share-sys_unshared"]') as HTMLElement).click()
+    ;(root.querySelector('[data-testid="connector-card-unshare-sys_shared"]') as HTMLElement).click()
+    await flushUi()
+    const prompts = confirmSpy.mock.calls.map((call) => String(call[0]))
+    const requestCount = apiFetchMock.mock.calls.filter((call) => String(call[0]).includes('/share')).length
+    const forbiddenScopeCopy = /工作区成员|workspace members/i.test(`${root.textContent ?? ''}\n${prompts.join('\n')}`)
+    confirmSpy.mockRestore()
+    expect({ prompts, requestCount, forbiddenScopeCopy }).toEqual({
+      prompts: [
+        '开启共享「PLM 只读桥」？本租户内有集成读权限的成员只能在自动化规则里使用已批准的读取；读取数据时使用你的数据库账号，不能直接查询你的数据库。',
+        '取消共享「PLM 只读桥」？其他成员用到这个连接的规则会停止。重新共享后，那些规则也要各自重新保存一次才能继续。',
+      ],
+      requestCount: 0,
+      forbiddenScopeCopy: false,
+    })
+  })
+
+  it('uses the scoped POST and DELETE share paths and refreshes after each success', async () => {
+    permissions.add('integration:write')
+    defaultFetch({ configs: [] })
+    let shared = false
+    externalSystemsListHandler = async () => jsonResponse([{ id: 'sys_1', shared }])
+    const baseFetch = apiFetchMock.getMockImplementation()
+    apiFetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (String(url).includes('/api/integration/external-systems/sys_1/share')) {
+        shared = init?.method === 'POST'
+        return jsonResponse({ shared })
+      }
+      return baseFetch?.(url, init)
+    })
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const root = await mount()
+    ;(root.querySelector('[data-testid="connector-card-share-sys_1"]') as HTMLElement).click()
+    await flushUi()
+    ;(root.querySelector('[data-testid="connector-card-unshare-sys_1"]') as HTMLElement).click()
+    await flushUi()
+    confirmSpy.mockRestore()
+    const calls = apiFetchMock.mock.calls
+      .filter((call) => String(call[0]).includes('/share'))
+      .map((call) => ({ url: String(call[0]), method: (call[1] as RequestInit | undefined)?.method }))
+    const overviewCalls = apiFetchMock.mock.calls.filter((call) => String(call[0]).startsWith('/api/integration/hub/overview')).length
+    expect({
+      calls,
+      overviewCalls,
+      finalShareButton: root.querySelector('[data-testid="connector-card-share-sys_1"]') !== null,
+      finalSharedStatus: root.querySelector('[data-testid="connector-card-shared-sys_1"]') !== null,
+    }).toEqual({
+      calls: [
+        { url: '/api/integration/external-systems/sys_1/share?tenantId=default', method: 'POST' },
+        { url: '/api/integration/external-systems/sys_1/share?tenantId=default', method: 'DELETE' },
+      ],
+      overviewCalls: 3,
+      finalShareButton: true,
+      finalSharedStatus: false,
+    })
+  })
+
+  const sharingErrorCases = [
+    {
+      code: 'CONNECTION_SHARING_DISABLED',
+      status: 403,
+      zh: '共享功能未开启。',
+      en: 'Connection sharing is not enabled.',
+    },
+    {
+      code: 'FORBIDDEN',
+      status: 403,
+      zh: '只有连接的所有者可以开启共享。',
+      en: 'Only the connection owner can enable sharing.',
+    },
+    {
+      code: 'CONNECTION_SHARING_UNAVAILABLE',
+      status: 503,
+      zh: '共享状态暂时不可用，请稍后重试。',
+      en: 'Connection sharing is temporarily unavailable. Please try again later.',
+    },
+  ] as const
+
+  it.each(sharingErrorCases.flatMap((entry) => [
+    { ...entry, locale: 'zh-CN', expected: entry.zh },
+    { ...entry, locale: 'en', expected: entry.en },
+  ]))('shows a fixed $locale sharing error for $code without server prose', async (entry) => {
+    useLocale().setLocale(entry.locale)
+    permissions.add('integration:write')
+    defaultFetch({ configs: [] })
+    externalSystemsListHandler = async () => jsonResponse([{ id: 'sys_1', shared: false }])
+    const serverMessage = 'raw server failure at db-host with owner-secret'
+    const baseFetch = apiFetchMock.getMockImplementation()
+    apiFetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (String(url).includes('/api/integration/external-systems/sys_1/share')) {
+        return errorResponse(entry.status, entry.code, serverMessage)
+      }
+      return baseFetch?.(url, init)
+    })
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const root = await mount()
+    ;(root.querySelector('[data-testid="connector-card-share-sys_1"]') as HTMLElement).click()
+    await flushUi()
+    confirmSpy.mockRestore()
+    expect({
+      message: root.querySelector('[data-testid="connector-card-action-sys_1"]')?.textContent?.trim(),
+      serverProseVisible: (root.textContent ?? '').includes(serverMessage),
+    }).toEqual({ message: entry.expected, serverProseVisible: false })
+  })
+
+  it.each([
+    {
+      shared: false,
+      button: 'Share',
+      status: null,
+      prompt: 'Share "PLM 只读桥"? Members of this tenant with integration read permission can only use approved reads in automation rules. Reads use your database account; they cannot query your database directly.',
+    },
+    {
+      shared: true,
+      button: 'Stop sharing',
+      status: 'Shared with members of this tenant who have integration read permission',
+      prompt: 'Stop sharing "PLM 只读桥"? Rules owned by other members that use this connection will stop. After you share it again, each of those rules must be saved again before it can continue.',
+    },
+  ])('uses English sharing controls and confirmation when shared=$shared', async (entry) => {
+    useLocale().setLocale('en')
+    permissions.add('integration:write')
+    defaultFetch({ configs: [] })
+    externalSystemsListHandler = async () => jsonResponse([{ id: 'sys_1', shared: entry.shared }])
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    const root = await mount()
+    const selector = entry.shared ? 'connector-card-unshare-sys_1' : 'connector-card-share-sys_1'
+    const button = root.querySelector(`[data-testid="${selector}"]`) as HTMLElement
+    button.click()
+    await flushUi()
+    const prompt = String(confirmSpy.mock.calls[0]?.[0])
+    const forbiddenScopeCopy = /工作区成员|workspace members/i.test(`${root.textContent ?? ''}\n${prompt}`)
+    confirmSpy.mockRestore()
+    expect({
+      button: button.textContent?.trim(),
+      status: root.querySelector('[data-testid="connector-card-shared-sys_1"]')?.textContent?.trim() ?? null,
+      prompt,
+      forbiddenScopeCopy,
+    }).toEqual({
+      button: entry.button,
+      status: entry.status,
+      prompt: entry.prompt,
+      forbiddenScopeCopy: false,
+    })
+  })
+
+  it('disables the share button while its request is pending and prevents duplicate submission', async () => {
+    permissions.add('integration:write')
+    defaultFetch({ configs: [] })
+    let shared = false
+    externalSystemsListHandler = async () => jsonResponse([{ id: 'sys_1', shared }])
+    let resolveRequest!: (response: Response) => void
+    const pending = new Promise<Response>((resolve) => { resolveRequest = resolve })
+    const baseFetch = apiFetchMock.getMockImplementation()
+    apiFetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (String(url).includes('/api/integration/external-systems/sys_1/share')) return pending
+      return baseFetch?.(url, init)
+    })
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const root = await mount()
+    const button = root.querySelector('[data-testid="connector-card-share-sys_1"]') as HTMLButtonElement
+    button.click()
+    await flushUi(2)
+    button.click()
+    const snapshot = {
+      disabled: button.disabled,
+      requestCount: apiFetchMock.mock.calls.filter((call) => String(call[0]).includes('/share')).length,
+    }
+    confirmSpy.mockRestore()
+    expect(snapshot).toEqual({ disabled: true, requestCount: 1 })
+    shared = true
+    resolveRequest(jsonResponse({ shared: true }))
+    await flushUi()
+  })
+
+  it('does not apply an old workspace sharing failure to the refreshed list', async () => {
+    localStorage.setItem('workspaceId', 'ws-a')
+    permissions.add('integration:write')
+    defaultFetch({ configs: [] })
+    const listUrls: string[] = []
+    externalSystemsListHandler = async (url) => {
+      listUrls.push(url)
+      return jsonResponse([{ id: 'sys_1', shared: false }])
+    }
+    let resolveRequest!: (response: Response) => void
+    const pending = new Promise<Response>((resolve) => { resolveRequest = resolve })
+    const baseFetch = apiFetchMock.getMockImplementation()
+    apiFetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (String(url).includes('/api/integration/external-systems/sys_1/share')) return pending
+      return baseFetch?.(url, init)
+    })
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const root = await mount()
+    ;(root.querySelector('[data-testid="connector-card-share-sys_1"]') as HTMLElement).click()
+    await flushUi(2)
+    localStorage.setItem('workspaceId', 'ws-b')
+    ;(root.querySelector('[data-testid="connector-catalog-add"]') as HTMLElement).click()
+    await flushUi(2)
+    ;(root.querySelector('[data-testid="connector-wizard-stub-close"]') as HTMLElement).click()
+    await flushUi()
+    resolveRequest(errorResponse(503, 'CONNECTION_SHARING_UNAVAILABLE', 'old workspace raw failure'))
+    await flushUi()
+    confirmSpy.mockRestore()
+    expect({
+      message: root.querySelector('[data-testid="connector-card-action-sys_1"]')?.textContent?.trim() ?? '',
+      refreshedWithNewScope: listUrls[listUrls.length - 1]?.includes('workspaceId=ws-b'),
+      oldServerProseVisible: (root.textContent ?? '').includes('old workspace raw failure'),
+    }).toEqual({ message: '', refreshedWithNewScope: true, oldServerProseVisible: false })
   })
 
   it('uses the English catalog copy', async () => {
