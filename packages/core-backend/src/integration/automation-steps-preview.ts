@@ -92,7 +92,7 @@ export type StepsPreviewLogEntry = Readonly<{
   steps: readonly StepsPreviewStep[]
 }>
 
-export interface StepsPreviewDeps extends Pick<CallConnectionRunDeps, 'port' | 'query' | 'readAuthority' | 'track'> {
+export interface StepsPreviewDeps extends Pick<CallConnectionRunDeps, 'port' | 'query' | 'readAuthority' | 'checkOwner' | 'track'> {
   /** READ COMMITTED. */
   transaction<T>(work: (trx: Queryable) => Promise<T>): Promise<T>
   loadTransformRecord: () => Promise<TransformRecordFn>
@@ -188,7 +188,10 @@ export async function runStepsPreview(scope: StepsPreviewScope, body: unknown, d
   let stopped: StepOutputReason | null = null
   let released = false
 
-  const runDeps: CallConnectionRunDeps = { port: deps.port, query: deps.query, readAuthority: deps.readAuthority, track: deps.track, shutdownSignal: signal, deliver: (rows) => { delivered = rows } }
+  const runDeps: CallConnectionRunDeps = {
+    port: deps.port, query: deps.query, readAuthority: deps.readAuthority, checkOwner: deps.checkOwner,
+    track: deps.track, shutdownSignal: signal, deliver: (rows) => { delivered = rows },
+  }
   const attempted: CallConnectionRunInput[] = []
   const pickRow = async () => (rowInput && recordId !== undefined ? untilStopped(() => deps.readRow(recordId, rowInput.columns)) : undefined)
   const runStep = async (step: ScopedStep): Promise<boolean> => {
