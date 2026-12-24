@@ -1751,6 +1751,7 @@ describe('StockPreparationWorkspace shell', () => {
   it.each([
     { name: '只读', permissions: ['stock-prep:read'], landing: 'confirmation-queue' },
     { name: '一线', permissions: ['stock-prep:read', 'stock-prep:operate'], landing: 'home' },
+    { name: '拉取人员', permissions: ['stock-prep:read', 'stock-prep:operate', 'stock-prep:pull'], landing: 'home' },
     { name: '备料管理员', permissions: ['stock-prep:admin'], landing: 'getting-started' },
     { name: '平台管理员', permissions: ['integration:admin', 'stock-prep:read'], landing: 'getting-started' },
   ])('旧链接 ?tab=material-mapping / unit-conversion 落到$name自己的落地页,不报错、不空白', async ({ permissions, landing }) => {

@@ -573,8 +573,8 @@ const views: StockPreparationViewTab[] = [
   },
   // 拉取待确认 — 备料分批拉取第一期 step 4 PR-7 (design §13; R-62 ①). The puller's page for a GOVERNED project's
   // holds: a whole pull is suspended until a 拉取人员 has looked at each held item (old vs new, the demand evidence)
-  // and confirmed the relationship, kept it for now, or ended it. PULL tier only; a distinct label so a platform
-  // admin never sees two 「异常队列」 (the legacy one stays in 深度工具). Never `legacyMvp` (F-06 counts 2).
+  // and confirmed the relationship, kept it for now, or ended it. PULL tier only.
+  // Never `legacyMvp` (F-06 counts 2).
   // PR-9 (R-77 ①): the change plan (变更计划) and the review (变更复核) are sections of this page, not a new rail item.
   {
     key: 'refresh-queue',
