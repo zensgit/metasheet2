@@ -78,7 +78,7 @@ import { isApprovalCanvasV2Enabled } from '../services/approval-canvas-flag'
 import { isApprovalCcUnreadBadgeEnabled, isApprovalMineOutcomeBadgeEnabled } from '../services/approval-notify-badge-flags'
 import { isFwbWritebackEnabled } from '../multitable/approval-fwb-activation'
 import { isIntegrationAutomationRunActionEnabled } from '../multitable/automation-run-integration-job'
-import { isAutomationStepOutputsEnabled, isCallConnectionActionEnabled } from '../multitable/automation-call-connection'
+import { isAutomationStepOutputsEnabled, isCallConnectionActionEnabled, isCallConnectionScheduleEnabled } from '../multitable/automation-call-connection'
 import { isIntegrationAutomationRunEventEnabled } from '../core/integration-run-events'
 import { isAttendanceGroupEffectivePolicyPanelEnabledForOrgV1 } from '../attendance/w6-group-effective-policy-panel-flag'
 import { extractTenantFromHeaders } from '../db/sharding/tenant-context'
@@ -196,6 +196,8 @@ function buildFeaturePayload(authUser: User) {
     // STEP_OUTPUTS_DISABLED), so the editor offers only what a save would accept.
     integrationAutomationCallConnection: isCallConnectionActionEnabled(),
     automationStepOutputs: isAutomationStepOutputsEnabled(),
+    // Off: such a rule can only be saved switched off and previewed (403 CALL_CONNECTION_SCHEDULE_DISABLED).
+    integrationAutomationCallConnectionSchedule: isCallConnectionScheduleEnabled(),
     mode,
   }
 }

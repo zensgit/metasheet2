@@ -31,6 +31,7 @@ import {
   deriveCallConnectionPlan,
   isAutomationStepOutputsEnabled,
   isCallConnectionActionEnabled,
+  isCallConnectionScheduleEnabled,
   parsePersistedCallConnectionConfig,
   rowReferenceColumn,
   usesStepOutputs,
@@ -208,6 +209,7 @@ async function withinTimeLimit<T>(deps: CallConnectionRunDeps, run: (limit: Time
 /** Everything a read must pass before it is sent; asks the port to describe the read, never to make it. */
 async function admitRead(input: CallConnectionRunInput, deps: CallConnectionRunDeps, { untilStopped }: TimeLimit) {
   if (!isCallConnectionActionEnabled()) throw new Stop('action_disabled')
+  if (input.origin !== 'steps_preview' && !isCallConnectionScheduleEnabled()) throw new Stop('schedule_disabled')
   const config = parsePersistedCallConnectionConfig(input.config)
   const position = input.stepPath !== undefined && /^\d+$/.test(input.stepPath) ? Number(input.stepPath) : null
   if (!config || position === null) throw new Stop('config_invalid')
