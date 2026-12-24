@@ -658,6 +658,29 @@ const views: StockPreparationViewTab[] = [
     enDesc: 'Lays out what this deployment installs for you to confirm, then checks what is missing, creates what needs creating, and checks again. A skipped step is work still waiting for a person, not a failed install.',
     endpoint: '/api/platform/apps/stock-preparation',
     provisioning: true,
+    ownHeading: true,
+    helpNotes: [
+      {
+        zh: '安装分三步：先看一遍这套部署还缺什么，再把该建的表建起来，最后回头再看一次，确认建好了。',
+        en: 'Installing takes three steps: check what this deployment is missing, create what needs creating, then check again to confirm it worked.',
+      },
+      {
+        zh: '「会装哪些东西」全是确认题，没有填空题：列的都是默认值，装之前看一眼对不对就行。',
+        en: '“What gets installed” is something to confirm, not to fill in: those are the defaults, to look over once before installing.',
+      },
+      {
+        zh: '表名和字段名是给人看的，装好之后管理员可以在多维表里改成贵司习惯的叫法。系统内部不靠名字找东西，改名不会影响任何功能，所以这一页不提供改名入口。',
+        en: 'Table and field names are for people to read: once installed, an admin renames them in the multitable to whatever your team calls things. Nothing in the system finds anything by its display name, so renaming breaks nothing — which is why this page offers no rename control.',
+      },
+      {
+        zh: '「数据来源」只是选「读哪里」：选一个已经登记好的只读数据库连接，不会改动那个库里的任何东西。',
+        en: '“Data source” only chooses where to read: pick a read-only database connection that is already registered. Nothing in that database is ever changed.',
+      },
+      {
+        zh: '装完之后、或者以后要重新体检、重装时，都回到这一页。',
+        en: 'Come back to this page right after installing, or later to run another health check or reinstall.',
+      },
+    ],
   },
   // 记录与排查 (设计稿 线框 E / §6.2 P1-4+P1-5). Six honest health cells plus the project-scoped
   // audit lookup. `noEndpointBadge` for the same reason the dashboard carries it: the panel

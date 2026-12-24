@@ -1064,6 +1064,7 @@ describe('StockPreparationWorkspace shell', () => {
 
   it.each([
     ['getting-started', '开始使用', '正式验收由随版本发布的脚本判定'],
+    ['install', '数据来源与体检', '可以在多维表里改成贵司习惯的叫法'],
   ])('%s titles itself once, and its longer explanations are in the help drawer', async (tab, title, moved) => {
     h.permissions = ['stock-prep:read', 'stock-prep:admin']
     h.route.query = { tab }
