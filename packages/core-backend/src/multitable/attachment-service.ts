@@ -886,7 +886,8 @@ export async function softDeleteAttachmentRow(
  * (holdListedAttachments), so its record is seen here too. Lock order is record, then attachment, as for every
  * other writer.
  *
- * Still listed elsewhere: the row is bound to one of the records that list it, unless its record still does.
+ * Still listed elsewhere: the row is bound to one of the records that list it, unless its record still does, or
+ * it belongs to a record (or is a draft) the caller may not delete it from: then it stays where it is.
  * Listed nowhere, but belonging to a record (or draft) the caller may not delete it from: the row becomes a
  * draft again and the draft sweep takes it. The same when the sheet is too large to be read here for lists
  * stored as text (ATTACHMENT_LISTING_ROW_LIMIT): the sweep reads it, and deletes the file or binds it. And the
@@ -906,8 +907,12 @@ export async function removeAttachmentIfUnlisted(input: RemoveAttachmentIfUnlist
     rowLimit: ATTACHMENT_LISTING_ROW_LIMIT,
   })
   const listedBy = listings.recordIds.get(attachmentId) ?? []
+  // The caller's say over the file is over its present owner. Editing a record that lists it is none: without
+  // this, listing a foreign file in two records of one's own and removing it from both would hand it over at the
+  // first removal and delete it at the second.
+  const mayDelete = deletableOwnerIds.includes(row.recordId)
   if (listedBy.length > 0) {
-    if (row.recordId && listedBy.includes(row.recordId)) return false
+    if ((row.recordId && listedBy.includes(row.recordId)) || !mayDelete) return false
     // SKIP LOCKED: waiting for a record another removal holds could deadlock. With none free the row keeps its
     // record; whoever removes the file from the last record that lists it settles the row then.
     await query(
@@ -922,7 +927,6 @@ export async function removeAttachmentIfUnlisted(input: RemoveAttachmentIfUnlist
     return false
   }
 
-  const mayDelete = deletableOwnerIds.includes(row.recordId)
   if (mayDelete && listings.complete && !listings.inRecycleBin.has(attachmentId)) {
     await softDeleteAttachmentRow({ query, attachmentId })
     return true

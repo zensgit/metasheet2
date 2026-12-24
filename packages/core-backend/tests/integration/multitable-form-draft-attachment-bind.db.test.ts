@@ -449,6 +449,38 @@ describeIfDatabase('draft attachments are bound to the record they are saved int
       expect(await attachmentRow(pending)).toMatchObject({ record_id: original, deleted_at: null })
     })
 
+    test('a caller cannot destroy another member\'s file by listing it in two records of their own', async () => {
+      // Two files of MEMBER no record of MEMBER's lists: a draft, and an upload to a record that is not saved yet.
+      asUser(MEMBER)
+      const draft = await uploadDraft('members-draft.txt')
+      const membersRecord = await createRecord({ [FLD_NAME]: 'upload not saved yet' })
+      const pending = await uploadTo(membersRecord, 'members-pending.txt')
+      const owners = { [draft]: null, [pending]: membersRecord }
+
+      asUser(OWN_ONLY)
+      const first = await createRecord({ [FLD_NAME]: 'own 1', [FLD_FILES]: [draft, pending] })
+      const second = await createRecord({ [FLD_NAME]: 'own 2', [FLD_FILES]: [draft, pending] })
+
+      for (const file of [draft, pending]) {
+        // The caller's other record lists the file, but the caller has no say over it: it is not given to that record.
+        expect((await remove(file, first)).status).toBe(200)
+        expect(await attachmentRow(file)).toMatchObject({ record_id: owners[file], created_by: MEMBER, deleted_at: null })
+
+        expect((await remove(file, second)).status).toBe(200)
+        expect(await attachmentRow(file)).toMatchObject({ created_by: MEMBER, deleted_at: null })
+        expect(await onDisk(file)).toBe(true)
+      }
+      expect((await stored(first)).files).toEqual([])
+      expect((await stored(second)).files).toEqual([])
+
+      // Their uploader can still save them.
+      asUser(MEMBER)
+      await setFiles(membersRecord, [draft, pending])
+      for (const file of [draft, pending]) {
+        expect(await attachmentRow(file)).toMatchObject({ record_id: membersRecord, deleted_at: null })
+      }
+    })
+
     test('removed from both rows at the same time: neither lists the file and it is gone', async () => {
       const { original, copy, files: [file] } = await originalAndCopy()
 

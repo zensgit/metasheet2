@@ -736,6 +736,33 @@ describe('attachment-service: removeAttachmentIfUnlisted', () => {
     expect(writes[0].params).toEqual(['att_1'])
   })
 
+  it('gives a file other records list to one of them only when the caller may delete it from its present owner', async () => {
+    const run = async (deletableOwnerIds: Array<string | null>) => {
+      const writes: Array<{ sql: string; params?: unknown[] }> = []
+      const query = createQuery((sql, params) => {
+        if (sql.includes('FROM multitable_attachments') && sql.includes('FOR UPDATE')) {
+          return [{ id: 'att_1', sheet_id: 'sheet_1', record_id: 'rec_owner', field_id: 'fld_a', storage_file_id: 'file_1', storage_path: 'p', created_by: 'u' }]
+        }
+        if (sql.startsWith('SELECT r.id FROM meta_records r')) return [{ id: 'rec_other' }]
+        if (sql.startsWith('UPDATE multitable_attachments')) writes.push({ sql, params })
+        return []
+      })
+      const removed = await removeAttachmentIfUnlisted({
+        query, attachmentId: 'att_1', recordId: 'rec_named', stripped: true, deletableOwnerIds,
+      })
+      expect(removed).toBe(false)
+      return writes
+    }
+
+    const withAuthority = await run(['rec_named', 'rec_owner'])
+    expect(withAuthority).toHaveLength(1)
+    expect(withAuthority[0].sql).toContain('SET record_id = COALESCE(')
+    expect(withAuthority[0].params).toEqual(['att_1', ['rec_other']])
+
+    // Editing the record named in the request is no authority over the file's owner: nothing is written.
+    expect(await run(['rec_named'])).toEqual([])
+  })
+
   it('does not delete a file a deleted row in the recycle bin lists: it becomes a draft the sweep keeps', async () => {
     const { query, writes } = removalQuery(false, true)
     const removed = await removeAttachmentIfUnlisted({
