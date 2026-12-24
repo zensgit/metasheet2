@@ -24,9 +24,10 @@ function draft(n: number, overrides: Partial<Draft> = {}): Draft {
 
 /**
  * The statements of the draft sweep with neither flag set, answered from `drafts`: the candidates, the row locks of
- * one sheet, the records that list a draft (`listedBy`), the text cells of the sheet, the bind and the tombstone.
+ * one sheet, the records that list a draft (`listedBy`), the text cells of the sheet, the cells of its deleted rows
+ * (`inRecycleBin`: the ids such a row lists), the bind and the tombstone.
  */
-function sweepDatabase(drafts: Draft[], listedBy: Record<string, string[]> = {}) {
+function sweepDatabase(drafts: Draft[], listedBy: Record<string, string[]> = {}, inRecycleBin: string[] = []) {
   const events: string[] = []
   const queryFn = vi.fn(async (text: string, params: unknown[] = []) => {
     if (text.includes('LIMIT $2')) return { rows: drafts }
@@ -43,6 +44,12 @@ function sweepDatabase(drafts: Draft[], listedBy: Record<string, string[]> = {})
       events.push(`text:${String(params[0])}`)
       return { rows: [] }
     }
+    if (text.includes('FROM meta_records_trash t')) {
+      events.push(`bin:${String(params[0])}`)
+      const asked = params[2] as string[]
+      const listed = inRecycleBin.filter((id) => asked.includes(id))
+      return { rows: listed.length > 0 ? [{ field_id: 'fld-files', cell: listed }] : [] }
+    }
     if (text.includes('SET record_id =')) {
       events.push(`bind:${String(params[0])}`)
       return { rows: [], rowCount: 1 }
@@ -52,7 +59,7 @@ function sweepDatabase(drafts: Draft[], listedBy: Record<string, string[]> = {})
       return { rows: [], rowCount: 1 }
     }
     if (text.includes('SET updated_at = now()')) {
-      events.push(`put-off:${(params[0] as string[]).join(',')}`)
+      events.push(`put-off:${[params[0]].flat().join(',')}`)
       return { rows: [], rowCount: 1 }
     }
     throw new Error(`unexpected query: ${text}`)
@@ -149,9 +156,11 @@ describe('cleanupOrphanMultitableAttachments', () => {
           AND deleted_at IS NULL
           AND created_at < now() - make_interval(hours => $1)
           AND updated_at < now() - make_interval(hours => $1)
-        ORDER BY created_at ASC, id ASC
+        ORDER BY updated_at ASC, id ASC
         LIMIT $2`)
-    expect(events).toEqual(['begin', 'lock:sheet-a', 'look:att-1', 'text:sheet-a', 'storage', 'tombstone:att-1', 'commit'])
+    expect(events).toEqual([
+      'begin', 'lock:sheet-a', 'look:att-1', 'text:sheet-a', 'bin:sheet-a', 'storage', 'tombstone:att-1', 'commit',
+    ])
     expect(queryFn.mock.calls.some(([text]) => String(text).includes('pg_advisory_xact_lock'))).toBe(false)
   })
 
@@ -166,9 +175,12 @@ describe('cleanupOrphanMultitableAttachments', () => {
     })).resolves.toEqual({ inspected: 3, deleted: 2, skipped: 1 })
 
     expect(events).toEqual([
-      'lock:sheet-a', 'look:att-1', 'look:att-2', 'look:att-3', 'text:sheet-a',
+      'lock:sheet-a', 'look:att-1', 'look:att-2', 'look:att-3', 'text:sheet-a', 'bin:sheet-a',
       'tombstone:att-1', 'bind:att-2', 'tombstone:att-3',
     ])
+    // The recycle bin is asked only about the drafts no live record lists.
+    expect(queryFn.mock.calls.find(([text]) => String(text).includes('FROM meta_records_trash t'))?.[1])
+      .toEqual(['sheet-a', ['fld-files'], ['att-1', 'att-3']])
     const bind = queryFn.mock.calls.find(([text]) => String(text).includes('SET record_id ='))
     expect(bind?.[1]).toEqual(['att-2', ['rec-9', 'rec-4']])
     expect(String(bind?.[0])).toContain('FOR KEY SHARE SKIP LOCKED')
@@ -178,6 +190,21 @@ describe('cleanupOrphanMultitableAttachments', () => {
     const lookup = String(queryFn.mock.calls.find(([text]) => String(text).startsWith('SELECT r.id FROM meta_records r'))?.[0])
     expect(lookup).toContain('r.data @> $3::jsonb OR r.data @> $4::jsonb')
     expect(lookup).not.toMatch(/->|strpos/)
+  })
+
+  it('keeps a draft a deleted row in the recycle bin lists, and puts it off instead of looking at it on every run', async () => {
+    const { queryFn, events } = sweepDatabase([draft(1), draft(2)], {}, ['att-2'])
+    const storage = { delete: vi.fn().mockResolvedValue(undefined) }
+
+    await expect(cleanupOrphanMultitableAttachments({
+      queryFn,
+      storage,
+      logger: new Logger('AttachmentCleanupTest'),
+    })).resolves.toEqual({ inspected: 2, deleted: 1, skipped: 1 })
+
+    expect(events.slice(-2)).toEqual(['tombstone:att-1', 'put-off:att-2'])
+    expect(storage.delete).toHaveBeenCalledTimes(1)
+    expect(storage.delete).toHaveBeenCalledWith('file-1', 'sheet-a/unassigned/file-1.bin')
   })
 
   it('a sheet that fails does not stop the others, and its drafts are put off', async () => {
@@ -197,7 +224,7 @@ describe('cleanupOrphanMultitableAttachments', () => {
       logger: new Logger('AttachmentCleanupTest'),
     })).resolves.toEqual({ inspected: 2, deleted: 1, skipped: 1 })
 
-    expect(events).toEqual(['put-off:att-1', 'lock:sheet-b', 'look:att-2', 'text:sheet-b', 'tombstone:att-2'])
+    expect(events).toEqual(['put-off:att-1', 'lock:sheet-b', 'look:att-2', 'text:sheet-b', 'bin:sheet-b', 'tombstone:att-2'])
   })
 
   /** The statements of one sheet's transaction with both flags set; `pinned` answers the source-pin check. */
@@ -207,9 +234,10 @@ describe('cleanupOrphanMultitableAttachments', () => {
       if (text.includes('information_schema.columns')) return { rows: [{ present: true }] }
       if (text.startsWith('SELECT recovery_writer_state')) return { rows: [{ recovery_writer_state: null }] }
       if (text.startsWith('SELECT id, sheet_id, field_id, storage_file_id')) return { rows: locked }
-      // No record lists the draft, as an array or as text.
+      // No record lists the draft, as an array or as text, and no deleted row.
       if (text.startsWith('SELECT r.id FROM meta_records r')) return { rows: [] }
       if (text.includes("jsonb_typeof(r.data -> f.id) = 'string'")) return { rows: [] }
+      if (text.includes('FROM meta_records_trash t')) return { rows: [] }
       if (text.startsWith('SELECT 1')) return { rows: pinned ? [{ '?column?': 1 }] : [] }
       if (text.startsWith('UPDATE multitable_attachments')) return { rows: locked }
       throw new Error('unexpected_transaction_query')

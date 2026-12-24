@@ -72,9 +72,10 @@ describeDb('F10 multitable-attachments default-deleter root-escape containment (
         deleted_at TIMESTAMPTZ NULL
       )
     `.execute(testDb)
-    // The draft sweep looks up which records list a file, in the sheet's attachment fields; none do here.
+    // The draft sweep looks up which records and deleted rows list a file, in the sheet's attachment fields; none do here.
     await sql`CREATE TABLE meta_records (id TEXT PRIMARY KEY, sheet_id TEXT NOT NULL, data JSONB NOT NULL)`.execute(testDb)
     await sql`CREATE TABLE meta_fields (id TEXT PRIMARY KEY, sheet_id TEXT NOT NULL, type TEXT NOT NULL)`.execute(testDb)
+    await sql`CREATE TABLE meta_records_trash (record_id TEXT NOT NULL, sheet_id TEXT NOT NULL, data JSONB NOT NULL)`.execute(testDb)
     await migrateUp(testDb)
 
     // `<tmp>/attachments` is the containment base (`ATTACHMENT_PATH`); `<tmp>/victim*.txt` sits ONE level

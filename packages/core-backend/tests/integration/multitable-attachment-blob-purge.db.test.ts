@@ -80,9 +80,10 @@ describeDb('F9 multitable-attachments blob-purge compensation (real DB, isolated
         deleted_at TIMESTAMPTZ NULL
       )
     `.execute(testDb)
-    // The draft sweep looks up which records list a file, in the sheet's attachment fields; none do here.
+    // The draft sweep looks up which records and deleted rows list a file, in the sheet's attachment fields; none do here.
     await sql`CREATE TABLE meta_records (id TEXT PRIMARY KEY, sheet_id TEXT NOT NULL, data JSONB NOT NULL)`.execute(testDb)
     await sql`CREATE TABLE meta_fields (id TEXT PRIMARY KEY, sheet_id TEXT NOT NULL, type TEXT NOT NULL)`.execute(testDb)
+    await sql`CREATE TABLE meta_records_trash (record_id TEXT NOT NULL, sheet_id TEXT NOT NULL, data JSONB NOT NULL)`.execute(testDb)
 
     storageRoot = await fsp.mkdtemp(path.join(os.tmpdir(), 'f9-attachment-blob-'))
     storage = StorageServiceImpl.createLocalService(storageRoot, 'http://localhost:8900/files')

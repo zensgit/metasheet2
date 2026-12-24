@@ -634,9 +634,20 @@ describeIfDatabase('draft attachments are bound to the record they are saved int
       expect((await stored(record)).files).toEqual([file])
     })
 
-    test('the original row deleted: the draft sweep keeps the file the copy lists, and gives it to the copy', async () => {
+    const deleteRow = async (recordId: string) =>
+      expect((await request(app).delete(`/api/multitable/records/${recordId}`)).status).toBe(200)
+    const restoreRow = async (recordId: string) => {
+      const res = await request(app).post(`/api/multitable/records/${recordId}/restore`).send({})
+      expect(res.status, JSON.stringify(res.body)).toBe(200)
+    }
+    const lastTouched = async (attachmentId: string): Promise<number> => {
+      const r = await q('SELECT extract(epoch FROM now() - updated_at)::float8 AS age FROM multitable_attachments WHERE id = $1', [attachmentId])
+      return Number((r.rows[0] as { age: number }).age)
+    }
+
+    test('the original row deleted: the draft sweep gives the file to the copy; taken off the copy, the deleted row still holds it', async () => {
       const { original, copy, files: [file] } = await originalAndCopy()
-      expect((await request(app).delete(`/api/multitable/records/${original}`)).status).toBe(200)
+      await deleteRow(original)
       // The row's deletion leaves the file with no record of its own (ON DELETE SET NULL).
       expect(await attachmentRow(file)).toMatchObject({ record_id: null, deleted_at: null })
       await backdate([file])
@@ -646,9 +657,79 @@ describeIfDatabase('draft attachments are bound to the record they are saved int
       expect(await attachmentRow(file)).toMatchObject({ record_id: copy, deleted_at: null })
       expect(await onDisk(file)).toBe(true)
 
+      // No live record lists it now, but the row in the recycle bin does and can be restored.
       expect((await remove(file, copy)).status).toBe(200)
+      expect((await stored(copy)).files).toEqual([])
+      expect(await attachmentRow(file)).toMatchObject({ record_id: null, deleted_at: null })
+      expect(await onDisk(file)).toBe(true)
+
+      // The sweep keeps it too, and puts it off: it is not looked at again before another retention time is over.
+      await backdate([file])
+      await sweep()
+      expect(await attachmentRow(file)).toMatchObject({ record_id: null, deleted_at: null })
+      expect(await onDisk(file)).toBe(true)
+      expect(await lastTouched(file)).toBeLessThan(60)
+
+      await restoreRow(original)
+      expect((await stored(original)).files).toEqual([file])
+      const opened = await request(app).get(`/api/multitable/attachments/${file}`)
+      expect(opened.status).toBe(200)
+      expect(opened.text).toBe('content of shared-0.txt')
+
+      // Back in a live row, the file is bound to it, and goes when that row gives it up.
+      await backdate([file])
+      await sweep()
+      expect(await attachmentRow(file)).toMatchObject({ record_id: original, deleted_at: null })
+      expect((await remove(file, original)).status).toBe(200)
       expect((await attachmentRow(file))?.deleted_at).not.toBeNull()
       expect(await onDisk(file)).toBe(false)
+    })
+
+    test('a row deleted more than once: every deletion in the recycle bin counts, and so does a list stored as text', async () => {
+      const { original, copy, files: [first, second] } = await originalAndCopy(2)
+      await deleteRow(original)
+      // A later deletion of the same record that lists neither file, and the earlier one with `second` as text.
+      await q(
+        `INSERT INTO meta_records_trash (record_id, sheet_id, data, original_version, deleted_at)
+         SELECT record_id, sheet_id, jsonb_build_object($2::text, 'again'), original_version, deleted_at + interval '1 second'
+         FROM meta_records_trash WHERE record_id = $1`,
+        [original, FLD_NAME],
+      )
+      await q(
+        `UPDATE meta_records_trash SET data = data || jsonb_build_object($2::text, $3::jsonb)
+         WHERE record_id = $1 AND data ? $2`,
+        [original, FLD_FILES, JSON.stringify([first, `${second},att_o2bind_absent`])],
+      )
+      // The second entry of that array is no id; store `second` the legacy way, as one string, in a third deletion.
+      await q(
+        `INSERT INTO meta_records_trash (record_id, sheet_id, data, original_version, deleted_at)
+         SELECT record_id, sheet_id, jsonb_build_object($2::text, $3::text), original_version, deleted_at - interval '1 second'
+         FROM meta_records_trash WHERE record_id = $1 AND data ? $2 LIMIT 1`,
+        [original, FLD_FILES, `${second},att_o2bind_absent`],
+      )
+
+      for (const file of [first, second]) {
+        expect((await remove(file, copy)).status).toBe(200)
+        expect(await attachmentRow(file)).toMatchObject({ deleted_at: null })
+        expect(await onDisk(file)).toBe(true)
+      }
+      expect((await stored(copy)).files).toEqual([])
+
+      await backdate([first, second])
+      await sweep()
+      for (const file of [first, second]) {
+        expect(await attachmentRow(file)).toMatchObject({ deleted_at: null })
+        expect(await onDisk(file)).toBe(true)
+      }
+
+      // Nothing in the recycle bin lists them any more: now they are drafts like any other.
+      await q('DELETE FROM meta_records_trash WHERE record_id = $1', [original])
+      await backdate([first, second])
+      await sweep()
+      for (const file of [first, second]) {
+        expect((await attachmentRow(file))?.deleted_at).not.toBeNull()
+        expect(await onDisk(file)).toBe(false)
+      }
     })
 
     test('drafts the sweep keeps do not use up its batch: the next run reaches the drafts behind them', async () => {

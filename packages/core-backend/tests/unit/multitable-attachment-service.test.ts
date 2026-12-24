@@ -609,11 +609,43 @@ describe('attachment-service: findAttachmentListings', () => {
 
     expect(listings.complete).toBe(true)
     expect(Object.fromEntries(listings.recordIds)).toEqual({ att_1: ['rec_1'], att_2: ['rec_2'] })
-    const textReads = statements.filter(({ sql }) => sql.includes('jsonb_typeof'))
+    const textReads = statements.filter(({ sql }) => sql.includes('FROM meta_records r') && sql.includes('jsonb_typeof'))
     expect(textReads).toHaveLength(1)
     expect(textReads[0].params).toEqual(['sheet_1', ['fld_a', 'fld_b'], null])
     // No row limit asked for: no row count either.
     expect(statements.some(({ sql }) => sql.includes('OFFSET'))).toBe(false)
+  })
+
+  it('asks the recycle bin about the attachments no live record lists: every deleted row of the sheet, arrays and text', async () => {
+    const statements: Array<{ sql: string; params?: unknown[] }> = []
+    const query = createQuery((sql, params) => {
+      statements.push({ sql, params })
+      if (sql.includes('FROM meta_records_trash t')) {
+        return [
+          { field_id: 'fld_a', cell: ['att_1', 'att_x'] },
+          { field_id: 'fld_a', cell: 'att_9,att_2' },
+          // Pinned to fld_a: a deleted row's cell of another field does not list it.
+          { field_id: 'fld_b', cell: ['att_3'] },
+        ]
+      }
+      if (sql.includes('r.data @> $3::jsonb') && String(params?.[2]).includes('att_4')) return [{ id: 'rec_4' }]
+      return []
+    })
+
+    const listings = await findAttachmentListings({
+      query,
+      sheetId: 'sheet_1',
+      attachments: ['att_1', 'att_2', 'att_3', 'att_4'].map((id) => ({ id, fieldId: 'fld_a' })),
+    })
+
+    expect(listings.complete).toBe(true)
+    expect(Object.fromEntries(listings.recordIds)).toEqual({ att_4: ['rec_4'] })
+    expect(Array.from(listings.inRecycleBin).sort()).toEqual(['att_1', 'att_2'])
+    const binReads = statements.filter(({ sql }) => sql.includes('FROM meta_records_trash t'))
+    expect(binReads).toHaveLength(1)
+    // No condition on the record: several deletions of one record are all read.
+    expect(binReads[0].sql).not.toContain('record_id')
+    expect(binReads[0].params).toEqual(['sheet_1', ['fld_a'], ['att_1', 'att_2', 'att_3']])
   })
 
   it('with a row limit, a larger sheet is not read for text lists and the answer says so', async () => {
@@ -634,14 +666,39 @@ describe('attachment-service: findAttachmentListings', () => {
       rowLimit: 5000,
     })
 
-    expect(listings).toEqual({ recordIds: new Map(), complete: false })
+    expect(listings).toEqual({ recordIds: new Map(), inRecycleBin: new Set(), complete: false })
     expect(statements.some((sql) => sql.includes('jsonb_typeof'))).toBe(false)
+  })
+
+  it('with a row limit, a recycle bin with more rows of the sheet is not read either', async () => {
+    const statements: string[] = []
+    const query = createQuery((sql, params) => {
+      statements.push(sql)
+      if (sql.includes('FROM meta_records_trash WHERE sheet_id = $1 OFFSET $2 LIMIT 1')) {
+        expect(params).toEqual(['sheet_1', 5000])
+        return [{ '?column?': 1 }]
+      }
+      return []
+    })
+
+    const listings = await findAttachmentListings({
+      query,
+      sheetId: 'sheet_1',
+      attachments: [{ id: 'att_1', fieldId: 'fld_a' }],
+      rowLimit: 5000,
+    })
+
+    expect(listings).toEqual({ recordIds: new Map(), inRecycleBin: new Set(), complete: false })
+    expect(statements.some((sql) => sql.includes('FROM meta_records_trash t'))).toBe(false)
   })
 })
 
 describe('attachment-service: removeAttachmentIfUnlisted', () => {
-  /** A file of rec_owner that no record lists as an array; `largeSheet` answers the row count. */
-  function removalQuery(largeSheet: boolean) {
+  /**
+   * A file of rec_owner that no record lists as an array; `largeSheet` answers the row count of the sheet, and
+   * `inRecycleBin` whether a deleted row lists the file.
+   */
+  function removalQuery(largeSheet: boolean, inRecycleBin = false) {
     const writes: Array<{ sql: string; params?: unknown[] }> = []
     const query = createQuery((sql, params) => {
       if (sql.includes('FROM multitable_attachments') && sql.includes('FOR UPDATE')) {
@@ -649,8 +706,9 @@ describe('attachment-service: removeAttachmentIfUnlisted', () => {
       }
       if (sql.includes('OFFSET $2 LIMIT 1')) {
         expect(params).toEqual(['sheet_1', ATTACHMENT_LISTING_ROW_LIMIT])
-        return largeSheet ? [{ '?column?': 1 }] : []
+        return largeSheet && sql.includes('FROM meta_records WHERE') ? [{ '?column?': 1 }] : []
       }
+      if (sql.includes('FROM meta_records_trash t')) return inRecycleBin ? [{ field_id: 'fld_a', cell: ['att_1'] }] : []
       if (sql.startsWith('UPDATE multitable_attachments')) writes.push({ sql, params })
       return []
     })
@@ -676,6 +734,16 @@ describe('attachment-service: removeAttachmentIfUnlisted', () => {
     expect(writes).toHaveLength(1)
     expect(writes[0].sql).toContain('SET record_id = NULL, updated_at = now()')
     expect(writes[0].params).toEqual(['att_1'])
+  })
+
+  it('does not delete a file a deleted row in the recycle bin lists: it becomes a draft the sweep keeps', async () => {
+    const { query, writes } = removalQuery(false, true)
+    const removed = await removeAttachmentIfUnlisted({
+      query, attachmentId: 'att_1', recordId: 'rec_owner', stripped: true, deletableOwnerIds: ['rec_owner'],
+    })
+    expect(removed).toBe(false)
+    expect(writes).toHaveLength(1)
+    expect(writes[0].sql).toContain('SET record_id = NULL, updated_at = now()')
   })
 })
 

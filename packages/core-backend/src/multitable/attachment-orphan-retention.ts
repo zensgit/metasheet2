@@ -96,7 +96,9 @@ function isArchiveSourcePinGuardEnabled(): boolean {
 
 /**
  * Settles the old drafts of one sheet in one transaction: a draft a live record lists is bound to such a record
- * (so it is no draft any more and the sweep does not come back to it), the others are deleted.
+ * (so it is no draft any more and the sweep does not come back to it), the others are deleted. A draft only a
+ * deleted row in the recycle bin lists is kept for the restore of that row, and put off: with a new `updated_at`
+ * it is looked at again after another retention time, not on every run.
  *
  * The draft rows are locked first and the records read after. A write that lists a draft holds its row until it
  * commits (holdListedAttachments), so this waits for that write and then sees its record; a write that comes
@@ -151,6 +153,11 @@ async function settleSheetDrafts(input: {
             WHERE id = $1`,
           [draft.id, listedBy],
         )
+        skipped += 1
+        continue
+      }
+      if (listings.inRecycleBin.has(String(draft.id))) {
+        await transactionQuery('UPDATE multitable_attachments SET updated_at = now() WHERE id = $1', [draft.id])
         skipped += 1
         continue
       }
@@ -239,12 +246,14 @@ async function claimAttachmentBlobPurge(
 }
 
 /**
- * Deletes drafts (no record) past the retention time. A file a live record still lists is kept: deleting a row
- * unbinds its files (`record_id` ON DELETE SET NULL), while a copy of the row, or the row once restored, lists them.
+ * Deletes drafts (no record) past the retention time. A file a live record still lists is kept, and so is one a
+ * deleted row in the recycle bin lists: deleting a row unbinds its files (`record_id` ON DELETE SET NULL), while a
+ * copy of the row, or the row once restored, lists them.
  *
- * The drafts are taken oldest first, whether listed or not, and settled sheet by sheet (settleSheetDrafts). A
- * draft that is kept leaves the set, bound to a record or with a new `updated_at`, so a run never spends its
- * batch on the same kept drafts again. A sheet that fails is put off the same way and does not stop the others.
+ * The drafts are taken whether listed or not, the one not touched for longest first, and settled sheet by sheet
+ * (settleSheetDrafts). A draft that is kept leaves the set, bound to a record or with a new `updated_at`, so the
+ * kept drafts cannot hold the batch and every draft gets its turn. A sheet that fails is put off the same way and
+ * does not stop the others.
  */
 export async function cleanupOrphanMultitableAttachments(
   options: MultitableAttachmentCleanupOptions = {},
@@ -267,7 +276,7 @@ export async function cleanupOrphanMultitableAttachments(
           AND deleted_at IS NULL
           AND created_at < now() - make_interval(hours => $1)
           AND updated_at < now() - make_interval(hours => $1)
-        ORDER BY created_at ASC, id ASC
+        ORDER BY updated_at ASC, id ASC
         LIMIT $2`,
       [retentionHours, batchSize],
     )

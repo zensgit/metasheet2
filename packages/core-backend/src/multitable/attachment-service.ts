@@ -166,14 +166,19 @@ export type FindAttachmentListingsInput = {
   attachments: AttachmentListingTarget[]
   /** A record whose own list is not looked at. */
   exceptRecordId?: string | null
-  /** Lists stored as text are read only in a sheet of at most this many rows. Not given: in any sheet. */
+  /**
+   * Lists stored as text, and the recycle bin, are read only where the sheet has at most this many rows, and
+   * rows in the recycle bin. Not given: whatever their number.
+   */
   rowLimit?: number
 }
 
 export type AttachmentListings = {
   /** The live records that list each attachment. An attachment no record lists has no entry. */
   recordIds: Map<string, string[]>
-  /** False when the sheet has more rows than `rowLimit`: an attachment with no entry may be listed as text. */
+  /** The attachments no live record lists, but a deleted row in the recycle bin does: a restore lists them again. */
+  inRecycleBin: Set<string>
+  /** False when there were more rows than `rowLimit`: an attachment found nowhere may still be listed. */
   complete: boolean
 }
 
@@ -295,8 +300,9 @@ export function normalizeAttachmentIds(value: unknown): string[] {
 }
 
 /**
- * Above this many rows in its sheet, a removal does not read the sheet for attachment lists stored as text. It
- * leaves the file to the draft sweep, which reads the sheet once for all the drafts of it.
+ * Above this many rows in its sheet, or rows of it in the recycle bin, a removal does not read them for attachment
+ * lists it cannot find through an index. It leaves the file to the draft sweep, which reads them once for all the
+ * drafts of the sheet.
  */
 export const ATTACHMENT_LISTING_ROW_LIMIT = 5000
 
@@ -316,11 +322,16 @@ async function loadAttachmentFieldIds(query: AttachmentQueryFn, sheetId: string)
  * attachment with no field. A list stored as text (a JSON array or comma-separated ids in one string, legacy)
  * cannot be found that way. For the attachments still not found, the text cells of the attachment fields are read
  * in one pass over the sheet, and with `rowLimit` only in a sheet that small.
+ *
+ * A deleted row waits in the recycle bin (`meta_records_trash`) with its data, and a restore puts its list back.
+ * So for the attachments no live record lists, the rows of the sheet in the recycle bin are read as well, every
+ * deletion of a record when there are several: one pass, the same row limit. That table has no index on its data.
  */
 export async function findAttachmentListings(input: FindAttachmentListingsInput): Promise<AttachmentListings> {
   const { query, sheetId, attachments } = input
   const exceptRecordId = input.exceptRecordId ?? null
   const recordIds = new Map<string, string[]>()
+  const inRecycleBin = new Set<string>()
 
   for (const attachment of attachments) {
     // `[*]` also takes a bare id: the path is lax, so a value that is not an array counts as an array of one.
@@ -349,12 +360,13 @@ export async function findAttachmentListings(input: FindAttachmentListingsInput)
   }
 
   const notFound = attachments.filter((attachment) => !recordIds.has(attachment.id))
-  if (notFound.length === 0) return { recordIds, complete: true }
+  if (notFound.length === 0) return { recordIds, inRecycleBin, complete: true }
   if (input.rowLimit !== undefined) {
     const larger = await query('SELECT 1 FROM meta_records WHERE sheet_id = $1 OFFSET $2 LIMIT 1', [sheetId, input.rowLimit])
-    if (larger.rows.length > 0) return { recordIds, complete: false }
+    if (larger.rows.length > 0) return { recordIds, inRecycleBin, complete: false }
   }
 
+  // The fields a list of these attachments can be in: its own, or for one with no field every attachment field.
   const fieldIds = new Set<string>()
   for (const attachment of notFound) {
     if (attachment.fieldId) fieldIds.add(attachment.fieldId)
@@ -362,7 +374,12 @@ export async function findAttachmentListings(input: FindAttachmentListingsInput)
   if (notFound.some((attachment) => !attachment.fieldId)) {
     for (const fieldId of await loadAttachmentFieldIds(query, sheetId)) fieldIds.add(fieldId)
   }
-  if (fieldIds.size === 0) return { recordIds, complete: true }
+  if (fieldIds.size === 0) return { recordIds, inRecycleBin, complete: true }
+  const listedIn = (cell: unknown, fieldId: unknown): AttachmentListingTarget[] => {
+    const listed = new Set(normalizeAttachmentIds(cell))
+    return notFound.filter((attachment) =>
+      listed.has(attachment.id) && (!attachment.fieldId || attachment.fieldId === String(fieldId)))
+  }
 
   const textCells = await query(
     `SELECT r.id AS record_id, f.id AS field_id, r.data ->> f.id AS cell
@@ -374,15 +391,34 @@ export async function findAttachmentListings(input: FindAttachmentListingsInput)
     [sheetId, Array.from(fieldIds).sort(), exceptRecordId],
   )
   for (const cell of textCells.rows as Array<{ record_id: unknown; field_id: unknown; cell: unknown }>) {
-    const listed = new Set(normalizeAttachmentIds(cell.cell))
-    for (const attachment of notFound) {
-      if (!listed.has(attachment.id) || (attachment.fieldId && attachment.fieldId !== String(cell.field_id))) continue
+    for (const attachment of listedIn(cell.cell, cell.field_id)) {
       const listedBy = recordIds.get(attachment.id) ?? []
       if (!listedBy.includes(String(cell.record_id))) listedBy.push(String(cell.record_id))
       recordIds.set(attachment.id, listedBy)
     }
   }
-  return { recordIds, complete: true }
+
+  const unlisted = notFound.filter((attachment) => !recordIds.has(attachment.id))
+  if (unlisted.length === 0) return { recordIds, inRecycleBin, complete: true }
+  if (input.rowLimit !== undefined) {
+    const larger = await query('SELECT 1 FROM meta_records_trash WHERE sheet_id = $1 OFFSET $2 LIMIT 1', [sheetId, input.rowLimit])
+    if (larger.rows.length > 0) return { recordIds, inRecycleBin, complete: false }
+  }
+  // The cells that are an array with one of the ids in it, or text.
+  const binCells = await query(
+    `SELECT f.id AS field_id, t.data -> f.id AS cell
+     FROM meta_records_trash t
+     CROSS JOIN unnest($2::text[]) AS f(id)
+     WHERE t.sheet_id = $1
+       AND ((t.data -> f.id) ?| $3::text[] OR jsonb_typeof(t.data -> f.id) = 'string')`,
+    [sheetId, Array.from(fieldIds).sort(), unlisted.map((attachment) => attachment.id)],
+  )
+  for (const cell of binCells.rows as Array<{ field_id: unknown; cell: unknown }>) {
+    for (const attachment of listedIn(cell.cell, cell.field_id)) {
+      if (!recordIds.has(attachment.id)) inRecycleBin.add(attachment.id)
+    }
+  }
+  return { recordIds, inRecycleBin, complete: true }
 }
 
 function isImageMimeType(mimeType: string | null | undefined): boolean {
@@ -853,7 +889,9 @@ export async function softDeleteAttachmentRow(
  * Still listed elsewhere: the row is bound to one of the records that list it, unless its record still does.
  * Listed nowhere, but belonging to a record (or draft) the caller may not delete it from: the row becomes a
  * draft again and the draft sweep takes it. The same when the sheet is too large to be read here for lists
- * stored as text (ATTACHMENT_LISTING_ROW_LIMIT): the sweep reads it, and deletes the file or binds it.
+ * stored as text (ATTACHMENT_LISTING_ROW_LIMIT): the sweep reads it, and deletes the file or binds it. And the
+ * same when only a deleted row in the recycle bin lists the file: the sweep keeps such a draft, and a restore of
+ * the row finds its file.
  */
 export async function removeAttachmentIfUnlisted(input: RemoveAttachmentIfUnlistedInput): Promise<boolean> {
   const { query, attachmentId, recordId, stripped, deletableOwnerIds } = input
@@ -885,7 +923,7 @@ export async function removeAttachmentIfUnlisted(input: RemoveAttachmentIfUnlist
   }
 
   const mayDelete = deletableOwnerIds.includes(row.recordId)
-  if (mayDelete && listings.complete) {
+  if (mayDelete && listings.complete && !listings.inRecycleBin.has(attachmentId)) {
     await softDeleteAttachmentRow({ query, attachmentId })
     return true
   }
