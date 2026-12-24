@@ -318,6 +318,19 @@ export function groupManualRowParentOptions(raw: unknown, ownCode?: unknown): Ma
 }
 
 /**
+ * The 父组件名称 for a new child of a PLM `component` (its own 图号 + 名称). The component's row keeps only the first segment
+ * of its PLM name and its PLM children carry the unsplit text, so the candidates' name for this 图号 is used and both kinds
+ * of children agree (ADR §12.2). The component's own name stays when there is no such parent, when its names differ, or
+ * when the name found does not begin with the component's own: different parts can share a 图号.
+ */
+export function manualChildParentName(raw: unknown, component: ManualRowDestination): string | null {
+  const names = new Set(groupManualRowParentOptions(raw).parents
+    .filter((option) => option.code === component.code && !option.parentId).map((option) => option.name))
+  const [name] = names
+  return names.size === 1 && name?.startsWith(`${component.name ?? ''} `) ? name : component.name
+}
+
+/**
  * A choice in the 「父组件」 picker:
  *   none — 不挂父组件 (新增) / 移出父组件 (修改): both columns empty;
  *   pick — an entry of the candidates, saved exactly as returned (never trimmed);

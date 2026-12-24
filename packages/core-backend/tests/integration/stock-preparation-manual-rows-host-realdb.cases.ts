@@ -58,7 +58,8 @@
  *             row policy denies), with ONE answer for every guess and every `expectedVersion`; nothing is written.
  *   MR3-RD-13 the demand date of a manual row under a PLM component whose name has a space: a copied PLM child and a row
  *             added with the picker's entry carry the unsplit name and are dated like the PLM child, with and without the
- *             sheet's parent setting.
+ *             sheet's parent setting. So is a row added by 「在此组件下新增子件」: the pair is the web's own choice from this
+ *             route's candidates (utils/manual-rows.ts manualChildParentName).
  * Values-free: every id is synthetic and per-run.
  */
 import { createRequire } from 'module'
@@ -76,6 +77,7 @@ import { poolManager } from '../../src/integration/db/connection-pool'
 import type { LoadedPlugin } from '../../src/core/plugin-loader'
 import type { PluginContext } from '../../src/types/plugin'
 import { univerMetaRouter } from '../../src/routes/univer-meta'
+import { manualChildParentName } from '../../../../apps/web/src/multitable/utils/manual-rows'
 import { usePinnedServer } from '../utils/pinned-server'
 
 const require = createRequire(import.meta.url)
@@ -1484,9 +1486,10 @@ export function defineStockPreparationManualRowsHostRealDbCases(): void {
       const [plmParent, plmChild] = ['p', 'c'].map(suffix => `rec_mrp1_us_${suffix}_${TOKEN}`)
       const code = 'SYN-US'
       const full = 'MOTOR Y2-90  B5 '
+      const own: string = splitNameAndSpec(full).componentName
       const plmRow = (path: string[], cells: Record<string, unknown>) => ({ projectNo: stack.projectNo, idempotencyKey: JSON.stringify({ path }),
         componentSourceId: path.at(-1), path: JSON.stringify(path), totalQuantity: 1, active: true, ...cells })
-      await insertRow(stack, plmParent, plmRow(['A', 'P'], { componentCode: code, componentName: splitNameAndSpec(full).componentName, demandDate: '2027-03-31' }), null)
+      await insertRow(stack, plmParent, plmRow(['A', 'P'], { componentCode: code, componentName: own, demandDate: '2027-03-31' }), null)
       await insertRow(stack, plmChild, plmRow(['A', 'P', 'C'], { componentName: 'Bearing', parentComponentCode: code, parentComponentName: full, leadTimeDays: 5 }), null)
       const dated = async (id: string) => {
         const res = await http().post(`/api/multitable/sheets/${stack.sheetId}/stock-prep-effective-demand-dates`).send({ recordIds: [id] })
@@ -1507,6 +1510,11 @@ export function defineStockPreparationManualRowsHostRealDbCases(): void {
           const offered = (await options(stack, { q: code, limit: '50' })).body.data
           expect(offered.items[0]).toMatchObject({ code, name: full, kind: 'parent' })
           expect(await dated(await add(offered.items[0].name))).toEqual(calculated)
+          // 「在此组件下新增子件」 on the PLM component's row, after the candidates answered and before
+          const childName = manualChildParentName(offered, { code, name: own })
+          expect(childName).toBe(full)
+          expect(await dated(await add(childName))).toEqual(calculated)
+          expect(await dated(await add(own))).toEqual(calculated)
           expect(await dated(await add('MOTOR Y2-100'))).toEqual([[null, 'needs_review']])
         }
       } finally {
