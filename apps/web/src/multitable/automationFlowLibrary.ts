@@ -12,6 +12,7 @@
 // 「即将开放」 entries are static labels — they are NOT action types and never reach AutomationActionType.
 
 import type { AutomationActionType } from './types'
+import { CALL_CONNECTION_ACTION_TYPE } from './callConnectionAuthoring'
 import { FWB_ACTION_TYPE } from './fwbRuleAuthoring'
 import { RUN_INTEGRATION_JOB_ACTION_TYPE, RUN_INTEGRATION_JOB_TRIGGER_TYPE } from './runIntegrationJobAuthoring'
 import { INTEGRATION_RUN_FINISHED_TRIGGER_TYPE } from './integrationRunFinishedAuthoring'
@@ -46,6 +47,7 @@ const DESCRIPTION_KEYS: Readonly<Partial<Record<string, AutomationLabelKey>>> = 
   start_approval: 'editor.libraryDescStartApproval',
   write_approval_form_values: 'editor.libraryDescFwb',
   run_integration_job: 'editor.libraryDescRunIntegrationJob',
+  call_connection: 'editor.libraryDescCallConnection',
 })
 
 export interface FlowLibraryEntry {
@@ -132,6 +134,8 @@ export interface FlowLibraryLockContext {
   fwb: { flagOn: boolean; triggerType: string; outcomes: readonly string[] }
   /** The inputs isRunIntegrationJobSelectable already reads, with the count INCLUDING the new row. */
   runIntegrationJob: { switchOn: boolean; triggerType: string; actionCount: number }
+  /** The inputs isCallConnectionSelectable already reads for a row that would be appended. */
+  callConnection: { switchOn: boolean; triggerType: string; blockedBySuspending: boolean }
 }
 
 /**
@@ -154,6 +158,14 @@ export function flowLibraryLockReason(type: AutomationActionType, ctx: FlowLibra
     if (!ctx.runIntegrationJob.switchOn) return automationLabel('editor.libraryLockRunJobSwitchOff', isZh)
     if (ctx.runIntegrationJob.triggerType !== RUN_INTEGRATION_JOB_TRIGGER_TYPE) return automationLabel('editor.libraryLockRunJobTrigger', isZh)
     return automationLabel('editor.libraryLockRunJobSole', isZh)
+  }
+  if (type === CALL_CONNECTION_ACTION_TYPE) {
+    if (!ctx.callConnection.switchOn) return automationLabel('editor.libraryLockCallConnectionSwitchOff', isZh)
+    if (ctx.callConnection.triggerType !== 'schedule.cron' && ctx.callConnection.triggerType !== 'schedule.interval') {
+      return automationLabel('editor.libraryLockCallConnectionTrigger', isZh)
+    }
+    if (ctx.callConnection.blockedBySuspending) return automationLabel('editor.libraryLockCallConnectionSuspending', isZh)
+    return automationLabel('editor.libraryLockUnavailable', isZh)
   }
   return automationLabel('editor.libraryLockUnavailable', isZh)
 }
