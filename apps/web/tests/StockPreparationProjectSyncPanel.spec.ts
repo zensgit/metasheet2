@@ -1087,8 +1087,8 @@ describe('StockPreparationProjectSyncPanel', () => {
     expect(archive.textContent).not.toContain('之前已经存过了')
     expect(archive.textContent).toContain('没说清')
     // The next step names a page that exists: the snapshot page this line used to name was retired on 2026-12-24.
-    expect(archive.textContent).toContain('导入本身不受影响')
-    expect(archive.textContent).toContain('「按批次查看」')
+    expect(archive.querySelector('[data-testid="stock-prep-project-sync-step-next"]')?.textContent?.trim())
+      .toBe('导入本身不受影响。「按批次查看」里没列出,不代表没有存。')
     expect(archive.textContent).not.toContain('BOM 快照批次与差异')
     expect(root.querySelector('[data-testid="stock-prep-project-sync-open-project-batches"]')).toBeNull()
     // Nothing here leads to the older snapshot page: no button, under any test id or label.
@@ -1104,7 +1104,7 @@ describe('StockPreparationProjectSyncPanel', () => {
     const archive = root.querySelector('[data-step="archive"]') as HTMLElement
     expect(archive.textContent).toContain('已经存了一份')
     expect(archive.querySelector('[data-testid="stock-prep-project-sync-step-next"]')?.textContent?.trim())
-      .toBe('项目有自己的备料表时，可在「项目备料」点「按批次查看」逐批核对。')
+      .toBe('存档已保留。项目有自己的备料表、且这一批有接收记录时,可在「项目备料」点「按批次查看」;否则目前没有页面可以查看。')
     expect(root.textContent).not.toContain('BOM 快照批次与差异')
     expect(root.querySelector('[data-testid="stock-prep-project-sync-open-project-batches"]')).toBeNull()
   })

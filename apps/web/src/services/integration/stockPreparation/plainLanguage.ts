@@ -4210,8 +4210,8 @@ export const STOCK_PREP_SYNC_REASON_PLAIN: Record<string, StockPrepPlainEntry> =
   BATCH_ARCHIVED: Object.freeze({
     zh: '这次的样子已经存了一份',
     en: 'A copy of what this sync saw has been kept',
-    zhNext: '到「BOM 快照批次与差异」可以拿它和上一份比。',
-    enNext: 'Compare it with the previous one on the snapshot-batch and diff tab.',
+    zhNext: '存档已保留。项目有自己的备料表、且这一批有接收记录时,可在「项目备料」点「按批次查看」;否则目前没有页面可以查看。',
+    enNext: 'The copy is kept. If the project has its own prep sheet and this batch has an intake record, use “View by batch” on Project Board; otherwise no page shows it at present.',
   }),
   BATCH_ALREADY_ARCHIVED: Object.freeze({
     zh: '这一批之前已经存过了,没有重复存',
@@ -4220,8 +4220,8 @@ export const STOCK_PREP_SYNC_REASON_PLAIN: Record<string, StockPrepPlainEntry> =
   BATCH_ARCHIVE_OUTCOME_UNKNOWN: Object.freeze({
     zh: '存档这一步跑完了,但服务器没说清这批是新存的还是原本就有',
     en: 'The archive step finished, but the server did not say whether this batch is new or was already there',
-    zhNext: '到「BOM 快照批次与差异」看一眼就知道;导入本身不受影响。',
-    enNext: 'The snapshot-batch and diff tab shows which; the import itself is unaffected.',
+    zhNext: '导入本身不受影响。「按批次查看」里没列出,不代表没有存。',
+    enNext: 'The import itself is unaffected. A batch missing from “View by batch” may still have been kept.',
   }),
   BATCH_ARCHIVE_DISABLED: Object.freeze({
     zh: '这套部署没有开启批次存档',

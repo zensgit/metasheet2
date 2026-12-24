@@ -1958,19 +1958,6 @@ function reasonNext(result: StockPreparationProjectSyncStepResult): string {
       ? bi('本次原始接收可按批次查看。', 'The original intake for this run can be viewed by batch.')
       : bi('请在「按批次查看」核对本次原始接收是否已列出。', 'Use “View by batch” to check whether the original intake for this run is listed.')
   }
-  // The shared wording names the snapshot page retired on 2026-12-24; name the page that has the batches now.
-  if (result.reason === 'BATCH_ARCHIVED') {
-    return bi(
-      '项目有自己的备料表时，可在「项目备料」点「按批次查看」逐批核对。',
-      'If the project has its own prep sheet, use “View by batch” on Project Board to compare batches.',
-    )
-  }
-  if (result.reason === 'BATCH_ARCHIVE_OUTCOME_UNKNOWN') {
-    return bi(
-      '导入本身不受影响。项目有自己的备料表时，可在「项目备料」点「按批次查看」确认。',
-      'The import itself is unaffected. If the project has its own prep sheet, use “View by batch” on Project Board to check.',
-    )
-  }
   if (sharedRecreated.value && result.reason === 'WRITE_NOT_CONFIRMED') return ''
   const pullBatch = stockPrepPullBatchStepPlain(result)
   if (pullBatch) return bi(pullBatch.zhNext ?? '', pullBatch.enNext ?? '')

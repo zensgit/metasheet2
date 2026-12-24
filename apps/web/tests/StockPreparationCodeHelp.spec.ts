@@ -20,6 +20,7 @@ import { createApp, nextTick, ref, type App as VueApp, type Component } from 'vu
 //      call it a 抽屉), and collapsing does not remove a single row from the DOM.
 //   H6 诚实空态: the empty state carries a `data-empty-state` value (G2) and says "not in this
 //      reference", never "no such code" (G4).
+//   H7 已下线页面: no entry sends the reader to a page that is no longer in the menu.
 
 const h = vi.hoisted(() => ({ locale: 'zh-CN' as string }))
 
@@ -229,6 +230,25 @@ describe('BOM备料 错误码对照抽屉 (P1-6)', () => {
 
     // The intro/search placeholder/count line switch too — not just the row content.
     expect(enRoot.querySelector('[data-testid="stock-prep-code-help-intro"]')?.textContent).not.toContain('对照')
+  })
+
+  // ---------------------------------------------------------------------------
+  // H7 — 已下线页面
+  // ---------------------------------------------------------------------------
+
+  it('H7: no entry names a page retired on 2026-12-24, in either language', () => {
+    // The labels those four pages carried in the menu, plus the short English name the archive entries used.
+    const retired = [
+      '项目工作台', 'Project Workspace',
+      'BOM 快照批次与差异', 'BOM Snapshot Batch & Diff', 'snapshot-batch and diff',
+      '物料映射确认', 'Material Mapping Confirm',
+      '单位换算确认', 'Unit Conversion Confirm',
+    ].map((name) => name.toLowerCase())
+    const named = stockPrepCodeHelpEntries().flatMap((entry) => {
+      const text = [entry.zh, entry.zhNext, entry.en, entry.enNext].join('\n').toLowerCase()
+      return retired.filter((name) => text.includes(name)).map((name) => `${entry.group}:${entry.code} -> ${name}`)
+    })
+    expect(named).toEqual([])
   })
 
   // ---------------------------------------------------------------------------
