@@ -254,8 +254,26 @@ describe('meta-automation-labels', () => {
 
     expect(automationTestRunSucceeded(' (32 ms)', false)).toBe('Test run succeeded (32 ms).')
     expect(automationTestRunSucceeded('', true)).toBe('测试运行成功。')
+    expect(automationTestRunSucceeded(' (32 ms)', false, true)).toBe('Test run succeeded (32 ms). External-connection reads and conversions were simulated; no external data was read. Use "Preview" to see real data.')
+    expect(automationTestRunSucceeded('', true, true)).toBe('测试运行成功。其中的读取外部连接和转换步骤只是模拟，没有真正读取外部数据；想看真实数据，请用「开始预览」。')
     expect(automationTestRunSkipped(' (4 ms)', false)).toBe('Test run skipped (4 ms).')
     expect(automationTestRunSkipped('', true)).toBe('测试运行已跳过。')
+  })
+
+  it('explains the limits of continuing after a failed read', () => {
+    for (const key of ['callConnection.continueOnErrorNote', 'conditionBranch.continueNote'] as const) {
+      expect(automationLabel(key, true)).toContain('连接被停用、取消共享或正忙时，规则仍会停下')
+      expect(automationLabel(key, false)).toContain('The rule still stops when a connection is disabled, unshared or busy')
+    }
+  })
+
+  it('describes branch reads and conversions only in the switched-on hint variants', () => {
+    expect(automationLabel('conditionBranch.hint', true)).not.toContain('当前还可读取')
+    expect(automationLabel('conditionBranch.hint', true)).not.toContain('v1')
+    expect(automationLabel('conditionBranch.hintRead', true)).toContain('当前还可读取外部连接')
+    expect(automationLabel('conditionBranch.hintRead', true)).toContain('开启「步骤结果」后可转换数据')
+    expect(automationLabel('conditionBranch.hintReadAndTransform', true)).toContain('当前还可读取外部连接和转换数据')
+    expect(automationLabel('conditionBranch.hintReadAndTransform', false)).toContain('can also read an external connection and convert data')
   })
 
   it('localizes DingTalk shared chrome helpers with raw fallbacks', () => {

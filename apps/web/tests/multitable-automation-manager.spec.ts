@@ -367,6 +367,21 @@ describe('MetaAutomationManager', () => {
     expect(text).not.toMatch(/schedule|call_connection|transform_records/)
   })
 
+  it('describes a condition branch with its localized action name', async () => {
+    useLocale().setLocale('zh-CN')
+    const config = { branches: [{ key: 'few', conditions: { conjunction: 'AND', conditions: [] }, actions: [] }] }
+    const { client } = mockClient([fakeRule({
+      actionType: 'condition_branch',
+      actionConfig: config,
+      actions: [{ type: 'condition_branch', config }],
+    })])
+    const { container } = mount({ visible: true, sheetId: 'sheet_1', fields, views, client })
+    await flushPromises()
+    const text = container.querySelector('.meta-automation__card-desc')?.textContent ?? ''
+    expect(text).toContain('条件分支')
+    expect(text).not.toContain('condition_branch')
+  })
+
   it('renders rule list when visible', async () => {
     const { client } = mockClient([fakeRule()])
     const { container } = mount({ visible: true, sheetId: 'sheet_1', fields, views, client })
@@ -2901,6 +2916,50 @@ describe('MetaAutomationManager', () => {
     expect(error?.textContent).toContain('Person delivery query failed')
     expect(document.querySelector('[data-person-delivery-id="dpd_1"]')).toBeNull()
     expect(document.querySelector('.meta-person-delivery [data-empty="true"]')).toBeNull()
+  })
+
+  async function successfulTestStatus(rule: AutomationRule): Promise<string> {
+    vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as never)
+    const { client } = mockClient([rule], {
+      testExecution: {
+        id: 'exec_1', ruleId: rule.id, status: 'success', triggeredBy: 'manual_test',
+        triggeredAt: '2026-12-25T00:00:00.000Z', duration: 32, steps: [],
+      },
+    })
+    const { container } = mount({ visible: true, sheetId: 'sheet_1', fields, views, client })
+    await flushPromises()
+    ;(container.querySelector('[data-automation-edit="true"]') as HTMLButtonElement).click()
+    await flushPromises()
+    ;(container.querySelector('[data-action="test"]') as HTMLButtonElement).click()
+    await flushPromises()
+    return container.querySelector('[data-automation-test-status="rule_1"]')?.textContent?.trim() ?? ''
+  }
+
+  it('keeps the successful test-run sentence byte-identical without read or conversion steps', async () => {
+    expect(await successfulTestStatus(fakeRule())).toBe('Test run succeeded (32 ms).')
+  })
+
+  it('explains simulated top-level reads and names the real preview button', async () => {
+    const text = await successfulTestStatus(fakeRule({
+      triggerType: 'schedule.cron',
+      actionType: 'call_connection',
+      actionConfig: {},
+      actions: [{ type: 'call_connection', config: {} }],
+    }))
+    expect(text).toBe('Test run succeeded (32 ms). External-connection reads and conversions were simulated; no external data was read. Use "Preview" to see real data.')
+  })
+
+  it('zh: detects a conversion nested in a condition branch', async () => {
+    useLocale().setLocale('zh-CN')
+    const config = {
+      branches: [{ key: 'few', conditions: { conjunction: 'AND', conditions: [] }, actions: [{ type: 'transform_records' as const, config: {} }] }],
+    }
+    const text = await successfulTestStatus(fakeRule({
+      actionType: 'condition_branch',
+      actionConfig: config,
+      actions: [{ type: 'condition_branch', config }],
+    }))
+    expect(text).toBe('测试运行成功 (32 ms)。其中的读取外部连接和转换步骤只是模拟，没有真正读取外部数据；想看真实数据，请用「开始预览」。')
   })
 
   it('shows a generic running status for non-DingTalk automation test runs', async () => {

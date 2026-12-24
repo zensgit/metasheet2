@@ -1591,7 +1591,7 @@
                 {{ automationLabel('conditionBranch.readOnly', isZh) }}
               </div>
               <template v-else>
-                <div class="meta-rule-editor__hint">{{ automationLabel('conditionBranch.hint', isZh) }}</div>
+                <div class="meta-rule-editor__hint">{{ automationLabel(conditionBranchHintKey, isZh) }}</div>
                 <div v-for="(branch, bIdx) in action.config.branches" :key="bIdx" class="meta-rule-editor__branch" :data-branch-index="bIdx">
                   <div class="meta-rule-editor__branch-header">
                     <el-input v-model="branch.key" class="meta-rule-editor__input--sm" :placeholder="automationLabel('conditionBranch.key', isZh)" data-field="branch-key" />
@@ -3841,6 +3841,11 @@ function draftFromTemplateSeed(seed: AutomationRuleTemplateSeed): Draft {
 }
 
 const draft = ref<Draft>(emptyDraft())
+const conditionBranchHintKey = computed<AutomationLabelKey>(() => {
+  const readTrigger = draft.value.triggerType === 'schedule.cron' || draft.value.triggerType === 'schedule.interval'
+  if (!branchStepsEnabled.value || !callConnectionEnabled.value || !readTrigger) return 'conditionBranch.hint'
+  return stepOutputsEnabled.value ? 'conditionBranch.hintReadAndTransform' : 'conditionBranch.hintRead'
+})
 // B1-07: serialized snapshot taken when the editor opens — the dirty check for close-path
 // discard protection. JSON.stringify is stable here: the draft is rebuilt from the same
 // builders on every open, so key order is deterministic.
