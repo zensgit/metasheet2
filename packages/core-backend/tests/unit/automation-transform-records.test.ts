@@ -12,6 +12,7 @@ import {
   TRANSFORM_FUNCTION_ARGS,
   transformRows,
   transformSourceColumns,
+  transformTooLarge,
   type TransformRecordFn,
   type TransformRecordsConfig,
 } from '../../src/multitable/automation-transform-records'
@@ -66,6 +67,23 @@ describe('the functions, through the real engine', () => {
     expect(result).toEqual({ ok: false, failedRows: [2, 4], failedFields: ['n'] })
   })
 
+  it('turns a negative zero into zero, which a later step can use', () => {
+    expect(transformRows([{ a: '-0.00' }], parse([{ sourceField: 'a', targetField: 'b', transform: [{ fn: 'toNumber' }] }]), engine)).toStrictEqual({ ok: true, rows: [{ b: 0 }] })
+  })
+
+  it.each<[string, unknown[], Json, boolean]>([
+    ['one long cell repeated in one concat', [{ targetField: 'b', transform: [{ fn: 'concat', args: { fields: Array(200).fill('a') } }] }], { a: 'x'.repeat(100_000) }, true],
+    ['a concat that grows on itself', [{ sourceField: 'a', targetField: 'b', transform: Array(8).fill({ fn: 'concat', args: { fields: Array(5).fill('a') } }) }], { a: 'x'.repeat(100_000) }, true],
+    ['long constants', Array.from({ length: 64 }, (_, i) => ({ targetField: `b${i}`, transform: Array(8).fill({ fn: 'concat', args: { values: Array(200).fill('x'.repeat(1000)) } }) })), {}, true],
+    ['a long separator', Array.from({ length: 64 }, (_, i) => ({ targetField: `b${i}`, transform: Array(8).fill({ fn: 'concat', args: { separator: 'x'.repeat(1000), fields: Array(200).fill('a') } }) })), { a: '1' }, true],
+    ['many copies of a long cell', Array.from({ length: 64 }, (_, i) => ({ sourceField: 'a', targetField: `b${i}` })), { a: 'x'.repeat(1_000_000) }, true],
+    ['a full-size cell through all eight functions', [{ sourceField: 'a', targetField: 'b', transform: Array(8).fill({ fn: 'trim' }) }], { a: 'x'.repeat(1024 * 1024) }, false],
+    ['a long separator between blanks', Array.from({ length: 64 }, (_, i) => ({ targetField: `b${i}`, transform: Array(8).fill({ fn: 'concat', args: { separator: 'x'.repeat(1000), fields: Array(200).fill('a') } }) })), { a: ' ' }, false],
+    ['ordinary rows', [{ sourceField: 'a', targetField: 'b', transform: [{ fn: 'concat', args: { fields: ['c'], separator: ' / ' } }] }], { a: 'x', c: 'y' }, false],
+  ])('knows from the lengths alone whether the work is too large: %s', (_name, mappings, row, expected) => {
+    expect(transformTooLarge([row], parse(mappings))).toBe(expected)
+  })
+
   it('hands the engine rows without a prototype', () => {
     const seen: unknown[] = []
     transformRows([{ a: 1 }], parse([{ sourceField: 'a', targetField: 'b' }]), (row) => { seen.push(Object.getPrototypeOf(row)); return { ok: true, value: {}, errors: [] } })
@@ -80,7 +98,7 @@ describe('the closed config', () => {
     ['an unknown key', raw([{ sourceField: 'a', targetField: 'b' }], { url: 'x' }), '.url is not an accepted key'],
     ['no name', raw([{ sourceField: 'a', targetField: 'b' }], { stepKey: undefined }), '.stepKey'],
     ['no source', raw([{ sourceField: 'a', targetField: 'b' }], { source: {} }), '.source must be'],
-    ['a source with more', raw([{ sourceField: 'a', targetField: 'b' }], { source: { fromStep: 'list', withRow: true } }), '.source must be'],
+    ['a source with more', raw([{ sourceField: 'a', targetField: 'b' }], { source: { fromStep: 'list', withRow: 1 } }), '.source must be'],
     ['another dialect', { ...raw([]), mapping: { dialect: 'js', fieldMappings: [{ sourceField: 'a', targetField: 'b' }] } }, '.mapping must be'],
     ['no mapping', raw([]), '1 to 64'],
     ['65 mappings', raw(Array.from({ length: 65 }, (_, i) => ({ sourceField: 'a', targetField: `c${i}` }))), '1 to 64'],

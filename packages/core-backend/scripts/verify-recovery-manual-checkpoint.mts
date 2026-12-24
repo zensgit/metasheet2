@@ -29,6 +29,7 @@ const bootstrap = require('../src/multitable/recovery-archive-section-bootstrap.
 const vectors = require('../src/multitable/recovery-archive-source-vector.ts') as typeof import('../src/multitable/recovery-archive-source-vector')
 const checkpoints = require('../src/multitable/recovery-archive-section-checkpoint.ts') as typeof import('../src/multitable/recovery-archive-section-checkpoint')
 const migration = require('../src/db/migrations/zzzz20260918120000_add_recovery_archive_section_checkpoints.ts') as typeof import('../src/db/migrations/zzzz20260918120000_add_recovery_archive_section_checkpoints')
+const claimScopeMigration = require('../src/db/migrations/zzzz20261224121000_stock_prep_archive_claim_scope.ts') as typeof import('../src/db/migrations/zzzz20261224121000_stock_prep_archive_claim_scope')
 assert.equal(process.env.NODE_ENV, 'test', 'SYNTHETIC_TEST_MODE_REQUIRED')
 const repo = fileURLToPath(new URL('../../../', import.meta.url))
 const adminUrl = new URL(process.env.TM_MANUAL_TEST_ADMIN_URL ?? 'http://invalid')
@@ -212,6 +213,9 @@ try {
       await manualRequestMigration.up(tx)
     }), { message: 'RECOVERY_ARCHIVE_MANUAL_REQUEST_SCHEMA_DRIFT' })
   }
+  // The claim scope is the last amendment of meta_recovery_archives and must come off first: the older
+  // migrations replayed below audit the original claim trigger. It goes back on after the last replay.
+  await db.transaction().execute(claimScopeMigration.down)
   for (const operation of [migration.up, migration.down, migration.down, migration.up, migration.up]) {
     await db.transaction().execute(operation)
   }
@@ -517,6 +521,7 @@ try {
       { message: 'RECOVERY_ARCHIVE_PREPARED_CAPTURE_OWNER_UNAVAILABLE' })
   }
   await db.transaction().execute(preparedMigration.up)
+  await db.transaction().execute(claimScopeMigration.up)
   console.log('PASS: immutable prepared bytes persist across connections; exact retry/conflict; expired owner/fence/transaction guards; drift and nonempty down refused')
   // A presealed fixture exercises continuation, not custody/nonce issuance or source capture.
   const uploadPlan = await transaction(() => claim('section_checkpoint', 's', true))
