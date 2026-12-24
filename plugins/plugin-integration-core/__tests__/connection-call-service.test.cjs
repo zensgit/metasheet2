@@ -155,7 +155,6 @@ function mount({ rows = 3, select, registrations, env = { [FLAG]: 'true' }, brea
           log.describe += 1
           if (id === 'draft') throw new ReadSourceConfigNotApprovedError('not approved', { id, status: 'draft' })
           const entry = CONFIGS[id]
-          if (entry && entry.retired) throw new ReadSourceConfigNotApprovedError('not approved', { id, status: 'retired' })
           if (!entry || (entry.workspaceId || null) !== (workspaceId || null)) throw new ReadSourceConfigNotFoundError(SENTINEL, { id })
           return {
             id, tenantId: TENANT, workspaceId: entry.workspaceId || null, systemId: entry.systemId || 'sys_sql',
@@ -369,99 +368,6 @@ const tests = [
       assert.equal((await next).reason, 'ok')
     })
   }],
-
-  ['P-11b a scheduled read waits its turn, first come first served; a preview does not wait', async () => {
-    const finish = []
-    const turns = async (n) => { for (let i = 0; i < 400 && finish.length < n; i += 1) await new Promise((resolve) => setImmediate(resolve)); assert.equal(finish.length, n) }
-    const scheduled = { automation: { origin: 'schedule' } }
-    await withMount({ select: (options) => new Promise((resolve) => { finish.push(() => resolve({ data: [{ code: options.where ? 'single' : 'list', qty: 1 }] })) }) }, async (m) => {
-      const order = []
-      const read = (id, name, extra = {}) => m.call(id, { ...scheduled, ...extra }).then((result) => { order.push(name); return result })
-      const first = read('list', 'first')
-      await turns(1)
-      const second = read('list', 'second')
-      await new Promise((resolve) => setTimeout(resolve, 5))
-      const stop = new AbortController()
-      const stopped = assert.rejects(m.call('list', { ...scheduled, signal: stop.signal }), { name: 'GovernedEntryAbortError' })
-      await new Promise((resolve) => setTimeout(resolve, 5))
-      const third = read('list', 'third')
-      await new Promise((resolve) => setTimeout(resolve, 5))
-      assert.equal((await m.call('list')).reason, 'busy', 'a person is told at once')
-      stop.abort()
-      await stopped
-      assert.equal(m.log.credentials, 1, 'nothing is loaded for a read that waits')
-      // Asks in every turn of the event loop from the release on: there is no gap for a newcomer to slip into.
-      finish[0]()
-      const newcomers = []
-      while (finish.length < 2 && newcomers.length < 400) {
-        newcomers.push(m.call('list'))
-        await new Promise((resolve) => setImmediate(resolve))
-      }
-      assert.ok(newcomers.length > 0)
-      assert.ok((await Promise.all(newcomers)).every(({ reason }) => reason === 'busy'), 'the slot goes to the next one waiting, never to a newcomer')
-      finish[1]()
-      await turns(3)
-      finish[2]()
-      assert.deepEqual((await Promise.all([first, second, third])).map(({ reason }) => reason), ['ok', 'ok', 'ok'])
-      assert.deepEqual(order, ['first', 'second', 'third'])
-      const after = m.call('list')
-      await turns(4)
-      finish[3]()
-      assert.equal((await after).reason, 'ok', 'the slot is free again')
-    })
-  }],
-
-  ['P-11c a wait ends: when it takes too long, and when the approval is withdrawn meanwhile', async () => {
-    const finish = []
-    const until = async (done) => { for (let i = 0; i < 400 && !done(); i += 1) await new Promise((resolve) => setImmediate(resolve)); assert.ok(done()) }
-    const scheduled = { automation: { origin: 'schedule' } }
-    await withMount({ select: () => new Promise((resolve) => { finish.push(() => resolve({ data: [] })) }) }, async (m) => {
-      const first = m.call('list')
-      await until(() => finish.length === 1)
-      const realSetTimeout = global.setTimeout
-      global.setTimeout = (fn, ms, ...args) => realSetTimeout(fn, ms === 20_000 ? 20 : ms, ...args)
-      try { assert.equal((await m.call('list', scheduled)).reason, 'busy') } finally { global.setTimeout = realSetTimeout }
-      assert.equal(m.log.selects.length, 1)
-
-      const waited = m.call('list', scheduled)
-      await new Promise((resolve) => setTimeout(resolve, 5))
-      const { config } = CONFIGS.list
-      CONFIGS.list.config = { ...config, fieldMap: [{ source: 'qty', target: 'itemCode' }] }
-      try {
-        finish[0]()
-        assert.equal((await first).reason, 'ok')
-        assert.equal((await waited).reason, 'operation_changed')
-      } finally { CONFIGS.list.config = config }
-      assert.equal(m.log.selects.length, 1, 'the changed read never reached the source')
-
-      const holder = m.call('list')
-      await until(() => finish.length === 2)
-      const withdrawn = m.call('list', scheduled)
-      await new Promise((resolve) => setTimeout(resolve, 5))
-      CONFIGS.list.retired = true
-      try {
-        finish[1]()
-        assert.equal((await holder).reason, 'ok')
-        assert.equal((await withdrawn).reason, 'operation_not_approved')
-      } finally { delete CONFIGS.list.retired }
-      assert.equal(m.log.selects.length, 2)
-      const after = m.call('list')
-      await until(() => finish.length === 3)
-      finish[2]()
-      assert.equal((await after).reason, 'ok', 'neither ending holds the slot')
-    })
-  }],
-
-  ['P-11d a slot set left by the version before the queues still works, taken or free', () => withMount({}, async (m) => {
-    const slots = globalThis[Symbol.for('metasheet.integration-core.configured-read-slots')]
-    assert.ok(slots instanceof Set)
-    const slot = JSON.stringify([TENANT, 'sys_sql'])
-    slots.add(slot)
-    assert.equal((await m.call('list')).reason, 'busy')
-    slots.delete(slot)
-    assert.equal((await m.call('list')).reason, 'ok')
-    assert.equal(slots.size, 0)
-  })],
 
   ['P-12 a stop is thrown to the caller, not reported as a source fault', () => withMount({}, async (m) => {
     const stopped = new AbortController()

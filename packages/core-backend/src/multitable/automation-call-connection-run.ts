@@ -51,8 +51,9 @@ import type { ManualRowsQueryFn } from './stock-preparation-manual-rows-gate'
 
 /** The configured read's own 5 s limit, plus 25 s for the checks and the connection around it. Covers the whole step. */
 export const CALL_CONNECTION_STEP_TIMEOUT_MS = 30_000
-/** An admission older than this is asked for again before the read is sent: the read may have waited for its turn. */
-const ADMISSION_FRESH_MS = 1_000
+/** How long, and how often, a scheduled step asks again while another read of the connection is running. */
+const BUSY_WAIT_MS = 20_000
+const BUSY_RETRY_MS = 1_000
 
 export interface CallConnectionRunInput {
   config: unknown
@@ -153,7 +154,7 @@ export async function runCallConnectionStep(input: CallConnectionRunInput, deps:
     ...(extra.errorClass !== undefined ? { errorClass: extra.errorClass } : {}),
   })
   try {
-    return settle('ok', { counts: await withinTimeLimit(deps, (limit) => readAndPublish(input, deps, limit)) })
+    return settle('ok', { counts: await withinTimeLimit(deps, (limit) => readWhenFree(input, deps, limit)) })
   } catch (error) {
     // Anything not refused by name below is a fault around the read; its text may hold values and is dropped.
     return error instanceof Stop ? settle(error.reason, error.extra) : settle('source_error')
@@ -251,7 +252,7 @@ async function admitRead(input: CallConnectionRunInput, deps: CallConnectionRunD
     if (reason) throw new Stop(reason)
   }
 
-  return { config, position, port, context, store, published, ownerId: share?.ownerId }
+  return { config, position, port, context, store, published }
 }
 
 /** Would this step still be let through? Null, or the reason it would not. Reads nothing. */
@@ -264,22 +265,27 @@ export async function recheckCallConnectionStep(input: CallConnectionRunInput, d
   }
 }
 
+/**
+ * Rules on the same clock minute meet at one connection, which takes one read at a time, and nobody is there to try a
+ * scheduled run again. Every try is a whole one: a right, a share or an approval withdrawn meanwhile refuses it. A
+ * person looking at a preview is told at once.
+ */
+async function readWhenFree(input: CallConnectionRunInput, deps: CallConnectionRunDeps, limit: TimeLimit): Promise<StepOutput['counts']> {
+  const lastTry = performance.now() + BUSY_WAIT_MS
+  for (;;) {
+    try {
+      return await readAndPublish(input, deps, limit)
+    } catch (error) {
+      const waits = error instanceof Stop && error.reason === 'busy' && (input.origin ?? 'schedule') === 'schedule'
+      if (!waits || performance.now() + BUSY_RETRY_MS > lastTry) throw error
+    }
+    await limit.untilStopped(() => new Promise((resolve) => setTimeout(resolve, BUSY_RETRY_MS)))
+  }
+}
+
 async function readAndPublish(input: CallConnectionRunInput, deps: CallConnectionRunDeps, limit: TimeLimit): Promise<StepOutput['counts']> {
   const { signal, throwIfStopped, untilStopped } = limit
-  const { config, position, port, context, store, published, ownerId } = await admitRead(input, deps, limit)
-  const admittedAt = performance.now()
-  let refusal: unknown
-  const stillAdmitted = async () => {
-    throwIfStopped()
-    // The plugin was disabled or reloaded: what it still has queued must not reach the source.
-    if (deps.port() !== port) throw new Stop('port_inactive')
-    if (performance.now() - admittedAt < ADMISSION_FRESH_MS) return
-    const authority = await untilStopped(() => deps.readAuthority(config.binding))
-    if (authority.ok === false) throw new Stop(authority.reason)
-    const reason = ownerId === undefined ? null
-      : await untilStopped(() => deps.checkOwner({ principalId: ownerId, tenantId: config.binding.tenantId }))
-    if (reason) throw new Stop(reason)
-  }
+  const { config, position, port, context, store, published } = await admitRead(input, deps, limit)
   const inputs = resolveInputs(config, position, input.executionId, store, published)
   const result = sanitizeConnectionCallResult(await untilStopped(() => port.callRead({
     context,
@@ -289,10 +295,9 @@ async function readAndPublish(input: CallConnectionRunInput, deps: CallConnectio
     inputs,
     rowSource: config.rowSource,
     signal,
-    // The port reports a refused checkpoint as its own error; the reason is kept here.
-    checkpoint: () => stillAdmitted().catch((error) => { refusal = error; throw error }),
+    checkpoint: async () => throwIfStopped(),
     automation: { executionId: input.executionId, stepPath: input.stepPath as string, origin: input.origin ?? 'schedule' },
-  })).catch((error) => { throw refusal ?? error }))
+  })))
   if (result.reason !== 'ok' || !result.data) {
     throw new Stop(result.reason === 'ok' ? 'source_error' : result.reason, {
       capReached: result.capReached,
