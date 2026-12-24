@@ -3555,7 +3555,7 @@ const drawerDeleteAttachmentFn: MetaAttachmentDeleteFn = (attachmentId: string, 
   reportingLateDrawerFailure(context?.recordId, 'cell.removeFailed', () => deleteAttachmentFn(attachmentId, context))
 
 async function deleteAttachment(attachmentId: string, context?: MetaAttachmentUploadContext) {
-  await workbench.client.deleteAttachment(attachmentId)
+  await workbench.client.deleteAttachment(attachmentId, context?.recordId)
   // The page's rows are reloaded at once: a save made meanwhile goes from the row the delete left.
   const reload = Promise.resolve(grid.loadViewData(grid.page.value.offset))
   reload.catch(() => undefined)
@@ -3563,8 +3563,8 @@ async function deleteAttachment(attachmentId: string, context?: MetaAttachmentUp
   // version before it: the copy takes them (at their answers) before it takes the delete, which then moves it one
   // version on from theirs.
   await Promise.allSettled(context?.recordId ? drawerSavesOutOf(context.recordId) : [])
-  // The deep-linked copy (the reload refreshes the page's rows only) takes the delete as the server does for an
-  // attachment bound to that record (the id out of its list, version + 1), also when the drawer has moved on: a
+  // The deep-linked copy (the reload refreshes the page's rows only) takes the delete as the server does for the
+  // record the delete names (the id out of its list, version + 1), also when the drawer has moved on: a
   // later patch of that record starts from it. The server moves the record only when its stored list holds the
   // attachment; one the copy's list does not hold (uploaded in a form and removed again before Save) leaves the copy
   // as it is, as the server leaves the record.

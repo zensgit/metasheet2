@@ -16797,7 +16797,10 @@ export interface paths {
         /** Delete a multitable attachment */
         delete: {
             parameters: {
-                query?: never;
+                query?: {
+                    /** @description The record to remove the file from; by default the record the file belongs to. Required (400 otherwise) while a record the file does not belong to lists it, such as a copied row, or any record when the file belongs to none. The stored file is deleted once no record lists it, a deleted row that can still be restored included. */
+                    recordId?: string;
+                };
                 header?: never;
                 path: {
                     attachmentId: string;

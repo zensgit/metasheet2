@@ -2417,6 +2417,7 @@ describe('W-10R the drawer on the REAL grid composable (a stand-in server checks
     await server.release()
     await save
     await remove
+    expect(workbenchMock.client.deleteAttachment).toHaveBeenCalledWith('att_1', 'rec_wb_far')
     const patch = onPatch()(F.code, ['att_2'])
     await step()
     await server.answerAll()
