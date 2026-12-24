@@ -50,7 +50,7 @@
           :write-block-reason="writeBlockReason(system)"
           :testing="testingId === system.id"
           :acting="actingId === system.id || sharingIds.has(system.id)"
-          :shared="sharedBySystemId[system.id]"
+          :shared="sharedBySystemId.get(system.id)"
           :can-write="auth.hasPermission('integration:write')"
           :test-message="testMessages[system.id] || ''"
           :action-message="actionMessages[system.id] || ''"
@@ -152,7 +152,7 @@ const testingId = ref<string | null>(null)
 const actingId = ref<string | null>(null)
 const testMessages = ref<Record<string, string>>({})
 /** Absent: this person has nothing to decide about sharing the system. */
-const sharedBySystemId = ref<Record<string, boolean>>({})
+const sharedBySystemId = ref<ReadonlyMap<string, boolean>>(new Map())
 const sharingIds = ref<ReadonlySet<string>>(new Set())
 const actionMessages = ref<Record<string, string>>({})
 
@@ -246,7 +246,7 @@ async function refresh(): Promise<void> {
 async function loadSharing(ticket: number, currentScope: IntegrationScope): Promise<void> {
   const listed = await listWorkbenchExternalSystems(currentScope).catch(() => [])
   if (ticket !== requestId) return
-  sharedBySystemId.value = Object.fromEntries(listed.flatMap(({ id, shared }) => (typeof shared === 'boolean' ? [[id, shared]] : [])))
+  sharedBySystemId.value = new Map(listed.flatMap(({ id, shared }): [string, boolean][] => (typeof shared === 'boolean' ? [[id, shared]] : [])))
 }
 
 function flowCallable(kind: string): boolean {
@@ -456,6 +456,8 @@ async function setSystemSharing(system: IntegrationHubSystem, shared: boolean): 
     if (shared) await shareWorkbenchExternalSystem(system.id, requestScope)
     else await unshareWorkbenchExternalSystem(system.id, requestScope)
     if (!sameScope()) return
+    // The old state no longer holds. Offer nothing until the server has said what applies now.
+    sharedBySystemId.value = new Map([...sharedBySystemId.value].filter(([id]) => id !== system.id))
     await refresh()
   } catch (error) {
     if (!sameScope()) return

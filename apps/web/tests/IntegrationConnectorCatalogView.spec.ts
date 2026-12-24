@@ -976,6 +976,41 @@ describe('IntegrationConnectorCatalogView', () => {
     expect(sent).toEqual(['DELETE sys_a/share', 'DELETE sys_b/share'])
   })
 
+  it('never offers the old state again while the new one is still loading', async () => {
+    defaultFetch({ configs: [] })
+    let answer = (): void => {}
+    let lists = 0
+    externalSystemsListHandler = async () => {
+      lists += 1
+      if (lists === 1) return jsonResponse([{ id: 'sys_1', shared: true }])
+      await new Promise<void>((resolve) => { answer = resolve })
+      return jsonResponse([{ id: 'sys_1', shared: false }])
+    }
+    const baseFetch = apiFetchMock.getMockImplementation()
+    apiFetchMock.mockImplementation(async (url: string, init?: RequestInit) => (
+      String(url).includes('/sys_1/share') ? jsonResponse({ shared: false }) : baseFetch?.(url, init)
+    ))
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const root = await mount()
+    ;(root.querySelector('[data-testid="connector-card-unshare-sys_1"]') as HTMLElement).click()
+    await flushUi()
+    confirmSpy.mockRestore()
+    expect(lists).toBe(2)
+    expect(root.querySelector('[data-testid="connector-card-sharing-sys_1"]')).toBeNull()
+    answer()
+    await flushUi()
+    expect(root.querySelector('[data-testid="connector-card-sharing-sys_1"]')).not.toBeNull()
+    expect(root.querySelector('[data-testid="connector-card-shared-sys_1"]')).toBeNull()
+  })
+
+  it('does not take an id that is also a built-in object name for a shared connection', async () => {
+    defaultFetch({ systems: [hubSystem({ id: 'toString' })], configs: [] })
+    externalSystemsListHandler = async () => jsonResponse([{ id: 'toString' }])
+    const root = await mount()
+    expect(root.querySelector('[data-testid="connector-card-test-toString"]')).not.toBeNull()
+    expect(root.querySelector('[data-testid="connector-card-sharing-toString"]')).toBeNull()
+  })
+
   it('requires both sharing confirmations and explains the tenant scope and rule consequences', async () => {
     permissions.add('integration:write')
     defaultFetch({
