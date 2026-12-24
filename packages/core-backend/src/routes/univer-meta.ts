@@ -211,6 +211,7 @@ import {
   manualRowsContextBlockOf,
   manualRowEditFieldIdsComparedWithUnreadableCell,
   manualRowParentPairProblemOf,
+  manualRowQuantityErrors,
   mintManualRowCreateExtension,
   namesManualRowParentPair,
   resolveGenericCreateRefusal,
@@ -220,6 +221,7 @@ import {
   StockPrepManualRowParentRefusedError,
   StockPrepManualRowsRefusedError,
   stockPrepProjectSheetsEnabledForManualRows,
+  type ManualRowCopySource,
   type ManualRowCreateOrigin,
   type ManualRowsContextBlock,
   type ManualRowsSheet,
@@ -9915,7 +9917,7 @@ async function createManualSupplementRow(
     data: Record<string, unknown>
     origin: ManualRowCreateOrigin
     parentRef?: ManualParentRef
-    copySourceId?: string
+    copySource?: ManualRowCopySource
     fields?: UniverMetaField[]
     sheet?: ManualRowsSheet
     fieldScopeMap?: Map<string, FieldPermissionScope>
@@ -9942,7 +9944,7 @@ async function createManualSupplementRow(
     capabilities: input.capabilities,
     actorId: getRequestActorId(req),
     data: input.data,
-    manualRow: mintManualRowCreateExtension(sheet, input.origin, input.parentRef && { ...manualParentBinding(req, input.parentRef, sheet, fields, input.access, input.capabilities), sourceChildId: input.copySourceId }),
+    manualRow: mintManualRowCreateExtension(sheet, input.origin, input.parentRef && { ...manualParentBinding(req, input.parentRef, sheet, fields, input.access, input.capabilities), sourceChildId: input.copySource?.recordId }, input.copySource),
   })
 
   // Create echo — the layer-2 ∧ layer-3 READ mask of POST /records (F4), over the same fields.
@@ -23469,7 +23471,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const carriesParent = [parent.code, parent.name].some(fieldId => !isBlankManualRowParentValue(data[fieldId]))
       const seenVersion = parsed.data.expectedVersion
       // The parent link was read after the row: an unchanged version now means the two belong together. (The create
-      // transaction checks the link once more.)
+      // transaction checks the version once more.)
       const now = await query('SELECT version FROM meta_records WHERE id = $1 AND sheet_id = $2', [recordId, sheetId])
       let stale = Number((now.rows[0] as { version?: unknown } | undefined)?.version) !== Number(sourceRow.version)
       if (expected === null) {
@@ -23487,7 +23489,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       }
       if (stale) return sendStaleManualRowParent(res)
       const record = await createManualSupplementRow(req, pool, { sheetId, access, capabilities, data, origin: 'copy', fields, sheet, fieldScopeMap,
-        ...(sourceLink && Object.prototype.hasOwnProperty.call(data, parent.code) ? { parentRef: { kind: 'parent', id: sourceLink.parent_id }, copySourceId: recordId } : {}),
+        copySource: { recordId, version: Number(sourceRow.version) },
+        ...(sourceLink && Object.prototype.hasOwnProperty.call(data, parent.code) ? { parentRef: { kind: 'parent', id: sourceLink.parent_id } } : {}),
       })
       return res.json({ ok: true, data: { record } })
     } catch (err) {
@@ -23504,8 +23507,9 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
   // the row (the shared record gate: canRead 403, sheet live 404, record 404, row policy 403), the row satisfies M
   // and its key column is locked (re-checked inside the write transaction), canEditRecord, the row policy and the record
   // lock (RecordWriteService.patchRecords enforces both), every submitted column is one of the eight this route
-  // accepts, 名称 / 总用量 are not cleared, and the actor's per-subject field permissions allow the write. The write is
-  // patchRecords on this one record, with a field-guard map that drops ONLY the lock-induced read-only of those eight.
+  // accepts, 名称 / 总用量 are not cleared, 用量 / 总用量 are numbers, and the actor's per-subject field permissions allow
+  // the write. The write is patchRecords on this one record, with a field-guard map that drops ONLY the lock-induced
+  // read-only of those eight.
   // An archived project, the deployment switch and the per-sheet switch do not stop an edit (§4, §6).
   //
   // ADR §12 — the parent pair (父组件图号 / 父组件名称) is accepted here as well as the six, under rules P3 – P8:
@@ -23628,6 +23632,11 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       )
       if (cellUnreadableFieldIds.length > 0) {
         return sendForbidden(res, `Field(s) not writable for this user${manualRowSubmittedIdSuffix(cellUnreadableFieldIds, submittedFieldIds)}`)
+      }
+      // After the permission checks, and on the fields they were made with: the message names the column.
+      const quantityErrors = Object.fromEntries(manualRowQuantityErrors(sheet, patchContext.fields, changes).map(({ fieldId, message }) => [fieldId, message]))
+      if (Object.keys(quantityErrors).length > 0) {
+        return res.status(422).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: 'Record validation failed', fieldErrors: quantityErrors } })
       }
       // Rules P3 and P4 on the submitted pair (a half pair or a value that is not text: 400; a name without a 图号:
       // 422) — facts of the request alone. P5 needs the row and is decided in the transaction (below).
