@@ -328,6 +328,9 @@ function expectEightPanel(container: ParentNode, index: number) {
   expect(fieldInput(mapping, 'reshapeDefaultNumber').value).toBe('1')
 }
 
+// Several cases mount the whole editor more than once.
+vi.setConfig({ testTimeout: 20000 })
+
 describe('transform_records rule editor', () => {
   beforeEach(() => {
     flagState.integrationAutomationCallConnection = false
