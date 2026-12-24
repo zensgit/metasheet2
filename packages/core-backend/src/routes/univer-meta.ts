@@ -200,6 +200,7 @@ import {
   withManualRowPolicyKey,
 } from '../multitable/stock-preparation-manual-rows'
 import { carryPullBatchBandMarker, stripPullBatchBandMarker } from '../multitable/stock-preparation-pull-batch-band'
+import { carryStockPrepOwnershipMarkers } from '../multitable/stock-preparation-ownership-marker'
 import {
   assertManualRowEditInTransaction,
   assertManualRowParentPairForCreate,
@@ -16763,12 +16764,15 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
 
         const nextName = typeof parsed.data.name === 'string' ? parsed.data.name.trim() : String(row.name)
         const requestedType = parsed.data.type ?? mapFieldType(String(row.type))
-        const { type: nextType, property: normalizedNextProperty } = await normalizeFieldWriteInput(
+        const { type: nextType, property: sanitizedNextProperty } = await normalizeFieldWriteInput(
           query as unknown as QueryFn,
           sheetId,
           requestedType,
           typeof parsed.data.property !== 'undefined' ? parsed.data.property : row.property,
         )
+        // The plugin's column stanza (`stockPreparation` and siblings, stock-preparation-ownership-marker.ts): the field
+        // manager sends only the keys its form knows, so a stored stanza is kept here or one option edit would erase it.
+        const normalizedNextProperty = carryStockPrepOwnershipMarkers(row.property, sanitizedNextProperty)
         // Human write lock: the STORED value wins over the body, whatever the body said (set, cleared,
         // changed or omitted). No administrator override — only plugin provisioning changes it. The manual-rows
         // switch is carried the same way (ADR adr-stock-prep-manual-rows-20261030 §4: only the plugin's switch route
