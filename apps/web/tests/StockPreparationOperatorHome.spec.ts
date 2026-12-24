@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, nextTick, ref, type App as VueApp, type Component } from 'vue'
+import { createApp, h as vnode, nextTick, ref, shallowReactive, type App as VueApp, type Component } from 'vue'
 
 // 任务首页 + 下一步条 + 状态徽标 (P0-2/P0-3/P0-6) — the claims 设计稿 §6.1's P0 acceptance list
 // requires this spec to pin:
@@ -77,6 +77,7 @@ import {
 } from '../src/services/integration/stockPreparation/operatorHomeMemory'
 import type { StockPreparationOperatorDirectory, StockPreparationOperatorProject } from '../src/services/integration/stockPreparation/confirmationQueue'
 import {
+  invalidateStockPreparationOperatorHomeDirectory,
   readStockPreparationOperatorHomeDirectory,
   resetStockPreparationOperatorHomeDirectoryThrottle,
 } from '../src/services/integration/stockPreparation/operatorHomeDirectory'
@@ -96,6 +97,7 @@ function emptyDirectory(): StockPreparationOperatorDirectory {
 function directoryRow(overrides: Record<string, unknown> = {}): StockPreparationOperatorProject {
   return {
     projectId: 'p1',
+    openRefreshHoldCount: 0,
     projectNo: PROJECT_NO,
     projectName: null,
     projectStatus: 'active',
@@ -767,6 +769,326 @@ describe('三处徽标同词一致 (P0-6) — home card / workspace title / sync
   })
 })
 
+describe('首页项目的表格入口和设置', () => {
+  const sheetId = 'sheet-synthetic-project'
+  const handle = { sheetId, viewId: 'view-synthetic-fill' }
+  const projectName = '合成项目'
+  function targetList(count = 3, unfilled = 0, status = 'active', sheet = sheetId) {
+    return { count: 1, limit: 200, items: [{ projectNo: PROJECT_NO, sheetId: sheet, status,
+      activeRowCount: count, rowCount: count, countsBounded: false, procurementOpenCount: unfilled,
+    }] }
+  }
+  const find = (root: HTMLElement, id: string) => root.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)
+  async function click(root: HTMLElement, id: string) {
+    const button = find(root, id)
+    expect(button, id).toBeInstanceOf(HTMLButtonElement)
+    button!.click()
+    await new Promise<void>(resolve => setTimeout(resolve, 0))
+    await nextTick()
+  }
+  const primary = 'stock-prep-home-open-sheet'
+  const title = 'stock-prep-home-project-sheet'
+  const settings = 'stock-prep-operator-home-card-open'
+  const secondary = 'stock-prep-operator-home-card-action'
+  const unavailable = 'stock-prep-home-sheet-unavailable'
+
+  it.each([
+    { state: '待填写', count: 3, unfilled: 1, pending: 0, archived: false, action: null },
+    { state: '0 行', count: 0, unfilled: 0, pending: 0, archived: false, action: null },
+    { state: '待确认', count: 3, unfilled: 0, pending: 2, archived: false, action: '确认' },
+    { state: '可导出', count: 3, unfilled: 0, pending: 0, archived: false, action: '导出' },
+    { state: '已归档', count: 3, unfilled: 0, pending: 0, archived: true, action: null },
+  ])('$state 项目按项目名、项目号或主按钮进入普通表，另可打开设置', async ({ count, unfilled, pending, archived, action }) => {
+    const readVerifiedSheet = vi.fn().mockResolvedValue(handle)
+    const readVerifiedTodo = vi.fn()
+    const onOpenMultitable = vi.fn()
+    const onOpenProject = vi.fn()
+    const { root, unmount } = mountIsolated(StockPreparationOperatorHome, {
+      scope: SCOPE, canPull: false, directoryLoaded: true,
+      directory: directoryWith({ projectName, archived, pendingDecisionCount: pending, pulledRowCount: count }),
+      projectTargets: targetList(count, unfilled, archived ? 'archived' : 'active'),
+      targetApi: { readVerifiedSheet, readVerifiedTodo }, onOpenMultitable, onOpenProject,
+    })
+    try {
+      expect(find(root, primary)?.textContent?.trim()).toBe('打开表格')
+      expect(find(root, title)?.textContent).toContain(projectName)
+      expect(find(root, title)?.textContent).toContain(PROJECT_NO)
+      if (unfilled) expect(find(root, 'stock-prep-operator-home-card-badge')?.textContent).toContain('待填写')
+      if (count === 0) expect(find(root, 'stock-prep-operator-home-card-rows')?.textContent).toContain('0 行')
+      const settingsId = archived ? 'stock-prep-operator-home-archived-open' : settings
+      expect(find(root, settingsId)?.textContent?.trim()).toBe('此表设置')
+      if (action) expect(find(root, secondary)?.textContent).toContain(action)
+      else expect(find(root, secondary)).toBeNull()
+      expect(root.textContent).not.toContain('继续填写')
+      expect(readVerifiedSheet).not.toHaveBeenCalled()
+      await click(root, primary)
+      await click(root, title)
+      expect(readVerifiedSheet.mock.calls).toEqual([
+        [PROJECT_NO, sheetId, expect.any(Function)], [PROJECT_NO, sheetId, expect.any(Function)],
+      ])
+      expect(onOpenMultitable.mock.calls).toEqual([[handle], [handle]])
+      expect(onOpenProject).not.toHaveBeenCalled()
+      expect(readVerifiedTodo).not.toHaveBeenCalled()
+      await click(root, settingsId)
+      expect(onOpenProject.mock.calls).toEqual([[PROJECT_NO]])
+      expect(onOpenMultitable).toHaveBeenCalledTimes(2)
+    } finally { unmount() }
+  })
+
+  it.each(['missing', 'denied', 'network'] as const)('未获核验的表格留在首页提示 (%s)', async failure => {
+    const readVerifiedSheet = vi.fn()
+    if (failure === 'network') readVerifiedSheet.mockRejectedValue(new TypeError('synthetic network failure'))
+    else if (failure === 'denied') readVerifiedSheet.mockRejectedValue(Object.assign(new Error('synthetic forbidden'), { status: 403 }))
+    else readVerifiedSheet.mockResolvedValue(null)
+    const onOpenMultitable = vi.fn()
+    const onOpenProject = vi.fn()
+    const { root, unmount } = mountIsolated(StockPreparationOperatorHome, {
+      scope: SCOPE, directory: directoryWith({}), directoryLoaded: true,
+      targetApi: { readVerifiedSheet }, onOpenMultitable, onOpenProject,
+    })
+    try {
+      expect(find(root, title)?.textContent?.trim()).toBe(PROJECT_NO)
+      await click(root, title)
+      expect(readVerifiedSheet).toHaveBeenCalledWith(PROJECT_NO, null, expect.any(Function))
+      expect(find(root, unavailable)?.textContent?.trim()).toBeTruthy()
+      expect(onOpenMultitable).not.toHaveBeenCalled()
+      expect(onOpenProject).not.toHaveBeenCalled()
+    } finally { unmount() }
+  })
+
+  it.each(['workspace', 'sheet', 'account'])('切换 %s 后拒绝旧核验结果', async change => {
+    let finish!: (result: typeof handle) => void
+    const readVerifiedSheet = vi.fn((_no: string, _sheet: string | null, _current: () => boolean) =>
+      new Promise<typeof handle>(resolve => { finish = resolve }))
+    const onOpenMultitable = vi.fn()
+    const options = shallowReactive({ scope: { ...SCOPE }, projectTargets: targetList() })
+    const directory = directoryWith({ projectName })
+    const targetApi = { readVerifiedSheet }
+    const { root, unmount } = mountIsolated(() => vnode(StockPreparationOperatorHome as Component, {
+      ...options, directory, directoryLoaded: true, targetApi, onOpenMultitable,
+    }))
+    try {
+      await click(root, primary)
+      const current = readVerifiedSheet.mock.calls[0][2]
+      expect(current()).toBe(true)
+      if (change === 'workspace') options.scope = { ...SCOPE, workspaceId: 'another-workspace' }
+      if (change === 'sheet') options.projectTargets = targetList(3, 0, 'active', 'another-sheet')
+      if (change === 'account') localStorage.setItem('auth_token', 'synthetic-second-session')
+      await nextTick()
+      expect(current()).toBe(false)
+      finish(handle)
+      await Promise.resolve()
+      await nextTick()
+      expect(onOpenMultitable).not.toHaveBeenCalled()
+      expect(find(root, unavailable)).toBeNull()
+    } finally {
+      unmount()
+      if (change === 'account') localStorage.removeItem('auth_token')
+    }
+  })
+})
+
+describe('工作台首页拉取', () => {
+  function mountSearch(props: Record<string, unknown> = {}) {
+    const onPullProject = vi.fn()
+    const onOpenProject = vi.fn()
+    const { root, unmount } = mountIsolated(StockPreparationOperatorHome, {
+      scope: SCOPE, directory: directoryWith({ projectName: '合成示例' }), directoryLoaded: true, canPull: true,
+      onPullProject, onOpenProject, ...props,
+    })
+    const search = root.querySelector<HTMLInputElement>('[data-testid="stock-prep-operator-home-search"]')!
+    const submit = root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-home-quick-open"]')!
+    const rowPull = root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-home-pull-project"]')
+    async function type(text: string) {
+      search.value = text
+      search.dispatchEvent(new Event('input', { bubbles: true }))
+      await nextTick()
+    }
+    return { root, unmount, onPullProject, onOpenProject, search, submit, rowPull, type }
+  }
+
+  it('rejects blank and partial input, then submits the trimmed number absent from the list', async () => {
+    const { root, unmount, onPullProject, onOpenProject, search, submit, type } = mountSearch()
+    try {
+      expect(root.querySelectorAll('input[type="search"]')).toHaveLength(1)
+      for (const partial of ['  ', 'P2026-', '合成']) {
+        await type(partial)
+        submit.click()
+        await nextTick()
+        expect(document.activeElement).toBe(search)
+        expect(root.querySelector('[data-testid="stock-prep-home-pull-error"]')?.textContent).toContain('完整项目号')
+        expect(onPullProject).not.toHaveBeenCalled()
+      }
+      await type('  SYN-NEW-001  ')
+      expect(root.querySelector('[data-testid="stock-prep-home-pull-error"]')).toBeNull()
+      expect(root.querySelector('[data-testid="stock-prep-operator-home-card"]')).toBeNull()
+      submit.click()
+      expect(onPullProject.mock.calls).toEqual([['SYN-NEW-001']])
+      expect(onOpenProject).not.toHaveBeenCalled()
+    } finally { unmount() }
+  })
+
+  it('pulls the row number directly and resolves an exact project name to its number', async () => {
+    const { unmount, rowPull, type, submit, onPullProject, onOpenProject } = mountSearch()
+    try {
+      expect(rowPull?.textContent?.trim()).toBe('拉取')
+      rowPull!.click()
+      await type('合成示例')
+      submit.click()
+      expect(onPullProject.mock.calls).toEqual([[PROJECT_NO], [PROJECT_NO]])
+      expect(onOpenProject).not.toHaveBeenCalled()
+    } finally { unmount() }
+  })
+
+  it.each([
+    ['checking', '正在查询 PLM'],
+    ['waiting', '等待确认'],
+  ] as const)('names the %s phase above the list and on the active row', (pullPhase, label) => {
+    const { root, unmount, rowPull, submit } = mountSearch({ pullingProjectNo: PROJECT_NO, pullPhase })
+    try {
+      const status = root.querySelector('[data-testid="stock-prep-home-pull-status"]')
+      expect(status?.textContent).toContain(PROJECT_NO)
+      expect(status?.textContent).toContain(label)
+      expect(submit.textContent).toContain(label)
+      expect(rowPull?.textContent).toContain(label)
+      expect(submit.disabled).toBe(true)
+    } finally { unmount() }
+  })
+
+  it('prevents both attempts to start another pull while a pull is pending', () => {
+    const { unmount, rowPull, search, submit, onPullProject } = mountSearch({ pullingProjectNo: PROJECT_NO })
+    try {
+      expect(search.readOnly).toBe(true)
+      expect(rowPull?.disabled).toBe(true)
+      expect(submit.disabled).toBe(true)
+      rowPull!.dispatchEvent(new Event('click'))
+      submit.dispatchEvent(new Event('click'))
+      expect(onPullProject).not.toHaveBeenCalled()
+    } finally { unmount() }
+  })
+
+  it('lets a viewer verify even an unlisted project number; a missing table leaves the viewer on Home', async () => {
+    const listed = { sheetId: 'sheet-visible', viewId: 'fill-view' }
+    const unlisted = { sheetId: 'sheet-unlisted', viewId: 'fill-unlisted' }
+    const readVerifiedSheet = vi.fn().mockResolvedValueOnce(listed).mockResolvedValueOnce(unlisted).mockResolvedValueOnce(null)
+    const onOpenMultitable = vi.fn()
+    const { root, unmount, rowPull, type, submit, onPullProject, onOpenProject } = mountSearch({
+      canPull: false, targetApi: { readVerifiedSheet }, onOpenMultitable,
+    })
+    try {
+      expect(rowPull).toBeNull()
+      for (const project of [PROJECT_NO, 'SYN-UNLISTED', 'SYN-MISSING']) {
+        await type(project)
+        submit.click()
+        await new Promise<void>(resolve => setTimeout(resolve, 0))
+        await nextTick()
+        expect(readVerifiedSheet).toHaveBeenLastCalledWith(project, null, expect.any(Function))
+      }
+      expect(onOpenMultitable.mock.calls).toEqual([[listed], [unlisted]])
+      expect(root.querySelector('[role="alert"]')?.textContent).toContain('无法打开表格')
+      expect(onOpenProject).not.toHaveBeenCalled()
+      expect(onPullProject).not.toHaveBeenCalled()
+    } finally { unmount() }
+  })
+})
+
+describe('工作台列表底部', () => {
+  beforeEach(() => {
+    h.locale = 'zh-CN'
+    clearStockPrepHiddenProjects(SCOPE)
+  })
+
+  it('keeps both disclosures with the live project total through filtering, without opening a sheet', async () => {
+    const onOpenMultitable = vi.fn()
+    const { root, unmount } = mountIsolated(StockPreparationOperatorHome, {
+      scope: SCOPE,
+      directory: { ...directoryWith({ projectName: '测试项目' }), fillTarget: { sheetId: 'sheet_x', viewId: 'view_x' } },
+      directoryLoaded: true,
+      projectTargets: { count: 0, items: [], overview: { status: 'absent' } },
+      onOpenMultitable,
+    })
+    try {
+      const footer = root.querySelector('[data-testid="stock-prep-home-footer"]')!
+      const count = footer.querySelector('[role="status"]')!
+      expect(count.textContent).toBe('共 1 个项目')
+      const help = footer.querySelector('details')!
+      const toggle = footer.querySelector<HTMLButtonElement>('[data-testid="stock-prep-home-overview-toggle"]')!
+      const sheets = document.getElementById(toggle.getAttribute('aria-controls')!)!
+      expect(help.querySelector('summary')?.textContent).toBe('列表说明')
+      expect(toggle.getAttribute('aria-expanded')).toBe('false')
+      const search = root.querySelector<HTMLInputElement>('[data-testid="stock-prep-operator-home-search"]')!
+      search.value = 'no-matching-project'
+      search.dispatchEvent(new Event('input', { bubbles: true }))
+      await nextTick()
+      expect(count.textContent).toContain('共 0 个项目')
+      expect(count.textContent).toContain('已筛选')
+      footer.querySelector<HTMLButtonElement>('[data-testid="stock-prep-home-overview-title"]')!.click()
+      await nextTick()
+      expect(footer.querySelector('[data-testid="stock-prep-home-overview-hint"]')?.textContent).toContain('尚未建立')
+      expect(toggle.getAttribute('aria-expanded')).toBe('false')
+      toggle.click()
+      await nextTick()
+      expect(toggle.getAttribute('aria-expanded')).toBe('true')
+      expect(sheets.querySelector('[data-testid="stock-prep-project-target-list"]')).not.toBeNull()
+      expect(sheets.querySelector('[data-testid="stock-prep-project-overview-ensure"]')).toBeNull()
+      expect(sheets.querySelector('[data-testid="stock-prep-project-overview-refresh"]')).toBeNull()
+      expect(onOpenMultitable).not.toHaveBeenCalled()
+      sheets.querySelector<HTMLButtonElement>('[data-testid="stock-prep-operator-home-open-multitable"]')!.click()
+      expect(onOpenMultitable).toHaveBeenCalledTimes(1)
+      help.querySelector('summary')!.click()
+      expect(help.open).toBe(true)
+      expect(help.textContent).toContain('移除不会删除任何数据')
+      root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-operator-home-clear-search"]')!.click()
+      await nextTick()
+      expect(count.textContent).toBe('共 1 个项目')
+      expect(help.open).toBe(true)
+      expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    } finally {
+      unmount()
+    }
+  })
+
+  it('keeps list help available when neither a project nor a sheet is available', () => {
+    const { root, unmount } = mountIsolated(StockPreparationOperatorHome, {
+      scope: SCOPE, directory: emptyDirectory(), directoryLoaded: true,
+    })
+    try {
+      const footer = root.querySelector('[data-testid="stock-prep-home-footer"]')!
+      expect(footer.querySelector('[data-testid="stock-prep-home-project-total"]')).toBeNull()
+      expect(footer.querySelectorAll('summary')).toHaveLength(1)
+      expect(footer.querySelector('summary')?.textContent).toBe('列表说明')
+      expect(footer.querySelector('[data-testid="stock-prep-operator-home-open-multitable"]')).toBeNull()
+    } finally {
+      unmount()
+    }
+  })
+
+  it('opens only the stamped overview after a current access check; denial never opens the shared sheet', async () => {
+    const handle = { sheetId: 'overview-sheet', viewId: 'overview-active' }
+    const api = { probeOverviewReadable: vi.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false).mockResolvedValueOnce(true),
+      ensureOverview: vi.fn(), refreshOverview: vi.fn() }
+    const onOpenMultitable = vi.fn()
+    const { root, unmount } = mountIsolated(StockPreparationOperatorHome, {
+      scope: SCOPE, directory: { ...emptyDirectory(), fillTarget: { sheetId: 'shared', viewId: 'fill' } },
+      projectTargets: { count: 0, items: [], overview: { status: 'ready', sheetId: handle.sheetId, activeViewId: handle.viewId } },
+      directoryLoaded: true, targetApi: api, canEnsureOverview: true, canRefreshOverview: true, onOpenMultitable,
+    })
+    try {
+      const title = root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-home-overview-title"]')!
+      for (const allowed of [false, true]) {
+        title.click()
+        await new Promise<void>(resolve => setTimeout(resolve, 0))
+        expect(api.probeOverviewReadable).toHaveBeenLastCalledWith(handle)
+        expect(onOpenMultitable.mock.calls).toEqual(allowed ? [[handle]] : [])
+        expect(root.querySelector('[data-testid="stock-prep-home-overview-toggle"]')?.getAttribute('aria-expanded')).toBe('false')
+        if (!allowed) expect(root.querySelector('[data-testid="stock-prep-home-overview-hint"]')?.textContent).toContain('权限')
+      }
+      expect(api.ensureOverview).not.toHaveBeenCalled()
+      expect(api.refreshOverview).not.toHaveBeenCalled()
+    } finally { unmount() }
+  })
+})
+
 describe('打开备料多维表 — 首页那一个入口', () => {
   // WHY THE HOME PAGE CARRIES IT. 项目备料页 has had this button since it shipped, but it needs a
   // project number in hand and 404s without one — so before anything was pulled, nothing on the
@@ -843,7 +1165,7 @@ describe('从列表移除 (客户反馈 2026-09-24 #1a / A8) — StockPreparatio
     }
   })
 
-  it('the always-on shortcuts explainer is shown above the card grid whenever there is a card, and no longer overclaims a restore-on-login (N2)', () => {
+  it('list help explains what removal does without claiming a restore on login (N2)', () => {
     const { root, unmount } = mountIsolated(StockPreparationOperatorHome, {
       directory: emptyDirectory(),
       directoryLoaded: true,
@@ -852,7 +1174,8 @@ describe('从列表移除 (客户反馈 2026-09-24 #1a / A8) — StockPreparatio
     try {
       const explainer = root.querySelector('[data-testid="stock-prep-operator-home-cards-explainer"]')
       expect(explainer).not.toBeNull()
-      expect(explainer!.textContent).toContain('这些卡片只是快捷入口')
+      expect(explainer!.closest('details')?.open).toBe(false)
+      expect(explainer!.textContent).toContain('列表中的项目是快捷入口')
       expect(explainer!.textContent).toContain('移除不会删除任何数据')
       // N2: the old wording ("列表会恢复") implied removal undoes itself on its own; the corrected
       // wording says what ACTUALLY happens on the next sign-in — this browser's memory AND its hidden
@@ -1352,8 +1675,10 @@ describe('预读失败静默 (G3) + 空态三值互不共享文案 (P0-2)', () =
     expect(empty.textContent).toContain('由拉取人员拉取')
     expect(empty.textContent).not.toContain('自己拉')
     const link = empty.querySelector('.sp-home__link') as HTMLElement
-    expect(link, 'the fallback input is still offered — opening a project needs no pull').not.toBeNull()
-    expect(link.textContent).toContain('打开一个项目')
+    expect(link, 'the single search is still reachable — opening a project needs no pull').not.toBeNull()
+    expect(link.textContent).toContain('输入项目号')
+    link.click()
+    expect(document.activeElement).toBe(cannot.root.querySelector('[data-testid="stock-prep-operator-home-search"]'))
     expect(link.textContent).not.toContain('拉一个新项目')
     const heading = cannot.root.querySelector('.sp-home__quick-open-title') as HTMLElement
     expect(heading.textContent).toContain('打开一个项目')
@@ -1362,8 +1687,10 @@ describe('预读失败静默 (G3) + 空态三值互不共享文案 (P0-2)', () =
     // The default (no prop / true) keeps today's words, so parents without a principal are unchanged.
     const can = mountIsolated(StockPreparationOperatorHome, { directory: emptyDirectory(), directoryLoaded: true })
     const canEmpty = can.root.querySelector('[data-testid="stock-prep-operator-home-empty"]') as HTMLElement
-    expect(canEmpty.textContent).toContain('自己拉')
-    expect((canEmpty.querySelector('.sp-home__link') as HTMLElement).textContent).toContain('拉一个新项目')
+    expect(canEmpty.textContent).toContain('查询 PLM')
+    expect(canEmpty.textContent).toContain('试算后由您确认写入')
+    expect((canEmpty.querySelector('.sp-home__link') as HTMLElement).textContent).toContain('输入项目号')
+    expect(can.root.querySelector('[data-testid="stock-prep-home-quick-open"]')?.textContent).toContain('拉取项目')
     expect((can.root.querySelector('.sp-home__quick-open-title') as HTMLElement).textContent).toContain('拉一个新项目')
     can.unmount()
   })
@@ -1374,7 +1701,7 @@ describe('预读失败静默 (G3) + 空态三值互不共享文案 (P0-2)', () =
       directoryLoaded: true,
     })
     try {
-      const chip = root.querySelector('[data-testid="stock-prep-operator-home-filter-not_pulled"]') as HTMLButtonElement
+      const chip = root.querySelector('[data-testid="stock-prep-operator-home-filter-fill"]') as HTMLButtonElement
       expect(chip.textContent).toContain('0')
       chip.click()
       await nextTick()
@@ -1389,6 +1716,7 @@ describe('预读失败静默 (G3) + 空态三值互不共享文案 (P0-2)', () =
 
   it('G1 on the home screen: no card CTA is a filled --ms-color-primary button', () => {
     const { root, unmount } = mountIsolated(StockPreparationOperatorHome, {
+      scope: SCOPE,
       directory: directoryWith({ pendingDecisionCount: 2 }),
       directoryLoaded: true,
     })
@@ -1413,7 +1741,7 @@ describe('预读失败静默 (G3) + 空态三值互不共享文案 (P0-2)', () =
     })
     try {
       expect(root.querySelector('[data-testid="stock-prep-operator-home-card"]')).not.toBeNull()
-      const action = root.querySelector('[data-testid="stock-prep-operator-home-card-action"]') as HTMLButtonElement
+      const action = root.querySelector('[data-testid="stock-prep-home-open-sheet"]') as HTMLButtonElement
       expect(action).not.toBeNull()
       expect(action.disabled).toBe(false)
     } finally {
@@ -1539,6 +1867,34 @@ describe('首页目录读节流 (P0 补项 4c) — operatorHomeDirectory.ts', ()
     await readStockPreparationOperatorHomeDirectory(SCOPE)
     await readStockPreparationOperatorHomeDirectory(SCOPE)
     expect(h.apiFetch).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not reuse a directory across a token change with the same subject while the board is unmounted', async () => {
+    const previous = localStorage.getItem('auth_token')
+    const subject = btoa(JSON.stringify({ sub: 'synthetic-user' }))
+    try {
+      localStorage.setItem('auth_token', 'test.' + subject + '.old')
+      const first = await readStockPreparationOperatorHomeDirectory(SCOPE)
+      localStorage.setItem('auth_token', 'test.' + subject + '.new')
+      const second = await readStockPreparationOperatorHomeDirectory(SCOPE)
+      expect(second).not.toBe(first)
+      expect(h.apiFetch).toHaveBeenCalledTimes(2)
+    } finally {
+      if (previous === null) localStorage.removeItem('auth_token')
+      else localStorage.setItem('auth_token', previous)
+    }
+  })
+
+  it('rejects a directory read still in flight when a decision invalidates it, keeping the replacement cached', async () => {
+    let resolve!: (value: Response) => void
+    h.apiFetch.mockReturnValueOnce(new Promise<Response>(done => { resolve = done }))
+    const old = readStockPreparationOperatorHomeDirectory(SCOPE)
+    invalidateStockPreparationOperatorHomeDirectory(SCOPE)
+    const fresh = await readStockPreparationOperatorHomeDirectory(SCOPE)
+    resolve(ok(emptyDirectory()))
+    await expect(old).rejects.toThrow('superseded')
+    expect(await readStockPreparationOperatorHomeDirectory(SCOPE)).toBe(fresh)
+    expect(h.apiFetch).toHaveBeenCalledTimes(2)
   })
 
   it('the one request it does make opts into the pull-target U2 flag only', async () => {

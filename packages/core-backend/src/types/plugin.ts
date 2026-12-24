@@ -1527,6 +1527,14 @@ export interface PluginServices {
     register(port: import('../core/integration-run-port').IntegrationRunPort): (() => void)
   }
   /**
+   * iPaaS S1-b — plugin→host registration of the ConnectionCallPort (core/connection-call-port.ts): how an
+   * automation step reads through an approved configured read. plugin-integration-core ONLY; `register` returns
+   * the unbind. Default OFF and dormant.
+   */
+  connectionCall?: {
+    register(port: import('../core/connection-call-port').ConnectionCallPort): (() => void)
+  }
+  /**
    * R-69 1c — host→plugin PUBLISH port for the `integration.run_finished` summary (core/integration-run-events.ts):
    * plugin-integration-core publishes one values-free summary after its pipeline runner's `finishRun` for runs
    * triggered by api / manual / replay. Closed key set (an extra key is refused), the run's tenant BESIDE the
@@ -2311,6 +2319,8 @@ export interface PluginServices {
       tenantId: string
     }): Promise<{ member: boolean }>
   }
+  /** Private to integration-core. No raw query, unlinked append or caller-provided authority. */
+  stockPreparationSelectedDispatchHost?: ReturnType<typeof import('../services/integration-selected-append-context').createIntegrationSelectedDispatchContext>['port']
   stockPreparationProjectWriterActivity?: {
     withConnection<T>(operation: (session: Pick<DatabaseTransaction, 'query'>) => Promise<T>): Promise<T>
   }

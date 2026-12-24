@@ -12,7 +12,7 @@ import { createApp, nextTick, ref, type App as VueApp, type Component } from 'vu
 //              WRITE_NOT_CONFIRMED, verdict not_written; absent hook → the run is unchanged.
 //   PT-CODES   every project-sheet refusal code has its own two-line sentence; the dry-run classifier
 //              sorts them BY CODE; the copy never says 「覆盖」 or 「撤销新建」.
-//   PT-PANEL   the pull panel's DOM: create prompt → create → preview prompt → write; the re-pull
+//   PT-PANEL   the pull panel's DOM: PLM check → create → preview prompt → write; the re-pull
 //              prompt carries the bounded row count; archived / refused / declined each say who acts
 //              next; with the switch off the panel runs exactly as before (no prompt, no create).
 //   PT-BOARD   项目备料页's sheet-state line (absent / active / archived), 「直接打开」 with the
@@ -67,6 +67,8 @@ vi.mock('vue-router', () => ({
 }))
 
 import StockPreparationProjectSyncPanel from '../src/components/integration/stockPreparation/StockPreparationProjectSyncPanel.vue'
+import { notifyAuthPrincipalChange } from '../src/composables/authPrincipal'
+import { readVerifiedDispatchPendingTarget } from '../src/services/integration/stockPreparation/dispatchPendingTarget'
 import StockPreparationProjectBoardView from '../src/components/integration/stockPreparation/StockPreparationProjectBoardView.vue'
 import StockPreparationOperatorHome from '../src/components/integration/stockPreparation/StockPreparationOperatorHome.vue'
 import StockPreparationProjectWorkspaceView from '../src/components/integration/stockPreparation/StockPreparationProjectWorkspaceView.vue'
@@ -259,8 +261,244 @@ afterEach(() => {
 // PT-CLIENT
 // ---------------------------------------------------------------------------
 
+describe('opening the registered project preparation table from the project list', () => {
+  const target = { ...targetState({ rowCount: 0, activeRowCount: 0, todoViewId: null }), projectNo: PROJECT }
+  const fill = { id: FILL_VIEW, sheetId: SHEET, type: 'grid', config: { stockPreparation: { fillView: { logicalId: 'prep-fill' } } } }
+  const context = { sheet: { id: SHEET }, capabilities: { canRead: true }, views: [fill], viewPermissions: { [FILL_VIEW]: { canAccess: true } } }
+  const read = (binding: string | null, current = () => true) =>
+    createStockPreparationProjectTargetApi(SCOPE).readVerifiedSheet!(PROJECT, binding, current)
+
+  it('requires both an active registration and export permission for a project Yida entry', async () => {
+    const enter = createStockPreparationProjectTargetApi(SCOPE).readVerifiedYidaSheet!
+    h.apiFetch.mockResolvedValueOnce(ok({ ...target, status: 'archived' }))
+    expect(await enter(PROJECT, SHEET, () => true)).toBeNull()
+    expect(h.apiFetch).toHaveBeenCalledTimes(1)
+    for (const canExport of [false, true]) {
+      h.apiFetch.mockResolvedValueOnce(ok(target)).mockResolvedValueOnce(ok({ ...context, capabilities: { canRead: true, canExport } }))
+      expect(await enter(PROJECT, SHEET, () => true)).toEqual(canExport ? { sheetId: SHEET, viewId: FILL_VIEW } : null)
+    }
+  })
+
+  it.each([['active', SHEET], ['archived', SHEET], ['active', null]] as const)(
+    'opens the exact accessible %s grid with binding %s, zero rows and no to-do view', async (status, binding) => {
+      h.apiFetch.mockResolvedValueOnce(ok({ ...target, status })).mockResolvedValueOnce(ok(context))
+      expect(await read(binding)).toEqual({ sheetId: SHEET, viewId: FILL_VIEW })
+      expect(h.apiFetch.mock.calls.map(([path, init]) => [path, init.method ?? 'GET', init.cache, init.body])).toEqual([
+        [`/api/integration/stock-preparation/projects/${PROJECT}/target?tenantId=tenant-syn&workspaceId=workspace-syn`, 'GET', 'no-store', undefined],
+        [`/api/multitable/context?sheetId=${SHEET}&viewId=${FILL_VIEW}`, 'GET', 'no-store', undefined],
+      ])
+    },
+  )
+
+  it.each([
+    { projectNo: 'OTHER' }, { status: 'absent' }, { sheetId: 'other' }, { sheetId: null },
+    { viewId: null }, { viewId: '..' }, { viewId: SHEET }, { todoViewId: FILL_VIEW },
+  ])('stops before the context request for a mismatched registry entry %j', async patch => {
+    h.apiFetch.mockResolvedValueOnce(ok({ ...target, ...patch }))
+    expect(await read(SHEET)).toBeNull()
+    expect(h.apiFetch).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    { sheet: { id: 'other' } }, { capabilities: { canRead: false } }, { viewPermissions: {} },
+    { viewPermissions: { [FILL_VIEW]: { canAccess: 'true' } } }, { views: [] }, { views: [fill, fill] },
+    { views: [{ ...fill, sheetId: 'other' }] }, { views: [{ ...fill, type: 'form' }] },
+    { views: [{ ...fill, config: {} }] },
+    { views: [{ ...fill, config: { stockPreparation: { todoView: { logicalId: 'prep-todo' } } } }] },
+  ])('does not navigate using an unreadable or substituted grid %j', async patch => {
+    h.apiFetch.mockResolvedValueOnce(ok(target)).mockResolvedValueOnce(ok({ ...context, ...patch }))
+    expect(await read(null)).toBeNull()
+  })
+
+  it.each([1, 2])('abandons the result when the user switches projects during private read %i', async step => {
+    let current = true
+    let started!: () => void
+    let finished!: () => void
+    const reading = new Promise<void>(resolve => { started = resolve })
+    const pending = new Promise<void>(resolve => { finished = resolve })
+    if (step === 2) h.apiFetch.mockResolvedValueOnce(ok(target))
+    h.apiFetch.mockImplementationOnce(async () => {
+      started()
+      await pending
+      return ok(step === 1 ? target : context)
+    })
+    const opened = read(null, () => current)
+    await reading
+    current = false
+    finished()
+    expect(await opened).toBeNull()
+    expect(h.apiFetch).toHaveBeenCalledTimes(step)
+  })
+
+  it('drops an in-flight fill view after the operator switches accounts', async () => {
+    h.apiFetch.mockResolvedValueOnce(ok(target)).mockImplementationOnce(async () => {
+      notifyAuthPrincipalChange()
+      return ok(context)
+    })
+    expect(await read(SHEET)).toBeNull()
+    expect(h.apiFetch).toHaveBeenCalledTimes(2)
+  })
+
+  it('refuses invalid locators before reading and handles missing, denied or unavailable targets', async () => {
+    const api = createStockPreparationProjectTargetApi(SCOPE)
+    expect(await api.readVerifiedSheet!('..', null, () => true)).toBeNull()
+    expect(await read('')).toBeNull()
+    expect(await read(null, () => false)).toBeNull()
+    expect(h.apiFetch).not.toHaveBeenCalled()
+    h.apiFetch.mockResolvedValueOnce(refused(404, 'NOT_FOUND')).mockResolvedValueOnce(ok(target))
+      .mockResolvedValueOnce(refused(403, 'FORBIDDEN')).mockRejectedValueOnce(new Error('offline'))
+    expect(await read(null)).toBeNull()
+    expect(await read(SHEET)).toBeNull()
+    expect(await read(null)).toBeNull()
+    expect(h.apiFetch).toHaveBeenCalledTimes(4)
+  })
+})
+
+describe('PT-TODO — verify the registered project’s pending view for an operator', () => {
+  const target = { ...targetState({ may: { create: false, archive: false, restore: false } }), projectNo: PROJECT }
+  const todo = { id: TODO_VIEW, sheetId: SHEET, type: 'grid', config: { stockPreparation: { todoView: { logicalId: 'prep-todo' } } } }
+  const context = {
+    sheet: { id: SHEET }, capabilities: { canRead: true }, views: [{ id: FILL_VIEW }, todo],
+    viewPermissions: { [TODO_VIEW]: { canAccess: true } },
+  }
+  const read = (current = () => true) => createStockPreparationProjectTargetApi(SCOPE).readVerifiedTodo!(PROJECT, SHEET, current)
+
+  const binding = { projectNo: PROJECT, sheetId: SHEET, registrationId: 'syn-registration' }
+  const registration = { projectNo: PROJECT, sheetId: SHEET, status: 'active', targetId: binding.registrationId }
+
+  it('checks dispatch target, private host view and final registration in order', async () => {
+    h.apiFetch.mockResolvedValueOnce(ok(target)).mockResolvedValueOnce(ok(context))
+    const rules = { read: vi.fn().mockResolvedValue(registration) }
+    expect(await readVerifiedDispatchPendingTarget(SCOPE, binding, rules, () => true)).toEqual({ sheetId: SHEET, viewId: TODO_VIEW })
+    expect(h.apiFetch.mock.calls.map(([path, init]) => [path, init.method ?? 'GET', init.cache, init.body])).toEqual([
+      [`/api/integration/stock-preparation/projects/${PROJECT}/target?tenantId=tenant-syn&workspaceId=workspace-syn`, 'GET', 'no-store', undefined],
+      [`/api/multitable/context?sheetId=${SHEET}&viewId=${TODO_VIEW}`, 'GET', 'no-store', undefined],
+    ])
+    expect(rules.read).toHaveBeenCalledWith(PROJECT)
+    expect(rules.read.mock.invocationCallOrder[0]).toBeGreaterThan(h.apiFetch.mock.invocationCallOrder[1])
+  })
+
+  it.each([401, 403])('propagates host refusal %i for a dispatch without reading rules', async status => {
+    h.apiFetch.mockResolvedValueOnce(ok(target)).mockResolvedValueOnce(refused(status, 'FORBIDDEN'))
+    const rules = { read: vi.fn().mockResolvedValue(registration) }
+    await expect(readVerifiedDispatchPendingTarget(SCOPE, binding, rules, () => true)).rejects.toMatchObject({ status })
+    expect(rules.read).not.toHaveBeenCalled()
+  })
+
+  it.each(['missing', 'hidden', 'principal', 'scope', 'selection'])('stops a dispatch before registration on %s context', async reason => {
+    const scope = { ...SCOPE }
+    let current = true
+    h.apiFetch.mockResolvedValueOnce(ok(target)).mockImplementationOnce(async () => {
+      if (reason === 'principal') notifyAuthPrincipalChange()
+      if (reason === 'scope') scope.workspaceId = 'another-workspace'
+      if (reason === 'selection') current = false
+      if (reason === 'missing') return refused(404, 'NOT_FOUND')
+      return ok(reason === 'hidden' ? { ...context, viewPermissions: {} } : context)
+    })
+    const rules = { read: vi.fn().mockResolvedValue(registration) }
+    expect(await readVerifiedDispatchPendingTarget(scope, binding, rules, () => current)).toBeNull()
+    expect(h.apiFetch).toHaveBeenCalledTimes(2)
+    expect(rules.read).not.toHaveBeenCalled()
+  })
+
+  it('discards a dispatch if the bound registration changes during its final read', async () => {
+    h.apiFetch.mockResolvedValueOnce(ok(target)).mockResolvedValueOnce(ok(context))
+    const bound = { ...binding }
+    const rules = { read: vi.fn().mockImplementation(async () => {
+      bound.registrationId = 'new-registration'
+      return registration
+    }) }
+    expect(await readVerifiedDispatchPendingTarget(SCOPE, bound, rules, () => true)).toBeNull()
+  })
+
+  it('uses only private target and context GETs and returns just the two verified handles', async () => {
+    h.permissions = [...FLOOR]
+    h.apiFetch.mockResolvedValueOnce(ok(target)).mockResolvedValueOnce(ok(context))
+    expect(await read()).toEqual({ sheetId: SHEET, viewId: TODO_VIEW })
+    expect(h.apiFetch.mock.calls.map(([path, init]) => [path, init.method ?? 'GET', init.cache, init.body])).toEqual([
+      [`/api/integration/stock-preparation/projects/${PROJECT}/target?tenantId=tenant-syn&workspaceId=workspace-syn`, 'GET', 'no-store', undefined],
+      [`/api/multitable/context?sheetId=${SHEET}&viewId=${TODO_VIEW}`, 'GET', 'no-store', undefined],
+    ])
+  })
+
+  it.each([
+    { projectNo: undefined }, { projectNo: 'OTHER' }, { status: 'archived' }, { sheetId: 'other' },
+    { viewId: null }, { todoViewId: null }, { todoViewId: FILL_VIEW }, { todoViewId: SHEET },
+    { todoViewId: '..' }, { todoViewId: 'with/slash' }, { todoViewId: ' ' }, { may: null },
+  ])('stops before context on an unbound target %j', async patch => {
+    h.apiFetch.mockResolvedValueOnce(ok({ ...target, ...patch }))
+    expect(await read()).toBeNull()
+    expect(h.apiFetch).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    { sheet: { id: 'elsewhere' } }, { capabilities: { canRead: false } }, { viewPermissions: {} },
+    { viewPermissions: { [TODO_VIEW]: { canAccess: 'true' } } }, { views: [] }, { views: [todo, { id: TODO_VIEW }] },
+    { views: [{ ...todo, sheetId: 'elsewhere' }] }, { views: [{ ...todo, type: 'kanban' }] },
+    { views: [{ ...todo, config: null }] },
+    { views: [{ ...todo, config: { stockPreparation: { todoView: { logicalId: 'prep-fill' } } } }] },
+  ])('refuses a hidden, ambiguous or substituted view %j', async patch => {
+    h.apiFetch.mockResolvedValueOnce(ok(target)).mockResolvedValueOnce(ok({ ...context, ...patch }))
+    expect(await read()).toBeNull()
+  })
+
+  it('refuses invalid input and stale ownership before sending any request', async () => {
+    const api = createStockPreparationProjectTargetApi(SCOPE)
+    expect(await api.readVerifiedTodo!('..', SHEET, () => true)).toBeNull()
+    expect(await api.readVerifiedTodo!(PROJECT, '', () => true)).toBeNull()
+    expect(await read(() => false)).toBeNull()
+    expect(h.apiFetch).not.toHaveBeenCalled()
+  })
+
+  it.each([1, 2])('abandons a stale body while parsing private read %i', async step => {
+    let live = true
+    let calls = 0
+    h.apiFetch.mockImplementation(async () => {
+      const data = ++calls === 1 ? target : context
+      const response = ok(data)
+      response.json = async () => {
+        if (calls === step) live = false
+        return { ok: true, data }
+      }
+      return response
+    })
+    expect(await read(() => live)).toBeNull()
+    expect(h.apiFetch).toHaveBeenCalledTimes(step)
+  })
+
+  it('drops an in-flight context on principal change even if the caller still reports current', async () => {
+    h.apiFetch.mockResolvedValueOnce(ok(target)).mockImplementationOnce(async () => {
+      notifyAuthPrincipalChange()
+      return ok(context)
+    })
+    expect(await read()).toBeNull()
+    expect(h.apiFetch).toHaveBeenCalledTimes(2)
+  })
+
+  it('stops when a project client outlives its original tenant', async () => {
+    const scope = { ...SCOPE }
+    const api = createStockPreparationProjectTargetApi(scope)
+    h.apiFetch.mockImplementationOnce(async () => {
+      scope.tenantId = 'another-tenant'
+      return ok(target)
+    })
+    expect(await api.readVerifiedTodo!(PROJECT, SHEET, () => true)).toBeNull()
+    expect(h.apiFetch).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not fall back to the default view or another permission tier on refusal or transport failure', async () => {
+    h.apiFetch.mockResolvedValueOnce(refused(403, 'FORBIDDEN'))
+      .mockResolvedValueOnce(ok(target)).mockResolvedValueOnce(refused(403, 'FORBIDDEN'))
+      .mockResolvedValueOnce(ok(target)).mockRejectedValueOnce(new Error('offline'))
+    expect(await read()).toBeNull()
+    expect(await read()).toBeNull()
+    expect(await read()).toBeNull()
+    expect(h.apiFetch).toHaveBeenCalledTimes(5)
+  })
+})
+
 describe('PT-CLIENT — the three project-sheet routes', () => {
-  it('get / create / list: paths, verbs, an EMPTY create body and no query on the write', async () => {
+  it('get / create / list: scoped PLM check and independent empty-body repair', async () => {
     h.apiFetch.mockImplementation(async (path: string, init?: RequestInit) => {
       if (path.includes('/project-targets')) return ok({ count: 1, limit: 200, items: [{ projectNo: PROJECT, status: 'active', sheetId: SHEET, rowCount: 3, activeRowCount: 3, countsBounded: false }] })
       if (init?.method === 'POST') return ok({ projectNo: PROJECT, status: 'active', created: true, sheetId: SHEET, objectId: 'x', viewId: FILL_VIEW, todoViewId: TODO_VIEW }, 201)
@@ -278,6 +516,10 @@ describe('PT-CLIENT — the three project-sheet routes', () => {
     expect(calls[0]).toEqual([`/api/integration/stock-preparation/projects/${PROJECT}/target?tenantId=tenant-syn&workspaceId=workspace-syn`, 'GET', null])
     expect(calls[1]).toEqual([`/api/integration/stock-preparation/projects/${PROJECT}/target`, 'POST', '{}'])
     expect(calls[2]).toEqual(['/api/integration/stock-preparation/project-targets?tenantId=tenant-syn&workspaceId=workspace-syn', 'GET', null])
+    await api.create(PROJECT, 'pull')
+    expect(h.apiFetch).toHaveBeenLastCalledWith(
+      calls[0][0], expect.objectContaining({ method: 'POST', body: JSON.stringify({ purpose: 'pull' }) }),
+    )
   })
 
   it('the switch-off 404 is recognised as DISABLED; a 2xx that is not a state is malformed, never a state', async () => {
@@ -292,6 +534,18 @@ describe('PT-CLIENT — the three project-sheet routes', () => {
     expect(isStockPrepProjectSheetsDisabled(malformed)).toBe(false)
     expect(clampStockPrepProjectTargetState({ status: 'deleted', may: { create: true, archive: true, restore: true } })).toBeNull()
     expect(clampStockPrepProjectTargetState({ status: 'active', may: { create: 'yes', archive: true, restore: true } })).toBeNull()
+  })
+
+  it('checks the project echo before accepting a private project target', async () => {
+    h.apiFetch.mockResolvedValueOnce(ok({ ...targetState(), projectNo: 'other-project' }))
+      .mockResolvedValueOnce(ok(targetState()))
+      .mockResolvedValueOnce(ok({ ...targetState(), projectNo: PROJECT }))
+    const api = createStockPreparationProjectTargetApi(SCOPE)
+
+    await expect(api.get(PROJECT, () => true)).rejects.toMatchObject({ malformed: true })
+    await expect(api.get(PROJECT, () => true)).rejects.toMatchObject({ malformed: true })
+    await expect(api.get(PROJECT, () => true)).resolves.toMatchObject({ sheetId: SHEET, todoViewId: TODO_VIEW })
+    expect(h.apiFetch).toHaveBeenCalledTimes(3)
   })
 
   it('G1 field defect (R67): the last-pull outcome clamp admits `failed` (an apply whose target refused rows) and still drops an unknown word', () => {
@@ -331,12 +585,13 @@ describe('PT-FLOW — runStockPreparationProjectPull', () => {
     }
   }
 
-  it('ABSENT: confirm 「新建」 → CREATE → dry run → preview confirm → write — the create precedes the preview (Q4)', async () => {
+  it('ABSENT: check PLM during creation, then preview before any write', async () => {
     const log: string[] = []
     const { deps: d } = deps(log, [ABSENT(), targetState({ rowCount: 6, activeRowCount: 6 })])
     const outcome = await runStockPreparationProjectPull(d, PROJECT)
     expect(outcome.kind).toBe('synced')
-    expect(log).toEqual(['target.get', 'confirm:create', 'target.create', 'dryRun', 'confirm:write', 'apply', 'archive', 'target.get'])
+    expect(log).toEqual(['target.get', 'target.create', 'dryRun', 'confirm:write', 'apply', 'archive', 'target.get'])
+    expect(d.targetApi.create).toHaveBeenCalledWith(PROJECT, 'pull')
     expect(log.indexOf('target.create')).toBeLessThan(log.indexOf('dryRun'))
     if (outcome.kind === 'synced') {
       expect(outcome.mode).toBe('created')
@@ -346,18 +601,37 @@ describe('PT-FLOW — runStockPreparationProjectPull', () => {
     }
   })
 
-  it('ABSENT, 「先不建」: nothing created, nothing planned', async () => {
+  it.each([
+    [404, 'STOCK_PREPARATION_PLM_PROJECT_NOT_FOUND'],
+    [422, 'STOCK_PREPARATION_PLM_PROJECT_EMPTY'],
+    [503, 'STOCK_PREPARATION_PLM_PROJECT_CHECK_FAILED'],
+    [403, 'STOCK_PREPARATION_PLM_PROJECT_CHECK_DENIED'],
+    [400, 'STOCK_PREPARATION_PROJECT_TARGET_REQUEST_INVALID'],
+  ] as const)('source check stops before planning, no fallback to blank creation (%s)', async (status, code) => {
     const log: string[] = []
-    const { deps: d } = deps(log, [ABSENT()], { create: false })
-    expect(await runStockPreparationProjectPull(d, PROJECT)).toEqual({ kind: 'cancelled', stage: 'create' })
-    expect(log).toEqual(['target.get', 'confirm:create'])
+    const { deps: d } = deps(log, [ABSENT()], {}, true, async () => {
+      throw new StockPreparationProjectTargetCallError(status, 'POST', { code })
+    })
+    const result = await runStockPreparationProjectPull({
+      ...d, onCheckingSource: () => log.push('checking'), onSourceChecked: () => log.push('checked'),
+    }, PROJECT)
+    expect(result).toEqual({ kind: 'create_refused', status, code })
+    expect(log).toEqual(['target.get', 'checking', 'target.create', 'checked'])
+    expect(d.targetApi.create).toHaveBeenCalledWith(PROJECT, 'pull')
+  })
+
+  it('does not initiate a source read after losing the active session', async () => {
+    const log: string[] = []
+    const { deps: d } = deps(log, [ABSENT()])
+    await runStockPreparationProjectPull({ ...d, isCurrent: () => false }, PROJECT)
+    expect(log).toEqual(['target.get'])
   })
 
   it('ABSENT, the preview declined: the sheet stays (no undo), nothing written, verdict not_written', async () => {
     const log: string[] = []
     const { deps: d } = deps(log, [ABSENT(), targetState({ rowCount: 0, activeRowCount: 0 })], { write: false })
     const outcome = await runStockPreparationProjectPull(d, PROJECT)
-    expect(log).toEqual(['target.get', 'confirm:create', 'target.create', 'dryRun', 'confirm:write', 'target.get'])
+    expect(log).toEqual(['target.get', 'target.create', 'dryRun', 'confirm:write', 'target.get'])
     expect(outcome.kind).toBe('synced')
     if (outcome.kind === 'synced') {
       expect(outcome.report.verdict).toBe('not_written')
@@ -564,15 +838,10 @@ describe('PT-PANEL — the pull panel', () => {
     return { root, onTarget }
   }
 
-  it('absent → 「新建备料表并拉取」 → create → preview → 「确认写入」 → imported, and the result line says how many rows the sheet holds now', async () => {
+  it('absent → check source and create → preview → 「确认写入」 → imported, and the result line says how many rows the sheet holds now', async () => {
     const log: string[] = []
     const { root, onTarget } = mountPanel(log, [ABSENT(), targetState({ rowCount: 6, activeRowCount: 5 })])
     await typeAndRun(root)
-    const prompt = testid(root, 'stock-prep-project-sync-target-prompt')
-    expect(prompt?.dataset.prompt).toBe('create')
-    expect(testid(root, 'stock-prep-project-sync-target-prompt-project-no')?.textContent).toBe(PROJECT)
-    expect(log).toEqual(['target.get'])
-    await press(root, 'stock-prep-project-target-create')
     expect(testid(root, 'stock-prep-project-sync-target-prompt')?.dataset.prompt).toBe('write')
     expect(testid(root, 'stock-prep-project-sync-target-prompt-preview')?.textContent).toContain('将写入 6 行')
     expect(log).toEqual(['target.get', 'target.create', 'dryRun'])
@@ -584,23 +853,21 @@ describe('PT-PANEL — the pull panel', () => {
     expect(onTarget).toHaveBeenCalledTimes(1)
   })
 
-  it('absent → 「先不建」: nothing created, nothing planned, and the panel says so', async () => {
+  it('missing project reports the source result without a create prompt or a dry run', async () => {
     const log: string[] = []
-    const { root } = mountPanel(log, [ABSENT()])
+    const { root } = mountPanel(log, [ABSENT()], { create: async () => {
+      throw new StockPreparationProjectTargetCallError(404, 'POST', { code: 'STOCK_PREPARATION_PLM_PROJECT_NOT_FOUND' })
+    } })
     await typeAndRun(root)
-    await press(root, 'stock-prep-project-sync-target-prompt-cancel')
-    expect(log).toEqual(['target.get'])
-    const notice = testid(root, 'stock-prep-project-sync-target-notice')
-    expect(notice?.dataset.notice).toBe('cancelled')
-    expect(notice?.textContent).toContain('没有新建,什么都没有改动。')
-    expect(testid(root, 'stock-prep-project-sync-verdict')).toBeNull()
+    expect(log).toEqual(['target.get', 'target.create'])
+    expect(testid(root, 'stock-prep-project-sync-target-prompt')).toBeNull()
+    expect(testid(root, 'stock-prep-project-sync-target-notice')?.textContent).toContain('PLM 中未找到该项目')
   })
 
   it('the preview declined: verdict not_written, no apply, the sheet stays (no undo control anywhere)', async () => {
     const log: string[] = []
     const { root } = mountPanel(log, [ABSENT(), targetState({ rowCount: 0, activeRowCount: 0 })])
     await typeAndRun(root)
-    await press(root, 'stock-prep-project-target-create')
     await press(root, 'stock-prep-project-sync-target-prompt-cancel')
     expect(log).not.toContain('apply')
     expect(testid(root, 'stock-prep-project-sync-verdict')?.dataset.verdict).toBe('not_written')
@@ -635,7 +902,6 @@ describe('PT-PANEL — the pull panel', () => {
     const limitLog: string[] = []
     const limited = mountPanel(limitLog, [ABSENT()], { create: async () => { throw new StockPreparationProjectTargetCallError(409, 'POST', { code: 'STOCK_PREPARATION_PROJECT_TARGET_LIMIT' }) } })
     await typeAndRun(limited.root)
-    await press(limited.root, 'stock-prep-project-target-create')
     const refusal = testid(limited.root, 'stock-prep-project-sync-target-notice')
     expect(refusal?.dataset.notice).toBe('create_refused')
     expect(refusal?.textContent).toContain(STOCK_PREP_ERROR_PLAIN.STOCK_PREPARATION_PROJECT_TARGET_LIMIT.zh)
@@ -907,7 +1173,8 @@ describe('PT-HOME / PT-QUERY — 今天要处理 and 项目查询', () => {
     const line = testid(root, 'stock-prep-project-target-list')
     expect(line?.textContent).toContain('每个项目一张备料表')
     expect(line?.textContent).toContain('已经有 1 个项目建了表')
-    expect(testid(root, 'stock-prep-operator-home-card-rows')?.textContent).toContain('表里现在共 8 行(有效 7 行)')
+    expect(testid(root, 'stock-prep-operator-home-card-rows')?.textContent?.trim()).toBe('7 行')
+    expect(testid(root, 'stock-prep-operator-home-card-rows')?.getAttribute('title')).toContain('表里现在共 8 行(有效 7 行)')
     expect(testid(root, 'stock-prep-operator-home-quick-open-hint')?.textContent).toContain(STOCK_PREP_PROJECT_TARGET_PLAIN.home_one_sheet_per_project.zhNext!)
   })
 
@@ -1014,7 +1281,7 @@ describe('PT-ALIGN — rendered project-sheet controls equal granted capabilitie
     expect(JSON.stringify(pick(STOCK_PREP_WORKBENCH_CAPABILITIES))).toBe(JSON.stringify(server))
     expect(server.map((row: { control: string }) => row.control)).toEqual([
       'stock-prep-project-target-status',
-      'stock-prep-project-target-create',
+      'stock-prep-project-sync-run',
       'stock-prep-project-target-list',
     ])
   })
@@ -1037,7 +1304,7 @@ describe('PT-ALIGN — rendered project-sheet controls equal granted capabilitie
       root = mount(StockPreparationProjectSyncPanel as Component, { scope: SCOPE, api: syncDouble([]), targetApi: gatedTargetApi(ABSENT()) })
       await nextTick()
       if (testid(root, 'stock-prep-project-sync-run')) await typeAndRun(root)
-      expect(testid(root, 'stock-prep-project-target-create') !== null, `${actor.name}: create`).toBe(granted.includes('projectTarget.create'))
+      expect(testid(root, 'stock-prep-project-sync-run') !== null, `${actor.name}: create`).toBe(granted.includes('projectTarget.create'))
       unmountAll()
 
       routeBoardApi()
@@ -1103,7 +1370,6 @@ describe('PT-PB — the write prompt carries the pull-batch preview (BI-3)', () 
 
   async function reachWritePrompt(root: HTMLElement): Promise<void> {
     await typeAndRun(root)
-    await press(root, 'stock-prep-project-target-create')
     expect(testid(root, 'stock-prep-project-sync-target-prompt')?.dataset.prompt).toBe('write')
   }
 

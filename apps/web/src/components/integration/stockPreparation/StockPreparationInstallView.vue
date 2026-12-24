@@ -28,7 +28,7 @@
       @run-preflight-check="loadPreflight"
       @run-source-preflight="loadSourcePreflight()"
       @run-install="startInstall"
-      @navigate-stage="(viewKey) => emit('navigate-stage', viewKey)"
+      @navigate-stage="emit('navigate-stage', $event)"
     />
 
     <!-- 数据来源与体检 — everything the wizard is NOT. `mode="wizard"` renders the wizard alone, so

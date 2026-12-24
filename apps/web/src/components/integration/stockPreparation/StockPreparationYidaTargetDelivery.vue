@@ -72,7 +72,7 @@
               <summary>实际发送字段和值</summary>
               <dl>
                 <template v-for="(value, key) in item.preview.payload" :key="key">
-                  <dt>{{ columnLabel(item, String(key)) }}</dt><dd>{{ value === '' ? '（空文本）' : value }}</dd>
+                  <dt>{{ columnLabel(item, String(key)) }}</dt><dd>{{ Array.isArray(value) ? value.join('、') : value === '' ? '（空文本）' : value }}</dd>
                 </template>
               </dl>
             </details>

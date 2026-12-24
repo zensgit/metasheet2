@@ -144,8 +144,8 @@ describe('tasks auth gate', () => {
     return tasksClient(listener?.baseUrl ?? '')
   }
 
-  // The 13 M3 (P0-B) routes, contract §3: 11 writes (rbacGuard tasks:write;
-  // no org ⇒ 422 ORG_MISSING) and 2 reads (rbacGuard tasks:read; no org ⇒
+  // The M3 routes and single-task activity: 11 writes (rbacGuard tasks:write;
+  // no org ⇒ 422 ORG_MISSING) and 3 reads (rbacGuard tasks:read; no org ⇒
   // 404 NOT_FOUND). `needs` names the extra row a 200 control seeds first.
   // Cells that stop before the handler reads a row (403, no org) use
   // M3_PLACEHOLDER ids.
@@ -164,6 +164,7 @@ describe('tasks auth gate', () => {
   const M3_ROUTES: M3Route[] = [
     { label: 'PATCH /api/tasks/:id/parent', code: 'write', method: 'patch', path: (c) => `/api/tasks/${c.taskId}/parent`, body: { parentId: null } },
     { label: 'GET /api/tasks/:id/parent-candidates', code: 'read', method: 'get', path: (c) => `/api/tasks/${c.taskId}/parent-candidates` },
+    { label: 'GET /api/tasks/:id/events', code: 'read', method: 'get', path: (c) => `/api/tasks/${c.taskId}/events` },
     { label: 'POST /api/tasks/:id/assignees', code: 'write', method: 'post', path: (c) => `/api/tasks/${c.taskId}/assignees`, body: { userId: M3_TARGET } },
     { label: 'DELETE /api/tasks/:id/assignees/:userId', code: 'write', method: 'delete', path: (c) => `/api/tasks/${c.taskId}/assignees/${M3_TARGET}` },
     { label: 'PATCH /api/tasks/:id/completion-mode', code: 'write', method: 'patch', path: (c) => `/api/tasks/${c.taskId}/completion-mode`, body: { completionMode: 'any' } },
@@ -239,8 +240,8 @@ describe('tasks auth gate', () => {
   // `needs` names the rows a 200 control seeds first, in this order: task, list, archived, member,
   // item, group, userGroup. Cells that stop before the handler reads a row (403, no org) use
   // M4_PLACEHOLDER ids.
-  type M4Ctx = { taskId: string; version: number; listId: string; groupId: string; userGroupId: string; target: string }
-  type M4Need = 'task' | 'list' | 'archived' | 'member' | 'item' | 'group' | 'userGroup'
+  type M4Ctx = { taskId: string; version: number; listId: string; groupId: string; userGroupId: string; target: string; groupOrder: string[] }
+  type M4Need = 'task' | 'list' | 'archived' | 'member' | 'item' | 'group' | 'userGroup' | 'order'
   type M4Route = {
     label: string
     code: 'read' | 'write'
@@ -259,6 +260,7 @@ describe('tasks auth gate', () => {
     listId: 'tlst_missing',
     groupId: 'tgrp_missing',
     userGroupId: 'tgrp_missing',
+    groupOrder: [],
     target: M4_TARGET,
   }
   const M4_ROUTES: M4Route[] = [
@@ -280,6 +282,11 @@ describe('tasks auth gate', () => {
     { label: 'DELETE /api/task-lists/:id/items/:taskId', code: 'write', method: 'delete', path: (c) => `/api/task-lists/${c.listId}/items/${c.taskId}`, needs: ['task', 'list', 'item'] },
     { label: 'GET /api/task-lists/:id/groups', code: 'read', method: 'get', path: (c) => `/api/task-lists/${c.listId}/groups`, needs: ['list'] },
     { label: 'POST /api/task-lists/:id/groups', code: 'write', method: 'post', path: (c) => `/api/task-lists/${c.listId}/groups`, body: () => ({ name: '新组' }), needs: ['list'] },
+    {
+      label: 'PUT /api/task-lists/:id/groups/order', code: 'write', method: 'put',
+      path: (c) => `/api/task-lists/${c.listId}/groups/order`, needs: ['list', 'group', 'order'],
+      body: (c) => ({ expectedOrder: c.groupOrder, order: [...c.groupOrder].reverse() }),
+    },
     { label: 'PATCH /api/task-lists/:id/groups/:groupId', code: 'write', method: 'patch', path: (c) => `/api/task-lists/${c.listId}/groups/${c.groupId}`, body: () => ({ name: '改名' }), needs: ['list', 'group'] },
     { label: 'DELETE /api/task-lists/:id/groups/:groupId', code: 'write', method: 'delete', path: (c) => `/api/task-lists/${c.listId}/groups/${c.groupId}`, needs: ['list', 'group'] },
     { label: 'GET /api/task-lists/:id/group-items', code: 'read', method: 'get', path: (c) => `/api/task-lists/${c.listId}/group-items`, needs: ['list'] },
@@ -288,6 +295,11 @@ describe('tasks auth gate', () => {
     { label: 'PATCH /api/task-lists/:id', code: 'write', method: 'patch', path: (c) => `/api/task-lists/${c.listId}`, body: () => ({ name: '改名' }), needs: ['list'] },
     { label: 'GET /api/task-groups', code: 'read', method: 'get', path: () => '/api/task-groups', collection: true },
     { label: 'POST /api/task-groups', code: 'write', method: 'post', path: () => '/api/task-groups', body: () => ({ name: '新组' }) },
+    {
+      label: 'PUT /api/task-groups/order', code: 'write', method: 'put',
+      path: () => '/api/task-groups/order', needs: ['userGroup', 'order'],
+      body: (c) => ({ expectedOrder: c.groupOrder, order: [...c.groupOrder].reverse() }),
+    },
     { label: 'GET /api/task-groups/items', code: 'read', method: 'get', path: () => '/api/task-groups/items', collection: true },
     { label: 'PUT /api/task-groups/items/:taskId', code: 'write', method: 'put', path: (c) => `/api/task-groups/items/${c.taskId}`, body: () => ({ groupId: null, position: 0 }), needs: ['task'] },
     { label: 'PATCH /api/task-groups/:groupId', code: 'write', method: 'patch', path: (c) => `/api/task-groups/${c.userGroupId}`, body: () => ({ name: '改名' }), needs: ['userGroup'] },
@@ -333,6 +345,13 @@ describe('tasks auth gate', () => {
     if (needs.has('item')) await call(server.post(`/api/task-lists/${ctx.listId}/items`), 'item', { taskId: ctx.taskId })
     if (needs.has('group')) ctx.groupId = String((await call(server.post(`/api/task-lists/${ctx.listId}/groups`), 'group', { name: '组' })).id)
     if (needs.has('userGroup')) ctx.userGroupId = String((await call(server.post('/api/task-groups'), 'user group', { name: '我的' })).id)
+    if (needs.has('order')) {
+      const path = needs.has('list') ? `/api/task-lists/${ctx.listId}/groups` : '/api/task-groups'
+      const page = await call(server.get(path), 'current group order')
+      ctx.groupOrder = (page.items as Array<{ id: string }>).map(group => group.id)
+      expect(ctx.groupOrder.length).toBeGreaterThan(1)
+      expect(ctx.groupOrder).toHaveLength(page.total as number)
+    }
     return ctx
   }
 
@@ -1411,7 +1430,7 @@ describe('tasks auth gate', () => {
     const tables = [...P0A_ROUTES, ...M3_ROUTES.map((route) => route.label), ...M4_ROUTES.map((route) => route.label)]
     expect(new Set(tables).size, 'a route appears twice in the tables').toBe(tables.length)
     expect(new Set(registered).size, 'the router registers a route twice').toBe(registered.length)
-    expect([P0A_ROUTES.length, M3_ROUTES.length, M4_ROUTES.length]).toEqual([8, 13, 32])
+    expect([P0A_ROUTES.length, M3_ROUTES.length, M4_ROUTES.length]).toEqual([8, 14, 34])
     expect([...registered].sort()).toEqual([...tables].sort())
     const dispatchedTo = (method: string, url: string): string => {
       const layer = stack.find((candidate) => candidate.route?.methods[method] === true && candidate.match(url))

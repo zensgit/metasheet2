@@ -353,6 +353,12 @@ export const CANCEL_ROUND_ERROR_COPY: Readonly<Record<string, CancelRoundErrorCo
     zh: '本次操作未完成(撤销申请仍在审批中),请联系管理员',
     en: 'Action did not complete (the cancellation is still pending) — please contact an administrator',
   },
+  // #7287: the central approval route refuses decisions on attendance cancel-round instances.
+  ATTENDANCE_CANCEL_ROUND_CENTRAL_DECISION_UNSUPPORTED: {
+    cls: 'nonTerminal',
+    zh: '请到考勤页面处理这条撤销申请',
+    en: 'Please handle this cancellation on the attendance page',
+  },
   // Withdraw refusals (engine revoke gate codes, unchanged).
   APPROVAL_REVOKE_WINDOW_CLOSED: { cls: 'withdraw', ...WITHDRAW_CLOSED },
   INVALID_STATUS_TRANSITION: { cls: 'withdraw', ...WITHDRAW_CLOSED },
@@ -838,6 +844,45 @@ export async function decideCancelRoundOnRequest(
     // server wrote nothing either way. Never the registered withdraw copy (「已有审批人处理过…」).
     if (errorCodeOf(error) === 'INVALID_STATUS_TRANSITION') {
       throw cancelRoundClientRefusal(CANCEL_ROUND_CLIENT_ROUND_NOT_CURRENT, isZh)
+    }
+    const described = describeCancelRoundError(error, isZh, isZh ? '操作失败，请重试' : 'Action failed, please retry')
+    const status = error instanceof ApprovalApiError ? error.status : 0
+    throw new ApprovalApiError(described.message, status, described.code ?? undefined)
+  }
+  if (actedRoundId !== confirmed.roundId) {
+    throw cancelRoundClientRefusal(CANCEL_ROUND_CLIENT_ACTED_ROUND_UNCONFIRMED, isZh)
+  }
+}
+
+export async function withdrawCancelRoundFromApproval(
+  approval: { id: string; businessKey: string | null },
+  isZh = true,
+): Promise<void> {
+  const requestId = await resolveCancelRoundLeaveRequestId(approval, isZh)
+  let summary: CancelRoundSummary
+  try {
+    summary = await fetchCancelRoundSummary(requestId)
+  } catch {
+    throw cancelRoundClientRefusal(CANCEL_ROUND_CLIENT_ROUND_UNVERIFIED, isZh)
+  }
+  const confirmed = summary.round
+  if (!confirmed || confirmed.engineInstanceId !== approval.id || confirmed.outcome !== 'pending') {
+    throw cancelRoundClientRefusal(CANCEL_ROUND_CLIENT_ROUND_NOT_CURRENT, isZh)
+  }
+  let actedRoundId: string | null
+  try {
+    actedRoundId = await withdrawCancelRound(requestId, undefined, confirmed.roundId)
+  } catch (error) {
+    if (errorCodeOf(error) === 'INVALID_STATUS_TRANSITION') {
+      let current: CancelRoundSummary
+      try {
+        current = await fetchCancelRoundSummary(requestId)
+      } catch {
+        throw cancelRoundClientRefusal(CANCEL_ROUND_CLIENT_ROUND_NOT_CURRENT, isZh)
+      }
+      if (current.round?.roundId !== confirmed.roundId) {
+        throw cancelRoundClientRefusal(CANCEL_ROUND_CLIENT_ROUND_NOT_CURRENT, isZh)
+      }
     }
     const described = describeCancelRoundError(error, isZh, isZh ? '操作失败，请重试' : 'Action failed, please retry')
     const status = error instanceof ApprovalApiError ? error.status : 0

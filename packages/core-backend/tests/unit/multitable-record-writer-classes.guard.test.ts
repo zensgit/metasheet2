@@ -61,7 +61,7 @@ const WRITERS: Readonly<Record<string, WriterEntry>> = {
   '8c530ec786e55a1b': { where: 'routes/univer-meta.ts lossy retype rewrite', klass: 'authoritative' },
   '41e2b805fd83694c': { where: 'routes/univer-meta.ts values of a restored field', klass: 'authoritative' },
   '975206aa804ae3ab': { where: 'routes/univer-meta.ts form submit, edit', klass: 'authoritative' },
-  '4308273b82e84f2d': { where: 'routes/univer-meta.ts attachment removed from a record', klass: 'authoritative' },
+  '3dd7953baf881ebe': { where: 'routes/univer-meta.ts attachment removed from a record', klass: 'authoritative' },
   a9331d6f89c792b0: { where: 'multitable/automation-executor.ts delete_record', klass: 'delete' },
   'd697222039327efb': { where: 'multitable/exact-anchor-recovery-execute.ts reset', klass: 'delete' },
   c68e471b89086952: { where: 'multitable/record-service.ts deleteRecord', klass: 'delete' },

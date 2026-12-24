@@ -82,6 +82,7 @@ const {
   __internals: { mappingIdFor },
 } = require('./stock-preparation-material-match.cjs')
 const { generateUnitConversionRuleCandidates, RULE_OUTCOMES } = require('./stock-preparation-unit-rule-match.cjs')
+const { ROUNDING_RULES } = require('./stock-preparation-unit-context.cjs')
 const { VERSION_POLICIES, IMPLEMENTED_VERSION_POLICIES } = require('./stock-preparation-mvp-generation.cjs')
 const { optionalString, isPlainObject } = require('./stock-preparation-common.cjs')
 
@@ -98,7 +99,6 @@ const READ_MAX_PAGES = 50
 // would plant rows that silently degrade to the tail heuristic. Any value outside the implemented
 // set (reserved OR junk — the guard is allowlist-shaped) is refused 422 with the field NAME only.
 const IMPLEMENTED_VERSION_POLICY_SET = IMPLEMENTED_VERSION_POLICIES
-const ROUNDING_RULES = Object.freeze(['none', 'ceil', 'floor', 'nearest', 'pack_size'])
 const ROUNDING_RULE_SET = new Set(ROUNDING_RULES)
 const SCOPE_TYPES = Object.freeze(['material', 'category', 'generic'])
 const SCOPE_TYPE_SET = new Set(SCOPE_TYPES)

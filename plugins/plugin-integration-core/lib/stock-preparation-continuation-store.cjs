@@ -41,7 +41,7 @@
 // (an escalated continuation, §8.4) are never superseded by a computation.
 //
 // LOCK ORDER (TD-23, PR-3a). ONE rule for every step-4 transaction: a transaction that will touch the
-// refresh-state row takes it FOR UPDATE FIRST (reconcileHolds, confirmContinuation, endContinuation and a
+// refresh-state row takes it FOR UPDATE FIRST (reconcileHolds, recordKeptHold, confirmContinuation, endContinuation and a
 // SETTLING finishExecution), so any two of them on one project serialise on that row before either holds
 // anything else. A non-settling finishExecution starts at its execution row and never touches the state row;
 // it locks only its bound continuations. Continuation rows a computation or a finish touches are taken in
@@ -117,6 +117,7 @@
 //                             first. A `nothing_landed` close of an unbound execution is TRANSPARENT (settlement_subject
 //                             false); only a settlement subject may settle, re-checked under the state lock.
 //   listExecutions            the project's executions, newest first (started_at DESC, id DESC), values-free projection.
+//   readExecutionConfirmation the original plan of a two-way execution binding, PRIVATE, for the audited history read.
 // Every transaction handle must also bound its own lock wait (`setLocalLockTimeout`, the scoped helper's handle has it).
 //
 // NOT HERE: no route, no lane consult (PR-3), no `bumpGenerationWithin` (PR-4), no audit vocabulary (D9),
@@ -124,10 +125,12 @@
 // ---------------------------------------------------------------------------------------------------
 
 const crypto = require('node:crypto')
+const { isDeepStrictEqual } = require('node:util')
 
 const {
   PROJECT_WRITE_ERROR_CODES,
   PROJECT_WRITE_ROW_LOCK_WAIT_MS,
+  PROJECT_WRITE_LOCK_TABLE,
   StockPreparationProjectWriteLockError,
   sheetWriteScopeKey,
 } = require('./stock-preparation-project-write-lock.cjs')
@@ -180,7 +183,7 @@ const DEMAND_BASES = Object.freeze(['puller_confirmed_same_demand'])
 const APPLICABILITY_SCOPES = Object.freeze(['this_project_this_position'])
 const END_OUTCOMES = Object.freeze(['superseded_by_new_confirmation', 'release_to_normal_refresh', 'escalate_special_repair'])
 const HOLD_STATUSES = Object.freeze(['open', 'resolved', 'superseded'])
-const HOLD_RESOLUTIONS = Object.freeze(['continuation_confirmed', 'continuation_ended', 'change_plan_confirmed', 'superseded_by_computation', 'runbook_closed'])
+const HOLD_RESOLUTIONS = Object.freeze(['continuation_confirmed', 'continuation_ended', 'change_plan_confirmed', 'superseded_by_computation', 'runbook_closed', 'selected_append_applied', 'selected_reduction_applied'])
 const COMPUTATION_LANES = Object.freeze(['small_preview', 'small_apply', 'reconcile', 'mvp_persist'])
 const EXECUTION_LANES = Object.freeze(['small_apply'])
 const EXECUTION_STATUSES = Object.freeze(['running', 'succeeded', 'partial', 'failed', 'aborted', 'verified_closed'])
@@ -217,7 +220,8 @@ const BASIS_NOTE_MAX_LENGTH = 2000
 // Step 5 PR-8 (migration 104 CHECKs; pinned against the SQL by the change-plan store suite).
 const CHANGE_PLAN_STATUSES = Object.freeze(['confirmed', 'written', 'reviewed', 'invalidated', 'superseded'])
 const CHANGE_PLAN_PENDING_STATUSES = Object.freeze(['confirmed', 'written'])
-const CHANGE_PLAN_INVALIDATED_REASONS = Object.freeze(['source_changed', 'execution_failed'])
+const PROTECTED_SPEC_CHANGE = 'protected_spec_change'
+const CHANGE_PLAN_INVALIDATED_REASONS = Object.freeze(['source_changed', 'execution_failed', PROTECTED_SPEC_CHANGE])
 const REVIEW_CONCLUSIONS = Object.freeze(['handled', 'handled_with_notes'])
 const REVIEW_NOTES_MAX_LENGTH = 2000
 // Q-8 (refutation note 6): a change plan binds at most this many records (the hold read ceiling); a larger content
@@ -325,6 +329,13 @@ function isoOrNull(value) {
   if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value.toISOString()
   const parsed = Date.parse(String(value))
   return Number.isFinite(parsed) ? new Date(parsed).toISOString() : null
+}
+
+// PostgreSQL returns Date values. A text adapter must supply an exact UTC millisecond stamp.
+function queueTimestamp(value) {
+  if (!(value instanceof Date) && (typeof value !== 'string' || value.length !== 24)) return null
+  const iso = isoOrNull(value)
+  return iso && iso.length === 24 && (value instanceof Date || iso === value) ? iso : null
 }
 
 function intOrNull(value) {
@@ -472,6 +483,18 @@ function holderInWrite() {
 function isLockNotAvailable(error) {
   if (sqlStateOf(error) === '55P03') return true
   return Boolean(error && isPlainObject(error.details) && error.details.sqlState === '55P03')
+}
+
+// The legacy whole-plan path has no version-bound evidence that a row is open.
+// Compare the same numeric representation as the planner. Missing or ambiguous
+// old values cannot establish that a quantity update is safe.
+function assertSelectedQuantityNotReduced(before, after) {
+  const field = { type: 'number' }
+  const current = canonicalChangeValue(before, field)
+  const next = canonicalChangeValue(after, field)
+  if (!Number.isFinite(current) || current < 0 || !Number.isFinite(next) || next < current) {
+    throw changePlanNotAllowed('reduction_requires_review')
+  }
 }
 
 function changePlanNotAllowed(reason, extra = {}) {
@@ -839,6 +862,120 @@ function writeRecordIdsOf(recordSet) {
     if (Object.values(record.fields).some((cell) => isPlainObject(cell) && cell.reviewOnly !== true)) ids.add(record.recordId)
   }
   return Array.from(ids).sort()
+}
+
+// An unwritten confirmation has not absorbed another plan. Either kind of written
+// plan can include additional review-only cells. Check its full review digest separately
+// from the original write fields, which alone participate in the confirmation fingerprint.
+function reviewWriteSet(row, kind) {
+  const records = jsonOrNull(row.record_set)
+  if (!Array.isArray(records) || records.length !== row.record_count || !records.length
+    || records.length > CHANGE_PLAN_RECORD_CEILING) return null
+  const seen = new Set()
+  const writes = new Map()
+  const keys = new Set()
+  for (const record of records) {
+    if (!isPlainObject(record) || !nonBlankString(record.recordId) || seen.has(record.recordId)
+      || !nonBlankString(record.key) || !isPlainObject(record.fields)) return null
+    seen.add(record.recordId)
+    const fields = Object.entries(record.fields)
+    if (!fields.length) return null
+    for (const [id, cell] of fields) {
+      if (!nonBlankString(id) || !isPlainObject(cell) || !Object.hasOwn(cell, 'before') || !Object.hasOwn(cell, 'after')
+        || !Object.hasOwn(cell, 'afterCanonical') || (Object.hasOwn(cell, 'reviewOnly') && typeof cell.reviewOnly !== 'boolean')
+        || (kind === 'unwritten' && cell.reviewOnly === true)) return null
+    }
+    const entries = fields.filter(([, cell]) => cell.reviewOnly !== true)
+    if (!entries.length) continue
+    if (keys.has(record.key)) return null
+    keys.add(record.key)
+    writes.set(record.recordId, { ...record, fields: Object.fromEntries(entries) })
+  }
+  if (!writes.size || writes.size !== row.write_record_count) return null
+  if (kind !== 'unwritten' && plannedContentDigestOf(records) !== row.written_content_digest) return null
+  if (kind !== 'recovery' && plannedContentDigestOf([...writes.values()]) !== row.planned_content_digest) return null
+  const base = changePlanFingerprintOf({ projectNo: row.project_no, records, sourceContentDigest: row.source_content_digest })
+  const expected = kind === 'recovery' ? sha256(canonicalJson({ scheme: RECOVERED_PLAN_SCHEME, base })) : base
+  return expected === row.plan_fingerprint ? writes : null
+}
+
+function originalReviewOrigin(plan, execution) {
+  const confirmed = queueTimestamp(plan.confirmed_at)
+  const started = queueTimestamp(execution.started_at)
+  const written = queueTimestamp(plan.written_at)
+  if (plan.recovered_from_change_plan_id !== null || !nonBlankString(plan.confirmed_by) || !nonBlankString(plan.source_content_digest)
+    || !EXECUTION_LANES.includes(execution.lane) || execution.settlement_subject !== true
+    || !confirmed || !started || !written || confirmed > started || started > written
+    || confirmed !== queueTimestamp(plan.created_at) || written !== queueTimestamp(execution.finished_at)) return null
+  let result
+  if (execution.status === 'succeeded') {
+    // A normal finish has no recovery facts. A partial or unfinished execution cannot
+    // claim success merely because it points at a written plan.
+    if (['closed_mode', 'pre_close_status', 'verified_result', 'verified_at', 'verified_by', 'verify_summary',
+      'verify_lease_run_id', 'verify_fencing_epoch', 'runbook_ref'].some(key => execution[key] !== null)) return null
+    result = 'succeeded'
+  } else {
+    const summary = jsonOrNull(execution.verify_summary)
+    if (execution.status !== 'verified_closed' || execution.closed_mode !== 'puller_verified' || execution.pre_close_status !== 'running'
+      || execution.verified_result !== 'landed' || queueTimestamp(execution.verified_at) !== written
+      || !nonBlankString(execution.verified_by) || execution.runbook_ref !== null
+      || !isPlainObject(summary) || summary.result !== 'landed' || summary.changePlanCell !== 'P1') return null
+    result = 'landed'
+  }
+  const writes = reviewWriteSet(plan, 'original')
+  if (!writes) return null
+  return Object.freeze({
+    kind: 'original', result, executionId: execution.id,
+    planFingerprint: plan.plan_fingerprint, confirmedRecordCount: writes.size,
+  })
+}
+
+function recoveryReviewOrigin(recovered, execution, original) {
+  // Only P2/P5 (interrupted while running) and P6/P7/P9 (already invalidated by this
+  // execution) create a separate plan. P1 uses the original plan even though it closed by recovery.
+  const result = execution.verified_result
+  const running = execution.pre_close_status === 'running'
+  const cells = running ? { mixed: 'P2', unknown: 'P5' } : { landed: 'P6', mixed: 'P7', unknown: 'P9' }
+  const summary = jsonOrNull(execution.verify_summary)
+  if (!UNFINISHED_EXECUTION_STATUSES.includes(execution.pre_close_status) || typeof result !== 'string' || !Object.hasOwn(cells, result)
+    || !EXECUTION_LANES.includes(execution.lane) || execution.settlement_subject !== true || !nonBlankString(execution.verified_by)
+    || execution.closed_mode !== (result === 'unknown' ? 'runbook' : 'puller_verified')
+    || (result === 'unknown' ? typeof execution.runbook_ref !== 'string' || !RUNBOOK_REF_PATTERN.test(execution.runbook_ref) : execution.runbook_ref !== null)
+    || !isPlainObject(summary) || summary.result !== result || summary.changePlanCell !== cells[result]
+    || original.recovered_from_change_plan_id !== null || original.written_at !== null
+    || original.invalidated_reason !== 'execution_failed') return null
+
+  const confirmed = queueTimestamp(original.confirmed_at)
+  const started = queueTimestamp(execution.started_at)
+  const invalidated = queueTimestamp(original.invalidated_at)
+  const registered = queueTimestamp(recovered.written_at)
+  if (!confirmed || !started || !invalidated || !registered || confirmed > started || started > invalidated || invalidated > registered
+    || confirmed !== queueTimestamp(recovered.confirmed_at) || invalidated !== queueTimestamp(execution.finished_at)
+    || (running && invalidated !== registered)
+    || registered !== queueTimestamp(execution.verified_at) || registered !== queueTimestamp(recovered.created_at)) return null
+  for (const field of ['confirmed_by', 'confirmed_generation_token', 'source_content_digest', 'planned_content_digest',
+    'hold_set_fingerprint', 'review_baseline_digest']) {
+    if (!nonBlankString(original[field]) || original[field] !== recovered[field]) return null
+  }
+  for (const field of ['confirmed_generation', 'confirmed_fencing_epoch']) {
+    const number = intOrNull(original[field])
+    if (number === null || number < 0 || original[field] !== recovered[field]) return null
+  }
+  for (const field of ['hold_ids', 'continuation_ids']) {
+    const ids = jsonOrNull(original[field])
+    if (!Array.isArray(ids) || (field === 'hold_ids' && !ids.length) || ids.some(id => !nonBlankString(id))
+      || new Set(ids).size !== ids.length || !isDeepStrictEqual(ids, jsonOrNull(recovered[field]))) return null
+  }
+  const confirmedWrites = reviewWriteSet(original, 'unwritten')
+  const reviewWrites = reviewWriteSet(recovered, 'recovery')
+  if (!confirmedWrites || !reviewWrites || (result !== 'mixed' && confirmedWrites.size !== reviewWrites.size)) return null
+  for (const [id, record] of reviewWrites) {
+    if (!isDeepStrictEqual(record, confirmedWrites.get(id))) return null
+  }
+  return Object.freeze({
+    kind: 'recovery', result, executionId: execution.id,
+    planFingerprint: original.plan_fingerprint, confirmedRecordCount: confirmedWrites.size,
+  })
 }
 
 // Review fix N3 (plan §3.4 step 5 / C06 「复核前后再发生相关变化，旧复核不再有效，重新挂起」; design §10.3 (4)): the content
@@ -1272,7 +1409,53 @@ function normalizeChangePlanVerdict(input) {
   if (!isPlainObject(input) || !nonBlankString(input.id) || !['matches', 'stale'].includes(input.verdict)) {
     throw inputInvalid('changePlan needs { id, verdict: matches | stale }', 'changePlan')
   }
-  return Object.freeze({ id: input.id.trim(), verdict: input.verdict })
+  // Only this server-side refusal can invalidate an unchanged source before execution.
+  if (input.reason === PROTECTED_SPEC_CHANGE && input.verdict !== 'stale') throw inputInvalid('a protected specification requires a stale plan', 'changePlan.verdict')
+  return Object.freeze({ id: input.id.trim(), verdict: input.verdict, reason: input.reason === PROTECTED_SPEC_CHANGE ? PROTECTED_SPEC_CHANGE : 'source_changed' })
+}
+
+// The state lock serializes every plan transition. Bind the entire first pass to
+// the original confirmed holds and write set, including each canonical after-value.
+function protectedSpecRecords(scope, plan, incoming, computation) {
+  const count = incoming.length
+  const wrongPlan = () => changePlanStale('protected_spec_unverified')
+  if (!plan || plan.status !== 'confirmed' || plan.write_scope_key !== scope.writeScopeKey
+    || plan.execution_id != null || plan.written_at != null || plan.recovered_from_change_plan_id != null
+    || !['small_preview', 'small_apply'].includes(computation.lane) || !computation.suspended
+    || !computation.sourceContentDigest || computation.sourceContentDigest !== plan.source_content_digest
+    || ![1, 2].includes(count) || (count === 2 && !computation.generationToken)
+    || holdSetFingerprintOf(incoming.map(hold => hold.fingerprint)) !== plan.hold_set_fingerprint) throw wrongPlan()
+  const holdIds = jsonOrNull(plan.hold_ids)
+  const ids = jsonOrNull(plan.continuation_ids)
+  const absorbed = jsonOrNull(plan.absorbed_change_plan_ids)
+  const original = reviewWriteSet(plan, 'unwritten')
+  if (!Array.isArray(holdIds) || holdIds.length !== count || !holdIds.every(nonBlankString) || new Set(holdIds).size !== count
+    || !Array.isArray(ids) || ids.length || !Array.isArray(absorbed) || absorbed.length
+    || original?.size !== count) throw wrongPlan()
+  const eligible = count === 2 ? pairing.isOrdinarySpecificationOnlyChange : pairing.isOrdinaryProtectedSpecificationChange
+  const versions = new Map()
+  for (const hold of incoming) {
+    const { detail } = hold
+    if (hold.kind !== 'content_change' || hold.continuationId || hold.confirmable
+      || hold.notConfirmableReason !== 'needs_step5' || !eligible(detail) || detail.inContinuation !== null
+      || !nonBlankString(detail.recordId) || hold.subject.recordId !== detail.recordId || !nonBlankString(detail.key)
+      || !Number.isSafeInteger(detail.recordVersion) || detail.recordVersion < 1 || versions.has(detail.recordId)
+      || pairing.holdFingerprint(hold) !== hold.fingerprint) throw wrongPlan()
+    const record = original.get(detail.recordId)
+    if (record?.root !== false || record.inContinuation !== null || record.key !== detail.key) throw wrongPlan()
+    const fields = Object.keys(detail.fields)
+    if (Object.keys(record.fields).length !== fields.length || fields.some(id => {
+      const cell = record.fields[id]
+      return !cell || cell.before !== detail.fields[id].before || cell.after !== detail.fields[id].after
+        || cell.afterCanonical !== canonicalChangeValue(cell.after, { type: 'string' })
+    })) throw wrongPlan()
+    versions.set(detail.recordId, detail.recordVersion)
+  }
+  const records = changePlanRecordsFromHolds(incoming)
+  if (changePlanFingerprintOf({ projectNo: scope.projectNo, records, sourceContentDigest: computation.sourceContentDigest }) !== plan.plan_fingerprint) throw wrongPlan()
+  // Versions are observations for the transactional target read, never part of a plan fingerprint.
+  if (count === 2) for (const record of records) record.recordVersion = versions.get(record.recordId)
+  return { records, holdIds }
 }
 
 function templateFieldsOf(template) {
@@ -1619,6 +1802,44 @@ function createStockPreparationContinuationStore({ db, idGenerator, now } = {}) 
     return rowToHold(row)
   }
 
+  // Optional evidence for the private written-plan page only. Re-read the exact row being
+  // served together with both ends of the binding, without extending the governance summary
+  // or changing the by-id read used to complete a review.
+  async function readReviewOrigin(scope, row) {
+    const executionId = row.execution_id
+    const direct = row.recovered_from_change_plan_id === null
+    const originalId = direct ? row.id : row.recovered_from_change_plan_id
+    if (typeof executionId !== 'string' || !/^[A-Za-z0-9_.:-]{1,128}$/.test(executionId)
+      || !nonBlankString(originalId) || originalId !== originalId.trim() || (!direct && originalId === row.id)) return null
+    try {
+      return await db.transaction(async rawTrx => {
+        const snapshot = await pinConsultSnapshot(rawTrx)
+        const read = async (table, where) => {
+          const filters = {
+            tenant_id: scope.tenantId, sheet_id: scope.sheetId, project_no: scope.projectNo,
+            write_scope_key: scope.writeScopeKey, ...where,
+          }
+          const found = await snapshot.selectOne(table, filters)
+          return found && Object.entries(filters).every(([key, value]) => found[key] === value) ? found : null
+        }
+        const written = await read(REFRESH_STORE_TABLES.changePlan, {
+          id: row.id, status: 'written', execution_id: executionId, ...(!direct ? { recovered_from_change_plan_id: originalId } : {}),
+        })
+        if (!written || !isDeepStrictEqual(written, row)) return null
+        const execution = await read(REFRESH_STORE_TABLES.execution, { id: executionId })
+        if (!execution || changePlanIdOfBinding(execution.refresh_binding) !== originalId) return null
+        if (direct) return originalReviewOrigin(written, execution)
+        if (execution.status !== 'verified_closed') return null
+        const original = await read(REFRESH_STORE_TABLES.changePlan, { id: originalId, status: 'invalidated', execution_id: executionId })
+        return original ? recoveryReviewOrigin(written, execution, original) : null
+      })
+    } catch {
+      // A missing historical link or unavailable snapshot can only remove the link.
+      // The existing scoped page, audit and receipt checks still apply in full.
+      return null
+    }
+  }
+
   /**
    * Step 5 PR-8: one change plan by id, scoped (any status), the FULL row (PRIVATE record set and notes) — for the
    * audited pull-tier read only. Another tenant's row is TENANT_MISMATCH and another sheet / project's row is
@@ -1636,7 +1857,12 @@ function createStockPreparationContinuationStore({ db, idGenerator, now } = {}) 
     }
     if (!row) return null
     assertScopedRow(row, scope, 'change_plan')
-    return rowToChangePlan(row)
+    const plan = rowToChangePlan(row)
+    if (input.includeReviewOrigin === true && row.id === changePlanId && row.status === 'written') {
+      const origin = await readReviewOrigin(scope, row)
+      if (origin) plan.reviewOrigin = origin
+    }
+    return plan
   }
 
   // ── transaction building blocks ───────────────────────────────────────────────────────────────
@@ -1778,6 +2004,69 @@ function createStockPreparationContinuationStore({ db, idGenerator, now } = {}) 
     }
   }
 
+  // Lock in the same order for deferral, relationship and plan decisions. Never create missing state here.
+  // A lifecycle operation may already hold the registry lock. Bound the wait for both rows.
+  async function lockDecisionState(trx, scope, { lockRegistrationWithin, requiresFreshAccess }, { keep = false, lockWriteLeaseWithin } = {}) {
+    // The membership query may use this transaction. Its final check needs a fresh statement
+    // snapshot after lock and audit waits, even when the database defaults to REPEATABLE READ.
+    // This must precede even the SELECT set_config used to set the lock timeout.
+    if (requiresFreshAccess) {
+      if (typeof trx.setTransactionIsolationLevel !== 'function') {
+        throw new StockPreparationRefreshStoreError(501, REFRESH_STORE_ERROR_CODES.STORE_UNAVAILABLE,
+          'the decision cannot establish its transaction isolation', { reason: 'decision_isolation' })
+      }
+      try {
+        await trx.setTransactionIsolationLevel('read committed')
+      } catch (error) {
+        throw translate(error, 'decision_isolation')
+      }
+    }
+    if (keep || lockRegistrationWithin) {
+      try {
+        await trx.setLocalLockTimeout(PROJECT_WRITE_ROW_LOCK_WAIT_MS)
+      } catch (error) {
+        throw translate(error, 'lock_timeout')
+      }
+    }
+    const state = await lockStateRow(trx, scope, {})
+    if (state && lockWriteLeaseWithin) await lockWriteLeaseWithin(trx, state)
+    if (state && lockRegistrationWithin) await lockRegistrationWithin(trx, state.id)
+    return state
+  }
+
+  // A keep is audit-only. Serialize with confirmation and reconciliation on their existing state
+  // row, then check the exact hold again. Never create a state row, close a hold or bump a version.
+  async function recordKeptHold(input = {}, options = {}) {
+    const scope = normalizeScope(input)
+    const holdId = trimmed(input.holdId)
+    const fingerprint = trimmed(input.holdFingerprint)
+    if (!holdId) throw scopeInvalid('holdId')
+    if (!fingerprint) throw scopeInvalid('holdFingerprint')
+    const auditWithin = auditHookOf(options)
+    if (!auditWithin) throw new StockPreparationRefreshStoreError(501, REFRESH_STORE_ERROR_CODES.STORE_UNAVAILABLE, 'keeping a hold requires a transactional audit', { reason: 'append_within' })
+    return decisionTransaction(async (rawTrx) => {
+      const trx = requireTrx(rawTrx)
+      const state = await lockDecisionState(trx, scope, options, { keep: true })
+      if (!state) throw confirmStale('state_row_absent')
+      const row = await lockedHold(trx, scope, holdId)
+      if (row.fingerprint !== fingerprint) throw confirmStale('hold_fingerprint')
+      let origin
+      if (options.lockRegistrationWithin && typeof options.readKeepOriginWithin === 'function') {
+        try {
+          origin = await options.readKeepOriginWithin(trx, { scope, state, row })
+        } catch (error) {
+          throw translate(error, 'keep_origin')
+        }
+      }
+      await runAudit(trx, auditWithin, {
+        operation: 'continuation_hold_kept', holdId, kind: row.kind,
+        confirmable: row.confirmable === true, runbookOnly: row.runbook_only === true,
+        ...(origin ? { registrationId: origin.registrationId, snapshotVersion: origin.snapshotVersion } : {}),
+      })
+      return Object.freeze({ kept: true, holdId })
+    })
+  }
+
   // S25 under the state-row lock (PR-4 review N2): the project's OPEN runbook-only holds, re-read on the
   // transaction handle. An escalation that landed after the caller's consult is seen here.
   function runbookOnlyOf(openHolds) {
@@ -1874,7 +2163,7 @@ function createStockPreparationContinuationStore({ db, idGenerator, now } = {}) 
 
     return decisionTransaction(async (rawTrx) => {
       const trx = requireTrx(rawTrx)
-      const stateRow = await lockStateRow(trx, scope, { at })
+      const stateRow = await lockDecisionState(trx, scope, options)
       if (!stateRow) throw confirmStale('state_row_absent')
       const holdRow = await lockedHold(trx, scope, holdId)
       if (holdRow.kind !== 'continuation_candidate') throw confirmNotAllowed('kind', { kind: holdRow.kind })
@@ -2051,7 +2340,7 @@ function createStockPreparationContinuationStore({ db, idGenerator, now } = {}) 
 
     return decisionTransaction(async (rawTrx) => {
       const trx = requireTrx(rawTrx)
-      const stateRow = await lockStateRow(trx, scope, { at })
+      const stateRow = await lockDecisionState(trx, scope, options)
       if (!stateRow) throw confirmStale('state_row_absent')
       const continuationRow = await lockedContinuation(trx, scope, continuationId, { revision: input.revision })
       if (continuationRow.status !== 'needs_reconfirmation') throw confirmNotAllowed('status', { status: continuationRow.status })
@@ -2181,7 +2470,7 @@ function createStockPreparationContinuationStore({ db, idGenerator, now } = {}) 
 
     return decisionTransaction(async (rawTrx) => {
       const trx = requireTrx(rawTrx)
-      const stateRow = await lockStateRow(trx, scope, { at })
+      const stateRow = await lockDecisionState(trx, scope, options)
       if (!stateRow) throw confirmStale('state_row_absent')
       const continuationRow = await lockedContinuation(trx, scope, continuationId, { revision: input.revision })
       // Review X-2 / §9.3: only a relationship that needs reconfirmation is ended here.
@@ -2441,7 +2730,33 @@ function createStockPreparationContinuationStore({ db, idGenerator, now } = {}) 
    * confirmed plan superseded -> the plan INSERTED (review baselines carried from the written plan) -> the holds
    * resolved (`change_plan_confirmed`) -> decision_version + 1 -> `auditWithin`. A COMMIT failure is 503 `commit`.
    */
+  async function inspectSelectedChangePlan(input = {}, options = {}) {
+    const { decisionVersion, deferredHoldIds } = input
+    return decideChangePlan(input, options, { decisionVersion, deferredHoldIds })
+  }
+
   async function confirmChangePlan(input = {}, options = {}) {
+    return decideChangePlan(input, options, null)
+  }
+
+  // Private host operation. No option on the inspection or confirmation paths enables effects.
+  async function executeSelectedChangePlan(input = {}, options = {}) {
+    const { decisionVersion, deferredHoldIds, selectedHoldIds, registrationId, snapshotBatchId, snapshotVersion } = input
+    if (!isPlainObject(options) || typeof options.lockWriteLeaseWithin !== 'function'
+      || typeof options.observeWithin !== 'function' || typeof options.effectWithin !== 'function'
+      || typeof options.verifyEffectWithin !== 'function') {
+      throw new StockPreparationRefreshStoreError(501, REFRESH_STORE_ERROR_CODES.STORE_UNAVAILABLE,
+        'executing a selection requires transactional lease, observation, effect and receipt verification hooks', { reason: 'selection_effect' })
+    }
+    return decideChangePlan(input, options, {
+      decisionVersion, deferredHoldIds: Array.isArray(deferredHoldIds) ? deferredHoldIds.slice() : null,
+    }, {
+      selectedHoldIds: Array.isArray(selectedHoldIds) ? selectedHoldIds.slice() : null,
+      registrationId, snapshotBatchId, snapshotVersion, reduction: options.reduction === true,
+    })
+  }
+
+  async function decideChangePlan(input, options, selection, execution) {
     const scope = normalizeScope(input)
     const confirmedBy = trimmed(input.confirmedBy)
     if (!confirmedBy) throw scopeInvalid('confirmedBy')
@@ -2450,13 +2765,25 @@ function createStockPreparationContinuationStore({ db, idGenerator, now } = {}) 
     const candidates = normalizeCandidateDecisions(input.candidates)
     const sourceIdentity = normalizeSourceIdentity(input.sourceIdentity)
     const templateFields = templateFieldsOf(input.template)
-    const bumpWithin = requireBumpWithin(options)
+    const bumpWithin = selection ? null : requireBumpWithin(options)
     const auditWithin = auditHookOf(options)
+    if (selection && (!auditWithin || typeof options.lockRegistrationWithin !== 'function' || options.requiresFreshAccess !== true)) {
+      throw new StockPreparationRefreshStoreError(501, REFRESH_STORE_ERROR_CODES.STORE_UNAVAILABLE,
+        'checking a selection requires an active registration and transactional audit', { reason: 'selection_registration' })
+    }
     const at = clock()
 
     return decisionTransaction(async (rawTrx) => {
       const trx = requireTrx(rawTrx)
-      const stateRow = await lockStateRow(trx, scope, { at })
+      // Preflight never acquires a write lease. Pin the idle generation before
+      // locking registration, so a concurrent pull cannot validate a stale split.
+      const lockWriteLeaseWithin = execution ? options.lockWriteLeaseWithin
+        : selection && options.reductionReview ? async (tx, state) => {
+          const lease = await tx.selectOneForUpdate(PROJECT_WRITE_LOCK_TABLE, { scope_key: scope.writeScopeKey })
+          if (!lease || lease.lease_id !== null || !lease.generation_token
+            || lease.generation_token !== state.last_computation_generation_token) throw changePlanStale('generation_moved')
+        } : undefined
+      const stateRow = await lockDecisionState(trx, scope, options, { lockWriteLeaseWithin })
       if (!stateRow) throw changePlanStale('state_row_absent')
       if ((stateRow.hold_set_fingerprint ?? null) !== echo.holdSetFingerprint) throw changePlanStale('hold_set_moved')
       if ((stateRow.last_computation_source_content_digest ?? null) !== echo.sourceContentDigest) throw changePlanStale('source_moved')
@@ -2488,6 +2815,103 @@ function createStockPreparationContinuationStore({ db, idGenerator, now } = {}) 
       if (records.length > CHANGE_PLAN_RECORD_CEILING) throw changePlanNotAllowed('too_many_records', { recordCount: records.length, ceiling: CHANGE_PLAN_RECORD_CEILING })
       if (changePlanFingerprintOf({ projectNo: scope.projectNo, records, sourceContentDigest: echo.sourceContentDigest }) !== echo.planFingerprint) {
         throw changePlanStale('plan_fingerprint')
+      }
+
+      // Use the records reconstructed from locked holds, including the old side of
+      // relationship pairs. The physical scan rejects foreign or split rows first.
+      const targetRefusal = !selection && options.checkWholePlanTargetWithin
+        ? await options.checkWholePlanTargetWithin(trx, records) : null
+      if (!selection && (options.protectSelectedReductions === true || (options.registrationId
+        && records.some(r => Object.hasOwn(r.fields, 'totalQuantity'))
+        && await hasSelectedArchive({ ...scope, registrationId: options.registrationId }, trx)))) {
+        for (const { fields } of records) {
+          if (Object.hasOwn(fields, 'totalQuantity')) {
+            assertSelectedQuantityNotReduced(fields.totalQuantity.before, fields.totalQuantity.after)
+          }
+        }
+      }
+
+      if (targetRefusal === 'protected_spec_unverified') throw changePlanStale(targetRefusal)
+      if (targetRefusal) throw changePlanNotAllowed(targetRefusal)
+
+      if (selection) {
+        const { checkSelectedDefer, freezeSelectedDefer, recheckSelectedDefer } = require('./stock-preparation-selected-defer.cjs')
+        const current = { scope, state: rowToState(stateRow), holds: open, named, echo, ...selection }
+        const review = !execution && options.reductionReview
+        const bound = execution || review
+        const proof = bound && { ...current, registrationId: bound.registrationId, selectedHoldIds: bound.selectedHoldIds,
+          snapshotBatchId: bound.snapshotBatchId, snapshotVersion: bound.snapshotVersion, actorId: confirmedBy }
+        const checked = bound ? freezeSelectedDefer(proof) : checkSelectedDefer(current)
+        if (!checked.ok) {
+          throw new StockPreparationRefreshStoreError(409, checked.code, 'the selection cannot be checked against the current plan',
+            { reason: checked.reason, partial: false })
+        }
+        const selected = bound ? checked.binding : checked
+        const confirmedPlans = await lockedPlansOf(trx, scope, 'confirmed')
+        const writtenPlans = await lockedPlansOf(trx, scope, 'written')
+        if (confirmedPlans.length || writtenPlans.length) throw changePlanNotAllowed('change_plan_pending')
+        await assertNoUnfinishedExecutionWithin(trx, scope)
+        let effect, decisionVersion
+        if (bound) {
+          // Both paths must observe exactly the same complete, still-open plan.
+          if (selected.selectedHoldIds.length !== 1) throw changePlanNotAllowed('selection_effect_count')
+          const { binding } = checked
+          const observed = await (review || options).observeWithin(trx, binding)
+          const fresh = recheckSelectedDefer(binding, { ...proof, observed })
+          if (!fresh.ok) throw new StockPreparationRefreshStoreError(409, fresh.code,
+            'the current observation does not match the selection', { reason: fresh.reason, partial: false })
+          if (review) await review.verifyWithin(trx, binding)
+        }
+        if (execution) {
+          const { binding } = checked
+          const chosen = binding.holds.find(hold => hold.id === binding.selectedHoldIds[0])
+          const receipt = await options.effectWithin(trx, binding)
+          const reduction = execution.reduction
+          if (!isPlainObject(receipt) || !nonBlankString(receipt.operationId)
+            || (reduction ? receipt.replayed !== false
+              : typeof receipt.replayed !== 'boolean' || !nonBlankString(receipt.recordId)
+                || receipt.recordVersion !== 1 || binding.holds.some(hold => hold.recordId === receipt.recordId))) {
+            throw changePlanNotAllowed('selection_receipt')
+          }
+          const { operationId, replayed } = receipt
+          const quantity = reduction ? receipt.requestedReduction : receipt.quantity
+          if (!Number.isSafeInteger(quantity) || quantity < 1) throw changePlanNotAllowed('selection_receipt')
+          // Verify the durable receipt on this same checkout before closing the hold.
+          // A reduction may keep its anchor intact and deduct only from a supplement.
+          const link = await options.verifyEffectWithin(trx, binding, receipt)
+          if (!isPlainObject(link) || link.holdId !== chosen.id || link.holdFingerprint !== chosen.fingerprint
+            || link.priorRecordId !== chosen.recordId || link.priorRecordVersion !== chosen.recordVersion
+            || link.sourceBatchId !== binding.snapshotBatchId || link.sourceVersion !== binding.snapshotVersion
+            || !nonBlankString(link.sourceLineId) || link.operationId !== operationId
+            || (reduction ? link.actorId !== binding.actorId || link.requestedReduction !== quantity
+              || !Array.isArray(link.allocations) || !link.allocations.some(row =>
+                row.recordId === chosen.recordId && row.recordVersion === chosen.recordVersion)
+              : link.recordId !== receipt.recordId || link.recordVersion !== receipt.recordVersion)
+            || ['tenantId', 'sheetId', 'projectNo', 'registrationId', 'stateId',
+              'stateVersion', 'decisionVersion', 'generationToken', 'sourceContentDigest', 'holdSetFingerprint',
+              'planFingerprint'].some(key => link[key] !== binding[key])) {
+            throw changePlanNotAllowed('selection_link')
+          }
+          const resolution = reduction ? 'selected_reduction_applied' : 'selected_append_applied'
+          await resolveHold(trx, chosen, { resolution, resolvedBy: confirmedBy, at })
+          // The selected effect changes the sheet. Even the final hold needs a fresh settlement before export.
+          const state = await advanceDecision(trx, scope, stateRow, at, {
+            settled_at: null, settled_execution_id: null, settled_generation_token: null,
+            settled_sheet_machine_digest: null, settled_source_content_digest: null,
+          })
+          decisionVersion = intOrNull(state.decision_version)
+          effect = Object.freeze({ replayed, quantity })
+        }
+        await runAudit(trx, auditWithin, {
+          operation: execution ? (execution.reduction ? 'selected_reduction_applied' : 'selected_change_plan_applied')
+            : review ? 'selected_reduction_preflight' : 'selected_change_plan_checked',
+          selectedHoldCount: selected.selectedHoldIds.length,
+          deferredHoldCount: selected.deferredHoldIds.length,
+          ...(execution ? { deferredHoldIds: selected.deferredHoldIds } : {}),
+        })
+        return execution ? Object.freeze({
+          selectedHoldIds: selected.selectedHoldIds, deferredHoldIds: selected.deferredHoldIds, decisionVersion, effect,
+        }) : review ? Object.freeze({ selectedHoldIds: selected.selectedHoldIds, deferredHoldIds: selected.deferredHoldIds }) : selected
       }
 
       // The combined confirm (§10.3 (5)): every open candidate content hold names its candidate decision.
@@ -2671,7 +3095,7 @@ function createStockPreparationContinuationStore({ db, idGenerator, now } = {}) 
 
     return decisionTransaction(async (rawTrx) => {
       const trx = requireTrx(rawTrx)
-      const stateRow = await lockStateRow(trx, scope, { at })
+      const stateRow = await lockDecisionState(trx, scope, options)
       if (!stateRow) throw reviewStale('state_row_absent')
       let plan
       try {
@@ -2769,6 +3193,28 @@ function createStockPreparationContinuationStore({ db, idGenerator, now } = {}) 
 
   // ── hold reconciliation (design §8.4) ─────────────────────────────────────────────────────────
 
+  // This same-batch exception is a decision. Preserve state -> registration -> plan lock
+  // order. The route checks access and reads the physical target again on this transaction.
+  async function lockProtectedSpecState(trx, scope, id, incoming, computation, lockRegistration) {
+    if (typeof lockRegistration !== 'function') {
+      throw new StockPreparationRefreshStoreError(501, REFRESH_STORE_ERROR_CODES.STORE_UNAVAILABLE,
+        'protected specification recovery requires an active registration', { reason: 'registration_lock' })
+    }
+    return lockDecisionState(trx, scope, {
+      requiresFreshAccess: true,
+      async lockRegistrationWithin(handle, stateId) {
+        const where = { id, tenant_id: scope.tenantId, sheet_id: scope.sheetId, project_no: scope.projectNo }
+        const [plan] = await selectLimited(handle, REFRESH_STORE_TABLES.changePlan, { where, limit: 1 }, 'read_change_plans')
+        const { records, holdIds } = protectedSpecRecords(scope, plan, incoming, computation)
+        // For two targets the registration hook must prove the original receipted
+        // batch on this transaction before reconciliation inserts either hold.
+        const origin = Object.freeze({ planId: plan.id, sourceContentDigest: plan.source_content_digest,
+          holdIds: Object.freeze(holdIds.slice()), stateId })
+        if (await lockRegistration(handle, records, origin) !== true) throw changePlanStale('protected_spec_unverified')
+      },
+    })
+  }
+
   /**
    * Persist what ONE computation of a governed project found. `decisionVersionObserved` is the state row's
    * decision_version the consult answered (0 when it answered no row): a different value now means a
@@ -2794,16 +3240,22 @@ function createStockPreparationContinuationStore({ db, idGenerator, now } = {}) 
     if (settlement && (incoming.length > 0 || computation.suspended)) throw inputInvalid('a settlement needs a clean computation (no holds, not suspended)', 'settlement')
     // Step 5 PR-8: the computation's verdict on the CONFIRMED change plan it planned with (null when none).
     const changePlan = normalizeChangePlanVerdict(input.changePlan)
+    const protectedSpec = changePlan?.reason === PROTECTED_SPEC_CHANGE
+    if (protectedSpec && incoming.length === 2 && Object.keys(verdicts).length) throw changePlanStale('protected_spec_unverified')
     const auditWithin = auditHookOf(options)
     const at = clock()
 
     return db.transaction(async (rawTrx) => {
       const trx = requireTrx(rawTrx)
-      const stateRow = await lockStateRow(trx, scope, { createIfAbsent: true, at })
+      const stateRow = protectedSpec
+        ? await lockProtectedSpecState(trx, scope, changePlan.id, incoming, computation, options?.lockProtectedSpecRegistrationWithin)
+        : await lockStateRow(trx, scope, { createIfAbsent: true, at })
+      if (protectedSpec && !stateRow) throw stateMoved('state_row_absent')
       if (!stateRow) throw storeFailed('state_lock', null, { reason: 'state_row_absent_after_upsert' })
       if (intOrNull(stateRow.decision_version) !== observed) throw stateMoved('decision_version')
 
       const open = await openHoldsOf(trx, scope)
+      if (protectedSpec && (open.length || stateRow.last_computation_source_content_digest !== computation.sourceContentDigest)) throw stateMoved('change_plan_moved')
       const openByFingerprint = new Map(open.map((row) => [row.fingerprint, row]))
       let kept = 0
       let opened = 0
@@ -2915,6 +3367,8 @@ function createStockPreparationContinuationStore({ db, idGenerator, now } = {}) 
       //              read the sheet mid-write must not void the plan whose write is landing; the execution's finish
       //              decides (written / execution_failed). A plan already invalidated is left as is; one written or
       //              superseded since the consult means this computation planned against a past state (STATE_MOVED).
+      //   protected_spec_change is narrower: any prior bound execution or unresolved write rolls back the entire
+      //   reconcile, including all newly opened holds. The confirmed plan and original resolutions stay on file.
       let changePlanOutcome = null
       if (changePlan) {
         let planRow
@@ -2926,15 +3380,31 @@ function createStockPreparationContinuationStore({ db, idGenerator, now } = {}) 
         if (!planRow) throw stateMoved('change_plan_moved')
         if (planRow.tenant_id !== scope.tenantId) throw tenantMismatch('change_plan')
         if (planRow.sheet_id !== scope.sheetId || planRow.project_no !== scope.projectNo) throw inputInvalid('the change plan belongs to another scope', 'changePlan.id')
+        if (protectedSpec) {
+          protectedSpecRecords(scope, planRow, incoming, computation)
+          if ((await lockedPlansOf(trx, scope, 'written')).length) throw changePlanNotAllowed('change_plan_pending')
+        }
         if (changePlan.verdict === 'matches') {
           if (planRow.status !== 'confirmed') throw changePlanStale(planStatusReason(planRow.status), { status: planRow.status })
           changePlanOutcome = Object.freeze({ id: planRow.id, verdict: 'matches', status: 'confirmed', invalidated: false, deferred: false })
         } else if (planRow.status === 'confirmed') {
-          const running = await selectAll(trx, REFRESH_STORE_TABLES.execution, { sheet_id: scope.sheetId, project_no: scope.projectNo, status: 'running' }, { ceiling: READ_CEILINGS.execution, operation: 'read_executions' })
-          const bound = running.filter((row) => {
-            const binding = jsonOrNull(row.refresh_binding)
-            return isPlainObject(binding) && binding.changePlanId === planRow.id
-          })
+          // A verified no-write close can leave a plan confirmed. This recovery is only
+          // for a confirmation with no execution history and no unknown writes in scope.
+          const executions = await selectAll(trx, REFRESH_STORE_TABLES.execution, {
+            sheet_id: scope.sheetId, project_no: scope.projectNo, ...(protectedSpec ? {} : { status: 'running' }),
+          }, { ceiling: READ_CEILINGS.execution, operation: 'read_executions' })
+          const bound = executions.filter(row => changePlanIdOfBinding(row.refresh_binding) === planRow.id)
+          if (protectedSpec) {
+            const unfinished = executions.filter(row => UNFINISHED_EXECUTION_STATUSES.includes(row.status))
+            if (unfinished.length) throw recoveryPending(unfinished.length)
+            const uncertain = executions.some(row => {
+              const binding = jsonOrNull(row.refresh_binding)
+              return row.tenant_id !== scope.tenantId || !EXECUTION_STATUSES.includes(row.status)
+                || (row.status === 'verified_closed' && !['landed', 'nothing_landed', 'mixed'].includes(row.verified_result))
+                || !isPlainObject(binding) || (binding.changePlanId != null && !nonBlankString(binding.changePlanId))
+            })
+            if (bound.length || uncertain) throw changePlanStale('protected_spec_unverified')
+          }
           if (bound.length > 0) {
             changePlanOutcome = Object.freeze({ id: planRow.id, verdict: 'stale', status: 'confirmed', invalidated: false, deferred: true })
           } else {
@@ -2943,7 +3413,7 @@ function createStockPreparationContinuationStore({ db, idGenerator, now } = {}) 
             }
             let rows
             try {
-              rows = rowsOf(await trx.updateRow(REFRESH_STORE_TABLES.changePlan, { status: 'invalidated', invalidated_reason: 'source_changed', invalidated_at: at, updated_at: at }, { id: planRow.id, status: 'confirmed' }))
+              rows = rowsOf(await trx.updateRow(REFRESH_STORE_TABLES.changePlan, { status: 'invalidated', invalidated_reason: changePlan.reason, invalidated_at: at, updated_at: at }, { id: planRow.id, status: 'confirmed' }))
             } catch (error) {
               throw translate(error, 'change_plan_invalidate')
             }
@@ -2951,12 +3421,13 @@ function createStockPreparationContinuationStore({ db, idGenerator, now } = {}) 
             await runAudit(trx, auditWithin, {
               operation: 'change_plan_invalidated',
               changePlanId: planRow.id,
-              reason: 'source_changed',
+              reason: changePlan.reason,
               lane: computation.lane,
               recordCount: intOrNull(planRow.record_count),
               generationToken: computation.generationToken,
             })
-            changePlanOutcome = Object.freeze({ id: planRow.id, verdict: 'stale', status: 'invalidated', invalidated: true, deferred: false })
+            changePlanOutcome = Object.freeze({ id: planRow.id, verdict: 'stale', status: 'invalidated', invalidated: true, deferred: false,
+              ...(protectedSpec ? { reason: PROTECTED_SPEC_CHANGE } : {}) })
           }
         } else if (planRow.status === 'invalidated') {
           changePlanOutcome = Object.freeze({ id: planRow.id, verdict: 'stale', status: 'invalidated', invalidated: false, deferred: false })
@@ -3368,6 +3839,90 @@ function createStockPreparationContinuationStore({ db, idGenerator, now } = {}) 
 
   // ── step 6a-2 (S6-2; R-91): the recovery verify-and-close ──────────────────────────────────────────
 
+  async function readExecutionIntent(executor, scope, row) {
+    if (intOrNull(row.intent_version) === null) return { intent: null, intentState: 'missing' }
+    const chunkRows = await selectAll(executor, REFRESH_STORE_TABLES.intent, { execution_id: row.id }, {
+      orderBy: ['chunk_index', 'ASC'], ceiling: INTENT_CHUNK_CEILING, operation: 'read_intent',
+    })
+    if (!chunkRows.every(chunk => chunk.tenant_id === scope.tenantId && chunk.sheet_id === scope.sheetId && chunk.project_no === scope.projectNo)) {
+      return { intent: null, intentState: 'corrupt' }
+    }
+    const candidate = {
+      version: intOrNull(row.intent_version),
+      digest: row.intent_digest,
+      entryCount: intOrNull(row.intent_entry_count),
+      chunks: chunkRows.map(chunk => ({ chunkIndex: intOrNull(chunk.chunk_index), entryCount: intOrNull(chunk.entry_count),
+        entries: jsonArrayOf(chunk.entries), fieldsets: jsonArrayOf(chunk.fieldsets) })),
+    }
+    try {
+      assertExecutionIntent(candidate, { planDigest: row.plan_digest })
+      return { intent: deepFreezeJson(candidate), intentState: 'ok' }
+    } catch {
+      return { intent: null, intentState: 'corrupt' }
+    }
+  }
+
+  // A reduction can affect only the original row and leave no split marker.
+  // A failed probe must not let such a project fall through to a normal apply.
+  async function hasSelectedReduction(input = {}) {
+    const { tenantId, sheetId, projectNo } = normalizeScope(input)
+    try {
+      const count = await db.countRows(REFRESH_STORE_TABLES.hold, {
+        tenant_id: tenantId, sheet_id: sheetId, project_no: projectNo,
+        status: 'resolved', resolution: 'selected_reduction_applied',
+      })
+      if (!Number.isSafeInteger(count) || count < 0) throw new Error('invalid reduction count')
+      return count > 0
+    } catch (error) {
+      throw translate(error, 'selected_reduction_check')
+    }
+  }
+
+  // Opting out stops new captures. It cannot remove quantity protection from
+  // an existing registration, even when its current archive is unreadable.
+  async function hasSelectedArchive(input, handle = db) {
+    const { tenantId, sheetId, projectNo } = normalizeScope(input)
+    const registrationId = trimmed(input.registrationId)
+    if (!registrationId || registrationId !== input.registrationId) throw scopeInvalid('registrationId')
+    try {
+      const count = await handle.countRows('integration_stock_prep_selected_source', {
+        tenant_id: tenantId, sheet_id: sheetId, project_no: projectNo, registration_id: registrationId,
+      })
+      if (!Number.isSafeInteger(count) || count < 0) throw new Error('invalid archive count')
+      return count > 0
+    } catch (error) {
+      throw translate(error, 'selected_archive_check')
+    }
+  }
+
+  // Internal evidence read for the exact successful run stamped on the physical original row.
+  // The caller owns the project registration lock and supplies that row, never a request run id.
+  async function readSelectedOriginalExecutionWithin(rawTrx, input = {}) {
+    const trx = requireTrx(rawTrx)
+    const scope = normalizeScope(input)
+    const leaseRunId = trimmed(input.leaseRunId)
+    if (!leaseRunId || leaseRunId !== input.leaseRunId) return null
+    const where = { tenant_id: scope.tenantId, sheet_id: scope.sheetId, project_no: scope.projectNo,
+      lease_run_id: leaseRunId, lane: 'small_apply', status: 'succeeded' }
+    let rows
+    try {
+      rows = await trx.select(REFRESH_STORE_TABLES.execution, { where, limit: 2 })
+    } catch (error) {
+      throw translate(error, 'read_execution')
+    }
+    const row = rows?.[0]
+    if (!Array.isArray(rows) || rows.length !== 1 || !nonBlankString(row?.id)
+      || Object.entries(where).some(([key, value]) => row[key] !== value) || !isPlainObject(row.bom_review_receipts)) return null
+    const { intent, intentState } = await readExecutionIntent(trx, scope, row)
+    if (intentState !== 'ok') return null
+    return deepFreezeJson({
+      ...where, id: row.id, plan_digest: row.plan_digest, intent_digest: row.intent_digest,
+      intent_version: row.intent_version, intent_entry_count: row.intent_entry_count,
+      generation_token: row.generation_token, written: intOrNull(row.written),
+      bom_review_receipts: row.bom_review_receipts, intent,
+    })
+  }
+
   /**
    * Everything the recovery verifies against, in ONE REPEATABLE READ snapshot (design §3.5 step 4a): the execution row
    * (+ 批次标识's unprefixed source digest, projected HERE only), its intent journal (chunks contiguous, Σ entry_count =
@@ -3394,28 +3949,7 @@ function createStockPreparationContinuationStore({ db, idGenerator, now } = {}) 
       if (!row || row.tenant_id !== scope.tenantId || row.sheet_id !== scope.sheetId || row.project_no !== scope.projectNo) return null
       const execution = Object.freeze({ ...rowToExecution(row), pullBatchSourceDigest: row.pull_batch_source_digest ?? null })
       if (!includeIntent) return Object.freeze({ execution, intent: null, intentState: null, changePlan: null, changePlanBound: execution.changePlanBound, writtenPlans: Object.freeze([]) })
-      let intent = null
-      let intentState = 'missing'
-      if (intOrNull(row.intent_version) !== null) {
-        intentState = 'corrupt'
-        const chunkRows = await selectAll(snapshot, T.intent, { execution_id: executionId }, { orderBy: ['chunk_index', 'ASC'], ceiling: INTENT_CHUNK_CEILING, operation: 'read_intent' })
-        const inScope = chunkRows.every((chunk) => chunk.tenant_id === scope.tenantId && chunk.sheet_id === scope.sheetId && chunk.project_no === scope.projectNo)
-        if (inScope) {
-          const candidate = {
-            version: intOrNull(row.intent_version),
-            digest: row.intent_digest,
-            entryCount: intOrNull(row.intent_entry_count),
-            chunks: chunkRows.map((chunk) => ({ chunkIndex: intOrNull(chunk.chunk_index), entryCount: intOrNull(chunk.entry_count), entries: jsonArrayOf(chunk.entries), fieldsets: jsonArrayOf(chunk.fieldsets) })),
-          }
-          try {
-            assertExecutionIntent(candidate, { planDigest: row.plan_digest })
-            intent = deepFreezeJson(candidate)
-            intentState = 'ok'
-          } catch {
-            intent = null
-          }
-        }
-      }
+      const { intent, intentState } = await readExecutionIntent(snapshot, scope, row)
       const changePlanId = changePlanIdOfBinding(row.refresh_binding)
       let changePlan = null
       if (changePlanId) {
@@ -3440,6 +3974,118 @@ function createStockPreparationContinuationStore({ db, idGenerator, now } = {}) 
     })
   }
 
+  // The decision resolves its content holds with the same actor and timestamp as the plan INSERT.
+  // These predicates bound one read. Only the saved ids establish identity, never a date or a label.
+  // A historical plan may have no provable queue evidence. A failed database read still fails the request.
+  async function readConfirmationQueueEvidence(snapshot, scope, execution, plan) {
+    const ids = jsonArrayOf(plan.hold_ids)
+    const confirmedAt = queueTimestamp(plan.confirmed_at)
+    if (!ids.length || ids.length > READ_CEILINGS.hold || ids.some((id) => !nonBlankString(id) || id !== id.trim())
+      || !confirmedAt || !nonBlankString(plan.confirmed_by) || plan.confirmed_by !== plan.confirmed_by.trim()
+      || plan.write_scope_key !== scope.writeScopeKey || execution.write_scope_key !== scope.writeScopeKey) return null
+    const expected = new Set(ids)
+    if (expected.size !== ids.length) return null
+    const filters = {
+      tenant_id: scope.tenantId, sheet_id: scope.sheetId, project_no: scope.projectNo, write_scope_key: scope.writeScopeKey,
+      status: 'resolved', resolution: 'change_plan_confirmed', resolved_by: plan.confirmed_by,
+    }
+    const rows = await selectLimited(snapshot, REFRESH_STORE_TABLES.hold, {
+      where: { ...filters, resolved_at: plan.confirmed_at }, limit: ids.length + 1,
+    }, 'read_confirmation_holds')
+    if (rows.length !== ids.length) return null
+    try {
+      let firstOpenedAt = null
+      let lastOpenedAt = null
+      let directCount = 0
+      let candidateCount = 0
+      let relationshipCount = 0
+      const holds = []
+      const fingerprints = new Set()
+      for (const row of rows) {
+        if (!row || !expected.delete(row.id) || !Object.entries(filters).every(([key, value]) => row[key] === value)
+          || row.runbook_only !== false || row.confirmable !== false || row.not_confirmable_reason !== 'needs_step5'
+          || queueTimestamp(row.resolved_at) !== confirmedAt) return null
+        const opened = queueTimestamp(row.opened_at)
+        const seen = queueTimestamp(row.last_seen_at)
+        if (!opened || !seen || opened > seen || seen > confirmedAt) return null
+        if (!firstOpenedAt || opened < firstOpenedAt) firstOpenedAt = opened
+        if (!lastOpenedAt || opened > lastOpenedAt) lastOpenedAt = opened
+        const hold = rowToHold(row)
+        // Reuse the original plan's content-only rule. A relationship reconfirmation
+        // counts only when the planner routed a content change through this plan.
+        if (!isContentClassHold(hold)) return null
+        if (hold.kind === 'content_change') directCount += 1
+        else if (hold.kind === 'candidate_content_differs') candidateCount += 1
+        else if (hold.kind === 'relationship_content_change' || hold.kind === 'relationship_reconfirm') relationshipCount += 1
+        else return null
+        if (!isPlainObject(hold.subject) || !isPlainObject(hold.detail) || fingerprints.has(hold.fingerprint)
+          || pairing.holdFingerprint(hold) !== hold.fingerprint) return null
+        fingerprints.add(hold.fingerprint)
+        holds.push(hold)
+      }
+      // A hold can describe multiple records. Rebuild the write set with the same pairing and
+      // de-duplication as confirmation. Later absorbed review-only records do not belong to it.
+      const records = changePlanRecordsFromHolds(holds)
+      if (records.length !== plan.write_record_count || changePlanFingerprintOf({
+        projectNo: scope.projectNo, records, sourceContentDigest: plan.source_content_digest,
+      }) !== plan.plan_fingerprint) return null
+      return Object.freeze({ firstOpenedAt, lastOpenedAt, holdCount: holds.length, directCount, candidateCount, relationshipCount })
+    } catch {
+      // Invalid historical hold bodies cannot invalidate a separately verified confirmation.
+      return null
+    }
+  }
+
+  /**
+   * Read the execution, its ORIGINAL confirmed plan and its resolved holds in one snapshot. A recovery-written plan can share
+   * execution_id, and nothing_landed can leave the original plan available to another run. Require both directions
+   * of the binding. Neither the latest plan nor the execution's hold-set digest identifies the original confirmation.
+   * The private record set stays server-side for validation and projection by the audited pull-tier read.
+   */
+  async function readExecutionConfirmation(input = {}) {
+    const scope = normalizeScope(input)
+    const { executionId } = input
+    if (!nonBlankString(executionId) || executionId !== executionId.trim()) return null
+    const byScope = { tenant_id: scope.tenantId, sheet_id: scope.sheetId, project_no: scope.projectNo }
+    try {
+      return await db.transaction(async (rawTrx) => {
+        const snapshot = await pinConsultSnapshot(rawTrx)
+        const readScoped = async (table, where) => {
+          const filters = { ...byScope, ...where }
+          const row = await snapshot.selectOne(table, filters)
+          return row && Object.entries(filters).every(([key, value]) => row[key] === value) ? row : null
+        }
+        const execution = await readScoped(REFRESH_STORE_TABLES.execution, { id: executionId })
+        if (!execution || !EXECUTION_STATUSES.includes(execution.status) || execution.status === 'running') return null
+        const planId = changePlanIdOfBinding(execution.refresh_binding)
+        if (!planId || planId !== planId.trim()) return null
+        const plan = await readScoped(REFRESH_STORE_TABLES.changePlan, { id: planId, execution_id: executionId })
+        if (!plan || plan.recovered_from_change_plan_id !== null) return null
+        // A failed execution still has a confirmed change set. This makes no claim about which writes landed.
+        if (plan.status === 'invalidated') {
+          if (plan.invalidated_reason !== 'execution_failed' || execution.status === 'succeeded' || execution.closed_mode === 'self_verified') return null
+        } else {
+          if (!['written', 'reviewed', 'superseded'].includes(plan.status) || !plan.written_at) return null
+          if (execution.status !== 'succeeded' && !(execution.status === 'verified_closed' && execution.verified_result === 'landed')) return null
+        }
+        if (!Number.isInteger(plan.record_count) || plan.record_count < 1 || plan.record_count > CHANGE_PLAN_RECORD_CEILING) return null
+        const queueEvidence = await readConfirmationQueueEvidence(snapshot, scope, execution, plan)
+        return Object.freeze({
+          executionId,
+          ...(queueEvidence ? { queueEvidence } : {}),
+          planFingerprint: plan.plan_fingerprint,
+          sourceContentDigest: plan.source_content_digest,
+          confirmedAt: isoOrNull(plan.confirmed_at),
+          recordCount: plan.record_count,
+          writeRecordCount: plan.write_record_count,
+          recordSet: jsonOrNull(plan.record_set),
+        })
+      })
+    } catch (error) {
+      throw translate(error, 'read_execution_confirmation')
+    }
+  }
+
   /**
    * Design §5.1: the executions of ONE (sheet, project), newest first (started_at DESC, id DESC), `limit` ≤ 20, `cursor` =
    * the id of the last execution of the previous page (an id that is not one of this project's is 400). Values-free
@@ -3451,8 +4097,21 @@ function createStockPreparationContinuationStore({ db, idGenerator, now } = {}) 
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > EXECUTION_LIST_LIMIT_MAX) throw inputInvalid(`limit must be an integer 1..${EXECUTION_LIST_LIMIT_MAX}`, 'limit', 400)
     const cursor = input.cursor === undefined || input.cursor === null ? null : trimmed(input.cursor)
     if (input.cursor !== undefined && input.cursor !== null && !cursor) throw inputInvalid('cursor must be an execution id', 'cursor', 400)
-    const rows = await selectAll(db, REFRESH_STORE_TABLES.execution, { sheet_id: scope.sheetId, project_no: scope.projectNo }, { orderBy: ['started_at', 'DESC'], ceiling: READ_CEILINGS.execution, operation: 'list_executions' })
-    if (rows.some((row) => row.tenant_id !== scope.tenantId)) throw tenantMismatch('execution')
+    // One statement fits the scoped helper's 10,000-row limit. Separate OFFSET reads can repeat
+    // or drop executions with equal start times, or after another execution starts between reads.
+    const ceiling = READ_CEILINGS.execution
+    const rows = await selectLimited(db, REFRESH_STORE_TABLES.execution, {
+      where: { sheet_id: scope.sheetId, project_no: scope.projectNo }, limit: ceiling + 1,
+    }, 'list_executions')
+    if (rows.length > ceiling) throw storeFailed('list_executions', null, { reason: 'row_cap', ceiling })
+    const seen = new Set()
+    for (const row of rows) {
+      if (row.tenant_id !== scope.tenantId) throw tenantMismatch('execution')
+      if (row.sheet_id !== scope.sheetId || row.project_no !== scope.projectNo || !nonBlankString(row.id) || seen.has(row.id)) {
+        throw stateMoved('execution_list_moved')
+      }
+      seen.add(row.id)
+    }
     const at = (row) => (row.started_at ? new Date(row.started_at).getTime() : 0)
     const ordered = rows.slice().sort((left, right) => (at(right) - at(left)) || (String(left.id) < String(right.id) ? 1 : (String(left.id) > String(right.id) ? -1 : 0)))
     let start = 0
@@ -3465,7 +4124,9 @@ function createStockPreparationContinuationStore({ db, idGenerator, now } = {}) 
     const more = start + limit < ordered.length
     return Object.freeze({
       ok: true,
-      items: Object.freeze(page.map(rowToExecution)),
+      items: Object.freeze(page.map(row => input.includeBatchEvidence === true
+        ? { ...rowToExecution(row), pullBatchSourceDigest: row.pull_batch_source_digest ?? null }
+        : rowToExecution(row))),
       nextCursor: more && page.length > 0 ? page[page.length - 1].id : null,
       total: ordered.length,
     })
@@ -3797,9 +4458,12 @@ function createStockPreparationContinuationStore({ db, idGenerator, now } = {}) 
     readSheetGovernanceMarks,
     readContinuation,
     readHold,
+    recordKeptHold,
     // Step 5 PR-8.
     readChangePlan,
     confirmChangePlan,
+    inspectSelectedChangePlan,
+    executeSelectedChangePlan,
     completeChangeReview,
     countOpenHoldsByProjectNo,
     listGovernedProjectNos,
@@ -3811,6 +4475,10 @@ function createStockPreparationContinuationStore({ db, idGenerator, now } = {}) 
     finishExecution,
     // Step 6a-2 (S6-2).
     readExecutionForRecovery,
+    hasSelectedArchive,
+    hasSelectedReduction,
+    readSelectedOriginalExecutionWithin,
+    readExecutionConfirmation,
     listExecutions,
     closeExecution,
   })
@@ -3850,6 +4518,7 @@ module.exports = {
   NEWEST_EXECUTIONS,
   CONSULT_SNAPSHOT_ISOLATION,
   StockPreparationRefreshStoreError,
+  assertSelectedQuantityNotReduced,
   createStockPreparationContinuationStore,
   holdSetFingerprintOf,
   keyDigest,
@@ -3860,6 +4529,8 @@ module.exports = {
     rowToState,
     rowToExecution,
     rowToChangePlan,
+    reviewWriteSet,
+    originalReviewOrigin,
     rowToChangePlanSummary,
     absorbIntoRecordSet,
     writeRecordIdsOf,

@@ -31,6 +31,11 @@ import {
   unregisterIntegrationRunPortOwnedBy,
   type IntegrationRunPort,
 } from './core/integration-run-port'
+import {
+  registerConnectionCallPort,
+  unregisterConnectionCallPortOwnedBy,
+  type ConnectionCallPort,
+} from './core/connection-call-port'
 // R-69 1c: the integration.run_finished publish port and sink registry (module-level, no server field).
 import { publishIntegrationRunFinished, registerIntegrationRunFinishedSink } from './core/integration-run-events'
 import type {
@@ -67,7 +72,8 @@ import { buildXlsxBuffer, type XlsxModule } from './multitable/xlsx-service'
 // establish tenancy from `req.user.tenantId` alone (the auth middleware copies the `x-tenant-id`
 // header onto that field when the token carried no claim), and the plugin's first value-bearing
 // tenant-scoped read must not be built on a caller-supplied string.
-import { createTenantPrincipalDirectoryBoundaryV1 } from './services/tenant-principal-directory-boundary'
+import { createIntegrationSelectedDispatchContext } from './services/integration-selected-append-context'
+import { createIntegrationTenantDirectoryContext } from './services/integration-tenant-directory-context'
 import { createStockPreparationProjectWriterActivity } from './services/stock-preparation-project-writer-activity'
 import { authorizeStockPreparationProjectDeleteWithin } from './services/stock-preparation-project-delete-authority'
 // 备料按部门列写权限: the per-column WRITE-scope port, injected into plugin-integration-core ONLY,
@@ -1990,6 +1996,9 @@ export class MetaSheetServer {
     if (unregisterIntegrationRunPortOwnedBy(pluginName)) {
       this.logger.info(`IntegrationRunPort unbound (plugin ${pluginName})`)
     }
+    if (unregisterConnectionCallPortOwnedBy(pluginName)) {
+      this.logger.info(`ConnectionCallPort unbound (plugin ${pluginName})`)
+    }
 
     const namespaces = this.pluginCommunicationNamespacesByPlugin.get(pluginName)
     if (namespaces) {
@@ -3044,9 +3053,16 @@ export class MetaSheetServer {
     // multitable api is provided. The facade is read-only by construction and principal-gated; an
     // unknown plugin gets the unchanged api. (A drifted allowlist key fails LOUD in the adapter's
     // context.api.dataSources guard, not silently.)
-    const pluginApiSurface = manifest.name === 'plugin-integration-core'
+    const integrationDirectory = manifest.name === 'plugin-integration-core'
+      ? createIntegrationTenantDirectoryContext(pluginCoreApi.database)
+      : undefined
+    const selectedDispatch = integrationDirectory
+      ? createIntegrationSelectedDispatchContext(manifest.name, integrationDirectory.database)
+      : undefined
+    const pluginApiSurface = selectedDispatch
       ? {
           ...pluginCoreApi,
+          database: selectedDispatch.database,
           dataSources: createDataSourcePluginFacade(getDataSourceManager),
           dataSourceWrites: createDataSourceWritePluginFacade(getDataSourceManager)
         }
@@ -3837,12 +3853,8 @@ export class MetaSheetServer {
         // vouch for the (user, tenant) pairing instead, submitting two identity strings and receiving
         // one boolean; the host keeps the table, the SQL and the pool. Absent for every other plugin,
         // and REQUIRED (not fail-open) by the one read that uses it.
-        tenantPrincipalDirectory: manifest.name === 'plugin-integration-core'
-          ? createTenantPrincipalDirectoryBoundaryV1({
-              query: (sql: string, params?: unknown[]) =>
-                poolManager.get().query(sql, params) as unknown as Promise<{ rows: unknown[] }>,
-            })
-          : undefined,
+        tenantPrincipalDirectory: integrationDirectory?.tenantPrincipalDirectory,
+        stockPreparationSelectedDispatchHost: selectedDispatch?.port,
         // 备料按部门列写权限: the per-column WRITE-scope port for plugin-integration-core ONLY. The
         // plugin declares "this ROLE may NOT WRITE this column" and the host writes the ONE table the
         // grid's write gate actually reads (`field_permissions`). WRITE-only by construction — it
@@ -3917,6 +3929,17 @@ export class MetaSheetServer {
               register: (port: IntegrationRunPort) => {
                 const unbind = registerIntegrationRunPort(pluginName, port)
                 this.logger.info(`IntegrationRunPort bound by plugin: ${pluginName}`)
+                return unbind
+              },
+            }
+          : undefined,
+        // iPaaS S1-b: the ConnectionCallPort registration, same direction and scope as integrationRun. Dormant:
+        // nothing in core calls the bound port yet.
+        connectionCall: manifest.name === 'plugin-integration-core'
+          ? {
+              register: (port: ConnectionCallPort) => {
+                const unbind = registerConnectionCallPort(pluginName, port)
+                this.logger.info(`ConnectionCallPort bound by plugin: ${pluginName}`)
                 return unbind
               },
             }

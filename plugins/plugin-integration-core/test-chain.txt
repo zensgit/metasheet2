@@ -35,6 +35,9 @@ node --import tsx __tests__/host-loader-smoke.test.mjs
 node __tests__/credential-store.test.cjs
 node __tests__/db.test.cjs
 node __tests__/external-systems.test.cjs
+node __tests__/external-systems-write-rules.test.cjs
+node __tests__/external-system-rebind.test.cjs
+node __tests__/external-system-connection-owner.test.cjs
 node __tests__/external-systems-list-workspace-fallback.test.cjs
 node __tests__/external-systems-delete-dependent-references.test.cjs
 node __tests__/external-systems-delete-bind-lock-protocol.test.cjs
@@ -112,6 +115,8 @@ node __tests__/stock-preparation-change-plan-store.test.cjs
 node __tests__/stock-preparation-execution-intent.test.cjs
 node __tests__/stock-preparation-execution-recovery.test.cjs
 node __tests__/stock-preparation-execution-recovery-routes.test.cjs
+node __tests__/stock-preparation-execution-confirmation.test.cjs
+node __tests__/stock-preparation-execution-confirmation-routes.test.cjs
 node __tests__/stock-preparation-sheet-repair.test.cjs
 node __tests__/stock-preparation-sheet-repair-store.test.cjs
 node __tests__/stock-preparation-sheet-repair-routes.test.cjs
@@ -127,8 +132,11 @@ node __tests__/stock-preparation-refresh-route-wiring.test.cjs
 node __tests__/stock-preparation-refresh-egress.test.cjs
 node __tests__/stock-preparation-refresh-scan.test.cjs
 node __tests__/stock-preparation-refresh-decisions.test.cjs
+node __tests__/stock-preparation-selected-defer.test.cjs
+node __tests__/stock-preparation-selected-hold-projection.test.cjs
 node __tests__/stock-preparation-refresh-decision-routes.test.cjs
 node __tests__/stock-preparation-change-plan-routes.test.cjs
+node __tests__/stock-preparation-change-plan-disposition.test.cjs
 node __tests__/stock-preparation-governed-sheet-probe.test.cjs
 node __tests__/metasheet-multitable-governed-sheet.test.cjs
 node __tests__/erp-feedback-governed-sheet.test.cjs
@@ -189,6 +197,17 @@ node __tests__/stock-preparation-carry-hardening.test.cjs
 node __tests__/stock-preparation-carry-target-binding.test.cjs
 node __tests__/stock-preparation-suggestion-operators.test.cjs
 node __tests__/stock-preparation-apply-writer.test.cjs
+node __tests__/stock-preparation-selected-dispatch-plan.test.cjs
+node __tests__/stock-preparation-selected-reduction-reads.test.cjs
+node __tests__/stock-preparation-selected-append-data.test.cjs
+node __tests__/stock-preparation-selected-demand-candidates.test.cjs
+node __tests__/stock-preparation-selected-dispatch-service.test.cjs
+node __tests__/stock-preparation-selected-runtime-demands.test.cjs
+node __tests__/stock-preparation-selected-original-source.test.cjs
+node __tests__/stock-preparation-selected-original-archive.test.cjs
+node __tests__/stock-preparation-selected-original-proof.test.cjs
+node __tests__/stock-preparation-selected-runtime-source.test.cjs
+node __tests__/stock-preparation-selected-comparison-rows.test.cjs
 node __tests__/stock-preparation-apply-writer-version.test.cjs
 node __tests__/stock-preparation-table-actions.test.cjs
 node __tests__/stock-preparation-project-write-lock.test.cjs
@@ -211,6 +230,7 @@ node __tests__/reference-mapping-resolver.test.cjs
 node __tests__/reference-mapping-source.test.cjs
 node __tests__/http-adapter.test.cjs
 node __tests__/outbound-http-write-gate.test.cjs
+node __tests__/strict-read-transport.test.cjs
 node __tests__/bridge-agent-readonly-adapter.test.cjs
 node __tests__/metasheet-staging-source-adapter.test.cjs
 node __tests__/metasheet-multitable-target-adapter.test.cjs
@@ -222,6 +242,10 @@ node __tests__/runner-support.test.cjs
 node __tests__/payload-redaction.test.cjs
 node __tests__/pipeline-runner.test.cjs
 node __tests__/governed-entry-abort-checkpoints.test.cjs
+node __tests__/governed-configured-read-entry.test.cjs
+node __tests__/connection-read-principal.test.cjs
+node __tests__/connection-sharing.test.cjs
+node __tests__/connection-call-service.test.cjs
 node __tests__/integration-run-port.test.cjs
 node __tests__/integration-run-finished-publish.test.cjs
 node __tests__/df-n2-2c-provenance-read.test.cjs
@@ -257,6 +281,7 @@ node __tests__/read-source-probe-runtime.test.cjs
 node __tests__/read-source-config-store.test.cjs
 node __tests__/read-source-config-migration.test.cjs
 node __tests__/read-source-read-runtime.test.cjs
+node __tests__/read-source-sql-config.test.cjs
 node __tests__/read-source-resolver-evaluator.test.cjs
 node __tests__/read-source-composition-config.test.cjs
 node __tests__/read-source-composition-config-store.test.cjs
@@ -361,10 +386,14 @@ node __tests__/yida-send-budget.test.cjs
 node __tests__/yida-static-plan.test.cjs
 node __tests__/yida-token-client.test.cjs
 node __tests__/yida-token-exchange.test.cjs
+node __tests__/app-token-cache.test.cjs
+node __tests__/app-token-exchange.test.cjs
+node __tests__/app-token-parity.test.cjs
 node __tests__/stock-preparation-manual-rows.test.cjs
 node __tests__/stock-preparation-manual-rows-pull.test.cjs
 node __tests__/stock-preparation-manual-rows-export.test.cjs
 node __tests__/stock-preparation-manual-rows-switch-routes.test.cjs
+node __tests__/stock-preparation-material-change-rules-routes.test.cjs
 node __tests__/stock-preparation-pull-batch-settings-routes.test.cjs
 # --- sealed-export stage tail: S4 -> S5 -> S6-A, in stage order, must remain LAST ---
 # (pinned by __tests__/sealed-export-s4-generation-migration.test.cjs)

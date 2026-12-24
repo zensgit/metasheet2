@@ -82,7 +82,18 @@ import {
 } from '../directory/deprovision-evidence-api'
 import { sendIfRecoveryConflict } from '../db/recovery-conflict'
 import { transaction } from '../db/pg'
-import { listDirectorySourcesSnapshot, readDirectorySourcesReadinessSnapshot } from '../org/readiness'
+import { listDirectorySourcesSnapshot, readReadinessSnapshot } from '../org/readiness'
+import {
+  DirectorySourceNotFoundError,
+  DirectorySourceRefusedError,
+  MULTI_ORG_DISABLED_CODE,
+  MULTI_ORG_DISABLED_MESSAGE,
+  discardDirectorySource,
+  isDirectorySourceCommandsEnabled,
+  rebindDirectorySource,
+  setDirectorySourcesEnforcement,
+  unbindDirectorySource,
+} from '../directory/org-directory-sources'
 import {
   USER_ACCESS_BATCH_CAPACITY_EXCEEDED_CODE,
   USER_ACCESS_BATCH_CAPACITY_NOT_CONFIGURED_CODE,
@@ -215,6 +226,20 @@ function sendIfUserAccessBusy(res: Response, error: unknown): boolean {
  * tenant change, corp allowlist) run before it; every call keeps the route's own error code.
  */
 function sendDirectoryFailure(res: Response, error: unknown, code: string, fallbackMessage: string): void {
+  // MO-A1b: a directory-source rule refused the write (stable code and fixed sentence from the constraint name; the
+  // details carry ids, counts and constraint names only).
+  if (error instanceof DirectorySourceRefusedError) {
+    if (error.status === 404) jsonError(res, 404, error.code, error.message, error.details)
+    else if (error.status === 422) jsonError(res, 422, error.code, error.message, error.details)
+    // The one 5xx refusal (the switch row is missing) answers its fixed sentence as a literal.
+    else if (error.status === 503) jsonError(res, 503, 'DIRECTORY_SOURCES_RULE_MISSING', 'The directory source switch is missing from the database; nothing was changed.')
+    else jsonError(res, 409, error.code, error.message, error.details)
+    return
+  }
+  if (error instanceof DirectorySourceNotFoundError) {
+    jsonError(res, 404, error.code, error.message)
+    return
+  }
   if (error instanceof DirectoryConnectionError) {
     if (error.statusCode === 400) jsonError(res, 400, error.code, error.message)
     else if (error.statusCode === 404) jsonError(res, 404, error.code, error.message)
@@ -441,6 +466,7 @@ export function adminDirectoryRouter(): Router {
     integrationId: { code: 'DIRECTORY_INTEGRATION_ID_INVALID', message: 'integrationId must be a UUID' },
     accountId: { code: 'DIRECTORY_ACCOUNT_ID_INVALID', message: 'accountId must be a UUID' },
     alertId: { code: 'DIRECTORY_ALERT_ID_INVALID', message: 'alertId must be a UUID' },
+    sourceId: { code: 'DIRECTORY_SOURCE_ID_INVALID', message: 'sourceId must be a UUID' },
   } as const
 
   function validateIdParam(req: Request, res: Response, name: keyof typeof ID_PARAM_INVALID): boolean {
@@ -635,8 +661,9 @@ export function adminDirectoryRouter(): Router {
     }
   })
 
-  // MO-A1a (ADR v5 B.2): directory sources and the readiness report for turning them to enforcing. Read-only,
-  // platform administrators only; switching, unbinding and discarding are MO-A1b.
+  // MO-A1a (ADR v5 B.2): directory sources and the readiness report for turning them to enforcing; MO-A2a adds the
+  // registry and isolation sections to the same report. Read-only, platform administrators only; switching,
+  // unbinding and discarding are MO-A1b, the organization commands MO-A2b.
   router.get('/sources', async (req: Request, res: Response) => {
     if (!await ensurePlatformAdmin(req, res)) return
     try {
@@ -649,9 +676,110 @@ export function adminDirectoryRouter(): Router {
   router.get('/sources/readiness', async (req: Request, res: Response) => {
     if (!await ensurePlatformAdmin(req, res)) return
     try {
-      jsonOk(res, await readDirectorySourcesReadinessSnapshot(transaction))
+      jsonOk(res, await readReadinessSnapshot(transaction))
     } catch (error) {
       sendDirectoryFailure(res, error, 'DIRECTORY_SOURCES_READINESS_FAILED', 'Failed to load directory source readiness')
+    }
+  })
+
+  // MO-A1b (ADR v5 B.2, C.1): the source commands. Platform administrators only, then the switch variable
+  // (exactly 'true', else 409 MULTI_ORG_DISABLED before any read); the database decides every refusal.
+  function sourceCommandsEnabled(res: Response): boolean {
+    if (isDirectorySourceCommandsEnabled()) return true
+    jsonError(res, 409, MULTI_ORG_DISABLED_CODE, MULTI_ORG_DISABLED_MESSAGE)
+    return false
+  }
+
+  function readExpectedRevision(req: Request, res: Response, required: boolean): number | undefined | null {
+    const raw = (req.body as Record<string, unknown> | undefined)?.expectedRevision
+    if (raw === undefined && !required) return undefined
+    if (typeof raw === 'number' && Number.isSafeInteger(raw) && raw > 0) return raw
+    jsonError(res, 400, 'DIRECTORY_SOURCE_REVISION_REQUIRED', 'expectedRevision must be a positive integer')
+    return null
+  }
+
+  type SourceCommand = { adminUserId: string; sourceId: string; expectedRevision: number }
+
+  /** The gate, the switch variable, the path id and the expected revision, in that order; null when answered. */
+  async function prepareSourceCommand(req: Request, res: Response): Promise<SourceCommand | null> {
+    const adminUserId = await ensurePlatformAdmin(req, res)
+    if (!adminUserId || !sourceCommandsEnabled(res) || !validateIdParam(req, res, 'sourceId')) return null
+    const expectedRevision = readExpectedRevision(req, res, true)
+    if (expectedRevision == null) return null
+    return { adminUserId, sourceId: req.params.sourceId, expectedRevision }
+  }
+
+  async function auditSourceCommand(adminUserId: string, action: 'unbind' | 'rebind' | 'discard', sourceId: string, meta: Record<string, unknown>): Promise<void> {
+    await auditLog({ actorId: adminUserId, actorType: 'user', action, resourceType: 'directory-source', resourceId: sourceId, meta })
+  }
+
+  function logSourceRefusal(action: string, error: unknown): void {
+    if (error instanceof DirectorySourceRefusedError) logger.warn('Directory source command refused', { action, code: error.code, constraint: error.constraint })
+  }
+
+  router.post('/sources/enforcement', async (req: Request, res: Response) => {
+    const adminUserId = await ensurePlatformAdmin(req, res)
+    if (!adminUserId || !sourceCommandsEnabled(res)) return
+    const mode = (req.body as Record<string, unknown> | undefined)?.mode
+    if (mode !== 'shadow' && mode !== 'enforcing') {
+      jsonError(res, 400, 'DIRECTORY_SOURCES_MODE_INVALID', 'mode must be "shadow" or "enforcing"')
+      return
+    }
+    const expectedRevision = readExpectedRevision(req, res, false)
+    if (expectedRevision === null) return
+    try {
+      const result = await setDirectorySourcesEnforcement({ mode, actorId: adminUserId, expectedRevision })
+      if (result.changed) {
+        await auditLog({ actorId: adminUserId, actorType: 'user', action: 'switch', resourceType: 'directory-sources-enforcement',
+          resourceId: 'directory_sources', meta: { mode: result.mode, revision: result.revision } })
+      }
+      jsonOk(res, result)
+    } catch (error) {
+      logSourceRefusal('switch', error)
+      sendDirectoryFailure(res, error, 'DIRECTORY_SOURCES_ENFORCEMENT_FAILED', 'Failed to switch directory sources')
+    }
+  })
+
+  router.post('/sources/:sourceId/unbind', async (req: Request, res: Response) => {
+    const command = await prepareSourceCommand(req, res)
+    if (!command) return
+    try {
+      const result = await unbindDirectorySource({ sourceId: command.sourceId, expectedRevision: command.expectedRevision, actorId: command.adminUserId })
+      if (result.changed) await auditSourceCommand(command.adminUserId, 'unbind', command.sourceId, { revision: result.source.revision })
+      jsonOk(res, result)
+    } catch (error) {
+      logSourceRefusal('unbind', error)
+      sendDirectoryFailure(res, error, 'DIRECTORY_SOURCE_UNBIND_FAILED', 'Failed to unbind directory source')
+    }
+  })
+
+  router.post('/sources/:sourceId/rebind', async (req: Request, res: Response) => {
+    const command = await prepareSourceCommand(req, res)
+    if (!command) return
+    try {
+      const result = await rebindDirectorySource({ sourceId: command.sourceId, expectedRevision: command.expectedRevision, actorId: command.adminUserId })
+      if (result.changed) await auditSourceCommand(command.adminUserId, 'rebind', command.sourceId, { revision: result.source.revision })
+      jsonOk(res, result)
+    } catch (error) {
+      logSourceRefusal('rebind', error)
+      sendDirectoryFailure(res, error, 'DIRECTORY_SOURCE_REBIND_FAILED', 'Failed to rebind directory source')
+    }
+  })
+
+  // Discard: the only supported deletion of a connection row (a source that never synced, with its connections).
+  router.delete('/sources/:sourceId', async (req: Request, res: Response) => {
+    const command = await prepareSourceCommand(req, res)
+    if (!command) return
+    try {
+      const result = await discardDirectorySource({ sourceId: command.sourceId, expectedRevision: command.expectedRevision, actorId: command.adminUserId })
+      // After the commit only: each deleted connection's schedule job is removed by its own id (a refused or rolled-back
+      // discard deletes nothing and keeps every job).
+      for (const integrationId of result.connectionIds) await refreshDirectoryIntegrationSchedule(integrationId)
+      await auditSourceCommand(command.adminUserId, 'discard', command.sourceId, { connectionsDeleted: result.connectionsDeleted, runsDeleted: result.runsDeleted })
+      jsonOk(res, result)
+    } catch (error) {
+      logSourceRefusal('discard', error)
+      sendDirectoryFailure(res, error, 'DIRECTORY_SOURCE_DISCARD_FAILED', 'Failed to discard directory source')
     }
   })
 
@@ -679,8 +807,30 @@ export function adminDirectoryRouter(): Router {
       return
     }
 
+    // MO-A1b: with the switch variable exactly 'true' a platform administrator may name the organization; the registry
+    // decides whether it may hold a connection. Off, the connection is created in `default` as before, and naming another
+    // organization is refused rather than ignored. The id is used exactly as sent — never trimmed, folded or shortened:
+    // the registry tells historical ids apart by their exact value (two ids may differ only by white space or case), so
+    // any rewrite could land the connection in another organization. The registry lookup is exact; an id it does not
+    // hold is refused before any write.
+    const requestedOrgId = (req.body as Record<string, unknown> | undefined)?.orgId
+    let orgId: string | undefined
+    if (requestedOrgId !== undefined && requestedOrgId !== null) {
+      if (typeof requestedOrgId !== 'string' || requestedOrgId.length === 0) {
+        jsonError(res, 400, 'DIRECTORY_ORG_ID_INVALID', 'orgId must be a non-empty string')
+        return
+      }
+      if (requestedOrgId !== 'default') {
+        if (!isDirectorySourceCommandsEnabled()) {
+          jsonError(res, 409, MULTI_ORG_DISABLED_CODE, MULTI_ORG_DISABLED_MESSAGE)
+          return
+        }
+        orgId = requestedOrgId
+      }
+    }
+
     try {
-      const integration = await createDirectoryIntegration(req.body as Record<string, unknown> as never, { actorId: adminUserId })
+      const integration = await createDirectoryIntegration(req.body as Record<string, unknown> as never, { actorId: adminUserId, orgId })
       await refreshDirectoryIntegrationSchedule(integration.id)
       jsonOk(res, { integration })
     } catch (error) {

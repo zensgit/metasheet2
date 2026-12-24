@@ -71,6 +71,20 @@ it('reopens quick search after Escape with a fresh read-only listing for a publi
   trigger.click()
   await vi.waitFor(() => expect(dialog.querySelector('.members li')).toBeTruthy())
   expect(dialog.showModal).toHaveBeenCalledOnce()
+  const search = dialog.querySelector<HTMLInputElement>('input[type="search"]')!
+  search.focus()
+  search.value = 'zhang'
+  search.dispatchEvent(new Event('input', { bubbles: true }))
+  for (const ime of [{ isComposing: true }, { keyCode: 229 }]) {
+    const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true, ...ime })
+    search.dispatchEvent(escape)
+    await nextTick()
+    expect(escape.defaultPrevented).toBe(true)
+    expect(dialog.close).not.toHaveBeenCalled()
+    expect(document.activeElement).toBe(search)
+    expect(search.value).toBe('zhang')
+    expect(request).toHaveBeenCalledOnce()
+  }
   dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
   await nextTick()
   expect(dialog.close).toHaveBeenCalledOnce()

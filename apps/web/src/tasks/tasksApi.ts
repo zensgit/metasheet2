@@ -307,7 +307,7 @@ export async function listTasks(view: TaskView, page?: TaskPage, status?: TaskSt
   try {
     const query = page === undefined ? '' : `&${taskPageQuery(page)}`
     const searchQuery = q === undefined || q === '' ? '' : `&q=${encodeURIComponent(q)}`
-    response = await apiFetch(`/api/tasks?view=${encodeURIComponent(view)}${statusQuery}${searchQuery}${query}`)
+    response = await apiFetch(`/api/tasks?view=${encodeURIComponent(view)}${statusQuery}${searchQuery}${query}`, { assertSession: todoSessionGuard() })
   } catch {
     return { kind: 'error', status: 0 }
   }
@@ -798,7 +798,7 @@ export async function getParentCandidates(id: string): Promise<ParentCandidatesR
   if (!isPathSafeSegment(id)) return { kind: 'not_found' }
   let response: Response
   try {
-    response = await apiFetch(`/api/tasks/${encodeURIComponent(id)}/parent-candidates`)
+    response = await apiFetch(`/api/tasks/${encodeURIComponent(id)}/parent-candidates`, { assertSession: todoSessionGuard() })
   } catch {
     return { kind: 'error', status: 0 }
   }
@@ -1232,7 +1232,7 @@ export type CollectionResult<T> =
 async function readCollection<T>(path: string, isItem: (value: unknown) => value is T, withCursor = false): Promise<CollectionResult<T>> {
   let response: Response
   try {
-    response = await apiFetch(path)
+    response = await apiFetch(path, { assertSession: todoSessionGuard() })
   } catch {
     return { kind: 'error', status: 0 }
   }
@@ -1592,7 +1592,7 @@ export async function getTaskList(id: string): Promise<GetTaskListResult> {
   if (!isPathSafeSegment(id)) return { kind: 'not_found' }
   let response: Response
   try {
-    response = await apiFetch(listPath(id))
+    response = await apiFetch(listPath(id), { assertSession: todoSessionGuard() })
   } catch {
     return { kind: 'error', status: 0 }
   }
