@@ -9621,6 +9621,11 @@ function requireStockPreparationAudit() {
       requesterId: requestPrincipal(req),
       admin: isAdmin(user),
     }
+    // The web client retries a lost DELETE as a POST with an override header. If a proxy drops that header, the
+    // retry lands here without a body and must not share what its sender asked to stop sharing.
+    if (shared && requestBody(req).shared !== true) {
+      throw new HttpRouteError(400, 'CONNECTION_SHARING_NOT_CONFIRMED', 'the body must say shared: true')
+    }
     let allowed
     try {
       allowed = shared ? await connectionShares.open(input) : await connectionShares.revoke(input)
@@ -9641,8 +9646,11 @@ function requireStockPreparationAudit() {
     if (!visible.length) return systems
     try {
       const shared = await connectionShares.sharedSystemIds(tenantId, visible, admin ? null : viewerId)
-      const allowed = new Set(visible)
-      return systems.map(system => allowed.has(system) ? { ...system, shared: shared.has(system.id) } : system)
+      const offered = new Map(visible.flatMap((system) => {
+        if (shared.has(system.id)) return [[system, true]]
+        return connectionShares.canShare(system, viewerId) ? [[system, false]] : []
+      }))
+      return systems.map(system => offered.has(system) ? { ...system, shared: offered.get(system) } : system)
     } catch {
       throw new HttpRouteError(503, 'CONNECTION_SHARING_UNAVAILABLE', 'connection sharing unavailable')
     }
@@ -9789,13 +9797,19 @@ function requireStockPreparationAudit() {
     async externalSystemsList(req, res) {
       requireAccess(req, 'read')
       const query = requestQuery(req)
+      // The catalog cards need this one boolean, not the stored config and failure text of every connection.
+      const sharingOnly = query.view === 'sharing'
+      if (sharingOnly && !connectionShares?.enabled()) return sendOk(res, [])
       const systems = await externalSystems.listExternalSystems(scopedInput(req, {
         kind: query.kind,
         status: query.status,
-        limit: asListLimit(query.limit),
+        limit: sharingOnly ? HUB_OVERVIEW_SYSTEM_LIMIT : asListLimit(query.limit),
         offset: asListOffset(query.offset),
       }))
-      return sendOk(res, await withSharingStatus(req, systems))
+      const listed = await withSharingStatus(req, systems)
+      return sendOk(res, sharingOnly
+        ? listed.flatMap(({ id, shared }) => (typeof shared === 'boolean' ? [{ id, shared }] : []))
+        : listed)
     },
 
     async externalSystemsUpsert(req, res) {
