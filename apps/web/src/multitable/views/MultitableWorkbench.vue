@@ -694,7 +694,8 @@
         :comment-reply-to-id="selectedReplyCommentId"
         :comment-editing-id="selectedEditingCommentId"
         :comment-unread-count="commentInboxState.unreadCount.value"
-        :comment-submitting="commentsState.submitting.value || contextMoves > 0"
+        :comment-submitting="commentsState.submitting.value"
+        :comment-composer-disabled="contextMoves > 0"
         :comments-error="commentsState.error.value"
         :comment-resolving-ids="commentsState.resolvingIds.value"
         :comment-updating-ids="commentsState.updatingIds.value"
@@ -3931,8 +3932,14 @@ async function onAddRecord() {
   if (newRecordId) {
     // A user who has moved on keeps what is open there. When the new row does not open, say that it was added.
     const isCurrentOpen = () => navigation === rowsNavigation && selectedRecordId.value === selectedAtCreate
-    await resolveDeepLink(newRecordId, { isCurrentOpen })
-    if (selectedRecordId.value !== newRecordId && grid.isWriteIdentityCurrent(identity)) announce()
+    let opened = false
+    const stop = watch(selectedRecordId, (id) => { if (id === newRecordId) opened = true }, { flush: 'sync' })
+    try {
+      await resolveDeepLink(newRecordId, { isCurrentOpen })
+    } finally {
+      stop()
+    }
+    if (!opened && grid.isWriteIdentityCurrent(identity)) announce()
     return
   }
   if (grid.error.value) showError(grid.error.value)
@@ -3940,6 +3947,16 @@ async function onAddRecord() {
 async function onKanbanCreateRecord(data: Record<string, unknown>) {
   if (!ensureCanCreateRecord()) return
   await grid.createRecord(data)
+}
+/** A page the user has asked for meanwhile is not replaced, and rows added by scrolling stay: the refused ones are read again. */
+async function refreshRefusedRows(recordIds: string[]) {
+  if (grid.loading.value) return
+  if (grid.loadingMore.value || grid.rows.value.length > grid.page.value.limit) {
+    const read = await Promise.all(recordIds.map(recordId => mergeRemoteRecordContext(recordId)))
+    // One that cannot be read may be gone.
+    if (read.every(Boolean) || grid.loading.value || grid.loadingMore.value) return
+  }
+  await grid.reloadCurrentPage()
 }
 async function onDeleteRecord() {
   const writeIdentity = beginRowEdit()
@@ -3971,7 +3988,7 @@ async function onDeleteRecord() {
   if (grid.error.value) showError(grid.error.value)
   // Left at the version just refused, the record would be refused on every further try.
   // A page the user has asked for meanwhile is not replaced.
-  if (pageRowFor(deletingId)) { if (!grid.loading.value && !grid.loadingMore.value) await grid.reloadCurrentPage() }
+  if (pageRowFor(deletingId)) await refreshRefusedRows([deletingId])
   else if (deepLinkedRecord.value?.id === deletingId) await refreshSelectedCopy(deletingId)
 }
 
@@ -4100,9 +4117,12 @@ watch([() => workbench.activeSheetId.value, () => workbench.activeViewId.value],
 // The record open in the drawer belongs to the sheet left: shown on, it could still be deleted from the next one. So
 // could one whose read is answered after the move, also when the user has come back since.
 let sheetsLeft = 0
+let rowsLeft: MetaRecord[] | null = null
 watch(() => workbench.activeSheetId.value, (_sheetId, previous) => {
   if (!previous) return
   sheetsLeft++
+  rowsLeft = grid.rows.value
+  endContextMoves()
   standaloneFormLoadVersion++
   selectedRecordId.value = null
   clearDeepLinkedRecordState()
@@ -4633,12 +4653,13 @@ async function refreshRecordAfterManualParentSave(recordId: string): Promise<voi
   await grid.loadViewData(grid.page.value.offset)
   if (deepLinkedRecord.value?.id !== recordId) return
   const denialGeneration = inspectorDenialGeneration
+  const left = sheetsLeft
   try {
     const ctx = await workbench.client.getRecord(recordId, {
       sheetId: workbench.activeSheetId.value || undefined,
       viewId: workbench.activeViewId.value || undefined,
     })
-    if (denialGeneration !== inspectorDenialGeneration || recordViewDenied.value) return
+    if (left !== sheetsLeft || denialGeneration !== inspectorDenialGeneration || recordViewDenied.value) return
     if (deepLinkedRecord.value?.id === recordId && ctx?.record) deepLinkedRecord.value = ctx.record
   } catch {
     // The page reload above already shows the row when it is on the page; a copy stays as it was until reopened.
@@ -5214,6 +5235,7 @@ async function onFormSubmit(data: Record<string, unknown>) {
   if (!writeIdentity) return
   const formGeneration = rowsOwnerGeneration.value
   const current = () => formGeneration === rowsOwnerGeneration.value && grid.isWriteIdentityCurrent(writeIdentity)
+  const left = sheetsLeft
   if (viewId && activeViewType.value === 'form') {
     if (!(selectedRecordResolved.value ? ensureCanEditRecord(selectedRecordResolved.value.id) : ensureCanSubmitNewFormRecord())) return
     try {
@@ -5227,6 +5249,11 @@ async function onFormSubmit(data: Record<string, unknown>) {
         data,
       })
       if (!current()) return
+      if (left !== sheetsLeft) {
+        // Saved, but its record belongs to the sheet left.
+        showSuccess(fmtFormSubmitSuccess(result.mode, isZh.value))
+        return
+      }
       deepLinkedRecord.value = result.record
       deepLinkedRecordAttachmentSummaries.value = result.attachmentSummaries ?? {}
       deepLinkedRecordCommentsScope.value = result.commentsScope
@@ -5240,9 +5267,10 @@ async function onFormSubmit(data: Record<string, unknown>) {
     } catch (e: any) {
       if (!current()) return
       const message = e.message ?? wb('toast.formSubmitFailed', isZh.value)
+      showError(message)
+      if (left !== sheetsLeft) return
       formErrorMessage.value = message
       formFieldErrors.value = e.fieldErrors ?? {}
-      showError(message)
     } finally {
       if (rowsOwnerGeneration.value === formGeneration) {
         formSubmitting.value = false
@@ -6073,7 +6101,7 @@ async function onDeleteSheet(sheetId: string) {
   const target = workbench.sheets.value.find((s) => s.id === sheetId)
   if (!window.confirm(fmtSheetDeleteConfirm(target?.name ?? sheetId, isZh.value))) return
   try {
-    await workbench.client.deleteSheet(sheetId)
+    await moveContext(() => workbench.client.deleteSheet(sheetId))
   } catch (e: any) {
     showError(fmtSheetDeleteErrorMessage(e, isZh.value))
     if (e?.code === 'SHEET_DELETED') await workbench.loadSheetMeta(workbench.activeSheetId.value)
@@ -6081,7 +6109,7 @@ async function onDeleteSheet(sheetId: string) {
   }
   showSuccess(wb('toast.sheetDeleted', isZh.value))
   if (sheetId === workbench.activeSheetId.value) {
-    const ok = await workbench.loadBaseContext(workbench.activeBaseId.value)
+    const ok = await moveContext(() => workbench.loadBaseContext(workbench.activeBaseId.value))
     if (!ok) showError(workbench.error.value ?? wb('toast.sheetRefreshFailed', isZh.value))
     exitDashboard() // S4 (2026-09-25 review)
   } else {
@@ -6189,6 +6217,8 @@ async function onSelectBase(baseId: string) {
   const selection = ++baseSelection
   exitDashboard()
   const ok = await moveContext(() => workbench.switchBase(baseId))
+  // Choosing the open base again cancels a pending switch.
+  if (alreadyActive && !workbench.loading.value) endContextMoves()
   if (!isCurrent() || selection !== baseSelection || alreadyActive) return
   if (!ok) {
     showError(workbench.error.value ?? wb('toast.baseLoadFailed', isZh.value))
@@ -6377,13 +6407,20 @@ function canLeaveHandoff() {
 
 /** The composer is closed while a move to another sheet is under way: a comment begun then would be dropped unasked. */
 const contextMoves = ref(0)
+let contextMovesGeneration = 0
 async function moveContext<T>(move: () => Promise<T>): Promise<T> {
+  const generation = contextMovesGeneration
   contextMoves.value++
   try {
     return await move()
   } finally {
-    contextMoves.value--
+    if (generation === contextMovesGeneration) contextMoves.value--
   }
+}
+/** The moves under way have been cancelled, or another sheet has been reached: an unanswered one closes nothing any more. */
+function endContextMoves() {
+  contextMovesGeneration++
+  contextMoves.value = 0
 }
 
 function confirmDiscardContextChanges() {
@@ -6910,7 +6947,7 @@ async function onInstallTemplate(template: MetaTemplate) {
   if (!confirmDiscardContextChanges()) return
   installingTemplateId.value = template.id
   try {
-    const result = await workbench.client.installTemplate(template.id)
+    const result = await moveContext(() => workbench.client.installTemplate(template.id))
     if (!isCurrent()) return
     if (!bases.value.some((base) => base.id === result.base.id)) {
       bases.value.push(result.base)
@@ -7763,7 +7800,7 @@ async function onBulkDelete(recordIds: string[]) {
   if (deletedIds.length > 0) showSuccess(fmtRecordsDeleted(deletedIds.length, isZh.value))
   if (failedIds.length > 0) {
     showError(grid.error.value || wb('toast.bulkDeleteFailed', isZh.value))
-    if (!grid.loading.value && !grid.loadingMore.value) await grid.reloadCurrentPage()
+    await refreshRefusedRows(failedIds)
   }
 }
 
@@ -7941,8 +7978,8 @@ async function resolveDeepLink(recordId: string, options?: {
   const { isCurrentOpen, isCurrentEvidence, isCurrentRefresh, ...recordOptions } = options ?? {}
   if (isCurrentOpen?.() === false || isCurrentEvidence?.() === false) return
   const selectOpts = { ...recordOptions, open: true }
-  // First check if it's in the current rows
-  const inPage = !isCurrentEvidence && grid.rows.value.find((r) => r.id === recordId)
+  // First check if it's in the current rows. The grid keeps the rows of the sheet left until the next page is in.
+  const inPage = !isCurrentEvidence && grid.rows.value !== rowsLeft && grid.rows.value.find((r) => r.id === recordId)
   if (inPage) {
     if (!isCurrentRefresh) await selectRecord(recordId, selectOpts)
     return
@@ -8034,6 +8071,7 @@ async function mergeRemoteRecordContext(recordId: string): Promise<boolean> {
   const denialGeneration = inspectorDenialGeneration
   const readIdentity = grid.captureWriteIdentity()
   if (!grid.isRowsIdentity(readIdentity)) return true
+  const left = sheetsLeft
   try {
     const ctx = await workbench.client.getRecord(recordId, {
       sheetId: workbench.activeSheetId.value || undefined,
@@ -8043,7 +8081,7 @@ async function mergeRemoteRecordContext(recordId: string): Promise<boolean> {
     if (denialGeneration !== inspectorDenialGeneration || recordViewDenied.value) return true
     // A retired realtime read is handled. Returning false would reload the whole view.
     if (denial !== recordDenials.get(recordId)) return true
-    if (!grid.isWriteIdentityCurrent(readIdentity)) return true
+    if (left !== sheetsLeft || !grid.isWriteIdentityCurrent(readIdentity)) return true
     const mergedInPage = grid.mergeRemoteRecord(ctx.record, {
       linkSummaries: ctx.linkSummaries,
       personSummaries: ctx.personSummaries,
@@ -8062,7 +8100,7 @@ async function mergeRemoteRecordContext(recordId: string): Promise<boolean> {
     return mergedInPage || selectedRecordId.value === recordId
   } catch {
     return denialGeneration !== inspectorDenialGeneration || recordViewDenied.value || denial !== recordDenials.get(recordId)
-      || !grid.isWriteIdentityCurrent(readIdentity)
+      || left !== sheetsLeft || !grid.isWriteIdentityCurrent(readIdentity)
   }
 }
 
@@ -8119,12 +8157,13 @@ async function refreshSelectedCopy(recordId: string, accept?: (record: MetaRecor
   const denial = recordDenials.get(recordId)
   const identity = grid.captureWriteIdentity()
   if (!grid.isRowsIdentity(identity)) return false
+  const left = sheetsLeft
   try {
     const ctx = await workbench.client.getRecord(recordId, {
       sheetId: workbench.activeSheetId.value || undefined,
       viewId: workbench.activeViewId.value || undefined,
     })
-    if (denialGeneration !== inspectorDenialGeneration || recordViewDenied.value
+    if (left !== sheetsLeft || denialGeneration !== inspectorDenialGeneration || recordViewDenied.value
       || !grid.isWriteIdentityCurrent(identity) || denial !== recordDenials.get(recordId) || selectedRecordId.value !== recordId || (accept && !accept(ctx.record))) return false
     deepLinkedRecord.value = ctx.record
     deepLinkedRecordLinkSummaries.value = ctx.linkSummaries ?? {}
@@ -8137,7 +8176,7 @@ async function refreshSelectedCopy(recordId: string, accept?: (record: MetaRecor
     return true
   } catch (error) {
     const failure = error as { status?: number; code?: string } | null
-    return denialGeneration === inspectorDenialGeneration && grid.isWriteIdentityCurrent(identity)
+    return left === sheetsLeft && denialGeneration === inspectorDenialGeneration && grid.isWriteIdentityCurrent(identity)
       && failure?.status === 403 && failure.code === 'FORBIDDEN' ? 'denied' : false
   }
 }
@@ -8415,6 +8454,15 @@ watch(
 
 // The move to the route's sheet that is under way, for the record the same route names.
 let routeContextSync: Promise<ExternalContextSyncResult> | null = null
+async function syncRouteContext(): Promise<ExternalContextSyncResult> {
+  const sync = requestExternalContextSync({ baseId: props.baseId, sheetId: props.sheetId, viewId: props.viewId })
+  routeContextSync = sync
+  try {
+    return await sync
+  } finally {
+    if (routeContextSync === sync) routeContextSync = null
+  }
+}
 watch(
   () => [props.baseId ?? '', props.sheetId ?? '', props.viewId ?? '',
     handoffLink.value.kind === 'notification' ? handoffLink.value.batchId : ''] as const,
@@ -8429,13 +8477,7 @@ watch(
       const link = handoffLink.value
       if (link.kind !== 'notification' || link.sheetId !== sheetId || link.viewId !== viewId) return
     }
-    const sync = requestExternalContextSync({ baseId, sheetId, viewId })
-    routeContextSync = sync
-    try {
-      await sync
-    } finally {
-      if (routeContextSync === sync) routeContextSync = null
-    }
+    await syncRouteContext()
   },
 )
 
@@ -8457,13 +8499,19 @@ watch(
       fieldId: fieldId || null,
       openComments: openComments === '1',
     }
-    const deferred = pendingExternalContext.value ?? replayingExternalContext?.request
-    if (deferred && deferred.requestId == null
-      && serializeExternalContext(deferred.context) === serializeExternalContext(normalizeExternalContext(props))) {
+    let current = true
+    onCleanup(() => { current = false })
+    const routeDeferral = () => {
+      const deferred = pendingExternalContext.value ?? replayingExternalContext?.request
+      return deferred && deferred.requestId == null
+        && serializeExternalContext(deferred.context) === serializeExternalContext(normalizeExternalContext(props)) ? deferred : null
+    }
+    // The rail changes the sheet without the route: the route's next record is still on the route's sheet.
+    if (!routeDeferral() && !routeContextSync && props.sheetId && props.sheetId !== workbench.activeSheetId.value) void syncRouteContext()
+    const deferred = routeDeferral()
+    if (deferred) {
       // The route's record belongs to its destination, even when the anchor changes again during replay.
       const isCurrentSession = captureBaseSession()
-      let current = true
-      onCleanup(() => { current = false })
       deferred.openRouteRecord = (applied) => {
         const isCurrentOpen = () => current && isCurrentSession() && externalContextMatchesWorkbench(applied)
           && serializeExternalContext(deferred.context) === serializeExternalContext(normalizeExternalContext(props))
@@ -8471,14 +8519,8 @@ watch(
       }
       return
     }
-    if (routeContextSync) {
-      const isCurrentSession = captureBaseSession()
-      let current = true
-      onCleanup(() => { current = false })
-      const moved = await routeContextSync.catch(() => null)
-      if (moved?.status !== 'applied' || !current || !isCurrentSession()) return
-    }
-    await applyCommentDeepLink(recordId, anchor)
+    if (routeContextSync && (await routeContextSync.catch(() => null))?.status !== 'applied') return
+    await applyCommentDeepLink(recordId, { ...anchor, isCurrentOpen: () => current })
   },
 )
 
@@ -8518,6 +8560,7 @@ onMounted(async () => {
     // is anchored or a base is active). Anchored opens run it in parallel so an
     // uncached, sheet-irrelevant list stops serializing ahead of the grid.
     const isCurrent = captureBaseSession()
+    const routeSheetId = props.sheetId
     const basesLoaded = loadBases()
     let contextLoaded = false
     if (workbench.activeBaseId.value) {
@@ -8551,8 +8594,11 @@ onMounted(async () => {
       rememberWorkbenchBaseOpen(workbench.activeBaseId.value)
     }
     // Ambient unread badge — deferred off the critical path (see finally).
+    // The route may have moved to another sheet while the first one was loading.
+    const moved = props.sheetId && props.sheetId !== routeSheetId ? await syncRouteContext() : null
+    if (!isCurrent()) return
     const deepRecordId = props.recordId ?? parseDeepLink()
-    if (deepRecordId) {
+    if (deepRecordId && (!moved || moved.status === 'applied')) {
       await applyCommentDeepLink(deepRecordId, {
         commentId: props.commentId ?? null,
         fieldId: props.fieldId ?? null,

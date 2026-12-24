@@ -39,6 +39,7 @@ import { MultitableApiClient } from '../src/multitable/api/client'
 
 const showErrorSpy = vi.fn()
 const showSuccessSpy = vi.fn()
+const loadCommentsSpy = vi.fn()
 const captured: Record<string, Record<string, unknown> | null> = {}
 let capturedGridOptions: { onRowsOwnerChanged?: () => void; resolveManualCellWrite?: (recordId: string, fieldId: string) => ManualCellWrite | null } | null = null
 
@@ -88,7 +89,7 @@ vi.mock('../src/multitable/composables/useMultitableComments', () => ({
     comments: ref([]), loading: ref(false), submitting: ref(false), resolvingIds: ref<string[]>([]),
     updatingIds: ref<string[]>([]), deletingIds: ref<string[]>([]), error: ref<string | null>(null),
     reactingKeys: ref<string[]>([]),
-    loadComments: vi.fn(), addComment: vi.fn(), updateComment: vi.fn(), deleteComment: vi.fn(), resolveComment: vi.fn(),
+    loadComments: loadCommentsSpy, addComment: vi.fn(), updateComment: vi.fn(), deleteComment: vi.fn(), resolveComment: vi.fn(),
     addReaction: vi.fn(), removeReaction: vi.fn(),
   }),
 }))
@@ -121,7 +122,7 @@ vi.mock('../src/multitable/components/MetaGanttView.vue', () => ({ default: capt
 vi.mock('../src/multitable/components/MetaHierarchyView.vue', () => ({ default: capturingStub('MetaHierarchyView') }))
 vi.mock('../src/multitable/components/MetaImportModal.vue', () => ({ default: stubComponent('MetaImportModal') }))
 vi.mock('../src/multitable/components/MetaNotificationBell.vue', () => ({ default: capturingStub('MetaNotificationBell') }))
-vi.mock('../src/multitable/components/MetaBasePicker.vue', () => ({ default: stubComponent('MetaBasePicker') }))
+vi.mock('../src/multitable/components/MetaBasePicker.vue', () => ({ default: capturingStub('MetaBasePicker') }))
 vi.mock('../src/multitable/components/MetaToast.vue', () => ({
   default: defineComponent({
     name: 'MetaToast',
@@ -243,8 +244,8 @@ let container: HTMLDivElement | null = null
 const workbenchRef = ref<InstanceType<typeof MultitableWorkbench> | null>(null)
 const routeProps = ref<{ baseId?: string; sheetId?: string; viewId?: string; recordId?: string }>({})
 
-async function mount(viewType: string, capabilities: Record<string, unknown>): Promise<void> {
-  workbenchMock = createWorkbenchMock(viewType, capabilities)
+async function mount(viewType: string, capabilities: Record<string, unknown>, prepared = createWorkbenchMock(viewType, capabilities)): Promise<void> {
+  workbenchMock = prepared
   const Host = defineComponent({ setup() { return () => h(MultitableWorkbench as Component, { ...routeProps.value, ref: workbenchRef }) } })
   app = createApp(Host)
   app.mount(container!)
@@ -839,19 +840,191 @@ describe('「复制为新行」 of one row on an ordinary sheet', () => {
     expect(shownId()).toBe(clone.id)
   })
 
-  it('no comment can be begun while a move to another sheet is under way', async () => {
+  it('a record in the rows of the sheet left is not opened on the next one', async () => {
+    await mount('grid', { ...WRITER_CAPS })
+    workbenchMock.activeSheetId.value = 'sheet_other'
+    await flushUi()
+    workbenchMock.client.getRecord.mockRejectedValueOnce(Object.assign(new Error('Not found'), { status: 404 }))
+    await (captured.MetaNotificationBell!.onNavigate as (to: { sheetId: string; recordId: string }) => Promise<void>)({ sheetId: 'sheet_other', recordId: 'rec_wb_plm' })
+    await flushUi()
+    expect(workbenchMock.client.getRecord).toHaveBeenCalledWith('rec_wb_plm', expect.objectContaining({ sheetId: 'sheet_other' }))
+    expect(shownId()).toBeNull()
+  })
+
+  it.each(['a realtime read', 'the read after a refused delete'])('%s answered after the sheet was left and opened again changes nothing', async (what) => {
+    await mount('grid', { ...WRITER_CAPS })
+    gridMock.mergeRemoteRecord = vi.fn(() => true)
+    const open = async (version: number) => {
+      workbenchMock.client.getRecord.mockResolvedValueOnce({ record: { ...clone, version } })
+      await (captured.MetaNotificationBell!.onNavigate as (to: { sheetId: string; recordId: string }) => Promise<void>)({ sheetId: 'sheet_wb', recordId: clone.id })
+      await flushUi()
+    }
+    await open(2)
+    let settle!: () => void
+    workbenchMock.client.getRecord.mockReturnValueOnce(new Promise((resolve) => { settle = () => resolve({ record: { ...clone, version: 2 } }) }))
+    gridMock.deleteRecord.mockResolvedValueOnce(false)
+    const read = what === 'a realtime read'
+      ? (vi.mocked(useMultitableSheetRealtime).mock.calls.at(-1)![0] as unknown as { mergeRemoteRecord: (id: string) => Promise<boolean> }).mergeRemoteRecord(clone.id)
+      : (captured.MetaRecordInspector!.onDelete as () => Promise<void>)()
+    await flushUi()
+    expect(workbenchMock.client.getRecord).toHaveBeenCalledTimes(2)
+    for (const sheetId of ['sheet_other', 'sheet_wb']) {
+      workbenchMock.activeSheetId.value = sheetId
+      await flushUi()
+    }
+    await open(3)
+    settle()
+    const handled = await read
+    await flushUi()
+    expect((captured.MetaRecordInspector!.record as { version: number }).version).toBe(3)
+    expect(gridMock.mergeRemoteRecord).not.toHaveBeenCalled()
+    // Answered as handled: a realtime event would otherwise reload the whole view.
+    if (what === 'a realtime read') expect(handled).toBe(true)
+  })
+
+  it.each(['saved', 'refused'])('a form %s after a move to another sheet leaves the drawer there alone', async (answer) => {
+    await mount('form', { ...WRITER_CAPS })
+    workbenchMock.views.value = [...workbenchMock.views.value, { id: 'view_other', sheetId: 'sheet_other', name: 'Other', type: 'grid', hiddenFieldIds: [] }]
+    let settle!: () => void
+    workbenchMock.client.submitForm.mockReturnValueOnce(new Promise((resolve, reject) => {
+      settle = () => (answer === 'saved' ? resolve({ record: clone, mode: 'create' }) : reject(new Error('Refused')))
+    }))
+    const submitting = (captured.MetaFormView!.onSubmit as (data: Record<string, unknown>) => Promise<void>)({ [F.notes]: 'x' })
+    workbenchMock.activeSheetId.value = 'sheet_other'
+    workbenchMock.activeViewId.value = 'view_other'
+    await flushUi()
+    settle()
+    await submitting
+    await flushUi()
+    expect(shownId()).toBeNull()
+    expect(showSuccessSpy).toHaveBeenCalledTimes(answer === 'saved' ? 1 : 0)
+    expect(showErrorSpy.mock.calls).toEqual(answer === 'saved' ? [] : [['Refused']])
+  })
+
+  it('the next record of the route is read on the sheet of the route, also after the sidebar opened another one', async () => {
     routeProps.value = { sheetId: 'sheet_wb', viewId: 'view_wb' }
     await mount('grid', { ...WRITER_CAPS })
-    await select('rec_wb_plm')
-    let fail!: () => void
-    workbenchMock.syncExternalContext.mockImplementationOnce(() => new Promise((resolve) => { fail = () => resolve(false) }))
-    expect(captured.MetaRecordInspector!['comment-submitting'] ?? captured.MetaRecordInspector!.commentSubmitting).toBe(false)
-    routeProps.value = { sheetId: 'sheet_other', viewId: 'view_other' }
+    ;(captured.MetaSheetViewRail!.onSelectSheet as (id: string) => void)('sheet_other')
     await flushUi()
-    expect(captured.MetaRecordInspector!['comment-submitting'] ?? captured.MetaRecordInspector!.commentSubmitting).toBe(true)
-    fail()
+    expect(workbenchMock.activeSheetId.value).toBe('sheet_other')
+    workbenchMock.syncExternalContext.mockImplementationOnce(async (to: { sheetId: string }) => {
+      workbenchMock.activeSheetId.value = to.sheetId
+      return true
+    })
+    workbenchMock.client.getRecord.mockResolvedValue({ record: clone })
+    routeProps.value = { ...routeProps.value, recordId: clone.id }
+    await flushUi(10)
+    expect(workbenchMock.client.getRecord.mock.calls).toEqual([[clone.id, expect.objectContaining({ sheetId: 'sheet_wb' })]])
+    expect(shownId()).toBe(clone.id)
+  })
+
+  it('a route record answered after the route named another one does not replace it', async () => {
+    routeProps.value = { sheetId: 'sheet_wb', viewId: 'view_wb' }
+    await mount('grid', { ...WRITER_CAPS })
+    let settle!: () => void
+    workbenchMock.client.getRecord.mockReturnValueOnce(new Promise((resolve) => { settle = () => resolve({ record: { id: 'rec_first', version: 1, data: {} } }) }))
+    routeProps.value = { ...routeProps.value, recordId: 'rec_first' }
     await flushUi()
-    expect(captured.MetaRecordInspector!['comment-submitting'] ?? captured.MetaRecordInspector!.commentSubmitting).toBe(false)
+    workbenchMock.client.getRecord.mockResolvedValueOnce({ record: clone })
+    routeProps.value = { ...routeProps.value, recordId: clone.id }
+    await flushUi()
+    expect(shownId()).toBe(clone.id)
+    settle()
+    await flushUi()
+    expect(shownId()).toBe(clone.id)
+  })
+
+  it('a route that moves to another sheet while the first one loads opens its record there', async () => {
+    routeProps.value = { baseId: 'base_wb', sheetId: 'sheet_wb', viewId: 'view_wb', recordId: 'rec_first' }
+    let land!: () => void
+    const prepared = createWorkbenchMock('grid', { ...WRITER_CAPS })
+    prepared.loadBaseContext.mockReturnValueOnce(new Promise((resolve) => { land = () => resolve(true) }))
+    prepared.syncExternalContext.mockImplementationOnce(async (to: { sheetId: string; viewId: string }) => {
+      prepared.activeSheetId.value = to.sheetId
+      prepared.activeViewId.value = to.viewId
+      return true
+    })
+    prepared.client.getRecord.mockResolvedValue({ record: clone })
+    await mount('grid', { ...WRITER_CAPS }, prepared)
+    routeProps.value = { baseId: 'base_wb', sheetId: 'sheet_other', viewId: 'view_other', recordId: clone.id }
+    await flushUi()
+    expect(prepared.client.getRecord).not.toHaveBeenCalled()
+    land()
+    await flushUi(12)
+    expect(prepared.client.getRecord.mock.calls).toEqual([[clone.id, { sheetId: 'sheet_other', viewId: 'view_other' }]])
+    expect(shownId()).toBe(clone.id)
+  })
+
+  describe('while a move to another sheet is under way', () => {
+    const closed = () => captured.MetaRecordInspector!['comment-composer-disabled']
+    const pickBase = (id: string) => (captured.MetaBasePicker!.onSelect as (id: string) => Promise<void>)(id)
+    const pending = (mock: ReturnType<typeof vi.fn>, value: unknown) => {
+      let settle!: () => void
+      mock.mockImplementationOnce(() => new Promise((resolve) => { settle = () => resolve(value) }))
+      return () => settle()
+    }
+
+    it('no comment can be begun, and nothing says that one is being sent', async () => {
+      routeProps.value = { sheetId: 'sheet_wb', viewId: 'view_wb' }
+      await mount('grid', { ...WRITER_CAPS })
+      await select('rec_wb_plm')
+      const fail = pending(workbenchMock.syncExternalContext, false)
+      expect(closed()).toBe(false)
+      routeProps.value = { sheetId: 'sheet_other', viewId: 'view_other' }
+      await flushUi()
+      expect(closed()).toBe(true)
+      expect(captured.MetaRecordInspector!['comment-submitting']).toBe(false)
+      fail()
+      await flushUi()
+      expect(closed()).toBe(false)
+    })
+
+    it('nor while the open sheet is being deleted and the next one loads', async () => {
+      await mount('grid', { ...WRITER_CAPS, canDeleteSheet: true })
+      await select('rec_wb_plm')
+      const deleted = pending(workbenchMock.client.deleteSheet, undefined)
+      const loaded = pending(workbenchMock.loadBaseContext, true)
+      const deleting = (captured.MetaSheetViewRail!.onDeleteSheet as (id: string) => Promise<void>)('sheet_wb')
+      await flushUi()
+      expect(closed()).toBe(true)
+      deleted()
+      await flushUi()
+      expect(closed()).toBe(true)
+      loaded()
+      await deleting
+      await flushUi()
+      expect(closed()).toBe(false)
+    })
+
+    it('a switch cancelled by choosing the open base again, or overtaken by another sheet, closes nothing any more', async () => {
+      await mount('grid', { ...WRITER_CAPS })
+      await select('rec_wb_plm')
+      const late = [pending(workbenchMock.switchBase, false)]
+      void pickBase('base_other')
+      await flushUi()
+      expect(closed()).toBe(true)
+      await pickBase('base_wb')
+      await flushUi()
+      expect(closed()).toBe(false)
+
+      late.push(pending(workbenchMock.switchBase, false))
+      void pickBase('base_other')
+      await flushUi()
+      expect(closed()).toBe(true)
+      workbenchMock.activeSheetId.value = 'sheet_other'
+      await flushUi()
+      expect(closed()).toBe(false)
+
+      // The unanswered requests do not open the box during the next move either.
+      const next = pending(workbenchMock.switchBase, false)
+      void pickBase('base_other')
+      late.forEach(settle => settle())
+      await flushUi()
+      expect(closed()).toBe(true)
+      next()
+      await flushUi()
+      expect(closed()).toBe(false)
+    })
   })
 
   it('a comment draft goes with the record that a move to another sheet closes', async () => {
@@ -886,6 +1059,45 @@ describe('「复制为新行」 of one row on an ordinary sheet', () => {
     await (captured.MetaToolbar!.onAddRecord as () => Promise<void>)()
     expect(showSuccessSpy.mock.calls.map(([text]) => text)).toEqual([what === 'it fails' ? '已新增 1 行' : '「Sheet」：已新增 1 行'])
     expect(showErrorSpy.mock.calls.map(([text]) => text)).toEqual(what === 'it fails' ? [linkPickerLabel('linkPicker.errorLoad', true)] : [])
+  })
+
+  it('a new record that opened is not announced again when its comments answer late', async () => {
+    await mount('grid', { ...WRITER_CAPS })
+    gridMock.createRecord.mockResolvedValueOnce(clone.id)
+    workbenchMock.client.getRecord.mockResolvedValueOnce({ record: clone })
+    let answer!: () => void
+    loadCommentsSpy.mockReturnValueOnce(new Promise<void>((resolve) => { answer = resolve }))
+    const adding = (captured.MetaToolbar!.onAddRecord as () => Promise<void>)()
+    await flushUi()
+    expect(shownId()).toBe(clone.id)
+    await select('rec_wb_plm')
+    answer()
+    await adding
+    expect(showSuccessSpy).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['drawer', 'while more rows are read', 'read'], ['row menu', 'while more rows are read', 'read'],
+    ['drawer', 'after more rows were read', 'read'], ['row menu', 'after more rows were read', 'read'],
+    ['row menu', 'after more rows were read', 'gone'],
+  ] as const)('a refused delete from the %s %s reads the row again in place (%s)', async (source, when, answer) => {
+    await mount('grid', { ...WRITER_CAPS })
+    gridMock.mergeRemoteRecord = vi.fn(() => true)
+    await select('rec_wb_plm')
+    const latest = { id: 'rec_wb_plm', version: 6, data: {} }
+    workbenchMock.client.getRecord.mockImplementationOnce(async () => {
+      if (answer === 'gone') throw Object.assign(new Error('Not found'), { status: 404 })
+      return { record: latest }
+    })
+    gridMock.deleteRecord.mockImplementationOnce(async () => {
+      if (when === 'while more rows are read') gridMock.loadingMore.value = true
+      else gridMock.page.value = { ...gridMock.page.value, limit: 1 }
+      return false
+    })
+    if (source === 'drawer') await (captured.MetaRecordInspector!.onDelete as () => Promise<void>)()
+    else await (captured.MetaGridTable!.onBulkDelete as (ids: string[]) => Promise<void>)(['rec_wb_plm'])
+    if (answer === 'read') expect(gridMock.mergeRemoteRecord).toHaveBeenCalledWith(latest, expect.anything())
+    expect(gridMock.reloadCurrentPage).toHaveBeenCalledTimes(answer === 'gone' ? 1 : 0)
   })
 
   it.each([
