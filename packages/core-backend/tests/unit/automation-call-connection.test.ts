@@ -672,10 +672,14 @@ describe('where the action may stand', () => {
     it('rechecks switches, tenant, operation stamp and project sheet for reads only in the default branch', async () => {
       const h = makeService()
       const enable = () => refusal(h, h.patch({ enabled: true }))
-      for (const extra of [{ binding: undefined }, { binding: { tenantId: TENANT, principalId: OUTSIDER } }, { output: { columns: ['old'] } }]) {
+      for (const extra of [{ binding: undefined }, { binding: { tenantId: TENANT, principalId: OUTSIDER } }]) {
         h.seed({ ...saved(extra), enabled: false })
         expect(await enable()).toMatch(/^CALL_CONNECTION_USER_UNAUTHORIZED: /)
       }
+      h.seed({ ...saved({ output: { columns: ['old'] } }), enabled: false })
+      expect(await enable()).toMatch(/^CALL_CONNECTION_RULE_OUTDATED: /)
+      expect(await refusal(h, h.patch({ enabled: true }, OUTSIDER)), 'not told to someone without the read').toMatch(/^CALL_CONNECTION_USER_UNAUTHORIZED: /)
+      expect(h.rules.get('atr_1')!.enabled).toBe(false)
       h.seed({ ...saved({ stepKey: 's' }), enabled: false })
       vi.stubEnv(OUTPUTS_FLAG, 'false')
       expect(await enable()).toMatch(/^STEP_OUTPUTS_DISABLED: /)
@@ -753,7 +757,10 @@ describe('where the action may stand', () => {
       await h.patch({ enabled: true }, SHARE.ownerId)
       port.share = { ...SHARE, grantId: 'grant_2' }
       h.seed({ ...saved({ connection }), enabled: false })
-      expect(await refusal(h, h.patch({ enabled: true }, SHARE.ownerId))).toMatch(/^CALL_CONNECTION_USER_UNAUTHORIZED: /)
+      expect(await refusal(h, h.patch({ enabled: true }, SHARE.ownerId))).toMatch(/^CALL_CONNECTION_RULE_OUTDATED: /)
+      const { actions } = h.rules.get('atr_1') as unknown as { actions: unknown }
+      await h.patch({ enabled: true, actions } as never, SHARE.ownerId)
+      expect(h.rules.get('atr_1')!.enabled, 'saving the steps again takes the new share').toBe(true)
     })
 
     it('a rule that stays off can be renamed by anyone who may edit it, like one with a top-level read', async () => {
