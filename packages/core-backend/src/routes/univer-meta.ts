@@ -22842,6 +22842,20 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
     return null
   }
 
+  /** Of the given records, those the row-level read rule hides from the caller: none for an administrator, or with the rule off. */
+  async function recordsHiddenFromCaller(
+    sheetId: string,
+    access: ResolvedRequestAccess,
+    recordIds: Array<string | null>,
+  ): Promise<Set<string>> {
+    const pool = poolManager.get()
+    const ids = recordIds.filter((id): id is string => typeof id === 'string')
+    if (ids.length === 0 || access.isAdminRole || !await loadRowLevelReadDenyEnabled(pool.query.bind(pool), sheetId)) {
+      return new Set<string>()
+    }
+    return loadDeniedRecordIds(pool.query.bind(pool), sheetId, access.userId, ids)
+  }
+
   // `?recordId=` names the record the file is removed from. A copied row lists the original's files, so it need not be
   // the record the attachment belongs to (`record_id`), which is taken when the request names none.
   router.delete('/attachments/:attachmentId', async (req: Request, res: Response) => {
@@ -22860,7 +22874,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       let updatedRecordRealtimeScope: {
         sheetId: string
         recordId: string
-        fieldId: string
+        fieldIds: string[]
         version: number
         patch: Record<string, unknown>
       } | null = null
@@ -22879,16 +22893,16 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       if (!sheetCapabilities.capabilities.canEditRecord) return sendForbidden(res)
       // The per-subject field gate of PATCH /records/:recordId, from the same factory (buildRecordPatchContext,
       // isFieldWriteForbidden): removing a file empties a cell of its field, and takes the file from every record
-      // that lists it. PATCH refused a column that is read-only for the caller or hidden from them; this did not.
-      // As there, before any record is looked up, so a record's existence is not told either; and without the
-      // field's id, which the caller did not send.
-      if (attachmentRow.fieldId) {
-        const patchContext = await buildRecordPatchContext(
-          req, pool.query.bind(pool), attachmentRow.sheetId, access, sheetCapabilities.capabilities,
-        )
-        if (!patchContext || isFieldWriteForbidden(patchContext.fieldPermissions[attachmentRow.fieldId])) {
-          return sendForbidden(res, 'Attachment field is not writable for this user')
-        }
+      // that lists it, so a column that is read-only for the caller or hidden from them refuses it. As there,
+      // before any record is looked up, so a record's existence is not told either; and without the field's id,
+      // which the caller did not send.
+      const fieldNotWritable = 'Attachment field is not writable for this user'
+      const targetRecordId = namedRecordId ?? attachmentRow.recordId
+      const patchContext = attachmentRow.fieldId || targetRecordId
+        ? await buildRecordPatchContext(req, pool.query.bind(pool), attachmentRow.sheetId, access, sheetCapabilities.capabilities)
+        : null
+      if (attachmentRow.fieldId && (!patchContext || isFieldWriteForbidden(patchContext.fieldPermissions[attachmentRow.fieldId]))) {
+        return sendForbidden(res, fieldNotWritable)
       }
       const draftDeletable = ensureRecordWriteAllowed(
         sheetCapabilities.capabilities,
@@ -22897,16 +22911,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         attachmentRow.createdBy,
         'edit',
       )
-      const targetRecordId = namedRecordId ?? attachmentRow.recordId
-      // The records the row-level read rule hides from the caller: none for an administrator, or with the rule off.
-      const rowReadDeny = !access.isAdminRole && await loadRowLevelReadDenyEnabled(pool.query.bind(pool), attachmentRow.sheetId)
-      const hiddenAmong = async (recordIds: Array<string | null>): Promise<Set<string>> => {
-        const ids = recordIds.filter((id): id is string => typeof id === 'string')
-        return rowReadDeny && ids.length > 0
-          ? loadDeniedRecordIds(pool.query.bind(pool), attachmentRow.sheetId, access.userId, ids)
-          : new Set<string>()
-      }
-      const hidden = await hiddenAmong([targetRecordId, attachmentRow.recordId])
+      const hidden = await recordsHiddenFromCaller(attachmentRow.sheetId, access, [targetRecordId, attachmentRow.recordId])
       if (targetRecordId) {
         if (namedRecordId) {
           const named = await pool.query(
@@ -22926,6 +22931,23 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       } else if (!draftDeletable) {
         return sendForbidden(res, 'Attachment deletion is not allowed for this draft attachment')
       }
+      // The fields the file is taken out of in the target record: its own, or for a file with no field every
+      // attachment field of the sheet whose cell lists it. The same gate holds for each of those, and it can be
+      // told only once the record is read.
+      let listFieldIds = attachmentRow.fieldId ? [attachmentRow.fieldId] : []
+      let writableFieldIds = new Set(listFieldIds)
+      if (!attachmentRow.fieldId && targetRecordId) {
+        listFieldIds = (patchContext?.fields ?? []).filter((field) => field.type === 'attachment').map((field) => field.id)
+        writableFieldIds = new Set(listFieldIds.filter((fieldId) => !isFieldWriteForbidden(patchContext?.fieldPermissions[fieldId])))
+        const target = await pool.query(
+          'SELECT data FROM meta_records WHERE id = $1 AND sheet_id = $2',
+          [targetRecordId, attachmentRow.sheetId],
+        )
+        const data = normalizeJson((target.rows[0] as { data?: unknown } | undefined)?.data)
+        if (listFieldIds.some((fieldId) => !writableFieldIds.has(fieldId) && normalizeAttachmentIds(data[fieldId]).includes(attachmentId))) {
+          return sendForbidden(res, fieldNotWritable)
+        }
+      }
       // No record named means the record the file belongs to. While another record lists the file as well (a
       // copied row), that may not be the row the caller is looking at, and its cell would be emptied: the caller
       // has to say which. The web client always names the record.
@@ -22939,7 +22961,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         })
         // A record hidden from the caller is not told to them here: the transaction keeps the file for it all the same.
         const listedBy = elsewhere.recordIds.get(attachmentId) ?? []
-        const hiddenListers = await hiddenAmong(listedBy)
+        const hiddenListers = await recordsHiddenFromCaller(attachmentRow.sheetId, access, listedBy)
         if (listedBy.some((recordId) => !hiddenListers.has(recordId))) {
           return res.status(400).json({
             ok: false,
@@ -22961,7 +22983,6 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       let fileUnused = false
       await pool.transaction(async ({ query }) => {
         const recordId = targetRecordId
-        const fieldId = attachmentRow.fieldId
         const sheetId = attachmentRow.sheetId
         // W0-1 L4 (canonical fence): attachment cell-strip mutates meta_records.data — fence + durable-block
         // check first. No-op & byte-identical when MULTITABLE_ENABLE_WRITER_FENCE is off.
@@ -22970,7 +22991,10 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         // attachment is actually present) is this operation's sole event. Inert ⇒ byte-identical to L4cov.
         const op = await mintOperation(query, sheetId)
 
-        if (recordId && fieldId) {
+        // Whether the record goes on listing the file: in a field the caller may not write, where it was not
+        // listed when the gate above read the record.
+        let stillListed = false
+        if (recordId && listFieldIds.length > 0) {
           const recordRes = await query(
             'SELECT id, version, data FROM meta_records WHERE id = $1 AND sheet_id = $2 FOR UPDATE',
             [recordId, sheetId],
@@ -22978,9 +23002,16 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           const recordRow: any = recordRes.rows[0]
           if (recordRow) {
             const data = normalizeJson(recordRow.data)
-            const currentIds = normalizeAttachmentIds(data[fieldId])
-            const nextIds = currentIds.filter((id) => id !== attachmentId)
-            if (nextIds.length !== currentIds.length) {
+            // One patch for every cell of the record that lists the file: one update, one revision.
+            const patch: Record<string, string[]> = {}
+            for (const fieldId of listFieldIds) {
+              const currentIds = normalizeAttachmentIds(data[fieldId])
+              if (!currentIds.includes(attachmentId)) continue
+              if (writableFieldIds.has(fieldId)) patch[fieldId] = currentIds.filter((id) => id !== attachmentId)
+              else stillListed = true
+            }
+            const strippedFieldIds = Object.keys(patch)
+            if (strippedFieldIds.length > 0) {
               // lock-guarded: attachment-delete record edit (B3) — ensureRecordNotLocked enforced before this txn.
               // revision-emitted: D-1c slice ⑤ (A8) — recordRecordRevision(action:'update', source:'attachment') below.
               const updateRes = await query(
@@ -22988,7 +23019,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
                  SET data = data || $1::jsonb, updated_at = now(), version = version + 1, modified_by = $4
                  WHERE id = $2 AND sheet_id = $3
                  RETURNING version, data`,
-                [JSON.stringify({ [fieldId]: nextIds }), recordId, sheetId, getRequestActorId(req)],
+                [JSON.stringify(patch), recordId, sheetId, getRequestActorId(req)],
               )
               // D-1c slice ⑤ required fix (zero-row RETURNING fail-closed — same family as slice ①'s
               // form-submit EDIT branch: this route ALSO holds a `SELECT ... FOR UPDATE` lock on this
@@ -23005,9 +23036,9 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
               updatedRecordRealtimeScope = {
                 sheetId,
                 recordId,
-                fieldId,
+                fieldIds: strippedFieldIds,
                 version: nextVersion,
-                patch: { [fieldId]: nextIds },
+                patch,
               }
               // D-1c slice ⑤ (attachment-delete = A8, RATIFIED design-lock 2026-07-13, §0.5 OD-1..OD-3,
               // §0/§7a site A8 — FINAL of the five write-site slices): this UPDATE strips the deleted
@@ -23032,8 +23063,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
                 action: 'update',
                 source: 'attachment',
                 actorId: getRequestActorId(req),
-                changedFieldIds: [fieldId],
-                patch: { [fieldId]: nextIds },
+                changedFieldIds: strippedFieldIds,
+                patch,
                 snapshot: normalizeJson((updateRes.rows[0] as any)?.data),
                 ledger: op,
               })
@@ -23044,7 +23075,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         fileUnused = await removeAttachmentIfUnlistedShared({
           query,
           attachmentId,
-          recordId,
+          // A record that still lists the file counts like any other that does.
+          recordId: stillListed ? null : recordId,
           stripped: updatedRecordRealtimeScope !== null,
           deletableOwnerIds,
         })
@@ -23077,7 +23109,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           kind: 'attachment-updated',
           recordId: updatedRecordRealtimeScope.recordId,
           recordIds: [updatedRecordRealtimeScope.recordId],
-          fieldIds: [updatedRecordRealtimeScope.fieldId],
+          fieldIds: updatedRecordRealtimeScope.fieldIds,
           recordPatches: [{
             recordId: updatedRecordRealtimeScope.recordId,
             version: updatedRecordRealtimeScope.version,

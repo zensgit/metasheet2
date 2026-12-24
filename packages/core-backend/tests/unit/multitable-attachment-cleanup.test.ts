@@ -182,7 +182,8 @@ describe('cleanupOrphanMultitableAttachments', () => {
     expect(queryFn.mock.calls.find(([text]) => String(text).includes('FROM meta_records_trash t'))?.[1])
       .toEqual(['sheet-a', ['fld-files'], ['att-1', 'att-3']])
     const bind = queryFn.mock.calls.find(([text]) => String(text).includes('SET record_id ='))
-    expect(bind?.[1]).toEqual(['att-2', ['rec-9', 'rec-4']])
+    // A draft that has its field keeps it: no field is looked for.
+    expect(bind?.[1]).toEqual(['att-2', ['rec-9', 'rec-4'], null, 'sheet-a'])
     expect(String(bind?.[0])).toContain('FOR KEY SHARE SKIP LOCKED')
     expect(storage.delete).toHaveBeenCalledTimes(2)
     expect(storage.delete).not.toHaveBeenCalledWith('file-2', expect.anything())

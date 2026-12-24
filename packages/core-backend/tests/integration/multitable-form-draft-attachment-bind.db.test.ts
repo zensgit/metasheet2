@@ -303,12 +303,13 @@ describeIfDatabase('draft attachments are bound to the record they are saved int
   })
 
   describe('a file listed by a copied row as well', () => {
-    async function uploadTo(recordId: string, name: string): Promise<string> {
-      const res = await request(app)
+    /** `fieldId` null: an upload that names no field, as the API allows. */
+    async function uploadTo(recordId: string, name: string, fieldId: string | null = FLD_FILES): Promise<string> {
+      const upload = request(app)
         .post('/api/multitable/attachments')
         .field('sheetId', SHEET)
         .field('recordId', recordId)
-        .field('fieldId', FLD_FILES)
+      const res = await (fieldId ? upload.field('fieldId', fieldId) : upload)
         .attach('file', Buffer.from(`content of ${name}`), name)
       expect(res.status, JSON.stringify(res.body)).toBe(201)
       return String((res.body as { data?: { attachment?: { id?: string } } }).data?.attachment?.id)
@@ -918,6 +919,148 @@ describeIfDatabase('draft attachments are bound to the record they are saved int
       expect((await remove(file, record)).status).toBe(200)
       expect((await stored(record)).files).toEqual([])
       expect(await onDisk(file)).toBe(false)
+    })
+
+    describe('a file with no field', () => {
+      const FLD_MORE = `fld_o2bind_more_${TS}`
+      const readOnlyFor = (userId: string, fieldId: string) => q(
+        `INSERT INTO field_permissions (sheet_id, field_id, subject_type, subject_id, visible, read_only) VALUES ($1,$2,'user',$3,true,true)`,
+        [SHEET, fieldId, userId],
+      )
+      const cells = async (recordId: string): Promise<Record<string, unknown>> =>
+        ((await q('SELECT data FROM meta_records WHERE id = $1', [recordId])).rows[0] as { data: Record<string, unknown> }).data
+
+      /** A record of MEMBER that lists, in the files column, a file uploaded to it with no field. */
+      async function recordWithUnpinnedFile(name: string): Promise<{ record: string; file: string }> {
+        asUser(MEMBER)
+        const record = await createRecord({ [FLD_NAME]: name })
+        const file = await uploadTo(record, `${name}.txt`, null)
+        await setFiles(record, [file])
+        expect(await attachmentRow(file)).toMatchObject({ record_id: record, field_id: null })
+        return { record, file }
+      }
+
+      beforeAll(async () => {
+        await q(
+          'INSERT INTO meta_fields (id, sheet_id, name, type, property, "order") VALUES ($1,$2,$3,$4,$5::jsonb,$6)',
+          [FLD_MORE, SHEET, 'More files', 'attachment', '{}', 3],
+        )
+      })
+
+      afterAll(async () => {
+        await q('DELETE FROM field_permissions WHERE sheet_id = $1', [SHEET]).catch(() => {})
+        await q('DELETE FROM meta_fields WHERE id = $1', [FLD_MORE]).catch(() => {})
+      })
+
+      test('the removal empties the cell that lists it, under the field gate, and the file goes with its last list', async () => {
+        const { record, file } = await recordWithUnpinnedFile('no field')
+        const copy = await duplicate(record)
+
+        // The column read-only for a member: no removal by them, as no PATCH.
+        await readOnlyFor(OTHER, FLD_FILES)
+        try {
+          asUser(OTHER)
+          const refused = await remove(file, record)
+          expect(refused.status, JSON.stringify(refused.body)).toBe(403)
+          expect(JSON.stringify(refused.body)).not.toContain(FLD_FILES)
+        } finally {
+          await q('DELETE FROM field_permissions WHERE sheet_id = $1', [SHEET])
+        }
+        expect((await stored(record)).files).toEqual([file])
+        expect((await stored(copy)).files).toEqual([file])
+        expect(await onDisk(file)).toBe(true)
+
+        // From the copy: its cell is emptied, and the original keeps its file.
+        asUser(MEMBER)
+        const copyBefore = await stored(copy)
+        expect((await remove(file, copy)).status).toBe(200)
+        expect(await stored(copy)).toEqual({ files: [], version: copyBefore.version + 1 })
+        expect((await stored(record)).files).toEqual([file])
+        expect(await attachmentRow(file)).toMatchObject({ record_id: record, deleted_at: null })
+
+        // From the original: its cell is emptied in one revision, and only then the file goes.
+        const before = await stored(record)
+        expect((await remove(file, record)).status).toBe(200)
+        expect(await stored(record)).toEqual({ files: [], version: before.version + 1 })
+        const revision = await q(
+          'SELECT source, changed_field_ids, patch FROM meta_record_revisions WHERE record_id = $1 ORDER BY version DESC LIMIT 1',
+          [record],
+        )
+        expect(revision.rows[0]).toEqual({ source: 'attachment', changed_field_ids: [FLD_FILES], patch: { [FLD_FILES]: [] } })
+        expect((await attachmentRow(file))?.deleted_at).not.toBeNull()
+        expect(await onDisk(file)).toBe(false)
+      })
+
+      test('listed in two columns of the record: both cells are emptied in one revision', async () => {
+        const { record, file } = await recordWithUnpinnedFile('two columns')
+        const other = await uploadTo(record, 'stays.txt', null)
+        await q(
+          'UPDATE meta_records SET data = data || jsonb_build_object($2::text, $3::jsonb) WHERE id = $1',
+          [record, FLD_MORE, JSON.stringify([other, file])],
+        )
+        const before = await stored(record)
+
+        expect((await remove(file, record)).status).toBe(200)
+
+        expect(await cells(record)).toMatchObject({ [FLD_FILES]: [], [FLD_MORE]: [other] })
+        expect((await stored(record)).version).toBe(before.version + 1)
+        const revision = await q(
+          'SELECT changed_field_ids, patch FROM meta_record_revisions WHERE record_id = $1 ORDER BY version DESC LIMIT 1',
+          [record],
+        )
+        expect(revision.rows[0]).toEqual({ changed_field_ids: [FLD_FILES, FLD_MORE], patch: { [FLD_FILES]: [], [FLD_MORE]: [other] } })
+        expect(await onDisk(file)).toBe(false)
+        expect(await onDisk(other)).toBe(true)
+      })
+
+      test('a column the caller may not write comes to list it while it is removed: that cell and the file stay', async () => {
+        const { record, file } = await recordWithUnpinnedFile('listed meanwhile')
+        await readOnlyFor(OTHER, FLD_MORE)
+        try {
+          asUser(OTHER)
+          let removing: Promise<number> | undefined
+          await poolManager.get().transaction(async ({ query }) => {
+            const holder = Number(((await query('SELECT pg_backend_pid() AS pid')).rows[0] as { pid: number }).pid)
+            await query('SELECT id FROM meta_records WHERE id = $1 FOR UPDATE', [record])
+            let removed = false
+            removing = remove(file, record).then((res) => {
+              removed = true
+              return res.status
+            })
+            // The removal has read the record and passed the gate; it now waits for the record's row.
+            await vi.waitFor(async () => expect(await waitingOn(holder)).toHaveLength(1), { timeout: 10_000 })
+            expect(removed).toBe(false)
+            await query(
+              'UPDATE meta_records SET data = data || jsonb_build_object($2::text, $3::jsonb) WHERE id = $1',
+              [record, FLD_MORE, JSON.stringify([file])],
+            )
+          })
+
+          expect(await removing!).toBe(200)
+          expect(await cells(record)).toMatchObject({ [FLD_FILES]: [], [FLD_MORE]: [file] })
+          expect(await attachmentRow(file)).toMatchObject({ record_id: record, deleted_at: null })
+          expect(await onDisk(file)).toBe(true)
+        } finally {
+          await q('DELETE FROM field_permissions WHERE sheet_id = $1', [SHEET])
+        }
+      })
+
+      test('the draft sweep gives a draft it binds the one column that lists it, and none when two do', async () => {
+        asUser(MEMBER)
+        // Drafts of another member with no field: saved into a record, they are listed but not bound.
+        const oneColumn = await seedDraft(OTHER, null)
+        const twoColumns = await seedDraft(OTHER, null)
+        const first = await createRecord({ [FLD_NAME]: 'lists both', [FLD_FILES]: [oneColumn, twoColumns] })
+        const second = await createRecord({ [FLD_NAME]: 'lists one in the other column', [FLD_MORE]: [twoColumns] })
+        await backdate([oneColumn, twoColumns])
+
+        await sweep()
+
+        expect(await attachmentRow(oneColumn)).toMatchObject({ record_id: first, field_id: FLD_FILES, deleted_at: null })
+        const unpinned = await attachmentRow(twoColumns)
+        expect(unpinned).toMatchObject({ field_id: null, deleted_at: null })
+        expect([first, second]).toContain(unpinned?.record_id)
+      })
     })
 
     describe('with rows the read rule hides from the caller', () => {

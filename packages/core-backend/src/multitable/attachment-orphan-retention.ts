@@ -5,7 +5,7 @@ import { query, transaction } from '../db/pg'
 import { fenceWriterEntry, type FenceQuery } from './canonical-sheet-fence'
 import { isDatabaseSchemaError } from '../utils/database-errors'
 import { resolveWithinBase } from '../services/StorageService'
-import { findAttachmentListings } from './attachment-service'
+import { findAttachmentListings, normalizeAttachmentIds } from './attachment-service'
 import { hasActiveArchiveSourcePin, markAttachmentPurgeClaim, stampClaimedAttachmentPurge } from './attachment-purge-claim'
 
 type AttachmentTransaction = <T>(work: (client: { query: FenceQuery }) => Promise<T>) => Promise<T>
@@ -94,6 +94,19 @@ function isArchiveSourcePinGuardEnabled(): boolean {
 
 // Admission takes the same sheet fence and rejects durable purge claims, including deleted rows.
 
+/** The key under which every one of the given records that lists the attachment lists it, or null when they differ. */
+async function soleListingFieldId(queryFn: FenceQuery, attachmentId: string, recordIds: string[]): Promise<string | null> {
+  const records = await queryFn('SELECT data FROM meta_records WHERE id = ANY($1::text[])', [recordIds])
+  const keys = new Set<string>()
+  for (const record of records.rows as Array<{ data?: unknown }>) {
+    const data = record.data && typeof record.data === 'object' ? record.data as Record<string, unknown> : {}
+    for (const [key, cell] of Object.entries(data)) {
+      if (normalizeAttachmentIds(cell).includes(attachmentId)) keys.add(key)
+    }
+  }
+  return keys.size === 1 ? Array.from(keys)[0] : null
+}
+
 /**
  * Settles the old drafts of one sheet in one transaction: a draft a live record lists is bound to such a record
  * (so it is no draft any more and the sweep does not come back to it), the others are deleted. A draft only a
@@ -146,12 +159,16 @@ async function settleSheetDrafts(input: {
       if (listedBy) {
         // SKIP LOCKED: a write that holds one of these records may be waiting for this draft's row. With none
         // free the draft stays one, and is looked at again after another retention time.
+        // A draft with no field gets the one field all its lists are in, when there is one: the download then
+        // checks that field, and a removal reads it alone.
+        const fieldId = draft.field_id ? null : await soleListingFieldId(transactionQuery, String(draft.id), listedBy)
         await transactionQuery(
           `UPDATE multitable_attachments
               SET record_id = (SELECT id FROM meta_records WHERE id = ANY($2::text[]) ORDER BY id LIMIT 1 FOR KEY SHARE SKIP LOCKED),
+                  field_id = COALESCE(field_id, (SELECT id FROM meta_fields WHERE id = $3 AND sheet_id = $4 AND lower(btrim(type)) = 'attachment')),
                   updated_at = now()
             WHERE id = $1`,
-          [draft.id, listedBy],
+          [draft.id, listedBy, fieldId, sheetId],
         )
         skipped += 1
         continue
