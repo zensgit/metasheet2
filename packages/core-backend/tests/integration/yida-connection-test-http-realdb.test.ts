@@ -569,12 +569,23 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
     expect(data(await http('POST', '/submissions', submission), 200)).toMatchObject({ status: 'acknowledged', reused: false })
     expect(data(await http('POST', '/submissions', submission), 200)).toMatchObject({ status: 'acknowledged', reused: true })
     expect(delivered).toEqual([{ form: secondForm, values: preview.payload }])
-    // A sheet value with no matching option still blocks its row before any draft row is written (the generic refusal, as before).
-    await admin.query(`UPDATE meta_records SET data=data || '{"memo":"F9"}' WHERE id='second'`)
+    // A sheet value with no matching option blocks its row before any draft or audit row is written. It is not an outage:
+    // one fixed 422, the same on every retry, and neither the answer nor the log holds the cell value.
+    await admin.query(`UPDATE meta_records SET data=data || '{"memo":"SYN-F9"}' WHERE id='second'`)
     const before = await counts()
-    denied(await prepare('second'), 503, 'YIDA_SEND_APPROVAL_UNAVAILABLE')
+    logs.length = 0
+    for (const attempt of [1, 2]) {
+      const refused = await prepare('second')
+      denied(refused, 422, 'YIDA_SEND_APPROVAL_SOURCE_OPTION_UNMAPPED')
+      expect(JSON.stringify(refused.body).includes('SYN-F9'), String(attempt)).toBe(false)
+    }
+    expect(logs.length).toBeGreaterThan(0)
+    expect(inspect(logs, { depth: null, colors: false, getters: false }).includes('SYN-F9')).toBe(false)
     expect(await counts()).toEqual(before)
     expect(delivered).toHaveLength(1)
+    // Corrected in the sheet, the same row is drafted.
+    await admin.query(`UPDATE meta_records SET data=data || '{"memo":"F2"}' WHERE id='second'`)
+    expect((data(await prepare('second'), 200).draft as Row).rowCount).toBe(1)
   }, 30000)
 
   async function reviewedItem(targetRef: unknown, recordId: string) {
