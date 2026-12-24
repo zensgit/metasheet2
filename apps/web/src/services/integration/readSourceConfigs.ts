@@ -558,20 +558,17 @@ export async function listReadSourceConfigs(
   scope: IntegrationScope,
   filters: { systemId?: string; status?: string; all?: boolean } = {},
 ): Promise<ReadSourceConfigRow[]> {
-  const fetchRows = async (page: { limit?: number; offset?: number }): Promise<unknown[]> => {
-    const query = buildQuery({
-      tenantId: scope.tenantId,
-      workspaceId: scope.workspaceId,
-      systemId: filters.systemId,
-      status: filters.status,
-      ...page,
-    })
-    const response = await apiFetch(`/api/integration/read-source-configs${query}`)
-    const data = await parseReadSourceResponse<unknown[]>(response)
-    return Array.isArray(data) ? data : []
-  }
-  const rows = filters.all ? await fetchEveryIntegrationPage(fetchRows) : await fetchRows({})
-  return rows
+  const request = (page?: { limit: number; offset?: number }) => apiFetch(`/api/integration/read-source-configs${buildQuery({
+    tenantId: scope.tenantId,
+    workspaceId: scope.workspaceId,
+    systemId: filters.systemId,
+    status: filters.status,
+    ...page,
+  })}`)
+  const data = filters.all
+    ? await fetchEveryIntegrationPage(async (page) => await parseReadSourceResponse<unknown[]>(await request(page)))
+    : await parseReadSourceResponse<unknown[]>(await request())
+  return (Array.isArray(data) ? data : [])
     .map(normalizeReadSourceConfigRow)
     .filter((row): row is ReadSourceConfigRow => row !== null)
 }
