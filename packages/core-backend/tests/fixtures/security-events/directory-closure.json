@@ -1432,6 +1432,14 @@
       "57a6ac753aa534e88bb7abf3d236f76e76c84c0289c2e9be1b45dffdb5552ecf"
     ],
     [
+      "scripts/ops/r90/yida/yida-mode.mjs",
+      "<non-literal>",
+      "dynamic-import",
+      "false",
+      "ops",
+      "0bd2fcd70224fe7cdf386c1d03b1f6cda5bbe49cd0912fafdb23c1d877b44e9b"
+    ],
+    [
       "scripts/ops/run-sealed-export-s2-sqlserver-evidence.cjs",
       "createRequire",
       "loader-reference",

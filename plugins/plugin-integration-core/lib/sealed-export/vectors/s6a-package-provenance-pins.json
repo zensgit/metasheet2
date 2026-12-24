@@ -86,7 +86,7 @@
     "s6aRuntimeAuthorityRealDbTest": "609da9054db15ced3567417b31ae743f2c3be1656f5e3d0874a77c3a4cbd0375",
     "s6aAcceptancePs51Test": "835c7c6ce943d82e0378a40a27c7fd1e8b79b526faa8ca4c8066e4231a4bfb0f",
     "s6aProductRuntimeTest": "1bd015f35eb30e4bc59894abab8d226d871eb06d4838c5d602ddf9af1eae1330",
-    "multitableOnpremPackageBuild": "b00e10a53d101355a69dd33b368b565b3fa9fb3177ee33b3a8214fc11938a973",
+    "multitableOnpremPackageBuild": "130509e517060966e0db51a049d00dcd084ebd9d92f03d47767a025656ab2436",
     "s6aPowershell51Workflow": "912a6c099761e88e6a5d31d6c43f924eaf7243489745b4ef2e23d87fc9e87bf4"
   }
 }
