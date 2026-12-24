@@ -1072,6 +1072,31 @@ describeIfDatabase('draft attachments are bound to the record they are saved int
         }
       })
 
+      test('its column deleted while a deleted row lists it: the draft sweep keeps the file for that row', async () => {
+        const FLD_GONE = `fld_o2bind_gone_${TS}`
+        await q(
+          'INSERT INTO meta_fields (id, sheet_id, name, type, property, "order") VALUES ($1,$2,$3,$4,$5::jsonb,$6)',
+          [FLD_GONE, SHEET, 'Column that goes', 'attachment', '{}', 9],
+        )
+        asUser(MEMBER)
+        const record = await createRecord({ [FLD_NAME]: 'deleted, then its column' })
+        const file = await uploadTo(record, 'column-gone.txt', FLD_GONE)
+        const listed = await request(app).patch(`/api/multitable/records/${record}`).send({ sheetId: SHEET, data: { [FLD_GONE]: [file] } })
+        expect(listed.status, JSON.stringify(listed.body)).toBe(200)
+        expect((await request(app).delete(`/api/multitable/records/${record}`)).status).toBe(200)
+        // The column goes: the file has no field any more, and the deleted row keeps the cell.
+        await q('DELETE FROM meta_fields WHERE id = $1', [FLD_GONE])
+        expect(await attachmentRow(file)).toMatchObject({ record_id: null, field_id: null, deleted_at: null })
+        const bin = await q('SELECT data FROM meta_records_trash WHERE record_id = $1', [record])
+        expect((bin.rows[0] as { data: Record<string, unknown> }).data[FLD_GONE]).toEqual([file])
+        await backdate([file])
+
+        await sweep()
+
+        expect(await attachmentRow(file)).toMatchObject({ record_id: null, deleted_at: null })
+        expect(await onDisk(file)).toBe(true)
+      })
+
       test('the draft sweep gives a draft it binds the one column that lists it, and none when two do', async () => {
         asUser(MEMBER)
         // Drafts of another member with no field: saved into a record, they are listed but not bound.

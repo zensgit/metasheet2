@@ -325,7 +325,8 @@ async function loadAttachmentFieldIds(query: AttachmentQueryFn, sheetId: string)
  *
  * A deleted row waits in the recycle bin (`meta_records_trash`) with its data, and a restore puts its list back.
  * So for the attachments no live record lists, the rows of the sheet in the recycle bin are read as well, every
- * deletion of a record when there are several: one pass, the same row limit. That table has no index on its data.
+ * deletion of a record when there are several: one pass, the same row limit, and one more under every key for
+ * the attachments with no field. That table has no index on its data.
  */
 export async function findAttachmentListings(input: FindAttachmentListingsInput): Promise<AttachmentListings> {
   const { query, sheetId, attachments } = input
@@ -366,7 +367,8 @@ export async function findAttachmentListings(input: FindAttachmentListingsInput)
     if (larger.rows.length > 0) return { recordIds, inRecycleBin, complete: false }
   }
 
-  // The fields a list of these attachments can be in: its own, or for one with no field every attachment field.
+  // The fields a list of these attachments can be in as text: its own, or for one with no field every attachment
+  // field the sheet has.
   const fieldIds = new Set<string>()
   for (const attachment of notFound) {
     if (attachment.fieldId) fieldIds.add(attachment.fieldId)
@@ -374,14 +376,13 @@ export async function findAttachmentListings(input: FindAttachmentListingsInput)
   if (notFound.some((attachment) => !attachment.fieldId)) {
     for (const fieldId of await loadAttachmentFieldIds(query, sheetId)) fieldIds.add(fieldId)
   }
-  if (fieldIds.size === 0) return { recordIds, inRecycleBin, complete: true }
   const listedIn = (cell: unknown, fieldId: unknown): AttachmentListingTarget[] => {
     const listed = new Set(normalizeAttachmentIds(cell))
     return notFound.filter((attachment) =>
       listed.has(attachment.id) && (!attachment.fieldId || attachment.fieldId === String(fieldId)))
   }
 
-  const textCells = await query(
+  const textCells = fieldIds.size === 0 ? { rows: [] } : await query(
     `SELECT r.id AS record_id, f.id AS field_id, r.data ->> f.id AS cell
      FROM meta_records r
      CROSS JOIN unnest($2::text[]) AS f(id)
@@ -405,7 +406,7 @@ export async function findAttachmentListings(input: FindAttachmentListingsInput)
     if (larger.rows.length > 0) return { recordIds, inRecycleBin, complete: false }
   }
   // The cells that are an array with one of the ids in it, or text.
-  const binCells = await query(
+  const binCells = fieldIds.size === 0 ? { rows: [] } : await query(
     `SELECT f.id AS field_id, t.data -> f.id AS cell
      FROM meta_records_trash t
      CROSS JOIN unnest($2::text[]) AS f(id)
@@ -416,6 +417,23 @@ export async function findAttachmentListings(input: FindAttachmentListingsInput)
   for (const cell of binCells.rows as Array<{ field_id: unknown; cell: unknown }>) {
     for (const attachment of listedIn(cell.cell, cell.field_id)) {
       if (!recordIds.has(attachment.id)) inRecycleBin.add(attachment.id)
+    }
+  }
+  // An attachment with no field is looked for under every key, as among the live records: a deleted row keeps
+  // the cell of a column that the sheet has no more, and that is how the attachment came to have no field.
+  const anyKeyIds = unlisted.filter((attachment) => !attachment.fieldId).map((attachment) => attachment.id)
+  if (anyKeyIds.length > 0) {
+    const anyKeyCells = await query(
+      `SELECT cell.value AS cell
+       FROM meta_records_trash t
+       CROSS JOIN LATERAL jsonb_each(t.data) AS cell(key, value)
+       WHERE t.sheet_id = $1 AND cell.value ?| $2::text[]`,
+      [sheetId, anyKeyIds],
+    )
+    for (const cell of anyKeyCells.rows as Array<{ cell: unknown }>) {
+      for (const attachmentId of normalizeAttachmentIds(cell.cell)) {
+        if (anyKeyIds.includes(attachmentId)) inRecycleBin.add(attachmentId)
+      }
     }
   }
   return { recordIds, inRecycleBin, complete: true }

@@ -648,6 +648,47 @@ describe('attachment-service: findAttachmentListings', () => {
     expect(binReads[0].params).toEqual(['sheet_1', ['fld_a'], ['att_1', 'att_2', 'att_3']])
   })
 
+  it('looks for an attachment with no field under every key of the deleted rows, also when the sheet has no attachment field left', async () => {
+    const statements: Array<{ sql: string; params?: unknown[] }> = []
+    const query = createQuery((sql, params) => {
+      statements.push({ sql, params })
+      // The sheet's attachment column was deleted: no attachment field is left.
+      if (sql.includes('FROM meta_fields')) return []
+      if (sql.includes('jsonb_each(t.data)')) return [{ cell: ['att_1', 'att_x'] }, { cell: 'att_2' }, { cell: { att_3: true } }]
+      return []
+    })
+
+    const listings = await findAttachmentListings({
+      query,
+      sheetId: 'sheet_1',
+      attachments: ['att_1', 'att_2', 'att_3'].map((id) => ({ id, fieldId: null })),
+    })
+
+    expect(listings.complete).toBe(true)
+    expect(listings.recordIds.size).toBe(0)
+    // An array with the id in it, or the bare id: what the search among the live records takes under any key.
+    expect(Array.from(listings.inRecycleBin).sort()).toEqual(['att_1', 'att_2'])
+    const anyKey = statements.filter(({ sql }) => sql.includes('jsonb_each(t.data)'))
+    expect(anyKey).toHaveLength(1)
+    expect(anyKey[0].sql).toContain('cell.value ?| $2::text[]')
+    expect(anyKey[0].params).toEqual(['sheet_1', ['att_1', 'att_2', 'att_3']])
+    // With no attachment field there is no cell to read as text, live or deleted.
+    expect(statements.some(({ sql }) => sql.includes('jsonb_typeof'))).toBe(false)
+  })
+
+  it('does not read the deleted rows under every key for attachments that have their field', async () => {
+    const statements: string[] = []
+    const query = createQuery((sql) => {
+      statements.push(sql)
+      return []
+    })
+
+    await findAttachmentListings({ query, sheetId: 'sheet_1', attachments: [{ id: 'att_1', fieldId: 'fld_a' }] })
+
+    expect(statements.some((sql) => sql.includes('FROM meta_records_trash t'))).toBe(true)
+    expect(statements.some((sql) => sql.includes('jsonb_each(t.data)'))).toBe(false)
+  })
+
   it('with a row limit, a larger sheet is not read for text lists and the answer says so', async () => {
     const statements: string[] = []
     const query = createQuery((sql, params) => {
