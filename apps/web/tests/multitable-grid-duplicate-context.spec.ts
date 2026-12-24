@@ -643,6 +643,32 @@ describe('row clipboard', () => {
     expect(on.commitRange).not.toHaveBeenCalled()
   })
 
+  it.each([[false, 'checkbox'], [true, 'checkbox'], [false, 'row number'], [true, 'row number']])('after a row copy the browser refused, Ctrl+V writes the older clipboard text nowhere (range mode: %s, by the %s)', async (enabled, by) => {
+    vi.stubEnv('VITE_MULTITABLE_RANGE_FILL_ENABLED', String(enabled))
+    stubClipboard(false)
+    const on = { onPasteRows: vi.fn(), onPatchCell: vi.fn(), commitRange: vi.fn(async () => undefined) }
+    const root = mountGrid({ contextMenuEnabled: true, enableMultiSelect: true, canCopyAsNewRow: true, pasteRowCount: 1, ...on })
+    cellOf(dataRows(root)[1]).click()
+    await nextTick()
+    const row = dataRows(root)[0]
+    const at = by === 'checkbox' ? row.querySelector<HTMLElement>('.meta-grid__check-col input')! : rowHeader(row)
+    await openRowMenu(at)
+    await choose('Copy row')
+    await vi.waitFor(() => expect(root.textContent).toContain('Rows copied for this sheet'))
+    root.querySelector<HTMLElement>('.meta-grid')!.focus()
+    pasteText(root, 'OLD', at)
+    await new Promise(resolve => setTimeout(resolve))
+    expect(on.onPatchCell).not.toHaveBeenCalled()
+    expect(on.commitRange).not.toHaveBeenCalled()
+    expect(on.onPasteRows).not.toHaveBeenCalled()
+
+    // A cell chosen afterwards is meant.
+    cellOf(dataRows(root)[1]).click()
+    await nextTick()
+    pasteText(root, 'OLD', at)
+    await vi.waitFor(() => expect(on.onPatchCell.mock.calls.length + on.commitRange.mock.calls.length).toBe(1))
+  })
+
   // The on-prem package is built with range fill on: the same text used to overwrite the focused row and those below it.
   it.each([1, 2])('Ctrl+V of %i copied row(s) in range mode asks for new rows and writes no cell', async (count) => {
     vi.stubEnv('VITE_MULTITABLE_RANGE_FILL_ENABLED', 'true')

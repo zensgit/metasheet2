@@ -2306,6 +2306,8 @@ async function copyContextRows(recordIds: string[]) {
     if (range.pasteTurn() === earlierRange) range.clearPendingPaste()
   }
   if (sequence !== clipboardSequence) return
+  // The system clipboard still holds an earlier text: Ctrl+V must not put it into the cell selected before.
+  if (!copied) clearCellFocus()
   if (props.canCopyAsNewRow) contextClipboardStatus.value = copied ? 'grid.contextRowsCopied' : 'grid.contextRowsCopiedInApp'
   else contextClipboardStatus.value = copied ? 'grid.contextRowsCopiedText' : 'grid.contextClipboardError'
 }
