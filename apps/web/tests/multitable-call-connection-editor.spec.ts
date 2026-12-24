@@ -838,6 +838,37 @@ describe('call_connection rule editor', () => {
     expect(q(container, '[data-field="callConnectionStepNameRemove"]')).toBeNull()
   })
 
+  it('a chosen list that can no longer be offered keeps its name and still asks for no number', async () => {
+    flagState.integrationAutomationCallConnection = true
+    listReads.mockResolvedValue([LINES])
+    listSystems.mockResolvedValue([])
+    const list = { ...storedCall({ stepKey: undefined, inputs: {} }), operation: { kind: 'read_source_config', configId: 'cfg_lines' } }
+    const { container } = mountEditor({ rule: rule({ actions: [{ type: 'call_connection', config: list }] }) })
+    await flush()
+    expect(epOptions(panel(container).querySelector('[data-field="callConnectionRead"]')).map((opt) => opt.value)).toEqual(['cfg_lines'])
+    expect(row(container, 0).textContent).toContain('订单行')
+    expect(q(panel(container), '[data-field="callConnectionKeyMode"]')).toBeNull()
+    expect(q(panel(container), '[data-field="callConnectionKey"]')).toBeNull()
+  })
+
+  it('brings a refused save into view each time', async () => {
+    const scrolled: string[] = []
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value(this: HTMLElement) { scrolled.push(this.dataset.field ?? '') } })
+    const props = reactive<{ rule: unknown; saveError: string | null }>({ rule: rule(), saveError: null })
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const app = createApp({ render: () => h(MetaAutomationRuleEditor, { visible: true, sheetId: 'sheet_1', fields, client: client(), ...props } as never) })
+    app.use(ElementPlus)
+    app.mount(container)
+    mounted.push(app)
+    await flush()
+    for (const saveError of ['refused', null, 'refused']) {
+      props.saveError = saveError
+      await flush()
+    }
+    expect(scrolled).toEqual(['saveError', 'saveError'])
+  })
+
   it('choosing another read asks again whether it needs a number', async () => {
     flagState.integrationAutomationCallConnection = true
     listReads.mockResolvedValue(READS)
