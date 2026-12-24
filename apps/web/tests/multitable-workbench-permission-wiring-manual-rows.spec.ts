@@ -2417,6 +2417,7 @@ describe('W-10R the drawer on the REAL grid composable (a stand-in server checks
     await server.release()
     await save
     await remove
+    expect(workbenchMock.client.deleteAttachment).toHaveBeenCalledWith('att_1', 'rec_wb_far')
     const patch = onPatch()(F.code, ['att_2'])
     await step()
     await server.answerAll()
@@ -2458,6 +2459,78 @@ describe('W-10R the drawer on the REAL grid composable (a stand-in server checks
     expect(writes()).toEqual([[F.notes, 'a', 8, 'stored v9'], [F.code, ['att_2'], 10, 'stored v11'], [F.notes, 'b', 11, 'stored v12']])
     expect(shown()).toMatchObject({ id: 'rec_wb_far', version: 12, data: { [F.notes]: 'b', [F.code]: ['att_2'] } })
     expect(showErrorSpy).not.toHaveBeenCalled()
+  })
+
+  /** 备注 of a record off the page saved in the drawer as 'a', then as 'b'. */
+  async function savedTwiceOffThePage(): Promise<void> {
+    await openedOffThePage('rec_wb_far')
+    for (const value of ['a', 'b']) {
+      const save = onPatch()(F.notes, value)
+      await step()
+      await server.answerAll()
+      await save
+    }
+    expect(shown()).toMatchObject({ id: 'rec_wb_far', version: 10, data: { [F.notes]: 'b' } })
+  }
+  async function pressed(key: 'undo' | 'redo'): Promise<void> {
+    const replay = realGrid[key]()
+    await step()
+    await server.answerAll()
+    await replay
+    await step()
+  }
+
+  it('a record off the page: undo and redo show what they stored in the drawer, and the next edit is stored', async () => {
+    await savedTwiceOffThePage()
+    await pressed('undo')
+    expect(shown()).toMatchObject({ version: 11, data: { [F.notes]: 'a' } })
+    await pressed('undo')
+    expect(shown()).toMatchObject({ version: 12, data: { [F.notes]: '' } })
+    await pressed('redo')
+    expect(shown()).toMatchObject({ version: 13, data: { [F.notes]: 'a' } })
+    const later = onPatch()(F.notes, 'c')
+    await step()
+    await server.answerAll()
+    await later
+    expect(writes().at(-1)).toEqual([F.notes, 'c', 13, 'stored v14'])
+    expect(showErrorSpy).not.toHaveBeenCalled()
+  })
+
+  it('a record off the page: an undo stored after someone else saved another field shows its value, and the next edit is refused, not written over theirs', async () => {
+    await savedTwiceOffThePage()
+    const record = server.stored.get('rec_wb_far')!
+    record.version = 11
+    record.data[F.name] = 'theirs'
+    realGridClient!.listRecordHistory = vi.fn(async () => [{ version: 11, action: 'update', changedFieldIds: [F.name] }])
+    await pressed('undo')
+    expect(record).toMatchObject({ version: 12, data: { [F.notes]: 'a', [F.name]: 'theirs' } })
+    expect(shown()).toMatchObject({ version: 10, data: { [F.notes]: 'a' } })
+    const later = onPatch()(F.name, 'mine')
+    await step()
+    await server.answerAll()
+    await later
+    expect(writes().at(-1)).toEqual([F.name, 'mine', 10, 'VERSION_CONFLICT'])
+    expect(record.data[F.name]).toBe('theirs')
+  })
+
+  it('a record off the page: a refused undo is told, and leaves the copy at its version', async () => {
+    await savedTwiceOffThePage()
+    const record = server.stored.get('rec_wb_far')!
+    record.version = 11
+    record.data[F.notes] = 'theirs'
+    await pressed('undo')
+    expect(showErrorSpy).toHaveBeenCalledTimes(1)
+    expect(shown()).toMatchObject({ version: 10, data: { [F.notes]: 'b' } })
+    expect(record).toMatchObject({ version: 11, data: { [F.notes]: 'theirs' } })
+  })
+
+  it('an undo asks for no record: a read answered late could bring the copy past a save still waiting', async () => {
+    await savedTwiceOffThePage()
+    workbenchMock.client.getRecord.mockClear()
+    await pressed('undo')
+    await pressed('redo')
+    expect(workbenchMock.client.getRecord).not.toHaveBeenCalled()
+    expect(shown()).toMatchObject({ version: 12, data: { [F.notes]: 'b' } })
   })
 
   it.each([['in the grid'], ['in the drawer']])('a record on the page: a save is stored (its answer on the way), and an attachment removal is stored and answered: the page is reloaded at once, so a save of 规格 made %s meanwhile goes from the reloaded row and is stored', async (where) => {

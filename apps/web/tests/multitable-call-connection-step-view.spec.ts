@@ -51,12 +51,15 @@ describe('the sentence', () => {
   it.each([
     [done, '读取完成：12 行，3 列', 'Read finished: 12 rows, 3 columns'],
     [{ ...done, counts: { rows: SENTINEL } }, '读取完成', 'Read finished'],
-    [stopped, '读取失败：数据来源返回错误（READ_SOURCE_PROBE_FAILED）', 'Read failed: the source returned an error (READ_SOURCE_PROBE_FAILED)'],
-    [{ ...stopped, errorClass: `x ${SENTINEL}` }, '读取失败：数据来源返回错误', 'Read failed: the source returned an error'],
+    [stopped, '执行失败：数据来源返回错误（READ_SOURCE_PROBE_FAILED）', 'Failed: the source returned an error (READ_SOURCE_PROBE_FAILED)'],
+    [{ ...stopped, errorClass: `x ${SENTINEL}` }, '执行失败：数据来源返回错误', 'Failed: the source returned an error'],
     [{ outcome: 'skipped', reason: SENTINEL }, '没有执行：原因不明', 'Not run: unknown reason'],
     [{ outcome: 'skipped', reason: 'constructor' }, '没有执行：原因不明', 'Not run: unknown reason'],
     [{ dryRun: true, dispatched: false, plan: {} }, '试运行：不会真正读取', 'Trial run: nothing is read'],
     [{ outcome: SENTINEL }, null, null],
+    [{ ...done, operation: undefined }, '转换完成：12 行，3 列', 'Conversion finished: 12 rows, 3 columns'],
+    [{ ...stopped, operation: undefined, errorClass: undefined, reason: 'transform_failed' }, '执行失败：有一行没能转换', 'Failed: a row could not be converted'],
+    [{ dryRun: true, dispatched: false, plan: { targetFields: ['x'] } }, '试运行：不会真正转换', 'Trial run: nothing is converted'],
     ['text', null, null],
   ])('%j', (output, zh, en) => {
     expect([callConnectionStepText(output, true), callConnectionStepText(output, false)]).toEqual([zh, en])
@@ -75,7 +78,7 @@ describe('where it is shown', () => {
       getAutomationStats: async () => ({ total: 1, success: 0, failed: 1, skipped: 0, avgDuration: 20 }),
     }
     await open(MetaAutomationLogViewer, { visible: true, sheetId: 's', ruleId: 'rule-cc', client }, '[data-log-id="exec-cc"]')
-    expect(texts('step-reason')).toEqual(['读取完成：12 行，3 列', '读取失败：数据来源返回错误（READ_SOURCE_PROBE_FAILED）'])
+    expect(texts('step-reason')).toEqual(['读取完成：12 行，3 列', '执行失败：数据来源返回错误（READ_SOURCE_PROBE_FAILED）'])
     expect([...texts('step-output'), ...texts('step-error')]).toEqual([])
     expect(root.textContent).not.toContain(SENTINEL)
   })
@@ -93,18 +96,38 @@ describe('where it is shown', () => {
       ],
     }
     await open(AutomationExecutionsView, { client: { listAutomationRuns: async () => [run], getAutomationRun: async () => run } }, '[data-run-id="axe_1"]')
-    expect(texts('step-reason')).toEqual(['读取完成：12 行，3 列', '读取失败：数据来源返回错误（READ_SOURCE_PROBE_FAILED）'])
+    expect(texts('step-reason')).toEqual(['读取完成：12 行，3 列', '执行失败：数据来源返回错误（READ_SOURCE_PROBE_FAILED）'])
     expect([...texts('step-output'), ...texts('step-error')]).toEqual([])
     expect(root.textContent).not.toContain(SENTINEL)
     if (withSnapshot) expect(texts('rule-snapshot')[0]).toContain('kept')
   })
 
+  it('a transform reads the same way in all three', async () => {
+    const { operation: _operation, ...converted } = done
+    const steps = [{ actionType: 'transform_records' as never, status: 'success' as const, durationMs: 1, output: { ...converted, extra: SENTINEL } }]
+    const client = { getAutomationLogs: async () => [{ ...execution, status: 'success', error: undefined, steps }], getAutomationStats: async () => ({ total: 1, success: 1, failed: 0, skipped: 0, avgDuration: 1 }) }
+    await open(MetaAutomationLogViewer, { visible: true, sheetId: 's', ruleId: 'rule-cc', client }, '[data-log-id="exec-cc"]')
+    expect(texts('step-reason')).toEqual(['转换完成：12 行，3 列'])
+    expect(root.textContent).not.toContain(SENTINEL)
+    app?.unmount(); root.remove()
+
+    const run = {
+      id: 'axe_2', ruleId: 'rule-cc', sheetId: 's', status: 'success', statusLegacy: 'success', triggeredBy: 'schedule', triggeredAt: '2026-12-23T00:00:00Z',
+      finishedAt: '2026-12-23T00:00:01Z', duration: 1, error: null, schemaVersion: 1, ruleSnapshot: null,
+      steps: [{ id: '0', executionId: 'axe_2', stepKey: '0', status: 'resolved', upstreamJobId: null, result: steps[0].output }],
+    }
+    await open(AutomationExecutionsView, { client: { listAutomationRuns: async () => [run], getAutomationRun: async () => run } }, '[data-run-id="axe_2"]')
+    expect(texts('step-reason')).toEqual(['转换完成：12 行，3 列'])
+    expect(root.textContent).not.toContain(SENTINEL)
+    expect(buildAutomationLogSupportPacket({ ...execution, steps }, '2026-12-23T00:00:00Z').execution.steps[0].outputSummary).toBe('Conversion finished: 12 rows, 3 columns')
+  })
+
   it('the support packet: the same sentences in English', () => {
     const packet = buildAutomationLogSupportPacket(execution, '2026-12-23T00:00:00Z')
-    expect(packet.execution.errorSummary).toBe('Read failed: the source returned an error')
+    expect(packet.execution.errorSummary).toBe('Failed: the source returned an error')
     expect(packet.execution.steps.map(({ outputSummary, errorSummary }) => [outputSummary, errorSummary])).toEqual([
       ['Read finished: 12 rows, 3 columns', undefined],
-      ['Read failed: the source returned an error (READ_SOURCE_PROBE_FAILED)', 'Read failed: the source returned an error'],
+      ['Failed: the source returned an error (READ_SOURCE_PROBE_FAILED)', 'Failed: the source returned an error'],
     ])
     expect(JSON.stringify(packet)).not.toContain(SENTINEL)
   })

@@ -57,8 +57,20 @@
           @enable="setSystemStatus(system, 'active')"
           @delete="deleteSystem(system)"
           @rename="(name: string) => onRename(system, name)"
+          @configure-read="readSetupId = system.id"
         />
       </div>
+
+      <IntegrationSqlReadConfigPanel
+        v-if="readSetupSystem"
+        :key="readSetupSystem.id"
+        :system-id="readSetupSystem.id"
+        :system-name="connectorName(readSetupSystem)"
+        :workspace-id="scope.workspaceId"
+        :can-write="auth.hasPermission('integration:write')"
+        @approved="refresh"
+        @close="readSetupId = null"
+      />
 
       <IntegrationConnectorWizard
         :open="wizardOpen"
@@ -77,7 +89,9 @@ import { useRoute, useRouter } from 'vue-router'
 import PageShell from '../components/layout/PageShell.vue'
 import PageHeader from '../components/layout/PageHeader.vue'
 import IntegrationConnectorCard from '../components/integration/IntegrationConnectorCard.vue'
+import IntegrationSqlReadConfigPanel from '../components/integration/IntegrationSqlReadConfigPanel.vue'
 import IntegrationConnectorWizard from '../components/integration/IntegrationConnectorWizard.vue'
+import { useAuth } from '../composables/useAuth'
 import { useLocale } from '../composables/useLocale'
 import {
   CONNECTOR_NAME_CONFLICT_CODE,
@@ -120,6 +134,9 @@ const systems = ref<IntegrationHubSystem[]>([])
 const approvedConfigs = ref<ReadSourceConfigRow[]>([])
 const approvedConfigsState = ref<ApprovedConfigsState>('loading')
 const adapters = ref<IntegrationAdapterMetadata[] | null>(null)
+const auth = useAuth()
+const readSetupId = ref<string | null>(null)
+const readSetupSystem = computed(() => systems.value.find((system) => system.id === readSetupId.value) ?? null)
 const loading = ref(false)
 const loadError = ref('')
 const wizardOpen = ref(false)

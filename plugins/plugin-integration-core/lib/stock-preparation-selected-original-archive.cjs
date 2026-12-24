@@ -1,4 +1,5 @@
 'use strict'
+const { rulesAtReceipt } = require('./stock-preparation-material-change-rules.cjs')
 
 // Private bridge between two independently authorized operations. This module never
 // persists an MVP batch or updates a stock row. Bind the exact archive of a committed
@@ -129,7 +130,7 @@ function createSelectedOriginalArchive({ recordsApi, provisioning, permission } 
     const target = { tenant_id: scope.tenantId, sheet_id: scope.sheetId, project_no: scope.projectNo }
     const state = await trx.selectOneForUpdate(REFRESH_STORE_TABLES.state, target)
     const registry = await trx.selectOneForUpdate('integration_stock_prep_project_target', target)
-    return text(state?.id) && matches(state, target) && matches(registry, { ...target, id: scope.registrationId, status: 'active' }) ? state : null
+    return text(state?.id) && matches(state, target) && matches(registry, { ...target, id: scope.registrationId, status: 'active' }) ? { state, registry } : null
   }
 
   async function verify(scope, action, ids, expansion, capture = false) {
@@ -168,7 +169,8 @@ function createSelectedOriginalArchive({ recordsApi, provisioning, permission } 
     if (!ids || !matches(persistInput, { ...ids, permission, lockTenantId: scope.tenantId, targetProjectId: scope.tenantId + ':integration-core',
       sourceProjectNo: scope.projectNo, allocateSnapshotVersion: true }) || !isDeepStrictEqual(persistInput.expansionResult, expansion.rows)
       || !isDeepStrictEqual(persistInput.readPlan, action.source.readPlan)) return refused()
-    const state = await lock(trx, scope)
+    const locked = await lock(trx, scope)
+    const state = locked?.state
     if (!text(execution.lease_run_id) || !eligibleOriginalArchiveState(state, execution.id, contentDigest, input)
       || !matches(execution, { tenant_id: scope.tenantId, project_no: scope.projectNo, sheet_id: scope.sheetId,
         lane: 'small_apply', status: 'succeeded' })) return refused()
@@ -192,7 +194,9 @@ function createSelectedOriginalArchive({ recordsApi, provisioning, permission } 
     if (Buffer.byteLength(payload) > 16777216) return refused()
     const version = plan.snapshotBatch.snapshotVersion
     const record = { ...key, source_binding: binding, source_batch_id: ids.snapshotBatchId, source_version: version, payload }
-    await trx.insertOne(TABLE, { ...record, payload_digest: originalArchivePayloadDigest(record, version) })
+    // An exact replay may repair a missing receipt for an older physical batch.
+    const snapshot = result.mode === 'created' ? rulesAtReceipt(locked.registry) : null
+    await trx.insertOne(TABLE, { ...record, material_rules_at_receipt: snapshot, payload_digest: originalArchivePayloadDigest(record, version) })
     return { ok: true }
   }
 
@@ -206,7 +210,7 @@ function createSelectedOriginalArchive({ recordsApi, provisioning, permission } 
     const { bomReviewReceipt: receipt } = proof
     if (input.restoredSourceContentDigest !== undefined && input.restoredSourceContentDigest !== receipt.sourceContentDigest) return refused()
     const execution = executions.find(e => Object.values(e.bom_review_receipts).includes(receipt))
-    const state = await lock(trx, scope)
+    const state = (await lock(trx, scope))?.state
     if (!state || !execution || execution.lease_run_id !== receipt.runId) return refused()
     const key = receiptKey(scope, state, execution, receipt.sourceContentDigest)
     const row = await trx.selectOne(TABLE, key)

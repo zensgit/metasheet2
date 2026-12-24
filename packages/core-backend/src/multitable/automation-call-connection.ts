@@ -8,6 +8,7 @@
  */
 import type { ConnectionCallDescription } from '../core/connection-call-port'
 import { isValidIanaTimeZone } from './automation-timezone'
+import { TRANSFORM_RECORDS_ACTION_TYPE, type TransformRecordsConfig } from './automation-transform-records'
 import { parseCronExpression } from './automation-scheduler'
 import {
   deriveStepOutputPlan,
@@ -18,6 +19,8 @@ import {
 } from './automation-step-outputs'
 
 export const CALL_CONNECTION_ACTION_TYPE = 'call_connection'
+/** The two types that share this file's rules: a transform only ever stands behind a read. */
+const STEP_TYPES: ReadonlySet<string> = new Set([CALL_CONNECTION_ACTION_TYPE, TRANSFORM_RECORDS_ACTION_TYPE])
 
 export function isCallConnectionActionEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return env.INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED === 'true'
@@ -233,19 +236,27 @@ function branchActions(config: unknown): Array<Record<string, unknown>> {
 
 /** Does the rule carry the action anywhere: the pair, the list, or a branch of either? */
 export function ruleCarriesCallConnection(shape: CallConnectionRuleShape): boolean {
-  if (shape.actionType === CALL_CONNECTION_ACTION_TYPE) return true
+  return ruleCarries(shape, CALL_CONNECTION_ACTION_TYPE)
+}
+
+export function ruleCarriesTransformRecords(shape: CallConnectionRuleShape): boolean {
+  return ruleCarries(shape, TRANSFORM_RECORDS_ACTION_TYPE)
+}
+
+function ruleCarries(shape: CallConnectionRuleShape, type: string): boolean {
+  if (shape.actionType === type) return true
   const configs = [shape.actionConfig, ...(shape.actions ?? []).map((action) => action?.config)]
-  return (shape.actions ?? []).some((action) => action?.type === CALL_CONNECTION_ACTION_TYPE)
-    || configs.some((config) => branchActions(config).some((action) => action.type === CALL_CONNECTION_ACTION_TYPE))
+  return (shape.actions ?? []).some((action) => action?.type === type)
+    || configs.some((config) => branchActions(config).some((action) => action.type === type))
 }
 
 /** Where the action may stand, and what may stand beside it. */
 export function validateCallConnectionPlacement(shape: CallConnectionRuleShape): string | null {
   const steps = topLevelSteps(shape)
   const nested = [shape.actionConfig, ...steps.map((step) => step.config)].flatMap(branchActions)
-  if (nested.some((action) => action.type === CALL_CONNECTION_ACTION_TYPE)) {
-    return 'call_connection must be a top-level action (not inside a condition_branch / parallel_branch)'
-  }
+  const inBranch = nested.find((action) => STEP_TYPES.has(String(action.type)))
+  if (inBranch) return `${String(inBranch.type)} must be a top-level action (not inside a condition_branch / parallel_branch)`
+  if (shape.actionType === TRANSFORM_RECORDS_ACTION_TYPE) return 'transform_records cannot be the first action of a rule'
   // The executor runs the list and ignores the pair, so a pair that says something else would hide the rule's kind.
   if ((shape.actionType === CALL_CONNECTION_ACTION_TYPE) !== (steps[0]?.type === CALL_CONNECTION_ACTION_TYPE)) {
     return 'actionType call_connection must match the first action of the rule'
@@ -313,6 +324,10 @@ export function validateCallConnectionConditions(conditions: unknown): string | 
 export function deriveCallConnectionPlan(steps: ReadonlyArray<{ type: string; config: unknown }>): StepOutputPlan {
   return deriveStepOutputPlan({
     steps: steps.map((step): StepOutputRuleStep => {
+      if (step.type === TRANSFORM_RECORDS_ACTION_TYPE) {
+        const { stepKey, source, output } = step.config as TransformRecordsConfig
+        return { type: step.type, stepKey, output: { columns: output.columns }, rowRefs: [{ fromStep: source.fromStep }] }
+      }
       if (step.type !== CALL_CONNECTION_ACTION_TYPE) {
         // Only a producing step may be named; the plan refuses a stepKey on any other.
         const named = isRecord(step.config) && step.config.stepKey !== undefined

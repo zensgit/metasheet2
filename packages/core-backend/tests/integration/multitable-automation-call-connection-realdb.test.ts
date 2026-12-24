@@ -13,6 +13,7 @@ import { db } from '../../src/db/db'
 import { registry } from '../../src/metrics/metrics'
 import { CALL_CONNECTION_STEP_TIMEOUT_MS } from '../../src/multitable/automation-call-connection-run'
 import { down, up } from '../../src/db/migrations/zzzz20261223120000_add_call_connection_automation_action'
+import { down as transformDown, up as transformUp } from '../../src/db/migrations/zzzz20261223130000_add_transform_records_automation_action'
 import { poolManager } from '../../src/integration/db/connection-pool'
 import { EventBus } from '../../src/integration/events/event-bus'
 import { AutomationService, parseCreateRuleInput, parseUpdateRuleInput, toExecutorRule } from '../../src/multitable/automation-service'
@@ -211,10 +212,13 @@ describeIfDatabase('call_connection rules on real tables', () => {
       const lookup = call('keyed_1')
       const rule = await create([
         { ...list, config: { ...list.config, stepKey: 'list' } },
-        { ...lookup, config: { ...lookup.config, inputs: { key: '{{steps.list.output.first.code}}' } } },
+        { type: 'transform_records', config: { stepKey: 'shaped', source: { fromStep: 'list' }, mapping: { dialect: 'field_mappings_v1', fieldMappings: [{ sourceField: 'code', targetField: 'item', transform: [{ fn: 'trim' }] }] } } },
+        { ...lookup, config: { ...lookup.config, inputs: { key: '{{steps.shaped.output.first.item}}' } } },
       ], { executionMode: 'workflow_job_v1' })
       const setTimer = globalThis.setTimeout
-      spies.push(vi.spyOn(globalThis, 'setTimeout').mockImplementation(((run: () => void, ms?: number, ...args: unknown[]) => setTimer(run, ms === CALL_CONNECTION_STEP_TIMEOUT_MS ? 150 : ms, ...args)) as never) as never)
+      // The database driver's own query limit is the same 30 seconds; shortening that one too made this fail on a slow runner.
+      const fromDriver = () => /[\\/]pg[\\/]lib[\\/]/.test(new Error().stack ?? '')
+      spies.push(vi.spyOn(globalThis, 'setTimeout').mockImplementation(((run: () => void, ms?: number, ...args: unknown[]) => setTimer(run, ms === CALL_CONNECTION_STEP_TIMEOUT_MS && !fromDriver() ? 150 : ms, ...args)) as never) as never)
       let answerLate = () => {}
       const outcomes: Array<[() => Promise<unknown>, string]> = [
         [async () => answer(`${SENTINEL}-second`), 'success'],
@@ -231,7 +235,7 @@ describeIfDatabase('call_connection rules on real tables', () => {
         }
         const execution = await fire(rule.id)
         executions.push(execution.id)
-        expect(verdicts(execution)).toEqual(['success', verdict])
+        expect(verdicts(execution)).toEqual(['success', 'success', verdict])
       }
       answerLate()
       await new Promise((resolve) => setTimer(resolve, 20))
@@ -243,7 +247,7 @@ describeIfDatabase('call_connection rules on real tables', () => {
     expect(logged.join('\n')).not.toContain(SENTINEL)
     expect(await registry.metrics()).not.toContain(SENTINEL)
     const { rows: jobs } = await q(`SELECT result FROM multitable_automation_jobs WHERE execution_id = ANY($1)`, [executions])
-    expect(jobs, 'one job row per step').toHaveLength(8)
+    expect(jobs, 'one job row per step').toHaveLength(12)
 
     const { rows: stepRows } = await q(`SELECT steps FROM multitable_automation_executions WHERE id = ANY($1)`, [executions])
     expect(stepRows).toHaveLength(4)
@@ -253,10 +257,27 @@ describeIfDatabase('call_connection rules on real tables', () => {
     expect(await holding(executions[0]), 'the search finds what is there').toContainEqual({ name: 'public.multitable_automation_executions' })
   })
 
+  const constraintDef = async () => String(((await q(`SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint WHERE conname = 'chk_automation_action_type'`)).rows[0] as { def: string }).def)
+
+  it('the transform migration refuses to be undone while a rule uses it', async () => {
+    const list = call('cfg_list')
+    const rule = await create([
+      { ...list, config: { ...list.config, stepKey: 'list' } },
+      { type: 'transform_records', config: { stepKey: 'shaped', source: { fromStep: 'list' }, mapping: { dialect: 'field_mappings_v1', fieldMappings: [{ sourceField: 'code', targetField: 'item' }] } } },
+    ])
+    await expect(db.transaction().execute((trx) => transformDown(trx as never))).rejects.toThrow('transform_records rules still exist')
+    expect(await constraintDef()).toContain('transform_records')
+    await q(`DELETE FROM automation_rules WHERE id = $1`, [rule.id])
+  })
+
   it('the migration admits the type, refuses to be undone while a rule uses it, and round-trips', async () => {
+    // The later migration of the same CHECK is undone first and redone last, as the migrator would.
+    await q(`DELETE FROM automation_rules WHERE sheet_id = $1`, [SHEET])
+    await db.transaction().execute((trx) => transformDown(trx as never))
+    expect(await constraintDef()).not.toContain('transform_records')
     const rule = await create([{ type: 'record_click', config: {} }, call('cfg_e')])
     await q(`DELETE FROM automation_rules WHERE sheet_id = $1 AND id <> $2`, [SHEET, rule.id])
-    const constraint = async () => String(((await q(`SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint WHERE conname = 'chk_automation_action_type'`)).rows[0] as { def: string }).def)
+    const constraint = constraintDef
     await expect(db.transaction().execute((trx) => down(trx as never))).rejects.toThrow('call_connection rules still exist')
     expect(await constraint(), 'the refused down changed nothing').toContain('call_connection')
     await q(`DELETE FROM automation_rules WHERE id = $1 OR (sheet_id = $2 AND action_type = 'call_connection')`, [rule.id, SHEET])
@@ -267,7 +288,9 @@ describeIfDatabase('call_connection rules on real tables', () => {
       expect(def).toContain('run_integration_job')
     } finally {
       await up(db as never)
+      await transformUp(db as never)
     }
     expect(await constraint()).toContain('call_connection')
+    expect(await constraint()).toContain('transform_records')
   })
 })

@@ -8,7 +8,7 @@ import {
 
 describe('run_integration_job automation action migration (R-69 1b-ii)', () => {
   it('keeps this migration in sync with the action types that existed at its point in history', () => {
-    const ADDED_BY_LATER_MIGRATIONS = new Set<string>(['call_connection'])
+    const ADDED_BY_LATER_MIGRATIONS = new Set<string>(['call_connection', 'transform_records'])
     for (const actionType of ALL_ACTION_TYPES) {
       if (ADDED_BY_LATER_MIGRATIONS.has(actionType)) continue
       expect(AUTOMATION_ACTION_TYPES_WITH_RUN_INTEGRATION_JOB).toContain(actionType)
