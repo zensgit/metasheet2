@@ -74,6 +74,7 @@ const port = {
   refuse: null as string | null,
   denyKeyedFor: null as string | null,
   share: undefined as unknown,
+  ownerId: undefined as string | undefined,
 }
 
 const call = (configId = 'cfg_list', extra: Record<string, unknown> = {}): Action => ({
@@ -176,7 +177,7 @@ beforeEach(() => {
   authority.unavailable = false
   authority.asked = []
   authority.owner = 'active'
-  Object.assign(port, { described: [], reads: 0, refuse: null, denyKeyedFor: null, share: undefined })
+  Object.assign(port, { described: [], reads: 0, refuse: null, denyKeyedFor: null, share: undefined, ownerId: undefined })
   registerConnectionCallPort('plugin-integration-core', {
     async describeRead({ context, operation, acceptShared }) {
       const user = context.user.id
@@ -189,7 +190,7 @@ beforeEach(() => {
         ok: true, systemId: 'sys_1', requiredKind: 'data-source:sql-readonly', workspaceId: 'ws_row',
         contentKey: `content-${operation.configId}`, mode: 'list_page', rowSource: 'adapter_records',
         requiredNamedInputs: operation.configId === 'cfg_keyed' ? ['key'] : [], columns: COLUMNS[operation.configId],
-        ...(port.share ? { share: port.share } : {}),
+        ...(port.share && port.ownerId !== user ? { share: port.share } : {}),
       }
     },
     async callRead() { port.reads += 1; return {} },
@@ -740,6 +741,18 @@ describe('where the action may stand', () => {
       expect(await retry()).toMatchObject({ status: 409, code: 'CALL_CONNECTION_RULE_NOT_RUNNABLE', message: expect.stringContaining('INTEGRATION_AUTOMATION_STEP_ON_ERROR_ENABLED') })
       h.seed(saved())
       expect(await retry()).toMatchObject({ execution: { id: 'axe_2' } })
+    })
+
+    it('a shared read in a branch needs the grant it was saved with, but only from the rule creator', async () => {
+      const h = makeService()
+      const connection = { systemId: 'sys_1', grantId: 'grant_1' }
+      h.seed({ ...saved({ connection }), enabled: false })
+      port.share = { grantId: 'grant_1', ownerId: COLLEAGUE }
+      port.ownerId = COLLEAGUE
+      await h.patch({ enabled: true }, COLLEAGUE)
+      h.seed({ ...saved({ connection }), enabled: false })
+      port.share = { grantId: 'grant_2', ownerId: COLLEAGUE }
+      expect(await refusal(h, h.patch({ enabled: true }, COLLEAGUE))).toMatch(/^CALL_CONNECTION_USER_UNAUTHORIZED: /)
     })
 
     it('a rule that stays off can be renamed by anyone who may edit it, like one with a top-level read', async () => {
