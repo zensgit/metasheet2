@@ -11,9 +11,17 @@
          is missing (presence = grant, CP-ALIGN). FAIL CLOSED: an answer that is not the PR-8 page shape is never
          "nothing to do" — it renders one state line and no confirm / review control. -->
     <div class="sp-plan__head">
-      <h3 class="sp-plan__title">{{ compactComparison && proposal
-        ? bi(`变更计划 · 已加载 ${proposal.recordCount} 行`, `Change plan · ${proposal.recordCount} rows loaded`)
-        : bi('变更计划与变更复核', 'Change plan and change review') }}</h3>
+      <div>
+        <h3 class="sp-plan__title">{{ displayState === 'ready' && !holdsMoved && proposal?.holdIds.length
+          ? bi(`${batchLabel || '本批'}变更确认`, `${batchLabel || 'Batch'} change confirmation`)
+          : bi('变更计划与变更复核', 'Change plan and change review') }}
+          <small v-if="displayState === 'ready' && !holdsMoved && proposal?.holdIds.length && queueStatus === 'pending_confirmation'"
+            class="sp-plan__status">{{ bi('待确认', 'Pending') }}</small>
+        </h3>
+        <p v-if="displayState === 'ready' && !holdsMoved && proposal?.holdIds.length" class="sp-plan__caption">
+          {{ projectNo }} · {{ bi(`本批 ${proposal.recordCount} 行`, `${proposal.recordCount} records in this plan`) }}
+        </p>
+      </div>
       <button
         type="button"
         class="sp-plan__button"
@@ -61,13 +69,6 @@
 
       <!-- a) 「变更计划」: the open content changes as ONE plan (design §10.3 (1)-(5); R-77 ③). -->
       <section v-if="proposal && proposal.holdIds.length > 0" v-show="!staleDispatchRead" id="stock-prep-change-plan-proposal" class="sp-plan__block" data-testid="stock-prep-refresh-change-plan-proposal">
-        <template v-if="!compactComparison">
-          <h4 class="sp-plan__subtitle">{{ bi('变更计划', 'Change plan') }}</h4>
-          <p class="sp-plan__lead" data-testid="stock-prep-refresh-change-plan-header">
-            {{ bi(`这次有 ${proposal.holdIds.length} 项内容变化,合起来是一份变更计划(共 ${proposal.recordCount} 行)。`, `${proposal.holdIds.length} content change(s) form one change plan (${proposal.recordCount} row(s)).`) }}
-          </p>
-          <p class="sp-plan__note" data-testid="stock-prep-refresh-change-plan-scope">{{ bi(scopeText.zh, scopeText.en) }}</p>
-        </template>
         <p v-if="proposal.blocked !== null" class="sp-plan__warning" data-testid="stock-prep-refresh-change-plan-blocked" :data-blocked-token="proposal.blocked">
           {{ bi('现在不能确认这份变更计划:', 'This change plan cannot be confirmed right now: ') }}{{ wordsOr(blockedWords(proposal.blocked), bi('原因未识别', 'the reason is not recognised')) }}。
         </p>
@@ -86,27 +87,13 @@
           </template>
         </p>
 
-        <StockPreparationOrderDisposition
-          v-if="api.materialRules && dispositionRows.length && rulesBinding?.status === 'active'"
-          :api="api.materialRules"
-          :binding="rulesBinding"
-          :blocked="planBusy || queueBusy"
-          :rows="dispositionRows"
-          :level-filter="levelFilter"
-          :is-zh="locale === 'zh-CN'"
-          @update:level-filter="levelFilter = $event"
-          @preview="preview = $event"
-          @reread="emit('reread')"
-          @saving="setRulesSaving"
+        <StockPreparationReceiptRules
+          v-if="receiptRules && preview" :receipt="receiptRules" :is-zh="locale === 'zh-CN'"
+          :levels="suggestions.map(item => item.level)" :disabled="busy || !!queueBusy"
+          v-model:filter="levelFilter"
         />
-        <p v-else-if="api.materialRules && dispositionRows.length && rulesBinding?.status === 'archived'" class="sp-plan__note" role="status">
-          {{ bi('项目表已归档。请核对原始变化，处置建议和数量试算已停用。', 'The sheet is archived. Review the original changes. Suggestions and quantity trials are unavailable.') }}
-        </p>
-        <p v-else-if="api.materialRules && dispositionRows.length" class="sp-plan__note" role="status">
-          {{ bi('无法核实本批明细对应的项目表，请人工核对。', 'The project sheet for these changes could not be verified. Review them manually.') }}
-        </p>
-        <p v-else-if="draftSuspended" class="sp-plan__note" role="status">
-          {{ bi('本页没有待确认明细。返回有明细的页面后，将重新核对处置方案草稿。', 'No proposal rows on this page. Return to the proposal to recheck your draft.') }}
+        <p v-else-if="receiptAware && livePreview" class="sp-plan__note" data-testid="stock-prep-receipt-rules-unavailable">
+          {{ bi('本批接收时的规则无法核实，请人工核对。', 'The rules in effect at receipt could not be verified. Review this batch manually.') }}
         </p>
         <p v-if="dispositionReviewRequired" class="sp-plan__note" role="status" data-testid="stock-prep-material-rules-review-required">
           {{ bi('字段处置方式已变化，请重新核对并确认。', 'Field dispositions changed. Review the changes and confirm again.') }}
@@ -161,13 +148,10 @@
           <table class="sp-plan__table" data-testid="stock-prep-refresh-change-plan-records">
             <thead>
               <tr>
-                <th>{{ bi('记录', 'Record') }}</th>
-                <th>{{ bi('位置', 'Position') }}</th>
-                <th>{{ bi('字段', 'Field') }}</th>
-                <th>{{ bi('原来', 'Before') }}</th>
-                <th>{{ bi('改为', 'After') }}</th>
-                <th v-if="api.materialRules">{{ bi('处置建议', 'Suggestion') }}</th>
-                <th>{{ bi('人工已填', 'Human entries') }}</th>
+                <th scope="col">{{ bi('物料 / 图号', 'Material / drawing') }}</th>
+                <th scope="col">{{ bi('原记录 → 本批 PLM', 'Original → incoming PLM') }}</th>
+                <th scope="col">{{ bi('处理方式', 'Treatment') }}</th>
+                <th scope="col">{{ bi('处理结果', 'Result') }}</th>
               </tr>
             </thead>
             <tbody>
@@ -180,7 +164,63 @@
                     :aria-label="bi(`第 ${row.number} 行 · ${row.secondary}`, `Record ${row.number} · ${row.secondary}`)"
                     @click="toggleFields(row.number)"
                   >{{ row.secondary }}</button>
-                  <slot v-if="row.hold" name="record-action" :hold="row.hold" :number="row.number" :disabled="busy || queueBusy" />
+                  <span v-if="row.position !== '—'" class="sp-plan__hint">{{ row.position }}</span>
+                  <span v-if="row.human !== '—'" class="sp-plan__hint">{{ row.human }}</span>
+                </td>
+                <td class="record-change">
+                  <div class="record-field">
+                    {{ row.field }}<code v-if="row.fieldId" class="sp-plan__token" data-testid="stock-prep-refresh-field-id">{{ row.fieldId }}</code>
+                    <span
+                      v-if="row.fieldLevel" class="sp-plan__field-level" data-testid="stock-prep-field-level" :data-level="row.fieldLevel"
+                    >{{ levelWords(row.fieldLevel) }}</span>
+                  </div>
+                  <span class="record-value" :data-label="bi('原来', 'Before')">{{ row.before }}</span>
+                  <span class="sp-plan__arrow" aria-hidden="true"> → </span>
+                  <span class="record-value" :data-label="bi('改为', 'After')">
+                  {{ row.after }}
+                  <span v-if="row.spacingChanged" class="sp-plan__hint" data-testid="stock-prep-invisible-change">
+                    {{ bi('空白或不可见字符有变化，请核对原始值。', 'Spaces or invisible characters changed. Check the original values.') }}
+                  </span>
+                  <strong v-if="row.delta" class="sp-plan__delta" :class="{ 'sp-plan__delta--minus': row.delta.startsWith('-') }">
+                    {{ row.showOriginalRowDelta ? bi('原行差', 'Original row change') : bi('总量差', 'Total change') }} {{ row.delta }}
+                  </strong>
+                  <button
+                    v-if="row.delta && trialReviews[row.number - 1]?.seed"
+                    type="button" class="sp-plan__link sp-plan__trial-toggle"
+                    data-testid="stock-prep-quantity-trial-toggle" :disabled="busy || queueBusy"
+                    :aria-expanded="trialNumber === row.number"
+                    @click="toggleTrial(row.number, $event)"
+                  >{{ trialNumber === row.number ? bi('收起试算', 'Hide trial') : bi('按批试算', 'Compare batches') }}</button>
+                  <span
+                    v-else-if="row.delta && trialReviews[row.number - 1]?.reason === 'otherFields'"
+                    class="sp-plan__hint" data-testid="stock-prep-quantity-trial-manual"
+                  >{{ bi('其他物料信息也有变化，无法按批试算，请人工核对。', 'Other material details also changed. Review manually before comparing quantities.') }}</span>
+                  </span>
+                </td>
+                <td v-if="row.span" class="record-treatment" :rowspan="row.span">
+                  <div class="sp-plan__choices">
+                    <button v-if="canPreviewOriginal(row)" type="button" class="sp-plan__choice"
+                      data-testid="stock-prep-preview-original" :aria-pressed="originalPreview === row.number"
+                      :disabled="busy || queueBusy" @click="inspectOriginal(row.number)"
+                    >{{ bi('改原行', 'Update original') }}</button>
+                    <button
+                      v-if="row.dispatch" type="button" class="sp-plan__choice"
+                      data-testid="stock-prep-selected-dispatch-open" :disabled="busy || queueBusy"
+                      :aria-expanded="dispatchHoldId === row.dispatch.holdId"
+                      :aria-label="row.dispatch.quantityCovered ? bi(`查看第 ${row.number} 行数量依据`, `View quantity basis for record ${row.number}`)
+                        : row.dispatch.reductionOnly
+                        ? bi(`复核第 ${row.number} 行减量`, `Review reduction for record ${row.number}`)
+                        : bi(`下发第 ${row.number} 行`, `Dispatch record ${row.number}`)"
+                      @click="openDispatch(row.dispatch.holdId, $event)"
+                    >{{ row.dispatch.quantityCovered ? bi('查看数量依据', 'View quantity basis')
+                      : row.dispatch.reductionOnly ? bi('减量复核', 'Review reduction')
+                      : row.dispatch.reductions.length ? bi('下发选项', 'Dispatch options')
+                      : row.dispatch.canAppend ? bi('新增行', 'Add row') : bi('核对选项', 'Review options') }}</button>
+                    <slot v-if="row.hold" name="record-action" :hold="row.hold" :number="row.number" :disabled="busy || queueBusy" />
+                  </div>
+                  <span v-if="originalPreview === row.number" class="sp-plan__hint">
+                    {{ bi('仅预览本行。确认并执行整份计划后写入。', 'Previewing this row. It is written when the whole plan is confirmed and executed.') }}
+                  </span>
                   <span v-if="row.requiresJointReview" class="sp-plan__hint" data-testid="stock-prep-selected-linked-hold">
                     {{ bi('与其他物料关联，需一起核对。', 'Review this material together with its related items.') }}
                   </span>
@@ -203,57 +243,24 @@
                   <ul v-if="row.dispatch?.reductions.length" class="sp-plan__reduction-summary" data-testid="stock-prep-selected-reduction-summary">
                     <li v-for="review in row.dispatch.reductions" :key="review.id">{{ review.summary }}</li>
                   </ul>
-                  <button
-                    v-if="row.dispatch" type="button" class="sp-plan__link sp-plan__secondary"
-                    data-testid="stock-prep-selected-dispatch-open" :disabled="busy || queueBusy"
-                    :aria-expanded="dispatchHoldId === row.dispatch.holdId"
-                    :aria-label="row.dispatch.quantityCovered ? bi(`查看第 ${row.number} 行数量依据`, `View quantity basis for record ${row.number}`)
-                      : row.dispatch.reductionOnly
-                      ? bi(`复核第 ${row.number} 行减量`, `Review reduction for record ${row.number}`)
-                      : bi(`下发第 ${row.number} 行`, `Dispatch record ${row.number}`)"
-                    @click="openDispatch(row.dispatch.holdId, $event)"
-                  >{{ row.dispatch.quantityCovered ? bi('查看数量依据', 'View quantity basis')
-                    : row.dispatch.reductionOnly ? bi('减量复核', 'Review reduction') : bi('下发选项', 'Dispatch options') }}</button>
                 </td>
-                <td v-if="row.span" class="record-meta" :class="{ empty: row.position === '—' }" :rowspan="row.span">{{ row.position }}</td>
-                <td class="record-field">
-                  {{ row.field }}<code v-if="row.fieldId" class="sp-plan__token" data-testid="stock-prep-refresh-field-id">{{ row.fieldId }}</code>
-                  <span
-                    v-if="row.fieldLevel" class="sp-plan__field-level" data-testid="stock-prep-field-level" :data-level="row.fieldLevel"
-                  >{{ levelWords(row.fieldLevel) }}</span>
+                <td v-if="row.span" class="record-result" :rowspan="row.span" :data-testid="api.materialRules ? 'stock-prep-material-suggestion' : undefined">
+                  <strong class="sp-plan__result-label">{{ projectionSummary.get(row.number) }}</strong>
+                  <span v-if="actionHints.get(row.number)" class="sp-plan__hint" data-testid="stock-prep-rule-advice">{{ actionHints.get(row.number) }}</span>
+                  <div v-if="api.materialRules" class="record-advice">
+                    <span class="sp-plan__level" :data-level="row.level">{{ row.suggestion }}</span>
+                    <span v-if="row.reason" class="sp-plan__hint" data-testid="stock-prep-material-reason">{{ row.reason }}</span>
+                    <span class="sp-plan__hint">{{ bi(`第 ${row.number} 行`, `Record ${row.number}`) }}</span>
+                  </div>
                 </td>
-                <td class="record-value" :data-label="bi('原来', 'Before')">{{ row.before }}</td>
-                <td class="record-value" :data-label="bi('改为', 'After')">
-                  {{ row.after }}
-                  <span v-if="row.spacingChanged" class="sp-plan__hint" data-testid="stock-prep-invisible-change">
-                    {{ bi('空白或不可见字符有变化，请核对原始值。', 'Spaces or invisible characters changed. Check the original values.') }}
-                  </span>
-                  <strong v-if="row.delta" class="sp-plan__delta" :class="{ 'sp-plan__delta--minus': row.delta.startsWith('-') }">
-                    {{ row.showOriginalRowDelta ? bi('原行差', 'Original row change') : bi('总量差', 'Total change') }} {{ row.delta }}
-                  </strong>
-                  <button
-                    v-if="row.delta && trialReviews[row.number - 1]?.seed"
-                    type="button" class="sp-plan__link sp-plan__trial-toggle"
-                    data-testid="stock-prep-quantity-trial-toggle" :disabled="busy || queueBusy"
-                    :aria-expanded="trialNumber === row.number"
-                    @click="toggleTrial(row.number, $event)"
-                  >{{ trialNumber === row.number ? bi('收起试算', 'Hide trial') : bi('按批试算', 'Compare batches') }}</button>
-                  <span
-                    v-else-if="row.delta && trialReviews[row.number - 1]?.reason === 'otherFields'"
-                    class="sp-plan__hint" data-testid="stock-prep-quantity-trial-manual"
-                  >{{ bi('其他物料信息也有变化，无法按批试算，请人工核对。', 'Other material details also changed. Review manually before comparing quantities.') }}</span>
-                </td>
-                <td v-if="api.materialRules && row.span" class="record-advice" :rowspan="row.span" data-testid="stock-prep-material-suggestion">
-                  <span class="sp-plan__level" :data-level="row.level">{{ row.suggestion }}</span>
-                  <span v-if="row.reason" class="sp-plan__hint" data-testid="stock-prep-material-reason">{{ row.reason }}</span>
-                  <span class="sp-plan__hint">{{ bi(`第 ${row.number} 行`, `Record ${row.number}`) }}</span>
-                </td>
-                <td v-if="row.span" class="record-meta" :class="{ empty: row.human === '—' }" :data-label="bi('人工已填', 'Human entries')" :rowspan="row.span">{{ row.human }}</td>
               </tr>
             </tbody>
           </table>
         </div>
         <p v-else class="sp-plan__hint">{{ bi('这一页没有这份计划的行。', 'This page has no rows of this plan.') }}</p>
+        <StockPreparationPlanSheetPreview
+          v-if="sheetPreview.length" :rows="sheetPreview" :is-zh="locale === 'zh-CN'" :project-no="projectNo"
+        />
         <fieldset
           v-if="dispatchOffer" ref="dispatchRegion" class="sp-plan__trial" tabindex="-1"
           data-testid="stock-prep-selected-dispatch" :disabled="busy || queueBusy" @keydown.esc.stop="closeDispatch"
@@ -472,7 +479,10 @@
           {{ bi('本项目不是试点,不能在这里确认沿用。', 'This project is not a pilot, so a relationship cannot be confirmed here.') }}
         </p>
 
-        <p v-if="compactComparison" class="sp-plan__note" data-testid="stock-prep-refresh-change-plan-scope">{{ bi(scopeText.zh, scopeText.en) }}</p>
+        <p v-if="!compactComparison" class="sp-plan__lead" data-testid="stock-prep-refresh-change-plan-header">
+          {{ bi(`这次有 ${proposal.holdIds.length} 项内容变化,合起来是一份变更计划(共 ${proposal.recordCount} 行)。`, `${proposal.holdIds.length} content change(s) form one change plan (${proposal.recordCount} row(s)).`) }}
+        </p>
+        <p class="sp-plan__note" data-testid="stock-prep-refresh-change-plan-scope">{{ bi(scopeText.zh, scopeText.en) }}</p>
         <p v-if="deferredPlan.count || deferredPlan.unknown" class="sp-plan__warning" role="status" data-testid="stock-prep-refresh-deferred-plan-note">
           <template v-if="allDeferred">
             {{ bi(`本计划共 ${deferredPlan.count} 项已暂缓。可等下次拉取再核对。未解决的同一项仍会显示，内容改变后需重新核对。确认整份计划会一并确认这些项。`,
@@ -512,6 +522,35 @@
           v-else-if="foldedCount" type="button" class="sp-plan__link sp-plan__return"
           data-testid="stock-prep-fields-return" :disabled="busy || queueBusy" @click="showAllRecords"
         >{{ bi('展开全部字段并返回对照', 'Expand all fields and return to the comparison') }}</button>
+        <component
+          :is="receiptAware ? 'details' : 'div'"
+          v-if="api.materialRules && dispositionRows.length && rulesBinding?.status === 'active'"
+          class="sp-plan__order-rules"
+        >
+          <summary v-if="receiptAware">{{ bi('查看或修改后续批次规则', 'Review rules for future batches') }}</summary>
+          <StockPreparationOrderDisposition
+            :api="api.materialRules"
+            :binding="rulesBinding"
+            :settings-only="receiptAware"
+            :blocked="planBusy || queueBusy"
+            :rows="dispositionRows"
+            :level-filter="levelFilter"
+            :is-zh="locale === 'zh-CN'"
+            @update:level-filter="levelFilter = $event"
+            @preview="livePreview = $event"
+            @reread="emit('reread')"
+            @saving="setRulesSaving"
+          />
+        </component>
+        <p v-else-if="api.materialRules && dispositionRows.length && rulesBinding?.status === 'archived'" class="sp-plan__note" role="status">
+          {{ bi('项目表已归档。请核对原始变化，处置建议和数量试算已停用。', 'The sheet is archived. Review the original changes. Suggestions and quantity trials are unavailable.') }}
+        </p>
+        <p v-else-if="api.materialRules && dispositionRows.length" class="sp-plan__note" role="status">
+          {{ bi('无法核实本批明细对应的项目表，请人工核对。', 'The project sheet for these changes could not be verified. Review them manually.') }}
+        </p>
+        <p v-else-if="draftSuspended" class="sp-plan__note" role="status">
+          {{ bi('本页没有待确认明细。返回有明细的页面后，将重新核对处置方案草稿。', 'No proposal rows on this page. Return to the proposal to recheck your draft.') }}
+        </p>
       </section>
 
       <!-- b) During execution and recovery the plan can still be confirmed. -->
@@ -667,11 +706,14 @@
 import { computed, inject, nextTick, onBeforeUnmount, provide, reactive, ref, watch } from 'vue'
 import { createRuleDraftSession, ruleDraftKey, rulesAccessLost } from './materialRulesDraft'
 import { refreshReadRefusal, type RefreshReadRefusal } from '../../../services/integration/stockPreparation/refreshReadAccess'
+import StockPreparationPlanSheetPreview, { type SheetPreviewRow } from './StockPreparationPlanSheetPreview.vue'
 import StockPreparationPlanRecordKey from './StockPreparationPlanRecordKey.vue'
 import StockPreparationPlanTimeline from './StockPreparationPlanTimeline.vue'
 import StockPreparationExecutionConfirmation from './StockPreparationExecutionConfirmation.vue'
 import { useLocale } from '../../../composables/useLocale'
 import StockPreparationOrderDisposition from './StockPreparationOrderDisposition.vue'
+import StockPreparationReceiptRules from './StockPreparationReceiptRules.vue'
+import { choiceNames, preferenceDifferences, suggestedActions } from '../../../services/integration/stockPreparation/materialRuleOptions'
 import {
   configuredLevel, dispositionChangeTypes, evaluateDisposition, type DispositionLevel, type DispositionPlan,
 } from '../../../services/integration/stockPreparation/materialDisposition'
@@ -713,6 +755,7 @@ import {
   changePlanReceiptProgress,
   changeReviewGap,
   materialRulesBindingFor,
+  receiptRulesFor,
   planRecordCaption,
   proposalPageIds,
   proposalReadingKey,
@@ -749,6 +792,8 @@ const props = withDefaults(
   defineProps<{
     projectNo: string
     api: StockPrepRefreshQueueApi
+    /** Optional operator-facing label from the batch that owns this plan. */
+    batchLabel?: string
     retainReductionCheck?: (check: PendingReductionCheck) => void
     /** The page's ONE read receipt (the holds pages and the plan pages thread the same id). */
     receipt?: StockPrepRefreshReceipt | null
@@ -957,9 +1002,16 @@ function clearChoices(): void {
   readingSheet = null
 }
 
-const preview = ref<DispositionPlan | null>(null)
+const livePreview = ref<DispositionPlan | null>(null)
+const receiptAware = computed(() => !!props.api.materialRules && page.value?.materialRulesAtReceipt !== undefined)
+const receiptRules = computed(() => receiptRulesFor(page.value, props.projectNo.trim()))
+const preview = computed(() => {
+  if (!livePreview.value || !props.api.materialRules || rulesBinding.value?.status !== 'active') return null
+  return receiptAware.value ? receiptRules.value?.active ?? null : livePreview.value
+})
 watch(preview, (current, previous) => {
-  if (current && previous && dispositionChangeTypes.every(type => configuredLevel(current, type) === configuredLevel(previous, type))) return
+  if (current && previous && !preferenceDifferences(current, previous).length
+    && dispositionChangeTypes.every(type => configuredLevel(current, type) === configuredLevel(previous, type))) return
   if (!planAck.value && !planTypedNo.value && !dispatchChoice.value && !dispatchTypedNo.value && !reductionChoice.value) return
   dispositionReviewRequired.value = true
   planAck.value = false
@@ -982,12 +1034,12 @@ function showAllRecords() {
 }
 watch(rulesBinding, (binding, previous) => {
   if (binding?.status !== 'active' || !previous || binding.targetId !== previous.targetId || binding.sheetId !== previous.sheetId
-    || binding.projectNo !== previous.projectNo) preview.value = null
+    || binding.projectNo !== previous.projectNo) livePreview.value = null
 }, { flush: 'sync' })
 function clearValues(): void {
   reductionNeedsRefresh.value = false
   staleDispatchRead.value = false
-  preview.value = null
+  livePreview.value = null
   page.value = null
   cursor.value = 0
   digestMoved.value = false
@@ -1719,6 +1771,7 @@ interface ProposalRow {
   dispatch?: {
     holdId: string
     reductionOnly: boolean
+    canAppend: boolean
     quantityCovered: boolean
     specificationReview: boolean
     multipleQuantityBases: ReturnType<typeof multipleQuantityBasesFor>
@@ -1757,7 +1810,7 @@ const proposalRows = computed<ProposalRow[]>(() => {
     const requiresJointReview = typeof record.recordId === 'string' && dispatchAdvice.value.linkedRecords.has(record.recordId)
     const offer = typeof record.recordId === 'string' ? dispatchOffers.value.get(record.recordId) : undefined
     const dispatch = offer && {
-      holdId: offer.holdId, reductionOnly: offer.reductionOnly, quantityCovered: dispatchQuantityCovered(offer),
+      holdId: offer.holdId, reductionOnly: offer.reductionOnly, canAppend: offer.choices.some(choice => choice.mode === 'independent' || !choice.unavailable), quantityCovered: dispatchQuantityCovered(offer),
       specificationReview: equalDemandWithChangedSpecification(offer, record),
       multipleQuantityBases: multipleQuantityBasesFor(offer, record),
       reductions: reductionReviewsFor(offer.choices),
@@ -1802,6 +1855,162 @@ const proposalRows = computed<ProposalRow[]>(() => {
     }
   }
   return rows
+})
+
+// Recommendations explain an available choice. They cannot select it, expand the
+// server's permitted operations or substitute a row delta for a verified demand.
+const actionHints = computed(() => {
+  const hints = new Map<number, string>()
+  const plan = preview.value
+  if (!plan || !receiptRules.value || !proposalComplete.value || holdsMoved.value || dispatchProblem.value
+    || props.deferredOnly || props.queueStatus !== 'pending_confirmation') return hints
+  const actions = { ...suggestedActions(plan.preset), ...plan.actions }
+  const localeIndex = locale.value === 'zh-CN' ? 0 : 1
+  for (const row of proposalRows.value) {
+    if (!row.span || !row.hold || row.hold.previouslyKept || row.hold.reviewAfterDeferral || row.requiresJointReview
+      || row.dispatch?.quantityCovered || row.dispatch?.multipleQuantityBases.length || row.dispatch?.specificationReview
+      || row.dispatch?.reductionOnly || row.dispatch?.reductions.length || row.spacingChanged) continue
+    const assessment = assessments.value[row.number - 1]
+    if (!assessment || assessment.guard || assessment.row.changeTypes.length !== 1) continue
+    const record = proposal.value?.records[row.number - 1]
+    if (!record || typeof record.recordId !== 'string' || !record.recordId) continue
+    const type = assessment.row.changeTypes[0]
+    const seed = type === 'quantity_changed' ? assessQuantityTrial(record)?.seed : null
+    const action = seed ? (seed.after > seed.before ? actions.quantity_increase : actions.quantity_decrease)
+      : type === 'spec_changed' || type === 'material_changed' ? actions[type] : null
+    if (!action) continue
+    const text = choiceNames[action][localeIndex]
+    const offer = dispatchOffers.value.get(record.recordId)
+    if (offer && offer.choices.filter(choice => choice.mode === 'supplement').length > 1) continue
+    if (action === 'choose') hints.set(row.number, text)
+    else if (action === 'update' && canPreviewOriginal(row)) hints.set(row.number, text)
+    else if (offer && offer.holdId === row.hold.id && (!seed || (seed.after > seed.before && seed.after === offer.sourceQuantity))) {
+      const choice = offer.choices.find(item => item.mode === action)
+      if (!choice || (choice.mode === 'supplement' && (!seed || choice.unavailable || choice.basis !== seed.before
+        || choice.appendQuantity !== seed.after - seed.before))) continue
+      hints.set(row.number, text + ' +' + choice.appendQuantity)
+    }
+  }
+  return hints
+})
+
+// Project the current page only. A PLM difference is never proof of an executable reduction.
+const originalPreview = ref<number | null>(null)
+watch([proposal, planBusy, holdsMoved, dispatchHoldId, levelFilter, dispositionReviewRequired, () => props.generation,
+  () => props.deferredOnly, () => deferredPlan.value.key], () => { originalPreview.value = null }, { flush: 'sync' })
+
+function canPreviewOriginal(row: ProposalRow): boolean {
+  const record = proposal.value?.records[row.number - 1]
+  const gap = confirmGap.value
+  if (!record?.fields || !row.hold || row.hold.reviewAfterDeferral || props.queueStatus !== 'pending_confirmation'
+    || page.value?.refresh?.readable !== true || page.value.refresh.status !== 'pending_confirmation'
+    || rulesBinding.value?.status !== 'active' || dispatchProblem.value
+    || (gap !== null && gap !== 'ack' && gap !== 'typed')
+    || !proposalComplete.value || holdsMoved.value || proposal.value?.blocked !== null
+    || assessments.value[row.number - 1]?.guard !== null || row.requiresJointReview || row.hold?.previouslyKept
+    || row.dispatch?.reductionOnly || row.dispatch?.reductions.length || row.dispatch?.specificationReview
+    || row.dispatch?.quantityCovered || row.dispatch?.multipleQuantityBases.length) return false
+  return Object.entries(record.fields).every(([key, change]) => {
+    if (!change || typeof change !== 'object' || !('before' in change) || !('after' in change)
+      || ('reviewOnly' in change && change.reviewOnly === true)) return false
+    if (key === 'totalQuantity' || key === 'rawQuantity') {
+      return typeof change.before === 'number' && typeof change.after === 'number' && change.after >= change.before
+    }
+    // A sole verified specification change follows the whole-plan preview path.
+    if (key === 'componentSpec') return proposalRows.value.length === 1 && !row.spacingChanged
+      && row.hold?.previouslyKept === false && !dispatchOffers.value.size
+      && errorReason.value !== STOCK_PREP_PROTECTED_SPEC_CHANGE_REASON
+    return key === 'componentName' || key === 'sourceVersion'
+  })
+}
+function inspectOriginal(number: number) {
+  if (busy.value || props.queueBusy) return
+  if (dispatchHoldId.value) resetDispatch()
+  originalPreview.value = originalPreview.value === number ? null : number
+}
+
+const sheetPreview = computed<SheetPreviewRow[]>(() => {
+  if (displayState.value !== 'ready' || holdsMoved.value || props.deferredOnly || staleDispatchRead.value) return []
+  const groups = new Map<number, ProposalRow[]>()
+  for (const row of proposalRows.value) {
+    const group = groups.get(row.number)
+    if (group) group.push(row)
+    else groups.set(row.number, [row])
+  }
+  const candidate = !dispatchCovered.value && selectedDispatchChoice.value
+  const append = candidate && (candidate.mode === 'independent' || !candidate.unavailable) ? candidate : null
+  const preflight = reductionVerified.value && reductionBody.value
+    ? reductionReviews.value.find(review => review.id === reductionChoice.value)?.preflight : null
+  const visibleIds = new Set([...groups.keys()].map(number => proposal.value?.records[number - 1]?.recordId))
+  const projected: SheetPreviewRow[] = []
+  for (const [number, fields] of groups) {
+    const row = fields[0]
+    const quantity = fields.find(field => field.key === 'totalQuantity')
+    const selected = !!row.dispatch && row.dispatch.holdId === dispatchHoldId.value
+    const details = (after: boolean) => fields
+      .filter(field => ['componentSpec', 'material', 'rawQuantity', 'componentName', 'sourceVersion'].includes(field.key))
+      .map(field => field.field + ' · ' + (after ? field.after : field.before))
+    const base: SheetPreviewRow = {
+      number, key: String(number), material: row.record, details: details(false), before: quantity?.before ?? '—',
+      label: bi('待确认', 'Pending'), quantity: quantity?.before ?? '—',
+      note: bi('保留原记录', 'Keep original record'), tone: 'base',
+    }
+    const recordId = proposal.value?.records[number - 1]?.recordId
+    const allocations = preflight?.rows.flatMap((entry, index) =>
+      entry.recordId === recordId || (selected && !visibleIds.has(entry.recordId)) ? [{ entry, index }] : [])
+    if (allocations?.length) {
+      for (const { entry, index } of allocations) {
+        projected.push({ ...base, key: number + '-reduce-' + index, before: String(entry.quantity),
+          material: entry.recordId === recordId ? row.record : bi('关联备料记录', 'Related preparation record'),
+          details: [entry.model], label: bi('减量预检', 'Reduction preflight'),
+          quantity: String(entry.quantity - Number(reductionAmounts.value[index])),
+          note: bi('预检已通过，仍需单独确认扣减', 'Preflight passed. Applying the reduction requires separate confirmation.'), tone: 'review' })
+      }
+      continue
+    }
+    if (selected && append) {
+      projected.push({ ...base, label: bi('保留原行', 'Keep original') },
+        { ...base, key: number + '-append', before: '—',
+          details: append.mode === 'supplement' && append.modelChange ? [append.modelChange.receivedModel] : [],
+          label: bi('新增行', 'Add row'), quantity: String(append.appendQuantity),
+          note: append.mode === 'independent' ? bi('另建独立需求', 'Separate demand') : bi('按所选基准补差', 'Supplement to the selected baseline'), tone: 'append' })
+      continue
+    }
+    if (row.hold?.previouslyKept) {
+      base.tone = 'defer'
+      base.label = bi('暂缓', 'Deferred')
+      base.note = planAck.value && !dispatchHoldId.value
+        ? bi('整份计划确认时包含本项', 'Included when confirming the whole plan')
+        : bi('已暂缓，原行未改', 'Deferred. Original row unchanged.')
+    } else if (append && row.hold && row.hold.id !== dispatchHoldId.value) {
+      base.tone = 'defer'
+      base.label = bi('预计暂缓', 'Proposed deferral')
+      base.note = bi('下发所选行后，本项继续暂缓', 'This item stays deferred when the selected row is dispatched')
+    } else if (!dispatchHoldId.value && (originalPreview.value === number || planAck.value) && canPreviewOriginal(row)) {
+      base.tone = 'update'
+      base.label = bi('改原行', 'Update original')
+      base.quantity = quantity?.after ?? '—'
+      base.details = details(true)
+      base.note = bi('整份计划确认并执行后更新', 'Updated after the full plan is confirmed and executed')
+    } else if (assessments.value[number - 1]?.guard || row.requiresJointReview || row.dispatch?.specificationReview
+      || row.dispatch?.multipleQuantityBases.length || row.dispatch?.reductionOnly || row.dispatch?.reductions.length
+      || quantity?.delta?.startsWith('-')) {
+      base.tone = 'review'
+      base.label = bi('待人工核对', 'Review required')
+      base.note = bi('保留原行，待核对后处理', 'Keep original pending review')
+    }
+    projected.push(base)
+  }
+  return projected
+})
+const projectionSummary = computed(() => {
+  const summaries = new Map<number, string>()
+  for (const row of sheetPreview.value) {
+    const quantities = row.tone === 'append' ? ' +' + row.quantity
+      : row.tone === 'update' && row.before !== row.quantity ? ' · ' + row.before + ' → ' + row.quantity : ''
+    summaries.set(row.number, row.label + quantities)
+  }
+  return summaries
 })
 
 // Only a complete one-to-one comparison has an actual inline deferral action.
@@ -1958,7 +2167,7 @@ async function confirmPlan(): Promise<void> {
   if (ok) {
     // A failed holds reload must not capture the draft the operator just discarded.
     drafts.revoke()
-    preview.value = null
+    livePreview.value = null
     // C11: nothing of the confirm carries over to the review — the review's typed field and conclusion start empty.
     clearChoices()
     emit('decided', 'plan_confirmed')
@@ -2021,7 +2230,7 @@ async function dispatchSelected(): Promise<void> {
   })
   if (ok && outcome) {
     drafts.revoke()
-    preview.value = null
+    livePreview.value = null
     clearChoices()
     emit('dispatched', outcome, binding?.status === 'active' ? binding : null)
   }
@@ -2073,6 +2282,34 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
+.sp-plan {
+  --ms-border-1: var(--ms-border-light, #e3e9f1);
+  box-sizing: border-box;
+  background: var(--ms-bg-card);
+}
+.sp-plan__status {
+  align-self: center; border-radius: 5px; padding: 2px 7px; font-size: 12px; font-weight: 550;
+  color: var(--ms-text-1); background: color-mix(in srgb, #db8e27 19%, var(--ms-bg-card));
+}
+.sp-plan > .sp-plan__head > .sp-plan__button {
+  color: var(--sp-accent, var(--ms-color-primary)); border: 1px solid var(--ms-border-1);
+  border-radius: 5px; background: var(--ms-bg-card); padding: 5px 10px;
+}
+.sp-plan > .sp-plan__head { justify-content: space-between; }
+.sp-plan .sp-plan__title { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 20px; line-height: 1.35; }
+.sp-plan__caption { margin: 4px 0 0; color: var(--ms-text-2); font-size: 13px; }
+.sp-plan__choices { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
+.sp-plan__choices .sp-plan__choice, .sp-plan__choices :deep(.sp-refresh__inline-keep) {
+  margin: 0; padding: 4px 8px; border: 1px solid var(--ms-border-1, #e3e9f1); border-radius: 5px;
+  color: var(--ms-text-1); background: var(--ms-bg-card); font: inherit; font-weight: 500; line-height: 1.4; cursor: pointer;
+}
+.sp-plan__choices button:is([aria-pressed="true"], [aria-expanded="true"]) {
+  color: var(--sp-accent, var(--ms-color-primary)); border-color: currentColor; background: var(--sp-selected, var(--ms-bg-page));
+}
+.sp-plan__choices button:disabled { color: var(--ms-text-2); cursor: default; }
+.sp-plan__result-label { color: var(--ms-text-1); display: block; font-weight: 600; }
+.sp-plan__arrow, .record-field { color: var(--ms-text-2); }
+.record-field { margin-bottom: 3px; font-size: 12px; }
 .sp-plan__restored {
   padding: 10px 12px; border-inline-start: 3px solid var(--ms-color-warning, #a75309);
   background: var(--ms-bg-page); overflow-wrap: anywhere; font-size: 13px; line-height: 1.6;
@@ -2103,7 +2340,15 @@ onBeforeUnmount(() => {
   container: sp-materials / inline-size;
   overflow-x: auto; min-width: 0; border: 1px solid var(--ms-border-1); border-radius: 8px;
 }
-.sp-plan__comparison .sp-plan__table { width: 100%; min-width: 640px; font-size: 13px; }
+.sp-plan__comparison .sp-plan__table { width: 100%; min-width: 640px; font-size: 14px; }
+.sp-plan__comparison .record-value:last-child { font-weight: 600; }
+@container sp-materials (min-width: 900px) {
+  .sp-plan__comparison .sp-plan__table :is(th, td) { padding: 14px 16px; }
+  .sp-plan__comparison thead th:nth-child(1) { width: 23%; }
+  .sp-plan__comparison thead th:nth-child(2) { width: 30%; }
+  .sp-plan__comparison thead th:nth-child(3) { width: 30%; }
+  .sp-plan__comparison .record-title, .sp-plan__comparison .record-value { font-size: 16px; }
+}
 .sp-plan__comparison .sp-plan__table :is(th, td) {
   padding: 9px 12px; border: 0; border-bottom: 1px solid var(--ms-border-1); overflow-wrap: anywhere;
 }
@@ -2130,8 +2375,8 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   gap: var(--ms-space-3);
-  border-top: 1px solid var(--ms-border-1, currentColor);
-  padding-top: var(--ms-space-3);
+  border: 1px solid var(--ms-border-1); border-radius: 8px;
+  padding: clamp(10px, 1.5vw, 20px);
 }
 
 .sp-plan__head,
@@ -2289,16 +2534,13 @@ onBeforeUnmount(() => {
   .sp-plan__comparison .sp-plan__table tbody tr td {
     padding: 0; border: 0; white-space: normal; background: transparent; line-height: 1.5;
   }
-  .record-title { grid-area: 1 / 1; font-size: 14px; }
-  .sp-plan__comparison .sp-plan__table .record-advice { grid-area: 1 / 2; text-align: right; }
-  .record-meta, .record-field { grid-column: 1 / -1; }
-  .record-meta { color: var(--ms-text-2); font-size: 12px; }
-  .record-meta.empty { display: none; }
-  .record-meta[data-label]::before { content: attr(data-label) ' · '; }
-  .record-field { font-weight: 600; }
-  .record-value::before {
-    content: attr(data-label); display: block; color: var(--ms-text-3); font-size: 12px;
-  }
+  .record-title, .record-change, .record-treatment, .record-result { grid-column: 1 / -1; }
+  .record-title { font-size: 14px; }
+  .record-change { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .record-change .sp-plan__arrow { display: none; }
+  .record-result { display: flex; flex-wrap: wrap; align-items: baseline; gap: 5px 12px; }
+  .record-field { grid-column: 1 / -1; }
+  .record-value::before { content: attr(data-label); display: block; color: var(--ms-text-2); font-size: 12px; }
   .sp-plan__delta { white-space: normal; overflow-wrap: anywhere; }
 }
 </style>

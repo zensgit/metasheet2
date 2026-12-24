@@ -40,6 +40,7 @@ export const TABLE_CLASSES: Readonly<Record<string, TableClassEntry>> = {
   "attendance_calculation_group_memberships": {"class":"AOI","owner":"AOI"},
   "attendance_calculation_rollout_events": {"class":"AOI","owner":"AOI"},
   "attendance_calculation_rollout_state": {"class":"AOI","owner":"AOI"},
+  "attendance_display_timezones": {"class":"AOI","owner":"AOI"},
   "attendance_employee_timezone_overrides": {"class":"AOI","owner":"AOI"},
   "attendance_events": {"class":"AOI","owner":"AOI"},
   "attendance_group_effect_revisions": {"class":"AOI","owner":"AOI"},

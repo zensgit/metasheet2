@@ -211,14 +211,24 @@ test('SC-4 the carry takes its lease, THEN consults (refreshGovernanceFor( ... .
   assert.equal(HR.slice(handlerStart, handlerEnd).includes('assertPullNotSuspended('), false)
 })
 
-test('SC-5 computeDryRun: assertTargetFieldsExist( < consultForPlanning( < assertB2aReadHardeningBeforeExpansion( < expandPlmProjectBom( ; the four planning entries thread refreshGovernance: input.refreshGovernance', () => {
+test('SC-5 computeDryRun: assertTargetFieldsExist( < consultForPlanning( < readProjectExpansion( ; inside it assertB2aReadHardeningBeforeExpansion( < expandPlmProjectBom( ; the four planning entries thread refreshGovernance: input.refreshGovernance', () => {
   const body = functionBody(TA, 'computeDryRun')
   const probe = body.indexOf('assertTargetFieldsExist(')
   const consult = body.indexOf('consultForPlanning(')
-  const b2a = body.indexOf('assertB2aReadHardeningBeforeExpansion(')
-  const read = body.indexOf('expandPlmProjectBom(')
-  for (const [label, at] of [['probe', probe], ['consult', consult], ['b2a', b2a], ['read', read]]) assert.ok(at >= 0, `${label} present`)
-  assert.ok(probe < consult && consult < b2a && b2a < read)
+  const expansion = body.indexOf('readProjectExpansion(')
+  for (const [label, at] of [['probe', probe], ['consult', consult], ['expansion', expansion]]) assert.ok(at >= 0, `${label} present`)
+  assert.ok(probe < consult && consult < expansion)
+  // The source read sits in one helper, shared with the check that runs before a project sheet exists.
+  // computeDryRun may reach the source through that helper only, so nothing is read before the consult.
+  for (const direct of ['assertB2aReadHardeningBeforeExpansion(', 'expandPlmProjectBom(']) assert.equal(body.includes(direct), false, `computeDryRun: no direct ${direct}`)
+  assert.equal(callsOf(body, 'readProjectExpansion').length, 1, 'computeDryRun: one source read')
+  const reader = functionBody(TA, 'readProjectExpansion')
+  const b2a = reader.indexOf('assertB2aReadHardeningBeforeExpansion(')
+  const read = reader.indexOf('expandPlmProjectBom(')
+  for (const [label, at] of [['b2a', b2a], ['read', read]]) assert.ok(at >= 0, `${label} present`)
+  assert.ok(b2a < read)
+  assert.equal(callsOf(functionBody(TA, 'checkStockPreparationProjectSource'), 'readProjectExpansion').length, 1)
+  assert.equal(callsOf(TA, 'readProjectExpansion').length, 2, 'no third caller of the source read')
   for (const name of ['dryRunStockPreparationAction', 'prepareStockPreparationConfirmationDecisions', 'prepareStockPreparationMvpSnapshot', 'applyStockPreparationAction', 'recoverStockPreparationExecution', 'readStockPreparationSheetRepairSource']) {
     const entry = functionBody(TA, name)
     const calls = callsOf(entry, 'computeDryRun')

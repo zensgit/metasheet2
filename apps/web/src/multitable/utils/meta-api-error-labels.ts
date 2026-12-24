@@ -49,6 +49,9 @@ export type MetaApiErrorLabelKey =
   | 'error.automationConditionValueInvalid'
   // 字段类型转换（第 3 刀）：写入在等锁期间，它要改的那一列被转换了类型。服务端答 409 FIELD_SCHEMA_CHANGED。
   | 'error.fieldSchemaChanged'
+  // 批量下推：本组在核对之后变了（409 BATCH_SOURCE_CHANGED），或本组有记录被删除（409 BATCH_RECORD_DELETED）。
+  | 'error.batchSourceChanged'
+  | 'error.batchRecordDeleted'
 
 const META_API_ERROR_LABELS: Record<MetaApiErrorLabelKey, LocaleText> = {
   'error.forbidden': { en: 'Insufficient permissions', zh: '权限不足' },
@@ -125,6 +128,16 @@ const META_API_ERROR_LABELS: Record<MetaApiErrorLabelKey, LocaleText> = {
     en: 'This column was just changed to another type, so your edit was not saved. Refresh the page and edit again.',
     zh: '这一列刚刚被改成了别的类型，你这次的修改没有保存。请刷新页面后重新修改。',
   },
+  // Batch push (core-backend routes/multitable-batch-push.ts). The group was not sent: its records changed after
+  // the user checked them, or one of them was deleted. Each sentence says what to do next. Values-free.
+  'error.batchSourceChanged': {
+    en: 'The records changed. Reload this group and check it before sending again.',
+    zh: '记录已变化，请重新读取本组并确认后重试。',
+  },
+  'error.batchRecordDeleted': {
+    en: 'A record in this group was deleted, so the group cannot be sent. Restore the record and refresh the status, or select records for a new batch.',
+    zh: '本组有记录已被删除，不能下推。请恢复记录后刷新状态，或重新选择记录建立批次。',
+  },
 }
 
 export const META_API_ERROR_LABEL_KEYS = Object.freeze(
@@ -147,8 +160,12 @@ export const FIELD_SCHEMA_CHANGED_CODE = 'FIELD_SCHEMA_CHANGED'
 // for API callers, and the refusal is the outcome of a race the user could not see — a column converted under an
 // edit that was already on its way. The user has to read, in their own language, that the edit was not saved.
 // Keep this table short: one entry per code that has been argued for.
+// The two batch push codes: the server's message is a Chinese literal, and it is the only place that tells the user
+// how to go on (reload the group, or restore the record). An English user has to be able to read that.
 const CODE_OWNED_ERROR_KEY_BY_CODE: Record<string, MetaApiErrorLabelKey> = {
   [FIELD_SCHEMA_CHANGED_CODE]: 'error.fieldSchemaChanged',
+  BATCH_SOURCE_CHANGED: 'error.batchSourceChanged',
+  BATCH_RECORD_DELETED: 'error.batchRecordDeleted',
 }
 
 /** The client's own sentence for `code`, or null when the server's message is to be shown as it is. */

@@ -537,7 +537,8 @@ describe('IntegrationWorkbenchView', () => {
     app.mount(container)
     await flushUi()
 
-    expect(container.textContent).toContain('数据工厂')
+    expect(container.textContent).toContain('实施设置')
+    expect(container.textContent).toContain('返回连接器目录')
     expect(container.textContent).toContain('新增或管理连接')
     expect(container.textContent).toContain('使用 K3 WISE 预设')
     expect(container.textContent).toContain('已配置连接 4 个（可编辑 / 复制 / 停用 / 删除） · 4 个适配器 · 3 个 staging 表')
@@ -987,6 +988,7 @@ describe('IntegrationWorkbenchView', () => {
 
   it('explains source/target connector split and supports safe connection draft management', async () => {
     const upsertBodies: Array<Record<string, unknown>> = []
+    let disabledMeanwhile = 'inactive'
     const deleteUrls: string[] = []
     apiFetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
       if (url === '/api/integration/adapters') {
@@ -1046,7 +1048,8 @@ describe('IntegrationWorkbenchView', () => {
           name: body.name,
           kind: body.kind,
           role: body.role,
-          status: body.status,
+          // Disabled by somebody else meanwhile: a save that does not name the status answers `inactive`.
+          status: body.status ?? disabledMeanwhile,
           config: body.config,
           capabilities: body.capabilities,
         })
@@ -1148,8 +1151,23 @@ describe('IntegrationWorkbenchView', () => {
       name: 'K3 Target Edited',
       kind: 'erp:k3-wise-webapi',
       role: 'target',
-      status: 'active',
     })
+    // Not touched here, so not sent: somebody may have disabled the connection since the form was opened.
+    expect(upsertBodies[1]).not.toHaveProperty('status')
+    const draftStatus = container.querySelector('[data-testid="connection-draft-status"]') as HTMLSelectElement
+    expect(draftStatus.value).toBe('inactive')
+
+    // Changed here, so sent — and the form then starts from what the server answered.
+    const saveWithStatus = async (value: string) => {
+      draftStatus.value = value
+      draftStatus.dispatchEvent(new Event('change', { bubbles: true }))
+      ;(container!.querySelector('[data-testid="save-connection-draft"]') as HTMLButtonElement).click()
+      await flushUi(8)
+      return upsertBodies.pop()
+    }
+    expect(await saveWithStatus('active')).toMatchObject({ id: 'k3_target', status: 'active' })
+    disabledMeanwhile = 'active'
+    expect(await saveWithStatus('active')).not.toHaveProperty('status')
 
     ;(container.querySelector('[data-testid="deactivate-connection-plm_source"]') as HTMLButtonElement).click()
     await flushUi(8)

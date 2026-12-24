@@ -178,17 +178,19 @@
                  (buildDisplayFields), so readers see field labels and option labels instead of
                  raw machine keys/values. `detail` fields are excluded here; they keep rendering
                  via the detailTables loop below, unchanged. -->
-            <div
-              v-for="field in displayFields"
-              :key="field.key"
-              class="approval-detail__field"
-            >
-              <span class="approval-detail__label">{{ field.label }}</span>
-              <span>{{ field.value }}</span>
-            </div>
-            <!-- Company-zone display (owner ruling 2026-12-17): a request saved in another zone states
-                 that zone under the requested times, never silently. -->
-            <p v-if="attendanceRequestZoneLine" class="approval-detail__zone-hint" data-attendance-request-zone>{{ attendanceRequestZoneLine }}</p>
+            <template v-for="field in displayFields" :key="field.key">
+              <div class="approval-detail__field">
+                <span class="approval-detail__label">{{ field.label }}</span>
+                <span>{{ field.value }}</span>
+              </div>
+              <template v-if="field.key === lastRequestedTimeKey">
+                <!-- Company-zone display (owner ruling 2026-12-17): a request saved in another zone states
+                     that zone directly under the requested times, never silently; then the requested times
+                     in the organization's additional display zones. -->
+                <p v-if="attendanceRequestZoneLine" class="approval-detail__zone-hint" data-attendance-request-zone>{{ attendanceRequestZoneLine }}</p>
+                <AttendanceOtherZonesLine class="approval-detail__other-zones" :items="attendanceRequestOtherZones" :is-zh="isZh" />
+              </template>
+            </template>
             <!-- B3-07 §8 (#4195): attachments frozen into the snapshot as an ordered id array,
                  resolved BY THE FROZEN ID through the shared pure resolver (desktop/mobile parity).
                  A ref whose row is gone/soft-deleted renders as a tombstone — never a silent swap to
@@ -1290,8 +1292,9 @@ import { formatApprovalInstant } from '../../approvals/instantDisplay'
 import { apiFetch } from '../../utils/api'
 import {
   attendanceSnapshotInstantLabels, COMPANY_ZONE_LOADING_PLACEHOLDER, companyZoneDegradedHint, companyZoneDisplayLocale, companyZonePageHint,
-  companyZoneUnsetHint, deviceZonePageHint, formatCompanyInstant, formatDeviceInstant, readDeviceTimezone, zoneSecondaryRangeLine,
+  companyZoneUnsetHint, deviceZonePageHint, formatCompanyInstant, formatDeviceInstant, otherZoneItems, readDeviceTimezone, zoneSecondaryRangeLine,
 } from '../attendance/attendanceCompanyZoneDisplay'
+import AttendanceOtherZonesLine from '../attendance/AttendanceOtherZonesLine.vue'
 import { useAttendanceCompanyTimezone } from '../attendance/useAttendanceCompanyTimezone'
 import { buildUpcomingNodes, type UpcomingApprovalNode } from '../../approvals/upcomingNodes'
 import {
@@ -1685,6 +1688,11 @@ const displayFields = computed<DisplayField[]>(() =>
   }),
 )
 
+// The row the attendance zone lines follow. The snapshot is JSONB, so its key order is not the order
+// it was written in: the last of the two requested times is looked up, not assumed.
+const lastRequestedTimeKey = computed(() => displayFields.value
+  .filter(field => (ATTENDANCE_SNAPSHOT_INSTANT_KEYS as readonly string[]).includes(field.key)).at(-1)?.key ?? null)
+
 // B3-07 §8 (#4195): resolve the snapshot's frozen attachment ids → metadata for the authorized
 // participants of THIS instance. The server applies the same visibility + hidden-field predicates the
 // byte path uses, so this view never has to (and never could) re-derive them. Fail-closed and quiet:
@@ -1872,7 +1880,10 @@ const attendanceSnapshotOrgId = computed(() => {
   const value = approval.value?.formSnapshot?.orgId
   return typeof value === 'string' ? value : null
 })
-const { zone: attendanceCompanyZone, state: attendanceCompanyZoneState, retryIfUnavailable: retryAttendanceCompanyZone } = useAttendanceCompanyTimezone({
+const {
+  zone: attendanceCompanyZone, displayTimezones: attendanceDisplayTimezones, state: attendanceCompanyZoneState,
+  retryIfUnavailable: retryAttendanceCompanyZone,
+} = useAttendanceCompanyTimezone({
   send: apiFetch,
   enabled: () => isAttendanceSourcedApproval.value && !!canOpenAttendance.value,
   expectedOrgId: () => attendanceSnapshotOrgId.value,
@@ -1939,14 +1950,19 @@ watch(
   },
   { immediate: true },
 )
+const attendanceRequestedTimes = computed<Array<string | null>>(() => ATTENDANCE_SNAPSHOT_INSTANT_KEYS.map((key) => {
+  const value = isAttendanceSourcedApproval.value ? approval.value?.formSnapshot?.[key] : null
+  return typeof value === 'string' ? value : null
+}))
 const attendanceRequestZoneLine = computed(() => {
-  const snapshot = approval.value?.formSnapshot
-  if (!isAttendanceSourcedApproval.value || !snapshot || !attendanceRequestZone.value) return null
-  const inAt = typeof snapshot.requestedInAt === 'string' ? snapshot.requestedInAt : null
-  const outAt = typeof snapshot.requestedOutAt === 'string' ? snapshot.requestedOutAt : null
+  if (!attendanceRequestZone.value) return null
+  const [inAt, outAt] = attendanceRequestedTimes.value
   return zoneSecondaryRangeLine(inAt, outAt, companyZoneDisplayLocale(isZh.value), attendanceRequestZone.value,
     attendanceCompanyZone.value, isZh.value)
 })
+// The requested times in the zones this organization chose to show besides the company zone.
+const attendanceRequestOtherZones = computed(() =>
+  otherZoneItems(attendanceRequestedTimes.value, attendanceDisplayTimezones.value, attendanceCompanyZone.value, isZh.value, 'request'))
 const isHandlerNode = computed(() => approval.value?.currentNodeType === 'handler')
 const canHandle = computed(() => isHandlerNode.value && !isBatchPostStep(approval.value) && !isAttendanceSourcedApproval.value && !isCancelRound.value
   && canAct.value && approval.value?.canDecideCurrentNode === true && approval.value.status === 'pending'
@@ -3693,6 +3709,16 @@ watch(
 
 .approval-detail__zone-hint {
   margin: 0 0 12px;
+  color: var(--ms-text-3);
+  font-size: 13px;
+}
+
+/* Under the requested times, inside the field list: that list's own gap separates the lines. */
+.approval-detail__snapshot .approval-detail__zone-hint {
+  margin: 0;
+}
+
+.approval-detail__other-zones {
   color: var(--ms-text-3);
   font-size: 13px;
 }

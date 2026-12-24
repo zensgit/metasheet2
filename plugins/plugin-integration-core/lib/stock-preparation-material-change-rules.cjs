@@ -1,5 +1,7 @@
 'use strict'
 
+const { isDeepStrictEqual } = require('node:util')
+
 // Preview settings only. Never use an override as authorization to apply or approve a BOM.
 const mandatory = ['must']
 const technical = ['must', 'warn']
@@ -24,8 +26,29 @@ const allowedLevels = new Map([
   ['duplicate_path_key', mandatory],
   ['missing_path_key', mandatory],
 ])
-const presetNames = ['标准设备', '非标设备', '售后备件', 'standard equipment', 'custom equipment', 'after-sales spares']
+const reservedNames = new Map([
+  ['标准设备', 'std'], ['standard equipment', 'std'],
+  ['非标设备', 'custom'], ['custom equipment', 'custom'],
+  ['售后备件', 'spare'], ['after-sales spares', 'spare'],
+])
 const MATERIAL_CHANGE_RULES_HISTORY_LIMIT = 10
+// These choices are operator suggestions in a versioned plan. Execution and review use their own contracts.
+const actionChoices = {
+  quantity_increase: ['choose', 'update', 'supplement', 'independent'],
+  quantity_decrease: ['choose', 'update'],
+  added: ['choose', 'append'],
+  spec_changed: ['choose', 'update', 'independent'],
+  material_changed: ['choose', 'update', 'independent'],
+  designer_changed: revision,
+  remark_changed: revision,
+}
+const manualChoices = {
+  lead_days: ['keep', 'clear', 'reconfirm'],
+  purchase_reply: ['keep', 'clear', 'reconfirm'],
+  arrival_date: ['keep', 'recalculate', 'reconfirm'],
+  warehouse_status: ['keep', 'initialize', 'reconfirm'],
+  owner: ['keep', 'reassign'],
+}
 
 function defaultMaterialChangeRules() {
   return { active: { preset: 'std', name: '标准设备', overrides: {} }, saved: [] }
@@ -41,8 +64,16 @@ function exactKeys(value, keys) {
   return isRecord(value) && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key))
 }
 
+function parseChoices(value, allowed) {
+  if (!isRecord(value)) return null
+  const entries = Object.entries(value)
+  if (!entries.length || !entries.every(([key, choice]) => Object.hasOwn(allowed, key) && allowed[key].includes(choice))) return null
+  return Object.fromEntries(entries)
+}
+
 function parsePlan(input) {
-  if (!exactKeys(input, ['preset', 'name', 'overrides'])) return null
+  if (!isRecord(input) || !['preset', 'name', 'overrides'].every(key => Object.hasOwn(input, key))
+    || Object.keys(input).some(key => !['preset', 'name', 'overrides', 'actions', 'manual'].includes(key))) return null
   const { preset, name, overrides } = input
   if (!['std', 'custom', 'spare'].includes(preset) || !isRecord(overrides)) return null
   if (typeof name !== 'string' || name.length > 32 || !name.trim() || /[\p{C}\p{Zl}\p{Zp}<>]/u.test(name)) return null
@@ -51,15 +82,35 @@ function parsePlan(input) {
     if (!allowedLevels.get(type)?.includes(level)) return null
     plan.overrides[type] = level
   }
+  for (const [name, allowed] of [['actions', actionChoices], ['manual', manualChoices]]) {
+    if (!Object.hasOwn(input, name)) continue
+    const choices = parseChoices(input[name], allowed)
+    if (!choices) return null
+    plan[name] = choices
+  }
   return plan
 }
 
 // Reject the entire document on unknown fields or a stale, unsafe copy, including on readback.
 function parseMaterialChangeRules(input) {
-  if (!exactKeys(input, ['active', 'saved']) || !Array.isArray(input.saved) || input.saved.length > 20) return null
+  if (!isRecord(input) || !Object.hasOwn(input, 'active') || !Object.hasOwn(input, 'saved')
+    || Object.keys(input).some(key => !['active', 'saved', 'builtinOverrides'].includes(key))
+    || !Array.isArray(input.saved) || input.saved.length > 20) return null
   const active = parsePlan(input.active)
   if (!active) return null
-  const names = new Set(presetNames)
+  const names = new Set(reservedNames.keys())
+  const builtinOverrides = {}
+  if (Object.hasOwn(input, 'builtinOverrides')) {
+    if (!isRecord(input.builtinOverrides)) return null
+    for (const [id, entry] of Object.entries(input.builtinOverrides)) {
+      const plan = parsePlan(entry)
+      if (!plan || plan.preset !== id) return null
+      const name = plan.name.toLowerCase()
+      if (names.has(name) && reservedNames.get(name) !== id) return null
+      names.add(name)
+      builtinOverrides[id] = plan
+    }
+  }
   const saved = []
   for (const copy of input.saved) {
     const plan = parsePlan(copy)
@@ -67,7 +118,7 @@ function parseMaterialChangeRules(input) {
     names.add(plan.name.toLowerCase())
     saved.push(plan)
   }
-  return { active, saved }
+  return Object.keys(builtinOverrides).length ? { active, saved, builtinOverrides } : { active, saved }
 }
 
 // A migrated project may have a shorter history. Any entries it does have must be the
@@ -86,7 +137,29 @@ function parseMaterialChangeRulesHistory(input, currentVersion) {
   return history
 }
 
+function readRegisteredMaterialChangeRules(registry) {
+  const version = registry?.material_change_rules_version
+  if (!Number.isSafeInteger(version) || version < 0) return null
+  if (version === 0) return registry.material_change_rules === null ? defaultMaterialChangeRules() : null
+  return parseMaterialChangeRules(registry.material_change_rules)
+}
+
+function rulesAtReceipt(registry) {
+  const rules = readRegisteredMaterialChangeRules(registry)
+  return rules ? { version: registry.material_change_rules_version, active: rules.active } : null
+}
+
+function parseRulesAtReceipt(snapshot) {
+  if (!exactKeys(snapshot, ['version', 'active']) || !Number.isSafeInteger(snapshot.version) || snapshot.version < 0) return null
+  const active = parsePlan(snapshot.active)
+  if (!active || (snapshot.version === 0 && !isDeepStrictEqual(active, defaultMaterialChangeRules().active))) return null
+  return { version: snapshot.version, active }
+}
+
 module.exports = {
+  readRegisteredMaterialChangeRules,
+  rulesAtReceipt,
+  parseRulesAtReceipt,
   defaultMaterialChangeRules,
   parseMaterialChangeRules,
   parseMaterialChangeRulesHistory,
