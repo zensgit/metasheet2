@@ -2,9 +2,10 @@
   <PageShell width="wide">
     <section class="integration-workbench">
       <p class="integration-workbench__eyebrow">Data Factory</p>
-      <PageHeader title="数据工厂" subtitle="连接任意 CRM / PLM / ERP / SRM / HTTP / SQL 系统，把数据落到多维表清洗。先 dry-run，再导出或写入多维表。K3 目标永久只读、不写回；通用 HTTP 外发默认关闭。">
+      <PageHeader title="实施设置" subtitle="管道、映射、读取源审批、运行监控和 Bridge 观测。日常连接系统请回到连接器目录。K3 目标永久只读、不写回；通用 HTTP 外发默认关闭。">
         <template #actions>
           <div class="integration-workbench__header-links">
+            <router-link class="integration-workbench__k3-link" to="/integrations/workbench" data-testid="workbench-back-to-catalog">返回连接器目录</router-link>
             <router-link class="integration-workbench__k3-link" to="/integrations/k3-wise">K3 WISE 预设模板</router-link>
             <router-link class="integration-workbench__k3-link" to="/help/integration" data-testid="integration-help-link">
               {{ bi('帮助', 'Help') }}
@@ -2388,6 +2389,9 @@ function scopeMismatchWriteBlockFromError(error: unknown): string {
 function connectionWriteErrorText(error: unknown, action: string): string {
   const blocked = scopeMismatchWriteBlockFromError(error)
   if (blocked) return `无法${action}：${blocked}`
+  if (integrationApiErrorCode(error) === 'EXTERNAL_SYSTEM_CREDENTIAL_REBIND_REQUIRED') {
+    return `无法${action}：地址换到了另一个站点，原来的认证信息不会跟过去。这个表单不能填写认证信息，请改回原来的地址，或为新地址新建一条连接。`
+  }
   return error instanceof Error ? error.message : String(error)
 }
 
