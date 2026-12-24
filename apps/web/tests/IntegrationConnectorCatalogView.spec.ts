@@ -550,6 +550,30 @@ describe('IntegrationConnectorCatalogView', () => {
     expect(root.querySelector('[data-testid="connector-card-flow-sys_1"]')?.textContent?.trim()).toBe('暂不可在流程中使用')
   })
 
+  it('offers set up a read by the description alone, before the approved reads have loaded', async () => {
+    defaultFetch({
+      systems: [hubSystem({ id: 'sys_x', kind: 'vendor:tables' })],
+      adapters: [{ kind: 'vendor:tables', readSetup: 'sql_table' }],
+    })
+    const baseFetch = apiFetchMock.getMockImplementation()
+    apiFetchMock.mockImplementation((url: string, init?: RequestInit) => (
+      String(url).includes('read-source-configs') ? new Promise<Response>(() => {}) : baseFetch?.(url, init)
+    ))
+    const root = await mount()
+    expect(root.querySelector('[data-testid="connector-card-read-setup-sys_x"]')).not.toBeNull()
+  })
+
+  it('says so when it cannot tell what the connections support, and recovers on retry', async () => {
+    defaultFetch({ adaptersFail: true, configs: [] })
+    const root = await mount()
+    expect(root.querySelector('[data-testid="connector-catalog-adapters-failed"]')?.textContent).toContain('「设置读取」等入口可能没有显示')
+    defaultFetch({ configs: [] })
+    ;(root.querySelector('[data-testid="connector-catalog-adapters-retry"]') as HTMLElement).click()
+    await flushUi()
+    expect(root.querySelector('[data-testid="connector-catalog-adapters-failed"]')).toBeNull()
+    expect(root.querySelector('[data-testid="connector-card-read-setup-sys_1"]')).not.toBeNull()
+  })
+
   it('hides set up a read when the description has no readSetup', async () => {
     defaultFetch({ adaptersFail: true, configs: [] })
     const root = await mount()

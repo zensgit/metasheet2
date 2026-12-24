@@ -28,6 +28,10 @@
       </PageHeader>
 
       <p v-if="loadError" class="connector-catalog__error">{{ loadError }}</p>
+      <p v-else-if="adaptersFailed" class="connector-catalog__error" data-testid="connector-catalog-adapters-failed">
+        {{ bi('没能确认各连接支持哪些功能，「设置读取」等入口可能没有显示。', 'Could not check what each connection supports, so entries such as "Set up a read" may be missing.') }}
+        <button type="button" class="connector-catalog__button" data-testid="connector-catalog-adapters-retry" @click="refresh">{{ bi('重试', 'Retry') }}</button>
+      </p>
 
       <div
         v-if="!loading && !loadError && systems.length === 0"
@@ -135,6 +139,7 @@ const systems = ref<IntegrationHubSystem[]>([])
 const approvedConfigs = ref<ReadSourceConfigRow[]>([])
 const approvedConfigsState = ref<ApprovedConfigsState>('loading')
 const adapters = ref<IntegrationAdapterMetadata[] | null>(null)
+const adaptersFailed = ref(false)
 const auth = useAuth()
 const readSetupId = ref<string | null>(null)
 const readSetupSystem = computed(() => systems.value.find((system) => system.id === readSetupId.value) ?? null)
@@ -190,6 +195,7 @@ async function refresh(): Promise<void> {
   const ticket = ++requestId
   loading.value = true
   loadError.value = ''
+  adaptersFailed.value = false
   const currentScope = getDefaultIntegrationScope()
   scope.value = currentScope
 
@@ -208,6 +214,7 @@ async function refresh(): Promise<void> {
     return
   }
 
+  void loadAdapters(ticket)
   approvedConfigsState.value = 'loading'
   try {
     const rows = await listReadSourceConfigs(currentScope, { status: 'approved' })
@@ -218,18 +225,16 @@ async function refresh(): Promise<void> {
     if (ticket !== requestId) return
     approvedConfigs.value = []
     approvedConfigsState.value = 'failed'
-  }
-
-  try {
-    const listed = await listIntegrationAdapters()
-    if (ticket !== requestId) return
-    adapters.value = Array.isArray(listed) ? listed : null
-  } catch {
-    if (ticket !== requestId) return
-    adapters.value = null
   } finally {
     if (ticket === requestId) loading.value = false
   }
+}
+
+async function loadAdapters(ticket: number): Promise<void> {
+  const listed = await listIntegrationAdapters().catch(() => null)
+  if (ticket !== requestId) return
+  adapters.value = Array.isArray(listed) ? listed : null
+  adaptersFailed.value = adapters.value === null
 }
 
 function flowCallable(kind: string): boolean {
