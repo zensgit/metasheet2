@@ -20,6 +20,7 @@ const { createCredentialStore } = require('./lib/credential-store.cjs')
 const { createDb } = require('./lib/db.cjs')
 const { createExternalSystemRegistry } = require('./lib/external-systems.cjs')
 const { createConnectionResolver } = require('./lib/connection-resolver.cjs')
+const { createConnectionShareStore } = require('./lib/connection-share-store.cjs')
 const { createReadSourceConfigStore } = require('./lib/read-source-config-store.cjs')
 const { createStockPreparationProjectDelete, isProjectDeleted } = require('./lib/stock-preparation-project-delete.cjs')
 const { createStockPreparationAuditStore } = require('./lib/stock-preparation-audit-store.cjs')
@@ -629,6 +630,7 @@ module.exports = {
         //   { sendToDestinations({ destinationIds, title, body }) => Promise<{ delivered, failed }> }.
         stockPreparationHandoffNotifier: (context.services && context.services.stockPreparationHandoffNotifier) || null,
         externalSystemRegistry,
+        connectionShareStore: createConnectionShareStore({ db }),
         readSourceConfigStore,
         stockPreparationAuditStore,
         stockPreparationProjectDeletionStatus: context.api.database?.transaction

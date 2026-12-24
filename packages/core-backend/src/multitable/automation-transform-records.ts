@@ -178,7 +178,7 @@ export type TransformRowsResult =
   | { ok: false; failedRows: number[]; failedFields: string[] }
 
 const textLength = (value: unknown): number => (typeof value === 'string' ? value.length : 32)
-/** What `concat` leaves out, its separator included. */
+/** What `concat` leaves out, its separator included. The text itself still counts: it is read to find that out. */
 const isBlankText = (value: unknown): boolean => value === undefined || value === null || (typeof value === 'string' && value.trim() === '')
 const longest = (values: readonly unknown[]): number => values.reduce<number>((most, value) => Math.max(most, textLength(value)), 0)
 
@@ -190,8 +190,8 @@ export function transformTooLarge(rows: ReadonlyArray<Readonly<Record<string, un
       let length = sourceField === undefined ? 0 : textLength(row[sourceField])
       for (const { fn, args = {} } of transform ?? []) {
         if (fn === 'concat') {
-          const parts = [...((args.fields ?? []) as string[]).map((field) => row[field]), ...((args.values ?? []) as unknown[])].filter((part) => !isBlankText(part))
-          const separators = textLength(args.separator ?? '') * parts.length
+          const parts = [...((args.fields ?? []) as string[]).map((field) => row[field]), ...((args.values ?? []) as unknown[])].filter((part) => part !== undefined && part !== null)
+          const separators = textLength(args.separator ?? '') * parts.filter((part) => !isBlankText(part)).length
           length = parts.reduce<number>((sum, part) => sum + textLength(part), 0) + separators + (args.includeCurrent === false ? 0 : length)
         } else if (fn === 'defaultValue') {
           length = Math.max(length, textLength(args.value))

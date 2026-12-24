@@ -18,8 +18,8 @@ const { B2A_PURPOSE_AUTOMATION_CALL_CONNECTION_READ } = require('./b2a-trial-reg
 
 const OPERATION_KEYS = ['kind', 'configId', 'workspaceId', 'contentKey']
 const INPUT_KEYS = ['key', 'pageIndex']
-const DESCRIBE_KEYS = ['context', 'operation', 'inputs']
-const CALL_KEYS = ['context', 'operation', 'inputs', 'rowSource', 'signal', 'checkpoint', 'automation']
+const DESCRIBE_KEYS = ['context', 'operation', 'inputs', 'acceptShared']
+const CALL_KEYS = [...DESCRIBE_KEYS, 'rowSource', 'signal', 'checkpoint', 'automation', 'grantId']
 const ORIGINS = new Set(['schedule', 'steps_preview', 'steps_draft'])
 const ID_SHAPE = /^[A-Za-z0-9_:.-]{1,128}$/
 
@@ -31,6 +31,8 @@ const REASON_BY_CODE = Object.freeze({
   READ_SOURCE_READ_CONTRACT_INVALID: 'input_unresolved',
   CONFIGURED_READ_BUSY: 'busy',
   CONFIGURED_READ_ADAPTER_REFUSED: 'adapter_refused',
+  CONFIGURED_READ_GRANT_CHANGED: 'operation_changed',
+  CONFIGURED_READ_SHARE_UNAVAILABLE: 'system_unavailable',
 })
 const TIMEOUT_CODE = 'READ_SOURCE_PROBE_TIMEOUT'
 
@@ -61,6 +63,10 @@ function closedObject(value, keys, label) {
   return value
 }
 
+function acceptsSharing(request) {
+  return Object.hasOwn(request, 'acceptShared') && request.acceptShared === true
+}
+
 function operationOf(operation) {
   closedObject(operation, OPERATION_KEYS, 'operation')
   if (operation.kind !== 'read_source_config' || typeof operation.configId !== 'string') {
@@ -88,12 +94,13 @@ function createConnectionCallPort({ governedEntries, env = process.env } = {}) {
     throw new TypeError('createConnectionCallPort: the configured-read governed entries are required')
   }
 
-  async function describe(context, operation, pageIndex) {
+  async function describe(context, operation, pageIndex, acceptShared) {
     try {
       return await governedEntries.describeGovernedConfiguredRead(context, {
         configId: operation.configId,
         workspaceId: operation.workspaceId ?? null,
         pageIndex,
+        acceptShared,
       })
     } catch (error) {
       return { ok: false, reason: reasonOfThrown(error) }
@@ -105,7 +112,7 @@ function createConnectionCallPort({ governedEntries, env = process.env } = {}) {
       const { context, operation, inputs } = closedObject(request, DESCRIBE_KEYS, 'request')
       operationOf(operation)
       closedObject(inputs || {}, INPUT_KEYS, 'inputs')
-      return describe(context, operation, inputs ? inputs.pageIndex : undefined)
+      return describe(context, operation, inputs ? inputs.pageIndex : undefined, acceptsSharing(request))
     },
 
     async callRead(request = {}) {
@@ -119,9 +126,13 @@ function createConnectionCallPort({ governedEntries, env = process.env } = {}) {
       const readRun = readRunOf(automation)
       if (!isCallConnectionEnabled(env)) return settle('action_disabled')
 
-      const described = await describe(context, operation, inputs ? inputs.pageIndex : undefined)
+      const acceptShared = acceptsSharing(request)
+      const pinnedGrantId = acceptShared && Object.hasOwn(request, 'grantId') ? request.grantId ?? null : null
+      const described = await describe(context, operation, inputs ? inputs.pageIndex : undefined, acceptShared)
       if (!described.ok) return settle(described.reason)
-      if (described.contentKey !== operation.contentKey || described.rowSource !== rowSource) {
+      const grantId = described.share?.grantId ?? null
+      if (described.contentKey !== operation.contentKey || described.rowSource !== rowSource
+        || grantId !== pinnedGrantId) {
         return settle('operation_changed')
       }
 
@@ -138,6 +149,7 @@ function createConnectionCallPort({ governedEntries, env = process.env } = {}) {
           readPurpose: B2A_PURPOSE_AUTOMATION_CALL_CONNECTION_READ,
           readRun,
           rowCap: CONFIGURED_READ_AUTOMATION_ROW_CAP,
+          ...(grantId ? { grantId } : {}),
         })
       } catch (error) {
         // A stop is the caller's own decision (its signal or its checkpoint), never a source fault.
