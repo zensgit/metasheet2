@@ -20,10 +20,12 @@
  *     `workflowEngine.deployProcess` call at :1257-1258 — no other designer route touches the
  *     engine). On that route `authenticate` runs BEFORE the gate (opposite order from
  *     `routes/workflow.ts`'s router-wide placement) — pinned explicitly below.
- *   - `routes/workflow.ts:41-47`: `workflowEngine.initialize()` (which starts the timer
- *     poller / `resumeActiveInstances` / metrics / health-check) is called at MODULE IMPORT
- *     TIME only when `isBpmnRuntimeEnabled()` — so "closed" also means the engine never
- *     starts, not merely that routes 503.
+ *   - `routes/workflow.ts` `startWorkflowEngine()`: `workflowEngine.initialize()` (which starts the
+ *     timer poller / `resumeActiveInstances` / metrics / health-check) is called only when
+ *     `isBpmnRuntimeEnabled()` — so "closed" also means the engine never starts, not merely that
+ *     routes 503. MO-A2b moved the call from MODULE IMPORT TIME to `startWorkflowEngine()`, which
+ *     `MetaSheetServer.startOnce` calls after the multi-organization latch check: importing the
+ *     module no longer starts the engine at all, ON or OFF.
  *   - Gate docstring: "fully reversible by setting the flag" — this is a temporary,
  *     server-config-only closure (pending the task-authorization + tenant-isolation rebuild),
  *     NOT a permanent no-enable-path fence like the K3 external-write fence. Both the OFF and
@@ -163,8 +165,11 @@ function draft(overrides: Record<string, unknown> = {}) {
   }
 }
 
-async function buildWorkflowApp() {
-  const router = (await import('../../src/routes/workflow')).default
+async function buildWorkflowApp(options: { start?: boolean } = {}) {
+  const loaded = await import('../../src/routes/workflow')
+  const router = loaded.default
+  // What MetaSheetServer.startOnce does once the latch check passed (MO-A2b).
+  if (options.start !== false) loaded.startWorkflowEngine()
   const app = express()
   app.use(express.json())
   app.use('/api/workflow', router)
@@ -226,9 +231,19 @@ describe('O1-D §1 default-closed: engine never starts at import time', () => {
     expect(routeState.initialize).not.toHaveBeenCalled()
   })
 
-  test('documented ON leg: ENABLE_BPMN_RUNTIME=true DOES start the engine at import time (reversibility is real, not aspirational)', async () => {
+  test('documented ON leg: ENABLE_BPMN_RUNTIME=true DOES start the engine when the server starts it (reversibility is real, not aspirational)', async () => {
     process.env.ENABLE_BPMN_RUNTIME = 'true'
     await buildWorkflowApp()
+    expect(routeState.initialize).toHaveBeenCalledTimes(1)
+  })
+
+  test('MO-A2b: importing the module starts nothing even with ENABLE_BPMN_RUNTIME=true; the start runs once per module load', async () => {
+    process.env.ENABLE_BPMN_RUNTIME = 'true'
+    await buildWorkflowApp({ start: false })
+    expect(routeState.initialize).not.toHaveBeenCalled()
+    const loaded = await import('../../src/routes/workflow')
+    loaded.startWorkflowEngine()
+    loaded.startWorkflowEngine()
     expect(routeState.initialize).toHaveBeenCalledTimes(1)
   })
 

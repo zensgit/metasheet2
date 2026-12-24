@@ -206,6 +206,7 @@ import {
 import { produceAutomationEvent } from './automation-durable-activation'
 import type { TransactionalQueryable } from './pg-transaction-guard'
 import {
+  checkConnectionOwnerMembership,
   resolveIntegrationRunPrincipalOnTransaction,
   type IntegrationRunPrincipalResolution,
 } from '../integration/automation-run-authority'
@@ -3641,6 +3642,7 @@ export class AutomationService {
     return {
       port: getConnectionCallPort,
       readAuthority: (principal) => this.readRunIntegrationJobEditorAuthority(principal, purpose, 'call_connection'),
+      checkOwner: (binding) => checkConnectionOwnerMembership((work) => poolManager.get().transaction(work), binding),
     }
   }
 
@@ -3656,9 +3658,8 @@ export class AutomationService {
     const { transaction } = createDefaultSyntheticPreviewDependencies(this.logService).database
     const run = runStepsPreview(scope, body, {
       ...options,
-      port: getConnectionCallPort,
+      ...this.callConnectionReadDeps('save'),
       query: this.queryFn,
-      readAuthority: (principal) => this.readRunIntegrationJobEditorAuthority(principal, 'save', 'call_connection'),
       transaction,
       loadTransformRecord,
       recordSummary: (trx, entry) => this.logService.recordStepsPreviewSummary((sqlText, params) => trx.query(sqlText, params), entry),

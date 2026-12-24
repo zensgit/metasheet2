@@ -24,8 +24,10 @@ import {
   sanitizeConnectionCallResult,
   type ConnectionCallInputs,
   type ConnectionCallPort,
+  type ConnectionCallReadInput,
 } from '../core/connection-call-port'
-import { buildIntegrationRunPrincipalContext, type IntegrationRunPrincipalResolution } from '../integration/automation-run-authority'
+import { buildIntegrationRunPrincipalContext } from '../integration/automation-run-authority'
+import type { CallConnectionReadDeps } from './automation-call-connection-save'
 import {
   CALL_CONNECTION_ACTION_TYPE,
   deriveCallConnectionPlan,
@@ -35,7 +37,6 @@ import {
   parsePersistedCallConnectionConfig,
   rowReferenceColumn,
   usesStepOutputs,
-  type CallConnectionBinding,
   type CallConnectionConfig,
 } from './automation-call-connection'
 import {
@@ -61,14 +62,12 @@ export interface CallConnectionRunInput {
   /** The step's structural path; only a top-level step has a bare index. */
   stepPath: string | undefined
   /** Who asked: the schedule unless a person is previewing. */
-  origin?: 'schedule' | 'steps_preview'
+  origin?: ConnectionCallReadInput['automation']['origin']
 }
 
-export interface CallConnectionRunDeps {
+export interface CallConnectionRunDeps extends Pick<CallConnectionReadDeps, 'readAuthority' | 'checkOwner'> {
   port(): ConnectionCallPort | null | undefined
   query: ManualRowsQueryFn
-  /** One committed transaction over the principal's live rows: its locks are gone before the port is called. */
-  readAuthority(binding: CallConnectionBinding): Promise<IntegrationRunPrincipalResolution>
   shutdownSignal?: AbortSignal
   /** Takes a port call that outlives its step, so that shutdown can wait for it. */
   track(task: Promise<unknown>): void
@@ -235,6 +234,7 @@ async function admitRead(input: CallConnectionRunInput, deps: CallConnectionRunD
   const { pageIndex } = config.inputs
   const described = sanitizeConnectionCallDescription(await untilStopped(() => port.describeRead({
     context,
+    acceptShared: true,
     operation: { ...config.operation },
     ...(pageIndex !== undefined ? { inputs: { pageIndex } } : {}),
   })))
@@ -242,8 +242,14 @@ async function admitRead(input: CallConnectionRunInput, deps: CallConnectionRunD
   if (
     described.contentKey !== config.operation.contentKey || described.workspaceId !== config.operation.workspaceId
     || described.systemId !== config.connection.systemId || described.rowSource !== config.rowSource
+    || (described.share?.grantId ?? null) !== config.connection.grantId
     || !sameList(described.columns, config.output.columns)
   ) throw new Stop('operation_changed')
+  const { share } = described
+  if (share) {
+    const reason = await untilStopped(() => deps.checkOwner({ principalId: share.ownerId, tenantId: config.binding.tenantId }))
+    if (reason) throw new Stop(reason)
+  }
 
   return { config, position, port, context, store, published }
 }
@@ -264,6 +270,8 @@ async function readAndPublish(input: CallConnectionRunInput, deps: CallConnectio
   const inputs = resolveInputs(config, position, input.executionId, store, published)
   const result = sanitizeConnectionCallResult(await untilStopped(() => port.callRead({
     context,
+    acceptShared: true,
+    ...(config.connection.grantId ? { grantId: config.connection.grantId } : {}),
     operation: { ...config.operation },
     inputs,
     rowSource: config.rowSource,
