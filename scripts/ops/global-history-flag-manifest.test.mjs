@@ -2452,7 +2452,7 @@ test('account center read flag is independent and exact true', () => {
   assert.equal(isActivated(spec, 'true'), true)
 })
 
-// ── MO-A1b: the multi-organization family (ADR v5 C.0). Later slices add their keys (MULTI_ORG_ENABLED, MO-S1). ──
+// ── MO-A1b: the multi-organization family (ADR v5 C.0). MO-A2b adds MULTI_ORG_ENABLED. ──
 
 function multiOrgTokensInSource() {
   return grepFlagTokens('MULTI_ORG_[A-Z_0-9]+').sort()
@@ -2463,7 +2463,7 @@ function multiOrgFlagsInSource() {
 }
 
 test('multi-organization family: the read-site scan finds exactly the registered key (non-vacuous), the refusal code is filtered out', () => {
-  assert.deepEqual(multiOrgFlagsInSource(), ['MULTI_ORG_DIRECTORY_SOURCES_ENABLED'])
+  assert.deepEqual(multiOrgFlagsInSource(), ['MULTI_ORG_DIRECTORY_SOURCES_ENABLED', 'MULTI_ORG_ENABLED'])
   assert.ok(multiOrgTokensInSource().includes('MULTI_ORG_DISABLED'), 'the family prefix also matches the refusal code; the suffix filter must be what excludes it')
   assert.ok(multiOrgFlagsInSource().every((t) => GLOBAL_HISTORY_FLAG_KEYS.includes(t)))
 })
@@ -2483,6 +2483,29 @@ test('MULTI_ORG_DIRECTORY_SOURCES_ENABLED: exact true (no case folding), danger 
   assert.match(module, /export function isDirectorySourceCommandsEnabled\(\): boolean \{\n  return process\.env\.MULTI_ORG_DIRECTORY_SOURCES_ENABLED === 'true'\n\}/)
   assert.match(spec.purpose, /Default OFF/)
   assert.match(spec.purpose, /never relaxes the database/)
+  assert.equal(isActivated(spec, 'true'), true)
+  for (const value of ['TRUE', ' true', 'true ', '1', 'yes', '', undefined]) assert.equal(isActivated(spec, value), false, String(value))
+})
+
+test('MULTI_ORG_ENABLED: exact true (no case folding), danger high, independent, the predicate compares the literal and strict mode uses it', () => {
+  const key = 'MULTI_ORG_ENABLED'
+  const spec = GLOBAL_HISTORY_FLAG_BY_KEY[key]
+  assert.ok(spec, `${key} must be registered in the manifest`)
+  assert.equal(spec.type, 'boolean')
+  assert.equal(spec.activationValue, 'true')
+  assert.equal(spec.caseInsensitive, undefined, 'byte-exact: the reader neither trims nor lowercases')
+  assert.equal(spec.danger, 'high')
+  assert.deepEqual(spec.dependsOn, [])
+  assert.deepEqual(spec.conflictsWith, [])
+  assert.equal(spec.source, 'packages/core-backend/src/org/multi-org-mode.ts#isMultiOrgEnabled')
+  const module = readRepoSource(spec.source.split('#')[0])
+  assert.match(module, /export function isMultiOrgEnabled\(env: NodeJS\.ProcessEnv = process\.env\): boolean \{\n  return env\.MULTI_ORG_ENABLED === 'true'\n\}/)
+  // The one other read of the variable is strict mode, through the predicate.
+  assert.match(module, /return isMultiOrgEnabled\(env\) && sealed/)
+  assert.equal((module.match(/MULTI_ORG_ENABLED ===/g) ?? []).length, 1)
+  assert.match(spec.purpose, /Default OFF/)
+  assert.match(spec.purpose, /never relaxes the database/)
+  assert.match(spec.purpose, /registry\/close/)
   assert.equal(isActivated(spec, 'true'), true)
   for (const value of ['TRUE', ' true', 'true ', '1', 'yes', '', undefined]) assert.equal(isActivated(spec, value), false, String(value))
 })

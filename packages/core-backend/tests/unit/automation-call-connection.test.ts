@@ -5,13 +5,13 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const authority = vi.hoisted(() => ({ authorized: new Set<string>(), unavailable: false, asked: [] as string[] }))
+const authority = vi.hoisted(() => ({ authorized: new Set<string>(), unavailable: false, asked: [] as string[], owner: 'active' }))
 
 vi.mock('../../src/integration/db/connection-pool', async (importOriginal) => {
   const original = await importOriginal<typeof import('../../src/integration/db/connection-pool')>()
   const get = () => Object.assign(Object.create(original.poolManager.get()) as object, {
-    transaction: async <T>(handler: (client: { query: () => Promise<{ rows: unknown[]; rowCount: number }> }) => Promise<T>) =>
-      handler({ query: async () => ({ rows: [], rowCount: 0 }) }),
+    transaction: async <T>(handler: (client: { query: typeof transactionQuery }) => Promise<T>) =>
+      handler({ query: transactionQuery }),
   })
   return { ...original, poolManager: Object.assign(Object.create(original.poolManager) as object, { get }) }
 })
@@ -28,12 +28,14 @@ vi.mock('../../src/integration/automation-run-authority', async (importOriginal)
 
 import { clearConnectionCallPortForTest, registerConnectionCallPort } from '../../src/core/connection-call-port'
 import { EventBus } from '../../src/integration/events/event-bus'
+import { parsePersistedCallConnectionConfig } from '../../src/multitable/automation-call-connection'
 import { realFireTestRunEligibility } from '../../src/multitable/automation-retry-eligibility'
 import {
   AutomationRuleValidationError,
   AutomationService,
   parseCreateRuleInput,
   parseUpdateRuleInput,
+  serializeAutomationRule,
 } from '../../src/multitable/automation-service'
 import { STOCK_PREP_PROJECT_SHEETS_ENABLED_ENV } from '../../src/multitable/stock-preparation-manual-rows-gate'
 
@@ -46,10 +48,21 @@ const TENANT = 'tenant_1'
 const CREATOR = 'u_creator'
 const COLLEAGUE = 'u_colleague'
 const OUTSIDER = 'u_outsider'
+const SHARE = { grantId: 'grant_1', ownerId: 'u_private_owner' }
 const CRON = { cron: '0 6 * * *', timezone: 'Asia/Shanghai' }
 
 type Action = { type: string; config: Record<string, unknown> }
 type Row = Record<string, unknown>
+
+async function transactionQuery(sql: string, params: unknown[] = []) {
+  let rows: Row[] = []
+  if (params[0] === SHARE.ownerId) {
+    if (authority.owner === 'unavailable') throw new Error(SHARE.ownerId)
+    if (sql.includes('FROM users ')) rows = [{ id: SHARE.ownerId, is_active: authority.owner === 'active', activation_status: 'activated' }]
+    if (sql.includes('FROM user_orgs ') && params[1] === TENANT) rows = [{ user_id: SHARE.ownerId, org_id: TENANT, is_active: true }]
+  }
+  return { rows, rowCount: rows.length }
+}
 
 /** Approved operations the fake port knows; `keyed` needs a key. */
 const COLUMNS: Record<string, string[]> = { cfg_list: ['itemCode', 'qty'], cfg_keyed: ['name'] }
@@ -57,6 +70,7 @@ const port = {
   described: [] as Array<{ user: string; configId: string; workspaceId: unknown }>,
   reads: 0,
   refuse: null as string | null,
+  share: undefined as unknown,
 }
 
 const call = (configId = 'cfg_list', extra: Record<string, unknown> = {}): Action => ({
@@ -157,17 +171,20 @@ beforeEach(() => {
   authority.authorized = new Set([`${CREATOR}@${TENANT}`, `${COLLEAGUE}@${TENANT}`])
   authority.unavailable = false
   authority.asked = []
-  Object.assign(port, { described: [], reads: 0, refuse: null })
+  authority.owner = 'active'
+  Object.assign(port, { described: [], reads: 0, refuse: null, share: undefined })
   registerConnectionCallPort('plugin-integration-core', {
-    async describeRead({ context, operation }) {
+    async describeRead({ context, operation, acceptShared }) {
       const user = context.user.id
       port.described.push({ user, configId: operation.configId, workspaceId: operation.workspaceId })
       if (port.refuse) return { ok: false, reason: port.refuse }
+      if (port.share && !acceptShared) return { ok: false, reason: 'system_unavailable' }
       if (!COLUMNS[operation.configId]) return { ok: false, reason: 'operation_not_found' }
       return {
         ok: true, systemId: 'sys_1', requiredKind: 'data-source:sql-readonly', workspaceId: 'ws_row',
         contentKey: `content-${operation.configId}`, mode: 'list_page', rowSource: 'adapter_records',
         requiredNamedInputs: operation.configId === 'cfg_keyed' ? ['key'] : [], columns: COLUMNS[operation.configId],
+        ...(port.share ? { share: port.share } : {}),
       }
     },
     async callRead() { port.reads += 1; return {} },
@@ -181,6 +198,42 @@ afterEach(() => {
 })
 
 describe('what is stored', () => {
+  const forgedGrant = call('cfg_list', { connection: { systemId: 'sys_1', grantId: 'client', ownerId: 'forged' } })
+
+  it('ignores a client grant and keeps the unshared config byte for byte', async () => {
+    const h = makeService()
+    const rule = await h.create(body([forgedGrant]))
+    expect(JSON.stringify(h.rules.get(rule.id)!.action_config)).toBe(JSON.stringify(stamped()))
+  })
+
+  it('reads a missing stored grant as null', () => {
+    expect(parsePersistedCallConnectionConfig(stamped())?.connection.grantId).toBeNull()
+  })
+
+  it('stamps only the described grant in both columns and the public rule', async () => {
+    port.share = SHARE
+    const h = makeService()
+    const rule = await h.create(body([forgedGrant]))
+    const row = h.rules.get(rule.id)!
+    const view = serializeAutomationRule(rule)
+    const config = stamped('cfg_list', { connection: { systemId: 'sys_1', grantId: SHARE.grantId } })
+    const actions = [{ type: 'call_connection', config }]
+    expect([row.action_config, row.actions, view.actionConfig, view.actions]).toStrictEqual([config, actions, config, actions])
+  })
+
+  it.each([
+    ['inactive', SHARE, 'principal_unauthorized'],
+    ['unavailable', SHARE, 'authority_unavailable'],
+    ['active', { ownerId: SHARE.ownerId }, 'source_error'],
+  ] as const)('refuses a shared save with a closed reason #%#', async (state, share, reason) => {
+    port.share = share
+    authority.owner = state
+    const h = makeService()
+    expect(await refusal(h, h.create(body([forgedGrant])))).toBe(
+      `CALL_CONNECTION_OPERATION_UNAVAILABLE: actions[0].config.operation cannot be used by the rule's creator (${reason}); the rule was not saved`,
+    )
+  })
+
   it('stamps every server-owned key in both columns and drops what the client sent for them', async () => {
     const h = makeService()
     const forged = call('cfg_list', {
