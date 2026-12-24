@@ -716,6 +716,22 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
     expect(commands[1]).toEqual(commands[0])
     expect(find('sp-retry')).toBeNull()
   })
+  it('hides the name of a row to correct when a retry from the history is refused', async () => {
+    await open(); await prepare([2]); await approve(2)
+    fetchSpy.mockResolvedValueOnce(ok(submitted(2, 'prepared', true)))
+    await click('sp-send', row(2))
+    await click('sp-target-pick-1')
+    const refusal = (code: string, status: number) => new Response(JSON.stringify({ ok: false, error: { code } }),
+      { status, headers: { 'Content-Type': 'application/json' } })
+    fetchSpy.mockResolvedValueOnce(refusal('YIDA_SEND_APPROVAL_SOURCE_REQUIRED_EMPTY', 422))
+    await click('sp-target-preview')
+    expect(row(1).textContent).toContain('齿轮')
+    await click('sp-retry-check', row(2))
+    fetchSpy.mockResolvedValueOnce(refusal('YIDA_SEND_APPROVAL_CONFLICT', 409))
+    await click('sp-retry', row(2))
+    expect(row(1).textContent).toContain('有必填的字段在备料表中是空的')
+    expect(row(1).textContent).not.toContain('齿轮')
+  })
   describe('#7279 reviewed row and target batches', () => {
     function pair(slot: number, record: number) {
       const code = slot + (record - 1) * 4

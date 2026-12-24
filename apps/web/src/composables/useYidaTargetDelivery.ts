@@ -98,7 +98,7 @@ export function useYidaTargetDelivery(props: DeliveryProps, setBusy: (value: boo
     const unknown = markFailure(item, error)
     if (!signal.aborted && item.hideContent) hideLabel(item.recordId)
     // A name kept for a data problem goes as soon as another target refuses the same row for any other reason, before or after.
-    const sameRow = active.value.filter(other => other.recordId === item.recordId)
+    const sameRow = [...active.value, ...history.value].filter(other => other.recordId === item.recordId)
     if (sameRow.some(other => other.hideContent)) {
       for (const other of sameRow) if (other.excluded === 'review' && !other.preview) other.hideContent = true
     }
