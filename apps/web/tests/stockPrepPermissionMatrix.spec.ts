@@ -757,9 +757,10 @@ const CONTROLS_NOT_ON_THE_QUEUE_VIEW: readonly string[] = Object.freeze([
     expect(workspace).toContain('canUseLegacyMvpTabs')
     expect(workspace).toContain("effectiveKey === 'confirmation-queue'")
     expect(workspace).not.toContain("v-if=\"activeKey === 'dashboard'\"")
-    // Exactly the four remaining legacy MVP tabs are marked; the confirmation queue is not. 7 -> 4:
+    // Exactly the two remaining legacy MVP tabs are marked; the confirmation queue is not. 7 -> 4:
     // 旧「仪表盘」, 旧「备料行」 and 旧「异常队列」 were retired on 2026-10-27 (owner: 「不用就去掉」).
-    expect(workspace.split('legacyMvp: true').length - 1).toBe(4)
+    // 4 -> 2: 「物料映射确认」 and 「单位换算确认」 were retired on 2026-12-24.
+    expect(workspace.split('legacyMvp: true').length - 1).toBe(2)
   })
   // ---------------------------------------------------------------------------
   // F-09 the RAIL manifest and the D2 landing — the second thing the mirror pins
@@ -801,8 +802,9 @@ const CONTROLS_NOT_ON_THE_QUEUE_VIEW: readonly string[] = Object.freeze([
     // 15 -> 16 是 S5b(R-39)的 成员与权限,【部署与接入】的最后一项;它另外受服务端开关约束(见 SMW-SHELL)。
     // 16 -> 17 是 备料分批拉取第一期 step 4 PR-7(R-62 ①)的 拉取待确认,【工作】的最后一项,PULL 档(`pull` 闸)。
     // 17 -> 14:旧 仪表盘 / 异常队列 / 备料行 下线(owner 2026-10-27 不用就去掉),深度工具 7 -> 4。
+    // 15 -> 13:「物料映射确认」「单位换算确认」下线(2026-12-24),深度工具 4 -> 2。
     // 物料变更规则 keeps the pull gate when moved from the board into 部署与接入.
-    expect(keys.length).toBe(15)
+    expect(keys.length).toBe(13)
     expect(STOCK_PREP_RAIL_GROUPS.find(group => group.group === 'deploy')?.items)
       .toContainEqual({ key: 'material-rules', gate: 'pull' })
     expect(new Set(keys).size).toBe(keys.length)
@@ -810,11 +812,12 @@ const CONTROLS_NOT_ON_THE_QUEUE_VIEW: readonly string[] = Object.freeze([
       expect(workspace, `${key} must be a view key in the shell`).toContain(`key: '${key}',`)
     }
     // Every remaining legacy MVP key is still in the manifest, folded rather than removed.
-    for (const key of ['project-workspace', 'bom-snapshot-diff', 'material-mapping', 'unit-conversion']) {
+    for (const key of ['project-workspace', 'bom-snapshot-diff']) {
       expect(keys, `${key} must still be reachable`).toContain(key)
     }
-    // ...and the three the owner retired on 2026-10-27 (「不用就去掉」) are gone from both the rail and the shell.
-    for (const key of ['dashboard', 'prep-line', 'exception-queue']) {
+    // ...and the three the owner retired on 2026-10-27 (「不用就去掉」), and the two retired on 2026-12-24, are gone
+    // from both the rail and the shell.
+    for (const key of ['dashboard', 'prep-line', 'exception-queue', 'material-mapping', 'unit-conversion']) {
       expect(keys, `${key} was retired`).not.toContain(key)
       expect(workspace, `${key} must not be a view key in the shell`).not.toContain(`key: '${key}',`)
     }

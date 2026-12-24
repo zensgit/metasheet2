@@ -106,13 +106,11 @@ const RAIL_SRC = readFileSync(
 /**
  * The legacy MVP keys still folded into 深度工具 — every one of them must still be reachable.
  * 旧「仪表盘」(dashboard), 旧「备料行」(prep-line) and 旧「异常队列」(exception-queue) were retired on 2026-10-27
- * (owner: 「不用就去掉」).
+ * (owner: 「不用就去掉」), 「物料映射确认」(material-mapping) and 「单位换算确认」(unit-conversion) on 2026-12-24.
  */
 const LEGACY_MVP_VIEW_KEYS = [
   'project-workspace',
   'bom-snapshot-diff',
-  'material-mapping',
-  'unit-conversion',
 ] as const
 
 interface RailActor {
@@ -747,10 +745,10 @@ describe('StockPreparationRail — 顶栏导航(工作 / 部署与接入 / 帮�
     answer(new Response(JSON.stringify({ ok: true, data: INSTALLED }), { status: 200 }))
     expect(await waitForActive(root)).toBe('ops')
     expect(trigger.textContent?.trim()).toBe('Records & Diagnostics')
-    ;(root.querySelector('[data-testid="stock-prep-tab-unit-conversion"]') as HTMLButtonElement).click()
+    ;(root.querySelector('[data-testid="stock-prep-tab-bom-snapshot-diff"]') as HTMLButtonElement).click()
     await flushUi()
     expect(trigger.textContent?.trim())
-      .toBe(root.querySelector('[data-testid="stock-prep-tab-unit-conversion"]')?.textContent?.trim())
+      .toBe(root.querySelector('[data-testid="stock-prep-tab-bom-snapshot-diff"]')?.textContent?.trim())
     ;(root.querySelector('[data-testid="stock-prep-tab-home"]') as HTMLButtonElement).click()
     await flushUi()
     expect(trigger.textContent?.trim()).toBe('Projects')
@@ -815,7 +813,7 @@ describe('StockPreparationRail — 顶栏导航(工作 / 部署与接入 / 帮�
     dispatchArrow(helpTabAgain, 'End')
     await flushUi()
     // Opened, the legacy tabs are reachable — End now lands on the LAST one.
-    expect(document.activeElement?.getAttribute('data-testid')).toBe('stock-prep-tab-unit-conversion')
+    expect(document.activeElement?.getAttribute('data-testid')).toBe('stock-prep-tab-bom-snapshot-diff')
   })
 
   it('R-05: 深度工具的 disclosure button is a DOM sibling of the tablist, never a descendant of it', async () => {
@@ -870,7 +868,7 @@ describe('StockPreparationRail — 顶栏导航(工作 / 部署与接入 / 帮�
     const owned = String(tablist.getAttribute('aria-owns') ?? '').split(/\s+/).filter(Boolean)
     const advancedIds = [...panel.querySelectorAll('[role="tab"]')].map((tab) => tab.id)
     expect(advancedIds.length).toBe(LEGACY_MVP_VIEW_KEYS.length)
-    expect(advancedIds.length).toBe(4)
+    expect(advancedIds.length).toBe(2)
     expect(owned).toEqual(advancedIds)
     // Every owned id must actually resolve — a stale id is a dangling reference, not a tab.
     for (const id of owned) expect(root.querySelector(`#${id}`), `${id} must exist`).not.toBeNull()
@@ -910,8 +908,9 @@ describe('StockPreparationRail — 顶栏导航(工作 / 部署与接入 / 帮�
     await flushUi()
     const tabs = [...root.querySelectorAll('[role="tab"]')] as HTMLElement[]
     // PR-7: 8 -> 9 常驻 (拉取待确认, 【工作】 last). 7 -> 4 折叠: 旧「仪表盘」/旧「备料行」/旧「异常队列」 retired (owner 2026-10-27).
+    // 4 -> 2 折叠: 「物料映射确认」/「单位换算确认」 retired on 2026-12-24.
     // 没打开项目,所以没有「项目备料」。
-    expect(tabs.length, '9 常驻（含物料变更规则）+ 4 折叠').toBe(13)
+    expect(tabs.length, '9 常驻（含物料变更规则）+ 2 折叠').toBe(11)
     for (const tab of tabs) {
       const refs = String(tab.getAttribute('aria-labelledby') ?? '').split(/\s+/).filter(Boolean)
       expect(refs.length, `${tab.dataset.testid} 必须借组标题 + 自己两个 id`).toBe(2)
@@ -921,7 +920,7 @@ describe('StockPreparationRail — 顶栏导航(工作 / 部署与接入 / 帮�
       expect(groupHeading?.getAttribute('role')).toBe('presentation')
     }
     // 折叠区那几个借的是【部署与接入】的标题 —— 它们在 manifest 里就挂在那一组下面。
-    const legacy = root.querySelector('[data-testid="stock-prep-tab-unit-conversion"]') as HTMLElement
+    const legacy = root.querySelector('[data-testid="stock-prep-tab-bom-snapshot-diff"]') as HTMLElement
     expect(String(legacy.getAttribute('aria-labelledby')).split(/\s+/)[0]).toBe('stock-prep-rail-group-title-deploy')
   })
 

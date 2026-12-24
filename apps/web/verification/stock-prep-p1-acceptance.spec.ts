@@ -41,12 +41,11 @@ import {
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = join(HERE, '..', '..', '..')
 
-// 旧「仪表盘」(dashboard)、旧「备料行」(prep-line) 与 旧「异常队列」(exception-queue) 已于 2026-10-27 下线(owner:「不用就去掉」).
+// 旧「仪表盘」(dashboard)、旧「备料行」(prep-line) 与 旧「异常队列」(exception-queue) 已于 2026-10-27 下线(owner:「不用就去掉」);
+// 「物料映射确认」(material-mapping) 与「单位换算确认」(unit-conversion) 已于 2026-12-24 下线。
 const LEGACY_TAB_KEYS = [
   'project-workspace',
   'bom-snapshot-diff',
-  'material-mapping',
-  'unit-conversion',
 ] as const
 
 function expectNoUnmockedRoutes(log: StockPrepRouteLog): void {
@@ -328,7 +327,8 @@ test.describe('设计稿 §6.2 —— P1 验收', () => {
     // 15 -> 16 是 备料分批拉取第一期 step 4 PR-7 的 拉取待确认(R-62 ①),【工作】的最后一项,PULL 档 —— 平台管理员经梯子满足。
     // 16 -> 13:旧「仪表盘」/「备料行」/「异常队列」 下线(owner 2026-10-27 不用就去掉),深度工具 7 -> 4。
     // 14 -> 13:「项目备料」只在打开项目后出现,这里没有打开项目。
-    await expect(page.locator('[data-testid^="stock-prep-tab-"]')).toHaveCount(13)
+    // 13 -> 11:「物料映射确认」/「单位换算确认」 下线(2026-12-24),深度工具 4 -> 2。
+    await expect(page.locator('[data-testid^="stock-prep-tab-"]')).toHaveCount(11)
     for (const key of ['home', 'project-query', 'confirmation-queue', 'refresh-queue', 'getting-started', 'material-rules', 'install', 'ops', 'help']) {
       await expect(page.locator(`[data-testid="stock-prep-tab-${key}"]`)).toHaveAttribute('role', 'tab')
     }
@@ -459,7 +459,7 @@ test.describe('设计稿 §6.2 —— P1 验收', () => {
     //      the disclosure is open — proving the earlier wrap was about visibility, not a dead key. ----
     await page.locator('[data-testid="stock-prep-tab-help"]').focus()
     await page.keyboard.press('End')
-    await expect(page.locator('[data-testid="stock-prep-tab-unit-conversion"]')).toBeFocused()
+    await expect(page.locator('[data-testid="stock-prep-tab-bom-snapshot-diff"]')).toBeFocused()
 
     // ---- tablist 直接子节点只有 tab (as the accessible-content invariant, see the note above) ----
     const disclosureOutside = await tablist.evaluate((el, toggleId) => {
