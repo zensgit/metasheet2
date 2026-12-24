@@ -2950,6 +2950,7 @@ describe('MetaAutomationManager', () => {
     const branch = { actionType: 'condition_branch', status: 'failed', error: stop }
     const read = { actionType: 'call_connection', status: 'success', simulated: true }
     expect(await successfulTestStatus(fakeRule(), [read, branch], stop)).toContain('测试运行停在条件分支')
+    expect(document.querySelector('[data-automation-test-status="rule_1"]')?.outerHTML).toContain('warning')
     document.body.innerHTML = ''
     const plain = await successfulTestStatus(fakeRule(), [branch], stop)
     expect(plain).toContain('测试运行失败：')

@@ -766,6 +766,9 @@ describe('where the action may stand', () => {
       const { actions } = h.rules.get('atr_1') as unknown as { actions: unknown }
       await h.patch({ enabled: true, actions } as never, SHARE.ownerId)
       expect(h.rules.get('atr_1')!.enabled, 'saving the steps again takes the new share').toBe(true)
+      const stored = JSON.stringify(h.rules.get('atr_1'))
+      expect(stored).toContain('grant_2')
+      expect(stored).not.toContain(SHARE.grantId)
     })
 
     it('a rule that stays off can be renamed by anyone who may edit it, like one with a top-level read', async () => {
