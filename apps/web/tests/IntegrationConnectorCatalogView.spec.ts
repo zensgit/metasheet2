@@ -1151,7 +1151,10 @@ describe('IntegrationConnectorCatalogView', () => {
     permissions.add('integration:write')
     defaultFetch({ configs: [] })
     let shared = false
-    externalSystemsListHandler = async () => jsonResponse([{ id: 'sys_1', shared }])
+    externalSystemsListHandler = async (url) => {
+      expect(url).toContain('view=sharing')
+      return jsonResponse([{ id: 'sys_1', shared }])
+    }
     const baseFetch = apiFetchMock.getMockImplementation()
     apiFetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
       if (String(url).includes('/api/integration/external-systems/sys_1/share')) {
@@ -1169,7 +1172,7 @@ describe('IntegrationConnectorCatalogView', () => {
     confirmSpy.mockRestore()
     const calls = apiFetchMock.mock.calls
       .filter((call) => String(call[0]).includes('/share'))
-      .map((call) => ({ url: String(call[0]), method: (call[1] as RequestInit | undefined)?.method }))
+      .map((call) => ({ url: String(call[0]), method: (call[1] as RequestInit | undefined)?.method, body: (call[1] as RequestInit | undefined)?.body }))
     const overviewCalls = apiFetchMock.mock.calls.filter((call) => String(call[0]).startsWith('/api/integration/hub/overview')).length
     expect({
       calls,
@@ -1178,8 +1181,8 @@ describe('IntegrationConnectorCatalogView', () => {
       finalSharedStatus: root.querySelector('[data-testid="connector-card-shared-sys_1"]') !== null,
     }).toEqual({
       calls: [
-        { url: '/api/integration/external-systems/sys_1/share?tenantId=default', method: 'POST' },
-        { url: '/api/integration/external-systems/sys_1/share?tenantId=default', method: 'DELETE' },
+        { url: '/api/integration/external-systems/sys_1/share?tenantId=default', method: 'POST', body: '{"shared":true}' },
+        { url: '/api/integration/external-systems/sys_1/share?tenantId=default', method: 'DELETE', body: undefined },
       ],
       overviewCalls: 3,
       finalShareButton: true,

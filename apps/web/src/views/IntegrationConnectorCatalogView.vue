@@ -112,8 +112,8 @@ import {
   fetchIntegrationHubOverview,
   getDefaultIntegrationScope,
   integrationApiErrorCode,
+  listConnectionSharing,
   listIntegrationAdapters,
-  listWorkbenchExternalSystems,
   shareWorkbenchExternalSystem,
   testExternalSystemConnection,
   unshareWorkbenchExternalSystem,
@@ -243,7 +243,7 @@ async function refresh(): Promise<void> {
 
 // Only the sharing controls need this; the cards neither wait for it nor fail with it.
 async function loadSharing(ticket: number, currentScope: IntegrationScope): Promise<void> {
-  const listed = await listWorkbenchExternalSystems(currentScope).catch(() => [])
+  const listed = await listConnectionSharing(currentScope).catch(() => [])
   if (ticket !== requestId) return
   sharedBySystemId.value = new Map(listed.flatMap(({ id, shared }): [string, boolean][] => (typeof shared === 'boolean' ? [[id, shared]] : [])))
 }
@@ -472,7 +472,6 @@ async function setSystemSharing(system: IntegrationHubSystem, shared: boolean): 
   try {
     if (shared) await shareWorkbenchExternalSystem(system.id, requestScope)
     else await unshareWorkbenchExternalSystem(system.id, requestScope)
-    if (!sameScope()) return
     // The old state no longer holds. Offer nothing until the server has said what applies now.
     sharedBySystemId.value = new Map([...sharedBySystemId.value].filter(([id]) => id !== system.id))
     await refresh()

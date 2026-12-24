@@ -9621,6 +9621,11 @@ function requireStockPreparationAudit() {
       requesterId: requestPrincipal(req),
       admin: isAdmin(user),
     }
+    // The web client retries a lost DELETE as a POST with an override header. If a proxy drops that header, the
+    // retry lands here without a body and must not share what its sender asked to stop sharing.
+    if (shared && requestBody(req).shared !== true) {
+      throw new HttpRouteError(400, 'CONNECTION_SHARING_NOT_CONFIRMED', 'the body must say shared: true')
+    }
     let allowed
     try {
       allowed = shared ? await connectionShares.open(input) : await connectionShares.revoke(input)
@@ -9792,6 +9797,13 @@ function requireStockPreparationAudit() {
     async externalSystemsList(req, res) {
       requireAccess(req, 'read')
       const query = requestQuery(req)
+      // The catalog cards need this one boolean, not the stored config and failure text of every connection.
+      if (query.view === 'sharing') {
+        if (!connectionShares?.enabled()) return sendOk(res, [])
+        const listed = await externalSystems.listExternalSystems(scopedInput(req, { limit: HUB_OVERVIEW_SYSTEM_LIMIT }))
+        const systems = await withSharingStatus(req, listed)
+        return sendOk(res, systems.flatMap(({ id, shared }) => (typeof shared === 'boolean' ? [{ id, shared }] : [])))
+      }
       const systems = await externalSystems.listExternalSystems(scopedInput(req, {
         kind: query.kind,
         status: query.status,

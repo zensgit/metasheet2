@@ -111,7 +111,7 @@ function mount() {
   const port = createConnectionCallPort({ governedEntries, env })
   const context = user => ({ user, authUser: user, authenticatedTenantId: user.tenantId, body: {}, params: {}, query: {} })
   const route = (method, path, user, extra) => call(routes, method, path, {
-    ...context(user), params: { id: path === READ ? approved.id : system.id }, query: { workspaceId }, ...extra,
+    ...context(user), ...(method === 'POST' && path === SHARE ? { body: { shared: true } } : {}), params: { id: path === READ ? approved.id : system.id }, query: { workspaceId }, ...extra,
   })
   const open = async () => {
     const response = await route('POST', SHARE, owner)
@@ -132,7 +132,7 @@ function mount() {
 const tests = [
   ['Only the stamped owner opens. Concurrent opens reuse one server id. Only the owner or admin revokes', async () => {
     const m = mount()
-    const spoof = { body: { requesterId: owner.id, ownerId: owner.id, grantId: 'client', admin: true } }
+    const spoof = { body: { shared: true, requesterId: owner.id, ownerId: owner.id, grantId: 'client', admin: true } }
     for (const user of [writer, admin]) assert.equal((await m.route('POST', SHARE, user, spoof)).statusCode, 403)
     assert.equal(m.shares.length, 0)
     await Promise.all([m.open(), m.open()])
@@ -203,6 +203,26 @@ const tests = [
     assert.equal((await n.run({ ...optIn, grantId: id })).reason, 'system_unavailable')
     assert.equal(n.loads.length, 1)
     assert.equal(n.selects.length, 0)
+  }],
+
+  ['A lost revoke that comes back as a POST without its override header does not share', async () => {
+    const m = mount()
+    const replay = await m.route('POST', SHARE, owner, { body: undefined })
+    assert.equal(replay.statusCode, 400)
+    assert.equal(replay.body.error.code, 'CONNECTION_SHARING_NOT_CONFIRMED')
+    assert.equal(m.shares.length, 0)
+  }],
+
+  ['The sharing view of the list carries an id and a boolean, and nothing when sharing is off', async () => {
+    const m = mount()
+    await m.open()
+    const list = user => m.route('GET', '/api/integration/external-systems', user, { query: { workspaceId, view: 'sharing' } })
+    assert.deepEqual((await list(owner)).body.data, [{ id: 'sys', shared: true }])
+    assert.deepEqual((await list(reader)).body.data, [])
+    delete m.env.INTEGRATION_CONNECTION_SHARING_ENABLED
+    m.db.calls.length = 0
+    assert.deepEqual((await list(owner)).body.data, [])
+    assert.deepEqual(m.db.calls, [])
   }],
 
   ['An owner who can only read may still revoke, but not open', async () => {

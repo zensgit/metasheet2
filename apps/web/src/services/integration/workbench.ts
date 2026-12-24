@@ -55,7 +55,6 @@ export interface WorkbenchExternalSystem {
   hasCredentials?: boolean
   lastTestedAt?: string | null
   lastError?: string | null
-  shared?: boolean
 }
 
 export interface PlmIntegrationCapabilityFeature {
@@ -1183,6 +1182,14 @@ export async function deleteWorkbenchExternalSystem(
   return parseIntegrationResponse<WorkbenchExternalSystemDeleteResult>(response)
 }
 
+/** Only the connections whose sharing this person can change. */
+export async function listConnectionSharing(scope: IntegrationScope = {}): Promise<{ id: string; shared: boolean }[]> {
+  const suffix = buildQuerySuffix({ tenantId: scope.tenantId, workspaceId: scope.workspaceId, view: 'sharing' })
+  const response = await apiFetch(`/api/integration/external-systems${suffix}`)
+  const data = await parseIntegrationResponse<{ id: string; shared: boolean }[]>(response)
+  return Array.isArray(data) ? data : []
+}
+
 export async function shareWorkbenchExternalSystem(
   systemId: string,
   scope: IntegrationScope = {},
@@ -1190,7 +1197,7 @@ export async function shareWorkbenchExternalSystem(
   const suffix = buildQuerySuffix({ tenantId: scope.tenantId, workspaceId: scope.workspaceId })
   const response = await apiFetch(`/api/integration/external-systems/${encodeURIComponent(systemId)}/share${suffix}`, {
     method: 'POST',
-    body: JSON.stringify({}),
+    body: JSON.stringify({ shared: true }),
   })
   return parseIntegrationResponse<{ shared: boolean }>(response)
 }
