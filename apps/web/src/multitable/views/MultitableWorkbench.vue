@@ -5708,24 +5708,27 @@ async function onPersistActiveViewConfig(input: {
 }) {
   const viewId = workbench.activeViewId.value
   if (!viewId) return
-  const edits = viewConfigEdits.get(viewId) ?? { newest: 0, open: 0, refused: false }
+  const edits = viewConfigEdits.get(viewId) ?? { newest: 0, open: 0, refused: false, accepted: 0, read: 0 }
   viewConfigEdits.set(viewId, edits)
   const edit = ++edits.newest
   edits.open++
   edits.refused = false
   const saved = await updateViewInternal(viewId, input, false)
   edits.open--
-  if (!saved && edit === edits.newest) edits.refused = true
-  if (!edits.refused || edits.open > 0 || viewId !== workbench.activeViewId.value) return
+  if (saved) edits.accepted = Math.max(edits.accepted, edit)
+  else if (edit === edits.newest) edits.refused = true
+  if (saved === 'read') edits.read = Math.max(edits.read, edit)
+  if (!edits.refused || edits.open > 0 || edits.accepted > edits.read || viewId !== workbench.activeViewId.value) return
   edits.refused = false
   viewConfigRefusals.value += 1
 }
 // Counts the active view's settings writes that were refused or failed: the view components (gallery, kanban, …) show
 // the stored settings again instead of the value that was not saved (useViewConfigDraftGuard). Only a view's NEWEST
 // write counts, only while that view is shown, and only once its older writes are answered: every edit sends the whole
-// draft, so dropping it earlier would lose an edit still on its way.
+// draft, so dropping it earlier would lose an edit still on its way. If the last accepted write could not
+// be read back, the stored settings are not known here and the draft stays, as it always did.
 const viewConfigRefusals = ref(0)
-const viewConfigEdits = new Map<string, { newest: number; open: number; refused: boolean }>()
+const viewConfigEdits = new Map<string, { newest: number; open: number; refused: boolean; accepted: number; read: number }>()
 
 // frozen columns (left-prefix) — read via narrow helper; persist merges into view.config
 const activeFrozenLeftColumnIds = computed(() => parseFrozenIds(workbench.activeView.value?.config))
@@ -6036,7 +6039,7 @@ async function updateViewInternal(
   },
   notify: boolean,
   options: { discardToolbarEdits?: boolean } = {},
-): Promise<boolean> {
+): Promise<false | 'read' | 'unread'> {
   // A locked view (see isSharedViewSettingsLocked): say why instead of sending a PATCH the server refuses.
   if (isSharedViewSettingsLocked(viewId)) {
     showError(metaCoreLabel('view.settingsLocked', isZh.value))
@@ -6059,12 +6062,13 @@ async function updateViewInternal(
   // …and again once it succeeded: an edit staged WHILE the PATCH was in flight (a realtime reload may have re-synced the
   // toolbar to the pre-save rules meanwhile) was made against those rules too — as onConfigReverted does for a revert.
   if (options.discardToolbarEdits) grid.discardUnappliedSortFilterEdits()
+  let read = false
   try {
-    await workbench.loadSheetMeta(workbench.activeSheetId.value)
+    read = await workbench.loadSheetMeta(workbench.activeSheetId.value) !== false
     await grid.loadViewData(grid.page.value.offset)
     if (notify) showSuccess(wb('toast.viewSettingsSaved', isZh.value))
   } catch (e: any) { showError(e.message ?? wb('toast.viewUpdateFailed', isZh.value)) }
-  return true
+  return read ? 'read' : 'unread'
 }
 
 async function onDeleteView(viewId: string) {

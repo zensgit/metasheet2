@@ -1121,6 +1121,27 @@ describe('MultitableWorkbench: a view whose shared settings this member may not 
     expect(galleryStub(container!).dataset).toMatchObject({ refusals: '1', viewConfig: '{"columns":3}' })
   })
 
+  it('an accepted edit that could not be read back: a refusal keeps the draft, the settings shown here are older than the stored ones', async () => {
+    const env = await mountWorkbench({ galleries: true })
+    env.activeViewId.value = 'view_gal_a'
+    await flushUi()
+    workbenchMock.loadSheetMeta.mockResolvedValueOnce(false)
+    galleryProbe.emitConfig!({ columns: 3 })
+    await flushUi()
+    env.workbenchUpdateView.mockImplementationOnce(async () => { throw new Error('Forbidden') })
+    galleryProbe.emitConfig!({ columns: 3, cardSize: 'large' })
+    await flushUi()
+    expect(env.store.view_gal_a.config).toEqual({ columns: 3 })
+    expect(galleryStub(container!).dataset).toMatchObject({ refusals: '0', viewConfig: '{"columns":2}' })
+    // Read back again: the next refusal shows the stored settings.
+    galleryProbe.emitConfig!({ columns: 4 })
+    await flushUi()
+    env.workbenchUpdateView.mockImplementationOnce(async () => { throw new Error('Forbidden') })
+    galleryProbe.emitConfig!({ columns: 1 })
+    await flushUi()
+    expect(galleryStub(container!).dataset).toMatchObject({ refusals: '1', viewConfig: '{"columns":4}' })
+  })
+
   it('on a view switch the lock follows the ACTIVE view at once, not the view whose data is still on screen', async () => {
     const FULL = { canAccess: true, canConfigure: true, canDelete: true }
     const READ = { canAccess: true, canConfigure: false, canDelete: false }
