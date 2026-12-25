@@ -33,9 +33,10 @@ async function alterFunctions(db: Kysely<unknown>, change: string): Promise<void
 }
 
 export async function up(db: Kysely<unknown>): Promise<void> {
-  const { rows } = await sql<{ found: boolean }>`
-    SELECT to_regprocedure('public.digest(bytea, text)') IS NOT NULL AS found`.execute(db)
-  if (!rows[0]?.found) {
+  // Asked of the extension, not of a function called `digest`: another one of that name would not do.
+  const { rows } = await sql`
+    SELECT 1 FROM pg_extension WHERE extname = 'pgcrypto' AND extnamespace = 'public'::regnamespace`.execute(db)
+  if (rows.length === 0) {
     throw new Error('CHECK_FUNCTIONS_NEED_PGCRYPTO_IN_PUBLIC: the extension pgcrypto is not in the schema "public". '
       + 'Nothing was changed. Run "ALTER EXTENSION pgcrypto SET SCHEMA public" and migrate again.')
   }
