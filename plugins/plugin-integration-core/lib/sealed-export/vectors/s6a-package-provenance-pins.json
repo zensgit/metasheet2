@@ -85,7 +85,7 @@
     "s5SignerLifecycleRealDbTest": "fee8295234946f8ad93f9b6d0168e272e9c4cfabae964d9dd219d635b7bdbf36",
     "s6aRuntimeAuthorityRealDbTest": "609da9054db15ced3567417b31ae743f2c3be1656f5e3d0874a77c3a4cbd0375",
     "s6aAcceptancePs51Test": "835c7c6ce943d82e0378a40a27c7fd1e8b79b526faa8ca4c8066e4231a4bfb0f",
-    "s6aProductRuntimeTest": "c792532827fa386085e7ffe4b874a0849f0cd9231a661606581549d33f602946",
+    "s6aProductRuntimeTest": "cc6fc67dffb8a0d5ecbc3ae8618a8399b64062eb94a044b3e314c6c9a3aa6b0b",
     "multitableOnpremPackageBuild": "2b4cda056d22eef3a5d8abe7456a1fa6b446e17c4827cfb58dc8601592ab1e07",
     "s6aPowershell51Workflow": "912a6c099761e88e6a5d31d6c43f924eaf7243489745b4ef2e23d87fc9e87bf4"
   }

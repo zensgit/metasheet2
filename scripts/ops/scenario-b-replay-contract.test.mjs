@@ -186,7 +186,8 @@ function createExternalSystemRegistryDouble() {
     async upsertExternalSystem(input) {
       const key = { tenantId: input.tenantId, workspaceId: norm(input.workspaceId), id: input.id }
       const at = systems.findIndex((s) => s.tenantId === key.tenantId && s.workspaceId === key.workspaceId && s.id === key.id)
-      const status = input.status ?? systems[at]?.status ?? 'inactive'
+      const status = input.status === undefined ? systems[at]?.status ?? 'inactive' : input.status
+      assert.ok(['active', 'inactive', 'error'].includes(status), '登记表不接受别的状态')
       const row = { ...key, kind: input.kind, role: input.role, status, config: { ...(input.config || {}) } }
       if (at >= 0) systems[at] = row
       else systems.push(row)

@@ -49,7 +49,7 @@ async function startPostgresStandIn() {
 async function losingTheDatabaseFailsOnlyTheRun() {
   const { port, server, sockets } = await startPostgresStandIn()
   const runtimeDatabase = createStockPreparationRuntimeDatabase({
-    connectionString: `postgresql://runtime@127.0.0.1:${port}/runtime`,
+    connectionString: `postgresql://runtime@127.0.0.1:${port}/runtime?sslmode=disable`,
     expectedRole: 's6a-runtime',
   })
   const { db } = runtimeDatabase
