@@ -172,7 +172,7 @@ export const TABLE_CLASSES: Readonly<Record<string, TableClassEntry>> = {
   "directory_deprovision_effects": {"class":"O-direct","owner":"MO-H9","orgColumn":"org_id","note":"non-null org_id column"},
   "directory_deprovision_events": {"class":"O-direct","owner":"MO-H9","orgColumn":"org_id","note":"non-null org_id column"},
   "directory_handovers": {"class":"O-parent","owner":"MO-A2b","parent":"source_integration_id -> directory_integrations","note":"parent chain via source_integration_id; handover journal, controlled-handover.ts:509"},
-  "directory_home_org_reviews": {"class":"O-direct","owner":"MO-A3a","orgColumn":"org_id","note":"members a directory sync skipped because their home organization is elsewhere (MO-A3a); no foreign keys"},
+  "directory_home_org_reviews": {"class":"O-direct","owner":"MO-A3a","orgColumn":"org_id","note":"members a directory sync skipped because their home organization is elsewhere (MO-A3a); a foreign key to orgs only, none to the directory tables"},
   "directory_integration_capabilities": {"class":"O-parent","owner":"MO-A2b","parent":"integration_id -> directory_integrations","note":"child of directory integration chain"},
   "directory_integration_capability_history": {"class":"O-parent","owner":"MO-A2b","parent":"integration_id -> directory_integrations","note":"child of directory integration chain"},
   "directory_integrations": {"class":"O-direct","owner":"MO-A2b","orgColumn":"org_id","note":"organization root of directory family; org_id exists"},
