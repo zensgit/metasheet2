@@ -63,6 +63,11 @@ const IDENTITY_FIELD_IDS = Object.freeze([
 // pairing module's post-condition admits it only as the plan authorizes it).
 const CHANGE_PLAN_UPDATE_TYPE = 'change_plan_update'
 
+// The held type of a row whose IDENTITY_FIELD_IDS changed in PLM, and the type of the UPDATE it becomes once the
+// person who pulls said yes to it. The row's own conflict summary carries the second one.
+const IDENTITY_CONFLICT_TYPE = 'component_identity_conflict'
+const CONFIRMED_IDENTITY_UPDATE_TYPE = 'confirmed_identity_update'
+
 // Frozen persisted vocabulary. Tokens are NEVER removed from this list: table-scope policy
 // selections are persisted under `integration:table-action:conflict-policies:` and re-validated
 // against this list on read, so dropping a token would turn "this selection does nothing" into
@@ -1415,10 +1420,25 @@ function makeAddDecision(row, runId, plannedAt, plmFields, humanFields) {
   }
 }
 
-function makeUpdateDecision(row, existing, runId, plannedAt, plmFields, humanFields, changed) {
+// A deployment whose read plan declares no specification column (`specificationFromName`) gets 规格 from what follows the
+// first space of PLM's 名称及规格. A new name with nothing after it then means that the part has no specification any
+// more, and the old one next to the new name would be a part that PLM never had. Where the sheet has the column 名称及规格,
+// it shows whether the old value came from there; a value from anywhere else stays, as in every update. Where it has not,
+// the old name is the only source there was: people cannot write into 规格 (human-write-lock.ts).
+function specificationLeftWithName(row, existingRow, specificationFromName, nameChanged) {
+  const before = existingRow.ext_nameAndSpec
+  const now = firstPresentValue(row, EXPANSION_NAME_AND_SPEC_KEYS)
+  if (specificationFromName !== true || row.componentSpec !== undefined || now === undefined || isBlank(existingRow.componentSpec)) return false
+  if (isBlank(before)) return nameChanged
+  if (typeof before !== 'string' || now === before) return false
+  const cut = before.indexOf(' ')
+  return cut >= 0 && before.slice(cut + 1) === existingRow.componentSpec
+}
+
+function makeUpdateDecision(row, existing, runId, plannedAt, plmFields, humanFields, changed, type = 'plm_system_refresh') {
   const patch = {
     ...pickFields(row, plmFields),
-    ...runPatch(runId, plannedAt, DECISIONS.UPDATE, JSON.stringify({ type: 'plm_system_refresh', changedFields: changed })),
+    ...runPatch(runId, plannedAt, DECISIONS.UPDATE, JSON.stringify({ type, changedFields: changed })),
   }
   assertNoHumanFields(patch, humanFields, 'update patch')
   assertNoMachineWritebackFields(patch, 'update patch')
@@ -1427,7 +1447,7 @@ function makeUpdateDecision(row, existing, runId, plannedAt, plmFields, humanFie
     idempotencyKey: row.idempotencyKey,
     patch,
     changedFields: changed,
-    conflictSummary: makeConflictSummary('plm_system_refresh', { changedFieldCount: changed.length }),
+    conflictSummary: makeConflictSummary(type, { changedFieldCount: changed.length }),
   }
 }
 
@@ -1927,12 +1947,23 @@ function planOnce(input, continuationInput, changePlanAuthorization) {
         addDecision(decisions, counts, makeChangePlanUpdateDecision(existingRow.idempotencyKey, authorized, runId, plannedAt, humanFields, governed.authorization.changePlanId))
         continue
       }
+      const clearsSpecification = !governed && plmFields.includes('componentSpec')
+        && specificationLeftWithName(row, existingRow, input.specificationFromName, identityChanges.includes('componentName'))
+      // The person who pulls said yes to these rows: the UPDATE an ordinary refresh of the row writes, also where
+      // `refreshPlmSystemFields` is off. They were told the row gets the new PLM content; a new name next to the old
+      // quantity would be a row that PLM never had. A governed project has its own review and never comes here.
+      if (!governed && input.acceptIdentityUpdates === true) {
+        const renamed = clearsSpecification ? { ...row, componentSpec: null } : row
+        const changed = changedFields(renamed, existingRow, plmFields, templateFields)
+        addDecision(decisions, counts, makeUpdateDecision(renamed, existingRow, runId, plannedAt, plmFields, humanFields, changed, CONFIRMED_IDENTITY_UPDATE_TYPE))
+        continue
+      }
       manualConfirm(decisions, counts, {
         idempotencyKey: key,
-        type: 'component_identity_conflict',
+        type: IDENTITY_CONFLICT_TYPE,
         source: 'existing_row',
         changedFields: identityChanges,
-        details: { changedFieldCount: identityChanges.length },
+        details: { changedFieldCount: identityChanges.length, ...(clearsSpecification ? { clearsSpecification } : {}) },
       })
       // Step 4, D-4: governed => a step-4 content hold (identity fields are content triggers; a changed
       // part id would be structure, and never reaches here — the key carries it).
@@ -2078,8 +2109,39 @@ function planOnce(input, continuationInput, changePlanAuthorization) {
   }
 }
 
+// The held rows a person can answer in the pull itself: how many, which of the four fields changed (rows per field id),
+// in how many of them a yes also empties 规格, and whether nothing else is held. Null without such a row, and for a
+// governed plan, whose review decides them.
+function heldIdentityChangesOf(plan) {
+  if (!isPlainObject(plan) || !Array.isArray(plan.decisions) || plan.continuation) return null
+  const held = plan.decisions.filter((decision) => decision.decision === DECISIONS.MANUAL_CONFIRM)
+  const rows = held.filter((decision) => decision.source === 'existing_row' && decision.conflictSummary.type === IDENTITY_CONFLICT_TYPE)
+  if (rows.length === 0) return null
+  const changedFieldCounts = {}
+  for (const fieldId of IDENTITY_FIELD_IDS) {
+    const count = rows.filter((decision) => decision.changedFields.includes(fieldId)).length
+    if (count > 0) changedFieldCounts[fieldId] = count
+  }
+  const clearedSpecCount = rows.filter((decision) => decision.conflictSummary.clearsSpecification === true).length
+  return { rowCount: rows.length, changedFieldCounts, ...(clearedSpecCount > 0 ? { clearedSpecCount } : {}), onlyHolds: rows.length === held.length }
+}
+
+// Is the request a yes to these held rows (heldIdentityChangesOf)? Only when nothing else is held, and only with the
+// number of specifications the person was told a yes empties: a plan that empties others than those is not what they saw.
+function saysYesToIdentityUpdates(input, held) {
+  return input.acceptIdentityUpdates === true && Boolean(held && held.onlyHolds) && (input.clearedSpecCount || 0) === (held.clearedSpecCount || 0)
+}
+
+function acceptedIdentityUpdateCount(plan) {
+  if (!isPlainObject(plan) || !Array.isArray(plan.decisions)) return 0
+  return plan.decisions.filter((decision) => decision.decision === DECISIONS.UPDATE
+    && isPlainObject(decision.conflictSummary) && decision.conflictSummary.type === CONFIRMED_IDENTITY_UPDATE_TYPE).length
+}
+
 function summarizeConflictPlanForEvidence(plan = {}) {
   const summary = isPlainObject(plan.summary) ? plan.summary : {}
+  const heldIdentityChanges = heldIdentityChangesOf(plan)
+  const acceptedIdentityUpdates = acceptedIdentityUpdateCount(plan)
   return {
     valid: plan.valid === true,
     runIdPresent: summary.runIdPresent === true,
@@ -2115,6 +2177,9 @@ function summarizeConflictPlanForEvidence(plan = {}) {
     ...(isPlainObject(summary.carry) ? { carry: JSON.parse(JSON.stringify(summary.carry)) } : {}),
     // Step 4: the values-free continuation stanza, ONLY when present. `plan.holds` is never read here.
     ...(isPlainObject(summary.continuation) ? { continuation: JSON.parse(JSON.stringify(summary.continuation)) } : {}),
+    // Values-free, and only when there are such rows: what the page asks about, and what a yes made of them.
+    ...(heldIdentityChanges ? { identityChanges: heldIdentityChanges } : {}),
+    ...(acceptedIdentityUpdates > 0 ? { acceptedIdentityUpdates } : {}),
   }
 }
 
@@ -2122,6 +2187,7 @@ module.exports = {
   DECISIONS,
   RUN_FIELD_IDS,
   CHANGE_PLAN_UPDATE_TYPE,
+  CONFIRMED_IDENTITY_UPDATE_TYPE,
   LINEAGE_FIELD_IDS,
   IDENTITY_FIELD_IDS,
   DENORMALIZED_PLM_FIELD_IDS,
@@ -2140,9 +2206,12 @@ module.exports = {
   UNIMPLEMENTED_DUPLICATE_EXPANDED_KEY_POLICIES,
   PACK_FIELD_OWNERSHIP_REASONS,
   StockPreparationConflictPlannerError,
+  acceptedIdentityUpdateCount,
   baseIdempotencyKeyOf,
   derivePackAwarePlmWritableFields,
   duplicateExpandedKeyDiagnosticsForRows,
+  heldIdentityChangesOf,
+  saysYesToIdentityUpdates,
   planStockPreparationConflicts,
   summarizeConflictPlanForEvidence,
   __internals: {
