@@ -262,6 +262,26 @@ describe('IntegrationConnectorCatalogView', () => {
     expect(root.textContent).not.toContain('10.0.0.8')
   })
 
+  it.each([
+    ['zh-CN', 403, 'CONNECTION_TEST_OWNER_ONLY', '只有连接的所有者能测试这个连接'],
+    ['en', 403, 'CONNECTION_TEST_OWNER_ONLY', 'Only the owner of this connection can test it'],
+    ['zh-CN', 500, 'INTERNAL_ERROR', '连接测试未通过'],
+  ])('says in %s what a refused test (%i %s) means', async (locale, status, code, expected) => {
+    useLocale().setLocale(locale)
+    defaultFetch()
+    const baseFetch = apiFetchMock.getMockImplementation()
+    apiFetchMock.mockImplementation(async (url: string, init?: RequestInit) => (
+      String(url).includes('/api/integration/external-systems/sys_1/test')
+        ? errorResponse(status, code, 'raw server message')
+        : baseFetch?.(url, init)
+    ))
+    const root = await mount()
+    ;(root.querySelector('[data-testid="connector-card-test-sys_1"]') as HTMLElement).click()
+    await flushUi()
+    expect(root.querySelector('[data-testid="connector-card-sys_1"]')?.textContent).toContain(expected)
+    expect(root.textContent).not.toContain('raw server message')
+  })
+
   it('reloads connected systems when the wizard reports a saved system or closes', async () => {
     let overviewCalls = 0
     apiFetchMock.mockImplementation(async (url: string) => {
@@ -1139,7 +1159,7 @@ describe('IntegrationConnectorCatalogView', () => {
     confirmSpy.mockRestore()
     expect({ prompts, requestCount, forbiddenScopeCopy }).toEqual({
       prompts: [
-        '开启共享「PLM 只读桥」？本租户内有集成读权限的成员只能在自动化规则里使用已批准的读取；读取数据时使用你的数据库账号，不能直接查询你的数据库。',
+        '开启共享「PLM 只读桥」？本租户内有集成读权限、又能编辑自动化规则的成员，只能在规则里使用由你批准的读取；读取数据时使用你的数据库账号，他们不能直接查询你的数据库。',
         '取消共享「PLM 只读桥」？其他成员用到这个连接的规则会停止。重新共享后，那些规则也要各自重新保存一次才能继续。',
       ],
       requestCount: 0,
@@ -1243,7 +1263,7 @@ describe('IntegrationConnectorCatalogView', () => {
       shared: false,
       button: 'Share',
       status: null,
-      prompt: 'Share "PLM 只读桥"? Members of this tenant with integration read permission can only use approved reads in automation rules. Reads use your database account; they cannot query your database directly.',
+      prompt: 'Share "PLM 只读桥"? Members of this tenant who have integration read permission and can edit automation rules can use only the reads you approved, and only in rules. Reads use your database account; those members cannot query your database directly.',
     },
     {
       shared: true,

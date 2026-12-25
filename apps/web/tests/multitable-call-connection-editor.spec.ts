@@ -333,6 +333,28 @@ describe('call_connection rule editor', () => {
       .toBe('有 1 条已批准的读取找不到对应连接，没有列出来。')
   })
 
+  it('tells reads of the same table apart by connection and version, leaving out what is not known', async () => {
+    listReads.mockResolvedValue([
+      { ...ORDERS, version: 1 },
+      { ...ORDERS, id: 'cfg_orders_2', version: 2 },
+      { ...SHARED, object: ORDERS.object, version: 1 },
+      { ...LINES, systemId: 'sys_unnamed' },
+    ])
+    listSystems.mockResolvedValue([
+      { id: 'sys_sql', access: 'own', name: '总部库' },
+      { id: 'sys_unnamed', access: 'own' },
+      { id: 'sys_shared', access: 'shared', name: '分厂库' },
+    ])
+    const { container } = mountEditor({ rule: rule() })
+    await flush()
+    expect(epOptions(panel(container).querySelector('[data-field="callConnectionRead"]')).map((opt) => opt.textContent)).toEqual([
+      '总部库 · 销售订单 · 单条 · v1',
+      '总部库 · 销售订单 · 单条 · v2',
+      '订单行 · 列表',
+      '分厂库 · 销售订单 · 单条 · v1',
+    ])
+  })
+
   it('none reads are not options, are counted, and do not hide the only non-empty group name', async () => {
     listReads.mockResolvedValue([ORDERS, NONE])
     listSystems.mockResolvedValue([{ id: 'sys_sql', access: 'own' }, { id: 'sys_none', access: 'none' }])
@@ -407,7 +429,7 @@ describe('call_connection rule editor', () => {
   })
 
   it('keeps the saved read id and name when its connection becomes none', async () => {
-    listReads.mockResolvedValue([ORDERS])
+    listReads.mockResolvedValue([{ ...ORDERS, version: 3 }])
     listSystems.mockResolvedValue([{ id: 'sys_sql', access: 'none' }])
     const config = reactive({
       ccConfigId: 'cfg_orders',
@@ -452,7 +474,7 @@ describe('call_connection rule editor', () => {
       configId: config.ccConfigId,
       selected: epSelectValue(select),
       label: epOptions(select).find((opt) => opt.value === 'cfg_orders')?.textContent,
-    }).toEqual({ configId: 'cfg_orders', selected: 'cfg_orders', label: '销售订单 · 单条' })
+    }).toEqual({ configId: 'cfg_orders', selected: 'cfg_orders', label: '销售订单 · 单条 · v3' })
   })
 
   it('req 3: a 403 is a status sentence and keeps the selection; other failures can be retried', async () => {

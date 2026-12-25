@@ -35,6 +35,7 @@ export const CALL_CONNECTION_REASON_LABELS: Readonly<Record<string, Label>> = Ob
   system_unavailable: { zh: '连接不可用，可能已删除，或所有者取消了共享', en: 'the connection is not available; it may have been deleted, or its owner may have stopped sharing it' },
   system_overrides_request: { zh: '连接自身的设置会改写这次读取', en: 'the connection has settings that would change this read' },
   read_authorization_required: { zh: '这次读取需要先登记授权', en: 'this read needs a registered authorization first' },
+  operation_not_shared: { zh: '这个读取不是由连接的所有者批准的，不能通过共享使用', en: 'this read was not approved by the owner of the connection, so it cannot be used through sharing' },
   write_gate_refused: { zh: '被外部写入保护拦下', en: 'stopped by the external write guard' },
   adapter_refused: { zh: '连接拒绝了这个读取配置', en: 'the connection refused this read configuration' },
   busy: { zh: '同一个连接正在读取，请稍后再试', en: 'the same connection is already being read; try again later' },

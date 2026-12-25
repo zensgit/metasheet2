@@ -35,7 +35,8 @@ function createMockDb() {
     calls,
     async selectOne(table, where) {
       calls.push(['selectOne', table, { ...where }])
-      return tables[table].find((row) => matchesWhere(row, where)) || null
+      const row = tables[table].find((candidate) => matchesWhere(candidate, where))
+      return row ? { ...row } : null
     },
     async insertOne(table, row) {
       calls.push(['insertOne', table, JSON.parse(JSON.stringify(row))])
@@ -326,11 +327,6 @@ async function testStatusTransitionsFailClosed() {
   const { store } = newStore()
   const saved = await store.saveVersion({ ...SCOPE, config: validConfig(), actor: 'c' })
 
-  // retire before approve → conflict (only approved → retired).
-  await assert.rejects(
-    () => store.retire({ ...SCOPE, id: saved.id, actor: 'c' }),
-    (error) => error instanceof ReadSourceConfigConflictError,
-  )
   // runtime lookup of a draft → fail-closed NotApproved.
   await assert.rejects(
     () => store.getForRuntime({ ...SCOPE, id: saved.id }),
@@ -358,6 +354,44 @@ async function testStatusTransitionsFailClosed() {
     () => store.getForRuntime({ ...SCOPE, id: saved.id }),
     (error) => error instanceof ReadSourceConfigNotApprovedError,
   )
+}
+
+async function testDraftCanBeDiscarded() {
+  const { store } = newStore()
+  const saved = await store.saveVersion({ ...SCOPE, config: validConfig(), actor: 'c' })
+  const discarded = await store.retire({ ...SCOPE, id: saved.id, actor: 'c', from: 'draft' })
+  assert.equal(discarded.status, 'retired')
+  const audit = await store.listAudit({ ...SCOPE, configId: saved.id })
+  assert.deepEqual(audit.map((entry) => ({ ...entry.detail })), [{ version: 1 }, { from: 'draft', to: 'retired' }])
+  // retired is terminal for a discarded draft too.
+  for (const again of ['approve', 'retire']) {
+    await assert.rejects(() => store[again]({ ...SCOPE, id: saved.id, actor: 'c' }), ReadSourceConfigConflictError)
+  }
+}
+
+// A read somebody approves in the meantime stays approved, whether that happens before the load (the caller still saw
+// a draft) or between the load and the update.
+async function testDiscardingADraftNeverStopsAnApprovedRead() {
+  for (const approvedAfterLoad of [false, true]) {
+    const { db, store } = newStore()
+    const saved = await store.saveVersion({ ...SCOPE, config: validConfig(), actor: 'c' })
+    const [row] = db.tables[CONFIG_TABLE]
+    if (approvedAfterLoad) {
+      db.selectOne = async () => {
+        const loaded = { ...row }
+        row.status = 'approved'
+        return loaded
+      }
+    } else {
+      row.status = 'approved'
+    }
+    await assert.rejects(
+      () => store.retire({ ...SCOPE, id: saved.id, actor: 'c', ...(approvedAfterLoad ? {} : { from: 'draft' }) }),
+      ReadSourceConfigConflictError,
+    )
+    assert.equal(row.status, 'approved')
+    assert.equal(db.tables[AUDIT_TABLE].length, 1, 'only the save is audited')
+  }
 }
 
 async function testScopingAndNotFound() {
@@ -496,6 +530,8 @@ async function main() {
   await testContentKeyIdempotency()
   await testFamilyIsolation()
   await testStatusTransitionsFailClosed()
+  await testDraftCanBeDiscarded()
+  await testDiscardingADraftNeverStopsAnApprovedRead()
   await testRetiredContentReuseFailsClosed()
   await testUniqueViolationRouting()
   await testScopingAndNotFound()

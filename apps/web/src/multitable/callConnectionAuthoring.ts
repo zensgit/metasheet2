@@ -974,6 +974,7 @@ export interface CallConnectionReadRow {
   systemId: string
   object: string
   mode: string
+  version?: number
   status?: string
   workspaceId: string | null
   keyField: string | null
@@ -983,6 +984,7 @@ export interface CallConnectionReadRow {
 export interface CallConnectionSystemRow {
   id: string
   access?: string | null
+  name?: string
 }
 
 /**

@@ -343,6 +343,13 @@
                     @click="approve(row)"
                   >审批</button>
                   <button
+                    v-if="row.status === 'draft'"
+                    type="button"
+                    class="integration-workbench__button"
+                    :data-testid="`rsc-discard-${row.id}`"
+                    @click="retire(row)"
+                  >丢弃草稿</button>
+                  <button
                     v-if="row.status === 'approved'"
                     type="button"
                     class="integration-workbench__button"
@@ -602,9 +609,12 @@ async function approveSavedResult(): Promise<void> {
 }
 
 async function retire(row: ReadSourceConfigRow): Promise<void> {
+  if (!window.confirm(row.status === 'draft'
+    ? `丢弃草稿(${row.object} v${row.version})后不能恢复,以后也不能再保存完全相同的配置。确认丢弃?`
+    : `停用该读取源(${row.object} v${row.version})后,用到它的自动化规则会停止。停用后不能重新启用,要再用必须保存并审批一个新版本(配置需有改动)。确认停用?`)) return
   actionError.value = ''
   try {
-    await retireReadSourceConfig(row.id, props.scope)
+    await retireReadSourceConfig(row.id, props.scope, row.status)
     await refresh()
   } catch (error) {
     actionError.value = coarseErrorMessage(error)
