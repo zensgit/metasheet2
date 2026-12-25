@@ -29496,7 +29496,7 @@ export interface components {
             expectedVersion: number;
             planId: string;
             expectedPlanVersion: number;
-            /** @description Permit overwriting changes made on this sheet since the last copy, or a same-named copy. */
+            /** @description Permit replacing this sheet's own changes or a same-named copy. */
             replaceExisting: boolean;
         };
         StockPrepRulePlanApplied: {
