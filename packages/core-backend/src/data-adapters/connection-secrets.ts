@@ -2,7 +2,7 @@ import type { ConfigValue, DataSourceConfig } from './BaseAdapter'
 
 type Settings = Record<string, ConfigValue>
 
-const SECRET_MASK = '***'
+export const SECRET_MASK = '***'
 
 /** A setting with such a name holds a credential. */
 const SECRET_NAME =
@@ -21,20 +21,31 @@ const isHeaders = (name: string): boolean => name.toLowerCase() === 'headers'
 const isSettings = (value: unknown): value is Settings =>
   typeof value === 'object' && value !== null && !Array.isArray(value) && !(value instanceof Date)
 
+/** No settings are nested this deep. Looking through a text that is would use up the stack. */
+const nestedTooDeep = (value: unknown, levels = 20): boolean =>
+  typeof value === 'object' && value !== null &&
+  (levels === 0 || Object.values(value).some((item) => nestedTooDeep(item, levels - 1)))
+
 /** The settings in a text such as `{"pfx":"…"}`: the API takes no objects inside a connection, so some arrive as JSON. */
 function parsedSettings(text: string): Settings {
   try {
     const parsed: unknown = /^\s*[[{]/.test(text) ? JSON.parse(text) : null
-    return typeof parsed === 'object' && parsed !== null ? (parsed as Settings) : {}
+    return typeof parsed === 'object' && parsed !== null && !nestedTooDeep(parsed) ? (parsed as Settings) : {}
   } catch {
     return {}
   }
 }
 
+/** The user and password in an address. They end at the last `@`: a password typed into one may hold a `/` or a space. */
+function addressLogin(text: string): string {
+  const start = text.indexOf('://') + 3
+  return start < 3 ? '' : text.slice(start, Math.max(start, text.lastIndexOf('@')))
+}
+
 /** Every text inside a value, at any depth. A JSON text is one itself, and so is what it holds. */
 function textsIn(value: unknown): string[] {
   if (typeof value === 'object' && value !== null) return Object.values(value).flatMap(textsIn)
-  return typeof value === 'string' && value !== '' ? [value, ...textsIn(parsedSettings(value))] : []
+  return typeof value === 'string' ? [value, ...textsIn(parsedSettings(value))] : []
 }
 
 function headerSecrets(value: unknown): string[] {
@@ -57,7 +68,9 @@ function secretsIn(settings: Settings | undefined): string[] {
     if (typeof value !== 'string') return []
     // The whole text too: a message that repeats it has the credential in its escaped form.
     const inside = secretsIn(parsedSettings(value))
-    return inside.length > 0 ? [value, ...inside] : []
+    if (inside.length > 0) return [value, ...inside]
+    const login = addressLogin(value)
+    return login ? [login, login.slice(login.indexOf(':') + 1)] : []
   })
 }
 
@@ -66,35 +79,42 @@ const URL_USERINFO = /([a-z][a-z0-9+.-]{0,20}:\/\/)[^/\s]*@/gi
 // After the name of a field. The name may be quoted, as in JSON.
 const FIELD_END = String.raw`\b\\?["']?\s*[=:]\s*`
 const QUOTED = String.raw`"(?:[^"\\]|\\.)*"|'[^']*'`
+const FIELD_NAME = String.raw`pass(?:word|wd|phrase)?|pwd|secret|token|(?:api|app|access|private)[_-]?key|auth(?:ority)?[_-]?code`
 const SECRET_FIELD = new RegExp(
-  String.raw`(\b[\w-]{0,40}(?:password|pwd|pass|token|api[_-]?key|secret)\d?${FIELD_END})(?:${QUOTED}|[^\s;,)]+)`, 'gi')
+  String.raw`(\b[\w-]{0,40}(?:${FIELD_NAME})\d?${FIELD_END})(?:${QUOTED}|[^\s;,)]+)`, 'gi')
 // Authorization carries a scheme + token (e.g. "Bearer xyz"); consume the whole credential so the
 // token after the scheme is not left behind (a single-token rule would leave "Bearer ***  xyz").
 const AUTHORIZATION_FIELD = new RegExp(
   String.raw`(\bauthorization${FIELD_END})(?:${QUOTED}|\\?["']?(?:(?:bearer|basic|digest|negotiate)\s+)?[^\s;,)]+)`, 'gi')
+
+/** A text without anything that looks like a credential. */
+const withoutLookalikes = (text: string): string => text
+  .replace(URL_USERINFO, `$1${SECRET_MASK}@`)
+  .replace(SECRET_FIELD, `$1${SECRET_MASK}`)
+  .replace(AUTHORIZATION_FIELD, `$1${SECRET_MASK}`)
 
 /** A message without the credentials of this source, and without anything that looks like one. */
 export function messageWithoutSecrets(
   message: string,
   config: Pick<DataSourceConfig, 'connection' | 'credentials' | 'options'>
 ): string {
-  return [config.connection, config.credentials, config.options].flatMap(secretsIn)
+  const secrets = [config.connection, config.credentials, config.options].flatMap(secretsIn)
+    .flatMap((secret) => [secret, JSON.stringify(secret).slice(1, -1)])
+    // The mask cannot hide a part of itself: each such secret would only make the message longer.
+    .filter((secret) => !SECRET_MASK.includes(secret))
     .sort((a, b) => b.length - a.length)
-    .reduce((text, secret) => text.replaceAll(secret, SECRET_MASK), message)
-    .replace(URL_USERINFO, `$1${SECRET_MASK}@`)
-    .replace(SECRET_FIELD, `$1${SECRET_MASK}`)
-    .replace(AUTHORIZATION_FIELD, `$1${SECRET_MASK}`)
+  return withoutLookalikes(secrets.reduce((text, secret) => text.replaceAll(secret, SECRET_MASK), message))
 }
 
 function shownValue(value: ConfigValue): ConfigValue {
-  if (typeof value === 'string') return value.replace(URL_USERINFO, '$1')
+  if (typeof value === 'string') return withoutLookalikes(value.replace(`://${addressLogin(value)}@`, `://${SECRET_MASK}@`))
   if (Array.isArray(value)) return value.map(shownValue)
   return isSettings(value) ? settingsWithoutSecrets(value) : value
 }
 
 /**
- * Settings as they may be returned or audited. A credential is left out, also one inside an address
- * (`https://user:password@host`). In `headers` the name stays, because an update cannot send that object.
+ * Settings as they may be returned or audited. A credential is left out. `***` stands for one in `headers`, because an
+ * update cannot send that object, and for one inside a text, such as `https://user:password@host`.
  */
 export function settingsWithoutSecrets(settings: Settings): Settings {
   const shown: Settings = {}
@@ -102,7 +122,7 @@ export function settingsWithoutSecrets(settings: Settings): Settings {
     if (isHeaders(name)) {
       if (!isSettings(value)) continue
       shown[name] = Object.fromEntries(
-        Object.entries(value).map(([header, text]) => [header, PLAIN_HEADERS.has(header.toLowerCase()) ? text : SECRET_MASK])
+        Object.entries(value).map(([header, text]) => [header, PLAIN_HEADERS.has(header.toLowerCase()) ? shownValue(text) : SECRET_MASK])
       )
     } else if (SECRET_NAME.test(name) || (typeof value === 'string' && secretsIn(parsedSettings(value)).length > 0)) {
       continue
@@ -113,7 +133,7 @@ export function settingsWithoutSecrets(settings: Settings): Settings {
   return shown
 }
 
-/** What an update changes. A form sends back what it was shown: such a value keeps the credential that was left out of it. */
+/** What an update changes. A form sends back what it was shown: such a value keeps the credential that was hidden in it. */
 export function changedSettings(stored: Settings, sent: Settings): Settings {
   const shown = settingsWithoutSecrets(stored)
   return Object.fromEntries(Object.entries(sent).filter(([name, value]) => value !== shown[name]))

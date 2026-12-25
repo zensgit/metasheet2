@@ -35,7 +35,7 @@ import {
   K3_DESTINATION_MARKER_IMMUTABLE_MESSAGE,
 } from '../data-adapters/k3-destination-write-fence'
 import { DATA_SOURCE_DEFAULT_LIMIT, DATA_SOURCE_MAX_ROWS } from '../data-adapters/BaseAdapter'
-import { changedSettings, settingsWithoutSecrets } from '../data-adapters/connection-secrets'
+import { changedSettings, SECRET_MASK, settingsWithoutSecrets } from '../data-adapters/connection-secrets'
 
 const logger = new Logger('DataSourcesRouter')
 
@@ -851,6 +851,19 @@ export function dataSourcesRouter(): Router {
         })
       }
 
+      // The user and password in an address are shown as ***. They do not go along to another address.
+      const changed = changedSettings(oldConfig.connection, parse.data.connection ?? {})
+      const masked = Object.keys(changed).find((name) => String(changed[name]).includes(SECRET_MASK))
+      if (masked) {
+        return res.status(400).json({
+          ok: false,
+          error: {
+            code: 'VALIDATION_ERROR',
+            message: `connection.${masked}: ${SECRET_MASK} stands for a stored credential. Enter the credential itself to change this setting.`
+          }
+        })
+      }
+
       const newConfig: DataSourceConfig = {
         ...oldConfig,
         ...parse.data,
@@ -859,7 +872,7 @@ export function dataSourcesRouter(): Router {
         // database} would otherwise drop encrypt / trustServerCertificate / tlsMinVersion / tlsCiphers
         // / legacyTls / timeouts (weakening cert validation or breaking legacy TLS). Removing a
         // connection key requires an explicit delete, not a partial PUT.
-        connection: { ...oldConfig.connection, ...changedSettings(oldConfig.connection, parse.data.connection ?? {}) },
+        connection: { ...oldConfig.connection, ...changed },
         options: { ...oldConfig.options, ...parse.data.options },
         poolConfig: { ...oldConfig.poolConfig, ...parse.data.poolConfig },
         id // Preserve original ID
