@@ -1556,6 +1556,8 @@
               :row-input-on="callConnectionEnabled && stepOutputsEnabled"
               :is-first-read="idx === firstCallConnectionIndex"
               :scheduled-reads-on="scheduledReadsEnabled"
+              :write-back-on="rowWriteBackEnabled"
+              :result-columns="lastResultColumns"
               @rename-step="onProducerRename(idx, $event)"
               @rename-row-column="onRowColumnRename"
             />
@@ -1571,6 +1573,18 @@
               :disabled-because="!callConnectionEnabled ? 'call' : !stepOutputsEnabled ? 'steps' : ''"
               @rename-step="onProducerRename(idx, $event)"
             />
+
+            <div v-if="(action.type === 'call_connection' || action.type === 'transform_records') && (stepOnErrorEnabled || action.config.continueOnError)" class="meta-rule-editor__action-config" data-field="continueOnError">
+              <el-checkbox
+                class="meta-rule-editor__toggle-label"
+                :model-value="action.config.continueOnError === true"
+                :disabled="!callConnectionEnabled"
+                @update:model-value="action.config.continueOnError = $event === true"
+              >
+                {{ automationLabel('callConnection.continueOnError', isZh) }}
+              </el-checkbox>
+              <div class="meta-rule-editor__hint">{{ automationLabel(stepOnErrorEnabled ? 'callConnection.continueOnErrorNote' : 'callConnection.continueOnErrorOff', isZh) }}</div>
+            </div>
 
             <!-- lock_record config -->
             <div v-if="action.type === 'lock_record'" class="meta-rule-editor__action-config">
@@ -2361,6 +2375,16 @@ const integrationRunActionEnabled = computed(() => featureFlags.hasFeature('inte
 const callConnectionEnabled = computed(() => featureFlags.hasFeature('integrationAutomationCallConnection'))
 const stepOutputsEnabled = computed(() => featureFlags.hasFeature('automationStepOutputs'))
 // Off: the server refuses to leave such a rule enabled, so it is saved switched off and previewed.
+const rowWriteBackEnabled = computed(() => featureFlags.hasFeature('integrationAutomationRowWriteBack'))
+const stepOnErrorEnabled = computed(() => featureFlags.hasFeature('integrationAutomationStepOnError'))
+/** What a preview of this rule ends with: the columns of its last read or convert step. */
+const lastResultColumns = computed<string[]>(() => {
+  const last = [...draft.value.actions].reverse().find(({ type }) => type === CALL_CONNECTION_ACTION_TYPE || type === TRANSFORM_RECORDS_ACTION_TYPE)
+  if (!last) return []
+  return last.type === TRANSFORM_RECORDS_ACTION_TYPE
+    ? transformDraftColumns(last.config as { trMappings?: Array<{ targetField?: string }> })
+    : (Array.isArray(last.config.ccColumns) ? last.config.ccColumns.filter((column): column is string => typeof column === 'string') : [])
+})
 const scheduledReadsEnabled = computed(() => featureFlags.hasFeature('integrationAutomationCallConnectionSchedule'))
 // R-69 I6d fix round 2 (F2): run_integration_job is its rule's ONLY action (server: validateRunIntegrationJobSoleAction).
 // While the draft carries one, no action is added beside it; a LOADED rule that already has others is shown whole
