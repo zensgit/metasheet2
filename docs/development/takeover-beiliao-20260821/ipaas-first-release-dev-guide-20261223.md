@@ -63,7 +63,7 @@
 - 有一行转换不了，整个转换步骤失败。
 - 设了关联查询（`lookupProjection`）的连接不能用。读取里的表名要写全，如 `dbo.items`（MySQL 写库名）；从目录的清单里选的表已经是这样。
 - 来源里没有配置的那一列时，读取失败并提示缺列；一行都没有读到时看不出来。
-- 数据库的值按来源里看到的样子给出：`2026-12-25`、`2026-12-25 16:30:05`，`char` 列不带尾部空格。带时区的列（如 `datetimeoffset`、`timestamptz`、MySQL 的 `TIMESTAMP`）给出的是确切时刻，写成 `2026-12-25T08:30:05.000Z`。这种时刻和 SQL Server 的时间最细到毫秒，其他的来源里有几位就是几位。PostgreSQL 改过 `DateStyle`，或 MySQL 开了 `PAD_CHAR_TO_FULL_LENGTH` 时，按数据库自己的写法给出。
+- 数据库的值按来源里看到的样子给出：`2026-12-25`、`2026-12-25 16:30:05`，`char` 列不带尾部空格。带时区的列（如 `datetimeoffset`、`timestamptz`、MySQL 的 `TIMESTAMP`）给出的是确切时刻，写成 `2026-12-25T08:30:05.000Z`。这种时刻和 SQL Server 的时间最细到毫秒，其他的来源里有几位就是几位，小数秒末尾的 0 可能不写。PostgreSQL 改过 `DateStyle`，或 MySQL 开了 `PAD_CHAR_TO_FULL_LENGTH` 时，按数据库自己的写法给出。
 - MySQL 的 `TIMESTAMP` 按后端服务器的时区来读。数据库会话用的是别的时区时，要在数据源的选项里把 `timezone` 设成那个时区，否则会差几个小时。有夏令时的地区，回拨的那一小时分不清先后，会话和 `timezone` 都用 UTC 才准。
 - 数值里的整数超出 ±9007199254740991 时读取会失败，因为末几位可能已经不准。请让来源以文字给出，例如建一个视图。PostgreSQL 的 `numeric` 和 `bigint`、SQL Server 的 `bigint`、MySQL 的 `DECIMAL` 和过长的 `BIGINT` 本来就以文字给出，没有这个问题。
 - SQL Server 的 `decimal` 保证 15 位有效数字，更长的末几位可能不准，也请以文字给出。
@@ -143,7 +143,7 @@ pnpm --filter @metasheet/web exec vitest run --watch=false
 ## 9. 验证到哪里
 
 - 本机用合成数据走通过完整流程，包括在浏览器里新建规则、保存和预览。整条链路另有接 PostgreSQL 的测试（#7472）。
-- 没有连接过任何客户系统。MySQL 和 SQL Server 没有用真实服务器试过。
+- 没有连接过任何客户系统。MySQL 在真实的 8.4 上从建连接到预览走过一遍。SQL Server 在 CI 里用真实的 2019 和 2022 核对过列清单、按编号查和各种列的值，没有从页面走过。
 - 各部分的测试结果和审阅记录在对应 PR 里，下面这些都已合并。#7412（第 5–8 步的设计）和 #7414（连接器清单格式）还是草稿，本文不包含它们。
 
 | 部分 | PR |
