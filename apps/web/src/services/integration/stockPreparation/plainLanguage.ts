@@ -5319,6 +5319,14 @@ export function stockPrepKeptDuplicatesPromptText(
   }
 }
 
+/** Under the reason of a held write: renamed parts wait as well, and nobody has to look for them on another page. */
+export function stockPrepIdentityChangesWaitText(rowCount: number): StockPrepPlainText {
+  return {
+    zh: `另外还有 ${rowCount} 行在 PLM 里改了内容,不用去别处找:等别的行不再拦着,拉取时会直接在这里问您。`,
+    en: `Another ${rowCount} row(s) changed in PLM. You need not look for them elsewhere: once no other row holds the project, the pull asks you about them here.`,
+  }
+}
+
 /** The write prompt's note about parts that kept their place but were renamed in PLM. Rows and columns only. */
 export function stockPrepIdentityChangesPromptText(
   changes: { rowCount: number; fields: readonly { fieldId: string; rowCount: number }[] },
@@ -5334,8 +5342,8 @@ export function stockPrepIdentityChangesPromptText(
     en: everyRow
       ? `${rowCount} row(s) changed in PLM: ${fields.map((field) => label(field.fieldId).en).join(', ')}.`
       : `${rowCount} rows changed in PLM: ${fields.map((field) => `${label(field.fieldId).en} in ${field.rowCount}`).join(', ')} (one row can change in several columns).`,
-    zhNext: `确认后按 PLM 的新内容更新这 ${rowCount} 行,表里人填的内容保留;写入后请核对这几行。拿不准就点「先不写」,这次什么都不会写入。`,
-    enNext: `If you confirm, these ${rowCount} row(s) are updated with the new PLM content and what people filled in is kept; check them after the write. If you are not sure, press “Not now” and nothing is written this time.`,
+    zhNext: `确认后按 PLM 的新内容更新这 ${rowCount} 行,表里人填的内容保留。拿不准就点「先不写」,这次什么都不会写入。`,
+    enNext: `If you confirm, these ${rowCount} row(s) are updated with the new PLM content and what people filled in is kept. If you are not sure, press “Not now” and nothing is written this time.`,
   }
 }
 

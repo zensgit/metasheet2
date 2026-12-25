@@ -2055,6 +2055,7 @@ describe('RENAMED IN PLM — asked in the pull, written only on a yes', () => {
   it.each([
     ['a bare yes', true],
     ['another row count', { confirmed: true, identityChanges: { ...NOTE, rowCount: 2 } }],
+    ['the same rows in other columns', { confirmed: true, identityChanges: { ...NOTE, fields: [{ fieldId: 'material', rowCount: NOTE.rowCount }] } }],
     ['a yes to something else', { confirmed: true, keptDuplicates: { groupCount: 2, rowCount: 5 } }],
     ['numbers without a yes', { identityChanges: NOTE }],
   ])('N-3: %s is not consent to the renamed rows', async (_label, answer) => {
@@ -2107,12 +2108,12 @@ describe('RENAMED IN PLM — asked in the pull, written only on a yes', () => {
 
     it.each([
       ['every row there was answered', other({}, { pending: 0, confirmed: 2 }), 'WRITE_HELD_ALREADY_DECIDED', 'CONFIRMATIONS_NONE_WAITING', 0, {}],
-      ['answered, next to renamed parts', other({ component_identity_conflict: 1 }, { pending: 0, confirmed: 2 }), 'WRITE_HELD_ALREADY_DECIDED', 'CONFIRMATIONS_NONE_WAITING', 0, {}],
+      ['answered, next to renamed parts', other({ component_identity_conflict: 1 }, { pending: 0, confirmed: 2 }), 'WRITE_HELD_ALREADY_DECIDED', 'CONFIRMATIONS_NONE_WAITING', 0, { identityRows: 1 }],
       ['a kind no page takes', other({ lineage_mismatch: 1 }, { pending: 0, confirmed: 0 }), 'WRITE_HELD_NO_PAGE', 'CONFIRMATIONS_NONE_WAITING', 0, { lineage_mismatch: 1 }],
       ['a row error the ledger cannot name', other({}, { pending: 0, confirmed: 1 }, { invalid_quantity: 2 }), 'WRITE_HELD_NO_PAGE', 'CONFIRMATIONS_NONE_WAITING', 0, { invalid_quantity: 2 }],
       ['only renamed parts this run could not ask about', other({ component_identity_conflict: 3 }, { pending: 0, confirmed: 0 }), 'WRITE_HELD_NO_PAGE', 'CONFIRMATIONS_NONE_WAITING', 0, {}],
       ['some waiting, one that no page takes', other({ lineage_mismatch: 1 }, { pending: 2, confirmed: 0 }), 'WRITE_HELD_NO_PAGE', 'CONFIRMATIONS_QUEUED', 3, { lineage_mismatch: 1 }],
-      ['some waiting, renamed parts beside them', other({ component_identity_conflict: 1 }, { pending: 2, confirmed: 0 }), 'WRITE_HELD_FOR_CONFIRMATION', 'CONFIRMATIONS_QUEUED', 3, {}],
+      ['some waiting, renamed parts beside them', other({ component_identity_conflict: 1 }, { pending: 2, confirmed: 0 }), 'WRITE_HELD_FOR_CONFIRMATION', 'CONFIRMATIONS_QUEUED', 3, { identityRows: 1 }],
       ['an answer without counts', {}, 'WRITE_HELD_FOR_CONFIRMATION', 'CONFIRMATIONS_QUEUED', 3, {}],
     ])('%s', async (_label, reconciled, reason, queueReason, pendingConfirmCount, kinds) => {
       const { api, bodies } = wired(heldPlan({ identityChanges: undefined }), reconciled)

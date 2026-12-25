@@ -1385,6 +1385,17 @@ function makeAddDecision(row, runId, plannedAt, plmFields, humanFields) {
   }
 }
 
+// Without a specification column of its own, a deployment gets 规格 from what follows the first space of PLM's 名称及规格.
+// A new name with nothing after it then means that the part has no specification any more, and the old one next to the new
+// name would be a part that PLM never had. Cleared only where the sheet's own 名称及规格 shows that the old value came
+// from there; a value from anywhere else stays, as in every update.
+function withoutFormerNameTail(row, existingRow) {
+  const fullName = existingRow.ext_nameAndSpec
+  const cut = typeof fullName === 'string' ? fullName.indexOf(' ') : -1
+  if (row.componentSpec !== undefined || cut < 0 || fullName.slice(cut + 1) === '') return row
+  return fullName.slice(cut + 1) === existingRow.componentSpec ? { ...row, componentSpec: null } : row
+}
+
 function makeUpdateDecision(row, existing, runId, plannedAt, plmFields, humanFields, changed, type = 'plm_system_refresh') {
   const patch = {
     ...pickFields(row, plmFields),
@@ -1898,8 +1909,9 @@ function planOnce(input, continuationInput, changePlanAuthorization) {
       // `refreshPlmSystemFields` is off. They were told the row gets the new PLM content; a new name next to the old
       // quantity would be a row that PLM never had. A governed project has its own review and never comes here.
       if (!governed && input.acceptIdentityUpdates === true) {
-        const changed = changedFields(row, existingRow, plmFields, templateFields)
-        addDecision(decisions, counts, makeUpdateDecision(row, existingRow, runId, plannedAt, plmFields, humanFields, changed, CONFIRMED_IDENTITY_UPDATE_TYPE))
+        const renamed = withoutFormerNameTail(row, existingRow)
+        const changed = changedFields(renamed, existingRow, plmFields, templateFields)
+        addDecision(decisions, counts, makeUpdateDecision(renamed, existingRow, runId, plannedAt, plmFields, humanFields, changed, CONFIRMED_IDENTITY_UPDATE_TYPE))
         continue
       }
       manualConfirm(decisions, counts, {

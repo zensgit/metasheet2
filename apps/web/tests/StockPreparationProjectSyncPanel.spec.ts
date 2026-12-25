@@ -882,6 +882,8 @@ describe('StockPreparationProjectSyncPanel', () => {
     ['every row was already decided', { counts: { pending: 0, confirmed: 2 } }, '都已经定过了,不用再定', '要等源系统的数据改了再同步', false],
     ['no page takes the row', { counts: { pending: 0, confirmed: 0 }, evidence: { outOfScopeManualConfirm: { lineage_mismatch: 2 } } }, '没有页面能处理它们', '截图发给平台管理员', false],
     ['one waits and another has no page', { counts: { pending: 1, confirmed: 0 }, evidence: { outOfScopeManualConfirm: { lineage_mismatch: 1 } } }, '没有页面能处理它们', '只定那些还是写不进去', true],
+    ['a renamed part waits beside a decided row', { counts: { pending: 0, confirmed: 1 }, evidence: { outOfScopeManualConfirm: { component_identity_conflict: 1 } } },
+      '都已经定过了,不用再定', '另外还有 1 行在 PLM 里改了内容', false],
   ])('P-02: %s: says what holds the write, that nothing was written, and links only to a page with work on it', async (_label, reconciled, headline, next, linked) => {
     const double = api({
       dryRun: vi.fn().mockResolvedValue({
@@ -896,6 +898,7 @@ describe('StockPreparationProjectSyncPanel', () => {
     expect(verdict.textContent).toContain('这次什么都没有写入')
     expect(verdict.textContent).toContain(headline)
     expect(root.querySelector('[data-step="apply"]')?.textContent).toContain(next)
+    expect(root.querySelector('[data-testid="stock-prep-project-sync-counts"]')?.textContent).toContain(linked ? '2 行需要人工确认' : '2 行系统拿不准')
     expect(root.textContent).not.toContain('拿个主意')
     expect(root.textContent).not.toContain('失败')
     expect(root.querySelector('[data-testid="stock-prep-project-sync-open-queue"]') !== null).toBe(linked)

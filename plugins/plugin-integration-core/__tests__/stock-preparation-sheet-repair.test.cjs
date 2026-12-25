@@ -714,10 +714,10 @@ test('MS-02 the gate\'s grammars are the WRITERS\' own: every stamp the real pla
   assert.equal(planner.split('runPatch(').length - 1, 5, 'four calls and the definition: no other producer')
   // The `type` of the one variable stamp: an ordinary refresh by default, the confirmed one from its one caller.
   assert.deepEqual(
-    Array.from(planner.matchAll(/makeUpdateDecision\(row, [^)]*\)/g)).map((match) => match[0]).sort(),
+    Array.from(planner.matchAll(/makeUpdateDecision\([^)]*\)/g)).map((match) => match[0]).sort(),
     [
+      'makeUpdateDecision(renamed, existingRow, runId, plannedAt, plmFields, humanFields, changed, CONFIRMED_IDENTITY_UPDATE_TYPE)',
       'makeUpdateDecision(row, existing, runId, plannedAt, plmFields, humanFields, changed, type = \'plm_system_refresh\')',
-      'makeUpdateDecision(row, existingRow, runId, plannedAt, plmFields, humanFields, changed, CONFIRMED_IDENTITY_UPDATE_TYPE)',
       'makeUpdateDecision(row, existingRow, runId, plannedAt, plmFields, humanFields, refreshChanges)',
     ],
   )

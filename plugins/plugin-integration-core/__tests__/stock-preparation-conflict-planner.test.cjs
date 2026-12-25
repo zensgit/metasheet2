@@ -227,6 +227,22 @@ function testConfirmedIdentityUpdates() {
     assert.deepEqual(summarizeConflictPlanForEvidence(plan).identityChanges, { rowCount: 1, changedFieldCounts: { [field]: 1 }, onlyHolds: true })
   }
 
+  // 规格 that came with the old name goes with it. One that came from anywhere else, or that cannot be told, stays.
+  const nut = row({ componentSourceId: 'PART-NUT', pathTokens: ['PART-NUT'], componentName: 'Nut' })
+  const bolt = { ...nut, componentName: 'Bolt', componentSpec: 'M8 x 20', ext_nameAndSpec: 'Bolt M8 x 20' }
+  const updateOf = (existing, next = nut) => byDecision(planStockPreparationConflicts({
+    ...input, expandedRows: [next], existingRows: [existing], acceptIdentityUpdates: true,
+  }), DECISIONS.UPDATE)[0]
+  assert.equal(updateOf(bolt).patch.componentSpec, null)
+  assert.deepEqual(updateOf(bolt).changedFields.slice().sort(), ['componentName', 'componentSpec'])
+  for (const existing of [{ ...bolt, componentSpec: 'typed by a person' }, { ...bolt, ext_nameAndSpec: undefined }, { ...bolt, ext_nameAndSpec: 'Bolt' }]) {
+    assert.equal('componentSpec' in updateOf(existing).patch, false)
+  }
+  assert.equal(updateOf(bolt, { ...nut, spec: 'M10' }).patch.componentSpec, 'M10')
+  // An update nobody was asked about never empties the column.
+  const unasked = byDecision(planStockPreparationConflicts({ ...input, expandedRows: [{ ...nut, totalQuantity: 9 }], existingRows: [{ ...bolt, componentName: 'Nut' }] }), DECISIONS.UPDATE)[0]
+  assert.equal('componentSpec' in unasked.patch, false)
+
   // Next to any other held row the page must not ask, and that other row stays held whatever the flag says.
   const duplicate = row({ componentSourceId: 'PART-DUP', pathTokens: ['PART-DUP'] })
   const mixedInput = { ...input, expandedRows: [...input.expandedRows, duplicate, { ...duplicate }] }

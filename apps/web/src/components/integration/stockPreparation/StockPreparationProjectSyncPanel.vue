@@ -767,6 +767,7 @@ import {
   STOCK_PREP_TOOLTIP_MISSING_COMPONENTS,
   stockPrepErrorPlain,
   stockPrepIdentityChangesPromptText,
+  stockPrepIdentityChangesWaitText,
   stockPrepKeptDuplicatesPromptText,
   stockPrepNoSheetLinkHint,
   stockPrepProjectTargetPlain,
@@ -2050,7 +2051,11 @@ function reasonNext(result: StockPreparationProjectSyncStepResult): string {
   if (pullBatch) return bi(pullBatch.zhNext ?? '', pullBatch.enNext ?? '')
   const plain = stockPrepSyncReasonPlain(result.reason)
   if (!plain) return ''
-  return bi(plain.zhNext ?? '', plain.enNext ?? '')
+  const next = bi(plain.zhNext ?? '', plain.enNext ?? '')
+  const { identityRows } = result.detail
+  if (!result.reason.startsWith('WRITE_HELD_') || typeof identityRows !== 'number') return next
+  const renamed = stockPrepIdentityChangesWaitText(identityRows)
+  return `${next}${bi(renamed.zh, ` ${renamed.en}`)}`
 }
 
 /** The write stopped at a question about rows of this plan, or holds rows that wait for nobody. */
@@ -2161,7 +2166,9 @@ const countsSentence = computed<string>(() => {
   if (detail?.skip !== undefined && planned.skip > 0) parts.push(bi(`${planned.skip} 行已经是最新的`, `${planned.skip} rows already current`))
   if (detail?.inactive !== undefined && planned.inactive > 0) parts.push(bi(`${planned.inactive} 行在源头没有了`, `${planned.inactive} rows gone from the source`))
   if (detail?.manualConfirm !== undefined && planned.manualConfirm > 0) {
-    parts.push(bi(`${planned.manualConfirm} 行需要人工确认`, `${planned.manualConfirm} rows need a person to confirm`))
+    parts.push(report.value?.pendingConfirmCount === 0
+      ? bi(`${planned.manualConfirm} 行系统拿不准`, `${planned.manualConfirm} rows the system is unsure about`)
+      : bi(`${planned.manualConfirm} 行需要人工确认`, `${planned.manualConfirm} rows need a person to confirm`))
   }
   if (parts.length === 0) {
     if (!detail || ['add', 'update', 'inactive', 'manualConfirm'].some(key => detail[key] === undefined)) {

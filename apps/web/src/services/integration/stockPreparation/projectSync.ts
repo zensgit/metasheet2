@@ -1742,6 +1742,12 @@ export interface StockPreparationWriteNotes {
  */
 export type StockPreparationWriteAnswer = boolean | ({ confirmed: true } & StockPreparationWriteNotes)
 
+/** Is this the same note: the same rows, changed in the same columns? */
+function sameIdentityChanges(named: StockPreparationIdentityChanges | undefined, shown: StockPreparationIdentityChanges): boolean {
+  return named?.rowCount === shown.rowCount && named.fields.length === shown.fields.length
+    && named.fields.every((field, index) => field.fieldId === shown.fields[index].fieldId && field.rowCount === shown.fields[index].rowCount)
+}
+
 /**
  * Ask about a plan's kept duplicates and renamed parts (`null`: the numbers of the kept ones could not be read) and
  * say why nothing may be written, or `null` when the yes names exactly the numbers shown. The large-BOM channel
@@ -1757,21 +1763,22 @@ export async function writeNotesStop(
   const answer = await ask({ ...notes })
   if (!answer) return renamed ? 'WRITE_IDENTITY_CHANGES_DECLINED' as const : 'WRITE_KEPT_DUPLICATES_DECLINED' as const
   const named = answer !== true && answer.confirmed === true ? answer : null
-  if (renamed && named?.identityChanges?.rowCount !== renamed.rowCount) return 'WRITE_IDENTITY_CHANGES_NOT_SHOWN' as const
+  if (renamed && !sameIdentityChanges(named?.identityChanges, renamed)) return 'WRITE_IDENTITY_CHANGES_NOT_SHOWN' as const
   return kept && (named?.keptDuplicates?.groupCount !== kept.groupCount || named.keptDuplicates.rowCount !== kept.rowCount)
     ? 'WRITE_KEPT_DUPLICATES_NOT_SHOWN' as const : null
 }
 
 /**
- * The held rows the reconcile could not put on 「数据冲突确认」, counted per conflict type. Without the renamed parts:
- * the pull asks about those itself once nothing else is held.
+ * The held rows the reconcile could not put on 「数据冲突确认」, counted per conflict type. The renamed parts are counted
+ * apart: the pull asks about those itself once nothing else is held.
  */
-function heldWithoutPageOf(evidence: StockPreparationReconcileAnswer['evidence']): Record<string, number> {
+function heldWithoutPageOf(evidence: StockPreparationReconcileAnswer['evidence']) {
   const anonymous = evidence?.anonymousHoldIdentity as { deferredByFamily?: unknown } | null | undefined
   const byType = [evidence?.outOfScopeManualConfirm, anonymous?.deferredByFamily]
     .flatMap((counts) => (counts && typeof counts === 'object' ? Object.entries(counts) : []))
-  return Object.fromEntries(byType.filter(([type, count]) => (
-    type !== 'component_identity_conflict' && /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(type) && intOf(count) > 0)))
+  const { component_identity_conflict: identityRows = 0, ...withoutPage } = Object.fromEntries(byType.filter(([type, count]) => (
+    /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(type) && intOf(count) > 0))) as Record<string, number>
+  return { identityRows, withoutPage }
 }
 
 /**
@@ -1907,6 +1914,7 @@ export async function runStockPreparationProjectSync(
   const identityChanges = planStep.reason === 'PLAN_IDENTITY_CHANGES' ? identityChangesOf(plan) : null
   let heldReason: StockPreparationProjectSyncReason = 'WRITE_HELD_FOR_CONFIRMATION'
   let withoutPage: Record<string, number> = {}
+  let renamedBeside: Record<string, number> = {}
   if (identityChanges) {
     // Not reconciled: the ledger does not take these rows, and nothing else is held. The question comes with the write.
     pendingConfirmCount = 0
@@ -1918,11 +1926,14 @@ export async function runStockPreparationProjectSync(
       const reconciled = await api.reconcile(projectNo)
       const counts = reconciled?.counts && typeof reconciled.counts === 'object' ? reconciled.counts : {}
       queuedDecisionCount = intOf(counts.pending)
-      withoutPage = heldWithoutPageOf(reconciled?.evidence)
+      const elsewhere = heldWithoutPageOf(reconciled?.evidence)
+      withoutPage = elsewhere.withoutPage
       const noneWaiting = counts.pending === 0
       if (noneWaiting) pendingConfirmCount = 0
       if (Object.keys(withoutPage).length > 0) heldReason = 'WRITE_HELD_NO_PAGE'
       else if (noneWaiting) heldReason = intOf(counts.confirmed) > 0 ? 'WRITE_HELD_ALREADY_DECIDED' : 'WRITE_HELD_NO_PAGE'
+      const others = Object.keys(withoutPage).length > 0 || queuedDecisionCount > 0 || intOf(counts.confirmed) > 0
+      if (elsewhere.identityRows > 0 && others) renamedBeside = { identityRows: elsewhere.identityRows }
       record(result(2, 'confirm-queue', 'ok', noneWaiting ? 'CONFIRMATIONS_NONE_WAITING' : 'CONFIRMATIONS_QUEUED', {
         pending: queuedDecisionCount,
         created: intOf(counts.created),
@@ -1958,6 +1969,7 @@ export async function runStockPreparationProjectSync(
       manualConfirm: planned?.manualConfirm ?? 0,
       pending: queuedDecisionCount,
       ...withoutPage,
+      ...renamedBeside,
     }))
     record(result(4, 'archive', 'skip', 'BATCH_ARCHIVE_NOT_ATTEMPTED', {}))
     return done()
@@ -1974,10 +1986,12 @@ export async function runStockPreparationProjectSync(
     ? { groupCount: keptPlan.groupCount, rowCount: keptPlan.rowCount } : null
   if (kept || identityChanges || keptPlan.state === 'unreadable') {
     const { confirmWrite } = hooks
-    const counts = planned ?? plannedCountsOf(undefined)
+    // The question and the report after it say the same numbers.
+    const counts = plannedWithIdentityUpdates(planned ?? plannedCountsOf(undefined), identityChanges)
+    planned = counts
     const stop = await writeNotesStop(
       keptPlan.state === 'unreadable' ? null : { ...(kept ? { keptDuplicates: kept } : {}), ...(identityChanges ? { identityChanges } : {}) },
-      confirmWrite && ((notes) => confirmWrite(plannedWithIdentityUpdates(counts, identityChanges), { pullBatch: pullBatchPreview, ...notes })),
+      confirmWrite && ((notes) => confirmWrite(counts, { pullBatch: pullBatchPreview, ...notes })),
     )
     if (stop) {
       record(result(3, 'apply', STOCK_PREP_WRITE_DECLINED_REASONS.includes(stop) ? 'skip' : 'fail', stop, {

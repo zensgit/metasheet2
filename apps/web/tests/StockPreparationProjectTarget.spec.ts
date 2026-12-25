@@ -1208,11 +1208,14 @@ describe('PT-PANEL — the pull panel', () => {
       expect(testid(root, prompt + '-preview')?.textContent).toContain('这次将写入 7 行(新增 2、更新 4、标成无效 1),4 行已经是最新的')
       const text = testid(root, note)?.textContent ?? ''
       expect(text).toContain('有 1 行在 PLM 里改了名称。')
-      expect(text).toContain('确认后按 PLM 的新内容更新这 1 行,表里人填的内容保留;写入后请核对这几行。')
+      expect(text).toContain('确认后按 PLM 的新内容更新这 1 行,表里人填的内容保留。')
       expect(apply).not.toHaveBeenCalled()
       await press(root, prompt + '-confirm')
       expect(apply.mock.calls).toEqual([[PROJECT, 'tok_syn', { acceptIdentityUpdates: true }]])
       expect(testid(root, 'stock-prep-project-sync-verdict')?.dataset.verdict).toBe('imported')
+      // The report says what the question said, and nothing waits for a person any more.
+      expect(testid(root, 'stock-prep-project-sync-counts')?.textContent).toContain('更新 4 行')
+      expect(testid(root, 'stock-prep-project-sync-counts')?.textContent).not.toContain('人工确认')
       expect(log).not.toContain('reconcile')
       expect(testid(root, 'stock-prep-project-sync-open-queue')).toBeNull()
     })
