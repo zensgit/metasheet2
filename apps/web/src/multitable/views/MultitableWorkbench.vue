@@ -9315,6 +9315,10 @@ defineExpose({
     overscroll-behavior-x: contain;
   }
   .mt-workbench__sheet-actions > * { flex-shrink: 0; white-space: nowrap; }
+  /* WebKit's overlay scrollbar can intercept taps on the buttons just after scrolling. */
+  @media (pointer: coarse) {
+    .mt-workbench__sheet-actions { scrollbar-width: none; }
+  }
 }
 @media print {
   .mt-workbench__base-bar, .mt-workbench__actions, .mt-workbench__shortcuts-overlay, .mt-save-tpl__overlay, .mt-template-library, .mt-workbench__rail { display: none !important; }

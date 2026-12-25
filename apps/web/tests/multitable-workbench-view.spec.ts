@@ -3997,6 +3997,13 @@ describe('MultitableWorkbench view wiring', () => {
     }
   })
 
+  it('[source] keeps the short landscape action strip scrollable without a scrollbar over touch targets', () => {
+    const src = readFileSync(join(__dirname, '..', 'src/multitable/views/MultitableWorkbench.vue'), 'utf8')
+    const landscape = src.match(/@media screen and \(orientation: landscape\) and \(max-width: 1024px\) and \(max-height: 480px\) \{([\s\S]*?)\n\}/)?.[1] ?? ''
+    expect(landscape).toMatch(/\.mt-workbench__sheet-actions\s*\{[^}]*overflow-x:\s*auto/)
+    expect(landscape).toMatch(/@media \(pointer: coarse\)\s*\{\s*\.mt-workbench__sheet-actions\s*\{\s*scrollbar-width:\s*none;/)
+  })
+
   it('keeps the notification panel outside the scrollable sheet actions', async () => {
     signInRecentBases('user-wb-a')
     workbenchMock.client.getRecordSubscriptionUnreadCount = vi.fn().mockResolvedValue(0)
