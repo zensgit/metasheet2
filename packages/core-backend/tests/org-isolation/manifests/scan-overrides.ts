@@ -1,0 +1,97 @@
+/**
+ * MO-H0: the reference columns of the MO-S2b manifest whose meaning a generator cannot read off the row — a sibling
+ * column picks the target, or the value is a string handle. Every `polymorphic:` and `handle:` row that carries a
+ * scan item is listed here (the generator refuses one that is not).
+ */
+import type { ScanPerson, ScanTarget } from '../../../src/org/hard-rule-types'
+
+const table = (name: string, key: string | null = null): ScanTarget => ({ kind: 'table', table: name, on: [['', key]] })
+const object: ScanTarget = { kind: 'object' }
+
+const grantSubject = (by: string): ScanTarget => ({
+  kind: 'polymorphic',
+  by,
+  cases: { user: { kind: 'person' }, 'member-group': table('platform_member_groups'), role: null },
+})
+
+/** `table.column` -> target. In a `table` case the empty column name stands for the polymorphic column itself. */
+export const SCAN_TARGETS: Readonly<Record<string, ScanTarget>> = {
+  'audit_data_changes.record_id': object,
+  'audit_logs.resource_id': object,
+  'audit_logs_archive.resource_id': object,
+  'integration_stock_prep_audit.subject_id': object,
+  'meta_config_revisions.entity_id': object,
+  'meta_recovery_archive_coverage_items.source_id': {
+    kind: 'polymorphic',
+    by: 'source_kind',
+    cases: {
+      record_revision: table('meta_record_revisions'),
+      marker: table('meta_record_version_markers'),
+      section_revision: table('meta_sheet_section_revisions'),
+      config_revision: table('meta_config_revisions'),
+      field_tombstone: table('meta_field_value_tombstones'),
+      link_tombstone: table('meta_link_tombstones'),
+      checkpoint_baseline: table('meta_history_baselines'),
+      sealed_operation_endpoint: table('meta_record_history_operations'),
+      snapshot_membership: table('meta_record_history_operations'),
+      aggregate_membership: table('meta_record_history_operations'),
+    },
+  },
+  'task_notification_deliveries.source_id': {
+    kind: 'polymorphic', by: 'source_type', cases: { task: table('tasks'), list: table('task_lists') },
+  },
+  'user_notification_endpoints.proof_id': {
+    kind: 'polymorphic',
+    by: 'proof_kind',
+    // An external identity is not organization data; the endpoint's own user_id is scanned as a person.
+    cases: { directory_link: table('directory_account_links'), external_identity: null },
+  },
+  'integration_external_systems.project_id': { kind: 'project-handle' },
+  'integration_pipelines.project_id': { kind: 'project-handle' },
+  'integration_stock_prep_audit.project_id': { kind: 'project-handle' },
+  'integration_stock_prep_pack_installs.project_id': { kind: 'project-handle' },
+  'integration_templates.project_id': { kind: 'project-handle' },
+  'plugin_after_sales_template_installs.project_id': { kind: 'project-handle' },
+  'plugin_automation_rule_registry.project_id': { kind: 'project-handle' },
+  'plugin_field_policy_registry.project_id': { kind: 'project-handle' },
+  'plugin_multitable_object_registry.project_id': { kind: 'project-handle' },
+  'integration_stock_prep_pack_installs.object_id': { kind: 'object-handle', projectColumn: 'project_id' },
+  // The registration has no project column: the stock-prep tables are provisioned under the tenant's plugin project.
+  'integration_stock_prep_project_target.object_id': { kind: 'object-handle', tenantColumn: 'tenant_id', plugin: 'integration-core' },
+  'plugin_field_policy_registry.object_id': { kind: 'object-handle', projectColumn: 'project_id' },
+  'integration_stock_prep_selected_append_receipt.demand_id': { kind: 'shared-handle' },
+  'integration_stock_prep_selected_append_receipt.prior_demand_id': { kind: 'shared-handle' },
+  'integration_stock_prep_selected_reduction_receipt.demand_id': { kind: 'shared-handle' },
+  'stock_prep_execution_checks.demand_id': { kind: 'shared-handle' },
+}
+
+/** Person columns whose value is not a user id but a row that belongs to a person. */
+export const SCAN_PERSON_ROWS: Readonly<Record<string, ScanPerson>> = {
+  user_external_identities: { kind: 'row', table: 'user_external_identities', key: 'id', userColumn: 'local_user_id' },
+  user_notification_endpoints: { kind: 'row', table: 'user_notification_endpoints', key: 'id', userColumn: 'user_id' },
+}
+
+/** Deployment-global tables whose rows belong, in effect, to the home organization of the person named in a column. */
+export const SCAN_ANCHORS: Readonly<Record<string, string>> = {
+  delegated_role_admin_scopes: 'admin_user_id',
+  delegated_role_admin_member_groups: 'admin_user_id',
+}
+
+/** Organization columns of tables whose class does not carry one (the membership relation). */
+export const SCAN_ORG_COLUMNS: Readonly<Record<string, string>> = {
+  user_orgs: 'org_id',
+}
+
+const ownKey = 'the column is the key of the row itself'
+
+/** Scan items of the manifest that cannot find anything by construction (scan id -> why). */
+export const SCAN_NOTHING_TO_COMPARE: Readonly<Record<string, string>> = {
+  'p-live:user_orgs.user_id': 'the row is the membership that makes the person one of its organization',
+  'x:plugin_multitable_object_registry.object_id': 'the row is the registration that gives the handle its sheet',
+  'x:integration_sealed_export_generations.generation_id': ownKey,
+  'x:integration_sealed_export_ingestion_sessions.session_id': ownKey,
+  'x:integration_sealed_export_signer_public_keys.signer_key_id': ownKey,
+  'x:integration_yida_draft_operations.operation_id': ownKey,
+  'x:integration_yida_send_approvals.grant_id': ownKey,
+  'x:meta_record_history_operations.operation_id': ownKey,
+}

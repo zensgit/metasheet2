@@ -1,0 +1,524 @@
+/**
+ * MO-H0: the hard-rule scan against the migrated schema.
+ *
+ * Two parts, on one scratch database migrated with the production `db:migrate`:
+ *  1. the schema as shipped: every check either runs or says which slice adds what it lacks, and nothing errors;
+ *  2. the same schema with the organization columns later slices add, and with constraints, foreign keys and triggers
+ *     out of the way so one row can be planted anywhere: every check counts a planted violation (a reference, a person
+ *     or a JSON value of organization B held by a row of organization A) and does not count the same plant when both
+ *     sides are of organization A.
+ */
+import { randomUUID } from 'node:crypto'
+import { spawnSync } from 'node:child_process'
+import path from 'node:path'
+import { Client, Pool } from 'pg'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { HARD_RULE_SPEC } from '../../src/org/hard-rule-spec.generated'
+import {
+  KIND_TABLES,
+  readHardRuleScan,
+  readScanCatalog,
+  runHardRuleCheck,
+  scanIdentifyingPairs,
+  scanKeyColumn,
+  type HardRuleCounts,
+  type ScanCatalog,
+} from '../../src/org/hard-rule-scanner'
+import type { ScanCheck, ScanTarget } from '../../src/org/hard-rule-types'
+import { readReadiness } from '../../src/org/readiness'
+import { assertSafeScratchDatabaseName, dropScratchDatabase, formatScratchDropOutcome } from '../helpers/scratch-database'
+
+const baseUrl = process.env.DATABASE_URL
+if (!baseUrl && process.env.EXPECT_DB === '1') throw new Error('org-hard-rule-scanner.db.test.ts: DATABASE_URL is required when EXPECT_DB=1')
+const suite = baseUrl ? describe : describe.skip
+const backendDir = path.resolve(__dirname, '../..')
+const scratchName = `ms2_scan_${randomUUID().replace(/-/g, '').slice(0, 12)}`
+
+const A = 'mo-h0-a'
+const B = 'mo-h0-b'
+
+/** The tables a later slice gives an organization column (the manifest's "org_id (to add)"). */
+const COLUMNS_TO_ADD = Object.entries(HARD_RULE_SPEC.tables)
+  .flatMap(([table, org]) => (org.via === 'column' && org.addedBy ? [{ table, column: org.column, slice: org.addedBy }] : []))
+
+type Row = Record<string, unknown>
+type Plant = { violations?: number; dangling?: number; listed?: number }
+
+/** Plants rows: the minimum a check can see, with every constraint of the scratch database out of the way. */
+class Seeder {
+  private serial = 0
+  constructor(
+    private readonly client: Client,
+    private readonly catalog: ScanCatalog,
+    private readonly keys: ReadonlyMap<string, string[]>,
+    private readonly enums: ReadonlyMap<string, string>,
+    private readonly generated: ReadonlySet<string>,
+  ) {}
+
+  private type(table: string, column: string): string {
+    const type = this.catalog.get(table)?.get(column)
+    if (!type) throw new Error(`no column ${table}.${column}`)
+    return type
+  }
+
+  value(type: string): unknown {
+    const n = ++this.serial
+    if (type === 'uuid') return randomUUID()
+    if (type === 'text' || type === 'varchar' || type === 'bpchar') return `h0-${n}`
+    if (/^(int[248]|numeric|float[48])$/.test(type)) return n
+    if (type === 'bool') return false
+    // Now: partitioned tables have partitions for the current period only.
+    if (type.startsWith('timestamp') || type === 'date') return new Date().toISOString()
+    if (type === 'json' || type === 'jsonb') return '{}'
+    if (type.startsWith('_')) return []
+    const label = this.enums.get(type)
+    if (label !== undefined) return label
+    throw new Error(`no value for type ${type}`)
+  }
+
+  /** Inserts the row and returns it as stored (generated columns included). A row already there is returned as it is. */
+  async insert(table: string, row: Row): Promise<Row> {
+    for (const column of this.keys.get(table) ?? []) if (!(column in row)) row[column] = this.value(this.type(table, column))
+    const columns = Object.keys(row).filter(column => !this.generated.has(`${table}.${column}`))
+    const holes = columns.map((column, i) => `$${i + 1}::${this.type(table, column).replace(/^_(.*)$/, '$1[]')}`)
+    // A second plant can meet a one-row-per-organization key (a "head" row): that row is already what is needed.
+    await this.client.query('SAVEPOINT plant')
+    try {
+      const stored = await this.client.query(
+        `INSERT INTO public."${table}" (${columns.map(c => `"${c}"`).join(', ')}) OVERRIDING SYSTEM VALUE VALUES (${holes.join(', ')}) RETURNING *`,
+        columns.map(column => row[column]),
+      )
+      await this.client.query('RELEASE SAVEPOINT plant')
+      return stored.rows[0]
+    } catch (error) {
+      await this.client.query('ROLLBACK TO SAVEPOINT plant')
+      if ((error as { code?: string }).code !== '23505') throw error
+      const keys = this.keys.get(table) ?? []
+      const there = await this.client.query(
+        `SELECT * FROM public."${table}" WHERE ${keys.map((key, i) => `"${key}" = $${i + 1}`).join(' AND ')}`,
+        keys.map(key => row[key]),
+      )
+      return there.rows[0] ?? row
+    }
+  }
+
+  keyColumn(table: string, referring: string): string {
+    const key = scanKeyColumn(this.catalog.get(table)!, table, referring)
+    if (!key) throw new Error(`no key for ${table} (${referring})`)
+    return key
+  }
+
+  /** A row of `table` that belongs to `org`, through its organization column or a parent planted for it. */
+  async row(table: string, org: string, over: Row = {}, depth = 0): Promise<Row> {
+    const spec = HARD_RULE_SPEC.tables[table]
+    const row: Row = {}
+    for (const column of this.keys.get(table) ?? []) row[column] = this.value(this.type(table, column))
+    if (spec?.via === 'column') row[spec.column] = org
+    if (spec?.via === 'parent' && depth < 8) {
+      // The variant (approval notices) is not planted: an ordinary row follows the parent chain.
+      const parentKeys = spec.on.map(([child, column]) => [child, column ?? this.keyColumn(spec.parent, child)] as const)
+      const preset: Row = {}
+      for (const [child, column] of parentKeys) if (child in over) preset[column] = over[child]
+      const parent = await this.row(spec.parent, org, preset, depth + 1)
+      for (const [child, column] of parentKeys) {
+        if (parent[column] == null) parent[column] = await this.set(spec.parent, parent, column)
+        row[child] = parent[column]
+      }
+    }
+    return this.insert(table, { ...row, ...over })
+  }
+
+  private async set(table: string, row: Row, column: string): Promise<unknown> {
+    const value = this.value(this.type(table, column))
+    const keys = this.keys.get(table)!
+    await this.client.query(
+      `UPDATE public."${table}" SET "${column}" = $1 WHERE ${keys.map((key, i) => `"${key}" = $${i + 2}`).join(' AND ')}`,
+      [value, ...keys.map(key => row[key])],
+    )
+    return value
+  }
+
+  async person(orgs: string[]): Promise<string> {
+    // Digits only: some legacy columns that hold a user id are integers.
+    const id = String(900_000 + ++this.serial)
+    await this.insert('users', { id })
+    for (const org of orgs) await this.insert('user_orgs', { user_id: id, org_id: org, is_active: true })
+    return id
+  }
+
+  /** The value a column of `table` holds to say `value`: wrapped for array and JSON columns. */
+  wrap(table: string, column: string, value: unknown): unknown {
+    const type = this.type(table, column)
+    if (type.startsWith('_')) return [value]
+    if (type === 'json' || type === 'jsonb') return JSON.stringify([value])
+    return value
+  }
+}
+
+type Step = { key?: string; array?: boolean; any?: boolean; keys?: boolean; filter?: [string, string] }
+
+/** The steps of a jsonpath written in scan-json-paths.ts. */
+function steps(jsonPath: string): Step[] {
+  const out: Step[] = []
+  let rest = jsonPath.slice(1)
+  while (rest.length) {
+    let m: RegExpMatchArray | null
+    if ((m = rest.match(/^\.keyvalue\(\)\.key/))) out.push({ keys: true })
+    else if ((m = rest.match(/^ \? \(@\.(\w+) == "([^"]+)"\)/))) out.push({ filter: [m[1], m[2]] })
+    else if ((m = rest.match(/^\.\*\*/))) out.push({ any: true })
+    else if ((m = rest.match(/^\.\*/))) out.push({ any: true })
+    else if ((m = rest.match(/^\.(\w+)/))) out.push({ key: m[1] })
+    else if ((m = rest.match(/^\[(\*|\d+)\]/))) out.push({ array: true })
+    else throw new Error(`jsonpath step not understood: ${jsonPath} at ${rest}`)
+    rest = rest.slice(m[0].length)
+  }
+  return out
+}
+
+/** A document in which `jsonPath` finds exactly `value`. */
+function documentFor(jsonPath: string, value: string): unknown {
+  let doc: unknown = value
+  for (const step of steps(jsonPath).reverse()) {
+    // A filter reads the object the following steps built: give it the property it asks for.
+    if (step.filter) doc = { ...(doc as object), [step.filter[0]]: step.filter[1] }
+    else if (step.keys) doc = { [doc as string]: 'x' }
+    else if (step.any) doc = { anyKey: doc }
+    else if (step.array) doc = [doc]
+    else doc = { [step.key!]: doc }
+  }
+  return doc
+}
+
+suite('MO-H0 hard-rule scan', () => {
+  let admin: Pool
+  let client: Client
+  let scratchUrl = ''
+
+  beforeAll(async () => {
+    assertSafeScratchDatabaseName(scratchName)
+    admin = new Pool({ connectionString: baseUrl, max: 2 })
+    await admin.query(`CREATE DATABASE ${scratchName}`)
+    const parsed = new URL(baseUrl!)
+    parsed.pathname = `/${scratchName}`
+    scratchUrl = parsed.toString()
+    const env = { ...process.env, DATABASE_URL: scratchUrl }
+    delete env.MIGRATION_EXCLUDE
+    const migrate = spawnSync('pnpm', ['run', '--silent', 'db:migrate'], { cwd: backendDir, env, encoding: 'utf8', timeout: 240_000 })
+    if (migrate.status !== 0) throw new Error(`scratch migration failed: ${migrate.stderr.slice(-2000)}`)
+    client = new Client({ connectionString: scratchUrl })
+    await client.connect()
+  }, 300_000)
+
+  afterAll(async () => {
+    await client?.end()
+    if (admin) {
+      console.info(formatScratchDropOutcome('org-hard-rule-scanner', await dropScratchDatabase(admin, scratchName)))
+      await admin.end()
+    }
+  }, 60_000)
+
+  const query = (sql: string, params?: unknown[]) => client.query(sql, params as unknown[])
+
+  describe('the schema as shipped', () => {
+    it('runs every check or names the organization column a later slice adds, without a database error', async () => {
+      const report = await readHardRuleScan(query)
+      expect(report.ran + Object.values(report.pending).reduce((sum, n) => sum + n, 0)).toBe(report.checks)
+      expect(report.checks).toBe(HARD_RULE_SPEC.checks.length)
+      // Only the slices that add an organization column (or compare through one) may be waited for.
+      const slices = new Set([...COLUMNS_TO_ADD.map(c => c.slice), ...HARD_RULE_SPEC.checks.map(c => c.owner)])
+      expect(Object.keys(report.pending).filter(slice => !slices.has(slice))).toEqual([])
+      expect(report.pending['MO-H1']).toBeGreaterThan(0)
+      expect(report.clean).toBe(false)
+      expect(report.violations).toBe(0)
+    }, 120_000)
+
+    it('is part of the readiness report only when asked for, as counts', async () => {
+      expect((await readReadiness(query)).hardRules).toBeNull()
+      const { hardRules } = await readReadiness(query, { hardRules: true })
+      expect(Object.keys(hardRules!).sort()).toEqual(
+        ['checks', 'clean', 'dangling', 'findings', 'listed', 'partial', 'pending', 'ran', 'unresolved', 'violations'])
+      for (const finding of hardRules!.findings) {
+        expect(Object.keys(finding).sort()).toEqual(['dangling', 'id', 'listed', 'owner', 'unresolved', 'violations'])
+      }
+    }, 120_000)
+  })
+
+  describe('every check counts its planted violation', () => {
+    let catalog: ScanCatalog
+    let seeder: Seeder
+
+    beforeAll(async () => {
+      for (const { table, column } of COLUMNS_TO_ADD) await client.query(`ALTER TABLE public."${table}" ADD COLUMN IF NOT EXISTS "${column}" text`)
+      // A scanned column the database computes from others is planted directly.
+      const computed = await client.query(`SELECT table_name, column_name FROM information_schema.columns
+        WHERE table_schema = 'public' AND is_generated = 'ALWAYS'`)
+      const scanned = new Set(HARD_RULE_SPEC.checks.map(check => `${check.table}.${check.column}`))
+      for (const row of computed.rows) {
+        if (scanned.has(`${row.table_name}.${row.column_name}`)) await client.query(`ALTER TABLE public."${row.table_name}" ALTER COLUMN "${row.column_name}" DROP EXPRESSION`)
+      }
+      // Constraints out of the way: one planted row needs no parents it is not testing.
+      const checks = await client.query(`SELECT c.conrelid::regclass::text AS tbl, c.conname FROM pg_constraint c
+        JOIN pg_class r ON r.oid = c.conrelid JOIN pg_namespace n ON n.oid = r.relnamespace
+        WHERE c.contype IN ('c', 'x') AND n.nspname = 'public' AND r.relkind IN ('r', 'p') AND c.coninhcount = 0`)
+      for (const row of checks.rows) await client.query(`ALTER TABLE ${row.tbl} DROP CONSTRAINT "${row.conname}"`)
+      const notNull = await client.query(`SELECT r.oid::regclass::text AS tbl, a.attname FROM pg_attribute a
+        JOIN pg_class r ON r.oid = a.attrelid JOIN pg_namespace n ON n.oid = r.relnamespace
+        WHERE n.nspname = 'public' AND r.relkind IN ('r', 'p') AND NOT r.relispartition AND a.attnum > 0 AND a.attnotnull
+          AND NOT a.attisdropped AND a.attidentity = ''
+          AND NOT EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = r.oid AND i.indisprimary AND a.attnum = ANY (i.indkey))`)
+      for (const row of notNull.rows) await client.query(`ALTER TABLE ${row.tbl} ALTER COLUMN "${row.attname}" DROP NOT NULL`)
+      await client.query(`SET session_replication_role = replica`)
+      await client.query(`INSERT INTO orgs (org_id, origin, created_by) VALUES ($1, 'backfill', 'test'), ($2, 'backfill', 'test')`, [A, B])
+      catalog = await readScanCatalog(query)
+      const keys = new Map<string, string[]>()
+      const primary = await client.query(`SELECT r.relname AS tbl, a.attname FROM pg_index i
+        JOIN pg_class r ON r.oid = i.indrelid JOIN pg_namespace n ON n.oid = r.relnamespace
+        JOIN pg_attribute a ON a.attrelid = r.oid AND a.attnum = ANY (i.indkey)
+        WHERE i.indisprimary AND n.nspname = 'public'`)
+      for (const row of primary.rows) keys.set(row.tbl, [...(keys.get(row.tbl) ?? []), row.attname])
+      const labels = await client.query(`SELECT t.typname, min(e.enumlabel) AS label FROM pg_type t JOIN pg_enum e ON e.enumtypid = t.oid GROUP BY 1`)
+      const generated = await client.query(`SELECT table_name, column_name FROM information_schema.columns
+        WHERE table_schema = 'public' AND is_generated = 'ALWAYS'`)
+      seeder = new Seeder(client, catalog, keys, new Map(labels.rows.map(row => [row.typname, row.label])),
+        new Set(generated.rows.map(row => `${row.table_name}.${row.column_name}`)))
+    }, 300_000)
+
+    async function count(check: ScanCheck): Promise<HardRuleCounts> {
+      const run = await runHardRuleCheck(query, HARD_RULE_SPEC, catalog, check)
+      if (run.state !== 'ran') throw new Error(`${check.id} did not run: ${run.missing}`)
+      expect(run.partial, `${check.id} compared only some kinds`).toBe(false)
+      return run.counts
+    }
+
+    /** The counts a plant adds, then undone. */
+    async function planted(check: ScanCheck, plant: () => Promise<void>): Promise<HardRuleCounts> {
+      await client.query('BEGIN')
+      try {
+        const before = await count(check)
+        await plant()
+        const after = await count(check)
+        return {
+          violations: after.violations - before.violations, dangling: after.dangling - before.dangling,
+          unresolved: after.unresolved - before.unresolved, listed: after.listed - before.listed,
+        }
+      } finally {
+        await client.query('ROLLBACK')
+      }
+    }
+
+    /**
+     * One case per way a check can go wrong: `plant(org)` puts the referenced side in `org` while the row is in A.
+     * Planted in B it must be counted, planted in A it must count nothing at all.
+     */
+    async function proves(check: ScanCheck, plant: (other: string) => Promise<void>, expected: Plant = { violations: 1 }): Promise<void> {
+      const bad = await planted(check, () => plant(B))
+      for (const [name, n] of Object.entries(expected)) expect(bad[name as keyof HardRuleCounts], `${check.id}: ${name}`).toBeGreaterThanOrEqual(n)
+      const good = await planted(check, () => plant(A))
+      // A JSON document can be read by several paths of one row, so only what crosses organizations is compared there.
+      if (check.kind === 'json') expect(good, `${check.id}: the same plant inside one organization`).toMatchObject({ violations: 0, unresolved: 0 })
+      else expect(good, `${check.id}: the same plant inside one organization`).toEqual({ violations: 0, dangling: 0, unresolved: 0, listed: 0 })
+    }
+
+    const hasOrg = (table: string): boolean => HARD_RULE_SPEC.tables[table]?.via !== 'none' && HARD_RULE_SPEC.tables[table] !== undefined
+    const chainColumns = (table: string): string[] => {
+      const org = HARD_RULE_SPEC.tables[table]
+      return org?.via === 'parent' ? org.on.map(([child]) => child) : org?.via === 'column' ? [org.column] : []
+    }
+    /** The organization a row of a global table is judged by: its sibling references or its anchor person. */
+    const siblingsOf = (check: ScanCheck) => HARD_RULE_SPEC.checks.filter((other): other is Extract<ScanCheck, { kind: 'x' }> =>
+      other.kind === 'x' && other.table === check.table && other.column !== check.column && other.target.kind === 'table'
+      && hasOrg((other.target as Extract<ScanTarget, { kind: 'table' }>).table))
+
+    async function targetRow(target: Extract<ScanTarget, { kind: 'table' }>, column: string, org: string): Promise<Record<string, unknown>> {
+      const pairs = scanIdentifyingPairs(target.table, target.on).map(([local, remote]) => [local, remote ?? seeder.keyColumn(target.table, local)] as const)
+      const over: Row = {}
+      // A key the database generates (a "live id") is read back from the stored row, not chosen; a key column that is
+      // the target's organization takes the organization of the plant.
+      const spec = HARD_RULE_SPEC.tables[target.table]
+      for (const [, remote] of pairs) if (!(spec?.via === 'column' && spec.column === remote)) over[remote] = seeder.value(catalog.get(target.table)!.get(remote)!)
+      const row = await seeder.row(target.table, org, over)
+      const values: Record<string, unknown> = {}
+      for (const [local, remote] of pairs) values[local] = row[remote]
+      values[column] ??= row[pairs[0][1]]
+      return values
+    }
+
+    /** A row of the check's table in organization A (or with no organization of its own) holding `values`. */
+    async function source(check: ScanCheck, values: Row): Promise<void> {
+      const over: Row = {}
+      for (const [column, value] of Object.entries(values)) over[column] = seeder.wrap(check.table, column, value)
+      await seeder.row(check.table, A, over)
+    }
+
+    async function object(table: string, org: string): Promise<string> {
+      const key = seeder.keyColumn(table, 'id')
+      const row = await seeder.row(table, org, { [key]: seeder.value(catalog.get(table)!.get(key)!) })
+      return String(row[key])
+    }
+
+    const orgChecks = HARD_RULE_SPEC.checks.filter((c): c is Extract<ScanCheck, { kind: 'org' }> => c.kind === 'org')
+    it.each(orgChecks.map(c => [c.id, c] as const))('%s', async (_id, check) => {
+      // A registered organization is fine; an unregistered one is not.
+      const bad = await planted(check, async () => { await seeder.insert(check.table, { [check.column]: 'mo-h0-unregistered' }) })
+      expect(bad.violations).toBe(1)
+      const good = await planted(check, async () => { await seeder.insert(check.table, { [check.column]: A }) })
+      expect(good).toEqual({ violations: 0, dangling: 0, unresolved: 0, listed: 0 })
+    })
+
+    const referenceChecks = HARD_RULE_SPEC.checks.filter((c): c is Extract<ScanCheck, { kind: 'x' }> => c.kind === 'x')
+    it.each(referenceChecks.map(c => [c.id, c] as const))('%s', async (_id, check) => {
+      const { target } = check
+      const ownOrg = hasOrg(check.table)
+      const sibling = siblingsOf(check)[0]
+      /** Puts an organization A sibling beside the reference when the row's own table has none. */
+      const beside = async (): Promise<Row> => {
+        if (ownOrg || !sibling) return {}
+        const t = sibling.target as Extract<ScanTarget, { kind: 'table' }>
+        return targetRow(t, sibling.column, A)
+      }
+
+      if (target.kind === 'table') {
+        const overlaps = scanIdentifyingPairs(target.table, target.on).some(([column]) => chainColumns(check.table).includes(column))
+        if (overlaps || !hasOrg(target.table) || (!ownOrg && !sibling)) {
+          // The reference is what gives the row its organization, or one side has none: only a missing row can be wrong.
+          const bad = await planted(check, async () => {
+            const over: Row = {}
+            for (const [column] of scanIdentifyingPairs(target.table, target.on)) over[column] = seeder.wrap(check.table, column, seeder.value(catalog.get(check.table)!.get(column)!.replace(/^_/, '').replace(/^jsonb?$/, 'text')))
+            await seeder.insert(check.table, over)
+          })
+          expect(bad.dangling, `${check.id}: dangling`).toBeGreaterThanOrEqual(1)
+          return
+        }
+        await proves(check, async other => { await source(check, { ...(await beside()), ...(await targetRow(target, check.column, other)) }) })
+        return
+      }
+      if (target.kind === 'object') {
+        await proves(check, async other => { await source(check, { ...(await beside()), [check.column]: await object('meta_sheets', other) }) })
+        return
+      }
+      if (target.kind === 'project-handle') {
+        await proves(check, async other => { await source(check, { [check.column]: `${other}:integration-core` }) })
+        return
+      }
+      if (target.kind === 'object-handle') {
+        await proves(check, async other => {
+          const sheet = await object('meta_sheets', other)
+          const handle = `h0-object-${other}`
+          const project = 'projectColumn' in target ? 'h0-project' : `${A}:${target.plugin}`
+          await seeder.insert('plugin_multitable_object_registry', { sheet_id: sheet, project_id: project, object_id: handle })
+          await source(check, { ...('projectColumn' in target ? { [target.projectColumn]: project } : {}), [check.column]: handle })
+        })
+        return
+      }
+      if (target.kind === 'shared-handle') {
+        await proves(check, async other => {
+          await seeder.row(check.table, A, { [check.column]: 'h0-shared' })
+          await seeder.row(check.table, other, { [check.column]: 'h0-shared' })
+        }, { violations: 2 })
+        return
+      }
+      for (const [value, one] of Object.entries(target.cases)) {
+        if (one === null) continue
+        await proves(check, async other => {
+          if (one.kind === 'person') await source(check, { [target.by]: value, [check.column]: await seeder.person([other]) })
+          else if (one.kind === 'table') {
+            const [, remote] = one.on[0]
+            const id = await targetRow({ ...one, on: [[check.column, remote]] }, check.column, other)
+            await source(check, { [target.by]: value, ...id })
+          } else throw new Error(`${check.id}: case ${one.kind}`)
+        })
+      }
+    })
+
+    const personChecks = HARD_RULE_SPEC.checks.filter((c): c is Extract<ScanCheck, { kind: 'p-live' }> => c.kind === 'p-live')
+    it.each(personChecks.map(c => [c.id, c] as const))('%s', async (_id, check) => {
+      const anchor = HARD_RULE_SPEC.anchors[check.table]
+      const sibling = siblingsOf(check)[0]
+      const judged = hasOrg(check.table) || Boolean(anchor && anchor !== check.column) || Boolean(sibling)
+      const holding = async (user: string): Promise<void> => {
+        let value = user
+        if (check.person.kind === 'row') {
+          value = String(seeder.value(catalog.get(check.person.table)!.get(check.person.key)!))
+          await seeder.insert(check.person.table, { [check.person.key]: value, [check.person.userColumn]: user })
+        }
+        const over: Row = { [check.column]: value }
+        if (check.when) over[check.when.column] = check.when.value
+        if (!hasOrg(check.table)) {
+          if (anchor && anchor !== check.column) over[anchor] = await seeder.person([A])
+          else if (sibling) Object.assign(over, await targetRow(sibling.target as Extract<ScanTarget, { kind: 'table' }>, sibling.column, A))
+        }
+        await source(check, over)
+      }
+      // A member of no organization is listed, never a violation.
+      const nobody = await planted(check, async () => { await holding(await seeder.person([])) })
+      expect(nobody.listed, `${check.id}: listed`).toBe(1)
+      expect(nobody.violations).toBe(0)
+      if (judged) await proves(check, async other => { await holding(await seeder.person([other])) })
+      if (check.group && check.when) {
+        await proves(check, async other => {
+          const group = await object('platform_member_groups', other)
+          await source(check, { [check.column]: group, [check.when!.column]: check.group!.value })
+        })
+      }
+    })
+
+    const jsonCases = HARD_RULE_SPEC.checks
+      .filter((c): c is Extract<ScanCheck, { kind: 'json' }> => c.kind === 'json')
+      .flatMap(check => check.paths.map(([jsonPath, kind]) => [check.id, jsonPath, kind, check] as const))
+
+    it.each(jsonCases)('%s at %s (%s)', async (_id, jsonPath, kind, check) => {
+      const ownOrg = hasOrg(check.table)
+      const put = async (value: string, beside?: string): Promise<void> => {
+        let doc = documentFor(jsonPath, value)
+        // A row of a global table is wrong when its document names two organizations.
+        if (beside !== undefined) {
+          const second = documentFor(jsonPath, beside)
+          // A member step reads through an array (lax mode); an element step needs one array holding both.
+          doc = Array.isArray(doc) ? [...doc, ...(second as unknown[])] : [doc, second]
+        }
+        await seeder.row(check.table, A, { [check.column]: JSON.stringify(doc) })
+      }
+      const personKind = kind === 'user' || kind === 'actor'
+      const idFor = async (org: string): Promise<string> => {
+        if (personKind) return seeder.person([org])
+        if (kind === 'org') return org
+        if (kind === 'projectHandle') return `${org}:integration-core`
+        if (kind === 'any' || kind === 'anyHistory') return object('meta_sheets', org)
+        return object(KIND_TABLES[kind], org)
+      }
+      if (!personKind && kind !== 'org' && kind !== 'projectHandle' && !hasOrg(KIND_TABLES[kind] ?? 'meta_sheets')) {
+        // A target of a deployment-global table: only a missing row can be wrong.
+        const bad = await planted(check, async () => { await put(String(seeder.value('uuid'))) })
+        expect(bad.dangling, `${check.id} ${jsonPath}`).toBeGreaterThanOrEqual(1)
+        return
+      }
+      if (!ownOrg) {
+        // No organization of its own: nothing to compare one value with. Two values of two organizations must count;
+        // a person-only path in such a row can only be listed.
+        if (personKind || kind === 'org') {
+          const listed = await planted(check, async () => {
+            if (kind === 'org') await put('mo-h0-unregistered')
+            else await put(await seeder.person([]))
+          })
+          expect(kind === 'org' ? listed.violations : listed.listed, `${check.id} ${jsonPath}`).toBeGreaterThanOrEqual(1)
+          return
+        }
+        await proves(check, async other => {
+          const first = await idFor(A)
+          await put(await idFor(other), first)
+        })
+        return
+      }
+      if (kind === 'actor') {
+        // Who acted then: listed, never a violation.
+        const bad = await planted(check, async () => { await put(await seeder.person([B])) })
+        expect(bad).toMatchObject({ violations: 0 })
+        expect(bad.listed, `${check.id} ${jsonPath}: listed`).toBeGreaterThanOrEqual(1)
+        const good = await planted(check, async () => { await put(await seeder.person([A])) })
+        expect(good).toMatchObject({ violations: 0, listed: 0 })
+        return
+      }
+      await proves(check, async other => { await put(await idFor(other)) })
+    })
+  })
+})

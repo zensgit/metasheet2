@@ -9,6 +9,7 @@
  * enterprise, an actor or a timestamp: the response type below is the whole allowed shape (the switch's mode, booleans
  * and counts), and the route tests assert its exact keys. Later slices add their own sections next to this one.
  */
+import { readHardRuleScan, type HardRuleReport } from './hard-rule-scanner'
 import { readIsolationRule, readIsolationRules, type IsolationRulesQuery } from './isolation-rules'
 import { readStrictModeReadiness, type StrictModeReadiness } from './strict-mode-readiness'
 
@@ -246,68 +247,31 @@ export async function readOrganizationReadiness(query: IsolationRulesQuery): Pro
   }
 }
 
-export interface HomeOrganizationReadiness {
-  /** The persisted `single_home` switch mode (`shadow` / `enforcing` / `multi`). */
-  mode: string | null
-  /** True when both blockers are zero: the switch guard would accept `shadow -> enforcing`. */
-  ready: boolean
-  blockers: {
-    /** Users active in more than one organization. */
-    activeInSeveralOrganizations: number
-    /** Users with an active membership that is not their home (a user with no home counts too). */
-    activeOutsideHome: number
-  }
-  /** Users with a membership (active or not) and no home organization. */
-  usersWithoutHome: number
-  /** Directory sync members skipped by the last run of their connection because their home is elsewhere. */
-  syncMembersSkipped: number
-}
-
-// The two blockers are the two queries of the switch guard (`mo.mo_oir_home_guard`), counting users.
-const HOME_SQL = `SELECT
-  (SELECT count(*) FROM (SELECT 1 FROM user_orgs WHERE is_active GROUP BY user_id HAVING count(*) > 1) d) AS dual,
-  (SELECT count(DISTINCT o.user_id) FROM user_orgs o WHERE o.is_active
-     AND NOT EXISTS (SELECT 1 FROM user_home_org h WHERE h.user_id = o.user_id AND h.org_id = o.org_id)) AS outside,
-  (SELECT count(DISTINCT o.user_id) FROM user_orgs o
-    WHERE NOT EXISTS (SELECT 1 FROM user_home_org h WHERE h.user_id = o.user_id)) AS homeless,
-  (SELECT count(*) FROM directory_home_org_reviews) AS skipped`
-
-/** Null on a database the MO-A3a migration has not reached yet. */
-export async function readHomeOrganizationReadiness(query: IsolationRulesQuery): Promise<HomeOrganizationReadiness | null> {
-  const present = (await query(`SELECT to_regclass('public.user_home_org') IS NOT NULL AS present`)).rows[0]
-  if (present?.present !== true) return null
-  const rule = await readIsolationRule(query, 'single_home')
-  const row = (await query(HOME_SQL)).rows[0] ?? {}
-  const blockers = { activeInSeveralOrganizations: n(row.dual), activeOutsideHome: n(row.outside) }
-  return {
-    mode: rule?.mode ?? null,
-    ready: blockers.activeInSeveralOrganizations === 0 && blockers.activeOutsideHome === 0,
-    blockers,
-    usersWithoutHome: n(row.homeless),
-    syncMembersSkipped: n(row.skipped),
-  }
-}
-
-/** The whole report: the directory-sources section, the registry and isolation sections (null before MO-A2a) and the
- *  home organization section (null before MO-A3a), and the strict-mode switches. */
+/** The whole report: the directory-sources section, the registry and isolation sections (null before MO-A2a), the home
+ *  organization section (null before MO-A3a), the strict-mode switches and, when asked for, the hard-rule scan of MO-H0. */
 export type ReadinessReport = DirectorySourcesReadiness & {
   registry: RegistryReadiness | null
   isolation: IsolationReadiness | null
   home: HomeOrganizationReadiness | null
   strictMode: StrictModeReadiness
+  /** Null unless the scan was asked for: it reads every referencing row, and on production it is an owner step (O-1). */
+  hardRules: HardRuleReport | null
 }
 
-export async function readReadiness(query: IsolationRulesQuery): Promise<ReadinessReport> {
+export interface ReadinessOptions { hardRules?: boolean }
+
+export async function readReadiness(query: IsolationRulesQuery, options: ReadinessOptions = {}): Promise<ReadinessReport> {
   const sources = await readDirectorySourcesReadiness(query)
   const organization = await readOrganizationReadiness(query)
   const home = await readHomeOrganizationReadiness(query)
   const strictMode = await readStrictModeReadiness(query, organization !== null)
-  return { ...sources, registry: organization?.registry ?? null, isolation: organization?.isolation ?? null, home, strictMode }
+  const hardRules = options.hardRules ? await readHardRuleScan(query) : null
+  return { ...sources, registry: organization?.registry ?? null, isolation: organization?.isolation ?? null, home, strictMode, hardRules }
 }
 
 /** The whole report in one read-only snapshot, so the sections agree with each other (route entry point). */
-export function readReadinessSnapshot(transaction: ReadTransaction): Promise<ReadinessReport> {
-  return inReadOnlySnapshot(transaction, readReadiness)
+export function readReadinessSnapshot(transaction: ReadTransaction, options: ReadinessOptions = {}): Promise<ReadinessReport> {
+  return inReadOnlySnapshot(transaction, query => readReadiness(query, options))
 }
 
 /** The source rows and the switch in one read-only snapshot (route entry point). */
