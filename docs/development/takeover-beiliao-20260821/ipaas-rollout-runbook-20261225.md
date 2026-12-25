@@ -192,6 +192,7 @@ $owner = & "$pgbin\psql.exe" -X -At -d $env:DATABASE_URL -c 'SELECT pg_get_userb
 & "$pgbin\createdb.exe" -U postgres -O $owner -T template0 -E UTF8 $new; "返回码：$LASTEXITCODE"
 & "$pgbin\pg_restore.exe" -U postgres -d $new --exit-on-error --section=pre-data "$backup\metasheet.dump"; "返回码：$LASTEXITCODE"
 @'
+DO $$ BEGIN IF EXISTS (SELECT 1 FROM public.kysely_migration) THEN RAISE EXCEPTION 'this database is already in use'; END IF; END $$;
 ALTER DATABASE :"DBNAME" SET session_replication_role = 'replica';
 CREATE TABLE public.restore_functions AS
   SELECT p.oid::regprocedure::text AS f FROM pg_proc p JOIN pg_language l ON l.oid = p.prolang
@@ -212,7 +213,8 @@ Compare-Object (& "$pgbin\psql.exe" -X -At -d $env:DATABASE_URL -c $rows) (& "$p
 
 应该看到五个 `返回码：0`，最后一条命令没有输出。
 
-- 有一个不是 `0` 就停下，找开发人员。要重来，先用下面的命令删掉这个试验库。
+- 有一个不是 `0` 就停下，不要往下贴，找开发人员。要重来，先用下面的命令删掉这个试验库。
+- 看到 `this database is already in use`，是第一行的名字写成了正在用的数据库。它没有改动任何东西，换一个名字重来。
 - 最后一条列出了表名和行数：`<=` 是现在的，`=>` 是恢复出来的。备份之后有人用过系统，个别表差几行是正常的。差得多，或者恢复出来是 0，就停下。
 - 不要用一条 `pg_restore` 直接恢复。有几张考勤的表会报错，整张表的数据都没有了。
 
