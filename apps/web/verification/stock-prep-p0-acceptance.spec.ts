@@ -376,9 +376,9 @@ test.describe('设计稿 §6.1 —— P0 验收', () => {
       install: 1,
       // dashboard retired 2026-10-27 (owner: 「不用就去掉」).
       'project-workspace': 1,
-      // 'exception-queue' retired 2026-10-27 (owner: 「不用就去掉」); its switch assertion now lands on unit-conversion.
-      'unit-conversion': 1,
-      'bom-snapshot-diff': 1,
+      // 'exception-queue' retired 2026-10-27 (owner: 「不用就去掉」) and 'unit-conversion' on 2026-12-24; the switch
+      // assertion they carried now lands on bom-snapshot-diff.
+      'bom-snapshot-diff': 2,
     }
     for (const [key, floor] of Object.entries(landingFloor)) {
       expect(landingByKey.get(key) ?? 0, `落地断言 data-active='${key}' 的条数`).toBeGreaterThanOrEqual(floor)

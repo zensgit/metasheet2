@@ -371,7 +371,7 @@ describe('a rule', () => {
           'describe',
           ['SET TRANSACTION ISOLATION LEVEL READ COMMITTED', undefined],
           [expect.stringMatching(/FROM users WHERE id = \$1 FOR SHARE$/), [SHARE.ownerId]],
-          [expect.stringMatching(/FROM user_orgs WHERE user_id = \$1 AND org_id = \$2 ORDER BY org_id FOR SHARE$/), [SHARE.ownerId, TENANT]],
+          [expect.stringMatching(/FROM user_orgs WHERE user_id = \$1 AND org_id = \$2 AND NOT EXISTS \(SELECT 1 FROM org_isolation_rules .*user_home_org .*\) ORDER BY org_id FOR SHARE$/), [SHARE.ownerId, TENANT]],
           'commit', 'read',
         ],
         read: { acceptShared: true, grantId: SHARE.grantId, context: { user: { id: CREATOR } } },

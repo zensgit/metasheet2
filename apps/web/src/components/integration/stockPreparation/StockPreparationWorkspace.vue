@@ -288,20 +288,11 @@
         :project-id="selectedProjectId"
         :scope="scope"
       />
-      <StockPreparationMappingConfirmView
-        v-else-if="effectiveKey === 'material-mapping'"
-        :project-id="selectedProjectId"
-        :scope="scope"
-      />
-      <StockPreparationUnitConfirmView
-        v-else-if="effectiveKey === 'unit-conversion'"
-        :project-id="selectedProjectId"
-        :scope="scope"
-      />
       <!-- 旧「备料行」(prep-line) 与 旧「异常队列」(exception-queue) 已下线 (owner 2026-10-27:「不用就去掉」).
            UI entry only: the two view components, their services and specs stay on disk unwired, and the
            backend routes (/prep-lines, /generation/run, /exceptions*) and their tables are untouched, so
-           reverting this change restores both tabs. A stale `?tab=` for either key folds to the landing. -->
+           reverting this change restores both tabs. A stale `?tab=` for either key folds to the landing.
+           「物料映射确认」(material-mapping) 与「单位换算确认」(unit-conversion) 于 2026-12-24 同样只下线入口. -->
       <p v-else class="stock-prep__panel-pending" data-testid="stock-prep-panel-pending">
         {{ bi('该视图将在后续 wave 落地,当前为容器占位。', 'This view lands in a later wave; this is a container placeholder for now.') }}
       </p>
@@ -348,8 +339,6 @@ import { getDefaultIntegrationScope } from '../../../services/integration/workbe
 import PageShell from '../../layout/PageShell.vue'
 import StockPreparationProjectWorkspaceView from './StockPreparationProjectWorkspaceView.vue'
 import StockPreparationSnapshotDiffView from './StockPreparationSnapshotDiffView.vue'
-import StockPreparationMappingConfirmView from './StockPreparationMappingConfirmView.vue'
-import StockPreparationUnitConfirmView from './StockPreparationUnitConfirmView.vue'
 import StockPreparationConfirmationQueueView from './StockPreparationConfirmationQueueView.vue'
 import StockPreparationOccurrenceReview from './StockPreparationOccurrenceReview.vue'
 import StockPreparationProjectBoardView from './StockPreparationProjectBoardView.vue'
@@ -458,7 +447,8 @@ function bi(zh: string, en: string): string {
 type StockPreparationViewKey =
   // P1-1's four new keys. P1-1 REMOVED NO OLD KEY — `project-board`, `install` and the legacy keys
   // all kept resolving. The owner's 2026-10-27 ruling (「不用就去掉」) later retired three legacy keys,
-  // `dashboard`, `prep-line` and `exception-queue`; a stale `?tab=` naming any of them folds to the landing.
+  // `dashboard`, `prep-line` and `exception-queue`, and 2026-12-24 `material-mapping` and `unit-conversion`;
+  // a stale `?tab=` naming any of them folds to the landing.
   | 'home'
   | 'getting-started'
   | 'ops'
@@ -473,8 +463,6 @@ type StockPreparationViewKey =
   | 'install'
   | 'project-workspace'
   | 'bom-snapshot-diff'
-  | 'material-mapping'
-  | 'unit-conversion'
 
 interface StockPreparationViewTab {
   key: StockPreparationViewKey
@@ -596,8 +584,8 @@ const views: StockPreparationViewTab[] = [
   },
   // 物料变更确认 — 备料分批拉取第一期 step 4 PR-7 (design §13; R-62 ①). The puller's page for a GOVERNED project's
   // holds: a whole pull is suspended until a 拉取人员 has looked at each held item (old vs new, the demand evidence)
-  // and confirmed the relationship, kept it for now, or ended it. PULL tier only; a distinct label so a platform
-  // admin never sees two 「异常队列」 (the legacy one stays in 深度工具). Never `legacyMvp` (F-06 counts 4).
+  // and confirmed the relationship, kept it for now, or ended it. PULL tier only.
+  // Never `legacyMvp` (F-06 counts 2).
   // PR-9 (R-77 ①): the change plan (变更计划) and the review (变更复核) are sections of this page, not a new rail item.
   {
     key: 'refresh-queue',
@@ -744,30 +732,12 @@ const views: StockPreparationViewTab[] = [
     enDesc: 'Compare a BOM snapshot with the previous version. A successful pull may leave the archive unchanged.',
     endpoint: '/api/integration/stock-preparation/snapshot-batches',
   },
-  {
-    key: 'material-mapping',
-    legacyMvp: true,
-    zh: '物料映射确认',
-    en: 'Material Mapping Confirm',
-    zhDesc: '把 PLM 的图号对到 ERP 里的物料。对不上、或者对上了好几个的,都交给您来定 —— 系统绝不会自己去 ERP 建物料。',
-    enDesc: 'Match a PLM drawing to a material in ERP. Anything that does not match, or matches several, comes to you to decide — the system never creates a material in ERP by itself.',
-    endpoint: '/api/integration/stock-preparation/material-mappings/summary',
-    confirmWrites: true,
-  },
-  {
-    key: 'unit-conversion',
-    legacyMvp: true,
-    zh: '单位换算确认',
-    en: 'Unit Conversion Confirm',
-    zhDesc: '把图纸上的设计单位换算成实际领用的单位。没有唯一一条规则可用时,这一行会进待处理清单 —— 系统不会替您猜。',
-    enDesc: 'Convert the unit on the drawing into the unit things are actually issued in. Where no single rule applies, the row goes to the problem list rather than being guessed at.',
-    endpoint: '/api/integration/stock-preparation/unit-conversions/summary',
-    confirmWrites: true,
-  },
   // 旧「备料行」(prep-line) and 旧「异常队列」(exception-queue) were retired here (owner 2026-10-27:
   // 「不用就去掉」). Nothing live fed them: the exception sheet's only writer is the generation run, which
   // only the 备料行 tab triggered, and its rows were cleared only from the 异常队列 tab. Backend routes and
   // tables stay; revert this change to bring both tabs back.
+  // 「物料映射确认」(material-mapping) and 「单位换算确认」(unit-conversion) followed on 2026-12-24: that
+  // generation run is the only reader of what they confirm.
   // 【帮助】— 怎么用这个页面 + 错误码对照. LAST in this array on purpose: `landingKey` falls back to
   // `visible[0]` only when no landing candidate is visible at all, and a help page is the one view
   // nobody should ever be dropped onto by default.
