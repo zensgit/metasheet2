@@ -1225,7 +1225,7 @@ describe('IntegrationConnectorCatalogView', () => {
     confirmSpy.mockRestore()
     expect({ prompts, requestCount, forbiddenScopeCopy }).toEqual({
       prompts: [
-        '开启共享「PLM 只读桥」？本租户内有集成读权限、又能编辑自动化规则的成员，只能在规则里使用由你批准的读取；读取数据时使用你的数据库账号，他们不能直接查询你的数据库。',
+        '开启共享「PLM 只读桥」？本租户内有集成读权限、又能编辑自动化规则的成员，只能在规则里使用由你批准的读取；读取数据时使用你的数据库账号，但不能直接查询你的数据库。',
         '取消共享「PLM 只读桥」？其他成员用到这个连接的规则会停止。重新共享后，那些规则也要各自重新保存一次才能继续。',
       ],
       requestCount: 0,

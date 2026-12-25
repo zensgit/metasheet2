@@ -451,7 +451,7 @@ function confirmSharing(system: IntegrationHubSystem, shared: boolean): boolean 
   const name = connectorName(system)
   return window.confirm(shared
     ? bi(
-      `开启共享「${name}」？本租户内有集成读权限、又能编辑自动化规则的成员，只能在规则里使用由你批准的读取；读取数据时使用你的数据库账号，他们不能直接查询你的数据库。`,
+      `开启共享「${name}」？本租户内有集成读权限、又能编辑自动化规则的成员，只能在规则里使用由你批准的读取；读取数据时使用你的数据库账号，但不能直接查询你的数据库。`,
       `Share "${name}"? Members of this tenant who have integration read permission and can edit automation rules can use only the reads you approved, and only in rules. Reads use your database account; those members cannot query your database directly.`,
     )
     : bi(
