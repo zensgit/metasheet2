@@ -148,6 +148,8 @@ const emit = defineEmits<{
    * it), because a partial write still put rows in the sheet.
    */
   (e: 'synced'): void
+  /** The run ended without landing. The server may have recorded something about the project meanwhile: re-read it. */
+  (e: 'stopped'): void
 }>()
 
 const { locale } = useLocale()
@@ -228,6 +230,11 @@ const appliedCountsSentence = computed<string>(() => {
   return bi(`已处理:${parts.join('、')}。`, `Processed so far: ${parts.join(', ')}.`)
 })
 
+const ENDED_PHASES: readonly StockPreparationLargeBomPullState['phase'][] = ['confirm_required', 'write_declined', 'done', 'failed']
+/** The background pull lives on this page: until it has ended, leaving the page cuts it off. */
+const running = computed<boolean>(() => !ENDED_PHASES.includes(state.phase))
+defineExpose({ running })
+
 /** Emitted at most once per mount: a completion is a fact, not a repeating state. */
 let announcedCompletion = false
 
@@ -249,6 +256,9 @@ onMounted(async () => {
       if (state.phase === 'done') {
         announcedCompletion = true
         emit('synced')
+      } else if (!running.value) {
+        announcedCompletion = true
+        emit('stopped')
       }
     },
     wait: props.wait ?? undefined,

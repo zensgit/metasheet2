@@ -112,6 +112,10 @@ const PROJECT_TARGET_PULL_CODE_PATTERN = /^[A-Z][A-Z0-9_]{0,63}$/
 // S3 fix round 1 (R10): what a refusal whose code does not have error-code shape is recorded as. The
 // stamp never throws over a shape it was handed — it records this closed word instead (the route logs it).
 const PROJECT_TARGET_PULL_CODE_UNKNOWN = 'UNKNOWN'
+// Two codes the pages read (the web keeps the same two words in projectPosture.ts). With `failed`: a background write has
+// started and has not ended. With `previewed`: the pull stopped on rows that need a decision, so nothing was written.
+const PROJECT_TARGET_PULL_CODE_WRITE_UNFINISHED = 'STOCK_PREP_LARGE_WRITE_UNFINISHED'
+const PROJECT_TARGET_PULL_CODE_HELD = 'STOCK_PREP_PULL_HELD'
 
 // S3 fix round 1 (R3 / R5): the per-tenant advisory-lock key every WRITE of the project overview takes —
 // the full refresh and the per-event row update alike — so two writers of one tenant's overview never
@@ -948,11 +952,18 @@ function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.ran
   /**
    * S3 (ADR §1.2 `last_pull_*`): stamp the outcome of ONE pull (dry-run = previewed, apply = applied,
    * a typed refusal = refused + its code; R67: an apply whose target refused rows = failed + the
-   * dominant row error code). A bare UPDATE keyed by (tenant, project) — the last pull
-   * wins, no lock needed, no precondition: an archived row may legitimately record the refusal that
+   * dominant row error code). An archived row may legitimately record the refusal that
    * archiving caused. `missingComponentsCount`, when given, is the run's distinct count (the board's
    * number). Values-free by shape: the outcome is a closed enum, the code must have error-code shape.
    * Returns whether a row was stamped (false = no registry row, or nothing to stamp; never a throw for that).
+   *
+   * A `previewed` or `refused` pull wrote nothing, so it does not make a table whole that a `failed` write left
+   * incomplete: that mark stays until an apply ends, or until a complete preview finds nothing left to write
+   * (`nothingToWrite`). A stopped apply cannot finish an earlier write either.
+   *
+   * A pull that stopped at held rows stays the last word as well until a `complete` preview or an apply: an attempt that
+   * could not read the source, a first look at a large project, or a pull that began reading before that one ended
+   * knows nothing newer. The same goes for such an earlier pull whose apply had nothing to write (`wroteNothing`).
    */
   async function recordPullOutcome(input = {}) {
     const { tenantId, projectNo } = scope(input)
@@ -968,12 +979,38 @@ function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.ran
     // same apply again, and the copy that used the token has stamped (or will stamp) what really happened.
     if (outcome === 'refused' && code === 'TABLE_ACTION_DRY_RUN_TOKEN_INVALID') return false
     const at = input.at instanceof Date ? input.at : now()
-    const set = { last_pull_at: at, last_pull_outcome: outcome, last_pull_code: code, updated_at: at }
-    if (Number.isInteger(input.missingComponentsCount) && input.missingComponentsCount >= 0) {
-      set.missing_components_count = input.missingComponentsCount
+    const key = { tenant_id: tenantId, project_no: projectNo }
+    const marking = outcome === 'failed' && code === PROJECT_TARGET_PULL_CODE_WRITE_UNFINISHED
+    const noWrite = outcome === 'refused' || (outcome === 'previewed' && input.nothingToWrite !== true)
+    // A competing stamp can change the answer even when both outcomes are 'failed'.
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const row = await db.selectOne(PROJECT_TARGET_TABLE, key)
+      if (!row) return false
+      const where = {
+        ...key,
+        last_pull_at: row.last_pull_at ?? null,
+        last_pull_outcome: row.last_pull_outcome ?? null,
+        last_pull_code: row.last_pull_code ?? null,
+      }
+      const failed = where.last_pull_outcome === 'failed'
+      const unfinished = failed && where.last_pull_code === PROJECT_TARGET_PULL_CODE_WRITE_UNFINISHED
+      const markedAt = where.last_pull_at === null ? NaN : new Date(where.last_pull_at).getTime()
+      const ownMark = input.writtenThrough instanceof Date && input.writtenThrough.getTime() >= markedAt
+      const newerPull = input.startedAt instanceof Date && input.startedAt.getTime() > markedAt
+      const olderPull = input.startedAt instanceof Date && input.startedAt.getTime() < markedAt
+      const canFinish = !input.stopped && (ownMark || newerPull)
+      const held = where.last_pull_outcome === 'previewed' && where.last_pull_code === PROJECT_TARGET_PULL_CODE_HELD
+      const preview = outcome === 'previewed' && code === null
+      const saysLess = outcome === 'refused' || (preview && input.complete !== true) || (olderPull && (preview || input.wroteNothing === true))
+      const keep = (failed && noWrite) || (held && saysLess) || (unfinished && !marking && !canFinish)
+      const set = { updated_at: at }
+      if (Number.isInteger(input.missingComponentsCount) && input.missingComponentsCount >= 0) {
+        set.missing_components_count = input.missingComponentsCount
+      } else if (keep) return false
+      if (!keep) Object.assign(set, { last_pull_at: at, last_pull_outcome: outcome, last_pull_code: code })
+      if (allRows(await db.updateRow(PROJECT_TARGET_TABLE, set, where)).length > 0) return true
     }
-    const rows = allRows(await db.updateRow(PROJECT_TARGET_TABLE, set, { tenant_id: tenantId, project_no: projectNo }))
-    return rows.length > 0
+    return false
   }
 
   /**
@@ -1163,6 +1200,7 @@ function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.ran
   }
 
   return {
+    now,
     get, list, count, create, archive, restore, withActiveRowLocked, updateProjectFields, getProjectFields, listProjectFields, recordPullOutcome, recordCounts, tryWithOverviewLock,
     getActiveRegistrationId, getActiveRegistrationIdWithin, getMaterialRulesBinding, getMaterialChangeRules, listMaterialChangeRulesUsage, updateMaterialChangeRules, applyMaterialRulePlan,
     getPilotState, getPilotStateBySheetId, listPilotStates, markPilotEnabled, probeTableReadable,
@@ -1185,6 +1223,8 @@ module.exports = {
   PROJECT_FIELDS_INVALID_CODE,
   PROJECT_TARGET_PULL_OUTCOMES,
   PROJECT_TARGET_PULL_CODE_UNKNOWN,
+  PROJECT_TARGET_PULL_CODE_WRITE_UNFINISHED,
+  PROJECT_TARGET_PULL_CODE_HELD,
   PROJECT_OVERVIEW_LOCK_PREFIX,
   // PR B (migration 101): the pilot projection, apart from the public target.
   PROJECT_TARGET_PILOT_STATE_MOVED_CODE,

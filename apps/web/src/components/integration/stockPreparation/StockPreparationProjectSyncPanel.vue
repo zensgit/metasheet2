@@ -54,6 +54,7 @@
         ) }}
       </p>
     </div>
+    <p v-if="canRun && !homePull && writingText" class="sp-sync__hint" data-testid="stock-prep-project-sync-writing">{{ writingText }}</p>
     <div v-if="canOpenLatestQuantityReview" class="sp-sync__latest-review">
       <button
         type="button"
@@ -665,6 +666,7 @@
     <StockPreparationLargeBomPullPanel
       v-if="largeBomChannel"
       v-show="largeBomChannel.context === runContextKey"
+      ref="largeBomPanelEl"
       :key="largeBomChannel.projectNo"
       :project-no="largeBomChannel.projectNo"
       :confirm-write="largeBomChannel.confirmWrite"
@@ -677,6 +679,7 @@
       :no-link-hint-context="noLinkHintContext"
       @open-multitable="emit('open-multitable')"
       @synced="onLargeBomSynced"
+      @stopped="emit('synced', null)"
     />
 
     <StockPrepTechnicalDetails v-if="report" testid="stock-prep-project-sync-tech">
@@ -1177,7 +1180,8 @@ const missingComponentsTableEl = ref<HTMLTableElement | null>(null)
 /** Idle → the button's default label. Reset on every new run so a stale "已复制" never survives it. */
 const missingComponentsCopyState = ref<'idle' | 'copied' | 'manual'>('idle')
 
-const canSubmit = computed(() => canRun.value && !busy.value && !targetPrompt.value && projectNo.value.trim().length > 0)
+const idle = computed(() => canRun.value && !busy.value && !targetPrompt.value && !writingProjectNo.value)
+const canSubmit = computed(() => idle.value && projectNo.value.trim().length > 0)
 
 // 项目备料页: follow the seed when the PARENT changes which project this panel is about — ALSO while a
 // run is in flight, so the box (and with it the next press of 同步 or the board's 「下一步」) is about the
@@ -1559,14 +1563,35 @@ const runContextKey = computed<string>(() => JSON.stringify([props.projectNo ?? 
  * invalidation clears `report`, and the channel's apply is ticked from this page (largeBomPull.ts), so unmounting
  * it would cut the write for its project short. After the board moves to another project or scope it keeps running,
  * hidden, and it is shown again when the board is back on the context it started in (A → B → A); a session switch
- * stops it; the next run this panel starts replaces it (as before). A trial that LANDS after the board moved starts
- * no channel at all, so the context recorded at landing is the one the run started in.
+ * stops it; until it has ended this panel starts no other run (`writingProjectNo`). A trial that LANDS after the board
+ * moved starts no channel at all, so the context recorded at landing is the one the run started in.
  */
 const largeBomChannel = ref<{
   projectNo: string; context: string; confirmWrite?: StockPreparationLargeBomPullOptions['confirmWrite']
   confirmKeptDuplicates: StockPreparationLargeBomPullOptions['confirmKeptDuplicates']
   confirmIdentityChanges: StockPreparationLargeBomPullOptions['confirmIdentityChanges']
 } | null>(null)
+
+const largeBomPanelEl = ref<InstanceType<typeof StockPreparationLargeBomPullPanel> | null>(null)
+/** The project this page is still writing in the background, on screen or not. Another run here would cut that write off. */
+const writingProjectNo = computed<string>(() => (largeBomPanelEl.value?.running === true ? largeBomChannel.value?.projectNo ?? '' : ''))
+const writingText = computed<string>(() => {
+  if (!writingProjectNo.value) return ''
+  if (stockPrepProjectNumbersMatch(props.projectNo, writingProjectNo.value)) {
+    return bi('这个项目还在后台拉取,完成后才能再拉取。', 'This project is still being pulled in the background. You can pull again when it is done.')
+  }
+  return bi(
+    `项目「${writingProjectNo.value}」还在这一页后台拉取,完成后才能在这里拉取别的项目。急用的话,请在新的浏览器标签页里拉取。`,
+    `Project “${writingProjectNo.value}” is still being pulled in the background of this page. Other projects can be pulled here when it is done; if it is urgent, use a new browser tab.`,
+  )
+})
+/** A background pull of the project on screen is running on this page. */
+const largeBomRunning = computed<boolean>(() => {
+  const channel = largeBomChannel.value
+  return channel !== null && channel.context === runContextKey.value
+    && stockPrepProjectNumbersMatch(props.projectNo, channel.projectNo)
+    && largeBomPanelEl.value?.running === true
+})
 
 function onLargeBomSynced(): void {
   const channel = largeBomChannel.value
@@ -1640,7 +1665,7 @@ const restoreRefusalText = computed<StockPrepPlainEntry>(() => {
 /** RESTORE, then this same pull again — the restored sheet is active, so the run asks 「重新拉取」. */
 async function onRestoreAndRepull(): Promise<void> {
   const target = submittedProjectNo.value
-  if (!target || busy.value || !canRun.value) return
+  if (!target || busy.value || !canRun.value || writingProjectNo.value) return
   const ticket = runGuard.ticket()
   busy.value = true
   let outcome: StockPrepProjectLifecycleOutcome
@@ -1721,8 +1746,16 @@ function homeMessage(text: string, next: string, code?: string | null): string {
   return `${text.replace(/[。.]$/, '')}${bi('。', '. ')}${next}${asksForCode ? ` (${code})` : ''}`
 }
 
+/** The board's own buttons are about the project on screen, whatever number has been typed into the box meanwhile. */
+async function runShownProject(): Promise<void> {
+  const shown = props.projectNo?.trim()
+  if (shown && idle.value) projectNo.value = shown
+  await onRun()
+}
+
 async function runFromHome() {
   if (!props.homePull || projectNo.value.trim() !== props.projectNo?.trim()) return
+  if (writingText.value) return { open: false, cancelled: false, listChanged: false, message: writingText.value }
   const outcome = await onRun()
   if (!outcome) return
   if (outcome.kind !== 'synced') {
@@ -1731,22 +1764,20 @@ async function runFromHome() {
       message: homeMessage(bi(zh, en), bi(zhNext, enNext), 'code' in outcome ? outcome.code : null) }
   }
   const { report } = outcome
-  // The home list is on screen when the project is not opened: say whether this run changed what it lists.
-  // 'created' also covers a sheet a colleague (or a create whose answer was lost) made: the list does not have it yet.
-  const listChanged = outcome.mode === 'created' || outcome.mode === 'shared_recreated'
+  // The home list is on screen when the project is not opened, and it lists how the last pull ended: every run changes it.
   const plan = report.steps.find(step => step.id === 'dry-run')
   if (report.verdict === 'not_written') {
     const message = outcome.mode === 'shared_recreated'
       ? bi('项目已恢复，已取消本次写入。', 'The project was restored. This write was cancelled.')
       : outcome.createdSheet ? bi('项目表已建立，已取消本次写入。', 'The project sheet was created. This write was cancelled.')
         : bi('已取消本次写入。', 'This write was cancelled.')
-    return { open: false, cancelled: true, listChanged, message }
+    return { open: false, cancelled: true, listChanged: true, message }
   }
   if ((report.verdict === 'blocked' && !showsLargeBomPull.value) || report.verdict === 'not_run') {
     const stopped = report.steps.find(step => step.status === 'fail') ?? report.steps.find(step => step.reason === 'WRITE_NO_PLAN') ?? plan
     const reason = stopped ? homeMessage(reasonText(stopped), reasonNext(stopped)) : bi('未完成拉取。', 'Pull did not finish.')
     const message = outcome.createdSheet ? bi(`项目表已建立。${reason}`, `The project sheet was created. ${reason}`) : reason
-    return { open: false, cancelled: false, listChanged, message }
+    return { open: false, cancelled: false, listChanged: true, message }
   }
   if (['partial', 'interrupted', 'write_unconfirmed', 'write_counts_unavailable'].includes(report.verdict)) {
     return { open: false, cancelled: false, listChanged: true,
@@ -1759,7 +1790,7 @@ async function runFromHome() {
 /** 「修复项目表（重装客户包）」: the create route's replay heals the pack, then the four steps again. */
 async function onRepair(): Promise<void> {
   const target = submittedProjectNo.value
-  if (!target || busy.value || !canRun.value) return
+  if (!target || busy.value || !canRun.value || writingProjectNo.value) return
   resetRunState()
   largeBomChannel.value = null
   const ticket = runGuard.ticket()
@@ -1966,7 +1997,7 @@ const suspendedHoldCount = computed<number | null>(() => {
  * without this the parent would need its own second copy of `onRun`'s logic to drive a resync, and
  * two copies is how the two eventually disagree about what "同步" does. PR-7: and the bar's 「核对」.
  */
-defineExpose({ run: onRun, runFromHome, runSettlementCheck, pullPhase })
+defineExpose({ run: runShownProject, runFromHome, runSettlementCheck, pullPhase, largeBomRunning, writingProjectNo })
 
 /** What a step is shown as: its status, except that a write whose answer was lost is not shown as failed. */
 type ShownStepStatus = StockPreparationProjectSyncStepStatus | 'unconfirmed'
@@ -2140,6 +2171,7 @@ const posture = computed<StockPrepPosture>(() => {
       || (!showsSheetLink.value && (afterState.value?.rowCount ?? 0) > 0),
     pendingDecisionCount,
     missingComponentsCount,
+    lastPullOutcome: value.verdict === 'partial' ? 'failed' : null,
     pulledRowCount: showsSheetLink.value ? 1 : 0,
   })
 })

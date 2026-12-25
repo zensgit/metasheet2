@@ -1080,6 +1080,7 @@ describe('StockPreparationProjectSyncPanel', () => {
     // THE VERDICT AND THE HEADLINE, both pinned. Asserting only the step reason is what let the false
     // headline ship: the step said WRITE_PARTIAL while the sentence above it said nothing changed.
     expect(verdict.getAttribute('data-verdict')).toBe('partial')
+    expect(root.querySelector('[data-testid="stock-prep-project-sync-posture"]')?.textContent?.trim()).toBe('有些行没有写进去')
     expect(verdict.textContent).toContain('写入了一部分')
     expect(verdict.textContent).not.toContain('数据没有变化')
     expect(verdict.textContent).not.toContain('没有导入成功')
@@ -1260,6 +1261,12 @@ describe('StockPreparationProjectSyncPanel', () => {
     expect(planStep.textContent).toContain('太大')
     // The small-BOM apply/archive steps never ran — the plan stopped before them.
     expect(double.apply).not.toHaveBeenCalled()
+
+    // That run's own verdict (没有导入成功), state and counts are about the cut-short preview, not about the project.
+    for (const id of ['verdict', 'counts', 'target-rows']) {
+      expect(root.querySelector(`[data-testid="stock-prep-project-sync-${id}"]`), id).toBeNull()
+    }
+    expect(root.textContent).not.toContain('没有导入成功')
 
     // The background channel is now visible and already driving itself (it starts on its own mount).
     const largeBom = root.querySelector('[data-testid="stock-prep-large-bom-pull"]') as HTMLElement
@@ -2210,21 +2217,29 @@ describe('StockPreparationProjectSyncPanel', () => {
       expect(channel.getAttribute('data-phase')).toBe('done')
     })
 
-    it('R78-d3 (kept): A → B → A, then 同步 again — the old channel is unmounted and its write stops between chunks', async () => {
-      const { root, board, double, jobApi, channel, releaseChunk } = await largeTrialOnAHeldAtChunk('running')
+    it('R78-d3: while A is written in the background no other run starts, on A or on B; afterwards one does', async () => {
+      const { root, board, double, channel, releaseChunk } = await largeTrialOnAHeldAtChunk()
+      const button = () => root.querySelector('[data-testid="stock-prep-project-sync-run"]') as HTMLButtonElement
+      const why = () => root.querySelector('[data-testid="stock-prep-project-sync-writing"]')?.textContent?.trim() ?? null
+      expect(button().disabled, 'another run would cut the write of A off').toBe(true)
+      expect(why()).toBe('这个项目还在后台拉取,完成后才能再拉取。')
       board.projectNo = PROJECT_B
       await flushUi()
-      board.projectNo = PROJECT_A
-      await flushUi()
-      ;(double.dryRun as ReturnType<typeof vi.fn>).mockResolvedValue(PLAN)
-      await press(root, 'stock-prep-project-sync-run')
-      expect(channel.isConnected, 'the new run unmounts the old channel').toBe(false)
-      expect(root.querySelector('[data-testid="stock-prep-large-bom-pull"]')).toBeNull()
-      expect(verdictOf(root)).toBe('imported')
-      // The held chunk answers "still running": the unmounted loop must not tick again.
+      expect(button().disabled).toBe(true)
+      expect(why()).toContain(`项目「${PROJECT_A}」还在这一页后台拉取`)
+      const box = root.querySelector('[data-testid="stock-prep-project-sync-project-no"]') as HTMLInputElement
+      box.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter' }))
+      await flushUi(12)
+      expect(double.dryRun, 'Enter in the box starts nothing either').toHaveBeenCalledTimes(1)
+      expect(channel.isConnected).toBe(true)
       releaseChunk()
       await flushUi(12)
-      expect(jobApi.runApplyChunk).toHaveBeenCalledTimes(1)
+      expect(channel.getAttribute('data-phase')).toBe('done')
+      expect(why()).toBeNull()
+      ;(double.dryRun as ReturnType<typeof vi.fn>).mockResolvedValue(PLAN)
+      await press(root, 'stock-prep-project-sync-run')
+      expect(verdictOf(root)).toBe('imported')
+      expect(root.querySelector('[data-testid="stock-prep-large-bom-pull"]'), 'the finished channel goes').toBeNull()
     })
 
     function activeTarget(log: string[], options: { restore?: () => Promise<unknown>; archived?: boolean } = {}): StockPreparationProjectTargetApi {

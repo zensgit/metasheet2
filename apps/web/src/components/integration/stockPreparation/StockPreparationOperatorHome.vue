@@ -257,6 +257,9 @@
             <p v-else-if="card.posture.key === 'unknown'" class="sp-home__card-note">
               {{ bi('进度可在项目页上方核对', 'Check progress at the top of the project page') }}
             </p>
+            <p v-if="pullGapNote(card)" class="sp-home__card-note" data-testid="stock-prep-operator-home-pull-gap">
+              {{ pullGapNote(card) }}
+            </p>
             <p
               v-if="workNote(card)" class="sp-home__card-note"
               data-testid="stock-prep-operator-home-work-note"
@@ -629,6 +632,8 @@ import {
   stockPrepHomeStatusLabel,
   type StockPrepHomeCard,
 } from '../../../services/integration/stockPreparation/operatorHomeCards'
+import { stockPrepPullGapStep } from '../../../services/integration/stockPreparation/operatorNextStep'
+import { stockPrepPullGap } from '../../../services/integration/stockPreparation/projectPosture'
 import {
   resolveStockPrepPullBanner,
   STOCK_PREP_SOURCE_MVP_LABEL,
@@ -1480,6 +1485,15 @@ function workNote(card: StockPrepHomeCard): string {
   if (offersPull(card)) return ''
   return work.kind === 'review' ? bi('变更待复核，请联系拉取人员。', 'Ask a pull operator to review the changes.')
     : bi(`有${work.holds ? ' ' + work.holds + ' 项' : ''}物料变更等着确认，请联系拉取人员。`, 'Ask a pull operator to confirm the material changes.')
+}
+
+function pullGapNote(card: StockPrepHomeCard): string {
+  if (card.posture.key !== 'pull_incomplete' || card.postureFromMemory) return ''
+  const row = directoryRows.value.get(card.projectNo)
+  const gap = stockPrepPullGap(row ?? {})
+  if (!gap) return ''
+  const step = stockPrepPullGapStep(gap, props.canPull, row?.pulledRowCount ?? null)
+  return bi(step.zh, step.en)
 }
 
 function openPull(card: StockPrepHomeCard): void {

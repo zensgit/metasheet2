@@ -250,6 +250,8 @@ export interface StockPrepProjectTargetState {
   rowCountBounded: boolean | null
   lastPulledAt: string | null
   lastPullOutcome: StockPrepProjectTargetPullOutcome | null
+  /** The last pull's clamped code, or null. Optional: an older server does not send it. */
+  lastPullCode?: string | null
   archivedAt: string | null
   /** Computed by the server on the PULL tier. Advisory here — the routes re-check. */
   may: { create: boolean; archive: boolean; restore: boolean }
@@ -354,6 +356,7 @@ export function clampStockPrepProjectTargetState(raw: unknown): StockPrepProject
     rowCountBounded: boolOrNull(raw.rowCountBounded),
     lastPulledAt: timestampOf(raw.lastPulledAt),
     lastPullOutcome: outcome,
+    lastPullCode: clampErrorCode(raw.lastPullCode),
     archivedAt: timestampOf(raw.archivedAt),
     may: { create: may.create, archive: may.archive, restore: may.restore },
   }

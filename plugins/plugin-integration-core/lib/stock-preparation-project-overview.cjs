@@ -74,6 +74,10 @@ const {
 const { createTargetScopedRecordsApi } = require('./stock-preparation-table-actions.cjs')
 const { pendingDecisionCountsByProjectNo } = require('./stock-preparation-operator-project-directory.cjs')
 const { readProjectRefreshState } = require('./stock-preparation-refresh-state.cjs')
+const {
+  PROJECT_TARGET_PULL_CODE_WRITE_UNFINISHED,
+  PROJECT_TARGET_PULL_CODE_HELD,
+} = require('./stock-preparation-project-target-store.cjs')
 const { PULL_TARGET_PAGE_LIMIT, PULL_TARGET_MAX_PAGES } = require('./stock-preparation-pull-target-scan.cjs')
 
 const TEMPLATE = STOCK_PREPARATION_PROJECT_OVERVIEW_TABLE_TEMPLATE
@@ -206,6 +210,25 @@ function refreshBlockedPosture(input) {
   return { key: REFRESH_POSTURE_KEY, zh: text.zh(n), en: text.en(n), tone: text.tone }
 }
 
+// The table does not hold what the last pull should have written. Three words under ONE key; the web's projectPosture.ts
+// has the same. A governed project is not asked: its refresh state above already covers its writes.
+const PULL_INCOMPLETE_POSTURE_KEY = 'pull_incomplete'
+const PULL_INCOMPLETE_POSTURE = Object.freeze({
+  unfinished: Object.freeze({ key: PULL_INCOMPLETE_POSTURE_KEY, zh: '上次没有写完', en: 'Last write did not finish', tone: 'danger' }),
+  partial: Object.freeze({ key: PULL_INCOMPLETE_POSTURE_KEY, zh: '有些行没有写进去', en: 'Some rows were not written', tone: 'warning' }),
+  held: Object.freeze({ key: PULL_INCOMPLETE_POSTURE_KEY, zh: '上次拉取未写入', en: 'Last pull not written', tone: 'warning' }),
+})
+
+// Said without looking at the row count: an empty table whose first pull was stopped is not 「还没拉过」 either.
+function pullIncompletePosture(input) {
+  const governed = input.refreshStatus !== undefined && input.refreshStatus !== null && input.refreshStatus !== 'not_governed'
+  if (governed) return null
+  if (input.lastPullOutcome === 'failed') {
+    return input.lastPullCode === PROJECT_TARGET_PULL_CODE_WRITE_UNFINISHED ? PULL_INCOMPLETE_POSTURE.unfinished : PULL_INCOMPLETE_POSTURE.partial
+  }
+  return input.lastPullOutcome === 'previewed' && input.lastPullCode === PROJECT_TARGET_PULL_CODE_HELD ? PULL_INCOMPLETE_POSTURE.held : null
+}
+
 function projectOverviewPosture(input = {}) {
   if (input.archived === true) return POSTURE_ARCHIVED
   const pending = nonNegativeInt(input.pendingDecisionCount)
@@ -218,8 +241,9 @@ function projectOverviewPosture(input = {}) {
   }
   const blockedPull = refreshBlockedPosture(input)
   if (blockedPull) return blockedPull
-  const pulled = nonNegativeInt(input.pulledRowCount)
-  if (pulled > 0) return POSTURE_READY
+  const incomplete = pullIncompletePosture(input)
+  if (incomplete) return incomplete
+  if (nonNegativeInt(input.pulledRowCount) > 0) return POSTURE_READY
   return POSTURE_NOT_PULLED
 }
 
@@ -627,7 +651,7 @@ function buildProjectOverviewRow({ target, fields, counts, pendingDecisionCount,
   const pending = nonNegativeInt(pendingDecisionCount)
   const missing = nonNegativeInt(target.missingComponentsCount)
   // PR-5: the derived refresh state (or its absence = unreadable) decides before 「可以导出」 can be said.
-  const posture = projectOverviewPosture({ archived, pendingDecisionCount: pending, missingComponentsCount: missing, pulledRowCount: nonNegativeInt(rowCount), ...refreshPostureInputOf(refreshState) })
+  const posture = projectOverviewPosture({ archived, pendingDecisionCount: pending, missingComponentsCount: missing, pulledRowCount: nonNegativeInt(rowCount), lastPullOutcome: target.lastPullOutcome, lastPullCode: target.lastPullCode, ...refreshPostureInputOf(refreshState) })
   const resolvedLocale = locale === undefined ? resolveTemplateLabelLocale() : locale
   const zh = String(resolvedLocale).toLowerCase().startsWith('zh')
   const measuredAt = countsAt instanceof Date ? countsAt.toISOString() : (countsAt ? String(countsAt) : null)
