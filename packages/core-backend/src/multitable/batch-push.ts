@@ -88,6 +88,24 @@ export async function readBatchGroups(query: BatchQuery, pushId: string): Promis
     LEFT JOIN approval_instances i ON i.id=g.instance_id WHERE g.push_id=$1 ORDER BY g.position`, [pushId])).rows as BatchGroup[]
 }
 
+/** Count each selected row once, even if several pending approvals contain it. */
+export async function pendingBatchOverlaps(query: BatchQuery, sheetId: string, groupIds: string[]) {
+  const rows = (await query(`WITH selected AS (
+      SELECT g.id AS group_id, item->>'id' AS record_id
+      FROM multitable_batch_push_groups g CROSS JOIN LATERAL jsonb_array_elements(g.records) item
+      WHERE g.id=ANY($2::uuid[])
+    )
+    SELECT s.group_id, count(DISTINCT s.record_id)::int AS count, max(i.created_at) AS latest_sent_at
+    FROM multitable_batch_pushes p
+    JOIN multitable_batch_push_groups g ON g.push_id=p.id
+    JOIN approval_instances i ON i.id=g.instance_id AND i.status='pending'
+    CROSS JOIN LATERAL jsonb_array_elements(g.records) item
+    JOIN selected s ON s.record_id=item->>'id' AND s.group_id<>g.id
+    WHERE p.sheet_id=$1
+    GROUP BY s.group_id`, [sheetId, groupIds])).rows as Array<{ group_id: string; count: number; latest_sent_at: Date }>
+  return new Map(rows.map(row => [row.group_id, { count: row.count, latestSentAt: row.latest_sent_at.toISOString() }]))
+}
+
 // JSONB does not return keys in the order they were written. Sorted keys give the same text for the same value.
 function sortedKeys(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(sortedKeys)
