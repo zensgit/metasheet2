@@ -28,6 +28,7 @@ import type { ScanCheck, ScanTarget } from '../../src/org/hard-rule-types'
 import { HARD_RULE_EXTRA_CHECKS, HARD_RULE_VECTORS, vectorsOfCheck } from '../../src/org/hard-rule-vectors'
 import { readReadiness } from '../../src/org/readiness'
 import { assertSafeScratchDatabaseName, dropScratchDatabase, formatScratchDropOutcome } from '../helpers/scratch-database'
+import { installMultiOrgRecorder, isDisposableDatabase, readMissingOrgCounts, SECOND_ORG } from '../multi-org/recorder'
 
 const baseUrl = process.env.DATABASE_URL
 if (!baseUrl && process.env.EXPECT_DB === '1') throw new Error('org-hard-rule-scanner.db.test.ts: DATABASE_URL is required when EXPECT_DB=1')
@@ -610,6 +611,45 @@ suite('MO-H0 hard-rule scan', () => {
         return
       }
       await proves(check, async other => { await put(await idFor(other)) })
+    })
+  })
+
+  // Runs last: it gives this scratch database triggers of its own.
+  describe('the multi-organization run of the integration suite', () => {
+    let writer: Client
+
+    beforeAll(async () => {
+      writer = new Client({ connectionString: scratchUrl })
+      await writer.connect()
+    })
+
+    afterAll(async () => { await writer?.end() })
+
+    it('refuses a database that is not disposable by its name', () => {
+      expect(isDisposableDatabase('metasheet')).toBe(false)
+      expect(isDisposableDatabase('metasheet_v2')).toBe(false)
+      expect(isDisposableDatabase('ms2t_multiorg_1')).toBe(true)
+    })
+
+    it('adds a second organization, enforces isolation and counts inserts that bring no organization', async () => {
+      const { recorded } = await installMultiOrgRecorder(writer)
+      expect(recorded).toContain('dingtalk_group_destinations')
+      expect(recorded.length).toBeGreaterThan(100)
+      const state = await writer.query(`SELECT (SELECT count(*) FROM orgs WHERE org_id = $1) AS second,
+        (SELECT mode FROM org_isolation_rules WHERE rule = 'isolation') AS isolation,
+        (SELECT mode FROM org_isolation_rules WHERE rule = 'multi_org_data') AS latch`, [SECOND_ORG])
+      // The latch stays absent: the application under test still serves its business routes.
+      expect(state.rows[0]).toEqual({ second: '1', isolation: 'enforcing', latch: 'absent' })
+
+      const before = (await readMissingOrgCounts(writer)).dingtalk_group_destinations ?? 0
+      const insert = (id: string, org: string | null) => writer.query(`INSERT INTO dingtalk_group_destinations (id, org_id) VALUES ($1, $2)`, [id, org])
+      await insert('h0-recorded-with', SECOND_ORG)
+      await insert('h0-recorded-without', null)
+      await writer.query('BEGIN')
+      await insert('h0-recorded-rolled-back', null)
+      await writer.query('ROLLBACK')
+      // Both inserts without an organization are counted, the rolled-back one too; the one with it is not.
+      expect((await readMissingOrgCounts(writer)).dingtalk_group_destinations).toBe(before + 2)
     })
   })
 })
