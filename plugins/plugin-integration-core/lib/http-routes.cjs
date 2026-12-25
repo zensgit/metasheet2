@@ -7035,7 +7035,7 @@ function requireStockPreparationAudit() {
         if (begun && ended) {
           await stampProjectPullOutcome(action, tenantId, {
             ...projectPullOutcomeForApply({ apply: { counts: job.counts, errorCodes: job.evidence && job.evidence.errorCodes } }),
-            startedAt, writtenThrough,
+            startedAt, writtenThrough, wroteNothing: writtenThrough === undefined,
           })
         }
         return job

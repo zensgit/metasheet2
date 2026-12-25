@@ -1294,7 +1294,7 @@ describe('PT-PANEL — the pull panel', () => {
         expect(apply.mock.calls).toEqual([[PROJECT, 'tok_syn', { acceptDuplicateResolution: true }]])
       } else {
         const plain = STOCK_PREP_SYNC_REASON_PLAIN.WRITE_KEPT_DUPLICATES_UNREADABLE
-        expect(await run).toEqual({ open: false, cancelled: false, listChanged: false, message: `${plain.zh}。${plain.zhNext}` })
+        expect(await run).toEqual({ open: false, cancelled: false, listChanged: true, message: `${plain.zh}。${plain.zhNext}` })
         expect(apply).not.toHaveBeenCalled()
       }
     })

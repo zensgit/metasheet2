@@ -2160,6 +2160,8 @@ async function loadBoard(projectNo: string, mode: 'open' | 'refresh' = 'open'): 
   openedProjectNo.value = target
   if (target) projectDeleteSucceeded.value = false
   if (!refresh) {
+    // A refresh that is still waiting for an answer belongs to the project just left, and will not end this itself.
+    refreshing.value = false
     board.value = null
     handoff.value = null
     handoffNotice.value = ''

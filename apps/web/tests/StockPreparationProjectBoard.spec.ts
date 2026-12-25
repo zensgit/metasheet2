@@ -3483,10 +3483,10 @@ describe('项目备料页 — the operator project board', () => {
   })
 
   it.each([
-    { name: 'a cancelled write after creating the sheet', created: true, blocked: false, rereads: 1 },
-    { name: 'a blocked preview after creating the sheet', created: true, blocked: true, rereads: 1 },
-    { name: 'a cancelled write on an existing sheet', created: false, blocked: false, rereads: 0 },
-  ])('re-reads the home list only when the run changed it: $name', async ({ created, blocked, rereads }) => {
+    { name: 'a cancelled write after creating the sheet', created: true, blocked: false },
+    { name: 'a blocked preview after creating the sheet', created: true, blocked: true },
+    { name: 'a cancelled write on an existing sheet', created: false, blocked: false },
+  ])('re-reads the home list once, because it lists how the last pull ended: $name', async ({ created, blocked }) => {
     const newProject = 'SYN-NEW-1'
     let exists = !created
     const state = () => (exists ? todoTarget : { ...todoTarget, status: 'absent', sheetId: null, viewId: null, todoViewId: null,
@@ -3522,8 +3522,8 @@ describe('项目备料页 — the operator project board', () => {
     expect(syncApi.apply).not.toHaveBeenCalled()
     expect(root.querySelector('[data-testid="stock-prep-operator-home"]')).not.toBeNull()
     expect(root.textContent).toContain(created ? '项目表已建立' : '已取消本次写入')
-    expect(listReads() - before.list).toBe(rereads)
-    expect(directoryReads() - before.directory).toBe(rereads)
+    expect(listReads() - before.list).toBe(1)
+    expect(directoryReads() - before.directory).toBe(1)
   })
 
   /** Pull a project that has no sheet yet from the home page, answering its write question when there is one. */
@@ -4112,6 +4112,27 @@ describe('项目备料页 — the operator project board', () => {
     answer!()
     await flush()
     expect(word()).toBe('上次没有写完')
+  })
+
+  it('leaving during a refresh does not lock the buttons of the next project', async () => {
+    const state: ConfirmPanelState = { boardPending: 2, byStatus: { confirmed: 0, pending: 2 } }
+    routeApiWithConfirmPanel(state)
+    const { control, api } = holdableSheet()
+    const root = await mountBoard({ projectTargetApi: api })
+    toggleConfirmPanel(root)
+    await flush()
+    const switchProject = () => root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-project-board-open"]')!
+    control.hold = true
+    Object.assign(state, { boardPending: 0, byStatus: { confirmed: 2, pending: 0 } })
+    ;(root.querySelector('[data-testid="stock-prep-confirmation-queue-refresh"]') as HTMLButtonElement).click()
+    await flush()
+    expect(switchProject().disabled, 'the refresh waits for the sheet state').toBe(true)
+    ;(root.querySelector('[data-testid="stock-prep-project-board-back-home"]') as HTMLButtonElement).click()
+    await flush()
+    root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-operator-home-card-open"]')!.click()
+    await flush()
+    expect(root.querySelector('[data-testid="stock-prep-project-board-title"]')).not.toBeNull()
+    expect(switchProject().disabled).toBe(false)
   })
 
   it('after a pull the earlier sheet state proves nothing, so the page waits for the new one', async () => {

@@ -541,7 +541,15 @@ test('LP-16 the notice about held rows stays until a complete preview or a write
     assert.equal((await w.plan(PULLER)).counts.manual_confirm, 0)
     assert.deepEqual(w.lastPull(), HELD, 'the older expansion')
 
-    await hold()
+    // An older pull that finds the sheet unchanged, and writes nothing. The colleague's stops at held rows meanwhile.
+    w.lines = numbered(2)
+    const unchanged = await w.approve(PULLER)
+    w.lines = ['0001', '0002', '0002']
+    assert.notEqual((await w.plan(COLLEAGUE)).counts.manual_confirm, 0)
+    assert.deepEqual(w.lastPull(), HELD)
+    assert.equal((await w.finish(unchanged, PULLER)).status, 'succeeded')
+    assert.deepEqual(w.lastPull(), HELD, 'the older pull without a write')
+
     w.lines = [...numbered(2), '0003']
     await w.finish(await w.approve(PULLER), PULLER)
     assert.deepEqual(w.lastPull(), ['applied', null])

@@ -963,7 +963,7 @@ function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.ran
    *
    * A pull that stopped at held rows stays the last word as well until a `complete` preview or an apply: an attempt that
    * could not read the source, a first look at a large project, or a pull that began reading before that one ended
-   * knows nothing newer.
+   * knows nothing newer. The same goes for such an earlier pull whose apply had nothing to write (`wroteNothing`).
    */
   async function recordPullOutcome(input = {}) {
     const { tenantId, projectNo } = scope(input)
@@ -1000,7 +1000,8 @@ function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.ran
       const olderPull = input.startedAt instanceof Date && input.startedAt.getTime() < markedAt
       const canFinish = !input.stopped && (ownMark || newerPull)
       const held = where.last_pull_outcome === 'previewed' && where.last_pull_code === PROJECT_TARGET_PULL_CODE_HELD
-      const saysLess = outcome === 'refused' || (outcome === 'previewed' && code === null && (input.complete !== true || olderPull))
+      const preview = outcome === 'previewed' && code === null
+      const saysLess = outcome === 'refused' || (preview && input.complete !== true) || (olderPull && (preview || input.wroteNothing === true))
       const keep = (failed && noWrite) || (held && saysLess) || (unfinished && !marking && !canFinish)
       const set = { updated_at: at }
       if (Number.isInteger(input.missingComponentsCount) && input.missingComponentsCount >= 0) {
