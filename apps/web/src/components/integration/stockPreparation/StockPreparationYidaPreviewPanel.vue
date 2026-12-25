@@ -8,7 +8,7 @@
         v-for="step in stepGuide" :key="step.number" :data-testid="`sp-yida-step-${step.number}`" :data-state="step.state"
         :aria-current="step.state === 'current' ? 'step' : undefined"><button type="button" :data-testid="`sp-yida-step-open-${step.number}`" :aria-pressed="shownStep === step.number" @click="showStep(step.number)">{{ step.number }} {{ step.label }}<span v-if="step.state === 'done'">（已完成）</span><span v-else-if="step.state === 'current'">（当前）</span></button></li>
     </ol>
-    <p data-testid="sp-yida-status">{{ statusText }}</p>
+    <p ref="statusEl" data-testid="sp-yida-status">{{ statusText }}</p>
     <button v-if="showStatusRetry" type="button" data-testid="sp-yida-status-retry" :disabled="busy" @click="refresh()">重新读取状态</button>
     <p v-if="errorCode" role="alert" class="sp-yida-setup__error" data-testid="sp-yida-error">{{ errorCode }}</p>
     <p v-if="errorHint" data-testid="sp-yida-error-hint">{{ errorHint }}</p>
@@ -69,12 +69,12 @@
         <div v-if="selectedConnection && !initialized" class="sp-yida-setup__connection-actions">
           <button v-if="!replacingConnection" type="button" data-testid="sp-yida-connection-replace-open" :disabled="busy" @click="openReplace">更换凭据</button>
           <template v-else>
-            <button type="button" data-testid="sp-yida-connection-replace-save" :disabled="busy || !mayReplaceConnection" @click="replaceConnection">保存更换（{{ selectedConnection.appType }}）</button>
+            <button type="button" data-testid="sp-yida-connection-replace-save" :disabled="busy || !mayReplaceConnection" @click="showRefusal(replaceConnection, true)">保存更换（{{ selectedConnection.appType }}）</button>
             <button type="button" data-testid="sp-yida-connection-replace-cancel" :disabled="busy" @click="cancelReplace">取消更换</button>
           </template>
           <button v-if="!pendingRevoke" type="button" data-testid="sp-yida-connection-revoke" :disabled="busy" @click="pendingRevoke = true">撤销这条连接</button>
           <template v-else>
-            <button type="button" data-testid="sp-yida-connection-revoke-confirm" :disabled="busy" @click="revokeConnection">确认撤销（服务器删除已保存的凭据）</button>
+            <button type="button" data-testid="sp-yida-connection-revoke-confirm" :disabled="busy" @click="showRefusal(revokeConnection, true)">确认撤销（服务器删除已保存的凭据）</button>
             <button type="button" data-testid="sp-yida-connection-revoke-cancel" :disabled="busy" @click="pendingRevoke = false">取消撤销</button>
           </template>
         </div>
@@ -107,7 +107,7 @@
       <p v-if="!usingConnection && !reuseAvailable" class="sp-yida-setup__note">带 * 的六项必填；organizationId 选填，留空即不提供。appKey、appSecret、systemToken 会自动去掉首尾空白和换行；中间含空白或不可见字符时不发送。</p>
       <p v-else-if="usingConnection && !reuseAvailable" class="sp-yida-setup__note">使用已保存连接时凭据由服务器保管，本页只填表单 ID；字段映射与预演照常。</p>
       <p v-if="blockedFields.length > 0" data-testid="sp-yida-material-hint">{{ blockedFields.join('、') }} 去掉首尾空白后仍含空白、换行或不可见字符，本页不会发送；请从原处重新复制。</p>
-      <button v-if="!reuseAvailable" type="button" data-testid="sp-yida-connection-test" :disabled="!mayTestConnection" @click="testConnection">测试连接{{ formFieldsReadOn ? '并读取表单字段' : '' }}</button>
+      <button v-if="!reuseAvailable" type="button" data-testid="sp-yida-connection-test" :disabled="!mayTestConnection" @click="showRefusal(testConnection)">测试连接{{ formFieldsReadOn ? '并读取表单字段' : '' }}</button>
       <p v-if="!reuseAvailable && connectionTestBlockedReason" data-testid="sp-yida-connection-blocked">暂不能测试：{{ connectionTestBlockedReason }}</p>
       <p v-if="shownOutcome" data-testid="sp-yida-connection-result">{{ outcomeCopy[shownOutcome] }}</p>
       <p v-if="shownFormOutcome" data-testid="sp-yida-form-read-result">{{ formReadCopy }}</p>
@@ -117,7 +117,7 @@
       <!-- Saving one named connection after a passing read-only test (issue #7066); the server re-checks that test. -->
       <div v-if="canOfferSaveConnection" data-testid="sp-yida-connection-save">
         <label>连接名称<input v-model="connectionName" data-testid="sp-yida-connection-name" maxlength="64" autocomplete="off"></label>
-        <button type="button" data-testid="sp-yida-connection-save-submit" :disabled="busy || connectionName.trim().length === 0" @click="saveConnection">保存并命名这条连接</button>
+        <button type="button" data-testid="sp-yida-connection-save-submit" :disabled="busy || connectionName.trim().length === 0" @click="showRefusal(saveConnection, true)">保存并命名这条连接</button>
         <p class="sp-yida-setup__note">保存后，同一宜搭应用新增表单时选择该连接、只填表单 ID；凭据由服务器加密保管。</p>
       </div>
     </fieldset>
@@ -193,7 +193,7 @@
       <label v-if="testedPairMismatch && !formFieldsReadOn"><input :checked="overrideTested" type="checkbox" data-testid="sp-yida-connection-override" @change="setOverride">不重新测试，仍按当前 appKey/appSecret 保存（owner 明确决定）</label>
       <div class="sp-yida-setup__save-action">
         <p id="sp-yida-save-confirmation">点击即确认你已核对宜搭表单和执行人，并同意这张表单永久占用一个槽位（无法修改、删除或更换表单）。本次仅保存配置，不向宜搭发送数据。</p>
-        <button type="button" class="sp-yida-setup__primary" data-testid="sp-yida-save-submit" aria-describedby="sp-yida-save-confirmation" :disabled="!maySave" @click="save">确认并保存启用</button>
+        <button type="button" class="sp-yida-setup__primary" data-testid="sp-yida-save-submit" aria-describedby="sp-yida-save-confirmation" :disabled="!maySave" @click="showRefusal(save)">确认并保存启用</button>
       </div>
       <p v-if="saveBlockedReason" data-testid="sp-yida-save-blocked">暂不能保存：{{ saveBlockedReason }}</p>
     </fieldset>
@@ -367,6 +367,7 @@ const showStatusRetry = computed(() => !invalidated.value && !busy.value && retr
 const statusText = computed(() => {
   if (invalidated.value) return errorCode.value.endsWith('_DENIED') ? '当前登录账号不是宜搭锚点 owner 或没有权限；请用锚点 owner 账号登录。' : '登录会话已变化；请刷新页面。'
   if (busy.value && state.value === null) return '正在读取服务器状态…'
+  if (showStatusRetry.value) return '服务器状态未确认，自动重新读取已停止；确认之前不能保存。'
   if (uncertain.value) return '服务器状态未确认，系统正在自动重新读取；确认之前不能保存。'
   if (!state.value) return '尚未读到服务器状态。'
   if (state.value.status === 'initialized') return '这张表单已保存启用。'
@@ -400,6 +401,8 @@ const saveHints: Readonly<Record<string, string>> = Object.freeze({
 const errorHint = computed(() => {
   if (errorCode.value === '') return ''
   if (errorCode.value.startsWith('YIDA_CONNECTION_TEST_') || errorCode.value === probeErrorCode.value) return refusalHints[errorCode.value] ?? ''
+  // The server gives a missing owner registration and a passing fault the same code.
+  if (errorCode.value === 'YIDA_INITIALIZATION_UNAVAILABLE' && !state.value) return '可能是网络或服务器暂时故障，也可能是服务器还没有登记接入负责人。重新读取后仍是这样，请实施人员先在服务器上核对登记。'
   return saveHints[errorCode.value] ?? ''
 })
 // The pair sent for the shown outcome and the pair that got 'ok' are NON-reactive copies, never exposed to the
@@ -1031,6 +1034,14 @@ async function showStep(step: number): Promise<void> {
   await nextTick()
   rootEl.value?.querySelector<HTMLElement>(`[data-step="${step}"] > legend`)?.focus()
 }
+const statusEl = ref<HTMLElement | null>(null)
+/** The refusal of a request is written above the steps. On a phone that is far from the button that sent it. */
+async function showRefusal(request: () => Promise<void>, connection = false): Promise<void> {
+  await request()
+  if (!invalidated.value && !(connection ? connectionError.value : errorCode.value)) return
+  await nextTick()
+  statusEl.value?.scrollIntoView?.({ block: 'nearest' })
+}
 const switches = computed(() => [
   { key: 'multi-target', label: bi('多目标配置', 'Multiple targets'), on: state.value?.multiTargetEnabled === true },
   { key: 'send', label: bi('发送', 'Sending'), on: state.value?.sendEnabled === true },
@@ -1075,9 +1086,9 @@ onBeforeUnmount(() => { generation += 1; clearRetry(); clearDraftTimer(); client
 .sp-yida-setup input, .sp-yida-setup select, .sp-yida-setup textarea { padding: 6px; border: 1px solid var(--ms-border-light); border-radius: 6px; }
 .sp-yida-setup button { justify-self: start; padding: 6px 12px; border: 1px solid var(--ms-border-light); border-radius: 6px; background: var(--ms-bg-page); cursor: pointer; }
 .sp-yida-setup__primary { border-color: var(--ms-color-primary); font-weight: 600; }
-.sp-yida-setup__req { color: var(--ms-danger); margin-left: 2px; }
+.sp-yida-setup__req { color: var(--ms-color-danger); margin-left: 2px; }
 .sp-yida-setup__note { color: var(--ms-text-3); }
-.sp-yida-setup__error { color: var(--ms-danger); }
+.sp-yida-setup__error { color: var(--ms-color-danger); }
 .sp-yida-setup__draft { display: grid; gap: var(--ms-space-2); padding: var(--ms-space-3); border: 1px solid var(--ms-color-primary); border-radius: 6px; }
 .sp-yida-setup details { display: grid; gap: var(--ms-space-2); }
 .sp-yida-setup__map-check { flex-basis: 100%; display: grid; gap: var(--ms-space-1); color: var(--ms-text-2); }

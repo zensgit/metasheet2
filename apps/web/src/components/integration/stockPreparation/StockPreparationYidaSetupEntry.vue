@@ -107,5 +107,5 @@ onBeforeUnmount(() => {
 .sp-yida-entry h3 { font-size: 17px; font-weight: 650; }
 .sp-yida-entry__line > span { flex: 1 1 auto; color: var(--ms-text-2); }
 .sp-yida-entry > p { color: var(--ms-text-2); }
-.sp-yida-entry > :deep(.sp-yida-setup) { padding: 0; border: 0; }
+.sp-yida-entry > :deep(.sp-yida-setup) { padding: 0; border: 0; background: none; }
 </style>

@@ -249,16 +249,41 @@ describe('宜搭表单配置 — four operator steps', () => {
   it('a failed status read is retried automatically, then offers one retry button; nothing is POSTed', async () => {
     vi.useFakeTimers()
     await mount(failure('YIDA_INITIALIZATION_UNAVAILABLE'))
-    expect(q('status').textContent).toContain('未确认')
     for (const delay of [2000, 5000, 10000]) {
+      expect(q('status').textContent).toBe('服务器状态未确认，系统正在自动重新读取；确认之前不能保存。')
+      expect(absent('status-retry')).toBe(true)
       fetchSpy.mockResolvedValueOnce(failure('YIDA_INITIALIZATION_UNAVAILABLE'))
       await vi.advanceTimersByTimeAsync(delay); await flush()
     }
     expect(fetchSpy).toHaveBeenCalledTimes(4)
     expect(fetchSpy.mock.calls.every(call => call[1].method === 'GET')).toBe(true)
     expect(q('status-retry')).toBeTruthy()
+    // It has stopped, and says so. The server gives a missing owner registration no code of its own.
+    expect(q('status').textContent).toBe('服务器状态未确认，自动重新读取已停止；确认之前不能保存。')
+    expect(q('error-hint').textContent).toContain('可能是服务器还没有登记接入负责人')
     fetchSpy.mockResolvedValueOnce(json(ready())); await click('status-retry')
     expect(q('status').textContent).toContain('服务器已就绪')
+    expect(absent('error-hint')).toBe(true)
+  })
+
+  it('brings a refusal into view after the request the operator sent, and never after an automatic read', async () => {
+    vi.useFakeTimers()
+    const scrolled: string[] = []
+    const original = Element.prototype.scrollIntoView
+    Element.prototype.scrollIntoView = function (this: Element) { scrolled.push(`${this.getAttribute('data-testid')}|${q('error').textContent}`) }
+    try {
+      await mount(failure('YIDA_INITIALIZATION_UNAVAILABLE'))
+      fetchSpy.mockResolvedValueOnce(json(ready())); await vi.advanceTimersByTimeAsync(2000); await flush()
+      await fillStep1(); await testOk()
+      expect(scrolled).toEqual([])
+      fetchSpy.mockResolvedValueOnce(failure('YIDA_CONNECTION_TEST_THROTTLED', 429)); await click('connection-test')
+      expect(scrolled.splice(0)).toEqual(['sp-yida-status|YIDA_CONNECTION_TEST_THROTTLED'])
+      await testOk(); await type('map-options-8', 'normal\nrush'); await click('run'); await type('review', 'SYN-REVIEW')
+      fetchSpy.mockResolvedValueOnce(failure('YIDA_INITIALIZATION_ENCRYPTION_NOT_READY')).mockResolvedValueOnce(json(ready()))
+      await click('save-submit'); await flush()
+      expect(scrolled).toEqual(['sp-yida-status|YIDA_INITIALIZATION_ENCRYPTION_NOT_READY'])
+      expect(q('error-hint').textContent).toContain('ENCRYPTION_KEY')
+    } finally { Element.prototype.scrollIntoView = original }
   })
 
   it('测试连接 sends the pair and the named form, then the YiDa fields fill the mapping by label', async () => {
