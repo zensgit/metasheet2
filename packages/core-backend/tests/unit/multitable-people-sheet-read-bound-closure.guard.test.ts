@@ -369,6 +369,16 @@ const CROSS_FILE_ENUMERATORS: Record<string, {
       + 'their data. It is the ergonomic way to add a reader, and it carries no SQL literal in the route '
       + 'file (records.ts delegates into query-service.ts), which is exactly how the first guard missed it.',
   },
+  readStockPreparationChildParent: {
+    module: 'multitable/stock-preparation-date-projection.ts',
+    returns: 'Promise<{ code: string; name: string } | null>',
+    binds: false,
+    reason:
+      'Answers ONE pair (the 图号 and 父组件名称 of the component the caller named) or null, never a row, an id or '
+      + 'a count. It reads the project tree only to tell whether that pair is unambiguous. Its one route calls it after '
+      + '`assertManualRowsAllowed`, which refuses every sheet that is not a registered stock-preparation main table, so '
+      + 'the People sheet never reaches it; row denials and unreadable columns are applied inside.',
+  },
   loadDeniedRecordIds: {
     module: 'multitable/permission-service.ts',
     returns: 'Promise<Set<string>>',
@@ -377,6 +387,16 @@ const CROSS_FILE_ENUMERATORS: Record<string, {
       'Reads the sheet to compute which records the actor may NOT see (grant-deny union conditional-rule '
       + 'deny). It answers a set of ids to SUBTRACT; its result can only shrink a page, never extend one, '
       + 'and no cell value leaves it.',
+  },
+  loadBatchRowIds: {
+    module: 'multitable/batch-rows.ts',
+    returns: 'Promise<string[] | null>',
+    binds: false,
+    reason:
+      'The record ids of ONE pushed batch, taken from the list stored with its approval. It asks the sheet only which '
+      + 'of those ids still exist, so it never pages the sheet and no cell value leaves it. GET /view adds the ids as '
+      + 'one more condition and resolves the People read window as before; view-aggregate refuses a bounded sheet '
+      + 'before it calls this.',
   },
   loadRecordPermissionScopeMap: {
     module: 'multitable/permission-service.ts',
@@ -512,6 +532,24 @@ const CROSS_FILE_ENUMERATORS: Record<string, {
     returns: 'Promise<void>',
     binds: false,
     reason: 'WRITE under canManageFields: captures the deleted field values as tombstones. Returns nothing.',
+  },
+  findAttachmentListingsShared: {
+    module: 'multitable/attachment-service.ts',
+    returns: 'Promise<AttachmentListings>',
+    binds: false,
+    reason:
+      'Which records list ONE attachment id the caller already sent, to decide whether a file may be opened '
+      + 'or has to be removed from a named record. The routes answer the file, a refusal or the removal: the '
+      + 'record ids found never reach the caller, nor does any cell. A read window would miss a record that '
+      + 'lists the file, and the file would be deleted under it.',
+  },
+  removeAttachmentIfUnlistedShared: {
+    module: 'multitable/attachment-service.ts',
+    returns: 'Promise<boolean>',
+    binds: false,
+    reason:
+      'WRITE under the record edit gate: deletes an attachment that no record lists any more, or binds it to one '
+      + 'that does. It answers whether the stored file is unused; the records it read stay inside the transaction.',
   },
   assertRichLongTextToggleAllowed: {
     module: 'multitable/field-codecs.ts',

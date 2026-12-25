@@ -188,7 +188,7 @@ describe('P0-8 — 对账(reconcile)成功后队列自动重读,失败不重读'
   })
 
   /**
-   * Mount the shell and put 确认队列 on screen.
+   * Mount the shell and put 数据冲突确认 on screen.
    *
    * THE TAB CLICK IS NOT DECORATION. This block's actor holds `integration:admin`, and since PR #5555
    * the workbench counts that as a platform admin exactly as the server always has — so D2 lands them
@@ -202,7 +202,7 @@ describe('P0-8 — 对账(reconcile)成功后队列自动重读,失败不重读'
     app.mount(container!)
     await flush()
     const tab = container!.querySelector('[data-testid="stock-prep-tab-confirmation-queue"]') as HTMLButtonElement | null
-    expect(tab, '确认队列 must still be a tab this actor can open').not.toBeNull()
+    expect(tab, '数据冲突确认 must still be a tab this actor can open').not.toBeNull()
     tab!.click()
     await flush()
   }
@@ -545,6 +545,7 @@ describe('P1-2 — the `embedded` prop (composed by StockPreparationProjectBoard
   })
 
   it('P1-2: embedded routes 「回到上面再同步一次」 through `embedded-resync`, never a tab switch; non-embedded keeps `navigate-stage`', async () => {
+    shellState.permissions = ['stock-prep:read', 'stock-prep:operate', 'stock-prep:pull']
     apiFetchMock.mockImplementation(async (url: string) => {
       const path = String(url)
       if (path.includes('/operator/projects')) return ok(directoryPayload())
@@ -601,7 +602,7 @@ describe('P1-2 — the `embedded` prop (composed by StockPreparationProjectBoard
 })
 
 // ---------------------------------------------------------------------------
-// 2026-09-10 field report (a): 确认队列点「导出物料清单(Excel)」→ the export route answers 404
+// 2026-09-10 field report (a): 数据冲突确认点「导出物料清单(Excel)」→ the export route answers 404
 // PREP_LINE_EXPORT_PROJECT_NOT_FOUND when the project table has never had a stock-preparation row
 // written to it (e.g. all 1137 rows still sitting in the confirmation queue). The export client
 // already forwards `error.code` from the response body (confirmationQueue.ts's
@@ -928,7 +929,423 @@ describe('2026-09-10: export failure names the actual reason, not the generic wr
     // THE SENTENCE THE OPERATOR ACTUALLY SAW ON 222 — it must be gone.
     expect(errorNode!.textContent, 'retrying cannot fix either reading of this 404').not.toContain('稍后再点一次')
     // Both readings are named, neither is asserted as fact.
-    expect(errorNode!.textContent).toContain('确认队列')
+    expect(errorNode!.textContent).toContain('数据冲突确认')
     expect(errorNode!.textContent).toContain('管理员')
+  })
+})
+
+describe('数据冲突确认 says what it is for, what happens otherwise, and where the other queue is', () => {
+  let app: VueApp | null = null
+  let container: HTMLDivElement | null = null
+  const PROJECT_NO = '200000006'
+  const READER = ['stock-prep:read']
+  const OPERATOR = ['stock-prep:read', 'stock-prep:operate']
+  const PULLER = [...OPERATOR, 'stock-prep:pull']
+  const PLATFORM = ['integration:admin', 'stock-prep:read']
+
+  const ok = (data: unknown): Response => new Response(JSON.stringify({ ok: true, data }), { status: 200 })
+  const q = (testid: string): HTMLElement | null => container!.querySelector(`[data-testid="${testid}"]`)
+  const text = (testid: string): string => q(testid)?.textContent?.replace(/\s+/g, ' ').trim() ?? ''
+
+  async function flush(cycles = 8): Promise<void> {
+    for (let turn = 0; turn < cycles; turn += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      await nextTick()
+    }
+  }
+
+  function row(decisionId: string, status: string, resolutionAction: string | null = null): Record<string, unknown> {
+    return {
+      decisionId, conflictType: 'duplicate_expanded_key', status, resolutionAction, inputFingerprint: 'sha16:0123456789abcdef',
+      sourceRevisionPresent: true, confirmedByPresent: false, confirmedAtPresent: false,
+      notesPresent: false, resolvedValuePresent: false, resolvedAuxValuePresent: false,
+    }
+  }
+
+  /** A kind this page cannot decide. */
+  const sourceRow = (decisionId: string): Record<string, unknown> => ({ ...row(decisionId, 'pending'), conflictType: 'missing_component' })
+
+  async function filterBy(status: string): Promise<void> {
+    const filter = container!.querySelector('select') as HTMLSelectElement
+    filter.value = status
+    filter.dispatchEvent(new Event('change'))
+    await nextTick()
+  }
+
+  async function typeNumber(value: string): Promise<void> {
+    const input = q('stock-prep-confirmation-project-input') as HTMLInputElement
+    input.value = value
+    input.dispatchEvent(new Event('input'))
+    await nextTick()
+  }
+
+  function serve(rows: Record<string, unknown>[], project: Record<string, unknown> = {}, directory: Record<string, unknown> = {}): void {
+    apiFetchMock.mockImplementation(async (url: string) => {
+      const target = new URL(String(url), 'http://x')
+      if (target.pathname.endsWith('/operator/projects')) {
+        return ok({
+          tenantId: 'default', directoryReady: true, ledgerReady: true, projectCount: 1, pendingProjectCount: 1,
+          projects: [{ projectId: 'p1', projectNo: PROJECT_NO, projectName: '示例乙型容器', pendingDecisionCount: 2, ...project }],
+          ...directory,
+        })
+      }
+      if (target.pathname.endsWith('/confirmation-decisions')) {
+        const status = target.searchParams.get('status')
+        const hit = status ? rows.filter((entry) => entry.status === status) : rows
+        const byStatus: Record<string, number> = {}
+        for (const entry of hit) byStatus[String(entry.status)] = (byStatus[String(entry.status)] ?? 0) + 1
+        return ok({ rowCount: hit.length, byStatus, byResolutionAction: {}, parkedCount: 0, rows: hit })
+      }
+      return ok({})
+    })
+  }
+
+  async function mount(permissions: string[], props: Record<string, unknown> = {}): Promise<void> {
+    shellState.permissions = permissions
+    app = createApp(StockPreparationConfirmationQueueView as Component, { scope: { tenantId: 'default' }, projectNo: PROJECT_NO, ...props })
+    app.mount(container!)
+    await flush()
+  }
+
+  async function show(): Promise<void> {
+    ;(q('stock-prep-confirmation-queue-refresh') as HTMLButtonElement).click()
+    await flush()
+  }
+
+  beforeEach(() => {
+    shellState.locale = 'zh-CN'
+    apiFetchMock.mockReset()
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    serve([row('d1', 'pending')])
+  })
+
+  afterEach(() => {
+    app?.unmount()
+    container?.remove()
+    app = null
+    container = null
+  })
+
+  it('opens with one title and the consequence, in both languages', async () => {
+    await mount(OPERATOR)
+    expect(container!.querySelectorAll('h2')).toHaveLength(1)
+    expect(container!.querySelector('h2')!.textContent).toBe('数据冲突确认')
+    expect(text('stock-prep-confirmation-lead')).toBe('同步时系统拿不准的行，会列在这里等您来定。没定完之前，同步不会写入这个项目的新数据。')
+    expect(q('stock-prep-confirmation-readonly')).toBeNull()
+    app!.unmount()
+    shellState.locale = 'en-US'
+    await mount(OPERATOR)
+    expect(text('stock-prep-confirmation-lead')).toContain('syncing does not write this project\'s new data')
+    expect(text('stock-prep-confirmation-lead')).not.toMatch(/[\u4e00-\u9fff]/)
+  })
+
+  it('gives its old name in the notes, for people with the old manual', async () => {
+    await mount(OPERATOR)
+    expect(q('stock-prep-confirmation-notes-old-name')!.closest('details')).not.toBeNull()
+    expect(text('stock-prep-confirmation-notes-old-name')).toBe('这一页原来叫「确认队列」。')
+  })
+
+  it('tells a read-only account that it can only look', async () => {
+    await mount(READER)
+    expect(text('stock-prep-confirmation-lead')).not.toContain('等您')
+    expect(text('stock-prep-confirmation-readonly')).toContain('只能查看')
+    serve([row('d1', 'pending'), row('d2', 'confirmed', 'keep_multiple_rows'), sourceRow('d3')])
+    await show()
+    expect(container!.querySelectorAll('[data-testid="stock-prep-confirmation-row"]')).toHaveLength(3)
+    expect(q('stock-prep-confirmation-select')).toBeNull()
+    // Nothing on the page may read as if this account had something to handle.
+    expect(text('stock-prep-confirmation-counts')).toContain('等人处理: 2')
+    expect(container!.querySelector('.stock-prep-confirm__badge[data-status="pending"]')!.textContent).toBe('等确认')
+    expect(text('stock-prep-confirmation-counts') + text('stock-prep-confirmation-rows')).not.toContain('等您')
+    const answers = [...container!.querySelectorAll('.stock-prep-confirm__act')].map((node) => node.textContent!.replace(/\s+/g, ''))
+    expect(answers[0]).toBe('由备料人员处理')
+    expect(answers[1]).toBe('不用再处理')
+    expect(answers[2]).toContain('请到源系统')
+  })
+
+  it('links to 物料变更确认 only for an account that can open it, and carries the known project', async () => {
+    const onNavigateStage = vi.fn()
+    await mount(PULLER, { onNavigateStage })
+    ;(q('stock-prep-confirmation-go-refresh') as HTMLButtonElement).click()
+    expect(onNavigateStage).toHaveBeenLastCalledWith('refresh-queue', PROJECT_NO)
+    app!.unmount()
+    await mount(PULLER, { onNavigateStage, projectNo: '' })
+    ;(q('stock-prep-confirmation-go-refresh') as HTMLButtonElement).click()
+    expect(onNavigateStage).toHaveBeenLastCalledWith('refresh-queue')
+
+    for (const permissions of [OPERATOR, READER]) {
+      app!.unmount()
+      await mount(permissions)
+      expect(q('stock-prep-confirmation-other-page')!.querySelector('button, a')).toBeNull()
+      expect(text('stock-prep-confirmation-other-page')).toContain('由拉取人员在「物料变更确认」处理')
+    }
+  })
+
+  it('keeps the ledger tools in one named fold that only a platform administrator gets', async () => {
+    await mount(PLATFORM)
+    const fold = q('stock-prep-confirmation-admin') as HTMLDetailsElement
+    expect(fold.open).toBe(false)
+    expect(fold.querySelector('summary')!.textContent).toContain('创建确认账本、重新扫描待确认的事')
+    for (const id of ['ensure', 'reconcile', 'reconcile-note']) expect(fold.contains(q(`stock-prep-confirmation-${id}`))).toBe(true)
+    for (const permissions of [PULLER, OPERATOR, READER]) {
+      app!.unmount()
+      await mount(permissions)
+      expect(q('stock-prep-confirmation-admin')).toBeNull()
+    }
+  })
+
+  it('embedded: adds no title, note or fold of its own, and no second solid button', async () => {
+    await mount(PLATFORM, { embedded: true })
+    await show()
+    ;(q('stock-prep-confirmation-select') as HTMLButtonElement).click()
+    await flush()
+    expect(q('stock-prep-confirmation-confirm')).not.toBeNull()
+    expect(container!.querySelector('h2, header')).toBeNull()
+    for (const id of ['lead', 'other-page', 'admin', 'notes', 'start']) expect(q(`stock-prep-confirmation-${id}`), id).toBeNull()
+    expect(container!.querySelector('.stock-prep-confirm__btn--solid')).toBeNull()
+  })
+
+  it('has at most one solid button at every step', async () => {
+    const solid = (): string[] => [...container!.querySelectorAll('.stock-prep-confirm__btn--solid')].map((node) => node.textContent!.trim())
+    await mount(OPERATOR)
+    expect(solid()).toEqual(['查看'])
+    await show()
+    expect(solid()).toEqual([])
+    ;(q('stock-prep-confirmation-select') as HTMLButtonElement).click()
+    await flush()
+    expect(solid()).toEqual(['就这么定'])
+    app!.unmount()
+    // Nothing was ever decided here, so an ordinary sync works and stays the main button.
+    serve([])
+    await mount(PULLER)
+    await show()
+    expect(solid()).toEqual(['再同步一次'])
+    app!.unmount()
+    await mount(OPERATOR)
+    await show()
+    expect(solid()).toEqual([])
+    expect(text('stock-prep-confirmation-empty')).toContain('请拉取人员再同步一次')
+  })
+
+  it('counts only undecided rows as waiting, and says what the saved choices lead to once all are decided', async () => {
+    serve([row('d1', 'pending'), row('d2', 'confirmed', 'keep_multiple_rows')])
+    await mount(OPERATOR)
+    await show()
+    expect(text('stock-prep-confirmation-counts')).toContain('等您处理: 1')
+    expect(q('stock-prep-confirmation-counts-elsewhere')).toBeNull()
+    expect(text('stock-prep-confirmation-counts')).toContain('全部: 2')
+    expect(q('stock-prep-confirmation-settled')).toBeNull()
+    app!.unmount()
+    serve([row('d2', 'confirmed', 'keep_multiple_rows')])
+    await mount(OPERATOR)
+    await show()
+    expect(text('stock-prep-confirmation-counts')).toContain('等您处理: 0')
+    expect(text('stock-prep-confirmation-settled')).toBe('没有等您定的行了。选了「几条都留着」的，由拉取人员再同步一次，看过要写几行并确认后写进项目表；项目里有一条选了别的办法，就都先不写。同步后仍没写进去，请联系管理员。')
+    expect(q('stock-prep-confirmation-empty-resync')).toBeNull()
+
+    const settled = async (permissions: string[], ...rows: Record<string, unknown>[]): Promise<string> => {
+      app!.unmount()
+      serve(rows)
+      await mount(permissions)
+      await show()
+      return text('stock-prep-confirmation-settled')
+    }
+    for (const action of ['accept_current', 'manual_hold']) {
+      const held = await settled(PULLER, row('d2', 'confirmed', 'keep_multiple_rows'), row('d3', 'confirmed', action))
+      expect(held, action).toContain('有 1 条选了先不采用新数据，整个项目的新数据都先不写入，要等源系统的数据改了再同步。')
+      expect(held, action).toContain('选了「几条都留着」的，由拉取人员再同步一次，看过要写几行并确认后写进项目表；项目里有一条选了别的办法，就都先不写。同步后仍没写进去，请联系管理员。')
+      expect(await settled(OPERATOR, row('d3', 'confirmed', action)), action).toContain('再请拉取人员同步')
+    }
+    // Only outdated rows: nothing was decided, so the ordinary sync is not talked down.
+    expect(await settled(PULLER, row('d4', 'superseded', 'keep_multiple_rows'))).toBe('没有等您定的行了。需要最新数据时，可以再同步一次。')
+    expect(await settled(OPERATOR, row('d4', 'superseded'))).toBe('没有等您定的行了。需要最新数据时，请拉取人员再同步一次。')
+    expect(await settled(READER, row('d2', 'confirmed', 'keep_multiple_rows'))).toContain('没有等着定的行了。')
+  })
+
+  it('says how many of the waiting rows this page cannot decide', async () => {
+    serve([row('d1', 'pending'), sourceRow('d2'), sourceRow('d3'), { ...sourceRow('d4'), status: 'confirmed' }])
+    await mount(OPERATOR)
+    await show()
+    expect(text('stock-prep-confirmation-counts')).toContain('等您处理: 3（其中 2 条在这一页定不了，办法见各行）')
+    expect(q('stock-prep-confirmation-all-unconfirmable-banner')).toBeNull()
+  })
+
+  it('a filtered list never claims that nothing is waiting', async () => {
+    await mount(OPERATOR)
+    await filterBy('confirmed')
+    await show()
+    expect(text('stock-prep-confirmation-counts')).toContain('筛选')
+    expect(text('stock-prep-confirmation-counts')).not.toContain('等您处理')
+    expect(q('stock-prep-confirmation-settled')).toBeNull()
+    expect(q('stock-prep-confirmation-empty')).toBeNull()
+    expect(text('stock-prep-confirmation-filter-empty')).toContain('改回「全部」')
+
+    // The same with rows on screen: the pending one is filtered out, not gone.
+    app!.unmount()
+    serve([row('d1', 'pending'), row('d2', 'confirmed', 'keep_multiple_rows')])
+    await mount(OPERATOR)
+    await filterBy('confirmed')
+    await show()
+    expect(container!.querySelectorAll('[data-testid="stock-prep-confirmation-row"]')).toHaveLength(1)
+    expect(q('stock-prep-confirmation-settled')).toBeNull()
+  })
+
+  it('describes the rows on screen by the filter they were read with, not by the one just picked', async () => {
+    await mount(OPERATOR)
+    await show()
+    await filterBy('confirmed')
+    expect(text('stock-prep-confirmation-counts')).toContain('等您处理: 1')
+    expect(text('stock-prep-confirmation-counts')).not.toContain('筛选')
+    await show()
+    await filterBy('')
+    expect(text('stock-prep-confirmation-counts')).toContain('按「已确认」筛选')
+  })
+
+  it('without a directory, a filtered empty list says both that it is filtered and that the project cannot be checked', async () => {
+    await mount(READER)
+    await filterBy('confirmed')
+    await show()
+    expect(text('stock-prep-confirmation-filter-empty')).toContain('改回「全部」')
+    expect(text('stock-prep-confirmation-filter-empty')).toContain('项目清单读不到')
+    expect(container!.textContent).not.toContain('当前没有待办')
+  })
+
+  it('a filter keeps the button when the last undecided row has been decided', async () => {
+    serve([row('d2', 'confirmed', 'keep_multiple_rows')])
+    await mount(PULLER)
+    await filterBy('pending')
+    await show()
+    expect(q('stock-prep-confirmation-filter-empty')).toBeNull()
+    expect(q('stock-prep-confirmation-empty')!.getAttribute('data-empty-state')).toBe('nothing_pending')
+    expect(q('stock-prep-confirmation-empty-resync')).not.toBeNull()
+    // The decided row is off screen, so the button may not be the main way out.
+    expect(q('stock-prep-confirmation-empty-resync')!.className).not.toContain('--solid')
+    expect(text('stock-prep-confirmation-empty-next')).toContain('就都先不写。同步后仍没写进去，请联系管理员。改回「全部」')
+  })
+
+  it('a filter keeps the reason when the project number is unknown', async () => {
+    serve([])
+    for (const status of ['pending', 'confirmed']) {
+      app?.unmount()
+      await mount(PULLER)
+      await typeNumber('200000999')
+      await filterBy(status)
+      await show()
+      expect(q('stock-prep-confirmation-empty')?.getAttribute('data-empty-state'), status).toBe('project_not_found')
+      expect(text('stock-prep-confirmation-empty'), status).toContain('这个项目号在系统里查不到')
+    }
+  })
+
+  it('a filter keeps the reason and the button when the ledger was never created', async () => {
+    serve([], {}, { ledgerReady: false })
+    await mount([...OPERATOR, 'stock-prep:admin'])
+    await filterBy('confirmed')
+    await show()
+    expect(q('stock-prep-confirmation-empty')?.getAttribute('data-empty-state')).toBe('ledger_missing')
+    expect(q('stock-prep-confirmation-empty-go-install')).not.toBeNull()
+  })
+
+  it('says, before saving, what each choice leads to and that it is final', async () => {
+    await mount(PULLER)
+    await show()
+    ;(q('stock-prep-confirmation-select') as HTMLButtonElement).click()
+    await flush()
+    const choice = q('stock-prep-confirmation-form')!.querySelector('select') as HTMLSelectElement
+    for (const action of ['keep_multiple_rows', 'accept_current', 'manual_hold']) {
+      choice.value = action
+      choice.dispatchEvent(new Event('change'))
+      await nextTick()
+      expect(text('stock-prep-confirmation-action-effect'), action)
+        .toBe(action === 'keep_multiple_rows'
+          ? '全部定完后再同步，拉取人员看过要写几行并确认，才会写进项目表。项目里有一条选了别的办法，就都先不写。同步后仍没写进去，请联系管理员。保存后不能改。'
+          : '整个项目的新数据都先不写入，要等源系统的数据改了再同步。保存后不能改。')
+      expect(text('stock-prep-confirmation-form'), action).not.toContain('不影响别人')
+    }
+    app!.unmount()
+    await mount(OPERATOR)
+    await show()
+    ;(q('stock-prep-confirmation-select') as HTMLButtonElement).click()
+    await flush()
+    const floorChoice = q('stock-prep-confirmation-form')!.querySelector('select') as HTMLSelectElement
+    floorChoice.value = 'manual_hold'
+    floorChoice.dispatchEvent(new Event('change'))
+    await nextTick()
+    expect(text('stock-prep-confirmation-action-effect')).toContain('再请拉取人员同步')
+  })
+
+  it('the project list does not count pull holds as work for this page', async () => {
+    serve([], { pendingDecisionCount: 5, openRefreshHoldCount: 3 })
+    await mount(OPERATOR)
+    expect(text('stock-prep-operator-project-pick')).toContain('等您处理: 2')
+    expect(text('stock-prep-operator-project-pull-holds')).toBe('另有 3 项在「物料变更确认」')
+  })
+
+  it('lists projects by the work this page has for them, and keeps the hold-only ones apart', async () => {
+    const projects = [
+      { projectId: 'p1', projectNo: '200000001', projectName: '甲', pendingDecisionCount: 10, openRefreshHoldCount: 10 },
+      { projectId: 'p2', projectNo: '200000002', projectName: '乙', pendingDecisionCount: 5, openRefreshHoldCount: 0 },
+      { projectId: 'p3', projectNo: '200000003', projectName: '丙', pendingDecisionCount: 9, openRefreshHoldCount: 6 },
+    ]
+    serve([], {}, { projects })
+    const picks = (): string[] => [...container!.querySelectorAll('.stock-prep-confirm__worklist-name')].map((node) => node.textContent!)
+    const onNavigateStage = vi.fn()
+    await mount(PULLER, { projectNo: '', onNavigateStage })
+    expect(picks()).toEqual(['乙', '丙'])
+    expect(text('stock-prep-operator-hold-only')).toContain('甲 · 10 项')
+    ;(q('stock-prep-operator-hold-only-pick') as HTMLButtonElement).click()
+    expect(onNavigateStage).toHaveBeenLastCalledWith('refresh-queue', '200000001')
+
+    app!.unmount()
+    await mount(OPERATOR, { projectNo: '' })
+    expect(picks()).toEqual(['乙', '丙'])
+    expect(q('stock-prep-operator-hold-only-pick')).toBeNull()
+    expect(text('stock-prep-operator-hold-only')).toBe('另有 1 个项目在等拉取人员处理。')
+  })
+
+  it('never opens another project\'s pull holds than the one in the box', async () => {
+    const onNavigateStage = vi.fn()
+    const go = (): void => (q('stock-prep-confirmation-go-refresh') as HTMLButtonElement).click()
+    await mount(PULLER, { onNavigateStage })
+    await typeNumber('200000999')
+    go()
+    await nextTick()
+    expect(onNavigateStage).not.toHaveBeenCalled()
+    expect(text('stock-prep-confirmation-jump-refused')).toContain('系统里查不到项目号「200000999」，没有跳转')
+    await typeNumber(PROJECT_NO)
+    expect(q('stock-prep-confirmation-jump-refused')).toBeNull()
+    go()
+    expect(onNavigateStage).toHaveBeenLastCalledWith('refresh-queue', PROJECT_NO)
+
+    // No directory to check against: the number still goes along, so the shell cannot fall back to its own.
+    app!.unmount()
+    apiFetchMock.mockImplementation(async () => new Response(JSON.stringify({ ok: false, error: { code: 'OPERATOR_SCOPE_TENANT_REQUIRED' } }), { status: 403 }))
+    await mount(PULLER, { onNavigateStage })
+    await typeNumber('200000999')
+    go()
+    expect(onNavigateStage).toHaveBeenLastCalledWith('refresh-queue', '200000999')
+  })
+
+  it('a failed project directory does not turn 查看 into 刷新列表 before any list was read', async () => {
+    const button = (): string => text('stock-prep-confirmation-queue-refresh')
+    apiFetchMock.mockImplementation(async () => new Response(JSON.stringify({ ok: false, error: { code: 'INTERNAL' } }), { status: 500 }))
+    await mount(OPERATOR)
+    expect(q('stock-prep-confirmation-error')).not.toBeNull()
+    expect(button()).toBe('查看')
+    expect(text('stock-prep-confirmation-start')).toContain('点「查看」')
+    await show()
+    expect(button()).toBe('刷新列表')
+    expect(q('stock-prep-confirmation-start')).toBeNull()
+  })
+
+  it('the longer notes stay on the page, closed', async () => {
+    await mount(OPERATOR)
+    const notes = q('stock-prep-confirmation-notes') as HTMLDetailsElement
+    expect(notes.open).toBe(false)
+    expect(notes.contains(q('stock-prep-confirmation-scope'))).toBe(true)
+    expect(text('stock-prep-confirmation-scope')).toContain('列表本身不显示具体内容')
+    expect(text('stock-prep-confirmation-notes-outcome')).toContain('再同步时，拉取人员看过要写几行并确认后才写')
+    expect(text('stock-prep-confirmation-notes-outcome')).toContain('整个项目的新数据都先不写入')
+    expect(notes.textContent).toContain('走后台拉取的项目，拿不准的行不会出现在这里')
   })
 })

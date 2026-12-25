@@ -1,3 +1,4 @@
+import { createRequire } from 'node:module'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, nextTick, ref, type App as VueApp, type Component } from 'vue'
 
@@ -94,6 +95,8 @@ import {
   STOCK_PREP_PROJECT_TARGET_PLAIN,
   STOCK_PREP_SYNC_REASON_PLAIN,
   stockPrepErrorPlain,
+  STOCK_PREP_PILOT_CONDITION_PLAIN,
+  stockPrepPilotConditionPlain,
 } from '../src/services/integration/stockPreparation/plainLanguage'
 import {
   STOCK_PREP_WORKBENCH_CAPABILITIES,
@@ -421,6 +424,49 @@ describe('PA-BOARD — 项目备料页 archives and restores the project\'s own 
     expect(api.calls).toEqual([['restore', PROJECT, PROJECT]])
     expect(testid(root, 'stock-prep-project-target-status')?.dataset.targetStatus).toBe('active')
     expect(testid(root, 'stock-prep-project-target-lifecycle-result')?.textContent).toContain(STOCK_PREP_PROJECT_TARGET_PLAIN.restored_done.zh)
+  })
+
+  it('leaves the new project confirmation in place when the previous restore finishes', async () => {
+    routeBoardApi()
+    const otherProject = 'PRJ-SYN-S4-02'
+    const otherSheet = 'sheet_syn_project_other'
+    let finishRestore!: () => void
+    let finishArchive!: () => void
+    const restored = new Promise<void>(resolve => { finishRestore = resolve })
+    const archived = new Promise<void>(resolve => { finishArchive = resolve })
+    const log: string[] = []
+    const api = targetDouble(log, [ARCHIVED(), targetState({ sheetId: otherSheet }),
+      { ...ARCHIVED(), sheetId: otherSheet }], {
+      restore: async () => { await restored; return lifecycleResult('active') },
+      archive: async () => { await archived; return { ...lifecycleResult('archived'), sheetId: otherSheet } },
+    })
+    const root = mount(StockPreparationProjectBoardView as Component, { scope: SCOPE, projectNo: PROJECT, projectTargetApi: api })
+    await flush()
+    await press(root, 'stock-prep-project-target-restore')
+    await type(root, 'stock-prep-project-target-lifecycle-input', PROJECT)
+    await press(root, 'stock-prep-project-target-lifecycle-confirm')
+    expect(api.calls).toEqual([['restore', PROJECT, PROJECT]])
+
+    await type(root, 'stock-prep-project-board-input', otherProject)
+    await press(root, 'stock-prep-project-board-open')
+    expect(testid(root, 'stock-prep-project-target-status')?.dataset.targetStatus).toBe('active')
+    expect(disabled(root, 'stock-prep-project-target-archive')).toBe(false)
+    await press(root, 'stock-prep-project-target-archive')
+    await type(root, 'stock-prep-project-target-lifecycle-input', otherProject)
+    await press(root, 'stock-prep-project-target-lifecycle-confirm')
+    finishRestore()
+    await flush()
+    expect(testid(root, 'stock-prep-project-target-lifecycle-result')).toBeNull()
+    expect(testid(root, 'stock-prep-project-target-lifecycle-prompt')?.dataset.action).toBe('archive')
+    expect(testid(root, 'stock-prep-project-target-lifecycle-project-no')?.textContent).toBe(otherProject)
+    expect(disabled(root, 'stock-prep-project-target-lifecycle-confirm')).toBe(true)
+    expect(log.filter(entry => entry === 'target.get')).toHaveLength(2)
+
+    finishArchive()
+    await flush()
+    expect(testid(root, 'stock-prep-project-target-status')?.dataset.targetStatus).toBe('archived')
+    expect(testid(root, 'stock-prep-project-target-lifecycle-result')?.textContent).toContain(STOCK_PREP_PROJECT_TARGET_PLAIN.archived_done.zh)
+    expect(api.calls).toEqual([['restore', PROJECT, PROJECT], ['archive', otherProject, otherProject]])
   })
 
   it('a refusal shows its own sentence and code and leaves the line as it was', async () => {
@@ -830,7 +876,9 @@ describe('PB-ALIGN — the pilot status line and 「启用分批拉取试点」 
     const line = testid(root, 'stock-prep-project-pilot-status')!
     expect(line.dataset.pilotEnabled).toBe('false')
     expect(line.dataset.pilotReady).toBe('false')
-    expect(Array.from(root.querySelectorAll('[data-testid="stock-prep-project-pilot-failing"]')).map((node) => node.textContent)).toEqual(['continuation_support_version', 'export_closure_port'])
+    expect(Array.from(root.querySelectorAll('[data-testid="stock-prep-project-pilot-failing"]')).map((node) => node.textContent))
+      .toEqual([STOCK_PREP_PILOT_CONDITION_PLAIN.continuation_support_version.zh, STOCK_PREP_PILOT_CONDITION_PLAIN.export_closure_port.zh])
+    expect(testid(root, 'stock-prep-project-pilot-failing-tech')!.textContent).toContain('continuation_support_version')
     expect(testid(root, 'stock-prep-project-pilot-enable')).toBeNull()
     unmountAll()
     routeBoardApi()
@@ -840,6 +888,103 @@ describe('PB-ALIGN — the pilot status line and 「启用分批拉取试点」 
     expect(testid(absentRoot, 'stock-prep-project-pilot-status')).toBeNull()
     expect(api.getPilot).not.toHaveBeenCalled()
     unmountAll()
+  })
+
+  it('is titled as the button that leads here, and offers the rules of this project in place', async () => {
+    h.roles = ['admin']
+    h.permissions = ['integration:admin']
+    routeBoardApi()
+    const stages: unknown[][] = []
+    const root = mount(StockPreparationProjectBoardView as Component, { scope: SCOPE, projectNo: PROJECT,
+      projectTargetApi: pilotGatedTargetApi(targetState(), readyPilotState()), onNavigateStage: (...args: unknown[]) => stages.push(args) })
+    await flush()
+    expect(testid(root, 'stock-prep-project-settings-title')!.textContent).toBe('表设置')
+    const toggle = testid(root, 'stock-prep-project-material-rules-toggle')!
+    expect(testid(root, 'stock-prep-project-settings')!.contains(toggle)).toBe(true)
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    await press(root, 'stock-prep-project-material-rules-toggle')
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    expect(stages).toEqual([])
+    unmountAll()
+  })
+
+  it.each(['archived', 'absent'] as const)('offers no rules entry on an %s sheet', async status => {
+    h.roles = ['admin']
+    h.permissions = ['integration:admin']
+    routeBoardApi()
+    const root = mount(StockPreparationProjectBoardView as Component, { scope: SCOPE, projectNo: PROJECT,
+      projectTargetApi: pilotGatedTargetApi({ ...targetState(), status }, readyPilotState()) })
+    await flush()
+    expect(testid(root, 'stock-prep-project-material-rules')).toBeNull()
+    unmountAll()
+  })
+
+  it('offers no rules entry to a caller without the pull right', async () => {
+    h.roles = []
+    h.permissions = ['stock-prep:read', 'stock-prep:operate']
+    routeBoardApi()
+    const root = mount(StockPreparationProjectBoardView as Component, { scope: SCOPE, projectNo: PROJECT,
+      projectTargetApi: pilotGatedTargetApi(targetState(), readyPilotState()) })
+    await flush()
+    expect(testid(root, 'stock-prep-project-target-status')).not.toBeNull()
+    expect(testid(root, 'stock-prep-project-material-rules')).toBeNull()
+    unmountAll()
+  })
+
+  const archivableApi = () => ({
+    ...pilotGatedTargetApi(targetState(), readyPilotState()),
+    get: vi.fn(async () => ({ ...targetState(), may: { create: false, archive: true, restore: false } })),
+    archive: vi.fn(async () => { throw new StockPreparationProjectTargetCallError(409, 'POST archive', { code: 'SYN_REFUSED' }) }),
+  })
+
+  it('keeps the pilot and the archive in a collapsed 高级 that opens itself for a prompt and stays open for a refusal', async () => {
+    h.roles = ['admin']
+    h.permissions = ['integration:admin']
+    routeBoardApi()
+    const root = mount(StockPreparationProjectBoardView as Component, { scope: SCOPE, projectNo: PROJECT,
+      projectTargetApi: archivableApi() })
+    await flush()
+    const advanced = testid(root, 'stock-prep-project-advanced') as HTMLDetailsElement
+    expect(advanced.open).toBe(false)
+    for (const id of ['stock-prep-project-pilot-status', 'stock-prep-project-pilot-enable', 'stock-prep-project-target-archive']) {
+      expect(advanced.contains(testid(root, id)), id).toBe(true)
+    }
+    await press(root, 'stock-prep-project-target-archive')
+    expect(testid(root, 'stock-prep-project-target-lifecycle-prompt')).not.toBeNull()
+    expect(advanced.open).toBe(true)
+    // Folded away by hand while the request is still open: the answer brings it back.
+    advanced.open = false
+    await flush()
+    expect(advanced.open).toBe(false)
+    await type(root, 'stock-prep-project-target-lifecycle-input', PROJECT)
+    await press(root, 'stock-prep-project-target-lifecycle-confirm')
+    expect(testid(root, 'stock-prep-project-target-lifecycle-result')!.dataset.result).toBe('refused')
+    expect(advanced.open).toBe(true)
+    unmountAll()
+  })
+
+  it('shows no 高级 to a floor operator, who has nothing in it', async () => {
+    h.roles = []
+    h.permissions = ['stock-prep:read', 'stock-prep:operate']
+    routeBoardApi()
+    const root = mount(StockPreparationProjectBoardView as Component, { scope: SCOPE, projectNo: PROJECT,
+      projectTargetApi: archivableApi() })
+    await flush()
+    expect(testid(root, 'stock-prep-project-target-status')).not.toBeNull()
+    expect(testid(root, 'stock-prep-project-advanced')).toBeNull()
+    unmountAll()
+  })
+})
+
+describe('pilot conditions in plain language', () => {
+  it('has a sentence in both languages for every id the server can send, and no other', () => {
+    const server = createRequire(import.meta.url)('../../../plugins/plugin-integration-core/lib/stock-preparation-pilot-readiness.cjs') as { PILOT_READINESS_CHECK_IDS: string[] }
+    expect(Object.keys(STOCK_PREP_PILOT_CONDITION_PLAIN).sort()).toEqual([...server.PILOT_READINESS_CHECK_IDS].sort())
+    for (const { zh, en } of Object.values(STOCK_PREP_PILOT_CONDITION_PLAIN)) {
+      expect(zh).toMatch(/[\u4e00-\u9fff]/)
+      expect(en).not.toMatch(/_|[\u4e00-\u9fff]/)
+    }
+    expect(stockPrepPilotConditionPlain('from_a_newer_server')).toMatchObject({ zh: '其他启用条件', known: false })
   })
 })
 
@@ -928,7 +1073,9 @@ describe('PB-FLOW — 「启用分批拉取试点」: typed confirmation, the ro
     expect(result.dataset.result).toBe('refused')
     expect(result.textContent).toContain(stockPrepErrorPlain('STOCK_PREP_PILOT_NOT_READY').zh)
     expect(result.textContent).toContain('STOCK_PREP_PILOT_NOT_READY')
-    expect(Array.from(root.querySelectorAll('[data-testid="stock-prep-project-pilot-refused-failing"]')).map((node) => node.textContent)).toEqual(['continuation_support_version'])
+    expect(Array.from(root.querySelectorAll('[data-testid="stock-prep-project-pilot-refused-failing"]')).map((node) => node.textContent))
+      .toEqual([STOCK_PREP_PILOT_CONDITION_PLAIN.continuation_support_version.zh])
+    expect(testid(root, 'stock-prep-project-pilot-refused-failing-tech')!.textContent).toContain('continuation_support_version')
     expect(testid(root, 'stock-prep-project-pilot-status')!.dataset.pilotEnabled).toBe('false')
     unmountAll()
   })

@@ -29,6 +29,13 @@ import {
   startJobLeaseHeartbeat,
   type JobLeaseHeartbeatOptions,
 } from './automation-job-lease'
+import { continuesAfterFailure, isReadStepType, scopedSteps } from './automation-call-connection'
+import { resolveStepCondition, runCallConnectionStep, runTransformRecordsStep, withCallConnectionOutputs } from './automation-call-connection-run'
+import { matchBranch } from './automation-step-condition-values'
+import { buildStepOutput, type StepOutput } from './automation-step-outputs'
+import type { TransformRecordFn } from './automation-transform-records'
+import { loadTransformRecord } from '../integration/transform-engine-loader'
+import type { ConnectionCallPort } from '../core/connection-call-port'
 import {
   isIntegrationAutomationRunActionEnabled,
   jobLeaseHolderId,
@@ -49,6 +56,7 @@ import { isIntegrationAutomationRunEventEnabled, publishIntegrationRunFinished }
 import { buildAutomationRunFinishedEvents } from './automation-run-finished-events'
 import {
   buildIntegrationRunPrincipalContext,
+  checkConnectionOwnerMembership,
   resolveIntegrationRunPrincipalOnTransaction,
   type IntegrationRunPrincipalResolution,
 } from '../integration/automation-run-authority'
@@ -1029,6 +1037,8 @@ function simulationDisposition(actionType: AutomationActionType): 'execute' | 's
     case 'start_approval':
     case 'write_approval_form_values':
     case 'run_integration_job': // R-69 1b-ii: a test run must never reach the integration port (no PLM read from a test run)
+    case 'call_connection': // a test run never reads an external system
+    case 'transform_records': // so a transform has no rows to turn
       return 'simulate'
   }
 
@@ -1565,6 +1575,14 @@ function simulatedWriteApprovalFormValuesPlan(
   }
 }
 
+/** Every outcome but `completed` fails the step, and a failed step stops the rule. */
+const connectionStepResult = (actionType: 'call_connection' | 'transform_records', output: StepOutput): AutomationStepResult => ({
+  actionType,
+  status: output.outcome === 'completed' ? 'success' : 'failed',
+  output: { ...output },
+  ...(output.outcome === 'completed' ? {} : { error: `${output.outcome}(${output.reason})` }),
+})
+
 function simulatedStep(action: AutomationAction, context: ExecutionContext): AutomationStepResult {
   if (action.type === 'wait_for_callback') {
     return {
@@ -1587,6 +1605,36 @@ function simulatedStep(action: AutomationAction, context: ExecutionContext): Aut
   if (classAPlan) return classAPlan
   const genericClassBPlan = simulatedGenericClassBPlan(action, context)
   if (genericClassBPlan) return genericClassBPlan
+  if (action.type === 'call_connection') {
+    // The references the run would resolve are named, never given a sample value.
+    const { operation, inputs } = action.config as { operation?: { kind?: unknown; configId?: unknown }; inputs?: Record<string, unknown> }
+    const references = Object.values(inputs ?? {}).filter((value) => typeof value === 'string' && value.includes('{{'))
+    return {
+      actionType: action.type,
+      status: 'success',
+      simulated: true,
+      output: {
+        dryRun: true,
+        dispatched: false,
+        plan: {
+          operation: { kind: operation?.kind, configId: operation?.configId },
+          inputs: Object.keys(inputs ?? {}),
+          unresolvedReferences: references,
+        },
+      },
+      durationMs: 0,
+    }
+  }
+  if (action.type === 'transform_records') {
+    const { output } = action.config as { output?: { columns?: unknown } }
+    return {
+      actionType: action.type,
+      status: 'success',
+      simulated: true,
+      output: { dryRun: true, dispatched: false, plan: { targetFields: output?.columns } },
+      durationMs: 0,
+    }
+  }
   const startApprovalPlan = simulatedStartApprovalPlan(action, context)
   if (startApprovalPlan) return startApprovalPlan
   const writeApprovalFormValuesPlan = simulatedWriteApprovalFormValuesPlan(action, context)
@@ -1778,6 +1826,10 @@ export interface AutomationDeps {
    * the run_integration_job step fails closed as `port_inactive`.
    */
   integrationRunPort?: () => IntegrationRunPort | null
+  /** iPaaS S3-a2 — the plugin-registered ConnectionCallPort, late-bound the same way; absent ⇒ `port_inactive`. */
+  connectionCallPort?: () => ConnectionCallPort | undefined
+  /** iPaaS S4-a test seam; production loads the pipelines' engine. */
+  loadTransformRecord?: () => Promise<TransformRecordFn>
   /** R-69 1b-ii — aborted by AutomationService.stopProducerAdmissions() BEFORE the scheduler is destroyed (I-4). */
   shutdownSignal?: AbortSignal
   /**
@@ -2142,7 +2194,11 @@ export class AutomationExecutor {
 
     // Execute actions in sequence
     try {
-      const { suspended } = await this.executeActions(rule.actions, context, execution.steps, jobLifecycle)
+      const { suspended } = await withCallConnectionOutputs(
+        executionId,
+        dispatchMode === 'simulate' ? [] : rule.actions,
+        () => this.executeActions(rule.actions, context, execution.steps, jobLifecycle),
+      )
       if (suspended) {
         // A6-2 (D2): paused waiting on an external callback. Leave status 'running' (the suspended
         // state lives out-of-band in the C1 job + suspension table) and do NOT stamp finishedAt —
@@ -2433,9 +2489,18 @@ export class AutomationExecutor {
     startIndex = 0,
   ): Promise<{ suspended: boolean }> {
     let nextTopLevelUpstreamJobId: string | null | undefined
+    // After a failure nothing but reads and conversions runs, however the steps are configured.
+    let readsOnly = false
+    // Neither kind of resume can reconstruct the inputs of a branch plan, even for its top-level tail.
+    const lostInputs = startIndex > 0 && scopedSteps(actions).some((step) => step.scope)
 
     for (let index = startIndex; index < actions.length; index++) {
       const action = actions[index]
+      if (readsOnly && !isReadStepType(action.type)) {
+        if (jobLifecycle) await jobLifecycle.onSkipped(index, action)
+        results.push({ actionType: action.type, status: 'skipped', durationMs: 0 })
+        continue
+      }
       const topLevelMeta = nextTopLevelUpstreamJobId !== undefined
         ? { upstreamJobId: nextTopLevelUpstreamJobId }
         : undefined
@@ -2591,11 +2656,16 @@ export class AutomationExecutor {
       // to execute()'s outer catch (execution fails) — and the action's side effect never runs.
       if (jobLifecycle) await jobLifecycle.onStart(index, action, topLevelMeta)
       // #4196 Class-A identity — the SAME canonical top-level step-key the job/fingerprint plane uses.
-      const result = await this.executeSingleAction(action, context, {
-        structuralPath: topLevelStepKey(index),
-        rootExecutionId: context.rootExecutionId ?? context.executionId,
-        kind: context.ledgerKind,
-      })
+      const result = lostInputs && (action.type === 'call_connection' || action.type === 'transform_records')
+        ? connectionStepResult(action.type, buildStepOutput({
+            outcome: 'not_started', reason: 'input_unresolved', counts: { rows: 0, columns: 0, bytes: 0 },
+            capReached: false, complete: false, durationMs: 0,
+          }))
+        : await this.executeSingleAction(action, context, {
+            structuralPath: topLevelStepKey(index),
+            rootExecutionId: context.rootExecutionId ?? context.executionId,
+            kind: context.ledgerKind,
+          })
 
       results.push(result)
 
@@ -2604,6 +2674,11 @@ export class AutomationExecutor {
       // fails) rather than being swallowed into a failed step. The action's side effect already
       // ran by here, so this is the "must not pretend the action didn't run" case.
       if (jobLifecycle) await jobLifecycle.onSettled(index, action, result)
+
+      if (result.status === 'failed' && !lostInputs && continuesAfterFailure(action, (result.output as { reason?: unknown } | undefined)?.reason)) {
+        readsOnly = true
+        continue
+      }
 
       // Stop on failure
       if (result.status === 'failed') {
@@ -2731,7 +2806,7 @@ export class AutomationExecutor {
     stepIndex: number,
     action: AutomationAction,
     context: ExecutionContext,
-    jobLifecycle: ActionJobLifecycle,
+    lifecycle: ActionJobLifecycle,
   ): Promise<{
     // A6-3-3: `suspended` is set when a branch-local `wait_for_callback` suspended the
     // execution mid-branch; `cursor` then carries the resume position. Otherwise `result`
@@ -2763,13 +2838,8 @@ export class AutomationExecutor {
     try {
       // #4b: branch conditions compare by field type exactly like the rule's top-level conditions.
       const conditionOptions = await this.conditionEvaluationOptions(context)
-      for (const branch of branches) {
-        if (branch.conditions && evaluateConditions(branch.conditions, context.recordData, conditionOptions)) {
-          selected = branch
-          matched = true
-          break
-        }
-      }
+      selected = matchBranch({ branches }, context.recordData, conditionOptions, (reference) => resolveStepCondition(context.executionId, stepIndex, reference))
+      matched = selected !== null
     } catch (error) {
       return {
         lastJobId: parentJobId,
@@ -2794,6 +2864,26 @@ export class AutomationExecutor {
       matched,
     }
     if (selectedBranchLabel) output.selectedBranchLabel = selectedBranchLabel
+    // The run log shows a branch as one step. A branch that reads also says how each of its steps ended; what a read or
+    // conversion puts out is values-free (a reason and counts), and no other step's output is copied here.
+    const branchSteps: Array<{ actionType: string; status: AutomationStepResult['status']; output?: unknown }> = []
+    const reads = branchActions.some(({ type }) => isReadStepType(type))
+    if (reads) output.branchSteps = branchSteps
+    const jobLifecycle: ActionJobLifecycle = !reads ? lifecycle : {
+      ...lifecycle,
+      onSettled: (index, branchAction, result, meta) => {
+        branchSteps.push({
+          actionType: branchAction.type,
+          status: result.status,
+          ...(isReadStepType(branchAction.type) && result.output !== undefined ? { output: result.output } : {}),
+        })
+        return lifecycle.onSettled(index, branchAction, result, meta)
+      },
+      onSkipped: (index, branchAction, meta) => {
+        branchSteps.push({ actionType: branchAction.type, status: 'skipped' })
+        return lifecycle.onSkipped(index, branchAction, meta)
+      },
+    }
 
     if (!selected || branchActions.length === 0) {
       return {
@@ -2822,12 +2912,19 @@ export class AutomationExecutor {
 
     let upstreamJobId: string | null = parentJobId
     let lastJobId = parentJobId
+    let continuedError: string | undefined
     for (let actionIndex = 0; actionIndex < branchActions.length; actionIndex++) {
       const branchAction = branchActions[actionIndex]
       const stepKey = `${stepIndex}.branch.${selectedBranchKey}.${actionIndex}`
       const jobId = `${context.executionId}:job:${stepIndex}:branch:${selectedBranchKey}:${actionIndex}`
       const meta = { stepKey, jobId, upstreamJobId }
 
+      if (continuedError !== undefined && !isReadStepType(branchAction.type)) {
+        await jobLifecycle.onSkipped(stepIndex, branchAction, meta)
+        upstreamJobId = jobId
+        lastJobId = jobId
+        continue
+      }
       if (context.dispatchMode === 'simulate' && simulationDisposition(branchAction.type) === 'simulate') {
         await jobLifecycle.onStart(stepIndex, branchAction, meta)
         const branchActionResult = simulatedStep(branchAction, context)
@@ -2915,6 +3012,10 @@ export class AutomationExecutor {
       upstreamJobId = jobId
 
       if (branchActionResult.status === 'failed') {
+        if (continuesAfterFailure(branchAction, (branchActionResult.output as { reason?: unknown } | undefined)?.reason)) {
+          continuedError ??= branchActionResult.error ?? `Branch action ${actionIndex} failed`
+          continue
+        }
         for (let skippedIndex = actionIndex + 1; skippedIndex < branchActions.length; skippedIndex++) {
           const skippedAction = branchActions[skippedIndex]
           const skippedStepKey = `${stepIndex}.branch.${selectedBranchKey}.${skippedIndex}`
@@ -2944,7 +3045,8 @@ export class AutomationExecutor {
       lastJobId,
       result: {
         actionType: 'condition_branch',
-        status: 'success',
+        status: continuedError === undefined ? 'success' : 'failed',
+        ...(continuedError !== undefined ? { error: continuedError } : {}),
         output,
         durationMs: Date.now() - startMs,
       },
@@ -3071,6 +3173,15 @@ export class AutomationExecutor {
           // timeout | shutdown | lostSignal → settle → fenced Tx B. The identity is required (the intent row
           // is ALWAYS written for this action, independent of AUTOMATION_CLASSB_OUTBOUND_ENABLED).
           result = await this.executeRunIntegrationJob(action.config, context, identity)
+          break
+        case 'call_connection':
+          // iPaaS S3-a2 (default OFF): every outcome but `completed` fails the step, which stops the rule.
+          result = await this.executeCallConnection(action.config, context, identity)
+          break
+        case 'transform_records':
+          result = connectionStepResult('transform_records', (await runTransformRecordsStep({
+            config: action.config, executionId: context.executionId, stepPath: identity?.structuralPath,
+          }, this.deps.loadTransformRecord ?? loadTransformRecord)).output)
           break
         default:
           result = {
@@ -4258,9 +4369,34 @@ export class AutomationExecutor {
     } catch (error) {
       // Values-free: the error's code or name only (never its message, never the binding), so the reason a
       // trigger stopped at not_started(authority_unavailable) is readable in the log without the ledger.
-      logger.warn('run_integration_job live-authority read failed; unit not_started(authority_unavailable)', { errorClass: integrationRunErrorClass(error) })
+      logger.warn('Automation live-authority read failed; not_started(authority_unavailable)', { errorClass: integrationRunErrorClass(error) })
       return { ok: false, reason: 'authority_unavailable' }
     }
+  }
+
+  private async executeCallConnection(
+    config: Record<string, unknown>,
+    context: ExecutionContext,
+    identity: ClassAActionIdentity | undefined,
+  ): Promise<AutomationStepResult> {
+    const { transaction } = this.deps
+    const output = await runCallConnectionStep({
+      config,
+      executionId: context.executionId,
+      sheetId: context.sheetId,
+      ruleCreatedBy: context.ruleCreatedBy,
+      stepPath: identity?.structuralPath,
+    }, {
+      port: () => this.deps.connectionCallPort?.(),
+      query: this.deps.queryFn,
+      readAuthority: async (binding) => (transaction
+        ? this.resolveIntegrationRunPrincipal(binding, transaction)
+        : { ok: false, reason: 'authority_unavailable' }),
+      checkOwner: (binding) => checkConnectionOwnerMembership(transaction, binding),
+      ...(this.deps.shutdownSignal ? { shutdownSignal: this.deps.shutdownSignal } : {}),
+      track: (task) => this.trackIntegrationJob(task),
+    })
+    return connectionStepResult('call_connection', output)
   }
 
   private trackIntegrationJob(task: Promise<unknown>): void {

@@ -95,6 +95,16 @@ function planRow(config, row, expectedInstanceId) {
 
 function emptyKey(value) { return value === undefined || value === null || value === '' }
 
+// Only the validated planner can designate a multi-choice payload. Never
+// coerce a scalar field or a business identifier into a one-element list.
+function matchesValue(actual, expected) {
+  if (!Array.isArray(expected)) return actual === expected
+  if (!Array.isArray(actual) || actual.length !== expected.length || !expected.length || expected.length > 64) return false
+  const remaining = new Set(expected)
+  return remaining.size === expected.length
+    && actual.every(value => typeof value === 'string' && remaining.delete(value))
+}
+
 function result(status, counts, reasonCodes) {
   return Object.freeze({
     kind: 'yida_known_instance_observation', status,
@@ -151,7 +161,7 @@ export function compareYidaReadback(input) {
       if (key) counts.businessKeyMismatchCount += 1
     } else {
       const expected = localEmpty ? '' : planned.payload[target]
-      if (typeof actual === typeof expected && actual === expected) {
+      if (matchesValue(actual, expected)) {
         counts.matchedFieldCount += 1
       } else {
         counts.mismatchedFieldCount += 1

@@ -272,7 +272,7 @@ describe('stock-prep posture plain language', () => {
   })
 
   // -------------------------------------------------------------------------
-  // 2026-09-10 field report (a): 确认队列的导出按钮在 1137 行全在确认队列、尚未写入任何备料行时答
+  // 2026-09-10 field report (a): 数据冲突确认的导出按钮在 1137 行全在数据冲突确认、尚未写入任何备料行时答
   // 404 PREP_LINE_EXPORT_PROJECT_NOT_FOUND — a READ answer with a specific, actionable next step,
   // which the generic write-shaped `STOCK_PREPARATION_EXPORT_REQUEST_FAILED` sentence ("导出没有
   // 做完...稍后再点一次") would have misdescribed (retrying changes nothing until the queue clears).
@@ -280,7 +280,7 @@ describe('stock-prep posture plain language', () => {
   it('PREP_LINE_EXPORT_PROJECT_NOT_FOUND names the actual next step, not "try again"', () => {
     const plain = stockPrepErrorPlain('PREP_LINE_EXPORT_PROJECT_NOT_FOUND')
     expect(plain.zh).toContain('没有写入过备料行')
-    expect(plain.zhNext).toContain('确认队列')
+    expect(plain.zhNext).toContain('数据冲突确认')
     expect(plain.zhNext).toContain('项目接入')
     // It must NOT be the generic write-shaped fallback — that would be the bug this entry closes.
     expect(plain).not.toBe(STOCK_PREP_ERROR_GENERIC)
@@ -296,7 +296,7 @@ describe('stock-prep posture plain language', () => {
     expect(plain).not.toBe(STOCK_PREP_ERROR_GENERIC)
     expect(plain.zh).not.toBe(STOCK_PREP_ERROR_GENERIC.zh)
     // Reading 1 — nothing written yet — with the same next step as the code-carrying 404.
-    expect(plain.zhNext).toContain('确认队列')
+    expect(plain.zhNext).toContain('数据冲突确认')
     expect(plain.zhNext).toContain('项目接入')
     // Reading 2 — the request never reached the export route — which only an admin can settle.
     expect(plain.zhNext).toContain('管理员')

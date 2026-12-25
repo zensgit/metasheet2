@@ -246,14 +246,12 @@ const STOCK_PREP_WORKBENCH_CAPABILITIES = Object.freeze([
     control: 'stock-prep-project-target-status',
   }),
   Object.freeze({
-    // CREATE the project's sheet — the named R-11 exception (R-35): PULL tier, frozen template, empty
-    // body. Its control is the 「新建备料表并拉取」 confirmation on the pull panel, which is itself
-    // rendered only for the PULL tier (`canRunStockPrepProjectSync`).
+    // First pull checks PLM before provisioning the frozen template. Same pull permission.
     capability: 'projectTarget.create',
     code: STOCK_PREP_PULL,
     method: 'POST',
     path: '/api/integration/stock-preparation/projects/:projectNo/target',
-    control: 'stock-prep-project-target-create',
+    control: 'stock-prep-project-sync-run',
   }),
   Object.freeze({
     capability: 'projectTarget.sharedRecreationStatus',
@@ -377,6 +375,52 @@ const STOCK_PREP_WORKBENCH_CAPABILITIES = Object.freeze([
     path: '/api/integration/stock-preparation/projects/:projectNo/target/manual-rows',
     control: 'stock-prep-project-manual-rows-set',
   }),
+  // Only the administrator can change a registered project's preview settings.
+  Object.freeze({
+    capability: 'projectTarget.materialChangeRulesRead',
+    code: STOCK_PREP_PULL,
+    method: 'GET',
+    path: '/api/integration/stock-preparation/projects/:projectNo/target/material-change-rules',
+    control: 'stock-prep-project-material-change-rules-status',
+  }),
+  Object.freeze({
+    capability: 'projectTarget.materialChangeRulesSet',
+    code: STOCK_PREP_ADMIN,
+    method: 'POST',
+    path: '/api/integration/stock-preparation/projects/:projectNo/target/material-change-rules',
+    control: 'stock-prep-project-material-change-rules-set',
+  }),
+  // The list of sheets and the plan each one uses: the same readers as one project's settings.
+  Object.freeze({
+    capability: 'projectTarget.materialChangeRulesUsage',
+    code: STOCK_PREP_PULL,
+    method: 'GET',
+    path: '/api/integration/stock-preparation/material-change-rules/usage',
+    control: 'stock-prep-material-change-rules-usage',
+  }),
+  // The tenant's shared rule plans. Those who read a project's settings read them. Changing one, or copying one into
+  // a sheet, stays with those who may change a sheet's settings.
+  Object.freeze({
+    capability: 'projectTarget.materialRulePlansRead',
+    code: STOCK_PREP_PULL,
+    method: 'GET',
+    path: '/api/integration/stock-preparation/material-change-rules/plans',
+    control: 'stock-prep-material-rule-plans',
+  }),
+  Object.freeze({
+    capability: 'projectTarget.materialRulePlansSave',
+    code: STOCK_PREP_ADMIN,
+    method: 'POST',
+    path: '/api/integration/stock-preparation/material-change-rules/plans',
+    control: 'stock-prep-material-rule-plan-save',
+  }),
+  Object.freeze({
+    capability: 'projectTarget.materialRulePlanApply',
+    code: STOCK_PREP_ADMIN,
+    method: 'POST',
+    path: '/api/integration/stock-preparation/projects/:projectNo/target/material-change-rules/apply-plan',
+    control: 'stock-prep-material-rule-plan-apply',
+  }),
   Object.freeze({
     // 批次标识 BI-1b (design §8.7; register R-65): the pull-batch STATUS read of one project sheet — whether its two batch
     // columns are present / locked / visible, its ledger state and its values-free row classes. ADMIN (the install it
@@ -458,7 +502,7 @@ const STOCK_PREP_WORKBENCH_CAPABILITIES = Object.freeze([
   // `stock-prep:admin` and the platform admin through the ladder, a TENANTLESS platform admin refused by the
   // host-vouched scope). VALUE-BEARING (keys, quantities, before/after cells), every read audited.
   //
-  // PR-7 (register R-62) assigned their control ids: they live on the 「拉取待确认」 tab of the 「工作」 group
+  // PR-7 (register R-62) assigned their control ids: they live on the 「物料变更确认」 tab of the 「工作」 group
   // (the web's StockPreparationRefreshQueueView.vue), never on the confirmation-queue view; the web's
   // StockPreparationRefreshQueue.spec.ts (RQ-ALIGN) asserts presence = grant where they live, and the browser
   // mirror stays byte-equal (F-01).
@@ -468,6 +512,14 @@ const STOCK_PREP_WORKBENCH_CAPABILITIES = Object.freeze([
     method: 'GET',
     path: '/api/integration/stock-preparation/projects/:projectNo/refresh/holds',
     control: 'stock-prep-refresh-holds',
+  }),
+  // A separate on-demand count on the home page. No private hold or review receipt.
+  Object.freeze({
+    capability: 'refresh.deferredSummary',
+    code: STOCK_PREP_PULL,
+    method: 'GET',
+    path: '/api/integration/stock-preparation/projects/:projectNo/refresh/deferred-summary',
+    control: 'stock-prep-home-deferred-summary',
   }),
   Object.freeze({
     capability: 'refresh.evidence',
@@ -507,7 +559,7 @@ const STOCK_PREP_WORKBENCH_CAPABILITIES = Object.freeze([
   // 备料分批拉取第一期 step 5 PR-8 (design §10.3, §13; register R-63) — THE CHANGE PLAN: the private page (the proposal
   // the open content holds make + the pending plan, a written plan's current diff), the confirm and the review. PULL
   // tier like the six above (D-14: the puller confirms AND reviews — two separate operations, C11). The controls are
-  // PR-9's (R-77 ⑩): the 「变更计划」 / 「变更复核」 sections of 「拉取待确认」.
+  // PR-9's (R-77 ⑩): the 「变更计划」 / 「变更复核」 sections of 「物料变更确认」.
   Object.freeze({
     capability: 'refresh.changePlan',
     code: STOCK_PREP_PULL,
@@ -523,6 +575,83 @@ const STOCK_PREP_WORKBENCH_CAPABILITIES = Object.freeze([
     control: 'stock-prep-refresh-change-plan-confirm',
   }),
   Object.freeze({
+    capability: 'refresh.changePlanSelectionCheck',
+    code: STOCK_PREP_PULL,
+    method: 'POST',
+    path: '/api/integration/stock-preparation/projects/:projectNo/refresh/change-plans/selection-check',
+    control: null,
+  }),
+  Object.freeze({
+    capability: 'refresh.changePlanPreflightReduction',
+    code: STOCK_PREP_PULL,
+    method: 'POST',
+    path: '/api/integration/stock-preparation/projects/:projectNo/refresh/change-plans/preflight-reduction',
+    control: 'stock-prep-selected-reduction-preflight',
+  }),
+  Object.freeze({
+    capability: 'refresh.reductionHistory',
+    code: STOCK_PREP_PULL,
+    method: 'GET',
+    path: '/api/integration/stock-preparation/projects/:projectNo/refresh/reductions',
+    control: 'stock-prep-reduction-history-load',
+  }),
+  Object.freeze({
+    capability: 'refresh.changePlanRecoverMyReductions',
+    code: STOCK_PREP_PULL,
+    method: 'POST',
+    path: '/api/integration/stock-preparation/projects/:projectNo/refresh/change-plans/recover-my-reductions',
+    control: 'stock-prep-reduction-recover-mine',
+  }),
+  Object.freeze({
+    capability: 'refresh.changePlanRecoverReduction',
+    code: STOCK_PREP_PULL,
+    method: 'POST',
+    path: '/api/integration/stock-preparation/projects/:projectNo/refresh/change-plans/recover-reduction',
+    control: 'stock-prep-reduction-recover',
+  }),
+  Object.freeze({
+    capability: 'refresh.changePlanApplyReduction',
+    code: STOCK_PREP_PULL,
+    method: 'POST',
+    path: '/api/integration/stock-preparation/projects/:projectNo/refresh/change-plans/apply-reduction',
+    control: 'stock-prep-selected-reduction-apply',
+  }),
+  Object.freeze({
+    capability: 'refresh.changePlanDispatchSelected',
+    code: STOCK_PREP_PULL,
+    method: 'POST',
+    path: '/api/integration/stock-preparation/projects/:projectNo/refresh/change-plans/dispatch-selected',
+    control: 'stock-prep-selected-dispatch-submit',
+  }),
+  Object.freeze({
+    capability: 'refresh.projectSnapshotBatches',
+    code: STOCK_PREP_PULL,
+    method: 'GET',
+    path: '/api/integration/stock-preparation/projects/:projectNo/snapshot-batches',
+    control: 'stock-prep-project-batches-open',
+  }),
+  Object.freeze({
+    capability: 'refresh.snapshotChanges',
+    code: STOCK_PREP_PULL,
+    method: 'GET',
+    path: '/api/integration/stock-preparation/snapshot-batches/:snapshotBatchId/changes',
+    control: 'stock-prep-batch-changes-load',
+  }),
+  Object.freeze({
+    capability: 'refresh.snapshotDispatchHistory',
+    code: STOCK_PREP_PULL,
+    method: 'GET',
+    path: '/api/integration/stock-preparation/snapshot-batches/:snapshotBatchId/dispatch-history',
+    control: 'stock-prep-dispatch-history-load',
+  }),
+  Object.freeze({
+    capability: 'refresh.snapshotReceivedLines',
+    code: STOCK_PREP_PULL,
+    method: 'GET',
+    path: '/api/integration/stock-preparation/snapshot-batches/:snapshotBatchId/received-lines',
+    control: 'stock-prep-received-lines-load',
+  }),
+  Object.freeze({
     capability: 'refresh.reviewComplete',
     code: STOCK_PREP_PULL,
     method: 'POST',
@@ -532,13 +661,21 @@ const STOCK_PREP_WORKBENCH_CAPABILITIES = Object.freeze([
   // 备料分批拉取第一期 step 6a-2 (S6-2; step-6 design §3.5, §3.8, §5.1; register R-91) — THE RECOVERY of an unfinished
   // execution: the values-free executions list and the verify-and-close (PULL tier: the puller recovers with their own
   // account, G1), and the runbook escape close-unverified (ADMIN tier, owner runbook). Step 6a-3 (S6-3) assigned the
-  // control ids: they live on 「拉取待确认」's recovery card (StockPreparationRefreshRecoveryCard.vue).
+  // control ids: they live on 「物料变更确认」's recovery card (StockPreparationRefreshRecoveryCard.vue).
   Object.freeze({
     capability: 'refresh.executions',
     code: STOCK_PREP_PULL,
     method: 'GET',
     path: '/api/integration/stock-preparation/projects/:projectNo/refresh/executions',
     control: 'stock-prep-refresh-executions',
+  }),
+  // Execution history opens business values through a separate audited request.
+  Object.freeze({
+    capability: 'refresh.executionConfirmation',
+    code: STOCK_PREP_PULL,
+    method: 'GET',
+    path: '/api/integration/stock-preparation/projects/:projectNo/refresh/executions/:executionId/confirmed-changes',
+    control: 'stock-prep-execution-confirmation-open',
   }),
   Object.freeze({
     capability: 'refresh.recover',
@@ -954,13 +1091,13 @@ function stockPrepGateTokensInSource(source) {
 const STOCK_PREP_RAIL_GATE_ROUTE = 'route'
 /** The operator VALUE tier (operate AND read) — 今天要处理 / 项目备料. */
 const STOCK_PREP_RAIL_GATE_OPERATOR_BOARD = 'operator-board'
-/** The workbench-scoped ceiling (stock-prep:admin and above) — the whole 【部署与接入】 group. */
+/** The workbench-scoped ceiling for deployment and membership administration. */
 const STOCK_PREP_RAIL_GATE_WORKBENCH_ADMIN = 'workbench-admin'
 /** Platform admin — the legacy MVP tabs, folded into 深度工具 but NOT re-tiered. */
 const STOCK_PREP_RAIL_GATE_PLATFORM_ADMIN = 'platform-admin'
 /**
  * 备料分批拉取第一期 step 4 PR-7 (register R-62 ①): the PULL tier exactly (`stock-prep:pull` ∧ operate ∧ read; the
- * ladder admits `stock-prep:admin` and a platform admin) — 「拉取待确认」, whose six routes gate on exactly this
+ * ladder admits `stock-prep:admin` and a platform admin) — 「物料变更确认」, whose six routes gate on exactly this
  * code. NOT `integration:write`: `satisfiesStockPrepAccess` never grants a stock-prep code to it.
  */
 const STOCK_PREP_RAIL_GATE_PULL = 'pull'
@@ -983,12 +1120,8 @@ const STOCK_PREP_RAIL_GROUPS = Object.freeze([
     items: Object.freeze([
       Object.freeze({ key: 'home', gate: STOCK_PREP_RAIL_GATE_OPERATOR_BOARD }),
       Object.freeze({ key: 'project-board', gate: STOCK_PREP_RAIL_GATE_OPERATOR_BOARD }),
-      // 项目查询 (P2-1, 设计稿 §6.3 第一行). Same OPERATOR tier as 项目备料: the panel reads the U2
-      // directory union and, for the selected row, that project's own board — nothing this tier is
-      // not already granted, and nothing a lower tier may be shown.
-      Object.freeze({ key: 'project-query', gate: STOCK_PREP_RAIL_GATE_OPERATOR_BOARD }),
       Object.freeze({ key: 'confirmation-queue', gate: STOCK_PREP_RAIL_GATE_ROUTE }),
-      // 拉取待确认 (PR-7, R-62 ①) — the puller's holds of a governed project. The PULL tier re-tiers this one rail
+      // 物料变更确认 (PR-7, R-62 ①) — the puller's holds of a governed project. The PULL tier re-tiers this one rail
       // item (R-33's "the pull code re-tiers no rail item" no longer holds); appended LAST so every existing
       // item keeps its position.
       Object.freeze({ key: 'refresh-queue', gate: STOCK_PREP_RAIL_GATE_PULL }),
@@ -1000,6 +1133,7 @@ const STOCK_PREP_RAIL_GROUPS = Object.freeze([
       Object.freeze({ key: 'getting-started', gate: STOCK_PREP_RAIL_GATE_WORKBENCH_ADMIN }),
       Object.freeze({ key: 'install', gate: STOCK_PREP_RAIL_GATE_WORKBENCH_ADMIN }),
       Object.freeze({ key: 'ops', gate: STOCK_PREP_RAIL_GATE_WORKBENCH_ADMIN }),
+      Object.freeze({ key: 'material-rules', gate: STOCK_PREP_RAIL_GATE_PULL }),
       // 成员与权限 (S5b, R-39). The rail gate is the permission half only; the shell additionally hides
       // the item until the members read has answered (switch on, caller admitted by the host port), so
       // with STOCK_PREP_MEMBERS_PAGE_ENABLED off nobody sees it.
@@ -1009,8 +1143,6 @@ const STOCK_PREP_RAIL_GROUPS = Object.freeze([
     advanced: Object.freeze([
       'project-workspace',
       'bom-snapshot-diff',
-      'material-mapping',
-      'unit-conversion',
     ]),
   }),
   Object.freeze({

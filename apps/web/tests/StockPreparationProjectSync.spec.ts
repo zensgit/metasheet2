@@ -36,6 +36,7 @@ import {
   STOCK_PREPARATION_DRY_RUN_POLL_STOPPED_CODE,
   STOCK_PREPARATION_PROJECT_SYNC_STEPS,
   StockPreparationProjectSyncCallError,
+  applyStepMayHaveLanded,
   classifyArchiveFailure,
   clampErrorDetailToken,
   classifyPlanReadFailureReason,
@@ -44,6 +45,7 @@ import {
   classifyWriteLockFailure,
   clampErrorCode,
   createStockPreparationProjectSyncApi,
+  keptDuplicatesOf,
   plannedCountsOf,
   runStockPreparationProjectSync,
   sourceContentDigestOf,
@@ -52,6 +54,7 @@ import {
   writtenCountsOf,
   type StockPreparationProjectSyncApi,
   type StockPreparationProjectSyncReport,
+  type StockPreparationWriteAnswer,
 } from '../src/services/integration/stockPreparation/projectSync'
 import { STOCK_PREP_SYNC_REASON_PLAIN, STOCK_PREP_SYNC_VERDICT_PLAIN, stockPrepErrorPlain } from '../src/services/integration/stockPreparation/plainLanguage'
 
@@ -388,7 +391,7 @@ describe('項目接入 — the four-step import run', () => {
     expect(plainOf('BATCH_ARCHIVE_PREVIOUS_INCOMPLETE').enNext).toContain('repair procedure')
     expect(plainOf('BATCH_ARCHIVE_SOURCE_BINDING_SPLIT').zhNext).toContain('数据从哪里来')
     expect(plainOf('BATCH_ARCHIVE_SOURCE_BINDING_SPLIT').enNext).toContain('Where the data comes from')
-    expect(plainOf('BATCH_ARCHIVE_PLAN_NOT_READY').zhNext).toContain('确认队列')
+    expect(plainOf('BATCH_ARCHIVE_PLAN_NOT_READY').zhNext).toContain('数据冲突确认')
   })
 
   // ---- review round 1, blockers 6-8: the ledger refusals are not "a copy was kept" --------------
@@ -563,6 +566,30 @@ describe('項目接入 — the four-step import run', () => {
     assertValuesFree(report)
   })
 
+  it('recognizes only a pre-write 409 reduction refusal on the apply wire and keeps the report values-free', async () => {
+    const code = 'STOCK_PREP_CHANGE_PLAN_NOT_ALLOWED'
+    const reason = 'reduction_requires_review'
+    wireFetch.mockReset().mockResolvedValueOnce(new Response(JSON.stringify({
+      ok: false, error: { code, message: PLANTED_SECRET, details: { reason, partial: false, extra: PLANTED_SECRET } },
+    }), { status: 409 }))
+    const api = makeApi({ apply: createStockPreparationProjectSyncApi({ tenantId: 'syn-tenant' }).apply })
+    const report = await runStockPreparationProjectSync(api, PROJECT_NO)
+    expect(wireFetch).toHaveBeenCalledTimes(1)
+    expect(wireFetch.mock.calls[0][0]).toBe('/api/integration/table-actions/plm.stock-preparation.pull-bom.v1/apply?tenantId=syn-tenant')
+    expect(stepOf(report, 'apply')).toMatchObject({
+      status: 'fail', reason: 'WRITE_REDUCTION_REVIEW_REQUIRED', detail: { status: 409, code, reason, partial: 0 },
+    })
+    expect(report.verdict).toBe('blocked')
+    expect(report.imported).toBe(false)
+    expect(api.archive).not.toHaveBeenCalled()
+    assertValuesFree(report)
+    const context = { status: 409, detailReason: reason, partial: false }
+    expect(classifyRefreshApplyFailure(code, { ...context, status: 503 })).toBeNull()
+    expect(classifyRefreshApplyFailure(code, { ...context, partial: true })).toBeNull()
+    expect(classifyRefreshApplyFailure(code, { ...context, partial: null })).toBeNull()
+    expect(classifyRefreshApplyFailure('OTHER_ERROR', context)).toBeNull()
+  })
+
   it('9b: on the wire, ExternalSystemNotFoundError (a class-name code the clamp drops) lands on the source-not-found reason', async () => {
     wireFetch.mockReset()
     wireFetch.mockImplementation(async () => new Response(JSON.stringify({
@@ -675,7 +702,19 @@ describe('項目接入 — the four-step import run', () => {
   })
 
   // ---- G-3 ---------------------------------------------------------------------------------
-  it('G-3: an unknown project number stops before any write and says nothing was changed', async () => {
+  it('a refused preview says that no data was written, not that nothing changed: the run may just have created the sheet', () => {
+    for (const [reason, plain] of Object.entries(STOCK_PREP_SYNC_REASON_PLAIN).filter(([key]) => key.startsWith('PLAN_') || key === 'WRITE_NO_PLAN')) {
+      expect(`${plain.zh}${plain.zhNext ?? ''}`, reason).not.toContain('什么都没有改动')
+      expect(`${plain.en} ${plain.enNext ?? ''}`, reason).not.toMatch(/nothing was changed/i)
+    }
+    // The headline and the write step of such a run, which speak about the data in Chinese already.
+    for (const plain of [STOCK_PREP_SYNC_VERDICT_PLAIN.blocked, STOCK_PREP_SYNC_REASON_PLAIN.WRITE_FAILED]) {
+      expect(plain.zh).toContain('数据没有变化')
+      expect(plain.en).toContain('no data was changed')
+    }
+  })
+
+  it('G-3: an unknown project number stops before any write', async () => {
     const api = makeApi({
       dryRun: vi.fn().mockResolvedValue(plan({ status: 'not_found', canApply: false, dryRunToken: null, counts: {} })),
     })
@@ -878,9 +917,40 @@ describe('項目接入 — the four-step import run', () => {
     expect(stepOf(report, 'archive')).toMatchObject({ status: 'ok', reason: 'BATCH_ALREADY_ARCHIVED' })
   })
 
-  it('a failed write blocks the archive and reports 数据没有变化', async () => {
+  it.each([
+    { status: 'created', persisted: true, reason: 'BATCH_ARCHIVED' },
+    { status: 'skipped_existing', persisted: false, reason: 'BATCH_ALREADY_ARCHIVED' },
+  ])('reports confirmed registered intake after $status', async ({ status, persisted, reason }) => {
+    const api = makeApi({ archive: vi.fn().mockResolvedValue(archived({ status, persisted, registeredIntakeAvailable: true })) })
+    const report = await runStockPreparationProjectSync(api, PROJECT_NO)
+
+    expect(stepOf(report, 'archive')).toMatchObject({ status: 'ok', reason })
+    expect(report.registeredIntakeAvailable).toBe(true)
+    expect(report).not.toHaveProperty('receivedArchive')
+  })
+
+  it.each([
+    ['generic archive success', archived()],
+    ['missing archive result', null],
+    ['malformed archive result', 'created'],
+    ['nonboolean availability', archived({ registeredIntakeAvailable: 'true' })],
+    ['false availability', archived({ registeredIntakeAvailable: false })],
+    ['missing persistence result', archived({ persisted: undefined, registeredIntakeAvailable: true })],
+    ['nonboolean persistence result', archived({ persisted: 'true', registeredIntakeAvailable: true })],
+    ['missing status', archived({ status: undefined, registeredIntakeAvailable: true })],
+    ['contradictory created status', archived({ persisted: false, registeredIntakeAvailable: true })],
+    ['contradictory existing status', archived({ status: 'skipped_existing', registeredIntakeAvailable: true })],
+  ])('omits registered intake availability for %s', async (_name, archiveResponse) => {
+    const api = makeApi({ archive: vi.fn().mockResolvedValue(archiveResponse) })
+    const report = await runStockPreparationProjectSync(api, PROJECT_NO)
+
+    expect(report).not.toHaveProperty('registeredIntakeAvailable')
+    expect(report).not.toHaveProperty('receivedArchive')
+  })
+
+  it('a failed write (here an expired token, which nobody had used) blocks the archive and reports 数据没有变化', async () => {
     const api = makeApi({
-      apply: vi.fn().mockRejectedValue(new StockPreparationProjectSyncCallError(409, '/apply', { code: 'TABLE_ACTION_DRY_RUN_TOKEN_INVALID' })),
+      apply: vi.fn().mockRejectedValue(new StockPreparationProjectSyncCallError(409, '/apply', { code: 'TABLE_ACTION_DRY_RUN_TOKEN_INVALID', detailReason: 'expired' })),
     })
     const report = await runStockPreparationProjectSync(api, PROJECT_NO)
     expect(stepOf(report, 'apply')).toMatchObject({ status: 'fail', reason: 'WRITE_FAILED' })
@@ -1001,7 +1071,7 @@ describe('R67 ④ — the dry run is enqueued and polled', () => {
   }
   const running = (elapsedMs: number) => envelope({ jobId: JOB_ID, status: 'running', startedAt: '2026-10-19T00:00:00.000Z', finishedAt: null, elapsedMs })
   const succeeded = (result: unknown) => envelope({ jobId: JOB_ID, status: 'succeeded', startedAt: '2026-10-19T00:00:00.000Z', finishedAt: '2026-10-19T00:01:30.000Z', elapsedMs: 90_000, result })
-  const failed = (httpStatus: number, code: string) => envelope({ jobId: JOB_ID, status: 'failed', startedAt: '2026-10-19T00:00:00.000Z', finishedAt: '2026-10-19T00:00:05.000Z', elapsedMs: 5_000, error: { httpStatus, code, message: 'refused' } })
+  const failed = (httpStatus: number, code: string, details: Record<string, unknown> = {}) => envelope({ jobId: JOB_ID, status: 'failed', startedAt: '2026-10-19T00:00:00.000Z', finishedAt: '2026-10-19T00:00:05.000Z', elapsedMs: 5_000, error: { httpStatus, code, message: 'refused', details } })
 
   /** `enqueues` answer the successive POSTs, `polls` the successive GETs; every call is logged. */
   function wire({ enqueues = [], polls = [], sync = [] }: { enqueues?: Response[]; polls?: Response[]; sync?: Response[] }) {
@@ -1056,6 +1126,22 @@ describe('R67 ④ — the dry run is enqueued and polled', () => {
     const report = await runStockPreparationProjectSync(api, PROJECT_NO, undefined, { dryRun: { wait: instant } })
     expect(stepOf(report, 'dry-run')).toMatchObject({ status: 'fail', reason: 'PLAN_READ_FAILED_FOREIGN_PROJECT', detail: { status: 409, code: 'TARGET_SHEET_FOREIGN_PROJECT' } })
     expect(report.steps.map((step) => step.id)).toEqual(['dry-run'])
+  })
+
+  it.each([
+    ['STOCK_PREP_CHANGE_PLAN_NOT_ALLOWED', 'protected_spec_change', 'PLAN_PROTECTED_SPEC_CHANGE', '已标记完成'],
+    ['STOCK_PREP_CHANGE_PLAN_STALE', 'protected_spec_unverified', 'PLAN_PROTECTED_SPEC_UNVERIFIED', '暂时无法核实'],
+  ] as const)('stops after a protected preview refusal with %s / %s', async (code, detailReason, reason, explanation) => {
+    const calls = wire({ enqueues: [running(0)], polls: [failed(409, code, { reason: detailReason, partial: false })] })
+    const report = await runStockPreparationProjectSync(createStockPreparationProjectSyncApi({}), PROJECT_NO, undefined, { dryRun: { wait: instant } })
+    expect(report).toMatchObject({ verdict: 'blocked', imported: false, failedStepId: 'dry-run', steps: [{
+      id: 'dry-run', status: 'fail', reason, detail: { status: 409, code, reason: detailReason },
+    }] })
+    expect(calls.map(call => call.method)).toEqual(['POST', 'GET'])
+    expect(STOCK_PREP_SYNC_REASON_PLAIN[reason].zh).toContain(explanation)
+    expect(STOCK_PREP_SYNC_REASON_PLAIN[reason].zhNext).toContain('备料负责人')
+    expect(classifyPlanReadFailureReason(500, code, { detailReason })).toBe('PLAN_READ_FAILED')
+    expect(classifyPlanReadFailureReason(409, code, { detailReason: 'other' })).toBe('PLAN_READ_FAILED_UNKNOWN')
   })
 
   it('D-03: aborting stops the poll — no further GET after the signal fires', async () => {
@@ -1160,6 +1246,84 @@ describe('R67 ④ — the dry run is enqueued and polled', () => {
   })
 })
 
+describe('latest quantity review read', () => {
+  const sheet = 'syn-sheet-a'
+  const registration = 'syn-target-a'
+  const scope = { tenantId: 'syn-tenant', workspaceId: 'syn-workspace' }
+  const binding = {
+    projectNo: PROJECT_NO, targetId: registration, sheetId: sheet, version: 3, status: 'active', may: { set: false },
+    rules: { active: { preset: 'std', name: '标准设备', overrides: {} }, saved: [] },
+  }
+  const review = {
+    snapshotLineId: 'syn-source-line', componentCode: 'SYN-PART', model: 'M1',
+    receivedQuantity: 4, comparisonQuantity: 6, designUnit: '件',
+  }
+  const registeredTarget = { projectNo: PROJECT_NO, sheetId: sheet, registrationId: registration }
+  const page = { registeredTarget, rows: [review] }
+  const independentDemand = { snapshotVersion: 8, model: 'M4', quantity: 7 }
+  const twoGroupReview = { ...review, comparisonQuantity: 7, independentDemand }
+
+  function responses(...data: unknown[]) {
+    wireFetch.mockReset()
+    for (const value of data) wireFetch.mockResolvedValueOnce(new Response(JSON.stringify({ ok: true, data: value }), { status: 200 }))
+    return createStockPreparationProjectSyncApi(scope)
+  }
+
+  it('pins the latest quantity review to two independent reads of the same active registration and version', async () => {
+    const api = responses(binding, page, binding)
+    await expect(api.readLatestQuantityReview!(PROJECT_NO, sheet, () => true)).resolves.toEqual([review])
+    const path = `/api/integration/stock-preparation/projects/${PROJECT_NO}`
+    expect(wireFetch.mock.calls.map(([url, init]) => [url, init.method ?? 'GET', init.cache, init.body])).toEqual([
+      [`${path}/target/material-change-rules?tenantId=syn-tenant`, 'GET', 'no-store', undefined],
+      [`${path}/refresh/change-plans/current?tenantId=syn-tenant&quantityReview=latest`, 'GET', 'no-store', undefined],
+      [`${path}/target/material-change-rules?tenantId=syn-tenant`, 'GET', 'no-store', undefined],
+    ])
+  })
+
+  it.each([
+    { ...page, registeredTarget: { ...registeredTarget, registrationId: 'other-registration' } },
+    { ...page, rows: [{ ...review, unexpected: 'do not display' }] },
+  ])('withholds a latest quantity review with a different registration or malformed rows', async (invalidPage) => {
+    const api = responses(binding, invalidPage)
+    await expect(api.readLatestQuantityReview!(PROJECT_NO, sheet, () => true)).resolves.toBeNull()
+    expect(wireFetch).toHaveBeenCalledTimes(2)
+  })
+
+  it('reads the independently verified demand separately from the original group', async () => {
+    const api = responses(binding, { ...page, rows: [twoGroupReview] }, binding)
+    await expect(api.readLatestQuantityReview!(PROJECT_NO, sheet, () => true)).resolves.toEqual([twoGroupReview])
+    expect(wireFetch).toHaveBeenCalledTimes(3)
+  })
+
+  it.each([
+    [review, twoGroupReview],
+    [{ ...twoGroupReview, independentDemand: { ...independentDemand, quantity: 14 } }],
+    [{ ...twoGroupReview, independentDemand: { ...independentDemand, model: review.model } }],
+    [{ ...twoGroupReview, independentDemand: { ...independentDemand, snapshotVersion: 1 } }],
+    [{ ...twoGroupReview, independentDemand: { ...independentDemand, hidden: 'unused' } }],
+  ].map(rows => ({ rows })))('withholds an ambiguous independent demand or non-exact read shape', async ({ rows }) => {
+    const api = responses(binding, { ...page, rows })
+    await expect(api.readLatestQuantityReview!(PROJECT_NO, sheet, () => true)).resolves.toBeNull()
+    expect(wireFetch).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([
+    { ...binding, version: 4 },
+    { ...binding, status: 'archived' },
+    { ...binding, targetId: 'other-registration' },
+  ])('withholds a latest quantity review when the final registration verification changes', async (changedBinding) => {
+    const api = responses(binding, page, changedBinding)
+    await expect(api.readLatestQuantityReview!(PROJECT_NO, sheet, () => true)).resolves.toBeNull()
+    expect(wireFetch).toHaveBeenCalledTimes(3)
+  })
+
+  it('treats the latest quantity review as empty only after a verified empty response', async () => {
+    const api = responses(binding, { rows: [] }, binding)
+    await expect(api.readLatestQuantityReview!(PROJECT_NO, sheet, () => true)).resolves.toEqual([])
+    expect(wireFetch).toHaveBeenCalledTimes(3)
+  })
+})
+
 describe('#6475 round 1 — the archive call on the wire', () => {
   function capture(response: () => Response) {
     const calls: { url: string; body: Record<string, unknown> | null }[] = []
@@ -1228,13 +1392,67 @@ describe('batch-refresh phase 0 step 1 — project write lock codes', () => {
     const api = makeApi({ apply: vi.fn().mockRejectedValue(new StockPreparationProjectSyncCallError(status, '/apply', { code, detailPartial: false })) })
     const report = await runStockPreparationProjectSync(api, PROJECT_NO)
     expect(stepOf(report, 'apply')).toMatchObject({ status: 'fail', reason, detail: { status, code } })
-    expect(stepOf(report, 'archive')).toMatchObject({ status: 'skip', reason: 'BATCH_ARCHIVE_NOT_ATTEMPTED' })
+    expect(stepOf(report, 'archive')).toMatchObject({ status: 'skip',
+      reason: reason === 'WRITE_PROJECT_LOCKED' ? 'BATCH_ARCHIVE_WRITE_UNCONFIRMED' : 'BATCH_ARCHIVE_NOT_ATTEMPTED' })
     expect(classifyWriteLockFailure(code, { partial: false })).toBe(reason)
     const plain = STOCK_PREP_SYNC_REASON_PLAIN[reason]
     expect(plain).toBeDefined()
     expect(plain.zh.length * plain.en.length * (plain.zhNext ?? '').length * (plain.enNext ?? '').length).toBeGreaterThan(0)
     expect(`${plain.zh}${plain.en}`).not.toContain(code)
     expect(plain.zh).not.toBe(STOCK_PREP_SYNC_REASON_PLAIN.WRITE_FAILED.zh)
+    assertValuesFree(report)
+  })
+
+  // The last three: the browser sent the write again after its connection dropped, and only that copy's refusal came back.
+  it.each([
+    ['no answer at all', new TypeError('synthetic connection reset'), 'WRITE_ANSWER_LOST'],
+    ['a gateway timeout without a code', new StockPreparationProjectSyncCallError(504, '/apply', {}), 'WRITE_ANSWER_LOST'],
+    ['an answer that cannot be read', new StockPreparationProjectSyncCallError(200, '/apply', { malformed: true }), 'WRITE_ANSWER_LOST'],
+    ['its token already used', new StockPreparationProjectSyncCallError(409, '/apply', { code: 'TABLE_ACTION_DRY_RUN_TOKEN_INVALID' }), 'WRITE_ANSWER_LOST'],
+    ['the sheet still being written', new StockPreparationProjectSyncCallError(409, '/apply', { code: 'STOCK_PREP_PROJECT_WRITE_LOCKED' }), 'WRITE_PROJECT_LOCKED'],
+    ['the write lock contended', new StockPreparationProjectSyncCallError(409, '/apply', { code: 'STOCK_PREP_PROJECT_WRITE_LOCKED', detailReason: 'contention' }), 'WRITE_LOCK_BUSY'],
+  ])('a write whose answer was lost (%s) says the rows may be there, never that nothing changed', async (_name, error, reason) => {
+    const api = makeApi({ apply: vi.fn().mockRejectedValue(error) })
+    const report = await runStockPreparationProjectSync(api, PROJECT_NO)
+    expect(api.apply).toHaveBeenCalledTimes(1)
+    expect(stepOf(report, 'apply')).toMatchObject({ status: 'fail', reason })
+    expect(applyStepMayHaveLanded(stepOf(report, 'apply'))).toBe(true)
+    expect(report.verdict).toBe('write_unconfirmed')
+    expect(stepOf(report, 'archive')).toMatchObject({ status: 'skip', reason: 'BATCH_ARCHIVE_WRITE_UNCONFIRMED' })
+    expect(api.archive).not.toHaveBeenCalled()
+    const plain = STOCK_PREP_SYNC_REASON_PLAIN[reason]
+    expect(`${plain.zh}${plain.zhNext}`).not.toMatch(/没有变化|没有写/)
+    expect(`${plain.en} ${plain.enNext}`).not.toMatch(/nothing was|did not write/i)
+    expect(plain.zhNext).toContain('刷新备料表核对')
+    assertValuesFree(report)
+  })
+
+  it.each([
+    ['a 200 without a status', 200, '{"ok":true,"data":{}}', 'WRITE_ANSWER_LOST'],
+    ['a 200 with a status this page does not know', 200, '{"ok":true,"data":{"status":"synthetic_new"}}', 'WRITE_ANSWER_LOST'],
+    ['a 200 page', 200, '<html></html>', 'WRITE_ANSWER_LOST'],
+    ['a 500 that was cut off', 500, '{"ok":fal', 'WRITE_ANSWER_LOST'],
+    ['a gateway page with another 5xx', 524, '<html></html>', 'WRITE_ANSWER_LOST'],
+    ['a token that is already gone', 409, '{"ok":false,"error":{"code":"TABLE_ACTION_DRY_RUN_TOKEN_INVALID","details":{}}}', 'WRITE_ANSWER_LOST'],
+    ['a token nobody used in time', 409, '{"ok":false,"error":{"code":"TABLE_ACTION_DRY_RUN_TOKEN_INVALID","details":{"reason":"expired"}}}', 'WRITE_FAILED'],
+    ['a 409 that was cut off', 409, '{"ok":false,"error":{"code":"TABLE_ACT', 'WRITE_ANSWER_LOST'],
+    ['a 409 without a code', 409, '{"ok":false}', 'WRITE_ANSWER_LOST'],
+    ['a 409 with a code of its own', 409, '{"ok":false,"error":{"code":"SOME_REFUSAL"}}', 'WRITE_FAILED'],
+    ['a source-read authorization that is already spent', 403,
+      '{"ok":false,"error":{"code":"B2A_AUTHORIZATION_INVALID","details":{"reason":"operation_already_consumed","sourceReadOperationLimit":1}}}', 'WRITE_ANSWER_LOST'],
+    ['a source-read authorization refused for another reason', 403,
+      '{"ok":false,"error":{"code":"B2A_AUTHORIZATION_INVALID","details":{"reason":"operation_claim_lost"}}}', 'WRITE_FAILED'],
+    ['a refusal page (4xx)', 403, '<html></html>', 'WRITE_FAILED'],
+    ['this server\'s own failure', 500, '{"ok":false,"error":{"code":"SOME_FAILURE"}}', 'WRITE_FAILED'],
+    ['this server\'s own failure without a code', 500, '{"ok":false}', 'WRITE_FAILED'],
+    ['a write that failed', 200, '{"ok":true,"data":{"status":"failed"}}', 'WRITE_FAILED'],
+  ])('through the response parser: %s', async (_name, status, body, reason) => {
+    wireFetch.mockReset()
+    wireFetch.mockResolvedValue(new Response(body, { status }))
+    const api = makeApi({ apply: createStockPreparationProjectSyncApi({ tenantId: 'syn-tenant' }).apply })
+    const report = await runStockPreparationProjectSync(api, PROJECT_NO)
+    expect(stepOf(report, 'apply')).toMatchObject({ status: 'fail', reason })
+    expect(report.verdict).toBe(reason === 'WRITE_FAILED' ? 'blocked' : 'write_unconfirmed')
     assertValuesFree(report)
   })
 
@@ -1302,7 +1520,7 @@ describe('batch-refresh phase 0 step 1 — project write lock codes', () => {
       expect(`${plain.zh}${plain.zhNext}`).not.toContain('另一次同步')
       expect(plain.en.toLowerCase()).not.toContain('another run')
     }
-    // a real holder still reads as "someone is writing"
+    // a real holder still reads as "a write is running"
     expect(classifyWriteLockFailure('STOCK_PREP_PROJECT_WRITE_LOCKED', { detailReason: null })).toBe('WRITE_PROJECT_LOCKED')
     expect(classifyPlanReadFailureReason(409, 'STOCK_PREP_PROJECT_WRITE_LOCKED')).toBe('PLAN_PROJECT_WRITE_LOCKED')
   })
@@ -1367,6 +1585,34 @@ describe('batch-refresh phase 0 step 1 — project write lock codes', () => {
 // ---------------------------------------------------------------------------------------------------
 describe('PR-8 review fix B1 — the version-fence stop (STOCK_PREP_CHANGE_PLAN_STALE) at the apply', () => {
   const stop = (detailPartial: boolean | undefined, detailReason: string) => new StockPreparationProjectSyncCallError(409, '/apply', { code: 'STOCK_PREP_CHANGE_PLAN_STALE', detailReason, detailPartial })
+
+  it.each([
+    { code: 'STOCK_PREP_CHANGE_PLAN_NOT_ALLOWED', partial: false, verdict: 'blocked', archiveReason: 'BATCH_ARCHIVE_NOT_ATTEMPTED' },
+    { code: 'STOCK_PREP_CHANGE_PLAN_STALE', partial: false, verdict: 'blocked', archiveReason: 'BATCH_ARCHIVE_NOT_ATTEMPTED' },
+    { code: 'STOCK_PREP_CHANGE_PLAN_STALE', partial: true, verdict: 'interrupted', archiveReason: 'BATCH_ARCHIVE_WRITE_INCOMPLETE' },
+    { code: 'STOCK_PREP_CHANGE_PLAN_STALE', partial: undefined, verdict: 'interrupted', archiveReason: 'BATCH_ARCHIVE_WRITE_INCOMPLETE' },
+  ])('protects the original spec for $code with partial=$partial', async ({ code, partial, verdict, archiveReason }) => {
+    const detailReason = 'protected_spec_change'
+    wireFetch.mockReset().mockResolvedValueOnce(new Response(JSON.stringify({
+      ok: false, error: { code, message: PLANTED_SECRET, details: { reason: detailReason, partial } },
+    }), { status: 409 }))
+    const api = makeApi({ apply: createStockPreparationProjectSyncApi({ tenantId: 'syn-tenant' }).apply })
+    const report = await runStockPreparationProjectSync(api, PROJECT_NO)
+    const apply = stepOf(report, 'apply')
+    expect(apply).toMatchObject({ status: 'fail', reason: 'WRITE_PROTECTED_SPEC_CHANGE', detail: { code, reason: detailReason } })
+    expect(apply.detail.partial).toBe(partial === undefined ? undefined : Number(partial))
+    expect(report.verdict).toBe(verdict)
+    expect(report.imported).toBe(false)
+    expect(stepOf(report, 'archive')).toMatchObject({ status: 'skip', reason: archiveReason })
+    expect(api.archive).not.toHaveBeenCalled()
+    expect(wireFetch).toHaveBeenCalledTimes(1)
+    const copy = STOCK_PREP_SYNC_REASON_PLAIN[apply.reason]
+    expect(copy.zh).toContain('原规格保留在原行')
+    expect(copy.zhNext).toContain('可继续核对或暂缓')
+    expect(`${copy.zh}${copy.zhNext}`).not.toMatch(/这批已经保存|没有写入|没有变化|直接下发/)
+    expect(stockPrepErrorPlain(code, detailReason).zh).toContain('原规格保留在原行')
+    assertValuesFree(report)
+  })
 
   it('WL-12: partial true ⇒ rows may have landed (verdict interrupted, archive incomplete); partial false ⇒ the neutral preview-again reason', async () => {
     const some = await runStockPreparationProjectSync(makeApi({ apply: vi.fn().mockRejectedValue(stop(true, 'machine_columns_moved')) }), PROJECT_NO)
@@ -1560,5 +1806,172 @@ describe('批次标识 BI-3 — the run carries the pull-batch answers', () => {
     const result = await createStockPreparationProjectSyncApi({ tenantId: 'syn-tenant' }).dryRun(PROJECT_NO, { wait: async () => {} })
     expect(result.pullBatch).toEqual({ preview: true, wouldStamp: false, reason: 'installing' })
     wireFetch.mockReset()
+  })
+})
+
+// =============================================================================================
+// KEPT DUPLICATES — 「几条都留着」 is written only on the operator's yes to its own numbers.
+//
+//   K-1 a yes that names the shown groups and rows → the request carries `acceptDuplicateResolution: true`
+//   K-2 a no → nothing is sent
+//   K-3 no hook / a yes that does not name the numbers / numbers that do not add up → nothing is sent, and it says why
+//   K-4 no kept duplicates → the request body is byte for byte what it was
+//   K-5 the server's own refusal has its own sentence; an archive refusal after the write says the data is in
+//
+// The two bodies below are the ones the plugin suite posts to the real route
+// (plugins/plugin-integration-core/__tests__/stock-preparation-mvp-persist-duplicate-hold-gate.test.cjs, D4).
+// =============================================================================================
+
+describe('KEPT DUPLICATES — written only when the operator has seen how many', () => {
+  const PLAIN_BODY = '{"parameters":{"projectNo":"P-001"},"confirm":{"dryRunToken":"TOKEN"}}'
+  const ACCEPTED_BODY = '{"parameters":{"projectNo":"P-001"},"confirm":{"dryRunToken":"TOKEN","acceptDuplicateResolution":true}}'
+  const POLICY = { fingerprint: 'sha16:0123456789abcdef', policy: 'keep_multiple_rows', scope: 'table_scope', rowCount: 2 }
+  const stanza = (overrides: Record<string, unknown> = {}): Record<string, unknown> => ({
+    conflictType: 'duplicate_expanded_key', resolvedPolicy: 'keep_multiple_rows',
+    resolvedGroupCount: 2, resolvedRowCount: 5, heldGroupCount: 0, heldRowCount: 0,
+    resolvedPolicies: [POLICY, { ...POLICY, fingerprint: 'sha16:fedcba9876543210', rowCount: 3 }],
+    ...overrides,
+  })
+  const keptPlan = (resolution: unknown = stanza()) => plan({
+    dryRunToken: 'TOKEN', evidence: { plan: { existingRows: 0, duplicateExpandedKeyResolution: resolution } },
+  })
+  const seen: StockPreparationWriteAnswer = { confirmed: true, keptDuplicates: { groupCount: 2, rowCount: 5 } }
+
+  /** The real wire client for ③ and ④; ① is the given plan. `bodies` are the raw apply bodies sent. */
+  function wired(thePlan: unknown, options: { refuse?: string; archiveRefuse?: string } = {}) {
+    const bodies: string[] = []
+    const answer = (data: unknown) => new Response(JSON.stringify({ ok: true, data }), { status: 200 })
+    const refuse = (code: string) => new Response(JSON.stringify({ ok: false, error: { code } }), { status: 409 })
+    wireFetch.mockReset()
+    wireFetch.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (String(url).includes('/mvp-persist')) return options.archiveRefuse ? refuse(options.archiveRefuse) : answer(archived())
+      if (!/\/apply(\?|$)/.test(String(url))) throw new Error(`unrouted ${url}`)
+      bodies.push(String(init?.body))
+      return options.refuse ? refuse(options.refuse) : answer(applied())
+    })
+    return { bodies, api: { ...createStockPreparationProjectSyncApi({}), dryRun: vi.fn().mockResolvedValue(thePlan) } as StockPreparationProjectSyncApi }
+  }
+
+  function expectNothingSent(report: StockPreparationProjectSyncReport, bodies: string[], status: 'skip' | 'fail', reason: string): void {
+    expect(bodies).toEqual([])
+    expect(wireFetch).not.toHaveBeenCalled()
+    expect(stepOf(report, 'apply')).toMatchObject({ status, reason })
+    expect(stepOf(report, 'archive')).toMatchObject({ status: 'skip', reason: 'BATCH_ARCHIVE_NOT_ATTEMPTED' })
+    expect(report.imported).toBe(false)
+    const plain = STOCK_PREP_SYNC_REASON_PLAIN[reason]
+    expect(plain.zh).toContain('没')
+    expect(plain.zh).toContain('写入')
+    expect((plain.zhNext ?? '').length * (plain.en ?? '').length * (plain.enNext ?? '').length).toBeGreaterThan(0)
+  }
+
+  it('K-1: the hook gets the groups and rows, and a yes naming them sends the acknowledgement', async () => {
+    const confirmWrite = vi.fn().mockResolvedValue(seen)
+    const { api, bodies } = wired(keptPlan())
+    const report = await runStockPreparationProjectSync(api, 'P-001', undefined, { confirmWrite })
+    expect(confirmWrite.mock.calls).toEqual([[plannedCountsOf(keptPlan().counts as Record<string, number>), { pullBatch: null, keptDuplicates: { groupCount: 2, rowCount: 5 } }]])
+    expect(bodies).toEqual([ACCEPTED_BODY])
+    expect(report.verdict).toBe('imported')
+  })
+
+  it.each([false, undefined, null])('K-2: a no (%s) sends nothing', async (answer) => {
+    const { api, bodies } = wired(keptPlan())
+    const report = await runStockPreparationProjectSync(api, 'P-001', undefined, { confirmWrite: () => answer as never })
+    expectNothingSent(report, bodies, 'skip', 'WRITE_KEPT_DUPLICATES_DECLINED')
+    expect(stepOf(report, 'apply').detail).toEqual({ keptGroups: 2, keptRows: 5 })
+    expect(report.verdict).toBe('not_written')
+    expect(report.pass).toBe(true)
+  })
+
+  it('K-3: without a hook nothing is sent, and the reason says the note was not shown', async () => {
+    const { api, bodies } = wired(keptPlan())
+    const report = await runStockPreparationProjectSync(api, 'P-001')
+    expectNothingSent(report, bodies, 'fail', 'WRITE_KEPT_DUPLICATES_NOT_SHOWN')
+    expect(report.verdict).toBe('blocked')
+  })
+
+  it.each([
+    ['a bare yes', true],
+    ['another group count', { confirmed: true, keptDuplicates: { groupCount: 1, rowCount: 5 } }],
+    ['another row count', { confirmed: true, keptDuplicates: { groupCount: 2, rowCount: 4 } }],
+    ['no numbers', { confirmed: true }],
+    ['numbers without a yes', { keptDuplicates: { groupCount: 2, rowCount: 5 } }],
+  ])('K-3: %s is not consent to the kept rows', async (_label, answer) => {
+    const { api, bodies } = wired(keptPlan())
+    const report = await runStockPreparationProjectSync(api, 'P-001', undefined, { confirmWrite: () => answer as never })
+    expectNothingSent(report, bodies, 'fail', 'WRITE_KEPT_DUPLICATES_NOT_SHOWN')
+  })
+
+  it.each([
+    ['no group count', stanza({ resolvedGroupCount: undefined })],
+    ['no row count', stanza({ resolvedRowCount: undefined })],
+    ['a text count', stanza({ resolvedGroupCount: '2' })],
+    ['a fraction', stanza({ resolvedRowCount: 4.5 })],
+    ['a negative count', stanza({ resolvedGroupCount: -1 })],
+    ['fewer than two rows per group', stanza({ resolvedRowCount: 3 })],
+    ['a list that disagrees', stanza({ resolvedPolicies: [POLICY] })],
+    ['a list that is not one', stanza({ resolvedPolicies: 2 })],
+    ['zero groups but rows', stanza({ resolvedGroupCount: 0, resolvedPolicies: [] })],
+    ['zero groups but a listed one', stanza({ resolvedGroupCount: 0, resolvedRowCount: 0 })],
+    ['not an object', 2],
+    ['an array', []],
+  ])('K-3: numbers that cannot be trusted (%s) are not shown to anyone and nothing is sent', async (_label, resolution) => {
+    const confirmWrite = vi.fn().mockResolvedValue(true)
+    const { api, bodies } = wired(keptPlan(resolution))
+    const report = await runStockPreparationProjectSync(api, 'P-001', undefined, { confirmWrite })
+    expect(confirmWrite).not.toHaveBeenCalled()
+    expectNothingSent(report, bodies, 'fail', 'WRITE_KEPT_DUPLICATES_UNREADABLE')
+  })
+
+  it.each([
+    ['no evidence', undefined],
+    ['no plan evidence', {}],
+    ['no summary', { plan: { existingRows: 0 } }],
+    ['nothing kept', { plan: { duplicateExpandedKeyResolution: stanza({ resolvedGroupCount: 0, resolvedRowCount: 0, resolvedPolicies: undefined }) } }],
+  ])('K-4: with %s the body is byte for byte the old one, with and without a hook', async (_label, evidence) => {
+    expect(keptDuplicatesOf({ evidence } as never)).toEqual({ state: 'none' })
+    const { api, bodies } = wired(plan({ dryRunToken: 'TOKEN', evidence }))
+    const confirmWrite = vi.fn().mockResolvedValue(true)
+    expect((await runStockPreparationProjectSync(api, 'P-001')).verdict).toBe('imported')
+    expect((await runStockPreparationProjectSync(api, 'P-001', undefined, { confirmWrite })).verdict).toBe('imported')
+    expect(bodies).toEqual([PLAIN_BODY, PLAIN_BODY])
+    expect(confirmWrite.mock.calls[0][1]).toEqual({ pullBatch: null })
+    expect('keptDuplicates' in confirmWrite.mock.calls[0][1]).toBe(false)
+  })
+
+  it('K-4: a held plan still never reaches the write, whatever else it holds', async () => {
+    const { api, bodies } = wired({ ...keptPlan(), status: 'manual_confirm_required', counts: { manual_confirm: 1 } })
+    const confirmWrite = vi.fn().mockResolvedValue(seen)
+    const report = await runStockPreparationProjectSync({ ...api, reconcile: vi.fn().mockResolvedValue({ counts: { pending: 1 } }) }, 'P-001', undefined, { confirmWrite })
+    expect(bodies).toEqual([])
+    expect(confirmWrite).not.toHaveBeenCalled()
+    expect(report.verdict).toBe('held')
+  })
+
+  it('K-5: the server asking for the acknowledgement has its own sentence, not 「可以再点一次同步」', async () => {
+    const { api } = wired(plan({ dryRunToken: 'TOKEN' }), { refuse: 'TABLE_ACTION_DUPLICATE_RESOLUTION_REVIEW_REQUIRED' })
+    const report = await runStockPreparationProjectSync(api, 'P-001')
+    expect(stepOf(report, 'apply')).toMatchObject({
+      status: 'fail', reason: 'WRITE_KEPT_DUPLICATES_REVIEW_REQUIRED',
+      detail: { status: 409, code: 'TABLE_ACTION_DUPLICATE_RESOLUTION_REVIEW_REQUIRED' },
+    })
+    expect(report.verdict).toBe('blocked')
+    const plain = STOCK_PREP_SYNC_REASON_PLAIN.WRITE_KEPT_DUPLICATES_REVIEW_REQUIRED
+    expect(plain.zh).toContain('没有先请您确认')
+    expect(plain.zhNext).toContain('有几组、几行')
+    expect(plain.zhNext).not.toBe(STOCK_PREP_SYNC_REASON_PLAIN.WRITE_FAILED.zhNext)
+  })
+
+  it('K-5: written, then the archive refuses 409: imported, and the sentence says the data is in and only the copy is missing', async () => {
+    const code = 'STOCK_PREPARATION_MVP_SOURCE_EXPANSION_NOT_READY'
+    const { api } = wired(keptPlan(), { archiveRefuse: code })
+    const report = await runStockPreparationProjectSync(api, 'P-001', undefined, { confirmWrite: () => seen })
+    expect(report).toMatchObject({ imported: true, verdict: 'imported' })
+    expect(stepOf(report, 'archive')).toMatchObject({ status: 'fail', reason: 'BATCH_ARCHIVE_KEPT_DUPLICATES', detail: { status: 409, code } })
+    const plain = STOCK_PREP_SYNC_REASON_PLAIN.BATCH_ARCHIVE_KEPT_DUPLICATES
+    expect(plain.zh).toMatch(/^数据已经写进去了,只是这次没有存档/)
+    expect(plain.zhNext).toContain('不用为这个再同步')
+    // The same refusal without kept duplicates keeps its own sentence.
+    const other = wired(plan({ dryRunToken: 'TOKEN' }), { archiveRefuse: code })
+    expect(stepOf(await runStockPreparationProjectSync(other.api, 'P-001'), 'archive').reason).toBe('BATCH_ARCHIVE_PLAN_NOT_READY')
   })
 })

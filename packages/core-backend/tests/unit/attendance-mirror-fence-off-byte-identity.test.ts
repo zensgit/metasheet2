@@ -25,6 +25,10 @@
  * input) now record `sameArray: false`. No other entry changed, no statement changed, and the runs API capture
  * came out byte-identical. The sha256 of the new fixture is in the commit message that replaced it.
  *
+ * RE-CAPTURE 2026-12-23, iPaaS S4-d: only the runs API fixture. The run listing leaves out one more kind of row
+ * (`triggered_by = 'steps_preview'`), so its statement carries one more parameter; the gate capture came out
+ * byte-identical and nothing else in the runs API capture changed.
+ *
  *   C1  enforcement switch off, in every spelling that is not the exact literal: equal to the capture.
  *   C2  switch on, client-id sheet: equal to the capture (no statement is added for an id that cannot be a
  *       host-derived sheet).
@@ -1171,6 +1175,24 @@ function buildAoi15FixCases(): Aoi15Case[] {
 
 const AOI15_FIX_CASES = buildAoi15FixCases()
 
+/** AOI-17: the field list the source walk reads under enforcement. A write or recompute that reaches only the formulas over
+ *  the title still checks the relation lookup outside the candidates, so it reads the field list of the sheet that
+ *  lookup reads. No other statement is added. */
+const AOI17_FIELDS_SQL = 'SELECT id, name, type, property, "order" FROM meta_fields WHERE sheet_id = $1 ORDER BY "order" ASC, id ASC'
+const aoi17WalkReads = (testCase: Aoi15Case) => /^chain-(patch|actor):/.test(testCase.key)
+  ? [{ params: [testCase.key.endsWith(':derived') ? DERIVED : PLAIN], sql: AOI17_FIELDS_SQL }]
+  : []
+/** The statements of `observed` that are not the capture's, in order, when the capture's are a subsequence of it (null otherwise). */
+function aoi17AddedStatements(captured: ReadonlyArray<{ sql: string; params: unknown[] }>, observed: ReadonlyArray<{ sql: string; params: unknown[] }>) {
+  const added: Array<{ params: unknown[]; sql: string }> = []
+  let next = 0
+  for (const statement of observed) {
+    if (next < captured.length && JSON.stringify(statement) === JSON.stringify(captured[next])) next += 1
+    else added.push({ params: statement.params, sql: statement.sql })
+  }
+  return next === captured.length ? added : null
+}
+
 async function observeAoi15Fix(testCase: Aoi15Case): Promise<Aoi15Observation> {
   aoi15Recorded = []
   routeState.statements = []
@@ -1235,13 +1257,15 @@ describe('AOI-15 mirror fence — formula chains, the sheet copy, malformed regi
     }
   }, 120_000)
 
-  it.skipIf(Boolean(AOI15_CHAIN_CAPTURE_TARGET))('A6 switch on, no derived-shape sheet met: equal to the capture, no statement added', async () => {
+  it.skipIf(Boolean(AOI15_CHAIN_CAPTURE_TARGET))('A6 switch on, no derived-shape sheet met: equal to the capture, no statement added but the source walk\'s field list (AOI-17)', async () => {
     const untouched = AOI15_FIX_CASES.filter((testCase) => testCase.meets === 'ordinary')
     expect(untouched.length).toBeGreaterThan(0)
     for (const testCase of untouched) {
       setSwitch('true')
       const observed = await observeAoi15Fix(testCase)
-      expect(JSON.stringify(observed), testCase.key).toBe(JSON.stringify(fixBaseline[testCase.key]))
+      const expected = fixBaseline[testCase.key]
+      expect(JSON.stringify(observed.result), testCase.key).toBe(JSON.stringify(expected.result))
+      expect(JSON.stringify(aoi17AddedStatements(expected.statements, observed.statements)), testCase.key).toBe(JSON.stringify(aoi17WalkReads(testCase)))
     }
   }, 120_000)
 
@@ -1257,7 +1281,7 @@ describe('AOI-15 mirror fence — formula chains, the sheet copy, malformed regi
       expect(added, testCase.key).toHaveLength(testCase.registryReadsAdded)
       for (const statement of added) expect(statement.params[0], testCase.key).toEqual([DERIVED])
       const rest = observed.statements.filter((statement) => !isMirrorRegistryRead(statement))
-      expect(JSON.stringify(rest), testCase.key).toBe(JSON.stringify(expected.statements))
+      expect(JSON.stringify(aoi17AddedStatements(expected.statements, rest)), testCase.key).toBe(JSON.stringify(aoi17WalkReads(testCase)))
     }
   }, 120_000)
 

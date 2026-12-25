@@ -319,12 +319,21 @@ check('stockPreparationHandoffAdvance: checks the configured chain belongs to th
 // that calls `resolveOperatorValueScope(` is by definition deciding whose VALUES it may show —
 // and then cross-checked against a pinned literal. A fifth value-bearing read joins the tripwire
 // automatically; deleting one becomes a visible edit to a pinned constant that this file refuses.
+function operatorValueHandlerBody(src, name) {
+  const body = handlerBody(src, name)
+  if (!body.includes('return readRegisteredSnapshot(req, res')) return body
+  const start = src.indexOf('  async function readRegisteredSnapshot(')
+  const end = src.indexOf('  async function recheckDeferredAccess(', start)
+  assert.ok(start >= 0 && end > start, 'the registered snapshot read must have a bounded shared handler')
+  return body + src.slice(start, end)
+}
+
 function handlersCallingOperatorValueScope(src) {
   const found = []
   const pattern = /\n {4}async ([A-Za-z0-9_$]+)\(req, res\) \{/g
   let match = pattern.exec(src)
   while (match) {
-    const body = handlerBody(src, match[1])
+    const body = operatorValueHandlerBody(src, match[1])
     if (body.includes('resolveOperatorValueScope(')) found.push(match[1])
     match = pattern.exec(src)
   }
@@ -393,6 +402,14 @@ const PINNED_VALUE_BEARING_READ_HANDLERS = [
   // the provisioning port is addressed to INLINE, from the scope with no request projectId (the inline set below).
   'stockPreparationProjectManualRowsGet',
   'stockPreparationProjectManualRowsSet',
+  // Preview settings use the tenant registry directly, with no staging-project access.
+  'stockPreparationProjectMaterialChangeRulesGet',
+  'stockPreparationProjectMaterialChangeRulesSet',
+  'stockPreparationMaterialChangeRulesUsage',
+  // The shared rule plans: the list and the save touch the tenant's library only, the apply also its registry row.
+  'stockPreparationMaterialRulePlansList',
+  'stockPreparationMaterialRulePlanSave',
+  'stockPreparationProjectMaterialRulePlanApply',
   // 批次标识 BI-1b (register R-65). The pull-batch status READ answers the caller's OWN tenant's project sheet state
   // (values-free, but WHOSE sheet is decided by the scope). It derives its staging project in the shared status-deps
   // helper (`pullBatchStatusDepsFor`, from the scope's tenant with no request projectId), not inline, so it is not in
@@ -417,6 +434,11 @@ const PINNED_VALUE_BEARING_READ_HANDLERS = [
   // the shared census helpers (`readStockPreparationCensusRows` / `readStockPreparationCensusHumanFieldIds`, from the
   // scope's tenant with no request projectId), not inline, so none is in the inline-staging set below.
   'stockPreparationSheetCensusList',
+  // The dispatch history resolves the PULL tenant before looking up the physical snapshot.
+  'stockPreparationSnapshotDispatchHistory',
+  'stockPreparationSnapshotReceivedLines',
+  'stockPreparationSnapshotChanges',
+  'stockPreparationProjectSnapshotBatches',
   'stockPreparationProjectSheetCensusGet',
   'stockPreparationProjectRemnantAcknowledge',
   'stockPreparationProjectRemnantAcknowledgementRevoke',
@@ -570,7 +592,7 @@ const VALUE_BEARING_READS_WITH_GATED_LEGACY_TENANT = new Map([
 const VALUE_BEARING_READS_WITH_MULTIPLE_STAGING = new Map([])
 
 for (const name of VALUE_BEARING_READ_HANDLERS) {
-  const body = handlerBody(ROUTES_SRC, name)
+  const body = operatorValueHandlerBody(ROUTES_SRC, name)
 
   if (VALUE_BEARING_READS_WITH_GATED_LEGACY_TENANT.has(name)) {
     const gatedForm = VALUE_BEARING_READS_WITH_GATED_LEGACY_TENANT.get(name)
@@ -624,6 +646,16 @@ for (const name of VALUE_BEARING_READ_HANDLERS) {
         calls.every((call) => expected.includes(call)),
         `${name} grew a staging derivation nobody reviewed (got ${JSON.stringify(calls)}, expected only ${JSON.stringify(expected)})`,
       )
+    })
+  }
+
+  // History uses "operator" for the verified principal and "scope" for the later project/sheet tuple.
+  if (['stockPreparationSnapshotDispatchHistory', 'stockPreparationSnapshotReceivedLines', 'stockPreparationSnapshotChanges'].includes(name)) {
+    check(name + ': the physical snapshot belongs to the verified operator staging project', () => {
+      assert.ok(body.includes('const operator = await resolveOperatorValueScope('))
+      assert.deepEqual(body.match(/resolveIntegrationStagingProjectId\([^)]*\)/g) || [], [
+        'resolveIntegrationStagingProjectId(operator.tenantId, undefined)',
+      ])
     })
   }
 

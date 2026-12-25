@@ -85,6 +85,18 @@ async function createApp(args: {
   return { app, mockPool, publishSpy, downloadSpy }
 }
 
+/**
+ * The statements of the delete route's per-subject field gate (the one PATCH /records/:recordId has): the sheet
+ * has one attachment field, and no rule narrows it for anyone.
+ */
+function fieldGateRows(sql: string): { rows: unknown[] } | null {
+  if (sql.includes('SELECT id, name, type, property, "order" FROM meta_fields WHERE sheet_id = $1')) {
+    return { rows: [{ id: 'fld_files', name: 'Files', type: 'attachment', property: {}, order: 1 }] }
+  }
+  if (sql.includes('FROM field_permissions')) return { rows: [] }
+  return null
+}
+
 describe('Multitable attachment API', () => {
   afterEach(() => {
     vi.restoreAllMocks()
@@ -675,12 +687,20 @@ describe('Multitable attachment API', () => {
           if (sql === 'UPDATE multitable_attachments SET blob_purged_at = now() WHERE id = $1 AND blob_purged_at IS NULL') {
             return { rows: [] }
           }
+          // No other record lists the attachment, nor a deleted row: as an array, as text, in a sheet of few rows.
+          if (
+            /FROM meta_records(_trash)? [rt]\s/.test(sql)
+            || /SELECT 1 FROM meta_records(_trash)? WHERE sheet_id = \$1 OFFSET \$2 LIMIT 1/.test(sql)
+            || sql.includes("SELECT id FROM meta_fields WHERE sheet_id = $1 AND lower(btrim(type)) = 'attachment'")
+          ) return { rows: [] }
           if (sql.includes('UPDATE multitable_attachments SET deleted_at = now(), updated_at = now()')) {
             expect(params).toEqual([uploadedAttachmentId])
             return { rows: [] }
           }
           // A: approval-projection read-guard lookup — no projection sheet in this test
           if (/FROM meta_sheets WHERE id = ANY[\s\S]*base_id/i.test(sql)) return { rows: [] }
+          const fieldGate = fieldGateRows(sql)
+          if (fieldGate) return fieldGate
           throw new Error(`Unhandled SQL in test: ${sql}`)
         },
       })
@@ -799,12 +819,20 @@ describe('Multitable attachment API', () => {
           if (sql.includes('INSERT INTO meta_record_revisions')) {
             return { rows: [] }
           }
+          // No other record lists the attachment, nor a deleted row: as an array, as text, in a sheet of few rows.
+          if (
+            /FROM meta_records(_trash)? [rt]\s/.test(sql)
+            || /SELECT 1 FROM meta_records(_trash)? WHERE sheet_id = \$1 OFFSET \$2 LIMIT 1/.test(sql)
+            || sql.includes("SELECT id FROM meta_fields WHERE sheet_id = $1 AND lower(btrim(type)) = 'attachment'")
+          ) return { rows: [] }
           if (sql.includes('UPDATE multitable_attachments SET deleted_at = now(), updated_at = now()')) {
             expect(params).toEqual(['att_sheet_write'])
             return { rows: [] }
           }
           // A: approval-projection read-guard lookup — no projection sheet in this test
           if (/FROM meta_sheets WHERE id = ANY[\s\S]*base_id/i.test(sql)) return { rows: [] }
+          const fieldGate = fieldGateRows(sql)
+          if (fieldGate) return fieldGate
           throw new Error(`Unhandled SQL in test: ${sql}`)
         },
       })
@@ -873,12 +901,20 @@ describe('Multitable attachment API', () => {
               }],
             }
           }
+          // No other record lists the attachment, nor a deleted row: as an array, as text, in a sheet of few rows.
+          if (
+            /FROM meta_records(_trash)? [rt]\s/.test(sql)
+            || /SELECT 1 FROM meta_records(_trash)? WHERE sheet_id = \$1 OFFSET \$2 LIMIT 1/.test(sql)
+            || sql.includes("SELECT id FROM meta_fields WHERE sheet_id = $1 AND lower(btrim(type)) = 'attachment'")
+          ) return { rows: [] }
           if (sql.includes('UPDATE multitable_attachments SET deleted_at = now(), updated_at = now()')) {
             expect(params).toEqual(['att_draft_own'])
             return { rows: [] }
           }
           // A: approval-projection read-guard lookup — no projection sheet in this test
           if (/FROM meta_sheets WHERE id = ANY[\s\S]*base_id/i.test(sql)) return { rows: [] }
+          const fieldGate = fieldGateRows(sql)
+          if (fieldGate) return fieldGate
           throw new Error(`Unhandled SQL in test: ${sql}`)
         },
       })
@@ -928,6 +964,8 @@ describe('Multitable attachment API', () => {
           }
           // A: approval-projection read-guard lookup — no projection sheet in this test
           if (/FROM meta_sheets WHERE id = ANY[\s\S]*base_id/i.test(sql)) return { rows: [] }
+          const fieldGate = fieldGateRows(sql)
+          if (fieldGate) return fieldGate
           throw new Error(`Unhandled SQL in test: ${sql}`)
         },
       })

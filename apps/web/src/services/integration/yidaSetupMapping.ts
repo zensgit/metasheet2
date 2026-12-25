@@ -38,12 +38,14 @@ export type YidaSetupControl = YidaProtocolCatalogEntry['control']
 /** YiDa component names this contract can write; anything else (date, member, attachment, sub-table…) is not offered. */
 const CONTROL_BY_COMPONENT: Readonly<Record<string, YidaSetupControl>> = Object.freeze({
   TextField: 'text', TextareaField: 'text', NumberField: 'number', SelectField: 'select', RadioField: 'radio',
+  MultiSelectField: 'multiSelect', CheckboxField: 'checkbox',
 })
 export function yidaControlOf(componentName: string): YidaSetupControl | null {
   return Object.prototype.hasOwnProperty.call(CONTROL_BY_COMPONENT, componentName) ? CONTROL_BY_COMPONENT[componentName] : null
 }
 const COMPONENT_LABELS: Readonly<Record<string, string>> = Object.freeze({
   TextField: '单行文本', TextareaField: '多行文本', NumberField: '数字', SelectField: '下拉单选', RadioField: '单选',
+  MultiSelectField: '下拉多选', CheckboxField: '多选',
 })
 export function yidaComponentLabel(componentName: string): string { return COMPONENT_LABELS[componentName] ?? componentName }
 /** Fields of the form that this contract can map to: supported control, not inside a sub-table. */
@@ -56,7 +58,7 @@ export interface YidaSetupMappingRow {
   /** YiDa field ID (组件 ID). */
   target: string
   control: YidaSetupControl
-  /** select / radio only: one option per line, exact text. */
+  /** Choice fields use one exact option per line. */
   optionsText: string
   /** The YiDa field is required on the form (unknown from the definition API; the operator confirms it). */
   yidaRequired: boolean
@@ -85,7 +87,7 @@ export function defaultMappingRows(fields: readonly YidaFormFieldDefinition[]): 
 
 export interface YidaSetupIssue { readonly row: number | null; readonly message: string }
 export type YidaSetupBuildResult =
-  | { readonly ok: true; readonly config: YidaProtocolConfig; readonly issues: readonly [] }
+  | { readonly ok: true; readonly config: Extract<YidaProtocolConfig, { intent: 'create' }>; readonly issues: readonly [] }
   | { readonly ok: false; readonly issues: readonly YidaSetupIssue[] }
 const IDENTIFIER = /^[A-Za-z0-9_-]{1,128}$/u
 
@@ -115,7 +117,7 @@ export function buildYidaSetupConfig(input: { appType: string; formUuid: string;
       return
     }
     const required = source.required || row.yidaRequired
-    if (row.control === 'select' || row.control === 'radio') {
+    if (row.control === 'select' || row.control === 'radio' || row.control === 'multiSelect' || row.control === 'checkbox') {
       const options = row.optionsText.split(/\r?\n/u).map((option) => option.trim()).filter((option) => option.length > 0)
       if (options.length === 0 || new Set(options).size !== options.length) {
         issues.push({ row: index, message: `「${source.label}」是选项字段：请逐行填写宜搭里的选项（不能为空或重复）。` })

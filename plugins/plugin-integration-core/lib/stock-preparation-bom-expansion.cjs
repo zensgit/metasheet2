@@ -480,6 +480,7 @@ const PLM_STOCK_PREPARATION_BOM_READ_PLAN = Object.freeze({
     materialField: 'Material',
     versionField: 'SysVer',
     // specField / createTimeField are DECLARED-BUT-UNDEFAULTED on purpose.
+    // designUnitField is likewise optional and must name the unit of the BOM quantity.
     //
     // 规格 and the material creation time are NOT part of this family's core part roles
     // (source-vendor-presets/dn-pdm-family.preset.json coreTables.part.roles declares exactly
@@ -528,9 +529,14 @@ function normalizeStockPreparationBomReadPlan(input = PLM_STOCK_PREPARATION_BOM_
     pathInfo: normalizeObjectFields(plan.pathInfo, 'readPlan.pathInfo', ['object', 'idField']),
     orderHead: normalizeObjectFields(plan.orderHead, 'readPlan.orderHead', ['object', 'idField', 'pathIdField']),
     orderDetail: normalizeObjectFields(plan.orderDetail, 'readPlan.orderDetail', ['object', 'orderIdField', 'componentIdField', 'quantityField'], ['sortField']),
-    part: normalizeObjectFields(plan.part, 'readPlan.part', ['object', 'idField'], ['codeField', 'nameField', 'materialField', 'versionField', 'specField', 'createTimeField']),
+    part: normalizeObjectFields(plan.part, 'readPlan.part', ['object', 'idField'], ['codeField', 'nameField', 'materialField', 'versionField', 'specField',
+      'createTimeField', 'designUnitField']),
     bomHead: normalizeObjectFields(plan.bomHead, 'readPlan.bomHead', ['object', 'parentPartField', 'bomIdField'], ['versionField', 'activeField']),
     bomDetail: normalizeObjectFields(plan.bomDetail, 'readPlan.bomDetail', ['object', 'bomParentField', 'componentIdField', 'quantityField'], ['sortField', 'relationshipIdField', 'relationshipConfigField']),
+  }
+  const { designUnitField, object: _partObject, ...partRoleFields } = out.part
+  if (designUnitField && Object.values(partRoleFields).some(field => field.toLowerCase() === designUnitField.toLowerCase())) {
+    throw new StockPreparationBomExpansionError('the BOM quantity unit requires its own source column', { field: 'readPlan.part.designUnitField' })
   }
   const detail = out.bomDetail
   if (detail.relationshipIdField || detail.relationshipConfigField) {
@@ -2017,6 +2023,9 @@ function createRow({ projectNo, parentSourceId, pathTokens, depth, partRow, rawQ
   }
   const createTime = readField(partRow, 'Createtime')
   if (!isBlank(createTime)) row.createTime = createTime
+  const designUnit = readField(partRow, 'DesignUnit')
+  if (typeof designUnit === 'string' && designUnit !== '' && designUnit.trim() === designUnit
+    && !/[\u0000-\u001f\u007f]/.test(designUnit)) row.designUnit = designUnit
   if (!isBlank(sortLine)) row.sortLine = sortLine
   if (isPlainObject(extValues)) {
     for (const [fieldId, value] of Object.entries(extValues)) {
@@ -2041,6 +2050,7 @@ function rowFromPart(plan, { projectNo, parentSourceId, pathTokens, depth, partR
     SysVer: plan.part.versionField ? readField(partRow, plan.part.versionField) : undefined,
     Spec: plan.part.specField ? readField(partRow, plan.part.specField) : undefined,
     Createtime: plan.part.createTimeField ? readField(partRow, plan.part.createTimeField) : undefined,
+    DesignUnit: plan.part.designUnitField ? readField(partRow, plan.part.designUnitField) : undefined,
   }
   // The mapping reads the RAW source row, not `normalizedPart`: the canonical
   // declared keys are the only ones the read plan knows about, and the whole
@@ -3399,6 +3409,8 @@ module.exports = {
   normalizeReadConcurrency,
   StockPreparationBomExpansionError,
   normalizeStockPreparationBomReadPlan,
+  // The one rule for "is this the record that was asked for", shared with the project source check.
+  matchesByField,
   // PUBLIC because the根选择 rules are DEPLOY CONFIG, not an internal: the action-config normalizer
   // validates `action.rootSelection` through THIS function at config time, so a config can only say
   // what the expander can mean (and a typo is refused where an operator sees it, not at read time).

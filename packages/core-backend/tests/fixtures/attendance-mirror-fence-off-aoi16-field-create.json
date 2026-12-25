@@ -1,0 +1,900 @@
+{
+  "field-create:auto-number-order:derived": {
+    "result": {
+      "body": "{\"ok\":true,\"data\":{\"field\":{\"id\":\"fld_<uuid#1>\",\"name\":\"Created number\",\"type\":\"autoNumber\",\"order\":1,\"property\":{\"prefix\":\"\",\"digits\":0,\"start\":1,\"startAt\":1,\"readOnly\":true}}}}",
+      "contentType": "application/json; charset=utf-8",
+      "status": 201
+    },
+    "statements": [
+      {
+        "params": [
+          "sht_aoi16_source_derived"
+        ],
+        "sql": "SELECT deleted_at FROM meta_sheets WHERE id = $1",
+        "tx": false
+      },
+      {
+        "params": [
+          "u_aoi16_admin",
+          [
+            "sht_aoi16_source_derived"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )",
+        "tx": false
+      },
+      {
+        "params": [
+          "sht_aoi16_source_derived"
+        ],
+        "sql": "SELECT id, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY id FOR NO KEY UPDATE",
+        "tx": true
+      },
+      {
+        "params": [
+          "sht_aoi16_source_derived",
+          1
+        ],
+        "sql": "UPDATE meta_fields SET \"order\" = \"order\" + 1 WHERE sheet_id = $1 AND \"order\" >= $2 RETURNING id, \"order\"",
+        "tx": true
+      },
+      {
+        "params": [
+          "fld_<uuid#1>",
+          "sht_aoi16_source_derived",
+          "Created number",
+          "autoNumber",
+          "{\"prefix\":\"\",\"digits\":0,\"start\":1,\"startAt\":1,\"readOnly\":true}",
+          1
+        ],
+        "sql": "INSERT INTO meta_fields (id, sheet_id, name, type, property, \"order\") VALUES ($1, $2, $3, $4, $5::jsonb, $6) RETURNING id, name, type, property, \"order\"",
+        "tx": true
+      },
+      {
+        "params": [
+          "meta:auto-number:sheet:sht_aoi16_source_derived"
+        ],
+        "sql": "SELECT pg_advisory_xact_lock(hashtext($1))",
+        "tx": true
+      },
+      {
+        "params": [
+          "meta:auto-number:sht_aoi16_source_derived:fld_<uuid#1>"
+        ],
+        "sql": "SELECT pg_advisory_xact_lock(hashtext($1))",
+        "tx": true
+      },
+      {
+        "params": [
+          "fld_<uuid#1>",
+          1,
+          "sht_aoi16_source_derived",
+          false
+        ],
+        "sql": "UPDATE meta_records mr SET data = jsonb_set( COALESCE(mr.data, '{}'::jsonb), ARRAY[$1]::text[], to_jsonb(numbered.value::integer), true ) FROM ( SELECT id, ($2::integer + (ROW_NUMBER() OVER (ORDER BY created_at ASC, id ASC))::integer - 1) AS value FROM meta_records WHERE sheet_id = $3 AND ($4::boolean OR NOT (data ? $1)) ) numbered WHERE mr.id = numbered.id AND mr.sheet_id = $3 RETURNING numbered.value",
+        "tx": true
+      },
+      {
+        "params": [
+          "fld_<uuid#1>",
+          "sht_aoi16_source_derived",
+          1
+        ],
+        "sql": "INSERT INTO meta_field_auto_number_sequences (field_id, sheet_id, next_value) VALUES ($1, $2, $3) ON CONFLICT (field_id) DO UPDATE SET next_value = GREATEST(meta_field_auto_number_sequences.next_value, EXCLUDED.next_value), updated_at = now()",
+        "tx": true
+      },
+      {
+        "params": [
+          "<uuid#2>",
+          "sht_aoi16_source_derived",
+          "field",
+          "fld_<uuid#1>",
+          "create",
+          "null",
+          "{\"name\":\"Created number\",\"type\":\"autoNumber\",\"property\":{\"prefix\":\"\",\"digits\":0,\"start\":1,\"startAt\":1,\"readOnly\":true},\"order\":1}",
+          [
+            "name",
+            "type",
+            "property",
+            "order"
+          ],
+          "<uuid#3>",
+          "u_aoi16_admin",
+          "mutation",
+          null
+        ],
+        "sql": "INSERT INTO meta_config_revisions (id, sheet_id, entity_type, entity_id, action, before, after, changed_keys, batch_id, actor_id, source, restored_from_id) VALUES ($1::uuid, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8::text[], $9, $10, $11, $12)",
+        "tx": true
+      },
+      {
+        "params": [
+          "fld_<uuid#1>"
+        ],
+        "sql": "SELECT id, name, type, property, \"order\" FROM meta_fields WHERE id = $1",
+        "tx": false
+      }
+    ]
+  },
+  "field-create:auto-number-order:plain": {
+    "result": {
+      "body": "{\"ok\":true,\"data\":{\"field\":{\"id\":\"fld_<uuid#1>\",\"name\":\"Created number\",\"type\":\"autoNumber\",\"order\":1,\"property\":{\"prefix\":\"\",\"digits\":0,\"start\":1,\"startAt\":1,\"readOnly\":true}}}}",
+      "contentType": "application/json; charset=utf-8",
+      "status": 201
+    },
+    "statements": [
+      {
+        "params": [
+          "sht_aoi16_source_plain"
+        ],
+        "sql": "SELECT deleted_at FROM meta_sheets WHERE id = $1",
+        "tx": false
+      },
+      {
+        "params": [
+          "u_aoi16_admin",
+          [
+            "sht_aoi16_source_plain"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )",
+        "tx": false
+      },
+      {
+        "params": [
+          "sht_aoi16_source_plain"
+        ],
+        "sql": "SELECT id, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY id FOR NO KEY UPDATE",
+        "tx": true
+      },
+      {
+        "params": [
+          "sht_aoi16_source_plain",
+          1
+        ],
+        "sql": "UPDATE meta_fields SET \"order\" = \"order\" + 1 WHERE sheet_id = $1 AND \"order\" >= $2 RETURNING id, \"order\"",
+        "tx": true
+      },
+      {
+        "params": [
+          "fld_<uuid#1>",
+          "sht_aoi16_source_plain",
+          "Created number",
+          "autoNumber",
+          "{\"prefix\":\"\",\"digits\":0,\"start\":1,\"startAt\":1,\"readOnly\":true}",
+          1
+        ],
+        "sql": "INSERT INTO meta_fields (id, sheet_id, name, type, property, \"order\") VALUES ($1, $2, $3, $4, $5::jsonb, $6) RETURNING id, name, type, property, \"order\"",
+        "tx": true
+      },
+      {
+        "params": [
+          "meta:auto-number:sheet:sht_aoi16_source_plain"
+        ],
+        "sql": "SELECT pg_advisory_xact_lock(hashtext($1))",
+        "tx": true
+      },
+      {
+        "params": [
+          "meta:auto-number:sht_aoi16_source_plain:fld_<uuid#1>"
+        ],
+        "sql": "SELECT pg_advisory_xact_lock(hashtext($1))",
+        "tx": true
+      },
+      {
+        "params": [
+          "fld_<uuid#1>",
+          1,
+          "sht_aoi16_source_plain",
+          false
+        ],
+        "sql": "UPDATE meta_records mr SET data = jsonb_set( COALESCE(mr.data, '{}'::jsonb), ARRAY[$1]::text[], to_jsonb(numbered.value::integer), true ) FROM ( SELECT id, ($2::integer + (ROW_NUMBER() OVER (ORDER BY created_at ASC, id ASC))::integer - 1) AS value FROM meta_records WHERE sheet_id = $3 AND ($4::boolean OR NOT (data ? $1)) ) numbered WHERE mr.id = numbered.id AND mr.sheet_id = $3 RETURNING numbered.value",
+        "tx": true
+      },
+      {
+        "params": [
+          "fld_<uuid#1>",
+          "sht_aoi16_source_plain",
+          1
+        ],
+        "sql": "INSERT INTO meta_field_auto_number_sequences (field_id, sheet_id, next_value) VALUES ($1, $2, $3) ON CONFLICT (field_id) DO UPDATE SET next_value = GREATEST(meta_field_auto_number_sequences.next_value, EXCLUDED.next_value), updated_at = now()",
+        "tx": true
+      },
+      {
+        "params": [
+          "<uuid#2>",
+          "sht_aoi16_source_plain",
+          "field",
+          "fld_<uuid#1>",
+          "create",
+          "null",
+          "{\"name\":\"Created number\",\"type\":\"autoNumber\",\"property\":{\"prefix\":\"\",\"digits\":0,\"start\":1,\"startAt\":1,\"readOnly\":true},\"order\":1}",
+          [
+            "name",
+            "type",
+            "property",
+            "order"
+          ],
+          "<uuid#3>",
+          "u_aoi16_admin",
+          "mutation",
+          null
+        ],
+        "sql": "INSERT INTO meta_config_revisions (id, sheet_id, entity_type, entity_id, action, before, after, changed_keys, batch_id, actor_id, source, restored_from_id) VALUES ($1::uuid, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8::text[], $9, $10, $11, $12)",
+        "tx": true
+      },
+      {
+        "params": [
+          "fld_<uuid#1>"
+        ],
+        "sql": "SELECT id, name, type, property, \"order\" FROM meta_fields WHERE id = $1",
+        "tx": false
+      }
+    ]
+  },
+  "field-create:auto-number:derived": {
+    "result": {
+      "body": "{\"ok\":true,\"data\":{\"field\":{\"id\":\"fld_<uuid#1>\",\"name\":\"Created number\",\"type\":\"autoNumber\",\"order\":9,\"property\":{\"prefix\":\"\",\"digits\":0,\"start\":1,\"startAt\":1,\"readOnly\":true}}}}",
+      "contentType": "application/json; charset=utf-8",
+      "status": 201
+    },
+    "statements": [
+      {
+        "params": [
+          "sht_aoi16_source_derived"
+        ],
+        "sql": "SELECT deleted_at FROM meta_sheets WHERE id = $1",
+        "tx": false
+      },
+      {
+        "params": [
+          "u_aoi16_admin",
+          [
+            "sht_aoi16_source_derived"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )",
+        "tx": false
+      },
+      {
+        "params": [
+          "sht_aoi16_source_derived"
+        ],
+        "sql": "SELECT COALESCE(MAX(\"order\"), -1) AS max_order FROM meta_fields WHERE sheet_id = $1",
+        "tx": true
+      },
+      {
+        "params": [
+          "fld_<uuid#1>",
+          "sht_aoi16_source_derived",
+          "Created number",
+          "autoNumber",
+          "{\"prefix\":\"\",\"digits\":0,\"start\":1,\"startAt\":1,\"readOnly\":true}",
+          9
+        ],
+        "sql": "INSERT INTO meta_fields (id, sheet_id, name, type, property, \"order\") VALUES ($1, $2, $3, $4, $5::jsonb, $6) RETURNING id, name, type, property, \"order\"",
+        "tx": true
+      },
+      {
+        "params": [
+          "meta:auto-number:sheet:sht_aoi16_source_derived"
+        ],
+        "sql": "SELECT pg_advisory_xact_lock(hashtext($1))",
+        "tx": true
+      },
+      {
+        "params": [
+          "meta:auto-number:sht_aoi16_source_derived:fld_<uuid#1>"
+        ],
+        "sql": "SELECT pg_advisory_xact_lock(hashtext($1))",
+        "tx": true
+      },
+      {
+        "params": [
+          "fld_<uuid#1>",
+          1,
+          "sht_aoi16_source_derived",
+          false
+        ],
+        "sql": "UPDATE meta_records mr SET data = jsonb_set( COALESCE(mr.data, '{}'::jsonb), ARRAY[$1]::text[], to_jsonb(numbered.value::integer), true ) FROM ( SELECT id, ($2::integer + (ROW_NUMBER() OVER (ORDER BY created_at ASC, id ASC))::integer - 1) AS value FROM meta_records WHERE sheet_id = $3 AND ($4::boolean OR NOT (data ? $1)) ) numbered WHERE mr.id = numbered.id AND mr.sheet_id = $3 RETURNING numbered.value",
+        "tx": true
+      },
+      {
+        "params": [
+          "fld_<uuid#1>",
+          "sht_aoi16_source_derived",
+          1
+        ],
+        "sql": "INSERT INTO meta_field_auto_number_sequences (field_id, sheet_id, next_value) VALUES ($1, $2, $3) ON CONFLICT (field_id) DO UPDATE SET next_value = GREATEST(meta_field_auto_number_sequences.next_value, EXCLUDED.next_value), updated_at = now()",
+        "tx": true
+      },
+      {
+        "params": [
+          "<uuid#2>",
+          "sht_aoi16_source_derived",
+          "field",
+          "fld_<uuid#1>",
+          "create",
+          "null",
+          "{\"name\":\"Created number\",\"type\":\"autoNumber\",\"property\":{\"prefix\":\"\",\"digits\":0,\"start\":1,\"startAt\":1,\"readOnly\":true},\"order\":9}",
+          [
+            "name",
+            "type",
+            "property",
+            "order"
+          ],
+          "<uuid#3>",
+          "u_aoi16_admin",
+          "mutation",
+          null
+        ],
+        "sql": "INSERT INTO meta_config_revisions (id, sheet_id, entity_type, entity_id, action, before, after, changed_keys, batch_id, actor_id, source, restored_from_id) VALUES ($1::uuid, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8::text[], $9, $10, $11, $12)",
+        "tx": true
+      },
+      {
+        "params": [
+          "fld_<uuid#1>"
+        ],
+        "sql": "SELECT id, name, type, property, \"order\" FROM meta_fields WHERE id = $1",
+        "tx": false
+      }
+    ]
+  },
+  "field-create:auto-number:plain": {
+    "result": {
+      "body": "{\"ok\":true,\"data\":{\"field\":{\"id\":\"fld_<uuid#1>\",\"name\":\"Created number\",\"type\":\"autoNumber\",\"order\":9,\"property\":{\"prefix\":\"\",\"digits\":0,\"start\":1,\"startAt\":1,\"readOnly\":true}}}}",
+      "contentType": "application/json; charset=utf-8",
+      "status": 201
+    },
+    "statements": [
+      {
+        "params": [
+          "sht_aoi16_source_plain"
+        ],
+        "sql": "SELECT deleted_at FROM meta_sheets WHERE id = $1",
+        "tx": false
+      },
+      {
+        "params": [
+          "u_aoi16_admin",
+          [
+            "sht_aoi16_source_plain"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )",
+        "tx": false
+      },
+      {
+        "params": [
+          "sht_aoi16_source_plain"
+        ],
+        "sql": "SELECT COALESCE(MAX(\"order\"), -1) AS max_order FROM meta_fields WHERE sheet_id = $1",
+        "tx": true
+      },
+      {
+        "params": [
+          "fld_<uuid#1>",
+          "sht_aoi16_source_plain",
+          "Created number",
+          "autoNumber",
+          "{\"prefix\":\"\",\"digits\":0,\"start\":1,\"startAt\":1,\"readOnly\":true}",
+          9
+        ],
+        "sql": "INSERT INTO meta_fields (id, sheet_id, name, type, property, \"order\") VALUES ($1, $2, $3, $4, $5::jsonb, $6) RETURNING id, name, type, property, \"order\"",
+        "tx": true
+      },
+      {
+        "params": [
+          "meta:auto-number:sheet:sht_aoi16_source_plain"
+        ],
+        "sql": "SELECT pg_advisory_xact_lock(hashtext($1))",
+        "tx": true
+      },
+      {
+        "params": [
+          "meta:auto-number:sht_aoi16_source_plain:fld_<uuid#1>"
+        ],
+        "sql": "SELECT pg_advisory_xact_lock(hashtext($1))",
+        "tx": true
+      },
+      {
+        "params": [
+          "fld_<uuid#1>",
+          1,
+          "sht_aoi16_source_plain",
+          false
+        ],
+        "sql": "UPDATE meta_records mr SET data = jsonb_set( COALESCE(mr.data, '{}'::jsonb), ARRAY[$1]::text[], to_jsonb(numbered.value::integer), true ) FROM ( SELECT id, ($2::integer + (ROW_NUMBER() OVER (ORDER BY created_at ASC, id ASC))::integer - 1) AS value FROM meta_records WHERE sheet_id = $3 AND ($4::boolean OR NOT (data ? $1)) ) numbered WHERE mr.id = numbered.id AND mr.sheet_id = $3 RETURNING numbered.value",
+        "tx": true
+      },
+      {
+        "params": [
+          "fld_<uuid#1>",
+          "sht_aoi16_source_plain",
+          1
+        ],
+        "sql": "INSERT INTO meta_field_auto_number_sequences (field_id, sheet_id, next_value) VALUES ($1, $2, $3) ON CONFLICT (field_id) DO UPDATE SET next_value = GREATEST(meta_field_auto_number_sequences.next_value, EXCLUDED.next_value), updated_at = now()",
+        "tx": true
+      },
+      {
+        "params": [
+          "<uuid#2>",
+          "sht_aoi16_source_plain",
+          "field",
+          "fld_<uuid#1>",
+          "create",
+          "null",
+          "{\"name\":\"Created number\",\"type\":\"autoNumber\",\"property\":{\"prefix\":\"\",\"digits\":0,\"start\":1,\"startAt\":1,\"readOnly\":true},\"order\":9}",
+          [
+            "name",
+            "type",
+            "property",
+            "order"
+          ],
+          "<uuid#3>",
+          "u_aoi16_admin",
+          "mutation",
+          null
+        ],
+        "sql": "INSERT INTO meta_config_revisions (id, sheet_id, entity_type, entity_id, action, before, after, changed_keys, batch_id, actor_id, source, restored_from_id) VALUES ($1::uuid, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8::text[], $9, $10, $11, $12)",
+        "tx": true
+      },
+      {
+        "params": [
+          "fld_<uuid#1>"
+        ],
+        "sql": "SELECT id, name, type, property, \"order\" FROM meta_fields WHERE id = $1",
+        "tx": false
+      }
+    ]
+  },
+  "field-create:dropped-id:derived": {
+    "result": {
+      "body": "{\"ok\":true,\"data\":{\"field\":{\"id\":\"fld_aoi16_formula\",\"name\":\"Formula again\",\"type\":\"string\",\"order\":9,\"property\":{}}}}",
+      "contentType": "application/json; charset=utf-8",
+      "status": 201
+    },
+    "statements": [
+      {
+        "params": [
+          "sht_aoi16_source_derived"
+        ],
+        "sql": "SELECT deleted_at FROM meta_sheets WHERE id = $1",
+        "tx": false
+      },
+      {
+        "params": [
+          "u_aoi16_admin",
+          [
+            "sht_aoi16_source_derived"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )",
+        "tx": false
+      },
+      {
+        "params": [
+          "sht_aoi16_source_derived"
+        ],
+        "sql": "SELECT COALESCE(MAX(\"order\"), -1) AS max_order FROM meta_fields WHERE sheet_id = $1",
+        "tx": true
+      },
+      {
+        "params": [
+          "fld_aoi16_formula",
+          "sht_aoi16_source_derived",
+          "Formula again",
+          "string",
+          "{}",
+          9
+        ],
+        "sql": "INSERT INTO meta_fields (id, sheet_id, name, type, property, \"order\") VALUES ($1, $2, $3, $4, $5::jsonb, $6) RETURNING id, name, type, property, \"order\"",
+        "tx": true
+      },
+      {
+        "params": [
+          "<uuid#1>",
+          "sht_aoi16_source_derived",
+          "field",
+          "fld_aoi16_formula",
+          "create",
+          "null",
+          "{\"name\":\"Formula again\",\"type\":\"string\",\"property\":{},\"order\":9}",
+          [
+            "name",
+            "type",
+            "property",
+            "order"
+          ],
+          "<uuid#2>",
+          "u_aoi16_admin",
+          "mutation",
+          null
+        ],
+        "sql": "INSERT INTO meta_config_revisions (id, sheet_id, entity_type, entity_id, action, before, after, changed_keys, batch_id, actor_id, source, restored_from_id) VALUES ($1::uuid, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8::text[], $9, $10, $11, $12)",
+        "tx": true
+      },
+      {
+        "params": [
+          "fld_aoi16_formula"
+        ],
+        "sql": "SELECT id, name, type, property, \"order\" FROM meta_fields WHERE id = $1",
+        "tx": false
+      }
+    ]
+  },
+  "field-create:dropped-id:plain": {
+    "result": {
+      "body": "{\"ok\":true,\"data\":{\"field\":{\"id\":\"fld_aoi16_formula\",\"name\":\"Formula again\",\"type\":\"string\",\"order\":9,\"property\":{}}}}",
+      "contentType": "application/json; charset=utf-8",
+      "status": 201
+    },
+    "statements": [
+      {
+        "params": [
+          "sht_aoi16_source_plain"
+        ],
+        "sql": "SELECT deleted_at FROM meta_sheets WHERE id = $1",
+        "tx": false
+      },
+      {
+        "params": [
+          "u_aoi16_admin",
+          [
+            "sht_aoi16_source_plain"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )",
+        "tx": false
+      },
+      {
+        "params": [
+          "sht_aoi16_source_plain"
+        ],
+        "sql": "SELECT COALESCE(MAX(\"order\"), -1) AS max_order FROM meta_fields WHERE sheet_id = $1",
+        "tx": true
+      },
+      {
+        "params": [
+          "fld_aoi16_formula",
+          "sht_aoi16_source_plain",
+          "Formula again",
+          "string",
+          "{}",
+          9
+        ],
+        "sql": "INSERT INTO meta_fields (id, sheet_id, name, type, property, \"order\") VALUES ($1, $2, $3, $4, $5::jsonb, $6) RETURNING id, name, type, property, \"order\"",
+        "tx": true
+      },
+      {
+        "params": [
+          "<uuid#1>",
+          "sht_aoi16_source_plain",
+          "field",
+          "fld_aoi16_formula",
+          "create",
+          "null",
+          "{\"name\":\"Formula again\",\"type\":\"string\",\"property\":{},\"order\":9}",
+          [
+            "name",
+            "type",
+            "property",
+            "order"
+          ],
+          "<uuid#2>",
+          "u_aoi16_admin",
+          "mutation",
+          null
+        ],
+        "sql": "INSERT INTO meta_config_revisions (id, sheet_id, entity_type, entity_id, action, before, after, changed_keys, batch_id, actor_id, source, restored_from_id) VALUES ($1::uuid, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8::text[], $9, $10, $11, $12)",
+        "tx": true
+      },
+      {
+        "params": [
+          "fld_aoi16_formula"
+        ],
+        "sql": "SELECT id, name, type, property, \"order\" FROM meta_fields WHERE id = $1",
+        "tx": false
+      }
+    ]
+  },
+  "field-create:generated-id:derived": {
+    "result": {
+      "body": "{\"ok\":true,\"data\":{\"field\":{\"id\":\"fld_<uuid#1>\",\"name\":\"Created text\",\"type\":\"string\",\"order\":9,\"property\":{}}}}",
+      "contentType": "application/json; charset=utf-8",
+      "status": 201
+    },
+    "statements": [
+      {
+        "params": [
+          "sht_aoi16_source_derived"
+        ],
+        "sql": "SELECT deleted_at FROM meta_sheets WHERE id = $1",
+        "tx": false
+      },
+      {
+        "params": [
+          "u_aoi16_admin",
+          [
+            "sht_aoi16_source_derived"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )",
+        "tx": false
+      },
+      {
+        "params": [
+          "sht_aoi16_source_derived"
+        ],
+        "sql": "SELECT COALESCE(MAX(\"order\"), -1) AS max_order FROM meta_fields WHERE sheet_id = $1",
+        "tx": true
+      },
+      {
+        "params": [
+          "fld_<uuid#1>",
+          "sht_aoi16_source_derived",
+          "Created text",
+          "string",
+          "{}",
+          9
+        ],
+        "sql": "INSERT INTO meta_fields (id, sheet_id, name, type, property, \"order\") VALUES ($1, $2, $3, $4, $5::jsonb, $6) RETURNING id, name, type, property, \"order\"",
+        "tx": true
+      },
+      {
+        "params": [
+          "<uuid#2>",
+          "sht_aoi16_source_derived",
+          "field",
+          "fld_<uuid#1>",
+          "create",
+          "null",
+          "{\"name\":\"Created text\",\"type\":\"string\",\"property\":{},\"order\":9}",
+          [
+            "name",
+            "type",
+            "property",
+            "order"
+          ],
+          "<uuid#3>",
+          "u_aoi16_admin",
+          "mutation",
+          null
+        ],
+        "sql": "INSERT INTO meta_config_revisions (id, sheet_id, entity_type, entity_id, action, before, after, changed_keys, batch_id, actor_id, source, restored_from_id) VALUES ($1::uuid, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8::text[], $9, $10, $11, $12)",
+        "tx": true
+      },
+      {
+        "params": [
+          "fld_<uuid#1>"
+        ],
+        "sql": "SELECT id, name, type, property, \"order\" FROM meta_fields WHERE id = $1",
+        "tx": false
+      }
+    ]
+  },
+  "field-create:generated-id:plain": {
+    "result": {
+      "body": "{\"ok\":true,\"data\":{\"field\":{\"id\":\"fld_<uuid#1>\",\"name\":\"Created text\",\"type\":\"string\",\"order\":9,\"property\":{}}}}",
+      "contentType": "application/json; charset=utf-8",
+      "status": 201
+    },
+    "statements": [
+      {
+        "params": [
+          "sht_aoi16_source_plain"
+        ],
+        "sql": "SELECT deleted_at FROM meta_sheets WHERE id = $1",
+        "tx": false
+      },
+      {
+        "params": [
+          "u_aoi16_admin",
+          [
+            "sht_aoi16_source_plain"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )",
+        "tx": false
+      },
+      {
+        "params": [
+          "sht_aoi16_source_plain"
+        ],
+        "sql": "SELECT COALESCE(MAX(\"order\"), -1) AS max_order FROM meta_fields WHERE sheet_id = $1",
+        "tx": true
+      },
+      {
+        "params": [
+          "fld_<uuid#1>",
+          "sht_aoi16_source_plain",
+          "Created text",
+          "string",
+          "{}",
+          9
+        ],
+        "sql": "INSERT INTO meta_fields (id, sheet_id, name, type, property, \"order\") VALUES ($1, $2, $3, $4, $5::jsonb, $6) RETURNING id, name, type, property, \"order\"",
+        "tx": true
+      },
+      {
+        "params": [
+          "<uuid#2>",
+          "sht_aoi16_source_plain",
+          "field",
+          "fld_<uuid#1>",
+          "create",
+          "null",
+          "{\"name\":\"Created text\",\"type\":\"string\",\"property\":{},\"order\":9}",
+          [
+            "name",
+            "type",
+            "property",
+            "order"
+          ],
+          "<uuid#3>",
+          "u_aoi16_admin",
+          "mutation",
+          null
+        ],
+        "sql": "INSERT INTO meta_config_revisions (id, sheet_id, entity_type, entity_id, action, before, after, changed_keys, batch_id, actor_id, source, restored_from_id) VALUES ($1::uuid, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8::text[], $9, $10, $11, $12)",
+        "tx": true
+      },
+      {
+        "params": [
+          "fld_<uuid#1>"
+        ],
+        "sql": "SELECT id, name, type, property, \"order\" FROM meta_fields WHERE id = $1",
+        "tx": false
+      }
+    ]
+  },
+  "field-create:new-id:derived": {
+    "result": {
+      "body": "{\"ok\":true,\"data\":{\"field\":{\"id\":\"fld_aoi16_created\",\"name\":\"Created text\",\"type\":\"string\",\"order\":9,\"property\":{}}}}",
+      "contentType": "application/json; charset=utf-8",
+      "status": 201
+    },
+    "statements": [
+      {
+        "params": [
+          "sht_aoi16_source_derived"
+        ],
+        "sql": "SELECT deleted_at FROM meta_sheets WHERE id = $1",
+        "tx": false
+      },
+      {
+        "params": [
+          "u_aoi16_admin",
+          [
+            "sht_aoi16_source_derived"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )",
+        "tx": false
+      },
+      {
+        "params": [
+          "sht_aoi16_source_derived"
+        ],
+        "sql": "SELECT COALESCE(MAX(\"order\"), -1) AS max_order FROM meta_fields WHERE sheet_id = $1",
+        "tx": true
+      },
+      {
+        "params": [
+          "fld_aoi16_created",
+          "sht_aoi16_source_derived",
+          "Created text",
+          "string",
+          "{}",
+          9
+        ],
+        "sql": "INSERT INTO meta_fields (id, sheet_id, name, type, property, \"order\") VALUES ($1, $2, $3, $4, $5::jsonb, $6) RETURNING id, name, type, property, \"order\"",
+        "tx": true
+      },
+      {
+        "params": [
+          "<uuid#1>",
+          "sht_aoi16_source_derived",
+          "field",
+          "fld_aoi16_created",
+          "create",
+          "null",
+          "{\"name\":\"Created text\",\"type\":\"string\",\"property\":{},\"order\":9}",
+          [
+            "name",
+            "type",
+            "property",
+            "order"
+          ],
+          "<uuid#2>",
+          "u_aoi16_admin",
+          "mutation",
+          null
+        ],
+        "sql": "INSERT INTO meta_config_revisions (id, sheet_id, entity_type, entity_id, action, before, after, changed_keys, batch_id, actor_id, source, restored_from_id) VALUES ($1::uuid, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8::text[], $9, $10, $11, $12)",
+        "tx": true
+      },
+      {
+        "params": [
+          "fld_aoi16_created"
+        ],
+        "sql": "SELECT id, name, type, property, \"order\" FROM meta_fields WHERE id = $1",
+        "tx": false
+      }
+    ]
+  },
+  "field-create:new-id:plain": {
+    "result": {
+      "body": "{\"ok\":true,\"data\":{\"field\":{\"id\":\"fld_aoi16_created\",\"name\":\"Created text\",\"type\":\"string\",\"order\":9,\"property\":{}}}}",
+      "contentType": "application/json; charset=utf-8",
+      "status": 201
+    },
+    "statements": [
+      {
+        "params": [
+          "sht_aoi16_source_plain"
+        ],
+        "sql": "SELECT deleted_at FROM meta_sheets WHERE id = $1",
+        "tx": false
+      },
+      {
+        "params": [
+          "u_aoi16_admin",
+          [
+            "sht_aoi16_source_plain"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )",
+        "tx": false
+      },
+      {
+        "params": [
+          "sht_aoi16_source_plain"
+        ],
+        "sql": "SELECT COALESCE(MAX(\"order\"), -1) AS max_order FROM meta_fields WHERE sheet_id = $1",
+        "tx": true
+      },
+      {
+        "params": [
+          "fld_aoi16_created",
+          "sht_aoi16_source_plain",
+          "Created text",
+          "string",
+          "{}",
+          9
+        ],
+        "sql": "INSERT INTO meta_fields (id, sheet_id, name, type, property, \"order\") VALUES ($1, $2, $3, $4, $5::jsonb, $6) RETURNING id, name, type, property, \"order\"",
+        "tx": true
+      },
+      {
+        "params": [
+          "<uuid#1>",
+          "sht_aoi16_source_plain",
+          "field",
+          "fld_aoi16_created",
+          "create",
+          "null",
+          "{\"name\":\"Created text\",\"type\":\"string\",\"property\":{},\"order\":9}",
+          [
+            "name",
+            "type",
+            "property",
+            "order"
+          ],
+          "<uuid#2>",
+          "u_aoi16_admin",
+          "mutation",
+          null
+        ],
+        "sql": "INSERT INTO meta_config_revisions (id, sheet_id, entity_type, entity_id, action, before, after, changed_keys, batch_id, actor_id, source, restored_from_id) VALUES ($1::uuid, $2, $3, $4, $5, $6::jsonb, $7::jsonb, $8::text[], $9, $10, $11, $12)",
+        "tx": true
+      },
+      {
+        "params": [
+          "fld_aoi16_created"
+        ],
+        "sql": "SELECT id, name, type, property, \"order\" FROM meta_fields WHERE id = $1",
+        "tx": false
+      }
+    ]
+  }
+}

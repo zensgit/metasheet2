@@ -35,7 +35,8 @@
       class="meta-field-header__pin"
       :class="{ 'meta-field-header__pin--on': frozen }"
       :aria-label="pinLabel"
-      :title="pinLabel"
+      :title="freezeLockedHint || pinLabel"
+      :disabled="!!freezeLockedHint"
       @click.stop="emit('toggle-freeze')"
       @mousedown.stop
     >&#x1F4CC;</button>
@@ -70,6 +71,8 @@ const props = defineProps<{
   width?: number
   frozen?: boolean
   frozenLeft?: number | null
+  // Non-empty ⇒ the pin is disabled with this reason (the view's shared settings are read-only for this member).
+  freezeLockedHint?: string | null
 }>()
 
 const emit = defineEmits<{
@@ -137,16 +140,31 @@ const headerStyle = computed(() => {
   return style
 })
 
+const MIN_WIDTH = 60, MAX_WIDTH = 600, DEFAULT_WIDTH = 160
+
 function onResizeStart(e: MouseEvent) {
   const startX = e.clientX
-  const startWidth = props.width ?? 160
-  function onMouseMove(ev: MouseEvent) {
-    const w = Math.max(60, Math.min(600, startWidth + ev.clientX - startX))
-    emit('resize', props.field.id, w)
-  }
-  function onMouseUp() {
+  const th = (e.currentTarget as HTMLElement).closest('th')
+  // A column that was never resized has no width of its own: the table stretches it to fill the screen, so the drag
+  // starts from what is on screen. A stored width, or a frozen column's default, stays the start: a table whose columns
+  // all have one stretches them too, and storing the stretched number would make the column jump.
+  const startWidth = props.width ?? ((!props.frozen && th?.offsetWidth) || DEFAULT_WIDTH)
+  const max = Math.max(MAX_WIDTH, startWidth)
+  function stop() {
     document.removeEventListener('mousemove', onMouseMove)
     document.removeEventListener('mouseup', onMouseUp)
+  }
+  function onMouseMove(ev: MouseEvent) {
+    // The button was released where the page could not see it (another window): the drag is over.
+    if (!ev.buttons) return stop()
+    emit('resize', props.field.id, Math.max(MIN_WIDTH, Math.min(max, startWidth + ev.clientX - startX)))
+  }
+  function onMouseUp() {
+    stop()
+    // The browser follows the release with a click, on the handle or on the header itself: it is not a sort.
+    const swallow = (click: MouseEvent) => click.stopImmediatePropagation()
+    th?.addEventListener('click', swallow, { capture: true, once: true })
+    setTimeout(() => th?.removeEventListener('click', swallow, true))
   }
   document.addEventListener('mousemove', onMouseMove)
   document.addEventListener('mouseup', onMouseUp)
@@ -174,6 +192,7 @@ function onResizeStart(e: MouseEvent) {
 .meta-field-header:hover .meta-field-header__pin { opacity: 0.4; }
 .meta-field-header__pin:hover { opacity: 0.85; }
 .meta-field-header__pin--on { opacity: 0.9; }
+.meta-field-header__pin:disabled { cursor: not-allowed; }
 .meta-field-header__resize { position: absolute; top: 0; right: -4px; width: 9px; height: 100%; cursor: col-resize; z-index: 2; }
 .meta-field-header__resize:hover { background: #409eff; opacity: 0.5; }
 .meta-field-header__resize::after { content: ''; position: absolute; top: 25%; left: 3px; width: 3px; height: 50%; border-left: 1px solid transparent; border-right: 1px solid transparent; }

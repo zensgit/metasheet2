@@ -20,6 +20,7 @@ import {
   applyContextSheetSchemaWriteGrant,
   applySheetPermissionScope,
   buildRowActionOverrides,
+  canConfigureSharedViewForAccess,
   canReadWithSheetGrant,
   deriveCapabilityOrigin,
   deriveDefaultRowActions,
@@ -413,6 +414,35 @@ describe('permission-service: DB loaders', () => {
       canWrite: false,
       canAdmin: false,
     })
+  })
+
+  // Owner decision 2026-12-24 — the server half of canConfigureSharedView (permission-derivation.ts).
+  it('canConfigureSharedViewForAccess: refuses below the sheet gate and admits the two administrators without a statement', async () => {
+    const { query, calls } = makeQuery([])
+    const member = { userId: 'user_1', isAdminRole: false }
+    expect(await canConfigureSharedViewForAccess(query, 'view_1', member, { canManageViews: false, canManageSheetAccess: true })).toBe(false)
+    expect(await canConfigureSharedViewForAccess(query, 'view_1', { userId: 'user_1', isAdminRole: true }, { canManageViews: true, canManageSheetAccess: false })).toBe(true)
+    expect(await canConfigureSharedViewForAccess(query, 'view_1', member, { canManageViews: true, canManageSheetAccess: true })).toBe(true)
+    expect(calls).toHaveLength(0)
+  })
+
+  it('canConfigureSharedViewForAccess: a member follows its own grant on a view that has grants', async () => {
+    const caps = { canManageViews: true, canManageSheetAccess: false }
+    const member = { userId: 'user_1', isAdminRole: false }
+    const decide = async (rows: Array<{ view_id: string; permissions: string[] }>) =>
+      canConfigureSharedViewForAccess(makeQuery([() => ({ rows })]).query, 'view_1', member, caps)
+    expect(await decide([])).toBe(true) // no grants on the view
+    expect(await decide([{ view_id: 'view_1', permissions: ['read'] }])).toBe(false)
+    expect(await decide([{ view_id: 'view_1', permissions: [] }])).toBe(false) // grants exist, none for this member
+    expect(await decide([{ view_id: 'view_1', permissions: ['write'] }])).toBe(true)
+    expect(await decide([{ view_id: 'view_1', permissions: ['admin'] }])).toBe(true)
+  })
+
+  it('canConfigureSharedViewForAccess: without an actor id it fails closed on a view that has grants', async () => {
+    const caps = { canManageViews: true, canManageSheetAccess: false }
+    const anonymous = { userId: '', isAdminRole: false }
+    expect(await canConfigureSharedViewForAccess(makeQuery([() => ({ rows: [{ '?column?': 1 }] })]).query, 'view_1', anonymous, caps)).toBe(false)
+    expect(await canConfigureSharedViewForAccess(makeQuery([() => ({ rows: [] })]).query, 'view_1', anonymous, caps)).toBe(true)
   })
 
   it('loadFieldPermissionScopeMap applies most-restrictive merge', async () => {

@@ -6,7 +6,7 @@ import { createRequire } from 'node:module'
 
 // 备料分批拉取第一期 step 4 PR-7 — the COMPONENT half (design §13, §17 PR-7 row; plan §8, §9.5 U03-U04).
 //
-//   RQ-RENDER  「拉取待确认」's renderings: 未选项目 / 未启用 / 读取失败 / 无待处理 / holds / refused.
+//   RQ-RENDER  「物料变更确认」's renderings: 未选项目 / 未启用 / 读取失败 / 无待处理 / holds / refused.
 //   RQ-PAGE    the read receipt id rides every later read (更多, 下一页对照); confirm is disabled until EVERY pair page
 //              of the hold was served, plus the history acknowledgement and the typed project number.
 //   RQ-BODY    each body is EXACTLY within the server's closed allow-list (parsed out of the plugin source, so a server
@@ -104,7 +104,7 @@ import {
   STOCK_PREP_WORKBENCH_CAPABILITIES,
   visibleStockPrepControls,
 } from '../src/services/integration/stockPreparation/workbenchAccess'
-import { resetStockPreparationOperatorHomeDirectoryThrottle } from '../src/services/integration/stockPreparation/operatorHomeDirectory'
+import { readStockPreparationOperatorHomeDirectory, resetStockPreparationOperatorHomeDirectoryThrottle } from '../src/services/integration/stockPreparation/operatorHomeDirectory'
 import type { StockPreparationProjectSyncApi } from '../src/services/integration/stockPreparation/projectSync'
 import { notifyAuthPrincipalChange } from '../src/composables/authPrincipal'
 
@@ -201,7 +201,12 @@ interface ServerState {
   /** Answer for the next POST (status + body), else success. */
   postAnswer?: { status: number; body: unknown } | null
   holdsAnswer?: { status: number; body: unknown } | null
+  executions?: (cursor: string | null) => Response | Promise<Response>
+  evidence?: (holdId: string) => Response | Promise<Response>
+  confirmation?: () => Response | Promise<Response>
   requests: Array<{ url: string; method: string; body: Record<string, unknown> | null }>
+  /** The id the next page of holds starts at; none by default. */
+  nextPage?: string
   /** PR-7b (N4): the id the relationship detail route answers (default: the id asked for). */
   detailId?: string
 }
@@ -240,6 +245,15 @@ function refreshRouter(state: ServerState) {
     const body = typeof init.body === 'string' ? JSON.parse(init.body) as Record<string, unknown> : null
     state.requests.push({ url: path, method, body })
     const url = new URL(path, 'https://api.example.test')
+    if (method === 'GET' && url.pathname.endsWith('/operator/projects')) {
+      return json(200, { ok: true, data: { tenantId: SCOPE.tenantId, projects: [], pendingProjectCount: state.holds.length ? 1 : 0 } })
+    }
+    if (method === 'GET' && url.pathname.endsWith('/refresh/executions') && state.executions) {
+      return state.executions(url.searchParams.get('cursor'))
+    }
+    if (method === 'GET' && url.pathname.endsWith('/confirmed-changes') && state.confirmation) {
+      return state.confirmation()
+    }
     if (url.pathname.endsWith('/refresh/holds') && method === 'GET') {
       if (state.holdsAnswer) return json(state.holdsAnswer.status, state.holdsAnswer.body)
       const holdId = url.searchParams.get('holdId')
@@ -260,13 +274,17 @@ function refreshRouter(state: ServerState) {
           refresh: { readable: state.readable, status: state.status, governed: state.governed, counts: { pendingConfirm: state.holds.length, confirmable: 2, openExecutions: 0, pendingReviews: 0, continuations: 1 }, pilot: state.governed === 'pilot' },
           holdSetFingerprint: '9'.repeat(64),
           decisionVersion: 3,
-          page: { holds, next: null, limit: 20, pairLimit: 200 },
+          page: { holds, next: state.nextPage ?? null, limit: 20, pairLimit: 200 },
           readReceipt: state.status === 'not_governed' ? null : receiptOf(state),
         },
       })
     }
     if (url.pathname.includes('/evidence')) {
-      return json(200, { ok: true, data: { holdId: 'hold_syn_cand', kind: 'continuation_candidate', status: 'open', current: { observations: [{ role: 'old_root', componentSourceId: SENTINEL }], completeness: { status: 'complete' } }, history: { status: 'history_unknown' }, next: null } })
+      const id = decodeURIComponent(url.pathname.split('/').at(-2)!)
+      if (state.evidence) return state.evidence(id)
+      const hold = state.holds.find(item => item.id === id)
+      if (!hold) throw new Error('Unknown synthetic hold')
+      return json(200, { ok: true, data: { holdId: hold.id, kind: hold.kind, status: hold.status, current: { observations: [{ role: 'old_root', componentSourceId: SENTINEL }], completeness: { status: 'complete' } }, history: { status: 'history_unknown' }, next: null } })
     }
     if (url.pathname.includes('/continuations/cont_syn_1') && method === 'GET') {
       return json(200, { ok: true, data: { continuation: { id: state.detailId ?? 'cont_syn_1', status: 'needs_reconfirmation', revision: 2, statusReason: 'new_position_removed' }, members: [{ recordId: 'rec_syn_1' }], holds: [] } })
@@ -351,6 +369,13 @@ async function mountView(state: ServerState, projectNo = PROJECT): Promise<HTMLD
   return container!
 }
 
+async function mountReactiveQueue(viewProps: { projectNo: string }, scope = SCOPE): Promise<HTMLDivElement> {
+  app = createApp(defineComponent({ setup: () => () => vh(StockPreparationRefreshQueueView as Component, { scope, projectNo: viewProps.projectNo }) }))
+  app.mount(container!)
+  await flush()
+  return container!
+}
+
 function holdEl(root: HTMLElement, kind: string): HTMLElement {
   const el = root.querySelector(`[data-testid="stock-prep-refresh-hold"][data-hold-kind="${kind}"]`) as HTMLElement | null
   expect(el, `hold ${kind} renders`).not.toBeNull()
@@ -403,13 +428,247 @@ function serverAllowList(name: string): string[] {
 
 // ---------------------------------------------------------------------------
 
-describe('「拉取待确认」 — StockPreparationRefreshQueueView (RQ)', () => {
+describe('pull execution history on the authorized refresh queue', () => {
+  beforeEach(setup)
+  afterEach(teardown)
+  const key = (suffix: string) => 'stock-prep-execution-history-' + suffix
+  const selector = (suffix: string) => `[data-testid="${key(suffix)}"]`
+  const entries = (root: ParentNode) => [...root.querySelectorAll<HTMLElement>(selector('item'))]
+  const record = (id: string, extra: Record<string, unknown> = {}) => ({
+    id, startedAt: ISO, finishedAt: ISO, status: 'succeeded', verifiedAt: null, verifiedResult: null,
+    closedMode: null, written: 1, attemptedWrites: 2, recoverable: false, binding: { changePlanBound: true },
+    ...extra,
+  })
+  const response = (items: unknown[], total = items.length, nextCursor: string | null = null) =>
+    json(200, { ok: true, data: { items, total, nextCursor } })
+  const reads = (state: ServerState) => state.requests.filter(r => r.url.includes('/executions'))
+
+  it('reads the chosen execution’s original changes on demand, separate from the sheet and the live decision', async () => {
+    const state = serverState({
+      executions: () => response([record('exec_b'), record('exec_a', { binding: { changePlanBound: false } })]),
+      confirmation: () => json(200, { ok: true, data: {
+        executionId: 'exec_b', confirmedAt: ISO, planFingerprint: 'e'.repeat(64),
+        recordCursor: 0, recordCount: 1, nextCursor: null,
+        records: [{ key: '导向滑块', fields: {
+          totalQuantity: { before: 4, after: 6 }, componentSpec: { before: '20 mm', after: '25 mm' },
+        } }],
+      } }),
+    })
+    const root = await mountView(state)
+    const before = emitted.length
+    await click(control(root, key('toggle')))
+    const [bound, other] = entries(root)
+    const summary = bound.querySelector('summary')!
+    await click(summary)
+    expect(reads(state)).toHaveLength(1)
+    expect(root.textContent).not.toContain('25 mm')
+    await click(control(bound, 'stock-prep-execution-confirmation-open'))
+    const path = `/api/integration/stock-preparation/projects/${PROJECT}/refresh/executions/exec_b/confirmed-changes?tenantId=${SCOPE.tenantId}&recordCursor=0`
+    expect(h.apiFetch).toHaveBeenCalledWith(path, expect.objectContaining({ cache: 'no-store' }))
+    expect(reads(state)).toHaveLength(2)
+    expect(reads(state)[1]).toEqual({ url: path, method: 'GET', body: null })
+    const panel = bound.querySelector('[data-testid="stock-prep-execution-confirmation-panel"]')
+    expect(panel?.textContent).toContain('导向滑块')
+    expect(panel?.textContent).toContain('20 mm')
+    expect(panel?.textContent).toContain('25 mm')
+    expect(bound.textContent).toContain('执行时确认写入 1 行')
+    expect(storageDump()).not.toContain('25 mm')
+    await click(summary)
+    await click(other.querySelector('summary')!)
+    expect(root.textContent).not.toContain('25 mm')
+    expect(root.querySelector('[data-testid="stock-prep-execution-confirmation-open"]')).toBeNull()
+    expect(reads(state)).toHaveLength(2)
+    expect(state.requests.every(r => r.method === 'GET')).toBe(true)
+    expect(emitted).toHaveLength(before)
+  })
+
+  it.each(['history', 'confirmed changes'])('drops the queue and ignores a late holds response when %s loses the shared grant', async surface => {
+    let refuse!: (response: Response) => void
+    const refusal = new Promise<Response>(resolve => { refuse = resolve })
+    const state = serverState({
+      executions: () => surface === 'history' ? refusal : response([record('exec_a')]),
+      confirmation: () => refusal,
+    })
+    const root = await mountView(state)
+    await click(control(root, key('toggle')))
+    if (surface === 'confirmed changes') {
+      const [item] = entries(root)
+      await click(item.querySelector('summary')!)
+      await click(control(item, 'stock-prep-execution-confirmation-open'))
+    }
+    let finish!: (answer: Response) => void
+    const pending = new Promise<Response>(resolve => { finish = resolve })
+    const late = await refreshRouter(state)('/refresh/holds')
+    h.apiFetch.mockImplementationOnce(() => pending)
+    await click(control(root, 'stock-prep-refresh-holds'))
+    expect(control(root, 'stock-prep-refresh-holds').disabled).toBe(true)
+    const code = 'OPERATOR_SCOPE_TENANT_MEMBERSHIP_DENIED'
+    refuse(json(403, { ok: false, error: { code, message: SENTINEL, details: { field: 'PRIVATE_FIELD' } } }))
+    await flush()
+    finish(late)
+    await flush()
+    expect(root.querySelector('[data-refresh-rendering]')?.getAttribute('data-refresh-rendering')).toBe('refused')
+    expect(root.querySelector('[data-testid="stock-prep-refresh-hold"]')).toBeNull()
+    expect(root.querySelector(selector('toggle'))).toBeNull()
+    expect(control(root, 'stock-prep-refresh-holds').disabled).toBe(false)
+    expect(root.textContent).toContain(code)
+    expect(root.textContent).not.toContain(SENTINEL)
+    expect(root.textContent).not.toContain('PRIVATE_FIELD')
+    expect(emitted.at(-1)).toEqual({ event: 'refresh-changed', args: [null] })
+  })
+
+  it('only reads on demand, filters loaded rows without combining reused batch labels and keeps the original hold controls intact', async () => {
+    const batch = { batchNo: 2, label: '第2批（2026-12-18）', status: 'closed' }
+    const state = serverState({ executions: cursor => cursor
+      ? response([record('exec_a', { batch: null })], 3)
+      : response([
+        record('exec_c', { batch, errorCodes: ['PRIVATE_RAW_ERROR'] }),
+        record('exec_b', { batch: { ...batch, status: 'void' }, written: 0, binding: { changePlanBound: false } }),
+      ], 3, 'exec_b'),
+    })
+    const root = await mountView(state)
+    const toggle = control(root, key('toggle'))
+    const candidate = holdEl(root, 'continuation_candidate')
+    await typeNo(candidate, PROJECT)
+    const before = emitted.length
+    expect(reads(state)).toHaveLength(0)
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    await click(toggle)
+    expect(entries(root)).toHaveLength(2)
+    expect(entries(root)[0].textContent).toContain('本次执行已结束')
+    expect(entries(root)[0].textContent).toContain('执行时确认写入 1 行')
+    expect(entries(root)[1].textContent).toContain('执行时确认写入 0 行')
+    expect(entries(root)[1].textContent).toContain('已作废')
+    expect(entries(root)[1].textContent).toContain('未关联')
+    const details = entries(root)[0].querySelector('details')!
+    await click(details.querySelector('summary')!)
+    expect(details.open).toBe(true)
+    expect(details.textContent).toContain('exec_c')
+    expect(root.textContent).not.toContain('PRIVATE_RAW_ERROR')
+    const filter = root.querySelector<HTMLSelectElement>(selector('filter'))!
+    filter.value = '2'
+    filter.dispatchEvent(new Event('change'))
+    await nextTick()
+    expect(reads(state)).toHaveLength(1)
+    await click(control(root, key('more')))
+    expect(entries(root)).toHaveLength(2)
+    expect(details.open).toBe(true)
+    expect(filter.value).toBe('2')
+    expect(root.querySelector(selector('more'))).toBeNull()
+    expect(root.querySelector(selector('panel'))?.textContent).toContain('已加载 3 / 3 次，显示 2 次')
+    filter.value = 'none'
+    filter.dispatchEvent(new Event('change'))
+    await nextTick()
+    expect(entries(root)).toHaveLength(1)
+    expect(entries(root)[0].textContent).toContain('未关联批次')
+    const url = `/api/integration/stock-preparation/projects/${PROJECT}/refresh/executions?tenantId=${SCOPE.tenantId}`
+    expect(reads(state).map(r => r.url)).toEqual([url, url + '&cursor=exec_b'])
+    expect(h.apiFetch).toHaveBeenCalledWith(url, expect.objectContaining({ cache: 'no-store', assertSession: expect.any(Function) }))
+    expect(state.requests.every(r => r.method === 'GET')).toBe(true)
+    expect(emitted).toHaveLength(before)
+    expect(storageDump()).not.toContain('exec_c')
+    expect((candidate.querySelector('input[type=text]') as HTMLInputElement).value).toBe(PROJECT)
+    filter.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await nextTick()
+    expect(document.activeElement).toBe(toggle)
+    expect(root.querySelector(selector('panel'))).toBeNull()
+    await click(toggle)
+    expect(entries(root)).toHaveLength(2)
+    expect(reads(state).map(r => r.url)).toEqual([url, url + '&cursor=exec_b', url])
+    await click(control(root, 'stock-prep-refresh-holds'))
+    expect(root.querySelector(selector('panel'))).toBeNull()
+    expect(reads(state)).toHaveLength(3)
+  })
+
+  it('keeps a runbook close, missing counts and a lost write lease distinct, without showing a disabled batch feature', async () => {
+    const state = serverState({ holds: [], status: 'complete', governed: 'protected', executions: () => response([
+      record('exec_c', { status: 'verified_closed', verifiedResult: 'unknown', closedMode: 'legacy_runbook', verifiedAt: ISO, written: null, attemptedWrites: null }),
+      record('exec_b', { status: 'running', finishedAt: null, recoverable: true }),
+      record('exec_a', { status: 'running', finishedAt: null }),
+    ]) })
+    const root = await mountView(state)
+    await click(control(root, key('toggle')))
+    const [closed, interrupted, active] = entries(root)
+    expect(closed.textContent).toContain('结果未知')
+    expect(closed.textContent).toContain('确认写入 — 行')
+    expect(closed.textContent).not.toContain('已核对结束')
+    expect(interrupted.textContent).toContain('执行结果待核对')
+    expect(active.textContent).toContain('写入中')
+    expect(root.querySelector(selector('panel'))?.textContent).not.toContain('批次')
+    expect(root.querySelector(selector('filter'))).toBeNull()
+    expect(root.querySelector('[data-testid="stock-prep-refresh-recover"]')).toBeNull()
+  })
+
+  it('drops stale pages on refusal or inconsistent data, and distinguishes a successful empty list', async () => {
+    const row = record('exec_c', { batch: { batchNo: null, label: null, status: null } })
+    const state = serverState({ executions: cursor => cursor ? response([row], 2) : response([row], 2, 'exec_c') })
+    const root = await mountView(state)
+    await click(control(root, key('toggle')))
+    expect(entries(root)[0].textContent).toContain('批次信息不可用')
+    await click(control(root, key('more')))
+    expect(entries(root)).toHaveLength(0)
+    expect(root.querySelector(selector('error'))).not.toBeNull()
+    state.executions = () => json(403, { ok: false, error: { code: 'FORBIDDEN', message: 'PRIVATE_RAW_ERROR' } })
+    await click(control(root, key('reload')))
+    expect(root.querySelector(selector('error'))).not.toBeNull()
+    expect(root.textContent).not.toContain('PRIVATE_RAW_ERROR')
+    expect(root.querySelector(selector('empty'))).toBeNull()
+    state.executions = () => response([])
+    await click(control(root, key('reload')))
+    expect(root.querySelector(selector('empty'))).not.toBeNull()
+    expect(root.querySelector(selector('error'))).toBeNull()
+    expect(control(holdEl(root, 'continuation_candidate'), 'stock-prep-refresh-keep').disabled).toBe(false)
+  })
+
+  it.each(['close', 'project', 'workspace', 'session', 'storage'])('discards late reads on %s change', async change => {
+    let release: () => void = () => {}
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const state = serverState({ executions: async () => {
+      await gate
+      return response([record('exec_private_A')])
+    } })
+    h.apiFetch.mockImplementation(refreshRouter(state))
+    const viewProps = reactive({ projectNo: PROJECT })
+    const scope = reactive({ ...SCOPE })
+    const root = await mountReactiveQueue(viewProps, scope)
+    await click(control(root, key('toggle')))
+    expect(reads(state)).toHaveLength(1)
+    if (change === 'close') await click(control(root, key('toggle')))
+    if (change === 'project') viewProps.projectNo = 'SYN-PROJ-0002'
+    if (change === 'workspace') scope.workspaceId = 'other-workspace'
+    if (change === 'session') notifyAuthPrincipalChange()
+    if (change === 'storage') window.localStorage.setItem('auth_token', 'synthetic-session-change')
+    await flush()
+    release()
+    await flush()
+    expect(root.textContent).not.toContain('exec_private_A')
+    expect(root.querySelector(selector('panel'))).toBeNull()
+    expect(reads(state)).toHaveLength(1)
+  })
+
+  it.each([
+    { governed: 'none', status: 'not_governed' }, { readable: false },
+    { governed: 'unknown' }, { status: 'unreadable' }, { status: 'future_status' },
+  ])('offers no history on an unproven queue %o', async overrides => {
+    const state = serverState({ ...overrides, holds: [] })
+    const root = await mountView(state)
+    expect(root.querySelector(selector('toggle'))).toBeNull()
+    expect(reads(state)).toHaveLength(0)
+  })
+})
+
+describe('「物料变更确认」 — StockPreparationRefreshQueueView (RQ)', () => {
   beforeEach(setup)
   afterEach(teardown)
 
   it('RQ-RENDER: 未选项目 / 未启用 / 读取失败 / 无待处理 / holds / refused are distinct', async () => {
     let root = await mountView(serverState(), '')
     expect(root.querySelector('[data-testid="stock-prep-refresh-queue"]')?.getAttribute('data-refresh-rendering')).toBe('no_project')
+    // 没打开项目时菜单里没有「项目备料」,所以指路指向「项目列表」。
+    const noProject = root.querySelector('[data-testid="stock-prep-refresh-state"]')?.textContent ?? ''
+    expect(noProject).toContain('还没有打开项目')
+    expect(noProject).toContain('先在「项目列表」里打开一个项目')
+    expect(noProject).not.toContain('「项目备料」')
     expect(h.apiFetch).not.toHaveBeenCalled()
     teardown(); setup()
 
@@ -462,6 +721,53 @@ describe('「拉取待确认」 — StockPreparationRefreshQueueView (RQ)', () =
     expect(control(after, 'stock-prep-refresh-confirm').disabled).toBe(false)
   })
 
+  it.each([[401, 'OPERATOR_SCOPE_UNAUTHENTICATED'], [403, 'OPERATOR_SCOPE_TENANT_MEMBERSHIP_DENIED'],
+    [503, 'OPERATOR_SCOPE_DIRECTORY_UNAVAILABLE']] as const)(
+    'withdraws the whole queue on a refused reread and starts fresh if the same holds return (%s)', async (status, code) => {
+      const state = serverState()
+      const root = await mountView(state)
+      const candidate = holdEl(root, 'continuation_candidate')
+      await ack(candidate)
+      await typeNo(candidate, PROJECT)
+      await click(control(candidate, 'stock-prep-refresh-evidence'))
+      await click(control(holdEl(root, 'relationship_reconfirm'), 'stock-prep-refresh-continuation'))
+      expect(root.querySelector('[data-testid="stock-prep-refresh-evidence-result"]')).not.toBeNull()
+      expect(root.querySelector('[data-testid="stock-prep-refresh-continuation-result"]')).not.toBeNull()
+
+      state.holdsAnswer = { status, body: { ok: false, error: { code, message: SENTINEL } } }
+      await click(control(root, 'stock-prep-refresh-holds'))
+      expect(root.querySelector('[data-testid="stock-prep-refresh-hold"]')).toBeNull()
+      expect(root.textContent).not.toContain(SENTINEL)
+      expect(emitted.at(-1)).toEqual({ event: 'refresh-changed', args: [null] })
+      state.holdsAnswer = null
+      await click(control(root, 'stock-prep-refresh-holds'))
+      expect(state.requests.filter(r => r.url.includes('/refresh/holds')).at(-1)?.url).not.toContain('receipt=')
+      expect(root.querySelector('[data-testid="stock-prep-refresh-evidence-result"]')).toBeNull()
+      expect(root.querySelector('[data-testid="stock-prep-refresh-continuation-result"]')).toBeNull()
+      const restored = holdEl(root, 'continuation_candidate')
+      expect(restored.querySelector<HTMLInputElement>('[data-testid="stock-prep-refresh-typed-project-no"]')?.value).toBe('')
+      expect(restored.querySelector<HTMLInputElement>('[data-testid="stock-prep-refresh-history-ack"] input')?.checked).toBe(false)
+      expect(state.requests.every(r => r.method === 'GET')).toBe(true)
+    },
+  )
+
+  it('blocks the first outgoing action after the URL tenant changes with the session token unchanged', async () => {
+    const original = window.location.href
+    const state = serverState()
+    const root = await mountView(state)
+    const reads = state.requests.length
+    try {
+      const keep = control(holdEl(root, 'continuation_candidate'), 'stock-prep-refresh-keep')
+      window.history.replaceState(null, '', '?tenantId=synthetic-next')
+      await click(keep)
+      expect(root.querySelector('[data-testid="stock-prep-refresh-session-expired"]')).not.toBeNull()
+      expect(root.querySelector('[data-testid="stock-prep-refresh-hold"]')).toBeNull()
+      expect(state.requests).toHaveLength(reads)
+    } finally {
+      window.history.replaceState(null, '', original)
+    }
+  })
+
   it('RQ-BODY: the candidate confirm body is exactly the allow-listed keys; acknowledge for history_unknown; no workspaceId', async () => {
     expect([...STOCK_PREP_REFRESH_HOLDS_QUERY_KEYS].sort()).toEqual(serverAllowList('VALID_STOCK_PREPARATION_REFRESH_HOLDS_QUERY_KEYS').sort())
     expect([...STOCK_PREP_REFRESH_EVIDENCE_QUERY_KEYS].sort()).toEqual(serverAllowList('VALID_STOCK_PREPARATION_REFRESH_EVIDENCE_QUERY_KEYS').sort())
@@ -487,6 +793,68 @@ describe('「拉取待确认」 — StockPreparationRefreshQueueView (RQ)', () =
       expect(request.url, request.url).not.toContain('workspaceId')
       expect(JSON.stringify(request.body ?? {}), request.url).not.toContain('workspaceId')
     }
+  })
+
+  it('does not submit a prepared confirmation under a silently replaced session', async () => {
+    localStorage.setItem('auth_token', 'synthetic-A')
+    const state = serverState({ holds: [candidateHold()] })
+    const root = await mountView(state)
+    await click(control(holdEl(root, 'continuation_candidate'), 'stock-prep-refresh-next-pair-page'))
+    const candidate = holdEl(root, 'continuation_candidate')
+    await ack(candidate)
+    await typeNo(candidate, PROJECT)
+    const button = control(candidate, 'stock-prep-refresh-confirm')
+    expect(button.disabled).toBe(false)
+    const reads = state.requests.length
+    localStorage.setItem('auth_token', 'synthetic-B')
+    await click(button)
+    expect(state.requests).toHaveLength(reads)
+    expect(state.holds).toHaveLength(1)
+    expect(root.textContent).not.toContain(PROJECT)
+    expect(root.querySelector('[data-testid="stock-prep-refresh-session-expired"]')).not.toBeNull()
+    expect(emitted.at(-1)).toEqual({ event: 'refresh-changed', args: [null] })
+  })
+
+  it('discards a late first page after a silent account change and blocks subsequent project reads', async () => {
+    const state = serverState()
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const reply = refreshRouter(state)
+    h.apiFetch.mockImplementation(async (path: string) => {
+      const response = await reply(path)
+      await gate
+      return response
+    })
+    const props = reactive({ projectNo: PROJECT })
+    const root = await mountReactiveQueue(props)
+    expect(state.requests).toHaveLength(1)
+    localStorage.setItem('auth_token', 'synthetic-new')
+    release()
+    await flush()
+    expect(root.querySelector('[data-testid="stock-prep-refresh-hold"]')).toBeNull()
+    expect(root.textContent).not.toContain(PROJECT)
+    expect(root.textContent).not.toContain(SENTINEL)
+    props.projectNo = 'SYN-new'
+    await flush()
+    expect(state.requests).toHaveLength(1)
+  })
+
+  it('drops the home directory cache after a decision without fetching the directory in the queue', async () => {
+    const state = serverState({ holds: [candidateHold()] })
+    const root = await mountView(state)
+    const before = await readStockPreparationOperatorHomeDirectory(SCOPE)
+    expect(before.pendingProjectCount).toBe(1)
+    expect(await readStockPreparationOperatorHomeDirectory(SCOPE)).toBe(before)
+    const directoryReads = () => state.requests.filter(request => request.url.includes('/operator/projects')).length
+    await click(control(holdEl(root, 'continuation_candidate'), 'stock-prep-refresh-next-pair-page'))
+    const candidate = holdEl(root, 'continuation_candidate')
+    await ack(candidate)
+    await typeNo(candidate, PROJECT)
+    await click(control(candidate, 'stock-prep-refresh-confirm'))
+    expect(state.holds).toHaveLength(0)
+    expect(directoryReads()).toBe(1)
+    expect((await readStockPreparationOperatorHomeDirectory(SCOPE)).pendingProjectCount).toBe(0)
+    expect(directoryReads()).toBe(2)
   })
 
   it('RQ-RECONF: a re-confirm needs the detail read and sends continuation { id, revision }', async () => {
@@ -554,14 +922,575 @@ describe('「拉取待确认」 — StockPreparationRefreshQueueView (RQ)', () =
     expect(escPost.body).not.toHaveProperty('factsHoldFingerprint')
   })
 
+  it.each(['plan', 'review'])('serializes queue reloads with the %s decision and honours its result', async kind => {
+    const review = kind === 'review'
+    const recordPage = { index: 0, count: 1, size: 100, next: null }
+    const record = { recordId: 'rec_syn_1', key: SENTINEL, present: true, fields: { totalQuantity: { before: 1, after: 2 } } }
+    const content = candidateHold({
+      id: 'hold_syn_content', kind: 'content_change', confirmable: false, previouslyKept: false,
+      candidates: [], contentChanges: [record], pairPage: recordPage,
+    })
+    const state = serverState(review ? { holds: [], status: 'change_pending_review' } : { holds: [content, candidateHold()] })
+    const route = refreshRouter(state)
+    const digest = 'b'.repeat(64)
+    const written = {
+      id: 'plan_syn_w', status: 'written', recordCount: 1, recordPage, records: [record], planFingerprint: 'a'.repeat(64),
+      currentContentDigest: digest, writtenContentDigest: digest, contentMatchesWrite: true, absorbedChangePlanIds: [],
+    }
+    let finish!: (response: Response) => void
+    const pending = new Promise<Response>(resolve => { finish = resolve })
+    const decision = vi.fn(() => pending)
+    h.apiFetch.mockImplementation(async (path: string, init?: { method?: string; body?: string }) => {
+      if (path.endsWith(review ? '/change-reviews/complete' : '/change-plans/confirm')) return decision()
+      if (!path.includes('/change-plans/current')) return route(path, init)
+      return json(200, { ok: true, data: {
+        refresh: { readable: true, status: state.status, governed: 'pilot', counts: { pendingConfirm: state.holds.length } },
+        proposal: {
+          blocked: review ? 'no_content_hold' : null, holdIds: review ? [] : [content.id], holdSetFingerprint: '9'.repeat(64),
+          planFingerprint: review ? null : 'a'.repeat(64), sourceContentDigest: digest, recordCount: review ? 0 : 1,
+          structureHoldOpen: false, runbookHoldOpen: false, candidates: [], recordPage, records: review ? [] : [record],
+        },
+        current: { confirmed: null, written: review ? written : null },
+        readReceipt: review ? { id: RECEIPT_ID, expiresAt: ISO, holds: { [written.id]: { pageCount: 1, pagesServed: [0], complete: true } } } : null,
+      } })
+    })
+    const root = await mountReactiveQueue({ projectNo: PROJECT })
+    const prefix = 'stock-prep-refresh-change-' + kind + '-'
+    const submit = control(root, prefix + (review ? 'complete' : 'confirm'))
+    const reload = control(root, 'stock-prep-refresh-holds')
+    const ready = async () => {
+      const choice = review ? 'conclusion-handled' : 'ack'
+      root.querySelector<HTMLInputElement>(`[data-testid="${prefix + choice}"] input`)!.click()
+      const typed = root.querySelector<HTMLInputElement>(`[data-testid="${prefix}typed-project-no"]`)!
+      typed.value = PROJECT
+      typed.dispatchEvent(new Event('input'))
+      await nextTick()
+      expect(submit.disabled).toBe(false)
+    }
+    await ready()
+    let release!: () => void
+    const reading = new Promise<void>(resolve => { release = resolve })
+    h.apiFetch.mockImplementationOnce(async (path: string) => {
+      await reading
+      return route(path)
+    })
+    await click(reload)
+    expect(submit.disabled).toBe(true)
+    submit.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    expect(decision).not.toHaveBeenCalled()
+    release()
+    await flush()
+    expect(submit.disabled).toBe(true)
+    await ready()
+    submit.click()
+    reload.click() // The click may already be queued before Vue patches the disabled attribute.
+    await flush()
+    expect(reload.disabled).toBe(true)
+    expect(submit.disabled).toBe(true)
+    if (!review) {
+      for (const suffix of ['keep', 'evidence', 'next-pair-page']) {
+        const button = control(root, 'stock-prep-refresh-' + suffix)
+        expect(button.disabled).toBe(true)
+        button.click()
+      }
+    }
+    reload.click()
+    submit.click()
+    await flush()
+    expect(state.requests).toHaveLength(2)
+    expect(decision).toHaveBeenCalledOnce()
+    if (review) {
+      state.status = 'executed_pending_settlement'
+      finish(json(200, { ok: true, data: { changePlanId: written.id, status: 'reviewed' } }))
+    } else {
+      finish(json(409, { ok: false, error: { code: 'STOCK_PREP_CHANGE_PLAN_STALE', details: { reason: 'hold_set_moved' } } }))
+    }
+    await flush()
+    expect(state.requests).toHaveLength(3)
+    expect(reload.disabled).toBe(false)
+    expect(decision).toHaveBeenCalledOnce()
+    if (review) expect(root.querySelector('[data-testid="stock-prep-refresh-preview-again"]')?.getAttribute('data-preview-again')).toBe('reviewed')
+    else expect(root.querySelector('[data-testid="stock-prep-refresh-notice"]')?.textContent).toContain('这一项已经更新')
+  })
+
+
+  const relationshipActions = [
+    { action: 'confirm', kind: 'continuation_candidate', button: 'confirm', refusal: '本次未确认沿用关系。' },
+    { action: 'reconfirm', kind: 'relationship_reconfirm', button: 'confirm', refusal: '本次未重新确认沿用关系。' },
+    { action: 'end', kind: 'relationship_reconfirm', button: 'end', refusal: '本次未结束沿用关系。' },
+  ] as const
+
+  for (const { action, kind, button, refusal } of relationshipActions) {
+    const prepareDecision = async (root: HTMLElement) => {
+      const candidate = holdEl(root, 'continuation_candidate')
+      await click(control(candidate, 'stock-prep-refresh-next-pair-page'))
+      await ack(candidate)
+      const relationship = holdEl(root, 'relationship_reconfirm')
+      await click(control(relationship, 'stock-prep-refresh-continuation'))
+      relationship.querySelector<HTMLInputElement>('[data-testid="stock-prep-refresh-end-release"] input')!.click()
+      const hold = holdEl(root, kind)
+      await typeNo(hold, PROJECT)
+      const submit = control(hold, 'stock-prep-refresh-' + button)
+      expect(submit.disabled).toBe(false)
+      return submit
+    }
+
+    it.each([
+      [403, 'OPERATOR_SCOPE_TENANT_MEMBERSHIP_DENIED'],
+      [409, 'STOCK_PREP_REFRESH_DECISION_STALE'],
+    ] as const)(`RQ-RELATIONSHIP: ${action} refuses %i %s and requires a fresh manual read`, async (status, code) => {
+      const state = serverState()
+      const root = await mountView(state)
+      const candidate = holdEl(root, 'continuation_candidate')
+      await click(control(candidate, 'stock-prep-refresh-keep'))
+      expect(root.querySelector('[data-testid="stock-prep-refresh-notice"]')?.textContent).toContain('已列入暂缓清单')
+      await click(control(candidate, 'stock-prep-refresh-evidence'))
+      const submit = await prepareDecision(root)
+      const before = state.requests.length
+      state.postAnswer = { status, body: { ok: false, error: { code, message: SENTINEL } } }
+      await click(submit)
+      expect(state.requests.slice(before).map(request => request.method)).toEqual(['POST'])
+      expect(root.querySelector('[data-testid="stock-prep-refresh-notice"]')?.textContent?.trim()).toBe(refusal)
+      expect(emitted.at(-1)).toEqual({ event: 'refresh-changed', args: [null] })
+      expect(root.textContent).not.toContain(SENTINEL)
+      expect(root.querySelector('[data-testid="stock-prep-refresh-hold"]')).toBeNull()
+      expect(root.querySelector('[data-testid="stock-prep-refresh-preview-again"]')).toBeNull()
+      expect(root.querySelector('[data-testid="stock-prep-refresh-error"] code')?.textContent).toBe(code)
+
+      await click(control(root, 'stock-prep-refresh-holds'))
+      const reads = state.requests.slice(before + 1)
+      expect(reads[0].url).toContain('/refresh/holds')
+      expect(reads[0].url).not.toContain('receipt=')
+      expect(reads.every(request => request.method === 'GET')).toBe(true)
+      expect(control(holdEl(root, kind), 'stock-prep-refresh-' + button).disabled).toBe(true)
+      expect(holdEl(root, kind).querySelector<HTMLInputElement>('[data-testid="stock-prep-refresh-typed-project-no"]')?.value).toBe('')
+      expect(root.querySelector<HTMLInputElement>('[data-testid="stock-prep-refresh-history-ack"] input')?.checked).toBe(false)
+      expect(root.querySelector<HTMLInputElement>('[data-testid="stock-prep-refresh-end-release"] input')?.checked).toBe(false)
+      for (const suffix of ['notice', 'evidence-result', 'continuation-result']) {
+        expect(root.querySelector(`[data-testid="stock-prep-refresh-${suffix}"]`)).toBeNull()
+      }
+    })
+
+    it.each(['success', 'refusal'])(`RQ-RELATIONSHIP: late ${action} %s leaves the new project intact`, async outcome => {
+      const state = serverState()
+      const route = refreshRouter(state)
+      let finish!: (response: Response) => void
+      const pending = new Promise<Response>(resolve => { finish = resolve })
+      const post = vi.fn(() => pending)
+      h.apiFetch.mockImplementation((path: string, init?: { method?: string; body?: string }) =>
+        init?.method === 'POST' ? post() : route(path, init))
+      const project = reactive({ projectNo: PROJECT })
+      const root = await mountReactiveQueue(project)
+      await click(await prepareDecision(root))
+      expect(post).toHaveBeenCalledOnce()
+      project.projectNo = 'SYN-SECOND-PROJECT'
+      await flush()
+      const hold = holdEl(root, kind)
+      await click(control(hold, 'stock-prep-refresh-evidence'))
+      await typeNo(hold, project.projectNo)
+      const before = state.requests.length
+      finish(outcome === 'success'
+        ? json(200, { ok: true, data: { nextStep: 'preview_again' } })
+        : json(403, { ok: false, error: { code: 'OPERATOR_SCOPE_TENANT_MEMBERSHIP_DENIED' } }))
+      await flush()
+      expect(root.querySelector('[data-testid="stock-prep-refresh-project"]')?.textContent).toBe(project.projectNo)
+      expect(holdEl(root, kind).querySelector<HTMLInputElement>('[data-testid="stock-prep-refresh-typed-project-no"]')?.value).toBe(project.projectNo)
+      expect(root.querySelector('[data-testid="stock-prep-refresh-evidence-result"]')?.textContent).toContain(SENTINEL)
+      for (const suffix of ['error', 'preview-again', 'notice']) {
+        expect(root.querySelector(`[data-testid="stock-prep-refresh-${suffix}"]`)).toBeNull()
+      }
+      expect(state.requests).toHaveLength(before)
+      expect(post).toHaveBeenCalledOnce()
+    })
+  }
+
   it('RQ-KEEP: 「暂不处理」 echoes the fingerprint and auto-fills confirmProjectNo', async () => {
     const state = serverState()
     const root = await mountView(state)
+    const beforeKeep = state.requests.length
     await click(control(holdEl(root, 'continuation_candidate'), 'stock-prep-refresh-keep'))
-    const post = state.requests.find((request) => request.method === 'POST' && request.url.endsWith('/keep'))!
-    expect(post.url).toContain('/holds/hold_syn_cand/keep')
+    const keepRequests = state.requests.slice(beforeKeep)
+    expect(keepRequests).toHaveLength(1)
+    const [post] = keepRequests
+    expect(post.method).toBe('POST')
+    expect(post.url).toMatch(/\/holds\/hold_syn_cand\/keep$/)
     expect(post.body).toEqual({ tenantId: SCOPE.tenantId, confirmProjectNo: PROJECT, holdFingerprint: 'a'.repeat(64) })
-    expect(root.querySelector('[data-testid="stock-prep-refresh-notice"]')?.textContent).toContain('暂不处理')
+    expect(root.querySelector('[data-testid="stock-prep-refresh-notice"]')?.textContent?.trim())
+      .toBe('本项已列入暂缓清单，稍后可继续核对。「变更计划」里能打开「下发本行」的其他物料可单独下发。')
+    const toggle = control(root, 'stock-prep-refresh-deferred-toggle')
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    expect(toggle.textContent).toContain('已加载 1 项')
+    const total = state.requests.length
+    await click(toggle)
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    await click(control(root, 'stock-prep-refresh-deferred-jump'))
+    const candidate = holdEl(root, 'continuation_candidate')
+    expect(document.activeElement).toBe(candidate)
+    expect(control(candidate, 'stock-prep-refresh-keep').disabled).toBe(true)
+    expect(control(holdEl(root, 'relationship_reconfirm'), 'stock-prep-refresh-keep').disabled).toBe(false)
+    expect(root.querySelectorAll('[data-testid="stock-prep-refresh-hold"]')).toHaveLength(2)
+    expect(state.requests).toHaveLength(total)
+  })
+
+  it.each([
+    [401, 'OPERATOR_SCOPE_UNAUTHENTICATED', '重新登录'],
+    [403, 'OPERATOR_SCOPE_TENANT_MEMBERSHIP_DENIED', '核对账号归属'],
+    [403, 'PRIVATE_SYNTHETIC_CODE', '管理员'],
+    [503, 'OPERATOR_SCOPE_DIRECTORY_UNAVAILABLE', '重新读取'],
+    [409, 'STOCK_PREP_REFRESH_DECISION_STALE', '核对备料项目'],
+  ] as const)('RQ-KEEP-REFUSAL: withdraws a rejected keep, then rereads older deferrals (%i, %s)', async (status, code, next) => {
+    const state = serverState({ holds: [candidateHold(), relationshipHold({ previouslyKept: true })] })
+    const root = await mountView(state)
+    const candidate = holdEl(root, 'continuation_candidate')
+    await click(control(candidate, 'stock-prep-refresh-evidence'))
+    await click(control(holdEl(root, 'relationship_reconfirm'), 'stock-prep-refresh-continuation'))
+    await ack(candidate)
+    await typeNo(candidate, PROJECT)
+    await click(control(root, 'stock-prep-refresh-deferred-toggle'))
+    expect(root.textContent).toContain(SENTINEL)
+    expect(root.querySelector('[data-testid="stock-prep-refresh-deferred-badge"]')).not.toBeNull()
+    const beforeKeep = state.requests.length
+    state.postAnswer = { status, body: { ok: false, error: { code, message: SENTINEL } } }
+    await click(control(candidate, 'stock-prep-refresh-keep'))
+    expect(state.requests.slice(beforeKeep).map(request => request.method)).toEqual(['POST'])
+    expect(emitted.at(-1)).toEqual({ event: 'refresh-changed', args: [null] })
+    expect(root.textContent).not.toContain(SENTINEL)
+    expect(root.querySelector('[data-testid="stock-prep-refresh-hold"]')).toBeNull()
+    expect(root.querySelector('[data-testid="stock-prep-refresh-deferred-summary"]')).toBeNull()
+    expect(root.querySelector('[data-testid="stock-prep-refresh-preview-again"]')).toBeNull()
+    expect(root.querySelector('[data-testid="stock-prep-refresh-notice"]')?.textContent).toContain('本次未登记暂缓')
+    expect(root.querySelector('[data-testid="stock-prep-refresh-error"]')?.textContent).toContain(next)
+    expect(root.textContent).not.toContain('PRIVATE_SYNTHETIC_CODE')
+
+    await click(control(root, 'stock-prep-refresh-holds'))
+    const [reread] = state.requests.slice(beforeKeep + 1)
+    expect(reread.url).toContain('/refresh/holds')
+    expect(reread.url).not.toContain('receipt=')
+    expect(state.requests.slice(beforeKeep + 1).every(request => request.method === 'GET')).toBe(true)
+    expect(control(holdEl(root, 'relationship_reconfirm'), 'stock-prep-refresh-keep').disabled).toBe(true)
+    const restored = holdEl(root, 'continuation_candidate')
+    expect(control(restored, 'stock-prep-refresh-keep').disabled).toBe(false)
+    expect(restored.querySelector<HTMLInputElement>('[data-testid="stock-prep-refresh-typed-project-no"]')?.value).toBe('')
+    expect(restored.querySelector<HTMLInputElement>('[data-testid="stock-prep-refresh-history-ack"] input')?.checked).toBe(false)
+    expect(root.querySelector('[data-testid="stock-prep-refresh-evidence-result"]')).toBeNull()
+    expect(root.querySelector('[data-testid="stock-prep-refresh-continuation-result"]')).toBeNull()
+    expect(root.querySelector('[data-testid="stock-prep-refresh-notice"]')).toBeNull()
+  })
+
+  it('RQ-KEEP-ERROR: an ordinary failure keeps the earlier badge but clears the prior success notice', async () => {
+    const state = serverState()
+    const root = await mountView(state)
+    await click(control(holdEl(root, 'continuation_candidate'), 'stock-prep-refresh-keep'))
+    expect(root.querySelector('[data-testid="stock-prep-refresh-notice"]')?.textContent).toContain('已列入暂缓清单')
+    const beforeKeep = state.requests.length
+    state.postAnswer = { status: 503, body: { ok: false, error: { code: 'STOCK_PREPARATION_CONFIRM_REQUEST_FAILED' } } }
+    await click(control(holdEl(root, 'relationship_reconfirm'), 'stock-prep-refresh-keep'))
+    expect(state.requests.slice(beforeKeep).map(request => request.method)).toEqual(['POST'])
+    expect(control(holdEl(root, 'continuation_candidate'), 'stock-prep-refresh-keep').disabled).toBe(true)
+    expect(control(holdEl(root, 'relationship_reconfirm'), 'stock-prep-refresh-keep').disabled).toBe(false)
+    expect(root.querySelector('[data-testid="stock-prep-refresh-error"] code')?.textContent).toBe('STOCK_PREPARATION_CONFIRM_REQUEST_FAILED')
+    expect(root.querySelector('[data-testid="stock-prep-refresh-notice"]')).toBeNull()
+  })
+
+  it.each(['success', 'refusal'])('RQ-KEEP-SWITCH: drops a late %s for the prior project with reused hold ids', async outcome => {
+    const state = serverState({ holds: [candidateHold(), relationshipHold({ previouslyKept: true })] })
+    const router = refreshRouter(state)
+    let finish!: (response: Response) => void
+    const pending = new Promise<Response>(resolve => { finish = resolve })
+    const keepPost = vi.fn(() => pending)
+    h.apiFetch.mockImplementation((path: string, init?: { method?: string; body?: string }) =>
+      path.endsWith('/keep') ? keepPost() : router(path, init))
+    const project = reactive({ projectNo: PROJECT })
+    const root = await mountReactiveQueue(project)
+    await click(control(holdEl(root, 'continuation_candidate'), 'stock-prep-refresh-keep'))
+    expect(keepPost).toHaveBeenCalledOnce()
+    project.projectNo = 'SYN-SECOND-PROJECT'
+    await flush()
+    const candidate = holdEl(root, 'continuation_candidate')
+    await click(control(candidate, 'stock-prep-refresh-evidence'))
+    const requestCount = state.requests.length
+    finish(outcome === 'success'
+      ? json(200, { ok: true, data: { kept: true, holdId: 'hold_syn_cand' } })
+      : json(403, { ok: false, error: { code: 'OPERATOR_SCOPE_TENANT_MEMBERSHIP_DENIED' } }))
+    await flush()
+    expect(root.querySelector('[data-testid="stock-prep-refresh-project"]')?.textContent).toBe(project.projectNo)
+    expect(control(holdEl(root, 'continuation_candidate'), 'stock-prep-refresh-keep').disabled).toBe(false)
+    expect(control(holdEl(root, 'relationship_reconfirm'), 'stock-prep-refresh-keep').disabled).toBe(true)
+    expect(root.querySelector('[data-testid="stock-prep-refresh-evidence-result"]')?.textContent).toContain(SENTINEL)
+    expect(root.querySelector('[data-testid="stock-prep-refresh-notice"]')).toBeNull()
+    expect(root.querySelector('[data-testid="stock-prep-refresh-error"]')).toBeNull()
+    expect(state.requests).toHaveLength(requestCount)
+    expect(keepPost).toHaveBeenCalledOnce()
+  })
+
+  it('reopens only server-marked items, without trusting a local or prior batch marker', async () => {
+    const state = serverState({ holds: [candidateHold({ previouslyKept: true }), relationshipHold({ previouslyKept: null })] })
+    const root = await mountView(state)
+    expect(control(root, 'stock-prep-refresh-deferred-toggle').textContent).toContain('已加载 1 项')
+    expect(root.querySelector('[data-testid="stock-prep-refresh-deferred-unavailable"]')).not.toBeNull()
+    expect(root.querySelectorAll('[data-testid="stock-prep-refresh-deferred-badge"]')).toHaveLength(1)
+    expect(root.querySelector('[data-testid="stock-prep-refresh-deferred-summary"]')?.textContent).not.toContain(SENTINEL)
+    await click(control(root, 'stock-prep-refresh-deferred-toggle'))
+    state.holds = [candidateHold({ id: 'hold_syn_new', previouslyKept: false }), relationshipHold()]
+    await click(control(root, 'stock-prep-refresh-holds'))
+    expect(root.querySelector('[data-testid="stock-prep-refresh-deferred-summary"]')).toBeNull()
+    expect(root.querySelectorAll('[data-testid="stock-prep-refresh-hold"]')).toHaveLength(2)
+    expect(control(holdEl(root, 'continuation_candidate'), 'stock-prep-refresh-keep').disabled).toBe(false)
+    expect(state.requests.every(req => req.method === 'GET')).toBe(true)
+  })
+
+  it('shows the history of a changed deferral without treating it as deferred again', async () => {
+    const changed = candidateHold({
+      kind: 'content_change', confirmable: false, notConfirmableReason: 'needs_step5', candidates: [],
+      previouslyKept: false, reviewAfterDeferral: true,
+    })
+    const state = serverState({ holds: [changed, relationshipHold({ previouslyKept: true, reviewAfterDeferral: true })] })
+    const root = await mountView(state)
+    const card = holdEl(root, 'content_change')
+    const reminder = '[data-testid="stock-prep-refresh-review-after-deferral"]'
+    expect(root.querySelectorAll(reminder)).toHaveLength(1)
+    expect(card.querySelector(reminder)?.textContent?.trim()).toBe('与上次暂缓相比有变化，请重新核对。')
+    expect(card.querySelector('[data-testid="stock-prep-refresh-deferred-badge"]')).toBeNull()
+    expect(control(root, 'stock-prep-refresh-deferred-toggle').textContent).toContain('已加载 1 项')
+    expect(state.requests.every(req => req.method === 'GET')).toBe(true)
+
+    const keep = control(card, 'stock-prep-refresh-keep')
+    expect(keep.disabled).toBe(false)
+    await click(keep)
+    expect(state.requests.find(request => request.url.endsWith('/holds/hold_syn_cand/keep'))?.body).toEqual({
+      tenantId: SCOPE.tenantId, confirmProjectNo: PROJECT, holdFingerprint: changed.fingerprint,
+    })
+    expect(card.querySelector(reminder)).toBeNull()
+    expect(card.querySelector('[data-testid="stock-prep-refresh-deferred-badge"]')).not.toBeNull()
+    expect(control(root, 'stock-prep-refresh-deferred-toggle').textContent).toContain('已加载 2 项')
+  })
+
+  it.each([{ kept: true, holdId: 'other' }, { kept: false, holdId: 'hold_syn_cand' }])('requires the matching keep acknowledgement %o', async data => {
+    const state = serverState({ postAnswer: { status: 200, body: { ok: true, data } } })
+    const root = await mountView(state)
+    await click(control(holdEl(root, 'continuation_candidate'), 'stock-prep-refresh-keep'))
+    expect(root.querySelector('[data-testid="stock-prep-refresh-deferred-summary"]')).toBeNull()
+    expect(root.querySelector('[data-testid="stock-prep-refresh-notice"]')).toBeNull()
+    expect(control(holdEl(root, 'continuation_candidate'), 'stock-prep-refresh-keep').disabled).toBe(false)
+  })
+
+  it.each([{ holdId: 'other' }, { holdId: undefined }, { kind: 'relationship_reconfirm' }, { status: 'closed' }])(
+    'withdraws old evidence and rejects a mismatched reply %o', async mismatch => {
+      const state = serverState()
+      const root = await mountView(state)
+      const button = control(holdEl(root, 'continuation_candidate'), 'stock-prep-refresh-evidence')
+      await click(button)
+      expect(root.querySelector('[data-testid="stock-prep-refresh-evidence-result"]')?.textContent).toContain(SENTINEL)
+      state.evidence = holdId => json(200, { ok: true, data: {
+        holdId, kind: 'continuation_candidate', status: 'open', ...mismatch,
+        current: { observations: [{ componentSourceId: 'SYN-OTHER-OBSERVATION' }] },
+      } })
+      await click(button)
+      expect(root.querySelector('[data-testid="stock-prep-refresh-evidence-result"]')).toBeNull()
+      expect(root.querySelector('[data-testid="stock-prep-refresh-error"]')).not.toBeNull()
+      expect(root.textContent).not.toContain('SYN-OTHER-OBSERVATION')
+    },
+  )
+
+  it('withdraws evidence, relationship detail and acknowledgements as soon as a full reread begins', async () => {
+    const state = serverState()
+    const root = await mountView(state)
+    const candidate = holdEl(root, 'continuation_candidate')
+    await click(control(candidate, 'stock-prep-refresh-evidence'))
+    await click(control(holdEl(root, 'relationship_reconfirm'), 'stock-prep-refresh-continuation'))
+    await ack(candidate)
+    await typeNo(candidate, PROJECT)
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const router = refreshRouter(state)
+    h.apiFetch.mockImplementation(async (path: string, init?: { method?: string; body?: string }) => {
+      await gate
+      return router(path, init)
+    })
+    await click(control(root, 'stock-prep-refresh-holds'))
+    expect(root.querySelector('[data-testid="stock-prep-refresh-evidence-result"]')).toBeNull()
+    expect(root.querySelector('[data-testid="stock-prep-refresh-continuation-result"]')).toBeNull()
+    expect(candidate.querySelector<HTMLInputElement>('[data-testid="stock-prep-refresh-history-ack"] input')?.checked).toBe(false)
+    release()
+    await flush()
+    expect(root.querySelector('[data-testid="stock-prep-refresh-evidence-result"]')).toBeNull()
+    expect(root.querySelector('[data-testid="stock-prep-refresh-continuation-result"]')).toBeNull()
+    await click(control(holdEl(root, 'continuation_candidate'), 'stock-prep-refresh-evidence'))
+    expect(root.querySelector('[data-testid="stock-prep-refresh-evidence-result"]')?.textContent).toContain(SENTINEL)
+  })
+
+  it.each(['success', 'refusal'])('ignores a late evidence %s after returning to the same project and hold', async outcome => {
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const state = serverState({ evidence: async holdId => {
+      await gate
+      return outcome === 'success'
+        ? json(200, { ok: true, data: { holdId, kind: 'continuation_candidate', status: 'open', current: { observations: [{ componentSourceId: 'SYN-FIRST-VISIT' }] } } })
+        : json(403, { ok: false, error: { code: 'OPERATOR_SCOPE_TENANT_MEMBERSHIP_DENIED' } })
+    } })
+    h.apiFetch.mockImplementation(refreshRouter(state))
+    const project = reactive({ projectNo: PROJECT })
+    const root = await mountReactiveQueue(project)
+    await click(control(holdEl(root, 'continuation_candidate'), 'stock-prep-refresh-evidence'))
+    project.projectNo = 'SYN-OTHER-VISIT'
+    await flush()
+    project.projectNo = PROJECT
+    await flush()
+    state.evidence = undefined
+    await click(control(holdEl(root, 'continuation_candidate'), 'stock-prep-refresh-evidence'))
+    release()
+    await flush()
+    expect(root.querySelector('[data-testid="stock-prep-refresh-evidence-result"]')?.textContent).toContain(SENTINEL)
+    expect(root.textContent).not.toContain('SYN-FIRST-VISIT')
+    expect(root.querySelector('[data-testid="stock-prep-refresh-error"]')).toBeNull()
+  })
+
+  function mockPagedHolds(state: ServerState, rotate = false) {
+    const router = refreshRouter(state)
+    h.apiFetch.mockImplementation(async (path: string, init?: { method?: string; body?: string }) => {
+      const response = await router(path, init)
+      const url = new URL(path, 'https://api.example.test')
+      if (!url.pathname.endsWith('/refresh/holds')) return response
+      const envelope = await response.json()
+      const data = envelope.data
+      if (rotate && (url.searchParams.has('cursor') || url.searchParams.has('holdId') || url.searchParams.has('deferredOnly'))) {
+        data.readReceipt.id = 'e'.repeat(32)
+      }
+      data.holdPageIdentity = '7'.repeat(64)
+      if (url.searchParams.has('deferredOnly')) {
+        Object.assign(data.page, { holds: [state.holds[0]], next: null, deferredOnly: true, deferredCount: 1 })
+      } else if (url.searchParams.has('cursor')) {
+        data.page.holds = [state.holds[1]]
+      } else if (!url.searchParams.has('holdId')) {
+        Object.assign(data.page, { holds: [state.holds[0]], next: state.holds[0].id })
+      }
+      return json(200, envelope)
+    })
+  }
+
+  it('preserves evidence while paging the same comparison and changing the deferred filter', async () => {
+    const state = serverState({ holds: [candidateHold({ previouslyKept: true }), relationshipHold()] })
+    mockPagedHolds(state)
+    const root = await mountReactiveQueue({ projectNo: PROJECT })
+    const candidate = holdEl(root, 'continuation_candidate')
+    await click(control(candidate, 'stock-prep-refresh-evidence'))
+    await click(control(candidate, 'stock-prep-refresh-next-pair-page'))
+    await click(control(root, 'stock-prep-refresh-only-deferred'))
+    expect(root.querySelector('[data-testid="stock-prep-refresh-filtered"]')).not.toBeNull()
+    expect(root.querySelector('[data-testid="stock-prep-refresh-evidence-result"]')?.textContent).toContain(SENTINEL)
+    await click(control(root, 'stock-prep-refresh-show-all'))
+    await click(control(root, 'stock-prep-refresh-more'))
+    expect(root.querySelectorAll('[data-testid="stock-prep-refresh-hold"]')).toHaveLength(2)
+    expect(root.querySelector('[data-testid="stock-prep-refresh-evidence-result"]')?.textContent).toContain(SENTINEL)
+    expect(state.requests.filter(request => request.url.includes('/evidence'))).toHaveLength(1)
+  })
+
+  it('shows prior deferral only from a served page in the current queue', async () => {
+    const changed = candidateHold({
+      id: 'hold_syn_changed', kind: 'content_change', confirmable: false, candidates: [],
+      previouslyKept: false, reviewAfterDeferral: true,
+    })
+    const state = serverState({ holds: [candidateHold({ previouslyKept: true }), changed] })
+    mockPagedHolds(state)
+    const root = await mountReactiveQueue({ projectNo: PROJECT })
+    const reminder = '[data-testid="stock-prep-refresh-review-after-deferral"]'
+    expect(root.querySelector(reminder)).toBeNull()
+    await click(control(root, 'stock-prep-refresh-more'))
+    expect(holdEl(root, 'content_change').querySelector(reminder)?.textContent?.trim())
+      .toBe('与上次暂缓相比有变化，请重新核对。')
+    expect(control(root, 'stock-prep-refresh-deferred-toggle').textContent).toContain('已加载 1 项')
+    await click(control(root, 'stock-prep-refresh-holds'))
+    expect(root.querySelector(reminder)).toBeNull()
+    expect(state.requests.every(req => req.method === 'GET')).toBe(true)
+  })
+
+  it('withdraws an already displayed historic reminder when paging rotates the read receipt', async () => {
+    const changed = candidateHold({
+      id: 'hold_syn_changed', kind: 'content_change', confirmable: false, candidates: [],
+      previouslyKept: false, reviewAfterDeferral: true,
+    })
+    const state = serverState({ holds: [changed, relationshipHold()] })
+    mockPagedHolds(state, true)
+    const root = await mountReactiveQueue({ projectNo: PROJECT })
+    const reminder = '[data-testid="stock-prep-refresh-review-after-deferral"]'
+    expect(root.querySelector(reminder)).not.toBeNull()
+    await click(control(root, 'stock-prep-refresh-more'))
+    expect(root.querySelector(reminder)).toBeNull()
+    expect(root.querySelector('[data-testid="stock-prep-refresh-hold"]')).toBeNull()
+
+    delete (state.holds[0] as Record<string, unknown>).reviewAfterDeferral
+    await click(control(root, 'stock-prep-refresh-holds'))
+    expect(holdEl(root, 'content_change').querySelector(reminder)).toBeNull()
+    const holds = state.requests.filter(request => request.url.split('?')[0].endsWith('/refresh/holds'))
+    expect(holds.at(-1)?.url).not.toContain('receipt=')
+    expect(state.requests.every(req => req.method === 'GET')).toBe(true)
+  })
+
+  it.each(['more', 'next-pair-page', 'only-deferred'])(
+    'withdraws the entire queue after a receipt rotation on %s', async action => {
+      const state = serverState({ holds: [candidateHold({ previouslyKept: true }), relationshipHold()] })
+      mockPagedHolds(state, true)
+      const root = await mountReactiveQueue({ projectNo: PROJECT })
+      const candidate = holdEl(root, 'continuation_candidate')
+      await click(control(candidate, 'stock-prep-refresh-evidence'))
+      await ack(candidate)
+      await typeNo(candidate, PROJECT)
+      const holdReads = () => state.requests.filter(request => request.url.split('?')[0].endsWith('/refresh/holds'))
+      await click(control(root, 'stock-prep-refresh-' + action))
+      expect(holdReads()).toHaveLength(2)
+      expect(holdReads().at(-1)?.url).toContain('receipt=' + RECEIPT_ID)
+      expect(root.querySelector('[data-testid="stock-prep-refresh-error"]')?.textContent).toContain('STOCK_PREP_REFRESH_DECISION_STALE')
+      expect(root.textContent).not.toContain(SENTINEL)
+      expect(root.querySelector('[data-testid="stock-prep-refresh-hold"]')).toBeNull()
+      expect(root.querySelector('[data-testid="stock-prep-refresh-filtered"]')).toBeNull()
+
+      await click(control(root, 'stock-prep-refresh-holds'))
+      expect(holdReads()).toHaveLength(3)
+      expect(holdReads().at(-1)?.url).not.toContain('receipt=')
+      const fresh = holdEl(root, 'continuation_candidate')
+      expect(fresh.querySelector('[data-testid="stock-prep-refresh-evidence-result"]')).toBeNull()
+      expect(fresh.querySelector<HTMLInputElement>('[data-testid="stock-prep-refresh-typed-project-no"]')?.value).toBe('')
+      expect(fresh.querySelector<HTMLInputElement>('[data-testid="stock-prep-refresh-history-ack"] input')?.checked).toBe(false)
+      expect(state.requests.every(request => request.method === 'GET')).toBe(true)
+    },
+  )
+
+  it('drops old evidence when a legacy pair page changes the evidence of a previously loaded hold', async () => {
+    const state = serverState()
+    const root = await mountView(state)
+    const candidate = holdEl(root, 'continuation_candidate')
+    await click(control(candidate, 'stock-prep-refresh-evidence'))
+    state.holds[0].evidenceFingerprint = '8'.repeat(64)
+    await click(control(candidate, 'stock-prep-refresh-next-pair-page'))
+    expect(root.querySelector('[data-testid="stock-prep-refresh-evidence-result"]')).toBeNull()
+    expect(root.querySelector('[data-testid="stock-prep-refresh-notice"]')?.textContent).toContain('这一项已经更新')
+  })
+
+  it.each(['keep', 'evidence'])('drops a late %s response after switching to a workspace with the same synthetic hold ids', async action => {
+    const state = serverState()
+    const router = refreshRouter(state)
+    let release: () => void = () => {}
+    const gate = new Promise<void>(resolve => { release = resolve })
+    let waiting = false
+    h.apiFetch.mockImplementation(async (path: string, init?: { method?: string; body?: string }) => {
+      if (path.includes('/' + action)) {
+        waiting = true
+        await gate
+      }
+      return router(path, init)
+    })
+    const scope = reactive({ ...SCOPE })
+    const root = await mountReactiveQueue({ projectNo: PROJECT }, scope)
+    await click(control(holdEl(root, 'continuation_candidate'), 'stock-prep-refresh-' + action))
+    expect(waiting).toBe(true)
+    scope.workspaceId = 'workspace-syn-other'
+    await flush()
+    release()
+    await flush()
+    expect(root.querySelector('[data-testid="stock-prep-refresh-deferred-summary"]')).toBeNull()
+    expect(root.querySelector('[data-testid="stock-prep-refresh-notice"]')).toBeNull()
+    expect(root.querySelector('[data-testid="stock-prep-refresh-evidence-result"]')).toBeNull()
+    expect(control(holdEl(root, 'continuation_candidate'), 'stock-prep-refresh-keep').disabled).toBe(false)
   })
 
   it('RQ-NEXT: a decision says 「必须重新试算」 and 「去重新试算」 opens 项目备料 on this project', async () => {
@@ -678,7 +1607,7 @@ describe('「拉取待确认」 — StockPreparationRefreshQueueView (RQ)', () =
     app.mount(container!)
     await flush()
     const card = holdEl(container!, 'content_change')
-    expect(card.querySelector('[data-testid="stock-prep-refresh-content-plan-pointer"]')?.textContent).toContain('在下面的「变更计划」里统一确认')
+    expect(card.querySelector('[data-testid="stock-prep-refresh-content-plan-pointer"]')?.textContent).toContain('在下方的「变更计划」核对')
     expect(card.querySelector('[data-testid="stock-prep-refresh-go-change-plan"]'), 'the section is on the page').not.toBeNull()
     // The reason reads in words (needs_step5: the change plan below), never 「上线后」.
     expect(card.querySelector('[data-testid="stock-prep-refresh-not-confirmable"]')?.textContent).toContain('变更计划')
@@ -873,7 +1802,7 @@ describe('「拉取待确认」 — StockPreparationRefreshQueueView (RQ)', () =
     const root = await mountView(serverState({ holds: [relationshipHold()], detailId: 'cont_syn_other' }))
     await click(control(holdEl(root, 'relationship_reconfirm'), 'stock-prep-refresh-continuation'))
     await typeNo(holdEl(root, 'relationship_reconfirm'), PROJECT)
-    expect(root.querySelector('[data-testid="stock-prep-refresh-continuation-result"]'), 'the detail was read').not.toBeNull()
+    expect(root.querySelector('[data-testid="stock-prep-refresh-continuation-result"]'), 'other relationship detail is withheld').toBeNull()
     expect(control(holdEl(root, 'relationship_reconfirm'), 'stock-prep-refresh-confirm').disabled).toBe(true)
   })
 
@@ -888,10 +1817,7 @@ describe('「拉取待确认」 — StockPreparationRefreshQueueView (RQ)', () =
       return router(path, init)
     })
     const viewProps = reactive({ projectNo: PROJECT })
-    app = createApp(defineComponent({ setup: () => () => vh(StockPreparationRefreshQueueView as Component, { scope: SCOPE, projectNo: viewProps.projectNo }) }))
-    app.mount(container!)
-    await flush()
-    const root = container!
+    const root = await mountReactiveQueue(viewProps)
     // Values of project A on the page: the comparison, the evidence, a typed number and an acknowledgement.
     await click(control(holdEl(root, 'continuation_candidate'), 'stock-prep-refresh-evidence'))
     await ack(holdEl(root, 'continuation_candidate'))
@@ -933,6 +1859,78 @@ const ALIGN_ACTORS: Array<{ name: string; roles: string[]; permissions: string[]
   { name: 'stock-prep:* wildcard', roles: [], permissions: ['stock-prep:*'] },
 ]
 
+describe('物料变更确认 says what it is for, what happens otherwise, and where the other queue is', () => {
+  beforeEach(setup)
+  afterEach(teardown)
+
+  const text = (root: HTMLElement, id: string): string =>
+    root.querySelector(`[data-testid="${id}"]`)?.textContent?.replace(/\s+/g, ' ').trim() ?? ''
+
+  it('opens with one title and the consequence, in both languages and in every state', async () => {
+    for (const [state, project] of [[serverState(), ''], [serverState({ status: 'complete', holds: [] }), PROJECT], [serverState(), PROJECT]] as const) {
+      const root = await mountView(state, project)
+      expect([...root.querySelectorAll('h2')].map(node => node.textContent)).toEqual(['物料变更确认'])
+      expect(text(root, 'stock-prep-refresh-lead')).toBe('开启了分批拉取的项目，物料和上次对不上时，整次拉取会停住，在这里处理。没处理完之前，拉取不会写入新数据。')
+      teardown(); setup()
+    }
+    h.locale = 'en-US'
+    const root = await mountView(serverState(), '')
+    expect(text(root, 'stock-prep-refresh-lead')).toContain('the pull writes nothing new')
+    expect(text(root, 'stock-prep-refresh-lead')).not.toMatch(/[\u4e00-\u9fff]/)
+  })
+
+  it('gives its old name in the notes, for people with the old manual', async () => {
+    const root = await mountView(serverState(), '')
+    expect(control(root, 'stock-prep-refresh-notes-old-name').closest('details')).not.toBeNull()
+    expect(text(root, 'stock-prep-refresh-notes-old-name')).toBe('这一页原来叫「拉取待确认」。')
+  })
+
+  it('without a project, offers the project list and says how to see only the waiting ones', async () => {
+    const root = await mountView(serverState(), '')
+    expect(text(root, 'stock-prep-refresh-state')).toContain('只看物料变更确认')
+    await click(control(root, 'stock-prep-refresh-go-projects'))
+    expect(emitted).toEqual([{ event: 'navigate-stage', args: ['home'] }])
+  })
+
+  it('points to 数据冲突确认, keeping the open project', async () => {
+    let root = await mountView(serverState())
+    emitted.length = 0
+    expect(text(root, 'stock-prep-refresh-other-page')).toContain('先处理完这一页。再同步后')
+    await click(control(root, 'stock-prep-refresh-go-confirmation'))
+    expect(emitted).toEqual([{ event: 'navigate-stage', args: ['confirmation-queue', PROJECT] }])
+    teardown(); setup()
+    root = await mountView(serverState(), '')
+    await click(control(root, 'stock-prep-refresh-go-confirmation'))
+    expect(emitted).toEqual([{ event: 'navigate-stage', args: ['confirmation-queue'] }])
+  })
+
+  it('counts what is waiting, and puts past records after the work', async () => {
+    let root = await mountView(serverState())
+    expect(text(root, 'stock-prep-refresh-count')).toBe('还有 2 项没解决')
+    const hold = root.querySelector('[data-testid="stock-prep-refresh-hold"]')!
+    const history = root.querySelector('[data-testid="stock-prep-execution-history-toggle"]')!
+    expect(hold.compareDocumentPosition(history) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    teardown(); setup()
+    root = await mountView(serverState({ status: 'complete', holds: [] }))
+    expect(root.querySelector('[data-testid="stock-prep-refresh-count"]')).toBeNull()
+  })
+
+  it('never states a total while another page of holds is unread', async () => {
+    const root = await mountView(serverState({ nextPage: 'hold_syn_rel' }))
+    expect(text(root, 'stock-prep-refresh-count')).toBe('已读出 2 项，还有更多')
+    expect(control(root, 'stock-prep-refresh-more')).toBeTruthy()
+  })
+
+  it('the longer notes stay on the page, closed', async () => {
+    const root = await mountView(serverState())
+    const notes = root.querySelector('[data-testid="stock-prep-refresh-notes"]') as HTMLDetailsElement
+    expect(notes.open).toBe(false)
+    expect(notes.textContent).toContain('确认后要重新试算并写入。变更写入后，再回来完成变更复核。')
+    expect(notes.textContent).toContain('「变更计划」里能打开「下发本行」的物料，可以单独下发')
+    expect(notes.textContent).toContain('不会写到 ERP/K3')
+  })
+})
+
 describe('RQ-ALIGN — the six refresh controls render for exactly the actors the manifest grants', () => {
   beforeEach(setup)
   afterEach(teardown)
@@ -954,6 +1952,10 @@ describe('RQ-ALIGN — the six refresh controls render for exactly the actors th
       const rendered = REFRESH_CONTROLS.filter((id) => container!.querySelector(`[data-testid="${id}"]`) !== null)
       const granted = visibleStockPrepControls({ roles: actor.roles, permissions: actor.permissions }).filter((id) => REFRESH_CONTROLS.includes(id))
       expect(rendered.sort(), actor.name).toEqual(granted.sort())
+      const history = container!.querySelector('[data-testid="stock-prep-execution-history-toggle"]')
+      const mayReadHistory = visibleStockPrepControls({ roles: actor.roles, permissions: actor.permissions }).includes('stock-prep-refresh-executions')
+      expect(Boolean(history), actor.name).toBe(mayReadHistory)
+      expect(h.apiFetch.mock.calls.some(([path]) => String(path).includes('/refresh/executions')), actor.name).toBe(false)
       // The tab itself follows the same grant.
       expect(container!.querySelector('[data-testid="stock-prep-tab-refresh-queue"]') !== null, `${actor.name} tab`).toBe(granted.length > 0)
     }
@@ -1134,9 +2136,9 @@ describe('PB-RS — 项目备料页 and the refresh stanza', () => {
     expect(root.querySelector('[data-testid="stock-prep-project-board-error"]')?.textContent).toContain('另一张备料表')
   })
 
-  // PR-9 (R-77 ⑥): a written change awaiting review sends a PULLER to 「拉取待确认」 (banner link + 「去复核」); the floor
+  // PR-9 (R-77 ⑥): a written change awaiting review sends a PULLER to 「物料变更确认」 (banner link + 「去复核」); the floor
   // gets the banner and the sentence, no link and no action (R-11).
-  it('PB-RS-11 (PR-9): change_pending_review — the banner links a puller to 拉取待确认 and the next step says 去复核; the floor gets neither', async () => {
+  it('PB-RS-11 (PR-9): change_pending_review — the banner links a puller to 物料变更确认 and the next step says 去复核; the floor gets neither', async () => {
     const review = stanza('change_pending_review', { counts: { pendingConfirm: 0, confirmable: 0, openExecutions: 0, pendingReviews: 1, continuations: 0 } })
     let root = await mountBoard({ board: boardWith(review) })
     expect(root.querySelector('[data-testid="stock-prep-project-board-refresh-banner"]')?.getAttribute('data-refresh-status')).toBe('change_pending_review')
@@ -1187,6 +2189,8 @@ function mountPanel(props: Record<string, unknown>): HTMLDivElement {
         ...panelProps,
         onNavigateStage: (...args: unknown[]) => emitted.push({ event: 'navigate-stage', args }),
         onSynced: (...args: unknown[]) => emitted.push({ event: 'synced', args }),
+        onReceivedArchiveAvailable: (...args: unknown[]) => emitted.push({ event: 'received-archive-available', args }),
+        onOpenProjectBatches: (...args: unknown[]) => emitted.push({ event: 'open-project-batches', args }),
       })
     },
   })
@@ -1203,7 +2207,7 @@ describe('SP — the sync panel learns the batch refresh', () => {
   beforeEach(setup)
   afterEach(teardown)
 
-  it('SP-SUS-1: a suspended run says so with its count; the 拉取待确认 link is PULL-only; never the ledger queue link', async () => {
+  it('SP-SUS-1: a suspended run says so with its count; the 物料变更确认 link is PULL-only; never the ledger queue link', async () => {
     const suspended = panelApi({ dryRun: vi.fn().mockResolvedValue({ status: 'suspended', canApply: false, dryRunToken: null, counts: { add: 0, update: 0, skip: 2, inactive: 0, manual_confirm: 2 }, refreshHold: { held: true, holdCount: 2, confirmableCount: 1, kinds: {} } }) })
     let root = mountPanel({ api: suspended, canOpenRefreshQueue: true })
     await flush(2)
@@ -1219,6 +2223,104 @@ describe('SP — the sync panel learns the batch refresh', () => {
     await flush(2)
     await runPanel(root)
     expect(root.querySelector('[data-testid="stock-prep-project-sync-open-refresh-queue"]')).toBeNull()
+  })
+
+  it.each([
+    { status: 'suspended', token: null, reason: 'protected_spec_change', reopened: true },
+    { status: 'suspended', token: null, reason: undefined, reopened: false },
+    { status: 'suspended', token: null, reason: 'some_other_reason', reopened: false },
+    { status: 'suspended', token: 'unexpected-token', reason: 'protected_spec_change', reopened: false },
+    { status: 'suspended', token: undefined, reason: 'protected_spec_change', reopened: false },
+    { status: 'ready', token: null, reason: 'protected_spec_change', reopened: false },
+  ])('SP-SUS: shows reopened holds only for the explicit protected specification response ($status, $token, $reason)', async ({ status, token, reason, reopened }) => {
+    const api = panelApi({ dryRun: vi.fn().mockResolvedValue({
+      status, canApply: false, dryRunToken: token, counts: { manual_confirm: 1 },
+      refreshHold: { held: true, holdCount: 1, confirmableCount: 0, reopenedReason: reason },
+    }) })
+    const root = mountPanel({ api, canOpenRefreshQueue: true })
+    await flush(2)
+    await runPanel(root)
+
+    const verdict = root.querySelector('[data-testid="stock-prep-project-sync-verdict"]')
+    expect(verdict).not.toBeNull()
+    const words = verdict?.textContent ?? ''
+    if (reopened) {
+      expect(words).toContain('旧确认已失效')
+      expect(words).toContain('原规格保留在原行')
+      expect(words).toContain('本批已回到待确认，可重新核对或暂缓')
+      await click(root.querySelector('[data-testid="stock-prep-project-sync-open-refresh-queue"]') as HTMLElement)
+      expect(emitted.filter(entry => entry.event === 'navigate-stage').pop()?.args).toEqual(['refresh-queue'])
+    } else {
+      expect(words).not.toMatch(/旧确认已失效|原规格保留在原行|本批已回到待确认/)
+    }
+    expect(api.apply).not.toHaveBeenCalled()
+    expect(api.archive).not.toHaveBeenCalled()
+  })
+
+  it('shows only the latest suspended preview’s intake status across sync and settlement checks', async () => {
+    const plan = { status: 'suspended', canApply: false, dryRunToken: null, refreshHold: { held: true, holdCount: 1 } }
+    const api = panelApi({ dryRun: vi.fn()
+      .mockResolvedValueOnce({ ...plan, receivedArchive: 'unavailable' })
+      .mockResolvedValueOnce({ ...plan, receivedArchive: 'available' })
+      .mockResolvedValueOnce({ ...plan, receivedArchive: 'SYN-UNKNOWN' })
+      .mockResolvedValueOnce(plan)
+      .mockResolvedValueOnce({ ...plan, receivedArchive: 'available' }) })
+    const root = mountPanel({ api, refreshStatus: 'executed_pending_settlement', canOpenRefreshQueue: true })
+    const sync = () => root.querySelector('[data-testid="stock-prep-project-sync-received-archive"]')
+    const check = () => root.querySelector('[data-testid="stock-prep-project-sync-check-received-archive"]')
+    const archiveEvents = () => emitted.filter(entry => entry.event === 'received-archive-available')
+    await flush(2)
+    await runPanel(root)
+    expect(sync()?.textContent).toBe('原始接收归档暂不可用，待确认项仍可处理。')
+    expect(archiveEvents()).toHaveLength(0)
+    expect(sync()?.getAttribute('data-archive-status')).toBe('unavailable')
+    expect(root.querySelector('[data-testid="stock-prep-project-sync-open-refresh-queue"]')).not.toBeNull()
+    await click(root.querySelector('[data-testid="stock-prep-project-sync-check"]') as HTMLElement)
+    expect(sync()).toBeNull()
+    expect(check()?.textContent).toBe('原始接收已归档，可按批次查看。')
+    expect(check()?.getAttribute('data-archive-status')).toBe('available')
+    expect(archiveEvents()).toHaveLength(1)
+    await runPanel(root)
+    expect(check()).toBeNull()
+    expect(sync()).toBeNull()
+    expect(root.textContent).not.toContain('SYN-UNKNOWN')
+    await runPanel(root)
+    expect(root.textContent).not.toContain('原始接收')
+    expect(archiveEvents()).toHaveLength(1)
+    await runPanel(root)
+    expect(sync()?.getAttribute('data-archive-status')).toBe('available')
+    expect(archiveEvents()).toHaveLength(2)
+    expect(api.dryRun).toHaveBeenCalledTimes(5)
+    expect(api.apply).not.toHaveBeenCalled()
+    expect(api.reconcile).not.toHaveBeenCalled()
+    expect(api.archive).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { name: 'confirmed creation', archive: { status: 'created', persisted: true, registeredIntakeAvailable: true }, events: 1 },
+    { name: 'confirmed existing archive', archive: { status: 'skipped_existing', persisted: false, registeredIntakeAvailable: true }, events: 1 },
+    { name: 'generic archive success', archive: { status: 'created', persisted: true }, events: 0 },
+    { name: 'malformed availability', archive: { status: 'created', persisted: true, registeredIntakeAvailable: 'true' }, events: 0 },
+    { name: 'malformed persistence result', archive: { status: 'created', registeredIntakeAvailable: true }, events: 0 },
+  ])('offers the project batch list and refreshes it only for a confirmed post-write result ($name)', async ({ archive, events }) => {
+    const api = panelApi({ archive: vi.fn().mockResolvedValue(archive) })
+    const root = mountPanel({ api, canOpenProjectBatches: true })
+    await flush(2)
+    await runPanel(root)
+
+    expect(api.archive).toHaveBeenCalledTimes(1)
+    expect(emitted.filter(entry => entry.event === 'received-archive-available')).toHaveLength(events)
+    expect(root.querySelector('[data-testid="stock-prep-project-sync-received-archive"]')).toBeNull()
+    expect(root.querySelector('[data-step="archive"] [data-testid="stock-prep-project-sync-step-next"]')?.textContent?.trim()).toBe(events
+      ? '本次原始接收可按批次查看。'
+      : '请在「按批次查看」核对本次原始接收是否已列出。')
+    expect(root.querySelector('[data-testid="stock-prep-project-sync-open-diff"]')).toBeNull()
+    const batches = control(root, 'stock-prep-project-sync-open-project-batches')
+    expect(batches.textContent?.trim()).toBe('按批次查看')
+    await click(batches)
+    expect(emitted.filter(entry => entry.event === 'open-project-batches')).toEqual([{ event: 'open-project-batches', args: [] }])
+    expect(emitted.filter(entry => entry.event === 'navigate-stage')).toHaveLength(0)
+    expect(api.archive).toHaveBeenCalledTimes(1)
   })
 
   it('SP-REV-1 (PR-9): a review-pending run — verdict review_pending, the PULL-only 去复核 link, never the ledger link; 「核对」 says the review is pending, never 「核对通过」', async () => {

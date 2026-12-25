@@ -5,6 +5,8 @@ import { MultitableApiClient } from '../src/multitable/api/client'
 import MetaGridTable from '../src/multitable/components/MetaGridTable.vue'
 import { useMultitableGrid } from '../src/multitable/composables/useMultitableGrid'
 import type { MetaRecord } from '../src/multitable/types'
+import { useBatchRowsScope } from '../src/multitable/composables/useBatchRowsScope'
+import MetaBatchRowsBanner from '../src/multitable/components/MetaBatchRowsBanner.vue'
 
 const TITLE = { id: 'title', name: 'Title', type: 'string' }
 const PARENT = { id: 'parent', name: 'Parent', type: 'string' }
@@ -170,18 +172,29 @@ describe('Manual supplementary row grid filter', () => {
     expect(toggle(root)).toBeNull()
   })
 
-  it('combines search and the viewer filter without persisting draft view filters', async () => {
+  it('combines search and the viewer filter; a draft view filter stays staged and is not persisted', async () => {
     const server = makeServer()
     const { grid } = await mountGrid(server)
     grid.setSearchQuery('Assembly')
     await grid.setViewerFilter({ label: 'Assembly A', conditions: [{ fieldId: PARENT.id, operator: 'is', value: 'Assembly A' }] })
+    const before = [...server.requests.at(-1)!.url.searchParams]
     grid.addFilterRule({ fieldId: TITLE.id, operator: 'contains', value: 'draft' })
+    grid.addSortRule({ fieldId: TITLE.id, direction: 'desc' })
     await grid.setManualRowsOnly(true)
     const { url } = server.requests.at(-1)!
+    // Nothing of the draft goes along, under any name.
+    expect([...url.searchParams].filter(([key]) => key !== 'manualRowsOnly')).toEqual(before)
     expect(url.searchParams.get('manualRowsOnly')).toBe('true')
     expect(url.searchParams.get('search')).toBe('Assembly')
     expect(url.searchParams.get('viewerFilter')).toBe(grid.viewerFilterParam.value)
-    expect(grid.filterRules.value).toEqual([])
+    const draft = [{ fieldId: TITLE.id, operator: 'contains', value: 'draft' }]
+    expect(grid.filterRules.value).toEqual(draft)
+    expect(grid.sortFilterDirty.value).toBe(true)
+    await grid.setManualRowsOnly(false)
+    expect([...server.requests.at(-1)!.url.searchParams]).toEqual(before)
+    expect(grid.filterRules.value).toEqual(draft)
+    expect(grid.sortRules.value).toEqual([{ fieldId: TITLE.id, direction: 'desc' }])
+    expect(grid.sortFilterDirty.value).toBe(true)
     expect(server.requests.every(({ method }) => method === 'GET')).toBe(true)
   })
 
@@ -228,5 +241,172 @@ describe('Manual supplementary row grid filter', () => {
     expect(filtered.url.searchParams.get('manualRowsOnly')).toBe('true')
     expect(filtered.url.searchParams.get('statsFields')).toBe('quantity')
     expect(all.url.searchParams.get('manualRowsOnly')).toBeNull()
+  })
+})
+
+describe('Batch rows (the source table link of a pushed batch)', () => {
+  const all = Array.from({ length: 5 }, (_, n) => ({ id: `row-${n + 1}`, version: 1, data: { title: `Row ${n + 1}` } }))
+  const batches: Record<string, string[]> = { one: ['row-2', 'row-3', 'row-5'], two: ['row-4'] }
+  type Mode = 'narrows' | 'refuses' | 'ignores the parameter'
+
+  async function openLink(options: { batchRows?: string; viewId?: string; mode?: Mode } = {}) {
+    const state = { mode: options.mode ?? 'narrows' as Mode }
+    const requests: { url: URL; method: string }[] = []
+    let held: Promise<void> | undefined
+    const client = new MultitableApiClient({
+      fetchFn: vi.fn(async (input: string, init?: RequestInit) => {
+        const url = new URL(input, 'http://metasheet.local')
+        requests.push({ url, method: init?.method ?? 'GET' })
+        const wait = held
+        held = undefined
+        await wait
+        const batch = state.mode === 'ignores the parameter' ? null : url.searchParams.get('batchRows')
+        if (batch !== null && (state.mode === 'refuses' || !batches[batch])) {
+          return new Response(JSON.stringify({ ok: false, error: { code: 'BATCH_ROWS_UNAVAILABLE', message: 'refused' } }), { status: 404 })
+        }
+        const rows = batch === null ? all : all.filter(row => batches[batch].includes(row.id))
+        const offset = Number(url.searchParams.get('offset') ?? 0)
+        const limit = Number(url.searchParams.get('limit'))
+        return new Response(JSON.stringify({ ok: true, data: {
+          fields: [TITLE], rows: rows.slice(offset, offset + limit),
+          view: { id: url.searchParams.get('viewId'), name: 'Grid', type: 'grid', groupInfo: {} },
+          page: { offset, limit, total: rows.length, hasMore: offset + limit < rows.length },
+          ...(batch === null ? {} : { meta: { batchRows: { total: batches[batch].length } } }),
+        } }))
+      }),
+    })
+    const sheetId = ref('sheet')
+    const viewId = ref('fill')
+    const route = ref({ batchRows: 'batchRows' in options ? options.batchRows : 'one', sheetId: 'sheet', viewId: options.viewId ?? 'fill' })
+    const opening = ref(false)
+    const ended = vi.fn()
+    let grid!: ReturnType<typeof useMultitableGrid>
+    let scope!: ReturnType<typeof useBatchRowsScope>
+    root = document.createElement('div')
+    document.body.appendChild(root)
+    app = createApp({
+      setup() {
+        scope = useBatchRowsScope({ sheetId, viewId, route: () => route.value, opening: () => opening.value, onEnd: ended })
+        grid = useMultitableGrid({ sheetId, viewId, client, batchRows: scope.batchRows, pageSize: 2 })
+        return () => h('div')
+      },
+    })
+    app.mount(root)
+    const settle = async () => { await nextTick(); await vi.waitFor(() => expect(grid.loading.value).toBe(false)) }
+    await settle()
+    return { grid, scope, sheetId, viewId, route, opening, ended, requests, state, settle, hold: () => { let release!: () => void; held = new Promise(done => { release = done }); return release } }
+  }
+  const asked = (requests: { url: URL }[]) => requests.map(({ url }) => url.searchParams.get('batchRows'))
+
+  it('never reads the whole table for a batch link, pages inside the batch, and returns to all rows on request', async () => {
+    const { grid, scope, requests, ended, settle } = await openLink()
+    expect(rowIds(grid)).toEqual(['row-2', 'row-3'])
+    expect(grid.batchRowsTotal.value).toBe(3)
+    expect(grid.page.value.total).toBe(3)
+    await grid.loadMore()
+    expect(rowIds(grid)).toEqual(['row-2', 'row-3', 'row-5'])
+    expect(asked(requests)).toEqual(['one', 'one'])
+    scope.endBatchRows()
+    expect(rowIds(grid)).toEqual([])
+    await settle()
+    expect(rowIds(grid)).toEqual(['row-1', 'row-2'])
+    expect(asked(requests).at(-1)).toBeNull()
+    expect(grid.batchRowsTotal.value).toBeNull()
+    expect(ended).toHaveBeenCalledOnce()
+    // Only reads: neither the shared view nor a personal one was written.
+    expect(requests.every(({ method }) => method === 'GET')).toBe(true)
+  })
+
+  it('ends on a view or sheet switch and does not come back with the view', async () => {
+    const { grid, viewId, sheetId, requests, ended, settle, route } = await openLink()
+    viewId.value = 'other'
+    await settle()
+    expect(ended).toHaveBeenCalledOnce()
+    viewId.value = 'fill'
+    await settle()
+    expect(rowIds(grid)).toEqual(['row-1', 'row-2'])
+    expect(asked(requests)).toEqual(['one', null, null])
+    route.value = { batchRows: 'two', sheetId: 'sheet', viewId: 'fill' }
+    await settle()
+    expect(rowIds(grid)).toEqual(['row-4'])
+    sheetId.value = 'another'
+    await settle()
+    expect(asked(requests).at(-1)).toBeNull()
+  })
+
+  it('stays narrowed when the linked view is gone and the opening page falls back to another view', async () => {
+    const { grid, viewId, opening, requests, ended, settle } = await openLink()
+    opening.value = true
+    viewId.value = 'fallback'
+    await settle()
+    expect(rowIds(grid)).toEqual(['row-2', 'row-3'])
+    expect(asked(requests)).toEqual(['one', 'one'])
+    expect(ended).not.toHaveBeenCalled()
+  })
+
+  it.each<Mode>(['refuses', 'ignores the parameter'])('shows no rows when the server %s, and all rows only on request', async (mode) => {
+    const { grid, scope, state, settle } = await openLink({ mode })
+    expect(rowIds(grid)).toEqual([])
+    expect(grid.loadError.value).toEqual({ kind: 'failed', batchRows: true })
+    state.mode = 'narrows'
+    scope.endBatchRows()
+    await settle()
+    expect(grid.loadError.value).toBeNull()
+    expect(rowIds(grid)).toEqual(['row-1', 'row-2'])
+  })
+
+  it('removes rows already shown once a reload is refused', async () => {
+    const { grid, state } = await openLink()
+    state.mode = 'refuses'
+    await grid.reloadCurrentPage()
+    expect(rowIds(grid)).toEqual([])
+    expect(grid.loadError.value?.batchRows).toBe(true)
+  })
+
+  it('drops a late batch answer after the whole table was asked for', async () => {
+    const { grid, scope, settle, hold } = await openLink()
+    const release = hold()
+    const late = grid.reloadCurrentPage()
+    await nextTick()
+    scope.endBatchRows()
+    await settle()
+    release()
+    await late
+    expect(rowIds(grid)).toEqual(['row-1', 'row-2'])
+    expect(grid.batchRowsTotal.value).toBeNull()
+  })
+
+  it('searches the whole view for a viewer filter set right after the batch was left', async () => {
+    const { grid, scope, requests, settle } = await openLink()
+    scope.endBatchRows()
+    await grid.setViewerFilter({ label: 'whole view', conditions: [{ fieldId: TITLE.id, operator: 'is', value: 'x' }] })
+    await settle()
+    const last = requests.at(-1)!.url.searchParams
+    expect([last.get('batchRows'), last.get('viewerFilter')]).toEqual([null, grid.viewerFilterParam.value])
+    expect(requests.some(({ url }) => url.searchParams.has('batchRows') && url.searchParams.has('viewerFilter'))).toBe(false)
+    expect(rowIds(grid)).toEqual(['row-1', 'row-2'])
+  })
+
+  it('reads all rows without a batch', async () => {
+    const { grid, requests } = await openLink({ batchRows: undefined })
+    expect(rowIds(grid)).toEqual(['row-1', 'row-2'])
+    expect(asked(requests)).toEqual([null])
+  })
+
+  it.each([
+    [{ shown: 3, total: 3 }, '正在查看本批记录：本批 3 条，当前显示 3 条', ''],
+    [{ shown: 1, total: 3 }, '正在查看本批记录：本批 3 条，当前显示 1 条', '其余 2 条被筛选或搜索隐藏。'],
+    [{ shown: 1, total: null }, '正在查看本批记录：当前显示 1 条', ''],
+    [{ shown: null, total: 3 }, '正在查看本批记录', ''],
+    [{ shown: null, total: null, refused: true }, '无法只显示本批记录：这批记录不存在、其中有记录已删除，或您不能查看。', ''],
+  ])('says what is shown for %j', (props, title, hint) => {
+    const showAll = vi.fn()
+    root = document.createElement('div')
+    app = createApp({ render: () => h(MetaBatchRowsBanner, { isZh: true, ...props, onShowAll: showAll }) })
+    app.mount(root)
+    expect(root.querySelector('strong')?.textContent).toBe(title)
+    expect(root.querySelector('[data-testid="batch-rows-hint"]')?.textContent ?? '').toBe(hint)
+    root.querySelector<HTMLButtonElement>('[data-testid="batch-rows-show-all"]')!.click()
+    expect(showAll).toHaveBeenCalledOnce()
   })
 })

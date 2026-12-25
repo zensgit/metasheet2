@@ -2,6 +2,16 @@
 
 const crypto = require('node:crypto')
 
+const {
+  createMaterialLookup,
+  designUnitOf,
+  issueUnitOf,
+  numberOrNull,
+  ruleIsConfirmed,
+  ruleMatchesUnits,
+  unitConverter,
+} = require('./stock-preparation-unit-context.cjs')
+
 const EXCEPTION_TYPES = Object.freeze({
   MISSING_MAPPING: 'missing_mapping',
   MULTI_CANDIDATE: 'multi_candidate',
@@ -130,15 +140,6 @@ function stableExceptionId(snapshotBatchId, snapshotLineId, exceptionType, index
   return `stockprep_exception_${stableHash(`${snapshotBatchId}|${snapshotLineId}|${exceptionType}|${index}`)}`
 }
 
-function numberOrNull(value) {
-  if (typeof value === 'number') return Number.isFinite(value) ? value : null
-  if (typeof value === 'string' && value.trim() !== '') {
-    const parsed = Number(value)
-    return Number.isFinite(parsed) ? parsed : null
-  }
-  return null
-}
-
 function sameText(left, right) {
   const a = optionalString(left)
   const b = optionalString(right)
@@ -200,16 +201,6 @@ function selectConfirmedMapping(line, materialMappings) {
   return { mapping: null, exceptionType: EXCEPTION_TYPES.MISSING_MAPPING, candidateCount: candidates.length }
 }
 
-function findErpMaterial(mapping, erpMaterials) {
-  const internalId = optionalString(mapping.erpMaterialInternalId)
-  const code = optionalString(mapping.erpMaterialCode)
-  return erpMaterials.find((material) => (
-    (internalId && sameText(material.erpMaterialInternalId, internalId)) ||
-    (code && sameText(material.erpMaterialCode, code)) ||
-    (internalId && sameText(material.erpMaterialId, internalId))
-  )) || null
-}
-
 function materialCategoryKeys(material) {
   return [
     material && material.materialCategory,
@@ -218,20 +209,14 @@ function materialCategoryKeys(material) {
   ].map(optionalString).filter(Boolean)
 }
 
-function unitRuleMatches(rule, line, mapping, material) {
+function unitRuleMatches(rule, designUnit, issueUnit, material, lookup) {
   if (!rule || rule.isActive === false) return false
-  if (!sameText(rule.plmUnit, line.designUnit)) return false
-  const materialIssueUnit = optionalString(material && material.issueUnit)
-  if (materialIssueUnit && !sameText(rule.erpIssueUnit, materialIssueUnit)) return false
+  if (!ruleMatchesUnits(rule, designUnit, issueUnit)) return false
   const scopeType = optionalString(rule.scopeType) || 'generic'
   const scopeKey = optionalString(rule.scopeKey)
   if (scopeType === 'generic') return true
   if (scopeType === 'material') {
-    return [
-      mapping.erpMaterialCode,
-      mapping.erpMaterialInternalId,
-      material && material.erpMaterialId,
-    ].some((value) => scopeKey && sameText(value, scopeKey))
+    return lookup.matchesScope(material, rule.scopeKey)
   }
   if (scopeType === 'category') {
     return materialCategoryKeys(material).some((value) => scopeKey && sameText(value, scopeKey))
@@ -239,8 +224,10 @@ function unitRuleMatches(rule, line, mapping, material) {
   return false
 }
 
-function selectUnitRule(line, mapping, material, unitConversionRules) {
-  const matches = activeRows(unitConversionRules).filter((rule) => unitRuleMatches(rule, line, mapping, material))
+function selectUnitRule(line, _mapping, material, unitConversionRules, lookup = createMaterialLookup([material])) {
+  const designUnit = designUnitOf(line)
+  const issueUnit = issueUnitOf(material)
+  const matches = activeRows(unitConversionRules).filter((rule) => unitRuleMatches(rule, designUnit, issueUnit, material, lookup))
   if (!matches.length) {
     return { rule: null, exceptionType: EXCEPTION_TYPES.UNIT_MISSING, candidateCount: 0 }
   }
@@ -253,36 +240,18 @@ function selectUnitRule(line, mapping, material, unitConversionRules) {
     return { rule: null, exceptionType: EXCEPTION_TYPES.UNIT_CONFLICT, candidateCount: best.length }
   }
   const selected = best[0]
-  if (selected.requiresConfirmation === true && !optionalString(selected.confirmedBy) && !optionalString(selected.confirmedAt)) {
+  if (optionalString(selected.scopeType) === 'material' && lookup.ambiguousScope(selected.scopeKey)) {
+    return { rule: null, exceptionType: EXCEPTION_TYPES.UNIT_CONFLICT, candidateCount: best.length }
+  }
+  if (!ruleIsConfirmed(selected)) {
     return { rule: null, exceptionType: EXCEPTION_TYPES.UNIT_MISSING, candidateCount: best.length }
   }
   return { rule: selected, exceptionType: null, candidateCount: matches.length }
 }
 
-function applyRounding(value, roundingRule, minimumIssueQty) {
-  const rule = optionalString(roundingRule) || 'none'
-  const minimum = numberOrNull(minimumIssueQty)
-  let rounded = value
-  if (rule === 'ceil') rounded = Math.ceil(value)
-  if (rule === 'floor') rounded = Math.floor(value)
-  if (rule === 'nearest') rounded = Math.round(value)
-  if (rule === 'pack_size' && minimum && minimum > 0) {
-    rounded = Math.ceil(value / minimum) * minimum
-  }
-  if (minimum && minimum > 0 && rounded < minimum) return minimum
-  return rounded
-}
-
 function calculateIssueQuantity(line, rule) {
-  const designQty = numberOrNull(line.designQty)
-  const conversionFactor = numberOrNull(rule.conversionFactor)
-  const lossRate = numberOrNull(rule.lossRate) || 0
-  if (!designQty || designQty <= 0 || !conversionFactor || conversionFactor <= 0) {
-    return null
-  }
-  const issueQtyRaw = designQty * conversionFactor * (1 + lossRate)
-  const issueQtyFinal = applyRounding(issueQtyRaw, rule.roundingRule, rule.minimumIssueQty)
-  return { designQty, conversionFactor, lossRate, issueQtyRaw, issueQtyFinal }
+  const convert = unitConverter(rule)
+  return convert ? convert(line.designQty) : null
 }
 
 function makeException({ projectId, snapshotBatchId, line, exceptionType, index, message }) {
@@ -360,6 +329,9 @@ function normalizeInput(input = {}) {
 
 function generateStockPreparationMvp(input = {}) {
   const normalized = normalizeInput(input)
+  // A legacy mapping may have only one key. Its master still needs both keys
+  // to be unique, and a supplied second key must refer to that same row.
+  const lookup = createMaterialLookup(normalized.erpMaterials, { allowSingleKey: true })
   const existingByLineId = new Map(
     normalized.existingStockPreparationLines
       .filter((line) => optionalString(line && line.stockPrepLineId))
@@ -400,7 +372,7 @@ function generateStockPreparationMvp(input = {}) {
         message: 'BOM line does not have a unique confirmed material mapping',
       })
     } else {
-      material = findErpMaterial(mappingSelection.mapping, normalized.erpMaterials)
+      material = lookup.findMaterial(mappingSelection.mapping)
       if (!material) {
         lineExceptions.push({
           exceptionType: EXCEPTION_TYPES.MISSING_MATERIAL_MASTER,
@@ -412,7 +384,7 @@ function generateStockPreparationMvp(input = {}) {
     let unitSelection = { rule: null, exceptionType: null }
     let quantity = null
     if (!lineExceptions.length && mappingSelection.mapping && material) {
-      unitSelection = selectUnitRule(workingLine, mappingSelection.mapping, material, normalized.unitConversionRules)
+      unitSelection = selectUnitRule(workingLine, mappingSelection.mapping, material, normalized.unitConversionRules, lookup)
       if (unitSelection.exceptionType) {
         lineExceptions.push({
           exceptionType: unitSelection.exceptionType,
@@ -423,7 +395,7 @@ function generateStockPreparationMvp(input = {}) {
         if (!quantity) {
           lineExceptions.push({
             exceptionType: EXCEPTION_TYPES.INVALID_QTY,
-            message: 'BOM line quantity or conversion factor is invalid',
+            message: 'BOM line quantity or unit conversion rule is invalid',
           })
         }
       }
@@ -455,12 +427,12 @@ function generateStockPreparationMvp(input = {}) {
       erpMaterialCode: mappingSelection.mapping.erpMaterialCode,
       erpMaterialInternalId: mappingSelection.mapping.erpMaterialInternalId,
       designQty: quantity.designQty,
-      designUnit: workingLine.designUnit,
+      designUnit: designUnitOf(workingLine),
       conversionFactor: quantity.conversionFactor,
       lossRate: quantity.lossRate,
       issueQtyRaw: quantity.issueQtyRaw,
       issueQtyFinal: quantity.issueQtyFinal,
-      issueUnit: unitSelection.rule.erpIssueUnit,
+      issueUnit: issueUnitOf(material),
       mappingStatus: MATERIAL_MATCH_STATUSES.MATCHED,
       unitStatus: UNIT_STATUSES.CONVERTED,
       prepStatus: PREP_STATUSES.DRAFT,

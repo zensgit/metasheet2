@@ -1,4 +1,79 @@
 paths:
+  /api/integration/stock-preparation/projects/{projectNo}/refresh/change-plans/selection-check:
+    post:
+      operationId: checkStockPreparationChangePlanSelection
+      summary: Check whether selected material changes can be separated from deferred changes
+      description: >-
+        Requires the pull role on the active project registration and a complete read receipt
+        for all open change items. Checks the decision version, proposal fingerprints and item
+        dependencies under the registration lock. Records an audit entry for the check. The
+        existing plan, sheet rows and open items retain their state.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { in: path, name: projectNo, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [confirmProjectNo, holdIds, holdSetFingerprint, planFingerprint, sourceContentDigest, readReceipt, decisionVersion, deferredHoldIds]
+              properties:
+                tenantId: { type: string }
+                confirmProjectNo: { type: string }
+                holdIds:
+                  type: array
+                  minItems: 1
+                  maxItems: 5000
+                  uniqueItems: true
+                  description: Every open content hold covered by the receipt
+                  items: { type: string, minLength: 1 }
+                holdSetFingerprint: { type: string, minLength: 1 }
+                planFingerprint: { type: string, minLength: 1 }
+                sourceContentDigest: { type: string, minLength: 1 }
+                readReceipt: { type: string, minLength: 1 }
+                decisionVersion: { type: integer, minimum: 0 }
+                deferredHoldIds:
+                  type: array
+                  minItems: 1
+                  maxItems: 5000
+                  uniqueItems: true
+                  description: The explicit deferred subset of holdIds
+                  items: { type: string, minLength: 1 }
+      responses:
+        '200':
+          description: Checked against the current plan. Selected and deferred items remain open.
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: ['private, no-store'] }
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: { type: boolean, enum: [true] }
+                  data:
+                    type: object
+                    additionalProperties: false
+                    required: [state, decisionVersion, selectedHoldIds, deferredHoldIds]
+                    properties:
+                      state: { type: string, enum: [selection_checked] }
+                      decisionVersion: { type: integer, minimum: 0 }
+                      selectedHoldIds:
+                        type: array
+                        items: { type: string }
+                      deferredHoldIds:
+                        type: array
+                        items: { type: string }
+        '400': { description: Invalid selection request }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { description: Changed scope or plan, incomplete receipt, incompatible items, or project recovery pending }
+        '501': { description: The project registration or audit service is unavailable }
+        '503': { description: The dependency or policy check is temporarily unavailable }
+
   # Q4c PR-2. Contract source: plugins/plugin-integration-core/lib/http-routes.cjs, route table
   # entry :144, handler `stockPreparationSnapshotBatchList` (~L7469), parsed by
   # `stockPreparationSnapshotBatchListInput` (~L2614) against the closed allowlist
@@ -132,9 +207,9 @@ paths:
         Read-only, values-free diff of the named snapshot batch against its immutable
         predecessor (auto-picked: same business project, highest snapshotVersion strictly below
         the current one) or an explicit caller-chosen `baseSnapshotBatchId`. The business
-        project used for the predecessor search is read from the CURRENT batch row itself (the
-        FE diff call sends no `projectId`); the `projectId` query param is only a fallback used
-        when that batch row cannot be read. `workspaceId` is accepted by the query allowlist but
+        project used for the predecessor search is read from the current batch row itself.
+        When supplied, `projectId` must match that stored owner. It cannot replace a missing
+        owner. `workspaceId` is accepted by the query allowlist but
         has no effect on the result (same dead-parameter note as the LIST route). H-1 gate:
         BOTH the current and the resolved base batch must be structurally complete (at least one
         line AND a matching run row) — an incomplete side fails loud with 409
@@ -144,6 +219,13 @@ paths:
         requested (then 404).
       security: [ { bearerAuth: [] } ]
       parameters:
+        - in: header
+          name: X-Stock-Prep-Snapshot-Spec
+          required: false
+          description: >-
+            Send exactly 1 on both comparison requests to include specification changes.
+            Otherwise the server omits specChanged and uses the original comparison.
+          schema: { type: string, enum: ['1'] }
         - in: path
           name: snapshotBatchId
           required: true
@@ -164,9 +246,8 @@ paths:
           name: projectId
           required: false
           description: >-
-            Fallback business-project id, used only when the current batch row cannot be read
-            (the normal path reads the project from that row). Does not filter or narrow the
-            diffed batch itself (the batch id already rode the path).
+            Optional business-project constraint. If a stored batch is found, a missing or
+            conflicting owner makes the comparison incomplete.
           schema: { type: string }
         - in: query
           name: tenantId
@@ -295,6 +376,13 @@ paths:
         filtered read still carries that context; `rowCount` is the post-filter row count.
       security: [ { bearerAuth: [] } ]
       parameters:
+        - in: header
+          name: X-Stock-Prep-Snapshot-Spec
+          required: false
+          description: >-
+            Send exactly 1 on both comparison requests to include spec_changed on matched
+            rows. Without this opt-in, the original diff types, filters and counts apply.
+          schema: { type: string, enum: ['1'] }
         - in: path
           name: snapshotBatchId
           required: true
@@ -322,7 +410,7 @@ paths:
         - in: query
           name: projectId
           required: false
-          description: Same fallback semantics as the counts diff route's `projectId`.
+          description: Same owner constraint as the counts diff route's `projectId`.
           schema: { type: string }
         - in: query
           name: tenantId
@@ -432,3 +520,244 @@ paths:
                     error:
                       code: SNAPSHOT_READS_PROVISIONING_API_UNAVAILABLE
                       message: multitable provisioning API is not available
+  /api/integration/stock-preparation/projects/{projectNo}/refresh/change-plans/preflight-reduction:
+    post:
+      operationId: preflightStockPreparationReduction
+      summary: Check a proposed reduction by record
+      description: Requires the pull role on the registered project. Echo the full current hold partition and its read receipt. Only the selected hold is excluded from deferredHoldIds. Preflight preserves all quantities. applyEnabled is present only when a separate apply is available.
+      security:
+        - {bearerAuth: []}
+      parameters:
+        - in: path
+          name: projectNo
+          required: true
+          schema: {type: string, minLength: 1}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/StockPrepReductionPreflightRequest'}
+      responses:
+        '200':
+          description: Verified result for the current session and target
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: {type: boolean, enum: [true]}
+                  data: {$ref: '#/components/schemas/StockPrepReductionVerified'}
+          headers:
+            Cache-Control:
+              schema: {type: string, enum: ['private, no-store']}
+        '400':
+          description: Invalid request or selector
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorResponse'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '501':
+          description: Required backend capability is unavailable
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorResponse'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+  /api/integration/stock-preparation/projects/{projectNo}/refresh/change-plans/apply-reduction:
+    post:
+      operationId: applyStockPreparationReduction
+      summary: Apply a verified reduction to the opted-in sandbox
+      description: Requires the pull role on the registered project. Requires sandbox policy, an enabled writer, explicit confirmation, current two-role execution evidence and the original per-record comparison. Reuse of an identical committed command returns its original receipt.
+      security:
+        - {bearerAuth: []}
+      parameters:
+        - in: path
+          name: projectNo
+          required: true
+          schema: {type: string, minLength: 1}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/StockPrepReductionApplyRequest'}
+      responses:
+        '200':
+          description: Verified result for the current session and target
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: {type: boolean, enum: [true]}
+                  data: {$ref: '#/components/schemas/StockPrepReductionApplied'}
+          headers:
+            Cache-Control:
+              schema: {type: string, enum: ['private, no-store']}
+        '400':
+          description: Invalid request or selector
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorResponse'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '501':
+          description: Required backend capability is unavailable
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorResponse'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+  /api/integration/stock-preparation/projects/{projectNo}/refresh/change-plans/recover-reduction:
+    post:
+      operationId: recoverStockPreparationReduction
+      summary: Verify a reduction after a lost response
+      description: Requires the pull role on the registered project. Submit the exact original command including its operation ID. A verified receipt has replayed=true. An unverified receipt returns 409. This lookup never submits another reduction. Use the request body only, with no query parameters. Verification requires a successful audit of the read.
+      security:
+        - {bearerAuth: []}
+      parameters:
+        - in: path
+          name: projectNo
+          required: true
+          schema: {type: string, minLength: 1}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/StockPrepReductionApplyRequest'}
+      responses:
+        '200':
+          description: Verified result for the current session and target
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: {type: boolean, enum: [true]}
+                  data: {$ref: '#/components/schemas/StockPrepReductionRecovered'}
+          headers:
+            Cache-Control:
+              schema: {type: string, enum: ['private, no-store']}
+        '400':
+          description: Invalid request or selector
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorResponse'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '501':
+          description: Required backend capability is unavailable
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorResponse'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+  /api/integration/stock-preparation/projects/{projectNo}/refresh/reductions:
+    get:
+      operationId: readStockPreparationReductions
+      summary: Read verified project or batch reduction history
+      description: Requires the pull role on the registered project. Provide snapshotBatchId and snapshotVersion together to restrict the read to one batch. Page numbers start at zero. Rows are sorted by descending snapshot version, then ascending operation ID. Verification requires a successful audit of the read.
+      security:
+        - {bearerAuth: []}
+      parameters:
+        - in: path
+          name: projectNo
+          required: true
+          schema: {type: string, minLength: 1}
+        - in: query
+          name: tenantId
+          required: false
+          schema: {type: string, minLength: 1}
+        - in: query
+          name: page
+          required: false
+          schema: {type: integer, minimum: 0, maximum: 450359962737049, default: 0}
+        - in: query
+          name: snapshotBatchId
+          required: false
+          schema: {type: string, minLength: 1}
+        - in: query
+          name: snapshotVersion
+          required: false
+          schema: {type: integer, minimum: 1, maximum: 9007199254740991}
+      responses:
+        '200':
+          description: Verified result for the current session and target
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: {type: boolean, enum: [true]}
+                  data: {$ref: '#/components/schemas/StockPrepReductionHistoryPage'}
+          headers:
+            Cache-Control:
+              schema: {type: string, enum: ['private, no-store']}
+        '400':
+          description: Invalid request or selector
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorResponse'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '501':
+          description: Required backend capability is unavailable
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorResponse'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+  /api/integration/stock-preparation/projects/{projectNo}/refresh/change-plans/recover-my-reductions:
+    post:
+      operationId: recoverMyStockPreparationReductions
+      summary: Find the signed-in operator’s reduction receipts
+      description: Requires the pull role on the registered project. Supply selectors in the body. An operation ID requires page zero. The server derives the actor from the session and returns 409 for an unverifiable operation. Verification requires a successful audit of the read.
+      security:
+        - {bearerAuth: []}
+      parameters:
+        - in: path
+          name: projectNo
+          required: true
+          schema: {type: string, minLength: 1}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/StockPrepMyReductionLookup'}
+      responses:
+        '200':
+          description: Verified result for the current session and target
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: {type: boolean, enum: [true]}
+                  data: {$ref: '#/components/schemas/StockPrepMyReductionPage'}
+          headers:
+            Cache-Control:
+              schema: {type: string, enum: ['private, no-store']}
+        '400':
+          description: Invalid request or selector
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorResponse'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '501':
+          description: Required backend capability is unavailable
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorResponse'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}

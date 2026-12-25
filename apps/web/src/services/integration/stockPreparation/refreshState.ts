@@ -186,13 +186,21 @@ export function stockPrepRefreshIsQuiet(stanza: StockPrepRefreshStanza | null): 
   return stanza.readable === true && stockPrepFormalSurfaceVerdict(stanza).allowed
 }
 
-export type StockPrepRefreshRendering = 'absent' | 'not_governed' | 'unreadable' | 'none_pending' | 'review_pending' | 'pending'
+type EmptyQueueRendering = 'none_pending' | 'review_pending' | 'recovery_pending' | 'confirmed_pending_execution' | 'executing'
+export type StockPrepRefreshRendering = 'absent' | 'not_governed' | 'unreadable' | 'pending' | EmptyQueueRendering
+
+/** No open holds does not mean the project has finished executing or reviewing. */
+export function stockPrepEmptyQueueRendering(status: string | undefined, reviews: unknown): EmptyQueueRendering {
+  if (status === 'failed_pending_recovery') return 'recovery_pending'
+  if (status === 'executing') return 'executing'
+  if (status === 'change_pending_review' || (typeof reviews === 'number' && reviews > 0)) return 'review_pending'
+  if (status === 'confirmed_pending_execution') return 'confirmed_pending_execution'
+  return 'none_pending'
+}
 
 /**
- * Plan §8's three renderings plus the two web states. `pendingHolds` is the open-hold count the caller saw (the
- * holds page's own list, or the stanza's `counts.pendingConfirm`); `null` defers to the stanza. PR-9 (R-77 ①): no hold
- * but a written change awaiting its review (`counts.pendingReviews > 0` or the status) is `review_pending` — a fourth
- * distinct rendering, never 「无待处理」.
+ * `pendingHolds` is the open-hold count the caller saw. A missing count defers to the stanza.
+ * If there are no holds, keep any outstanding execution, recovery or review visible.
  */
 export function stockPrepRefreshRendering(
   stanza: StockPrepRefreshStanza | null,
@@ -204,8 +212,7 @@ export function stockPrepRefreshRendering(
   const fromCaller = countOf(options.pendingHolds)
   const pending = fromCaller !== null ? fromCaller : (stanza.counts?.pendingConfirm ?? 0)
   if (pending > 0) return 'pending'
-  const reviews = stanza.counts?.pendingReviews ?? 0
-  return reviews > 0 || stanza.status === 'change_pending_review' ? 'review_pending' : 'none_pending'
+  return stockPrepEmptyQueueRendering(stanza.status, stanza.counts?.pendingReviews)
 }
 
 export interface StockPrepRefreshBanner {
@@ -219,7 +226,7 @@ export interface StockPrepRefreshBanner {
   /** The open-hold count folded into the sentence (pending_confirmation only), else null. */
   count: number | null
   /**
-   * True only for a puller (`canOpenQueue`) AND a project with work on 拉取待确认: holds to decide, or (PR-9, R-77 ⑥) a
+   * True only for a puller (`canOpenQueue`) AND a project with work on 物料变更确认: holds to decide, or (PR-9, R-77 ⑥) a
    * written change awaiting its review (变更复核 is a section of that page).
    */
   link: boolean
@@ -275,7 +282,7 @@ export function stockPrepPendingSplit(board: { pendingDecisionCount?: unknown } 
 }
 
 /**
- * The rail badge of 拉取待确认 for the OPEN project (R-62 ④): its open holds PLUS its written changes awaiting review
+ * The rail badge of 物料变更确认 for the OPEN project (R-62 ④): its open holds PLUS its written changes awaiting review
  * (PR-9, R-77 ⑤ — both are the puller's work on that page), when positive; else null.
  */
 export function stockPrepRefreshRailCount(stanza: StockPrepRefreshStanza | null): number | null {

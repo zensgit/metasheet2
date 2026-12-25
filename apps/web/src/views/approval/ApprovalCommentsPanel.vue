@@ -50,6 +50,7 @@
       :current-user-id="currentUserId"
       :mention-suggestions="mentionSuggestionsForPanel"
       :composer-initial-mentions="composerInitialMentions"
+      :timestamp-formatter="timestampFormatter ?? null"
       @submit="handleSubmit"
       @reply="handleReplyStart"
       @edit="handleEditStart"
@@ -78,6 +79,12 @@ import { useLocale } from '../../composables/useLocale'
 const props = defineProps<{
   instanceId: string
   currentUserId?: string | null
+  /**
+   * Company-zone display (owner ruling 2026-12-17): the attendance-sourced detail page passes its
+   * company-zone formatter so comment times match the page's other times. Absent or null, the
+   * shared kit keeps its browser-local rendering, byte-identical for every other approval.
+   */
+  timestampFormatter?: ((iso: string) => string) | null
 }>()
 
 // One client per mount, instanceId read live via closure on every call — see

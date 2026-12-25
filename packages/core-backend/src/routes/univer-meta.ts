@@ -75,6 +75,7 @@ import {
   loadSheetMemberUserIdSet,
   loadSheetPermissionScopeMap,
   loadViewPermissionScopeMap,
+  canConfigureSharedViewForAccess,
   requiresOwnWriteRowPolicy,
   resolveBaseReadable,
   resolveBaseReadableForAccess,
@@ -192,12 +193,14 @@ import {
   MANUAL_ROW_KEY_V1_PREFIX,
   carryManualRowPolicy,
   comparableManualRowCode,
+  isBlankManualRowParentValue,
   isClearingManualRowValue,
   isManualSupplementRow,
   stripManualRowPolicyKey,
   withManualRowPolicyKey,
 } from '../multitable/stock-preparation-manual-rows'
 import { carryPullBatchBandMarker, stripPullBatchBandMarker } from '../multitable/stock-preparation-pull-batch-band'
+import { carryStockPrepOwnershipMarkers } from '../multitable/stock-preparation-ownership-marker'
 import {
   assertManualRowEditInTransaction,
   assertManualRowParentPairForCreate,
@@ -210,6 +213,7 @@ import {
   manualRowsContextBlockOf,
   manualRowEditFieldIdsComparedWithUnreadableCell,
   manualRowParentPairProblemOf,
+  manualRowQuantityErrors,
   mintManualRowCreateExtension,
   namesManualRowParentPair,
   resolveGenericCreateRefusal,
@@ -219,10 +223,12 @@ import {
   StockPrepManualRowParentRefusedError,
   StockPrepManualRowsRefusedError,
   stockPrepProjectSheetsEnabledForManualRows,
+  type ManualRowCopySource,
   type ManualRowCreateOrigin,
   type ManualRowsContextBlock,
   type ManualRowsSheet,
 } from '../multitable/stock-preparation-manual-rows-gate'
+import { readStockPreparationChildParent } from '../multitable/stock-preparation-date-projection'
 import {
   MANUAL_ROW_PARENT_DEPENDENTS_SQL,
   MANUAL_ROW_PARENT_OPTIONS_SQL,
@@ -250,6 +256,9 @@ import {
   parseViewerFilterParam,
   viewerFilterFieldsPermitted,
 } from '../multitable/viewer-filter'
+import {
+  BATCH_ROWS_QUERY_PARAM, BATCH_ROWS_UNAVAILABLE_CODE, BATCH_ROWS_UNAVAILABLE_MESSAGE, loadBatchRowIds, parseBatchRowsParam,
+} from '../multitable/batch-rows'
 import { assistantSessionAuthorityCurrent, assistantSessionUser, findAssistantFollowUpGrid, isBusinessAssistantEnabled, readBusinessAssistantMode } from '../multitable/business-assistant-policy'
 import { findBomOccurrenceTarget, matchesBomOccurrence, readLatestBomOccurrenceReceipt, resolveRegisteredOccurrence } from '../multitable/stock-preparation-bom-occurrence'
 import { isRegisteredProcurementGrid, resolveProcurementFieldBindings } from '../multitable/stock-preparation-procurement-bindings'
@@ -400,7 +409,8 @@ import {
   type MultitableViewConfig as SharedMultitableViewConfig,
 } from '../multitable/loaders'
 import { currentSheetMetadataEntry } from '../multitable/stock-preparation-metadata-cache'
-import { isAttendanceMirrorReadable, loadAttendanceMirrorVerdicts } from '../multitable/attendance-mirror-access'
+import { isAttendanceMirrorReadable, loadAttendanceMirrorVerdicts, type AttendanceMirrorVerdict } from '../multitable/attendance-mirror-access'
+import { readAttendanceSessionOrgEnforceFlagV1 } from '../attendance/notification-membership'
 import { parseAggregations, aggregateField, groupRowsByFields, isNumericFieldType, type AggregateGroupBucket, type AggregationFn } from '../multitable/aggregation-helpers'
 import { ensureLegacyBase as ensureLegacyBaseShared } from '../multitable/provisioning'
 import {
@@ -446,14 +456,17 @@ import {
   bindOwnDraftAttachments,
   buildAttachmentSummaries as buildAttachmentSummariesShared,
   deleteAttachmentBinary as deleteAttachmentBinaryShared,
+  ATTACHMENT_LISTING_ROW_LIMIT,
   ensureAttachmentIdsExist as ensureAttachmentIdsExistShared,
+  findAttachmentListings as findAttachmentListingsShared,
+  holdListedAttachmentsOrError,
   normalizeAttachmentIds as normalizeAttachmentIdsShared,
   readAttachmentBinary as readAttachmentBinaryShared,
   readAttachmentForDelete as readAttachmentForDeleteShared,
   readAttachmentMetadata as readAttachmentMetadataShared,
+  removeAttachmentIfUnlisted as removeAttachmentIfUnlistedShared,
   serializeAttachmentRow as serializeAttachmentRowShared,
   serializeAttachmentSummaryMap as serializeAttachmentSummaryMapShared,
-  softDeleteAttachmentRow as softDeleteAttachmentRowShared,
   storeAttachment as storeAttachmentShared,
   type MultitableAttachment as SharedMultitableAttachment,
 } from '../multitable/attachment-service'
@@ -525,6 +538,7 @@ import {
   preflightDingTalkAutomationCreate,
   serializeAutomationRule,
 } from '../multitable/automation-service'
+import { CALL_CONNECTION_FORBIDDEN_CODES } from '../multitable/automation-call-connection-save'
 import { withAutomationEventId } from '../multitable/automation-event-dedup'
 import { enqueueRecordEventIfDurable, emitRecordEventIfLegacy } from '../multitable/automation-producer-emit'
 import { createRecoveryArchiveWorkerRecordEvents, enqueueRecoveryMutationEvent } from '../multitable/recovery-mutation-events'
@@ -566,6 +580,7 @@ import {
 } from '../multitable/auto-number-service'
 import {
   acquireCanonicalSheetFence,
+  acquireCanonicalSheetFencesInOrder,
   assertNoActiveWriterBlock,
   fenceWriterEntry,
   isWriterFenceEnabled,
@@ -789,6 +804,8 @@ type UniverMetaView = {
     computedFilterSort?: boolean
     ignoredSortFieldIds?: string[]
     ignoredFilterFieldIds?: string[]
+    /** Only on a `batchRows` read: how many records of the batch this reader can read. */
+    batchRows?: { total: number }
     capabilityOrigin?: MultitableCapabilityOrigin
     permissions?: MultitableScopedPermissions
   }
@@ -1921,7 +1938,11 @@ async function resolveRelationAggregation(
   // criteria over an unreadable field is a side-channel — the match count would leak it).
   const sourceSheet = await loadSheetRowShared(query, sourceSheetId)
   const sourceBaseId = sourceSheet?.baseId ?? null
-  const readability = await resolveForeignFieldReadability(req, query, sourceBaseId, [foreignSheetId], authorityAccess)
+  // AOI-17: under enforcement the map also withholds a target or criteria field whose values come from a mirror the
+  // reading organization may not read. Both callers skip such a formula before they get here (the taint pass seals
+  // it), when that pass resolves the same foreign sheet from the same field rows; this check holds when it does not.
+  const readability = await resolveForeignFieldReadability(req, query, sourceBaseId, [foreignSheetId], authorityAccess,
+    new Map([[foreignSheetId, new Set([call.targetFieldId, call.criteria.fieldId])]]))
   if (shouldMaskForeignField(readability, foreignSheetId, call.targetFieldId, false)) return unavailable
   if (shouldMaskForeignField(readability, foreignSheetId, call.criteria.fieldId, false)) return unavailable
 
@@ -3849,8 +3870,12 @@ async function recalcPatchedSource(
  * foreign sheet's subject-scoped field_permissions), mirroring the export/view derivation.
  * `crossBase` = foreign base_id ≠ source base_id (null vs non-null counts as cross-base;
  * both null / equal counts as same-base). Decided ONCE per foreign sheet, never per record.
+ * `mirrorWithheldFieldIds` (AOI-17, only under ATTENDANCE_SESSION_ORG_ENFORCE_V1) = the foreign fields whose values come
+ * from an attendance mirror the session's organization may not read, directly or through further sheets
+ * (`resolveAttendanceMirrorSourceWalk`); `shouldMaskForeignField` masks them unconditionally. `readFieldIds` (AOI-17):
+ * the foreign fields the caller reads on each sheet; only those are judged (every field of a sheet it does not name).
  */
-type ForeignFieldReadability = { readableFieldIds: Set<string>; crossBase: boolean }
+type ForeignFieldReadability = { readableFieldIds: Set<string>; crossBase: boolean; mirrorWithheldFieldIds?: Set<string> }
 
 async function resolveForeignFieldReadability(
   req: Request | undefined,
@@ -3858,12 +3883,14 @@ async function resolveForeignFieldReadability(
   sourceBaseId: string | null,
   foreignSheetIds: Iterable<string>,
   authorityAccess?: ResolvedRequestAccess,
+  readFieldIds?: AttendanceMirrorDemand,
 ): Promise<Map<string, ForeignFieldReadability>> {
   const out = new Map<string, ForeignFieldReadability>()
   const unique = Array.from(new Set(Array.from(foreignSheetIds).filter(Boolean)))
   if (unique.length === 0) return out
   const access = authorityAccess ?? (req ? await resolveRequestAccess(req) : null)
   if (!access) throw new Error('RECOVERY_READ_AUTHORITY_UNAVAILABLE')
+  const loadedForeignFields = new Map<string, AttendanceMirrorSourceField[]>()
   for (const foreignSheetId of unique) {
     const [foreignSheet, foreignFields, capabilities, fieldScopeMap] = await Promise.all([
       loadSheetRowShared(query, foreignSheetId),
@@ -3895,6 +3922,19 @@ async function resolveForeignFieldReadability(
       }
     }
     out.set(foreignSheetId, { readableFieldIds, crossBase })
+    loadedForeignFields.set(foreignSheetId, foreignFields as AttendanceMirrorSourceField[])
+  }
+  // AOI-17: under enforcement, the foreign fields whose values come from a mirror the session's organization may not
+  // read, through any further sheets. Switch off: no statement, the map exactly as above.
+  if (readAttendanceSessionOrgEnforceFlagV1()) {
+    const walk = await resolveAttendanceMirrorSourceWalkForRequest(attendanceMirrorWalkOwnerOf(req, authorityAccess), query, [...out.keys()], loadedForeignFields, readFieldIds)
+    if (walk.sources.size > 0) {
+      const orgId = attendanceMirrorReadingOrgIds(req, authorityAccess).hydrationOrgId
+      for (const [foreignSheetId, entry] of out) {
+        const withheld = attendanceMirrorWithheldIn(walk.sources.get(foreignSheetId), walk.verdicts, orgId)
+        if (withheld.size > 0) out.set(foreignSheetId, { ...entry, mirrorWithheldFieldIds: withheld })
+      }
+    }
   }
   return out
 }
@@ -3905,6 +3945,25 @@ async function resolveForeignFieldReadability(
  * the stand-in itself is not changed.
  */
 const attendanceMirrorHydrationOrgByWriterContext = new WeakMap<Request, string>()
+
+/**
+ * AOI-15/17 — the organizations the mirror fence judges a read with, from the verified claim only: `sessionOrgId` is the
+ * explicit authority's `authenticatedTenantId`, else the request's `authenticatedTenantId`, trimmed; `hydrationOrgId`
+ * is that, or for a sheet copy's recompute (no claim, no authority) the organization of the access that hydrated it.
+ * Never a header, the query, the body or the user object.
+ */
+function attendanceMirrorReadingOrgIds(
+  req: Request | undefined,
+  authorityAccess: ResolvedRequestAccess | undefined,
+): { sessionOrgId: string | undefined; hydrationOrgId: string | undefined } {
+  const sessionOrgId = authorityAccess
+    ? authorityAccess.authenticatedTenantId
+    : (typeof req?.authenticatedTenantId === 'string' ? req.authenticatedTenantId.trim() : undefined)
+  const hydrationOrgId = sessionOrgId === undefined && !authorityAccess && req
+    ? attendanceMirrorHydrationOrgByWriterContext.get(req)
+    : sessionOrgId
+  return { sessionOrgId, hydrationOrgId }
+}
 
 /**
  * AOI-15 — the formula taint check under the attendance mirror fence. With ATTENDANCE_SESSION_ORG_ENFORCE_V1 exactly
@@ -3933,12 +3992,7 @@ async function sealFencedAttendanceMirrorReadability(
   const sealedForRelation = new Set<string>()
   const verdicts = await loadAttendanceMirrorVerdicts(query, [...readability.keys(), ...relationSheetIds])
   if (verdicts.size === 0) return sealedForRelation
-  const sessionOrgId = authorityAccess
-    ? authorityAccess.authenticatedTenantId
-    : (typeof req?.authenticatedTenantId === 'string' ? req.authenticatedTenantId.trim() : undefined)
-  const hydrationOrgId = sessionOrgId === undefined && !authorityAccess && req
-    ? attendanceMirrorHydrationOrgByWriterContext.get(req)
-    : sessionOrgId
+  const { sessionOrgId, hydrationOrgId } = attendanceMirrorReadingOrgIds(req, authorityAccess)
   for (const [foreignSheetId, verdict] of verdicts) {
     if (!isAttendanceMirrorReadable(verdict, sessionOrgId)) sealedForRelation.add(foreignSheetId)
     if (!isAttendanceMirrorReadable(verdict, hydrationOrgId) && readability.has(foreignSheetId)) {
@@ -3963,6 +4017,8 @@ function shouldMaskForeignField(
   if (!foreignSheetId) return false
   const entry = readability.get(foreignSheetId)
   if (!entry) return false
+  // AOI-17: a field whose values come from a mirror the session may not read masks whatever the opt-out or the base.
+  if (entry.mirrorWithheldFieldIds?.has(targetFieldId)) return true
   if (entry.readableFieldIds.has(targetFieldId)) return false // actor can read it → flows normally
   // Unreadable foreign field: cross-base masks unconditionally; same-base masks unless opted out.
   if (entry.crossBase) return true
@@ -4056,6 +4112,7 @@ async function classifyFormulaTaint(
   // AOI-15: the relation-aggregation formulas of this sheet outside the candidate set, by foreign sheet. Read only by
   // the attendance mirror seal, so a candidate formula over one of them carries the seal's taint.
   const outsideRelAggSheetByField = new Map<string, string>()
+  const outsideRelAggByField = new Map<string, { call: RelationAggregationCall; foreignSheetId: string | null }>()
   for (const f of fields) {
     if (f.type !== 'formula' || candidateFormulaFieldIds.has(f.id)) continue
     const expr = formulaExpressionOf(f)
@@ -4064,17 +4121,23 @@ async function classifyFormulaTaint(
     if (!call) continue
     const linkField = fields.find((lf) => lf.id === call.linkFieldId && lf.type === 'link')
     const foreignSheetId = linkField ? parseLinkFieldConfig(linkField.property)?.foreignSheetId ?? null : null
-    if (foreignSheetId) outsideRelAggSheetByField.set(f.id, foreignSheetId)
+    if (foreignSheetId) {
+      outsideRelAggSheetByField.set(f.id, foreignSheetId)
+      outsideRelAggByField.set(f.id, { call, foreignSheetId })
+    }
   }
   const relationSheetIds = [...new Set(outsideRelAggSheetByField.values())]
 
   // No computed fields AND no relation-aggregation formulas → nothing a formula could taint-leak.
   let sealedForRelation: Set<string> | undefined
+  let outsideMirrorWithheldFieldIds: Set<string> | undefined
   if (computedConfigById.size === 0 && relAggByField.size === 0) {
     if (relationSheetIds.length === 0) return new Set()
     // AOI-15: unless such a formula reads a mirror the seal refuses (switch off, or no derived-shape sheet: no statement).
     sealedForRelation = await sealFencedAttendanceMirrorReadability(req, query, new Map(), authorityAccess, relationSheetIds)
-    if (sealedForRelation.size === 0) return new Set()
+    // AOI-17: or reads a field another sheet withholds as a mirror's (switch off: no statement).
+    outsideMirrorWithheldFieldIds = await resolveAttendanceMirrorWithheldRelationAggregations(req, query, outsideRelAggByField, new Map(), authorityAccess)
+    if (sealedForRelation.size === 0 && outsideMirrorWithheldFieldIds.size === 0) return new Set()
   }
 
   // All in-sheet dependency edges (field_id depends_on depends_on_field_id, same sheet).
@@ -4116,9 +4179,20 @@ async function classifyFormulaTaint(
   for (const { foreignSheetId } of relAggByField.values()) {
     if (foreignSheetId) foreignSheetIds.add(foreignSheetId)
   }
-  const readability = await resolveForeignFieldReadability(req, query, sourceBaseId, foreignSheetIds, authorityAccess)
+  // AOI-17: the foreign fields read below — targets and rollup filters, relation targets and criteria (the formulas
+  // outside the candidates too, judged against this map when it holds their sheet).
+  const readFieldIds = new Map<string, Set<string>>()
+  for (const cfg of computedConfigById.values()) {
+    addAttendanceMirrorDemand(readFieldIds, cfg.foreignSheetId ?? linkConfigById.get(cfg.linkFieldId)?.foreignSheetId,
+      [cfg.targetFieldId, ...('aggregation' in cfg ? (cfg.filters ?? []).map((filter) => filter.fieldId) : [])])
+  }
+  for (const { call, foreignSheetId } of [...relAggByField.values(), ...outsideRelAggByField.values()]) {
+    addAttendanceMirrorDemand(readFieldIds, foreignSheetId, [call.targetFieldId, call.criteria.fieldId])
+  }
+  const readability = await resolveForeignFieldReadability(req, query, sourceBaseId, foreignSheetIds, authorityAccess, readFieldIds)
   // (In the early branch above no foreign sheet was collected, so the map is empty and the seal there is the whole seal.)
   sealedForRelation ??= await sealFencedAttendanceMirrorReadability(req, query, readability, authorityAccess, relationSheetIds)
+  outsideMirrorWithheldFieldIds ??= await resolveAttendanceMirrorWithheldRelationAggregations(req, query, outsideRelAggByField, readability, authorityAccess)
 
   // AOI-15: the relation-aggregation formulas of this sheet, candidate or not, that read a mirror sealed for them. Each is
   // tainted itself (below) and counts as a masked dependency in the walk, so the formulas over it are tainted too.
@@ -4131,12 +4205,23 @@ async function classifyFormulaTaint(
       if (sealedForRelation.has(foreignSheetId)) sealedRelAggFieldIds.add(fieldId)
     }
   }
+  // AOI-17: likewise those whose target or criteria field the foreign sheet withholds as a mirror's.
+  for (const fieldId of outsideMirrorWithheldFieldIds) sealedRelAggFieldIds.add(fieldId)
+  for (const [fieldId, { call, foreignSheetId }] of relAggByField) {
+    const withheld = foreignSheetId ? readability.get(foreignSheetId)?.mirrorWithheldFieldIds : undefined
+    if (withheld && (withheld.has(call.targetFieldId) || withheld.has(call.criteria.fieldId))) sealedRelAggFieldIds.add(fieldId)
+  }
 
   // A computed (lookup/rollup) field is "masked" iff its foreign target field is masked.
+  // AOI-17: or a rollup filter reads a field its sheet withholds as a mirror's (the hydration masks that rollup too).
   const maskedComputedFieldIds = new Set<string>()
   for (const [fieldId, cfg] of computedConfigById.entries()) {
     const fs = cfg.foreignSheetId ?? linkConfigById.get(cfg.linkFieldId)?.foreignSheetId
-    if (shouldMaskForeignField(readability, fs, cfg.targetFieldId, cfg.skipForeignFieldMasking)) {
+    const mirrorWithheld = fs ? readability.get(fs)?.mirrorWithheldFieldIds : undefined
+    if (
+      shouldMaskForeignField(readability, fs, cfg.targetFieldId, cfg.skipForeignFieldMasking) ||
+      (mirrorWithheld !== undefined && 'aggregation' in cfg && (cfg.filters ?? []).some((filter) => mirrorWithheld.has(filter.fieldId)))
+    ) {
       maskedComputedFieldIds.add(fieldId)
     }
   }
@@ -4186,6 +4271,957 @@ async function classifyFormulaTaint(
     }
   }
   return tainted
+}
+
+/** AOI-16 — a field as the mirror source helpers below read it (a loaded field, or a definition about to be written). */
+type AttendanceMirrorSourceField = { id: string; type: string; property?: unknown }
+type AttendanceMirrorSourceQueryFn = (sql: string, params?: unknown[]) => Promise<{ rows: unknown[] }>
+
+/** AOI-16 — the field types through which a field can read a mirror: the only types whose edit or drop is checked. */
+const ATTENDANCE_MIRROR_SOURCE_FIELD_TYPES: ReadonlySet<string> = new Set(['link', 'lookup', 'rollup', 'formula'])
+/** AOI-16 — the recreated types an undelete checks: a recreated link only adds what other fields read. */
+const ATTENDANCE_MIRROR_RECREATE_CHECKED_TYPES: ReadonlySet<string> = new Set(['lookup', 'rollup', 'formula'])
+
+/** AOI-16 — the same-sheet dependency rows `classifyFormulaTaint` reads, with the same statement. */
+const ATTENDANCE_MIRROR_DEPENDENCY_SQL = `SELECT field_id, depends_on_field_id FROM formula_dependencies
+     WHERE sheet_id = $1 AND (depends_on_sheet_id IS NULL OR depends_on_sheet_id = $1)`
+
+/**
+ * AOI-16 — pure. The foreign sheet each field of `fields` reads directly, exactly as `classifyFormulaTaint` resolves it:
+ * a lookup or rollup through its own foreign sheet id, else through its link field of the sheet; a relation-aggregation
+ * formula (a sole RELLOOKUP/RELVALUES/… call) through its link field of the sheet. Fields that read no foreign sheet are
+ * absent.
+ */
+function attendanceMirrorForeignSheetByField(fields: ReadonlyArray<AttendanceMirrorSourceField>): Map<string, string> {
+  const links = new Map<string, LinkFieldConfig>()
+  for (const field of fields) {
+    if (field.type !== 'link') continue
+    const cfg = parseLinkFieldConfig(field.property)
+    if (cfg) links.set(field.id, cfg)
+  }
+  const out = new Map<string, string>()
+  for (const field of fields) {
+    let foreignSheetId: string | null | undefined
+    if (field.type === 'lookup' || field.type === 'rollup') {
+      const cfg = field.type === 'lookup' ? parseLookupFieldConfig(field.property) : parseRollupFieldConfig(field.property)
+      if (cfg) foreignSheetId = cfg.foreignSheetId ?? links.get(cfg.linkFieldId)?.foreignSheetId
+    } else if (field.type === 'formula') {
+      const expression = formulaExpressionOf(field)
+      const call = expression ? parseRelationAggregationCall(expression) : null
+      if (call) {
+        const linkField = fields.find((candidate) => candidate.id === call.linkFieldId && candidate.type === 'link')
+        foreignSheetId = linkField ? parseLinkFieldConfig(linkField.property)?.foreignSheetId ?? null : null
+      }
+    }
+    if (foreignSheetId) out.set(field.id, foreignSheetId)
+  }
+  return out
+}
+
+/** AOI-17 — the most sheets one source walk loads besides the sheets it starts from. A walk that would load more stops
+ *  there, and a field reading a sheet it did not load counts as reading a mirror nobody may read (fails closed). */
+const ATTENDANCE_MIRROR_WALK_SHEET_CAP = 64
+/** AOI-17 — starts the source of a field that reads a sheet the walk did not load (past the cap), or a gone field whose
+ *  reads are not known (`attendanceMirrorUnloadedSource`). Never readable. */
+const ATTENDANCE_MIRROR_WALK_UNLOADED = '\u0000unloaded'
+
+/** AOI-17 — that source for the field `fieldId` of `sheetId`: it names both, so a field edit that swaps one read past the
+ *  cap for another is seen as one (`isAttendanceMirrorFieldEditRefused` compares the sources before and after). */
+function attendanceMirrorUnloadedSource(sheetId: string, fieldId: string): string {
+  return ATTENDANCE_MIRROR_WALK_UNLOADED + JSON.stringify([sheetId, fieldId])
+}
+
+/** AOI-17 — what one field reads on another sheet (or on its own): the sheet and the fields it reads there. */
+type AttendanceMirrorEdge = { foreignSheetId: string; readFieldIds: string[] }
+
+/**
+ * AOI-17 — pure. The cross-sheet reads of `fields`, on the sheet `attendanceMirrorForeignSheetByField` resolves: a
+ * lookup reads its target field, a rollup its target and its filter fields, a relation-aggregation formula its target
+ * and its criteria field. Fields that read no other sheet are absent.
+ */
+function attendanceMirrorEdgesByField(fields: ReadonlyArray<AttendanceMirrorSourceField>): Map<string, AttendanceMirrorEdge> {
+  const foreignSheetByField = attendanceMirrorForeignSheetByField(fields)
+  const out = new Map<string, AttendanceMirrorEdge>()
+  for (const field of fields) {
+    const foreignSheetId = foreignSheetByField.get(field.id)
+    if (!foreignSheetId) continue
+    const readFieldIds: string[] = []
+    if (field.type === 'lookup') {
+      const cfg = parseLookupFieldConfig(field.property)
+      if (cfg) readFieldIds.push(cfg.targetFieldId)
+    } else if (field.type === 'rollup') {
+      const cfg = parseRollupFieldConfig(field.property)
+      if (cfg) {
+        readFieldIds.push(cfg.targetFieldId)
+        for (const filter of cfg.filters ?? []) readFieldIds.push(filter.fieldId)
+      }
+    } else {
+      const expression = formulaExpressionOf(field)
+      const call = expression ? parseRelationAggregationCall(expression) : null
+      if (call) readFieldIds.push(call.targetFieldId, call.criteria.fieldId)
+    }
+    out.set(field.id, { foreignSheetId, readFieldIds: readFieldIds.filter((id) => typeof id === 'string' && id.length > 0) })
+  }
+  return out
+}
+
+/** AOI-17 — pure. Dependency rows, by the field they belong to. */
+function attendanceMirrorDependencyRowsByField(dependencyRows: readonly unknown[]): Map<string, Set<string>> {
+  const out = new Map<string, Set<string>>()
+  for (const raw of dependencyRows as Array<{ field_id?: unknown; depends_on_field_id?: unknown } | null | undefined>) {
+    const fieldId = typeof raw?.field_id === 'string' ? raw.field_id : ''
+    const dep = typeof raw?.depends_on_field_id === 'string' ? raw.depends_on_field_id : ''
+    if (!fieldId || !dep) continue
+    const deps = out.get(fieldId) ?? new Set<string>()
+    deps.add(dep)
+    out.set(fieldId, deps)
+  }
+  return out
+}
+
+/**
+ * AOI-17 — pure. What a formula reads on its own sheet: its dependency rows ∪ the references of its expression, the edges
+ * `classifyFormulaTaint` walks. A formula whose expression was emptied keeps its rows and its stored values, so the rows
+ * count without an expression too. Nothing for a field of another type (one retyped away from formula keeps its rows
+ * until rewritten). The one definition of these edges: `attendanceMirrorSheetSources` and `attendanceMirrorDemandClosure`
+ * both use it, so a formula reads the same fields whether a walk starts from its sheet or reaches it from another.
+ */
+function attendanceMirrorFormulaReads(field: AttendanceMirrorSourceField, rowsByField: ReadonlyMap<string, ReadonlySet<string>>): Set<string> {
+  if (field.type !== 'formula') return new Set()
+  const reads = new Set<string>(rowsByField.get(field.id) ?? [])
+  const expression = formulaExpressionOf(field)
+  if (expression) for (const ref of multitableFormulaEngine.extractFieldReferences(expression)) reads.add(ref)
+  return reads
+}
+
+/**
+ * AOI-17 — pure. The sources of each field of the sheet `sheetId` (its `fields`): the mirrors (`verdictSheetIds`) its
+ * values come from. A field that reads another sheet adds that sheet when it is a mirror, an unloaded source when it
+ * is in `unloadedSheetIds`, and the sources of the fields it reads there (`foreignSources`). A field that reads its own
+ * sheet, and a formula (`attendanceMirrorFormulaReads`), add the sources of the fields they read on the sheet,
+ * directly or through others; a field it reads on its own sheet that is not among `fields` adds `foreignSources` of it (an undelete's gone fields). Fields with none are absent.
+ */
+function attendanceMirrorSheetSources(
+  sheetId: string,
+  fields: ReadonlyArray<AttendanceMirrorSourceField>,
+  dependencyRows: readonly unknown[],
+  foreignSources: (foreignSheetId: string, fieldId: string) => ReadonlySet<string> | undefined,
+  verdictSheetIds: ReadonlySet<string>,
+  unloadedSheetIds: ReadonlySet<string>,
+): Map<string, Set<string>> {
+  const dependsOn = new Map<string, Set<string>>()
+  const addDependency = (fieldId: string, dep: string) => {
+    const deps = dependsOn.get(fieldId) ?? new Set<string>()
+    deps.add(dep)
+    dependsOn.set(fieldId, deps)
+  }
+  const rowsByField = attendanceMirrorDependencyRowsByField(dependencyRows)
+  for (const field of fields) for (const read of attendanceMirrorFormulaReads(field, rowsByField)) addDependency(field.id, read)
+  const seeds = new Map<string, Set<string>>()
+  const fieldIds = new Set(fields.map((field) => field.id))
+  for (const [fieldId, edge] of attendanceMirrorEdgesByField(fields)) {
+    const own = new Set<string>()
+    if (verdictSheetIds.has(edge.foreignSheetId)) own.add(edge.foreignSheetId)
+    if (edge.foreignSheetId === sheetId) {
+      for (const read of edge.readFieldIds) {
+        addDependency(fieldId, read)
+        if (!fieldIds.has(read)) for (const source of foreignSources(sheetId, read) ?? []) own.add(source)
+      }
+    } else {
+      if (unloadedSheetIds.has(edge.foreignSheetId)) {
+        for (const read of edge.readFieldIds.length > 0 ? edge.readFieldIds : ['']) own.add(attendanceMirrorUnloadedSource(edge.foreignSheetId, read))
+      }
+      for (const read of edge.readFieldIds) for (const source of foreignSources(edge.foreignSheetId, read) ?? []) own.add(source)
+    }
+    if (own.size > 0) seeds.set(fieldId, own)
+  }
+  const out = new Map<string, Set<string>>()
+  for (const field of fields) {
+    const sources = new Set<string>(seeds.get(field.id) ?? [])
+    const stack = [...(dependsOn.get(field.id) ?? [])]
+    const visited = new Set<string>([field.id])
+    while (stack.length > 0) {
+      const current = stack.pop() as string
+      if (visited.has(current)) continue
+      visited.add(current)
+      for (const source of seeds.get(current) ?? []) sources.add(source)
+      for (const dep of dependsOn.get(current) ?? []) stack.push(dep)
+    }
+    if (sources.size > 0) out.set(field.id, sources)
+  }
+  return out
+}
+
+/** AOI-17 — the result of `resolveAttendanceMirrorSourceWalk`. */
+type AttendanceMirrorSourceWalk = {
+  verdicts: ReadonlyMap<string, AttendanceMirrorVerdict>
+  /** Sheet → field → the mirrors (or unloaded sources) its values come from; sheets and fields with none absent. */
+  sources: Map<string, Map<string, Set<string>>>
+  /** The sheets reached but not loaded (past the cap). */
+  unloadedSheetIds: ReadonlySet<string>
+  /** The dependency rows the walk read, by sheet. */
+  dependencyRows: Map<string, readonly unknown[]>
+}
+
+const sameAttendanceMirrorSources = (a: Map<string, Set<string>> | undefined, b: Map<string, Set<string>>) => {
+  if ((a?.size ?? 0) !== b.size) return false
+  for (const [fieldId, sources] of b) {
+    const prior = a?.get(fieldId)
+    if (!prior || prior.size !== sources.size) return false
+    for (const source of sources) if (!prior.has(source)) return false
+  }
+  return true
+}
+
+/** AOI-17 — the sheets a walk reached, their field lists, and the registry verdicts about the sheets read. */
+type AttendanceMirrorSourceGraph = {
+  verdicts: ReadonlyMap<string, AttendanceMirrorVerdict>
+  fieldsBySheet: Map<string, ReadonlyArray<AttendanceMirrorSourceField>>
+  unloadedSheetIds: ReadonlySet<string>
+  /** Dependency rows read so far, by sheet (by the walk, then by `solveAttendanceMirrorSources`). */
+  dependencyRows: Map<string, readonly unknown[]>
+}
+
+/**
+ * AOI-17 — the fields a walk asks about, by the sheet it starts from: those named (absent: every field of the sheet).
+ */
+type AttendanceMirrorDemand = ReadonlyMap<string, ReadonlySet<string>>
+
+/** AOI-17 — adds to `demand` the fields of `sheetId` a caller reads (nothing without a sheet). */
+function addAttendanceMirrorDemand(demand: Map<string, Set<string>>, sheetId: string | null | undefined, fieldIds: ReadonlyArray<string | null | undefined>): void {
+  if (!sheetId) return
+  const ids = demand.get(sheetId) ?? new Set<string>()
+  for (const id of fieldIds) if (typeof id === 'string' && id.length > 0) ids.add(id)
+  demand.set(sheetId, ids)
+}
+
+/**
+ * AOI-17 — pure. The fields of a sheet (its `fields` and `dependencyRows`) a walk judges when it is asked about `asked`:
+ * those fields and what the formulas among them read there (`attendanceMirrorFormulaReads`), transitively. Every field
+ * when `asked` is `'all'`. (What a lookup, rollup
+ * or relation-aggregation formula reads on its own sheet is asked of that sheet by the walk, like any other read.)
+ */
+function attendanceMirrorDemandClosure(
+  fields: ReadonlyArray<AttendanceMirrorSourceField>,
+  asked: ReadonlySet<string> | 'all',
+  dependencyRows: readonly unknown[],
+): ReadonlyArray<AttendanceMirrorSourceField> {
+  if (asked === 'all') return fields
+  const byId = new Map(fields.map((field) => [field.id, field] as const))
+  const rowsByField = attendanceMirrorDependencyRowsByField(dependencyRows)
+  const judged = new Set<string>()
+  const stack = [...asked]
+  while (stack.length > 0) {
+    const fieldId = stack.pop() as string
+    const field = byId.get(fieldId)
+    if (!field || judged.has(fieldId)) continue
+    judged.add(fieldId)
+    stack.push(...attendanceMirrorFormulaReads(field, rowsByField))
+  }
+  return fields.filter((field) => judged.has(field.id))
+}
+
+/**
+ * AOI-17 — the sheets the judged fields of `roots` read through lookups, rollups (and their filters) and
+ * relation-aggregation formulas (and their criteria), however many sheets away, each sheet once: a sheet that reads
+ * itself, and sheets that read each other, are loaded once. Only what the judged fields read is followed: on a root,
+ * the fields `demand` names for it (every field when it names none) and what they read on that sheet; on every other
+ * sheet, the fields read there and what they read on it (`attendanceMirrorDemandClosure`). Other fields of a sheet
+ * reached are not followed. Plain links are not followed: a link carries record ids, not values. `loadedFields` are
+ * field lists the caller already holds; `alsoRead` are sheets the caller's fields read besides those (loaded like roots
+ * and asked about in the registry statement). Switch off: no statement, null. Under enforcement: the field list of
+ * each sheet reached that `loadedFields` does not hold, breadth first, at most ATTENDANCE_MIRROR_WALK_SHEET_CAP of them
+ * besides `roots` and `alsoRead`, the dependency rows of each sheet asked about by field where a formula is judged, then
+ * the fence's one registry statement over the sheets read (none when no derived-shape id).
+ */
+async function loadAttendanceMirrorSourceGraph(
+  query: AttendanceMirrorSourceQueryFn,
+  roots: readonly string[],
+  loadedFields: ReadonlyMap<string, ReadonlyArray<AttendanceMirrorSourceField>>,
+  alsoRead: readonly string[] = [],
+  demand: AttendanceMirrorDemand = new Map(),
+): Promise<AttendanceMirrorSourceGraph | null> {
+  if (!readAttendanceSessionOrgEnforceFlagV1()) return null
+  const uncapped = new Set([...roots, ...alsoRead])
+  const fieldsBySheet = new Map<string, ReadonlyArray<AttendanceMirrorSourceField>>()
+  const unloadedSheetIds = new Set<string>()
+  const readSheetIds: string[] = [...alsoRead]
+  // Per sheet: the fields asked about ('all' for a root without a demand), and the fields whose reads were followed.
+  const asked = new Map<string, Set<string> | 'all'>()
+  const followed = new Map<string, Set<string>>()
+  const dependencyRows = new Map<string, readonly unknown[]>()
+  const queue: string[] = []
+  const ask = (sheetId: string, fieldIds: Iterable<string> | 'all') => {
+    const prior = asked.get(sheetId)
+    if (prior === 'all') return
+    let grew = prior === undefined
+    if (fieldIds === 'all') {
+      asked.set(sheetId, 'all')
+      grew = true
+    } else {
+      const ids = prior ?? new Set<string>()
+      for (const id of fieldIds) {
+        if (ids.has(id)) continue
+        ids.add(id)
+        grew = true
+      }
+      asked.set(sheetId, ids)
+    }
+    if (grew && !queue.includes(sheetId)) queue.push(sheetId)
+  }
+  for (const sheetId of uncapped) ask(sheetId, demand.get(sheetId) ?? 'all')
+  let loadedBeyondRoots = 0
+  while (queue.length > 0) {
+    const sheetId = queue.shift() as string
+    if (unloadedSheetIds.has(sheetId)) continue
+    let fields = fieldsBySheet.get(sheetId) ?? loadedFields.get(sheetId)
+    if (!fields) {
+      if (!uncapped.has(sheetId)) {
+        if (loadedBeyondRoots >= ATTENDANCE_MIRROR_WALK_SHEET_CAP) {
+          unloadedSheetIds.add(sheetId)
+          continue
+        }
+        loadedBeyondRoots += 1
+      }
+      fields = (await loadFieldsForSheetShared(query as unknown as QueryFn, sheetId)) as AttendanceMirrorSourceField[]
+    }
+    fieldsBySheet.set(sheetId, fields)
+    const edges = attendanceMirrorEdgesByField(fields)
+    const done = followed.get(sheetId) ?? new Set<string>()
+    followed.set(sheetId, done)
+    const askedHere = asked.get(sheetId) ?? new Set<string>()
+    let judged = attendanceMirrorDemandClosure(fields, askedHere, dependencyRows.get(sheetId) ?? [])
+    if (askedHere !== 'all' && !dependencyRows.has(sheetId) && judged.some((field) => field.type === 'formula')) {
+      const rows = (await query(ATTENDANCE_MIRROR_DEPENDENCY_SQL, [sheetId])).rows
+      dependencyRows.set(sheetId, rows)
+      judged = attendanceMirrorDemandClosure(fields, askedHere, rows)
+    }
+    for (const field of judged) {
+      const edge = edges.get(field.id)
+      if (!edge || done.has(field.id)) continue
+      done.add(field.id)
+      readSheetIds.push(edge.foreignSheetId)
+      ask(edge.foreignSheetId, edge.readFieldIds)
+    }
+  }
+  const verdicts = await loadAttendanceMirrorVerdicts(query, [...new Set(readSheetIds)])
+  return { verdicts, fieldsBySheet, unloadedSheetIds, dependencyRows }
+}
+
+/**
+ * AOI-17 — the sources of the fields of every sheet of `graph`, solved to a fixed point (sources only grow, each within
+ * a finite set, so it ends). `override` replaces one sheet's fields and dependency rows (a field edit's before or
+ * after state). `gone`: the sources of fields of other sheets that are gone, read as those of the fields still there
+ * (an undelete's states before). Statements: the dependency rows of each sheet that has a formula and a field with a
+ * source, not read before (none when the graph reached no mirror and no unloaded sheet, and `gone` is empty).
+ */
+async function solveAttendanceMirrorSources(
+  query: AttendanceMirrorSourceQueryFn,
+  graph: AttendanceMirrorSourceGraph,
+  override?: { sheetId: string; fields: ReadonlyArray<AttendanceMirrorSourceField>; dependencyRows: readonly unknown[] },
+  gone?: AttendanceMirrorGoneSources,
+): Promise<Map<string, Map<string, Set<string>>>> {
+  const sources = new Map<string, Map<string, Set<string>>>()
+  if (graph.verdicts.size === 0 && graph.unloadedSheetIds.size === 0 && !gone?.size) return sources
+  const fieldsBySheet = new Map(graph.fieldsBySheet)
+  if (override) fieldsBySheet.set(override.sheetId, override.fields)
+  const rowsOf = (sheetId: string) => (override && override.sheetId === sheetId ? override.dependencyRows : graph.dependencyRows.get(sheetId))
+  const verdictSheetIds = new Set(graph.verdicts.keys())
+  const foreignSources = (foreignSheetId: string, fieldId: string) => sources.get(foreignSheetId)?.get(fieldId) ?? gone?.get(foreignSheetId)?.get(fieldId)
+  for (;;) {
+    let changed = true
+    while (changed) {
+      changed = false
+      for (const [sheetId, fields] of fieldsBySheet) {
+        const next = attendanceMirrorSheetSources(sheetId, fields, rowsOf(sheetId) ?? [], foreignSources, verdictSheetIds, graph.unloadedSheetIds)
+        if (!sameAttendanceMirrorSources(sources.get(sheetId), next)) {
+          if (next.size > 0) sources.set(sheetId, next)
+          else sources.delete(sheetId)
+          changed = true
+        }
+      }
+    }
+    const needRows = [...fieldsBySheet].filter(([sheetId, fields]) =>
+      rowsOf(sheetId) === undefined && sources.has(sheetId) && fields.some((field) => field.type === 'formula'))
+    if (needRows.length === 0) break
+    for (const [sheetId] of needRows) graph.dependencyRows.set(sheetId, (await query(ATTENDANCE_MIRROR_DEPENDENCY_SQL, [sheetId])).rows)
+  }
+  return sources
+}
+
+/**
+ * AOI-17 — `loadAttendanceMirrorSourceGraph` then `solveAttendanceMirrorSources`: the mirror sources of the fields of
+ * `roots` (those `demand` names for a root, or all of them) and of what they read, however many sheets away. Switch
+ * off: no statement and an empty walk.
+ */
+async function resolveAttendanceMirrorSourceWalk(
+  query: AttendanceMirrorSourceQueryFn,
+  roots: readonly string[],
+  loadedFields: ReadonlyMap<string, ReadonlyArray<AttendanceMirrorSourceField>>,
+  demand: AttendanceMirrorDemand = new Map(),
+): Promise<AttendanceMirrorSourceWalk> {
+  const graph = await loadAttendanceMirrorSourceGraph(query, roots, loadedFields, [], demand)
+  if (!graph) return { verdicts: new Map(), sources: new Map(), unloadedSheetIds: new Set(), dependencyRows: new Map() }
+  const sources = await solveAttendanceMirrorSources(query, graph)
+  return { verdicts: graph.verdicts, sources, unloadedSheetIds: graph.unloadedSheetIds, dependencyRows: graph.dependencyRows }
+}
+
+/**
+ * AOI-17 — the walks of one request, by the sheets they start from. A walk holds no organization: each caller applies
+ * its own. Keyed by the request object (or a recompute's stand-in request), so a walk lives as long as that object;
+ * calls without one walk each time.
+ */
+const attendanceMirrorWalksByRequest = new WeakMap<object, Map<string, Promise<AttendanceMirrorSourceWalk>>>()
+
+/** AOI-17 — the authorities a recovery recompute stands in with (`createRecoveryComputedHelpers`), each its own copy. */
+const attendanceMirrorRecoveryWalkOwners = new WeakSet<ResolvedRequestAccess>()
+
+/** AOI-17 — the owner of a caller's walks: its request, else the recovery recompute's authority; otherwise none. */
+function attendanceMirrorWalkOwnerOf(req: Request | undefined, authorityAccess: ResolvedRequestAccess | undefined): object | undefined {
+  if (req) return req
+  return authorityAccess && attendanceMirrorRecoveryWalkOwners.has(authorityAccess) ? authorityAccess : undefined
+}
+
+/**
+ * AOI-17 — `resolveAttendanceMirrorSourceWalk`, once per request, set of starting sheets and demand (a write that
+ * recomputes many records reads each walk once). Without an owner, a fresh walk. Not for the field edit refusal, which
+ * judges states the request is changing. The key is JSON: a demanded id may hold any character (a formula names it).
+ */
+export function resolveAttendanceMirrorSourceWalkForRequest(
+  owner: object | undefined,
+  query: AttendanceMirrorSourceQueryFn,
+  roots: readonly string[],
+  loadedFields: ReadonlyMap<string, ReadonlyArray<AttendanceMirrorSourceField>>,
+  demand: AttendanceMirrorDemand = new Map(),
+): Promise<AttendanceMirrorSourceWalk> {
+  if (!owner) return resolveAttendanceMirrorSourceWalk(query, roots, loadedFields, demand)
+  const rootKey = [...new Set(roots)].sort()
+  const demandKey = rootKey.map((sheetId) => {
+    const ids = demand.get(sheetId)
+    return [sheetId, ids ? [...ids].sort() : null]
+  })
+  const key = JSON.stringify(demandKey)
+  const walks = attendanceMirrorWalksByRequest.get(owner) ?? new Map<string, Promise<AttendanceMirrorSourceWalk>>()
+  attendanceMirrorWalksByRequest.set(owner, walks)
+  const known = walks.get(key)
+  if (known) return known
+  const walk = resolveAttendanceMirrorSourceWalk(query, roots, loadedFields, demand)
+  walks.set(key, walk)
+  walk.catch(() => walks.delete(key))
+  return walk
+}
+
+/** AOI-17 — pure. The fields of `sources` (one sheet's) of which a source is a mirror `orgId` may not read, or unloaded. */
+function attendanceMirrorWithheldIn(
+  sources: ReadonlyMap<string, ReadonlySet<string>> | undefined,
+  verdicts: ReadonlyMap<string, AttendanceMirrorVerdict>,
+  orgId: string | undefined,
+): Set<string> {
+  const withheld = new Set<string>()
+  for (const [fieldId, sheetIds] of sources ?? []) {
+    for (const source of sheetIds) {
+      if (source.startsWith(ATTENDANCE_MIRROR_WALK_UNLOADED) || !isAttendanceMirrorReadable(verdicts.get(source), orgId)) {
+        withheld.add(fieldId)
+        break
+      }
+    }
+  }
+  return withheld
+}
+
+/**
+ * AOI-16/17 — the fields of `fields` (the fields of `sheetId`) whose values come from an attendance mirror the session's
+ * organization may not read: a lookup or rollup over such a mirror, a relation-aggregation formula over it, every
+ * formula of the sheet that depends on one of those, and (AOI-17) the same through any number of further sheets — a
+ * lookup, rollup or relation-aggregation formula whose target, filter or criteria field of another sheet is itself
+ * such a field there. A field that reads several mirrors is withheld when any one of them is not readable.
+ * `sessionOrgId` is the verified claim only, as at the gates. Switch off: no statement and an empty set. Otherwise the
+ * statements of `resolveAttendanceMirrorSourceWalk` from this sheet (once per `owner`, see
+ * `resolveAttendanceMirrorSourceWalkForRequest`).
+ */
+export async function resolveAttendanceMirrorWithheldFieldIds(
+  query: AttendanceMirrorSourceQueryFn,
+  sheetId: string,
+  fields: ReadonlyArray<AttendanceMirrorSourceField>,
+  sessionOrgId: string | undefined,
+  owner?: object,
+): Promise<Set<string>> {
+  const walk = await resolveAttendanceMirrorSourceWalkForRequest(owner, query, [sheetId], new Map([[sheetId, fields]]))
+  return attendanceMirrorWithheldIn(walk.sources.get(sheetId), walk.verdicts, sessionOrgId)
+}
+
+/**
+ * AOI-17 — under enforcement, removes from `ids` the fields of `sheetId` whose values come from an attendance mirror the
+ * reading organization may not read, directly or through further sheets. For every caller of `maskStoredRecordFieldIds`
+ * that projects stored values without hydrating lookups and rollups (a re-type can leave a value under a lookup key),
+ * and for display projections; the census in the AOI-17 unit suite lists them. `opts.fields`: all of the sheet's
+ * fields, when the caller has them (else they are read). The organization is the verified claim only:
+ * `opts.authorityAccess`'s for a caller with no request, else the request's; none (or empty) reads no mirror.
+ * Switch off: no statement, `ids` unchanged.
+ */
+async function withholdAttendanceMirrorFieldIds(
+  req: Request | undefined,
+  query: QueryFn,
+  sheetId: string,
+  ids: Set<string>,
+  opts: { fields?: ReadonlyArray<AttendanceMirrorSourceField>; authorityAccess?: ResolvedRequestAccess } = {},
+): Promise<void> {
+  if (!readAttendanceSessionOrgEnforceFlagV1()) return
+  const { sessionOrgId } = attendanceMirrorReadingOrgIds(req, opts.authorityAccess)
+  const fields = opts.fields ?? (await loadFieldsForSheetShared(query, sheetId)) as AttendanceMirrorSourceField[]
+  const withheld = await resolveAttendanceMirrorWithheldFieldIds(query as unknown as AttendanceMirrorSourceQueryFn, sheetId, fields, sessionOrgId, req)
+  for (const fieldId of withheld) ids.delete(fieldId)
+}
+
+/** AOI-17 — the types of a saved AI shortcut's source fields that make `findAttendanceMirrorTracedShortcutSource` walk. */
+const ATTENDANCE_MIRROR_SHORTCUT_WALKED_TYPES = new Set(['lookup', 'rollup', 'formula', 'link'])
+
+/**
+ * AOI-17 — under enforcement, the first of a saved AI shortcut's sources (`sourceFieldIds`, fields of `sheetId`; one no
+ * longer among `fields` is skipped, as with the switch off) whose current definition the source walk traces to a sheet
+ * the fence judges (an attendance mirror, or a registered sheet that does not derive as one) or to a sheet it could not
+ * load, whatever the session's organization: a run over it is refused, so not even the owning organization's run writes
+ * such a value into a plain field. A source that reaches none of them answers as with the switch off. No statement when
+ * no remaining source is a lookup, rollup, formula or link; otherwise the statements of the walk from this sheet (once
+ * per `owner`). Switch off: no statement, null.
+ */
+export async function findAttendanceMirrorTracedShortcutSource(
+  owner: object | undefined,
+  query: QueryFn,
+  sheetId: string,
+  fields: ReadonlyArray<AttendanceMirrorSourceField>,
+  sourceFieldIds: readonly string[],
+): Promise<string | null> {
+  if (!readAttendanceSessionOrgEnforceFlagV1()) return null
+  const typeById = new Map(fields.map((field) => [field.id, String(field.type)]))
+  const present = sourceFieldIds.filter((fieldId) => typeById.has(fieldId))
+  if (!present.some((fieldId) => ATTENDANCE_MIRROR_SHORTCUT_WALKED_TYPES.has(typeById.get(fieldId) ?? ''))) return null
+  const walk = await resolveAttendanceMirrorSourceWalkForRequest(owner, query as unknown as AttendanceMirrorSourceQueryFn, [sheetId], new Map([[sheetId, fields]]))
+  const sources = walk.sources.get(sheetId)
+  for (const fieldId of present) {
+    for (const source of sources?.get(fieldId) ?? []) {
+      if (source.startsWith(ATTENDANCE_MIRROR_WALK_UNLOADED) || walk.verdicts.get(source) !== undefined) return fieldId
+    }
+  }
+  return null
+}
+
+/**
+ * AOI-17 — under enforcement, the relation-aggregation formulas of `relationAggregations` whose target or criteria field
+ * is withheld from the session's organization on the sheet they read (through `readability` when it holds that sheet,
+ * else through a walk from it). Switch off, or none: no statement, an empty set.
+ */
+async function resolveAttendanceMirrorWithheldRelationAggregations(
+  req: Request | undefined,
+  query: QueryFn,
+  relationAggregations: ReadonlyMap<string, { call: RelationAggregationCall; foreignSheetId: string | null }>,
+  readability: ReadonlyMap<string, ForeignFieldReadability>,
+  authorityAccess: ResolvedRequestAccess | undefined,
+): Promise<Set<string>> {
+  const out = new Set<string>()
+  if (relationAggregations.size === 0 || !readAttendanceSessionOrgEnforceFlagV1()) return out
+  const unresolved = [...new Set([...relationAggregations.values()]
+    .map(({ foreignSheetId }) => foreignSheetId)
+    .filter((id): id is string => typeof id === 'string' && !readability.has(id)))]
+  const withheldBySheet = new Map<string, ReadonlySet<string>>()
+  for (const [foreignSheetId, entry] of readability) withheldBySheet.set(foreignSheetId, entry.mirrorWithheldFieldIds ?? new Set())
+  if (unresolved.length > 0) {
+    // Only the target and criteria fields these formulas read are judged.
+    const demand = new Map<string, Set<string>>()
+    for (const { call, foreignSheetId } of relationAggregations.values()) {
+      if (foreignSheetId && !readability.has(foreignSheetId)) addAttendanceMirrorDemand(demand, foreignSheetId, [call.targetFieldId, call.criteria.fieldId])
+    }
+    const walk = await resolveAttendanceMirrorSourceWalk(query as unknown as AttendanceMirrorSourceQueryFn, unresolved, new Map(), demand)
+    const { sessionOrgId } = attendanceMirrorReadingOrgIds(req, authorityAccess)
+    for (const foreignSheetId of unresolved) {
+      withheldBySheet.set(foreignSheetId, attendanceMirrorWithheldIn(walk.sources.get(foreignSheetId), walk.verdicts, sessionOrgId))
+    }
+  }
+  for (const [fieldId, { call, foreignSheetId }] of relationAggregations) {
+    const withheld = foreignSheetId ? withheldBySheet.get(foreignSheetId) : undefined
+    if (withheld && (withheld.has(call.targetFieldId) || withheld.has(call.criteria.fieldId))) out.add(fieldId)
+  }
+  return out
+}
+
+/** AOI-16 — a schema edit refused under enforcement (see `isAttendanceMirrorFieldEditRefused`). Answered 403 FORBIDDEN. */
+class AttendanceMirrorFieldEditRefusedError extends Error {
+  constructor() {
+    super('Insufficient permissions')
+    this.name = 'AttendanceMirrorFieldEditRefusedError'
+  }
+}
+
+type AttendanceMirrorFieldEdit =
+  | { kind: 'update'; fieldId: string; type: string; property: unknown }
+  | { kind: 'drop'; fieldId: string }
+  | { kind: 'recreate'; fieldId: string; type: string; property: unknown; deleteRevisionId: string }
+
+type AttendanceMirrorFieldRevisionRow = { id?: unknown; entity_id?: unknown; action?: unknown; before?: unknown } | null | undefined
+
+/**
+ * AOI-16 — pure. The fields of the sheet as they were right after the field revision `revisionId` (rows in the order
+ * of `ATTENDANCE_MIRROR_FIELD_REVISIONS_SQL`): `current` with every later field revision undone, newest first — a
+ * create removes the field, a delete puts back its definition, an update puts back the keys it changed. Null when
+ * `revisionId` is not among the rows.
+ */
+function attendanceMirrorFieldsAtRevision(
+  current: ReadonlyArray<AttendanceMirrorSourceField>,
+  revisions: ReadonlyArray<AttendanceMirrorFieldRevisionRow>,
+  revisionId: string,
+): AttendanceMirrorSourceField[] | null {
+  const at = revisions.findIndex((row) => typeof row?.id === 'string' && row.id === revisionId)
+  if (at < 0) return null
+  const state = new Map<string, AttendanceMirrorSourceField>(current.map((field) => [field.id, { id: field.id, type: field.type, property: field.property }]))
+  for (let index = revisions.length - 1; index > at; index -= 1) {
+    const row = revisions[index]
+    const id = typeof row?.entity_id === 'string' ? row.entity_id : ''
+    if (!id) continue
+    const def = normalizeJson(row?.before)
+    if (row?.action === 'create') {
+      state.delete(id)
+    } else if (row?.action === 'delete') {
+      if (typeof def.type === 'string') state.set(id, { id, type: mapFieldType(def.type), property: def.property ?? {} })
+    } else if (row?.action === 'update') {
+      const prior = state.get(id)
+      const type = typeof def.type === 'string' ? mapFieldType(def.type) : prior?.type
+      if (!type) continue
+      const property = Object.prototype.hasOwnProperty.call(def, 'property') ? (def.property ?? {}) : (prior?.property ?? {})
+      state.set(id, { id, type, property })
+    }
+  }
+  return [...state.values()]
+}
+
+/** AOI-17 — fields of other sheets that are gone, by sheet, each with the mirrors (or unloaded sources) it read when it
+ *  was deleted. */
+type AttendanceMirrorGoneSources = ReadonlyMap<string, ReadonlyMap<string, ReadonlySet<string>>>
+/** AOI-17 — one undelete check's gone fields resolved so far, and how many more it may resolve. */
+type AttendanceMirrorGoneLimits = { memo: Map<string, ReadonlySet<string>>; budget: number }
+
+/**
+ * AOI-17 — for the undelete check: the fields that `states` (the sheet `sheetId` as it was) read on the other sheets of
+ * `graph`, and what those read in turn (each sheet's demand closure, its own sheet included, the edges taken from the
+ * sheet's whole field list as `loadAttendanceMirrorSourceGraph` does), that are gone from their sheet, each with what it
+ * read when it was deleted (`resolveAttendanceMirrorGoneFieldSources`). Statements: none when nothing read is gone.
+ */
+async function resolveAttendanceMirrorGoneReads(
+  query: AttendanceMirrorSourceQueryFn,
+  graph: AttendanceMirrorSourceGraph,
+  sheetId: string,
+  states: ReadonlyArray<ReadonlyArray<AttendanceMirrorSourceField>>,
+  limits: AttendanceMirrorGoneLimits,
+): Promise<Map<string, Map<string, ReadonlySet<string>>>> {
+  const out = new Map<string, Map<string, ReadonlySet<string>>>()
+  const asked = new Map<string, Set<string>>()
+  // A sheet's field list, the fields judged on it, and its dependency rows as the walk read them.
+  const queue: Array<readonly [ReadonlyArray<AttendanceMirrorSourceField>, ReadonlySet<string> | 'all', readonly unknown[]]> = states.map((fields) => [fields, 'all', []] as const)
+  for (let next = queue.shift(); next; next = queue.shift()) {
+    const [fields, judged, rows] = next
+    const edges = attendanceMirrorEdgesByField(fields)
+    for (const judgedField of attendanceMirrorDemandClosure(fields, judged, rows)) {
+      const edge = edges.get(judgedField.id)
+      const target = edge ? graph.fieldsBySheet.get(edge.foreignSheetId) : undefined
+      if (!edge || edge.foreignSheetId === sheetId || !target) continue
+      const ids = asked.get(edge.foreignSheetId) ?? new Set<string>()
+      asked.set(edge.foreignSheetId, ids)
+      const fresh = edge.readFieldIds.filter((id) => !ids.has(id))
+      if (fresh.length === 0) continue
+      for (const fieldId of fresh) {
+        ids.add(fieldId)
+        if (target.some((field) => field.id === fieldId)) continue
+        const bySheet = out.get(edge.foreignSheetId) ?? new Map<string, ReadonlySet<string>>()
+        bySheet.set(fieldId, await resolveAttendanceMirrorGoneFieldSources(query, edge.foreignSheetId, target, fieldId, limits))
+        out.set(edge.foreignSheetId, bySheet)
+      }
+      queue.push([target, new Set(fresh), graph.dependencyRows.get(edge.foreignSheetId) ?? []] as const)
+    }
+  }
+  return out
+}
+
+/**
+ * AOI-17 — what the field `fieldId` of `sheetId`, gone now (`current` are the sheet's fields), read when it was deleted:
+ * the sheet as it was right after the field's latest delete revision (`attendanceMirrorFieldsAtRevision`) with the
+ * field's definition put back, walked from that sheet with only that field judged, the fields it read that are gone
+ * since counted the same way. The field's own unloaded source (never readable, and no field still there has it) when the
+ * sheet's history has no delete revision of the field, when the check has resolved ATTENDANCE_MIRROR_WALK_SHEET_CAP gone
+ * fields already, for a field met again while it is being resolved, and in place of every unloaded source that walk gives
+ * it: what lies past the cap may have changed since, so a field that names the same read now does not stand for it. So a gone field whose delete is not in its sheet's config history counts as unreadable,
+ * and an undelete that reads it is refused on any sheet. Statements: the sheet's field revisions, then that walk's
+ * (and those of the gone fields it reads).
+ */
+async function resolveAttendanceMirrorGoneFieldSources(
+  query: AttendanceMirrorSourceQueryFn,
+  sheetId: string,
+  current: ReadonlyArray<AttendanceMirrorSourceField>,
+  fieldId: string,
+  limits: AttendanceMirrorGoneLimits,
+): Promise<ReadonlySet<string>> {
+  const key = `${sheetId}\u0000${fieldId}`
+  const known = limits.memo.get(key)
+  if (known) return known
+  const ownUnloadedSource = attendanceMirrorUnloadedSource(sheetId, fieldId)
+  const unloaded: ReadonlySet<string> = new Set([ownUnloadedSource])
+  limits.memo.set(key, unloaded)
+  if (limits.budget <= 0) return unloaded
+  limits.budget -= 1
+  const revisions = (await query(ATTENDANCE_MIRROR_FIELD_REVISIONS_SQL, [sheetId])).rows as AttendanceMirrorFieldRevisionRow[]
+  const deleted = revisions.filter((row) => row?.action === 'delete' && row.entity_id === fieldId).pop()
+  const deletedId = deleted?.id
+  const def = normalizeJson(deleted?.before)
+  const atDeletion = typeof deletedId === 'string' ? attendanceMirrorFieldsAtRevision(current, revisions, deletedId) : null
+  if (!atDeletion || typeof def.type !== 'string') return unloaded
+  const fields = [...atDeletion.filter((field) => field.id !== fieldId), { id: fieldId, type: mapFieldType(def.type), property: def.property ?? {} }]
+  const graph = await loadAttendanceMirrorSourceGraph(query, [sheetId], new Map([[sheetId, fields]]), [], new Map([[sheetId, new Set([fieldId])]]))
+  if (!graph) return unloaded
+  const gone = await resolveAttendanceMirrorGoneReads(query, graph, sheetId, [fields], limits)
+  const read = new Set<string>()
+  for (const source of (await solveAttendanceMirrorSources(query, graph, undefined, gone)).get(sheetId)?.get(fieldId) ?? []) {
+    read.add(source.startsWith(ATTENDANCE_MIRROR_WALK_UNLOADED) ? ownUnloadedSource : source)
+  }
+  limits.memo.set(key, read)
+  return read
+}
+
+/**
+ * AOI-16 — under enforcement, field schema edits read the mirror verdict. A field reads an attendance mirror when it is
+ * a lookup or rollup over it, a relation-aggregation formula over it, or a formula over one of those. Refused, whoever
+ * asks: an edit after which a field of the sheet that read a mirror no longer reads that mirror — a type or property
+ * change of a link, lookup, rollup or formula field, the drop of such a field (DELETE and un-create), and the undelete
+ * of a lookup, rollup or formula field that would come back without a mirror it read when it was deleted. For an
+ * undelete, what the field read is taken from the sheet as it was right after its delete revision (every later field
+ * revision undone) and from the latest delete revision of each field of the sheet that is gone; a delete revision
+ * missing from the history refuses. An edit after which every such field still reads its mirrors goes through. A
+ * malformed registry row counts like a mirror. The caller holds the sheet's field edit fence
+ * (`enterAttendanceMirrorFieldEditFence`) and asks before its first write of the edit.
+ *
+ * AOI-17: what a field reads counts through further sheets (`resolveAttendanceMirrorSourceWalk`): a lookup of another
+ * sheet's field that reads a mirror reads that mirror too. And the drop (DELETE and un-create) of a field that reads a
+ * mirror is refused while a field of another sheet reads it (`isAttendanceMirrorFieldReadElsewhere`). For an undelete, a
+ * field of another sheet that a state before read and that is gone now counts with what it read when it was deleted
+ * (`resolveAttendanceMirrorGoneReads`): the undeleted field read those mirrors before and reads nothing of them after.
+ *
+ * Switch off: no statement, false. Under enforcement: the sheet's fields (and for an undelete the field revisions of
+ * the sheet), then when a field reads another sheet the statements of the walk from the sheets read (their field
+ * lists, the fence's registry statement when a derived-shape sheet is reached, dependency rows), and the sheet's
+ * dependency rows when a mirror, an unloaded sheet or a gone field was reached; for the drop of a field that reads a mirror, the reader statements; for an
+ * undelete that read a field of another sheet that is gone, the statements of resolveAttendanceMirrorGoneFieldSources.
+ */
+async function isAttendanceMirrorFieldEditRefused(
+  query: AttendanceMirrorSourceQueryFn,
+  sheetId: string,
+  edit: AttendanceMirrorFieldEdit,
+): Promise<boolean> {
+  if (!readAttendanceSessionOrgEnforceFlagV1()) return false
+  const current = (await loadFieldsForSheetShared(query, sheetId)) as AttendanceMirrorSourceField[]
+  let befores: AttendanceMirrorSourceField[][] = [current]
+  let after: AttendanceMirrorSourceField[]
+  let replacedDependencyFieldIds: ReadonlySet<string> = new Set()
+  let checkedFieldIds: ReadonlySet<string> | null = null
+  if (edit.kind === 'update') {
+    after = current.map((field) => field.id === edit.fieldId ? { id: field.id, type: edit.type, property: edit.property } : field)
+    // The PATCH replaces the edited field's dependency rows exactly when it writes a formula with an expression.
+    const expression = (edit.property as { expression?: unknown } | null | undefined)?.expression
+    if (edit.type === 'formula' && expression) replacedDependencyFieldIds = new Set([edit.fieldId])
+  } else if (edit.kind === 'drop') {
+    after = current.filter((field) => field.id !== edit.fieldId)
+  } else {
+    const recreated: AttendanceMirrorSourceField = { id: edit.fieldId, type: edit.type, property: edit.property }
+    const live = new Set(current.map((field) => field.id))
+    const revisions = (await query(ATTENDANCE_MIRROR_FIELD_REVISIONS_SQL, [sheetId])).rows as AttendanceMirrorFieldRevisionRow[]
+    const atDeletion = attendanceMirrorFieldsAtRevision(current, revisions, edit.deleteRevisionId)
+    if (!atDeletion) return true
+    const latestDelete = new Map<string, AttendanceMirrorSourceField>()
+    for (const row of revisions) {
+      const id = typeof row?.entity_id === 'string' ? row.entity_id : ''
+      const def = normalizeJson(row?.before)
+      if (row?.action !== 'delete' || !id || id === edit.fieldId || live.has(id) || typeof def.type !== 'string') continue
+      latestDelete.set(id, { id, type: mapFieldType(def.type), property: def.property ?? {} })
+    }
+    befores = [
+      [...atDeletion.filter((field) => field.id !== edit.fieldId), recreated],
+      [...current, ...latestDelete.values(), recreated],
+    ]
+    after = [...current, recreated]
+    checkedFieldIds = new Set([edit.fieldId])
+  }
+  // AOI-17: what each field reads is judged through the walk, so a field reading a mirror through further sheets
+  // counts like one reading it directly.
+  const targetsOf = (fields: ReadonlyArray<AttendanceMirrorSourceField>) => [...attendanceMirrorEdgesByField(fields).values()].map((edge) => edge.foreignSheetId)
+  const beforeSheetIds = new Set(befores.flatMap(targetsOf))
+  if (beforeSheetIds.size === 0) return false
+  const readSheetIds = [...new Set([...beforeSheetIds, ...targetsOf(after)])]
+  // On each other sheet, only what this sheet's fields read there (in any of the states) is judged.
+  const demand = new Map<string, Set<string>>()
+  for (const fields of [...befores, after]) {
+    for (const edge of attendanceMirrorEdgesByField(fields).values()) {
+      if (edge.foreignSheetId !== sheetId) addAttendanceMirrorDemand(demand, edge.foreignSheetId, edge.readFieldIds)
+    }
+  }
+  const graph = await loadAttendanceMirrorSourceGraph(query, readSheetIds.filter((id) => id !== sheetId), new Map([[sheetId, current]]), readSheetIds, demand)
+  if (!graph) return false
+  // AOI-17: for an undelete, the gone fields of other sheets the states before read, with what they read when deleted.
+  const gone = edit.kind === 'recreate'
+    ? await resolveAttendanceMirrorGoneReads(query, graph, sheetId, befores, { memo: new Map(), budget: ATTENDANCE_MIRROR_WALK_SHEET_CAP })
+    : undefined
+  if (graph.verdicts.size === 0 && graph.unloadedSheetIds.size === 0 && !gone?.size) return false
+  const dependencyRows = [...befores, after].some((fields) => fields.some((field) => field.type === 'formula'))
+    ? (await query(ATTENDANCE_MIRROR_DEPENDENCY_SQL, [sheetId])).rows
+    : []
+  // Each state is solved with this sheet's fields in that state, so a sheet that reads this one back sees the same state.
+  const sourcesOf = async (fields: ReadonlyArray<AttendanceMirrorSourceField>, rows: readonly unknown[], goneSources?: AttendanceMirrorGoneSources) =>
+    (await solveAttendanceMirrorSources(query, graph, { sheetId, fields, dependencyRows: rows }, goneSources)).get(sheetId) ?? new Map<string, Set<string>>()
+  const sourcesBefore = new Map<string, Set<string>>()
+  for (const fields of befores) {
+    for (const [fieldId, sheetIds] of await sourcesOf(fields, dependencyRows, gone)) {
+      const read = sourcesBefore.get(fieldId) ?? new Set<string>()
+      for (const mirrorSheetId of sheetIds) read.add(mirrorSheetId)
+      sourcesBefore.set(fieldId, read)
+    }
+  }
+  const afterRows = replacedDependencyFieldIds.size === 0
+    ? dependencyRows
+    : (dependencyRows as Array<{ field_id?: unknown } | null | undefined>).filter((row) => !replacedDependencyFieldIds.has(String(row?.field_id ?? '')))
+  const sourcesAfter = await sourcesOf(after, afterRows)
+  for (const field of after) {
+    if (checkedFieldIds && !checkedFieldIds.has(field.id)) continue
+    const read = sourcesBefore.get(field.id)
+    if (!read) continue
+    const still = sourcesAfter.get(field.id)
+    for (const mirrorSheetId of read) if (!still?.has(mirrorSheetId)) return true
+  }
+  // AOI-17: the drop of a field that read a mirror, while a field of another sheet reads it — what that sheet stored from
+  // it would no longer trace back to the mirror. (A field of this sheet that keeps reading it is judged above.)
+  if (edit.kind === 'drop' && sourcesBefore.has(edit.fieldId) && await isAttendanceMirrorFieldReadElsewhere(query, sheetId, edit.fieldId)) return true
+  return false
+}
+
+/** AOI-17 — the sheets, other than `$1`, with a field whose definition names the field `$2` (the id as a JSON text
+ *  writes it: quotes, backslashes and control characters escaped), or whose definition is stored as a JSON string. Any
+ *  type: the loader reads the type case-blind, and `attendanceMirrorEdgesByField` decides which field reads it. */
+const ATTENDANCE_MIRROR_FIELD_READER_SHEETS_SQL = `SELECT DISTINCT sheet_id FROM meta_fields
+     WHERE sheet_id <> $1
+       AND (strpos(property::text, substr(to_jsonb($2::text)::text, 2, length(to_jsonb($2::text)::text) - 2)) > 0
+         OR jsonb_typeof(property) = 'string')`
+
+/** AOI-17 — key1 ('AT17') of the one two-int4 transaction advisory lock all sheets share for field edits of a link, lookup,
+ *  rollup or formula (`enterAttendanceMirrorFieldReadsLock`), second key 1. Registered as 'attendance-mirror-field-reads'
+ *  in ADVISORY_FIXED_KEY1_REGISTRY; two-int4 keys are a lock space apart from the one-key sheet fences. */
+export const ATTENDANCE_MIRROR_FIELD_READS_LOCK_KEY1 = 0x41543137
+
+/** AOI-17 — the field types an edit of which (the type before or after it) takes that lock. */
+const ATTENDANCE_MIRROR_FIELD_READS_LOCK_TYPES = new Set(['link', 'lookup', 'rollup', 'formula'])
+
+/**
+ * AOI-17 — under enforcement, a field edit whose field is a link, lookup, rollup or formula before or after it (`types`,
+ * as `mapFieldType` gives them) takes one transaction advisory lock shared by all sheets and holds it to commit. The
+ * caller holds the sheet's field edit fence (`enterAttendanceMirrorFieldEditFence`, and any other sheet fence it takes)
+ * and takes no row lock before this one, so the order is sheet fences, this lock, rows (a drop, an un-create or an
+ * undelete that enters a link writer fence plan takes it through `enterAttendanceMirrorFieldReadsLockAheadOfPlan`).
+ * Every such edit's check
+ * (`isAttendanceMirrorFieldEditRefused`) and write then run one after another, on reads made after the wait, whatever
+ * sheets they touch. Switch off, or none of those types: no statement.
+ */
+async function enterAttendanceMirrorFieldReadsLock(query: AttendanceMirrorSourceQueryFn, types: ReadonlyArray<string>): Promise<boolean> {
+  if (!readAttendanceSessionOrgEnforceFlagV1() || !types.some((type) => ATTENDANCE_MIRROR_FIELD_READS_LOCK_TYPES.has(type))) return false
+  await query('SELECT pg_advisory_xact_lock($1::int4, $2::int4)', [ATTENDANCE_MIRROR_FIELD_READS_LOCK_KEY1, 1])
+  return true
+}
+
+/** AOI-17 — `enterAttendanceMirrorFieldReadsLock` for an edit of the field `fieldId` as it is now, its type read without a
+ *  row lock (the caller holds the sheet's field edit fence, which every edit of that field's type or property takes).
+ *  Switch off: no statement. */
+async function enterAttendanceMirrorFieldReadsLockForField(query: AttendanceMirrorSourceQueryFn, fieldId: string): Promise<boolean> {
+  if (!readAttendanceSessionOrgEnforceFlagV1()) return false
+  const row = (await query('SELECT id, sheet_id, name, type, property, "order" FROM meta_fields WHERE id = $1', [fieldId])).rows[0] as { type?: unknown } | undefined
+  return row ? enterAttendanceMirrorFieldReadsLock(query, [mapFieldType(String(row.type))]) : false
+}
+
+/**
+ * AOI-17 — the field reads lock for a field drop, un-create or undelete that enters a link writer fence plan
+ * (`enterFieldLinkDropFencePlan`, `enterFieldLinkRestoreFencePlan`), which locks rows once it holds its sheet fences:
+ * under enforcement, the fences of `sheetIds` (the plan's sheets and the edited sheet) in sheet id order, the order the
+ * plan takes its own in (`acquireCanonicalSheetFencesInOrder`), so the plan and the edit fence after it take no new
+ * fence; then the lock for `edit.types`, or for the type of the field `edit.fieldId` as it is now, read under those
+ * fences (`enterAttendanceMirrorFieldReadsLockForField`). The plan's rows come after the lock. Returns whether it took
+ * the lock. Switch off: no statement.
+ */
+async function enterAttendanceMirrorFieldReadsLockAheadOfPlan(
+  query: AttendanceMirrorSourceQueryFn,
+  sheetIds: readonly string[],
+  edit: { types: ReadonlyArray<string> } | { fieldId: string },
+): Promise<boolean> {
+  if (!readAttendanceSessionOrgEnforceFlagV1()) return false
+  await acquireCanonicalSheetFencesInOrder(query as unknown as Parameters<typeof acquireCanonicalSheetFencesInOrder>[0], sheetIds)
+  return 'types' in edit ? enterAttendanceMirrorFieldReadsLock(query, edit.types) : enterAttendanceMirrorFieldReadsLockForField(query, edit.fieldId)
+}
+
+/**
+ * AOI-17 — whether a field of another sheet reads `fieldId` of `sheetId`: a lookup's or rollup's target, a rollup filter,
+ * a relation-aggregation formula's target or criteria (`attendanceMirrorEdgesByField`). One reverse hop: farther readers
+ * read through a direct one. Statements: the sheets with a field of any type whose definition names the field or is
+ * stored as a JSON string (`ATTENDANCE_MIRROR_FIELD_READER_SHEETS_SQL`), then the field list of each of them until one
+ * reads it.
+ */
+async function isAttendanceMirrorFieldReadElsewhere(query: AttendanceMirrorSourceQueryFn, sheetId: string, fieldId: string): Promise<boolean> {
+  const sheets = (await query(ATTENDANCE_MIRROR_FIELD_READER_SHEETS_SQL, [sheetId, fieldId])).rows as Array<{ sheet_id?: unknown } | null | undefined>
+  for (const row of sheets) {
+    const readerSheetId = typeof row?.sheet_id === 'string' ? row.sheet_id : ''
+    if (!readerSheetId) continue
+    const fields = (await loadFieldsForSheetShared(query as unknown as QueryFn, readerSheetId)) as AttendanceMirrorSourceField[]
+    for (const edge of attendanceMirrorEdgesByField(fields).values()) {
+      if (edge.foreignSheetId === sheetId && edge.readFieldIds.includes(fieldId)) return true
+    }
+  }
+  return false
+}
+
+/** AOI-16 — every field revision of a sheet, oldest first (a delete's `before` is the field's definition, an update's
+ *  `before` the keys it changed). */
+const ATTENDANCE_MIRROR_FIELD_REVISIONS_SQL = `SELECT id, entity_id, action, before FROM meta_config_revisions
+     WHERE sheet_id = $1 AND entity_type = 'field'
+     ORDER BY created_at ASC, id ASC`
+
+/** AOI-16 — whether the sheet's config history names `fieldId` as a field (any field revision of the sheet). */
+const ATTENDANCE_MIRROR_FIELD_ID_HISTORY_SQL = `SELECT 1 FROM meta_config_revisions
+     WHERE sheet_id = $1 AND entity_type = 'field' AND entity_id = $2 LIMIT 1`
+
+/**
+ * AOI-16 — under enforcement, the sheet's canonical write fence (`acquireCanonicalSheetFence`, transaction scoped),
+ * taken by a field edit before it reads the fields it checks, whatever MULTITABLE_ENABLE_WRITER_FENCE says, so the
+ * edits of one sheet that take it are checked and written one after another: a DELETE, a type or property PATCH, an
+ * un-create, an undelete, and a create with a chosen id, of an auto-number field or of a link, lookup, rollup or formula
+ * field. Switch off: no statement.
+ */
+async function enterAttendanceMirrorFieldEditFence(query: AttendanceMirrorSourceQueryFn, sheetId: string): Promise<void> {
+  if (!readAttendanceSessionOrgEnforceFlagV1()) return
+  await acquireCanonicalSheetFence(query as unknown as Parameters<typeof acquireCanonicalSheetFence>[0], sheetId)
+}
+
+/**
+ * AOI-16 — under enforcement, POST /fields with a caller-chosen id reads the sheet's config history: an id the history
+ * names as a field of the sheet is refused (403 FORBIDDEN, like the field edits). Holds the field edit fence first.
+ * Switch off, or no id in the body: no statement.
+ */
+async function assertAttendanceMirrorChosenFieldIdAllowed(
+  query: AttendanceMirrorSourceQueryFn,
+  sheetId: string,
+  chosenFieldId: string | undefined,
+): Promise<void> {
+  if (chosenFieldId === undefined || !readAttendanceSessionOrgEnforceFlagV1()) return
+  await enterAttendanceMirrorFieldEditFence(query, sheetId)
+  const named = await query(ATTENDANCE_MIRROR_FIELD_ID_HISTORY_SQL, [sheetId, chosenFieldId])
+  if (named.rows.length > 0) throw new AttendanceMirrorFieldEditRefusedError()
+}
+
+/** AOI-16 — `isAttendanceMirrorFieldEditRefused`, thrown: the PATCH and DELETE field routes answer it 403 FORBIDDEN. */
+async function assertAttendanceMirrorFieldEditAllowed(
+  query: AttendanceMirrorSourceQueryFn,
+  sheetId: string,
+  edit: AttendanceMirrorFieldEdit,
+): Promise<void> {
+  if (await isAttendanceMirrorFieldEditRefused(query, sheetId, edit)) throw new AttendanceMirrorFieldEditRefusedError()
 }
 
 /**
@@ -4247,7 +5283,7 @@ async function resolveDisplayFieldTaint(
   req: Request,
   query: QueryFn,
   sheetId: string,
-  fields: Array<{ id: string; type: string }>,
+  fields: Array<{ id: string; type: string; property?: unknown }>,
   candidateDisplayFieldIds: Set<string>,
   explicitDisplayFieldId: string | null,
 ): Promise<{ taintedExplicit: boolean; allowedDisplayFieldIds: Set<string> }> {
@@ -4259,6 +5295,9 @@ async function resolveDisplayFieldTaint(
   const tainted = await resolveTaintedFormulaFieldIds(req, query, sheetId, candidateFormulaIds)
   const allowedDisplayFieldIds = new Set(candidateDisplayFieldIds)
   for (const id of tainted) allowedDisplayFieldIds.delete(id)
+  // AOI-17: under enforcement, nor a field whose stored value comes from a mirror the session may not read (switch off:
+  // no statement, the same sets).
+  await withholdAttendanceMirrorFieldIds(req, query, sheetId, allowedDisplayFieldIds, { fields })
   return {
     taintedExplicit: explicitDisplayFieldId !== null && tainted.has(explicitDisplayFieldId),
     allowedDisplayFieldIds,
@@ -4339,12 +5378,23 @@ async function applyLookupRollup(
   // for the cross-base decision; load it once.
   const sourceSheet = await loadSheetRowShared(query, sourceSheetId)
   const sourceBaseId = sourceSheet?.baseId ?? null
+  // AOI-17: the foreign fields the hydration reads: each lookup's and rollup's target, and the rollups' filter fields.
+  const hydrationReadFieldIds = new Map<string, Set<string>>()
+  for (const cfg of lookupConfigs.values()) {
+    if (cfg) addAttendanceMirrorDemand(hydrationReadFieldIds, cfg.foreignSheetId ?? linkConfigById.get(cfg.linkFieldId)?.foreignSheetId, [cfg.targetFieldId])
+  }
+  for (const cfg of rollupConfigs.values()) {
+    if (!cfg) continue
+    addAttendanceMirrorDemand(hydrationReadFieldIds, cfg.foreignSheetId ?? linkConfigById.get(cfg.linkFieldId)?.foreignSheetId,
+      [cfg.targetFieldId, ...(cfg.filters ?? []).map((filter) => filter.fieldId)])
+  }
   const foreignFieldReadability = await resolveForeignFieldReadability(
     req,
     query,
     sourceBaseId,
     Array.from(foreignIdsBySheet.keys()).filter((id) => readableForeignSheetIds.has(id)),
     authorityAccess,
+    hydrationReadFieldIds,
   )
 
   // #18 row-level read-deny (cross-record): when a FOREIGN sheet opts in (its
@@ -5274,7 +6324,7 @@ async function loadSheetFields(
   if (entry.cached) return entry.cached
 
   const fieldRes = await pool.query(
-    'SELECT id, name, type, property, "order" FROM meta_fields WHERE sheet_id = $1 ORDER BY "order" ASC',
+    'SELECT id, name, type, property, "order" FROM meta_fields WHERE sheet_id = $1 ORDER BY "order" ASC, id ASC',
     [sheetId],
   )
   const fields = fieldRes.rows.map((f: any) => serializeFieldRow(f))
@@ -5631,9 +6681,12 @@ export function filterRecordDataByFieldIds(data: unknown, allowedFieldIds: Set<s
  * (`createRecordWriteHelpers(req, pool)`); every helper receives its query
  * function per-call from RecordWriteService, so the pool is not consumed here.
  */
-export function createRecoveryComputedHelpers(authorityAccess: ResolvedRequestAccess, requireComplete = false): Pick<RecordWriteHelpers,
+export function createRecoveryComputedHelpers(recoveryAccess: ResolvedRequestAccess, requireComplete = false): Pick<RecordWriteHelpers,
   'applyLookupRollup' | 'computeDependentLookupRollupRecords' | 'recalculateFormulaFields'> {
-  if (!authorityAccess.userId) throw new Error('RECOVERY_READ_AUTHORITY_UNAVAILABLE')
+  if (!recoveryAccess.userId) throw new Error('RECOVERY_READ_AUTHORITY_UNAVAILABLE')
+  // AOI-17: this recompute's own copy of the authority, the owner of its mirror source walks (read once per recompute).
+  const authorityAccess: ResolvedRequestAccess = { ...recoveryAccess }
+  attendanceMirrorRecoveryWalkOwners.add(authorityAccess)
   return {
     applyLookupRollup: (query, sheetId, fields, rows, links, values) =>
       applyLookupRollup(undefined, query, sheetId, fields, rows, links, values, authorityAccess),
@@ -5829,7 +6882,10 @@ export async function loadReadableRecordFieldIdsForAccess(
   capabilities: MultitableCapabilities,
 ): Promise<Set<string>> {
   const baseAllowed = await loadAllowedFieldIds(query, sheetId, access.userId, capabilities)
-  return maskStoredRecordFieldIds(undefined, query, sheetId, undefined, baseAllowed, access)
+  const readable = await maskStoredRecordFieldIds(undefined, query, sheetId, undefined, baseAllowed, access)
+  // AOI-17: stored values, no lookup or rollup hydrated: under enforcement, also not the mirror's (switch off: no statement).
+  await withholdAttendanceMirrorFieldIds(undefined, query, sheetId, readable, { authorityAccess: access })
+  return readable
 }
 
 /**
@@ -5856,7 +6912,10 @@ async function buildHistoryAllowedFieldsBySheet(
     const baseAllowed = reveal
       ? await loadRevealedFieldIds(query, sheetId, capabilities)
       : await loadAllowedFieldIds(query, sheetId, userId, capabilities)
-    map.set(sheetId, await maskStoredRecordFieldIds(req, query, sheetId, undefined, baseAllowed))
+    const readable = await maskStoredRecordFieldIds(req, query, sheetId, undefined, baseAllowed)
+    // AOI-17: stored values, no lookup or rollup hydrated: under enforcement, also not the mirror's (switch off: no statement).
+    await withholdAttendanceMirrorFieldIds(req, query, sheetId, readable)
+    map.set(sheetId, readable)
   }
   return map
 }
@@ -7800,6 +8859,16 @@ function viewConfigChangedByFieldDrop(fieldId: string, v: any): boolean {
   )
 }
 
+/**
+ * Every writer that renumbers a sheet's fields takes the rows of all of them first, always by id: two at once then
+ * wait for each other instead of deadlocking. Returns their orders as they are now, after any such wait; an order read
+ * earlier may be stale.
+ */
+async function lockSheetFieldRows(query: TxnQuery, sheetId: string): Promise<Map<string, number>> {
+  const locked = await query('SELECT id, "order" FROM meta_fields WHERE sheet_id = $1 ORDER BY id FOR NO KEY UPDATE', [sheetId])
+  return new Map((locked.rows as Array<{ id: string; order: number }>).map((r) => [String(r.id), Number(r.order)]))
+}
+
 /** U3-L2: forward field-delete cascade, txn-parameterized. Shared by DELETE /fields AND un-create execute. */
 async function dropFieldCascade(query: TxnQuery, opts: {
   sheetId: string
@@ -7810,7 +8879,8 @@ async function dropFieldCascade(query: TxnQuery, opts: {
   restoredFromId?: string | null
 }): Promise<void> {
   const { sheetId, fieldId, fieldRow, actorId } = opts
-  const order = Number(fieldRow.order ?? 0)
+  // Before the first write: the later fields are renumbered below.
+  const order = (await lockSheetFieldRows(query, sheetId)).get(fieldId) ?? Number(fieldRow.order ?? 0)
   const configBatchId = randomUUID() // one batchId — the deleted field + the order-shift of later fields share it
 
   // 4c-2 forward tombstone-capture (design-lock 2026-07-07/#3809+#3830, ratified). MUST run before the very
@@ -8536,6 +9606,7 @@ async function recreateFieldFromConfig(query: TxnQuery, opts: {
   const order = Number(before.order ?? 0)
   const configBatchId = randomUUID()
   // U4-L2: re-insert at the original order — shift trailing fields +1 (the inverse of the delete's -1), record each.
+  await lockSheetFieldRows(query, sheetId)
   const shifted = ((await query('UPDATE meta_fields SET "order" = "order" + 1 WHERE sheet_id = $1 AND "order" >= $2 RETURNING id, "order"', [sheetId, order])) as any).rows as Array<{ id: string; order: number }>
   await recordFieldOrderShifts(query, sheetId, shifted.map((r) => ({ id: String(r.id), newOrder: Number(r.order) })), 1, configBatchId, actorId)
   try {
@@ -8869,7 +9940,7 @@ async function createManualSupplementRow(
     data: Record<string, unknown>
     origin: ManualRowCreateOrigin
     parentRef?: ManualParentRef
-    copySourceId?: string
+    copySource?: ManualRowCopySource
     fields?: UniverMetaField[]
     sheet?: ManualRowsSheet
     fieldScopeMap?: Map<string, FieldPermissionScope>
@@ -8896,7 +9967,7 @@ async function createManualSupplementRow(
     capabilities: input.capabilities,
     actorId: getRequestActorId(req),
     data: input.data,
-    manualRow: mintManualRowCreateExtension(sheet, input.origin, input.parentRef && { ...manualParentBinding(req, input.parentRef, sheet, fields, input.access, input.capabilities), sourceChildId: input.copySourceId }),
+    manualRow: mintManualRowCreateExtension(sheet, input.origin, input.parentRef && { ...manualParentBinding(req, input.parentRef, sheet, fields, input.access, input.capabilities), sourceChildId: input.copySource?.recordId }, input.copySource),
   })
 
   // Create echo — the layer-2 ∧ layer-3 READ mask of POST /records (F4), over the same fields.
@@ -8909,6 +9980,8 @@ async function createManualSupplementRow(
     visiblePropertyFields,
     new Set(visiblePropertyFields.filter((field) => echoFieldPermissions[field.id]?.visible !== false).map((field) => field.id)),
   )
+  // AOI-17: stored values, no lookup or rollup hydrated: under enforcement, also not the mirror's (switch off: no statement).
+  await withholdAttendanceMirrorFieldIds(req, query, input.sheetId, allowedFieldIds)
   return { id: result.recordId, version: result.version, data: filterRecordDataByFieldIds(result.data, allowedFieldIds) }
 }
 
@@ -8948,6 +10021,8 @@ async function buildManualRowCopyData(
     visible,
     new Set(visible.filter((field) => readPermissions[field.id]?.visible !== false).map((field) => field.id)),
   )
+  // AOI-17: stored values, no lookup or rollup hydrated: under enforcement, also not the mirror's (switch off: no statement).
+  await withholdAttendanceMirrorFieldIds(req, query, input.sheetId, readableFieldIds)
   const sourceData: Record<string, unknown> = { ...input.sourceData }
   const relationalLinkFields = input.fields
     .map((field) => (field.type === 'link' ? { fieldId: field.id, cfg: parseLinkFieldConfig(field.property) } : null))
@@ -8977,6 +10052,14 @@ async function buildManualRowCopyData(
     canWrite: (fieldId) => !isFieldWriteForbidden(copyWritePermissions[fieldId]),
   }))
   return copyData
+}
+
+/** The source row's parent is not, or may not be, the one the user saw when copying. Says nothing about either. */
+function sendStaleManualRowParent(res: Response) {
+  return res.status(409).json({
+    ok: false,
+    error: { code: 'STALE_MANUAL_ROW_PARENT', message: '无法确认父组件归属，请刷新后重新选择源行。' },
+  })
 }
 
 async function prepareManualRowCopy(
@@ -9026,6 +10109,8 @@ async function loadManualRowParentReadScope(
 ): Promise<{ readableFieldIds: Set<string>; deniedRecordIds: string[] }> {
   const fieldScopeMap = await loadFieldPermissionScopeMap(query, sheetId, access.userId)
   const readableFieldIds = await maskStoredRecordFieldIds(req, query, sheetId, fields, computeAllowedFieldIds(fields, capabilities, fieldScopeMap))
+  // AOI-17: stored values, no lookup or rollup hydrated: under enforcement, also not the mirror's (switch off: no statement).
+  await withholdAttendanceMirrorFieldIds(req, query, sheetId, readableFieldIds)
   const deniedRecordIds = !access.isAdminRole && (await loadRowLevelReadDenyEnabled(query, sheetId))
     ? [...await loadDeniedRecordIds(query, sheetId, access.userId)]
     : []
@@ -9042,7 +10127,17 @@ async function loadViewRecordSelection(
   fields: readonly { id: string; property?: unknown }[],
   access: ResolvedRequestAccess,
   manualRowsOnly: boolean,
-): Promise<{ where: string; params: unknown[] }> {
+  batchRowIds?: string[],
+): Promise<{ where: string; params: unknown[]; batchTotal?: number }> {
+  if (batchRowIds) {
+    const base = await loadViewRecordSelection(query, sheetId, fields, access, manualRowsOnly)
+    // loadBatchRowIds has already left out the records this reader cannot read, so the size counts none of them.
+    return {
+      where: `${base.where} AND id = ANY($${base.params.length + 1}::text[])`,
+      params: [...base.params, batchRowIds],
+      batchTotal: batchRowIds.length,
+    }
+  }
   if (!manualRowsOnly) return { where: 'sheet_id = $1', params: [sheetId] }
   const keyFieldId = manualSupplementKeyFieldId(await loadPlmRowSheetProfile(query, sheetId, fields))
   if (keyFieldId === null) return { where: 'sheet_id = $1 AND FALSE', params: [sheetId] }
@@ -9055,6 +10150,19 @@ async function loadViewRecordSelection(
       AND NOT (id = ANY($5::text[]))`,
     params: [sheetId, keyFieldId, MANUAL_ROW_KEY_V1_PREFIX, manualIdentityWhitespace, denied],
   }
+}
+
+/** `batchRows`: undefined when it was not asked for, null when it is refused (always the same answer). API tokens and
+ * embeds act for no approval reader, so only a session may use it. */
+async function resolveBatchRowIds(req: Request, query: QueryFn, sheetId: string, access: ResolvedRequestAccess): Promise<string[] | null | undefined> {
+  const asked = parseBatchRowsParam(req.query[BATCH_ROWS_QUERY_PARAM])
+  if (asked.kind === 'absent') return undefined
+  if (asked.kind === 'invalid' || !assistantSessionUser(req)) return null
+  return loadBatchRowIds(query, { instanceId: asked.instanceId, sheetId, access })
+}
+
+function sendBatchRowsUnavailable(res: Response): Response {
+  return res.status(404).json({ ok: false, error: { code: BATCH_ROWS_UNAVAILABLE_CODE, message: BATCH_ROWS_UNAVAILABLE_MESSAGE } })
 }
 
 /** The manual-row routes' refusal mapping (null = not one of theirs; the route answers 500). */
@@ -9133,6 +10241,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
   }
   router.use(stockPreparationRowHandoffsRouter({
     context: buildRecordPatchContext,
+    withhold: (req, query, sheetId, ids, fields) => withholdAttendanceMirrorFieldIds(req, query, sheetId, ids, { fields }),
     writeError: sendManualRowWriteError,
     writer: createManualRecordWriter,
   }))
@@ -10392,7 +11501,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       // #2052 (b): allowed-field set for redacting filter literals — BOTH inputs keyed to effectiveSheetId
       // (activeFields above + this fieldScopeMap), so the redaction matches the sheet whose views ship.
       const allowedFieldIds = computeAllowedFieldIds(activeFields, capabilities, fieldScopeMap)
-      const viewPermissions = deriveViewPermissions(effectiveViews, capabilities, viewScopeMap)
+      const viewPermissions = deriveViewPermissions(effectiveViews, capabilities, viewScopeMap, access.isAdminRole)
       const followUpGrid = capabilities.canRead && effectiveSheetId && assistantSessionUser(req)
         ? await findAssistantFollowUpGrid(pool.query.bind(pool), effectiveSheetId, access) : undefined
 
@@ -11419,8 +12528,10 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `View not found: ${viewId}` } })
       }
       const sheetId = String((viewRow.rows[0] as any).sheet_id)
-      const { capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
-      if (!capabilities.canManageViews) return sendForbidden(res)
+      const { access, capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
+      // Owner decision 2026-12-24: on a view that has grants, only a write/admin grantee (or a platform / sheet-access
+      // administrator) edits them — a read grantee could otherwise hand itself write here.
+      if (!await canConfigureSharedViewForAccess(pool.query.bind(pool), viewId, access, capabilities)) return sendForbidden(res)
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
 
       if (subjectType === 'user') {
@@ -12061,6 +13172,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       // Field-mask: the SAME allowed-field chain as history detail (visible ∧ field_permissions, taint-dropped).
       const baseAllowed = await loadAllowedFieldIds(pool.query.bind(pool), sheetId, access.userId, capabilities)
       const allowed = await maskStoredRecordFieldIds(req, pool.query.bind(pool), sheetId, undefined, baseAllowed)
+      // AOI-17: stored values, no lookup or rollup hydrated: under enforcement, also not the mirror's (switch off: no statement).
+      await withholdAttendanceMirrorFieldIds(req, pool.query.bind(pool), sheetId, allowed)
 
       const visible: Array<{ recordId: string; version: number | null; data: Record<string, unknown> }> = []
       for (const id of liveIds) {
@@ -12152,6 +13265,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       // omitted — the resolver defensively ignores non-formula ids. Cheap (one resolver call per
       // history request; snapshot capture is often null anyway).
       const allowedFieldIds = await maskStoredRecordFieldIds(req, pool.query.bind(pool), sheetId, undefined, baseAllowedFieldIds)
+      // AOI-17: stored values, no lookup or rollup hydrated: under enforcement, also not the mirror's (switch off: no statement).
+      await withholdAttendanceMirrorFieldIds(req, pool.query.bind(pool), sheetId, allowedFieldIds)
       const items = (await listRecordRevisions(pool.query.bind(pool), { sheetId, recordId, limit, offset }))
         .map((item) => redactRecordRevisionEntry(item, allowedFieldIds))
       // Enrich each revision's actor with a display name (name → email) so the history timeline can show
@@ -12346,7 +13461,9 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       if (!access.userId) return res.status(401).json({ ok: false, error: { code: 'UNAUTHENTICATED', message: 'Authentication required' } })
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
       const cap = rev.entity_type === 'field' ? capabilities.canManageFields
-        : rev.entity_type === 'view' ? capabilities.canManageViews
+        // A view revision restores that view's shared config (or drops / recreates the view): the per-view rule of
+        // PATCH and DELETE /views/:viewId (owner decision 2026-12-24).
+        : rev.entity_type === 'view' ? await canConfigureSharedViewForAccess(pool.query.bind(pool), rev.entity_id, access, capabilities)
         : rev.entity_type === 'sheet_config' ? capabilities.canManageSheetAccess
         : rev.entity_type === 'permission' ? capabilities.canManageSheetAccess
         : (capabilities.canManageFields || capabilities.canManageViews || capabilities.canManageSheetAccess)
@@ -12560,7 +13677,9 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       if (!access.userId) return res.status(401).json({ ok: false, error: { code: 'UNAUTHENTICATED', message: 'Authentication required' } })
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
       const cap = rev.entity_type === 'field' ? capabilities.canManageFields
-        : rev.entity_type === 'view' ? capabilities.canManageViews
+        // A view revision restores that view's shared config (or drops / recreates the view): the per-view rule of
+        // PATCH and DELETE /views/:viewId (owner decision 2026-12-24).
+        : rev.entity_type === 'view' ? await canConfigureSharedViewForAccess(pool.query.bind(pool), rev.entity_id, access, capabilities)
         : rev.entity_type === 'sheet_config' ? capabilities.canManageSheetAccess
         : rev.entity_type === 'permission' ? capabilities.canManageSheetAccess
         : (capabilities.canManageFields || capabilities.canManageViews || capabilities.canManageSheetAccess)
@@ -12603,16 +13722,26 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           // a recovery holds a durable block. (dropFieldCascade carries its own revision disposition.)
           // Flag-off ⇒ no-op / byte-identical. Flag-on FIELD un-create must enter the shared plan even
           // when preflight saw missing/non-link, so a late retype cannot sneak an unfenced target.
+          // AOI-17: under enforcement, the un-create of a link, lookup, rollup or formula field takes the field reads lock
+          // after the sheet fences and before the first row lock: ahead of the link fence plan's rows when it enters one
+          // (enterAttendanceMirrorFieldReadsLockAheadOfPlan), otherwise after the edit fence below.
+          let fieldReadsLocked = false
           if (fieldLinkDropFencePlan) {
+            fieldReadsLocked = await enterAttendanceMirrorFieldReadsLockAheadOfPlan(
+              query as unknown as AttendanceMirrorSourceQueryFn, [...fieldLinkDropFencePlan.participantSheetIds, sheetId], { fieldId: rev.entity_id })
             await enterFieldLinkDropFencePlan(query, fieldLinkDropFencePlan)
           } else if (rev.entity_type === 'field' && isWriterFenceEnabled()) {
             throw new LinkWriterFencePlanChangedError()
           } else {
             await fenceWriterEntry(query, sheetId)
           }
+          // AOI-16: under enforcement, a field un-create holds the sheet's field edit fence (enterAttendanceMirrorFieldEditFence).
+          if (rev.entity_type === 'field') await enterAttendanceMirrorFieldEditFence(query as unknown as AttendanceMirrorSourceQueryFn, sheetId)
+          if (rev.entity_type === 'field' && !fieldReadsLocked) await enterAttendanceMirrorFieldReadsLockForField(query as unknown as AttendanceMirrorSourceQueryFn, rev.entity_id)
           let fieldRow: any = null
           let viewRow: any = null
           if (rev.entity_type === 'field') {
+            await lockSheetFieldRows(query, sheetId) // before this field's own row, like every writer that renumbers
             const f = (await query('SELECT id, sheet_id, name, type, property, "order" FROM meta_fields WHERE id = $1 FOR UPDATE', [rev.entity_id])) as any
             if (f.rows.length === 0) return { status: 409, code: 'ENTITY_GONE', message: 'The field no longer exists; cannot un-create.' }
             fieldRow = f.rows[0]
@@ -12638,6 +13767,15 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
             if (verdict.reason === 'plan_drift') return { status: 409, code: 'PLAN_DRIFT', message: 'The un-create plan changed since preview; re-preview before un-creating.' }
             if (verdict.reason === 'expired') return { status: 410, code: 'PREVIEW_EXPIRED', message: 'The preview identity expired; re-preview before un-creating.' }
             return { status: 401, code: 'PREVIEW_IDENTITY_INVALID', message: 'A valid server-minted preview identity is required; preview before un-creating.' }
+          }
+          // AOI-16: under enforcement, un-creating a link, lookup, rollup or formula field reads the mirror verdict
+          // (isAttendanceMirrorFieldEditRefused), like the forward DELETE. Before the cascade's first write.
+          if (
+            rev.entity_type === 'field'
+            && ATTENDANCE_MIRROR_SOURCE_FIELD_TYPES.has(mapFieldType(String(fieldRow.type)))
+            && await isAttendanceMirrorFieldEditRefused(query as unknown as AttendanceMirrorSourceQueryFn, entitySheetId, { kind: 'drop', fieldId: rev.entity_id })
+          ) {
+            return { status: 403, code: 'FORBIDDEN', message: 'Insufficient permissions' }
           }
           if (rev.entity_type === 'field') {
             await dropFieldCascade(query, {
@@ -12680,8 +13818,21 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
             // undelete, `recreateFieldFromConfig` below re-materializes the field's cells across this sheet's
             // `meta_records`, so this txn is a record writer: take the canonical fence first, then refuse (409
             // in the outer catch) under an active recovery block. Flag-off ⇒ no-op / byte-identical.
-            if (fieldLinkFencePlan) await enterFieldLinkRestoreFencePlan(query, fieldLinkFencePlan)
-            else await fenceWriterEntry(query, sheetId)
+            // AOI-17: under enforcement, the undelete of a link, lookup, rollup or formula field (the type its delete revision
+            // holds) takes the field reads lock after the sheet fences and before the first row lock: ahead of the link fence
+            // plan's rows when it enters one (enterAttendanceMirrorFieldReadsLockAheadOfPlan), otherwise after the edit fence.
+            const undeleteTypes = [mapFieldType(String(before.type ?? 'string'))]
+            let fieldReadsLocked = false
+            if (fieldLinkFencePlan) {
+              fieldReadsLocked = await enterAttendanceMirrorFieldReadsLockAheadOfPlan(
+                query as unknown as AttendanceMirrorSourceQueryFn, [...fieldLinkFencePlan.participantSheetIds, undeleteSheetId], { types: undeleteTypes })
+              await enterFieldLinkRestoreFencePlan(query, fieldLinkFencePlan)
+            } else await fenceWriterEntry(query, sheetId)
+            // AOI-16: under enforcement, a field undelete holds the sheet's field edit fence (enterAttendanceMirrorFieldEditFence).
+            if (rev.entity_type === 'field') await enterAttendanceMirrorFieldEditFence(query as unknown as AttendanceMirrorSourceQueryFn, undeleteSheetId)
+            if (rev.entity_type === 'field' && !fieldReadsLocked) {
+              await enterAttendanceMirrorFieldReadsLock(query as unknown as AttendanceMirrorSourceQueryFn, undeleteTypes)
+            }
             // U4-L5 id-occupied check (FOR UPDATE) — also the idempotency guard: undelete when the entity already exists → reject.
             const table = rev.entity_type === 'field' ? 'meta_fields' : 'meta_views'
             const occ = (await query(`SELECT 1 FROM ${table} WHERE id = $1 FOR UPDATE`, [rev.entity_id])) as any
@@ -12696,6 +13847,19 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
               if (verdict.reason === 'plan_drift') return { status: 409, code: 'PLAN_DRIFT', message: 'The undelete plan changed since preview; re-preview before undeleting.' }
               if (verdict.reason === 'expired') return { status: 410, code: 'PREVIEW_EXPIRED', message: 'The preview identity expired; re-preview before undeleting.' }
               return { status: 401, code: 'PREVIEW_IDENTITY_INVALID', message: 'A valid server-minted preview identity is required; preview before undeleting.' }
+            }
+            // AOI-16: under enforcement, undeleting a lookup, rollup or formula field reads the mirror verdict
+            // (isAttendanceMirrorFieldEditRefused). Before the recreate's first write.
+            if (rev.entity_type === 'field') {
+              const recreatedType = mapFieldType(String(before.type ?? 'string'))
+              if (
+                ATTENDANCE_MIRROR_RECREATE_CHECKED_TYPES.has(recreatedType)
+                && await isAttendanceMirrorFieldEditRefused(query as unknown as AttendanceMirrorSourceQueryFn, undeleteSheetId, {
+                  kind: 'recreate', fieldId: rev.entity_id, type: recreatedType, property: before.property ?? {}, deleteRevisionId: String(rev.id),
+                })
+              ) {
+                return { status: 403, code: 'FORBIDDEN', message: 'Insufficient permissions' }
+              }
             }
             if (rev.entity_type === 'field') {
               await recreateFieldFromConfig(query, {
@@ -15179,6 +16343,9 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         // sheet fence before reading or changing that schema so a create cannot commit between
         // the recovery transaction's schema hash and its final writes. Flag-off remains a no-op.
         await fenceWriterEntry(query, sheetId)
+        // AOI-16: under enforcement, a caller-chosen id reads the sheet's config history
+        // (assertAttendanceMirrorChosenFieldIdAllowed), before the first write below.
+        if (!plan) await assertAttendanceMirrorChosenFieldIdAllowed(query as unknown as AttendanceMirrorSourceQueryFn, sheetId, parsed.data.id)
         if (plan) {
           await assertSheetLiveForUpdate(query, sheetId)
           const { access, capabilities: current } = await resolveSheetCapabilities(req, query, sheetId)
@@ -15225,6 +16392,11 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         // 关联字段缺目标表 fail-closed（create）。放在 §2a.2 墙之前、且不看 payload 是否显式带 foreign 键：
         // 这里判的是"落库后的结果状态"，所以 `POST {type:'link'}` 连 property 都不带也会被挡住。
         assertLinkFieldForeignSheetPresent(type, property)
+        // AOI-17: under enforcement, the create of a link, lookup, rollup or formula field, with an id in the body or
+        // without, holds the sheet's field edit fence and then the field reads lock (enterAttendanceMirrorFieldReadsLock),
+        // before the validation below reads other sheets and before any row lock. The type is the body's.
+        if (ATTENDANCE_MIRROR_FIELD_READS_LOCK_TYPES.has(type)) await enterAttendanceMirrorFieldEditFence(query as unknown as AttendanceMirrorSourceQueryFn, sheetId)
+        await enterAttendanceMirrorFieldReadsLock(query as unknown as AttendanceMirrorSourceQueryFn, [type])
         const configError = await validateLookupRollupConfig(req, query, sheetId, type, property)
         if (configError) {
           throw new ValidationError(configError)
@@ -15252,6 +16424,9 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           if (formulaError) throw new ValidationError(formulaError)
         }
 
+        // AOI-16: under enforcement, an auto-number create holds the field edit fence (enterAttendanceMirrorFieldEditFence)
+        // before its first field-row lock, like the other field edits.
+        if (type === 'autoNumber') await enterAttendanceMirrorFieldEditFence(query as unknown as AttendanceMirrorSourceQueryFn, sheetId)
         let order = desiredOrder
         if (typeof order !== 'number') {
           const maxRes = await query('SELECT COALESCE(MAX("order"), -1) AS max_order FROM meta_fields WHERE sheet_id = $1', [sheetId])
@@ -15259,6 +16434,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           order = Number.isFinite(maxOrder) ? maxOrder + 1 : 0
         } else {
           // T9-R1: insert-in-middle shifts existing fields +1 — record each shifted field's order change too.
+          await lockSheetFieldRows(query, sheetId)
           const shifted = ((await query('UPDATE meta_fields SET "order" = "order" + 1 WHERE sheet_id = $1 AND "order" >= $2 RETURNING id, "order"', [sheetId, order])) as any).rows as Array<{ id: string; order: number }>
           await recordFieldOrderShifts(query, sheetId, shifted.map((r) => ({ id: String(r.id), newOrder: Number(r.order) })), 1, configBatchId, getRequestActorId(req))
         }
@@ -15315,6 +16491,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       if (err instanceof NotFoundError) {
         return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: err.message } })
       }
+      if (err instanceof AttendanceMirrorFieldEditRefusedError) return sendForbidden(res)
       if (err instanceof PermissionError) {
         return sendForbidden(res, err.message)
       }
@@ -15567,7 +16744,10 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       type: z.enum(MULTITABLE_FIELD_INPUT_TYPES).optional(),
       property: z.record(z.unknown()).optional(),
       order: z.number().int().nonnegative().optional(),
+      // Move the field to where this other field of the sheet stands: after it when moving down, before it when moving up.
+      takePlaceOf: z.string().min(1).max(50).optional(),
     }).refine((v) => Object.keys(v).length > 0, { message: 'At least one field must be updated' })
+      .refine((v) => v.order === undefined || v.takePlaceOf === undefined, { message: 'order and takePlaceOf exclude each other' })
 
     const parsed = schema.safeParse(req.body)
     if (!parsed.success) {
@@ -15609,8 +16789,13 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         // Fence before re-reading the field: recovery hashes and applies against one schema
         // generation, while field retype/property/order writes serialize outside that window.
         await fenceWriterEntry(query, preflightSheetId)
-        // Unlocked on purpose: locking here would hold the row through validation and the sibling shift below, and the
-        // web client's shared column drag (one PATCH per field, all at once) would deadlock on it.
+        // AOI-16: under enforcement, a type or property edit holds the sheet's field edit fence
+        // (enterAttendanceMirrorFieldEditFence) through its check and its write. A rename or a reorder does not.
+        if (parsed.data.type !== undefined || parsed.data.property !== undefined) {
+          await enterAttendanceMirrorFieldEditFence(query as unknown as AttendanceMirrorSourceQueryFn, preflightSheetId)
+        }
+        // Unlocked on purpose: locking here would hold the row through validation and the sibling shift below, and a
+        // page older than `takePlaceOf` (one PATCH per field for a shared column drag, all at once) would deadlock on it.
         const existing = await query(PATCH_FIELD_READ_SQL, [fieldId])
         if ((existing as any).rows.length === 0) throw new NotFoundError(`Field not found: ${fieldId}`)
 
@@ -15618,18 +16803,21 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         // What this attempt validates, deep-copied before any validation code can touch it (compared under the lock).
         const validated = snapshotFieldRowForRecheck(row)
         sheetId = String(row.sheet_id)
-        const currentOrder = Number(row.order ?? 0)
+        let currentOrder = Number(row.order ?? 0)
         const currentType = mapFieldType(String(row.type))
         const currentProperty = normalizeJson(row.property)
 
         const nextName = typeof parsed.data.name === 'string' ? parsed.data.name.trim() : String(row.name)
         const requestedType = parsed.data.type ?? mapFieldType(String(row.type))
-        const { type: nextType, property: normalizedNextProperty } = await normalizeFieldWriteInput(
+        const { type: nextType, property: sanitizedNextProperty } = await normalizeFieldWriteInput(
           query as unknown as QueryFn,
           sheetId,
           requestedType,
           typeof parsed.data.property !== 'undefined' ? parsed.data.property : row.property,
         )
+        // The plugin's column stanza (`stockPreparation` and siblings, stock-preparation-ownership-marker.ts): the field
+        // manager sends only the keys its form knows, so a stored stanza is kept here or one option edit would erase it.
+        const normalizedNextProperty = carryStockPrepOwnershipMarkers(row.property, sanitizedNextProperty)
         // Human write lock: the STORED value wins over the body, whatever the body said (set, cleared,
         // changed or omitted). No administrator override — only plugin provisioning changes it. The manual-rows
         // switch is carried the same way (ADR adr-stock-prep-manual-rows-20261030 §4: only the plugin's switch route
@@ -15646,6 +16834,12 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         // The bump goes BEHIND the sheet row (meta_sheets FOR KEY SHARE first): a conversion to autoNumber inserts the
         // auto-number sequence row below, an FK child of meta_sheets, and that implicit KEY SHARE taken after the version
         // row would wait on a grant route holding meta_sheets FOR UPDATE that wants the version row next (40P01).
+        // AOI-17: under enforcement, a type or property edit of a field that is a link, lookup, rollup or formula before or
+        // after it takes the field reads lock (enterAttendanceMirrorFieldReadsLock): after the fence, before the version row
+        // below and the field-row locks after it. The type before is the read above, made under the fence.
+        if (parsed.data.type !== undefined || parsed.data.property !== undefined) {
+          await enterAttendanceMirrorFieldReadsLock(query as unknown as AttendanceMirrorSourceQueryFn, [currentType, nextType])
+        }
         if (fieldVisibilityTriggerWouldFire(validated.property, nextProperty)) await bumpSheetPermissionVersionBehindSheetRow(query, sheetId)
         const desiredOrder = parsed.data.order
         const configBatchId = randomUUID() // T9-R1: one batchId per request — the updated field + any shifted fields share it
@@ -15783,6 +16977,13 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         // 的两步路径仍然两步都 200（rich ON→OFF 没有门），HTML 原样留在单元格 —— 已知边界，
         // 有 characterization 用例钉着，加不加 ON→OFF 的门是 owner 决策。
         assertLosslessFieldRetype(currentType, nextType, currentProperty)
+        // AOI-16: under enforcement, a type or property edit of a link, lookup, rollup or formula field reads the mirror
+        // verdict (isAttendanceMirrorFieldEditRefused). After the validations above, before the first write below.
+        if ((parsed.data.type !== undefined || parsed.data.property !== undefined) && ATTENDANCE_MIRROR_SOURCE_FIELD_TYPES.has(currentType)) {
+          await assertAttendanceMirrorFieldEditAllowed(query as unknown as AttendanceMirrorSourceQueryFn, sheetId, {
+            kind: 'update', fieldId, type: nextType, property: nextProperty,
+          })
+        }
 
         // W1-1 (design-lock §3 LOCK-B, B1/B2): an expression-change PATCH bulk-recomputes every
         // live record afterward (B3). B1 trigger = the request explicitly CARRIES
@@ -15806,6 +17007,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           bulkRecomputeRecordIds = liveRecordIds
         }
 
+        if (typeof desiredOrder === 'number') currentOrder = (await lockSheetFieldRows(query, sheetId)).get(fieldId) ?? currentOrder
         if (typeof desiredOrder === 'number' && desiredOrder !== currentOrder) {
           // T9-R1: a reorder shifts the fields BETWEEN old and new position — record each shifted field's order too.
           if (desiredOrder < currentOrder) {
@@ -15823,6 +17025,35 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           }
         }
 
+        let takenOrder: number | undefined
+        if (parsed.data.takePlaceOf !== undefined) {
+          await lockSheetFieldRows(query, sheetId)
+          // A statement of its own, so that it sees what a writer it waited for stored.
+          const stored = ((await query(
+            'SELECT id, "order" FROM meta_fields WHERE sheet_id = $1 ORDER BY "order" ASC, id ASC',
+            [sheetId],
+          )) as any).rows as Array<{ id: string; order: number }>
+          const ids = stored.map((r) => String(r.id))
+          const from = ids.indexOf(fieldId)
+          const to = ids.indexOf(parsed.data.takePlaceOf)
+          if (from < 0) throw new NotFoundError(`Field not found: ${fieldId}`)
+          if (to < 0 || to === from) throw new ValidationError('takePlaceOf must be another field of the same sheet')
+          ids.splice(to, 0, ...ids.splice(from, 1))
+          takenOrder = to
+          // Numbered 0..n-1, which also parts fields that shared a number.
+          const before = new Map(stored.map((r) => [String(r.id), Number(r.order)]))
+          const moved = ids
+            .map((id, newOrder) => ({ id, newOrder, delta: newOrder - before.get(id)! }))
+            .filter((f) => f.id !== fieldId && f.delta !== 0)
+          if (moved.length > 0) {
+            await query(
+              'UPDATE meta_fields SET "order" = moved."order" FROM unnest($2::text[], $3::int[]) AS moved(id, "order") WHERE meta_fields.sheet_id = $1 AND meta_fields.id = moved.id',
+              [sheetId, moved.map((f) => f.id), moved.map((f) => f.newOrder)],
+            )
+            for (const f of moved) await recordFieldOrderShifts(query, sheetId, [f], f.delta, configBatchId, getRequestActorId(req))
+          }
+        }
+
         // Lost-update guard: the locked re-read, one statement before the UPDATE. It sits after the sibling shift, so
         // the row is first locked where the UPDATE used to lock it (no new lock-order edge); FOR NO KEY UPDATE is the
         // lock the UPDATE itself takes, so FK child inserts (links, attachments, auto-number) are never blocked by it.
@@ -15835,7 +17066,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         const writeProperty = carryPullBatchBandMarker(locked.property, carryManualRowPolicy(locked.property, carryHumanWriteLock(locked.property, nextProperty)))
         // `order` is not compared (a sibling's shift moves this row during a shared drag): a PATCH without `order`
         // keeps the row's CURRENT order instead of writing back the one it read.
-        const nextOrder = typeof desiredOrder === 'number' ? desiredOrder : Number(locked.order ?? 0)
+        const nextOrder = takenOrder ?? (typeof desiredOrder === 'number' ? desiredOrder : Number(locked.order ?? 0))
 
         const update = await query(
           `UPDATE meta_fields
@@ -15949,6 +17180,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       if (err instanceof NotFoundError) {
         return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: err.message } })
       }
+      if (err instanceof AttendanceMirrorFieldEditRefusedError) return sendForbidden(res)
       if (err instanceof PermissionError) {
         return sendForbidden(res, err.message)
       }
@@ -16379,16 +17611,32 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         // catch) if a recovery holds a durable block. Flag-off ⇒ no-op / byte-identical. Flag-on must enter
         // the shared plan even when preflight saw missing/non-link, so a late retype cannot sneak an
         // unfenced target via a source-only fence.
+        // AOI-17: under enforcement, the drop of a link, lookup, rollup or formula field takes the field reads lock after the
+        // sheet fences and before the first row lock: ahead of the link fence plan's rows when it enters one
+        // (enterAttendanceMirrorFieldReadsLockAheadOfPlan), otherwise after the read below.
+        let fieldReadsLocked = false
         if (fieldLinkDropFencePlan) {
+          fieldReadsLocked = await enterAttendanceMirrorFieldReadsLockAheadOfPlan(
+            query as unknown as AttendanceMirrorSourceQueryFn, [...fieldLinkDropFencePlan.participantSheetIds, sheetId], { fieldId })
           await enterFieldLinkDropFencePlan(query, fieldLinkDropFencePlan)
         } else if (isWriterFenceEnabled()) {
           throw new LinkWriterFencePlanChangedError()
         } else {
           await fenceWriterEntry(query, sheetId)
         }
+        // AOI-16: under enforcement, the sheet's field edit fence (enterAttendanceMirrorFieldEditFence) before the read.
+        await enterAttendanceMirrorFieldEditFence(query as unknown as AttendanceMirrorSourceQueryFn, sheetId)
         const existing = await query('SELECT id, sheet_id, name, type, property, "order" FROM meta_fields WHERE id = $1', [fieldId])
         if ((existing as any).rows.length === 0) throw new NotFoundError(`Field not found: ${fieldId}`)
         const row = (existing as any).rows[0]
+        // Without a plan the lock comes here, before the check of its readers below; the type is the read above, made under
+        // the fence.
+        if (!fieldReadsLocked) await enterAttendanceMirrorFieldReadsLock(query as unknown as AttendanceMirrorSourceQueryFn, [mapFieldType(String(row.type))])
+        // AOI-16: under enforcement, the drop of a link, lookup, rollup or formula field reads the mirror verdict
+        // (isAttendanceMirrorFieldEditRefused), before the cascade's first write.
+        if (ATTENDANCE_MIRROR_SOURCE_FIELD_TYPES.has(mapFieldType(String(row.type)))) {
+          await assertAttendanceMirrorFieldEditAllowed(query as unknown as AttendanceMirrorSourceQueryFn, sheetId, { kind: 'drop', fieldId })
+        }
         // U3-L2: the field-delete cascade is the shared dropFieldCascade (also used by the un-create execute).
         await dropFieldCascade(query, {
           sheetId, fieldId,
@@ -16408,6 +17656,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       if (err instanceof TombstoneCaptureCapExceededError) {
         return res.status(422).json({ ok: false, error: { code: 'TOMBSTONE_CAPTURE_CAP_EXCEEDED', message: err.message } })
       }
+      if (err instanceof AttendanceMirrorFieldEditRefusedError) return sendForbidden(res)
       const hint = getDbNotReadyMessage(err)
       if (hint) return res.status(503).json({ ok: false, error: { code: 'DB_NOT_READY', message: hint } })
       // W0-1 L4cov / D-H1: fence-then-block-checked forward field-delete → a durable recovery block or a
@@ -16664,83 +17913,84 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `View not found: ${viewId}` } })
       }
 
-      const row: any = current.rows[0]
-      const { capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), String(row.sheet_id))
-      if (!capabilities.canManageViews) return sendForbidden(res)
+      const sheetId = String((current.rows[0] as any).sheet_id)
+      const { access, capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
+      // Owner decision 2026-12-24: a read grant on the view does not change its shared settings (canConfigureSharedView).
+      if (!await canConfigureSharedViewForAccess(pool.query.bind(pool), viewId, access, capabilities)) return sendForbidden(res)
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
-      const beforeView = viewConfigSnapshotFromRow(row)
-      // #2068 re-save guard: compute the writer's allowed-field set up front, then merge the incoming
-      // filterInfo against the current DB filter so a redacted denied condition (echoed back with NO `value`)
-      // preserves the persisted literal instead of erasing it; reject 400 on a structural mismatch.
-      const allowedFieldIds = await loadAllowedFieldIds(pool.query.bind(pool), String(row.sheet_id), (await resolveRequestAccess(req)).userId, capabilities)
-      const nextName = parsed.data.name ?? String(row.name)
-      const nextType = parsed.data.type ?? String(row.type ?? 'grid')
-      let nextFilter: Record<string, unknown> = normalizeJson(row.filter_info)
-      if (parsed.data.filterInfo !== undefined) {
-        const mergedFilter = mergeRedactedFilterInfoForUpdate(parsed.data.filterInfo, normalizeJson(row.filter_info), allowedFieldIds)
-        if (mergedFilter === null) {
-          return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: 'Cannot re-save a hidden filter value that no longer matches the saved view; resubmit an explicit value or remove the condition.' } })
-        }
-        nextFilter = mergedFilter
-      }
-      const nextSort = parsed.data.sortInfo ?? normalizeJson(row.sort_info)
-      const nextGroup = parsed.data.groupInfo ?? normalizeJson(row.group_info)
-      const nextHiddenFieldIds = parsed.data.hiddenFieldIds ?? normalizeJsonArray(row.hidden_field_ids)
-      const nextConfig = normalizeHierarchyViewConfig(
-        nextType,
-        parsed.data.config ?? normalizeJson(row.config),
-      )
-      const incomingRules = (nextConfig as Record<string, unknown>).conditionalFormattingRules
-      if (Array.isArray(incomingRules) && incomingRules.length > CONDITIONAL_FORMATTING_RULE_LIMIT) {
-        return res.status(400).json({
-          ok: false,
-          error: {
-            code: 'VALIDATION_ERROR',
-            message: `conditionalFormattingRules exceeds limit of ${CONDITIONAL_FORMATTING_RULE_LIMIT}`,
-          },
-        })
-      }
-      if (incomingRules !== undefined) {
-        ;(nextConfig as Record<string, unknown>).conditionalFormattingRules =
-          sanitizeConditionalFormattingRules(incomingRules)
-      }
-      if (parsed.data.config !== undefined || parsed.data.type !== undefined) {
-        const ganttConfigError = await validateGanttDependencyConfig(
-          pool.query.bind(pool),
-          String(row.sheet_id),
-          nextType,
-          nextConfig as Record<string, unknown>,
-        )
-        if (ganttConfigError) {
-          return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: ganttConfigError } })
-        }
-        const hierarchyConfigError = await validateHierarchyParentLinkConfig(
-          pool.query.bind(pool),
-          String(row.sheet_id),
-          nextType,
-          nextConfig as Record<string, unknown>,
-        )
-        if (hierarchyConfigError) {
-          return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: hierarchyConfigError } })
-        }
-      }
+      // #2068 re-save guard: the writer's allowed-field set, as it was when the request was accepted. A field that
+      // becomes visible while the save waits below must not turn a redacted (value-less) condition into an erased one.
+      const allowedFieldIds = await loadAllowedFieldIds(pool.query.bind(pool), sheetId, (await resolveRequestAccess(req)).userId, capabilities)
 
-      const view: UniverMetaViewConfig = {
-        id: viewId,
-        sheetId: String(row.sheet_id),
-        name: nextName,
-        type: nextType,
-        filterInfo: nextFilter ?? {},
-        sortInfo: nextSort ?? {},
-        groupInfo: nextGroup ?? {},
-        hiddenFieldIds: nextHiddenFieldIds ?? [],
-        config: nextConfig ?? {},
-      }
-      const afterView = viewConfigSnapshot(view)
-      await pool.transaction(async ({ query }) => {
+      const view = await pool.transaction(async ({ query }) => {
         // D-H1: view patch is a config/view source writer. Fence-before-check on the view's sheet,
         // then UPDATE. Flag-off ⇒ no-op / byte-identical.
-        await fenceWriterEntry(query, String(row.sheet_id))
+        await fenceWriterEntry(query, sheetId)
+        // The UPDATE below writes every column, so whatever this request leaves out must come from the row as it is
+        // now, not from the unlocked read above: another save may have committed in between. FOR NO KEY UPDATE is the
+        // lock that UPDATE takes anyway; FOR UPDATE would also block personal-config inserts (FK on meta_views).
+        const locked = await query(
+          'SELECT id, sheet_id, name, type, filter_info, sort_info, group_info, hidden_field_ids, config FROM meta_views WHERE id = $1 FOR NO KEY UPDATE',
+          [viewId],
+        )
+        const row: any = locked.rows[0]
+        if (!row || String(row.sheet_id) !== sheetId) throw new NotFoundError(`View not found: ${viewId}`)
+        const beforeView = viewConfigSnapshotFromRow(row)
+        // #2068: merge the incoming filterInfo against the current DB filter so a redacted denied condition (echoed
+        // back with NO `value`) preserves the persisted literal instead of erasing it; reject 400 on a structural mismatch.
+        const nextName = parsed.data.name ?? String(row.name)
+        const nextType = parsed.data.type ?? String(row.type ?? 'grid')
+        let nextFilter: Record<string, unknown> = normalizeJson(row.filter_info)
+        if (parsed.data.filterInfo !== undefined) {
+          const mergedFilter = mergeRedactedFilterInfoForUpdate(parsed.data.filterInfo, normalizeJson(row.filter_info), allowedFieldIds)
+          if (mergedFilter === null) {
+            throw new ValidationError('Cannot re-save a hidden filter value that no longer matches the saved view; resubmit an explicit value or remove the condition.')
+          }
+          nextFilter = mergedFilter
+        }
+        const nextSort = parsed.data.sortInfo ?? normalizeJson(row.sort_info)
+        const nextGroup = parsed.data.groupInfo ?? normalizeJson(row.group_info)
+        const nextHiddenFieldIds = parsed.data.hiddenFieldIds ?? normalizeJsonArray(row.hidden_field_ids)
+        const nextConfig = normalizeHierarchyViewConfig(
+          nextType,
+          parsed.data.config ?? normalizeJson(row.config),
+        )
+        const incomingRules = (nextConfig as Record<string, unknown>).conditionalFormattingRules
+        if (Array.isArray(incomingRules) && incomingRules.length > CONDITIONAL_FORMATTING_RULE_LIMIT) {
+          throw new ValidationError(`conditionalFormattingRules exceeds limit of ${CONDITIONAL_FORMATTING_RULE_LIMIT}`)
+        }
+        if (incomingRules !== undefined) {
+          (nextConfig as Record<string, unknown>).conditionalFormattingRules =
+            sanitizeConditionalFormattingRules(incomingRules)
+        }
+        if (parsed.data.config !== undefined || parsed.data.type !== undefined) {
+          const ganttConfigError = await validateGanttDependencyConfig(
+            query,
+            sheetId,
+            nextType,
+            nextConfig as Record<string, unknown>,
+          )
+          if (ganttConfigError) throw new ValidationError(ganttConfigError)
+          const hierarchyConfigError = await validateHierarchyParentLinkConfig(
+            query,
+            sheetId,
+            nextType,
+            nextConfig as Record<string, unknown>,
+          )
+          if (hierarchyConfigError) throw new ValidationError(hierarchyConfigError)
+        }
+
+        const view: UniverMetaViewConfig = {
+          id: viewId,
+          sheetId,
+          name: nextName,
+          type: nextType,
+          filterInfo: nextFilter ?? {},
+          sortInfo: nextSort ?? {},
+          groupInfo: nextGroup ?? {},
+          hiddenFieldIds: nextHiddenFieldIds ?? [],
+          config: nextConfig ?? {},
+        }
         await query(
           `UPDATE meta_views
            SET name = $2, type = $3, filter_info = $4::jsonb, sort_info = $5::jsonb, group_info = $6::jsonb, hidden_field_ids = $7::jsonb, config = $8::jsonb
@@ -16756,10 +18006,10 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
             JSON.stringify(nextConfig ?? {}),
           ],
         )
-        const diff = configUpdateDiff(beforeView, afterView, VIEW_CONFIG_HISTORY_KEYS)
+        const diff = configUpdateDiff(beforeView, viewConfigSnapshot(view), VIEW_CONFIG_HISTORY_KEYS)
         if (diff) {
           await recordConfigRevision(query, {
-            sheetId: String(row.sheet_id),
+            sheetId,
             entityType: 'view',
             entityId: viewId,
             action: 'update',
@@ -16770,11 +18020,19 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
             actorId: getRequestActorId(req),
           })
         }
+        return view
       })
 
-      metaViewConfigCache.set(viewId, view)
+      // Dropped, not set: two saves can get here in the opposite order of their commits.
+      invalidateViewConfigCache(viewId)
       return res.json({ ok: true, data: { view: redactViewConfigFilterLiterals(view, allowedFieldIds) } })
     } catch (err) {
+      if (err instanceof NotFoundError) {
+        return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: err.message } })
+      }
+      if (err instanceof ValidationError) {
+        return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: err.message } })
+      }
       if (err instanceof SheetWriterBlockedError) {
         return res.status(409).json({ ok: false, error: { code: 'RECOVERY_IN_PROGRESS', message: 'Another recovery operation is in progress on this sheet; retry shortly.' } })
       }
@@ -16874,8 +18132,10 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `View ${viewId} does not belong to sheet ${sheetId}` } })
       }
 
-      const { capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
+      const { access, capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
       if (!canManageFormShareForSheet(capabilities, sheetId)) return sendForbidden(res)
+      // The share settings live in the view's shared config: same per-view rule as PATCH /views/:viewId.
+      if (!await canConfigureSharedViewForAccess(pool.query.bind(pool), viewId, access, capabilities)) return sendForbidden(res)
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
 
       const beforeView = viewConfigSnapshotFromRow(row)
@@ -17082,8 +18342,10 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `View ${viewId} does not belong to sheet ${sheetId}` } })
       }
 
-      const { capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
+      const { access, capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
       if (!canManageFormShareForSheet(capabilities, sheetId)) return sendForbidden(res)
+      // The share settings live in the view's shared config: same per-view rule as PATCH /views/:viewId.
+      if (!await canConfigureSharedViewForAccess(pool.query.bind(pool), viewId, access, capabilities)) return sendForbidden(res)
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
 
       const beforeView = viewConfigSnapshotFromRow(row)
@@ -17274,8 +18536,9 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       }
       const row: any = current.rows[0]
       const sheetId = String(row.sheet_id ?? '')
-      const { capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
-      if (!capabilities.canManageViews) return sendForbidden(res)
+      const { access, capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
+      // Owner decision 2026-12-24: same per-view rule as PATCH /views/:viewId (a write grant is enough, as before).
+      if (!await canConfigureSharedViewForAccess(pool.query.bind(pool), viewId, access, capabilities)) return sendForbidden(res)
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
       await pool.transaction(async ({ query }) => {
         // D-H1: view delete is a config/view source deleter. Fence-before-check, then dropViewCascade.
@@ -18428,6 +19691,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       // COUNT/SUM is a wrong number, and this route hard-fails rather than truncate by design), and its
       // footer count is exactly the roster cardinality the window withholds. Same values-free 403.
       if (refuseBoundedSheetBulkRead(res, await resolvePeopleSheetReadBound(pool.query.bind(pool), sheetId))) return
+      const batchRowIds = await resolveBatchRowIds(req, pool.query.bind(pool), sheetId, access)
+      if (batchRowIds === null) return sendBatchRowsUnavailable(res)
 
       // #5839 B2 (optional move): the view lookup is a meta_views probe outside the sheet-existence
       // guard's scope, so it moved to AFTER the authority/liveness checks above (it was previously
@@ -18445,7 +19710,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
 
       // max-rows guard: COUNT first, HARD-FAIL (413) with total — never truncate (aggregates must be exact)
       const sheetFields = await loadFieldsForSheetShared(pool.query.bind(pool), sheetId)
-      const selection = await loadViewRecordSelection(pool.query.bind(pool), sheetId, sheetFields, access, manualRowsOnly)
+      const selection = await loadViewRecordSelection(pool.query.bind(pool), sheetId, sheetFields, access, manualRowsOnly, batchRowIds)
       const maxRows = Number(process.env.MULTITABLE_AGGREGATE_MAX_ROWS || '10000')
       const countRes = await pool.query(`SELECT COUNT(*)::int AS n FROM meta_records WHERE ${selection.where}`, selection.params)
       const rawCount = Number((countRes.rows[0] as { n?: number })?.n ?? 0)
@@ -18467,6 +19732,10 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const fieldScopeMap = await loadFieldPermissionScopeMap(pool.query.bind(pool), sheetId, access.userId)
       const selectionFieldPermissions = deriveFieldPermissions(visibleFields, capabilities, { hiddenFieldIds: [], fieldScopeMap })
       const selectableFieldIds = new Set(visibleFields.filter((field) => selectionFieldPermissions[field.id]?.visible !== false).map((field) => field.id))
+      // AOI-17: the filter and the search below compare stored values, no lookup or rollup hydrated: under enforcement, a
+      // field whose value comes from a mirror the session may not read is not one they may name, the same as a field the
+      // caller cannot see (a viewer filter on it is refused below, a saved filter on it is pruned). Switch off: no statement.
+      await withholdAttendanceMirrorFieldIds(req, pool.query.bind(pool), sheetId, selectableFieldIds)
       // Viewer filter: same refusals as GET /view, gated by the same selection set this route prunes its stored
       // filter with; composed for this read only.
       if (viewerFilter.kind === 'invalid') {
@@ -18514,6 +19783,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         visibleFields,
         new Set(aggregateFieldTypeById.keys()),
       )
+      // AOI-17: stored values, no lookup or rollup hydrated: under enforcement, also not the mirror's (switch off: no statement).
+      await withholdAttendanceMirrorFieldIds(req, pool.query.bind(pool), sheetId, maskedAggFieldIds)
       for (const id of [...aggregateFieldTypeById.keys()]) {
         if (!maskedAggFieldIds.has(id)) aggregateFieldTypeById.delete(id)
       }
@@ -18533,7 +19804,10 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         const deniedIds = await loadDeniedRecordIds(pool.query.bind(pool), sheetId, access.userId)
         if (deniedIds.size > 0) rows = rows.filter((rec) => !deniedIds.has(rec.id))
       }
-      if (search) rows = rows.filter((rec) => recordMatchesSearch(rec, selectableFields, search))
+      if (search) {
+        // AOI-17: the search matches stored values too: `selectableFields` holds no field withheld above.
+        rows = rows.filter((rec) => recordMatchesSearch(rec, selectableFields, search))
+      }
       if (filterInfo) {
         const pruned = pruneFilterNode(filterInfo, (c) => filterFieldTypeById.has(c.fieldId) && selectableFieldIds.has(c.fieldId))
         if (pruned) {
@@ -18804,6 +20078,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: VIEWER_FILTER_INVALID_MESSAGE } })
       }
       if (!sheetIdParam || !viewIdParam || req.query.seed !== undefined || req.query.includeLinkSummaries !== undefined
+        || req.query[BATCH_ROWS_QUERY_PARAM] !== undefined
         || (req.query.offset !== undefined && req.query.offset !== '0')
         || (req.query.assistantDetail !== undefined && req.query.assistantDetail !== 'aiFields' && req.query.assistantDetail !== 'summarySources' && !assistantCount && !bomReview && !occurrenceRead)
         || (req.query.limit !== undefined && (typeof req.query.limit !== 'string' || !/^[1-9][0-9]{0,8}$/.test(req.query.limit)))) {
@@ -18855,6 +20130,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       // be created by server provisioning.
       if (seedMayMaterialize && isStockPreparationOverviewSheetIdCandidate(sheetId)) return sendDerivedSheetIdReserved(res)
       if (!seedMayMaterialize && sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
+      const batchRowIds = await resolveBatchRowIds(req, pool.query.bind(pool), sheetId, access)
+      if (batchRowIds === null) return sendBatchRowsUnavailable(res)
       // #5807 — People system sheet: bound the QUANTITY, never the authority. Resolved AFTER the 401/403/
       // 404 above (it must add no oracle) and BEFORE every record query below, so the SQL itself asks for
       // at most the window. `readBound.bounded` is false for every ordinary sheet and every branch below
@@ -19056,7 +20333,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       let rows: UniverMetaRecord[] = []
       let page: UniverMetaView['page'] | undefined
 
-      const selection = await loadViewRecordSelection(pool.query.bind(pool), sheetId, fields, access, manualRowsOnly)
+      const selection = await loadViewRecordSelection(pool.query.bind(pool), sheetId, fields, access, manualRowsOnly, batchRowIds)
       const hasSearch = search.length > 0
       const hasFilterOrSort = sortRules.length > 0 || !!filterInfo
       const hasSimpleSearchFastPath = hasSearch && !hasFilterOrSort
@@ -19525,7 +20802,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         }),
         rowActions: defaultRowActions,
         ...(rowActionOverrides ? { rowActionOverrides } : {}),
-        ...(viewConfig ? { viewPermissions: deriveViewPermissions([viewConfig], capabilities, viewScopeMap) } : {}),
+        ...(viewConfig ? { viewPermissions: deriveViewPermissions([viewConfig], capabilities, viewScopeMap, access.isAdminRole) } : {}),
       }
 
       const meta = warnings.length > 0 || hasFilterOrSort
@@ -19547,7 +20824,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         ...(personSummaries ? { personSummaries } : {}),
         ...(attachmentSummaries ? { attachmentSummaries } : {}),
         ...(viewConfig ? { view: redactViewConfigFilterLiterals(viewConfig, allowedFieldIds) } : {}),
-        ...(meta ? { meta } : {}),
+        meta: selection.batchTotal === undefined ? meta : { ...meta, batchRows: { total: selection.batchTotal } },
         ...(page ? { page } : {}),
       }
       return res.json({ ok: true, data: view })
@@ -19679,8 +20956,10 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       // to leak).
       if (record) {
         readableFieldIds = await maskStoredRecordFieldIds(req, pool.query.bind(pool), sheetId, visibleFields, readableFieldIds)
+        // AOI-17: stored values, no lookup or rollup hydrated: under enforcement, also not the mirror's (switch off: no statement).
+        await withholdAttendanceMirrorFieldIds(req, pool.query.bind(pool), sheetId, readableFieldIds)
       }
-      const viewPermissions = resolved.view ? deriveViewPermissions([resolved.view], effectiveCapabilities, viewScopeMap) : {}
+      const viewPermissions = resolved.view ? deriveViewPermissions([resolved.view], effectiveCapabilities, viewScopeMap, effectiveAccess.isAdminRole) : {}
       // R-66 ① (plm-row-delete-guard.ts): an existing PLM row the actor could otherwise delete answers canDelete=false
       // + deleteBlockedReason, like GET /view. `record.data` is still unfiltered here. Public forms never delete. The
       // record carries its row identity (`id` and `createdBy`, read above), which lets the amended ① exempt a
@@ -20223,6 +21502,14 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
               await query('DELETE FROM meta_links WHERE field_id = $1 AND record_id = $2', [fieldId, recordId])
             }
           }
+          // The files listed are held until this write commits, and one removed since it was checked (before
+          // this transaction) is refused: see holdListedAttachments.
+          const goneAttachment = await holdListedAttachmentsOrError({
+            query, sheetId: view.sheetId, attachmentIdsByField: attachmentWrites,
+          })
+          if (goneAttachment) {
+            throw new RecordServicePatchFieldValidationError({ [goneAttachment.fieldId]: goneAttachment.message })
+          }
           for (const [fieldId, ids] of attachmentWrites.entries()) {
             await bindOwnDraftAttachments({
               query, sheetId: view.sheetId, recordId, fieldId, attachmentIds: ids, actorId: getRequestActorId(req),
@@ -20267,6 +21554,15 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
               [buildId('lnk').slice(0, 50), fieldId, resultRecordId, foreignId],
             )
           }
+        }
+        // The files listed are held until this write commits: a removal from another record that lists one of them
+        // would not see this row yet and delete the file (holdListedAttachments). One removed since it was checked
+        // is refused.
+        const goneAttachment = await holdListedAttachmentsOrError({
+          query, sheetId: view.sheetId, attachmentIdsByField: attachmentWrites,
+        })
+        if (goneAttachment) {
+          throw new RecordServicePatchFieldValidationError({ [goneAttachment.fieldId]: goneAttachment.message })
         }
         // A create form uploads before the record exists, so its files are drafts (`record_id` NULL) until bound
         // here; unbound, the draft sweep deleted them after the retention time. Anonymous: createActorId is null,
@@ -20346,6 +21642,9 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         visibleFormFields,
         new Set(visibleFormFields.filter((field) => echoFieldPermissions[field.id]?.visible !== false).map((field) => field.id)),
       )
+      // AOI-17: under enforcement the reply (the stored row in edit mode; it hydrates no lookup or rollup) also leaves out
+      // the fields whose values come from a mirror the session's organization may not read. Switch off: no statement.
+      await withholdAttendanceMirrorFieldIds(req, pool.query.bind(pool), view.sheetId, readableEchoFieldIds, { fields })
 
       const relationalLinkFields = fields
         .map((field) => (field.type === 'link' ? { fieldId: field.id, cfg: parseLinkFieldConfig(field.property) } : null))
@@ -20667,6 +21966,9 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         undefined,
         fields,
       )
+      // AOI-17: under enforcement the echo (the stored row; it hydrates no lookup or rollup) also leaves out the fields
+      // whose values come from an attendance mirror the session's organization may not read. Switch off: no statement.
+      await withholdAttendanceMirrorFieldIds(req, pool.query.bind(pool), sheetId, readableEchoFieldIds, { fields })
 
       const relationalLinkFields = fields
         .map((field) => (field.type === 'link' ? { fieldId: field.id, cfg: parseLinkFieldConfig(field.property) } : null))
@@ -20828,6 +22130,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         visiblePropertyFields,
         new Set(visiblePropertyFields.filter((field) => securityFieldPermissions[field.id]?.visible !== false).map((field) => field.id)),
       )
+      // AOI-17: stored values, no lookup or rollup hydrated: under enforcement, also not the mirror's (switch off: no statement).
+      await withholdAttendanceMirrorFieldIds(req, pool.query.bind(pool), sheetId, allowedFieldIds)
 
       // Selection gate (#2044 parity): filter.*/sortField over a field the caller cannot read (denied,
       // statically hidden, or non-existent — all ∉ allowedFieldIds) is a value/ordering oracle that
@@ -21034,7 +22338,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         hiddenFieldIds: viewConfig?.hiddenFieldIds ?? [],
         fieldScopeMap,
       })
-      const viewPermissions = viewConfig ? deriveViewPermissions([viewConfig], capabilities, viewScopeMap) : {}
+      const viewPermissions = viewConfig ? deriveViewPermissions([viewConfig], capabilities, viewScopeMap, access.isAdminRole) : {}
       // R-66 ① (plm-row-delete-guard.ts): same per-row PLM block as GET /view, from the row's UNFILTERED stored data
       // (`record.data` was field-masked above), with the row identity (ADR adr-stock-prep-manual-rows-20261030 §3.5);
       // a manual row also carries `manualSupplement: true` for every actor who can read it (§3.7, OQ3). An actor who
@@ -21375,6 +22679,12 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
     }
   })
 
+  /** The id the upload route stores as a file's uploader (`created_by`). */
+  function attachmentUploaderId(req: Request): string {
+    const userIdRaw = req.user?.sub || req.user?.userId || req.user?.id || 'anonymous'
+    return typeof userIdRaw === 'number' ? String(userIdRaw) : userIdRaw
+  }
+
   async function ensureAttachmentDownloadReadable(
     req: Request,
     res: Response,
@@ -21401,9 +22711,31 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       return false
     }
 
-    if (metadata.recordId && !access.isAdminRole && await loadRowLevelReadDenyEnabled(query, metadata.sheetId)) {
-      const denied = await loadDeniedRecordIds(query, metadata.sheetId, access.userId)
-      if (denied.has(metadata.recordId)) {
+    if (!access.isAdminRole && await loadRowLevelReadDenyEnabled(query, metadata.sheetId)) {
+      let readable: boolean
+      if (metadata.recordId) {
+        readable = !(await loadDeniedRecordIds(query, metadata.sheetId, access.userId)).has(metadata.recordId)
+      } else {
+        // A file with no record (not saved yet, or kept after its record let go of it) is no more open than the
+        // rows are: to its uploader, as the preview in a create form needs, and to whoever can read a record
+        // that lists it.
+        const uploader = await query('SELECT created_by FROM multitable_attachments WHERE id = $1', [metadata.id])
+        readable = (uploader.rows[0] as { created_by?: unknown } | undefined)?.created_by === attachmentUploaderId(req)
+        if (!readable) {
+          const listings = await findAttachmentListingsShared({
+            query,
+            sheetId: metadata.sheetId,
+            attachments: [{ id: metadata.id, fieldId: metadata.fieldId }],
+            rowLimit: ATTACHMENT_LISTING_ROW_LIMIT,
+          })
+          const listedBy = listings.recordIds.get(metadata.id) ?? []
+          const denied = listedBy.length > 0
+            ? await loadDeniedRecordIds(query, metadata.sheetId, access.userId, listedBy)
+            : new Set<string>()
+          readable = listedBy.some((recordId) => !denied.has(recordId))
+        }
+      }
+      if (!readable) {
         res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `Attachment not found: ${metadata.id}` } })
         return false
       }
@@ -21500,8 +22832,6 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           }
 
           const storage = getAttachmentStorageService()
-          const userIdRaw = req.user?.sub || req.user?.userId || req.user?.id || 'anonymous'
-          const userId = typeof userIdRaw === 'number' ? String(userIdRaw) : userIdRaw
           const { row: attachmentRow } = await storeAttachmentShared({
             query: pool.query.bind(pool),
             storage,
@@ -21509,7 +22839,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
             recordId,
             fieldId,
             file,
-            uploaderId: userId,
+            uploaderId: attachmentUploaderId(req),
             idGenerator: () => buildId('att').slice(0, 50),
           })
           return res.status(201).json({
@@ -21577,18 +22907,72 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
     }
   })
 
+  /** Null when the caller may take an attachment out of the record, otherwise the message of the 403. */
+  async function attachmentRecordEditRefusal(
+    req: Request,
+    sheetId: string,
+    recordId: string,
+    access: ResolvedRequestAccess,
+    { capabilities, sheetScope }: Pick<Awaited<ReturnType<typeof resolveSheetCapabilities>>, 'capabilities' | 'sheetScope'>,
+  ): Promise<string | null> {
+    const pool = poolManager.get()
+    const creatorMap = await loadRecordCreatorMap(pool.query.bind(pool), sheetId, [recordId])
+    if (!ensureRecordWriteAllowed(capabilities, sheetScope, access, creatorMap.get(recordId), 'edit')) {
+      return 'Record editing is not allowed for this row'
+    }
+    // Record-lock guard (rank-8 review B3; decision d/e). Removing an attachment mutates the
+    // record's `data`, so it is an EDIT — blocked on a locked record for a non-locker/owner.
+    const lockRes = await pool.query(
+      'SELECT locked, locked_by, created_by FROM meta_records WHERE id = $1 AND sheet_id = $2',
+      [recordId, sheetId],
+    )
+    const lockRow = lockRes.rows[0] as
+      | { locked?: unknown; locked_by?: unknown; created_by?: unknown }
+      | undefined
+    if (lockRow) {
+      try {
+        ensureRecordNotLocked(getRequestActorId(req), lockRow, () => new RecordLockedError())
+      } catch (lockErr) {
+        if (lockErr instanceof RecordLockedError) return lockErr.message
+        throw lockErr
+      }
+    }
+    return null
+  }
+
+  /** Of the given records, those the row-level read rule hides from the caller: none for an administrator, or with the rule off. */
+  async function recordsHiddenFromCaller(
+    sheetId: string,
+    access: ResolvedRequestAccess,
+    recordIds: Array<string | null>,
+  ): Promise<Set<string>> {
+    const pool = poolManager.get()
+    const ids = recordIds.filter((id): id is string => typeof id === 'string')
+    if (ids.length === 0 || access.isAdminRole || !await loadRowLevelReadDenyEnabled(pool.query.bind(pool), sheetId)) {
+      return new Set<string>()
+    }
+    return loadDeniedRecordIds(pool.query.bind(pool), sheetId, access.userId, ids)
+  }
+
+  // `?recordId=` names the record the file is removed from. A copied row lists the original's files, so it need not be
+  // the record the attachment belongs to (`record_id`), which is taken when the request names none.
   router.delete('/attachments/:attachmentId', async (req: Request, res: Response) => {
     const attachmentId = typeof req.params.attachmentId === 'string' ? req.params.attachmentId.trim() : ''
     if (!attachmentId) {
       return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: 'attachmentId is required' } })
     }
+    const recordIdParam = req.query.recordId ?? ''
+    if (typeof recordIdParam !== 'string') {
+      return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: 'recordId must be a single value' } })
+    }
+    const namedRecordId = recordIdParam.trim() || null
 
     try {
       const pool = poolManager.get()
       let updatedRecordRealtimeScope: {
         sheetId: string
         recordId: string
-        fieldId: string
+        fieldIds: string[]
         version: number
         patch: Record<string, unknown>
       } | null = null
@@ -21605,49 +22989,99 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         return sendSheetNotLive(res, sheetCapabilities.sheetLiveness)
       }
       if (!sheetCapabilities.capabilities.canEditRecord) return sendForbidden(res)
-      if (attachmentRow.recordId) {
-        const creatorMap = await loadRecordCreatorMap(
-          pool.query.bind(pool),
-          attachmentRow.sheetId,
-          [attachmentRow.recordId],
-        )
-        if (!ensureRecordWriteAllowed(
-          sheetCapabilities.capabilities,
-          sheetCapabilities.sheetScope,
-          access,
-          creatorMap.get(attachmentRow.recordId),
-          'edit',
-        )) return sendForbidden(res, 'Record editing is not allowed for this row')
-        // Record-lock guard (rank-8 review B3; decision d/e). Removing an attachment mutates the
-        // record's `data`, so it is an EDIT — blocked on a locked record for a non-locker/owner.
-        const lockRes = await pool.query(
-          'SELECT locked, locked_by, created_by FROM meta_records WHERE id = $1 AND sheet_id = $2',
-          [attachmentRow.recordId, attachmentRow.sheetId],
-        )
-        const lockRow = lockRes.rows[0] as
-          | { locked?: unknown; locked_by?: unknown; created_by?: unknown }
-          | undefined
-        if (lockRow) {
-          try {
-            ensureRecordNotLocked(getRequestActorId(req), lockRow, () => new RecordLockedError())
-          } catch (lockErr) {
-            if (lockErr instanceof RecordLockedError) return sendForbidden(res, lockErr.message)
-            throw lockErr
-          }
-        }
-      } else if (!ensureRecordWriteAllowed(
+      // The per-subject field gate of PATCH /records/:recordId, from the same factory (buildRecordPatchContext,
+      // isFieldWriteForbidden): removing a file empties a cell of its field, and takes the file from every record
+      // that lists it, so a column that is read-only for the caller or hidden from them refuses it. As there,
+      // before any record is looked up, so a record's existence is not told either; and without the field's id,
+      // which the caller did not send.
+      const fieldNotWritable = 'Attachment field is not writable for this user'
+      const targetRecordId = namedRecordId ?? attachmentRow.recordId
+      const patchContext = attachmentRow.fieldId || targetRecordId
+        ? await buildRecordPatchContext(req, pool.query.bind(pool), attachmentRow.sheetId, access, sheetCapabilities.capabilities)
+        : null
+      if (attachmentRow.fieldId && (!patchContext || isFieldWriteForbidden(patchContext.fieldPermissions[attachmentRow.fieldId]))) {
+        return sendForbidden(res, fieldNotWritable)
+      }
+      const draftDeletable = ensureRecordWriteAllowed(
         sheetCapabilities.capabilities,
         sheetCapabilities.sheetScope,
         access,
         attachmentRow.createdBy,
         'edit',
-      )) {
+      )
+      const hidden = await recordsHiddenFromCaller(attachmentRow.sheetId, access, [targetRecordId, attachmentRow.recordId])
+      if (targetRecordId) {
+        if (namedRecordId) {
+          const named = await pool.query(
+            'SELECT 1 FROM meta_records WHERE id = $1 AND sheet_id = $2',
+            [namedRecordId, attachmentRow.sheetId],
+          )
+          // A record hidden from the caller answers as one that is not there.
+          if (named.rows.length === 0 || hidden.has(namedRecordId)) {
+            return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `Record not found: ${namedRecordId}` } })
+          }
+        } else if (hidden.has(targetRecordId)) {
+          // The file's own record is hidden from the caller: the answer of the download, and of a file that is not there.
+          return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `Attachment not found: ${attachmentId}` } })
+        }
+        const refusal = await attachmentRecordEditRefusal(req, attachmentRow.sheetId, targetRecordId, access, sheetCapabilities)
+        if (refusal) return sendForbidden(res, refusal)
+      } else if (!draftDeletable) {
         return sendForbidden(res, 'Attachment deletion is not allowed for this draft attachment')
       }
+      // The fields the file is taken out of in the target record: its own, or for a file with no field every
+      // attachment field of the sheet whose cell lists it. The same gate holds for each of those, and it can be
+      // told only once the record is read.
+      let listFieldIds = attachmentRow.fieldId ? [attachmentRow.fieldId] : []
+      let writableFieldIds = new Set(listFieldIds)
+      if (!attachmentRow.fieldId && targetRecordId) {
+        listFieldIds = (patchContext?.fields ?? []).filter((field) => field.type === 'attachment').map((field) => field.id)
+        writableFieldIds = new Set(listFieldIds.filter((fieldId) => !isFieldWriteForbidden(patchContext?.fieldPermissions[fieldId])))
+        const target = await pool.query(
+          'SELECT data FROM meta_records WHERE id = $1 AND sheet_id = $2',
+          [targetRecordId, attachmentRow.sheetId],
+        )
+        const data = normalizeJson((target.rows[0] as { data?: unknown } | undefined)?.data)
+        if (listFieldIds.some((fieldId) => !writableFieldIds.has(fieldId) && normalizeAttachmentIds(data[fieldId]).includes(attachmentId))) {
+          return sendForbidden(res, fieldNotWritable)
+        }
+      }
+      // No record named means the record the file belongs to. While a record it does not belong to lists it (a
+      // copied row; any record, for a file that belongs to none), the request would empty the cell of another row
+      // than the one the caller is looking at, or no cell at all: the caller has to say which record. The web
+      // client always names the record.
+      if (!namedRecordId) {
+        const elsewhere = await findAttachmentListingsShared({
+          query: pool.query.bind(pool),
+          sheetId: attachmentRow.sheetId,
+          attachments: [{ id: attachmentId, fieldId: attachmentRow.fieldId }],
+          exceptRecordId: attachmentRow.recordId,
+          rowLimit: ATTACHMENT_LISTING_ROW_LIMIT,
+        })
+        // A record hidden from the caller is not told to them here: the transaction keeps the file for it all the same.
+        const listedBy = elsewhere.recordIds.get(attachmentId) ?? []
+        const hiddenListers = await recordsHiddenFromCaller(attachmentRow.sheetId, access, listedBy)
+        if (listedBy.some((recordId) => !hiddenListers.has(recordId))) {
+          return res.status(400).json({
+            ok: false,
+            error: { code: 'VALIDATION_ERROR', message: 'recordId is required: a record this attachment does not belong to lists it' },
+          })
+        }
+      }
+      // Editing the named record is no authority over a file that belongs to another record or is someone's draft,
+      // and the caller has none over the file of a record hidden from them.
+      const deletableOwnerIds = [targetRecordId]
+      if (attachmentRow.recordId !== targetRecordId) {
+        const ownerDeletable = attachmentRow.recordId
+          ? !hidden.has(attachmentRow.recordId)
+            && !await attachmentRecordEditRefusal(req, attachmentRow.sheetId, attachmentRow.recordId, access, sheetCapabilities)
+          : draftDeletable
+        if (ownerDeletable) deletableOwnerIds.push(attachmentRow.recordId)
+      }
 
+      let fileUnused = false
       await pool.transaction(async ({ query }) => {
-        const recordId = attachmentRow.recordId
-        const fieldId = attachmentRow.fieldId
+        const recordId = targetRecordId
         const sheetId = attachmentRow.sheetId
         // W0-1 L4 (canonical fence): attachment cell-strip mutates meta_records.data — fence + durable-block
         // check first. No-op & byte-identical when MULTITABLE_ENABLE_WRITER_FENCE is off.
@@ -21656,7 +23090,10 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         // attachment is actually present) is this operation's sole event. Inert ⇒ byte-identical to L4cov.
         const op = await mintOperation(query, sheetId)
 
-        if (recordId && fieldId) {
+        // Whether the record goes on listing the file: in a field the caller may not write, where it was not
+        // listed when the gate above read the record.
+        let stillListed = false
+        if (recordId && listFieldIds.length > 0) {
           const recordRes = await query(
             'SELECT id, version, data FROM meta_records WHERE id = $1 AND sheet_id = $2 FOR UPDATE',
             [recordId, sheetId],
@@ -21664,9 +23101,16 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           const recordRow: any = recordRes.rows[0]
           if (recordRow) {
             const data = normalizeJson(recordRow.data)
-            const currentIds = normalizeAttachmentIds(data[fieldId])
-            const nextIds = currentIds.filter((id) => id !== attachmentId)
-            if (nextIds.length !== currentIds.length) {
+            // One patch for every cell of the record that lists the file: one update, one revision.
+            const patch: Record<string, string[]> = {}
+            for (const fieldId of listFieldIds) {
+              const currentIds = normalizeAttachmentIds(data[fieldId])
+              if (!currentIds.includes(attachmentId)) continue
+              if (writableFieldIds.has(fieldId)) patch[fieldId] = currentIds.filter((id) => id !== attachmentId)
+              else stillListed = true
+            }
+            const strippedFieldIds = Object.keys(patch)
+            if (strippedFieldIds.length > 0) {
               // lock-guarded: attachment-delete record edit (B3) — ensureRecordNotLocked enforced before this txn.
               // revision-emitted: D-1c slice ⑤ (A8) — recordRecordRevision(action:'update', source:'attachment') below.
               const updateRes = await query(
@@ -21674,7 +23118,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
                  SET data = data || $1::jsonb, updated_at = now(), version = version + 1, modified_by = $4
                  WHERE id = $2 AND sheet_id = $3
                  RETURNING version, data`,
-                [JSON.stringify({ [fieldId]: nextIds }), recordId, sheetId, getRequestActorId(req)],
+                [JSON.stringify(patch), recordId, sheetId, getRequestActorId(req)],
               )
               // D-1c slice ⑤ required fix (zero-row RETURNING fail-closed — same family as slice ①'s
               // form-submit EDIT branch: this route ALSO holds a `SELECT ... FOR UPDATE` lock on this
@@ -21691,9 +23135,9 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
               updatedRecordRealtimeScope = {
                 sheetId,
                 recordId,
-                fieldId,
+                fieldIds: strippedFieldIds,
                 version: nextVersion,
-                patch: { [fieldId]: nextIds },
+                patch,
               }
               // D-1c slice ⑤ (attachment-delete = A8, RATIFIED design-lock 2026-07-13, §0.5 OD-1..OD-3,
               // §0/§7a site A8 — FINAL of the five write-site slices): this UPDATE strips the deleted
@@ -21718,8 +23162,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
                 action: 'update',
                 source: 'attachment',
                 actorId: getRequestActorId(req),
-                changedFieldIds: [fieldId],
-                patch: { [fieldId]: nextIds },
+                changedFieldIds: strippedFieldIds,
+                patch,
                 snapshot: normalizeJson((updateRes.rows[0] as any)?.data),
                 ledger: op,
               })
@@ -21727,25 +23171,34 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           }
         }
 
-        await softDeleteAttachmentRowShared({ query, attachmentId })
+        fileUnused = await removeAttachmentIfUnlistedShared({
+          query,
+          attachmentId,
+          // A record that still lists the file counts like any other that does.
+          recordId: stillListed ? null : recordId,
+          stripped: updatedRecordRealtimeScope !== null,
+          deletableOwnerIds,
+        })
         // W0-1 L6-a: seal the operation LAST (no-op when inert or when the attachment id was already absent
         // ⇒ zero-event operation ⇒ not an executable anchor).
         await sealOperation(query, op)
       })
 
-      const storage = getAttachmentStorageService()
-      // F9 design-lock GF9-1/GF9-2 (owner CHANGES-REQUESTED P2-1①/②): delete by the persisted
-      // storage_path (index-free, mirrors the download path's `:15569` storagePath usage above) instead
-      // of the drifting id-based index lookup, and pass query+attachmentId so a resolved delete stamps
-      // `blob_purged_at` for the compensating sweep.
-      await deleteAttachmentBinaryShared({
-        storage,
-        transaction: pool.transaction.bind(pool),
-        storageFileId: attachmentRow.storageFileId,
-        storagePath: attachmentRow.storagePath,
-        query: pool.query.bind(pool),
-        attachmentId,
-      })
+      if (fileUnused) {
+        const storage = getAttachmentStorageService()
+        // F9 design-lock GF9-1/GF9-2 (owner CHANGES-REQUESTED P2-1①/②): delete by the persisted
+        // storage_path (index-free, mirrors the download path's `:15569` storagePath usage above) instead
+        // of the drifting id-based index lookup, and pass query+attachmentId so a resolved delete stamps
+        // `blob_purged_at` for the compensating sweep.
+        await deleteAttachmentBinaryShared({
+          storage,
+          transaction: pool.transaction.bind(pool),
+          storageFileId: attachmentRow.storageFileId,
+          storagePath: attachmentRow.storagePath,
+          query: pool.query.bind(pool),
+          attachmentId,
+        })
+      }
 
       if (updatedRecordRealtimeScope) {
         publishMultitableSheetRealtime({
@@ -21755,7 +23208,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           kind: 'attachment-updated',
           recordId: updatedRecordRealtimeScope.recordId,
           recordIds: [updatedRecordRealtimeScope.recordId],
-          fieldIds: [updatedRecordRealtimeScope.fieldId],
+          fieldIds: updatedRecordRealtimeScope.fieldIds,
           recordPatches: [{
             recordId: updatedRecordRealtimeScope.recordId,
             version: updatedRecordRealtimeScope.version,
@@ -22116,7 +23569,9 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
 
   // 人工补充行 — 父组件候选 (ADR §12.6). Session requests only; a READ (nothing is written, no fence is taken).
   //   GET …/sheets/:sheetId/manual-rows/parent-options?q=<text, optional, ≤200>&limit=<1–50, default 20>
-  //   200 { ok, data: { items: [{ code, name, kind: 'parent' | 'component', childCount? }], truncated } }
+  //   200 { ok, data: { items: [{ code, name, kind: 'parent' | 'component', childCount? }], truncated, childParent?: { code, name } } }
+  // `&component=<record id>` (「在此组件下新增子件」) adds `childParent` when the date projection is sure of it; the
+  // same gates, read set and row policy apply, and an unknown, unreadable or unsure row answers as if it were not asked.
   // Gates, in order: canRead (403) → canCreateRecord or canEditRecord (403) → the sheet is live (404) → the parent
   // pair's gate, i.e. the EDIT gate for a request that names the pair (409 / 503: not_project_sheet, lock_missing,
   // contract_mismatch, registry_unreadable) — so a switched-off or archived sheet still answers (rule P8: an existing
@@ -22137,7 +23592,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
     if (parsedQuery.kind === 'invalid') {
       return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: parsedQuery.message } })
     }
-    const { q, limit } = parsedQuery.value
+    const { q, limit, component } = parsedQuery.value
 
     try {
       const pool = poolManager.get()
@@ -22149,11 +23604,17 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       if (!capabilities.canRead) return sendForbidden(res)
       if (!capabilities.canCreateRecord && !capabilities.canEditRecord) return sendForbidden(res)
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
+      const actor = access.userId
 
       const fields = await loadFieldsForSheet(query, sheetId)
       const sheet = assertManualRowsAllowed(await loadManualRowParentPairVerdict(query, sheetId, fields))
       const { readableFieldIds, deniedRecordIds } = await loadManualRowParentReadScope(req, query, sheetId, fields, access, capabilities)
       const { derived } = sheet
+      const childParent = component && sheet.projectNo !== null
+        ? await readStockPreparationChildParent(query, {
+          sheet: sheetId, project: sheet.projectNo, objectId: sheet.hostObjectId, ids: derived, actor, auth: { access },
+        }, readableFieldIds, component)
+        : null
       const readableColumn = (fieldId: string) => (readableFieldIds.has(fieldId) ? fieldId : null)
       const columns = {
         code: readableColumn(derived.componentCode),
@@ -22184,7 +23645,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         const item = manualRowParentOptionOf(row, masked[ids.code], masked[ids.name])
         if (item) items.push(item)
       }
-      return res.json({ ok: true, data: { items, truncated: page.truncated } })
+      return res.json({ ok: true, data: { items, truncated: page.truncated, ...(childParent === null ? {} : { childParent }) } })
     } catch (err) {
       const refusal = sendManualRowWriteError(res, err)
       if (refusal) return refusal
@@ -22246,7 +23707,9 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       expectedParent: z.object({
         code: z.string().refine(value => value === '' || value.trim().length > 0),
         name: z.string().nullable(),
-      }).optional(),
+      }).nullable().optional(), // null: the user saw that this row carries no parent
+      // The source row's version as the user saw it. Parents can share both texts, so the pair alone does not tell them apart.
+      expectedVersion: z.number().int().nonnegative().optional(),
     }).safeParse(req.body ?? {})
     if (!parsed.success) {
       return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: parsed.error.message } })
@@ -22256,8 +23719,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const pool = poolManager.get()
       const query = pool.query.bind(pool)
       const sourceLookup = parsed.data.sheetId
-        ? await pool.query('SELECT id, sheet_id, data FROM meta_records WHERE id = $1 AND sheet_id = $2', [recordId, parsed.data.sheetId])
-        : await pool.query('SELECT id, sheet_id, data FROM meta_records WHERE id = $1', [recordId])
+        ? await pool.query('SELECT id, sheet_id, data, version, created_by FROM meta_records WHERE id = $1 AND sheet_id = $2', [recordId, parsed.data.sheetId])
+        : await pool.query('SELECT id, sheet_id, data, version, created_by FROM meta_records WHERE id = $1', [recordId])
       const sourceRow: any = sourceLookup.rows[0]
       if (!sourceRow) {
         return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `Record not found: ${recordId}` } })
@@ -22280,17 +23743,33 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       // If the pair was masked, the same refusal applies regardless of its stored value.
       const expected = parsed.data.expectedParent
       const parent = sheet.derived.parent
-      if (expected && ((data[parent.code] ?? '') !== expected.code || data[parent.name] !== expected.name || (!expected.code && !sourceLink))) {
-        return res.status(409).json({
-          ok: false,
-          error: { code: 'STALE_MANUAL_ROW_PARENT', message: '无法确认父组件归属，请刷新后重新选择源行。' },
+      const carriesParent = [parent.code, parent.name].some(fieldId => !isBlankManualRowParentValue(data[fieldId]))
+      const seenVersion = parsed.data.expectedVersion
+      // The parent link was read after the row: an unchanged version now means the two belong together. (The create
+      // transaction checks the version once more.)
+      const now = await query('SELECT version FROM meta_records WHERE id = $1 AND sheet_id = $2', [recordId, sheetId])
+      let stale = Number((now.rows[0] as { version?: unknown } | undefined)?.version) !== Number(sourceRow.version)
+      if (expected === null) {
+        // Whatever the version: a page can hold a row's newest version with cells read before it.
+        stale ||= carriesParent
+      } else if (expected) {
+        stale ||= (data[parent.code] ?? '') !== expected.code || data[parent.name] !== expected.name || (!expected.code && !sourceLink)
+      }
+      if (seenVersion !== undefined && seenVersion !== Number(sourceRow.version) && expected !== null) {
+        // The row changed since. Without a parent then and now it can still be copied, and so can a PLM row with the
+        // same pair: its parent IS the pair. Where the sheet links parents, a manual row's pair does not identify it.
+        stale ||= !expected || !!sheet.stableParentOptions && isManualSupplementRow({
+          objectId: sheet.hostObjectId, createdBy: sourceRow.created_by, recordId, key: normalizeJson(sourceRow.data)[sheet.derived.key],
         })
       }
+      if (stale) return sendStaleManualRowParent(res)
       const record = await createManualSupplementRow(req, pool, { sheetId, access, capabilities, data, origin: 'copy', fields, sheet, fieldScopeMap,
-        ...(sourceLink && Object.prototype.hasOwnProperty.call(data, parent.code) ? { parentRef: { kind: 'parent', id: sourceLink.parent_id }, copySourceId: recordId } : {}),
+        copySource: { recordId, version: Number(sourceRow.version) },
+        ...(sourceLink && Object.prototype.hasOwnProperty.call(data, parent.code) ? { parentRef: { kind: 'parent', id: sourceLink.parent_id } } : {}),
       })
       return res.json({ ok: true, data: { record } })
     } catch (err) {
+      if (err instanceof ManualParentIdentityError && err.status === 409) return sendStaleManualRowParent(res)
       const refusal = sendManualRowWriteError(res, err)
       if (refusal) return refusal
       console.error('[univer-meta] copy manual row failed:', err)
@@ -22303,8 +23782,9 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
   // the row (the shared record gate: canRead 403, sheet live 404, record 404, row policy 403), the row satisfies M
   // and its key column is locked (re-checked inside the write transaction), canEditRecord, the row policy and the record
   // lock (RecordWriteService.patchRecords enforces both), every submitted column is one of the eight this route
-  // accepts, 名称 / 总用量 are not cleared, and the actor's per-subject field permissions allow the write. The write is
-  // patchRecords on this one record, with a field-guard map that drops ONLY the lock-induced read-only of those eight.
+  // accepts, 名称 / 总用量 are not cleared, 用量 / 总用量 are numbers, and the actor's per-subject field permissions allow
+  // the write. The write is patchRecords on this one record, with a field-guard map that drops ONLY the lock-induced
+  // read-only of those eight.
   // An archived project, the deployment switch and the per-sheet switch do not stop an edit (§4, §6).
   //
   // ADR §12 — the parent pair (父组件图号 / 父组件名称) is accepted here as well as the six, under rules P3 – P8:
@@ -22427,6 +23907,11 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       )
       if (cellUnreadableFieldIds.length > 0) {
         return sendForbidden(res, `Field(s) not writable for this user${manualRowSubmittedIdSuffix(cellUnreadableFieldIds, submittedFieldIds)}`)
+      }
+      // After the permission checks, and on the fields they were made with: the message names the column.
+      const quantityErrors = Object.fromEntries(manualRowQuantityErrors(sheet, patchContext.fields, changes).map(({ fieldId, message }) => [fieldId, message]))
+      if (Object.keys(quantityErrors).length > 0) {
+        return res.status(422).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: 'Record validation failed', fieldErrors: quantityErrors } })
       }
       // Rules P3 and P4 on the submitted pair (a half pair or a value that is not text: 400; a name without a 图号:
       // 422) — facts of the request alone. P5 needs the row and is decided in the transaction (below).
@@ -22780,6 +24265,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const fieldScopeMap = await loadFieldPermissionScopeMap(pool.query.bind(pool), sheetId, access.userId)
       const allowedFieldIds = computeAllowedFieldIds(visibleFields, capabilities, fieldScopeMap)
       const visibleFieldIds = await maskStoredRecordFieldIds(req, pool.query.bind(pool), sheetId, visibleFields, allowedFieldIds)
+      // AOI-17: stored values, no lookup or rollup hydrated: under enforcement, also not the mirror's (switch off: no statement).
+      await withholdAttendanceMirrorFieldIds(req, pool.query.bind(pool), sheetId, visibleFieldIds)
       // 2b-S2: records AND total are already deny-aware (excluded in SQL via excludeRecordIds above), so no
       // post-filter is needed here — both the row set and the count hide rule-denied / grant-denied trashed
       // records (LOCK-3 list-hide + LOCK-4 count-exclude). Field-read mask still applies to the survivors.
@@ -23588,8 +25075,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       })
     } catch (err) {
       if (err instanceof AutomationRuleValidationError) {
-        // R-69 1b-ii (ADR §7): the run_integration_job switch refusal is a 403; every other save refusal stays 400.
-        return res.status(err.code === 'RUN_ACTION_DISABLED' ? 403 : 400).json({ ok: false, error: { code: err.code, message: err.message } })
+        // R-69 1b-ii (ADR §7), iPaaS S3-a1: a switch that is off is a 403; every other save refusal stays 400.
+        return res.status(err.code === 'RUN_ACTION_DISABLED' || CALL_CONNECTION_FORBIDDEN_CODES.has(err.code) ? 403 : 400).json({ ok: false, error: { code: err.code, message: err.message } })
       }
       const hint = getDbNotReadyMessage(err)
       if (hint) return res.status(503).json({ ok: false, error: { code: 'DB_NOT_READY', message: hint } })
@@ -23658,8 +25145,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       return res.json({ ok: true, data: { rule: serializeAutomationRule(updated) } })
     } catch (err) {
       if (err instanceof AutomationRuleValidationError) {
-        // R-69 1b-ii (ADR §7): the run_integration_job switch refusal is a 403; every other save refusal stays 400.
-        return res.status(err.code === 'RUN_ACTION_DISABLED' ? 403 : 400).json({ ok: false, error: { code: err.code, message: err.message } })
+        // R-69 1b-ii (ADR §7), iPaaS S3-a1: a switch that is off is a 403; every other save refusal stays 400.
+        return res.status(err.code === 'RUN_ACTION_DISABLED' || CALL_CONNECTION_FORBIDDEN_CODES.has(err.code) ? 403 : 400).json({ ok: false, error: { code: err.code, message: err.message } })
       }
       const hint = getDbNotReadyMessage(err)
       if (hint) return res.status(503).json({ ok: false, error: { code: 'DB_NOT_READY', message: hint } })

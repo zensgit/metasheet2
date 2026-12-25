@@ -86,7 +86,7 @@ function aborted(signal) {
 
 function checkAbort(signal) { if (aborted(signal)) fail('ABORTED') }
 
-function validateFormJson(text) {
+function validateFormJson(text, create) {
   if (typeof text !== 'string' || text.length > MAX_REQUEST_BYTES
     || Buffer.byteLength(text, 'utf8') > MAX_REQUEST_BYTES) fail('INPUT')
   const parsed = JSON.parse(text)
@@ -100,10 +100,14 @@ function validateFormJson(text) {
       if (value.length > 4096) fail('INPUT')
     } else if (typeof value === 'number') {
       if (!Number.isFinite(value) || Object.is(value, -0)) fail('INPUT')
+    } else if (create && Array.isArray(value)) {
+      // Only choice arrays are permitted. Keep update requests and all other fields scalar.
+      if (!value.length || value.length > 64 || new Set(value).size !== value.length
+        || value.some(item => !boundedId(item) || /[\p{Cf}\p{Cs}]/u.test(item))) fail('INPUT')
     } else if (typeof value !== 'boolean') fail('INPUT')
   }
   // JSON.parse would silently collapse repeated field names. Scan the already
-  // validated flat JSON for duplicate keys, including equivalent escape forms.
+  // validated JSON (arrays contain only strings) for duplicate keys, including equivalent escape forms.
   const strings = /"(?:[^"\\]|\\[\s\S])*"/g
   const seen = new Set()
   let match
@@ -126,7 +130,7 @@ function inputRequest(input) {
     ? record(request.data, ['appType', 'formUuid', 'formDataJson'])
     : record(request.data, ['appType', 'formInstanceId', 'updateFormDataJson'])
   if (!boundedId(data.appType) || !boundedId(request.intent === 'create' ? data.formUuid : data.formInstanceId)) fail('INPUT')
-  validateFormJson(request.intent === 'create' ? data.formDataJson : data.updateFormDataJson)
+  validateFormJson(request.intent === 'create' ? data.formDataJson : data.updateFormDataJson, request.intent === 'create')
   const body = encodeYidaFormRequestBody(data, request.systemToken, request.userId)
   if (Buffer.byteLength(body, 'utf8') > MAX_REQUEST_BYTES) fail('INPUT')
   return { intent: request.intent, data, accessToken: request.accessToken, body }

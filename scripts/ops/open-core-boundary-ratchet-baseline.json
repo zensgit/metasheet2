@@ -9,24 +9,30 @@
     "apps/web/src/multitable"
   ],
   "summary": {
-    "totalLegacyCouplings": 136,
+    "totalLegacyCouplings": 217,
     "byKind": {
-      "core_imports_proprietary": 109,
-      "vertical_file_in_core": 27
+      "core_imports_proprietary": 171,
+      "vertical_file_in_core": 46
     },
     "byDomain": {
-      "stock_prep": 58,
-      "integration": 18,
+      "stock_prep": 91,
+      "integration": 45,
       "attendance": 7,
       "elearning": 14,
       "enterprise_directory": 10,
-      "plm": 7,
-      "stock-prep": 1,
-      "stockprep": 2,
-      "stock-preparation": 19
+      "plm": 9,
+      "stock-prep": 2,
+      "stockprep": 8,
+      "stock-preparation": 31
     }
   },
   "allowedLegacyCouplings": [
+    {
+      "kind": "core_imports_proprietary",
+      "file": "apps/web/src/multitable/api/client.ts",
+      "target": "apps/web/src/multitable/api/stock-prep-execution-checks",
+      "domain": "stock_prep"
+    },
     {
       "kind": "core_imports_proprietary",
       "file": "apps/web/src/multitable/api/client.ts",
@@ -37,6 +43,18 @@
       "kind": "core_imports_proprietary",
       "file": "apps/web/src/multitable/api/client.ts",
       "target": "apps/web/src/services/integration/stockPreparation/boardAssistant",
+      "domain": "integration"
+    },
+    {
+      "kind": "core_imports_proprietary",
+      "file": "apps/web/src/multitable/components/MetaAutomationCallConnectionConfig.vue",
+      "target": "apps/web/src/services/integration/readSourceConfigs",
+      "domain": "integration"
+    },
+    {
+      "kind": "core_imports_proprietary",
+      "file": "apps/web/src/multitable/components/MetaAutomationCallConnectionConfig.vue",
+      "target": "apps/web/src/services/integration/workbench",
       "domain": "integration"
     },
     {
@@ -53,9 +71,99 @@
     },
     {
       "kind": "core_imports_proprietary",
+      "file": "apps/web/src/multitable/components/MetaMaterialChangeRules.vue",
+      "target": "apps/web/src/components/integration/stockPreparation/materialRulesDraft",
+      "domain": "integration"
+    },
+    {
+      "kind": "core_imports_proprietary",
+      "file": "apps/web/src/multitable/components/MetaMaterialChangeRules.vue",
+      "target": "apps/web/src/components/integration/stockPreparation/StockPreparationOrderDisposition.vue",
+      "domain": "integration"
+    },
+    {
+      "kind": "core_imports_proprietary",
+      "file": "apps/web/src/multitable/components/MetaMaterialChangeRules.vue",
+      "target": "apps/web/src/services/integration/stockPreparation/confirmApi",
+      "domain": "integration"
+    },
+    {
+      "kind": "core_imports_proprietary",
+      "file": "apps/web/src/multitable/components/MetaMaterialChangeRules.vue",
+      "target": "apps/web/src/services/integration/stockPreparation/materialChangeRules",
+      "domain": "integration"
+    },
+    {
+      "kind": "core_imports_proprietary",
+      "file": "apps/web/src/multitable/components/MetaMaterialChangeRules.vue",
+      "target": "apps/web/src/services/integration/stockPreparation/projectTarget",
+      "domain": "integration"
+    },
+    {
+      "kind": "core_imports_proprietary",
+      "file": "apps/web/src/multitable/components/MetaMaterialChangeRules.vue",
+      "target": "apps/web/src/services/integration/stockPreparation/refreshChangePlan",
+      "domain": "integration"
+    },
+    {
+      "kind": "core_imports_proprietary",
+      "file": "apps/web/src/multitable/components/MetaMaterialChangeRules.vue",
+      "target": "apps/web/src/services/integration/workbench",
+      "domain": "integration"
+    },
+    {
+      "kind": "core_imports_proprietary",
+      "file": "apps/web/src/multitable/components/MetaPullBatchSheetSettings.vue",
+      "target": "apps/web/src/components/integration/stockPreparation/StockPreparationPullBatchSheetSettings.vue",
+      "domain": "integration"
+    },
+    {
+      "kind": "core_imports_proprietary",
+      "file": "apps/web/src/multitable/components/MetaPullBatchSheetSettings.vue",
+      "target": "apps/web/src/services/integration/stockPreparation/plainLanguage",
+      "domain": "integration"
+    },
+    {
+      "kind": "core_imports_proprietary",
+      "file": "apps/web/src/multitable/components/MetaPullBatchSheetSettings.vue",
+      "target": "apps/web/src/services/integration/stockPreparation/projectSyncRunGuard",
+      "domain": "integration"
+    },
+    {
+      "kind": "core_imports_proprietary",
+      "file": "apps/web/src/multitable/components/MetaPullBatchSheetSettings.vue",
+      "target": "apps/web/src/services/integration/stockPreparation/pullBatchSettings",
+      "domain": "integration"
+    },
+    {
+      "kind": "core_imports_proprietary",
+      "file": "apps/web/src/multitable/components/MetaPullBatchSheetSettings.vue",
+      "target": "apps/web/src/services/integration/stockPreparation/workbenchAccess",
+      "domain": "integration"
+    },
+    {
+      "kind": "core_imports_proprietary",
+      "file": "apps/web/src/multitable/components/MetaPullBatchSheetSettings.vue",
+      "target": "apps/web/src/services/integration/workbench",
+      "domain": "integration"
+    },
+    {
+      "kind": "core_imports_proprietary",
       "file": "apps/web/src/multitable/components/MetaRecordProvenancePanel.vue",
       "target": "apps/web/src/services/integration/workbench",
       "domain": "integration"
+    },
+    {
+      "kind": "core_imports_proprietary",
+      "file": "apps/web/src/multitable/components/StockPrepExecutionCheck.vue",
+      "target": "apps/web/src/multitable/api/stock-prep-execution-checks",
+      "domain": "stock_prep"
+    },
+    {
+      "kind": "core_imports_proprietary",
+      "file": "apps/web/src/multitable/components/StockPrepLightFill.vue",
+      "target": "apps/web/src/multitable/components/StockPrepExecutionCheck.vue",
+      "domain": "stock_prep"
     },
     {
       "kind": "core_imports_proprietary",
@@ -65,6 +173,18 @@
     },
     {
       "kind": "core_imports_proprietary",
+      "file": "apps/web/src/multitable/components/StockPrepRowHandoffEditor.vue",
+      "target": "apps/web/src/services/integration/stockPreparation/plainLanguage",
+      "domain": "integration"
+    },
+    {
+      "kind": "core_imports_proprietary",
+      "file": "apps/web/src/multitable/components/StockPrepRowHandoffProgress.vue",
+      "target": "apps/web/src/services/integration/stockPreparation/plainLanguage",
+      "domain": "integration"
+    },
+    {
+      "kind": "core_imports_proprietary",
       "file": "apps/web/src/multitable/components/StockPrepRowHandoffs.vue",
       "target": "apps/web/src/multitable/api/stock-prep-row-handoffs",
       "domain": "stock_prep"
@@ -72,8 +192,44 @@
     {
       "kind": "core_imports_proprietary",
       "file": "apps/web/src/multitable/components/StockPrepRowHandoffs.vue",
+      "target": "apps/web/src/multitable/components/StockPrepLightFill.vue",
+      "domain": "stock_prep"
+    },
+    {
+      "kind": "core_imports_proprietary",
+      "file": "apps/web/src/multitable/components/StockPrepRowHandoffs.vue",
       "target": "apps/web/src/multitable/components/StockPrepRowHandoffEditor.vue",
       "domain": "stock_prep"
+    },
+    {
+      "kind": "core_imports_proprietary",
+      "file": "apps/web/src/multitable/components/StockPrepRowHandoffs.vue",
+      "target": "apps/web/src/multitable/components/StockPrepRowHandoffProgress.vue",
+      "domain": "stock_prep"
+    },
+    {
+      "kind": "core_imports_proprietary",
+      "file": "apps/web/src/multitable/components/StockPrepRowHandoffs.vue",
+      "target": "apps/web/src/services/integration/stockPreparation/plainLanguage",
+      "domain": "integration"
+    },
+    {
+      "kind": "core_imports_proprietary",
+      "file": "apps/web/src/multitable/stockPrepHandoffProgress.ts",
+      "target": "apps/web/src/multitable/api/stock-prep-row-handoffs",
+      "domain": "stock_prep"
+    },
+    {
+      "kind": "core_imports_proprietary",
+      "file": "apps/web/src/multitable/stockPrepLightFill.ts",
+      "target": "apps/web/src/multitable/api/stock-prep-row-handoffs",
+      "domain": "stock_prep"
+    },
+    {
+      "kind": "core_imports_proprietary",
+      "file": "apps/web/src/multitable/stockPrepLightFill.ts",
+      "target": "apps/web/src/services/integration/stockPreparation/plainLanguage",
+      "domain": "integration"
     },
     {
       "kind": "core_imports_proprietary",
@@ -125,6 +281,42 @@
     },
     {
       "kind": "core_imports_proprietary",
+      "file": "packages/core-backend/src/multitable/automation-call-connection-run.ts",
+      "target": "packages/core-backend/src/integration/automation-picked-row",
+      "domain": "integration"
+    },
+    {
+      "kind": "core_imports_proprietary",
+      "file": "packages/core-backend/src/multitable/automation-call-connection-run.ts",
+      "target": "packages/core-backend/src/integration/automation-run-authority",
+      "domain": "integration"
+    },
+    {
+      "kind": "core_imports_proprietary",
+      "file": "packages/core-backend/src/multitable/automation-call-connection-run.ts",
+      "target": "packages/core-backend/src/multitable/stock-preparation-manual-rows-gate",
+      "domain": "stock_prep"
+    },
+    {
+      "kind": "core_imports_proprietary",
+      "file": "packages/core-backend/src/multitable/automation-call-connection-save.ts",
+      "target": "packages/core-backend/src/integration/automation-run-authority",
+      "domain": "integration"
+    },
+    {
+      "kind": "core_imports_proprietary",
+      "file": "packages/core-backend/src/multitable/automation-call-connection-save.ts",
+      "target": "packages/core-backend/src/integration/yida-sheet-source",
+      "domain": "integration"
+    },
+    {
+      "kind": "core_imports_proprietary",
+      "file": "packages/core-backend/src/multitable/automation-call-connection-save.ts",
+      "target": "packages/core-backend/src/multitable/stock-preparation-manual-rows-gate",
+      "domain": "stock_prep"
+    },
+    {
+      "kind": "core_imports_proprietary",
       "file": "packages/core-backend/src/multitable/automation-executor.ts",
       "target": "packages/core-backend/src/integration/automation-run-authority",
       "domain": "integration"
@@ -133,6 +325,12 @@
       "kind": "core_imports_proprietary",
       "file": "packages/core-backend/src/multitable/automation-executor.ts",
       "target": "packages/core-backend/src/integration/events/event-bus",
+      "domain": "integration"
+    },
+    {
+      "kind": "core_imports_proprietary",
+      "file": "packages/core-backend/src/multitable/automation-executor.ts",
+      "target": "packages/core-backend/src/integration/transform-engine-loader",
       "domain": "integration"
     },
     {
@@ -191,6 +389,12 @@
     },
     {
       "kind": "core_imports_proprietary",
+      "file": "packages/core-backend/src/multitable/automation-log-service.ts",
+      "target": "packages/core-backend/src/integration/automation-steps-preview",
+      "domain": "integration"
+    },
+    {
+      "kind": "core_imports_proprietary",
       "file": "packages/core-backend/src/multitable/automation-run-integration-job-rule-sheet.ts",
       "target": "packages/core-backend/src/multitable/stock-preparation-manual-rows-gate",
       "domain": "stock_prep"
@@ -199,6 +403,12 @@
       "kind": "core_imports_proprietary",
       "file": "packages/core-backend/src/multitable/automation-service.ts",
       "target": "packages/core-backend/src/integration/automation-run-authority",
+      "domain": "integration"
+    },
+    {
+      "kind": "core_imports_proprietary",
+      "file": "packages/core-backend/src/multitable/automation-service.ts",
+      "target": "packages/core-backend/src/integration/automation-steps-preview",
       "domain": "integration"
     },
     {
@@ -217,6 +427,12 @@
       "kind": "core_imports_proprietary",
       "file": "packages/core-backend/src/multitable/automation-service.ts",
       "target": "packages/core-backend/src/integration/events/event-bus",
+      "domain": "integration"
+    },
+    {
+      "kind": "core_imports_proprietary",
+      "file": "packages/core-backend/src/multitable/automation-service.ts",
+      "target": "packages/core-backend/src/integration/transform-engine-loader",
       "domain": "integration"
     },
     {
@@ -295,6 +511,12 @@
       "kind": "core_imports_proprietary",
       "file": "packages/core-backend/src/multitable/config-restore.ts",
       "target": "packages/core-backend/src/multitable/stock-preparation-manual-rows",
+      "domain": "stock_prep"
+    },
+    {
+      "kind": "core_imports_proprietary",
+      "file": "packages/core-backend/src/multitable/config-restore.ts",
+      "target": "packages/core-backend/src/multitable/stock-preparation-ownership-marker",
       "domain": "stock_prep"
     },
     {
@@ -569,6 +791,48 @@
     },
     {
       "kind": "core_imports_proprietary",
+      "file": "packages/core-backend/src/multitable/stock-preparation-execution-checks.ts",
+      "target": "packages/core-backend/src/multitable/stock-preparation-row-handoff",
+      "domain": "stock_prep"
+    },
+    {
+      "kind": "core_imports_proprietary",
+      "file": "packages/core-backend/src/multitable/stock-preparation-execution-scope.ts",
+      "target": "packages/core-backend/src/multitable/stock-preparation-execution-checks",
+      "domain": "stock_prep"
+    },
+    {
+      "kind": "core_imports_proprietary",
+      "file": "packages/core-backend/src/multitable/stock-preparation-execution-scope.ts",
+      "target": "packages/core-backend/src/multitable/stock-preparation-original-execution",
+      "domain": "stock_prep"
+    },
+    {
+      "kind": "core_imports_proprietary",
+      "file": "packages/core-backend/src/multitable/stock-preparation-execution-scope.ts",
+      "target": "packages/core-backend/src/multitable/stock-preparation-row-handoff",
+      "domain": "stock_prep"
+    },
+    {
+      "kind": "core_imports_proprietary",
+      "file": "packages/core-backend/src/multitable/stock-preparation-execution-scope.ts",
+      "target": "packages/core-backend/src/multitable/stock-preparation-selected-append-receipts",
+      "domain": "stock_prep"
+    },
+    {
+      "kind": "core_imports_proprietary",
+      "file": "packages/core-backend/src/multitable/stock-preparation-execution-scope.ts",
+      "target": "packages/core-backend/src/multitable/stock-preparation-selected-reduction-receipts",
+      "domain": "stock_prep"
+    },
+    {
+      "kind": "core_imports_proprietary",
+      "file": "packages/core-backend/src/multitable/stock-preparation-execution-scope.ts",
+      "target": "packages/core-backend/src/services/stock-preparation-members",
+      "domain": "stock_prep"
+    },
+    {
+      "kind": "core_imports_proprietary",
       "file": "packages/core-backend/src/multitable/stock-preparation-handoff-flow.ts",
       "target": "packages/core-backend/src/multitable/stock-preparation-row-handoff",
       "domain": "stock_prep"
@@ -623,6 +887,30 @@
     },
     {
       "kind": "core_imports_proprietary",
+      "file": "packages/core-backend/src/multitable/stock-preparation-original-execution.ts",
+      "target": "packages/core-backend/src/multitable/stock-preparation-execution-checks",
+      "domain": "stock_prep"
+    },
+    {
+      "kind": "core_imports_proprietary",
+      "file": "packages/core-backend/src/multitable/stock-preparation-original-execution.ts",
+      "target": "packages/core-backend/src/multitable/stock-preparation-selected-append-receipts",
+      "domain": "stock_prep"
+    },
+    {
+      "kind": "core_imports_proprietary",
+      "file": "packages/core-backend/src/multitable/stock-preparation-original-execution.ts",
+      "target": "packages/core-backend/src/multitable/stock-preparation-selected-hold-receipts",
+      "domain": "stock_prep"
+    },
+    {
+      "kind": "core_imports_proprietary",
+      "file": "packages/core-backend/src/multitable/stock-preparation-original-execution.ts",
+      "target": "packages/core-backend/src/multitable/stock-preparation-selected-reduction-receipts",
+      "domain": "stock_prep"
+    },
+    {
+      "kind": "core_imports_proprietary",
       "file": "packages/core-backend/src/multitable/stock-preparation-parent-identity.ts",
       "target": "packages/core-backend/src/multitable/stock-preparation-manual-rows",
       "domain": "stock_prep"
@@ -665,6 +953,90 @@
     },
     {
       "kind": "core_imports_proprietary",
+      "file": "packages/core-backend/src/multitable/stock-preparation-selected-append-receipts.ts",
+      "target": "packages/core-backend/src/multitable/stock-preparation-selected-append",
+      "domain": "stock_prep"
+    },
+    {
+      "kind": "core_imports_proprietary",
+      "file": "packages/core-backend/src/multitable/stock-preparation-selected-append-receipts.ts",
+      "target": "packages/core-backend/src/multitable/stock-preparation-selected-reduction-receipts",
+      "domain": "stock_prep"
+    },
+    {
+      "kind": "core_imports_proprietary",
+      "file": "packages/core-backend/src/multitable/stock-preparation-selected-append.ts",
+      "target": "packages/core-backend/src/multitable/plm-row-delete-guard",
+      "domain": "plm"
+    },
+    {
+      "kind": "core_imports_proprietary",
+      "file": "packages/core-backend/src/multitable/stock-preparation-selected-append.ts",
+      "target": "packages/core-backend/src/multitable/stock-preparation-selected-append-receipts",
+      "domain": "stock_prep"
+    },
+    {
+      "kind": "core_imports_proprietary",
+      "file": "packages/core-backend/src/multitable/stock-preparation-selected-append.ts",
+      "target": "packages/core-backend/src/multitable/stock-preparation-selected-reduction-receipts",
+      "domain": "stock_prep"
+    },
+    {
+      "kind": "core_imports_proprietary",
+      "file": "packages/core-backend/src/multitable/stock-preparation-selected-archive.ts",
+      "target": "packages/core-backend/src/multitable/stock-preparation-persist-unit-of-work",
+      "domain": "stock_prep"
+    },
+    {
+      "kind": "core_imports_proprietary",
+      "file": "packages/core-backend/src/multitable/stock-preparation-selected-batch-history.ts",
+      "target": "packages/core-backend/src/multitable/stock-preparation-selected-append",
+      "domain": "stock_prep"
+    },
+    {
+      "kind": "core_imports_proprietary",
+      "file": "packages/core-backend/src/multitable/stock-preparation-selected-hold-receipts.ts",
+      "target": "packages/core-backend/src/multitable/stock-preparation-selected-append",
+      "domain": "stock_prep"
+    },
+    {
+      "kind": "core_imports_proprietary",
+      "file": "packages/core-backend/src/multitable/stock-preparation-selected-reduction-receipts.ts",
+      "target": "packages/core-backend/src/multitable/stock-preparation-selected-hold-receipts",
+      "domain": "stock_prep"
+    },
+    {
+      "kind": "core_imports_proprietary",
+      "file": "packages/core-backend/src/multitable/stock-preparation-selected-reduction.ts",
+      "target": "packages/core-backend/src/multitable/plm-row-delete-guard",
+      "domain": "plm"
+    },
+    {
+      "kind": "core_imports_proprietary",
+      "file": "packages/core-backend/src/multitable/stock-preparation-selected-reduction.ts",
+      "target": "packages/core-backend/src/multitable/stock-preparation-execution-scope",
+      "domain": "stock_prep"
+    },
+    {
+      "kind": "core_imports_proprietary",
+      "file": "packages/core-backend/src/multitable/stock-preparation-selected-reduction.ts",
+      "target": "packages/core-backend/src/multitable/stock-preparation-selected-append-receipts",
+      "domain": "stock_prep"
+    },
+    {
+      "kind": "core_imports_proprietary",
+      "file": "packages/core-backend/src/multitable/stock-preparation-selected-reduction.ts",
+      "target": "packages/core-backend/src/multitable/stock-preparation-selected-hold-receipts",
+      "domain": "stock_prep"
+    },
+    {
+      "kind": "core_imports_proprietary",
+      "file": "packages/core-backend/src/multitable/stock-preparation-selected-reduction.ts",
+      "target": "packages/core-backend/src/multitable/stock-preparation-selected-reduction-receipts",
+      "domain": "stock_prep"
+    },
+    {
+      "kind": "core_imports_proprietary",
       "file": "packages/core-backend/src/multitable/system-sheet-predicate.ts",
       "target": "packages/core-backend/src/multitable/elearning-assignment-results-identity",
       "domain": "elearning"
@@ -683,9 +1055,27 @@
     },
     {
       "kind": "vertical_file_in_core",
+      "file": "apps/web/src/multitable/api/stock-prep-execution-checks.ts",
+      "target": "<filename:stock-prep>",
+      "domain": "stock-prep"
+    },
+    {
+      "kind": "vertical_file_in_core",
       "file": "apps/web/src/multitable/api/stock-prep-row-handoffs.ts",
       "target": "<filename:stock-prep>",
       "domain": "stock-prep"
+    },
+    {
+      "kind": "vertical_file_in_core",
+      "file": "apps/web/src/multitable/components/StockPrepExecutionCheck.vue",
+      "target": "<filename:stockprep>",
+      "domain": "stockprep"
+    },
+    {
+      "kind": "vertical_file_in_core",
+      "file": "apps/web/src/multitable/components/StockPrepLightFill.vue",
+      "target": "<filename:stockprep>",
+      "domain": "stockprep"
     },
     {
       "kind": "vertical_file_in_core",
@@ -695,7 +1085,31 @@
     },
     {
       "kind": "vertical_file_in_core",
+      "file": "apps/web/src/multitable/components/StockPrepRowHandoffProgress.vue",
+      "target": "<filename:stockprep>",
+      "domain": "stockprep"
+    },
+    {
+      "kind": "vertical_file_in_core",
       "file": "apps/web/src/multitable/components/StockPrepRowHandoffs.vue",
+      "target": "<filename:stockprep>",
+      "domain": "stockprep"
+    },
+    {
+      "kind": "vertical_file_in_core",
+      "file": "apps/web/src/multitable/stockPrepHandoffLink.ts",
+      "target": "<filename:stockprep>",
+      "domain": "stockprep"
+    },
+    {
+      "kind": "vertical_file_in_core",
+      "file": "apps/web/src/multitable/stockPrepHandoffProgress.ts",
+      "target": "<filename:stockprep>",
+      "domain": "stockprep"
+    },
+    {
+      "kind": "vertical_file_in_core",
+      "file": "apps/web/src/multitable/stockPrepLightFill.ts",
       "target": "<filename:stockprep>",
       "domain": "stockprep"
     },
@@ -755,6 +1169,18 @@
     },
     {
       "kind": "vertical_file_in_core",
+      "file": "packages/core-backend/src/multitable/stock-preparation-execution-checks.ts",
+      "target": "<filename:stock-preparation>",
+      "domain": "stock-preparation"
+    },
+    {
+      "kind": "vertical_file_in_core",
+      "file": "packages/core-backend/src/multitable/stock-preparation-execution-scope.ts",
+      "target": "<filename:stock-preparation>",
+      "domain": "stock-preparation"
+    },
+    {
+      "kind": "vertical_file_in_core",
       "file": "packages/core-backend/src/multitable/stock-preparation-handoff-flow.ts",
       "target": "<filename:stock-preparation>",
       "domain": "stock-preparation"
@@ -768,6 +1194,12 @@
     {
       "kind": "vertical_file_in_core",
       "file": "packages/core-backend/src/multitable/stock-preparation-intent.ts",
+      "target": "<filename:stock-preparation>",
+      "domain": "stock-preparation"
+    },
+    {
+      "kind": "vertical_file_in_core",
+      "file": "packages/core-backend/src/multitable/stock-preparation-light-fill.ts",
       "target": "<filename:stock-preparation>",
       "domain": "stock-preparation"
     },
@@ -797,7 +1229,19 @@
     },
     {
       "kind": "vertical_file_in_core",
+      "file": "packages/core-backend/src/multitable/stock-preparation-original-execution.ts",
+      "target": "<filename:stock-preparation>",
+      "domain": "stock-preparation"
+    },
+    {
+      "kind": "vertical_file_in_core",
       "file": "packages/core-backend/src/multitable/stock-preparation-overview-contract.ts",
+      "target": "<filename:stock-preparation>",
+      "domain": "stock-preparation"
+    },
+    {
+      "kind": "vertical_file_in_core",
+      "file": "packages/core-backend/src/multitable/stock-preparation-ownership-marker.ts",
       "target": "<filename:stock-preparation>",
       "domain": "stock-preparation"
     },
@@ -840,6 +1284,48 @@
     {
       "kind": "vertical_file_in_core",
       "file": "packages/core-backend/src/multitable/stock-preparation-row-handoff.ts",
+      "target": "<filename:stock-preparation>",
+      "domain": "stock-preparation"
+    },
+    {
+      "kind": "vertical_file_in_core",
+      "file": "packages/core-backend/src/multitable/stock-preparation-selected-append-receipts.ts",
+      "target": "<filename:stock-preparation>",
+      "domain": "stock-preparation"
+    },
+    {
+      "kind": "vertical_file_in_core",
+      "file": "packages/core-backend/src/multitable/stock-preparation-selected-append.ts",
+      "target": "<filename:stock-preparation>",
+      "domain": "stock-preparation"
+    },
+    {
+      "kind": "vertical_file_in_core",
+      "file": "packages/core-backend/src/multitable/stock-preparation-selected-archive.ts",
+      "target": "<filename:stock-preparation>",
+      "domain": "stock-preparation"
+    },
+    {
+      "kind": "vertical_file_in_core",
+      "file": "packages/core-backend/src/multitable/stock-preparation-selected-batch-history.ts",
+      "target": "<filename:stock-preparation>",
+      "domain": "stock-preparation"
+    },
+    {
+      "kind": "vertical_file_in_core",
+      "file": "packages/core-backend/src/multitable/stock-preparation-selected-hold-receipts.ts",
+      "target": "<filename:stock-preparation>",
+      "domain": "stock-preparation"
+    },
+    {
+      "kind": "vertical_file_in_core",
+      "file": "packages/core-backend/src/multitable/stock-preparation-selected-reduction-receipts.ts",
+      "target": "<filename:stock-preparation>",
+      "domain": "stock-preparation"
+    },
+    {
+      "kind": "vertical_file_in_core",
+      "file": "packages/core-backend/src/multitable/stock-preparation-selected-reduction.ts",
       "target": "<filename:stock-preparation>",
       "domain": "stock-preparation"
     }
