@@ -13,7 +13,9 @@ vi.mock('../../src/auth/AuthService', () => ({ authService: authMocks }))
 vi.mock('../../src/db/pg', () => ({ pool: null, query: vi.fn(), transaction: vi.fn() }))
 
 import { jwtAuthMiddleware, optionalJwtAuthMiddleware } from '../../src/auth/jwt-middleware'
-import { isSessionJwtRequest, markSessionJwtRequest } from '../../src/auth/session-request-mark'
+import {
+  isPublicFormSession, isSessionJwtRequest, markPublicFormSession, markSessionJwtRequest, setAsideSessionRefusal,
+} from '../../src/auth/session-request-mark'
 import { actingOrgOf } from '../../src/org/acting-org'
 import { markRequestStrict } from '../../src/org/multi-org-mode'
 import { strictSessionOrgMiddleware } from '../../src/routes/strict-session-org-middleware'
@@ -80,6 +82,7 @@ describe('MO-S1 session gate: the header fills no organization in strict mode', 
     await optionalJwtAuthMiddleware(req, response() as unknown as Response, vi.fn())
     expect(req.user).toBeDefined()
     expect(isSessionJwtRequest(req)).toBe(false)
+    expect(isPublicFormSession(req)).toBe(true)
   })
 
   it('the acting organization is the verified claim, never a header, body, query or user field', () => {
@@ -184,4 +187,56 @@ describe('MO-S1 strict session gate', () => {
       expect(next).not.toHaveBeenCalled()
     })
   }
+})
+
+describe('MO-S1 strict session gate: a session on a public-form request', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    authMocks.readTokenPayload.mockReturnValue(null)
+  })
+
+  function formSession(strict: boolean, fields: Record<string, unknown> = {}): Request {
+    const req = request({ method: 'POST', path: '/api/multitable/views/v1/submit', user: { id: 'u1' }, ...fields })
+    markRequestStrict(req, strict)
+    markPublicFormSession(req)
+    return req
+  }
+
+  it('keeps the session of a member of an active organization', async () => {
+    const req = formSession(true, { authenticatedTenantId: 'org-a' })
+    const { next } = await gate(req)
+    expect(next).toHaveBeenCalled()
+    expect(req.user).toEqual({ id: 'u1' })
+    expect(req.authenticatedTenantId).toBe('org-a')
+    expect(setAsideSessionRefusal(req)).toBeUndefined()
+  })
+
+  const unusable: Array<[string, Record<string, unknown>, string | null | Error, number, string]> = [
+    ['without an organization', {}, 'active', 403, 'SESSION_ORG_REQUIRED'],
+    ['whose membership is gone', { authenticatedTenantId: 'org-a' }, null, 403, 'SESSION_ORG_REQUIRED'],
+    ['of a suspended organization', { authenticatedTenantId: 'org-a' }, 'suspended', 403, 'ORG_NOT_ACTIVE'],
+    ['that cannot be checked', { authenticatedTenantId: 'org-a' }, new Error('down'), 503, 'AUTH_UNAVAILABLE'],
+  ]
+  for (const [name, fields, status, code, errorCode] of unusable) {
+    it(`sets aside a session ${name}: the request goes on as anonymous, carrying the gate's own answer`, async () => {
+      const req = formSession(true, fields)
+      const { res, next } = await gate(req, status)
+      expect(next).toHaveBeenCalled()
+      expect([res.statusCode, res.body]).toEqual([200, undefined])
+      expect(req.user).toBeUndefined()
+      expect(req.authenticatedTenantId).toBeUndefined()
+      const later = response()
+      setAsideSessionRefusal(req)!(later as unknown as Response)
+      expect([later.statusCode, refusal(later)]).toEqual([code, errorCode])
+    })
+  }
+
+  it('leaves the session alone in compatibility mode and reads nothing', async () => {
+    const req = formSession(false)
+    const { next, query } = await gate(req)
+    expect(next).toHaveBeenCalled()
+    expect(query).not.toHaveBeenCalled()
+    expect(req.user).toEqual({ id: 'u1' })
+    expect(setAsideSessionRefusal(req)).toBeUndefined()
+  })
 })

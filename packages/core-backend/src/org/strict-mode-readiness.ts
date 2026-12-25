@@ -16,6 +16,7 @@ import { DINGTALK_LOGIN_SOURCE_SQL, readDingTalkLoginAppEnv } from '../auth/ding
 import { isPlmEnabled } from '../config/product-mode'
 import { isDirectoryDeprovisionEnabled } from '../directory/deprovision-flag'
 import { isDingTalkIntegrationScopedCredentialsEnabled } from '../integrations/dingtalk/integration-scoped-credentials-flag'
+import { isDingTalkCorpAllowed } from '../integrations/dingtalk/runtime-policy'
 import { isRealtimeRevalidationEnabled } from '../realtime-authz/revalidation-flag'
 import { isOrgPinEnabled } from '../services/approval-instance-readability'
 import { isMetricsStreamEnabled } from '../services/metrics-stream-flag'
@@ -35,8 +36,10 @@ export interface SwitchReadiness {
   met: boolean
 }
 
-/** One application sign-in can use. `resolvesToOneBoundSource`: it names exactly one active connection whose
- *  directory source is bound (and, for the web selection, the selected connection). False when not configured. */
+/** One application sign-in can use. `resolvesToOneBoundSource`: it names exactly one active connection that sign-in
+ *  accepts (enterprise allowed, not moved to strict DingTalk login), whose directory source is bound and belongs to an
+ *  active organization (and, for the web selection, the selected connection with a readable secret). False when not
+ *  configured. */
 export interface SignInApplication {
   configured: boolean
   resolvesToOneBoundSource: boolean
@@ -107,10 +110,13 @@ function readSwitch(spec: SwitchSpec): SwitchReadiness {
 // Source keys are stored folded to lower case (zzzz20261223090000); the connection keeps the enterprise as entered.
 const BOUND_SOURCE_SQL = `SELECT 1 AS found FROM org_directory_sources
   WHERE org_id = $1 AND provider = 'dingtalk' AND tenant_key = lower($2) AND state = 'bound'`
+// Both statements ask the registry only where there is one: MO-A2a adds `orgs`, and the report also reads a database
+// that migration has not reached.
+const OWNED_BY_ACTIVE_ORG = ` AND EXISTS (SELECT 1 FROM orgs o WHERE o.org_id = $1 AND o.status = 'active')`
 
 // Who the platform gate admits (ensurePlatformAdmin, routes/admin-directory.ts): the role 'admin' from the account or
 // from RBAC, or the '*:*' permission by any grant. `users.is_admin` alone admits nobody, so it does not count.
-const PLATFORM_ADMIN_WITHOUT_ORG_SQL = `SELECT count(*) AS count FROM users u
+const platformAdminWithoutOrgSql = (registry: boolean): string => `SELECT count(*) AS count FROM users u
   WHERE u.is_active = true AND u.activation_status = 'activated'
     AND (to_jsonb(u) ->> 'deleted_at') IS NULL AND (to_jsonb(u) ->> 'purged_at') IS NULL
     AND (u.role <> 'disabled' OR EXISTS (SELECT 1 FROM user_roles ur WHERE ur.user_id = u.id AND ur.role_id = 'admin'))
@@ -120,50 +126,69 @@ const PLATFORM_ADMIN_WITHOUT_ORG_SQL = `SELECT count(*) AS count FROM users u
       OR EXISTS (SELECT 1 FROM user_permissions up WHERE up.user_id = u.id AND up.permission_code = '*:*')
       OR EXISTS (SELECT 1 FROM user_roles ur JOIN role_permissions rp ON rp.role_id = ur.role_id
                   WHERE ur.user_id = u.id AND rp.permission_code = '*:*'))
-    AND NOT EXISTS (SELECT 1 FROM user_orgs uo WHERE uo.user_id = u.id AND uo.is_active = true)`
+    AND NOT EXISTS (SELECT 1 FROM user_orgs uo${registry ? ` JOIN orgs o ON o.org_id = uo.org_id AND o.status = 'active'` : ''}
+                     WHERE uo.user_id = u.id AND uo.is_active = true)`
 
-/** The same selection sign-in makes for an application and enterprise, then: is that connection's source bound? */
+/** A connection moved to strict DingTalk login is refused by this build's sign-in routes. A plain read: the report's
+ *  transaction is read-only, so the locking reader sign-in uses cannot serve here. */
+async function movedToStrictLogin(query: IsolationRulesQuery, connectionId: unknown): Promise<boolean> {
+  const table = (await query(`SELECT to_regclass('directory_connection_login_scope') IS NOT NULL AS present`)).rows[0]
+  if (table?.present !== true) return false
+  return (await query('SELECT 1 AS found FROM directory_connection_login_scope WHERE connection_id = $1::uuid', [connectionId])).rows.length > 0
+}
+
+/** The same selection sign-in makes for an application and enterprise, then: would sign-in there lead anywhere? */
 async function resolvesToOneBoundSource(
-  query: IsolationRulesQuery, appKey: string, corp: string | null, connectionId?: string,
+  query: IsolationRulesQuery, registry: boolean, appKey: string, corp: string | null, connectionId?: string,
 ): Promise<boolean> {
   const rows = (await query(DINGTALK_LOGIN_SOURCE_SQL, [appKey, corp])).rows
   const row = rows.length === 1 ? rows[0] : undefined
   if (!row || row.status !== 'active' || !row.corp_id || !row.org_id) return false
   if (connectionId !== undefined && row.id !== connectionId) return false
-  return (await query(BOUND_SOURCE_SQL, [row.org_id, row.corp_id])).rows.length === 1
+  if (!isDingTalkCorpAllowed(String(row.corp_id))) return false
+  const bound = await query(registry ? BOUND_SOURCE_SQL + OWNED_BY_ACTIVE_ORG : BOUND_SOURCE_SQL, [row.org_id, row.corp_id])
+  return bound.rows.length === 1 && !await movedToStrictLogin(query, row.id)
 }
 
-async function readWebSelection(query: IsolationRulesQuery): Promise<SignInApplication> {
+async function readWebSelection(query: IsolationRulesQuery, registry: boolean): Promise<SignInApplication> {
+  const unresolved: SignInApplication = { configured: true, resolvesToOneBoundSource: false }
   let selected: Awaited<ReturnType<typeof readDirectoryWebLogin>>
   try {
     selected = await readDirectoryWebLogin(false, { query })
   } catch (error) {
     // A saved application that sign-in refuses (changed, inactive, no secret, not allowed) does not resolve.
     if (!(error instanceof DirectoryWebLoginError)) throw error
-    return { configured: true, resolvesToOneBoundSource: false }
+    return unresolved
   }
   if (!selected) return { configured: false, resolvesToOneBoundSource: false }
+  // Sign-in decrypts the saved secret to exchange the code: one it cannot read signs nobody in.
+  const readable = await readDirectoryWebLogin(true, { query }).then(login => !!login?.config.clientSecret, () => false)
+  if (!readable) return unresolved
   const { clientId, corpId } = selected.config
-  return { configured: true, resolvesToOneBoundSource: await resolvesToOneBoundSource(query, clientId, corpId, selected.id) }
+  return { configured: true, resolvesToOneBoundSource: await resolvesToOneBoundSource(query, registry, clientId, corpId, selected.id) }
 }
 
-async function readEnvironmentApplication(query: IsolationRulesQuery): Promise<SignInApplication> {
+async function readEnvironmentApplication(query: IsolationRulesQuery, registry: boolean): Promise<SignInApplication> {
   const { appKey, configuredCorp } = readDingTalkLoginAppEnv()
   if (!appKey) return { configured: false, resolvesToOneBoundSource: false }
-  return { configured: true, resolvesToOneBoundSource: await resolvesToOneBoundSource(query, appKey, configuredCorp) }
+  // Two names for the application that disagree: ordinary sign-in takes one of them, strict DingTalk login neither.
+  const names = [process.env.DINGTALK_CLIENT_ID?.trim(), process.env.DINGTALK_APP_KEY?.trim()].filter(Boolean)
+  if (new Set(names).size > 1) return { configured: true, resolvesToOneBoundSource: false }
+  return { configured: true, resolvesToOneBoundSource: await resolvesToOneBoundSource(query, registry, appKey, configuredCorp) }
 }
 
-async function readLoginSource(query: IsolationRulesQuery): Promise<StrictModeReadiness['loginSource']> {
-  const webSelection = await readWebSelection(query)
-  const environment = await readEnvironmentApplication(query)
+async function readLoginSource(query: IsolationRulesQuery, registry: boolean): Promise<StrictModeReadiness['loginSource']> {
+  const webSelection = await readWebSelection(query, registry)
+  const environment = await readEnvironmentApplication(query, registry)
   const met = [webSelection, environment].every(app => !app.configured || app.resolvesToOneBoundSource)
   return { webSelection, environment, met }
 }
 
-export async function readStrictModeReadiness(query: IsolationRulesQuery): Promise<StrictModeReadiness> {
+/** `registry`: the database has the organization registry (MO-A2a). */
+export async function readStrictModeReadiness(query: IsolationRulesQuery, registry = true): Promise<StrictModeReadiness> {
   const switches = SWITCHES.map(readSwitch)
-  const loginSource = await readLoginSource(query)
-  const admins = (await query(PLATFORM_ADMIN_WITHOUT_ORG_SQL)).rows[0]
+  const loginSource = await readLoginSource(query, registry)
+  const admins = (await query(platformAdminWithoutOrgSql(registry))).rows[0]
   return {
     ready: loginSource.met && switches.every(item => item.met),
     switches,

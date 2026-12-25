@@ -257,7 +257,7 @@ export type ReadinessReport = DirectorySourcesReadiness & {
 export async function readReadiness(query: IsolationRulesQuery): Promise<ReadinessReport> {
   const sources = await readDirectorySourcesReadiness(query)
   const organization = await readOrganizationReadiness(query)
-  const strictMode = await readStrictModeReadiness(query)
+  const strictMode = await readStrictModeReadiness(query, organization !== null)
   return { ...sources, registry: organization?.registry ?? null, isolation: organization?.isolation ?? null, strictMode }
 }
 

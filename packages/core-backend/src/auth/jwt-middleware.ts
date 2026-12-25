@@ -7,7 +7,7 @@ import { authService } from './AuthService'
 import { pool } from '../db/pg'
 import { validateStrictSession } from '../rbac/strict-principal'
 import { strictSelectorMismatch, strictSessionOrgIdOf } from './strict-dingtalk-entry'
-import { markSessionJwtRequest } from './session-request-mark'
+import { markPublicFormSession, markSessionJwtRequest } from './session-request-mark'
 import { isRequestStrict } from '../org/multi-org-mode'
 
 const PASSWORD_CHANGE_WHITELIST = [
@@ -213,6 +213,7 @@ export async function optionalJwtAuthMiddleware(req: Request, res: Response, nex
     }
     return res.status(result.statusCode).json(result.body)
   }
+  markPublicFormSession(req)
   return next()
 }
 

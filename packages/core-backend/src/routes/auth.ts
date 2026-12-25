@@ -329,6 +329,11 @@ function strictOption(req: Request): { multiOrgStrict?: boolean } {
   return isRequestStrict(req) ? { multiOrgStrict: true } : {}
 }
 
+/** The same for the strict DingTalk session calls, which take it under another name. */
+function activeOrgOption(req: Request): { requireActiveOrg?: boolean } {
+  return isRequestStrict(req) ? { requireActiveOrg: true } : {}
+}
+
 function strictOptions(req: Request): [options?: { multiOrgStrict: boolean }] {
   return isRequestStrict(req) ? [{ multiOrgStrict: true }] : []
 }
@@ -1464,6 +1469,7 @@ authRouter.post('/refresh-token', async (req: Request, res: Response) => {
             return binding.refreshStrictSession({
               caller: client,
               payload: strictPayload,
+              ...activeOrgOption(req),
               ...strictDingTalkRequestFields(req),
             })
           })
@@ -1612,6 +1618,7 @@ authRouter.post('/session-org', async (req: Request, res: Response) => {
               caller: client,
               payload: signed,
               orgId,
+              ...activeOrgOption(req),
               ...strictDingTalkRequestFields(req),
             })
           })
@@ -2091,6 +2098,7 @@ authRouter.post('/dingtalk/callback', async (req: Request, res: Response) => {
           code,
           selector: { connectionId: loginSource.connectionId, corpId: loginSource.corpId },
           expectedAppKey: loginSource.appKey,
+          ...activeOrgOption(req),
           ...strictDingTalkRequestFields(req),
         })
         if (strictOutcome.status === 'issued') {

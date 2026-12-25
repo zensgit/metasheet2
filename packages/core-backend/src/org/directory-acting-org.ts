@@ -3,7 +3,8 @@
  *
  * - COMPATIBILITY mode (today, and every deployment until MO-S3 seals strict mode): `default`, exactly as the directory
  *   routes and services resolve it today. The request is not read at all, so the answers stay byte-identical.
- * - STRICT mode: the organization of the verified session token (`actingOrgOf`, src/org/acting-org.ts, MO-S1) and
+ * - STRICT mode (this server's, as recorded on the request, or a router factory's): the organization of the verified
+ *   session token (`actingOrgOf`, src/org/acting-org.ts, MO-S1) and
  *   nothing else — not a header, not the body, not `req.user.tenantId` (which a header can fill). A session without
  *   one gets 403 SESSION_ORG_REQUIRED.
  *
@@ -12,7 +13,7 @@
 import type { Request, Response } from 'express'
 import { jsonError } from '../util/response'
 import { actingOrgOf } from './acting-org'
-import { isMultiOrgStrict, type MultiOrgModeOptions } from './multi-org-mode'
+import { isMultiOrgStrict, isRequestStrict, type MultiOrgModeOptions } from './multi-org-mode'
 
 /** The organization every directory surface uses in compatibility mode. */
 export const COMPAT_DIRECTORY_ORG_ID = 'default'
@@ -21,7 +22,8 @@ export type DirectoryActingOrg = { ok: true; orgId: string; strict: boolean } | 
 
 /** The acting organization, or `{ ok: false }` when strict mode finds no verified session organization. */
 export function directoryActingOrgOf(req: Request, options: MultiOrgModeOptions = {}): DirectoryActingOrg {
-  if (!isMultiOrgStrict(process.env, options)) return { ok: true, orgId: COMPAT_DIRECTORY_ORG_ID, strict: false }
+  // The routers are mounted without options, so a strict server's mode reaches them on the request (MO-S1).
+  if (!isRequestStrict(req) && !isMultiOrgStrict(process.env, options)) return { ok: true, orgId: COMPAT_DIRECTORY_ORG_ID, strict: false }
   const orgId = actingOrgOf(req)
   return orgId ? { ok: true, orgId, strict: true } : { ok: false }
 }
