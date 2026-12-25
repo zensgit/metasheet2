@@ -1,0 +1,181 @@
+import { createRequire } from 'node:module'
+import express from 'express'
+import request from 'supertest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { usePinnedServer } from '../utils/pinned-server'
+
+vi.mock('../../src/audit/audit', () => ({ auditLog: vi.fn(async () => {}) }))
+
+import { auditLog } from '../../src/audit/audit'
+import type { DataSourceConfig } from '../../src/data-adapters/BaseAdapter'
+import { DataSourceManager } from '../../src/data-adapters/DataSourceManager'
+import { PostgresAdapter } from '../../src/data-adapters/PostgresAdapter'
+import { dataSourcesRouter, getDataSourceManager } from '../../src/routes/data-sources'
+
+const mysql = createRequire(import.meta.url)('mysql2/promise') as { createPool: (config: Record<string, unknown>) => unknown }
+
+const TOKEN = 'eyJhbGciOi.stored-token.c2lnbg'
+const PASSWORD = 'p:ss/w0rd#1'
+
+const PLM_ENV = ['PLM_BASE_URL', 'PLM_URL', 'PLM_TENANT_ID', 'PLM_ORG_ID', 'PLM_API_MODE', 'PLM_API_TOKEN', 'PLM_TOKEN', 'PLM_AUTH_TOKEN'] as const
+const savedEnv: Partial<Record<(typeof PLM_ENV)[number], string>> = {}
+
+beforeEach(() => {
+  for (const key of PLM_ENV) {
+    savedEnv[key] = process.env[key]
+    delete process.env[key]
+  }
+  vi.mocked(auditLog).mockClear()
+})
+afterEach(() => {
+  vi.restoreAllMocks()
+  for (const key of PLM_ENV) {
+    if (savedEnv[key] === undefined) delete process.env[key]
+    else process.env[key] = savedEnv[key]
+  }
+})
+
+describe('a connection failure never repeats a stored credential', () => {
+  const redact = (message: string, config: Record<string, unknown> = {}) =>
+    new PostgresAdapter({ id: 's', name: 's', type: 'postgres', connection: {}, ...config } as DataSourceConfig).redactCause(message)
+
+  it.each([
+    ['JSON', `rejected {"Authorization":"Bearer ${TOKEN}","x-tenant-id":"tenant-a"}`, 'x-tenant-id'],
+    ['JSON with spaces', `rejected {"authorization": "Bearer ${TOKEN}", "x-tenant-id": "tenant-a"}`, 'x-tenant-id'],
+    ['JSON inside JSON', `rejected "{\\"Authorization\\":\\"Bearer ${TOKEN}\\",\\"x-tenant-id\\":\\"tenant-a\\"}"`, 'x-tenant-id'],
+    ['a printed object', `rejected { Authorization: 'Bearer ${TOKEN}', 'x-tenant-id': 'tenant-a' }`, 'x-tenant-id'],
+    ['text cut off in the middle', `rejected {"Authorization":"Bearer ${TOKEN}`, 'rejected'],
+    ['an escaped quote in the value', `rejected {"Authorization":"Digest a=\\"b\\", response=\\"${TOKEN}\\"","x-tenant-id":"tenant-a"}`, 'x-tenant-id'],
+    ['a quoted key', `rejected {"password":"${TOKEN}","host":"db"}`, 'host'],
+    ['a longer key', `rejected access_token=${TOKEN} client_secret: ${TOKEN} host=db`, 'host=db'],
+    ['a URL', `cannot parse http://reader:${TOKEN}@db:80/x`, 'db:80/x'],
+  ])('that nobody configured, written as %s', (_form, message, kept) => {
+    const shown = redact(message)
+    expect(shown).not.toContain(TOKEN)
+    expect(shown).toContain('***')
+    expect(shown).toContain(kept)
+  })
+
+  it.each([
+    ['a header', { connection: { headers: { Authorization: `Bearer ${TOKEN}` } } }],
+    ['a header with a name of its own', { connection: { headers: { 'X-Site-Pass': TOKEN } } }],
+    ['headers kept as text', { connection: { headers: JSON.stringify({ 'X-Site-Pass': TOKEN }) } }],
+    ['a token beside the address', { connection: { accessToken: TOKEN } }],
+    ['the bearer token', { credentials: { bearerToken: TOKEN } }],
+  ])('that is stored as %s', (_where, config) => {
+    expect(redact(`the server said no to ${TOKEN}`, config)).toBe('the server said no to ***')
+  })
+
+  it('that is stored in a text of its own form', () => {
+    const headers = `X-Site-Pass ${TOKEN}`
+    expect(redact(`cannot read '${headers}'`, { connection: { headers } })).toBe("cannot read '***'")
+  })
+
+  it('and leaves the rest of the message alone', () => {
+    const message = 'connect ECONNREFUSED 10.0.0.1:1433 (tenant-a, attempt 1 of 3)'
+    expect(redact(message, {
+      connection: { host: '10.0.0.1', headers: { 'x-tenant-id': 'tenant-a', 'X-Attempt': '1' } },
+      credentials: { username: 'reader', password: PASSWORD },
+    })).toBe(message)
+  })
+
+  it('neither in the log nor in the refusal, when a PLM source has its headers as text', async () => {
+    const manager = new DataSourceManager()
+    await manager.addDataSource({
+      id: 'plm-text', name: 'plm-text', type: 'plm',
+      connection: { url: 'http://127.0.0.1:9', headers: JSON.stringify({ Authorization: `Bearer ${TOKEN}` }) },
+      options: { tenantId: 'tenant-a', autoConnect: false },
+    }, { ownerId: 'alice' })
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+    const refusal = await manager.connectDataSource('plm-text').then(() => null, (error: unknown) => error as Error)
+
+    expect(refusal).toMatchObject({ status: 503 })
+    expect(refusal?.message).not.toContain(TOKEN)
+    expect(logged).toHaveBeenCalled()
+    expect(JSON.stringify(logged.mock.calls)).not.toContain(TOKEN)
+  })
+})
+
+describe('the routes never give back, or audit, a credential that sits in the connection', () => {
+  const pinned = usePinnedServer()
+  const app = express()
+  app.use(express.json())
+  app.use((req, _res, next) => { req.user = { id: 'alice', role: 'admin' } as never; next() })
+  app.use(dataSourcesRouter())
+  const connection = {
+    url: 'http://127.0.0.1:9',
+    headers: { 'x-tenant-id': 'tenant-a', authorization: `Bearer ${TOKEN}` },
+    password: PASSWORD,
+  }
+  const stored = (id: string) => getDataSourceManager().getDataSource(id).getConfig().connection
+  const add = (id: string, over: Record<string, unknown> = {}) => getDataSourceManager().addDataSource({
+    id, name: id, type: 'plm', connection: { ...connection, ...over }, options: { autoConnect: false, token: TOKEN },
+  } as DataSourceConfig, { ownerId: 'alice', persist: false })
+
+  it('on read, update, credential change and delete', async () => {
+    pinned.setApp(app)
+    await add('conn-secret')
+    const url = '/api/data-sources/conn-secret'
+    const answers = [
+      await request(pinned.url()).get(url),
+      await request(pinned.url()).put(url).send({ name: 'renamed' }),
+      await request(pinned.url()).put(`${url}/credentials`).send({ credentials: { username: 'reader' } }),
+      await request(pinned.url()).get(url),
+    ]
+    for (const answer of answers) {
+      expect(answer.status).toBe(200)
+      expect(answer.body.data.connection).toEqual({
+        url: 'http://127.0.0.1:9', headers: { 'x-tenant-id': 'tenant-a', authorization: '***' },
+      })
+      expect(answer.body.data.options).toEqual({ autoConnect: false })
+    }
+    expect(stored('conn-secret')).toEqual(connection)
+    expect((await request(pinned.url()).delete(url)).status).toBe(200)
+
+    const audited = vi.mocked(auditLog).mock.calls.map(([entry]) => entry)
+    expect(audited.map((entry) => entry.action)).toEqual(['update', 'update_credentials', 'delete'])
+    expect(JSON.stringify(audited)).not.toContain(TOKEN)
+    expect(JSON.stringify(audited)).not.toContain(PASSWORD)
+  })
+
+  it('and a form that sends back what it was shown changes nothing', async () => {
+    pinned.setApp(app)
+    const headers = JSON.stringify(connection.headers)
+    await add('conn-echo', { headers })
+    const url = '/api/data-sources/conn-echo'
+    const shown = (await request(pinned.url()).get(url)).body.data
+    expect(shown.connection).toEqual({ url: 'http://127.0.0.1:9' })
+
+    const saved = await request(pinned.url()).put(url).send({ name: 'renamed', connection: shown.connection })
+    expect(saved.status).toBe(200)
+    expect(stored('conn-echo')).toEqual({ ...connection, headers })
+  })
+})
+
+describe('MySQL', () => {
+  it('gets its own options only, so the driver has nothing to complain about', async () => {
+    const createPool = mysql.createPool
+    const complaints = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const seen: Array<Record<string, unknown>> = []
+    vi.spyOn(mysql, 'createPool').mockImplementation((config) => {
+      seen.push(config)
+      void (createPool(config) as { end: () => Promise<void> }).end()
+      return { getConnection: async () => ({ ping: async () => undefined, release: () => undefined }), end: async () => undefined }
+    })
+    const manager = new DataSourceManager()
+    await manager.addDataSource({
+      id: 'mysql-options', name: 'mysql-options', type: 'mysql',
+      connection: { host: 'db', database: 'erp' }, credentials: { username: 'u', password: 'p' },
+      options: {
+        autoConnect: false, timeout: 1000, retryAttempts: 1, readOnly: true, c6WriteTarget: false, genericQueryDisabled: false,
+        k3Destination: false, apiMode: '', tenantId: 't', orgId: 'o', itemType: 'part', connectTimeout: 1234,
+      },
+    }, { ownerId: 'alice' })
+    await manager.connectDataSource('mysql-options')
+
+    expect(complaints.mock.calls.map(([text]) => String(text)).filter((text) => text.includes('invalid configuration option'))).toEqual([])
+    expect(seen).toHaveLength(1)
+    expect(seen[0].connectTimeout).toBe(1234)
+  })
+})
