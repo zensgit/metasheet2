@@ -66,7 +66,7 @@
               <button type="button" data-testid="sp-target-reload" :disabled="blocked" @click="load">刷新目标</button>
             </div>
             <StockPreparationYidaTargetSettingsPanel
-              v-if="visible" :controller="controller" :sheet-id="sheetId" :fields="fields" :views="views" :manage="panel === 'settings'"
+              v-if="visible" :controller="controller" :sheet-id="sheetId" :views="views" :manage="panel === 'settings'"
             >
               <template #pick="{ target, setting }">
                 <label class="sp-yida-targets__pick">
@@ -80,7 +80,7 @@
             </StockPreparationYidaTargetSettingsPanel>
             <StockPreparationPushHistory
               v-if="visible && panel === 'history' && loaded" :key="sourceVersion"
-              :client="client" :sheet-id="sheetId" :available-rows="sourceRows" :settings="settings" :fields="fields"
+              :client="client" :sheet-id="sheetId" :available-rows="sourceRows" :settings="settings" :fields="columns"
               :send-enabled="!!state.sendEnabled" @busy="delivering = $event" @hide-label="hideHistory"
             />
             <div v-show="!editing && panel !== 'history'" class="sp-yida-targets__content">
@@ -95,7 +95,7 @@
                 <p v-else-if="!availableRows && !selectedIds.length">请关闭窗口，在当前多维表勾选要推送的记录后再打开。</p>
               </template>
               <StockPreparationYidaTargetDelivery
-                v-if="state.sendEnabled" ref="delivery" :key="sourceVersion" :client="client" :settings="selectedSettings" :fields="fields"
+                v-if="state.sendEnabled" ref="delivery" :key="sourceVersion" :client="client" :settings="selectedSettings" :fields="columns"
                 :selected-ids="sourceIds" :labels="sourceLabels" @busy="delivering = $event" @hide-label="hiddenLabels.add($event)"
               />
             </div>
@@ -125,6 +125,7 @@ const emit = defineEmits<{ settingsEntry: [opened: boolean] }>()
 const props = defineProps<{
   openSettingsOnEntry?: boolean
   sheetId: string
+  /** All columns of the sheet, also those the current view hides. */
   fields: readonly MetaField[]
   views: readonly MetaView[]
   availableRows?: readonly { id: string; label: string }[]
@@ -148,6 +149,7 @@ const delivering = ref(false)
 const picked = ref<string[]>([])
 const controller = useYidaTargetSettings({
   sheetId: () => props.sheetId,
+  fields: () => props.fields,
   active: () => menuOpen.value || visible.value,
   blocked: () => delivering.value,
   onInvalidated: invalidated,
@@ -157,7 +159,7 @@ const controller = useYidaTargetSettings({
   onListLost: () => { picked.value = []; resetSource() },
   onSaved: setting => { picked.value = picked.value.filter(key => key !== setting.targetRef) },
 })
-const { access, state, client, signal, settings, enabledEntries, loaded, busy, blocked, error, notice, editing, load } = controller
+const { access, state, client, signal, settings, columns, enabledEntries, loaded, busy, blocked, error, notice, editing, load } = controller
 const sourceVersion = ref(0)
 const manualIds = ref<string[] | null>(null)
 const hiddenLabels = ref(new Set<string>())
