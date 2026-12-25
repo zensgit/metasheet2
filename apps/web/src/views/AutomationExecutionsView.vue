@@ -335,49 +335,22 @@ function rijStepView(step: AutomationRunStepView): RunIntegrationJobStepView | n
  */
 function ruleSnapshotForDisplay(snapshot: unknown): unknown {
   const rule = asRecord(snapshot)
-  if (!rule || !Array.isArray(rule.actions)) return snapshot
-  const actions = rule.actions.map((entry) => maskBoundAction(entry))
-  if (actions.every((action, index) => action === rule.actions![index])) return snapshot
-  return { ...rule, actions }
+  return rule && Array.isArray(rule.actions) ? { ...rule, actions: rule.actions.map(actionForDisplay) } : snapshot
 }
-function maskBoundAction(entry: unknown): unknown {
+function actionForDisplay(entry: unknown): unknown {
   const action = asRecord(entry)
-  if (!action) return entry
-  const config = asRecord(action.config)
-  if (!config) return entry
-  const stamped = action.type === RUN_INTEGRATION_JOB_ACTION_TYPE || action.type === CALL_CONNECTION_ACTION_TYPE
-  let nextConfig = config
-  let changed = false
-  if (stamped && Object.prototype.hasOwnProperty.call(config, 'binding')) {
-    nextConfig = { ...config, binding: RUN_INTEGRATION_JOB_BINDING_MARKER }
-    changed = true
-  }
-  const branched = maskNestedBranchActions(nextConfig)
-  if (branched !== nextConfig) {
-    nextConfig = branched
-    changed = true
-  }
-  return changed ? { ...action, config: nextConfig } : entry
+  const config = asRecord(action?.config)
+  if (!action || !config) return entry
+  const shown = { ...config }
+  const bound = action.type === RUN_INTEGRATION_JOB_ACTION_TYPE || action.type === CALL_CONNECTION_ACTION_TYPE
+  if (bound && 'binding' in shown) shown.binding = RUN_INTEGRATION_JOB_BINDING_MARKER
+  if (Array.isArray(shown.branches)) shown.branches = shown.branches.map(branchForDisplay)
+  if ('defaultBranch' in shown) shown.defaultBranch = branchForDisplay(shown.defaultBranch)
+  return { ...action, config: shown }
 }
-function maskNestedBranchActions(config: Record<string, unknown>): Record<string, unknown> {
-  let next: Record<string, unknown> | null = null
-  const take = () => next ?? (next = { ...config })
-  if (Array.isArray(config.branches)) {
-    const branches = config.branches.map((branch) => maskBranchEntry(branch))
-    if (branches.some((branch, index) => branch !== (config.branches as unknown[])[index])) take().branches = branches
-  }
-  if ('defaultBranch' in config) {
-    const masked = maskBranchEntry(config.defaultBranch)
-    if (masked !== config.defaultBranch) take().defaultBranch = masked
-  }
-  return next ?? config
-}
-function maskBranchEntry(branch: unknown): unknown {
-  const row = asRecord(branch)
-  if (!row || !Array.isArray(row.actions)) return branch
-  const actions = row.actions.map((action) => maskBoundAction(action))
-  if (actions.every((action, index) => action === (row.actions as unknown[])[index])) return branch
-  return { ...row, actions }
+function branchForDisplay(entry: unknown): unknown {
+  const branch = asRecord(entry)
+  return branch && Array.isArray(branch.actions) ? { ...branch, actions: branch.actions.map(actionForDisplay) } : entry
 }
 function branchChildStep(stepKey: string): { branchKey: string; actionIndex: string } | null {
   const m = /\.branch\.([A-Za-z0-9_-]+)\.(\d+)$/.exec(stepKey)

@@ -36,7 +36,7 @@ const props = defineProps<{
   takenNames: readonly string[]
   earlierSteps: ReadonlyArray<{ stepKey: string; columns: readonly string[] }>
   isZh: boolean
-  fields: ReadonlyArray<{ id: string; name: string; type: string; property?: Record<string, unknown> | null }>
+  fields: ReadonlyArray<{ id: string; name: string; type: string; property?: Record<string, unknown> }>
   /** Both switches on: the picked-row editor can be changed. */
   rowInputOn: boolean
   isFirstRead: boolean
