@@ -10,9 +10,18 @@
  */
 import { randomUUID } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
+import type { AddressInfo } from 'node:net'
 import path from 'node:path'
+import express from 'express'
 import { Client, Pool } from 'pg'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { CANCEL_ROUND_TEMPLATE_ID } from '../../src/db/seeds/approval-cancel-round-published-definition'
+import {
+  HARD_RULE_SCAN_LOCK,
+  HardRuleScanBusyError,
+  HardRuleScanCancelledError,
+  runHardRuleScan,
+} from '../../src/org/hard-rule-scan-run'
 import {
   HARD_RULE_SPEC,
   KIND_TABLES,
@@ -22,13 +31,17 @@ import {
   scanIdentifyingPairs,
   scanKeyColumn,
   type HardRuleCounts,
+  type HardRuleReport,
   type ScanCatalog,
 } from '../../src/org/hard-rule-scanner'
-import type { ScanCheck, ScanTarget } from '../../src/org/hard-rule-types'
+import type { ScanCheck, ScanSpec, ScanTarget } from '../../src/org/hard-rule-types'
 import { HARD_RULE_EXTRA_CHECKS, HARD_RULE_VECTORS, vectorsOfCheck } from '../../src/org/hard-rule-vectors'
 import { readReadiness } from '../../src/org/readiness'
 import { assertSafeScratchDatabaseName, dropScratchDatabase, formatScratchDropOutcome } from '../helpers/scratch-database'
-import { installMultiOrgRecorder, isDisposableDatabase, readMissingOrgCounts, SECOND_ORG } from '../multi-org/recorder'
+import { installMultiOrgRecorder, isDisposableDatabase, readMissingOrgCounts, SECOND_ORG, watchClients, type RecordedWrite } from '../multi-org/recorder'
+import { censusScope, functionInsertTargets } from '../org-isolation/insert-sites'
+import { FUNCTION_INSERT_SITES } from '../org-isolation/manifests/insert-sites'
+import { TABLE_CLASSES } from '../org-isolation/manifests/table-classes'
 
 const baseUrl = process.env.DATABASE_URL
 if (!baseUrl && process.env.EXPECT_DB === '1') throw new Error('org-hard-rule-scanner.db.test.ts: DATABASE_URL is required when EXPECT_DB=1')
@@ -44,7 +57,7 @@ const COLUMNS_TO_ADD = Object.entries(HARD_RULE_SPEC.tables)
   .flatMap(([table, org]) => (org.via === 'column' && org.addedBy ? [{ table, column: org.column, slice: org.addedBy }] : []))
 
 type Row = Record<string, unknown>
-type Plant = { violations?: number; dangling?: number; listed?: number }
+type Plant = { violations?: number; dangling?: number; unresolved?: number; listed?: number }
 
 /** Plants rows: the minimum a check can see, with every constraint of the scratch database out of the way. */
 class Seeder {
@@ -167,6 +180,8 @@ function steps(jsonPath: string): Step[] {
     let m: RegExpMatchArray | null
     if ((m = rest.match(/^\.keyvalue\(\)\.key/))) out.push({ keys: true })
     else if ((m = rest.match(/^ \? \(@\.(\w+) == "([^"]+)"\)/))) out.push({ filter: [m[1], m[2]] })
+    // "not a role node": a node that does not say its type satisfies it.
+    else if ((m = rest.match(/^ \? \(!\(exists\(@\.\w+\)\) \|\| @\.\w+ != "[^"]+"\)/))) out.push({})
     else if ((m = rest.match(/^\.\*\*/))) out.push({ any: true })
     else if ((m = rest.match(/^\.\*/))) out.push({ any: true })
     else if ((m = rest.match(/^\.(\w+)/))) out.push({ key: m[1] })
@@ -209,6 +224,7 @@ suite('MO-H0 hard-rule scan', () => {
     if (migrate.status !== 0) throw new Error(`scratch migration failed: ${migrate.stderr.slice(-2000)}`)
     client = new Client({ connectionString: scratchUrl })
     await client.connect()
+    await client.query('SET jit = off')
   }, 300_000)
 
   afterAll(async () => {
@@ -234,13 +250,141 @@ suite('MO-H0 hard-rule scan', () => {
       expect(report.violations).toBe(0)
     }, 120_000)
 
-    it('is part of the readiness report only when asked for, as counts', async () => {
+    it('is not part of the readiness report by itself, and reports counts only', async () => {
       expect((await readReadiness(query)).hardRules).toBeNull()
-      const { hardRules } = await readReadiness(query, { hardRules: true })
-      expect(Object.keys(hardRules!).sort()).toEqual(
-        ['checks', 'clean', 'dangling', 'findings', 'listed', 'partial', 'pending', 'ran', 'unresolved', 'violations'])
-      for (const finding of hardRules!.findings) {
+      const report = await readHardRuleScan(query)
+      expect(Object.keys(report).sort()).toEqual(
+        ['checks', 'clean', 'dangling', 'findings', 'incomplete', 'listed', 'partial', 'pending', 'ran', 'unresolved', 'violations'])
+      for (const finding of report.findings) {
         expect(Object.keys(finding).sort()).toEqual(['dangling', 'id', 'listed', 'owner', 'unresolved', 'vectors', 'violations'])
+      }
+    }, 120_000)
+
+    it('is not clean when a check could compare only some kinds of object', async () => {
+      // `any` looks a value up in every object table; `meta_bases` has no organization column yet.
+      const spec: ScanSpec = { tables: HARD_RULE_SPEC.tables, anchors: {}, nothingToCompare: {}, checks: [
+        { id: 'json:approval_instances.metadata', kind: 'json', table: 'approval_instances', column: 'metadata', owner: 'MO-H6a', paths: [['$.x', 'any']] },
+      ] }
+      expect(await readHardRuleScan(query, spec)).toMatchObject({ checks: 1, ran: 1, partial: 1, violations: 0, clean: false })
+    }, 60_000)
+  })
+
+  describe('insert census: the functions the migrations leave behind', () => {
+    async function functionSites(): Promise<string[]> {
+      const functions = await client.query(`SELECT n.nspname || '.' || p.proname AS name, p.prosrc FROM pg_proc p
+        JOIN pg_namespace n ON n.oid = p.pronamespace
+        WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') AND p.prosrc ~* 'insert\\s+into'`)
+      const scope = censusScope(TABLE_CLASSES)
+      return functions.rows.flatMap(row => functionInsertTargets(row.prosrc)
+        .filter(table => table === '?' || scope.has(table))
+        .map(table => `${row.name} | ${table}`)).sort()
+    }
+
+    it('lists every function that inserts into an organization-owned table with where the organization comes from', async () => {
+      expect(await functionSites()).toEqual(Object.keys(FUNCTION_INSERT_SITES).sort())
+      for (const [site, row] of Object.entries(FUNCTION_INSERT_SITES)) expect(row.owner, site).toBe(TABLE_CLASSES[site.split(' | ')[1]].owner)
+    })
+
+    it('turns red for a new function that inserts, into a quoted or a run-time target', async () => {
+      await client.query('BEGIN')
+      try {
+        await client.query(`CREATE FUNCTION public.h0_planted() RETURNS void LANGUAGE plpgsql AS $$
+          BEGIN
+            INSERT INTO "public"."meta_sheets" (id) VALUES ('x');
+            EXECUTE format('INSERT INTO %I (id) VALUES (1)', 'x');
+          END $$`)
+        const added = (await functionSites()).filter(site => !(site in FUNCTION_INSERT_SITES))
+        expect(added).toEqual(['public.h0_planted | ?', 'public.h0_planted | meta_sheets'])
+      } finally {
+        await client.query('ROLLBACK')
+      }
+    })
+  })
+
+  describe('the scan runner', () => {
+    const counted = (violations: string, from = ''): string =>
+      `SELECT ${violations} AS violations, 0 AS dangling, 0 AS unresolved, 0 AS listed ${from}`
+    const one = (id: string, sql: string): ScanCheck => ({ id, kind: 'sql', owner: 'MO-H0', needs: [], sql })
+    const specOf = (...checks: ScanCheck[]): ScanSpec => ({ tables: {}, anchors: {}, checks, nothingToCompare: {} })
+    const fast = one('t:fast', counted('0'))
+    const slow = one('t:slow', counted('0', 'FROM pg_sleep(30)'))
+    /** Backends the runner has on the scratch database, with `filter` over pg_stat_activity. */
+    const backends = async (filter = 'true'): Promise<number> => Number((await client.query(
+      `SELECT count(*) AS n FROM pg_stat_activity WHERE datname = current_database() AND application_name = 'metasheet-hard-rule-scan' AND ${filter}`,
+    )).rows[0].n)
+    async function until(met: () => Promise<boolean>): Promise<void> {
+      for (let i = 0; i < 100; i += 1) {
+        if (await met()) return
+        await new Promise(resolve => setTimeout(resolve, 100))
+      }
+      throw new Error('condition not met within 10 s')
+    }
+
+    // The runner reads the application's own connection settings.
+    beforeAll(() => { vi.stubEnv('DATABASE_URL', scratchUrl) })
+    afterAll(() => { vi.unstubAllEnvs() })
+
+    it('runs on a connection of its own: one repeatable-read, read-only snapshot without JIT', async () => {
+      const settings = `CASE WHEN current_setting('jit') = 'off' AND current_setting('transaction_read_only') = 'on'
+        AND current_setting('transaction_isolation') = 'repeatable read'
+        AND current_setting('application_name') = 'metasheet-hard-rule-scan' THEN 0 ELSE 1 END`
+      expect(await runHardRuleScan({ spec: specOf(one('t:settings', counted(settings))) }))
+        .toMatchObject({ checks: 1, ran: 1, incomplete: 0, violations: 0, clean: true })
+    }, 60_000)
+
+    it('reports a check its limit cut short as incomplete, and runs the ones after it', async () => {
+      expect(await runHardRuleScan({ spec: specOf(slow, fast), budget: { checkMs: 200 } }))
+        .toMatchObject({ checks: 2, ran: 1, incomplete: 1, clean: false })
+    }, 60_000)
+
+    it('starts no check once the total budget is spent', async () => {
+      expect(await runHardRuleScan({ spec: specOf(fast, fast), budget: { totalMs: 0 } }))
+        .toMatchObject({ checks: 2, ran: 0, incomplete: 2, clean: false })
+    }, 60_000)
+
+    it('refuses to run beside another scan of the same database, and runs once that one is done', async () => {
+      await client.query('SELECT pg_advisory_lock(hashtextextended($1, 0))', [HARD_RULE_SCAN_LOCK])
+      try {
+        await expect(runHardRuleScan({ spec: specOf(fast) })).rejects.toBeInstanceOf(HardRuleScanBusyError)
+      } finally {
+        await client.query('SELECT pg_advisory_unlock(hashtextextended($1, 0))', [HARD_RULE_SCAN_LOCK])
+      }
+      expect((await runHardRuleScan({ spec: specOf(fast) })).ran).toBe(1)
+    }, 60_000)
+
+    it('cancels the statement in flight when its caller goes away, and leaves no backend behind', async () => {
+      const gone = new AbortController()
+      const running = runHardRuleScan({ spec: specOf(slow), budget: { checkMs: 60_000 }, signal: gone.signal })
+      const outcome = expect(running).rejects.toBeInstanceOf(HardRuleScanCancelledError)
+      await until(async () => (await backends(`state = 'active' AND query LIKE '%pg_sleep%'`)) === 1)
+      const aborted = Date.now()
+      gone.abort()
+      await outcome
+      // Far sooner than the 30 s the statement would have slept.
+      expect(Date.now() - aborted).toBeLessThan(15_000)
+      await until(async () => (await backends()) === 0)
+    }, 60_000)
+
+    it('serves the real route through the default connection settings while other reads go on', async () => {
+      vi.resetModules()
+      const { adminDirectoryRouter } = await import('../../src/routes/admin-directory')
+      const { poolManager } = await import('../../src/integration/db/connection-pool')
+      const app = express()
+      app.use((req, _res, next) => { Object.assign(req, { user: { id: 'h0-platform-admin', role: 'admin' } }); next() })
+      app.use('/api/admin/directory', adminDirectoryRouter())
+      const server = app.listen(0)
+      try {
+        await new Promise(resolve => server.once('listening', resolve))
+        const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/admin/directory`
+        const [scan, sources] = await Promise.all([fetch(`${base}/sources/readiness?scan=hard-rules`), fetch(`${base}/sources`)])
+        expect(sources.status).toBe(200)
+        expect(scan.status).toBe(200)
+        const { data } = await scan.json() as { data: { hardRules: HardRuleReport } }
+        expect(data.hardRules).toMatchObject({ checks: HARD_RULE_SPEC.checks.length, incomplete: 0 })
+        expect(data.hardRules.ran).toBeGreaterThan(0)
+      } finally {
+        server.close()
+        await poolManager.get().getInternalPool().end()
       }
     }, 120_000)
   })
@@ -267,8 +411,10 @@ suite('MO-H0 hard-rule scan', () => {
 
     beforeAll(async () => {
       for (const { table, column } of COLUMNS_TO_ADD) await client.query(`ALTER TABLE public."${table}" ADD COLUMN IF NOT EXISTS "${column}" text`)
-      // MO-H12 gives the two audit tables their attribution.
-      for (const table of ['audit_logs', 'operation_audit_logs']) await client.query(`ALTER TABLE public."${table}" ADD COLUMN IF NOT EXISTS org_attribution text`)
+      // MO-H12 gives the two audit tables their attribution, MO-H7a the templates.
+      for (const table of ['audit_logs', 'operation_audit_logs', 'approval_templates']) {
+        await client.query(`ALTER TABLE public."${table}" ADD COLUMN IF NOT EXISTS org_attribution text`)
+      }
       // A scanned column the database computes from others is planted directly.
       const computed = await client.query(`SELECT table_name, column_name FROM information_schema.columns
         WHERE table_schema = 'public' AND is_generated = 'ALWAYS'`)
@@ -305,7 +451,7 @@ suite('MO-H0 hard-rule scan', () => {
 
     async function count(check: ScanCheck): Promise<HardRuleCounts> {
       const run = await runHardRuleCheck(query, HARD_RULE_SPEC, catalog, check)
-      if (run.state !== 'ran') throw new Error(`${check.id} did not run: ${run.missing}`)
+      if (run.state !== 'ran') throw new Error(`${check.id} did not run: ${run.state === 'pending' ? run.missing : run.state}`)
       expect(run.partial, `${check.id} compared only some kinds`).toBe(false)
       return run.counts
     }
@@ -519,6 +665,66 @@ suite('MO-H0 hard-rule scan', () => {
         good: async () => { await audit('org') },
         expected: { violations: 1 },
       },
+      'v:V-14.chart-view-of-another-sheet': {
+        bad: async () => { await viewChart('h0-sheet-two') },
+        good: async () => { await viewChart('h0-sheet-one') },
+        expected: { violations: 1 },
+      },
+      'v:V-14.chart-field-of-another-sheet': {
+        bad: async () => { await fieldChart('h0-sheet-two') },
+        good: async () => { await fieldChart('h0-sheet-one') },
+        expected: { violations: 1 },
+      },
+      'v:V-14.panel-chart-or-field-of-another-sheet': {
+        bad: async () => { await panel('h0-sheet-two') },
+        good: async () => { await panel('h0-sheet-one') },
+        expected: { violations: 2 },
+      },
+      'v:V-20.token-without-organization': {
+        bad: async () => { await seeder.insert('multitable_api_tokens', { revoked: false }) },
+        good: async () => {
+          await seeder.insert('multitable_api_tokens', { org_id: A, revoked: false })
+          await seeder.insert('multitable_api_tokens', { revoked: true })
+        },
+        expected: { unresolved: 1 },
+      },
+      'v:V-35.file-without-organization': {
+        bad: async () => { await seeder.insert('files', {}) },
+        good: async () => {
+          await seeder.insert('files', { org_id: A })
+          await seeder.insert('files', { blob_purged_at: new Date().toISOString() })
+        },
+        expected: { unresolved: 1 },
+      },
+      'v:V-29.template-attributed-legacy': {
+        bad: async () => { await seeder.insert('approval_templates', { org_attribution: 'legacy' }) },
+        good: async () => { await seeder.insert('approval_templates', { org_attribution: 'org' }) },
+        expected: { violations: 1 },
+      },
+      'v:V-29.system-template-not-built-in': {
+        bad: async () => { await seeder.insert('approval_templates', { org_attribution: 'system', key: 'h0-not-built-in' }) },
+        good: async () => { await client.query(`UPDATE approval_templates SET org_attribution = 'system' WHERE id = $1`, [CANCEL_ROUND_TEMPLATE_ID]) },
+        expected: { violations: 1 },
+      },
+    }
+
+    /** A chart of `h0-sheet-one` showing a view of `sheet`. */
+    async function viewChart(sheet: string): Promise<void> {
+      await seeder.insert('meta_views', { id: 'h0-view', sheet_id: sheet })
+      await seeder.insert('multitable_charts', { sheet_id: 'h0-sheet-one', view_id: 'h0-view' })
+    }
+    /** A chart of `h0-sheet-one` grouping by a field of `sheet`. */
+    async function fieldChart(sheet: string): Promise<void> {
+      await seeder.insert('meta_fields', { id: 'h0-field', sheet_id: sheet })
+      await seeder.insert('multitable_charts', { sheet_id: 'h0-sheet-one', data_source: JSON.stringify({ groupByFieldId: 'h0-field', filterValue: 'h0' }) })
+    }
+    /** A panel of a dashboard of `h0-sheet-one` with a chart and a value field of `sheet`. */
+    async function panel(sheet: string): Promise<void> {
+      await seeder.insert('meta_fields', { id: 'h0-panel-field', sheet_id: sheet })
+      await seeder.insert('multitable_charts', { id: 'h0-panel-chart', sheet_id: sheet })
+      await seeder.insert('multitable_dashboards', {
+        sheet_id: 'h0-sheet-one', panels: JSON.stringify([{ chartId: 'h0-panel-chart', metricConfig: { valueFieldId: 'h0-panel-field' } }]),
+      })
     }
 
     async function pluginSheet(org: string): Promise<void> {
@@ -597,6 +803,89 @@ suite('MO-H0 hard-rule scan', () => {
       // Waiting for its turn in a sequential approval: the seat will be activated, so it is a live capability.
       expect(await seat({ is_active: false, metadata: '{"sequentialQueue":{"state":"queued"}}' })).toMatchObject({ violations: 1, listed: 0 })
       expect(await seat({ is_active: true, assignment_type: 'role' })).toEqual({ violations: 0, dangling: 0, unresolved: 0, listed: 0 })
+    })
+
+    const NOTHING = { violations: 0, dangling: 0, unresolved: 0, listed: 0 }
+    const checkOf = (id: string): ScanCheck => HARD_RULE_SPEC.checks.find(one => one.id === id)!
+
+    it('treats the built-in approval template, and only that identity, as shared by every organization', async () => {
+      const use = async (): Promise<void> => {
+        for (const org of [A, B]) await seeder.insert('approval_instances', { template_id: CANCEL_ROUND_TEMPLATE_ID, org_id: org })
+      }
+      expect(await planted(checkOf('x:approval_instances.template_id'), use)).toEqual(NOTHING)
+      expect(await planted(checkOf('v:V-29.template-used-by-several-organizations'), use)).toEqual(NOTHING)
+      // The same id under another key is a business template: two organizations may not share it.
+      const renamed = async (): Promise<void> => {
+        await client.query(`UPDATE approval_templates SET key = 'h0-renamed' WHERE id = $1`, [CANCEL_ROUND_TEMPLATE_ID])
+        await use()
+      }
+      expect((await planted(checkOf('v:V-29.template-used-by-several-organizations'), renamed)).violations).toBe(1)
+      expect((await planted(checkOf('x:approval_instances.template_id'), renamed)).unresolved).toBe(2)
+    })
+
+    it('reads people and attachments held in form arrays and detail rows', async () => {
+      const draft = (org: string) => planted(checkOf('json:approval_form_drafts.data'), async () => {
+        const people = [await seeder.person([org]), await seeder.person([org]), await seeder.person([org])]
+        const attachment = await object('approval_attachments', org)
+        // As a submitted form holds them: a multi-person field, an attachment field, a detail field of rows.
+        await seeder.row('approval_form_drafts', A, { data: JSON.stringify({
+          fld_reviewers: [people[0]], fld_files: [attachment], fld_lines: [{ fld_owner: people[1] }, { fld_helpers: [people[2]] }],
+        }) })
+      })
+      expect((await draft(B)).violations).toBe(4)
+      expect(await draft(A)).toMatchObject({ violations: 0, unresolved: 0 })
+      const snapshot = await planted(checkOf('json:approval_instances.form_snapshot'), async () => {
+        await seeder.row('approval_instances', A, { form_snapshot: JSON.stringify({ fld_reviewers: [await seeder.person([B])] }) })
+      })
+      expect(snapshot).toMatchObject({ violations: 0, listed: 1 })
+    })
+
+    it('reads the assignees of a role node as roles, not as people', async () => {
+      const found = await planted(checkOf('json:approval_published_definitions.runtime_graph'), async () => {
+        await seeder.row('approval_published_definitions', A, {
+          runtime_graph: JSON.stringify({ nodes: [{ config: { assigneeType: 'role', assigneeIds: ['h0-role-finance'] } }] }),
+        })
+      })
+      expect(found).toEqual(NOTHING)
+    })
+
+    it('says nothing about a grant to a member group once the grant has ended', async () => {
+      const check = checkOf('p-live:meta_history_audit_grants.subject_id')
+      const grant = (over: Row) => planted(check, async () => {
+        const group = await object('platform_member_groups', B)
+        await seeder.row('meta_history_audit_grants', A, { subject_type: 'member-group', subject_id: group, ...over })
+      })
+      expect((await grant({})).violations).toBe(1)
+      expect((await grant({ revoked_at: '2020-01-01T00:00:00Z' })).violations).toBe(0)
+      expect((await grant({ expires_at: '2020-01-01T00:00:00Z' })).violations).toBe(0)
+    })
+
+    it('does not count a deactivated membership as membership', async () => {
+      const found = await planted(checkOf('p-live:approval_assignments.assignee_id'), async () => {
+        const user = await seeder.person([B])
+        await seeder.insert('user_orgs', { user_id: user, org_id: A, is_active: false })
+        await seeder.row('approval_assignments', A, { assignee_id: user, assignment_type: 'user', is_active: true })
+      })
+      expect(found).toMatchObject({ violations: 1, listed: 0 })
+    })
+
+    it('judges a delegated administrator scope by the one organization of the administrator', async () => {
+      const scope = (orgs: string[]) => planted(checkOf('x:delegated_role_admin_scopes.directory_department_id'), async () => {
+        const admin = await seeder.person(orgs)
+        await seeder.insert('delegated_role_admin_scopes', { admin_user_id: admin, directory_department_id: await object('directory_departments', B) })
+      })
+      expect((await scope([A])).violations).toBe(1)
+      expect(await scope([B])).toMatchObject({ violations: 0, unresolved: 0 })
+      // Two memberships name no home organization: the row cannot be judged, and says so.
+      expect(await scope([A, B])).toMatchObject({ violations: 0, unresolved: 1 })
+    })
+
+    it('counts a reference between two rows that both lack an organization as unresolved, once', async () => {
+      const found = await planted(checkOf('x:approval_attachments.instance_id'), async () => {
+        await seeder.insert('approval_instances', { id: 'h0-without-org', org_id: null })
+        await seeder.insert('approval_attachments', { instance_id: 'h0-without-org', org_id: null })
+      })
+      expect(found).toEqual({ violations: 0, dangling: 0, unresolved: 1, listed: 0 })
     })
 
     const jsonCases = HARD_RULE_SPEC.checks
@@ -698,6 +987,24 @@ suite('MO-H0 hard-rule scan', () => {
       await writer.query('ROLLBACK')
       // Both inserts without an organization are counted, the rolled-back one too; the one with it is not.
       expect((await readMissingOrgCounts(writer)).dingtalk_group_destinations).toBe(before + 2)
+    })
+
+    it('tells the writing connection which statement brought no organization, rolled back or not', async () => {
+      const seen: RecordedWrite[] = []
+      const restore = watchClients(write => seen.push(write))
+      const watched = new Client({ connectionString: scratchUrl })
+      try {
+        await watched.connect()
+        const insert = 'INSERT INTO dingtalk_group_destinations (id, org_id) VALUES ($1, $2)'
+        await watched.query('BEGIN')
+        await watched.query(insert, ['h0-traced', null])
+        await watched.query('ROLLBACK')
+        await watched.query(insert, ['h0-traced-with', SECOND_ORG])
+      } finally {
+        restore()
+        await watched.end()
+      }
+      expect(seen).toEqual([{ table: 'dingtalk_group_destinations', statement: 'INSERT INTO dingtalk_group_destinations (id, org_id) VALUES ($?, $?)' }])
     })
   })
 })

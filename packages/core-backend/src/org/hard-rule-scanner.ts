@@ -19,6 +19,7 @@
 import { HARD_RULE_SPEC as GENERATED_SPEC } from './hard-rule-spec-generated'
 import { KIND_TABLES, OBJECT_TABLES } from './hard-rule-kinds'
 import type { ScanCheck, ScanRetired, ScanSpec, ScanTableOrg, ScanTarget } from './hard-rule-types'
+import { CANCEL_ROUND_TEMPLATE_ID, CANCEL_ROUND_TEMPLATE_KEY } from '../db/seeds/approval-cancel-round-published-definition'
 import { HARD_RULE_EXTRA_CHECKS, vectorsOfCheck } from './hard-rule-vectors'
 import type { IsolationRulesQuery } from './isolation-rules'
 
@@ -36,6 +37,8 @@ export interface HardRuleReport extends HardRuleCounts {
   pending: Record<string, number>
   /** Checks that ran although some kind of object cannot be compared yet. */
   partial: number
+  /** Checks a time limit cut short, or that the total budget did not reach. */
+  incomplete: number
   /** True when every check ran in full and nothing is a violation, dangling or unresolved. */
   clean: boolean
   /** The checks with any count above zero. */
@@ -184,6 +187,25 @@ class Builder {
       ELSE ${through} END)`
   }
 
+  /**
+   * True for a row that is a verified built-in of the platform, or hangs under one: every organization shares it, so
+   * it has no organization to miss. Only the built-in identity counts (ADR v5 X.8 E5), never a label on the row.
+   */
+  shared(table: string, alias: string, depth = 0): string | null {
+    if (table === 'approval_templates') {
+      this.type(table, 'key')
+      return `COALESCE(${alias}.id::text = ${literal(CANCEL_ROUND_TEMPLATE_ID)} AND ${alias}.key = ${literal(CANCEL_ROUND_TEMPLATE_KEY)}, false)`
+    }
+    const spec: ScanTableOrg | undefined = this.spec.tables[table]
+    if (!spec || spec.via !== 'parent' || depth > 8) return null
+    const parent = this.next('b')
+    const inherited = this.shared(spec.parent, parent, depth + 1)
+    if (inherited === null) return null
+    const on = spec.on.map(([child, column]) =>
+      this.equals(parent, spec.parent, column ?? this.keyOf(spec.parent, child), `${alias}.${ident(child)}`, this.type(table, child)))
+    return `EXISTS (SELECT 1 FROM public.${ident(spec.parent)} ${parent} WHERE ${on.join(' AND ')} AND ${inherited})`
+  }
+
   private member(user: string, org: string | null): string {
     const m = this.next('m')
     const inOrg = org === null ? '' : ` AND ${m}.org_id = ${org}`
@@ -218,7 +240,8 @@ class Builder {
         const column = key ?? this.keyOf(table, 'id')
         const where = this.equals(alias, table, column, value, type)
         const org = this.org(table, alias)
-        branches.push(`SELECT ${org ?? 'NULL::text'} AS org, ${org === null} AS shared FROM public.${ident(table)} ${alias} WHERE ${where}`)
+        const builtIn = org === null ? 'true' : this.shared(table, alias) ?? 'false'
+        branches.push(`SELECT ${org ?? 'NULL::text'} AS org, ${builtIn} AS shared FROM public.${ident(table)} ${alias} WHERE ${where}`)
       } catch (error) {
         if (!(error instanceof Pending) || strict) throw error
         this.partial = true
@@ -277,14 +300,18 @@ class Builder {
       return this.equals(t, target.table, remote ?? this.keyOf(target.table, column), `${alias}.${ident(column)}`, type)
     })
     const org = this.org(target.table, t)
+    const builtIn = org === null ? 'true' : this.shared(target.table, t) ?? 'false'
     return {
-      lookup: `SELECT ${org ?? 'NULL::text'} AS org, ${org === null} AS shared FROM public.${ident(target.table)} ${t} WHERE ${on.join(' AND ')}`,
+      lookup: `SELECT ${org ?? 'NULL::text'} AS org, ${builtIn} AS shared FROM public.${ident(target.table)} ${t} WHERE ${on.join(' AND ')}`,
       present: present.join(' AND '),
     }
   }
 
-  private reference(table: string, column: string, alias: string, rowOrg: string | null, target: ScanTarget): string {
+  private reference(table: string, column: string, alias: string, ownOrg: string | null, target: ScanTarget): string {
     const source = `public.${ident(table)} ${alias}`
+    // A deployment-global row with an anchor belongs, in effect, to that person's home organization.
+    const anchor = ownOrg === null ? this.spec.anchors[table] : undefined
+    const rowOrg = anchor && anchor !== column ? this.homeOf(`${alias}.${ident(anchor)}`) : ownOrg
     const siblings = rowOrg === null ? this.siblings(table, alias) : null
     if (target.kind === 'table') {
       const many = this.values(table, column, alias)
@@ -294,7 +321,9 @@ class Builder {
         return this.countObjects(source + many.from, rowOrg, `(${many.value})::text <> ''`, lookup, siblings)
       }
       const found = this.tableLookup(table, alias, target)
-      return this.countObjects(source, rowOrg, found.present, found.lookup, siblings)
+      // The references a built-in row holds among its own kind have nothing to compare.
+      const builtIn = rowOrg === null ? null : this.shared(table, alias)
+      return this.countObjects(source, rowOrg, builtIn ? `${found.present} AND NOT ${builtIn}` : found.present, found.lookup, siblings)
     }
     const many = this.values(table, column, alias)
     const present = `${many.value} IS NOT NULL AND (${many.value})::text <> ''`
@@ -392,7 +421,7 @@ class Builder {
       try {
         const lookup = this.lookup([{ table: 'platform_member_groups' }], `(${many.value})::text`, 'text', true)
         const grouped = `${present.join(' AND ')} AND ${alias}.${ident(check.when.column)} = ${literal(check.group.value)}`
-        parts.push(this.countObjects(source + many.from, rowOrg, grouped, lookup, siblings))
+        parts.push(this.countObjects(source + many.from, rowOrg, ended ? `${grouped} AND NOT ${ended}` : grouped, lookup, siblings))
       } catch (error) {
         if (!(error instanceof Pending)) throw error
         this.partial = true
@@ -445,7 +474,8 @@ class Builder {
     rowOrg = this.org(check.table, alias)
     // Every (value, kind) the paths find, one per row and value.
     const found = check.paths.map(([path, kind]) =>
-      `SELECT j #>> '{}' AS v, ${literal(kind)} AS kind FROM jsonb_path_query(${column}, ${literal(`lax ${path}`)}) AS j WHERE jsonb_typeof(j) = 'string'`)
+      // `silent`: a row of an unexpected shape (a `keyvalue()` over a null or a scalar) finds nothing instead of failing.
+      `SELECT j #>> '{}' AS v, ${literal(kind)} AS kind FROM jsonb_path_query(${column}, ${literal(`lax ${path}`)}, '{}'::jsonb, true) AS j WHERE jsonb_typeof(j) = 'string'`)
     // A value two paths find is counted once, under the more telling kind: a typed path over `any`, a live capability
     // over a signature, anything over `anyHistory`.
     const values = `public.${ident(check.table)} ${alias}
@@ -549,6 +579,7 @@ function sum(parts: string[]): string {
 export type HardRuleCheckRun =
   | { state: 'ran'; partial: boolean; counts: HardRuleCounts }
   | { state: 'pending'; slice: string; missing: string }
+  | { state: 'incomplete' }
 
 /** The query of one check against this schema, or the slice that has yet to add what it reads. */
 export function buildHardRuleCheck(spec: ScanSpec, catalog: ScanCatalog, check: ScanCheck): Built | { pending: string; missing: string } {
@@ -572,15 +603,23 @@ export async function runHardRuleCheck(query: IsolationRulesQuery, spec: ScanSpe
   }
 }
 
-/** Every check, counted. Run inside one read-only snapshot so the counts agree with each other. */
-export async function readHardRuleScan(query: IsolationRulesQuery, spec: ScanSpec = HARD_RULE_SPEC): Promise<HardRuleReport> {
+/**
+ * Every check, counted. Run inside one read-only snapshot so the counts agree with each other; `execute` lets the
+ * runner (hard-rule-scan-run.ts) bound each check.
+ */
+export async function readHardRuleScan(
+  query: IsolationRulesQuery,
+  spec: ScanSpec = HARD_RULE_SPEC,
+  execute: (check: ScanCheck, catalog: ScanCatalog) => Promise<HardRuleCheckRun> = (check, catalog) => runHardRuleCheck(query, spec, catalog, check),
+): Promise<HardRuleReport> {
   const catalog = await readScanCatalog(query)
   const report: HardRuleReport = {
-    checks: spec.checks.length, ran: 0, pending: {}, partial: 0, clean: false,
+    checks: spec.checks.length, ran: 0, pending: {}, partial: 0, incomplete: 0, clean: false,
     violations: 0, dangling: 0, unresolved: 0, listed: 0, findings: [],
   }
   for (const check of spec.checks) {
-    const run = await runHardRuleCheck(query, spec, catalog, check)
+    const run = await execute(check, catalog)
+    if (run.state === 'incomplete') { report.incomplete += 1; continue }
     if (run.state === 'pending') {
       report.pending[run.slice] = (report.pending[run.slice] ?? 0) + 1
       continue
@@ -596,7 +635,7 @@ export async function readHardRuleScan(query: IsolationRulesQuery, spec: ScanSpe
       report.findings.push({ id: check.id, owner: check.owner, vectors: vectorsOfCheck(check.id), violations, dangling, unresolved, listed })
     }
   }
-  report.clean = report.ran === report.checks && report.partial === 0
+  report.clean = report.ran === report.checks && report.partial === 0 && report.incomplete === 0
     && report.violations === 0 && report.dangling === 0 && report.unresolved === 0
   return report
 }

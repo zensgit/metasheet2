@@ -89,22 +89,31 @@ function overrideTarget(column: string, target: ScanTarget): ScanTarget {
 /** A `refs` path as written in the manifest and a scan path, in one comparable form. */
 export function normalizedPath(value: string): string {
   return value
+    // a jsonpath filter (parentheses nest), then the prose note after a `refs` path
+    .replace(/ \? \((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)/g, '')
     .replace(/ \([^)]*\)$/, '')
-    .replace(/ \? \(@\.[^)]*\)/g, '')
     .replace(/\.keyvalue\(\)\.key$/, '.*')
     .replace(/<[^>]*>/g, '*')
     .trim()
 }
 
-/** True when `scan` reads the values a `refs` entry names. */
-function covers(scan: string, ref: string): boolean {
-  const s = normalizedPath(scan)
-  const r = normalizedPath(ref)
-  if (s === r || s === '$.**') return true
-  if (s.endsWith('.**')) return r.startsWith(s.slice(0, -2))
-  // a wildcard step matches one named step
-  const pattern = new RegExp(`^${s.replace(/[.$[\]()]/g, '\\$&').replace(/\*(?!\\\])/g, '[^.\\[\\]]+')}(\\[\\*\\])?$`)
-  return pattern.test(r)
+/** `.name`, `.*`, `.**` and `[*]` steps of a normalized path. */
+const stepsOf = (value: string): string[] => value.slice(1).match(/\.\*\*|\.\*|\.[^.[\]]+|\[[^\]]*\]/g) ?? []
+
+/**
+ * True when `scan` yields the values a `refs` entry names. A path that stops at an array yields the array, which the
+ * scan does not read as an id: `$.x` does not cover `$.x[*]`.
+ */
+export function covers(scan: string, ref: string): boolean {
+  const s = stepsOf(normalizedPath(scan))
+  const r = stepsOf(normalizedPath(ref))
+  for (let i = 0; i < s.length; i += 1) {
+    if (s[i] === '.**') return true
+    const step = r[i]
+    if (step === undefined) return false
+    if (s[i] === '.*' ? !step.startsWith('.') : s[i] !== step) return false
+  }
+  return s.length === r.length
 }
 
 /** Paths of `refs` rows that no scan path reads and no `skip` explains. */

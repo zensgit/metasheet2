@@ -684,3 +684,17 @@ export function scopedTableRegistrations(root: string, overrides: Overrides = {}
   }
   return out
 }
+
+/**
+ * Tables a database function inserts into, read from its body (`pg_proc.prosrc`): a migration's trigger functions keep
+ * writing long after the migration ran, and the source scan above leaves migrations out. `?` stands for a target the
+ * body builds at run time (`EXECUTE format('INSERT INTO %I ...')`). Comments are stripped first.
+ */
+export function functionInsertTargets(body: string): string[] {
+  const code = body.replace(/--[^\n]*/g, ' ').replace(/\/\*[\s\S]*?\*\//g, ' ')
+  const targets = [...code.matchAll(/\binsert\s+into\s+((?:"?[a-z_][a-z0-9_]*"?\s*\.\s*)?(?:%[isI]|"?[a-z_][a-z0-9_]*"?))/gi)]
+    .map(match => match[1].replace(/["\s]/g, '').replace(/^public\./i, '').toLowerCase())
+    .map(name => (name.includes('%') ? '?' : name))
+  return [...new Set(targets)].sort()
+}
+

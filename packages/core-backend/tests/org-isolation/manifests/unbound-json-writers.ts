@@ -164,3 +164,19 @@ export const UNBOUND_REASONS: Readonly<Record<string, string>> = {
   'user_external_identities.profile': 'applyDirectoryAccountBindInTransaction: 251 lines, over 200.',
   'workflow_hub_team_views.state': '<module>: an anonymous 55-line route handler in routes/workflow-designer.ts, no declaration to bind.',
 }
+
+// The plan lets a write stay unbound only once the row's owner slice has accepted the reason. None has started, so none
+// has: 'pending' until that slice accepts the rows (or binds them). The seal slice (MO-S3) must find none pending.
+export const UNBOUND_OWNER_ACCEPTANCE: Readonly<Record<string, 'pending' | `accepted: ${string}`>> = {
+  'MO-G2a': 'pending',
+  'MO-H1': 'pending',
+  'MO-H12': 'pending',
+  'MO-H13': 'pending',
+  'MO-H2': 'pending',
+  'MO-H4': 'pending',
+  'MO-H5': 'pending',
+  'MO-H6a': 'pending',
+  'MO-H7a': 'pending',
+  'MO-H8c': 'pending',
+  'existing': 'pending',
+}

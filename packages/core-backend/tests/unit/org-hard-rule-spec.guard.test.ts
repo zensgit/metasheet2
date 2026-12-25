@@ -9,7 +9,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { HARD_RULE_SPEC } from '../../src/org/hard-rule-spec-generated'
-import { buildHardRuleSpec, renderHardRuleSpec, SPEC_FILE, SPEC_INPUTS, type SpecInputs } from '../org-isolation/generate-hard-rule-spec'
+import { buildHardRuleSpec, covers, renderHardRuleSpec, SPEC_FILE, SPEC_INPUTS, type SpecInputs } from '../org-isolation/generate-hard-rule-spec'
 import { PERSISTED_REFERENCES } from '../org-isolation/manifests/persisted-references'
 import { REFERENCE_COLUMNS } from '../org-isolation/manifests/reference-columns'
 
@@ -32,10 +32,30 @@ describe('MO-H0 hard-rule scan specification', () => {
     for (const [item, why] of Object.entries(HARD_RULE_SPEC.nothingToCompare)) expect(why.length, item).toBeGreaterThan(10)
   })
 
+  /** A statement, or a call, that could change something or send something. */
+  const WRITES = new RegExp([
+    'INSERT\\s+INTO', 'UPDATE\\s+(?:ONLY\\s+)?[\\w."$]+(?:\\s+(?:AS\\s+)?\\w+)?\\s+SET', 'DELETE\\s+FROM', 'MERGE\\s+INTO',
+    'COPY\\s+[\\w."(]+[^;\\n]*\\s(?:FROM|TO)\\s', 'TRUNCATE\\s', 'ALTER\\s+TABLE', 'DROP\\s+\\w+', 'CREATE\\s+\\w+',
+    'FOR\\s+UPDATE', 'FOR\\s+SHARE', 'insertInto\\s*\\(', 'updateTable\\s*\\(', 'deleteFrom\\s*\\(', '\\bfetch\\s*\\(',
+  ].join('|'), 'i')
+
+  it('recognizes each way of writing or sending', () => {
+    for (const sample of [
+      'INSERT INTO users (id) VALUES (1)', 'UPDATE users SET name = 1', 'UPDATE users u SET name = 1', 'update "users" as u set name = 1',
+      'UPDATE ONLY public.users SET name = 1', 'DELETE FROM users', 'MERGE INTO users USING other ON true', 'COPY users FROM STDIN',
+      'COPY (SELECT 1) TO STDOUT', 'TRUNCATE users', 'SELECT 1 FOR UPDATE', "db.deleteFrom('users')", "db.insertInto('users')",
+      "db.updateTable('users')", "await fetch('https://example.invalid')",
+    ]) expect(WRITES.test(sample), sample).toBe(true)
+    for (const sample of ['SELECT count(*) FROM users', 'SAVEPOINT hard_rule_check', 'SET LOCAL jit = off', 'ROLLBACK TO SAVEPOINT x']) {
+      expect(WRITES.test(sample), sample).toBe(false)
+    }
+  })
+
   it('only reads: no statement in the scan modules writes', () => {
-    for (const file of ['hard-rule-kinds.ts', 'hard-rule-scanner.ts', 'hard-rule-spec-generated.ts', 'hard-rule-vectors.ts']) {
+    const files = ['hard-rule-kinds.ts', 'hard-rule-scan-run.ts', 'hard-rule-scanner.ts', 'hard-rule-spec-generated.ts', 'hard-rule-vectors.ts']
+    for (const file of files) {
       const source = fs.readFileSync(path.resolve(__dirname, '../../src/org', file), 'utf8')
-      expect(source.match(/\b(INSERT\s+INTO|UPDATE\s+[\w."]+\s+SET|DELETE\s+FROM|TRUNCATE|ALTER\s+TABLE|DROP\s+\w+|CREATE\s+\w+|FOR\s+UPDATE|FOR\s+SHARE)\b/i), file).toBeNull()
+      expect(source.match(WRITES), file).toBeNull()
     }
   })
 
@@ -66,5 +86,20 @@ describe('MO-H0 hard-rule scan specification', () => {
   it('turns red for typed paths of a row the manifest no longer scans', () => {
     const planted: SpecInputs = { ...SPEC_INPUTS, jsonPaths: { ...SPEC_INPUTS.jsonPaths, 'tasks.gone': { paths: [['$.id', 'task']] } } }
     expect(() => buildHardRuleSpec(planted)).toThrow(/rows the manifest no longer scans: tasks\.gone/)
+  })
+
+  it('does not take a path that stops at an array for one that reads its elements', () => {
+    expect(covers('$.ids', '$.ids[*]')).toBe(false)
+    expect(covers('$.*', '$.<attachment-field>[*]')).toBe(false)
+    expect(covers('$.*[*].*', '$.<detail-field>[*].<user-subfield>[*]')).toBe(false)
+    expect(covers('$.ids[*]', '$.ids[*]')).toBe(true)
+    expect(covers('$.**', '$.<detail-field>[*].<user-subfield>')).toBe(true)
+    expect(covers('$.nodes[*].config ? (!(exists(@.assigneeType)) || @.assigneeType != "role").assigneeIds[*]', '$.nodes[*].config.assigneeIds[*]')).toBe(true)
+  })
+
+  it('does not compare a field of an approval form with the multitable fields', () => {
+    const ids = HARD_RULE_SPEC.checks.map(check => check.id)
+    expect(ids).not.toContain('x:approval_attachments.field_id')
+    expect(ids).not.toContain('x:approval_form_field_revisions.field_id')
   })
 })

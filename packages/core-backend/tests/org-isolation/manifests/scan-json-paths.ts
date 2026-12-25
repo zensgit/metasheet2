@@ -27,7 +27,8 @@ export type JsonScanDecl =
   | { none: string }
 
 const approvalGraph: ReadonlyArray<readonly [string, JsonKind]> = [
-  ['$.nodes[*].config.assigneeIds[*]', 'user'],
+  // ApprovalAssigneeType is 'user' | 'role': a role node's assigneeIds are role ids of the global catalog.
+  ['$.nodes[*].config ? (!(exists(@.assigneeType)) || @.assigneeType != "role").assigneeIds[*]', 'user'],
   ['$.nodes[*].config.assigneeSources[*].userIds[*]', 'user'],
   ['$.nodes[*].config.assigneeSources[*].groupIds[*]', 'group'],
   ['$.nodes[*].config.assigneeSources[*].scope.userIds[*]', 'user'],
@@ -55,16 +56,16 @@ const automationConfig = (root: string): ReadonlyArray<readonly [string, JsonKin
   [`${root}.targetSheetId`, 'sheet'], [`${root}.targetBaseId`, 'base'], [`${root}.targetRecordId`, 'record'],
   [`${root}.sheetId`, 'sheet'], [`${root}.userIds[*]`, 'user'], [`${root}.memberGroupIds[*]`, 'group'],
   [`${root}.destinationId`, 'destination'], [`${root}.destinationIds[*]`, 'destination'],
-  [`${root}.templateId`, 'template'], [`${root}.recordLinkFieldId`, 'field'],
-  // RunIntegrationJobConfig's pipeline job (automation-actions.ts); the row's `refs` do not name it yet.
-  [`${root}.job.pipelineId`, 'pipeline'],
+  [`${root}.templateId`, 'template'],
+  // RunIntegrationJobConfig's pipeline job and the write-back's target fields (automation-actions.ts).
+  [`${root}.job.pipelineId`, 'pipeline'], [`${root}.mappings[*].targetFieldId`, 'field'],
   [`${root}.sourceTemplateVersionId`, 'templateVersion'], [`${root}.binding.principalId`, 'user'],
   [`${root}.binding.tenantId`, 'org'], [`${root}.operation.configId`, 'readSourceConfig'],
   [`${root}.connection.systemId`, 'externalSystem'],
 ]
 
 const triggerEvent: ReadonlyArray<readonly [string, JsonKind]> = [
-  ['$.sheetId', 'sheet'], ['$.recordId', 'record'], ['$.actorId', 'actor'], ['$.data.*', 'anyHistory'],
+  ['$.sheetId', 'sheet'], ['$.recordId', 'record'], ['$.actorId', 'actor'], ['$.data.**', 'anyHistory'],
   ['$.approval.instanceId', 'instance'], ['$.approval.templateId', 'template'], ['$.task.assigneeUserId', 'actor'],
   ['$.requester.id', 'actor'],
 ]
@@ -79,6 +80,7 @@ const elearningLocal = 'ids local to the question revision, private table or att
 const attendance = 'an attendance request, owned by the attendance isolation plan'
 const plmLists = 'ids of the legacy PLM workbench presets and views, closed in strict mode (MO-H13)'
 const retypeRevision = 'a revision of the same sheet (retype history)'
+const formField = 'a field of the approval form itself, not a row'
 const sealedEnvelope = 'tokens, digests, budgets and a role id of the global catalog; no row id'
 const workspaceHandle = 'a workspace handle inside the tenant, always paired with it; not a row'
 
@@ -92,10 +94,11 @@ export const SCAN_JSON_PATHS: Readonly<Record<string, JsonScanDecl>> = {
     '$.previousAssignmentId': 'an assignment of the same instance',
   } },
   'approval_comments.mentions': { paths: [['$[*]', 'user']] },
-  'approval_form_drafts.data': { paths: [['$.*', 'any'], ['$.*[*].*', 'any']] },
-  'approval_form_field_revisions.after_value': { paths: [['$', 'anyHistory'], ['$[*]', 'anyHistory']] },
-  'approval_form_field_revisions.before_value': { paths: [['$', 'anyHistory'], ['$[*]', 'anyHistory']] },
-  'approval_instances.form_snapshot': { paths: [['$.*', 'anyHistory'], ['$.*[*].*', 'anyHistory'], ['$.orgId', 'org'], ['$.userId', 'actor']] },
+  // Form values sit at any depth (a multi-person or attachment field is an array, a detail field rows of objects).
+  'approval_form_drafts.data': { paths: [['$.**', 'any']] },
+  'approval_form_field_revisions.after_value': { paths: [['$.**', 'anyHistory']] },
+  'approval_form_field_revisions.before_value': { paths: [['$.**', 'anyHistory']] },
+  'approval_instances.form_snapshot': { paths: [['$.**', 'anyHistory'], ['$.orgId', 'org'], ['$.userId', 'actor']] },
   'approval_instances.metadata': { paths: [
     ['$.designatedFallbackEligibility.userIds[*]', 'user'], ['$.ticketId', 'record'], ['$.multitableBatchGroupId', 'any'],
     ['$.stockPreparationHandoffId', 'any'], ['$.stockPreparationFlowId', 'any'], ['$.projectId', 'projectHandle'],
@@ -132,7 +135,7 @@ export const SCAN_JSON_PATHS: Readonly<Record<string, JsonScanDecl>> = {
   'approval_template_versions.approval_graph': { paths: approvalGraph, skip: approvalGraphSkips },
   'approval_template_versions.form_schema': { paths: [
     ['$.fields[*].props.baseId', 'base'], ['$.fields[*].props.sheetId', 'sheet'],
-    ['$.fields[*].defaultValue', 'any'], ['$.fields[*].columns[*].defaultValue', 'any'],
+    ['$.fields[*].defaultValue.**', 'any'], ['$.fields[*].columns[*].defaultValue.**', 'any'],
   ] },
   'approval_templates.visibility_scope': { paths: [['$.ids[*]', 'any']] },
   'audit_logs.action_details': { open: 'anyHistory' },
@@ -142,13 +145,16 @@ export const SCAN_JSON_PATHS: Readonly<Record<string, JsonScanDecl>> = {
   'authorization_operation_receipts.receipt': { paths: [
     ['$.targetUserId', 'actor'], ['$.action.templateId', 'scopeTemplate'], ['$.impact.scopeCleanup[*].id', 'any'],
   ] },
-  'automation_rules.action_config': { paths: automationConfig('$'), skip: { '$.operation.workspaceId': workspaceHandle } },
+  'automation_rules.action_config': {
+    paths: automationConfig('$'),
+    skip: { '$.operation.workspaceId': workspaceHandle, '$.recordLinkFieldId': formField },
+  },
   'automation_rules.actions': { paths: [
     ...automationConfig('$[*].config'),
     ['$[*].config.resultWriteback.targetBaseId', 'base'], ['$[*].config.resultWriteback.targetSheetId', 'sheet'],
     ['$[*].config.resultWriteback.targetRecordId', 'record'], ['$[*].config.publicFormViewId', 'view'],
     ['$[*].config.internalViewId', 'view'], ['$[*].config.branches[*].actions[*].config.**', 'any'],
-  ], skip: { '$[*].config.operation.workspaceId': workspaceHandle } },
+  ], skip: { '$[*].config.operation.workspaceId': workspaceHandle, '$[*].config.recordLinkFieldId': formField } },
   'automation_rules.conditions': { paths: [['$[*].value', 'any'], ['$.**.value', 'any'], ['$.**.value[*]', 'any']] },
   'automation_rules.trigger_config': { paths: [
     ['$.fieldId', 'field'], ['$.templateId', 'template'], ['$.job.pipelineId', 'pipeline'],
@@ -255,19 +261,19 @@ export const SCAN_JSON_PATHS: Readonly<Record<string, JsonScanDecl>> = {
   'meta_config_revisions.before': { open: 'anyHistory' },
   'meta_field_retype_conversions.source_property': { paths: fieldProperty },
   'meta_field_retype_conversions.target_property': { paths: fieldProperty },
-  'meta_field_value_tombstones.value': { paths: [['$[*]', 'anyHistory'], ['$.v', 'anyHistory'], ['$.post', 'anyHistory']] },
+  'meta_field_value_tombstones.value': { paths: [['$.**', 'anyHistory']] },
   'meta_fields.property': { paths: fieldProperty },
-  'meta_history_baselines.data': { paths: [['$.*[*]', 'anyHistory'], ['$.*', 'anyHistory']] },
+  'meta_history_baselines.data': { paths: [['$.**', 'anyHistory']] },
   'meta_multitable_custom_templates.definition': { paths: installedBatchWorkflow('$.sheets[*]') },
   'meta_multitable_template_installs.response': { paths: [
     ['$.data.base.id', 'base'], ['$.data.sheets[*].id', 'sheet'], ['$.data.sheets[*].baseId', 'base'],
     ['$.data.fields[*].id', 'field'], ['$.data.fields[*].sheetId', 'sheet'], ['$.data.views[*].id', 'view'],
     ['$.data.views[*].sheetId', 'sheet'], ...installedBatchWorkflow('$.data.template.sheets[*]'),
   ] },
-  'meta_record_revisions.patch': { paths: [['$.*[*]', 'anyHistory'], ['$.*', 'anyHistory']] },
-  'meta_record_revisions.snapshot': { paths: [['$.*[*]', 'anyHistory'], ['$.*', 'anyHistory']] },
-  'meta_records.data': { paths: [['$.*[*]', 'any'], ['$.*', 'any']] },
-  'meta_records_trash.data': { paths: [['$.*[*]', 'anyHistory'], ['$.*', 'anyHistory']] },
+  'meta_record_revisions.patch': { paths: [['$.**', 'anyHistory']] },
+  'meta_record_revisions.snapshot': { paths: [['$.**', 'anyHistory']] },
+  'meta_records.data': { paths: [['$.**', 'any']] },
+  'meta_records_trash.data': { paths: [['$.**', 'anyHistory']] },
   'meta_recovery_archive_derived_effects.link_invalidations': { paths: [
     ['$[*].sheetId', 'sheet'], ['$[*].fieldIds[*]', 'field'], ['$[*].recordIds[*]', 'record'],
   ] },
@@ -304,14 +310,14 @@ export const SCAN_JSON_PATHS: Readonly<Record<string, JsonScanDecl>> = {
     ['$.handlerResults.definitionId', 'publishedDefinition'], ['$.fields[*].id', 'field'],
     ['$.workflow.groupFieldIds[*]', 'field'], ['$.workflow.ownerFieldId', 'field'], ['$.handlerResults.byNode.*[*].id', 'field'],
   ] },
-  'multitable_batch_push_groups.group_values': { paths: [['$[*]', 'any'], ['$[*][*]', 'any']] },
+  'multitable_batch_push_groups.group_values': { paths: [['$.**', 'any']] },
   'multitable_batch_push_groups.handler_results': { paths: [
     ['$.definitionId', 'publishedDefinition'], ['$.byNode.*[*].id', 'field'], ['$.posts[*].userId', 'user'], ['$.posts[*].fields[*].id', 'field'],
   ] },
   'multitable_batch_push_groups.owner_ids': { paths: [['$[*]', 'user']] },
   'multitable_batch_push_groups.records': { paths: [['$[*].id', 'record']] },
   'multitable_batch_push_groups.request': { paths: [
-    ['$.templateId', 'template'], ['$.definitionId', 'publishedDefinition'], ['$.formData.*', 'any'], ['$.formData.*[*].*', 'any'],
+    ['$.templateId', 'template'], ['$.definitionId', 'publishedDefinition'], ['$.formData.**', 'any'],
   ] },
   'multitable_batch_push_groups.result_fields': { paths: [['$[*].id', 'field']] },
   'multitable_batch_pushes.group_field_ids': { paths: [['$[*]', 'field']] },
@@ -331,23 +337,25 @@ export const SCAN_JSON_PATHS: Readonly<Record<string, JsonScanDecl>> = {
     ['$.xFieldId', 'field'], ['$.yFieldId', 'field'], ['$.colorFieldId', 'field'], ['$.sizeFieldId', 'field'],
   ] },
   'multitable_dashboards.panels': { paths: [['$[*].chartId', 'chart'], ['$[*].metricConfig.valueFieldId', 'field'], ['$[*].filterConfig.fieldId', 'field']] },
-  'multitable_record_approval_submissions.record_snapshot': { paths: [['$.*[*]', 'anyHistory'], ['$.*', 'anyHistory']] },
-  'multitable_webhook_deliveries.payload': { paths: [['$.sheetId', 'sheet'], ['$.recordId', 'record'], ['$.actorId', 'actor'], ['$.data.*', 'anyHistory']] },
+  'multitable_record_approval_submissions.record_snapshot': { paths: [['$.**', 'anyHistory']] },
+  'multitable_webhook_deliveries.payload': { paths: [['$.sheetId', 'sheet'], ['$.recordId', 'record'], ['$.actorId', 'actor'], ['$.data.**', 'anyHistory']] },
   'oapi_write_audit.detail': { paths: [['$.commentId', 'comment']] },
   'operation_audit_logs.meta': { paths: [
     ['$.sheetId', 'sheet'], ['$.baseId', 'base'], ['$.sourceSheetId', 'sheet'], ['$.targetSheetId', 'sheet'], ['$.targetBaseId', 'base'],
-    ['$.fieldId', 'field'], ['$.templateId', 'template'], ['$.recordLinkFieldId', 'field'], ['$.formFieldIds[*]', 'field'],
+    ['$.fieldId', 'field'], ['$.templateId', 'template'], ['$.sourceTemplateVersionId', 'templateVersion'],
     ['$.targetFieldIds[*]', 'field'], ['$.subjectId', 'actor'], ['$.grantId', 'historyGrant'],
     ['$.redelivery.org_id', 'org'], ['$.tenantId', 'org'], ['$.ownerUserId', 'actor'],
   ], skip: {
+    '$.recordLinkFieldId': formField, '$.formFieldIds[*]': formField,
     '$.convertRevisionId': retypeRevision, '$.undoRevisionId': retypeRevision,
     '$.requestedIds[*]': plmLists, '$.processedIds[*]': plmLists, '$.skippedIds[*]': plmLists,
   } },
   'operation_audit_logs.metadata': { paths: [
     ['$.sheetId', 'sheet'], ['$.baseId', 'base'], ['$.sourceSheetId', 'sheet'], ['$.targetSheetId', 'sheet'], ['$.targetBaseId', 'base'],
-    ['$.fieldId', 'field'], ['$.templateId', 'template'], ['$.recordLinkFieldId', 'field'], ['$.formFieldIds[*]', 'field'],
+    ['$.fieldId', 'field'], ['$.templateId', 'template'], ['$.sourceTemplateVersionId', 'templateVersion'],
     ['$.targetFieldIds[*]', 'field'], ['$.subjectId', 'actor'], ['$.grantId', 'historyGrant'],
   ], skip: {
+    '$.recordLinkFieldId': formField, '$.formFieldIds[*]': formField,
     '$.convertRevisionId': retypeRevision, '$.undoRevisionId': retypeRevision,
   } },
   'platform_app_instances.config_json': { open: 'any' },
@@ -357,7 +365,7 @@ export const SCAN_JSON_PATHS: Readonly<Record<string, JsonScanDecl>> = {
   'provider_org_transfer_decisions.proposed_target': { open: 'anyHistory' },
   'stock_prep_row_handoff_events.changes': { paths: [['$.before.keyvalue().key', 'field'], ['$.after.keyvalue().key', 'field']] },
   'stock_prep_row_handoff_flows.config': { paths: [['$.templateId', 'template']] },
-  'stock_prep_row_handoff_flows.form_data': { paths: [['$.*', 'any']] },
+  'stock_prep_row_handoff_flows.form_data': { paths: [['$.**', 'any']] },
   'stock_prep_row_handoffs.completion_cc': { paths: [['$.templateId', 'template']] },
   'stock_prep_row_handoffs.steps': { paths: [['$[*].handlerUserIds[*]', 'user']] },
   'task_events.payload': { paths: [['$.listId', 'taskList'], ['$.targetUserId', 'actor'], ['$.fromGroupId', 'taskGroup'], ['$.toGroupId', 'taskGroup']] },
