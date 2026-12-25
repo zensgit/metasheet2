@@ -601,6 +601,44 @@ function testKeepMultipleRowsCleanToCollisionHolds() {
   assert.equal(resolution.heldReasonCounts.clean_to_collision_requires_review, 1)
 }
 
+function testKeptRowsAreNotGoneWhileTheirGroupIsHeldAgain() {
+  const duplicateKey = 'DUP-KEPT-APART'
+  const duplicateA = row({ idempotencyKey: duplicateKey, componentSourceId: 'PART-DUP-A', parentSourceId: 'PARENT-A', pathTokens: ['ROOT', 'PARENT-A', 'PART-DUP'] })
+  const duplicateB = row({ ...duplicateA, componentSourceId: 'PART-DUP-B', parentSourceId: 'PARENT-B', pathTokens: ['ROOT', 'PARENT-B', 'PART-DUP'] })
+  const gone = row({ componentSourceId: 'PART-GONE', pathTokens: ['PART-GONE'] })
+  const pull = (extra) => planStockPreparationConflicts({
+    expandedRows: [duplicateA, duplicateB],
+    runId: 'run-kept-apart',
+    plannedAt: '2026-06-07T09:00:00.000Z',
+    ...extra,
+  })
+  const keep = duplicatePolicyReviewFor(duplicateKey, 'keep_multiple_rows', 'run_only')
+  const written = byDecision(pull({ existingRows: [], duplicatePolicyReview: keep }), DECISIONS.ADD).map((entry) => entry.record)
+  assert.equal(written.length, 2)
+
+  // The answer was bound to the earlier rows, so the group is asked about again. Its rows are still in PLM.
+  const held = pull({ existingRows: [...written, gone] })
+  assert.equal(held.counts.manual_confirm, 1)
+  assert.deepEqual(byDecision(held, DECISIONS.INACTIVE).map((entry) => entry.idempotencyKey), [gone.idempotencyKey], 'only the row that really left PLM')
+
+  // Nor do they hand their entries to a new row of the same part, as a row that left PLM does.
+  const elsewhere = row({ componentSourceId: 'PART-DUP-A', parentSourceId: 'PARENT-C', pathTokens: ['ROOT', 'PARENT-C', 'PART-DUP'] })
+  const carrying = pull({
+    expandedRows: [duplicateA, duplicateB, elsewhere],
+    existingRows: written.map((entry) => ({ ...entry, notes: 'filled in by a person' })),
+    carryPolicy: { carryKey: 'component_source_id' },
+  })
+  assert.equal(carrying.summary.carry.counts.noCarry, 1)
+  assert.equal(carrying.summary.carry.counts.carryViaConfirm, 0)
+
+  const keptAgain = pull({ existingRows: [...written, gone], duplicatePolicyReview: keep })
+  assert.equal(keptAgain.counts.skip, 2)
+  assert.equal(keptAgain.counts.inactive, 1)
+
+  const corrected = pull({ expandedRows: [duplicateA], existingRows: written })
+  assert.equal(corrected.counts.inactive, 2, 'once PLM has one row again, the two kept ones are gone')
+}
+
 function testKeepMultipleRowsWithoutStableDiscriminatorHolds() {
   const duplicateKey = 'DUP-NO-STABLE-DISCRIMINATOR'
   const duplicateA = row({ idempotencyKey: duplicateKey, componentSourceId: 'PART-DUP', pathTokens: ['PART-DUP'] })
@@ -1913,6 +1951,7 @@ function main() {
   testKeepMultipleRowsResolvesSurgically()
   testDuplicateResolutionEvidenceValuesFree()
   testKeepMultipleRowsCleanToCollisionHolds()
+  testKeptRowsAreNotGoneWhileTheirGroupIsHeldAgain()
   testKeepMultipleRowsWithoutStableDiscriminatorHolds()
   testSourceCorrectionRequiredHoldsWithExplicitReason()
   testUnimplementedDuplicatePoliciesRemainHeldAsUnsupported()

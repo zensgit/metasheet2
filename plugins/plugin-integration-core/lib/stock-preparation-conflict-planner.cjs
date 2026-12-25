@@ -1761,12 +1761,17 @@ function planOnce(input, continuationInput, changePlanAuthorization) {
       })
     : null
 
+  // An existing row the missing-from-PLM sweep leaves alone. The last case: a row written for a group that somebody kept
+  // apart (「几条都留着」) has the group's key plus a suffix. While that group is held again, its rows are still in PLM.
+  const staysInPlan = (key) => expanded.keyed.has(key) || resolvedExpanded.keyed.has(key)
+    || duplicateExistingKeys.has(key) || duplicateExpandedKeys.has(baseIdempotencyKeyOf(key))
+
   // W4 carry: the pool of carry SOURCES is exactly the prior-batch rows this
   // plan's missing-from-PLM sweep treats as inactive — the already-inactive ones
   // (SKIP already_inactive below) as they stand, and the ones the sweep is ABOUT
   // to mark, annotated active:false so planCarry's precondition reads the state
-  // the plan itself establishes. The membership condition mirrors the sweep's
-  // own, byte for byte. Built only under opt-in — a no-config plan never touches
+  // the plan itself establishes. The membership condition is the sweep's own
+  // (`staysInPlan`). Built only under opt-in — a no-config plan never touches
   // this path.
   let carrySources = null
   let carryStats = null
@@ -1778,7 +1783,7 @@ function planOnce(input, continuationInput, changePlanAuthorization) {
       holdsByConflictType: {},
     }
     for (const [key, rows] of existing.keyed.entries()) {
-      if (expanded.keyed.has(key) || resolvedExpanded.keyed.has(key) || duplicateExistingKeys.has(key)) continue
+      if (staysInPlan(key)) continue
       // Step 4: a row a continuation protects (or a suspended candidate's old row) is NOT swept, so it
       // is not a predecessor either (design §6.2, third consumer).
       if (governed && (governed.continuedRefFor(key) || governed.candidateProtectHoldFor(key))) continue
@@ -1929,7 +1934,7 @@ function planOnce(input, continuationInput, changePlanAuthorization) {
   }
 
   for (const [key, rows] of existing.keyed.entries()) {
-    if (expanded.keyed.has(key) || resolvedExpanded.keyed.has(key) || duplicateExistingKeys.has(key)) continue
+    if (staysInPlan(key)) continue
     if (governed) {
       // Step 4, design §6.2 consumer 2 (the sweep), placed BEFORE `already_inactive`: an inactive old
       // row under a continuation is a verification failure (old_record_inactive), not a silent skip.
