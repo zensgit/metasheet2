@@ -1,5 +1,5 @@
 ﻿MetaSheet R91 Windows 离线安装包 · 宜搭默认打开
-冻结提交 ae97b1b10071a8c374e60e1f96561fbf8ec04a63
+冻结提交 eb3d202668f89f06582cdef1ba9d126c3a3d6849
 
 重要：本版在新装和升级时都会打开七项宜搭开关，包括原来关闭的项。打开后可以配置、测试连接和人工推送。每次推送都要由负责人确认，安装和启动不会触发推送。三张正式表单各自第一次真实推送前，须由负责人逐张确认。站点自己在自动化规则里配置的 webhook 和通知与这七项开关无关，服务启动后照原设置运行。
 
@@ -22,7 +22,7 @@
 
 将外包和同名 .sha256 放在同一目录，先与发布页上的校验值核对，再在该目录打开 Windows PowerShell 5.1，执行下面一行。显示 True 才能继续。
 
-(Get-FileHash .\MetaSheet-R91-Windows-Offline-ae97b1b100.zip).Hash -eq (Get-Content .\MetaSheet-R91-Windows-Offline-ae97b1b100.zip.sha256).Split(' ')[0]
+(Get-FileHash .\MetaSheet-R91-Windows-Offline-eb3d202668.zip).Hash -eq (Get-Content .\MetaSheet-R91-Windows-Offline-eb3d202668.zip.sha256).Split(' ')[0]
 
 只解压外包到全新的短目录，例如 C:\R91，确认里面直接有 START-HERE.txt。每个解压目录只用于升级一个站点，副本和正式站要分别解压。不要解压内层应用 ZIP，不要覆盖安装目录。解压目录和站点目录不能相互包含。
 
@@ -66,3 +66,15 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\ms89\scripts\ops\atte
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Register-YidaOwner.ps1 -RootDir C:\ms89 -EnvFile C:\ms89\docker\app.env -Login owner@example.com
 
 还没有登记时，核对显示的姓名、登录名和数据库，确认数据库已有备份，再整行复制执行它最后显示的命令。看到“已登记的宜搭负责人”才算完成，不用重启服务。
+
+八、批量推送宜搭时遇到问题
+
+推送前，先在「推送与配置」里打开要用的目标，点「测试连接并读取表单字段」，确认能连上宜搭。这一步不会写入宜搭，两次测试之间请隔 5 秒以上。
+
+推送时，如果有一行没有得到成功应答，页面会先停下后面可能遇到同样问题的行。停下的行没有发送，授权不受影响。请先点出问题的那一行的“核对记录”，再按显示的结果处理：
+
+- “明确失败”：这一行没有发送到宜搭。先确认连接已恢复，再在授权到期前（最长 15 分钟）重试，只能重试一次，重试前不要修改这一行。到期后，这一行不能再推送到同一个目标，需要在宜搭里人工录入。
+- “结果未知”或“结果待核实”：先到宜搭核对这一行是否已经新增，不要重发。
+- “记录中未见投递”：这一行没有发送。撤销原授权后，重新预览并授权即可。
+
+处理期间不要打开「推送记录」或改动所选的行和目标，否则停下的行要先撤销授权，再重新预览。处理好以后，再点“发送已授权项”继续。后面的行如果授权已经过期，重新预览并授权即可。
