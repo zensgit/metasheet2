@@ -17,6 +17,7 @@ export type JsonKind =
   | 'taskList' | 'taskGroup' | 'exportJob' | 'exam' | 'question' | 'questionRevision' | 'changePlan'
   | 'refreshHold' | 'continuation' | 'scopeTemplate' | 'loginGrant' | 'identity' | 'evidence' | 'attachment'
   | 'file' | 'comment' | 'approvalComment' | 'chart' | 'historyGrant' | 'projectHandle'
+  | 'assignment' | 'assignmentMember' | 'courseVersion' | 'learningSession' | 'adminScope'
 
 /** `[path, kind]`; `none` and `open` are whole-row declarations. `skip` names a `refs` path (in normalized form) that
  *  is deliberately not compared, and why. */
@@ -75,6 +76,9 @@ const installedBatchWorkflow = (root: string): ReadonlyArray<readonly [string, J
 ]
 
 const elearningLocal = 'ids local to the question revision, private table or attempt that holds them'
+const attendance = 'an attendance request, owned by the attendance isolation plan'
+const plmLists = 'ids of the legacy PLM workbench presets and views, closed in strict mode (MO-H13)'
+const retypeRevision = 'a revision of the same sheet (retype history)'
 const sealedEnvelope = 'tokens, digests, budgets and a role id of the global catalog; no row id'
 const workspaceHandle = 'a workspace handle inside the tenant, always paired with it; not a row'
 
@@ -82,20 +86,25 @@ export const SCAN_JSON_PATHS: Readonly<Record<string, JsonScanDecl>> = {
   'admin_login_grant_command_receipts.result': { paths: [['$.grants[*].grantId', 'loginGrant'], ['$.grants[*].userId', 'actor']] },
   'approval_assignments.metadata': { paths: [
     ['$.resolvedFrom.groupId', 'group'], ['$.delegatedFrom', 'actor'], ['$.samePersonTransfer.from', 'actor'], ['$.addedBy', 'actor'],
-  ], skip: { '$.resolvedFrom.fieldId': 'a field of the instance\'s own form, not an object' } },
+    ['$.reassignedFrom', 'actor'],
+  ], skip: {
+    '$.resolvedFrom.fieldId': 'a field of the instance\'s own form, not an object',
+    '$.previousAssignmentId': 'an assignment of the same instance',
+  } },
   'approval_comments.mentions': { paths: [['$[*]', 'user']] },
   'approval_form_drafts.data': { paths: [['$.*', 'any'], ['$.*[*].*', 'any']] },
   'approval_form_field_revisions.after_value': { paths: [['$', 'anyHistory'], ['$[*]', 'anyHistory']] },
   'approval_form_field_revisions.before_value': { paths: [['$', 'anyHistory'], ['$[*]', 'anyHistory']] },
-  'approval_instances.form_snapshot': { paths: [['$.*', 'anyHistory'], ['$.*[*].*', 'anyHistory']] },
+  'approval_instances.form_snapshot': { paths: [['$.*', 'anyHistory'], ['$.*[*].*', 'anyHistory'], ['$.orgId', 'org'], ['$.userId', 'actor']] },
   'approval_instances.metadata': { paths: [
     ['$.designatedFallbackEligibility.userIds[*]', 'user'], ['$.ticketId', 'record'], ['$.multitableBatchGroupId', 'any'],
     ['$.stockPreparationHandoffId', 'any'], ['$.stockPreparationFlowId', 'any'], ['$.projectId', 'projectHandle'],
     ['$.orgId', 'org'], ['$.userId', 'actor'], ['$.approvalFlow.steps[*].approverUserIds[*]', 'user'],
+    ['$.cancelRoundDocumentId', 'instance'],
   ], skip: {
     '$.designatedFallbackEligibility.roleIds[*]': roleCatalog,
     '$.approvalFlow.steps[*].approverRoleIds[*]': roleCatalog,
-    '$.requestId': 'an attendance request, owned by the attendance isolation plan',
+    '$.requestId': attendance,
     '$.approvalFlow.id': 'an attendance approval flow, owned by the attendance isolation plan',
   } },
   'approval_instances.requester_snapshot': { paths: [
@@ -103,7 +112,10 @@ export const SCAN_JSON_PATHS: Readonly<Record<string, JsonScanDecl>> = {
     ['$.deptHeadChainIds[*]', 'actor'], ['$.delegations.*', 'actor'], ['$.requesterChoices.*[*]', 'actor'],
     ['$.groupMemberIds.keyvalue().key', 'group'], ['$.groupMemberIds.*[*]', 'actor'], ['$.fieldDerivedAssigneeIds.*[*]', 'actor'],
   ], skip: { '$.directoryRoles[*]': 'role names reported by the directory, not rows' } },
-  'approval_instances.subject_snapshot': { paths: [['$.templateId', 'template'], ['$.ticketId', 'record'], ['$.projectId', 'projectHandle']] },
+  'approval_instances.subject_snapshot': {
+    paths: [['$.templateId', 'template'], ['$.ticketId', 'record'], ['$.projectId', 'projectHandle'], ['$.orgId', 'org'], ['$.userId', 'actor']],
+    skip: { '$.requestId': attendance },
+  },
   'approval_metrics.node_breakdown': { paths: [['$[*].approverIds[*]', 'actor']] },
   'approval_published_definitions.runtime_graph': { paths: approvalGraph, skip: approvalGraphSkips },
   'approval_records.metadata': { paths: [
@@ -164,6 +176,10 @@ export const SCAN_JSON_PATHS: Readonly<Record<string, JsonScanDecl>> = {
     ['$.departmentBindings[*].local_department_id', 'any'], ['$.departmentBindings[*].remote_department_id', 'department'],
     ['$.memberships[*].directory_account_id', 'account'],
   ] },
+  'directory_integrations.config': {
+    paths: [['$.identityVerification.checkedBy', 'actor']],
+    skip: { '$.memberGroupDefaultRoleIds[*]': roleCatalog },
+  },
   'directory_sync_runs.meta': { paths: [['$.transferId', 'transfer']] },
   'directory_template_center_versions.snapshot': { open: 'any' },
   'directory_template_centers.import_history': { open: 'anyHistory' },
@@ -178,8 +194,17 @@ export const SCAN_JSON_PATHS: Readonly<Record<string, JsonScanDecl>> = {
     ['$.examId', 'exam'], ['$.questions[*].questionRevisionId', 'questionRevision'], ['$.questions[*].questionId', 'question'],
   ], skip: { '$.questions[*].options[*].id': elearningLocal } },
   'elearning_export_jobs.query_snapshot': { paths: [['$.departmentId', 'department']] },
-  'elearning_export_jobs.scope_snapshot': { paths: [['$.departmentId', 'department'], ['$.scopes[*].departmentId', 'department']] },
+  'elearning_export_jobs.scope_snapshot': { paths: [
+    ['$.departmentId', 'department'], ['$.scopes[*].departmentId', 'department'], ['$.scopes[*].scopeId', 'adminScope'],
+  ] },
+  'elearning_grading_records.details': {
+    paths: [['$.questions[*].questionRevisionId', 'questionRevision']],
+    skip: { '$.questions[*].selected[*]': elearningLocal },
+  },
   'elearning_jobs.payload': { paths: [['$.exportJobId', 'exportJob']] },
+  'elearning_notification_deliveries.payload': { paths: [
+    ['$.assignmentId', 'assignment'], ['$.assignmentMemberId', 'assignmentMember'], ['$.courseVersionId', 'courseVersion'],
+  ] },
   'elearning_practice_answers.selected_option_ids': { none: elearningLocal },
   'elearning_private_grade_rows.cells': { none: elearningLocal },
   'elearning_private_grade_tables.columns': { none: elearningLocal },
@@ -189,6 +214,7 @@ export const SCAN_JSON_PATHS: Readonly<Record<string, JsonScanDecl>> = {
     ['$[*] ? (@.subjectType == "department").subjectRef', 'department'],
     ['$[*] ? (@.subjectType == "user").subjectRef', 'user'],
   ] },
+  'elearning_watch_challenge_requests.result': { paths: [['$.sessionId', 'learningSession']] },
   'event_store.payload': { open: 'anyHistory' },
   'integration_dead_letters.source_payload': { open: 'anyHistory' },
   'integration_dead_letters.transformed_payload': { open: 'anyHistory' },
@@ -229,7 +255,7 @@ export const SCAN_JSON_PATHS: Readonly<Record<string, JsonScanDecl>> = {
   'meta_config_revisions.before': { open: 'anyHistory' },
   'meta_field_retype_conversions.source_property': { paths: fieldProperty },
   'meta_field_retype_conversions.target_property': { paths: fieldProperty },
-  'meta_field_value_tombstones.value': { paths: [['$[*]', 'anyHistory']] },
+  'meta_field_value_tombstones.value': { paths: [['$[*]', 'anyHistory'], ['$.v', 'anyHistory'], ['$.post', 'anyHistory']] },
   'meta_fields.property': { paths: fieldProperty },
   'meta_history_baselines.data': { paths: [['$.*[*]', 'anyHistory'], ['$.*', 'anyHistory']] },
   'meta_multitable_custom_templates.definition': { paths: installedBatchWorkflow('$.sheets[*]') },
@@ -312,12 +338,18 @@ export const SCAN_JSON_PATHS: Readonly<Record<string, JsonScanDecl>> = {
     ['$.sheetId', 'sheet'], ['$.baseId', 'base'], ['$.sourceSheetId', 'sheet'], ['$.targetSheetId', 'sheet'], ['$.targetBaseId', 'base'],
     ['$.fieldId', 'field'], ['$.templateId', 'template'], ['$.recordLinkFieldId', 'field'], ['$.formFieldIds[*]', 'field'],
     ['$.targetFieldIds[*]', 'field'], ['$.subjectId', 'actor'], ['$.grantId', 'historyGrant'],
-  ] },
+    ['$.redelivery.org_id', 'org'], ['$.tenantId', 'org'], ['$.ownerUserId', 'actor'],
+  ], skip: {
+    '$.convertRevisionId': retypeRevision, '$.undoRevisionId': retypeRevision,
+    '$.requestedIds[*]': plmLists, '$.processedIds[*]': plmLists, '$.skippedIds[*]': plmLists,
+  } },
   'operation_audit_logs.metadata': { paths: [
     ['$.sheetId', 'sheet'], ['$.baseId', 'base'], ['$.sourceSheetId', 'sheet'], ['$.targetSheetId', 'sheet'], ['$.targetBaseId', 'base'],
     ['$.fieldId', 'field'], ['$.templateId', 'template'], ['$.recordLinkFieldId', 'field'], ['$.formFieldIds[*]', 'field'],
     ['$.targetFieldIds[*]', 'field'], ['$.subjectId', 'actor'], ['$.grantId', 'historyGrant'],
-  ] },
+  ], skip: {
+    '$.convertRevisionId': retypeRevision, '$.undoRevisionId': retypeRevision,
+  } },
   'platform_app_instances.config_json': { open: 'any' },
   'platform_app_instances.metadata_json': { open: 'any' },
   'plugin_after_sales_template_installs.config_json': { open: 'any' },
