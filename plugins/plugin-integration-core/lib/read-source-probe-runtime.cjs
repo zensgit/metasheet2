@@ -203,7 +203,7 @@ function buildReadSourceProbeRequest(plan, inputs, system) {
     // Always bounded: without a limit the adapter falls back to its own 1000-row default. A declared key
     // column filters in BOTH modes — a caller who must supply a key never gets unfiltered rows back.
     // The names were picked from the source's own lists, so they are read exactly as spelled there.
-    const request = { object: sqlObjectName(plan, system), limit: plan.rowCap, options: { exactNames: true } }
+    const request = { object: sqlObjectName(plan, system), limit: plan.rowCap, exactNames: true }
     if (plan.keyField) request.filters = { [plan.keyField]: inputs.key }
     return request
   }

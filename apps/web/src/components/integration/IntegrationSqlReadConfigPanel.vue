@@ -264,9 +264,9 @@ const filteredObjects = computed(() => objects.value.filter((object) => (
 // A table can also be named by hand: the list covers one schema, can be cut short, and can fail to load.
 const unlistedObjects = computed(() => {
   const typed = objectSearch.value.trim()
-  // `sales.orders` is a name of its own although it is found inside `presales.orders`; `dbo.ord` is half of a listed one.
-  const complete = isUsableTypedName(typed)
-    && !objects.value.some((object) => object.name.toLocaleLowerCase().startsWith(typed.toLocaleLowerCase()))
+  // `sales.orders` is a name of its own although it is found inside `presales.orders`, and so is `Sales.orders` next
+  // to `sales.orders`; `dbo.ord` is half of a listed one.
+  const complete = isUsableTypedName(typed) && !objects.value.some((object) => object.name.startsWith(typed))
   const offered = matchingObjects.value.length === 0 || objectsTruncated.value || complete
   return [...new Set([offered ? typed : '', selectedObject.value])].filter((name) => (
     name && !objects.value.some((object) => object.name === name)

@@ -679,12 +679,12 @@ describe('MetaAutomationManager', () => {
     container.remove()
   })
 
-  it.each([['succeeds', false], ['fails', true]])('a rule opened again while its save is on its way waits for it: the save %s', async (_name, fails) => {
+  it.each([['succeeds', false], ['fails', true]])('a rule cannot be opened again until its save has ended: the save %s', async (_name, fails) => {
     useLocale().setLocale('zh-CN')
     vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as never)
     let releasePatch!: () => void
     const patchGate = new Promise<void>((resolve) => { releasePatch = resolve })
-    const { client, fetchFn } = mockClient(
+    const { client } = mockClient(
       [['rule_1', '旧名'], ['rule_2', '另一条']].map(([id, name]) => fakeRule({ id, name, actionType: 'lock_record', actionConfig: { locked: true } })),
       { patchGate, ...(fails ? { patchError: { status: 500, code: 'INTERNAL_ERROR', message: 'save failed' } } : {}) },
     )
@@ -692,46 +692,54 @@ describe('MetaAutomationManager', () => {
     await flushPromises()
     const save = () => container.querySelector('[data-action="save"]') as HTMLButtonElement
     const nameOf = () => container.querySelector('[data-field="name"]') as HTMLInputElement
-    const open = async (id: string) => {
-      ;(container.querySelector(`[data-automation-rule="${id}"] [data-automation-edit="true"]`) as HTMLButtonElement).click()
-      await flushPromises()
-    }
-    const leave = async () => {
-      ;([...container.querySelectorAll('.meta-rule-editor button')].find((entry) => entry.textContent?.trim() === '取消') as HTMLButtonElement).click()
-      await flushPromises()
-    }
-    await open('rule_1')
+    const edit = (id: string) => container.querySelector(`[data-automation-rule="${id}"] [data-automation-edit="true"]`) as HTMLButtonElement
+    edit('rule_1').click()
+    await flushPromises()
     nameOf().value = '新名'
     nameOf().dispatchEvent(new Event('input'))
     await flushPromises()
     expect(save().disabled).toBe(false)
     save().click()
     await flushPromises()
-    await leave()
-    await open('rule_2')
-    expect(save().textContent, 'another rule is not held up').not.toContain('正在保存')
-    await leave()
-    await open('rule_1')
-    expect(nameOf().value).toBe('旧名')
-    expect(save().disabled).toBe(true)
-    expect(save().textContent).toContain('正在保存')
-    save().click()
+    ;([...container.querySelectorAll('.meta-rule-editor button')].find((entry) => entry.textContent?.trim() === '取消') as HTMLButtonElement).click()
+    await flushPromises()
+    expect(container.querySelector('.meta-rule-editor')).toBeNull()
+    expect([edit('rule_1').disabled, edit('rule_1').textContent?.trim()]).toEqual([true, '正在保存...'])
+    expect([edit('rule_2').disabled, edit('rule_2').textContent?.trim()], 'another rule is not held up').toEqual([false, '编辑'])
     releasePatch()
     await flushPromises()
-    const names = fetchFn.mock.calls.filter((call) => (call[1] as RequestInit | undefined)?.method === 'PATCH')
-      .map((call) => (JSON.parse(String((call[1] as RequestInit).body)) as { name: string }).name)
-    expect(names, 'the version from before the save is never sent').toEqual(['新名'])
-    if (fails) {
-      expect(container.querySelector('[data-field="saveError"]')?.textContent).toContain('save failed')
-      expect(save().disabled).toBe(false)
-    } else {
-      expect(container.querySelector('.meta-rule-editor')).toBeNull()
-      await open('rule_1')
-      expect(nameOf().value).toBe('新名')
-    }
-    expect(document.querySelector('.el-message')).toBeNull()
+    expect(document.querySelector('.el-message')?.textContent ?? '').toBe(fails ? '规则「新名」没有存下来。save failed' : '')
+    ElMessage.closeAll()
+    expect([edit('rule_1').disabled, edit('rule_1').textContent?.trim()]).toEqual([false, '编辑'])
+    edit('rule_1').click()
+    await flushPromises()
+    expect(nameOf().value, 'what the server has now').toBe(fails ? '旧名' : '新名')
+    expect(container.querySelector('[data-field="saveError"]')).toBeNull()
     app.unmount()
     container.remove()
+  })
+
+  it('a save that fails after the page was left names the rule', async () => {
+    useLocale().setLocale('zh-CN')
+    let releaseCreate!: () => void
+    const createGate = new Promise<void>((resolve) => { releaseCreate = resolve })
+    const { client } = mockClient([], { createGate, failCreateOnce: true })
+    const { container, app } = mount({ visible: true, sheetId: 'sheet_1', fields, views, client })
+    await flushPromises()
+    ;(container.querySelector('[data-automation-new-rule="advanced"]') as HTMLButtonElement).click()
+    await flushPromises()
+    const name = container.querySelector('[data-field="name"]') as HTMLInputElement
+    name.value = '离开时还在存'
+    name.dispatchEvent(new Event('input'))
+    await flushPromises()
+    ;(container.querySelector('[data-action="save"]') as HTMLButtonElement).click()
+    await flushPromises()
+    app.unmount()
+    container.remove()
+    releaseCreate()
+    await flushPromises()
+    expect(document.querySelector('.el-message')?.textContent).toContain('规则「离开时还在存」没有存下来。')
+    ElMessage.closeAll()
   })
 
   it('ignores a second save while the first is still saving, and can save again after a failure', async () => {

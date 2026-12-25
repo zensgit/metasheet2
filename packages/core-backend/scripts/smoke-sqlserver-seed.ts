@@ -3,7 +3,8 @@
 // Creates `smoke_db.dbo.smoke_probe` (a tiny, isolated DB so the smoke's schema introspection stays
 // clean and fast) so `smoke:sqlserver` can exercise tableExists / getTableInfo and BOTH select
 // branches (TOP + OFFSET/FETCH) against a real engine — not only connect/SELECT. `smoke_shown` holds one row of the
-// column types whose value a driver changes on the way; the smoke compares it with what the server itself shows.
+// column types whose value a driver changes on the way; the smoke compares it with what the server itself shows. Its
+// other rows share the code or the number of that one, so a lookup that drops either condition finds too much.
 //
 // It uses the `mssql` driver DIRECTLY for the DDL/DML: the production MSSQLAdapter is read-only by
 // design, so seeding does not go through it. Env-gated exactly like the smoke (skips with no target),
@@ -83,9 +84,10 @@ async function main(): Promise<void> {
         ' code CHAR(10), ncode NCHAR(10), title NVARCHAR(50), ratio REAL, amount DECIMAL(28,10), long_id BIGINT, flag BIT);' +
         " INSERT INTO smoke_db.dbo.smoke_shown VALUES (1, '2026-12-25', '16:30:05.250'," +
         " '2026-12-25T16:30:05', '2026-12-25T16:30:05.120', '2026-12-25T16:30:00', '2026-12-25T16:30:05+08:00'," +
-        " 'A-1', N'物料', N'文字', 2.3, 476751016.37, 9007199254740993, 1);"
+        " 'A-1', N'物料', N'文字', 2.3, 476751016.37, 9007199254740993, 1);" +
+        " INSERT INTO smoke_db.dbo.smoke_shown (id, code) VALUES (2, 'A-1'), (3, 'B-1');"
     )
-    console.log('[ok] seeded smoke_db.dbo.smoke_probe (5 rows) and smoke_shown (1 row)')
+    console.log('[ok] seeded smoke_db.dbo.smoke_probe (5 rows) and smoke_shown (3 rows)')
   } finally {
     await pool.close()
   }

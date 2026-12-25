@@ -869,7 +869,7 @@
             {{ ruleTestRunStates[rule.id].message }}
           </div>
           <div class="meta-automation__card-actions">
-            <el-button data-automation-edit="true" @click="openRuleEditor(rule)">{{ l('manager.edit') }}</el-button>
+            <el-button data-automation-edit="true" :disabled="isRuleBeingSaved(rule.id)" @click="openRuleEditor(rule)">{{ l(isRuleBeingSaved(rule.id) ? 'editor.saving' : 'manager.edit') }}</el-button>
             <el-button data-automation-logs="true" @click="openLogViewer(rule)">{{ l('manager.viewLogs') }}</el-button>
             <el-button data-automation-flow-view-open="true" @click="openFlowView(rule)">{{ l('manager.viewFlow') }}</el-button>
             <el-button
@@ -1942,11 +1942,17 @@ const showRuleEditor = ref(false)
 const editingRule = ref<AutomationRule | null>(null)
 // The editor drawer covers this panel's own error line, so a refused save is handed to the editor to show.
 const ruleEditorSaveError = ref<string | null>(null)
-// Which opening of the editor is on screen. A save that ends after its editor was left must not touch the next one.
+// Which opening of the editor is on screen; 0 when none is. A save that ends after its editor was left must not touch the next one.
 const ruleEditorOpening = ref(0)
 let ruleEditorOpenings = 0
 // The saves still on their way: the opening each came from, and its rule (null: a new one).
 const ruleEditorSaves = ref<Array<{ opening: number; ruleId: string | null }>>([])
+onBeforeUnmount(() => { ruleEditorOpening.value = 0 })
+
+/** Its editor would start from the version before that save, and saving again would undo the change. */
+function isRuleBeingSaved(ruleId: string): boolean {
+  return ruleEditorSaves.value.some((save) => save.ruleId === ruleId)
+}
 const showLogViewer = ref(false)
 const logViewerRuleId = ref('')
 const showGroupDeliveryViewer = ref(false)
@@ -1972,16 +1978,14 @@ function openRuleEditor(rule?: AutomationRule) {
   editingRuleId.value = rule?.id ?? null
   ruleEditorSeed.value = null
   ruleEditorSaveError.value = null
-  // A rule opened again while it is still being saved goes back to the opening that waits for that save. What the
-  // editor has now is the version from before it, and saving that would undo the change.
-  const pending = rule ? ruleEditorSaves.value.find((save) => save.ruleId === rule.id) : undefined
-  ruleEditorOpening.value = pending?.opening ?? ++ruleEditorOpenings
+  ruleEditorOpening.value = ++ruleEditorOpenings
   showRuleEditor.value = true
   showForm.value = false
 }
 
 function closeRuleEditor() {
   showRuleEditor.value = false
+  ruleEditorOpening.value = 0
   // The refusal was about the draft that is now gone; the list behind it has nothing wrong.
   if (ruleEditorSaveError.value !== null) error.value = null
   ruleEditorSeed.value = null
@@ -2064,6 +2068,7 @@ async function onRuleEditorSave(payload: Partial<AutomationRule>, meta?: { dingt
     }
     if (ruleEditorOpening.value === opening) {
       showRuleEditor.value = false
+      ruleEditorOpening.value = 0
       editingRule.value = null
       ruleEditorSeed.value = null
     }
@@ -2071,7 +2076,7 @@ async function onRuleEditorSave(payload: Partial<AutomationRule>, meta?: { dingt
   } catch {
     // error ref is set by composable (readable copy for a refused webhook target included)
     if (ruleEditorOpening.value === opening) ruleEditorSaveError.value = error.value
-    // Another rule's editor is on screen: it covers this panel's error line, and its own save clears that line.
+    // The editor was left. The panel's error line names no rule, and another rule's editor may cover it.
     else ElMessage({ type: 'error', message: automationLeftSaveFailedMessage(payload.name, error.value, isZh.value), duration: 8000, showClose: true })
   } finally {
     ruleEditorSaves.value = ruleEditorSaves.value.filter((save) => save.opening !== opening)

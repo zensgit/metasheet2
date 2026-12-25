@@ -131,7 +131,8 @@ node "$root\scripts\ops\data-source-upgrade-precheck.mjs"; "返回码：$LASTEXI
 ```sql
 SELECT s.id, s.name, s.kind, s.status, u.email AS owner
 FROM integration_external_systems s
-LEFT JOIN users u ON u.id = (s.config ->> 'dataSourceOwnerId')
+LEFT JOIN data_sources d ON d.id = COALESCE(s.connection_id, s.config ->> 'dataSourceId')
+LEFT JOIN users u ON u.id = COALESCE(s.config ->> 'dataSourceOwnerId', d.owner_id)
 WHERE s.id = '<编号>';
 ```
 
@@ -232,7 +233,7 @@ Select-String -LiteralPath $envFile -Pattern '^\s*ENABLE_SCHEDULER_LEADER_LOCK\s
    ```powershell
    function Set-Switch($Name, $Value) {
      $bytes = [Text.Encoding]::GetEncoding(28591)
-     $text = $bytes.GetString([IO.File]::ReadAllBytes($envFile)) -replace "(?m)^[ \t]*$Name[ \t]*=.*(\n|\z)"
+     $text = $bytes.GetString([IO.File]::ReadAllBytes($envFile)) -replace "(?m)(^|(?<=\A\xEF\xBB\xBF))[ \t]*$Name[ \t]*=.*(\n|\z)"
      if ($text -and -not $text.EndsWith("`n")) { $text += "`r`n" }
      [IO.File]::WriteAllBytes($envFile, $bytes.GetBytes("$text$Name=$Value`r`n"))
    }

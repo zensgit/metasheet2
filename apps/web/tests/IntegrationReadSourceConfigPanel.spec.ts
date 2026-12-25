@@ -772,6 +772,40 @@ describe('IntegrationReadSourceConfigPanel', () => {
     expect(root.querySelector('[data-testid="rsc-retire-cfg_1"]')).not.toBeNull()
   })
 
+  it('an older list that arrives late does not replace the newer one', async () => {
+    const status: Record<string, string> = { cfg_1: 'draft', cfg_2: 'draft' }
+    const rows = () => Object.keys(status).map((id) => ({ id, systemId: 'sys_1', object: id, mode: 'single_record', version: 1, status: status[id], contentKey: id }))
+    let releaseOld!: () => void
+    const held = new Promise<void>((resolve) => { releaseOld = resolve })
+    let holdNextList = false
+    apiFetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        if (url.includes('cfg_1')) {
+          holdNextList = true
+          return errorResponse(409, 'READ_SOURCE_CONFIG_CONFLICT', 'raw conflict prose')
+        }
+        status.cfg_2 = 'approved'
+        return jsonResponse(null)
+      }
+      if (!url.startsWith('/api/integration/read-source-configs')) return jsonResponse(null)
+      const answer = jsonResponse(rows())
+      if (holdNextList) {
+        holdNextList = false
+        await held
+      }
+      return answer
+    })
+    const root = mountPanel()
+    await flushUi()
+    q<HTMLButtonElement>(root, 'rsc-approve-cfg_1').click()
+    await flushUi()
+    q<HTMLButtonElement>(root, 'rsc-approve-cfg_2').click()
+    await waitUntil(() => root.querySelector('[data-testid="rsc-retire-cfg_2"]') !== null, 'the second read is approved')
+    releaseOld()
+    await waitUntil(() => root.querySelector('[data-testid="rsc-list-error"]') !== null, 'the refusal of the first appears')
+    expect(root.querySelector('[data-testid="rsc-approve-cfg_2"]')).toBeNull()
+  })
+
   it('switching the external system clears stale probe evidence and save state', async () => {
     apiFetchMock.mockImplementation(async (url: string) => {
       if (url.startsWith('/api/integration/read-source-configs')) return jsonResponse([])

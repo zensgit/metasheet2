@@ -133,6 +133,10 @@ async function main() {
       offset: 5,
       where: { FileCode: 'P-001', active: true, optional: null },
     })
+    // The approved reads ask for the names as spelled. The options of a stored pipeline cannot.
+    await a.read({ object: 'public.Items', limit: 25, options: { exactNames: true } })
+    await a.read({ object: 'public.Items', limit: 25, exactNames: true })
+    assert.deepEqual(f.calls.select.slice(1).map((call) => call.options), [{ limit: 25, offset: 0 }, { limit: 25, offset: 0, exactNames: true }])
   }
 
   // 4c. Filters are equality-only primitives. Structured operators/arrays remain out of scope for

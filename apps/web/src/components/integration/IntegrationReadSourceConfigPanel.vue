@@ -533,15 +533,19 @@ function coarseErrorMessage(error: unknown): string {
   return '读取源接口请求失败'
 }
 
+let refreshes = 0
 async function refresh(): Promise<void> {
+  const mine = ++refreshes
   loading.value = true
   listError.value = ''
   try {
-    configs.value = await listReadSourceConfigs(props.scope)
+    const rows = await listReadSourceConfigs(props.scope)
+    // A later refresh has been asked for: this answer may be from before the change that asked for it.
+    if (mine === refreshes) configs.value = rows
   } catch (error) {
-    listError.value = coarseErrorMessage(error)
+    if (mine === refreshes) listError.value = coarseErrorMessage(error)
   } finally {
-    loading.value = false
+    if (mine === refreshes) loading.value = false
   }
 }
 

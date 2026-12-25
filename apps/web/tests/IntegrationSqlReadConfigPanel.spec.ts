@@ -672,8 +672,12 @@ describe('IntegrationSqlReadConfigPanel', () => {
     setInput(complete.root, 'sql-object-search', 'other.orders')
     await flushUi()
     expect(optionValues(complete.root)).toEqual(['', 'other.orders'])
-    // Found inside a listed name, and still a name of its own; the start of a listed one is not.
-    for (const [typed, offered] of [['ory.stock', ['', 'ory.stock', 'inventory.stock']], ['INVENTORY.st', ['', 'inventory.stock']]] as const) {
+    // Found inside a listed name, or spelled in other capitals, it is still a name of its own; the start of a listed one is not.
+    for (const [typed, offered] of [
+      ['ory.stock', ['', 'ory.stock', 'inventory.stock']],
+      ['Inventory.stock', ['', 'Inventory.stock', 'inventory.stock']],
+      ['inventory.st', ['', 'inventory.stock']],
+    ] as const) {
       setInput(complete.root, 'sql-object-search', typed)
       await flushUi()
       expect(optionValues(complete.root)).toEqual(offered)
