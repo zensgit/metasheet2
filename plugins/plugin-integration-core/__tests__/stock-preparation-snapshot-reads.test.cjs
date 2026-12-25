@@ -1290,12 +1290,21 @@ async function main() {
       assert.deepEqual([kindsOf(details), details.reviewItems], [changed.map(code => [code, ['contentChanged']]), []])
     }
   })
-  await run('a line that is held for its number still lists its certain changes, and one that is held for its parent none', async () => {
+  await run('a held part lists the certain changes of the part itself, and none of its quantity or its place', async () => {
     const parts = { ...bom, weld: [null, '焊接组件', 'Q235'], again: [null, '焊接组件', 'Q235'], pin: ['J2601-07', '销', '45'], plain: [null, '垫片', 'Q235'] }
     const below = await compareBom('main', parts, [['main', 'weld', 1], ['weld', 'pin', 4]],
-      'main', { ...parts, pin: ['J2601-07', '销', '60', 'B'] }, [['main', 'again', 1], ['again', 'pin', 40]])
-    assert.deepEqual([brief(below), held(below)], [[],
-      [['焊接组件', '焊接组件', null, 'code_missing', 1, 1], ['J2601-07', '销', null, 'parent_unclear', 1, 1]]])
+      'main', { ...parts, pin: ['J2601-07', '销 6x30', '60', 'B'] }, [['main', 'again', 1], ['again', 'pin', 40]])
+    assert.deepEqual([brief(below), held(below)], [[['J2601-07', null, null, ['specChanged', 'versionChanged', 'materialChanged']]],
+      [['焊接组件', '焊接组件', null, 'code_missing', 1, 1], ['J2601-07', '销', '6x30', 'parent_unclear', 1, 1]]])
+    const [row] = below.rows
+    assert.deepEqual([row.beforeUnit, row.afterUnit, row.beforeSpecification, row.afterSpecification, row.fields], [null, null, null, '6x30',
+      [{ field: 'sourceVersion', before: 'A', after: 'B' }, { field: 'material', before: '45', after: '60' }]])
+    // The same for an unnumbered part below an assembly that may be another one, and for a part that is unchanged itself.
+    const unnumbered = await compareBom('main', parts, [['main', 'weld', 1], ['weld', 'plain', 4], ['weld', 'pin', 1]],
+      'main', { ...parts, plain: [null, '调整垫片', 'Q345'] }, [['main', 'again', 1], ['again', 'plain', 9], ['again', 'pin', 2]])
+    assert.deepEqual([brief(unnumbered), unnumbered.rows[0].fields, new Set(held(unnumbered))], [[['调整垫片', null, null, ['materialChanged', 'nameChanged']]],
+      [{ field: 'componentName', before: '垫片', after: '调整垫片' }, { field: 'material', before: 'Q235', after: 'Q345' }],
+      new Set([['焊接组件', '焊接组件', null, 'code_missing', 1, 1], ['调整垫片', '调整垫片', null, 'code_missing', 1, 1], ['J2601-07', '销', null, 'parent_unclear', 1, 1]])])
     const numbered = await compareBom('main', parts, [...frame, ['one', 'plain', 3]],
       'main', { ...parts, plain: ['J2601-08', '垫片', 'Q235'] }, [...frame, ['one', 'plain', 30]])
     assert.deepEqual([brief(numbered), held(numbered)], [[['J2601-08', 3, 30, ['increased']]], [['J2601-08', '垫片', null, 'code_missing', 1, 1]]])

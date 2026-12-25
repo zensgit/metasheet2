@@ -144,6 +144,10 @@ async function receivedSide(version, relations, { parts, ids, versions, uses }) 
   return { batch, lines, places: new Map(lines.map(entry => [entry.place, entry])), routes: new Set(['[]', ...lines.map(entry => entry.route)]) }
 }
 
+// A held line lists only the changes in the record of its own part. Every other line here has a unit.
+const isOwnRow = row => row !== undefined && row.beforeUnit === null && row.afterUnit === null
+const ownOnly = changes => new Set([...changes].filter(kind => ['versionChanged', 'specChanged', 'nameChanged', 'materialChanged'].includes(kind)))
+
 // What the archive holds about two lines that are one line for the generator, wherever they are.
 function expectedChanges({ line: b, id: was }, { line: a, id: is }) {
   const changes = new Set()
@@ -271,15 +275,19 @@ async function checkCompareCase(seed) {
     for (const now of is) {
       const row = rowOf(now)
       const then = stayed(now) ? before.places.get(now.place) : null
-      // The only line of one PLM part in both batches is a certain pair, so its changes cannot only be held, unless
-      // nobody can tell whether it is still below the same assembly.
+      if (isOwnRow(row) && String([...ownOnly(row.changes)]) !== String(row.changes)) problem('held line lists more than its own changes', subject)
+      // The only line of one PLM part in both batches is a certain pair, so its changes are listed. Only those of the part
+      // itself are where nobody can tell whether it is still below the same assembly.
       const only = [was, is].map(entries => entries.filter(entry => entry.id === now.id))
-      const isOnlyHeld = !row && items.some(({ reason }) => ['parent_unclear', 'code_missing'].includes(reason))
-      const certain = only.every(entries => entries.length === 1) && !(isOnlyHeld && maybeOneParent(only[0][0], now)) ? only[0][0] : null
+      const certain = only.every(entries => entries.length === 1) ? only[0][0] : null
+      const isHeld = certain && (!row || isOwnRow(row)) && maybeOneParent(certain, now)
+        && items.some(({ reason }) => ['parent_unclear', 'code_missing'].includes(reason))
       if (certain) {
-        const [expected, shown] = [expectedChanges(certain, now), new Set(row?.changes)]
+        const [expected, shown] = [expectedChanges(certain, now), new Set(row?.changes)].map(kinds => isHeld ? ownOnly(kinds) : kinds)
         // A certain change of level is shown by the line, or by the line above it that brought it there.
-        if (certain.line.bomLevel !== now.line.bomLevel) {
+        if (isHeld) {
+          if (has(now, 'levelChanged')) problem('false level', subject)
+        } else if (certain.line.bomLevel !== now.line.bomLevel) {
           let shows = now
           while (shows && !has(shows, 'added') && !rowOf(shows)?.fields.some(({ field }) => field === 'bomLevel')) shows = after.places.get(shows.above)
           if (!shows) problem('hidden level', subject)
@@ -293,11 +301,14 @@ async function checkCompareCase(seed) {
         const whole = [rowOf(then), row].filter(Boolean)
         if (bom.redrawn(now.part) && whole.length && whole.every(({ changes }) => ['removed', 'added'].includes(String(changes)))) continue
         if (rowOf(then)) problem('unchanged place is removed', subject)
-        if (!row) missing += expected.size > 0
-        else if (!same(new Set(row.changes), expected)) problem(`listed ${row.changes} not ${[...expected]}`, subject)
+        if (!row || isOwnRow(row)) missing += expected.size > 0
+        if (!row) continue
+        if (isOwnRow(row)) {
+          if (!same(new Set(row.changes), ownOnly(expected))) problem(`held line lists ${row.changes} not ${[...ownOnly(expected)]}`, subject)
+        } else if (!same(new Set(row.changes), expected)) problem(`listed ${row.changes} not ${[...expected]}`, subject)
         else if (row.beforeQuantity !== then.line.totalQuantity || row.afterQuantity !== now.line.totalQuantity) problem('quantity', subject)
       // A new place below a parent that stayed is never covered by the row of the parent.
-      } else if (!row) missing += placeStayed(now.above)
+      } else if (!row || isOwnRow(row)) missing += placeStayed(now.above)
       // A line moved only when the previous batch had the part below another parent.
       else if (has(now, 'positionChanged') && !was.some(line => !stayed(line) && line.part === now.part && otherParent(line, now))) problem('false move', subject)
     }

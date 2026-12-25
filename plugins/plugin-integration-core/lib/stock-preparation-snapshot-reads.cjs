@@ -1124,6 +1124,14 @@ function groupOpenLines(open, placesOf) {
   })
 }
 
+// The archived fields: kind of change, name in the answer, and column. Those of the part itself are the same wherever it is.
+const LINE_FIELDS = [['versionChanged', 'sourceVersion', 'childVersion'],
+  ['parentChanged', 'parentCode', 'parentDrawingNo'], ['parentChanged', 'parentVersion', 'parentVersion'],
+  ['specChanged', 'specification', 'spec'], ['nameChanged', 'componentName', 'childName'], ['materialChanged', 'material', 'material'],
+  ['parentChanged', 'parentName', 'parentName'], ['levelChanged', 'bomLevel', 'bomLevel', toNumber],
+  ['perLevelChanged', 'perLevelQuantity', 'designQty', toNumber], ['statusChanged', 'lineStatus', 'lineStatus']]
+const PART_KINDS = ['versionChanged', 'specChanged', 'nameChanged', 'materialChanged']
+
 // Every archived business field, compared line by line. Anything unclear stays a review item that names the material and
 // never says which line is which. Position keys, PLM part ids and fingerprints are compared here but never projected.
 function collectSnapshotChangeDetails(trees) {
@@ -1133,10 +1141,11 @@ function collectSnapshotChangeDetails(trees) {
   const seen = new Set()
   const review = new Map()
   const skip = field => { notCompared[field] = (notCompared[field] ?? 0) + 1 }
-  function add(before, after, changes, fields = []) {
+  function add(before, after, changes, fields = [], isHeld = false) {
     const { line, code, name } = after ?? before
     const [prior, current] = [before?.line, after?.line]
-    const [beforeQuantity, afterQuantity] = totalsOf(before, after)
+    const [beforeQuantity, afterQuantity] = isHeld ? [null, null] : totalsOf(before, after)
+    const [beforeUnit, afterUnit] = [prior, current].map(own => isHeld ? null : optionalString(own?.designUnit))
     if (seen.has(line.snapshotLineId)) diffBatchAmbiguous('current', 'ambiguous_lines')
     seen.add(line.snapshotLineId)
     // A whole line has no other side. Its stored content tells it apart from parts with the same number.
@@ -1148,7 +1157,7 @@ function collectSnapshotChangeDetails(trees) {
     for (const change of changes) counts[change]++
     rows.push({
       snapshotLineId: line.snapshotLineId, componentCode: code, componentName: name,
-      beforeUnit: optionalString(prior?.designUnit), afterUnit: optionalString(current?.designUnit), beforeQuantity, afterQuantity,
+      beforeUnit, afterUnit, beforeQuantity, afterQuantity,
       beforeSpecification: optionalString(prior?.spec), afterSpecification: optionalString(current?.spec),
       changes, fields,
     })
@@ -1170,6 +1179,15 @@ function collectSnapshotChangeDetails(trees) {
         review.set(key, item)
       }
     }
+  }
+  // One PLM part has one record in each batch. So the changes in it are certain where the quantity and the place are not.
+  // Such a row has no quantity and no unit, and says nothing about them.
+  function compareHeld(before, after) {
+    const own = LINE_FIELDS.filter(([kind]) => PART_KINDS.includes(kind))
+      .map(([kind, field, key]) => ({ kind, field, before: optionalString(before.line[key]), after: optionalString(after.line[key]) }))
+      .filter(change => change.before !== change.after)
+    const fields = own.filter(({ field }) => field !== 'specification').map(({ kind, ...change }) => change)
+    if (own.length) add(before, after, SNAPSHOT_CHANGE_DETAIL_KINDS.filter(kind => own.some(change => change.kind === kind)), fields, true)
   }
   // `moved` is null for a line without a number that is certainly below another parent. A person confirms such a move.
   function compare(before, after, moved) {
@@ -1195,12 +1213,7 @@ function collectSnapshotChangeDetails(trees) {
     const samePosition = before.position === after.position
     // Both receipts prove that every archived line equals what was mapped from PLM at intake, and these
     // columns are older than receipts. An empty one means that PLM gave no value.
-    for (const [kind, field, key, read] of [['versionChanged', 'sourceVersion', 'childVersion', optionalString],
-      ['parentChanged', 'parentCode', 'parentDrawingNo', optionalString], ['parentChanged', 'parentVersion', 'parentVersion', optionalString],
-      ['specChanged', 'specification', 'spec', optionalString],
-      ['nameChanged', 'componentName', 'childName', optionalString], ['materialChanged', 'material', 'material', optionalString],
-      ['parentChanged', 'parentName', 'parentName', optionalString], ['levelChanged', 'bomLevel', 'bomLevel', toNumber],
-      ['perLevelChanged', 'perLevelQuantity', 'designQty', toNumber], ['statusChanged', 'lineStatus', 'lineStatus', optionalString]]) {
+    for (const [kind, field, key, read = optionalString] of LINE_FIELDS) {
       const [left, right] = [read(before.line[key]), read(after.line[key])]
       if (left === right) continue
       if (field === 'specification') changes.add(kind)
@@ -1230,8 +1243,9 @@ function collectSnapshotChangeDetails(trees) {
 
   const { pairs, open } = pairSnapshotLines(trees)
   for (const [before, after] of open) {
+    const isOnePart = before.length === 1 && after.length === 1 && Boolean(before[0].part) && before[0].part === after[0].part
     // Lines on both sides of one drawing number cannot be told apart. All others stand alone.
-    const together = before.length > 0 && after.length > 0 && [...before, ...after].some(node => node.code !== null)
+    const together = isOnePart || (before.length > 0 && after.length > 0 && [...before, ...after].some(node => node.code !== null))
     for (const [left, right] of together ? [[before, after]] : [...before.map(node => [[node], []]), ...after.map(node => [[], [node]])]) {
       const nodes = [...left, ...right]
       // One PLM part is certainly one part. Only its mounting or its parent is unclear.
@@ -1243,6 +1257,7 @@ function collectSnapshotChangeDetails(trees) {
       if (reason) hold(reason, left, right)
       else add(left[0], right[0], [left.length ? 'removed' : 'added'])
     }
+    if (isOnePart) compareHeld(before[0], after[0])
   }
   for (const [before, after] of pairs) {
     // Another drawing number is another material. Both sides are shown whole.
