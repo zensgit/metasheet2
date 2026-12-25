@@ -37,6 +37,17 @@ export function isRestrictedPostHandler(
     || (post.userId === viewer.userId && viewer.userId !== viewer.initiatorId))
 }
 
+/** Whether this reader is refused the batch's rows for filling a post. The batch details ask the same question before
+ * they offer the link, so a link is never offered and then refused. */
+export async function readsAsPostHandler(
+  query: BatchQuery, instanceId: string, userId: string, initiatorId: string, posts: readonly Pick<BatchPost, 'nodeKey' | 'userId'>[],
+): Promise<boolean> {
+  if (!posts.length) return false
+  const seats = (await query(`SELECT node_key FROM approval_assignments
+    WHERE instance_id=$1 AND is_active AND assignment_type='user' AND assignee_id=$2`, [instanceId, userId])).rows as Array<{ node_key: string | null }>
+  return isRestrictedPostHandler(posts, { userId, initiatorId, seatNodeKeys: seats.flatMap(seat => seat.node_key ?? []) })
+}
+
 /** Only an active member of the approval's organisation may use a batch with posts. A session that names a tenant may
  * use only that tenant's approvals. */
 export async function isBatchOrgMember(query: BatchQuery, instanceId: string, access: Pick<ResolvedRequestAccess, 'userId' | 'authenticatedTenantId'>) {
@@ -73,10 +84,7 @@ export async function loadBatchRowIds(
   const posts = group.handler_results?.posts ?? []
   if (posts.length) {
     if (!(await isBatchOrgMember(query, instanceId, access))) return null
-    const seats = (await query(`SELECT node_key FROM approval_assignments
-      WHERE instance_id=$1 AND is_active AND assignment_type='user' AND assignee_id=$2`, [instanceId, access.userId])).rows as Array<{ node_key: string | null }>
-    if (isRestrictedPostHandler(posts, { userId: access.userId, initiatorId: group.actor_id,
-      seatNodeKeys: seats.flatMap(seat => seat.node_key ?? []) })) return null
+    if (await readsAsPostHandler(query, instanceId, access.userId, group.actor_id, posts)) return null
     try {
       await linkedProject(query, sheetId, access, 'manage')
     } catch (error) {
