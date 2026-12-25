@@ -126,7 +126,7 @@ const statusLabels: Record<string, [string, string]> = {
   active: ['有效', 'Active'], inactive: ['失效', 'Inactive'],
 }
 const reviewReasons: Record<string, [string, string]> = {
-  position_ambiguous: ['有多行位置不同，分不清哪一行对应哪一行', 'Several lines are at different positions, so they cannot be matched one to one'],
+  position_ambiguous: ['这个图号不止一行，分不清两批里哪一行对应哪一行', 'This drawing number has more than one line, and it is unclear which lines of the two batches correspond'],
   position_duplicate: ['同一 BOM 位置有重复行', 'More than one line is at the same BOM position'],
   position_missing: ['有的行没有记录 BOM 位置', 'A line has no recorded BOM position'],
   code_missing: ['有的行没有图号', 'A line has no drawing number'],
@@ -182,6 +182,28 @@ function reviewReason(reason: string): string {
 
 type ChangeRow = StockPreparationSnapshotChanges['rows'][number]
 
+// A number as a count of its last decimal place. JavaScript writes very small and very large ones with an exponent.
+function toDecimal(quantity: number): { units: bigint; places: number } {
+  const [digits, exponent = '0'] = String(quantity).split('e')
+  const [whole, fraction = ''] = digits.split('.')
+  const places = fraction.length - Number(exponent)
+  return { units: BigInt(whole + fraction) * BigInt(10) ** BigInt(Math.max(0, -places)), places: Math.max(0, places) }
+}
+
+// All digits of such a count, which is not negative.
+function writeDecimal(units: bigint, places: number, writeWhole: (whole: bigint) => string = String): string {
+  const text = String(units).padStart(places + 1, '0')
+  const fraction = text.slice(text.length - places).replace(/0+$/, '')
+  return writeWhole(BigInt(text.slice(0, text.length - places))) + (fraction && `.${fraction}`)
+}
+
+// A value as the page shows it, never with an exponent.
+function plain(value: string | number): string {
+  if (typeof value === 'string') return value
+  const { units, places } = toDecimal(Math.abs(value))
+  return (value < 0 ? '-' : '') + writeDecimal(units, places)
+}
+
 // The totals of a row as they are shown. The server sends them without rounding. An older one, whose answer has no review
 // items, does not, so only the digits that a binary number holds for certain are shown.
 function totals(row: ChangeRow): [number | null, number | null] {
@@ -192,7 +214,7 @@ function totals(row: ChangeRow): [number | null, number | null] {
 
 function quantities(row: ChangeRow): string {
   const [before, after] = totals(row)
-  const amount = (quantity: number | null, unit: string | null | undefined) => `${quantity ?? '—'} ${unit ?? bi('（未记录单位）', '(no unit recorded)')}`
+  const amount = (quantity: number | null, unit: string | null | undefined) => `${plain(quantity ?? '—')} ${unit ?? bi('（未记录单位）', '(no unit recorded)')}`
   if (row.changes.includes('unitChanged')) return `${amount(before, row.beforeUnit)} → ${amount(after, row.afterUnit)}`
   return `${compare(before, after)} ${row.designUnit ?? ''}`
 }
@@ -204,7 +226,7 @@ function notRecorded(): string {
 function otherContent(row: ChangeRow): string[] {
   const shown = (field: string, value: string | number | null) => {
     if (value === null) return notRecorded()
-    if (typeof value === 'number') return String(value)
+    if (typeof value === 'number') return plain(value)
     const status = field === 'lineStatus' ? known(statusLabels, value) : undefined
     return status ? bi(...status) : value
   }
@@ -213,7 +235,7 @@ function otherContent(row: ChangeRow): string[] {
   const lines = (row.fields ?? []).map(({ field, before, after }) =>
     fieldLabel(field) + bi('：', ': ') + (single ? shown(field, after ?? before) : `${shown(field, before)} → ${shown(field, after)}`))
   if (row.changes.includes('positionChanged') && !row.fields?.some(({ field }) => field.startsWith('parent') || field === 'bomLevel')) {
-    lines.push(bi('BOM 路径不同，归档里没有可显示的上级或层级差别', 'The BOM path differs. The archive shows no difference in parent or level'))
+    lines.push(bi('BOM 路径不同，归档里没有可显示的上级或层级差别', 'Moved to a different parent line. The recorded parent code, name, version and level did not change'))
   }
   if (row.changes.includes('contentChanged')) {
     lines.push(bi('PLM 来源内容有变化，这里不能说明是哪一项，请到 PLM 核对', 'The PLM source content changed. This page cannot say which part, so check it in PLM'))
@@ -253,8 +275,7 @@ function explainFailure(error: unknown): { reason: string; text: string } {
 }
 
 function compare(before: string | number | null, after: string | number | null, blank = '—'): string {
-  if (before === after) return String(after ?? '—')
-  return `${before ?? blank} → ${after ?? blank}`
+  return before === after ? plain(after ?? '—') : `${plain(before ?? blank)} → ${plain(after ?? blank)}`
 }
 
 // The difference of the two amounts that are shown, digit by digit. A subtraction of binary numbers adds its own rounding.
@@ -262,16 +283,11 @@ function delta(row: ChangeRow): string {
   const [before, after] = totals(row)
   const hasDirection = row.changes.some(kind => kind === 'increased' || kind === 'decreased')
   if (!hasDirection || before === null || after === null || before === after) return ''
-  const amounts = [before, after].map(quantity => {
-    const [digits, exponent = '0'] = String(quantity).split('e')
-    const [whole, fraction = ''] = digits.split('.')
-    return { units: BigInt(whole + fraction), places: fraction.length - Number(exponent) }
-  })
-  const places = Math.max(0, ...amounts.map(own => own.places))
+  const amounts = [before, after].map(toDecimal)
+  const places = Math.max(...amounts.map(own => own.places))
   const [from, to] = amounts.map(own => own.units * BigInt(10) ** BigInt(places - own.places))
-  const text = String(to > from ? to - from : from - to).padStart(places + 1, '0')
-  const [whole, fraction] = [text.slice(0, text.length - places), text.slice(text.length - places).replace(/0+$/, '')]
-  return (to > from ? '+' : '-') + new Intl.NumberFormat(locale.value).format(BigInt(whole)) + (fraction && `.${fraction}`)
+  const format = new Intl.NumberFormat(locale.value)
+  return (to > from ? '+' : '-') + writeDecimal(to > from ? to - from : from - to, places, whole => format.format(whole))
 }
 
 function close(): void {

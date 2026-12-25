@@ -19,7 +19,8 @@ vi.mock('../src/services/integration/stockPreparation/projectTarget', () => ({
 vi.mock('../src/services/integration/stockPreparation/materialChangeRules', () => ({
   createMaterialRulesApi: () => ({ read: calls.rules }),
 }))
-vi.mock('../src/composables/useLocale', () => ({ useLocale: () => ({ locale: ref('zh-CN') }) }))
+const locale = ref('zh-CN')
+vi.mock('../src/composables/useLocale', () => ({ useLocale: () => ({ locale }) }))
 vi.mock('../src/services/integration/stockPreparation/bomSnapshotDiff', async importOriginal => ({
   ...await importOriginal<typeof import('../src/services/integration/stockPreparation/bomSnapshotDiff')>(),
   listStockPreparationProjectBatches: calls.list,
@@ -106,6 +107,7 @@ describe('registered project batch picker', () => {
   beforeEach(async () => {
     localStorage.removeItem('workspaceId')
     current = true
+    locale.value = 'zh-CN'
     projectNo.value = 'SYN-A'
     scope.value = {}
     processingHistoryRevision.value = 0
@@ -1691,15 +1693,31 @@ describe('registered project batch picker', () => {
     expect(text[3]).toMatch(/^垫片 2x20 · 有的行没有图号/)
   })
 
-  it('shows the certain change of a line whose move is unclear, and says that the list and the table can name one line', async () => {
+  it('shows the certain change of a line that has no drawing number in one batch, and says that the list and the table can name one line', async () => {
     await showChanges({ counts: { increased: 1 }, reviewCount: 1, notCompared: {},
-      reviewItems: [{ componentCode: 'SYN-PIN', componentName: '销', reason: 'parent_unclear', beforeLines: 1, afterLines: 1 }],
+      reviewItems: [{ componentCode: 'SYN-PIN', componentName: '销', reason: 'code_missing', beforeLines: 1, afterLines: 1 }],
       rows: [{ snapshotLineId: 'a', componentCode: 'SYN-PIN', componentName: '销', beforeQuantity: 4, afterQuantity: 40, designUnit: '件',
         beforeUnit: '件', afterUnit: '件', beforeSpecification: null, afterSpecification: null, changes: ['increased'], fields: [] }] })
     expect(root.querySelector('[data-testid="stock-prep-batch-changes"] tbody tr')?.textContent).toMatch(/SYN-PIN.*数量增加.*4 → 40 件/s)
     expect(el('batch-changes-review')?.previousElementSibling?.textContent)
       .toBe('以下物料有系统无法自动判断的地方，请到 PLM 核对。其中能确定的变化，仍会列在变更表里。')
-    expect(el('batch-changes-review')?.textContent).toMatch(/SYN-PIN 销 · 分不清它的上级/)
+    expect(el('batch-changes-review')?.textContent).toMatch(/SYN-PIN 销 · 有的行没有图号/)
+  })
+
+  it('says why lines cannot be told apart without calling their positions different, and what a move leaves unchanged', async () => {
+    locale.value = 'en'
+    await showChanges({ counts: { positionChanged: 1 }, reviewCount: 1, notCompared: {},
+      reviewItems: [{ componentCode: 'SYN-PAD', componentName: 'Pad', reason: 'position_ambiguous', beforeLines: 2, afterLines: 2 }],
+      rows: [{ snapshotLineId: 'a', componentCode: 'SYN-PIN', componentName: 'Pin', beforeQuantity: 4, afterQuantity: 4, designUnit: 'pc',
+        beforeUnit: 'pc', afterUnit: 'pc', beforeSpecification: null, afterSpecification: null, changes: ['positionChanged'], fields: [] }] })
+    const texts = () => [el('batch-changes-review'), root.querySelector('[data-testid="stock-prep-batch-changes"] tbody tr td:last-child')]
+      .map(node => node?.textContent?.replace(/\s+/g, ' ').trim())
+    expect(texts()).toEqual([
+      'SYN-PAD Pad · This drawing number has more than one line, and it is unclear which lines of the two batches correspond Batch 2: 2 line(s), batch 3: 2 line(s)',
+      'Moved to a different parent line. The recorded parent code, name, version and level did not change'])
+    locale.value = 'zh-CN'
+    await nextTick()
+    expect(texts()[0]).toBe('SYN-PAD Pad · 这个图号不止一行，分不清两批里哪一行对应哪一行 第 2 批 2 行，第 3 批 2 行')
   })
 
   it('shows a value that was filled in or cleared, and one value for a line that exists in one batch', async () => {
@@ -1719,10 +1737,10 @@ describe('registered project batch picker', () => {
     expect(el('batch-changes-review')?.textContent).toMatch(/SYN-HALF · 图号相同，归档的内容不足以判断是不是同一种零件/)
   })
 
-  it('shows a level that changed where the move is unclear', async () => {
+  it('shows a level that changed for a line without a drawing number', async () => {
     await showChanges({ counts: { levelChanged: 1 }, reviewCount: 1, notCompared: {},
-      reviewItems: [{ componentCode: 'SYN-PIN', componentName: '销', reason: 'parent_unclear', beforeLines: 1, afterLines: 1 }],
-      rows: [{ snapshotLineId: 'a', componentCode: 'SYN-PIN', componentName: '销', beforeQuantity: 4, afterQuantity: 4, designUnit: '件', beforeUnit: '件',
+      reviewItems: [{ componentCode: null, componentName: '垫片', reason: 'code_missing', beforeLines: 1, afterLines: 1 }],
+      rows: [{ snapshotLineId: 'a', componentCode: null, componentName: '垫片', beforeQuantity: 4, afterQuantity: 4, designUnit: '件', beforeUnit: '件',
         afterUnit: '件', beforeSpecification: null, afterSpecification: null, changes: ['levelChanged'], fields: [{ field: 'bomLevel', before: 2, after: 3 }] }] })
     expect(el('batch-changes-counts')?.textContent).toContain('BOM 层级变更 1')
     const row = root.querySelector('[data-testid="stock-prep-batch-changes"] tbody tr')?.textContent
@@ -1746,8 +1764,9 @@ describe('registered project batch picker', () => {
     ['decimals whose binary difference is not exact', 0.3, 0.7, '0.3 → 0.7 件 +0.4'],
     ['a difference with zeros at the end', 0.125, 1.625, '0.125 → 1.625 件 +1.5'],
     ['a whole difference of decimals', 0.5, 1000.5, '0.5 → 1000.5 件 +1,000'],
-    ['an amount that is written with an exponent', 0, 1.5e-7, '0 → 1.5e-7 件 +0.00000015'],
-    ['an amount that is larger than any with all digits', 1e21, 3e21, '1e+21 → 3e+21 件 +2,000,000,000,000,000,000,000'],
+    ['an amount that JavaScript writes with an exponent', 0, 1.5e-7, '0 → 0.00000015 件 +0.00000015'],
+    ['small amounts with one digit', 1e-7, 2e-7, '0.0000001 → 0.0000002 件 +0.0000001'],
+    ['very large amounts', 1e21, 3e21, '1000000000000000000000 → 3000000000000000000000 件 +2,000,000,000,000,000,000,000'],
   ])('shows both amounts of a change as they were sent, and their exact difference (%s)', async (_name, less, more, expected) => {
     const kinds = more > less ? ['increased', 'decreased'] : ['decreased', 'increased']
     await showChanges({ counts: { increased: 1, decreased: 1 }, notCompared: {}, reviewItems: [], rows: [
@@ -1769,6 +1788,16 @@ describe('registered project batch picker', () => {
       ] })
     expect(amountsOf()).toEqual(['1 → 1.00000000000001', '100000000000000 → 100000000000001', '1 件 → 1.00000000000001 米', '3 件'])
     expect(root.querySelector('[data-testid="stock-prep-batch-changes"] tbody tr:last-child')?.textContent).toContain('单层用量：0.3 → 0.30000000000000004')
+  })
+
+  it('writes small amounts with all their digits also in two units, per level, and where they are negative', async () => {
+    await showChanges({ counts: { unitChanged: 1, perLevelChanged: 1, versionChanged: 1 }, notCompared: {}, reviewItems: [], rows: [
+      { ...plainRow, snapshotLineId: 'a', beforeQuantity: 2e-7, afterQuantity: 1.25e-10, afterUnit: '米', changes: ['unitChanged'] },
+      { ...plainRow, snapshotLineId: 'b', beforeQuantity: 5e-8, afterQuantity: 5e-8, changes: ['perLevelChanged'], fields: [{ field: 'perLevelQuantity', before: 5e-7, after: 0.1 }] },
+      { ...plainRow, snapshotLineId: 'c', beforeQuantity: -2.5e-7, afterQuantity: null, changes: ['versionChanged'] },
+    ] })
+    expect(amountsOf()).toEqual(['0.0000002 件 → 0.000000000125 米', '0.00000005 件', '-0.00000025 → — 件'])
+    expect(root.querySelectorAll('[data-testid="stock-prep-batch-changes"] tbody tr')[1]?.textContent).toContain('单层用量：0.0000005 → 0.1')
   })
 
   it.each([
