@@ -535,7 +535,7 @@ describe('index.ts wiring', () => {
   })
 
   it('names the receipt header in the explicit CORS exposedHeaders list', () => {
-    expect(source).toContain("exposedHeaders: ['X-Correlation-ID', 'X-Method-Overridden', 'Retry-After', 'X-Request-ID', 'X-Stock-Prep-Board-Assistant']")
+    expect(source).toContain("exposedHeaders: ['X-Correlation-ID', 'X-Method-Overridden', 'Retry-After', 'X-Request-ID', 'X-Stock-Prep-Board-Assistant', YIDA_SETTING_REASON_HEADER]")
     expect(METHOD_OVERRIDDEN_HEADER).toBe('X-Method-Overridden')
   })
 

@@ -57,6 +57,8 @@
         <label><input type="checkbox" :checked="!!choice.entry" :disabled="!choice.entry && defaultFields.length >= MAX_FIELDS" @change="toggleField(defaultFields, choice)" />{{ choice.label }}</label>
         <label v-if="choice.entry && choice.available"><input v-model="choice.entry.required" type="checkbox" />{{ tr('每条必填', 'Required per record') }}</label>
       </div>
+      <p v-if="handlerMissing" role="alert" data-testid="batch-config-handler-required">{{ tr('所选流程没有「办理」环节，结果列无人可填，不能保存。请在流程里加「办理」环节，换一个流程，或取消勾选结果列。', 'The selected workflow has no handler step, so nobody could fill the result columns and this cannot be saved. Add a handler step, choose another workflow, or clear the result columns.') }}</p>
+      <p v-else-if="!templateId && defaultFields.length" data-testid="batch-config-handler-hint">{{ tr('已勾选结果列，下推时请选择含「办理」环节的流程。', 'Result columns are selected. Choose a workflow with a handler step when sending.') }}</p>
       <p v-if="missingGroups">{{ tr('部分已配置的分组列不可用，请核对分组后保存。', 'Some configured grouping columns are unavailable. Review grouping before saving.') }}</p>
       <div v-if="staleBinding && !templateChecking" role="alert">
         <p>{{ published
@@ -266,7 +268,9 @@ const proposalAckValid = computed(() => {
 })
 const proposalNeedsReview = computed(() => parsedProposal.value.state === 'ready' && !proposalAckValid.value)
 const publicationUnchecked = computed(() => !!templateId.value && !templateChecking.value && !published.value?.definitionId)
-const configurationBlocked = computed(() => templateChecking.value || !!templateError.value || publicationUnchecked.value
+// The server refuses this too, when saving and when sending. Per-step columns are covered by unavailableHandlers.
+const handlerMissing = computed(() => !!templateId.value && !!published.value && !published.value.handlers.length && defaultFields.value.length > 0)
+const configurationBlocked = computed(() => templateChecking.value || !!templateError.value || publicationUnchecked.value || handlerMissing.value
   || (!!ownerFieldId.value && !supportsOwners.value)
   || staleBinding.value || invalidOverrides.value || unavailableColumns.value || defaultFields.value.length > MAX_FIELDS
   || proposalFieldBlocked.value)

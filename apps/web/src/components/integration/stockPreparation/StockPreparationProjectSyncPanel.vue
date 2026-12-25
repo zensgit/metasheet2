@@ -315,7 +315,8 @@
       </strong>
       <span v-if="verdictNext" class="sp-sync__verdict-next">{{ verdictNext }}</span>
       <span class="sp-sync__token">
-        OK {{ report.okCount }} · SKIP {{ report.skipCount }} · FAIL {{ report.failCount }}
+        OK {{ report.okCount }} · SKIP {{ report.skipCount }} · FAIL {{ report.failCount - (writeUnconfirmed ? 1 : 0) }}{{
+          writeUnconfirmed ? ` · ${statusLabel('unconfirmed')} 1` : '' }}
       </span>
     </p>
     <p v-if="showAlreadyCoveredByDispatch" class="sp-sync__hint" data-testid="stock-prep-sync-already-covered-by-dispatch" role="status">
@@ -570,15 +571,14 @@
       </button>
       <button
         v-if="showRestoredRunArchive
-          || report.steps.some((step) => step.id === 'archive' && step.status === 'ok')"
+          || (canOpenRunProjectBatches && report.steps.some((step) => step.id === 'archive' && step.status === 'ok'))"
         type="button"
         class="sp-sync__link"
-        :data-testid="canOpenRunProjectBatches || showRestoredRunArchive ? 'stock-prep-project-sync-open-project-batches' : 'stock-prep-project-sync-open-diff'"
+        data-testid="stock-prep-project-sync-open-project-batches"
         :disabled="showRestoredRunArchive && busy"
         @click="openArchive"
       >
-        {{ canOpenRunProjectBatches || showRestoredRunArchive
-          ? bi('按批次查看', 'View by batch') : bi('看这次和上一次的差异', 'See what changed since last time') }}
+        {{ bi('按批次查看', 'View by batch') }}
       </button>
     </div>
 
@@ -596,11 +596,11 @@
         :data-status="row.status"
       >
         <span class="sp-sync__step-marker" aria-hidden="true">
-          <span class="sp-sync__step-icon" :class="`sp-sync__step-icon--${row.status}`">{{ stepIcon(row.status) }}</span>
+          <span class="sp-sync__step-icon" :class="`sp-sync__step-icon--${row.shown}`">{{ stepIcon(row.shown) }}</span>
           <span class="sp-sync__step-index">{{ idx + 1 }}</span>
         </span>
         <span class="sp-sync__step-body">
-          <span class="sp-sync__status" :class="`sp-sync__status--${row.status}`">{{ statusLabel(row.status) }}</span>
+          <span class="sp-sync__status" :class="`sp-sync__status--${row.shown}`">{{ statusLabel(row.shown) }}</span>
           <span class="sp-sync__step-name">{{ bi(row.descriptor.zh, row.descriptor.en) }}</span>
           <!-- §4.4 row 6 / 线框 C ②: 第④步 存档 is not the operator's job on this deployment, and
                a bare SKIP reads as "something did not happen" rather than "this one was never
@@ -721,6 +721,7 @@ import {
   STOCK_PREPARATION_DRY_RUN_JOB_POLL_INTERVAL_MS,
   STOCK_PREPARATION_PROJECT_SYNC_STEPS,
   STOCK_PREP_PROTECTED_SPEC_CHANGE_REASON,
+  applyStepUnconfirmed,
   createStockPreparationProjectSyncApi,
   runStockPreparationProjectSync,
   runStockPreparationSettlementCheck,
@@ -1128,7 +1129,6 @@ function openArchive(): void {
     return
   }
   if (canOpenRunProjectBatches.value) emit('open-project-batches')
-  else emit('navigate-stage', 'bom-snapshot-diff')
 }
 
 /**
@@ -1280,7 +1280,7 @@ const targetNoticeText = computed<StockPrepPlainEntry>(() => {
     const next = targetPlain(notice.mayRestore ? 'restore_pending' : 'contact_puller_restore')
     return { zh: status.zh, en: status.en, zhNext: next.zh, enNext: next.en }
   }
-  if (notice.kind === 'probe_failed') return targetPlain('probe_failed')
+  if (notice.kind === 'probe_failed' || notice.kind === 'create_unconfirmed') return targetPlain(notice.kind)
   return stockPrepErrorPlain(notice.code ?? '')
 })
 
@@ -1411,6 +1411,7 @@ function applyPullOutcome(outcome: StockPrepProjectPullOutcome, ticket: StockPre
   if (outcome.kind !== 'synced') {
     if (outcome.kind === 'shared_recreation_unavailable') results.value = []
     targetNotice.value = outcome
+    if (outcome.kind === 'archived' && outcome.foundAfterCreate && runMatchesSeededProject.value) emit('project-target-changed', outcome.state)
     return
   }
   report.value = outcome.report
@@ -1644,16 +1645,29 @@ async function onRun() {
   if (canRun.value && runGuard.isCurrent(ticket)) return outcome
 }
 
+/**
+ * What happened and what to do next, as one text. The home page shows no error code and no technical details of its
+ * own: a next step that asks for the code gets it in brackets, and one that needs what is not there is left out.
+ */
+function homeMessage(text: string, next: string, code?: string | null): string {
+  const asksForCode = /代码|\bcode\b/.test(next)
+  if (!next || (asksForCode && !code) || /技术详情|technical details|修复项目表/.test(next)) return text
+  return `${text.replace(/[。.]$/, '')}${bi('。', '. ')}${next}${asksForCode ? ` (${code})` : ''}`
+}
+
 async function runFromHome() {
   if (!props.homePull || projectNo.value.trim() !== props.projectNo?.trim()) return
   const outcome = await onRun()
   if (!outcome) return
   if (outcome.kind !== 'synced') {
-    return { open: false, cancelled: outcome.kind === 'cancelled', message: bi(targetNoticeText.value.zh, targetNoticeText.value.en) }
+    const { zh, en, zhNext = '', enNext = '' } = targetNoticeText.value
+    return { open: false, cancelled: outcome.kind === 'cancelled', listChanged: outcome.kind === 'create_unconfirmed',
+      message: homeMessage(bi(zh, en), bi(zhNext, enNext), 'code' in outcome ? outcome.code : null) }
   }
   const { report } = outcome
   // The home list is on screen when the project is not opened: say whether this run changed what it lists.
-  const listChanged = outcome.createdSheet || outcome.mode === 'shared_recreated'
+  // 'created' also covers a sheet a colleague (or a create whose answer was lost) made: the list does not have it yet.
+  const listChanged = outcome.mode === 'created' || outcome.mode === 'shared_recreated'
   const plan = report.steps.find(step => step.id === 'dry-run')
   if (report.verdict === 'not_written') {
     const message = outcome.mode === 'shared_recreated'
@@ -1663,8 +1677,8 @@ async function runFromHome() {
     return { open: false, cancelled: true, listChanged, message }
   }
   if ((report.verdict === 'blocked' && !showsLargeBomPull.value) || report.verdict === 'not_run') {
-    const stopped = report.steps.find(step => step.status === 'fail') ?? plan
-    const reason = stopped ? reasonText(stopped) : bi('未完成拉取。', 'Pull did not finish.')
+    const stopped = report.steps.find(step => step.status === 'fail') ?? report.steps.find(step => step.reason === 'WRITE_NO_PLAN') ?? plan
+    const reason = stopped ? homeMessage(reasonText(stopped), reasonNext(stopped)) : bi('未完成拉取。', 'Pull did not finish.')
     const message = outcome.createdSheet ? bi(`项目表已建立。${reason}`, `The project sheet was created. ${reason}`) : reason
     return { open: false, cancelled: false, listChanged, message }
   }
@@ -1888,17 +1902,23 @@ const suspendedHoldCount = computed<number | null>(() => {
  */
 defineExpose({ run: onRun, runFromHome, runSettlementCheck, pullPhase })
 
+/** What a step is shown as: its status, except that a write whose answer was lost is not shown as failed. */
+type ShownStepStatus = StockPreparationProjectSyncStepStatus | 'unconfirmed'
+
 /** Every planned step, with its result once it has one. Steps not reached are still listed. */
 const stepRows = computed(() => STOCK_PREPARATION_PROJECT_SYNC_STEPS.map((descriptor) => {
   const found = results.value.find((entry) => entry.id === descriptor.id) ?? null
+  const status = (found ? found.status : 'pending') as StockPreparationProjectSyncStepStatus
   return {
     descriptor,
     result: found,
-    status: (found ? found.status : 'pending') as StockPreparationProjectSyncStepStatus,
+    status,
+    shown: (applyStepUnconfirmed(found) ? 'unconfirmed' : status) as ShownStepStatus,
   }
 }))
+const writeUnconfirmed = computed(() => stepRows.value.some(row => row.shown === 'unconfirmed'))
 
-function statusLabel(status: StockPreparationProjectSyncStepStatus): string {
+function statusLabel(status: ShownStepStatus): string {
   const text = stockPrepStepOutcomeText(status)
   return bi(text.zh, text.en)
 }
@@ -1922,9 +1942,9 @@ function showsNotYoursBadge(row: { descriptor: { id: string }; result: StockPrep
 }
 
 /** P0-3 皮肤: purely decorative (aria-hidden — `statusLabel` above still carries the accessible text). */
-function stepIcon(status: StockPreparationProjectSyncStepStatus): string {
+function stepIcon(status: ShownStepStatus): string {
   if (status === 'ok') return '✔'
-  if (status === 'skip') return '●'
+  if (status === 'skip' || status === 'unconfirmed') return '●'
   if (status === 'fail') return '✖'
   return '○'
 }
@@ -2038,7 +2058,9 @@ const posture = computed<StockPrepPosture>(() => {
   const missingComponentsCount = missingList && hasMissingComponents(missingList) ? effectiveDistinctCount(missingList) : 0
   return stockPrepPosture({
     busy: busy.value,
-    progressUnknown: ['write_counts_unavailable', 'write_unconfirmed', 'interrupted'].includes(value.verdict),
+    // Rows counted on a sheet this run did not write came from an earlier pull: not 「还没拉过」.
+    progressUnknown: ['write_counts_unavailable', 'write_unconfirmed', 'interrupted'].includes(value.verdict)
+      || (!showsSheetLink.value && (afterState.value?.rowCount ?? 0) > 0),
     pendingDecisionCount,
     missingComponentsCount,
     pulledRowCount: showsSheetLink.value ? 1 : 0,
@@ -2553,7 +2575,8 @@ function onExportMissingComponents(): void {
 }
 
 .sp-sync__step-icon--ok { border-color: var(--ms-color-success); color: var(--ms-color-success); }
-.sp-sync__step-icon--skip { border-color: var(--ms-color-warning); color: var(--ms-color-warning); }
+.sp-sync__step-icon--skip,
+.sp-sync__step-icon--unconfirmed { border-color: var(--ms-color-warning); color: var(--ms-color-warning); }
 .sp-sync__step-icon--fail { border-color: var(--ms-color-danger); color: var(--ms-color-danger); }
 
 .sp-sync__step-index {
@@ -2584,7 +2607,8 @@ function onExportMissingComponents(): void {
   color: var(--ms-color-success, #2f9e44);
 }
 
-.sp-sync__status--skip {
+.sp-sync__status--skip,
+.sp-sync__status--unconfirmed {
   color: var(--ms-color-warning, #b8860b);
 }
 

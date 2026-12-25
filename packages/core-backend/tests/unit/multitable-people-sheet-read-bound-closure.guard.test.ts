@@ -388,6 +388,16 @@ const CROSS_FILE_ENUMERATORS: Record<string, {
       + 'deny). It answers a set of ids to SUBTRACT; its result can only shrink a page, never extend one, '
       + 'and no cell value leaves it.',
   },
+  loadBatchRowIds: {
+    module: 'multitable/batch-rows.ts',
+    returns: 'Promise<string[] | null>',
+    binds: false,
+    reason:
+      'The record ids of ONE pushed batch, taken from the list stored with its approval. It asks the sheet only which '
+      + 'of those ids still exist, so it never pages the sheet and no cell value leaves it. GET /view adds the ids as '
+      + 'one more condition and resolves the People read window as before; view-aggregate refuses a bounded sheet '
+      + 'before it calls this.',
+  },
   loadRecordPermissionScopeMap: {
     module: 'multitable/permission-service.ts',
     returns: 'Promise<Map<string, RecordPermissionScope>>',
