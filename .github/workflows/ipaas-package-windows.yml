@@ -20,7 +20,7 @@ jobs:
         # The backend is started by the script of the package, or by a scheduled task that runs pm2-runtime.
         started-by: [script, task]
     env:
-      BUILD_RUN: '51850993005'
+      BUILD_RUN: '51852329651'
     steps:
       - name: Keep files as they are in the repository
         run: git config --global core.autocrlf false
@@ -58,6 +58,27 @@ jobs:
           cp "$P"/*.zip "$P"/*.zip.sha256 "$P"/*-deploy-bootstrap.* /c/R92/
           $TAR -xf "$(cygpath -w /c/R92/metasheet-multitable-onprem-*.zip)" -C 'C:\ref'
           ls /c/old /c/R92 /c/ref
+      # Does the test of the installer notice the mistake at all?
+      - name: The test of the installer, with the start script of before and with the one of now
+        if: matrix.started-by == 'script'
+        shell: bash
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+        run: |
+          set -uo pipefail
+          S=scripts/ops/attendance-onprem-start-pm2.ps1
+          git fetch -q --depth 1 origin da5fe7e05fc5a793681ce81169ee99e9a22f22ba
+          cp "$S" /c/kit/now.ps1
+          git show FETCH_HEAD:"$S" > /c/kit/before.ps1
+          if cmp -s /c/kit/now.ps1 /c/kit/before.ps1; then echo "the two scripts are the same"; exit 1; fi
+          cp /c/kit/before.ps1 "$S"
+          if node --test scripts/ops/multitable-onprem-yida.test.mjs > /c/kit/before.txt 2>&1; then echo "NOTICED NOTHING"; exit 1; fi
+          grep -m 5 -n "PACKAGE_PM2\|not ok\|activation" /c/kit/before.txt
+          cp /c/kit/now.ps1 "$S"
+          git diff --exit-code -- "$S" || exit 1
+          node --test scripts/ops/multitable-onprem-yida.test.mjs > /c/kit/now.txt 2>&1 || { tail -60 /c/kit/now.txt; exit 1; }
+          grep -E "^. (tests|pass|fail|skipped) " /c/kit/now.txt
       - name: Sections 3 to 7.2, with the upgrade in between
         shell: powershell
         run: .\scripts\ops\ipaas-package-rehearsal.ps1 -Part upgrade -StartedBy ${{ matrix.started-by }}
