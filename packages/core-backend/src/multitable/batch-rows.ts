@@ -1,0 +1,95 @@
+/**
+ * BATCH ROWS: a per-request narrowing of GET /view and GET /sheets/:sheetId/view-aggregate to the records of one
+ * pushed batch (`batchRows=<approval instance id>`), used by the batch details' link to the source table.
+ *
+ * It only narrows: the sheet, row, column and view filters still apply on top. Nothing is stored. The link carries
+ * the approval id, never a record list. Whatever the reason (malformed, unknown, not readable, another sheet, a
+ * hidden or deleted record, a person who fills a post), the caller gets the same null and the routes answer one
+ * fixed refusal.
+ */
+import { canReadApprovalInstance } from '../services/approval-instance-readability'
+import { hasPermission, type ResolvedRequestAccess } from './access'
+import { BatchPushError, type BatchQuery } from './batch-push'
+import type { BatchHandlerResults, BatchPost } from './batch-results'
+import { linkedProject } from './batch-workflow-selection'
+import { loadDeniedRecordIds, loadRowLevelReadDenyEnabled, resolveSheetCapabilitiesForAccess } from './permission-service'
+import { loadDatabaseFreshRecoveryAccess } from './recovery-authorization-stability'
+
+export const BATCH_ROWS_QUERY_PARAM = 'batchRows' as const
+export const BATCH_ROWS_UNAVAILABLE_CODE = 'BATCH_ROWS_UNAVAILABLE' as const
+export const BATCH_ROWS_UNAVAILABLE_MESSAGE = '这批记录不存在，或当前不能查看'
+
+export type BatchRowsParse = Readonly<{ kind: 'absent' } | { kind: 'invalid' } | { kind: 'present'; instanceId: string }>
+
+/** Pure. A blank value is refused, not ignored: ignoring it would show the whole table to someone who asked for a batch. */
+export function parseBatchRowsParam(raw: unknown): BatchRowsParse {
+  if (raw === undefined) return { kind: 'absent' }
+  return typeof raw === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(raw) ? { kind: 'present', instanceId: raw } : { kind: 'invalid' }
+}
+
+/** Pure. Someone filling a post works on their own page and is not sent to the whole table, also after they finished.
+ * The initiator reviews the source, except while they hold a post seat themselves. */
+export function isRestrictedPostHandler(
+  posts: readonly Pick<BatchPost, 'nodeKey' | 'userId'>[],
+  viewer: { userId: string; initiatorId: string; seatNodeKeys: readonly string[] },
+): boolean {
+  return posts.some(post => viewer.seatNodeKeys.includes(post.nodeKey)
+    || (post.userId === viewer.userId && viewer.userId !== viewer.initiatorId))
+}
+
+/** Only an active member of the approval's organisation may use a batch with posts. A session that names a tenant may
+ * use only that tenant's approvals. */
+export async function isBatchOrgMember(query: BatchQuery, instanceId: string, access: Pick<ResolvedRequestAccess, 'userId' | 'authenticatedTenantId'>) {
+  const member = await query(`SELECT 1 FROM approval_instances i JOIN user_orgs o ON i.org_id=o.org_id
+    WHERE i.id=$1 AND o.user_id=$2 AND o.is_active AND ($3::text IS NULL OR i.org_id=$3)`,
+  [instanceId, access.userId, access.authenticatedTenantId ?? null])
+  return member.rows.length > 0
+}
+
+/** The records of the batch this reader can read, or null when they may not use the batch on this sheet.
+ *
+ * It repeats the refusals of GET /batch-push-context/:instanceId, on the reader's current database rights: the sheet,
+ * the approval, the organisation and project of a batch with posts, and the records. Without posts, one hidden record
+ * refuses the whole batch. With posts, hidden records are left out unmentioned, as on that page. A record that is
+ * deleted refuses both, unless it was left out as hidden. A person who fills a post is refused here, not there. */
+export async function loadBatchRowIds(
+  query: BatchQuery, input: { instanceId: string; sheetId: string; access: ResolvedRequestAccess },
+): Promise<string[] | null> {
+  const { instanceId, sheetId } = input
+  const access = {
+    ...await loadDatabaseFreshRecoveryAccess(query, input.access.userId),
+    authenticatedTenantId: input.access.authenticatedTenantId,
+  }
+  if (!access.userId || (!access.isAdminRole && !hasPermission(access.permissions, 'approvals:read'))) return null
+  const db = { query: query as Parameters<typeof canReadApprovalInstance>[0]['query'] }
+  if (!(await canReadApprovalInstance(db, access.userId, instanceId))) return null
+  const { capabilities, sheetLiveness } = await resolveSheetCapabilitiesForAccess(query, sheetId, access)
+  if (!capabilities.canRead || sheetLiveness !== 'live') return null
+  const group = (await query(`SELECT g.records, g.handler_results, p.actor_id
+    FROM multitable_batch_push_groups g JOIN multitable_batch_pushes p ON p.id=g.push_id
+    WHERE g.instance_id=$1 AND p.sheet_id=$2`, [instanceId, sheetId])).rows[0] as
+    { records: Array<{ id: string }>; handler_results: BatchHandlerResults | null; actor_id: string } | undefined
+  if (!group) return null
+  const posts = group.handler_results?.posts ?? []
+  if (posts.length) {
+    if (!(await isBatchOrgMember(query, instanceId, access))) return null
+    const seats = (await query(`SELECT node_key FROM approval_assignments
+      WHERE instance_id=$1 AND is_active AND assignment_type='user' AND assignee_id=$2`, [instanceId, access.userId])).rows as Array<{ node_key: string | null }>
+    if (isRestrictedPostHandler(posts, { userId: access.userId, initiatorId: group.actor_id,
+      seatNodeKeys: seats.flatMap(seat => seat.node_key ?? []) })) return null
+    try {
+      await linkedProject(query, sheetId, access, 'manage')
+    } catch (error) {
+      if (error instanceof BatchPushError) return null
+      throw error
+    }
+  }
+  const ids = group.records.map(record => record.id)
+  const hidden = !access.isAdminRole && await loadRowLevelReadDenyEnabled(query, sheetId)
+    ? await loadDeniedRecordIds(query, sheetId, access.userId, ids) : new Set<string>()
+  if (hidden.size && !posts.length) return null
+  const readable = ids.filter(id => !hidden.has(id))
+  const live = new Set((await query('SELECT id FROM meta_records WHERE sheet_id=$1 AND id=ANY($2::text[])', [sheetId, readable]))
+    .rows.map(row => (row as { id: string }).id))
+  return readable.every(id => live.has(id)) ? readable : null
+}

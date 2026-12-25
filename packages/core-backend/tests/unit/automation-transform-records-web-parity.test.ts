@@ -159,6 +159,8 @@ describe('transform_records web parity', () => {
     expectAccept({ ...mapping(), stepKey: 'constructor' })
     expectReject({ ...mapping(), source: { fromStep: 'orders', withRow: false } }, '.source must be')
     expectAccept({ ...mapping(), source: { fromStep: 'orders', withRow: true } })
+    expectAccept({ ...mapping(), onError: 'continue' })
+    expectReject({ ...mapping(), onError: 'ignore' }, '.onError must be')
     expectReject({ ...mapping(), mapping: { dialect: 'other', fieldMappings: [{ targetField: 'qty', defaultValue: null }] } }, '.mapping must be')
     expectReject({ ...mapping(), mapping: { dialect: 'field_mappings_v1', fieldMappings: [] } }, 'fieldMappings must have')
     expectReject(

@@ -263,8 +263,9 @@
       <!-- UI-P2-1c: primary CTA migrated to shared MtButton variant="primary". -->
       <MtButton v-if="canCreateRecord && !createInFooter" variant="primary" @click="emit('add-record')">{{ l('toolbar.newRecord') }}</MtButton>
       <!-- 人工补充行 B3 (ADR §8 B3.3): on a registered project sheet in state `allowed` the same place holds
-           「+ 新增人工补充行」 (`canCreateRecord` is off there, so never both). -->
-      <MtButton v-if="manualRowCreate && !canCreateRecord && !createInFooter" variant="primary" data-testid="toolbar-add-manual-row" @click="emit('add-manual-row')">+ {{ manualRowLabel('entry.create', isZh) }}</MtButton>
+           「+ 新增人工补充行」 (`canCreateRecord` is off there, so never both). Focused by hand, since Safari does not
+           focus a clicked button: the dialog gives the focus back to its opener. -->
+      <MtButton v-if="manualRowCreate && !canCreateRecord && !createInFooter" variant="primary" data-testid="toolbar-add-manual-row" @click="($event.currentTarget as HTMLElement).focus(); emit('add-manual-row')">+ {{ manualRowLabel('entry.create', isZh) }}</MtButton>
     </div>
   </div>
 </template>
@@ -555,6 +556,9 @@ function onAddFilterGroup() {
 .meta-toolbar__apply-hint { margin: 6px 0 0; color: #777; font-size: 11px; }
 /* A locked panel is a <fieldset>: drop the element's own frame, the panel classes keep padding and width. */
 fieldset.meta-toolbar__field-panel, fieldset.meta-toolbar__sort-panel, fieldset.meta-toolbar__filter-panel, fieldset.meta-toolbar__group-panel { border: 0; margin: 0; }
+/* Without pointer events a disabled button also keeps its hover colours off; the cursor then comes from the panel. */
+fieldset:disabled, fieldset:disabled .meta-toolbar__field-toggle { cursor: not-allowed; }
+fieldset:disabled :deep(button) { opacity: 0.45; pointer-events: none; }
 .meta-toolbar__locked-hint { margin: 0 0 6px; max-width: 320px; color: #8a5a00; font-size: 12px; line-height: 1.4; white-space: normal; }
 .meta-toolbar__group-none { color: #999; }
 .meta-toolbar__field-type { font-size: 10px; color: #aaa; margin-left: auto; }

@@ -890,7 +890,7 @@ describe('PB-ALIGN — the pilot status line and 「启用分批拉取试点」 
     unmountAll()
   })
 
-  it('is titled as the button that leads here, and opens the rules of this project', async () => {
+  it('is titled as the button that leads here, and offers the rules of this project in place', async () => {
     h.roles = ['admin']
     h.permissions = ['integration:admin']
     routeBoardApi()
@@ -899,8 +899,12 @@ describe('PB-ALIGN — the pilot status line and 「启用分批拉取试点」 
       projectTargetApi: pilotGatedTargetApi(targetState(), readyPilotState()), onNavigateStage: (...args: unknown[]) => stages.push(args) })
     await flush()
     expect(testid(root, 'stock-prep-project-settings-title')!.textContent).toBe('表设置')
-    await press(root, 'stock-prep-project-target-open-rules')
-    expect(stages).toEqual([['material-rules', PROJECT]])
+    const toggle = testid(root, 'stock-prep-project-material-rules-toggle')!
+    expect(testid(root, 'stock-prep-project-settings')!.contains(toggle)).toBe(true)
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    await press(root, 'stock-prep-project-material-rules-toggle')
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    expect(stages).toEqual([])
     unmountAll()
   })
 
@@ -911,7 +915,7 @@ describe('PB-ALIGN — the pilot status line and 「启用分批拉取试点」 
     const root = mount(StockPreparationProjectBoardView as Component, { scope: SCOPE, projectNo: PROJECT,
       projectTargetApi: pilotGatedTargetApi({ ...targetState(), status }, readyPilotState()) })
     await flush()
-    expect(testid(root, 'stock-prep-project-target-open-rules')).toBeNull()
+    expect(testid(root, 'stock-prep-project-material-rules')).toBeNull()
     unmountAll()
   })
 
@@ -923,7 +927,51 @@ describe('PB-ALIGN — the pilot status line and 「启用分批拉取试点」 
       projectTargetApi: pilotGatedTargetApi(targetState(), readyPilotState()) })
     await flush()
     expect(testid(root, 'stock-prep-project-target-status')).not.toBeNull()
-    expect(testid(root, 'stock-prep-project-target-open-rules')).toBeNull()
+    expect(testid(root, 'stock-prep-project-material-rules')).toBeNull()
+    unmountAll()
+  })
+
+  const archivableApi = () => ({
+    ...pilotGatedTargetApi(targetState(), readyPilotState()),
+    get: vi.fn(async () => ({ ...targetState(), may: { create: false, archive: true, restore: false } })),
+    archive: vi.fn(async () => { throw new StockPreparationProjectTargetCallError(409, 'POST archive', { code: 'SYN_REFUSED' }) }),
+  })
+
+  it('keeps the pilot and the archive in a collapsed 高级 that opens itself for a prompt and stays open for a refusal', async () => {
+    h.roles = ['admin']
+    h.permissions = ['integration:admin']
+    routeBoardApi()
+    const root = mount(StockPreparationProjectBoardView as Component, { scope: SCOPE, projectNo: PROJECT,
+      projectTargetApi: archivableApi() })
+    await flush()
+    const advanced = testid(root, 'stock-prep-project-advanced') as HTMLDetailsElement
+    expect(advanced.open).toBe(false)
+    for (const id of ['stock-prep-project-pilot-status', 'stock-prep-project-pilot-enable', 'stock-prep-project-target-archive']) {
+      expect(advanced.contains(testid(root, id)), id).toBe(true)
+    }
+    await press(root, 'stock-prep-project-target-archive')
+    expect(testid(root, 'stock-prep-project-target-lifecycle-prompt')).not.toBeNull()
+    expect(advanced.open).toBe(true)
+    // Folded away by hand while the request is still open: the answer brings it back.
+    advanced.open = false
+    await flush()
+    expect(advanced.open).toBe(false)
+    await type(root, 'stock-prep-project-target-lifecycle-input', PROJECT)
+    await press(root, 'stock-prep-project-target-lifecycle-confirm')
+    expect(testid(root, 'stock-prep-project-target-lifecycle-result')!.dataset.result).toBe('refused')
+    expect(advanced.open).toBe(true)
+    unmountAll()
+  })
+
+  it('shows no 高级 to a floor operator, who has nothing in it', async () => {
+    h.roles = []
+    h.permissions = ['stock-prep:read', 'stock-prep:operate']
+    routeBoardApi()
+    const root = mount(StockPreparationProjectBoardView as Component, { scope: SCOPE, projectNo: PROJECT,
+      projectTargetApi: archivableApi() })
+    await flush()
+    expect(testid(root, 'stock-prep-project-target-status')).not.toBeNull()
+    expect(testid(root, 'stock-prep-project-advanced')).toBeNull()
     unmountAll()
   })
 })

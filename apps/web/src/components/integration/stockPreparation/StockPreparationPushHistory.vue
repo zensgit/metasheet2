@@ -13,7 +13,7 @@
           </select>
         </label>
         <label>本页结果
-          <select v-model="filter" data-testid="sp-history-filter" :disabled="busy" @change="confirmed = null">
+          <select v-model="filter" data-testid="sp-history-filter" :disabled="busy" @change="confirmed = retry = null">
             <option v-for="option in filters" :key="option.value" :value="option.value">
               {{ option.label }}（{{ entries.filter(option.matches).length }}）
             </option>
@@ -63,6 +63,24 @@
           <template v-if="entry.item.updatedAt"> · 更新于 {{ time(entry.item.updatedAt) }}</template>
         </p>
         <p v-if="entry.item.ledgerId">投递编号 {{ entry.item.ledgerId }}</p>
+        <template v-if="entry.item.grantId">
+          <template v-if="retry?.entry === entry">
+            <label>
+              <input v-model="retry.checked" type="checkbox" data-testid="sp-history-retry-confirm" :disabled="busy">
+              确认按原授权内容仅重试此失败项一次（有效至 {{ time(retry.expiresAt) }}）。
+            </label>
+            <button
+              type="button" class="primary" data-testid="sp-history-retry" :disabled="busy || !retry.checked"
+              @click="submitRetry"
+            >仅重试此项</button>
+          </template>
+          <p v-else-if="!sendEnabled">发送开关未开启，不能重试。</p>
+          <p v-else-if="!entry.setting.enabled || entry.item.settingVersion !== entry.setting.version">目标已停用或配置已变化，不能按原授权重试。</p>
+          <p v-else-if="entry.item.sourceChanged">备料行内容或目标筛选条件在授权后已变化，不能按原授权重试。</p>
+          <button
+            v-else type="button" data-testid="sp-history-retry-check" :disabled="busy" @click="checkRetry(entry)"
+          >核对能否重试</button>
+        </template>
         <p v-if="entry.item.comparison === 'unavailable'">无法可靠对比，请核对来源记录和目标配置。</p>
         <p v-else-if="entry.item.comparison === 'unchanged'">推送字段未变化</p>
         <template v-else-if="entry.item.changes.length">
@@ -98,7 +116,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, shallowReactive, shallowRef, watch } from 'vue'
+import { randomUuid } from '../../../utils/uuid'
 import { YIDA_HISTORY_PAGE_SIZE as pageSize, YidaOwnerClientError,
   type YidaHistoryItem, type YidaOwnerClient } from '../../../services/integration/yidaOwner'
 import type { YidaTargetSetting } from '../../../services/integration/yidaTargetSettings'
@@ -110,8 +129,9 @@ const props = defineProps<{
   settings: readonly YidaTargetSetting[]
   availableRows: readonly { id: string; label: string }[]
   fields: readonly MetaField[]
+  sendEnabled: boolean
 }>()
-const emit = defineEmits<{ hideLabel: [recordId: string] }>()
+const emit = defineEmits<{ hideLabel: [recordId: string]; busy: [busy: boolean] }>()
 type Entry = { key: string; setting: YidaTargetSetting; item: YidaHistoryItem }
 const statusText: Record<YidaHistoryItem['status'], string> = {
   unsubmitted: '未推送', filtered: '不在目标范围', prepared: '已准备，尚未确认发送', dispatching: '发送中，请勿重发',
@@ -130,6 +150,9 @@ const filters: { value: string; label: string; matches: (entry: Entry) => boolea
 ]
 const targetRef = ref(''), filter = ref('all'), offset = ref(0)
 const busy = ref(false), error = ref(''), notice = ref('')
+// Server-confirmed eligibility of one failed delivery. Never restored, listed or submitted in bulk.
+type Retry = { entry: Entry; grantId: string; expiresAt: number; checked: boolean }
+const retry = shallowRef<Retry | null>(null)
 const confirmed = shallowRef<Entry | null>(null), entries = shallowRef<Entry[]>([])
 const results = computed(() => entries.value.filter((filters.find(option => option.value === filter.value) ?? filters[0]).matches))
 const labels = computed(() => new Map(props.availableRows.map(row => [row.id, row.label || row.id])))
@@ -155,7 +178,7 @@ function search() {
     || row.label.toLowerCase().includes(term)).map(row => row.id)
   offset.value = 0
 }
-const time = (value: string) => new Date(value).toLocaleString('zh-CN', { hour12: false })
+const time = (value: string | number) => new Date(value).toLocaleString('zh-CN', { hour12: false })
 function cell(value: YidaHistoryItem['changes'][number]['before']) {
   if (value === null) return '（空）'
   if (value === '') return '（空文本）'
@@ -167,6 +190,7 @@ onBeforeUnmount(() => active?.abort())
 function failed(reason: unknown, writing: boolean) {
   const code = reason instanceof YidaOwnerClientError ? reason.code : ''
   entries.value = []
+  retry.value = null
   notice.value = ''
   for (const id of pageIds.value) emit('hideLabel', id)
   error.value = code.endsWith('_CONFLICT') ? '来源、权限或目标配置已变化，请刷新记录后重新核对。'
@@ -180,6 +204,7 @@ async function refresh(message = '') {
   const { signal } = active
   entries.value = []
   confirmed.value = null
+  retry.value = null
   busy.value = false
   error.value = notice.value = ''
   const recordIds = pageIds.value
@@ -203,7 +228,10 @@ async function refresh(message = '') {
     entries.value = next
     notice.value = message
   } catch (reason) {
-    if (!signal.aborted) failed(reason, false)
+    if (signal.aborted) return
+    failed(reason, false)
+    // What just happened to a delivery must outlive a failed re-read.
+    if (message) error.value = message + error.value
   } finally { if (!signal.aborted) busy.value = false }
 }
 
@@ -223,6 +251,64 @@ async function review(entry: Entry) {
   } catch (reason) {
     if (!signal.aborted) failed(reason, true)
   } finally { if (!signal.aborted) busy.value = false }
+}
+
+// A reload loses the authorization number, not the right to its single retry. Ask the server about
+// this one authorization; the ledger status alone never proves that nothing was created.
+async function checkRetry(entry: Entry) {
+  const { item, setting } = entry
+  const signal = active?.signal
+  if (!signal || signal.aborted || busy.value || !props.sendEnabled || !item.grantId || !results.value.includes(entry)) return
+  busy.value = true
+  confirmed.value = null
+  retry.value = null
+  error.value = ''
+  notice.value = '正在核对原授权…'
+  try {
+    const { approval, delivery, retryAvailable } = await props.client.observe(item.grantId, signal)
+    if (signal.aborted) return
+    if (!delivery || delivery.id !== item.ledgerId || approval.targetRef !== setting.targetRef) throw new YidaOwnerClientError('YIDA_OWNER_RESPONSE_INVALID')
+    if (retryAvailable && approval.expiresAt > Date.now()) {
+      retry.value = shallowReactive({ entry, grantId: approval.grantId, expiresAt: approval.expiresAt, checked: false })
+      notice.value = '上次发送已明确失败，未创建记录。可在授权有效期内重试一次。'
+    } else {
+      notice.value = delivery.status === 'prepared' ? '此项现在不能重试。上次发送可能尚未结束，或原授权已过期、已撤销、已用过重试机会。'
+        : '投递状态已变化，请刷新记录。'
+    }
+  } catch {
+    // Nothing was sent and the list is still what the server last returned, so keep it.
+    if (!signal.aborted) {
+      notice.value = ''
+      error.value = '未能核对原授权，尚未重试。请稍后再试或刷新记录。'
+    }
+  } finally { if (!signal.aborted) busy.value = false }
+}
+
+async function submitRetry() {
+  const pending = retry.value
+  const signal = active?.signal
+  if (!pending || !signal || signal.aborted || busy.value || !pending.checked || !props.sendEnabled
+    || !results.value.includes(pending.entry)) return
+  retry.value = null
+  error.value = ''
+  if (pending.expiresAt <= Date.now()) {
+    notice.value = '原授权已过期，未发送。'
+    return
+  }
+  busy.value = true
+  emit('busy', true)
+  notice.value = '正在重试此项…'
+  let message = ''
+  try {
+    const result = await props.client.retry({ grantId: pending.grantId, submissionId: randomUuid(), acknowledgeOnce: true }, signal)
+    message = result.status === 'acknowledged' ? '重试已收到宜搭应答，业务结果请在宜搭核实。'
+      : '重试未收到成功应答，请以刷新后的状态为准，勿重新创建。'
+  } catch {
+    // The request may have been carried out. Only the ledger can tell; never repeat it here.
+    message = '重试结果未确认，请以刷新后的状态为准，勿在宜搭重新创建。'
+  }
+  emit('busy', false)
+  if (!signal.aborted) await refresh(message)
 }
 
 // Replacing a hidden label must not cause an implicit retry after a refusal.
