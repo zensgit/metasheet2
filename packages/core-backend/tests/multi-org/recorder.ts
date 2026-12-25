@@ -23,6 +23,9 @@ export function isDisposableDatabase(name: string): boolean {
 }
 
 export async function installMultiOrgRecorder(client: Client): Promise<{ recorded: string[]; absent: string[] }> {
+  // Under enforced isolation any further organization latches multi-organization data, one way, and the application
+  // under test then answers 503 to every business route. The suite is here to count writes, not to run strict mode.
+  await client.query(`ALTER TABLE orgs DISABLE TRIGGER orgs_latch`)
   await client.query(`INSERT INTO orgs (org_id, origin, created_by) VALUES ($1, 'backfill', 'test:multi-org') ON CONFLICT (org_id) DO NOTHING`, [SECOND_ORG])
   // The switch's own guards ask for a closed registry and enforcing sources first; closing the registry would refuse
   // every suite that makes up an organization id. Only the mode the fill and immutability functions read is set.
