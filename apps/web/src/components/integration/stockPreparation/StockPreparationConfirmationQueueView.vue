@@ -517,7 +517,7 @@
 
     <!-- The value-entry pane: the ONE content-bearing surface, gated on the same code as confirm. -->
     <section
-      v-if="valueEntry && can('confirmationQueue.valueEntry')"
+      v-if="queue && valueEntry && can('confirmationQueue.valueEntry')"
       class="stock-prep-confirm__card stock-prep-confirm__pane"
       data-testid="stock-prep-confirmation-value-entry-pane"
     >
@@ -539,9 +539,27 @@
       </dl>
     </section>
 
+    <section
+      v-if="unsavedDraft" class="stock-prep-confirm__notice stock-prep-confirm__notice--warn"
+      data-testid="stock-prep-confirmation-unsaved" role="alert"
+    >
+      <p>
+        {{ bi('您正在填的那一行已经不用再定，或者不在现在的列表里，所以表单关上了。刚才填的没有保存：', 'The row you were filling in no longer needs a decision, or is not in the list now, so the form was closed. What you typed was not saved:') }}
+        <code class="stock-prep-confirm__token">{{ unsavedDraft.decisionId }}</code>
+      </p>
+      <dl>
+        <template v-if="unsavedDraft.value"><dt>{{ bi('填的值', 'The value entered') }}</dt><dd>{{ unsavedDraft.value }}</dd></template>
+        <template v-if="unsavedDraft.aux"><dt>{{ bi('附带的值', 'The extra value') }}</dt><dd>{{ unsavedDraft.aux }}</dd></template>
+        <template v-if="unsavedDraft.notes"><dt>{{ bi('备注', 'Note') }}</dt><dd>{{ unsavedDraft.notes }}</dd></template>
+      </dl>
+      <button type="button" class="stock-prep-confirm__quiet" data-testid="stock-prep-confirmation-unsaved-dismiss" @click="unsavedDraft = null">
+        {{ bi('知道了', 'Got it') }}
+      </button>
+    </section>
+
     <!-- The confirm form: the frozen action vocabulary + the Q2-A value fields, one gate. -->
     <form
-      v-if="selected && can('confirmationQueue.confirm')"
+      v-if="queue && selected && can('confirmationQueue.confirm')"
       ref="formEl"
       class="stock-prep-confirm__card stock-prep-confirm__form"
       data-testid="stock-prep-confirmation-form"
@@ -960,9 +978,16 @@ watch(() => props.projectNo, (next) => {
 const statusFilter = ref<StockPreparationDecisionStatus | ''>('')
 const busy = ref(false)
 const errorCode = ref<string | null>(null)
-/** Has a list read been asked for? `errorCode` cannot answer that: the project directory sets it too. */
-const listTried = ref(false)
-const queue = ref<StockPreparationDecisionQueue | null>(null)
+/** Has a list read been asked for this number? `errorCode` cannot answer that: the project directory sets it too. */
+const triedProjectNo = ref<string | null>(null)
+const listTried = computed(() => triedProjectNo.value === projectNo.value.trim())
+/** The last list read, with the number it was read for. */
+const loadedList = ref<{ projectNo: string; queue: StockPreparationDecisionQueue } | null>(null)
+/** The list on screen. Rows of one project never stand under the number of another. */
+const queue = computed<StockPreparationDecisionQueue | null>(() => {
+  const list = loadedList.value
+  return list && list.projectNo === projectNo.value.trim() ? list.queue : null
+})
 /** The filter the rows on screen were read with; the select may have moved on since. */
 const loadedStatus = ref<StockPreparationDecisionStatus | ''>('')
 /** P1-2: forward every change to `queue` up to whoever composed this view — see the emit's own
@@ -973,8 +998,10 @@ watch(queue, (value) => {
 const readiness = ref<StockPreparationDecisionReadiness | null>(null)
 const valueEntry = ref<StockPreparationDecisionValueEntry | null>(null)
 const selected = ref<StockPreparationDecisionRow | null>(null)
-/** The row whose decision the server just refused: marked in the list, so its result can be found. */
+/** The row that was being decided and could not be: marked in the list, so its result can be found. */
 const refusedDecisionId = ref<string | null>(null)
+/** What was typed for a row that stopped waiting before it was saved. It stays on this page until dismissed. */
+const unsavedDraft = ref<{ decisionId: string; value: string; aux: string; notes: string } | null>(null)
 const formEl = ref<HTMLFormElement | null>(null)
 const resolutionAction = ref<StockPreparationResolutionAction>('keep_multiple_rows')
 const resolvedValue = ref('')
@@ -1018,9 +1045,11 @@ const holdOnlyProjects = computed<StockPreparationOperatorProject[]>(() =>
 /** Is the number in the box a project of the caller's? The host only embeds this view in a project it has read. */
 const projectKnown = computed<boolean>(() => props.embedded === true
   || directoryProjects.value.some((project) => project.projectNo === projectNo.value.trim()))
-/** False when the server could not read every project: a number missing from the answer then proves nothing. */
-const directoryComplete = computed<boolean>(() => directory.value !== null
-  && directory.value.pullTargetReady !== false && directory.value.directoryMayBeIncomplete !== true)
+/** Set when a refresh failed: the older list stays on screen, but a project may have been pulled since. */
+const directoryStale = ref(false)
+/** Only an answer that says it read every project proves that a number is missing. */
+const directoryComplete = computed<boolean>(() => directory.value !== null && !directoryStale.value
+  && directory.value.pullTargetReady === true && directory.value.directoryMayBeIncomplete === false)
 
 /**
  * WHICH empty state, if any. Decided by the pure helper in plainLanguage.ts rather than inline, so
@@ -1039,8 +1068,8 @@ const emptyState = computed<string | null>(() => {
   const hasProject = projectKnown.value || directoryProjects.value.length > 0
   return stockPrepDirectoryEmptyState({
     directoryAvailable: loaded !== null && (directoryComplete.value || projectKnown.value),
-    // Coerced defensively for the same reason as above: a partial payload must degrade to the most
-    // conservative diagnosis ("nothing synced"), never crash and never claim "all clear".
+    // Coerced defensively for the same reason as above: a partial payload must read as a project list
+    // that could not be read, never crash and never claim "all clear".
     directoryReady: hasProject || (loaded !== null && loaded.directoryReady === true),
     ledgerReady: loaded !== null && loaded.ledgerReady === true,
     projectCount: hasProject ? 1 : loaded?.projectCount ?? 0,
@@ -1177,7 +1206,9 @@ async function loadDirectory(when: 'opened' | 'asked' | 'decided' = 'asked'): Pr
     const loaded = await (props.embedded
       ? readStockPreparationOperatorDirectory(props.scope)
       : readStockPreparationOperatorHomeDirectory(props.scope))
-    if (mine === directoryRead) directory.value = loaded
+    if (mine !== directoryRead) return
+    directory.value = loaded
+    directoryStale.value = false
   } catch (error) {
     if (mine !== directoryRead) return
     // The decision itself was saved, so no error line; the old counts are wrong now and must not stay.
@@ -1194,6 +1225,7 @@ async function loadDirectory(when: 'opened' | 'asked' | 'decided' = 'asked'): Pr
     // Every other failure surfaces on the page's one error line like any other — an operator whose
     // worklist silently failed to load would read the empty page as "no work", which is the exact
     // dishonesty this change exists to remove.
+    directoryStale.value = true
     recordError(error)
   } finally {
     if (mine === directoryRead) directoryBusy.value = false
@@ -1264,7 +1296,12 @@ const HANDOFF_INERT: StockPreparationHandoffStatus = Object.freeze({
   lostStepKeys: [],
 })
 
-const handoff = ref<StockPreparationHandoffStatus>(HANDOFF_INERT)
+/** Whose turn it is, with the number it was read for: nobody may see or pass on one project's turn under another's number. */
+const loadedHandoff = ref<{ projectNo: string; status: StockPreparationHandoffStatus } | null>(null)
+const handoff = computed<StockPreparationHandoffStatus>(() => {
+  const turn = loadedHandoff.value
+  return turn && turn.projectNo === projectNo.value.trim() ? turn.status : HANDOFF_INERT
+})
 /** The last advance's result — the source of the plain-language notice, cleared on each new press. */
 const handoffAdvance = ref<StockPreparationHandoffAdvanceResult | null>(null)
 
@@ -1384,16 +1421,19 @@ async function run(task: () => Promise<void>): Promise<void> {
  * swallows its own failure into INERT (feature absent) and never touches `errorCode` or `busy`.
  */
 async function loadHandoff(): Promise<void> {
-  if (!projectNo.value || !can('handoff.read')) {
-    handoff.value = HANDOFF_INERT
+  const requested = projectNo.value.trim()
+  if (!requested || !can('handoff.read')) {
+    loadedHandoff.value = null
     return
   }
+  let status = HANDOFF_INERT
   try {
-    const status = await readStockPreparationHandoff({ ...props.scope, projectNo: projectNo.value })
-    handoff.value = status && typeof status === 'object' ? status : HANDOFF_INERT
+    const answer = await readStockPreparationHandoff({ ...props.scope, projectNo: projectNo.value })
+    if (answer && typeof answer === 'object') status = answer
   } catch {
-    handoff.value = HANDOFF_INERT
+    // Stays inert, see above.
   }
+  if (requested === projectNo.value.trim()) loadedHandoff.value = { projectNo: requested, status }
 }
 
 /**
@@ -1427,15 +1467,28 @@ function isQueueShaped(result: unknown): result is StockPreparationDecisionQueue
   return typeof candidate.rowCount === 'number' || Array.isArray(candidate.rows)
 }
 
+let queueRead = 0
+
 async function loadQueue(): Promise<void> {
+  const mine = ++queueRead
+  const requestedProjectNo = projectNo.value.trim()
   const requestedStatus = statusFilter.value
-  listTried.value = true
+  triedProjectNo.value = requestedProjectNo
   await run(async () => {
-    const result = await listStockPreparationDecisions({
-      ...props.scope,
-      projectNo: projectNo.value,
-      status: requestedStatus === '' ? null : requestedStatus,
-    })
+    let result: unknown
+    try {
+      result = await listStockPreparationDecisions({
+        ...props.scope,
+        projectNo: projectNo.value,
+        status: requestedStatus === '' ? null : requestedStatus,
+      })
+    } catch (error) {
+      // The number in the box may have moved on meanwhile; its page does not report another project's failure.
+      if (mine !== queueRead || !listTried.value) return
+      throw error
+    }
+    // An older answer never replaces a newer one.
+    if (mine !== queueRead) return
     if (!isQueueShaped(result)) {
       // Thrown, not assigned: `run` turns it into the page's error line, and a THROW is what leaves
       // `queue.value` exactly as it was — a previous good read stays on screen rather than being
@@ -1443,16 +1496,24 @@ async function loadQueue(): Promise<void> {
       throw new StockPreparationConfirmApiError(200, QUEUE_UNREADABLE_CODE, null)
     }
     loadedStatus.value = requestedStatus
-    queue.value = {
-      rowCount: typeof result.rowCount === 'number' ? result.rowCount : 0,
-      byStatus: result.byStatus && typeof result.byStatus === 'object' ? result.byStatus : {},
-      byResolutionAction: result.byResolutionAction && typeof result.byResolutionAction === 'object' ? result.byResolutionAction : {},
-      parkedCount: typeof result.parkedCount === 'number' ? result.parkedCount : 0,
-      rows: Array.isArray(result.rows) ? result.rows : [],
+    if (loadedList.value?.projectNo !== requestedProjectNo) valueEntry.value = null
+    const rows = Array.isArray(result.rows) ? result.rows : []
+    loadedList.value = {
+      projectNo: requestedProjectNo,
+      queue: {
+        rowCount: typeof result.rowCount === 'number' ? result.rowCount : 0,
+        byStatus: result.byStatus && typeof result.byStatus === 'object' ? result.byStatus : {},
+        byResolutionAction: result.byResolutionAction && typeof result.byResolutionAction === 'object' ? result.byResolutionAction : {},
+        parkedCount: typeof result.parkedCount === 'number' ? result.parkedCount : 0,
+        rows,
+      },
     }
     // The form may stay open only for a row that is on screen and still waiting.
     const open = selected.value
-    if (open) selected.value = queue.value.rows.find((row) => row.decisionId === open.decisionId && row.status === 'pending') ?? null
+    if (open) {
+      selected.value = rows.find((row) => row.decisionId === open.decisionId && row.status === 'pending') ?? null
+      if (!selected.value) keepUnsavedDraft(open)
+    }
   })
   await loadHandoff()
 }
@@ -1619,6 +1680,14 @@ function selectRow(row: StockPreparationDecisionRow): void {
   notes.value = ''
   // The form opens below the list, which can be off screen.
   void nextTick(() => formEl.value?.scrollIntoView?.({ block: 'nearest' }))
+}
+
+/** The form closes with its row. What was typed there is shown once more instead of being lost without a word. */
+function keepUnsavedDraft(row: StockPreparationDecisionRow): void {
+  const draft = { decisionId: row.decisionId ?? '', value: resolvedValue.value.trim(), aux: resolvedAuxValue.value.trim(), notes: notes.value.trim() }
+  if (!draft.value && !draft.aux && !draft.notes) return
+  unsavedDraft.value = draft
+  refusedDecisionId.value = row.decisionId
 }
 
 /** The server's answers for a row that changed since it was read; saving it again can never work. */

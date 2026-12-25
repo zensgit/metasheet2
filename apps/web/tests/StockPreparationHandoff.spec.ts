@@ -352,6 +352,23 @@ describe('通知下一步 — the multi-person handoff on the confirmation queue
     expect(statusLine()!.textContent).toContain(STOCK_PREP_HANDOFF_STEP_PLAIN.prep_entry.zh)
   })
 
+  it('H-02b: another number in the box takes the turn and its button away until that project is read', async () => {
+    asActor([STOCK_PREP_READ, STOCK_PREP_OPERATE])
+    serve({ handoff: [() => json({ ok: true, data: handoffStatus() })] })
+    await render()
+    const box = container!.querySelector('[data-testid="stock-prep-confirmation-project-input"]') as HTMLInputElement
+    const type = async (value: string): Promise<void> => {
+      box.value = value
+      box.dispatchEvent(new Event('input'))
+      await nextTick()
+    }
+    await type('200000007')
+    expect(advanceButton(), 'a press here would pass on a project whose turn nobody has read').toBeNull()
+    expect(statusLine()).toBeNull()
+    await type(PROJECT_NO)
+    expect(advanceButton()).not.toBeNull()
+  })
+
   it('H-03: the button is ABSENT for a read-only principal even when it IS their turn', async () => {
     asActor([STOCK_PREP_READ])
     serve({ handoff: [() => json({ ok: true, data: handoffStatus({ isCurrentHandler: true }) })] })
