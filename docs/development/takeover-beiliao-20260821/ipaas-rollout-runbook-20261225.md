@@ -21,8 +21,10 @@ $envFile = "$root\docker\app.env"                # 配置文件，要和升级�
 $port    = 8900                                  # 后端端口
 $pgbin   = 'C:\Program Files\PostgreSQL\17\bin'  # psql.exe 所在的目录
 $backups = 'D:\metasheet-backup'                 # 放备份的目录，空间要够
+if ((Get-ScheduledTask 'MetaSheet-PM2' -ErrorAction SilentlyContinue) -and (Test-Path "$env:USERPROFILE\.pm2-runtime")) { $env:PM2_HOME = "$env:USERPROFILE\.pm2-runtime" }
 ```
 
+最后一行给后端由计划任务 `MetaSheet-PM2` 启动的服务器用，别的服务器粘贴了也没有影响。
 安装目录里和它的 `docker` 目录里都有 `app.env` 时，先向开发人员问清楚后端用的是哪一份。
 
 **检查窗口**：检查和备份用。另开一个 PowerShell，先粘贴上面几行，再粘贴这一段，它把后端的设置读进这个窗口：
@@ -33,9 +35,8 @@ foreach ($line in [IO.File]::ReadAllLines($envFile)) {
   if ($null -eq $value -or $name.StartsWith('#')) { continue }
   Set-Item -Path "Env:$($name.Trim())" -Value $value.Trim().Trim('"').Trim("'")
 }
-$env:NODE_ENV = 'production'
-$env:PGCLIENTENCODING = 'UTF8'
-chcp 65001
+$env:NODE_ENV = 'production'; $env:LC_ALL = 'C'
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
 [bool]$env:DATABASE_URL
 ```
 
@@ -141,10 +142,10 @@ WHERE s.id = '<编号>';
 在检查窗口里运行：
 
 ```powershell
-& "$pgbin\psql.exe" -X -P pager=off -d $env:DATABASE_URL -f "$root\scripts\ops\ipaas-predeploy-checks.sql"
+& "$pgbin\psql.exe" -X -P pager=off -d $env:DATABASE_URL -f "$root\scripts\ops\ipaas-predeploy-checks.sql" 2>&1 | ForEach-Object { "$_" }
 ```
 
-应该看到四段，每段开头有中文说明，最后一行是 `ROLLBACK`。出现 `ERROR` 就停下。
+应该看到四段，每段开头有中文说明，最后一行是 `ROLLBACK`。最后一行不是它，或者出现 `ERROR`、`错误`，就停下。
 
 - 前三段和上面的第 2、3、5 项是同一回事，只是多列了字段名，问负责人时用得上。
 - 第四段是用老办法存的定时规则。`already_diverged` 是 `t` 的，页面上写的时间和实际运行的时间不一样。记下 `rule_id`，请开发人员处理。
@@ -183,7 +184,16 @@ Select-String -LiteralPath $envFile -Pattern '^\s*ENABLE_SCHEDULER_LEADER_LOCK\s
    每次都会新建一个目录，不会盖掉以前的备份。**升级当天那一份的目录要记下来**，真要退回时用它。
 2. 安装目录（连同依赖）、附件、配置文件和 PM2 启动信息，要在同一时刻一起备份。给整台服务器做快照最省事。附件目录看配置文件里的 `ATTACHMENT_PATH` 和 `STORAGE_PATH`，它们可能不在安装目录里。写着 `/opt/…` 的，在安装目录那个盘的 `\opt\…` 下面。
 
-   不能做快照的，请开发人员来备份。依赖目录里有很多链接，用资源管理器或 `Copy-Item` 复制出来的，放回去启动不了。
+   不能做快照的，接着在同一个检查窗口里复制。最后一行只给不在安装目录里的附件用，把 `附件目录` 换成实际的；有两个目录就再运行一次，`data` 换成别的名字：
+
+   ```powershell
+   function Copy-All($From, $To) { robocopy $From $To /E /SL /SJ /COPY:DAT /DCOPY:DAT /R:1 /W:1 /MT:16 /NFL /NDL /NP; if ($LASTEXITCODE -lt 8) { "复制好了：$To" } else { "没有复制好：$To" } }
+   Copy-Item -LiteralPath $envFile "$backup\app.env"
+   Copy-All $root "$backup\files"
+   Copy-All '附件目录' "$backup\data"
+   ```
+
+   每个目录复制完应该看到 `复制好了`。PM2 启动信息不用另外复制，启动时会重新写。不要用资源管理器或 `Copy-Item` 复制：依赖目录里有很多链接，那样复制出来的，放回去启动不了。
 
 ### 3.6 把备份试着恢复一次
 
@@ -205,11 +215,12 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$root\scripts\ops\Resto
 
 ## 4. 升级
 
-按 [Windows 安装指南](../../deployment/R89-Windows.zh-CN.md)第一到第三节做。它开头写着适用于哪几个版本；更新的版本没有另附指南时，也照它做。这里只提醒三件事：
+按 [Windows 安装指南](../../deployment/R89-Windows.zh-CN.md)第一到第三节做。它开头写着适用于哪几个版本；更新的版本没有另附指南时，也照它做。这里只提醒四件事：
 
-1. **宜搭的七个开关。** 安装程序默认会把它们全部打开，原来关着的也会打开。要保持关闭，预检和执行两条命令的末尾都要加 `-NoYidaPush`，少一条都不行。升级前先问清楚 owner 要哪一种。
-2. 预检只出计划，不会升级。计划得到同意后，才运行执行那一条。
-3. 看到 `PACKAGE_MIGRATION_RECOVERY_REQUIRED`，说明数据库已经升级、后面的步骤出了错。留在新版本，不要换回旧程序，找开发人员。
+1. **在操作窗口里做。** 后端由计划任务启动的服务器，换别的窗口，预检会报 `PACKAGE_PM2_CONFIG_UNVERIFIED`。
+2. **宜搭的七个开关。** 安装程序默认会把它们全部打开，原来关着的也会打开。要保持关闭，预检和执行两条命令的末尾都要加 `-NoYidaPush`，少一条都不行。升级前先问清楚 owner 要哪一种。
+3. 预检只出计划，不会升级。计划得到同意后，才运行执行那一条。
+4. 看到 `PACKAGE_MIGRATION_RECOVERY_REQUIRED`，说明数据库已经升级、后面的步骤出了错。留在新版本，不要换回旧程序，找开发人员。
 
 ## 5. 升级之后：八个开关先都关着
 
@@ -351,7 +362,7 @@ SELECT u.id,
 另开一个 PowerShell，粘贴第 1 节「操作窗口」下面的那几行，再一条一条运行：
 
 ```powershell
-$env:PGCLIENTENCODING = 'UTF8'
+$env:PGCLIENTENCODING = 'UTF8'; $env:LC_ALL = 'C'; $env:PGOPTIONS = '-c lc_messages=C -c client_min_messages=warning'
 $src = "$root\plugins\plugin-integration-core\fixtures\stock-preparation-synthetic-sql-source"
 & "$pgbin\createdb.exe" -U postgres ipaas_practice
 & "$pgbin\psql.exe" -X -U postgres -d ipaas_practice -v ON_ERROR_STOP=1 -f "$src\01-schema.sql"
@@ -514,7 +525,7 @@ SELECT id, name, sheet_id, enabled
 2. 停用第 11 节查出来的所有规则，把开关 1 改成 `false`，运行启动脚本。
 3. 停掉后端，再按第 3.5 节把现在的样子也备份一份，并且复制到另一台机器上。先停再备份，后端自动做的改动才不会漏。
 
-   停之前先看「任务计划程序」里有没有启动后端的任务，例如 `MetaSheet-PM2`，记下来。然后运行 `& $pm2 kill`，`$pm2` 见第 3.4 节。它会停掉 PM2 里的所有程序，`& $pm2 list` 里还有别的程序时，先问清楚能不能一起停，退回以后也要把它们启动起来。停好以后，第 5 节第 1 步的命令应该连不上。
+   停之前先看「任务计划程序」里有没有启动后端的任务，例如 `MetaSheet-PM2`。有就记下来，并且把它「禁用」，免得中途把后端又启动起来。然后运行 `& $pm2 kill`，`$pm2` 见第 3.4 节。它会停掉 PM2 里的所有程序，`& $pm2 list` 里还有别的程序时，先问清楚能不能一起停，退回以后也要把它们启动起来。停好以后，第 5 节第 1 步的命令应该连不上。
 4. 把升级当天那份备份恢复到一个新的数据库里。在检查窗口里先指定这份备份的目录，例如 `$backup = 'D:\metasheet-backup\20261225-213000'`，再运行第 3.6 节的命令，末尾加上 ` -NewDatabase metasheet_old`。
 
    开头会写这份备份是什么时候做的，核对一下。看到 `恢复完成` 才能往下做。它下面一行有两个数，前一个应该比后一个小。两个一样就停下，多半是选错了备份；只有那次升级本来就没改数据库时，两个一样才是对的。上面列出了和现在不一样的几行，请开发人员先补好。
@@ -526,13 +537,15 @@ SELECT id, name, sheet_id, enabled
    & "$pgbin\psql.exe" -X -1 -v ON_ERROR_STOP=1 -U postgres -d postgres -c 'ALTER DATABASE metasheet RENAME TO metasheet_upgraded' -c 'ALTER DATABASE metasheet_old RENAME TO metasheet'
    ```
 
-   应该看到两行 `ALTER DATABASE`，没有 `ERROR`。有 `ERROR` 时两个名字都没有变。说 `is being accessed by other users`，就是还有程序连着，先把它停掉。数据库不在这台机器上，或者端口不是 5432，就在 `-U` 前面加上 `-h 地址 -p 端口`。
+   应该看到两行 `ALTER DATABASE`。看到 `ERROR` 或 `错误` 时，两个名字都没有变。说 `is being accessed by other users` 或「其他用户正在使用数据库」，就是还有程序连着，先把它停掉。数据库不在这台机器上，或者端口不是 5432，就在 `-U` 前面加上 `-h 地址 -p 端口`。
 
    这样配置文件里的地址不用改，每天的备份任务、报表这类自己连数据库的程序也不用改。
 6. 把升级当天备份的安装目录、依赖、附件和配置文件一起放回原来的位置。先把现在的目录改名留着，再放旧的。改不了名，就是还有窗口或程序停在这个目录里，先关掉。
 
+   用第 3.5 节的 `Copy-All` 备份的，放回去也用它：在第 4 步的检查窗口里先粘贴它的第一行，再把两个目录对调着运行，例如 `Copy-All "$backup\files" $root`。
+
    当时做的是整台服务器的快照，也**不要还原整台服务器**：数据库和第 3 步的备份会一起退回去。请管理员把快照另外挂出来，只取这几个目录。
-7. 启动后端。第 3 步记下了计划任务的，启动那个任务；没有的，在操作窗口里运行第 6 节第 4 步的命令，这时用的是旧版本自己的启动脚本。有计划任务却用了启动脚本，当时看着正常，注销之后后端就停了。
+7. 启动后端。第 3 步记下了计划任务的，「启用」并「运行」那个任务；没有的，在操作窗口里运行第 6 节第 4 步的命令，这时用的是旧版本自己的启动脚本。有计划任务却用了启动脚本，当时看着正常，注销之后后端就停了。
 8. 按第 5 节第 1、3 步检查，再给一个测试账号加一个角色、去掉一个角色。然后重开一个检查窗口，运行下面这一条，应该是第 4 步看到的前一个数：
 
    ```powershell
