@@ -5,46 +5,47 @@ import type { StockPrepPlainText } from './plainLanguage'
 const text = (zh: string, en: string): StockPrepPlainText => Object.freeze({ zh, en })
 
 /**
- * TEMPORARY WORDING: 「几条都留着」 cannot be written by the workbench sync yet. The server answers 409
- * TABLE_ACTION_DUPLICATE_RESOLUTION_REVIEW_REQUIRED (stock-preparation-table-actions.cjs) unless the apply
- * carries `acceptDuplicateResolution`, and `projectSync.ts` sends the dry-run token only. The change that
- * makes the sync send it must rewrite THIS object; every sentence that depends on that gap is here.
+ * 「几条都留着」 is written by the next sync, but never silently: the puller first sees how many groups and rows it is
+ * and presses 「确认写入」 (projectSync.ts `keptDuplicatesOf`). A row handled either other way holds the whole project
+ * back (the sync skips the write while the plan holds any row), so every sentence here carries that condition.
+ * The planner can also keep holding a kept group (stock-preparation-conflict-planner.cjs `resolveDuplicateExpandedRows`:
+ * its plain key is already in the sheet, or nothing tells the rows apart), and a saved choice is final: hence the way out.
  */
 export const STOCK_PREP_KEPT_ROWS_COPY = Object.freeze({
   /** In the decision form, before saving. */
   choice: text(
-    '目前再同步也写不进项目表，请联系管理员。',
-    'Syncing cannot write them to the project sheet yet; contact an administrator.',
+    '全部定完后再同步，拉取人员看过要写几行并确认，才会写进项目表。项目里有一条选了别的办法，就都先不写。同步后仍没写进去，请联系管理员。',
+    'Once everything is decided, the next sync shows a pull operator how many rows there are and writes them after they confirm. If any row in the project was handled another way, nothing is written. If it is still not written after that sync, contact an administrator.',
   ),
   /** Nothing is left to decide. */
   settled: text(
-    '选了「几条都留着」的，目前再同步也写不进去，请联系管理员。',
-    'Rows you chose to keep cannot be written by syncing yet; contact an administrator.',
+    '选了「几条都留着」的，由拉取人员再同步一次，看过要写几行并确认后写进项目表；项目里有一条选了别的办法，就都先不写。同步后仍没写进去，请联系管理员。',
+    'Rows you chose to keep are written when a pull operator syncs again and confirms how many rows there are. If any row in the project was handled another way, nothing is written. If it is still not written after that sync, contact an administrator.',
   ),
   /** The queue page's notes. */
   note: text(
-    '选「几条都留着」，表示这几行都要，但目前再同步也写不进去，要请管理员处理。',
-    'Keep them all means you want every row, but syncing cannot write them yet; an administrator has to handle it.',
+    '选「几条都留着」，表示这几行都要：再同步时，拉取人员看过要写几行并确认后才写。写入后或表里改过这几行后，再同步可能会再问一次。',
+    'Keep them all means you want every row: on the next sync a pull operator sees how many rows there are and confirms before they are written. After the write, or after someone edits these rows, a later sync may ask again.',
   ),
   /** Sync report, step 3: the plan still holds rows. */
   held: text(
-    '先到「确认队列」逐条定下来。选「几条都留着」的,目前再同步也写不进去,请联系管理员;选另外两种的,要等源系统的数据改了再同步。如果上面那步「拿不准的交给人」没有跑成,这些行还没进队列,得先让它跑起来。',
-    'Decide them one by one in the confirmation queue. Rows you keep cannot be written by syncing yet; contact an administrator. With either other choice, sync again only after the source data changes. If the step above (the one that queues them) did not run, they are not in the queue yet — that step has to run first.',
+    '先到「确认队列」逐条定下来。全部选「几条都留着」的,再同步一次,看过要写几行并确认后就会写入;有一条选了另外两种,要等源系统的数据改了再同步。都定完了还是停在这里,请联系管理员。如果上面那步「拿不准的交给人」没有跑成,这些行还没进队列,得先让它跑起来。',
+    'Decide them one by one in the confirmation queue. If every row is kept, sync again and confirm how many rows there are to write them. If any row is handled another way, sync again only after the source data changes. If it still stops here once everything is decided, contact an administrator. If the step above (the one that queues them) did not run, they are not in the queue yet — that step has to run first.',
   ),
   /** Sync report, step 3: the write was refused or failed. */
   writeFailed: text(
-    '如果在「确认队列」里选过「几条都留着」,目前写不进去,请联系管理员。其他情况可以再试一次,不会弄乱数据;还是没写成就不要再点,请联系管理员。',
-    'If someone chose Keep them all in the confirmation queue, this cannot be written yet; contact an administrator. Otherwise try once more, which cannot scramble your data; if it still does not write, stop and contact an administrator.',
+    '可以再试一次,不会弄乱数据;还是没写成就不要再点,请联系管理员。',
+    'Try once more, which cannot scramble your data; if it still does not write, stop and contact an administrator.',
   ),
   /** Project page, next step after the last decision. */
   justDecided: text(
-    '都定完了。选了「几条都留着」的,目前再同步也写不进去,请联系管理员;选了另外两种的,要等源系统的数据改了再同步。',
-    'All decided. Rows you kept cannot be written by syncing yet; contact an administrator. With either other choice, sync again only after the source data changes.',
+    '都定完了。全部选「几条都留着」的,再同步一次,看过要写几行并确认后就会写入;有一条选了另外两种,要等源系统的数据改了再同步。同步后仍没写进去,请联系管理员。',
+    'All decided. If every row was kept, sync again and confirm how many rows there are to write them. If any row was handled another way, sync again only after the source data changes. If it is still not written after that sync, contact an administrator.',
   ),
   /** The same, for someone who cannot sync. */
   justDecidedNoPull: text(
-    '都定完了,请联系拉取人员。选了「几条都留着」的,目前同步还写不进去,要请管理员处理;选了另外两种的,要等源系统的数据改了再同步。',
-    'All decided. Please contact a pull operator (拉取人员). Rows you kept cannot be written by syncing yet and need an administrator; with either other choice, the sync has to wait until the source data changes.',
+    '都定完了。全部选「几条都留着」的,请联系拉取人员再同步一次,由对方确认后写入;有一条选了另外两种,要等源系统的数据改了再同步。同步后仍没写进去,请联系管理员。',
+    'All decided. If every row was kept, ask a pull operator (拉取人员) to sync again and confirm the write. If any row was handled another way, the sync has to wait until the source data changes. If it is still not written after that sync, contact an administrator.',
   ),
 })
 

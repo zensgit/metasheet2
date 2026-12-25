@@ -198,7 +198,7 @@ describe('operatorNextStep — 设计稿 §4.2 七条规则(优先级从上到�
     expect(resync.key).toBe('resync')
     expect(resync.action).toBeNull()
     expect(resync.zh).toContain('请联系拉取人员')
-    expect(resync.zh).toContain('要请管理员处理')
+    expect(resync.zh).toContain('由对方确认后写入')
     // Rule 3 keeps its action (deciding is the floor's own step) but who to tell follows the flag too.
     const pending = operatorNextStep({ ...base, pendingDecisionCount: 2, canPull: false })
     expect(pending.action).toBe('go-confirm')
@@ -226,12 +226,12 @@ describe('operatorNextStep — 设计稿 §4.2 七条规则(优先级从上到�
     expect(result.actionZh).toContain('2')
   })
 
-  it('4. 刚确认完(justConfirmed)→ 说清三种选择各要等什么,不拿「再同步一次」当主按钮', () => {
+  it('4. 刚确认完(justConfirmed)→ 说清三种选择各要等什么,按钮是「再同步一次」', () => {
     const result = operatorNextStep({ ...base, justConfirmed: true })
     expect(result.key).toBe('resync')
-    expect(result.action).toBeNull()
-    expect(result.zh).toContain('选了「几条都留着」的,目前再同步也写不进去,请联系管理员')
-    expect(result.zh).toContain('要等源系统的数据改了再同步')
+    expect(result.action).toBe('resync')
+    expect(result.zh).toContain('全部选「几条都留着」的,再同步一次,看过要写几行并确认后就会写入')
+    expect(result.zh).toContain('要等源系统的数据改了再同步。同步后仍没写进去,请联系管理员。')
   })
 
   it('5. 已写入且未导出 → 到多维表填写这个项目', () => {
@@ -757,8 +757,8 @@ describe('三处徽标同词一致 (P0-6) — home card / workspace title / sync
     const bar = root.querySelector('[data-testid="stock-prep-project-board-next-step"]') as HTMLElement
     expect(bar).not.toBeNull()
     expect(bar.getAttribute('data-next-step')).toBe('resync')
-    expect(bar.textContent).toContain('选了「几条都留着」的,目前再同步也写不进去,请联系管理员')
-    expect(root.querySelector('[data-testid="stock-prep-project-board-next-step-action"]')).toBeNull()
+    expect(bar.textContent).toContain('全部选「几条都留着」的,再同步一次,看过要写几行并确认后就会写入')
+    expect(root.querySelector('[data-testid="stock-prep-project-board-next-step-action"]')?.textContent).toContain('再同步一次')
   })
 
   it('rule 4 does NOT latch: a project this browser never saw held falls through to the later rules', async () => {

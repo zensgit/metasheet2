@@ -4158,6 +4158,31 @@ export const STOCK_PREP_SYNC_REASON_PLAIN: Record<string, StockPrepPlainEntry> =
     zhNext: '备料表已经建好;需要时再按「从PLM拉取数据」,不会再建第二张表。不要的空表由拉取人员归档。',
     enNext: 'The sheet exists. Press 从PLM拉取数据 whenever you are ready — no second sheet is created. A pull operator archives an empty sheet nobody needs.',
   }),
+  // Kept duplicates (「几条都留着」): written only on the operator's yes to a prompt that names the groups and rows.
+  WRITE_KEPT_DUPLICATES_DECLINED: Object.freeze({
+    zh: '看完「几条都留着」的说明后您选择了先不写,这次什么都没写入',
+    en: 'You read what “keep them all” would write and chose not to, so nothing was written',
+    zhNext: '需要时再同步一次,看过说明后点「确认写入」就会写进备料表。',
+    enNext: 'Sync again when you are ready, read the note, then press “Write it”.',
+  }),
+  WRITE_KEPT_DUPLICATES_NOT_SHOWN: Object.freeze({
+    zh: '有物料要按「几条都留着」写入,但页面没有把这段说明给您看,所以没有写入,数据没有变化',
+    en: 'Some materials are set to “keep them all”, but this page did not show you the note about them, so nothing was written and nothing changed',
+    zhNext: '请刷新页面后再同步一次;还是这样,请把这一页截图发给平台管理员。',
+    enNext: 'Refresh the page and sync again; if it stays like this, send a screenshot of this page to a platform administrator.',
+  }),
+  WRITE_KEPT_DUPLICATES_UNREADABLE: Object.freeze({
+    zh: '有物料要按「几条都留着」写入,但系统没能算清是几组、几行,所以没有写入,数据没有变化',
+    en: 'Some materials are set to “keep them all”, but the system could not tell how many groups and rows that is, so nothing was written and nothing changed',
+    zhNext: '可以再同步一次重新试算;还是这样,请把这一页截图发给平台管理员,不用反复点。',
+    enNext: 'Sync once more for a fresh preview; if it stays like this, send a screenshot of this page to a platform administrator instead of pressing again.',
+  }),
+  WRITE_KEPT_DUPLICATES_REVIEW_REQUIRED: Object.freeze({
+    zh: '有物料要按「几条都留着」写入,但这次没有先请您确认,系统没有写入,数据没有变化',
+    en: 'Some materials are set to “keep them all”, but you were not asked to confirm them this time, so the system wrote nothing and nothing changed',
+    zhNext: '请重新同步一次:重新试算后会先列出有几组、几行,您看过并点「确认写入」才会写。如果没有出现这段说明又停在这里,请把这一页截图发给平台管理员。',
+    enNext: 'Sync again: after a fresh preview you are shown how many groups and rows there are, and they are written only when you press “Write it”. If that note does not appear and it stops here again, send a screenshot of this page to a platform administrator.',
+  }),
   // PR-7 — the apply's batch-refresh refusals (plugin stock-preparation-refresh-lanes.cjs).
   WRITE_PULL_SUSPENDED: Object.freeze({
     zh: '这次拉取已整体挂起,没有写入',
@@ -4351,6 +4376,13 @@ export const STOCK_PREP_SYNC_REASON_PLAIN: Record<string, StockPrepPlainEntry> =
     zhNext: '写入时还读得到,说明这期间数据来源那边有变化。稍后再同步一次;如果第①步也说找不到这个项目号,就是来源里已经没有它了。一直这样请把错误码交给平台管理员核对数据来源。',
     enNext: 'The write could still read it, so something changed in the data source in between. Sync again a little later; if step 1 also says the project number is not found, the source no longer has it. If it keeps happening, give the error code to a platform administrator to check the data source.',
   }),
+  /** Only on a run whose plan held kept duplicates: the write stands, and syncing again would not archive it. */
+  BATCH_ARCHIVE_KEPT_DUPLICATES: Object.freeze({
+    zh: '数据已经写进去了,只是这次没有存档:「几条都留着」的物料,存档现在还存不下',
+    en: 'The data is in; only the archive copy is missing, because it cannot yet hold materials that were kept as several rows',
+    zhNext: '不用为这个再同步,备料表里的数据不受影响。只是「批次与差异」里不会有这一次;需要留底请告诉平台管理员。',
+    enNext: 'There is no need to sync again for this; the sheet’s data is not affected. This sync just will not appear under batches and differences; tell a platform administrator if you need a copy kept.',
+  }),
   BATCH_ARCHIVE_PLAN_NOT_READY: Object.freeze({
     zh: '数据已经写进去了;存档时重新算出的这批物料里还有没解决的冲突行,快照存不下,这次没有存档',
     en: 'The data is in; when the archive recomputed this batch it still had unresolved conflict rows, which a snapshot cannot hold, so nothing was kept',
@@ -4430,6 +4462,14 @@ export const STOCK_PREP_PROTECTED_SPEC_REOPENED: StockPrepPlainEntry = Object.fr
   en: 'The previous confirmation is no longer valid. The specification stays on the original row.',
   zhNext: '本批已回到待确认，可重新核对或暂缓。',
   enNext: 'This batch is pending again. Review the changes or defer the items.',
+})
+
+/** The `not_written` headline when what was declined is a plan with kept duplicates (the sheet may hold rows already). */
+export const STOCK_PREP_KEPT_DUPLICATES_DECLINED: StockPrepPlainEntry = Object.freeze({
+  zh: '这次没有写入:您看过「几条都留着」的说明后选择了先不写,表里什么都没有改动。',
+  en: 'Nothing was written: you read the “keep them all” note and chose not to, and nothing in the table changed.',
+  zhNext: '需要时再同步一次,看过说明后点「确认写入」。',
+  enNext: 'Sync again when you are ready, read the note, then press “Write it”.',
 })
 
 /**
@@ -5184,6 +5224,21 @@ export function stockPrepProjectTargetWritePreviewText(planned: {
   return {
     zh: `预览:这次将写入 ${writes} 行(新增 ${planned.add}、更新 ${planned.update}、标成无效 ${planned.inactive}),${planned.skip} 行已经是最新的。确认后才会写入。`,
     en: `Preview: this will write ${writes} rows (${planned.add} added, ${planned.update} updated, ${planned.inactive} marked inactive); ${planned.skip} rows are already current. Nothing is written until you confirm.`,
+  }
+}
+
+/**
+ * The write prompt's note about materials written under 「几条都留着」: how many groups, how many rows, and which
+ * project's sheet. The answer that lets them be written is given only while this note is on screen.
+ */
+export function stockPrepKeptDuplicatesPromptText(
+  kept: { groupCount: number; rowCount: number }, projectNo: string,
+): StockPrepPlainEntry {
+  return {
+    zh: `有 ${kept.groupCount} 组物料是按「几条都留着」写入的,共 ${kept.rowCount} 行,会写进项目 ${projectNo} 的备料表。`,
+    en: `${kept.groupCount} group(s) of materials are written under “keep them all”: ${kept.rowCount} rows in total, into project ${projectNo}’s preparation sheet.`,
+    zhNext: '这些行会一行一行分开写,数量各算各的,不会合并;表里已经有的不会重复写。请确认它们都要备料;拿不准就点「先不写」,这次什么都不会写入。',
+    enNext: 'Each row is written on its own with its own quantity; nothing is merged, and rows already in the sheet are not written twice. Make sure all of them are needed. If you are not sure, press “Not now” and nothing is written this time.',
   }
 }
 

@@ -547,15 +547,15 @@ test.describe('设计稿 §6.2 —— P1 验收', () => {
       .poll(() => log.count('POST', '/confirmation-decisions/confirm'), { message: '就地确认必须发出且只发出一次写' })
       .toBe(1)
 
-    // 定过的行留在队列里。选「几条都留着」之后同步目前写不进去,所以这里说清楚,不给「再同步一次」。
+    // 定过的行留在队列里。这个账号不能拉取,所以说清由拉取人员再同步并确认,不给按钮。
     await expect(embeddedQueue.locator('[data-testid="stock-prep-confirmation-row"]')).toHaveCount(1)
     await expect(embeddedQueue.locator('[data-testid="stock-prep-confirmation-settled"]'))
-      .toContainText('选了「几条都留着」的，目前再同步也写不进去，请联系管理员')
+      .toContainText('选了「几条都留着」的，由拉取人员再同步一次，看过要写几行并确认后写进项目表')
     await expect(embeddedQueue.locator('[data-testid="stock-prep-confirmation-empty-resync"]')).toHaveCount(0)
     // 页面顶部的「下一步」说的是同一件事,也不给按钮。
     const nextStep = page.locator('[data-testid="stock-prep-project-board-next-step"]')
     await expect(nextStep).toHaveAttribute('data-next-step', 'resync')
-    await expect(nextStep).toContainText('目前同步还写不进去,要请管理员处理')
+    await expect(nextStep).toContainText('请联系拉取人员再同步一次,由对方确认后写入')
     await expect(page.locator('[data-testid="stock-prep-project-board-next-step-action"]')).toHaveCount(0)
 
     // 「不切 tab」不是形容词:整个过程结束时,壳渲染的还是同一个面板。

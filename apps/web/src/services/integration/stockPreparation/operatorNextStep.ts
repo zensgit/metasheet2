@@ -254,11 +254,13 @@ export function operatorNextStep(input: OperatorNextStepInput): OperatorNextStep
   const refresh = refreshNextStep(input, canPull)
   if (refresh) return refresh
   // 4. 刚确认完(本次会话内 pending 归零且上次 verdict=held)
-  // NO BUTTON for now: this rule cannot see WHICH choices were saved, and after none of the three does a
-  // plain sync write. The sync panel's own button is still on the page. See confirmationOutcomeCopy.ts.
+  // This rule cannot see WHICH choices were saved, so the sentence covers all three (confirmationOutcomeCopy.ts).
+  // A sync is safe after any of them: it asks before writing kept rows and writes nothing while a row is held.
   if (input.justConfirmed) {
     const copy = canPull ? STOCK_PREP_KEPT_ROWS_COPY.justDecided : STOCK_PREP_KEPT_ROWS_COPY.justDecidedNoPull
-    return { key: 'resync', zh: copy.zh, en: copy.en, actionZh: '', actionEn: '', action: null }
+    return { key: 'resync', zh: copy.zh, en: copy.en, ...(canPull
+      ? { actionZh: '再同步一次', actionEn: 'Sync again', action: 'resync' as const }
+      : { actionZh: '', actionEn: '', action: null }) }
   }
   // 5. 已写入 且 未导出 (pulledRowCount > 0 is already guaranteed by rule 1 having fallen through)
   if (!input.hasExported) {
