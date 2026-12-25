@@ -80,7 +80,7 @@ const emit = defineEmits<{ (e: 'open-sheet'): void; (e: 'open-setup'): void; (e:
 const { locale } = useLocale()
 const bi = (zh: string, en: string) => locale.value === 'zh-CN' ? zh : en
 
-type Shown = Exclude<StockPrepYidaConfiguration['status'] | YidaSettingsAccess, 'idle' | 'checking'> | 'reading' | 'no-fields'
+type Shown = Exclude<StockPrepYidaConfiguration['status'] | YidaSettingsAccess, 'idle' | 'checking'> | 'reading' | 'no-fields' | 'sheet-unavailable'
 interface Message { zh: string; en: string; action?: 'recheck' | 'retry' }
 const messages: Record<Exclude<Shown, 'ready'>, Message> = {
   reading: { zh: '正在读取宜搭配置…', en: 'Reading the Yida settings…' },
@@ -89,6 +89,7 @@ const messages: Record<Exclude<Shown, 'ready'>, Message> = {
   'sheets-disabled': { zh: '当前部署没有启用按项目建表，不能在这里配置宜搭。', en: 'This deployment does not use project sheets, so Yida cannot be configured here.' },
   changed: { zh: '暂时没有核对上本项目的备料表。', en: 'This project’s sheet could not be confirmed.', action: 'recheck' },
   unreadable: { zh: '当前账号不能打开这张备料表，请核对读取权限。', en: 'Your account cannot open this sheet. Check its read permission.' },
+  'sheet-unavailable': { zh: '暂时读不到本项目的备料表。', en: 'This project’s sheet cannot be read right now.', action: 'retry' },
   'no-fields': { zh: '这张备料表没有当前账号可见的列，请核对列权限。', en: 'Your account cannot see any column of this sheet. Check the column permissions.', action: 'retry' },
   'no-export': { zh: '配置宜搭需要这张表的导出权限，当前账号没有。', en: 'Configuring Yida needs export permission on this sheet. Your account does not have it.' },
   'export-closed': { zh: '本表已启用分批拉取试点，通用导出已关闭，因此不能配置或推送宜搭。', en: 'This sheet is in the batched-pull pilot, which closes export. Yida cannot be configured or used for it.' },
@@ -96,7 +97,7 @@ const messages: Record<Exclude<Shown, 'ready'>, Message> = {
   'multi-target-off': { zh: '首次接入已完成，但服务器没有开启多目标配置。请联系实施人员开启。', en: 'First-time setup is finished, but the server has not turned on multiple targets. Ask the implementation team.' },
   'not-owner': { zh: '只有首次接入时登记的负责人账号可以配置宜搭，并且该账号需要集成管理员权限。', en: 'Only the owner account registered at first-time setup can configure Yida. It also needs integration administrator permission.' },
   'sheet-denied': { zh: '服务器拒绝了本表的宜搭配置。请核对读取和导出权限、所用的列是否已被删除或当前账号不能读取，以及本表是否已归档或启用分批拉取试点。', en: 'The server refused Yida settings for this sheet. Check read and export permission, whether a column it uses was deleted or cannot be read by your account, and whether the sheet is archived or in the batched-pull pilot.', action: 'retry' },
-  unavailable: { zh: '暂时读不到宜搭配置。可能是网络问题，也可能是服务器还没有登记接入负责人。', en: 'The Yida settings cannot be read right now. It may be the network, or the server has no registered setup owner yet.', action: 'retry' },
+  unavailable: { zh: '读不到宜搭配置。多半是还没有开启宜搭，也可能是没有登记接入负责人，或者网络不通。请联系实施人员。', en: 'The Yida settings cannot be read. Most often Yida is not turned on. It can also mean no setup owner was registered, or the network is down. Ask the implementation team.' },
   'session-changed': { zh: '登录状态已变化，请重新打开。', en: 'Your sign-in changed. Open this again.', action: 'retry' },
 }
 
@@ -109,7 +110,8 @@ const configured = computed(() => answer.value?.status === 'ready' ? answer.valu
 const shown = computed<Shown>(() => {
   if (props.sheetStatus === 'absent' || props.sheetStatus === 'archived') return props.sheetStatus
   if (!answer.value) return 'reading'
-  if (answer.value.status !== 'ready') return answer.value.status
+  // A failed read of the sheet says nothing about YiDa, and reading again can help.
+  if (answer.value.status !== 'ready') return answer.value.status === 'unavailable' ? 'sheet-unavailable' : answer.value.status
   // Only a sheet the registry confirmed to the page gets an editor. A later confirmation would remount this part.
   if (answer.value.sheetId !== props.sheetId) return 'changed'
   if (!answer.value.fields.length) return 'no-fields'

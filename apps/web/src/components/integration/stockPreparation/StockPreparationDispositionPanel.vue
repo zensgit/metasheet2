@@ -15,12 +15,14 @@
       <p v-if="trialCopies.length">{{ trialCopySummary }}</p>
       <div v-if="latest" role="status" class="comparison">
         <h4>{{ bi('本单最新方案', 'Latest order plan') }} v{{ latest.version }} · {{ planLabel(latest.rules.active) }}</h4>
-        <p class="muted">{{ bi('仅核对本地已应用方案与最新方案。不会合并、覆盖或下发。', 'Review the applied local plan and latest plan. No changes are merged, overwritten or dispatched.') }}</p>
+        <p class="muted">{{ hasUnsavedRuleEdit
+          ? bi('左边是您还没保存的，右边是最新保存的。这里不会合并。您可以照着重新填。', 'The left side is what you have not saved. The right side is the latest save. Nothing is merged. You can fill yours in again from this list.')
+          : bi('仅核对本地已应用方案与最新方案。不会合并、覆盖或下发。', 'Review the applied local plan and latest plan. No changes are merged, overwritten or dispatched.') }}</p>
         <table v-if="fieldDifferences.length || optionDifferences.length">
           <thead><tr>
             <th scope="col">{{ bi('变化', 'Change') }}</th>
-            <th scope="col">{{ bi('本地', 'Local') }}</th>
-            <th scope="col">{{ bi('最新', 'Latest') }}</th>
+            <th scope="col">{{ hasUnsavedRuleEdit ? bi('我的修改', 'My edit') : bi('本地', 'Local') }}</th>
+            <th scope="col">{{ hasUnsavedRuleEdit ? bi('最新保存', 'Latest saved') : bi('最新', 'Latest') }}</th>
           </tr></thead>
           <tbody><tr v-for="diff in fieldDifferences" :key="diff.type">
             <th scope="row">{{ changeLabel(diff.type) }}</th>
@@ -75,6 +77,7 @@
         :is-zh="isZh"
         :plan-label="planLabel"
         :selected-version="historyVersion"
+        :settings-only="settingsOnly"
         @choose="chooseHistory"
         @reload="emit('reloadOrder')"
       />
@@ -330,7 +333,6 @@ function copy(plan: DispositionPlan): DispositionPlan {
 }
 
 const current = ref(defaultPlan('std'))
-const optionDifferences = computed(() => props.latest ? preferenceDifferences(current.value, props.latest.rules.active) : [])
 const candidate = ref(defaultPlan('std'))
 const selected = ref(defaultPlan('std'))
 const historyVersion = ref<number | null>(null)
@@ -347,12 +349,18 @@ const copiesDiffer = computed(() => {
   const remote = props.latest?.rules.saved
   return remote && (remote.length !== saved.value.length || saved.value.some((plan, index) => !samePlan(plan, remote[index])))
 })
+// `current` is already applied. An edit that is not saved yet stays on `candidate`
+// (`selected` is only which slot a save would replace; `trialCopies` are extra plans).
+// Reading `current` here would hide that edit after someone else saves.
+const hasUnsavedRuleEdit = computed(() => !samePlan(candidate.value, current.value))
+const planForComparison = computed(() => hasUnsavedRuleEdit.value ? candidate.value : current.value)
+const optionDifferences = computed(() => props.latest ? preferenceDifferences(planForComparison.value, props.latest.rules.active) : [])
 const fieldDifferences = computed(() => {
   const latest = props.latest?.rules.active
   if (!latest) return []
   return dispositionChangeTypes.flatMap(type => {
     if (props.manualFields?.includes(type)) return []
-    const local = configuredLevel(current.value, type)
+    const local = configuredLevel(planForComparison.value, type)
     const remote = configuredLevel(latest, type)
     return local === remote ? [] : [{ type, local, remote }]
   })
