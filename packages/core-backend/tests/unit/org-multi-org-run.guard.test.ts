@@ -4,7 +4,7 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { setup } from '../multi-org/global-setup'
-import { mergeOrigins, normalizeStatement, originOfStack, reconcileWrites, summarizeWrites } from '../multi-org/recorder'
+import { mergeOrigins, normalizeStatement, originOfStack, reportOfDatabase, summarizeWrites } from '../multi-org/recorder'
 
 describe('MO-H0 multi-organization run', () => {
   afterEach(() => { vi.unstubAllEnvs() })
@@ -38,10 +38,20 @@ describe('MO-H0 multi-organization run', () => {
     expect(mergeOrigins('business', 'fixture')).toBe('mixed')
   })
 
-  it('sets the attributed writes against the counted ones', () => {
-    const writer = (origin: 'business' | 'fixture', count: number) => ({ table: 't', statement: 's', origin, testFile: null, count })
-    expect(reconcileWrites({ t: 5, u: 2 }, [writer('business', 4), writer('fixture', 2)])).toEqual({
-      inserts: 7, attributed: 6, unattributed: 1, byOrigin: { business: 4, fixture: 2, mixed: 0, unknown: 0 },
+  it('sets the writes of the database against its own counts, table by table', () => {
+    const line = (database: string, table: string, origin: 'business' | 'fixture'): string =>
+      JSON.stringify({ database, table, statement: 's', origin, testFile: null })
+    const lines = [
+      line('run', 't', 'business'), line('run', 't', 'fixture'), line('run', 'u', 'business'), '',
+      // A scratch database of one suite, heard by the same workers.
+      line('scratch', 't', 'fixture'), line('scratch', 'v', 'fixture'),
+    ]
+    expect(reportOfDatabase('run', { t: 3, u: 1 }, lines)).toMatchObject({
+      tables: 2, inserts: 4, attributed: 3, unattributed: 1, otherDatabases: 2, overcounted: [],
+      byOrigin: { business: 2, fixture: 1, mixed: 0, unknown: 0 },
+      byTable: { t: { inserts: 3, attributed: 2, unattributed: 1 }, u: { inserts: 1, attributed: 1, unattributed: 0 } },
     })
+    // More attributed than counted, or a table with no count at all, is not a report of these counts.
+    expect(reportOfDatabase('run', { t: 1 }, lines).overcounted).toEqual(['t', 'u'])
   })
 })

@@ -9,6 +9,9 @@
  * Who issued that statement is read from the call stack at the time: the application (business) or the test itself
  * (fixture data, which is no writer anyone has to fix).
  *
+ * A notice names its database: suites install recorders in scratch databases of their own, the same workers hear
+ * them, and only the writes of the run's database are set against that database's counts.
+ *
  * It changes the schema of the database it is given: only a disposable one.
  */
 import path from 'node:path'
@@ -28,6 +31,20 @@ export function isDisposableDatabase(name: string): boolean {
   return /^(ms2t_|ms2_|mo_multiorg_)/.test(name)
 }
 
+/**
+ * Counts and reports one insert without an organization. Arguments: the organization column, the sequence, and the
+ * table counted (`TG_TABLE_NAME` would name a partition of it).
+ */
+export const RECORD_MISSING_ORG_FUNCTION = `CREATE OR REPLACE FUNCTION mo_h0.record_missing_org() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF COALESCE(to_jsonb(NEW) ->> TG_ARGV[0], '') = '' THEN
+    PERFORM nextval(TG_ARGV[1]::regclass);
+    RAISE NOTICE 'mo_h0 %', json_build_object(
+      'database', current_database(), 'table', TG_ARGV[2], 'statement', left(current_query(), 2000))::text;
+  END IF;
+  RETURN NEW;
+END $$`
+
 export async function installMultiOrgRecorder(client: Client): Promise<{ recorded: string[]; absent: string[] }> {
   // Under enforced isolation any further organization latches multi-organization data, one way, and the application
   // under test then answers 503 to every business route. The suite is here to count writes, not to run strict mode.
@@ -41,14 +58,7 @@ export async function installMultiOrgRecorder(client: Client): Promise<{ recorde
 
   await client.query(`CREATE SCHEMA IF NOT EXISTS mo_h0`)
   await client.query(`CREATE TABLE IF NOT EXISTS mo_h0.recorded (table_name text PRIMARY KEY, seq text NOT NULL)`)
-  await client.query(`CREATE OR REPLACE FUNCTION mo_h0.record_missing_org() RETURNS trigger LANGUAGE plpgsql AS $$
-BEGIN
-  IF COALESCE(to_jsonb(NEW) ->> TG_ARGV[0], '') = '' THEN
-    PERFORM nextval(TG_ARGV[1]::regclass);
-    RAISE NOTICE 'mo_h0 %', json_build_object('table', TG_TABLE_NAME, 'statement', left(current_query(), 2000))::text;
-  END IF;
-  RETURN NEW;
-END $$`)
+  await client.query(RECORD_MISSING_ORG_FUNCTION)
   // Writers running as another role must be able to count.
   await client.query(`GRANT USAGE ON SCHEMA mo_h0 TO PUBLIC`)
 
@@ -64,7 +74,7 @@ END $$`)
     await client.query(`DROP TRIGGER IF EXISTS aaa_mo_h0_record ON public."${table}"`)
     // Named to fire before the slices' own fill triggers, so a refused write is counted too.
     await client.query(`CREATE TRIGGER aaa_mo_h0_record BEFORE INSERT ON public."${table}"
-      FOR EACH ROW EXECUTE FUNCTION mo_h0.record_missing_org('${column}', '${seq}')`)
+      FOR EACH ROW EXECUTE FUNCTION mo_h0.record_missing_org('${column}', '${seq}', '${table}')`)
     await client.query(`INSERT INTO mo_h0.recorded (table_name, seq) VALUES ($1, $2) ON CONFLICT (table_name) DO NOTHING`, [table, seq])
     recorded.push(table)
   }
@@ -88,7 +98,7 @@ export const WRITES_DIR = path.resolve(__dirname, '../../artifacts/multi-org/wri
 
 export type WriteOrigin = 'business' | 'fixture' | 'mixed' | 'unknown'
 
-export interface RecordedWrite { table: string; statement: string; origin?: WriteOrigin }
+export interface RecordedWrite { database?: string; table: string; statement: string; origin?: WriteOrigin }
 
 /** The statement without its values, on one line: inserts of one code path then read the same. */
 export function normalizeStatement(sql: string): string {
@@ -160,7 +170,7 @@ export function watchClients(record: (write: RecordedWrite) => void): () => void
         if (!message.startsWith(NOTICE)) return
         const seen = JSON.parse(message.slice(NOTICE.length)) as RecordedWrite
         const statement = normalizeStatement(seen.statement)
-        record({ table: seen.table, statement, origin: origins.get(statement) ?? 'unknown' })
+        record({ database: seen.database, table: seen.table, statement, origin: origins.get(statement) ?? 'unknown' })
       })
     }
     return connect.apply(this, args)
@@ -185,13 +195,36 @@ export function summarizeWrites(lines: readonly string[]): WriteSummary[] {
 }
 
 /**
- * How the attributed writes compare with the counts: `unattributed` were counted by a sequence but reached no watched
- * client (a child process, a psql script, a connection opened before the watch).
+ * How the attributed writes compare with the counts, table by table: `unattributed` were counted by a sequence but
+ * reached no watched client (a child process, a psql script, a connection opened before the watch). A table with more
+ * writes attributed than counted is listed in `overcounted`: the report mixes in writes that are not of these counts.
  */
 export function reconcileWrites(counts: Readonly<Record<string, number>>, writers: readonly WriteSummary[]) {
   const byOrigin: Record<WriteOrigin, number> = { business: 0, fixture: 0, mixed: 0, unknown: 0 }
-  for (const writer of writers) byOrigin[writer.origin ?? 'unknown'] += writer.count
+  const byTable: Record<string, { inserts: number; attributed: number; unattributed: number }> = {}
+  const of = (table: string) => (byTable[table] ??= { inserts: counts[table] ?? 0, attributed: 0, unattributed: counts[table] ?? 0 })
+  Object.keys(counts).forEach(of)
+  for (const writer of writers) {
+    byOrigin[writer.origin ?? 'unknown'] += writer.count
+    of(writer.table).attributed += writer.count
+    of(writer.table).unattributed -= writer.count
+  }
   const inserts = Object.values(counts).reduce((a, b) => a + b, 0)
   const attributed = Object.values(byOrigin).reduce((a, b) => a + b, 0)
-  return { inserts, attributed, unattributed: inserts - attributed, byOrigin }
+  const overcounted = Object.keys(byTable).filter(table => byTable[table].unattributed < 0).sort()
+  return { inserts, attributed, unattributed: inserts - attributed, byOrigin, byTable, overcounted }
+}
+
+/**
+ * The report of one database: its own counts and, of the recorded lines, only the ones it raised. `otherDatabases`
+ * is how many lines came from somewhere else.
+ */
+export function reportOfDatabase(database: string, counts: Readonly<Record<string, number>>, lines: readonly string[]) {
+  const recorded = lines.filter(line => line.trim())
+  const own = recorded.filter(line => (JSON.parse(line) as RecordedWrite).database === database)
+  const writers = summarizeWrites(own)
+  return {
+    tables: Object.keys(counts).length, ...reconcileWrites(counts, writers),
+    otherDatabases: recorded.length - own.length, counts, writers,
+  }
 }

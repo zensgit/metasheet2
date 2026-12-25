@@ -38,7 +38,10 @@ import type { ScanCheck, ScanSpec, ScanTarget } from '../../src/org/hard-rule-ty
 import { HARD_RULE_EXTRA_CHECKS, HARD_RULE_VECTORS, vectorsOfCheck } from '../../src/org/hard-rule-vectors'
 import { readReadiness } from '../../src/org/readiness'
 import { assertSafeScratchDatabaseName, dropScratchDatabase, formatScratchDropOutcome } from '../helpers/scratch-database'
-import { installMultiOrgRecorder, isDisposableDatabase, readMissingOrgCounts, SECOND_ORG, watchClients, type RecordedWrite } from '../multi-org/recorder'
+import {
+  installMultiOrgRecorder, isDisposableDatabase, readMissingOrgCounts, RECORD_MISSING_ORG_FUNCTION, reportOfDatabase,
+  SECOND_ORG, watchClients, type RecordedWrite,
+} from '../multi-org/recorder'
 import { censusScope, functionInsertSites } from '../org-isolation/insert-sites'
 import { FUNCTION_INSERT_SITES } from '../org-isolation/manifests/insert-sites'
 import { TABLE_CLASSES } from '../org-isolation/manifests/table-classes'
@@ -1055,9 +1058,51 @@ suite('MO-H0 hard-rule scan', () => {
         await watched.end()
       }
       expect(seen).toEqual([{
-        table: 'dingtalk_group_destinations', statement: 'INSERT INTO dingtalk_group_destinations (id, org_id) VALUES ($?, $?)',
-        origin: 'fixture',
+        database: scratchName, table: 'dingtalk_group_destinations',
+        statement: 'INSERT INTO dingtalk_group_destinations (id, org_id) VALUES ($?, $?)', origin: 'fixture',
       }])
     })
+
+    it('keeps the writes of another database out of the report of this one', async () => {
+      // A database of its own, as suites make them, with the same trigger on a table of the same name.
+      const otherName = `${scratchName}_other`
+      assertSafeScratchDatabaseName(otherName)
+      await admin.query(`CREATE DATABASE ${otherName}`)
+      const url = new URL(scratchUrl)
+      url.pathname = `/${otherName}`
+      const lines: string[] = []
+      const restore = watchClients(write => lines.push(JSON.stringify(write)))
+      const here = new Client({ connectionString: scratchUrl })
+      const other = new Client({ connectionString: url.toString() })
+      try {
+        await here.connect()
+        await other.connect()
+        await other.query('CREATE SCHEMA mo_h0')
+        await other.query('CREATE SEQUENCE mo_h0.missing_0')
+        await other.query(RECORD_MISSING_ORG_FUNCTION)
+        await other.query('CREATE TABLE dingtalk_group_destinations (id text, org_id text)')
+        await other.query(`CREATE TRIGGER aaa_mo_h0_record BEFORE INSERT ON dingtalk_group_destinations FOR EACH ROW
+          EXECUTE FUNCTION mo_h0.record_missing_org('org_id', 'mo_h0.missing_0', 'dingtalk_group_destinations')`)
+        const count = async (): Promise<number> => (await readMissingOrgCounts(writer)).dingtalk_group_destinations ?? 0
+        const before = await count()
+        const insert = 'INSERT INTO dingtalk_group_destinations (id, org_id) VALUES ($1, $2)'
+        await here.query(insert, ['h0-here', null])
+        await other.query(insert, ['h0-there', null])
+        await other.query('BEGIN')
+        await other.query(insert, ['h0-there-rolled-back', null])
+        await other.query('ROLLBACK')
+        const counted = { dingtalk_group_destinations: (await count()) - before }
+        // All three reach this worker; only this database's own is set against this database's count.
+        expect(lines).toHaveLength(3)
+        expect(reportOfDatabase(scratchName, counted, lines)).toMatchObject({
+          inserts: 1, attributed: 1, unattributed: 0, otherDatabases: 2, overcounted: [],
+        })
+      } finally {
+        restore()
+        await here.end()
+        await other.end()
+        await dropScratchDatabase(admin, otherName)
+      }
+    }, 60_000)
   })
 })
