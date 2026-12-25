@@ -1,4 +1,4 @@
-/** argv: <installed|bare>. Requests a route whose async handler rejects, then a healthy one. */
+/** argv: <installed|bare> [odd]. `odd` rejects with a value that cannot be turned into text. Requests a route whose async handler rejects, then a healthy one. */
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 
@@ -6,7 +6,10 @@ import express from 'express'
 
 async function main(): Promise<void> {
   const app = express()
-  app.get('/boom', async () => { throw new Error('db down') })
+  app.get('/boom', async () => {
+    if (process.argv[3] === 'odd') throw Object.create(null)
+    throw Object.assign(new Error('connect to secret-host as secret-user'), { code: 'ECONNREFUSED' })
+  })
   app.get('/ok', (_req, res) => { res.json({ ok: true }) })
   if (process.argv[2] === 'installed') {
     const { correlationErrorHandler } = await import('../../src/middleware/correlation')

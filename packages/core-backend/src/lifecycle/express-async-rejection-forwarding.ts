@@ -34,6 +34,25 @@ class AsyncRouteRejection extends Error {
   }
 }
 
+/**
+ * What may be logged about a rejection: its class, its error code and where it was thrown. The message
+ * may not: a database driver puts the host, the user or a row's values in it. Reading a thrown value can
+ * itself throw, and that must not stop the request from being answered.
+ */
+function describeRejection(reason: unknown): { label: string; error: AsyncRouteRejection } {
+  const error = new AsyncRouteRejection()
+  error.stack = undefined
+  let label = 'unknown'
+  try {
+    if (reason instanceof Error) {
+      const { code } = reason as { code?: unknown }
+      label = [reason.name, code].filter((part) => typeof part === 'string' && /^[\w$]{1,60}$/.test(part)).join(' ') || label
+      error.stack = String(reason.stack).split('\n').filter((line) => /^\s+at /.test(line)).join('\n')
+    }
+  } catch { /* keep what was read so far */ }
+  return { label, error }
+}
+
 function call(run: (next: NextFunction) => unknown, req: Request, res: Response, next: NextFunction): void {
   let passedOn = false
   const trackedNext = ((...args: unknown[]) => {
@@ -51,10 +70,8 @@ function call(run: (next: NextFunction) => unknown, req: Request, res: Response,
   if (!types.isPromise(returned)) return
 
   returned.catch((reason: unknown) => {
-    logger.error(
-      `Async handler rejected: ${req.method} ${req.baseUrl ?? ''}${req.path}`,
-      reason instanceof Error ? reason : new Error(String(reason)),
-    )
+    const { label, error } = describeRejection(reason)
+    logger.error(`Async handler rejected: ${req.method} (${label})`, error)
     // After next() the response belongs to a later handler; after end() there is nothing left to say.
     if (passedOn || res.writableEnded) return
     next(new AsyncRouteRejection())

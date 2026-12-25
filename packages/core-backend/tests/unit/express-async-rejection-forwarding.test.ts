@@ -79,10 +79,11 @@ describe('async route rejections', () => {
     expect(response.body).toEqual({ late: true })
   })
 
-  const run = (mode: string) => new Promise<{ code: number | null; output: string }>((resolve, fail) => {
-    const child = spawn(process.execPath, ['--import', 'tsx', CHILD, mode], { cwd: ROOT, env: { ...process.env, NODE_ENV: 'test' } })
+  const run = (...args: string[]) => new Promise<{ code: number | null; output: string }>((resolve, fail) => {
+    const child = spawn(process.execPath, ['--import', 'tsx', CHILD, ...args], { cwd: ROOT, env: { ...process.env, NODE_ENV: 'test' } })
     let output = ''
     child.stdout.on('data', (chunk) => { output += chunk })
+    child.stderr.on('data', (chunk) => { output += chunk })
     child.once('error', fail)
     child.once('close', (code) => resolve({ code, output }))
   })
@@ -93,8 +94,17 @@ describe('async route rejections', () => {
     expect(output).not.toContain('BOOM=')
   }, 60_000)
 
-  it('with it the process answers 500 and then 200', async () => {
+  it('with it the process answers 500 and then 200, and logs the code and place but not the text', async () => {
     const { code, output } = await run('installed')
+    expect(output).toContain('BOOM=500 OK=200')
+    expect(code).toBe(0)
+    expect(output).toContain('Async handler rejected: GET (Error ECONNREFUSED)')
+    expect(output).toContain('express-async-rejection-child.ts')
+    expect(output).not.toMatch(/secret-host|secret-user/)
+  }, 60_000)
+
+  it('answers even when the rejected value cannot be turned into text', async () => {
+    const { code, output } = await run('installed', 'odd')
     expect(output).toContain('BOOM=500 OK=200')
     expect(code).toBe(0)
   }, 60_000)

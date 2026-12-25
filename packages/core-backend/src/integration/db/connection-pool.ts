@@ -29,6 +29,12 @@ type TransactionQuery = <T extends QueryResultRow = QueryResultRow>(
 export interface ConnectionPoolOptions extends PoolConfig {
   slowQueryMs?: number
   name?: string
+  /**
+   * For a pool whose borrowed connection holds a session lock that guards writes made on OTHER
+   * connections. PostgreSQL drops the lock with the connection and those writes cannot notice, so the
+   * process must still end then. An idle connection holds no lock; losing one stays harmless.
+   */
+  exitWhenBorrowedConnectionIsLost?: boolean
 }
 
 // Type guard to check if pool has internal statistics
@@ -112,7 +118,7 @@ export class ConnectionPool {
     this.slowMs = opts.slowQueryMs || parseInt(process.env.DB_SLOW_MS || '500', 10)
     this.name = opts.name || 'main'
     this.logger = new Logger(`ConnectionPool:${this.name}`)
-    this.surviveLostConnections()
+    this.surviveLostConnections(opts.exitWhenBorrowedConnectionIsLost === true)
 
     // Start metrics collection
     this.startMetricsCollection()
@@ -127,14 +133,21 @@ export class ConnectionPool {
    * Nothing is swallowed: pg-pool discards the connection, and a borrower's next statement rejects.
    * Only the pool name and the error code are logged; the message can carry the host and user.
    */
-  private surviveLostConnections(): void {
+  private surviveLostConnections(idleOnly: boolean): void {
+    const report = (error: unknown) => {
+      coreMetrics.increment('db_pool_connection_lost_total')
+      this.logger.warn('Database connection lost', { pool: this.name, code: connectionErrorCode(error) })
+    }
+    if (idleOnly) {
+      this.pool.on('error', report)
+      return
+    }
     this.pool.on('connect', (client) => {
       let reported = false
       client.on('error', (error: unknown) => {
         if (reported) return
         reported = true
-        coreMetrics.increment('db_pool_connection_lost_total')
-        this.logger.warn('Database connection lost', { pool: this.name, code: connectionErrorCode(error) })
+        report(error)
       })
     })
     // The idle connection's own listener above has already reported it.
@@ -348,6 +361,7 @@ export class PoolManager {
       min: 0,
       max: Math.min(4, this.mainOptions.max ?? 20),
       application_name: name,
+      exitWhenBorrowedConnectionIsLost: true,
     })
   }
 
