@@ -10,8 +10,8 @@ import { sql, type Kysely } from 'kysely'
  * `CREATE OR REPLACE FUNCTION` has to repeat the setting, or it is gone;
  * tests/integration/attendance-w4c0-durable-storage-smoke.db.test.ts checks the migrated database.
  *
- * `digest` comes from pgcrypto, which is always in `public`: zzzz20260408160000 calls `public.digest` in every
- * installation.
+ * `digest` comes from pgcrypto, which our migrations install into `public`. Where someone moved the extension to another
+ * schema since, this stops before it changes anything: with the fixed path the functions would no longer find it.
  */
 const CHECK_FUNCTIONS = [
   'attendance_w4_uuidv5(uuid, bytea)',
@@ -33,6 +33,12 @@ async function alterFunctions(db: Kysely<unknown>, change: string): Promise<void
 }
 
 export async function up(db: Kysely<unknown>): Promise<void> {
+  const { rows } = await sql<{ found: boolean }>`
+    SELECT to_regprocedure('public.digest(bytea, text)') IS NOT NULL AS found`.execute(db)
+  if (!rows[0]?.found) {
+    throw new Error('CHECK_FUNCTIONS_NEED_PGCRYPTO_IN_PUBLIC: the extension pgcrypto is not in the schema "public". '
+      + 'Nothing was changed. Run "ALTER EXTENSION pgcrypto SET SCHEMA public" and migrate again.')
+  }
   await alterFunctions(db, 'SET search_path = pg_catalog, public')
 }
 

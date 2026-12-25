@@ -302,7 +302,7 @@ describeIfDatabase('W4C-0 Stage A — durable storage migration smoke (real DB)'
   it('gives every function that a constraint, an index or a default calls a fixed search_path', async () => {
     const { rows } = await query<{ signature: string; fixed: boolean }>(`
       SELECT DISTINCT p.oid::regprocedure::text AS signature,
-             EXISTS (SELECT 1 FROM unnest(p.proconfig) AS setting WHERE setting LIKE 'search_path=%') AS fixed
+             EXISTS (SELECT 1 FROM unnest(p.proconfig) AS setting WHERE starts_with(setting, 'search_path=')) AS fixed
         FROM pg_depend d
         JOIN pg_proc p ON d.refclassid = 'pg_proc'::regclass AND p.oid = d.refobjid
         JOIN pg_language l ON l.oid = p.prolang
@@ -339,17 +339,19 @@ describeIfDatabase('W4C-0 Stage A — durable storage migration smoke (real DB)'
         )
       ).rows[0]
       await client.query('BEGIN')
-      // pg_restore creates triggers and foreign keys after the rows.
-      await client.query('SET LOCAL session_replication_role = replica')
+      // pg_restore creates triggers and foreign keys after the rows, so these copies have the checks only.
+      for (const table of ['attendance_scheduled_run_targets', 'attendance_result_operations']) {
+        await client.query(`CREATE TEMP TABLE ${table} (LIKE public.${table} INCLUDING DEFAULTS INCLUDING CONSTRAINTS) ON COMMIT DROP`)
+      }
       await client.query("SELECT pg_catalog.set_config('search_path', '', true)")
       await client.query(
-        `INSERT INTO public.attendance_scheduled_run_targets
+        `INSERT INTO pg_temp.attendance_scheduled_run_targets
           (org_id, run_id, work_date, ordinal, user_id, target_kind, operation_id)
          VALUES ($1, $2, '2026-12-01', 0, $3, 'generate', $4)`,
         [ORG, runId, userId, ids.scheduled],
       )
       await client.query(
-        `INSERT INTO public.attendance_result_operations
+        `INSERT INTO pg_temp.attendance_result_operations
           (org_id, entrypoint, operation_id, batch_command_id, input_ordinal, identity_source_kind,
            source_root_id, proof_semantic_fingerprint, source_ref, actor_id, actor_posture, capability,
            subject_scope, command_fingerprint, accepted_write_posture, state,
