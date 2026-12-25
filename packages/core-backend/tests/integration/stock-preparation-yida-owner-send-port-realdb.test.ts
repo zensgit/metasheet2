@@ -502,19 +502,29 @@ databaseSuite('SA05 internal owner send port — actual authority and synthetic-
     return { f, primary, retry, ledgerId: result.delivery!.id }
   }
 
-  it('#7251: a sign-in without any answer leaves the row its one retry, like a refused one', async () => {
-    const f = await fixture(), primary = await multiSession(), silent = http(), working = http()
-    silent.fetch = (_url, init) => new Promise((_resolve, reject) => {
-      silent.token++
-      init.signal!.addEventListener('abort', () => reject(new Error('SYNTHETIC_ABORT')), { once: true })
-    })
-    expect(await primary.port(silent, undefined, 2000).submit(f.request)).toMatchObject({ status: 'prepared', retryAvailable: true,
-      externalWriteAttempted: false, durable: true, approval: { status: 'admitted', remainingAttempts: 0 } })
-    expect([silent.token, silent.form]).toEqual([1, 0])
+  it('#7251: a sign-in that uses up the time of the run leaves the row its one retry, once it has really ended', async () => {
+    const f = await fixture(), primary = await multiSession(), peer = await multiSession(), slow = http(), working = http()
+    const retry = { grantId: f.grant.grantId, submissionId: 'synthetic-retry', retryConfirmed: true }
+    const late = slow.gateToken(), answer = slow.fetch
+    let gaveUp: Promise<unknown> | undefined
+    slow.fetch = (url, init) => {
+      gaveUp ??= new Promise(resolve => init.signal!.addEventListener('abort', resolve, { once: true }))
+      return answer(url, init)
+    }
+    const run = primary.port(slow, undefined, 2000).submit(f.request)
+    try {
+      await reached(late); await gaveUp
+      // The sign-in is still open: nothing is recorded about it, and nobody can retry.
+      expect(await tableRows(RETRY_EVENTS)).toEqual([])
+      await rejected(peer.port(working).submit(retry))
+    } finally { late.release() }
+    // It then answers with a token after all, and nothing is sent with it.
+    expect(await run).toMatchObject({ status: 'prepared', retryAvailable: true, externalWriteAttempted: false, durable: true,
+      approval: { status: 'admitted', remainingAttempts: 0 } })
+    expect([slow.token, slow.form, working.token, working.form]).toEqual([1, 0, 0, 0])
     expect((await tableRows(RETRY_EVENTS)).map(row => row.event)).toEqual(['token_failed'])
-    expect(await primary.port(working).submit({ grantId: f.grant.grantId, submissionId: 'synthetic-retry', retryConfirmed: true }))
-      .toMatchObject({ status: 'acknowledged', reused: false, externalWriteAttempted: true })
-    expect([working.token, working.form]).toEqual([1, 1])
+    expect(await peer.port(working).submit(retry)).toMatchObject({ status: 'acknowledged', reused: false, externalWriteAttempted: true })
+    expect([slow.form, working.token, working.form]).toEqual([0, 1, 1])
   })
 
   it('#7251: the retry is a separate confirmation on the same admission and ledger, consumed once across two PIDs', async () => {

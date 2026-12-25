@@ -141,10 +141,8 @@ function build(options) {
         exchangeStarted = true
         return actualExchange(material, options)
       }
-      // Half of the run's time. A sign-in without any answer then ends as a failed sign-in, which leaves the row its one
-      // retry. If the run's own limit ended it, the row could never be sent, although nothing left.
       client = tokenClientModule.createYidaTokenClient({ loadCredential: handle.loadCredential, exchangeToken,
-        maxBindings: 1, maxOutstandingFlights: 1, maxWaitersPerFlight: 1, refreshTimeoutMs: Math.max(10, Math.ceil(timeoutMs / 2)) })
+        maxBindings: 1, maxOutstandingFlights: 1, maxWaitersPerFlight: 1, refreshTimeoutMs: timeoutMs })
       client.activate(handle.credentialBinding)
       const transport = formTransportModule.createYidaFormTransport({ fetch: config.fetch, readEnablement })
       const runner = createYidaDeliveryRunner({ db: config.db, context: handle.context,

@@ -352,8 +352,9 @@ export function useYidaTargetDelivery(props: DeliveryProps, setBusy: (value: boo
       const waiting = frozen.filter(i => !handled.includes(i) && sendable(i)).length
       const expired = frozen.length - handled.length - waiting
       progress.value = `收到应答 ${acknowledged} 项 · 明确失败 ${failed} 项 · 其余待核对 ${handled.length - acknowledged - failed} 项`
-        + (expired ? ` · 授权已失效 ${expired} 项，请重新预览` : '')
         + (waiting ? ` · 未发送 ${waiting} 项。有一项没有得到成功应答，后面的项可能遇到同样的问题，先不发送。请先处理那一项，再点“发送已授权项”。` : '')
+        // A new preview gives up the approvals of the rows that wait, so it comes last.
+        + (expired ? ` · 授权已失效 ${expired} 项，${waiting ? '其他项发送完后' : '请'}重新预览。` : '')
     })
   }
   /** The history panel can retry the same rows. What this list knows about them is then out of date. */

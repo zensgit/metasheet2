@@ -1068,7 +1068,7 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
     })
 
     it.each([
-      ['was cancelled before it left', () => ok(a1.result('not_sent'))],
+      ['was cancelled before it left', () => beforeTheForm('not_sent')],
       ['was refused for itself', () => denied('YIDA_SEND_APPROVAL_CONFLICT')],
     ])('goes on after a row that %s', async (_why, answer) => {
       await arrange()
@@ -1278,7 +1278,7 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
         await vi.advanceTimersByTimeAsync(1200)
         finish(ok(a1.result('acknowledged'))); await flush()
         expect(b1.card().textContent).toContain('已过期')
-        expect(progress()).toContain('收到应答 1 项 · 明确失败 0 项 · 其余待核对 0 项 · 授权已失效 1 项，请重新预览')
+        expect(progress()).toContain('收到应答 1 项 · 明确失败 0 项 · 其余待核对 0 项 · 授权已失效 1 项，请重新预览。')
         expect(progress()).not.toContain('未发送')
         expect(sent('/submissions').map(i => i.grantId)).toEqual([a1.grant().grantId])
         expect(q('sp-target-send-approved').disabled).toBe(true)
