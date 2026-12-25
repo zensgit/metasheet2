@@ -85,7 +85,7 @@ function fixture(type = 'string', slot = 2, stored?: Row) {
   const execute = (action: Parameters<typeof settings.execute>[4]) => settings.execute({} as Request, actor, sheet,
     [{ slot, targetRef: scope.targetRef, ...target }], action, new AbortController().signal, prepare)
   // The production router over the same settings and storage. Only the ports around it are synthetic.
-  const post = async (path: 'save' | 'state' | 'draft', body: Row) => {
+  const post = async (path: 'list' | 'save' | 'state' | 'draft', body: Row) => {
     const req = Object.assign(new EventEmitter(), { method: 'POST', url: '/target-settings/' + path, headers: {}, query: {}, body,
       user: { id: actor.actorId }, authenticatedTenantId: actor.tenantId, aborted: false })
     const headers: Row = {}
@@ -168,6 +168,20 @@ describe('YiDa target settings v2 choice catalogue', () => {
     expect(await f.post('save', body(1))).toEqual({ status: 409, reason: undefined,
       result: { ok: false, error: { code: 'YIDA_INITIALIZATION_CONNECTION_REVOKED' } } })
     expect(await f.execute({ kind: 'list', sheetId: scope.sheetId })).toMatchObject({ settings: [{ version: 1 }] })
+  })
+
+  it('lists the columns this account can read only for a page that asks for them', async () => {
+    const f = fixture()
+    const { sheetId } = scope
+    expect((await f.post('list', { sheetId })).result).toEqual({ ok: true, data: { settings: [] } })
+    const asked = await f.post('list', { sheetId, withColumns: true })
+    expect(asked).toMatchObject({ status: 200, result: { ok: true } })
+    // Exactly what a save accepts: the same rule, not what a view happens to show.
+    expect((asked.result as { data: unknown }).data).toEqual({ settings: [],
+      columnIds: ['key', 'column', 'f_quantity', ...identity.map(source => 'f_' + source)] })
+    for (const extra of [{ withColumns: false }, { withColumns: 'true' }, { withColumns: true, viewId: 'view' }]) {
+      expect(await f.post('list', { sheetId, ...extra })).toMatchObject({ status: 400, result: { ok: false } })
+    }
   })
 
   it('rejects unbound or untyped choices and malformed rules before verifying any target', async () => {

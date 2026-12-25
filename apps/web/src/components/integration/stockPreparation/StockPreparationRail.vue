@@ -77,7 +77,7 @@
               <path role="presentation" :d="icons[item.key]" />
             </svg>
             {{ bi(item.zh, item.en) }}
-            <!-- 备料分批拉取第一期 step 4 PR-7 (R-62 ④): an item's count badge — today only 拉取待确认's, the open
+            <!-- 备料分批拉取第一期 step 4 PR-7 (R-62 ④): an item's count badge — today only 物料变更确认's, the open
                  project's open holds, passed ONLY for a PULL-tier viewer. aria-hidden keeps the tab's accessible
                  name its label alone (the P1-08 lane reads it). -->
             <span
@@ -175,7 +175,6 @@ const { locale } = useLocale()
 const icons: Record<string, string> = {
   home: 'M4 5h16v14H4z M4 10h16 M10 10v9',
   'project-board': 'M3 6h7l2 2h9v12H3z M7 12h10 M7 16h7',
-  'project-query': 'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0 M15 15l6 6',
   'confirmation-queue': 'M4 4h16v16H4z M8 12l3 3 6-7',
   'refresh-queue': 'M12 3v12m-5-5 5 5 5-5 M4 16v4h16v-4',
   'getting-started': 'M4 6h16v13H4z M9 6V3h6v3 M8 11h8 M8 15h5',
@@ -420,7 +419,7 @@ function handleTablistKeydown(event: KeyboardEvent): void {
   fill: none;
 }
 
-/* PR-7: the 拉取待确认 count badge. */
+/* PR-7: the 物料变更确认 count badge. */
 .sp-rail__count {
   display: inline-block;
   min-width: 18px;

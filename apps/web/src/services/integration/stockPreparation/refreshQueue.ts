@@ -1,4 +1,4 @@
-// 备料分批拉取第一期 step 4 PR-7 — 「拉取待确认」: the client for the puller's six routes (design §13; PR-4 #6565) and the
+// 备料分批拉取第一期 step 4 PR-7 — 「物料变更确认」: the client for the puller's six routes (design §13; PR-4 #6565) and the
 // pure helpers its page is built from. Kept out of any `api/` directory on purpose (the vite browser harness routes
 // `**/api/**`).
 //

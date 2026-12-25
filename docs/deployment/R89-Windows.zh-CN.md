@@ -1,8 +1,8 @@
-# R89 Windows 安装和宜搭验收
+# R89 / R91 Windows 安装和宜搭验收
 
-本指南仅适用于 R89。R90 安装和恢复时强制关闭七项宜搭开关，请使用同版校验包中的 `R90-Windows.md`。
+本指南适用于 R89 和 R91，两版的安装、宜搭默认值和回退步骤相同，下文写 R89 的地方对 R91 同样有效，迁移数量以各自的发布说明为准。R90 安装和恢复时强制关闭七项宜搭开关，请使用同版校验包中的 `R90-Windows.md`。
 
-R89 Windows 新装和升级默认将七项宜搭开关写为 `true`，包括原来显式关闭的项。需要全部关闭时，在同版 PowerShell 引导脚本预检和执行时都带 `-NoYidaPush`。后续每次升级重新选择。预检和普通 PM2 重启只读取配置。
+R89 和 R91 的 Windows 新装和升级默认将七项宜搭开关写为 `true`，包括原来显式关闭的项。需要全部关闭时，在同版 PowerShell 引导脚本预检和执行时都带 `-NoYidaPush`。后续每次升级重新选择。预检和普通 PM2 重启只读取配置。
 
 安装只开放保存连接、连接测试、字段读取、配置草稿、表格来源、多目标和负责人发送。问题确认回写、对账读取、未绑定测试目标清单独立管理。安装、启动和确认授权均不会提交宜搭表单。发送需要另行操作，三张正式表单各自第一次真实推送前都要 Harold 单独确认。验收仅使用合成数据和模拟接收端。
 
@@ -44,7 +44,7 @@ if ($LASTEXITCODE) { throw '离线缓存准备失败，请停止' }
 
 **新装**只新建空目标目录及其 `docker` 子目录。从参考目录中应用包顶层的 `docker\app.env.multitable-onprem.template` 复制一份到目标的 `docker\app.env`，只复制此文件。按模板完整配置测试库、端口、加密材料及其他必需项，勿留下占位值或重复键。新装用空库。配置文件用 UTF-8。
 
-**已有站点升级**保持目标后端在线并暂停业务写入，核实数据库、安装目录、依赖、配置和 PM2 启动信息均有可恢复的备份。后端离线应先恢复原服务。不要移走入口文件绕过预检。全量升级涉及运行实例与数据库连接核验，不能把生成计划当作升级完成。
+**已有站点升级**使用带 `Upgrade-Offline.ps1` 的离线套件时，按套件里的 `START-HERE.txt` 执行，脚本会识别原版、核对迁移记录，并在任一步失败时停止。没有该脚本的套件按本节操作。保持目标后端在线并暂停业务写入，核实数据库、安装目录、依赖、配置和 PM2 启动信息均有可恢复的备份。后端离线应先恢复原服务。不要移走入口文件绕过预检。全量升级涉及运行实例与数据库连接核验，不能把生成计划当作升级完成。
 
 把下列示例改成实际绝对路径和后端端口。配置也可位于目标之外。若有两份配置，必须选实际启动使用的那一份。计划放在安装目录外，父目录必须已存在，文件名必须未使用。两次命令使用相同的 ZIP、目标、配置、端口和计划。要显式关闭七项时，在下面两条引导命令末尾均加 `-NoYidaPush`。以下命令直接检查本机后端，无需另设反向代理。
 
@@ -71,10 +71,10 @@ if ($LASTEXITCODE) { throw '安装失败，先核对迁移登记及日志' }
 
 全量安装在迁移后、启动前处理选定配置。有变化时，先把原文件和校验记录备份到安装目录下的 `output\yida-backup\<ID>`，核验后写入。保存安装日志中的 `YiDa rollback ID`。配置文件和备份仅供服务管理账号使用。选定配置、数据库或 PM2 实例不一致时，先核对原始安装记录。
 
-使用同版套件的 `R89-YiDa` 子目录核对。`check` 和 `install --dry-run` 只读，`--env-file` 必须与全量安装的 `-EnvFile` 是同一绝对路径。`appEnv` 是该路径，`runningNow` 是七项运行值。按默认安装时应全部为 `true`，`willSet` 为空。按关闭方式安装时，给这两条命令加 `--no-yida-push`，置于 `--dry-run` 前，运行值应全部为 `false`。没有连接或表单绑定时两个健康端点仍应为 200，模拟端新增记录为 0。
+使用同版套件的 `R89-YiDa`（R91 为 `R91-YiDa`）子目录核对。`check` 和 `install --dry-run` 只读，`--env-file` 必须与全量安装的 `-EnvFile` 是同一绝对路径。`appEnv` 是该路径，`runningNow` 是七项运行值。按默认安装时应全部为 `true`，`willSet` 为空。按关闭方式安装时，给这两条命令加 `--no-yida-push`，置于 `--dry-run` 前，运行值应全部为 `false`。没有连接或表单绑定时两个健康端点仍应为 200，模拟端新增记录为 0。
 
 ```powershell
-$tool = (Resolve-Path '.\R89-YiDa\metasheet-r88-test-package.mjs').Path
+$tool = (Resolve-Path '.\R*-YiDa\metasheet-r88-test-package.mjs').Path
 node $tool verify
 if ($LASTEXITCODE) { throw '清单核验失败' }
 node $tool check $root $port --env-file $envFile
@@ -85,12 +85,25 @@ if ($LASTEXITCODE) { throw '宜搭预演失败' }
 
 日常验收执行到预演即可。需要在隔离站复验配套工具时，核对版本、备份和计划后去掉 `--dry-run`。该操作还会应用程序文件并重启后端。默认等同于 `--enable-yida-push`，显式关闭用 `--no-yida-push`。两者互斥。使用套件内这一入口，勿混用 R88 开关工具。
 
-## 四、回退及再预检
+### 第一次使用宜搭前登记负责人
 
-**全量安装的七项开关**使用安装日志中的备份 ID。核对回退预演后，获批再去掉 `-DryRun`。此路径恢复选定配置并重启后端。预演需要原实例在线并且仍绑定该配置。
+宜搭只由一个负责人账号配置和推送。没有登记时，页面读不到宜搭配置，只会提示网络或服务器问题。每个站点登记一次，**登记后不能更换，也不能撤销**，所以要由项目负责人指定一个长期使用的账号。它必须已启用、只加入一个组织，并且是平台管理员或集成管理员。新站点先按快速指南用 `bootstrap-admin.bat` 建好第一个管理员。它只读取 `docker\app.env`，并经 80 端口的反向代理核对登录。配置放在别处，或没有反向代理时，改用 `scripts\ops\multitable-onprem-bootstrap-admin.ps1`，带上 `-EnvFile` 和 `-ApiBase http://127.0.0.1:<后端端口>/api`。配置文件里的 `ENCRYPTION_KEY` 和 `ENCRYPTION_SALT` 要先设置好，保存宜搭凭据后不能再改。
+
+使用带 `Register-YidaOwner.ps1` 的离线套件时，在套件根目录先执行下面的命令，把登录名换成实际值。它只查看，不写入。已经登记过时会直接显示是谁。
 
 ```powershell
-$id = Read-Host '本次全量安装的 YiDa rollback ID'
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Register-YidaOwner.ps1 -RootDir $root -EnvFile $envFile -Login owner@example.com
+if ($LASTEXITCODE) { throw '不能登记，请按提示处理' }
+```
+
+核对显示的姓名、登录名和数据库，确认数据库已有备份，再整行执行它最后显示的命令。看到“已登记的宜搭负责人”才算完成，不用重启服务。
+
+## 四、回退及再预检
+
+**全量安装的七项开关**使用安装日志中的备份 ID。先把下面第一行引号里的文字换成该 ID。核对回退预演后，获批再去掉 `-DryRun`。此路径恢复选定配置并重启后端。预演需要原实例在线并且仍绑定该配置。
+
+```powershell
+$id = '安装日志中的 YiDa rollback ID'
 $start = Join-Path $root 'scripts\ops\attendance-onprem-start-pm2.ps1'
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File $start -RootDir $root -EnvFile $envFile -RollbackYidaPush $id -DryRun
 if ($LASTEXITCODE) { throw '全量安装开关回退预演失败' }

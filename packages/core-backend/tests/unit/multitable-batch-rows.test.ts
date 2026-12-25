@@ -36,6 +36,9 @@ describe('isRestrictedPostHandler', () => {
     expect(check('reviewer', ['approve'])).toBe(false)
     expect(check('substitute', ['fill'])).toBe(true)
   })
+  it('keeps a person with a post restricted at a later step without posts', () => {
+    expect(check('post-a', ['wrap-up'])).toBe(true)
+  })
   it('restricts nobody without posts', () => {
     expect(check('post-a', ['fill'], [])).toBe(false)
   })

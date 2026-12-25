@@ -303,7 +303,11 @@ export function createYidaDeliveryRunner(options) {
           tenantId: context.tenantId, workspaceId: context.workspaceId, ownerId: context.ownerId,
           credentialRef: snapshot.credentialRef, credentialGeneration: snapshot.credentialGeneration,
         }), signalOptions)
-      } catch { check(snapshot); tokenFailed() }
+      } catch {
+        // Nothing is claimed or sent yet, so a sign-in that used up the time of the run is a failed sign-in as well.
+        if (stopCode === 'TIMEOUT') { enabled(); unexpired(snapshot) } else check(snapshot)
+        tokenFailed()
+      }
       check(snapshot)
       if (typeof accessToken !== 'string' || accessToken.length < 1 || accessToken.length > 8192
         || accessToken.trim() !== accessToken || !ID_RE.test(accessToken)) tokenFailed()
