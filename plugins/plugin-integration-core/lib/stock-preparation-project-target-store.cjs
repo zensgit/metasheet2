@@ -1018,6 +1018,9 @@ function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.ran
    * measured them. Integers ≥ 0 (or null = not counted), `countsBounded` says whether they are a
    * floor, `countsAt` is the server clock of the measurement. Keyed by (tenant, project), no lock —
    * a refresh racing another refresh writes the same facts twice.
+   *
+   * `onlyIfStill` (the target as it was read before the count) is for a count that nobody waits for: it is written only
+   * while that registration is active, and only if no count that began later was written meanwhile. Returns whether it was.
    */
   async function recordCounts(input = {}) {
     const { tenantId, projectNo } = scope(input)
@@ -1040,8 +1043,17 @@ function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.ran
       updated_at: at,
     }
     if (input.missingComponentsCount !== undefined) set.missing_components_count = count(input.missingComponentsCount, 'missingComponentsCount')
-    const rows = allRows(await db.updateRow(PROJECT_TARGET_TABLE, set, { tenant_id: tenantId, project_no: projectNo }))
-    return rows.length > 0
+    const key = { tenant_id: tenantId, project_no: projectNo }
+    const { onlyIfStill } = input
+    if (!onlyIfStill) return allRows(await db.updateRow(PROJECT_TARGET_TABLE, set, key)).length > 0
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const row = await db.selectOne(PROJECT_TARGET_TABLE, key)
+      if (!row || row.sheet_id !== onlyIfStill.sheetId || isoOrNull(row.created_at) !== onlyIfStill.createdAt) return false
+      const before = row.counts_at ?? null
+      if (before !== null && new Date(before).getTime() > at.getTime()) return false
+      if (allRows(await db.updateRow(PROJECT_TARGET_TABLE, set, { ...key, id: row.id, status: 'active', counts_at: before })).length > 0) return true
+    }
+    return false
   }
 
   /**

@@ -479,12 +479,12 @@ describe('PO-CLIENT — the project-fields and overview-refresh routes', () => {
 
   it('the registry list gains `overview` handles and the per-item counts — tolerant of an older server', () => {
     const list = clampStockPrepProjectTargetList({
-      items: [{ projectNo: PROJECT, status: 'active', sheetId: SHEET, rowCount: 12, activeRowCount: 10, countsBounded: false, missingComponentsCount: 2, procurementOpenCount: 5, warehouseOpenCount: 7, lastPullCode: 'TARGET_SCHEMA_INCOMPLETE' }],
+      items: [{ projectNo: PROJECT, status: 'active', sheetId: SHEET, rowCount: 12, activeRowCount: 10, countsBounded: false, missingComponentsCount: 2, procurementOpenCount: 5, warehouseOpenCount: 7, lastPullAt: '2026-12-25T01:02:03.000Z', lastPullCode: 'TARGET_SCHEMA_INCOMPLETE' }],
       limit: 200,
       overview: { ...READY_OVERVIEW },
     })!
     expect(list.overview).toEqual(READY_OVERVIEW)
-    expect(list.items[0]).toMatchObject({ missingComponentsCount: 2, procurementOpenCount: 5, warehouseOpenCount: 7, lastPullCode: 'TARGET_SCHEMA_INCOMPLETE' })
+    expect(list.items[0]).toMatchObject({ missingComponentsCount: 2, procurementOpenCount: 5, warehouseOpenCount: 7, lastPullAt: '2026-12-25T01:02:03.000Z', lastPullCode: 'TARGET_SCHEMA_INCOMPLETE' })
     const older = clampStockPrepProjectTargetList({ items: [{ projectNo: PROJECT, status: 'active', sheetId: SHEET }], limit: 200 })!
     expect(older.overview).toEqual({ status: 'unavailable', sheetId: null, activeViewId: null, archivedViewId: null })
     // Fix round 1 (R8b): handles are honoured ONLY with `status: 'ready'` — any other status carries none.
@@ -494,7 +494,7 @@ describe('PO-CLIENT — the project-fields and overview-refresh routes', () => {
       expect(list2.overview?.activeViewId, String(status)).toBeNull()
     }
     expect(clampStockPrepProjectTargetList({ items: [], limit: 200, overview: { status: 'ready', sheetId: null } })!.overview?.status).toBe('unavailable')
-    expect(older.items[0]).toMatchObject({ missingComponentsCount: null, procurementOpenCount: null, warehouseOpenCount: null, lastPullCode: null })
+    expect(older.items[0]).toMatchObject({ missingComponentsCount: null, procurementOpenCount: null, warehouseOpenCount: null, lastPullAt: null, lastPullCode: null })
   })
 
   it('every S3 refusal code is in the project-sheet code list and has its own two-line zh + en sentence', () => {

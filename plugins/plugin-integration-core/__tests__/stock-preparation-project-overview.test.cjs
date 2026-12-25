@@ -2746,6 +2746,247 @@ test('O-33 (follow-ups 2, fix round 2) the INCOMPLETE cooldown is per TENANT: a 
   } finally { h.restore() }
 })
 
+// ── O-34 ───────────────────────────────────────────────────────────────────────────────────────────
+// People fill a sheet in without a pull. The list recounts the sheets that changed since their counts were taken.
+
+/** A host that reports when a sheet's rows last changed; `edit` is a person changing rows in the grid. */
+function withSheetChangeTimes(h) {
+  const changedAt = new Map()
+  h.changeTimeReads = []
+  h.records.readSheetChangeTimes = async ({ projectId, sheetIds }) => {
+    h.changeTimeReads.push({ projectId, sheetIds })
+    return sheetIds.filter((id) => changedAt.has(id)).map((sheetId) => ({ sheetId, changedAt: changedAt.get(sheetId) }))
+  }
+  h.edit = (sheetId, change) => {
+    for (const row of h.rows.filter((candidate) => candidate.sheetId === sheetId)) change(row.data)
+    changedAt.set(sheetId, new Date().toISOString())
+  }
+  // Two minutes pass: everything recorded so far is that much older.
+  h.twoMinutesPass = () => {
+    const older = (at) => new Date(new Date(at).getTime() - 120 * 1000)
+    for (const [sheetId, at] of changedAt) changedAt.set(sheetId, older(at).toISOString())
+    for (const row of h.registryRows()) if (row.counts_at) row.counts_at = older(row.counts_at)
+  }
+  h.countReads = (sheetId) => h.records.calls.filter((c) => c[0] === 'queryRecords' && c[1] === sheetId).length
+}
+const markDone = (objectId, done = true) => (data) => {
+  data[phys(objectId, 'procurementDone')] = done
+  data[phys(objectId, 'warehouseDone')] = done
+}
+const listedCounts = async (h, projectNo = PROJECT) => {
+  const res = await listTargets(h)
+  assert.equal(res.statusCode, 200, JSON.stringify(res.body))
+  const item = res.body.data.items.find((entry) => entry.projectNo === projectNo)
+  return [item.activeRowCount, item.procurementOpenCount, item.warehouseOpenCount]
+}
+const settle = () => new Promise((resolve) => setTimeout(resolve, 5))
+
+test('O-34 filling in the last open rows shows in the next project list without a pull or a refresh, and unticking shows too; the overview sheet follows; a sheet nobody touched is never read', async () => {
+  const h = mount()
+  try {
+    withSheetChangeTimes(h)
+    h.seedRegistryRow(PROJECT)
+    h.seedRegistryRow(PROJECT_B)
+    const a = seedProjectRows(h, PROJECT, { total: 3, active: 3 })
+    const b = seedProjectRows(h, PROJECT_B, { total: 2, active: 2 })
+    assert.equal((await ensure(h, PULLER)).statusCode, 200)
+    assert.equal((await refresh(h)).statusCode, 200)
+    assert.deepEqual(await listedCounts(h), [3, 3, 3])
+    const bReads = h.countReads(b.sheetId)
+
+    // Many edits, one recount.
+    h.twoMinutesPass()
+    for (let i = 0; i < 20; i += 1) h.edit(a.sheetId, markDone(a.objectId))
+    const aReads = h.countReads(a.sheetId)
+    assert.deepEqual(await listedCounts(h), [3, 0, 0], 'the first list after the edits already says that nothing is open')
+    assert.equal(h.countReads(a.sheetId), aReads + 1)
+    assert.equal(h.changeTimeReads.at(-1).projectId, STAGING)
+    await settle()
+    assert.equal(logical(overviewRows(h).find((row) => logical(row, 'projectNo') === PROJECT), 'procurementOpenCount'), 0)
+
+    // Just after an edit another write may still be committing, so the next opening counts again; later ones do not.
+    h.twoMinutesPass()
+    await listedCounts(h)
+    const settled = h.countReads(a.sheetId)
+    await listedCounts(h)
+    assert.equal(h.countReads(a.sheetId), settled)
+
+    // Back to open. An edit that changes no count is counted once as well, not at every opening.
+    h.edit(a.sheetId, markDone(a.objectId, false))
+    assert.deepEqual(await listedCounts(h), [3, 3, 3])
+    h.twoMinutesPass()
+    h.edit(a.sheetId, (data) => { data.note = 'synthetic' })
+    h.twoMinutesPass()
+    await listedCounts(h)
+    const quiet = h.countReads(a.sheetId)
+    await listedCounts(h)
+    assert.equal(h.countReads(a.sheetId), quiet)
+    assert.equal(h.countReads(b.sheetId), bReads)
+  } finally { h.restore() }
+})
+
+test('O-34b a recount that fails leaves the list readable with the old counts and is tried again; one bad sheet does not stop the others; the log carries a code only', async () => {
+  const logger = capturingLogger()
+  const h = mount({ logger })
+  try {
+    withSheetChangeTimes(h)
+    h.seedRegistryRow(PROJECT)
+    h.seedRegistryRow(PROJECT_B)
+    const a = seedProjectRows(h, PROJECT, { total: 3, active: 3 })
+    const b = seedProjectRows(h, PROJECT_B, { total: 2, active: 2 })
+    assert.equal((await ensure(h, PULLER)).statusCode, 200)
+    assert.equal((await refresh(h)).statusCode, 200)
+    h.twoMinutesPass()
+    h.edit(b.sheetId, markDone(b.objectId))
+    h.edit(a.sheetId, markDone(a.objectId))
+    const read = h.records.queryRecords
+    h.records.queryRecords = async (input) => {
+      if (input.sheetId === a.sheetId) throw new Error(`cannot read ${PROJECT}`)
+      return read(input)
+    }
+    assert.deepEqual(await listedCounts(h), [3, 3, 3])
+    assert.deepEqual(await listedCounts(h, PROJECT_B), [2, 0, 0])
+    h.records.queryRecords = read
+    const times = h.records.readSheetChangeTimes
+    h.records.readSheetChangeTimes = async () => { throw new Error(`no answer for ${PROJECT}`) }
+    assert.deepEqual(await listedCounts(h), [3, 3, 3])
+    const warned = logger.warnings.filter((w) => /counts could not be brought up to date/.test(w.message))
+    const rowsUnreadable = { code: 'STOCK_PREP_PROJECT_ROWS_UNREADABLE' }
+    assert.deepEqual(warned.map((w) => w.meta), [rowsUnreadable, rowsUnreadable, { code: 'UNKNOWN' }], 'one for each opening that left old counts')
+    h.records.readSheetChangeTimes = times
+    assert.deepEqual(await listedCounts(h), [3, 0, 0], 'the next opening is right again')
+  } finally { h.restore() }
+})
+
+test('O-34c archived projects and sheets past the page bound are not asked about; an older host is not asked at all', async () => {
+  const h = mount()
+  try {
+    h.seedRegistryRow(PROJECT)
+    h.seedRegistryRow(PROJECT_B)
+    const a = seedProjectRows(h, PROJECT, { total: 3, active: 3 })
+    assert.equal((await ensure(h, PULLER)).statusCode, 200)
+    assert.equal((await refresh(h)).statusCode, 200)
+    const reads = h.records.calls.length
+    assert.deepEqual(await listedCounts(h), [3, 3, 3])
+    assert.equal(h.records.calls.length, reads, 'without the host\'s change times the list is the plain registry read')
+    withSheetChangeTimes(h)
+    assert.equal((await archive(h, PULLER, PROJECT)).statusCode, 200)
+    registryRow(h, PROJECT_B).counts_bounded = true
+    h.twoMinutesPass()
+    h.edit(a.sheetId, markDone(a.objectId))
+    const before = h.countReads(a.sheetId)
+    await listedCounts(h)
+    assert.deepEqual(h.changeTimeReads, [])
+    assert.equal(h.countReads(a.sheetId), before)
+  } finally { h.restore() }
+})
+
+test('O-34d a slow recount does not hold the list: it answers with the counts it has, the recount goes on, and the next opening has the new ones', async () => {
+  const h = mount()
+  const realSetTimeout = globalThis.setTimeout
+  try {
+    withSheetChangeTimes(h)
+    h.seedRegistryRow(PROJECT)
+    const a = seedProjectRows(h, PROJECT, { total: 3, active: 3 })
+    assert.equal((await ensure(h, PULLER)).statusCode, 200)
+    assert.equal((await refresh(h)).statusCode, 200)
+    h.twoMinutesPass()
+    h.edit(a.sheetId, markDone(a.objectId))
+    const read = h.records.queryRecords
+    let release
+    const held = new Promise((resolve) => { release = resolve })
+    h.records.queryRecords = async (input) => {
+      if (input.sheetId === a.sheetId) await held
+      return read(input)
+    }
+    globalThis.setTimeout = (fn, ms, ...args) => realSetTimeout(fn, ms === 2500 ? 1 : ms, ...args)
+    assert.deepEqual(await listedCounts(h), [3, 3, 3])
+    globalThis.setTimeout = realSetTimeout
+    release()
+    assert.deepEqual(await listedCounts(h), [3, 0, 0])
+  } finally {
+    globalThis.setTimeout = realSetTimeout
+    h.restore()
+  }
+})
+
+test('O-34e what happened while a sheet was being counted again stays: a later count, an archived project, one deleted and created again; an earlier count that comes in between does not', async () => {
+  const h = mount()
+  try {
+    withSheetChangeTimes(h)
+    h.seedRegistryRow(PROJECT)
+    const a = seedProjectRows(h, PROJECT, { total: 3, active: 3 })
+    assert.equal((await ensure(h, PULLER)).statusCode, 200)
+    assert.equal((await refresh(h)).statusCode, 200)
+    const row = registryRow(h)
+    const read = h.records.queryRecords
+    // Everything is ticked and the list opened; `meanwhile` runs after the rows were read and before the counts are saved.
+    const openWhile = async (meanwhile) => {
+      h.twoMinutesPass()
+      h.edit(a.sheetId, markDone(a.objectId))
+      h.records.queryRecords = async (input) => {
+        const page = await read(input)
+        if (input.sheetId === a.sheetId) { h.records.queryRecords = read; meanwhile() }
+        return page
+      }
+      await listedCounts(h)
+      return [row.active_row_count, row.procurement_open_count, row.warehouse_open_count]
+    }
+    assert.deepEqual(await openWhile(() => {
+      Object.assign(row, { active_row_count: 5, procurement_open_count: 2, warehouse_open_count: 1, counts_at: new Date(new Date().getTime() + 1000) })
+    }), [5, 2, 1], 'a pull saved a later count')
+    assert.deepEqual(await openWhile(() => { row.status = 'archived' }), [5, 2, 1], 'archived')
+    row.status = 'active'
+    const createdAt = row.created_at
+    assert.deepEqual(await openWhile(() => { row.created_at = new Date() }), [5, 2, 1], 'deleted and created again')
+    row.created_at = createdAt
+    const update = h.db.updateRow
+    h.db.updateRow = async (table, set, where) => {
+      h.db.updateRow = update
+      row.counts_at = new Date(row.counts_at.getTime() + 1000)
+      return update(table, set, where)
+    }
+    assert.deepEqual(await openWhile(() => {}), [3, 0, 0], 'a count that began earlier was saved first')
+  } finally { h.restore() }
+})
+
+test('O-34f a logger that throws neither fails the list nor stops later recounts', async () => {
+  const h = mount({ logger: { info() {}, error() {}, warn() { throw new Error('the disk is full') } } })
+  try {
+    withSheetChangeTimes(h)
+    h.seedRegistryRow(PROJECT)
+    const a = seedProjectRows(h, PROJECT, { total: 3, active: 3 })
+    assert.equal((await ensure(h, PULLER)).statusCode, 200)
+    assert.equal((await refresh(h)).statusCode, 200)
+    h.twoMinutesPass()
+    h.edit(a.sheetId, markDone(a.objectId))
+    const read = h.records.queryRecords
+    h.records.queryRecords = async () => { throw new Error('cannot read') }
+    assert.deepEqual(await listedCounts(h), [3, 3, 3])
+    h.records.queryRecords = read
+    assert.deepEqual(await listedCounts(h), [3, 0, 0])
+  } finally { h.restore() }
+})
+
+test('O-34g a refresh of the overview dates its counts by when it began to count, so an edit it missed is later', async () => {
+  const h = mount()
+  try {
+    withSheetChangeTimes(h)
+    h.seedRegistryRow(PROJECT)
+    const a = seedProjectRows(h, PROJECT, { total: 3, active: 3 })
+    assert.equal((await ensure(h, PULLER)).statusCode, 200)
+    const read = h.records.queryRecords
+    let editedAt = 0
+    h.records.queryRecords = async (input) => {
+      const page = await read(input)
+      if (input.sheetId === a.sheetId) { await settle(); editedAt = new Date().getTime() }
+      return page
+    }
+    assert.equal((await refresh(h)).statusCode, 200)
+    assert.ok(registryRow(h).counts_at.getTime() < editedAt)
+  } finally { h.restore() }
+})
+
 // S3 follow-ups 2, fix round 1 (R5): the runner's own self-tests, OUTSIDE it — synchronous, at top level, before it. A
 // failure here is an uncaught throw: this suite exits 1 even when the runner's own failure exit is broken.
 for (const [name, fn] of runnerSelfTests) {

@@ -806,6 +806,7 @@ const {
   ensureProjectOverviewSheet,
   findProjectOverviewSheet,
   grantProjectOverviewRoles,
+  recountChangedProjectSheets,
   updateProjectOverviewRow,
   PROJECT_OVERVIEW_REFRESH_COOLDOWN_MS,
   // S3 follow-ups 2 (item 1): the shorter cooldown an INCOMPLETE refresh leaves behind.
@@ -6892,6 +6893,55 @@ function requireStockPreparationAudit() {
       }
       return null
     }
+  }
+  // How long the project list waits for recounts. A sheet with 10,000 rows takes about a second.
+  const PROJECT_LIST_RECOUNT_WAIT_MS = 2500
+  // tenantId -> { waiting, tail } of the recounts below, in this process.
+  const projectSheetRecounts = new Map()
+  /**
+   * Bring the counts of edited project sheets up to date before the project list is read. Never throws, and never
+   * holds the list longer than PROJECT_LIST_RECOUNT_WAIT_MS: what is left goes on behind the answer, for the next
+   * opening. One run per tenant at a time; an opening joins only a run that has not started, so it sees every edit
+   * made before it.
+   */
+  async function recountChangedProjectSheetsBestEffort(tenantId) {
+    let entry = projectSheetRecounts.get(tenantId)
+    if (!entry) {
+      entry = { waiting: null, tail: Promise.resolve() }
+      projectSheetRecounts.set(tenantId, entry)
+    }
+    if (!entry.waiting) {
+      entry.waiting = entry.tail.then(async () => {
+        entry.waiting = null
+        let failure = null
+        try {
+          const result = await recountChangedProjectSheets({
+            provisioning: getMultitableProvisioning(),
+            recordsApi: getMultitableRecordsApi(),
+            store: stockPreparationProjectTargets,
+            tenantId,
+            projectId: resolveIntegrationStagingProjectId(tenantId, undefined),
+          })
+          failure = result.lastError
+          // The overview sheet shows the same counts; it follows behind the answer.
+          void (async () => {
+            for (const projectNo of result.changedProjectNos) await updateProjectOverviewRowBestEffort(tenantId, projectNo)
+          })().catch(() => {})
+        } catch (error) {
+          failure = error
+        }
+        if (failure && routeLogger && typeof routeLogger.warn === 'function') {
+          routeLogger.warn('[plugin-integration-core] stock-prep project counts could not be brought up to date; the next opening of the project list tries again', {
+            code: loggableOverviewUpdateCode(failure),
+          })
+        }
+      }).catch(() => {})
+      entry.tail = entry.waiting
+    }
+    let timer
+    const waited = new Promise((resolve) => { timer = setTimeout(resolve, PROJECT_LIST_RECOUNT_WAIT_MS) })
+    await Promise.race([entry.waiting, waited])
+    clearTimeout(timer)
   }
   /**
    * S3 fix round 1 (R6 / R1): the PULL tier's overview provisioning — ensure-if-absent of the stamped
@@ -15217,6 +15267,7 @@ function requireStockPreparationAudit() {
         tenantPrincipalDirectory,
       })
       const store = requireStockPreparationProjectTargets()
+      await recountChangedProjectSheetsBestEffort(scope.tenantId)
       const rows = await store.list({ tenantId: scope.tenantId })
       // S3: the overview's handles for the home page. Fix round 1 (R8b): a handle is issued ONLY for a
       // sheet the host reports as the STAMPED overview — never for whatever sits at the derived id — so the

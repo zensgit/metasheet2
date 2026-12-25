@@ -100,6 +100,7 @@
       :pull-notice="pullNotice"
       :can-open-refresh-queue="canOpenRefreshQueue"
       :project-targets="projectTargetList"
+      :counts-unread="projectTargetList === null"
       :can-refresh-overview="canRefreshOverview"
       :can-ensure-overview="canEnsureOverview"
       :target-api="projectTargetApi"
@@ -2064,6 +2065,9 @@ async function run(work: () => Promise<void>, shape: 'read' | 'write' = 'read'):
   }
 }
 
+/** How long the home page waits for the counts of its cards (`loadDirectory`). */
+const TARGET_LIST_WAIT_MS = 5000
+
 /**
  * The directory read. Loaded independently of any board read: an operator arriving with nothing typed
  * must still see their own projects in the type-ahead, and a directory failure must not stop a board
@@ -2099,10 +2103,16 @@ async function loadDirectory(): Promise<void> {
   try {
     if (checkBoardSession()) return
     // See operatorHomeDirectory.ts for why the home call opts in and throttles and this page does not.
-    if (home) void loadProjectTargetList()
+    const targetList = home
+      ? Promise.race([loadProjectTargetList(), new Promise((resolve) => setTimeout(resolve, TARGET_LIST_WAIT_MS))])
+      : null
     const next = home
       ? await readStockPreparationOperatorHomeDirectory(props.scope)
       : await readStockPreparationOperatorDirectory(props.scope)
+    // The cards take their fill state from this list, which can answer later when edited sheets are counted again.
+    // Drawn without it, a project with rows still to fill would read 「可以导出」 for that moment. It never rejects. The
+    // server answers within 2.5 seconds; a list that takes much longer must not hold the page, and is drawn when it comes.
+    if (targetList) await targetList
     if (mine === directoryGeneration && !checkBoardSession()) {
       if (home && props.scope.tenantId && next.tenantId !== props.scope.tenantId) throw new Error('Directory scope mismatch')
       directory.value = next
