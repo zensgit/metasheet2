@@ -691,30 +691,23 @@
         @open-queue="openRefreshQueue"
         @recheck="requestTargetRecheck"
       />
-      <div v-if="board" class="sp-board__yida">
-        <template v-if="yidaEntriesVisible">
-          <button
-            type="button" class="sp-board__button sp-board__button--quiet"
-            data-testid="stock-prep-project-board-yida" :disabled="openingYida || busy"
-            :title="bi('在本项目备料表管理连接、配置字段和预览推送', 'Manage connections and preview pushes in the project sheet')"
-            @click="openYidaSettings"
-          >{{ openingYida ? bi('正在打开…', 'Opening…') : bi('宜搭推送与配置', 'Yida push and settings') }}</button>
-          <span class="sp-board__hint">{{ bi('首次接入在下面的「高级」里。', 'First-time setup is under “Advanced” below.') }}</span>
-        </template>
-        <button
-          v-else
-          type="button"
-          class="sp-board__button sp-board__button--placeholder"
-          data-testid="stock-prep-project-board-yida"
-          disabled
-          :title="bi('请联系平台管理员核对宜搭推送权限', 'Ask a platform administrator to check Yida access')"
-        >
-          {{ bi('宜搭推送（需管理员权限）', 'Yida push (admin access required)') }}
-        </button>
-        <p v-if="yidaEntryError && yidaEntriesVisible" role="alert" data-testid="stock-prep-project-yida-error">
-          {{ bi('无法打开本项目的宜搭配置。请核对项目表是否有效，以及是否有读取和导出权限。', 'Check that this project has an active sheet and you can read and export it.') }}
-        </p>
-      </div>
+      <StockPreparationYidaProjectSettings
+        v-if="yidaSectionVisible"
+        ref="projectYidaEl"
+        :key="JSON.stringify([homeGeneration, openedProjectNo, rulesSheetId, scope.tenantId, scope.workspaceId])"
+        :project-no="openedProjectNo"
+        :sheet-id="rulesSheetId"
+        :sheet-status="projectTarget?.status ?? null"
+        :api="projectYidaApi"
+        :is-current="projectYidaCurrent"
+        :allowed="yidaEntriesVisible"
+        :opening-sheet="openingYida"
+        :sheet-blocked="busy || !board"
+        :sheet-error="yidaEntryError"
+        @open-sheet="openYidaSettings"
+        @open-setup="openYidaSetup"
+        @recheck="requestTargetRecheck"
+      />
     </section>
 
     <!-- 高级 — rare or irreversible. Collapsed, but a prompt or an answer in it opens it (`advancedPending`). -->
@@ -893,10 +886,10 @@
         </template>
       </div>
       <!-- Deployment-wide first-time setup and the older single-row push share this one panel. -->
-      <div v-if="board && yidaEntriesVisible" class="sp-board__integration-tools">
+      <div v-if="yidaSectionVisible && yidaEntriesVisible" class="sp-board__integration-tools">
         <span>{{ bi('接入工具', 'Setup tools') }}</span>
         <button
-          type="button" class="sp-board__button sp-board__button--quiet"
+          ref="yidaSetupToggleEl" type="button" class="sp-board__button sp-board__button--quiet"
           data-testid="stock-prep-project-board-yida-preview-toggle"
           :aria-expanded="yidaPreviewOpen" @click="toggleYidaPreview"
         >{{ bi('宜搭首次接入与维护', 'Yida first-time setup and maintenance') }}</button>
@@ -965,6 +958,7 @@ import StockPreparationProjectDelete from './StockPreparationProjectDelete.vue'
 import StockPreparationProjectRules from './StockPreparationProjectRules.vue'
 import StockPreparationConfirmationQueueView from './StockPreparationConfirmationQueueView.vue'
 import StockPreparationYidaPreviewPanel from './StockPreparationYidaPreviewPanel.vue'
+import StockPreparationYidaProjectSettings from './StockPreparationYidaProjectSettings.vue'
 import {
   advanceStockPreparationHandoff,
   exportStockPreparationPrepLines,
@@ -1234,6 +1228,17 @@ function toggleYidaPreview(): void {
   // tick could let Vue batch false -> true and retain the previous account's inputs.
   if (checkBoardSession() || !yidaEntriesVisible.value) return
   yidaPreviewOpen.value = !yidaPreviewOpen.value
+}
+
+const yidaSetupToggleEl = ref<HTMLElement | null>(null)
+/** The project's YiDa settings point here while the first-time setup still lives under 「高级」. */
+async function openYidaSetup(): Promise<void> {
+  if (checkBoardSession() || !yidaEntriesVisible.value) return
+  advancedOpen.value = true
+  yidaPreviewOpen.value = true
+  await nextTick()
+  yidaSetupToggleEl.value?.scrollIntoView?.({ block: 'start' })
+  yidaSetupToggleEl.value?.focus({ preventScroll: true })
 }
 
 function onAdvancedToggle(event: Event) {
@@ -2672,13 +2677,27 @@ watch(projectTarget, (state) => {
 }, { flush: 'sync' })
 const rulesVisible = computed(() => openedProjectNo.value !== '' && canOpenRefreshQueue.value && rulesSheetId.value !== '')
 
-/** May the rules editor be left? Asks about unsaved edits and refuses while saving. A changed session keeps no edits. */
+/** Like the rules editor, the YiDa settings stay while the board or the registration is being read again. */
+const yidaSectionVisible = computed(() => board.value !== null || rulesSheetId.value !== '')
+const projectYidaEl = ref<InstanceType<typeof StockPreparationYidaProjectSettings> | null>(null)
+const projectYidaApi = computed(projectTargetClient)
+function projectYidaCurrent(): boolean {
+  return !checkBoardSession() && canOpenStockPrepYidaEntries(auth.getAccessSnapshot())
+}
+
+/** May the editors in 表设置 be left? A save in flight refuses before anything is asked: the YiDa one is checked here, the
+ * rules refuse by themselves and come first. Then each asks about its own unsaved edits, and they close only when both
+ * agree: a refusal keeps the edits of both. A changed session keeps none. */
 function confirmRuleLeave(): boolean {
-  return checkBoardSession() || (projectRulesEl.value?.confirmRuleLeave() ?? true)
+  if (checkBoardSession()) return true
+  const editors = [projectRulesEl.value, projectYidaEl.value]
+  if (projectYidaEl.value?.saving || !editors.every(editor => editor?.mayLeave() ?? true)) return false
+  editors.forEach(editor => editor?.close())
+  return true
 }
 
 const settingsVisible = computed(() => openedProjectNo.value !== ''
-  && (board.value !== null || projectFields.value !== null || rulesVisible.value))
+  && (yidaSectionVisible.value || projectFields.value !== null))
 
 const targetRecheck = ref<'idle' | 'confirm' | 'checking' | 'active' | 'archived' | 'absent' | 'unavailable'>('idle')
 const targetRecheckRevision = ref(0)
@@ -2880,7 +2899,7 @@ async function confirmLifecycle(): Promise<void> {
   const action = lifecyclePrompt.value
   const projectNo = openedProjectNo.value
   if (!action || !projectNo || lifecycleBusy.value || checkBoardSession()) return
-  // Archiving closes the rules editor.
+  // Archiving closes the editors in 表设置.
   if (action === 'archive' && !confirmRuleLeave()) return
   const ticket = ++lifecycleGeneration
   const current = () => ticket === lifecycleGeneration && openedProjectNo.value === projectNo && !checkBoardSession()
@@ -3019,7 +3038,7 @@ const pilotNoticeText = computed<StockPrepPlainEntry>(() => {
 const advancedOpen = ref(false)
 const advancedPending = computed(() => Boolean(lifecyclePrompt.value || lifecycleNotice.value || pilotPrompt.value || pilotNotice.value))
 const advancedVisible = computed(() => openedProjectNo.value !== '' && (canArchiveTarget.value || canRestoreTarget.value
-  || projectPilot.value !== null || advancedPending.value || (board.value !== null && yidaEntriesVisible.value)))
+  || projectPilot.value !== null || advancedPending.value || (yidaSectionVisible.value && yidaEntriesVisible.value)))
 watch([openedProjectNo, homeGeneration], () => {
   closePilotPrompt()
   pilotNotice.value = null
@@ -3215,10 +3234,6 @@ onMounted(async () => {
 .sp-board__fill-cta:disabled {
   opacity: 0.55;
   cursor: not-allowed;
-}
-
-.sp-board__button--placeholder {
-  border-style: dashed;
 }
 
 .sp-board__error,
@@ -3653,7 +3668,6 @@ onMounted(async () => {
 .sp-board__settings > * + * { padding-top: var(--ms-space-3); border-top: 1px solid var(--ms-border-light); }
 .sp-board__settings > .sp-board__settings-title + * { padding-top: 0; border-top: 0; }
 .sp-board__settings-title { margin: 0; font-size: 15px; }
-.sp-board__yida { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ms-space-2); }
 .sp-board__advanced > summary { color: var(--ms-text-2); cursor: pointer; }
 .sp-board__advanced > :not(summary) { margin-top: var(--ms-space-3); }
 .sp-board__advanced > .sp-board__link { display: block; }

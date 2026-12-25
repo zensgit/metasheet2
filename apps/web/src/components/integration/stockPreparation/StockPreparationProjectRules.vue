@@ -80,17 +80,19 @@ const governance = computed<'yes' | 'no' | 'unknown'>(() => {
 })
 const pendingCount = computed(() => props.refresh?.counts?.pendingConfirm ?? 0)
 
-/** An agreed leave also closes the editor, so the other checks on the same way out do not ask a second time. */
-function confirmRuleLeave(): boolean {
-  if (open.value && !(editor.value?.confirmRuleLeave() ?? true)) return false
-  open.value = false
-  return true
+/** Only asks, and refuses without asking while saving. The page has another editor to ask, and closes both only when both agree. */
+function mayLeave(): boolean {
+  return !open.value || (editor.value?.confirmRuleLeave() ?? true)
 }
-defineExpose({ confirmRuleLeave })
+/** Closed at once after an agreed leave, so the other checks on the same way out do not ask a second time. */
+function close(): void {
+  open.value = false
+}
+defineExpose({ mayLeave, close })
 
 function toggle(): void {
-  if (open.value) confirmRuleLeave()
-  else open.value = true
+  if (!open.value) open.value = true
+  else if (mayLeave()) close()
 }
 </script>
 
