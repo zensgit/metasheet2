@@ -36,16 +36,19 @@ async function receivedBom(version, root, parts, uses, relations = false) {
 }
 
 const MAIN = 'main'
+// [drawing number, name, specification, material]
 const ASSEMBLIES = {
-  a1: ['J-1', '支架', 'Q235'], a2: ['J-2', '底座', 'Q235'], left: ['J-5', '箱体 左', 'Q235'], right: ['J-5', '箱体 右', 'Q235'],
-  weld1: [null, '焊接组件', 'Q235'], weld2: [null, '焊接组件', 'Q235'],
+  a1: ['J-1', '支架', null, 'Q235'], a2: ['J-2', '底座', null, 'Q235'], left: ['J-5', '箱体', '左', 'Q235'], right: ['J-5', '箱体', '右', 'Q235'],
+  weld1: [null, '焊接组件', null, 'Q235'], weld2: [null, '焊接组件', null, 'Q235'],
 }
 const STANDARD = {
-  m8: ['GB-1', '螺栓 M8x30', '8.8'], m10: ['GB-1', '螺栓 M10x40', '10.9'], nut: ['GB-1', '螺母 M8', '8'],
-  pad: ['GB-2', '垫圈', null], shim: [null, '垫片', 'Q235'],
+  m8: ['GB-1', '螺栓', 'M8x30', '8.8'], m10: ['GB-1', '螺栓', 'M10x40', '10.9'], nut: ['GB-1', '螺母', 'M8', '8'],
+  pad: ['GB-2', '垫圈', null, null], shim: [null, '垫片', null, 'Q235'],
 }
 
-// Two BOMs in the terms of the generator. A part keeps its key when PLM issues it again under a new id.
+// Two BOMs in the terms of the generator. A part keeps its key when PLM edits it or issues it again under
+// a new id. The left and the right box never hold the same sub-assembly: the archive could not tell a box
+// that is replaced by the other one with the same sub-assembly from one that is renamed and issued again.
 function compareCase(seed) {
   let state = seed * 7919
   const pick = n => { state = (Math.imul(state, 1103515245) + 12345) & 0x7fffffff; return (state >> 8) % n }
@@ -53,13 +56,15 @@ function compareCase(seed) {
   const relations = pick(2) === 1
   let mounts = 0
   const use = (parent, child, quantity) => ({ parent, child, quantity, mount: 'c' + ++mounts, relationship: 'R' + mounts })
-  const parts = { [MAIN]: ['J-0', '总图', 'Q235'], ...ASSEMBLIES, ...STANDARD }
-  const before = { ids: {}, versions: {}, uses: [] }
+  const before = { parts: { [MAIN]: ['J-0', '总图', null, 'Q235'], ...ASSEMBLIES, ...STANDARD }, ids: {}, versions: {}, uses: [] }
+  const after = { parts: { ...before.parts }, ids: {}, versions: {}, uses: [] }
   const assemblies = Object.keys(ASSEMBLIES).filter(() => pick(4) > 0)
   const parents = [MAIN, ...assemblies]
   const allowed = (uses, parent, child) => {
     const below = part => part === parent || uses.some(entry => entry.parent === part && below(entry.child))
+    const other = { left: 'right', right: 'left' }[parent]
     return !below(child) && (relations || !uses.some(entry => entry.parent === parent && entry.child === child))
+      && !(child in ASSEMBLIES && [...before.uses, ...uses].some(entry => entry.parent === other && entry.child === child))
   }
   assemblies.forEach((child, i) => {
     for (let n = 1 + (pick(4) === 0); n > 0; n--) {
@@ -73,13 +78,19 @@ function compareCase(seed) {
       if (relations && pick(9) === 0) before.uses.push(use(parent, child, 1 + pick(6)))
     }
   }
-  const after = { ids: {}, versions: {}, uses: before.uses.map(entry => ({ ...entry })) }
+  after.uses = before.uses.map(entry => ({ ...entry }))
   const steps = []
+  const edit = part => {
+    const [code, name, spec, material] = after.parts[part]
+    const what = any(['name', 'spec', 'material'])
+    after.parts[part] = [code, what === 'name' ? name + '改' : name, what === 'spec' ? (spec ?? 'T') + '2' : spec, what === 'material' ? 'Q345' : material]
+    steps.push(what + ' ' + part)
+  }
   for (let n = pick(5); n > 0; n--) {
     const entry = any(after.uses)
     if (!entry) break
     const [parent, child] = [any(parents), any([...assemblies, ...Object.keys(STANDARD)])]
-    const step = any(['remove', 'quantity', 'move', 'moveAssembly', 'add', 'replace', 'mount', 'version'])
+    const step = any(['remove', 'quantity', 'move', 'moveAssembly', 'add', 'replace', 'mount', 'version', 'edit', 'number'])
     if (step === 'remove') after.uses.splice(after.uses.indexOf(entry), 1)
     else if (step === 'quantity') entry.quantity = 1 + pick(9)
     else if (step === 'move' || step === 'moveAssembly') {
@@ -96,6 +107,11 @@ function compareCase(seed) {
     } else if (step === 'mount') {
       if (!relations) continue
       entry.mount = 'c' + ++mounts
+    } else if (step === 'edit') edit(entry.child)
+    else if (step === 'number') {
+      // A part gets its first drawing number, or loses it.
+      const [code, ...stored] = after.parts[entry.child]
+      after.parts[entry.child] = [code ? null : before.parts[entry.child][0] ?? 'J-9', ...stored]
     } else after.versions[entry.child] = 'B'
     steps.push(step)
   }
@@ -104,34 +120,42 @@ function compareCase(seed) {
     after.ids[part] = part + '-again'
     if (pick(4) > 0) after.versions[part] = 'C'
     steps.push('again ' + part)
+    if (!(part in STANDARD)) for (let n = pick(3); n > 0; n--) edit(part)
   }
-  return { relations, parts, before, after, steps }
+  // A new id with other stored content may be shown as one part removed and one added.
+  const redrawn = part => part in after.ids && String(before.parts[part]) !== String(after.parts[part])
+  return { relations, before, after, redrawn, steps }
 }
 
-async function receivedSide(version, { relations, parts }, { ids, versions, uses }) {
+async function receivedSide(version, relations, { parts, ids, versions, uses }) {
   const id = part => ids[part] ?? part
-  const batch = await receivedBom(version, id(MAIN), Object.fromEntries(Object.entries(parts).map(([part, stored]) =>
-    [id(part), [...stored, versions[part] ?? 'A']])), uses.map(({ parent, child, quantity, mount, relationship }) => [id(parent), id(child), quantity, mount, relationship]), relations)
+  const batch = await receivedBom(version, id(MAIN), Object.fromEntries(Object.entries(parts).map(([part, [code, name, spec, material]]) =>
+    [id(part), [code, [name, spec].filter(Boolean).join(' '), material, versions[part] ?? 'A']])),
+  uses.map(({ parent, child, quantity, mount, relationship }) => [id(parent), id(child), quantity, mount, relationship]), relations)
   const partOf = new Map(Object.keys(parts).map(part => [id(part), part]))
   const lines = [...batch.lines.values()].map(line => {
     const key = JSON.parse(line.pathKey)
     const route = (key.path ?? key).map(token => partOf.get(token))
     const mounting = key.relationshipConfigs ?? []
     const place = JSON.stringify([route, mounting])
-    return { line, place, route: JSON.stringify(route), routeAbove: JSON.stringify(route.slice(0, -1)), above: JSON.stringify([route.slice(0, -1), mounting.slice(0, -1)]), part: route.at(-1), parent: route.at(-2) ?? null,
-      id: id(route.at(-1)), label: JSON.stringify([line.childDrawingNo ?? null, line.childName ?? null, line.spec ?? null]) }
+    return { line, place, route: JSON.stringify(route), routeAbove: JSON.stringify(route.slice(0, -1)), above: JSON.stringify([route.slice(0, -1), mounting.slice(0, -1)]),
+      part: route.at(-1), parent: route.at(-2) ?? null, id: id(route.at(-1)), code: line.childDrawingNo ?? null, name: JSON.stringify([line.childName ?? null, line.spec ?? null]) }
   })
   return { batch, lines, places: new Map(lines.map(entry => [entry.place, entry])), routes: new Set(['[]', ...lines.map(entry => entry.route)]) }
 }
 
-// What the generator says about a line that stayed at its place.
+// What the archive holds about two lines that are one line for the generator, wherever they are.
 function expectedChanges({ line: b, id: was }, { line: a, id: is }) {
   const changes = new Set()
+  const differs = (...keys) => keys.some(key => (b[key] ?? null) !== (a[key] ?? null))
   if (b.totalQuantity !== a.totalQuantity) changes.add(b.totalQuantity < a.totalQuantity ? 'increased' : 'decreased')
   if (b.designQty !== a.designQty && (b.designQty !== b.totalQuantity || a.designQty !== a.totalQuantity)) changes.add('perLevelChanged')
-  if (b.childVersion !== a.childVersion) changes.add('versionChanged')
-  else if (was !== is) changes.add('contentChanged')
-  if (b.parentVersion !== a.parentVersion) changes.add('parentChanged')
+  if (differs('childName')) changes.add('nameChanged')
+  if (differs('spec')) changes.add('specChanged')
+  if (differs('material')) changes.add('materialChanged')
+  if (differs('childVersion')) changes.add('versionChanged')
+  if (was !== is && !differs('childVersion', 'material')) changes.add('contentChanged')
+  if (differs('parentDrawingNo', 'parentVersion', 'parentName')) changes.add('parentChanged')
   return changes
 }
 
@@ -141,14 +165,34 @@ function allDetails(after, before) {
   return { ...details, rows: pages.flatMap(page => page.rows), reviewItems: pages.flatMap(page => page.reviewItems) }
 }
 
+// Parts that a review item cannot tell apart, because they share a number and share a name and specification.
+function partFamilies(lines) {
+  const parts = new Map(lines.map(({ part }) => [part, { parts: new Set([part]), codes: new Set(), names: new Set() }]))
+  for (const { part, code, name } of lines) {
+    parts.get(part).codes.add(code)
+    parts.get(part).names.add(name)
+  }
+  const share = (left, right) => [...left].some(value => right.has(value))
+  const families = []
+  for (let family of parts.values()) {
+    let same
+    while ((same = families.findIndex(other => share(other.codes, family.codes) && share(other.names, family.names))) >= 0) {
+      const [other] = families.splice(same, 1)
+      family = Object.fromEntries(Object.keys(family).map(key => [key, new Set([...other[key], ...family[key]])]))
+    }
+    families.push(family)
+  }
+  return families
+}
+
 // Every problem in one generated comparison: a real change that is neither listed nor held, an unchanged
-// line that is listed, or a line that is counted twice.
+// line that is listed, a certain change that is only held, or a line that is counted twice.
 async function checkCompareCase(seed) {
   const bom = compareCase(seed)
-  const [before, after] = [await receivedSide(1, bom, bom.before), await receivedSide(2, bom, bom.after)]
+  const [before, after] = [await receivedSide(1, bom.relations, bom.before), await receivedSide(2, bom.relations, bom.after)]
   const details = allDetails(after.batch, before.batch)
   const problems = []
-  const problem = (kind, label) => problems.push(`${kind} ${label}`)
+  const problem = (kind, subject) => problems.push(`${kind} [${subject}]`)
 
   const reversed = ({ batch }) => ({ ...batch, lines: new Map([...batch.lines].reverse()) })
   try { assert.deepEqual(allDetails(reversed(after), reversed(before)), details) } catch { problem('order', '') }
@@ -164,6 +208,7 @@ async function checkCompareCase(seed) {
     if (row) listed.add(row)
     return row
   }
+  const has = (entry, kind) => rowOf(entry)?.changes.includes(kind) ?? false
   const stayed = entry => before.places.has(entry.place) && after.places.has(entry.place)
   const top = JSON.stringify([[], []])
   const placeStayed = place => place === top || (before.places.has(place) && after.places.has(place))
@@ -171,55 +216,77 @@ async function checkCompareCase(seed) {
   const otherParent = (then, now) => then.parent !== now.parent || (then.above !== now.above && [then, now].some(entry =>
     placeStayed(entry.above) || (then.routeAbove !== now.routeAbove && before.routes.has(entry.routeAbove) && after.routes.has(entry.routeAbove))))
   const times = (entries, test) => entries.filter(test).length
+  const same = (left, right) => left.size === right.size && [...left].every(kind => right.has(kind))
 
-  for (const label of new Set([...before.lines, ...after.lines].map(entry => entry.label))) {
-    const own = side => side.lines.filter(entry => entry.label === label)
+  const families = partFamilies([...before.lines, ...after.lines])
+  const itemsOf = new Map(families.map(family => [family, []]))
+  for (const item of details.reviewItems) {
+    const name = JSON.stringify([item.componentName, item.specification])
+    const owners = families.filter(family => family.codes.has(item.componentCode) && family.names.has(name))
+    if (owners.length === 1) itemsOf.get(owners[0]).push(item)
+    else problem('review item of no known material', item.componentCode + name)
+  }
+
+  for (const [family, items] of itemsOf) {
+    const subject = [...family.parts].join()
+    const own = side => side.lines.filter(entry => family.parts.has(entry.part))
     const [was, is] = [own(before), own(after)]
-    const items = details.reviewItems.filter(item => JSON.stringify([item.componentCode, item.componentName, item.specification]) === label)
     const held = [items.reduce((sum, item) => sum + item.beforeLines, 0), items.reduce((sum, item) => sum + item.afterLines, 0)]
-    const has = (entry, kind) => rowOf(entry)?.changes.includes(kind)
     const removed = times(was, entry => rowOf(entry))
     const added = times(is, entry => has(entry, 'added'))
     const moved = times(is, entry => has(entry, 'positionChanged'))
-    if (was.some(entry => rowOf(entry) && String(rowOf(entry).changes) !== 'removed')) problem('row of the previous batch', label)
+    if (was.some(entry => rowOf(entry) && String(rowOf(entry).changes) !== 'removed')) problem('row of the previous batch', subject)
 
-    // Each line is removed, added, held or one half of a pair, and never two of them.
-    if (was.length - removed - held[0] !== is.length - added - held[1]) problem('conservation', label)
-    if (removed + held[0] > was.length || added + held[1] > is.length) problem('counted twice', label)
+    // Each line is removed, added, or one half of a pair, and an unpaired line that is held has no row.
+    if (was.length - removed - held[0] !== is.length - added - held[1]) problem('conservation', subject)
+    if (removed + held[0] > was.length || added + held[1] > is.length) problem('counted twice', subject)
 
     let missing = 0
     for (const now of is) {
       const row = rowOf(now)
-      if (stayed(now)) {
-        const then = before.places.get(now.place)
+      const then = stayed(now) ? before.places.get(now.place) : null
+      // The only line of one PLM part in both batches is a certain pair, so its changes cannot only be held.
+      const only = [was, is].map(entries => entries.filter(entry => entry.id === now.id))
+      const certain = only.every(entries => entries.length === 1) ? only[0][0] : null
+      if (certain) {
+        const [expected, shown] = [expectedChanges(certain, now), new Set(row?.changes)]
+        // Where it is, and how it is mounted there, may be unclear.
+        for (const kind of ['positionChanged', 'parentChanged', 'contentChanged']) for (const kinds of [expected, shown]) kinds.delete(kind)
+        if (!same(expected, shown)) problem(`certain change ${[...expected]} is listed as ${[...shown]}`, subject)
+      }
+      if (then) {
         const expected = expectedChanges(then, now)
-        if (rowOf(then)) problem('unchanged place is removed', label)
+        const whole = [rowOf(then), row].filter(Boolean)
+        if (bom.redrawn(now.part) && whole.length && whole.every(({ changes }) => ['removed', 'added'].includes(String(changes)))) continue
+        if (rowOf(then)) problem('unchanged place is removed', subject)
         if (!row) missing += expected.size > 0
-        else if (row.changes.length !== expected.size || row.changes.some(kind => !expected.has(kind))) problem(`listed ${row.changes} not ${[...expected]}`, label)
-        else if (row.beforeQuantity !== then.line.totalQuantity || row.afterQuantity !== now.line.totalQuantity) problem('quantity', label)
+        else if (!same(new Set(row.changes), expected)) problem(`listed ${row.changes} not ${[...expected]}`, subject)
+        else if (row.beforeQuantity !== then.line.totalQuantity || row.afterQuantity !== now.line.totalQuantity) problem('quantity', subject)
       // A new place below a parent that stayed is never covered by the row of the parent.
       } else if (!row) missing += placeStayed(now.above)
       // A line moved only when the previous batch had the part below another parent.
-      else if (row.changes.includes('positionChanged') && !was.some(then => !stayed(then) && then.part === now.part && otherParent(then, now))) problem('false move', label)
+      else if (has(now, 'positionChanged') && !was.some(line => !stayed(line) && line.part === now.part && otherParent(line, now))) problem('false move', subject)
     }
-    if (missing > held[1]) problem('hidden', label)
+    if (missing > held[1]) problem('hidden', subject)
 
     // How often each part is used directly below each parent, whatever happened higher up.
     let [fewer, more] = [0, 0]
-    for (const pairOf of new Set([...was, ...is].map(({ part, parent }) => JSON.stringify([part, parent])))) {
-      const direct = entry => JSON.stringify([entry.part, entry.parent]) === pairOf
+    for (const use of new Set([...was, ...is].map(({ part, parent }) => JSON.stringify([part, parent])))) {
+      const [part] = JSON.parse(use)
+      const direct = entry => JSON.stringify([entry.part, entry.parent]) === use
       const difference = times(is, direct) - times(was, direct)
       fewer += Math.max(0, -difference)
       more += Math.max(0, difference)
-      if (times(was, entry => direct(entry) && rowOf(entry)) > Math.max(0, -difference)) problem('false removal', label)
-      if (times(is, entry => direct(entry) && has(entry, 'added')) > Math.max(0, difference)) problem('false addition', label)
+      if (bom.redrawn(part)) continue
+      if (times(was, entry => direct(entry) && rowOf(entry)) > Math.max(0, -difference)) problem('false removal', subject)
+      if (times(is, entry => direct(entry) && has(entry, 'added')) > Math.max(0, difference)) problem('false addition', subject)
     }
-    if (fewer > removed + moved + held[0] || more > added + moved + held[1]) problem('hidden use', label)
+    if (fewer > removed + moved + held[0] || more > added + moved + held[1]) problem('hidden use', subject)
 
     if (!items.length) {
       const total = entries => entries.reduce((sum, { line }) => sum + line.totalQuantity, 0)
       const change = [...was, ...is].map(rowOf).filter(Boolean).reduce((sum, row) => sum + (row.afterQuantity ?? 0) - (row.beforeQuantity ?? 0), 0)
-      if (total(was) + change !== total(is)) problem('total quantity', label)
+      if (total(was) + change !== total(is)) problem('total quantity', subject)
     }
   }
   if (listed.size !== rows.size) problem('row without a line', '')

@@ -29303,7 +29303,7 @@ export interface components {
                         after: (string | null) | number;
                     }[];
                 }[];
-                /** @description Materials whose lines cannot be compared for certain, by drawing number, name and specification. The reason is a code, never a value. A row and a review item may refer to the same line: with quantity_unreadable or unit_missing only the quantity is unclear, and other changes of that line are still listed in rows. Do not add the two counts together as a number of lines. */
+                /** @description Materials whose lines cannot be compared for certain, by drawing number, name and specification. The reason is a code, never a value. A row and a review item may refer to the same line: the reason names what is unclear, and the certain changes of a line that was matched in both batches are still listed in rows. With parent_unclear and code_missing such a row never says positionChanged. Do not add the two counts together as a number of lines. */
                 reviewItems: {
                     componentCode: string | null;
                     componentName: string | null;

@@ -873,14 +873,23 @@ function snapshotLineTree(batch) {
   return { top, nodes }
 }
 
+// Whether an assembly that is gone and a new one with its drawing number are one part, edited and issued
+// again. Two different parts can share a number, so it takes a new version that keeps a sub-assembly.
+// Shared fasteners show nothing, because every assembly has them.
+function isReissued(before, after) {
+  const kept = new Set(after.children.filter(child => child.children.length).map(child => child.part))
+  return optionalString(before.line.childVersion) !== optionalString(after.line.childVersion)
+    && before.children.some(child => kept.has(child.part))
+}
+
 // Split the open lines of one drawing number into parts that are provably different: another PLM part
 // with another name, specification or material. Without that evidence they stay together.
 function splitSnapshotParts(group) {
-  if (group.flat().some(node => !node.part || !node.content)) return [group]
+  if (group.flat().some(node => !node.part || (node.code && !node.content))) return [group]
   const parts = new Map()
   for (const [side, nodes] of group.entries()) {
     for (const node of nodes) {
-      const keys = ['part ' + node.part, 'content ' + node.content]
+      const keys = ['part ' + node.part, ...(node.content ? ['content ' + node.content] : [])]
       const [target = { keys: [], nodes: [[], []] }, linked] = new Set(keys.map(key => parts.get(key)).filter(Boolean))
       target.nodes[side].push(node)
       if (linked) target.nodes = target.nodes.map((own, i) => own.concat(linked.nodes[i]))
@@ -894,33 +903,94 @@ function splitSnapshotParts(group) {
   return [...new Set(parts.values())].map(part => part.nodes)
 }
 
+// The lines of both batches that have no pair yet, by what they share.
+function openSnapshotLines(trees) {
+  const groups = new Map()
+  const group = (kind, value) => {
+    const key = JSON.stringify([kind, value])
+    if (!groups.has(key)) groups.set(key, [new Set(), new Set()])
+    return groups.get(key)
+  }
+  const size = ([before, after]) => before.size + after.size
+  const isPair = ([before, after]) => before.size === 1 && after.size === 1
+  // A line without a PLM part or without content could be any part of its drawing number.
+  const isVague = node => !node.part || !node.content
+  const groupsOf = node => [group('code', node.code), ...(node.part ? [group('part', node.part)] : []),
+    ...(node.content ? [group('content', node.content)] : []), ...(isVague(node) ? [group('vague', node.code)] : [])]
+  for (const [side, { nodes }] of trees.entries()) {
+    for (const node of nodes) {
+      if (!node.twin) for (const own of groupsOf(node)) own[side].add(node)
+    }
+  }
+  const codes = [...new Set(trees.flatMap(({ nodes }) => nodes.map(node => node.code)))]
+  const withoutPart = new Set(codes.filter(code => group('vague', code).some(nodes => [...nodes].some(node => !node.part))))
+  return {
+    // Take out a paired line. Returns the lines that may have lost their last competitor.
+    remove(node, side) {
+      const touched = groupsOf(node).filter(own => own[side].delete(node) && size(own) <= 2)
+      if (isVague(node) && size(group('vague', node.code)) === 0) touched.push(group('code', node.code))
+      return touched.flatMap(([before, after]) => [...before, ...after])
+    },
+    // The two open lines that can only be each other: one PLM part, or one content that no other line can be.
+    onlyPair(node) {
+      const lines = kind => group(kind, node[kind]).map(([first]) => first)
+      if (node.part && isPair(group('part', node.part)) && !lines('part').some(({ code }) => withoutPart.has(code))) return lines('part')
+      const alone = ({ part }) => !part || size(group('part', part)) === 1
+      return node.content && isPair(group('content', node.content)) && lines('content').every(alone)
+        && (isPair(group('code', node.code)) || size(group('vague', node.code)) === 0) ? lines('content') : null
+    },
+    // A line without a number is listed with the number that the other batch has for its PLM part.
+    parts() {
+      const numbers = new Map(trees.flatMap(({ nodes }) => nodes.filter(node => node.part && node.code).map(node => [node.part, node.code])))
+      const byNumber = new Map(codes.map(code => [code, [[], []]]))
+      for (const [side, { nodes }] of trees.entries()) {
+        for (const node of nodes) if (!node.twin) byNumber.get(node.code ?? numbers.get(node.part) ?? null)[side].push(node)
+      }
+      return [...byNumber.values()].flatMap(splitSnapshotParts)
+    },
+  }
+}
+
 // Find the line of the previous batch for each line, from the top of the BOM down. Lines at one position
-// are a pair, and so are the two tops. Below a pair, the only two children with one PLM part are a pair,
-// or, when PLM issued the part again, the only two with one stored content. A declared relationship tells
-// several uses apart. So a re-issued drawing keeps the lines below it. A line that is still open can only
-// have moved: it pairs with the only open line of its PLM part, or with the only open line of its drawing
-// number when both store the same content. Each new pair can settle the lines below it.
+// are a pair, and so are the two tops. Below a pair, two children are a pair when they alone share, from
+// the best evidence to the weakest, a PLM part, all stored content, the number, name and specification of an
+// assembly, or the number of an assembly that was issued again. A declared relationship tells several uses
+// apart. So a re-issued drawing keeps the lines below it. A line that is still open can only have moved,
+// and is a pair with the only open line that can be the same part.
 function pairSnapshotLines(base, batch) {
   const trees = [base, batch].map(snapshotLineTree)
-  const positions = trees.map(({ nodes }) => {
+  const nodes = trees.flatMap(tree => tree.nodes)
+  const stored = trees.map(tree => new Set(tree.nodes.flatMap(node => [node.part, node.content])))
+  const positions = trees.map(tree => {
     const counts = new Map()
-    for (const { position } of nodes) counts.set(position, (counts.get(position) ?? 0) + 1)
+    for (const { position } of tree.nodes) counts.set(position, (counts.get(position) ?? 0) + 1)
     return counts
   })
-  for (const node of trees.flatMap(({ nodes }) => nodes)) {
-    node.repeated = node.position !== null && positions.some(counts => counts.get(node.position) > 1)
+  for (const [side, tree] of trees.entries()) {
+    for (const node of tree.nodes) {
+      node.repeated = node.position !== null && positions.some(counts => counts.get(node.position) > 1)
+      // The other batch has this part or this content as well, so it is neither gone nor new.
+      node.known = [node.part, node.content].some(value => value && stored[1 - side].has(value))
+      if (!node.children.length || !node.code) continue
+      node.title = JSON.stringify([node.code, node.name, node.spec])
+      if (!node.known) node.number = node.code
+    }
   }
   const pairs = []
+  let open
+  let touched = []
+  const pairable = node => !node.twin && node.position !== null && !node.repeated
   function pair(before, after) {
     before.twin = after
     after.twin = before
     pairs.push([before, after])
+    if (open) for (const line of [...open.remove(before, 0), ...open.remove(after, 1)]) touched.push(line)
   }
-  // Pair the open lines that alone carry a key on their side. The first field of a key must be known.
-  function pairUnique(sides, fields) {
+  // Pair the lines that alone carry a key on their side. The first field of a key must be known.
+  function pairUnique(sides, fields, isSame = () => true) {
     const groups = new Map()
-    for (const [side, nodes] of sides.entries()) {
-      for (const node of nodes) {
+    for (const [side, lines] of sides.entries()) {
+      for (const node of lines) {
         if (node.twin || !node[fields[0]]) continue
         const key = JSON.stringify(fields.map(field => node[field]))
         const group = groups.get(key) ?? [[], []]
@@ -929,45 +999,43 @@ function pairSnapshotLines(base, batch) {
       }
     }
     for (const group of groups.values()) {
-      if (group.every(nodes => nodes.length === 1 && nodes[0].position && !nodes[0].repeated)) pair(group[0][0], group[1][0])
+      const [[before], [after]] = group
+      if (group.every(lines => lines.length === 1 && pairable(lines[0])) && isSame(before, after)) pair(before, after)
     }
-  }
-  function openParts() {
-    const codes = new Map()
-    for (const [side, { nodes }] of trees.entries()) {
-      for (const node of nodes) {
-        if (node.twin) continue
-        const group = codes.get(node.code) ?? [[], []]
-        group[side].push(node)
-        codes.set(node.code, group)
-      }
-    }
-    return [...codes.values()].flatMap(splitSnapshotParts)
   }
   pair(trees[0].top, trees[1].top)
-  pairUnique(trees.map(({ nodes }) => nodes), ['position'])
+  pairUnique(trees.map(tree => tree.nodes), ['position'])
+  open = openSnapshotLines(trees)
+  touched = nodes.slice()
   let next = 0
-  let open
-  do {
+  while (next < pairs.length || touched.length) {
     for (; next < pairs.length; next++) {
       const children = pairs[next].map(node => node.children)
-      for (const fields of [['part', 'relation'], ['part'], ['content', 'relation'], ['content']]) pairUnique(children, fields)
+      for (const [key, isSame] of [['part'], ['content'], ['title'], ['number', isReissued]]) {
+        pairUnique(children, [key, 'relation'], isSame)
+        pairUnique(children, [key], isSame)
+      }
     }
-    open = openParts()
-    for (const part of open) {
-      if (part.flat().every(node => node.part)) pairUnique(part, ['part'])
-      if (part.every(nodes => nodes.length === 1)) pairUnique(part, ['content'])
-    }
-  } while (next < pairs.length)
-  return { pairs: pairs.slice(1), open }
+    // Find every move before pairing one, so that the order of the lines does not matter.
+    const moves = touched.filter(pairable).map(open.onlyPair).filter(Boolean)
+    touched = []
+    for (const [before, after] of moves) if (pairable(before) && pairable(after)) pair(before, after)
+  }
+  return { pairs: pairs.slice(1), open: open.parts() }
 }
 
-// A line moved when its parents are not each other's pair. The row of a moved parent covers the lines
-// below it. Null when a parent is itself held for review, so that nobody can tell.
+// A line moved when its parents are not each other's pair. The row of a moved parent covers the lines below
+// it. Null when nobody can tell: a parent is not in the archive, is held for review, or may be the same part
+// edited and issued again, that is, a new part with the number of one that is gone.
 function snapshotLineMoved(before, after) {
   const [from, to] = [before.parent, after.parent]
-  if (before.position === after.position || (from?.twin && from.twin === to)) return false
-  return (from?.held || to?.held) && !from?.twin && !to?.twin ? null : true
+  if (before.position === after.position) return false
+  // A key that is not a part path says nothing about parents, only that the position is another one.
+  if (!before.part || !after.part) return true
+  if (!from || !to) return null
+  if (from.twin === to) return false
+  if (from.twin || to.twin) return true
+  return from.held || to.held || (from.code === to.code && !from.known && !to.known) ? null : true
 }
 
 // Every archived business field, compared line by line. Anything unclear stays a review item that names
@@ -1002,7 +1070,11 @@ function collectSnapshotChangeDetails(batch, base) {
   }
   // Lines that may be one part share an item. Several names on one side are several materials.
   function hold(reason, before, after) {
-    const shown = [...after, ...before].find(node => node.code) ?? after[0] ?? before[0]
+    const lines = [...after, ...before]
+    // The newest name. A blank specification comes from a line with that name, never from another one.
+    const named = lines.find(node => node.name || node.spec) ?? lines[0]
+    const { name, spec } = lines.find(node => node.name === named.name && node.spec) ?? named
+    const shown = { code: lines.find(node => node.code)?.code ?? null, name, spec }
     const several = [before, after].some(nodes => new Set(nodes.map(({ name, spec }) => JSON.stringify([name, spec]))).size > 1)
     for (const [count, nodes] of [['beforeLines', before], ['afterLines', after]]) {
       for (const node of nodes) {
@@ -1015,6 +1087,7 @@ function collectSnapshotChangeDetails(batch, base) {
       }
     }
   }
+  // `moved` is null when only the position is unclear. Every other change is still certain.
   function compare(before, after, moved) {
     const changes = new Set()
     const fields = []
@@ -1057,14 +1130,14 @@ function collectSnapshotChangeDetails(batch, base) {
     const named = kinds => kinds.some(kind => changes.has(kind))
     if (samePosition) {
       // Only the fact that the source content differs is known here, not which part of it. A named
-      // change that the fingerprint covers explains a different one.
+      // change that the fingerprint covers explains a different one, and so does a first drawing number.
       const marks = [before, after].map(({ line }) => optionalString(line.sourceFingerprint))
       if ((marks[0] === null) !== (marks[1] === null)) skip('sourceContent')
-      else if (marks[0] !== marks[1] && prior === current
+      else if (marks[0] !== marks[1] && prior === current && before.code === after.code
         && !named(['versionChanged', 'materialChanged', 'positionChanged', 'perLevelChanged'])) changes.add('contentChanged')
     // The fingerprint covers the path, so at two paths it always differs. Compare the declared
     // relationship of a line that stayed under its parent, and the line's own PLM record.
-    } else if ((!moved && before.relation && after.relation && before.relation !== after.relation)
+    } else if ((moved === false && before.relation && after.relation && before.relation !== after.relation)
       || (before.part && after.part && before.part !== after.part && !named(['versionChanged', 'materialChanged']))) {
       changes.add('contentChanged')
     }
@@ -1075,10 +1148,10 @@ function collectSnapshotChangeDetails(batch, base) {
   // Open lines come first: whether a pair moved depends on which parents are held.
   for (const [before, after] of open) {
     // Lines on both sides of one drawing number cannot be told apart. All others stand alone.
-    const together = before.length > 0 && after.length > 0 && before[0].code !== null
+    const together = before.length > 0 && after.length > 0 && [...before, ...after].some(node => node.code !== null)
     for (const [left, right] of together ? [[before, after]] : [...before.map(node => [[node], []]), ...after.map(node => [[], [node]])]) {
       const nodes = [...left, ...right]
-      const reason = nodes[0].code === null ? 'code_missing'
+      const reason = nodes.some(node => node.code === null) ? 'code_missing'
         : nodes.some(node => node.position === null) ? 'position_missing'
           : nodes.some(node => node.repeated) ? 'position_duplicate'
             : !together ? null : nodes.length === 2 ? 'part_unclear' : 'position_ambiguous'
@@ -1087,13 +1160,17 @@ function collectSnapshotChangeDetails(batch, base) {
     }
   }
   for (const [before, after] of pairs) {
-    const moved = snapshotLineMoved(before, after)
+    // Another drawing number is another material. Both sides are shown whole.
     if (before.code !== after.code && before.code && after.code) {
       add(before, null, ['removed'])
       add(null, after, ['added'])
-    } else if (before.code !== after.code || (!before.code && moved !== false)) hold('code_missing', [before], [after])
+      continue
+    }
+    const moved = snapshotLineMoved(before, after)
+    const unnumbered = before.code !== after.code || (!before.code && moved !== false)
+    if (unnumbered) hold('code_missing', [before], [after])
     else if (moved === null) hold('parent_unclear', [before], [after])
-    else compare(before, after, moved)
+    compare(before, after, unnumbered && moved ? null : moved)
   }
   return { counts, notCompared, rows, reviewItems: [...review.values()] }
 }

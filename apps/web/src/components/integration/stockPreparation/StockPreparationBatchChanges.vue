@@ -51,7 +51,8 @@
         </table>
       </div>
       <template v-if="changes.reviewItems?.length">
-        <p>{{ bi('以下物料系统无法自动判断，请到 PLM 核对：', 'These materials could not be compared for certain. Check them in PLM:') }}</p>
+        <p>{{ bi('以下物料有系统无法自动判断的地方，请到 PLM 核对。其中能确定的变化，仍会列在变更表里。',
+                 'Something about these materials could not be compared for certain. Check them in PLM. Changes that are certain are still listed in the change table.') }}</p>
         <ul class="batch-changes__review" data-testid="stock-prep-batch-changes-review">
           <li v-for="(item, index) in changes.reviewItems" :key="index">
             <strong>{{ item.componentCode ?? item.componentName ?? bi('没有图号和名称的物料', 'Material with no code or name') }}</strong>{{ reviewMaterial(item) }}

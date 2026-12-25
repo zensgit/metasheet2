@@ -1691,6 +1691,17 @@ describe('registered project batch picker', () => {
     expect(text[3]).toMatch(/^垫片 2x20 · 有的行没有图号/)
   })
 
+  it('shows the certain change of a line whose move is unclear, and says that the list and the table can name one line', async () => {
+    await showChanges({ counts: { increased: 1 }, reviewCount: 1, notCompared: {},
+      reviewItems: [{ componentCode: 'SYN-PIN', componentName: '销', reason: 'parent_unclear', beforeLines: 1, afterLines: 1 }],
+      rows: [{ snapshotLineId: 'a', componentCode: 'SYN-PIN', componentName: '销', beforeQuantity: 4, afterQuantity: 40, designUnit: '件',
+        beforeUnit: '件', afterUnit: '件', beforeSpecification: null, afterSpecification: null, changes: ['increased'], fields: [] }] })
+    expect(root.querySelector('[data-testid="stock-prep-batch-changes"] tbody tr')?.textContent).toMatch(/SYN-PIN.*数量增加.*4 → 40 件/s)
+    expect(el('batch-changes-review')?.previousElementSibling?.textContent)
+      .toBe('以下物料有系统无法自动判断的地方，请到 PLM 核对。其中能确定的变化，仍会列在变更表里。')
+    expect(el('batch-changes-review')?.textContent).toMatch(/SYN-PIN 销 · 分不清它的上级/)
+  })
+
   it('shows a value that was filled in or cleared, and one value for a line that exists in one batch', async () => {
     const row = { componentCode: 'SYN', componentName: null, beforeQuantity: 4, afterQuantity: 4, designUnit: '件', beforeUnit: '件', afterUnit: '件',
       beforeSpecification: null, afterSpecification: null, fields: [] }

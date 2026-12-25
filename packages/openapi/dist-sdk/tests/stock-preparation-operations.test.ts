@@ -38,6 +38,7 @@ describe('registered stock preparation contracts', () => {
     expect(Object.keys(details.properties.counts.properties)).toEqual(kinds)
     // Rows and review items can name the same line, and parts with one drawing number stay apart by specification.
     expect(details.properties.reviewItems.description).toContain('A row and a review item may refer to the same line')
+    expect(details.properties.reviewItems.description).toContain('With parent_unclear and code_missing such a row never says positionChanged')
     const { required, properties } = details.properties.reviewItems.items
     expect(required).not.toContain('specification')
     expect(properties.specification).toMatchObject({ type: 'string', nullable: true })

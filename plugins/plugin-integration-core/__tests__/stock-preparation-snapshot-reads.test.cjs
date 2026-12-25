@@ -496,6 +496,8 @@ async function main() {
     assert.doesNotMatch(JSON.stringify(details), /pathKey|\\"|BOM-|"(main|one|two|m8|m10)"/)
     return details
   }
+  const held = ({ reviewItems }) => reviewItems.map(item =>
+    [item.componentCode ?? item.componentName, item.componentName, item.specification, item.reason, item.beforeLines, item.afterLines])
   const brief = ({ rows }) => rows.map(row => [row.componentCode ?? row.componentName, row.beforeQuantity, row.afterQuantity, row.changes])
 
   await run('two standard parts under one drawing number are removed and added, never one moved line', async () => {
@@ -613,12 +615,91 @@ async function main() {
     assert.deepEqual([brief(unclear), unclear.reviewItems.map(item => [item.componentCode ?? item.componentName, item.reason, item.beforeLines, item.afterLines])],
       [[], [['焊接组件', 'code_missing', 1, 1], ['GB-5782', 'parent_unclear', 1, 1]]])
   })
-  await run('a bolt whose assembly is replaced by a namesake elsewhere is named', async () => {
-    const parts = { ...bom, left: ['J2601-05', '箱体 左', 'Q235'], right: ['J2601-05', '箱体 右', 'Q235'] }
-    const details = await compareBom('main', parts, [...frame, ['one', 'left', 1], ['left', 'm8', 8]],
-      'main', parts, [...frame, ['two', 'right', 1], ['right', 'm8', 8]])
-    assert.deepEqual([new Set(brief(details)), details.reviewItems], [new Set([['GB-5782', 8, 8, ['positionChanged']],
-      ['J2601-05', 1, null, ['removed']], ['J2601-05', null, 1, ['added']]]), []])
+  await run('a bolt whose assembly is replaced by a namesake is held, because the assembly may be the same one renamed', async () => {
+    const parts = { ...bom, left: ['J2601-05', '箱体 左', 'Q235'], right: ['J2601-05', '箱体 右', 'Q235', 'B'] }
+    for (const parent of ['one', 'two']) {
+      const details = await compareBom('main', parts, [...frame, ['one', 'left', 1], ['left', 'm8', 8]],
+        'main', parts, [...frame, [parent, 'right', 1], ['right', 'm8', 8]])
+      assert.deepEqual(new Set(brief(details)), new Set([['J2601-05', 1, null, ['removed']], ['J2601-05', null, 1, ['added']],
+        ['GB-5782', 8, 8, ['parentChanged']]]), parent)
+      assert.deepEqual(held(details), [['GB-5782', '螺栓', 'M8x30', 'parent_unclear', 1, 1]], parent)
+    }
+  })
+  await run('an assembly that is edited and issued again is one changed row, and nothing below it moved', async () => {
+    const parts = { ...bom, box: ['J2601-05', '箱体', 'Q235'], arm: ['J2601-06', '臂', 'Q235'], pin: ['J2601-07', '销', '45'],
+      box2: ['J2601-05', '箱体', 'Q345', 'B'], arm2: ['J2601-06', '臂', 'Q345', 'B'], main2: ['J2601-00', '总图 改', 'Q235', 'B'] }
+    const uses = (root, box, arm) => [[root, box, 1], [root, arm, 1], [box, 'one', 1], ['one', 'pin', 2], [box, 'm8', 4], [arm, 'm8', 6]]
+    const compared = async (...next) => {
+      const details = await compareBom('main', parts, uses('main', 'box', 'arm'), next[0], parts, uses(...next))
+      assert.deepEqual(details.reviewItems, [])
+      return new Set(brief(details))
+    }
+    const edited = ['versionChanged', 'materialChanged']
+    assert.deepEqual(await compared('main', 'box2', 'arm'), new Set([['J2601-05', 1, 1, edited],
+      ['J2601-01', 1, 1, ['parentChanged']], ['GB-5782', 4, 4, ['parentChanged']]]))
+    assert.deepEqual(await compared('main', 'box2', 'arm2'), new Set([['J2601-05', 1, 1, edited], ['J2601-06', 1, 1, edited],
+      ['J2601-01', 1, 1, ['parentChanged']], ['GB-5782', 4, 4, ['parentChanged']], ['GB-5782', 6, 6, ['parentChanged']]]))
+    assert.deepEqual(await compared('main2', 'box', 'arm'), new Set([['J2601-00', 1, 1, ['specChanged', 'versionChanged']],
+      ['J2601-05', 1, 1, ['parentChanged']], ['J2601-06', 1, 1, ['parentChanged']]]))
+  })
+  await run('a paired line that is held for its parent or number still lists its certain changes, and no move', async () => {
+    const parts = { ...bom, weld: [null, '焊接组件', 'Q235'], again: [null, '焊接组件', 'Q235'], pin: ['J2601-07', '销', '45'], plain: [null, '垫片', 'Q235'] }
+    const below = await compareBom('main', parts, [['main', 'weld', 1], ['weld', 'pin', 4]],
+      'main', { ...parts, pin: ['J2601-07', '销', '60', 'B'] }, [['main', 'again', 1], ['again', 'pin', 40]])
+    assert.deepEqual([brief(below), held(below)], [[['J2601-07', 4, 40, ['increased', 'versionChanged', 'materialChanged']]],
+      [['焊接组件', '焊接组件', null, 'code_missing', 1, 1], ['J2601-07', '销', null, 'parent_unclear', 1, 1]]])
+    const numbered = await compareBom('main', parts, [...frame, ['one', 'plain', 3]],
+      'main', { ...parts, plain: ['J2601-08', '垫片', 'Q235'] }, [...frame, ['one', 'plain', 30]])
+    assert.deepEqual([brief(numbered), held(numbered)], [[['J2601-08', 3, 30, ['increased']]], [['J2601-08', '垫片', null, 'code_missing', 1, 1]]])
+    const elsewhere = await compareBom('main', parts, [...frame, ['one', 'plain', 3]], 'main', parts, [...frame, ['two', 'plain', 30]])
+    assert.deepEqual([brief(elsewhere), held(elsewhere)], [[['垫片', 3, 30, ['increased', 'parentChanged']]], [['垫片', '垫片', null, 'code_missing', 1, 1]]])
+  })
+  await run('a re-issued part is not paired while another open line could be the same part', async () => {
+    const parts = { ...bom, copy: bom.m8, bare: ['GB-5782', null, null], three: ['J2601-08', '侧板', 'Q235'], four: ['J2601-09', '盖板', 'Q235'] }
+    const all = [...frame, ['main', 'three', 1], ['main', 'four', 1]]
+    const compared = async (next, uses) => {
+      const details = await compareBom('main', parts, [...all, ['one', 'm8', 4]], 'main', { ...parts, ...next }, [...all, ...uses])
+      return [brief(details), new Set(held(details))]
+    }
+    const item = (name, spec, before, after) => ['GB-5782', name, spec, 'position_ambiguous', before, after]
+    assert.deepEqual(await compared({}, [['two', 'copy', 4], ['three', 'bare', 4]]),
+      [[], new Set([item('螺栓', 'M8x30', 1, 1), item(null, null, 0, 1)])])
+    assert.deepEqual(await compared({ m8: ['GB-5782', '螺栓 M9x30', '8.8'] }, [['two', 'copy', 4], ['three', 'm8', 4], ['four', 'm8', 4]]),
+      [[], new Set([item('螺栓', 'M8x30', 1, 1), item('螺栓', 'M9x30', 0, 2)])])
+  })
+  await run('a part that gets its first drawing number is not called new where its lines cannot be paired', async () => {
+    const parts = { ...bom, three: ['J2601-08', '侧板', 'Q235'], four: ['J2601-09', '盖板', 'Q235'], plain: [null, '垫片', 'Q235'] }
+    const all = [...frame, ['main', 'three', 1], ['main', 'four', 1]]
+    const details = await compareBom('main', parts, [...all, ['one', 'plain', 1], ['two', 'plain', 2]],
+      'main', { ...parts, plain: ['J2601-10', '垫片', 'Q235'] }, [...all, ['three', 'plain', 1], ['four', 'plain', 2]])
+    assert.deepEqual([brief(details), held(details)], [[], [['J2601-10', '垫片', null, 'code_missing', 2, 2]]])
+  })
+  await run('a line whose parent has no row in the archive is not called moved', async () => {
+    const parts = { ...bom, again: ['J2601-01', '支架', 'Q235'] }
+    const without = async (version, box) => {
+      const batch = await receivedBom(version, 'main', parts, [['main', box, 1], [box, 'm8', 4]])
+      for (const [id, line] of batch.lines) if (line.childDrawingNo === 'J2601-01') batch.lines.delete(id)
+      return batch
+    }
+    const details = detailOf(await without(2, 'again'), await without(1, 'one'))
+    assert.deepEqual([brief(details), held(details)], [[], [['GB-5782', '螺栓', 'M8x30', 'parent_unclear', 1, 1]]])
+  })
+  await run('a review item takes a blank name and specification from the other batch', async () => {
+    const parts = { ...bom, bare: ['GB-5782', null, null] }
+    const details = await compareBom('main', parts, [...frame, ['one', 'm8', 4]], 'main', parts, [...frame, ['two', 'bare', 4]])
+    assert.deepEqual([brief(details), held(details)], [[], [['GB-5782', '螺栓', 'M8x30', 'part_unclear', 1, 1]]])
+  })
+  await run('a long chain of moves is compared without reading every line again for each of them', () => {
+    // In each batch every part hangs below the next one, so each pair settles only the pair after it.
+    const chain = (version, name) => changeBatch(version, Array.from({ length: 2500 }, (_, i) => [
+      ['H' + version + '-' + i, 1, { pathKey: JSON.stringify(['main', name + i]) }],
+      ['K' + i, 1, { pathKey: JSON.stringify(['main', name + i, 'k' + i]) }],
+      ...(i ? [['K' + i, 1, { pathKey: JSON.stringify(['main', name + (i - 1), 'k' + (i - 1), 'k' + i]) }]] : []),
+    ]).flat())
+    const started = process.hrtime.bigint()
+    const { counts, reviewCount } = detailOf(chain(2, 'new'), chain(1, 'old'))
+    assert.deepEqual([counts.added, counts.removed, counts.positionChanged, reviewCount], [2500, 2500, 2500, 0])
+    assert.ok(Number(process.hrtime.bigint() - started) < 5e9, 'compared within seconds')
   })
   await run('a declared relationship pairs two uses of one part and is compared below a re-issued main drawing', async () => {
     const parts = { ...bom, main3: ['J2601-00', '总图', 'Q235', 'V3'] }
