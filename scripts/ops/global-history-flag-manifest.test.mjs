@@ -1010,7 +1010,7 @@ test('DELEGATED_SCOPE_EXACT_DEPARTMENT_ENABLED: exact true, danger high, indepen
 })
 
 test('completeness (source-derived, non-tautological): manifest covers every Global-History flag read in packages/core-backend/src, plus plugins/plugin-attendance/index.cjs for the ATTENDANCE_CANCEL_ROUND_ family', () => {
-  const sourceGH = [...new Set([...globalHistoryFlagsInSource(), ...automationFlagsInSource(), ...dingtalkIntegrationScopedFlagsInSource(), ...securityActionFlagsInSource(), ...directoryIntegrationCapabilitiesFlagsInSource(), ...userNotificationFlagsInSource(), ...approvalRoutingFlagsInSource(), ...multiOrgFlagsInSource(), ...delegatedScopeFlagsInSource(), ...grepFlagTokens('ACCOUNT_CENTER_READ_ENABLED'), ...grepFlagTokens('BUSINESS_ASSISTANT_ENABLED'), ...grepFlagTokens('ATTENDANCE_APPROVAL_CENTER_ENABLED')])].sort()
+  const sourceGH = [...new Set([...globalHistoryFlagsInSource(), ...automationFlagsInSource(), ...dingtalkIntegrationScopedFlagsInSource(), ...securityActionFlagsInSource(), ...directoryIntegrationCapabilitiesFlagsInSource(), ...userNotificationFlagsInSource(), ...approvalRoutingFlagsInSource(), ...multiOrgFlagsInSource(), ...delegatedScopeFlagsInSource(), ...grepFlagTokens('ACCOUNT_CENTER_READ_ENABLED'), ...grepFlagTokens('BUSINESS_ASSISTANT_ENABLED'), ...grepFlagTokens('ATTENDANCE_APPROVAL_CENTER_ENABLED'), ...grepFlagTokens('AUTH_SELF_REGISTRATION_ENABLED'), ...grepFlagTokens('AUTH_TRUSTED_PROXY_COUNT')])].sort()
   assert.ok(
     sourceGH.length >= 20,
     `expected >=20 Global-History flags derived from source, got ${sourceGH.length} — the denylist is too broad or grep broke`,
@@ -2396,6 +2396,16 @@ test('APPROVAL_ROUTING_REQUIRE_POLICY_ENABLED: exact true (no case folding), dan
   assert.equal(isMisconfiguredTruthy(spec, 'true'), false)
   assert.equal(isMisconfiguredTruthy(spec, ''), false)
   assert.equal(isMisconfiguredTruthy(spec, undefined), false)
+})
+
+test('AUTH_SELF_REGISTRATION_ENABLED and AUTH_TRUSTED_PROXY_COUNT: every environment template states the default and how to count proxies', () => {
+  for (const template of ['.env.example', 'docker/app.env.example', 'docker/app.staging.env.example',
+    'docker/app.env.multitable-onprem.template', 'docker/app.env.attendance-onprem.template', 'docker/app.env.attendance-onprem.ready.env']) {
+    const text = readRepoSource(template)
+    const lines = text.split('\n').filter((line) => /AUTH_(SELF_REGISTRATION_ENABLED|TRUSTED_PROXY_COUNT)=/.test(line))
+    assert.deepEqual(lines, ['AUTH_SELF_REGISTRATION_ENABLED=false', 'AUTH_TRUSTED_PROXY_COUNT=1'], template)
+    assert.match(text, /nginx only = 1, TLS proxy \+ nginx = 2/, template)
+  }
 })
 
 test('APPROVAL_ROUTING_REQUIRE_POLICY_ENABLED: both environment templates list it as a commented sample that is OFF', () => {
