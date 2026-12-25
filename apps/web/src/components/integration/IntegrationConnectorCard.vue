@@ -86,7 +86,7 @@
         v-if="shared"
         class="connector-card__sharing-status"
         :data-testid="`connector-card-shared-${system.id}`"
-      >{{ bi('已共享给本租户内有集成读权限的成员', 'Shared with members of this tenant who have integration read permission') }}</p>
+      >{{ bi('已共享：本租户内有集成读权限、又能编辑自动化规则的成员，可以在规则里使用所有者批准的读取', 'Shared: members of this tenant with integration read permission who can edit automation rules may use the reads its owner approved') }}</p>
       <button
         v-if="shared"
         type="button"

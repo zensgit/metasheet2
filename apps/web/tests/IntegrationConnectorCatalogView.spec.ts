@@ -28,7 +28,6 @@ vi.mock('../src/components/integration/IntegrationConnectorWizard.vue', () => ({
 }))
 
 import IntegrationConnectorCatalogView from '../src/views/IntegrationConnectorCatalogView.vue'
-import { externalSystemScopeWriteBlock } from '../src/services/integration/workbench'
 
 function jsonResponse(data: unknown): Response {
   return new Response(JSON.stringify({ ok: true, data }), {
@@ -773,11 +772,6 @@ describe('IntegrationConnectorCatalogView', () => {
   it('grays out disable, enable, and delete when the current scope cannot write the row, and still allows test', async () => {
     localStorage.setItem('tenantId', 'default')
     localStorage.setItem('workspaceId', 'ws-current')
-    const reason = externalSystemScopeWriteBlock(
-      { workspaceId: null },
-      { tenantId: 'default', workspaceId: 'ws-current' },
-    )
-    expect(reason.length).toBeGreaterThan(0)
     const blockedTechnical = {
       ...hubSystem().technical,
       systemId: 'sys_blocked',
@@ -815,7 +809,8 @@ describe('IntegrationConnectorCatalogView', () => {
     })
     const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
     const root = await mount()
-    expect(root.querySelector('[data-testid="connector-card-write-block-sys_blocked"]')?.textContent?.trim()).toBe(reason)
+    expect(root.querySelector('[data-testid="connector-card-write-block-sys_blocked"]')?.textContent?.trim())
+      .toBe('这条连接属于整个组织，在这里不能改名、停用或删除。要改的话，请打开「实施设置」，把工作区清空后再操作。')
     expect(root.querySelector('[data-testid="connector-card-write-block-sys_ok"]')).toBeNull()
     const disable = root.querySelector('[data-testid="connector-card-disable-sys_blocked"]') as HTMLButtonElement
     const remove = root.querySelector('[data-testid="connector-card-delete-sys_blocked"]') as HTMLButtonElement
@@ -1029,7 +1024,7 @@ describe('IntegrationConnectorCatalogView', () => {
       unsharedBlock: true,
       shareWithoutWrite: false,
       unshareWithoutWrite: true,
-      sharedStatus: '已共享给本租户内有集成读权限的成员',
+      sharedStatus: '已共享：本租户内有集成读权限、又能编辑自动化规则的成员，可以在规则里使用所有者批准的读取',
     })
   })
 
@@ -1268,7 +1263,7 @@ describe('IntegrationConnectorCatalogView', () => {
     {
       shared: true,
       button: 'Stop sharing',
-      status: 'Shared with members of this tenant who have integration read permission',
+      status: 'Shared: members of this tenant with integration read permission who can edit automation rules may use the reads its owner approved',
       prompt: 'Stop sharing "PLM 只读桥"? Rules owned by other members that use this connection will stop. After you share it again, each of those rules must be saved again before it can continue.',
     },
   ])('uses English sharing controls and confirmation when shared=$shared', async (entry) => {

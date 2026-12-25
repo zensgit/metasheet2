@@ -383,7 +383,7 @@ ConnectionCallPort = {
 | `mode_not_admitted` | 插件：读模式不在准入表（§3.3） | `skipped` | `failed` | 否 |
 | `columns_not_admitted` | 插件：列名不是扁平标识符或是保留名（§3.3） | `skipped` | `failed` | 否 |
 | `system_unavailable` | 插件：系统不存在、种类不符，或 SQL 只读源的属主不符——故意不可区分 | `skipped` | `failed` | 否 |
-| `system_overrides_request` | 插件：`http` 系统的对象条目会改写请求，或 K3 系统的 `material` 条目选了具名档案（§3.2） | `skipped` | `failed` | 否 |
+| `system_overrides_request` | 插件：`http` 系统的对象条目会改写请求，或 K3 系统的 `material` 条目选了具名档案（§3.2）；SQL 连接带关联查询，或读取里的表名没写全（§15.7） | `skipped` | `failed` | 否 |
 | `read_authorization_required` | 插件：已武装部署上没有可用的 B2a 登记，或定时读在已武装部署上不可用（§3.2） | `skipped` | `failed` | 否 |
 | `operation_not_shared` | 插件：经共享使用，而这个读取不是由连接的所有者批准的（§15.7） | `skipped` | `failed` | 否 |
 | `write_gate_refused` | 插件：出站写门拒绝了一个 POST 形状的读（§3.2、§4.3） | `skipped` | `failed` | 否 |
@@ -410,7 +410,7 @@ ConnectionCallPort = {
 
 `errorClass` 只取证据面已经钳进闭集的错误码（§3.2），从不取适配器的原始错误码、类名或消息文本。
 
-**v5 的两点说明。** 一，`parity_violation` 随 OQ6 的退路一起挪到 §11，不再产生。二，`system_overrides_request`、`write_gate_refused`、`redirect_refused`、`origin_refused`、`request_not_allowed` 这五个原因只在 HTTP 种类上出现；形态 B 的首片不准入 HTTP 种类，这五个原因在首片里永远不出现。它们留在词表里，等那些种类准入时用（§3.2）。
+**v5 的两点说明。** 一，`parity_violation` 随 OQ6 的退路一起挪到 §11，不再产生。二，`write_gate_refused`、`redirect_refused`、`origin_refused`、`request_not_allowed` 这四个原因只在 HTTP 种类上出现；形态 B 的首片不准入 HTTP 种类，这四个原因在首片里永远不出现。它们留在词表里，等那些种类准入时用（§3.2）。
 
 ### 4.9 登记点清单
 
@@ -1128,7 +1128,7 @@ C-a 只做了停用即停读。仍未解决的是：测试失败会把 `active` 
 - **`callRead` 不回 `evidence` 与 `status`。** 回的是闭合的 `reason`（`outcome` 由 core 按 §4.8 的表推出）、钳过的 `errorClass`、`capReached`、`complete`、`durationMs` 与成功时的 `data`。`step.output` 只用到这些，没有消费方的成员不出端口。
 - **B2a 的数据范围取已批准配置的 id**（§3.2 留给 S1-b 的那一格）。
 - **日期列以 ISO 文本出端口**，与 HTTP 路由的 JSON 响应相同。（SQL 连接已改，见 §15.8。）
-- `describeRead` 多拒四种形状：带业务键的旧形状 SQL 列表（它要键却不按键过滤，`mode_not_admitted`）；登记系统带 `lookupProjection`（`system_overrides_request`）；登记系统设了 `schema` 而读取的表名没写 schema，改连接就会换掉读的表（`system_overrides_request`）；单条读带任何页号（`page_not_admitted`）。
+- `describeRead` 多拒四种形状：带业务键的旧形状 SQL 列表（它要键却不按键过滤，`mode_not_admitted`）；登记系统带 `lookupProjection`（`system_overrides_request`）；读取的表名没写 schema（或库名），改连接的设置就会换掉读的表（`system_overrides_request`）；单条读带任何页号（`page_not_admitted`）。
 - **经共享只能用所有者批准的读取。** 共享借出的是所有者的数据库账号，能读哪些表由所有者定。别人批准的读取答 `operation_not_shared`；所有者自己使用不受影响。
 - 在途槽位是进程级的，插件重载不清空。
 

@@ -58,13 +58,11 @@ function admitConfiguredRead({ row, system, systemConfig, principalId, pageIndex
   if (pageIndex !== undefined && (config.mode !== 'list_page' || (!kind.pages && pageIndex !== 1))) return refuse('page_not_admitted')
   const columns = admittedColumns(config.fieldMap)
   if (!columns) return refuse('columns_not_admitted')
-  const { lookupProjection, schema } = systemConfig || {}
+  const { lookupProjection } = systemConfig || {}
   // A projection replaces the approved read with a join of its own, capped below what this caller asks for.
   if (lookupProjection !== undefined && lookupProjection !== null) return refuse('system_overrides_request')
-  // A schema on the connection is put in front of a bare table name, so editing the connection would move the read.
-  if (config.readPath === undefined && !config.object.includes('.') && typeof schema === 'string' && schema.trim()) {
-    return refuse('system_overrides_request')
-  }
+  // Which table a bare name means is up to the connection's own settings, so editing those would move the read.
+  if (kind.ownerBound && config.readPath === undefined && !config.object.includes('.')) return refuse('system_overrides_request')
   const principal = resolveReadPrincipal({ kind: system.kind, systemConfig, requesterId: principalId, grant })
   if (!principal.ok) return principal
   // A share lends the owner's database account, so only the owner decides which tables it opens.

@@ -63,10 +63,7 @@ const CONFIGS = {
   projected: { config: LIST, systemId: 'sys_projected' },
   moved: { config: LIST, systemId: 'sys_moved' },
   bare: { config: config('list_page', { object: 'items' }) },
-  bare_in_schema: { config: config('list_page', { object: 'items' }), systemId: 'sys_schema' },
-  bare_key_in_schema: { config: config('single_record', { object: 'items' }), systemId: 'sys_schema' },
-  bare_blank_schema: { config: config('list_page', { object: 'items' }), systemId: 'sys_blank_schema' },
-  bare_null_schema: { config: config('list_page', { object: 'items' }), systemId: 'sys_null_schema' },
+  bare_key: { config: config('single_record', { object: 'items' }) },
   qualified_in_schema: { config: LIST, systemId: 'sys_schema' },
   legacy_in_schema: { config: { ...LIST, object: 'items', readPath: '/api/items', readMethod: 'GET', containerPaths: ['Rows'] }, systemId: 'sys_schema' },
 }
@@ -76,9 +73,7 @@ const SYSTEMS = {
   sys_foreign: { kind: SQL, owner: 'u_other' },
   sys_projected: { kind: SQL, owner: OWNER, config: { lookupProjection: { maxRows: 3 } } },
   sys_moved: { kind: SQL, owner: OWNER },
-  sys_schema: { kind: SQL, owner: OWNER, config: { schema: ' hr ' } },
-  sys_blank_schema: { kind: SQL, owner: OWNER, config: { schema: '  ' } },
-  sys_null_schema: { kind: SQL, owner: OWNER, config: { schema: null } },
+  sys_schema: { kind: SQL, owner: OWNER, config: { schema: 'hr' } },
   sys_http: { kind: 'http' },
   sys_k3: { kind: 'erp:k3-wise-webapi' },
   sys_bridge: { kind: 'bridge:legacy-sql-readonly' },
@@ -258,7 +253,7 @@ const tests = [
       ['wrong_kind', 'system_unavailable'], ['absent', 'system_unavailable'], ['foreign', 'system_unavailable'],
       ['inactive', 'system_inactive'], ['resolver', 'mode_not_admitted'], ['detail', 'mode_not_admitted'],
       ['legacy_list', 'mode_not_admitted'], ['projected', 'system_overrides_request'],
-      ['bare_in_schema', 'system_overrides_request'], ['bare_key_in_schema', 'system_overrides_request'],
+      ['bare', 'system_overrides_request'], ['bare_key', 'system_overrides_request'],
       ['dotted', 'columns_not_admitted'], ['reserved', 'columns_not_admitted'], ['digit', 'columns_not_admitted'],
     ]) {
       assert.deepEqual(await m.describe(id), { ok: false, reason }, id)
@@ -274,12 +269,12 @@ const tests = [
     assert.equal(m.log.selects.length, 0)
   })],
 
-  ['P-02b a schema on the connection refuses only a table name it would be put in front of', () => withMount({}, async (m) => {
-    for (const id of ['bare', 'bare_blank_schema', 'bare_null_schema', 'legacy_in_schema', 'qualified_in_schema']) {
+  ['P-02b a schema on the connection moves neither a full table name nor the older shape', () => withMount({}, async (m) => {
+    for (const id of ['legacy_in_schema', 'qualified_in_schema']) {
       assert.equal((await m.describe(id)).ok, true, id)
       assert.equal((await m.call(id)).reason, 'ok', id)
     }
-    assert.deepEqual(m.log.selects.map(({ object }) => object), ['items', 'items', 'items', 'items', 'public.items'])
+    assert.deepEqual(m.log.selects.map(({ object }) => object), ['items', 'public.items'])
   })],
 
   ['P-03 a config saved in a workspace is found with its hint and stamped with its own workspace', () => withMount({}, async (m) => {

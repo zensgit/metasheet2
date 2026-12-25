@@ -725,7 +725,7 @@ describe('IntegrationReadSourceConfigPanel', () => {
 
   it.each([
     ['draft', 'rsc-discard-cfg_1', '丢弃草稿', ['丢弃草稿(material v2)', '不能恢复']],
-    ['approved', 'rsc-retire-cfg_1', '停用', ['停用该读取源(material v2)', '自动化规则会停止', '不能重新启用', '保存并审批一个新版本']],
+    ['approved', 'rsc-retire-cfg_1', '停用', ['停用该读取源(material v2)', '所有用到它的地方(自动化规则、读取组合、备料取数)都会停止', '不能重新启用', '保存并审批一个新版本']],
   ])('taking a %s read out of use requires confirm; cancel means no API call', async (status, testid, label, says) => {
     const bodies: unknown[] = []
     apiFetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
