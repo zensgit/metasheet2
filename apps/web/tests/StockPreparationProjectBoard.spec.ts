@@ -7,7 +7,7 @@ import { getAuthPrincipalKey, notifyAuthPrincipalChange, readAuthSessionSignatur
 //
 //   B-01 WHO SEES IT. The tab is ABSENT for a read-only operator and for an integration:* holder,
 //        present for the operator tier, and it is the LANDING tab for an operator while a platform
-//        admin keeps today's landing (确认队列).
+//        admin keeps today's landing (数据冲突确认).
 //   B-02 THE HANDOFF BUTTON IS OPTIONAL. A deployment whose handoff route is missing (404), not
 //        wired (501) or unconfigured (`configured:false`) renders NO 通知下一步 control and says so
 //        in 轮到谁 — the page works whether or not that slice has merged.
@@ -89,7 +89,7 @@ import { StockPreparationProjectSyncCallError } from '../src/services/integratio
 import { StockPreparationProjectTargetCallError } from '../src/services/integration/stockPreparation/projectTarget'
 import { resetStockPreparationOperatorHomeDirectoryThrottle } from '../src/services/integration/stockPreparation/operatorHomeDirectory'
 import {
-  connection as yidaConnection, fields as yidaFields, initialized as yidaInitialized, list as yidaList, ok as yidaOk, setting as yidaSetting, token as yidaToken,
+  connection as yidaConnection, fields as yidaFields, initialized as yidaInitialized, list as yidaList, ok as yidaOk, setting as yidaSetting, settingsList, token as yidaToken,
 } from './fixtures/yidaTargetSettings'
 import { defaultPlan } from '../src/services/integration/stockPreparation/materialDisposition'
 import { recordStockPrepProjectVisit } from '../src/services/integration/stockPreparation/operatorHomeMemory'
@@ -878,7 +878,7 @@ describe('项目备料页 — the operator project board', () => {
   //     rendered the task home inside the board whenever no project was open, and P1-1 gave that
   //     page its own rail item. `landsOnStockPrepProjectBoard` — the tier predicate, unchanged — is
   //     still asserted, because it is still what decides that this actor gets the operator landing.
-  //   * the platform admin no longer keeps 确认队列. That is the D2 ruling itself: landing an admin
+  //   * the platform admin no longer keeps 数据冲突确认. That is the D2 ruling itself: landing an admin
   //     on an empty queue was the documented dead end (设计稿 §2.3 A1). They land on 开始使用 here
   //     because this file's `routeApi` answers the deployment preflight with `{}`, i.e. not ready —
   //     and a not-ready (or unreadable) deployment lands on the wizard, never on the health page.
@@ -1371,7 +1371,7 @@ describe('项目备料页 — the operator project board', () => {
   })
   it.each([
     ['no', refreshOf({}), '未启用分批拉取'],
-    ['yes', refreshOf({ status: 'pending_confirmation', governed: 'protected', counts: { pendingConfirm: 3 } }), '现在有 3 项拉取待确认'],
+    ['yes', refreshOf({ status: 'pending_confirmation', governed: 'protected', counts: { pendingConfirm: 3 } }), '现在有 3 项物料变更等着确认'],
     ['unknown', refreshOf({ readable: false, status: 'unreadable', governed: 'unknown' }), '不能确定规则是否参与确认'],
     ['unknown', undefined, '不能确定规则是否参与确认'],
   ])('says from the server refresh state whether the rules take part in confirmation (%s)', async (governed, refresh, sentence) => {
@@ -2311,7 +2311,7 @@ describe('项目备料页 — the operator project board', () => {
       yidaFetch.mockReset().mockImplementation(async (url: string) => {
         if (url.includes('/initialization')) return yidaOk(status)
         if (url.includes('/targets')) return yidaOk(yidaList([1]))
-        if (url.includes('/target-settings/list')) return yidaOk({ settings: [yidaSetting(1, { sheetId: SHEET_ID })] })
+        if (url.includes('/target-settings/list')) return yidaOk(settingsList([yidaSetting(1, { sheetId: SHEET_ID })]))
         if (url.includes('/connections')) return yidaOk({ connections: [yidaConnection] })
         return notFound('NOT_EXPECTED')
       })

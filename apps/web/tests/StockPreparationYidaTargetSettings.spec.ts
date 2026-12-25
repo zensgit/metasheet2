@@ -4,7 +4,7 @@ import StockPreparationYidaTargetSettingsPanel from '../src/components/integrati
 import StockPreparationYidaTargets from '../src/components/integration/stockPreparation/StockPreparationYidaTargets.vue'
 import { useYidaTargetSettings, type YidaTargetSettingsOptions } from '../src/composables/useYidaTargetSettings'
 import { useLocale } from '../src/composables/useLocale'
-import { catalog, commandId, connection, fields, initialized, list, ok, setting, token } from './fixtures/yidaTargetSettings'
+import { catalog, commandId, connection, fields, initialized, list, ok, setting, settingsList, token } from './fixtures/yidaTargetSettings'
 
 type Reply = Response | Error | Promise<Response>
 const fetchSpy = vi.fn()
@@ -25,7 +25,7 @@ function pending() {
 }
 let opened: ReturnType<typeof useYidaTargetSettings>[] = []
 function create(options: Partial<YidaTargetSettingsOptions> = {}) {
-  const controller = useYidaTargetSettings({ sheetId: () => 'sheet1', active: () => true, ...options })
+  const controller = useYidaTargetSettings({ sheetId: () => 'sheet1', fields: () => fields, active: () => true, ...options })
   opened.push(controller)
   return controller
 }
@@ -53,7 +53,7 @@ describe('useYidaTargetSettings access (synthetic HTTP)', () => {
     expect(controller.access.value).toBe('ready')
     expect(controller.canEdit.value).toBe(true)
     expect(calls()).toEqual(['GET /initialization'])
-    reply(ok(list([1, 2])), ok({ settings: [setting(2, { enabled: false }), setting(1)] }))
+    reply(ok(list([1, 2])), ok(settingsList([setting(2, { enabled: false }), setting(1)])))
     await controller.load()
     expect(controller.entries.value.map(entry => entry.setting?.name)).toEqual(['目标1', '目标2'])
     expect(controller.enabledEntries.value.map(entry => entry.target.slot)).toEqual([1])
@@ -89,7 +89,7 @@ describe('useYidaTargetSettings access (synthetic HTTP)', () => {
     ['targets', 'multi-target-off', targetsFail(refuse('NOT_FOUND', 404)), false],
     ['settings', 'multi-target-off', settingsFail(refuse('NOT_FOUND', 404)), false],
     ['targets', 'unavailable', targetsFail(refuse('YIDA_OWNER_HTTP_UNAVAILABLE', 503)), false],
-    ['settings', 'unavailable', settingsFail(ok({ settings: [setting(2)] })), false],
+    ['settings', 'unavailable', settingsFail(ok(settingsList([setting(2)]))), false],
     ['targets', 'session-changed', targetsFail(refuse('UNAUTHORIZED', 401)), true],
   ] as const)('a failure while reading %s says %s', async (_step, expected, answers, ended) => {
     const onInvalidated = vi.fn(), onListLost = vi.fn()
@@ -111,7 +111,7 @@ describe('useYidaTargetSettings access (synthetic HTTP)', () => {
     reply(refuse('YIDA_OWNER_HTTP_UNAVAILABLE', 503))
     await controller.load()
     expect(controller.access.value).toBe('unavailable')
-    reply(ok(list([1])), ok({ settings: [setting(1)] }))
+    reply(ok(list([1])), ok(settingsList([setting(1)])))
     await controller.load()
     expect(controller.access.value).toBe('ready')
     expect(controller.error.value).toBe('')
@@ -122,7 +122,7 @@ describe('useYidaTargetSettings access (synthetic HTTP)', () => {
   it('a refused switch change blames the sheet, a changed one asks for a refresh', async () => {
     const onSaved = vi.fn()
     const controller = await ready({ onSaved })
-    const lists = () => reply(ok(list([1])), ok({ settings: [setting(1)] }))
+    const lists = () => reply(ok(list([1])), ok(settingsList([setting(1)])))
     lists(); await controller.load()
     reply(refuse('YIDA_INITIALIZATION_CONFLICT', 409))
     await controller.toggle(controller.settings.value[0])
@@ -142,14 +142,14 @@ describe('useYidaTargetSettings access (synthetic HTTP)', () => {
     const controller = await ready({}, { connectionTestEnabled: false, formFieldsReadEnabled: false })
     expect(controller.canEdit.value).toBe(false)
     expect(controller.missingEditSwitches.value.map(item => item.zh)).toEqual(['测试连接', '读取表单字段'])
-    reply(ok(list([1])), ok({ settings: [setting(1)] }))
+    reply(ok(list([1])), ok(settingsList([setting(1)])))
     await controller.load()
     controller.edit()
     expect(controller.editing.value).toBeNull()
   })
   it('dispose aborts the read in flight, drops everything and ignores the late reply', async () => {
     const controller = await ready()
-    reply(ok(list([1])), ok({ settings: [setting(1)] }))
+    reply(ok(list([1])), ok(settingsList([setting(1)])))
     await controller.load()
     controller.edit(controller.targets.value[0])
     const late = pending()
@@ -220,7 +220,7 @@ describe('StockPreparationYidaTargetSettingsPanel without a send slot', () => {
   }
   async function mount(slots = [1, 2], configured = [1], observed = {}) {
     const controller = await ready({}, observed)
-    reply(ok(list(slots)), ok({ settings: configured.map(slot => setting(slot)) }))
+    reply(ok(list(slots)), ok(settingsList(configured.map(slot => setting(slot)))))
     await controller.load()
     app = createApp({ render: () => h(StockPreparationYidaTargetSettingsPanel, { ref: panel, controller, sheetId: 'sheet1', fields, views: [], manage: manage.value }) })
     app.mount(root)
@@ -386,7 +386,7 @@ describe('the sheet dialog on the shared settings', () => {
     return element
   }
   async function click(key: string) { q(key).click(); await flush() }
-  const lists = (...settings: unknown[]) => reply(ok(list([1, 2])), ok({ settings }))
+  const lists = (...settings: unknown[]) => reply(ok(list([1, 2])), ok(settingsList(settings)))
   const rows = [{ id: 'record1', label: '合成物料' }]
   async function mount(answer: Reply, ...settings: unknown[]) {
     reply(answer)

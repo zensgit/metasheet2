@@ -527,7 +527,7 @@ async function computeStockPreparationPreflight({
     blockers.push(blocker({
       code: PREFLIGHT_BLOCKER_CODES.CONFIRMATION_LEDGER_NOT_READY,
       what: ledger.present === true
-        ? `the confirmation-decision ledger object "${checks.confirmationLedger.objectId}" exists but is missing ${checks.confirmationLedger.missingFieldCount} of its manifest columns, so the confirmation queue cannot be served`
+        ? `the confirmation-decision ledger object "${checks.confirmationLedger.objectId}" exists but is missing ${checks.confirmationLedger.missingFieldCount} of its manifest columns, so the 「数据冲突确认」 (Data Conflicts) page cannot be served`
         : `the confirmation-decision ledger object "${checks.confirmationLedger.objectId}" does not exist. It is created on demand and is NOT part of the SQL migration chain, so deploying the product does not create it`,
       fix: httpFix({
         method: 'POST',

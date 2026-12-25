@@ -687,6 +687,33 @@ describe('源就绪预检 + 拓扑自测 (source readiness panel)', () => {
     expect(root.querySelectorAll('[data-testid="stock-prep-source-preflight-blocker"]')).toHaveLength(0)
   })
 
+  it('folds the measured lines only when all of them say yes; findings are never inside that fold', async () => {
+    const ready = readyPayload()
+    const { pullDelegation: _pullDelegation, ...unanswered } = ready.checks
+    const cases: Array<[string, StockPrepSourcePreflight, boolean]> = [
+      ['all yes', ready, false],
+      ['no-go', emptyPayload(), true],
+      ['a line nobody evaluated', { ...ready, checks: unanswered as StockPrepSourcePreflight['checks'] }, true],
+      ['a declared route', {
+        ...ready,
+        checks: { ...ready.checks, topology: { ...ready.checks.topology, bridgeSource: 'declared' } },
+      }, true],
+    ]
+    for (const [name, sourcePayload, open] of cases) {
+      installRoutes({ sourcePayload })
+      const root = await mountView()
+      await runSourceCheck(root)
+      const fold = root.querySelector('[data-testid="stock-prep-source-preflight-measurements"]') as HTMLDetailsElement
+      expect(fold.open, name).toBe(open)
+      expect(fold.querySelectorAll('[data-testid="stock-prep-source-preflight-check"]')).toHaveLength(6)
+      for (const id of ['verdict', 'blocker', 'warning', 'no-go-disclaimer']) {
+        expect(fold.querySelector(`[data-testid="stock-prep-source-preflight-${id}"]`), id).toBeNull()
+      }
+      app?.unmount()
+      app = null
+    }
+  })
+
   // P-04 -----------------------------------------------------------------
   it('renders an empty source in words, not as a code', async () => {
     installRoutes({ sourcePayload: emptyPayload() })

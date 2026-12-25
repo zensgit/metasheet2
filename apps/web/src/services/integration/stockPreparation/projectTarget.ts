@@ -54,7 +54,6 @@
 // on the S3 fields routes only — the three project-level texts the operator reads and edits.
 import { readAuthSessionSignature } from '../../../composables/authPrincipal'
 import type { MetaField, MetaView } from '../../../multitable/types'
-import { filterPropertyVisibleFields } from '../../../multitable/utils/field-permissions'
 import { apiFetch } from '../../../utils/api'
 import { readStockPrepBrowserScope } from '../../../utils/stockPrepBrowserScope'
 import { isStockPreparationDispatchLocatorHandle } from './bomSnapshotDiff'
@@ -672,7 +671,8 @@ export interface StockPreparationProjectTargetApi {
   readVerifiedSheet?(projectNo: string, boundSheetId: string | null, current: () => boolean):
     Promise<{ sheetId: string; viewId: string } | StockPrepNoProjectSheet | null>
   readVerifiedYidaSheet?(projectNo: string, boundSheetId: string | null, current: () => boolean): Promise<{ sheetId: string; viewId: string } | null>
-  /** The same proof as `readVerifiedYidaSheet`, plus the fields and views this caller may see. `null` = no sheet confirmed yet. */
+  /** The same proof as `readVerifiedYidaSheet`, plus the views this caller may see and all columns of the sheet. Which
+   * columns the caller may use comes with the settings list. `null` = no sheet confirmed yet. */
   readYidaConfiguration?(projectNo: string, boundSheetId: string | null, current: () => boolean): Promise<StockPrepYidaConfiguration>
   create(projectNo: string, purpose?: 'pull'): Promise<StockPrepProjectTargetCreated>
   list(ownerCurrent?: () => boolean): Promise<StockPrepProjectTargetList>
@@ -763,7 +763,7 @@ async function readVerifiedProjectContext(sheetId: string, viewId: string, curre
 
 type YidaContext =
   | { status: 'unreadable' | 'no-export' | 'export-closed' }
-  | { status: 'ready'; views: MetaView[]; fieldPermissions: Record<string, unknown> }
+  | { status: 'ready'; views: MetaView[] }
 
 /**
  * Name why the fill grid cannot carry a Yida configuration. `ready` still passes through `verifiedProjectContext`,
@@ -787,18 +787,13 @@ function yidaContextOf(raw: unknown, sheetId: string, viewId: string): YidaConte
   const views = raw.views.filter(view => isRecord(view) && accessible(view.id))
   if (!views.every(view => view.sheetId === sheetId && typeof view.name === 'string' && typeof view.type === 'string'
     && (view.hiddenFieldIds === undefined || Array.isArray(view.hiddenFieldIds)))) return null
-  return { status: 'ready', views, fieldPermissions: isRecord(raw.fieldPermissions) ? raw.fieldPermissions : {} }
+  return { status: 'ready', views }
 }
 
-/** The fields route returns hidden fields too: keep only those the context explicitly marks visible. */
-function yidaFieldsOf(raw: unknown, permissions: Record<string, unknown>): MetaField[] | null {
-  if (!isRecord(raw) || !Array.isArray(raw.fields)
-    || !raw.fields.every(field => isRecord(field) && typeof field.id === 'string' && field.id
-      && typeof field.name === 'string' && typeof field.type === 'string')) return null
-  return filterPropertyVisibleFields(raw.fields as MetaField[]).filter(({ id }) => {
-    const permission = permissions[id]
-    return isRecord(permission) && permission.visible === true
-  })
+function yidaFieldsOf(raw: unknown): MetaField[] | null {
+  return isRecord(raw) && Array.isArray(raw.fields)
+    && raw.fields.every(field => isRecord(field) && typeof field.id === 'string' && field.id
+      && typeof field.name === 'string' && typeof field.type === 'string') ? raw.fields as MetaField[] : null
 }
 
 export function readVerifiedTodoContext(sheetId: string, viewId: string, current: () => boolean): Promise<boolean> {
@@ -866,7 +861,7 @@ export function createStockPreparationProjectTargetApi(scope: IntegrationScope):
         'Project view session changed', live)
       if (context.status !== 'ready') return { status: context.status }
       const fields = await readPrivatePage(`/api/multitable/fields?sheetId=${sheet}`,
-        response => readEnvelope(response, 'GET /api/multitable/fields', raw => yidaFieldsOf(raw, context.fieldPermissions)),
+        response => readEnvelope(response, 'GET /api/multitable/fields', yidaFieldsOf),
         'Project fields session changed', live)
       return { status: 'ready', sheetId, viewId, fields, views: context.views }
     } catch (error) {

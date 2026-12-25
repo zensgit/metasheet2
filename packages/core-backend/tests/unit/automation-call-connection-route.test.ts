@@ -44,6 +44,7 @@ it.each([
   ['STEP_OUTPUTS_DISABLED', 403],
   ['CALL_CONNECTION_OPERATION_UNAVAILABLE', 400],
   ['CALL_CONNECTION_USER_UNAUTHORIZED', 400],
+  ['CALL_CONNECTION_RULE_OUTDATED', 400],
   ['VALIDATION_ERROR', 400],
 ])('%s is answered %i on create and on update', async (code, status) => {
   await mount(code)
