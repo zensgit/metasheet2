@@ -284,6 +284,8 @@ export interface StockPrepProjectTargetListItem {
   missingComponentsCount?: number | null
   procurementOpenCount?: number | null
   warehouseOpenCount?: number | null
+  /** When the last pull ran, whatever came of it; null = never pulled. */
+  lastPullAt?: string | null
   /** The last pull's clamped error code (never a message), or null. */
   lastPullCode?: string | null
 }
@@ -406,6 +408,7 @@ export function clampStockPrepProjectTargetList(raw: unknown): StockPrepProjectT
       missingComponentsCount: countOf(entry.missingComponentsCount),
       procurementOpenCount: countOf(entry.procurementOpenCount),
       warehouseOpenCount: countOf(entry.warehouseOpenCount),
+      lastPullAt: timestampOf(entry.lastPullAt),
       lastPullCode: clampErrorCode(entry.lastPullCode),
     })
   }

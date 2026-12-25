@@ -141,6 +141,7 @@ import {
   assertPluginOwnsSheet,
   claimPluginObjectScope,
   isSheetOwnedByProject,
+  readSheetChangeTimes,
   createPluginScopedMultitableApi,
   MultitableObjectScopeError,
   MultitableSheetScopeError,
@@ -1512,6 +1513,10 @@ export class MetaSheetServer {
               offset,
             })
           },
+          readSheetChangeTimes: async ({ projectId, sheetIds }) => readSheetChangeTimes(
+            (sql, params) => poolManager.get().query(sql, params),
+            { projectId, sheetIds },
+          ),
           createRecord: async ({ sheetId, data, writeFence }) => {
             return poolManager.get().transaction(async ({ query }) => {
               const txQuery: MultitableRecordsQueryFn = async (sql, params) => {

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, h as vnode, nextTick, ref, shallowReactive, type App as VueApp, type Component } from 'vue'
+import { createApp, defineComponent, h as vnode, nextTick, ref, shallowReactive, type App as VueApp, type Component } from 'vue'
 
 // 任务首页 + 下一步条 + 状态徽标 (P0-2/P0-3/P0-6) — the claims 设计稿 §6.1's P0 acceptance list
 // requires this spec to pin:
@@ -841,6 +841,31 @@ describe('首页项目的表格入口和设置', () => {
       expect(onOpenProjectSettings.mock.calls).toEqual([[PROJECT_NO]])
       expect(onOpenProject).not.toHaveBeenCalled()
       expect(onOpenMultitable).toHaveBeenCalledTimes(2)
+    } finally { unmount() }
+  })
+
+  it('清单的计数更新后，状态随之变为可导出或待填写，并显示最近拉取时间', async () => {
+    const lists = [targetList(3, 1), targetList(3, 0), targetList(3, 1)]
+    for (const list of lists) Object.assign(list.items[0], { lastPullAt: '2026-12-25T04:05:00.000Z' })
+    const shown = ref(lists[0])
+    const directory = directoryWith({ projectName, archived: false, pendingDecisionCount: 0, pulledRowCount: 3 })
+    const { root, unmount } = mountIsolated(defineComponent(() => () => vnode(StockPreparationOperatorHome, {
+      scope: SCOPE, canPull: false, directoryLoaded: true, directory, projectTargets: shown.value as never,
+    })), {})
+    const badge = () => find(root, 'stock-prep-operator-home-card-badge')?.textContent
+    try {
+      expect(badge()).toContain('待填写')
+      expect(find(root, secondary)).toBeNull()
+      const pulled = find(root, 'stock-prep-operator-home-card-updated')
+      expect(pulled?.textContent).toMatch(/\d{1,2}:05/)
+      expect(pulled?.title).toContain('最近一次拉取')
+      shown.value = lists[1]
+      await nextTick()
+      expect(badge()).toContain('可导出')
+      expect(find(root, secondary)?.textContent).toContain('导出')
+      shown.value = lists[2]
+      await nextTick()
+      expect(badge()).toContain('待填写')
     } finally { unmount() }
   })
 

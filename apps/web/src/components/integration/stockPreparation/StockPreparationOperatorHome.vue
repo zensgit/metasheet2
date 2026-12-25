@@ -191,7 +191,7 @@
           <span>{{ bi('项目', 'Project') }}</span>
           <span>{{ bi('当前状态', 'Status') }}</span>
           <span>{{ bi('有效明细', 'Active rows') }}</span>
-          <span>{{ bi('最近更新', 'Last update') }}</span>
+          <span>{{ projectTargets ? bi('最近拉取', 'Last pull') : bi('最近更新', 'Last update') }}</span>
           <span>{{ bi('操作', 'Actions') }}</span>
         </div>
         <!-- Nothing is said about matches until the list has been read: a link can start the page filtered. -->
@@ -265,7 +265,10 @@
             <span v-else-if="rowCounts.get(card.projectNo)" data-testid="stock-prep-operator-home-card-rows">{{ rowCounts.get(card.projectNo) }}</span>
             <span v-else class="sp-home__unavailable" :aria-label="bi('明细数未知', 'Count unknown')">—</span>
           </div>
-          <div class="sp-home__updated" :title="bi('最近一次 PLM 变更', 'Last change from PLM')">{{ updatedAt(card.projectNo) || '—' }}</div>
+          <div
+            class="sp-home__updated" data-testid="stock-prep-operator-home-card-updated"
+            :title="projectTargets ? bi('最近一次拉取的时间，不管有没有写入表格', 'Time of the last pull, whether or not it changed the sheet') : bi('最近一次 PLM 变更', 'Last change from PLM')"
+          >{{ updatedAt(card.projectNo) || '—' }}</div>
           <div class="sp-home__card-actions">
             <button
               type="button" class="sp-home__card-action" data-testid="stock-prep-home-open-sheet"
@@ -1161,9 +1164,12 @@ function activeCount(no: string) {
 }
 
 function updatedAt(no: string) {
+  // With one sheet per project nobody scans the sheets for their last PLM change; the registry knows the last pull.
   const row = directoryRows.value.get(no)
-  if (!row?.lastChangedFromPlmAt || row.lastChangedFromPlmBounded === true) return ''
-  const date = new Date(row.lastChangedFromPlmAt)
+  const at = props.projectTargets ? targetRows.value.get(no)?.lastPullAt
+    : row?.lastChangedFromPlmBounded === true ? null : row?.lastChangedFromPlmAt
+  if (!at) return ''
+  const date = new Date(at)
   if (Number.isNaN(date.getTime())) return ''
   return new Intl.DateTimeFormat(locale.value, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(date)
 }
