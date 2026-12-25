@@ -70,6 +70,8 @@ const unmatched = ref(0)
 const inactive = ref(0)
 /** Kept to name the chosen read when it can no longer be offered. */
 const approvedReads = ref<CallConnectionReadRow[]>([])
+/** Only of connections the author can use. */
+const connectionNames = ref(new Map<string, string | undefined>())
 const listed = computed(() => [...own.value, ...shared.value])
 const selectedShared = computed(() => shared.value.some((row) => row.id === cfg.ccConfigId))
 let loadTicket = 0
@@ -203,7 +205,7 @@ function optionLabel(row: CallConnectionReadRow): string {
     ? automationLabel('callConnection.modeList', props.isZh)
     : automationLabel('callConnection.modeSingle', props.isZh)
   const name = row.object.trim() || automationLabel('callConnection.unnamedRead', props.isZh)
-  return `${name} · ${mode}`
+  return [connectionNames.value.get(row.systemId), name, mode, row.version && `v${row.version}`].filter(Boolean).join(' · ')
 }
 
 function isForbidden(error: unknown): boolean {
@@ -242,6 +244,7 @@ async function load(): Promise<void> {
   }
   const partitioned = partitionCallConnectionReads(readsResult.value, systemsResult.value)
   approvedReads.value = readsResult.value
+  connectionNames.value = new Map(systemsResult.value.map(({ id, name }) => [id, name]))
   own.value = partitioned.own
   shared.value = partitioned.shared
   unshared.value = partitioned.unshared

@@ -433,6 +433,7 @@ describe('IntegrationReadSourceConfigPanel', () => {
     expect(root.querySelector('[data-testid="rsc-retire-cfg_appr"]')).not.toBeNull()
     expect(root.querySelector('[data-testid="rsc-approve-cfg_ret"]')).toBeNull()
     expect(root.querySelector('[data-testid="rsc-retire-cfg_ret"]')).toBeNull()
+    expect([...root.querySelectorAll('[data-testid^="rsc-discard-"]')].map((button) => button.getAttribute('data-testid'))).toEqual(['rsc-discard-cfg_draft'])
   })
 
   // IU-6a (design-lock docs/development/integration-ux-workbench-redesign-design-lock-20260706.md
@@ -720,6 +721,34 @@ describe('IntegrationReadSourceConfigPanel', () => {
     await flushUi()
     expect(approveCalls).toHaveLength(1)
     expect(approveCalls[0]).toContain('/api/integration/read-source-configs/cfg_draft/approve')
+  })
+
+  it.each([
+    ['draft', 'rsc-discard-cfg_1', '丢弃草稿', ['丢弃草稿(material v2)', '不能恢复']],
+    ['approved', 'rsc-retire-cfg_1', '停用', ['停用该读取源(material v2)', '自动化规则会停止', '不能重新启用', '保存并审批一个新版本']],
+  ])('taking a %s read out of use requires confirm; cancel means no API call', async (status, testid, label, says) => {
+    const bodies: unknown[] = []
+    apiFetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      const row = { id: 'cfg_1', systemId: 'sys_1', object: 'material', mode: 'single_record', version: 2, status, contentKey: 'ck1' }
+      if (url.startsWith('/api/integration/read-source-configs/cfg_1/retire') && init?.method === 'POST') {
+        bodies.push(JSON.parse(String(init.body)))
+        return jsonResponse({ ...row, status: 'retired' })
+      }
+      return jsonResponse(url.startsWith('/api/integration/read-source-configs') ? [row] : null)
+    })
+    const root = mountPanel()
+    await flushUi()
+    expect(q(root, testid).textContent).toBe(label)
+
+    confirmMock.mockReturnValueOnce(false)
+    q<HTMLButtonElement>(root, testid).click()
+    await flushUi()
+    expect(bodies).toEqual([])
+    for (const part of says) expect(confirmMock.mock.calls[0][0]).toContain(part)
+
+    q<HTMLButtonElement>(root, testid).click()
+    await flushUi()
+    expect(bodies).toEqual([{ from: status }])
   })
 
   it('switching the external system clears stale probe evidence and save state', async () => {

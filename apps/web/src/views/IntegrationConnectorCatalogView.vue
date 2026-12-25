@@ -428,8 +428,8 @@ function confirmSharing(system: IntegrationHubSystem, shared: boolean): boolean 
   const name = connectorName(system)
   return window.confirm(shared
     ? bi(
-      `开启共享「${name}」？本租户内有集成读权限的成员只能在自动化规则里使用已批准的读取；读取数据时使用你的数据库账号，不能直接查询你的数据库。`,
-      `Share "${name}"? Members of this tenant with integration read permission can only use approved reads in automation rules. Reads use your database account; they cannot query your database directly.`,
+      `开启共享「${name}」？本租户内有集成读权限、又能编辑自动化规则的成员，只能在规则里使用由你批准的读取；读取数据时使用你的数据库账号，他们不能直接查询你的数据库。`,
+      `Share "${name}"? Members of this tenant who have integration read permission and can edit automation rules can use only the reads you approved, and only in rules. Reads use your database account; those members cannot query your database directly.`,
     )
     : bi(
       `取消共享「${name}」？其他成员用到这个连接的规则会停止。重新共享后，那些规则也要各自重新保存一次才能继续。`,
@@ -505,10 +505,12 @@ async function testConnection(systemId: string): Promise<void> {
       [systemId]: bi('连接可用', 'Connection succeeded'),
     }
     await refresh()
-  } catch {
+  } catch (error) {
     testMessages.value = {
       ...testMessages.value,
-      [systemId]: bi('连接测试未通过', 'Connection test failed'),
+      [systemId]: integrationApiErrorCode(error) === 'CONNECTION_TEST_OWNER_ONLY'
+        ? bi('只有连接的所有者能测试这个连接', 'Only the owner of this connection can test it')
+        : bi('连接测试未通过', 'Connection test failed'),
     }
   } finally {
     testingId.value = null
