@@ -6634,6 +6634,87 @@ printf 'user=%s db=%s\\n' "$MIGRATE_BACKUP_PG_USER" "$MIGRATE_BACKUP_PG_DB" > '$
   rmSync(dir, { recursive: true, force: true })
 })
 
+// Free megabytes of the dump directory and of docker's data directory; null: that one cannot be read.
+function runFreeDiskSpace({ home, docker }) {
+  const dir = mkdtempSync(join(tmpdir(), 'wr-disk-'))
+  const row = (mb) => `/dev/x 79000 1 ${mb} 1% /`
+  const df = `#!/bin/bash
+echo 'Filesystem 1048576-blocks Used Available Capacity Mounted on'
+for path in "\${@:2}"; do
+  case "$path" in
+    '${dir}') ${home === null ? 'exit_code=1' : `echo '${row(home)}'`} ;;
+    /docker-data) ${docker === null ? 'exit_code=1' : `echo '${row(docker)}'`} ;;
+    *) exit_code=1 ;;
+  esac
+done
+exit "\${exit_code:-0}"
+`
+  writeFileSync(join(dir, 'df'), df, { mode: 0o755 })
+  const script = `set -euo pipefail
+${extractRunnerLine('log')}
+${extractRunnerLine('fail')}
+${extractRunnerVar('MIN_FREE_DISK_MB')}
+${extractRunnerFunctions(['assert_free_disk_space'])}
+docker() { [[ "$1" == info ]] && echo /docker-data; }
+assert_free_disk_space
+echo GOES_ON
+`
+  const r = spawnSync('bash', ['-c', script], { encoding: 'utf8', env: { HOME: dir, PATH: `${dir}:${process.env.PATH}` } })
+  rmSync(dir, { recursive: true, force: true })
+  return r
+}
+
+test('free disk space (EXECUTABLE): too little room on either directory stops the run and names the way out', () => {
+  for (const disk of [{ home: 5119, docker: 90000 }, { home: 90000, docker: 5119 }, { home: 5119, docker: null }, { home: null, docker: 0 }]) {
+    const r = runFreeDiskSpace(disk)
+    assert.equal(r.status, 1, JSON.stringify(disk))
+    assert.match(r.stderr, /only \d+ MB free on the deploy host, 5120 MB needed; nothing was changed\. .*prune=images/)
+    assert.doesNotMatch(r.stdout, /GOES_ON/)
+  }
+  const unread = runFreeDiskSpace({ home: null, docker: null })
+  assert.equal(unread.status, 1)
+  assert.match(unread.stderr, /cannot read the free disk space/)
+  for (const disk of [{ home: 5120, docker: 90000 }, { home: 90000, docker: 5120 }, { home: 5120, docker: null }]) {
+    const r = runFreeDiskSpace(disk)
+    assert.equal(r.status, 0, r.stderr)
+    assert.match(r.stdout, /free disk space: 5120 MB\n(?:.*\n)*GOES_ON/)
+  }
+})
+
+test('migrate and deploy check the free disk space before anything is downloaded or written', () => {
+  const [migrate, deploy] = ['action_migrate', 'action_deploy'].map((name) => executableLines(extractRunnerFunctions([name])))
+  const at = (body, call) => {
+    const index = body.search(new RegExp(`^\\s*${call}\\b`, 'm'))
+    assert.ok(index > 0, `${call} must be called`)
+    return index
+  }
+  for (const next of ['prepare_container_runner', 'prepare_target_migration_image', 'action_migrate_backup']) {
+    assert.ok(at(migrate, 'assert_free_disk_space') < at(migrate, next), next)
+  }
+  for (const next of ['prepare_staging_compose_for_deploy', 'compose_staging pull']) {
+    assert.ok(at(deploy, 'assert_free_disk_space') < at(deploy, next), next)
+  }
+})
+
+test('clone rehearsal (EXECUTABLE): a copy that cannot be removed is reported, and the run keeps its own result', () => {
+  const cleanup = extractRunnerFunctions(['action_migrate_rehearse']).match(/^  cleanup_rehearsal\(\) \{[\s\S]*?\n  \}/m)
+  assert.ok(cleanup)
+  for (const [works, expected] of [[true, /^GOES_ON\n$/], [false, /window_runner_rehearsal could NOT be removed and still takes disk space\nGOES_ON\n$/]]) {
+    const r = spawnSync('bash', ['-c', `set -euo pipefail
+${extractRunnerLine('log')}
+${extractRunnerVar('REHEARSAL_DB')}
+POSTGRES_CONTAINER=pg REHEARSAL_PG_USER=sentinel_user REHEARSAL_CONTAINER_DUMP_PATH=/tmp/x.dump
+docker() { [[ "$*" != *'DROP DATABASE'* ]] || ${works}; }
+${cleanup[0]}
+cleanup_rehearsal
+echo GOES_ON
+`], { encoding: 'utf8' })
+    assert.equal(r.status, 0, r.stderr)
+    assert.match(r.stdout, expected)
+    assert.doesNotMatch(r.stdout + r.stderr, /sentinel_user/)
+  }
+})
+
 test('owner exclusions (EXECUTABLE): messages and records name the DB by role, never by its configured name', () => {
   const clean = ownerCheckHarness({ applied: ['0001_init'], present: 0 })
   const stale = ownerCheckHarness({ applied: ['0001_init', 'syn_excluded'], present: 0, exclusions: OWNER_EXCLUSION_FIXTURE })
