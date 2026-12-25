@@ -333,7 +333,15 @@ thead th { color: var(--ms-text-2, #596b82); font-weight: 500; white-space: nowr
 [role="alert"] { color: var(--ms-color-danger, #b42318); }
 button, input[type="search"] { min-height: 36px; max-width: 100%; padding: 6px 12px; background: var(--ms-color-surface, #fff); border: 1px solid var(--ms-border-light, #e3e9f1); border-radius: 6px; color: inherit; font: inherit; }
 button { color: var(--sp-accent, #245dce); cursor: pointer; }
-.primary { background: var(--sp-accent, #245dce); color: #fff; }
+.primary { background: var(--ms-color-primary, #245dce); color: #fff; }
 button:disabled { opacity: .55; cursor: default; }
 :is(button, input):focus-visible { outline: 2px solid var(--sp-accent, #245dce); outline-offset: 2px; }
+/* Three columns leave a result a few characters a line on a phone. */
+@media (max-width: 600px) {
+  table, tbody { display: block; }
+  thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  tbody tr { display: grid; gap: 6px; padding: 10px 8px; border-bottom: 1px solid var(--ms-border-light, #e3e9f1); }
+  tbody :is(th, td) { padding: 0; border: 0; }
+  td:empty { display: none; }
+}
 </style>

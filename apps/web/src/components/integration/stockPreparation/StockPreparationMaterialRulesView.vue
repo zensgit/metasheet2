@@ -39,7 +39,7 @@
         />
         <p v-if="libraryProblem" role="status" class="library-problem" data-testid="stock-prep-rule-plans-unavailable">
           {{ tr(libraryProblem) }}
-          <template v-if="library">{{ bi('下面显示的是之前读到的内容。', 'The plans shown are from the last successful read.') }}</template>
+          <template v-if="library">{{ bi('上面显示的是之前读到的内容。', 'The plans shown are from the last successful read.') }}</template>
           <button type="button" :disabled="libraryLoading" @click="loadLibrary">{{ bi('重新读取公共方案', 'Read the shared plans again') }}</button>
         </p>
         <p v-else-if="!library" role="status">{{ bi('正在读取公共方案…', 'Loading the shared plans…') }}</p>
@@ -346,8 +346,10 @@ watch([() => props.projectNo, () => props.scope.tenantId, () => props.scope.work
 </script>
 
 <style scoped>
-.sp-rules { min-width: 0; padding: clamp(16px, 3vw, 28px); border: 1px solid var(--ms-border-light, #e3e9f1); border-radius: 10px; background: var(--ms-color-surface, #fff); color: var(--ms-text-1, #19283d); }
+/* These three names have no token, so their light fallbacks would stay light in the dark theme. */
+.sp-rules { --ms-color-surface: var(--ms-bg-card, #fff); --ms-bg-surface: var(--ms-color-surface); --ms-color-text: var(--ms-text-1, #19283d); min-width: 0; padding: clamp(16px, 3vw, 28px); border: 1px solid var(--ms-border-light, #e3e9f1); border-radius: 10px; background: var(--ms-color-surface, #fff); color: var(--ms-text-1, #19283d); }
 header, label, .filters { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
+label { min-width: 0; max-width: 100%; }
 header { justify-content: space-between; margin-bottom: 1rem; }
 h2 { margin: 0; font-size: 1.2rem; }
 h3 { margin: 1.5rem 0 0; font-size: 1.05rem; }
@@ -356,7 +358,8 @@ p { color: var(--ms-text-2, #596b82); }
 .usage { margin-top: 1rem; overflow-x: auto; }
 table { width: 100%; min-width: 38rem; border-collapse: collapse; }
 th, td { padding: 10px 8px; border-bottom: 1px solid var(--ms-border-light, #e3e9f1); text-align: start; vertical-align: top; overflow-wrap: anywhere; }
-thead th { color: var(--ms-text-2, #596b82); font-weight: 500; white-space: nowrap; }
+thead th { color: var(--ms-text-2, #596b82); font-weight: 500; }
+thead th, td:nth-child(4) { white-space: nowrap; }
 small { display: block; color: var(--ms-text-2, #596b82); }
 input { cursor: text; }
 button, select, input { min-height: 36px; max-width: 100%; padding: 6px 12px; background: var(--ms-color-surface, #fff); border: 1px solid var(--ms-border-light, #e3e9f1); border-radius: 6px; color: inherit; font: inherit; cursor: pointer; }

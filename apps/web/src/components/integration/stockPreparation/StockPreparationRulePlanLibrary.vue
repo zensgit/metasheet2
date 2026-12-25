@@ -16,7 +16,7 @@
         {{ busy === 'read' ? bi('正在读取…', 'Reading…') : bi('读取并新建', 'Read and create') }}
       </button>
     </div>
-    <p v-if="notice && !notice.editor" :role="notice.alert ? 'alert' : 'status'" data-testid="stock-prep-rule-plan-notice">
+    <p v-if="notice && !notice.editor" ref="noticeLine" tabindex="-1" :role="notice.alert ? 'alert' : 'status'" data-testid="stock-prep-rule-plan-notice">
       {{ tr(notice.text) }}
       <button v-if="unsettled" type="button" :disabled="Boolean(busy)" @click="check">{{ checkLabel }}</button>
     </p>
@@ -65,7 +65,7 @@
     </div>
     <p v-if="!plans.length" class="muted">{{ bi('还没有公共方案。', 'There are no shared plans yet.') }}</p>
 
-    <fieldset v-if="viewed" class="panel" disabled data-testid="stock-prep-rule-plan-view">
+    <fieldset v-if="viewed" ref="viewPanel" class="panel" disabled data-testid="stock-prep-rule-plan-view">
       <legend>{{ bi('查看', 'View') }} · {{ tr(planDisplayName(viewed)) }}</legend>
       <StockPreparationRuleMatrix :plan="viewed" :is-zh="isZh" :manual-fields="operatorChangeTypes" />
     </fieldset>
@@ -88,7 +88,7 @@
           <StockPreparationRuleMatrix :plan="draft.latest.plan" :is-zh="isZh" :manual-fields="operatorChangeTypes" />
         </fieldset>
       </details>
-      <p v-if="notice?.editor" :role="notice.alert ? 'alert' : 'status'" data-testid="stock-prep-rule-plan-notice">
+      <p v-if="notice?.editor" ref="noticeLine" tabindex="-1" :role="notice.alert ? 'alert' : 'status'" data-testid="stock-prep-rule-plan-notice">
         {{ tr(notice.text) }}
         <button v-if="unsettled" type="button" :disabled="Boolean(busy)" @click="check">{{ checkLabel }}</button>
         <button v-else-if="notice.reload" type="button" data-testid="stock-prep-rule-plan-reload" :disabled="locked" @click="reloadDraft">
@@ -156,6 +156,8 @@ const { current } = useStockPrepSessionGuard()
 const builtins = presetIds.map(defaultPlan)
 const heading = ref<HTMLElement>()
 const nameInput = ref<HTMLInputElement>()
+const noticeLine = ref<HTMLElement>()
+const viewPanel = ref<HTMLElement>()
 const source = ref('')
 const viewing = ref('')
 const draft = shallowRef<Draft>()
@@ -194,6 +196,8 @@ defineExpose({ confirmRuleLeave, unsaved, focusHeading })
 
 function toggleView(key: string) {
   viewing.value = viewing.value === key ? '' : key
+  // The content opens below the table, which may be longer than the screen.
+  void nextTick(() => viewPanel.value?.scrollIntoView?.({ block: 'nearest' }))
 }
 function viewLabel(key: string) {
   return viewing.value === key ? bi('收起', 'Close') : bi('查看', 'View')
@@ -230,6 +234,7 @@ async function copyFromSheet() {
     if (current()) notice.value = { editor: false, alert: true, text: ['暂时无法读取这张表的规则，请重试。', 'Could not read this sheet’s rules. Try again.'] }
   } finally {
     busy.value = ''
+    showOutcome()
   }
 }
 function change(plan: DispositionPlan) {
@@ -248,6 +253,15 @@ function cancel() {
 }
 function focusHeading() {
   void nextTick(() => heading.value?.focus())
+}
+
+/** Show a failure that may be out of sight, and hold the focus if the control just used lost it. */
+function showOutcome() {
+  if (!notice.value?.alert && !notice.value?.editor) return
+  void nextTick(() => {
+    noticeLine.value?.scrollIntoView?.({ block: 'nearest' })
+    if (!document.activeElement || document.activeElement === document.body) noticeLine.value?.focus({ preventScroll: true })
+  })
 }
 
 function save() {
@@ -290,12 +304,16 @@ async function submit(request: RulePlanSave) {
     }
   } finally {
     busy.value = ''
+    showOutcome()
   }
 }
 async function check() {
   if (busy.value) return
   busy.value = 'save'
-  try { await settle() } finally { busy.value = '' }
+  try { await settle() } finally {
+    busy.value = ''
+    showOutcome()
+  }
 }
 /** Never resend. Read the list, and say what became of the save. */
 async function settle() {
@@ -385,18 +403,20 @@ async function reloadDraft() {
     if (current()) notice.value = { editor: true, alert: true, reload: true, text: ['暂时无法重新载入，你的修改还在。', 'Could not reload the plan. Your edits are still here.'] }
   } finally {
     busy.value = ''
+    showOutcome()
   }
 }
 </script>
 
 <style scoped>
-.rule-plans { display: grid; gap: 12px; min-width: 0; }
+.rule-plans { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; min-width: 0; }
 h3, h4, p { margin: 0; }
 h3 { font-size: 1.05rem; }
-h3:focus { outline: none; }
+:is(h3, p):focus { outline: none; }
 .muted, small { color: var(--ms-text-2, #596b82); }
 small { display: block; font-weight: 400; }
 .from-sheet, .actions, label { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+label { min-width: 0; max-width: 100%; }
 .scroll { min-width: 0; overflow-x: auto; }
 table { width: 100%; border-collapse: collapse; }
 .scroll > table > * > tr > :is(th, td) { padding: 10px 8px; border-bottom: 1px solid var(--ms-border-light, #e3e9f1); text-align: start; vertical-align: top; overflow-wrap: anywhere; }
@@ -411,7 +431,7 @@ summary { cursor: pointer; margin-bottom: 8px; }
 [role="alert"] { color: var(--ms-color-danger, #b42318); }
 button, input, .from-sheet select { min-height: 36px; max-width: 100%; padding: 6px 12px; background: var(--ms-color-surface, #fff); border: 1px solid var(--ms-border-light, #e3e9f1); border-radius: 6px; color: inherit; font: inherit; }
 button { color: var(--sp-accent, #245dce); cursor: pointer; }
-.primary { background: var(--sp-accent, #245dce); color: #fff; }
+.primary { background: var(--ms-color-primary, #245dce); color: #fff; }
 button:disabled, select:disabled { opacity: .55; cursor: default; }
 :is(button, input, select, summary):focus-visible { outline: 2px solid var(--sp-accent, #245dce); outline-offset: 2px; }
 </style>

@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { defaultPlan } from '../src/services/integration/stockPreparation/materialDisposition'
+import { defaultPlan, type DispositionPlan } from '../src/services/integration/stockPreparation/materialDisposition'
 import type { MaterialChangeRules } from '../src/services/integration/stockPreparation/materialChangeRules'
 import {
   installStockPrepRoutes, openStockPrepNavigation, STOCK_PREP_HARNESS,
@@ -16,6 +16,7 @@ const targetPath = '/api/integration/stock-preparation/projects/' + SYN_PROJECT_
 const rulesPath = targetPath + '/material-change-rules'
 const usagePath = '/api/integration/stock-preparation/material-change-rules/usage'
 const plansPath = '/api/integration/stock-preparation/material-change-rules/plans'
+const applyPath = rulesPath + '/apply-plan'
 const initial: MaterialChangeRules = { active: defaultPlan('std'), saved: [] }
 const target = SYN_REGISTERED_DISPATCH_TARGET
 const adjusted = { ...defaultPlan('std'), actions: { quantity_increase: 'choose' as const } }
@@ -39,11 +40,13 @@ async function openRulesWorld(page: Page, actor: StockPrepActor, tab: string, pr
   let rules = initial
   let version = 1
   const writes: MaterialChangeRules[] = []
+  const plans: Array<Omit<typeof sharedPlan, 'plan'> & { plan: DispositionPlan }> = [sharedPlan]
+  let applied: { name: string; origin: Record<string, unknown> } | undefined
   await page.route(url => url.pathname.startsWith('/api/integration/stock-preparation/'), async route => {
     const request = route.request()
     const url = new URL(request.url())
     const path = url.pathname
-    if (![registryPath, targetPath, rulesPath, usagePath, plansPath].includes(path)) return route.fallback()
+    if (![registryPath, targetPath, rulesPath, usagePath, plansPath, applyPath].includes(path)) return route.fallback()
     expect(url.searchParams.get('tenantId')).toBe(SYN_TENANT_ID)
     if (request.method() === 'GET') reads.push(path)
     if (path === registryPath && request.method() === 'GET') {
@@ -56,11 +59,30 @@ async function openRulesWorld(page: Page, actor: StockPrepActor, tab: string, pr
       const row = { status: 'active', shared: false, readable: true, version: 0, plan: { name: '标准设备', preset: 'std', adjusted: false }, copies: [], origin: null }
       return route.fulfill({ json: { ok: true, data: { count: 2, items: [
         { ...row, projectNo: SYN_PROJECT_B, sheetId: 'syn-sheet-b', targetId: 'syn-registration-b', status: 'archived' },
-        { ...row, projectNo: SYN_PROJECT_A, sheetId: target.sheetId, targetId: target.registrationId, version },
+        { ...row, projectNo: SYN_PROJECT_A, sheetId: target.sheetId, targetId: target.registrationId, version,
+          ...(applied ? { plan: { ...row.plan, name: applied.name }, copies: [applied.name], origin: applied.origin } : {}) },
       ] } } })
     }
     if (path === plansPath && request.method() === 'GET') {
-      return route.fulfill({ json: { ok: true, data: { count: 1, limit: 100, items: [sharedPlan], may: { set: actor === 'stockadmin' } } } })
+      return route.fulfill({ json: { ok: true, data: { count: plans.length, limit: 100, items: plans, may: { set: actor === 'stockadmin' } } } })
+    }
+    if (path === plansPath && request.method() === 'POST') {
+      const { planId, plan } = request.postDataJSON()
+      // Only a new plan is accepted. Any other change meets another administrator's edit.
+      if (planId !== null) return route.fulfill({ status: 409, json: { ok: false, error: { code: 'STOCK_PREP_RULE_PLAN_CONFLICT' } } })
+      const item = { ...sharedPlan, id: sharedPlan.id.replace(/1$/, '2'), plan }
+      plans.push(item)
+      return route.fulfill({ json: { ok: true, data: { item, written: true } } })
+    }
+    if (path === applyPath && request.method() === 'POST') {
+      const body = request.postDataJSON()
+      expect(body).toEqual({ expectedTargetId: target.registrationId, expectedVersion: version,
+        planId: plans[1].id, expectedPlanVersion: 1, replaceExisting: false })
+      const { plan } = plans[1]
+      const origin = { planId: body.planId, planVersion: 1, sheetChanged: false, planState: 'same' }
+      applied = { name: plan.name, origin }
+      return route.fulfill({ json: { ok: true, data: { projectNo: SYN_PROJECT_A, sheetId: target.sheetId, targetId: target.registrationId,
+        status: 'active', version: ++version, rules: { active: plan, saved: [plan] }, may: { set: true }, written: true, replaced: false, origin } } })
     }
     if (path !== rulesPath || url.searchParams.has('history')) return route.fallback()
     if (request.method() === 'POST') {
@@ -181,6 +203,64 @@ test('从项目经清单进入规则，调整内置方案后另存为独立副�
   await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight))
   await page.screenshot({ path: testInfo.outputPath('material-rule-settings-mobile.png'), fullPage: true })
   expect(changes).toEqual(Array(2).fill({ method: 'POST', path: rulesPath }))
+  expectNoUnmockedRoutes(log)
+})
+
+test('新建公共方案后逐张应用；窄屏不横向溢出，失败提示可见，深色下文字可读', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 800 })
+  await page.emulateMedia({ colorScheme: 'dark' })
+  const { log, changes } = await openRulesWorld(page, 'stockadmin', 'material-rules')
+  const view = page.getByTestId('stock-prep-material-rules-view')
+  const library = view.getByTestId('stock-prep-material-rule-plans')
+  const notice = library.getByTestId('stock-prep-rule-plan-notice')
+  // As long as a plan name may be: the project and plan selects are as wide as their longest option.
+  const planName = '示例装配线检修与备件更换专用规则方案第二版现场确认用甲乙丙丁戊己'
+  expect(planName).toHaveLength(32)
+
+  await library.getByTestId('stock-prep-rule-plan-copy').first().click()
+  await library.getByTestId('stock-prep-rule-plan-name').fill(planName)
+  await library.getByTestId('stock-prep-material-rule-plan-save').click()
+  await expect(notice).toContainText('没有改动任何备料表')
+  expect(changes).toEqual([{ method: 'POST', path: plansPath }])
+  const created = library.getByTestId('stock-prep-rule-plan-row').filter({ hasText: planName })
+
+  // A refusal is shown above the table. It must reach the user who clicked far below it.
+  await created.getByTestId('stock-prep-rule-plan-retire').click()
+  await expect(notice).toContainText('这次操作没有生效')
+  await expect(notice).toBeInViewport()
+  await expect(notice).toBeFocused()
+
+  await created.getByTestId('stock-prep-rule-plan-apply-open').click()
+  const panel = view.getByTestId('stock-prep-rule-plan-apply-panel')
+  const sheet = panel.getByTestId('stock-prep-rule-plan-apply-row').filter({ hasText: SYN_PROJECT_A })
+  await sheet.getByRole('checkbox').check()
+  await panel.getByTestId('stock-prep-rule-plan-apply-next').click()
+  await expect(panel.getByTestId('stock-prep-rule-plan-apply-confirm')).toContainText('复制到 1 张备料表')
+  expect(changes.filter(change => change.path === applyPath)).toEqual([])
+  await panel.getByTestId('stock-prep-material-rule-plan-apply').click()
+  await expect(sheet.getByTestId('stock-prep-rule-plan-apply-result')).toHaveText('已应用')
+  const row = view.getByTestId('stock-prep-material-rules-row').filter({ hasText: SYN_PROJECT_A })
+  await expect(row).toContainText('与公共方案一致')
+  expect(changes.filter(change => change.path === applyPath)).toHaveLength(1)
+
+  // Chromium keeps a select's width when only its option text changes, so measure a fresh page.
+  await page.reload()
+  await expect(row).toContainText('与公共方案一致')
+  await expect(created).toBeVisible()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1)
+  // Light text needs a dark surface, in the page and in its controls.
+  for (const surface of [view, library.getByTestId('stock-prep-rule-plan-source')]) {
+    const [text, background] = await surface.evaluate(element => {
+      const canvas = document.createElement('canvas').getContext('2d')!
+      const { color, backgroundColor } = getComputedStyle(element)
+      return [color, backgroundColor].map(value => {
+        canvas.fillStyle = value
+        canvas.fillRect(0, 0, 1, 1)
+        return canvas.getImageData(0, 0, 1, 1).data[1]
+      })
+    })
+    expect(text - background).toBeGreaterThan(128)
+  }
   expectNoUnmockedRoutes(log)
 })
 
