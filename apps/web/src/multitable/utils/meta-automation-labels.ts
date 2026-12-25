@@ -221,6 +221,11 @@ export type AutomationLabelKey =
   | 'callConnection.continueOnError'
   | 'callConnection.continueOnErrorNote'
   | 'callConnection.continueOnErrorOff'
+  | 'conditionBranch.stepRowCount'
+  | 'conditionBranch.stepOff'
+  | 'conditionBranch.continueNote'
+  | 'conditionBranch.stepsOff'
+  | 'conditionBranch.stepMissing'
   | 'reshape.disabledCall'
   | 'reshape.disabledStepOutputs'
   | 'reshape.fromLabel'
@@ -635,6 +640,7 @@ export type AutomationLabelKey =
   | 'runs.rerunError.callConnectionDisabled'
   | 'runs.rerunError.callConnectionScheduleDisabled'
   | 'runs.rerunError.callConnectionUserUnauthorized'
+  | 'runs.rerunError.callConnectionRuleNotRunnable'
   // Round-2 B5: the route's requireAdminRole() 403 body carries `code` BESIDE the string `error`,
   // so the shared normalizer keys the thrown error as `AccessDenied` and the raw English server
   // string would otherwise render verbatim in a zh session.
@@ -816,6 +822,11 @@ export const AUTOMATION_LABEL_KEYS: readonly AutomationLabelKey[] = [
   'callConnection.continueOnError',
   'callConnection.continueOnErrorNote',
   'callConnection.continueOnErrorOff',
+  'conditionBranch.stepRowCount',
+  'conditionBranch.stepOff',
+  'conditionBranch.continueNote',
+  'conditionBranch.stepsOff',
+  'conditionBranch.stepMissing',
   'reshape.disabledCall',
   'reshape.disabledStepOutputs',
   'reshape.fromLabel',
@@ -1211,6 +1222,7 @@ export const AUTOMATION_LABEL_KEYS: readonly AutomationLabelKey[] = [
   'runs.rerunError.callConnectionDisabled',
   'runs.rerunError.callConnectionScheduleDisabled',
   'runs.rerunError.callConnectionUserUnauthorized',
+  'runs.rerunError.callConnectionRuleNotRunnable',
   'runs.rerunError.adminRequired',
   'runs.rerunError.generic',
   'resultWriteback.title',
@@ -1385,7 +1397,7 @@ const LABELS: Record<AutomationLabelKey, { en: string; zh: string }> = {
   'editor.libraryDescTransformRecords': { en: 'Turn the rows an earlier step read into the columns you name', zh: '把前面读到的数据整理成你指定的列' },
   'editor.libraryLockTransformSwitchOff': { en: 'Reading an external connection is switched off, so reshaping those rows is not offered (integrationAutomationCallConnection)', zh: '本部署没有开启「读取外部连接」，所以不能加「转换读到的数据」（integrationAutomationCallConnection）' },
   'editor.libraryLockTransformStepOutputsOff': { en: 'Step results are off, so reshaping those rows is not offered (automationStepOutputs)', zh: '本部署没有开步骤结果，所以不能加「转换读到的数据」（automationStepOutputs）' },
-  'editor.libraryLockTransformNeedsEarlier': { en: 'Add it after a named Read an external connection, or a named reshape step. It cannot be the first action, and it cannot go inside a branch.', zh: '要放在已经起了名的「读取外部连接」或「转换读到的数据」后面。它不能是第一个动作，也不能放进分支。' },
+  'editor.libraryLockTransformNeedsEarlier': { en: 'Choose an earlier named read or conversion. This cannot be the first action or run in a parallel branch.', zh: '前面要有起了名的读取或转换。不能是第一个动作，也不能放进并行分支。' },
   'callConnection.disabled': { en: 'This deployment has not enabled reading an external connection. The action stays as it was, and the rule cannot be saved.', zh: '本部署没有开启「读取外部连接」。这条规则里的动作会原样显示，但不能保存。' },
   'callConnection.stepOutputsOff': { en: 'Step results are off on this deployment. The step name and any number taken from an earlier step stay as they are, and the rule cannot be saved.', zh: '本部署没有开步骤结果。步骤名和用前面步骤填的编号都先留着，但不能保存。' },
   'callConnection.readLabel': { en: 'Approved read', zh: '已批准的读取' },
@@ -1429,6 +1441,11 @@ const LABELS: Record<AutomationLabelKey, { en: string; zh: string }> = {
   'callConnection.continueOnError': { en: 'If this step fails, keep reading', zh: '这一步失败后，继续后面的读取' },
   'callConnection.continueOnErrorNote': { en: 'Only the reads and conversions after it still run. Nothing is written or sent after a failure, and the run counts as failed. Steps that use this step\'s result fail too.', zh: '只继续后面的读取和转换。失败之后不会再写入或发送，这次运行仍算失败；用到这一步结果的步骤也会失败。' },
   'callConnection.continueOnErrorOff': { en: 'Turned off on this deployment. Clear the box to save the rule.', zh: '本部署没有开启。取消勾选才能保存规则。' },
+  'conditionBranch.stepRowCount': { en: 'number of rows', zh: '行数' },
+  'conditionBranch.stepOff': { en: "Conditions on a step's result are turned off on this deployment. Choose another field to save the rule.", zh: '本部署没有开启「按步骤结果判断」。换一个字段才能保存规则。' },
+  'conditionBranch.continueNote': { en: 'Only later reads and conversions in this branch will run. The rule still fails.', zh: '只继续本分支后面的读取和转换。规则仍算失败。' },
+  'conditionBranch.stepsOff': { en: 'Reads and conversions in branches are off. Remove those steps to save.', zh: '本部署没有开启分支内的读取和转换。请先移除这些步骤。' },
+  'conditionBranch.stepMissing': { en: 'This step, or its column, is not among the steps before this branch.', zh: '这个分支前面没有这一步，或者这一步没有这一列。' },
   'reshape.disabledCall': { en: 'This deployment has not enabled reading an external connection. This step stays as it was, and the rule cannot be saved.', zh: '本部署没有开启「读取外部连接」。这一步会原样显示，但不能保存。' },
   'reshape.disabledStepOutputs': { en: 'Step results are off on this deployment. This step stays as it was, and the rule cannot be saved.', zh: '本部署没有开步骤结果。这一步会原样显示，但不能保存。' },
   'reshape.fromLabel': { en: 'Which step the rows come from', zh: '数据来自哪一步' },
@@ -1992,6 +2009,7 @@ const LABELS: Record<AutomationLabelKey, { en: string; zh: string }> = {
   'runs.rerunError.callConnectionDisabled': { en: 'Calling a connection from an automation is turned off on this deployment, so this execution cannot be re-run.', zh: '本部署未开启自动化调用连接，无法重新执行此执行。' },
   'runs.rerunError.callConnectionScheduleDisabled': { en: 'Scheduled reads are turned off on this deployment, so this execution cannot be re-run. Use the manual preview.', zh: '本部署没有开启定时读取，无法重新执行此执行。请用手动预览。' },
   'runs.rerunError.callConnectionUserUnauthorized': { en: "Re-running this execution needs your own access to the rule's connection operations, or it could not be checked.", zh: '重新执行此执行需要你本人有权使用该规则调用的连接操作，或者暂时无法核实。' },
+  'runs.rerunError.callConnectionRuleNotRunnable': { en: 'This rule uses a step option that is turned off on this deployment, or its sheet no longer qualifies, so this execution cannot be re-run.', zh: '该规则用到的某项步骤功能在本部署未开启，或所在表格已不符合条件，无法重新执行此执行。' },
   'runs.rerunError.adminRequired': { en: 'Re-running an execution requires admin privileges.', zh: '重新执行需要管理员权限。' },
   'runs.rerunError.generic': { en: 'Re-run failed.', zh: '重新执行失败。' },
   'resultWriteback.title': { en: 'Approval-result writeback (optional)', zh: '审批结果写回（可选）' },
@@ -2290,9 +2308,15 @@ export function callConnectionBlockText(code: string, index: number | null, isZh
         ? '带「读取外部连接」的规则不能设置条件。定时触发没有记录可判断，请去掉所有条件。'
         : 'A rule that reads an external connection cannot have conditions. A schedule has no record to test, so remove every condition.'
     case 'nested':
-      return zh
-        ? '「读取外部连接」和「转换读到的数据」只能放在最外层，不能放进分支里。'
-        : 'Read an external connection, and reshaping the rows that were read, can only stand at the top level, not inside a branch.'
+      return zh ? '读取和转换只能放在最外层或条件分支里。' : 'Reads and conversions belong at the top level or inside a condition branch.'
+    case 'branch_off':
+      return automationLabel('conditionBranch.stepsOff', zh)
+    case 'branch_key':
+      return zh ? '分支键必须唯一。请使用字母、数字、下划线或短横线。' : 'Use a unique branch key with letters, digits, underscores or hyphens.'
+    case 'branch_row_input':
+      return zh ? '点选行只能设在第一个顶层读取上。' : 'Set the picked row on the first top-level read.'
+    case 'ambiguous_write_back':
+      return zh ? '写回结果取决于分支。请在分支后加一个读取或转换。' : 'The result depends on the branch. Add a read or conversion after it to write back.'
     case 'pair':
       return zh
         ? '规则的第一个动作也必须是「读取外部连接」。'
@@ -2307,8 +2331,10 @@ export function callConnectionBlockText(code: string, index: number | null, isZh
         : 'Read an external connection cannot share a rule with start approval or wait for callback.'
     case 'foreign_steps':
       return step + (zh
-        ? '只有「读取外部连接」的编号能用前面步骤的结果。请从其他动作里去掉这种引用。'
-        : 'only the number on Read an external connection can use an earlier step. Remove that from the other actions.')
+        ? '只有「读取外部连接」的编号和分支的条件能用前面步骤的结果。请从其他动作里去掉这种引用。'
+        : 'only the number on Read an external connection and the conditions of a branch can use an earlier step. Remove that from the other actions.')
+    case 'step_condition':
+      return zh ? '有分支条件引用的步骤结果写法不对，请重新选择。' : 'A branch condition names a step result the wrong way. Choose it again.'
     case 'key_required':
       return step + (zh ? '单条读取必须填写编号。' : 'a single-record read must have a number.')
     case 'key_unused':

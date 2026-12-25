@@ -6,7 +6,7 @@
  * next to the server's save validators and asserts byte-identical answers, so a drift on either side goes red.
  *
  * The mirror follows packages/core-backend/src/multitable/automation-call-connection.ts
- * (parse, placement, trigger, conditions, the cron-gap, the plan messages) and the two switch sentences in
+ * (parse, placement, trigger, conditions, the cron-gap, the plan messages) and the switch sentences in
  * automation-call-connection-save.ts. What the client sends is only stepKey?, operation { kind, configId,
  * workspaceId }, inputs { key?, pageIndex? } and rowInput?. contentKey, rowSource, connection, output and binding are
  * readable on a loaded rule and are never sent back.
@@ -26,6 +26,8 @@ export const CALL_CONNECTION_DISABLED_MESSAGE =
   "call_connection is disabled on this deployment (INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED is not 'true')"
 export const CALL_CONNECTION_STEP_OUTPUTS_DISABLED_MESSAGE =
   "step outputs are disabled on this deployment (AUTOMATION_STEP_OUTPUTS_ENABLED is not 'true'): remove stepKey and every steps.* value"
+export const BRANCH_STEPS_DISABLED_MESSAGE =
+  "reads and conversions in branches are disabled on this deployment (INTEGRATION_AUTOMATION_BRANCH_STEPS_ENABLED is not 'true')"
 
 const DAY_MINUTES = 24 * 60
 const CONFIG_KEYS: ReadonlySet<string> = new Set(['stepKey', 'operation', 'inputs', 'rowSource', 'connection', 'output', 'binding', 'rowInput', 'onError'])
@@ -51,7 +53,7 @@ const REFERENCE_MAX_LENGTH = 128
 const BUSINESS_KEY_MAX_LENGTH = 128
 const STEP_KEY_MAX_PER_RULE = 8
 const PRODUCER_TYPES: ReadonlySet<string> = new Set([CALL_CONNECTION_ACTION_TYPE, TRANSFORM_RECORDS_ACTION_TYPE])
-const STEP_DESCRIPTION_KEYS = Object.freeze(['type', 'stepKey', 'output', 'scalarRefs', 'rowRefs'])
+const STEP_DESCRIPTION_KEYS = Object.freeze(['type', 'scope', 'stepKey', 'output', 'scalarRefs', 'rowRefs'])
 
 const PLAN_MESSAGES: Readonly<Record<string, string>> = Object.freeze({
   RUN_VALUE_STEP_KEY_INVALID: 'only a call_connection or transform_records step can carry a stepKey',
@@ -102,7 +104,8 @@ export type CallConnectionParseCode =
   | 'key_plain'
   | 'page_index'
 
-export type CallConnectionPlacementCode = 'nested' | 'transform_first' | 'pair' | 'max' | 'suspending' | 'foreign_steps' | 'foreign_row'
+export type CallConnectionPlacementCode = 'nested' | 'transform_first' | 'pair' | 'max' | 'suspending' | 'foreign_steps' | 'step_condition' | 'foreign_row'
+  | 'branch_key' | 'branch_row_input' | 'ambiguous_write_back'
 export type CallConnectionTriggerCode = 'too_often' | 'trigger_type' | 'timezone' | 'cron'
 export type CallConnectionConditionsCode = 'conditions'
 
@@ -281,7 +284,7 @@ export function topLevelSteps(shape: CallConnectionRuleShape): Array<{ type: str
     : [{ type: shape.actionType, config: shape.actionConfig ?? {} }]
 }
 
-function branchActions(config: unknown): Array<Record<string, unknown>> {
+export function branchActions(config: unknown): Array<Record<string, unknown>> {
   const found: Array<Record<string, unknown>> = []
   const pending: unknown[] = [config]
   const visited = new Set<unknown>()
@@ -309,29 +312,100 @@ export function ruleCarriesCallConnection(shape: CallConnectionRuleShape): boole
     || configs.some((config) => branchActions(config).some((action) => action.type === CALL_CONNECTION_ACTION_TYPE))
 }
 
+type Step = { type: string; config?: unknown }
+type ScopedStep = Step & { index: number; scope?: string }
+
+function branchHolders(config: Record<string, unknown>) {
+  const list: unknown[] = Array.isArray(config.branches) ? config.branches : []
+  return [...list, config.defaultBranch].flatMap((holder) => (
+    isRecord(holder) && Array.isArray(holder.actions) ? [{ key: holder.key, actions: holder.actions as Step[] }] : []
+  ))
+}
+
+function scopedSteps(steps: readonly Step[]): ScopedStep[] {
+  const result: ScopedStep[] = []
+  for (const [index, { type, config }] of steps.entries()) {
+    result.push({ type, config, index })
+    if (type !== 'condition_branch' || !isRecord(config)) continue
+    const holders = branchHolders(config)
+    if (!holders.some(({ actions }) => actions.some((action) => PRODUCER_TYPES.has(action?.type)))) continue
+    for (const { key, actions } of holders) {
+      const scope = `${index}.branch.${typeof key === 'string' ? key : ''}`
+      for (const child of actions) result.push({ type: child?.type, config: child?.config, index, scope })
+    }
+  }
+  return result
+}
+
+function withoutBranchReads(config: Record<string, unknown>) {
+  const update = (holder: unknown) => {
+    if (!isRecord(holder) || !Array.isArray(holder.actions)) return holder
+    return { ...holder, actions: holder.actions.map((action) => action?.type === CALL_CONNECTION_ACTION_TYPE ? null : action) }
+  }
+  return {
+    ...config,
+    ...(Array.isArray(config.branches) ? { branches: config.branches.map(update) } : {}),
+    ...(config.defaultBranch ? { defaultBranch: update(config.defaultBranch) } : {}),
+  }
+}
+
 export function checkCallConnectionPlacement(
   shape: CallConnectionRuleShape,
 ): CallConnectionCheck<CallConnectionPlacementCode> | null {
   const steps = topLevelSteps(shape)
   const nested = [shape.actionConfig, ...steps.map((step) => step.config)].flatMap(branchActions)
+  const flat = scopedSteps(steps)
   const inBranch = nested.find((action) => PRODUCER_TYPES.has(String(action.type)))
   if (inBranch) {
-    return { code: 'nested', message: `${String(inBranch.type)} must be a top-level action (not inside a condition_branch / parallel_branch)` }
+    const nestedCount = (config: unknown) => branchActions(config).filter((action) => PRODUCER_TYPES.has(String(action.type))).length
+    const planned = flat.filter((step) => step.scope && PRODUCER_TYPES.has(step.type))
+    if (steps.reduce((n, step) => n + nestedCount(step.config), 0) !== planned.length
+      || (nestedCount(shape.actionConfig) && (shape.actionType !== 'condition_branch' || !planned.some((step) => step.index === 0)))) {
+      return { code: 'nested', message: `${String(inBranch.type)} must be a top-level action or inside a condition_branch` }
+    }
+    for (const [index, step] of steps.entries()) {
+      if (step.type !== 'condition_branch' || !isRecord(step.config)) continue
+      const holders = branchHolders(step.config)
+      for (const { key, actions } of holders) {
+        if (!actions.some((action) => PRODUCER_TYPES.has(action?.type))) continue
+        if (typeof key !== 'string' || !key || holders.filter((other) => other.key === key).length !== 1
+          || !/^[A-Za-z0-9_:.-]{1,128}$/.test(`${index}.branch.${key}.${actions.length - 1}`)) {
+          return { code: 'branch_key', message: 'a branch with a read or convert step needs a unique key that fits its step path' }
+        }
+      }
+    }
+    const reads = flat.filter((step) => step.type === CALL_CONNECTION_ACTION_TYPE)
+    const first = reads.find((step) => !step.scope)
+    if (reads.some((step) => step !== first && isRecord(step.config) && step.config.rowInput !== undefined)) {
+      return { code: 'branch_row_input', message: 'rowInput belongs on the first top-level call_connection step of the rule' }
+    }
+    if (isRecord(first?.config) && isRecord(first.config.rowInput) && first.config.rowInput.writeBack !== undefined
+      && flat.filter((step) => PRODUCER_TYPES.has(step.type)).at(-1)?.scope) {
+      return { code: 'ambiguous_write_back', message: 'rowInput.writeBack needs a final top-level read or convert step' }
+    }
   }
   if (shape.actionType === TRANSFORM_RECORDS_ACTION_TYPE) return { code: 'transform_first', message: 'transform_records cannot be the first action of a rule' }
   if ((shape.actionType === CALL_CONNECTION_ACTION_TYPE) !== (steps[0]?.type === CALL_CONNECTION_ACTION_TYPE)) {
     return { code: 'pair', message: 'actionType call_connection must match the first action of the rule' }
   }
-  if (steps.filter((step) => step.type === CALL_CONNECTION_ACTION_TYPE).length > CALL_CONNECTION_MAX_STEPS) {
+  if (flat.filter((step) => step.type === CALL_CONNECTION_ACTION_TYPE).length > CALL_CONNECTION_MAX_STEPS) {
     return { code: 'max', message: `a rule can have at most ${CALL_CONNECTION_MAX_STEPS} call_connection actions` }
   }
   if ([...steps, ...nested].some((action) => SUSPENDING_TYPES.has(String(action.type)))) {
     return { code: 'suspending', message: 'call_connection cannot share a rule with start_approval or wait_for_callback' }
   }
-  if (steps.some((step) => step.type !== CALL_CONNECTION_ACTION_TYPE && usesStepOutput(step.config))) {
-    return { code: 'foreign_steps', message: 'only call_connection inputs can use a steps.* value; remove it from the other actions of the rule' }
+  const conditions: string[] = []
+  const rest = steps.filter((step) => step.type !== CALL_CONNECTION_ACTION_TYPE).map((step) => {
+    const config = withoutStepConditions(step, conditions)
+    return inBranch && step.type === 'condition_branch' && isRecord(config) ? withoutBranchReads(config) : config
+  })
+  if (conditions.some((fieldId) => !stepConditionField(fieldId))) {
+    return { code: 'step_condition', message: 'a condition_branch condition names a step the wrong way: use steps.<name>.output.count or steps.<name>.output.first.<column>' }
   }
-  if (steps.some((step) => step.type !== CALL_CONNECTION_ACTION_TYPE && holdsText(step.config, (text) => ROW_TEMPLATE.test(text)))) {
+  if (rest.some(usesStepOutput)) {
+    return { code: 'foreign_steps', message: 'only call_connection inputs and condition_branch conditions can use a steps.* value; remove it from the other actions of the rule' }
+  }
+  if (rest.some((config) => holdsText(config, (text) => ROW_TEMPLATE.test(text)))) {
     return { code: 'foreign_row', message: 'only call_connection inputs can use a row.* value; remove it from the other actions of the rule' }
   }
   return null
@@ -339,6 +413,31 @@ export function checkCallConnectionPlacement(
 
 export function validateCallConnectionPlacement(shape: CallConnectionRuleShape): string | null {
   return checkCallConnectionPlacement(shape)?.message ?? null
+}
+
+// Mirror of automation-step-condition-values.ts: a branch condition may name what an earlier read or convert step
+// produced, in its `fieldId`. The count is a number; a column has no declared type and is compared as text.
+const STEP_CONDITION = /^steps\.([A-Za-z][A-Za-z0-9_]{0,31})\.output\.(?:(count)|first\.([A-Za-z_][A-Za-z0-9_]{0,63}))$/
+/** `column` null: the number of rows. */
+export function stepConditionField(fieldId: string): { id: string; name: string; type: string; stepKey: string; column: string | null } | null {
+  const match = STEP_CONDITION.exec(fieldId)
+  if (!match || RESERVED_NAMES.has(match[1]) || RESERVED_NAMES.has(match[3])) return null
+  const column = match[3] ?? null
+  return { id: fieldId, name: fieldId, type: column === null ? 'number' : 'string', stepKey: match[1], column }
+}
+export const namesAStep = (fieldId: unknown): fieldId is string => typeof fieldId === 'string' && /^\s*steps\s*\./.test(fieldId)
+
+/** The config without the conditions that name a step, which go to `found`. */
+function withoutStepConditions(step: { type: string; config?: unknown }, found: string[] = []): unknown {
+  if (step.type !== 'condition_branch' || !isRecord(step.config) || !Array.isArray(step.config.branches)) return step.config
+  const visit = (node: unknown): unknown => {
+    if (!isRecord(node)) return node
+    if (Array.isArray(node.conditions)) return { ...node, conditions: node.conditions.map(visit) }
+    if (!namesAStep(node.fieldId)) return node
+    found.push(node.fieldId)
+    return { ...node, fieldId: '' }
+  }
+  return { ...step.config, branches: step.config.branches.map((branch) => (isRecord(branch) ? { ...branch, conditions: visit(branch.conditions) } : branch)) }
 }
 
 export function usesStepOutput(value: unknown): boolean {
@@ -551,18 +650,27 @@ function parseReferenceOrCode(text: unknown): { stepKey: string; column: string 
  * A missing `output` on a call_connection step throws, the same way the server's cast does.
  */
 export function callConnectionPlanErrorCode(steps: ReadonlyArray<{ type: string; config: unknown }>): string | null {
-  const mapped = steps.map((step) => {
+  const sequence = scopedSteps(steps)
+  const mapped = sequence.map((step) => {
+    const location = step.scope ? { scope: step.scope } : {}
     if (step.type === TRANSFORM_RECORDS_ACTION_TYPE) {
       const { stepKey, source, output } = step.config as { stepKey: string; source: { fromStep: string }; output: { columns: string[] } }
-      return { type: step.type, stepKey, output: { columns: output.columns }, rowRefs: [{ fromStep: source.fromStep }] }
+      return { ...location, type: step.type, stepKey, output: { columns: output.columns }, rowRefs: [{ fromStep: source.fromStep }] }
     }
     if (step.type !== CALL_CONNECTION_ACTION_TYPE) {
       const named = isRecord(step.config) && step.config.stepKey !== undefined
-      return { type: step.type, ...(named ? { stepKey: (step.config as { stepKey: string }).stepKey } : {}) }
+      const ids: string[] = []
+      withoutStepConditions(step, ids)
+      const scalarRefs = [...new Set(ids)].map((id) => `{{${id}}}`)
+      return {
+        ...location, type: step.type,
+        ...(named ? { stepKey: (step.config as { stepKey: string }).stepKey } : {}),
+        ...(scalarRefs.length > 0 ? { scalarRefs } : {}),
+      }
     }
     const { stepKey, output, inputs } = step.config as { stepKey?: string; output: { columns: string[] }; inputs?: { key?: string } }
     return {
-      type: step.type,
+      ...location, type: step.type,
       ...(stepKey !== undefined ? { stepKey } : {}),
       output: { columns: output.columns },
       ...(typeof inputs?.key === 'string' && inputs.key.includes('{{') && rowReferenceColumn(inputs.key) === null ? { scalarRefs: [inputs.key] } : {}),
@@ -577,6 +685,7 @@ export function callConnectionPlanErrorCode(steps: ReadonlyArray<{ type: string;
   for (let position = 0; position < list.length; position += 1) {
     const step = plainRecord(list[position], STEP_DESCRIPTION_KEYS)
     if (!step || typeof step.type !== 'string' || !ACTION_TYPE_SHAPE.test(step.type)) return 'RUN_VALUE_INPUT'
+    if (step.scope !== undefined && (typeof step.scope !== 'string' || !/^\d+\.branch\.[A-Za-z0-9_:.-]+$/.test(step.scope))) return 'RUN_VALUE_INPUT'
     const producerType = PRODUCER_TYPES.has(step.type)
     let stepKey: string | null = null
     if (has(step, 'stepKey')) {
@@ -603,6 +712,8 @@ export function callConnectionPlanErrorCode(steps: ReadonlyArray<{ type: string;
   const link = (consumer: number, stepKey: string, column: string | null): string | null => {
     const producer = byKey.get(stepKey)
     if (!producer) return 'RUN_VALUE_REF_UNKNOWN'
+    const scope = sequence[producer.position].scope
+    if (scope !== undefined && scope !== sequence[consumer].scope) return 'RUN_VALUE_REF_UNKNOWN'
     if (producer.position === consumer) return 'RUN_VALUE_REF_SELF'
     if (producer.position > consumer) return 'RUN_VALUE_FORWARD_REF'
     if (column !== null && !producer.columns.includes(column)) return 'RUN_VALUE_REF_UNKNOWN'
@@ -788,6 +899,8 @@ export function rewriteCallConnectionStepKey(value: string, from: string, to: st
 
 export interface CallConnectionDraftStep {
   type: string
+  /** Absent at the top level. Branch names stay local to their parent step. */
+  scope?: string
   stepKey?: string
   key?: string
   /** null: column names are not known, so a column reference is not judged. */
@@ -805,14 +918,15 @@ export interface CallConnectionDraftIssue {
 }
 
 function linkProducer(
-  producers: ReadonlyMap<string, { index: number; columns: readonly string[] | null }>,
+  producers: ReadonlyMap<string, { index: number; columns: readonly string[] | null; scope?: string }>,
   index: number,
   stepKey: string,
   column: string | null,
   via: 'key' | 'fromStep',
+  scope?: string,
 ): CallConnectionDraftIssue | null {
   const producer = producers.get(stepKey)
-  if (!producer) return { code: 'ref_unknown', index, name: stepKey, via }
+  if (!producer || (producer.scope !== undefined && producer.scope !== scope)) return { code: 'ref_unknown', index, name: stepKey, via }
   if (producer.index === index) return { code: 'ref_self', index, name: stepKey, via }
   if (producer.index > index) return { code: 'forward', index, name: stepKey, via }
   if (column !== null && producer.columns !== null && !producer.columns.includes(column)) {
@@ -827,7 +941,7 @@ function linkProducer(
  * earlier step's columns are known. A reshape step's source is judged the same way as a number.
  */
 export function checkCallConnectionDraftReferences(steps: readonly CallConnectionDraftStep[]): CallConnectionDraftIssue | null {
-  const producers = new Map<string, { index: number; columns: readonly string[] | null }>()
+  const producers = new Map<string, { index: number; columns: readonly string[] | null; scope?: string }>()
   for (let index = 0; index < steps.length; index += 1) {
     const step = steps[index]
     const named = typeof step.stepKey === 'string' && step.stepKey !== ''
@@ -835,7 +949,7 @@ export function checkCallConnectionDraftReferences(steps: readonly CallConnectio
     if (!PRODUCER_TYPES.has(step.type)) return { code: 'foreign_step_key', index }
     if (!isCallConnectionStepKey(step.stepKey as string)) return { code: 'step_key_invalid', index }
     if (producers.has(step.stepKey as string)) return { code: 'step_key_duplicate', index }
-    producers.set(step.stepKey as string, { index, columns: step.columns })
+    producers.set(step.stepKey as string, { index, columns: step.columns, scope: step.scope })
     if (producers.size > STEP_KEY_MAX_PER_RULE) return { code: 'step_key_many', index }
   }
   for (let index = 0; index < steps.length; index += 1) {
@@ -843,12 +957,12 @@ export function checkCallConnectionDraftReferences(steps: readonly CallConnectio
     if (step.type === CALL_CONNECTION_ACTION_TYPE && typeof step.key === 'string' && step.key !== '' && isStepReference(step.key)) {
       const ref = describeCallConnectionReference(step.key)
       if (ref) {
-        const issue = linkProducer(producers, index, ref.stepKey, ref.column, 'key')
+        const issue = linkProducer(producers, index, ref.stepKey, ref.column, 'key', step.scope)
         if (issue) return issue
       }
     }
     if (step.type === TRANSFORM_RECORDS_ACTION_TYPE && typeof step.fromStep === 'string' && step.fromStep !== '') {
-      const issue = linkProducer(producers, index, step.fromStep, null, 'fromStep')
+      const issue = linkProducer(producers, index, step.fromStep, null, 'fromStep', step.scope)
       if (issue) return issue
     }
   }

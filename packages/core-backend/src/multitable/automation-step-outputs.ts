@@ -1,12 +1,9 @@
 /**
  * iPaaS S-line S2-a — step outputs as a LIBRARY (ADR adr-ipaas-steps-s1-s4-20261116 §5.1–§5.3, §5.6, §4.8).
  *
- * Nothing in src imports this module yet: the executor wiring, the save gate, any switch read and every
- * persisted surface belong to later slices (S3-a1 / S3-a2). What is here:
- *
- *  1. `deriveStepOutputPlan` — validates an already-parsed rule-step description (top-level order, type,
+ *  1. `deriveStepOutputPlan` — validates an already-parsed rule-step description (structural order, scope, type,
  *     optional `stepKey`, stamped `output.columns`, references to earlier outputs) and derives the plan:
- *     producers in top-level order, their declared columns, and each producer's consumer allowlist = the
+ *     producers in structural order, their declared columns, and each producer's consumer allowlist = the
  *     steps of the static reference graph that reference it. Second layer behind the save-time 400.
  *  2. `createRunValueStoreFromRule` — an ADDED construction path for the per-run value store. It builds a
  *     store with `createRunValueStore` (automation-run-values.ts) from the derived plan and adds the §5.6
@@ -137,9 +134,11 @@ function parseRowSetReference(value: unknown): StepRowSetReference {
 }
 
 // ── Plan derivation ───────────────────────────────────────────────────────────────────────────────────
-/** One top-level step of an already-parsed rule, as the save gate hands it over. */
+/** One step of an already-parsed rule, in structural order. */
 export type StepOutputRuleStep = Readonly<{
   type: string
+  /** Absent at the top level. Only a step in this same branch may use a local output. */
+  scope?: string
   stepKey?: string
   output?: Readonly<{ columns: readonly string[] }>
   /** Whole-value scalar bindings this step makes (e.g. `call_connection.inputs.key`). */
@@ -151,15 +150,15 @@ export type StepOutputRuleDescription = Readonly<{ steps: readonly StepOutputRul
 
 export type StepOutputProducer = Readonly<{
   stepKey: string
-  /** Top-level position of the producing step. */
+  /** Ordinal of the producing step, including branch actions. */
   position: number
   columns: readonly string[]
-  /** Top-level positions of the steps that reference this output (the consumer allowlist). */
+  /** Ordinals of the steps that reference this output (the consumer allowlist). */
   consumers: readonly number[]
 }>
 export type StepOutputPlan = Readonly<{ stepCount: number; producers: readonly StepOutputProducer[] }>
 
-const STEP_DESCRIPTION_KEYS = Object.freeze(['type', 'stepKey', 'output', 'scalarRefs', 'rowRefs'])
+const STEP_DESCRIPTION_KEYS = Object.freeze(['type', 'scope', 'stepKey', 'output', 'scalarRefs', 'rowRefs'])
 const derivedPlans = new WeakSet<object>()
 
 function parseColumns(value: unknown): readonly string[] {
@@ -181,10 +180,11 @@ export function deriveStepOutputPlan(rule: StepOutputRuleDescription): StepOutpu
   const steps = plainArray(top.steps)
   if (!steps) fail('RUN_VALUE_INPUT')
 
-  type Parsed = { position: number; stepKey: string | null; columns: readonly string[] | null; scalarRefs: unknown; rowRefs: unknown }
+  type Parsed = { position: number; scope?: string; stepKey: string | null; columns: readonly string[] | null; scalarRefs: unknown; rowRefs: unknown }
   const parsed: Parsed[] = steps.map((raw, position) => {
     const step = plainRecord(raw, STEP_DESCRIPTION_KEYS)
     if (!step || typeof step.type !== 'string' || !ACTION_TYPE_SHAPE.test(step.type)) fail('RUN_VALUE_INPUT')
+    if (step.scope !== undefined && (typeof step.scope !== 'string' || !/^\d+\.branch\.[A-Za-z0-9_:.-]+$/.test(step.scope))) fail('RUN_VALUE_INPUT')
     const producerType = (STEP_OUTPUT_PRODUCER_TYPES as readonly string[]).includes(step.type)
     let stepKey: string | null = null
     if (has(step, 'stepKey')) {
@@ -197,7 +197,7 @@ export function deriveStepOutputPlan(rule: StepOutputRuleDescription): StepOutpu
       columns = parseColumns(step.output)
     }
     if (stepKey !== null && columns === null) fail('RUN_VALUE_COLUMN_INVALID')
-    return { position, stepKey, columns, scalarRefs: step.scalarRefs, rowRefs: step.rowRefs }
+    return { position, scope: step.scope as string | undefined, stepKey, columns, scalarRefs: step.scalarRefs, rowRefs: step.rowRefs }
   })
 
   const keyed = parsed.filter((step) => step.stepKey !== null)
@@ -211,6 +211,8 @@ export function deriveStepOutputPlan(rule: StepOutputRuleDescription): StepOutpu
   const link = (consumer: number, stepKey: string, column: string | null) => {
     const producer = byKey.get(stepKey)
     if (!producer) fail('RUN_VALUE_REF_UNKNOWN')
+    const scope = parsed[producer.position].scope
+    if (scope !== undefined && scope !== parsed[consumer].scope) fail('RUN_VALUE_REF_UNKNOWN')
     if (producer.position === consumer) fail('RUN_VALUE_REF_SELF')
     if (producer.position > consumer) fail('RUN_VALUE_FORWARD_REF')
     if (column !== null && !producer.columns.includes(column)) fail('RUN_VALUE_REF_UNKNOWN')
@@ -252,7 +254,7 @@ export type RunValueScalar = string | number | boolean | null
 export interface RuleRunValueStore {
   /** Publish a successful producer's rows. Over a §5.6 cap: RUN_VALUE_OUTPUT_TOO_LARGE, nothing stored. */
   publish(stepKey: string, rows: unknown): RunValueRef
-  /** Resolve a whole-value scalar reference for the step at top-level position `consumerPosition`. */
+  /** Resolve a whole-value scalar reference for the step at plan position `consumerPosition`. */
   resolveScalar(handle: unknown, reference: unknown, consumerPosition: number, scope: RunValueScope): RunValueScalar
   /** Resolve a `{ fromStep }` row-set reference: all declared columns, deep-frozen. */
   resolveRows(handle: unknown, reference: unknown, consumerPosition: number, scope: RunValueScope): FrozenRunValueRows
