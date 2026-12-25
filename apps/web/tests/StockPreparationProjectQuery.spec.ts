@@ -521,6 +521,9 @@ describe('项目查询 · 四个空态各有各的话(Q-05)', () => {
     // 「读不到」明确不是「没有」。
     expect(unavailableText).toContain('读不到')
     expect(unavailableText).not.toBe(noProjects)
+    // 指路指向始终在菜单里的「项目列表」;「项目备料」没打开项目时不在菜单里。
+    expect(unavailableText).toContain('「项目列表」')
+    expect(unavailableText).not.toContain('「项目备料」')
   })
 
   it('第一次目录读还没落地时没有任何空态(G4:没查过就不下结论)', () => {

@@ -1,0 +1,9 @@
+/* Form controls shared by every host of StockPreparationYidaTargetSettingsPanel. The panel has no root element of its
+   own, so a host wraps it in .sp-yida-targets__controls and loads this file with <style scoped src>. */
+.sp-yida-targets__controls :deep(button), .sp-yida-targets__controls :deep(select), .sp-yida-targets__controls :deep(input:not([type="checkbox"])) { box-sizing: border-box; max-width: 100%; min-width: 0; min-height: 34px; font: inherit; padding: 5px 10px; border: 1px solid var(--ms-border-light, #d5dae1); border-radius: 6px; background: var(--ms-bg-surface, white); color: inherit; }
+.sp-yida-targets__controls :deep(input[type="checkbox"]) { margin: 0; width: 16px; height: 16px; flex: none; vertical-align: middle; accent-color: var(--ms-color-primary); }
+.sp-yida-targets__controls :deep(button:not(:disabled):hover) { border-color: var(--ms-color-primary); }
+.sp-yida-targets__controls :deep(button:not(:disabled)), .sp-yida-targets__controls :deep(summary) { cursor: pointer; }
+.sp-yida-targets__controls :deep(button:disabled) { color: var(--ms-color-info); background: var(--ms-bg-page); cursor: not-allowed; }
+.sp-yida-targets__controls :deep(.primary:enabled) { background: var(--ms-color-primary, #2563eb); color: white; border-color: transparent; }
+.sp-yida-targets__controls :deep([role="alert"]) { color: var(--ms-color-danger, #b42318); }

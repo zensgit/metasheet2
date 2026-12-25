@@ -262,7 +262,7 @@ describe('MultitableWorkbench -> MetaSheetPermissionManager wiring', () => {
     await flushUi()
     expect(container!.querySelector('[data-test-yida]')).toBeNull()
     expect(replaceRoute).toHaveBeenCalledWith({ path: '/table', query: { stockPrepYida: undefined, keep: 'old' }, hash: '#tab' })
-    expect(toastError).toHaveBeenCalledWith(expect.stringMatching(/宜搭|Yida/))
+    expect(toastError).toHaveBeenCalledWith(expect.stringMatching(/项目页「高级」里的「接入工具」|“Setup tools”, under “Advanced” on the project page/))
   })
 
   it('leaves an eligible project settings link for the mounted Yida dialog', async () => {

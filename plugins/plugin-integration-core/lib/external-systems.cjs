@@ -1041,6 +1041,12 @@ function createExternalSystemRegistry({
         }
       }
       if (input.expectedStatus !== undefined) guard.status = input.expectedStatus
+      // `error` is a test's outcome, never a decision, and it is readable. An edit form opened before the
+      // system was disabled still submits it; that must not undo the disabling, now or while this runs.
+      if (normalized.status === 'error' && input.status !== undefined) {
+        if (existing.status === 'inactive' || guard.status === 'inactive') delete updateRow.status
+        else if (guard.status === undefined) guard.status = existing.status
+      }
       if (input.projectId === undefined) delete updateRow.project_id
       if (input.status === undefined) delete updateRow.status
       if (input.capabilities === undefined) delete updateRow.capabilities

@@ -11,7 +11,7 @@
     :title="tr('发起流程', 'Start workflow')" :linked-templates="templates"
     :initial-template-id="templates.length === 1 ? templates[0].id : undefined"
     :scope-key="source" :scope-invalid="!recordIds.length || recordIds.length > 500"
-    :load-template="loadTemplate" :preview-batch="preview" :submit-batch="submit"
+    :load-template="loadTemplate" :preview-batch="preview" :submit-batch="submit" auto-preview :project-no="projectNo"
     @close="close" @batch-submitted="close"
   >
     <template #scope="{ submitting }">
@@ -43,6 +43,27 @@
   </MetaRecordApprovalSubmitDialog>
 </template>
 
+<script lang="ts">
+import { getAuthPrincipalKey, onAuthSessionSwitch } from '../../composables/authPrincipal'
+
+// Computing the recipients saves a draft batch on the server, and switching view, sheet or page replaces this
+// component. The drafts are kept here, in memory only, so opening the same sheet, workflow and records again
+// continues the saved draft, also after a start whose answer was lost. They belong to one signed-in user.
+interface Draft { operationId: string; recordIds: string[] }
+const draftLimit = 100
+const drafts = new Map<string, Draft>()
+let draftOwner = ''
+function principal() {
+  try { return getAuthPrincipalKey() } catch { return null }
+}
+function draftsOf(owner: string) {
+  if (owner !== draftOwner) { drafts.clear(); draftOwner = owner }
+  return drafts
+}
+// A new token for the same user keeps the drafts.
+onAuthSessionSwitch(() => { if (principal() !== draftOwner) draftsOf('') })
+</script>
+
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, shallowRef } from 'vue'
 import { useLocale } from '../../composables/useLocale'
@@ -51,9 +72,15 @@ import type { MultitableApiClient } from '../api/client'
 import type { BatchPushForm, BatchPushPlan } from '../api/batch-push'
 import { getWorkflowOptions, type TemplateLinkRef, type WorkflowOptions } from '../api/batch-workflow-links'
 import { MtButton } from '../ui'
+import type { MetaField, MetaRecord } from '../types'
+import { projectNoPrefill } from '../utils/project-no-prefill'
 import MetaRecordApprovalSubmitDialog from './MetaRecordApprovalSubmitDialog.vue'
 
-const props = defineProps<{ client: MultitableApiClient; sheetId: string; selectedIds: string[] }>()
+const props = defineProps<{
+  client: MultitableApiClient; sheetId: string; selectedIds: string[]
+  /** Columns this user can see and the rows the workbench has loaded. Only the project number is read from them. */
+  fields?: MetaField[]; rows?: MetaRecord[]
+}>()
 const { isZh } = useLocale()
 const tr = (zh: string, en: string) => isZh.value ? zh : en
 const visible = ref(false)
@@ -66,6 +93,9 @@ const selection = ref<string[]>([])
 const batches = computed(() => options.value?.pullBatches ?? [])
 const batch = computed(() => source.value === 'selection' ? undefined : batches.value[Number(source.value)])
 const recordIds = computed(() => source.value === 'selection' ? selection.value : batch.value?.recordIds ?? [])
+// Taken on opening, so a grid refresh behind the dialog does not change the form.
+const loadedSheet = shallowRef<{ fields: MetaField[]; rows: Map<string, Record<string, unknown>> }>({ fields: [], rows: new Map() })
+const projectNo = computed(() => projectNoPrefill(loadedSheet.value.fields, recordIds.value.map(id => loadedSheet.value.rows.get(id))))
 const templates = computed(() => (options.value?.links ?? []).filter(link => !link.unavailable).map(link => ({
   id: link.templateId, name: link.name, status: 'published',
 })))
@@ -73,10 +103,17 @@ const previewRows = ref<Array<{ id: string; label: string }>>([])
 let generation = 0
 let loaded: { templateId: string; definitionId: string; independentNodeKeys?: string[] } | undefined
 let prepared: { planId: string; groupId: string; revision?: string; fingerprint: string } | undefined
-// Keep the server's operation identity until the confirmation is acknowledged, even across a
-// close/reopen after an uncertain response. A successful start releases the key for a new batch.
-const operations = new Map<string, string>()
 let confirming = false
+// Without a readable user, drafts are not shared beyond this component.
+const mountId = randomUuid()
+function draftFor(key: string) {
+  const own = draftsOf(principal() ?? mountId)
+  const draft = own.get(key) ?? { operationId: randomUuid(), recordIds: [...recordIds.value] }
+  own.delete(key)
+  own.set(key, draft)
+  if (own.size > draftLimit) own.delete(own.keys().next().value!)
+  return draft
+}
 const changed = () => new Error(tr('范围、流程或权限已变化，请重新打开并核对。', 'The scope, workflow or permissions changed. Reopen and review.'))
 
 async function open() {
@@ -85,6 +122,7 @@ async function open() {
   loading.value = true
   notice.value = ''
   selection.value = [...new Set(props.selectedIds)]
+  loadedSheet.value = { fields: [...(props.fields ?? [])], rows: new Map(props.rows?.map(row => [row.id, { ...row.data }])) }
   try {
     const result = await getWorkflowOptions(props.sheetId, () => own === generation)
     if (own !== generation) return
@@ -131,7 +169,8 @@ function scope(body: BatchPushForm) {
     templateId: loaded.templateId, definitionId: loaded.definitionId, version: options.value.version,
     ...(batch.value ? { pullBatch: { fieldId: batch.value.fieldId, value: batch.value.value } } : {}),
   }
-  const key = JSON.stringify([templateLink, recordIds.value])
+  // The order in which the rows were ticked does not make another batch.
+  const key = JSON.stringify([props.sheetId, templateLink, [...recordIds.value].sort()])
   return { key, templateLink, request, fingerprint: JSON.stringify([key, body.formData]) }
 }
 
@@ -139,28 +178,36 @@ async function preview(body: BatchPushForm) {
   const own = generation
   const { key, templateLink, request, fingerprint } = scope(body)
   prepared = undefined
-  const operationId = operations.get(key) ?? randomUuid()
-  operations.set(key, operationId)
-  const input = { operationId, recordIds: [...recordIds.value], groupFieldIds: [], templateLink }
-  const plan = await props.client.previewBatchPush(props.sheetId, input)
-  const group = plan.groups[0]
-  const link = plan.workflow?.templateLink
-  if (own !== generation || scope(body).fingerprint !== fingerprint || plan.sheetId !== props.sheetId ||
-      plan.groups.length !== 1 || !group || link?.templateId !== templateLink.templateId ||
-      link.definitionId !== templateLink.definitionId || link.version !== templateLink.version ||
-      link.pullBatch?.fieldId !== templateLink.pullBatch?.fieldId || link.pullBatch?.value !== templateLink.pullBatch?.value ||
-      group.records.length !== input.recordIds.length ||
-      !input.recordIds.every(id => group.records.some(row => row.id === id))) throw changed()
+  const draft = draftFor(key)
+  const input = { operationId: draft.operationId, recordIds: [...draft.recordIds], groupFieldIds: [], templateLink }
+  const checked = (plan: BatchPushPlan) => {
+    const group = plan.groups[0]
+    const link = plan.workflow?.templateLink
+    if (own !== generation || scope(body).fingerprint !== fingerprint || plan.sheetId !== props.sheetId ||
+        plan.groups.length !== 1 || !group || link?.templateId !== templateLink.templateId ||
+        link.definitionId !== templateLink.definitionId || link.version !== templateLink.version ||
+        link.pullBatch?.fieldId !== templateLink.pullBatch?.fieldId || link.pullBatch?.value !== templateLink.pullBatch?.value ||
+        group.records.length !== input.recordIds.length ||
+        !input.recordIds.every(id => group.records.some(row => row.id === id))) throw changed()
+    return group
+  }
+  let plan = await props.client.previewBatchPush(props.sheetId, input)
+  let group = checked(plan)
+  // A saved draft can be older than an edit of its rows. Nothing is confirmed yet, so bring the same draft up to date.
+  if (!group.instanceId && group.records.some(row => row.changed) && !group.records.some(row => row.missing)) {
+    plan = await props.client.refreshBatchPushGroup(plan.id, group.id)
+    group = checked(plan)
+  }
   if (group.instanceId) {
     completedId.value = group.instanceId
-    operations.delete(key)
+    drafts.delete(key)
     notice.value = tr('上次发起已成功。', 'The previous start succeeded.')
     close()
     throw changed()
   }
   if (group.records.some(row => row.changed)) {
     // This draft no longer matches the source. Only release an unsubmitted draft.
-    if (!group.hasRequest) operations.delete(key)
+    if (!group.hasRequest) drafts.delete(key)
     throw changed()
   }
   const previews = await props.client.previewBatchRoute(plan.id, [group.id], request)
@@ -200,7 +247,8 @@ async function submit(body: BatchPushForm) {
     if (own !== generation || result.id !== planId || result.sheetId !== props.sheetId) throw changed()
     const id = result.groups.find(item => item.id === groupId)?.instanceId
     if (!id) throw new Error(tr('未确认发起结果，请重试本批。', 'Start not confirmed. Retry this batch.'))
-    operations.delete(key)
+    // The next start of these records is a new batch.
+    drafts.delete(key)
     completedId.value = id
     notice.value = tr('已发起一个流程。', 'Workflow started.')
   } finally {

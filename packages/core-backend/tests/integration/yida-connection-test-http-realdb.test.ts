@@ -75,6 +75,8 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
   const columns = ['projectNo', 'componentCode', 'componentName', 'specification', 'material']
     .map((source, i) => ({ fieldId: 'source' + i, source }))
   const qty = { fieldId: 'numberField_qty', label: '数量', componentName: 'NumberField', required: true }
+  // #7366: one multi-choice component, fed by the sheet's plain `memo` column through a value mapping.
+  const flags = { fieldId: 'checkboxField_flags', label: '标记', componentName: 'CheckboxField', required: true }
   const fields = [...columns.map(c => ({ id: c.fieldId, type: 'string' })), { id: 'plmQty', type: 'number' },
     { id: 'memo', type: 'string' }, { id: 'line', type: 'string', property: { stockPreparation: { key: true } } }]
   const delivered: Row[] = []
@@ -404,10 +406,12 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
     expect(tokenBodies).toEqual([]); expect(await counts()).toEqual(sealed)
   })
 
-  async function managedTarget(withQuantity = false) {
+  async function managedTarget(withQuantity = false, withChoice = false) {
     multi = true
     if (withQuantity) controls = [...components, qty]
-    const mappedColumns = withQuantity ? [...columns, { fieldId: 'plmQty', source: 'quantity' }] : columns
+    if (withChoice) controls = [...components, flags]
+    const mappedColumns = withQuantity ? [...columns, { fieldId: 'plmQty', source: 'quantity' }]
+      : withChoice ? [...columns, { fieldId: 'memo', source: 'memo' }] : columns
     await admin.query(readFileSync(path.join(root, 'packages/core-backend/migrations/087_create_integration_stock_prep_project_target.sql'), 'utf8'))
     await admin.query(YIDA_TARGET_SETTINGS_UP_SQL.replaceAll('public.', ident(schema) + '.'))
     await admin.query(YIDA_SEND_RETRY_EVENTS_UP_SQL)
@@ -422,7 +426,7 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
       VALUES('reg',$1,'project',$2,'synthetic-object')`, [owner.tenantId, sheetId])
     const viewId = 'synthetic-view'
     await admin.query(`INSERT INTO meta_views VALUES($1,$2,'{"conjunction":"and","conditions":[{"fieldId":"source0","operator":"is","value":"project"}]}')`, [viewId, sheetId])
-    const values = ['project', 'drawing', 'part', 'spec', 'material', ...(withQuantity ? [10] : [])]
+    const values = ['project', 'drawing', 'part', 'spec', 'material', ...(withQuantity ? [10] : withChoice ? ['F1'] : [])]
     for (const id of ['shown', 'second', 'excluded', 'blocked']) {
       await admin.query('INSERT INTO meta_records(id,sheet_id,data) VALUES($1,$2,$3::jsonb)', [id, sheetId, JSON.stringify({
         line: withQuantity && id === 'shown'
@@ -435,7 +439,9 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
     const old = await sealedTargetSnapshot()
     const { connectionId, appType } = data(await importConnection(initial), 200)
     data(await readSecondForm(initial.commandId, connectionId), 200)
-    const fieldCatalog = controls.map(f => ({ id: f.fieldId, control: f.componentName === 'NumberField' ? 'number' : 'text', required: true }))
+    const fieldCatalog = controls.map(f => (f === flags ? { id: f.fieldId, control: 'checkbox', required: true, options: ['x', 'y', 'z'],
+      selection: { mode: 'map', entries: [{ from: 'F1', values: ['y', 'x'] }, { from: 'F2', values: ['z'] }] } }
+      : { id: f.fieldId, control: f.componentName === 'NumberField' ? 'number' : 'text', required: true }))
     const fieldMap = mappedColumns.map((c, i) => ({ source: c.source, target: fieldCatalog[i].id,
       type: c.source === 'quantity' ? 'number' : 'string', required: true }))
     const config = { version: 2, kind: 'yida-form-protocol-static', intent: 'create', target: { appType, formUuid: secondForm },
@@ -547,6 +553,48 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
     ]))
     expect(delivered).toHaveLength(1)
     expect(await sealedTargetSnapshot()).toEqual(old)
+  }, 30000)
+
+  it('#7366: a managed target with a mapped multi-choice field drafts its row, previews and approves the mapped list and sends it once', async () => {
+    const { targetRef, save, post, prepare, values } = await managedTarget(false, true)
+    data(await post('save', save), 200)
+    // The setting as the dialog saves it: one sheet value per row, mapped to a list of options.
+    const draft = data(await prepare('shown'), 200).draft as Row
+    const selected = { operationId: draft.operationId, rowKey: (draft.rows as Row[])[0].rowKey, targetRef }
+    const preview = data(await http('POST', '/preview', selected), 200)
+    expect(preview.payload).toEqual({ ...Object.fromEntries(components.map((c, i) => [c.fieldId, values[i]])), [flags.fieldId]: ['y', 'x'] })
+    const grant = data(await http('POST', '/approvals', { ...selected, confirmationId: randomUUID(), acknowledgeOnce: true }), 201)
+    expect(delivered).toEqual([])
+    const submission = { grantId: grant.grantId, submissionId: randomUUID() }
+    expect(data(await http('POST', '/submissions', submission), 200)).toMatchObject({ status: 'acknowledged', reused: false })
+    expect(data(await http('POST', '/submissions', submission), 200)).toMatchObject({ status: 'acknowledged', reused: true })
+    expect(delivered).toEqual([{ form: secondForm, values: preview.payload }])
+    // A sheet value with no matching option blocks its row before any draft or audit row is written. It is not an outage:
+    // one fixed 422, the same on every retry, and neither the answer nor the log holds the cell value.
+    await admin.query(`UPDATE meta_records SET data=data || '{"memo":"SYN-F9"}' WHERE id='second'`)
+    const before = await counts()
+    logs.length = 0
+    for (const attempt of [1, 2]) {
+      const refused = await prepare('second')
+      denied(refused, 422, 'YIDA_SEND_APPROVAL_SOURCE_OPTION_UNMAPPED')
+      expect(JSON.stringify(refused.body).includes('SYN-F9'), String(attempt)).toBe(false)
+    }
+    expect(logs.length).toBeGreaterThan(0)
+    expect(inspect(logs, { depth: null, colors: false, getters: false }).includes('SYN-F9')).toBe(false)
+    // An empty cell (cleared in the grid, null or never filled) in the required field: also a fixed 422, the same when
+    // another column is empty too. The answer names no column, row or value.
+    for (const change of [`data || '{"memo":""}'`, `data || '{"memo":null}'`, `data - 'memo'`, `data || '{"memo":"SYN-F9","source3":""}'`]) {
+      await admin.query(`UPDATE meta_records SET data=${change} WHERE id='second'`)
+      const refused = await prepare('second')
+      denied(refused, 422, 'YIDA_SEND_APPROVAL_SOURCE_REQUIRED_EMPTY')
+      expect(JSON.stringify(refused.body)).not.toMatch(/memo|source3|second|SYN-F9/u)
+    }
+    await admin.query(`UPDATE meta_records SET data=data || '{"source3":"spec"}' WHERE id='second'`)
+    expect(await counts()).toEqual(before)
+    expect(delivered).toHaveLength(1)
+    // Corrected in the sheet, the same row is drafted.
+    await admin.query(`UPDATE meta_records SET data=data || '{"memo":"F2"}' WHERE id='second'`)
+    expect((data(await prepare('second'), 200).draft as Row).rowCount).toBe(1)
   }, 30000)
 
   async function reviewedItem(targetRef: unknown, recordId: string) {
@@ -734,6 +782,47 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
     expect(delivered).toHaveLength(1)
   }, 30000)
 
+  it('#7251/#7279: a reloaded page finds the authorization of a failed delivery and keeps its single retry', async () => {
+    const { targetRef, post, save } = await managedTarget(true)
+    data(await post('save', save), 200)
+    const scope = { sheetId, targetRef, version: 1 }
+    const read = async (headers: Record<string, string>) => (data(await http('POST', '/target-settings/history',
+      { ...scope, recordIds: ['shown'] }, headers), 200).items as Row[])
+    const history = () => read({ 'X-MetaSheet-Yida-History-Version': '2' })
+    const { command } = await reviewedItem(targetRef, 'shown')
+    const { grantId } = data(await http('POST', '/approvals', command), 201)
+    // An authorization alone is not a delivery and must not be listed.
+    expect(await history()).toEqual([expect.objectContaining({ ledgerId: null, status: 'unsubmitted' })])
+    tokenOutcome = 'reject'
+    expect(data(await http('POST', '/submissions', { grantId, submissionId: randomUUID() }), 200))
+      .toMatchObject({ status: 'prepared', retryAvailable: true })
+    tokenOutcome = 'ok'
+    const before = await counts()
+    const [item] = await history()
+    expect(item).toEqual({ recordId: 'shown', sourceKind: 'plm', ledgerId: expect.any(String), status: 'prepared',
+      updatedAt: expect.any(String), settingVersion: 1, comparison: 'none', changes: [], reviewToken: null, reviewedAt: null, grantId })
+    expect(await counts()).toEqual(before)
+    // A page from before this field parses with a closed key set and must keep working.
+    expect((await read({}))[0]).not.toHaveProperty('grantId')
+    // Any later edit of the row rules the retry out, and the list says so instead of offering it.
+    const stored = (await admin.query('SELECT data FROM meta_records WHERE id=$1', ['shown'])).rows[0].data
+    await admin.query("UPDATE meta_records SET data=data || '{\"unmappedNote\":\"edited\"}'::jsonb WHERE id=$1", ['shown'])
+    expect((await history())[0]).toMatchObject({ grantId, sourceChanged: true })
+    await admin.query('UPDATE meta_records SET data=$2 WHERE id=$1', ['shown', stored])
+    expect((await history())[0]).toEqual(item)
+    // Nothing from the previous page is needed: the listed number alone leads to the server's decision.
+    expect(data(await http('GET', '/approvals/' + String(item.grantId)), 200))
+      .toMatchObject({ retryAvailable: true, delivery: { id: item.ledgerId } })
+    const retry = (submissionId: string) => http('POST', '/submissions/retry', { grantId: item.grantId, submissionId, acknowledgeOnce: true })
+    expect(data(await retry(randomUUID()), 200)).toMatchObject({ status: 'acknowledged', externalWriteAttempted: true })
+    // The one retry is used up. Submission refusals are masked by the route; what matters is that nothing is sent.
+    expect((await retry(randomUUID())).status).toBeGreaterThanOrEqual(400)
+    const [sent] = await history()
+    expect(sent).toMatchObject({ ledgerId: item.ledgerId, status: 'acknowledged' })
+    expect(sent).not.toHaveProperty('grantId')
+    expect(delivered).toHaveLength(1)
+  }, 30000)
+
   it('#7279: two rows and two targets get independent, replay-safe approvals and only send on explicit submission', async () => {
     const { targetRef, post, save, addTarget } = await managedTarget()
     data(await post('save', save), 200)
@@ -783,6 +872,20 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
     denied(await http('POST', '/preview', selection), 409, 'YIDA_SEND_APPROVAL_IDENTITY_RESERVED')
   }, 30000)
 
+  // The connection panel tells the administrator this before a revoke: it ends reading and saving, not a registered target.
+  it('#7066: a revoked connection can no longer save a configuration, but a registered target still sends with its own sealed material', async () => {
+    const { targetRef, post, save } = await managedTarget()
+    data(await post('save', save), 200)
+    expect(data(await http('POST', `/connections/${save.connectionId}/revoke`, { expectedVersion: 1 }), 200))
+      .toEqual({ connectionId: save.connectionId, revoked: true })
+    denied(await post('save', { ...save, expectedVersion: 1 }), 409, 'YIDA_INITIALIZATION_CONNECTION_REVOKED')
+    const { command } = await reviewedItem(targetRef, 'shown')
+    const grant = data(await http('POST', '/approvals', command), 201)
+    expect(delivered).toEqual([])
+    expect(data(await http('POST', '/submissions', { grantId: grant.grantId, submissionId: randomUUID() }), 200))
+      .toMatchObject({ status: 'acknowledged' })
+    expect(delivered.map(item => item.form)).toEqual([secondForm])
+  }, 30000)
   it('#7279: a live grant reserves this target and business key across operations until revoked or expired', async () => {
     const { targetRef, post, save } = await managedTarget()
     data(await post('save', save), 200)

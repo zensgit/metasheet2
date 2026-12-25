@@ -304,6 +304,16 @@ const tests = [
     })
   }],
 
+  ['P-06b a mapped column no row has fails the read; an empty cell, or no row at all, does not', async () => {
+    const answer = (rows) => ({ select: async () => ({ data: rows, metadata: { totalCount: rows.length } }) })
+    await withMount(answer([{ code: 'A' }, { code: 'B' }]), async (m) => {
+      const result = await m.call('list')
+      assert.deepEqual([result.reason, result.errorClass, 'data' in result], ['source_error', 'CONNECTION_CALL_COLUMN_MISSING', false])
+    })
+    await withMount(answer([{ code: 'A', qty: null }]), async (m) => assert.deepEqual((await m.call('list')).data.rows, [{ itemCode: 'A', qty: null }]))
+    await withMount(answer([]), async (m) => assert.deepEqual((await m.call('list')).data.rows, []))
+  }],
+
   ['P-07 every other sign of a partial page fails the step', () => {
     const { incompleteReason } = require(path.join(LIB, 'connection-call-admission.cjs'))
     const page = { done: true, nextCursor: null, adapterRecordCount: 5, effectiveLimit: null, sourceTotalCount: null }

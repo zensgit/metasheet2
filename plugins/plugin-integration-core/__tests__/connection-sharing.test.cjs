@@ -129,7 +129,7 @@ function mount() {
   const port = createConnectionCallPort({ governedEntries, env })
   const context = user => ({ user, authUser: user, authenticatedTenantId: user.tenantId, body: {}, params: {}, query: {} })
   const route = (method, path, user, extra) => call(routes, method, path, {
-    ...context(user), params: { id: path === READ ? approved.id : system.id }, query: { workspaceId }, ...extra,
+    ...context(user), ...(method === 'POST' && path === SHARE ? { body: { shared: true } } : {}), params: { id: path === READ ? approved.id : system.id }, query: { workspaceId }, ...extra,
   })
   const open = async () => {
     const response = await route('POST', SHARE, owner)
@@ -169,7 +169,7 @@ function mount() {
 const tests = [
   ['Only the stamped owner opens. Concurrent opens reuse one server id. Only the owner or admin revokes', async () => {
     const m = mount()
-    const spoof = { body: { requesterId: owner.id, ownerId: owner.id, grantId: 'client', admin: true } }
+    const spoof = { body: { shared: true, requesterId: owner.id, ownerId: owner.id, grantId: 'client', admin: true } }
     for (const user of [writer, admin]) assert.equal((await m.route('POST', SHARE, user, spoof)).statusCode, 403)
     assert.equal(m.shares.length, 0)
     await Promise.all([m.open(), m.open()])
@@ -242,6 +242,26 @@ const tests = [
     assert.equal(n.selects.length, 0)
   }],
 
+  ['A lost revoke that comes back as a POST without its override header does not share', async () => {
+    const m = mount()
+    const replay = await m.route('POST', SHARE, owner, { body: undefined })
+    assert.equal(replay.statusCode, 400)
+    assert.equal(replay.body.error.code, 'CONNECTION_SHARING_NOT_CONFIRMED')
+    assert.equal(m.shares.length, 0)
+  }],
+
+  ['The sharing view of the list carries an id and a boolean, and nothing when sharing is off', async () => {
+    const m = mount()
+    await m.open()
+    const list = user => m.route('GET', '/api/integration/external-systems', user, { query: { workspaceId, view: 'sharing' } })
+    assert.deepEqual((await list(owner)).body.data, [{ id: 'sys', shared: true }])
+    assert.deepEqual((await list(reader)).body.data, [])
+    delete m.env.INTEGRATION_CONNECTION_SHARING_ENABLED
+    m.db.calls.length = 0
+    assert.deepEqual((await list(owner)).body.data, [])
+    assert.deepEqual(m.db.calls, [])
+  }],
+
   ['An owner who can only read may still revoke, but not open', async () => {
     const m = mount()
     await m.open()
@@ -285,7 +305,7 @@ const tests = [
     assert.equal(m.loads.length, 0)
   }],
 
-  ['GET and list expose just a boolean to the owner and admin', async () => {
+  ['GET and list expose just a boolean, and only to someone who can change it', async () => {
     const m = mount()
     for (const shared of [false, true, false]) {
       if (shared) await m.open()
@@ -294,7 +314,8 @@ const tests = [
         const one = await m.route('GET', SYSTEM, user)
         const list = await m.route('GET', '/api/integration/external-systems', user)
         for (const system of [one.body.data, list.body.data[0]]) {
-          if (user === reader) assert.ok(!('shared' in system))
+          // An admin can end a grant but never start one.
+          if (user === reader || (user === admin && !shared)) assert.ok(!('shared' in system))
           else assert.equal(system.shared, shared)
           assert.ok(!('grantId' in system) && !('share' in system))
         }
@@ -311,6 +332,7 @@ const tests = [
       { ...m.system, id: 'foreign' },
       { ...m.system, id: 'revoked' },
       { ...m.system, id: 'moved', connection_id: 'other-ds' },
+      { ...m.system, id: 'pointer', connection_id: null },
     )
     const grant = m.shares[0]
     m.shares.push(
@@ -323,7 +345,8 @@ const tests = [
       m.db.calls.length = 0
       const result = await m.route('GET', '/api/integration/external-systems', user)
       const statuses = Object.fromEntries(result.body.data.map(row => [row.id, row.shared]))
-      assert.deepEqual(statuses, { sys: true, other: user === admin ? false : undefined, foreign: false, revoked: false, moved: false })
+      const canOpen = user === owner ? false : undefined
+      assert.deepEqual(statuses, { sys: true, other: undefined, foreign: canOpen, revoked: canOpen, moved: canOpen, pointer: undefined })
       assert.deepEqual(m.db.calls.filter(entry => entry.endsWith(SHARES)), ['select:' + SHARES])
     }
   }],

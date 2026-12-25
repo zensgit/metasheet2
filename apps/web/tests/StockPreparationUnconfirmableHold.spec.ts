@@ -182,7 +182,9 @@ describe('缺件行不该邀请操作员走进死胡同 — unconfirmable holds 
     // The remedy names the SOURCE SYSTEM and the fact that the next sync closes it — the two things
     // an operator cannot guess from a disabled button.
     expect(hint!.textContent).toContain('源系统')
-    expect(hint!.textContent).toContain('下次同步')
+    expect(hint!.textContent).toContain('再重新同步')
+    // The sync skips the step that closes entries when its plan holds nothing, so nothing is promised.
+    expect(hint!.textContent).not.toContain('自动关')
   })
 
   it('U-03: clicking the refused row anyway opens no decision form', async () => {

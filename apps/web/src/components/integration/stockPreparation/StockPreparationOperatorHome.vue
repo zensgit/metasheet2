@@ -184,7 +184,7 @@
               {{ bi('这台电脑上次打开时的状态', 'As last known on this computer') }}
             </p>
             <p v-else-if="card.posture.key === 'unknown'" class="sp-home__card-note">
-              {{ bi('可在此表设置中核对进度', 'Check progress in sheet settings') }}
+              {{ bi('进度可在项目页上方核对', 'Check progress at the top of the project page') }}
             </p>
             <p
               v-if="workNote(card)" class="sp-home__card-note"
@@ -218,9 +218,9 @@
               type="button"
               class="sp-home__card-open"
               data-testid="stock-prep-operator-home-card-open"
-              @click="emit('open-project', card.projectNo)"
+              @click="emit('open-project-settings', card.projectNo)"
             >
-              {{ bi('此表设置', 'Sheet settings') }}
+              {{ bi('表设置', 'Sheet settings') }}
             </button>
             <button
               v-if="offersDeferredLookup(card)" type="button" class="sp-home__card-open"
@@ -342,9 +342,9 @@
             type="button"
             class="sp-home__card-open"
             data-testid="stock-prep-operator-home-archived-open"
-            @click="emit('open-project', card.projectNo)"
+            @click="emit('open-project-settings', card.projectNo)"
           >
-            {{ bi('此表设置', 'Sheet settings') }}
+            {{ bi('表设置', 'Sheet settings') }}
           </button>
           <p
             v-if="missingSheet === card.projectNo" class="sp-home__card-notice sp-home__card-notice--error"
@@ -461,7 +461,7 @@
       </div>
       <details class="sp-home__quick-open" data-testid="stock-prep-operator-home-quick-open">
         <summary>{{ bi('列表说明', 'About this list') }}</summary>
-        <p>{{ bi('点击项目名称、项目号或「打开表格」进入备料表。通过「此表设置」查看项目进度和配置。', 'Select a project name, number or Open table to view its sheet. Use Sheet settings for project progress and options.') }}</p>
+        <p>{{ bi('点击项目名称、项目号或「打开表格」进入备料表。通过「表设置」查看和修改本项目的配置，项目进度在项目页上方。', 'Select a project name, number or Open table to view its sheet. Use Sheet settings for project options; progress is at the top of the project page.') }}</p>
         <h3 class="sp-home__quick-open-title">{{ canPull ? bi('拉一个新项目', 'Pull a new project in') : bi('打开一个项目', 'Open a project') }}</h3>
         <p class="sp-home__quick-open-hint" data-testid="stock-prep-operator-home-quick-open-hint">
           <template v-if="projectTargets">{{ bi(oneSheetPerProject.zhNext ?? '', oneSheetPerProject.enNext ?? '') }}</template>
@@ -629,6 +629,8 @@ const props = withDefaults(
 const emit = defineEmits<{
   /** Open this project's workspace — mirrors the board's own search box. */
   (e: 'open-project', projectNo: string): void
+  /** Open the project page at its 「表设置」 section. */
+  (e: 'open-project-settings', projectNo: string): void
   /** Open the project AND land directly in the confirmation queue, seeded with its number. */
   (e: 'open-project-in-queue', projectNo: string): void
   (e: 'open-project-in-refresh', projectNo: string): void
@@ -1107,8 +1109,8 @@ const visibleCards = computed(() => {
 const openingSheet = ref('')
 const missingSheet = ref('')
 const sheetUnavailable = computed(() => bi(
-  '暂时无法打开表格。请在「此表设置」中核对是否已建表及访问权限。',
-  'Cannot open this table. Check the sheet and your access in Sheet settings.',
+  '暂时无法打开表格。请点「表设置」，在项目页上方核对是否已建表及访问权限。',
+  'Cannot open this table. Choose Sheet settings, then check the sheet and your access at the top of the project page.',
 ))
 function sheetLinkLabel(card: StockPrepHomeCard) {
   const name = [card.projectName, card.projectNo].filter(Boolean).join(' ')
@@ -1230,7 +1232,7 @@ function pullLabel(card: StockPrepHomeCard): string {
 function workNote(card: StockPrepHomeCard): string {
   const work = pendingWork.value.get(card.projectNo)
   if (!work || work.kind === 'regular') return ''
-  if (work.kind === 'check') return bi('核对拉取状态和待办', 'Check the pull status and pending items')
+  if (work.kind === 'check') return bi('请在项目页上方核对拉取状态和待办', 'Check the pull status and pending items at the top of the project page')
   if (offersPull(card)) return ''
   return work.kind === 'review' ? bi('变更待复核，请联系拉取人员。', 'Ask a pull operator to review the changes.')
     : bi(`拉取待确认${work.holds ? ' ' + work.holds + ' 项' : ''}，请联系拉取人员。`, 'Contact a pull operator about the pending pull.')
@@ -1691,6 +1693,7 @@ async function exportCard(projectNo: string): Promise<void> {
 .sp-home__footer summary:is(:hover, :focus-visible) { color: var(--blue); }
 .sp-home__footer details[open] > :not(summary) { line-height: 1.65; }
 .sp-home__export-dialog {
+  margin: auto;
   width: min(370px, 82vw);
   border-radius: 16px;
   border: 1px solid var(--line);

@@ -853,11 +853,19 @@ export interface AutomationIntegrationPreviewCatalog {
 export interface AutomationStepsPreviewResult {
   outcome: string
   reason: string
-  steps: Array<{ index: number; type: string; output: Record<string, unknown> }>
+  steps: Array<{ index: number; stepPath?: string; type: string; output: Record<string, unknown> }>
+  /** Which branch was selected for preview. A null key means none matched. */
+  branches?: Array<{ index: number; key: string | null }>
   columns?: string[]
   rows?: Array<Record<string, unknown>>
   failed?: { rows: number[]; fields: string[] }
+  /** Only when the rule names fields to write back to and the deployment allows it. */
+  writeBack?: AutomationRowWriteBackOffer
 }
+
+export type AutomationRowWriteBackOffer =
+  | { ready: true; recordVersion: number; digest: string; row: Array<{ fieldId: string; value: unknown }>; changes: Array<{ fieldId: string; column: string; value: unknown; current: unknown }> }
+  | { ready: false; reason: string; fieldIds?: string[] }
 
 export interface AutomationIntegrationPreviewRequest {
   planId: string
@@ -3345,6 +3353,8 @@ export class MultitableApiClient implements CommentsApiClient {
     /** 备料 「查看子件」 / 「查看所有使用位置」: the grid's transient viewer filter (JSON), ANDed server-side for this read only. */
     viewerFilter?: string
     manualRowsOnly?: true
+    /** Only the records of this pushed batch (approval instance id), for this read only. */
+    batchRows?: string
   }): Promise<MetaViewData> {
     const res = await this.fetch(`/api/multitable/view${qs(params as Record<string, string | number | boolean | undefined>)}`)
     return this.parseJson(res)
@@ -3558,7 +3568,7 @@ export class MultitableApiClient implements CommentsApiClient {
   // Footer aggregation (#4-3b-1): server aggregates over the full filtered set. On 413 (too large)
   // parseJson throws a MultitableApiError with code 'AGGREGATE_TOO_LARGE' — caller handles, never
   // falls back to local aggregation.
-  async aggregateView(params: { sheetId: string; viewId?: string; search?: string; viewerFilter?: string; manualRowsOnly?: true; statsFields?: string[] }): Promise<ViewAggregateResult> {
+  async aggregateView(params: { sheetId: string; viewId?: string; search?: string; viewerFilter?: string; manualRowsOnly?: true; batchRows?: string; statsFields?: string[] }): Promise<ViewAggregateResult> {
     const { sheetId, statsFields, ...rest } = params
     // A5: request full-column numeric min/max/count for the given fields (conditional-formatting scale).
     // Joined CSV → the server omits `stats` entirely when this is absent (byte-identical footer shape).
@@ -4359,10 +4369,12 @@ export class MultitableApiClient implements CommentsApiClient {
 
   // 人工补充行的父组件 (ADR §12.6, host slice P1; session requests only). The picker's candidates: parents already used on
   // the sheet first, then any row's own 图号 + 名称; values exactly as stored. `q` ≤ 200 characters, `limit` ≤ 50.
-  async listManualRowParentOptions(sheetId: string, params?: { q?: string; limit?: number }): Promise<MetaManualRowParentOptionsPage> {
+  // `component` (a record id): the answer may carry `childParent`, the parent text a new child of that PLM component takes.
+  async listManualRowParentOptions(sheetId: string, params?: { q?: string; limit?: number; component?: string }): Promise<MetaManualRowParentOptionsPage> {
     const res = await this.fetch(`/api/multitable/sheets/${encodeURIComponent(sheetId)}/manual-rows/parent-options${qs({
       q: params?.q,
       limit: params?.limit,
+      component: params?.component,
     })}`)
     return this.parseJson(res)
   }
@@ -5096,6 +5108,19 @@ export class MultitableApiClient implements CommentsApiClient {
       },
     )
     return (await this.parseJson<{ preview: AutomationStepsPreviewResult }>(res)).preview
+  }
+
+  /** Writes what the preview offered, and nothing else: the server reads again and compares. */
+  async confirmAutomationRowWriteBack(
+    sheetId: string,
+    ruleId: string,
+    confirmation: { recordId: string; recordVersion: number; digest: string },
+  ): Promise<{ recordVersion: number }> {
+    const res = await this.fetch(
+      `/api/multitable/sheets/${encodeURIComponent(sheetId)}/automations/${encodeURIComponent(ruleId)}/steps-preview/write-back`,
+      { method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(confirmation) },
+    )
+    return (await this.parseJson<{ written: { recordVersion: number } }>(res)).written
   }
 
   async getAutomationLogs(sheetId: string, ruleId: string, limit?: number): Promise<AutomationExecution[]> {
