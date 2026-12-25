@@ -637,6 +637,7 @@ describe('auth login routes', () => {
     ['INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED', 'integrationAutomationCallConnection', 'automationStepOutputs'],
     ['AUTOMATION_STEP_OUTPUTS_ENABLED', 'automationStepOutputs', 'integrationAutomationCallConnection'],
     ['INTEGRATION_AUTOMATION_CALL_CONNECTION_SCHEDULE_ENABLED', 'integrationAutomationCallConnectionSchedule', 'integrationAutomationCallConnection'],
+    ['INTEGRATION_AUTOMATION_ROW_WRITEBACK_ENABLED', 'integrationAutomationRowWriteBack', 'integrationAutomationCallConnection'],
   ])('%s turns on features.%s, only as the exact literal, and not features.%s', async (flag, feature, other) => {
     for (const [, value, expected] of RUN_ACTION_FLAG_CASES) {
       vi.stubEnv(flag, value)
