@@ -350,13 +350,95 @@ export async function rebindDirectorySource(input: DirectorySourceCommandInput):
  */
 export const DISCARD_DELETED_WITH_CONNECTION = Object.freeze(['public.directory_sync_runs.directory_sync_runs_integration_id_fkey'])
 
+/** How the discard treats a column that holds a connection or run id with no foreign key to it. */
+export type DiscardSoftReference =
+  /** Rows matching `blocksWhile` (a condition over the row, aliased `c`) still need the connection: they refuse the discard. */
+  | { holds: 'connection'; blocksWhile: string; reason: string }
+  /** A journal: its rows stay behind and keep the deleted id. */
+  | { holds: 'connection' | 'run'; blocksWhile: null; reason: string }
+
+/** Anything but a finished row. A `failed` one is finished unless the operator requeue can send it back to `completing`. */
+const OPEN_TODO_MIRROR = `c.status NOT IN ('completed', 'superseded', 'skipped', 'outcome_unknown')
+  AND (c.status <> 'failed' OR (c.redelivery_safe AND c.dingtalk_task_id IS NOT NULL))`
+const LIVE_SECURITY_PROOF = `c.status = 'issued' AND c.expires_at > clock_timestamp()`
+
+/**
+ * The catalog cannot see these columns, so each is listed by hand, by table (schema `public`) and column. The guard
+ * test holds the list equal to the reference manifest's columns for connections and runs that have no foreign key.
+ * A count is not a foreign key: a writer that does not lock the connection row can still store the id after the count.
+ *
+ * Not a column, so not listed: `user_sessions.external_auth_context` `$.connectionId` may dangle. Such a session needs
+ * a login grant, whose foreign key to the connection is counted, and every use of it reads the grant again.
+ */
+export const DISCARD_SOFT_REFERENCES: Readonly<Record<string, Readonly<Record<string, DiscardSoftReference>>>> = Object.freeze({
+  dingtalk_todo_mirrors: {
+    integration_id: {
+      holds: 'connection',
+      blocksWhile: OPEN_TODO_MIRROR,
+      // Residue (MO-H11): the worker reads the connection without a lock and stores its id only after DingTalk answered.
+      reason: 'an open todo is completed with the operator and credentials of this connection',
+    },
+  },
+  security_action_challenges: {
+    connection_id: {
+      holds: 'connection',
+      blocksWhile: LIVE_SECURITY_PROOF,
+      reason: 'an unexpired proof can still be consumed for this connection (at most 300 seconds)',
+    },
+    method_connection_id: {
+      holds: 'connection',
+      blocksWhile: LIVE_SECURITY_PROOF,
+      reason: 'an unexpired proof names the connection it was proven with (no writer stores one today)',
+    },
+  },
+  directory_integration_capability_history: {
+    integration_id: {
+      holds: 'connection',
+      blocksWhile: null,
+      reason: 'append-only history: its rows cannot be removed, so counting them would keep the connection for good',
+    },
+  },
+  dingtalk_login_repairs: {
+    source_integration_ids: {
+      holds: 'connection',
+      blocksWhile: null,
+      reason: 'repair journal: the ids are only matched against handovers, which need existing connections',
+    },
+  },
+  org_directory_source_shadow_log: {
+    integration_id: {
+      holds: 'connection',
+      blocksWhile: null,
+      reason: 'diagnostic note of the source rules, meant to outlive the connection',
+    },
+  },
+  // Listed only: this module builds no SQL on the event tables.
+  security_events: {
+    target_id: {
+      holds: 'connection',
+      blocksWhile: null,
+      reason: 'security event journal (a connection or run id), removed by its own retention',
+    },
+    source_id: {
+      holds: 'run',
+      blocksWhile: null,
+      reason: 'security event journal (a run id or schedule key), removed by its own retention',
+    },
+  },
+})
+
 export interface DirectorySourceReference {
   table: string
-  /** The table's foreign keys that matched, by name. */
+  /** The table's foreign keys that matched, by name; empty when the table has none. */
   constraints: string[]
+  /** The table's blocking columns without a foreign key (`DISCARD_SOFT_REFERENCES`); absent when it has none. */
+  columns?: string[]
   /** Rows of the table that reference a connection or run of the source, each counted once. */
   count: number
 }
+
+/** A blocking column without a foreign key: the column and the condition under which its row counts. */
+interface SoftColumn { column: string; blocksWhile: string }
 
 interface ForeignKey {
   schema: string
@@ -410,17 +492,26 @@ export async function foreignKeysReferencingRuns(reader: Queryable): Promise<For
 const keyName = (fk: ForeignKey): string => `${fk.schema}.${fk.table}.${fk.constraint}`
 const joinOn = (fk: ForeignKey): string => fk.columns.map((column, i) => `c.${ident(column)} = p.${ident(fk.referenced[i])}`).join(' AND ')
 
+interface ReferencingTable {
+  schema: string
+  table: string
+  toConnections: ForeignKey[]
+  toRuns: ForeignKey[]
+  soft: SoftColumn[]
+}
+
 /**
- * Rows of one table that reference one of the connections `ids` or one of their runs through any of its foreign keys,
- * each row counted once however many keys it matches.
+ * Rows of one table that reference one of the connections `ids` or one of their runs through any of its foreign keys or
+ * blocking columns, each row counted once however many of them it matches.
  */
-async function countReferencingRows(reader: Queryable, table: { schema: string; table: string }, toConnections: ForeignKey[], toRuns: ForeignKey[], ids: string[]): Promise<number> {
+async function countReferencingRows(reader: Queryable, { schema, table, toConnections, toRuns, soft }: ReferencingTable, ids: string[]): Promise<number> {
   const matches = [
     ...toConnections.map((fk) => `EXISTS (SELECT 1 FROM public.directory_integrations p WHERE p.id = ANY($1::uuid[]) AND ${joinOn(fk)})`),
     ...toRuns.map((fk) => `EXISTS (SELECT 1 FROM public.directory_sync_runs p WHERE p.integration_id = ANY($1::uuid[]) AND ${joinOn(fk)})`),
+    ...soft.map(({ column, blocksWhile }) => `(c.${ident(column)} = ANY($1::uuid[]) AND ${blocksWhile})`),
   ]
   const result = await reader.query(
-    `SELECT count(*) AS n FROM ${ident(table.schema)}.${ident(table.table)} c WHERE ${matches.join(' OR ')}`,
+    `SELECT count(*) AS n FROM ${ident(schema)}.${ident(table)} c WHERE ${matches.join(' OR ')}`,
     [ids],
   )
   return Number(result.rows[0]?.n ?? 0)
@@ -438,7 +529,8 @@ export interface DirectorySourceDiscardResult {
  * Discard: delete a source that never synced, together with its connections, as one transaction. It is the only
  * supported way to delete a connection row. Refused for the local source, for a source that has synced
  * (`ods_history_kept`), while a run of it is `running`, and while any row of any table references one of its
- * connections or their runs (each table counted, B.2 / C.1). A discarded source frees nothing for a newcomer in
+ * connections or their runs through a foreign key, or still needs one through a blocking column of
+ * `DISCARD_SOFT_REFERENCES` (each table counted, B.2 / C.1). A discarded source frees nothing for a newcomer in
  * enforcing mode: the admission rule still sees the organization's other live sources.
  */
 export async function discardDirectorySource(input: DirectorySourceCommandInput): Promise<DirectorySourceDiscardResult> {
@@ -474,21 +566,28 @@ export async function discardDirectorySource(input: DirectorySourceCommandInput)
 
       const references: DirectorySourceReference[] = []
       if (ids.length > 0) {
-        const byTable = new Map<string, { schema: string; table: string; toConnections: ForeignKey[]; toRuns: ForeignKey[] }>()
-        const entry = (fk: ForeignKey) => {
-          const key = `${fk.schema}.${fk.table}`
+        const byTable = new Map<string, ReferencingTable>()
+        const entry = ({ schema, table }: { schema: string; table: string }) => {
+          const key = `${schema}.${table}`
           let found = byTable.get(key)
-          if (!found) byTable.set(key, found = { schema: fk.schema, table: fk.table, toConnections: [], toRuns: [] })
+          if (!found) byTable.set(key, found = { schema, table, toConnections: [], toRuns: [], soft: [] })
           return found
         }
         for (const fk of await foreignKeysReferencingConnections(client)) {
           if (!DISCARD_DELETED_WITH_CONNECTION.includes(keyName(fk))) entry(fk).toConnections.push(fk)
         }
         for (const fk of await foreignKeysReferencingRuns(client)) entry(fk).toRuns.push(fk)
+        for (const [table, columns] of Object.entries(DISCARD_SOFT_REFERENCES)) {
+          for (const [column, { blocksWhile }] of Object.entries(columns)) {
+            if (blocksWhile !== null) entry({ schema: 'public', table }).soft.push({ column, blocksWhile })
+          }
+        }
         for (const [key, table] of [...byTable.entries()].sort(([a], [b]) => a.localeCompare(b))) {
-          const count = await countReferencingRows(client, table, table.toConnections, table.toRuns, ids)
+          const count = await countReferencingRows(client, table, ids)
           if (count > 0) {
-            references.push({ table: key, constraints: [...table.toConnections, ...table.toRuns].map((fk) => fk.constraint).sort(), count })
+            const reference: DirectorySourceReference = { table: key, constraints: [...table.toConnections, ...table.toRuns].map((fk) => fk.constraint).sort(), count }
+            if (table.soft.length > 0) reference.columns = table.soft.map(({ column }) => column).sort()
+            references.push(reference)
           }
         }
       }
