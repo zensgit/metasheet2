@@ -105,6 +105,22 @@ suite('MO-A3a home organization (real tables)', () => {
       await c.end()
     }
   }
+  /** An active connection of `orgId` holding a linked account of the user; no membership is written. */
+  async function heldBy(orgId: string, userId: string): Promise<string> {
+    const corp = `corp-held-${uid()}`
+    const integration = String((await q(
+      `INSERT INTO directory_integrations (org_id, provider, name, corp_id, status) VALUES ($1, 'dingtalk', $2, $2, 'active') RETURNING id`,
+      [orgId, corp],
+    ))[0].id)
+    const account = String((await q(
+      `INSERT INTO directory_accounts (integration_id, corp_id, external_user_id, external_key, name, is_active)
+       VALUES ($1::uuid, $2, $3, $3, 'held', true) RETURNING id`,
+      [integration, corp, `held-${uid()}`],
+    ))[0].id)
+    await q(`INSERT INTO directory_account_links (directory_account_id, local_user_id, link_status, match_strategy)
+      VALUES ($1::uuid, $2, 'linked', 'manual')`, [account, userId])
+    return account
+  }
   /** A user with one active membership and no home organization. */
   async function homeless(orgId: string): Promise<string> {
     const user = await newUser()
@@ -208,6 +224,9 @@ suite('MO-A3a home organization (real tables)', () => {
         await join(dual, b)
         await join(leftBoth, a, false)
         await join(leftBoth, b, false)
+        // A pending account has no membership: the migration leaves its home to activation, its connection notwithstanding.
+        const awaiting = await newUser({ activation: 'pending_activation' })
+        await heldBy(a, awaiting)
         // A membership written while the migration runs is waited for and backfilled, not missed.
         const late = await newUser()
         const writer = await client()
@@ -223,6 +242,7 @@ suite('MO-A3a home organization (real tables)', () => {
           await writer.end()
         }
         expect(await homeOf(late)).toBe(a)
+        expect(await homeOf(awaiting)).toBeNull()
         expect([await homeOf(one), await homeOf(leftOne), await homeOf(activeAndLeft), await homeOf(dual), await homeOf(leftBoth)])
           .toEqual([a, b, b, null, null])
 
@@ -391,6 +411,9 @@ suite('MO-A3a home organization (real tables)', () => {
         ['department scopes', `INSERT INTO delegated_role_admin_scopes (admin_user_id, namespace, directory_department_id) VALUES ($1, 'crm', $2)`, [user, department], `DELETE FROM delegated_role_admin_scopes WHERE admin_user_id = $1`],
         ['group scopes', `INSERT INTO delegated_role_admin_member_groups (admin_user_id, namespace, group_id) VALUES ($1, 'crm', $2)`, [user, group], `DELETE FROM delegated_role_admin_member_groups WHERE admin_user_id = $1`],
         ['activation', `INSERT INTO delegated_role_admin_activation (admin_user_id, namespace, enabled, revision) VALUES ($1, 'crm', true, gen_random_uuid())`, [user], `DELETE FROM delegated_role_admin_activation WHERE admin_user_id = $1`],
+        ['e-learning scope', `INSERT INTO elearning_admin_scopes (org_id, user_id, directory_integration_id, directory_provider, directory_department_id, include_children, granted_by)
+          SELECT i.org_id, $1, i.id, i.provider, d.id, true, $1 FROM directory_departments d JOIN directory_integrations i ON i.id = d.integration_id WHERE d.id = $2`,
+        [user, department], `UPDATE elearning_admin_scopes SET revoked_at = now(), revoked_by = $1, revocation_reason = 'test' WHERE user_id = $1`],
         ['member group', `INSERT INTO platform_member_group_members (user_id, group_id) VALUES ($1, $2)`, [user, group], `DELETE FROM platform_member_group_members WHERE user_id = $1`],
         ['sheet grant', `INSERT INTO spreadsheet_permissions (sheet_id, subject_type, subject_id, user_id, perm_code) VALUES ($2, 'user', $1, $1, 'spreadsheet:read')`, [user, sheet], `DELETE FROM spreadsheet_permissions WHERE subject_id = $1`],
         ['record grant', `INSERT INTO record_permissions (sheet_id, record_id, subject_type, subject_id, access_level) VALUES ($2, 'r', 'user', $1, 'read')`, [user, sheet], `DELETE FROM record_permissions WHERE subject_id = $1`],
@@ -793,7 +816,7 @@ suite('MO-A3a home organization (real tables)', () => {
       expect([await homeOf(userId), await activeOrgs(userId)]).toEqual([org, [org]])
     })
 
-    it('1c a pending admission is at home in the connection organization, so activation holds with what it was given', async () => {
+    it('1c a pending admission gets no home; activation decides it, and what the account was given comes with it', async () => {
       const prior = process.env.DIRECTORY_PENDING_ACTIVATION_ENABLED
       process.env.DIRECTORY_PENDING_ACTIVATION_ENABLED = 'true'
       try {
@@ -807,17 +830,78 @@ suite('MO-A3a home organization (real tables)', () => {
           admissionMode: 'auto_for_scoped_departments', admissionDepartmentIds: [dept],
           memberGroupSyncMode: 'sync_scoped_departments', memberGroupDepartmentIds: [dept], memberGroupDefaultRoleIds: [roleId],
         } as never)
-        const run = await sync.syncDirectoryIntegration(integration.id, 'system:home', 'manual')
-        expect(run.run.status).toBe('completed')
+        const given = async (userId: string) => [
+          (await q(`SELECT 1 FROM user_roles WHERE user_id = $1 AND role_id = $2`, [userId, roleId])).length,
+          (await q(`SELECT 1 FROM platform_member_group_members WHERE user_id = $1`, [userId])).length,
+          (await q(`SELECT 1 FROM directory_home_org_reviews WHERE user_id = $1`, [userId])).length,
+        ]
+        const run = async () => (await sync.syncDirectoryIntegration(integration.id, 'system:home', 'manual')).run.status
+        expect(await run()).toBe('completed')
         const userId = String((await q(`SELECT id FROM users WHERE email = $1 AND activation_status = 'pending_activation'`, [p.email]))[0].id)
-        expect([await homeOf(userId), await activeOrgs(userId)]).toEqual(['default', []])
-        expect(await q(`SELECT 1 FROM user_roles WHERE user_id = $1 AND role_id = $2`, [userId, roleId])).toHaveLength(1)
+        expect([await homeOf(userId), await activeOrgs(userId)]).toEqual([null, []])
+        expect(await given(userId)).toEqual([1, 1, 0])
+        // A later run of the same connection treats the account as its own.
+        expect(await run()).toBe('completed')
+        expect(await given(userId)).toEqual([1, 1, 0])
         await activation.activatePendingUser({ userId, mode: 'admin_no_password', adminUserId: ADMIN.id })
-        expect(await activeOrgs(userId)).toEqual(['default'])
+        expect([await homeOf(userId), await activeOrgs(userId)]).toEqual(['default', ['default']])
       } finally {
         if (prior === undefined) delete process.env.DIRECTORY_PENDING_ACTIVATION_ENABLED
         else process.env.DIRECTORY_PENDING_ACTIVATION_ENABLED = prior
       }
+    })
+
+    /** A pending account with a permission of its own, held by a connection of each organization given. */
+    async function awaitingWithGrant(...orgs: string[]): Promise<string> {
+      await q(`INSERT INTO permissions (code, name) VALUES ('approvals:read', 'r') ON CONFLICT (code) DO NOTHING`)
+      const userId = await newUser({ activation: 'pending_activation' })
+      for (const org of orgs) await heldBy(org, userId)
+      await q(`INSERT INTO user_permissions (user_id, permission_code) VALUES ($1, 'approvals:read')`, [userId])
+      return userId
+    }
+
+    it('1d a pending account takes its grants into the organization of its connection, and into no other', async () => {
+      const [own, other] = [await newOrg(), await newOrg()]
+      const userId = await awaitingWithGrant(own)
+      expect((await moveHome(userId, other)).body.error?.code).toBe('HOME_ORG_GRANTS_REMAIN')
+      await refused(join(userId, other), 'uo_home_elsewhere')
+      await activation.activatePendingUser({ userId, mode: 'admin_no_password', adminUserId: ADMIN.id })
+      expect([await homeOf(userId), await activeOrgs(userId)]).toEqual([own, [own]])
+
+      // Held by two organizations, nothing says where the grant came from: activation waits for it to be revoked.
+      const shared = await awaitingWithGrant(own, other)
+      for (const orgId of [own, other]) {
+        await expect(activation.activatePendingUser({ userId: shared, orgId, mode: 'admin_no_password', adminUserId: ADMIN.id }))
+          .rejects.toMatchObject({ code: 'ACTIVATE_HOME_ORG_ELSEWHERE' })
+      }
+      expect([await homeOf(shared), await activeOrgs(shared)]).toEqual([null, []])
+      await q(`DELETE FROM user_permissions WHERE user_id = $1`, [shared])
+      await activation.activatePendingUser({ userId: shared, orgId: other, mode: 'admin_no_password', adminUserId: ADMIN.id })
+      expect([await homeOf(shared), await activeOrgs(shared)]).toEqual([other, [other]])
+    })
+
+    it('1e sync leaves alone a pending account that another organization holds, and one with grants from nowhere known', async () => {
+      const own = await newOrg()
+      const [held, unowned] = [person('held'), person('unowned')]
+      const heldId = await newUser({ activation: 'pending_activation', email: held.email })
+      await heldBy(own, heldId)
+      // No home, no membership, not pending, and a permission of its own.
+      const unownedId = await newUser({ email: unowned.email })
+      await q(`INSERT INTO permissions (code, name) VALUES ('approvals:read', 'r') ON CONFLICT (code) DO NOTHING`)
+      await q(`INSERT INTO user_permissions (user_id, permission_code) VALUES ($1, 'approvals:read')`, [unownedId])
+
+      const integration = await connection([held, unowned])
+      const heldAccount = await account(integration, held, null)
+      await account(integration, unowned, unownedId)
+      await q(`INSERT INTO user_external_identities (id, provider, external_key, local_user_id, corp_id, provider_open_id, provider_union_id)
+        VALUES ($1, 'dingtalk', $2, $3, $4, $5, $2)`, [randomUUID(), held.unionId, heldId, integration.corpId, held.openId])
+
+      const run = await sync.syncDirectoryIntegration(integration.id, 'system:home', 'manual')
+      expect(run.run.status).toBe('completed')
+      expect((await q(`SELECT link_status FROM directory_account_links WHERE directory_account_id = $1`, [heldAccount]))[0]?.link_status).toBe('unmatched')
+      expect([await activeOrgs(unownedId), await homeOf(unownedId), await homeOf(heldId)]).toEqual([[], null, null])
+      expect((await q(`SELECT user_id FROM directory_home_org_reviews WHERE integration_id = $1`, [integration.id])).map((r) => r.user_id).sort())
+        .toEqual([heldId, unownedId].sort())
     })
 
     it('2 activation: refused with its own code, the user stays pending and gets no membership', async () => {

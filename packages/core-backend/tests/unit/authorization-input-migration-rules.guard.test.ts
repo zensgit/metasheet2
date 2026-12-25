@@ -537,7 +537,7 @@ describe('the pinned trigger statements of the D21 migration (owner ruling 2026-
     const source = fs.readFileSync(path.join(REPO_ROOT, pin.file), 'utf8')
     const checks = (file: string, text: string) => checkNewMigration(file, text, true).problems
     const problem = 'unreadable CREATE FUNCTION: defines an object over an input table'
-    expect(migrationSourceDigest(source)).toBe('614ef990936d795c2d9e0909191927027938495c5f113af74ff2f4bb53be905d')
+    expect(migrationSourceDigest(source)).toBe('ecb808c2f64b45574c410426841de13a068be8f9d693337f1442103a13262f2c')
     expect(pin.statements).toHaveLength(2)
     expect(checks(pin.file, source)).toEqual([])
     expect(checkNewMigration(pin.file, source, true, AUTHORIZATION_INPUT_DYNAMIC_EXEMPTIONS, []).problems).toEqual([problem, problem])

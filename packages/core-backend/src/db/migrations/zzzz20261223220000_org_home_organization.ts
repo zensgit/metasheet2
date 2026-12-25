@@ -5,16 +5,18 @@ import { sql, type Kysely } from 'kysely'
  * organization.
  *
  * - `user_home_org`, backfilled: the one active membership, or (no active one) the one membership. A user active in
- *   several organizations gets none and is counted. A pending account takes the organization of the one directory
- *   connection it is linked to (it has no membership until it is activated).
+ *   several organizations gets none and is counted. A pending account has no membership and gets no row here: its home
+ *   is decided when it is activated.
  * - `uo_20_home` on `user_orgs`: a first membership sets the home; once `single_home` is `enforcing`, an active
  *   membership outside it is refused (`uo_home_elsewhere`), on insert, on reactivation and on a move. It runs after
  *   `uo_10_org_register`, so the organization is registered, and after the subject authorization version bump
  *   (`trg_user_orgs_zz_authz_subject_version` sorts before `uo_…`), so writers of one user are serialized.
  * - `uo_05_subject` (appendix X.8 E2): the user of a membership row never changes.
  * - Once enforced, a user with no home who already holds something (`mo_user_brings_grants`) takes neither a first
- *   membership nor a home: what they hold came from somewhere the database no longer knows. A user created in the
- *   same transaction is not one of them (their grants are being given with this membership).
+ *   membership nor a home: what they hold came from somewhere the database no longer knows. Two users are not such a
+ *   case: one created in the same transaction (the grants are being given with this membership), and one awaiting
+ *   activation, or being activated by this transaction (`mo.activating_user`), whose directory links are all of that
+ *   organization (what it holds came from there).
  * - `uho_guard`: in `shadow` a home may be corrected freely. Once enforced it moves only with no active membership
  *   and nothing granted, and is not removed while anything is granted (E2: deleting every membership and the home,
  *   then joining elsewhere, would carry the grants along). `mo_user_holds_grants` reads every per-user authorization
@@ -54,15 +56,6 @@ const UP_BEFORE_GRANTS: readonly string[] = [
     WHERE NOT EXISTS (SELECT 1 FROM user_orgs a WHERE a.user_id = u.user_id AND a.is_active)
     GROUP BY u.user_id HAVING count(*) = 1
    ON CONFLICT (user_id) DO NOTHING`,
-  `INSERT INTO user_home_org (user_id, org_id, set_by)
-   SELECT u.id, min(i.org_id), 'migration:backfill' FROM users u
-     JOIN directory_account_links l ON l.local_user_id = u.id AND l.link_status = 'linked'
-     JOIN directory_accounts a ON a.id = l.directory_account_id
-     JOIN directory_integrations i ON i.id = a.integration_id
-    WHERE u.activation_status = 'pending_activation'
-      AND NOT EXISTS (SELECT 1 FROM user_orgs m WHERE m.user_id = u.id)
-    GROUP BY u.id HAVING count(DISTINCT i.org_id) = 1
-   ON CONFLICT (user_id) DO NOTHING`,
 
   // A closed organization is refused by MO-A2a's triggers (registration and reactivation), not repeated here.
   `CREATE FUNCTION mo.mo_uo_subject() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -82,7 +75,7 @@ BEGIN
   SELECT org_id INTO v FROM public.user_home_org WHERE user_id = NEW.user_id FOR SHARE;
   IF v IS NULL AND NOT EXISTS (SELECT 1 FROM public.user_orgs o
                                 WHERE o.user_id = NEW.user_id AND o.is_active AND o.org_id <> NEW.org_id) THEN
-    IF mo.mo_rule_mode('single_home') = 'enforcing' AND mo.mo_user_brings_grants(NEW.user_id) THEN
+    IF mo.mo_rule_mode('single_home') = 'enforcing' AND mo.mo_user_brings_grants(NEW.user_id, NEW.org_id) THEN
       RAISE EXCEPTION 'the user holds grants and has no home organization'
         USING ERRCODE = '23505', CONSTRAINT = 'uo_home_elsewhere';
     END IF;
@@ -125,7 +118,7 @@ BEGIN
         USING ERRCODE = '23514', CONSTRAINT = 'uho_active_membership';
     END IF;
     IF NOT EXISTS (SELECT 1 FROM public.user_orgs WHERE user_id = NEW.user_id AND is_active AND org_id = NEW.org_id)
-       AND mo.mo_user_brings_grants(NEW.user_id) THEN
+       AND mo.mo_user_brings_grants(NEW.user_id, NEW.org_id) THEN
       RAISE EXCEPTION 'the user holds grants and has no home organization'
         USING ERRCODE = '23514', CONSTRAINT = 'uho_grants_remain';
     END IF;
@@ -226,7 +219,7 @@ const DOWN: readonly string[] = [
   `DROP TRIGGER uo_05_subject ON user_orgs`,
   `DROP TRIGGER uo_20_home ON user_orgs`,
   `DROP TABLE user_home_org`,
-  `DROP FUNCTION mo.mo_oir_home_guard(), mo.mo_uho_no_truncate(), mo.mo_uho_guard(), mo.mo_user_brings_grants(text),
+  `DROP FUNCTION mo.mo_oir_home_guard(), mo.mo_uho_no_truncate(), mo.mo_uho_guard(), mo.mo_user_brings_grants(text, text),
     mo.mo_user_holds_grants(text), mo.mo_uo_home(), mo.mo_uo_subject()`,
 ]
 
@@ -254,9 +247,19 @@ export async function up(db: Kysely<unknown>): Promise<void> {
                     WHERE subject_type = 'user' AND subject_id = p_user AND revoked_at IS NULL)
         OR EXISTS (SELECT 1 FROM public.elearning_admin_scopes WHERE user_id = p_user AND revoked_at IS NULL)
     $$`.execute(db)
-  await sql`CREATE FUNCTION mo.mo_user_brings_grants(p_user text) RETURNS boolean LANGUAGE sql STABLE AS $$
+  await sql`CREATE FUNCTION mo.mo_user_brings_grants(p_user text, p_org text) RETURNS boolean LANGUAGE sql STABLE AS $$
     SELECT mo.mo_user_holds_grants(p_user)
-       AND NOT EXISTS (SELECT 1 FROM public.users u WHERE u.id = p_user AND u.created_at = transaction_timestamp())
+       AND NOT EXISTS (SELECT 1 FROM public.users u WHERE u.id = p_user AND (
+             u.created_at = transaction_timestamp()
+             OR ((u.activation_status = 'pending_activation' OR current_setting('mo.activating_user', true) = u.id)
+                 AND EXISTS (SELECT 1 FROM public.directory_account_links l
+                               JOIN public.directory_accounts a ON a.id = l.directory_account_id
+                               JOIN public.directory_integrations i ON i.id = a.integration_id
+                              WHERE l.local_user_id = u.id AND l.link_status = 'linked' AND i.org_id = p_org)
+                 AND NOT EXISTS (SELECT 1 FROM public.directory_account_links l
+                                   JOIN public.directory_accounts a ON a.id = l.directory_account_id
+                                   JOIN public.directory_integrations i ON i.id = a.integration_id
+                                  WHERE l.local_user_id = u.id AND l.link_status = 'linked' AND i.org_id <> p_org))))
     $$`.execute(db)
   for (const statement of UP_AFTER_GRANTS) await sql.raw(statement).execute(db)
 }

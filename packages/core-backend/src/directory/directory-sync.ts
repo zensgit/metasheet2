@@ -2,7 +2,7 @@ import { DirectoryConnectionError, assertDirectoryConnectionEnabled, withDirecto
 import { assertDirectoryConnectionOrgOpen, directorySourceRefusalOf, resolveDirectorySourceRefusal } from './org-directory-sources'
 import { findOtherDirectoryAccountOwners } from './directory-account-owners'
 import { recordDirectoryAccountOwnerConflict } from './account-owner-review'
-import { claimHomeForPendingAdmission, homeElsewhereRowSql, isHomeOrgElsewhere, refusingOutsideHome } from '../org/home-org'
+import { homeElsewhereRowSql, isHomeOrgElsewhere, refusingOutsideHome } from '../org/home-org'
 import { DirectoryUserPaginationError } from './directory-user-pagination'
 import { readDirectoryIdentityVerification, type DirectoryIdentityVerification } from './integration-identity'
 import * as bcrypt from 'bcryptjs'
@@ -6978,8 +6978,6 @@ async function createDirectoryAdmittedUserInTransaction(
       supersedeTargetUser: false,
       skipUserOrgMembership: pendingMode,
     })
-    // MO-A3a: with no membership until activation, the pending account takes its home here.
-    if (pendingMode) await claimHomeForPendingAdmission(client, { userId, accountId: options.account.id })
 
     // Alias full-writer: claim only when admission creates an activated user.
     // pending_activation must claim nothing until T3 activate (design lock).

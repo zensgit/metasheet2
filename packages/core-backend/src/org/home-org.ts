@@ -52,14 +52,25 @@ export async function refusingOutsideHome<T>(write: Promise<T>): Promise<T> {
 }
 
 // The home decides when there is one; without one, an active membership elsewhere does, and so do grants held from
-// an unknown organization when this would be a first membership (the trigger's refusals).
+// an unknown organization when this would be a first membership (the trigger's refusals). The last branch is this
+// writer's own: a pending account that only another organization's connection holds is left alone, although its home
+// is not decided until it is activated.
 const ELSEWHERE_SQL = `SELECT true AS elsewhere
   WHERE mo.mo_rule_mode('single_home') = 'enforcing'
     AND CASE WHEN EXISTS (SELECT 1 FROM user_home_org WHERE user_id = $1::text)
              THEN EXISTS (SELECT 1 FROM user_home_org WHERE user_id = $1::text AND org_id <> $2::text)
              ELSE EXISTS (SELECT 1 FROM user_orgs WHERE user_id = $1::text AND is_active AND org_id <> $2::text)
                OR (NOT EXISTS (SELECT 1 FROM user_orgs WHERE user_id = $1::text AND is_active AND org_id = $2::text)
-                   AND mo.mo_user_brings_grants($1::text))
+                   AND mo.mo_user_brings_grants($1::text, $2::text))
+               OR (EXISTS (SELECT 1 FROM users WHERE id = $1::text AND activation_status = 'pending_activation')
+                   AND EXISTS (SELECT 1 FROM directory_account_links l
+                                 JOIN directory_accounts a ON a.id = l.directory_account_id
+                                 JOIN directory_integrations i ON i.id = a.integration_id
+                                WHERE l.local_user_id = $1::text AND l.link_status = 'linked' AND i.org_id <> $2::text)
+                   AND NOT EXISTS (SELECT 1 FROM directory_account_links l
+                                     JOIN directory_accounts a ON a.id = l.directory_account_id
+                                     JOIN directory_integrations i ON i.id = a.integration_id
+                                    WHERE l.local_user_id = $1::text AND l.link_status = 'linked' AND i.org_id = $2::text))
         END`
 
 /**
@@ -69,23 +80,6 @@ const ELSEWHERE_SQL = `SELECT true AS elsewhere
 export function homeElsewhereRowSql(userColumn: string, orgParam: string): string {
   return `(mo.mo_rule_mode('single_home') = 'enforcing'
     AND EXISTS (SELECT 1 FROM user_home_org home WHERE home.user_id = ${userColumn} AND home.org_id <> ${orgParam}))`
-}
-
-/**
- * A pending account has no membership to take its home from: it is given at admission, the organization of the
- * connection that admits it, before anything is granted to it.
- */
-export async function claimHomeForPendingAdmission(client: Client, admission: { userId: string; accountId: string }): Promise<void> {
-  await client.query(
-    `INSERT INTO user_home_org (user_id, org_id, set_by)
-     SELECT $1::text, i.org_id, 'system:first-membership'
-       FROM directory_accounts a
-       JOIN directory_integrations i ON i.id = a.integration_id
-       JOIN orgs o ON o.org_id = i.org_id AND o.status <> 'closed'
-      WHERE a.id = $2::uuid
-     ON CONFLICT (user_id) DO NOTHING`,
-    [admission.userId, admission.accountId],
-  )
 }
 
 /**

@@ -1101,6 +1101,7 @@ suite('MO-A3a home organization: nothing crosses into another company (real tabl
       const orgA = await newOrg('5a-a')
       const orgB = await newOrg('5a-b')
       const orgClosed = await newOrg('5a-closed')
+      const orgNamed = await newOrg('5a-named')
       await q(`UPDATE orgs SET status = 'closed', closed_at = now() WHERE org_id = $1`, [orgClosed])
 
       const userId = await newUser()
@@ -1116,6 +1117,15 @@ suite('MO-A3a home organization: nothing crosses into another company (real tabl
         [orgA],
       ))[0]
       expect(srcRow).toBeDefined()
+      // The foreign key is what keeps a named organization in the registry; the triggers do not (asked while the registry is open: closed, no organization is deleted at all).
+      await q(
+        `INSERT INTO directory_home_org_reviews (integration_id, account_id, user_id, org_id, last_run_id)
+         VALUES ($1::uuid, $2::uuid, $3, $4, $5::uuid)`,
+        [intId, randomUUID(), userId, orgNamed, randomUUID()],
+      )
+      const orgDeleteErr = await q(`DELETE FROM orgs WHERE org_id = $1`, [orgNamed])
+        .then(() => null, (e: { constraint?: string; code?: string }) => e.constraint ?? e.code ?? 'err')
+
       // 切换至最严库层状态：directory_sources = enforcing, registry = closed, isolation = enforcing
       await q(`UPDATE org_isolation_rules SET mode = 'enforcing', changed_by = 'test' WHERE rule = 'directory_sources'`)
       await q(`UPDATE org_isolation_rules SET mode = 'closed', changed_by = 'test' WHERE rule = 'registry'`)
@@ -1158,10 +1168,11 @@ suite('MO-A3a home organization: nothing crosses into another company (real tabl
         [intId],
       ))[0].n)
 
-      expect({ unregisteredErr, closedErr, moveOrgErr, danglingCount }).toEqual({
+      expect({ unregisteredErr, closedErr, moveOrgErr, orgDeleteErr, danglingCount }).toEqual({
         unregisteredErr: expect.any(String),
         closedErr: 'org_closed',
         moveOrgErr: 'org_id_immutable',
+        orgDeleteErr: 'directory_home_org_reviews_org_fk',
         danglingCount: 0,
       })
     })
