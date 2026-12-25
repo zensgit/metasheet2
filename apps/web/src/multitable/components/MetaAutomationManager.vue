@@ -1094,6 +1094,7 @@ watch(error, (message) => {
 
 const showForm = ref(false)
 const editingRuleId = ref<string | null>(null)
+let quickRuleUpdatedAt: string | undefined
 
 interface DraftState {
   name: string
@@ -2058,7 +2059,7 @@ async function onRuleEditorSave(payload: Partial<AutomationRule>, meta?: { dingt
   ruleEditorSaveError.value = null
   try {
     if (editingRule.value?.id) {
-      await updateRule(props.sheetId, editingRule.value.id, payload)
+      await updateRule(props.sheetId, editingRule.value.id, payload, editingRule.value.updatedAt)
     } else {
       await createRule(props.sheetId, payload as Omit<AutomationRule, 'id' | 'sheetId' | 'enabled' | 'createdAt' | 'updatedAt' | 'createdBy'>)
     }
@@ -2376,6 +2377,7 @@ function openCreateForm() {
 // form stays coherent if it is ever wired back to a card.
 function openEditForm(rule: AutomationRule) {
   editingRuleId.value = rule.id
+  quickRuleUpdatedAt = rule.updatedAt
   const legacyFolded: AutomationActionType = rule.actionType === 'notify'
     ? 'send_notification'
     : rule.actionType === 'update_field'
@@ -2513,7 +2515,7 @@ async function onSave() {
     : ''
   try {
     if (editingRuleId.value) {
-      await updateRule(props.sheetId, editingRuleId.value, payload)
+      await updateRule(props.sheetId, editingRuleId.value, payload, quickRuleUpdatedAt)
     } else {
       await createRule(props.sheetId, payload)
     }
