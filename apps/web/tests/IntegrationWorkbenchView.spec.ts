@@ -986,6 +986,77 @@ describe('IntegrationWorkbenchView', () => {
     expect(container.textContent).toContain('SQL source 需要部署 allowlist queryExecutor 后才能读取')
   })
 
+  it('opens an empty form for a new connection after a save, and keeps a draft that was not saved', async () => {
+    const upsertBodies: Array<Record<string, unknown>> = []
+    let holdSave: Promise<void> | null = null
+    apiFetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === '/api/integration/adapters') {
+        return jsonResponse([
+          { kind: 'http', label: 'HTTP API', roles: ['source', 'target', 'bidirectional'], supports: ['read', 'upsert'], advanced: false },
+        ])
+      }
+      if (url === '/api/integration/external-systems' && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body || '{}')) as Record<string, unknown>
+        upsertBodies.push(body)
+        if (holdSave) await holdSave
+        return jsonResponse({ status: 'active', ...body, id: body.id || `sys_${upsertBodies.length}` })
+      }
+      return jsonResponse([])
+    })
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    app = createApp(View as Component)
+    app.component('ElCard', ElCard)
+    app.component('RouterLink', { setup: (_props, { slots }) => () => h('a', slots.default?.()) })
+    app.mount(container)
+    await flushUi(8)
+
+    const element = <T extends HTMLElement>(id: string) => container!.querySelector(`[data-testid="${id}"]`) as T
+    const fill = async (id: string, value: string, event = 'input') => {
+      const field = element<HTMLInputElement>(id)
+      field.value = value
+      field.dispatchEvent(new Event(event, { bubbles: true }))
+      await flushUi()
+    }
+    const click = async (id: string) => {
+      element(id).click()
+      await flushUi(8)
+    }
+
+    await fill('connection-draft-name', 'First')
+    await fill('connection-draft-kind', 'http', 'change')
+    await fill('connection-draft-config', '{"baseUrl":"https://first.example.test"}')
+    await click('save-connection-draft')
+    expect(container.textContent).toContain('连接已保存：First')
+
+    await click('connect-new-system')
+    expect(element<HTMLInputElement>('connection-draft-name').value).toBe('')
+    expect(element<HTMLTextAreaElement>('connection-draft-config').value).toBe('{}')
+    expect(container.textContent).toContain('已打开空白表单')
+    expect(container.textContent).not.toContain('后续版本')
+
+    await fill('connection-draft-name', 'Second')
+    await click('connect-new-system')
+    expect(element<HTMLInputElement>('connection-draft-name').value).toBe('Second')
+    expect(container.textContent).toContain('还没保存的内容会保留')
+
+    await click('save-connection-draft')
+    expect(upsertBodies).toHaveLength(2)
+    expect(upsertBodies[1]).toMatchObject({ name: 'Second', config: {} })
+    expect(upsertBodies[1]).not.toHaveProperty('id')
+
+    // Emptying the form while a save runs would mix the saved id with empty settings.
+    let finishSave = () => {}
+    holdSave = new Promise((resolve) => { finishSave = resolve })
+    await fill('connection-draft-config', '{"baseUrl":"https://second.example.test"}')
+    await click('save-connection-draft')
+    await click('connect-new-system')
+    expect(container.textContent).toContain('正在保存表单里的连接')
+    finishSave()
+    await flushUi(8)
+    expect(element<HTMLTextAreaElement>('connection-draft-config').value).toContain('second.example.test')
+  })
+
   it('explains source/target connector split and supports safe connection draft management', async () => {
     const upsertBodies: Array<Record<string, unknown>> = []
     let disabledMeanwhile = 'inactive'

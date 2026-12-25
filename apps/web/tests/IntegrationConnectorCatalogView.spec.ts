@@ -212,6 +212,16 @@ describe('IntegrationConnectorCatalogView', () => {
     expect(root.querySelector('[data-testid="connector-card-connection-sys_1"]')?.textContent).toContain('连得上')
   })
 
+  it('shows when the connection was last tested on the clock of the person, not in UTC', async () => {
+    const hours = vi.spyOn(Date.prototype, 'getHours').mockReturnValue(10)
+    try {
+      defaultFetch()
+      expect((await mount()).textContent).toContain('上次测试 2026-08-30 10:00')
+    } finally {
+      hours.mockRestore()
+    }
+  })
+
   it('renders the empty state when no systems are connected', async () => {
     defaultFetch({ systems: [], configs: [] })
     const root = await mount()
@@ -405,10 +415,13 @@ describe('IntegrationConnectorCatalogView', () => {
       throw new Error(`unexpected URL ${url}`)
     })
     const root = await mount()
-    expect(root.querySelector('[data-testid="connector-card-disabled-sys_1"]')?.textContent).toContain('已停用')
+    // hubSystem() passed its last test, which must not hide that it is switched off.
+    const connection = () => root.querySelector('[data-testid="connector-card-connection-sys_1"]')
+    expect(connection()?.textContent?.trim()).toBe('已停用')
+    expect(connection()?.getAttribute('data-connection')).toBe('disabled')
     ;(root.querySelector('[data-testid="connector-card-enable-sys_1"]') as HTMLElement).click()
     await flushUi()
-    expect(root.querySelector('[data-testid="connector-card-disabled-sys_1"]')).toBeNull()
+    expect(connection()?.textContent?.trim()).toBe('连得上')
     expect(root.querySelector('[data-testid="connector-card-disable-sys_1"]')).toBeTruthy()
   })
 

@@ -158,6 +158,12 @@ describe('BOM备料 错误码对照抽屉 (P1-6)', () => {
     expect(matched.map((row) => row.dataset.code)).toContain('FORBIDDEN')
   })
 
+  it('H2: finds the two table-binding codes that the setup pages print', () => {
+    for (const code of ['STOCK_PREP_CARRY_TARGET_NOT_OWNED', 'STOCK_PREP_CARRY_TARGET_HUMAN_FIELDS_UNBOUND']) {
+      expect(stockPrepCodeHelpSearch(stockPrepCodeHelpEntries(), code).map((entry) => entry.code)).toEqual([code])
+    }
+  })
+
   it('H2: searching by a PROSE substring narrows to the row(s) whose sentence contains it', async () => {
     const root = await mount()
     const input = root.querySelector('[data-testid="stock-prep-code-help-search"]') as HTMLInputElement

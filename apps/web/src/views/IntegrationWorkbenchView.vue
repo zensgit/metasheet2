@@ -2282,7 +2282,19 @@ function isK3WiseSystem(system: WorkbenchExternalSystem): boolean {
 
 function showConnectionGuide(): void {
   inventoryExpanded.value = true
-  setStatus('已打开连接草稿区：优先使用 K3 WISE 预设；PLM/HTTP/SQL 连接向导会在后续版本补齐。', 'idle')
+  // The answer of a running save fills the form again, so it must not be emptied meanwhile.
+  if (savingConnectionDraft.value) {
+    setStatus('正在保存表单里的连接，保存完成后请再点一次「新增连接草稿」。', 'idle')
+    return
+  }
+  // An id means the form edits a saved connection, and the next save would overwrite it.
+  // Without an id it is a draft that exists nowhere else, so it stays.
+  const hadSavedConnection = Boolean(connectionDraft.id)
+  if (hadSavedConnection) resetConnectionDraft()
+  const opened = hadSavedConnection
+    ? '已打开空白表单。之前保存的连接不受影响；如果刚才改过但没保存，那些修改没有保留。'
+    : '已打开连接草稿区，还没保存的内容会保留；要重新填写，请点「清空草稿」。'
+  setStatus(`${opened}连接 K3 WISE 请优先使用预设；SQL 数据库和 HTTP 接口也可以到「数据工厂」点「新增连接」，按向导填写。`, 'idle')
 }
 
 function showSqlSetup(): void {

@@ -123,9 +123,12 @@ export const STOCK_PREP_GETTING_STARTED_BADGE: Record<StockPrepGettingStartedBad
  * `installRun.ts`'s `classifyPreflightStep` makes the identical judgement call server-response-side
  * (`blocker.fix?.kind !== 'http'`); this restates it as a named predicate rather than importing that
  * function's internal branch, because the wizard needs the per-blocker verdict, not the step tally.
+ *
+ * CARRY_TARGET_NOT_OWNED is the exception: its fix line is an HTTP call, but the answer still has to be
+ * pasted into the server's configuration, so 「开始安装」 can never clear it.
  */
 export function stockPrepBlockerNeedsDeploymentData(blocker: StockPreparationPreflightBlocker): boolean {
-  return blocker.fix?.kind !== 'http'
+  return blocker.fix?.kind !== 'http' || blocker.code === 'STOCK_PREP_CARRY_TARGET_NOT_OWNED'
 }
 
 // ---------------------------------------------------------------------------

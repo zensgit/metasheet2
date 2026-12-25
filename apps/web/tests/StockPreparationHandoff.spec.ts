@@ -466,7 +466,7 @@ describe('通知下一步 — the multi-person handoff on the confirmation queue
     expect(text, 'not the generic write fallback either').not.toContain('这一步没有保存成功')
     expect(text).toContain('不属于您的工厂')
     expect(text).toContain('管理员')
-    expect(text).toContain('看看还缺什么')
+    expect(text).toContain('体检：这套部署缺什么')
     expect(text).toContain(STOCK_PREP_ERROR_PLAIN.STOCK_PREPARATION_HANDOFF_TARGET_TENANT_MISMATCH?.zh ?? '<no row>')
     expect(error!.querySelector('code')?.textContent).toBe('STOCK_PREPARATION_HANDOFF_TARGET_TENANT_MISMATCH')
     expect(noticeLine(), 'a refused advance must not also claim a handoff happened').toBeNull()
