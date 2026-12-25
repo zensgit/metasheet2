@@ -43,13 +43,13 @@ export const CALL_CONNECTION_REASON_LABELS: Readonly<Record<string, Label>> = Ob
   authority_unavailable: { zh: '暂时无法核实权限', en: 'authorization could not be checked' },
   input_unresolved: { zh: '前面的步骤没有给出可用的编号', en: 'an earlier step did not give a usable ID' },
   row_unavailable: { zh: '选中的那一行不可用', en: 'the selected row is not available' },
-  timeout: { zh: '超时', en: 'timed out' },
+  timeout: { zh: '外部系统没有及时答复，已停止等待', en: 'the source did not answer in time, so the read stopped waiting' },
   shutdown: { zh: '服务正在关闭', en: 'the server was shutting down' },
   redirect_refused: { zh: '对方要求跳转，已停止', en: 'the source asked for a redirect, so the read stopped' },
   origin_refused: { zh: '目标地址与登记的连接不符，已停止', en: 'the target is not the registered connection, so the read stopped' },
   request_not_allowed: { zh: '这个请求不在允许范围内，已停止', en: 'the request is not allowed, so the read stopped' },
   source_error: { zh: '数据来源返回错误', en: 'the source returned an error' },
-  row_cap_reached: { zh: '数据太多，超过一次读取的上限', en: 'too many rows for one read' },
+  row_cap_reached: { zh: '数据太多，超过一次读取的上限。请换成更小的视图，或改成按编号查一条。', en: 'too many rows for one read. Use a smaller view, or find one record by ID.' },
   source_incomplete: { zh: '数据没有读全', en: 'the source has more rows than were read' },
   output_not_scalar: { zh: '有单元格不是普通的文字或数字', en: 'a cell is not plain text or a number' },
   output_too_large: { zh: '结果太大', en: 'the result is too large' },
@@ -62,6 +62,9 @@ export const CALL_CONNECTION_REASON_LABELS: Readonly<Record<string, Label>> = Ob
 export const CALL_CONNECTION_ERROR_CLASS_LABELS: Readonly<Record<string, Label>> = Object.freeze({
   CONNECTION_CALL_COLUMN_MISSING: { zh: '来源里找不到选用的列，可能改过名，请重新设置这个读取', en: 'a chosen column is no longer in the source; it may have been renamed, so set the read up again' },
   CONNECTION_CALL_NUMBER_TOO_LONG: { zh: '有一列的整数太长，读出来会错掉末几位，请让来源以文字给出这一列', en: 'a whole number is too long and would lose its last digits; let the source give that column as text' },
+  READ_SOURCE_PROBE_SHAPE_MISMATCH: { zh: '按编号查到了不止一条数据。请在读取设置里换一个能唯一确定一条的编号列。', en: 'The ID matched more than one record. In the read settings, choose an ID column that identifies one record.' },
+  READ_SOURCE_PROBE_AUTH_FAILED: { zh: '数据库拒绝了登录。请检查这个连接的账号和密码。', en: "The database refused the login. Check this connection's account and password." },
+  READ_SOURCE_PROBE_NETWORK_FAILED: { zh: '连不上数据库。请检查数据库是否开着、网络是否通。', en: 'The database could not be reached. Check that it is running and that the network is open.' },
 })
 
 /** Why a rule with connection steps was not saved or switched on: every code of the server's save gate but its generic VALIDATION_ERROR. */

@@ -203,6 +203,7 @@ import { automationActionTypeLabel, automationLabel, automationStatusLabel, auto
 import { redactString, redactValue, summarizeStepError, summarizeStepOutput } from '../multitable/utils/automation-log-redact'
 import { formatBusinessTimestamp } from '../multitable/utils/business-timezone'
 import { CALL_CONNECTION_ACTION_TYPE, callConnectionStepText, isConnectionStepType, looksLikeCallConnectionOutput } from '../multitable/callConnectionStepView'
+import { conditionBranchStepErrorText } from '../multitable/conditionBranchStepView'
 import { RUN_INTEGRATION_JOB_ACTION_TYPE, runIntegrationJobStepView, type RunIntegrationJobStepView } from '../multitable/runIntegrationJobAuthoring'
 import StatusTag from '../components/status/StatusTag.vue'
 import EmptyState from '../components/status/EmptyState.vue'
@@ -293,6 +294,10 @@ function stepOutputView(step: AutomationRunStepView): AutomationStepOutputView {
 function stepErrorText(step: AutomationRunStepView): string {
   // R-69 1b-iii: the executor's error line repeats the outcome/reason codes in English; the sentence says it.
   if (rijStepView(step) || (isCallConnectionStep(step) && callConnectionStepText(step.result, isZh.value))) return ''
+  if (isConditionBranchStep(step)) {
+    const text = conditionBranchStepErrorText(step.error, step.result, isZh.value)
+    if (text !== null) return summarizeStepError(text)
+  }
   return summarizeStepError(automationStepErrorText(step.error, step.result, isZh.value))
 }
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -316,6 +321,9 @@ function snapshotActionType(step: AutomationRunStepView): unknown {
 function isCallConnectionStep(step: AutomationRunStepView): boolean {
   return isConnectionStepType(snapshotActionType(step)) || looksLikeCallConnectionOutput(step.result)
 }
+function isConditionBranchStep(step: AutomationRunStepView): boolean {
+  return snapshotActionType(step) === 'condition_branch' || conditionBranchSelection(step) !== null
+}
 function rijStepView(step: AutomationRunStepView): RunIntegrationJobStepView | null {
   if (!isRunIntegrationJobStep(step)) return null
   return runIntegrationJobStepView(step.result, isZh.value)
@@ -327,16 +335,48 @@ function rijStepView(step: AutomationRunStepView): RunIntegrationJobStepView | n
 function ruleSnapshotForDisplay(snapshot: unknown): unknown {
   const rule = asRecord(snapshot)
   if (!rule || !Array.isArray(rule.actions)) return snapshot
-  return {
-    ...rule,
-    actions: rule.actions.map((entry) => {
-      const action = asRecord(entry)
-      const config = asRecord(action?.config)
-      const bound = action?.type === RUN_INTEGRATION_JOB_ACTION_TYPE || action?.type === CALL_CONNECTION_ACTION_TYPE
-      if (!action || !bound || !config || !('binding' in config)) return entry
-      return { ...action, config: { ...config, binding: RUN_INTEGRATION_JOB_BINDING_MARKER } }
-    }),
+  const actions = rule.actions.map((entry) => maskBoundAction(entry))
+  if (actions.every((action, index) => action === rule.actions![index])) return snapshot
+  return { ...rule, actions }
+}
+function maskBoundAction(entry: unknown): unknown {
+  const action = asRecord(entry)
+  if (!action) return entry
+  const config = asRecord(action.config)
+  if (!config) return entry
+  const stamped = action.type === RUN_INTEGRATION_JOB_ACTION_TYPE || action.type === CALL_CONNECTION_ACTION_TYPE
+  let nextConfig = config
+  let changed = false
+  if (stamped && Object.prototype.hasOwnProperty.call(config, 'binding')) {
+    nextConfig = { ...config, binding: RUN_INTEGRATION_JOB_BINDING_MARKER }
+    changed = true
   }
+  const branched = maskNestedBranchActions(nextConfig)
+  if (branched !== nextConfig) {
+    nextConfig = branched
+    changed = true
+  }
+  return changed ? { ...action, config: nextConfig } : entry
+}
+function maskNestedBranchActions(config: Record<string, unknown>): Record<string, unknown> {
+  let next: Record<string, unknown> | null = null
+  const take = () => next ?? (next = { ...config })
+  if (Array.isArray(config.branches)) {
+    const branches = config.branches.map((branch) => maskBranchEntry(branch))
+    if (branches.some((branch, index) => branch !== (config.branches as unknown[])[index])) take().branches = branches
+  }
+  if ('defaultBranch' in config) {
+    const masked = maskBranchEntry(config.defaultBranch)
+    if (masked !== config.defaultBranch) take().defaultBranch = masked
+  }
+  return next ?? config
+}
+function maskBranchEntry(branch: unknown): unknown {
+  const row = asRecord(branch)
+  if (!row || !Array.isArray(row.actions)) return branch
+  const actions = row.actions.map((action) => maskBoundAction(action))
+  if (actions.every((action, index) => action === (row.actions as unknown[])[index])) return branch
+  return { ...row, actions }
 }
 function branchChildStep(stepKey: string): { branchKey: string; actionIndex: string } | null {
   const m = /\.branch\.([A-Za-z0-9_-]+)\.(\d+)$/.exec(stepKey)

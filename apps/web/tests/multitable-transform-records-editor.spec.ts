@@ -216,6 +216,11 @@ function actionTypeOptions(container: ParentNode, index = 0): string[] {
   return select ? epOptions(select).map((opt) => opt.value) : []
 }
 
+function actionChoice(container: ParentNode, type: string, index = 0) {
+  const select = row(container, index).querySelector('.meta-rule-editor__action-header .el-select')
+  return epOptions(select).find((opt) => opt.value === type)
+}
+
 function blockText(container: ParentNode, key: string): string {
   return q(container, `[data-action="save-block-reason"][data-reason-key="${key}"]`)?.textContent?.trim() ?? ''
 }
@@ -431,16 +436,20 @@ describe('transform_records rule editor', () => {
     bothOn()
     const named = mountEditor({ rule: rule({ actions: [{ type: 'call_connection', config: storedCall() }] }) })
     await flush()
-    expect(actionTypeOptions(named.container, 0)).not.toContain('transform_records')
+    const blockedFirst = actionChoice(named.container, 'transform_records', 0)
+    expect(blockedFirst?.disabled).toBe(true)
+    expect(blockedFirst?.textContent).toContain('前面要有起了名的读取或转换')
     await addAction(named.container)
-    expect(actionTypeOptions(named.container, 1)).toContain('transform_records')
+    expect(actionChoice(named.container, 'transform_records', 1)?.disabled).toBe(false)
 
     const unnamed = mountEditor({
       rule: rule({ actions: [{ type: 'call_connection', config: storedCall({ stepKey: undefined, inputs: { key: 'SO-1' } }) }] }),
     })
     await flush()
     await addAction(unnamed.container)
-    expect(actionTypeOptions(unnamed.container, 1)).not.toContain('transform_records')
+    const blockedUnnamed = actionChoice(unnamed.container, 'transform_records', 1)
+    expect(blockedUnnamed?.disabled).toBe(true)
+    expect(blockedUnnamed?.textContent).toContain('前面要有起了名的读取或转换')
 
     const notify = mountEditor({
       rule: rule({
@@ -465,6 +474,55 @@ describe('transform_records rule editor', () => {
     await flush()
     expect(blockText(first.container, 'reshape:transform_first')).toContain('不能是第一个动作')
     expect((q(first.container, '[data-action="save"]') as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('shows a read or conversion that cannot be chosen, greyed out, with the same reason as the library', async () => {
+    bothOn()
+    const notify = {
+      type: 'send_notification' as const,
+      config: { userIds: ['user_1'], message: 'hi' },
+    }
+    const created = mountEditor({
+      rule: rule({
+        triggerType: 'record.created',
+        triggerConfig: {},
+        actions: [notify],
+        actionType: 'send_notification',
+        actionConfig: notify.config,
+      }),
+    })
+    await flush()
+    const read = actionChoice(created.container, 'call_connection')
+    expect(read?.disabled).toBe(true)
+    expect(read?.textContent).toContain('只能用在按钟点或按间隔')
+    const convert = actionChoice(created.container, 'transform_records')
+    expect(convert?.disabled).toBe(true)
+    expect(convert?.textContent).toContain('前面要有起了名的读取或转换')
+    flowMode(created.container)
+    await flush()
+    expect(q(created.container, '[data-library-entry="call_connection"] [data-library-reason-text="true"]')?.textContent)
+      .toContain('只能用在按钟点或按间隔')
+    expect(q(created.container, '[data-library-entry="transform_records"] [data-library-reason-text="true"]')?.textContent)
+      .toContain('前面要有起了名的读取或转换')
+    release(created)
+
+    flagState.integrationAutomationCallConnection = false
+    const off = mountEditor({
+      rule: rule({
+        triggerType: 'record.created',
+        triggerConfig: {},
+        actions: [notify],
+        actionType: 'send_notification',
+        actionConfig: notify.config,
+      }),
+    })
+    await flush()
+    expect(actionTypeOptions(off.container)).not.toContain('call_connection')
+    expect(actionTypeOptions(off.container)).not.toContain('transform_records')
+    flowMode(off.container)
+    await flush()
+    expect(q(off.container, '[data-library-entry="call_connection"]')).toBeNull()
+    expect(q(off.container, '[data-library-entry="transform_records"]')).toBeNull()
   })
 
   it('req 3: the panel picks an earlier named step and edits source, target, processing and the empty value', async () => {
@@ -786,13 +844,17 @@ describe('transform_records rule editor', () => {
       await flush()
       const select = (root: ParentNode) => q(root, '.el-select')
       expect(options(select(branchRow(container, 0)))).toContain('call_connection')
-      expect(options(select(branchRow(container, 0)))).not.toContain('transform_records')
+      const blockedConvert = epOptions(select(branchRow(container, 0))).find((opt) => opt.value === 'transform_records')
+      expect(blockedConvert?.disabled).toBe(true)
+      expect(blockedConvert?.textContent).toContain('前面要有起了名的读取或转换')
       epSetSelect(select(branchRow(container, 0)), 'call_connection')
       await flush()
       setInput(branchRow(container, 0), '[data-field="callConnectionStepKey"]', 'first')
       await flush()
-      expect(options(select(branchRow(container, 1)))).toContain('transform_records')
-      expect(options(select(fallback(container)))).not.toContain('transform_records')
+      expect(epOptions(select(branchRow(container, 1))).find((opt) => opt.value === 'transform_records')?.disabled).toBe(false)
+      const siblingConvert = epOptions(select(fallback(container))).find((opt) => opt.value === 'transform_records')
+      expect(siblingConvert?.disabled).toBe(true)
+      expect(siblingConvert?.textContent).toContain('前面要有起了名的读取或转换')
       expect(options(select(fallback(container)))).not.toContain('wait_for_callback')
       epSetSelect(select(branchRow(container, 1)), 'transform_records')
       await flush()
@@ -887,6 +949,112 @@ describe('transform_records rule editor', () => {
       await flush()
       const sent = saved.mock.calls[0][0] as { actions: Array<{ config: { rowInput: unknown } }> }
       expect(sent.actions[0].config.rowInput).toEqual({ columns: { item: 'fld_name' }, writeBack: { fld_flag: 'qty' } })
+    })
+
+    it('an unfinished write-back row says so, and a column the last step lacks is named separately from a bad picked-row name', async () => {
+      bothOn()
+      flagState.integrationAutomationRowWriteBack = true
+      const unfinished = mountEditor({ rule: byRow() })
+      await flush()
+      ;(section(unfinished.container)!.querySelector('[data-field="callConnectionWriteBackAdd"]') as HTMLButtonElement).click()
+      await flush()
+      expect(blockText(unfinished.container, 'callConnection:write_back_incomplete:0')).toContain('有一行写回还没填完。请补齐，或删掉这一行。')
+      expect(blockText(unfinished.container, 'callConnection:row_input:0')).toBe('')
+      release(unfinished)
+
+      const missing = mountEditor({ rule: byRow({ fld_flag: 'gone' }) })
+      await flush()
+      expect(blockText(missing.container, 'callConnection:write_back_column:0')).toContain('写回用了最后一步没有的列。请重新选择写回的来源列。')
+      expect(blockText(missing.container, 'callConnection:row_input:0')).toBe('')
+      release(missing)
+
+      const badName = mountEditor({
+        rule: rule({
+          enabled: false,
+          actions: [{ type: 'call_connection', config: storedCall({ rowInput: { columns: { '1bad': 'fld_name' } }, inputs: { key: 'SO-1' } }) }],
+        }),
+      })
+      await flush()
+      expect(blockText(badName.container, 'callConnection:row_input:0')).toContain('点选行要有 1 到 16')
+      expect(blockText(badName.container, 'callConnection:write_back_incomplete:0')).toBe('')
+      release(badName)
+
+      const both = mountEditor({
+        rule: rule({
+          enabled: false,
+          actions: [{
+            type: 'call_connection',
+            config: storedCall({ rowInput: { columns: { '1bad': 'fld_name' }, writeBack: { '': 'qty' } }, inputs: { key: 'SO-1' } }),
+          }],
+        }),
+      })
+      await flush()
+      expect(blockText(both.container, 'callConnection:row_input:0')).toContain('点选行要有 1 到 16')
+      expect(blockText(both.container, 'callConnection:write_back_incomplete:0')).toContain('有一行写回还没填完')
+      release(both)
+
+      const afterConvert = mountEditor({
+        rule: rule({
+          enabled: false,
+          actions: [
+            { type: 'call_connection', config: storedCall({ rowInput: { columns: { item: 'fld_name' }, writeBack: { fld_flag: 'orderNo' } }, inputs: { key: '{{row.item}}' } }) },
+            { type: 'transform_records', config: storedTransform() },
+          ],
+        }),
+      })
+      await flush()
+      expect(blockText(afterConvert.container, 'callConnection:write_back_column:0')).toContain('写回用了最后一步没有的列')
+      release(afterConvert)
+
+      listReads.mockResolvedValue([])
+      const unknown = mountEditor({
+        rule: rule({
+          enabled: false,
+          actions: [{
+            type: 'call_connection',
+            config: storedCall({ output: undefined, rowInput: { columns: { item: 'fld_name' }, writeBack: { fld_flag: 'gone' } }, inputs: { key: '{{row.item}}' } }),
+          }],
+        }),
+      })
+      await flush()
+      expect(blockText(unknown.container, 'callConnection:write_back_column:0')).toBe('')
+
+      const later = mountEditor({
+        rule: rule({
+          enabled: false,
+          actions: [
+            { type: 'call_connection', config: storedCall({ rowInput: { columns: { item: 'fld_name' } }, inputs: { key: '{{row.item}}' } }) },
+            { type: 'call_connection', config: storedCall({ stepKey: 'more', rowInput: { columns: { item: 'fld_name' }, writeBack: { '': 'qty' } }, inputs: { key: 'SO-2' } }) },
+          ],
+        }),
+      })
+      await flush()
+      expect(blockText(later.container, 'callConnection:write_back_incomplete:0')).toBe('')
+      expect(blockText(later.container, 'callConnection:write_back_incomplete:1')).toContain('有一行写回还没填完')
+    })
+
+    it('leaves a field a person cannot write out of the write-back list, and keeps one already stored', async () => {
+      bothOn()
+      flagState.integrationAutomationRowWriteBack = true
+      const fields = [
+        ...FIELDS,
+        { id: 'fld_plm', name: '物料号', type: 'string', property: { humanWriteLock: 'plm_system' } },
+      ]
+      const fresh = mountEditor({ rule: byRow(), fields })
+      await flush()
+      ;(section(fresh.container)!.querySelector('[data-field="callConnectionWriteBackAdd"]') as HTMLButtonElement).click()
+      await flush()
+      const added = section(fresh.container)!.querySelector('[data-field="callConnectionWriteBackField"]')
+      expect(epOptions(added).map((opt) => opt.value)).not.toContain('fld_plm')
+      expect(epOptions(ccPanel(fresh.container).querySelector('[data-field="callConnectionRowField"]')).map((opt) => opt.value)).toContain('fld_plm')
+      release(fresh)
+
+      const stored = mountEditor({ rule: byRow({ fld_plm: 'qty' }), fields })
+      await flush()
+      const kept = epOptions(section(stored.container)!.querySelector('[data-field="callConnectionWriteBackField"]'))
+        .find((opt) => opt.value === 'fld_plm')
+      expect(kept?.textContent).toContain('物料号')
+      expect(kept?.textContent).toContain('这个字段不能写')
     })
 
     it('a step can let the later reads run when it fails; off, only a loaded choice shows', async () => {
@@ -1269,6 +1437,7 @@ describe('transform_records rule editor', () => {
       const off = mountEditor({ rule: rule({ enabled: true, actions }) })
       await flush()
       expect(note(off.container)?.textContent).toContain('本部署没有开启定时读取')
+      expect(note(off.container)?.textContent).toContain('请用预览来读取')
       expect(blockText(off.container, 'callConnection:schedule_off')).toContain('请先停用再保存')
       expect((q(off.container, '[data-action="save"]') as HTMLButtonElement).disabled).toBe(true)
 
@@ -1279,6 +1448,23 @@ describe('transform_records rule editor', () => {
       flagState.integrationAutomationCallConnectionSchedule = true
     }
   }, 20000)
+
+  it('when step results are also off, the schedule note does not point at a preview that is not there', async () => {
+    bothOn()
+    flagState.integrationAutomationCallConnectionSchedule = false
+    flagState.automationStepOutputs = false
+    try {
+      const off = mountEditor({
+        rule: rule({ enabled: true, actions: [{ type: 'call_connection', config: storedCall({ inputs: { key: 'SO-1' } }) }] }),
+      })
+      await flush()
+      const note = ccPanel(off.container).querySelector('[data-field="callConnectionScheduleOff"]')
+      expect(note?.textContent).toContain('本部署没有开启步骤结果，这条规则暂时既不能定时运行，也不能预览。请联系管理员。')
+      expect(note?.textContent).not.toContain('请用预览来读取')
+    } finally {
+      flagState.integrationAutomationCallConnectionSchedule = true
+    }
+  })
 
   it('req 8: a rule that uses a picked row says it can only be previewed, and an enabled rule cannot be saved', async () => {
     bothOn()
@@ -1292,7 +1478,9 @@ describe('transform_records rule editor', () => {
     await flush()
     expect(ccPanel(preview.container).querySelector('[data-field="callConnectionRowPreviewOnly"]')?.textContent).toContain('这样的规则只能预览，不能启用')
     expect(blockText(preview.container, 'callConnection:preview_only')).toContain('只能预览')
-    expect(blockText(preview.container, 'callConnection:preview_only')).toContain('停用')
+    expect(blockText(preview.container, 'callConnection:preview_only')).toContain('请先关闭这里，在规则列表里停用它，再回来修改。')
+    expect(callConnectionBlockText('preview_only', null, false)).toContain('switch it off in the rule list')
+    expect(callConnectionBlockText('schedule_off', null, true)).toContain('请先停用再保存')
     expect((q(preview.container, '[data-action="save"]') as HTMLButtonElement).disabled).toBe(true)
 
     const bare = mountEditor({ rule: rule({ actions: [{ type: 'call_connection', config: storedCall({ inputs: { key: 'SO-1' } }) }] }) })

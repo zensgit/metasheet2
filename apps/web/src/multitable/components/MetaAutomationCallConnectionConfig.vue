@@ -24,6 +24,7 @@ import {
   callConnectionUnlistedText,
   callConnectionUnsharedText,
 } from '../utils/meta-automation-labels'
+import { isFieldHumanWriteLocked } from '../utils/field-permissions'
 
 const props = defineProps<{
   config: Record<string, unknown>
@@ -35,7 +36,7 @@ const props = defineProps<{
   takenNames: readonly string[]
   earlierSteps: ReadonlyArray<{ stepKey: string; columns: readonly string[] }>
   isZh: boolean
-  fields: ReadonlyArray<{ id: string; name: string; type: string }>
+  fields: ReadonlyArray<{ id: string; name: string; type: string; property?: Record<string, unknown> | null }>
   /** Both switches on: the picked-row editor can be changed. */
   rowInputOn: boolean
   isFirstRead: boolean
@@ -141,7 +142,22 @@ const showWriteBack = computed(() => props.isFirstRead && (writeBack.value.lengt
 const writeBackDisabled = computed(() => rowControlsDisabled.value || !props.writeBackOn)
 const writeBackColumns = (current: string) => (!current || props.resultColumns.includes(current) ? props.resultColumns : [current, ...props.resultColumns])
 /** A field can take one column only, so one that is already chosen on another line is left out. */
-const writeBackFields = (current: string) => rowFieldOptions(current).filter(({ id }) => id === current || !writeBack.value.some(({ fieldId }) => fieldId === id))
+function writeBackFields(current: string): Array<{ id: string; label: string }> {
+  const locked = automationLabel('callConnection.writeBackFieldLocked', props.isZh)
+  const options = props.fields
+    .filter((field) => PICKED_ROW_FIELD_TYPES.has(field.type))
+    .filter((field) => field.id === current || !isFieldHumanWriteLocked(field))
+    .map((field) => ({
+      id: field.id,
+      label: isFieldHumanWriteLocked(field)
+        ? (props.isZh ? `${field.name}（${locked}）` : `${field.name} (${locked})`)
+        : field.name,
+    }))
+  if (current && !options.some((option) => option.id === current)) {
+    options.unshift({ id: current, label: automationLabel('callConnection.rowFieldUnavailable', props.isZh) })
+  }
+  return options.filter(({ id }) => id === current || !writeBack.value.some(({ fieldId }) => fieldId === id))
+}
 function addWriteBack(): void {
   cfg.ccWriteBack = [...writeBack.value, { fieldId: '', column: '' }]
 }
@@ -454,7 +470,7 @@ onMounted(() => {
     </template>
 
     <div v-if="isFirstRead && !readOnly && !scheduledReadsOn && !showRowPreview" class="ms-cc__note" role="status" data-field="callConnectionScheduleOff">
-      {{ automationLabel('callConnection.scheduleOff', isZh) }}
+      {{ automationLabel(stepOutputsOn ? 'callConnection.scheduleOff' : 'callConnection.scheduleAndPreviewOff', isZh) }}
     </div>
 
     <section v-if="showRowSection" class="ms-cc__rows" data-field="callConnectionRowInput">

@@ -13,7 +13,7 @@
 
     <div class="meta-automation__body">
         <MetaBatchResultConfig :key="sheetId" :sheet-id="sheetId" :fields="fields" :client="client" :selected-ids="selectedRecordIds" />
-        <div v-if="error" class="meta-automation__error" role="alert">{{ error }}</div>
+        <div v-if="error" ref="managerErrorRef" class="meta-automation__error" role="alert" data-field="managerError">{{ error }}</div>
 
         <!-- Create / Edit form -->
         <section v-if="showForm" class="meta-automation__form">
@@ -903,6 +903,7 @@
       :test-run-state="activeRuleTestRunState"
       :can-open-ding-talk-group-settings="props.canOpenDingTalkGroupSettings === true"
       :save-error="ruleEditorSaveError"
+      :save-pending="ruleEditorSaving"
       @close="closeRuleEditor"
       @save="onRuleEditorSave"
       @test="onTestRule"
@@ -920,6 +921,7 @@
       :visible="showLogViewer"
       :sheet-id="sheetId"
       :rule-id="logViewerRuleId"
+      :rule="logViewerRule"
       :client="client"
       @close="showLogViewer = false"
       @open-person-deliveries="openPersonDeliveryViewerFromLog"
@@ -1083,6 +1085,11 @@ type AutomationTestRunState = {
 
 const { rules, loading, error, loadRules, createRule, updateRule, deleteRule, toggleRule } =
   useMultitableAutomations(props.client)
+const managerErrorRef = ref<HTMLElement | null>(null)
+watch(error, (message) => {
+  if (!message) return
+  managerErrorRef.value?.scrollIntoView?.({ block: 'nearest' })
+}, { flush: 'post' })
 
 const showForm = ref(false)
 const editingRuleId = ref<string | null>(null)
@@ -1934,6 +1941,7 @@ const showRuleEditor = ref(false)
 const editingRule = ref<AutomationRule | null>(null)
 // The editor drawer covers this panel's own error line, so a refused save is handed to the editor to show.
 const ruleEditorSaveError = ref<string | null>(null)
+const ruleEditorSaving = ref(false)
 const showLogViewer = ref(false)
 const logViewerRuleId = ref('')
 const showGroupDeliveryViewer = ref(false)
@@ -1997,6 +2005,8 @@ function openLogViewer(rule: AutomationRule) {
   showLogViewer.value = true
 }
 
+const logViewerRule = computed(() => rules.value.find((rule) => rule.id === logViewerRuleId.value) ?? null)
+
 // Integration assistant stage 1a (register R-99 ③): read-only flow view of one rule.
 const showFlowView = ref(false)
 const flowViewRule = ref<AutomationRule | null>(null)
@@ -2028,6 +2038,8 @@ function openPersonDeliveryViewerFromLog(ruleId: string) {
 }
 
 async function onRuleEditorSave(payload: Partial<AutomationRule>, meta?: { dingtalkRecipientNotice?: string }) {
+  if (ruleEditorSaving.value) return
+  ruleEditorSaving.value = true
   ruleEditorSaveError.value = null
   try {
     if (editingRule.value?.id) {
@@ -2046,6 +2058,8 @@ async function onRuleEditorSave(payload: Partial<AutomationRule>, meta?: { dingt
   } catch {
     // error ref is set by composable (readable copy for a refused webhook target included)
     ruleEditorSaveError.value = error.value
+  } finally {
+    ruleEditorSaving.value = false
   }
 }
 

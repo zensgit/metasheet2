@@ -456,6 +456,99 @@ describe('AutomationExecutionsView — run_integration_job steps render values-f
     expect(c.textContent ?? '').not.toContain(PRINCIPAL_SENTINEL)
   })
 
+  it('a condition-branch failure reads as a sentence, and bindings inside branches are masked without changing the snapshot', async () => {
+    useLocale().setLocale('zh-CN')
+    const nestedSnapshot = {
+      id: 'rule-1',
+      name: 'Nightly pull',
+      actions: [
+        {
+          type: 'condition_branch',
+          config: {
+            note: 'branch-kept',
+            branches: [
+              {
+                key: 'a',
+                label: 'kept-label',
+                actions: [
+                  {
+                    type: 'call_connection',
+                    config: { inputs: { key: 'kept-nested' }, binding: { principalId: PRINCIPAL_SENTINEL, tenantId: TENANT_SENTINEL } },
+                  },
+                  {
+                    type: 'condition_branch',
+                    config: {
+                      branches: [
+                        {
+                          key: 'inner',
+                          actions: [{ type: 'send_notification', config: { message: 'sibling-kept', binding: 'notify-binding-kept' } }],
+                        },
+                      ],
+                      defaultBranch: {
+                        key: 'inner-default',
+                        actions: [
+                          { type: 'run_integration_job', config: { job: { kind: 'stock_prep_pull' }, binding: { tenantId: TENANT_SENTINEL } } },
+                        ],
+                      },
+                    },
+                  },
+                ],
+              },
+            ],
+            defaultBranch: {
+              key: 'fallback',
+              actions: [
+                { type: 'call_connection', config: { note: 'default-kept', binding: { principalId: PRINCIPAL_SENTINEL } } },
+              ],
+            },
+          },
+        },
+      ],
+    }
+    const before = JSON.stringify(nestedSnapshot)
+    const branchRun: AutomationRunView = {
+      ...RUN_DETAIL,
+      status: 'failed',
+      statusLegacy: 'failed',
+      ruleSnapshot: nestedSnapshot,
+      steps: [
+        {
+          id: 'axe_1:step:0',
+          executionId: 'axe_1',
+          stepKey: '0',
+          status: 'failed',
+          upstreamJobId: null,
+          error: 'failed(source_error)',
+          result: { matched: true, selectedBranchKey: 'few', selectedBranchLabel: '少量' },
+        },
+      ],
+    }
+    const client = makeClient({
+      listAutomationRuns: vi.fn().mockResolvedValue([branchRun]),
+      getAutomationRun: vi.fn().mockResolvedValue(branchRun),
+    })
+    mounted = mount(client)
+    await settle()
+    ;(mounted.container.querySelector('[data-run-id="axe_1"]') as HTMLElement).click()
+    await settle()
+
+    const error = mounted.container.querySelector('[data-field="step-error"]')?.textContent?.trim()
+    expect(error).toBe('执行失败：数据来源返回错误')
+    expect(error).not.toContain('failed(source_error)')
+    const snapshotText = mounted.container.querySelector('[data-field="rule-snapshot"]')?.textContent ?? ''
+    expect(snapshotText).toContain('[server-stamped]')
+    expect(snapshotText).toContain('kept-nested')
+    expect(snapshotText).toContain('default-kept')
+    expect(snapshotText).toContain('sibling-kept')
+    expect(snapshotText).toContain('notify-binding-kept')
+    expect(snapshotText).toContain('branch-kept')
+    expect(snapshotText.match(/\[server-stamped\]/g)).toHaveLength(3)
+    expect(mounted.container.textContent ?? '').not.toContain(TENANT_SENTINEL)
+    expect(mounted.container.textContent ?? '').not.toContain(PRINCIPAL_SENTINEL)
+    expect(JSON.stringify(nestedSnapshot)).toBe(before)
+    useLocale().setLocale('en')
+  })
+
   it('fail-closed floor: without a usable rule snapshot, a result carrying units still never renders as JSON', async () => {
     const c = await expandRij(null)
     const rij = [...c.querySelectorAll('.automation-runs__step')][1]

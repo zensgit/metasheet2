@@ -1029,3 +1029,31 @@ export function columnsOfListedRead(row: CallConnectionReadRow): string[] {
 export function listedReadNeedsKey(row: Pick<CallConnectionReadRow, 'mode' | 'keyField'>): boolean {
   return row.mode === 'single_record' || row.keyField !== null
 }
+
+export interface WriteBackDraftRow {
+  fieldId?: unknown
+  column?: unknown
+}
+
+function writeBackCell(value: unknown): string {
+  return typeof value === 'string' ? value : ''
+}
+
+/** A write-back line whose source column or target field is still empty. */
+export function writeBackRowsIncomplete(rows: readonly WriteBackDraftRow[]): boolean {
+  return rows.some((row) => writeBackCell(row?.fieldId) === '' || writeBackCell(row?.column) === '')
+}
+
+/**
+ * A finished write-back line names a column the last top-level read or convert step does not have.
+ * `lastColumns` null: that step is inside a branch, or its columns are not known yet.
+ */
+export function writeBackColumnMissing(rows: readonly WriteBackDraftRow[], lastColumns: readonly string[] | null): boolean {
+  if (lastColumns === null) return false
+  return rows.some((row) => {
+    const fieldId = writeBackCell(row?.fieldId)
+    const column = writeBackCell(row?.column)
+    if (fieldId === '' || column === '' || !ID.test(fieldId) || !isColumnName(column)) return false
+    return !lastColumns.includes(column)
+  })
+}

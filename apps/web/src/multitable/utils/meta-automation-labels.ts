@@ -214,6 +214,8 @@ export type AutomationLabelKey =
   | 'callConnection.rowFieldUnavailable'
   | 'callConnection.rowPreviewOnly'
   | 'callConnection.scheduleOff'
+  | 'callConnection.scheduleAndPreviewOff'
+  | 'callConnection.writeBackFieldLocked'
   | 'callConnection.rowInputOff'
   | 'callConnection.writeBackSection'
   | 'callConnection.writeBackNote'
@@ -822,6 +824,8 @@ export const AUTOMATION_LABEL_KEYS: readonly AutomationLabelKey[] = [
   'callConnection.rowFieldUnavailable',
   'callConnection.rowPreviewOnly',
   'callConnection.scheduleOff',
+  'callConnection.scheduleAndPreviewOff',
+  'callConnection.writeBackFieldLocked',
   'callConnection.rowInputOff',
   'callConnection.writeBackSection',
   'callConnection.writeBackNote',
@@ -1450,6 +1454,8 @@ const LABELS: Record<AutomationLabelKey, { en: string; zh: string }> = {
   'callConnection.rowRemove': { en: 'Remove', zh: '去掉' },
   'callConnection.rowFieldUnavailable': { en: 'Unavailable field', zh: '不可用的字段' },
   'callConnection.scheduleOff': { en: 'Scheduled reads are turned off on this deployment. The rule is saved switched off; use the preview to read.', zh: '本部署没有开启定时读取。规则会存为停用，请用预览来读取。' },
+  'callConnection.scheduleAndPreviewOff': { en: 'Step results are off on this deployment, so this rule can neither run on a schedule nor be previewed for now. Ask an administrator.', zh: '本部署没有开启步骤结果，这条规则暂时既不能定时运行，也不能预览。请联系管理员。' },
+  'callConnection.writeBackFieldLocked': { en: 'This field cannot be written', zh: '这个字段不能写' },
   'callConnection.rowPreviewOnly': { en: 'A rule like this can only be previewed. It cannot be switched on.', zh: '这样的规则只能预览，不能启用。' },
   'callConnection.rowInputOff': { en: 'The picked row stays as it was. Both switches have to be on before it can be edited, and the rule cannot be saved while they are off.', zh: '点选行先原样留着。两个开关都打开才能改，没打开时不能保存。' },
   'callConnection.writeBackSection': { en: 'After a preview, write the result to that row', zh: '预览后，把结果写回这一行' },
@@ -1459,11 +1465,11 @@ const LABELS: Record<AutomationLabelKey, { en: string; zh: string }> = {
   'callConnection.writeBackAdd': { en: 'Add a field to write', zh: '加一个要写的字段' },
   'callConnection.writeBackOff': { en: 'Writing back is turned off on this deployment. Remove these fields to save the rule.', zh: '本部署没有开启写回。去掉这些字段才能保存规则。' },
   'callConnection.continueOnError': { en: 'If this step fails, keep reading', zh: '这一步失败后，继续后面的读取' },
-  'callConnection.continueOnErrorNote': { en: 'Only the reads and conversions after it still run. Nothing is written or sent after a failure, and the run counts as failed. Steps that use this step\'s result fail too. The rule still stops when a connection is disabled, unshared or busy.', zh: '只继续后面的读取和转换。失败之后不会再写入或发送，这次运行仍算失败；用到这一步结果的步骤也会失败。连接被停用、取消共享或正忙时，规则仍会停下。' },
+  'callConnection.continueOnErrorNote': { en: 'Only the reads and conversions after it still run. Nothing is written or sent after a failure, and the run counts as failed. Steps that use this step\'s result fail too. The rule still stops when a connection is disabled, unshared or busy. After a timeout the same connection may still be busy, so a later read on it can stop the rule.', zh: '只继续后面的读取和转换。失败之后不会再写入或发送，这次运行仍算失败；用到这一步结果的步骤也会失败。连接被停用、取消共享或正忙时，规则仍会停下。超时之后，同一个连接可能还在忙，后面用它的读取可能让规则停下。' },
   'callConnection.continueOnErrorOff': { en: 'Turned off on this deployment. Clear the box to save the rule.', zh: '本部署没有开启。取消勾选才能保存规则。' },
   'conditionBranch.stepRowCount': { en: 'number of rows', zh: '行数' },
   'conditionBranch.stepOff': { en: "Conditions on a step's result are turned off on this deployment. Choose another field to save the rule.", zh: '本部署没有开启「按步骤结果判断」。换一个字段才能保存规则。' },
-  'conditionBranch.continueNote': { en: 'Only later reads and conversions in this branch will run. The rule still fails. The rule still stops when a connection is disabled, unshared or busy.', zh: '只继续本分支后面的读取和转换。规则仍算失败。连接被停用、取消共享或正忙时，规则仍会停下。' },
+  'conditionBranch.continueNote': { en: 'Only later reads and conversions in this branch will run. The rule still fails. The rule still stops when a connection is disabled, unshared or busy. After a timeout the same connection may still be busy, so a later read on it can stop the rule.', zh: '只继续本分支后面的读取和转换。规则仍算失败。连接被停用、取消共享或正忙时，规则仍会停下。超时之后，同一个连接可能还在忙，后面用它的读取可能让规则停下。' },
   'conditionBranch.stepsOff': { en: 'Reads and conversions in branches are off. Remove those steps to save.', zh: '本部署没有开启分支内的读取和转换。请先移除这些步骤。' },
   'conditionBranch.stepMissing': { en: 'This step, or its column, is not among the steps before this branch.', zh: '这个分支前面没有这一步，或者这一步没有这一列。' },
   'reshape.disabledCall': { en: 'This deployment has not enabled reading an external connection. This step stays as it was, and the rule cannot be saved.', zh: '本部署没有开启「读取外部连接」。这一步会原样显示，但不能保存。' },
@@ -2413,8 +2419,8 @@ export function callConnectionBlockText(code: string, index: number | null, isZh
         : 'only Read an external connection, and reshaping the rows that were read, can have a step name.')
     case 'preview_only':
       return zh
-        ? '这样的规则只能预览，不能启用。请先停用再保存。'
-        : 'A rule that uses a picked row can only be previewed. Switch it off before saving.'
+        ? '这样的规则只能预览，不能启用。请先关闭这里，在规则列表里停用它，再回来修改。'
+        : 'A rule like this can only be previewed. It cannot be switched on. Close this, switch it off in the rule list, then come back to change it.'
     case 'schedule_off':
       return zh
         ? '本部署没有开启定时读取，这条规则只能预览。请先停用再保存。'
@@ -2435,6 +2441,14 @@ export function callConnectionBlockText(code: string, index: number | null, isZh
       return step + (zh
         ? '点选行要有 1 到 16 个名称，每个名称用字母或下划线开头。'
         : 'the picked row needs 1 to 16 names, each starting with a letter or underscore.')
+    case 'write_back_incomplete':
+      return step + (zh
+        ? '有一行写回还没填完。请补齐，或删掉这一行。'
+        : 'A write-back row is unfinished. Complete it, or remove that row.')
+    case 'write_back_column':
+      return step + (zh
+        ? '写回用了最后一步没有的列。请重新选择写回的来源列。'
+        : 'The write-back uses a column the last step does not have. Choose the source column again.')
     case 'choose_read':
     case 'config_id':
     case 'not_object':

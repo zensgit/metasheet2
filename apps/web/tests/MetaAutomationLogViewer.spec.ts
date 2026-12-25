@@ -743,6 +743,50 @@ describe('MetaAutomationLogViewer — condition branch steps', () => {
     expect(item.textContent ?? '').not.toContain('skipped(busy)')
   })
 
+  it('zh: the same branch name twice keeps the branch id, and a unique name does not', async () => {
+    useLocale().setLocale('zh-CN')
+    const execution = conditionBranchExecution('exec-branch-dup', {
+      matched: true,
+      selectedBranchKey: 'branch_2',
+      selectedBranchLabel: '紧急',
+    })
+    const rule = {
+      actions: [{
+        type: 'condition_branch',
+        config: {
+          branches: [
+            { key: 'branch_1', label: '紧急' },
+            { key: 'branch_2', label: '紧急' },
+          ],
+        },
+      }],
+    }
+    mounted = mount({
+      visible: true,
+      sheetId: 's',
+      ruleId: 'rule-1',
+      client: makeMockClient({ logs: [execution] }),
+      rule,
+    })
+    await flushPromises()
+    const item = await expandLog(mounted.container, 'exec-branch-dup')
+    expect(item.querySelector('[data-field="step-reason"]')?.textContent).toBe('走分支「紧急（branch_2）」。')
+
+    expect(conditionBranchStepView({
+      matched: true,
+      selectedBranchKey: 'branch_2',
+      selectedBranchLabel: '紧急',
+    }, true, [
+      { key: 'branch_1', label: '普通' },
+      { key: 'branch_2', label: '紧急' },
+    ]).summary).toBe('走分支「紧急」。')
+    expect(conditionBranchStepView({
+      matched: true,
+      selectedBranchKey: 'few',
+      selectedBranchLabel: '少量',
+    }, true).summary).toBe('走分支「少量」。')
+  })
+
   it('masks an address typed as a branch label', () => {
     const { summary } = conditionBranchStepView({ matched: true, selectedBranchKey: 'few', selectedBranchLabel: 'someone@example.com' }, false)
     expect(summary).toContain('Took branch')

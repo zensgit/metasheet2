@@ -468,9 +468,11 @@ async function onSqlPrimary(): Promise<void> {
       if (isNameConflict(error)) {
         failNameConflict()
       } else {
-        const stage = connectError(error)?.stage
-        if (stage === 'create') fail('连接测试已通过，但创建数据源失败。', 'The connection test passed, but creating the data source failed.')
-        else fail('连接测试未通过，尚未保存。', 'The connection test did not pass. Nothing was saved.')
+        const failure = connectError(error)
+        if (failure?.stage === 'create') fail('连接测试已通过，但创建数据源失败。', 'The connection test passed, but creating the data source failed.')
+        else if (failure?.draftFailure === 'forbidden') fail('你没有新建数据库连接的权限，尚未保存。请联系管理员。', 'You do not have permission to create a database connection. Nothing was saved. Ask an administrator.')
+        else if (failure?.draftFailure === 'unavailable') fail('服务暂时没有响应，尚未保存。请稍后再试。', 'The service did not respond. Nothing was saved. Try again later.')
+        else fail('连接测试未通过，尚未保存。请检查地址、端口、账号和密码。', 'The connection test did not pass. Nothing was saved. Check the address, port, account and password.')
       }
     } finally {
       if (started === session) busy.value = false

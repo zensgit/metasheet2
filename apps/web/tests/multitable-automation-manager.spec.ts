@@ -64,9 +64,14 @@ function mockClient(
     patchGate?: Promise<void>
     /** 客户反馈 2026-10-21 item 1 (review round 1): the rule's run log. */
     logs?: Array<Record<string, unknown>>
+    /** Holds the create request open so a second save can be attempted while the first is in flight. */
+    createGate?: Promise<void>
+    /** The first create answers 500; a later one succeeds. */
+    failCreateOnce?: boolean
   } = {},
 ) {
   let patchAttempted = false
+  let createAttempts = 0
   const ok = (body: unknown) => new Response(JSON.stringify({ data: body }), { status: 200, headers: { 'Content-Type': 'application/json' } })
   const apiError = (message: string) => new Response(
     JSON.stringify({ error: { code: 'INTERNAL_ERROR', message } }),
@@ -187,6 +192,9 @@ function mockClient(
     }
     if (method === 'POST' && url.includes('/automations')) {
       const body = JSON.parse(init?.body as string)
+      if (options.createGate) await options.createGate
+      createAttempts += 1
+      if (options.failCreateOnce && createAttempts === 1) return apiError('save failed')
       return ok({
         rule: {
           id: 'rule_new',
@@ -593,6 +601,91 @@ describe('MetaAutomationManager', () => {
     await flushPromises()
 
     expect(container.querySelector('.meta-automation__error')?.textContent).toBe('加载自动化规则失败')
+  })
+
+  it('scrolls a load error into view, and still shows it when the page cannot scroll', async () => {
+    useLocale().setLocale('zh-CN')
+    const scroll = vi.fn()
+    const proto = HTMLElement.prototype as { scrollIntoView?: unknown }
+    const previous = Object.getOwnPropertyDescriptor(proto, 'scrollIntoView')
+    Object.defineProperty(proto, 'scrollIntoView', { configurable: true, value: scroll })
+    const failingClient = {
+      listDingTalkGroups: vi.fn(async () => []),
+      listAutomationRules: vi.fn(async () => { throw {} }),
+    } as unknown as MultitableApiClient
+    try {
+      const shown = mount({ visible: true, sheetId: 'sheet_1', fields, views, client: failingClient })
+      await flushPromises()
+      const error = shown.container.querySelector('[data-field="managerError"]')
+      expect(error?.textContent).toBe('加载自动化规则失败')
+      expect(scroll).toHaveBeenCalledWith({ block: 'nearest' })
+      expect(scroll.mock.instances[0]).toBe(error)
+      shown.app.unmount()
+      shown.container.remove()
+
+      delete proto.scrollIntoView
+      const plain = mount({ visible: true, sheetId: 'sheet_1', fields, views, client: failingClient })
+      await flushPromises()
+      expect(plain.container.querySelector('[data-field="managerError"]')?.textContent).toBe('加载自动化规则失败')
+      plain.app.unmount()
+      plain.container.remove()
+    } finally {
+      if (previous) Object.defineProperty(proto, 'scrollIntoView', previous)
+      else delete proto.scrollIntoView
+    }
+  })
+
+  it('ignores a second save while the first is still saving, and can save again after a failure', async () => {
+    useLocale().setLocale('zh-CN')
+    let releaseCreate!: () => void
+    const createGate = new Promise<void>((resolve) => { releaseCreate = resolve })
+    const pending = mockClient([], { createGate })
+    const first = mount({ visible: true, sheetId: 'sheet_1', fields, views, client: pending.client })
+    await flushPromises()
+    ;(first.container.querySelector('[data-automation-new-rule="advanced"]') as HTMLButtonElement).click()
+    await flushPromises()
+    const nameInput = first.container.querySelector('[data-field="name"]') as HTMLInputElement
+    nameInput.value = '连点保存'
+    nameInput.dispatchEvent(new Event('input'))
+    await flushPromises()
+    const saveBtn = first.container.querySelector('[data-action="save"]') as HTMLButtonElement
+    expect(saveBtn.disabled).toBe(false)
+    saveBtn.click()
+    saveBtn.click()
+    await flushPromises()
+    const posts = () => pending.fetchFn.mock.calls.filter((call) => (call[1] as RequestInit | undefined)?.method === 'POST' && String(call[0]).includes('/automations') && !String(call[0]).includes('/test'))
+    expect(posts()).toHaveLength(1)
+    expect(saveBtn.disabled).toBe(true)
+    expect(saveBtn.textContent).toContain('正在保存')
+    releaseCreate()
+    await flushPromises()
+    expect(posts()).toHaveLength(1)
+    expect(first.container.querySelector('.meta-rule-editor')).toBeNull()
+    first.app.unmount()
+    first.container.remove()
+
+    const failed = mockClient([], { failCreateOnce: true })
+    const second = mount({ visible: true, sheetId: 'sheet_1', fields, views, client: failed.client })
+    await flushPromises()
+    ;(second.container.querySelector('[data-automation-new-rule="advanced"]') as HTMLButtonElement).click()
+    await flushPromises()
+    const retryName = second.container.querySelector('[data-field="name"]') as HTMLInputElement
+    retryName.value = '失败后再存'
+    retryName.dispatchEvent(new Event('input'))
+    await flushPromises()
+    const retryBtn = second.container.querySelector('[data-action="save"]') as HTMLButtonElement
+    retryBtn.click()
+    await flushPromises()
+    expect(second.container.querySelector('.meta-rule-editor')).not.toBeNull()
+    expect(retryBtn.disabled).toBe(false)
+    expect(retryBtn.textContent).not.toContain('正在保存')
+    retryBtn.click()
+    await flushPromises()
+    const retryPosts = failed.fetchFn.mock.calls.filter((call) => (call[1] as RequestInit | undefined)?.method === 'POST' && String(call[0]).includes('/automations') && !String(call[0]).includes('/test'))
+    expect(retryPosts).toHaveLength(2)
+    expect(second.container.querySelector('.meta-rule-editor')).toBeNull()
+    second.app.unmount()
+    second.container.remove()
   })
 
   it('describes V1 multi-action DingTalk group rules in the list', async () => {

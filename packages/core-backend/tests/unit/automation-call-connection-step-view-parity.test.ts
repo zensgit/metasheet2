@@ -20,9 +20,14 @@ describe('call_connection step sentences', () => {
   })
 
   it('name every error class of the call itself', () => {
-    const sources = ['src/core/connection-call-port.ts', '../../plugins/plugin-integration-core/lib/connection-call-service.cjs']
-      .map((file) => readFileSync(resolve(__dirname, '../..', file), 'utf8')).join()
-    expect(Object.keys(CALL_CONNECTION_ERROR_CLASS_LABELS).sort()).toEqual([...new Set(sources.match(/(?<=')CONNECTION_CALL_[A-Z_]+(?=')/g))].sort())
+    const read = (file: string) => readFileSync(resolve(__dirname, '../..', file), 'utf8')
+    const sources = ['src/core/connection-call-port.ts', '../../plugins/plugin-integration-core/lib/connection-call-service.cjs'].map(read).join()
+    // The failures of the read below it that a person can act on. A renamed code would silently show as a bare code.
+    const readFailures = ['READ_SOURCE_PROBE_AUTH_FAILED', 'READ_SOURCE_PROBE_NETWORK_FAILED', 'READ_SOURCE_PROBE_SHAPE_MISMATCH']
+    const readCodes = read('../../plugins/plugin-integration-core/lib/read-source-probe-contract.cjs')
+    for (const code of readFailures) expect(readCodes).toContain(`'${code}'`)
+    expect(Object.keys(CALL_CONNECTION_ERROR_CLASS_LABELS).sort())
+      .toEqual([...new Set(sources.match(/(?<=')CONNECTION_CALL_[A-Z_]+(?=')/g)), ...readFailures].sort())
   })
 })
 
