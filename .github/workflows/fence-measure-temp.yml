@@ -1,0 +1,53 @@
+name: Measure the permission schema profile (temporary)
+on:
+  push:
+    branches: [ci/fence-measure-docker-20261225]
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ['postgres:15-alpine', 'postgres:16-alpine', 'postgres:17-alpine', 'postgres:15', 'postgres:16', 'postgres:17']
+    services:
+      postgres:
+        image: ${{ matrix.image }}
+        env:
+          POSTGRES_USER: metasheet
+          POSTGRES_PASSWORD: synthetic
+          POSTGRES_DB: metasheet
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U metasheet -d metasheet" --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      DATABASE_URL: postgresql://metasheet:synthetic@127.0.0.1:5432/metasheet
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20.x
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.16.1
+          run_install: false
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @metasheet/core-backend migrate > migrate.log 2>&1 || { tail -30 migrate.log; exit 1; }
+      - name: Measure
+        run: |
+          cd packages/core-backend
+          cat > measure.ts <<'TS'
+          import { Pool } from 'pg'
+          import { inspectAuthorizationOperationSchema, isSupportedAuthorizationOperationSchema } from './src/admin/authorization-operation-fence'
+          async function main() {
+            const pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 1 }), c = await pool.connect()
+            const v = (await c.query("SELECT current_setting('server_version') v, d.datcollate, d.datctype, to_jsonb(d)->>'datlocprovider' p, to_jsonb(d)->>'datcollversion' cv FROM pg_database d WHERE datname=current_database()")).rows[0]
+            await c.query("SELECT pg_catalog.set_config('search_path','pg_catalog,public,pg_temp',false)")
+            const r = await inspectAuthorizationOperationSchema((sql, params) => c.query(sql, params as unknown[]))
+            console.log('MEASURED', JSON.stringify({ ...v, ordinary: r.ordinary, d21Ready: r.d21Ready, base: r.baseDigest, supported: isSupportedAuthorizationOperationSchema(r) }))
+            c.release(); await pool.end()
+          }
+          void main()
+          TS
+          ../../node_modules/.bin/tsx measure.ts || ./node_modules/.bin/tsx measure.ts
