@@ -605,6 +605,7 @@ import { useAuth } from '../../../composables/useAuth'
 import { useLocale } from '../../../composables/useLocale'
 import { useStockPrepSessionGuard } from '../../../composables/useStockPrepSessionGuard'
 import EmptyState from '../../status/EmptyState.vue'
+import { readStockPrepBrowserScope } from '../../../utils/stockPrepBrowserScope'
 import StockPreparationProjectSummary from './StockPreparationProjectSummary.vue'
 import type { IntegrationScope } from '../../../services/integration/workbench'
 import type { StockPreparationOperatorDirectory } from '../../../services/integration/stockPreparation/confirmationQueue'
@@ -1661,15 +1662,16 @@ function triggerExportDownload(blob: Blob, filename: string): void {
 }
 
 async function exportCard(projectNo: string): Promise<void> {
-  const session = readAuthSessionSignature()
-  const { tenantId, workspaceId } = props.scope
-  const sameUser = () => readAuthSessionSignature() === session
-    && props.scope.tenantId === tenantId && props.scope.workspaceId === workspaceId
+  const signature = () => JSON.stringify([readAuthSessionSignature(), readStockPrepBrowserScope(), props.scope])
+  const requested = signature()
+  const sameSession = () => signature() === requested
   exportNotice.value = null
   exportingProjectNo.value = projectNo
   try {
-    const result = await exportStockPreparationPrepLines({ ...props.scope, projectNo })
-    if (!sameUser()) return
+    const result = await exportStockPreparationPrepLines({ ...props.scope, projectNo }, () => {
+      if (!sameSession()) throw new Error('session changed')
+    })
+    if (!sameSession()) return
     triggerExportDownload(result.blob, result.filename)
     // The SAME sentence the workspace's own export uses for an empty result. A file that downloads
     // with nothing but headers, silently, is how somebody sends an empty sheet on to the next person.
@@ -1682,7 +1684,7 @@ async function exportCard(projectNo: string): Promise<void> {
       }
     }
   } catch (error) {
-    if (!sameUser()) return
+    if (!sameSession()) return
     // THE TENANT WALL gets its own words: the bound 备料主表 is not provably this factory's, and
     // 「稍后再点一次」 would send the operator round in circles on a refusal no retry can change.
     const wall = stockPrepExportTenantWallPlain((error as { code?: unknown } | null)?.code)

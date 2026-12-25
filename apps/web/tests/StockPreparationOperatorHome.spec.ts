@@ -845,12 +845,22 @@ describe('首页项目的表格入口和设置', () => {
   })
 
   it.each([
-    ['什么都没变', 1], ['已离开列表', 1], ['换了账号', 0], ['换了工作区', 0],
+    ['什么都没变', 1], ['已离开列表', 1], ['换了账号', 0], ['换了工作区', 0], ['在别的标签页换了工作区', 0],
   ] as const)('「导出预览」里点「导出 Excel」后，文件返回时%s：下载 %i 个文件', async (change, files) => {
     let answer!: () => void
     h.apiFetch.mockReset()
-    h.apiFetch.mockImplementation(() => new Promise<Response>(resolve => {
-      answer = () => resolve(new Response(new Blob(['synthetic']), { status: 200 }))
+    let refused = false
+    h.apiFetch.mockImplementation((_path: string, options?: { assertSession?: (headers: Headers) => void }) => new Promise<Response>((resolve, reject) => {
+      // The real call asks once more before it reads the answer, so that a late 401 cannot sign out the next person.
+      answer = () => {
+        try {
+          options!.assertSession!(new Headers())
+          resolve(new Response(new Blob(['synthetic']), { status: 200 }))
+        } catch (error) {
+          refused = true
+          reject(error)
+        }
+      }
     }))
     const saved = { create: URL.createObjectURL, revoke: URL.revokeObjectURL }
     URL.createObjectURL = vi.fn(() => 'blob:synthetic')
@@ -875,11 +885,16 @@ describe('首页项目的表格入口和设置', () => {
       if (change === '已离开列表') unmount()
       if (change === '换了账号') localStorage.setItem('auth_token', 'synthetic-second-session')
       if (change === '换了工作区') options.scope = { ...SCOPE, workspaceId: 'another-workspace' }
+      if (change === '在别的标签页换了工作区') localStorage.setItem('workspaceId', 'another-workspace')
+      await nextTick()
       answer()
       for (let turn = 0; turn < 5; turn++) await new Promise(resolve => setTimeout(resolve, 0))
       expect(download).toHaveBeenCalledTimes(files)
+      expect(refused).toBe(files === 0)
+      expect(root.textContent).not.toContain('文件没有下载成功')
     } finally {
       if (change === '换了账号') localStorage.removeItem('auth_token')
+      if (change === '在别的标签页换了工作区') localStorage.removeItem('workspaceId')
       if (change !== '已离开列表') unmount()
       download.mockRestore()
       URL.createObjectURL = saved.create
