@@ -60,8 +60,10 @@ import { readPrivatePage } from './privateRead'
 import { buildQueryString, type IntegrationApiEnvelope, type IntegrationScope } from '../workbench'
 import {
   clampErrorCode,
+  type StockPreparationKeptDuplicates,
   type StockPreparationProjectSyncHooks,
   type StockPreparationProjectSyncReport,
+  type StockPreparationWriteAnswer,
 } from './projectSync'
 import type { StockPrepPullBatchPreview } from './pullBatch'
 
@@ -973,7 +975,8 @@ export type StockPrepProjectTargetConfirmRequest =
   | { kind: 'recreate_shared' }
   | { kind: 'repull'; rowCount: number | null; activeRowCount: number | null; rowCountBounded: boolean | null }
   // 批次标识 BI-3 (P-4): the dry run's pull-batch preview, for the write prompt's one batch line (`null` / absent: none).
-  | { kind: 'write'; planned: NonNullable<StockPreparationProjectSyncReport['planned']>; pullBatch?: StockPrepPullBatchPreview | null }
+  // `keptDuplicates` only when the plan writes 「几条都留着」 groups: the prompt has to say these two numbers.
+  | { kind: 'write'; planned: NonNullable<StockPreparationProjectSyncReport['planned']>; pullBatch?: StockPrepPullBatchPreview | null; keptDuplicates?: StockPreparationKeptDuplicates }
 
 export type StockPrepProjectPullOutcome =
   /** The four-step run happened. `mode` says on which path; `after` is the re-read sheet (counts). */
@@ -1004,8 +1007,8 @@ export interface StockPrepProjectPullDeps {
   targetApi: StockPreparationProjectTargetApi | null
   /** The existing four-step run, with the S2 hook threaded in. */
   runSync: (hooks: StockPreparationProjectSyncHooks) => Promise<StockPreparationProjectSyncReport>
-  /** Ask the operator. Anything but `true` is a no. */
-  confirm: (request: StockPrepProjectTargetConfirmRequest) => Promise<boolean>
+  /** Ask the operator. Anything but `true` is a no; a write with kept duplicates: `StockPreparationWriteAnswer`. */
+  confirm: (request: StockPrepProjectTargetConfirmRequest) => Promise<StockPreparationWriteAnswer>
   /** May this caller pull (and so create)? The PULL-tier mirror; the server re-checks. */
   canPull: boolean
   onCheckingSource?: () => void
@@ -1093,7 +1096,7 @@ export async function runStockPreparationProjectPull(
       return unavailable(error)
     }
     if (deps.isCurrent?.() === false) return unavailable()
-    const report = await deps.runSync({ confirmWrite: (planned, ctx) => deps.confirm({ kind: 'write', planned, pullBatch: ctx?.pullBatch }) })
+    const report = await deps.runSync({ confirmWrite: (planned, ctx) => deps.confirm({ kind: 'write', planned, ...ctx }) })
     if (report.imported || report.verdict === 'already_up_to_date') deps.sharedRetry?.remember(null)
     return { kind: 'synced', mode: 'shared_recreated', createdSheet: false, report, after: null }
   }
@@ -1126,7 +1129,7 @@ export async function runStockPreparationProjectPull(
       deps.onSourceChecked?.()
     }
     if (deps.isCurrent?.() === false) return { kind: 'probe_failed', status: 0, code: null }
-    const report = await deps.runSync({ projectSheet: true, confirmWrite: (planned, ctx) => deps.confirm({ kind: 'write', planned, pullBatch: ctx?.pullBatch ?? null }) })
+    const report = await deps.runSync({ projectSheet: true, confirmWrite: (planned, ctx) => deps.confirm({ kind: 'write', planned, pullBatch: null, ...ctx }) })
     return { kind: 'synced', mode: 'created', createdSheet, report, after: await rereadCounts(api, projectNo) }
   }
 

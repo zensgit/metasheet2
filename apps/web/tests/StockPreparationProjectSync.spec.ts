@@ -45,6 +45,7 @@ import {
   classifyWriteLockFailure,
   clampErrorCode,
   createStockPreparationProjectSyncApi,
+  keptDuplicatesOf,
   plannedCountsOf,
   runStockPreparationProjectSync,
   sourceContentDigestOf,
@@ -53,6 +54,7 @@ import {
   writtenCountsOf,
   type StockPreparationProjectSyncApi,
   type StockPreparationProjectSyncReport,
+  type StockPreparationWriteAnswer,
 } from '../src/services/integration/stockPreparation/projectSync'
 import { STOCK_PREP_SYNC_REASON_PLAIN, STOCK_PREP_SYNC_VERDICT_PLAIN, stockPrepErrorPlain } from '../src/services/integration/stockPreparation/plainLanguage'
 
@@ -1804,5 +1806,172 @@ describe('批次标识 BI-3 — the run carries the pull-batch answers', () => {
     const result = await createStockPreparationProjectSyncApi({ tenantId: 'syn-tenant' }).dryRun(PROJECT_NO, { wait: async () => {} })
     expect(result.pullBatch).toEqual({ preview: true, wouldStamp: false, reason: 'installing' })
     wireFetch.mockReset()
+  })
+})
+
+// =============================================================================================
+// KEPT DUPLICATES — 「几条都留着」 is written only on the operator's yes to its own numbers.
+//
+//   K-1 a yes that names the shown groups and rows → the request carries `acceptDuplicateResolution: true`
+//   K-2 a no → nothing is sent
+//   K-3 no hook / a yes that does not name the numbers / numbers that do not add up → nothing is sent, and it says why
+//   K-4 no kept duplicates → the request body is byte for byte what it was
+//   K-5 the server's own refusal has its own sentence; an archive refusal after the write says the data is in
+//
+// The two bodies below are the ones the plugin suite posts to the real route
+// (plugins/plugin-integration-core/__tests__/stock-preparation-mvp-persist-duplicate-hold-gate.test.cjs, D4).
+// =============================================================================================
+
+describe('KEPT DUPLICATES — written only when the operator has seen how many', () => {
+  const PLAIN_BODY = '{"parameters":{"projectNo":"P-001"},"confirm":{"dryRunToken":"TOKEN"}}'
+  const ACCEPTED_BODY = '{"parameters":{"projectNo":"P-001"},"confirm":{"dryRunToken":"TOKEN","acceptDuplicateResolution":true}}'
+  const POLICY = { fingerprint: 'sha16:0123456789abcdef', policy: 'keep_multiple_rows', scope: 'table_scope', rowCount: 2 }
+  const stanza = (overrides: Record<string, unknown> = {}): Record<string, unknown> => ({
+    conflictType: 'duplicate_expanded_key', resolvedPolicy: 'keep_multiple_rows',
+    resolvedGroupCount: 2, resolvedRowCount: 5, heldGroupCount: 0, heldRowCount: 0,
+    resolvedPolicies: [POLICY, { ...POLICY, fingerprint: 'sha16:fedcba9876543210', rowCount: 3 }],
+    ...overrides,
+  })
+  const keptPlan = (resolution: unknown = stanza()) => plan({
+    dryRunToken: 'TOKEN', evidence: { plan: { existingRows: 0, duplicateExpandedKeyResolution: resolution } },
+  })
+  const seen: StockPreparationWriteAnswer = { confirmed: true, keptDuplicates: { groupCount: 2, rowCount: 5 } }
+
+  /** The real wire client for ③ and ④; ① is the given plan. `bodies` are the raw apply bodies sent. */
+  function wired(thePlan: unknown, options: { refuse?: string; archiveRefuse?: string } = {}) {
+    const bodies: string[] = []
+    const answer = (data: unknown) => new Response(JSON.stringify({ ok: true, data }), { status: 200 })
+    const refuse = (code: string) => new Response(JSON.stringify({ ok: false, error: { code } }), { status: 409 })
+    wireFetch.mockReset()
+    wireFetch.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (String(url).includes('/mvp-persist')) return options.archiveRefuse ? refuse(options.archiveRefuse) : answer(archived())
+      if (!/\/apply(\?|$)/.test(String(url))) throw new Error(`unrouted ${url}`)
+      bodies.push(String(init?.body))
+      return options.refuse ? refuse(options.refuse) : answer(applied())
+    })
+    return { bodies, api: { ...createStockPreparationProjectSyncApi({}), dryRun: vi.fn().mockResolvedValue(thePlan) } as StockPreparationProjectSyncApi }
+  }
+
+  function expectNothingSent(report: StockPreparationProjectSyncReport, bodies: string[], status: 'skip' | 'fail', reason: string): void {
+    expect(bodies).toEqual([])
+    expect(wireFetch).not.toHaveBeenCalled()
+    expect(stepOf(report, 'apply')).toMatchObject({ status, reason })
+    expect(stepOf(report, 'archive')).toMatchObject({ status: 'skip', reason: 'BATCH_ARCHIVE_NOT_ATTEMPTED' })
+    expect(report.imported).toBe(false)
+    const plain = STOCK_PREP_SYNC_REASON_PLAIN[reason]
+    expect(plain.zh).toContain('没')
+    expect(plain.zh).toContain('写入')
+    expect((plain.zhNext ?? '').length * (plain.en ?? '').length * (plain.enNext ?? '').length).toBeGreaterThan(0)
+  }
+
+  it('K-1: the hook gets the groups and rows, and a yes naming them sends the acknowledgement', async () => {
+    const confirmWrite = vi.fn().mockResolvedValue(seen)
+    const { api, bodies } = wired(keptPlan())
+    const report = await runStockPreparationProjectSync(api, 'P-001', undefined, { confirmWrite })
+    expect(confirmWrite.mock.calls).toEqual([[plannedCountsOf(keptPlan().counts as Record<string, number>), { pullBatch: null, keptDuplicates: { groupCount: 2, rowCount: 5 } }]])
+    expect(bodies).toEqual([ACCEPTED_BODY])
+    expect(report.verdict).toBe('imported')
+  })
+
+  it.each([false, undefined, null])('K-2: a no (%s) sends nothing', async (answer) => {
+    const { api, bodies } = wired(keptPlan())
+    const report = await runStockPreparationProjectSync(api, 'P-001', undefined, { confirmWrite: () => answer as never })
+    expectNothingSent(report, bodies, 'skip', 'WRITE_KEPT_DUPLICATES_DECLINED')
+    expect(stepOf(report, 'apply').detail).toEqual({ keptGroups: 2, keptRows: 5 })
+    expect(report.verdict).toBe('not_written')
+    expect(report.pass).toBe(true)
+  })
+
+  it('K-3: without a hook nothing is sent, and the reason says the note was not shown', async () => {
+    const { api, bodies } = wired(keptPlan())
+    const report = await runStockPreparationProjectSync(api, 'P-001')
+    expectNothingSent(report, bodies, 'fail', 'WRITE_KEPT_DUPLICATES_NOT_SHOWN')
+    expect(report.verdict).toBe('blocked')
+  })
+
+  it.each([
+    ['a bare yes', true],
+    ['another group count', { confirmed: true, keptDuplicates: { groupCount: 1, rowCount: 5 } }],
+    ['another row count', { confirmed: true, keptDuplicates: { groupCount: 2, rowCount: 4 } }],
+    ['no numbers', { confirmed: true }],
+    ['numbers without a yes', { keptDuplicates: { groupCount: 2, rowCount: 5 } }],
+  ])('K-3: %s is not consent to the kept rows', async (_label, answer) => {
+    const { api, bodies } = wired(keptPlan())
+    const report = await runStockPreparationProjectSync(api, 'P-001', undefined, { confirmWrite: () => answer as never })
+    expectNothingSent(report, bodies, 'fail', 'WRITE_KEPT_DUPLICATES_NOT_SHOWN')
+  })
+
+  it.each([
+    ['no group count', stanza({ resolvedGroupCount: undefined })],
+    ['no row count', stanza({ resolvedRowCount: undefined })],
+    ['a text count', stanza({ resolvedGroupCount: '2' })],
+    ['a fraction', stanza({ resolvedRowCount: 4.5 })],
+    ['a negative count', stanza({ resolvedGroupCount: -1 })],
+    ['fewer than two rows per group', stanza({ resolvedRowCount: 3 })],
+    ['a list that disagrees', stanza({ resolvedPolicies: [POLICY] })],
+    ['a list that is not one', stanza({ resolvedPolicies: 2 })],
+    ['zero groups but rows', stanza({ resolvedGroupCount: 0, resolvedPolicies: [] })],
+    ['zero groups but a listed one', stanza({ resolvedGroupCount: 0, resolvedRowCount: 0 })],
+    ['not an object', 2],
+    ['an array', []],
+  ])('K-3: numbers that cannot be trusted (%s) are not shown to anyone and nothing is sent', async (_label, resolution) => {
+    const confirmWrite = vi.fn().mockResolvedValue(true)
+    const { api, bodies } = wired(keptPlan(resolution))
+    const report = await runStockPreparationProjectSync(api, 'P-001', undefined, { confirmWrite })
+    expect(confirmWrite).not.toHaveBeenCalled()
+    expectNothingSent(report, bodies, 'fail', 'WRITE_KEPT_DUPLICATES_UNREADABLE')
+  })
+
+  it.each([
+    ['no evidence', undefined],
+    ['no plan evidence', {}],
+    ['no summary', { plan: { existingRows: 0 } }],
+    ['nothing kept', { plan: { duplicateExpandedKeyResolution: stanza({ resolvedGroupCount: 0, resolvedRowCount: 0, resolvedPolicies: undefined }) } }],
+  ])('K-4: with %s the body is byte for byte the old one, with and without a hook', async (_label, evidence) => {
+    expect(keptDuplicatesOf({ evidence } as never)).toEqual({ state: 'none' })
+    const { api, bodies } = wired(plan({ dryRunToken: 'TOKEN', evidence }))
+    const confirmWrite = vi.fn().mockResolvedValue(true)
+    expect((await runStockPreparationProjectSync(api, 'P-001')).verdict).toBe('imported')
+    expect((await runStockPreparationProjectSync(api, 'P-001', undefined, { confirmWrite })).verdict).toBe('imported')
+    expect(bodies).toEqual([PLAIN_BODY, PLAIN_BODY])
+    expect(confirmWrite.mock.calls[0][1]).toEqual({ pullBatch: null })
+    expect('keptDuplicates' in confirmWrite.mock.calls[0][1]).toBe(false)
+  })
+
+  it('K-4: a held plan still never reaches the write, whatever else it holds', async () => {
+    const { api, bodies } = wired({ ...keptPlan(), status: 'manual_confirm_required', counts: { manual_confirm: 1 } })
+    const confirmWrite = vi.fn().mockResolvedValue(seen)
+    const report = await runStockPreparationProjectSync({ ...api, reconcile: vi.fn().mockResolvedValue({ counts: { pending: 1 } }) }, 'P-001', undefined, { confirmWrite })
+    expect(bodies).toEqual([])
+    expect(confirmWrite).not.toHaveBeenCalled()
+    expect(report.verdict).toBe('held')
+  })
+
+  it('K-5: the server asking for the acknowledgement has its own sentence, not 「可以再点一次同步」', async () => {
+    const { api } = wired(plan({ dryRunToken: 'TOKEN' }), { refuse: 'TABLE_ACTION_DUPLICATE_RESOLUTION_REVIEW_REQUIRED' })
+    const report = await runStockPreparationProjectSync(api, 'P-001')
+    expect(stepOf(report, 'apply')).toMatchObject({
+      status: 'fail', reason: 'WRITE_KEPT_DUPLICATES_REVIEW_REQUIRED',
+      detail: { status: 409, code: 'TABLE_ACTION_DUPLICATE_RESOLUTION_REVIEW_REQUIRED' },
+    })
+    expect(report.verdict).toBe('blocked')
+    const plain = STOCK_PREP_SYNC_REASON_PLAIN.WRITE_KEPT_DUPLICATES_REVIEW_REQUIRED
+    expect(plain.zh).toContain('没有先请您确认')
+    expect(plain.zhNext).toContain('有几组、几行')
+    expect(plain.zhNext).not.toBe(STOCK_PREP_SYNC_REASON_PLAIN.WRITE_FAILED.zhNext)
+  })
+
+  it('K-5: written, then the archive refuses 409: imported, and the sentence says the data is in and only the copy is missing', async () => {
+    const code = 'STOCK_PREPARATION_MVP_SOURCE_EXPANSION_NOT_READY'
+    const { api } = wired(keptPlan(), { archiveRefuse: code })
+    const report = await runStockPreparationProjectSync(api, 'P-001', undefined, { confirmWrite: () => seen })
+    expect(report).toMatchObject({ imported: true, verdict: 'imported' })
+    expect(stepOf(report, 'archive')).toMatchObject({ status: 'fail', reason: 'BATCH_ARCHIVE_KEPT_DUPLICATES', detail: { status: 409, code } })
+    const plain = STOCK_PREP_SYNC_REASON_PLAIN.BATCH_ARCHIVE_KEPT_DUPLICATES
+    expect(plain.zh).toMatch(/^数据已经写进去了,只是这次没有存档/)
+    expect(plain.zhNext).toContain('不用为这个再同步')
+    // The same refusal without kept duplicates keeps its own sentence.
+    const other = wired(plan({ dryRunToken: 'TOKEN' }), { archiveRefuse: code })
+    expect(stepOf(await runStockPreparationProjectSync(other.api, 'P-001'), 'archive').reason).toBe('BATCH_ARCHIVE_PLAN_NOT_READY')
   })
 })

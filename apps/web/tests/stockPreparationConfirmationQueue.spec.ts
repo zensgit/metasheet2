@@ -1135,7 +1135,7 @@ describe('确认队列 says what it is for, what happens otherwise, and where th
     await mount(OPERATOR)
     await show()
     expect(text('stock-prep-confirmation-counts')).toContain('等您处理: 0')
-    expect(text('stock-prep-confirmation-settled')).toBe('没有等您定的行了。选了「几条都留着」的，目前再同步也写不进去，请联系管理员。')
+    expect(text('stock-prep-confirmation-settled')).toBe('没有等您定的行了。选了「几条都留着」的，由拉取人员再同步一次，看过要写几行并确认后写进项目表；项目里有一条选了别的办法，就都先不写。')
     expect(q('stock-prep-confirmation-empty-resync')).toBeNull()
 
     const settled = async (permissions: string[], ...rows: Record<string, unknown>[]): Promise<string> => {
@@ -1148,7 +1148,7 @@ describe('确认队列 says what it is for, what happens otherwise, and where th
     for (const action of ['accept_current', 'manual_hold']) {
       const held = await settled(PULLER, row('d2', 'confirmed', 'keep_multiple_rows'), row('d3', 'confirmed', action))
       expect(held, action).toContain('有 1 条选了先不采用新数据，整个项目的新数据都先不写入，要等源系统的数据改了再同步。')
-      expect(held, action).toContain('选了「几条都留着」的，目前再同步也写不进去，请联系管理员。')
+      expect(held, action).toContain('选了「几条都留着」的，由拉取人员再同步一次，看过要写几行并确认后写进项目表；项目里有一条选了别的办法，就都先不写。')
       expect(await settled(OPERATOR, row('d3', 'confirmed', action)), action).toContain('再请拉取人员同步')
     }
     // Only outdated rows: nothing was decided, so the ordinary sync is not talked down.
@@ -1215,7 +1215,7 @@ describe('确认队列 says what it is for, what happens otherwise, and where th
     expect(q('stock-prep-confirmation-empty-resync')).not.toBeNull()
     // The decided row is off screen, so the button may not be the main way out.
     expect(q('stock-prep-confirmation-empty-resync')!.className).not.toContain('--solid')
-    expect(text('stock-prep-confirmation-empty-next')).toContain('目前再同步也写不进去，请联系管理员。改回「全部」')
+    expect(text('stock-prep-confirmation-empty-next')).toContain('就都先不写。改回「全部」')
   })
 
   it('a filter keeps the reason when the project number is unknown', async () => {
@@ -1252,7 +1252,7 @@ describe('确认队列 says what it is for, what happens otherwise, and where th
       await nextTick()
       expect(text('stock-prep-confirmation-action-effect'), action)
         .toBe(action === 'keep_multiple_rows'
-          ? '目前再同步也写不进项目表，请联系管理员。保存后不能改。'
+          ? '全部定完后再同步，拉取人员看过要写几行并确认，才会写进项目表。项目里有一条选了别的办法，就都先不写。保存后不能改。'
           : '整个项目的新数据都先不写入，要等源系统的数据改了再同步。保存后不能改。')
       expect(text('stock-prep-confirmation-form'), action).not.toContain('不影响别人')
     }
@@ -1338,7 +1338,7 @@ describe('确认队列 says what it is for, what happens otherwise, and where th
     expect(notes.open).toBe(false)
     expect(notes.contains(q('stock-prep-confirmation-scope'))).toBe(true)
     expect(text('stock-prep-confirmation-scope')).toContain('列表本身不显示具体内容')
-    expect(text('stock-prep-confirmation-notes-outcome')).toContain('目前再同步也写不进去，要请管理员处理')
+    expect(text('stock-prep-confirmation-notes-outcome')).toContain('再同步时，拉取人员看过要写几行并确认后才写')
     expect(text('stock-prep-confirmation-notes-outcome')).toContain('整个项目的新数据都先不写入')
     expect(notes.textContent).toContain('走后台拉取的项目，拿不准的行不会出现在这里')
   })

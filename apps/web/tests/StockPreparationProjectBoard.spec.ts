@@ -3398,12 +3398,12 @@ describe('项目备料页 — the operator project board', () => {
     ).toBeNull()
     expect(root.querySelector('[data-testid="stock-prep-project-board-confirm-progress"]')?.textContent).toContain('已处理 2 / 共 2')
     // §4.2 rule 4 — what follows the last decision. The design calls this the step lost most often, and
-    // on the in-place path it could never fire at all before this. It offers no button: after none of
-    // the three choices does a plain sync write (confirmationOutcomeCopy.ts).
+    // on the in-place path it could never fire at all before this. The sync it offers asks
+    // before writing kept rows (confirmationOutcomeCopy.ts).
     const bar = root.querySelector('[data-testid="stock-prep-project-board-next-step"]') as HTMLElement
     expect(bar.getAttribute('data-next-step')).toBe('resync')
-    expect(bar.textContent).toContain('选了「几条都留着」的,目前再同步也写不进去,请联系管理员')
-    expect(root.querySelector('[data-testid="stock-prep-project-board-next-step-action"]')).toBeNull()
+    expect(bar.textContent).toContain('全部选「几条都留着」的,再同步一次,看过要写几行并确认后就会写入')
+    expect(root.querySelector('[data-testid="stock-prep-project-board-next-step-action"]')?.textContent).toContain('再同步一次')
   })
 
   it('P1-2 (线框 D ④): 回到上面再同步一次 scrolls up AND runs the sync — it never navigates away', async () => {
