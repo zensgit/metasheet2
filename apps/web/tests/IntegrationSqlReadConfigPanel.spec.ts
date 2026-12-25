@@ -742,6 +742,21 @@ describe('IntegrationSqlReadConfigPanel', () => {
     expect(requestBody(/read-source-probe/).config).toEqual(config)
   })
 
+  it('R9: says who can set up the read when the connection does not let this account read it', async () => {
+    const refused = () => errorResponse(400, 'CONNECTION_CANONICAL_UNAVAILABLE', 'raw resolver prose')
+    installApi({ objects: refused(), schemas: { 'other.orders': refused() } })
+    const { root } = mountPanel()
+    await flushUi()
+    setInput(root, 'sql-object-search', 'other.orders')
+    await flushUi()
+    setSelect(root, 'sql-object', 'other.orders')
+    await flushUi()
+    for (const id of ['sql-objects-error', 'sql-fields-error']) {
+      expect(q(root, id).querySelector('p')?.textContent).toBe('你的账号读不了这个连接，多半是因为它属于别人。请连接的所有者来设置读取；如果它就是你的，请联系管理员。')
+    }
+    expect(root.textContent).not.toContain('raw resolver prose')
+  })
+
   it('R9: a failed column list offers a retry and does not also claim there are no columns', async () => {
     const schemas: NonNullable<ApiOverrides['schemas']> = { material: errorResponse(500, 'SCHEMA_FAILED', 'raw schema prose') }
     installApi({ schemas })

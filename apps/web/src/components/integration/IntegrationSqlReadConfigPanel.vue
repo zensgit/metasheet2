@@ -21,7 +21,7 @@
       </label>
       <p v-if="loadingObjects" data-testid="sql-objects-loading">{{ bi('正在读取表清单…', 'Loading tables…') }}</p>
       <div v-if="objectsFailed" class="sql-read-panel__error" data-testid="sql-objects-error">
-        <p>{{ bi('暂时没有拿到表清单。请检查连接是否可用，然后重试；也可以在上面输入完整的表名，再从下面选用。', 'The table list could not be loaded. Check the connection, then try again. You can also type the full table name above and choose it below.') }}</p>
+        <p>{{ loadErrorText(objectsErrorCode, bi('暂时没有拿到表清单。请检查连接是否可用，然后重试；也可以在上面输入完整的表名，再从下面选用。', 'The table list could not be loaded. Check the connection, then try again. You can also type the full table name above and choose it below.')) }}</p>
         <small>{{ objectsErrorCode }}</small>
         <button type="button" data-testid="sql-objects-retry" @click="loadObjects">{{ bi('重试', 'Try again') }}</button>
       </div>
@@ -51,7 +51,7 @@
       <h3>{{ bi('2. 选择要读的列', '2. Choose columns to read') }}</h3>
       <p v-if="loadingFields" data-testid="sql-fields-loading">{{ bi('正在读取列…', 'Loading columns…') }}</p>
       <div v-if="fieldsFailed" class="sql-read-panel__error" data-testid="sql-fields-error">
-        <p>{{ bi('暂时没有拿到列清单。请重试；如果仍然失败，请检查连接。', 'The columns could not be loaded. Try again; if that fails, check the connection.') }}</p>
+        <p>{{ loadErrorText(fieldsErrorCode, bi('暂时没有拿到列清单。请重试；如果仍然失败，请检查连接。', 'The columns could not be loaded. Try again; if that fails, check the connection.')) }}</p>
         <small>{{ fieldsErrorCode }}</small>
         <button type="button" data-testid="sql-fields-retry" @click="loadFields(selectedObject)">{{ bi('重试', 'Try again') }}</button>
       </div>
@@ -382,6 +382,13 @@ async function loadFields(object: string): Promise<void> {
   } finally {
     if (alive && request === fieldsRequest) loadingFields.value = false
   }
+}
+
+/** The server answers with this code when the connection does not let this account read, whatever the reason. */
+function loadErrorText(code: string, otherwise: string): string {
+  return code === 'CONNECTION_CANONICAL_UNAVAILABLE'
+    ? bi('你的账号读不了这个连接，多半是因为它属于别人。请连接的所有者来设置读取；如果它就是你的，请联系管理员。', 'Your account cannot read this connection, most likely because it belongs to someone else. Ask its owner to set up the read. If it is yours, contact an administrator.')
+    : otherwise
 }
 
 function onObjectChange(): void {
