@@ -239,8 +239,8 @@ pnpm --filter @metasheet/web exec vitest run \
   StockPreparationYidaProjectSettings \
   StockPreparationYidaPushHistory \
   StockPreparationYidaSetupEntry \
-  StockPreparationYidaTargetSettings \
   StockPreparationYidaTargets \
+  StockPreparationYidaTargetSettings \
   tests/multitable-assistant-follow-up.spec.ts \
   tests/multitable-business-assistant.spec.ts \
   tests/qian-batch-clarification.spec.ts \
