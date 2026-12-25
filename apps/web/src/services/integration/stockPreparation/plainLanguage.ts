@@ -3371,7 +3371,7 @@ export const STOCK_PREP_HOME_PULL_TARGET_UNREADABLE: StockPrepPlainText = Object
   en: 'Projects pulled by operators could not be read this time; the directory lists platform-registered projects only. You can still open a project by typing its number.',
 })
 
-/** Q8: the 「来源」 word for the `mvp` source, shared by 项目查询 and 首页 (code id stays `mvp`). */
+/** Q8: the 「来源」 word for the `mvp` source, used by 项目列表 (code id stays `mvp`). */
 export const STOCK_PREP_SOURCE_MVP_LABEL: StockPrepPlainText = Object.freeze({
   zh: '平台登记',
   en: 'Platform-registered',
@@ -3405,10 +3405,7 @@ export interface StockPrepPullBanner {
 }
 
 /**
- * U2 契约 (P0 补项 5)'s priority chain, shared (hardening wave, 2026-09-08) between 今天要处理 and
- * 项目查询 — both panels read the identical directory shape and owe the reader the identical sentence
- * for the identical reason. Before this the three-way `if` chain below was pasted into both `.vue`
- * files' own `pullBanner` computed; one function now, called from both.
+ * U2 契约 (P0 补项 5)'s priority chain, used by 项目列表.
  *
  * At most ONE of three sentences, mutually exclusive, in this priority order:
  *   1. `pullTargetReady === false` — the operator's own pull-target store could not be read at all.
@@ -5267,8 +5264,7 @@ export function stockPrepKeptDuplicatesPromptText(
 /**
  * Every sentence the S3 surfaces say: the three project-level fields on 项目备料页's sheet-state line
  * (labels, 保存, 已保存, the archived read-only line, the per-field 422 lines), the home page's
- * 刷新项目总览 / 打开项目总览 and its 「已归档（N）」 section, and 项目查询's 含已归档 toggle and
- * 已归档 tag. Front-end ids only (nothing server-side emits them).
+ * 刷新项目总览 / 打开项目总览 and its 「已归档（N）」 section with the 已归档 tag. Front-end ids only (nothing server-side emits them).
  *
  * TWO RULES. (1) The 422 lines name the FIELD and its rule — never the value the operator typed.
  * (2) S4's fix round 1 holds here too: archiving freezes these three columns (the route answers 409),
@@ -5338,7 +5334,6 @@ export const STOCK_PREP_PROJECT_OVERVIEW_PLAIN: Record<string, StockPrepPlainEnt
   }),
   archived_tag: Object.freeze({ zh: '已归档', en: 'Archived' }),
   home_archived_section: Object.freeze({ zh: '已归档', en: 'Archived' }),
-  query_include_archived: Object.freeze({ zh: '含已归档', en: 'Include archived' }),
 })
 
 export function stockPrepProjectOverviewPlain(id: string): StockPrepPlainEntry | null {
