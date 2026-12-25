@@ -17,6 +17,8 @@ import { sql, type Kysely } from 'kysely'
  *   the same transaction is not such a case (the grants are being given with this membership). A pending account is
  *   no exception: directory links can be removed and added, so they do not say where a grant came from. The sync
  *   gives such an account nothing to carry while the rule is enforced.
+ * - Before grants are read for a home move, removal or first assignment, the grant tables whose writers do not
+ *   serialize on the user's rows are locked in SHARE mode (`mo_hold_grant_writers`): a grant in flight is waited for.
  * - `uho_guard`: in `shadow` a home may be corrected freely. Once enforced it moves only with no active membership
  *   and nothing granted, and is not removed while anything is granted (E2: deleting every membership and the home,
  *   then joining elsewhere, would carry the grants along). `mo_user_holds_grants` reads every per-user authorization
@@ -75,9 +77,12 @@ BEGIN
   SELECT org_id INTO v FROM public.user_home_org WHERE user_id = NEW.user_id FOR SHARE;
   IF v IS NULL AND NOT EXISTS (SELECT 1 FROM public.user_orgs o
                                 WHERE o.user_id = NEW.user_id AND o.is_active AND o.org_id <> NEW.org_id) THEN
-    IF mo.mo_rule_mode('single_home') = 'enforcing' AND mo.mo_user_brings_grants(NEW.user_id) THEN
-      RAISE EXCEPTION 'the user holds grants and has no home organization'
-        USING ERRCODE = '23505', CONSTRAINT = 'uo_home_elsewhere';
+    IF mo.mo_rule_mode('single_home') = 'enforcing' THEN
+      PERFORM mo.mo_hold_grant_writers(NEW.user_id);
+      IF mo.mo_user_brings_grants(NEW.user_id) THEN
+        RAISE EXCEPTION 'the user holds grants and has no home organization'
+          USING ERRCODE = '23505', CONSTRAINT = 'uo_home_elsewhere';
+      END IF;
     END IF;
     INSERT INTO public.user_home_org (user_id, org_id, set_by)
     VALUES (NEW.user_id, NEW.org_id, 'system:first-membership')
@@ -105,9 +110,12 @@ BEGIN
       RAISE EXCEPTION 'a home organization is kept while the user has memberships'
         USING ERRCODE = '23514', CONSTRAINT = 'uho_kept';
     END IF;
-    IF mo.mo_rule_mode('single_home') = 'enforcing' AND mo.mo_user_holds_grants(OLD.user_id) THEN
-      RAISE EXCEPTION 'the user still holds grants given in this organization'
-        USING ERRCODE = '23514', CONSTRAINT = 'uho_grants_remain';
+    IF mo.mo_rule_mode('single_home') = 'enforcing' THEN
+      PERFORM mo.mo_hold_grant_writers(OLD.user_id);
+      IF mo.mo_user_holds_grants(OLD.user_id) THEN
+        RAISE EXCEPTION 'the user still holds grants given in this organization'
+          USING ERRCODE = '23514', CONSTRAINT = 'uho_grants_remain';
+      END IF;
     END IF;
     RETURN OLD;
   END IF;
@@ -117,10 +125,12 @@ BEGIN
       RAISE EXCEPTION 'the user still has an active membership'
         USING ERRCODE = '23514', CONSTRAINT = 'uho_active_membership';
     END IF;
-    IF NOT EXISTS (SELECT 1 FROM public.user_orgs WHERE user_id = NEW.user_id AND is_active AND org_id = NEW.org_id)
-       AND mo.mo_user_brings_grants(NEW.user_id) THEN
-      RAISE EXCEPTION 'the user holds grants and has no home organization'
-        USING ERRCODE = '23514', CONSTRAINT = 'uho_grants_remain';
+    IF NOT EXISTS (SELECT 1 FROM public.user_orgs WHERE user_id = NEW.user_id AND is_active AND org_id = NEW.org_id) THEN
+      PERFORM mo.mo_hold_grant_writers(NEW.user_id);
+      IF mo.mo_user_brings_grants(NEW.user_id) THEN
+        RAISE EXCEPTION 'the user holds grants and has no home organization'
+          USING ERRCODE = '23514', CONSTRAINT = 'uho_grants_remain';
+      END IF;
     END IF;
     RETURN NEW;
   END IF;
@@ -135,6 +145,7 @@ BEGIN
       RAISE EXCEPTION 'the user still has an active membership'
         USING ERRCODE = '23514', CONSTRAINT = 'uho_active_membership';
     END IF;
+    PERFORM mo.mo_hold_grant_writers(OLD.user_id);
     IF mo.mo_user_holds_grants(OLD.user_id) THEN
       RAISE EXCEPTION 'the user still holds grants given in the old organization'
         USING ERRCODE = '23514', CONSTRAINT = 'uho_grants_remain';
@@ -220,7 +231,7 @@ const DOWN: readonly string[] = [
   `DROP TRIGGER uo_20_home ON user_orgs`,
   `DROP TABLE user_home_org`,
   `DROP FUNCTION mo.mo_oir_home_guard(), mo.mo_uho_no_truncate(), mo.mo_uho_guard(), mo.mo_user_brings_grants(text),
-    mo.mo_user_holds_grants(text), mo.mo_uo_home(), mo.mo_uo_subject()`,
+    mo.mo_user_holds_grants(text), mo.mo_hold_grant_writers(text), mo.mo_uo_home(), mo.mo_uo_subject()`,
 ]
 
 export async function up(db: Kysely<unknown>): Promise<void> {
@@ -228,6 +239,18 @@ export async function up(db: Kysely<unknown>): Promise<void> {
   // Written out where it runs: it reads every per-user authorization input, so it is pinned as written
   // (tests/helpers/authorization-input-migration-rules.ts, AIS-PIN-MO-A3A-HOLDS-GRANTS). STABLE: PostgreSQL itself
   // refuses a data-modifying statement in it.
+  // Grants whose writers do not serialize on the user's rows (the other inputs bump the user's authorization version
+  // or write the user row, which the home command locks): their tables are held against writes until the transaction
+  // ends, so a grant in flight commits first and is then read. Not for a user created in this transaction.
+  await sql`CREATE FUNCTION mo.mo_hold_grant_writers(p_user text) RETURNS void LANGUAGE plpgsql AS $$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM public.users u WHERE u.id = p_user AND u.created_at = transaction_timestamp()) THEN
+        RETURN;
+      END IF;
+      LOCK TABLE public.spreadsheet_permissions, public.record_permissions, public.meta_view_permissions,
+        public.meta_history_audit_grants, public.elearning_admin_scopes, public.delegated_role_admin_scopes,
+        public.delegated_role_admin_member_groups, public.delegated_role_admin_activation IN SHARE MODE;
+    END $$`.execute(db)
   await sql`CREATE FUNCTION mo.mo_user_holds_grants(p_user text) RETURNS boolean LANGUAGE sql STABLE AS $$
     SELECT EXISTS (SELECT 1 FROM public.user_roles WHERE user_id = p_user AND role_id NOT IN ('admin', 'attendance_employee'))
         OR EXISTS (SELECT 1 FROM public.user_permissions WHERE user_id = p_user)

@@ -454,6 +454,13 @@ suite('MO-A3a home organization (real tables)', () => {
       expect((await moveHome(user, a, { expectedRevision: 0 })).status).toBe(200)
     })
 
+    /** Whether `pending` answers while the other transaction is still open, or is waiting on its lock. */
+    const answeredOrWaiting = (pending: Promise<unknown>): Promise<'answered' | 'waiting'> => Promise.race([
+      pending.then(() => 'answered' as const, () => 'answered' as const),
+      until(async () => (await q(`SELECT 1 FROM pg_stat_activity
+        WHERE datname = current_database() AND wait_event_type = 'Lock'`)).length > 0).then(() => 'waiting' as const),
+    ])
+
     it('a grant in flight makes the home command wait and then refuse', async () => {
       const [a, b] = [await newOrg(), await newOrg()]
       const user = await newUser()
@@ -463,10 +470,66 @@ suite('MO-A3a home organization (real tables)', () => {
         await granting.query('BEGIN')
         await granting.query(`INSERT INTO user_permissions (user_id, permission_code) VALUES ($1, 'approvals:read')`, [user])
         const pending = moveHome(user, b)
-        await new Promise((resolve) => setTimeout(resolve, 300))
+        expect(await answeredOrWaiting(pending)).toBe('waiting')
         await granting.query('COMMIT')
         expect((await pending).body.error?.code).toBe('HOME_ORG_GRANTS_REMAIN')
         expect(await homeOf(user)).toBe(a)
+      } finally {
+        await granting.end()
+      }
+    })
+
+    // These writers lock nothing of the user's: only holding their tables makes the command see them.
+    it('a grant in flight on a table whose writers do not lock the user is waited for too', async () => {
+      const [a, b] = [await newOrg(), await newOrg()]
+      const user = await newUser()
+      await join(user, a)
+      await leave(user, a)
+      const department = String((await q(`WITH i AS (
+          INSERT INTO directory_integrations (org_id, provider, name, corp_id) VALUES ($1, 'dingtalk', $2, $2) RETURNING id)
+        INSERT INTO directory_departments (integration_id, external_department_id, name)
+        SELECT id, 'd', 'd' FROM i RETURNING id`, [a, `corp-${uid()}`]))[0].id)
+      const group = String((await q(`INSERT INTO platform_member_groups (name) VALUES ($1) RETURNING id`, [`g-${uid()}`]))[0].id)
+      const sheet = `sheet-${uid()}`
+      await q(`INSERT INTO meta_sheets (id, name) VALUES ($1, 's')`, [sheet])
+      const writers: Array<[string, string, unknown[], string]> = [
+        ['sheet grant', `INSERT INTO spreadsheet_permissions (sheet_id, subject_type, subject_id, user_id, perm_code) VALUES ($2, 'user', $1, $1, 'spreadsheet:read')`, [user, sheet], `DELETE FROM spreadsheet_permissions WHERE subject_id = $1`],
+        ['record grant', `INSERT INTO record_permissions (sheet_id, record_id, subject_type, subject_id, access_level) VALUES ($2, 'r', 'user', $1, 'read')`, [user, sheet], `DELETE FROM record_permissions WHERE subject_id = $1`],
+        ['view grant', `INSERT INTO meta_view_permissions (view_id, subject_type, subject_id, permission) VALUES ($2, 'user', $1, 'read')`, [user, sheet], `DELETE FROM meta_view_permissions WHERE subject_id = $1`],
+        ['history audit grant', `INSERT INTO meta_history_audit_grants (base_id, subject_type, subject_id, granted_by, is_standing) VALUES ($2, 'user', $1, 'test', true)`, [user, sheet], `UPDATE meta_history_audit_grants SET revoked_at = now() WHERE subject_id = $1`],
+        ['e-learning scope', `INSERT INTO elearning_admin_scopes (org_id, user_id, directory_integration_id, directory_provider, directory_department_id, include_children, granted_by)
+          SELECT i.org_id, $1, i.id, i.provider, d.id, true, $1 FROM directory_departments d JOIN directory_integrations i ON i.id = d.integration_id WHERE d.id = $2`,
+        [user, department], `UPDATE elearning_admin_scopes SET revoked_at = now(), revoked_by = $1, revocation_reason = 'test' WHERE user_id = $1`],
+        ['department scopes', `INSERT INTO delegated_role_admin_scopes (admin_user_id, namespace, directory_department_id) VALUES ($1, 'crm', $2)`, [user, department], `DELETE FROM delegated_role_admin_scopes WHERE admin_user_id = $1`],
+        ['group scopes', `INSERT INTO delegated_role_admin_member_groups (admin_user_id, namespace, group_id) VALUES ($1, 'crm', $2)`, [user, group], `DELETE FROM delegated_role_admin_member_groups WHERE admin_user_id = $1`],
+        ['activation', `INSERT INTO delegated_role_admin_activation (admin_user_id, namespace, enabled, revision) VALUES ($1, 'crm', true, gen_random_uuid())`, [user], `DELETE FROM delegated_role_admin_activation WHERE admin_user_id = $1`],
+      ]
+      for (const [name, grant, params, revoke] of writers) {
+        const granting = await client()
+        try {
+          await granting.query('BEGIN')
+          await granting.query(grant, params)
+          const pending = moveHome(user, b)
+          expect([name, await answeredOrWaiting(pending)]).toEqual([name, 'waiting'])
+          await granting.query('COMMIT')
+          expect([name, (await pending).body.error?.code, await homeOf(user)]).toEqual([name, 'HOME_ORG_GRANTS_REMAIN', a])
+        } finally {
+          await granting.end()
+        }
+        await q(revoke, [user])
+      }
+      expect((await moveHome(user, b)).status).toBe(200)
+
+      // The same for a first membership of a user with no home: it waits, then meets the grant.
+      const homeless = await newUser()
+      const granting = await client()
+      try {
+        await granting.query('BEGIN')
+        await granting.query(`INSERT INTO record_permissions (sheet_id, record_id, subject_type, subject_id, access_level) VALUES ($1, 'r2', 'user', $2, 'read')`, [sheet, homeless])
+        const pending = join(homeless, b).then(() => 'joined', (e: { constraint?: string }) => e.constraint)
+        expect(await answeredOrWaiting(pending)).toBe('waiting')
+        await granting.query('COMMIT')
+        expect(await pending).toBe('uo_home_elsewhere')
       } finally {
         await granting.end()
       }

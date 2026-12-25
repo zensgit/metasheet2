@@ -304,6 +304,16 @@ export const HANDOFF_RECIPIENT_PREDICATE_STATEMENT: PinnedStatementSet = Object.
   })]),
 })
 
+const HOME_ORG_HOLD_GRANT_WRITERS = `CREATE FUNCTION mo.mo_hold_grant_writers(p_user text) RETURNS void LANGUAGE plpgsql AS $$
+    BEGIN
+      IF EXISTS (SELECT 1 FROM public.users u WHERE u.id = p_user AND u.created_at = transaction_timestamp()) THEN
+        RETURN;
+      END IF;
+      LOCK TABLE public.spreadsheet_permissions, public.record_permissions, public.meta_view_permissions,
+        public.meta_history_audit_grants, public.elearning_admin_scopes, public.delegated_role_admin_scopes,
+        public.delegated_role_admin_member_groups, public.delegated_role_admin_activation IN SHARE MODE;
+    END $$`
+
 const HOME_ORG_GRANTS_PREDICATE = `CREATE FUNCTION mo.mo_user_holds_grants(p_user text) RETURNS boolean LANGUAGE sql STABLE AS $$
     SELECT EXISTS (SELECT 1 FROM public.user_roles WHERE user_id = p_user AND role_id NOT IN ('admin', 'attendance_employee'))
         OR EXISTS (SELECT 1 FROM public.user_permissions WHERE user_id = p_user)
@@ -332,14 +342,14 @@ const HOME_ORG_BRINGS_PREDICATE = `CREATE FUNCTION mo.mo_user_brings_grants(p_us
 /**
  * MO-A3a: whether anything is granted to a user, read from every per-user authorization input; a move or removal of a
  * home organization is refused while it is true, and so is a first one unless the user was created in the same
- * transaction (the second statement). `LANGUAGE sql STABLE`: PostgreSQL refuses a write inside.
+ * transaction (the third statement). The first statement is what holds the grant tables against writes before they are read. `LANGUAGE sql STABLE`: PostgreSQL refuses a write inside.
  */
 export const HOME_ORG_GRANTS_PREDICATE_STATEMENT: PinnedStatementSet = Object.freeze({
   id: 'AIS-PIN-MO-A3A-HOLDS-GRANTS',
   file: 'packages/core-backend/src/db/migrations/zzzz20261223220000_org_home_organization.ts',
-  sha256: '7330b2f2766b2277b4f773274b8d58741c383dee1b1d2b0662a68faa7cc5764f',
+  sha256: 'ccd36258418ab7d685ee521b04a0c31a2f111218d02aa575f90d42b9d6f3c93a',
   reason: 'The STABLE SQL predicate tells whether a user still holds any grant; the home organization guard calls it.',
-  statements: Object.freeze([HOME_ORG_GRANTS_PREDICATE, HOME_ORG_BRINGS_PREDICATE].map((statement) => Object.freeze({
+  statements: Object.freeze([HOME_ORG_HOLD_GRANT_WRITERS, HOME_ORG_GRANTS_PREDICATE, HOME_ORG_BRINGS_PREDICATE].map((statement) => Object.freeze({
     kind: 'CREATE FUNCTION', detail: DEFINES_OVER_INPUT, at: 'text' as const,
     text: statement, written: statement,
   }))),

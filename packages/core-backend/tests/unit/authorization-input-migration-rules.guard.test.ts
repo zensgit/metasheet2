@@ -532,15 +532,15 @@ describe('the pinned trigger statements of the D21 migration (owner ruling 2026-
     expect(checks(pin.file, source.replace('AND u.is_active', ''))).toContain(problem)
   })
 
-  it('pins the two read-only grant predicates to their complete migration and reviewed statements (MO-A3a)', () => {
+  it('pins the grant predicates and their table hold to their complete migration and reviewed statements (MO-A3a)', () => {
     const pin = HOME_ORG_GRANTS_PREDICATE_STATEMENT
     const source = fs.readFileSync(path.join(REPO_ROOT, pin.file), 'utf8')
     const checks = (file: string, text: string) => checkNewMigration(file, text, true).problems
     const problem = 'unreadable CREATE FUNCTION: defines an object over an input table'
-    expect(migrationSourceDigest(source)).toBe('7330b2f2766b2277b4f773274b8d58741c383dee1b1d2b0662a68faa7cc5764f')
-    expect(pin.statements).toHaveLength(2)
+    expect(migrationSourceDigest(source)).toBe('ccd36258418ab7d685ee521b04a0c31a2f111218d02aa575f90d42b9d6f3c93a')
+    expect(pin.statements).toHaveLength(3)
     expect(checks(pin.file, source)).toEqual([])
-    expect(checkNewMigration(pin.file, source, true, AUTHORIZATION_INPUT_DYNAMIC_EXEMPTIONS, []).problems).toEqual([problem, problem])
+    expect(checkNewMigration(pin.file, source, true, AUTHORIZATION_INPUT_DYNAMIC_EXEMPTIONS, []).problems).toEqual([problem, problem, problem])
     expect(checks(NEW_TS, source)).toContain(problem)
     expect(checks(pin.file, source.replace('LANGUAGE sql STABLE AS', 'LANGUAGE sql VOLATILE AS'))).toContain(problem)
     expect(checks(pin.file, source.replace("role_id NOT IN ('admin', 'attendance_employee')", 'role_id IS NOT NULL'))).toContain(problem)
