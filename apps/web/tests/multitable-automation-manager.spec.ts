@@ -354,6 +354,34 @@ describe('MetaAutomationManager', () => {
     })
   })
 
+  it('a scheduled rule with connection steps is described in words', async () => {
+    useLocale().setLocale('zh-CN')
+    const { client } = mockClient([fakeRule({
+      triggerType: 'schedule.cron', actionType: 'call_connection',
+      actions: [{ type: 'call_connection', config: {} }, { type: 'transform_records', config: {} }],
+    })])
+    const { container } = mount({ visible: true, sheetId: 'sheet_1', fields, views, client })
+    await flushPromises()
+    const text = container.querySelector('.meta-automation__card-desc')?.textContent ?? ''
+    expect(text).toContain('读取外部连接')
+    expect(text).not.toMatch(/schedule|call_connection|transform_records/)
+  })
+
+  it('describes a condition branch with its localized action name', async () => {
+    useLocale().setLocale('zh-CN')
+    const config = { branches: [{ key: 'few', conditions: { conjunction: 'AND', conditions: [] }, actions: [] }] }
+    const { client } = mockClient([fakeRule({
+      actionType: 'condition_branch',
+      actionConfig: config,
+      actions: [{ type: 'condition_branch', config }],
+    })])
+    const { container } = mount({ visible: true, sheetId: 'sheet_1', fields, views, client })
+    await flushPromises()
+    const text = container.querySelector('.meta-automation__card-desc')?.textContent ?? ''
+    expect(text).toContain('条件分支')
+    expect(text).not.toContain('condition_branch')
+  })
+
   it('renders rule list when visible', async () => {
     const { client } = mockClient([fakeRule()])
     const { container } = mount({ visible: true, sheetId: 'sheet_1', fields, views, client })
@@ -1093,6 +1121,21 @@ describe('MetaAutomationManager', () => {
       expect(container.querySelector('.meta-automation__error[role="alert"]')?.textContent?.trim()).toBe(SERVER_SENTENCE)
       // The panel asked the server what it stored instead of trusting its own copy.
       expect(listCallsAfterPatch(fetchFn)).toBe(1)
+    })
+
+    it.each([
+      ['zh-CN', '本部署没有开启定时读取。这条规则只能存为停用，并用预览来读取。'],
+      ['en', 'Scheduled reads are turned off on this deployment. This rule can only be saved switched off and previewed.'],
+    ] as const)('a rule with connection steps is refused in the reader\'s own language (%s), without the setting\'s name', async (locale, sentence) => {
+      useLocale().setLocale(locale)
+      const { client } = mockClient([deletedTriggerRule({ triggerType: 'record.created' })], {
+        patchError: { status: 403, code: 'CALL_CONNECTION_SCHEDULE_DISABLED', message: "scheduled reads are disabled (X_ENABLED is not 'true')" },
+      })
+      const { container } = mount({ visible: true, sheetId: 'sheet_1', fields, views, client })
+      await flushPromises()
+      toggleInput(container).click()
+      await flushPromises()
+      expect(container.querySelector('.meta-automation__error[role="alert"]')?.textContent?.trim()).toBe(sentence)
     })
 
     it('a switch-on that failed in transit but was stored: the panel shows what the SERVER has (on), not what it assumed', async () => {
@@ -2873,6 +2916,60 @@ describe('MetaAutomationManager', () => {
     expect(error?.textContent).toContain('Person delivery query failed')
     expect(document.querySelector('[data-person-delivery-id="dpd_1"]')).toBeNull()
     expect(document.querySelector('.meta-person-delivery [data-empty="true"]')).toBeNull()
+  })
+
+  async function successfulTestStatus(rule: AutomationRule, steps: Array<Record<string, unknown>> = [], error?: string): Promise<string> {
+    vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as never)
+    const { client } = mockClient([rule], {
+      testExecution: {
+        id: 'exec_1', ruleId: rule.id, status: error ? 'failed' : 'success', ...(error ? { error } : {}), triggeredBy: 'manual_test',
+        triggeredAt: '2026-12-25T00:00:00.000Z', duration: 32, steps,
+      },
+    })
+    const { container } = mount({ visible: true, sheetId: 'sheet_1', fields, views, client })
+    await flushPromises()
+    ;(container.querySelector('[data-automation-edit="true"]') as HTMLButtonElement).click()
+    await flushPromises()
+    ;(container.querySelector('[data-action="test"]') as HTMLButtonElement).click()
+    await flushPromises()
+    return container.querySelector('[data-automation-test-status="rule_1"]')?.textContent?.trim() ?? ''
+  }
+
+  it('keeps the successful test-run sentence byte-identical without read or conversion steps', async () => {
+    expect(await successfulTestStatus(fakeRule())).toBe('Test run succeeded (32 ms).')
+  })
+
+  it('says that a top-level read was simulated', async () => {
+    const text = await successfulTestStatus(fakeRule(), [{ actionType: 'call_connection', status: 'success', simulated: true, output: { dryRun: true } }])
+    expect(text).toBe('Test run succeeded (32 ms). External-connection reads and conversions were simulated; no external data was read.')
+  })
+
+  it('zh: a branch that waits for a read is no failure of the rule; other codes are put in words', async () => {
+    useLocale().setLocale('zh-CN')
+    const stop = 'not_started(input_unresolved)'
+    const branch = { actionType: 'condition_branch', status: 'failed', error: stop }
+    const read = { actionType: 'call_connection', status: 'success', simulated: true }
+    expect(await successfulTestStatus(fakeRule(), [read, branch], stop)).toContain('测试运行停在条件分支')
+    expect(document.querySelector('[data-automation-test-status="rule_1"]')?.outerHTML).toContain('warning')
+    document.body.innerHTML = ''
+    const plain = await successfulTestStatus(fakeRule(), [branch], stop)
+    expect(plain).toContain('测试运行失败：')
+    expect(plain).not.toContain(stop)
+    document.body.innerHTML = ''
+    expect(await successfulTestStatus(fakeRule(), [], 'something else')).toBe('测试运行失败：something else')
+  })
+
+  it('zh: says it for a conversion in the branch that was taken, and not for one that was not', async () => {
+    useLocale().setLocale('zh-CN')
+    const config = {
+      branches: [{ key: 'few', conditions: { conjunction: 'AND', conditions: [] }, actions: [{ type: 'transform_records' as const, config: {} }] }],
+    }
+    const rule = () => fakeRule({ actionType: 'condition_branch', actionConfig: config, actions: [{ type: 'condition_branch', config }] })
+    const branch = (output: Record<string, unknown>) => [{ actionType: 'condition_branch', status: 'success', output }]
+    expect(await successfulTestStatus(rule(), branch({ selectedBranchKey: 'few', branchSteps: [{ actionType: 'transform_records', status: 'success' }] })))
+      .toBe('测试运行成功 (32 ms)。其中的读取外部连接和转换步骤只是模拟，没有真正读取外部数据。')
+    document.body.innerHTML = ''
+    expect(await successfulTestStatus(rule(), branch({ selectedBranchKey: null }))).toBe('测试运行成功 (32 ms)。')
   })
 
   it('shows a generic running status for non-DingTalk automation test runs', async () => {

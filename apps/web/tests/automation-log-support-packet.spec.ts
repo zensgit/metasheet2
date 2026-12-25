@@ -126,4 +126,27 @@ describe('automation log support packet — DingTalk person-message recipients',
       expect(text).toContain('skippedRecipientCount')
     }
   })
+
+  it('carries sentences, never the outputs, for the reads inside a branch', () => {
+    const packet = renderAutomationLogSupportPacketJson({
+      id: 'exec_1', ruleId: 'rule_1', status: 'success', triggeredBy: 'schedule', triggeredAt: '2026-12-25T01:00:00Z', duration: 8,
+      steps: [{
+        actionType: 'condition_branch',
+        status: 'success',
+        output: {
+          matched: true,
+          selectedBranchKey: 'few',
+          selectedBranchLabel: 'someone@example.com',
+          branchSteps: [{
+            actionType: 'call_connection',
+            status: 'success',
+            output: { outcome: 'completed', reason: 'ok', operation: { kind: 'read_source_config', configId: 'cfg_hidden' }, counts: { rows: 2, columns: 3, bytes: 20 } },
+          }],
+        },
+      }],
+    } as never)
+    expect(packet).toContain('call_connection: success (Read finished: 2 rows, 3 columns)')
+    expect(packet).not.toContain('cfg_hidden')
+    expect(packet).not.toContain('someone@example.com')
+  })
 })
