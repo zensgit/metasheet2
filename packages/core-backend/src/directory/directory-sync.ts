@@ -2,7 +2,7 @@ import { DirectoryConnectionError, assertDirectoryConnectionEnabled, withDirecto
 import { assertDirectoryConnectionOrgOpen, directorySourceRefusalOf, resolveDirectorySourceRefusal } from './org-directory-sources'
 import { findOtherDirectoryAccountOwners } from './directory-account-owners'
 import { recordDirectoryAccountOwnerConflict } from './account-owner-review'
-import { isHomeOrgElsewhere, refusingOutsideHome } from '../org/home-org'
+import { claimHomeForPendingAdmission, homeElsewhereRowSql, isHomeOrgElsewhere, refusingOutsideHome } from '../org/home-org'
 import { DirectoryUserPaginationError } from './directory-user-pagination'
 import { readDirectoryIdentityVerification, type DirectoryIdentityVerification } from './integration-identity'
 import * as bcrypt from 'bcryptjs'
@@ -1696,7 +1696,9 @@ export async function applyDirectoryDeprovisionPolicies(
         AND l.local_user_id IS NOT NULL
       WHERE a.id = ANY($1::uuid[])
         AND a.is_active = FALSE
-        AND NOT ${orgVouchExists({ user: 'l.local_user_id', prospectiveParam: 3, orgParam: 2 })}`,
+        AND NOT ${orgVouchExists({ user: 'l.local_user_id', prospectiveParam: 3, orgParam: 2 })}
+        -- MO-A3a: a person of another organization is not this connection's to switch off.
+        AND NOT ${homeElsewhereRowSql('l.local_user_id', '$2')}`,
     [options.deactivatedAccountIds, orgId, noProspectiveDeactivation()],
   )
 
@@ -4902,11 +4904,34 @@ export async function syncDirectoryIntegration(
           }
         }
 
+        // MO-A3a: a person of another organization takes nothing from this connection: no new link, membership,
+        // projected group, default role or admission, only a review row; the run carries on. A link already there is
+        // left as it is.
+        const belongsElsewhere = linkStatus === 'linked' && localUserId !== null
+          && !newlyAdmittedUserIds.has(localUserId)
+          && await isHomeOrgElsewhere(client, { userId: localUserId, orgId: integration.org_id })
+        if (belongsElsewhere) {
+          if (account.is_active) {
+            await client.query(
+              `INSERT INTO directory_home_org_reviews AS review (integration_id, account_id, user_id, org_id, last_run_id)
+               VALUES ($1, $2, $3, $4, $5)
+               ON CONFLICT (integration_id, account_id) DO UPDATE SET
+                 user_id = excluded.user_id, org_id = excluded.org_id, last_run_id = excluded.last_run_id, seen_at = now()`,
+              [integrationId, account.id, localUserId, integration.org_id, runId],
+            )
+          }
+          if (existing?.link_status !== 'linked' || existing.local_user_id !== localUserId) {
+            localUserId = null
+            linkStatus = 'unmatched'
+            matchStrategy = 'none'
+          }
+        }
+
         if (linkStatus === 'linked') linkedCount += 1
         else if (linkStatus === 'pending') pendingCount += 1
         else unmatchedCount += 1
 
-        if (linkStatus === 'linked' && localUserId && directoryUser) {
+        if (linkStatus === 'linked' && localUserId && directoryUser && !belongsElsewhere) {
           linkedUserIdByExternalUserId.set(account.external_user_id, localUserId)
         }
 
@@ -4992,18 +5017,7 @@ export async function syncDirectoryIntegration(
           preservesOpenRehireEvidence,
           localUser,
         })
-        if (membershipDecision.write && localUserId
-          && await isHomeOrgElsewhere(client, { userId: localUserId, orgId: integration.org_id })) {
-          // MO-A3a: the person belongs to another organization. Only their membership is skipped, with a review
-          // row; the run carries on.
-          await client.query(
-            `INSERT INTO directory_home_org_reviews AS review (integration_id, account_id, user_id, org_id, last_run_id)
-             VALUES ($1, $2, $3, $4, $5)
-             ON CONFLICT (integration_id, account_id) DO UPDATE SET
-               user_id = excluded.user_id, org_id = excluded.org_id, last_run_id = excluded.last_run_id, seen_at = now()`,
-            [integrationId, account.id, localUserId, integration.org_id, runId],
-          )
-        } else if (membershipDecision.write && localUserId) {
+        if (membershipDecision.write && localUserId && !belongsElsewhere) {
           const membershipChanged = await upsertActiveUserOrgMembership(client, {
             userId: localUserId,
             orgId: integration.org_id,
@@ -6964,6 +6978,8 @@ async function createDirectoryAdmittedUserInTransaction(
       supersedeTargetUser: false,
       skipUserOrgMembership: pendingMode,
     })
+    // MO-A3a: with no membership until activation, the pending account takes its home here.
+    if (pendingMode) await claimHomeForPendingAdmission(client, { userId, accountId: options.account.id })
 
     // Alias full-writer: claim only when admission creates an activated user.
     // pending_activation must claim nothing until T3 activate (design lock).

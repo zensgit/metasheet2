@@ -1,4 +1,5 @@
 import { evaluateUserAuthenticationGate } from '../auth/user-activation'
+import { membershipAtHomeSql } from '../org/org-membership-at-home'
 import type { Queryable } from '../multitable/automation-durable-dispatcher'
 import { assertInTransaction } from '../multitable/pg-transaction-guard'
 import { deriveGrantNamespaces } from '../rbac/namespace-admission'
@@ -114,7 +115,9 @@ export async function assertAutomationIntegrationActor(
     )).rows
     memberships = (await trx.query(
       `SELECT user_id, org_id, is_active FROM user_orgs
-       WHERE user_id = $1 AND org_id = $2 ORDER BY org_id FOR SHARE`,
+       WHERE user_id = $1 AND org_id = $2
+         AND ${membershipAtHomeSql('user_orgs.user_id', 'user_orgs.org_id')}
+       ORDER BY org_id FOR SHARE`,
       [input.actorId, input.tenantId],
     )).rows
     admissions = (await trx.query(

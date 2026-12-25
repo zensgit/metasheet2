@@ -3,6 +3,7 @@ import { sql, type Kysely } from 'kysely'
 import { Logger } from '../core/logger'
 import type { Database } from '../db/types'
 import { nowTimestamp } from '../db/type-helpers'
+import { membershipAtHomeSql } from '../org/org-membership-at-home'
 import {
   buildDingTalkMarkdown,
   buildSignedDingTalkWebhookUrl,
@@ -239,7 +240,8 @@ export class DingTalkGroupDestinationService {
               .whereRef('user_orgs.org_id', '=', 'dingtalk_group_destinations.org_id')
               .where('user_orgs.user_id', '=', userId)
               .where('user_orgs.is_active', '=', true)
-              .where('users.is_active', '=', true),
+              .where('users.is_active', '=', true)
+              .where(sql<boolean>`${sql.raw(membershipAtHomeSql('user_orgs.user_id', 'user_orgs.org_id'))}`),
           ),
           eb.and([
             eb('sheet_id', 'is', null),
@@ -265,7 +267,8 @@ export class DingTalkGroupDestinationService {
               .whereRef('user_orgs.org_id', '=', 'dingtalk_group_destinations.org_id')
               .where('user_orgs.user_id', '=', userId)
               .where('user_orgs.is_active', '=', true)
-              .where('users.is_active', '=', true),
+              .where('users.is_active', '=', true)
+              .where(sql<boolean>`${sql.raw(membershipAtHomeSql('user_orgs.user_id', 'user_orgs.org_id'))}`),
           ),
           eb.and([
             eb('sheet_id', 'is', null),

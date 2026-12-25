@@ -10,6 +10,7 @@ import * as crypto from 'node:crypto'
 import type { query } from '../db/pg'
 import { poolManager } from '../integration/db/connection-pool'
 import { userAccessTransaction } from './user-access-transaction'
+import { exactOrgId, membershipAtHomeSql } from '../org/org-membership-at-home'
 import { Logger } from '../core/logger'
 import { secretManager } from '../security/SecretManager'
 import { getBcryptSaltRounds, getProductionAuthSecurityIssues, resolveRuntimeJwtSecret } from '../security/auth-runtime-config'
@@ -154,10 +155,7 @@ export class UserRoleAssignmentRecoveryBusyError extends Error {
 
 // True unless `single_home` is enforced and the membership's organization is not the user's home. The mode is read
 // without a row lock: this runs on every authenticated request.
-const SESSION_HOME_CROSS_CHECK = `NOT EXISTS (
-  SELECT 1 FROM org_isolation_rules r
-   WHERE r.rule = 'single_home' AND r.mode = 'enforcing'
-     AND NOT EXISTS (SELECT 1 FROM user_home_org h WHERE h.user_id = uo.user_id AND h.org_id = uo.org_id))`
+const SESSION_HOME_CROSS_CHECK = membershipAtHomeSql('uo.user_id', 'uo.org_id')
 
 export class AuthService {
   private config: AuthConfig
@@ -250,7 +248,7 @@ export class AuthService {
       typeof payload.name === 'string' && payload.name.trim().length > 0
         ? payload.name.trim()
         : 'Trusted Token User'
-    const tenantId = this.normalizeClaimString(payload.tenantId)
+    const tenantId = exactOrgId(payload.tenantId)
 
     return {
       id: userId,
@@ -330,7 +328,7 @@ export class AuthService {
         }
       }
 
-      const tenantClaim = this.normalizeClaimString(payload.tenantId)
+      const tenantClaim = exactOrgId(payload.tenantId)
       const tenantId = tenantClaim
         ? await this.resolveSessionTenantId(user.id, tenantClaim)
         : undefined
@@ -376,7 +374,7 @@ export class AuthService {
       userId: user.id,
       email: user.email ?? '',
       role: user.role,
-      ...(typeof user.tenantId === 'string' && user.tenantId.trim().length > 0 ? { tenantId: user.tenantId.trim() } : {}),
+      ...(exactOrgId(user.tenantId) ? { tenantId: exactOrgId(user.tenantId) } : {}),
       ...(sid ? { sid } : {}),
       ...(options.issuedAt === undefined ? {} : { iat: options.issuedAt }),
       ...(externalAuth ? { xa: true as const } : {}),
@@ -462,9 +460,7 @@ export class AuthService {
    * cross-check at issuance.
    */
   async resolveSessionTenantId(userId: string, requestedTenantId?: string, client?: SessionClient): Promise<string | undefined> {
-    const requested = typeof requestedTenantId === 'string' && requestedTenantId.trim().length > 0
-      ? requestedTenantId.trim()
-      : undefined
+    const requested = exactOrgId(requestedTenantId)
     try {
       const pool = client ?? poolManager.get()
       if (requested) {
@@ -512,6 +508,7 @@ export class AuthService {
        FROM user_orgs uo
        JOIN users u ON u.id = uo.user_id
        WHERE uo.user_id = $1 AND uo.is_active = true AND u.is_active = true
+         AND ${SESSION_HOME_CROSS_CHECK}
        ORDER BY uo.org_id ASC`,
       [userId],
     )
@@ -1155,7 +1152,7 @@ export class AuthService {
         [user.id, payload.iat, originalSid ?? null],
       )
       if (current.rows[0]?.eligible !== true) return { kind: 'changed' }
-      const tenantId = await this.resolveSessionTenantId(user.id, targetOrg ?? this.normalizeClaimString(payload.tenantId), client)
+      const tenantId = await this.resolveSessionTenantId(user.id, targetOrg ?? exactOrgId(payload.tenantId), client)
       if (targetOrg !== undefined && tenantId !== targetOrg) return { kind: 'not_member' }
       // Only refresh accepts a correctly signed but expired input. Recheck live org-switch input after lock waits.
       if (targetOrg !== undefined && typeof payload.exp === 'number' && payload.exp <= Date.now() / 1000) {

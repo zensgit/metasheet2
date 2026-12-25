@@ -305,7 +305,7 @@ export const HANDOFF_RECIPIENT_PREDICATE_STATEMENT: PinnedStatementSet = Object.
 })
 
 const HOME_ORG_GRANTS_PREDICATE = `CREATE FUNCTION mo.mo_user_holds_grants(p_user text) RETURNS boolean LANGUAGE sql STABLE AS $$
-    SELECT EXISTS (SELECT 1 FROM public.user_roles WHERE user_id = p_user AND role_id <> 'admin')
+    SELECT EXISTS (SELECT 1 FROM public.user_roles WHERE user_id = p_user AND role_id NOT IN ('admin', 'attendance_employee'))
         OR EXISTS (SELECT 1 FROM public.user_permissions WHERE user_id = p_user)
         OR EXISTS (SELECT 1 FROM public.users u WHERE u.id = p_user
                     AND COALESCE(to_jsonb(u.permissions), '[]'::jsonb) NOT IN ('[]'::jsonb, 'null'::jsonb))
@@ -313,21 +313,36 @@ const HOME_ORG_GRANTS_PREDICATE = `CREATE FUNCTION mo.mo_user_holds_grants(p_use
         OR EXISTS (SELECT 1 FROM public.delegated_role_admin_scopes WHERE admin_user_id = p_user)
         OR EXISTS (SELECT 1 FROM public.delegated_role_admin_member_groups WHERE admin_user_id = p_user)
         OR EXISTS (SELECT 1 FROM public.delegated_role_admin_activation WHERE admin_user_id = p_user AND enabled)
+        OR EXISTS (SELECT 1 FROM public.platform_member_group_members WHERE user_id = p_user)
+        OR EXISTS (SELECT 1 FROM public.spreadsheet_permissions
+                    WHERE user_id = p_user OR (subject_type = 'user' AND subject_id = p_user))
+        OR EXISTS (SELECT 1 FROM public.record_permissions
+                    WHERE subject_type = 'user' AND subject_id = p_user AND access_level <> 'none')
+        OR EXISTS (SELECT 1 FROM public.meta_view_permissions WHERE subject_type = 'user' AND subject_id = p_user)
+        OR EXISTS (SELECT 1 FROM public.meta_history_audit_grants
+                    WHERE subject_type = 'user' AND subject_id = p_user AND revoked_at IS NULL)
+        OR EXISTS (SELECT 1 FROM public.elearning_admin_scopes WHERE user_id = p_user AND revoked_at IS NULL)
+    $$`
+
+const HOME_ORG_BRINGS_PREDICATE = `CREATE FUNCTION mo.mo_user_brings_grants(p_user text) RETURNS boolean LANGUAGE sql STABLE AS $$
+    SELECT mo.mo_user_holds_grants(p_user)
+       AND NOT EXISTS (SELECT 1 FROM public.users u WHERE u.id = p_user AND u.created_at = transaction_timestamp())
     $$`
 
 /**
  * MO-A3a: whether anything is granted to a user, read from every per-user authorization input; a move or removal of a
- * home organization is refused while it is true. `LANGUAGE sql STABLE`: PostgreSQL refuses a write inside it.
+ * home organization is refused while it is true, and so is a first one unless the user was created in the same
+ * transaction (the second statement, which reads `users`). `LANGUAGE sql STABLE`: PostgreSQL refuses a write inside.
  */
 export const HOME_ORG_GRANTS_PREDICATE_STATEMENT: PinnedStatementSet = Object.freeze({
   id: 'AIS-PIN-MO-A3A-HOLDS-GRANTS',
   file: 'packages/core-backend/src/db/migrations/zzzz20261223220000_org_home_organization.ts',
-  sha256: 'df5e44ac7e0ab77315d349bab1a4f30e21bb5ec1a8e86f7a6a2e04382e77a8ea',
+  sha256: '614ef990936d795c2d9e0909191927027938495c5f113af74ff2f4bb53be905d',
   reason: 'The STABLE SQL predicate tells whether a user still holds any grant; the home organization guard calls it.',
-  statements: Object.freeze([Object.freeze({
+  statements: Object.freeze([HOME_ORG_GRANTS_PREDICATE, HOME_ORG_BRINGS_PREDICATE].map((statement) => Object.freeze({
     kind: 'CREATE FUNCTION', detail: DEFINES_OVER_INPUT, at: 'text' as const,
-    text: HOME_ORG_GRANTS_PREDICATE, written: HOME_ORG_GRANTS_PREDICATE,
-  })]),
+    text: statement, written: statement,
+  }))),
 })
 
 export const AUTHORIZATION_INPUT_PINNED_STATEMENT_SETS: readonly PinnedStatementSet[] = Object.freeze([

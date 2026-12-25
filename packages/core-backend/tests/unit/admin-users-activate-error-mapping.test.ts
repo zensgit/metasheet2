@@ -85,7 +85,7 @@ describe('mapActivateError (activate endpoint error surface)', () => {
     // MO-A3a: the directory source's organization is not the person's home organization.
     ACTIVATE_HOME_ORG_ELSEWHERE: {
       status: 409,
-      message: 'The user belongs to another organization. Move their home organization first.',
+      message: 'The user belongs to another organization, or holds grants and has no home organization. Move their home organization or revoke the grants first.',
     },
     ACTIVATE_SOURCE_INACTIVE: {
       status: 409,

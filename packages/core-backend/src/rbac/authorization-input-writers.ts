@@ -105,6 +105,8 @@ export const AUTHORIZATION_INPUT_WRITERS: readonly AuthorizationInputWriterEntry
   // MO-A3a: the home organization decides where a user's grants apply. The move is refused by the database while
   // anything is granted (once enforced); it locks the user's row and authorization version first.
   entry({ id: 'W-28', file: `${SRC}/org/home-org.ts`, symbol: 'callback:transaction', intent: null, class: 'U0', statements: [st('user_home_org', 'INSERT'), st('user_home_org', 'UPDATE')], actor: 'human', slice: 'MO-A3a' }),
+  // A pending account has no membership to take its home from; the admission that creates it names it.
+  entry({ id: 'W-29', file: `${SRC}/org/home-org.ts`, symbol: 'claimHomeForPendingAdmission', intent: null, class: 'U0', statements: [st('user_home_org', 'INSERT')], actor: 'human', slice: 'MO-A3a' }),
   entry({ id: 'W-26', file: `${SRC}/admin/legacy-permission-revoke.ts`, symbol: 'revokeLockedLegacyUserPermission', intent: 'REVOKE_DIRECT', class: 'U+', statements: [st('users', 'UPDATE', 2)], actor: 'human', slice: 'AIS-2a', status: 'converted' }),
   entry({ id: 'X-03', file: `${SRC}/routes/admin-routes.ts`, symbol: 'callback:router.delete', intent: 'PURGE', class: 'D', statements: [], dynamic: { form: 'query_builder_non_literal', count: 1 }, actor: 'human', slice: 'AIS-2a' }),
   entry({ id: 'X-02', file: `${SRC}/directory/controlled-handover.ts`, symbol: 'callback:transaction', intent: 'CASCADE_PARENT_DELETE', class: 'X', statements: [st('directory_departments', 'DELETE')], actor: 'human', slice: 'AIS-3a' }),

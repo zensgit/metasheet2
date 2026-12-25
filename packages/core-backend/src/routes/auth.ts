@@ -1621,7 +1621,7 @@ authRouter.post('/session-org', async (req: Request, res: Response) => {
       || Object.keys(body).length !== 1 || typeof body.orgId !== 'string' || !body.orgId.trim()) {
       return res.status(400).json({ success: false, error: 'An explicit organization is required', code: 'SESSION_ORG_REQUIRED' })
     }
-    const orgId = body.orgId.trim()
+    const orgId = body.orgId
     const switched = await authService.switchOrdinarySessionOrg(token, user, orgId, {
       ipAddress: getClientIP(req), userAgent: typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : null,
     })

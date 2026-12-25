@@ -99,6 +99,8 @@ suite('MO-A1a directory sources on real tables (shadow mode)', () => {
     } finally {
       await later.destroy()
     }
+    // Discarding a source also drops the connection's MO-A3a review rows, so that one table stands in, bare.
+    await pool.query(`CREATE TABLE directory_home_org_reviews (integration_id uuid NOT NULL)`)
   }, 300_000)
 
   afterAll(async () => {

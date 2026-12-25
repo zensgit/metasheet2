@@ -593,6 +593,8 @@ export async function discardDirectorySource(input: DirectorySourceCommandInput)
       }
       if (references.length > 0) throw refuse(REFERENCED, { references })
 
+      // MO-A3a: the sync's review rows name these connections without a foreign key.
+      await client.query(`DELETE FROM directory_home_org_reviews WHERE integration_id = ANY($1::uuid[])`, [ids])
       const runsDeleted = await client.query(`DELETE FROM directory_sync_runs WHERE integration_id = ANY($1::uuid[]) RETURNING id`, [ids])
       const connectionsDeleted = await client.query(`DELETE FROM directory_integrations WHERE id = ANY($1::uuid[]) RETURNING id`, [ids])
       // Deleting the last connection reclaims a bound source that never synced (`di_source_reclaim`); an unbound one

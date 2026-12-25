@@ -381,6 +381,8 @@ suite('MO-A3a home organization (real tables)', () => {
         INSERT INTO directory_departments (integration_id, external_department_id, name)
         SELECT id, 'd', 'd' FROM i RETURNING id`, [a, `corp-${uid()}`]))[0].id)
       const group = String((await q(`INSERT INTO platform_member_groups (name) VALUES ($1) RETURNING id`, [`g-${uid()}`]))[0].id)
+      const sheet = `sheet-${uid()}`
+      await q(`INSERT INTO meta_sheets (id, name) VALUES ($1, 's')`, [sheet])
       const sources: Array<[string, string, unknown[], string]> = [
         ['user_roles', `INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)`, [user, roleId], `DELETE FROM user_roles WHERE user_id = $1`],
         ['user_permissions', `INSERT INTO user_permissions (user_id, permission_code) VALUES ($1, 'approvals:read')`, [user], `DELETE FROM user_permissions WHERE user_id = $1`],
@@ -389,6 +391,11 @@ suite('MO-A3a home organization (real tables)', () => {
         ['department scopes', `INSERT INTO delegated_role_admin_scopes (admin_user_id, namespace, directory_department_id) VALUES ($1, 'crm', $2)`, [user, department], `DELETE FROM delegated_role_admin_scopes WHERE admin_user_id = $1`],
         ['group scopes', `INSERT INTO delegated_role_admin_member_groups (admin_user_id, namespace, group_id) VALUES ($1, 'crm', $2)`, [user, group], `DELETE FROM delegated_role_admin_member_groups WHERE admin_user_id = $1`],
         ['activation', `INSERT INTO delegated_role_admin_activation (admin_user_id, namespace, enabled, revision) VALUES ($1, 'crm', true, gen_random_uuid())`, [user], `DELETE FROM delegated_role_admin_activation WHERE admin_user_id = $1`],
+        ['member group', `INSERT INTO platform_member_group_members (user_id, group_id) VALUES ($1, $2)`, [user, group], `DELETE FROM platform_member_group_members WHERE user_id = $1`],
+        ['sheet grant', `INSERT INTO spreadsheet_permissions (sheet_id, subject_type, subject_id, user_id, perm_code) VALUES ($2, 'user', $1, $1, 'spreadsheet:read')`, [user, sheet], `DELETE FROM spreadsheet_permissions WHERE subject_id = $1`],
+        ['record grant', `INSERT INTO record_permissions (sheet_id, record_id, subject_type, subject_id, access_level) VALUES ($2, 'r', 'user', $1, 'read')`, [user, sheet], `DELETE FROM record_permissions WHERE subject_id = $1`],
+        ['view grant', `INSERT INTO meta_view_permissions (view_id, subject_type, subject_id, permission) VALUES ($2, 'user', $1, 'read')`, [user, sheet], `DELETE FROM meta_view_permissions WHERE subject_id = $1`],
+        ['history audit grant', `INSERT INTO meta_history_audit_grants (base_id, subject_type, subject_id, granted_by, is_standing) VALUES ($2, 'user', $1, 'test', true)`, [user, sheet], `UPDATE meta_history_audit_grants SET revoked_at = now() WHERE subject_id = $1`],
       ]
       for (const [name, grant, params, revoke] of sources) {
         await q(grant, params)
@@ -396,8 +403,10 @@ suite('MO-A3a home organization (real tables)', () => {
         expect([name, answer.status, answer.body.error?.code]).toEqual([name, 409, 'HOME_ORG_GRANTS_REMAIN'])
         await q(revoke, [user])
       }
-      // The platform administrator role is global and does not count; neither does a disabled admission (left above).
-      await q(`INSERT INTO user_roles (user_id, role_id) VALUES ($1, 'admin')`, [user])
+      // The platform administrator role is global and does not count; neither does a disabled admission (left above),
+      // nor the self-service role every account is given at sign-in.
+      await q(`INSERT INTO roles (id, name) VALUES ('attendance_employee', 'e') ON CONFLICT (id) DO NOTHING`)
+      await q(`INSERT INTO user_roles (user_id, role_id) VALUES ($1, 'admin'), ($1, 'attendance_employee')`, [user])
       const moved = await moveHome(user, b, { expectedRevision: 1 })
       expect(moved.body.data).toMatchObject({ changed: true, home: { orgId: b, revision: 2 } })
       expect((await homeDetail(user)).body.data).toMatchObject({ home: { orgId: b }, skippedBySync: [] })
@@ -763,6 +772,52 @@ suite('MO-A3a home organization (real tables)', () => {
         defaultShiftStartDate: null,
       } as never)
       expect(await homeOf(userId)).toBe(org)
+    })
+
+    it('1b an account created with direct permissions and an organization in one command is admitted', async () => {
+      const org = await newOrg()
+      const actorId = `actor-${uid()}`
+      await newUser({ id: actorId })
+      await q(`UPDATE users SET is_admin = true, role = 'admin' WHERE id = $1`, [actorId])
+      await q(`INSERT INTO roles (id, name) VALUES ('admin', 'admin') ON CONFLICT (id) DO NOTHING`)
+      await q(`INSERT INTO user_roles (user_id, role_id) VALUES ($1, 'admin')`, [actorId])
+      await q(`INSERT INTO permissions (code, name) VALUES ('approvals:read', 'r') ON CONFLICT (code) DO NOTHING`)
+      const userId = randomUUID()
+      await birth.createAdminUserBirthCommand({
+        actorId, userId, email: `${userId}@example.test`, username: null, name: 'Born', mobile: null, employeeNo: null,
+        department: null, position: null, hireDate: null, passwordHash: 'unused', mustChangePassword: true, role: 'user',
+        directPermissions: ['approvals:read'], isActive: true, roleId: '', admissionNamespaces: [], attendanceOrgId: org,
+        attendanceGroupId: null, attendanceGroupName: null, defaultShiftId: null, defaultShiftName: null,
+        defaultShiftStartDate: null,
+      } as never)
+      expect([await homeOf(userId), await activeOrgs(userId)]).toEqual([org, [org]])
+    })
+
+    it('1c a pending admission is at home in the connection organization, so activation holds with what it was given', async () => {
+      const prior = process.env.DIRECTORY_PENDING_ACTIVATION_ENABLED
+      process.env.DIRECTORY_PENDING_ACTIVATION_ENABLED = 'true'
+      try {
+        const p = person('pending')
+        const roleId = `role_pending_${uid()}`
+        await q(`INSERT INTO roles (id, name) VALUES ($1, $1)`, [roleId])
+        const dept = `dept-${uid()}`
+        armDirectory(dept, [p])
+        const integration = await sync.createDirectoryIntegration({
+          name: `home-${uid()}`, corpId: `corp-${uid()}`, appKey: `key-${uid()}`, appSecret: 'secret',
+          admissionMode: 'auto_for_scoped_departments', admissionDepartmentIds: [dept],
+          memberGroupSyncMode: 'sync_scoped_departments', memberGroupDepartmentIds: [dept], memberGroupDefaultRoleIds: [roleId],
+        } as never)
+        const run = await sync.syncDirectoryIntegration(integration.id, 'system:home', 'manual')
+        expect(run.run.status).toBe('completed')
+        const userId = String((await q(`SELECT id FROM users WHERE email = $1 AND activation_status = 'pending_activation'`, [p.email]))[0].id)
+        expect([await homeOf(userId), await activeOrgs(userId)]).toEqual(['default', []])
+        expect(await q(`SELECT 1 FROM user_roles WHERE user_id = $1 AND role_id = $2`, [userId, roleId])).toHaveLength(1)
+        await activation.activatePendingUser({ userId, mode: 'admin_no_password', adminUserId: ADMIN.id })
+        expect(await activeOrgs(userId)).toEqual(['default'])
+      } finally {
+        if (prior === undefined) delete process.env.DIRECTORY_PENDING_ACTIVATION_ENABLED
+        else process.env.DIRECTORY_PENDING_ACTIVATION_ENABLED = prior
+      }
     })
 
     it('2 activation: refused with its own code, the user stays pending and gets no membership', async () => {

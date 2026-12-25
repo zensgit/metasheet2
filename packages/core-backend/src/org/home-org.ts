@@ -9,9 +9,10 @@
 import { transaction } from '../auth/user-access-transaction'
 import { declareUsersForAccessGraphWrite, lockUsersForAccessGraphWrite } from '../directory/access-graph-mutex'
 import { IsolationRuleChangedError, IsolationRuleMissingError, switchIsolationRule, type IsolationRulesQuery } from './isolation-rules'
+import { notifyRealtimeInvalidation } from '../realtime-authz/invalidation-notify'
 
 export const HOME_ORG_ELSEWHERE_CODE = 'HOME_ORG_ELSEWHERE'
-export const HOME_ORG_ELSEWHERE_MESSAGE = 'The user belongs to another organization. Move their home organization first.'
+export const HOME_ORG_ELSEWHERE_MESSAGE = 'The user belongs to another organization, or holds grants and has no home organization. Move their home organization or revoke the grants first.'
 
 /** An active membership outside the user's home organization while `single_home` is enforced. */
 export class HomeOrgElsewhereError extends Error {
@@ -50,13 +51,42 @@ export async function refusingOutsideHome<T>(write: Promise<T>): Promise<T> {
   }
 }
 
-// The home decides when there is one; without one, an active membership elsewhere does (the trigger's two branches).
+// The home decides when there is one; without one, an active membership elsewhere does, and so do grants held from
+// an unknown organization when this would be a first membership (the trigger's refusals).
 const ELSEWHERE_SQL = `SELECT true AS elsewhere
   WHERE mo.mo_rule_mode('single_home') = 'enforcing'
     AND CASE WHEN EXISTS (SELECT 1 FROM user_home_org WHERE user_id = $1::text)
              THEN EXISTS (SELECT 1 FROM user_home_org WHERE user_id = $1::text AND org_id <> $2::text)
              ELSE EXISTS (SELECT 1 FROM user_orgs WHERE user_id = $1::text AND is_active AND org_id <> $2::text)
+               OR (NOT EXISTS (SELECT 1 FROM user_orgs WHERE user_id = $1::text AND is_active AND org_id = $2::text)
+                   AND mo.mo_user_brings_grants($1::text))
         END`
+
+/**
+ * A row predicate: the user in `userColumn` has a home other than the organization in `orgParam`, and the rule is
+ * enforced. For a writer that selects several people at once and must leave those of other organizations alone.
+ */
+export function homeElsewhereRowSql(userColumn: string, orgParam: string): string {
+  return `(mo.mo_rule_mode('single_home') = 'enforcing'
+    AND EXISTS (SELECT 1 FROM user_home_org home WHERE home.user_id = ${userColumn} AND home.org_id <> ${orgParam}))`
+}
+
+/**
+ * A pending account has no membership to take its home from: it is given at admission, the organization of the
+ * connection that admits it, before anything is granted to it.
+ */
+export async function claimHomeForPendingAdmission(client: Client, admission: { userId: string; accountId: string }): Promise<void> {
+  await client.query(
+    `INSERT INTO user_home_org (user_id, org_id, set_by)
+     SELECT $1::text, i.org_id, 'system:first-membership'
+       FROM directory_accounts a
+       JOIN directory_integrations i ON i.id = a.integration_id
+       JOIN orgs o ON o.org_id = i.org_id AND o.status <> 'closed'
+      WHERE a.id = $2::uuid
+     ON CONFLICT (user_id) DO NOTHING`,
+    [admission.userId, admission.accountId],
+  )
+}
 
 /**
  * True when the database would refuse an active membership of `orgId` for this user: for the one writer that must
@@ -172,6 +202,7 @@ export async function setHomeOrg(change: {
           `INSERT INTO user_home_org (user_id, org_id, set_by) VALUES ($1::text, $2::text, $3::text) RETURNING ${HOME_COLUMNS}`,
           [change.userId, change.orgId, change.actorId],
         )
+      await notifyRealtimeInvalidation(client, { kind: 'user', userId: change.userId })
       return { home: toHomeOrg(written.rows[0])!, changed: true, previousOrgId: current?.orgId ?? null }
     })
   } catch (error) {
@@ -190,6 +221,8 @@ export async function setSingleHomeEnforcement(change: {
       const result = await switchIsolationRule(client, {
         rule: 'single_home', mode: change.mode, actor: change.actorId, expectedRevision: change.expectedRevision,
       })
+      // Which sessions still stand changes with the rule: connected clients are told to check again.
+      if (result.changed) await notifyRealtimeInvalidation(client, { kind: 'global' })
       return { mode: result.state.mode, revision: result.state.revision, changed: result.changed }
     })
   } catch (error) {
