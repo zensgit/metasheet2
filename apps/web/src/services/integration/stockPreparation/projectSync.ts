@@ -1906,6 +1906,8 @@ export async function runStockPreparationProjectSync(
       detailReason: error instanceof StockPreparationProjectSyncCallError ? error.detailReason : null,
     }))
   }
+  // The background pull asks about its rows itself and puts none into 「数据冲突确认」, so there is nothing to do there.
+  if (planStep.reason === 'PLAN_LARGE_BOM_BOUNDED') pendingConfirmCount = 0
   if (planStep.status !== 'ok') return done()
 
   // PR-7 (design §13; R-62 ⑦): a SUSPENDED pull stops here. The holds are a puller's decision on 「物料变更确认」 first;

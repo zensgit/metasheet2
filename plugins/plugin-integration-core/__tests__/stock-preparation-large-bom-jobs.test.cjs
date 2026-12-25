@@ -2333,11 +2333,14 @@ async function testPlanBandReachesThePlannerThroughTheJobLayer() {
 async function testPlanSaysThatARenameEmptiesTheSpecification() {
   const declared = JSON.parse(JSON.stringify(PLM_STOCK_PREPARATION_BOM_READ_PLAN))
   declared.part.specField = 'Spec'
-  for (const [readPlan, clearedSpecCount, spec] of [[undefined, 1, null], [declared, undefined, undefined]]) {
+  for (const [readPlan, clearedSpecCount, spec, column] of [
+    [undefined, 1, null, { ext_nameAndSpec: 'Former M8' }], [undefined, 1, null, {}],
+    [declared, undefined, undefined, { ext_nameAndSpec: 'Former M8' }], [declared, undefined, undefined, {}],
+  ]) {
     const { storage, jobId } = await completedJobWithArtifact({ readPlan })
     const scope = { storage, ...TEST_SCOPE, actionId: 'plm.stock-preparation.pull-bom.v1', jobId }
     const { artifact } = await loadLargeBomBackgroundExpansionJob(scope)
-    const existingRows = artifact.rows.map((row, index) => (index ? row : { ...row, componentName: 'Former', componentSpec: 'M8', ext_nameAndSpec: 'Former M8' }))
+    const existingRows = artifact.rows.map((row, index) => (index ? row : { ...row, componentName: 'Former', componentSpec: 'M8', ...column }))
     const planned = await planLargeBomBackgroundExpansionJob({ ...scope, existingRows })
     assert.equal(planned.planEvidence.identityChanges.rowCount, 1)
     assert.equal(planned.planEvidence.identityChanges.clearedSpecCount, clearedSpecCount)

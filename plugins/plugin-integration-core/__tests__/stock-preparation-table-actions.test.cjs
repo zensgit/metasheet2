@@ -3683,9 +3683,13 @@ async function testARenameThatDropsTheSpecificationSaysSo() {
   // The sheet has "Assembly M8", split into the name and M8. The new name has nothing after a space.
   const declared = clone(PLM_STOCK_PREPARATION_BOM_READ_PLAN)
   declared.part.specField = 'Spec'
-  for (const [readPlan, clearedSpecCount, spec] of [[undefined, 1, null], [declared, undefined, 'M8']]) {
+  // The column with the unsplit name is a customer's own: most sheets do not have it.
+  for (const [readPlan, clearedSpecCount, spec, column] of [
+    [undefined, 1, null, { ext_nameAndSpec: 'Assembly M8' }], [undefined, 1, null, {}],
+    [declared, undefined, 'M8', { ext_nameAndSpec: 'Assembly M8' }], [declared, undefined, 'M8', {}],
+  ]) {
     const pull = await renamedPull({ readPlan })
-    Object.assign(pull.records.rows[0].data, { componentSpec: 'M8', ext_nameAndSpec: 'Assembly M8' })
+    Object.assign(pull.records.rows[0].data, { componentSpec: 'M8', ...column })
     const preview = await pull.dryRun()
     assert.equal(preview.evidence.plan.identityChanges.clearedSpecCount, clearedSpecCount)
     for (const other of [undefined, 1, 2, '1'].filter((count) => count !== clearedSpecCount)) {

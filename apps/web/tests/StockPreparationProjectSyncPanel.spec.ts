@@ -1242,7 +1242,7 @@ describe('StockPreparationProjectSyncPanel', () => {
         status: 'large_bom_bounded',
         canApply: false,
         dryRunToken: null,
-        counts: {},
+        counts: { add: 1, manual_confirm: 3 },
       }),
     })
     const onOpenMultitable = vi.fn()
@@ -1268,6 +1268,12 @@ describe('StockPreparationProjectSyncPanel', () => {
 
     await flushUi()
     expect(largeBom.getAttribute('data-phase')).toBe('done')
+    // It asks about its rows itself, so there is nothing to decide in 「数据冲突确认」.
+    expect(root.querySelector('[data-testid="stock-prep-project-sync-open-queue"]')).toBeNull()
+    // And the preview that was cut short says nothing about the project: it would now read 「还没拉过」.
+    for (const line of ['verdict', 'posture', 'counts', 'target-rows']) {
+      expect(root.querySelector(`[data-testid="stock-prep-project-sync-${line}"]`), line).toBeNull()
+    }
 
     // Its deep link is wired to the SAME parent event the small-BOM path's own link uses.
     const link = root.querySelector('[data-testid="stock-prep-large-bom-open-multitable"]') as HTMLButtonElement

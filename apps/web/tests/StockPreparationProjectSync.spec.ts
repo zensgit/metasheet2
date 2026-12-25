@@ -731,10 +731,11 @@ describe('項目接入 — the four-step import run', () => {
 
   it('G-3: a bounded large-BOM preview is a SKIP that never applies', async () => {
     const api = makeApi({
-      dryRun: vi.fn().mockResolvedValue(plan({ status: 'large_bom_bounded', canApply: false, dryRunToken: null })),
+      dryRun: vi.fn().mockResolvedValue(plan({ status: 'large_bom_bounded', canApply: false, dryRunToken: null, counts: { add: 1, update: 0, skip: 0, inactive: 0, manual_confirm: 3 } })),
     })
     const report = await runStockPreparationProjectSync(api, PROJECT_NO)
     expect(stepOf(report, 'dry-run')).toMatchObject({ status: 'skip', reason: 'PLAN_LARGE_BOM_BOUNDED' })
+    expect(report.pendingConfirmCount, 'nothing was queued for 「数据冲突确认」').toBe(0)
     expect(api.apply).not.toHaveBeenCalled()
   })
 

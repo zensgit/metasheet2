@@ -239,9 +239,15 @@ function testConfirmedIdentityUpdates() {
     return { cleared, changed: update.changedFields.slice().sort(), spec: update.patch.componentSpec }
   }
   assert.deepEqual(clearedOf(bolt), { cleared: true, changed: ['componentName', 'componentSpec'], spec: null })
+  // A sheet without the column 名称及规格, or a row that nobody pulled since it was added.
+  for (const full of [undefined, null, '']) {
+    assert.deepEqual(clearedOf({ ...bolt, ext_nameAndSpec: full }), { cleared: true, changed: ['componentName', 'componentSpec'], spec: null })
+    assert.equal(clearedOf({ ...bolt, ext_nameAndSpec: full, componentSpec: undefined }).cleared, false, 'there is nothing to empty')
+  }
   for (const [why, existing, next, extra] of [
     ['typed by a person', { ...bolt, componentSpec: 'typed by a person' }],
-    ['no full name on the sheet', { ...bolt, ext_nameAndSpec: undefined }],
+    ['no full name on the sheet, and the name stays the same', { ...bolt, ext_nameAndSpec: undefined }, { ...nut, componentName: 'Bolt', nameAndSpec: 'Bolt', sourceVersion: 'V9' }],
+    ['no full name on the sheet, and PLM sent none', { ...bolt, ext_nameAndSpec: undefined }, { ...nut, nameAndSpec: undefined }],
     ['the old full name had no such tail', { ...bolt, ext_nameAndSpec: 'Bolt' }],
     ['the deployment has a specification column of its own', bolt, nut, { specificationFromName: false }],
     ['nobody said where the specification comes from', bolt, nut, { specificationFromName: undefined }],

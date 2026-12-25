@@ -5342,9 +5342,9 @@ export function stockPrepIdentityChangesPromptText(
     en: everyRow
       ? `${rowCount} row(s) changed in PLM: ${fields.map((field) => label(field.fieldId).en).join(', ')}.`
       : `${rowCount} rows changed in PLM: ${fields.map((field) => `${label(field.fieldId).en} in ${field.rowCount}`).join(', ')} (one row can change in several columns).`,
-    zhNext: `确认后按 PLM 的新内容更新这 ${rowCount} 行,表里人填的内容保留。${clearedSpecCount > 0
+    zhNext: `确认后按 PLM 的新内容更新这 ${rowCount} 行,由人填写的列保留不变。${clearedSpecCount > 0
       ? `其中 ${clearedSpecCount} 行的「${label('componentSpec').zh}」会清空,因为新名称里没有规格了。` : ''}拿不准就点「先不写」,这次什么都不会写入。`,
-    enNext: `If you confirm, these ${rowCount} row(s) are updated with the new PLM content and what people filled in is kept. ${clearedSpecCount > 0
+    enNext: `If you confirm, these ${rowCount} row(s) are updated with the new PLM content and the columns that people fill in stay as they are. ${clearedSpecCount > 0
       ? `In ${clearedSpecCount} of them “${label('componentSpec').en}” is emptied, because the new name no longer contains one. ` : ''}If you are not sure, press “Not now” and nothing is written this time.`,
   }
 }

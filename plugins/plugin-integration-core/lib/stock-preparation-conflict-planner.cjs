@@ -1387,15 +1387,17 @@ function makeAddDecision(row, runId, plannedAt, plmFields, humanFields) {
 
 // A deployment whose read plan declares no specification column (`specificationFromName`) gets 规格 from what follows the
 // first space of PLM's 名称及规格. A new name with nothing after it then means that the part has no specification any
-// more, and the old one next to the new name would be a part that PLM never had. True only when PLM did send another name
-// and the sheet's own 名称及规格 shows that the old value came from there; a value from anywhere else stays, as in every
-// update.
-function specificationLeftWithName(row, existingRow, specificationFromName) {
+// more, and the old one next to the new name would be a part that PLM never had. Where the sheet has the column 名称及规格,
+// it shows whether the old value came from there; a value from anywhere else stays, as in every update. Where it has not,
+// the old name is the only source there was: people cannot write into 规格 (human-write-lock.ts).
+function specificationLeftWithName(row, existingRow, specificationFromName, nameChanged) {
   const before = existingRow.ext_nameAndSpec
   const now = firstPresentValue(row, EXPANSION_NAME_AND_SPEC_KEYS)
-  if (specificationFromName !== true || row.componentSpec !== undefined || typeof before !== 'string') return false
+  if (specificationFromName !== true || row.componentSpec !== undefined || now === undefined || isBlank(existingRow.componentSpec)) return false
+  if (isBlank(before)) return nameChanged
+  if (typeof before !== 'string' || now === before) return false
   const cut = before.indexOf(' ')
-  return now !== undefined && now !== before && cut >= 0 && before.length > cut + 1 && before.slice(cut + 1) === existingRow.componentSpec
+  return cut >= 0 && before.slice(cut + 1) === existingRow.componentSpec
 }
 
 function makeUpdateDecision(row, existing, runId, plannedAt, plmFields, humanFields, changed, type = 'plm_system_refresh') {
@@ -1908,7 +1910,7 @@ function planOnce(input, continuationInput, changePlanAuthorization) {
         continue
       }
       const clearsSpecification = !governed && plmFields.includes('componentSpec')
-        && specificationLeftWithName(row, existingRow, input.specificationFromName)
+        && specificationLeftWithName(row, existingRow, input.specificationFromName, identityChanges.includes('componentName'))
       // The person who pulls said yes to these rows: the UPDATE an ordinary refresh of the row writes, also where
       // `refreshPlmSystemFields` is off. They were told the row gets the new PLM content; a new name next to the old
       // quantity would be a row that PLM never had. A governed project has its own review and never comes here.

@@ -1208,7 +1208,7 @@ describe('PT-PANEL — the pull panel', () => {
       expect(testid(root, prompt + '-preview')?.textContent).toContain('这次将写入 7 行(新增 2、更新 4、标成无效 1),4 行已经是最新的')
       const text = testid(root, note)?.textContent ?? ''
       expect(text).toContain('有 1 行在 PLM 里改了名称。')
-      expect(text).toContain('确认后按 PLM 的新内容更新这 1 行,表里人填的内容保留。')
+      expect(text).toContain('确认后按 PLM 的新内容更新这 1 行,由人填写的列保留不变。')
       expect(apply).not.toHaveBeenCalled()
       await press(root, prompt + '-confirm')
       expect(apply.mock.calls).toEqual([[PROJECT, 'tok_syn', { acceptIdentityUpdates: true }]])
