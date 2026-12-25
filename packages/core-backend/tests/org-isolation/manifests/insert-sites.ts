@@ -703,21 +703,27 @@ export const STATEMENT_INSERT_SITES: Readonly<Record<string, InsertSiteRow>> = {
 }
 
 /**
- * Inserts made by database functions the migrations leave behind, `schema.function | table`, checked against the
- * migrated schema by tests/integration/org-hard-rule-scanner.db.test.ts.
+ * Inserts made by database functions the migrations leave behind, one row per INSERT statement,
+ * `schema.function | table | <digest of the statement>` (`~2`… for identical statements of one function), checked
+ * against the migrated schema by tests/integration/org-hard-rule-scanner.db.test.ts. A second or a rewritten insert
+ * changes the set of names; the failure prints the names to add. Read the statement before writing its row.
  */
 export const FUNCTION_INSERT_SITES: Readonly<Record<string, HandRow>> = {
-  'mo.mo_di_source_ensure | org_directory_sources':
-    { from: 'input', owner: 'MO-A1a', why: 'the organization is its parameter; the directory_integrations triggers pass the row organization' },
-  'mo.mo_ods_note | org_directory_source_shadow_log':
-    { from: 'input', owner: 'MO-A1a', why: 'the organization is its parameter; every caller passes the organization of the row it judges' },
-  'public.archive_old_audit_logs | audit_logs_archive':
+  'mo.mo_di_source_ensure | org_directory_sources | 60f105bc':
+    { from: 'input', owner: 'MO-A1a', why: 'the enforcing branch: p_org, which the directory_integrations triggers pass as the row organization' },
+  'mo.mo_di_source_ensure | org_directory_sources | 9336a982':
+    { from: 'input', owner: 'MO-A1a', why: 'the numbered-claim loop: p_org, from the same triggers' },
+  'mo.mo_ods_note | org_directory_source_shadow_log | 856ea77f':
+    { from: 'input', owner: 'MO-A1a', why: 'p_org: every caller passes the organization of the row it judges' },
+  'public.archive_old_audit_logs | audit_logs_archive | 2d6c6851':
     { from: 'pending-column', owner: 'MO-H12', why: 'copies audit_logs rows whole; the organization column MO-H12 adds must be added to both tables' },
-  'public.elearning_title_award_balance_milestones | elearning_title_awards':
+  'public.elearning_title_award_balance_milestones | elearning_title_awards | 0018073e':
     { from: 'row', owner: 'existing', why: 'the organization of the balance row the trigger fires for' },
-  'public.integration_sealed_export_authority_state_guard | integration_sealed_export_terminal_signer_keys':
-    { from: 'row', owner: 'MO-H10', why: 'the tenant of the authority-state row the trigger fires for' },
-  'public.metasheet_authz_bump_sheet_permission_version | sheet_permission_versions':
+  'public.integration_sealed_export_authority_state_guard | integration_sealed_export_terminal_signer_keys | 3210a000':
+    { from: 'row', owner: 'MO-H10', why: 'OLD.tenant_id: the tenant of the ended authority-state row being changed or deleted' },
+  'public.integration_sealed_export_authority_state_guard | integration_sealed_export_terminal_signer_keys | a4e28f31':
+    { from: 'row', owner: 'MO-H10', why: 'NEW.tenant_id: the tenant of the authority-state row being written as ended' },
+  'public.metasheet_authz_bump_sheet_permission_version | sheet_permission_versions | 0c54995e':
     { from: 'parent', owner: 'MO-H1', why: 'keyed by the sheet of the permission row the trigger fires for' },
 }
 

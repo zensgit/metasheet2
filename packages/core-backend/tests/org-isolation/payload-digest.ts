@@ -5,7 +5,10 @@
  *   - `function` / `method`: the function or `Class.method` that builds the payload;
  *   - `callers`: every call, anywhere in the backend, of a producer function (`symbol`), taking its argument number
  *     `arg` — for columns many call sites fill through one seam (the automation outbox), where the declared type is
- *     `unknown` and only the call sites know the payload.
+ *     `unknown` and only the call sites know the payload;
+ *   - `write`: one write and what flows into it, for a write no declaration can stand for (a route table, a dispatcher,
+ *     an anonymous handler): `symbol` is the function the site list names it by, `write` the id of its own text,
+ *     `column` the bound column whose value is followed (MO-H0 E11; see writeSlice).
  * The row pins a digest (`writerDigest`) of the bound declarations TOGETHER WITH everything they reach inside this
  * repository (not node_modules, not the TypeScript lib): type references, heritage, `typeof`, and — review round 2 —
  * the functions and methods they call or hand over by reference (`rows.map(helper)`), and the declarations of
@@ -18,7 +21,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import ts from 'typescript'
 
-export interface PayloadBinding { kind?: 'type' | 'function' | 'method' | 'callers'; file: string; symbol?: string; type?: string; arg?: number }
+export interface PayloadBinding { kind?: 'type' | 'function' | 'method' | 'callers' | 'write'; file: string; symbol?: string; type?: string; arg?: number; write?: string; column?: string }
 export type PayloadWriter = PayloadBinding | PayloadBinding[]
 
 const printer = ts.createPrinter({ removeComments: true })
@@ -28,6 +31,285 @@ const text = (node: ts.Node, source: ts.SourceFile) => printer.printNode(ts.Emit
 export function closureEntry(root: string, node: ts.Node): string {
   const file = node.getSourceFile()
   return `${path.relative(root, file.fileName).split(path.sep).join('/')}#${text(node, file)}`
+}
+
+/* ───────────────────────────── one write ───────────────────────────── */
+
+export function sqlText(node: ts.Node): string | null {
+  if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) return node.text
+  if (ts.isTemplateExpression(node)) return node.head.text + node.templateSpans.map(span => ` $X ${span.literal.text}`).join('')
+  return null
+}
+
+/** The write itself, as text that does not move with the lines around it: SQL with its whitespace collapsed, a Kysely
+ *  call printed without comments. */
+export function siteText(node: ts.Node, source: ts.SourceFile): string {
+  return (sqlText(node) ?? printer.printNode(ts.EmitHint.Unspecified, node, source)).replace(/\s+/g, ' ').trim()
+}
+
+export const writeId = (textOfWrite: string): string => createHash('sha256').update(textOfWrite).digest('hex').slice(0, 8)
+
+/** `Class.method` / `function` / `const` names from the outermost declaration in, for the site's name. */
+export function enclosingName(node: ts.Node, source: ts.SourceFile): string {
+  const names: string[] = []
+  for (let at: ts.Node | undefined = node; at; at = at.parent) {
+    if ((ts.isFunctionDeclaration(at) || ts.isMethodDeclaration(at) || ts.isPropertyDeclaration(at)) && at.name) names.push(at.name.getText(source))
+    else if (ts.isClassDeclaration(at) && at.name) names.push(at.name.text)
+    else if (ts.isVariableDeclaration(at) && ts.isIdentifier(at.name) && at.initializer
+      && (ts.isArrowFunction(at.initializer) || ts.isFunctionExpression(at.initializer))) names.push(at.name.text)
+  }
+  return names.reverse().join('.') || '<module>'
+}
+
+const isValuesCall = (node: ts.Node): boolean => ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)
+  && (node.expression.name.text === 'values' || node.expression.name.text === 'set')
+
+/** The writes a `write` binding names: the SQL literal or Kysely call of `symbol` whose own text has that id. */
+function writeNodes(source: ts.SourceFile, symbol: string, write: string): ts.Node[] {
+  const found: ts.Node[] = []
+  const visit = (node: ts.Node): void => {
+    if ((sqlText(node) !== null || isValuesCall(node)) && writeId(siteText(node, source)) === write
+      && enclosingName(node, source) === symbol) found.push(node)
+    ts.forEachChild(node, visit)
+  }
+  visit(source)
+  return found
+}
+
+const statementOf = (node: ts.Node): ts.Node => {
+  let at = node
+  while (at.parent && !(ts.isStatement(at) && !ts.isBlock(at))) at = at.parent
+  return at
+}
+
+/** The name a chain like `a.b[c].d` starts at; null when it starts at a call or anything else. */
+function baseName(node: ts.Expression): ts.Identifier | null {
+  let at = node
+  while (ts.isPropertyAccessExpression(at) || ts.isElementAccessExpression(at) || ts.isParenthesizedExpression(at)
+    || ts.isNonNullExpression(at) || ts.isAsExpression(at)) at = at.expression
+  return ts.isIdentifier(at) ? at : null
+}
+
+const MUTATORS = new Set(['push', 'unshift', 'splice', 'set', 'add', 'append'])
+
+// A route table holds many writes: its mutations are read once.
+const mutationsOf = new WeakMap<ts.Node, Map<ts.Symbol, ts.Node[]>>()
+
+/** For each name of `root`, the statements that change what it holds (assignments, `push`, `Object.assign`, …). */
+function mutationsIn(root: ts.Node, checker: ts.TypeChecker): Map<ts.Symbol, ts.Node[]> {
+  const known = mutationsOf.get(root)
+  if (known) return known
+  const out = new Map<ts.Symbol, ts.Node[]>()
+  mutationsOf.set(root, out)
+  const note = (target: ts.Expression, at: ts.Node): void => {
+    const name = baseName(target)
+    const symbol = name && checker.getSymbolAtLocation(name)
+    if (!symbol) return
+    if (!out.has(symbol)) out.set(symbol, [])
+    out.get(symbol)!.push(statementOf(at))
+  }
+  const visit = (node: ts.Node): void => {
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment
+      && node.operatorToken.kind <= ts.SyntaxKind.LastAssignment) note(node.left, node)
+    else if (ts.isDeleteExpression(node)) note(node.expression, node)
+    else if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
+      const method = node.expression.name.text
+      if (method === 'assign' && node.expression.expression.getText() === 'Object' && node.arguments[0]) note(node.arguments[0], node)
+      else if (MUTATORS.has(method)) note(node.expression.expression, node)
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(root)
+  return out
+}
+
+/** `name` in `name.method(…)`. */
+const isReceiver = (name: ts.Identifier): boolean => ts.isPropertyAccessExpression(name.parent) && name.parent.expression === name
+  && ts.isCallExpression(name.parent.parent) && name.parent.parent.expression === name.parent
+
+/** An identifier that reads a value: not a property name, a key or the name being declared. */
+function isRead(id: ts.Identifier): boolean {
+  const parent = id.parent
+  if (ts.isPropertyAccessExpression(parent) || ts.isPropertyAssignment(parent) || ts.isVariableDeclaration(parent)
+    || ts.isParameter(parent) || ts.isFunctionDeclaration(parent) || ts.isMethodDeclaration(parent)) return parent.name !== id
+  if (ts.isBindingElement(parent)) return parent.name !== id && parent.propertyName !== id
+  return !ts.isQualifiedName(parent)
+}
+
+/** `text` cut at the commas that are outside parentheses, brackets and quotes; stops where `end` matches there. */
+function splitTopLevel(text: string, end?: RegExp): string[] {
+  const parts: string[] = []
+  let depth = 0
+  let quote = ''
+  let from = 0
+  let at = 0
+  for (; at < text.length; at += 1) {
+    const ch = text[at]
+    if (quote) { if (ch === quote) quote = ''; continue }
+    if (ch === "'" || ch === '"') quote = ch
+    else if (ch === '(' || ch === '[') depth += 1
+    else if (ch === ')' || ch === ']') { if (depth === 0) break; depth -= 1 }
+    else if (depth === 0 && ch === ',') { parts.push(text.slice(from, at)); from = at + 1 }
+    else if (depth === 0 && end && end.test(text.slice(at)) && !/\w/.test(text[at - 1] ?? '')) break
+  }
+  parts.push(text.slice(from, at))
+  return parts.map(part => part.trim())
+}
+
+/** The SQL expressions a statement stores in `column`: from its VALUES tuples and its SET lists; null when unclear. */
+function storedExpressions(sql: string, column: string): string[] | null {
+  const out: string[] = []
+  const named = (name: string) => name.trim().replace(/"/g, '').split('.').pop()!.toLowerCase() === column
+  const insert = /\bINSERT\s+INTO\s+[\w."]+(?:\s+AS\s+\w+)?\s*\(([^)]*)\)\s*/i.exec(sql)
+  if (insert) {
+    const index = insert[1].split(',').findIndex(named)
+    let at = insert.index + insert[0].length
+    const values = /^VALUES\s*/i.exec(sql.slice(at))
+    if (index >= 0) {
+      if (!values) return null
+      at += values[0].length
+      while (sql[at] === '(') {
+        const tuple = splitTopLevel(sql.slice(at + 1))
+        if (tuple[index] === undefined) return null
+        out.push(tuple[index])
+        let depth = 0
+        for (; at < sql.length; at += 1) {
+          if (sql[at] === '(') depth += 1
+          else if (sql[at] === ')' && --depth === 0) break
+        }
+        at += 1 + (/^\s*,\s*(?=\()/.exec(sql.slice(at + 1))?.[0].length ?? sql.length)
+      }
+    }
+  }
+  for (const set of sql.matchAll(/\bSET\s+/gi)) {
+    for (const assignment of splitTopLevel(sql.slice(set.index! + set[0].length), /^(?:WHERE|RETURNING|FROM)\b/i)) {
+      const equals = assignment.indexOf('=')
+      if (equals > 0 && named(assignment.slice(0, equals))) out.push(assignment.slice(equals + 1))
+    }
+  }
+  return out.length ? out : null
+}
+
+/**
+ * The expressions of the code whose values a write stores in `column`: the property of a Kysely row, or the parameters
+ * of the SQL placeholders in that column's place. Null when it cannot be told (a spliced or stored statement, a
+ * parameter list built elsewhere): the whole statement is followed then.
+ */
+function boundValues(write: ts.Node, column: string): ts.Expression[] | null {
+  if (ts.isCallExpression(write) && isValuesCall(write)) {
+    const row = write.arguments[0]
+    if (!row || !ts.isObjectLiteralExpression(row)) return row ? [row] : null
+    const found: ts.Expression[] = []
+    for (const property of row.properties) {
+      if (ts.isSpreadAssignment(property)) found.push(property.expression)
+      else if (property.name && property.name.getText().replace(/['"]/g, '') === column) {
+        if (ts.isPropertyAssignment(property)) found.push(property.initializer)
+        else if (ts.isShorthandPropertyAssignment(property)) found.push(property.name)
+        else return null
+      }
+    }
+    return found.length ? found : null
+  }
+  const sql = sqlText(write)
+  const call = write.parent
+  if (sql === null || !call || !ts.isCallExpression(call)) return null
+  const params = call.arguments[call.arguments.indexOf(write as ts.Expression) + 1]
+  if (!params || !ts.isArrayLiteralExpression(params) || params.elements.some(ts.isSpreadElement)) return null
+  const stored = storedExpressions(sql.replace(/\s+/g, ' '), column)
+  if (!stored || stored.some(expression => expression.includes('$X'))) return null
+  const numbers = stored.flatMap(expression => [...expression.matchAll(/\$(\d+)/g)].map(match => Number(match[1])))
+  if (numbers.some(n => !params.elements[n - 1])) return null
+  // No placeholder: the column takes a constant of the statement text, which the write's id already names.
+  return [...new Set(numbers)].map(n => params.elements[n - 1])
+}
+
+/**
+ * The variable a write that is not itself a whole statement lands in: `sets.push(`col = $1`)`, `const sql = …`,
+ * `sql += …`. Null for SQL handed to a call as a whole.
+ */
+function sinkOf(write: ts.Node): ts.Identifier | null {
+  const sql = sqlText(write)
+  if (sql === null) return null
+  const statement = statementOf(write)
+  for (let at: ts.Node = write; at !== statement && at.parent; at = at.parent) {
+    const parent = at.parent
+    if (ts.isCallExpression(parent) && ts.isPropertyAccessExpression(parent.expression) && MUTATORS.has(parent.expression.name.text)) {
+      return baseName(parent.expression.expression)
+    }
+    if (ts.isVariableDeclaration(parent) && ts.isIdentifier(parent.name)) return parent.name
+    if (ts.isBinaryExpression(parent) && parent.operatorToken.kind >= ts.SyntaxKind.FirstAssignment
+      && parent.operatorToken.kind <= ts.SyntaxKind.LastAssignment) return baseName(parent.left)
+  }
+  return null
+}
+
+/**
+ * What flows into one write: the values it stores in the bound column (the statement that holds it, when they cannot be
+ * told apart), the declaration of every local name they read, and every statement that changes one of those, followed
+ * the same way; a fragment spliced into a statement elsewhere also
+ * brings the statements that read where it was put. Names declared outside the top-level declaration holding the write
+ * are followed as in any other closure (types, calls, functions), and so are local functions. A parameter is in the
+ * slice with its type; what a caller passes is not, as for a `function` binding.
+ */
+function writeSlice(write: ts.Node, column: string, checker: ts.TypeChecker): ts.Node[] {
+  let root: ts.Node = write
+  while (root.parent && !ts.isSourceFile(root.parent)) root = root.parent
+  const local = (node: ts.Node): boolean => node.getSourceFile() === root.getSourceFile() && node.pos >= root.pos && node.end <= root.end
+  const mutations = mutationsIn(root, checker)
+  const out = new Set<ts.Node>()
+  const pending: ts.Node[] = []
+  const flow = (node: ts.Node): void => { if (!out.has(node)) { out.add(node); pending.push(node) } }
+
+  const isRepositoryClass = (name: ts.Identifier): boolean => (checker.getTypeAtLocation(name).getSymbol()?.declarations ?? [])
+    .some(declaration => ts.isClassDeclaration(declaration) && !declaration.getSourceFile().isDeclarationFile)
+  const values = boundValues(write, column)
+  if (values) values.forEach(flow)
+  else flow(statementOf(write))
+  const sink = values ? null : sinkOf(write)
+  if (sink) {
+    const symbol = checker.getSymbolAtLocation(sink)
+    const block = statementOf(write).parent
+    if (block && ts.isBlock(block)) for (const sibling of block.statements) flow(sibling)
+    const readers = (node: ts.Node): void => {
+      if (ts.isIdentifier(node) && isRead(node) && checker.getSymbolAtLocation(node) === symbol) flow(statementOf(node))
+      ts.forEachChild(node, readers)
+    }
+    readers(root)
+  }
+
+  while (pending.length) {
+    const statement = pending.pop()!
+    const visit = (node: ts.Node): void => {
+      // `service.method(…)`: the method is followed from the call itself, not everything the service's class holds.
+      if (ts.isIdentifier(node) && isRead(node) && !(isReceiver(node) && isRepositoryClass(node))) {
+        const symbol = ts.isShorthandPropertyAssignment(node.parent)
+          ? checker.getShorthandAssignmentValueSymbol(node.parent) : checker.getSymbolAtLocation(node)
+        for (const declaration of symbol?.declarations ?? []) {
+          if (!local(declaration)) continue
+          let at: ts.Node = declaration
+          while (ts.isBindingElement(at) || ts.isObjectBindingPattern(at) || ts.isArrayBindingPattern(at)) at = at.parent
+          if (ts.isVariableDeclaration(at)) {
+            const isFunction = at.initializer && (ts.isArrowFunction(at.initializer) || ts.isFunctionExpression(at.initializer))
+            if (isFunction) out.add(at.parent.parent)
+            else flow(at.parent.parent)
+          } else if (ts.isParameter(at)) {
+            out.add(at)
+            // The parameter of a callback holds what the call hands it: `items.forEach(item => …)`.
+            const callback = at.parent
+            if ((ts.isArrowFunction(callback) || ts.isFunctionExpression(callback)) && ts.isCallExpression(callback.parent)
+              && callback.parent.arguments.includes(callback)) {
+              const receiver = callback.parent.expression
+              if (ts.isPropertyAccessExpression(receiver)) visit(receiver.expression)
+            }
+          } else if (ts.isFunctionDeclaration(at)) out.add(at)
+        }
+        for (const changed of (symbol && mutations.get(symbol)) ?? []) flow(changed)
+      }
+      ts.forEachChild(node, visit)
+    }
+    visit(statement)
+  }
+  return [...out]
 }
 
 function topLevel(source: ts.SourceFile, name: string, kind: PayloadBinding['kind']): ts.Node | undefined {
@@ -122,10 +404,21 @@ function computeClosure(root: string, writer: PayloadWriter, program?: ts.Progra
       .map(decl => ts.isVariableDeclaration(decl) ? decl.parent.parent : decl)
   }
   const queue: ts.Node[] = []
+  const listed: string[] = []
   for (const binding of bindings) {
     const name = binding.symbol ?? binding.type
     const source = program.getSourceFile(path.join(root, binding.file))
     if (!source || !name) return null
+    if (binding.kind === 'write') {
+      const writes = writeNodes(source, name, binding.write ?? '')
+      if (writes.length === 0 || !binding.column) return null
+      // Each write's own text is listed too, so a second identical write moves the digest even when it stores a constant.
+      for (const write of writes) {
+        listed.push(`${binding.file}#write ${siteText(write, source)}`)
+        queue.push(...writeSlice(write, binding.column, checker))
+      }
+      continue
+    }
     const start = topLevel(source, name, binding.kind === 'callers' ? 'function' : binding.kind ?? 'type')
     if (!start) return null
     if (binding.kind !== 'callers') { queue.push(start); continue }
@@ -171,7 +464,7 @@ function computeClosure(root: string, writer: PayloadWriter, program?: ts.Progra
     if (isArgument && ts.isIdentifier(node)) { for (const decl of declarationsOf(node)) if (!seen.has(decl)) queue.push(decl) }
     ts.forEachChild(node, visit)
   }
-  return [...seen.values()].sort()
+  return [...seen.values(), ...listed].sort()
 }
 
 /** Digest of the bindings and their in-repo closure, or null when a binding (or, for `callers`, any call) is not found. */

@@ -6,7 +6,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { Client } from 'pg'
-import { installMultiOrgRecorder, isDisposableDatabase, readMissingOrgCounts, summarizeWrites, WRITES_DIR } from './recorder'
+import { installMultiOrgRecorder, isDisposableDatabase, readMissingOrgCounts, reconcileWrites, summarizeWrites, WRITES_DIR } from './recorder'
 
 const url = (): string => {
   const value = process.env.DATABASE_URL
@@ -39,9 +39,8 @@ export async function teardown(): Promise<void> {
   const lines = fs.existsSync(WRITES_DIR)
     ? fs.readdirSync(WRITES_DIR).flatMap(name => fs.readFileSync(path.join(WRITES_DIR, name), 'utf8').split('\n'))
     : []
-  fs.writeFileSync(report, JSON.stringify({
-    tables: Object.keys(counts).length, inserts: Object.values(counts).reduce((a, b) => a + b, 0), counts,
-    writers: summarizeWrites(lines),
-  }, null, 2) + '\n')
-  console.info(`multi-org run: ${Object.keys(counts).length} tables were written without an organization; report at ${report}`)
+  const writers = summarizeWrites(lines)
+  const totals = reconcileWrites(counts, writers)
+  fs.writeFileSync(report, JSON.stringify({ tables: Object.keys(counts).length, ...totals, counts, writers }, null, 2) + '\n')
+  console.info(`multi-org run: ${Object.keys(counts).length} tables were written without an organization ${JSON.stringify(totals)}; report at ${report}`)
 }

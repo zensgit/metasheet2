@@ -685,16 +685,34 @@ export function scopedTableRegistrations(root: string, overrides: Overrides = {}
   return out
 }
 
-/**
- * Tables a database function inserts into, read from its body (`pg_proc.prosrc`): a migration's trigger functions keep
- * writing long after the migration ran, and the source scan above leaves migrations out. `?` stands for a target the
- * body builds at run time (`EXECUTE format('INSERT INTO %I ...')`). Comments are stripped first.
- */
-export function functionInsertTargets(body: string): string[] {
-  const code = body.replace(/--[^\n]*/g, ' ').replace(/\/\*[\s\S]*?\*\//g, ' ')
-  const targets = [...code.matchAll(/\binsert\s+into\s+((?:"?[a-z_][a-z0-9_]*"?\s*\.\s*)?(?:%[isI]|"?[a-z_][a-z0-9_]*"?))/gi)]
-    .map(match => match[1].replace(/["\s]/g, '').replace(/^public\./i, '').toLowerCase())
-    .map(name => (name.includes('%') ? '?' : name))
-  return [...new Set(targets)].sort()
+/** Where each statement of a function body ends: the semicolons outside quoted text. */
+function statementEnds(code: string): number[] {
+  const quotedOrEnd = /'(?:[^']|'')*'|"(?:[^"]|"")*"|(\$(?:[A-Za-z_]\w*)?\$)[\s\S]*?\1|;/g
+  return [...code.matchAll(quotedOrEnd)].filter(match => match[0] === ';').map(match => match.index!)
 }
 
+/**
+ * The INSERT statements of a database function, read from its body (`pg_proc.prosrc`): a migration's trigger functions
+ * keep writing long after the migration ran, and the source scan above leaves migrations out. One site per statement,
+ * `schema.function | table | <digest of the statement>`, `~2`… for identical statements of one function, so a second
+ * or a rewritten insert into the same table is a site nobody has registered. `?` stands for a target the body builds
+ * at run time (`EXECUTE format('INSERT INTO %I ...')`).
+ */
+export function functionInsertSites(functions: ReadonlyArray<{ name: string; body: string }>, scope: ReadonlySet<string>): string[] {
+  const seen = new Map<string, number>()
+  return functions.flatMap(({ name, body }) => {
+    const code = blankSqlComments(body)
+    const ends = statementEnds(code)
+    const heads = [...code.matchAll(/\bINSERT\s+INTO\b/gi)]
+    return sqlInserts(code).flatMap((insert, i) => {
+      const table = insert.table ?? '?'
+      if (table !== '?' && !scope.has(table)) return []
+      const at = heads[i].index!
+      const statement = code.slice(at, ends.find(end => end > at) ?? code.length).replace(/\s+/g, ' ').trim()
+      const base = `${name} | ${table} | ${createHash('sha256').update(statement).digest('hex').slice(0, 8)}`
+      const n = (seen.get(base) ?? 0) + 1
+      seen.set(base, n)
+      return [n === 1 ? base : `${base}~${n}`]
+    })
+  }).sort()
+}

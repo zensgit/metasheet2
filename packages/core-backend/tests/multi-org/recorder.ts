@@ -6,11 +6,13 @@
  *
  * The trigger also raises a notice with the statement, which reaches the writing connection at once, rolled back or
  * not: the run's setup file records it with the test file, so a count can be traced to the statement that caused it.
+ * Who issued that statement is read from the call stack at the time: the application (business) or the test itself
+ * (fixture data, which is no writer anyone has to fix).
  *
  * It changes the schema of the database it is given: only a disposable one.
  */
 import path from 'node:path'
-import { Client } from 'pg'
+import { Client, Pool } from 'pg'
 import { TABLE_CLASSES } from '../org-isolation/manifests/table-classes'
 
 export const SECOND_ORG = 'mo-multi-org-second'
@@ -84,7 +86,9 @@ export async function readMissingOrgCounts(client: Client): Promise<Record<strin
 /** Where each worker of the run appends the writes it saw. */
 export const WRITES_DIR = path.resolve(__dirname, '../../artifacts/multi-org/writes')
 
-export interface RecordedWrite { table: string; statement: string }
+export type WriteOrigin = 'business' | 'fixture' | 'mixed' | 'unknown'
+
+export interface RecordedWrite { table: string; statement: string; origin?: WriteOrigin }
 
 /** The statement without its values, on one line: inserts of one code path then read the same. */
 export function normalizeStatement(sql: string): string {
@@ -94,38 +98,100 @@ export function normalizeStatement(sql: string): string {
 const NOTICE = 'mo_h0 '
 const WATCHED = Symbol.for('mo_h0.watched')
 
-/** Hands `record` every notice the recorder's triggers raise on any client connected from now on. Returns the undo. */
+/** Frames that pass a statement on rather than decide to issue it. */
+const PLUMBING = /\/node_modules\/|\/tests\/multi-org\/|\/src\/db\/|\/src\/integration\/db\//
+
+/** Who issued a statement: the first frame of the repository in its call stack that is not database plumbing. */
+export function originOfStack(stack: string): Exclude<WriteOrigin, 'mixed'> {
+  for (const line of stack.split('\n').slice(1)) {
+    const at = /((?:file:\/\/)?\/[^():]+):\d+:\d+\)?\s*$/.exec(line)?.[1]
+    if (!at || PLUMBING.test(at)) continue
+    if (at.includes('/tests/')) return 'fixture'
+    if (at.includes('/src/') || at.includes('/plugins/')) return 'business'
+  }
+  return 'unknown'
+}
+
+/** One statement can be issued from both sides; a call that names neither says nothing. */
+export function mergeOrigins(before: WriteOrigin | undefined, seen: WriteOrigin): WriteOrigin {
+  if (!before || before === 'unknown') return seen
+  return seen === 'unknown' || seen === before ? before : 'mixed'
+}
+
+function captureStack(): string {
+  const limit = Error.stackTraceLimit
+  Error.stackTraceLimit = 60
+  try { return new Error().stack ?? '' } finally { Error.stackTraceLimit = limit }
+}
+
+/**
+ * Hands `record` every notice the recorder's triggers raise on any client connected from now on. Returns the undo.
+ * A pool hands a statement to its client from a callback that no longer shows the caller, so the pool's `query` is
+ * watched too.
+ */
 export function watchClients(record: (write: RecordedWrite) => void): () => void {
-  const prototype = Client.prototype as unknown as { connect: (...args: unknown[]) => unknown }
-  const connect = prototype.connect
-  prototype.connect = function (this: Client & { [WATCHED]?: boolean }, ...args: unknown[]) {
+  type Method = (...args: unknown[]) => unknown
+  const client = Client.prototype as unknown as { connect: Method; query: Method }
+  const pool = Pool.prototype as unknown as { query: Method }
+  const connect = client.connect
+  const undo: Array<() => void> = [() => { client.connect = connect }]
+  const origins = new Map<string, WriteOrigin>()
+  for (const target of [client, pool]) {
+    const query = target.query
+    const own = Object.prototype.hasOwnProperty.call(target, 'query')
+    target.query = function (this: unknown, ...args: unknown[]) {
+      const first = args[0] as string | { text?: string } | null | undefined
+      const sql = typeof first === 'string' ? first : first?.text
+      // Any of these can reach an insert, through its own words or through a trigger or function.
+      if (typeof sql === 'string' && /\b(?:insert|update|delete|select)\b/i.test(sql)) {
+        const key = normalizeStatement(sql)
+        const known = origins.get(key)
+        if (known !== 'mixed') origins.set(key, mergeOrigins(known, originOfStack(captureStack())))
+      }
+      return query.apply(this, args)
+    }
+    undo.push(() => { if (own) target.query = query; else delete (target as { query?: Method }).query })
+  }
+  client.connect = function (this: Client & { [WATCHED]?: boolean }, ...args: unknown[]) {
     if (!this[WATCHED]) {
       this[WATCHED] = true
       this.on('notice', notice => {
         const message = notice.message ?? ''
         if (!message.startsWith(NOTICE)) return
         const seen = JSON.parse(message.slice(NOTICE.length)) as RecordedWrite
-        record({ table: seen.table, statement: normalizeStatement(seen.statement) })
+        const statement = normalizeStatement(seen.statement)
+        record({ table: seen.table, statement, origin: origins.get(statement) ?? 'unknown' })
       })
     }
     return connect.apply(this, args)
   }
-  return () => { prototype.connect = connect }
+  return () => undo.forEach(one => one())
 }
 
 export interface WriteSummary extends RecordedWrite { testFile: string | null; count: number }
 
-/** The recorded lines, one row per table, statement and test file, the most frequent first. */
+/** The recorded lines, one row per table, statement, origin and test file, the most frequent first. */
 export function summarizeWrites(lines: readonly string[]): WriteSummary[] {
   const rows = new Map<string, WriteSummary>()
   for (const line of lines) {
     if (!line.trim()) continue
-    const { table, statement, testFile = null } = JSON.parse(line) as RecordedWrite & { testFile?: string | null }
-    const key = JSON.stringify([table, statement, testFile])
+    const { table, statement, origin = 'unknown', testFile = null } = JSON.parse(line) as RecordedWrite & { testFile?: string | null }
+    const key = JSON.stringify([table, statement, origin, testFile])
     const row = rows.get(key)
     if (row) row.count += 1
-    else rows.set(key, { table, statement, testFile, count: 1 })
+    else rows.set(key, { table, statement, origin, testFile, count: 1 })
   }
   return [...rows.values()].sort((a, b) => b.count - a.count || a.table.localeCompare(b.table) || a.statement.localeCompare(b.statement))
 }
 
+/**
+ * How the attributed writes compare with the counts: `unattributed` were counted by a sequence but reached no watched
+ * client (a child process, a psql script, a connection opened before the watch).
+ */
+export function reconcileWrites(counts: Readonly<Record<string, number>>, writers: readonly WriteSummary[]) {
+  const byOrigin: Record<WriteOrigin, number> = { business: 0, fixture: 0, mixed: 0, unknown: 0 }
+  for (const writer of writers) byOrigin[writer.origin ?? 'unknown'] += writer.count
+  const inserts = Object.values(counts).reduce((a, b) => a + b, 0)
+  const attributed = Object.values(byOrigin).reduce((a, b) => a + b, 0)
+  return { inserts, attributed, unattributed: inserts - attributed, byOrigin }
+}
