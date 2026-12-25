@@ -13169,6 +13169,50 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/integration/stock-preparation/material-change-rules/plans": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the shared material change rule plans
+         * @description Requires the pull role. Retired plans are included.
+         */
+        get: operations["listStockPreparationMaterialRulePlans"];
+        put?: never;
+        /**
+         * Create, edit, retire or restore a shared material change rule plan
+         * @description Requires the stock preparation administrator role. No sheet changes. A save that changes nothing returns written=false.
+         */
+        post: operations["saveStockPreparationMaterialRulePlan"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/integration/stock-preparation/projects/{projectNo}/target/material-change-rules/apply-plan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Copy a shared plan into one project sheet
+         * @description Requires the stock preparation administrator role. Supply the expected registration, sheet version and plan version. The server reads the plan content itself. Accepted batches keep the rules recorded at receipt.
+         */
+        post: operations["applyStockPreparationMaterialRulePlan"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/integration/stock-preparation/projects/{projectNo}/refresh/deferred-summary": {
         parameters: {
             query?: never;
@@ -29403,6 +29447,73 @@ export interface components {
             };
             written: boolean;
         };
+        /** @description Where a sheet stands against the shared plan last copied into it. Copies are never live-linked. */
+        StockPrepRulePlanOrigin: {
+            planId: string;
+            planVersion: number;
+            /** @description The plan in use on the sheet no longer matches the copy. */
+            sheetChanged: boolean;
+            /**
+             * @description What happened to the shared plan since the copy.
+             * @enum {string}
+             */
+            planState: "same" | "updated" | "retired" | "unreadable";
+        };
+        StockPrepRulePlan: {
+            id: string;
+            version: number;
+            /** @enum {string} */
+            status: "active" | "retired";
+            /** @description Null when the stored plan cannot be read. */
+            plan: components["schemas"]["StockPrepMaterialDispositionPlan"] | null;
+            /** Format: date-time */
+            updatedAt: string | null;
+        };
+        StockPrepRulePlanList: {
+            count: number;
+            /** @enum {integer} */
+            limit: 100;
+            items: components["schemas"]["StockPrepRulePlan"][];
+            may: {
+                set: boolean;
+            };
+        };
+        /** @description Create: planId null, expectedVersion 0, status active and a plan. Edit: planId, its version, status active and a plan. Retire: status retired and plan null. Restore: status active and plan null. */
+        StockPrepRulePlanSaveRequest: {
+            planId: string | null;
+            expectedVersion: number;
+            /** @enum {string} */
+            status: "active" | "retired";
+            /** @description The name must not be a reserved preset name. */
+            plan: components["schemas"]["StockPrepMaterialDispositionPlan"] | null;
+        };
+        StockPrepRulePlanSaved: {
+            item: components["schemas"]["StockPrepRulePlan"];
+            written: boolean;
+        };
+        StockPrepRulePlanApplyRequest: {
+            expectedTargetId: string;
+            expectedVersion: number;
+            planId: string;
+            expectedPlanVersion: number;
+            /** @description Permit replacing this sheet's own changes or a same-named copy. */
+            replaceExisting: boolean;
+        };
+        StockPrepRulePlanApplied: {
+            projectNo: string;
+            targetId: string;
+            sheetId: string;
+            /** @enum {string} */
+            status: "active" | "archived";
+            version: number;
+            rules: components["schemas"]["StockPrepMaterialChangeRules"];
+            may: {
+                set: boolean;
+            };
+            written: boolean;
+            replaced: boolean;
+            origin: components["schemas"]["StockPrepRulePlanOrigin"] | null;
+        };
         StockPrepMaterialChangeRulesHistory: {
             projectNo: string;
             targetId: string;
@@ -35115,6 +35226,8 @@ export interface operations {
                             count: number;
                             items: {
                                 projectNo: string;
+                                /** @description The registration, needed to apply a shared plan. */
+                                targetId: string | null;
                                 sheetId: string | null;
                                 /** @enum {string|null} */
                                 status: "active" | "archived" | null;
@@ -35132,6 +35245,8 @@ export interface operations {
                                 } | null;
                                 /** @description Names of the plans saved as copies with this sheet. The plan in use can be one of them. */
                                 copies: string[];
+                                /** @description Null when the plan on the sheet is its own, or the row is not readable. */
+                                origin: components["schemas"]["StockPrepRulePlanOrigin"] | null;
                             }[];
                         };
                     };
@@ -35149,6 +35264,195 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Required backend service is unavailable */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    listStockPreparationMaterialRulePlans: {
+        parameters: {
+            query?: {
+                tenantId?: string;
+                workspaceId?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful result for the current tenant */
+            200: {
+                headers: {
+                    "Cache-Control"?: "private, no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {boolean} */
+                        ok: true;
+                        data: components["schemas"]["StockPrepRulePlanList"];
+                    };
+                };
+            };
+            /** @description Invalid request or selector */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Required backend service is unavailable */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    saveStockPreparationMaterialRulePlan: {
+        parameters: {
+            query?: {
+                tenantId?: string;
+                workspaceId?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StockPrepRulePlanSaveRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful result for the current tenant */
+            200: {
+                headers: {
+                    "Cache-Control"?: "private, no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {boolean} */
+                        ok: true;
+                        data: components["schemas"]["StockPrepRulePlanSaved"];
+                    };
+                };
+            };
+            /** @description Invalid request or selector */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Required backend service is unavailable */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    applyStockPreparationMaterialRulePlan: {
+        parameters: {
+            query?: {
+                tenantId?: string;
+                workspaceId?: string;
+            };
+            header?: never;
+            path: {
+                projectNo: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StockPrepRulePlanApplyRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful result for the current tenant */
+            200: {
+                headers: {
+                    "Cache-Control"?: "private, no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {boolean} */
+                        ok: true;
+                        data: components["schemas"]["StockPrepRulePlanApplied"];
+                    };
+                };
+            };
+            /** @description Invalid request or selector */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
             /** @description Internal server error */
             500: {
                 headers: {

@@ -143,7 +143,8 @@ describe('list of sheets and their plans', () => {
     success(list([used, damaged]))
     const { readable: _used, ...first } = used
     const { readable: _damaged, ...second } = damaged
-    expect(await listMaterialRulesUsage(scope)).toEqual([first, second])
+    const older = { targetId: null, origin: null }
+    expect(await listMaterialRulesUsage(scope)).toEqual([{ ...first, ...older }, { ...second, ...older }])
     expect(fetch.mock.calls).toEqual([[
       '/api/integration/stock-preparation/material-change-rules/usage?tenantId=tenant+%26+1&workspaceId=space%2F2', privateGet,
     ]])

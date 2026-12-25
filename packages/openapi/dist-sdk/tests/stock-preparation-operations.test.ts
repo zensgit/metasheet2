@@ -16,6 +16,9 @@ describe('registered stock preparation contracts', () => {
     [project + 'target/material-change-rules', 'get', ['tenantId', 'workspaceId', 'history']],
     [project + 'target/material-change-rules', 'post', ['tenantId', 'workspaceId']],
     [integration + 'material-change-rules/usage', 'get', ['tenantId', 'workspaceId']],
+    [integration + 'material-change-rules/plans', 'get', ['tenantId', 'workspaceId']],
+    [integration + 'material-change-rules/plans', 'post', ['tenantId', 'workspaceId']],
+    [project + 'target/material-change-rules/apply-plan', 'post', ['tenantId', 'workspaceId']],
     [project + 'refresh/deferred-summary', 'get', ['tenantId']],
     [project + 'refresh/change-plans/current', 'get', ['tenantId', 'recordCursor', 'recordLimit', 'receipt', 'quantityReview']],
     [project + 'refresh/change-plans/dispatch-selected', 'post', []],
@@ -76,6 +79,23 @@ describe('registered stock preparation contracts', () => {
         { type: 'object', properties: { preset: { type: 'string', enum: [id] } } },
       ])
     }
+  })
+
+  it('types the shared plan library and the sheet copy of a plan', () => {
+    type Schemas = components['schemas']
+    type Origin = Schemas['StockPrepRulePlanOrigin']
+    expectTypeOf<Origin['planState']>().toEqualTypeOf<'same' | 'updated' | 'retired' | 'unreadable'>()
+    expectTypeOf<null>().toMatchTypeOf<Schemas['StockPrepRulePlan']['plan']>()
+    expectTypeOf<null>().toMatchTypeOf<Schemas['StockPrepRulePlanSaveRequest']['plan']>()
+    expectTypeOf<NonNullable<Schemas['StockPrepRulePlan']['plan']>['preset']>().toEqualTypeOf<'std' | 'custom' | 'spare'>()
+    expectTypeOf<null>().toMatchTypeOf<Schemas['StockPrepRulePlanApplied']['origin']>()
+    const usage = spec.paths[integration + 'material-change-rules/usage'].get
+    const row = usage.responses['200'].content['application/json'].schema.properties.data.properties.items.items
+    expect(row.required).toEqual(expect.arrayContaining(['targetId', 'origin']))
+    expect(row.properties.origin).toMatchObject({ nullable: true, allOf: [{ $ref: '#/components/schemas/StockPrepRulePlanOrigin' }] })
+    expect(spec.components.schemas.StockPrepRulePlanApplyRequest.required)
+      .toEqual(['expectedTargetId', 'expectedVersion', 'planId', 'expectedPlanVersion', 'replaceExisting'])
+    expect(spec.components.schemas.StockPrepRulePlanSaveRequest.required).toEqual(['planId', 'expectedVersion', 'status', 'plan'])
   })
 
   it('distinguishes the optional, nullable historical rules from the latest quantity review', () => {
