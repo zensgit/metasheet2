@@ -391,7 +391,7 @@ describeIfDatabase.sequential('iPaaS chain: shared connection, rule, preview, sc
     const stopped = await fire()
     expect(verdicts(stopped)).toEqual(['skipped(operation_changed)', 'skipped', 'skipped'])
     expect((await preview()).body.preview).toMatchObject({ outcome: 'skipped', reason: 'operation_changed' })
-    expect(await service.retryExecution(stopped.id, COLLEAGUE)).toMatchObject({ status: 409, code: 'CALL_CONNECTION_USER_UNAUTHORIZED' })
+    expect(await service.retryExecution(stopped.id, COLLEAGUE)).toMatchObject({ status: 409, code: 'CALL_CONNECTION_RULE_NOT_RUNNABLE', message: expect.stringContaining('save it again') })
     expect(selects.mock.calls.length - before).toBe(0)
 
     await saveAgain()
