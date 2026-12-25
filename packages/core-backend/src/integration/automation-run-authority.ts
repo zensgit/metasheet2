@@ -54,8 +54,7 @@ async function lockMemberRows(trx: { query: RbacPermissionQueryFn }, binding: Bi
     [binding.principalId],
   )).rows as Array<Record<string, unknown>>
   const memberships = (await trx.query(
-    `SELECT user_id, org_id, is_active FROM user_orgs WHERE user_id = $1 AND org_id = $2
-       AND ${membershipAtHomeSql('user_orgs.user_id', 'user_orgs.org_id')} ORDER BY org_id FOR SHARE`,
+    `SELECT user_id, org_id, is_active FROM user_orgs WHERE user_id = $1 AND org_id = $2 AND ${membershipAtHomeSql('user_orgs.user_id', 'user_orgs.org_id')} ORDER BY org_id FOR SHARE`,
     [binding.principalId, binding.tenantId],
   )).rows as Array<Record<string, unknown>>
   return { users, memberships }

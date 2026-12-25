@@ -9,10 +9,10 @@
  * around the triggers gives nothing. `userColumn` and `orgColumn` name the columns of the row being tested.
  */
 export function membershipAtHomeSql(userColumn: string, orgColumn: string): string {
-  return `NOT EXISTS (SELECT 1 FROM org_isolation_rules home_rule
-    WHERE home_rule.rule = 'single_home' AND home_rule.mode = 'enforcing'
-      AND NOT EXISTS (SELECT 1 FROM user_home_org home
-        WHERE home.user_id = ${userColumn} AND home.org_id = ${orgColumn}))`
+  // One line: callers splice it into statements that are matched and compared as a line.
+  return 'NOT EXISTS (SELECT 1 FROM org_isolation_rules home_rule'
+    + " WHERE home_rule.rule = 'single_home' AND home_rule.mode = 'enforcing'"
+    + ` AND NOT EXISTS (SELECT 1 FROM user_home_org home WHERE home.user_id = ${userColumn} AND home.org_id = ${orgColumn}))`
 }
 
 /**
