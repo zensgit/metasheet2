@@ -12,6 +12,7 @@
  * reds. A write is judged by the database, not by its status: see entry-points/sealed-writes.ts for what a refusal and
  * its control have to show. That the manifest names every entry is tests/unit/org-entry-points-closed-world.guard.test.ts.
  */
+import { randomUUID } from 'node:crypto'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { STRICT_SESSION_ORG_EXEMPT_ENDPOINTS, STRICT_SESSION_ORG_EXEMPT_PREFIXES } from '../../src/routes/strict-session-org-middleware'
 import { createMultiOrgFixture, type ActorKey, type MultiOrgFixture, type ObjectSet, type Reply } from '../helpers/multi-org-fixture'
@@ -39,6 +40,14 @@ vi.mock('../../src/integrations/dingtalk/client', async (importOriginal) => {
   const { fakeDingTalkClient } = await import('../org-isolation/entry-points/fake-dingtalk')
   return { ...await importOriginal<typeof import('../../src/integrations/dingtalk/client')>(), ...fakeDingTalkClient }
 })
+
+// The authorization-operation routes sit behind an input fence that opens only on a schema it was measured on, which
+// the scratch database is not: left closed, the answer is 503 before anyone's authority is looked at.
+vi.mock('../../src/admin/authorization-operation-fence', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../src/admin/authorization-operation-fence')>(),
+  assertAuthorizationOperationReadReady: async () => true,
+  acquireAuthorizationOperationFence: async () => undefined,
+}))
 
 const baseUrl = process.env.DATABASE_URL
 if (!baseUrl && process.env.EXPECT_DB === '1') throw new Error('org-entry-points-matrix.db.test.ts: DATABASE_URL is required when EXPECT_DB=1')
@@ -79,15 +88,11 @@ const sessionRows = rows.filter(row => (row.kind === 'route' || row.kind === 'ov
 const gatedRows = sessionRows.filter(row => !gateExempt(row))
 const platformRows = rows.filter(row => (row.kind === 'route' || row.kind === 'override') && row.status === 'platform' && reachable(row))
 
-/**
- * Platform rows that answer something else first: their refusal of a non-platform caller is not shown here. They are
- * still asked, and must not succeed.
- */
-const PLATFORM_UNPROVEN: Readonly<Record<string, string>> = {
-  'POST /api/admin/authorization-operations': 'validates the operation envelope before it authorizes',
-  'POST /api/admin/authorization-operations/preview': 'validates the operation envelope before it authorizes',
-  'GET /api/admin/authorization-operations/:clientOperationId': 'answers 503 while the input fence is not installed',
-}
+/** Platform rows with cases of their own below: each needs a request the route takes before it can refuse the caller. */
+const PREVIEW = 'POST /api/admin/authorization-operations/preview'
+const COMMIT = 'POST /api/admin/authorization-operations'
+const RECEIPT = 'GET /api/admin/authorization-operations/:clientOperationId'
+const AUTHORIZATION_OPERATIONS: readonly string[] = [PREVIEW, COMMIT, RECEIPT]
 
 const ok = (reply: Reply): boolean => reply.status >= 200 && reply.status < 300
 const describeReply = (reply: Reply): string => `${reply.status} ${reply.code ?? ''} ${reply.text.slice(0, 200)}`
@@ -147,12 +152,49 @@ suite('MO-S2a entry matrix: two organizations, strict mode', () => {
   })
 
   describe('platform rows refuse a member who is not a platform administrator', () => {
-    it.each(platformRows.map(row => [row.caseId, row] as const))('%s', async (_name, row) => {
+    const plain = platformRows.filter(row => !AUTHORIZATION_OPERATIONS.includes(row.key))
+    it.each(plain.map(row => [row.caseId, row] as const))('%s', async (_name, row) => {
       const { method, headers } = writeRequest(row)
       const body = method === 'GET' ? undefined : await platformBody(row.key)
       const reply = await fx.call('bMember', method, concretePath(row.path!), { headers, body })
-      if (row.key in PLATFORM_UNPROVEN) expect(ok(reply), describeReply(reply)).toBe(false)
-      else expect([401, 403], describeReply(reply)).toContain(reply.status)
+      expect([401, 403], describeReply(reply)).toContain(reply.status)
+    })
+
+    // Preview, commit and receipt of one operation, in that order: each needs what the one before produced.
+    describe('authorization operations', () => {
+      const clientOperationId = randomUUID()
+      const operation = (): Record<string, unknown> => ({
+        targetUserId: fx.targets.users.localAccount, action: { kind: 'role.assign', roleId: 'user' }, admissionChanges: [], reason: 'mo-s2a',
+      })
+      let expectedVersion = ''
+      const assigned = async (): Promise<number> => (await fx.db.query(
+        `SELECT 1 FROM user_roles WHERE user_id = $1 AND role_id = 'user'`, [fx.targets.users.localAccount])).rowCount ?? 0
+      const refused = (reply: Reply): void => expect([reply.status, reply.code], describeReply(reply)).toEqual([403, 'FORBIDDEN'])
+
+      it(rowOf(PREVIEW).caseId, async () => {
+        expect(rowOf(PREVIEW).status).toBe('platform')
+        refused(await fx.call('bMember', 'POST', '/api/admin/authorization-operations/preview', { body: operation() }))
+        const control = await fx.call('aAdmin', 'POST', '/api/admin/authorization-operations/preview', { body: operation() })
+        expect(control.status, describeReply(control)).toBe(200)
+        expectedVersion = control.data.expectedVersion
+      })
+
+      it(rowOf(COMMIT).caseId, async () => {
+        const body = { ...operation(), clientOperationId, expectedVersion }
+        const before = await assigned()
+        refused(await fx.call('bMember', 'POST', '/api/admin/authorization-operations', { body }))
+        expect(await assigned(), 'refused, yet the role was given').toBe(before)
+        const control = await fx.call('aAdmin', 'POST', '/api/admin/authorization-operations', { body })
+        expect(control.status, describeReply(control)).toBe(200)
+        expect(await assigned()).toBe(1)
+      })
+
+      it(rowOf(RECEIPT).caseId, async () => {
+        const route = `/api/admin/authorization-operations/${clientOperationId}`
+        refused(await fx.call('bMember', 'GET', route))
+        const control = await fx.call('aAdmin', 'GET', route)
+        expect([control.status, control.data?.status], describeReply(control)).toEqual([200, 'committed'])
+      })
     })
   })
 
