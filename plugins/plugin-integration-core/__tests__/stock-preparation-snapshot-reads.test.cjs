@@ -717,12 +717,13 @@ async function main() {
           const [from, to] = [placesOf(was, part), placesOf(is, part)]
           if (!isMove(part)) continue
           // The only line of a part that is at another place moved, with its own quantity and version. But where another
-          // version was at the new place, and yet another is at the old one, both places may have got the next version.
+          // version was at the new place, and yet another is at the old one, both places may have got the next version. That
+          // is so as well where one of those versions moved itself.
           const row = at(to[0], 'positionChanged', 'after')
           const others = [was[to[0]], is[from[0]]]
-          if (others.every(other => other !== none && !isMove(other)) && others.some(other => !was.includes(other) || !is.includes(other))) {
+          if (others.every(other => other !== none) && others.some(other => !was.includes(other) || !is.includes(other))) {
             unclear++
-            assert.deepEqual([row, linesHeld('beforeLines') > 0, linesHeld('afterLines') > 1], [undefined, true, true], `V${part} in ${subject}`)
+            assert.deepEqual([row, linesHeld('beforeLines') > 0, linesHeld('afterLines') > 0], [undefined, true, true], `V${part} in ${subject}`)
             continue
           }
           assert.deepEqual([row?.changes, row?.beforeQuantity, row?.afterQuantity, row?.fields[0].before],
@@ -974,7 +975,7 @@ async function main() {
     const parts = { ...bom, one: ['J-1', '支架', 'Q235'], two: ['J-2', '底座', 'Q235'], three: ['J-3', '侧板', 'Q235'], left: ['J-5', '箱体 左', 'Q235'], right: ['J-5', '箱体 右', 'Q235'],
       box1: ['J-5', '箱体', 'Q235', 'V1'], box2: ['J-5', '箱体', 'Q235', 'V2'], pin: ['J-7', '销', '45'], bolt: ['GB-1', '螺栓 M8', '8.8'],
       box3: ['J-5', '箱体', 'Q345', 'V3'], next: ['J-5', '箱体 右', 'Q235', 'B'], bare: ['J-7', null, null], long: ['J-7', '销 长', '45'], short: ['J-7', '销 短', '45'],
-      weld1: [null, '焊接组件', 'Q235'], weld2: [null, '焊接组件', 'Q235'], plate: ['J-4', '盖板', 'Q235'], plate2: ['J-4', '盖板', 'Q345'],
+      weld1: [null, '焊接组件', 'Q235'], weld2: [null, '焊接组件', 'Q235'], weld3: [null, '焊接组件', 'Q345'], weld4: [null, '焊接组件', 'Q390'], plate: ['J-4', '盖板', 'Q235'], plate2: ['J-4', '盖板', 'Q345'],
       left2: ['J-5', '箱体 左', 'Q345', 'B'], right2: ['J-5', '箱体 右', 'Q345', 'B'], twin: ['J-5', '箱体', 'Q235', 'V1'], box4: ['J-5', '箱体', 'Q390', 'V4'],
       core: ['J-6', '芯', 'Q235'], key: ['J-8', '键', '45'], two2: ['J-2', '底座', 'Q235', 'B'], base: ['J-2', '底板', 'Q345', 'C'], other: ['J-9', '垫块', 'Q345', 'X'],
       v2: ['J-9', '垫块', 'Q235', 'V'], w2: ['J-9', '垫块', 'Q235', 'W'], u: ['J-9', '垫块', 'Q235', 'U'], v: ['J-9', '垫块', 'Q235', 'V'], w: ['J-9', '垫块', 'Q235', 'W'], '["main",null,"pin"]': ['J-4', '盖板', 'Q235'] }
@@ -1069,6 +1070,24 @@ async function main() {
       'the same where nothing took the old place': [all(['main', 'u', 7], ['two', 'u', 2], ['three', 'v', 5]), all(['main', 'u', 7], ['two', 'v', 2]), ['J-9 2 -', 'J-9 5 2 decreased positionChanged'], []],
       'edited boxes follow one another at two stations': [all(['two', 'box1', 2], ['three', 'box3', 5], ['box1', 'bolt', 4], ['box3', 'bolt', 4]), all(['two', 'box3', 2], ['three', 'box4', 5], ['box3', 'bolt', 4], ['box4', 'bolt', 4]),
         [], ['GB-1 position_ambiguous 2 2', 'J-5 position_ambiguous 2 2']],
+      'the same where the first and the last one are used at other stations as well': [all(['main', 'u', 7], ['one', 'w', 3], ['two', 'u', 2], ['three', 'v', 5]), all(['main', 'u', 7], ['one', 'w', 3], ['two', 'v', 2], ['three', 'w', 5]),
+        ['J-9 2 -', 'J-9 - 5'], ['J-9 position_ambiguous 1 1']],
+      'the same for edited boxes': [all(['main', 'box1', 7], ['one', 'box4', 3], ['two', 'box1', 2], ['three', 'box3', 5], ...['box1', 'box3', 'box4'].map(box => [box, 'bolt', 4])),
+        all(['main', 'box1', 7], ['one', 'box4', 3], ['two', 'box3', 2], ['three', 'box4', 5], ...['box1', 'box3', 'box4'].map(box => [box, 'bolt', 4])),
+        ['J-5 2 -', 'J-5 - 5', 'GB-1 8 -', 'GB-1 - 20'], ['GB-1 parent_unclear 1 1', 'J-5 position_ambiguous 1 1']],
+      'the same in a box that is issued again': [[['main', 'box1', 1], ...all(['one', 'u', 7], ['one', 'w', 3], ['two', 'u', 2], ['three', 'v', 5]).map(([parent, ...use], i) => [i < 3 ? 'box1' : parent, ...use])],
+        [['main', 'box2', 1], ...all(['one', 'u', 7], ['one', 'w', 3], ['two', 'v', 2], ['three', 'w', 5]).map(([parent, ...use], i) => [i < 3 ? 'box2' : parent, ...use])],
+        ['J-5 1 1 versionChanged', 'J-1 2 2 parentChanged', 'J-2 1 1 parentChanged', 'J-3 1 1 parentChanged', 'J-9 2 -', 'J-9 - 5'], ['J-9 position_ambiguous 1 1']],
+      'the same where the first one also came along with an assembly': [all(['one', 'other', 1], ['two', 'other', 2], ['three', 'v', 5], ['main', 'w', 3]), all(['one', 'other', 1], ['two', 'v', 2], ['three', 'w', 5], ['three', 'one', 4]),
+        ['J-1 - 4', 'J-9 2 -', 'J-9 - 4', 'J-9 3 5 increased positionChanged'], ['J-9 position_ambiguous 1 1']],
+      'the same for parts with other names': [all(['one', 'pin', 4], ['two', 'long', 2]), all(['one', 'short', 4], ['two', 'pin', 2]), ['J-7 2 -', 'J-7 - 8'], ['J-7 position_ambiguous 1 1']],
+      'the same for weldments without a number': [all(['two', 'weld1', 2], ['three', 'weld3', 5]), all(['two', 'weld3', 2], ['three', 'weld4', 5]), [], ['焊接组件 code_missing 2 2']],
+      'a box took the mounting of another one, and both are used elsewhere': [fixed(['one', 'box1', 1], ['two', 'box1', 1], ['three', 'box3', 1], ...cores('box1', 'box3')), fixed(['one', 'box3', 1, 'box1'], ['two', 'box1', 1], ['three', 'box3', 1], ...cores('box1', 'box3')),
+        ['J-5 2 -', 'J-5 - 2', 'J-6 2 -', 'J-6 - 2', 'J-8 2 -', 'J-8 - 2'], [], true],
+      'the same where the last one only moved there': [all(['one', 'w', 7], ['two', 'u', 2], ['three', 'v', 5]), all(['two', 'v', 2], ['three', 'w', 5]),
+        ['J-9 14 5 decreased positionChanged perLevelChanged'], ['J-9 position_ambiguous 2 1']],
+      'a part with another material took the place of one that moved': [all(['one', 'v2', 4], ['two', 'plate', 2]), all(['one', 'other', 4], ['two', 'v2', 2]),
+        ['J-4 2 -', 'J-9 - 8', 'J-9 8 2 decreased positionChanged perLevelChanged'], []],
       'three versions change places at three stations': [all(['one', 'u', 1], ['two', 'v', 2], ['three', 'w', 3]), all(['one', 'v', 1], ['two', 'w', 2], ['three', 'u', 6]),
         ['J-9 2 2 positionChanged perLevelChanged', 'J-9 2 6 increased positionChanged perLevelChanged', 'J-9 3 2 decreased positionChanged'], []],
       'the right box, which holds the left one, takes its place': [all(['main', 'left', 1], ['three', 'right', 1], ['right', 'left', 1], ['left', 'bolt', 4]), all(['main', 'right', 1], ['three', 'right', 1], ['right', 'left', 1], ['left', 'bolt', 4]),
@@ -1079,7 +1098,7 @@ async function main() {
         ['J-5 2 -', 'J-5 - 2'], ['GB-1 parent_unclear 1 1'], true],
       'a part only changed its mounting': [fixed(['main', 'u', 2, 'r1']), fixed(['main', 'u', 2, 'r3']), ['J-9 2 2 contentChanged'], [], true],
       'a part changed its mounting next to one that stayed': [fixed(['main', 'u', 2, 'r1'], ['main', 'v', 5, 'r2']), fixed(['main', 'u', 2, 'r1'], ['main', 'v', 5, 'r3']), ['J-9 5 5 contentChanged'], [], true],
-      'a part changed its mounting to that of a loose part with another material': [fixed(['main', 'plate', 2, 'r1'], ['main', 'plate2', 5, 'r2']), fixed(['main', 'plate2', 5, 'r1']), ['J-4 2 -', 'J-4 5 5 contentChanged'], [], true],
+      'a part changed its mounting to that of a loose part with another material': [fixed(['main', 'plate', 2, 'r1'], ['main', 'plate2', 5, 'r2']), fixed(['main', 'plate2', 5, 'r1']), [], ['J-4 position_ambiguous 2 1'], true],
       'one of two mountings got a new version': [fixed(['main', 'u', 2, 'r1'], ['main', 'u', 5, 'r2']), fixed(['main', 'v', 2, 'r1'], ['main', 'u', 5, 'r2']), ['J-9 2 2 versionChanged'], [], true],
       'both mountings got the new version': [fixed(['main', 'u', 2, 'r1'], ['main', 'u', 5, 'r2']), fixed(['main', 'v', 2, 'r1'], ['main', 'v', 5, 'r2']), ['J-9 2 2 versionChanged', 'J-9 5 5 versionChanged'], [], true],
       // The number alone shows an edited box only with two recorded versions, and while no other box with it is open.
@@ -1115,6 +1134,39 @@ async function main() {
         const told = brief(details).map(([code, from, to, kinds]) => [code, ...(swap ? [to, from] : [from, to]).map(value => value ?? '-'),
           ...kinds.filter(kind => !['added', 'removed'].includes(kind)).map(kind => swap ? { increased: 'decreased', decreased: 'increased' }[kind] ?? kind : kind)].join(' '))
         assert.deepEqual([told.sort(), held(details).map(([code, , , reason, from, to]) => [code, reason, ...(swap ? [to, from] : [from, to])].join(' ')).sort()], [rows.slice().sort(), items], name + (swap ? ', the other way round' : ''))
+      }
+    }
+  })
+  await run('versions that follow one another along any number of stations or mountings are all held, and those that only changed places are told', async () => {
+    const box = i => 'v' + i
+    const parts = { main: ['J-0', '总图', 'Q235'], pin: ['J-7', '销', '45'] }
+    for (let i = 0; i < 9; i++) parts['s' + i] = ['J-1' + i, '工位' + i, 'Q235']
+    const materials = [() => 'Q235', i => ['Q235', 'Q345', 'Q390'][i % 3]]
+    // `counts` is how many stations in a row hold each version. Each of them has a quantity of its own.
+    const told = async (counts, next, material, isMounted, isAssembly) => {
+      const own = { ...parts }
+      for (let i = 0; i <= counts.length; i++) own[box(i)] = ['J-9', '垫块', material(i), 'V' + i]
+      const stations = counts.flatMap((count, i) => Array(count).fill(i))
+      const uses = version => [...stations.map((_, s) => ['main', 's' + s, 1, 'c' + s]),
+        ...stations.map((i, s) => [isMounted ? 's0' : 's' + s, box(version(i)), s + 2, 'm' + s]),
+        ...isAssembly ? [...new Set(stations.map(version))].map(i => [box(i), 'pin', 1, 'p']) : []]
+      return compareBom('main', own, uses(i => i), 'main', own, uses(next), isMounted)
+    }
+    const lines = (details, code) => details.reviewItems.filter(item => item.componentCode === code).reduce(([was, is], item) => [was + item.beforeLines, is + item.afterLines], [0, 0])
+    for (const counts of [[1, 1], [1, 1, 1], [1, 1, 1, 1], [1, 1, 1, 1, 1, 1, 1, 1, 1], [1, 2, 1, 2, 1, 1], [1, 2, 1, 1, 2, 1]]) {
+      const count = counts.reduce((sum, own) => sum + own)
+      for (const [m, material] of materials.entries()) {
+        for (const isAssembly of [false, true]) {
+          for (const isMounted of [false, true]) {
+            const details = await told(counts, i => i + 1, material, isMounted, isAssembly)
+            const subject = `${counts} ${m} ${isAssembly} ${isMounted}`
+            assert.deepEqual([kindsOf(details).filter(([code]) => code === 'J-9'), details.counts.increased, details.counts.decreased], [[], 0, 0], subject)
+            if (counts.every(own => own === 1)) assert.deepEqual([kindsOf(details), lines(details, 'J-9')], [[], [count, count]], subject)
+          }
+          if (counts.some(own => own > 1)) continue
+          const swapped = await told(counts, i => (i + 1) % count, material, false, isAssembly)
+          assert.deepEqual([swapped.counts.positionChanged, swapped.reviewItems], [count, []], `closed swap of ${counts} ${m} ${isAssembly}`)
+        }
       }
     }
   })

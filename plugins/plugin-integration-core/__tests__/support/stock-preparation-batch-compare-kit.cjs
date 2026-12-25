@@ -245,6 +245,10 @@ async function checkCompareCase(seed) {
     if (!from || !to || then.line.pathKey === now.line.pathKey) return false
     return from.id === to.id || (!(inBoth(from.id) && inBoth(to.id)) && (!from.code || !to.code || from.code === to.code))
   }
+  // Whether another part with its number is where it was, and another one was where it is now. Then the archive may not show
+  // whether it moved, or whether both places got another version.
+  const mayFollow = (then, now) => then.id !== now.id && then.code === now.code && (then.parent === now.parent || maybeOneParent(then, now))
+  const isReplaced = (then, now) => after.lines.some(other => mayFollow(then, other)) && before.lines.some(other => mayFollow(other, now))
   const times = (entries, test) => entries.filter(test).length
   const same = (left, right) => left.size === right.size && [...left].every(kind => right.has(kind))
 
@@ -277,11 +281,12 @@ async function checkCompareCase(seed) {
       const then = stayed(now) ? before.places.get(now.place) : null
       if (isOwnRow(row) && String([...ownOnly(row.changes)]) !== String(row.changes)) problem('held line lists more than its own changes', subject)
       // The only line of one PLM part in both batches is a certain pair, so its changes are listed. Only those of the part
-      // itself are where nobody can tell whether it is still below the same assembly.
+      // itself are where nobody can tell whether it is still below the same assembly, or whether it moved at all.
       const only = [was, is].map(entries => entries.filter(entry => entry.id === now.id))
       const certain = only.every(entries => entries.length === 1) ? only[0][0] : null
-      const isHeld = certain && (!row || isOwnRow(row)) && maybeOneParent(certain, now)
-        && items.some(({ reason }) => ['parent_unclear', 'code_missing'].includes(reason))
+      const isHeld = certain && (!row || isOwnRow(row)) && items.some(({ reason }) =>
+        (['position_ambiguous', 'code_missing'].includes(reason) && isReplaced(certain, now))
+        || (['parent_unclear', 'code_missing'].includes(reason) && maybeOneParent(certain, now)))
       if (certain) {
         const [expected, shown] = [expectedChanges(certain, now), new Set(row?.changes)].map(kinds => isHeld ? ownOnly(kinds) : kinds)
         // A certain change of level is shown by the line, or by the line above it that brought it there.
@@ -330,8 +335,11 @@ async function checkCompareCase(seed) {
       const wentAlong = times(removals.map(({ above }) => before.places.get(above)), above => above && (rowOf(above) || isUnnumbered(above, after)))
       const cameAlong = times(additions.map(({ above }) => after.places.get(above)), above => above && (has(above, 'added') || isUnnumbered(above, before)))
       const rest = difference + wentAlong - cameAlong
-      if (removals.length - wentAlong > Math.max(0, -rest)) problem('false removal', subject)
-      if (additions.length - cameAlong > Math.max(0, rest)) problem('false addition', subject)
+      // A line that is held below such an assembly may have gone or come along as well.
+      const [mayGo, mayCome] = [times(was, entry => direct(entry) && !rowOf(entry) && rowOf(before.places.get(entry.above) ?? entry)),
+        times(is, entry => direct(entry) && !rowOf(entry) && has(after.places.get(entry.above) ?? entry, 'added'))]
+      if (removals.length - wentAlong > Math.max(0, mayCome - rest)) problem('false removal', subject)
+      if (additions.length - cameAlong > Math.max(0, mayGo + rest)) problem('false addition', subject)
     }
     if (fewer > removed + moved + held[0] || more > added + moved + held[1]) problem('hidden use', subject)
 
