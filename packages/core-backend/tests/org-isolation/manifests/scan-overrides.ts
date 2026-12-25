@@ -3,7 +3,7 @@
  * column picks the target, or the value is a string handle. Every `polymorphic:` and `handle:` row that carries a
  * scan item is listed here (the generator refuses one that is not).
  */
-import type { ScanPerson, ScanTarget } from '../../../src/org/hard-rule-types'
+import type { ScanPerson, ScanRetired, ScanTarget } from '../../../src/org/hard-rule-types'
 
 const table = (name: string, key: string | null = null): ScanTarget => ({ kind: 'table', table: name, on: [['', key]] })
 const object: ScanTarget = { kind: 'object' }
@@ -94,4 +94,36 @@ export const SCAN_NOTHING_TO_COMPARE: Readonly<Record<string, string>> = {
   'x:integration_yida_draft_operations.operation_id': ownKey,
   'x:integration_yida_send_approvals.grant_id': ownKey,
   'x:meta_record_history_operations.operation_id': ownKey,
+}
+
+/** Person columns that name a user only in rows where a sibling column says so (the other rows name a role or a queue). */
+export const SCAN_PERSON_WHEN: Readonly<Record<string, { column: string; value: string }>> = {
+  'approval_assignments.assignee_id': { column: 'assignment_type', value: 'user' },
+}
+
+const revoked: ScanRetired = { column: 'revoked_at', is: 'set' }
+const expired: ScanRetired = { column: 'expires_at', is: 'past' }
+const used: ScanRetired = { column: 'consumed_at', is: 'set' }
+
+/**
+ * Tables whose live-capability rows can end for good. Only ends nothing undoes: a disabled or soft-deleted row (a
+ * webhook switched off, a delegation whose window can be edited) still counts, so the scan errs towards reporting.
+ * A completed approval seat is inactive, and so is a seat still queued in a sequential approval — that one is live.
+ */
+export const SCAN_RETIRED: Readonly<Record<string, ReadonlyArray<ScanRetired>>> = {
+  approval_assignments: [{ column: 'is_active', is: 'false', unless: { column: 'metadata', path: ['sequentialQueue', 'state'], equals: 'queued' } }],
+  admin_grant_target_ceremony_challenges: [used, expired],
+  business_assistant_empty_table_drafts: [expired],
+  business_assistant_follow_up_drafts: [expired],
+  business_assistant_shared_view_drafts: [expired],
+  elearning_assignment_members: [revoked],
+  elearning_object_acl: [revoked],
+  integration_connection_shares: [revoked],
+  integration_yida_send_approvals: [{ column: 'expires_at_ms', is: 'past-ms' }],
+  meta_history_audit_grants: [revoked, expired],
+  security_action_challenges: [used, { column: 'superseded_at', is: 'set' }, expired],
+  user_external_identity_evidence: [revoked],
+  user_external_identity_login_grants: [revoked],
+  user_notification_endpoints: [revoked],
+  user_sessions: [revoked, expired],
 }

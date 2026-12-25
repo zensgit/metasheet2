@@ -563,6 +563,42 @@ suite('MO-H0 hard-rule scan', () => {
       expect(found.violations).toBe(1)
     })
 
+    // A row that has ended for good: its holder of another organization is listed, never counted as a violation.
+    const endedCases = HARD_RULE_SPEC.checks
+      .filter((c): c is Extract<ScanCheck, { kind: 'p-live' }> => c.kind === 'p-live' && Boolean(c.retired))
+      .flatMap(check => check.retired!.map(condition => [check.id, condition.column, condition, check] as const))
+    const ENDED: Record<string, unknown> = { set: '2020-01-01T00:00:00Z', true: true, false: false, past: '2020-01-01T00:00:00Z', 'past-ms': 1 }
+    it.each(endedCases)('%s: a row ended by %s is history', async (_id, _column, condition, check) => {
+      const sibling = siblingsOf(check)[0]
+      const found = await planted(check, async () => {
+        const user = await seeder.person([B])
+        let value = user
+        if (check.person.kind === 'row') {
+          value = String(seeder.value(catalog.get(check.person.table)!.get(check.person.key)!))
+          await seeder.insert(check.person.table, { [check.person.key]: value, [check.person.userColumn]: user })
+        }
+        const over: Row = { [check.column]: seeder.wrap(check.table, check.column, value), [condition.column]: ENDED[condition.is] }
+        if (check.when) over[check.when.column] = check.when.value
+        if (!hasOrg(check.table) && sibling) Object.assign(over, await targetRow(sibling.target as Extract<ScanTarget, { kind: 'table' }>, sibling.column, A))
+        await seeder.row(check.table, A, over)
+      })
+      expect(found.violations, `${check.id}: ${condition.column}`).toBe(0)
+      if (hasOrg(check.table) || sibling) expect(found.listed, `${check.id}: ${condition.column}`).toBe(1)
+    })
+
+    it('counts a completed approval seat as history, a queued one as live, and a role seat as no person', async () => {
+      const check = HARD_RULE_SPEC.checks.find(one => one.id === 'p-live:approval_assignments.assignee_id')!
+      const seat = (over: Row) => planted(check, async () => {
+        await seeder.row('approval_assignments', A, { assignee_id: await seeder.person([B]), assignment_type: 'user', ...over })
+      })
+      expect(await seat({ is_active: true })).toMatchObject({ violations: 1, listed: 0 })
+      expect(await seat({ is_active: false, metadata: '{}' })).toMatchObject({ violations: 0, listed: 1 })
+      expect(await seat({ is_active: false, metadata: '{"sequentialQueue":{"state":"completed"}}' })).toMatchObject({ violations: 0, listed: 1 })
+      // Waiting for its turn in a sequential approval: the seat will be activated, so it is a live capability.
+      expect(await seat({ is_active: false, metadata: '{"sequentialQueue":{"state":"queued"}}' })).toMatchObject({ violations: 1, listed: 0 })
+      expect(await seat({ is_active: true, assignment_type: 'role' })).toEqual({ violations: 0, dangling: 0, unresolved: 0, listed: 0 })
+    })
+
     const jsonCases = HARD_RULE_SPEC.checks
       .filter((c): c is Extract<ScanCheck, { kind: 'json' }> => c.kind === 'json')
       .flatMap(check => check.paths.map(([jsonPath, kind]) => [check.id, jsonPath, kind, check] as const))

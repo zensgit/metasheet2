@@ -12,7 +12,7 @@ import type { ScanCheck, ScanSpec, ScanTableOrg, ScanTarget } from '../../src/or
 import { PERSISTED_REFERENCES } from './manifests/persisted-references'
 import { REFERENCE_COLUMNS } from './manifests/reference-columns'
 import { SCAN_JSON_PATHS, type JsonScanDecl } from './manifests/scan-json-paths'
-import { SCAN_ANCHORS, SCAN_NOTHING_TO_COMPARE, SCAN_ORG_COLUMNS, SCAN_PERSON_ROWS, SCAN_TARGETS } from './manifests/scan-overrides'
+import { SCAN_ANCHORS, SCAN_NOTHING_TO_COMPARE, SCAN_ORG_COLUMNS, SCAN_PERSON_ROWS, SCAN_PERSON_WHEN, SCAN_RETIRED, SCAN_TARGETS } from './manifests/scan-overrides'
 import { TABLE_CLASSES } from './manifests/table-classes'
 import type { PersistedReferenceEntry, ReferenceColumnEntry, TableClassEntry } from './manifests/types'
 
@@ -137,12 +137,14 @@ export function buildHardRuleSpec(inputs: SpecInputs = SPEC_INPUTS): ScanSpec {
     if (kind === 'org') {
       checks.push({ ...base, kind: 'org' })
     } else if (kind === 'p-live') {
+      const retired = SCAN_RETIRED[table] ? { retired: SCAN_RETIRED[table] } : {}
       if (row.target.startsWith('polymorphic:users')) {
-        checks.push({ ...base, kind: 'p-live', person: { kind: 'user' }, when: { column: 'subject_type', value: 'user' }, group: { value: 'member-group' } })
+        checks.push({ ...base, kind: 'p-live', person: { kind: 'user' }, when: { column: 'subject_type', value: 'user' }, group: { value: 'member-group' }, ...retired })
       } else {
         const person = row.target === 'users' ? { kind: 'user' as const } : SCAN_PERSON_ROWS[row.target]
         if (!person) throw new Error(`${key}: no way to name the person behind ${row.target}`)
-        checks.push({ ...base, kind: 'p-live', person })
+        const when = SCAN_PERSON_WHEN[key] ? { when: SCAN_PERSON_WHEN[key] } : {}
+        checks.push({ ...base, kind: 'p-live', person, ...when, ...retired })
       }
     } else if (kind === 'x') {
       if (override) checks.push({ ...base, kind: 'x', target: overrideTarget(column, override) })

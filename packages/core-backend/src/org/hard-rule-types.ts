@@ -29,6 +29,18 @@ export type ScanTarget =
   /** A string handle with no table: the rows of one table that share it must be of one organization. */
   | { kind: 'shared-handle' }
 
+/**
+ * A row that no longer grants anything and that nothing turns back on: a completed seat, a revoked, used or expired
+ * row. Its person is listed like a historical signature, never a violation. `set`: the column is filled; `true` /
+ * `false`: the boolean says so; `past` / `past-ms`: the timestamp (or epoch milliseconds) has passed. `unless` keeps a
+ * row live whose JSON column says it is still waiting for its turn.
+ */
+export interface ScanRetired {
+  column: string
+  is: 'set' | 'true' | 'false' | 'past' | 'past-ms'
+  unless?: { column: string; path: readonly [string, string]; equals: string }
+}
+
 /** How a person column names the person: the user id itself, or a row that belongs to one. */
 export type ScanPerson = { kind: 'user' } | { kind: 'row'; table: string; key: string; userColumn: string }
 
@@ -38,7 +50,9 @@ export type ScanCheck =
   /** The referenced object is of the row's organization. */
   | { id: string; kind: 'x'; table: string; column: string; owner: string; target: ScanTarget }
   /** The person holding a live capability is a member of the row's organization. */
-  | { id: string; kind: 'p-live'; table: string; column: string; owner: string; person: ScanPerson; when?: { column: string; value: string }; group?: { value: string } }
+  | { id: string; kind: 'p-live'; table: string; column: string; owner: string; person: ScanPerson; when?: { column: string; value: string }; group?: { value: string }
+    /** Any one of these retires the row. */
+    retired?: ReadonlyArray<ScanRetired> }
   /** The ids inside a JSON column. `paths` are PostgreSQL jsonpaths with the kind of the value found there. */
   | { id: string; kind: 'json'; table: string; column: string; owner: string; paths: ReadonlyArray<readonly [string, string]> }
   /** A hand-written count over `needs` (`table.column`), returning violations, dangling, unresolved and listed. */
