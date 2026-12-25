@@ -1233,6 +1233,7 @@ export function defineStockPreparationG9AcceptanceRealDbCases(kit: Record<string
         'projectTarget.pilotEnable': 'admin',
         'projectTarget.materialChangeRulesRead': 'pull',
         'projectTarget.materialChangeRulesSet': 'admin',
+        'projectTarget.materialChangeRulesUsage': 'pull',
         'projectTarget.pullBatchRead': 'admin',
         'pullBatch.settingsRead': 'admin',
         'pullBatch.settingsSet': 'admin',
@@ -1459,6 +1460,10 @@ export function defineStockPreparationG9AcceptanceRealDbCases(kit: Record<string
           expect(Object.hasOwn(previous.body.data, 'rules')).toBe(false)
         }
       }
+      const usageEntry = drilled.find((route: any) => route.id === 'projectTarget.materialChangeRulesUsage')
+      const usage = await send(usageEntry, callers.puller, validRequest(usageEntry, REAL))
+      ownControl['projectTarget.materialChangeRulesUsage'] = answerOf(usage)
+      expect(usage.body.data.items.map((item: any) => [item.projectNo, item.sheetId, item.readable])).toContainEqual([st.projectNo, st.sheetId, true])
       for (const id of ['refresh.evidence', 'refresh.continuation', 'refresh.executionConfirmation', 'refresh.recover']) {
         const entry = drilled.find((route: any) => route.id === id)
         ownControl[id] = answerOf(await send(entry, st.users.puller, validRequest(entry, REAL)))
@@ -1698,6 +1703,7 @@ export function defineStockPreparationG9AcceptanceRealDbCases(kit: Record<string
           'projectTarget.sharedRecreate': '409:STOCK_PREPARATION_PROJECT_RECREATE_MODE',
           'projectTarget.materialChangeRulesRead': '200:-',
           'projectTarget.materialChangeRulesSet': '409:STOCK_PREP_MATERIAL_CHANGE_RULES_CONFLICT',
+          'projectTarget.materialChangeRulesUsage': '200:-',
           'refresh.evidence': '200:-',
           'refresh.continuation': '200:-',
           // The last successful execution predates this project's confirmed plan. Never return the newer plan.

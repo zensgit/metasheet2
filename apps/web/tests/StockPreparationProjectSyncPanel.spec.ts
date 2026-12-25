@@ -1088,10 +1088,10 @@ describe('StockPreparationProjectSyncPanel', () => {
     expect(archive.textContent).toContain('没说清')
     expect(archive.textContent).toContain('到「BOM 快照批次与差异」')
     expect(root.querySelector('[data-testid="stock-prep-project-sync-open-project-batches"]')).toBeNull()
-    const diff = root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-project-sync-open-diff"]')!
-    expect(diff.textContent?.trim()).toBe('看这次和上一次的差异')
-    diff.click()
-    expect(onNavigateStage).toHaveBeenCalledWith('bom-snapshot-diff')
+    // Nothing here leads to the older snapshot page: no button, under any test id or label.
+    expect([...root.querySelectorAll('.sp-sync__next button')].map((button) => button.textContent?.trim()))
+      .toEqual(['打开多维表首页'])
+    expect(onNavigateStage).not.toHaveBeenCalled()
   })
 
   // ---- L-BOM: the audit's second dead-end ---------------------------------------------------
@@ -1686,11 +1686,27 @@ describe('StockPreparationProjectSyncPanel', () => {
       expect(double.apply).not.toHaveBeenCalled()
     })
 
+    it.each([true, false])('a first pull that turns out to be a large BOM asks before its background write (write=%s)', async (write) => {
+      const largeBomApi = largeBomJobApi()
+      const { root } = mountOnBoard({
+        api: api({ dryRun: vi.fn().mockResolvedValue({ status: 'large_bom_bounded', canApply: false, dryRunToken: null, counts: {} }) }),
+        targetApi: absentTarget([]), largeBomApi, largeBomPollWait: async () => {},
+      })
+      await flushUi()
+      await press(root, 'stock-prep-project-sync-run')
+      await vi.waitFor(() => expect(promptOf(root)).toBe('write'))
+      expect(largeBomApi.startApply).not.toHaveBeenCalled()
+      await press(root, `stock-prep-project-sync-target-prompt-${write ? 'confirm' : 'cancel'}`)
+      await vi.waitFor(() => expect(root.querySelector('[data-testid="stock-prep-large-bom-pull"]')?.getAttribute('data-phase')).toBe(write ? 'done' : 'write_declined'))
+      expect(largeBomApi.startApply).toHaveBeenCalledTimes(write ? 1 : 0)
+    })
+
     it.each([
       [404, 'STOCK_PREPARATION_PLM_PROJECT_NOT_FOUND', 'PLM 中未找到该项目'],
       [422, 'STOCK_PREPARATION_PLM_PROJECT_EMPTY', '没有可拉取的物料'],
       [422, 'STOCK_PREPARATION_PLM_PROJECT_INCOMPLETE', '有一份启用的物料清单还没有下级物料明细'],
       [503, 'STOCK_PREPARATION_PLM_PROJECT_CHECK_FAILED', '暂时无法查询 PLM'],
+      [503, 'STOCK_PREPARATION_PLM_PROJECT_CHECK_SLOW', '核对这个项目的物料超时了'],
     ] as const)('explains the PLM source check result (%i) before presenting a write', async (status, code, text) => {
       const target = absentTarget([])
       vi.mocked(target.create).mockRejectedValue(new StockPreparationProjectTargetCallError(status, 'target', { code }))
@@ -2112,7 +2128,8 @@ describe('StockPreparationProjectSyncPanel', () => {
       expect(double.archive).toHaveBeenCalledWith(PROJECT_B)
       expect(root.querySelector('[data-step="archive"]')?.getAttribute('data-status')).toBe('ok')
       expect(root.querySelector('[data-testid="stock-prep-project-sync-open-project-batches"]')).toBeNull()
-      expect(root.querySelector('[data-testid="stock-prep-project-sync-open-diff"]')).not.toBeNull()
+      expect([...root.querySelectorAll('.sp-sync__next button')].map((button) => button.textContent?.trim()))
+        .toEqual(['打开多维表首页'])
       expect(onSynced.mock.calls).toEqual([[null]])
       expect(onProjectTargetChanged).not.toHaveBeenCalled()
       expect(onReceivedArchiveAvailable).not.toHaveBeenCalled()
@@ -2526,6 +2543,34 @@ describe('StockPreparationProjectSyncPanel — 批次标识 lines (BI-3)', () =>
       code, detailReason: 'record_unbound', detailPartial: false,
     })) })
     expect(unrelated.querySelector('[data-step="apply"]')?.textContent).toContain('这一步没有写成,数据没有变化')
+  })
+
+  it.each([
+    { status: 504 },
+    { status: 409, code: 'TABLE_ACTION_DRY_RUN_TOKEN_INVALID' },
+    { status: 409, code: 'STOCK_PREP_PROJECT_WRITE_LOCKED' },
+    { status: 409, code: 'STOCK_PREP_PROJECT_WRITE_LOCKED', detailReason: 'contention' },
+  ].flatMap(answer => [
+    { answer, locale: 'zh-CN', falseClaims: ['写入没有完成', '停了下来', '没写进去', '没有变化', '没有写', '还没拉过', '失败', '✖', 'FAIL 1'],
+      said: '没有等到写入结果', progress: '看不到进度', badge: '待核对' },
+    { answer, locale: 'en', falseClaims: ['did not finish', 'stopped part-way', 'could not be written', 'nothing was changed', 'no data was changed', 'othing was written', 'did not write', 'Not pulled yet', 'Failed', '✖', 'FAIL 1'],
+      said: 'No answer to the write came back', progress: 'Progress not visible', badge: 'To be checked' },
+  ]))('a write whose answer was lost: the whole panel says it is not known, nowhere that it failed or stopped ($locale, $answer)', async ({ answer, locale, falseClaims, said, progress, badge }) => {
+    const before = h.locale
+    h.locale = locale
+    try {
+      const { status, ...options } = answer
+      const root = await runWith({ apply: vi.fn().mockRejectedValue(new StockPreparationProjectSyncCallError(status, '/apply', options)) })
+      const verdict = root.querySelector('[data-testid="stock-prep-project-sync-verdict"]')
+      expect(verdict?.getAttribute('data-verdict')).toBe('write_unconfirmed')
+      expect(verdict?.textContent).toContain(said)
+      expect(verdict?.textContent).toContain(`FAIL 0 · ${badge} 1`)
+      expect(root.querySelector('[data-step="apply"] .sp-sync__status')?.textContent).toBe(badge)
+      expect(root.querySelector('[data-testid="stock-prep-project-sync-posture"]')?.textContent).toContain(progress)
+      for (const claim of falseClaims) expect(root.textContent).not.toContain(claim)
+    } finally {
+      h.locale = before
+    }
   })
 
   it('PANEL-PB-REFUSAL: the step reads the pull-batch code; a stop after rows landed never says nothing was written', async () => {

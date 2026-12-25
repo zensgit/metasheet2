@@ -290,6 +290,8 @@ const ROUTES = [
   // Project-scoped preview settings only. Neither route changes the underlying BOM or its review holds.
   ['GET', '/api/integration/stock-preparation/projects/:projectNo/target/material-change-rules', 'stockPreparationProjectMaterialChangeRulesGet'],
   ['POST', '/api/integration/stock-preparation/projects/:projectNo/target/material-change-rules', 'stockPreparationProjectMaterialChangeRulesSet'],
+  // Which plan each registered sheet uses, for the settings list. Plan names only, no rule contents.
+  ['GET', '/api/integration/stock-preparation/material-change-rules/usage', 'stockPreparationMaterialChangeRulesUsage'],
   // 批次标识 BI-1b (design §8.7; register R-65) — THE PULL-BATCH STATUS of one project sheet: whether the two columns
   // 首次批次 / 本次拉取 are present (db mode), locked and visible in the fill / to-fill views, the ledger state and the
   // values-free row classes. stock-prep:admin; 404 DISABLED after the gate while the project-sheets switch is off. Reads
@@ -2744,6 +2746,7 @@ const STOCK_PREPARATION_VALUES_FREE_HANDLERS = new Set([
   'stockPreparationProjectManualRowsSet',
   'stockPreparationProjectMaterialChangeRulesGet',
   'stockPreparationProjectMaterialChangeRulesSet',
+  'stockPreparationMaterialChangeRulesUsage',
   // 批次标识 BI-1b (R-65): the pull-batch status — modes, booleans, closed reason tokens, counts, a batch number and label.
   'stockPreparationProjectPullBatchGet',
   // 批次标识 BI-7 (R-65): the pull-batch settings — closed tokens, booleans, versions, ISO times, sheet handles and the
@@ -8343,6 +8346,7 @@ function requireStockPreparationAudit() {
     if (!system || system.kind !== preparedRead.plan.requiredKind) {
       throw new HttpRouteError(409, 'STOCK_PREPARATION_SOURCE_KIND_MISMATCH', 'approved source-run system kind does not match its config')
     }
+    assertReadSourceSystemEnabled(system)
     return {
       preparedRead,
       system,
@@ -8792,7 +8796,10 @@ function requireStockPreparationAudit() {
       Object.prototype.hasOwnProperty.call(options, 'principal') ? options.principal : null,
     )
     const system = await loadSystem(scopedAdapterInput(req, sourceScope, principal))
-    if (options.requireActive === true && (!system || system.status !== 'active')) {
+    // `inactive` is somebody's decision and refuses. `error` only records that the last connection test
+    // failed — the read below finds out for itself whether the source answers, and the dry-run and
+    // apply that precede an archive never looked at it. Any other or missing status still refuses.
+    if (options.requireActive === true && (!system || !['active', 'error'].includes(system.status))) {
       throw new HttpRouteError(409, 'TABLE_ACTION_SOURCE_NOT_ACTIVE', 'configured table action source is not active')
     }
     if (!system || system.kind !== action.source.kind) {
@@ -9077,6 +9084,8 @@ function requireStockPreparationAudit() {
   // provision, without granting a target or accepting any source settings or evidence from the client.
   async function requirePullableProject(req, res, tenantId, projectNo) {
     const parameters = { projectNo }
+    // The check's time budget counts from here: authorization and the adapter load come out of it too.
+    const startedAtMs = Date.now()
     let verdict
     try {
       const action = await tableActions.getTableAction({
@@ -9091,7 +9100,7 @@ function requireStockPreparationAudit() {
       verdict = await checkStockPreparationProjectSource({
         action, parameters, tenantId, sourceAdapter, extFieldMapping: stockPreparationExtFieldMapping,
         b2aTrialRegistry, b2aClaimStore: context.storage, b2aOperationClaim,
-        b2aRunId: runId, b2aSourceObjects: sourceObjects,
+        b2aRunId: runId, b2aSourceObjects: sourceObjects, startedAtMs,
       })
     } catch (error) {
       // Preserve authorization refusals. Adapter messages may contain connection or source details.
@@ -9109,6 +9118,10 @@ function requireStockPreparationAudit() {
     }
     if (verdict === 'incomplete') {
       throw new HttpRouteError(422, 'STOCK_PREPARATION_PLM_PROJECT_INCOMPLETE', 'PLM project has an active BOM without component rows')
+    }
+    // The check ran out of time before it found any material; nothing else is known to be wrong.
+    if (verdict === 'slow') {
+      throw new HttpRouteError(503, 'STOCK_PREPARATION_PLM_PROJECT_CHECK_SLOW', 'PLM project check ran out of time')
     }
     if (verdict !== 'ready' || res.destroyed) {
       throw new HttpRouteError(503, 'STOCK_PREPARATION_PLM_PROJECT_CHECK_FAILED', 'PLM project check did not complete')
@@ -9621,6 +9634,11 @@ function requireStockPreparationAudit() {
       requesterId: requestPrincipal(req),
       admin: isAdmin(user),
     }
+    // The web client retries a lost DELETE as a POST with an override header. If a proxy drops that header, the
+    // retry lands here without a body and must not share what its sender asked to stop sharing.
+    if (shared && requestBody(req).shared !== true) {
+      throw new HttpRouteError(400, 'CONNECTION_SHARING_NOT_CONFIRMED', 'the body must say shared: true')
+    }
     let allowed
     try {
       allowed = shared ? await connectionShares.open(input) : await connectionShares.revoke(input)
@@ -9641,8 +9659,11 @@ function requireStockPreparationAudit() {
     if (!visible.length) return systems
     try {
       const shared = await connectionShares.sharedSystemIds(tenantId, visible, admin ? null : viewerId)
-      const allowed = new Set(visible)
-      return systems.map(system => allowed.has(system) ? { ...system, shared: shared.has(system.id) } : system)
+      const offered = new Map(visible.flatMap((system) => {
+        if (shared.has(system.id)) return [[system, true]]
+        return connectionShares.canShare(system, viewerId) ? [[system, false]] : []
+      }))
+      return systems.map(system => offered.has(system) ? { ...system, shared: offered.get(system) } : system)
     } catch {
       throw new HttpRouteError(503, 'CONNECTION_SHARING_UNAVAILABLE', 'connection sharing unavailable')
     }
@@ -9789,13 +9810,19 @@ function requireStockPreparationAudit() {
     async externalSystemsList(req, res) {
       requireAccess(req, 'read')
       const query = requestQuery(req)
+      // The catalog cards need this one boolean, not the stored config and failure text of every connection.
+      const sharingOnly = query.view === 'sharing'
+      if (sharingOnly && !connectionShares?.enabled()) return sendOk(res, [])
       const systems = await externalSystems.listExternalSystems(scopedInput(req, {
         kind: query.kind,
         status: query.status,
-        limit: asListLimit(query.limit),
+        limit: sharingOnly ? HUB_OVERVIEW_SYSTEM_LIMIT : asListLimit(query.limit),
         offset: asListOffset(query.offset),
       }))
-      return sendOk(res, await withSharingStatus(req, systems))
+      const listed = await withSharingStatus(req, systems)
+      return sendOk(res, sharingOnly
+        ? listed.flatMap(({ id, shared }) => (typeof shared === 'boolean' ? [{ id, shared }] : []))
+        : listed)
     },
 
     async externalSystemsUpsert(req, res) {
@@ -14816,6 +14843,35 @@ function requireStockPreparationAudit() {
       return sendOk(res, materialChangeRulesResponse(state, hasPermission(getUser(req), STOCK_PREP_ADMIN)))
     },
 
+    // One read for the whole list. A project number and its plan names are private to the tenant, so this
+    // takes the PULL tier and the host-verified tenant of the single-project read, not the project list's gate.
+    async stockPreparationMaterialChangeRulesUsage(req, res) {
+      const user = requireAccess(req, STOCK_PREP_PULL)
+      res.setHeader?.('Cache-Control', 'private, no-store')
+      requireProjectSheetsEnabled()
+      const query = requestQuery(req)
+      const body = requestBody(req)
+      if (!isPlainObject(query) || Object.entries(query).some(([key, value]) =>
+        !VALID_STOCK_PREPARATION_PROJECT_TARGET_QUERY_KEYS.has(key) || typeof value !== 'string' || !value.trim())
+        || !isPlainObject(body) || Object.keys(body).length) {
+        throw new HttpRouteError(400, 'STOCK_PREP_MATERIAL_CHANGE_RULES_INVALID', 'invalid material change settings list request')
+      }
+      const scope = await resolveOperatorValueScope({
+        user,
+        authenticatedTenantId: req.authenticatedTenantId,
+        explicitTenantIds: collectExplicitTenantIds(req, query),
+        tenantPrincipalDirectory,
+        requiredTier: STOCK_PREP_PULL,
+      })
+      const store = requireStockPreparationProjectTargets()
+      if (typeof store.listMaterialChangeRulesUsage !== 'function') {
+        throw new HttpRouteError(501, 'STOCK_PREP_MATERIAL_CHANGE_RULES_UNAVAILABLE', 'project material change rules are unavailable')
+      }
+      const items = await store.listMaterialChangeRulesUsage({ tenantId: scope.tenantId })
+      await recheckOperatorAccess(req, scope)
+      return sendOk(res, { count: items.length, items })
+    },
+
     // The store validates the rules, locks the current registration, checks both echoes and calls the
     // audit hook on the same transaction only when something changed.
     async stockPreparationProjectMaterialChangeRulesSet(req, res) {
@@ -15284,6 +15340,7 @@ function requireStockPreparationAudit() {
       const effectiveSourceProblem = effective
         ? sourceBindingRefusalReason(effectiveSystem, {
             requiredKind,
+            alreadyBound: true,
             dataSourceAccessible: dataSourceAccessibility
               ? dataSourceAccessibility.get(effective.externalSystemId)
               : undefined,

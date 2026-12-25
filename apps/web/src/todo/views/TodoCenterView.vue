@@ -143,6 +143,14 @@
               :aria-label="(isZh ? '快捷审批 ' : 'Quick approval ') + item.title"
               @click="openDecision(item.id)"
             >{{ isZh ? '快捷审批' : 'Quick approval' }}</button>
+            <router-link
+              v-else-if="isDetailsApproval(item)"
+              :to="item.href"
+              class="todo-center__quick-approval"
+              data-testid="todo-approval-review"
+              :aria-label="(isZh ? '查看并审批 ' : 'Review and decide ') + item.title"
+              @click.capture="rememberPosition($event, item.href)"
+            >{{ isZh ? '查看并审批' : 'Review and decide' }}</router-link>
             <span
               v-if="!item.navigable"
               class="todo-center__item-link todo-center__item-link--unlinkable"
@@ -716,6 +724,14 @@ function openDecision(id: string) {
 }
 
 function isQuickApprovalEligible(item: RenderableItem): boolean {
+  return isDecidableApproval(item) && !item.detailsOnly
+}
+
+function isDetailsApproval(item: RenderableItem): boolean {
+  return isDecidableApproval(item) && item.detailsOnly === true
+}
+
+function isDecidableApproval(item: RenderableItem): boolean {
   return item.source === 'approval' && item.actionable === true && item.navigable && !item.cancelRound
     && item.workflowKey === 'approval-product-template' && item.href === '/approvals/' + encodeURIComponent(item.id)
 }
@@ -1117,6 +1133,7 @@ defineExpose({ refresh })
   padding: 6px 10px;
   color: var(--el-color-primary, #3465cd);
   cursor: pointer;
+  text-decoration: none;
 }
 
 .todo-center__item-main {

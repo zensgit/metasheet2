@@ -26,8 +26,8 @@
       <!--
         R-11 ON A HELP PAGE. A link is a control, so it renders only when its destination is one this
         principal actually has. A `stock-prep:read` queue watcher sees this page (it is static copy)
-        but has neither 今天要处理 nor 开始使用; a link to them would either 403 on arrival or —
-        worse, because the shell folds an unknown key back to the landing — silently do nothing.
+        but has neither 项目列表 nor 开始使用; the shell refuses a key
+        this principal cannot see, so a link to them would silently do nothing.
       -->
       <button
         v-if="props.availableKeys.includes(flow.target)"
@@ -96,13 +96,11 @@ interface StockPrepHelpFlow {
   enLink: string
 }
 
-// A PAGE NAME INSIDE THIS COPY IS QUOTED IN THE READER'S OWN LOCALE — 「今天要处理」 in the zh strings,
-// 'Today' in the en ones, and so on for every rail item named below. The en half used to quote the
-// CHINESE names (a reader on the English UI was told to open 「今天要处理」 while the rail said 'Today'),
-// which read as merely odd until the 数据来源与体检 rename translated one of them and left the same
-// sentence half-translated. Every en name here is the literal `en` label of that rail item in
-// StockPreparationWorkspace.vue's `views` array — Today / Getting Started / Sources & Health Check /
-// Records & Diagnostics — so a future rename has exactly two places to touch, and they are named here.
+// A PAGE NAME INSIDE THIS COPY IS QUOTED IN THE READER'S OWN LOCALE — 「项目列表」 in the zh strings,
+// 'Projects' in the en ones, and so on for every rail item named below. Every en name here is the
+// literal `en` label of that rail item in StockPreparationWorkspace.vue's `views` array — Projects /
+// Getting Started / Sources & Health Check / Records & Diagnostics — so a future rename has exactly two
+// places to touch, and they are named here.
 const flows: StockPrepHelpFlow[] = [
   {
     key: 'daily',
@@ -110,16 +108,16 @@ const flows: StockPrepHelpFlow[] = [
     enTitle: 'Day to day',
     zhWho: '给一线:采购、仓库、备料员。',
     enWho: 'For the floor: purchasing, warehouse, whoever prepares materials.',
-    zhBody: '打开页面先看「今天要处理」,上面列着在等您的项目。点进一个项目:先从 PLM 把 BOM 拉进来;'
+    zhBody: '打开页面先看「项目列表」,找到在等您处理的项目。点进去:先从 PLM 把 BOM 拉进来;'
       + '系统拿不准的行会停下来问您,逐条拿完主意以后回来再同步一次,数据才会写进多维表;'
       + '要给别人一份就导出 Excel。整个过程不会改动 ERP/K3 里的任何数据。',
-    enBody: 'Start on Today — it lists the projects waiting for you. Open one: pull its BOM in from PLM;'
+    enBody: 'Start on Projects and find one that is waiting for you. Open it: pull its BOM in from PLM;'
       + ' anything the system is unsure about stops and asks you, and once you have decided each one you come back'
       + ' and sync again — that is the step that writes the data into the multitable. Export to Excel when someone'
       + ' needs a copy. None of this changes anything inside ERP/K3.',
     target: 'home',
-    zhLink: '去「今天要处理」',
-    enLink: 'Go to Today',
+    zhLink: '去「项目列表」',
+    enLink: 'Go to Projects',
   },
   {
     key: 'onboarding',
