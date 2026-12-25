@@ -159,7 +159,12 @@ describe('MO-A1a GET /sources and GET /sources/readiness', () => {
     expect(res.statusCode).toBe(200)
     const data = (res.body as { data: Record<string, unknown> }).data
     expect(data).toMatchObject({ registry: null, isolation: null, home: null, mode: 'shadow' })
-    expect(statements.some(sql => /FROM orgs|mo_scoped_table_blockers|FROM user_orgs/.test(sql))).toBe(false)
+    // The switches section (MO-S1) is reported on any database. Its one count, of platform administrators without an
+    // organization, reads the membership table, which is older than these sections; the registry it must not name.
+    const count = statements.filter(sql => /FROM users u/.test(sql))
+    expect(count).toHaveLength(1)
+    expect(count[0]).not.toMatch(/\borgs\b/)
+    expect(statements.filter(sql => sql !== count[0]).some(sql => /FROM orgs|mo_scoped_table_blockers|FROM user_orgs/.test(sql))).toBe(false)
   })
 
   it('/sources: a platform administrator gets the source rows and the switch mode, not who changed it', async () => {
