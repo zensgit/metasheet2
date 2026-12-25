@@ -19,7 +19,9 @@ export const KIND_TABLES: Readonly<Record<string, string>> = {
   scopeTemplate: 'delegated_role_scope_templates', loginGrant: 'user_external_identity_login_grants',
   identity: 'user_external_identities', evidence: 'user_external_identity_evidence', attachment: 'approval_attachments',
   file: 'files', comment: 'meta_comments', approvalComment: 'approval_comments', chart: 'multitable_charts',
-  historyGrant: 'meta_history_audit_grants',
+  historyGrant: 'meta_history_audit_grants', assignment: 'elearning_assignments',
+  assignmentMember: 'elearning_assignment_members', courseVersion: 'elearning_course_versions',
+  learningSession: 'elearning_learning_sessions', adminScope: 'elearning_admin_scopes',
 }
 
 /** Where an id of unknown kind is looked up (form values, open payloads). Persons are looked up separately. */
