@@ -6,7 +6,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { Client } from 'pg'
-import { installMultiOrgRecorder, isDisposableDatabase, readMissingOrgCounts, reconcileWrites, summarizeWrites, WRITES_DIR } from './recorder'
+import { installMultiOrgRecorder, isDisposableDatabase, readMissingOrgCounts, reportOfDatabase, WRITES_DIR } from './recorder'
 
 const url = (): string => {
   const value = process.env.DATABASE_URL
@@ -33,14 +33,18 @@ export async function setup(): Promise<void> {
 }
 
 export async function teardown(): Promise<void> {
-  const counts = await withClient(readMissingOrgCounts)
+  const { database, counts } = await withClient(async client => ({
+    database: (await client.query('SELECT current_database() AS name')).rows[0].name as string,
+    counts: await readMissingOrgCounts(client),
+  }))
   const report = path.resolve(__dirname, '../../artifacts/multi-org/missing-org.json')
   fs.mkdirSync(path.dirname(report), { recursive: true })
   const lines = fs.existsSync(WRITES_DIR)
     ? fs.readdirSync(WRITES_DIR).flatMap(name => fs.readFileSync(path.join(WRITES_DIR, name), 'utf8').split('\n'))
     : []
-  const writers = summarizeWrites(lines)
-  const totals = reconcileWrites(counts, writers)
-  fs.writeFileSync(report, JSON.stringify({ tables: Object.keys(counts).length, ...totals, counts, writers }, null, 2) + '\n')
-  console.info(`multi-org run: ${Object.keys(counts).length} tables were written without an organization ${JSON.stringify(totals)}; report at ${report}`)
+  const whole = reportOfDatabase(database, counts, lines)
+  fs.writeFileSync(report, JSON.stringify(whole, null, 2) + '\n')
+  const { tables, inserts, attributed, unattributed, byOrigin, overcounted, otherDatabases } = whole
+  console.info(`multi-org run: ${tables} tables were written without an organization ${JSON.stringify(
+    { inserts, attributed, unattributed, byOrigin, overcounted, otherDatabases })}; report at ${report}`)
 }

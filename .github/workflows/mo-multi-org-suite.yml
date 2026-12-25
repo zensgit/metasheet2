@@ -73,21 +73,28 @@ jobs:
 
       - name: Summarize the report
         run: |
+          status=0
           node -e '
             const report = require("./packages/core-backend/artifacts/multi-org/missing-org.json")
-            const { tables, inserts, attributed, unattributed, byOrigin, counts } = report
-            const rows = Object.entries(counts).map(([table, n]) => {
+            const { tables, inserts, attributed, unattributed, otherDatabases, overcounted, byOrigin, byTable } = report
+            const rows = Object.entries(byTable).map(([table, t]) => {
               const by = {}
               for (const w of report.writers) if (w.table === table) by[w.origin] = (by[w.origin] || 0) + w.count
-              return `| ${table} | ${n} | ${by.business || 0} | ${by.fixture || 0} | ${by.mixed || 0} | ${by.unknown || 0} |`
+              return `| ${table} | ${t.inserts} | ${t.attributed} | ${t.unattributed} | ${by.business || 0} | ${by.fixture || 0} | ${by.mixed || 0} | ${by.unknown || 0} |`
             })
             console.log([
               `tables ${tables}, inserts ${inserts}, attributed ${attributed}, unattributed ${unattributed}, by origin ${JSON.stringify(byOrigin)}`,
-              "", "| table | inserts | business | fixture | mixed | unknown |", "|---|---|---|---|---|---|", ...rows,
+              `lines of other databases, left out: ${otherDatabases}`,
+              "", "| table | inserts | attributed | unattributed | business | fixture | mixed | unknown |",
+              "|---|---|---|---|---|---|---|---|", ...rows,
             ].join("\n"))
-          ' | tee multi-org-summary.md
+            // More attributed than counted means the report mixes in writes that are not of these counts.
+            if (overcounted.length) { console.error(`overcounted tables: ${overcounted.join(", ")}`); process.exitCode = 1 }
+          ' > multi-org-summary.md || status=$?
+          cat multi-org-summary.md
           cat multi-org-summary.md >> "$GITHUB_STEP_SUMMARY"
           grep -E "Test Files|Tests  |Duration" multi-org.log | tail -3 >> "$GITHUB_STEP_SUMMARY" || true
+          exit "$status"
 
       - name: Upload the report
         if: always()
