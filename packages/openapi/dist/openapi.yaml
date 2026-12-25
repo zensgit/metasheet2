@@ -8524,6 +8524,11 @@ components:
           format: uuid
         sheetId:
           type: string
+        viewId:
+          type: string
+          description: >-
+            View the source table opens in. Absent when the caller has no view
+            of it to open.
         fields:
           type: array
           items:
@@ -15214,6 +15219,11 @@ components:
         workflowKey:
           type: string
           nullable: true
+        detailsOnly:
+          type: boolean
+          description: >-
+            True when the item can only be handled on its details page. Absent
+            otherwise.
     TodoSources:
       type: object
       additionalProperties:
@@ -41268,6 +41278,13 @@ paths:
                   additionalProperties: true
                 order:
                   type: integer
+                takePlaceOf:
+                  type: string
+                  description: >-
+                    Id of another field of the same sheet. Moves this field to
+                    where that one stands: after it when moving down, before it
+                    when moving up. The fields of the sheet are renumbered from
+                    0 in the order they are shown. Not together with order.
       responses:
         '200':
           description: OK
@@ -41844,6 +41861,14 @@ paths:
             minimum: 1
             maximum: 50
             default: 20
+        - in: query
+          name: component
+          description: >-
+            Record id of the component a manual child is being added under; the
+            answer may then carry childParent.
+          schema:
+            type: string
+            maxLength: 255
       responses:
         '200':
           description: Parent choices after applying record and field visibility.
@@ -41870,6 +41895,22 @@ paths:
                             #/components/schemas/StockPreparationManualParentOption
                       truncated:
                         type: boolean
+                      childParent:
+                        type: object
+                        required:
+                          - code
+                          - name
+                        description: >-
+                          Only with `component`, and only when the server is
+                          sure: the parent text a new manual child of that PLM
+                          component carries, as its PLM children store it, for
+                          this drawing number. Absent otherwise; the caller then
+                          keeps the component's own name.
+                        properties:
+                          code:
+                            type: string
+                          name:
+                            type: string
         '403':
           $ref: '#/components/responses/Forbidden'
         '409':

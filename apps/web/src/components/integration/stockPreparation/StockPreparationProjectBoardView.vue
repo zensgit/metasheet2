@@ -273,6 +273,7 @@
       :data-testid="projectTarget ? 'stock-prep-project-target-status' : undefined"
       :data-target-status="projectTarget?.status"
     >
+      <h3 class="sp-board__settings-title" data-testid="stock-prep-project-settings-title">{{ bi('表设置', 'Sheet settings') }}</h3>
       <p v-if="projectTarget" class="sp-board__target-line">
         {{ bi(targetStatusText.zh, targetStatusText.en) }}
         <span v-if="targetRowsText" class="sp-board__target-rows" data-testid="stock-prep-project-target-rows">{{ targetRowsText }}</span>
@@ -291,6 +292,17 @@
           ? bi(targetPlain('open_archived_action').zh, targetPlain('open_archived_action').en)
           : bi(targetPlain('open_action').zh, targetPlain('open_action').en) }}
       </button>
+      <button
+        v-if="canOpenMaterialRules"
+        type="button"
+        class="sp-board__link"
+        data-testid="stock-prep-project-target-open-rules"
+        :disabled="fieldsBusy || fieldsChanged"
+        @click="emit('navigate-stage', 'material-rules', openedProjectNo)"
+      >{{ bi('物料变更规则', 'Material change rules') }}</button>
+      <span v-if="canOpenMaterialRules && fieldsChanged" class="sp-board__hint" data-testid="stock-prep-project-target-open-rules-hint">
+        {{ bi('请先保存项目资料，再打开规则。', 'Save the project details before opening the rules.') }}
+      </span>
       <button
         v-if="registeredTodoTarget && targetRecheck !== 'checking' && targetRecheck !== 'confirm'"
         type="button"
@@ -418,7 +430,7 @@
            projectTarget.pilotEnable control (ADMIN): rendered only for its holder AND when the server says the
            sheet is ready and not yet enabled (`may.enable`). Enabling is SET-ONCE (no disable anywhere — R-53 ②),
            so the project number must be typed before anything is sent. -->
-      <p
+      <div
         v-if="projectPilot"
         class="sp-board__hint"
         data-testid="stock-prep-project-pilot-status"
@@ -428,9 +440,14 @@
         {{ bi(pilotStatusText.zh, pilotStatusText.en) }}
         <template v-if="pilotFailingIds.length > 0">
           <span>{{ bi(targetPlain('pilot_not_ready').zh, targetPlain('pilot_not_ready').en) }}</span>
-          <code v-for="id in pilotFailingIds" :key="id" class="sp-board__token" data-testid="stock-prep-project-pilot-failing">{{ id }}</code>
+          <ul class="sp-board__conditions">
+            <li v-for="id in pilotFailingIds" :key="id" data-testid="stock-prep-project-pilot-failing">{{ bi(stockPrepPilotConditionPlain(id).zh, stockPrepPilotConditionPlain(id).en) }}</li>
+          </ul>
+          <StockPrepTechnicalDetails testid="stock-prep-project-pilot-failing-tech">
+            <code v-for="id in pilotFailingIds" :key="id" class="sp-board__token">{{ id }}</code>
+          </StockPrepTechnicalDetails>
         </template>
-      </p>
+      </div>
       <button
         v-if="canEnablePilot"
         type="button"
@@ -475,7 +492,7 @@
           @click="closePilotPrompt"
         >{{ bi(targetPlain('pilot_confirm_enable_cancel').zh, targetPlain('pilot_confirm_enable_cancel').en) }}</button>
       </div>
-      <p
+      <div
         v-if="pilotNotice"
         class="sp-board__hint"
         role="status"
@@ -486,9 +503,15 @@
         <span v-if="pilotNoticeText.zhNext">{{ bi(pilotNoticeText.zhNext, pilotNoticeText.enNext ?? '') }}</span>
         <code v-if="pilotNotice.kind === 'refused' && pilotNotice.code" class="sp-board__token">{{ pilotNotice.code }}</code>
         <template v-if="pilotNotice.kind === 'refused' && pilotNotice.failing.length > 0">
-          <code v-for="id in pilotNotice.failing" :key="id" class="sp-board__token" data-testid="stock-prep-project-pilot-refused-failing">{{ id }}</code>
+          <span>{{ bi(targetPlain('pilot_not_ready').zh, targetPlain('pilot_not_ready').en) }}</span>
+          <ul class="sp-board__conditions">
+            <li v-for="id in pilotNotice.failing" :key="id" data-testid="stock-prep-project-pilot-refused-failing">{{ bi(stockPrepPilotConditionPlain(id).zh, stockPrepPilotConditionPlain(id).en) }}</li>
+          </ul>
+          <StockPrepTechnicalDetails testid="stock-prep-project-pilot-refused-failing-tech">
+            <code v-for="id in pilotNotice.failing" :key="id" class="sp-board__token">{{ id }}</code>
+          </StockPrepTechnicalDetails>
         </template>
-      </p>
+      </div>
       <!-- S3 (ADR §5 O2(a), register R-37) — 负责人 / 备注 / 计划完成. The projectFields.read control of the
            workbench manifest (OPERATE): read LAZILY, only once this line knows the sheet exists (active or
            archived — never on absent), and only for a holder of the capability. 「保存」 is the
@@ -919,6 +942,7 @@ import { useLocale } from '../../../composables/useLocale'
 import type { IntegrationScope } from '../../../services/integration/workbench'
 import StockPreparationProjectSyncPanel from './StockPreparationProjectSyncPanel.vue'
 import StockPreparationOperatorHome from './StockPreparationOperatorHome.vue'
+import StockPrepTechnicalDetails from './StockPrepTechnicalDetails.vue'
 import StockPreparationProjectDelete from './StockPreparationProjectDelete.vue'
 import StockPreparationConfirmationQueueView from './StockPreparationConfirmationQueueView.vue'
 import StockPreparationYidaPreviewPanel from './StockPreparationYidaPreviewPanel.vue'
@@ -977,6 +1001,7 @@ import {
   STOCK_PREP_TOOLTIP_TOOLBAR_ROWS_ARE_VIEW_ROWS,
   stockPrepBoardErrorPlain,
   stockPrepProjectOverviewPlain,
+  stockPrepPilotConditionPlain,
   stockPrepProjectTargetPlain,
   stockPrepProjectTargetRowCountText,
   stockPrepErrorCopyText,
@@ -1777,6 +1802,8 @@ const projectBatchesSheetId = computed(() => {
   if (!openedProjectNo.value || board.value?.projectNo !== openedProjectNo.value || target?.status !== 'active') return null
   return target.sheetId
 })
+/** The rail's own gate for the rules page (PULL tier), and only with an active sheet the rules can apply to. */
+const canOpenMaterialRules = computed(() => canOpenRefreshQueue.value && projectTarget.value?.status === 'active')
 const canOpenProjectBatches = computed(() => canOpenRefreshQueue.value && !!projectBatchesSheetId.value)
 
 function projectBatchesCurrent(): boolean {
@@ -2255,6 +2282,9 @@ async function onHomePullProject(value: string): Promise<void> {
       const message = result?.message || bi('未完成拉取，请重试。', 'Pull did not finish. Try again.')
       if (result?.cancelled) pullNotice.value = message
       else pullError.value = message
+      // The page stays on the list, and nothing else re-reads it: without this a sheet the run just created is missing
+      // until a reload, under a notice that says it was created.
+      if (result?.listChanged) void loadDirectory()
       return
     }
     const session = boardSession
@@ -3530,6 +3560,9 @@ onMounted(async () => {
   font-size: 13px;
   line-height: 1.6;
 }
+
+.sp-board__settings-title { flex-basis: 100%; margin: 0; font-size: 15px; }
+.sp-board__conditions { margin: 4px 0; padding-inline-start: 1.4em; }
 
 .sp-board__target-line {
   margin: 0;

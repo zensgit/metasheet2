@@ -822,7 +822,7 @@ describe('首页项目的表格入口和设置', () => {
       if (unfilled) expect(find(root, 'stock-prep-operator-home-card-badge')?.textContent).toContain('待填写')
       if (count === 0) expect(find(root, 'stock-prep-operator-home-card-rows')?.textContent).toContain('0 行')
       const settingsId = archived ? 'stock-prep-operator-home-archived-open' : settings
-      expect(find(root, settingsId)?.textContent?.trim()).toBe('此表设置')
+      expect(find(root, settingsId)?.textContent?.trim()).toBe('表设置')
       if (action) expect(find(root, secondary)?.textContent).toContain(action)
       else expect(find(root, secondary)).toBeNull()
       expect(root.textContent).not.toContain('继续填写')

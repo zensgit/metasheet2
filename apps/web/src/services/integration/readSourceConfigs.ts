@@ -1,5 +1,5 @@
 import { apiFetch } from '../../utils/api'
-import type { IntegrationScope } from './workbench'
+import { fetchEveryIntegrationPage, type IntegrationScope } from './workbench'
 
 // External-API read self-service (#1709) — S3 consultant UI service layer.
 //
@@ -93,6 +93,12 @@ export interface ReadSourceConfigRow {
   contentKey: string
   createdBy: string | null
   updatedAt: string | null
+  /** The three below are what the rule editor needs to offer an approved read (iPaaS S3-b1). */
+  workspaceId: string | null
+  /** Null: the read takes no number. */
+  keyField: string | null
+  /** Target names of the field map, in order. */
+  columns: string[]
 }
 
 export interface ReadSourceSaveResult {
@@ -527,6 +533,7 @@ export function normalizeReadSourceConfigRow(value: unknown): ReadSourceConfigRo
   const status = typeof value.status === 'string' && (READ_SOURCE_STATUSES as readonly string[]).includes(value.status)
     ? value.status as ReadSourceStatus
     : 'draft'
+  const config = isPlainObject(value.config) ? value.config : {}
   return {
     id: value.id,
     systemId: typeof value.systemId === 'string' ? value.systemId : '',
@@ -537,23 +544,30 @@ export function normalizeReadSourceConfigRow(value: unknown): ReadSourceConfigRo
     contentKey: typeof value.contentKey === 'string' ? value.contentKey : '',
     createdBy: typeof value.createdBy === 'string' ? value.createdBy : null,
     updatedAt: typeof value.updatedAt === 'string' ? value.updatedAt : null,
+    workspaceId: typeof value.workspaceId === 'string' && value.workspaceId ? value.workspaceId : null,
+    keyField: typeof config.keyField === 'string' && config.keyField.trim() ? config.keyField.trim() : null,
+    columns: (Array.isArray(config.fieldMap) ? config.fieldMap : [])
+      .flatMap((entry) => (isPlainObject(entry) && typeof entry.target === 'string' ? [entry.target] : [])),
   }
 }
 
 // --- API calls (consultant tier) --------------------------------------------
 
+/** The newest 100, or with `all` every one: a list to choose from must not end at the server's default page. */
 export async function listReadSourceConfigs(
   scope: IntegrationScope,
-  filters: { systemId?: string; status?: string } = {},
+  filters: { systemId?: string; status?: string; all?: boolean } = {},
 ): Promise<ReadSourceConfigRow[]> {
-  const query = buildQuery({
+  const request = (page?: { limit: number; offset?: number }) => apiFetch(`/api/integration/read-source-configs${buildQuery({
     tenantId: scope.tenantId,
     workspaceId: scope.workspaceId,
     systemId: filters.systemId,
     status: filters.status,
-  })
-  const response = await apiFetch(`/api/integration/read-source-configs${query}`)
-  const data = await parseReadSourceResponse<unknown[]>(response)
+    ...page,
+  })}`)
+  const data = filters.all
+    ? await fetchEveryIntegrationPage(async (page) => await parseReadSourceResponse<unknown[]>(await request(page)))
+    : await parseReadSourceResponse<unknown[]>(await request())
   return (Array.isArray(data) ? data : [])
     .map(normalizeReadSourceConfigRow)
     .filter((row): row is ReadSourceConfigRow => row !== null)
