@@ -196,6 +196,7 @@ export const AUTHORIZATION_INPUT_DYNAMIC_EXEMPTIONS: readonly AuthorizationInput
   // with orgs and the evidence ledger; any other scoped table is refused unchecked). The reach is the frozen list of the slice's organization-id columns, imported by name:
   // none is an input or a cascade parent (tests/unit/org-registry-columns.guard.test.ts pins it).
   exemption({ id: 'DX-20', file: MO_A2A_MIGRATION, form: 'dynamic_statement', count: 3, reachableTables: [...MO_A2A_ORGANIZATION_ID_TABLES, 'org_backfill_evidence', 'orgs'], reason: 'registry backfill and isolation switch guard over the frozen organization-id tables' }),
+  exemption({ id: 'DX-21', file: `${SRC}/multitable/meta-tombstone-retention-admission.ts`, form: 'template_substitution', count: 2, reachableTables: ['meta_field_value_tombstones', 'meta_link_tombstones'], reason: 'group and loose tombstone deletes after an exact two-table check before discovery' }),
 ])
 
 /**

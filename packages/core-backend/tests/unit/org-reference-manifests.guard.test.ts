@@ -112,7 +112,7 @@ describe('MO-S2b reference manifests (static)', () => {
   })
 
   it('E11: a bound writer whose type no longer exists is reported (negative case)', () => {
-    const [key, row] = Object.entries(PERSISTED_REFERENCES).find(([, r]) => r.writer?.kind === 'type')!
+    const [key, row] = Object.entries(PERSISTED_REFERENCES).find(([, r]) => !Array.isArray(r.writer) && r.writer?.kind === 'type')!
     const broken = { [key]: { ...row, writer: { ...row.writer!, symbol: 'NoSuchPayloadTypeAnywhere' } } }
     expect(checkPayloadWriters(repo, broken)).toEqual([{ key, expected: row.writerDigest, actual: null }])
     const missingFile = { [key]: { ...row, writer: { ...row.writer!, file: 'packages/core-backend/src/no-such-file.ts' } } }
@@ -228,25 +228,34 @@ const normalize = (row: { id: string }) => ({ ...row${normalize} })`
   it('E11 acceptance (field property, real writer path): a helper that adds a person field changes the output and turns the row red', () => {
     const key = 'meta_fields.property'
     const row = PERSISTED_REFERENCES[key]
-    expect(row.writer).toMatchObject({ kind: 'function', symbol: 'sanitizeFieldProperty' })
+    expect(row.writer).toEqual([
+      { kind: 'function', file: 'packages/core-backend/src/multitable/field-codecs.ts', symbol: 'sanitizeFieldProperty' },
+      { kind: 'method', file: 'packages/core-backend/src/multitable/business-assistant-empty-table.ts', symbol: 'createStructure.createFields' },
+    ])
     const scratch = scratchBackend()
     try {
       const rows = { [key]: row }
       expect(checkPayloadWriters(scratch, rows), 'the scratch copy reproduces the pinned digest').toEqual([])
-      const run = () => {
-        const result = spawnSync(process.execPath, [createRequire(__filename).resolve('tsx/cli'), '-e',
-          "const { sanitizeFieldProperty } = require('./src/multitable/field-codecs.ts'); process.stdout.write(JSON.stringify(sanitizeFieldProperty('string', {})), () => process.exit(0))"],
-        { cwd: path.join(scratch, 'packages/core-backend'), encoding: 'utf8', timeout: 60_000 })
-        if (result.error) throw result.error
-        expect(result.status, result.stderr).toBe(0)
-        return result
+      const tsx = createRequire(__filename).resolve('tsx/cli')
+      // Dynamic import of this CommonJS module exposes different named exports on Node 20 and 24.
+      const script = `
+        const { sanitizeFieldProperty } = require('./src/multitable/field-codecs.ts')
+        process.stdout.write(JSON.stringify(sanitizeFieldProperty('string', {})), () => process.exit(0))
+      `
+      const run = (): unknown => {
+        const probe = spawnSync(process.execPath, [tsx, '-e', script], {
+          cwd: path.join(scratch, 'packages/core-backend'), encoding: 'utf8', timeout: 60_000,
+        })
+        if (probe.error) throw probe.error
+        expect(probe.status, probe.signal ?? probe.stderr).toBe(0)
+        return JSON.parse(probe.stdout)
       }
-      expect(JSON.parse(run().stdout)).not.toHaveProperty('reviewerUserId')
+      expect(run()).not.toHaveProperty('reviewerUserId')
       // The last helper of the composition chain (stock-preparation-manual-rows.ts) now emits a person id.
       patch(scratch, 'packages/core-backend/src/multitable/stock-preparation-manual-rows.ts',
         'export function withManualRowPolicyKey(sanitized: Record<string, unknown>, source: unknown): Record<string, unknown> {',
         'export function withManualRowPolicyKey(sanitized: Record<string, unknown>, source: unknown): Record<string, unknown> {\n  sanitized = { ...sanitized, reviewerUserId: \'probe-reviewer\' }')
-      expect(JSON.parse(run().stdout)).toMatchObject({ reviewerUserId: 'probe-reviewer' })
+      expect(run()).toMatchObject({ reviewerUserId: 'probe-reviewer' })
       expect(checkPayloadWriters(scratch, rows)).toMatchObject([{ key, expected: row.writerDigest }])
     } finally { fs.rmSync(scratch, { recursive: true, force: true }) }
   }, 120_000)
@@ -272,6 +281,142 @@ const normalize = (row: { id: string }) => ({ ...row${normalize} })`
       .map(([key]) => key)
     expect(unbound).toEqual([])
   })
+
+  it('records the stock-preparation audit references for registered deferrals', () => {
+    const audit = 'integration_stock_prep_audit'
+    expect(PERSISTED_REFERENCES[`${audit}.detail`].refs).toContain('$.registrationId')
+    const targets = REFERENCE_COLUMNS[`${audit}.subject_id`].target.split(':')[1].split(',')
+    expect(targets).toEqual(expect.arrayContaining(['integration_stock_prep_refresh_hold', 'integration_stock_prep_project_target']))
+  })
+
+  // The digest check only covers the writers a row still names, so a dropped reference or writer needs its own check.
+  it.each([
+    {
+      field: 'allocations',
+      refs: ['$[*].recordId'],
+      writers: [
+        'function packages/core-backend/src/multitable/stock-preparation-selected-reduction.ts#reduceStockPreparationSelectedWithin',
+        'function packages/core-backend/src/multitable/stock-preparation-selected-reduction.ts#snapshot',
+        'type packages/core-backend/src/multitable/stock-preparation-selected-reduction-receipts.ts#ReductionAllocation',
+      ],
+    },
+    {
+      field: 'execution_proofs',
+      refs: ['$[*].recordId', '$[*].determinationId'],
+      writers: [
+        'function packages/core-backend/src/multitable/stock-preparation-selected-reduction.ts#reduceStockPreparationSelectedWithin',
+        'function packages/core-backend/src/multitable/stock-preparation-selected-reduction.ts#verifyEvidence',
+      ],
+    },
+  ])('keeps reduction receipt $field references and required writers registered', ({ field, refs, writers }) => {
+    const key = `integration_stock_prep_selected_reduction_receipt.${field}`
+    const row = PERSISTED_REFERENCES[key]
+    expect(row, key).toBeDefined()
+    expect(new Set(row.refs)).toEqual(new Set(refs))
+    // More writers may be added; none of these may be dropped.
+    const registered = bindingsOf({ [key]: row }).map(binding => `${binding.kind} ${binding.file}#${binding.symbol}`)
+    expect(registered).toEqual(expect.arrayContaining(writers))
+  })
+
+  it('E11: registered deferrals and delegated audit events contribute to the detail digest', () => {
+    const row = PERSISTED_REFERENCES['integration_stock_prep_audit.detail']
+    const file = 'plugins/plugin-integration-core/lib/stock-preparation-refresh-decisions.cjs'
+    const store = 'plugins/plugin-integration-core/lib/stock-preparation-continuation-store.cjs'
+    const bindings = Array.isArray(row.writer) ? row.writer : [row.writer!]
+    const scratch = copyIntoScratch([...new Set([file, store, ...bindings.map(binding => binding.file)])])
+    try {
+      const digest = () => payloadWriterDigest(scratch, bindings)
+      const before = digest()
+      expect(before).not.toBeNull()
+      for (const [producer, anchor] of [
+        [file, 'registrationId: ctx.registrationId, snapshotVersion: event.snapshotVersion'],
+        [file, 'registrationId: ctx.registrationId, snapshotVersion: parseStrictVersion(snapshotVersion)'],
+        [store, 'selectedHoldCount: selected.selectedHoldIds.length'],
+      ] as const) {
+        const changed = producer === store
+          ? `${anchor}, firstHoldId: selected.selectedHoldIds[0]`
+          : `${anchor}, reviewerUserId: ctx.actorId`
+        patch(scratch, producer, anchor, changed)
+        const after = digest()
+        expect(after, anchor).not.toBeNull()
+        expect(after, anchor).not.toBe(before)
+        patch(scratch, producer, changed, anchor)
+      }
+    } finally { fs.rmSync(scratch, { recursive: true, force: true }) }
+  })
+
+  it('E11: holds bind the row and root records assembled before makeHold', () => {
+    const detail = PERSISTED_REFERENCES['integration_stock_prep_refresh_hold.detail']
+    const subject = PERSISTED_REFERENCES['integration_stock_prep_refresh_hold.subject']
+    const file = 'plugins/plugin-integration-core/lib/stock-preparation-continuation-pairing.cjs'
+    const scratch = copyIntoScratch([file])
+    try {
+      for (const [row, anchor, changed] of [
+        [detail, 'oldRootRecordIds: roots.map', 'linkedRecordIds: roots.map'],
+        [subject, 'return ref ? { recordId: ref.id }', 'return ref ? { linkedRecordId: ref.id }'],
+      ] as const) {
+        const digest = () => payloadWriterDigest(scratch, row.writer!)
+        const before = digest()
+        expect(before).not.toBeNull()
+        patch(scratch, file, anchor, changed)
+        const after = digest()
+        expect(after).not.toBeNull()
+        expect(after, anchor).not.toBe(before)
+        patch(scratch, file, changed, anchor)
+      }
+      expect(detail.refs).toEqual(expect.arrayContaining(['$.recordId', '$.oldRootRecordIds[*]', '$.pairs[*].oldRecordId']))
+      expect(subject.refs).toEqual(expect.arrayContaining(['$.recordId', '$.oldRootRecordId', '$.continuationId']))
+    } finally { fs.rmSync(scratch, { recursive: true, force: true }) }
+  })
+
+  it('E11: a factory writer binds its own member and refuses missing or ambiguous members', () => {
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'mo-s2b-e11-factory-'))
+    const file = 'producer.cjs'
+    const digest = () => payloadWriterDigest(scratch, { file, kind: 'method', symbol: 'factory.audit' })
+    const write = (body: string) => fs.writeFileSync(path.join(scratch, file), `function factory() { ${body} }`)
+    try {
+      const handler = 'const handlers = { audit() { return { count: 1 } } }'
+      write(handler)
+      const before = digest()
+      expect(before).not.toBeNull()
+      write(`${handler}; function other() { return { audit() { return { id: 1 } } } }`)
+      expect(digest()).toBe(before)
+      write(`${handler}; function audit() { return {} }`)
+      expect(digest()).toBeNull()
+      write('function other() { return {} }')
+      expect(digest()).toBeNull()
+    } finally { fs.rmSync(scratch, { recursive: true, force: true }) }
+  })
+
+  it('E11: the owned history payload and both initial view inserts detect a new identifier', () => {
+    const section = 'meta_sheet_section_revisions.payload'
+    const views = ['config', 'filter_info', 'sort_info', 'group_info', 'hidden_field_ids'].map(name => `meta_views.${name}`)
+    const rows = Object.fromEntries([section, ...views].map(key => [key, PERSISTED_REFERENCES[key]]))
+    // Only the writer sources are needed here. Compare the same fixture before and after each edit.
+    const scratch = copyIntoScratch([...new Set(bindingsOf(rows).map(binding => binding.file))])
+    try {
+      const digests = () => {
+        const program = programOf(scratch, rows)
+        return new Map(Object.entries(rows).map(([key, row]) => {
+          const digest = payloadWriterDigest(scratch, row.writer!, program)
+          expect(digest, key).not.toBeNull()
+          return [key, digest] as const
+        }))
+      }
+      const before = digests()
+      for (const [file, anchor, changed, keys] of [
+        ['multitable/recovery-archive-owned-history.ts', "'source_hash',$4::text", "'source_hash',$4::text,'reviewerUserId','probe'", [section]],
+        ['multitable/provisioning.ts', 'normalizeJson(input.config)', "{ ...normalizeJson(input.config), reviewerUserId: 'probe' }", views],
+        ['routes/univer-meta.ts', "'{}', baseId, creationXid, xmin]", "JSON.stringify({ reviewerUserId: 'probe' }), baseId, creationXid, xmin]", views],
+      ] as const) {
+        const relative = `packages/core-backend/src/${file}`
+        patch(scratch, relative, anchor, changed)
+        const after = digests()
+        expect([...after.keys()].filter(key => after.get(key) !== before.get(key)), file).toEqual(keys)
+        patch(scratch, relative, changed, anchor)
+      }
+    } finally { fs.rmSync(scratch, { recursive: true, force: true }) }
+  }, 120_000)
 
   // Attack round 4 (2026-12-16): two real SQL writers sat outside their rows' bindings (the after-sales approval bridge's
   // INSERT into approval_instances, RecordWriteService.patchRecords' UPDATE of meta_records.data), so a reference field

@@ -16,6 +16,7 @@
 // cannot be bound yet — add it here with the row owner's agreement); a write that changed gets a new id, and one that
 // was bound, renamed or removed must leave the list, so it only shrinks.
 // Closing it is MO-H0 work (owner of the scans) with each row's owner slice.
+// The fresh-sheet and sheet-copy bindings retire seven entries from that list (316 remaining).
 export const UNBOUND_JSON_WRITERS: readonly string[] = [
   "admin_grant_target_ceremony_challenges.slot_snapshot | packages/core-backend/src/auth/admin-grant-target-ceremony.ts | insertChallenge | 3ae8aa2f",
   "approval_assignments.metadata | packages/core-backend/src/services/AfterSalesApprovalBridgeService.ts | AfterSalesApprovalBridgeService.submitRefundApproval | 4bbc2bee",
@@ -155,7 +156,6 @@ export const UNBOUND_JSON_WRITERS: readonly string[] = [
   "meta_field_value_tombstones.value | packages/core-backend/src/multitable/tombstone-capture.ts | captureLossyRetypePreImageRows | 2922235c",
   "meta_field_value_tombstones.value | packages/core-backend/src/multitable/tombstone-capture.ts | captureRetypeConvertPreImageRows | e41a9afa",
   "meta_fields.property | packages/core-backend/src/multitable/approval-record-projection-service.ts | ApprovalRecordProjectionService.ensureFamilySheet | ffde34b9",
-  "meta_fields.property | packages/core-backend/src/multitable/business-assistant-empty-table.ts | createStructure | 93d83773",
   "meta_fields.property | packages/core-backend/src/multitable/copy-sheet-service.ts | copyInsideTransaction | 114925f5",
   "meta_fields.property | packages/core-backend/src/multitable/field-retype-convert-execute.ts | executeFieldRetypeConvert | c94113ef",
   "meta_fields.property | packages/core-backend/src/multitable/field-retype-convert-execute.ts | undoFieldRetypeConvert | c94113ef",
@@ -200,11 +200,9 @@ export const UNBOUND_JSON_WRITERS: readonly string[] = [
   "meta_records_trash.data | packages/core-backend/src/multitable/exact-anchor-recovery-execute.ts | applyExactAnchorRecoveryAttempt | 3273b15d",
   "meta_records_trash.data | packages/core-backend/src/multitable/side-door-delete-trash.ts | insertSideDoorTrashRow | 3273b15d",
   "meta_sheet_section_revisions.payload | packages/core-backend/src/multitable/recovery-archive-section-checkpoint.ts | consumeRecoveryArchiveCheckpointReservations | 7168e864",
-  "meta_sheets.conditional_read_rules | packages/core-backend/src/multitable/copy-sheet-service.ts | copyInsideTransaction | 3a0fc45d",
   "meta_sheets.conditional_read_rules | packages/core-backend/src/routes/univer-meta.ts | univerMetaRouter | 5b80d4fa",
   "meta_view_personal_configs.config | packages/core-backend/src/multitable/personal-view-config.ts | upsertPersonalViewConfig | 9d100a45",
   "meta_views.config | packages/core-backend/src/multitable/copy-sheet-service.ts | copyInsideTransaction | d6205d46",
-  "meta_views.config | packages/core-backend/src/multitable/provisioning.ts | createView | 81e4b54e",
   "meta_views.config | packages/core-backend/src/multitable/provisioning.ts | ensureView | abd3bfd0",
   "meta_views.config | packages/core-backend/src/routes/univer-meta.ts | recreateViewFromConfig | d2ea7ebd",
   "meta_views.config | packages/core-backend/src/routes/univer-meta.ts | univerMetaRouter | 09de10cb",
@@ -214,7 +212,6 @@ export const UNBOUND_JSON_WRITERS: readonly string[] = [
   "meta_views.config | packages/core-backend/src/routes/univer-meta.ts | univerMetaRouter | bac53579~2",
   "meta_views.config | packages/core-backend/src/routes/univer-meta.ts | univerMetaRouter | d2ea7ebd",
   "meta_views.filter_info | packages/core-backend/src/multitable/copy-sheet-service.ts | copyInsideTransaction | d6205d46",
-  "meta_views.filter_info | packages/core-backend/src/multitable/provisioning.ts | createView | 81e4b54e",
   "meta_views.filter_info | packages/core-backend/src/multitable/provisioning.ts | ensureView | abd3bfd0",
   "meta_views.filter_info | packages/core-backend/src/routes/univer-meta.ts | dropFieldCascade | 858df1d2",
   "meta_views.filter_info | packages/core-backend/src/routes/univer-meta.ts | recreateViewFromConfig | d2ea7ebd",
@@ -223,7 +220,6 @@ export const UNBOUND_JSON_WRITERS: readonly string[] = [
   "meta_views.filter_info | packages/core-backend/src/routes/univer-meta.ts | univerMetaRouter | 7aeae279~2",
   "meta_views.filter_info | packages/core-backend/src/routes/univer-meta.ts | univerMetaRouter | d2ea7ebd",
   "meta_views.group_info | packages/core-backend/src/multitable/copy-sheet-service.ts | copyInsideTransaction | d6205d46",
-  "meta_views.group_info | packages/core-backend/src/multitable/provisioning.ts | createView | 81e4b54e",
   "meta_views.group_info | packages/core-backend/src/multitable/provisioning.ts | ensureView | abd3bfd0",
   "meta_views.group_info | packages/core-backend/src/routes/univer-meta.ts | dropFieldCascade | 858df1d2",
   "meta_views.group_info | packages/core-backend/src/routes/univer-meta.ts | recreateViewFromConfig | d2ea7ebd",
@@ -232,7 +228,6 @@ export const UNBOUND_JSON_WRITERS: readonly string[] = [
   "meta_views.group_info | packages/core-backend/src/routes/univer-meta.ts | univerMetaRouter | 7aeae279~2",
   "meta_views.group_info | packages/core-backend/src/routes/univer-meta.ts | univerMetaRouter | d2ea7ebd",
   "meta_views.hidden_field_ids | packages/core-backend/src/multitable/copy-sheet-service.ts | copyInsideTransaction | d6205d46",
-  "meta_views.hidden_field_ids | packages/core-backend/src/multitable/provisioning.ts | createView | 81e4b54e",
   "meta_views.hidden_field_ids | packages/core-backend/src/multitable/provisioning.ts | ensureView | abd3bfd0",
   "meta_views.hidden_field_ids | packages/core-backend/src/routes/univer-meta.ts | dropFieldCascade | 858df1d2",
   "meta_views.hidden_field_ids | packages/core-backend/src/routes/univer-meta.ts | recreateViewFromConfig | d2ea7ebd",
@@ -241,7 +236,6 @@ export const UNBOUND_JSON_WRITERS: readonly string[] = [
   "meta_views.hidden_field_ids | packages/core-backend/src/routes/univer-meta.ts | univerMetaRouter | 7aeae279~2",
   "meta_views.hidden_field_ids | packages/core-backend/src/routes/univer-meta.ts | univerMetaRouter | d2ea7ebd",
   "meta_views.sort_info | packages/core-backend/src/multitable/copy-sheet-service.ts | copyInsideTransaction | d6205d46",
-  "meta_views.sort_info | packages/core-backend/src/multitable/provisioning.ts | createView | 81e4b54e",
   "meta_views.sort_info | packages/core-backend/src/multitable/provisioning.ts | ensureView | abd3bfd0",
   "meta_views.sort_info | packages/core-backend/src/routes/univer-meta.ts | dropFieldCascade | 858df1d2",
   "meta_views.sort_info | packages/core-backend/src/routes/univer-meta.ts | recreateViewFromConfig | d2ea7ebd",

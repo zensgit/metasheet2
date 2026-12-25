@@ -503,9 +503,12 @@ const TIME_MACHINE_REPLAY_MIGRATIONS = [
   'zzzz20260919130000_extend_archive_nonce_object_identity',
   'zzzz20260919160000_create_archive_attachment_restore_stages',
   'zzzz20260928150000_relax_field_value_tombstone_reason_for_retype_convert',
+  'zzzz20261001120000_add_archive_abandoned_object_bindings',
+  'zzzz20261007120000_amend_recovery_archive_cleanup_anchor',
   'zzzz20261128090000_stock_prep_project_delete_scoped_fences',
   'zzzz20261128090100_stock_prep_project_delete_business_fences',
   'zzzz20261128090200_stock_prep_project_delete_runtime_fences',
+  'zzzz20261224121000_stock_prep_archive_claim_scope',
 ]
 const TIME_MACHINE_REPLAY_VERIFIER =
   'tests/integration/multitable-timemachine-migration-replay-realdb.verify.ts'
@@ -598,7 +601,7 @@ function migrationReplayContract(workflow, verifier) {
   assert.deepEqual(
     names,
     TIME_MACHINE_REPLAY_MIGRATIONS,
-    'verifier must exercise the exact 36 Time Machine migrations in causal order',
+    'verifier must exercise the exact 39 Time Machine migrations in causal order',
   )
   assert.match(verifier, /for \(const migration of \[\.\.\.MIGRATIONS\]\.reverse\(\)\)/)
   assert.match(verifier, /for \(const migration of MIGRATIONS\)/)
@@ -611,6 +614,8 @@ function migrationReplayContract(workflow, verifier) {
   assert.match(verifier, /await assertOwnedSurfaceAbsent\(db\)/)
   assert.match(verifier, /new ReplayFailure\('precondition', 'project_delete_fence_missing'/)
   assert.match(verifier, /OR trigger_row\.tgname = ANY\(\$\{PROJECT_DELETE_FENCE_TRIGGERS\}::text\[\]\)/)
+  const ownedRelations = verifier.match(/const OWNED_RELATIONS = \[([^\]]*)\]/)?.[1] ?? ''
+  assert.match(ownedRelations, /^  'meta_recovery_archive_abandoned_bindings',$/m, 'down must check abandoned bindings are absent')
   assert.match(verifier, /const OWNED_TRIGGERS = \[\s*\.\.\.PROJECT_DELETE_FENCE_TRIGGERS,/)
   assert.match(verifier, /changedKeys\.length === 0/)
   assert.match(
@@ -705,7 +710,7 @@ test('migration replay contract rejects migration-set or exclusion drift', () =>
   )
   assert.throws(
     () => migrationReplayContract(workflow, driftedMigration),
-    /exact 36 Time Machine migrations/,
+    /exact 39 Time Machine migrations/,
   )
 
   const missingArchiveCleanup = verifier.replace(
@@ -715,7 +720,7 @@ test('migration replay contract rejects migration-set or exclusion drift', () =>
   assert.notEqual(missingArchiveCleanup, verifier, 'archive-cleanup removal mutation must apply')
   assert.throws(
     () => migrationReplayContract(workflow, missingArchiveCleanup),
-    /exact 36 Time Machine migrations/,
+    /exact 39 Time Machine migrations/,
   )
 
   const missingSectionCausality = verifier.replace(
@@ -725,7 +730,7 @@ test('migration replay contract rejects migration-set or exclusion drift', () =>
   assert.notEqual(missingSectionCausality, verifier, 'section-causality removal mutation must apply')
   assert.throws(
     () => migrationReplayContract(workflow, missingSectionCausality),
-    /exact 36 Time Machine migrations/,
+    /exact 39 Time Machine migrations/,
   )
 
   const missingOperationBinding = verifier.replace(
@@ -735,7 +740,7 @@ test('migration replay contract rejects migration-set or exclusion drift', () =>
   assert.notEqual(missingOperationBinding, verifier, 'operation-binding removal mutation must apply')
   assert.throws(
     () => migrationReplayContract(workflow, missingOperationBinding),
-    /exact 36 Time Machine migrations/,
+    /exact 39 Time Machine migrations/,
   )
 
   const missingArchiveWriterBlock = verifier.replace(
@@ -745,7 +750,7 @@ test('migration replay contract rejects migration-set or exclusion drift', () =>
   assert.notEqual(missingArchiveWriterBlock, verifier, 'archive-writer-block removal mutation must apply')
   assert.throws(
     () => migrationReplayContract(workflow, missingArchiveWriterBlock),
-    /exact 36 Time Machine migrations/,
+    /exact 39 Time Machine migrations/,
   )
 
   const missingCoverageBinding = verifier.replace(
@@ -755,7 +760,7 @@ test('migration replay contract rejects migration-set or exclusion drift', () =>
   assert.notEqual(missingCoverageBinding, verifier, 'coverage-binding removal mutation must apply')
   assert.throws(
     () => migrationReplayContract(workflow, missingCoverageBinding),
-    /exact 36 Time Machine migrations/,
+    /exact 39 Time Machine migrations/,
   )
 
   const missingObjectReceiptAuthority = verifier.replace(
@@ -769,7 +774,7 @@ test('migration replay contract rejects migration-set or exclusion drift', () =>
   )
   assert.throws(
     () => migrationReplayContract(workflow, missingObjectReceiptAuthority),
-    /exact 36 Time Machine migrations/,
+    /exact 39 Time Machine migrations/,
   )
 
   const missingClaimAnchorAmendment = verifier.replace(
@@ -783,7 +788,7 @@ test('migration replay contract rejects migration-set or exclusion drift', () =>
   )
   assert.throws(
     () => migrationReplayContract(workflow, missingClaimAnchorAmendment),
-    /exact 36 Time Machine migrations/,
+    /exact 39 Time Machine migrations/,
   )
 
   const missingLegalHoldAuthority = verifier.replace(
@@ -797,7 +802,7 @@ test('migration replay contract rejects migration-set or exclusion drift', () =>
   )
   assert.throws(
     () => migrationReplayContract(workflow, missingLegalHoldAuthority),
-    /exact 36 Time Machine migrations/,
+    /exact 39 Time Machine migrations/,
   )
 
   const missingArchiveCryptoRegistry = verifier.replace(
@@ -811,7 +816,7 @@ test('migration replay contract rejects migration-set or exclusion drift', () =>
   )
   assert.throws(
     () => migrationReplayContract(workflow, missingArchiveCryptoRegistry),
-    /exact 36 Time Machine migrations/,
+    /exact 39 Time Machine migrations/,
   )
 
   const missingRestoreJobs = verifier.replace(
@@ -821,7 +826,7 @@ test('migration replay contract rejects migration-set or exclusion drift', () =>
   assert.notEqual(missingRestoreJobs, verifier, 'restore-jobs removal mutation must apply')
   assert.throws(
     () => migrationReplayContract(workflow, missingRestoreJobs),
-    /exact 36 Time Machine migrations/,
+    /exact 39 Time Machine migrations/,
   )
 
   const missingDerivedEffects = verifier.replace(
@@ -831,7 +836,7 @@ test('migration replay contract rejects migration-set or exclusion drift', () =>
   assert.notEqual(missingDerivedEffects, verifier, 'derived-effects removal mutation must apply')
   assert.throws(
     () => migrationReplayContract(workflow, missingDerivedEffects),
-    /exact 36 Time Machine migrations/,
+    /exact 39 Time Machine migrations/,
   )
 
   const missingSectionCheckpoints = verifier.replace(
@@ -841,7 +846,7 @@ test('migration replay contract rejects migration-set or exclusion drift', () =>
   assert.notEqual(missingSectionCheckpoints, verifier, 'section-checkpoints removal mutation must apply')
   assert.throws(
     () => migrationReplayContract(workflow, missingSectionCheckpoints),
-    /exact 36 Time Machine migrations/,
+    /exact 39 Time Machine migrations/,
   )
 
   const driftedExclude = workflow.replace(
@@ -853,38 +858,64 @@ test('migration replay contract rejects migration-set or exclusion drift', () =>
     '',
   )
   assert.notEqual(missingPreparedCaptures, verifier)
-  assert.throws(() => migrationReplayContract(workflow, missingPreparedCaptures), /exact 36 Time Machine migrations/)
+  assert.throws(() => migrationReplayContract(workflow, missingPreparedCaptures), /exact 39 Time Machine migrations/)
   const missingManualRequests = verifier.replace(
     /  \{\n    name: 'zzzz20260918140000_create_recovery_archive_manual_requests',[\s\S]*?\n  \},\n/,
     '',
   )
   assert.notEqual(missingManualRequests, verifier)
-  assert.throws(() => migrationReplayContract(workflow, missingManualRequests), /exact 36 Time Machine migrations/)
+  assert.throws(() => migrationReplayContract(workflow, missingManualRequests), /exact 39 Time Machine migrations/)
   const missingNonceObjects = verifier.replace(
     /  \{\n    name: 'zzzz20260919130000_extend_archive_nonce_object_identity',[\s\S]*?\n  \},\n/,
     '',
   )
   assert.notEqual(missingNonceObjects, verifier)
-  assert.throws(() => migrationReplayContract(workflow, missingNonceObjects), /exact 36 Time Machine migrations/)
+  assert.throws(() => migrationReplayContract(workflow, missingNonceObjects), /exact 39 Time Machine migrations/)
   const missingAttachmentStages = verifier.replace(
     /  \{\n    name: 'zzzz20260919160000_create_archive_attachment_restore_stages',[\s\S]*?\n  \},\n/,
     '',
   )
   assert.notEqual(missingAttachmentStages, verifier)
-  assert.throws(() => migrationReplayContract(workflow, missingAttachmentStages), /exact 36 Time Machine migrations/)
+  assert.throws(() => migrationReplayContract(workflow, missingAttachmentStages), /exact 39 Time Machine migrations/)
   const missingRetypeConvertReason = verifier.replace(
     /  \{\n    name: 'zzzz20260928150000_relax_field_value_tombstone_reason_for_retype_convert',[\s\S]*?\n  \},\n/,
     '',
   )
   assert.notEqual(missingRetypeConvertReason, verifier)
-  assert.throws(() => migrationReplayContract(workflow, missingRetypeConvertReason), /exact 36 Time Machine migrations/)
-  for (const name of TIME_MACHINE_REPLAY_MIGRATIONS.slice(-3)) {
+  assert.throws(() => migrationReplayContract(workflow, missingRetypeConvertReason), /exact 39 Time Machine migrations/)
+  const missingAbandonedBindings = verifier.replace(
+    /  \{\n    name: 'zzzz20261001120000_add_archive_abandoned_object_bindings',[\s\S]*?\n  \},\n/,
+    '',
+  )
+  assert.notEqual(missingAbandonedBindings, verifier)
+  assert.throws(() => migrationReplayContract(workflow, missingAbandonedBindings), /exact 39 Time Machine migrations/)
+  for (const name of TIME_MACHINE_REPLAY_MIGRATIONS.slice(-4)) {
     // Removing any caller or its shared helper breaks causal teardown/restoration.
     const missingFence = verifier.replace(`name: '${name}'`, '')
     assert.notEqual(missingFence, verifier)
-    assert.throws(() => migrationReplayContract(workflow, missingFence), /exact 36 Time Machine migrations/)
+    assert.throws(() => migrationReplayContract(workflow, missingFence), /exact 39 Time Machine migrations/)
   }
+  const missingOwnedBinding = verifier.replace(
+    /(const OWNED_RELATIONS = \[[^\]]*?)  'meta_recovery_archive_abandoned_bindings',\n/,
+    '$1',
+  )
+  assert.notEqual(missingOwnedBinding, verifier)
+  assert.throws(() => migrationReplayContract(workflow, missingOwnedBinding), /down must check abandoned bindings/)
   assert.throws(() => migrationReplayContract(driftedExclude, verifier), /same exact exclusion set/)
+})
+
+test('migration replay contract rejects omission of the cleanup-anchor amendment', () => {
+  const workflow = readFileSync(join(repoRoot, '.github/workflows/migration-replay.yml'), 'utf8')
+  const verifier = readFileSync(
+    join(repoRoot, 'packages/core-backend', TIME_MACHINE_REPLAY_VERIFIER),
+    'utf8',
+  )
+  const missingCleanupAnchor = verifier.replace(
+    /  \{\n    name: 'zzzz20261007120000_amend_recovery_archive_cleanup_anchor',[\s\S]*?\n  \},\n/,
+    '',
+  )
+  assert.notEqual(missingCleanupAnchor, verifier)
+  assert.throws(() => migrationReplayContract(workflow, missingCleanupAnchor), /exact 39 Time Machine migrations/)
 })
 
 test('migration replay census names every D3 legal-hold function owned by the migration', () => {

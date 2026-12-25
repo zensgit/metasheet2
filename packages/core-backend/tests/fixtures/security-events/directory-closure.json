@@ -248,6 +248,76 @@
       "4c946f2dc78eaa5697518990b11e6fcae4c8b5d5a0fcbd9f0bf593ad301445d2"
     ],
     [
+      "packages/core-backend/scripts/verify-recovery-local-backup.mts",
+      "require",
+      "loader-reference",
+      "runManualTargetChild",
+      "7e62694915f0ac0260d03b2ab2ce19f0efc3270c8a2ce7bf0941b0258dae38b3"
+    ],
+    [
+      "packages/core-backend/scripts/verify-recovery-local-manual-http.ts",
+      "createRequire",
+      "loader-reference",
+      "<module>",
+      "020b366bee6457449d5cd1a77a497c9a90f88ebb4c7616e299ca43f2775b236a"
+    ],
+    [
+      "packages/core-backend/scripts/verify-recovery-local-manual-http.ts",
+      "createRequire",
+      "loader-reference",
+      "require",
+      "4506161869017b711ca726ab9062e3926fac759a584ad0e460e825635a24fb53"
+    ],
+    [
+      "packages/core-backend/scripts/verify-recovery-local-manual-http.ts",
+      "require",
+      "loader-reference",
+      "require",
+      "4c946f2dc78eaa5697518990b11e6fcae4c8b5d5a0fcbd9f0bf593ad301445d2"
+    ],
+    [
+      "packages/core-backend/scripts/verify-recovery-local-manual-target.mts",
+      "createRequire",
+      "loader-reference",
+      "<module>",
+      "020b366bee6457449d5cd1a77a497c9a90f88ebb4c7616e299ca43f2775b236a"
+    ],
+    [
+      "packages/core-backend/scripts/verify-recovery-local-manual-target.mts",
+      "createRequire",
+      "loader-reference",
+      "require",
+      "4506161869017b711ca726ab9062e3926fac759a584ad0e460e825635a24fb53"
+    ],
+    [
+      "packages/core-backend/scripts/verify-recovery-local-manual-target.mts",
+      "require",
+      "loader-reference",
+      "require",
+      "4c946f2dc78eaa5697518990b11e6fcae4c8b5d5a0fcbd9f0bf593ad301445d2"
+    ],
+    [
+      "packages/core-backend/scripts/verify-recovery-local-rollback.mts",
+      "createRequire",
+      "loader-reference",
+      "<module>",
+      "020b366bee6457449d5cd1a77a497c9a90f88ebb4c7616e299ca43f2775b236a"
+    ],
+    [
+      "packages/core-backend/scripts/verify-recovery-local-rollback.mts",
+      "createRequire",
+      "loader-reference",
+      "require",
+      "4506161869017b711ca726ab9062e3926fac759a584ad0e460e825635a24fb53"
+    ],
+    [
+      "packages/core-backend/scripts/verify-recovery-local-rollback.mts",
+      "require",
+      "loader-reference",
+      "require",
+      "4c946f2dc78eaa5697518990b11e6fcae4c8b5d5a0fcbd9f0bf593ad301445d2"
+    ],
+    [
       "packages/core-backend/scripts/verify-recovery-local-startup.mts",
       "createRequire",
       "loader-reference",
@@ -4757,6 +4827,22 @@
       "coverage": "pending_other_source"
     },
     {
+      "file": "packages/core-backend/src/multitable/recovery-archive-sheet-scope.ts",
+      "symbol": "enableRecoveryArchiveSheetScope",
+      "category": "audit-sql-or-wrapper",
+      "ordinal": 1,
+      "sha256": "1c5674a90ea064f39d80aa73e1c85ae0cba531f3fc9c561eea672b056109cbcc",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/multitable/recovery-archive-sheet-scope.ts",
+      "symbol": "enableRecoveryArchiveSheetScope",
+      "category": "audit-sql-text",
+      "ordinal": 1,
+      "sha256": "99c776f6ca77b3659f7679c011a18e1bcb18a27e4e1a609d4733cee796b12f85",
+      "coverage": "pending_other_source"
+    },
+    {
       "file": "packages/core-backend/src/multitable/stock-preparation-handoff-notifier.ts",
       "symbol": "sendStockPreparationHandoffNotificationToDestinations",
       "category": "warning-or-error",
@@ -5194,7 +5280,7 @@
       "symbol": "AUTHORIZATION_INPUT_DYNAMIC_EXEMPTIONS",
       "category": "audit-sql-or-wrapper",
       "ordinal": 1,
-      "sha256": "168673d45446cd805b8ecf40dc37cab7929310b14f77773ad8300b641ec211a0",
+      "sha256": "d927a8997279e0acba871b18627b20e226782f6bb35e9763d8bb2b726ea87b6f",
       "coverage": "pending_other_source"
     },
     {
@@ -5371,6 +5457,14 @@
       "category": "authorization-writer",
       "ordinal": 20,
       "sha256": "ce7557651506d4bb099c0e43670108a14821974ab7a3c4ff24d1a29b76bcf634",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/rbac/authorization-input-writers.ts",
+      "symbol": "AUTHORIZATION_INPUT_DYNAMIC_EXEMPTIONS",
+      "category": "authorization-writer",
+      "ordinal": 21,
+      "sha256": "8757836135427949391a9fe7ad76ff820f464db3cb37cd87e174799210d92df8",
       "coverage": "pending_other_source"
     },
     {

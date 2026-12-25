@@ -443,7 +443,7 @@ const CROSS_FILE_ENUMERATORS: Record<string, {
   },
   previewExactAnchorRecovery: {
     module: 'multitable/exact-anchor-recovery-route.ts',
-    returns: "Promise< | ExactAnchorPreviewSuccess | { ok: false; reason: ResolveAnchorRefusal } | { ok: false; reason: 'too-large'; recordCount: number; maxRecords: number } | { ok: false; reason: 'history-incomplete' } | { ok: false; reason: 'recovery-trust-required' } >",
+    returns: "Promise< | ExactAnchorPreviewSuccess | { ok: false; reason: ResolveAnchorRefusal } | { ok: false; reason: 'too-large'; recordCount: number; maxRecords: number } | { ok: false; reason: 'history-incomplete' } | { ok: false; reason: 'recovery-trust-required' } | { ok: false; reason: 'system-owned'; block: RecoverySystemOwnedBlock } >",
     binds: false,
     reason:
       'Builds the PLAN for a revert/reset (what would change), under recovery authority plus a full-read '

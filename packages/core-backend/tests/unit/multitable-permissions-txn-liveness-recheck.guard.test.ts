@@ -116,12 +116,16 @@ const RAW_LOCK_LEDGER = new Map<string, string>([])
  *
  * #6085 follow-up: the recognizer (`censusLocksSheetRow`) is main's plus two additions, (a) the
  * schema-qualified `public.meta_sheets` / `"public"."meta_sheets"` and (b) `JOIN meta_sheets <alias>` locked
- * `FOR … OF <alias>`. Each site detected only by these additions carries a liveness verdict
- * (`SHEET_LOCK_READS_DELETED_AT_IN_STATEMENT` / `KNOWN_SHEET_LIVENESS_GAPS` below).
+ * `FOR … OF <alias>`. Every site only those additions see carries an explicit liveness verdict below:
+ * IN-statement, separately proved owner operations, or `KNOWN_SHEET_LIVENESS_GAPS`.
  */
 const CLEANING_AUTHORITY_JOIN_LOCK = "attendance/attendance-multitable-cleaning-authority.ts :: SELECT sheet.id AS sheet_id, registry.project_id FROM meta_records projection JOIN meta_sheets sheet ON sheet.id = projection.sheet_id AND sheet.deleted_at IS NULL JOIN plugin_multitable_object_registry registry ON registry.sheet_id = sheet.id WHERE projection.id = $1 AND registry.plugin_name = 'plugin-attendance' AND registry.object_id = 'attendance_report_records' AND registry.project_id = $2 FOR SHARE OF sheet, registry"
 const DERIVED_PROCESSOR_SCOPE_LOCK = 'multitable/recovery-archive-derived-processor.ts :: SELECT sheet.id FROM public.meta_sheets sheet JOIN public.meta_bases base ON base.id=sheet.base_id WHERE sheet.id=ANY($1::text[]) AND sheet.deleted_at IS NULL AND base.deleted_at IS NULL ORDER BY base.id,sheet.id FOR SHARE OF base,sheet NOWAIT'
 const RESTORE_JOB_BLOCK_LOCK = "multitable/recovery-archive-restore-jobs.ts :: SELECT id FROM public.meta_sheets WHERE id = $1 AND recovery_writer_state = 'archiving' AND recovery_writer_owner_kind = 'restore_job' AND recovery_writer_owner_id = $2 AND recovery_writer_owner_fence = $3::bigint AND recovery_writer_lease_until > clock_timestamp() FOR UPDATE"
+const RESTORE_JOB_CLEANUP_LOCK = "multitable/recovery-archive-restore-jobs.ts :: SELECT id FROM public.meta_sheets WHERE id = $1 AND recovery_writer_state = 'archiving' AND recovery_writer_owner_kind = 'restore_job' AND recovery_writer_owner_id = $2 AND recovery_writer_owner_fence = $3::bigint AND ($4::boolean OR recovery_writer_lease_until > clock_timestamp()) FOR UPDATE NOWAIT"
+const OWNED_ARCHIVE_CLEANUP_LOCK = 'multitable/recovery-archive-owned-cleanup.ts :: SELECT recovery_writer_state AS state,recovery_writer_owner_kind AS kind, recovery_writer_owner_id AS id,recovery_writer_owner_fence::text AS fence,recovery_writer_lease_until::text AS lease, recovery_writer_updated_at::text AS updated,recovery_writer_lease_until<=clock_timestamp() AS expired FROM public.meta_sheets WHERE id=$1 AND deleted_at IS NULL FOR UPDATE NOWAIT'
+const OWNED_ARCHIVE_AUTHORITY_LOCK = 'multitable/recovery-archive-owned-authority.ts :: SELECT id FROM public.meta_sheets WHERE id=$1 FOR UPDATE'
+const OWNED_ARCHIVE_ABANDON_LOCK = OWNED_ARCHIVE_AUTHORITY_LOCK + ' NOWAIT'
 const EMPTY_TABLE_REPLAY_JOIN_LOCK = 'multitable/business-assistant-empty-table.ts :: SELECT v.id FROM meta_views v JOIN meta_sheets s ON s.id = v.sheet_id WHERE v.id = $1 AND s.id = $2 AND s.base_id = $3 AND s.deleted_at IS NULL FOR SHARE OF v, s'
 const FOLLOW_UP_TARGET_JOIN_LOCK = "multitable/business-assistant-follow-up.ts :: SELECT s.base_id,t.actor_id,t.source,t.disclosure,t.field_ids,v.hidden_field_ids, s.system_kind,s.description,s.row_level_read_permissions_enabled,s.conditional_read_rules, v.filter_info,v.sort_info,v.group_info,s.grid_export_closure IS NULL AS grid_export_open FROM business_assistant_follow_up_tables t JOIN meta_sheets s ON s.id=t.sheet_id JOIN meta_views v ON v.id=t.view_id AND v.sheet_id=s.id WHERE t.tenant_id=$1 AND s.id=$2 AND v.id=$3 AND v.type='grid' AND s.deleted_at IS NULL AND NOT s.business_assistant_disabled FOR SHARE OF s,v,t"
 
@@ -156,7 +160,17 @@ const STOCK_PREP_REDUCTION_SCOPE_LOCK = "multitable/stock-preparation-selected-r
   + " ))"
   + " FOR SHARE OF t,r,l"
 
+// Admission for a caller that already runs SERIALIZABLE. It proves the recovery block, not liveness.
+const SERIALIZABLE_WRITER_ADMISSION_LOCK =
+  'multitable/canonical-sheet-fence.ts :: SELECT recovery_writer_state FROM public.meta_sheets WHERE id = $1 FOR UPDATE'
+
 const SHEET_ROW_LOCK_CENSUS = new Map<string, string>([
+  [
+    SERIALIZABLE_WRITER_ADMISSION_LOCK,
+    'Archive-mode writer admission under SERIALIZABLE: the lock turns a block committed after the snapshot into 40001. '
+    + 'It writes nothing; its one opted-in route re-checks liveness in the next statement (asserted below).',
+  ],
+  [OWNED_ARCHIVE_CLEANUP_LOCK, 'Owned expired cleanup reads sheet liveness in its locking statement, then fresh canonical full-read/management before archive mutations; no grant writes.'],
   [
     'multitable/sheet-liveness.ts :: SELECT deleted_at FROM meta_sheets WHERE id = $1 FOR UPDATE',
     'THE helper. The one statement that locks the row and re-reads `deleted_at` together.',
@@ -247,6 +261,20 @@ const SHEET_ROW_LOCK_CENSUS = new Map<string, string>([
     + 'RECORD-restore path, not a permission write. It does not read `deleted_at`: SHEET-LIVENESS-GAP-1 below.',
   ],
   [
+    RESTORE_JOB_CLEANUP_LOCK,
+    'Only cancellation and expiry may release the persisted job block. No permission or record restore '
+    + 'uses this cleanup lock. Expiry alone may lock an expired lease. The AST check pins both callers.',
+  ],
+  [
+    OWNED_ARCHIVE_AUTHORITY_LOCK,
+    'Normal recheck reads the shared live binding after taking this lock on the same RC query/xid before any phase write.',
+  ],
+  [
+    OWNED_ARCHIVE_ABANDON_LOCK,
+    'Exact-owner abandonment only terminalizes/releases its persisted owner, deliberately without current liveness '
+    + 'or admission. The AST proof below checks that it fails on contention and still uses the full owner CAS.',
+  ],
+  [
     EMPTY_TABLE_REPLAY_JOIN_LOCK,
     'Empty-table replay locks the committed view and its live sheet in the draft transaction. '
     + 'authorizeReplay refuses a missing row before returning the existing identifiers.',
@@ -261,9 +289,11 @@ const SHEET_ROW_LOCK_CENSUS = new Map<string, string>([
 /**
  * Verdicts for the sites ONLY (a)/(b) see (#6085 follow-up): does the locking statement itself read or
  * filter the sheet row's `deleted_at`? Each "yes" names the predicate, and a test checks that predicate is
- * in the statement text — a verdict cannot rest on prose alone. Every such site is here or in the GAP ledger.
+ * in the statement text — a verdict cannot rest on prose alone. The one owned-authority statement has a
+ * separate under-lock/cleanup proof below; every other such site is here or in the GAP ledger.
  */
 const SHEET_LOCK_READS_DELETED_AT_IN_STATEMENT = new Map<string, string>([
+  [OWNED_ARCHIVE_CLEANUP_LOCK, 'deleted_at IS NULL'],
   [STOCK_PREP_PROJECT_READER_LOCK, 's.deleted_at IS NULL'],
   [STOCK_PREP_BATCH_SCOPE_LOCK, 's.deleted_at IS NULL'],
   [STOCK_PREP_REDUCTION_SCOPE_LOCK, 'l.deleted_at IS NULL'],
@@ -806,11 +836,18 @@ describe('#6085 follow-up — the census adds (a) schema-qualified and (b) JOIN 
     expect(mainTree.filter((k) => !tree.includes(k))).toEqual([])
   })
 
-  it('every site only (a)/(b) finds has a verdict: `deleted_at` read IN the locking statement, or a ledgered GAP', () => {
+  it('every site only (a)/(b) finds has a verdict: IN-statement liveness, proved owner operations, or a ledgered GAP', () => {
     const main = new Set(mainTree)
     const added = tree.filter((k) => !main.has(k))
     const inStatement = [...SHEET_LOCK_READS_DELETED_AT_IN_STATEMENT.keys()]
-    expect(added).toEqual([...inStatement, ...KNOWN_SHEET_LIVENESS_GAPS.map((g) => g.site)].sort())
+    expect(added).toEqual([...inStatement, OWNED_ARCHIVE_AUTHORITY_LOCK, OWNED_ARCHIVE_ABANDON_LOCK,
+      RESTORE_JOB_CLEANUP_LOCK, SERIALIZABLE_WRITER_ADMISSION_LOCK, ...KNOWN_SHEET_LIVENESS_GAPS.map((g) => g.site)].sort())
+    // The serializable admission does not read liveness, so its only opt-in must do so before anything else.
+    const optIns = srcFiles(SRC).flatMap((file) => [...readFileSync(file, 'utf8').matchAll(/(?:assertNoActiveWriterBlock|fenceWriterEntry)\([^)]*serializable: /g)].map(() => file))
+    expect(optIns.map((file) => file.slice(SRC.length + 1).replaceAll('\\', '/')).sort())
+      .toEqual(['multitable/canonical-sheet-fence.ts', 'routes/univer-meta.ts'])
+    expect(readFileSync(join(SRC, 'routes/univer-meta.ts'), 'utf8')).toMatch(
+      /fenceWriterEntry\(query, sheetId, \{ serializable: Boolean\(plan\) \}\)[\s\S]{0,420}?if \(plan\) \{\s+await assertSheetLiveForUpdate\(query, sheetId\)/)
     // A verdict is checked against the statement text, never taken from prose alone.
     for (const [key, predicate] of SHEET_LOCK_READS_DELETED_AT_IN_STATEMENT) {
       expect(predicate).toMatch(/\bdeleted_at\b/)
@@ -834,6 +871,176 @@ describe('#6085 follow-up — the census adds (a) schema-qualified and (b) JOIN 
       expect(gap.fix.length, gap.id).toBeGreaterThan(40)
       expect(['clear', 'owner-ruling']).toContain(gap.decision)
     }
+  })
+})
+
+describe('archive authority — normal admission and owner cleanup use distinct locks', () => {
+  const authority = readFileSync(join(SRC, 'multitable/recovery-archive-owned-authority.ts'), 'utf8')
+  const capture = readFileSync(join(SRC, 'multitable/recovery-archive-owned-capture.ts'), 'utf8')
+  const jobs = readFileSync(join(SRC, 'multitable/recovery-archive-restore-jobs.ts'), 'utf8')
+  const printer = ts.createPrinter({ removeComments: true })
+  const parse = (text: string) => ts.createSourceFile('owned.ts', text, ts.ScriptTarget.Latest, true)
+  const printed = (node: ts.Node, source: ts.SourceFile) => collapse(printer.printNode(ts.EmitHint.Unspecified, node, source))
+  const body = (text: string, name: string): string[] => {
+    const source = parse(text)
+    const fn = source.statements.find((s): s is ts.FunctionDeclaration => ts.isFunctionDeclaration(s) && s.name?.text === name)
+    expect(fn?.parameters[0]?.name.getText(source)).toBe('query')
+    expect(fn?.body).toBeDefined()
+    return fn!.body!.statements.map((s) => printed(s, source))
+  }
+  const initializer = (text: string, name: string): ts.Expression => {
+    const source = parse(text)
+    const declarations = source.statements.filter(ts.isVariableStatement).flatMap((s) => [...s.declarationList.declarations])
+    const matches = declarations.filter((d) => ts.isIdentifier(d.name) && d.name.text === name)
+    expect(matches).toHaveLength(1)
+    expect(matches[0].initializer).toBeDefined()
+    return matches[0].initializer!
+  }
+  const expected = (statements: string) => body(`function proof(query) { ${statements} }`, 'proof')
+
+  function assertNormalRecheck(text: string, captured: string): void {
+    // Compare AST statements, not comments or subsequences: an intervening write/return/foreign query
+    // cannot inherit this verdict. This is deliberately just the owned function's authority prefix.
+    const prefix = expected(`
+      const state = recoveryArchiveOwnedAttempt(token)
+      const claim = state.captured.claim
+      await prepareArchiveWriterBlockTransaction(query, claim.identity.sheetId)
+      const before = (await query(proofSql)).rows[0] as Record<string, unknown> | undefined
+      if (before?.isolation !== 'read committed' || before.read_only !== 'off' || typeof before.xid !== 'string') refuseOwned()
+      await lockActiveRecoveryArchiveKeyForReference(query, { keyId: claim.key.keyId, expectedRowVersion: claim.key.rowVersion })
+      const block = await query(\`SELECT id FROM public.meta_sheets WHERE id=$1 FOR UPDATE\`, [claim.identity.sheetId])
+      if (block.rows.length !== 1) refuseOwned()
+      const generation = await query(\`SELECT generation_id FROM public.meta_recovery_archives WHERE generation_id=$1::uuid FOR UPDATE\`, [claim.generationOwner.generationId])
+      if (generation.rows.length !== 1) refuseOwned()
+      if (!await authorize(query, claim.identity)) refuseOwned()
+      const after = (await query(proofSql)).rows[0] as Record<string, unknown> | undefined
+      if (after?.xid !== before.xid || after.isolation !== 'read committed' || after.read_only !== 'off') refuseOwned()
+      const binding = JSON.stringify(claim)
+      const hash = createHash('sha256').update(JSON.stringify(['recovery-archive-manual-request', 1, claim.identity.actorId,
+        claim.identity.workspaceId, claim.identity.baseId, claim.identity.sheetId])).digest('hex')
+      const check = async (sql: string, params: unknown[]) => {
+        const row = (await query(sql, params)).rows[0] as { matches?: unknown; xid?: unknown } | undefined
+        if (row?.matches !== true || row.xid !== before.xid) refuseOwned()
+      }
+      await check(recoveryArchiveOwnedCaptureAuthoritySql.binding, [binding, hash])
+    `)
+    expect(body(text, 'recheckRecoveryArchiveOwnedAttempt').slice(0, prefix.length)).toEqual(prefix)
+    const proof = initializer(text, 'proofSql')
+    expect(ts.isStringLiteralLike(proof)).toBe(true)
+    expect(collapse((proof as ts.StringLiteralLike).text)).toBe("SELECT pg_current_xact_id()::text AS xid,current_setting('transaction_isolation') AS isolation, current_setting('transaction_read_only') AS read_only")
+    const binding = initializer(captured, 'BINDING_SQL')
+    expect(ts.isStringLiteralLike(binding)).toBe(true)
+    const sql = collapse((binding as ts.StringLiteralLike).text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/--[^\n]*/g, ''))
+    expect(sql).toContain('JOIN public.meta_sheets s ON s.id=')
+    expect(sql).toContain('JOIN public.meta_bases base ON base.id=s.base_id')
+    expect(sql).toContain('AND s.deleted_at IS NULL AND base.deleted_at IS NULL')
+    expect(sql).not.toMatch(/\bOR\b/i)
+    const exported = initializer(captured, 'recoveryArchiveOwnedCaptureAuthoritySql')
+    expect(printed(exported, exported.getSourceFile())).toBe('Object.freeze({ binding: BINDING_SQL, heads: HEADS_SQL, reservations: RESERVATIONS_SQL, mutablePins: PINS_SQL })')
+  }
+
+  function assertOwnerCleanup(text: string): void {
+    // The complete bodies constrain both write sets and every CAS parameter. Adding a current flag,
+    // permission, key or lease-validity gate here would strand safety cleanup and must also red.
+    expect(body(text, 'abandonRecoveryArchiveOwnedClaim')).toEqual(expected(`
+      await prepareArchiveWriterBlockCleanupTransaction(query, claim.identity.sheetId)
+      await query('SELECT id FROM public.meta_sheets WHERE id=$1 FOR UPDATE NOWAIT', [claim.identity.sheetId])
+      const owner = claim.generationOwner
+      await query(\`UPDATE public.meta_recovery_archives SET build_status='abandoned'
+        WHERE generation_id=$1::uuid AND state='building' AND build_status='active' AND coverage_status='incomplete'
+          AND owner_kind=$2 AND owner_id=$3 AND owner_fence=$4::bigint AND source_vector_hash=$5
+          AND created_at=$6::timestamptz AND lease_expires_at=$7::timestamptz AND expires_at=$8::timestamptz\`,
+      [owner.generationId, owner.ownerKind, owner.ownerId, owner.ownerFence, owner.sourceVectorHash,
+        claim.generationClaimedAt, claim.leaseUntil, claim.expiresAt])
+      await releaseRecoveryArchiveOwnedBlock(query, claim)
+    `))
+    expect(body(text, 'releaseRecoveryArchiveOwnedBlock')).toEqual(expected(`
+      const block = claim.writerBlock
+      const result = await query(\`UPDATE public.meta_sheets SET recovery_writer_state=NULL,recovery_writer_owner_kind=NULL,
+        recovery_writer_owner_id=NULL,recovery_writer_lease_until=NULL,recovery_writer_updated_at=NULL
+        WHERE id=$1 AND recovery_writer_state='archiving' AND recovery_writer_owner_kind=$2 AND recovery_writer_owner_id=$3
+          AND recovery_writer_owner_fence=$4::bigint AND recovery_writer_lease_until=$5::timestamptz AND recovery_writer_updated_at=$6::timestamptz\`,
+      [claim.identity.sheetId, block.ownerKind, block.ownerId, block.fence, block.leaseUntil, block.updatedAt])
+      return result.rowCount ?? 0
+    `))
+  }
+
+  function assertJobCleanup(text: string): void {
+    const source = parse(text)
+    const sql = RESTORE_JOB_CLEANUP_LOCK.split(' :: ')[1]
+    const pins = literalsIn(source).filter(l => l.text === sql)
+    expect(pins).toHaveLength(1)
+    const calls: string[] = []
+    const visit = (node: ts.Node, owner: string): void => {
+      if (ts.isFunctionDeclaration(node)) owner = node.name?.text ?? ''
+      if (node === pins[0].node) {
+        expect(owner).toBe('lockCleanupJobBlock')
+        expect(ts.isCallExpression(node.parent)).toBe(true)
+        expect(printed(node.parent, source)).toBe(
+          "query(`" + sql + "`, [expected.sheetId, expected.jobId, expected.blockFence, mode === 'sweep'])",
+        )
+      }
+      if (ts.isCallExpression(node) && node.expression.getText(source) === 'lockCleanupJobBlock') {
+        calls.push(owner + ' :: ' + printed(node, source))
+      }
+      ts.forEachChild(node, child => visit(child, owner))
+    }
+    visit(source, '')
+    expect(calls).toEqual([
+      "cancelRecoveryArchiveRestoreJob :: lockCleanupJobBlock(query, candidate, 'cancel')",
+      "sweepExpiredRecoveryArchiveRestoreJobs :: lockCleanupJobBlock(query, candidate, 'sweep')",
+    ])
+  }
+
+  it('only the expiry sweep may relax the live-lease condition in the cleanup lock', () => {
+    assertJobCleanup(jobs)
+  })
+
+  it.each([
+    ['skip a busy owner', 'FOR UPDATE NOWAIT', 'FOR UPDATE SKIP LOCKED'],
+    ['disable lease check', "mode === 'sweep'", 'true'],
+    ['cancel with expiry authority', "lockCleanupJobBlock(query, candidate, 'cancel')", "lockCleanupJobBlock(query, candidate, 'sweep')"],
+  ])('the job cleanup proof rejects %s', (_label, before, after) => {
+    expect(jobs.split(before)).toHaveLength(2)
+    expect(() => assertJobCleanup(jobs.replace(before, after))).toThrow()
+  })
+
+  it('normal recheck reads the live binding on the locked RC query/xid before returning to its writer', () => {
+    assertNormalRecheck(authority, capture)
+  })
+
+  it('each pinned builder lock occurs exactly once in its intended path', () => {
+    for (const site of [OWNED_ARCHIVE_AUTHORITY_LOCK, OWNED_ARCHIVE_ABANDON_LOCK]) {
+      const lock = site.split(' :: ')[1]
+      expect(literalsIn(parse(authority)).filter((l) => l.text === lock)).toHaveLength(1)
+    }
+    assertOwnerCleanup(authority)
+  })
+
+  it.each([
+    ['foreign query', 'await query(sql, params)', 'await otherQuery(sql, params)'],
+    ['missing xid refusal', 'row.xid !== before.xid', 'false'],
+    ['missing binding', 'await check(recoveryArchiveOwnedCaptureAuthoritySql.binding, [binding, hash])', ''],
+    ['write before binding', 'await check(recoveryArchiveOwnedCaptureAuthoritySql.binding, [binding, hash])', "await query('UPDATE meta_records SET data = data'); await check(recoveryArchiveOwnedCaptureAuthoritySql.binding, [binding, hash])"],
+  ])('the normal proof rejects %s', (_label, before, after) => {
+    expect(authority.split(before)).toHaveLength(2)
+    expect(() => assertNormalRecheck(authority.replace(before, after), capture)).toThrow()
+  })
+
+  it.each(['s', 'base'])('the binding proof rejects a missing %s liveness predicate', (alias) => {
+    const predicate = `${alias}.deleted_at IS NULL`
+    expect(capture.split(predicate)).toHaveLength(2)
+    expect(() => assertNormalRecheck(authority, capture.replace(predicate, 'true'))).toThrow()
+  })
+
+  it.each([
+    ['blocking abandonment', 'FOR UPDATE NOWAIT', 'FOR UPDATE'],
+    ['lost owner fence', 'AND recovery_writer_owner_fence=$4::bigint', ''],
+    ['current lease gate', "AND state='building' AND build_status='active'", "AND lease_expires_at>clock_timestamp() AND state='building' AND build_status='active'"],
+    ['extra write', 'await releaseRecoveryArchiveOwnedBlock(query, claim)', "await query('UPDATE meta_records SET data = data'); await releaseRecoveryArchiveOwnedBlock(query, claim)"],
+  ])('the cleanup proof rejects %s', (_label, before, after) => {
+    expect(authority.split(before)).toHaveLength(2)
+    expect(() => assertOwnerCleanup(authority.replace(before, after))).toThrow()
   })
 })
 

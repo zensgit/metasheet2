@@ -27,6 +27,7 @@ import * as exactApply from '../../src/multitable/exact-anchor-recovery-execute'
 import * as realtimeMod from '../../src/multitable/realtime-publish'
 import { eventBus } from '../../src/integration/events/event-bus'
 import { canonicalSheetFenceKey } from '../../src/multitable/canonical-sheet-fence'
+import { FormulaFencedWriteError, MultitableFormulaEngine } from '../../src/multitable/formula-engine'
 import { SHEET_ROW_LOCK_LIVENESS_SQL } from '../../src/multitable/sheet-liveness'
 import { applyFencedDerivedDataMerge, withFencedDerivedTransaction } from '../../src/multitable/derived-write-fence'
 import { runRecoveryArchiveDerivedTransaction } from '../../src/multitable/recovery-archive-derived-processor'
@@ -776,6 +777,62 @@ describeIfDatabase('multitable L8 exact-anchor route wiring (real DB)', () => {
     expect(preview.body?.data?.previewIdentity).toBeUndefined()
   })
 
+  test('RESET PAIRS: each surviving row refreshes only the link it lost', async () => {
+    enableRecoveryExecute()
+    const { anchorOp } = await seedWorld({ withSideEffects: true })
+    const otherLink = `fld_earw_pair_link_${TS}`
+    const otherLookup = `fld_earw_pair_lookup_${TS}`
+    const first = `fld_earw_pair_first_${TS}`
+    const second = `fld_earw_pair_second_${TS}`
+    const oldWorkspace = (await q('SELECT workspace_id FROM meta_bases WHERE id=$1', [BASE])).rows[0].workspace_id
+    const identity = { jobId: randomUUID(), workspaceId: `workspace_pairs_${TS}`, baseId: BASE, sheetId: SHEET, actorId: ACTOR }
+    const mutations: exactApply.ExactAnchorAppliedMutation[] = []
+    const apply = exactApply.applyExactAnchorRecovery
+    const spy = vi.spyOn(exactApply, 'applyExactAnchorRecovery').mockImplementation((transaction, input) =>
+      apply(transaction, {
+        ...input,
+        onMutationApplied: async (query, mutation) => {
+          mutations.push(mutation)
+          await input.onMutationApplied?.(query, mutation)
+        },
+      }))
+    try {
+      await q(`INSERT INTO meta_fields (id,sheet_id,name,type,property,"order") VALUES
+        ($2,$1,$2,'link',$3::jsonb,3), ($4,$1,$4,'lookup',$5::jsonb,4),
+        ($6,$1,$6,'formula',$7::jsonb,5), ($8,$1,$8,'formula',$9::jsonb,6)`,
+      [REL_SHEET, otherLink, JSON.stringify({ foreignSheetId: SHEET }),
+        otherLookup, JSON.stringify({ foreignSheetId: SHEET, linkFieldId: otherLink, targetFieldId: F_NUM }),
+        first, JSON.stringify({ expression: `={${F_REL_LOOKUP}}+1` }), second, JSON.stringify({ expression: `={${otherLookup}}+1` })])
+      await q('DELETE FROM meta_links WHERE field_id=$1', [F_REL_LINK])
+      await q('INSERT INTO meta_links (field_id,record_id,foreign_record_id) VALUES ($1,$2,$3), ($4,$5,$3)',
+        [F_REL_LINK, REC_REL, REC_B, otherLink, REC_REL_UNRELATED])
+      await q('UPDATE meta_records SET data=data || $2::jsonb WHERE sheet_id=$1',
+        [REL_SHEET, JSON.stringify({ [first]: 77, [second]: 88 })])
+      const preview = await resetPreview({ anchorOperationId: anchorOp })
+      expect(preview.status).toBe(200)
+      const executed = await resetExecute({ previewIdentity: preview.body.data.previewIdentity, confirm: 'reset' })
+      expect(executed.status).toBe(200)
+      const deletion = mutations.find(m => m.kind === 'delete' && m.recordId === REC_B)!
+      expect(deletion).toBeDefined()
+      await q('UPDATE meta_bases SET workspace_id=$2 WHERE id=$1', [BASE, identity.workspaceId])
+      process.env.MULTITABLE_ENABLE_WRITER_FENCE = 'true'
+      const processWork = createRecoveryArchiveDerivedProcessor({ query: q, transaction: txn })
+      expect(await processWork({
+        identity, recordId: deletion.recordId, revisionId: deletion.revisionId,
+        fieldIds: [], linkInvalidations: deletion.linkInvalidations,
+      })).toBe(true)
+      const read = async (id: string) => (await q('SELECT data FROM meta_records WHERE id=$1', [id])).rows[0].data
+      expect(await read(REC_REL)).toMatchObject({ [first]: 1, [second]: 88 })
+      expect(await read(REC_REL_UNRELATED)).toMatchObject({ [first]: 77, [second]: 1 })
+    } finally {
+      spy.mockRestore()
+      delete process.env.MULTITABLE_ENABLE_WRITER_FENCE
+      await q('UPDATE meta_bases SET workspace_id=$2 WHERE id=$1', [BASE, oldWorkspace])
+      await q('DELETE FROM meta_links WHERE field_id=$1', [otherLink])
+      await q('DELETE FROM meta_fields WHERE id=ANY($1::text[])', [[first, second, otherLookup, otherLink]])
+    }
+  })
+
   test('RESET LINK INVALIDATION: deleting a target invalidates the surviving inbound source record', async () => {
     enableRecoveryExecute()
     const rtSpy = vi.spyOn(realtimeMod, 'publishMultitableSheetRealtime')
@@ -1360,6 +1417,99 @@ describeIfDatabase('multitable L8 exact-anchor route wiring (real DB)', () => {
     }
   })
 
+  test.each(['worker', 'revert', 'blocked', 'empty', 'mixed'] as const)('RECOVERY-FANOUT: %s propagates only materialized formulas through the matching link', async scenario => {
+    const { anchorOp } = await seedWorld({ withSideEffects: true })
+    const secondLink = `fld_earw_second_link_${TS}`
+    const computed = `fld_earw_computed_${TS}`
+    const dependent = `fld_earw_dependent_${TS}`
+    const direct = `fld_earw_direct_${TS}`
+    const oldWorkspace = (await q('SELECT workspace_id FROM meta_bases WHERE id=$1', [BASE])).rows[0].workspace_id
+    const identity = { jobId: randomUUID(), workspaceId: `workspace_fanout_${TS}`, baseId: BASE, sheetId: SHEET, actorId: ACTOR }
+    const publish = vi.spyOn(realtimeMod, 'publishMultitableSheetRealtime').mockImplementation(() => {})
+    const read = async (id: string) => (await q('SELECT data FROM meta_records WHERE id=$1', [id])).rows[0].data
+    try {
+      // One row reaches the raw number, the other reaches the freshly computed number + 1.
+      // Independent stale values on both rows make a sheet-wide recalculation observable.
+      const fields = [
+        [secondLink, 'link', { foreignSheetId: SHEET }],
+        [computed, scenario === 'revert' ? 'lookup' : 'rollup',
+          { foreignSheetId: SHEET, linkFieldId: secondLink, targetFieldId: F_FORMULA, aggregation: 'sum' }],
+        [dependent, 'formula', { expression: `={${computed}}+1` }],
+        [direct, 'formula', { expression: `={${F_REL_LOOKUP}}+1` }],
+      ] as const
+      for (const [index, [id, type, property]] of fields.entries()) {
+        await q(`INSERT INTO meta_fields (id,sheet_id,name,type,property,"order") VALUES ($1,$2,$1,$3,$4::jsonb,$5)`,
+          [id, REL_SHEET, type, JSON.stringify(property), index + 3])
+      }
+      await q(`INSERT INTO formula_dependencies (sheet_id,field_id,depends_on_field_id,depends_on_sheet_id)
+        VALUES ($1,$2,$3,$1), ($1,$4,$5,$1)`, [REL_SHEET, dependent, computed, direct, F_REL_LOOKUP])
+      await q('INSERT INTO meta_links (field_id,record_id,foreign_record_id) VALUES ($1,$2,$3)', [secondLink, REC_REL_UNRELATED, REC_A])
+      await q('UPDATE meta_records SET data=data || $2::jsonb WHERE sheet_id=$1', [REL_SHEET, JSON.stringify({ [dependent]: 888, [direct]: 100 })])
+
+      if (scenario === 'revert') {
+        enableRecoveryExecute()
+        const preview = await revertPreview({ anchorOperationId: anchorOp })
+        expect(preview.status).toBe(200)
+        const response = await revertExecute({ previewIdentity: preview.body.data.previewIdentity })
+        expect(response.status).toBe(200)
+        expect(response.body.data.records[0].fieldIds).not.toContain(F_FORMULA)
+      } else {
+        process.env.MULTITABLE_ENABLE_WRITER_FENCE = 'true'
+        await q('UPDATE meta_bases SET workspace_id=$2 WHERE id=$1', [BASE, identity.workspaceId])
+        await q('UPDATE meta_records SET data=data || $2::jsonb WHERE id=$1', [REC_A, JSON.stringify({ [F_NUM]: 10 })])
+        if (scenario === 'empty') {
+          await q(`UPDATE meta_fields SET property='{"expression":""}'::jsonb WHERE id=$1`, [F_FORMULA])
+          await q('INSERT INTO formula_dependencies (sheet_id,field_id,depends_on_field_id,depends_on_sheet_id) VALUES ($1,$2,$3,$1)',
+            [SHEET, F_FORMULA, F_NUM])
+        }
+        const processWork = createRecoveryArchiveDerivedProcessor({ query: q, transaction: txn })
+        const work = { identity, revisionId: randomUUID(), recordId: REC_A, fieldIds: [F_NUM], linkInvalidations: [] }
+        if (scenario === 'blocked') {
+          await q('DELETE FROM meta_links WHERE field_id=$1 AND record_id=$2', [F_REL_LINK, REC_REL])
+          await q("UPDATE meta_sheets SET recovery_writer_state='fencing' WHERE id=$1", [REL_SHEET])
+          await expect(processWork(work)).rejects.toThrow('RECOVERY_DERIVED_WRITE_INCOMPLETE')
+          expect((await read(REC_A))[F_FORMULA]).toBe(100)
+          expect((await read(REC_REL_UNRELATED))[dependent]).toBe(888)
+          expect(publish).not.toHaveBeenCalled()
+          await q('UPDATE meta_sheets SET recovery_writer_state=NULL WHERE id=$1', [REL_SHEET])
+        }
+        if (scenario === 'mixed') {
+          // B only changed its note. Its formula and the rollup linked to B must stay untouched.
+          await q('UPDATE meta_records SET data=data || $2::jsonb WHERE id=$1', [REC_B, JSON.stringify({ [F_NUM]: 20, [F_FORMULA]: 77 })])
+          await q('INSERT INTO meta_links (field_id,record_id,foreign_record_id) VALUES ($1,$2,$3)', [secondLink, REC_REL, REC_B])
+          const callbacks = createRecoveryArchiveWorkerCallbacks({ query: q, transaction: txn })
+          const mutations: exactApply.ExactAnchorAppliedMutation[] = [
+            { kind: 'revert', recordId: REC_A, version: 3, revisionId: work.revisionId, changedFieldIds: [F_NUM], patch: { [F_NUM]: 10 }, linkInvalidations: [] },
+            { kind: 'revert', recordId: REC_B, version: 2, revisionId: randomUUID(), changedFieldIds: [F_STR], patch: { [F_STR]: 'B-after' }, linkInvalidations: [] },
+          ]
+          await txn(async query => {
+            for (const mutation of mutations) await callbacks.apply.onMutationApplied!(query, mutation, identity)
+          })
+          await callbacks.apply.afterCommit!(identity, mutations)
+          expect((await read(REC_B))[F_FORMULA]).toBe(77)
+        } else {
+          expect(await processWork(work)).toBe(true)
+        }
+      }
+      expect((await read(REC_A))[F_FORMULA]).toBe(scenario === 'empty' ? 100 : 11)
+      expect(await read(REC_REL_UNRELATED)).toMatchObject({ [dependent]: scenario === 'empty' ? 888 : 12, [direct]: 100 })
+      expect(await read(REC_REL)).toMatchObject({ [dependent]: 888, [direct]: scenario === 'blocked' ? 100 : 11 })
+      expect(publish.mock.calls.some(([payload]) => payload.spreadsheetId === REL_SHEET &&
+        payload.fieldIds?.includes(dependent) && !payload.recordPatches)).toBe(scenario !== 'empty')
+    } finally {
+      publish.mockRestore()
+      if (scenario === 'empty') {
+        await q('UPDATE meta_fields SET property=$2::jsonb WHERE id=$1', [F_FORMULA, JSON.stringify({ expression: `={${F_NUM}}+1` })])
+      }
+      await q('UPDATE meta_sheets SET recovery_writer_state=NULL WHERE id=$1', [REL_SHEET])
+      await q('UPDATE meta_bases SET workspace_id=$2 WHERE id=$1', [BASE, oldWorkspace])
+      await q('DELETE FROM meta_links WHERE field_id=$1', [secondLink])
+      await q('DELETE FROM formula_dependencies WHERE sheet_id=$1', [REL_SHEET])
+      await q('DELETE FROM meta_fields WHERE id=ANY($1::text[])', [[direct, dependent, computed, secondLink]])
+      delete process.env.MULTITABLE_ENABLE_WRITER_FENCE
+    }
+  })
+
   test('WORKER-TRANSACTION: refuses autocommit and out-of-scope writes, rolls back materialization before notification', async () => {
     await seedWorld({ withSideEffects: true })
     process.env.MULTITABLE_ENABLE_WRITER_FENCE = 'true'
@@ -1590,6 +1740,85 @@ describeIfDatabase('multitable L8 exact-anchor route wiring (real DB)', () => {
       await q('DELETE FROM formula_dependencies WHERE field_id=$1', [relatedFormula])
       await q('DELETE FROM meta_fields WHERE id=$1', [relatedFormula])
       delete process.env.MULTITABLE_ENABLE_WRITER_FENCE
+    }
+  })
+
+  test.each(['source', 'related'] as const)('RECOVERY-PARTIAL: a later %s write failure preserves committed formulas and direct links', async (failure) => {
+    await seedWorld({ withSideEffects: true })
+    const lookup = `fld_earw_partial_lookup_${TS}`
+    const dependent = `fld_earw_partial_dependent_${TS}`
+    const direct = `fld_earw_partial_direct_${TS}`
+    const oldWorkspace = (await q('SELECT workspace_id FROM meta_bases WHERE id=$1', [BASE])).rows[0].workspace_id
+    const identity = { jobId: randomUUID(), workspaceId: `workspace_partial_${TS}`, baseId: BASE, sheetId: SHEET, actorId: ACTOR }
+    const callbacks = createRecoveryArchiveWorkerCallbacks({ query: q, transaction: txn })
+    const publish = vi.spyOn(realtimeMod, 'publishMultitableSheetRealtime').mockImplementation(() => {})
+    const emit = vi.spyOn(eventBus, 'emit').mockImplementation(() => {})
+    const engine = MultitableFormulaEngine.prototype
+    const original = engine.recalculateRecordFromData
+    const recalc = vi.spyOn(engine, 'recalculateRecordFromData')
+    const read = async (id: string) => (await q('SELECT data FROM meta_records WHERE id=$1', [id])).rows[0].data
+    try {
+      process.env.MULTITABLE_ENABLE_WRITER_FENCE = 'true'
+      await q('UPDATE meta_bases SET workspace_id=$2 WHERE id=$1', [BASE, identity.workspaceId])
+      await q(`INSERT INTO meta_fields (id,sheet_id,name,type,property,"order") VALUES
+        ($2,$1,$2,'lookup',$3::jsonb,3), ($4,$1,$4,'formula',$5::jsonb,4), ($6,$1,$6,'formula',$7::jsonb,5)`,
+      [REL_SHEET, lookup, JSON.stringify({ foreignSheetId: SHEET, linkFieldId: F_REL_LINK, targetFieldId: F_FORMULA }),
+        dependent, JSON.stringify({ expression: `={${lookup}}+1` }), direct, JSON.stringify({ expression: `={${F_REL_LOOKUP}}+1` })])
+      await q('INSERT INTO meta_links (field_id,record_id,foreign_record_id) VALUES ($1,$2,$3)', [F_REL_LINK, REC_REL_UNRELATED, REC_B])
+      await q('UPDATE meta_records SET data=data || $2::jsonb WHERE id=$1', [REC_B, JSON.stringify({ [F_FORMULA]: 77 })])
+      await q('UPDATE meta_records SET data=data || $2::jsonb WHERE sheet_id=$1', [REL_SHEET, JSON.stringify({ [dependent]: 888 })])
+      const mutations = [REC_A, REC_B].map((recordId, i) => ({
+        kind: 'revert' as const, recordId, version: 3 - i, revisionId: randomUUID(),
+        changedFieldIds: [F_NUM], patch: { [F_NUM]: i ? 20 : 10 }, linkInvalidations: [],
+      }))
+      await txn(async query => {
+        for (const mutation of mutations) {
+          await query('UPDATE meta_records SET data=data || $2::jsonb, version=$3 WHERE id=$1',
+            [mutation.recordId, JSON.stringify(mutation.patch), mutation.version])
+          await callbacks.apply.onMutationApplied!(query, mutation, identity)
+        }
+      })
+      const relatedOrder: string[] = []
+      recalc.mockImplementation(async function (this: MultitableFormulaEngine, ...args) {
+        const [, sheetId, recordId] = args
+        if (sheetId === REL_SHEET) relatedOrder.push(recordId)
+        if (failure === 'source' ? sheetId === SHEET && recordId === REC_B : sheetId === REL_SHEET && relatedOrder.length === 2) {
+          throw new FormulaFencedWriteError(sheetId, recordId, new Error('synthetic write failure'))
+        }
+        return original.call(this, ...args)
+      })
+      await callbacks.apply.afterCommit!(identity, mutations)
+      expect(recalc.mock.calls.filter(args => args[1] === SHEET).map(args => args[2])).toEqual([REC_A, REC_B])
+      expect((await read(REC_A))[F_FORMULA]).toBe(11)
+      expect((await read(REC_B))[F_FORMULA]).toBe(failure === 'source' ? 77 : 21)
+      expect(relatedOrder.slice().sort()).toEqual([REC_REL, REC_REL_UNRELATED].sort())
+      if (failure === 'source') {
+        expect(await read(REC_REL)).toMatchObject({ [direct]: 11, [dependent]: 12 })
+        expect(await read(REC_REL_UNRELATED)).toMatchObject({ [direct]: 21, [dependent]: 888 })
+      } else {
+        const committed = relatedOrder[0] === REC_REL ? 11 : 21
+        expect(await read(relatedOrder[0])).toMatchObject({ [direct]: committed, [dependent]: committed + 1 })
+        expect((await read(relatedOrder[1]))[dependent]).toBe(888)
+        expect((await read(relatedOrder[1]))[direct]).toBeUndefined()
+      }
+      const events = publish.mock.calls.map(([payload]) => payload)
+      const source = events.find(event => event.spreadsheetId === SHEET)
+      expect(source?.recordPatches?.find(row => row.recordId === REC_A)?.patch).toEqual({ [F_NUM]: 10, [F_FORMULA]: 11 })
+      expect(source?.recordPatches?.find(row => row.recordId === REC_B)?.patch).toEqual(
+        failure === 'source' ? { [F_NUM]: 20 } : { [F_NUM]: 20, [F_FORMULA]: 21 },
+      )
+      const related = events.find(event => event.spreadsheetId === REL_SHEET)
+      expect(related?.recordIds).toContain(relatedOrder[0])
+      expect(related?.fieldIds).toEqual(expect.arrayContaining([direct, dependent]))
+      expect(related?.recordPatches).toBeUndefined()
+    } finally {
+      recalc.mockRestore()
+      emit.mockRestore()
+      publish.mockRestore()
+      delete process.env.MULTITABLE_ENABLE_WRITER_FENCE
+      await q('UPDATE meta_bases SET workspace_id=$2 WHERE id=$1', [BASE, oldWorkspace])
+      await q('DELETE FROM meta_links WHERE field_id=$1 AND record_id=$2', [F_REL_LINK, REC_REL_UNRELATED])
+      await q('DELETE FROM meta_fields WHERE id=ANY($1::text[])', [[lookup, dependent, direct]])
     }
   })
 

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 
 import { Kysely, PostgresDialect } from 'kysely'
 import { Pool, type PoolClient } from 'pg'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { syncElearningDailyReport } from '../../src/services/elearning-stats-multitable-sync'
 import { up as registryUp } from '../../src/db/migrations/zzzz20260413130000_create_platform_app_instances'
 
@@ -290,6 +290,8 @@ async function createPrerequisites(pool: Pool): Promise<void> {
       name text NOT NULL,
       description text,
       system_kind text,
+      deleted_at timestamptz,
+      recovery_writer_state text,
       created_at timestamptz NOT NULL DEFAULT now(),
       updated_at timestamptz NOT NULL DEFAULT now()
     );
@@ -735,11 +737,14 @@ describe('e-learning stats daily PostgreSQL authority', () => {
       statsDate: '2026-08-30',
     }
     await projectElearningDepartmentStatsDaily(projectorDb(firstPool), suppressedInput, ENABLED)
+    // First creation must also succeed while the archive and writer-fence flags are both on.
+    vi.stubEnv('MULTITABLE_RECOVERY_ARCHIVE_ENABLED', 'true')
+    vi.stubEnv('MULTITABLE_ENABLE_WRITER_FENCE', 'true')
     const suppressedProjection = await projectElearningStatsToMultitable(
       multitableProjectorDb(firstPool),
       suppressedInput,
       ENABLED,
-    )
+    ).finally(() => vi.unstubAllEnvs())
     const suppressedData = await firstPool.query(
       'SELECT data FROM meta_records WHERE id = $1',
       [suppressedProjection.recordId],

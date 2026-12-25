@@ -278,6 +278,23 @@ describeIfDatabase('T3-6 approval record projection (real DB)', () => {
     expect(Object.keys(rec!.data)).not.toContain(deriveProjectionFieldId(sheetId, 'form_snapshot'))
   })
 
+  test('first projection of a new template succeeds while archive and writer fence are both on', async () => {
+    const names = ['MULTITABLE_RECOVERY_ARCHIVE_ENABLED', 'MULTITABLE_ENABLE_WRITER_FENCE']
+    const prior = names.map((name) => process.env[name])
+    const template = await approvals.createTemplate({ ...normalTemplateRequest(), key: `prj-archive-${TS}` } as never) as { id: string }
+    await approvals.publishTemplate(template.id, { policy: { allowRevoke: true } } as never)
+    const sheetId = deriveProjectionSheetId(template.id)
+    try {
+      for (const name of names) process.env[name] = 'true'
+      const dto = await approvals.createApproval({ templateId: template.id, formData: { summary: 's' } }, requesterActor()) as { id: string }
+      expect((await q('SELECT system_kind FROM meta_sheets WHERE id = $1', [sheetId])).rows).toEqual([{ system_kind: 'approval_projection' }])
+      expect(await getProjectedRecord(dto.id)).not.toBeNull()
+      expect(await projection.reconcile(dto.id)).toMatchObject({ status: 'noop' })
+    } finally {
+      names.forEach((name, i) => { if (prior[i] === undefined) delete process.env[name]; else process.env[name] = prior[i] })
+    }
+  })
+
   test('terminal APPROVED → SAME row updated (no 2nd row), approverId + completedAt set', async () => {
     const sheetId = deriveProjectionSheetId(normalTemplateId)
     const instanceId = await createNormal()

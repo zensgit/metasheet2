@@ -18,8 +18,7 @@
  *  - a 视图管理 config save and a 配置历史 revert of the CURRENT view discard the toolbar's staged, unapplied
  *    sort/filter edits instead of PATCHing them over what the dialog / revert just wrote;
  *  - in personal mode, a column drag while the view's load is in flight writes no personal column order.
- * The MetaGridTable stub renders the sortRules the workbench hands it (data-sort-rules), so every staged edit is
- * asserted to have really happened before the step that must not persist it.
+ * The toolbar holds staged edits. The MetaGridTable stub renders the applied rules in data-sort-rules.
  *
  * #6075 review round 3 (third describe): a rejected toolbar write shows the values-free toast (S2); the 视图管理 save and
  * the 配置历史 revert discard BEFORE their write, so a realtime reload inside that window PATCHes nothing, discard again
@@ -116,6 +115,7 @@ vi.mock('../src/multitable/components/MetaSheetViewRail.vue', () => ({ default: 
 // reorder-field and the header / footer events that write view settings.
 const gridTableProbe = vi.hoisted(() => ({
   emitReorder: null as null | ((fromId: string, toId: string) => void),
+  goToPage: null as null | ((page: number) => void),
   emit: null as null | ((event: 'toggle-sort' | 'set-frozen' | 'set-frozen-rows' | 'set-aggregation' | 'resize-column' | 'toggle-group', ...args: unknown[]) => void),
 }))
 vi.mock('../src/multitable/components/MetaGridTable.vue', () => ({
@@ -130,8 +130,9 @@ vi.mock('../src/multitable/components/MetaGridTable.vue', () => ({
       columnWidths: { type: Object, default: () => ({}) },
       visibleFields: { type: Array, default: () => [] },
     },
-    emits: ['reorder-field', 'toggle-sort', 'set-frozen', 'set-frozen-rows', 'set-aggregation', 'resize-column', 'toggle-group'],
+    emits: ['reorder-field', 'go-to-page', 'toggle-sort', 'set-frozen', 'set-frozen-rows', 'set-aggregation', 'resize-column', 'toggle-group'],
     setup(props, { emit }) {
+      gridTableProbe.goToPage = (page) => emit('go-to-page', page)
       gridTableProbe.emitReorder = (fromId: string, toId: string) => emit('reorder-field', fromId, toId)
       gridTableProbe.emit = (event, ...args) => emit(event, ...args)
       return () => h('div', {
@@ -191,12 +192,23 @@ vi.mock('../src/multitable/components/MetaTimelineView.vue', () => ({ default: s
 vi.mock('../src/multitable/components/MetaImportModal.vue', () => ({ default: stubComponent('MetaImportModal') }))
 vi.mock('../src/multitable/components/MetaBasePicker.vue', () => ({ default: stubComponent('MetaBasePicker') }))
 
+const recovery = vi.hoisted(() => ({ notify: null as null | ((event: 'executed' | 'refresh') => void) }))
+vi.mock('../src/multitable/components/RecoveryArchiveModal.vue', () => ({
+  default: defineComponent({
+    emits: ['executed', 'refresh'],
+    setup(_, { emit }) {
+      recovery.notify = event => emit(event)
+      return () => null
+    },
+  }),
+}))
+const showSuccessSpy = vi.fn()
 const showErrorSpy = vi.fn()
 vi.mock('../src/multitable/components/MetaToast.vue', () => ({
   default: defineComponent({
     name: 'MetaToast',
     setup(_, { expose }) {
-      expose({ showError: showErrorSpy, showSuccess: vi.fn() })
+      expose({ showError: showErrorSpy, showSuccess: showSuccessSpy })
       return () => h('div', { 'data-toast': 'true' })
     },
   }),
@@ -265,7 +277,7 @@ function otherView(): StoredView {
 // annotation, as given. `loadedViewPermissions`: what GET /view answers for a view once its data arrives.
 type ViewPermission = { canAccess: boolean; canConfigure: boolean; canDelete: boolean }
 function setup(opts: {
-  personal?: boolean; extraView?: boolean; readOnlyViews?: string[]; galleries?: boolean
+  personal?: boolean; extraView?: boolean; paged?: boolean; readOnlyViews?: string[]; galleries?: boolean
   viewPermissions?: Record<string, ViewPermission>; loadedViewPermissions?: Record<string, ViewPermission>
 } = {}) {
   // In-memory view store behind the grid's client (POST /views stores `{}` facets for a blank create).
@@ -305,7 +317,9 @@ function setup(opts: {
       fields: FIELDS,
       rows: [],
       view: view ? JSON.parse(JSON.stringify(view)) : undefined,
-      page: { offset: 0, limit: 50, total: 0, hasMore: false },
+      page: opts.paged
+        ? { offset: params.offset, limit: params.limit, total: 125, hasMore: false }
+        : { offset: 0, limit: 50, total: 0, hasMore: false },
       ...(opts.loadedViewPermissions?.[vid] ? { meta: { permissions: { viewPermissions: { [vid]: opts.loadedViewPermissions[vid] } } } } : {}),
     } as never
   })
@@ -434,12 +448,19 @@ function setup(opts: {
     selectView: vi.fn((viewId: string) => { activeViewId.value = viewId }),
   }
   return {
-    store, loadView, updateView, workbenchUpdateView, createView, deleteView, activeViewId, holdLoadsFor, revertedSort,
+    store, loadView, updateView, workbenchUpdateView, createView, deleteView, activeSheetId, activeViewId, holdLoadsFor, revertedSort,
     getConfigHistory, getConfigRestorePreview, executeConfigRestore, getPersonalViewConfig, putPersonalViewConfig,
     forbiddenUpdates, control, landParked, parkedCount: () => parked.length,
   }
 }
 
+function createWorkbenchApp() {
+  return createApp(defineComponent({ setup: () => () => h(MultitableWorkbench as Component) }))
+}
+
+// What the workbench currently hands the (stubbed) grid table as sortRules.
+const appliedSortRules = (root: HTMLElement) =>
+  JSON.parse((root.querySelector('[data-stub-MetaGridTable]') as HTMLElement).getAttribute('data-sort-rules') ?? 'null')
 // The toolbar's sort rules, staged edits included. (The grid table is handed the applied ones.)
 const gridSortRules = (root: HTMLElement) => JSON.parse(JSON.stringify(
   (root.querySelector('.meta-toolbar') as HTMLElement & { __vueParentComponent: { props: { sortRules: unknown } } }).__vueParentComponent.props.sortRules,
@@ -481,7 +502,7 @@ describe('MultitableWorkbench 视图管理 → 新建视图: the previous view\'
 
   it('a STAGED (unapplied) sort edit in All Records is not PATCHed into the view created next', async () => {
     const env = setup()
-    app = createApp(defineComponent({ setup: () => () => h(MultitableWorkbench as Component) }))
+    app = createWorkbenchApp()
     app.mount(container!)
     await flushUi()
 
@@ -555,7 +576,7 @@ describe('MultitableWorkbench #6075 round 2: a 视图管理 save / 配置历史 
 
   async function mountWorkbench(opts: { personal?: boolean } = {}) {
     const env = setup(opts)
-    app = createApp(defineComponent({ setup: () => () => h(MultitableWorkbench as Component) }))
+    app = createWorkbenchApp()
     app.mount(container!)
     await flushUi()
     return env
@@ -716,13 +737,108 @@ describe('MultitableWorkbench #6075 round 3: rejected sort/filter writes are sho
     vi.restoreAllMocks()
   })
 
-  async function mountWorkbench(opts: { extraView?: boolean } = {}) {
+  async function mountWorkbench(opts: { extraView?: boolean; paged?: boolean } = {}) {
     const env = setup(opts)
-    app = createApp(defineComponent({ setup: () => () => h(MultitableWorkbench as Component) }))
+    app = createWorkbenchApp()
     app.mount(container!)
     await flushUi()
     return env
   }
+
+  describe.each(['executed', 'refresh'] as const)('archive recovery %s', (event) => {
+    it('reads a clean page once and reports completion only for a finished recovery', async () => {
+      const env = await mountWorkbench()
+      env.loadView.mockClear()
+      showSuccessSpy.mockClear()
+      recovery.notify!(event)
+      await flushUi()
+      expect(env.loadView).toHaveBeenCalledTimes(1)
+      expect(env.updateView).not.toHaveBeenCalled()
+      expect(showSuccessSpy.mock.calls.map(([message]) => message))
+        .toEqual(event === 'executed' ? ['Archive recovery completed.'] : [])
+    })
+
+    it.each(['sheet', 'session'])('ignores a late event before Vue renders the new %s', async (change) => {
+      const env = await mountWorkbench()
+      const oldNotify = recovery.notify!
+      const original = localStorage.getItem('auth_token')
+      try {
+        if (change === 'sheet') env.activeSheetId.value = 'sheet_other'
+        else {
+          localStorage.setItem('auth_token', 'test.' + btoa(JSON.stringify({ sub: 'other-account' })) + '.test')
+          window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+        }
+        env.loadView.mockClear()
+        showSuccessSpy.mockClear()
+        oldNotify(event)
+        expect(env.loadView).not.toHaveBeenCalled()
+        expect(showSuccessSpy).not.toHaveBeenCalled()
+        await flushUi()
+        if (change === 'session') expect(recovery.notify).not.toBe(oldNotify)
+      } finally {
+        if (original === null) localStorage.removeItem('auth_token')
+        else localStorage.setItem('auth_token', original)
+      }
+    })
+
+    it('refreshes the rows but leaves a staged sort in the toolbar until the user applies it', async () => {
+      const env = await mountWorkbench()
+      const applied = appliedSortRules(container!)
+      expect(applied).toHaveLength(3)
+      await stageRemoveAllSorts(container!)
+      expect(gridSortRules(container!)).toEqual([])
+      env.loadView.mockClear()
+      showSuccessSpy.mockClear()
+      recovery.notify!(event)
+      await flushUi()
+      expect(env.updateView).not.toHaveBeenCalled()
+      expect(env.loadView).toHaveBeenCalledTimes(1)
+      expect(env.store.view_grid).toEqual(allRecords())
+      expect(gridSortRules(container!)).toEqual([])
+      expect(appliedSortRules(container!)).toEqual(applied)
+      expect(showSuccessSpy.mock.calls.map(([message]) => message))
+        .toEqual(event === 'executed' ? ['Archive recovery completed.'] : [])
+      await clickSortApply(container!)
+      expect(env.updateView.mock.calls).toEqual([['view_grid', { sortInfo: { rules: [] } }]])
+      expect(appliedSortRules(container!)).toEqual([])
+    })
+
+    it('waits for the requested page and refreshes its installed offset', async () => {
+      const env = await mountWorkbench({ paged: true })
+      const release = env.holdLoadsFor('view_grid')
+      env.loadView.mockClear()
+      const offsets = () => env.loadView.mock.calls.map(([p]) => p.offset)
+      gridTableProbe.goToPage!(2)
+      await flushUi()
+      expect(offsets()).toEqual([50])
+      try {
+        recovery.notify!(event)
+        await flushUi()
+        expect(offsets()).toEqual([50])
+      } finally { release() }
+      await flushUi()
+      expect(offsets()).toEqual([50, 50])
+      expect(env.updateView).not.toHaveBeenCalled()
+    })
+
+    it('drops the old refresh after a view switch, even when the user comes right back', async () => {
+      const env = await mountWorkbench({ paged: true, extraView: true })
+      const release = env.holdLoadsFor('view_grid')
+      try {
+        gridTableProbe.goToPage!(2)
+        await flushUi()
+        recovery.notify!(event)
+        env.activeViewId.value = 'view_other'
+        env.activeViewId.value = 'view_grid'
+        await flushUi()
+        env.loadView.mockClear()
+        showSuccessSpy.mockClear()
+      } finally { release() }
+      await flushUi()
+      expect(env.loadView).not.toHaveBeenCalled()
+      expect(showSuccessSpy).not.toHaveBeenCalled()
+    })
+  })
 
   it('S2: 应用 answered 403 while the reload succeeds — a values-free toast says the sort was not saved', async () => {
     const env = await mountWorkbench()

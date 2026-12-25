@@ -408,6 +408,12 @@ export interface RecordPatchResult {
 // Injectable helpers — these live in univer-meta.ts and depend on `req`
 // ---------------------------------------------------------------------------
 
+/** Keep original changes separate from formula writes, scoped to the linked source row. */
+export type DerivedSourceChanges = ReadonlyMap<string, {
+  changed: ReadonlySet<string>
+  materialized: ReadonlySet<string>
+}>
+
 /** Helpers injected at construction time so we don't couple to Express `req`. */
 export interface RecordWriteHelpers {
   normalizeLinkIds: (value: unknown) => string[]
@@ -465,6 +471,9 @@ export interface RecordWriteHelpers {
     sourceSheetId: string,
     updatedRecordIds: string[],
     changedFieldIds: string[],
+    // Only lookup/rollup targets may follow a formula actually written on that source record.
+    sourceChanges?: DerivedSourceChanges,
+    onRecordError?: () => void,
   ) => Promise<Array<{ sheetId: string; recordId: string; data: Record<string, unknown>; affectedFieldIds: string[] }>>
   /**
    * Recalculate `formula` fields for the given just-updated records when a
@@ -489,6 +498,8 @@ export interface RecordWriteHelpers {
     // `recalculateFormulaFieldsForActor` (univer-meta.ts), so a collaborative edit gets the
     // byte-identical taint-skip discipline as a REST write by the same actor.
     actorId?: string | null,
+    // Only post-commit recovery can keep successful writes when another row fails.
+    onRecordError?: () => void,
   ) => Promise<Array<{ recordId: string; data: Record<string, unknown> }>>
   loadLinkValuesByRecord: (
     query: QueryFn,

@@ -5,8 +5,12 @@ import { createBusinessAssistantRoutes } from './business-assistant'
 import { businessAssistantEmptyTableRouter } from './business-assistant-empty-table'
 import { ASSIGNMENT_RESULTS_STORAGE_ID_SQL_PATTERN, isAssignmentResultsStorageId } from '../multitable/assignment-results-identity-protection'
 import { legacyGrantAllowsPublicForm } from '../auth/dingtalk-legacy-resource-scope'
+import { bindRecoveryArchiveOwnedCleanup } from '../multitable/recovery-archive-owned-cleanup'
+import type { Pool } from 'pg'
+import type { RecoveryArchiveCaptureLimits } from '../multitable/recovery-archive-bounded-source'
 import type { Request, Response } from 'express'
 import { randomUUID, createHash } from 'crypto'
+import { bindAttachmentMetadataAdmission, AttachmentMetadataAdmissionError } from '../multitable/attachment-metadata-admission'
 import * as path from 'path'
 import { Router } from 'express'
 import { z } from 'zod'
@@ -285,6 +289,7 @@ import {
   type ExactAnchorBody,
 } from '../multitable/exact-anchor-recovery-route'
 import {
+  recoveryFormulaGroups,
   type ExactAnchorAppliedMutation,
   type ExactAnchorLinkInvalidation,
 } from '../multitable/exact-anchor-recovery-execute'
@@ -315,6 +320,11 @@ import {
   registerRecoveryArchiveRestoreOwnerRoutes,
   type RecoveryArchiveRestoreOwnerContextResolution,
 } from './recovery-archive-restore-owner'
+import {
+  registerRecoveryArchiveSheetScopeRoutes,
+  type RecoveryArchiveSheetScopeContextResolution,
+} from './recovery-archive-sheet-scope'
+import { enableRecoveryArchiveSheetScope, readRecoveryArchiveSheetScope } from '../multitable/recovery-archive-sheet-scope'
 import { isRetryableLiveLinkDatabaseConflict } from '../multitable/live-link-projection-integrity'
 import {
   recordConfigRevision,
@@ -543,7 +553,7 @@ import { withAutomationEventId } from '../multitable/automation-event-dedup'
 import { enqueueRecordEventIfDurable, emitRecordEventIfLegacy } from '../multitable/automation-producer-emit'
 import { createRecoveryArchiveWorkerRecordEvents, enqueueRecoveryMutationEvent } from '../multitable/recovery-mutation-events'
 import type { RecoveryArchiveWorkerApplyCallbacks } from '../multitable/recovery-archive-async-restore'
-import type { TransactionalQueryable } from '../multitable/pg-transaction-guard'
+import { assertInTransaction, type TransactionalQueryable } from '../multitable/pg-transaction-guard'
 import { listAutomationDingTalkGroupDeliveries } from '../multitable/dingtalk-group-delivery-service'
 import { listAutomationDingTalkPersonDeliveries, parseDingTalkPersonDeliveryStatusFilter } from '../multitable/dingtalk-person-delivery-service'
 import {
@@ -556,6 +566,7 @@ import {
   RecordNotFoundError as ServiceNotFoundError,
   RecordValidationError as ServiceValidationError,
   RecordFieldForbiddenError as ServiceFieldForbiddenError,
+  type DerivedSourceChanges,
   type RecordWriteHelpers,
   type RecordChange,
 } from '../multitable/record-write-service'
@@ -581,8 +592,10 @@ import {
 import {
   acquireCanonicalSheetFence,
   acquireCanonicalSheetFencesInOrder,
+  assertFreshSheetCreated,
   assertNoActiveWriterBlock,
   fenceWriterEntry,
+  fenceWriterEntryOrCreation,
   isWriterFenceEnabled,
   SheetWriterBlockedError,
 } from '../multitable/canonical-sheet-fence'
@@ -3401,6 +3414,7 @@ function bindPatchDerivedSchema(
 
 type FormulaRecalcOptions = {
   requireComplete?: boolean
+  onRecordError?: () => void
   patchSchema?: PatchDerivedSchema
   affectedFieldIdsByRecord?: ReadonlyMap<string, ReadonlySet<string>>
   indirectLookupIds?: ReadonlySet<string>
@@ -3446,7 +3460,7 @@ async function recalculateFormulaFields(
   // unchanged — the SAME taint discipline applies byte-for-byte to both callers.
   explicitFormulaFieldIds?: Set<string>,
   authorityAccess?: ResolvedRequestAccess,
-  { requireComplete = false, patchSchema, affectedFieldIdsByRecord, indirectLookupIds }: FormulaRecalcOptions = {},
+  { requireComplete = false, onRecordError, patchSchema, affectedFieldIdsByRecord, indirectLookupIds }: FormulaRecalcOptions = {},
 ): Promise<Array<{ recordId: string; data: Record<string, unknown> }>> {
   if (updatedRecordIds.length === 0) return []
   if (!explicitFormulaFieldIds && changedFieldIds.length === 0) return []
@@ -3536,17 +3550,16 @@ async function recalculateFormulaFields(
   // trips too (the block is sheet-scoped; pure-formula materialization keeps its own engine-side
   // fence posture per record).
   let derivedWriteBlocked = false
-  for (const recordId of updatedRecordIds) {
+  const recalculateOne = async (recordId: string, formulaData: Record<string, unknown>) => {
     const hydrated = hydratedDataByRecord?.get(recordId)
-    const formulaData: Record<string, unknown> = {}
     // Two records can link to the edited row through different fields. Only recalculate
     // formulas reached through this record's links, even when the sheet was queried once.
     const affected = affectedFieldIdsByRecord?.get(recordId)
     const reached = affected && affected.size < changedFieldIds.length
       ? formulaFieldsReferencingChangedFields(fields, dependentFormulaFieldIds, affected)
       : dependentFormulaFieldIds
-    const canRecalculate = (id: string) => !patchSchema || (reached.has(id) && !!patchSchema([id], recordId))
-    const eligible = patchSchema
+    const canRecalculate = (id: string) => reached.has(id) && (!patchSchema || !!patchSchema([id], recordId))
+    const eligible = patchSchema || affected
       ? new Set([...pureFormulaFieldIds].filter(canRecalculate))
       : pureFormulaFieldIds
     let direct = eligible
@@ -3558,7 +3571,7 @@ async function recalculateFormulaFields(
     }
     if (direct.size > 0) {
       const nextData = hydrated
-        ? await multitableFormulaEngine.recalculateRecordFromData(query, sheetId, recordId, hydrated, fields, direct, patchSchema)
+        ? await multitableFormulaEngine.recalculateRecordFromData(query, sheetId, recordId, hydrated, fields, direct, patchSchema, 'updates')
         : await multitableFormulaEngine.recalculateRecord(query, sheetId, recordId, fields, direct, patchSchema)
       if (requireComplete && !nextData) throw new Error('RECOVERY_DERIVED_WRITE_INCOMPLETE')
       if (nextData) {
@@ -3623,6 +3636,17 @@ async function recalculateFormulaFields(
           }
         }
       }
+    }
+  }
+  for (const recordId of updatedRecordIds) {
+    const formulaData: Record<string, unknown> = {}
+    try {
+      await recalculateOne(recordId, formulaData)
+    } catch (error) {
+      // Post-commit writes are independent. Keep earlier materializations, including
+      // pure formulas saved before a relation aggregate failed on the same row.
+      if (requireComplete || !onRecordError) throw error
+      onRecordError()
     }
     if (Object.keys(formulaData).length > 0) results.push({ recordId, data: formulaData })
   }
@@ -5608,10 +5632,11 @@ async function computeDependentLookupRollupRecords(
   updatedRecordIds: string[],
   changedFieldIds: string[],
   authorityAccess?: ResolvedRequestAccess,
-  { requireComplete = false, patchSkips, materializedFieldIds }: {
+  { requireComplete = false, patchSkips, sourceChanges, onRecordError }: {
     requireComplete?: boolean
     patchSkips?: { count: number }
-    materializedFieldIds?: ReadonlySet<string>
+    sourceChanges?: DerivedSourceChanges
+    onRecordError?: () => void
   } = {},
 ): Promise<RelatedComputedRecord[]> {
   if (updatedRecordIds.length === 0) return []
@@ -5743,12 +5768,18 @@ async function computeDependentLookupRollupRecords(
       if (!cfg) continue
       const foreignSheetId = cfg.foreignSheetId ?? linkConfigById.get(cfg.linkFieldId)?.foreignSheetId
       if (foreignSheetId !== sourceSheetId) continue
-      if (!changedSourceFieldIds.has(cfg.targetFieldId) && !materializedFieldIds?.has(cfg.targetFieldId)) continue
+      const direct = changedSourceFieldIds.has(cfg.targetFieldId)
+      if (!direct && !sourceChanges?.size) continue
       for (const row of rows) {
         const linkedIds =
           linkValuesByRecord.get(row.id)?.get(cfg.linkFieldId) ?? normalizeLinkIds(row.data[cfg.linkFieldId])
-        if (!linkedIds.some((id) => updatedSourceRecordIds.has(id))) continue
-        if (!changedSourceFieldIds.has(cfg.targetFieldId)) indirectLookupIds.add(field.id)
+        if (!linkedIds.some(id => {
+          if (!updatedSourceRecordIds.has(id)) return false
+          if (!sourceChanges) return direct
+          const change = sourceChanges.get(id)
+          return change?.changed.has(cfg.targetFieldId) || change?.materialized.has(cfg.targetFieldId)
+        })) continue
+        if (!direct) indirectLookupIds.add(field.id)
         const set = affectedFieldIdsByRecord.get(row.id) ?? new Set<string>()
         set.add(field.id)
         affectedFieldIdsByRecord.set(row.id, set)
@@ -5774,7 +5805,12 @@ async function computeDependentLookupRollupRecords(
       if (!changedSourceFieldIds.has(call.targetFieldId) && !changedSourceFieldIds.has(call.criteria.fieldId)) continue
       for (const row of rows) {
         const linkedIds = linkValuesByRecord.get(row.id)?.get(call.linkFieldId) ?? normalizeLinkIds(row.data[call.linkFieldId])
-        if (!linkedIds.some((id) => updatedSourceRecordIds.has(id))) continue
+        if (!linkedIds.some(id => {
+          if (!updatedSourceRecordIds.has(id)) return false
+          if (!sourceChanges) return true
+          const changed = sourceChanges.get(id)?.changed
+          return changed?.has(call.targetFieldId) || changed?.has(call.criteria.fieldId)
+        })) continue
         const set = relAggAffectedByRecord.get(row.id) ?? new Set<string>()
         set.add(field.id)
         relAggAffectedByRecord.set(row.id, set)
@@ -5805,7 +5841,10 @@ async function computeDependentLookupRollupRecords(
         hydratedDataByRecord,
         undefined,
         authorityAccess,
-        { requireComplete, patchSchema, affectedFieldIdsByRecord: patchSchema ? affectedFieldIdsByRecord : undefined, indirectLookupIds },
+        {
+          requireComplete, patchSchema, indirectLookupIds, onRecordError,
+          affectedFieldIdsByRecord: patchSchema || sourceChanges ? affectedFieldIdsByRecord : undefined,
+        },
       )
       formulaDataByRecord = new Map(formulaRecords.map((record) => [record.recordId, record.data]))
     }
@@ -6690,10 +6729,10 @@ export function createRecoveryComputedHelpers(recoveryAccess: ResolvedRequestAcc
   return {
     applyLookupRollup: (query, sheetId, fields, rows, links, values) =>
       applyLookupRollup(undefined, query, sheetId, fields, rows, links, values, authorityAccess),
-    computeDependentLookupRollupRecords: (query, sheetId, ids, changed) =>
-      computeDependentLookupRollupRecords(undefined, query, sheetId, ids, changed, authorityAccess, { requireComplete }),
-    recalculateFormulaFields: (query, sheetId, fields, ids, changed, hydrated) =>
-      recalculateFormulaFields(undefined, query, sheetId, fields, ids, changed, hydrated, undefined, authorityAccess, { requireComplete }),
+    computeDependentLookupRollupRecords: (query, sheetId, ids, changed, sourceChanges, onRecordError) =>
+      computeDependentLookupRollupRecords(undefined, query, sheetId, ids, changed, authorityAccess, { requireComplete, sourceChanges, onRecordError }),
+    recalculateFormulaFields: (query, sheetId, fields, ids, changed, hydrated, _actorId, onRecordError) =>
+      recalculateFormulaFields(undefined, query, sheetId, fields, ids, changed, hydrated, undefined, authorityAccess, { requireComplete, onRecordError }),
   }
 }
 
@@ -6712,10 +6751,10 @@ export function createRecordWriteHelpers(req: Request, _pool?: { query: QueryFn 
     serializeLinkSummaryMap,
     serializeAttachmentSummaryMap,
     applyLookupRollup: (q, sid, f, rows, rl, lv) => applyLookupRollup(req, q, sid, f, rows, rl, lv),
-    computeDependentLookupRollupRecords: (q, sourceSheetId, ids, changed) =>
-      computeDependentLookupRollupRecords(req, q, sourceSheetId, ids, changed),
-    recalculateFormulaFields: (q, sid, f, ids, changed, hydrated) =>
-      recalculateFormulaFields(req, q, sid, f, ids, changed, hydrated),
+    computeDependentLookupRollupRecords: (q, sourceSheetId, ids, changed, sourceChanges, onRecordError) =>
+      computeDependentLookupRollupRecords(req, q, sourceSheetId, ids, changed, undefined, { sourceChanges, onRecordError }),
+    recalculateFormulaFields: (q, sid, f, ids, changed, hydrated, _actorId, onRecordError) =>
+      recalculateFormulaFields(req, q, sid, f, ids, changed, hydrated, undefined, undefined, { onRecordError }),
     loadLinkValuesByRecord,
     buildLinkSummaries: (q, sourceSheetId, rows, rl, lv) => buildLinkSummaries(req, q, sourceSheetId, rows, rl, lv),
     buildAttachmentSummaries: (q, sid, rows, af) => buildAttachmentSummaries(q, req, sid, rows, af),
@@ -7637,7 +7676,7 @@ async function ensurePeopleSheetPreset(
   // D-H1: people-directory provisioning writes meta_sheets / meta_fields / meta_records.
   // The route resolves the target before opening this writer transaction, so this canonical fence is
   // the transaction's first statement and precedes every source read/write. Flag-off ⇒ no-op.
-  await fenceWriterEntry(query, peopleSheetId)
+  const createsSheet = await fenceWriterEntryOrCreation(query, peopleSheetId)
 
   if (!peopleSheetRow) {
     await query(
@@ -7651,6 +7690,7 @@ async function ensurePeopleSheetPreset(
        VALUES ($1, $2, $3, $4, 'people_directory')`,
       [peopleSheetId, baseId, SYSTEM_PEOPLE_SHEET_NAME, SYSTEM_PEOPLE_SHEET_DESCRIPTION],
     )
+    if (createsSheet) await assertFreshSheetCreated(query, peopleSheetId, baseId)
     peopleSheetRow = {
       id: peopleSheetId,
       base_id: baseId,
@@ -8467,7 +8507,7 @@ async function createSeededSheet(args: { sheetId: string; name: string; descript
   const run = async (query: QueryFn) => {
     // D-H1: GET /view?seed=true and POST /sheets?seed=true write meta_sheets / meta_fields / meta_records.
     // Fence-before-check in THIS transaction (the route's txn, or the helper's own txn). Flag-off ⇒ no-op.
-    await fenceWriterEntry(query, args.sheetId)
+    const createsSheet = await fenceWriterEntryOrCreation(query, args.sheetId)
     const baseId = await ensureLegacyBase(query)
 
     // ②a §2a.4-c TOCTOU close — CENTRALIZED chokepoint. `createSeededSheet` is the sheet-create sink for
@@ -8496,6 +8536,7 @@ async function createSeededSheet(args: { sheetId: string; name: string; descript
        ON CONFLICT (id) DO NOTHING`,
       [args.sheetId, baseId, args.name, args.description ?? null],
     )
+    if (createsSheet) await assertFreshSheetCreated(query, args.sheetId, baseId)
 
     for (const field of fields) {
       // 种子是裸 SQL 写口，绕开了 POST/PATCH /fields 上的 `assertLinkFieldForeignSheetPresent`。把同一条
@@ -9236,7 +9277,7 @@ const runRecoveryPostCommitSideEffects = async (
     if (changedFieldIds.length > 0 && recordIds.length > 0) {
       // RWS Step 4 parity: hydrate the recovered source rows BEFORE formula recompute so a
       // formula-over-lookup sees the real lookup value (load rows → link values → applyLookupRollup →
-      // snapshot hydrated data → related recompute → recalculateFormulaFields(hydrated)).
+      // snapshot hydrated data → recalculateFormulaFields(hydrated) → related recompute).
       const recordRes = await query(
         'SELECT id, version, data FROM meta_records WHERE sheet_id = $1 AND id = ANY($2::text[])',
         [sheetId, recordIds],
@@ -9257,13 +9298,31 @@ const runRecoveryPostCommitSideEffects = async (
         hydratedDataByRecord = new Map(rows.map((row) => [row.id, { ...row.data }]))
       }
 
-      relatedRecords = await helpers.computeDependentLookupRollupRecords(query, sheetId, recordIds, changedFieldIds)
-
-      const formulaRecords = await helpers.recalculateFormulaFields(query, sheetId, fields, recordIds, changedFieldIds, hydratedDataByRecord)
-      for (const fr of formulaRecords) formulaByRecord.set(fr.recordId, fr.data)
+      // Best-effort recovery still refreshes direct links if source formula evaluation fails.
+      const changes = new Map(appliedReverts.map(row => [row.recordId, new Set(row.fieldIds)]))
+      let warned = false
+      const warnFormulaFailure = () => {
+        if (!warned) console.warn('[univer-meta] recovery post-commit formula recompute failed (non-fatal)')
+        warned = true
+      }
+      for (const batch of recoveryFormulaGroups(changes)) {
+        try {
+          const formulaRecords = await helpers.recalculateFormulaFields(
+            query, sheetId, fields, batch.recordIds, batch.fieldIds, hydratedDataByRecord, actorId, warnFormulaFailure,
+          )
+          for (const fr of formulaRecords) formulaByRecord.set(fr.recordId, fr.data)
+        } catch {
+          warnFormulaFailure()
+        }
+      }
+      relatedRecords = await helpers.computeDependentLookupRollupRecords(
+        query, sheetId, recordIds, changedFieldIds,
+        new Map([...changes].map(([id, changed]) => [id, { changed, materialized: new Set(Object.keys(formulaByRecord.get(id) ?? {})) }])),
+        warnFormulaFailure,
+      )
     }
-  } catch (err) {
-    console.warn('[univer-meta] recovery post-commit formula/related recompute failed (non-fatal):', err)
+  } catch {
+    console.warn('[univer-meta] recovery post-commit formula/related recompute failed (non-fatal)')
   }
 
   // Source-sheet realtime: true-delta patches + recomputed formula keys. The shared publisher strips
@@ -9393,10 +9452,19 @@ export function createRecoveryArchiveManualFinalization(transaction: RecoveryArc
 export function createRecoveryArchiveManualCommand(
   transaction: RecoveryArchivePreparedUploadInput['transaction'], runtime: RecoveryArchivePreviewRuntime,
   policy?: RecoveryArchiveManualAdmissionPolicy,
+  owned?: { pool: Pick<Pool, 'connect' | 'options'>; limits: RecoveryArchiveCaptureLimits },
 ) {
   return bindRecoveryArchiveManualCommand(transaction, bindRecoveryArchiveScopeAuthorization(
     (query, sheetId, authority) => hasFullTableReadAccess(undefined, query, sheetId, authority.access, authority.capabilities),
-  ), runtime, policy, (storageKey) => getAttachmentStorageService().readContentAddressed(storageKey))
+  ), runtime, policy, (storageKey) => getAttachmentStorageService().readContentAddressed(storageKey),
+  owned ? { ...owned, readContentAddressedBounded: (storageKey, maxBytes) => getAttachmentStorageService().readContentAddressedBounded(storageKey, maxBytes) } : undefined)
+}
+
+/** Internal operator command: canonical fresh full-read and management, no caller authority adapter. */
+export function createRecoveryArchiveOwnedCleanup(options: Parameters<typeof bindRecoveryArchiveOwnedCleanup>[0]) {
+  return bindRecoveryArchiveOwnedCleanup(options, bindRecoveryArchiveScopeAuthorization(
+    (query, sheetId, authority) => hasFullTableReadAccess(undefined, query, sheetId, authority.access, authority.capabilities),
+  ))
 }
 
 /** Production worker authorization uses the same conservative read policy as HTTP recovery. */
@@ -10216,9 +10284,11 @@ export interface UniverMetaRouterOptions {
   readonly recoveryArchiveAuditedReplayHorizonMs?: number
   readonly recoveryArchiveAsyncResumeHorizonMs?: number
   readonly recoveryArchiveManualPolicy?: RecoveryArchiveManualAdmissionPolicy
+  readonly recoveryArchiveManualCaptureLimits?: RecoveryArchiveCaptureLimits
 }
 
 export interface RecoveryArchiveRouterDatabaseRuntime {
+  readonly nativePool?: Pick<Pool, 'connect' | 'options'>
   readonly transaction: RecoveryArchiveRestoreJobTransaction
   readonly query: RecoveryArchiveRestoreJobQuery
   readonly transactionDepthProbe: RecoveryArchivePreviewRuntime['transactionDepth']
@@ -10229,6 +10299,23 @@ export function createManualRecordWriter(req: Request): RecordWriteService {
   const service = new RecordWriteService(pool, eventBus, createRecordWriteHelpers(req, pool))
   if (yjsInvalidator) service.setPostCommitHooks([createYjsInvalidationPostCommitHook(yjsInvalidator)])
   return service
+}
+
+// Keep the fresh-sheet JSON writer independently reviewable. Use the very same
+// transaction and recheck the winning row in the INSERT, including after a savepoint rollback.
+function insertFreshSheetDefaultView(
+  query: QueryFn, defaultViewId: string, sheetId: string, baseId: string, creationXid: string, xmin: string,
+) {
+  return query(
+    `INSERT INTO public.meta_views (id, sheet_id, name, type, filter_info, sort_info, group_info, hidden_field_ids, config)
+     SELECT $1, $2, $3, $4, $5::jsonb, $6::jsonb, $7::jsonb, $8::jsonb, $9::jsonb
+     FROM public.meta_sheets
+     WHERE id = $2 AND base_id = $10 AND deleted_at IS NULL AND recovery_writer_state IS NULL
+       AND pg_current_xact_id()::text = $11 AND xmin::text = $12
+     ON CONFLICT (id) DO NOTHING
+     RETURNING id`,
+    [defaultViewId, sheetId, '默认视图', 'grid', '{}', '{}', '{}', '[]', '{}', baseId, creationXid, xmin],
+  )
 }
 
 export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router {
@@ -15257,9 +15344,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
     if (!capabilities.canManageSheetAccess) return { ok: false, status: 403, code: 'FORBIDDEN' }
 
     const scopeResult = await query(
-      `SELECT sheet_row.base_id, base_row.workspace_id
+      `SELECT sheet_row.base_id, stock_prep_archive_scope.sheet_workspace(sheet_row.id) AS workspace_id
          FROM public.meta_sheets sheet_row
-         LEFT JOIN public.meta_bases base_row ON base_row.id = sheet_row.base_id
         WHERE sheet_row.id = $1 AND sheet_row.deleted_at IS NULL`,
       [sheetId],
     )
@@ -15305,9 +15391,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
             return false
           }
           const freshScope = await freshQuery(
-            `SELECT sheet_row.base_id, base_row.workspace_id
+            `SELECT sheet_row.base_id, stock_prep_archive_scope.sheet_workspace(sheet_row.id) AS workspace_id
                FROM public.meta_sheets sheet_row
-               LEFT JOIN public.meta_bases base_row ON base_row.id = sheet_row.base_id
               WHERE sheet_row.id = $1 AND sheet_row.deleted_at IS NULL`,
             [sheetId],
           )
@@ -15328,6 +15413,42 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
             fresh.access,
             fresh.capabilities,
           )
+        },
+      },
+    }
+  }
+
+  /** Enabling one sheet for archive recovery: platform administrator plus every right recovery itself needs. */
+  const resolveRecoveryArchiveSheetScopeContext = async (
+    req: Request,
+    sheetId: string,
+  ): Promise<RecoveryArchiveSheetScopeContextResolution> => {
+    const query = resolveRecoveryArchiveContextDatabase().query as TrustCheckpointQueryFn
+    const { access, capabilities } = await resolveRecoverySheetAuthority(req, query, sheetId)
+    if (!access.userId) return { ok: false, status: 401, code: 'UNAUTHENTICATED' }
+    if (!access.isAdminRole || !capabilities.canManageSheetAccess) return { ok: false, status: 403, code: 'FORBIDDEN' }
+    const sheetResult = await query(
+      `SELECT sheet_row.id
+         FROM public.meta_sheets sheet_row
+        WHERE sheet_row.id = $1 AND sheet_row.deleted_at IS NULL`,
+      [sheetId],
+    )
+    const sheet = sheetResult.rows[0]
+    if (!sheet) {
+      return { ok: false, status: 404, code: 'NOT_FOUND' }
+    }
+    const actorId = access.userId
+    return {
+      ok: true,
+      context: {
+        sheetId,
+        actorId,
+        ...(access.authenticatedTenantId ? { tenantId: access.authenticatedTenantId } : {}),
+        authorize: async (freshQuery) => {
+          const fresh = await resolveRecoverySheetAuthority(req, freshQuery, sheetId)
+          return fresh.access.userId === actorId && fresh.access.isAdminRole
+            && fresh.capabilities.canManageSheetAccess
+            && hasFullTableReadAccess(req, freshQuery, sheetId, fresh.access, fresh.capabilities)
         },
       },
     }
@@ -15723,9 +15844,22 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
   router.post('/sheets/:sheetId/reset-preview', (req: Request, res: Response) => handleExactAnchorPreview(req, res, 'reset'))
   router.post('/sheets/:sheetId/reset-execute', (req: Request, res: Response) => handleExactAnchorExecute(req, res, 'reset'))
 
+  registerRecoveryArchiveSheetScopeRoutes(router, {
+    resolveContext: resolveRecoveryArchiveSheetScopeContext,
+    service: {
+      read: (context) => readRecoveryArchiveSheetScope(
+        resolveRecoveryArchiveContextDatabase().query as unknown as QueryFn, context),
+      enable: (context) => resolveRecoveryArchiveContextDatabase().transaction((query) => (
+        enableRecoveryArchiveSheetScope(query as unknown as QueryFn, context)
+      )),
+    },
+  })
+
   const manualCapture = options.recoveryArchiveRuntime
     ? createRecoveryArchiveManualCommand(recoveryArchiveRestoreTransaction, options.recoveryArchiveRuntime,
-        options.recoveryArchiveManualPolicy)
+        options.recoveryArchiveManualPolicy,
+        options.recoveryArchiveDatabaseRuntime?.nativePool && options.recoveryArchiveManualCaptureLimits
+          ? { pool: options.recoveryArchiveDatabaseRuntime.nativePool, limits: options.recoveryArchiveManualCaptureLimits } : undefined)
     : undefined
   registerRecoveryArchiveRestoreOwnerRoutes(router, {
     resolveContext: resolveRecoveryArchiveRestoreOwnerContext,
@@ -16342,7 +16476,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         // Exact-anchor recovery binds its plan to the complete field schema. Join the canonical
         // sheet fence before reading or changing that schema so a create cannot commit between
         // the recovery transaction's schema hash and its final writes. Flag-off remains a no-op.
-        await fenceWriterEntry(query, sheetId)
+        await fenceWriterEntry(query, sheetId, { serializable: Boolean(plan) })
         // AOI-16: under enforcement, a caller-chosen id reads the sheet's config history
         // (assertAttendanceMirrorChosenFieldIdAllowed), before the first write below.
         if (!plan) await assertAttendanceMirrorChosenFieldIdAllowed(query as unknown as AttendanceMirrorSourceQueryFn, sheetId, parsed.data.id)
@@ -19018,10 +19152,41 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           }
         }
 
-        // D-H1: sheet provisioning writes meta_sheets + default meta_views (and may seed records).
-        // Fence-before-check on the new sheet id before the link-target lock and source INSERTs.
-        // Flag-off ⇒ no-op / byte-identical.
-        await fenceWriterEntry(query, sheetId)
+        // A new sheet has no authority row for the ordinary writer admission.
+        // Bind this transaction to the row it actually inserts before creating a view.
+        const freshCreation = process.env.MULTITABLE_ENABLE_WRITER_FENCE === 'true'
+          && process.env.MULTITABLE_RECOVERY_ARCHIVE_ENABLED === 'true'
+        let creationXid: string | undefined
+        if (freshCreation) {
+          await acquireCanonicalSheetFence(query, sheetId)
+          let existingRows: unknown[] = []
+          try {
+            const isolation = await query('SHOW transaction_isolation')
+            if (isolation.rows.length !== 1 ||
+                (isolation.rows[0] as { transaction_isolation?: unknown }).transaction_isolation !== 'read committed') {
+              throw new SheetWriterBlockedError(sheetId, null)
+            }
+            await assertInTransaction({ query: async (sql, params) => {
+              const result = await query(sql, params)
+              const rows = result.rows as Record<string, unknown>[]
+              creationXid = rows[0]?.xid as string | undefined
+              return { rows, rowCount: result.rowCount ?? null }
+            } }, 'sheet_creation')
+            const found = await query('SELECT recovery_writer_state FROM public.meta_sheets WHERE id = $1', [sheetId])
+            if (found.rows.length > 1) throw new SheetWriterBlockedError(sheetId, null)
+            existingRows = found.rows
+          } catch {
+            throw new SheetWriterBlockedError(sheetId, null)
+          }
+          if (!creationXid) throw new SheetWriterBlockedError(sheetId, null)
+          if (existingRows.length !== 0) {
+            const existing = existingRows[0] as { recovery_writer_state?: unknown } | null | undefined
+            if (existing?.recovery_writer_state === null) throw new ConflictError(`Sheet already exists: ${sheetId}`)
+            throw new SheetWriterBlockedError(sheetId, null)
+          }
+        } else {
+          await fenceWriterEntry(query, sheetId)
+        }
 
         // ②a §2a.4-c TOCTOU close: reject if creating this sheet (with this resolved baseId) would
         // retroactively make an EXISTING link field cross-base (a link previously pointed at this
@@ -19036,14 +19201,28 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           throw new CrossBaseLinkError(retroactiveCrossBase)
         }
 
-        const insert = await query(
-          `INSERT INTO meta_sheets (id, base_id, name, description)
-           VALUES ($1, $2, $3, $4)
-           ON CONFLICT (id) DO NOTHING`,
-          [sheetId, baseId, name, description],
-        )
+        const insert = freshCreation
+          ? await query(
+            `INSERT INTO public.meta_sheets (id, base_id, name, description)
+             SELECT $1, $2, $3, $4 WHERE pg_current_xact_id()::text = $5
+             ON CONFLICT (id) DO NOTHING
+             RETURNING id, base_id, xmin::text AS xmin, recovery_writer_state`,
+            [sheetId, baseId, name, description, creationXid],
+          )
+          : await query(
+            `INSERT INTO meta_sheets (id, base_id, name, description)
+             VALUES ($1, $2, $3, $4)
+             ON CONFLICT (id) DO NOTHING`,
+            [sheetId, baseId, name, description],
+          )
         if ((insert as any).rowCount === 0) {
           throw new ConflictError(`Sheet already exists: ${sheetId}`)
+        }
+        const created = insert.rows[0] as { id?: unknown; base_id?: unknown; xmin?: unknown; recovery_writer_state?: unknown } | undefined
+        if (freshCreation && (insert.rowCount !== 1 || created?.id !== sheetId ||
+            created.base_id !== baseId || typeof created.xmin !== 'string' || !created.xmin ||
+            created.recovery_writer_state !== null)) {
+          throw new SheetWriterBlockedError(sheetId, null)
         }
 
         // Every sheet needs at least one view to be openable. A plain
@@ -19052,13 +19231,19 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         // GET /views — does not lazily create a default view (#1670). Seed the
         // same default Grid view the /views fallback would create.
         const defaultViewId = buildId('view')
-        const defaultViewInsert = await query(
-          `INSERT INTO meta_views (id, sheet_id, name, type, filter_info, sort_info, group_info, hidden_field_ids, config)
-           VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7::jsonb, $8::jsonb, $9::jsonb)
-           ON CONFLICT (id) DO NOTHING
-           RETURNING id`,
-          [defaultViewId, sheetId, '默认视图', 'grid', '{}', '{}', '{}', '[]', '{}'],
-        )
+        const defaultViewInsert = freshCreation
+          ? await insertFreshSheetDefaultView(query, defaultViewId, sheetId, baseId, creationXid!, created!.xmin as string)
+          : await query(
+            `INSERT INTO meta_views (id, sheet_id, name, type, filter_info, sort_info, group_info, hidden_field_ids, config)
+             VALUES ($1, $2, $3, $4, $5::jsonb, $6::jsonb, $7::jsonb, $8::jsonb, $9::jsonb)
+             ON CONFLICT (id) DO NOTHING
+             RETURNING id`,
+            [defaultViewId, sheetId, '默认视图', 'grid', '{}', '{}', '{}', '[]', '{}'],
+          )
+        if (freshCreation && (defaultViewInsert.rowCount !== 1 ||
+            (defaultViewInsert.rows[0] as { id?: unknown } | undefined)?.id !== defaultViewId)) {
+          throw new SheetWriterBlockedError(sheetId, null)
+        }
         if (((defaultViewInsert as any).rows ?? []).length > 0) {
           await recordConfigRevision(query, {
             sheetId,
@@ -21904,7 +22089,10 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           req, query, sourceSheetId, sourceId, changed, fields, fieldRows, skipped, patchContext.readableEchoFieldIds, access, capabilities,
         ).catch(() => null)
         const related = await computeDependentLookupRollupRecords(
-          req, query, sourceSheetId, [sourceId], changed, undefined, { patchSkips: skipped, materializedFieldIds: source?.materializedFieldIds },
+          req, query, sourceSheetId, [sourceId], changed, undefined, {
+            patchSkips: skipped,
+            sourceChanges: source ? new Map([[sourceId, { changed: new Set(changed), materialized: source.materializedFieldIds }]]) : undefined,
+          },
         ).catch(() => null)
         if (!source || !related) console.error('[record-service] Formula recalculation failed')
         return {
@@ -22833,7 +23021,15 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
 
           const storage = getAttachmentStorageService()
           const { row: attachmentRow } = await storeAttachmentShared({
-            query: pool.query.bind(pool),
+            query: bindAttachmentMetadataAdmission({
+              query: pool.query.bind(pool),
+              transaction: (work) => pool.transaction(work),
+              request: req,
+              sheetId,
+              recordId,
+              fieldId,
+              mapFieldType,
+            }),
             storage,
             sheetId,
             recordId,
@@ -22849,6 +23045,9 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
             },
           })
         } catch (err) {
+          if (err instanceof AttachmentMetadataAdmissionError) {
+            return res.status(err.status).json({ ok: false, error: err.error })
+          }
           if (err instanceof ValidationError) {
             return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: err.message } })
           }
@@ -23221,6 +23420,12 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
     } catch (err) {
       // D-1c slice ⑤: maps the transaction's zero-row RETURNING fail-closed NotFoundError to 404,
       // mirroring the /views/:viewId/submit route's identical NotFoundError -> 404 handling (:14748-14750).
+      if (
+        process.env.MULTITABLE_RECOVERY_ARCHIVE_ENABLED === 'true'
+        && process.env.MULTITABLE_ENABLE_WRITER_FENCE === 'true'
+        && err instanceof SheetWriterBlockedError
+        && sendWriterFenceConflict(res, err)
+      ) return
       if (err instanceof NotFoundError) {
         return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: err.message } })
       }

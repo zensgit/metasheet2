@@ -14,7 +14,7 @@ export async function matchesRecoveryArchiveLiveScope(query: QueryFn, identity: 
   if ([identity.workspaceId, identity.baseId, identity.sheetId, identity.actorId]
     .some((value) => typeof value !== 'string' || !value || value !== value.trim())) return false
   const result = await query(
-    `SELECT sheet_row.base_id, base_row.workspace_id
+    `SELECT sheet_row.base_id, stock_prep_archive_scope.sheet_workspace(sheet_row.id) AS workspace_id
        FROM public.meta_sheets sheet_row
        JOIN public.meta_bases base_row ON base_row.id = sheet_row.base_id
       WHERE sheet_row.id = $1 AND sheet_row.deleted_at IS NULL AND base_row.deleted_at IS NULL`,

@@ -73,6 +73,24 @@ describe('shared recovery true-delta authorization', () => {
     expect(await createRecoveryPlanAuthorization('source', async () => authority(), async () => true)(query, ctx)).toBe(type === 'string')
   })
 
+  test.each([
+    ['a pull-owned pack column on a project sheet', { ownership: 'plm_system', preserveOnRefresh: false, extension: true }, true, false],
+    ['a pull-owned pack column stored as text', JSON.stringify({ ownership: 'plm_system', extension: true }), true, false],
+    ['a pinned pack column', { ownership: 'plm_system', preserveOnRefresh: true, extension: true }, true, true],
+    ['a manual pack column', { ownership: 'human_preserved', preserveOnRefresh: true, extension: true }, true, true],
+    ['the same pack column on a sheet without locked columns', { ownership: 'plm_system', preserveOnRefresh: false, extension: true }, false, true],
+  ])('restoring %s', async (_label, stockPreparation, locked, allowed) => {
+    const query: QueryFn = async (sql) => ({ rows: sql.includes('FROM meta_fields')
+      ? [
+          { id: 'qty', name: 'Quantity', type: 'number', property: locked ? { humanWriteLock: 'plm_system' } : {} },
+          { id: 'ext_spec', name: 'Spec', type: 'string', property: { stockPreparation } },
+        ]
+      : sql.includes('SELECT id, created_by') ? [{ id: 'record', created_by: 'actor' }] : [] })
+    const ctx = context()
+    ctx.revertWrites = [{ recordId: 'record', liveVersion: 1, changedFieldIds: ['ext_spec'], patch: { ext_spec: 'old' }, projectedData: { ext_spec: 'old' }, linkUpdates: [] }]
+    expect(await createRecoveryPlanAuthorization('source', async () => authority(), async () => true)(query, ctx)).toBe(allowed)
+  })
+
   // R-66 ① (owner 2026-10-28「管理员也不能删 PLM 行」): an exact-anchor reset whose delete set holds a PLM row of a
   // stock-preparation template sheet is refused as a whole (uniform forbidden), for an ADMIN authority too.
   describe('R-66: PLM rows in a reset delete set', () => {

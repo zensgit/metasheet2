@@ -2100,7 +2100,7 @@ async function decide(
       // cannot produce a receipt. A transport failure or ambiguous reply can.
       const refused = error instanceof StockPreparationConfirmApiError && error.partial === false
         && ((error.status === 409 && ['STOCK_PREP_CHANGE_PLAN_STALE', 'STOCK_PREP_CHANGE_PLAN_NOT_ALLOWED',
-          'STOCK_PREP_REFRESH_DECISION_STALE', STOCK_PREP_PROJECT_WRITE_LOCKED_CODE].includes(error.code))
+          'STOCK_PREP_REFRESH_DECISION_STALE', STOCK_PREP_PROJECT_WRITE_LOCKED_CODE, 'RECOVERY_IN_PROGRESS'].includes(error.code))
           || (error.status === 400 && error.code === 'STOCK_PREP_REFRESH_DECISION_REQUEST_INVALID'))
       if (!refused && pendingCheck) props.retainReductionCheck?.(pendingCheck)
       resetDispatch()
@@ -2116,7 +2116,9 @@ async function decide(
       resetDispatch()
       const dispatchRefusal = error instanceof StockPreparationConfirmApiError ? error : null
       if (dispatchRefusal?.status === 409) {
-        if (dispatchRefusal.code === STOCK_PREP_PROJECT_WRITE_LOCKED_CODE) dispatchError.value = 'busy'
+        if (dispatchRefusal.code === 'RECOVERY_IN_PROGRESS') {
+          dispatchError.value = dispatchRefusal.partial === false ? 'busy' : 'unverified'
+        } else if (dispatchRefusal.code === STOCK_PREP_PROJECT_WRITE_LOCKED_CODE) dispatchError.value = 'busy'
         else dispatchError.value = dispatchRefusal.reason === 'dependent_holds' ? 'linked' : 'stale'
       } else {
         dispatchError.value = dispatchRefusal?.status === 404 || dispatchRefusal?.status === 501 ? 'unavailable' : 'unverified'

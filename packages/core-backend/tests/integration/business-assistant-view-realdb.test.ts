@@ -199,8 +199,23 @@ describe.skipIf(!process.env.DATABASE_URL)('business assistant view, policy and 
     expect((await create(manager, { ...payload, property: { arbitrary: true } })).status).toBe(400)
     expect((await create(manager, { ...payload, assistantSummary: { ...assistantSummary, sourceFieldIds: [replyField] } })).status).toBe(403)
     expect((await create(manager, { ...payload, assistantSummary: { ...assistantSummary, viewId: 'missing' } })).status).toBe(403)
-    const first = await create(manager, payload)
-    expect(first.status, JSON.stringify(first.body)).toBe(201)
+    // The archive flags must not refuse this SERIALIZABLE route on a live, unblocked sheet.
+    vi.stubEnv('MULTITABLE_RECOVERY_ARCHIVE_ENABLED', 'true')
+    vi.stubEnv('MULTITABLE_ENABLE_WRITER_FENCE', 'true')
+    let first
+    try {
+      await q("UPDATE meta_sheets SET recovery_writer_state='applying' WHERE id=$1", [sheetId])
+      const blocked = await create(manager, payload)
+      expect([blocked.status, blocked.body.error?.code]).toEqual([409, 'RECOVERY_IN_PROGRESS'])
+      await q('UPDATE meta_sheets SET recovery_writer_state=NULL WHERE id=$1', [sheetId])
+      first = await create(manager, payload)
+      expect(first.status, JSON.stringify(first.body)).toBe(201)
+      expect((await create(manager, payload)).body).toEqual(first.body)
+    } finally {
+      await q('UPDATE meta_sheets SET recovery_writer_state=NULL WHERE id=$1', [sheetId])
+      vi.stubEnv('MULTITABLE_RECOVERY_ARCHIVE_ENABLED', undefined)
+      vi.stubEnv('MULTITABLE_ENABLE_WRITER_FENCE', undefined)
+    }
     const id = first.body.data.fieldId
     try {
       expect((await create(manager, payload)).body).toEqual(first.body)

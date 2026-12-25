@@ -52,6 +52,9 @@ import { createRecord as pluginCreateRecord } from '../../src/multitable/records
 import { backfillAutoNumberField } from '../../src/multitable/auto-number-service'
 import {
   SheetWriterBlockedError,
+  admitSheetWriterOrCreation,
+  assertFreshSheetCreated,
+  assertNoActiveWriterBlock,
   canonicalSheetFenceKey,
   __resetRecoveryWriterStateColumnProbe,
   type WriterBlockState,
@@ -597,6 +600,83 @@ describeIfDatabase('W0-1 L4cov — univer-meta/records/auto-number writer fence 
   // the SAME fence key, so A parks behind B (proven via pg_blocking_pids — never a timer), then once A proceeds
   // it OBSERVES B's committed block (its flag-gated fence-before-check) and throws. throw-if-never-parked keeps
   // it non-vacuous; removing the block-check (or the durable block) makes A miss B's block ⇒ this reds.
+  describe('archive and writer-fence flags both on: first creation of server-owned sheets', () => {
+    const ARCHIVE_FLAG = 'MULTITABLE_RECOVERY_ARCHIVE_ENABLED'
+    let priorArchive: string | undefined
+    beforeEach(() => {
+      priorArchive = process.env[ARCHIVE_FLAG]
+      process.env[ARCHIVE_FLAG] = 'true'
+      process.env[FLAG] = 'true'
+      actor = { ...MEMBER, roles: ['admin'] }
+    })
+    afterEach(() => {
+      if (priorArchive === undefined) delete process.env[ARCHIVE_FLAG]
+      else process.env[ARCHIVE_FLAG] = priorArchive
+    })
+
+    test('S1 the People directory is created once and a block on it is still honoured', async () => {
+      const prepare = () => request(app).post('/api/multitable/person-fields/prepare').send({ sheetId: SHEET })
+      const people = async () => (await q(
+        "SELECT id, recovery_writer_state FROM meta_sheets WHERE base_id = $1 AND system_kind = 'people_directory'", [BASE])).rows as { id: string }[]
+      expect(await people()).toEqual([])
+      try {
+        const first = await prepare()
+        expect(first.status, JSON.stringify(first.body)).toBe(200)
+        const created = await people()
+        expect(created).toEqual([{ id: expect.any(String), recovery_writer_state: null }])
+        await q("UPDATE meta_sheets SET recovery_writer_state = 'applying' WHERE id = $1", [created[0].id])
+        const blocked = await prepare()
+        expect(blocked.status).toBe(409)
+        expect(blocked.body.error.code).toBe('RECOVERY_IN_PROGRESS')
+        expect(await people()).toHaveLength(1)
+      } finally {
+        for (const { id } of await people()) {
+          await q('DELETE FROM meta_records WHERE sheet_id = $1', [id])
+          await q('DELETE FROM meta_fields WHERE sheet_id = $1', [id])
+          await q('DELETE FROM meta_sheets WHERE id = $1', [id])
+        }
+      }
+    })
+
+    test('S2 a seeded view creates its absent sheet', async () => {
+      const id = `sheet_l4cov_seed_${TS}`
+      try {
+        const res = await request(app).get('/api/multitable/view').query({ sheetId: id, seed: 'true' })
+        expect(res.status, JSON.stringify(res.body)).toBe(200)
+        expect((await q('SELECT count(*)::int AS n FROM meta_records WHERE sheet_id = $1', [id])).rows).toEqual([{ n: 5 }])
+      } finally {
+        for (const table of ['meta_records', 'meta_views', 'meta_fields']) await q(`DELETE FROM ${table} WHERE sheet_id = $1`, [id])
+        await q('DELETE FROM meta_sheets WHERE id = $1', [id])
+      }
+    })
+
+    test('S3 an ordinary writer still refuses an absent sheet, and a row from another transaction is not adopted', async () => {
+      const id = `sheet_l4cov_race_${TS}`
+      try {
+        await poolManager.get().transaction(async ({ query }) => {
+          await expect(assertNoActiveWriterBlock(query, id)).rejects.toBeInstanceOf(SheetWriterBlockedError)
+          expect(await admitSheetWriterOrCreation(query, id)).toBe(true)
+          await q('INSERT INTO meta_sheets (id, base_id, name) VALUES ($1,$2,$3)', [id, BASE, 'racer'])
+          await expect(assertFreshSheetCreated(query, id, BASE)).rejects.toBeInstanceOf(SheetWriterBlockedError)
+        })
+      } finally { await q('DELETE FROM meta_sheets WHERE id = $1', [id]) }
+    })
+
+    test('S4 a SERIALIZABLE writer never reads a stale empty block', async () => {
+      const attempt = (block: boolean) => poolManager.get().transaction(async ({ query }) => {
+        await query('SET TRANSACTION ISOLATION LEVEL SERIALIZABLE')
+        await query('SELECT 1 FROM meta_sheets WHERE id = $1', [SHEET])
+        if (block) await setBlock('applying')
+        await assertNoActiveWriterBlock(query, SHEET, { serializable: true })
+      })
+      await setBlock(null)
+      await expect(attempt(false)).resolves.toBeUndefined()
+      await expect(attempt(true)).rejects.toMatchObject({ code: '40001' })
+      await expect(attempt(false)).rejects.toMatchObject({ code: 'SHEET_WRITER_BLOCKED', state: 'applying' })
+      await setBlock(null)
+    })
+  })
+
   test('R1 [plugin-create] fence serialises the writer against a recovery claim; A observes B\'s durable block', async () => {
     process.env[FLAG] = 'true'
     await setBlock(null)

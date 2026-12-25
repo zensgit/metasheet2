@@ -1,0 +1,374 @@
+[
+  {
+    "key": "db/migrations/zzzz20260321124000_add_meta_view_config.ts#up#mutation#KYSELY updateTable#0c62a8fbb93f771b7d507501ea55c222071c0feb147ddc7aa90e255f057840a9",
+    "count": 1,
+    "disposition": "migration",
+    "reason": "Kysely updateTable meta_views backfills newly added config in historical migration up; offline/schema migration disposition, not live writer admission."
+  },
+  {
+    "key": "gateway/APIGateway.ts#<module>#caller#index.ts#setupMiddleware#afd5f8f5442c66bf1694426d5660e30e6aecd8e1a19872b0f6d146057f7a5e0a",
+    "count": 1,
+    "disposition": "ambiguous",
+    "reason": "APIGateway calls its own setupMiddleware. The name matches the application method but does not establish a view write."
+  },
+  {
+    "key": "index.ts#<module>#caller#index.ts#setupMiddleware#afd5f8f5442c66bf1694426d5660e30e6aecd8e1a19872b0f6d146057f7a5e0a",
+    "count": 1,
+    "disposition": "inherited-admission",
+    "reason": "Application startup mounts the multitable routers. The shared-view commit path owns its transaction and fence."
+  },
+  {
+    "key": "index.ts#ensureObjectDefaultView#caller#multitable/provisioning.ts#ensureObjectDefaultView#53d8b2bf288a186c4c2f64197182d25be27d1a57440b0d9481cee1debff68b61",
+    "count": 1,
+    "disposition": "inherited-admission",
+    "reason": "Host ensureObjectDefaultView wraps the provisioning helper in a transaction with txQuery; createView performs admission on that query."
+  },
+  {
+    "key": "index.ts#ensureView#caller#multitable/provisioning.ts#ensureView#797de04e3b13585b9f463dbb75425a8447369ff2268d2d31c0e9b592b7f48ef0",
+    "count": 1,
+    "disposition": "inherited-admission",
+    "reason": "Host ensureView wraps imported ensureMultitableView in a transaction with txQuery; ensureView performs admission."
+  },
+  {
+    "key": "index.ts#promoteObjectViewToFirst#caller#multitable/view-landing.ts#promoteObjectViewToFirst#04d144a3203ccdaef77adad80f040478387b1e8bfb07df461031e6ebd06d850c",
+    "count": 1,
+    "disposition": "inherited-admission",
+    "reason": "The platform wrapper passes txQuery to promoteObjectViewToFirst, which fences the resolved sheet before reordering."
+  },
+  {
+    "key": "index.ts#setupMiddleware#caller#callback:routes/univer-meta.ts#univerMetaRouter#039a442c545e7983a66dda16d1870759ee4481a9401afe6df0ed07b2bdcc1a4a",
+    "count": 1,
+    "disposition": "inherited-admission",
+    "reason": "The primary multitable mount supplies a router with optional archive settings. The commit handler delegates to the fenced writer."
+  },
+  {
+    "key": "index.ts#setupMiddleware#caller#callback:routes/univer-meta.ts#univerMetaRouter#cc674fc3387d51fd8344f6a8d1570c57a4d6a742f5ffd364a894ec041dc6ea1e",
+    "count": 1,
+    "disposition": "inherited-admission",
+    "reason": "The non-production alias mounts the same router. The shared-view commit handler still delegates to the fenced writer."
+  },
+  {
+    "key": "index.ts#setupMiddleware#caller#routes/univer-meta.ts#univerMetaRouter#8572a0f77770052b93f35b6064a05c2263b21a778a56eea519408c51728ae972",
+    "count": 2,
+    "disposition": "inherited-admission",
+    "reason": "Both mounts construct the router with recovery options. Admission remains in the shared-view transaction."
+  },
+  {
+    "key": "index.ts#setupMiddleware#caller#routes/univer-meta.ts#univerMetaRouter#875d6bd3b2e203cc7b97a0b03749908affb838855bd58edd1b6965564aadb78f",
+    "count": 2,
+    "disposition": "inherited-admission",
+    "reason": "Both mounts also have a default router branch. Admission remains in the shared-view transaction."
+  },
+  {
+    "key": "multitable/automation-durable-dispatch-loop.ts#processClaimedRow#caller#routes/business-assistant-shared-view.ts#handle#68377443dceee1bb30b81247c679f76327acea61073a6d48bc6d6f14662304e0",
+    "count": 1,
+    "disposition": "ambiguous",
+    "reason": "The automation adapter has a method named handle. Its receiver does not identify the shared-view HTTP handler."
+  },
+  {
+    "key": "multitable/business-assistant-empty-table.ts#commitEmptyTable#caller#multitable/business-assistant-empty-table.ts#createStructure#bac15f2d6b055ea21dc8e92d0fc6e039237f5cf18b7a8a65b78c8d3addd2af9c",
+    "count": 1,
+    "disposition": "new-sheet",
+    "reason": "Empty-table commit invokes createStructure in the draft transaction for a new sheet."
+  },
+  {
+    "key": "multitable/business-assistant-empty-table.ts#createStructure#caller#multitable/provisioning.ts#createAssistantSheet#c2c21ff20e43a089362470ec1832cae42d42b709acc5c881baee67264ded5a71",
+    "count": 1,
+    "disposition": "new-sheet",
+    "reason": "createStructure delegates the generated sheet id and its link, field and history callbacks to createAssistantSheet in the same transaction."
+  },
+  {
+    "key": "multitable/business-assistant-follow-up.ts#commitFollowUp#caller#multitable/business-assistant-empty-table.ts#createStructure#f9cc43fa7cec1b81cc4cd21df3aee2699011b0c27fb0b2fa396824c1bbc5d83a",
+    "count": 1,
+    "disposition": "new-sheet",
+    "reason": "Follow-up commit uses the same fresh-sheet createStructure path in its draft transaction."
+  },
+  {
+    "key": "multitable/business-assistant-shared-view.ts#commitSharedView#caller#multitable/provisioning.ts#createView#f1170331282b4f355581dba5176fdef16db76fe832d6cf3a8abdcec6abeafa2d",
+    "count": 1,
+    "disposition": "direct-admission",
+    "reason": "commitSharedView fences the resolved sheet and locks the source view before calling createView on the same query."
+  },
+  {
+    "key": "multitable/config-restore.ts#applyConfigRevert#mutation#UPDATE#672edd874b92fff2b77617d642d41ef6edcb47cbb0d96eb0cea4f95dd09370e3",
+    "count": 1,
+    "disposition": "inherited-admission",
+    "reason": "Finite view arm of applyConfigRevert; no fence in this helper. Both exact generic-config and derived-revert caller sites are separately inventoried in univer-meta."
+  },
+  {
+    "key": "multitable/copy-sheet-service.ts#copyInsideTransaction#mutation#INSERT INTO#ee3a4c1e75b52c1a31aceb4e2f9fc9bc7aafe9f6440f613f64fae8e5e19e20ed",
+    "count": 1,
+    "disposition": "new-sheet",
+    "reason": "copyInsideTransaction inserts views for the newly inserted destination sheet after source/participating-sheet fencing and source recheck; not an existing-sheet writer-block exemption."
+  },
+  {
+    "key": "multitable/copy-sheet-service.ts#executeCopySheet#caller#callback:multitable/copy-sheet-service.ts#install#75d12b7399c234c8277656a85169524ffd2700477cc5542679e964b810fb1bd5",
+    "count": 1,
+    "disposition": "new-sheet",
+    "reason": "Exact dedupe install callback handoff inside executeCopySheet transaction; syntactic callback identity is not a general callback verifier."
+  },
+  {
+    "key": "multitable/copy-sheet-service.ts#install#caller#multitable/copy-sheet-service.ts#copyInsideTransaction#c8770fbc775323b3880d03b50dd7921af39c0f324a3a041073e7d83e0327b33f",
+    "count": 1,
+    "disposition": "new-sheet",
+    "reason": "Exact install callback invokes copyInsideTransaction on the transaction query; callback handoff and public execute caller are separate sites."
+  },
+  {
+    "key": "multitable/plugin-scope.ts#ensureObjectDefaultView#caller#multitable/provisioning.ts#ensureObjectDefaultView#ac397143cac7a7123978aac22f18f285e79680e15e305e9c39e75ef38fc8fb19",
+    "count": 1,
+    "disposition": "ambiguous",
+    "reason": "Property-call candidate forwards the captured projectId/objectId with copied remaining values after namespace, overview-structure and object-scope checks. Same-name receiver identity is syntactic; host implementation is separately inventoried, not inferred as runtime proof."
+  },
+  {
+    "key": "multitable/plugin-scope.ts#ensureView#caller#multitable/provisioning.ts#ensureView#1b3d1f5be0b67f85109bcb5ddbd746bbccbac0a5e5ecabbe755bfdf592caa526",
+    "count": 1,
+    "disposition": "ambiguous",
+    "reason": "Property-call candidate forwards captured projectId/sheetId/descriptor after namespace, overview-marker, sheet-scope and unmarked-overview checks; systemKind is not forwarded. Receiver identity is not type-proven; host implementation is separately inventoried."
+  },
+  {
+    "key": "multitable/provisioning.ts#createAssistantSheet#caller#multitable/provisioning.ts#createView#f37357974d8df34c00e9f01d37ab05b5d45081a4cd70a44cecc24f220a11803e",
+    "count": 1,
+    "disposition": "inherited-admission",
+    "reason": "The legacy assistant path uses createView on the same query and newly inserted sheet after createSheet succeeds."
+  },
+  {
+    "key": "multitable/provisioning.ts#createAssistantSheet#caller#multitable/provisioning.ts#insertViewRow#238b58e9068b4512fcef2e6e59ad4c311efc4072e8993d154e9ef6da83e8b87e",
+    "count": 1,
+    "disposition": "new-sheet",
+    "reason": "The assistant passes a private binding from the successful sheet INSERT to the conditional initial view INSERT."
+  },
+  {
+    "key": "multitable/provisioning.ts#createView#caller#multitable/provisioning.ts#insertViewRow#6e9e074d3dbf334114ac5e142ecf7aee3ede6b5f1fedc195129fecfa242bc240",
+    "count": 1,
+    "disposition": "direct-admission",
+    "reason": "createView fences input.query and input.sheetId before delegating the same input without an initial binding."
+  },
+  {
+    "key": "multitable/provisioning.ts#ensureObjectDefaultView#caller#multitable/provisioning.ts#createView#1fb482d4f945dcd6a42523ae92ab3fe7e6fa9ddafcf21a082bcb931008d03646",
+    "count": 1,
+    "disposition": "inherited-admission",
+    "reason": "ensureObjectDefaultView passes its supplied query and resolved sheet id to createView, whose entry performs writer-block admission."
+  },
+  {
+    "key": "multitable/provisioning.ts#ensureView#mutation#INSERT INTO#6112f74699bfda94bc1254d483ef359f941f858d91d08faef26a7562de87152c",
+    "count": 1,
+    "disposition": "direct-admission",
+    "reason": "ensureView calls fenceWriterEntry(input.query,input.sheetId) immediately before this INSERT/ON CONFLICT UPDATE; plugin/host callers are separately listed."
+  },
+  {
+    "key": "multitable/provisioning.ts#insertViewRow#mutation#INSERT INTO#3949a8e412ee8f172eaef7e4bef9e8595e305d2c50ecd7ffcacdba77775e0f89",
+    "count": 1,
+    "disposition": "new-sheet",
+    "reason": "Initial view INSERT checks the creating transaction and row xmin, matching base and sheet, active row and NULL block in one statement."
+  },
+  {
+    "key": "multitable/provisioning.ts#insertViewRow#mutation#INSERT INTO#b0959963f8f304ee65da13eb7857a15cd9abc0d8e63e7e6a68cf1f62d1635f95",
+    "count": 1,
+    "disposition": "inherited-admission",
+    "reason": "The private ordinary INSERT is reached through createView only after its writer entry check."
+  },
+  {
+    "key": "multitable/template-library.ts#installMultitableTemplate#caller#multitable/provisioning.ts#createView#a1aa343bee3617999eb0cba4a9651703f0f8f166d2de46097708f73ea6fea6f0",
+    "count": 1,
+    "disposition": "new-sheet",
+    "reason": "Template installation creates a fresh sheet then invokes createView with the install query; createView also admits its supplied sheet."
+  },
+  {
+    "key": "multitable/view-landing.ts#promoteObjectViewToFirst#mutation#UPDATE#91fd5d1492764a0500c359fd2a5f155cfa8f7304167c71c4af16a983be7874e9",
+    "count": 1,
+    "disposition": "direct-admission",
+    "reason": "promoteObjectViewToFirst fences the resolved sheet and locks its view rows on input.query before updating their order."
+  },
+  {
+    "key": "routes/business-assistant-empty-table.ts#businessAssistantEmptyTableRouter#caller#multitable/business-assistant-empty-table.ts#commitEmptyTable#cdd654526aeff5b6999b8051d95d198c947c327987ba3c09621e41316adfa4fd",
+    "count": 1,
+    "disposition": "new-sheet",
+    "reason": "The empty-table commit route supplies its transaction query to commitEmptyTable."
+  },
+  {
+    "key": "routes/business-assistant-follow-up.ts#businessAssistantFollowUpRouter#caller#multitable/business-assistant-follow-up.ts#commitFollowUp#71a165faeaaf99fb3b8293f4db65ee39198f00a18d7824918d4c52aaedafaf7c",
+    "count": 1,
+    "disposition": "new-sheet",
+    "reason": "The follow-up commit route supplies its transaction query to commitFollowUp."
+  },
+  {
+    "key": "routes/business-assistant-shared-view.ts#businessAssistantSharedViewRouter#caller#callback:routes/business-assistant-shared-view.ts#handle#8de9753e087259eebd05443af7b2cd60e12f6cf7f8315a80cb7e31519ba2622d",
+    "count": 1,
+    "disposition": "inherited-admission",
+    "reason": "The draft preview registers the shared handler. The commit branch alone delegates to commitSharedView."
+  },
+  {
+    "key": "routes/business-assistant-shared-view.ts#businessAssistantSharedViewRouter#caller#callback:routes/business-assistant-shared-view.ts#handle#91fb0fea37bff5d03daa6e6919adcb8d4eeb2a0c839c95f8ae69b0089c6499ea",
+    "count": 1,
+    "disposition": "inherited-admission",
+    "reason": "The commit route registers the shared handler which delegates admission to commitSharedView."
+  },
+  {
+    "key": "routes/business-assistant-shared-view.ts#handle#caller#multitable/business-assistant-shared-view.ts#commitSharedView#7bd7922bd7175314ae4bef3601150107908399b4f467e2e5e34fdc0873927de0",
+    "count": 1,
+    "disposition": "inherited-admission",
+    "reason": "The shared handler supplies its transaction query to commitSharedView for the commit branch."
+  },
+  {
+    "key": "routes/elearning-assignment-results.ts#createElearningAssignmentResultsRouter#caller#services/elearning-assignment-results-snapshot.ts#saveResultSnapshot#cf7df23c5bca3f53008144012335bf32a27d2c12a8429fa97ef23e6583042426",
+    "count": 1,
+    "disposition": "inherited-admission",
+    "reason": "Assignment results route invokes saveResultSnapshot on the route transaction."
+  },
+  {
+    "key": "routes/multitable-copy-sheet.ts#createMultitableCopySheetRoutes#caller#multitable/copy-sheet-service.ts#executeCopySheet#39aca702af5ac594db3e183049f39dbc864f50f61aaa2338473f2a0d0eab44f9",
+    "count": 1,
+    "disposition": "new-sheet",
+    "reason": "Exact execute branch calls executeCopySheet after authorization/source planning; new destination sheet creation disposition, not general fenced mutation admission."
+  },
+  {
+    "key": "routes/univer-meta.ts#dropFieldCascade#mutation#UPDATE#49e242f856999e61fe7b349071aae14a66166bb790bdeb6fb2dbb53824f3891f",
+    "count": 1,
+    "disposition": "inherited-admission",
+    "reason": "dropFieldCascade updates references in existing views on the caller query; un-create and ordinary field-delete callers are separately enumerated and fenced."
+  },
+  {
+    "key": "routes/univer-meta.ts#dropViewCascade#mutation#DELETE FROM#51cd36fcb0a76ffd409687d3cf1fcea380faa528c5d9620a655ba8531b65d869",
+    "count": 1,
+    "disposition": "inherited-admission",
+    "reason": "dropViewCascade deletes on caller query; view un-create and ordinary DELETE callers are separately enumerated and fenced."
+  },
+  {
+    "key": "routes/univer-meta.ts#install#caller#routes/univer-meta.ts#runInstall#d5da918f20f5b6e5c3f1fb18e65ade5e91fc5876c874ac85eaf22117960ea48b",
+    "count": 1,
+    "disposition": "new-sheet",
+    "reason": "Exact dedupe install callback calls runInstall(query); callback handoff is separately inventoried."
+  },
+  {
+    "key": "routes/univer-meta.ts#recreateViewFromConfig#mutation#INSERT INTO#dff65e8264a93bdc593df3df28e665cfb85c0b5727f9d79e031cc5461a32525f",
+    "count": 1,
+    "disposition": "inherited-admission",
+    "reason": "recreateViewFromConfig inserts on caller query; exact undelete execute caller is separately enumerated and fenced."
+  },
+  {
+    "key": "routes/univer-meta.ts#runInstall#caller#multitable/template-library.ts#installMultitableTemplate#e43411e3873c33c656023534c55c72facd60121d57891d6894f987b2f8464f01",
+    "count": 1,
+    "disposition": "new-sheet",
+    "reason": "runInstall forwards the transaction query and creator to installMultitableTemplate for fresh destination sheets."
+  },
+  {
+    "key": "routes/univer-meta.ts#univerMetaRouter#caller#callback:routes/business-assistant-shared-view.ts#businessAssistantSharedViewRouter#b2403ba6c9364ecab8582a2be601b1da27ea3ea5f59591727fcaa12afbd58bb7",
+    "count": 1,
+    "disposition": "inherited-admission",
+    "reason": "The shared-view router is mounted with history keys. Its commit branch delegates admission to commitSharedView."
+  },
+  {
+    "key": "routes/univer-meta.ts#univerMetaRouter#caller#callback:routes/univer-meta.ts#install#cb10809943147382a9bc9458fdc36e1eecf9c34cd678f2e0423de5076f5df5a2",
+    "count": 1,
+    "disposition": "new-sheet",
+    "reason": "Exact template dedupe callback handoff, with anonymous route handler treated as leaf rather than router registration as writer."
+  },
+  {
+    "key": "routes/univer-meta.ts#univerMetaRouter#caller#multitable/config-restore.ts#applyConfigRevert#0d8ab2c353154ab404bb227a8b0623dc24366ccc58fd7288bc106c46dc5235a9",
+    "count": 1,
+    "disposition": "inherited-admission",
+    "reason": "Generic config-revert exact transaction calls fenceWriterEntry before applyConfigRevert(query,rev)."
+  },
+  {
+    "key": "routes/univer-meta.ts#univerMetaRouter#caller#multitable/config-restore.ts#applyConfigRevert#f90e7fd3783a058593fa058b76abad4f8d459f6c3280467ece340399384d7a70",
+    "count": 1,
+    "disposition": "inherited-admission",
+    "reason": "Derived config-revert exact transaction calls fenceWriterEntry before applyConfigRevert(query,derived)."
+  },
+  {
+    "key": "routes/univer-meta.ts#univerMetaRouter#caller#routes/business-assistant-shared-view.ts#businessAssistantSharedViewRouter#6a93427d4369ad34a08740b4eef3bf4f4485905bc9b8a6f121847da6c22a6df3",
+    "count": 1,
+    "disposition": "inherited-admission",
+    "reason": "The shared-view factory registers preview and commit handlers. Admission belongs to the commit transaction."
+  },
+  {
+    "key": "routes/univer-meta.ts#univerMetaRouter#caller#routes/univer-meta.ts#dropFieldCascade#54cd95cd59f7682f18b1dde752d394342b9d269f5d5b108c35bfd87c0d1ca1a2",
+    "count": 1,
+    "disposition": "inherited-admission",
+    "reason": "Ordinary field DELETE exact transaction calls fenceWriterEntry before dropFieldCascade."
+  },
+  {
+    "key": "routes/univer-meta.ts#univerMetaRouter#caller#routes/univer-meta.ts#dropFieldCascade#ca82774ee1880a8b99b827fc0f9e363e5e884d4b52b20856e847c9c6a4bf261c",
+    "count": 1,
+    "disposition": "inherited-admission",
+    "reason": "Un-create field execute caller passes its already fenced transaction query to dropFieldCascade; no claim that every call in univerMetaRouter shares this admission."
+  },
+  {
+    "key": "routes/univer-meta.ts#univerMetaRouter#caller#routes/univer-meta.ts#dropViewCascade#605b56023f6bf48be471c40b9a67ba9c5bcd95380723d85720b59876390c6718",
+    "count": 1,
+    "disposition": "inherited-admission",
+    "reason": "Ordinary view DELETE exact transaction calls fenceWriterEntry before dropViewCascade."
+  },
+  {
+    "key": "routes/univer-meta.ts#univerMetaRouter#caller#routes/univer-meta.ts#dropViewCascade#7e5d3fc15b711e7ec2ff5ac0175addc8d7d35338fece62c0bce86726680eb55d",
+    "count": 1,
+    "disposition": "inherited-admission",
+    "reason": "Un-create view execute exact transaction calls fenceWriterEntry before dropViewCascade."
+  },
+  {
+    "key": "routes/univer-meta.ts#univerMetaRouter#caller#routes/univer-meta.ts#recreateViewFromConfig#8986fc2fcc3875c9034d85a1866471c194f3d2e6bbfe996b586558301563729c",
+    "count": 1,
+    "disposition": "inherited-admission",
+    "reason": "View undelete execute branch invokes recreateViewFromConfig after the existing-sheet fence branch."
+  },
+  {
+    "key": "routes/univer-meta.ts#univerMetaRouter#caller#routes/univer-meta.ts#runInstall#d5da918f20f5b6e5c3f1fb18e65ade5e91fc5876c874ac85eaf22117960ea48b",
+    "count": 1,
+    "disposition": "new-sheet",
+    "reason": "Exact ledger-unavailable fallback transaction calls runInstall(query); disposition remains fresh-sheet template creation, not blanket fail-open writer admission."
+  },
+  {
+    "key": "routes/univer-meta.ts#univerMetaRouter#mutation#INSERT INTO#4fdf9d532b187b9a691bf28764d965049ba9436832dfab99f44aa72e4985acc4",
+    "count": 1,
+    "disposition": "direct-admission",
+    "reason": "Ordinary view-create transaction calls fenceWriterEntry(query,sheetId) before this INSERT."
+  },
+  {
+    "key": "routes/univer-meta.ts#univerMetaRouter#caller#routes/univer-meta.ts#insertFreshSheetDefaultView#57823c979945ae7ee14c8c2033b29bbb7587c928dd2c3ffb755fec7eb7f5518a",
+    "count": 1,
+    "disposition": "new-sheet",
+    "reason": "POST /sheets passes the same transaction query, winning base and sheet, transaction id and returned row version to the private default-view writer."
+  },
+  {
+    "key": "routes/univer-meta.ts#insertFreshSheetDefaultView#mutation#INSERT INTO#5a3871f263126842697aea3f156512261ebf7234e5055157080b6f557ce5737d",
+    "count": 1,
+    "disposition": "new-sheet",
+    "reason": "With both gates enabled, POST /sheets holds the canonical fence and inserts the default view only for its live, unblocked sheet matching the winning INSERT's base, transaction and row version."
+  },
+  {
+    "key": "routes/univer-meta.ts#univerMetaRouter#mutation#INSERT INTO#920bf9b67e7e74e55f06559bf46c07dd01bd8040c05c6158603eff8d9d1e8930",
+    "count": 1,
+    "disposition": "new-sheet",
+    "reason": "The legacy POST /sheets branch calls fenceWriterEntry and inserts the default view only after its sheet INSERT wins."
+  },
+  {
+    "key": "routes/univer-meta.ts#univerMetaRouter#mutation#INSERT INTO#d6239fab26d915558ff4f9496bc77aad1a3ae44f0cf849e1d56693d0e967152e",
+    "count": 1,
+    "disposition": "direct-admission",
+    "reason": "Existing-sheet default-view seed transaction calls fenceWriterEntry(query,sheetId) before this INSERT."
+  },
+  {
+    "key": "routes/univer-meta.ts#univerMetaRouter#mutation#UPDATE#899f3293166e4cf04226fd2f31e246a9d26535e5e7ee29cce897aa9cd31b9125",
+    "count": 1,
+    "disposition": "direct-admission",
+    "reason": "Ordinary view PATCH transaction calls fenceWriterEntry(query,String(row.sheet_id)) before UPDATE."
+  },
+  {
+    "key": "routes/univer-meta.ts#univerMetaRouter#mutation#UPDATE#cb93899cf1d1032f10141e50e622949520fc55fdf648cd17823ac6f5b82fac94",
+    "count": 2,
+    "disposition": "direct-admission",
+    "reason": "Two distinct exact form-share and token-regeneration transactions (occurrences 15706 and 15803) each call fenceWriterEntry(query,sheetId) before identical UPDATE SQL. Count must remain two."
+  },
+  {
+    "key": "services/elearning-assignment-results-snapshot.ts#provision#mutation#INSERT INTO#446c7c11b31bf822f2064b2588e639f122c3be148efd2940271aef322b6fbabc",
+    "count": 1,
+    "disposition": "new-sheet",
+    "reason": "provision inserts a grid only after inserting a new assignment result sheet, under the target fence."
+  },
+  {
+    "key": "services/elearning-assignment-results-snapshot.ts#saveResultSnapshot#caller#services/elearning-assignment-results-snapshot.ts#provision#f91045d9ecb480de3fc65144bde561d2d5d44a49c1c724e9f238e10d57b19632",
+    "count": 1,
+    "disposition": "inherited-admission",
+    "reason": "saveResultSnapshot locks and checks the target, or admits its proven absence, before provisioning an unbound result snapshot in the same transaction. provision then proves the new row belongs to that transaction."
+  }
+]

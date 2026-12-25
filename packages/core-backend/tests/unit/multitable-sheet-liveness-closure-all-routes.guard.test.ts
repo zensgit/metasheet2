@@ -158,6 +158,13 @@ const DELEGATED_GUARDS: Record<string, { helper: string; delegated: string; wiri
     registrar: 'registerRecoveryArchiveRestoreOwnerRoutes',
     property: 'resolveContext',
   },
+  'routes/recovery-archive-sheet-scope.ts': {
+    helper: 'resolveContext',
+    delegated: 'dependencies.resolveContext',
+    wiringFile: 'routes/univer-meta.ts',
+    registrar: 'registerRecoveryArchiveSheetScopeRoutes',
+    property: 'resolveContext',
+  },
 }
 
 /** The only calls a route may await BEFORE its sheet gate. */
@@ -1475,6 +1482,7 @@ const COVERED: Record<string, CoveredFile> = {
   // refusal before anything else is read.
   'routes/multitable-record-tasks.ts': { minHandlers: 1, minInScope: 1, exempt: {} },
   'routes/recovery-archive-restore-owner.ts': { minHandlers: 11, minInScope: 11, exempt: {} },
+  'routes/recovery-archive-sheet-scope.ts': { minHandlers: 2, minInScope: 2, exempt: {} },
   // #5829 CLOSED: all three legacy grant-table routes now run the same capability/liveness PAIR as
   // the forward routes — resolveSheetCapabilities → 403 on !canManageSheetAccess →
   // sendSheetNotLive — through the same-file helpers mayManageSheetAccess /

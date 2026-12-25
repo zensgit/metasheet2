@@ -3,7 +3,7 @@ import type { RecoveryArchiveDerivedWork } from './recovery-archive-derived-effe
 import { acquireRecoveryAuthorityLease, type RecoverySheetAuthority } from './recovery-authorization-stability'
 import type { RecordWriteHelpers, UniverMetaField, UniverMetaRecord, RelationalLinkField } from './record-write-service'
 import { loadFieldsForSheet } from './loaders'
-import { discoverRecoveryAuthoritySheetIds } from './exact-anchor-recovery-execute'
+import { discoverRecoveryAuthoritySheetIds, recoveryFormulaGroups } from './exact-anchor-recovery-execute'
 import { withFencedDerivedTransaction } from './derived-write-fence'
 import type { RecoveryArchiveRestoreJobTransaction } from './recovery-archive-restore-jobs'
 
@@ -54,11 +54,14 @@ export function bindRecoveryArchiveDerivedProcessor(deps: {
 }): (work: RecoveryArchiveDerivedWork) => Promise<boolean> {
   return async (work) => {
     if (!(await deps.authorize(work))) return false
-    const groups = new Map<string, { records: Set<string>; fields: Set<string> }>()
+    const groups = new Map<string, Map<string, Set<string>>>()
     const add = (sheetId: string, recordIds: string[], fieldIds: string[]) => {
-      const group = groups.get(sheetId) ?? { records: new Set<string>(), fields: new Set<string>() }
-      for (const id of recordIds) group.records.add(id)
-      for (const id of fieldIds) group.fields.add(id)
+      const group = groups.get(sheetId) ?? new Map<string, Set<string>>()
+      for (const id of recordIds) {
+        const changed = group.get(id) ?? new Set<string>()
+        for (const fieldId of fieldIds) changed.add(fieldId)
+        group.set(id, changed)
+      }
       groups.set(sheetId, group)
     }
     add(work.identity.sheetId, [work.recordId], work.fieldIds)
@@ -80,8 +83,8 @@ export function bindRecoveryArchiveDerivedProcessor(deps: {
     for (const [sheetId, group] of groups) {
       const helpers = deps.helpers(authorities.get(sheetId)!)
       const fields = await loadFieldsForSheet(deps.query, sheetId) as UniverMetaField[]
-      const fieldIds = [...group.fields]
-      const recordIds = [...group.records]
+      const fieldIds = [...new Set([...group.values()].flatMap(changed => [...changed]))]
+      const recordIds = [...group.keys()]
       const result = await deps.query('SELECT id,version,data FROM meta_records WHERE sheet_id=$1 AND id=ANY($2::text[])', [sheetId, recordIds])
       const rows: UniverMetaRecord[] = (result.rows as Array<{ id: string; version: number; data: unknown }>).map(row => ({
         id: row.id, version: Number(row.version), data: helpers.normalizeJson(row.data),
@@ -91,11 +94,19 @@ export function bindRecoveryArchiveDerivedProcessor(deps: {
         .filter((link): link is RelationalLinkField => link !== null && link.cfg !== null)
       const values = await helpers.loadLinkValuesByRecord(deps.query, rows.map(row => row.id), links)
       await helpers.applyLookupRollup(deps.query, sheetId, fields, rows, links, values)
-      const formulas = await helpers.recalculateFormulaFields(deps.query, sheetId, fields,
-        rows.map(row => row.id), fieldIds, new Map(rows.map(row => [row.id, row.data])))
-      notify(sheetId, recordIds, [...fieldIds, ...formulas.flatMap(row => Object.keys(row.data))])
+      const hydrated = new Map(rows.map(row => [row.id, row.data]))
+      const materialized = new Map<string, Set<string>>()
+      for (const batch of recoveryFormulaGroups(group)) {
+        const formulas = await helpers.recalculateFormulaFields(deps.query, sheetId, fields,
+          batch.recordIds.filter(id => hydrated.has(id)), batch.fieldIds, hydrated)
+        for (const row of formulas) materialized.set(row.recordId, new Set(Object.keys(row.data)))
+      }
+      notify(sheetId, recordIds, [...fieldIds, ...[...materialized.values()].flatMap(ids => [...ids])])
       if (sheetId === work.identity.sheetId && fieldIds.length) {
-        const related = await helpers.computeDependentLookupRollupRecords(deps.query, sheetId, recordIds, fieldIds)
+        const related = await helpers.computeDependentLookupRollupRecords(
+          deps.query, sheetId, recordIds, fieldIds,
+          new Map(recordIds.map(id => [id, { changed: group.get(id)!, materialized: materialized.get(id) ?? new Set<string>() }])),
+        )
         for (const row of related) notify(row.sheetId, [row.recordId], row.affectedFieldIds ?? [])
       }
     }

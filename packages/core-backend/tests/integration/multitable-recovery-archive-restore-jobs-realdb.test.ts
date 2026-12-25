@@ -3223,6 +3223,52 @@ describeIfRealDbStep('Phase D5 durable archive restore jobs (real DB)', () => {
     }])
   })
 
+  test('refuses renewal when the database lease expires after its locked read', async () => {
+    const fixture = await seedVerifiedArchive('lease_renewal_boundary')
+    const plan = compilePlan(fixture)
+    const token = mintToken(fixture, plan)
+    await preparePlan(fixture, plan, token)
+    const accepted = await acceptRecoveryArchiveRestoreJob(transaction, {
+      token, plan, identity: restoreRequestIdentity(fixture),
+      resumeDeadline: await databaseFuture(120_000), recheckAuthority: async () => true,
+    })
+    const candidate = await selectRecoveryArchiveRestoreJobCandidate(transaction)
+    const claim = await claimRecoveryArchiveRestoreJob(transaction, candidate!, {
+      workerOwnerId: `${PREFIX}_renewal_boundary_worker`, leaseUntil: await databaseFuture(10_000),
+    })
+    const readLease = () => q(`SELECT row_version::text, lease_until::text, worker_owner_id, worker_fence::text
+      FROM public.meta_recovery_archive_jobs WHERE id=$1::uuid`, [accepted.id])
+    const before = (await readLease()).rows
+    let observedLiveRead = false
+    let renewalUpdateIssued = false
+    const delayedTransaction: RecoveryArchiveRestoreJobTransaction = work => transaction(query => work(async (sql, params) => {
+      if (sql.includes('SET lease_until = $2::timestamptz')) renewalUpdateIssued = true
+      const result = await query(sql, params)
+      if (sql.includes('FROM public.meta_recovery_archive_jobs') && sql.includes('AS lease_live')) {
+        expect(result.rows).toHaveLength(1)
+        expect((result.rows[0] as { lease_live: boolean }).lease_live).toBe(true)
+        observedLiveRead = true
+        // Only database time advances; no persisted lease/deadline is rewritten.
+        await query(`SELECT pg_sleep(GREATEST(0,
+          EXTRACT(EPOCH FROM ($1::timestamptz-clock_timestamp())))::double precision + 0.01)`, [claim.leaseUntil])
+      }
+      return result
+    }))
+    try {
+      await expect(renewRecoveryArchiveRestoreJobLease(delayedTransaction, claim, {
+        leaseUntil: await databaseFuture(60_000),
+      })).rejects.toEqual(new RecoveryArchiveRestoreJobError('RECOVERY_ARCHIVE_RESTORE_JOB_LEASE_LOST'))
+      expect(observedLiveRead).toBe(true)
+      expect(renewalUpdateIssued).toBe(true)
+      expect((await readLease()).rows).toEqual(before)
+    } finally {
+      await expect(cancelRecoveryArchiveRestoreJob(transaction, {
+        ...restoreRequestIdentity(fixture), jobId: accepted.id,
+        replayHorizonMs: 0, recheckAuthority: async () => true,
+      })).resolves.toMatchObject({ state: 'cancelled_zero_write', completedCount: '0' })
+    }
+  }, 30_000)
+
   test('bounds renewal by the immutable deadline and lets only one concurrent lease CAS win', async () => {
     const fixture = await seedVerifiedArchive('lease_renewal')
     const plan = compilePlan(fixture)
@@ -3905,6 +3951,198 @@ describeIfRealDbStep('Phase D5 durable archive restore jobs (real DB)', () => {
       [fixture.sheetId],
     )
     expect(block.rows[0]).toEqual({ recovery_writer_state: null })
+  })
+
+  async function acceptCleanupJob(label: string, deadlineMs: number) {
+    const fixture = await seedVerifiedArchive(label)
+    const identity = restoreRequestIdentity(fixture)
+    const plan = compilePlan(fixture)
+    const token = mintToken(fixture, plan)
+    await preparePlan(fixture, plan, token)
+    const accepted = await acceptRecoveryArchiveRestoreJob(transaction, {
+      token,
+      plan,
+      identity,
+      resumeDeadline: await databaseFuture(deadlineMs),
+      recheckAuthority: async () => true,
+    })
+    return { accepted, identity }
+  }
+
+  async function readCleanupRows(jobId: string) {
+    const result = await pool.query<{
+      state: string
+      completed_count: string
+      job_row_version: string
+      job_terminal_at: string | null
+      burn_row_version: string
+      burn_terminal_at: string | null
+      retain_until: string
+      writer_state: string | null
+      owner_kind: string | null
+      owner_id: string | null
+      owner_fence: string
+      lease_until: string | null
+      updated_at: string | null
+    }>(
+      `SELECT job.state, job.completed_count::text, job.row_version::text AS job_row_version,
+              job.terminal_at::text AS job_terminal_at, burn.row_version::text AS burn_row_version,
+              burn.terminal_at::text AS burn_terminal_at, burn.retain_until::text,
+              sheet.recovery_writer_state AS writer_state,
+              sheet.recovery_writer_owner_kind AS owner_kind,
+              sheet.recovery_writer_owner_id AS owner_id,
+              sheet.recovery_writer_owner_fence::text AS owner_fence,
+              sheet.recovery_writer_lease_until::text AS lease_until,
+              sheet.recovery_writer_updated_at::text AS updated_at
+         FROM public.meta_recovery_archive_jobs job
+         JOIN public.meta_recovery_token_burns burn ON burn.job_id=job.id
+         JOIN public.meta_sheets sheet ON sheet.id=job.sheet_id
+        WHERE job.id=$1::uuid`,
+      [jobId],
+    )
+    expect(result.rows).toHaveLength(1)
+    return result.rows[0]!
+  }
+
+  const boundedCleanupTransaction: RecoveryArchiveRestoreJobTransaction = (work) => transaction(async (query) => {
+    // A blocking row lock hits statement_timeout (57014). Disable lock_timeout so it cannot mimic NOWAIT (55P03).
+    await query(`SET LOCAL lock_timeout = 0`)
+    await query(`SET LOCAL statement_timeout = '2s'`)
+    return work(query)
+  })
+
+  function withDispatchSheetObserver<T>(sheetId: string, work: () => Promise<T>): Promise<T> {
+    return withClientTransaction(async (_client, query) => {
+      const locked = await query(`SELECT id FROM public.meta_sheets WHERE id=$1 FOR SHARE`, [sheetId])
+      expect(locked.rows).toHaveLength(1)
+      return work()
+    })
+  }
+
+  test.each(['cancel', 'sweep'] as const)('%s refuses restore job cleanup under a dispatch sheet row lock and retries after release', async (entry) => {
+    const { accepted, identity } = await acceptCleanupJob(`cleanup_${entry}`, entry === 'sweep' ? 5_000 : 60_000)
+    const next = entry === 'sweep' ? await acceptCleanupJob('cleanup_z', 5_000) : undefined
+    if (next) {
+      await waitUntil(next.accepted.resumeDeadline)
+      const order = await q('SELECT id FROM public.meta_recovery_archive_jobs WHERE id=ANY($1::uuid[]) ORDER BY sheet_id',
+        [[accepted.id, next.accepted.id]])
+      expect(order.rows).toEqual([{ id: accepted.id }, { id: next.accepted.id }])
+    }
+    const before = await readCleanupRows(accepted.id)
+    expect(before).toMatchObject({
+      state: 'planned',
+      completed_count: '0',
+      job_terminal_at: null,
+      burn_terminal_at: null,
+      writer_state: 'archiving',
+      owner_kind: 'restore_job',
+      owner_id: accepted.id,
+    })
+
+    if (entry === 'sweep') {
+      // The expiry path can release this block, but a user cancellation still requires a live lease.
+      await expect(cancelRecoveryArchiveRestoreJob(transaction, {
+        ...identity, jobId: accepted.id, replayHorizonMs: 0, recheckAuthority: async () => true,
+      })).rejects.toMatchObject({ code: 'RECOVERY_ARCHIVE_RESTORE_JOB_BLOCK_LOST' })
+      expect(await readCleanupRows(accepted.id)).toEqual(before)
+    }
+
+    const cleanup = (run: RecoveryArchiveRestoreJobTransaction) => entry === 'cancel'
+      ? cancelRecoveryArchiveRestoreJob(run, {
+        ...identity,
+        jobId: accepted.id,
+        replayHorizonMs: 0,
+        recheckAuthority: async () => true,
+      })
+      : sweepExpiredRecoveryArchiveRestoreJobs(run, { replayHorizonMs: 0, limit: 10 })
+
+    // A lock error during the guarded release is not the cleanup-row NOWAIT refusal.
+    const unrelated = Object.assign(new Error('release failed'), { code: '55P03' })
+    const failRelease: RecoveryArchiveRestoreJobTransaction = (work) => transaction((query) =>
+      work(async (sql, params) => {
+        if (/UPDATE public\.meta_sheets\s+SET recovery_writer_state = NULL/.test(sql)) throw unrelated
+        return query(sql, params)
+      }))
+    await expect(cleanup(failRelease)).rejects.toBe(unrelated)
+    expect(await readCleanupRows(accepted.id)).toEqual(before)
+
+    await withDispatchSheetObserver(identity.sheetId, async () => {
+      if (next) {
+        // Only the busy candidate rolls back. The next sheet must progress in the same sweep.
+        await expect(cleanup(boundedCleanupTransaction)).resolves.toBe(1)
+        expect(await readCleanupRows(next.accepted.id)).toMatchObject({
+          state: 'abandoned_partial', burn_terminal_at: expect.any(String), writer_state: null,
+        })
+      } else {
+        await expect(cleanup(boundedCleanupTransaction)).rejects.toMatchObject({
+          code: 'RECOVERY_ARCHIVE_RESTORE_JOB_CLEANUP_BUSY',
+        })
+      }
+      expect(await readCleanupRows(accepted.id)).toEqual(before)
+    })
+
+    const terminalState = entry === 'cancel' ? 'cancelled_zero_write' : 'abandoned_partial'
+    if (entry === 'cancel') {
+      await expect(cleanup(transaction)).resolves.toMatchObject({ state: terminalState, completedCount: '0' })
+    } else {
+      await expect(cleanup(transaction)).resolves.toBe(1)
+    }
+    expect(await readCleanupRows(accepted.id)).toMatchObject({
+      state: terminalState,
+      completed_count: '0',
+      job_terminal_at: expect.any(String),
+      burn_terminal_at: expect.any(String),
+      writer_state: null,
+      owner_kind: null,
+      owner_id: null,
+      owner_fence: before.owner_fence,
+      lease_until: null,
+      updated_at: null,
+    })
+  })
+
+  test('sweeps an expired restore job without locking or clearing a successor fence', async () => {
+    const { accepted, identity } = await acceptCleanupJob('cleanup_successor', 5_000)
+    const previous = await readCleanupRows(accepted.id)
+    await waitUntil(accepted.resumeDeadline)
+
+    // Keep the same owner kind and ID so the incremented fence alone distinguishes the new claim.
+    const successor = await transaction(async (query) => {
+      const prepared = await prepareArchiveWriterBlockTransaction(query, identity.sheetId)
+      return claimArchiveWriterBlockPrepared(prepared, {
+        ownerKind: 'restore_job',
+        ownerId: accepted.id,
+        leaseUntil: await databaseFuture(60_000),
+        previous: {
+          state: 'archiving',
+          ownerKind: 'restore_job',
+          ownerId: accepted.id,
+          fence: previous.owner_fence,
+          leaseUntil: previous.lease_until!,
+          updatedAt: previous.updated_at!,
+        },
+      })
+    })
+    expect(successor.fence).toBe((BigInt(previous.owner_fence) + 1n).toString())
+
+    await withDispatchSheetObserver(identity.sheetId, async () => {
+      await expect(sweepExpiredRecoveryArchiveRestoreJobs(boundedCleanupTransaction, {
+        replayHorizonMs: 0,
+        limit: 10,
+      })).resolves.toBe(1)
+    })
+    expect(await readCleanupRows(accepted.id)).toMatchObject({
+      state: 'abandoned_partial',
+      completed_count: '0',
+      job_terminal_at: expect.any(String),
+      burn_terminal_at: expect.any(String),
+      writer_state: successor.state,
+      owner_kind: successor.ownerKind,
+      owner_id: successor.ownerId,
+      owner_fence: successor.fence,
+      lease_until: successor.leaseUntil,
+      updated_at: successor.updatedAt,
+    })
   })
 
   test('refuses archive expiry with live jobs and sweeps expired zero-write and partial jobs', async () => {

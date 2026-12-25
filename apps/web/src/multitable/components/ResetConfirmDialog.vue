@@ -187,6 +187,8 @@ const errorCopy = computed(() => {
     case 'HISTORY_INCOMPLETE': return l(mode.value === 'revert' ? 'record.revertConfirmErrorTrustRequired' : 'record.resetConfirmErrorTrustRequired')
     case 'SCHEMA_DRIFT': return l('record.resetConfirmErrorSchemaDrift')
     case 'LINK_INTEGRITY': return l('record.resetConfirmErrorLinkIntegrity')
+    case 'STOCK_PREP_SYSTEM_MANAGED': return l('record.recoveryErrorStockPrepManaged')
+    case 'STOCK_PREP_ROW_PROTECTED': return l('record.recoveryErrorStockPrepHandoff')
     case 'VALUE_INVALID': return l('record.resetConfirmErrorValueInvalid')
     case 'INBOUND_UNPROVABLE': return l('record.resetConfirmErrorInboundUnprovable')
     case 'RESET_RETENTION_CONFLICT': return l('record.resetConfirmErrorRetentionConflict')

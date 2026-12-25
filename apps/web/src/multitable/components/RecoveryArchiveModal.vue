@@ -27,8 +27,22 @@
             :sheet-id="sheetId" :sheet-name="sheetName" :is-zh="isZh"
             :capture="captureArchive" :read="readCapture" @completed="recheckArchive"
           />
+          <p v-if="unconfirmedNotice" class="archive-recovery__state archive-recovery__state--warning" role="alert" data-test="archive-recovery-unconfirmed">{{ unconfirmedNotice }}</p>
+          <p v-if="result && !job" class="archive-recovery__state archive-recovery__state--success" role="status" data-test="archive-recovery-result">{{ resultLabel }}</p>
+          <p v-if="jobDiscoveryError && !scopeSetup" class="archive-recovery__state archive-recovery__state--error" data-test="archive-recovery-discovery-error">{{ jobDiscoveryError }}</p>
+          <div v-if="scopeSetup" class="archive-recovery__scope-setup" data-test="archive-recovery-scope-setup">
+            <p class="archive-recovery__state archive-recovery__state--warning">{{ l(SCOPE_SETUP_TEXT[scopeSetup]) }}</p>
+            <template v-if="scopeSetup === 'available' && enableScope">
+              <label class="archive-recovery__confirm">
+                <input v-model="scopeConfirmed" type="checkbox" :disabled="scopeBusy" data-test="archive-recovery-scope-confirm" />
+                <span>{{ scopeConfirmLabel }}</span>
+              </label>
+              <button type="button" class="archive-recovery__scope-enable" :disabled="!scopeConfirmed || scopeBusy" data-test="archive-recovery-scope-enable" @click="enableSheetScope">{{ l('scopeEnable') }}</button>
+            </template>
+            <p v-if="scopeError" class="archive-recovery__state archive-recovery__state--error" role="alert" data-test="archive-recovery-scope-error">{{ scopeError }}</p>
+          </div>
           <p v-if="jobDiscoveryLoading" class="archive-recovery__state" data-test="archive-recovery-discovery-loading">{{ l('loading') }}</p>
-          <p v-else-if="jobDiscoveryError" class="archive-recovery__state archive-recovery__state--error" data-test="archive-recovery-discovery-error">{{ jobDiscoveryError }}</p>
+          <template v-else-if="jobDiscoveryError" />
           <p v-else-if="!job && catalogLoading" class="archive-recovery__state" data-test="archive-recovery-loading">{{ l('loading') }}</p>
           <p v-else-if="!job && catalogError" class="archive-recovery__state archive-recovery__state--error" data-test="archive-recovery-catalog-error">{{ catalogError }}</p>
           <p v-else-if="!job && entries.length === 0" class="archive-recovery__state" data-test="archive-recovery-empty">{{ l('empty') }}</p>
@@ -68,8 +82,8 @@
                 <input v-model="scopeKind" type="radio" value="selected_records" :disabled="busy || selectedRecordIds.length === 0" />
                 <span>{{ selectedRecordsLabel }}</span>
               </label>
-              <label class="archive-recovery__scope-option" :class="{ 'archive-recovery__scope-option--disabled': selectedRecordIds.length === 0 || fields.length === 0 }">
-                <input v-model="scopeKind" type="radio" value="selected_fields" :disabled="busy || selectedRecordIds.length === 0 || fields.length === 0" />
+              <label class="archive-recovery__scope-option" :class="{ 'archive-recovery__scope-option--disabled': selectedRecordIds.length === 0 || recoverableFields.length === 0 }">
+                <input v-model="scopeKind" type="radio" value="selected_fields" :disabled="busy || selectedRecordIds.length === 0 || recoverableFields.length === 0" />
                 <span>{{ l('selectedFields') }}</span>
               </label>
             </div>
@@ -86,10 +100,10 @@
                 <input
                   type="checkbox"
                   :checked="selectedFieldIds.has(field.id)"
-                  :disabled="busy"
+                  :disabled="busy || pullMaintained.has(field.id)"
                   @change="toggleField(field.id)"
                 />
-                <span>{{ field.name }}</span>
+                <span>{{ pullMaintained.has(field.id) ? `${field.name} (${l('managedField')})` : field.name }}</span>
               </label>
               <p v-if="selectedFieldIds.size === 0" class="archive-recovery__state archive-recovery__state--warning">{{ l('chooseField') }}</p>
             </div>
@@ -137,12 +151,11 @@
                   type="button"
                   class="archive-recovery__execute"
                   data-test="archive-recovery-execute"
-                  :disabled="!confirmed || executing"
+                  :disabled="!confirmed || executing || accepting || syncPending"
                   @click="runPreview"
                 >{{ actionLabel }}</button>
               </template>
             </template>
-            <p v-if="result" class="archive-recovery__state archive-recovery__state--success" data-test="archive-recovery-result">{{ resultLabel }}</p>
           </div>
 
           <section v-if="jobDiscoveryResolved && job" class="archive-recovery__job" data-test="archive-recovery-job" aria-live="polite">
@@ -163,8 +176,9 @@
               :aria-valuenow="jobProgressPercent"
             ><span :style="{ width: `${jobProgressPercent}%` }"></span></div>
             <p v-if="jobActive" class="archive-recovery__state">{{ deadlineLabel }}</p>
+            <p v-if="job.state === 'paused_retryable'" class="archive-recovery__state" data-test="archive-recovery-job-paused-hint">{{ l('jobPausedHint') }}</p>
             <p v-if="jobOutcomeLabel" class="archive-recovery__state" :class="jobOutcomeClass" data-test="archive-recovery-job-outcome">{{ jobOutcomeLabel }}</p>
-            <p v-if="jobError" class="archive-recovery__state archive-recovery__state--error" data-test="archive-recovery-job-error">{{ jobError }}</p>
+            <p v-if="jobNotice" class="archive-recovery__state archive-recovery__state--error" data-test="archive-recovery-job-error">{{ jobNotice }}</p>
             <div class="archive-recovery__job-actions">
               <button type="button" :disabled="jobBusy" data-test="archive-recovery-job-refresh" @click="refreshCurrentJob(false)">{{ l('refresh') }}</button>
               <button v-if="job.state === 'paused_retryable'" type="button" :disabled="jobBusy" data-test="archive-recovery-job-resume" @click="resumeCurrentJob">{{ l('resume') }}</button>
@@ -179,11 +193,12 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { RefreshRight } from '@element-plus/icons-vue'
 import ManualArchiveCapture from './ManualArchiveCapture.vue'
 import { formatBusinessTimestamp } from '../utils/business-timezone'
-import { describeGatewayInterference, isGatewayInterferenceError } from '../../utils/networkErrors'
+import { pullMaintainedFieldIds } from '../utils/field-permissions'
+import { describeGatewayInterference, isGatewayInterferenceError, isWriteRefused } from '../../utils/networkErrors'
 
 import type {
   RecoveryArchiveCatalogEntry,
@@ -194,17 +209,27 @@ import type {
   RecoveryArchiveJobSnapshot,
   RecoveryArchivePreview,
   RecoveryArchiveScope,
+  RecoveryArchiveSheetScopeState,
 } from '../api/client'
 import { MtIconButton } from '../ui'
 
 export interface RecoveryArchiveFieldOption {
   id: string
   name: string
+  property?: Record<string, unknown>
 }
 
 const MODES = ['revert', 'reset'] as const
 const TERMINAL_JOB_STATES = new Set(['done', 'abandoned_partial', 'cancelled_zero_write'])
 const JOB_POLL_MS = 2_000
+// The server answers these 503 codes before it starts a write. Any other 5xx leaves the outcome unknown.
+const NOT_STARTED_CODES = new Set([
+  'RECOVERY_ARCHIVE_RUNTIME_UNAVAILABLE',
+  'RECOVERY_ARCHIVE_SCOPE_UNAVAILABLE',
+  'RECOVERY_ARCHIVE_PREVIEW_DISABLED',
+  'RECOVERY_ARCHIVE_PREVIEW_RUNTIME_UNAVAILABLE',
+  'RECOVERY_ARCHIVE_RESTORE_JOB_DISABLED',
+])
 
 const props = defineProps<{
   visible: boolean
@@ -212,6 +237,9 @@ const props = defineProps<{
   sheetName?: string
   captureArchive?: (sheetId: string, requestId: string) => Promise<RecoveryArchiveCaptureStatus>
   readCapture?: (sheetId: string, requestId: string) => Promise<RecoveryArchiveCaptureStatus>
+  /** Platform administrator setup for a sheet whose base names no workspace. The server decides who may use it. */
+  readScope?: (sheetId: string) => Promise<RecoveryArchiveSheetScopeState>
+  enableScope?: (sheetId: string) => Promise<RecoveryArchiveSheetScopeState>
   isZh: boolean
   fields: RecoveryArchiveFieldOption[]
   selectedRecordIds: string[]
@@ -232,7 +260,10 @@ const nextCursor = ref<string | null>(null)
 const selectedGenerationId = ref<string | null>(null)
 const mode = ref<'revert' | 'reset'>('revert')
 const scopeKind = ref<RecoveryArchiveScope['kind']>('whole_sheet')
-const selectedFieldIds = ref<Set<string>>(new Set(props.fields.map((field) => field.id)))
+// Columns a system writer owns are never restored from an archive, so they are listed but cannot be chosen.
+const pullMaintained = computed(() => pullMaintainedFieldIds(props.fields))
+const recoverableFields = computed(() => props.fields.filter((field) => !pullMaintained.value.has(field.id)))
+const selectedFieldIds = ref<Set<string>>(new Set(recoverableFields.value.map((field) => field.id)))
 const catalogLoading = ref(false)
 const catalogError = ref<string | null>(null)
 const previewLoading = ref(false)
@@ -241,14 +272,47 @@ const preview = ref<RecoveryArchivePreview | null>(null)
 const previewScope = ref<RecoveryArchiveScope | null>(null)
 const confirmed = ref(false)
 const executing = ref(false)
-const result = ref<RecoveryArchiveExecuteResult | null>(null)
+// A result names the recovery point it came from: it can arrive after the user has moved to another one.
+type FinishedRestore = { recoveryPointAt: string; data: RecoveryArchiveExecuteResult }
+const result = ref<FinishedRestore | null>(null)
+const finishedWhileAway = new Map<string, FinishedRestore>()
 const job = ref<RecoveryArchiveJobSnapshot | null>(null)
 const jobBusy = ref(false)
 const jobError = ref<string | null>(null)
+const cancelBusy = ref(false)
 const jobDiscoveryLoading = ref(false)
 const jobDiscoveryError = ref<string | null>(null)
 const jobDiscoveryResolved = ref(false)
+// What a platform administrator is told; everyone else keeps the plain discovery message.
+const SCOPE_SETUP_TEXT = {
+  available: 'scopeSetupHint',
+  invalid: 'scopeInvalid',
+  unsupported: 'scopeUnsupported',
+  unlocked: 'scopeUnlocked',
+  off: 'scopeSetupOff',
+} as const
+const scopeSetup = ref<keyof typeof SCOPE_SETUP_TEXT | null>(null)
+const scopeConfirmed = ref(false)
+const scopeBusy = ref(false)
+const scopeError = ref<string | null>(null)
+let scopeRequest = 0
 const jobsBySheet = new Map<string, RecoveryArchiveJobSnapshot>()
+// Keep a pending write bound to its sheet while allowing read-only rediscovery on return.
+const pendingAccepts = reactive(new Set<string>())
+const accepting = computed(() => pendingAccepts.has(props.sheetId))
+const pendingExecutes = reactive(new Set<string>())
+const syncPending = computed(() => pendingExecutes.has(props.sheetId))
+// Acceptances without a known job yet: sheet -> the finished job already reported when they were submitted.
+// While an entry exists, that earlier job must not pass for the new one on any discovery path.
+const unresolvedAccepts = new Map<string, string | undefined>()
+// Writes whose outcome is unknown, by sheet. A new preview settles a sync write; only a new job settles an async one.
+const unconfirmedWrites = reactive(new Map<string, { kind: 'sync' | 'async'; reason: string }>())
+const unconfirmedNotice = computed(() => {
+  const write = unconfirmedWrites.get(props.sheetId)
+  return write ? `${l(write.kind === 'async' ? 'jobUnconfirmed' : 'executeUnconfirmed')} ${write.reason}` : ''
+})
+const rediscoverAfterTerminal = new Set<string>()
+const lastReportedTerminal = new Map<string, string>()
 let catalogRequest = 0
 let previewRequest = 0
 let executeRequest = 0
@@ -278,26 +342,38 @@ const canAcceptAsync = computed(() =>
 const canRunPreview = computed(() => canExecuteSync.value || canAcceptAsync.value)
 const busy = computed(() => previewLoading.value || executing.value || jobBusy.value)
 const jobActive = computed(() => Boolean(job.value && !TERMINAL_JOB_STATES.has(job.value.state)))
+const jobNotice = computed(() => jobError.value ?? (cancelBusy.value && jobActive.value ? l('cancelBusy') : null))
 const jobTerminal = computed(() => Boolean(job.value && TERMINAL_JOB_STATES.has(job.value.state)))
 const selectedRecordsLabel = computed(() => props.isZh
   ? `选中的 ${props.selectedRecordIds.length} 条记录`
   : `${props.selectedRecordIds.length} selected records`)
+const scopeConfirmLabel = computed(() => {
+  const name = props.sheetName || props.sheetId
+  return props.isZh ? `我确认为“${name}”启用归档恢复，启用后不能在此撤销。` : `I confirm enabling archive recovery for “${name}”. It cannot be undone here.`
+})
 const confirmLabel = computed(() => props.isZh
   ? `我确认执行${mode.value === 'reset' ? '重置' : '回退'}。`
   : `I confirm this ${mode.value === 'reset' ? 'reset' : 'revert'}.`)
 const actionLabel = computed(() => {
-  if (executing.value) return canAcceptAsync.value ? l('startingJob') : l('executing')
+  if (accepting.value) return l('startingJob')
+  if (executing.value || syncPending.value) return l('executing')
   return canAcceptAsync.value ? l('startJob') : l('execute')
 })
 const resultLabel = computed(() => {
   if (!result.value) return ''
-  const data = result.value
+  const { data, recoveryPointAt } = result.value
+  const point = formatTime(recoveryPointAt)
   return props.isZh
-    ? `已完成：回退 ${data.revertedCount}，恢复 ${data.resurrectedCount}，删除 ${data.deletedCount}。`
-    : `Completed: ${data.revertedCount} reverted, ${data.resurrectedCount} restored, ${data.deletedCount} deleted.`
+    ? `恢复点 ${point} 已执行完成：回退 ${data.revertedCount}，恢复 ${data.resurrectedCount}，删除 ${data.deletedCount}。`
+    : `Recovery point ${point} completed: ${data.revertedCount} reverted, ${data.resurrectedCount} restored, ${data.deletedCount} deleted.`
 })
 const jobProgressPercent = computed(() => progressPercent(job.value))
-const jobStateLabel = computed(() => job.value ? l(`job_${job.value.state}`) : '')
+// The server also reports `abandoned_partial` for a job that expired or lost authority before its first write.
+const jobStoppedBeforeWrites = computed(() => job.value?.state === 'abandoned_partial' && job.value.completedCount === '0')
+const jobStateLabel = computed(() => {
+  if (!job.value) return ''
+  return l(jobStoppedBeforeWrites.value ? 'job_stopped_zero_write' : `job_${job.value.state}`)
+})
 const deadlineLabel = computed(() => job.value
   ? `${l('resumeDeadline')}: ${formatTime(job.value.resumeDeadline)}`
   : '')
@@ -305,7 +381,7 @@ const jobOutcomeLabel = computed(() => {
   if (!job.value) return ''
   if (job.value.state === 'done') return l('jobDone')
   if (job.value.state === 'cancelled_zero_write') return l('jobCancelled')
-  if (job.value.state === 'abandoned_partial') return l('jobPartial')
+  if (job.value.state === 'abandoned_partial') return l(jobStoppedBeforeWrites.value ? 'jobStopped' : 'jobPartial')
   return ''
 })
 const jobOutcomeClass = computed(() => job.value?.state === 'done'
@@ -322,12 +398,30 @@ function l(key: string): string {
     startingJob: '正在创建作业…', startJob: '创建恢复作业', executing: '正在执行…', execute: '执行恢复', blocked: '服务器未允许执行此预览。',
     no_changes: '当前状态没有需要恢复的变更。', unsupported_attachments: '当前服务配置或所选范围不支持附件恢复。未执行恢复。', schema_drift: '当前架构与归档恢复点不兼容。', inbound_unprovable: '关联完整性无法证明，服务器拒绝执行。',
     async_plan_required: '需要后台恢复作业。', runtimeUnavailable: '归档恢复当前不可用。', forbidden: '没有归档恢复权限。', notFound: '恢复点或作业不存在。',
-    disabled: '归档恢复尚未启用。', serviceNotReady: '归档恢复服务尚未就绪。', scopeUnavailable: '当前表的归档恢复范围尚未配置。',
+    disabled: '归档恢复尚未启用。', serviceNotReady: '归档恢复服务尚未就绪。', scopeUnavailable: '这张表尚未启用归档恢复。请联系平台管理员在此处为这张表启用。',
+    jobScopeUnavailable: '这张表的归档恢复已停用，无法读取或操作此作业。已完成的写入会保留，请联系系统维护人员核对这张表的登记信息。',
+    scopeSetupHint: '你是平台管理员，可以为这张备料表启用归档恢复。启用只影响这一张表，不会改动表格数据。', scopeEnable: '启用归档恢复',
+    scopeInvalid: '这张表曾启用归档恢复，但之后所在位置或登记信息发生了变化，已停止使用。请联系系统维护人员核对，不能在此重新启用。',
+    scopeUnsupported: '只有已登记的备料项目表可以启用归档恢复，这张表不符合条件，数据未改动。如果它应当是备料项目表，请联系系统维护人员核对登记信息。',
+    scopeUnlocked: '这张备料项目表由拉取维护的列还没有加锁，启用后恢复可能改写这些列，所以暂不能启用。请联系系统维护人员先为这个项目执行一次选项同步，补上列锁后再启用。',
+    scopeSetupOff: '这张表尚未启用归档恢复，而且系统没有开放启用功能，数据未改动。请联系系统维护人员开放后再启用。',
+    scopeEnableUnconfirmed: '未能确认是否已启用。请重新检查归档恢复。',
     dataUnavailable: '归档恢复数据暂时不可用。', unauthenticated: '请重新登录后访问归档恢复。', recheck: '重新检查归档恢复',
     conflict: '恢复状态已变化，请刷新后重试。', requestFailed: '归档恢复请求失败。', timeUnavailable: '时间不可用', jobTitle: '恢复作业', progress: '进度',
     resumeDeadline: '最晚继续时间', refresh: '刷新', resume: '继续作业', cancelJob: '取消作业', newRecovery: '开始新的恢复',
+    cancelBusy: '这张表正忙，未能取消恢复作业。请稍后重试。',
     job_planned: '等待执行', job_applying: '正在执行', job_paused_retryable: '已暂停，可继续', job_done: '已完成', job_abandoned_partial: '部分执行后终止', job_cancelled_zero_write: '未写入并已取消',
+    jobPausedHint: '可以继续作业。如果继续后又暂停，请检查范围内是否有物料在预览后被交接或提交审批：先在备料业务办理入口撤回，再继续作业。已经处理、不能撤回的，请取消作业，再不选这些记录重新生成预览。',
     jobDone: '作业已完整完成。', jobCancelled: '作业在写入前取消。', jobPartial: '作业仅完成部分写入，未发布完整恢复结果。',
+    job_stopped_zero_write: '未写入并已终止', jobStopped: '作业在写入前已终止，表格数据未改动。如仍需恢复，请重新生成预览。',
+    executeUnconfirmed: '未能确认恢复是否已执行，系统不会自动重试。请先核对表格数据，再重新生成预览。',
+    jobUnconfirmed: '未能确认恢复作业是否已创建，系统不会自动重试。请重新检查恢复作业；没有出现新作业时，再重新生成预览。',
+    trustRequired: '恢复所需的安全检查未就绪，未写入任何数据。重试不会解决，请联系管理员检查恢复安全设置，完成后重新生成预览。',
+    inProgress: '这张表正在执行其他恢复或归档任务，请稍后重试。', recordLocked: '恢复范围内有已锁定的记录，未写入任何数据。请解锁后重新生成预览。',
+    managedField: '由备料拉取维护，不可恢复',
+    system_managed_fields: '恢复范围包含由备料拉取维护的列（如总数量），归档恢复不会改写这些列，数据未改动。要恢复人工填写的内容，请先选中记录，再选择“选中记录的指定字段”；数量请通过重新拉取或核减流程处理。',
+    system_managed_rows: '此次重置会删除由备料拉取维护的物料行，已拒绝执行，数据未改动。请改用“回退”；物料增减请在 PLM 处理后重新拉取。',
+    handoff_protected: '恢复范围内有已交接或提交审批的物料，归档恢复不会改写，数据未改动。请先在备料业务办理入口撤回这些物料；不能撤回的，请只选中其他记录后重新生成预览。',
   }
   const en: Record<string, string> = {
     title: 'Archive recovery', subtitle: 'Choose a recovery point, scope, and mode, then preview before running.', close: 'Close archive recovery', loading: 'Loading archive recovery points…',
@@ -338,12 +432,30 @@ function l(key: string): string {
     startingJob: 'Starting job…', startJob: 'Start recovery job', executing: 'Executing…', execute: 'Execute recovery', blocked: 'The server did not allow this preview.',
     no_changes: 'There are no changes to recover.', unsupported_attachments: 'The current service configuration or selected scope does not support attachment recovery. No recovery was performed.', schema_drift: 'The current schema is incompatible with this archive point.', inbound_unprovable: 'Link integrity cannot be proven, so the server refused execution.',
     async_plan_required: 'A background recovery job is required.', runtimeUnavailable: 'Archive recovery is currently unavailable.', forbidden: 'You do not have archive recovery permission.', notFound: 'The recovery point or job was not found.',
-    disabled: 'Archive recovery is not enabled.', serviceNotReady: 'The archive recovery service is not ready.', scopeUnavailable: 'Archive recovery scope is not configured for this sheet.',
+    disabled: 'Archive recovery is not enabled.', serviceNotReady: 'The archive recovery service is not ready.', scopeUnavailable: 'Archive recovery is not enabled for this sheet. Ask a platform administrator to enable it here.',
+    jobScopeUnavailable: 'Archive recovery is no longer available for this sheet, so this job cannot be read or changed. Anything already written stays. Ask the system maintainer to check the registration of this sheet.',
+    scopeSetupHint: 'As a platform administrator you can enable archive recovery for this stock-preparation sheet. It affects only this sheet and does not change its data.', scopeEnable: 'Enable archive recovery',
+    scopeInvalid: 'Archive recovery was enabled for this sheet, but its location or registration has changed since, so it is no longer used. Ask the system maintainer to check it; it cannot be enabled again here.',
+    scopeUnsupported: 'Only a registered stock-preparation project sheet can be enabled, and this sheet does not qualify. No data was changed. If it should be a project sheet, ask the system maintainer to check its registration.',
+    scopeUnlocked: 'The columns maintained by the stock-preparation pull are not locked on this sheet yet, so recovery could rewrite them and it cannot be enabled. Ask the system maintainer to run the options sync for this project first, then enable it.',
+    scopeSetupOff: 'Archive recovery is not enabled for this sheet, and enabling is switched off on this system. No data was changed. Ask the system maintainer to switch it on first.',
+    scopeEnableUnconfirmed: 'Could not confirm whether it was enabled. Check archive recovery again.',
     dataUnavailable: 'Archive recovery data is currently unavailable.', unauthenticated: 'Sign in again to access archive recovery.', recheck: 'Check archive recovery again',
     conflict: 'Recovery state changed. Refresh and try again.', requestFailed: 'Archive recovery request failed.', timeUnavailable: 'Time unavailable', jobTitle: 'Recovery job', progress: 'Progress',
     resumeDeadline: 'Resume deadline', refresh: 'Refresh', resume: 'Resume job', cancelJob: 'Cancel job', newRecovery: 'Start another recovery',
+    cancelBusy: 'The sheet is busy. Try cancelling the recovery job again shortly.',
     job_planned: 'Queued', job_applying: 'Applying', job_paused_retryable: 'Paused and resumable', job_done: 'Completed', job_abandoned_partial: 'Stopped after partial application', job_cancelled_zero_write: 'Cancelled before writes',
+    jobPausedHint: 'You can resume the job. If it pauses again, check whether materials in this recovery were handed off or submitted for approval after the preview: withdraw them in the stock-preparation process, then resume. If they were already processed and cannot be withdrawn, cancel the job and preview again without those records.',
     jobDone: 'The recovery job completed in full.', jobCancelled: 'The job was cancelled before any write.', jobPartial: 'Only part of the job was applied; no complete recovery result was published.',
+    job_stopped_zero_write: 'Stopped before writes', jobStopped: 'The job stopped before any write, so the sheet data is unchanged. Preview again if you still need this recovery.',
+    executeUnconfirmed: 'Could not confirm whether the recovery ran. It will not be retried automatically. Check the sheet data, then preview again.',
+    jobUnconfirmed: 'Could not confirm whether the recovery job was created. It will not be retried automatically. Check for a recovery job, and preview again only if no new job appears.',
+    trustRequired: 'The safety checks required for recovery are not ready, so nothing was written. Retrying will not help. Ask an administrator to check the recovery safety setup, then preview again.',
+    inProgress: 'Another recovery or archive task is running on this sheet. Try again shortly.', recordLocked: 'A record in this recovery is locked, so nothing was written. Unlock it, then preview again.',
+    managedField: 'maintained by the stock-preparation pull, not recoverable',
+    system_managed_fields: 'This scope includes columns maintained by the stock-preparation pull, such as total quantity. Archive recovery does not rewrite them, and no data was changed. To restore manually entered values, select the records and use “Chosen fields on selected records”. Change quantities through a new pull or the reduction process.',
+    system_managed_rows: 'This reset would delete material rows maintained by the stock-preparation pull, so it was refused and no data was changed. Use Revert instead; add or remove materials in PLM, then pull again.',
+    handoff_protected: 'This scope includes materials already handed off or under approval. Archive recovery does not rewrite them, and no data was changed. Withdraw them in the stock-preparation process first. If they cannot be withdrawn, select only other records and preview again.',
   }
   return (props.isZh ? zh : en)[key] ?? key
 }
@@ -365,6 +477,11 @@ function formatTime(value: string): string {
   return formatBusinessTimestamp(value, { precision: 'second' }) ?? l('timeUnavailable')
 }
 
+/** A job may already have written part of its plan, so its errors must not read like a sheet that was never enabled. */
+function jobMessageFor(error: unknown): string {
+  return errorCode(error) === 'RECOVERY_ARCHIVE_SCOPE_UNAVAILABLE' ? l('jobScopeUnavailable') : messageFor(error)
+}
+
 function messageFor(error: unknown): string {
   // #6867: a network security device replaced the server's answer (e.g. a typed 503 became a
   // NUL-padded HTML 500). Keep this modal's own failure sentence and add the interception notice
@@ -375,6 +492,10 @@ function messageFor(error: unknown): string {
   if (status === 401) return l('unauthenticated')
   if (status === 403) return l('forbidden')
   if (status === 404) return l('notFound')
+  if (status === 409 && code === 'RECOVERY_IN_PROGRESS') return l('inProgress')
+  if (status === 409 && code === 'RECORD_LOCKED') return l('recordLocked')
+  if (status === 409 && code === 'RECOVERY_TRUST_REQUIRED') return l('trustRequired')
+  if (status === 409 && code === 'STOCK_PREP_ROW_PROTECTED') return l('handoff_protected')
   if (status === 409) return l('conflict')
   switch (code) {
     case 'RECOVERY_ARCHIVE_CATALOG_DISABLED':
@@ -395,6 +516,30 @@ function messageFor(error: unknown): string {
   return l('requestFailed')
 }
 
+function isWriteNotStarted(error: unknown): boolean {
+  if (isWriteRefused(error)) return true
+  const failure = typeof error === 'object' && error !== null ? error as { status?: unknown; code?: unknown } : {}
+  return failure.status === 503 && typeof failure.code === 'string' && NOT_STARTED_CODES.has(failure.code)
+}
+
+/** The request may have reached the server: drop the used preview and re-read, never resend. */
+function markUnconfirmed(sheetId: string, kind: 'sync' | 'async', error: unknown): void {
+  const known = kind === 'async' ? jobsBySheet.get(sheetId) : undefined
+  if (known) {
+    // A job found while the request was pending is newer than the submission. Once it has settled,
+    // the server list decides which job is latest.
+    if (TERMINAL_JOB_STATES.has(known.state)) rediscoverAfterAcceptance(sheetId)
+    else rediscoverAfterTerminal.add(sheetId)
+    return
+  }
+  unconfirmedWrites.set(sheetId, { kind, reason: messageFor(error) })
+  if (sheetId !== props.sheetId) return
+  result.value = null
+  clearPreview()
+  if (kind === 'sync') emit('refresh')
+  else if (props.visible) void discoverCurrentSheetJob(true)
+}
+
 function recheckArchive(): void {
   if (!props.visible || !props.sheetId || job.value || busy.value || jobDiscoveryLoading.value || catalogLoading.value) return
   catalogRequest++
@@ -402,6 +547,7 @@ function recheckArchive(): void {
   entries.value = []
   nextCursor.value = null
   selectedGenerationId.value = null
+  result.value = null
   clearPreview()
   // A durable job may have appeared since the previous catalog read.
   void discoverCurrentSheetJob()
@@ -414,12 +560,12 @@ function clearPreview(): void {
   previewScope.value = null
   previewError.value = null
   confirmed.value = false
-  result.value = null
 }
 
 function selectEntry(generationId: string): void {
   if (!jobDiscoveryResolved.value || executing.value || job.value) return
   selectedGenerationId.value = generationId
+  result.value = null
   clearPreview()
 }
 
@@ -432,7 +578,7 @@ function toggleField(fieldId: string): void {
 }
 
 function selectAllFields(): void {
-  selectedFieldIds.value = new Set(props.fields.map((field) => field.id))
+  selectedFieldIds.value = new Set(recoverableFields.value.map((field) => field.id))
   clearPreview()
 }
 
@@ -447,7 +593,7 @@ function buildScope(): RecoveryArchiveScope | null {
   if (scopeKind.value === 'selected_records') {
     return { kind: 'selected_records', recordIds: [...props.selectedRecordIds] }
   }
-  const fieldIds = props.fields.filter((field) => selectedFieldIds.value.has(field.id)).map((field) => field.id)
+  const fieldIds = recoverableFields.value.filter((field) => selectedFieldIds.value.has(field.id)).map((field) => field.id)
   if (fieldIds.length === 0) return null
   return { kind: 'selected_fields', recordIds: [...props.selectedRecordIds], fieldIds }
 }
@@ -486,21 +632,74 @@ async function discoverCurrentSheetJob(preserveResult = false): Promise<void> {
   jobDiscoveryLoading.value = true
   jobDiscoveryError.value = null
   jobDiscoveryResolved.value = false
+  clearScopeSetup()
   try {
     const page = await props.listJobs(sheetId, { limit: 1 })
     if (request !== jobDiscoveryRequest || !props.visible || sheetId !== props.sheetId || job.value) return
     jobDiscoveryResolved.value = true
     const next = page.entries[0]
-    if (next) applyJobSnapshot(sheetId, next)
-    else if (!preserveResult) await loadCatalog(true)
+    const predatesSubmission = unresolvedAccepts.has(sheetId) && unresolvedAccepts.get(sheetId) === next?.jobId
+    if (next && !predatesSubmission) applyJobSnapshot(sheetId, next)
+    else if (!preserveResult || entries.value.length === 0) await loadCatalog(true)
   } catch (error) {
     if (request === jobDiscoveryRequest && props.visible && sheetId === props.sheetId) {
       jobDiscoveryError.value = messageFor(error)
+      if (errorCode(error) === 'RECOVERY_ARCHIVE_SCOPE_UNAVAILABLE') void loadScopeSetup(sheetId)
     }
   } finally {
     if (request === jobDiscoveryRequest && props.visible && sheetId === props.sheetId) {
       jobDiscoveryLoading.value = false
     }
+  }
+}
+
+function errorCode(error: unknown): unknown {
+  return typeof error === 'object' && error !== null ? (error as { code?: unknown }).code : undefined
+}
+
+function clearScopeSetup(): void {
+  scopeRequest++
+  scopeSetup.value = null
+  scopeConfirmed.value = false
+  scopeBusy.value = false
+  scopeError.value = null
+}
+
+/** The server refuses anyone but a platform administrator before it reports a state or the switch. */
+async function loadScopeSetup(sheetId: string): Promise<void> {
+  if (!props.readScope) return
+  const request = ++scopeRequest
+  try {
+    const state = await props.readScope(sheetId)
+    // 'base' and 'enabled' mean the sheet became usable meanwhile: checking again is enough.
+    if (request === scopeRequest && state !== 'base' && state !== 'enabled') scopeSetup.value = state
+  } catch (error) {
+    // Otherwise the discovery message already tells the user what to do.
+    if (request === scopeRequest && errorCode(error) === 'RECOVERY_ARCHIVE_SHEET_SCOPE_DISABLED') scopeSetup.value = 'off'
+  }
+}
+
+async function enableSheetScope(): Promise<void> {
+  const sheetId = props.sheetId
+  if (!props.enableScope || scopeSetup.value !== 'available' || !scopeConfirmed.value || scopeBusy.value) return
+  const request = ++scopeRequest
+  scopeBusy.value = true
+  scopeError.value = null
+  try {
+    await props.enableScope(sheetId)
+    if (request === scopeRequest) void discoverCurrentSheetJob()
+  } catch (error) {
+    if (request !== scopeRequest) return
+    scopeConfirmed.value = false
+    const code = errorCode(error)
+    if (code === 'RECOVERY_ARCHIVE_SHEET_SCOPE_CHANGED') scopeSetup.value = 'invalid'
+    else if (code === 'RECOVERY_ARCHIVE_SHEET_SCOPE_UNSUPPORTED') scopeSetup.value = 'unsupported'
+    else if (code === 'RECOVERY_ARCHIVE_SHEET_SCOPE_COLUMNS_UNLOCKED') scopeSetup.value = 'unlocked'
+    else if (code === 'RECOVERY_ARCHIVE_SHEET_SCOPE_DISABLED') scopeSetup.value = 'off'
+    else if (isWriteRefused(error)) scopeError.value = messageFor(error)
+    else scopeError.value = l('scopeEnableUnconfirmed')
+  } finally {
+    if (request === scopeRequest) scopeBusy.value = false
   }
 }
 
@@ -521,6 +720,7 @@ async function requestPreview(): Promise<void> {
     if (request !== previewRequest || generationId !== selectedGenerationId.value || sheetId !== props.sheetId) return
     preview.value = next
     previewScope.value = scope
+    if (unconfirmedWrites.get(sheetId)?.kind === 'sync') unconfirmedWrites.delete(sheetId)
   } catch (error) {
     if (request === previewRequest) previewError.value = messageFor(error)
   } finally {
@@ -537,22 +737,33 @@ async function executePreview(): Promise<void> {
   const current = preview.value
   const scope = previewScope.value
   const sheetId = props.sheetId
-  if (!current || !scope || !canExecuteSync.value || !confirmed.value || !sheetId || executing.value) return
+  if (!current || !scope || !canExecuteSync.value || !confirmed.value || !sheetId || executing.value || accepting.value || syncPending.value) return
   const previewIdentity = current.previewIdentity
+  const recoveryPointAt = selectedEntry.value?.recoveryPointAt ?? ''
   if (!previewIdentity) return
   const request = ++executeRequest
+  pendingExecutes.add(sheetId)
   executing.value = true
   previewError.value = null
   result.value = null
   try {
-    const next = await props.executeArchive(sheetId, { previewIdentity, scope })
-    if (request !== executeRequest || sheetId !== props.sheetId) return
-    result.value = next
+    const finished = { recoveryPointAt, data: await props.executeArchive(sheetId, { previewIdentity, scope }) }
+    if (unmounted) return
+    if (sheetId !== props.sheetId) {
+      finishedWhileAway.set(sheetId, finished)
+      return
+    }
+    // The user left this sheet and came back: a preview made meanwhile predates the restore.
+    if (request !== executeRequest) clearPreview()
+    result.value = finished
     emit('executed')
     confirmed.value = false
   } catch (error) {
-    if (request === executeRequest && sheetId === props.sheetId) previewError.value = messageFor(error)
+    if (unmounted) return
+    if (!isWriteNotStarted(error)) markUnconfirmed(sheetId, 'sync', error)
+    else if (request === executeRequest && sheetId === props.sheetId) previewError.value = messageFor(error)
   } finally {
+    pendingExecutes.delete(sheetId)
     if (request === executeRequest && sheetId === props.sheetId) executing.value = false
   }
 }
@@ -560,19 +771,47 @@ async function executePreview(): Promise<void> {
 async function acceptPreviewJob(): Promise<void> {
   const current = preview.value
   const sheetId = props.sheetId
-  if (!current || !canAcceptAsync.value || !confirmed.value || !sheetId || executing.value) return
+  if (!current || !canAcceptAsync.value || !confirmed.value || !sheetId || executing.value || accepting.value || syncPending.value) return
   const previewIdentity = current.previewIdentity
   if (!previewIdentity) return
+  const request = ++executeRequest
+  const earlierUnresolved = unresolvedAccepts.has(sheetId)
+  unresolvedAccepts.set(sheetId, lastReportedTerminal.get(sheetId))
+  pendingAccepts.add(sheetId)
   executing.value = true
   previewError.value = null
   try {
-    applyJobSnapshot(sheetId, await props.acceptJob(sheetId, previewIdentity))
-    if (sheetId === props.sheetId) confirmed.value = false
+    const next = await props.acceptJob(sheetId, previewIdentity)
+    if (unmounted) return
+    if (request !== executeRequest) {
+      const known = jobsBySheet.get(sheetId)
+      if (known?.jobId === next.jobId) return
+      // Don't replace a live job or redirect its cancellation to a different job.
+      // Once it settles, only the server list can tell which job is latest.
+      if (known && !TERMINAL_JOB_STATES.has(known.state)) {
+        rediscoverAfterTerminal.add(sheetId)
+        return
+      }
+      if (known || sheetId === props.sheetId) return rediscoverAfterAcceptance(sheetId)
+    }
+    applyJobSnapshot(sheetId, next)
+    if (request === executeRequest && sheetId === props.sheetId) confirmed.value = false
   } catch (error) {
-    if (sheetId === props.sheetId) previewError.value = messageFor(error)
+    if (unmounted) return
+    if (!isWriteNotStarted(error)) return markUnconfirmed(sheetId, 'async', error)
+    if (!earlierUnresolved) unresolvedAccepts.delete(sheetId)
+    if (request === executeRequest && sheetId === props.sheetId) previewError.value = messageFor(error)
   } finally {
-    if (sheetId === props.sheetId) executing.value = false
+    pendingAccepts.delete(sheetId)
+    if (request === executeRequest && sheetId === props.sheetId) executing.value = false
   }
+}
+
+function rediscoverAfterAcceptance(sheetId: string): void {
+  jobsBySheet.delete(sheetId)
+  if (sheetId !== props.sheetId) return
+  resetForSheet()
+  if (props.visible) void discoverCurrentSheetJob()
 }
 
 async function refreshCurrentJob(background: boolean): Promise<void> {
@@ -580,7 +819,10 @@ async function refreshCurrentJob(background: boolean): Promise<void> {
   const sheetId = props.sheetId
   if (!current || !sheetId || jobBusy.value) return
   const request = ++jobRequest
-  if (!background) jobBusy.value = true
+  if (!background) {
+    jobBusy.value = true
+    cancelBusy.value = false
+  }
   jobError.value = null
   clearJobPoll()
   try {
@@ -589,7 +831,7 @@ async function refreshCurrentJob(background: boolean): Promise<void> {
     applyJobSnapshot(sheetId, next)
   } catch (error) {
     if (request === jobRequest && sheetId === props.sheetId) {
-      jobError.value = messageFor(error)
+      jobError.value = jobMessageFor(error)
       scheduleJobPoll()
     }
   } finally {
@@ -603,6 +845,7 @@ async function resumeCurrentJob(): Promise<void> {
   if (!current || current.state !== 'paused_retryable' || !sheetId || jobBusy.value) return
   const request = ++jobRequest
   jobBusy.value = true
+  cancelBusy.value = false
   jobError.value = null
   clearJobPoll()
   try {
@@ -611,7 +854,7 @@ async function resumeCurrentJob(): Promise<void> {
     applyJobSnapshot(sheetId, next)
   } catch (error) {
     if (request === jobRequest && sheetId === props.sheetId) {
-      jobError.value = messageFor(error)
+      jobError.value = jobMessageFor(error)
       scheduleJobPoll()
     }
   } finally {
@@ -625,6 +868,7 @@ async function cancelCurrentJob(): Promise<void> {
   if (!current || TERMINAL_JOB_STATES.has(current.state) || !sheetId || jobBusy.value) return
   const request = ++jobRequest
   jobBusy.value = true
+  cancelBusy.value = false
   jobError.value = null
   clearJobPoll()
   try {
@@ -632,8 +876,12 @@ async function cancelCurrentJob(): Promise<void> {
     if (request !== jobRequest || sheetId !== props.sheetId || current.jobId !== job.value?.jobId) return
     applyJobSnapshot(sheetId, next)
   } catch (error) {
-    if (request === jobRequest && sheetId === props.sheetId) {
-      jobError.value = messageFor(error)
+    if (request === jobRequest && sheetId === props.sheetId && current.jobId === job.value?.jobId) {
+      // A status poll can update progress, but it never retries the user's cancellation.
+      cancelBusy.value = typeof error === 'object' && error !== null
+        && 'status' in error && error.status === 409
+        && 'code' in error && error.code === 'RECOVERY_ARCHIVE_RESTORE_JOB_CLEANUP_BUSY'
+      if (!cancelBusy.value) jobError.value = jobMessageFor(error)
       scheduleJobPoll()
     }
   } finally {
@@ -645,14 +893,24 @@ function applyJobSnapshot(sheetId: string, next: RecoveryArchiveJobSnapshot): vo
   if (unmounted) return
   const previous = jobsBySheet.get(sheetId)
   jobsBySheet.set(sheetId, next)
+  // A job that was not known at submission answers whether the acceptance went through.
+  if (unresolvedAccepts.get(sheetId) !== next.jobId) {
+    unresolvedAccepts.delete(sheetId)
+    if (unconfirmedWrites.get(sheetId)?.kind === 'async') unconfirmedWrites.delete(sheetId)
+  }
   if (sheetId !== props.sheetId) return
   job.value = next
+  if (previous?.jobId !== next.jobId || !jobActive.value) cancelBusy.value = false
   jobError.value = null
-  if (next.state === 'done' && previous?.state !== 'done') emit('executed')
-  if (
-    next.state === 'abandoned_partial' && previous?.state !== 'abandoned_partial' &&
-    decimalCount(next.completedCount) > 0n
-  ) emit('refresh')
+  if (jobTerminal.value) {
+    // Dismissing a completed job clears the cache, not its completion notification.
+    if (lastReportedTerminal.get(sheetId) !== next.jobId) {
+      lastReportedTerminal.set(sheetId, next.jobId)
+      if (next.state === 'done') emit('executed')
+      if (next.state === 'abandoned_partial' && decimalCount(next.completedCount) > 0n) emit('refresh')
+    }
+    if (rediscoverAfterTerminal.delete(sheetId)) return rediscoverAfterAcceptance(sheetId)
+  }
   scheduleJobPoll()
 }
 
@@ -667,13 +925,18 @@ function clearJobPoll(): void {
   jobPollTimer = null
 }
 
-function clearJob(): void {
-  if (!jobTerminal.value) return
+function forgetJob(sheetId: string): void {
   jobRequest++
   clearJobPoll()
-  jobsBySheet.delete(props.sheetId)
+  jobsBySheet.delete(sheetId)
   job.value = null
+  jobBusy.value = false
   jobError.value = null
+}
+
+function clearJob(): void {
+  if (!jobTerminal.value) return
+  forgetJob(props.sheetId)
   void loadCatalog(true)
 }
 
@@ -684,17 +947,21 @@ function resetForSheet(): void {
   jobRequest++
   jobDiscoveryRequest++
   clearJobPoll()
+  clearScopeSetup()
   entries.value = []
   nextCursor.value = null
   selectedGenerationId.value = null
   mode.value = 'revert'
   scopeKind.value = 'whole_sheet'
-  selectedFieldIds.value = new Set(props.fields.map((field) => field.id))
+  selectedFieldIds.value = new Set(recoverableFields.value.map((field) => field.id))
   catalogLoading.value = false
   catalogError.value = null
   clearPreview()
+  result.value = finishedWhileAway.get(props.sheetId) ?? null
+  finishedWhileAway.delete(props.sheetId)
   executing.value = false
   job.value = jobsBySheet.get(props.sheetId) ?? null
+  cancelBusy.value = false
   jobBusy.value = false
   jobError.value = null
   jobDiscoveryLoading.value = false
@@ -722,6 +989,7 @@ function invalidateArchiveReads(): void {
   catalogLoading.value = false
   previewLoading.value = false
   jobDiscoveryLoading.value = false
+  clearScopeSetup()
 }
 
 function close(): void {
@@ -738,9 +1006,9 @@ watch(
   },
 )
 watch(
-  () => props.fields.map((field) => field.id).join('\u0000'),
+  () => recoverableFields.value.map((field) => field.id).join('\u0000'),
   () => {
-    const allowed = new Set(props.fields.map((field) => field.id))
+    const allowed = new Set(recoverableFields.value.map((field) => field.id))
     selectedFieldIds.value = new Set([...selectedFieldIds.value].filter((fieldId) => allowed.has(fieldId)))
     if (scopeKind.value === 'selected_fields') clearPreview()
   },
@@ -748,6 +1016,9 @@ watch(
 watch(
   () => [props.visible, props.sheetId] as const,
   ([visible, sheetId], previous) => {
+    const remembered = jobsBySheet.get(sheetId)
+    // A newer job may have been started elsewhere, so the server list decides which one to show.
+    if (visible && remembered && TERMINAL_JOB_STATES.has(remembered.state)) forgetJob(sheetId)
     if (!previous || sheetId !== previous[1]) resetForSheet()
     if (!visible) {
       invalidateArchiveReads()
@@ -810,6 +1081,9 @@ onBeforeUnmount(() => {
 .archive-recovery__summary dd { margin: 3px 0 0; font-variant-numeric: tabular-nums; }
 .archive-recovery__confirm { display: flex; gap: 8px; align-items: center; margin-top: 14px; font-size: 14px; }
 .archive-recovery__execute { margin-top: 10px; padding: 0 12px; border-color: var(--el-color-danger); color: var(--el-color-danger); }
+.archive-recovery__scope-setup { margin-top: 12px; }
+.archive-recovery__scope-enable { min-height: 32px; margin: 10px 0; padding: 0 12px; border: 1px solid var(--el-color-primary); border-radius: 4px; background: var(--el-fill-color-blank); color: var(--el-color-primary); cursor: pointer; }
+.archive-recovery__scope-enable:disabled { cursor: not-allowed; opacity: .55; }
 .archive-recovery__job-head, .archive-recovery__job-counts { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 .archive-recovery__job-head span, .archive-recovery__job-counts { color: var(--el-text-color-secondary); font-size: 13px; }
 .archive-recovery__job-counts { margin-top: 14px; }

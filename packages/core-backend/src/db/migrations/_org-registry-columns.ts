@@ -121,4 +121,5 @@ export const MO_A2A_ORGANIZATION_ID_TABLES: readonly string[] = Object.freeze(
  */
 export const MO_A2A_COLUMNS_CREATED_AFTER_BACKFILL: Readonly<Record<string, string>> = Object.freeze({
   'integration_stock_prep_rule_plan.tenant_id': 'zzzz20261224100000_stock_prep_rule_plans.ts',
+  'stock_prep_archive_sheet_scopes.workspace_id': 'zzzz20261224120000_stock_prep_archive_sheet_scopes.ts',
 })

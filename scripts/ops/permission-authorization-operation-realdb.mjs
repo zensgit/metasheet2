@@ -12,13 +12,19 @@ const delegated = 'authorization-operation-delegated.db.test.ts'
 const storedPause = 'honors a stored pause on preview, commit, replay, and receipt reads with the original token'
 const resumedPreview = 'refuses a stale preview after pausing and re-enabling the same audience'
 export const baseline = Object.freeze([
-  { file: 'authorization-operation-fence.db.test.ts', min: 43, required: [
+  { file: 'authorization-operation-fence.db.test.ts', min: 49, required: [
     'accepts the registered N78 inbound foreign key with the integrated B2 profile',
     'refuses unregistered inbound foreign key without weakening the original profile',
     'refuses renamed N78 foreign key without weakening the original profile',
     'rejects a changed body on a known public function',
     'holds every attested table in EXCLUSIVE mode and leaves work timeouts active',
     'returns retryable busy without waiting when an old writer holds a table',
+    'accepts both archive guards or their complete rollback and rejects the intermediate migration',
+    'refuses missing archive binding guard without weakening the original profile',
+    'refuses missing archive reservation guard without weakening the original profile',
+    'refuses changed archive reservation guard body without weakening the original profile',
+    'refuses changed archive binding guard settings without weakening the original profile',
+    'refuses extra archive binding guard overload without weakening the original profile',
     'accepts the migrated handoff guard, the original guard and the preceding schema',
     'refuses changed handoff guard body without weakening the original profile',
     'refuses changed handoff guard execution settings without weakening the original profile',
@@ -49,6 +55,12 @@ export const baseline = Object.freeze([
   { file: 'authorization-operation-role-provenance.db.test.ts', min: 8, required: ['records command role assignment as manual and does not relabel an existing role', 'does not expose provenance of roles outside a delegate revocable catalog'], skipped: [] },
   { file: 'authorization-operation-provenance-migration.db.test.ts', min: 1, required: ['leaves old records unknown, constrains new values and refuses lossy down'], skipped: ['holds a table lock through the down evidence check and excludes a concurrent insert'] },
   { file: 'authorization-operation-admission-list.db.test.ts', min: 5, required: ['combines namespace filter with search, account status and pagination beyond 20', 'summarizes only requested page IDs and makes no permission writes'], skipped: [] },
+  { file: 'stock-preparation-guard-authorization.db.test.ts', min: 9, required: [
+    'keeps the real authorization profile valid through downgrade and upgrade and rejects unrelated public functions',
+    'keeps the authorization profile valid through downgrade and upgrade, and closes the schema',
+    'answers with the registered tenant only while the base and the registration still match',
+    'refuses to remove either migration while a sheet is enabled',
+  ], skipped: [] },
   { file: 'authorization-operation-audit-feed.db.test.ts', min: 4, required: ['lists both sources once, with stable pagination, text actor and matching CSV filters', 'denies delegated actor both global surfaces'], skipped: [] },
 ])
 export const unitBaseline = Object.freeze([

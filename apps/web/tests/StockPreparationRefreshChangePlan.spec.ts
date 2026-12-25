@@ -1368,18 +1368,25 @@ describe('Single-row dispatch from the current change plan', () => {
     expect(q(root, apply)).toBeNull()
   })
 
-  it.each([false, true, undefined])('distinguishes a no-write refusal from an uncertain reduction (partial=%s)', async partial => {
+  it.each([
+    { status: 409, code: 'STOCK_PREP_CHANGE_PLAN_STALE', partial: false, refused: true },
+    { status: 409, code: 'STOCK_PREP_CHANGE_PLAN_STALE', partial: true, refused: false },
+    { status: 409, code: 'STOCK_PREP_CHANGE_PLAN_STALE', partial: undefined, refused: false },
+    { status: 409, code: 'RECOVERY_IN_PROGRESS', partial: false, refused: true },
+    ...[true, undefined, null, 'false', 0].map(partial => ({ status: 409, code: 'RECOVERY_IN_PROGRESS', partial, refused: false })),
+    { status: 409, code: 'UNKNOWN_CONFLICT', partial: false, refused: false },
+    { status: 500, code: 'RECOVERY_IN_PROGRESS', partial: false, refused: false },
+  ])('distinguishes a no-write refusal from an uncertain reduction ($status $code partial=$partial)', async ({ status, code, partial, refused }) => {
     const state = reductionState([preflightCandidate], [])
     const root = await mountView(state)
     await openAndFillPreflight(root)
     state.postAnswer = { status: 200, body: { ok: true, data: { ...verifiedPreflight, applyEnabled: true } } }
     await click(control(root, preflightControl))
     await tick(root, '[data-testid="stock-prep-reduction-confirm"]')
-    state.reductionAnswer = () => json(409, { ok: false, error: { code: 'STOCK_PREP_CHANGE_PLAN_STALE',
-      details: { reason: 'hold_set_moved', partial } } })
+    state.reductionAnswer = () => json(status, { ok: false, error: { code, details: { partial } } })
     await click(control(root, 'stock-prep-selected-reduction-apply'))
-    expect(root.textContent).toContain(partial === false ? '本次请求未扣减' : '未能核实扣减结果')
-    expect(!!q(root, 'stock-prep-reduction-recover')).toBe(partial !== false)
+    expect(root.textContent).toContain(refused ? '本次请求未扣减' : '未能核实扣减结果')
+    expect(!!q(root, 'stock-prep-reduction-recover')).toBe(!refused)
     expect(posts(state, '/change-plans/apply-reduction')).toHaveLength(1)
     expect(posts(state, '/change-plans/recover-reduction')).toHaveLength(0)
   })
@@ -2348,10 +2355,15 @@ describe('Single-row dispatch from the current change plan', () => {
   it.each([
     { status: 200, data: { state: 'selection_checked', decisionVersion: 5, selectedHoldIds: ['hold_syn_c1'], deferredHoldIds: [] }, words: '没有收到可核对的下发回执' },
     { status: 201, data: { state: 'selection_applied', decisionVersion: 5, selectedHoldIds: ['hold_syn_c1'], deferredHoldIds: [] }, words: '没有收到可核对的下发回执' },
-    { status: 409, error: { code: 'STOCK_PREP_PROJECT_WRITE_LOCKED' }, words: '备料表当前写入繁忙。请稍后重新读取待确认项，再选择下发方案。' },
+    { status: 409, error: { code: 'STOCK_PREP_PROJECT_WRITE_LOCKED' }, busy: true, words: '备料表当前写入繁忙。请稍后重新读取待确认项，再选择下发方案。' },
+    { status: 409, error: { code: 'RECOVERY_IN_PROGRESS', details: { partial: false } }, busy: true, words: '备料表当前写入繁忙。请稍后重新读取待确认项，再选择下发方案。' },
+    { status: 409, error: { code: 'RECOVERY_IN_PROGRESS' }, unverified: true, words: '没有收到可核对的下发回执' },
+    { status: 409, error: { code: 'RECOVERY_IN_PROGRESS', details: { partial: true } }, unverified: true, words: '没有收到可核对的下发回执' },
     { status: 409, error: { code: 'STOCK_PREP_CHANGE_PLAN_STALE' }, words: '下发依据已变化' },
     { status: 409, error: { code: 'STOCK_PREP_CHANGE_PLAN_NOT_ALLOWED', details: { reason: 'dependent_holds' } }, words: '关联物料需一起核对' },
-  ])('clears the choice and refreshes the pending list after a response without a verified receipt ($status)', async ({ status, data, error, words }) => {
+  ])('clears the choice and refreshes the pending list after a response without a verified receipt ($status $words)', async ({
+    status, data, error, words, busy, unverified,
+  }) => {
     const state = serverState({ selectedDispatch, dispatchAnswer: () => json(status, { ok: status < 400, data, error }) })
     const root = await mountView(state, PROJECT, SCOPE, vi.fn())
     await click(control(root, 'stock-prep-selected-dispatch-open'))
@@ -2362,9 +2374,9 @@ describe('Single-row dispatch from the current change plan', () => {
     expect(posts(state, '/change-plans/dispatch-selected')[0]?.body?.disposition).toEqual({ holdId: 'hold_syn_c1', mode: 'independent' })
     expect(holdReads(state)).toHaveLength(2)
     expect(q(root, 'stock-prep-selected-dispatch-error')?.textContent).toContain(words)
-    expect(Boolean(q(root, 'stock-prep-dispatch-open-batch-history'))).toBe(status < 400)
+    expect(Boolean(q(root, 'stock-prep-dispatch-open-batch-history'))).toBe(status < 400 || unverified === true)
     expect(q(root, 'stock-prep-refresh-notice')?.textContent ?? '').not.toContain('下发回执已确认')
-    if (error?.code === 'STOCK_PREP_PROJECT_WRITE_LOCKED') expect(q(root, 'stock-prep-refresh-notice')).toBeNull()
+    if (busy) expect(q(root, 'stock-prep-refresh-notice')).toBeNull()
     await click(control(root, 'stock-prep-selected-dispatch-open'))
     expect(control(root, 'stock-prep-selected-dispatch-submit').disabled).toBe(true)
     expect(posts(state, '/change-plans/dispatch-selected')).toHaveLength(1)

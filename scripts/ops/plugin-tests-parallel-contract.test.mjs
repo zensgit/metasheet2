@@ -56,6 +56,11 @@ const multitableMockedApiStep = {
     + '  tests/integration/multitable-record-form.api.test.ts \\\n'
     + '  --reporter=default\n',
 }
+const dispatchRealDbStep = {
+  name: 'Verify selected stock preparation dispatch in isolated PostgreSQL',
+  run: 'node --test scripts/ops/stock-preparation-dispatch-report.test.mjs\n'
+    + 'node scripts/ops/run-stock-preparation-dispatch-realdb.mjs\n',
+}
 const permissionStep = {
   name: 'Admin write-route inventory and permission preflight',
   run: 'pnpm --filter @metasheet/core-backend exec vitest run \\\n  tests/unit/admin-mounts-write-gate-guard.test.ts \\\n  tests/unit/admin-directory-routes.test.ts \\\n  tests/unit/admin-directory-5xx-values-free.test.ts\n',
@@ -370,6 +375,10 @@ function assertParallelWorkflow(doc) {
       }])
     }
     if (suite === 'multitable-db') {
+      const mainIndex = actual.findIndex(step => step.id === 'multitable-real-db-integration')
+      assert.ok(mainIndex >= 0, 'Preserve the original multitable PostgreSQL step')
+      assert.deepEqual(actual.splice(mainIndex + 1, 1), [dispatchRealDbStep],
+        'Run the isolated dispatch suite and require its report after multitable integration')
       const occurrences = Object.values(doc.jobs).flatMap(job => job.steps ?? [])
         .filter(step => step.name === multitableMockedApiStep.name)
       assert.equal(occurrences.length, 1, 'The multitable mocked API step must appear exactly once across all jobs')
@@ -604,6 +613,18 @@ function assertParallelWorkflow(doc) {
         }
       }
       if (suite === 'multitable-db' && step.id === 'multitable-real-db-integration') {
+        // Require the archive proofs in the reviewed order before comparing the original step digest.
+        const archiveLine = name => '  tests/integration/multitable-recovery-archive-' + name + '-realdb.test.ts \\\n'
+        const archiveProofs = [
+          'bounded-source', 'owned-claim', 'owned-capture', 'attachment-admission', 'source-deletion',
+          'records-entry', 'sheet-config-entry', 'provisioning-first-create', 'view-share-entry', 'foreign-reset-admission',
+          'retention-admission', 'fresh-writer-admission', 'owned-composer', 'owned-cleanup',
+        ].map(archiveLine).join('')
+        assert.ok(step.run.includes(archiveLine('writer-block') + archiveProofs + archiveLine('legal-hold-authority')))
+        assert.equal(step.env.TEST_DATABASE_URL, step.env.DATABASE_URL)
+        delete step.env.TEST_DATABASE_URL
+        step.run = step.run.replace(archiveProofs, '')
+
         const reviewedPredecessor = '  tests/integration/stock-preparation-fieldperm-write-gate-realdb.test.ts \\\n'
         const reviewedSuite = '  tests/integration/stock-preparation-row-handoffs.db.test.ts \\\n'
         const flowSuite = '  tests/integration/stock-preparation-handoff-flow.db.test.ts \\\n'
@@ -762,6 +783,27 @@ test('all 129 original steps retain their commands, conditions and required-gate
     }
   }
   assertParallelWorkflow(parseYamlDocument(workflow))
+})
+
+test('the isolated dispatch checks cannot be skipped, duplicated, moved or made advisory', () => {
+  const doc = parseYamlDocument(workflow)
+  assertParallelWorkflow(doc)
+  for (const mutate of [
+    (steps, i) => steps.splice(i, 1),
+    (steps, i) => steps.splice(i, 0, structuredClone(steps[i])),
+    (steps, i) => steps.splice(i - 1, 0, ...steps.splice(i, 1)),
+    (steps, i) => { steps[i].if = false },
+    (steps, i) => { steps[i]['continue-on-error'] = true },
+    (steps, i) => { steps[i].run = 'node --test scripts/ops/stock-preparation-dispatch-report.test.mjs\n' },
+    (steps, i) => { steps[i].run = 'node scripts/ops/run-stock-preparation-dispatch-realdb.mjs\n' },
+  ]) {
+    const candidate = structuredClone(doc)
+    const steps = candidate.jobs['multitable-db'].steps
+    const index = steps.findIndex(step => step.name === dispatchRealDbStep.name)
+    assert.ok(index > 0)
+    mutate(steps, index)
+    assert.throws(() => assertParallelWorkflow(candidate))
+  }
 })
 
 test('multitable mocked API additive step rejects missing, duplicate, changed, incomplete and misplaced wiring', () => {
@@ -1140,6 +1182,8 @@ test('removed/filtered/reordered steps, disabled suites and a weakened aggregate
     doc => { const step = doc.jobs['approval-db'].steps.find(step => step.id === 'approval-real-db-integration'); const line = '  tests/integration/directory-pull-source-gate.db.test.ts \\\n'; assert.ok(step.run.includes(line)); step.run = step.run.replace(line, '') },
     doc => { const step = doc.jobs['approval-db'].steps.find(step => step.id === 'approval-real-db-integration'); const line = '  tests/integration/directory-pull-source-gate.db.test.ts \\\n', anchor = '  tests/integration/directory-source-freeze-lock-correctness.db.test.ts \\\n'; assert.ok(step.run.includes(line) && step.run.includes(anchor)); step.run = step.run.replace(line, '').replace(anchor, anchor + line) },
     doc => { const step = doc.jobs['approval-db'].steps.find(step => step.id === 'approval-real-db-integration'); const line = '  tests/integration/directory-pull-source-gate.db.test.ts \\\n'; assert.ok(step.run.includes(line)); step.run = step.run.replace(line, line + line) },
+    doc => { delete doc.jobs['multitable-db'].steps.find(step => step.id === 'multitable-real-db-integration').env.TEST_DATABASE_URL },
+    doc => { const step = doc.jobs['multitable-db'].steps.find(step => step.id === 'multitable-real-db-integration'); step.run = step.run.replace('archive-owned-cleanup-realdb', 'archive-owned-claim-realdb') },
     doc => { doc.jobs.unit.steps.find(step => step.name === phase5CacheStep.name).if = false },
     doc => { doc.jobs.unit.steps.find(step => step.name === phase5CacheStep.name).run = 'node --test scripts/ops/phase5-cache-hit-rate-contract.test.mjs\n' },
     doc => { doc.jobs.unit.steps.push(structuredClone(phase5CacheStep)) },

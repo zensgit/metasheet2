@@ -1030,11 +1030,14 @@
     />
     <RecoveryArchiveModal
       v-if="showRecoveryArchive || workbench.activeSheetId.value"
+      :key="demandDateSessionEpoch"
       :visible="showRecoveryArchive"
       :sheet-id="workbench.activeSheetId.value"
       :sheet-name="activeSheetExportName"
       :capture-archive="recoveryArchiveCaptureWire"
       :read-capture="recoveryArchiveReadCaptureWire"
+      :read-scope="recoveryArchiveReadScopeWire"
+      :enable-scope="recoveryArchiveEnableScopeWire"
       :is-zh="isZh"
       :fields="scopedGridFields"
       :selected-record-ids="[...exportSelectedRecordIds]"
@@ -1047,8 +1050,7 @@
       :resume-job="recoveryArchiveResumeJobWire"
       :cancel-job="recoveryArchiveCancelJobWire"
       @close="showRecoveryArchive = false"
-      @executed="onRecoveryArchiveExecuted"
-      @refresh="onRecoveryArchiveChanged"
+      v-on="recoveryRefreshEvents"
     />
   </div>
 </template>
@@ -1577,6 +1579,8 @@ const recoveryArchiveCaptureWire = (sheetId: string, requestId: string) =>
   workbench.client.captureRecoveryArchive(sheetId, requestId)
 const recoveryArchiveReadCaptureWire = (sheetId: string, requestId: string) =>
   workbench.client.readRecoveryArchiveCapture(sheetId, requestId)
+const recoveryArchiveReadScopeWire = (sheetId: string) => workbench.client.readRecoveryArchiveSheetScope(sheetId)
+const recoveryArchiveEnableScopeWire = (sheetId: string) => workbench.client.enableRecoveryArchiveSheetScope(sheetId)
 const recoveryArchiveCatalogWire = (sheetId: string, params?: { cursor?: string; limit?: number }) =>
   workbench.client.listRecoveryArchiveCatalog(sheetId, params)
 const recoveryArchiveListJobsWire = (
@@ -1607,12 +1611,40 @@ const recoveryArchiveCancelJobWire = (
   sheetId: string,
   jobId: string,
 ): Promise<RecoveryArchiveJobSnapshot> => workbench.client.cancelRecoveryArchiveJob(sheetId, jobId)
-async function onRecoveryArchiveExecuted(): Promise<void> {
-  await grid.reloadCurrentPage()
-  showSuccess(isZh.value ? '归档恢复已完成。' : 'Archive recovery completed.')
-}
-async function onRecoveryArchiveChanged(): Promise<void> {
-  await grid.reloadCurrentPage()
+
+// A page read installs its offset only when it finishes. One later read covers
+// all recovery changes that arrived while the user was navigating.
+const recoveryPageBusy = computed(() => grid.loading.value || grid.loadingMore?.value)
+let pendingRecoveryRefresh: (() => boolean) | null = null
+watch([workbench.activeSheetId, workbench.activeViewId, rowsOwnerGeneration, demandDateSessionEpoch], () => {
+  pendingRecoveryRefresh = null
+}, { flush: 'sync' })
+watch(recoveryPageBusy, (busy) => {
+  if (busy || !pendingRecoveryRefresh) return
+  const isCurrent = pendingRecoveryRefresh
+  pendingRecoveryRefresh = null
+  if (isCurrent()) void grid.reloadCurrentPage()
+}, { flush: 'sync' })
+// Bind the events to the rendered modal. Its previous props can still emit
+// between navigation (or an account switch) and the next Vue render.
+const recoveryRefreshEvents = computed(() => {
+  const sheetId = workbench.activeSheetId.value
+  const session = captureBaseSession()
+  const epoch = demandDateSessionEpoch.value
+  const isCurrent = () => !!sheetId && sheetId === workbench.activeSheetId.value
+    && epoch === demandDateSessionEpoch.value && session()
+  return {
+    executed: () => refreshAfterRecovery(true, isCurrent),
+    refresh: () => refreshAfterRecovery(false, isCurrent),
+  }
+})
+function refreshAfterRecovery(completed: boolean, isCurrent: () => boolean) {
+  if (!isCurrent()) return
+  if (completed) showSuccess(isZh.value ? '归档恢复已完成。' : 'Archive recovery completed.')
+  // Ordinary page reads preserve staged toolbar edits. Only Apply saves them.
+  pendingRecoveryRefresh = null
+  if (recoveryPageBusy.value) pendingRecoveryRefresh = isCurrent
+  else void grid.reloadCurrentPage()
 }
 
 // Slice 3: per-view personal-toggle click + "reset to shared". Reset deletes the actor's own personal-config
@@ -2109,6 +2141,7 @@ watch(saveTemplateIncludeBatch, () => {
   probeSaveTemplateBatch(workbench.activeSheetId.value)
 })
 watch(demandDateSessionEpoch, () => {
+  showRecoveryArchive.value = false
   pendingBatchSetupSheetId.value = null
   batchSetupSawSheet.value = false
   batchSetupNotice.value = ''
@@ -3176,7 +3209,7 @@ function formatCommentDraftContent(content: string): string {
 // #5808: a mention id is any non-empty string the create route accepted, so it can be an
 // Object.prototype key ("constructor", "toString", "__proto__"). Only the map's OWN string entries count.
 function ownMentionLabel(labels: Record<string, string> | undefined, mentionId: string): string {
-  if (!labels || !Object.hasOwn(labels, mentionId)) return ''
+  if (!labels || !Object.prototype.hasOwnProperty.call(labels, mentionId)) return ''
   const label: unknown = labels[mentionId]
   return typeof label === 'string' ? label.trim() : ''
 }

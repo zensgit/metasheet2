@@ -2354,6 +2354,7 @@ jobs:
         if: matrix.node-version == '20.x'
         env:
           DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+          TEST_DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
           METASHEET_REAL_DB_TEST_STEP: '1' # marks the real-DB allowlist step so a fail-not-skip sentinel can scope its throw here only
           EXPECT_DB: '1' # a DB-expected run: EXPECT_DB-gated sentinels fail instead of skipping
         run: |
@@ -2479,6 +2480,20 @@ jobs:
             tests/integration/multitable-recovery-archive-object-receipt-authority-realdb.test.ts \
             tests/integration/multitable-recovery-archive-crypto-registry-realdb.test.ts \
             tests/integration/multitable-recovery-archive-writer-block-realdb.test.ts \
+            tests/integration/multitable-recovery-archive-bounded-source-realdb.test.ts \
+            tests/integration/multitable-recovery-archive-owned-claim-realdb.test.ts \
+            tests/integration/multitable-recovery-archive-owned-capture-realdb.test.ts \
+            tests/integration/multitable-recovery-archive-attachment-admission-realdb.test.ts \
+            tests/integration/multitable-recovery-archive-source-deletion-realdb.test.ts \
+            tests/integration/multitable-recovery-archive-records-entry-realdb.test.ts \
+            tests/integration/multitable-recovery-archive-sheet-config-entry-realdb.test.ts \
+            tests/integration/multitable-recovery-archive-provisioning-first-create-realdb.test.ts \
+            tests/integration/multitable-recovery-archive-view-share-entry-realdb.test.ts \
+            tests/integration/multitable-recovery-archive-foreign-reset-admission-realdb.test.ts \
+            tests/integration/multitable-recovery-archive-retention-admission-realdb.test.ts \
+            tests/integration/multitable-recovery-archive-fresh-writer-admission-realdb.test.ts \
+            tests/integration/multitable-recovery-archive-owned-composer-realdb.test.ts \
+            tests/integration/multitable-recovery-archive-owned-cleanup-realdb.test.ts \
             tests/integration/multitable-recovery-archive-legal-hold-authority-realdb.test.ts \
             tests/integration/multitable-recovery-archive-restore-jobs-realdb.test.ts \
             tests/integration/multitable-recovery-archive-reconstruction-realdb.test.ts \
@@ -2645,6 +2660,12 @@ jobs:
             tests/integration/multitable-l6a-sealed-operation-endpoint-realdb.test.ts \
             tests/integration/b2a-operation-claim-078-realdb.test.ts \
             --reporter=dot
+
+      # The selected dispatch suite owns its schema, including rollback probes.
+      - name: Verify selected stock preparation dispatch in isolated PostgreSQL
+        run: |
+          node --test scripts/ops/stock-preparation-dispatch-report.test.mjs
+          node scripts/ops/run-stock-preparation-dispatch-realdb.mjs
 
       - name: Upload multitable-db test results
         if: always()

@@ -4,6 +4,14 @@ import { applyArchiveAttachmentBatch, type RecoveryArchiveAttachmentBatch } from
 
 import type { QueryFn } from './permission-service'
 import { assertInTransaction } from './pg-transaction-guard'
+import { archiveSourceProtectionEnabled } from './attachment-purge-claim'
+import {
+  prepareRecoveryForeignAdmission,
+  assertRecoveryParticipantSet,
+  assertRecoveryParticipantStates,
+  assertRecoveryAuthorityScopeCovered,
+  RecoveryForeignAdmissionError,
+} from './recovery-foreign-admission'
 import {
   acquireCanonicalSheetFencesInOrder,
   assertNoActiveWriterBlock,
@@ -155,28 +163,44 @@ export interface ExactAnchorLinkInvalidation {
   fieldIds: string[]
 }
 
+/** Batch only identical deltas so a change to A cannot recompute an unrelated formula on B. */
+export function recoveryFormulaGroups(changes: ReadonlyMap<string, ReadonlySet<string>>) {
+  const groups = new Map<string, { recordIds: string[]; fieldIds: string[] }>()
+  for (const [recordId, changed] of changes) {
+    if (!changed.size) continue
+    const fieldIds = [...changed].sort()
+    const key = JSON.stringify(fieldIds)
+    const group = groups.get(key) ?? { recordIds: [], fieldIds }
+    group.recordIds.push(recordId)
+    groups.set(key, group)
+  }
+  return groups.values()
+}
+
+// Losing different links on different rows must not produce a sheet-wide cross product.
+type LinkInvalidationGroups = Map<string, Map<string, Set<string>>>
+
 function addLinkInvalidation(
-  groups: Map<string, { recordIds: Set<string>; fieldIds: Set<string> }>,
+  groups: LinkInvalidationGroups,
   sheetId: string,
   recordId: string,
   fieldId: string,
 ): void {
-  const group = groups.get(sheetId) ?? { recordIds: new Set<string>(), fieldIds: new Set<string>() }
-  group.recordIds.add(recordId)
-  group.fieldIds.add(fieldId)
-  groups.set(sheetId, group)
+  const records = groups.get(sheetId) ?? new Map<string, Set<string>>()
+  const fields = records.get(recordId) ?? new Set<string>()
+  fields.add(fieldId)
+  records.set(recordId, fields)
+  groups.set(sheetId, records)
 }
 
-function serializeLinkInvalidations(
-  groups: Map<string, { recordIds: Set<string>; fieldIds: Set<string> }>,
-): ExactAnchorLinkInvalidation[] {
-  return [...groups.entries()]
-    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-    .map(([sheetId, group]) => ({
-      sheetId,
-      recordIds: [...group.recordIds].sort(),
-      fieldIds: [...group.fieldIds].sort(),
-    }))
+function serializeLinkInvalidations(groups: LinkInvalidationGroups): ExactAnchorLinkInvalidation[] {
+  const result: ExactAnchorLinkInvalidation[] = []
+  for (const sheetId of [...groups.keys()].sort()) {
+    const records = groups.get(sheetId)!
+    const ordered = new Map([...records].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0))
+    for (const group of recoveryFormulaGroups(ordered)) result.push({ sheetId, ...group })
+  }
+  return result
 }
 
 async function collectResetLinkInvalidations(
@@ -225,7 +249,7 @@ async function collectResetLinkInvalidations(
     }
   }
 
-  const groups = new Map<string, { recordIds: Set<string>; fieldIds: Set<string> }>()
+  const groups: LinkInvalidationGroups = new Map()
   for (const row of rows) {
     const sourceRecordId = String(row.record_id)
     const targetRecordId = String(row.foreign_record_id)
@@ -364,6 +388,7 @@ export type ExactAnchorApplyRefusal =
   | 'link-integrity' // missing/ambiguous foreign sheet, missing/wrong-sheet target, same-op delete target, mirror, or hierarchy parent cycle
   | 'value-invalid' // current-schema scalar exactness OR whole-record validateRecord fails
   | 'record-locked' // in-fence lock check: record locked by another actor (values-free)
+  | 'stock-prep-row-protected' // DB trigger SPH01: the row is in a stock-preparation handoff or approval
   | 'scope-too-large' // archive sync would exceed the 5,000-record one-transaction ceiling
   | 'history-incomplete' // strict in-fence chain/content precheck failed; established values-free 409 contract
   | 'recovery-trust-required' // fence/strict/txn substrate missing or malformed
@@ -510,11 +535,12 @@ const defaultLeaseBackoffSleep = (ms: number): Promise<void> =>
 const isUniqueViolation = (e: unknown): boolean =>
   typeof e === 'object' && e !== null && (e as { code?: unknown }).code === '23505'
 
-/** Database conflicts that are safe, whole-transaction retry signals rather than server faults. */
+/** Database refusals that rolled the whole transaction back: retryable conflicts, or a protected handoff row. */
 export function classifyExactAnchorDatabaseConflict(e: unknown): ExactAnchorApplyRefusal | null {
   if (typeof e !== 'object' || e === null) return null
   const pg = e as { code?: unknown; constraint?: unknown }
   if (pg.code === '40P01' || pg.code === '40001' || pg.code === '55P03') return 'preview-drift'
+  if (pg.code === 'SPH01') return 'stock-prep-row-protected'
   return null
 }
 
@@ -571,10 +597,10 @@ const recoveryRecordKey = (sheetId: string, recordId: string): string => `${shee
  * This is the sheet-id half of {@link lockExactAnchorRecoveryAuthorityScope} (its `authoritySheetIds`
  * set — the `requestedRecordKeys`/`foreignSheetByField` record-level detail is deliberately NOT
  * reproduced) and MUST stay in sync with it: the fences taken from this list are exactly the sheets
- * whose `meta_sheets` row + `meta_records` rows that function later NOWAIT-locks. Any drift (a link
- * added/removed between this read and that function's re-read) is SAFE — an extra fence is harmless, and
- * a newly-appeared foreign sheet simply keeps the pre-existing NOWAIT behaviour for that one edge; no
- * deadlock can result because every post-fence lock is NOWAIT.
+ * whose `meta_sheets` row + `meta_records` rows that function later NOWAIT-locks. NOWAIT prevents a
+ * post-fence row-lock deadlock, but does not protect a newly-appeared foreign participant's archive
+ * block. Selected archive protection therefore re-discovers and refuses any changed set after fences,
+ * then requires the later actual authority scope to be covered by the admitted set.
  */
 export async function discoverRecoveryAuthoritySheetIds(
   query: QueryFn,
@@ -866,7 +892,7 @@ const materializedArchiveAsyncFenceLeaseBrand: unique symbol = Symbol(
 )
 const materializedArchiveAsyncFenceLeases = new WeakMap<
   object,
-  { readonly query: QueryFn; readonly sheetId: string }
+  { readonly query: QueryFn; readonly sheetId: string; readonly admittedSheetIds?: readonly string[] }
 >()
 const materializedArchiveAsyncChunkReceiptBrand: unique symbol = Symbol(
   'MaterializedArchiveAsyncChunkReceipt',
@@ -896,12 +922,21 @@ export async function acquireMaterializedArchiveAsyncFencesInternal(
   query: QueryFn,
   sheetId: string,
 ): Promise<MaterializedArchiveAsyncFenceLease> {
+  const selected = archiveSourceProtectionEnabled()
+  if (selected) await prepareRecoveryForeignAdmission(query)
   const fenceSheetIds = await discoverRecoveryAuthoritySheetIds(query, sheetId)
   await acquireCanonicalSheetFencesInOrder(query, fenceSheetIds)
+  if (selected) {
+    assertRecoveryParticipantSet(fenceSheetIds, await discoverRecoveryAuthoritySheetIds(query, sheetId))
+    // Only the source is exempt here; the later restore-job owner tuple must still prove its holder.
+    await assertRecoveryParticipantStates(query, fenceSheetIds.filter((id) => id !== sheetId))
+  }
   const lease = Object.freeze({
     [materializedArchiveAsyncFenceLeaseBrand]: materializedArchiveAsyncFenceLeaseBrand,
   }) as MaterializedArchiveAsyncFenceLease
-  materializedArchiveAsyncFenceLeases.set(lease, { query, sheetId })
+  materializedArchiveAsyncFenceLeases.set(lease, { query, sheetId,
+    ...(selected ? { admittedSheetIds: Object.freeze([...fenceSheetIds]) } : {}),
+  })
   return lease
 }
 
@@ -1225,11 +1260,13 @@ function requireMaterializedArchiveAsyncFenceLease(
   lease: MaterializedArchiveAsyncFenceLease,
   query: QueryFn,
   sheetId: string,
-): void {
+): readonly string[] | undefined {
   const binding = materializedArchiveAsyncFenceLeases.get(lease)
-  if (!binding || binding.query !== query || binding.sheetId !== sheetId) {
+  if (!binding || binding.query !== query || binding.sheetId !== sheetId ||
+    (archiveSourceProtectionEnabled() && !binding.admittedSheetIds)) {
     throw new ApplyRefusalError('recovery-trust-required')
   }
+  return binding.admittedSheetIds
 }
 
 /** Shared by file preparation reservations and final canonical apply; requires a live transaction. */
@@ -1830,6 +1867,10 @@ async function applyExactAnchorRecoveryAttempt(
 
   try {
     const success = await transaction(async (query) => {
+      const selected = archiveSourceProtectionEnabled()
+      let admittedSheetIds: readonly string[] | undefined
+      // Async prelock already configured its transaction before discovery and job/key/block locks.
+      if (selected && execution.kind !== 'archive_async_chunk') await prepareRecoveryForeignAdmission(query)
       // 0. PROVE a real ongoing transaction (pg_current_xact_id probe) before any fence/burn/write. A
       //    forged wrapper over a pool/autocommit client is caught by Postgres itself, not a marker; the
       //    refusal is the same values-free substrate refusal as every other trust failure (non-oracular).
@@ -1859,14 +1900,21 @@ async function applyExactAnchorRecoveryAttempt(
       //    lock, so a participant blocked on a fence holds no row lock another participant could wait on.
       //    Flag-gated ⇒ byte-identical to the prior single-sheet `fenceWriterEntry`
       //    when the flag is OFF (recovery refuses at the ENV-trust gate below regardless). The durable
-      //    writer-block check is kept SOURCE-only (fence-before-check), exactly as `fenceWriterEntry` did.
+      //    unselected writer-block check stays SOURCE-only. Selected archive protection checks the
+      //    complete fresh participant set; async retains only its independently verified source owner.
       if (isWriterFenceEnabled()) {
         if (execution.kind === 'archive_async_chunk') {
-          requireMaterializedArchiveAsyncFenceLease(execution.fenceLease, query, input.sheetId)
+          admittedSheetIds = requireMaterializedArchiveAsyncFenceLease(execution.fenceLease, query, input.sheetId)
         } else {
           const fenceSheetIds = await discoverRecoveryAuthoritySheetIds(query, input.sheetId)
           await acquireCanonicalSheetFencesInOrder(query, fenceSheetIds)
-          await assertNoActiveWriterBlock(query, input.sheetId)
+          if (selected) {
+            assertRecoveryParticipantSet(fenceSheetIds, await discoverRecoveryAuthoritySheetIds(query, input.sheetId))
+            await assertRecoveryParticipantStates(query, fenceSheetIds)
+            admittedSheetIds = Object.freeze([...fenceSheetIds])
+          } else {
+            await assertNoActiveWriterBlock(query, input.sheetId)
+          }
         }
       }
 
@@ -1974,6 +2022,7 @@ async function applyExactAnchorRecoveryAttempt(
         composed,
         archiveLockLinks,
       )
+      if (admittedSheetIds) assertRecoveryAuthorityScopeCovered(admittedSheetIds, lockedScope.authoritySheetIds)
       for (const r of lockedScope.liveRows) {
         liveById.set(String(r.id), {
           data: requireLiveData(r.data),
@@ -2546,7 +2595,7 @@ async function applyExactAnchorRecoveryAttempt(
         // CAS miss ⇒ the locked row moved under us ⇒ preview-drift, full rollback (never a bare Error).
         const row = upd.rows[0] as { version?: unknown; yjs_incarnation: string | null } | undefined
         if (!row) throw new ApplyRefusalError('preview-drift')
-        const linkInvalidationGroups = new Map<string, { recordIds: Set<string>; fieldIds: Set<string> }>()
+        const linkInvalidationGroups: LinkInvalidationGroups = new Map()
         for (const lu of rw.linkUpdates) {
           const changedTargetIds = await syncOneOutboundLinkField(query, rw.recordId, lu.fieldId, lu.targetIds)
           const mirror = sameBaseMirrorConfigByField.get(lu.fieldId)
@@ -2680,6 +2729,11 @@ async function applyExactAnchorRecoveryAttempt(
     })
     return { result: success, leaseBusy: false, ...(asyncReceipt ? { asyncReceipt } : {}) }
   } catch (e) {
+    if (e instanceof RecoveryForeignAdmissionError) {
+      // Do not turn async admission drift into permanent CHUNK_APPLY_INVALID in the facade.
+      if (execution.kind === 'archive_async_chunk') throw e
+      return { result: { ok: false, reason: e.reason }, leaseBusy: false }
+    }
     if (e instanceof ApplyRefusalError) {
       return { result: { ok: false, reason: e.reason }, leaseBusy: e.leaseBusy }
     }

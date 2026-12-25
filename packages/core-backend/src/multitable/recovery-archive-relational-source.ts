@@ -52,7 +52,7 @@ const SOURCE_SQL = `
 WITH scope AS (
   SELECT s.id FROM public.meta_sheets s
   JOIN public.meta_bases b ON b.id = s.base_id
-  WHERE s.id = $1 AND s.base_id = $2 AND b.workspace_id = $3
+  WHERE s.id = $1 AND s.base_id = $2 AND stock_prep_archive_scope.sheet_workspace(s.id) = $3
     AND s.deleted_at IS NULL AND b.deleted_at IS NULL
 ), fields AS (
   SELECT f.* FROM public.meta_fields f JOIN scope s ON s.id = f.sheet_id
@@ -124,7 +124,17 @@ export async function readRecoveryArchiveCaptureSource(
     }
     const result = await query(SOURCE_SQL, [scope.sheetId, scope.baseId, scope.workspaceId])
     if (result.rows.length !== 1) throw new Error()
-    const raw = result.rows[0] as { sections?: unknown; attachment_candidates?: unknown }
+    return admitRecoveryArchiveCaptureSource(result.rows[0])
+  } catch {
+    // SQL/provider errors may contain source identifiers and must not escape.
+    throw new RecoveryArchiveRelationalSourceError()
+  }
+}
+
+/** Shared closed admission for already captured DB metadata; this is not ownership authority. */
+export function admitRecoveryArchiveCaptureSource(value: unknown): RecoveryArchiveCaptureSource {
+  try {
+    const raw = value as { sections?: unknown; attachment_candidates?: unknown }
     if (!raw || typeof raw.sections !== 'object' || raw.sections === null || Array.isArray(raw.sections)) {
       throw new Error()
     }
@@ -153,7 +163,6 @@ export async function readRecoveryArchiveCaptureSource(
     assertReferencedAttachments(projected, candidates)
     return { sections: projected, attachmentCandidates: candidates }
   } catch {
-    // SQL/provider errors may contain source identifiers and must not escape.
     throw new RecoveryArchiveRelationalSourceError()
   }
 }
