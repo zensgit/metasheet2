@@ -1165,10 +1165,10 @@ function collectSnapshotChangeDetails(trees) {
   // Lines that may be one part share an item. Several names on one side are several materials.
   function hold(reason, before, after) {
     const lines = [...after, ...before]
-    // The newest name. A blank specification comes from a line with that name, never from another one.
-    const named = lines.find(node => node.name || node.spec) ?? lines[0]
-    const { name, spec } = lines.find(node => node.name === named.name && node.spec) ?? named
-    const shown = { code: lines.find(node => node.code)?.code ?? null, name, spec }
+    // One archived line with a number, with the newest name and its specification. A mix of lines may be another material.
+    const numbered = lines.some(node => node.code) ? lines.filter(node => node.code) : lines
+    const named = numbered.find(node => node.name || node.spec) ?? numbered[0]
+    const shown = numbered.find(node => node.name === named.name && node.spec) ?? named
     const several = [before, after].some(nodes => new Set(nodes.map(({ name, spec }) => JSON.stringify([name, spec]))).size > 1)
     for (const [count, nodes] of [['beforeLines', before], ['afterLines', after]]) {
       for (const node of nodes) {

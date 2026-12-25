@@ -1346,6 +1346,19 @@ async function main() {
     const details = await compareBom('main', parts, [...frame, ['one', 'm8', 4]], 'main', parts, [...frame, ['two', 'bare', 4]])
     assert.deepEqual([brief(details), held(details)], [[], [['GB-5782', '螺栓', 'M8x30', 'part_unclear', 1, 1]]])
   })
+  await run('a review item names one archived line, never a mix of two', async () => {
+    const parts = { ...bom, first: ['J2601-07', '螺栓 M8', 'Q235'], second: [null, '螺栓 M8', 'Q235'] }
+    const next = { ...parts, second: ['J2601-07', '螺栓', 'Q235'] }
+    const uses = [...frame, ['one', 'first', 1], ['one', 'second', 4]]
+    for (const [before, after] of [[parts, next], [next, parts]]) {
+      const details = await compareBom('main', before, uses, 'main', after, uses)
+      // The first part is the only one that is 螺栓 M8 with this number.
+      assert.deepEqual([kindsOf(details).map(([, kinds]) => kinds), held(details)], [[['specChanged']], [['J2601-07', '螺栓', null, 'code_missing', 1, 1]]])
+    }
+    // The newest name has no specification, and the older specification belongs to the older name.
+    const [was, is] = [{ childName: 'Bolt', spec: 'M8' }, { childName: 'Pin', spec: null }].map(own => ({ ...own, designUnit: null }))
+    assert.deepEqual(held(detailOf(changeBatch(2, [['A', 6, is]]), changeBatch(1, [['A', 4, was]]))), [['A', 'Pin', null, 'unit_missing', 1, 1]])
+  })
   await run('an archive with two lines at one position gives one answer whatever the order of its lines', () => {
     const at = (...path) => ({ pathKey: JSON.stringify(['m', ...path]) })
     const version = (childVersion, ...path) => ({ ...at(...path), childName: 'Bolt', childVersion })
