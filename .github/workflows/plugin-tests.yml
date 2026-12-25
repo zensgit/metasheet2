@@ -1771,7 +1771,7 @@ jobs:
             tests/integration/elearning-onboarding-followup.db.test.ts \
             --reporter=dot --reporter=json \
             --outputFile.json="$PWD/artifacts/elearning-assignment-results/vitest.json"
-          node scripts/ops/vitest-zero-skip.mjs artifacts/elearning-assignment-results/vitest.json 3
+          node scripts/ops/vitest-zero-skip.mjs artifacts/elearning-assignment-results/vitest.json 4
 
       # E-learning V0.1 M1 media quota reservation against real Postgres.
       # DATABASE_URL is required (bash :? and the suite throws).

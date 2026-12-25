@@ -456,6 +456,7 @@ import './services/notification-adapter-bootstrap'
 import { meNotificationPreferencesRouter } from './routes/me-notification-preferences'
 import { adminDirectoryOrgTransfersRouter } from './routes/admin-directory-org-transfers'
 import { configureUserAccessBatchCapacity } from './auth/user-access-capacity'
+import { userAccessTransaction } from './auth/user-access-transaction'
 import { startHandoffNoticeRecovery } from './multitable/stock-preparation-row-handoff'
 import { stockPrepProjectSheetsEnabledForManualRows } from './multitable/stock-preparation-manual-rows-gate'
 import { startDirectorySyncScheduler, stopDirectorySyncScheduler } from './directory/directory-sync-scheduler'
@@ -3204,7 +3205,8 @@ export class MetaSheetServer {
             ? {
                 runDue: async () => {
                   if (!isElearningOnboardingEnabled()) return
-                  await runDueElearningOnboarding(poolManager.get())
+                  const db = poolManager.get()
+                  await runDueElearningOnboarding({ query: db.query.bind(db), transaction: userAccessTransaction })
                 },
               }
             : undefined,

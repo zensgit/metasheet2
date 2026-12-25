@@ -110,7 +110,7 @@ const assignmentResultExportStep = {
     "  tests/integration/elearning-onboarding-followup.db.test.ts \\",
     "  --reporter=dot --reporter=json \\",
     "  --outputFile.json=\"$PWD/artifacts/elearning-assignment-results/vitest.json\"",
-    "node scripts/ops/vitest-zero-skip.mjs artifacts/elearning-assignment-results/vitest.json 3",
+    "node scripts/ops/vitest-zero-skip.mjs artifacts/elearning-assignment-results/vitest.json 4",
     "",
   ].join('\n'),
 }

@@ -90,6 +90,9 @@ describe('user access site ledger', () => {
       ['routes/auth.ts', 2],
       ['routes/elearning-assignment-results.ts', 1],
       ['routes/roles.ts', 3],
+      ['services/elearning-onboarding-certificates.ts', 1],
+      ['services/elearning-onboarding-followup.ts', 1],
+      ['services/elearning-onboarding.ts', 1],
     ])
   })
 
@@ -171,15 +174,55 @@ describe('user access site ledger', () => {
     expect(text).toContain("const lockedUsers = await client.query('SELECT id FROM users WHERE id=ANY($1::text[]) ORDER BY id FOR UPDATE', [users])")
   })
 
-  it('opens the assignment results reader through the user access transaction before the actor row locks', () => {
+  it('declares results and onboarding users together before locking and validating the actor session', () => {
     const runtime = fs.readFileSync(path.join(REPO_ROOT, 'packages/core-backend/src/services/elearning-pilot-runtime.ts'), 'utf8')
     const route = fs.readFileSync(path.join(REPO_ROOT, 'packages/core-backend/src/routes/elearning-assignment-results.ts'), 'utf8')
+    const onboarding = fs.readFileSync(path.join(REPO_ROOT, 'packages/core-backend/src/routes/elearning-onboarding.ts'), 'utf8')
     expect(runtime).toContain("import { userAccessTransaction } from '../auth/user-access-transaction'")
     expect(runtime).toContain('createElearningAssignmentResultsRouter({ db: { transaction: userAccessTransaction }, env })')
-    expect(route).toContain('return operation(tx, await readActor(tx, req, env), req)')
-    const declaration = route.indexOf('await declareUserAccess(tx, { shared: [actorId] })')
-    expect(declaration).toBeGreaterThan(-1)
-    expect(route.indexOf('FOR SHARE OF account, membership, session')).toBeGreaterThan(declaration)
+    expect(runtime).toContain('createElearningOnboardingRouter({ db: { transaction: userAccessTransaction }, env })')
+    expect(route).toContain('return operation(tx, await readElearningResultActor(tx, req, env), req)')
+    expectInOrder(route, [
+      'const additional = planUsers ? await planUsers(orgId) : []',
+      'await declareUserAccess(tx, { shared: [actorId, ...additional] })',
+      'FOR SHARE OF account, membership, session',
+      'await validateStrictSession(query, token, actorId)',
+    ])
+    expectInOrder(onboarding, [
+      'await readElearningResultActor(tx, req, env, target ? async orgId => {',
+      "if (target === 'profile')", 'return [id]',
+      'plan = await planOnboardingBatch(tx,', 'return plan ? [plan.ownerId, ...plan.userIds] : []',
+      'if (!actor.isGlobalAdmin || !actor.canExportExamResults',
+      'await isActiveElearningMember(tx, actor.orgId, actor.actorId)',
+      'return action(tx, actor, req, plan)',
+    ])
+  })
+
+  it('runs all onboarding timer transactions through the user access entry and locks only planned learners', () => {
+    const read = (file: string) => fs.readFileSync(path.join(REPO_ROOT, 'packages/core-backend/src', file), 'utf8')
+    const host = read('index.ts')
+    expect(host).toContain("import { userAccessTransaction } from './auth/user-access-transaction'")
+    expect(host).toContain('await runDueElearningOnboarding({ query: db.query.bind(db), transaction: userAccessTransaction })')
+    const batches = read('services/elearning-onboarding.ts')
+    expectInOrder(batches, [
+      'const plan = await planOnboardingBatch(tx, key)',
+      'await declareUserAccess(tx, { shared: [plan.ownerId, ...plan.userIds] })',
+      'await runOnboardingBatch(tx, plan, true)',
+    ])
+    // The three conditional user row locks are assembled from SQL fragments.
+    expect(batches).toContain('u.id = ANY($7::text[]) ORDER BY u.id FOR SHARE OF u, m')
+    const followups = read('services/elearning-onboarding-followup.ts')
+    expectInOrder(followups, [
+      'pendingEvents(false)', 'await declareUserAccess(tx, { shared: [owner, ...planned] })',
+      'await verifyOnboardingOwner(tx, orgId, owner)', 'pendingEvents(true)',
+    ])
+    expect(followups).toContain('m.user_id = ANY($3::text[]) ORDER BY u.id FOR SHARE OF u, membership, m, c, e')
+    const certificates = read('services/elearning-onboarding-certificates.ts')
+    expectInOrder(certificates, [
+      'graduates(false)', 'await declareUserAccess(tx, { shared: [...owners, ...planned] })',
+      'await verifyOnboardingOwner(tx, orgId, owner)', 'graduates(true)',
+    ])
+    expect(certificates).toContain('m.user_id = ANY($3::text[]) ORDER BY m.user_id, m.id FOR SHARE OF m, member, u')
   })
 
   it('the ordinary session issue takes the key of the account shared before it locks the row, and a writer that does not finish in time means signing in again', () => {
@@ -480,7 +523,7 @@ describe('a declaration is the first lock of its transaction', () => {
       return { file, declarations: found.length, registered: entry.sites.declaration, late: found.filter((one) => !one.opened || one.earlier !== null) }
     })
     expect(seen.filter((one) => one.declarations !== one.registered || one.late.length > 0)).toEqual([])
-    expect(seen.reduce((sum, one) => sum + one.declarations, 0)).toBe(41)
+    expect(seen.reduce((sum, one) => sum + one.declarations, 0)).toBe(44)
   })
 
   it('POSITIVE CONTROL — a declaration after a row lock, a lock helper, a table lock, an advisory lock or a write is found; after settings it is not', () => {
@@ -558,6 +601,15 @@ describe('user access site discovery, statement by statement', () => {
     expect(countUserAccessSites(source)).toEqual({})
   })
 })
+
+function expectInOrder(source: string, fragments: string[]): void {
+  let previous = -1
+  for (const fragment of fragments) {
+    const at = source.indexOf(fragment)
+    expect(at, fragment).toBeGreaterThan(previous)
+    previous = at
+  }
+}
 
 function sorted(counts: Record<string, number | undefined>): Record<string, number> {
   return Object.fromEntries(Object.entries(counts).filter(([, value]) => (value ?? 0) > 0).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) as Record<string, number>
