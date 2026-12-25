@@ -19,7 +19,7 @@ export type OperatorNextStepAction =
   | 'resync'
   | 'open-fill'
   | 'notify-next'
-  // 备料分批拉取第一期 step 4 PR-7: open 「拉取待确认」 (PULL tier only), and 「核对」 (one more preview).
+  // 备料分批拉取第一期 step 4 PR-7: open 「物料变更确认」 (PULL tier only), and 「核对」 (one more preview).
   | 'go-refresh-queue'
   | 'check'
   | null
@@ -71,7 +71,7 @@ export interface OperatorNextStepInput {
   /** The stanza's open-hold count (`counts.pendingConfirm`). */
   refreshPendingConfirmCount?: number | null
   /**
-   * Whether the viewer may open 「拉取待确认」 — the caller passes `canOpenStockPrepRefreshQueue` (PULL tier exactly,
+   * Whether the viewer may open 「物料变更确认」 — the caller passes `canOpenStockPrepRefreshQueue` (PULL tier exactly,
    * the six routes' gate). `false`/absent: rule 3b names the 拉取人员 and carries no action (R-11).
    */
   canOpenRefreshQueue?: boolean
@@ -96,7 +96,7 @@ export interface OperatorNextStepResult {
 /**
  * Rule 3b (PR-7). Fires only for a governed project whose refresh is unfinished: not for an absent stanza, not for
  * `not_governed`, not for complete ∧ settled. A FLOOR operator (no PULL) gets the sentence that names the 拉取人员
- * and NO action — 「拉取待确认」 is a pull-tier page (R-11: visible must be actionable).
+ * and NO action — 「物料变更确认」 is a pull-tier page (R-11: visible must be actionable).
  */
 function refreshNextStep(input: OperatorNextStepInput, canPull: boolean): OperatorNextStepResult | null {
   const status = typeof input.refreshStatus === 'string' ? input.refreshStatus : null
@@ -158,14 +158,14 @@ function refreshNextStep(input: OperatorNextStepInput, canPull: boolean): Operat
   if (status === 'executing') {
     return sentenceOnly('本项目正在写入,正式导出暂停到写入结束;稍后刷新本页。', 'This project is being written; the formal export is paused until it ends. Refresh shortly.')
   }
-  // S6-3 (step-6 design §5.4, R-91): the recovery card is a section of 「拉取待确认」, so a puller gets the action (the
+  // S6-3 (step-6 design §5.4, R-91): the recovery card is a section of 「物料变更确认」, so a puller gets the action (the
   // PULL tier recovers with its own account, G1); the floor keeps the sentence that names the 拉取人员 (R-11).
   if (status === 'failed_pending_recovery') {
     if (puller) {
       return {
         key: 'refresh',
-        zh: '本项目上次写入没有正常结束:请到「拉取待确认」核对上次写入并结束这次执行;正式导出暂停到那时。',
-        en: 'This project’s last write did not finish cleanly: check the last write on “Pull holds” and close the execution; the formal export is paused until then.',
+        zh: '本项目上次写入没有正常结束:请到「物料变更确认」核对上次写入并结束这次执行;正式导出暂停到那时。',
+        en: 'This project’s last write did not finish cleanly: check the last write on “Material Changes” and close the execution; the formal export is paused until then.',
         actionZh: '去核对',
         actionEn: 'Check it',
         action: 'go-refresh-queue',
@@ -176,7 +176,7 @@ function refreshNextStep(input: OperatorNextStepInput, canPull: boolean): Operat
       'This project’s last write did not finish and awaits the puller’s check; the formal export is paused. Please contact a pull operator (拉取人员).',
     )
   }
-  // PR-9 (R-77 ⑥): the review is a section of 「拉取待确认」, so a puller gets the action; the floor keeps the sentence.
+  // PR-9 (R-77 ⑥): the review is a section of 「物料变更确认」, so a puller gets the action; the floor keeps the sentence.
   if (status === 'change_pending_review') {
     if (puller) {
       return {
@@ -254,11 +254,13 @@ export function operatorNextStep(input: OperatorNextStepInput): OperatorNextStep
   const refresh = refreshNextStep(input, canPull)
   if (refresh) return refresh
   // 4. 刚确认完(本次会话内 pending 归零且上次 verdict=held)
-  // NO BUTTON for now: this rule cannot see WHICH choices were saved, and after none of the three does a
-  // plain sync write. The sync panel's own button is still on the page. See confirmationOutcomeCopy.ts.
+  // This rule cannot see WHICH choices were saved, so the sentence covers all three (confirmationOutcomeCopy.ts).
+  // A sync is safe after any of them: it asks before writing kept rows and writes nothing while a row is held.
   if (input.justConfirmed) {
     const copy = canPull ? STOCK_PREP_KEPT_ROWS_COPY.justDecided : STOCK_PREP_KEPT_ROWS_COPY.justDecidedNoPull
-    return { key: 'resync', zh: copy.zh, en: copy.en, actionZh: '', actionEn: '', action: null }
+    return { key: 'resync', zh: copy.zh, en: copy.en, ...(canPull
+      ? { actionZh: '再同步一次', actionEn: 'Sync again', action: 'resync' as const }
+      : { actionZh: '', actionEn: '', action: null }) }
   }
   // 5. 已写入 且 未导出 (pulledRowCount > 0 is already guaranteed by rule 1 having fallen through)
   if (!input.hasExported) {

@@ -979,7 +979,7 @@ describe('MR-COPY — the sentences', () => {
   })
 
   it('the audit modes: both switch modes read their own line under project_fields_update; the S3 mode keeps the action line; the action table is unchanged', () => {
-    expect(Object.keys(STOCK_PREP_AUDIT_ACTION_MODE_PLAIN.project_fields_update).sort()).toEqual(['manual_rows_allowed', 'manual_rows_disabled', 'manual_unnumbered_parents', 'material_change_rules', 'pull_batch_settings_sheet_updated', 'pull_batch_settings_tenant_updated'])
+    expect(Object.keys(STOCK_PREP_AUDIT_ACTION_MODE_PLAIN.project_fields_update).sort()).toEqual(['manual_rows_allowed', 'manual_rows_disabled', 'manual_unnumbered_parents', 'material_change_rules', 'material_rule_plan_applied', 'material_rule_plan_created', 'material_rule_plan_restored', 'material_rule_plan_retired', 'material_rule_plan_updated', 'pull_batch_settings_sheet_updated', 'pull_batch_settings_tenant_updated'])
     expect(stockPrepAuditActionPlain('project_fields_update', 'material_change_rules')!.zh).toContain('物料变更预览规则')
     expect(stockPrepAuditActionPlain('project_fields_update', 'manual_rows_allowed')!.zh).toContain('打开了「允许人工补充行」')
     expect(stockPrepAuditActionPlain('project_fields_update', 'manual_rows_disabled')!.zh).toContain('关闭了「允许人工补充行」')

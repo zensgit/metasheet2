@@ -717,8 +717,8 @@ const accessAdminNote = computed<{ zh: string; en: string } | null>(() => {
   if (readiness === null || readiness.state === 'unknown') return null
   return readiness.adminRoleCount > 0
     ? {
-      zh: `上面这些角色里,有 ${readiness.adminRoleCount} 个是靠 stock-prep:admin 满足的 —— 这一码在备料里同时满足 read 和 operate(三码里最大的一个),持有它的人能开队列、能逐条确认、能导出,不只是看安装页。`,
-      en: `${readiness.adminRoleCount} of the roles above qualify through stock-prep:admin — that code satisfies both read and operate here (the largest of the three), so its holders can open the queue, confirm and export, not merely view the install page.`,
+      zh: `上面这些角色里,有 ${readiness.adminRoleCount} 个是靠 stock-prep:admin 满足的 —— 这一码在备料里同时满足 read 和 operate(三码里最大的一个),持有它的人能打开「数据冲突确认」、能逐条确认、能导出,不只是看安装页。`,
+      en: `${readiness.adminRoleCount} of the roles above qualify through stock-prep:admin — that code satisfies both read and operate here (the largest of the three), so its holders can open Data Conflicts, confirm and export, not merely view the install page.`,
     }
     : {
       zh: '没有角色持有 stock-prep:admin。一线用 read + operate 就够,不必配它;要配也请当成最大的那一码来配 —— 它同时满足 read 和 operate,不是「只能看安装页」。',
@@ -1093,8 +1093,8 @@ const handoffCopyLabel = handoffCopy.state
  * THE ONE PAYLOAD THAT LEAVES THIS SYSTEM. It gets pasted into a customer group chat, so every
  * sentence has to survive being read by someone who cannot check it against the page.
  * It therefore does NOT name a landing tab — which tab a person lands on depends on their own
- * permissions (`landsOnStockPrepProjectBoard`: read+operate → 项目备料页; read-only → 确认队列), and
- * an earlier cut asserted 「进去直接是确认队列」 for everyone, which is wrong for exactly the audience
+ * permissions (`landsOnStockPrepProjectBoard`: read+operate → 项目备料页; read-only → 数据冲突确认), and
+ * an earlier cut asserted 「进去直接是数据冲突确认」 for everyone, which is wrong for exactly the audience
  * this message is addressed to. It also does not claim the deployment "装好了" — this component
  * cannot know that a project has ever run through it.
  */

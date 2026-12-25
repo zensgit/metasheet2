@@ -962,7 +962,7 @@ npx vitest run approvalNavTodoBadge approvalNavDelegationEntry approvalBatchTran
 #
 # 备料分批拉取第一期 step 4 PR-7 (batch-refresh, register R-62, 2026-10-27): TWO tokens added,
 # `StockPreparationRefreshQueue` — the NEW spec (apps/web/tests/StockPreparationRefreshQueue.spec.ts) for the
-# puller's 「拉取待确认」 page (renderings, read receipt, allow-listed bodies parsed out of the plugin source,
+# puller's 「物料变更确认」 page (renderings, read receipt, allow-listed bodies parsed out of the plugin source,
 # end / keep / re-confirm, hold-id churn, values staying in the page), RQ-ALIGN through the real shell for the
 # six refresh controls the permission matrix defers to, and the board / sync-panel consumers of the refresh
 # stanza — and `StockPreparationRefreshState` — the NEW spec (apps/web/tests/StockPreparationRefreshState.spec.ts)
@@ -975,7 +975,7 @@ npx vitest run approvalNavTodoBadge approvalNavDelegationEntry approvalBatchTran
 #
 # 备料分批拉取第一期 step 5 PR-9 (batch-refresh, register R-77, 2026-11-06): ONE token added,
 # `StockPreparationRefreshChangePlan` — the NEW spec (apps/web/tests/StockPreparationRefreshChangePlan.spec.ts) for
-# 「拉取待确认」's 「变更计划」 / 「变更复核」 sections (fail-closed reads, allow-listed bodies parsed out of the plugin
+# 「物料变更确认」's 「变更计划」 / 「变更复核」 sections (fail-closed reads, allow-listed bodies parsed out of the plugin
 # source and fed to its real normalizers, the read receipt over every named hold and every written-plan page, C11 /
 # C12, values staying in the page) and CP-ALIGN through the real shell for the three change-plan controls the
 # permission matrix defers to. Substring collision checked in BOTH directions: no existing token is a substring of it
@@ -985,7 +985,7 @@ npx vitest run approvalNavTodoBadge approvalNavDelegationEntry approvalBatchTran
 #
 # 备料分批拉取第一期 step 6a-3 (batch-refresh S6-3, register R-91, 2026-11-10): ONE token added,
 # `StockPreparationRefreshRecovery` — the NEW spec (apps/web/tests/StockPreparationRefreshRecovery.spec.ts) for
-# 「拉取待确认」's recovery card (dormancy outside 失败待恢复, verify / paged pending list / close echoing the last digest,
+# 「物料变更确认」's recovery card (dormancy outside 失败待恢复, verify / paged pending list / close echoing the last digest,
 # UNPROVABLE and the admin's runbook close, allow-listed bodies parsed out of the plugin source and fed to its real
 # normalizers, N-SWITCH by key presence, values staying in the page, the live-vocabulary words) and RC-ALIGN through the
 # real shell for the three recovery controls the permission matrix defers to. Substring collision checked in BOTH
@@ -1988,6 +1988,7 @@ exec npx vitest run \
   managementRouteGuardFailClosed.spec.ts \
   materialChangeRules.spec.ts \
   materialDisposition.spec.ts \
+  materialRulePlans.spec.ts \
   materialRulesHistoryContract.spec.ts \
   meta-ai-bulk-labels \
   meta-api-error-labels \
@@ -2102,6 +2103,7 @@ exec npx vitest run \
   multitable-external-context-sync \
   multitable-field-config-i18n \
   multitable-field-display-i18n \
+  multitable-field-header-resize \
   multitable-field-manager \
   multitable-field-validation-panel \
   multitable-field-visibility \
@@ -2333,6 +2335,7 @@ exec npx vitest run \
   StockPreparationReviewOriginContract.spec.ts \
   StockPreparationRouteFailedPlain \
   StockPreparationRuleMatrix \
+  StockPreparationRulePlans \
   StockPreparationScenarioBAcceptance \
   StockPreparationSnapshotDiffView \
   StockPreparationSourceBinding \

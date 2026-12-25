@@ -34,6 +34,8 @@ import type {
   AutomationActionType,
   AutomationCondition,
 } from '../types'
+import { buildCallConnectionConfig, callConnectionDraftFromConfig, checkCallConnectionRequest, stepConditionField } from '../callConnectionAuthoring'
+import { buildTransformRecordsConfig, checkTransformRecordsConfig, transformRecordsDraftFromConfig } from '../transformRecordsAuthoring'
 import { buildConditionLeafForSave, type ConditionFieldLike } from './automation-condition-values'
 
 // Mirror of backend automation-service.ts SAFE_BRANCH_KEY.
@@ -44,20 +46,19 @@ export const SAFE_BRANCH_KEY = /^[A-Za-z0-9_-]{1,64}$/
 export const BRANCH_AUTHORABLE_ACTION_TYPES = ['update_record', 'send_notification'] as const
 export type BranchAuthorableActionType = (typeof BRANCH_AUTHORABLE_ACTION_TYPES)[number]
 
-// A6-3-3b: `condition_branch` ADDITIONALLY allows a branch-local `wait_for_callback` — the only
-// nested primitive A6-3-3a opened. Kept as a SEPARATE constant so `parallel_branch` never offers it.
-// condition_branch / parallel_branch / start_approval stay OUT of the menu — they remain
-// non-authorable inside a branch (the editor must not offer them; the backend rejects them).
+// Only condition branches offer waits, reads and conversions. The editor filters by switches and scope.
 export const CONDITION_BRANCH_AUTHORABLE_ACTION_TYPES = [
-  'update_record',
-  'send_notification',
+  ...BRANCH_AUTHORABLE_ACTION_TYPES,
   'wait_for_callback',
+  'call_connection',
+  'transform_records',
 ] as const
 export type ConditionBranchAuthorableActionType =
   (typeof CONDITION_BRANCH_AUTHORABLE_ACTION_TYPES)[number]
 
 export interface BranchActionDraft {
   type: ConditionBranchAuthorableActionType
+  config?: Record<string, unknown> // read and convert use the same draft as a top-level step
   fieldUpdates?: Array<{ fieldId: string; value: string }> // update_record
   userId?: string // send_notification (comma/space-joined)
   message?: string // send_notification
@@ -124,6 +125,8 @@ function waitForCallbackRoundTrippable(config: unknown): boolean {
 
 function branchActionRoundTrippable(action: unknown): boolean {
   if (!isPlainRecord(action)) return false
+  if (action.type === 'call_connection') return 'request' in checkCallConnectionRequest(action.config, 'config')
+  if (action.type === 'transform_records') return 'config' in checkTransformRecordsConfig(action.config, 'config')
   if (action.type === 'update_record') return updateRecordRoundTrippable(action.config)
   if (action.type === 'send_notification') return sendNotificationRoundTrippable(action.config)
   if (action.type === 'wait_for_callback') return waitForCallbackRoundTrippable(action.config)
@@ -171,6 +174,8 @@ export function conditionBranchUnsupportedReason(config: unknown): string | null
 // ---- parse (load) / build (save) ----
 
 function actionToDraft(action: AutomationAction): BranchActionDraft {
+  if (action.type === 'call_connection') return { type: action.type, config: { ...callConnectionDraftFromConfig(action.config) } }
+  if (action.type === 'transform_records') return { type: action.type, config: { ...transformRecordsDraftFromConfig(action.config) } }
   if (action.type === 'update_record') {
     const fields = isPlainRecord(action.config.fields) ? action.config.fields : {}
     return {
@@ -192,6 +197,8 @@ function actionToDraft(action: AutomationAction): BranchActionDraft {
 }
 
 function draftToAction(action: BranchActionDraft): AutomationAction {
+  if (action.type === 'call_connection') return { type: action.type, config: buildCallConnectionConfig(action.config ?? {}) }
+  if (action.type === 'transform_records') return { type: action.type, config: buildTransformRecordsConfig(action.config ?? {}) }
   if (action.type === 'update_record') {
     const fields: Record<string, string> = {}
     for (const pair of action.fieldUpdates ?? []) {
@@ -260,7 +267,7 @@ export function buildConditionBranchConfig(
 ): Record<string, unknown> {
   const fieldsById = options.fields ? new Map(options.fields.map((field) => [field.id, field])) : null
   const buildCondition = (condition: AutomationCondition): AutomationCondition =>
-    fieldsById ? buildConditionLeafForSave(condition, fieldsById.get(condition.fieldId)) : condition
+    fieldsById ? buildConditionLeafForSave(condition, fieldsById.get(condition.fieldId) ?? stepConditionField(condition.fieldId)) : condition
   const branches = draft.branches.map((b) => ({
     key: b.key.trim(),
     ...(b.label.trim() ? { label: b.label.trim() } : {}),
@@ -300,7 +307,6 @@ export function isBranchAuthorableActionType(type: AutomationActionType): type i
   return (BRANCH_AUTHORABLE_ACTION_TYPES as readonly string[]).includes(type)
 }
 
-// A6-3-3b: the condition_branch-only authorable set (adds branch-local `wait_for_callback`).
 export function isConditionBranchAuthorableActionType(
   type: AutomationActionType,
 ): type is ConditionBranchAuthorableActionType {

@@ -7,7 +7,7 @@ import {
   type StockPrepRouteLog,
 } from './stock-prep-fixtures'
 
-// 「确认队列」 and 「拉取待确认」: what only a real cascade can answer. Width, button fill, default button chrome.
+// 「数据冲突确认」 and 「物料变更确认」: what only a real cascade can answer. Width, button fill, default button chrome.
 
 const QUEUE = '[data-testid="stock-prep-confirmation-queue"]'
 const PULL = '[data-testid="stock-prep-refresh-queue"]'
@@ -56,7 +56,7 @@ test.afterEach(() => expectNoUnmockedRoutes())
 
 for (const width of [1440, 390]) {
   test.describe(`待处理两页 · ${width}px`, () => {
-    test('确认队列: choosing a project, reading rows and deciding', async ({ page }) => {
+    test('数据冲突确认: choosing a project, reading rows and deciding', async ({ page }) => {
       await open(page, width, { actor: 'operator', scenario: 'ready', tab: 'confirmation-queue' })
       await serveRows(page)
       await expect(page.getByTestId('stock-prep-confirmation-lead')).toBeVisible()
@@ -81,14 +81,14 @@ for (const width of [1440, 390]) {
       expect(log.count('POST', '/confirmation-decisions/confirm')).toBe(1)
     })
 
-    test('确认队列: the read-only landing page', async ({ page }) => {
+    test('数据冲突确认: the read-only landing page', async ({ page }) => {
       await open(page, width, { actor: 'reader', scenario: 'ready' })
       await expect(page.getByTestId('stock-prep-confirmation-readonly')).toBeVisible()
       await expect(page.getByTestId('stock-prep-confirmation-go-refresh')).toHaveCount(0)
       await expectTidy(page, QUEUE, 1)
     })
 
-    test('确认队列: a read-only account sees who handles each row', async ({ page }) => {
+    test('数据冲突确认: a read-only account sees who handles each row', async ({ page }) => {
       await open(page, width, { actor: 'reader', scenario: 'ready' })
       await serveRows(page)
       await page.getByTestId('stock-prep-confirmation-project-input').fill(SYN_PROJECT_A)
@@ -100,7 +100,7 @@ for (const width of [1440, 390]) {
       await expectTidy(page, QUEUE, 0)
     })
 
-    test('确认队列 embedded in the project page: no second title, no second solid button', async ({ page }) => {
+    test('数据冲突确认 embedded in the project page: no second title, no second solid button', async ({ page }) => {
       await open(page, width, { actor: 'operator', scenario: 'ready', projectNo: SYN_PROJECT_A })
       await serveRows(page)
       await page.getByTestId('stock-prep-project-board-confirm-toggle').click()
@@ -110,7 +110,7 @@ for (const width of [1440, 390]) {
       await expectTidy(page, QUEUE, 0)
     })
 
-    test('拉取待确认: no project open leads to the project list', async ({ page }) => {
+    test('物料变更确认: no project open leads to the project list', async ({ page }) => {
       await open(page, width, { actor: 'puller', scenario: 'governed', tab: 'refresh-queue' })
       await expect(page.getByTestId('stock-prep-refresh-lead')).toBeVisible()
       await expect(page.locator('[data-testid="stock-prep-panel"] h2')).toHaveCount(1)
@@ -119,7 +119,7 @@ for (const width of [1440, 390]) {
       await expect(page.locator('[data-testid="stock-prep-panel"][data-active="home"]')).toBeVisible()
     })
 
-    test('拉取待确认: both sides of a comparison are on screen', async ({ page }) => {
+    test('物料变更确认: both sides of a comparison are on screen', async ({ page }) => {
       await open(page, width, { actor: 'puller', scenario: 'governed', tab: 'refresh-queue', projectNo: SYN_PROJECT_A })
       const table = page.getByTestId('stock-prep-refresh-comparison').first()
       await expect(table).toBeVisible()
@@ -130,7 +130,7 @@ for (const width of [1440, 390]) {
       await expectTidy(page, PULL, 0)
     })
 
-    test('拉取待确认: the change plan gets the solid button only once it can be confirmed', async ({ page }) => {
+    test('物料变更确认: the change plan gets the solid button only once it can be confirmed', async ({ page }) => {
       await open(page, width, { actor: 'puller', scenario: 'governedChangePlan', tab: 'refresh-queue', projectNo: SYN_PROJECT_A })
       const confirm = page.getByTestId('stock-prep-refresh-change-plan-confirm')
       await expect(confirm).toBeDisabled()

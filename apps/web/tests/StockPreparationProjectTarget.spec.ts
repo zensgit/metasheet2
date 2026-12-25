@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, nextTick, ref, type App as VueApp, type Component } from 'vue'
+import { createApp, createVNode, nextTick, ref, type App as VueApp, type Component } from 'vue'
 
 // 一个项目一张备料表 — S2 (ADR adr-stock-prep-project-sheets-20261008 §4 / §5 / §7; register R-36).
 //
@@ -19,7 +19,7 @@ import { createApp, nextTick, ref, type App as VueApp, type Component } from 'vu
 //              project's OWN handle, 「请联系拉取人员」 for a caller without the pull right.
 //   PT-HOME    今天要处理: the 「每个项目一张备料表」 line and per-card row counts from the registry;
 //              Q8 「平台登记」 wording with the switch off.
-//   PT-QUERY   项目查询: the `mvp` source reads 「平台登记」, never 「归档过」 (Q8).
+//   PT-QUERY   the list's 来源 filter: the `mvp` source reads 「平台登记」, never 「归档过」 (Q8).
 //   PT-ALIGN   the three new manifest controls render for EXACTLY the actors the SERVER grants (the
 //              plugin module, imported live), on the surfaces they live on; the client rows for them
 //              are byte-equal to the plugin's (the web matrix suite defers to this block).
@@ -380,17 +380,11 @@ describe('PT-YIDA — read what the project page needs to configure Yida targets
   const denied = { id: DENIED_VIEW, sheetId: SHEET, name: 'Synthetic denied', type: 'grid' }
   const field = (id: string, property?: Record<string, unknown>) => ({ id, name: `Synthetic ${id}`, type: 'string', ...(property ? { property } : {}) })
   const shown = field('fld_shown')
-  const fields = [
-    shown, field('fld_property_hidden', { hidden: true }), field('fld_property_invisible', { visible: false }),
-    field('fld_hidden_in_view'), field('fld_truthy'), field('fld_without_entry'),
-  ]
+  const fields = [shown, field('fld_property_hidden', { hidden: true }), field('fld_hidden_in_view')]
   const context = {
     sheet: { id: SHEET }, capabilities: { canRead: true, canExport: true }, views: [fill, other, denied, { ...denied, id: 'view_syn_no_entry' }],
     viewPermissions: { [FILL_VIEW]: { canAccess: true }, [OTHER_VIEW]: { canAccess: true }, [DENIED_VIEW]: { canAccess: false } },
-    fieldPermissions: {
-      fld_shown: { visible: true, readOnly: true }, fld_property_hidden: { visible: true }, fld_property_invisible: { visible: true },
-      fld_hidden_in_view: { visible: false }, fld_truthy: { visible: 'true' },
-    },
+    fieldPermissions: { fld_shown: { visible: true, readOnly: true }, fld_hidden_in_view: { visible: false } },
   }
   const targetPath = `/api/integration/stock-preparation/projects/${PROJECT}/target?tenantId=tenant-syn&workspaceId=workspace-syn`
   const contextPath = `/api/multitable/context?sheetId=${SHEET}&viewId=${FILL_VIEW}`
@@ -402,17 +396,13 @@ describe('PT-YIDA — read what the project page needs to configure Yida targets
 
   afterEach(() => { localStorage.removeItem('auth_token') })
 
-  it.each([SHEET, null])('returns only visible fields and accessible views from three private reads (binding %s)', async binding => {
+  // What the fill view hides may still be needed by a form. The settings list says which columns the account may use.
+  it.each([SHEET, null])('returns every column and only accessible views from three private reads (binding %s)', async binding => {
     answers(ok(target), ok(context), ok({ fields }))
-    expect(await read(binding)).toEqual({ status: 'ready', sheetId: SHEET, viewId: FILL_VIEW, fields: [shown], views: [fill, other] })
+    expect(await read(binding)).toEqual({ status: 'ready', sheetId: SHEET, viewId: FILL_VIEW, fields, views: [fill, other] })
     // GET /multitable/views may insert a default view, so the exact list of requests is the contract.
     expect(h.apiFetch.mock.calls.map(([path, init]) => [path, init.method ?? 'GET', init.cache, init.body])).toEqual(
       [targetPath, contextPath, fieldsPath].map(path => [path, 'GET', 'no-store', undefined]))
-  })
-
-  it.each([undefined, null, [], 'all'])('offers no field when the host sent no permission map (%j)', async fieldPermissions => {
-    answers(ok(target), ok({ ...context, fieldPermissions }), ok({ fields }))
-    expect(await read()).toMatchObject({ status: 'ready', fields: [] })
   })
 
   it.each([
@@ -1183,6 +1173,136 @@ describe('PT-PANEL — the pull panel', () => {
     expect(testid(root, 'stock-prep-project-sync-verdict')?.dataset.verdict).toBe('imported')
   })
 
+  // KEPT DUPLICATES 「几条都留着」 — every way this panel reaches the write asks, says the numbers, and writes only on a yes.
+  describe('kept duplicates', () => {
+    const note = 'stock-prep-project-sync-target-prompt-kept-duplicates'
+    const prompt = 'stock-prep-project-sync-target-prompt'
+    const keptPlan = { status: 'ready', canApply: true, dryRunToken: 'tok_syn', counts: { add: 2, update: 0, skip: 0, inactive: 0, manual_confirm: 0 },
+      evidence: { plan: { duplicateExpandedKeyResolution: { resolvedGroupCount: 1, resolvedRowCount: 2 } } } }
+    const kept = (log: string[], thePlan: unknown = keptPlan) => ({ dryRun: vi.fn(async () => { log.push('dryRun'); return thePlan }) as never, apply: apply as never })
+    /** The run's own API, logging the apply call's exact arguments. */
+    const applyDouble = () => vi.fn(async () => ({ status: 'succeeded', apply: { counts: { created: 2, updated: 0, inactive: 0, skipped: 0, held: 0, failed: 0 } } }))
+    let apply = applyDouble()
+    beforeEach(() => { apply = applyDouble() })
+
+    /** Each entry walks the panel to its write question. */
+    const ENTRIES: Array<[string, (log: string[]) => Promise<HTMLElement>]> = [
+      ['a new project', async (log) => {
+        const { root } = mountPanel(log, [ABSENT(), targetState()], { sync: kept(log) })
+        await typeAndRun(root)
+        return root
+      }],
+      ['a project pulled again', async (log) => {
+        const { root } = mountPanel(log, [targetState()], { sync: kept(log) })
+        await typeAndRun(root)
+        expect(testid(root, prompt)?.dataset.prompt).toBe('repull')
+        await press(root, prompt + '-confirm')
+        return root
+      }],
+      ['the shared sheet', async (log) => {
+        const { root } = mountPanel(log, [disabledError()], { sync: kept(log) })
+        await typeAndRun(root)
+        return root
+      }],
+      ['a recreated shared project', async (log) => {
+        const deletionId = 'e6b82fd3-f0be-4132-9049-cb86d384f21c'
+        const dryRun = vi.fn()
+          .mockRejectedValueOnce(new StockPreparationProjectSyncCallError(409, 'dry-run', { code: 'STOCK_PREPARATION_PROJECT_ABSENT' }))
+          .mockResolvedValue(keptPlan)
+        const root = mount(StockPreparationProjectSyncPanel as Component, {
+          scope: SCOPE,
+          api: syncDouble(log, { dryRun, apply: apply as never }),
+          targetApi: { ...targetDouble(log, [disabledError()]), sharedRecreation: vi.fn(async (_no: string, id?: string | null) => ({ status: id ? 'ready' : 'deleted', deletionId })) },
+        })
+        await typeAndRun(root)
+        await press(root, 'stock-prep-shared-recreate')
+        return root
+      }],
+      ['a repaired sheet', async (log) => {
+        const dryRun = vi.fn()
+          .mockRejectedValueOnce(new StockPreparationProjectSyncCallError(422, 'dry-run', { code: 'TARGET_SCHEMA_INCOMPLETE' }))
+          .mockResolvedValue(keptPlan)
+        const { root } = mountPanel(log, [targetState()], { sync: { dryRun, apply: apply as never } })
+        await typeAndRun(root)
+        await press(root, prompt + '-confirm')
+        await press(root, 'stock-prep-project-sync-repair-action')
+        return root
+      }],
+    ]
+
+    it.each(ENTRIES)('%s: the note says groups, rows and project before anything is written; the yes carries the acknowledgement', async (_label, walk) => {
+      const log: string[] = []
+      const root = await walk(log)
+      expect(testid(root, prompt)?.dataset.prompt).toBe('write')
+      const text = testid(root, note)?.textContent ?? ''
+      expect(text).toContain(`有 1 组物料是按「几条都留着」写入的,共 2 行,会写进项目 ${PROJECT} 的备料表。`)
+      expect(text).toContain('拿不准就点「先不写」')
+      expect(apply).not.toHaveBeenCalled()
+      await press(root, prompt + '-confirm')
+      expect(apply.mock.calls).toEqual([[PROJECT, 'tok_syn', { acceptDuplicateResolution: true }]])
+      expect(testid(root, 'stock-prep-project-sync-verdict')?.dataset.verdict).toBe('imported')
+    })
+
+    it.each(ENTRIES)('%s: 「先不写」 writes nothing and never claims the sheet is new', async (_label, walk) => {
+      const log: string[] = []
+      const root = await walk(log)
+      await press(root, prompt + '-cancel')
+      expect(apply).not.toHaveBeenCalled()
+      expect(log).not.toContain('archive')
+      const verdict = testid(root, 'stock-prep-project-sync-verdict')
+      expect(verdict?.dataset.verdict).toBe('not_written')
+      expect(verdict?.textContent).toContain('您看过「几条都留着」的说明后选择了先不写')
+      expect(root.textContent).not.toContain('还没拉过')
+    })
+
+    it('a yes given while the note is not on screen writes nothing', async () => {
+      const { root } = mountPanel([], [disabledError()], { sync: kept([]) })
+      await typeAndRun(root)
+      testid(root, note)!.remove()
+      await press(root, prompt + '-confirm')
+      expect(apply).not.toHaveBeenCalled()
+      expect(testid(root, 'stock-prep-project-sync-verdict')?.dataset.verdict).toBe('blocked')
+      expect(root.textContent).toContain(STOCK_PREP_SYNC_REASON_PLAIN.WRITE_KEPT_DUPLICATES_NOT_SHOWN.zh)
+    })
+
+    it('a plan without kept duplicates asks nothing new and sends the two-argument write', async () => {
+      const { root } = mountPanel([], [disabledError()], { sync: kept([], { ...keptPlan, evidence: {} }) })
+      await typeAndRun(root)
+      expect(testid(root, prompt)).toBeNull()
+      expect(apply.mock.calls).toEqual([[PROJECT, 'tok_syn']])
+    })
+
+    it.each([true, false])('from the home page: the same note; a stop brings its next step along (readable=%s)', async (readable) => {
+      const panel = ref<{ runFromHome: () => Promise<{ open: boolean; message?: string }> } | null>(null)
+      const plan = readable ? keptPlan : { ...keptPlan, evidence: { plan: { duplicateExpandedKeyResolution: {} } } }
+      const root = mount({ render: () => createVNode(StockPreparationProjectSyncPanel, { ref: panel, scope: SCOPE, homePull: true, projectNo: PROJECT,
+        api: syncDouble([], kept([], plan)), targetApi: targetDouble([], [disabledError()]) }) } as Component, {})
+      const run = panel.value!.runFromHome()
+      await flush()
+      if (readable) {
+        expect(testid(root, note)?.textContent).toContain('共 2 行')
+        expect(apply).not.toHaveBeenCalled()
+        await press(root, prompt + '-confirm')
+        expect(await run).toMatchObject({ open: true })
+        expect(apply.mock.calls).toEqual([[PROJECT, 'tok_syn', { acceptDuplicateResolution: true }]])
+      } else {
+        const plain = STOCK_PREP_SYNC_REASON_PLAIN.WRITE_KEPT_DUPLICATES_UNREADABLE
+        expect(await run).toEqual({ open: false, cancelled: false, listChanged: false, message: `${plain.zh}。${plain.zhNext}` })
+        expect(apply).not.toHaveBeenCalled()
+      }
+    })
+
+    it('numbers that do not add up: no question, no write, and it says why and what next', async () => {
+      const { root } = mountPanel([], [disabledError()], { sync: kept([], { ...keptPlan, evidence: { plan: { duplicateExpandedKeyResolution: { resolvedGroupCount: 1 } } } }) })
+      await typeAndRun(root)
+      expect(testid(root, prompt)).toBeNull()
+      expect(apply).not.toHaveBeenCalled()
+      expect(testid(root, 'stock-prep-project-sync-verdict')?.dataset.verdict).toBe('blocked')
+      expect(root.textContent).toContain(STOCK_PREP_SYNC_REASON_PLAIN.WRITE_KEPT_DUPLICATES_UNREADABLE.zh)
+      expect(root.textContent).toContain(STOCK_PREP_SYNC_REASON_PLAIN.WRITE_KEPT_DUPLICATES_UNREADABLE.zhNext)
+    })
+  })
+
   describe('shared project recreation', () => {
     const deletionId = 'e6b82fd3-f0be-4132-9049-cb86d384f21c'
     const state = { tenantId: SCOPE.tenantId, projectNo: PROJECT, status: 'deleted', deletionId }
@@ -1417,7 +1537,7 @@ describe('PT-BOARD — 项目备料页 says which sheet is the project\'s own', 
   })
 })
 
-describe('PT-HOME / PT-QUERY — 今天要处理 and 项目查询', () => {
+describe('PT-HOME / PT-QUERY — 项目列表', () => {
   function directory(): Record<string, unknown> {
     return {
       tenantId: SCOPE.tenantId, directoryReady: true, ledgerReady: true, projectCount: 1, pendingProjectCount: 0,
@@ -1451,9 +1571,9 @@ describe('PT-HOME / PT-QUERY — 今天要处理 and 项目查询', () => {
     expect(hint).not.toContain('归档过')
   })
 
-  it('项目查询\'s `mvp` source label is 「平台登记」 (code key unchanged)', async () => {
+  it('the 来源 filter\'s `mvp` label is 「平台登记」 (code key unchanged)', async () => {
     expect(STOCK_PREP_SOURCE_MVP_LABEL).toEqual({ zh: '平台登记', en: 'Platform-registered' })
-    const source = await import('../src/components/integration/stockPreparation/StockPreparationProjectQueryView.vue?raw')
+    const source = await import('../src/components/integration/stockPreparation/StockPreparationOperatorHome.vue?raw')
     const text = String((source as { default: string }).default)
     expect(text).not.toMatch(/['"]归档过/)
     expect(text).toContain('mvp: [STOCK_PREP_SOURCE_MVP_LABEL.zh, STOCK_PREP_SOURCE_MVP_LABEL.en]')

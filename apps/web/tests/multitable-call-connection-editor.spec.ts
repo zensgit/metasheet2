@@ -12,6 +12,7 @@ import { createApp, h, nextTick, reactive } from 'vue'
 import ElementPlus from 'element-plus'
 
 import MetaAutomationRuleEditor from '../src/multitable/components/MetaAutomationRuleEditor.vue'
+import MetaAutomationCallConnectionConfig from '../src/multitable/components/MetaAutomationCallConnectionConfig.vue'
 import { ReadSourceApiError } from '../src/services/integration/readSourceConfigs'
 import { buildAutomationFlow } from '../src/multitable/automationFlowView'
 import {
@@ -27,6 +28,7 @@ import { epOptions, epSelectValue, epSetSelect } from './helpers/epControls'
 
 const listReads = vi.hoisted(() => vi.fn())
 const listSystems = vi.hoisted(() => vi.fn())
+const listFullSystems = vi.hoisted(() => vi.fn())
 const flagState = vi.hoisted(() => ({
   integrationAutomationCallConnection: false as boolean,
   automationStepOutputs: false as boolean,
@@ -54,7 +56,11 @@ vi.mock('../src/services/integration/workbench', async () => {
   const actual = await vi.importActual<typeof import('../src/services/integration/workbench')>(
     '../src/services/integration/workbench',
   )
-  return { ...actual, listWorkbenchExternalSystems: listSystems }
+  return {
+    ...actual,
+    listAutomationConnections: listSystems,
+    listWorkbenchExternalSystems: listFullSystems,
+  }
 })
 
 const fields = [{ id: 'fld_name', name: 'Name', type: 'string' }]
@@ -93,19 +99,29 @@ const PAGES = {
   workspaceId: '',
   config: { keyField: 'billNo', fieldMap: [{ target: 'billNo' }] },
 }
-const K3 = { id: 'cfg_k3', systemId: 'sys_other', object: '金蝶单', mode: 'single_record', status: 'approved' }
+const SHARED = {
+  id: 'cfg_shared',
+  systemId: 'sys_shared',
+  object: '共享订单',
+  mode: 'single_record',
+  status: 'approved',
+  workspaceId: 'ws_1',
+  config: { keyField: 'orderNo', fieldMap: [{ target: 'orderNo' }] },
+}
+const NONE = { id: 'cfg_none', systemId: 'sys_none', object: '未共享读取', mode: 'single_record', status: 'approved' }
+const UNKNOWN_ACCESS = { id: 'cfg_unknown_access', systemId: 'sys_unknown_access', object: '未知权限读取', mode: 'single_record', status: 'approved' }
 const UNKNOWN = { id: 'cfg_unknown', systemId: 'sys_missing', object: '未知来源', mode: 'single_record', status: 'approved' }
-const BLANK_KIND = { id: 'cfg_blank', systemId: 'sys_blank', object: '空白种类', mode: 'list_page', status: 'approved' }
 const PROBE = { id: 'cfg_probe', systemId: 'sys_sql', object: '探测读取', mode: 'probe', status: 'approved' }
 const DRAFT = { id: 'cfg_draft', systemId: 'sys_sql', object: '草稿读取', mode: 'single_record', status: 'draft' }
 
 const SYSTEMS = [
-  { id: 'sys_sql', kind: 'data-source:sql-readonly' },
-  { id: 'sys_other', kind: 'k3' },
-  { id: 'sys_blank', kind: '' },
+  { id: 'sys_sql', access: 'own' },
+  { id: 'sys_shared', access: 'shared' },
+  { id: 'sys_none', access: 'none' },
+  { id: 'sys_unknown_access', access: 'future_access' },
 ]
 
-const READS = [ORDERS, LINES, PAGES, K3, UNKNOWN, BLANK_KIND, PROBE, DRAFT]
+const READS = [ORDERS, LINES, PAGES, SHARED, NONE, UNKNOWN_ACCESS, UNKNOWN, PROBE, DRAFT]
 
 function client() {
   return {
@@ -236,6 +252,7 @@ describe('call_connection rule editor', () => {
     flagState.automationStepOutputs = false
     listReads.mockReset()
     listSystems.mockReset()
+    listFullSystems.mockReset()
     listReads.mockResolvedValue([])
     listSystems.mockResolvedValue([])
     useLocale().setLocale('zh-CN')
@@ -284,26 +301,158 @@ describe('call_connection rule editor', () => {
     expect(fieldInput(box, 'callConnectionStepKey').value).toBe('orders')
   })
 
-  it('req 2: lists approved sql-readonly single-record and list reads by name and mode, and counts unmatched kinds', async () => {
+  it('req 2: groups own and shared reads and keeps only missing connections unmatched', async () => {
     listReads.mockResolvedValue(READS)
     listSystems.mockResolvedValue(SYSTEMS)
     const { container } = mountEditor({ rule: rule({ actions: [{ type: 'call_connection', config: storedCall({ stepKey: undefined, inputs: {} }) }] }) })
     await flush()
+    expect(listFullSystems).not.toHaveBeenCalled()
     expect(listReads).toHaveBeenCalledWith({ workspaceId: null }, { status: 'approved', all: true })
-    expect(listSystems).toHaveBeenCalledWith({ workspaceId: null }, { all: true })
+    expect(listSystems).toHaveBeenCalledWith({ workspaceId: null })
     const options = epOptions(panel(container).querySelector('[data-field="callConnectionRead"]'))
-    expect(options.map((opt) => opt.textContent?.replace(/\s+/g, ' ').trim())).toEqual([
-      '销售订单 · 单条',
-      '订单行 · 列表',
-      '单据页 · 列表',
+    expect(options.map((opt) => ({
+      value: opt.value,
+      label: opt.textContent?.replace(/\s+/g, ' ').trim(),
+      group: opt.el.closest('[data-access-group]')?.getAttribute('data-access-group'),
+    }))).toEqual([
+      { value: 'cfg_orders', label: '销售订单 · 单条', group: 'own' },
+      { value: 'cfg_lines', label: '订单行 · 列表', group: 'own' },
+      { value: 'cfg_pages', label: '单据页 · 列表', group: 'own' },
+      { value: 'cfg_shared', label: '共享订单 · 单条', group: 'shared' },
     ])
+    expect([
+      options[0].el.closest('[data-access-group]')?.textContent?.includes('我的连接'),
+      options[3].el.closest('[data-access-group]')?.textContent?.includes('他人共享'),
+    ]).toEqual([true, true])
     const text = panel(container).textContent ?? ''
-    for (const hidden of ['cfg_orders', 'cfg_lines', 'cfg_k3', 'cfg_unknown', 'cfg_probe', 'cfg_draft', 'sys_sql', 'ws_1', '金蝶单', '未知来源', '空白种类', '探测读取', '草稿读取']) {
+    for (const hidden of ['cfg_orders', 'cfg_lines', 'cfg_unknown', 'cfg_probe', 'cfg_draft', 'sys_sql', 'ws_1', '未知来源', '探测读取', '草稿读取']) {
       expect(text, hidden).not.toContain(hidden)
     }
     expect(q(container, '[data-field="callConnectionUnlisted"]')?.getAttribute('role')).toBe('status')
     expect(q(container, '[data-field="callConnectionUnlisted"]')?.textContent?.trim())
-      .toBe('有 2 条已批准的读取对不上系统种类，没有列出来。')
+      .toBe('有 1 条已批准的读取找不到对应连接，没有列出来。')
+  })
+
+  it('none reads are not options, are counted, and do not hide the only non-empty group name', async () => {
+    listReads.mockResolvedValue([ORDERS, NONE])
+    listSystems.mockResolvedValue([{ id: 'sys_sql', access: 'own' }, { id: 'sys_none', access: 'none' }])
+    const { container } = mountEditor({ rule: rule() })
+    await flush()
+    const options = epOptions(panel(container).querySelector('[data-field="callConnectionRead"]'))
+    expect({
+      values: options.map((opt) => opt.value),
+      ownGroupNamed: options[0]?.el.closest('[data-access-group]')?.textContent?.includes('我的连接'),
+      unshared: q(container, '[data-field="callConnectionUnshared"]')?.textContent?.trim(),
+    }).toEqual({
+      values: ['cfg_orders'],
+      ownGroupNamed: true,
+      unshared: '有 1 条读取用的是他人的连接，目前没有可用的共享，没有列出来。',
+    })
+  })
+
+  it('an unrecognized access fails closed as an unshared read', async () => {
+    listReads.mockResolvedValue([ORDERS, UNKNOWN_ACCESS])
+    listSystems.mockResolvedValue([{ id: 'sys_sql', access: 'own' }, { id: 'sys_unknown_access', access: 'future_access' }])
+    const { container } = mountEditor({ rule: rule() })
+    await flush()
+    const options = epOptions(panel(container).querySelector('[data-field="callConnectionRead"]'))
+    expect({
+      values: options.map((opt) => opt.value),
+      unshared: q(container, '[data-field="callConnectionUnshared"]')?.textContent?.trim(),
+    }).toEqual({
+      values: ['cfg_orders'],
+      unshared: '有 1 条读取用的是他人的连接，目前没有可用的共享，没有列出来。',
+    })
+  })
+
+  it('shows the owner-account explanation only for a shared read, in both locales', async () => {
+    flagState.integrationAutomationCallConnection = true
+    listReads.mockResolvedValue([ORDERS, SHARED])
+    listSystems.mockResolvedValue([{ id: 'sys_sql', access: 'own' }, { id: 'sys_shared', access: 'shared' }])
+    const { container } = mountEditor({ rule: rule() })
+    await flush()
+    const box = panel(container)
+    const ownNote = box.querySelector('[data-field="callConnectionSharedReadNote"]')?.textContent ?? null
+    epSetSelect(box.querySelector('[data-field="callConnectionRead"]'), 'cfg_shared')
+    await flush()
+    const zhNote = box.querySelector('[data-field="callConnectionSharedReadNote"]')?.textContent?.trim()
+    useLocale().setLocale('en')
+    await flush()
+    const enNote = box.querySelector('[data-field="callConnectionSharedReadNote"]')?.textContent?.trim()
+    epSetSelect(box.querySelector('[data-field="callConnectionRead"]'), 'cfg_orders')
+    await flush()
+    expect({
+      ownNote,
+      zhNote,
+      enNote,
+      ownNoteAfterSwitchingBack: box.querySelector('[data-field="callConnectionSharedReadNote"]')?.textContent ?? null,
+    }).toEqual({
+      ownNote: null,
+      zhNote: '读取时使用连接所有者的数据库账号。规则的创建人不是连接所有者时，对方取消共享后这条规则会停止。',
+      enNote: 'Reads use the connection owner\'s database account. If the rule was created by someone else, it stops when the owner stops sharing the connection.',
+      ownNoteAfterSwitchingBack: null,
+    })
+  })
+
+  it('counts reads on a switched-off connection apart, and says nothing of kinds no step can read', async () => {
+    flagState.integrationAutomationCallConnection = true
+    listReads.mockResolvedValue([ORDERS, SHARED])
+    listSystems.mockResolvedValue([{ id: 'sys_sql', access: 'inactive' }, { id: 'sys_shared', access: 'unsupported' }])
+    const { container } = mountEditor({ rule: rule({ actions: [{ type: 'call_connection', config: storedCall({}) }] }) })
+    await flush()
+    const text = (field: string) => q(container, `[data-field="${field}"]`)?.textContent?.trim()
+    expect(text('callConnectionInactive')).toBe('有 1 条读取的连接已停用，没有列出来。')
+    expect(['callConnectionUnshared', 'callConnectionUnlisted', 'callConnectionListEmpty'].map(text)).toEqual([undefined, undefined, undefined])
+    expect(epOptions(panel(container).querySelector('[data-field="callConnectionRead"]')).map((opt) => opt.value)).toEqual(['cfg_orders'])
+  })
+
+  it('keeps the saved read id and name when its connection becomes none', async () => {
+    listReads.mockResolvedValue([ORDERS])
+    listSystems.mockResolvedValue([{ id: 'sys_sql', access: 'none' }])
+    const config = reactive({
+      ccConfigId: 'cfg_orders',
+      ccWorkspaceId: 'ws_1',
+      ccObjectLabel: '',
+      ccMode: 'single_record',
+      ccKeyMode: 'literal',
+      ccKey: 'SO-100',
+      ccStepKey: 'orders',
+      ccStepKeyApplied: 'orders',
+      ccNeedsKey: true,
+      ccColumns: ['orderNo', 'qty'],
+      ccRowColumns: [],
+      ccColumnsKnown: true,
+    })
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const app = createApp({
+      render: () => h(MetaAutomationCallConnectionConfig, {
+        config,
+        readOnly: false,
+        stepOutputsOn: true,
+        scheduledReadsOn: true,
+        takenNames: [],
+        earlierSteps: [],
+        isZh: true,
+        fields,
+        rowInputOn: true,
+        isFirstRead: true,
+        writeBackOn: false,
+        resultColumns: ['orderNo', 'qty'],
+        mergedColumns: [],
+        sharedRowColumns: [],
+      }),
+    })
+    app.use(ElementPlus)
+    app.mount(container)
+    mounted.push(app)
+    await flush()
+    const select = container.querySelector('[data-field="callConnectionRead"]')
+    expect({
+      configId: config.ccConfigId,
+      selected: epSelectValue(select),
+      label: epOptions(select).find((opt) => opt.value === 'cfg_orders')?.textContent,
+    }).toEqual({ configId: 'cfg_orders', selected: 'cfg_orders', label: '销售订单 · 单条' })
   })
 
   it('req 3: a 403 is a status sentence and keeps the selection; other failures can be retried', async () => {
@@ -352,6 +501,34 @@ describe('call_connection rule editor', () => {
     expect(panel(systemsDown.container).querySelector('[data-field="callConnectionListError"]')?.getAttribute('role')).toBe('alert')
     expect(panel(systemsDown.container).querySelector('[data-field="callConnectionUnlisted"]')).toBeNull()
     expect(panel(systemsDown.container).textContent).not.toContain('example.test')
+  })
+
+  it('a 503 from the automation connection view uses the existing error and retry', async () => {
+    listReads.mockResolvedValue([ORDERS])
+    listSystems.mockRejectedValueOnce(Object.assign(new Error('unavailable.example.test'), { status: 503 }))
+    const { container } = mountEditor({ rule: rule() })
+    await flush()
+    const alert = panel(container).querySelector('[data-field="callConnectionListError"]')
+    const failure = {
+      role: alert?.getAttribute('role'),
+      message: alert?.textContent?.includes('读取列表暂时没取到'),
+      retry: Boolean(alert?.querySelector('[data-field="callConnectionRetry"]')),
+      leakedHost: alert?.textContent?.includes('example.test'),
+    }
+    listSystems.mockResolvedValue([{ id: 'sys_sql', access: 'own' }])
+    ;(alert?.querySelector('[data-field="callConnectionRetry"]') as HTMLButtonElement | null)?.click()
+    await flush()
+    expect({
+      failure,
+      errorAfterRetry: panel(container).querySelector('[data-field="callConnectionListError"]') !== null,
+      loadedAfterRetry: epOptions(panel(container).querySelector('[data-field="callConnectionRead"]')).some((opt) => opt.el.closest('[data-access-group="own"]') !== null && opt.textContent?.includes('销售订单')),
+      calls: listSystems.mock.calls.length,
+    }).toEqual({
+      failure: { role: 'alert', message: true, retry: true, leakedHost: false },
+      errorAfterRetry: false,
+      loadedAfterRetry: true,
+      calls: 2,
+    })
   })
 
   it('req 4: the listed row workspace hint is what the save sends, or null when the row has none', async () => {
@@ -804,7 +981,7 @@ describe('call_connection rule editor', () => {
       mountEditor({ rule: rule() })
       await flush()
       expect(listReads).toHaveBeenCalledWith({ workspaceId: 'ws_7' }, { status: 'approved', all: true })
-      expect(listSystems).toHaveBeenCalledWith({ workspaceId: 'ws_7' }, { all: true })
+      expect(listSystems).toHaveBeenCalledWith({ workspaceId: 'ws_7' })
     } finally {
       localStorage.removeItem('workspaceId')
     }
@@ -916,6 +1093,9 @@ describe('call_connection rule editor', () => {
       'callConnection.listError',
       'callConnection.retry',
       'callConnection.selectedKept',
+      'callConnection.groupOwn',
+      'callConnection.groupShared',
+      'callConnection.sharedReadNote',
       'callConnection.unnamedRead',
       'callConnection.keyLabel',
       'callConnection.keyModeLiteral',
@@ -935,6 +1115,15 @@ describe('call_connection rule editor', () => {
     }
     expect(automationLabel('callConnection.forbidden', true)).toBe('你看不到读取配置，请联系集成管理员。')
     expect(automationLabel('callConnection.forbidden', false)).toBe('You cannot see read configurations. Ask an integration administrator.')
+    const sharingCopy = [
+      automationLabel('callConnection.groupOwn', true),
+      automationLabel('callConnection.groupShared', true),
+      automationLabel('callConnection.sharedReadNote', true),
+      automationLabel('callConnection.groupOwn', false),
+      automationLabel('callConnection.groupShared', false),
+      automationLabel('callConnection.sharedReadNote', false),
+    ].join(' ')
+    expect(sharingCopy).not.toMatch(/工作区成员|workspace members/i)
     for (const code of ['switch_off', 'key_required', 'forward', 'ref_unknown', 'choose_read', 'too_often_interval', 'conditions']) {
       expect(callConnectionBlockText(code, 0, true), code).not.toMatch(banned)
     }
@@ -944,7 +1133,7 @@ describe('call_connection rule editor', () => {
     expect(style).not.toMatch(/#[0-9a-fA-F]{3,8}\b/)
     expect(style).not.toMatch(/rgb\(|hsl\(/)
     expect(BRANCH_AUTHORABLE_ACTION_TYPES as readonly string[]).not.toContain('call_connection')
-    expect(CONDITION_BRANCH_AUTHORABLE_ACTION_TYPES as readonly string[]).not.toContain('call_connection')
+    expect(CONDITION_BRANCH_AUTHORABLE_ACTION_TYPES).toContain('call_connection')
     expect(CALL_CONNECTION_MAX_STEPS).toBe(8)
     const nine = Array.from({ length: 9 }, () => ({ type: 'call_connection', config: {} }))
     expect(validateCallConnectionPlacement({ actionType: 'call_connection', actionConfig: {}, actions: nine }))

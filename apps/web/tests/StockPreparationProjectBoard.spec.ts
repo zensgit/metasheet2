@@ -7,7 +7,7 @@ import { notifyAuthPrincipalChange } from '../src/composables/authPrincipal'
 //
 //   B-01 WHO SEES IT. The tab is ABSENT for a read-only operator and for an integration:* holder,
 //        present for the operator tier, and it is the LANDING tab for an operator while a platform
-//        admin keeps today's landing (确认队列).
+//        admin keeps today's landing (数据冲突确认).
 //   B-02 THE HANDOFF BUTTON IS OPTIONAL. A deployment whose handoff route is missing (404), not
 //        wired (501) or unconfigured (`configured:false`) renders NO 通知下一步 control and says so
 //        in 轮到谁 — the page works whether or not that slice has merged.
@@ -91,7 +91,7 @@ import { StockPreparationProjectSyncCallError } from '../src/services/integratio
 import { StockPreparationProjectTargetCallError } from '../src/services/integration/stockPreparation/projectTarget'
 import { resetStockPreparationOperatorHomeDirectoryThrottle } from '../src/services/integration/stockPreparation/operatorHomeDirectory'
 import {
-  connection as yidaConnection, fields as yidaFields, initialized as yidaInitialized, list as yidaList, ok as yidaOk, setting as yidaSetting, token as yidaToken,
+  connection as yidaConnection, fields as yidaFields, initialized as yidaInitialized, list as yidaList, ok as yidaOk, setting as yidaSetting, settingsList, token as yidaToken,
 } from './fixtures/yidaTargetSettings'
 import { defaultPlan } from '../src/services/integration/stockPreparation/materialDisposition'
 import { recordStockPrepProjectVisit } from '../src/services/integration/stockPreparation/operatorHomeMemory'
@@ -880,7 +880,7 @@ describe('项目备料页 — the operator project board', () => {
   //     rendered the task home inside the board whenever no project was open, and P1-1 gave that
   //     page its own rail item. `landsOnStockPrepProjectBoard` — the tier predicate, unchanged — is
   //     still asserted, because it is still what decides that this actor gets the operator landing.
-  //   * the platform admin no longer keeps 确认队列. That is the D2 ruling itself: landing an admin
+  //   * the platform admin no longer keeps 数据冲突确认. That is the D2 ruling itself: landing an admin
   //     on an empty queue was the documented dead end (设计稿 §2.3 A1). They land on 开始使用 here
   //     because this file's `routeApi` answers the deployment preflight with `{}`, i.e. not ready —
   //     and a not-ready (or unreadable) deployment lands on the wizard, never on the health page.
@@ -1373,7 +1373,7 @@ describe('项目备料页 — the operator project board', () => {
   })
   it.each([
     ['no', refreshOf({}), '未启用分批拉取'],
-    ['yes', refreshOf({ status: 'pending_confirmation', governed: 'protected', counts: { pendingConfirm: 3 } }), '现在有 3 项拉取待确认'],
+    ['yes', refreshOf({ status: 'pending_confirmation', governed: 'protected', counts: { pendingConfirm: 3 } }), '现在有 3 项物料变更等着确认'],
     ['unknown', refreshOf({ readable: false, status: 'unreadable', governed: 'unknown' }), '不能确定规则是否参与确认'],
     ['unknown', undefined, '不能确定规则是否参与确认'],
   ])('says from the server refresh state whether the rules take part in confirmation (%s)', async (governed, refresh, sentence) => {
@@ -2313,7 +2313,7 @@ describe('项目备料页 — the operator project board', () => {
       yidaFetch.mockReset().mockImplementation(async (url: string) => {
         if (url.includes('/initialization')) return yidaOk(status)
         if (url.includes('/targets')) return yidaOk(yidaList([1]))
-        if (url.includes('/target-settings/list')) return yidaOk({ settings: [yidaSetting(1, { sheetId: SHEET_ID })] })
+        if (url.includes('/target-settings/list')) return yidaOk(settingsList([yidaSetting(1, { sheetId: SHEET_ID })]))
         if (url.includes('/connections')) return yidaOk({ connections: [yidaConnection] })
         return notFound('NOT_EXPECTED')
       })
@@ -3851,12 +3851,12 @@ describe('项目备料页 — the operator project board', () => {
     ).toBeNull()
     expect(root.querySelector('[data-testid="stock-prep-project-board-confirm-progress"]')?.textContent).toContain('已处理 2 / 共 2')
     // §4.2 rule 4 — what follows the last decision. The design calls this the step lost most often, and
-    // on the in-place path it could never fire at all before this. It offers no button: after none of
-    // the three choices does a plain sync write (confirmationOutcomeCopy.ts).
+    // on the in-place path it could never fire at all before this. The sync it offers asks
+    // before writing kept rows (confirmationOutcomeCopy.ts).
     const bar = root.querySelector('[data-testid="stock-prep-project-board-next-step"]') as HTMLElement
     expect(bar.getAttribute('data-next-step')).toBe('resync')
-    expect(bar.textContent).toContain('选了「几条都留着」的,目前再同步也写不进去,请联系管理员')
-    expect(root.querySelector('[data-testid="stock-prep-project-board-next-step-action"]')).toBeNull()
+    expect(bar.textContent).toContain('全部选「几条都留着」的,再同步一次,看过要写几行并确认后就会写入')
+    expect(root.querySelector('[data-testid="stock-prep-project-board-next-step-action"]')?.textContent).toContain('再同步一次')
   })
 
   it('P1-2 (线框 D ④): 回到上面再同步一次 scrolls up AND runs the sync — it never navigates away', async () => {

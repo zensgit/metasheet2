@@ -5,7 +5,7 @@
     :data-change-plan-state="displayState"
   >
     <!-- 备料分批拉取第一期 step 5 PR-9 (design §10.3, §13, §17 PR-9 row; register R-77) — the 「变更计划」 and
-         「变更复核」 sections of 「拉取待确认」 (R-77 ①: sections of this page, not a new rail item). Every control
+         「变更复核」 sections of 「物料变更确认」 (R-77 ①: sections of this page, not a new rail item). Every control
          below carries its manifest control id (workbenchAccess.ts `refresh.changePlan*` / `refresh.reviewComplete`);
          each is PRESENT whenever the section that offers it renders and DISABLED — never absent — while a precondition
          is missing (presence = grant, CP-ALIGN). FAIL CLOSED: an answer that is not the PR-8 page shape is never

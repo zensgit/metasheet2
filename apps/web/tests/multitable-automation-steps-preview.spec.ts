@@ -67,6 +67,32 @@ async function offered(writeBack: object = OFFER) {
   await previewed()
 }
 
+it('says which way a branch would go', async () => {
+  answer = () => json(200, { ok: true, preview: { ...OK, branches: [{ index: 1, key: 'some' }, { index: 2, key: null }] } })
+  await previewed()
+  expect([...root.querySelectorAll('[data-steps-preview-branch]')].map((line) => line.textContent)).toEqual([
+    '第 2 步：会走分支「some」。预览不执行分支里的动作。', '第 3 步：没有分支符合条件。',
+  ])
+})
+
+it('offers a branch-only read, reports its default branch and shows both steps', async () => {
+  features.on.add('integrationAutomationBranchSteps')
+  const config = { branches: [{ key: 'none', actions: [] }], defaultBranch: { key: 'other', label: '其他', actions: [read(), { type: 'transform_records' }] } }
+  await mount([{ id: 'inside', name: 'Inside', actions: [{ type: 'condition_branch', config }] }])
+  expect(el<HTMLSelectElement>('rule')!.value).toBe('inside')
+  expect(el('record')).toBeNull()
+  const steps = [
+    { ...OK.steps[0], stepPath: '0.branch.other.0' },
+    { ...OK.steps[0], stepPath: '0.branch.other.1', type: 'transform_records' },
+  ]
+  answer = () => json(200, { ok: true, preview: { ...OK, steps, branches: [{ index: 0, key: 'other' }] } })
+  await click('run')
+  expect(el('branch')!.textContent).toBe('第 1 步走分支「其他」。预览只执行读取和转换。')
+  expect(el('branch')!.textContent).not.toContain('other')
+  expect(root.querySelectorAll('[data-steps-preview-step]')).toHaveLength(2)
+  expect(root.textContent).toContain(SENTINEL)
+})
+
 describe('writing the result back', () => {
   it('shows the field by name with both values, and sends only the row, its version and the digest', async () => {
     await offered()
@@ -203,6 +229,27 @@ describe('asking', () => {
     await flush()
     expect(listed.at(-1)).toContain('displayFieldId=fld_item')
     expect(listed.at(-1)).toContain('search=abc')
+  })
+
+  it('does not reload or clear the picked row when enter and change carry the same search', async () => {
+    await mount()
+    expect(listed).toHaveLength(1)
+    const search = el<HTMLInputElement>('search')!
+    search.value = 'abc'
+    search.dispatchEvent(new Event('input'))
+    search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    await flush()
+    expect(listed).toHaveLength(2)
+
+    await choose('record', 'rec_1')
+    search.dispatchEvent(new Event('change'))
+    await flush()
+    expect(listed).toHaveLength(2)
+    expect(el<HTMLSelectElement>('record')!.value).toBe('rec_1')
+
+    search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    await flush()
+    expect(listed, 'enter asks again: a row may have been added').toHaveLength(3)
   })
 
   it('offers the rows after the first page, and keeps the picked one', async () => {
