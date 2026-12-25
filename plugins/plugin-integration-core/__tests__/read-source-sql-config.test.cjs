@@ -12,7 +12,7 @@ const { SQL_READONLY_KIND, validateReadSourceConfig } = lib('read-source-config.
 const { contentKeyFor, createReadSourceConfigStore } = lib('read-source-config-store.cjs')
 const { prepareReadSourceProbe, executeReadSourceProbe } = lib('read-source-probe-runtime.cjs')
 const { prepareConfiguredRead, executeConfiguredRead } = lib('read-source-read-runtime.cjs')
-const { ADAPTER_KIND, createDataSourceSqlReadonlySourceAdapter } = lib('adapters/data-source-sql-readonly-source-adapter.cjs')
+const { ADAPTER_KIND, createDataSourceSqlReadonlySourceAdapter, createDataSourceSqlReadonlySourceAdapterFactory } = lib('adapters/data-source-sql-readonly-source-adapter.cjs')
 const { registerIntegrationRoutes } = lib('http-routes.cjs')
 
 const SYSTEM_ID = 'sys_sql'
@@ -231,10 +231,20 @@ async function testProbeRunsTheRecordPlane() {
   assert.deepEqual(list.selects[0].options, { limit: 10, offset: 0 })
   assert.deepEqual((await read(list, listConfig())).evidence, listed)
 
-  // The cells as the source shows them: only for the caller that asks, and only a database is asked.
-  await read(list, listConfig(), undefined, { rowCap: 5, cellsAsShown: true })
-  await read(list, listConfig(), undefined, { rowCap: 5 })
-  assert.deepEqual(list.selects.slice(-2).map(({ options }) => options), [{ limit: 5, offset: 0, cellsAsShown: true }, { limit: 5, offset: 0 }])
+  // The cells as the source shows them: decided where the adapter is made, never by a read request.
+  for (const cellsAsShown of [true, 'true', undefined]) {
+    const adapter = createDataSourceSqlReadonlySourceAdapterFactory({ context: list.context })({ system: list.system, principal: 'owner_1', cellsAsShown })
+    await adapter.read({ object: 'dbo.orders', limit: 5, options: { cellsAsShown: true } })
+  }
+  assert.deepEqual(list.selects.slice(-3).map(({ options }) => options.cellsAsShown), [true, undefined, undefined])
+
+  // The whole row is turned into text only for a caller that asks for its fingerprint: it can hold pictures nobody chose.
+  let texts = 0
+  const picture = { toJSON() { texts += 1; return 'picture' } }
+  const page = await read({ ...list, createAdapter: () => ({ read: async () => ({ records: [{ order_no: 'SO-1', picture }] }) }) }, listConfig())
+  assert.deepEqual([page.data.recordCount, texts], [1, 0])
+  assert.match(page.page.rowFingerprints.primary, /^[0-9a-f]{64}$/)
+  assert.equal(texts, 1)
 
   // A list with a key column is filtered by it, and says so by requiring the key.
   assert.equal((await read(list, listConfig({ keyField: 'order_no' }), { key: 'SO-3' })).data.recordCount, 1)

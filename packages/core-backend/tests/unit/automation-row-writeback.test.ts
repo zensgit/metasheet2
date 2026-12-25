@@ -178,7 +178,8 @@ describe('the parts', () => {
     // A day as the grid keeps it, whatever clock time or spelling came with it.
     ['date', '2026-12-23', '2026-12-23'], ['date', '2026/12/3', '2026-12-03'], ['date', '2026-12-23 23:30:05', '2026-12-23'],
     ['date', '2026-12-23T16:00:00.000Z', '2026-12-24'], ['date', 'soon', undefined], ['date', '2026-02-30', undefined], ['date', 20261223, undefined],
-    ['date', '', null], ['date', null, null],
+    ['date', '2026-12-25 16：30：05+00', '2026-12-26'], ['date', '2026-12-25T15:59:59.999999Z', '2026-12-25'], ['date', '9999-12-31T23:59:59.999Z', undefined],
+    ['date', '', null], ['date', ' ', null], ['date', null, null], ['date', '\u000B', undefined],
     // One of the field's own choices; the empty choice is the empty text.
     ['select', 'A', 'A'], ['select', 1, '1'], ['select', 'B', undefined], ['select', 'A ', undefined], ['select', '', ''], ['select', null, ''],
   ])('%s takes %j as %j', (type, value, stored) => {

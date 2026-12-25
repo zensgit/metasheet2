@@ -67,6 +67,18 @@ describe('the functions, through the real engine', () => {
     expect(result).toEqual({ ok: false, failedRows: [2, 4], failedFields: ['n'] })
   })
 
+  it.each<[string, Json[]]>([
+    ['alone', []], ['before it becomes text again', [{ fn: 'trim' }]], ['before it is looked up', [{ fn: 'dictMap', args: { map: { '9007199254740992': 'another' }, defaultValue: '-' } }]],
+  ])('fails a whole number too long to keep every digit, %s', (_name, after) => {
+    const config = parse([{ sourceField: 'a', targetField: 'n', transform: [{ fn: 'toNumber' }, ...after] }, { sourceField: 'a', targetField: 'kept' }])
+    expect(transformRows([{ a: '9007199254740991' }, { a: '9007199254740993' }], config, engine)).toEqual({ ok: false, failedRows: [2], failedFields: ['n'] })
+  })
+
+  it('fails a default that is too long to keep every digit', () => {
+    const config = parse([{ sourceField: 'a', targetField: 'n', defaultValue: 2 ** 53 }, { sourceField: 'a', targetField: 'kept' }])
+    expect(transformRows([{ a: '1' }, { a: null }], config, engine)).toEqual({ ok: false, failedRows: [2], failedFields: ['n'] })
+  })
+
   it('turns a negative zero into zero, which a later step can use', () => {
     expect(transformRows([{ a: '-0.00' }], parse([{ sourceField: 'a', targetField: 'b', transform: [{ fn: 'toNumber' }] }]), engine)).toStrictEqual({ ok: true, rows: [{ b: 0 }] })
   })
@@ -83,6 +95,12 @@ describe('the functions, through the real engine', () => {
     ['ordinary rows', [{ sourceField: 'a', targetField: 'b', transform: [{ fn: 'concat', args: { fields: ['c'], separator: ' / ' } }] }], { a: 'x', c: 'y' }, false],
   ])('knows from the lengths alone whether the work is too large: %s', (_name, mappings, row, expected) => {
     expect(transformTooLarge([row], parse(mappings))).toBe(expected)
+  })
+
+  it('counts a date for more than its few characters', () => {
+    const dates = (times: number) => parse(Array.from({ length: 64 }, (_, i) => ({ sourceField: 'a', targetField: `b${i}`, transform: Array(times).fill({ fn: 'toDate' }) })))
+    const rows = Array(99).fill({ a: '2026-12-25 16:30:05' }) as Json[]
+    expect([transformTooLarge(rows, dates(1)), transformTooLarge(rows, dates(8))]).toEqual([false, true])
   })
 
   it('hands the engine rows without a prototype', () => {
@@ -112,24 +130,51 @@ describe.each(['UTC', 'Asia/Shanghai', 'America/Los_Angeles'])('a date, on a ser
     ['2026.12.25', '2026-12-25', '2026-12-25 00:00:00'],
     ['2026年12月25日 9:30', '2026-12-25', '2026-12-25 09:30:00'],
     ['2026-12-25 23:30:05', '2026-12-25', '2026-12-25 23:30:05'],
-    ['2026-12-25T23:30:05.123', '2026-12-25', '2026-12-25 23:30:05'],
+    ['2026-12-25T23:30:05.123', '2026-12-25', '2026-12-25 23:30:05.123'],
     [' 20261225 ', '2026-12-25', '2026-12-25 00:00:00'],
     [20261225, '2026-12-25', '2026-12-25 00:00:00'],
-    // A moment is the day it is in the business timezone, wherever the server stands.
-    ['2026-12-25T16:30:05.000Z', '2026-12-26', '2026-12-26 00:30:05'],
-    ['2026-12-25 23:30:05+08:00', '2026-12-25', '2026-12-25 23:30:05'],
+    ['20261225 16:30:05', '2026-12-25', '2026-12-25 16:30:05'],
+    ['20261225163005', '2026-12-25', '2026-12-25 16:30:05'],
+    [20261225163005, '2026-12-25', '2026-12-25 16:30:05'],
+    ['202612251630', '2026-12-25', '2026-12-25 16:30:00'],
+    // What many an ERP keeps for "no date". Shanghai was 8:05:43 ahead then, which no offset can say.
+    ['1900-01-01 00:00:00', '1900-01-01', '1900-01-01 00:00:00'],
+    ['1899-12-31T16:00:00Z', '1900-01-01', '1899-12-31T16:00:00.000Z'],
+    // A moment is the day it is in the business timezone, wherever the server stands, and stays that moment.
+    ['2026-12-25T16:30:05.000Z', '2026-12-26', '2026-12-26 00:30:05+08:00'],
+    ['2026-12-25 23:30:05+08:00', '2026-12-25', '2026-12-25 23:30:05+08:00'],
+    ['2026-12-25 16:30:05.25+00', '2026-12-26', '2026-12-26 00:30:05.250+08:00'],
+    [1766620800000, '2025-12-25', '2025-12-25 08:00:00+08:00'],
+    // A BIGINT comes as text.
+    ['1766620800000', '2025-12-25', '2025-12-25 08:00:00+08:00'],
+    [123456789012, '1973-11-30', '1973-11-30 05:33:09.012+08:00'],
+    // Finer than a millisecond is cut; rounded, both would be the next day.
+    ['2026-12-25 23:59:59.9999999', '2026-12-25', '2026-12-25 23:59:59.999'],
+    ['2026-12-25T15:59:59.999999Z', '2026-12-25', '2026-12-25 23:59:59.999+08:00'],
     [null, null, null], ['', '', ''], ['  ', '', ''],
   ])('%j', (value, day, moment) => {
     expect([date(value, 'date'), date(value, 'datetime'), date(value)]).toEqual([day, moment, moment])
   })
 
-  it.each([['产品 12'], ['2026-02-30'], ['20261301'], [20260230], [46016], [1766620800000], ['12/25/2026'], ['2026'], ['0000-00-00'], [true], ['2026-12-25 25:00']])('%j is no date', (value) => {
+  it.each([
+    ['产品 12'], ['2026-02-30'], ['20261301'], [20260230], [1766620800000.5],
+    // Days since 1900, seconds since 1970, and no clock time.
+    [46016], [1766620800], [0], ['20261301163005'], [99999999999999],
+    // A clock time that is none is not taken for a day of 1976 either.
+    ['202602301630'], [202612252530],
+    ['12/25/2026'], ['2026'], ['0000-00-00'], [true],
+    ['2026-12-25 25:00'], ['2026-12-25 10:00:00+25:00'], ['9999-12-31T23:59:59.999Z'], [9e15],
+  ])('%j is no date', (value) => {
     expect([date(value, 'date'), date(value, 'datetime')]).toEqual(['refused', 'refused'])
   })
 
   it('follows the deployment\'s own business timezone', () => {
     vi.stubEnv('MULTITABLE_BUSINESS_TIMEZONE', 'America/New_York')
     expect([date('2026-12-25T01:00:00.000Z', 'date'), date('2026-12-25 23:30', 'date')]).toEqual(['2026-12-24', '2026-12-25'])
+    // The clock is set back that night: twice half past one, an hour apart.
+    expect([date('2026-11-01T05:30:00Z'), date('2026-11-01T06:30:00Z')]).toEqual(['2026-11-01 01:30:00-04:00', '2026-11-01 01:30:00-05:00'])
+    // There it is still the year before the first one.
+    expect([date('0001-01-01T00:00:00Z', 'date'), date('0001-01-01T00:00:00Z'), date('0001-01-02T00:00:00Z', 'date')]).toEqual(['refused', 'refused', '0001-01-01'])
     vi.unstubAllEnvs()
   })
 })

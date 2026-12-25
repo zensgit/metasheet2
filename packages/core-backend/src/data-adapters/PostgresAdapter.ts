@@ -36,6 +36,7 @@ try {
 const PG_BPCHAR_OID = 1042
 const PG_DATE_OID = 1082
 const PG_TIMESTAMP_OID = 1114
+const PG_TIMESTAMPTZ_OID = 1184
 const PG_DATE_ARRAY_OID = 1182
 
 /**
@@ -70,6 +71,11 @@ export const pgTypesAsShown: typeof externalPgTypes = {
     if (format !== 'binary') {
       if (oid === PG_BPCHAR_OID) return withoutPadding
       if (oid === PG_DATE_OID || oid === PG_TIMESTAMP_OID) return (value: string) => value
+      if (oid === PG_TIMESTAMPTZ_OID) {
+        const read = externalPgTypes.getTypeParser(oid, format) as (value: string) => unknown
+        // pg makes null of a spelling it does not know (DateStyle), and that would look like an empty cell.
+        return (value: string) => { const moment = read(value); return moment instanceof Date ? moment : value }
+      }
     }
     return externalPgTypes.getTypeParser(oid, format)
   }

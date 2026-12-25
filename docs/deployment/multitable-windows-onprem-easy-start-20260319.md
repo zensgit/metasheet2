@@ -41,8 +41,8 @@ directory before retrying. Leave the other installation running.
 R90 Windows applies and restores with all seven YiDa switches disabled.
 Follow R90-Windows.md in the matching verification kit before applying.
 
-The R89 profile enables the seven YiDa switches on every Windows install and
-upgrade. Add `-NoYidaPush` to both PS1 commands below to set all seven to
+The R89 profile, also used by R91, enables the seven YiDa switches on every
+Windows install and upgrade. Add `-NoYidaPush` to both PS1 commands below to set all seven to
 `false`. Planning only reports the choice. Apply backs up the selected file
 before changing it and prints the rollback ID. Installation does not send
 forms. Approval and sending are separate actions. See [Windows verification

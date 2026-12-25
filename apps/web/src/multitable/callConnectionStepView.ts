@@ -61,7 +61,7 @@ export const CALL_CONNECTION_REASON_LABELS: Readonly<Record<string, Label>> = Ob
 /** What exactly went wrong, where the reason alone does not say what to do. Any other class shows as its code. */
 export const CALL_CONNECTION_ERROR_CLASS_LABELS: Readonly<Record<string, Label>> = Object.freeze({
   CONNECTION_CALL_COLUMN_MISSING: { zh: '来源里找不到选用的列，可能改过名，请重新设置这个读取', en: 'a chosen column is no longer in the source; it may have been renamed, so set the read up again' },
-  CONNECTION_CALL_NUMBER_TOO_LONG: { zh: '有一列的整数太长，读出来会错掉末几位，请让来源以文字给出这一列', en: 'a whole number is too long and would lose its last digits; let the source give that column as text' },
+  CONNECTION_CALL_NUMBER_TOO_LONG: { zh: '有一列的整数超过 9007199254740991，末几位可能已经不准，请让来源以文字给出这一列', en: 'a whole number is past 9007199254740991, so its last digits may be wrong; let the source give that column as text' },
   READ_SOURCE_PROBE_SHAPE_MISMATCH: { zh: '按编号查到了不止一条数据。请在读取设置里换一个能唯一确定一条的编号列。', en: 'The ID matched more than one record. In the read settings, choose an ID column that identifies one record.' },
   READ_SOURCE_PROBE_AUTH_FAILED: { zh: '数据库拒绝了登录。请检查这个连接的账号和密码。', en: "The database refused the login. Check this connection's account and password." },
   READ_SOURCE_PROBE_NETWORK_FAILED: { zh: '连不上数据库。请检查数据库是否开着、网络是否通。', en: 'The database could not be reached. Check that it is running and that the network is open.' },
