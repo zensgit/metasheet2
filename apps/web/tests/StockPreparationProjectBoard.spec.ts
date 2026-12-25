@@ -89,7 +89,7 @@ import { StockPreparationProjectSyncCallError } from '../src/services/integratio
 import { StockPreparationProjectTargetCallError } from '../src/services/integration/stockPreparation/projectTarget'
 import { resetStockPreparationOperatorHomeDirectoryThrottle } from '../src/services/integration/stockPreparation/operatorHomeDirectory'
 import {
-  connection as yidaConnection, fields as yidaFields, initialized as yidaInitialized, list as yidaList, ok as yidaOk, setting as yidaSetting, token as yidaToken,
+  connection as yidaConnection, fields as yidaFields, initialized as yidaInitialized, list as yidaList, ok as yidaOk, setting as yidaSetting, settingsList, token as yidaToken,
 } from './fixtures/yidaTargetSettings'
 import { defaultPlan } from '../src/services/integration/stockPreparation/materialDisposition'
 import { recordStockPrepProjectVisit } from '../src/services/integration/stockPreparation/operatorHomeMemory'
@@ -2311,7 +2311,7 @@ describe('项目备料页 — the operator project board', () => {
       yidaFetch.mockReset().mockImplementation(async (url: string) => {
         if (url.includes('/initialization')) return yidaOk(status)
         if (url.includes('/targets')) return yidaOk(yidaList([1]))
-        if (url.includes('/target-settings/list')) return yidaOk({ settings: [yidaSetting(1, { sheetId: SHEET_ID })] })
+        if (url.includes('/target-settings/list')) return yidaOk(settingsList([yidaSetting(1, { sheetId: SHEET_ID })]))
         if (url.includes('/connections')) return yidaOk({ connections: [yidaConnection] })
         return notFound('NOT_EXPECTED')
       })
