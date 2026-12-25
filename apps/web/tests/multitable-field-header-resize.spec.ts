@@ -7,7 +7,7 @@ const field = { id: 'fld_a', name: 'Column A', type: 'string' } as MetaField
 let app: App | null = null
 let shown = 0
 
-function mount(props: { width?: number } = {}) {
+function mount(props: { width?: number; frozen?: boolean } = {}) {
   const widths: number[] = [], sorts = vi.fn()
   const host = document.createElement('table')
   document.body.appendChild(host)
@@ -16,18 +16,20 @@ function mount(props: { width?: number } = {}) {
   }))) })
   app.mount(host)
   const th = host.querySelector('th')!, handle = th.querySelector<HTMLElement>('.meta-field-header__resize')!
+  const press = () => handle.dispatchEvent(new MouseEvent('mousedown', { clientX: 400, bubbles: true, cancelable: true }))
   const drag = (by: number) => {
-    handle.dispatchEvent(new MouseEvent('mousedown', { clientX: 400, bubbles: true, cancelable: true }))
-    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 400 + by }))
+    press()
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 400 + by, buttons: 1 }))
     document.dispatchEvent(new MouseEvent('mouseup', { clientX: 400 + by }))
   }
-  return { widths, sorts, th, handle, drag }
+  return { widths, sorts, th, handle, press, drag }
 }
 
 describe('MetaFieldHeader: dragging the edge of a column', () => {
   beforeEach(() => {
     vi.useFakeTimers()
-    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(() => shown)
+    // Only the header cell has the column's width; the handle itself is a few pixels wide.
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(function (this: HTMLElement) { return this.tagName === 'TH' ? shown : 9 })
   })
   afterEach(() => {
     app?.unmount(); app = null
@@ -48,6 +50,31 @@ describe('MetaFieldHeader: dragging the edge of a column', () => {
     shown = 466
     const col = mount({ width: 200 }); col.drag(10)
     expect(col.widths).toEqual([210])
+  })
+
+  it('starts from the default of a frozen column, which the table can stretch like a stored width', () => {
+    shown = 460
+    const col = mount({ frozen: true }); col.drag(-10)
+    expect(col.widths).toEqual([150])
+  })
+
+  it('ends the drag when the button was released outside the page, and leaves the next click alone', () => {
+    shown = 354
+    const col = mount(); col.press()
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 500, buttons: 0 }))
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 520, buttons: 1 }))
+    document.dispatchEvent(new MouseEvent('mouseup', { clientX: 520 }))
+    col.th.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    expect(col.widths).toEqual([])
+    expect(col.sorts).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not swallow a click elsewhere after the release', () => {
+    shown = 354
+    const col = mount(), outside = document.createElement('button'), clicked = vi.fn()
+    outside.addEventListener('click', clicked); document.body.appendChild(outside)
+    col.drag(80); outside.click()
+    expect(clicked).toHaveBeenCalledTimes(1)
   })
 
   it('does not shrink a column shown wider than the limit when it is dragged wider', () => {
