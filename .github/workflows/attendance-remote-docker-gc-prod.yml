@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       prune:
-        description: 'false: only show disk use. images: remove images that no container uses, also stopped ones (docker image prune -af). true: docker system prune -af, which also removes stopped containers'
+        description: 'false: only show disk use. images: remove old MetaSheet versions that no container uses; they can be downloaded again. true: docker system prune -af, which also removes stopped containers and images built on the host'
         required: false
         default: 'false'
       skip_host_sync:
@@ -111,9 +111,19 @@ jobs:
             "echo \"=== HOST SYNC END ===\""
             'if [[ "$host_sync_rc" != "0" ]]; then exit "$host_sync_rc"; fi'
             "echo \"=== DOCKER GC START ===\""
+            'remove_old_versions() {'
+              '  local used ref id rc=0'
+              '  used="$(docker ps -aq --no-trunc | xargs -r docker inspect -f "{{.Image}}")" || return 1'
+              '  while read -r ref id; do'
+              '    grep -qxF "$id" <<<"$used" && continue'
+              '    [[ "$(docker image inspect -f "{{len .RepoDigests}}" "$ref")" =~ ^[1-9] ]] || continue'
+              '    docker image rm "$ref" || rc=1'
+              '  done < <(docker image ls --no-trunc --format "{{.Repository}}:{{.Tag}} {{.ID}}" | grep -E "^ghcr[.]io/[^/ ]+/metasheet2-(backend|web):[0-9a-f]{40} ")'
+              '  return "$rc"'
+            "}"
             'case "${PRUNE}" in'
               '  false) prune_cmd="" ;;'
-              '  images) prune_cmd="docker image prune -af" ;;'
+              '  images) prune_cmd="remove_old_versions" ;;'
               '  true) prune_cmd="docker system prune -af" ;;'
               '  *) echo "[docker-gc][error] prune must be false, images or true"; exit 2 ;;'
             "esac"
