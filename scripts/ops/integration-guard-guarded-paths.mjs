@@ -41,6 +41,7 @@ export const GUARDED_PATH_ENTRIES = Object.freeze([
   'apps/web/tests/StockPreparationProjectBoard.spec.ts',
   'apps/web/src/multitable/components/MetaMaterialChangeRules.vue',
   'apps/web/tests/materialChangeRules.spec.ts',
+  'apps/web/tests/materialRulePlans.spec.ts',
   'apps/web/tests/materialRulesHistoryContract.spec.ts',
   'apps/web/tests/MetaMaterialChangeRules.spec.ts',
   'apps/web/tests/StockPreparationRuleMatrix.spec.ts',
