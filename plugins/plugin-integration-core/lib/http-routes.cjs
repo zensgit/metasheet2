@@ -9505,6 +9505,7 @@ function requireStockPreparationAudit() {
                 adapter = adapterRegistry.createAdapter(adapterSystem, {
                   principal: adapterInput.principal,
                   ...(b2aAuthorization ? { b2aAuthorization } : {}),
+                  cellsAsShown: true,
                 })
               } catch {
                 throw new HttpRouteError(409, 'CONFIGURED_READ_ADAPTER_REFUSED', 'the adapter refused this configuration')
@@ -9514,7 +9515,7 @@ function requireStockPreparationAudit() {
           },
           rowSource === undefined && !(automation && automation.rowCap) ? undefined : {
             ...(rowSource === undefined ? {} : { rowSource }),
-            ...(automation && automation.rowCap ? { rowCap: automation.rowCap, cellsAsShown: true } : {}),
+            ...(automation && automation.rowCap ? { rowCap: automation.rowCap } : {}),
           },
         )
       } catch (error) {

@@ -210,7 +210,7 @@ function normalizeTrustedExecution(plan, input) {
   if (!isPlainObject(input)) {
     throw new ReadSourceProbeContractError('execution_options_invalid')
   }
-  if (!Object.keys(input).every((key) => ['rowCap', 'cursor', 'pageIndex', 'rowSource', 'cellsAsShown'].includes(key))) {
+  if (!Object.keys(input).every((key) => ['rowCap', 'cursor', 'pageIndex', 'rowSource'].includes(key))) {
     throw new ReadSourceProbeContractError('execution_options_unexpected_field')
   }
   const rowSource = input.rowSource === undefined ? defaultRowSource(plan) : input.rowSource
@@ -261,7 +261,6 @@ function normalizeTrustedExecution(plan, input) {
     // A trusted feeder that NAMES its own page bound is entitled to have that bound reach the adapter.
     rowCapExplicit: input.rowCap !== undefined,
     rowSource,
-    cellsAsShown: input.cellsAsShown === true,
   }
 }
 
@@ -287,10 +286,6 @@ function buildExecutionRequest(plan, inputs, execution, system) {
   }
   if (execution.pageIndex !== null) {
     request.options = { ...(request.options || {}), listPageIndex: execution.pageIndex }
-  }
-  // Only a database driver turns what its source shows into something else; no other kind is told.
-  if (execution.cellsAsShown && isSqlReadonlyKind(plan.requiredKind)) {
-    request.options = { ...(request.options || {}), cellsAsShown: true }
   }
   return request
 }
@@ -343,7 +338,7 @@ function buildInternalPage(raced, request, mappedRecordCount, rawContainerRowCou
     // resolves nowhere maps to null on every row, silently — this is how a caller notices.
     fieldResolution: Object.freeze(Object.assign(Object.create(null), rowPlane && rowPlane.fieldResolution)),
     // Identity of the rows AS THE ADAPTER RETURNED THEM, never the lossy fieldMap projection of them.
-    rowFingerprints: Object.freeze({ ...((rowPlane && rowPlane.rowFingerprints) || {}) }),
+    rowFingerprints: Object.freeze((rowPlane && rowPlane.rowFingerprints) || {}),
   }
 }
 
@@ -385,7 +380,8 @@ function executeFromAdapterRecords(plan, fieldMap, raced, request) {
       request,
       mapped.length,
       rawContainerRowCounts(plan, raced && raced.raw),
-      { fieldResolution, rowFingerprints: { primary: fingerprintRows(rows) } },
+      // On demand: only the stock-preparation feeder asks, and a row can carry pictures no rule chose.
+      { fieldResolution, rowFingerprints: { get primary() { return fingerprintRows(rows) } } },
     )),
     enumerable: false,
     writable: false,

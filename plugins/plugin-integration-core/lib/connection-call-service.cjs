@@ -48,7 +48,7 @@ function reasonOfThrown(error) {
   return 'source_error'
 }
 
-/** A moment, from a column that names its zone, becomes ISO text; days and clock times already come as text. */
+/** A moment, from a column that keeps one, becomes ISO text; days and clock times without a zone already come as text. */
 function withTextDates(row) {
   return Object.fromEntries(Object.entries(row).map(([column, cell]) => [
     column,

@@ -14,6 +14,7 @@ import type { Request } from 'express'
 import type { RunValueScalar } from '../multitable/automation-step-outputs'
 import type { QueryFn } from '../multitable/permission-service'
 import { canonicalizeConfig } from '../multitable/automation-action-idempotency'
+import { dateText } from '../multitable/automation-transform-records'
 import { resolveMultitableBusinessTimezone } from '../multitable/business-timezone'
 import { cellInputError } from '../multitable/cell-input'
 import { formatDateOnlyValue } from '../multitable/date-time-wall-clock'
@@ -70,9 +71,12 @@ export function storedValue(field: { id: string; type: string; property?: unknow
   if (field.type === 'boolean' || NUMBER_TYPES.has(field.type)) {
     if (typeof value !== (field.type === 'boolean' ? 'boolean' : 'number')) return undefined
   } else if (typeof value === 'boolean') return undefined
-  const kept = field.type === 'boolean' || NUMBER_TYPES.has(field.type) ? value : String(value)
+  const kept = field.type === 'boolean' || NUMBER_TYPES.has(field.type) ? value : field.type === 'date' ? dateText(value) : String(value)
   if (cellInputError(field.type, kept)) return undefined
-  if (field.type === 'date') return formatDateOnlyValue(kept, resolveMultitableBusinessTimezone())
+  if (field.type === 'date') {
+    const day = kept === '' ? null : formatDateOnlyValue(kept, resolveMultitableBusinessTimezone()) ?? undefined
+    return cellInputError('date', day) ? undefined : day
+  }
   if (field.type === 'select') {
     const options = extractSelectOptions(field.property)?.map((option) => option.value) ?? []
     return classifySelectCellValue(kept, options) === 'ok' ? kept : undefined
