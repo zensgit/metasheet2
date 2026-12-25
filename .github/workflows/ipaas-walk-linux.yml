@@ -1,0 +1,130 @@
+name: iPaaS walk (temporary)
+# The fast loop for the pages: the built files of the package on Linux, every switch on. Windows runs the same script.
+on:
+  push:
+    branches: ['ci/ipaas-package-rehearsal-20261226']
+    paths: ['.github/workflows/ipaas-walk-linux.yml', 'scripts/ops/ipaas-walk.mjs']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: ipaas-walk-linux
+  cancel-in-progress: true
+jobs:
+  walk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: synthetic
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U postgres" --health-interval 3s --health-timeout 5s --health-retries 30
+      mssql:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: 'Y'
+          # Destroyed with the job, like that of sqlserver-smoke.yml.
+          MSSQL_SA_PASSWORD: 'Walk!Probe2026'
+        ports: ['1433:1433']
+    env:
+      BUILD_RUN: '51827299537'
+      WALK_DIR: /tmp/kit
+      WALK_PSQL: psql
+      WALK_DIST: ${{ github.workspace }}/apps/web/dist
+      PGPASSWORD: synthetic
+      MSSQL_SA_PASSWORD: 'Walk!Probe2026'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.16.1
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20.x
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --prefer-offline > /dev/null
+      - name: Chinese letters for the pictures
+        run: sudo apt-get install -y -qq fonts-noto-cjk > /dev/null 2>&1 || echo no font
+      - name: The built files of the package, and a driver for the browser
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh run download "$BUILD_RUN" -D /tmp/new
+          unzip -q "$(find /tmp/new -name 'metasheet-multitable-onprem-*.zip' | head -1)" -d /tmp/ref
+          P=$(find /tmp/ref -maxdepth 1 -name 'metasheet-multitable-onprem-*')
+          rm -rf apps/web/dist packages/core-backend/dist
+          cp -r "$P/apps/web/dist" apps/web/dist
+          cp -r "$P/packages/core-backend/dist" packages/core-backend/dist
+          mkdir -p /tmp/kit && npm install --prefix /tmp/kit playwright-core@1.57.0 > /dev/null
+      - name: Databases, settings, administrator
+        run: |
+          set -euo pipefail
+          hex() { openssl rand -hex 16; }
+          APP=$(hex); READER=$(hex); SECRET="Aa1-$(hex)"
+          for v in "$APP" "$READER" "$SECRET"; do echo "::add-mask::$v"; done
+          printf '{"adminPassword":"synthetic","readerPassword":"%s","login":"owner@example.com","secret":"%s"}' "$READER" "$SECRET" > /tmp/kit/state.json
+          sql() { psql -X -q -h 127.0.0.1 -U postgres -v ON_ERROR_STOP=1 "$@"; }
+          sql -c "CREATE ROLE ms_app LOGIN PASSWORD '$APP'" -c "CREATE ROLE ipaas_practice_reader LOGIN PASSWORD '$READER'" -c 'CREATE DATABASE metasheet OWNER ms_app' -c 'CREATE DATABASE ipaas_practice'
+          sql -d metasheet -c 'ALTER SCHEMA public OWNER TO ms_app'
+          F=plugins/plugin-integration-core/fixtures/stock-preparation-synthetic-sql-source
+          PGOPTIONS='-c client_min_messages=warning' sql -d ipaas_practice -f $F/01-schema.sql -f $F/02-seed-pull-1.sql -c 'GRANT SELECT ON ALL TABLES IN SCHEMA public TO ipaas_practice_reader'
+          sed -e "s#^JWT_SECRET=.*#JWT_SECRET=$(openssl rand -hex 32)#" -e "s#^ENCRYPTION_KEY=.*#ENCRYPTION_KEY=$(openssl rand -hex 32)#" -e "s#^ENCRYPTION_SALT=.*#ENCRYPTION_SALT=$(openssl rand -hex 32)#" \
+              -e "s#^DATABASE_URL=.*#DATABASE_URL=postgres://ms_app:$APP@127.0.0.1:5432/metasheet#" -e 's#/opt/metasheet#/tmp/kit/storage#' docker/app.env.multitable-onprem.template > docker/app.env
+          mkdir -p /tmp/kit/storage/data/attachments /tmp/kit/storage/storage/attendance-import
+          {
+            echo BCRYPT_SALT_ROUNDS=12
+            echo MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED=true
+            for s in INTEGRATION_AUTOMATION_CALL_CONNECTION AUTOMATION_STEP_OUTPUTS; do echo "${s}_ENABLED=true"; done
+            node scripts/ops/ipaas-walk.mjs settings
+          } >> docker/app.env
+          node -e 'require("./ecosystem.config.cjs"); process.env.NODE_ENV="production"; const r=require("child_process").spawnSync(process.execPath,["packages/core-backend/dist/src/db/migrate.js"],{stdio:["ignore","pipe","inherit"],env:process.env}); console.log(String(r.stdout).split("\n").slice(-4).join("\n")); process.exit(r.status)'
+          cat > /tmp/kit/on.sh <<'E'
+          # usage: on.sh [switch…]: these switches on as well, and a new start
+          set -euo pipefail
+          for s in "$@"; do echo "${s}_ENABLED=true" >> docker/app.env; done
+          pkill -f packages/core-backend/dist/src/index.js || true
+          timeout 30 bash -c 'while curl -fs --max-time 2 http://127.0.0.1:8900/health > /dev/null; do sleep 1; done'
+          (setsid nohup node -e 'require("./ecosystem.config.cjs"); process.env.NODE_ENV="production"; require("child_process").spawn(process.execPath,["packages/core-backend/dist/src/index.js"],{stdio:"inherit",env:process.env})' >> /tmp/kit/backend.log 2>&1 &)
+          timeout 60 bash -c 'until curl -fs --max-time 2 http://127.0.0.1:8900/health > /dev/null; do sleep 1; done' || { tail -60 /tmp/kit/backend.log; exit 1; }
+          E
+          bash /tmp/kit/on.sh
+          # With the backend up, the administrator gets an organisation as well.
+          ADMIN_EMAIL=owner@example.com ADMIN_PASSWORD="$SECRET" ADMIN_NAME=Owner API_BASE=http://127.0.0.1:8900/api PGPASSWORD="$APP" bash scripts/ops/attendance-onprem-bootstrap-admin.sh
+      - name: project
+        run: node scripts/ops/ipaas-walk.mjs project
+      - name: first
+        run: node scripts/ops/ipaas-walk.mjs first
+      - name: mssql
+        run: node scripts/ops/ipaas-walk.mjs mssql
+        if: ${{ !cancelled() }}
+      - name: branches
+        run: bash /tmp/kit/on.sh INTEGRATION_AUTOMATION_STEP_CONDITIONS INTEGRATION_AUTOMATION_BRANCH_STEPS INTEGRATION_AUTOMATION_STEP_ON_ERROR && node scripts/ops/ipaas-walk.mjs branches
+        if: ${{ !cancelled() }}
+      - name: share
+        run: bash /tmp/kit/on.sh INTEGRATION_CONNECTION_SHARING && node scripts/ops/ipaas-walk.mjs share
+        if: ${{ !cancelled() }}
+      - name: schedule
+        run: bash /tmp/kit/on.sh INTEGRATION_AUTOMATION_CALL_CONNECTION_SCHEDULE && node scripts/ops/ipaas-walk.mjs schedule
+        if: ${{ !cancelled() }}
+      - name: write
+        run: bash /tmp/kit/on.sh INTEGRATION_AUTOMATION_ROW_WRITEBACK && node scripts/ops/ipaas-walk.mjs write
+        if: ${{ !cancelled() }}
+      - name: clean
+        run: |
+          node scripts/ops/ipaas-walk.mjs clean
+          drop() { dropdb -h 127.0.0.1 -U postgres ipaas_practice; }
+          if drop; then echo 'dropped while the backend runs'; else bash /tmp/kit/on.sh; drop; echo 'dropped after a new start'; fi
+        if: ${{ !cancelled() }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: walk
+          path: /tmp/kit/pages/*.png
+          if-no-files-found: ignore
+          retention-days: 3
+      - if: failure()
+        run: grep -iE "error|warn" /tmp/kit/backend.log | tail -30 | cut -c1-600

@@ -1,0 +1,109 @@
+name: iPaaS package rehearsal (temporary)
+on:
+  push:
+    branches: ['ci/ipaas-package-rehearsal-20261226']
+    paths: ['.github/workflows/ipaas-package-windows.yml', 'scripts/ops/ipaas-package-*']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: ipaas-package-windows
+  cancel-in-progress: true
+jobs:
+  follow:
+    name: from the release of today to the pending changes and back (${{ matrix.started-by }})
+    runs-on: windows-2022
+    timeout-minutes: 110
+    strategy:
+      fail-fast: false
+      matrix:
+        # The backend is started by the script of the package, or by a scheduled task that runs pm2-runtime.
+        started-by: [script, task]
+    env:
+      BUILD_RUN: '51827299537'
+    steps:
+      - name: Keep files as they are in the repository
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20.x
+      - name: PM2 and a driver for the browser
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install -g pm2@7.1.2 > /dev/null
+          mkdir -p /c/kit && npm install --prefix /c/kit playwright-core@1.57.0 > /dev/null
+      # Not in Git Bash: its own tar takes D: for the name of a host.
+      - name: PostgreSQL 17.12
+        shell: pwsh
+        run: node scripts/ops/authorization-windows-pg17.mjs download
+      - name: The release that customers run now, and the package of the pending changes
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          TAR=/c/Windows/System32/tar.exe
+          mkdir -p /c/dl /c/old /c/new /c/R92 /c/ref
+          gh release download onprem-r89.1-20261221-786ad0f144 -p 'MetaSheet-R89-Windows-Offline-786ad0f144.zip*' -D 'C:\dl'
+          (cd /c/dl && sha256sum -c ./*.sha256)
+          $TAR -xf 'C:\dl\MetaSheet-R89-Windows-Offline-786ad0f144.zip' -C 'C:\old'
+          gh run download "$BUILD_RUN" -D 'C:\new'
+          P=$(dirname "$(find /c/new -name 'metasheet-multitable-onprem-*.zip')")
+          cp "$P"/*.zip "$P"/*.zip.sha256 "$P"/*-deploy-bootstrap.* /c/R92/
+          $TAR -xf "$(cygpath -w /c/R92/metasheet-multitable-onprem-*.zip)" -C 'C:\ref'
+          ls /c/old /c/R92 /c/ref
+      - name: Sections 3 to 7.2, with the upgrade in between
+        shell: powershell
+        run: .\scripts\ops\ipaas-package-rehearsal.ps1 -Part upgrade -StartedBy ${{ matrix.started-by }}
+      - name: Section 7.3 in a browser
+        shell: pwsh
+        run: node scripts/ops/ipaas-walk.mjs first
+      - name: Section 8.1, the switch
+        shell: powershell
+        run: .\scripts\ops\ipaas-package-rehearsal.ps1 -Part branches
+      - name: Section 8.1 in a browser
+        shell: pwsh
+        run: node scripts/ops/ipaas-walk.mjs branches
+      - name: Section 8.2, the switch
+        shell: powershell
+        run: .\scripts\ops\ipaas-package-rehearsal.ps1 -Part share
+      - name: Section 8.2 in a browser
+        shell: pwsh
+        run: node scripts/ops/ipaas-walk.mjs share
+      - name: Section 8.3, the switch
+        shell: powershell
+        run: .\scripts\ops\ipaas-package-rehearsal.ps1 -Part schedule
+      - name: Section 8.3 in a browser
+        shell: pwsh
+        run: node scripts/ops/ipaas-walk.mjs schedule
+      - name: Section 8.4, the switch
+        shell: powershell
+        run: .\scripts\ops\ipaas-package-rehearsal.ps1 -Part write
+      - name: Section 8.4 in a browser
+        shell: pwsh
+        run: node scripts/ops/ipaas-walk.mjs write
+      - name: Section 11, the list of the rules
+        shell: powershell
+        run: .\scripts\ops\ipaas-package-rehearsal.ps1 -Part list
+      - name: The ends of 7.4 and 8.4 in a browser
+        shell: pwsh
+        run: node scripts/ops/ipaas-walk.mjs clean
+      - name: Sections 11 and 12, the way back
+        shell: powershell
+        run: .\scripts\ops\ipaas-package-rehearsal.ps1 -Part back
+      - name: Pictures of the pages
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pages-${{ matrix.started-by }}
+          path: C:\kit\pages\*.png
+          if-no-files-found: ignore
+          retention-days: 3
+      - name: Show the end of the logs after a failure
+        if: failure()
+        shell: pwsh
+        run: |
+          Get-ChildItem C:\pgdata\server.log, C:\metasheet*\output\logs\*, C:\start\*.log -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | Select-Object -Last 6 | ForEach-Object { "---- $($_.FullName)"; Get-Content $_.FullName -Tail 40 }

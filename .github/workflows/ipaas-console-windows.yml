@@ -1,0 +1,31 @@
+name: iPaaS console rehearsal (temporary)
+on:
+  push:
+    branches: ['ci/ipaas-package-rehearsal-20261226']
+    paths: ['.github/workflows/ipaas-console-windows.yml', 'scripts/ops/ipaas-console-*']
+permissions:
+  contents: read
+concurrency:
+  group: ipaas-console-windows
+  cancel-in-progress: true
+jobs:
+  paste:
+    name: the command blocks of the manual, pasted into real console windows
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - name: Keep files as they are in the repository
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20.x
+      - name: PostgreSQL 17.12
+        run: node scripts/ops/authorization-windows-pg17.mjs download
+      - name: Paste and type
+        shell: powershell
+        run: .\scripts\ops\ipaas-console-rehearsal.ps1
+      - name: Show what went wrong
+        if: failure()
+        shell: pwsh
+        run: Get-ChildItem C:\kit\typist.log, C:\pgdata\server.log -ErrorAction SilentlyContinue | ForEach-Object { "---- $($_.FullName)"; Get-Content $_.FullName -Tail 40 }
