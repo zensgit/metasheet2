@@ -22,10 +22,10 @@
     <header class="sp-refresh__header">
       <h2>{{ bi('拉取待确认', 'Pull Holds') }}</h2>
       <p class="sp-refresh__lead" data-testid="stock-prep-refresh-lead">
-        {{ bi('拉取时有物料和上次对不上，整次拉取就会停住，等您在这里逐项确认。没处理完之前，新数据不会写进项目表。', 'When materials no longer match the last pull, the whole pull stops and waits for you to confirm each one here. Until they are settled, nothing new is written to the project sheet.') }}
+        {{ bi('开启了分批拉取的项目，物料和上次对不上时，整次拉取会停住，在这里处理。没处理完之前，拉取不会写入新数据。', 'For projects using batch refresh, a pull stops as a whole when materials do not match last time. Handle them here; until then the pull writes nothing new.') }}
       </p>
       <p class="sp-refresh__other" data-testid="stock-prep-refresh-other-page">
-        {{ bi('同一个物料出现好几行、系统拿不准的，到另一页处理：', 'If the system is unsure because one material appears several times, use the other page:') }}
+        {{ bi('先处理完这一页。再同步后，同一个物料出现好几行、系统拿不准的，到另一页处理：', 'Finish this page first. After the next sync, rows where one material appears several times are handled on the other page:') }}
         <button
           type="button" class="sp-refresh__link" data-testid="stock-prep-refresh-go-confirmation"
           @click="goConfirmationQueue"
@@ -47,8 +47,8 @@
       <div class="sp-refresh__head">
         <span class="sp-refresh__project" data-testid="stock-prep-refresh-project">{{ openedProjectNo }}</span>
         <span v-if="rendering === 'holds' && !deferredView" class="sp-refresh__count" data-testid="stock-prep-refresh-count">{{ nextCursor
-          ? bi(`等您处理 · 已读出 ${holds.length} 项，还有更多`, `Waiting for you · ${holds.length} loaded, more to come`)
-          : bi(`等您处理 ${holds.length} 项`, `${holds.length} waiting for you`) }}</span>
+          ? bi(`已读出 ${holds.length} 项，还有更多`, `${holds.length} loaded, more to come`)
+          : bi(`还有 ${holds.length} 项没解决`, `${holds.length} unresolved`) }}</span>
         <button
           type="button"
           class="sp-refresh__button"
@@ -61,7 +61,7 @@
             type="button" class="sp-refresh__link" data-testid="stock-prep-refresh-hold-details"
             :aria-expanded="cardsExpanded" @click="cardsExpanded = !cardsExpanded"
           >{{ cardsExpanded ? bi('收起逐项明细', 'Hide item details') : bi('查看逐项明细和需求依据', 'Show item details and demand evidence') }}</button>
-          <span v-if="!deferredItems.length" class="sp-refresh__hint">{{ bi('未核实的物料可暂缓。符合条件的物料可在「变更计划」单独下发。', 'You can defer unverified items. Dispatch eligible items separately from the change plan.') }}</span>
+          <span v-if="!deferredItems.length" class="sp-refresh__hint">{{ bi('未核实的物料可暂缓。', 'You can defer unverified items.') }}</span>
         </template>
       </div>
 
@@ -152,7 +152,7 @@
             >{{ bi('返回全部待确认项', 'Show all holds') }}</button>
           </div>
           <p v-if="!deferredView.count">{{ bi('当前表没有暂缓项，其他待确认项仍需处理。', 'Nothing is deferred on this sheet. Other holds still need attention.') }}</p>
-          <p v-else>{{ bi('去「变更计划」前，请返回全部待确认项。可核对独立下发项和整份计划。', 'Return to all holds to review the change plan and the items eligible for separate dispatch.') }}</p>
+          <p v-else>{{ bi('去「变更计划」前，请返回全部待确认项。', 'Return to all holds to review the change plan.') }}</p>
           <p v-if="hasPriorDeferralToReview" class="sp-refresh__hint" data-testid="stock-prep-refresh-review-after-deferral-filter">
             {{ bi('请返回全部待确认项，核对暂缓后有变化的物料。', 'Return to all holds to review materials that changed after deferral.') }}
           </p>
@@ -175,7 +175,7 @@
               :aria-expanded="deferredExpanded"
               @click="deferredExpanded = !deferredExpanded"
             >{{ bi(`暂缓清单 · 已加载 ${deferredItems.length} 项`, `Deferred · ${deferredItems.length} loaded`) }} {{ deferredExpanded ? '▴' : '▾' }}</button>
-            <p>{{ bi('暂缓项继续待确认，符合条件的其他物料可单独下发。下次拉取仍会显示尚未解决的同一项，内容变化后需重新核对。', 'Deferred items stay pending. Eligible items can be dispatched separately. The next pull keeps unresolved items visible and requires new review for changed items.') }}</p>
+            <p>{{ bi('暂缓项继续待确认，「变更计划」里能打开「下发本行」的其他物料可单独下发。下次拉取仍会显示尚未解决的同一项，内容变化后需重新核对。', 'Deferred items stay pending. Other materials that offer "Dispatch this row" in the change plan can be dispatched separately. The next pull keeps unresolved items visible and requires new review for changed items.') }}</p>
             <ul v-if="deferredExpanded">
               <li v-for="item in deferredItems" :key="item.hold.id">
                 <span>
@@ -497,11 +497,13 @@
       <summary>{{ bi('说明', 'About this page') }}</summary>
       <div>
         <p>{{ bi(
-          '整次停住的拉取在这里逐项看清新旧对照和需求依据。您可以确认沿用、确认内容变更计划、完成变更复核、暂不处理，或结束沿用关系；处理完要重新试算。',
-          'A pull that stopped as a whole lists each item here with its old-versus-new comparison and demand evidence. You can confirm a relationship, confirm the content change plan, complete the change review, keep an item for now, or end a relationship, then preview again.',
+          '您可以确认沿用、确认变更计划、暂不处理，或结束沿用关系。有的项在这里确认不了，会写明原因。',
+          'You can confirm a relationship, confirm the change plan, keep an item for now, or end a relationship. Some items cannot be confirmed here; each says why.',
         ) }}</p>
-        <p>{{ bi('「暂不处理」只是先记下，这一项还在等，拉取仍然停住。符合条件的物料可以在「变更计划」里单独下发。', 'Keep for now only makes a note: the item is still waiting and the pull is still stopped. Eligible materials can be dispatched separately from the change plan.') }}</p>
-        <p>{{ bi('重新试算后如果还有系统拿不准的行，会到「确认队列」里等人来定。', 'After the new preview, any rows the system is still unsure about wait in Confirmation Queue.') }}</p>
+        <p>{{ bi('确认后要重新试算并写入。变更写入后，再回来完成变更复核。', 'After confirming, preview again and write. Once a change is written, come back to complete the change review.') }}</p>
+        <p>{{ bi('升级为专项修复的，项目会一直停住，直到专项处理完。', 'An item escalated to specialist repair keeps the project stopped until that repair is finished.') }}</p>
+        <p>{{ bi('「暂不处理」只是先记下，这一项还在等，拉取仍然停住。「变更计划」里能打开「下发本行」的物料，可以单独下发。', 'Keep for now only makes a note: the item is still waiting and the pull is still stopped. Materials that offer "Dispatch this row" in the change plan can be dispatched separately.') }}</p>
+        <p>{{ bi('处理完再同步时，如果还有系统拿不准的行，会到「确认队列」。', 'When you sync after this, any rows still uncertain go to Confirmation Queue.') }}</p>
         <p>{{ bi('在这里确认的结果只写进本系统自己的表，不会写到 ERP/K3。', 'What you confirm here is saved only in this system\'s own tables, never in ERP/K3.') }}</p>
       </div>
     </details>
@@ -1249,8 +1251,8 @@ async function keep(hold: StockPrepRefreshHold): Promise<void> {
   if (ok && holds.value.includes(hold)) {
     holds.value = holds.value.map(item => item === hold ? { ...item, previouslyKept: true } : item)
     notice.value = {
-      zh: '本项已列入暂缓清单，稍后可继续核对。其他符合条件的物料可在「变更计划」单独下发。',
-      en: 'This item is on the deferred list for later review. You can dispatch other eligible materials separately from the change plan.',
+      zh: '本项已列入暂缓清单，稍后可继续核对。「变更计划」里能打开「下发本行」的其他物料可单独下发。',
+      en: 'This item is on the deferred list for later review. Other materials that offer “Dispatch this row” in the change plan can be dispatched separately.',
     }
   }
 }

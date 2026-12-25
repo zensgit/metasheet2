@@ -792,7 +792,7 @@ describe('StockPreparationProjectSyncPanel', () => {
     expect(hint.textContent).toContain('不用在首页选模板')
     expect(hint.textContent).toContain('不要在那里新建 Base')
     // Default mount = 项目工作台: it points at 项目备料, and never promises a re-pull makes a link.
-    expect(hint.textContent).toContain('请在「项目备料」页打开这个项目')
+    expect(hint.textContent).toContain('请到「项目列表」打开这个项目')
     expect(hint.textContent).not.toContain('再拉取一次')
     expect(hint.textContent).not.toContain('自动建')
     // It sits in the same next-step row as the button it explains.

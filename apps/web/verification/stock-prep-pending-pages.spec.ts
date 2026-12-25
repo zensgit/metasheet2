@@ -11,7 +11,7 @@ import {
 
 const QUEUE = '[data-testid="stock-prep-confirmation-queue"]'
 const PULL = '[data-testid="stock-prep-refresh-queue"]'
-const API = '/api/integration/stock-preparation'
+const DECISIONS = '/api/integration/stock-preparation/confirmation-decisions'
 
 const ROWS = [
   ['dec_9f2c4a71b0e84c55', 'duplicate_expanded_key', 'pending', null],
@@ -22,10 +22,14 @@ const ROWS = [
 }))
 
 async function serveRows(page: Page): Promise<void> {
-  await page.route(url => url.pathname === `${API}/confirmation-decisions`, route => route.fulfill({
-    contentType: 'application/json',
-    body: JSON.stringify({ ok: true, data: { rowCount: 3, byStatus: { pending: 2, confirmed: 1 }, byResolutionAction: {}, parkedCount: 0, rows: ROWS } }),
-  }))
+  // The prefix also covers /readiness, /value-entry and /confirm; those keep the fixtures' own answers.
+  await page.route(url => url.pathname.startsWith('/api/integration/stock-preparation/confirmation-decisions'), async (route) => {
+    if (new URL(route.request().url()).pathname !== DECISIONS) return route.fallback()
+    return route.fulfill({
+      contentType: 'application/json',
+      body: JSON.stringify({ ok: true, data: { rowCount: 3, byStatus: { pending: 2, confirmed: 1 }, byResolutionAction: {}, parkedCount: 0, rows: ROWS } }),
+    })
+  })
 }
 
 async function expectTidy(page: Page, root: string, solid: number): Promise<void> {
@@ -61,10 +65,20 @@ for (const width of [1440, 390]) {
       await page.getByTestId('stock-prep-operator-project-pick').first().click()
       await expect(page.getByTestId('stock-prep-confirmation-row')).toHaveCount(3)
       await expect(page.getByTestId('stock-prep-confirmation-unconfirmable-hint').first()).toBeVisible()
+      await expect(page.getByTestId('stock-prep-confirmation-counts')).toContainText('其中 1 条在这一页定不了')
       await expectTidy(page, QUEUE, 0)
+      // Three sub-paths of the list route, answered by the shared fixtures.
+      await page.getByTestId('stock-prep-confirmation-readiness').click()
+      await expect(page.getByTestId('stock-prep-confirmation-readiness-result')).toContainText('可以开始')
+      await page.getByTestId('stock-prep-confirmation-value-entry').first().click()
+      await expect(page.getByTestId('stock-prep-confirmation-value-entry-value')).toHaveText('SYN-VALUE-01')
       await page.getByTestId('stock-prep-confirmation-select').first().click()
       await expect(page.getByTestId('stock-prep-confirmation-confirm')).toBeInViewport()
       await expectTidy(page, QUEUE, 1)
+      await page.getByTestId('stock-prep-confirmation-confirm').click()
+      await expect(page.getByTestId('stock-prep-confirmation-form')).toHaveCount(0)
+      await expect(page.getByTestId('stock-prep-confirmation-error')).toHaveCount(0)
+      expect(log.count('POST', '/confirmation-decisions/confirm')).toBe(1)
     })
 
     test('确认队列: the read-only landing page', async ({ page }) => {
@@ -72,6 +86,18 @@ for (const width of [1440, 390]) {
       await expect(page.getByTestId('stock-prep-confirmation-readonly')).toBeVisible()
       await expect(page.getByTestId('stock-prep-confirmation-go-refresh')).toHaveCount(0)
       await expectTidy(page, QUEUE, 1)
+    })
+
+    test('确认队列: a read-only account sees who handles each row', async ({ page }) => {
+      await open(page, width, { actor: 'reader', scenario: 'ready' })
+      await serveRows(page)
+      await page.getByTestId('stock-prep-confirmation-project-input').fill(SYN_PROJECT_A)
+      await page.getByTestId('stock-prep-confirmation-queue-refresh').click()
+      await expect(page.getByTestId('stock-prep-confirmation-row')).toHaveCount(3)
+      await expect(page.getByTestId('stock-prep-confirmation-counts')).toContainText('等人处理: 2')
+      await expect(page.getByTestId('stock-prep-confirmation-reader-hint').first()).toHaveText('由备料人员处理')
+      await expect(page.locator(QUEUE)).not.toContainText('等您')
+      await expectTidy(page, QUEUE, 0)
     })
 
     test('确认队列 embedded in the project page: no second title, no second solid button', async ({ page }) => {

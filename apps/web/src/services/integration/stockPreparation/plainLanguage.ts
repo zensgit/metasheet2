@@ -31,6 +31,7 @@
 //
 // VALUES-FREE. This module is a static table of constants. It holds no customer value, reads no
 // response, and cannot introduce one: every string below is authored here and committed.
+import { STOCK_PREP_KEPT_ROWS_COPY } from './confirmationOutcomeCopy'
 
 /** One bilingual string. The views' own `bi(zh, en)` picks the side; this module never reads locale. */
 export interface StockPrepPlainText {
@@ -2391,8 +2392,8 @@ export const STOCK_PREP_REFRESH_RENDERING_PLAIN: Record<string, StockPrepPlainEn
   no_project: Object.freeze({
     zh: '还没有打开项目。',
     en: 'No project is open yet.',
-    zhNext: '先在「项目备料」里打开一个项目。',
-    enNext: 'Open a project in “Project prep” first.',
+    zhNext: '先在「项目列表」里打开一个项目。',
+    enNext: 'Open a project from Projects first.',
   }),
 })
 
@@ -3262,7 +3263,7 @@ export const STOCK_PREP_MISSING_COMPONENTS_RESYNC_HINT: StockPrepPlainText = Obj
  * puller or operator ever sees this panel) the page's own fill area further down already explains the
  * missing link next to its own 「打开多维表首页」 button — that explanation names the administrator and
  * 「数据来源与体检」 — so the panel points DOWN at it rather than sending the reader to the page they are
- * on. On 项目工作台 (platform-admin) it points at 项目备料. Neither tail promises that pulling again
+ * on. On 项目工作台 (platform-admin) it points at 项目列表. Neither tail promises that pulling again
  * creates a link, and the first half says "the system or an administrator" because on a deployment
  * without per-project sheets it is an administrator who builds the sheet.
  */
@@ -3279,8 +3280,8 @@ const STOCK_PREP_NO_SHEET_LINK_HINT_TAIL: Readonly<Record<StockPrepNoSheetLinkHi
     en: 'Why there is no link yet is explained next to the other “Open the multitable home” button further down this page.',
   }),
   workspace: Object.freeze({
-    zh: '请在「项目备料」页打开这个项目:能跳就直接跳到备料表,不能会写明原因。',
-    en: 'Open this project on the Project Board page: it jumps straight to the sheet when it can, and says why when it cannot.',
+    zh: '请到「项目列表」打开这个项目:能跳就直接跳到备料表,不能会写明原因。',
+    en: 'Open this project from Projects: it jumps straight to the sheet when it can, and says why when it cannot.',
   }),
 })
 
@@ -3557,14 +3558,14 @@ export const STOCK_PREP_DECISION_ACTION_PLAIN: Record<string, StockPrepPlainEntr
   accept_current: Object.freeze({
     zh: '按现在这条算',
     en: 'Go with the current one',
-    zhNext: '先用当前这条,源头的数据要另外去改。',
-    enNext: 'Use the current row for now; the source data still needs fixing separately.',
+    zhNext: '这次的新数据不采用,要去源系统里改。',
+    enNext: 'The new data is not used; fix it in the source system.',
   }),
   manual_hold: Object.freeze({
     zh: '先挂起,回头再说',
     en: 'Park it for now',
-    zhNext: '现在定不了,挂起来不影响别人继续。',
-    enNext: 'Not decidable right now; parking it does not block anyone else.',
+    zhNext: '现在定不了,先放着。',
+    enNext: 'Not decidable right now, so it is left as it is.',
   }),
 })
 
@@ -4033,9 +4034,9 @@ export const STOCK_PREP_SYNC_REASON_PLAIN: Record<string, StockPrepPlainEntry> =
     enNext: 'Syncing the same data again writes nothing twice; that is the expected result.',
   }),
   /**
-   * THE PROMISE IN THE SECOND LINE IS CONDITIONAL, and the condition is the step before it.
+   * THE SECOND LINE IS CONDITIONAL, and the condition is the step before it.
    *
-   * 「处理完再同步就会写进去」 is true only if those rows actually REACHED the queue, which is what
+   * 「到确认队列定下来」 helps only if those rows actually REACHED the queue, which is what
    * reconcile does. When reconcile is refused they did not, and telling the operator to go and
    * clear a queue that is empty of their work is the middle sentence of a closed loop. So this now
    * names the precondition instead of assuming it; the run report shows the reconcile step
@@ -4044,8 +4045,8 @@ export const STOCK_PREP_SYNC_REASON_PLAIN: Record<string, StockPrepPlainEntry> =
   WRITE_HELD_FOR_CONFIRMATION: Object.freeze({
     zh: '先不写入 —— 等您把拿不准的那几行定下来',
     en: 'Not written yet — waiting for you to decide the uncertain rows',
-    zhNext: '这些行进了「确认队列」的话,处理完再点一次同步就会写进去;如果上面那步「拿不准的交给人」没有跑成,它们还没进队列,得先让它跑起来。',
-    enNext: 'If those rows reached the confirmation queue, clear them there and sync again and it will write. If the step above (the one that queues them) did not run, they are not in the queue yet — that step has to run first.',
+    zhNext: STOCK_PREP_KEPT_ROWS_COPY.held.zh,
+    enNext: STOCK_PREP_KEPT_ROWS_COPY.held.en,
   }),
   WRITE_NO_PLAN: Object.freeze({
     zh: '没有可以执行的计划,所以没有写入',
@@ -4069,8 +4070,8 @@ export const STOCK_PREP_SYNC_REASON_PLAIN: Record<string, StockPrepPlainEntry> =
   WRITE_FAILED: Object.freeze({
     zh: '这一步没有写成,数据没有变化',
     en: 'That did not write; nothing was changed',
-    zhNext: '可以再点一次同步;重复同步不会弄乱数据。',
-    enNext: 'You can sync again — re-syncing cannot scramble your data.',
+    zhNext: STOCK_PREP_KEPT_ROWS_COPY.writeFailed.zh,
+    enNext: STOCK_PREP_KEPT_ROWS_COPY.writeFailed.en,
   }),
   /** Batch-refresh phase 0 step 1 — the write refused or stopped by the project write lock. */
   WRITE_PROJECT_LOCKED: Object.freeze({
