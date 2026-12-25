@@ -1574,6 +1574,18 @@
               @rename-step="onProducerRename(idx, $event)"
             />
 
+            <div v-if="(action.type === 'call_connection' || action.type === 'transform_records') && (stepOnErrorEnabled || action.config.continueOnError)" class="meta-rule-editor__action-config" data-field="continueOnError">
+              <el-checkbox
+                class="meta-rule-editor__toggle-label"
+                :model-value="action.config.continueOnError === true"
+                :disabled="!callConnectionEnabled"
+                @update:model-value="action.config.continueOnError = $event === true"
+              >
+                {{ automationLabel('callConnection.continueOnError', isZh) }}
+              </el-checkbox>
+              <div class="meta-rule-editor__hint">{{ automationLabel(stepOnErrorEnabled ? 'callConnection.continueOnErrorNote' : 'callConnection.continueOnErrorOff', isZh) }}</div>
+            </div>
+
             <!-- lock_record config -->
             <div v-if="action.type === 'lock_record'" class="meta-rule-editor__action-config">
               <el-checkbox
@@ -2364,6 +2376,7 @@ const callConnectionEnabled = computed(() => featureFlags.hasFeature('integratio
 const stepOutputsEnabled = computed(() => featureFlags.hasFeature('automationStepOutputs'))
 // Off: the server refuses to leave such a rule enabled, so it is saved switched off and previewed.
 const rowWriteBackEnabled = computed(() => featureFlags.hasFeature('integrationAutomationRowWriteBack'))
+const stepOnErrorEnabled = computed(() => featureFlags.hasFeature('integrationAutomationStepOnError'))
 /** What a preview of this rule ends with: the columns of its last read or convert step. */
 const lastResultColumns = computed<string[]>(() => {
   const last = [...draft.value.actions].reverse().find(({ type }) => type === CALL_CONNECTION_ACTION_TYPE || type === TRANSFORM_RECORDS_ACTION_TYPE)

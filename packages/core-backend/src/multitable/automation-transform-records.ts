@@ -24,8 +24,14 @@ export interface TransformFieldMapping {
   transform?: TransformFunction[]
   defaultValue?: TransformLiteral
 }
+/** What a failed read or convert step does to the ones after it. */
+export type StepOnError = 'stop' | 'continue'
+export const ON_ERROR_MESSAGE = '.onError must be stop or continue'
+export const isStepOnError = (value: unknown): value is StepOnError => value === 'stop' || value === 'continue'
+
 export interface TransformRecordsConfig {
   stepKey: string
+  onError?: 'continue'
   /** `withRow`: the picked row's declared columns stand beside the source step's on every row (S4-d). */
   source: { fromStep: string; withRow?: true }
   mapping: { dialect: typeof TRANSFORM_RECORDS_DIALECT; fieldMappings: TransformFieldMapping[] }
@@ -113,9 +119,10 @@ function mappingError(mapping: unknown): string | null {
 export function parseTransformRecordsConfig(config: unknown, path: string): { config: TransformRecordsConfig } | { error: string } {
   const refuse = (text: string) => ({ error: `${path}${text}` })
   if (!isRecord(config)) return refuse(' must be an object')
-  const extra = onlyKeys(config, ['stepKey', 'source', 'mapping', 'output'])
-  if (extra !== undefined) return refuse(`.${extra} is not an accepted key (accepted: stepKey, source, mapping)`)
+  const extra = onlyKeys(config, ['stepKey', 'source', 'mapping', 'output', 'onError'])
+  if (extra !== undefined) return refuse(`.${extra} is not an accepted key (accepted: stepKey, source, mapping, onError)`)
   if (typeof config.stepKey !== 'string' || !STEP_KEY.test(config.stepKey)) return refuse('.stepKey must start with a letter and use at most 32 letters, digits or underscores')
+  if (config.onError !== undefined && !isStepOnError(config.onError)) return refuse(ON_ERROR_MESSAGE)
   const { source, mapping } = config
   if (!isRecord(source) || onlyKeys(source, ['fromStep', 'withRow']) !== undefined || (source.withRow !== undefined && source.withRow !== true) || typeof source.fromStep !== 'string' || !STEP_KEY.test(source.fromStep)) {
     return refuse('.source must be { fromStep: <name of an earlier step> }')
@@ -138,6 +145,7 @@ export function parseTransformRecordsConfig(config: unknown, path: string): { co
   return {
     config: {
       stepKey: config.stepKey,
+      ...(config.onError === 'continue' ? { onError: 'continue' as const } : {}),
       source: { fromStep: source.fromStep, ...(source.withRow === true ? { withRow: true as const } : {}) },
       mapping: { dialect: TRANSFORM_RECORDS_DIALECT, fieldMappings: mappings },
       output: { columns },

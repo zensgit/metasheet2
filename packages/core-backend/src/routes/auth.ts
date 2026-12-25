@@ -78,7 +78,7 @@ import { isApprovalCanvasV2Enabled } from '../services/approval-canvas-flag'
 import { isApprovalCcUnreadBadgeEnabled, isApprovalMineOutcomeBadgeEnabled } from '../services/approval-notify-badge-flags'
 import { isFwbWritebackEnabled } from '../multitable/approval-fwb-activation'
 import { isIntegrationAutomationRunActionEnabled } from '../multitable/automation-run-integration-job'
-import { isAutomationStepOutputsEnabled, isCallConnectionActionEnabled, isCallConnectionScheduleEnabled, isRowWriteBackEnabled } from '../multitable/automation-call-connection'
+import { isAutomationStepOutputsEnabled, isCallConnectionActionEnabled, isCallConnectionScheduleEnabled, isRowWriteBackEnabled, isStepOnErrorEnabled } from '../multitable/automation-call-connection'
 import { isIntegrationAutomationRunEventEnabled } from '../core/integration-run-events'
 import { isAttendanceGroupEffectivePolicyPanelEnabledForOrgV1 } from '../attendance/w6-group-effective-policy-panel-flag'
 import { extractTenantFromHeaders } from '../db/sharding/tenant-context'
@@ -200,6 +200,8 @@ function buildFeaturePayload(authUser: User) {
     integrationAutomationCallConnectionSchedule: isCallConnectionScheduleEnabled(),
     // Off: 403 ROW_WRITEBACK_DISABLED for a rule that names fields to write back to, and no write is offered.
     integrationAutomationRowWriteBack: isRowWriteBackEnabled(),
+    // Off: 403 STEP_ON_ERROR_DISABLED for a rule whose read or convert step says onError 'continue'.
+    integrationAutomationStepOnError: isStepOnErrorEnabled(),
     mode,
   }
 }
