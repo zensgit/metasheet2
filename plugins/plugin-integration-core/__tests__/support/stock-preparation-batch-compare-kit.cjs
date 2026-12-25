@@ -233,6 +233,14 @@ async function checkCompareCase(seed) {
   // Another part, or another occurrence of the same part of which one is in both batches.
   const otherParent = (then, now) => then.parent !== now.parent || (then.above !== now.above && [then, now].some(entry =>
     placeStayed(entry.above) || (then.routeAbove !== now.routeAbove && before.routes.has(entry.routeAbove) && after.routes.has(entry.routeAbove))))
+  // Whether two lines at two positions may still be below one assembly, for all that the archive shows. Two numbers, or
+  // two PLM parts that are both in both batches, are two assemblies.
+  const inBoth = id => [before, after].every(({ lines }) => lines.some(entry => entry.id === id))
+  const maybeOneParent = (then, now) => {
+    const [from, to] = [before.places.get(then.above), after.places.get(now.above)]
+    if (!from || !to || then.line.pathKey === now.line.pathKey) return false
+    return from.id === to.id || (!(inBoth(from.id) && inBoth(to.id)) && (!from.code || !to.code || from.code === to.code))
+  }
   const times = (entries, test) => entries.filter(test).length
   const same = (left, right) => left.size === right.size && [...left].every(kind => right.has(kind))
 
@@ -263,9 +271,11 @@ async function checkCompareCase(seed) {
     for (const now of is) {
       const row = rowOf(now)
       const then = stayed(now) ? before.places.get(now.place) : null
-      // The only line of one PLM part in both batches is a certain pair, so its changes cannot only be held.
+      // The only line of one PLM part in both batches is a certain pair, so its changes cannot only be held, unless
+      // nobody can tell whether it is still below the same assembly.
       const only = [was, is].map(entries => entries.filter(entry => entry.id === now.id))
-      const certain = only.every(entries => entries.length === 1) ? only[0][0] : null
+      const isOnlyHeld = !row && items.some(({ reason }) => ['parent_unclear', 'code_missing'].includes(reason))
+      const certain = only.every(entries => entries.length === 1) && !(isOnlyHeld && maybeOneParent(only[0][0], now)) ? only[0][0] : null
       if (certain) {
         const [expected, shown] = [expectedChanges(certain, now), new Set(row?.changes)]
         // A certain change of level is shown by the line, or by the line above it that brought it there.
@@ -302,10 +312,12 @@ async function checkCompareCase(seed) {
       fewer += Math.max(0, -difference)
       more += Math.max(0, difference)
       if (bom.redrawn(part)) continue
-      // A line that is listed below a listed assembly went or came along with it. The others have to explain the rest.
+      // A line that is listed below a listed assembly went or came along with it. So did one below an assembly without a
+      // number, which is never listed. The others have to explain the rest.
       const [removals, additions] = [was.filter(entry => direct(entry) && rowOf(entry)), is.filter(entry => direct(entry) && has(entry, 'added'))]
-      const wentAlong = times(removals, ({ above }) => before.places.has(above) && rowOf(before.places.get(above)))
-      const cameAlong = times(additions, ({ above }) => after.places.has(above) && has(after.places.get(above), 'added'))
+      const isUnnumbered = (above, there) => above && !above.code && !there.places.has(above.place)
+      const wentAlong = times(removals.map(({ above }) => before.places.get(above)), above => above && (rowOf(above) || isUnnumbered(above, after)))
+      const cameAlong = times(additions.map(({ above }) => after.places.get(above)), above => above && (has(above, 'added') || isUnnumbered(above, before)))
       const rest = difference + wentAlong - cameAlong
       if (removals.length - wentAlong > Math.max(0, -rest)) problem('false removal', subject)
       if (additions.length - cameAlong > Math.max(0, rest)) problem('false addition', subject)

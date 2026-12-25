@@ -625,8 +625,7 @@ async function main() {
     for (const parent of ['one', 'two']) {
       const details = await compareBom('main', parts, [...frame, ['one', 'left', 1], ['left', 'm8', 8]],
         'main', parts, [...frame, [parent, 'right', 1], ['right', 'm8', 8]])
-      assert.deepEqual(new Set(brief(details)), new Set([['J2601-05', 1, null, ['removed']], ['J2601-05', null, 1, ['added']],
-        ['GB-5782', 8, 8, ['parentChanged']]]), parent)
+      assert.deepEqual(new Set(brief(details)), new Set([['J2601-05', 1, null, ['removed']], ['J2601-05', null, 1, ['added']]]), parent)
       assert.deepEqual(held(details), [['GB-5782', '螺栓', 'M8x30', 'parent_unclear', 1, 1]], parent)
     }
   })
@@ -717,10 +716,12 @@ async function main() {
           assert.deepEqual([row?.changes, row?.beforeQuantity, row?.afterQuantity, row?.fields[0].before],
             [['positionChanged'], amount, amount, 'P' + from[0]], `the move of V${part} in ${subject}`)
         }
-        // One place got another version, and nothing else changed.
+        // One place got another version, and nothing else changed. Two versions that both stay in use are two parts.
         const changed = was.flatMap((part, place) => part === is[place] ? [] : [place])
         if (changed.length === 1 && was[changed[0]] !== none && is[changed[0]] !== none) {
-          assert.deepEqual([details.rows.length, details.rows[0].changes.includes('versionChanged'), details.reviewCount], [1, true, 0], subject)
+          const bothStay = is.includes(was[changed[0]]) && was.includes(is[changed[0]])
+          const { versionChanged, removed, added } = details.counts
+          assert.deepEqual([details.rows.length, versionChanged, removed, added, details.reviewCount], bothStay ? [2, 0, 1, 1, 0] : [1, 1, 0, 0, 0], subject)
         }
       }
     }
@@ -859,11 +860,11 @@ async function main() {
     assert.deepEqual([same.rows.filter(row => row.componentCode === 'X').flatMap(row => row.changes), same.reviewItems.filter(item => item.componentCode === 'X').map(item => item.reason)], [[], ['parent_unclear']])
     // Two versions of one box that are both in both batches are two parts. A version that is gone may be the new one.
     const single = [[['main', 'l', 1], ['l', 'box1', 1], ['box1', 'shaft', 1]], [['main', 'l', 1], ['main', 'box2', 1], ['box2', 'shaft', 1]]]
-    for (const [boxes, changes, unclear] of [[uses('box1', 'box2'), ['positionChanged'], [['J2601-05', 'position_ambiguous']]],
-      [single, ['levelChanged', 'parentChanged'], [['J2601-05', 'part_unclear'], ['J2601-07', 'parent_unclear']]]]) {
+    for (const [boxes, rows, unclear] of [[uses('box1', 'box2'), [['J2601-07', 1, 1, ['positionChanged']]], [['J2601-05', 'position_ambiguous']]],
+      [single, [], [['J2601-05', 'part_unclear'], ['J2601-07', 'parent_unclear']]]]) {
       for (const [from, to] of [boxes, boxes.slice().reverse()]) {
         const details = await compareBom('main', parts, from, 'main', parts, to)
-        assert.deepEqual(brief(details), [['J2601-07', 1, 1, changes]])
+        assert.deepEqual(brief(details), rows)
         assert.deepEqual(new Set(details.reviewItems.map(item => [item.componentCode, item.reason])), new Set(unclear))
       }
     }
@@ -913,7 +914,7 @@ async function main() {
     assert.deepEqual(await told([...box, ['main', 'box1', 1]], [...box, ['one', 'box2', 1], ['one', 'v1', 3]]), Array(2).fill([new Set([went(3), came(3)]), open]))
     // Where the new box has a shim, it can be the same one.
     assert.deepEqual(await told([...box, ['main', 'box1', 1]], [...box, ['one', 'box2', 1], ['box2', 'v1', 3]]),
-      [['V1', 'V2'], ['V2', 'V1']].map(() => [new Set([['J2601-09', 3, 3, ['levelChanged', 'parentChanged']]]), [...open, unsettled('parent_unclear', 1, 1)]]))
+      Array(2).fill([new Set(), [...open, unsettled('parent_unclear', 1, 1)]]))
     // A parent that did not hold the shim before got it from the main drawing, also when the base is used once more.
     assert.deepEqual(await told([['main', 'one', 1], ['main', 'v1', 5]], [['main', 'one', 1], ['one', 'v1', 5]]), both([stayed(5)]))
     assert.deepEqual(await told([...inside, ['main', 'v1', 5]], [...more, ['one', 'v1', 5]]), both([stayed(5), came(51), one(1), two(3)]))
@@ -958,13 +959,16 @@ async function main() {
   await run('assemblies that share a drawing number, and parts that came with them, are told as the archive shows', async () => {
     const parts = { ...bom, one: ['J-1', '支架', 'Q235'], two: ['J-2', '底座', 'Q235'], three: ['J-3', '侧板', 'Q235'], left: ['J-5', '箱体 左', 'Q235'], right: ['J-5', '箱体 右', 'Q235'],
       box1: ['J-5', '箱体', 'Q235', 'V1'], box2: ['J-5', '箱体', 'Q235', 'V2'], pin: ['J-7', '销', '45'], bolt: ['GB-1', '螺栓 M8', '8.8'],
-      box3: ['J-5', '箱体', 'Q345', 'V3'], bare: ['J-7', null, null], long: ['J-7', '销 长', '45'], short: ['J-7', '销 短', '45'],
+      box3: ['J-5', '箱体', 'Q345', 'V3'], next: ['J-5', '箱体 右', 'Q235', 'B'], bare: ['J-7', null, null], long: ['J-7', '销 长', '45'], short: ['J-7', '销 短', '45'],
       weld1: [null, '焊接组件', 'Q235'], weld2: [null, '焊接组件', 'Q235'], plate: ['J-4', '盖板', 'Q235'], plate2: ['J-4', '盖板', 'Q345'],
+      left2: ['J-5', '箱体 左', 'Q345', 'B'], right2: ['J-5', '箱体 右', 'Q345', 'B'], twin: ['J-5', '箱体', 'Q235', 'V1'], box4: ['J-5', '箱体', 'Q390', 'V4'],
+      core: ['J-6', '芯', 'Q235'], key: ['J-8', '键', '45'], two2: ['J-2', '底座', 'Q235', 'B'], base: ['J-2', '底板', 'Q345', 'C'], other: ['J-9', '垫块', 'Q345', 'X'],
       u: ['J-9', '垫块', 'Q235', 'U'], v: ['J-9', '垫块', 'Q235', 'V'], w: ['J-9', '垫块', 'Q235', 'W'], '["main",null,"pin"]': ['J-4', '盖板', 'Q235'] }
     const all = (...extra) => [['main', 'one', 2], ['main', 'two', 1], ['main', 'three', 1], ...extra]
     const sides = [['left', 'pin', 2], ['right', 'pin', 3]], versions = [['box1', 'pin', 2], ['box2', 'pin', 2]]
     const odd = ['main', '["main",null,"pin"]', 1], both = [['one', 'box1', 1], ['two', 'box1', 1], ['box1', 'bolt', 4]]
     const fixed = (...extra) => all(...extra).map(([parent, child, quantity, mounting = child]) => [parent, child, quantity, mounting])
+    const cores = (...boxes) => [...boxes.map(box => [box, 'core', 1]), ['core', 'key', 1]]
     const ofCode = (batch, code) => [...batch.lines.values()].filter(line => line.childDrawingNo === code)
     const cases = {
       'one of two boxes takes the place of the other': [all(['one', 'left', 1], ['two', 'left', 1], ['three', 'right', 1], ...sides), all(['one', 'right', 1], ['two', 'left', 1], ['three', 'right', 1], ...sides),
@@ -990,7 +994,7 @@ async function main() {
       'the bolt of a box that is issued again hides that another bolt moved': [all(['main', 'box1', 1], ['box1', 'bolt', 4], ['main', 'bolt', 3]), all(['main', 'box2', 1], ['box2', 'bolt', 4], ['one', 'bolt', 3]),
         ['J-5 1 1 versionChanged', 'GB-1 4 4 parentChanged', 'GB-1 3 6 increased positionChanged'], []],
       'all versions stay in use, and one place has another one': [all(...both, ['three', 'box2', 1], ['box2', 'bolt', 4]), all(both[1], both[2], ['one', 'box2', 1], ['three', 'box2', 1], ['box2', 'bolt', 4]),
-        ['J-5 2 2 versionChanged', 'GB-1 8 8 parentChanged'], []],
+        ['J-5 2 -', 'J-5 - 2', 'GB-1 8 -', 'GB-1 - 8'], []],
       'a bolt only goes with its box, also when nobody can tell where that went': [all(...both), all(['one', 'box2', 1], ['box2', 'bolt', 4], ['main', 'bolt', 3], ['three', 'box3', 1]),
         ['J-5 2 2 versionChanged', 'GB-1 8 8 parentChanged', 'J-5 1 -', 'J-5 - 1', 'GB-1 4 -', 'GB-1 - 3'], []],
       'a box that stays lost its bolt, and another place has it': [all(...both), all(both[1], ['one', 'box2', 1], ['box2', 'bolt', 4], ['main', 'bolt', 3]),
@@ -1003,25 +1007,70 @@ async function main() {
         ['J-7 8 -', 'J-7 5 -', 'J-7 - 3'], []],
       'a loose part with another material is another part': [all(['one', 'plate', 1]), all(['one', 'plate2', 1]), ['J-4 2 -', 'J-4 - 2'], []],
       'a box with another material is another box where the first is still in use': [all(...both), all(...both.slice(1), ['one', 'box3', 1], ['box3', 'bolt', 4]),
-        ['J-5 2 -', 'J-5 - 2', 'GB-1 8 8 parentChanged'], ['GB-1 parent_unclear 1 1']],
+        ['J-5 2 -', 'J-5 - 2'], ['GB-1 parent_unclear 1 1']],
       'the same where the first is edited at its other place': [all(...both), all(...both.slice(1), ['one', 'box3', 1], ['box3', 'bolt', 4]),
-        ['J-5 2 -', 'J-5 - 2', 'J-5 1 1 materialChanged', 'GB-1 8 8 parentChanged'], ['GB-1 parent_unclear 1 1'], false, ([, after]) => { ofCode(after, 'J-5').find(line => line.childVersion === 'V1').material = 'Q275' }],
+        ['J-5 2 -', 'J-5 - 2', 'J-5 1 1 materialChanged'], ['GB-1 parent_unclear 1 1'], false, ([, after]) => { ofCode(after, 'J-5').find(line => line.childVersion === 'V1').material = 'Q275' }],
       'a box with another material is another box where the first may only have moved': [all(['one', 'box1', 1], ['box1', 'bolt', 4]), all(['one', 'box3', 1], ['two', 'box2', 1], ['box2', 'bolt', 4], ['box3', 'bolt', 4]),
         ['J-5 - 2'], ['GB-1 position_ambiguous 1 2', 'J-5 part_unclear 1 1']],
       'one of two pins stays in an assembly without a number': [all(['two', 'weld1', 1], ['weld1', 'pin', 2], ['main', 'pin', 3]), all(['two', 'weld2', 1], ['weld2', 'pin', 2]),
         [], ['J-7 position_ambiguous 2 1', '焊接组件 code_missing 1 1']],
       'a pin leaves an assembly without a number': [all(['main', 'weld1', 1], ['weld1', 'pin', 2]), all(['main', 'pin', 2]), ['J-7 2 2 positionChanged'], ['焊接组件 code_missing 1 0']],
       'nothing is certain about the pin of an assembly without a number': [all(['one', 'weld1', 1], ['main', 'weld1', 1], ['weld1', 'pin', 4]), all(['one', 'weld1', 1], ['two', 'one', 1], ['weld1', 'pin', 4]),
-        ['J-1 - 1', 'J-7 4 4 levelChanged'], ['J-7 parent_unclear 1 1', '焊接组件 code_missing 1 1']],
+        ['J-1 - 1'], ['J-7 parent_unclear 1 1', '焊接组件 code_missing 1 1']],
       'a box whose archive lines are missing': [all(['one', 'left', 1], ['left', 'bolt', 4]), all(['two', 'left', 1], ['left', 'bolt', 4]),
-        ['GB-1 8 4 decreased'], ['GB-1 parent_unclear 1 1'], false, batches => batches.forEach(batch => ofCode(batch, 'J-5').forEach(line => batch.lines.delete(line.snapshotLineId)))],
+        [], ['GB-1 parent_unclear 1 1'], false, batches => batches.forEach(batch => ofCode(batch, 'J-5').forEach(line => batch.lines.delete(line.snapshotLineId)))],
       'a box that may also be a line without a readable place': [all(['one', 'box1', 1], ['box1', 'bolt', 4]), all(['two', 'box1', 1], ['box1', 'bolt', 4], ['three', 'box3', 5]),
-        ['GB-1 8 4 decreased'], ['GB-1 parent_unclear 1 1', 'J-5 position_ambiguous 1 2'], false, ([, after]) => { ofCode(after, 'J-5').find(line => line.childVersion === 'V3').pathKey = 'odd' }],
-      'a bolt whose fixing changed below such a box hides that another bolt moved': [
+        [], ['GB-1 parent_unclear 1 1', 'J-5 position_ambiguous 1 2'], false, ([, after]) => { ofCode(after, 'J-5').find(line => line.childVersion === 'V3').pathKey = 'odd' }],
+      'a bolt whose fixing changed below such a box may be another bolt that moved': [
         fixed(['one', 'box1', 1], ['box1', 'plate', 1], ['plate', 'bolt', 4, 'r1'], ['main', 'bolt', 3]), fixed(['two', 'box1', 1], ['box1', 'plate', 1], ['plate', 'bolt', 4, 'r2'], ['three', 'bolt', 3], ['three', 'box3', 5]),
-        ['J-4 2 1 decreased', 'GB-1 8 4 decreased contentChanged', 'GB-1 3 3 positionChanged'], ['J-4 parent_unclear 1 1', 'J-5 position_ambiguous 1 2'], true, ([, after]) => { ofCode(after, 'J-5').find(line => line.childVersion === 'V3').pathKey = 'odd' }],
+        [], ['GB-1 position_ambiguous 2 2', 'J-4 parent_unclear 1 1', 'J-5 position_ambiguous 1 2'], true, ([, after]) => { ofCode(after, 'J-5').find(line => line.childVersion === 'V3').pathKey = 'odd' }],
       'a box that lost its number at one of its places': [all(...both), all(['one', 'box2', 1], ['two', 'box2', 1], ['box2', 'bolt', 4]),
-        ['J-5 1 1 versionChanged', 'GB-1 4 4 parentChanged', 'GB-1 8 8 parentChanged'], ['GB-1 parent_unclear 1 1', 'J-5 code_missing 1 1'], false, ([, after]) => { delete ofCode(after, 'J-5')[0].childDrawingNo }],
+        ['J-5 1 1 versionChanged', 'GB-1 4 4 parentChanged'], ['GB-1 parent_unclear 1 1', 'J-5 code_missing 1 1'], false, ([, after]) => { delete ofCode(after, 'J-5')[0].childDrawingNo }],
+      // Each box holds its pin wherever it is. So the pin that is left never changed its quantity from one box to the other.
+      'the left box went, and the right one is used in its place': [all(['one', 'left', 1], ['two', 'right', 1], ...sides), all(['one', 'right', 1], ['two', 'right', 1], sides[1]),
+        ['J-5 2 -', 'J-5 - 2'], ['J-7 parent_unclear 1 1']],
+      'a new right box takes one of two places of the left one': [all(['one', 'left', 1], ['two', 'left', 1], sides[0]), all(['one', 'right', 1], ['two', 'left', 1], ...sides),
+        ['J-5 2 -', 'J-5 - 2'], ['J-7 parent_unclear 1 1']],
+      'one version went, and the other one is used at one more place': [all(['one', 'box1', 1], ['two', 'box2', 1], ['box1', 'pin', 2], ['box2', 'pin', 3]), all(['three', 'box2', 1], ['two', 'box2', 1], ['box2', 'pin', 3]),
+        [], ['J-5 part_unclear 1 1', 'J-7 parent_unclear 1 1']],
+      'the same where the box that comes is issued again elsewhere': [all(['main', 'left', 1], ['one', 'left', 1], ['two', 'right', 1], ['left', 'pin', 2], ['right', 'pin', 4]),
+        all(['main', 'left', 1], ['one', 'next', 1], ['two', 'next', 1], ['left', 'pin', 2], ['next', 'pin', 4]),
+        ['J-5 1 1 versionChanged', 'J-5 2 -', 'J-5 - 2', 'J-7 4 4 parentChanged'], ['J-7 parent_unclear 1 1']],
+      'two boxes with one content that both stay are two boxes': [all(['main', 'box1', 1], ['two', 'twin', 1], ['one', 'box1', 2], ['box1', 'pin', 2], ['twin', 'pin', 4]), all(['main', 'box1', 1], ['two', 'twin', 1], ['one', 'twin', 3], ['box1', 'pin', 2], ['twin', 'pin', 4]),
+        ['J-5 4 -', 'J-5 - 6', 'J-7 8 -', 'J-7 - 24'], []],
+      'a new version came where another one that stays is used as well, so either can be in the place of the first': [all(['main', 'u', 19], ['one', 'u', 5], ['one', 'v', 7]), all(['main', 'v', 21], ['main', 'w', 23], ['one', 'u', 5], ['one', 'v', 7]),
+        ['J-9 - 21'], ['J-9 part_unclear 1 1']],
+      // A part that is at another mounting may have changed it, or the parts at both mountings were issued again.
+      'two versions follow one another at two mountings': [fixed(['main', 'u', 2, 'r1'], ['main', 'v', 5, 'r2']), fixed(['main', 'v', 2, 'r1'], ['main', 'w', 5, 'r2']), [], ['J-9 position_ambiguous 2 2'], true],
+      'the same next to a part with another material that went': [fixed(['main', 'u', 2, 'r1'], ['main', 'v', 5, 'r2'], ['three', 'other', 4]), fixed(['main', 'v', 2, 'r1'], ['main', 'w', 5, 'r2']),
+        ['J-9 4 -'], ['J-9 position_ambiguous 2 2'], true],
+      'the same with one of the mountings empty': [fixed(['main', 'u', 2, 'r1'], ['main', 'v', 5, 'r2']), fixed(['main', 'v', 2, 'r1']), [], ['J-9 position_ambiguous 2 1'], true],
+      'two versions change places at two mountings': [fixed(['main', 'u', 2, 'r1'], ['main', 'v', 5, 'r2']), fixed(['main', 'v', 2, 'r1'], ['main', 'u', 5, 'r2']), [], ['J-9 position_ambiguous 2 2'], true],
+      'edited boxes follow one another at two mountings': [fixed(['main', 'box1', 2, 'r1'], ['main', 'box3', 5, 'r2'], ['box1', 'bolt', 4], ['box3', 'bolt', 4]), fixed(['main', 'box3', 2, 'r1'], ['main', 'box4', 5, 'r2'], ['box3', 'bolt', 4], ['box4', 'bolt', 4]),
+        [], ['GB-1 position_ambiguous 2 2', 'J-5 position_ambiguous 2 2'], true],
+      'a box with another material took the mounting of one that is still in use': [fixed(...both), fixed(['one', 'box3', 1, 'box1'], ...both.slice(1), ['box3', 'bolt', 4]),
+        ['J-5 2 -', 'J-5 - 2'], ['GB-1 parent_unclear 1 1'], true],
+      'a part only changed its mounting': [fixed(['main', 'u', 2, 'r1']), fixed(['main', 'u', 2, 'r3']), ['J-9 2 2 contentChanged'], [], true],
+      'a part changed its mounting next to one that stayed': [fixed(['main', 'u', 2, 'r1'], ['main', 'v', 5, 'r2']), fixed(['main', 'u', 2, 'r1'], ['main', 'v', 5, 'r3']), ['J-9 5 5 contentChanged'], [], true],
+      'a part changed its mounting to that of a loose part with another material': [fixed(['main', 'plate', 2, 'r1'], ['main', 'plate2', 5, 'r2']), fixed(['main', 'plate2', 5, 'r1']), ['J-4 2 -', 'J-4 5 5 contentChanged'], [], true],
+      'one of two mountings got a new version': [fixed(['main', 'u', 2, 'r1'], ['main', 'u', 5, 'r2']), fixed(['main', 'v', 2, 'r1'], ['main', 'u', 5, 'r2']), ['J-9 2 2 versionChanged'], [], true],
+      'both mountings got the new version': [fixed(['main', 'u', 2, 'r1'], ['main', 'u', 5, 'r2']), fixed(['main', 'v', 2, 'r1'], ['main', 'v', 5, 'r2']), ['J-9 2 2 versionChanged', 'J-9 5 5 versionChanged'], [], true],
+      // The number alone shows an edited box only with two recorded versions, and while no other box with it is open.
+      'the left and the right box are both edited and may have changed places': [all(['one', 'left', 1], ['two', 'right', 5], ...cores('left', 'right')), all(['one', 'right2', 1], ['two', 'left2', 5], ...cores('left2', 'right2')),
+        ['J-5 2 -', 'J-5 5 -', 'J-5 - 2', 'J-5 - 5'], ['J-6 position_ambiguous 2 2', 'J-8 position_ambiguous 2 2']],
+      'a box is edited and renamed at both of its places': [all(['one', 'left', 1], ['two', 'left', 5], ...cores('left')), all(['one', 'right2', 1], ['two', 'right2', 5], ...cores('right2')),
+        ['J-5 2 2 specChanged versionChanged materialChanged', 'J-5 5 5 specChanged versionChanged materialChanged', 'J-6 2 2 parentChanged', 'J-6 5 5 parentChanged'], []],
+      'the same next to a right box that stays in a base that is issued again': [all(['one', 'left', 1], ['two', 'right', 1], ...cores('left', 'right')),
+        [['main', 'one', 2], ['main', 'two2', 1], ['main', 'three', 1], ['one', 'box4', 1], ['two2', 'right', 1], ...cores('box4', 'right')],
+        ['J-2 1 1 versionChanged', 'J-5 1 1 parentChanged', 'J-5 2 2 specChanged versionChanged materialChanged', 'J-6 2 2 parentChanged'], []],
+      'the same where it stays in a part of a base that is edited and renamed as well': [[['main', 'one', 2], ['one', 'left', 1], ['main', 'two', 1], ['two', 'three', 1], ['three', 'right', 1], ...cores('left')],
+        [['main', 'one', 2], ['one', 'box4', 1], ['main', 'base', 1], ['base', 'three', 1], ['three', 'right', 1], ...cores('box4')],
+        ['J-2 1 1 versionChanged materialChanged nameChanged', 'J-3 1 1 parentChanged', 'J-5 2 2 specChanged versionChanged materialChanged', 'J-6 2 2 parentChanged'], []],
+      'a box with another title and version keeps its core': [all(['main', 'left', 1], ...cores('left')), all(['main', 'right2', 3], ...cores('right2')),
+        ['J-5 1 3 increased specChanged versionChanged materialChanged', 'J-6 1 3 increased parentChanged', 'J-8 1 3 increased'], []],
+      'the same with one version': [all(['main', 'left', 1], ...cores('left')), all(['main', 'right', 3], ...cores('right')), ['J-5 1 -', 'J-5 - 3'], ['J-6 parent_unclear 1 1', 'J-8 parent_unclear 1 1']],
+      'the same without a recorded version': [all(['main', 'left', 1], ...cores('left')), all(['main', 'right2', 3], ...cores('right2')), ['J-5 1 -', 'J-5 - 3'], ['J-6 parent_unclear 1 1', 'J-8 parent_unclear 1 1'],
+        false, ([before]) => { delete ofCode(before, 'J-5')[0].childVersion }],
       'two boxes at one position': [all(['one', 'left', 1], ['one', 'right', 3]), all(['one', 'box2', 1]),
         [], ['J-5 position_duplicate 1 0', 'J-5 position_duplicate 1 1'], false, ([before, after]) => {
           const [left, right] = ofCode(before, 'J-5')
@@ -1064,9 +1113,8 @@ async function main() {
     const after = [...frame, ['one', 'new', 1], ['two', 'old', 1], ...below]
     for (const [from, to] of [[before, after], [after, before]]) {
       const details = await compareBom('main', parts, from, 'main', parts, to)
-      // What is certain about the only bolt that is left is a row, although its position is unclear.
-      assert.deepEqual(brief(details).filter(([code]) => code === 'GB-5782'), [['GB-5782', 4, 4, ['parentChanged']]])
-      assert.equal(details.rows.some(row => row.changes.includes('positionChanged')), false)
+      // Nobody can tell whether the only bolt that is left came with its box, so nothing is said about it.
+      assert.deepEqual(brief(details).filter(([code]) => code === 'GB-5782'), [])
       assert.deepEqual(held(details), [['GB-5782', '螺栓', 'M8x30', 'parent_unclear', 1, 1]])
     }
   })
@@ -1096,15 +1144,21 @@ async function main() {
       assert.deepEqual(held(details), [['J2601-06', '芯', null, 'parent_unclear', 1, 1]])
     }
   })
-  await run('a level that certainly changed is listed even when nobody can tell whether the line moved', async () => {
-    const parts = { ...bom, weld: [null, '焊接组件', 'Q235'], again: [null, '焊接组件', 'Q235'], shaft: ['J2601-07', '轴', '45'], key: ['J2601-08', '键', '45'] }
+  await run('a level is listed on its own only for a line without a drawing number that is certainly below another part', async () => {
+    const parts = { ...bom, weld: [null, '焊接组件', 'Q235'], again: [null, '焊接组件', 'Q235'], shaft: ['J2601-07', '轴', '45'], key: ['J2601-08', '键', '45'], plain: [null, '垫片', 'Q235'] }
     const below = own => [[own, 'shaft', 4], ['shaft', 'key', 1]]
-    const [before, after] = [[['main', 'one', 1], ['main', 'weld', 1], ...below('weld')], [['main', 'one', 1], ['one', 'again', 1], ...below('again')]]
-    for (const [from, to, levels] of [[before, after, [2, 3]], [after, before, [3, 2]]]) {
+    const [before, after] = [[...frame, ['main', 'weld', 1], ...below('weld')], [...frame, ['one', 'again', 1], ...below('again')]]
+    for (const [from, to] of [[before, after], [after, before]]) {
       const details = await compareBom('main', parts, from, 'main', parts, to)
-      assert.deepEqual([brief(details), details.rows[0].fields], [[['J2601-07', 4, 4, ['levelChanged']]], [{ field: 'bomLevel', before: levels[0], after: levels[1] }]])
+      const items = ['轴', '键'].map((name, i) => ['J2601-0' + (7 + i), name, null, 'parent_unclear', 1, 1])
+      assert.deepEqual([details.rows, held(details)], [[], [['焊接组件', '焊接组件', null, 'code_missing', 1, 1], ...items]])
+    }
+    const [inside, beside] = [[...frame, ['one', 'plain', 3]], [...frame, ['main', 'plain', 3]]]
+    for (const [from, to, levels] of [[inside, beside, [2, 1]], [beside, inside, [1, 2]]]) {
+      const details = await compareBom('main', parts, from, 'main', parts, to)
+      assert.deepEqual([brief(details), held(details)], [[['垫片', 3, 3, ['levelChanged', 'parentChanged']]], [['垫片', '垫片', null, 'code_missing', 1, 1]]])
+      assert.deepEqual(details.rows[0].fields.at(-1), { field: 'bomLevel', before: levels[0], after: levels[1] })
       assert.deepEqual([details.counts.levelChanged, details.counts.positionChanged], [1, 0])
-      assert.deepEqual(held(details), [['焊接组件', '焊接组件', null, 'code_missing', 1, 1], ['J2601-07', '轴', null, 'parent_unclear', 1, 1]])
     }
   })
   await run('one total that is reached in two ways is one quantity, and a small real change is still a change', async () => {
@@ -1209,11 +1263,11 @@ async function main() {
       assert.deepEqual([kindsOf(details), details.reviewItems], [changed.map(code => [code, ['contentChanged']]), []])
     }
   })
-  await run('a paired line that is held for its parent or number still lists its certain changes, and no move', async () => {
+  await run('a line that is held for its number still lists its certain changes, and one that is held for its parent none', async () => {
     const parts = { ...bom, weld: [null, '焊接组件', 'Q235'], again: [null, '焊接组件', 'Q235'], pin: ['J2601-07', '销', '45'], plain: [null, '垫片', 'Q235'] }
     const below = await compareBom('main', parts, [['main', 'weld', 1], ['weld', 'pin', 4]],
       'main', { ...parts, pin: ['J2601-07', '销', '60', 'B'] }, [['main', 'again', 1], ['again', 'pin', 40]])
-    assert.deepEqual([brief(below), held(below)], [[['J2601-07', 4, 40, ['increased', 'versionChanged', 'materialChanged']]],
+    assert.deepEqual([brief(below), held(below)], [[],
       [['焊接组件', '焊接组件', null, 'code_missing', 1, 1], ['J2601-07', '销', null, 'parent_unclear', 1, 1]]])
     const numbered = await compareBom('main', parts, [...frame, ['one', 'plain', 3]],
       'main', { ...parts, plain: ['J2601-08', '垫片', 'Q235'] }, [...frame, ['one', 'plain', 30]])
@@ -1286,6 +1340,23 @@ async function main() {
     const { counts, reviewCount } = detailOf(chain(2, 'new'), chain(1, 'old'))
     assert.deepEqual([counts.added, counts.removed, counts.positionChanged, reviewCount], [2500, 2500, 2500, 0])
     assert.ok(Number(process.hrtime.bigint() - started) < 5e9, 'compared within seconds')
+  })
+  await run('one assembly at very many places is compared without placing all of its parts again for each of them', () => {
+    // The box is issued again at each of its places. Then the main drawing, above very many branches with one box.
+    const boxes = (version, box) => changeBatch(version, [['M', 1, { pathKey: '["m"]' }], ...Array.from({ length: 1000 }, (_, i) => [
+      ['P' + i, 1, { pathKey: JSON.stringify(['m', 'p' + i]) }],
+      ['BOX', 1, { childName: 'Box', childVersion: box, pathKey: JSON.stringify(['m', 'p' + i, box]) }],
+      ...Array.from({ length: 18 }, (_, j) => ['X' + j, 1, { parentVersion: box, pathKey: JSON.stringify(['m', 'p' + i, box, 'x' + j]) }]),
+    ]).flat()])
+    const branches = (version, main) => changeBatch(version, [['M', 1, { childName: 'Main', childVersion: main, pathKey: JSON.stringify([main]) }],
+      ...Array.from({ length: 5000 }, (_, i) => [['p' + i], ['p' + i, 'box'], ['p' + i, 'box', 'x']].map(path =>
+        [path.at(-1), 1, { pathKey: JSON.stringify([main, ...path]) }])).flat()])
+    for (const [before, after, versions, parents] of [[boxes(1, 'v1'), boxes(2, 'v2'), 1000, 18000], [branches(1, 'm1'), branches(2, 'm2'), 1, 0]]) {
+      const started = process.hrtime.bigint()
+      const { counts, reviewCount, rows } = detailOf(after, before)
+      assert.deepEqual([counts.versionChanged, counts.parentChanged, counts.added + counts.removed, reviewCount, rows.length], [versions, parents, 0, 0, Math.min(versions + parents, 100)])
+      assert.ok(Number(process.hrtime.bigint() - started) < 5e9, 'compared within seconds')
+    }
   })
   await run('many lines that share one drawing number are told apart without reading them again for each line', () => {
     // Every part changed its name to the one of the next part. Each batch has a part of its own with each of the names
