@@ -12,6 +12,7 @@
  * objects (org-entry-points-matrix.db.test.ts).
  */
 import type { ActorKey, MultiOrgFixture, ObjectSet, OrgObjects, Reply } from '../../helpers/multi-org-fixture'
+import { rowsOf, type StateQuery } from './state'
 
 export type Leak = 'b' | 'injected' | 'admin' | 'moved' | 'token'
 
@@ -120,43 +121,69 @@ export interface WriteProbe {
   row: string
   /** Extra body; ids come from the set being written to. */
   body?: (objects: OrgObjects) => unknown
+  /** The rows the write reaches: a write that is let through has to show there, and a refused one must not. */
+  state: StateQuery
+  /** Text the write puts there; null for a delete, which has to leave the rows gone or marked deleted. */
+  shows: string | null
 }
 
 const record = (o: OrgObjects): unknown => ({ sheetId: o.ids.sheet, data: { [o.ids.field!]: 'written-by-someone-else' } })
 const renamed = (): unknown => ({ name: 'renamed-by-someone-else' })
+const RENAMED = 'renamed-by-someone-else'
+const ADDED = 'added-by-someone-else'
+const WRITTEN = 'written-by-someone-else'
 
 /**
  * Writes against open rows: a member of B (and the others) really changes A's objects. Each needs a body the route
  * accepts, so they are written out one by one. Destructive ones come last.
  */
 export const OPEN_WRITE_PROBES: readonly WriteProbe[] = [
-  { row: 'POST /api/multitable/records', body: record },
-  { row: 'PATCH /api/multitable/records/:recordId', body: record },
-  { row: 'POST /api/multitable/fields', body: o => ({ sheetId: o.ids.sheet, name: 'added-by-someone-else', type: 'string' }) },
-  { row: 'PATCH /api/multitable/fields/:fieldId', body: renamed },
-  { row: 'POST /api/multitable/views', body: o => ({ sheetId: o.ids.sheet, name: 'added-by-someone-else', type: 'grid' }) },
-  { row: 'PATCH /api/multitable/views/:viewId', body: renamed },
-  { row: 'PATCH /api/multitable/sheets/:sheetId', body: renamed },
-  { row: 'POST /api/multitable/sheets', body: o => ({ baseId: o.ids.base, name: 'added-by-someone-else' }) },
-  { row: 'PATCH /api/multitable/bases/:baseId', body: renamed },
-  { row: 'POST /api/comments', body: o => ({ spreadsheetId: o.ids.sheet, rowId: o.ids.record, content: 'left-by-someone-else' }) },
-  { row: 'POST /api/multitable/sheets/:sheetId/dashboards', body: renamed },
-  { row: 'PATCH /api/multitable/sheets/:sheetId/dashboards/:id', body: renamed },
-  { row: 'PATCH /api/multitable/sheets/:sheetId/charts/:id', body: renamed },
-  { row: 'PATCH /api/multitable/sheets/:sheetId/automations/:ruleId', body: renamed },
-  { row: 'POST /api/approvals', body: o => ({ templateId: o.ids.approvalTemplate, formData: { reason: 'filed-by-someone-else' } }) },
-  { row: 'PATCH /api/approval-templates/:id', body: renamed },
-  { row: 'PUT /api/data-sources/:id', body: renamed },
-  { row: 'PUT /api/spreadsheets/:id', body: renamed },
-  { row: 'DELETE /api/multitable/records/:recordId' },
-  { row: 'DELETE /api/data-sources/:id' },
-  { row: 'DELETE /api/spreadsheets/:id' },
+  { row: 'POST /api/multitable/records', body: record, state: rowsOf('meta_records', 'sheet_id', 'sheet'), shows: WRITTEN },
+  { row: 'PATCH /api/multitable/records/:recordId', body: record, state: rowsOf('meta_records', 'id', 'record'), shows: WRITTEN },
+  {
+    row: 'POST /api/multitable/fields', body: o => ({ sheetId: o.ids.sheet, name: ADDED, type: 'string' }),
+    state: rowsOf('meta_fields', 'sheet_id', 'sheet'), shows: ADDED,
+  },
+  { row: 'PATCH /api/multitable/fields/:fieldId', body: renamed, state: rowsOf('meta_fields', 'id', 'field'), shows: RENAMED },
+  {
+    row: 'POST /api/multitable/views', body: o => ({ sheetId: o.ids.sheet, name: ADDED, type: 'grid' }),
+    state: rowsOf('meta_views', 'sheet_id', 'sheet'), shows: ADDED,
+  },
+  { row: 'PATCH /api/multitable/views/:viewId', body: renamed, state: rowsOf('meta_views', 'id', 'view'), shows: RENAMED },
+  { row: 'PATCH /api/multitable/sheets/:sheetId', body: renamed, state: rowsOf('meta_sheets', 'id', 'sheet'), shows: RENAMED },
+  {
+    row: 'POST /api/multitable/sheets', body: o => ({ baseId: o.ids.base, name: ADDED }),
+    state: rowsOf('meta_sheets', 'base_id', 'base'), shows: ADDED,
+  },
+  { row: 'PATCH /api/multitable/bases/:baseId', body: renamed, state: rowsOf('meta_bases', 'id', 'base'), shows: RENAMED },
+  {
+    row: 'POST /api/comments', body: o => ({ spreadsheetId: o.ids.sheet, rowId: o.ids.record, content: 'left-by-someone-else' }),
+    state: rowsOf('meta_comments', 'spreadsheet_id', 'sheet'), shows: 'left-by-someone-else',
+  },
+  {
+    row: 'POST /api/multitable/sheets/:sheetId/dashboards', body: renamed,
+    state: rowsOf('multitable_dashboards', 'sheet_id', 'sheet'), shows: RENAMED,
+  },
+  {
+    row: 'PATCH /api/multitable/sheets/:sheetId/dashboards/:id', body: renamed,
+    state: rowsOf('multitable_dashboards', 'id', 'dashboard'), shows: RENAMED,
+  },
+  { row: 'PATCH /api/multitable/sheets/:sheetId/charts/:id', body: renamed, state: rowsOf('multitable_charts', 'id', 'chart'), shows: RENAMED },
+  {
+    row: 'PATCH /api/multitable/sheets/:sheetId/automations/:ruleId', body: renamed,
+    state: rowsOf('automation_rules', 'id', 'rule'), shows: RENAMED,
+  },
+  {
+    row: 'POST /api/approvals', body: o => ({ templateId: o.ids.approvalTemplate, formData: { reason: 'filed-by-someone-else' } }),
+    state: rowsOf('approval_instances', 'template_id', 'approvalTemplate'), shows: 'filed-by-someone-else',
+  },
+  { row: 'PATCH /api/approval-templates/:id', body: renamed, state: rowsOf('approval_templates', 'id', 'approvalTemplate'), shows: RENAMED },
+  { row: 'PUT /api/data-sources/:id', body: renamed, state: rowsOf('data_sources', 'id', 'dataSource'), shows: RENAMED },
+  { row: 'PUT /api/spreadsheets/:id', body: renamed, state: rowsOf('spreadsheets', 'id', 'spreadsheet'), shows: RENAMED },
+  { row: 'DELETE /api/multitable/records/:recordId', state: rowsOf('meta_records', 'id', 'record'), shows: null },
+  { row: 'DELETE /api/data-sources/:id', state: rowsOf('data_sources', 'id', 'dataSource'), shows: null },
+  { row: 'DELETE /api/spreadsheets/:id', state: rowsOf('spreadsheets', 'id', 'spreadsheet'), shows: null },
 ]
-
-/** Sealed rows whose route looks at the body before it looks at the object: the body it accepts. */
-export const SEALED_WRITE_BODIES: Readonly<Record<string, (objects: OrgObjects) => unknown>> = {
-  'PATCH /api/approval-template-groups/:id': renamed,
-}
 
 /** A write to one row's URL: the override twin travels as POST with the override header. */
 export function writeRequest(row: { kind: string; method?: string }): { method: string; headers: Record<string, string> } {

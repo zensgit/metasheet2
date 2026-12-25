@@ -8,17 +8,18 @@
  *   platform administrator of another organization, ⑦ someone who moved away. A sealed row lets nobody through; a gap
  *   row lets through exactly who matrix-expectations.ts says, so the leak is seen and not assumed.
  *
- * Every probe is preceded by the same request from the object's owner: a probe that cannot see the object proves
- * nothing and reds. That the manifest names every entry is tests/unit/org-entry-points-closed-world.guard.test.ts.
+ * A read is preceded by the same request from the object's owner: a probe that cannot see the object proves nothing and
+ * reds. A write is judged by the database, not by its status: see entry-points/sealed-writes.ts for what a refusal and
+ * its control have to show. That the manifest names every entry is tests/unit/org-entry-points-closed-world.guard.test.ts.
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { STRICT_SESSION_ORG_EXEMPT_ENDPOINTS, STRICT_SESSION_ORG_EXEMPT_PREFIXES } from '../../src/routes/strict-session-org-middleware'
 import { createMultiOrgFixture, type ActorKey, type MultiOrgFixture, type ObjectSet, type Reply } from '../helpers/multi-org-fixture'
 import { concretePath } from '../org-isolation/entry-points/gate'
-import {
-  ACTOR_TARGET, CROSSINGS, OPEN_WRITE_PROBES, OWNERS, SEALED_WRITE_BODIES, injectOrg, probeUrl, writeRequest, type Leak,
-} from '../org-isolation/entry-points/probes'
+import { ACTOR_TARGET, CROSSINGS, OPEN_WRITE_PROBES, OWNERS, injectOrg, probeUrl, writeRequest, type Leak } from '../org-isolation/entry-points/probes'
 import { httpRows, type EntryRow } from '../org-isolation/entry-points/rows'
+import { SEALED_WRITES } from '../org-isolation/entry-points/sealed-writes'
+import { gone, snapshot } from '../org-isolation/entry-points/state'
 import { OPEN_WRITE_CASES, READ_CASES, SEALED_WRITE_CASES } from '../org-isolation/manifests/matrix-expectations'
 
 // The seal open, as MO-S3 will leave it. The server factory's override reaches the gate and the mode it records on each
@@ -31,6 +32,12 @@ vi.mock('../../src/org/multi-org-mode', async (importOriginal) => {
     isMultiOrgStrict: (env: NodeJS.ProcessEnv = process.env, options: { buildCompleteOverride?: boolean } = {}): boolean =>
       actual.isMultiOrgStrict(env, { buildCompleteOverride: options.buildCompleteOverride ?? true }),
   }
+})
+
+// The provider behind the fixture's directory connections: three members per connection, no network.
+vi.mock('../../src/integrations/dingtalk/client', async (importOriginal) => {
+  const { fakeDingTalkClient } = await import('../org-isolation/entry-points/fake-dingtalk')
+  return { ...await importOriginal<typeof import('../../src/integrations/dingtalk/client')>(), ...fakeDingTalkClient }
 })
 
 const baseUrl = process.env.DATABASE_URL
@@ -212,8 +219,17 @@ suite('MO-S2a entry matrix: two organizations, strict mode', () => {
         const { actor, set } = ACTOR_TARGET[leak]
         if (!probeUrl(row.path!, fx.objects[set])) continue
         asked.push(leak)
+        const before = await snapshot(fx, probe.state, fx.objects[set])
         const reply = await write(actor, row, set, probe.body?.(fx.objects[set]) ?? {})
-        if (ok(reply)) through.push(leak)
+        const after = await snapshot(fx, probe.state, fx.objects[set])
+        if (!ok(reply)) {
+          expect(after, `${leak}: refused (${describeReply(reply)}), yet the rows moved`).toEqual(before)
+          continue
+        }
+        through.push(leak)
+        const says = (rows: readonly string[]): boolean => rows.some(found => found.includes(probe.shows!))
+        const happened = probe.shows === null ? !gone(before) && gone(after) : says(after) && !says(before)
+        expect(happened, `${leak}: answered ${reply.status}, but the object does not show the write`).toBe(true)
       }
       expect([asked.join(' '), through.join(' ')]).toEqual(OPEN_WRITE_CASES[probe.row])
       expect(row.status).toBe('gap')
@@ -228,28 +244,46 @@ suite('MO-S2a entry matrix: two organizations, strict mode', () => {
     })
   })
 
-  describe('writes against sealed rows: refused, while the owner is not', () => {
-    // Twins are asked while the object exists; the route they stand for then deletes it as its own control.
-    const rank = (row: EntryRow): number => (row.kind === 'override' ? 1 : row.method === 'DELETE' ? 2 : 0)
-    const cases = Object.keys(SEALED_WRITE_CASES).map(rowOf).sort((x, y) => rank(x) - rank(y))
+  describe('writes against sealed rows: the organization refuses them, and the owner gets the same request done', () => {
+    // Lowest rank first (a preview before anything is taken in, a delete and a disconnect last); otherwise listed order.
+    const rankOf = (row: EntryRow): number => SEALED_WRITES[row.key]?.rank ?? 0
+    const cases = Object.keys(SEALED_WRITE_CASES).map(rowOf).sort((x, y) => rankOf(x) - rankOf(y))
+
+    it('every expected refusal has its probe, and every probe is expected', () => {
+      expect(Object.keys(SEALED_WRITES).sort()).toEqual(Object.keys(SEALED_WRITE_CASES).sort())
+    })
 
     it.each(cases.map(row => [row.caseId, row] as const))('%s', async (_name, row) => {
-      const body = (set: ObjectSet): unknown => SEALED_WRITE_BODIES[row.key]?.(fx.objects[set]) ?? {}
-      const asked: Leak[] = []
-      for (const leak of ['b', 'admin', 'moved'] as const) {
-        const { actor, set } = ACTOR_TARGET[leak]
-        if (!probeUrl(row.path!, fx.objects[set])) continue
-        asked.push(leak)
-        const reply = await write(actor, row, set, body(set))
-        expect([403, 404], `${leak}: ${describeReply(reply)}`).toContain(reply.status)
+      const probe = SEALED_WRITES[row.key]!
+      const leaks = (['b', 'admin', 'moved'] as const).filter(leak => probeUrl(row.path!, fx.objects[ACTOR_TARGET[leak].set]) !== null)
+      for (const set of new Set<ObjectSet>(['a', ...leaks.map(leak => ACTOR_TARGET[leak].set)])) await probe.prepare?.(fx, set)
+
+      for (const leak of leaks) {
+        const { set } = ACTOR_TARGET[leak]
+        const actor = probe.actors?.[leak] ?? ACTOR_TARGET[leak].actor
+        const body = (await probe.body?.(fx, set)) ?? {}
+        const unseat = await probe.seat?.(fx, actor, set, body)
+        try {
+          const before = await snapshot(fx, probe.state, fx.objects[set])
+          const reply = await write(actor, row, set, body)
+          expect([reply.status, reply.code], `${leak}: ${describeReply(reply)}`).toEqual([404, probe.refusal])
+          expect(await snapshot(fx, probe.state, fx.objects[set]), `${leak}: refused, yet the rows moved`).toEqual(before)
+        } finally {
+          await unseat?.()
+        }
       }
-      expect([asked.join(' '), '']).toEqual(SEALED_WRITE_CASES[row.key])
+      expect([leaks.join(' '), '']).toEqual(SEALED_WRITE_CASES[row.key])
       expect(row.status).toBe('sealed')
-      if (row.kind === 'override') return
-      // The control: the same request from the owner gets past ownership, so the refusals above were about the caller.
-      let owner = await write(OWNERS.a[0]!, row, 'a', body('a'))
-      if ([403, 404].includes(owner.status)) owner = await write(OWNERS.a[1]!, row, 'a', body('a'))
-      expect([403, 404], `owner: ${describeReply(owner)}`).not.toContain(owner.status)
+
+      // The control: the same request from the object's own organization does what it says.
+      const body = (await probe.body?.(fx, 'a')) ?? {}
+      const before = await snapshot(fx, probe.state, fx.objects.a)
+      const owner = await write(probe.owner, row, 'a', body)
+      expect(ok(owner), `owner: ${describeReply(owner)}`).toBe(true)
+      if (probe.answers) expect(owner.text).toContain(probe.answers(fx.objects.a.marker))
+      else expect(await snapshot(fx, probe.state, fx.objects.a), `owner: answered ${owner.status}, but nothing moved`).not.toEqual(before)
+      if (probe.accepted) expect(probe.accepted(owner), `owner: ${describeReply(owner)}`).toBe(true)
+      await probe.restore?.(fx)
     })
   })
 })

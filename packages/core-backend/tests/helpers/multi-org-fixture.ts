@@ -26,6 +26,7 @@ import { Pool } from 'pg'
 import { vi } from 'vitest'
 import { assertSafeScratchDatabaseName, dropScratchDatabase, formatScratchDropOutcome } from './scratch-database'
 import { INVENTORY_ENV } from '../org-isolation/entry-points/collect-runtime'
+import { directoryAppBinding } from '../org-isolation/entry-points/directory-names'
 
 export type OrgKey = 'a' | 'b'
 export type ActorKey = 'aMember' | 'bMember' | 'aAdmin' | 'bAdmin' | 'moved' | 'delegate' | 'suspended' | 'noOrg'
@@ -335,10 +336,19 @@ async function createObjects(call: MultiOrgFixture['call'], db: Pool, set: {
 
   if (!set.directory) return { marker, ids }
   // A directory connection has no endpoint that does not reach the provider: the row is written the way the server
-  // stores one, and the organization's source row follows from the migration's trigger.
+  // stores one, application credentials and a confirmed identity included, and the organization's source row follows
+  // from the migration's trigger.
   const integration = randomUUID()
-  await db.query(`INSERT INTO directory_integrations (id, org_id, provider, name, corp_id, status)
-    VALUES ($1, $2, 'dingtalk', $3, $4, 'active')`, [integration, org, tag('integration'), tag('corp')])
+  const binding = directoryAppBinding(marker)
+  const config = {
+    appKey: binding.appKey, appSecret: tag('secret'), corpName: binding.corpName, appName: binding.appName,
+    identityVerification: {
+      ...binding, source: 'admin_console', appCorpId: binding.corpId, appCorpName: binding.corpName,
+      checkedAt: new Date().toISOString(), checkedBy: set.approver,
+    },
+  }
+  await db.query(`INSERT INTO directory_integrations (id, org_id, provider, name, corp_id, status, config)
+    VALUES ($1, $2, 'dingtalk', $3, $4, 'active', $5::jsonb)`, [integration, org, tag('integration'), binding.corpId, JSON.stringify(config)])
   ids.integration = integration
   return { marker, ids }
 }
