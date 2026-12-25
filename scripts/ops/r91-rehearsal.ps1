@@ -1,6 +1,8 @@
 ﻿# Temporary: install an old release on a disposable Windows runner, upgrade it to R91 and check the result. Synthetic data only.
 param([Parameter(Mandatory=$true)][string]$From, [Parameter(Mandatory=$true)][string]$Commit)
 $ErrorActionPreference = 'Stop'; $case = $From; $repo = (Get-Location).Path
+[Console]::OutputEncoding = New-Object Text.UTF8Encoding($false)
+$rollbackText = '安装日志中的 YiDa rollback ID'
 $root = 'C:\ms89'; $data = 'C:\ms89-data'; $port = 8900; $work = 'C:\kit'
 $envFile = "$root\docker\app.env"; $bin = Join-Path $env:MS_PG17_FIXTURE 'pgsql\bin'
 $keys = 'OWNER_SEND','MULTI_TARGET','SHEET_SOURCE','CONNECTION_TEST','FORM_FIELDS_READ','SAVED_CONNECTIONS','SETUP_DRAFTS' | ForEach-Object { "INTEGRATION_YIDA_${_}_ENABLED" }
@@ -51,30 +53,73 @@ $set = @{ JWT_SECRET = Hex; ENCRYPTION_KEY = Hex; ENCRYPTION_SALT = Hex; POSTGRE
 $lines = Get-Content $envFile | ForEach-Object { $l = $_; foreach ($k in $set.Keys) { if ($l -match "^$k=") { $l = "$k=$($set[$k])" } }; $l }
 [IO.File]::WriteAllText($envFile, (($lines -join "`n") + "`n"), (New-Object Text.UTF8Encoding($false)))
 
-$expect = @{ r89 = 537; r891 = 539 }
-# The two questions the instructions ask are answered here; everything else is run as written.
-function Read-Host([string]$prompt) {
-  if ($prompt -like '*提交号*') { return @{ r89 = 'a933175fdd'; r891 = '786ad0f144' }[$case] }
-  if ($prompt -like '*rollback ID*') { return @(Get-ChildItem "$root\output\yida-backup" -Directory | Sort-Object LastWriteTime)[-1].Name }
-  throw "unexpected question: $prompt"
+$expect = @{ r89 = 537; r891 = 539; 'r891-off' = 539 }
+$want = 'true'
+function Installed { return (Get-Content "$root\BUILD_PROVENANCE.json" -Raw | ConvertFrom-Json).gitCommit }
+function Count { return [int](Sql 'select count(*) from kysely_migration') }
+# An operator types or pastes one line at a time; every line below comes from START-HERE.txt or from what Plan printed.
+function Typed([string]$line) { Write-Host "`nPS> $line"; $global:LASTEXITCODE = 0; Invoke-Expression $line; if ($LASTEXITCODE) { throw "failed with $LASTEXITCODE" } }
+function Refused([string]$why, [string]$line) {
+  $ErrorActionPreference = 'Continue'; $before = "$(Installed) $(Count)"
+  Write-Host "`nPS> $line"; $out = Invoke-Expression "$line 2>&1" | Out-String; $code = $LASTEXITCODE
+  if ($code -eq 0) { throw "was not refused: $why" }
+  if ("$(Installed) $(Count)" -ne $before) { throw "something changed although it was refused: $why" }
+  $said = @($out -split "`r?`n" | Where-Object { $_ -match '。' })
+  if (!$said.Count) { Write-Host $out; throw "refused without a reason: $why" }
+  Write-Host "OK refused, nothing changed ($why): $($said[0])"
 }
 if ($case -ne 'fresh') {
-  Step "install $case with the YiDa switches off"
-  Install 'C:\old' @('-NoYidaPush') | Out-Null
-  if ([int](Sql 'select count(*) from kysely_migration') -ne $expect[$case]) { throw 'unexpected old migration count' }
-  Healthy; Switches 'false'
+  $off = $case -eq 'r891-off'; $was = if ($off) { 'true' } else { 'false' }; if ($off) { $want = 'false' }
+  Step "install the old version, YiDa switches $was"
+  $extra = @(); if (!$off) { $extra = @('-NoYidaPush') }
+  Install 'C:\old' $extra | Out-Null
+  if ((Count) -ne $expect[$case]) { throw 'unexpected old migration count' }
+  Healthy; Switches $was
   Sql "create table rehearsal_rows as select table_name, (xpath('/row/c/text()', query_to_xml('select count(*) as c from public.' || quote_ident(table_name), false, true, '')))[1]::text::bigint as n from information_schema.tables where table_schema='public' and table_type='BASE TABLE'" | Out-Null
-  Step 'START-HERE.txt, as written'
-  Set-Location 'C:\outer'; . "$repo\r91\start-here.ps1"
+
+  Step 'START-HERE.txt, line by line'
+  $cmd = @(Get-Content 'C:\R91\START-HERE.txt' -Encoding UTF8 | Where-Object { $_ -match '^(\(Get-FileHash|cd |powershell\.exe )' })
+  if ($cmd.Count -ne 6) { throw "expected 6 commands in START-HERE.txt, found $($cmd.Count)" }
+  Set-Location 'C:\outer'; Write-Host "PS> $($cmd[0])"; $same = Invoke-Expression $cmd[0]; if ($same -isnot [bool] -or !$same) { throw 'the hash line does not say True' }; Write-Host 'True'
+  Typed $cmd[1]; if ((Get-Location).Path -ne 'C:\R91') { throw 'not in the kit directory' }
+  $planLine = if ($off) { "$($cmd[2]) -NoYidaPush" } else { $cmd[2] }
+  if ($case -eq 'r89') {
+    Refused 'no plan yet' ($cmd[3] -replace '<[^>]*>', '00000000')
+    $p = "$root\BUILD_PROVENANCE.json"; $keep = [IO.File]::ReadAllText($p)
+    [IO.File]::WriteAllText($p, $keep.Replace('a933175fdd', '0123456789')); Refused 'unknown installed version' $planLine
+    [IO.File]::WriteAllText($p, $keep.Replace('a933175fdd', '786ad0f144')); Refused 'the ledger is not the one of the installed version' $planLine
+    [IO.File]::WriteAllText($p, $keep)
+    Refused 'a failed plan leaves nothing to apply' ($cmd[3] -replace '<[^>]*>', '00000000')
+  }
+  Write-Host "`nPS> $planLine"; $shown = Invoke-Expression $planLine | ForEach-Object { Write-Host $_; $_ }; if ($LASTEXITCODE) { throw 'plan failed' }
+  if ("$(Installed) $(Count)" -notmatch " $($expect[$case])$") { throw 'the plan changed the database' }
+  $apply = @($shown | Where-Object { $_ -match '^powershell\.exe .* -Step Apply -Target [0-9a-f]{8}$' })
+  if ($apply.Count -ne 1 -or ($apply[0] -replace '[0-9a-f]{8}$', '') -cne ($cmd[3] -replace '<[^>]*>', '')) { throw 'the command that Plan shows is not the one in START-HERE.txt' }
+  if (!@($shown | Where-Object { $_ -like "*YiDa: seven switches will be set to $want on apply*" }).Count) { throw 'the YiDa choice was not passed on' }
+  if ($case -eq 'r89') {
+    Refused 'another fingerprint' ($apply[0] -replace '[0-9a-f]{8}$', '00000000')
+    Refused 'other parameters at apply' ($apply[0] + ' -NoYidaPush')
+    $p = (Get-Content 'C:\R91\upgrade-state.json' -Raw -Encoding UTF8 | ConvertFrom-Json).plan; $keep = [IO.File]::ReadAllText($p)
+    $cut = $keep | ConvertFrom-Json; $cut.migrations = @($cut.migrations | Select-Object -Skip 1); [IO.File]::WriteAllText($p, ($cut | ConvertTo-Json -Compress)); Refused 'a changed plan file' $apply[0]
+    [IO.File]::WriteAllText($p, $keep)
+  }
+  Typed $apply[0]
+  if ($case -eq 'r89') { Refused 'the same plan twice' $apply[0] }
+  Typed $cmd[4]
+  $id = @(Get-ChildItem "$root\output\yida-backup" -Directory | Sort-Object LastWriteTime)[-1].Name
+  Typed ($cmd[5] -replace '<ID>', $id)
 } else {
   Step 'R89-Windows.zh-CN.md, as written, for a new site'
   New-Item -ItemType Directory -Force 'C:\R89' | Out-Null
   Set-Location 'C:\R91'; . "$repo\r91\guide.ps1"
+  $id = @(Get-ChildItem "$root\output\yida-backup" -Directory | Sort-Object LastWriteTime)[-1].Name
+  $line = [IO.File]::ReadAllText("$repo\r91\guide-rollback.ps1").Replace($rollbackText, $id); if (!$line.Contains($id)) { throw 'the rollback block has changed' }
+  Invoke-Expression $line
 }
 Step 'independent checks'
 $have = [int](Sql 'select count(*) from kysely_migration'); if ($have -ne 560) { throw "unexpected R91 migration count $have" }; Write-Host 'OK 560 migrations'
-Healthy; Switches 'true'
-if ((Get-Content "$root\BUILD_PROVENANCE.json" -Raw | ConvertFrom-Json).gitCommit -ne $Commit) { throw 'installed commit differs' }; Write-Host "OK installed commit $Commit"
+Healthy; Switches $want
+if ((Installed) -ne $Commit) { throw 'installed commit differs' }; Write-Host "OK installed commit $Commit"
 $on = node -e "const a=JSON.parse(require('fs').readFileSync(process.argv[1],'utf8').replace(/^\uFEFF/,'')).find(x=>x.name==='metasheet-backend').pm2_env;console.log(Object.keys(a).filter(k=>/^[A-Z0-9_]+$/.test(k)&&/ENABLED|ENFORCE/.test(k)&&a[k]==='true').sort().join(' '))" "$work\pm2.json"
 Write-Host "switches that are on in the running process: $on"
 $new = @($on -split ' ' | Where-Object { $_ -match '^(STOCK_PREP_ASSISTANT_|STOCK_PREP_SANDBOX_|INTEGRATION_AUTOMATION_|INTEGRATION_CONNECTION_SHARING_|AUTOMATION_STEP_OUTPUTS_|MULTI_ORG_)' })

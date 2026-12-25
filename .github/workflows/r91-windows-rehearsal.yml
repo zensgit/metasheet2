@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        from: [r89, r891, fresh]
+        from: [r89, r891, r891-off, fresh]
     env:
       GH_REPO: ${{ github.repository }}
       BUILD_RUN: '51737824441'
@@ -50,7 +50,8 @@ jobs:
           git fetch -q --depth=1 origin "$COMMIT" "$R88_V15"
           git worktree add -q --detach /c/freeze "$COMMIT"
           (cd /c/freeze && node scripts/ops/r89-windows-yida-build.mjs "$(cygpath -w "$(ls -d /c/app/*)")" 'C:\k\R91-YiDa')
-          cp /c/freeze/scripts/ops/Prepare-Offline.ps1 /c/freeze/docs/deployment/R89-Windows.zh-CN.md $K/
+          cp /c/freeze/scripts/ops/Prepare-Offline.ps1 $K/
+          cp r91/Upgrade-Offline.ps1 r91/R89-Windows.zh-CN.md $K/
           $TAR -xf "$(cygpath -w "$(ls /c/dl/r891/*.zip)")" -C 'C:\k' 'Offline/*'
           (cd $K && sha256sum --quiet -c "$GITHUB_WORKSPACE/r91/files.sha256")
           echo "OK $(wc -l < r91/files.sha256) files are the ones prepared for delivery; files here: $(find $K -type f | wc -l)"

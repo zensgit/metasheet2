@@ -1,136 +1,58 @@
 ﻿MetaSheet R91 Windows 离线安装包 · 宜搭默认打开
 冻结提交 d5f1ef8cac6cf0f40502af0fe1c345611eaf3848
 
-重要：本版在新装和升级时都会打开七项宜搭开关，包括原来关闭的项。打开后可以配置、测试连接和人工推送，安装和启动都不会自动发送。三张正式表单各自第一次真实推送前，须由负责人逐张确认。
+重要：本版在新装和升级时都会打开七项宜搭开关，包括原来关闭的项。打开后可以配置、测试连接和人工推送。每次推送都要由负责人确认，安装和启动不会触发推送。三张正式表单各自第一次真实推送前，须由负责人逐张确认。站点自己在自动化规则里配置的 webhook 和通知与这七项开关无关，服务启动后照原设置运行。
 
 一、先确认原版，备份后停写
 
-本说明用于升级已有的 R89 或 R89.1。请先在隔离副本上完整走一遍，验收通过并获批后，再安排正式站的维护窗口。先停业务写入，确认可恢复同一时间点的数据库、程序目录、配置（含外置 app.env）、上传文件和 PM2 配置。保持原后端在线并直连 PostgreSQL。沿用原服务账户、PM2_HOME、安装目录、实际配置文件及后端端口。副本上只用合成数据，不做真实推送。
+本说明用于升级已有的 R89 或 R89.1。新装请按 R89-Windows.zh-CN.md 操作（同样适用于 R91）。
 
-按上次安装包或安装记录确定原提交，不能只看 R89 字样。
-  a933175fdd、87ab10e6ed    537 → 560，预检应为 23 项
-  786ad0f144、4f4a0d1b8c    539 → 560，预检应为 21 项
-具体名称见 R91-migrations.json，第三节会自动逐项核对。其他版本、来源不明、账本不符或无可靠备份请先停。禁止删改迁移记录或跳过迁移。新装请按 R89-Windows.zh-CN.md 操作（同样适用于 R91）。
+  R89      a933175fdd、87ab10e6ed    迁移 537 → 560，待执行 23 项
+  R89.1    786ad0f144、4f4a0d1b8c    迁移 539 → 560，待执行 21 项
 
-目标机需有 Node.js 20、Corepack、tar.exe、可由 cmd.exe 调用的 PM2 和可迁移的 PostgreSQL。本包附带 pnpm 9.15.9 和应用依赖缓存，不含 Node.js、PM2 或 PostgreSQL 安装程序。请预留解压、依赖和回滚空间。在同一个 Windows PowerShell 5.1 窗口分段执行，任一步报错立即停止。本次请按此说明操作，不要运行 BAT，也不要直接套用其他说明里的默认命令。以下命令按默认打开七项宜搭开关。需要保持关闭时，在预检和执行的参数里都加 -NoYidaPush，迁移计划不保存这个选项。
+升级脚本会从安装目录的 BUILD_PROVENANCE.json 识别原版，并按 R91-migrations.json 逐项核对数据库的迁移记录，不符就停止。其他版本、来源不明或没有可靠备份时，请先停下来。禁止删改迁移记录或跳过迁移。
 
-二、核对文件，准备离线缓存
+请先在隔离副本上完整走一遍，验收通过并获批后，再安排正式站的维护窗口。副本要与外网隔离，避免原有的自动化规则对外发送。副本上只用合成数据，不做真实推送。
 
-将外包和同名 .sha256 放在同一目录，在该目录打开 PowerShell。先核对可信来源的校验值。
+先停业务写入，确认可以恢复同一时间点的数据库、程序目录、配置（含外置 app.env）、上传文件和 PM2 配置。保持原后端在线并直连 PostgreSQL。沿用原服务账户、PM2_HOME、安装目录、实际使用的配置文件和后端端口。
 
-$ErrorActionPreference = 'Stop'
-function Confirm-R91File([string]$file) {
-    $sha = ((Get-Content -LiteralPath ($file + '.sha256') -Raw).Trim() -split '\s+')[0]
-    if ($sha -notmatch '^[0-9a-f]{64}$' -or (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $sha) { throw "校验失败 $file" }
-    Write-Host 'SHA256 OK' $file $sha
-}
-$outer = '.\MetaSheet-R91-Windows-Offline-d5f1ef8cac.zip'
-Confirm-R91File $outer
+目标机需有 Node.js 20、Corepack、tar.exe、可由 cmd.exe 调用的 PM2 和可迁移的 PostgreSQL。本包附带 pnpm 9.15.9 和应用依赖缓存，不含 Node.js、PM2 或 PostgreSQL 安装程序。请预留解压、依赖和回滚空间。
 
-只解压外包到全新短目录，例如 C:\R91。确认下方工作目录直接包含 START-HERE.txt。请勿解压内层应用 ZIP 或覆盖安装目录。请先替换示例中的 C:\ms89、docker\app.env 和 8900，外置配置请使用原服务实际配置文件的完整路径。套件和站点目录不能相互包含。
+二、核对文件并解压
 
-Set-Location -LiteralPath 'C:\R91'
-$root = (Resolve-Path -LiteralPath 'C:\ms89').ProviderPath
-$envFile = (Resolve-Path -LiteralPath (Join-Path $root 'docker\app.env')).ProviderPath
-$port = 8900
-$from = (Read-Host '输入原版 10 位提交号').Trim()
-if ($from -notin @('a933175fdd','87ab10e6ed','786ad0f144','4f4a0d1b8c')) { throw '请核实原版' }
-$stem = 'metasheet-multitable-onprem-v2.5.0-r91-20261225-d5f1ef8cac'
-$zip = (Resolve-Path -LiteralPath ($stem + '.zip')).ProviderPath
-$boot = (Resolve-Path -LiteralPath ($stem + '-deploy-bootstrap.ps1')).ProviderPath
-Confirm-R91File $zip
-Confirm-R91File $boot
-Confirm-R91File .\R91-migrations.json
-$env:COREPACK_HOME = Join-Path $PWD.Path 'Offline\corepack-cache'
-$env:COREPACK_ENABLE_AUTO_PIN = '0'
-$env:COREPACK_ENABLE_NETWORK = '0'
-$env:npm_config_offline = 'true'
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Prepare-Offline.ps1 -RootDir $root
-if ($LASTEXITCODE) { throw '缓存准备失败' }
+将外包和同名 .sha256 放在同一目录，先与发布页上的校验值核对，再在该目录打开 Windows PowerShell 5.1，执行下面一行。显示 True 才能继续。
 
-三、生成并核对计划
+(Get-FileHash .\MetaSheet-R91-Windows-Offline-d5f1ef8cac.zip).Hash -eq (Get-Content .\MetaSheet-R91-Windows-Offline-d5f1ef8cac.zip.sha256).Split(' ')[0]
 
-下面整段复制执行。会用套件内 R91-migrations.json 的 560 个名称核对目标账本和原账本。计划文件只留本机。
+只解压外包到全新的短目录，例如 C:\R91，确认里面直接有 START-HERE.txt。不要解压内层应用 ZIP，不要覆盖安装目录。解压目录和站点目录不能相互包含。
 
-function Confirm-R91Plan([string]$file,[string]$source) {
-    $js = @'
-const fs = require("node:fs"), crypto = require("node:crypto"), assert = require("node:assert/strict");
-const read = file => JSON.parse(fs.readFileSync(file,"utf8").replace(/^\uFEFF/,""));
-const p = read(process.argv[2]), source = process.argv[3], m = read("R91-migrations.json");
-assert.equal(m.gitCommit,"d5f1ef8cac6cf0f40502af0fe1c345611eaf3848");
-const all = m.freshMigrations;
-assert.equal(m.freshCount,560); assert.equal(all.length,560); assert.equal(new Set(all).size,560);
-const pending = source === "recheck" ? [] : m.pendingFrom[source];
-assert.ok(Array.isArray(pending) && pending.every(n => all.includes(n)));
-assert.equal(p.version,1); assert.equal(p.direction,"up"); assert.match(p.target,/^[0-9a-f]{64}$/);
-assert.deepEqual(p.migrations.slice().sort(),pending.slice().sort());
-const hash = names => crypto.createHash("sha256").update(JSON.stringify([p.target,names.slice().sort()])).digest("hex");
-assert.equal(p.before,hash(all.filter(n => !pending.includes(n)))); assert.equal(p.after,hash(all));
-console.log("Ledger OK:",all.length-pending.length,"->",all.length,"Pending:",pending.length);
-'@
-    $js | node - $file $source
-    if ($LASTEXITCODE) { throw '目标版本、迁移清单或账本不符，停止' }
-}
-$plan = Join-Path $PWD.Path ('plan-' + [Guid]::NewGuid().ToString('N') + '.json')
-$deployArgs = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$boot,'-RootDir',$root,'-PackageArchive',$zip,'-EnvFile',$envFile,'-BackendPort',"$port",'-MigrationPlan',$plan)
-powershell.exe @deployArgs -PlanMigrations
-if ($LASTEXITCODE) { throw '预检失败' }
-Confirm-R91Plan $plan $from
-$preview = Get-Content -LiteralPath $plan -Raw -Encoding UTF8 | ConvertFrom-Json
-$preview | Format-List target,direction,before,after,migrations
+三、预检
 
-四、人工核对，再执行
+下面两行逐行执行。请先把 C:\R91、C:\ms89、app.env 的路径和 8900 换成实际值，路径里有空格时加英文双引号。需要让七项宜搭开关保持关闭时，在第二行末尾加 -NoYidaPush，后面两步会沿用。
 
-确认控制台出现 “YiDa: seven switches will be set to true on apply”，目标数据库指纹、原配置、端口、备份和待迁移项均正确，再单独执行下段。换窗口或改参数须从第二节重来并生成新计划。执行期间不要切断电源、关闭终端或操作其他安装程序。
+cd C:\R91
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Upgrade-Offline.ps1 -Step Plan -RootDir C:\ms89 -EnvFile C:\ms89\docker\app.env -BackendPort 8900
 
-if (!$preview.target) { throw '预检缺失' }
-Confirm-R91File $zip
-Confirm-R91File $boot
-Confirm-R91File .\R91-migrations.json
-Confirm-R91Plan $plan $from
-if ((Get-Content -LiteralPath $plan -Raw -Encoding UTF8 | ConvertFrom-Json).target -ne $preview.target) { throw '计划目标发生变化，请重新预检' }
-powershell.exe @deployArgs
-if ($LASTEXITCODE) { throw '升级失败，停写并保留现场' }
+预检会准备离线依赖缓存并生成迁移计划，不升级程序，也不改数据库。看到“预检通过”后，逐项核对显示的安装目录、配置文件、端口、版本、迁移数量、数据库指纹和宜搭选择。出现红色报错时请停止。
 
-确认依赖、迁移、PM2 与健康检查均成功。如出现 YiDa rollback ID，留在测试机本地。
+四、执行升级
 
-五、只读核验
+核对无误、备份可以恢复、业务写入已暂停后，把预检最后显示的命令整行复制执行。它的形式如下，末尾 8 位指纹以预检显示的为准：
 
-foreach ($path in @('/health','/api/plugins')) {
-    $r = Invoke-WebRequest -UseBasicParsing -Uri ("http://127.0.0.1:$port" + $path) -TimeoutSec 20
-    if ($r.StatusCode -ne 200) { throw "服务异常 $path" }
-    Write-Host $path $r.StatusCode
-}
-$tool = (Resolve-Path -LiteralPath '.\R91-YiDa\metasheet-r88-test-package.mjs').ProviderPath
-node $tool verify
-if ($LASTEXITCODE) { throw '配套文件校验失败' }
-$raw = node $tool check $root $port --env-file $envFile
-if ($LASTEXITCODE) { throw '运行开关检查失败' }
-$status = ($raw -join [Environment]::NewLine) | ConvertFrom-Json
-if ($status.pm2.online -ne $true -or !$status.packagedIndex -or $status.currentIndex -ne $status.packagedIndex -or $status.frozenCommit -ne 'd5f1ef8cac6cf0f40502af0fe1c345611eaf3848') { throw '请核对 PM2 与实际发布的前端版本' }
-$y = $status.yidaPush
-if ($y.appEnv -ne $envFile -or @($y.flags).Count -ne 7 -or $null -eq $y.willSet -or @($y.willSet).Count -ne 0) { throw '配置或待修改项异常' }
-foreach ($key in $y.flags) {
-    if ($y.runningNow.$key -cne 'true') { throw "开关未确认打开 $key" }
-}
-Write-Host '宜搭七项已打开，没有待修改项'
-$again = Join-Path $PWD.Path ('recheck-' + [Guid]::NewGuid().ToString('N') + '.json')
-$againArgs = @($deployArgs | ForEach-Object { if ($_ -eq $plan) { $again } else { $_ } })
-powershell.exe @againArgs -PlanMigrations
-if ($LASTEXITCODE) { throw '复检失败' }
-Confirm-R91Plan $again 'recheck'
-$after = Get-Content -LiteralPath $again -Raw -Encoding UTF8 | ConvertFrom-Json
-if ($after.target -ne $preview.target -or $after.before -ne $preview.after) { throw '复检数据库或账本不一致' }
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Upgrade-Offline.ps1 -Step Apply -Target <8位指纹>
 
-配套工具采用历史文件名。migrationsNotRunByInstaller 和清单中的 upgradeCount 是相对 R88 v15 的参考，不能用来判断本次待执行项数。复检须为同库 560 → 560、待迁移 0。无需执行配套工具 install。浏览器强制刷新后，按 ACCEPTANCE.txt 逐项验收。
+执行期间不要切断电源、关闭窗口或运行其他安装程序。每份预检只能执行一次。日志里如出现 YiDa rollback ID，请记录并留在本机，回退开关时要用。
+
+五、核验
+
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Upgrade-Offline.ps1 -Step Verify
+
+脚本只读核对服务状态、页面版本、七项宜搭开关和迁移记录，最后显示“核验通过”。输出里的 migrationsNotRunByInstaller 和 upgradeCount 是相对 R88 v15 的参考，不能用来判断本次的待执行项数。无需执行配套工具的 install。浏览器强制刷新后，按 ACCEPTANCE.txt 逐项验收。
 
 六、异常和回退
 
-出现 PACKAGE_MIGRATION_BACKEND_UNVERIFIED 时，保持停写，核对原 PM2 实例、直连数据库和 Get-NetTCPConnection、pg_stat_activity 的核对权限。若出现 PACKAGE_MIGRATION_RECOVERY_REQUIRED、PACKAGE_YIDA_RECOVERY_REQUIRED 或升级中途失败，保留计划、output\logs 和备份，先核实迁移账本与实例状态。不要盲目重跑、手动删表或覆盖旧版程序。整站恢复要按预先验证的恢复方案使用同一时间点的数据库、程序、文件、配置和 PM2 备份。
+出现 PACKAGE_MIGRATION_BACKEND_UNVERIFIED 时，保持停写，核对原 PM2 实例、直连数据库，以及 Get-NetTCPConnection 和 pg_stat_activity 的查看权限。出现 PACKAGE_MIGRATION_RECOVERY_REQUIRED、PACKAGE_YIDA_RECOVERY_REQUIRED 或升级中途失败时，保留计划、output\logs 和备份，先核实迁移记录与实例状态。不要重复执行、手动删表或覆盖旧版程序。整站恢复要按预先验证的方案，使用同一时间点的数据库、程序、文件、配置和 PM2 备份。
 
-以下仅预演全量安装的宜搭开关回退。需有本次日志给出的 ID，原实例仍在线且绑定原配置。实际回退会恢复安装前的开关值，不会还原程序或数据库。获批后才去掉 -DryRun。
+下面一行只预演宜搭开关的回退。需要升级日志给出的 ID，并且原实例仍在线、使用原配置。实际回退会恢复安装前的开关值，不会还原程序或数据库。获批后才去掉 -DryRun。
 
-$id = Read-Host '本次全量安装的 YiDa rollback ID'
-$start = Join-Path $root 'scripts\ops\attendance-onprem-start-pm2.ps1'
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File $start -RootDir $root -EnvFile $envFile -RollbackYidaPush $id -DryRun
-if ($LASTEXITCODE) { throw '开关回退预演失败' }
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\ms89\scripts\ops\attendance-onprem-start-pm2.ps1 -RootDir C:\ms89 -EnvFile C:\ms89\docker\app.env -RollbackYidaPush <ID> -DryRun
