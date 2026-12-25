@@ -434,7 +434,7 @@ describeIfDatabase.sequential('iPaaS chain: shared connection, rule, preview, sc
     ['conditions', 'skipped(action_disabled)', 'action_disabled', 'STEP_CONDITIONS_DISABLED'],
     ['branches', 'skipped(action_disabled)', 'action_disabled', 'BRANCH_STEPS_DISABLED'],
     ['sharing', 'skipped(system_unavailable)', 'system_unavailable', 'CALL_CONNECTION_OPERATION_UNAVAILABLE'],
-    ['projectSheets', 'skipped(rule_sheet_unregistered)', 'rule_sheet_unregistered', 'VALIDATION_ERROR'],
+    ['projectSheets', 'skipped(rule_sheet_unregistered)', 'rule_sheet_unregistered', 'CALL_CONNECTION_SHEET_NOT_PROJECT'],
   ] as const)('switch %s off: refused, and nothing is read', async (name, verdict, previewed, saveCode) => {
     const before = selects.mock.calls.length
     process.env[SWITCHES[name]] = 'false'

@@ -41,7 +41,6 @@ export const ROW_INPUT_MAX_COLUMNS = 16
 const ROW_TEMPLATE = /\{\{\s*row\s*\./
 const ROW_REFERENCE = /^\{\{row\.([A-Za-z_][A-Za-z0-9_]{0,63})\}\}$/
 const STEP_TEMPLATE = /\{\{\s*steps\s*\./
-const BARE_STEP_PATH = /^\s*steps\.\w+\./
 const SUSPENDING_TYPES: ReadonlySet<string> = new Set(CALL_CONNECTION_SUSPENDING_TYPES)
 const COLUMN_SHAPE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
 const ACTION_TYPE_SHAPE = /^[A-Za-z][A-Za-z0-9_]{0,63}$/
@@ -439,7 +438,7 @@ function withoutStepConditions(step: { type: string; config?: unknown }, found: 
 }
 
 export function usesStepOutput(value: unknown): boolean {
-  return holdsText(value, (text) => STEP_TEMPLATE.test(text) || BARE_STEP_PATH.test(text))
+  return holdsText(value, (text) => STEP_TEMPLATE.test(text) || stepConditionField(text.trim()) !== null)
 }
 
 function holdsText(value: unknown, matches: (text: string) => boolean): boolean {
