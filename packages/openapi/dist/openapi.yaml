@@ -17031,6 +17031,7 @@ components:
                 - specChanged
                 - unitChanged
                 - positionChanged
+                - levelChanged
                 - parentChanged
                 - versionChanged
                 - materialChanged
@@ -17058,6 +17059,9 @@ components:
                   type: integer
                   minimum: 0
                 positionChanged:
+                  type: integer
+                  minimum: 0
+                levelChanged:
                   type: integer
                   minimum: 0
                 parentChanged:
@@ -17164,10 +17168,14 @@ components:
                     description: >-
                       positionChanged means that the line is below another
                       parent line than before. Lines that stay below a moved
-                      parent are not listed for it. contentChanged means that
-                      the PLM source content or the declared relationship
-                      setting of the line differs. The response does not say
-                      which.
+                      parent are not listed for it. levelChanged means that the
+                      line is at another BOM level, while it is unclear whether
+                      its parent is the same. With positionChanged the level is
+                      one of its fields. contentChanged means that the PLM
+                      source content or the declared relationship setting of the
+                      line differs, also when the line moved. The response does
+                      not say which. Two quantities that differ only by binary
+                      rounding are one quantity, so they are no change.
                     items:
                       type: string
                       enum:
@@ -17178,6 +17186,7 @@ components:
                         - specChanged
                         - unitChanged
                         - positionChanged
+                        - levelChanged
                         - parentChanged
                         - versionChanged
                         - materialChanged

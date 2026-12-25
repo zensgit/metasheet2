@@ -165,6 +165,22 @@ function allDetails(after, before) {
   return { ...details, rows: pages.flatMap(page => page.rows), reviewItems: pages.flatMap(page => page.reviewItems) }
 }
 
+// What a comparison says, apart from which line and name stand for a pair. `turned` reads it from the other side.
+function toldFacts({ rows, reviewItems }, turned = false) {
+  const opposite = { added: 'removed', removed: 'added', increased: 'decreased', decreased: 'increased' }
+  const sides = (before, after) => turned ? [after, before] : [before, after]
+  const held = new Map()
+  for (const { reason, beforeLines, afterLines } of reviewItems) {
+    const [left, right] = sides(beforeLines, afterLines)
+    const [was, is] = held.get(reason) ?? [0, 0]
+    held.set(reason, [was + left, is + right])
+  }
+  return JSON.stringify([rows.map(row => JSON.stringify([
+    row.changes.map(kind => turned ? opposite[kind] ?? kind : kind).sort(), sides(row.beforeQuantity, row.afterQuantity),
+    sides(row.beforeSpecification, row.afterSpecification), row.fields.map(({ field, before, after }) => [field, sides(before, after)]),
+  ])).sort(), [...held].sort()])
+}
+
 // Parts that a review item cannot tell apart, because they share a number and share a name and specification.
 function partFamilies(lines) {
   const parts = new Map(lines.map(({ part }) => [part, { parts: new Set([part]), codes: new Set(), names: new Set() }]))
@@ -196,6 +212,8 @@ async function checkCompareCase(seed) {
 
   const reversed = ({ batch }) => ({ ...batch, lines: new Map([...batch.lines].reverse()) })
   try { assert.deepEqual(allDetails(reversed(after), reversed(before)), details) } catch { problem('order', '') }
+  const back = allDetails({ ...before.batch, snapshotVersion: 2 }, { ...after.batch, snapshotVersion: 1 })
+  if (toldFacts(back, true) !== toldFacts(details)) problem('direction', '')
 
   const rows = new Map(details.rows.map(row => [row.snapshotLineId, row]))
   if (rows.size !== details.rows.length) problem('row twice', '')
@@ -250,8 +268,14 @@ async function checkCompareCase(seed) {
       const certain = only.every(entries => entries.length === 1) ? only[0][0] : null
       if (certain) {
         const [expected, shown] = [expectedChanges(certain, now), new Set(row?.changes)]
+        // A certain change of level is shown by the line, or by the line above it that brought it there.
+        if (certain.line.bomLevel !== now.line.bomLevel) {
+          let shows = now
+          while (shows && !has(shows, 'added') && !rowOf(shows)?.fields.some(({ field }) => field === 'bomLevel')) shows = after.places.get(shows.above)
+          if (!shows) problem('hidden level', subject)
+        } else if (has(now, 'levelChanged')) problem('false level', subject)
         // Where it is, and how it is mounted there, may be unclear.
-        for (const kind of ['positionChanged', 'parentChanged', 'contentChanged']) for (const kinds of [expected, shown]) kinds.delete(kind)
+        for (const kind of ['positionChanged', 'levelChanged', 'parentChanged', 'contentChanged']) for (const kinds of [expected, shown]) kinds.delete(kind)
         if (!same(expected, shown)) problem(`certain change ${[...expected]} is listed as ${[...shown]}`, subject)
       }
       if (then) {

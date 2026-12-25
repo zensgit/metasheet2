@@ -42,7 +42,7 @@ export interface StockPreparationProjectBatchPage {
 
 export const STOCK_PREPARATION_BATCH_CHANGE_KINDS = ['added', 'removed', 'increased', 'decreased', 'specChanged'] as const
 export const STOCK_PREPARATION_BATCH_DETAIL_KINDS = [...STOCK_PREPARATION_BATCH_CHANGE_KINDS,
-  'unitChanged', 'positionChanged', 'parentChanged', 'versionChanged', 'materialChanged', 'nameChanged',
+  'unitChanged', 'positionChanged', 'levelChanged', 'parentChanged', 'versionChanged', 'materialChanged', 'nameChanged',
   'perLevelChanged', 'statusChanged', 'contentChanged'] as const
 export type StockPreparationBatchChangeKind = typeof STOCK_PREPARATION_BATCH_DETAIL_KINDS[number]
 

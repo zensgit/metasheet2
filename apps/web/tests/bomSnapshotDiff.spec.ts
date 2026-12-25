@@ -301,7 +301,7 @@ describe('snapshot GET response binding', () => {
       beforeQuantity: 6, afterQuantity: 5, beforeSpecification: 'M1', afterSpecification: 'M1', changes: ['unitChanged', 'versionChanged'],
       fields: [{ field: 'sourceVersion', before: 'A', after: 'B' }] }
     const none = { added: 0, removed: 0, increased: 0, decreased: 0, specChanged: 0 }
-    const counts = { ...none, unitChanged: 1, positionChanged: 0, parentChanged: 0, versionChanged: 101, materialChanged: 0,
+    const counts = { ...none, unitChanged: 1, positionChanged: 0, levelChanged: 0, parentChanged: 0, versionChanged: 101, materialChanged: 0,
       nameChanged: 0, perLevelChanged: 0, statusChanged: 0, contentChanged: 0 }
     const item = { componentCode: 'SYN-B', componentName: null, specification: 'M8', reason: 'position_ambiguous', beforeLines: 2, afterLines: 1 }
     const details = { counts, reviewCount: 101, notCompared: { material: 2 }, rows: [row], reviewItems: [item],

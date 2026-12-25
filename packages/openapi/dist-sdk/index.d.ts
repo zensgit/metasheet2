@@ -29307,6 +29307,7 @@ export interface components {
                     specChanged: number;
                     unitChanged: number;
                     positionChanged: number;
+                    levelChanged: number;
                     parentChanged: number;
                     versionChanged: number;
                     materialChanged: number;
@@ -29337,8 +29338,8 @@ export interface components {
                     afterQuantity: number | null;
                     beforeSpecification: string | null;
                     afterSpecification: string | null;
-                    /** @description positionChanged means that the line is below another parent line than before. Lines that stay below a moved parent are not listed for it. contentChanged means that the PLM source content or the declared relationship setting of the line differs. The response does not say which. */
-                    changes: ("added" | "removed" | "increased" | "decreased" | "specChanged" | "unitChanged" | "positionChanged" | "parentChanged" | "versionChanged" | "materialChanged" | "nameChanged" | "perLevelChanged" | "statusChanged" | "contentChanged")[];
+                    /** @description positionChanged means that the line is below another parent line than before. Lines that stay below a moved parent are not listed for it. levelChanged means that the line is at another BOM level, while it is unclear whether its parent is the same. With positionChanged the level is one of its fields. contentChanged means that the PLM source content or the declared relationship setting of the line differs, also when the line moved. The response does not say which. Two quantities that differ only by binary rounding are one quantity, so they are no change. */
+                    changes: ("added" | "removed" | "increased" | "decreased" | "specChanged" | "unitChanged" | "positionChanged" | "levelChanged" | "parentChanged" | "versionChanged" | "materialChanged" | "nameChanged" | "perLevelChanged" | "statusChanged" | "contentChanged")[];
                     /** @description Changed fields with their archived values. For an added or removed line, the identifying fields of its one side. */
                     fields: {
                         /** @enum {string} */

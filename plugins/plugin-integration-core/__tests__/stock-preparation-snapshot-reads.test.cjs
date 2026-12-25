@@ -639,6 +639,101 @@ async function main() {
       ['GB-5782', null, 30, ['added']]]))
     assert.deepEqual(replaced.reviewItems, [])
   })
+  await run('two versions of one part that swap places are two moves, and a version replaced at one place is a version change', async () => {
+    const parts = { ...bom, three: ['J2601-08', '侧板', 'Q235'], next: ['J2601-00', '总图', 'Q235', 'V3'], two2: ['J2601-02', '底座', 'Q345', 'B'],
+      v1: ['J2601-09', '垫块 50x50', 'Q235', 'V1'], v2: ['J2601-09', '垫块 50x50', 'Q235', 'V2'] }
+    const all = (root = 'main', two = 'two') => [[root, 'one', 1], [root, two, 1], [root, 'three', 1]]
+    // Both directions, as rows of the part itself.
+    const compared = async (before, after, root = 'main') => {
+      const answers = [await compareBom('main', parts, before, root, parts, after), await compareBom(root, parts, after, 'main', parts, before)]
+      return answers.map(details => [brief(details).filter(([code]) => code === 'J2601-09').sort((a, b) => (a[1] ?? a[2]) - (b[1] ?? b[2])), held(details)])
+    }
+    const moved = quantity => ['J2601-09', quantity, quantity, ['positionChanged']]
+    const reissued = quantity => ['J2601-09', quantity, quantity, ['versionChanged']]
+    assert.deepEqual(await compared([...all(), ['one', 'v1', 1], ['two', 'v2', 8]], [...all(), ['one', 'v2', 8], ['two', 'v1', 1]]),
+      [[[moved(1), moved(8)], []], [[moved(1), moved(8)], []]])
+    // The old version stays elsewhere, below an assembly that is issued again as well, or moves there.
+    assert.deepEqual(await compared([...all(), ['one', 'v1', 1], ['two', 'v1', 2]], [...all(), ['one', 'v2', 1], ['two', 'v1', 2]]),
+      [[[reissued(1)], []], [[reissued(1)], []]])
+    assert.deepEqual(await compared([...all(), ['one', 'v1', 1], ['two', 'v1', 2]],
+      [...all('next', 'two2'), ['one', 'v2', 1], ['two2', 'v1', 2]], 'next'),
+    [[[reissued(1), ['J2601-09', 2, 2, ['parentChanged']]], []], [[reissued(1), ['J2601-09', 2, 2, ['parentChanged']]], []]])
+    assert.deepEqual(await compared([...all(), ['one', 'v1', 1], ['two', 'v1', 2]], [...all(), ['one', 'v2', 1], ['three', 'v1', 2]]),
+      [[[reissued(1), moved(2)], []], [[reissued(1), moved(2)], []]])
+    // A part that is still there moved. What took its place is new.
+    assert.deepEqual(await compared([...all(), ['one', 'v1', 1]], [...all(), ['one', 'v2', 8], ['three', 'v1', 1]]),
+      [[[moved(1), ['J2601-09', null, 8, ['added']]], []], [[moved(1), ['J2601-09', 8, null, ['removed']]], []]])
+    // With one of the places used twice nobody can tell which line went where.
+    assert.deepEqual(await compared([...all(), ['three', 'one', 1], ['one', 'v1', 1], ['two', 'v2', 8]],
+      [...all(), ['three', 'one', 1], ['one', 'v2', 8], ['two', 'v1', 1]]),
+    Array(2).fill([[], [['J2601-09', '垫块', '50x50', 'position_ambiguous', 3, 3]]]))
+  })
+  await run('every spread of three versions over three assemblies is told by what each version did, in both directions', () => {
+    const amounts = [1, 8, 3]
+    const none = amounts.length
+    const worlds = Array.from({ length: 64 }, (_, i) => [i & 3, (i >> 2) & 3, i >> 4])
+    // Line ids run the other way in every second batch, so that no answer can depend on the order of the lines.
+    const received = (version, world, turned) => {
+      const lines = [['main', 1, { pathKey: '["m"]' }], ...world.map((_, place) => ['P' + place, 1, { pathKey: JSON.stringify(['m', 'p' + place]) }]),
+        ...world.map((part, place) => part === none ? null : ['A', amounts[part], { designQty: amounts[part], childName: 'Bolt', childVersion: 'V' + part,
+          parentDrawingNo: 'P' + place, pathKey: JSON.stringify(['m', 'p' + place, 'v' + part]) }]).filter(Boolean)]
+      return changeBatch(version, turned ? lines.reverse() : lines)
+    }
+    const facts = ({ rows, reviewItems }, turned) => JSON.stringify([
+      rows.map(row => {
+        const [added, removed] = turned ? ['removed', 'added'] : ['added', 'removed']
+        const [more, fewer] = turned ? ['decreased', 'increased'] : ['increased', 'decreased']
+        const kinds = row.changes.map(kind => ({ [added]: '+', [removed]: '-', [more]: '>', [fewer]: '<' }[kind] ?? kind)).sort()
+        const sides = values => turned ? values.reverse() : values
+        return JSON.stringify([kinds, sides([row.beforeQuantity, row.afterQuantity]), row.fields.map(({ field, before, after }) => [field, sides([before, after])])])
+      }).sort(),
+      reviewItems.map(item => turned ? [item.afterLines, item.beforeLines] : [item.beforeLines, item.afterLines]),
+    ])
+    const placesOf = (world, part) => world.flatMap((own, place) => own === part ? [place] : [])
+    for (const was of worlds) {
+      for (const is of worlds) {
+        const subject = `${was} to ${is}`
+        const details = detailOf(received(2, is, false), received(1, was, false))
+        assert.equal(facts(detailOf(received(2, is, true), received(1, was, true))), facts(details), 'order of ' + subject)
+        assert.equal(facts(detailOf(received(2, was, false), received(1, is, false)), true), facts(details), 'direction of ' + subject)
+        const linesHeld = side => details.reviewItems.reduce((sum, item) => sum + item[side], 0)
+        const filled = world => world.filter(part => part !== none).length
+        const lost = details.counts.removed + linesHeld('beforeLines')
+        assert.equal(filled(was) - lost, filled(is) - details.counts.added - linesHeld('afterLines'), 'every line once in ' + subject)
+        const at = (place, kind, side) => details.rows.find(({ changes, fields }) => changes.includes(kind)
+          && (changes.includes('positionChanged') ? fields.find(({ field }) => field === 'parentCode')[side] === 'P' + place
+            : fields.every(({ field }) => field !== 'parentCode')))
+        for (const [part, amount] of amounts.entries()) {
+          const [from, to] = [placesOf(was, part), placesOf(is, part)]
+          if (from.length !== 1 || to.length !== 1 || from[0] === to[0]) continue
+          // The only line of a part that is at another place moved, with its own quantity and version.
+          const row = at(to[0], 'positionChanged', 'after')
+          assert.deepEqual([row?.changes, row?.beforeQuantity, row?.afterQuantity, row?.fields[0].before],
+            [['positionChanged'], amount, amount, 'P' + from[0]], `the move of V${part} in ${subject}`)
+        }
+        // One place got another version, and nothing else changed.
+        const changed = was.flatMap((part, place) => part === is[place] ? [] : [place])
+        if (changed.length === 1 && was[changed[0]] !== none && is[changed[0]] !== none) {
+          assert.deepEqual([details.rows.length, details.rows[0].changes.includes('versionChanged'), details.reviewCount], [1, true, 0], subject)
+        }
+      }
+    }
+  })
+  await run('two assemblies with nothing but one drawing number are never one assembly with another quantity', async () => {
+    const parts = { ...bom, old: ['J2601-05', null, null], new: ['J2601-05', null, null], hard: ['J2601-05', null, 'Q345', 'B'], mild: ['J2601-05', null, 'Q235'],
+      arm: ['J2601-06', '臂', 'Q235'], pin: ['J2601-07', '销', '45'] }
+    for (const [was, is] of [['old', 'new'], ['new', 'old']]) {
+      const details = await compareBom('main', parts, [['main', was, 4], [was, 'm8', 1]], 'main', parts, [['main', is, 8], [is, 'pin', 1]])
+      assert.deepEqual([new Set(brief(details)), held(details)], [new Set([['GB-5782', 4, null, ['removed']], ['J2601-07', null, 8, ['added']]]),
+        [['J2601-05', null, null, 'part_unclear', 1, 1]]])
+    }
+    const other = await compareBom('main', parts, [['main', 'mild', 4], ['mild', 'm8', 1]], 'main', parts, [['main', 'hard', 8], ['hard', 'pin', 1]])
+    assert.deepEqual([other.counts.increased, other.counts.removed, other.counts.added], [0, 2, 2])
+    // A new version that keeps a sub-assembly shows that it is the same one.
+    const kept = own => [['main', own, 1], [own, 'arm', 1], ['arm', 'pin', 2]]
+    assert.deepEqual(brief(await compareBom('main', parts, kept('mild'), 'main', parts, kept('hard'))),
+      [['J2601-05', 1, 1, ['versionChanged', 'materialChanged']], ['J2601-06', 1, 1, ['parentChanged']]])
+  })
   await run('parts below an assembly that is issued again never moved, even when its old issue is still used elsewhere', async () => {
     const parts = { ...bom, old: ['J2601-05', '箱体', 'Q235', 'A'], new: ['J2601-05', '箱体', 'Q345', 'B'] }
     const below = [['old', 'm8', 4], ['new', 'm8', 4]]
@@ -666,6 +761,50 @@ async function main() {
       ['J2601-01', 1, 1, ['parentChanged']], ['GB-5782', 4, 4, ['parentChanged']], ['GB-5782', 6, 6, ['parentChanged']]]))
     assert.deepEqual(await compared('main2', 'box', 'arm'), new Set([['J2601-00', 1, 1, ['specChanged', 'versionChanged']],
       ['J2601-05', 1, 1, ['parentChanged']], ['J2601-06', 1, 1, ['parentChanged']]]))
+  })
+  await run('a sub-assembly shows that an assembly was issued again only when it is one in both batches', async () => {
+    const parts = { ...bom, left: ['J2601-05', '箱体 左', 'Q235', 'A'], right: ['J2601-05', '箱体 右', 'Q235', 'B'], core: ['J2601-06', '芯', 'Q235'], pin: ['J2601-07', '销', '45'] }
+    const [before, after] = [[['main', 'left', 4], ['left', 'core', 1]], [['main', 'right', 8], ['right', 'core', 1], ['core', 'pin', 1]]]
+    for (const [from, to, kinds] of [[before, after, ['removed', 'added']], [after, before, ['removed', 'added']]]) {
+      const details = await compareBom('main', parts, from, 'main', parts, to)
+      assert.deepEqual(details.rows.filter(row => row.componentCode === 'J2601-05').map(row => row.changes[0]).sort(), kinds.sort())
+      assert.deepEqual(held(details), [['J2601-06', '芯', null, 'parent_unclear', 1, 1]])
+    }
+  })
+  await run('a level that certainly changed is listed even when nobody can tell whether the line moved', async () => {
+    const parts = { ...bom, weld: [null, '焊接组件', 'Q235'], again: [null, '焊接组件', 'Q235'], shaft: ['J2601-07', '轴', '45'], key: ['J2601-08', '键', '45'] }
+    const below = own => [[own, 'shaft', 4], ['shaft', 'key', 1]]
+    const [before, after] = [[['main', 'one', 1], ['main', 'weld', 1], ...below('weld')], [['main', 'one', 1], ['one', 'again', 1], ...below('again')]]
+    for (const [from, to, levels] of [[before, after, [2, 3]], [after, before, [3, 2]]]) {
+      const details = await compareBom('main', parts, from, 'main', parts, to)
+      assert.deepEqual([brief(details), details.rows[0].fields], [[['J2601-07', 4, 4, ['levelChanged']]], [{ field: 'bomLevel', before: levels[0], after: levels[1] }]])
+      assert.deepEqual([details.counts.levelChanged, details.counts.positionChanged], [1, 0])
+      assert.deepEqual(held(details), [['焊接组件', '焊接组件', null, 'code_missing', 1, 1], ['J2601-07', '轴', null, 'parent_unclear', 1, 1]])
+    }
+  })
+  await run('one total that is reached in two ways is one quantity, and a small real change is still a change', async () => {
+    const parts = { ...bom, wire: ['J2601-07', '导线', 'Cu'] }
+    const moved = await compareBom('main', parts, [['main', 'one', 3], ['main', 'two', 1], ['one', 'wire', 0.1]],
+      'main', parts, [['main', 'one', 3], ['main', 'two', 1], ['two', 'wire', 0.3]])
+    assert.deepEqual(brief(moved), [['J2601-07', 3 * 0.1, 0.3, ['positionChanged', 'perLevelChanged']]])
+    assert.notEqual(3 * 0.1, 0.3)
+    const same = [await receivedBom(1, 'main', parts, [['main', 'one', 3], ['one', 'two', 0.1], ['two', 'wire', 1]]),
+      await receivedBom(2, 'main', parts, [['main', 'one', 1], ['one', 'two', 0.3], ['two', 'wire', 1]])]
+    const { rows, counts, details } = projectSnapshotChanges(same[1], same[0])
+    assert.deepEqual([rows.map(row => [row.componentCode, row.changes]), counts.decreased], [[['J2601-01', ['decreased']]], 1])
+    assert.deepEqual(kindsOf(details), [['J2601-01', ['decreased']], ['J2601-02', ['perLevelChanged']]])
+    for (const [before, after] of [[1000000000, 1000000000.001], [0.1, 0.1000000000001], [0, 0.0000001]]) {
+      const result = projectSnapshotChanges(changeBatch(2, [['A', after]]), changeBatch(1, [['A', before]]))
+      assert.deepEqual([result.counts.increased, result.details.counts.increased], [1, 1], `${before} to ${after}`)
+    }
+  })
+  await run('a declared relationship setting that changed is named for a line that moved as well', async () => {
+    const parts = { ...bom, clip: ['J2601-07', '卡箍', 'Q235'] }
+    const uses = (parent, mounting) => [['main', 'one', 1, 'C1', 'R1'], ['main', 'two', 1, 'C2', 'R2'], [parent, 'clip', 1, mounting, 'R3']]
+    const compared = async (parent, mounting) => brief(await compareBom('main', parts, uses('one', 'C3'), 'main', parts, uses(parent, mounting), true))
+    assert.deepEqual(await compared('two', 'C4'), [['J2601-07', 1, 1, ['positionChanged', 'contentChanged']]])
+    assert.deepEqual(await compared('two', 'C3'), [['J2601-07', 1, 1, ['positionChanged']]])
+    assert.deepEqual(await compared('one', 'C4'), [['J2601-07', 1, 1, ['contentChanged']]])
   })
   await run('a paired line that is held for its parent or number still lists its certain changes, and no move', async () => {
     const parts = { ...bom, weld: [null, '焊接组件', 'Q235'], again: [null, '焊接组件', 'Q235'], pin: ['J2601-07', '销', '45'], plain: [null, '垫片', 'Q235'] }
@@ -714,6 +853,25 @@ async function main() {
     const details = await compareBom('main', parts, [...frame, ['one', 'm8', 4]], 'main', parts, [...frame, ['two', 'bare', 4]])
     assert.deepEqual([brief(details), held(details)], [[], [['GB-5782', '螺栓', 'M8x30', 'part_unclear', 1, 1]]])
   })
+  await run('an archive with two lines at one position gives one answer whatever the order of its lines', () => {
+    const at = (...path) => ({ pathKey: JSON.stringify(['m', ...path]) })
+    const version = (childVersion, ...path) => ({ ...at(...path), childName: 'Bolt', childVersion })
+    const same = (before, after) => {
+      const turned = batch => ({ ...batch, lines: new Map([...batch.lines].reverse()) })
+      const details = detailOf(after, before)
+      for (const [is, was] of [[after, turned(before)], [turned(after), before]]) assert.deepEqual(detailOf(is, was), details)
+      return details
+    }
+    // One PLM part with two numbers, so its line without a number gets neither.
+    const numbers = same(changeBatch(1, [['K-1', 1, at('p')], ['K-2', 1, at('p')], [null, 1, { ...at('x', 'p'), childName: 'Pin' }]]), changeBatch(2, [['K-1', 1, at('q')]]))
+    assert.deepEqual(numbers.reviewItems.map(item => [item.componentCode, item.componentName, item.reason]),
+      [[null, 'Pin', 'code_missing'], ['K-1', null, 'position_duplicate'], ['K-2', null, 'position_duplicate']])
+    // Two assemblies at one place, so the bolt below has no known parent.
+    const parents = same(changeBatch(1, [['X', 1, at('d')], ['Y', 1, at('d')], ['X', 1, at('p')], ['Z', 1, at('r')], ['A', 1, version('1', 'd', 'v1')], ['A', 1, version('1', 'p', 'v1')]]),
+      changeBatch(2, [['X', 1, at('p')], ['Z', 1, at('r')], ['A', 8, version('2', 'p', 'v2')], ['A', 1, version('1', 'r', 'v1')]]))
+    assert.deepEqual([parents.counts.versionChanged, parents.reviewItems.map(item => [item.componentCode, item.reason])],
+      [1, [['A', 'parent_unclear'], ['X', 'position_duplicate'], ['Y', 'position_duplicate']]])
+  })
   await run('a long chain of moves is compared without reading every line again for each of them', () => {
     // In each batch every part hangs below the next one, so each pair settles only the pair after it.
     const chain = (version, name) => changeBatch(version, Array.from({ length: 2500 }, (_, i) => [
@@ -724,6 +882,18 @@ async function main() {
     const started = process.hrtime.bigint()
     const { counts, reviewCount } = detailOf(chain(2, 'new'), chain(1, 'old'))
     assert.deepEqual([counts.added, counts.removed, counts.positionChanged, reviewCount], [2500, 2500, 2500, 0])
+    assert.ok(Number(process.hrtime.bigint() - started) < 5e9, 'compared within seconds')
+  })
+  await run('many lines that share one drawing number are told apart without reading them again for each line', () => {
+    // Every part changed its name to the one of the next part, so all of them hang together.
+    const batch = (version, tops, shift) => changeBatch(version, [['M', 1, { pathKey: '["m"]' }], ...tops.flatMap(top => [
+      ['T' + top, 1, { pathKey: JSON.stringify(['m', top]) }],
+      ...Array.from({ length: 10000 }, (_, i) => ['STD', 1, { childName: 'type' + (i - shift), pathKey: JSON.stringify(['m', top, 'p' + i]) }]),
+    ])])
+    const started = process.hrtime.bigint()
+    const { counts, reviewCount, reviewItems } = detailOf(batch(2, ['c', 'd'], 1), batch(1, ['a', 'b'], 0))
+    assert.deepEqual([counts.added, counts.removed, reviewCount], [2, 2, 10001])
+    assert.deepEqual([reviewItems[0].reason, reviewItems[0].beforeLines, reviewItems[0].afterLines], ['position_ambiguous', 0, 2])
     assert.ok(Number(process.hrtime.bigint() - started) < 5e9, 'compared within seconds')
   })
   await run('a declared relationship pairs two uses of one part and is compared below a re-issued main drawing', async () => {

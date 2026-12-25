@@ -101,6 +101,7 @@ const labels: Record<StockPreparationBatchChangeKind, [string, string]> = {
   specChanged: ['规格变更', 'Specification changed'],
   unitChanged: ['单位变更', 'Unit changed'],
   positionChanged: ['BOM 位置变更', 'BOM position changed'],
+  levelChanged: ['BOM 层级变更', 'BOM level changed'],
   parentChanged: ['上级变更', 'Parent changed'],
   versionChanged: ['版本变更', 'Version changed'],
   materialChanged: ['材料变更', 'Material grade changed'],

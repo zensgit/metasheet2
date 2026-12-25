@@ -36,7 +36,8 @@ describe('registered stock preparation contracts', () => {
     expect(spec.components.schemas.StockPrepSnapshotChangePage.required).not.toContain('details')
     expect(counts.required).toEqual(['added', 'removed', 'increased', 'decreased', 'specChanged'])
     const kinds = details.properties.rows.items.properties.changes.items.enum
-    expect(kinds).toHaveLength(14)
+    expect(kinds).toHaveLength(15)
+    expect(kinds).toContain('levelChanged')
     expect(details.properties.counts.required).toEqual(kinds)
     expect(Object.keys(details.properties.counts.properties)).toEqual(kinds)
     // Rows and review items can name the same line, and parts with one drawing number stay apart by specification.
