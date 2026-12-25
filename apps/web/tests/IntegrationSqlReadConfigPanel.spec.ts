@@ -62,7 +62,7 @@ function installApi(overrides: ApiOverrides = {}): void {
   apiFetchMock.mockReset()
   apiFetchMock.mockImplementation(async (url: string, options?: RequestInit) => {
     if (url.includes('/objects')) {
-      return overrides.objects instanceof Response
+      return overrides.objects instanceof Response || overrides.objects instanceof Promise
         ? overrides.objects
         : jsonResponse(overrides.objects ?? DEFAULT_OBJECTS)
     }
@@ -259,7 +259,7 @@ describe('SQL read config pure helpers', () => {
     expect(isSupportedSqlObjectName('table_1')).toBe(true)
     expect(isSupportedSqlObjectName('schema_1.table_1')).toBe(true)
     expect(isSupportedSqlObjectName('a'.repeat(64))).toBe(true)
-    for (const invalid of ['', 'a.b.c', '.table', 'table.', 'bad-table', '1table', 'a'.repeat(65)]) {
+    for (const invalid of ['', 'a.b.c', '.table', 'table.', 'bad-table', '物料表', 'my table', '1table', 'a'.repeat(65)]) {
       expect(isSupportedSqlObjectName(invalid)).toBe(false)
     }
     expect(isSupportedSqlSourceName(`_${'a'.repeat(127)}`)).toBe(true)
@@ -288,19 +288,10 @@ describe('SQL read config pure helpers', () => {
     }, ['id'])).toContain('fields_too_many')
   })
 
-  it('drops the non-object truncation marker and keeps only the first 50 columns', () => {
-    const normalized = normalizeSqlReadSchema({
-      object: 'wide_table',
-      fields: [
-        ...Array.from({ length: 50 }, (_, index) => ({ name: `column_${index}`, type: 'text', nullable: false })),
-        'more columns available',
-        { name: 'must_not_appear', type: 'text' },
-      ],
-    })
-    expect(normalized.truncated).toBe(true)
-    expect(normalized.fields).toHaveLength(50)
-    expect(normalized.fields.some((field) => typeof field === 'string')).toBe(false)
-    expect(normalized.fields.some((field) => field.name === 'must_not_appear')).toBe(false)
+  it('keeps every column the server lists and reports the marker of a list that was cut short', () => {
+    const columns = Array.from({ length: 60 }, (_, index) => ({ name: `column_${index}`, type: 'text', nullable: false }))
+    expect(normalizeSqlReadSchema({ fields: columns })).toEqual({ fields: columns, truncated: false })
+    expect(normalizeSqlReadSchema({ fields: [...columns, '[3 more items truncated]'] })).toEqual({ fields: columns, truncated: true })
   })
 })
 
@@ -325,7 +316,7 @@ describe('IntegrationSqlReadConfigPanel', () => {
     expect(apiFetchMock.mock.calls[0][0]).toContain('/external-systems/sys_sql/objects?workspaceId=workspace_1')
     const badOption = q(root, 'sql-object').querySelector<HTMLOptionElement>('option[value="bad-table"]')
     expect(badOption?.disabled).toBe(true)
-    expect(badOption?.textContent).toContain('表名含特殊字符，暂不支持')
+    expect(badOption?.textContent).toContain('表名太长、以数字开头，或含中文、空格等特殊字符，暂不支持')
     setInput(root, 'sql-object-search', '库存')
     await flushUi()
     expect(q(root, 'sql-object').querySelector('option[value="material"]')).toBeNull()
@@ -353,7 +344,7 @@ describe('IntegrationSqlReadConfigPanel', () => {
     expect(q<HTMLInputElement>(root, 'sql-field-name').checked).toBe(false)
     const invalid = q<HTMLInputElement>(root, 'sql-field-bad-column')
     expect(invalid.disabled).toBe(true)
-    expect(invalid.closest('li')?.textContent).toContain('列名含特殊字符，暂不支持')
+    expect(invalid.closest('li')?.textContent).toContain('列名以数字开头，或含中文、空格等特殊字符，暂不支持')
     setField(root, 'id', true)
     await flushUi()
     expect(q<HTMLInputElement>(root, 'sql-target-0').value).toBe('id')
@@ -400,7 +391,7 @@ describe('IntegrationSqlReadConfigPanel', () => {
     setSelect(first.root, 'sql-mode', 'list_page')
     setSelect(first.root, 'sql-key-field', '')
     await runSuccessfulProbe(first.root)
-    expect(q(first.root, 'sql-probe-capped').textContent).toContain('至少有 20 条，一次最多读 20 条')
+    expect(q(first.root, 'sql-probe-capped').textContent).toContain('试读只读前 20 条，数据可能更多。流程里一次最多读 99 条，超过就会停下')
     expect(first.root.textContent).not.toContain('DO_NOT_SHOW')
     expect(q<HTMLButtonElement>(first.root, 'sql-save').disabled).toBe(false)
     first.unmount()
@@ -633,6 +624,26 @@ describe('IntegrationSqlReadConfigPanel', () => {
     expect(saved).not.toHaveBeenCalled()
   })
 
+  it.each([
+    ['zh-CN', 'content_retired', '同样内容的读取以前停用过，不能再用。请改动一处（例如换一列或改列名）后再保存。'],
+    ['en', 'content_retired', 'A read with the same content was retired before and cannot be used again. Change one thing (for example, choose another column or rename one), then save again.'],
+    // The same code for another reason: somebody else saved at the same moment.
+    ['zh-CN', 'mint_conflict', '配置还没有保存。请检查所选列和流程名称后再试；如果仍然失败，请联系管理员。'],
+  ] as const)('R9: a refused save says what to do, until something is changed (%s, %s)', async (locale, reason, sentence) => {
+    useLocale().setLocale(locale)
+    installApi({ save: errorResponse(409, 'READ_SOURCE_CONFIG_STATUS_CONFLICT', 'raw conflict prose', { reason }) })
+    const { root, saved } = mountPanel()
+    await prepareProbed(root)
+    q<HTMLButtonElement>(root, 'sql-save').click()
+    await flushUi()
+    expect(q(root, 'sql-action-error').querySelector('p')?.textContent).toBe(sentence)
+    expect(root.textContent).not.toContain('raw conflict prose')
+    expect(saved).not.toHaveBeenCalled()
+    setInput(root, 'sql-target-0', 'renamed_id')
+    await flushUi()
+    expect(maybe(root, 'sql-action-error')).toBeNull()
+  })
+
   it('R9: object-list failures provide a retry action and only a small machine code', async () => {
     installApi({ objects: errorResponse(500, 'OBJECT_LIST_FAILED', 'raw object-list prose') })
     const { root } = mountPanel()
@@ -641,14 +652,118 @@ describe('IntegrationSqlReadConfigPanel', () => {
     expect(q(root, 'sql-objects-error').querySelector('small')?.textContent).toBe('OBJECT_LIST_FAILED')
     expect(root.textContent).not.toContain('raw object-list prose')
     expect(maybe(root, 'sql-objects-retry')).not.toBeNull()
+
+    // Nothing to pick from, and still a way on: the name typed by hand.
+    setInput(root, 'sql-object-search', 'material')
+    await flushUi()
+    setSelect(root, 'sql-object', 'material')
+    await flushUi()
+    expect(maybe(root, 'sql-field-id')).not.toBeNull()
+  })
+
+  it('R1: offers a typed name when the list has no match or was cut short, and keeps the chosen table visible', async () => {
+    const optionValues = (root: HTMLElement) => [...q<HTMLSelectElement>(root, 'sql-object').options].map((option) => option.value)
+    const complete = mountPanel()
+    await flushUi()
+    setInput(complete.root, 'sql-object-search', 'mat')
+    await flushUi()
+    expect(optionValues(complete.root)).toEqual(['', 'material'])
+    expect(maybe(complete.root, 'sql-objects-truncated')).toBeNull()
+    setInput(complete.root, 'sql-object-search', 'other.orders')
+    await flushUi()
+    expect(optionValues(complete.root)).toEqual(['', 'other.orders'])
+    // A typed name that cannot be used says why, as a listed one does.
+    setInput(complete.root, 'sql-object-search', '2024.orders')
+    await flushUi()
+    expect(optionValues(complete.root)).toEqual(['', '2024.orders'])
+    const refused = q<HTMLSelectElement>(complete.root, 'sql-object').options[1]
+    expect(refused.disabled).toBe(true)
+    expect(refused.textContent).toContain('按输入的名称使用：2024.orders — 表名太长、以数字开头，或含中文、空格等特殊字符，暂不支持')
+    complete.unmount()
+
+    installApi({
+      objects: [...DEFAULT_OBJECTS, { name: 'dbo.parts', label: 'dbo.parts', kind: 'table' }, '[201 more items truncated]'],
+      schemas: { 'dbo.mat': [{ name: 'code', type: 'text' }] },
+    })
+    const cut = mountPanel()
+    await flushUi()
+    const listedText = (name: string) => q(cut.root, 'sql-object').querySelector(`option[value="${name}"]`)?.textContent?.trim()
+    expect([listedText('material'), listedText('dbo.parts')]).toEqual(['物料表（material）', 'dbo.parts'])
+    expect(q(cut.root, 'sql-objects-truncated').textContent).toContain('只列出了前 4 个')
+    setInput(cut.root, 'sql-object-search', 'dbo.mat')
+    await flushUi()
+    setSelect(cut.root, 'sql-object', 'dbo.mat')
+    await flushUi()
+    expect(maybe(cut.root, 'sql-field-code')).not.toBeNull()
+    setInput(cut.root, 'sql-object-search', '')
+    await flushUi()
+    expect(q<HTMLSelectElement>(cut.root, 'sql-object').value).toBe('dbo.mat')
+    setSelect(cut.root, 'sql-object', 'material')
+    setInput(cut.root, 'sql-object-search', '库存')
+    await flushUi()
+    expect(q<HTMLSelectElement>(cut.root, 'sql-object').value).toBe('material')
+  })
+
+  it('R1: a typed table can be chosen before the list arrives, then test read and saved like a listed one', async () => {
+    let resolveObjects!: (response: Response) => void
+    installApi({
+      objects: new Promise<Response>((resolve) => { resolveObjects = resolve }) as unknown as Response,
+      schemas: { 'other.orders': [{ name: 'code', type: 'text' }] },
+    })
+    const { root } = mountPanel()
+    await flushUi()
+    expect(maybe(root, 'sql-objects-loading')).not.toBeNull()
+    const chooseTyped = async (name: string) => {
+      setInput(root, 'sql-object-search', name)
+      await flushUi()
+      expect(q<HTMLSelectElement>(root, 'sql-object').disabled).toBe(false)
+      setSelect(root, 'sql-object', name)
+      await flushUi()
+    }
+    await chooseTyped('other.missing')
+    expect(q(root, 'sql-fields-empty').textContent).toContain('没有找到这张表的列。请检查表名，或换一张表。')
+    expect(q<HTMLButtonElement>(root, 'sql-probe').disabled).toBe(true)
+
+    await chooseTyped('other.orders')
+    setField(root, 'code', true)
+    resolveObjects(jsonResponse(DEFAULT_OBJECTS))
+    await flushUi()
+    expect(q<HTMLSelectElement>(root, 'sql-object').value).toBe('other.orders')
+    setSelect(root, 'sql-mode', 'list_page')
+    await flushUi()
+    await runSuccessfulProbe(root)
+    q<HTMLButtonElement>(root, 'sql-save').click()
+    await flushUi()
+    expect(maybe(root, 'sql-draft')).not.toBeNull()
+    const { config } = requestBody(/read-source-configs\?/)
+    expect(config).toMatchObject({ object: 'other.orders', fieldMap: [{ source: 'code', target: 'code' }] })
+    expect(requestBody(/read-source-probe/).config).toEqual(config)
+  })
+
+  it('R9: a failed column list offers a retry and does not also claim there are no columns', async () => {
+    const schemas: NonNullable<ApiOverrides['schemas']> = { material: errorResponse(500, 'SCHEMA_FAILED', 'raw schema prose') }
+    installApi({ schemas })
+    const { root } = mountPanel()
+    await chooseMaterial(root)
+    expect(q(root, 'sql-fields-error').textContent).toContain('暂时没有拿到列清单')
+    expect(maybe(root, 'sql-fields-empty')).toBeNull()
+    schemas.material = [{ name: 'id', type: 'text', nullable: false }]
+    q<HTMLButtonElement>(root, 'sql-fields-retry').click()
+    await flushUi()
+    expect(maybe(root, 'sql-fields-error')).toBeNull()
+    expect(maybe(root, 'sql-field-id')).not.toBeNull()
   })
 
   it('starts over when the workspace changes, so an earlier test read cannot be saved into the new one', async () => {
+    installApi({ objects: [...DEFAULT_OBJECTS, '[201 more items truncated]'] })
     const { root, props } = mountPanel()
     await prepareProbed(root)
     expect(q<HTMLButtonElement>(root, 'sql-save').disabled).toBe(false)
+    expect(maybe(root, 'sql-objects-truncated')).not.toBeNull()
+    installApi({ objects: new Promise<Response>(() => {}) as unknown as Response })
     props.workspaceId = 'workspace_2'
     await flushUi()
+    expect(maybe(root, 'sql-objects-truncated')).toBeNull()
     expect(q<HTMLSelectElement>(root, 'sql-object').value).toBe('')
     const save = maybe(root, 'sql-save') as HTMLButtonElement | null
     expect(!save || save.disabled).toBe(true)
@@ -660,29 +775,34 @@ describe('IntegrationSqlReadConfigPanel', () => {
     await prepareSingle(root)
     expect(root.textContent).toContain('选表 → 选列 → 试读 → 保存 → 批准')
     expect(root.textContent).toContain('按编号查一条')
+    expect(root.textContent).toContain('搜索表，或输入完整的表名，再从下面选用')
     expect(root.textContent).not.toMatch(/upsert|payload|schema|probe|fieldMap/i)
     useLocale().setLocale('en')
     await flushUi()
     expect(root.textContent).toContain('SQL read-only setup')
     expect(root.textContent).toContain('Choose a table → choose columns → test read → save → approve')
     expect(root.textContent).toContain('Find one record by ID')
+    expect(root.textContent).toContain('Search tables, or type a full table name, then choose it below')
     q<HTMLButtonElement>(root, 'sql-close').click()
     expect(closed).toHaveBeenCalledTimes(1)
   })
 
-  it('R10: renders the 50-column disclosure in the interface', async () => {
-    installApi({
-      schemas: {
-        material: [
-          ...Array.from({ length: 50 }, (_, index) => ({ name: `column_${index}`, type: 'text', nullable: false })),
-          'additional columns omitted',
-        ],
-      },
-    })
+  it('R10: offers every column of a wide table, and says so when the server had to cut the list', async () => {
+    const columns = Array.from({ length: 60 }, (_, index) => ({ name: `column_${index}`, type: 'text', nullable: false }))
+    const schemas: NonNullable<ApiOverrides['schemas']> = { material: columns, 'inventory.stock': [...columns, 'additional columns omitted'] }
+    installApi({ schemas })
     const { root } = mountPanel()
     await chooseMaterial(root)
-    expect(q(root, 'sql-schema-truncated').textContent).toContain('这张表的列较多，只能从前 50 列里选')
-    expect(root.querySelectorAll('input[data-testid^="sql-field-"]')).toHaveLength(50)
+    expect(root.querySelectorAll('input[data-testid^="sql-field-"]')).toHaveLength(60)
+    expect(maybe(root, 'sql-schema-truncated')).toBeNull()
+    setField(root, 'column_59', true)
+    setSelect(root, 'sql-key-field', 'column_58')
+    await flushUi()
+    expect(root.querySelector('[data-testid="sql-validation"]')).toBeNull()
+
+    setSelect(root, 'sql-object', 'inventory.stock')
+    await flushUi()
+    expect(q(root, 'sql-schema-truncated').textContent).toContain('只能从前 60 列里选')
     expect(root.textContent).not.toContain('additional columns omitted')
   })
 

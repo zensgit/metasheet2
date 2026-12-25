@@ -522,6 +522,7 @@ const STOCK_PREPARATION_SQLSERVER_RUNTIME_ROUTE = Object.freeze([
   'stockPreparationSqlServerSealedSnapshotRun',
 ])
 const EXTERNAL_SYSTEM_OBJECTS_MAX_ITEMS = 1000
+const SQL_TABLE_COLUMNS_MAX_ITEMS = 1000
 // 列映射副驾 (schema-mapping copilot): reuse the deterministic preset-discovery machinery to gather +
 // ground the AI's per-column proposals, and the boundary-consuming copilot core. The AI PROPOSES;
 // a human CONFIRMS; only confirm produces a deterministic vendor preset (the authoritative artifact).
@@ -10399,7 +10400,10 @@ function requireStockPreparationAudit() {
       const schema = typeof adapter.getSchema === 'function'
         ? await adapter.getSchema({ object })
         : { object, fields: [] }
-      return sendOk(res, sanitizeIntegrationPayload(schema))
+      // A read of a SQL table may use any of its columns, so all of them are listed; other kinds keep the default.
+      return sendOk(res, sanitizeIntegrationPayload(schema, system.kind === 'data-source:sql-readonly'
+        ? { maxArrayItems: SQL_TABLE_COLUMNS_MAX_ITEMS }
+        : {}))
     },
 
     async pipelinesList(req, res) {

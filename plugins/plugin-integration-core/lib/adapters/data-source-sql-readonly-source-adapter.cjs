@@ -548,7 +548,8 @@ function mapObjects(schemaInfo) {
       operations: ['read'],
       source: ADAPTER_KIND,
       kind,
-      schema: mapColumns(entry && entry.columns),
+      // A list of names carries no columns; an empty `schema` would read as "this table has none".
+      ...(entry && entry.columnsLoaded === false ? {} : { schema: mapColumns(entry && entry.columns) }),
     }
   }
   return [...tables.map((t) => toEntry(t, 'table')), ...views.map((v) => toEntry(v, 'view'))]

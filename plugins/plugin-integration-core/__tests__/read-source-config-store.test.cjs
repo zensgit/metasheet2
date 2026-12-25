@@ -214,6 +214,11 @@ async function testRetiredContentReuseFailsClosed() {
   )
   assert.equal(db.tables[AUDIT_TABLE].length, auditCountBefore, 'retired-content conflict appends no audit row')
   assert.equal(db.tables[CONFIG_TABLE].length, 1, 'no new row minted')
+
+  // What the set-up panel tells the person to do: one renamed column is enough to save again.
+  const renamed = validConfig({ fieldMap: [{ source: DISTINCTIVE.fieldSource, target: 'renamed' }] })
+  const next = await store.saveVersion({ ...SCOPE, config: renamed, actor: 'c' })
+  assert.deepEqual([next.reused, next.version, next.status], [false, 2, 'draft'])
 }
 
 // Review item 1c: 23505 routing. Content-key violation → the concurrent winner's row is reused;
