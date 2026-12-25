@@ -4,11 +4,11 @@ import { z } from 'zod'
 import { poolManager } from '../integration/db/connection-pool'
 import { resolveRequestAccess, hasPermission } from '../multitable/access'
 import { loadDatabaseFreshRecoveryAccess } from '../multitable/recovery-authorization-stability'
-import { loadDeniedRecordIds, loadRuleDeniedTrashRecordIds, resolveSheetCapabilitiesForAccess, loadRecordPermissionScopeMap, loadViewPermissionScopeMap, loadRowLevelReadDenyEnabled, ensureRecordWriteAllowed } from '../multitable/permission-service'
+import { loadDeniedRecordIds, resolveSheetCapabilitiesForAccess, loadRecordPermissionScopeMap, loadViewPermissionScopeMap, loadRowLevelReadDenyEnabled, ensureRecordWriteAllowed } from '../multitable/permission-service'
 import { deriveRecordPermissions, deriveViewPermissions, isFieldWriteForbidden } from '../multitable/permission-derivation'
 import { loadReadableRecordFieldIdsForAccess, buildRecordPatchContext, createManualRecordWriter } from './univer-meta'
 import { batchLabelFields, batchPostSummaries, currentPostWriteVersion, postSource, postSourceActive } from '../multitable/batch-posts'
-import { isBatchOrgMember, readsAsPostHandler } from '../multitable/batch-rows'
+import { isBatchOrgMember, loadHiddenBatchDeletions, readsAsPostHandler } from '../multitable/batch-rows'
 import { BATCH_RESULT_TYPES, postFor, allBatchResultFields, completedBatchResults, effectiveBatchResultFields, personalBatchResults, type BatchHandlerResults, type BatchResultField } from '../multitable/batch-results'
 import { batchResultChanges, prepareBatchResultReceipt, resultSaveSchema } from '../multitable/batch-result-receipts'
 import { ensureRecordNotLocked, type LockGuardRow } from '../multitable/record-lock'
@@ -56,7 +56,7 @@ async function actor(req: Request) {
 }
 
 /** Current DB authority and the shared field mask, both on the caller's transaction.
- * allowDeleted leaves deleted records out of rows. An unreadable record is still refused. */
+ * Only handling an existing batch may omit unreadable deletions. Sender plans expose frozen IDs. */
 export async function loadBatchSources(query: BatchQuery, requestAccess: Awaited<ReturnType<typeof actor>>, sheetId: string, recordIds: string[], submit = true, allowDeleted = false) {
   const access = { ...await loadDatabaseFreshRecoveryAccess(query, requestAccess.userId!), authenticatedTenantId: requestAccess.authenticatedTenantId }
   if (!access.userId) denied()
@@ -64,30 +64,26 @@ export async function loadBatchSources(query: BatchQuery, requestAccess: Awaited
   if (!auth.capabilities.canRead || (submit && !auth.capabilities.canSubmitApproval)) denied()
   if (auth.sheetLiveness !== 'live') missing()
   const grants = await loadRecordPermissionScopeMap(query, sheetId, recordIds, access.userId!)
-  const respectDeny = await loadRowLevelReadDenyEnabled(query, sheetId)
-  if (!access.isAdminRole && recordIds.some(recordId => !deriveRecordPermissions(recordId, auth.capabilities, grants, respectDeny).canRead)) denied()
-  if (respectDeny && !access.isAdminRole && recordIds.length && (await loadDeniedRecordIds(query, sheetId, access.userId!, recordIds)).size) denied()
+  const respectDeny = !access.isAdminRole && await loadRowLevelReadDenyEnabled(query, sheetId)
+  const hidden = respectDeny ? await loadDeniedRecordIds(query, sheetId, access.userId!, recordIds) : new Set<string>()
+  if (!access.isAdminRole) {
+    for (const id of recordIds) if (!deriveRecordPermissions(id, auth.capabilities, grants, respectDeny).canRead) hidden.add(id)
+  }
+  if (hidden.size && (submit || !allowDeleted)) denied()
   const allowed = await loadReadableRecordFieldIdsForAccess(query, sheetId, access, auth.capabilities)
   const fields = (await query('SELECT id,name,type FROM meta_fields WHERE sheet_id=$1 ORDER BY "order",id', [sheetId])).rows as BatchField[]
   const found = (await query('SELECT id,version,data FROM meta_records WHERE sheet_id=$1 AND id=ANY($2::text[])', [sheetId, recordIds])).rows as BatchSource[]
+  if (found.some(row => hidden.has(row.id))) denied()
   const byId = new Map(found.map(row => [row.id, row]))
   const deleted = recordIds.filter(recordId => !byId.has(recordId))
   if (!allowDeleted && deleted.length) missing()
-  // The read rules above are evaluated on live rows only, so a record hidden by a rule would be reported once
-  // it is deleted. The rule is evaluated on its recycle-bin values instead. With no values left there, a sheet
-  // that has rules cannot show the record was readable: refused as well.
-  if (deleted.length && respectDeny && !access.isAdminRole) {
-    // A restore can come between these reads. So a record only counts as readable through a recycle-bin row
-    // that is there before and after the rules are evaluated: such a row is never changed, and the rules saw it.
-    const trashed = async () => (await query('SELECT id::text AS id, record_id FROM meta_records_trash WHERE sheet_id=$1 AND record_id=ANY($2::text[])', [sheetId, deleted])).rows as Array<{ id: string; record_id: string }>
-    const before = new Set((await trashed()).map(row => row.id))
-    const ruled = (await query("SELECT 1 FROM meta_sheets WHERE id=$1 AND jsonb_array_length(COALESCE(conditional_read_rules,'[]'::jsonb))>0", [sheetId])).rows.length > 0
-    const hidden = await loadRuleDeniedTrashRecordIds(query, sheetId, deleted)
-    const kept = new Set((await trashed()).filter(row => before.has(row.id)).map(row => row.record_id))
-    if (hidden.size || (ruled && deleted.some(recordId => !kept.has(recordId)))) denied()
+  if (deleted.length && respectDeny) {
+    for (const id of await loadHiddenBatchDeletions(query, sheetId, deleted)) hidden.add(id)
+    if (submit && hidden.size) denied()
   }
   return {
     access, fields: fields.filter(field => allowed.has(field.id)),
+    hidden, deletedCount: deleted.filter(id => !hidden.has(id)).length,
     rows: recordIds.filter(recordId => byId.has(recordId)).map(recordId => {
       const row = byId.get(recordId)!
       return { ...row, version: Number(row.version), data: Object.fromEntries(Object.entries(row.data).filter(([key]) => allowed.has(key))) }
@@ -466,7 +462,8 @@ export function createMultitableBatchPushRoutes(): Router {
         if (storedGroup.handler_results?.posts?.some(item => item.nodeKey === input.nodeKey) && !post) denied()
         if (post) await verifyPostTenant(query, req.params.instanceId, access)
         const group = { ...storedGroup, result_fields: post?.fields ?? effectiveBatchResultFields(storedGroup, input.nodeKey) }
-        await loadBatchSources(query, access, group.sheet_id, (post ? input.rows : group.records).map(row => row.id), false, true)
+        const source = await loadBatchSources(query, access, group.sheet_id, (post ? input.rows : group.records).map(row => row.id), false, true)
+        if (input.rows.some(row => source.hidden.has(row.id))) denied()
         return { group, post }
       })
       if (input.rows.some(row => !group.records.some(member => member.id === row.id))) throw new BatchPushError(400, 'BATCH_RESULT_SCOPE', '请选择本批记录和已配置的结果列')
@@ -828,7 +825,7 @@ export function createMultitableBatchPushRoutes(): Router {
           ? await loadDeniedRecordIds(query, group.sheet_id, access.userId, ids) : new Set<string>()
         const readableIds = ids.filter(id => !invisible.has(id))
         const source = await loadBatchSources(query, requestAccess, group.sheet_id, readableIds, false, true)
-        const deletedCount = readableIds.length - source.rows.length
+        const { deletedCount } = source
         const visible = { ...group, records: source.rows }
         const round = access.isAdminRole || hasPermission(access.permissions, 'approvals:act')
           ? await activeResultRound(query, req.params.instanceId, access.userId!) : null

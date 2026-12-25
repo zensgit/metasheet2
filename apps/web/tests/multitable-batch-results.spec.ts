@@ -163,6 +163,23 @@ describe('batch record labels', () => {
     expect([...document.querySelectorAll('[data-result-row] td:first-child label')].map(node => node.textContent))
       .toEqual(['P2 · M-a · D4', 'P2 · M-b · D4'])
   })
+  it('excludes JSON identifiers and other positions’ notes from post labels and validation', async () => {
+    const data = independentContext({ postLabel: '采购' })
+    data.fields.unshift({ id: 'other', name: '备注', type: 'string' })
+    data.fields.push({ id: 'drawing', name: '图号', type: 'string' })
+    for (const row of data.rows) Object.assign(row.data, {
+      other: 'Other position', name: row.id === 'a' ? '螺栓1' : '', drawing: '{"code":"X-1","n":1}', result: '',
+    })
+    const host = document.createElement('div'); document.body.append(host)
+    app = createApp(BatchResultEditor, { instanceId: 'instance', context: data, isZh: true })
+    const editor = app.mount(host) as InstanceType<typeof BatchResultEditor>
+    expect(editor.validatePost()).toBe(false)
+    await nextTick()
+    expect({
+      labels: [...host.querySelectorAll('[data-result-row] td:first-child label')].map(node => node.textContent),
+      message: host.querySelector('[role="alert"]')?.textContent,
+    }).toEqual({ labels: ['螺栓1', '记录 2'], message: '螺栓1 · 请填写“Result”后保存。' })
+  })
   it('uses the source value even when a personal draft replaces it in the editor', async () => {
     const data = independentContext({ personalResults: { a: { result: 'Draft' } } })
     data.fields.reverse()

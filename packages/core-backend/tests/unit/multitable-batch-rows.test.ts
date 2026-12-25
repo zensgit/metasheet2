@@ -63,6 +63,7 @@ describe('loadBatchRowIds', () => {
         if (/FROM approval_instances i/.test(sql)) return readable ? [{ ok: 1 }] : []
         if (/FROM users\s+WHERE id/.test(sql)) return [{ role: 'user', permissions: [], is_active: active, rbac_admin: admin }]
         if (/FROM record_permissions/.test(sql)) return hidden.map(id => ({ record_id: id, access_level: 'none' }))
+        if (/jsonb_array_length.*conditional_read_rules/.test(sql)) return []
         if (/FROM meta_sheets/.test(sql) && /base_id = \$2/.test(sql)) return []
         if (/FROM meta_sheets/.test(sql)) return [{ id: params[0], base_id: 'base', deleted_at: sheetDeleted ? '2026-01-01T00:00:00.000Z' : null, enabled: rules }]
         if (/FROM meta_records\b/.test(sql)) return (params[1] as string[]).filter(id => !deleted.includes(id)).map(id => ({ id }))
@@ -111,6 +112,8 @@ describe('batch context and source table reads', () => {
   let reader: Record<string, unknown>
   let denied: string[]
   let deleted: string[]
+  let conditional: boolean
+  let recycled: string[]
   let posts: Array<{ nodeKey: string; userId: string }>
   const pinned = usePinnedServer()
 
@@ -118,6 +121,8 @@ describe('batch context and source table reads', () => {
     reader = {}
     denied = []
     deleted = []
+    conditional = false
+    recycled = []
     posts = []
     // Record reads are evaluated from the statement itself: a route that forgets the narrowing gets every row back.
     const query = vi.fn(async (sql: string, params: unknown[] = []) => {
@@ -131,8 +136,14 @@ describe('batch context and source table reads', () => {
         if (/FROM approval_instances i/.test(text)) return [{ ok: 1 }]
         if (/FROM users WHERE id/.test(text)) return [{ role: 'user', permissions: [], is_active: true, rbac_admin: false }]
         if (/permission_code AS code/.test(text)) return [{ code: 'multitable:read' }, { code: 'multitable:submit-approval' }, { code: 'approvals:read' }]
-        if (/row_level_read_permissions_enabled/.test(text)) return [{ enabled: denied.length > 0, row_level_read_permissions_enabled: denied.length > 0, conditional_read_rules: [] }]
-        if (/FROM record_permissions/.test(text)) return denied.map(id => ({ record_id: id, access_level: 'none' }))
+        if (/row_level_read_permissions_enabled/.test(text)) return [{ enabled: conditional || denied.length > 0 }]
+        if (/jsonb_array_length.*conditional_read_rules/.test(text)) return conditional ? [{ ok: 1 }] : []
+        if (/conditional_read_rules AS rules/.test(text)) return [{ rules: conditional
+          ? [{ id: 'hide', fieldId: 'title', operator: 'eq', value: 'r4', effect: 'deny_read' }] : [] }]
+        if (/FROM record_permissions/.test(text)) return denied.filter(id => (params[2] as string[] | undefined)?.includes(id) ?? true)
+          .map(id => ({ record_id: id, access_level: 'none' }))
+        if (/FROM meta_records_trash/.test(text)) return recycled.filter(id => (params[1] as string[]).includes(id))
+          .map(id => ({ id: text.includes('record_id AS id') ? id : 'trash-' + id, record_id: id, data: { title: id } }))
         // The fences ask whether the sheet is in the approval or course projection base. It is an ordinary sheet.
         if (/FROM meta_sheets/.test(text) && /base_id = \$2/.test(text)) return []
         if (/FROM meta_sheets/.test(text)) return [{ id: 'sheet', base_id: 'base', name: 'Sheet', description: null, system_kind: null, deleted_at: null }]
@@ -173,11 +184,33 @@ describe('batch context and source table reads', () => {
     expect(read.body.data.deletedCount).toBe(1)
     denied = ['r5']
     expect((await context()).status).toBe(403)
-    denied = ['r4']
-    expect((await context()).status).toBe(403)
     denied = []
     deleted = batch
     expect((await context()).body.data).toMatchObject({ rows: [], deletedCount: 3 })
+  })
+
+  it.each(['none', 'conditional', 'purged'])('omits an unreadable deletion (%s) from the batch and its source view', async mode => {
+    const context = () => request(pinned.url()).get('/api/multitable/batch-push-context/instance')
+    conditional = mode !== 'none'
+    denied = conditional ? [] : ['r4']
+    expect((await context()).status).toBe(403)
+    deleted = ['r4']
+    recycled = mode === 'purged' ? [] : ['r4']
+    const read = await context()
+    expect(read.status).toBe(200)
+    expect(rowsOf(read)).toEqual(['r2', 'r5'])
+    expect(read.body.data).not.toHaveProperty('deletedCount')
+    expect(read.text).not.toContain('r4')
+    const source = await view({ batchRows: 'instance' })
+    expect(source.status).toBe(200)
+    expect(rowsOf(source)).toEqual(['r2', 'r5'])
+    expect(source.body.data.meta.batchRows).toEqual({ total: 2 })
+    expect((await footer({ batchRows: 'instance' })).body.data.total).toBe(2)
+
+    deleted.push('r5')
+    recycled.push('r5')
+    expect((await context()).body.data).toMatchObject({ rows: [{ id: 'r2' }], deletedCount: 1 })
+    expect((await view({ batchRows: 'instance' })).status).toBe(404)
   })
 
   it.each(['batch-push-settings', 'batch-workflow-template/flow'])('explains a workflow read refusal on %s', async path => {

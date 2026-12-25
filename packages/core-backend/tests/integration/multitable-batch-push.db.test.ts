@@ -594,26 +594,24 @@ suite('generic batch push with real approvals and PostgreSQL', () => {
     })
   })
 
-  it('keeps refusing a batch after a record hidden by a read rule is deleted', async () => {
+  const hideProject = [{ id: 'hide', fieldId: projectField, operator: 'eq', value: 'Hidden', effect: 'deny_read' }]
+  async function recycle(id: string) {
+    await q(`INSERT INTO meta_records_trash(record_id,sheet_id,base_id,data,original_version,created_by,deleted_by)
+      SELECT id,sheet_id,sheet_id,data,version,created_by,created_by FROM meta_records WHERE id=$1`, [id])
+    await q('DELETE FROM meta_records WHERE id=$1', [id])
+  }
+
+  it('keeps refusing sender operations after a record hidden by a read rule is deleted', async () => {
     await withRecords(['A', 'Hidden', 'B'], async ids => {
       const plan = await preview([projectField], ids)
-      const { instance } = await stageBatch(ids)
       const others = await preview([projectField], [ids[0], ids[2]])
-      const rule = [{ id: 'hide', fieldId: projectField, operator: 'eq', value: 'Hidden', effect: 'deny_read' }]
-      // A normal delete moves the record to the recycle bin with its values.
-      const recycle = async (id: string) => {
-        await q(`INSERT INTO meta_records_trash(record_id,sheet_id,base_id,data,original_version,created_by,deleted_by)
-          SELECT id,sheet_id,sheet_id,data,version,created_by,created_by FROM meta_records WHERE id=$1`, [id])
-        await q('DELETE FROM meta_records WHERE id=$1', [id])
-      }
       const refused = async (step: string) => {
-        const context = await request(app).get(`${root}/batch-push-context/${instance}`).set('x-test-user', handler)
-        for (const result of [context, await getPlan(plan.id), await refreshGroup(plan.id, plan.groups[0].id), await send(plan.id, plan.groups[0].id)]) {
+        for (const result of [await getPlan(plan.id), await refreshGroup(plan.id, plan.groups[0].id), await send(plan.id, plan.groups[0].id)]) {
           expect([result.status, result.body.error?.code], step + ' ' + JSON.stringify(result.body)).toEqual([403, 'FORBIDDEN'])
           expect(result.body).not.toHaveProperty('data')
         }
       }
-      await q('UPDATE meta_sheets SET row_level_read_permissions_enabled=true,conditional_read_rules=$2::jsonb WHERE id=$1', [sheet, JSON.stringify(rule)])
+      await q('UPDATE meta_sheets SET row_level_read_permissions_enabled=true,conditional_read_rules=$2::jsonb WHERE id=$1', [sheet, JSON.stringify(hideProject)])
       try {
         await refused('hidden')
         await recycle(ids[1])
@@ -1750,15 +1748,15 @@ suite('generic batch push with real approvals and PostgreSQL', () => {
     expect(stored.rows.map(row => row.id)).toEqual([plan.groups[0].id])
   })
 
+  const posts = [
+    { nodeKey: 'handle', label: '采购', userId: handler, fields: [{ id: resultField, required: true }] },
+    { nodeKey: 'handle', label: '仓库', userId: stranger, fields: [{ id: countField, required: true }] },
+  ]
   it('linked posts keep separate columns, receipts and submission times across concurrent batches and template publications', async () => {
     await independentWorkflow(async () => {
       const links = root + '/sheets/' + sheet + '/batch-workflow-links'
       const options = root + '/sheets/' + sheet + '/batch-workflow-options'
       const template = async (id: string) => (await request(app).get(root + '/sheets/' + sheet + '/batch-workflow-template/' + id)).body.data
-      const posts = [
-        { nodeKey: 'handle', label: '采购', userId: handler, fields: [{ id: resultField, required: true }] },
-        { nodeKey: 'handle', label: '仓库', userId: stranger, fields: [{ id: countField, required: true }] },
-      ]
       const definitionId = (await template(templateId)).definitionId
       const secondLink = { templateId: ownerTemplateId, definitionId: (await template(ownerTemplateId)).definitionId }
       const setup = { version: 0, links: [{ templateId, definitionId, posts }, secondLink] }
@@ -2008,5 +2006,92 @@ suite('generic batch push with real approvals and PostgreSQL', () => {
         expect(actions.rows[2].metadata).toMatchObject({targetId:sender,batchReceipt:true})
       }
     })
+  })
+
+  async function postBatch(recordIds: string[]) {
+    const url = `${root}/sheets/${sheet}`
+    const links = url + '/batch-workflow-links'
+    const { definitionId } = (await request(app).get(url + '/batch-workflow-template/' + templateId)).body.data
+    const saved = await request(app).put(links).send({ version: 0, links: [{ templateId, definitionId, posts }] })
+    expect(saved.status, saved.text).toBe(200)
+    const templateLink = { templateId, definitionId, version: saved.body.data.version }
+    const response = await request(app).post(url + '/batch-pushes/preview').send({ operationId: randomUUID(), recordIds, templateLink })
+    expect(response.status, response.text).toBe(200)
+    const plan = response.body.data
+    const sent = await send(plan.id, plan.groups[0].id, { ...body(), definitionId })
+    expect(sent.status, sent.text).toBe(200)
+    return { instance: sent.body.data.groups[0].instanceId as string, plan }
+  }
+
+  it.each([
+    ['ordinary', 'none'], ['ordinary', 'conditional'], ['ordinary', 'purged'],
+    ['post', 'conditional'], ['post', 'purged'],
+  ])('allows completion in the %s flow after a hidden record is deleted (%s)', async (flow, denial) => {
+    await q('DELETE FROM multitable_batch_workflow_links WHERE sheet_id=$1', [sheet])
+    const post = flow === 'post'
+    const explicit = denial === 'none'
+    const run = () => withRecords(explicit ? ['Hidden', 'A'] : ['Hidden', 'A', 'B'], async ids => {
+      const [hidden, remaining, readable] = ids
+      const { instance, plan } = post ? await postBatch(ids) : await stageBatch(ids)
+      const round = (await stageContext(instance)).handling.round
+      const context = () => request(app).get(`${root}/batch-push-context/${instance}`).set('x-test-user', handler)
+      const save = (id: string) => saveResults(instance, { operationId: randomUUID(), ...round, rows: [{ id, version: 1, data: { [resultField]: 'Ready' } }] })
+      const finish = () => product.dispatchAction(instance, { action: 'handle', ...(post ? { fieldWrites: { request_details: 'Ready' } } : {}) }, { userId: handler, roles: ['user'] })
+      const concealed = (response: { text: string }) => {
+        expect(response.text).not.toContain(hidden)
+        expect(response.text).not.toContain('Hidden')
+      }
+      await q('UPDATE meta_sheets SET row_level_read_permissions_enabled=true,conditional_read_rules=$2::jsonb WHERE id=$1', [sheet, JSON.stringify(explicit ? [] : hideProject)])
+      try {
+        if (explicit) await q("INSERT INTO record_permissions(sheet_id,record_id,subject_type,subject_id,access_level) VALUES($1,$2,'user',$3,'none')", [sheet, hidden, handler])
+        const live = await context()
+        concealed(live)
+        if (post) {
+          expect(live.body.data.handling.blockedReason).toBe('source_write_denied')
+          expect(live.body.data.deletedCount ?? 0).toBe(0)
+        } else {
+          expect(live.status).toBe(403)
+          expect((await save(remaining)).status).toBe(403)
+        }
+        await expect(finish()).rejects.toMatchObject({ code: 'BATCH_RESULTS_INCOMPLETE' })
+        await recycle(hidden)
+        if (denial === 'purged') await q('DELETE FROM meta_records_trash WHERE record_id=$1', [hidden])
+        const source = await batchRead('/view', { sheetId: sheet, batchRows: instance }, post ? sender : handler)
+        concealed(source)
+        expect.soft(source.status, source.text).toBe(200)
+        expect.soft(source.body.data?.meta.batchRows).toEqual({ total: ids.length - 1 })
+        if (readable) await recycle(readable)
+        const history = await getPlan(plan.id)
+        if (explicit) {
+          expect(history.body.data.groups[0].records).toMatchObject([{ id: hidden, missing: true, data: {} }, { id: remaining, missing: false }])
+        } else {
+          expect(history.status).toBe(403)
+          concealed(history)
+        }
+        const page = await context()
+        concealed(page)
+        await expect(finish()).rejects.toMatchObject({ code: 'BATCH_RESULTS_INCOMPLETE' })
+        const refused = await save(hidden)
+        expect(refused.status).toBe(403)
+        concealed(refused)
+        const saved = await save(remaining)
+        concealed(saved)
+        expect.soft(saved.status, saved.text).toBe(200)
+        expect(page.status, page.text).toBe(200)
+        expect(saved.body.data).toEqual({ updated: [remaining], failed: [] })
+        expect(page.body.data.deletedCount ?? 0).toBe(readable ? 1 : 0)
+        expect(page.body.data).toMatchObject({ rows: [{ id: remaining }], handling: { blockedReason: null, editableRecordIds: [remaining] } })
+        expect((await finish()).status).toBe(post ? 'pending' : 'approved')
+      } finally {
+        await q('DELETE FROM record_permissions WHERE sheet_id=$1 AND record_id=$2', [sheet, hidden])
+        await q("UPDATE meta_sheets SET row_level_read_permissions_enabled=false,conditional_read_rules='[]'::jsonb WHERE id=$1", [sheet])
+        await q('DELETE FROM meta_records_trash WHERE sheet_id=$1', [sheet])
+      }
+    })
+    if (post) await independentWorkflow(run)
+    else {
+      await configure([{ id: resultField, required: true }])
+      try { await run() } finally { await configure([]) }
+    }
   })
 })

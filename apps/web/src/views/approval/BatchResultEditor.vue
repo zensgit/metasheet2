@@ -78,7 +78,7 @@ import MetaRecordHistoryPanel from '../../multitable/components/MetaRecordHistor
 import { isEmptyValue } from '../../approvals/fieldVisibility'
 import { MtButton } from '../../multitable/ui'
 import { randomUuid } from '../../utils/uuid'
-import { batchRecordLabel, isBatchIdentityField, resolveBatchLabelPeople } from '../../multitable/utils/batch-record-label'
+import { batchRecordLabel, isBatchIdentityField, isJsonObjectText, resolveBatchLabelPeople } from '../../multitable/utils/batch-record-label'
 const props = defineProps<{
   instanceId: string
   context: BatchPushContext
@@ -177,7 +177,8 @@ const identityFields = computed(() => props.context.fields.filter(field => isBat
   && !handling.value?.fields.some(item => item.id === field.id)))
 function recordLabel(row: MetaRecord, index: number): string {
   if (post.value) {
-    const values = identityFields.value.map(field => row.data[field.id]).filter(value => (typeof value === 'string' && value.trim()) || typeof value === 'number')
+    const values = identityFields.value.map(field => row.data[field.id])
+      .filter(value => (typeof value === 'string' && value.trim() && !isJsonObjectText(value)) || typeof value === 'number')
     const position = rows.value.findIndex(item => item.id === row.id) + 1
     return [...new Set(values)].slice(0, 3).join(' · ') || tr(`记录 ${position}`, `Record ${position}`)
   }
