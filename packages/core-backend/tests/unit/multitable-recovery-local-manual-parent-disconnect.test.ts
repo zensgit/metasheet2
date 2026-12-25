@@ -136,14 +136,14 @@ describe('local manual target flag-OFF receipt', () => {
       ...offResponses, preview: { ...offResponses.preview, body: { ...offResponses.preview.body, data: 'synthetic' } },
     }, tableCount: 10 }],
     ['missing table count', { responses: offResponses }],
-    ['below-minimum table count', { responses: offResponses, tableCount: 6 }],
-    ['fractional table count', { responses: offResponses, tableCount: 7.5 }],
+    ['below-minimum table count', { responses: offResponses, tableCount: 9 }],
+    ['fractional table count', { responses: offResponses, tableCount: 10.5 }],
     ['unsafe table count', { responses: offResponses, tableCount: Number.MAX_SAFE_INTEGER + 1 }],
   ])('refuses %s despite a clean child exit', async (_case, receipt) => {
     await expect(runOffProbe(receipt)).rejects.toThrow(/^RECOVERY_LOCAL_ROLLBACK_RESULT_INVALID$/)
   })
 
-  it.each([7, 10])('accepts both exact HTTP refusals and %i checked tables after clean exit', async tableCount => {
+  it.each([10, 11])('accepts both exact HTTP refusals and %i checked tables after clean exit', async tableCount => {
     const receipt = { responses: offResponses, tableCount }
     await expect(runOffProbe(receipt)).resolves.toEqual(receipt)
   })

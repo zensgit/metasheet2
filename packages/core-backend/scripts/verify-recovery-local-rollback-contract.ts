@@ -6,9 +6,12 @@ export const ROLLBACK_REQUIRED_ARCHIVE_TABLES = [
 ] as const
 
 export const ROLLBACK_SCOPED_TABLES: readonly string[] = [
+  'meta_sheets',
   'meta_records',
   'meta_record_revisions',
   'multitable_attachments',
+  'meta_record_history_operations',
+  'meta_record_history_operation_members',
 ]
 
 export const ROLLBACK_MIN_TABLE_COUNT = ROLLBACK_REQUIRED_ARCHIVE_TABLES.length + ROLLBACK_SCOPED_TABLES.length
