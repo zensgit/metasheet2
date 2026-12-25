@@ -20,6 +20,8 @@
       :defaults="defaults"
       :preflight="preflight"
       :preflight-error-status="preflightErrorStatus"
+      :preflight-checking="preflightPending"
+      :installing="installing"
       :source-preflight="sourcePreflight"
       :source-preflight-error-status="sourcePreflightErrorStatus"
       :binding="sourceBinding"
@@ -76,7 +78,8 @@
       :aria-label="bi('体检与安装', 'Health check and install')"
     >
     <!-- ===================================================================
-         PREFLIGHT — 查. Read tier, provisions nothing. Every blocker now
+         PREFLIGHT — 查. Read tier, provisions nothing, so it runs once by
+         itself when the page opens; the button repeats it. Every blocker now
          leads with what is missing and what to do about it; the route's own
          paste-able fix line stays VERBATIM inside the disclosure, because an
          operator copies that line and a rewritten fix is a wrong fix.
@@ -96,7 +99,7 @@
         :disabled="busy"
         @click="loadPreflight"
       >
-        {{ bi('检查一下', 'Run the check') }}
+        {{ preflightAnswered ? bi('重新检查', 'Check again') : bi('检查一下', 'Run the check') }}
       </button>
 
       <template v-if="preflight">
@@ -921,6 +924,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useLocale } from '../../../composables/useLocale'
 import { useAuth } from '../../../composables/useAuth'
+import { getAuthPrincipalKey, onAuthSessionSwitch } from '../../../composables/authPrincipal'
 import type { IntegrationScope } from '../../../services/integration/workbench'
 import StockPrepTechnicalDetails from './StockPrepTechnicalDetails.vue'
 import StockPreparationSourceBindingPanel from './StockPreparationSourceBindingPanel.vue'
@@ -953,7 +957,11 @@ import {
   type StockPreparationInstallStepResult,
   type StockPreparationInstallStepStatus,
 } from '../../../services/integration/stockPreparation/installRun'
-import { canRunStockPrepInstall } from '../../../services/integration/stockPreparation/workbenchAccess'
+import {
+  STOCK_PREP_READ,
+  canRunStockPrepInstall,
+  satisfiesStockPrepAccess,
+} from '../../../services/integration/stockPreparation/workbenchAccess'
 // 源就绪预检 — the source half of 体检. Its permission predicate lives in ITS OWN service and not in
 // workbenchAccess.ts on purpose: the tier it needs is the integration read tier, deliberately outside
 // the R-11 stock-prep namespace (a source read against the customer's system is not a queue-operator
@@ -1239,15 +1247,19 @@ async function loadSourcePreflight(declaredBridge?: StockPrepDeclarableBridge): 
   }
 }
 
+/** The banner is up because of the deployment check, so a newer check may take it down again. */
+let bannerFromPreflight = false
+
 /** Only an HTTP status reaches state — a server message could carry a value. */
-function recordError(error: unknown): void {
+function recordError(error: unknown, fromPreflight = false): void {
+  bannerFromPreflight = fromPreflight
   errorStatus.value = error instanceof StockPreparationInstallReadError ? error.status : 0
 }
 
 /**
  * THE DEPLOYMENT-PREFLIGHT READ'S OWN ERROR SLOT, separate from the page-wide `errorStatus` banner.
  *
- * `errorStatus` is shared by three actions (the manifest read on mount, the preflight read, the
+ * `errorStatus` is shared by three actions (the manifest read, the preflight read, the
  * install run), which is right for a banner that says 「这一页有一次读失败了」 — and wrong for the
  * wizard's ④ badge, which is a claim about the PREFLIGHT specifically. Feeding the shared slot to the
  * wizard meant a manifest 500 on first paint repainted 「建表 + 装列」, and an install-run refusal
@@ -1255,13 +1267,23 @@ function recordError(error: unknown): void {
  */
 const preflightErrorStatus = ref<number | null>(null)
 
-async function run(task: () => Promise<void>): Promise<void> {
+/** A deployment check is out: the automatic one, a pressed one, or the ones an install run makes. */
+const preflightChecking = ref(false)
+/** The last check answered. A failed one leaves an older result behind, but that is no longer current. */
+const preflightCurrent = computed(() => preflight.value !== null && preflightErrorStatus.value === null)
+/** ...and there is no current result to show meanwhile. A current one stays up until it is replaced. */
+const preflightPending = computed(() => preflightChecking.value && !preflightCurrent.value)
+const preflightAnswered = computed(() => preflight.value !== null || preflightErrorStatus.value !== null)
+/** Every check, install run, scope change, account change and unmount takes a number; only the latest may write. */
+let preflightTurn = 0
+
+async function run(task: () => Promise<void>, isPreflight = false): Promise<void> {
   busy.value = true
   errorStatus.value = null
   try {
     await task()
   } catch (error) {
-    recordError(error)
+    recordError(error, isPreflight)
   } finally {
     busy.value = false
   }
@@ -1273,24 +1295,83 @@ async function loadDefaults(): Promise<void> {
   })
 }
 
+/** Whose session this is. Unreadable session metadata is one constant, so it never equals a real one. */
+function accountKey(): string | null {
+  try {
+    return getAuthPrincipalKey()
+  } catch {
+    return 'invalid'
+  }
+}
+
+/** Takes down the check's own banner only: a manifest or install failure keeps its banner. */
+function clearPreflightBanner(): void {
+  if (bannerFromPreflight) errorStatus.value = null
+}
+
+async function readPreflight(): Promise<void> {
+  const turn = ++preflightTurn
+  const account = accountKey()
+  // Another tab can swap the account without notifying this one, so the answer re-checks it.
+  const superseded = () => turn !== preflightTurn || account !== accountKey()
+  preflightChecking.value = true
+  clearPreflightBanner()
+  try {
+    const answer = await readStockPreparationPreflight(props.scope)
+    if (superseded()) return
+    // Read unasked, so a gateway's page answering in the server's place must land as 「没读到」, not break the page.
+    if (!Array.isArray(answer.blockers)) throw new StockPreparationInstallReadError(0, STOCK_PREPARATION_PREFLIGHT_ROUTE)
+    preflight.value = answer
+    preflightErrorStatus.value = null
+  } catch (error) {
+    if (superseded()) return
+    // Recorded here as well as by the caller — same clamping rule (status only, never a message), so the
+    // wizard's ④ badge can distinguish 「这次预检没读到」 from 「这一页别的地方读失败了」.
+    preflightErrorStatus.value = error instanceof StockPreparationInstallReadError ? error.status : 0
+    throw error
+  } finally {
+    if (turn === preflightTurn) preflightChecking.value = false
+  }
+}
+
 async function loadPreflight(): Promise<void> {
+  await run(readPreflight, true)
+}
+
+/**
+ * The one check this page makes by itself. The route only looks things up in this system: it writes
+ * nothing and never contacts the customer's database. The SOURCE check does contact it, so that one
+ * must never be called from here (D6).
+ *
+ * It does not take `busy`, so every button stays usable, and a press simply supersedes it. A current
+ * result is not read again; a failed read is tried again only when a page is opened.
+ */
+async function autoCheckPreflight(): Promise<void> {
+  if (preflightCurrent.value || preflightChecking.value) return
+  if (!satisfiesStockPrepAccess(auth.getAccessSnapshot(), STOCK_PREP_READ)) return
+  try {
+    await readPreflight()
+  } catch (error) {
+    if (errorStatus.value === null) recordError(error, true)
+  }
+}
+
+/** Drop the result, and any answer still on its way: they belong to another scope or account. */
+function forgetPreflight(): void {
+  preflightTurn += 1
+  preflightChecking.value = false
+  preflight.value = null
+  clearPreflightBanner()
   preflightErrorStatus.value = null
-  await run(async () => {
-    try {
-      preflight.value = await readStockPreparationPreflight(props.scope)
-    } catch (error) {
-      // Recorded here as well as by `run` — same clamping rule (status only, never a message), so the
-      // wizard's ④ badge can distinguish 「这次预检没读到」 from 「这一页别的地方读失败了」.
-      preflightErrorStatus.value = error instanceof StockPreparationInstallReadError ? error.status : 0
-      throw error
-    }
-  })
 }
 
 async function startInstall(): Promise<void> {
   results.value = []
   report.value = null
   installing.value = true
+  // The run makes its own checks, so an automatic answer still on its way is already out of date.
+  const turn = ++preflightTurn
+  preflightChecking.value = true
   if (stepsFold.value) stepsFold.value.open = true
   await run(async () => {
     const api = createStockPreparationInstallApi(props.scope)
@@ -1303,11 +1384,37 @@ async function startInstall(): Promise<void> {
     await loadPreflight()
   })
   installing.value = false
+  if (turn === preflightTurn) preflightChecking.value = false
 }
 
-onMounted(() => { void loadDefaults() })
+onMounted(() => {
+  void loadDefaults()
+  void autoCheckPreflight()
+})
 // The shell keeps one instance for both pages, so changing page is also the retry for a failed first read.
-watch(() => props.mode, () => { if (!defaults.value && !busy.value) void loadDefaults() })
+watch(() => props.mode, () => {
+  if (!defaults.value && !busy.value) void loadDefaults()
+  void autoCheckPreflight()
+})
+watch([() => props.scope.tenantId, () => props.scope.workspaceId], () => {
+  forgetPreflight()
+  void autoCheckPreflight()
+})
+
+// Another account must not see this one's result. Its permissions may not have loaded at this moment, so
+// nothing is sent for it here: the next page opening, or a press, does. A token refresh for the same
+// person is not a change.
+let shownAccount = accountKey()
+const stopWatchingAccount = onAuthSessionSwitch(() => {
+  const account = accountKey()
+  if (account === shownAccount) return
+  shownAccount = account
+  forgetPreflight()
+})
+onBeforeUnmount(() => {
+  stopWatchingAccount()
+  preflightTurn += 1
+})
 
 /**
  * How many configured sandbox write-allowlist entries the SERVER withheld for sitting outside the
@@ -1438,6 +1545,7 @@ function sourceCell(): Pick<StatusCell, 'value' | 'note' | 'tone'> {
 }
 
 function preflightCell(): Pick<StatusCell, 'value' | 'note' | 'tone'> {
+  if (preflightPending.value) return { value: bi('正在检查…', 'Checking…'), note: '', tone: 'unknown' }
   if (preflightErrorStatus.value !== null) return { value: bi('没读到', 'Could not be read'), note: '', tone: 'danger' }
   if (!preflight.value) {
     return { value: bi('未检查', 'Not checked'), note: bi('点「检查一下」就能看到', 'press “Run the check” to see'), tone: 'unknown' }

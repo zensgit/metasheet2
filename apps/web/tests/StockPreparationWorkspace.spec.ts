@@ -975,6 +975,7 @@ describe('StockPreparationWorkspace shell', () => {
     for (const key of VIEW_KEYS) {
       expect(root.querySelector(`[data-testid="stock-prep-tab-${key}"]`)).not.toBeNull()
     }
+    expect(root.querySelector('[data-testid="stock-prep-tab-project-board"]'), 'no project is open').toBeNull()
     // P1-1 (设计稿 §2.2, D3=A): 8 -> 9 -> 14 -> 15. 14 was PR #5555's alignment, not a new tab:
     // this actor holds a bare `integration:admin`, which the SERVER has always counted as a platform
     // admin (`PLATFORM_ADMIN_PERMISSIONS`) while the browser's `hasPermission` did not.
@@ -984,7 +985,8 @@ describe('StockPreparationWorkspace shell', () => {
     // rendered) + 1 【帮助】. 15 -> 16 is 备料分批拉取第一期 step 4 PR-7's 拉取待确认 (R-62 ①), the last item of
     // 【工作】: PULL tier, which a platform admin satisfies through the ladder. 16 -> 13 is the owner's
     // 2026-10-27 ruling 「不用就去掉」: 旧「仪表盘」, 旧「备料行」 and 旧「异常队列」 left 深度工具.
-    expect(root.querySelectorAll('[data-testid^="stock-prep-tab-"]').length).toBe(14)
+    // 14 -> 13: 项目备料 is listed only while a project is open.
+    expect(root.querySelectorAll('[data-testid^="stock-prep-tab-"]').length).toBe(13)
   })
 
   // O2 / R-11: the operator tier. The tab strip is itself a control surface, so a tab whose panel
@@ -1040,8 +1042,9 @@ describe('StockPreparationWorkspace shell', () => {
     // The seven legacy MVP tabs stay platform-admin and did NOT come along with this code.
     // 7 -> 8 is P2-1's 项目查询: same operate tier as 今天要处理 / 项目备料, which this code satisfies.
     // 8 -> 9 is PR-7's 拉取待确认 (R-62 ①): PULL tier, which `stock-prep:admin` satisfies on the server's ladder.
-    expect(adminRoot.querySelectorAll('[data-testid^="stock-prep-tab-"]').length).toBe(10)
-    for (const key of ['home', 'project-board', 'project-query', 'refresh-queue', 'getting-started', 'install', 'ops', 'material-rules', 'confirmation-queue', 'help']) {
+    // 10 -> 9: 项目备料 is listed only while a project is open.
+    expect(adminRoot.querySelectorAll('[data-testid^="stock-prep-tab-"]').length).toBe(9)
+    for (const key of ['home', 'project-query', 'refresh-queue', 'getting-started', 'install', 'ops', 'material-rules', 'confirmation-queue', 'help']) {
       expect(adminRoot.querySelector(`[data-testid="stock-prep-tab-${key}"]`), `${key} must be visible`).not.toBeNull()
     }
     for (const key of LEGACY_MVP_VIEW_KEYS) {
@@ -1153,7 +1156,8 @@ describe('StockPreparationWorkspace shell', () => {
     // and 项目备料 join the twelve. 14 -> 15 (P2-1): 项目查询 rides that same operate tier.
     // 15 -> 16 (PR-7, R-62 ①): 拉取待确认 rides the PULL tier, which both codes satisfy on the server's ladder.
     // 16 -> 13 (owner 2026-10-27, 「不用就去掉」): 旧「仪表盘」, 旧「备料行」 and 旧「异常队列」 were retired from 深度工具.
-    expect(root.querySelectorAll('[data-testid^="stock-prep-tab-"]').length).toBe(14)
+    // 14 -> 13: 项目备料 is listed only while a project is open.
+    expect(root.querySelectorAll('[data-testid^="stock-prep-tab-"]').length).toBe(13)
     ;(root.querySelector('[data-testid="stock-prep-tab-install"]') as HTMLButtonElement).click()
     await flushUi()
 
@@ -1177,7 +1181,7 @@ describe('StockPreparationWorkspace shell', () => {
     const header = root.querySelector('[data-testid="stock-prep-workbench-header"]')!
     expect(header.querySelector('h1, h2')).toBeNull()
     expect(header.querySelector('[data-testid="stock-prep-standalone-brand"]')?.textContent).toContain('MetaSheet')
-    expect(header.querySelector('[data-testid="stock-prep-navigation-toggle"]')?.textContent).toContain('项目备料')
+    expect(header.querySelector('[data-testid="stock-prep-navigation-toggle"]')?.textContent?.trim()).toBe('项目列表')
     expect(header.querySelector('[data-testid="stock-prep-project-context"]')).toBeNull()
     expect(panel.querySelector('.stock-prep__panel-title')).toBeNull()
     expect(panel.querySelector('.stock-prep__panel-desc')).toBeNull()
@@ -1231,8 +1235,7 @@ describe('StockPreparationWorkspace shell', () => {
       dialog.open = false
       dialog.dispatchEvent(new Event('close'))
     }
-    await waitForSelector(root, '[data-testid="stock-prep-install-preflight-run"]:enabled')
-    root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-install-preflight-run"]')!.click()
+    // Nothing is pressed: the page runs the deployment check itself, once.
     const blocker = await waitForSelector(root, '[data-testid="stock-prep-install-blocker"]')
 
     const pointer = root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-install-code-pointer-go"]')!
@@ -1851,6 +1854,58 @@ describe('StockPreparationWorkspace shell', () => {
     )
     // …but stays values-free in the DOM: the internal handle is never rendered.
     expect(root.textContent || '').not.toContain('proj-alpha')
+  })
+
+  it.each([
+    { locale: 'zh-CN', notice: '旧版页面', back: '返回项目列表' },
+    { locale: 'en', notice: 'older page', back: 'Back to projects' },
+  ])('marks every legacy page as an older version with a way back to the project list ($locale)', async ({ locale, notice, back }) => {
+    mockStockPrepReads()
+    h.locale = locale
+    const root = await mountShell()
+    const active = () => root.querySelector('[data-testid="stock-prep-panel"]')?.getAttribute('data-active')
+    const note = () => root.querySelector<HTMLElement>('[data-testid="stock-prep-legacy-note"]')
+    for (const key of LEGACY_MVP_VIEW_KEYS) {
+      root.querySelector<HTMLButtonElement>(`[data-testid="stock-prep-tab-${key}"]`)!.click()
+      await flushUi()
+      expect(active()).toBe(key)
+      expect(note()?.textContent, key).toContain(notice)
+      expect(root.querySelector('[data-testid="stock-prep-panel"]')?.firstElementChild, `${key}: first line of the page`).toBe(note())
+      const button = root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-legacy-back"]')!
+      expect(button.textContent?.trim()).toBe(back)
+      button.click()
+      await flushUi()
+      expect(active()).toBe('home')
+      expect(note()).toBeNull()
+    }
+    for (const key of ['confirmation-queue', 'install', 'ops', 'help']) {
+      root.querySelector<HTMLButtonElement>(`[data-testid="stock-prep-tab-${key}"]`)!.click()
+      await flushUi()
+      expect(active()).toBe(key)
+      expect(note(), key).toBeNull()
+    }
+  })
+
+  it('stays on the page when a panel names one this account cannot see', async () => {
+    h.permissions = ['stock-prep:read']
+    h.route.query = { tab: 'help' }
+    const root = await mountShell()
+    const active = () => root.querySelector('[data-testid="stock-prep-panel"]')?.getAttribute('data-active')
+    const card = root.querySelector('[data-testid="stock-prep-help-card"]') as HTMLElement & {
+      __vueParentComponent: { emit: (event: string, ...args: unknown[]) => void }
+    }
+    // The card itself offers no such link; the event is raised directly to reach the shell's own check.
+    expect(card.querySelector('button')).toBeNull()
+    const { emit } = card.__vueParentComponent
+    for (const args of [['ops'], ['bom-snapshot-diff'], ['project-board', 'SYN-HIDDEN'], ['dashboard']]) {
+      emit('navigate-stage', ...args)
+      await flushUi()
+      expect(active(), args.join(' ')).toBe('help')
+    }
+    expect(h.router.replace).not.toHaveBeenCalled()
+    emit('navigate-stage', 'confirmation-queue')
+    await flushUi()
+    expect(active(), 'a visible page still opens').toBe('confirmation-queue')
   })
 
   it('drops the snapshot handle when the operator opens a different project by number', async () => {

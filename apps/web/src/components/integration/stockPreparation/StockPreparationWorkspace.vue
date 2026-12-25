@@ -8,7 +8,7 @@
         <StockPreparationRail
           v-if="!expired"
           :groups="railGroups"
-          :active-key="effectiveKey"
+          :active-key="landingPending ? null : effectiveKey"
           :counts="railCounts"
           @click.capture="guardInteraction"
           @select="handleRailSelect"
@@ -141,6 +141,15 @@
       data-testid="stock-prep-panel"
       :data-active="effectiveKey"
     >
+      <div v-if="activeView.legacyMvp" class="stock-prep__legacy" data-testid="stock-prep-legacy-note">
+        <p>{{ bi(
+          '这是旧版页面，只有平台管理员能看到。日常备料请用「项目列表」。',
+          'This is an older page that only platform administrators can see. For daily work, use Projects.',
+        ) }}</p>
+        <button type="button" data-testid="stock-prep-legacy-back" @click="handleRailSelect('home')">
+          {{ bi('返回项目列表', 'Back to projects') }}
+        </button>
+      </div>
       <!-- Home and project details have their own headings and actions. Other tools retain
            their instructions and any provisioning or confirmation warning next to the controls. -->
       <template v-if="!operatorPanel">
@@ -155,7 +164,7 @@
            six MVP tabs below were explicitly not revived by that ruling and stay platform-admin. -->
       <!-- 项目备料页 — the operator's single page. It composes the existing panels; the shell keeps
            owning routing and the shared project context, exactly as it does for every other tab. -->
-      <!-- 今天要处理 AND 项目备料 ARE ONE BRANCH, ON PURPOSE.
+      <!-- 项目列表 AND 项目备料 ARE ONE BRANCH, ON PURPOSE.
            P0 shipped the task home INSIDE this component, keyed on 「?projectNo= 无值即首页」. P1-1
            gives the home its own rail item WITHOUT reimplementing it: `home` is this same component
            with the number withheld, `project-board` is it with the number passed. One branch rather
@@ -556,14 +565,14 @@ const views: StockPreparationViewTab[] = [
   // `landsOnStockPrepProjectBoard` keeps their landing on the confirmation queue, because their job
   // on this page is the queue and the install/health surfaces and moving it is a change nobody asked
   // for. That is why the landing tab is computed rather than left to "the first visible one".
-  // 今天要处理 — P1-1's own rail item for the task home P0 shipped inside 项目备料. Same
+  // 项目列表 — P1-1's own rail item for the task home P0 shipped inside 项目备料. Same
   // `operatorBoard` flag as the board below, and that is not shorthand: it IS the same component,
   // the same directory read and the same tier, addressed with no project open.
   {
     key: 'home',
     operatorBoard: true,
-    zh: '今天要处理',
-    en: 'Today',
+    zh: '项目列表',
+    en: 'Projects',
     zhDesc: '按项目号或名称搜索，也可以按待办状态筛选。选择项目查看明细，或直接处理对应的待办。',
     enDesc: 'Search by project number or name, or filter by status. Select a project to view details or act on a pending task.',
     endpoint: '/api/integration/stock-preparation/operator/projects',
@@ -875,11 +884,15 @@ const visibleViewKeys = computed<string[]>(() => visibleViews.value.map((view) =
  * is the one place a permission is consulted. A key present in the manifest but absent from `views`
  * simply does not render — the manifest cannot conjure a tab, only place one — and the alignment of
  * the two lists is asserted in StockPreparationRail.spec.ts rather than defended at runtime.
+ *
+ * 项目备料 is listed only while a project is open: without one it renders the same page as 项目列表.
+ * It stays in `visibleViews`, so links and jumps that name it keep working.
  */
 const railGroups = computed<StockPreparationRailGroupView[]>(() => {
   const visible = visibleViews.value
   const byKey = new Map(visible.map((view) => [view.key as string, view]))
   const label = (key: string): StockPreparationRailItemView | null => {
+    if (key === 'project-board' && selectedProjectNo.value.length === 0) return null
     const view = byKey.get(key)
     return view ? { key: view.key, zh: view.zh, en: view.en } : null
   }
@@ -1052,13 +1065,11 @@ const activeKey = ref<StockPreparationViewKey | null>(null)
  * D3 (hardening wave, 2026-09-08) — 无项目号时两入口收敛.
  *
  * `home` and `project-board` are the SAME component with the project number withheld or not (§2.3) —
- * a click on 项目备料 while `selectedProjectNo` is still empty renders EXACTLY what 今天要处理 would.
- * The panel was always right; what was wrong is the HIGHLIGHT: before this fold, choosing
- * `project-board` with no number lit up 项目备料 in the rail while the screen showed 今天要处理's task
- * list — highlighted-A-shows-B, which reads as a bug even though nothing actually broke.
+ * naming 项目备料 (`?tab=project-board`, 开始使用's button) while `selectedProjectNo` is still empty
+ * renders EXACTLY what 项目列表 would, and the rail has no 项目备料 item to highlight at that point.
  *
  * This folds the effective key, not the raw choice: `activeKey.value` still remembers
- * `'project-board'` was clicked (so a project opened moments later from 今天要处理's own picker still
+ * `'project-board'` was asked for (so a project opened moments later from 项目列表's own picker still
  * reads as "the reader is on the board", not as a second navigation), but `activeView` below renders
  * `home`'s label/description and the rail highlights `home` for as long as no number is open.
  *
@@ -1292,10 +1303,10 @@ function handleRailSelect(key: string): void {
   }
   if (stockReviewKey.value) void router.replace({ query: { ...shellQueryBase(), tab: key } })
   activeKey.value = key as StockPreparationViewKey
-  // 今天要处理 MEANS 「没有项目打开」, so picking it clears the state bit that says otherwise.
+  // 项目列表 MEANS 「没有项目打开」, so picking it clears the state bit that says otherwise.
   // Without this the URL keeps `?projectNo=` while the panel shows the task list, and the next
   // reload (which now honours the number — see `deepLinkedProjectBoard`) would reopen the project
-  // the reader just navigated away from. The board's own 「返回今天要处理」 already goes through
+  // the reader just navigated away from. The board's own 「返回项目列表」 already goes through
   // `handleProjectNoSelect('')`; this puts the rail on the same path rather than a second one.
   if (key === 'home' && selectedProjectNo.value.length > 0) {
     // `handleProjectNoSelect` already rebuilds the query through `shellQueryBase()`, so letting it
@@ -1313,9 +1324,9 @@ function applyProjectNo(projectNo: string): boolean {
   const changed = selectedProjectNo.value.trim() !== projectNo.trim()
   if (changed) selectedProjectId.value = undefined
   selectedProjectNo.value = projectNo
-  // 今天要处理 ⇄ 项目备料 FOLLOW THE NUMBER. The two rail items are one component switched by a prop
+  // 项目列表 ⇄ 项目备料 FOLLOW THE NUMBER. The two rail items are one component switched by a prop
   // (see the panel branch), so opening a project from the home page has to move the RAIL as well —
-  // otherwise the reader presses 「打开」 and the rail still highlights 今天要处理 while the panel
+  // otherwise the reader presses 「打开」 and the rail still highlights 项目列表 while the panel
   // shows a project. Compared against `effectiveKey` rather than `activeKey` because a reader who has
   // not clicked anything yet is on their LANDING, which is exactly the case this fires in most often.
   //
@@ -1338,7 +1349,7 @@ function handleProjectNoSelect(projectNo: string): void {
   const changed = applyProjectNo(projectNo)
   // Replace, not push: opening a project is not a history step.
   //
-  // AN EMPTY NUMBER REMOVES THE KEY rather than writing `?projectNo=`. This is the 返回今天要处理
+  // AN EMPTY NUMBER REMOVES THE KEY rather than writing `?projectNo=`. This is the 返回项目列表
   // path (§2.3 makes `?projectNo=` the 首页 ⇄ 工作区 state bit), and a query that still carries an
   // empty value is not the same URL as one that carries none — reloading or sharing it would land
   // on a page whose own reading of "is a project open" disagreed with the shell's.
@@ -1373,14 +1384,19 @@ function handleProjectSelect(projectId: string): void {
 //
 // Home queue shortcuts, project lookup and confirmation completion can name a project.
 // Apply the tab and number together so the destination never reads the previous project.
+//
+// A key this principal cannot see is refused: `activeView` would fold it to their landing page.
 function handleNavigateStage(viewKey: string, projectNo?: string): boolean {
-  if (!sessionCurrent()) return false
+  if (!sessionCurrent() || !visibleViewKeys.value.includes(viewKey)) return false
   if ((viewKey !== effectiveKey.value || (projectNo?.trim() && projectNo.trim() !== selectedProjectNo.value)) && !mayLeaveRules()) return false
   activeKey.value = viewKey as StockPreparationViewKey
   if (typeof projectNo === 'string' && projectNo.trim().length > 0) {
     // One replace, made by `handleProjectNoSelect` — whose query already comes from `shellQueryBase()`,
     // so 项目查询's bits are dropped in the SAME navigation rather than in a second one racing it.
     handleProjectNoSelect(projectNo.trim())
+  } else if (viewKey === 'home' && selectedProjectNo.value.length > 0) {
+    // Same as picking 项目列表 in the menu: the list means no project is open.
+    handleProjectNoSelect('')
   } else dropStaleProjectQueryState()
   return true
 }
@@ -1956,6 +1972,38 @@ function effectLabel(view: StockPreparationViewTab): string {
   padding: var(--ms-space-4);
   border-radius: var(--ms-radius-md);
   background: var(--ms-bg-card);
+}
+
+.stock-prep__legacy {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ms-space-2) var(--ms-space-3);
+  margin: 0 0 var(--ms-space-3);
+  padding: var(--ms-space-2) var(--ms-space-3);
+  border: 1px solid var(--ms-border-light);
+  border-radius: 8px;
+  background: var(--ms-bg-page);
+  color: var(--ms-text-2);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.stock-prep__legacy p { margin: 0; }
+
+.stock-prep__legacy button {
+  padding: 5px var(--ms-space-3);
+  border: 1px solid var(--ms-border-light);
+  border-radius: 6px;
+  background: var(--ms-bg-card);
+  color: var(--ms-text-1);
+  font: inherit;
+  cursor: pointer;
+}
+
+.stock-prep__legacy button:hover {
+  color: var(--ms-color-primary);
+  border-color: var(--ms-color-primary);
 }
 
 .stock-prep__panel-title {

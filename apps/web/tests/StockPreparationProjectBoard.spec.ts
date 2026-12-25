@@ -23,6 +23,7 @@ const h = vi.hoisted(() => ({
   locale: 'zh-CN' as string,
   permissions: ['stock-prep:read', 'stock-prep:operate'] as string[],
   roles: [] as string[],
+  routeQuery: {} as Record<string, string>,
   apiFetch: vi.fn(),
 }))
 
@@ -67,7 +68,7 @@ const routerPush = vi.hoisted(() => vi.fn())
 const routerReplace = vi.hoisted(() => vi.fn())
 vi.mock('vue-router', () => ({
   routerKey: Symbol('router'),
-  useRoute: () => ({ query: {} }),
+  useRoute: () => ({ query: h.routeQuery }),
   useRouter: () => ({ push: routerPush, replace: routerReplace }),
 }))
 
@@ -808,6 +809,7 @@ describe('项目备料页 — the operator project board', () => {
     // the board's pull. The floor operator (no pull) is exercised by name where the pull is the point.
     h.permissions = ['stock-prep:read', 'stock-prep:operate', 'stock-prep:pull']
     h.roles = []
+    h.routeQuery = {}
     routeApi()
     routerPush.mockReset()
     routerReplace.mockReset()
@@ -848,7 +850,7 @@ describe('项目备料页 — the operator project board', () => {
 
   // ---- B-01 the tab, and whose landing it is -------------------------------------------------
 
-  it('B-01: the tab is present for the operator tier and absent for everyone below it', async () => {
+  it('B-01: with a project open, the tab is present for the operator tier and absent for everyone below it', async () => {
     const cases: { permissions: string[]; roles: string[]; visible: boolean }[] = [
       { permissions: ['stock-prep:read', 'stock-prep:operate'], roles: [], visible: true },
       { permissions: ['stock-prep:admin'], roles: [], visible: true },
@@ -861,6 +863,7 @@ describe('项目备料页 — the operator project board', () => {
     for (const actor of cases) {
       h.permissions = [...actor.permissions]
       h.roles = [...actor.roles]
+      h.routeQuery = { projectNo: PROJECT_NO }
       const root = mount(StockPreparationWorkspace)
       await nextTick()
       const tab = root.querySelector('[data-testid="stock-prep-tab-project-board"]')
@@ -881,15 +884,15 @@ describe('项目备料页 — the operator project board', () => {
   //     on an empty queue was the documented dead end (设计稿 §2.3 A1). They land on 开始使用 here
   //     because this file's `routeApi` answers the deployment preflight with `{}`, i.e. not ready —
   //     and a not-ready (or unreadable) deployment lands on the wizard, never on the health page.
-  it('B-01: an operator LANDS on 今天要处理; a platform admin lands where D2 sends them', async () => {
+  it('B-01: an operator LANDS on 项目列表; a platform admin lands where D2 sends them', async () => {
     h.permissions = ['stock-prep:read', 'stock-prep:operate']
     h.roles = []
     let root = mount(StockPreparationWorkspace)
     await flush()
     expect(root.querySelector('[data-testid="stock-prep-panel"]')?.getAttribute('data-active')).toBe('home')
     expect(landsOnStockPrepProjectBoard({ roles: h.roles, permissions: h.permissions })).toBe(true)
-    // ...and 项目备料 is still one click away, still its own rail item.
-    expect(root.querySelector('[data-testid="stock-prep-tab-project-board"]')).not.toBeNull()
+    // ...and 项目备料 joins the rail only once a project is open.
+    expect(root.querySelector('[data-testid="stock-prep-tab-project-board"]')).toBeNull()
     remount()
 
     h.permissions = ['integration:admin']

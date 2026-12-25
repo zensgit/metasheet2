@@ -335,6 +335,10 @@ describe('BOM备料 接入向导「开始使用」(P0-4)', () => {
     return root
   }
 
+  function checkLabel(root: HTMLElement): string | undefined {
+    return root.querySelector('[data-testid="stock-prep-getting-started-check-preflight"]')?.textContent?.trim()
+  }
+
   function accessBlock(root: HTMLElement): HTMLElement {
     return root.querySelector('[data-testid="stock-prep-getting-started-access-state"]') as HTMLElement
   }
@@ -555,11 +559,11 @@ describe('BOM备料 接入向导「开始使用」(P0-4)', () => {
   // ---------------------------------------------------------------------------
 
   it('an already-bound deployment reads 已完成 on ①③ from the binding envelope alone — no preflight needed', async () => {
-    // This is the "已经装好、天天在跑" deployment: nobody has pressed either preflight button today.
+    // Neither preflight has answered here (this suite mounts the wizard without its host).
     const root = await mount({ binding: binding({ eligibleSourceCount: 2 }) })
     expect(badgeOf(root, 'source-connect')).toBe('done')
     expect(badgeOf(root, 'source-bind')).toBe('done')
-    // ...and the two manual probes still read 未检查, not 卡住了.
+    // ...and the two checks still read 未检查, not 卡住了.
     expect(badgeOf(root, 'source-verify')).toBe('not_checked')
     expect(badgeOf(root, 'install-tables')).toBe('not_checked')
   })
@@ -719,7 +723,45 @@ describe('BOM备料 接入向导「开始使用」(P0-4)', () => {
     expect(note(await mount())).toContain('还没检查过,点「只检查,先不装」')
     app!.unmount()
     app = null
-    expect(note(await mount({ preflightErrorStatus: 500 }))).toContain('没读到检查结果')
+    const failed = await mount({ preflightErrorStatus: 500 })
+    expect(note(failed)).toContain('没读到检查结果')
+    // The sentence names the button by the words the button now carries.
+    expect(note(failed)).toContain('「重新检查」')
+    expect(checkLabel(failed)).toBe('重新检查')
+  })
+
+  it('④ says 正在检查 while the check is out, holds 「下一步」, and renames its button once there is an answer', async () => {
+    const root = await mount({ preflightChecking: true, canRunInstall: true, binding: binding() })
+    expect(badgeOf(root, 'install-tables')).toBe('checking')
+    const step = root.querySelector('[data-testid="stock-prep-getting-started-step"][data-step="install-tables"]')!
+    expect(step.textContent).toContain('正在检查')
+    expect(step.textContent).not.toContain('未检查')
+    expect(step.textContent).not.toContain('还没检查过')
+    expect(root.querySelector('[data-testid="stock-prep-getting-started-next"]')?.getAttribute('data-step')).not.toBe('install-tables')
+    expect(checkLabel(root)).toBe('只检查,先不装')
+    for (const id of ['run-install', 'check-preflight']) {
+      expect((root.querySelector(`[data-testid="stock-prep-getting-started-${id}"]`) as HTMLButtonElement).disabled, id).toBe(false)
+    }
+    app!.unmount()
+    app = null
+    expect(checkLabel(await mount({ preflight: preflight({ blockers: [httpBlocker()] }) }))).toBe('重新检查')
+  })
+
+  it('④ says 正在安装 while a run writes, whatever the last check said, and holds 「下一步」', async () => {
+    for (const known of [
+      { preflightChecking: true },
+      { preflight: preflight({ blockers: [httpBlocker()] }) },
+      { preflight: preflight() },
+    ] as Props[]) {
+      const root = await mount({ ...known, installing: true, busy: true, canRunInstall: true, binding: binding() })
+      expect(badgeOf(root, 'install-tables')).toBe('installing')
+      const step = root.querySelector('[data-testid="stock-prep-getting-started-step"][data-step="install-tables"]')!
+      expect(step.textContent).toContain('正在安装…')
+      for (const stale of ['正在检查', '还差', '都齐了']) expect(step.textContent).not.toContain(stale)
+      expect(root.querySelector('[data-testid="stock-prep-getting-started-next"]')?.getAttribute('data-step')).not.toBe('install-tables')
+      app!.unmount()
+      app = null
+    }
   })
 
   it('「只检查」 is never gated on canRunInstall — a workbench admin (read tier) can still press it', async () => {
