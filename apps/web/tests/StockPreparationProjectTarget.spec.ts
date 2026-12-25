@@ -380,17 +380,11 @@ describe('PT-YIDA — read what the project page needs to configure Yida targets
   const denied = { id: DENIED_VIEW, sheetId: SHEET, name: 'Synthetic denied', type: 'grid' }
   const field = (id: string, property?: Record<string, unknown>) => ({ id, name: `Synthetic ${id}`, type: 'string', ...(property ? { property } : {}) })
   const shown = field('fld_shown')
-  const fields = [
-    shown, field('fld_property_hidden', { hidden: true }), field('fld_property_invisible', { visible: false }),
-    field('fld_hidden_in_view'), field('fld_truthy'), field('fld_without_entry'),
-  ]
+  const fields = [shown, field('fld_property_hidden', { hidden: true }), field('fld_hidden_in_view')]
   const context = {
     sheet: { id: SHEET }, capabilities: { canRead: true, canExport: true }, views: [fill, other, denied, { ...denied, id: 'view_syn_no_entry' }],
     viewPermissions: { [FILL_VIEW]: { canAccess: true }, [OTHER_VIEW]: { canAccess: true }, [DENIED_VIEW]: { canAccess: false } },
-    fieldPermissions: {
-      fld_shown: { visible: true, readOnly: true }, fld_property_hidden: { visible: true }, fld_property_invisible: { visible: true },
-      fld_hidden_in_view: { visible: false }, fld_truthy: { visible: 'true' },
-    },
+    fieldPermissions: { fld_shown: { visible: true, readOnly: true }, fld_hidden_in_view: { visible: false } },
   }
   const targetPath = `/api/integration/stock-preparation/projects/${PROJECT}/target?tenantId=tenant-syn&workspaceId=workspace-syn`
   const contextPath = `/api/multitable/context?sheetId=${SHEET}&viewId=${FILL_VIEW}`
@@ -402,17 +396,13 @@ describe('PT-YIDA — read what the project page needs to configure Yida targets
 
   afterEach(() => { localStorage.removeItem('auth_token') })
 
-  it.each([SHEET, null])('returns only visible fields and accessible views from three private reads (binding %s)', async binding => {
+  // What the fill view hides may still be needed by a form. The settings list says which columns the account may use.
+  it.each([SHEET, null])('returns every column and only accessible views from three private reads (binding %s)', async binding => {
     answers(ok(target), ok(context), ok({ fields }))
-    expect(await read(binding)).toEqual({ status: 'ready', sheetId: SHEET, viewId: FILL_VIEW, fields: [shown], views: [fill, other] })
+    expect(await read(binding)).toEqual({ status: 'ready', sheetId: SHEET, viewId: FILL_VIEW, fields, views: [fill, other] })
     // GET /multitable/views may insert a default view, so the exact list of requests is the contract.
     expect(h.apiFetch.mock.calls.map(([path, init]) => [path, init.method ?? 'GET', init.cache, init.body])).toEqual(
       [targetPath, contextPath, fieldsPath].map(path => [path, 'GET', 'no-store', undefined]))
-  })
-
-  it.each([undefined, null, [], 'all'])('offers no field when the host sent no permission map (%j)', async fieldPermissions => {
-    answers(ok(target), ok({ ...context, fieldPermissions }), ok({ fields }))
-    expect(await read()).toMatchObject({ status: 'ready', fields: [] })
   })
 
   it.each([

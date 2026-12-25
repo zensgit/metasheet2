@@ -36,7 +36,7 @@ type="button" :disabled="saving" data-testid="sp-target-connection-toggle"
       <p v-if="unavailable" role="alert">原配置中有已删除或不支持的宜搭字段，请按当前表单重新核对。</p>
       <p v-if="rereadNote" role="status" data-testid="sp-target-reread">{{ rereadNote }}</p>
       <StockPreparationYidaFieldMap
-        v-model="rows" :fields="visible" :primary="primary" :saved="!!previous" :reread="!!rereadNote" :disabled="saving"
+        v-model="rows" :fields="fields" :primary="primary" :saved="!!previous" :reread="!!rereadNote" :disabled="saving"
         :issue="mapping.issue" :unsupported="catalog.fields.length - rows.length"
       />
       <div class="target-edit__checks">
@@ -108,10 +108,6 @@ const rows = ref<YidaSheetMapping[]>([])
 const unknownView = computed(() => !!viewId.value && !props.views.some(view => view.id === viewId.value))
 const duplicate = computed(() => !target.value && props.targets.some(item => item.appType === catalog.value?.appType && item.formUuid === catalog.value?.formUuid))
 const unavailable = computed(() => props.previous?.config.fieldMap.some(entry => !rows.value.some(row => row.target === entry.target)))
-const visible = computed(() => {
-  const hidden = props.views.find(view => view.id === viewId.value)?.hiddenFieldIds ?? []
-  return props.fields.filter(field => !hidden.includes(field.id))
-})
 // Every re-read clears the catalog first. What was filled in waits here until the same form is read again.
 const draft = shallowRef<{ appType: string; formUuid: string; rows: YidaSheetMapping[] } | null>(null)
 const rereadNote = ref('')
@@ -121,7 +117,7 @@ function readCatalog(value: YidaTargetCatalog | null) {
   catalog.value = value
   if (value) touched.value = true
   const kept = value && draft.value?.appType === value.appType && draft.value.formUuid === value.formUuid ? draft.value.rows : []
-  rows.value = value ? targetMappingRows(value, visible.value, primary.value, props.previous, kept) : []
+  rows.value = value ? targetMappingRows(value, props.fields, primary.value, props.previous, kept) : []
   rereadNote.value = kept.length ? describeReread(kept) : ''
 }
 function describeReread(kept: readonly YidaSheetMapping[]) {
@@ -133,7 +129,7 @@ function describeReread(kept: readonly YidaSheetMapping[]) {
 }
 const mapping = computed(() => {
   if (!catalog.value) return { issue: '', value: null }
-  try { return { issue: '', value: buildTargetMapping(catalog.value, rows.value, visible.value, primary.value) } }
+  try { return { issue: '', value: buildTargetMapping(catalog.value, rows.value, props.fields, primary.value) } }
   catch (reason) { return { issue: reason instanceof Error ? reason.message : '请核对字段映射。', value: null } }
 })
 const saveHint = computed(() => {

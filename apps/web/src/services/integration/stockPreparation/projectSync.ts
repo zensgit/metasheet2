@@ -1659,6 +1659,22 @@ function missingComponentsFallbackReason(error: unknown): StockPreparationMissin
 export type StockPreparationWriteAnswer = boolean | { confirmed: true; keptDuplicates: StockPreparationKeptDuplicates }
 
 /**
+ * Ask about a plan's kept duplicates (`null`: their numbers could not be read) and say why nothing may be written, or
+ * `null` when the yes names exactly the numbers shown. The large-BOM channel (largeBomPull.ts) asks through it too.
+ */
+export async function keptDuplicatesStop(
+  kept: StockPreparationKeptDuplicates | null,
+  ask: ((kept: StockPreparationKeptDuplicates) => Promise<StockPreparationWriteAnswer> | StockPreparationWriteAnswer) | undefined,
+): Promise<'WRITE_KEPT_DUPLICATES_UNREADABLE' | 'WRITE_KEPT_DUPLICATES_NOT_SHOWN' | 'WRITE_KEPT_DUPLICATES_DECLINED' | null> {
+  if (!kept) return 'WRITE_KEPT_DUPLICATES_UNREADABLE'
+  if (!ask) return 'WRITE_KEPT_DUPLICATES_NOT_SHOWN'
+  const answer = await ask({ ...kept })
+  if (!answer) return 'WRITE_KEPT_DUPLICATES_DECLINED'
+  return answer === true || answer.confirmed !== true || answer.keptDuplicates?.groupCount !== kept.groupCount
+    || answer.keptDuplicates.rowCount !== kept.rowCount ? 'WRITE_KEPT_DUPLICATES_NOT_SHOWN' : null
+}
+
+/**
  * S2 (ADR adr-stock-prep-project-sheets-20261008 §4, R-36) — the ONE optional seam the project-sheet
  * flow needs inside the run: 「预览『将写入 N 行』→ 确认 → apply」 for a sheet that was just created.
  * Asked once, after a plan that WOULD write (not held, token in hand) and before the write. Anything
@@ -1844,15 +1860,9 @@ export async function runStockPreparationProjectSync(
   const kept: StockPreparationKeptDuplicates | null = keptPlan.state === 'kept'
     ? { groupCount: keptPlan.groupCount, rowCount: keptPlan.rowCount } : null
   if (kept || keptPlan.state === 'unreadable') {
-    let stop: StockPreparationProjectSyncReason | null = null
-    if (!kept) stop = 'WRITE_KEPT_DUPLICATES_UNREADABLE'
-    else if (!hooks.confirmWrite) stop = 'WRITE_KEPT_DUPLICATES_NOT_SHOWN'
-    else {
-      const answer = await hooks.confirmWrite(planned ?? plannedCountsOf(undefined), { pullBatch: pullBatchPreview, keptDuplicates: { ...kept } })
-      if (!answer) stop = 'WRITE_KEPT_DUPLICATES_DECLINED'
-      else if (answer === true || answer.confirmed !== true || answer.keptDuplicates?.groupCount !== kept.groupCount
-        || answer.keptDuplicates.rowCount !== kept.rowCount) stop = 'WRITE_KEPT_DUPLICATES_NOT_SHOWN'
-    }
+    const { confirmWrite } = hooks
+    const stop = await keptDuplicatesStop(kept, confirmWrite && ((shown) => (
+      confirmWrite(planned ?? plannedCountsOf(undefined), { pullBatch: pullBatchPreview, keptDuplicates: shown }))))
     if (stop) {
       record(result(3, 'apply', stop === 'WRITE_KEPT_DUPLICATES_DECLINED' ? 'skip' : 'fail', stop,
         kept ? { keptGroups: kept.groupCount, keptRows: kept.rowCount } : {}))
