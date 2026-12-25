@@ -177,6 +177,7 @@ function throwingStub(name, methods) {
 }
 
 // 外部系统登记表替身：按 (tenant, workspace, id) 存；查找「精确 → 租户级 null」回退（#5472 语义）。
+// 状态与真登记表一致：新建时没写就是停用，再次保存时没写就沿用原来的；停用的系统读不了。
 function createExternalSystemRegistryDouble() {
   const systems = []
   const norm = (value) => (typeof value === 'string' && value.trim() ? value.trim() : null)
@@ -185,7 +186,8 @@ function createExternalSystemRegistryDouble() {
     async upsertExternalSystem(input) {
       const key = { tenantId: input.tenantId, workspaceId: norm(input.workspaceId), id: input.id }
       const at = systems.findIndex((s) => s.tenantId === key.tenantId && s.workspaceId === key.workspaceId && s.id === key.id)
-      const row = { ...key, kind: input.kind, role: input.role, config: { ...(input.config || {}) } }
+      const status = input.status ?? systems[at]?.status ?? 'inactive'
+      const row = { ...key, kind: input.kind, role: input.role, status, config: { ...(input.config || {}) } }
       if (at >= 0) systems[at] = row
       else systems.push(row)
       return { id: row.id, kind: row.kind, role: row.role, workspaceId: row.workspaceId }
@@ -199,7 +201,7 @@ function createExternalSystemRegistryDouble() {
         error.name = 'ExternalSystemNotFoundError'
         throw error
       }
-      return { id: row.id, tenantId: row.tenantId, kind: row.kind, role: row.role, config: row.config, credentials: {} }
+      return { id: row.id, tenantId: row.tenantId, kind: row.kind, role: row.role, status: row.status, config: row.config, credentials: {} }
     },
   }
 }
