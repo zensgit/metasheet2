@@ -177,6 +177,29 @@ describe('operator home project-card navigation', () => {
     expect(requestedPaths()).toEqual(readsBeforeClick)
   })
 
+  it('draws no card before the list with its fill state has answered', async () => {
+    let answerTargets!: () => void
+    const counted = new Promise<void>((resolve) => { answerTargets = resolve })
+    const pulled = { ...directoryRow(pullOnly, 0), refreshBlocked: null, openRefreshHoldCount: 0 }
+    mocks.apiFetch.mockImplementation(async path => {
+      const endpoint = path.split('?')[0]
+      if (endpoint === prefix + '/operator/projects') return directory([pulled])
+      if (endpoint !== prefix + '/project-targets') return answerRequest(path)
+      await counted
+      return ok({
+        limit: 200,
+        items: [{ projectNo: pullOnly, status: 'active', sheetId: 'sheet_syn_1', rowCount: 8, activeRowCount: 8, countsBounded: false, procurementOpenCount: 8, warehouseOpenCount: 8 }],
+      })
+    })
+    await mount(StockPreparationProjectBoardView, { scope })
+    await vi.waitFor(() => expect(requestedPaths()).toContain(prefix + '/operator/projects'))
+    for (let turn = 0; turn < 8; turn += 1) { await new Promise(resolve => setTimeout(resolve, 0)); await nextTick() }
+    expect(root.querySelector('[data-testid="stock-prep-operator-home-card"]')).toBeNull()
+    expect(root.textContent).not.toContain('Ready to export')
+    answerTargets()
+    expect((await card(pullOnly)).textContent).toContain('To fill')
+  })
+
   it('rechecks the current permission if a pull button was rendered before the grant changed', async () => {
     const navigate = vi.fn()
     const select = vi.fn()

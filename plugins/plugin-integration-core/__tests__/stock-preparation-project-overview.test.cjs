@@ -2851,7 +2851,8 @@ test('O-34b a recount that fails leaves the list readable with the old counts an
     h.records.readSheetChangeTimes = async () => { throw new Error(`no answer for ${PROJECT}`) }
     assert.deepEqual(await listedCounts(h), [3, 3, 3])
     const warned = logger.warnings.filter((w) => /counts could not be brought up to date/.test(w.message))
-    assert.deepEqual(warned.map((w) => w.meta), [{ code: 'UNKNOWN' }])
+    const rowsUnreadable = { code: 'STOCK_PREP_PROJECT_ROWS_UNREADABLE' }
+    assert.deepEqual(warned.map((w) => w.meta), [rowsUnreadable, rowsUnreadable, { code: 'UNKNOWN' }], 'one for each opening that left old counts')
     h.records.readSheetChangeTimes = times
     assert.deepEqual(await listedCounts(h), [3, 0, 0], 'the next opening is right again')
   } finally { h.restore() }

@@ -631,7 +631,10 @@ async function recountChangedProjectSheets({ provisioning, recordsApi, store, te
     try {
       const countsAt = now()
       const counts = await countProjectSheetRows({ recordsApi, provisioning, projectId, row: target })
-      if (!counts.ready) continue
+      if (!counts.ready) {
+        result.lastError = Object.assign(new Error('the rows of a project sheet could not be read'), { code: 'STOCK_PREP_PROJECT_ROWS_UNREADABLE' })
+        continue
+      }
       await store.recordCounts({
         tenantId,
         projectNo: target.projectNo,
