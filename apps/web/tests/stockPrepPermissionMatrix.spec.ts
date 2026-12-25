@@ -1054,13 +1054,17 @@ const CONTROLS_NOT_ON_THE_QUEUE_VIEW: readonly string[] = Object.freeze([
     }
   })
 
-  it('F-11: the board gates both 宜搭 entries on that predicate, tells everyone else whom to ask, and CREATE waits for the server switch (source pin)', () => {
+  it('F-11: the project page and the first-time setup are gated on that predicate, everyone else is told whom to ask, and CREATE waits for the server switch (source pin)', () => {
     const board = readFileSync(
       resolve(REPO_ROOT, 'apps/web/src/components/integration/stockPreparation/StockPreparationProjectBoardView.vue'),
       'utf8',
     )
     const project = readFileSync(
       resolve(REPO_ROOT, 'apps/web/src/components/integration/stockPreparation/StockPreparationYidaProjectSettings.vue'),
+      'utf8',
+    )
+    const setup = readFileSync(
+      resolve(REPO_ROOT, 'apps/web/src/components/integration/stockPreparation/StockPreparationYidaSetupEntry.vue'),
       'utf8',
     )
     const preview = readFileSync(
@@ -1071,7 +1075,11 @@ const CONTROLS_NOT_ON_THE_QUEUE_VIEW: readonly string[] = Object.freeze([
     expect(board).toContain(':allowed="yidaEntriesVisible"')
     expect(project).toContain('<template v-if="allowed">')
     expect(project).toContain('<div v-if="allowed && open"')
-    expect(board).toContain('<StockPreparationYidaPreviewPanel v-if="yidaPreviewOpen && yidaEntriesVisible" />')
+    expect(board).not.toContain('StockPreparationYidaPreviewPanel')
+    expect(setup).toContain('const allowed = ref(canOpenStockPrepYidaEntries(auth.getAccessSnapshot()))')
+    expect(setup).toContain('<section v-if="allowed"')
+    expect(setup).toContain('<template v-if="open">')
+    expect(setup).not.toContain('hasPermission')
     expect(project).toContain('宜搭推送目标由平台管理员配置，请联系平台管理员。')
     expect(board).not.toContain('hasPermission')
     // The board label promises no single-row send; only the preview's server-switch-gated entry does.
