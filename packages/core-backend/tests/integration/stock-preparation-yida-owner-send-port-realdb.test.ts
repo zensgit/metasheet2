@@ -1423,7 +1423,8 @@ databaseSuite('SA05 internal owner send port — actual authority and synthetic-
     let verdict: unknown = Object.freeze({ valid: true })
     const probe = await session(context(), undefined, { validateDraftSource: () => verdict })
     const before = await draftCounts()
-    for (const code of ['SOURCE_UNBOUND', 'SOURCE_PROJECT_MISMATCH', 'SOURCE_KEY_MISMATCH', 'SOURCE_KEY_FIELD_MISMATCH', 'SOURCE_OPTION_UNMAPPED']) {
+    for (const code of ['SOURCE_UNBOUND', 'SOURCE_PROJECT_MISMATCH', 'SOURCE_KEY_MISMATCH', 'SOURCE_KEY_FIELD_MISMATCH', 'SOURCE_OPTION_UNMAPPED',
+      'SOURCE_REQUIRED_EMPTY']) {
       verdict = Object.freeze({ valid: false, code })
       await rejected(probe.authority.prepareDraft(liftV3(input())), `YIDA_SEND_APPROVAL_${code}`)
     }

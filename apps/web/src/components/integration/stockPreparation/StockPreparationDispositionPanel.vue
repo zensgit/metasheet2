@@ -63,6 +63,11 @@
             :disabled="naming" @click="select(option)"
           >{{ planLabel(option) }}</button>
         </div>
+        <template v-if="settingsOnly">
+          <p v-for="plan in renamedBuiltins" :key="plan.preset" class="muted" data-testid="stock-prep-rule-renamed-builtin">
+            {{ bi(`「${plan.name}」基于${builtinName(plan.preset)}`, `“${plan.name}” is based on ${builtinName(plan.preset)}`) }}
+          </p>
+        </template>
       </fieldset>
       <StockPreparationDispositionHistory
         v-if="baseline && loadHistory"
@@ -135,8 +140,21 @@
             {{ bi('方案名称', 'Plan name') }}
             <input
               type="text" data-testid="stock-prep-rule-name" maxlength="32" autocomplete="off"
+              :readonly="builtinSelected" :aria-describedby="builtinSelected && writable ? 'stock-prep-rule-builtin-name' : undefined"
               :value="displayName(candidate)" @input="rename">
           </label>
+          <p v-if="builtinSelected && writable" id="stock-prep-rule-builtin-name" class="muted">
+            {{ bi('内置方案不能直接改名。需要新名称时，请用「另存为」。', 'A built-in plan cannot be renamed here. Use “Save as” for a new name.') }}
+          </p>
+          <div v-if="builtinChanged" class="builtin" data-testid="stock-prep-rule-builtin">
+            <span>{{ bi(`基于${builtinName(candidate.preset)}`, `Based on ${builtinName(candidate.preset)}`) }}</span>
+            <button v-if="writable" type="button" data-testid="stock-prep-rule-restore" @click="restoreBuiltin">
+              {{ bi('恢复默认', 'Restore default') }}
+            </button>
+          </div>
+          <p v-else-if="builtinRestored" role="status" class="muted">
+            {{ bi('已恢复为默认内容，点「保存」后生效。', 'The default is restored. Select “Save” to apply it.') }}
+          </p>
           <StockPreparationRuleMatrix :plan="candidate" :is-zh="isZh" :manual-fields="manualFields" @change="editPreferences" />
         </fieldset>
         <div v-if="writable" class="settings-actions">
@@ -242,6 +260,7 @@ import StockPreparationDispositionHistory from './StockPreparationDispositionHis
 import StockPreparationRuleMatrix from './StockPreparationRuleMatrix.vue'
 import StockPreparationRulePreferences from './StockPreparationRulePreferences.vue'
 import { choiceNames, optionNames, preferenceDifferences } from '../../../services/integration/stockPreparation/materialRuleOptions'
+import { englishPresetNames as englishNames } from '../../../services/integration/stockPreparation/materialChangeRules'
 import type { MaterialChangeRules as Configuration, MaterialRulesHistoryEntry, MaterialRulesState } from '../../../services/integration/stockPreparation/materialChangeRules'
 import {
   allowedLevels, configuredLevel, defaultPlan, dispositionChangeTypes, evaluateDisposition, levels, parsePlan, presetIds, previewDispositionLevel,
@@ -278,9 +297,6 @@ const emit = defineEmits<{
 }>()
 
 const presets = presetIds.map(defaultPlan)
-const englishNames: Record<PresetId, string> = {
-  std: 'Standard equipment', custom: 'Custom equipment', spare: 'After-sales spares',
-}
 const bi = (zh: string, en: string) => props.isZh ? zh : en
 const levelLabel = (level: DispositionLevel) => bi(...dispositionLevelLabels[level])
 const changeLabel = (type: DispositionChangeType) => bi(...materialChangeLabels[type])
@@ -289,6 +305,9 @@ const visibleFields = dispositionChangeTypes
 function displayName(plan: DispositionPlan) {
   const builtin = presets.find(p => p.preset === plan.preset)!
   return plan.name === builtin.name ? bi(builtin.name, englishNames[plan.preset]) : plan.name
+}
+function builtinName(id: PresetId) {
+  return bi(defaultPlan(id).name, englishNames[id])
 }
 function planLabel(plan: DispositionPlan) {
   const name = displayName(plan) || bi('未命名方案', 'Unnamed plan')
@@ -378,6 +397,12 @@ const options = computed(() => [
 ])
 const selectedIndex = computed(() => options.value.findIndex(plan =>
   plan.preset === selected.value.preset && equalName(plan.name, selected.value.name)))
+// The name is how a built-in plan is found again. Renaming one in place made the original leave the list.
+const builtinSelected = computed(() => selectedIndex.value >= 0 && selectedIndex.value < presets.length)
+const builtinChanged = computed(() => builtinSelected.value && !samePlan(candidate.value, defaultPlan(candidate.value.preset)))
+const builtinRestored = computed(() => builtinSelected.value && !builtinChanged.value && !samePlan(selected.value, candidate.value))
+const renamedBuiltins = computed(() => options.value.slice(0, presets.length)
+  .filter(plan => !equalName(plan.name, defaultPlan(plan.preset).name) && !equalName(plan.name, englishNames[plan.preset])))
 const naming = ref(false)
 const copyName = ref('')
 const copyInput = ref<HTMLInputElement>()
@@ -495,6 +520,12 @@ function closeAndFocus() {
 function rename(event: Event) {
   historyVersion.value = null
   candidate.value.name = (event.target as HTMLInputElement).value
+  feedback.value = ''
+}
+function restoreBuiltin() {
+  if (!writable.value || props.saving || props.blocked || !builtinSelected.value) return
+  historyVersion.value = null
+  candidate.value = defaultPlan(candidate.value.preset)
   feedback.value = ''
 }
 function editPreferences(plan: DispositionPlan) {
@@ -694,4 +725,6 @@ button:disabled { opacity: .55; cursor: default; }
 .save-order { border-top: 1px solid var(--ms-border-light); padding-top: 10px; }
 .order-summary { flex: 1 1 16rem; min-width: 0; overflow-wrap: anywhere; }
 .picker [role="status"] { overflow-wrap: anywhere; }
+.builtin { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.choices + .muted { margin-top: 8px; }
 </style>

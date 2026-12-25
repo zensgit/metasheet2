@@ -21,7 +21,7 @@
          STOCK_PREP_REFRESH_*_PLAIN); an unrecognised token reads 「未识别」 with the token apart from the sentence. -->
     <p v-if="rendering === 'no_project'" class="sp-refresh__state" data-testid="stock-prep-refresh-state">
       {{ bi(plainFor('no_project').zh, plainFor('no_project').en) }}
-      <span class="sp-refresh__hint">{{ bi(plainFor('no_project').zhNext ?? '', plainFor('no_project').enNext ?? '') }}</span>
+      <span class="sp-refresh__hint">{{ bi('先在「项目列表」里打开一个项目。', 'Open a project from Projects first.') }}</span>
     </p>
     <template v-else>
       <div class="sp-refresh__head">
