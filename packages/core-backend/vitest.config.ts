@@ -280,6 +280,8 @@ export default defineConfig({
       'tests/integration/org-entry-points-matrix.db.test.ts',
       // MO-S1: the ways around the strict session gate (own scratch database).
       'tests/integration/strict-session-bypasses.db.test.ts',
+      // MO-H0 hard-rule scan: its own scratch database, migrated by db:migrate; approval-db lane of plugin-tests.yml.
+      'tests/integration/org-hard-rule-scanner.db.test.ts',
       // org-transfer Phase 1 §12.1: real-DB proof that corp_id is immutable once set (incl. the first-sync
       // window). DATABASE_URL-gated; excluded from the no-DB default job so it cannot skip-green, and wired
       // as a WHOLE FILE into the `Run approval real-DB integration` step in plugin-tests.yml.
