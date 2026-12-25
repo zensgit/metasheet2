@@ -4671,6 +4671,15 @@ components:
           type: array
           items:
             type: string
+        batchRows:
+          type: object
+          description: Present only on a `batchRows` read.
+          properties:
+            total:
+              type: integer
+              minimum: 0
+              description: Number of records of the batch this reader can read. Hidden records are not counted.
+          required: [total]
         capabilityOrigin:
           $ref: '#/components/schemas/MultitableCapabilityOrigin'
         permissions:
@@ -5823,21 +5832,23 @@ components:
           items: { $ref: '#/components/schemas/MultitableBatchGroup' }
     MultitableBatchGroup:
       type: object
-      required: [id, position, values, records, instanceId, status, errorCode, hasRequest, ownerIds]
+      required: [id, position, values, revision, records, instanceId, status, errorCode, hasRequest, ownerIds]
       properties:
         id: { type: string, format: uuid }
         position: { type: integer, minimum: 0 }
         values: { type: array, items: {}, description: Normalized values in grouping-field order. }
+        revision: { type: string, description: 'Identifies the saved record versions of this group and the record data returned with it. Pass it back on send to refuse a group that was refreshed, or whose returned data changed, after it was reviewed.' }
         records:
           type: array
           items:
             type: object
-            required: [id, label, data, changed]
+            required: [id, label, data, changed, missing]
             properties:
               id: { type: string }
               label: { type: string }
               data: { type: object, additionalProperties: true, description: Current data masked to readable fields. }
-              changed: { type: boolean, description: Current record version differs from the saved snapshot. }
+              changed: { type: boolean, description: Current record version differs from the saved snapshot. Also true for a missing record. }
+              missing: { type: boolean, description: The record was deleted. Its data is empty and an unsent group that contains it cannot be sent or refreshed. }
         instanceId: { type: string, format: uuid, nullable: true }
         status: { type: string, description: Bound approval status or draft/failed for an unsent group. }
         errorCode: { type: string, nullable: true }
@@ -5871,6 +5882,7 @@ components:
           type: object
           additionalProperties: true
           description: Request form values, treated as empty when omitted. With owner routing, batch_handler_users is server-managed.
+        revision: { type: string, minLength: 1, maxLength: 200, description: Group revision that was reviewed. A mismatch on an unsent group returns 409. When omitted the saved record versions are still checked. }
     MultitableBatchRoutePreviewRequest:
       type: object
       additionalProperties: false
@@ -6017,6 +6029,16 @@ components:
       properties:
         groupId: { type: string, format: uuid }
         sheetId: { type: string }
+        viewId: { type: string, description: View the source table opens in. Absent when the caller has no view of it to open. }
+        hiddenFieldIds:
+          type: array
+          items: { type: string }
+          description: Returned columns that the stock preparation fill view hides. Absent when there are none.
+        groupFieldIds:
+          type: array
+          items: { type: string }
+          description: Returned columns the batch was grouped by. Absent when there are none.
+        approvalStep: { type: boolean, enum: [true], description: Present while a single approval step is current. Nothing can be filled in there. }
         fields:
           type: array
           items: { $ref: '#/components/schemas/MultitableBatchField' }
@@ -10718,6 +10740,7 @@ components:
         updatedAt: { type: string }
         actionable: { type: boolean }
         workflowKey: { type: string, nullable: true }
+        detailsOnly: { type: boolean, description: True when the item can only be handled on its details page. Absent otherwise. }
     TodoSources:
       type: object
       additionalProperties: { type: string, enum: [ok, unavailable] }
@@ -11649,6 +11672,30 @@ components:
             missing_child_bom: {type: string, enum: [must]}
             duplicate_path_key: {type: string, enum: [must]}
             missing_path_key: {type: string, enum: [must]}
+        actions:
+          type: object
+          description: 'Suggested actions only. They do not authorize execution or review.'
+          minProperties: 1
+          additionalProperties: false
+          properties:
+            quantity_increase: {type: string, enum: [choose, update, supplement, independent]}
+            quantity_decrease: {type: string, enum: [choose, update]}
+            added: {type: string, enum: [choose, append]}
+            spec_changed: {type: string, enum: [choose, update, independent]}
+            material_changed: {type: string, enum: [choose, update, independent]}
+            designer_changed: {type: string, enum: [must, warn, log]}
+            remark_changed: {type: string, enum: [must, warn, log]}
+        manual:
+          type: object
+          description: 'Suggested handling of manually entered fields.'
+          minProperties: 1
+          additionalProperties: false
+          properties:
+            lead_days: {type: string, enum: [keep, clear, reconfirm]}
+            purchase_reply: {type: string, enum: [keep, clear, reconfirm]}
+            arrival_date: {type: string, enum: [keep, recalculate, reconfirm]}
+            warehouse_status: {type: string, enum: [keep, initialize, reconfirm]}
+            owner: {type: string, enum: [keep, reassign]}
     StockPrepMaterialChangeRules:
       type: object
       additionalProperties: false
@@ -11660,6 +11707,23 @@ components:
           items: {$ref: '#/components/schemas/StockPrepMaterialDispositionPlan'}
           maxItems: 20
           description: 'Names must be unique and must not use reserved preset names.'
+        builtinOverrides:
+          type: object
+          additionalProperties: false
+          description: 'Order-specific replacements for individual built-in plans. An omitted preset uses its default. Names must be unique across plans and copies, and each reserved name belongs to its original preset.'
+          properties:
+            std:
+              allOf:
+                - {$ref: '#/components/schemas/StockPrepMaterialDispositionPlan'}
+                - {type: object, properties: {preset: {type: string, enum: [std]}}}
+            custom:
+              allOf:
+                - {$ref: '#/components/schemas/StockPrepMaterialDispositionPlan'}
+                - {type: object, properties: {preset: {type: string, enum: [custom]}}}
+            spare:
+              allOf:
+                - {$ref: '#/components/schemas/StockPrepMaterialDispositionPlan'}
+                - {type: object, properties: {preset: {type: string, enum: [spare]}}}
     StockPrepMaterialChangeRulesWrite:
       type: object
       additionalProperties: false
@@ -11703,6 +11767,101 @@ components:
           properties:
             set: {type: boolean}
         written: {type: boolean}
+    StockPrepRulePlanOrigin:
+      type: object
+      additionalProperties: false
+      description: 'Where a sheet stands against the shared plan last copied into it. Copies are never live-linked.'
+      required: [planId, planVersion, sheetChanged, planState]
+      properties:
+        planId: {type: string, minLength: 1}
+        planVersion: {type: integer, minimum: 1}
+        sheetChanged: {type: boolean, description: 'The plan in use on the sheet no longer matches the copy.'}
+        planState: {type: string, enum: [same, updated, retired, unreadable], description: 'What happened to the shared plan since the copy.'}
+    StockPrepRulePlan:
+      type: object
+      additionalProperties: false
+      required: [id, version, status, plan, updatedAt]
+      properties:
+        id: {type: string, minLength: 1}
+        version: {type: integer, minimum: 1}
+        status: {type: string, enum: [active, retired]}
+        plan:
+          type: object
+          nullable: true
+          description: 'Null when the stored plan cannot be read.'
+          allOf: [{$ref: '#/components/schemas/StockPrepMaterialDispositionPlan'}]
+        updatedAt: {type: string, format: date-time, nullable: true}
+    StockPrepRulePlanList:
+      type: object
+      additionalProperties: false
+      required: [count, limit, items, may]
+      properties:
+        count: {type: integer, minimum: 0}
+        limit: {type: integer, enum: [100]}
+        items:
+          type: array
+          maxItems: 100
+          items: {$ref: '#/components/schemas/StockPrepRulePlan'}
+        may:
+          type: object
+          additionalProperties: false
+          required: [set]
+          properties:
+            set: {type: boolean}
+    StockPrepRulePlanSaveRequest:
+      type: object
+      additionalProperties: false
+      description: 'Create: planId null, expectedVersion 0, status active and a plan. Edit: planId, its version, status active and a plan. Retire: status retired and plan null. Restore: status active and plan null.'
+      required: [planId, expectedVersion, status, plan]
+      properties:
+        planId: {type: string, nullable: true, pattern: '^srp_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'}
+        expectedVersion: {type: integer, minimum: 0}
+        status: {type: string, enum: [active, retired]}
+        plan:
+          type: object
+          nullable: true
+          description: 'The name must not be a reserved preset name.'
+          allOf: [{$ref: '#/components/schemas/StockPrepMaterialDispositionPlan'}]
+    StockPrepRulePlanSaved:
+      type: object
+      additionalProperties: false
+      required: [item, written]
+      properties:
+        item: {$ref: '#/components/schemas/StockPrepRulePlan'}
+        written: {type: boolean}
+    StockPrepRulePlanApplyRequest:
+      type: object
+      additionalProperties: false
+      required: [expectedTargetId, expectedVersion, planId, expectedPlanVersion, replaceExisting]
+      properties:
+        expectedTargetId: {type: string, minLength: 1}
+        expectedVersion: {type: integer, minimum: 0}
+        planId: {type: string, pattern: '^srp_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'}
+        expectedPlanVersion: {type: integer, minimum: 1}
+        replaceExisting: {type: boolean, description: 'Permit replacing this sheet''s own changes or a same-named copy.'}
+    StockPrepRulePlanApplied:
+      type: object
+      additionalProperties: false
+      required: [projectNo, targetId, sheetId, status, version, rules, may, written, replaced, origin]
+      properties:
+        projectNo: {type: string, minLength: 1}
+        targetId: {type: string, minLength: 1}
+        sheetId: {type: string, minLength: 1}
+        status: {type: string, enum: [active, archived]}
+        version: {type: integer, minimum: 0}
+        rules: {$ref: '#/components/schemas/StockPrepMaterialChangeRules'}
+        may:
+          type: object
+          additionalProperties: false
+          required: [set]
+          properties:
+            set: {type: boolean}
+        written: {type: boolean}
+        replaced: {type: boolean}
+        origin:
+          type: object
+          nullable: true
+          allOf: [{$ref: '#/components/schemas/StockPrepRulePlanOrigin'}]
     StockPrepMaterialChangeRulesHistory:
       type: object
       additionalProperties: false
@@ -11723,6 +11882,69 @@ components:
               version: {type: integer, minimum: 1}
               active: {$ref: '#/components/schemas/StockPrepMaterialDispositionPlan'}
           maxItems: 10
+    StockPrepCurrentChangePlan:
+      type: object
+      required: [refresh, proposal, current, readReceipt]
+      properties:
+        refresh: {type: object, additionalProperties: true}
+        proposal:
+          type: object
+          additionalProperties: true
+          required: [blocked, records, recordPage]
+          properties:
+            blocked: {type: string, nullable: true}
+            records:
+              type: array
+              items: {type: object, additionalProperties: true}
+            recordPage:
+              type: object
+              required: [index, count, size, next]
+              properties:
+                index: {type: integer, minimum: 0}
+                count: {type: integer, minimum: 1}
+                size: {type: integer, minimum: 1, maximum: 200}
+                next: {type: integer, minimum: 0, nullable: true}
+        current:
+          type: object
+          required: [confirmed, written]
+          properties:
+            confirmed: {type: object, nullable: true, additionalProperties: true}
+            written: {type: object, nullable: true, additionalProperties: true}
+        readReceipt: {type: object, nullable: true, additionalProperties: true}
+        materialRulesBinding:
+          type: object
+          required: [projectNo, targetId, sheetId, version, status]
+          properties:
+            projectNo: {type: string, minLength: 1}
+            targetId: {type: string, minLength: 1}
+            sheetId: {type: string, minLength: 1}
+            version: {type: integer, minimum: 0}
+            status: {type: string, enum: [active, archived]}
+        materialRulesAtReceipt:
+          type: object
+          nullable: true
+          description: >-
+            Historical rules at receipt. An unbound page may omit this field. A missing or
+            null snapshot requires manual review and must not be inferred from current settings.
+          additionalProperties: false
+          required: [version, active]
+          properties:
+            version: {type: integer, minimum: 0}
+            active: {$ref: '#/components/schemas/StockPrepMaterialDispositionPlan'}
+    StockPrepLatestQuantityReview:
+      type: object
+      required: [rows]
+      properties:
+        registeredTarget:
+          type: object
+          required: [projectNo, sheetId, registrationId]
+          properties:
+            projectNo: {type: string, minLength: 1}
+            sheetId: {type: string, minLength: 1}
+            registrationId: {type: string, minLength: 1}
+        rows:
+          type: array
+          items: {type: object, additionalProperties: true}
     StockPrepDeferredSummary:
       type: object
       additionalProperties: false

@@ -1,4 +1,5 @@
 import type { StockPreparationDiffChangeType, StockPreparationSnapshotDiffRow } from './bomSnapshotDiff'
+import { actionChoices, manualChoices, readPreferences, type RuleActions, type ManualPolicies } from './materialRuleOptions'
 
 // The configuration also contains fields absent from historical diff summaries.
 // The order adapter separately checks ownership before applying an override.
@@ -20,6 +21,8 @@ export interface DispositionPlan {
   preset: PresetId
   name: string
   overrides: Partial<Record<ChangeType, DispositionLevel>>
+  actions?: RuleActions
+  manual?: ManualPolicies
 }
 
 export interface DispositionSuggestion {
@@ -84,7 +87,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 /** Reject the complete saved plan on schema drift or an illegal downgrade. */
 export function parsePlan(input: unknown): DispositionPlan | null {
-  if (!isRecord(input) || Object.keys(input).some(key => !['preset', 'name', 'overrides'].includes(key))) return null
+  if (!isRecord(input) || Object.keys(input).some(key => !['preset', 'name', 'overrides', 'actions', 'manual'].includes(key))) return null
   const { preset, name, overrides } = input
   if (!(presetIds as readonly unknown[]).includes(preset) || !isRecord(overrides)) return null
   if (typeof name !== 'string' || !name.trim() || name.length > 32 || /[\p{C}\p{Zl}\p{Zp}<>]/u.test(name)) return null
@@ -93,6 +96,16 @@ export function parsePlan(input: unknown): DispositionPlan | null {
   for (const [type, level] of Object.entries(overrides)) {
     if (!isChangeType(type) || !(allowedLevels(type) as readonly unknown[]).includes(level)) return null
     parsed.overrides[type] = level as DispositionLevel
+  }
+  if ('actions' in input) {
+    const actions = readPreferences(input.actions, actionChoices)
+    if (!actions) return null
+    parsed.actions = actions
+  }
+  if ('manual' in input) {
+    const manual = readPreferences(input.manual, manualChoices)
+    if (!manual) return null
+    parsed.manual = manual
   }
   return parsed
 }

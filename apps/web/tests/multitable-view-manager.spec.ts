@@ -1096,10 +1096,19 @@ describe('MetaViewManager', () => {
     const sortRow = Array.from(container.querySelectorAll('.meta-view-mgr__rule-row'))
       .find((row) => !row.classList.contains('meta-view-mgr__rule-row--filter')) as HTMLElement
     const sortSelects = Array.from(sortRow.querySelectorAll('select')) as HTMLSelectElement[]
-    sortSelects[0].value = 'fld_due'
-    sortSelects[0].dispatchEvent(new Event('change', { bubbles: true }))
     sortSelects[1].value = 'desc'
     sortSelects[1].dispatchEvent(new Event('change', { bubbles: true }))
+    await nextTick()
+    // Another sort takes the next column that has none, and a column cannot be chosen twice.
+    ;(container.querySelector('[data-sort-add="true"]') as HTMLButtonElement | null)?.click()
+    await nextTick()
+    const sorts = Array.from(container.querySelectorAll('.meta-view-mgr__rule-row:not(.meta-view-mgr__rule-row--filter)'))
+      .map((row) => row.querySelector('select') as HTMLSelectElement)
+    expect(sorts.map((select) => select.value)).toEqual(['fld_name', 'fld_status'])
+    expect(Array.from(sorts[1].options).filter((option) => option.disabled).map((option) => option.value)).toEqual(['fld_name'])
+    sorts[1].value = 'fld_due'
+    sorts[1].dispatchEvent(new Event('change', { bubbles: true }))
+    await nextTick()
 
     const groupSelects = Array.from(container.querySelectorAll('.meta-view-mgr__common > label select')) as HTMLSelectElement[]
     const groupSelect = groupSelects[groupSelects.length - 1]
@@ -1118,7 +1127,7 @@ describe('MetaViewManager', () => {
         conditions: [{ fieldId: 'fld_status', operator: 'is', value: 'Open' }],
       },
       sortInfo: {
-        rules: [{ fieldId: 'fld_due', desc: true }],
+        rules: [{ fieldId: 'fld_name', desc: true }, { fieldId: 'fld_due', desc: false }],
       },
       groupInfo: { fieldId: 'fld_status' },
     })

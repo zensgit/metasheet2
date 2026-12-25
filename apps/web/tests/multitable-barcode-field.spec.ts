@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createApp, h, nextTick } from 'vue'
+import { createApp, h, nextTick, reactive } from 'vue'
 import MetaCellEditor from '../src/multitable/components/cells/MetaCellEditor.vue'
 import MetaCellRenderer from '../src/multitable/components/cells/MetaCellRenderer.vue'
 import MetaFieldManager from '../src/multitable/components/MetaFieldManager.vue'
@@ -159,7 +159,8 @@ describe('barcode field UI', () => {
     container.remove()
   })
 
-  it('patches barcode values from the record drawer', async () => {
+  // The server stores these two trimmed (validateBarcodeValue, validateQrcodeValue).
+  it.each(['barcode', 'qrcode'])('patches %s values from the record drawer, trimmed as the server stores them', async (type) => {
     const patchSpy = vi.fn()
     const container = document.createElement('div')
     document.body.appendChild(container)
@@ -169,7 +170,7 @@ describe('barcode field UI', () => {
         return h(MetaRecordDrawer, {
           visible: true,
           record: { id: 'rec_1', version: 1, data: { fld_barcode: 'OLD' } },
-          fields: [{ id: 'fld_barcode', name: 'Barcode', type: 'barcode' }],
+          fields: [{ id: 'fld_barcode', name: 'Barcode', type }],
           canEdit: true,
           canComment: false,
           canDelete: false,
@@ -182,14 +183,93 @@ describe('barcode field UI', () => {
     await flushUi()
 
     const input = container.querySelector('#drawer_field_fld_barcode') as HTMLInputElement | null
-    expect(input?.placeholder).toBe('Scan or enter barcode')
-    input!.value = 'DRAWER-123'
+    if (type === 'barcode') expect(input?.placeholder).toBe('Scan or enter barcode')
+    input!.value = ' DRAWER 123 '
     input!.dispatchEvent(new Event('change', { bubbles: true }))
     await flushUi()
 
-    expect(patchSpy).toHaveBeenCalledWith('fld_barcode', 'DRAWER-123')
+    expect(patchSpy).toHaveBeenCalledWith('fld_barcode', 'DRAWER 123')
 
     app.unmount()
     container.remove()
+  })
+
+  function mountBarcode(stored: string | null) {
+    const patchSpy = vi.fn()
+    const state = reactive<{ version: number; stored: string | null; fieldErrors: Record<string, string> }>({ version: 1, stored, fieldErrors: {} })
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const app = createApp({
+      render: () => h(MetaRecordDrawer, {
+        visible: true, record: { id: 'rec_1', version: state.version, data: { fld_barcode: state.stored } },
+        fieldErrors: state.fieldErrors, fields: [{ id: 'fld_barcode', name: 'Barcode', type: 'barcode' }],
+        canEdit: true, canComment: false, canDelete: false, onPatch: patchSpy,
+      }),
+    })
+    app.mount(container)
+    const input = container.querySelector('#drawer_field_fld_barcode') as HTMLInputElement
+    async function type(text: string) {
+      input.value = text
+      input.dispatchEvent(new Event('change', { bubbles: true }))
+      await flushUi()
+    }
+    async function store(value: string | null) {
+      state.stored = value
+      state.version += 1
+      await flushUi()
+    }
+    return { input, state, type, store, sent: () => patchSpy.mock.calls.map(call => call[1]), unmount: () => app.unmount() }
+  }
+
+  it.each([
+    ['OLD', ' OLD ', 'OLD', []],
+    [null, '   ', '', []],
+    ['OLD', '  ', '  ', ['']],
+  ])('drawer barcode: %j typed over as %j', async (stored, typed, shown, sent) => {
+    const drawer = mountBarcode(stored)
+    await drawer.type(typed)
+    expect(drawer.input.value).toBe(shown)
+    expect(drawer.sent()).toEqual(sent)
+    drawer.unmount()
+  })
+
+  it('drawer barcode: the stored text typed again while another one is being saved is sent', async () => {
+    const drawer = mountBarcode('OLD')
+    await drawer.type(' NEW ')
+    await drawer.type(' OLD ')
+    expect(drawer.sent()).toEqual(['NEW', 'OLD'])
+    drawer.unmount()
+  })
+
+  it('drawer barcode: after a save is undone in the grid, spaces around the restored text are not a new save', async () => {
+    const drawer = mountBarcode('OLD')
+    await drawer.type(' NEW ')
+    await drawer.store('NEW')
+    expect(drawer.input.value).toBe('NEW')
+    await drawer.store('OLD')
+    await drawer.type(' OLD ')
+    expect(drawer.input.value).toBe('OLD')
+    expect(drawer.sent()).toEqual(['NEW'])
+    drawer.unmount()
+  })
+
+  it('drawer barcode: spaces around a text that was stored with them can be removed', async () => {
+    const drawer = mountBarcode(' OLD ')
+    await drawer.type('OLD')
+    expect(drawer.sent()).toEqual(['OLD'])
+    drawer.unmount()
+  })
+
+  it('drawer barcode: a refused text stays as typed, and can be sent again or taken back', async () => {
+    const drawer = mountBarcode('OLD')
+    await drawer.type(' BAD ')
+    drawer.state.fieldErrors = { fld_barcode: 'refused' }
+    await flushUi()
+    expect(drawer.input.value).toBe(' BAD ')
+    await drawer.type('BAD')
+    await drawer.type('BAD ')
+    await drawer.type('OLD')
+    expect(drawer.sent()).toEqual(['BAD', 'BAD', 'BAD', 'OLD'])
+    drawer.unmount()
   })
 })

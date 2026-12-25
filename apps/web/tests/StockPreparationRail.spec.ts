@@ -119,7 +119,7 @@ interface RailActor {
   name: string
   permissions: string[]
   roles: string[]
-  /** The EXACT set of `stock-prep-tab-*` keys this actor may see, 深度工具's members included. */
+  /** The EXACT set of `stock-prep-tab-*` keys this actor sees with NO project open, 深度工具's members included. */
   keys: string[]
 }
 
@@ -139,7 +139,7 @@ const ACTORS: RailActor[] = [
     permissions: ['stock-prep:read', 'stock-prep:operate'],
     roles: [],
     // P2-1 添加 项目查询:与 今天要处理 / 项目备料 同一层(operate ∧ read),所以一线四项变五项。
-    keys: ['home', 'project-board', 'project-query', 'confirmation-queue', 'help'],
+    keys: ['home', 'project-query', 'confirmation-queue', 'help'],
   },
   {
     // stock-prep:admin — the workbench ceiling. It opens the WHOLE 【部署与接入】 group (开始使用 and
@@ -150,15 +150,15 @@ const ACTORS: RailActor[] = [
     permissions: ['stock-prep:read', 'stock-prep:admin'],
     roles: [],
     // PR-7 (R-62 ①): 拉取待确认 is PULL tier, which `stock-prep:admin` satisfies on the server's ladder.
-    keys: ['home', 'project-board', 'project-query', 'confirmation-queue', 'refresh-queue', 'getting-started', 'install', 'ops', 'help'],
+    keys: ['home', 'project-query', 'confirmation-queue', 'refresh-queue', 'getting-started', 'install', 'ops', 'material-rules', 'help'],
   },
   {
-    // 拉取人员 (pull ∧ operate ∧ read, R-33) — 【工作】 in full INCLUDING 拉取待确认 (PR-7, R-62 ①: the pull code
-    // now re-tiers exactly this one rail item); nothing from 【部署与接入】.
+    // 拉取人员 (pull ∧ operate ∧ read) has all 【工作】 items and 物料变更规则
+    // within 【部署与接入】. Other deployment items are still admin only.
     name: '拉取人员 (read+operate+pull)',
     permissions: ['stock-prep:read', 'stock-prep:operate', 'stock-prep:pull'],
     roles: [],
-    keys: ['home', 'project-board', 'project-query', 'confirmation-queue', 'refresh-queue', 'help'],
+    keys: ['home', 'project-query', 'confirmation-queue', 'refresh-queue', 'material-rules', 'help'],
   },
   {
     // 平台管理员 — everything, 深度工具's legacy tabs included.
@@ -166,8 +166,8 @@ const ACTORS: RailActor[] = [
     permissions: [],
     roles: ['admin'],
     keys: [
-      'home', 'project-board', 'project-query', 'confirmation-queue', 'refresh-queue',
-      'getting-started', 'install', 'ops',
+      'home', 'project-query', 'confirmation-queue', 'refresh-queue',
+      'getting-started', 'install', 'ops', 'material-rules',
       ...LEGACY_MVP_VIEW_KEYS,
       'help',
     ],
@@ -180,8 +180,8 @@ const ACTORS: RailActor[] = [
     permissions: ['integration:admin'],
     roles: [],
     keys: [
-      'home', 'project-board', 'project-query', 'confirmation-queue', 'refresh-queue',
-      'getting-started', 'install', 'ops',
+      'home', 'project-query', 'confirmation-queue', 'refresh-queue',
+      'getting-started', 'install', 'ops', 'material-rules',
       ...LEGACY_MVP_VIEW_KEYS,
       'help',
     ],
@@ -245,7 +245,7 @@ function answerReads(preflight: Record<string, unknown> | null, membersOn = fals
 const INSTALLED = { ready: true, blockerCount: 0, blockers: [], posture: {} }
 const NOT_INSTALLED = { ready: false, blockerCount: 2, blockers: [], posture: {} }
 
-describe('StockPreparationRail — 左栏 rail(工作 / 部署与接入 / 帮助)', () => {
+describe('StockPreparationRail — 顶栏导航(工作 / 部署与接入 / 帮助)', () => {
   let app: VueApp<Element> | null = null
   let container: HTMLDivElement | null = null
 
@@ -294,17 +294,8 @@ describe('StockPreparationRail — 左栏 rail(工作 / 部署与接入 / 帮助
     const tablist = root.querySelector('[data-testid="stock-prep-tabs"]')
     expect(tablist, 'the rail must keep the tab strip\'s container testid').not.toBeNull()
     expect(tablist!.getAttribute('role')).toBe('tablist')
-    // The one attribute that is NEW: the strip turned vertical, and a vertical tablist has to say so
-    // or a screen reader announces the wrong arrow keys. `vertical` is what this environment reads,
-    // because jsdom has no `window.matchMedia` and the guarded composable answers 「not narrow」.
+    // Both desktop and narrow screens display the same vertical popover.
     expect(tablist!.getAttribute('aria-orientation')).toBe('vertical')
-    // ...BUT IT MUST NOT BE A CONSTANT. The same component lays this tablist out as a horizontal
-    // strip under `@media (max-width: 899px)`, so a hard-coded 「vertical」 announces an orientation
-    // the narrow layout does not have. jsdom cannot reach that width, so the guard is at source
-    // level: the attribute is bound, and it is bound to the SAME query the stylesheet uses.
-    expect(RAIL_SRC).toContain(':aria-orientation="orientation"')
-    expect(RAIL_SRC).not.toContain('aria-orientation="vertical"')
-    expect(RAIL_SRC).toContain("RAIL_NARROW_QUERY = '(max-width: 899px)'")
     // Exactly one tablist. A rail that shipped alongside the old strip would render two.
     expect(root.querySelectorAll('[role="tablist"]').length).toBe(1)
   })
@@ -394,6 +385,8 @@ describe('StockPreparationRail — 左栏 rail(工作 / 部署与接入 / 帮助
         for (const group of STOCK_PREP_RAIL_GROUPS) {
           for (const item of group.items) {
             if (item.key === 'members' && !membersOn) continue
+            // 项目备料 also needs an open project; every actor here starts without one.
+            if (item.key === 'project-board') continue
             if (canOpenStockPrepRailItem(item.gate, { roles: h.roles, permissions: h.permissions })) expected.push(item.key)
           }
           const advancedGate = group.advancedGate
@@ -529,25 +522,21 @@ describe('StockPreparationRail — 左栏 rail(工作 / 部署与接入 / 帮助
   // -------------------------------------------------------------------------
 
   it('R-04: 窄屏 is a media query, not a second container — the tablist is unconditional', () => {
-    // R11's lesson, in the one shape that can regress silently: ApprovalCenterView shipped a
-    // conditionally-rendered split container that became a no-op div at narrow widths. A CSS media
-    // query cannot do that — there is one `<nav>` wrapping one `role="tablist"` (the hardening wave
-    // split them; before it the `<nav>` WAS the tablist), both rendered at every width, and the fold
-    // only changes the tablist's flex direction.
-    expect(RAIL_SRC).toContain('@media (max-width: 899px)')
+    // Width changes only the position. There is one permission-filtered tablist.
+    expect(RAIL_SRC).toContain('@media (max-width: 640px)')
+    expect(RAIL_SRC).toContain('class="sp-rail__popup"')
     expect(RAIL_SRC).toMatch(/<nav\s/)
     expect(RAIL_SRC).toMatch(/class="sp-rail__tablist"/)
-    // No `v-if` / `v-show` anywhere on the container or on the group loop: the ONLY conditional
-    // rendering in this component is 深度工具's own presence and its `hidden` fold.
     expect(RAIL_SRC).not.toMatch(/<nav[^>]*v-(if|show)/)
     expect(RAIL_SRC).not.toContain('v-if="group.items')
-    // The shell's own two-column layout folds the same way, and its container is unconditional too.
+    // The workspace content uses the full, centered width.
     const shell = readFileSync(
       join(__dirname, '../src/components/integration/stockPreparation/StockPreparationWorkspace.vue'),
       'utf8',
     )
     expect(shell).toContain('.stock-prep__layout')
-    expect(shell).toContain('@media (max-width: 899px)')
+    expect(shell).toContain('@media (max-width: 640px)')
+    expect(shell).not.toContain('grid-template-columns: clamp(164px')
     expect(shell).not.toMatch(/class="stock-prep__layout"[^>]*v-if/)
   })
 
@@ -684,34 +673,97 @@ describe('StockPreparationRail — 左栏 rail(工作 / 部署与接入 / 帮助
   // D3 — 无项目号时两入口收敛 (hardening wave)
   // -------------------------------------------------------------------------
 
-  it('D3: 点「项目备料」且无项目号时,高亮回落到「今天要处理」——不再高亮 A 却显示 B', async () => {
+  it('D3: 没打开项目时菜单里没有「项目备料」—— 它和「项目列表」是同一屏', async () => {
     h.permissions = ['stock-prep:read', 'stock-prep:operate']
     h.roles = []
     const root = await mountShell()
     expect(await waitForActive(root)).toBe('home')
-    ;(root.querySelector('[data-testid="stock-prep-tab-project-board"]') as HTMLButtonElement).click()
-    await flushUi()
-    // The panel was ALWAYS correct here (same component, empty projectNo) — what was wrong is that
-    // 项目备料 stayed highlighted while the screen showed 今天要处理's content. The fold moves the
-    // highlight to match what is actually on screen.
-    expect(root.querySelector('[data-testid="stock-prep-panel"]')?.getAttribute('data-active')).toBe('home')
+    expect(root.querySelector('[data-testid="stock-prep-tab-project-board"]')).toBeNull()
     expect(root.querySelector('[data-testid="stock-prep-tab-home"]')?.getAttribute('aria-selected')).toBe('true')
-    expect(root.querySelector('[data-testid="stock-prep-tab-project-board"]')?.getAttribute('aria-selected')).toBe('false')
+    expect(root.querySelector('[data-testid="stock-prep-tab-home"]')?.textContent?.trim()).toBe('项目列表')
   })
 
-  it('D3: `?tab=project-board` 不带项目号的深链 —— 面板与高亮都落在「今天要处理」', async () => {
-    // THE CASE THAT ACTUALLY CHANGED BEHAVIOUR, and it had no coverage: the existing 「旧 key 仍然认」
-    // regression below was given a `projectNo` so it would keep testing what it was written to test,
-    // which left the number-less deep link — the one the fold DOES move — asserted nowhere. The panel
-    // content is what it always was (same component, empty projectNo); what moved is the label, the
-    // description and the highlight, which now agree with it instead of contradicting it.
+  it('D3: 打开项目后「项目备料」出现并高亮,回到项目列表后消失;导航按钮始终写当前页名', async () => {
+    h.permissions = ['stock-prep:read', 'stock-prep:operate']
+    h.roles = []
+    h.route = { path: '/stock-prep', fullPath: '/stock-prep', meta: {}, query: { tab: 'project-board', projectNo: 'PROJECT-A' } }
+    const root = await mountShell()
+    const board = () => root.querySelector('[data-testid="stock-prep-tab-project-board"]')
+    const trigger = root.querySelector('[data-testid="stock-prep-navigation-toggle"]') as HTMLButtonElement
+    expect(await waitForActive(root)).toBe('project-board')
+    expect(board()?.getAttribute('aria-selected')).toBe('true')
+    expect(root.querySelector('[data-testid="stock-prep-tab-home"]')?.getAttribute('aria-selected')).toBe('false')
+    // Reading order stays the manifest's: 项目列表, 项目备料, 项目查询, …
+    expect(tabKeys(root).slice(0, 3)).toEqual(['home', 'project-board', 'project-query'])
+    expect(trigger.textContent?.trim()).toBe('项目备料')
+
+    // The project stays open on another page, so its menu item stays too — unselected.
+    ;(root.querySelector('[data-testid="stock-prep-tab-confirmation-queue"]') as HTMLButtonElement).click()
+    await flushUi()
+    expect(board()?.getAttribute('aria-selected')).toBe('false')
+    expect(trigger.textContent?.trim()).toBe('确认队列')
+    expect(trigger.getAttribute('aria-label'), 'the accessible name carries the visible one').toContain('确认队列')
+
+    ;(root.querySelector('[data-testid="stock-prep-tab-home"]') as HTMLButtonElement).click()
+    await flushUi()
+    expect(root.querySelector('[data-testid="stock-prep-panel"]')?.getAttribute('data-active')).toBe('home')
+    expect(board()).toBeNull()
+    expect(trigger.textContent?.trim()).toBe('项目列表')
+  })
+
+  it('D3: 从帮助页回到项目列表,和点菜单一样关掉项目 —— 菜单项与地址栏里的项目号都不留', async () => {
+    h.permissions = ['stock-prep:read', 'stock-prep:operate']
+    h.roles = []
+    h.route = { path: '/stock-prep', fullPath: '/stock-prep', meta: {}, query: { projectNo: 'PROJECT-A' } }
+    const root = await mountShell()
+    expect(await waitForActive(root)).toBe('project-board')
+    ;(root.querySelector('[data-testid="stock-prep-tab-help"]') as HTMLButtonElement).click()
+    await flushUi()
+    expect(root.querySelector('[data-testid="stock-prep-tab-project-board"]')).not.toBeNull()
+    h.router.replace.mockClear()
+
+    ;(root.querySelector('[data-testid="stock-prep-help-link-daily"]') as HTMLButtonElement).click()
+    await flushUi()
+    expect(root.querySelector('[data-testid="stock-prep-panel"]')?.getAttribute('data-active')).toBe('home')
+    expect(root.querySelector('[data-testid="stock-prep-tab-project-board"]')).toBeNull()
+    expect(h.router.replace).toHaveBeenCalledTimes(1)
+    expect(h.router.replace.mock.calls[0][0].query).not.toHaveProperty('projectNo')
+  })
+
+  it('导航按钮:英文跟随当前页名,折叠区里的旧页也认;落地页没定之前不报任何页名', async () => {
+    h.locale = 'en'
+    h.roles = ['admin']
+    let answer: (value: Response) => void = () => {}
+    const reads = h.apiFetch.getMockImplementation()!
+    h.apiFetch.mockImplementation((url: string) => (String(url).includes('/stock-preparation/preflight')
+      ? new Promise<Response>((resolve) => { answer = resolve })
+      : reads(url)))
+    const root = await mountShell()
+    const trigger = root.querySelector('[data-testid="stock-prep-navigation-toggle"]') as HTMLButtonElement
+    expect(root.querySelector('[data-testid="stock-prep-landing-pending"]')).not.toBeNull()
+    expect(trigger.textContent?.trim()).toBe('Stock preparation')
+    expect(root.querySelector('[role="tab"][aria-selected="true"]')).toBeNull()
+
+    answer(new Response(JSON.stringify({ ok: true, data: INSTALLED }), { status: 200 }))
+    expect(await waitForActive(root)).toBe('ops')
+    expect(trigger.textContent?.trim()).toBe('Records & Diagnostics')
+    ;(root.querySelector('[data-testid="stock-prep-tab-unit-conversion"]') as HTMLButtonElement).click()
+    await flushUi()
+    expect(trigger.textContent?.trim())
+      .toBe(root.querySelector('[data-testid="stock-prep-tab-unit-conversion"]')?.textContent?.trim())
+    ;(root.querySelector('[data-testid="stock-prep-tab-home"]') as HTMLButtonElement).click()
+    await flushUi()
+    expect(trigger.textContent?.trim()).toBe('Projects')
+  })
+
+  it('D3: `?tab=project-board` 不带项目号的深链 —— 面板与高亮都落在「项目列表」', async () => {
     h.permissions = ['stock-prep:read', 'stock-prep:operate']
     h.roles = []
     h.route = { path: '/stock-prep', fullPath: '/stock-prep', meta: {}, query: { tab: 'project-board' } }
     const root = await mountShell()
     expect(await waitForActive(root)).toBe('home')
     expect(root.querySelector('[data-testid="stock-prep-tab-home"]')?.getAttribute('aria-selected')).toBe('true')
-    expect(root.querySelector('[data-testid="stock-prep-tab-project-board"]')?.getAttribute('aria-selected')).toBe('false')
+    expect(root.querySelector('[data-testid="stock-prep-tab-project-board"]')).toBeNull()
     // The fold does NOT rewrite the URL — `?tab=project-board` is still an accepted, still-honoured
     // key, and a reader who later opens a project from this very screen gets the board back.
     expect(h.router.replace).not.toHaveBeenCalledWith(expect.objectContaining({ query: expect.objectContaining({ tab: 'home' }) }))
@@ -848,7 +900,7 @@ describe('StockPreparationRail — 左栏 rail(工作 / 部署与接入 / 帮助
       .join('')
     expect(accessibleText).toBe(tabText)
     expect(accessibleText).not.toContain('工作')
-    expect(accessibleText).toContain('今天要处理')
+    expect(accessibleText).toContain('项目列表')
   })
 
   it('R-05: 每个 tab 都用 aria-labelledby 借组标题的词 —— 折叠区那几个也一样,一条 rail 不许两套命名', async () => {
@@ -858,7 +910,8 @@ describe('StockPreparationRail — 左栏 rail(工作 / 部署与接入 / 帮助
     await flushUi()
     const tabs = [...root.querySelectorAll('[role="tab"]')] as HTMLElement[]
     // PR-7: 8 -> 9 常驻 (拉取待确认, 【工作】 last). 7 -> 4 折叠: 旧「仪表盘」/旧「备料行」/旧「异常队列」 retired (owner 2026-10-27).
-    expect(tabs.length, '9 常驻 + 4 折叠').toBe(13)
+    // 没打开项目,所以没有「项目备料」。
+    expect(tabs.length, '9 常驻（含物料变更规则）+ 4 折叠').toBe(13)
     for (const tab of tabs) {
       const refs = String(tab.getAttribute('aria-labelledby') ?? '').split(/\s+/).filter(Boolean)
       expect(refs.length, `${tab.dataset.testid} 必须借组标题 + 自己两个 id`).toBe(2)
@@ -873,75 +926,64 @@ describe('StockPreparationRail — 左栏 rail(工作 / 部署与接入 / 帮助
   })
 
   // -------------------------------------------------------------------------
-  // R-06 — useMobileViewport 监听 matchMedia 的 change 事件 (hardening wave)
+  // R-06 — disclosure navigation in the top bar
   // -------------------------------------------------------------------------
 
-  /**
-   * A minimal, controllable `MediaQueryList` stub. Unlike `approvalMobileResponsive.spec.ts`'s
-   * `setViewport` (whose `addEventListener` is a permanent no-op — it exists only so code that
-   * REGISTERS a listener does not throw), this one actually KEEPS the registered callback and lets
-   * the test fire it — that is the one thing `resize`-only coverage cannot exercise: devtools'
-   * responsive-mode width picker, an external-display connect/disconnect, or any other change that
-   * flips a media query's match state WITHOUT the window itself firing `resize`.
-   */
-  function stubMatchMedia(): { fire: (matches: boolean) => void; restore: () => void } {
-    const original = window.matchMedia
-    let matches = false
-    const listeners = new Set<() => void>()
-    const mql = {
-      get matches() { return matches },
-      media: RAIL_NARROW_QUERY,
-      addEventListener: (type: string, cb: () => void) => { if (type === 'change') listeners.add(cb) },
-      removeEventListener: (type: string, cb: () => void) => { listeners.delete(cb) },
-    } as unknown as MediaQueryList
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    ;(window as any).matchMedia = () => mql
-    return {
-      fire(next: boolean) {
-        matches = next
-        listeners.forEach((cb) => cb())
-      },
-      restore() {
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        ;(window as any).matchMedia = original
-      },
-    }
-  }
-
-  const RAIL_NARROW_QUERY = '(max-width: 899px)'
-
-  it('R-06: matchMedia 的 change 触发后 aria-orientation 立即变化 —— 不需要 resize 事件', async () => {
-    const stub = stubMatchMedia()
-    try {
-      h.roles = ['admin']
-      const root = await mountShell()
-      const tablist = root.querySelector('[data-testid="stock-prep-tabs"]') as HTMLElement
-      expect(tablist.getAttribute('aria-orientation'), 'stub starts not-narrow').toBe('vertical')
-      // Fire ONLY the media query's own `change` event — no `resize` dispatched at all — so a pass
-      // here is proof the `change` listener itself is what moved `isMobile`, not the resize fallback.
-      stub.fire(true)
-      await flushUi()
-      expect(tablist.getAttribute('aria-orientation')).toBe('horizontal')
-      stub.fire(false)
-      await flushUi()
-      expect(tablist.getAttribute('aria-orientation')).toBe('vertical')
-    } finally {
-      stub.restore()
-    }
+  it('R-06: ArrowDown opens navigation, Escape closes it and restores focus without activating a tab', async () => {
+    h.permissions = ['stock-prep:read', 'stock-prep:operate']
+    const root = await mountShell()
+    const trigger = root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-navigation-toggle"]')!
+    const popup = root.querySelector<HTMLElement>('[data-testid="stock-prep-navigation"]')!
+    const panel = root.querySelector('[data-testid="stock-prep-panel"]')!
+    const before = panel.getAttribute('data-active')
+    expect(trigger.getAttribute('aria-controls')).toBe(popup.id)
+    expect(trigger.getAttribute('aria-expanded')).toBe('false')
+    expect(popup.style.display).toBe('none')
+    trigger.focus()
+    dispatchArrow(trigger, 'ArrowDown')
+    await flushUi()
+    expect(trigger.getAttribute('aria-expanded')).toBe('true')
+    expect(popup.style.display).not.toBe('none')
+    expect(document.activeElement).toBe(popup.querySelector('[aria-selected="true"]'))
+    dispatchArrow(document.activeElement as HTMLButtonElement, 'End')
+    await flushUi()
+    dispatchArrow(document.activeElement as HTMLButtonElement, 'Escape')
+    await flushUi()
+    expect(trigger.getAttribute('aria-expanded')).toBe('false')
+    expect(document.activeElement).toBe(trigger)
+    expect(panel.getAttribute('data-active')).toBe(before)
   })
 
-  it('R-06: resize 仍是兜底 —— matchMedia 不可用时退回 window resize', async () => {
-    // No `stubMatchMedia()` here: jsdom's own `window.matchMedia` is undefined, exactly the
-    // environment `useMobileViewport`'s guard exists for, and `updateMobileState` still runs on
-    // `resize` — reading `matchesMediaQuery`, which answers `false` without a real `matchMedia` either
-    // way. This is the "nothing throws, the fallback path still executes" half of the guarantee.
+  it('R-06: selecting a tab or leaving the navigation closes it. The disclosure stays keyboard accessible', async () => {
     h.roles = ['admin']
     const root = await mountShell()
-    const tablist = root.querySelector('[data-testid="stock-prep-tabs"]') as HTMLElement
-    expect(tablist.getAttribute('aria-orientation')).toBe('vertical')
-    window.dispatchEvent(new Event('resize'))
+    const trigger = root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-navigation-toggle"]')!
+    const advanced = root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-rail-advanced-toggle"]')!
+    trigger.click()
     await flushUi()
-    expect(tablist.getAttribute('aria-orientation'), 'no matchMedia to answer true from — stays vertical').toBe('vertical')
+    advanced.click()
+    await flushUi()
+    expect(trigger.getAttribute('aria-expanded')).toBe('true')
+    expect(advanced.getAttribute('aria-expanded')).toBe('true')
+    const target = root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-tab-project-workspace"]')!
+    target.click()
+    await flushUi()
+    expect(document.activeElement).toBe(trigger)
+    expect(trigger.getAttribute('aria-expanded')).toBe('false')
+    expect(target.getAttribute('aria-selected')).toBe('true')
+    trigger.click()
+    await flushUi()
+    expect(document.activeElement).toBe(target)
+    const help = root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-workbench-help"]')!
+    help.focus()
+    await flushUi()
+    expect(trigger.getAttribute('aria-expanded')).toBe('false')
+    expect(document.activeElement).toBe(help)
+    trigger.click()
+    await flushUi()
+    root.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+    await flushUi()
+    expect(trigger.getAttribute('aria-expanded')).toBe('false')
   })
 
   // -------------------------------------------------------------------------

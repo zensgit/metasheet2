@@ -246,14 +246,12 @@ const STOCK_PREP_WORKBENCH_CAPABILITIES = Object.freeze([
     control: 'stock-prep-project-target-status',
   }),
   Object.freeze({
-    // CREATE the project's sheet — the named R-11 exception (R-35): PULL tier, frozen template, empty
-    // body. Its control is the 「新建备料表并拉取」 confirmation on the pull panel, which is itself
-    // rendered only for the PULL tier (`canRunStockPrepProjectSync`).
+    // First pull checks PLM before provisioning the frozen template. Same pull permission.
     capability: 'projectTarget.create',
     code: STOCK_PREP_PULL,
     method: 'POST',
     path: '/api/integration/stock-preparation/projects/:projectNo/target',
-    control: 'stock-prep-project-target-create',
+    control: 'stock-prep-project-sync-run',
   }),
   Object.freeze({
     capability: 'projectTarget.sharedRecreationStatus',
@@ -391,6 +389,37 @@ const STOCK_PREP_WORKBENCH_CAPABILITIES = Object.freeze([
     method: 'POST',
     path: '/api/integration/stock-preparation/projects/:projectNo/target/material-change-rules',
     control: 'stock-prep-project-material-change-rules-set',
+  }),
+  // The list of sheets and the plan each one uses: the same readers as one project's settings.
+  Object.freeze({
+    capability: 'projectTarget.materialChangeRulesUsage',
+    code: STOCK_PREP_PULL,
+    method: 'GET',
+    path: '/api/integration/stock-preparation/material-change-rules/usage',
+    control: 'stock-prep-material-change-rules-usage',
+  }),
+  // The tenant's shared rule plans. Those who read a project's settings read them. Changing one, or copying one into
+  // a sheet, stays with those who may change a sheet's settings.
+  Object.freeze({
+    capability: 'projectTarget.materialRulePlansRead',
+    code: STOCK_PREP_PULL,
+    method: 'GET',
+    path: '/api/integration/stock-preparation/material-change-rules/plans',
+    control: 'stock-prep-material-rule-plans',
+  }),
+  Object.freeze({
+    capability: 'projectTarget.materialRulePlansSave',
+    code: STOCK_PREP_ADMIN,
+    method: 'POST',
+    path: '/api/integration/stock-preparation/material-change-rules/plans',
+    control: 'stock-prep-material-rule-plan-save',
+  }),
+  Object.freeze({
+    capability: 'projectTarget.materialRulePlanApply',
+    code: STOCK_PREP_ADMIN,
+    method: 'POST',
+    path: '/api/integration/stock-preparation/projects/:projectNo/target/material-change-rules/apply-plan',
+    control: 'stock-prep-material-rule-plan-apply',
   }),
   Object.freeze({
     // 批次标识 BI-1b (design §8.7; register R-65): the pull-batch STATUS read of one project sheet — whether its two batch
@@ -1062,7 +1091,7 @@ function stockPrepGateTokensInSource(source) {
 const STOCK_PREP_RAIL_GATE_ROUTE = 'route'
 /** The operator VALUE tier (operate AND read) — 今天要处理 / 项目备料. */
 const STOCK_PREP_RAIL_GATE_OPERATOR_BOARD = 'operator-board'
-/** The workbench-scoped ceiling (stock-prep:admin and above) — the whole 【部署与接入】 group. */
+/** The workbench-scoped ceiling for deployment and membership administration. */
 const STOCK_PREP_RAIL_GATE_WORKBENCH_ADMIN = 'workbench-admin'
 /** Platform admin — the legacy MVP tabs, folded into 深度工具 but NOT re-tiered. */
 const STOCK_PREP_RAIL_GATE_PLATFORM_ADMIN = 'platform-admin'
@@ -1108,6 +1137,7 @@ const STOCK_PREP_RAIL_GROUPS = Object.freeze([
       Object.freeze({ key: 'getting-started', gate: STOCK_PREP_RAIL_GATE_WORKBENCH_ADMIN }),
       Object.freeze({ key: 'install', gate: STOCK_PREP_RAIL_GATE_WORKBENCH_ADMIN }),
       Object.freeze({ key: 'ops', gate: STOCK_PREP_RAIL_GATE_WORKBENCH_ADMIN }),
+      Object.freeze({ key: 'material-rules', gate: STOCK_PREP_RAIL_GATE_PULL }),
       // 成员与权限 (S5b, R-39). The rail gate is the permission half only; the shell additionally hides
       // the item until the members read has answered (switch on, caller admitted by the host port), so
       // with STOCK_PREP_MEMBERS_PAGE_ENABLED off nobody sees it.

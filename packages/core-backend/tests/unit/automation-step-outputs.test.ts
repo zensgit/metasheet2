@@ -736,7 +736,7 @@ describe('8 step.output builder: closed key set, closed outcome/reason, no sprea
     expect([...STEP_OUTPUT_OUTCOMES]).toEqual(['completed', 'skipped', 'not_started', 'failed'])
     expect({ ...STEP_OUTPUT_REASON_OUTCOME }).toEqual({
       ok: 'completed',
-      action_disabled: 'skipped', rule_sheet_unregistered: 'skipped', principal_unauthorized: 'skipped',
+      action_disabled: 'skipped', schedule_disabled: 'skipped', rule_sheet_unregistered: 'skipped', principal_unauthorized: 'skipped',
       operation_not_found: 'skipped', operation_not_approved: 'skipped', operation_changed: 'skipped',
       kind_not_admitted: 'skipped', system_inactive: 'skipped', mode_not_admitted: 'skipped', page_not_admitted: 'skipped', columns_not_admitted: 'skipped',
       system_unavailable: 'skipped', system_overrides_request: 'skipped', read_authorization_required: 'skipped',

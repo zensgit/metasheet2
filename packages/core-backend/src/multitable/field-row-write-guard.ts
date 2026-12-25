@@ -13,8 +13,8 @@
  *
  * Where the lock is taken matters. The re-read sits AFTER the sibling order shift, one statement before the UPDATE, so
  * the row is first locked where the UPDATE used to lock it: no new lock-order edge. Locking at the FIRST read instead
- * would hold the row through validation and the shift, and the web client's shared column drag (one PATCH per field,
- * all at once) would deadlock on it: PATCH(A) shifts B while PATCH(B) shifts A.
+ * would hold the row through validation and the shift, and a page older than `takePlaceOf` (one PATCH per field for a
+ * shared column drag, all at once) would deadlock on it: PATCH(A) shifts B while PATCH(B) shifts A.
  *
  * `order` is deliberately NOT compared: a sibling's shift moves this row during such a drag, and comparing it would
  * turn every drag into a retry or a 409. Instead, a PATCH without `order` takes its order from the locked row, so a
