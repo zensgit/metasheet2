@@ -2060,14 +2060,16 @@ async function loadDirectory(): Promise<void> {
     if (checkBoardSession()) return
     // See operatorHomeDirectory.ts for why the home call (and only it) opts in and throttles: the
     // confirmation queue's own directory read stays the plain, un-opted-in, un-throttled call too.
-    const targetList = home ? loadProjectTargetList() : null
+    const targetList = home
+      ? Promise.race([loadProjectTargetList(), new Promise((resolve) => setTimeout(resolve, TARGET_LIST_WAIT_MS))])
+      : null
     const next = home
       ? await readStockPreparationOperatorHomeDirectory(props.scope)
       : await readStockPreparationOperatorDirectory(props.scope)
     // The cards take their fill state from this list, which can answer later when edited sheets are counted again.
     // Drawn without it, a project with rows still to fill would read 「可以导出」 for that moment. It never rejects. The
     // server answers within 2.5 seconds; a list that takes much longer must not hold the page, and is drawn when it comes.
-    if (targetList) await Promise.race([targetList, new Promise((resolve) => setTimeout(resolve, TARGET_LIST_WAIT_MS))])
+    if (targetList) await targetList
     if (mine === directoryGeneration && !checkBoardSession()) {
       if (home && props.scope.tenantId && next.tenantId !== props.scope.tenantId) throw new Error('Directory scope mismatch')
       directory.value = next

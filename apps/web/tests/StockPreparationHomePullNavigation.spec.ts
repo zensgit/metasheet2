@@ -204,9 +204,15 @@ describe('operator home project-card navigation', () => {
     let answerTargets!: () => void
     const counted = new Promise<void>((resolve) => { answerTargets = resolve })
     const pulled = { ...directoryRow(pullOnly, 0), refreshBlocked: null, openRefreshHoldCount: 0 }
+    const later = globalThis.setTimeout
+    const timers = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((run: () => void, ms?: number) => later(run, ms === 5000 ? 1 : ms)) as typeof setTimeout)
+    let waitingSince: boolean | null = null
     mocks.apiFetch.mockImplementation(async path => {
       const endpoint = path.split('?')[0]
-      if (endpoint === prefix + '/operator/projects') return directory([pulled])
+      if (endpoint === prefix + '/operator/projects') {
+        waitingSince ??= timers.mock.calls.some(([, ms]) => ms === 5000)
+        return directory([pulled])
+      }
       if (endpoint !== prefix + '/project-targets') return answerRequest(path)
       await counted
       return ok({
@@ -214,10 +220,9 @@ describe('operator home project-card navigation', () => {
         items: [{ projectNo: pullOnly, status: 'active', sheetId: 'sheet_syn_1', rowCount: 8, activeRowCount: 8, countsBounded: false, procurementOpenCount: 0, warehouseOpenCount: 0 }],
       })
     })
-    const later = globalThis.setTimeout
-    const timers = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((run: () => void, ms?: number) => later(run, ms === 5000 ? 1 : ms)) as typeof setTimeout)
     try {
       await mount(StockPreparationProjectBoardView, { scope })
+      expect(waitingSince, 'the wait starts with the list, not after the directory').toBe(true)
       expect((await card(pullOnly)).textContent).toContain('Progress not visible')
       expect((await card(pullOnly)).textContent).not.toContain('Ready to export')
       answerTargets()

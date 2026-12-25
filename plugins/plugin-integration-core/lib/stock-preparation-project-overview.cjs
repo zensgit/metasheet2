@@ -795,6 +795,8 @@ async function deleteOverviewRow(writer, overviewSheetId, record) {
  */
 async function writeProjectRow({ api, recordsApi, writer, scoped, store, tenant, projectId, overviewSheetId, target, fields, pendingDecisionCount, refreshState, existingRecords, recount, locale, now, summary }) {
   let counts = { ready: false }
+  // Like the list's own recount, a count is as old as its begin: an edit it missed is later, so the list counts again.
+  const beganAt = now()
   if (recount) {
     counts = await countProjectSheetRows({ recordsApi, provisioning: api, projectId, row: target })
     if (counts.ready) {
@@ -807,7 +809,7 @@ async function writeProjectRow({ api, recordsApi, writer, scoped, store, tenant,
   const changed = countsDifferFromRegistry(target, counts)
   let measuredAt = target.countsAt
   if (changed) {
-    measuredAt = now()
+    measuredAt = beganAt
     await store.recordCounts({
       tenantId: tenant,
       projectNo: target.projectNo,

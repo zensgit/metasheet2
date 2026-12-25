@@ -604,6 +604,7 @@ import StockPreparationProjectSummary from './StockPreparationProjectSummary.vue
 import type { IntegrationScope } from '../../../services/integration/workbench'
 import type { StockPreparationOperatorDirectory } from '../../../services/integration/stockPreparation/confirmationQueue'
 import { homePendingWork } from '../../../services/integration/stockPreparation/operatorHomePending'
+import { stockPrepPosture } from '../../../services/integration/stockPreparation/projectPosture'
 import { readDeferredSummary } from '../../../services/integration/stockPreparation/deferredSummary'
 import { canOpenStockPrepRefreshQueue } from '../../../services/integration/stockPreparation/workbenchAccess'
 import { exportStockPreparationPrepLines } from '../../../services/integration/stockPreparation/confirmationQueue'
@@ -836,13 +837,18 @@ const targetRows = computed(() => {
  * counted again, the list is read after that.
  */
 const countedProjects = computed(() => directoryProjects.value.map((project) => {
-  if (typeof project.archived !== 'boolean') return project
-  if (props.countsUnread) return { ...project, pulledRowCount: null }
-  const rowCount = targetRows.value.get(project.projectNo)?.rowCount
+  const rowCount = typeof project.archived === 'boolean' ? targetRows.value.get(project.projectNo ?? '')?.rowCount : null
   return typeof rowCount === 'number' ? { ...project, pulledRowCount: rowCount } : project
 }))
 /** Every project this page knows, including the ones this computer removed from the list. */
-const allCards = computed(() => sortOperatorHomeCards(buildOperatorHomeCards(countedProjects.value, props.memory ?? [])))
+const allCards = computed(() => {
+  const built = buildOperatorHomeCards(countedProjects.value, props.memory ?? [])
+  if (!props.countsUnread) return sortOperatorHomeCards(built)
+  // Neither the directory nor what this computer remembers says whether rows of a project sheet are still open.
+  const registered = new Set(directoryProjects.value.filter(({ archived }) => typeof archived === 'boolean').map(({ projectNo }) => projectNo))
+  return sortOperatorHomeCards(built.map(card => card.posture.key === 'ready' && registered.has(card.projectNo)
+    ? { ...card, posture: stockPrepPosture({ progressUnknown: true }), postureFromMemory: false } : card))
+})
 const includeRemoved = ref(props.listQuery?.includeRemoved ?? false)
 function isRemoved(card: StockPrepHomeCard): boolean {
   // The same exception the card builder makes: a project with live pending work is never hidden.
@@ -1190,8 +1196,8 @@ function updatedAt(no: string) {
 function needsFill(card: StockPrepHomeCard): boolean {
   if (card.postureFromMemory || card.posture.key !== 'ready' || pendingWork.value.has(card.projectNo)) return false
   const row = targetRows.value.get(card.projectNo)
-  return !!row?.sheetId && (activeCount(card.projectNo) ?? 0) > 0 &&
-    ((row.procurementOpenCount ?? 0) > 0 || (row.warehouseOpenCount ?? 0) > 0)
+  // Only active rows count as open. A count that stopped at its limit is a floor: what it found open is open.
+  return row?.status === 'active' && !!row.sheetId && ((row.procurementOpenCount ?? 0) > 0 || (row.warehouseOpenCount ?? 0) > 0)
 }
 
 function listStatus(card: StockPrepHomeCard) {

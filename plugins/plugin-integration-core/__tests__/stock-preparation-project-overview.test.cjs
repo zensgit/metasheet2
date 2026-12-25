@@ -2968,6 +2968,25 @@ test('O-34f a logger that throws neither fails the list nor stops later recounts
   } finally { h.restore() }
 })
 
+test('O-34g a refresh of the overview dates its counts by when it began to count, so an edit it missed is later', async () => {
+  const h = mount()
+  try {
+    withSheetChangeTimes(h)
+    h.seedRegistryRow(PROJECT)
+    const a = seedProjectRows(h, PROJECT, { total: 3, active: 3 })
+    assert.equal((await ensure(h, PULLER)).statusCode, 200)
+    const read = h.records.queryRecords
+    let editedAt = 0
+    h.records.queryRecords = async (input) => {
+      const page = await read(input)
+      if (input.sheetId === a.sheetId) { await settle(); editedAt = new Date().getTime() }
+      return page
+    }
+    assert.equal((await refresh(h)).statusCode, 200)
+    assert.ok(registryRow(h).counts_at.getTime() < editedAt)
+  } finally { h.restore() }
+})
+
 // S3 follow-ups 2, fix round 1 (R5): the runner's own self-tests, OUTSIDE it — synchronous, at top level, before it. A
 // failure here is an uncaught throw: this suite exits 1 even when the runner's own failure exit is broken.
 for (const [name, fn] of runnerSelfTests) {

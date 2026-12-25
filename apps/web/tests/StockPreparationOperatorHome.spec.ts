@@ -879,6 +879,30 @@ describe('首页项目的表格入口和设置', () => {
     } finally { unmount() }
   })
 
+  it('项目表清单读不到时，不凭这台电脑的记忆说可以导出', () => {
+    const { root, unmount } = mountIsolated(StockPreparationOperatorHome, {
+      scope: SCOPE, canPull: false, directoryLoaded: true, countsUnread: true,
+      memory: [{ projectNo: PROJECT_NO, postureKey: 'ready', updatedAt: '2026-12-25T01:00:00.000Z' }],
+      directory: directoryWith({ projectName, archived: false, pendingDecisionCount: 0, pulledRowCount: 8 }),
+    })
+    try {
+      expect(find(root, 'stock-prep-operator-home-card-badge')?.textContent).toContain('看不到进度')
+      expect(find(root, secondary)).toBeNull()
+    } finally { unmount() }
+  })
+
+  it('行数超过统计上限的项目，只要统计到没填的行，就是待填写', () => {
+    const list = targetList(8, 1)
+    Object.assign(list.items[0], { countsBounded: true })
+    const { root, unmount } = mountIsolated(StockPreparationOperatorHome, {
+      scope: SCOPE, canPull: false, directoryLoaded: true, projectTargets: list,
+      directory: directoryWith({ projectName, archived: false, pendingDecisionCount: 0, pulledRowCount: 8 }),
+    })
+    try {
+      expect(find(root, 'stock-prep-operator-home-card-badge')?.textContent).toContain('待填写')
+    } finally { unmount() }
+  })
+
   it('清单还没读完时，这台电脑记得的项目先不能导出', async () => {
     const loaded = ref(false)
     const { root, unmount } = mountIsolated(defineComponent(() => () => vnode(StockPreparationOperatorHome, {
