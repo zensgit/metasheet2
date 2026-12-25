@@ -1140,10 +1140,8 @@ const STOCK_PREP_RAIL_GROUPS = Object.freeze([
       Object.freeze({ key: 'members', gate: STOCK_PREP_RAIL_GATE_WORKBENCH_ADMIN }),
     ]),
     advancedGate: STOCK_PREP_RAIL_GATE_PLATFORM_ADMIN,
-    advanced: Object.freeze([
-      'project-workspace',
-      'bom-snapshot-diff',
-    ]),
+    // Empty since 2026-12-24 (the last two legacy tabs were retired); the gate stays in the vocabulary.
+    advanced: Object.freeze([]),
   }),
   Object.freeze({
     group: 'help',

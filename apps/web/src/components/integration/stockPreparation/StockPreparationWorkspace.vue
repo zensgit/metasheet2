@@ -141,15 +141,6 @@
       data-testid="stock-prep-panel"
       :data-active="effectiveKey"
     >
-      <div v-if="activeView.legacyMvp" class="stock-prep__legacy" data-testid="stock-prep-legacy-note">
-        <p>{{ bi(
-          '这是旧版页面，只有平台管理员能看到。日常备料请用「项目列表」。',
-          'This is an older page that only platform administrators can see. For daily work, use Projects.',
-        ) }}</p>
-        <button type="button" data-testid="stock-prep-legacy-back" @click="handleRailSelect('home')">
-          {{ bi('返回项目列表', 'Back to projects') }}
-        </button>
-      </div>
       <!-- Home and project details have their own headings and actions. Other tools retain
            their instructions and any provisioning or confirmation warning next to the controls. -->
       <template v-if="!operatorPanel">
@@ -272,27 +263,12 @@
            「不用就去掉」): it was the six-stage navigator of that legacy pipeline, two of whose stages
            (生成 -> prep-line, 异常 -> exception-queue) and whose 「去「异常队列」」 copy would have pointed
            at removed pages. StockPreparationDashboardView.vue stays on disk unwired; revert to restore. -->
-      <!-- Views 1-6 are all real views now (the placeholder branch remains only as a guard for any
-           future tab). Views 2-6 share the shell-owned projectId context selected in view 1
-           (#4017 pattern). -->
-      <StockPreparationProjectWorkspaceView
-        v-else-if="effectiveKey === 'project-workspace'"
-        :scope="scope"
-        :fill-target="workspaceFillTarget"
-        @select-project="handleProjectSelect"
-        @navigate-stage="handleNavigateStage"
-        @open-multitable="handleOpenFillTarget"
-      />
-      <StockPreparationSnapshotDiffView
-        v-else-if="effectiveKey === 'bom-snapshot-diff'"
-        :project-id="selectedProjectId"
-        :scope="scope"
-      />
       <!-- 旧「备料行」(prep-line) 与 旧「异常队列」(exception-queue) 已下线 (owner 2026-10-27:「不用就去掉」).
            UI entry only: the two view components, their services and specs stay on disk unwired, and the
            backend routes (/prep-lines, /generation/run, /exceptions*) and their tables are untouched, so
            reverting this change restores both tabs. A stale `?tab=` for either key folds to the landing.
-           「物料映射确认」(material-mapping) 与「单位换算确认」(unit-conversion) 于 2026-12-24 同样只下线入口. -->
+           「物料映射确认」(material-mapping)、「单位换算确认」(unit-conversion)、「项目工作台」(project-workspace)
+           与「BOM 快照批次与差异」(bom-snapshot-diff) 于 2026-12-24 同样只下线入口. -->
       <p v-else class="stock-prep__panel-pending" data-testid="stock-prep-panel-pending">
         {{ bi('该视图将在后续 wave 落地,当前为容器占位。', 'This view lands in a later wave; this is a container placeholder for now.') }}
       </p>
@@ -337,8 +313,6 @@ import { useLocale } from '../../../composables/useLocale'
 import { AppRouteNames } from '../../../router/types'
 import { getDefaultIntegrationScope } from '../../../services/integration/workbench'
 import PageShell from '../../layout/PageShell.vue'
-import StockPreparationProjectWorkspaceView from './StockPreparationProjectWorkspaceView.vue'
-import StockPreparationSnapshotDiffView from './StockPreparationSnapshotDiffView.vue'
 import StockPreparationConfirmationQueueView from './StockPreparationConfirmationQueueView.vue'
 import StockPreparationOccurrenceReview from './StockPreparationOccurrenceReview.vue'
 import StockPreparationProjectBoardView from './StockPreparationProjectBoardView.vue'
@@ -370,7 +344,6 @@ import { readStockPreparationPreflight } from '../../../services/integration/sto
 import { readStockPrepMembers, type StockPrepMembersReadOutcome } from '../../../services/integration/stockPreparation/members'
 import { createStockPreparationInstallApi } from '../../../services/integration/stockPreparation/installRun'
 import { createStockPreparationProjectSyncApi } from '../../../services/integration/stockPreparation/projectSync'
-import { readStockPreparationOperatorHomeDirectory } from '../../../services/integration/stockPreparation/operatorHomeDirectory'
 import { onStockPrepProjectDeleteCommitted } from '../../../services/integration/stockPreparation/projectDelete'
 import type { StockPreparationFillTarget } from '../../../services/integration/stockPreparation/projectBoard'
 import {
@@ -448,7 +421,8 @@ type StockPreparationViewKey =
   // P1-1's four new keys. P1-1 REMOVED NO OLD KEY — `project-board`, `install` and the legacy keys
   // all kept resolving. The owner's 2026-10-27 ruling (「不用就去掉」) later retired three legacy keys,
   // `dashboard`, `prep-line` and `exception-queue`, and 2026-12-24 `material-mapping` and `unit-conversion`;
-  // a stale `?tab=` naming any of them folds to the landing.
+  // a stale `?tab=` naming any of them folds to the landing. The last two legacy keys,
+  // `project-workspace` and `bom-snapshot-diff`, went on 2026-12-24 as well and fold the same way.
   | 'home'
   | 'getting-started'
   | 'ops'
@@ -461,8 +435,6 @@ type StockPreparationViewKey =
   | 'refresh-queue'
   | 'material-rules'
   | 'install'
-  | 'project-workspace'
-  | 'bom-snapshot-diff'
 
 interface StockPreparationViewTab {
   key: StockPreparationViewKey
@@ -495,10 +467,9 @@ interface StockPreparationViewTab {
    *  endpoint to badge (see the panel-endpoint paragraph's v-if). */
   noEndpointBadge?: boolean
   /**
-   * O2 / R-11. True for the six MVP tabs, whose every route is still PLATFORM-ADMIN gated and which
-   * the O1' ruling explicitly did not revive when it narrowed this page to the confirmation queue.
-   * They render only for a platform admin: showing them to a stock-prep operator would put six tabs
-   * of controls on screen that 403 on click — the "visible but not actionable" half of R-11.
+   * O2 / R-11. Marks a legacy MVP tab, whose every route is PLATFORM-ADMIN gated: it renders only
+   * for a platform admin, because anyone else would get controls that 403 on click. No view carries
+   * it since 2026-12-24; the filter in `visibleViews` stays, matching the manifest's `advancedGate`.
    */
   legacyMvp?: boolean
   /**
@@ -584,8 +555,7 @@ const views: StockPreparationViewTab[] = [
   },
   // 物料变更确认 — 备料分批拉取第一期 step 4 PR-7 (design §13; R-62 ①). The puller's page for a GOVERNED project's
   // holds: a whole pull is suspended until a 拉取人员 has looked at each held item (old vs new, the demand evidence)
-  // and confirmed the relationship, kept it for now, or ended it. PULL tier only.
-  // Never `legacyMvp` (F-06 counts 2).
+  // and confirmed the relationship, kept it for now, or ended it. PULL tier only. Never `legacyMvp`.
   // PR-9 (R-77 ①): the change plan (变更计划) and the review (变更复核) are sections of this page, not a new rail item.
   {
     key: 'refresh-queue',
@@ -714,30 +684,15 @@ const views: StockPreparationViewTab[] = [
   },
   // 旧「仪表盘」(dashboard, H1/H2 #4202) was retired here on 2026-10-27 together with 旧「备料行」 and
   // 旧「异常队列」 (owner: 「不用就去掉」) — it navigated the legacy pipeline those two tabs ended.
-  {
-    key: 'project-workspace',
-    legacyMvp: true,
-    zh: '项目工作台',
-    en: 'Project Workspace',
-    zhDesc: '按项目查看归档快照数、待办事项、可用行数和受阻行数。',
-    enDesc: 'See archived snapshots, pending tasks, usable rows and blocked rows for each project.',
-    endpoint: '/api/integration/stock-preparation/projects',
-  },
-  {
-    key: 'bom-snapshot-diff',
-    legacyMvp: true,
-    zh: 'BOM 快照批次与差异',
-    en: 'BOM Snapshot Batch & Diff',
-    zhDesc: '选择一份 BOM 快照，与上一版对照。拉取成功也可能没有新快照。',
-    enDesc: 'Compare a BOM snapshot with the previous version. A successful pull may leave the archive unchanged.',
-    endpoint: '/api/integration/stock-preparation/snapshot-batches',
-  },
   // 旧「备料行」(prep-line) and 旧「异常队列」(exception-queue) were retired here (owner 2026-10-27:
   // 「不用就去掉」). Nothing live fed them: the exception sheet's only writer is the generation run, which
   // only the 备料行 tab triggered, and its rows were cleared only from the 异常队列 tab. Backend routes and
   // tables stay; revert this change to bring both tabs back.
   // 「物料映射确认」(material-mapping) and 「单位换算确认」(unit-conversion) followed on 2026-12-24: that
   // generation run is the only reader of what they confirm.
+  // 「项目工作台」(project-workspace) and 「BOM 快照批次与差异」(bom-snapshot-diff) followed the same day, pending
+  // the owner's confirmation (R-91 ⑬/㉔): 项目备料 carries the same pull panel, and 「按批次查看」 there reads
+  // the archived batches. The snapshot read routes stay: 「按批次查看」 and the board assistant use them.
   // 【帮助】— 怎么用这个页面 + 错误码对照. LAST in this array on purpose: `landingKey` falls back to
   // `visible[0]` only when no landing candidate is visible at all, and a help page is the one view
   // nobody should ever be dropped onto by default.
@@ -873,7 +828,7 @@ const deepLinkedProjectBoard = computed<boolean>(() => (
 
 // Only override the role-based landing. Explicit tabs, projects and reviews keep their own routes.
 const defaultToProjectList = computed(() => prefersStockPrepHome()
-  && !deepLinkedProjectBoard.value && !selectedProjectId.value && !stockReviewKey.value
+  && !deepLinkedProjectBoard.value && !stockReviewKey.value
   && visibleViews.value.some(view => view.key === 'home'))
 
 const landingKey = computed<StockPreparationViewKey>(() => {
@@ -1051,10 +1006,6 @@ const operatorPanel = computed(() => effectiveKey.value === 'home' || effectiveK
   || effectiveKey.value === 'material-rules' || effectiveKey.value === 'confirmation-queue'
   || effectiveKey.value === 'refresh-queue' || Boolean(activeView.value?.ownHeading))
 
-// Shared project context (view 1 → view 2). The shell is the single owner of the selected
-// projectId: view 1 emits it (row action), view 2 receives it as a prop, and the `?projectId=`
-// route query seeds/mirrors it so a reload or shared link keeps the same project scope. The
-// projectId is an internal MetaSheet handle — kept in state/URL, never rendered (values-free).
 const route = useRoute()
 if (route.matched?.length && inject(matchedRouteKey, null)?.value) {
   onBeforeRouteLeave(mayLeaveRules)
@@ -1117,6 +1068,8 @@ function hasStaleListState(): boolean {
 function shellQueryBase(): LocationQueryRaw {
   const query: LocationQueryRaw = { ...route.query }
   delete query.bomReview
+  // The retired snapshot page's project handle: nothing reads it, so an old bookmark drops it here.
+  delete query.projectId
   if (effectiveKey.value === 'material-rules') query.tab = 'material-rules'
   else if (query.tab === 'material-rules') delete query.tab
   if (effectiveKey.value === 'home') return query
@@ -1136,8 +1089,8 @@ function dropStaleListState(): void {
  *
  * SEEDED SYNCHRONOUSLY, during setup, so a shared link paints its destination on the FIRST frame
  * rather than painting the landing and then swapping. It is read through `views` (not through a
- * literal list), so EVERY key is accepted — the four new ones and every old one, `project-board` and
- * the remaining legacy keys included. An unknown value (a retired key among them) is ignored rather than treated as an error: a
+ * literal list), so EVERY key is accepted — the four new ones and every old one, `project-board`
+ * included. An unknown value (a retired key among them) is ignored rather than treated as an error: a
  * stale link should land somewhere sensible, and `activeView` folds any key this principal cannot
  * see back to their landing anyway.
  *
@@ -1158,20 +1111,9 @@ function tabFromQuery(): StockPreparationViewKey | null {
   return hit ? hit.key : null
 }
 
-function projectIdFromQuery(): string | undefined {
-  const raw = route.query?.projectId
-  const value = Array.isArray(raw) ? raw[0] : raw
-  return typeof value === 'string' && value.length > 0 ? value : undefined
-}
-
-const selectedProjectId = ref<string | undefined>(projectIdFromQuery())
-
 /**
- * 项目备料页's shared context. Deliberately a SECOND ref rather than a reuse of `selectedProjectId`:
- * that one holds the internal MetaSheet handle the values-free surfaces trade in, this one holds the
- * customer's own PROJECT NUMBER, and conflating a handle with a business value is exactly the
- * confusion the values-free posture exists to prevent. The number is mirrored into `?projectNo=` so a
- * reload or a shared link reopens the same project.
+ * 项目备料页's shared context: the customer's own PROJECT NUMBER, never an internal handle. It is
+ * mirrored into `?projectNo=` so a reload or a shared link reopens the same project.
  */
 function projectNoFromQuery(): string {
   const raw = route.query?.projectNo
@@ -1253,12 +1195,8 @@ function handleRailSelect(key: string): void {
   dropStaleListState()
 }
 
-/** Select a project number on screen. Returns whether it changed; the URL is the caller's. */
-function applyProjectNo(projectNo: string): boolean {
-  // The board and snapshot picker do not supply a verified number-to-handle mapping.
-  // On a new selection, drop the other context from both the shell and its reload URL.
-  const changed = selectedProjectNo.value.trim() !== projectNo.trim()
-  if (changed) selectedProjectId.value = undefined
+/** Select a project number on screen; the URL is the caller's. */
+function applyProjectNo(projectNo: string): void {
   selectedProjectNo.value = projectNo
   // 项目列表 ⇄ 项目备料 FOLLOW THE NUMBER. The two rail items are one component switched by a prop
   // (see the panel branch), so opening a project from the home page has to move the RAIL as well —
@@ -1277,12 +1215,11 @@ function applyProjectNo(projectNo: string): boolean {
   // screen is a trap for whoever reads it next, and a condition that cannot be true is worse.
   if (projectNo && effectiveKey.value === 'home') activeKey.value = 'project-board'
   else if (!projectNo && activeKey.value === 'project-board') activeKey.value = 'home'
-  return changed
 }
 
 function handleProjectNoSelect(projectNo: string): void {
   if (!sessionCurrent()) return
-  const changed = applyProjectNo(projectNo)
+  applyProjectNo(projectNo)
   // Replace, not push: opening a project is not a history step.
   //
   // AN EMPTY NUMBER REMOVES THE KEY rather than writing `?projectNo=`. This is the 返回项目列表
@@ -1290,26 +1227,11 @@ function handleProjectNoSelect(projectNo: string): void {
   // empty value is not the same URL as one that carries none — reloading or sharing it would land
   // on a page whose own reading of "is a project open" disagreed with the shell's.
   const query = shellQueryBase()
-  if (changed) delete query.projectId
   if (projectNo) {
     query.projectNo = projectNo
     // A tab left over from the incoming link would override the newly opened project on reload.
     if (effectiveKey.value === 'project-board' && query.tab !== 'project-board') delete query.tab
   } else delete query.projectNo
-  void router.replace({ query })
-}
-
-function handleProjectSelect(projectId: string): void {
-  if (!sessionCurrent()) return
-  const changed = selectedProjectId.value !== projectId
-  if (changed) selectedProjectNo.value = ''
-  selectedProjectId.value = projectId
-  // Jump straight into view 2 already scoped — no re-select there.
-  activeKey.value = 'bom-snapshot-diff'
-  // Mirror the handle into the query (replace: selecting is not a history step).
-  const query = shellQueryBase()
-  if (changed) delete query.projectNo
-  query.projectId = projectId
   void router.replace({ query })
 }
 
@@ -1348,35 +1270,11 @@ function openDispatchedHistory(projectNo: string): void {
   if (handleNavigateStage('project-board', projectNo)) batchHistoryProjectNo.value = projectNo
 }
 
-/**
- * 项目接入's 「到多维表」 HANDLE, for the ONE tab that had none.
- *
- * WHAT WAS WRONG. This shell used to route that button to the multitable HOME unconditionally,
- * because 「the sheetId is a physical handle the values-free read surfaces never hand to the
- * browser」. That was true of the reads this tab makes, and it is no longer true of the operator
- * directory: it returns the same tenant-gated `{ sheetId, viewId }` 项目备料页 has always returned.
- * So the operator who just imported a BOM lands in their own 备料主表 instead of a table chooser.
- *
- * ONE READ PER SHELL MOUNT, AND ONLY ON THIS TAB. The handle rides `?includePullTargets=1`, whose
- * scan the owner ruled may not be charged on every open, so it is fetched lazily when this tab is
- * first shown and never again — through the SAME 5-second throttle 今天要处理 uses, so a shell that
- * opened the home page a moment ago pays nothing at all here.
- *
- * A FAILED READ IS 「no handle」, NOT AN ERROR ON SCREEN. The buttons then behave exactly as they
- * did before this pass: they open the multitable workbench.
- */
-const workspaceFillTarget = ref<StockPreparationFillTarget | null>(null)
-let workspaceFillTargetRequested = false
-let workspaceFillTargetGeneration = 0
-
 // Do not carry project identifiers or a selection into the next session, even on a reload.
 watch(expired, closed => {
   if (!closed) return
   closeHelp()
-  workspaceFillTargetGeneration++
-  workspaceFillTarget.value = null
   selectedProjectNo.value = ''
-  selectedProjectId.value = undefined
   currentRefresh.value = null
   const query: LocationQueryRaw = { ...route.query }
   for (const key of [...STOCK_PREP_LIST_URL_KEYS, 'tab', 'bomReview', 'projectNo', 'projectId']) delete query[key]
@@ -1393,13 +1291,7 @@ function onProjectDeleted(): void {
 
 const stopProjectDelete = onStockPrepProjectDeleteCommitted((commit) => {
   if (commit.scope.tenantId !== scope.tenantId) return
-  workspaceFillTargetGeneration += 1
-  workspaceFillTargetRequested = false
-  workspaceFillTarget.value = null
-  if (selectedProjectNo.value !== commit.projectNo) {
-    if (effectiveKey.value === 'project-workspace') void loadWorkspaceFillTarget()
-    return
-  }
+  if (selectedProjectNo.value !== commit.projectNo) return
   currentRefresh.value = null
   if (effectiveKey.value !== 'project-board') {
     onProjectDeleted()
@@ -1408,34 +1300,12 @@ const stopProjectDelete = onStockPrepProjectDeleteCommitted((commit) => {
 })
 onBeforeUnmount(stopProjectDelete)
 
-async function loadWorkspaceFillTarget(): Promise<void> {
-  if (!sessionCurrent() || workspaceFillTargetRequested) return
-  workspaceFillTargetRequested = true
-  const mine = ++workspaceFillTargetGeneration
-  try {
-    const directory = await readStockPreparationOperatorHomeDirectory(scope)
-    if (mine !== workspaceFillTargetGeneration || !sessionCurrent() || directory.tenantId !== scope.tenantId) return
-    const target = directory.fillTarget
-    workspaceFillTarget.value = target
-      && typeof target.sheetId === 'string' && target.sheetId.length > 0
-      && typeof target.viewId === 'string' && target.viewId.length > 0
-      ? target
-      : null
-  } catch {
-    if (mine === workspaceFillTargetGeneration) workspaceFillTarget.value = null
-  }
-}
-
-watch(effectiveKey, (key) => {
-  if (key === 'project-workspace') void loadWorkspaceFillTarget()
-}, { immediate: true })
-
 /**
  * 项目备料页's 「到多维表填写这个项目」 — AND, since this pass, every other 到多维表 button on this
- * workbench: 今天要处理's own entry and 项目工作台's panels all arrive here, because they all now have
- * a handle to route from. The board read returns `{ sheetId, viewId }`, and only when the server has
- * proved that sheet exists and belongs to the caller's own tenant; the operator directory returns the
- * same object from the same gate for the surfaces that have no board read.
+ * workbench: 今天要处理's own entry arrives here too, because it has a handle to route from.
+ * The board read returns `{ sheetId, viewId }`, and only when the server has proved that sheet exists
+ * and belongs to the caller's own tenant; the operator directory returns the same object from the same
+ * gate for the surfaces that have no board read.
  *
  * WHAT THIS LINK DOES NOT CLAIM. It is not permission-checked here and cannot be: the plugin has no
  * user-aware multitable ACL seam, so it can say the sheet exists and nothing about who may open it.
@@ -1447,9 +1317,8 @@ watch(effectiveKey, (key) => {
  * param the workbench ignores would be a link that quietly lies about what it does.
  *
  * NO HANDLE STILL GOES SOMEWHERE. `null` (or a malformed handle) falls back to the plain multitable
- * route — the exact destination `handleOpenMultitable` above uses for the legacy tab. The board's
- * composed sync panel renders its own 「到多维表看数据」 off the run verdict, which knows nothing
- * about deep-link handles, so without this fallback that button was a silent no-op on this tab.
+ * route. The board's composed sync panel renders its own 「到多维表看数据」 off the run verdict, which
+ * knows nothing about deep-link handles, so without this fallback that button was a silent no-op.
  */
 function handleOpenFillTarget(target: { sheetId: string; viewId: string; yidaSettings?: true } | null): void {
   if (!sessionCurrent()) return
@@ -1908,38 +1777,6 @@ function effectLabel(view: StockPreparationViewTab): string {
   padding: var(--ms-space-4);
   border-radius: var(--ms-radius-md);
   background: var(--ms-bg-card);
-}
-
-.stock-prep__legacy {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--ms-space-2) var(--ms-space-3);
-  margin: 0 0 var(--ms-space-3);
-  padding: var(--ms-space-2) var(--ms-space-3);
-  border: 1px solid var(--ms-border-light);
-  border-radius: 8px;
-  background: var(--ms-bg-page);
-  color: var(--ms-text-2);
-  font-size: 13px;
-  line-height: 1.6;
-}
-
-.stock-prep__legacy p { margin: 0; }
-
-.stock-prep__legacy button {
-  padding: 5px var(--ms-space-3);
-  border: 1px solid var(--ms-border-light);
-  border-radius: 6px;
-  background: var(--ms-bg-card);
-  color: var(--ms-text-1);
-  font: inherit;
-  cursor: pointer;
-}
-
-.stock-prep__legacy button:hover {
-  color: var(--ms-color-primary);
-  border-color: var(--ms-color-primary);
 }
 
 .stock-prep__panel-title {

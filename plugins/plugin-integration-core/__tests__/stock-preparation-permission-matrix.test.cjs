@@ -2635,18 +2635,18 @@ function theRailVocabularyAndTheLandingRuleHold() {
   )
   assert.equal(STOCK_PREP_RAIL_GATE_PULL, 'pull', 'rail: the PULL gate token')
 
-  // The remaining legacy MVP keys are FOLDED into 深度工具 and still on the platform-admin gate they
-  // were always on. 旧「仪表盘」(dashboard), 旧「备料行」(prep-line) and 旧「异常队列」(exception-queue) were
-  // retired on 2026-10-27 (owner: 「不用就去掉」), 「物料映射确认」(material-mapping) and 「单位换算确认」
-  // (unit-conversion) on 2026-12-24; their backend routes and tables stay.
+  // 深度工具 has no member left. 旧「仪表盘」(dashboard), 旧「备料行」(prep-line) and 旧「异常队列」(exception-queue)
+  // were retired on 2026-10-27 (owner: 「不用就去掉」); 「物料映射确认」(material-mapping), 「单位换算确认」
+  // (unit-conversion), 「项目工作台」(project-workspace) and 「BOM 快照批次与差异」(bom-snapshot-diff) on 2026-12-24.
+  // Their backend routes and tables stay, and so does the platform-admin gate in the vocabulary.
   const deploy = STOCK_PREP_RAIL_GROUPS.find((group) => group.group === 'deploy')
   assert.deepEqual(deploy.items.find(item => item.key === 'material-rules'),
     { key: 'material-rules', gate: STOCK_PREP_RAIL_GATE_PULL }, 'rail: 物料变更规则 stays on the PULL tier')
   assert.equal(deploy.advancedGate, 'platform-admin', 'rail: 深度工具 stays platform-admin')
-  assert.deepEqual([...deploy.advanced].sort(), [
-    'bom-snapshot-diff',
-    'project-workspace',
-  ], 'rail: the two remaining legacy MVP tabs are folded; dashboard, prep-line, exception-queue, material-mapping and unit-conversion are retired')
+  assert.deepEqual([...deploy.advanced], [], 'rail: every legacy MVP tab is retired')
+  for (const key of ['dashboard', 'prep-line', 'exception-queue', 'material-mapping', 'unit-conversion', 'project-workspace', 'bom-snapshot-diff']) {
+    assert.ok(!seenKeys.has(key), `rail: ${key} is retired`)
+  }
 
   // THE GATE RESOLVER. Per actor, per token, plus the refusal an unknown token must produce for
   // EVERYONE — a mistyped gate must hide a group, never open one.

@@ -367,18 +367,19 @@ test.describe('设计稿 §6.1 —— P0 验收', () => {
       landingByKey.set(match[1], (landingByKey.get(match[1]) ?? 0) + 1)
     }
     // 前两条是 D2 裁决本身(只读队列观察者与一线的落地);其余是 rail 各项的切换断言。
-    // 第四个落地键 `ops` 在 jsdom 侧没有断言 —— 它由本 lane 的「落地 · 平台管理员 + 已装完 →
+    // 第四个落地键 `ops` 在 jsdom 侧只有切换断言,没有落地断言 —— 落地由本 lane 的「落地 · 平台管理员 + 已装完 →
     // 记录与排查」在浏览器里证明,不假装这里有。
     const landingFloor: Record<string, number> = {
       'confirmation-queue': 4,
-      home: 1,
+      home: 2,
       'getting-started': 2,
       install: 1,
       // dashboard retired 2026-10-27 (owner: 「不用就去掉」).
-      'project-workspace': 1,
-      // 'exception-queue' retired 2026-10-27 (owner: 「不用就去掉」) and 'unit-conversion' on 2026-12-24; the switch
-      // assertion they carried now lands on bom-snapshot-diff.
-      'bom-snapshot-diff': 2,
+      // 'exception-queue' retired 2026-10-27 (owner: 「不用就去掉」), 'unit-conversion', 'project-workspace' and
+      // 'bom-snapshot-diff' on 2026-12-24; the switch assertions they carried now land on home and the three below.
+      'refresh-queue': 1,
+      ops: 1,
+      'project-board': 3,
     }
     for (const [key, floor] of Object.entries(landingFloor)) {
       expect(landingByKey.get(key) ?? 0, `落地断言 data-active='${key}' 的条数`).toBeGreaterThanOrEqual(floor)

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, nextTick, ref, type App as VueApp, type Component } from 'vue'
+import { createApp, h as vh, nextTick, ref, type App as VueApp, type Component, type Ref } from 'vue'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -15,9 +15,9 @@ import { join } from 'node:path'
 //        HEADINGS are not tabs and never became tabs.
 //   R-02 THE THREE GROUPS FILTER PER ITEM, per actor, for all four tiers. Asserted as the exact SET
 //        of visible keys rather than a count, so a tab that silently swaps tier is caught by name.
-//   R-03 深度工具 ▾ FOLDS THE LEGACY TABS, collapsed by default: every remaining legacy MVP key lives
-//        inside the disclosure panel, the panel starts `hidden`, and the toggle opens it. (Three of the
-//        original seven, 旧「仪表盘」, 旧「备料行」 and 旧「异常队列」, were retired by the owner on 2026-10-27.)
+//   R-03 深度工具 ▾ IS GONE FROM THE SHELL: its last two tabs were retired on 2026-12-24 and no empty
+//        heading stays behind. The rail component still folds an `advanced` list when it is handed one
+//        (collapsed by default); those cases mount the component directly with made-up keys.
 //   R-04 THE NARROW-SCREEN FORM IS STILL THE SAME TABLIST. The fold to a horizontal strip is CSS
 //        only — there is no second container and no `v-if` on the nav — which is the R11 lesson from
 //        ApprovalCenterView's conditionally-rendered split container that became a no-op div.
@@ -55,8 +55,7 @@ vi.mock('../src/composables/useLocale', () => ({
  * StockPreparationProjectBoard.spec.ts uses, and the choice matters twice here:
  *   * `stock-prep:admin` really does satisfy `stock-prep:operate` through it, so a workbench admin
  *     sees 【工作】 as well as 【部署与接入】 — a fact an exact-code stub would have hidden; and
- *   * `role:admin` really is the platform admin, so 深度工具's legacy tabs appear for exactly
- *     one of the four actors rather than for whoever happens to be handed the literal code.
+ *   * `role:admin` really is the platform admin, not whoever happens to be handed the literal code.
  */
 function realHasPermission(required: string): boolean {
   const normalized = String(required || '').trim()
@@ -92,6 +91,7 @@ vi.mock('vue-router', async () => {
 })
 
 import StockPreparationWorkspace from '../src/components/integration/stockPreparation/StockPreparationWorkspace.vue'
+import StockPreparationRail from '../src/components/integration/stockPreparation/StockPreparationRail.vue'
 import {
   STOCK_PREP_RAIL_GROUPS,
   canOpenStockPrepRailItem,
@@ -104,20 +104,34 @@ const RAIL_SRC = readFileSync(
 )
 
 /**
- * The legacy MVP keys still folded into 深度工具 — every one of them must still be reachable.
- * 旧「仪表盘」(dashboard), 旧「备料行」(prep-line) and 旧「异常队列」(exception-queue) were retired on 2026-10-27
- * (owner: 「不用就去掉」), 「物料映射确认」(material-mapping) and 「单位换算确认」(unit-conversion) on 2026-12-24.
+ * Made-up keys for the fold the rail component still supports. The shell hands it an empty `advanced`
+ * list since 2026-12-24, when 「项目工作台」(project-workspace) and 「BOM 快照批次与差异」(bom-snapshot-diff) followed
+ * the five legacy tabs retired earlier.
  */
-const LEGACY_MVP_VIEW_KEYS = [
-  'project-workspace',
-  'bom-snapshot-diff',
-] as const
+const FOLDED_KEYS = ['folded-one', 'folded-two'] as const
+const GROUPS_WITH_FOLD = [
+  {
+    group: 'work',
+    zh: '工作',
+    en: 'Work',
+    items: [{ key: 'home', zh: '项目列表', en: 'Projects' }, { key: 'confirmation-queue', zh: '数据冲突确认', en: 'Data Conflicts' }],
+    advanced: [],
+  },
+  {
+    group: 'deploy',
+    zh: '部署与接入',
+    en: 'Deployment',
+    items: [{ key: 'ops', zh: '记录与排查', en: 'Records & Diagnostics' }],
+    advanced: [{ key: 'folded-one', zh: '折叠页一', en: 'Folded one' }, { key: 'folded-two', zh: '折叠页二', en: 'Folded two' }],
+  },
+  { group: 'help', zh: '帮助', en: 'Help', items: [{ key: 'help', zh: '怎么用这个页面', en: 'How to use this page' }], advanced: [] },
+]
 
 interface RailActor {
   name: string
   permissions: string[]
   roles: string[]
-  /** The EXACT set of `stock-prep-tab-*` keys this actor sees with NO project open, 深度工具's members included. */
+  /** The EXACT set of `stock-prep-tab-*` keys this actor sees with NO project open. */
   keys: string[]
 }
 
@@ -142,8 +156,7 @@ const ACTORS: RailActor[] = [
   {
     // stock-prep:admin — the workbench ceiling. It opens the WHOLE 【部署与接入】 group (开始使用 and
     // 记录与排查 ride exactly the `canOpenStockPrepInstallView` gate the install tab always did), and
-    // through the ladder it also satisfies operate, so 【工作】 comes with it. 深度工具 does NOT:
-    // the legacy tabs stayed platform-admin, which is what 「canUseLegacyMvpTabs 不变」 means.
+    // through the ladder it also satisfies operate, so 【工作】 comes with it.
     name: 'stock-prep:admin',
     permissions: ['stock-prep:read', 'stock-prep:admin'],
     roles: [],
@@ -159,14 +172,13 @@ const ACTORS: RailActor[] = [
     keys: ['home', 'confirmation-queue', 'refresh-queue', 'material-rules', 'help'],
   },
   {
-    // 平台管理员 — everything, 深度工具's legacy tabs included.
+    // 平台管理员 — everything. Same set as the workbench admin since the legacy tabs were retired.
     name: '平台管理员',
     permissions: [],
     roles: ['admin'],
     keys: [
       'home', 'confirmation-queue', 'refresh-queue',
       'getting-started', 'install', 'ops', 'material-rules',
-      ...LEGACY_MVP_VIEW_KEYS,
       'help',
     ],
   },
@@ -180,7 +192,6 @@ const ACTORS: RailActor[] = [
     keys: [
       'home', 'confirmation-queue', 'refresh-queue',
       'getting-started', 'install', 'ops', 'material-rules',
-      ...LEGACY_MVP_VIEW_KEYS,
       'help',
     ],
   },
@@ -277,6 +288,20 @@ describe('StockPreparationRail — 顶栏导航(工作 / 部署与接入 / 帮�
     return container!
   }
 
+  /** The rail component on its own, with a non-empty fold. A click moves `active`, as the shell does. */
+  async function mountRail(active: Ref<string> = ref('home')): Promise<HTMLDivElement> {
+    app = createApp({
+      render: () => vh(StockPreparationRail, {
+        groups: GROUPS_WITH_FOLD,
+        activeKey: active.value,
+        onSelect: (key: string) => { active.value = key },
+      }),
+    })
+    app.mount(container!)
+    await flushUi()
+    return container!
+  }
+
   function tabKeys(root: HTMLElement): string[] {
     return [...root.querySelectorAll('[data-testid^="stock-prep-tab-"]')]
       .map((el) => String(el.getAttribute('data-testid')).replace('stock-prep-tab-', ''))
@@ -315,10 +340,6 @@ describe('StockPreparationRail — 顶栏导航(工作 / 部署与接入 / 帮�
       expect(String(heading.getAttribute('data-testid'))).not.toContain('stock-prep-tab-')
     }
     expect(root.querySelectorAll('[role="tab"]').length).toBe(tabs.length)
-    // 深度工具's disclosure is a control, not a tab either.
-    const toggle = root.querySelector('[data-testid="stock-prep-rail-advanced-toggle"]')
-    expect(toggle).not.toBeNull()
-    expect(toggle!.getAttribute('role')).not.toBe('tab')
   })
 
   it('R-01: the three group ids are the manifest\'s, in the manifest\'s order', async () => {
@@ -447,12 +468,27 @@ describe('StockPreparationRail — 顶栏导航(工作 / 部署与接入 / 帮�
   })
 
   // -------------------------------------------------------------------------
-  // R-03 — 深度工具 ▾: folded, default-collapsed, and nothing retired
+  // R-03 — 深度工具 ▾: gone from the shell; the component's fold still starts collapsed
   // -------------------------------------------------------------------------
 
-  it('R-03: the legacy MVP tabs are INSIDE 深度工具 and it starts collapsed', async () => {
-    h.roles = ['admin']
-    const root = await mountShell()
+  it('R-03: 深度工具 is gone for every account — no toggle, no empty panel, no retired tab', async () => {
+    expect(STOCK_PREP_RAIL_GROUPS.flatMap((group) => [...(group.advanced ?? [])])).toEqual([])
+    for (const actor of ACTORS) {
+      h.permissions = actor.permissions
+      h.roles = actor.roles
+      const root = await mountShell()
+      expect(root.querySelector('[data-testid="stock-prep-tabs"]'), actor.name).not.toBeNull()
+      expect(root.querySelector('[data-testid="stock-prep-rail-advanced-toggle"]'), actor.name).toBeNull()
+      expect(root.querySelector('[data-testid="stock-prep-rail-advanced-panel"]'), actor.name).toBeNull()
+      expect(root.querySelector('.sp-rail')?.textContent, actor.name).not.toContain('深度工具')
+      for (const key of ['project-workspace', 'bom-snapshot-diff']) expect(tabKeys(root), actor.name).not.toContain(key)
+      app!.unmount()
+      app = null
+    }
+  })
+
+  it('R-03: a non-empty `advanced` list is folded and starts collapsed', async () => {
+    const root = await mountRail()
     const panel = root.querySelector('[data-testid="stock-prep-rail-advanced-panel"]') as HTMLElement
     expect(panel, '深度工具 must have a disclosure panel').not.toBeNull()
     // 默认收起. `hidden` is a real collapse — not painted, out of the tab order, out of the a11y
@@ -490,19 +526,21 @@ describe('StockPreparationRail — 顶栏导航(工作 / 部署与接入 / 帮�
     expect(RAIL_SRC).not.toContain('!important')
     const toggle = root.querySelector('[data-testid="stock-prep-rail-advanced-toggle"]') as HTMLButtonElement
     expect(toggle.getAttribute('aria-expanded')).toBe('false')
-    // 不下线: every legacy key is in there, under its original testid, and none escaped into a group.
-    for (const key of LEGACY_MVP_VIEW_KEYS) {
+    // The disclosure is a control, not a tab.
+    expect(toggle.getAttribute('role')).not.toBe('tab')
+    // Every folded key is in there, under its own testid, and none escaped into a group.
+    for (const key of FOLDED_KEYS) {
       const tab = root.querySelector(`[data-testid="stock-prep-tab-${key}"]`)
       expect(tab, `${key} must still exist`).not.toBeNull()
       expect(panel.contains(tab), `${key} must be folded into 深度工具`).toBe(true)
     }
-    // ...and nothing that is NOT a legacy tab was swept in with them.
-    expect(panel.querySelectorAll('[data-testid^="stock-prep-tab-"]').length).toBe(LEGACY_MVP_VIEW_KEYS.length)
+    // ...and nothing else was swept in with them.
+    expect(panel.querySelectorAll('[data-testid^="stock-prep-tab-"]').length).toBe(FOLDED_KEYS.length)
   })
 
-  it('R-03: opening 深度工具 reveals them, and one of them still activates its panel', async () => {
-    h.roles = ['admin']
-    const root = await mountShell()
+  it('R-03: opening 深度工具 reveals them, and one of them still selects', async () => {
+    const active = ref('home')
+    const root = await mountRail(active)
     const toggle = root.querySelector('[data-testid="stock-prep-rail-advanced-toggle"]') as HTMLButtonElement
     toggle.click()
     await flushUi()
@@ -510,9 +548,13 @@ describe('StockPreparationRail — 顶栏导航(工作 / 部署与接入 / 帮�
     expect(panel.hasAttribute('hidden')).toBe(false)
     expect(toggle.getAttribute('aria-expanded')).toBe('true')
     // A folded tab is still a tab: clicking it switches the view, exactly as it did on the strip.
-    ;(root.querySelector('[data-testid="stock-prep-tab-project-workspace"]') as HTMLButtonElement).click()
+    const folded = root.querySelector('[data-testid="stock-prep-tab-folded-one"]') as HTMLButtonElement
+    folded.click()
     await flushUi()
-    expect(root.querySelector('[data-testid="stock-prep-panel"]')?.getAttribute('data-active')).toBe('project-workspace')
+    expect(active.value).toBe('folded-one')
+    expect(folded.getAttribute('aria-selected')).toBe('true')
+    // The navigation button names a folded page like any other.
+    expect(root.querySelector('[data-testid="stock-prep-navigation-toggle"]')?.textContent?.trim()).toBe('折叠页一')
   })
 
   // -------------------------------------------------------------------------
@@ -624,24 +666,15 @@ describe('StockPreparationRail — 顶栏导航(工作 / 部署与接入 / 帮�
     // and `<nav>` also contains the disclosure. Without an event-source gate, a reader who Tabs off the
     // roving stop onto the disclosure — the very next stop in the tab order — and presses ArrowDown to
     // open it gets focus yanked into the tablist instead, with the page scroll eaten by preventDefault.
-    h.roles = ['admin']
-    const root = await mountShell()
-    // Settle the D2 landing read first — an in-flight posture response is the one thing that could
-    // move `data-active` for a reason that has nothing to do with the keys under test. Each key then
-    // re-reads it immediately before pressing, so the comparison is never against a stale landing.
-    await waitForActive(root)
-    await flushUi()
+    const active = ref('home')
+    const root = await mountRail(active)
     const toggle = root.querySelector('[data-testid="stock-prep-rail-advanced-toggle"]') as HTMLButtonElement
     toggle.focus()
     for (const key of ['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'Home', 'End']) {
-      const panelBefore = root.querySelector('[data-testid="stock-prep-panel"]')?.getAttribute('data-active')
       dispatchArrow(toggle, key)
       await flushUi()
       expect(document.activeElement, `${key} must leave focus on the disclosure`).toBe(toggle)
-      expect(
-        root.querySelector('[data-testid="stock-prep-panel"]')?.getAttribute('data-active'),
-        `${key} must not switch the panel`,
-      ).toBe(panelBefore)
+      expect(active.value, `${key} must not switch the page`).toBe('home')
     }
     // ...and the key is not swallowed either: an ungated handler calls preventDefault() on all six.
     const probe = new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true })
@@ -724,7 +757,7 @@ describe('StockPreparationRail — 顶栏导航(工作 / 部署与接入 / 帮�
     expect(h.router.replace.mock.calls[0][0].query).not.toHaveProperty('projectNo')
   })
 
-  it('导航按钮:英文跟随当前页名,折叠区里的旧页也认;落地页没定之前不报任何页名', async () => {
+  it('导航按钮:英文跟随当前页名;落地页没定之前不报任何页名', async () => {
     h.locale = 'en'
     h.roles = ['admin']
     let answer: (value: Response) => void = () => {}
@@ -741,10 +774,6 @@ describe('StockPreparationRail — 顶栏导航(工作 / 部署与接入 / 帮�
     answer(new Response(JSON.stringify({ ok: true, data: INSTALLED }), { status: 200 }))
     expect(await waitForActive(root)).toBe('ops')
     expect(trigger.textContent?.trim()).toBe('Records & Diagnostics')
-    ;(root.querySelector('[data-testid="stock-prep-tab-bom-snapshot-diff"]') as HTMLButtonElement).click()
-    await flushUi()
-    expect(trigger.textContent?.trim())
-      .toBe(root.querySelector('[data-testid="stock-prep-tab-bom-snapshot-diff"]')?.textContent?.trim())
     ;(root.querySelector('[data-testid="stock-prep-tab-home"]') as HTMLButtonElement).click()
     await flushUi()
     expect(trigger.textContent?.trim()).toBe('Projects')
@@ -784,16 +813,15 @@ describe('StockPreparationRail — 顶栏导航(工作 / 部署与接入 / 帮�
     anyTab.focus()
     dispatchArrow(anyTab, 'End')
     await flushUi()
-    // 深度工具 is collapsed, so the last VISIBLE tab is 帮助's one item — never a folded legacy tab.
+    // The last visible tab is 帮助's one item.
     expect(document.activeElement?.getAttribute('data-testid')).toBe('stock-prep-tab-help')
     dispatchArrow(document.activeElement as HTMLButtonElement, 'Home')
     await flushUi()
     expect(document.activeElement?.getAttribute('data-testid')).toBe('stock-prep-tab-home')
   })
 
-  it('R-05: 折叠内(hidden)的 tab 不进入漫游 — closed, End cannot reach a legacy tab; opened, it can', async () => {
-    h.roles = ['admin']
-    const root = await mountShell()
+  it('R-05: 折叠内(hidden)的 tab 不进入漫游 — closed, End cannot reach a folded tab; opened, it can', async () => {
+    const root = await mountRail()
     const helpTab = root.querySelector('[data-testid="stock-prep-tab-help"]') as HTMLButtonElement
     helpTab.focus()
     dispatchArrow(helpTab, 'ArrowDown')
@@ -808,13 +836,12 @@ describe('StockPreparationRail — 顶栏导航(工作 / 部署与接入 / 帮�
     helpTabAgain.focus()
     dispatchArrow(helpTabAgain, 'End')
     await flushUi()
-    // Opened, the legacy tabs are reachable — End now lands on the LAST one.
-    expect(document.activeElement?.getAttribute('data-testid')).toBe('stock-prep-tab-bom-snapshot-diff')
+    // Opened, the folded tabs are reachable — End now lands on the LAST one.
+    expect(document.activeElement?.getAttribute('data-testid')).toBe('stock-prep-tab-folded-two')
   })
 
   it('R-05: 深度工具的 disclosure button is a DOM sibling of the tablist, never a descendant of it', async () => {
-    h.roles = ['admin']
-    const root = await mountShell()
+    const root = await mountRail()
     const tablist = root.querySelector('[data-testid="stock-prep-tabs"]') as HTMLElement
     const toggle = root.querySelector('[data-testid="stock-prep-rail-advanced-toggle"]') as HTMLElement
     expect(tablist.contains(toggle), 'the disclosure must not be nested inside role="tablist"').toBe(false)
@@ -846,8 +873,7 @@ describe('StockPreparationRail — 顶栏导航(工作 / 部署与接入 / 帮�
   })
 
   it('R-05: aria-controls / aria-expanded on the disclosure stay wired to the panel, and aria-owns follows the fold', async () => {
-    h.roles = ['admin']
-    const root = await mountShell()
+    const root = await mountRail()
     const tablist = root.querySelector('[data-testid="stock-prep-tabs"]') as HTMLElement
     const toggle = root.querySelector('[data-testid="stock-prep-rail-advanced-toggle"]') as HTMLElement
     const panel = root.querySelector('[data-testid="stock-prep-rail-advanced-panel"]') as HTMLElement
@@ -863,7 +889,7 @@ describe('StockPreparationRail — 顶栏导航(工作 / 部署与接入 / 帮�
     expect(toggle.getAttribute('aria-expanded')).toBe('true')
     const owned = String(tablist.getAttribute('aria-owns') ?? '').split(/\s+/).filter(Boolean)
     const advancedIds = [...panel.querySelectorAll('[role="tab"]')].map((tab) => tab.id)
-    expect(advancedIds.length).toBe(LEGACY_MVP_VIEW_KEYS.length)
+    expect(advancedIds.length).toBe(FOLDED_KEYS.length)
     expect(advancedIds.length).toBe(2)
     expect(owned).toEqual(advancedIds)
     // Every owned id must actually resolve — a stale id is a dangling reference, not a tab.
@@ -897,16 +923,7 @@ describe('StockPreparationRail — 顶栏导航(工作 / 部署与接入 / 帮�
     expect(accessibleText).toContain('项目列表')
   })
 
-  it('R-05: 每个 tab 都用 aria-labelledby 借组标题的词 —— 折叠区那几个也一样,一条 rail 不许两套命名', async () => {
-    h.roles = ['admin']
-    const root = await mountShell()
-    ;(root.querySelector('[data-testid="stock-prep-rail-advanced-toggle"]') as HTMLButtonElement).click()
-    await flushUi()
-    const tabs = [...root.querySelectorAll('[role="tab"]')] as HTMLElement[]
-    // PR-7: 8 -> 9 常驻 (物料变更确认, 【工作】 last). 7 -> 4 折叠: 旧「仪表盘」/旧「备料行」/旧「异常队列」 retired (owner 2026-10-27).
-    // 4 -> 2 折叠: 「物料映射确认」/「单位换算确认」 retired on 2026-12-24.
-    // 没打开项目,所以没有「项目备料」。
-    expect(tabs.length, '8 常驻（含物料变更规则，项目查询已并入项目列表）+ 2 折叠').toBe(10)
+  function expectNamedByGroup(root: HTMLElement, tabs: HTMLElement[]): void {
     for (const tab of tabs) {
       const refs = String(tab.getAttribute('aria-labelledby') ?? '').split(/\s+/).filter(Boolean)
       expect(refs.length, `${tab.dataset.testid} 必须借组标题 + 自己两个 id`).toBe(2)
@@ -915,9 +932,28 @@ describe('StockPreparationRail — 顶栏导航(工作 / 部署与接入 / 帮�
       expect(groupHeading, `${tab.dataset.testid} 引用的组标题 ${refs[0]} 必须存在`).not.toBeNull()
       expect(groupHeading?.getAttribute('role')).toBe('presentation')
     }
-    // 折叠区那几个借的是【部署与接入】的标题 —— 它们在 manifest 里就挂在那一组下面。
-    const legacy = root.querySelector('[data-testid="stock-prep-tab-bom-snapshot-diff"]') as HTMLElement
-    expect(String(legacy.getAttribute('aria-labelledby')).split(/\s+/)[0]).toBe('stock-prep-rail-group-title-deploy')
+  }
+
+  it('R-05: 每个 tab 都用 aria-labelledby 借组标题的词 —— 折叠区那几个也一样,一条 rail 不许两套命名', async () => {
+    h.roles = ['admin']
+    const shell = await mountShell()
+    const tabs = [...shell.querySelectorAll('[role="tab"]')] as HTMLElement[]
+    // PR-7: 8 -> 9 常驻 (物料变更确认, 【工作】 last). 9 -> 8: 项目查询 并入 项目列表 (2026-12-25).
+    // 折叠的旧页到 2026-12-24 全部下线:7 -> 4 -> 2 -> 0。
+    // 没打开项目,所以没有「项目备料」。
+    expect(tabs.length, '8 常驻（含物料变更规则，项目查询已并入项目列表）').toBe(8)
+    expectNamedByGroup(shell, tabs)
+    app!.unmount()
+
+    const rail = await mountRail()
+    ;(rail.querySelector('[data-testid="stock-prep-rail-advanced-toggle"]') as HTMLButtonElement).click()
+    await flushUi()
+    const railTabs = [...rail.querySelectorAll('[role="tab"]')] as HTMLElement[]
+    expect(railTabs.length, '4 常驻 + 2 折叠').toBe(6)
+    expectNamedByGroup(rail, railTabs)
+    // 折叠区那几个借的是【部署与接入】的标题 —— 它们就挂在那一组下面。
+    const folded = rail.querySelector('[data-testid="stock-prep-tab-folded-two"]') as HTMLElement
+    expect(String(folded.getAttribute('aria-labelledby')).split(/\s+/)[0]).toBe('stock-prep-rail-group-title-deploy')
   })
 
   // -------------------------------------------------------------------------
@@ -950,8 +986,7 @@ describe('StockPreparationRail — 顶栏导航(工作 / 部署与接入 / 帮�
   })
 
   it('R-06: selecting a tab or leaving the navigation closes it. The disclosure stays keyboard accessible', async () => {
-    h.roles = ['admin']
-    const root = await mountShell()
+    const root = await mountRail()
     const trigger = root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-navigation-toggle"]')!
     const advanced = root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-rail-advanced-toggle"]')!
     trigger.click()
@@ -960,7 +995,7 @@ describe('StockPreparationRail — 顶栏导航(工作 / 部署与接入 / 帮�
     await flushUi()
     expect(trigger.getAttribute('aria-expanded')).toBe('true')
     expect(advanced.getAttribute('aria-expanded')).toBe('true')
-    const target = root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-tab-project-workspace"]')!
+    const target = root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-tab-folded-one"]')!
     target.click()
     await flushUi()
     expect(document.activeElement).toBe(trigger)
@@ -969,11 +1004,11 @@ describe('StockPreparationRail — 顶栏导航(工作 / 部署与接入 / 帮�
     trigger.click()
     await flushUi()
     expect(document.activeElement).toBe(target)
-    const help = root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-workbench-help"]')!
-    help.focus()
+    const outside = root.appendChild(document.createElement('button'))
+    outside.focus()
     await flushUi()
     expect(trigger.getAttribute('aria-expanded')).toBe('false')
-    expect(document.activeElement).toBe(help)
+    expect(document.activeElement).toBe(outside)
     trigger.click()
     await flushUi()
     root.dispatchEvent(new Event('pointerdown', { bubbles: true }))

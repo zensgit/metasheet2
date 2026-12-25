@@ -1637,8 +1637,8 @@ const archiveText = computed<StockPrepPlainEntry>(() => {
   const current = board.value
   if (!current || !current.archivedSnapshotPresent) {
     return {
-      zh: '管理员还没有为这个项目留存快照 —— 这不影响您上面的数据,只影响「差异对比」。',
-      en: 'An administrator has not archived a snapshot of this project — that does not affect your data above, only the diff view.',
+      zh: '管理员还没有为这个项目留存快照 —— 这不影响您上面的数据,只影响「按批次查看」。',
+      en: 'An administrator has not archived a snapshot of this project — that does not affect your data above, only “View by batch”.',
     }
   }
   return {

@@ -6,10 +6,8 @@ import { defineConfig, devices } from '@playwright/test'
 // reason: a reused, disappearing dev server is how a browser contract becomes a flake. 5176 keeps it
 // disjoint from the shared multitable lane (5174) and the approval lane (5175).
 //
-// WHAT IS ONLY PROVABLE HERE. Three of the acceptance items are structurally invisible to jsdom,
+// WHAT IS ONLY PROVABLE HERE. Two of the acceptance items are structurally invisible to jsdom,
 // which runs no cascade and computes no styles:
-//   * 深度工具 「默认收起」 — the fold's entire effect is one `[hidden] { display: none }` rule that
-//     has to out-specify the panel's own `display: flex`; jsdom reports the attribute either way.
 //   * G1 「每屏一个主操作位」 — counted from `getComputedStyle().backgroundColor`, i.e. from the
 //     resolved `--ms-color-primary`, which only a real cascade produces.
 //   * 「未检查」既非绿也非红 — same, on the ops panel's badge colours.

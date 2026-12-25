@@ -1120,8 +1120,8 @@ export interface StockPrepRailGroup {
   group: string
   items: readonly StockPrepRailItem[]
   /**
-   * 深度工具 — the legacy MVP tabs, collapsed by default. They are FOLDED, not retired:
-   * `canUseLegacyMvpTabs` is untouched and every one of them still renders for a platform admin.
+   * 深度工具 — the legacy MVP tabs, collapsed by default. EMPTY since 2026-12-24, when the last two
+   * were retired, so the rail renders no such section; the gate stays so both sides keep one vocabulary.
    */
   advancedGate?: StockPrepRailGate
   advanced?: readonly string[]
@@ -1154,10 +1154,7 @@ export const STOCK_PREP_RAIL_GROUPS: readonly StockPrepRailGroup[] = Object.free
       Object.freeze({ key: 'members', gate: STOCK_PREP_RAIL_GATE_WORKBENCH_ADMIN }),
     ]),
     advancedGate: STOCK_PREP_RAIL_GATE_PLATFORM_ADMIN,
-    advanced: Object.freeze([
-      'project-workspace',
-      'bom-snapshot-diff',
-    ]),
+    advanced: Object.freeze([]),
   }),
   Object.freeze({
     group: 'help',

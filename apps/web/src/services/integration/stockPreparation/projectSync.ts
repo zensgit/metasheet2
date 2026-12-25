@@ -242,7 +242,7 @@ export type StockPreparationProjectSyncReason =
   | 'BATCH_ARCHIVE_FAILED'
   // #6475 — the archive's own refusals, each with its own next step (classifyArchiveFailure). Only
   // the first is a SKIP (the snapshot tables were never built — a deployment state, like the flag
-  // being off); every other one means this sync's batch is missing from 批次与差异, and says so.
+  // being off); every other one means this sync's batch is missing from 按批次查看, and says so.
   | 'BATCH_ARCHIVE_TABLES_NOT_PROVISIONED'
   | 'BATCH_ARCHIVE_LEDGER_CONFLICT'
   | 'BATCH_ARCHIVE_PREVIOUS_INCOMPLETE'
@@ -1499,7 +1499,7 @@ export const BATCH_ARCHIVE_DISABLED_CODE = 'STOCK_PREPARATION_TABLE_ACTION_MVP_P
  * #6475 added (SOURCE_BINDING_SPLIT); what changes is the step's status and the sentence it points at.
  *
  * ONE SKIP, AND ONLY ONE. A SKIP says "nothing is wrong, this sync just has no batch". That is true of
- * exactly one refusal here; every other one leaves this sync's batch missing from 批次与差异 for a
+ * exactly one refusal here; every other one leaves this sync's batch missing from 按批次查看 for a
  * reason somebody has to act on, so it is a FAIL — non-fatal, the import still reads as done.
  *
  *   PERSIST_TARGET_NOT_PROVISIONED (409)      the four snapshot tables were never built for this
@@ -1977,7 +1977,7 @@ export async function runStockPreparationProjectSync(
     return done()
   }
   // #6475 round 2: the archive keeps the WHOLE source as this sync's batch; after a partial write the
-  // sheet holds only part of it, so keeping it would put rows in 批次与差异 that are not in the sheet.
+  // sheet holds only part of it, so keeping it would put rows in 按批次查看 that are not in the sheet.
   // Not attempted (the server refuses it too, with the content digest). The next sync that writes the
   // rest archives as usual.
   if (writePartial) {
@@ -2030,7 +2030,7 @@ export async function runStockPreparationProjectSync(
     //     what is missing is a housekeeping copy somebody else keeps (SKIP, BATCH_ARCHIVE_NOT_PERMITTED).
     // and then (#6475) names the archive's own refusals by code, each with its own next step.
     // Whatever it decides is NON-FATAL: `report.imported` is already true and stays true, because the
-    // rows are in the sheet. A FAIL is still visible — it is this run's entry in 批次与差异 missing.
+    // rows are in the sheet. A FAIL is still visible — it is this run's entry in 按批次查看 missing.
     const outcome = classifyArchiveFailure(statusOf(error), code)
     const reason = kept && outcome.reason === 'BATCH_ARCHIVE_PLAN_NOT_READY' ? 'BATCH_ARCHIVE_KEPT_DUPLICATES' : outcome.reason
     record(result(4, 'archive', outcome.status, reason, detail))
