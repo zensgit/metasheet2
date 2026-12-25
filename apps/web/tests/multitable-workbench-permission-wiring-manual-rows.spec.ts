@@ -242,7 +242,7 @@ const withBlock = (block: Record<string, unknown> = BLOCK, caps: Record<string, 
 let app: VueApp<Element> | null = null
 let container: HTMLDivElement | null = null
 const workbenchRef = ref<InstanceType<typeof MultitableWorkbench> | null>(null)
-const routeProps = ref<{ baseId?: string; sheetId?: string; viewId?: string; recordId?: string }>({})
+const routeProps = ref<{ baseId?: string; sheetId?: string; viewId?: string; batchRows?: string; recordId?: string }>({})
 
 async function mount(viewType: string, capabilities: Record<string, unknown>, prepared = createWorkbenchMock(viewType, capabilities)): Promise<void> {
   workbenchMock = prepared
@@ -2932,6 +2932,21 @@ describe('W-11 the create entry (the real toolbar and grid, fed the workbench\'s
     expect(createButtons(await mountReal('MetaToolbar')).map(entryText)).toEqual([text])
   })
 
+  // Safari does not focus a clicked button, and neither does click() here. Ctrl+Z reaches no grid from the page itself.
+  it.each([['grid', 'MetaGridTable', FOOTER_ENTRY], ['kanban', 'MetaToolbar', TOOLBAR_ENTRY]] as const)('%s: once the dialog is closed the focus is back on the clicked entry', async (viewType, component, selector) => {
+    await mount(viewType, withBlock())
+    const entry = (await mountReal(component)).querySelector<HTMLButtonElement>(selector)!
+    expect(document.activeElement).toBe(document.body)
+    entry.click()
+    await flushUi()
+    document.body.querySelector<HTMLElement>('[data-manual-row-field] input')!.focus()
+    expect(document.activeElement).not.toBe(entry)
+    document.body.querySelector<HTMLButtonElement>('[data-action="manual-row-dialog-cancel"]')!.click()
+    await flushUi()
+    expect(dialog()).toBeNull()
+    expect(document.activeElement).toBe(entry)
+  })
+
   it.each([
     ['lock_missing', { state: 'unavailable', reason: 'lock_missing' }, '需管理员修复本表', false],
     ['disabled', { state: 'disabled' }, null, false],
@@ -3810,6 +3825,35 @@ describe('Workbench manual rows filter', () => {
     expect(gridMock.setManualRowsOnly).toHaveBeenLastCalledWith(false)
     expect(captured.MetaGridTable!['manual-row-filter-available']).toBe(false)
     expect(workbenchMock.client.aggregateView).toHaveBeenLastCalledWith(expect.objectContaining({ manualRowsOnly: undefined }))
+  })
+})
+
+describe('Workbench batch rows', () => {
+  const banner = () => container!.querySelector('[data-testid="batch-rows-banner"]')
+  it('scopes the grid, the footer totals and the banner to the linked batch until the whole table is asked for', async () => {
+    useLocale().setLocale('zh-CN')
+    routeProps.value = { sheetId: 'sheet_wb', viewId: 'view_wb', batchRows: 'instance-1' }
+    Object.assign(gridMock, { batchRowsTotal: ref(3), loadError: ref(null) })
+    await mount('grid', WRITER_CAPS)
+    workbenchMock.views.value[0].config = { aggregations: { [F.total]: 'sum' } }
+    await flushUi()
+    const scope = (capturedGridOptions as unknown as { batchRows: { value: string | undefined } }).batchRows
+    expect(scope.value).toBe('instance-1')
+    expect(banner()?.textContent).toContain('本批 3 条，当前显示 2 条')
+    expect(banner()?.textContent).toContain('其余 1 条')
+    expect(workbenchMock.client.aggregateView).toHaveBeenLastCalledWith(expect.objectContaining({ batchRows: 'instance-1' }))
+
+    ;(gridMock as unknown as { loadError: { value: unknown } }).loadError.value = { kind: 'failed', batchRows: true }
+    await flushUi()
+    expect(banner()?.getAttribute('role')).toBe('alert')
+    expect(banner()?.textContent).toContain('无法只显示本批记录')
+    expect(container!.querySelector('[data-testid="workbench-view-load-error"]')).toBeNull()
+
+    container!.querySelector<HTMLButtonElement>('[data-testid="batch-rows-show-all"]')!.click()
+    await flushUi()
+    expect(scope.value).toBeUndefined()
+    expect(banner()).toBeNull()
+    expect(workbenchMock.client.aggregateView).toHaveBeenLastCalledWith(expect.objectContaining({ batchRows: undefined }))
   })
 })
 

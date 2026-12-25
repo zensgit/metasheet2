@@ -21,6 +21,7 @@
       :base-id="effectiveBaseId"
       :sheet-id="effectiveSheetId"
       :view-id="effectiveViewId"
+      :batch-rows="effectiveBatchRows"
       :record-id="recordId"
       :comment-id="commentId"
       :field-id="fieldId"
@@ -28,6 +29,7 @@
       :mode="mode"
       :role="role"
       @ready="onWorkbenchReady"
+      @batch-rows-end="onBatchRowsEnd"
       @external-context-result="onWorkbenchExternalContextResult"
     />
   </div>
@@ -48,6 +50,7 @@ const props = defineProps<{
   baseId?: string
   sheetId?: string
   viewId?: string
+  batchRows?: string // approval instance id: show only that pushed batch's records
   recordId?: string
   commentId?: string
   fieldId?: string
@@ -174,6 +177,10 @@ const stopOwner = onAuthPrincipalChange(() => {
 const effectiveBaseId = computed(() => overrideBaseId.value ?? props.baseId)
 const effectiveSheetId = computed(() => overrideSheetId.value ?? props.sheetId)
 const effectiveViewId = computed(() => overrideViewId.value ?? props.viewId)
+// A batch belongs to the sheet and view its link names, not to one the host moved the frame to.
+const effectiveBatchRows = computed(() => (
+  effectiveSheetId.value === props.sheetId && effectiveViewId.value === props.viewId ? props.batchRows : undefined
+))
 
 const cssVars = computed(() => {
   const vars: Record<string, string> = {}
@@ -409,6 +416,7 @@ async function applyHostOverrides(context: ContextSnapshot, requestedContext?: C
   if (routeContext.sheetId !== context.sheetId || routeContext.viewId !== context.viewId) {
     delete nextQuery.stockPrepHandoff
     delete nextQuery.stockPrepYida
+    delete nextQuery.batchRows
   }
   await router.replace({
     name: AppRouteNames.MULTITABLE,
@@ -517,6 +525,13 @@ function onWorkbenchExternalContextResult(payload: {
 
 function onWorkbenchReady(payload: { baseId: string; sheetId: string; viewId: string }) {
   postToParent({ type: 'mt:ready', baseId: payload.baseId, sheetId: payload.sheetId, viewId: payload.viewId })
+}
+
+// The page no longer shows the batch, so a refresh or a copied address must not bring it back.
+function onBatchRowsEnd() {
+  if (route.name !== AppRouteNames.MULTITABLE || route.query.batchRows === undefined) return
+  const { batchRows: _ended, ...query } = route.query
+  void router.replace({ query, hash: route.hash })
 }
 
 // Register before the child's storage listener so an outgoing instance cannot start a refresh.

@@ -28,6 +28,7 @@ type EmbedHostState = {
 let replayExternalContextResult:
   | ((payload: { status: 'applied' | 'failed'; context: { baseId: string; sheetId: string; viewId: string }; reason?: string; requestId?: string | number }) => void)
   | null = null
+let endBatchRows: (() => void) | null = null
 type NavigationResult = {
   status: 'applied' | 'deferred' | 'blocked' | 'failed' | 'superseded'
   baseId?: string
@@ -49,6 +50,7 @@ vi.mock('../src/multitable/views/MultitableWorkbench.vue', () => ({
       baseId: { type: String, default: undefined },
       sheetId: { type: String, default: undefined },
       viewId: { type: String, default: undefined },
+      batchRows: { type: String, default: undefined },
       recordId: { type: String, default: undefined },
       commentId: { type: String, default: undefined },
       fieldId: { type: String, default: undefined },
@@ -57,6 +59,7 @@ vi.mock('../src/multitable/views/MultitableWorkbench.vue', () => ({
       role: { type: String, default: undefined },
     },
     setup(props, { expose, emit }) {
+      endBatchRows = () => emit('batch-rows-end')
       replayExternalContextResult = (payload) => {
         emit('external-context-result', payload)
       }
@@ -80,6 +83,7 @@ vi.mock('../src/multitable/views/MultitableWorkbench.vue', () => ({
         'data-workbench-base-id': props.baseId ?? '',
         'data-workbench-sheet-id': props.sheetId ?? '',
         'data-workbench-view-id': props.viewId ?? '',
+        'data-workbench-batch-rows': props.batchRows ?? '',
         'data-workbench-record-id': props.recordId ?? '',
         'data-workbench-comment-id': props.commentId ?? '',
         'data-workbench-field-id': props.fieldId ?? '',
@@ -155,6 +159,7 @@ describe('multitable embed host guards', () => {
         baseId: { type: String, default: undefined },
         sheetId: { type: String, default: undefined },
         viewId: { type: String, default: undefined },
+        batchRows: { type: String, default: undefined },
         recordId: { type: String, default: undefined },
         commentId: { type: String, default: undefined },
         fieldId: { type: String, default: undefined },
@@ -174,6 +179,7 @@ describe('multitable embed host guards', () => {
           :base-id="baseId"
           :sheet-id="sheetId"
           :view-id="viewId"
+          :batch-rows="batchRows"
           :record-id="recordId"
           :comment-id="commentId"
           :field-id="fieldId"
@@ -237,6 +243,32 @@ describe('multitable embed host guards', () => {
     await vi.waitFor(() => expect(router.currentRoute.value.params).toMatchObject({ sheetId, viewId }))
     expect(router.currentRoute.value.query.stockPrepHandoff).toBeUndefined()
     expect(router.currentRoute.value.query.keepme).toBe('1')
+  })
+
+  it('keeps the batch of a source table link on its own view only, and drops it from the address once it ends', async () => {
+    const path = '/multitable/sheet_orders/view_grid?baseId=base_ops&batchRows=instance-1&keepme=1'
+    const { router } = await mountRouteHost(path)
+    const seen: string[] = []
+    const shown = () => container!.querySelector('[data-workbench-batch-rows]')!
+    const observer = new MutationObserver(() => seen.push(`${shown().getAttribute('data-workbench-view-id')}:${shown().getAttribute('data-workbench-batch-rows')}`))
+    observer.observe(shown(), { attributes: true })
+    expect(shown().getAttribute('data-workbench-batch-rows')).toBe('instance-1')
+    window.dispatchEvent(new MessageEvent('message', {
+      origin: window.location.origin,
+      data: { type: 'mt:navigate', baseId: 'base_ops', sheetId: 'sheet_orders', viewId: 'view_schedule', requestId: 'other-view' },
+    }))
+    await vi.waitFor(() => expect(router.currentRoute.value.params.viewId).toBe('view_schedule'))
+    expect(router.currentRoute.value.query).toEqual({ baseId: 'base_ops', keepme: '1' })
+    await nextTick()
+    expect(seen).not.toContain('view_schedule:instance-1')
+    observer.disconnect()
+
+    app!.unmount(); container!.remove()
+    const again = await mountRouteHost(path)
+    endBatchRows!()
+    await vi.waitFor(() => expect(again.router.currentRoute.value.query.batchRows).toBeUndefined())
+    expect(again.router.currentRoute.value.fullPath).toBe('/multitable/sheet_orders/view_grid?baseId=base_ops&keepme=1')
+    expect(shown().getAttribute('data-workbench-batch-rows')).toBe('')
   })
 
   it.each(['storage', 'focus', 'same tab', 'tenant', 'sign out'])(

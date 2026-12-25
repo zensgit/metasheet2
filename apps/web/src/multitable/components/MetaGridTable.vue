@@ -468,12 +468,13 @@
         >
           <span class="meta-grid__add-row-plus" aria-hidden="true">+</span> {{ l('grid.addRecordInline') }}
         </button>
+        <!-- Focused by hand, since Safari does not focus a clicked button: the dialog gives the focus back to its opener. -->
         <button
           v-if="mayAddManualRow"
           type="button"
           class="meta-grid__page-btn meta-grid__footer-add-btn"
           data-testid="grid-footer-add-manual-row"
-          @click="emit('create-manual-row')"
+          @click="($event.currentTarget as HTMLElement).focus(); emit('create-manual-row')"
         >
           <span class="meta-grid__add-row-plus" aria-hidden="true">+</span> {{ manualRowLabel('entry.create', isZh) }}
         </button>

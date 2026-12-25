@@ -85,7 +85,7 @@ describe('table configuration rehearsal', () => {
 
   it('requires 1–20 samples and saved settings before opening rehearsal', async () => {
     const api = client()
-    Object.assign(api, { getBatchResultConfig: vi.fn().mockResolvedValue(config()), listApprovalTemplates: vi.fn().mockResolvedValue({ data: [{ id: 'flow', name: 'Flow' }] }), getBatchWorkflowTemplate: vi.fn().mockResolvedValue({ supportsOwners: true, definitionId: 'definition', template: { approvalGraph: { nodes: [] } } }) })
+    Object.assign(api, { getBatchResultConfig: vi.fn().mockResolvedValue(config()), listApprovalTemplates: vi.fn().mockResolvedValue({ data: [{ id: 'flow', name: 'Flow' }] }), getBatchWorkflowTemplate: vi.fn().mockResolvedValue({ supportsOwners: true, definitionId: 'definition', template: { approvalGraph: { nodes: [{ key: 'handle', name: 'Handle', type: 'handler' }] } } }) })
     const props = reactive({ sheetId: 'sheet', selectedIds: [] as string[], fields: [{ id: 'person', name: 'Owners', type: 'person' }, { id: 'result', name: 'Result', type: 'longText' }], client: api })
     mount(Config, props)
     const details = host.querySelector('details')!; details.open = true; details.dispatchEvent(new Event('toggle')); await flush()
