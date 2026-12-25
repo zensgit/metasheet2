@@ -15,6 +15,8 @@
   "extends": "@vue/tsconfig/tsconfig.dom.json",
   "compilerOptions": {
     "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.verification-stock-prep.tsbuildinfo",
+    // The app build already accepts these library calls (Object.hasOwn, replaceAll). The base config stops at ES2020.
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
     "strict": true,
     "noUnusedLocals": false,
     "noUnusedParameters": false,

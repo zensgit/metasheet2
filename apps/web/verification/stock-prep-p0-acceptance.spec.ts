@@ -106,12 +106,12 @@ test.describe('设计稿 §6.1 —— P0 验收', () => {
     const firstRead = log.urls('/confirmation-decisions').at(-1) ?? ''
     expect(firstRead, '第一次队列读带的是 A 的项目号').toContain(`projectNo=${SYN_PROJECT_A}`)
 
-    // 换一个号，回首页搜索另一项目，打开「此表设置」后再进队列。
+    // 换一个号，回首页搜索另一项目，打开「表设置」后再进队列。
     await clickStockPrepTab(page, 'home')
     await expect(page.locator('[data-testid="stock-prep-operator-home"]')).toBeVisible()
     await page.getByTestId('stock-prep-operator-home-search').fill(SYN_PROJECT_B)
     const settings = page.getByTestId('stock-prep-operator-home-card-open')
-    await expect(settings).toHaveText('此表设置')
+    await expect(settings).toHaveText('表设置')
     await settings.click()
     expect(log.count('POST', '/dry-run-jobs')).toBe(0)
     await expect(page.locator('[data-testid="stock-prep-project-board-title"]')).toContainText(SYN_PROJECT_B)
@@ -332,6 +332,7 @@ test.describe('设计稿 §6.1 —— P0 验收', () => {
     const before = log.count('GET', '/confirmation-decisions')
     expect(before, '第一次队列读').toBeGreaterThan(0)
 
+    await page.locator('[data-testid="stock-prep-confirmation-admin"] > summary').click()
     await page.locator('[data-testid="stock-prep-confirmation-reconcile"]').click()
     await expect(page.locator('[data-testid="stock-prep-admin-action-notice"]')).toBeVisible()
 
