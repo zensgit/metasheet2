@@ -8,6 +8,8 @@
  *  - an account that has completed its first sign-in is not sent another invite, and an account that
  *    has never signed in still is;
  *  - a revoked invite token and a token replaced by a later one cannot be used for anything;
+ *  - accepting an invite ends every earlier session of the account, and the session it opens works on
+ *    the very first request;
  *  - every issued invite token is distinct, so replacing a token always retires the one before it.
  *
  * DATABASE_URL-gated. Every row this file reads or writes belongs to an account it created.
@@ -191,6 +193,9 @@ const RESEND_WRITE = /UPDATE user_invites\s+SET invite_token = \$2/
 /** The account read of an invite acceptance: it follows the ledger read and precedes the transaction. */
 const ACCEPT_ACCOUNT_READ = /SELECT id, email, name, is_active, activation_status, updated_at\s+FROM users/
 
+/** The registration of the session an acceptance issues: it follows the wait for the next second. */
+const SESSION_REGISTRATION = /INSERT INTO user_sessions/
+
 /** A token's claims without its identifier. */
 function claimsWithoutIdentifier(token: string): Record<string, unknown> {
   const { jti: _jti, ...rest } = jwt.decode(token) as Record<string, unknown>
@@ -226,7 +231,7 @@ describeIfDatabase('session tokens and the invite lifecycle (real PostgreSQL)', 
       if (previousEnv[key] === undefined) delete process.env[key]
       else process.env[key] = previousEnv[key]
     }
-    for (const table of ['user_invites', 'user_sessions', 'user_session_revocations', 'user_roles']) {
+    for (const table of ['user_invites', 'user_sessions', 'user_session_revocations', 'user_roles', 'user_orgs']) {
       await query(`DELETE FROM ${table} WHERE user_id = ANY($1::text[])`, [createdUserIds]).catch(() => undefined)
     }
     await query('DELETE FROM users WHERE id = ANY($1::text[])', [createdUserIds]).catch(() => undefined)
@@ -610,6 +615,68 @@ describeIfDatabase('session tokens and the invite lifecycle (real PostgreSQL)', 
       expect(row.invite_token === first.token).toBe(!replace)
       // The password the request carried was not set.
       expect(await authService.login(invitee.email, NEW_PASSWORD)).toBeNull()
+    })
+  })
+
+  describe('the session an acceptance opens', () => {
+    it('is accepted by the very first request, and a session from before the acceptance is refused', async () => {
+      const admin = await seedUser({ admin: true })
+      const invitee = await seedUser()
+      const orgId = `org_${randomUUID()}`
+      await query('INSERT INTO user_orgs(user_id, org_id, is_active) VALUES ($1, $2, TRUE)', [invitee.id, orgId])
+      const earlier = String((await authService.login(invitee.email, PASSWORD))?.token)
+      expect((await http.me(earlier)).status).toBe(200)
+      await query('UPDATE users SET last_login_at = NULL WHERE id = $1', [invitee.id])
+      const invite = await recordInviteFor(invitee, admin)
+
+      const accepted = await http.accept(invite.token)
+      expect(accepted.status).toBe(200)
+      const { token, user } = (accepted.body as { data: { token: string; user: Record<string, unknown> } }).data
+      const first = await http.me(token)
+
+      expect(first.status).toBe(200)
+      expect((first.body as { data: { user: { id: string } } }).data.user.id).toBe(invitee.id)
+      expect((await http.gated(token)).status).toBe(200)
+      expect((await http.me(earlier)).status).toBe(401)
+      expect((await http.gated(earlier)).status).toBe(401)
+
+      // What an ordinary sign-in leaves behind is there too.
+      const claims = claimsUnderSessionSecret(token)
+      expect(claims.tenantId).toBe(orgId)
+      expect(user).toMatchObject({ id: invitee.id, email: invitee.email, tenantId: orgId, must_change_password: false })
+      expect(user).not.toHaveProperty('password_hash')
+      const after = await snapshot(invitee.id)
+      expect((after.user[0] as { last_login_at: unknown }).last_login_at).not.toBeNull()
+      const registered = (after.sessions as Array<{ id: string; expires_at: string }>).filter((row) => row.id === claims.sid)
+      expect(registered).toHaveLength(1)
+      expect(new Date(registered[0].expires_at).getTime()).toBe(Number(claims.exp) * 1000)
+      // The watermark is not moved for the new session: its token is of a later second.
+      const watermark = new Date((after.revocations[0] as { revoked_after: string }).revoked_after).getTime()
+      expect(Number(claims.iat) * 1000).toBeGreaterThan(watermark)
+    })
+
+    it.each([
+      ['every session of the account is ended', "UPDATE user_session_revocations SET revoked_after = clock_timestamp(), reason = 'admin-force-logout' WHERE user_id = $1"],
+      ['the access of the account changes', 'UPDATE users SET access_generation = COALESCE(access_generation, 0) + 1 WHERE id = $1'],
+    ])('is not issued when %s between the acceptance and the sign-in; the acceptance stays', async (_label, change) => {
+      const admin = await seedUser({ admin: true })
+      const invitee = await seedUser()
+      const invite = await recordInviteFor(invitee, admin)
+      let placed = 0
+      queryHooks.before = async (sql, run) => {
+        if (!SESSION_REGISTRATION.test(sql)) return
+        queryHooks.before = null
+        placed += 1
+        await run(change, [invitee.id])
+      }
+
+      const answered = await http.accept(invite.token)
+
+      expect(placed).toBe(1)
+      expect(answered).toEqual({ status: 500, body: { success: false, error: 'Invite accepted but automatic login failed' } })
+      expect((await snapshot(invitee.id)).sessions).toEqual([])
+      expect((await inviteRow(invite.inviteId)).status).toBe('accepted')
+      expect(await authService.checkPasswordLogin(invitee.email, NEW_PASSWORD)).not.toBeNull()
     })
   })
 

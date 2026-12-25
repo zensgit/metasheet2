@@ -8,6 +8,10 @@ const declared: RecordedDeclaration[] = []
 
 const authServiceMocks = vi.hoisted(() => ({
   login: vi.fn(),
+  checkPasswordLogin: vi.fn(),
+  resolveSessionTenantId: vi.fn(),
+  sessionExpiresAt: vi.fn(),
+  readTokenPayload: vi.fn(),
   register: vi.fn(),
   refreshToken: vi.fn(),
   verifyToken: vi.fn(),
@@ -34,6 +38,8 @@ const sessionMocks = vi.hoisted(() => ({
   revokeUserSessions: vi.fn(),
 }))
 
+type RealAuthService = typeof import('../../src/auth/AuthService')
+
 vi.mock('../../src/auth/AuthService', () => ({
   authService: authServiceMocks,
 }))
@@ -48,6 +54,9 @@ vi.mock('../../src/db/pg', () => ({
   // #4662's OAuth activation intent imports pool from db/pg; this suite never touches it.
   pool: { query: pgMocks.query },
 }))
+
+// The real AuthService of the last describe reads through this pool.
+vi.mock('../../src/integration/db/connection-pool', () => ({ poolManager: { get: () => ({ query: pgMocks.query, getInternalPool: () => ({}) }) } }))
 
 vi.mock('bcryptjs', () => bcryptMocks)
 
@@ -86,6 +95,7 @@ async function invokeRoute(
   options: {
     query?: Record<string, unknown>
     body?: Record<string, unknown>
+    headers?: Record<string, string>
   } = {},
 ) {
   const layer = authRouter.stack.find((entry) => entry.route?.path === path && entry.route?.methods?.[method])
@@ -94,7 +104,7 @@ async function invokeRoute(
   const req = {
     method: method.toUpperCase(),
     url: path,
-    headers: {},
+    headers: options.headers ?? {},
     query: options.query ?? {},
     params: {},
     body: options.body ?? {},
@@ -131,11 +141,7 @@ const LEDGER_PENDING = { rows: [{ pending: true }] }
 
 describe('auth invite routes', () => {
   beforeEach(() => {
-    authServiceMocks.login.mockReset()
-    authServiceMocks.register.mockReset()
-    authServiceMocks.refreshToken.mockReset()
-    authServiceMocks.verifyToken.mockReset()
-    authServiceMocks.createToken.mockReset()
+    for (const mock of Object.values(authServiceMocks)) mock.mockReset()
     inviteTokenMocks.verifyInviteToken.mockReset()
     pgMocks.query.mockReset()
     pgMocks.transaction.mockClear()
@@ -294,7 +300,7 @@ describe('auth invite routes', () => {
     expect(bcryptMocks.hash).not.toHaveBeenCalled()
     expect(pgMocks.transaction).not.toHaveBeenCalled()
     expect(sessionMocks.revokeUserSessions).not.toHaveBeenCalled()
-    expect(authServiceMocks.login).not.toHaveBeenCalled()
+    expect(authServiceMocks.checkPasswordLogin).not.toHaveBeenCalled()
   })
 
   it('refuses invite acceptance when the invite ledger cannot be read because its table is missing', async () => {
@@ -317,7 +323,7 @@ describe('auth invite routes', () => {
     expect(pgMocks.query).toHaveBeenCalledTimes(1)
     expect(bcryptMocks.hash).not.toHaveBeenCalled()
     expect(pgMocks.transaction).not.toHaveBeenCalled()
-    expect(authServiceMocks.login).not.toHaveBeenCalled()
+    expect(authServiceMocks.checkPasswordLogin).not.toHaveBeenCalled()
   })
 
   it('does not accept an invite when the ledger read fails for any other reason', async () => {
@@ -337,7 +343,7 @@ describe('auth invite routes', () => {
     expect(pgMocks.query).toHaveBeenCalledTimes(1)
     expect(bcryptMocks.hash).not.toHaveBeenCalled()
     expect(pgMocks.transaction).not.toHaveBeenCalled()
-    expect(authServiceMocks.login).not.toHaveBeenCalled()
+    expect(authServiceMocks.checkPasswordLogin).not.toHaveBeenCalled()
   })
 
   it('rejects invite acceptance when password policy fails', async () => {
@@ -393,7 +399,7 @@ describe('auth invite routes', () => {
       const issued = pgMocks.query.mock.calls.map(([sql]) => String(sql))
       expect(issued.filter((sql) => /^\s*(UPDATE|INSERT|DELETE)\b/i.test(sql))).toEqual([])
       expect(issued.filter((sql) => /FOR UPDATE/.test(sql))).toEqual([])
-      expect(authServiceMocks.login).not.toHaveBeenCalled()
+      expect(authServiceMocks.checkPasswordLogin).not.toHaveBeenCalled()
     })
 
     it('a watermark that cannot be written fails the acceptance with it: nobody is signed in and the answer names no table', async () => {
@@ -411,7 +417,7 @@ describe('auth invite routes', () => {
       expect(pgMocks.transaction).toHaveBeenCalledTimes(1)
       expect(response.statusCode).toBe(500)
       expect(JSON.stringify(response.body)).not.toContain('user_session_revocations')
-      expect(authServiceMocks.login).not.toHaveBeenCalled()
+      expect(authServiceMocks.checkPasswordLogin).not.toHaveBeenCalled()
       expect(sessionMocks.revokeUserSessions).not.toHaveBeenCalled()
     })
 
@@ -429,7 +435,7 @@ describe('auth invite routes', () => {
         details: { retryable: false },
       })
       expect(pgMocks.transaction).toHaveBeenCalledTimes(1)
-      expect(authServiceMocks.login).not.toHaveBeenCalled()
+      expect(authServiceMocks.checkPasswordLogin).not.toHaveBeenCalled()
     })
   })
 
@@ -490,20 +496,26 @@ describe('auth invite routes', () => {
       .mockResolvedValueOnce({ rows: [] }) // supersede events
       .mockResolvedValueOnce({ rows: [{ access_generation: 1 }] })
       // The session watermark, written on the acceptance transaction.
-      .mockResolvedValueOnce({ rows: [{ revoked_after: '2026-03-13T00:05:00.000Z', updated_at: '2026-03-13T00:05:00.000Z', updated_by: 'user-1', reason: 'invite-accepted' }] })
+      .mockResolvedValueOnce({ rows: [{ revoked_after: '2026-03-13T00:05:00.000Z', updated_at: '2026-03-13T00:05:00.000Z', updated_by: 'user-1', reason: 'invite-accepted', watermark_us: '1773360300000000', row_version: '53' }] })
+      // The issue time of the session: the first second after the watermark, already reached.
+      .mockResolvedValueOnce({ rows: [{ issued_at: '1773360301', wait_ms: '-5' }] })
+      .mockResolvedValueOnce({ rows: [{ id: 'session-1', user_id: 'user-1' }] })
+      .mockResolvedValueOnce({ rows: [] }) // last_login_at
     bcryptMocks.hash.mockResolvedValue('hashed-password')
-    authServiceMocks.login.mockResolvedValue({
-      user: {
-        id: 'user-1',
-        email: 'alpha@example.com',
-        name: 'Alpha User',
-        role: 'user',
-        permissions: ['attendance:read'],
-        created_at: new Date('2026-03-13T00:00:00.000Z'),
-        updated_at: new Date('2026-03-13T00:00:00.000Z'),
-      },
-      token: 'jwt-after-invite',
+    authServiceMocks.checkPasswordLogin.mockResolvedValue({
+      id: 'user-1',
+      email: 'alpha@example.com',
+      name: 'Alpha User',
+      role: 'user',
+      permissions: ['attendance:read'],
+      access_generation: 1,
+      created_at: new Date('2026-03-13T00:00:00.000Z'),
+      updated_at: new Date('2026-03-13T00:00:00.000Z'),
     })
+    authServiceMocks.resolveSessionTenantId.mockResolvedValue('org-1')
+    authServiceMocks.sessionExpiresAt.mockReturnValue(1773446701)
+    authServiceMocks.createToken.mockReturnValue('jwt-after-invite')
+    authServiceMocks.readTokenPayload.mockReturnValue({ tenantId: 'org-1' })
 
     const response = await invokeRoute('post', '/invite/accept', {
       body: {
@@ -542,21 +554,25 @@ describe('auth invite routes', () => {
     expect(pgMocks.query.mock.calls.some((call) =>
       String(call[0]).includes('access_generation = COALESCE'))).toBe(true)
     // The session watermark is the last statement of the acceptance transaction; no second
-    // transaction is opened for it.
+    // transaction is opened for it. The session is issued against exactly that watermark.
     const issued = pgMocks.query.mock.calls.map(([sql, params]) => [String(sql), params])
     const watermarkAt = issued.findIndex(([sql]) => String(sql).includes('INSERT INTO user_session_revocations'))
-    expect(watermarkAt).toBe(issued.length - 1)
+    expect(issued.slice(watermarkAt + 1).map(([sql, params]) => [String(sql).trim().split(/\s+/)[0], params])).toEqual([
+      ['SELECT', ['user-1', '1773360300000000', '53']],
+      ['WITH', [expect.any(String), 'user-1', new Date(1773446701000).toISOString(), '127.0.0.1', null, 1, expect.any(Boolean), '1773360300000000', '53']],
+      ['UPDATE', ['user-1']],
+    ])
+    expect(String(issued[issued.length - 1][0])).toContain('last_login_at = NOW()')
     expect(watermarkAt).toBeGreaterThan(issued.findIndex(([sql]) => String(sql).includes('UPDATE users')))
     expect(issued[watermarkAt][1]).toEqual(['user-1', 'user-1', 'invite-accepted'])
     expect(pgMocks.transaction).toHaveBeenCalledTimes(1)
     expect(sessionMocks.revokeUserSessions).not.toHaveBeenCalled()
-    expect(authServiceMocks.login).toHaveBeenCalledWith(
-      'alpha@example.com',
-      'WelcomePass9A',
-      expect.objectContaining({
-        ipAddress: '127.0.0.1',
-      }),
+    expect(authServiceMocks.checkPasswordLogin).toHaveBeenCalledWith('alpha@example.com', 'WelcomePass9A')
+    expect(authServiceMocks.createToken).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'user-1', tenantId: 'org-1' }),
+      expect.objectContaining({ externalAuth: false, issuedAt: 1773360301 }),
     )
+    expect((response.body as Record<string, any>).data.user).toMatchObject({ id: 'user-1', tenantId: 'org-1' })
     expect((response.body as Record<string, any>).data.token).toBe('jwt-after-invite')
     expect((response.body as Record<string, any>).data.features.attendance).toBe(true)
     expect((response.body as Record<string, any>).data.onboarding.homePath).toBe('/attendance')
@@ -593,7 +609,7 @@ describe('auth invite routes', () => {
     expect((response.body as Record<string, any>).code).toBe('ACCOUNT_PENDING_ACTIVATION')
     expect(pgMocks.transaction).not.toHaveBeenCalled()
     expect(sessionMocks.revokeUserSessions).not.toHaveBeenCalled()
-    expect(authServiceMocks.login).not.toHaveBeenCalled()
+    expect(authServiceMocks.checkPasswordLogin).not.toHaveBeenCalled()
     expect(pgMocks.query.mock.calls.some((call) =>
       String(call[0]).includes('directory_deprovision_effects'))).toBe(false)
   })
@@ -664,7 +680,7 @@ describe('auth invite routes', () => {
     expect(String(pgMocks.query.mock.calls[3]?.[0] || '')).toContain('UPDATE user_invites')
     expect(String(pgMocks.query.mock.calls[4]?.[0] || '')).toContain('UPDATE users')
     expect(sessionMocks.revokeUserSessions).not.toHaveBeenCalled()
-    expect(authServiceMocks.login).not.toHaveBeenCalled()
+    expect(authServiceMocks.checkPasswordLogin).not.toHaveBeenCalled()
   })
 
   // The ledger read before the transaction is not the authority: a row that stops being pending
@@ -717,7 +733,7 @@ describe('auth invite routes', () => {
     expect(pgMocks.query).toHaveBeenCalledTimes(4)
     expect(String(pgMocks.query.mock.calls[3]?.[0] || '')).toContain('UPDATE user_invites')
     expect(sessionMocks.revokeUserSessions).not.toHaveBeenCalled()
-    expect(authServiceMocks.login).not.toHaveBeenCalled()
+    expect(authServiceMocks.checkPasswordLogin).not.toHaveBeenCalled()
   })
 
   it('stops with 409 when the invite is revoked after the ledger read (status != pending → zero RETURNING)', async () => {
@@ -765,9 +781,89 @@ describe('auth invite routes', () => {
     expect(response.statusCode).toBe(409)
     expect((response.body as Record<string, any>).code).toBe('INVITE_LEDGER_CONSUME_FAILED')
     expect(pgMocks.query.mock.calls.some((call) => String(call[0]).includes('UPDATE users'))).toBe(false)
-    expect(authServiceMocks.login).not.toHaveBeenCalled()
+    expect(authServiceMocks.checkPasswordLogin).not.toHaveBeenCalled()
   })
 
   // Concurrent single-winner + real ROLLBACK are proven against Postgres in
   // tests/integration/invite-accept-concurrency-rollback.db.test.ts (not mock memory).
+
+  describe('the session of the acceptance, with the real AuthService', () => {
+    // One account, its ledger row, its watermark and its sessions: enough state for a request to be judged by what the one before it wrote.
+    async function accountWithPendingInvite() {
+      const { authService: real } = await vi.importActual<RealAuthService>('../../src/auth/AuthService')
+      for (const [name, mock] of Object.entries(authServiceMocks)) {
+        const method = (real as unknown as Record<string, (...args: unknown[]) => unknown>)[name]
+        mock.mockImplementation((...args: unknown[]) => method.apply(real, args))
+      }
+      inviteTokenMocks.verifyInviteToken.mockReturnValue({ type: 'invite', userId: 'user-1', email: 'alpha@example.com', presetId: null, iat: Math.floor(Date.now() / 1000) - 60 })
+      bcryptMocks.hash.mockImplementation(async (password: string) => `hash of ${password}`)
+      bcryptMocks.compare.mockImplementation(async (password: string, hash: string) => hash === `hash of ${password}`)
+
+      const user = {
+        id: 'user-1', email: 'alpha@example.com', username: null, mobile: null, name: 'Alpha', role: 'user', permissions: [], password_hash: 'hash of Before1Pass',
+        access_generation: 0, is_active: true, must_change_password: false, activation_status: 'activated', local_password_set: true, created_at: '2026-03-13T00:00:00.000Z', updated_at: '2026-03-13T00:00:00.000Z',
+      }
+      const sessions = new Set<unknown>()
+      let pending = true
+      let watermarkMs: number | null = null
+      const answer = (...rows: Array<Record<string, unknown>>) => ({ rows, rowCount: rows.length })
+      pgMocks.query.mockImplementation(async (statement: string, params: unknown[] = []) => {
+        const sql = String(statement)
+        const watermarkUs = String((watermarkMs ?? 0) * 1000)
+        if (sql.includes('INSERT INTO user_session_revocations')) {
+          watermarkMs = Date.now()
+          const at = new Date(watermarkMs)
+          return answer({ revoked_after: at, updated_at: at, updated_by: params[1], reason: params[2], watermark_us: String(watermarkMs * 1000), row_version: '1' })
+        }
+        if (sql.includes('INSERT INTO user_sessions')) {
+          if (params.length > 7 && (params[7] !== watermarkUs || params[8] !== '1')) return answer()
+          sessions.add(params[0])
+          return answer({ id: params[0], user_id: params[1] })
+        }
+        if (sql.includes('FROM user_sessions')) return answer({ active: sessions.has(params[0]) })
+        if (sql.includes('AS wait_ms')) {
+          if (watermarkMs === null || params[1] !== watermarkUs) return answer()
+          const issuedAt = Math.floor(watermarkMs / 1000) + 1
+          return answer({ issued_at: String(issuedAt), wait_ms: String(issuedAt * 1000 - Date.now()) })
+        }
+        if (sql.includes('FROM user_session_revocations')) {
+          return watermarkMs === null ? answer() : answer({ revoked_after: new Date(watermarkMs), updated_at: new Date(watermarkMs), updated_by: null, reason: null })
+        }
+        if (sql.includes('UPDATE user_invites')) {
+          pending = false
+          return answer({ id: 'invite-1', user_id: 'user-1', status: 'accepted' })
+        }
+        if (sql.includes('FROM user_invites')) return answer({ pending })
+        if (/UPDATE users\s+SET password_hash/.test(sql)) user.password_hash = String(params[0])
+        if (/UPDATE users|FROM users\s+WHERE/.test(sql)) return answer({ ...user })
+        return answer()
+      })
+      return real
+    }
+    const me = (token: string) => invokeRoute('get', '/me', { headers: { authorization: `Bearer ${token}` } })
+
+    it('is accepted by the very first request, and a session from before the acceptance is refused', async () => {
+      const real = await accountWithPendingInvite()
+      const earlier = String((await real.login('alpha@example.com', 'Before1Pass'))?.token)
+      expect((await me(earlier)).statusCode).toBe(200)
+
+      const accepted = await invokeRoute('post', '/invite/accept', { body: { token: 'invite-accept-token', password: 'WelcomePass9A' } })
+      expect(accepted.statusCode).toBe(200)
+      const first = await me((accepted.body as { data: { token: string } }).data.token)
+
+      expect(first.statusCode).toBe(200)
+      expect((first.body as { data: { user: { id: string } } }).data.user.id).toBe('user-1')
+      expect((await me(earlier)).statusCode).toBe(401)
+    })
+
+    it('a failure to open it is not answered as an acceptance that wrote nothing', async () => {
+      await accountWithPendingInvite()
+      authServiceMocks.checkPasswordLogin.mockRejectedValue(lockWaitRanOut())
+
+      const response = await invokeRoute('post', '/invite/accept', { body: { token: 'invite-accept-token', password: 'WelcomePass9A' } })
+
+      expect(response.statusCode).toBe(500)
+      expect(response.body).toEqual({ success: false, error: 'Invite accepted but automatic login failed' })
+    })
+  })
 })
