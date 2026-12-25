@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest'
+import { createServer, type AddressInfo, type Socket } from 'node:net'
+import { describe, expect, it, vi } from 'vitest'
 
 import { PostgresAdapter } from '../../src/data-adapters/PostgresAdapter'
 import type { DataSourceConfig, DbValue } from '../../src/data-adapters/BaseAdapter'
@@ -237,5 +238,52 @@ describe('PostgresAdapter - schema helpers', () => {
       'FROM information_schema.tables WHERE table_schema = $1 AND table_name = $2'
     )
     expect(fp.calls[0].params).toEqual(['erp', 'orders'])
+  })
+})
+
+/**
+ * Just enough of a PostgreSQL server to log in and to answer any statement with no rows, so that a test can close a
+ * connection nobody is using, as a restart, a failover or a firewall does.
+ */
+async function startIdlePostgres(): Promise<{ port: number; sockets: Socket[]; close: () => void }> {
+  const message = (type: string, body: Buffer) => {
+    const head = Buffer.alloc(5)
+    head.write(type)
+    head.writeInt32BE(body.length + 4, 1)
+    return Buffer.concat([head, body])
+  }
+  const ready = message('Z', Buffer.from('I'))
+  const sockets: Socket[] = []
+  const server = createServer((socket) => {
+    sockets.push(socket)
+    socket.once('data', () => {
+      socket.write(Buffer.concat([message('R', Buffer.alloc(4)), ready]))
+      socket.on('data', (chunk) => {
+        if (chunk.toString('latin1', 0, 1) === 'Q') socket.write(Buffer.concat([message('C', Buffer.from('SELECT 0\0')), ready]))
+      })
+    })
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  return { port: (server.address() as AddressInfo).port, sockets, close: () => { server.close() } }
+}
+
+describe('a connection the database closes while nobody uses it', () => {
+  it('a data source outlives it and reads over a new one', async () => {
+    const server = await startIdlePostgres()
+    const adapter = new PostgresAdapter({ ...cfg(), connection: { host: '127.0.0.1', port: server.port, database: 'ERP' } })
+    try {
+      await adapter.connect()
+      const { pool } = adapter as unknown as { pool: { idleCount: number; totalCount: number; options: object } }
+      expect(pool.options).toMatchObject({ keepAlive: true, keepAliveInitialDelayMillis: 10_000 })
+      expect(pool.idleCount).toBe(1)
+      server.sockets[0].destroy()
+      await vi.waitFor(() => expect(pool.totalCount).toBe(0))
+
+      expect((await adapter.query('SELECT 1')).error).toBeUndefined()
+      expect(server.sockets).toHaveLength(2)
+    } finally {
+      await adapter.disconnect()
+      server.close()
+    }
   })
 })
