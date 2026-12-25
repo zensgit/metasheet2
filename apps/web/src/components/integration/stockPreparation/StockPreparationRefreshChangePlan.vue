@@ -352,7 +352,7 @@
                   {{ bi('预检前请先打开本计划的每一项和每一页。', 'Open every item and every plan page before preflight.') }}
                 </p>
                 <button
-                  type="button" class="sp-plan__button sp-plan__button--primary" data-testid="stock-prep-selected-reduction-preflight"
+                  type="button" class="sp-plan__button sp-plan__button--tinted" data-testid="stock-prep-selected-reduction-preflight"
                   :disabled="busy || queueBusy || !reductionBody || reductionVerified" @click="preflightReduction"
                 >{{ bi('确认减量方案并预检', 'Confirm reduction plan and run preflight') }}</button>
                 <p v-if="reductionVerified" class="sp-plan__note" role="status" data-testid="stock-prep-reduction-verified">
@@ -2375,8 +2375,8 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   gap: var(--ms-space-3);
-  border: 1px solid var(--ms-border-1); border-radius: 8px;
-  padding: clamp(10px, 1.5vw, 20px);
+  border: 1px solid var(--ms-border-1); border-radius: 12px;
+  padding: clamp(12px, 1.6vw, 22px);
 }
 
 .sp-plan__head,
@@ -2457,13 +2457,24 @@ onBeforeUnmount(() => {
 }
 
 .sp-plan__button {
-  padding: 4px 12px;
-  font-size: 13px;
+  min-height: 38px;
+  padding: 6px 15px;
+  border: 1px solid color-mix(in srgb, var(--ms-text-2) 30%, var(--ms-border-light, #e3e9f1));
+  border-radius: 8px;
+  background: var(--ms-bg-card);
+  color: var(--ms-text-1);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
   cursor: pointer;
 }
-
-.sp-plan__button--primary {
-  font-weight: 600;
+.sp-plan__button:disabled { opacity: .55; cursor: not-allowed; }
+.sp-plan .sp-plan__button--tinted:enabled { border-color: transparent; background: color-mix(in srgb, var(--ms-color-primary) 10%, var(--ms-bg-card)); color: var(--ms-color-primary); }
+/* Solid only once it can be pressed; with one row open for dispatch, that row's button is the solid one. */
+.sp-plan .sp-plan__actions .sp-plan__button--primary:enabled,
+.sp-plan .sp-plan__trial .sp-plan__button--primary:enabled { border-color: var(--ms-color-primary, #245dce); background: var(--ms-color-primary, #245dce); color: #fff; }
+.sp-plan:has(.sp-plan__trial .sp-plan__button--primary:enabled) > * > .sp-plan__actions > .sp-plan__button--primary:enabled {
+  border-color: transparent; background: color-mix(in srgb, var(--ms-color-primary) 10%, var(--ms-bg-card)); color: var(--ms-color-primary);
 }
 
 .sp-plan__link {
@@ -2480,7 +2491,12 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: var(--ms-space-2);
-  font-size: 13px;
+  font-size: 14px;
+}
+.sp-plan__typed { flex-wrap: wrap; }
+.sp-plan__typed :is(input, select) {
+  box-sizing: border-box; min-height: 38px; max-width: 100%; padding: 6px 10px; border-radius: 8px; font: inherit;
+  border: 1px solid color-mix(in srgb, var(--ms-text-2) 30%, var(--ms-border-light, #e3e9f1)); background: var(--ms-bg-card); color: var(--ms-text-1);
 }
 
 .sp-plan__current { container: sp-current / inline-size; min-width: 0; overflow-wrap: anywhere; }

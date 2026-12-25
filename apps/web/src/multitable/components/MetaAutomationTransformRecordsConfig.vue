@@ -21,8 +21,7 @@ const props = defineProps<{
   earlierSteps: ReadonlyArray<{ stepKey: string; columns: readonly string[] }>
   /** Picked-row columns, including checkbox fields. Shown only when this step opts in. */
   rowColumns: ReadonlyArray<{ name: string; type: string }>
-  /** Which switch is off: 'call' | 'steps' | ''. */
-  disabledBecause: '' | 'call' | 'steps'
+  disabledBecause: '' | 'call' | 'steps' | 'branch'
 }>()
 
 const cfg = props.config as unknown as TransformRecordsDraft
@@ -125,7 +124,7 @@ function literalKind(draft: TransformLiteralDraft): TransformLiteralDraft['kind'
 <template>
   <div class="ms-tr" data-action-config="transform_records">
     <div v-if="readOnly" class="ms-tr__note" role="status" data-field="reshapeDisabled">
-      {{ automationLabel(disabledBecause === 'steps' ? 'reshape.disabledStepOutputs' : 'reshape.disabledCall', isZh) }}
+      {{ automationLabel(disabledBecause === 'branch' ? 'conditionBranch.stepsOff' : disabledBecause === 'steps' ? 'reshape.disabledStepOutputs' : 'reshape.disabledCall', isZh) }}
     </div>
     <div v-if="earlierSteps.length === 0" class="ms-tr__note" role="status" data-field="reshapeNeedsEarlier">
       {{ automationLabel('reshape.needsEarlier', isZh) }}

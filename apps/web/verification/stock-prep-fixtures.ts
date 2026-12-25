@@ -1271,7 +1271,7 @@ function synAuditEntries(): Array<Record<string, unknown>> {
 
 // ---------------------------------------------------------------------------
 // Scenario state — mutable, because a few of the acceptance items are about what happens AFTER an
-// action (对账 → 队列自动重读, 就地确认 → 空态换成 nothing_pending).
+// action (对账 → 队列自动重读, 就地确认 → 那一行变成已确认).
 // ---------------------------------------------------------------------------
 
 interface ScenarioState {
@@ -1646,8 +1646,9 @@ const ROUTES: Array<{ method: string; path: string; respond: Responder }> = [
     method: 'POST',
     path: '/api/integration/stock-preparation/confirmation-decisions/confirm',
     respond: ({ route, state }) => {
-      // 就地确认之后队列真的空了 —— 这正是 P1-3 要证明的那一步。
-      state.queueRows = []
+      // As the server does: a decided row stays in the queue, marked with what was chosen (P1-03).
+      const { decisionId, resolutionAction } = route.request().postDataJSON() as Record<string, unknown>
+      state.queueRows = state.queueRows.map((row) => (row.decisionId === decisionId ? { ...row, status: 'confirmed', resolutionAction } : row))
       for (const project of state.projects) {
         if (project.projectNo === SYN_PROJECT_A) project.pendingDecisionCount = 0
       }
