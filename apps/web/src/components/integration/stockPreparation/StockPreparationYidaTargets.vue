@@ -251,6 +251,7 @@ async function open(next: Panel) {
   if (next === 'history') {
     picked.value = []
     manualIds.value = null
+    delivery.value?.recheckRetries()
   }
   menuOpen.value = false; panel.value = next
   opened.value = true; visible.value = true
