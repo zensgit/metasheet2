@@ -13,6 +13,10 @@ import { authService, type User } from '../auth/AuthService'
 import { isSessionRenewalBusyError } from '../auth/user-access-lock'
 import { buildOnboardingPacket, getAccessPreset } from '../auth/access-presets'
 import {
+  evaluateCommercialLicenseRuntime,
+  isCommercialEditionEntitledInRuntime,
+} from '../security/commercial-license-runtime'
+import {
   buildAuthUrl,
   DingTalkLoginPolicyError,
   exchangeCodeForDingTalkProfile,
@@ -138,13 +142,19 @@ export type LocalStrictDingTalkAuthRouterInput = {
   readonly env: Readonly<Record<string, string | undefined>>
 }
 
-function buildFeaturePayload(authUser: User) {
+export function buildFeaturePayload(authUser: User) {
   const permissions = Array.isArray(authUser.permissions) ? authUser.permissions : []
-  const attendance = authUser.role === 'admin' || permissions.some((permission) => permission.startsWith('attendance:'))
-  const attendanceAdmin = authUser.role === 'admin' || permissions.includes('attendance:admin')
-  const attendanceImport = attendanceAdmin || permissions.includes('attendance:write')
-  const workflow = FEATURE_FLAGS.workflowEnabled
-  const plm = isPlmEnabled(process.env.PRODUCT_MODE, process.env.ENABLE_PLM)
+  const license = evaluateCommercialLicenseRuntime()
+  const attendanceEntitled = isCommercialEditionEntitledInRuntime('attendance', license)
+  const workflowEntitled = isCommercialEditionEntitledInRuntime('workflow', license)
+  const plmEntitled = isCommercialEditionEntitledInRuntime('k3_plm', license)
+  const elearningEntitled = isCommercialEditionEntitledInRuntime('elearning', license)
+
+  const attendance = attendanceEntitled && (authUser.role === 'admin' || permissions.some((permission) => permission.startsWith('attendance:')))
+  const attendanceAdmin = attendanceEntitled && (authUser.role === 'admin' || permissions.includes('attendance:admin'))
+  const attendanceImport = attendanceEntitled && (attendanceAdmin || permissions.includes('attendance:write'))
+  const workflow = workflowEntitled && FEATURE_FLAGS.workflowEnabled
+  const plm = plmEntitled && isPlmEnabled(process.env.PRODUCT_MODE, process.env.ENABLE_PLM)
   const mode = resolveEffectiveProductMode(process.env.PRODUCT_MODE, process.env.ENABLE_PLM)
 
   return {
@@ -173,12 +183,12 @@ function buildFeaturePayload(authUser: User) {
     // W6-3 (#4556) OD-W6-7=(a): the group effective-policy panel's default-OFF, two-layer gate
     // (master env switch AND per-org exact allowlist — see w6-group-effective-policy-panel-flag.ts).
     // Never inferred from role/mode/plugin state.
-    attendanceApprovalCenter: process.env.ATTENDANCE_APPROVAL_CENTER_ENABLED === 'true',
-    attendanceGroupEffectivePolicyPanel: isAttendanceGroupEffectivePolicyPanelEnabledForOrgV1(authUser.tenantId),
+    attendanceApprovalCenter: attendanceEntitled && process.env.ATTENDANCE_APPROVAL_CENTER_ENABLED === 'true',
+    attendanceGroupEffectivePolicyPanel: attendanceEntitled && isAttendanceGroupEffectivePolicyPanelEnabledForOrgV1(authUser.tenantId),
     // E-learning V0.1 named pilot: master flag only. Never inferred from admin
     // role, product mode, or plugin state.
-    elearning: isElearningEnabled(),
-    elearningGradeSharing: isElearningGradeSharingEnabled() ? true : undefined,
+    elearning: elearningEntitled && isElearningEnabled(),
+    elearningGradeSharing: (elearningEntitled && isElearningGradeSharingEnabled()) ? true : undefined,
     // Tasks: true only when TASKS_ENABLED is exactly 'true', i.e. exactly when tasksRouter() mounts
     // /api/tasks. The web hides the 任务 entry, its badge and the /tasks route otherwise, so a
     // server without the flag issues no /api/tasks request at all. Never inferred from role.

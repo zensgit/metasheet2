@@ -192,6 +192,16 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     source: 'packages/core-backend/src/account-center/read-flag.ts#isAccountCenterReadEnabled',
   },
   {
+    key: 'COMMERCIAL_LICENSE_ENFORCEMENT_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose: 'Default OFF (exact literal true only). When enabled, gates commercial edition feature flags (attendance, workflow, k3_plm, elearning) against an offline Ed25519-signed mslic_v1 license and fails closed when missing, expired, or invalid.',
+    source: 'packages/core-backend/src/security/commercial-license-runtime.ts#isCommercialLicenseEnforcementEnabled',
+  },
+  {
     key: 'INTEGRATION_YIDA_OWNER_SEND_ENABLED',
     type: 'boolean',
     activationValue: 'true',

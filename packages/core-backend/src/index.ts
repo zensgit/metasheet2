@@ -447,6 +447,7 @@ import { adminDirectoryDepartmentBindingsRouter } from './routes/admin-directory
 import { adminDirectoryRoutingPolicyRouter } from './routes/admin-directory-routing-policy'
 import { adminDirectoryCapabilitiesRouter } from './routes/admin-directory-capabilities'
 import { adminRealtimeDiagnosticsRouter } from './routes/admin-realtime-diagnostics'
+import { adminCommercialLicenseRouter } from './routes/admin-commercial-license'
 import { meNotificationEndpointsRouter } from './routes/me-notification-endpoints'
 import { meNotificationTestSendRouter } from './routes/me-notification-test-send'
 import { adminNotificationVerificationsRouter } from './routes/admin-notification-verifications'
@@ -2537,6 +2538,8 @@ export class MetaSheetServer {
     // Realtime admission diagnostics: reason codes and counters, administrator only. The public
     // health endpoint is not involved and keeps its status and fields.
     this.app.use('/api/admin/realtime', adminRealtimeDiagnosticsRouter())
+    // Commercial offline license diagnostics: read-only entitlement and validity summary, administrator only.
+    this.app.use('/api/admin/license', adminCommercialLicenseRouter())
     this.app.use('/api/admin/directory', adminNotificationVerificationsRouter())
     // User notification endpoints and preferences: the caller's own rows; answers 404 while the switch is off.
     this.app.use(meNotificationEndpointsRouter())
