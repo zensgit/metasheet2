@@ -12,7 +12,7 @@
     <p data-testid="stock-prep-project-material-rules-governance">
       <template v-if="governance === 'yes'">
         {{ bi('有物料变更需要确认时，会按这些规则分级。', 'Material changes that need confirmation are graded by these rules.') }}
-        <template v-if="pendingCount > 0">{{ bi(`现在有 ${pendingCount} 项拉取待确认。`, `${pendingCount} pulled item(s) are waiting for confirmation.`) }}</template>
+        <template v-if="pendingCount > 0">{{ bi(`现在有 ${pendingCount} 项物料变更等着确认。`, `${pendingCount} material change(s) are waiting for confirmation.`) }}</template>
       </template>
       <template v-else-if="governance === 'no'">
         {{ bi('本项目未启用分批拉取。规则可以按项目保存，但拉取后不会出现逐项核对。', 'This project does not use batched pulls. Rules can be stored for it, but pulls will not show an item-by-item check.') }}
@@ -27,7 +27,7 @@
       type="button"
       data-testid="stock-prep-project-material-rules-open-queue"
       @click="emit('open-queue')"
-    >{{ bi('去「拉取待确认」', 'Open “Pull holds”') }}</button>
+    >{{ bi('去「物料变更确认」', 'Open Material Changes') }}</button>
     <template v-if="open">
       <p v-if="registrationUnread" role="status" data-testid="stock-prep-project-material-rules-unread">
         {{ bi('本项目的登记暂时没有核对上。已打开的规则和未保存的修改都还在，保存时会再核对一次。',

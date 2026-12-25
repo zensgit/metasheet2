@@ -2613,17 +2613,17 @@ function theRailVocabularyAndTheLandingRuleHold() {
     }
   }
   // 【工作】 — its composition and ORDER, item by item. P2-1 put 项目查询 between 项目备料 and
-  // 确认队列 (设计稿 §2.2 / §6.3), and the rail renders the manifest's order verbatim, so the order
+  // 数据冲突确认 (设计稿 §2.2 / §6.3), and the rail renders the manifest's order verbatim, so the order
   // is a contract rather than a detail. Its gate is the OPERATOR tier: the panel reads the same U2
   // directory union 今天要处理 reads plus the selected project's own board, and a `stock-prep:read`
   // queue watcher must not be handed a page of project numbers.
   const work = STOCK_PREP_RAIL_GROUPS.find((group) => group.group === 'work')
-  // 备料分批拉取第一期 step 4 PR-7 (register R-62 ①): 拉取待确认 is appended LAST, on the PULL gate — exactly the
+  // 备料分批拉取第一期 step 4 PR-7 (register R-62 ①): 物料变更确认 is appended LAST, on the PULL gate — exactly the
   // six refresh routes' own `requireAccess(req, STOCK_PREP_PULL)`.
   assert.deepEqual(
     work.items.map((item) => item.key),
     ['home', 'project-board', 'project-query', 'confirmation-queue', 'refresh-queue'],
-    'rail: 【工作】 lists 项目查询 between 项目备料 and 确认队列, and 拉取待确认 last',
+    'rail: 【工作】 lists 项目查询 between 项目备料 and 数据冲突确认, and 物料变更确认 last',
   )
   assert.deepEqual(
     work.items.map((item) => item.gate),
@@ -2634,7 +2634,7 @@ function theRailVocabularyAndTheLandingRuleHold() {
       STOCK_PREP_RAIL_GATE_ROUTE,
       STOCK_PREP_RAIL_GATE_PULL,
     ],
-    'rail: 项目查询 rides the operator tier, like the two items it sits beside; 拉取待确认 rides PULL',
+    'rail: 项目查询 rides the operator tier, like the two items it sits beside; 物料变更确认 rides PULL',
   )
   assert.equal(STOCK_PREP_RAIL_GATE_PULL, 'pull', 'rail: the PULL gate token')
 
@@ -2659,7 +2659,7 @@ function theRailVocabularyAndTheLandingRuleHold() {
     { name: 'read', permissions: [STOCK_PREP_READ], expected: { route: true, 'operator-board': false, 'workbench-admin': false, 'platform-admin': false, pull: false } },
     { name: 'orphan operate', permissions: [STOCK_PREP_OPERATE], expected: { route: false, 'operator-board': false, 'workbench-admin': false, 'platform-admin': false, pull: false } },
     { name: 'confirm', permissions: [STOCK_PREP_READ, STOCK_PREP_OPERATE], expected: { route: true, 'operator-board': true, 'workbench-admin': false, 'platform-admin': false, pull: false } },
-    // The puller additionally opens 拉取待确认 and 物料变更规则.
+    // The puller additionally opens 物料变更确认 and 物料变更规则.
     { name: 'puller', permissions: [STOCK_PREP_READ, STOCK_PREP_OPERATE, STOCK_PREP_PULL], expected: { route: true, 'operator-board': true, 'workbench-admin': false, 'platform-admin': false, pull: true } },
     { name: 'orphan pull', permissions: [STOCK_PREP_PULL], expected: { route: false, 'operator-board': false, 'workbench-admin': false, 'platform-admin': false, pull: false } },
     // The legacy write tier is NOT the pull tier (design §13's "or legacy integration:write" corrected, R-62 ①).
@@ -2707,7 +2707,7 @@ function theRailVocabularyAndTheLandingRuleHold() {
     assert.equal(
       stockPrepWorkbenchLandingKey([STOCK_PREP_READ], posture),
       'confirmation-queue',
-      `D2: 只读档保持确认队列 @ ${String(posture)}`,
+      `D2: 只读档保持数据冲突确认 @ ${String(posture)}`,
     )
     assert.equal(
       stockPrepWorkbenchLandingKey([], posture),

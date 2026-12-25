@@ -33,7 +33,7 @@ import {
 // 夹具身份都至少被一条用例打开过」,免得再长出这种死码。
 //
 // 本 lane 明确不覆盖的半条(声明在这里,不藏在 PR 正文里):
-//   * §6.2 验收 3 的后半「确认队列 tab 独立打开时逐像素一致」—— 没有基线截图,config 里
+//   * §6.2 验收 3 的后半「数据冲突确认 tab 独立打开时逐像素一致」—— 没有基线截图,config 里
 //     `screenshot: 'off'`。要做就得先立基线并接受它的维护成本;今天不做,所以不声称。
 //   * P1-04 只跑了 ok / forbidden 两态。真实世界里还有 500 与超时,那两条与「? 看不到」同一分支。
 // ---------------------------------------------------------------------------
@@ -325,7 +325,7 @@ test.describe('设计稿 §6.2 —— P1 验收', () => {
     // of the tablist rather than a descendant of it. `rail.locator(...)` would now find only the 10
     // regular items. There is exactly one rail on this page, so scoping to it bought nothing this
     // count actually needed.
-    // 15 -> 16 是 备料分批拉取第一期 step 4 PR-7 的 拉取待确认(R-62 ①),【工作】的最后一项,PULL 档 —— 平台管理员经梯子满足。
+    // 15 -> 16 是 备料分批拉取第一期 step 4 PR-7 的 物料变更确认(R-62 ①),【工作】的最后一项,PULL 档 —— 平台管理员经梯子满足。
     // 16 -> 13:旧「仪表盘」/「备料行」/「异常队列」 下线(owner 2026-10-27 不用就去掉),深度工具 7 -> 4。
     // 14 -> 13:「项目备料」只在打开项目后出现,这里没有打开项目。
     await expect(page.locator('[data-testid^="stock-prep-tab-"]')).toHaveCount(13)
@@ -337,7 +337,7 @@ test.describe('设计稿 §6.2 —— P1 验收', () => {
     // ARIA-correct rather than merely convenient, and it is asserted (both states) by
     // StockPreparationRail.spec.ts's 「aria-controls / aria-expanded ... and aria-owns follows the
     // fold」 case.
-    // 物料变更规则与拉取待确认同属 PULL 权限；没打开项目时常驻项是 9。
+    // 物料变更规则与物料变更确认同属 PULL 权限；没打开项目时常驻项是 9。
     await expect(rail.locator('[data-testid^="stock-prep-tab-"]')).toHaveCount(9)
 
     // ---- 这条只有真浏览器能答:`hidden` 的全部效力来自 UA 的 `[hidden]{display:none}`,而面板自己
@@ -547,15 +547,15 @@ test.describe('设计稿 §6.2 —— P1 验收', () => {
       .poll(() => log.count('POST', '/confirmation-decisions/confirm'), { message: '就地确认必须发出且只发出一次写' })
       .toBe(1)
 
-    // 定过的行留在队列里。选「几条都留着」之后同步目前写不进去,所以这里说清楚,不给「再同步一次」。
+    // 定过的行留在队列里。这个账号不能拉取,所以说清由拉取人员再同步并确认,不给按钮。
     await expect(embeddedQueue.locator('[data-testid="stock-prep-confirmation-row"]')).toHaveCount(1)
     await expect(embeddedQueue.locator('[data-testid="stock-prep-confirmation-settled"]'))
-      .toContainText('选了「几条都留着」的，目前再同步也写不进去，请联系管理员')
+      .toContainText('选了「几条都留着」的，由拉取人员再同步一次，看过要写几行并确认后写进项目表')
     await expect(embeddedQueue.locator('[data-testid="stock-prep-confirmation-empty-resync"]')).toHaveCount(0)
     // 页面顶部的「下一步」说的是同一件事,也不给按钮。
     const nextStep = page.locator('[data-testid="stock-prep-project-board-next-step"]')
     await expect(nextStep).toHaveAttribute('data-next-step', 'resync')
-    await expect(nextStep).toContainText('目前同步还写不进去,要请管理员处理')
+    await expect(nextStep).toContainText('请联系拉取人员再同步一次,由对方确认后写入')
     await expect(page.locator('[data-testid="stock-prep-project-board-next-step-action"]')).toHaveCount(0)
 
     // 「不切 tab」不是形容词:整个过程结束时,壳渲染的还是同一个面板。
@@ -856,7 +856,7 @@ test.describe('D2 落地裁决(§2.2 / workbenchAccess.stockPrepLandingKey)', ()
     expectNoUnmockedRoutes(log)
   })
 
-  test('落地 · 只读队列观察者(只有 stock-prep:read)→ 确认队列,rail 只剩 确认队列 + 帮助', async ({ page }) => {
+  test('落地 · 只读队列观察者(只有 stock-prep:read)→ 数据冲突确认,rail 只剩 数据冲突确认 + 帮助', async ({ page }) => {
     // `STOCK_PREP_LANDING_KEYS` 的第四个键。这是四态里最容易被漏掉的一个:它是 `stockPrepLandingKey`
     // 的 fallback 分支 —— 既不是管理员、也不满足 operate ∧ read 的那个人。
     const log = await openStockPrepHarness(page, { actor: 'reader', scenario: 'ready' })
@@ -889,7 +889,7 @@ test.describe('D2 落地裁决(§2.2 / workbenchAccess.stockPrepLandingKey)', ()
     await expect(page.locator('[data-testid="stock-prep-panel"]')).toHaveAttribute('data-active', 'ops')
 
     const rail = page.locator('[data-testid="stock-prep-tabs"]')
-    // 没打开项目,所以没有「项目备料」。常驻项含物料变更规则 —— `stock-prep:admin` 经梯子满足 PULL,所以 拉取待确认 随码而来。
+    // 没打开项目,所以没有「项目备料」。常驻项含物料变更规则 —— `stock-prep:admin` 经梯子满足 PULL,所以 物料变更确认 随码而来。
     await expect(rail.locator('[data-testid^="stock-prep-tab-"]')).toHaveCount(9)
     for (const key of ['home', 'project-query', 'confirmation-queue', 'refresh-queue', 'getting-started', 'material-rules', 'install', 'ops', 'help']) {
       await expect(rail.locator(`[data-testid="stock-prep-tab-${key}"]`)).toHaveCount(1)

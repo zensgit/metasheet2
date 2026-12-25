@@ -232,7 +232,7 @@ describe('home project list', () => {
     expect(cards()).toEqual(['mx-2'])
     expect(find('filter-all')?.textContent).toContain('1')
     expect(find('card-badge')?.textContent).toContain('待确认 5 项')
-    expect(find('pull-action')?.textContent).toContain('拉取待确认 2 项')
+    expect(find('pull-action')?.textContent).toContain('物料变更确认 2 项')
     expect(find('card-action')?.textContent).toContain('普通确认 3 项')
     await search(' mX-1 ')
     expect(cards()).toEqual(['MX-1'])

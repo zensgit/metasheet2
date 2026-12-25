@@ -201,7 +201,7 @@
         :is-zh="locale === 'zh-CN'"
         @select-project-no="handleProjectNoSelect"
       />
-      <!-- 确认队列's two platform-admin controls (建账本 / 重新扫描) emit; the SHELL calls. They
+      <!-- 数据冲突确认's two platform-admin controls (建账本 / 重新扫描) emit; the SHELL calls. They
            emitted into nothing until now, so pressing either did nothing and said nothing — the
            purest form of a control that lies about what it does. The shell is the listener because
            the shell already owns every cross-tab service call on this page; the notice BELOW THE
@@ -214,7 +214,7 @@
         @admin-action="handleAdminAction"
         @navigate-stage="handleNavigateStage"
       />
-      <!-- 拉取待确认 (备料分批拉取第一期 step 4 PR-7, R-62 ①) — the puller's holds of the OPEN project. INSIDE the v-if
+      <!-- 物料变更确认 (备料分批拉取第一期 step 4 PR-7, R-62 ①) — the puller's holds of the OPEN project. INSIDE the v-if
            chain (see the chain-split warning at its end). PULL tier only (`visibleViews`). -->
       <StockPreparationRefreshQueueView
         v-else-if="effectiveKey === 'refresh-queue'"
@@ -447,7 +447,7 @@ type StockPreparationViewKey =
   | 'project-board'
   | 'project-query'
   | 'confirmation-queue'
-  // 备料分批拉取第一期 step 4 PR-7 (R-62 ①): 拉取待确认.
+  // 备料分批拉取第一期 step 4 PR-7 (R-62 ①): 物料变更确认.
   | 'refresh-queue'
   | 'material-rules'
   | 'install'
@@ -517,7 +517,7 @@ interface StockPreparationViewTab {
    */
   membersPage?: boolean
   /**
-   * 拉取待确认 and 物料变更规则. Gated on the PULL tier exactly
+   * 物料变更确认 and 物料变更规则. Gated on the PULL tier exactly
    * (`canOpenStockPrepRefreshQueue` — the six routes' own gate; never `integration:write`).
    */
   pullOnly?: boolean
@@ -577,14 +577,14 @@ const views: StockPreparationViewTab[] = [
   // the same ruling declined to revive.
   {
     key: 'confirmation-queue',
-    zh: '确认队列',
-    en: 'Confirmation Queue',
+    zh: '数据冲突确认',
+    en: 'Data Conflicts',
     zhDesc: '系统拿不准的地方会停下来问您:同一样东西出现了好几条,或者前后两份数据对不上。您在这里逐条拿主意,系统按您的决定继续往下走。',
     enDesc: 'Wherever the system is not sure — the same thing appearing several times, or two records that disagree — it stops and asks you here. You decide each one, and it carries on from your decision.',
     endpoint: '/api/integration/stock-preparation/confirmation-decisions',
     confirmWrites: true,
   },
-  // 拉取待确认 — 备料分批拉取第一期 step 4 PR-7 (design §13; R-62 ①). The puller's page for a GOVERNED project's
+  // 物料变更确认 — 备料分批拉取第一期 step 4 PR-7 (design §13; R-62 ①). The puller's page for a GOVERNED project's
   // holds: a whole pull is suspended until a 拉取人员 has looked at each held item (old vs new, the demand evidence)
   // and confirmed the relationship, kept it for now, or ended it. PULL tier only; a distinct label so a platform
   // admin never sees two 「异常队列」 (the legacy one stays in 深度工具). Never `legacyMvp` (F-06 counts 4).
@@ -592,8 +592,8 @@ const views: StockPreparationViewTab[] = [
   {
     key: 'refresh-queue',
     pullOnly: true,
-    zh: '拉取待确认',
-    en: 'Pull Holds',
+    zh: '物料变更确认',
+    en: 'Material Changes',
     zhDesc: '分批拉取:整次挂起的拉取在这里逐项看清新旧对照和需求依据,由拉取人员确认沿用、确认内容变更计划、完成变更复核、暂不处理或结束沿用关系;处理完要重新试算。',
     enDesc: 'Batch refresh: a suspended pull lists each held item here with its old-versus-new comparison and demand evidence; the puller confirms a relationship, confirms the content change plan, completes the change review, keeps an item for now, or ends a relationship — then previews again.',
     endpoint: '/api/integration/stock-preparation/projects/:projectNo/refresh/holds',
@@ -780,7 +780,7 @@ const visibleViews = computed(() => {
 })
 
 /**
- * 拉取待确认's rail count (备料分批拉取第一期 step 4 PR-7, R-62 ④): the OPEN project's open holds, as the board (or the
+ * 物料变更确认's rail count (备料分批拉取第一期 step 4 PR-7, R-62 ④): the OPEN project's open holds, as the board (or the
  * holds page) last reported them — values-free. Shown ONLY to a PULL-tier viewer (「只显示本人能处理的计数」, design
  * §13); a floor operator sees the board's banner instead. Reset when the opened project changes.
  */
@@ -935,7 +935,7 @@ async function readDeploymentPosture(): Promise<void> {
   if (deepLinkedProjectBoard.value || defaultToProjectList.value) return
   const principal = auth.getAccessSnapshot()
   // Only the tier whose landing depends on it pays for it. An operator's landing (今天要处理) and a
-  // queue watcher's (确认队列) are decided from permissions alone, so they issue nothing.
+  // queue watcher's (数据冲突确认) are decided from permissions alone, so they issue nothing.
   if (!canOpenStockPrepInstallView(principal)) return
   deploymentPending.value = true
   try {
@@ -1024,7 +1024,7 @@ const activeView = computed(() => {
   return visible.find((view) => view.key === landingKey.value) ?? visible[0]
 })
 // The key the PANEL actually renders. Every panel branch below keys off this, never off the raw
-// activeKey ref — otherwise a hidden legacy key would title the panel "Confirmation Queue" while
+// activeKey ref — otherwise a hidden legacy key would title the panel "Data Conflicts" while
 // mounting the admin-only dashboard beneath it.
 const effectiveKey = computed<StockPreparationViewKey | null>(() => activeView.value?.key ?? null)
 const operatorPanel = computed(() => effectiveKey.value === 'home' || effectiveKey.value === 'project-board'
@@ -1060,7 +1060,7 @@ const stockReviewKey = computed(() => typeof route.query?.bomReview === 'string'
  * mirrors `?tab=` when nothing else on this page does). What it cannot do is clean up after itself:
  * by the time the reader has clicked another rail item the panel is unmounted, and an unmount-time
  * `router.replace` would race the shell's own. So the SHELL drops the five keys the moment the active
- * key stops being `project-query` — otherwise a reader who filters, then opens 确认队列, then reloads
+ * key stops being `project-query` — otherwise a reader who filters, then opens 数据冲突确认, then reloads
  * is thrown back into a query panel they had already left, with filters they had already finished
  * with. That is the same class of URL-disagrees-with-page state `handleProjectNoSelect` warns about.
  *
@@ -1468,7 +1468,7 @@ function openDispatchedTodo(projectNo: string, target: StockPreparationFillTarge
 }
 
 // ---------------------------------------------------------------------------
-// 确认队列's two platform-admin buttons — THE WIRING
+// 数据冲突确认's two platform-admin buttons — THE WIRING
 // ---------------------------------------------------------------------------
 //
 // WHAT WAS BROKEN. `StockPreparationConfirmationQueueView` renders 建立确认账本 and 重新扫描待确认的事

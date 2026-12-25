@@ -74,7 +74,7 @@ function planLines(plan: StockPrepChangePlanPage): StockPrepPlainText[] {
   const lines: StockPrepPlainText[] = []
   if (!stockPrepChangePlanPageUsable(plan) || plan.refresh?.readable !== true || !count(plan.proposal.recordCount)
     || plan.current.confirmed === undefined || plan.current.written === undefined) return unavailable()
-  if (plan.proposal.blocked) lines.push(line('现场提议当前受阻，请在拉取待确认页查看原因。', 'The live proposal is blocked. The refresh queue has the reason.'))
+  if (plan.proposal.blocked) lines.push(line('现场提议当前受阻，请在「物料变更确认」页查看原因。', 'The live proposal is blocked. See Material Changes for the reason.'))
   if (plan.proposal.recordCount > 0) {
     lines.push(line(`提议变更涉及 ${plan.proposal.recordCount} 行。`, `Proposed changes cover ${plan.proposal.recordCount} rows.`))
   }

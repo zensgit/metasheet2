@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick, ref, type App } from 'vue'
+import { notifyAuthPrincipalChange } from '../src/composables/authPrincipal'
 import MetaMaterialChangeRules from '../src/multitable/components/MetaMaterialChangeRules.vue'
 import { defaultPlan } from '../src/services/integration/stockPreparation/materialDisposition'
 import type { StockPrepMaterialRulesBinding } from '../src/services/integration/stockPreparation/refreshChangePlan'
@@ -16,6 +17,7 @@ const success = (data: unknown) => Response.json({ ok: true, data })
 const brokenOff = () => new Response(new ReadableStream({ start: body => body.error(new TypeError('network error')) }))
 const refused = () => Response.json({ ok: false }, { status: 403 })
 const sheet = ref('sheet-a')
+const readable = ref(true)
 const host = document.createElement('div')
 let app: App
 let currentBinding: StockPrepMaterialRulesBinding
@@ -24,10 +26,11 @@ let maySet: boolean
 let activeName: string
 let writes: Record<string, unknown>[]
 
-function mount(inline = true, expectedBinding?: StockPrepMaterialRulesBinding, expectedProjectNo?: string) {
+// The multitable toolbar (not inline) mounts one per sheet, only while the sheet can be read: MultitableWorkbench.vue.
+function mount(inline = true, expectedBinding?: StockPrepMaterialRulesBinding, expectedProjectNo?: string, keyed = !inline) {
   document.body.append(host)
-  app = createApp({ render: () => h(MetaMaterialChangeRules, {
-    sheetId: sheet.value, isZh: true, inline, expectedBinding, expectedProjectNo,
+  app = createApp({ render: () => readable.value && h(MetaMaterialChangeRules, {
+    key: keyed ? sheet.value : undefined, sheetId: sheet.value, isZh: true, inline, expectedBinding, expectedProjectNo,
     scope: { tenantId: 'synthetic-tenant', workspaceId: 'synthetic-workspace' },
   }) })
   app.mount(host)
@@ -42,6 +45,7 @@ function click(text: string) {
 
 beforeEach(() => {
   sheet.value = 'sheet-a'
+  readable.value = true
   currentBinding = { ...registration }
   listing = { count: 1, limit: 200, items: [registration] }
   maySet = true
@@ -322,5 +326,350 @@ describe('material change rules in sheet settings', () => {
     await vi.waitFor(() => expect(host.textContent).toContain('当前无法核实'))
     expect(host.textContent).not.toContain('订单方案 v4')
     expect(writes).toEqual([])
+  })
+})
+
+describe('batch labels in sheet settings', () => {
+  const settingsPath = '/api/integration/stock-preparation/pull-batch/settings'
+  const savePath = '/api/integration/stock-preparation/projects/SYN%2FORDER-A/target/pull-batch/settings'
+  type Row = Record<string, unknown>
+  let rows: Row[]
+  let sent: Array<{ path: string; body: Record<string, unknown> }>
+  let settingsReads: number
+  let answerSettings: () => Response | Promise<Response>
+  let answerSave: () => Response | Promise<Response>
+
+  const row = (over: Row = {}): Row => ({
+    projectNo: 'SYN/ORDER-A', sheetId: 'sheet-a', registryStatus: 'active',
+    captured: { firstPullBatchRule: 'material', labelFormat: 'ordinal_date', landing: null, placement: 'left' },
+    labelLocale: 'zh-CN', historyStatus: 'born_empty',
+    locks: { firstPullBatchRule: false, labelFormat: false, landing: false, placement: true },
+    lockedAt: null, version: 2, may: { set: true }, ...over,
+  })
+  const settings = (sheets: Row[]) => {
+    const builtIn = { firstPullBatchRule: 'material', labelFormat: 'ordinal_date', landing: 'promote_prep_fill', placement: 'left' }
+    return success({
+      vocabulary: {
+        firstPullBatchRule: ['material', 'predecessor_suffix'], labelFormat: ['ordinal_date', 'ordinal'],
+        landing: ['promote_prep_fill', 'keep_current'], placement: ['left', 'right'],
+      },
+      builtIn, tenant: { settings: builtIn, source: 'built_in', version: 0 },
+      fixedFacts: { pullBatchMeaning: 'created', formalExport: 'excluded', trashedRowsAreEvidence: false, firstPullBatchColumn: 'shown' },
+      locks: { firstPullBatchRule: 'hasStamped', labelFormat: 'hasStamped', landing: 'landingApplied', placement: 'placementApplied' },
+      sheetKeys: ['firstPullBatchRule', 'labelFormat'],
+      help: { firstPullBatchRule: {
+        material: { 'zh-CN': '合成说明：按物料', en: 'Synthetic help: material' },
+        predecessor_suffix: { 'zh-CN': '合成说明：按位置', en: 'Synthetic help: position' },
+      } },
+      sheets, unregisteredLedgerRowCount: 0,
+    })
+  }
+  const refusal = (status: number, code: string, details?: unknown) => Response.json({ ok: false, error: { code, details } }, { status })
+  const find = (id: string) => document.querySelector<HTMLElement>('[data-testid="' + id + '"]')
+  const settle = () => new Promise(resolve => setTimeout(resolve, 20))
+
+  beforeEach(() => {
+    localStorage.setItem('user_permissions', JSON.stringify(['stock-prep:admin']))
+    rows = [row({ projectNo: 'SYN/ORDER-B', sheetId: 'sheet-b', version: 7 }), row()]
+    sent = []
+    settingsReads = 0
+    answerSettings = () => settings(rows)
+    answerSave = () => success({ sheet: row({ version: 3 }), written: true })
+    const rest = request.getMockImplementation()!
+    request.mockImplementation(async (path, options) => {
+      const [endpoint, query] = path.split('?')
+      if (endpoint === settingsPath && options?.method === undefined) {
+        settingsReads += 1
+        expect(new URLSearchParams(query).get('tenantId')).toBe('synthetic-tenant')
+        return answerSettings()
+      }
+      if (endpoint.endsWith('/target/pull-batch/settings')) {
+        sent.push({ path, body: JSON.parse(String(options?.body)) })
+        return answerSave()
+      }
+      return rest(path, options)
+    })
+  })
+  afterEach(() => {
+    localStorage.removeItem('user_permissions')
+    localStorage.removeItem('auth_token')
+    localStorage.removeItem('tenantId')
+  })
+
+  async function openMenu(keyed = true) {
+    mount(false, undefined, undefined, keyed)
+    await nextTick()
+    host.querySelector('summary')!.click()
+  }
+  async function openDialog(keyed = true) {
+    await openMenu(keyed)
+    await vi.waitFor(() => expect(find('pull-batch-sheet-open')).not.toBeNull())
+    find('pull-batch-sheet-open')!.click()
+    await vi.waitFor(() => expect(find('pull-batch-sheet-settings')).not.toBeNull())
+  }
+  async function chooseByPosition(projectNo = 'SYN/ORDER-A') {
+    find('stock-prep-project-pull-batch-settings-set')!.click()
+    await nextTick()
+    document.querySelector<HTMLInputElement>('[data-testid="stock-prep-pull-batch-settings-sheet-option"][data-value="predecessor_suffix"] input')!
+      .dispatchEvent(new Event('change'))
+    const input = find('stock-prep-pull-batch-settings-sheet-input') as HTMLInputElement
+    input.value = projectNo
+    input.dispatchEvent(new Event('input'))
+    await nextTick()
+  }
+  const saveButton = () => find('stock-prep-pull-batch-settings-sheet-save') as HTMLButtonElement
+  const result = () => find('stock-prep-pull-batch-settings-sheet-result')
+  /** Presses 保存 and holds the check it makes before writing. */
+  async function saveUntilChecking() {
+    await chooseByPosition()
+    let checked!: (response: Response) => void
+    const reads = settingsReads
+    const answerAfter = answerSettings
+    answerSettings = () => new Promise(resolve => { checked = resolve })
+    saveButton().click()
+    await vi.waitFor(() => expect(settingsReads).toBe(reads + 1))
+    answerSettings = answerAfter
+    expect(sent).toEqual([])
+    return () => { checked(settings(rows)); return settle() }
+  }
+  const otherTabSignsIn = (token: string) => {
+    localStorage.setItem('auth_token', token)
+    window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+  }
+
+  it('asks only when the menu opens, and shows this sheet: read-only position and default view, the help the server sent', async () => {
+    mount(false)
+    await settle()
+    expect(settingsReads).toBe(0)
+    host.querySelector('summary')!.click()
+    await vi.waitFor(() => expect(find('pull-batch-sheet-open')?.textContent).toBe('批次标识'))
+    expect(settingsReads).toBe(1)
+    find('pull-batch-sheet-open')!.click()
+    await vi.waitFor(() => expect(find('pull-batch-sheet-settings')).not.toBeNull())
+    const dialog = find('pull-batch-sheet-settings')!
+    expect(host.querySelector('details')!.open).toBe(false)
+    expect(dialog.textContent).toContain('项目 SYN/ORDER-A')
+    expect(dialog.textContent).not.toContain('SYN/ORDER-B')
+    expect(find('stock-prep-pull-batch-settings-sheet-landing')!.textContent).toBe('尚未应用(安装时按默认值)')
+    expect(find('stock-prep-pull-batch-settings-sheet-placement')!.textContent).toBe('最左 · 已应用,已锁定')
+    expect(find('stock-prep-pull-batch-settings-sheet-rule-help')!.textContent).toBe('合成说明：按物料')
+    find('stock-prep-project-pull-batch-settings-set')!.click()
+    await nextTick()
+    const options = [...dialog.querySelectorAll<HTMLElement>('[data-testid="stock-prep-pull-batch-settings-sheet-option"]')]
+    expect([...new Set(options.map(el => el.dataset.key))]).toEqual(['firstPullBatchRule', 'labelFormat'])
+    expect([...dialog.querySelectorAll('[data-testid="stock-prep-pull-batch-settings-sheet-rule-help"]')].map(el => el.textContent))
+      .toEqual(['合成说明：按物料', '合成说明：按位置'])
+  })
+
+  it('sends one edit for this project after its number is typed, then reads the new state', async () => {
+    await openDialog()
+    await chooseByPosition('SYN/ORDER')
+    expect(saveButton().disabled).toBe(true)
+    await click('取消')
+    await chooseByPosition()
+    expect(saveButton().disabled).toBe(false)
+    rows = [row({ version: 3, captured: { firstPullBatchRule: 'predecessor_suffix', labelFormat: 'ordinal_date', landing: null, placement: 'left' } })]
+    saveButton().click()
+    await vi.waitFor(() => expect(find('stock-prep-pull-batch-settings-sheet-rule')!.textContent).toBe('按位置'))
+    expect(result()!.dataset.result).toBe('saved')
+    expect(sent).toEqual([{ path: savePath, body: { confirmProjectNo: 'SYN/ORDER-A', expectedVersion: 2, firstPullBatchRule: 'predecessor_suffix' } }])
+    await click('关闭')
+    expect(find('pull-batch-sheet-settings')).toBeNull()
+    await vi.waitFor(() => expect(document.activeElement).toBe(host.querySelector('summary')))
+  })
+
+  it.each([
+    [409, 'STOCK_PREP_PULL_BATCH_SETTINGS_VERSION_CONFLICT', 'conflict', '设置刚被别人改过'],
+    [409, 'STOCK_PREP_PULL_BATCH_CONFIG_LOCKED', 'locked', '已锁定,不能再改'],
+    [503, 'STOCK_PREP_PULL_BATCH_STORE_FAILED', 'refused', 'STOCK_PREP_PULL_BATCH_STORE_FAILED'],
+  ])('keeps the reason of a refused save on screen, even when the sheet can no longer be read (%i %s)', async (status, code, kind, words) => {
+    await openDialog()
+    await chooseByPosition()
+    answerSave = () => {
+      answerSettings = () => refusal(403, 'FORBIDDEN')
+      return refusal(status, code, { locked: ['firstPullBatchRule'] })
+    }
+    saveButton().click()
+    await vi.waitFor(() => expect(find('pull-batch-sheet-unavailable')).not.toBeNull())
+    expect(result()!.dataset.result).toBe(kind)
+    expect(result()!.textContent).toContain(words)
+  })
+
+  it('a locked or archived sheet is shown with its reason and without an edit', async () => {
+    rows = [row({ locks: { firstPullBatchRule: true, labelFormat: true, landing: false, placement: true }, lockedAt: '2026-11-07T10:00:00.000Z', may: { set: false } })]
+    await openDialog()
+    expect(find('stock-prep-pull-batch-settings-sheet-lock')!.textContent).toContain('已锁定:本表已有批次标签')
+    expect(find('stock-prep-pull-batch-settings-sheet-locked-at')!.textContent).toContain('锁定于')
+    expect(find('stock-prep-project-pull-batch-settings-set')).toBeNull()
+    await click('关闭')
+    rows = [row({ registryStatus: 'archived', may: { set: false } })]
+    app.unmount()
+    await openDialog()
+    expect(find('stock-prep-pull-batch-settings-sheet-lock')!.textContent).toBe('已归档')
+    expect(find('stock-prep-project-pull-batch-settings-set')).toBeNull()
+  })
+
+  it('asks nothing below the stock-prep admin tier', async () => {
+    localStorage.setItem('user_permissions', JSON.stringify(['stock-prep:read', 'stock-prep:operate', 'stock-prep:pull']))
+    await openMenu()
+    await vi.waitFor(() => expect(find('material-rules-open')).not.toBeNull())
+    await settle()
+    expect(settingsReads).toBe(0)
+    expect(find('pull-batch-sheet-open')).toBeNull()
+  })
+
+  it.each([
+    ['the switch is off', () => refusal(404, 'STOCK_PREP_PULL_BATCH_SETTINGS_DISABLED')],
+    ['the permission is refused', () => refusal(403, 'FORBIDDEN')],
+    ['this sheet is not a registered project sheet', () => settings([row({ sheetId: 'sheet-b', projectNo: 'SYN/ORDER-B' })])],
+    ['the sheet is registered twice', () => settings([row(), row({ projectNo: 'SYN/ORDER-B' })])],
+  ])('shows no entry when %s, and says there is nothing only when the rules are absent too', async (_label, answer) => {
+    answerSettings = answer
+    listing = { ...listing, items: [], count: 0 }
+    await openMenu()
+    await vi.waitFor(() => expect(settingsReads).toBe(1))
+    await vi.waitFor(() => expect(host.querySelector('details')!.textContent).toContain('没有可用的备料设置'))
+    expect(find('pull-batch-sheet-open')).toBeNull()
+    expect(find('pull-batch-sheet-refused')).toBeNull()
+    app.unmount()
+    answerSettings = () => settings(rows)
+    await openMenu()
+    await vi.waitFor(() => expect(find('pull-batch-sheet-open')).not.toBeNull())
+    await settle()
+    expect(find('material-rules-open')).toBeNull()
+    expect(host.querySelector('details')!.textContent).not.toContain('没有可用的备料设置')
+  })
+
+  it('says a failed read in the menu instead of hiding the entry', async () => {
+    answerSettings = () => refusal(503, 'STOCK_PREP_PULL_BATCH_STORE_FAILED')
+    await openMenu()
+    await vi.waitFor(() => expect(find('pull-batch-sheet-refused')?.textContent).toContain('批次设置暂时读不出来'))
+    expect(find('pull-batch-sheet-refused')!.textContent).toContain('STOCK_PREP_PULL_BATCH_STORE_FAILED')
+  })
+
+  it.each([
+    ['before', true], ['after', true], ['before', false], ['after', false],
+  ])('a late answer for the previous sheet does not reach the next one (%s its own answer, own mount per sheet: %s)', async (order, keyed) => {
+    const answers: Array<(response: Response) => void> = []
+    answerSettings = () => new Promise(resolve => { answers.push(resolve) })
+    await openMenu(keyed)
+    await vi.waitFor(() => expect(answers).toHaveLength(1))
+    sheet.value = 'sheet-b'
+    if (keyed) {
+      await nextTick()
+      host.querySelector('summary')!.click()
+    }
+    await vi.waitFor(() => expect(answers).toHaveLength(2))
+    const late = () => answers[0](settings([row({ projectNo: 'SYN/OLD', sheetId: 'sheet-b' }), row()]))
+    if (order === 'before') {
+      late()
+      await settle()
+      expect(find('pull-batch-sheet-open')).toBeNull()
+    }
+    answers[1](settings(rows))
+    await vi.waitFor(() => expect(find('pull-batch-sheet-open')).not.toBeNull())
+    if (order === 'after') late()
+    await settle()
+    find('pull-batch-sheet-open')!.click()
+    await vi.waitFor(() => expect(find('pull-batch-sheet-settings')?.textContent).toContain('项目 SYN/ORDER-B'))
+  })
+
+  it.each([
+    ['another sheet is opened', true, () => { sheet.value = 'sheet-b' }],
+    ['the same mount is given another sheet', false, () => { sheet.value = 'sheet-b' }],
+    ['the sheet settings are removed', true, () => { readable.value = false }],
+  ])('a save still checking when %s closes and is not sent', async (_label, keyed, leave) => {
+    await openDialog(keyed)
+    const release = await saveUntilChecking()
+    leave()
+    await nextTick()
+    expect(find('pull-batch-sheet-settings')).toBeNull()
+    await release()
+    expect(sent).toEqual([])
+    expect(settingsReads).toBe(2)
+    expect(result()).toBeNull()
+  })
+
+  it.each([
+    ['session', () => localStorage.setItem('auth_token', 'synthetic-other')],
+    ['tenant', () => localStorage.setItem('tenantId', 'synthetic-other-tenant')],
+  ])('a save still checking when the browser holds another %s is not sent, even before anything announces it', async (_label, replace) => {
+    await openDialog()
+    const release = await saveUntilChecking()
+    replace()
+    await release()
+    expect(sent).toEqual([])
+    expect(result()).toBeNull()
+  })
+
+  it('cannot be closed while a save is running', async () => {
+    await openDialog()
+    await chooseByPosition()
+    let release!: (response: Response) => void
+    answerSave = () => new Promise(resolve => { release = resolve })
+    saveButton().click()
+    await vi.waitFor(() => expect(sent).toHaveLength(1))
+    expect((find('pull-batch-sheet-close') as HTMLButtonElement).disabled).toBe(true)
+    find('pull-batch-sheet-settings')!.dispatchEvent(new Event('cancel', { cancelable: true }))
+    await nextTick()
+    expect(find('pull-batch-sheet-settings')).not.toBeNull()
+    release(success({ sheet: row({ version: 3 }), written: true }))
+    await vi.waitFor(() => expect(result()?.dataset.result).toBe('saved'))
+    find('pull-batch-sheet-settings')!.dispatchEvent(new Event('cancel', { cancelable: true }))
+    await vi.waitFor(() => expect(find('pull-batch-sheet-settings')).toBeNull())
+  })
+
+  it('does not write once the project has another sheet', async () => {
+    await openDialog()
+    await chooseByPosition()
+    rows = [row({ sheetId: 'sheet-new', version: 2 })]
+    saveButton().click()
+    await vi.waitFor(() => expect(result()?.dataset.result).toBe('conflict'))
+    expect(sent).toEqual([])
+  })
+
+  it('another tab signing in as someone else drops the open edit and reads again for that session', async () => {
+    await openDialog()
+    await chooseByPosition()
+    rows = [row({ version: 9 })]
+    otherTabSignsIn('synthetic-other')
+    await vi.waitFor(() => expect(settingsReads).toBe(2))
+    await vi.waitFor(() => expect(find('stock-prep-project-pull-batch-settings-set')).not.toBeNull())
+    expect(find('stock-prep-pull-batch-settings-sheet-form')).toBeNull()
+    localStorage.setItem('user_permissions', '[]')
+    otherTabSignsIn('synthetic-third')
+    await vi.waitFor(() => expect(find('pull-batch-sheet-settings')).toBeNull())
+    expect(settingsReads).toBe(2)
+    expect(sent).toEqual([])
+  })
+
+  it('signing in as someone else in this tab drops the open edit and reads again; below the admin tier it closes', async () => {
+    await openDialog()
+    await chooseByPosition()
+    rows = [row({ version: 9 })]
+    localStorage.setItem('auth_token', 'synthetic-other')
+    notifyAuthPrincipalChange()
+    await vi.waitFor(() => expect(settingsReads).toBe(2))
+    await vi.waitFor(() => expect(find('stock-prep-project-pull-batch-settings-set')).not.toBeNull())
+    expect(find('stock-prep-pull-batch-settings-sheet-form')).toBeNull()
+    localStorage.setItem('user_permissions', '[]')
+    localStorage.setItem('auth_token', 'synthetic-third')
+    notifyAuthPrincipalChange()
+    await vi.waitFor(() => expect(find('pull-batch-sheet-settings')).toBeNull())
+    expect(settingsReads).toBe(2)
+    expect(sent).toEqual([])
+  })
+
+  it('an answer to a save is not painted for the session that replaced it', async () => {
+    await openDialog()
+    await chooseByPosition()
+    let release!: (response: Response) => void
+    answerSave = () => new Promise(resolve => { release = resolve })
+    saveButton().click()
+    await vi.waitFor(() => expect(sent).toHaveLength(1))
+    localStorage.setItem('auth_token', 'synthetic-other')
+    release(success({ sheet: row({ version: 3 }), written: true }))
+    await settle()
+    expect(result()).toBeNull()
   })
 })

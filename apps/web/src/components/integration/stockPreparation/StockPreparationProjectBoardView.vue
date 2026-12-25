@@ -353,7 +353,7 @@
         <!-- 备料分批拉取第一期 step 4 PR-7 (design §13): THE REFRESH BANNER, for everyone who can open this board —
              counts and words only, never a hold payload. ABSENT (no element at all) for a project the batch refresh
              does not govern, for a complete-and-checked one, and for an older backend that sends no stanza, so every
-             such page is the DOM it was. The link to 「拉取待确认」 renders only for the PULL tier (R-11). -->
+             such page is the DOM it was. The link to 「物料变更确认」 renders only for the PULL tier (R-11). -->
         <p
           v-if="refreshBanner"
           class="sp-board__refresh-banner"
@@ -369,7 +369,7 @@
             class="sp-board__link"
             data-testid="stock-prep-project-board-refresh-open-queue"
             @click="openRefreshQueue"
-          >{{ bi('去「拉取待确认」', 'Open “Pull holds”') }}</button>
+          >{{ bi('去「物料变更确认」', 'Open Material Changes') }}</button>
         </p>
         <StockPreparationProjectBatches
           v-if="canOpenProjectBatches"
@@ -435,7 +435,7 @@
         <p class="sp-board__archive" data-testid="stock-prep-project-board-archive">
           {{ bi(archiveText.zh, archiveText.en) }}
         </p>
-        <!-- P1-2: the SENTENCE no longer says 「在『确认队列』里」. It was true when the only way to
+        <!-- P1-2: the SENTENCE no longer says 「在『数据冲突确认』里」. It was true when the only way to
              act was a tab switch; now 面板 2 below composes that queue on THIS page, so naming
              another tab would send the operator away from the control that is already in front of
              them. The link stays — it goes to the CROSS-PROJECT queue, which this page does not
@@ -451,7 +451,7 @@
             class="sp-board__link"
             data-testid="stock-prep-project-board-goto-queue"
             @click="emit('navigate-stage', 'confirmation-queue')"
-          >{{ bi('去确认队列', 'Open the confirmation queue') }}</button>
+          >{{ bi('去「数据冲突确认」', 'Open Data Conflicts') }}</button>
         </p>
       </section>
 
@@ -1096,7 +1096,7 @@ const emit = defineEmits<{
   (e: 'project-deleted'): void
   /**
    * 备料分批拉取第一期 step 4 PR-7: the open project's refresh stanza (values-free tokens / counts / booleans — the
-   * parsed board `refresh` key), or null when none is open / the backend sends none. The shell's 拉取待确认 rail
+   * parsed board `refresh` key), or null when none is open / the backend sends none. The shell's 物料变更确认 rail
    * count reads it (R-62 ④); nothing values-bearing rides this emit.
    */
   (e: 'refresh-changed', stanza: StockPrepRefreshStanza | null): void
@@ -1818,7 +1818,7 @@ const posture = computed<StockPrepPosture>(() => {
  * backend sends none (pre-PR-5: the page is exactly what it was), the `unreadable` stanza for anything malformed.
  */
 const refreshStanza = computed<StockPrepRefreshStanza | null>(() => parseStockPrepRefreshStanza(board.value?.refresh))
-/** 「拉取待确认」 is the PULL tier exactly — the six routes' own gate (R-62 ①). */
+/** 「物料变更确认」 is the PULL tier exactly — the six routes' own gate (R-62 ①). */
 const canOpenRefreshQueue = computed<boolean>(() => {
   // The access snapshot also comes from storage, outside Vue's dependency tracking.
   void homeGeneration.value
@@ -1913,7 +1913,7 @@ const nextStep = computed<OperatorNextStepResult | null>(() => {
   if ((step.action === 'pull' || step.action === 'resync' || step.action === 'check') && !canRunPull.value) {
     return { ...step, action: null, actionZh: '', actionEn: '' }
   }
-  // PR-7: 「拉取待确认」 is the PULL tier exactly — absent, not disabled, for anyone else (R-11).
+  // PR-7: 「物料变更确认」 is the PULL tier exactly — absent, not disabled, for anyone else (R-11).
   if (step.action === 'go-refresh-queue' && !canOpenRefreshQueue.value) {
     return { ...step, action: null, actionZh: '', actionEn: '' }
   }
@@ -1979,7 +1979,7 @@ watch(() => ledgerPending.value, (count) => {
 // ONLY FOR A PROJECT THAT REALLY RESOLVED. Without the `board` guard a mistyped number would 404,
 // leave `board` null, settle on 「还没拉过」 and be remembered forever: the home page would grow a
 // permanent junk card per typo, and 30 of them would evict every real entry.
-// PR-7 (R-62 ④): the shell's 拉取待确认 rail count follows the OPEN project's stanza — values-free, null when none.
+// PR-7 (R-62 ④): the shell's 物料变更确认 rail count follows the OPEN project's stanza — values-free, null when none.
 watch(refreshStanza, (stanza) => {
   emit('refresh-changed', stanza)
 }, { immediate: true })
