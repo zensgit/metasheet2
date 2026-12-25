@@ -1143,8 +1143,6 @@ const STOCK_PREP_RAIL_GROUPS = Object.freeze([
     advanced: Object.freeze([
       'project-workspace',
       'bom-snapshot-diff',
-      'material-mapping',
-      'unit-conversion',
     ]),
   }),
   Object.freeze({

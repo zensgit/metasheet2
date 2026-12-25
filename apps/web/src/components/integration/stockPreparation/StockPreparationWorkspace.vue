@@ -46,7 +46,7 @@
       aria-labelledby="stock-prep-workbench-help-title"
       @cancel.prevent="closeHelp"
       @keydown.esc.stop.prevent="closeHelp"
-      @close="helpButton?.focus({ preventScroll: true })"
+      @close="onHelpClosed"
     >
       <header class="stock-prep__drawer-header">
         <h2 id="stock-prep-workbench-help-title">{{ bi('备料帮助', 'Stock preparation help') }}</h2>
@@ -66,6 +66,12 @@
         <p :data-testid="operatorPanel ? `stock-prep-desc-${effectiveKey}` : undefined">
           {{ bi(activeView.zhDesc, activeView.enDesc) }}
         </p>
+        <ul v-if="activeView.helpNotes" class="stock-prep__help-notes" data-testid="stock-prep-help-notes">
+          <li v-for="note in activeView.helpNotes" :key="note.zh">{{ bi(note.zh, note.en) }}</li>
+        </ul>
+        <div v-if="activeView.helpCodes && helpOpened" class="stock-prep__help-codes">
+          <StockPreparationCodeHelpPanel ref="codeHelp" />
+        </div>
         <div v-if="!activeView.noEndpointBadge" class="stock-prep__panel-endpoint" data-testid="stock-prep-panel-endpoint">
           <p>{{ effectLabel(activeView) }}</p>
           <StockPrepTechnicalDetails testid="stock-prep-panel-endpoint-tech">
@@ -226,17 +232,13 @@
            the wizard needs seven derived deployment facts and two run entry points that
            StockPreparationInstallView already owns, and lifting them up here would have been a second
            implementation of the install surface living in the shell. -->
+      <!-- ONE BRANCH for both pages, so moving between them keeps a check's or an install's result. -->
       <StockPreparationInstallView
-        v-else-if="effectiveKey === 'getting-started'"
+        v-else-if="effectiveKey === 'getting-started' || effectiveKey === 'install'"
         :scope="scope"
-        mode="wizard"
+        :mode="effectiveKey === 'install' ? 'review' : 'wizard'"
         @navigate-stage="handleNavigateStage"
-      />
-      <StockPreparationInstallView
-        v-else-if="effectiveKey === 'install'"
-        :scope="scope"
-        mode="review"
-        @navigate-stage="handleNavigateStage"
+        @open-code-help="openCodeHelp"
       />
       <!-- 记录与排查 (P1-4/P1-5) — the ops panel. It shipped mounted-but-unreachable while the rail
            it belongs on was still being built; this is the wave that puts it on a rail item. Its
@@ -286,20 +288,11 @@
         :project-id="selectedProjectId"
         :scope="scope"
       />
-      <StockPreparationMappingConfirmView
-        v-else-if="effectiveKey === 'material-mapping'"
-        :project-id="selectedProjectId"
-        :scope="scope"
-      />
-      <StockPreparationUnitConfirmView
-        v-else-if="effectiveKey === 'unit-conversion'"
-        :project-id="selectedProjectId"
-        :scope="scope"
-      />
       <!-- 旧「备料行」(prep-line) 与 旧「异常队列」(exception-queue) 已下线 (owner 2026-10-27:「不用就去掉」).
            UI entry only: the two view components, their services and specs stay on disk unwired, and the
            backend routes (/prep-lines, /generation/run, /exceptions*) and their tables are untouched, so
-           reverting this change restores both tabs. A stale `?tab=` for either key folds to the landing. -->
+           reverting this change restores both tabs. A stale `?tab=` for either key folds to the landing.
+           「物料映射确认」(material-mapping) 与「单位换算确认」(unit-conversion) 于 2026-12-24 同样只下线入口. -->
       <p v-else class="stock-prep__panel-pending" data-testid="stock-prep-panel-pending">
         {{ bi('该视图将在后续 wave 落地,当前为容器占位。', 'This view lands in a later wave; this is a container placeholder for now.') }}
       </p>
@@ -338,7 +331,7 @@
 // Boundary (mutation-tested gates): READONLY-FIRST — this shell has no write path, calls no service,
 // and only renders values-free copy. NAMING — the snapshot surface uses 快照批次 / "snapshot batch"
 // to avoid colliding with PLM view-state "snapshot" and k3WiseSetup "mapping" vocabularies.
-import { computed, inject, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { matchedRouteKey, onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter, type LocationQueryRaw } from 'vue-router'
 import { useLocale } from '../../../composables/useLocale'
 import { AppRouteNames } from '../../../router/types'
@@ -346,8 +339,6 @@ import { getDefaultIntegrationScope } from '../../../services/integration/workbe
 import PageShell from '../../layout/PageShell.vue'
 import StockPreparationProjectWorkspaceView from './StockPreparationProjectWorkspaceView.vue'
 import StockPreparationSnapshotDiffView from './StockPreparationSnapshotDiffView.vue'
-import StockPreparationMappingConfirmView from './StockPreparationMappingConfirmView.vue'
-import StockPreparationUnitConfirmView from './StockPreparationUnitConfirmView.vue'
 import StockPreparationConfirmationQueueView from './StockPreparationConfirmationQueueView.vue'
 import StockPreparationOccurrenceReview from './StockPreparationOccurrenceReview.vue'
 import StockPreparationProjectBoardView from './StockPreparationProjectBoardView.vue'
@@ -404,13 +395,37 @@ const materialRules = ref<InstanceType<typeof StockPreparationMaterialRulesView>
 const helpButton = ref<HTMLButtonElement | null>(null)
 const helpDialog = ref<HTMLDialogElement | null>(null)
 const helpClose = ref<HTMLButtonElement | null>(null)
+/** The long error-code table joins the drawer the first time it opens, and stays. */
+const helpOpened = ref(false)
 
 function openHelp(): void {
   const dialog = helpDialog.value
   if (!dialog || dialog.open) return
+  helpOpened.value = true
   dialog.showModal()
   dialog.scrollTop = 0
   helpClose.value?.focus({ preventScroll: true })
+}
+
+const codeHelp = ref<InstanceType<typeof StockPreparationCodeHelpPanel> | null>(null)
+let helpOpener: HTMLElement | null = null
+
+/** The drawer, opened at the error-code table. The page underneath stays mounted, with its results. */
+async function openCodeHelp(): Promise<void> {
+  helpOpener = document.activeElement instanceof HTMLButtonElement ? document.activeElement : null
+  openHelp()
+  await nextTick()
+  const table = codeHelp.value?.$el as HTMLDetailsElement | undefined
+  if (!table) return
+  table.open = true
+  table.parentElement?.scrollIntoView?.({ block: 'start' })
+  table.querySelector('input')?.focus({ preventScroll: true })
+}
+
+function onHelpClosed(): void {
+  const opener = helpOpener?.isConnected ? helpOpener : helpButton.value
+  helpOpener = null
+  opener?.focus({ preventScroll: true })
 }
 
 function closeHelp(): void {
@@ -432,7 +447,8 @@ function bi(zh: string, en: string): string {
 type StockPreparationViewKey =
   // P1-1's four new keys. P1-1 REMOVED NO OLD KEY — `project-board`, `install` and the legacy keys
   // all kept resolving. The owner's 2026-10-27 ruling (「不用就去掉」) later retired three legacy keys,
-  // `dashboard`, `prep-line` and `exception-queue`; a stale `?tab=` naming any of them folds to the landing.
+  // `dashboard`, `prep-line` and `exception-queue`, and 2026-12-24 `material-mapping` and `unit-conversion`;
+  // a stale `?tab=` naming any of them folds to the landing.
   | 'home'
   | 'getting-started'
   | 'ops'
@@ -447,8 +463,6 @@ type StockPreparationViewKey =
   | 'install'
   | 'project-workspace'
   | 'bom-snapshot-diff'
-  | 'material-mapping'
-  | 'unit-conversion'
 
 interface StockPreparationViewTab {
   key: StockPreparationViewKey
@@ -458,6 +472,12 @@ interface StockPreparationViewTab {
   enDesc: string
   /** The readonly (GET) summary endpoint the view reads. Values-free path only. */
   endpoint: string
+  /** The panel writes its own title, so the shell adds no second one; the description stays in help. */
+  ownHeading?: boolean
+  /** Longer explanations for this page, shown in the help drawer. */
+  helpNotes?: ReadonlyArray<{ zh: string; en: string }>
+  /** The help drawer also carries the error-code table while this page is open. */
+  helpCodes?: boolean
   /**
    * True for the views whose actions issue MULTITABLE-INTERNAL writes: the two confirmation views
    * (W3b human confirms), the prep-line view (W4a generation run), and the exception queue (W4a
@@ -564,8 +584,8 @@ const views: StockPreparationViewTab[] = [
   },
   // 物料变更确认 — 备料分批拉取第一期 step 4 PR-7 (design §13; R-62 ①). The puller's page for a GOVERNED project's
   // holds: a whole pull is suspended until a 拉取人员 has looked at each held item (old vs new, the demand evidence)
-  // and confirmed the relationship, kept it for now, or ended it. PULL tier only; a distinct label so a platform
-  // admin never sees two 「异常队列」 (the legacy one stays in 深度工具). Never `legacyMvp` (F-06 counts 4).
+  // and confirmed the relationship, kept it for now, or ended it. PULL tier only.
+  // Never `legacyMvp` (F-06 counts 2).
   // PR-9 (R-77 ①): the change plan (变更计划) and the review (变更复核) are sections of this page, not a new rail item.
   {
     key: 'refresh-queue',
@@ -602,6 +622,26 @@ const views: StockPreparationViewTab[] = [
     enDesc: 'Setting up for the first time: seven steps, in order, and the floor can start using it. Every step opens — this is a map, not a turnstile.',
     endpoint: '/api/platform/apps/stock-preparation',
     provisioning: true,
+    ownHeading: true,
+    helpCodes: true,
+    helpNotes: [
+      {
+        zh: '第①步是两件事，分成 ①a、①b：先在数据工厂连接客户的数据库，再让备料能用这条连接。',
+        en: 'The first step is two separate acts, so it is split into 1a and 1b: connect the customer database in Data Factory, then let stock prep use that connection.',
+      },
+      {
+        zh: '第③步只是选「读哪里」：选一个已经登记好的只读数据库连接，不会改动那个库里的任何东西。',
+        en: 'Step ③ only chooses where to read: pick a read-only database connection that is already registered. Nothing in that database is ever changed.',
+      },
+      {
+        zh: '第⑤步：装好之后，系统不会自动给任何人权限。要让一线能打开这个页面，得先把权限挂到一个角色上，再把人放进那个角色。',
+        en: 'Step ⑤: once installed, nobody gets any permission automatically. For the floor to open this page, the permissions have to be attached to a role, and people placed in that role.',
+      },
+      {
+        zh: '第⑥步是浏览器里的一次试算。正式验收由随版本发布的脚本判定，不在页面上点按钮完成。',
+        en: 'Step ⑥ is a trial run in the browser. Formal acceptance is judged by the script that ships with the release, not by a button on the page.',
+      },
+    ],
   },
   {
     // THE LABEL IS NOW 「数据来源与体检」, matching 设计稿 §2.2 exactly. It shipped as 「安装 / 体检」
@@ -620,6 +660,30 @@ const views: StockPreparationViewTab[] = [
     enDesc: 'Lays out what this deployment installs for you to confirm, then checks what is missing, creates what needs creating, and checks again. A skipped step is work still waiting for a person, not a failed install.',
     endpoint: '/api/platform/apps/stock-preparation',
     provisioning: true,
+    ownHeading: true,
+    helpCodes: true,
+    helpNotes: [
+      {
+        zh: '安装分三步：先看一遍这套部署还缺什么，再把该建的表建起来，最后回头再看一次，确认建好了。',
+        en: 'Installing takes three steps: check what this deployment is missing, create what needs creating, then check again to confirm it worked.',
+      },
+      {
+        zh: '「会装哪些东西」全是确认题，没有填空题：列的都是默认值，装之前看一眼对不对就行。',
+        en: '“What gets installed” is something to confirm, not to fill in: those are the defaults, to look over once before installing.',
+      },
+      {
+        zh: '表名和字段名是给人看的，装好之后管理员可以在多维表里改成贵司习惯的叫法。系统内部不靠名字找东西，改名不会影响任何功能，所以这一页不提供改名入口。',
+        en: 'Table and field names are for people to read: once installed, an admin renames them in the multitable to whatever your team calls things. Nothing in the system finds anything by its display name, so renaming breaks nothing — which is why this page offers no rename control.',
+      },
+      {
+        zh: '「数据来源」只是选「读哪里」：选一个已经登记好的只读数据库连接，不会改动那个库里的任何东西。',
+        en: '“Data source” only chooses where to read: pick a read-only database connection that is already registered. Nothing in that database is ever changed.',
+      },
+      {
+        zh: '装完之后、或者以后要重新体检、重装时，都回到这一页。',
+        en: 'Come back to this page right after installing, or later to run another health check or reinstall.',
+      },
+    ],
   },
   // 记录与排查 (设计稿 线框 E / §6.2 P1-4+P1-5). Six honest health cells plus the project-scoped
   // audit lookup. `noEndpointBadge` for the same reason the dashboard carries it: the panel
@@ -668,30 +732,12 @@ const views: StockPreparationViewTab[] = [
     enDesc: 'Compare a BOM snapshot with the previous version. A successful pull may leave the archive unchanged.',
     endpoint: '/api/integration/stock-preparation/snapshot-batches',
   },
-  {
-    key: 'material-mapping',
-    legacyMvp: true,
-    zh: '物料映射确认',
-    en: 'Material Mapping Confirm',
-    zhDesc: '把 PLM 的图号对到 ERP 里的物料。对不上、或者对上了好几个的,都交给您来定 —— 系统绝不会自己去 ERP 建物料。',
-    enDesc: 'Match a PLM drawing to a material in ERP. Anything that does not match, or matches several, comes to you to decide — the system never creates a material in ERP by itself.',
-    endpoint: '/api/integration/stock-preparation/material-mappings/summary',
-    confirmWrites: true,
-  },
-  {
-    key: 'unit-conversion',
-    legacyMvp: true,
-    zh: '单位换算确认',
-    en: 'Unit Conversion Confirm',
-    zhDesc: '把图纸上的设计单位换算成实际领用的单位。没有唯一一条规则可用时,这一行会进待处理清单 —— 系统不会替您猜。',
-    enDesc: 'Convert the unit on the drawing into the unit things are actually issued in. Where no single rule applies, the row goes to the problem list rather than being guessed at.',
-    endpoint: '/api/integration/stock-preparation/unit-conversions/summary',
-    confirmWrites: true,
-  },
   // 旧「备料行」(prep-line) and 旧「异常队列」(exception-queue) were retired here (owner 2026-10-27:
   // 「不用就去掉」). Nothing live fed them: the exception sheet's only writer is the generation run, which
   // only the 备料行 tab triggered, and its rows were cleared only from the 异常队列 tab. Backend routes and
   // tables stay; revert this change to bring both tabs back.
+  // 「物料映射确认」(material-mapping) and 「单位换算确认」(unit-conversion) followed on 2026-12-24: that
+  // generation run is the only reader of what they confirm.
   // 【帮助】— 怎么用这个页面 + 错误码对照. LAST in this array on purpose: `landingKey` falls back to
   // `visible[0]` only when no landing candidate is visible at all, and a help page is the one view
   // nobody should ever be dropped onto by default.
@@ -1003,7 +1049,7 @@ const activeView = computed(() => {
 const effectiveKey = computed<StockPreparationViewKey | null>(() => activeView.value?.key ?? null)
 const operatorPanel = computed(() => effectiveKey.value === 'home' || effectiveKey.value === 'project-board'
   || effectiveKey.value === 'material-rules' || effectiveKey.value === 'confirmation-queue'
-  || effectiveKey.value === 'refresh-queue')
+  || effectiveKey.value === 'refresh-queue' || Boolean(activeView.value?.ownHeading))
 
 // Shared project context (view 1 → view 2). The shell is the single owner of the selected
 // projectId: view 1 emits it (row action), view 2 receives it as a prop, and the `?projectId=`
@@ -1840,9 +1886,22 @@ function effectLabel(view: StockPreparationViewTab): string {
   gap: var(--ms-space-4);
 }
 
+.stock-prep__help-notes {
+  display: grid;
+  gap: var(--ms-space-2);
+  margin: var(--ms-space-3) 0;
+  padding-left: 1.2em;
+  line-height: 1.65;
+}
+
 .stock-prep__help-codes {
   padding-top: var(--ms-space-2);
   border-top: 1px solid var(--ms-border-light);
+}
+
+.stock-prep__drawer .stock-prep__help-codes {
+  margin: var(--ms-space-4) 0;
+  scroll-margin-top: 60px;
 }
 
 .stock-prep__panel:not(.stock-prep__panel--operator) {
