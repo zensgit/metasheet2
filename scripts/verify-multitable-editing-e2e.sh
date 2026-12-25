@@ -97,6 +97,13 @@ if ! ready "$API_BASE_URL/health"; then
   ) > "$out/backend.log" 2>&1 &
   backend_pid=$!
   wait_for "$API_BASE_URL/health" "$backend_pid" Backend
+# One case registers a second user. An empty request creates nothing, and the
+# documentation address keeps it out of this machine's own registration limit.
+elif curl -q -s --max-time 5 -H 'Content-Type: application/json' -H 'X-Forwarded-For: 192.0.2.1' -d '{}' \
+  "$API_BASE_URL/api/auth/register" | grep SELF_REGISTRATION_DISABLED > /dev/null; then
+  echo 'The running backend refuses self-registration, which these tests need.' >&2
+  echo 'Restart it with AUTH_SELF_REGISTRATION_ENABLED=true, or stop it and this script starts its own.' >&2
+  exit 2
 fi
 echo 'Backend ready' | tee "$out/evidence/backend.log"
 if ! ready "$FE_BASE_URL"; then

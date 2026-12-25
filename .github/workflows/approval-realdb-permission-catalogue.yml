@@ -106,7 +106,6 @@ jobs:
       # (todo-center-real-browser-acceptance-20260920.md §0 table). This count grows whenever a
       # case is added to the suite — re-count rather than assume this number stays 19.
       AUTH_REGISTER_MAX_PER_IP: '50'
-      AUTH_SELF_REGISTRATION_ENABLED: 'true'
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
