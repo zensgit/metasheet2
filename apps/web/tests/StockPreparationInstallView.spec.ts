@@ -1174,6 +1174,50 @@ describe('BOM备料 install page (§14 defaults for confirmation)', () => {
       expect(root.querySelector('[data-testid="stock-prep-install-error"]')).toBeNull()
     })
 
+    it('an automatic retry takes down its own old banner, or updates the code in it', async () => {
+      const root = await open('review')
+      const banner = () => root.querySelector('[data-testid="stock-prep-install-error"]')?.textContent ?? null
+      await reads[0].answer({}, 500)
+      expect(banner()).toContain('HTTP 500')
+      await show({ mode: 'wizard' })
+      await reads[1].answer({}, 503)
+      expect(banner()).toContain('HTTP 503')
+      await show({ mode: 'review' })
+      await reads[2].answer()
+      expect(strip(root).preflight.text).toBe('都齐了')
+      expect(banner()).toBeNull()
+    })
+
+    it('a scope change keeps the banner of another failed read, even when the check failed with the same code', async () => {
+      const root = await open('review', { manifestStatus: 500 })
+      await reads[0].answer({}, 500)
+      await show({ scope: { tenantId: 'tenant-b', workspaceId: 'workspace-default' } })
+      await reads[1].answer()
+      expect(strip(root).preflight.text).toBe('都齐了')
+      expect(text(root, '[data-testid="stock-prep-install-error"]')).toContain('HTTP 500')
+    })
+
+    it('a check that fails after an earlier success is no current answer: a press says 正在检查…, and opening a page retries', async () => {
+      const root = await open('review')
+      await reads[0].answer()
+      button(root).click()
+      await flush()
+      expect(strip(root).preflight.text, 'a current result stays up meanwhile').toBe('都齐了')
+      await reads[1].answer({}, 500)
+      expect(strip(root).preflight.text).toBe('没读到')
+      button(root).click()
+      await flush()
+      expect(strip(root).preflight.text).toBe('正在检查…')
+      await reads[2].answer({}, 500)
+
+      await show({ mode: 'wizard' })
+      expect(reads).toHaveLength(4)
+      await reads[3].answer()
+      await show({ mode: 'review' })
+      expect(strip(root).preflight.text).toBe('都齐了')
+      expect(reads).toHaveLength(4)
+    })
+
     it('a failed check does not replace the banner of another failed read', async () => {
       const root = await open('review', { manifestStatus: 503 })
       await reads[0].answer({}, 500)
@@ -1218,6 +1262,40 @@ describe('BOM备料 install page (§14 defaults for confirmation)', () => {
       for (let index = 1; index < reads.length; index += 1) await reads[index].answer()
       expect(strip(root).preflight.text).toBe('都齐了')
       expect(button(root).disabled).toBe(false)
+    })
+
+    it('开始使用 says 正在安装… while an install run is writing, and 正在检查… only for the check that closes it', async () => {
+      const root = await open('wizard')
+      const step = root.querySelector('[data-testid="stock-prep-getting-started-step"][data-step="install-tables"]') as HTMLElement
+      ;(root.querySelector('[data-testid="stock-prep-getting-started-run-install"]') as HTMLButtonElement).click()
+      await flush()
+      expect(step.dataset.badge).toBe('installing')
+      expect(step.textContent).toContain('正在安装…')
+      expect(step.textContent).not.toContain('正在检查')
+      expect(reads).toHaveLength(2)
+      // Hold the first write open: this is the moment the page used to call a check.
+      const others = h.apiFetch.getMockImplementation()!
+      let release = () => {}
+      const held = new Promise<void>((resolve) => { release = resolve })
+      h.apiFetch.mockImplementation(async (input: string, init?: RequestInit) => {
+        if ((init?.method ?? 'GET') !== 'GET') await held
+        return others(input, init)
+      })
+      await reads[1].answer(MISSING())
+      expect(h.apiFetch.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(true)
+      expect(step.dataset.badge).toBe('installing')
+      expect(step.textContent).not.toContain('正在检查')
+      release()
+      await flush(16)
+      // The run's own re-check is still part of the run; the one after it is a plain check.
+      expect(reads).toHaveLength(3)
+      expect(step.dataset.badge).toBe('installing')
+      await reads[2].answer()
+      await flush(16)
+      expect(reads).toHaveLength(4)
+      expect(step.dataset.badge).toBe('checking')
+      await reads[3].answer()
+      expect(step.dataset.badge).toBe('done')
     })
 
     it('a scope change drops the old answer and checks the new scope once', async () => {
@@ -1323,6 +1401,7 @@ describe('BOM备料 install page (§14 defaults for confirmation)', () => {
     await press(root, 'stock-prep-source-preflight-run')
     expect(strip(root).preflight).toEqual({ text: '都齐了', tone: 'ok' })
     expect(strip(root).source.tone).toBe('ok')
+    expect(strip(root).source.text).toContain('合成只读源')
 
     app!.unmount()
     installRoutes({

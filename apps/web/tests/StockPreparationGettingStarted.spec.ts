@@ -747,6 +747,23 @@ describe('BOM备料 接入向导「开始使用」(P0-4)', () => {
     expect(checkLabel(await mount({ preflight: preflight({ blockers: [httpBlocker()] }) }))).toBe('重新检查')
   })
 
+  it('④ says 正在安装 while a run writes, whatever the last check said, and holds 「下一步」', async () => {
+    for (const known of [
+      { preflightChecking: true },
+      { preflight: preflight({ blockers: [httpBlocker()] }) },
+      { preflight: preflight() },
+    ] as Props[]) {
+      const root = await mount({ ...known, installing: true, busy: true, canRunInstall: true, binding: binding() })
+      expect(badgeOf(root, 'install-tables')).toBe('installing')
+      const step = root.querySelector('[data-testid="stock-prep-getting-started-step"][data-step="install-tables"]')!
+      expect(step.textContent).toContain('正在安装…')
+      for (const stale of ['正在检查', '还差', '都齐了']) expect(step.textContent).not.toContain(stale)
+      expect(root.querySelector('[data-testid="stock-prep-getting-started-next"]')?.getAttribute('data-step')).not.toBe('install-tables')
+      app!.unmount()
+      app = null
+    }
+  })
+
   it('「只检查」 is never gated on canRunInstall — a workbench admin (read tier) can still press it', async () => {
     const root = await mount({ canRunInstall: false })
     const checkButton = root.querySelector('[data-testid="stock-prep-getting-started-check-preflight"]') as HTMLButtonElement

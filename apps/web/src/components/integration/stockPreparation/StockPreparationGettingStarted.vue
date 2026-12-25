@@ -127,7 +127,10 @@
                     <slot v-else-if="key === 'source-bind'" name="source" />
 
                     <template v-else-if="key === 'install-tables'">
-                      <ul v-if="props.preflight && !props.preflight.ready" class="stock-prep-gs__blockers">
+                      <p v-if="props.installing" data-testid="stock-prep-getting-started-installing">
+                        {{ bi('正在安装：正在建表、装列，请稍等。', 'Installing: creating the tables and columns, please wait.') }}
+                      </p>
+                      <ul v-else-if="props.preflight && !props.preflight.ready" class="stock-prep-gs__blockers">
                         <li
                           v-for="blocker in preflightBlockers"
                           :key="blocker.code"
@@ -478,8 +481,10 @@ const props = defineProps<{
   preflight: StockPreparationPreflight | null
   /** The DEPLOYMENT-PREFLIGHT read's own status slot — not the page-wide error banner's. */
   preflightErrorStatus: number | null
-  /** The deployment check is out and there is no earlier result to show meanwhile. */
+  /** The deployment check is out and there is no current result to show meanwhile. */
   preflightChecking?: boolean
+  /** An install run is creating the tables. It writes, so it is never described as a check. */
+  installing?: boolean
   sourcePreflight: StockPrepSourcePreflight | null
   sourcePreflightErrorStatus: number | null
   /** The source-binding panel's server answer, `null` when this page has none (→「? 看不到」). */
@@ -779,6 +784,7 @@ const derivationInput = computed(() => ({
   preflight: props.preflight,
   preflightErrorStatus: props.preflightErrorStatus,
   preflightChecking: props.preflightChecking,
+  installing: props.installing,
   sourcePreflight: props.sourcePreflight,
   sourcePreflightErrorStatus: props.sourcePreflightErrorStatus,
   binding: props.binding,
@@ -840,7 +846,7 @@ function foldable(key: StockPrepGettingStartedStepKey): boolean {
 function settled(key: StockPrepGettingStartedStepKey): boolean {
   if (key === 'source-register') return dataSourceRegistry.value !== null
   if (key === 'source-connect' || key === 'source-bind') return !props.sourcePending
-  if (key === 'install-tables') return !props.preflightChecking
+  if (key === 'install-tables') return !props.preflightChecking && !props.installing
   if (key === 'grant-access') return accessReadiness.value !== null
   return true
 }

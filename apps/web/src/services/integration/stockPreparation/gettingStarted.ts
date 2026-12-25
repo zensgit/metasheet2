@@ -66,7 +66,7 @@ export const STOCK_PREP_GETTING_STARTED_STEP_LABEL: Record<StockPrepGettingStart
 })
 
 // ---------------------------------------------------------------------------
-// The badge vocabulary — seven states, one pure function, no per-step reinvention.
+// The badge vocabulary — eight states, one pure function, no per-step reinvention.
 // ---------------------------------------------------------------------------
 
 export type StockPrepGettingStartedBadgeKey =
@@ -74,6 +74,7 @@ export type StockPrepGettingStartedBadgeKey =
   | 'pending_items'
   | 'not_checked'
   | 'checking'
+  | 'installing'
   | 'held'
   | 'unknown'
   | 'blocked'
@@ -106,6 +107,8 @@ export const STOCK_PREP_GETTING_STARTED_BADGE: Record<StockPrepGettingStartedBad
   not_checked: Object.freeze({ zh: '未检查', en: 'Not checked', tone: 'info', glyph: 'ⓘ' }),
   // The check is running now. Not a verdict, so it is as neutral as the two around it.
   checking: Object.freeze({ zh: '正在检查…', en: 'Checking…', tone: 'muted', glyph: '⋯' }),
+  // An install run is creating the tables: a write, so never worded as a check.
+  installing: Object.freeze({ zh: '正在安装…', en: 'Installing…', tone: 'muted', glyph: '⋯' }),
   held: Object.freeze({ zh: '需要别人做', en: 'Needs someone else', tone: 'warning', glyph: '⚑' }),
   unknown: Object.freeze({ zh: '? 看不到', en: '? Cannot tell', tone: 'muted', glyph: '?' }),
   blocked: Object.freeze({ zh: '卡住了', en: 'Blocked', tone: 'danger', glyph: '✖' }),
@@ -206,8 +209,10 @@ export interface StockPrepGettingStartedInput {
    * `unknown` (G4「看不到」≠「没完成」); only 403 used to qualify, which painted a 500 red.
    */
   preflightErrorStatus: number | null
-  /** The deployment check is running and nothing is known from an earlier one. */
+  /** The deployment check is running and there is no current result. */
   preflightChecking?: boolean
+  /** An install run is in progress; it outranks whatever the last check said. */
+  installing?: boolean
   sourcePreflight: StockPrepSourcePreflight | null
   /** Non-null on a source-preflight read failure — same rule as above: any status means `unknown`. */
   sourcePreflightErrorStatus: number | null
@@ -248,6 +253,7 @@ export function stockPrepGettingStartedSteps(input: StockPrepGettingStartedInput
     preflight,
     preflightErrorStatus,
     preflightChecking,
+    installing,
     sourcePreflight,
     sourcePreflightErrorStatus,
     binding,
@@ -304,17 +310,19 @@ export function stockPrepGettingStartedSteps(input: StockPrepGettingStartedInput
   const installUnknown = preflightErrorStatus !== null
   const installNotRun = preflight === null && preflightErrorStatus === null
   const blockers = Array.isArray(preflight?.blockers) ? (preflight!.blockers as StockPreparationPreflightBlocker[]) : []
-  const installTables: StockPrepGettingStartedBadgeKey = preflightChecking
-    ? 'checking'
-    : installUnknown
-      ? 'unknown'
-      : installNotRun
-        ? 'not_checked'
-        : preflight && preflight.ready === true
-          ? 'done'
-          : (blockers.length > 0 && blockers.every((blocker) => !stockPrepBlockerNeedsDeploymentData(blocker))
-            ? 'pending_items'
-            : 'blocked')
+  const installTables: StockPrepGettingStartedBadgeKey = installing
+    ? 'installing'
+    : preflightChecking
+      ? 'checking'
+      : installUnknown
+        ? 'unknown'
+        : installNotRun
+          ? 'not_checked'
+          : preflight && preflight.ready === true
+            ? 'done'
+            : (blockers.length > 0 && blockers.every((blocker) => !stockPrepBlockerNeedsDeploymentData(blocker))
+              ? 'pending_items'
+              : 'blocked')
 
   // ⑤ — the platform role catalog's answer, projected. Nothing here re-decides anything: the service
   // already applied the gate's ladder and already collapsed every unanswerable read into `unknown`.
@@ -423,7 +431,7 @@ export function stockPrepGettingStartedEvidence(
     if (input.roleReadiness === 'no_role') return { zh: '还没有这样的角色', en: 'No such role yet' }
     return null
   }
-  if (key === 'install-tables' && input.preflightErrorStatus === null && input.preflight) {
+  if (key === 'install-tables' && !input.installing && input.preflightErrorStatus === null && input.preflight) {
     const count = Array.isArray(input.preflight.blockers) ? input.preflight.blockers.length : 0
     return count > 0
       ? { zh: `还差 ${count} 件事`, en: `${count} thing(s) left` }

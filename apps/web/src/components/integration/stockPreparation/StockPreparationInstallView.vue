@@ -21,6 +21,7 @@
       :preflight="preflight"
       :preflight-error-status="preflightErrorStatus"
       :preflight-checking="preflightPending"
+      :installing="installing"
       :source-preflight="sourcePreflight"
       :source-preflight-error-status="sourcePreflightErrorStatus"
       :binding="sourceBinding"
@@ -1243,8 +1244,12 @@ async function loadSourcePreflight(declaredBridge?: StockPrepDeclarableBridge): 
   }
 }
 
+/** The banner is up because of the deployment check, so a newer check may take it down again. */
+let bannerFromPreflight = false
+
 /** Only an HTTP status reaches state — a server message could carry a value. */
-function recordError(error: unknown): void {
+function recordError(error: unknown, fromPreflight = false): void {
+  bannerFromPreflight = fromPreflight
   errorStatus.value = error instanceof StockPreparationInstallReadError ? error.status : 0
 }
 
@@ -1261,19 +1266,21 @@ const preflightErrorStatus = ref<number | null>(null)
 
 /** A deployment check is out: the automatic one, a pressed one, or the ones an install run makes. */
 const preflightChecking = ref(false)
-/** ...and there is no earlier result to show meanwhile. A known result stays up until it is replaced. */
-const preflightPending = computed(() => preflightChecking.value && preflight.value === null)
+/** The last check answered. A failed one leaves an older result behind, but that is no longer current. */
+const preflightCurrent = computed(() => preflight.value !== null && preflightErrorStatus.value === null)
+/** ...and there is no current result to show meanwhile. A current one stays up until it is replaced. */
+const preflightPending = computed(() => preflightChecking.value && !preflightCurrent.value)
 const preflightAnswered = computed(() => preflight.value !== null || preflightErrorStatus.value !== null)
 /** Every check, install run, scope change, account change and unmount takes a number; only the latest may write. */
 let preflightTurn = 0
 
-async function run(task: () => Promise<void>): Promise<void> {
+async function run(task: () => Promise<void>, isPreflight = false): Promise<void> {
   busy.value = true
   errorStatus.value = null
   try {
     await task()
   } catch (error) {
-    recordError(error)
+    recordError(error, isPreflight)
   } finally {
     busy.value = false
   }
@@ -1294,12 +1301,18 @@ function accountKey(): string | null {
   }
 }
 
+/** Takes down the check's own banner only: a manifest or install failure keeps its banner. */
+function clearPreflightBanner(): void {
+  if (bannerFromPreflight) errorStatus.value = null
+}
+
 async function readPreflight(): Promise<void> {
   const turn = ++preflightTurn
   const account = accountKey()
   // Another tab can swap the account without notifying this one, so the answer re-checks it.
   const superseded = () => turn !== preflightTurn || account !== accountKey()
   preflightChecking.value = true
+  clearPreflightBanner()
   try {
     const answer = await readStockPreparationPreflight(props.scope)
     if (superseded()) return
@@ -1319,7 +1332,7 @@ async function readPreflight(): Promise<void> {
 }
 
 async function loadPreflight(): Promise<void> {
-  await run(readPreflight)
+  await run(readPreflight, true)
 }
 
 /**
@@ -1327,16 +1340,16 @@ async function loadPreflight(): Promise<void> {
  * nothing and never contacts the customer's database. The SOURCE check does contact it, so that one
  * must never be called from here (D6).
  *
- * It does not take `busy`, so every button stays usable, and a press simply supersedes it. A result
- * already on the page is not read again; a failed read is tried again only when a page is opened.
+ * It does not take `busy`, so every button stays usable, and a press simply supersedes it. A current
+ * result is not read again; a failed read is tried again only when a page is opened.
  */
 async function autoCheckPreflight(): Promise<void> {
-  if (preflight.value !== null || preflightChecking.value) return
+  if (preflightCurrent.value || preflightChecking.value) return
   if (!satisfiesStockPrepAccess(auth.getAccessSnapshot(), STOCK_PREP_READ)) return
   try {
     await readPreflight()
   } catch (error) {
-    if (errorStatus.value === null) recordError(error)
+    if (errorStatus.value === null) recordError(error, true)
   }
 }
 
@@ -1345,7 +1358,7 @@ function forgetPreflight(): void {
   preflightTurn += 1
   preflightChecking.value = false
   preflight.value = null
-  if (errorStatus.value === preflightErrorStatus.value) errorStatus.value = null
+  clearPreflightBanner()
   preflightErrorStatus.value = null
 }
 
