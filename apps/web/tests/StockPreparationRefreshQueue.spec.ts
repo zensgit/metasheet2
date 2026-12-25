@@ -205,6 +205,8 @@ interface ServerState {
   evidence?: (holdId: string) => Response | Promise<Response>
   confirmation?: () => Response | Promise<Response>
   requests: Array<{ url: string; method: string; body: Record<string, unknown> | null }>
+  /** The id the next page of holds starts at; none by default. */
+  nextPage?: string
   /** PR-7b (N4): the id the relationship detail route answers (default: the id asked for). */
   detailId?: string
 }
@@ -272,7 +274,7 @@ function refreshRouter(state: ServerState) {
           refresh: { readable: state.readable, status: state.status, governed: state.governed, counts: { pendingConfirm: state.holds.length, confirmable: 2, openExecutions: 0, pendingReviews: 0, continuations: 1 }, pilot: state.governed === 'pilot' },
           holdSetFingerprint: '9'.repeat(64),
           decisionVersion: 3,
-          page: { holds, next: null, limit: 20, pairLimit: 200 },
+          page: { holds, next: state.nextPage ?? null, limit: 20, pairLimit: 200 },
           readReceipt: state.status === 'not_governed' ? null : receiptOf(state),
         },
       })
@@ -1114,7 +1116,7 @@ describe('「拉取待确认」 — StockPreparationRefreshQueueView (RQ)', () =
     expect(post.url).toMatch(/\/holds\/hold_syn_cand\/keep$/)
     expect(post.body).toEqual({ tenantId: SCOPE.tenantId, confirmProjectNo: PROJECT, holdFingerprint: 'a'.repeat(64) })
     expect(root.querySelector('[data-testid="stock-prep-refresh-notice"]')?.textContent?.trim())
-      .toBe('本项已列入暂缓清单，稍后可继续核对。其他符合条件的物料可在「变更计划」单独下发。')
+      .toBe('本项已列入暂缓清单，稍后可继续核对。「变更计划」里能打开「下发本行」的其他物料可单独下发。')
     const toggle = control(root, 'stock-prep-refresh-deferred-toggle')
     expect(toggle.getAttribute('aria-expanded')).toBe('false')
     expect(toggle.textContent).toContain('已加载 1 项')
@@ -1856,6 +1858,72 @@ const ALIGN_ACTORS: Array<{ name: string; roles: string[]; permissions: string[]
   { name: 'integration:admin without role', roles: [], permissions: ['integration:admin'] },
   { name: 'stock-prep:* wildcard', roles: [], permissions: ['stock-prep:*'] },
 ]
+
+describe('拉取待确认 says what it is for, what happens otherwise, and where the other queue is', () => {
+  beforeEach(setup)
+  afterEach(teardown)
+
+  const text = (root: HTMLElement, id: string): string =>
+    root.querySelector(`[data-testid="${id}"]`)?.textContent?.replace(/\s+/g, ' ').trim() ?? ''
+
+  it('opens with one title and the consequence, in both languages and in every state', async () => {
+    for (const [state, project] of [[serverState(), ''], [serverState({ status: 'complete', holds: [] }), PROJECT], [serverState(), PROJECT]] as const) {
+      const root = await mountView(state, project)
+      expect([...root.querySelectorAll('h2')].map(node => node.textContent)).toEqual(['拉取待确认'])
+      expect(text(root, 'stock-prep-refresh-lead')).toBe('开启了分批拉取的项目，物料和上次对不上时，整次拉取会停住，在这里处理。没处理完之前，拉取不会写入新数据。')
+      teardown(); setup()
+    }
+    h.locale = 'en-US'
+    const root = await mountView(serverState(), '')
+    expect(text(root, 'stock-prep-refresh-lead')).toContain('the pull writes nothing new')
+    expect(text(root, 'stock-prep-refresh-lead')).not.toMatch(/[\u4e00-\u9fff]/)
+  })
+
+  it('without a project, offers the project list and says how to see only the waiting ones', async () => {
+    const root = await mountView(serverState(), '')
+    expect(text(root, 'stock-prep-refresh-state')).toContain('只看拉取待确认')
+    await click(control(root, 'stock-prep-refresh-go-projects'))
+    expect(emitted).toEqual([{ event: 'navigate-stage', args: ['home'] }])
+  })
+
+  it('points to 确认队列, keeping the open project', async () => {
+    let root = await mountView(serverState())
+    emitted.length = 0
+    expect(text(root, 'stock-prep-refresh-other-page')).toContain('先处理完这一页。再同步后')
+    await click(control(root, 'stock-prep-refresh-go-confirmation'))
+    expect(emitted).toEqual([{ event: 'navigate-stage', args: ['confirmation-queue', PROJECT] }])
+    teardown(); setup()
+    root = await mountView(serverState(), '')
+    await click(control(root, 'stock-prep-refresh-go-confirmation'))
+    expect(emitted).toEqual([{ event: 'navigate-stage', args: ['confirmation-queue'] }])
+  })
+
+  it('counts what is waiting, and puts past records after the work', async () => {
+    let root = await mountView(serverState())
+    expect(text(root, 'stock-prep-refresh-count')).toBe('还有 2 项没解决')
+    const hold = root.querySelector('[data-testid="stock-prep-refresh-hold"]')!
+    const history = root.querySelector('[data-testid="stock-prep-execution-history-toggle"]')!
+    expect(hold.compareDocumentPosition(history) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    teardown(); setup()
+    root = await mountView(serverState({ status: 'complete', holds: [] }))
+    expect(root.querySelector('[data-testid="stock-prep-refresh-count"]')).toBeNull()
+  })
+
+  it('never states a total while another page of holds is unread', async () => {
+    const root = await mountView(serverState({ nextPage: 'hold_syn_rel' }))
+    expect(text(root, 'stock-prep-refresh-count')).toBe('已读出 2 项，还有更多')
+    expect(control(root, 'stock-prep-refresh-more')).toBeTruthy()
+  })
+
+  it('the longer notes stay on the page, closed', async () => {
+    const root = await mountView(serverState())
+    const notes = root.querySelector('[data-testid="stock-prep-refresh-notes"]') as HTMLDetailsElement
+    expect(notes.open).toBe(false)
+    expect(notes.textContent).toContain('确认后要重新试算并写入。变更写入后，再回来完成变更复核。')
+    expect(notes.textContent).toContain('「变更计划」里能打开「下发本行」的物料，可以单独下发')
+    expect(notes.textContent).toContain('不会写到 ERP/K3')
+  })
+})
 
 describe('RQ-ALIGN — the six refresh controls render for exactly the actors the manifest grants', () => {
   beforeEach(setup)
