@@ -80,7 +80,7 @@ jobs:
           node -e '
             const report = require("./packages/core-backend/artifacts/multi-org/missing-org.json")
             const { tables, inserts, attributed, unattributed, otherDatabases, overcounted, byOrigin, byTable } = report
-            const { lanes, sandboxed, problems } = report
+            const { lanes, notRun, problems } = report
             const rows = Object.entries(byTable).map(([table, t]) => {
               const by = {}
               for (const w of report.writers) if (w.table === table) by[w.origin] = (by[w.origin] || 0) + w.count
@@ -94,7 +94,8 @@ jobs:
               "|---|---|---|---|---|---|---|---|", ...rows,
               "", "| lane | files given | passed | failed | skipped | inserts |", "|---|---|---|---|---|---|",
               ...lanes.map(l => `| ${l.name} | ${l.given} | ${dash(l.passed)} | ${dash(l.failed)} | ${dash(l.skipped)} | ${l.counted ? dash(l.inserts) : "not counted"} |`),
-              "", `not run here (sandbox only): ${sandboxed.join(", ")}`,
+              "", "Not run here:",
+              ...[...new Set(notRun.map(n => n.why))].map(why => `- ${why}: ${notRun.filter(n => n.why === why).map(n => n.file.split("/").pop()).join(", ")}`),
               "", "Failing files:",
               ...lanes.flatMap(l => (l.failures || []).map(f => `- ${l.name} · ${f.file}: ${f.message}`)),
             ].join("\n"))

@@ -66,9 +66,10 @@ describe('MO-H0 multi-organization run', () => {
     expect(reportOfDatabase('run', { t: 1 }, lines).overcounted).toEqual(['t', 'u'])
   })
 
-  it('gives every integration file exactly one lane, or says it only runs in the sandbox', () => {
-    const { lanes, sandboxed } = partition(onDisk)
-    expect([...[...lanes.values()].flat(), ...sandboxed].sort()).toEqual([...onDisk].sort())
+  it('gives every integration file exactly one lane, or says why it is not run', () => {
+    const { lanes, notRun } = partition(onDisk)
+    expect([...[...lanes.values()].flat(), ...notRun.map(one => one.file)].sort()).toEqual([...onDisk].sort())
+    for (const one of notRun) expect(one.why.length, one.file).toBeGreaterThan(20)
     // A name in a list that is no file any more would leave the real file in the default lane.
     for (const list of [ADMIN_REVIEW, ATTENDANCE_TIMEZONE, FIXED_NAME, SANDBOXED]) {
       expect(list.files.filter(file => !onDisk.includes(file))).toEqual([])

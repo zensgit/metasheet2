@@ -66,6 +66,25 @@ const realDatabase = ({ url, directory }: LaneContext): Record<string, string> =
   AUTH_REGISTER_MAX_PER_IP: '50',
 })
 
+const authorizationFence = (file: string): boolean =>
+  /^tests\/integration\/(authorization-operation-[^/]+|authorization-exception-write|stock-preparation-guard-authorization)\.db\.test\.ts$/.test(file)
+
+/** Files this run does not execute, with what the report says about each group. */
+export const NOT_RUN: ReadonlyArray<{ why: string; takes: (file: string) => boolean }> = [
+  { why: 'run only inside the YiDa sandbox, on a database cluster it builds itself', takes: SANDBOXED },
+  {
+    // The fence attests the schema of the tables it locks, triggers included; the recorder adds triggers there.
+    why: 'ask for databases by exact name and act through the authorization schema fence, which refuses a database '
+      + 'carrying the recorder; permission-authorization-operation-realdb.yml runs them with one organization',
+    takes: authorizationFence,
+  },
+  { why: 'needs a Redis server; writes no database', takes: named('redis-runtime-stores.integration.test.ts') },
+  {
+    why: 'needs a dedicated server on its own port and user; no CI lane runs it',
+    takes: named('stock-preparation-selected-append-realdb.test.ts'),
+  },
+]
+
 export const LANES: readonly Lane[] = [
   {
     name: 'attendance-timezone', database: 'mo_multiorg_attendance_timezone', config: INTEGRATION_CONFIG,
@@ -88,14 +107,15 @@ export const LANES: readonly Lane[] = [
   { name: 'default', database: 'mo_multiorg_ci', config: INTEGRATION_CONFIG, env: realDatabase, counted: true, migrate: true },
 ]
 
-/** The files of each lane, and those no lane runs. Every file is in exactly one of them. */
-export function partition(files: readonly string[]): { lanes: Map<string, string[]>; sandboxed: string[] } {
+/** The files of each lane, and those this run does not execute. Every file is in exactly one of them. */
+export function partition(files: readonly string[]): { lanes: Map<string, string[]>; notRun: Array<{ file: string; why: string }> } {
   const lanes = new Map<string, string[]>(LANES.map(lane => [lane.name, []]))
-  const sandboxed: string[] = []
+  const notRun: Array<{ file: string; why: string }> = []
   for (const file of [...files].sort()) {
-    if (SANDBOXED(file)) { sandboxed.push(file); continue }
+    const left = NOT_RUN.find(group => group.takes(file))
+    if (left) { notRun.push({ file, why: left.why }); continue }
     const lane = LANES.find(one => one.takes?.(file)) ?? LANES.find(one => !one.takes)!
     lanes.get(lane.name)!.push(file)
   }
-  return { lanes, sandboxed }
+  return { lanes, notRun }
 }
