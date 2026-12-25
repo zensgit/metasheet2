@@ -238,6 +238,8 @@ const grantDbFiles = [
   'tests/integration/multi-org-latch-fallback.db.test.ts',
   // MO-S1 strict sessions (own scratch database).
   'tests/integration/strict-session.db.test.ts',
+  // MO-S1: the ways around the strict session gate (own scratch database).
+  'tests/integration/strict-session-bypasses.db.test.ts',
 ]
 
 function assertParallelWorkflow(doc) {
