@@ -3688,7 +3688,12 @@ async function testARenameThatDropsTheSpecificationSaysSo() {
     Object.assign(pull.records.rows[0].data, { componentSpec: 'M8', ext_nameAndSpec: 'Assembly M8' })
     const preview = await pull.dryRun()
     assert.equal(preview.evidence.plan.identityChanges.clearedSpecCount, clearedSpecCount)
-    assert.equal((await pull.apply(preview, { acceptIdentityUpdates: true })).status, 'succeeded')
+    for (const other of [undefined, 1, 2, '1'].filter((count) => count !== clearedSpecCount)) {
+      const shown = await pull.dryRun()
+      await assert.rejects(() => pull.apply(shown, { acceptIdentityUpdates: true, clearedSpecCount: other }), refusedWith('TABLE_ACTION_MANUAL_CONFIRM_REQUIRED'))
+    }
+    assert.equal(pull.writes().length, 0, 'a yes to another number of emptied specifications writes nothing')
+    assert.equal((await pull.apply(await pull.dryRun(), { acceptIdentityUpdates: true, clearedSpecCount })).status, 'succeeded')
     const [{ data }] = pull.records.rows
     assert.deepEqual([data.componentName, data.componentSpec], ['AssemblyNEW', spec])
   }

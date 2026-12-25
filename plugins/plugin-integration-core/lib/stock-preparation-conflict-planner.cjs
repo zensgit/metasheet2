@@ -1907,7 +1907,8 @@ function planOnce(input, continuationInput, changePlanAuthorization) {
         addDecision(decisions, counts, makeChangePlanUpdateDecision(existingRow.idempotencyKey, authorized, runId, plannedAt, humanFields, governed.authorization.changePlanId))
         continue
       }
-      const clearsSpecification = !governed && specificationLeftWithName(row, existingRow, input.specificationFromName)
+      const clearsSpecification = !governed && plmFields.includes('componentSpec')
+        && specificationLeftWithName(row, existingRow, input.specificationFromName)
       // The person who pulls said yes to these rows: the UPDATE an ordinary refresh of the row writes, also where
       // `refreshPlmSystemFields` is off. They were told the row gets the new PLM content; a new name next to the old
       // quantity would be a row that PLM never had. A governed project has its own review and never comes here.
@@ -2078,6 +2079,12 @@ function heldIdentityChangesOf(plan) {
   return { rowCount: rows.length, changedFieldCounts, ...(clearedSpecCount > 0 ? { clearedSpecCount } : {}), onlyHolds: rows.length === held.length }
 }
 
+// Is the request a yes to these held rows (heldIdentityChangesOf)? Only when nothing else is held, and only with the
+// number of specifications the person was told a yes empties: a plan that empties others than those is not what they saw.
+function saysYesToIdentityUpdates(input, held) {
+  return input.acceptIdentityUpdates === true && Boolean(held && held.onlyHolds) && (input.clearedSpecCount || 0) === (held.clearedSpecCount || 0)
+}
+
 function acceptedIdentityUpdateCount(plan) {
   if (!isPlainObject(plan) || !Array.isArray(plan.decisions)) return 0
   return plan.decisions.filter((decision) => decision.decision === DECISIONS.UPDATE
@@ -2157,6 +2164,7 @@ module.exports = {
   derivePackAwarePlmWritableFields,
   duplicateExpandedKeyDiagnosticsForRows,
   heldIdentityChangesOf,
+  saysYesToIdentityUpdates,
   planStockPreparationConflicts,
   summarizeConflictPlanForEvidence,
   __internals: {

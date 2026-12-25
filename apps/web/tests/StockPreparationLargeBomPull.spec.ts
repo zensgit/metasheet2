@@ -413,6 +413,13 @@ describe('大 BOM 后台通道 — parts renamed in PLM are written only on a ye
     expect(state.phase).toBe('done')
   })
 
+  it('the yes names how many specifications the question said it empties', async () => {
+    const api = planWith({ identityChanges: { ...CHANGES, clearedSpecCount: 1 } })
+    const confirmIdentityChanges = vi.fn(async (_planned: unknown, notes: object) => ({ confirmed: true, ...notes }) as never)
+    await runStockPreparationLargeBomPull(api, PROJECT_NO, { wait: instantWait(), confirmIdentityChanges })
+    expect(vi.mocked(api.startApply).mock.calls).toEqual([['large-bom-expansion-1', { acceptIdentityUpdates: true, clearedSpecCount: 1 }]])
+  })
+
   it('with 「几条都留着」 in the same plan: one question, both acknowledgements', async () => {
     const api = planWith({ duplicateExpandedKeyResolution: { resolvedGroupCount: 1, resolvedRowCount: 2 } })
     const confirmKeptDuplicates = vi.fn()
@@ -449,8 +456,12 @@ describe('大 BOM 后台通道 — parts renamed in PLM are written only on a ye
   it('the wire: the yes says so', async () => {
     wireFetch.mockReset()
     wireFetch.mockImplementation(async () => new Response(JSON.stringify({ ok: true, data: applyJob() }), { status: 202 }))
-    await createStockPreparationLargeBomJobApi({}, 'action-1').startApply('job-1', { acceptIdentityUpdates: true })
-    expect((wireFetch.mock.calls[0][1] as RequestInit).body).toBe('{"confirm":{"acceptIdentityUpdates":true}}')
+    const jobs = createStockPreparationLargeBomJobApi({}, 'action-1')
+    await jobs.startApply('job-1', { acceptIdentityUpdates: true })
+    await jobs.startApply('job-1', { acceptIdentityUpdates: true, clearedSpecCount: 2 })
+    expect(wireFetch.mock.calls.map((call) => (call[1] as RequestInit).body)).toEqual([
+      '{"confirm":{"acceptIdentityUpdates":true}}', '{"confirm":{"acceptIdentityUpdates":true,"clearedSpecCount":2}}',
+    ])
   })
 })
 

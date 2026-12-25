@@ -54,6 +54,7 @@ import {
   identityChangesOf,
   keptDuplicatesOf,
   plannedCountsOf,
+  identityUpdatesYes,
   plannedWithIdentityUpdates,
   waitingIdentityRowsOf,
   writeNotesStop,
@@ -402,7 +403,7 @@ export async function runStockPreparationLargeBomPull(
     applyJob = await (keptPlan.state === 'kept' || identityChanges
       ? api.startApply(state.jobId, {
         ...(keptPlan.state === 'kept' ? { acceptDuplicateResolution: true } : {}),
-        ...(identityChanges ? { acceptIdentityUpdates: true } : {}),
+        ...(identityChanges ? identityUpdatesYes(identityChanges) : {}),
       })
       : api.startApply(state.jobId))
   } catch (error) {
@@ -521,7 +522,7 @@ export function createStockPreparationLargeBomJobApi(
       const route = `${base}/${encodeURIComponent(jobId)}/apply-jobs`
       const confirm = {
         ...(options?.acceptDuplicateResolution === true ? { acceptDuplicateResolution: true } : {}),
-        ...(options?.acceptIdentityUpdates === true ? { acceptIdentityUpdates: true } : {}),
+        ...(options?.acceptIdentityUpdates === true ? identityUpdatesYes(options) : {}),
       }
       const body = Object.keys(confirm).length > 0 ? { confirm } : {}
       const response = await apiFetch(`${route}${suffix}`, { method: 'POST', headers: json, body: JSON.stringify(body) })

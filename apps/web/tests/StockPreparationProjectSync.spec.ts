@@ -2044,7 +2044,7 @@ describe('RENAMED IN PLM — asked in the pull, written only on a yes', () => {
     const first = wired(clearing)
     await runStockPreparationProjectSync(first.api, 'P-001', undefined, { confirmWrite })
     expect(confirmWrite.mock.calls.map((call) => call[1])).toEqual([{ pullBatch: null, identityChanges: note }])
-    expect(first.bodies).toHaveLength(1)
+    expect(first.bodies).toEqual(['{"parameters":{"projectNo":"P-001"},"confirm":{"dryRunToken":"TOKEN","acceptIdentityUpdates":true,"clearedSpecCount":2}}'])
     // A yes that was given without that sentence is a yes to something else.
     const second = wired(clearing)
     const report = await runStockPreparationProjectSync(second.api, 'P-001', undefined, { confirmWrite: () => seen })

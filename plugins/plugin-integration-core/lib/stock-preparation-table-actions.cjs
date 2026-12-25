@@ -66,6 +66,7 @@ const {
   EXISTING_ROW_AMBIGUOUS_FIELDS,
   duplicateExpandedKeyDiagnosticsForRows,
   heldIdentityChangesOf,
+  saysYesToIdentityUpdates,
   planStockPreparationConflicts,
   summarizeConflictPlanForEvidence,
 } = require('./stock-preparation-conflict-planner.cjs')
@@ -4000,7 +4001,7 @@ async function applyStockPreparationAction(input = {}) {
   }
   // The yes to parts that were renamed in PLM (name, code, material, version). Only here, behind the token check: the
   // same source and the same sheet as shown. Any other held row, and every governed project, keeps the held plan.
-  if (input.acceptIdentityUpdates === true && heldIdentityChangesOf(dryRun.plan)?.onlyHolds) {
+  if (saysYesToIdentityUpdates(input, heldIdentityChangesOf(dryRun.plan))) {
     dryRun.plan = dryRun.planWithIdentityUpdates()
   }
   if (dryRun.plan.counts[DECISIONS.MANUAL_CONFIRM] > 0 && input.acceptManualConfirmHold !== true) {

@@ -11340,6 +11340,7 @@ function requireStockPreparationAudit() {
               acceptManualConfirmHold: confirm.acceptManualConfirmHold === true,
               acceptDuplicateResolution: confirm.acceptDuplicateResolution === true,
               acceptIdentityUpdates: confirm.acceptIdentityUpdates === true,
+              clearedSpecCount: confirm.clearedSpecCount,
               permission: applyPermissionForUser(user),
               sourceAdapter,
               // Same projection the dry-run route resolved, resolved the same way: apply recomputes the
@@ -11808,6 +11809,7 @@ function requireStockPreparationAudit() {
         acceptManualConfirmHold: confirm.acceptManualConfirmHold === true,
         acceptDuplicateResolution: confirm.acceptDuplicateResolution === true,
         acceptIdentityUpdates: confirm.acceptIdentityUpdates === true,
+        clearedSpecCount: confirm.clearedSpecCount,
         installedFieldProperties: await resolveInstalledFieldProperties(req, snapshotAction),
         // P1-b: the bump is CONDITIONAL on what the expansion observed and the plan re-checked (token AND
         // fencing epoch, pinned in the CAS): stale -> 409 PLAN_SUPERSEDED `expansion_stale`, no job.

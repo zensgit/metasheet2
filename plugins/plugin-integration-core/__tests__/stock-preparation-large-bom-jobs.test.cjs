@@ -2343,6 +2343,14 @@ async function testPlanSaysThatARenameEmptiesTheSpecification() {
     assert.equal(planned.planEvidence.identityChanges.clearedSpecCount, clearedSpecCount)
     const [update] = planned.planArtifact.planWithIdentityUpdates.decisions.filter((entry) => entry.decision === 'update')
     assert.equal(update.patch.componentSpec, spec)
+    const approve = (count) => createLargeBomCheckpointApplyJob({
+      ...scope, principal: 'user-1', permission: 'write', acceptIdentityUpdates: true, clearedSpecCount: count, createApplyJobId: () => 'apply-job-renamed',
+    })
+    for (const other of [undefined, 1, 2, '1'].filter((count) => count !== clearedSpecCount)) {
+      await assert.rejects(() => approve(other), (error) => error.code === 'LARGE_BOM_APPLY_MANUAL_CONFIRM_ACK_REQUIRED')
+    }
+    const { plan, approval } = await approve(clearedSpecCount)
+    assert.deepEqual([plan.counts.manual_confirm, approval.acceptIdentityUpdates], [0, true])
   }
 }
 

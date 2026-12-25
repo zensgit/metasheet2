@@ -245,6 +245,7 @@ function testConfirmedIdentityUpdates() {
     ['the old full name had no such tail', { ...bolt, ext_nameAndSpec: 'Bolt' }],
     ['the deployment has a specification column of its own', bolt, nut, { specificationFromName: false }],
     ['nobody said where the specification comes from', bolt, nut, { specificationFromName: undefined }],
+    ['a table without the column', bolt, nut, { template: { ...STOCK_PREPARATION_MAIN_TABLE_TEMPLATE, fields: STOCK_PREPARATION_MAIN_TABLE_TEMPLATE.fields.filter((field) => field.id !== 'componentSpec') } }],
     ['another version under the same full name', bolt, { ...nut, componentName: 'Bolt', nameAndSpec: 'Bolt M8 x 20', sourceVersion: 'V9' }],
     ['another version, and PLM sent no name', bolt, { ...nut, componentName: undefined, nameAndSpec: undefined, sourceVersion: 'V9' }],
   ]) assert.deepEqual([clearedOf(existing, next, extra).cleared, clearedOf(existing, next, extra).spec], [false, undefined], why)

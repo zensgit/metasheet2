@@ -20,6 +20,7 @@ const {
 const {
   acceptedIdentityUpdateCount,
   heldIdentityChangesOf,
+  saysYesToIdentityUpdates,
   planStockPreparationConflicts,
   summarizeConflictPlanForEvidence,
 } = require('./stock-preparation-conflict-planner.cjs')
@@ -1346,7 +1347,7 @@ async function createLargeBomCheckpointApplyJob(input = {}) {
   assertAuthoritativeLargeBomPlan(sourceJob)
   const planArtifact = sourceJob.planArtifact
   // The person's yes to parts renamed in PLM. Without it, or with any other held row, the held plan stays.
-  const plan = cloneJson(input.acceptIdentityUpdates === true && isPlainObject(planArtifact.planWithIdentityUpdates)
+  const plan = cloneJson(isPlainObject(planArtifact.planWithIdentityUpdates) && saysYesToIdentityUpdates(input, heldIdentityChangesOf(planArtifact.plan))
     ? planArtifact.planWithIdentityUpdates
     : planArtifact.plan)
   // Batch-refresh step 4 PR-3b: a governed-shape plan or an unconsulted expansion is refused HERE — before the

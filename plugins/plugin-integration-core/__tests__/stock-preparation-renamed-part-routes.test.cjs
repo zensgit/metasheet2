@@ -215,11 +215,12 @@ test('RP-4 no caller of the planner or the writer can accept a rename without a 
     'planWithIdentityUpdates: () => planWithReview(conflictPolicyReview, true),',
     'dryRun.plan = dryRun.planWithIdentityUpdates()',
   ])
-  assert.deepEqual(linesOf('stock-preparation-table-actions.cjs', 'input.acceptIdentityUpdates'), [
-    'if (input.acceptIdentityUpdates === true && heldIdentityChangesOf(dryRun.plan)?.onlyHolds) {',
+  assert.deepEqual(linesOf('http-routes.cjs', 'clearedSpecCount'), Array(2).fill('clearedSpecCount: confirm.clearedSpecCount,'))
+  assert.deepEqual(linesOf('stock-preparation-table-actions.cjs', 'saysYesToIdentityUpdates('), [
+    'if (saysYesToIdentityUpdates(input, heldIdentityChangesOf(dryRun.plan))) {',
   ])
-  assert.deepEqual(linesOf('stock-preparation-large-bom-jobs.cjs', 'input.acceptIdentityUpdates'), [
-    'const plan = cloneJson(input.acceptIdentityUpdates === true && isPlainObject(planArtifact.planWithIdentityUpdates)',
+  assert.deepEqual(linesOf('stock-preparation-large-bom-jobs.cjs', 'saysYesToIdentityUpdates('), [
+    'const plan = cloneJson(isPlainObject(planArtifact.planWithIdentityUpdates) && saysYesToIdentityUpdates(input, heldIdentityChangesOf(planArtifact.plan))',
   ])
   // The planner's third caller hands it no existing rows, so it can only ADD.
   assert.equal(read(path.join(LIB, 'stock-preparation-selected-append-data.cjs')).includes('existingRows'), false)

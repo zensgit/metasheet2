@@ -1481,6 +1481,13 @@ export interface StockPreparationProjectSyncApi {
 export interface StockPreparationWriteAcknowledgements {
   acceptDuplicateResolution?: true
   acceptIdentityUpdates?: true
+  /** Goes with `acceptIdentityUpdates`: how many specifications the operator was told this empties. Absent for none. */
+  clearedSpecCount?: number
+}
+
+/** The operator's yes to the shown rows, as the server asks for it. */
+export function identityUpdatesYes({ clearedSpecCount }: { clearedSpecCount?: number }): StockPreparationWriteAcknowledgements {
+  return { acceptIdentityUpdates: true, ...(clearedSpecCount ? { clearedSpecCount } : {}) }
 }
 
 /** The reconcile's counts, and the held rows it could not put on 「数据冲突确认」 (counts per conflict type). */
@@ -2037,7 +2044,7 @@ export async function runStockPreparationProjectSync(
     const applied = await (kept || identityChanges
       ? api.apply(projectNo, token, {
         ...(kept ? { acceptDuplicateResolution: true } : {}),
-        ...(identityChanges ? { acceptIdentityUpdates: true } : {}),
+        ...(identityChanges ? identityUpdatesYes(identityChanges) : {}),
       })
       : api.apply(projectNo, token))
     pullBatchOutcome = parseStockPrepPullBatchOutcome(applied?.pullBatch)
@@ -2532,7 +2539,7 @@ export function createStockPreparationProjectSyncApi(
           confirm: {
             dryRunToken,
             ...(options?.acceptDuplicateResolution === true ? { acceptDuplicateResolution: true } : {}),
-            ...(options?.acceptIdentityUpdates === true ? { acceptIdentityUpdates: true } : {}),
+            ...(options?.acceptIdentityUpdates === true ? identityUpdatesYes(options) : {}),
           },
         }),
       })
