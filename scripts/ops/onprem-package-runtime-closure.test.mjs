@@ -42,6 +42,8 @@ const closures = {
     // Batch identifier (R-65): the install client imports the scheduled-pull client by relative path.
     'scripts/ops/stock-preparation-pull-batch-install.mjs',
     'scripts/ops/stock-preparation-scheduled-pull.mjs',
+    'scripts/ops/data-source-upgrade-precheck.mjs',
+    'scripts/ops/ipaas-predeploy-checks.sql',
   ],
   attendance: [
     'scripts/ops/web-dist-retain-assets.mjs',
