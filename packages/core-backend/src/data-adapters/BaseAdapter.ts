@@ -263,6 +263,13 @@ export abstract class BaseDataAdapter extends EventEmitter {
   abstract update<T = Record<string, DbValue>>(table: string, data: Record<string, DbValue>, where: WhereClause): Promise<QueryResult<T>>
   abstract delete<T = Record<string, DbValue>>(table: string, where: WhereClause): Promise<QueryResult<T>>
 
+  /** Rows of a query on the catalogue. `query()` hands a failure back as a value, and no rows would read as "there are none". */
+  protected listed<T>(result: QueryResult<T>): T[] {
+    // Fixed text: routes pass it on, and the driver's own can name hosts and accounts.
+    if (result.error) throw new Error('The data source could not list its tables or columns')
+    return result.data
+  }
+
   // Schema operations
   // `options` is optional everywhere: OMITTING it means the cheap list-only listing (2026-09-10 222 PLM 504 — a
   // per-table fan-out on a several-hundred-table PLM/ERP database ran past nginx's

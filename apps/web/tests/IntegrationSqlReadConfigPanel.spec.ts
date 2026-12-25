@@ -645,7 +645,7 @@ describe('IntegrationSqlReadConfigPanel', () => {
   })
 
   it('R9: object-list failures provide a retry action and only a small machine code', async () => {
-    installApi({ objects: errorResponse(500, 'OBJECT_LIST_FAILED', 'raw object-list prose') })
+    installApi({ objects: errorResponse(500, 'OBJECT_LIST_FAILED', 'raw object-list prose'), schemas: { 'other.orders': [{ name: 'id', type: 'text' }] } })
     const { root } = mountPanel()
     await flushUi()
     expect(q(root, 'sql-objects-error').textContent).toContain('请检查连接是否可用，然后重试')
@@ -654,9 +654,9 @@ describe('IntegrationSqlReadConfigPanel', () => {
     expect(maybe(root, 'sql-objects-retry')).not.toBeNull()
 
     // Nothing to pick from, and still a way on: the name typed by hand.
-    setInput(root, 'sql-object-search', 'material')
+    setInput(root, 'sql-object-search', 'other.orders')
     await flushUi()
-    setSelect(root, 'sql-object', 'material')
+    setSelect(root, 'sql-object', 'other.orders')
     await flushUi()
     expect(maybe(root, 'sql-field-id')).not.toBeNull()
   })
@@ -672,23 +672,25 @@ describe('IntegrationSqlReadConfigPanel', () => {
     setInput(complete.root, 'sql-object-search', 'other.orders')
     await flushUi()
     expect(optionValues(complete.root)).toEqual(['', 'other.orders'])
-    // A typed name that cannot be used says why, as a listed one does.
-    setInput(complete.root, 'sql-object-search', '2024.orders')
-    await flushUi()
-    expect(optionValues(complete.root)).toEqual(['', '2024.orders'])
-    const refused = q<HTMLSelectElement>(complete.root, 'sql-object').options[1]
-    expect(refused.disabled).toBe(true)
-    expect(refused.textContent).toContain('按输入的名称使用：2024.orders — 表名太长、以数字开头，或含中文、空格等特殊字符，暂不支持')
+    // A typed name that cannot be used says how to write it.
+    for (const name of ['orders', 'erp.dbo.orders', '2024.orders']) {
+      setInput(complete.root, 'sql-object-search', name)
+      await flushUi()
+      expect(optionValues(complete.root)).toEqual(['', name])
+      const refused = q<HTMLSelectElement>(complete.root, 'sql-object').options[1]
+      expect(refused.disabled).toBe(true)
+      expect(refused.textContent).toContain(`按输入的名称使用：${name} — 请写成“前缀.表名”，如 dbo.orders；`)
+    }
     complete.unmount()
 
     installApi({
-      objects: [...DEFAULT_OBJECTS, { name: 'dbo.parts', label: 'dbo.parts', kind: 'table' }, '[201 more items truncated]'],
+      objects: [...DEFAULT_OBJECTS, { name: 'dbo.materials', label: 'dbo.materials', kind: 'table' }, '[201 more items truncated]'],
       schemas: { 'dbo.mat': [{ name: 'code', type: 'text' }] },
     })
     const cut = mountPanel()
     await flushUi()
     const listedText = (name: string) => q(cut.root, 'sql-object').querySelector(`option[value="${name}"]`)?.textContent?.trim()
-    expect([listedText('material'), listedText('dbo.parts')]).toEqual(['物料表（material）', 'dbo.parts'])
+    expect([listedText('material'), listedText('dbo.materials')]).toEqual(['物料表（material）', 'dbo.materials'])
     expect(q(cut.root, 'sql-objects-truncated').textContent).toContain('只列出了前 4 个')
     setInput(cut.root, 'sql-object-search', 'dbo.mat')
     await flushUi()
@@ -775,14 +777,14 @@ describe('IntegrationSqlReadConfigPanel', () => {
     await prepareSingle(root)
     expect(root.textContent).toContain('选表 → 选列 → 试读 → 保存 → 批准')
     expect(root.textContent).toContain('按编号查一条')
-    expect(root.textContent).toContain('搜索表，或输入完整的表名，再从下面选用')
+    expect(root.textContent).toContain('搜索表，或输入完整的表名（如 dbo.orders），再从下面选用')
     expect(root.textContent).not.toMatch(/upsert|payload|schema|probe|fieldMap/i)
     useLocale().setLocale('en')
     await flushUi()
     expect(root.textContent).toContain('SQL read-only setup')
     expect(root.textContent).toContain('Choose a table → choose columns → test read → save → approve')
     expect(root.textContent).toContain('Find one record by ID')
-    expect(root.textContent).toContain('Search tables, or type a full table name, then choose it below')
+    expect(root.textContent).toContain('Search tables, or type a full table name (such as dbo.orders), then choose it below')
     q<HTMLButtonElement>(root, 'sql-close').click()
     expect(closed).toHaveBeenCalledTimes(1)
   })

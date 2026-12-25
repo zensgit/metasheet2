@@ -265,6 +265,27 @@ describe('(A) getSchema default — list only, no per-table fan-out (2026-09-10 
   })
 })
 
+describe('(A2) a listing query that failed', () => {
+  it.each([
+    ['MSSQL', MSSQLAdapter],
+    ['Postgres', PostgresAdapter],
+    ['MySQL', MySQLAdapter],
+  ] as const)('%s: is an error, never an empty or half list, and does not repeat the driver text', async (type, Adapter) => {
+    const adapter = new Adapter({ id: 's', name: 's', type, connection: { host: 'db', database: 'PLM' }, options: { autoConnect: false } } as DataSourceConfig)
+    const fail = (part: RegExp) => vi.spyOn(adapter, 'query').mockImplementation(async (sql: string) => (
+      part.test(sql) ? { data: [], error: new Error('login failed for reader') } : { data: [] }
+    ))
+    const refusal = 'The data source could not list its tables or columns'
+    for (const part of [/\.tables\b/i, /\.views\b/i]) {
+      fail(part)
+      await expect(adapter.getSchema('dbo')).rejects.toThrow(new Error(refusal))
+    }
+    fail(/\.columns\b/i)
+    await expect(adapter.getColumns('orders', 'dbo')).rejects.toThrow(new Error(refusal))
+    await expect(adapter.getSchema('dbo')).resolves.toMatchObject({ tables: [], views: [] })
+  })
+})
+
 describe('(B) includeColumns budget — the server refuses before the proxy does (2026-09-10 222 PLM 504)', () => {
   it('a fan-out that outruns the budget throws a coded 504, values-free', async () => {
     // 10ms per round trip vs a 5ms budget: the two listing queries alone spend the budget, so the

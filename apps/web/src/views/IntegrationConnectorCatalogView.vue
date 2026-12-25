@@ -549,10 +549,12 @@ async function onWizardSaved(): Promise<void> {
 }
 
 onMounted(async () => {
-  // The cards first: loading above a form that is already in view, they would push it out again.
+  applyConnectQuery()
   await refresh()
-  // A wizard opened by hand meanwhile stays as it is: opening it again would empty it.
-  if (!wizardOpen.value) applyConnectQuery()
+  await nextTick()
+  // The cards appear above a wizard that is already open and push it down. Somebody who has moved on is left alone.
+  const form: HTMLElement | undefined = wizardForm.value?.$el
+  if (wizardOpen.value && form?.contains(document.activeElement)) form.scrollIntoView?.({ block: 'start' })
 })
 
 watch(() => route.query.connect, () => {

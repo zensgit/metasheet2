@@ -332,25 +332,34 @@ describe('IntegrationConnectorCatalogView', () => {
     expect(link?.getAttribute('href')).toBe('/integrations/workbench/advanced')
   })
 
-  it('leaves a wizard that was opened by hand alone when ?connect=sql had to wait for the cards', async () => {
-    defaultFetch()
-    const baseFetch = apiFetchMock.getMockImplementation()
-    let finish!: () => void
-    apiFetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
-      if (String(url).startsWith('/api/integration/hub/overview')) await new Promise<void>((resolve) => { finish = resolve })
-      return baseFetch?.(url, init)
-    })
-    const root = await mount('/integrations/workbench?connect=sql')
-    const wizard = () => root.querySelector('[data-testid="connector-wizard-stub"]')
-    expect(wizard()).toBeNull()
-    ;(root.querySelector('[data-testid="connector-catalog-add"]') as HTMLElement).click()
-    await flushUi()
-    expect(wizard()?.getAttribute('data-kind')).toBe('')
-    finish()
-    await flushUi()
-    expect(root.querySelector('[data-testid="connector-card-sys_1"]')).not.toBeNull()
-    // The wizard empties itself whenever it is given another kind.
-    expect(wizard()?.getAttribute('data-kind')).toBe('')
+  it.each([
+    ['follows a linked wizard that the cards push down', false, 2],
+    ['leaves somebody alone who has moved on from a linked wizard', true, 1],
+  ])('%s', async (_label, movedOn, scrolls) => {
+    let scrolled = 0
+    // jsdom has no scrollIntoView.
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: () => { scrolled += 1 } })
+    try {
+      defaultFetch()
+      const baseFetch = apiFetchMock.getMockImplementation()
+      let finish!: () => void
+      apiFetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+        if (String(url).startsWith('/api/integration/hub/overview')) await new Promise<void>((resolve) => { finish = resolve })
+        return baseFetch?.(url, init)
+      })
+      const root = await mount('/integrations/workbench?connect=sql')
+      expect(root.querySelector('[data-testid="connector-wizard-stub"]')?.getAttribute('data-kind')).toBe('sql')
+      expect(root.querySelector('[data-testid="connector-card-sys_1"]')).toBeNull()
+      if (movedOn) (document.activeElement as HTMLElement).blur()
+      const focused = document.activeElement
+      finish()
+      await flushUi()
+      expect(root.querySelector('[data-testid="connector-card-sys_1"]')).not.toBeNull()
+      expect(scrolled).toBe(scrolls)
+      expect(document.activeElement).toBe(focused)
+    } finally {
+      delete (HTMLElement.prototype as { scrollIntoView?: unknown }).scrollIntoView
+    }
   })
 
   it('opens the wizard when ?connect=sql is present', async () => {
@@ -1027,9 +1036,9 @@ describe('IntegrationConnectorCatalogView', () => {
       await flushUi()
       const opened = root.querySelector(`[data-testid="${form}"]`)
       expect(opened).not.toBeNull()
-      expect(scrolled).toHaveLength(1)
-      expect(scrolled[0].form).toBe(opened)
-      expect(scrolled[0].cardsShown).toBe(true)
+      const last = scrolled[scrolled.length - 1]
+      expect(last.form).toBe(opened)
+      expect(last.cardsShown).toBe(true)
       expect(opened?.contains(document.activeElement)).toBe(true)
     } finally {
       delete (HTMLElement.prototype as { scrollIntoView?: unknown }).scrollIntoView

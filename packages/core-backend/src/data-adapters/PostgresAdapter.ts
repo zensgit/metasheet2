@@ -360,21 +360,23 @@ export class PostgresAdapter extends BaseDataAdapter {
       this.query<{ table_name: string; table_schema: string }>(tablesQuery, [schema]),
       this.query<{ view_name: string; view_schema: string; view_definition: string }>(viewsQuery, [schema])
     ])
+    const tableRows = this.listed(tablesResult)
+    const viewRows = this.listed(viewsResult)
 
     const tables: TableInfo[] = []
     if (includeColumns) {
-      for (const row of tablesResult.data) {
-        budget?.assertWithinBudget(tables.length, tablesResult.data.length)
+      for (const row of tableRows) {
+        budget?.assertWithinBudget(tables.length, tableRows.length)
         const tableInfo = await this.getTableInfo(row.table_name, row.table_schema)
         tables.push(tableInfo)
       }
     } else {
-      for (const row of tablesResult.data) {
+      for (const row of tableRows) {
         tables.push({ name: row.table_name, schema: row.table_schema, columns: [], columnsLoaded: false })
       }
     }
 
-    const views = viewsResult.data.map(row => ({
+    const views = viewRows.map(row => ({
       name: row.view_name,
       schema: row.view_schema,
       definition: row.view_definition,
@@ -504,7 +506,7 @@ export class PostgresAdapter extends BaseDataAdapter {
 
     const result = await this.query<PgColumnRow>(query, [table, schema])
 
-    return result.data.map(row => ({
+    return this.listed(result).map(row => ({
       name: row.column_name,
       type: this.formatColumnType(row),
       nullable: row.is_nullable === 'YES',

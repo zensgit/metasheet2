@@ -16,12 +16,12 @@
     <section class="sql-read-panel__section">
       <h3>{{ bi('1. 选择表或视图', '1. Choose a table or view') }}</h3>
       <label class="sql-read-panel__field">
-        <span>{{ bi('搜索表，或输入完整的表名，再从下面选用', 'Search tables, or type a full table name, then choose it below') }}</span>
+        <span>{{ bi('搜索表，或输入完整的表名（如 dbo.orders），再从下面选用', 'Search tables, or type a full table name (such as dbo.orders), then choose it below') }}</span>
         <input v-model="objectSearch" data-testid="sql-object-search" type="search" />
       </label>
       <p v-if="loadingObjects" data-testid="sql-objects-loading">{{ bi('正在读取表清单…', 'Loading tables…') }}</p>
       <div v-if="objectsFailed" class="sql-read-panel__error" data-testid="sql-objects-error">
-        <p>{{ bi('暂时没有拿到表清单。请检查连接是否可用，然后重试；也可以在上面输入表名，再从下面选用。', 'The table list could not be loaded. Check the connection, then try again. You can also type the table name above and choose it below.') }}</p>
+        <p>{{ bi('暂时没有拿到表清单。请检查连接是否可用，然后重试；也可以在上面输入完整的表名，再从下面选用。', 'The table list could not be loaded. Check the connection, then try again. You can also type the full table name above and choose it below.') }}</p>
         <small>{{ objectsErrorCode }}</small>
         <button type="button" data-testid="sql-objects-retry" @click="loadObjects">{{ bi('重试', 'Try again') }}</button>
       </div>
@@ -32,8 +32,8 @@
         <span>{{ bi('表或视图', 'Table or view') }}</span>
         <select v-model="selectedObject" data-testid="sql-object" @change="onObjectChange">
           <option value="">{{ bi('请选择', 'Choose one') }}</option>
-          <option v-for="name in unlistedObjects" :key="name" :value="name" :disabled="!isSupportedSqlObjectName(name)">
-            {{ bi(`按输入的名称使用：${name}`, `Use the typed name: ${name}`) }}{{ unsupportedNameNote(name) }}
+          <option v-for="name in unlistedObjects" :key="name" :value="name" :disabled="!isUsableTypedName(name)">
+            {{ bi(`按输入的名称使用：${name}`, `Use the typed name: ${name}`) }}{{ typedNameNote(name) }}
           </option>
           <option
             v-for="object in filteredObjects"
@@ -322,6 +322,16 @@ function problemText(problem: SqlReadValidationCode): string {
 function unsupportedNameNote(name: string): string {
   if (isSupportedSqlObjectName(name)) return ''
   return bi(' — 表名太长、以数字开头，或含中文、空格等特殊字符，暂不支持', ' — table names that are too long, start with a digit, or have Chinese characters, spaces or other special characters are not supported yet')
+}
+
+// Rules take full names only: which table a bare one means is up to the connection's own settings.
+function isUsableTypedName(name: string): boolean {
+  return isSupportedSqlObjectName(name) && name.includes('.')
+}
+
+function typedNameNote(name: string): string {
+  if (isUsableTypedName(name)) return ''
+  return bi(' — 请写成“前缀.表名”，如 dbo.orders；太长、以数字开头，或含中文、空格等特殊字符的，暂不支持', ' — write it as prefix.table, such as dbo.orders; names that are too long, start with a digit, or have Chinese characters, spaces or other special characters are not supported yet')
 }
 
 function clearActionError(): void {
