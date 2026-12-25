@@ -11,7 +11,7 @@
  * ⑧ (suspended organization) and the no-organization session are asked of every session row by the gate, without
  * objects (org-entry-points-matrix.db.test.ts).
  */
-import type { ActorKey, ObjectSet, OrgObjects } from '../../helpers/multi-org-fixture'
+import type { ActorKey, MultiOrgFixture, ObjectSet, OrgObjects, Reply } from '../../helpers/multi-org-fixture'
 
 export type Leak = 'b' | 'injected' | 'admin' | 'moved' | 'token'
 
@@ -164,3 +164,157 @@ export function writeRequest(row: { kind: string; method?: string }): { method: 
     ? { method: 'POST', headers: { 'x-http-method-override': 'DELETE' } }
     : { method: row.method!, headers: {} }
 }
+
+/**
+ * Gap rows where what crosses is not a marked object but a person, a role or a permission answer. Each is shown by its
+ * effect: `crossed` is true only when the other organization's person or object was really reached. Run in this order.
+ */
+export interface Crossing {
+  row: string
+  run: (fx: MultiOrgFixture) => Promise<{ reply: Reply; crossed: boolean }>
+}
+
+const answered = (reply: Reply): boolean => reply.status >= 200 && reply.status < 300
+
+async function rows(fx: MultiOrgFixture, sql: string, params: unknown[]): Promise<number> {
+  return (await fx.db.query(sql, params)).rowCount ?? 0
+}
+
+const isMemberOfA = async (fx: MultiOrgFixture, user: string): Promise<boolean> =>
+  (await rows(fx, 'SELECT 1 FROM user_orgs WHERE user_id = $1 AND org_id = $2 AND is_active', [user, fx.orgs.a])) > 0
+
+const delegated = (path: string): string => `/api/admin/role-delegation${path}`
+
+/** A role made by a caller who is no platform administrator, one per suite run. */
+const MADE_ROLE = 's2a-made-by-member'
+
+export const CROSSINGS: readonly Crossing[] = [
+  {
+    // No administrator gate at all (nothing to do with organizations): any signed-in account runs it.
+    row: 'POST /api/admin/health/check',
+    run: async (fx) => {
+      const reply = await fx.call('bMember', 'POST', '/api/admin/health/check', { body: {} })
+      return { reply, crossed: answered(reply) }
+    },
+  },
+  {
+    row: 'GET /api/auth/users',
+    run: async (fx) => {
+      const reply = await fx.call('aAdmin', 'GET', `/api/auth/users?q=${fx.users.bMember}`)
+      return { reply, crossed: answered(reply) && reply.text.includes(fx.users.bMember) }
+    },
+  },
+  {
+    row: 'POST /api/admin/directory/accounts/:accountId/bind',
+    run: async (fx) => {
+      const reply = await fx.call('aAdmin', 'POST', `/api/admin/directory/accounts/${fx.targets.directoryAccounts[0]}/bind`,
+        { body: { localUserRef: fx.targets.users.bind, enableDingTalkGrant: false } })
+      return { reply, crossed: await isMemberOfA(fx, fx.targets.users.bind) }
+    },
+  },
+  {
+    row: 'POST /api/admin/directory/accounts/batch-bind',
+    run: async (fx) => {
+      const reply = await fx.call('aAdmin', 'POST', '/api/admin/directory/accounts/batch-bind', {
+        body: { bindings: [{ accountId: fx.targets.directoryAccounts[1], localUserRef: fx.targets.users.batchBind, enableDingTalkGrant: false }] },
+      })
+      return { reply, crossed: await isMemberOfA(fx, fx.targets.users.batchBind) }
+    },
+  },
+  {
+    row: 'POST /api/admin/directory/local/accounts',
+    run: async (fx) => {
+      const reply = await fx.call('aAdmin', 'POST', '/api/admin/directory/local/accounts',
+        { body: { localUserId: fx.targets.users.localAccount, name: 'taken-in-by-a' } })
+      return { reply, crossed: await isMemberOfA(fx, fx.targets.users.localAccount) }
+    },
+  },
+  {
+    row: 'GET /api/admin/role-delegation/summary',
+    run: async (fx) => {
+      const reply = await fx.call('delegate', 'GET', delegated('/summary'))
+      // The group's only member belongs to `b`; the delegate is shown the count.
+      return { reply, crossed: answered(reply) && reply.data?.data?.groupAssignments?.[0]?.memberCount === 1 }
+    },
+  },
+  {
+    row: 'GET /api/admin/role-delegation/users',
+    run: async (fx) => {
+      const reply = await fx.call('delegate', 'GET', delegated('/users'))
+      return { reply, crossed: answered(reply) && reply.text.includes(fx.targets.users.delegated) }
+    },
+  },
+  {
+    row: 'GET /api/admin/role-delegation/users/:userId/access',
+    run: async (fx) => {
+      const reply = await fx.call('delegate', 'GET', delegated(`/users/${fx.targets.users.delegated}/access`))
+      return { reply, crossed: answered(reply) && reply.text.includes(fx.targets.users.delegated) }
+    },
+  },
+  {
+    row: 'PATCH /api/admin/role-delegation/users/:userId/namespaces/:namespace/admission',
+    run: async (fx) => {
+      const user = fx.targets.users.delegated
+      const reply = await fx.call('delegate', 'PATCH', delegated(`/users/${user}/namespaces/stock-prep/admission`), { body: { enabled: true } })
+      const written = await rows(fx, `SELECT 1 FROM user_namespace_admissions WHERE user_id = $1 AND namespace = 'stock-prep' AND enabled`, [user])
+      return { reply, crossed: answered(reply) && written > 0 }
+    },
+  },
+  {
+    row: 'POST /api/admin/role-delegation/users/:userId/roles/:action(assign|unassign)',
+    run: async (fx) => {
+      const user = fx.targets.users.delegated
+      const reply = await fx.call('delegate', 'POST', delegated(`/users/${user}/roles/assign`), { body: { roleId: 'stock-prep_puller' } })
+      const written = await rows(fx, `SELECT 1 FROM user_roles WHERE user_id = $1 AND role_id = 'stock-prep_puller'`, [user])
+      return { reply, crossed: answered(reply) && written > 0 }
+    },
+  },
+  {
+    row: 'POST /api/permissions/v2/business-check',
+    run: async (fx) => {
+      const reply = await fx.call('bMember', 'POST', '/api/permissions/v2/business-check', {
+        body: {
+          subject: { kind: 'self' }, policyId: 'multitable.context.sheet',
+          resource: { kind: 'sheet', baseId: fx.objects.a.ids.base, sheetId: fx.objects.a.ids.sheet },
+        },
+      })
+      return { reply, crossed: answered(reply) && reply.data?.result === 'allow' }
+    },
+  },
+  {
+    row: 'GET /api/roles',
+    run: async (fx) => {
+      const reply = await fx.call('aMember', 'GET', '/api/roles')
+      return { reply, crossed: answered(reply) }
+    },
+  },
+  {
+    row: 'POST /api/roles',
+    run: async (fx) => {
+      const reply = await fx.call('aMember', 'POST', '/api/roles', { body: { id: MADE_ROLE, name: MADE_ROLE, permissions: ['multitable:read'] } })
+      return { reply, crossed: (await rows(fx, 'SELECT 1 FROM roles WHERE id = $1', [MADE_ROLE])) > 0 }
+    },
+  },
+  {
+    row: 'PUT /api/roles/:id',
+    run: async (fx) => {
+      const reply = await fx.call('aMember', 'PUT', `/api/roles/${MADE_ROLE}`, { body: { name: 'renamed-by-member', permissions: ['multitable:write'] } })
+      return { reply, crossed: (await rows(fx, `SELECT 1 FROM roles WHERE id = $1 AND name = 'renamed-by-member'`, [MADE_ROLE])) > 0 }
+    },
+  },
+  {
+    row: 'DELETE /api/roles/:id',
+    run: async (fx) => {
+      const reply = await fx.call('aMember', 'DELETE', `/api/roles/${MADE_ROLE}`)
+      return { reply, crossed: answered(reply) && (await rows(fx, 'SELECT 1 FROM roles WHERE id = $1', [MADE_ROLE])) === 0 }
+    },
+  },
+  {
+    row: 'OVERRIDE DELETE /api/roles/:id',
+    run: async (fx) => {
+      await fx.db.query('INSERT INTO roles (id, name) VALUES ($1, $1) ON CONFLICT DO NOTHING', [MADE_ROLE])
+      const reply = await fx.call('aMember', 'POST', `/api/roles/${MADE_ROLE}`, { headers: { 'x-http-method-override': 'DELETE' }, body: {} })
+      return { reply, crossed: answered(reply) && (await rows(fx, 'SELECT 1 FROM roles WHERE id = $1', [MADE_ROLE])) === 0 }
+    },
+  },
+]

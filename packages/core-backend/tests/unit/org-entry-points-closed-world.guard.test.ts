@@ -13,11 +13,12 @@ import http from 'node:http'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { collectRuntimeInventory, type RuntimeInventory } from '../org-isolation/entry-points/collect-runtime'
 import { concretePath, gateClass } from '../org-isolation/entry-points/gate'
-import { OPEN_WRITE_PROBES } from '../org-isolation/entry-points/probes'
+import { CROSSINGS, OPEN_WRITE_PROBES } from '../org-isolation/entry-points/probes'
 import { entryRows, httpRows, MERGED_SLICES, type EntryRow } from '../org-isolation/entry-points/rows'
-import { nonHttpEntryIds, runtimeSourceFiles, scanSource, type SourceSite, type StaticScan } from '../org-isolation/entry-points/scan-static'
+import { nonHttpEntryIds, runtimeSourceFiles, scanSource, scanText, type SourceSite, type StaticScan } from '../org-isolation/entry-points/scan-static'
 import { FAMILIES, MIDDLEWARE_LAYERS } from '../org-isolation/manifests/entry-points'
 import { OPEN_WRITE_CASES, READ_CASES, SEALED_WRITE_CASES } from '../org-isolation/manifests/matrix-expectations'
+import { PENDING_OBJECT_CASES } from '../org-isolation/manifests/pending-object-cases'
 
 /**
  * Registration sites the walk cannot reach, each with why. A site that becomes reachable (or disappears) reds, so
@@ -67,24 +68,6 @@ const UNMOUNTED_ROUTE_FILES = [
   'packages/core-backend/src/routes/metrics-demo.ts',
 ]
 
-/** One request per registration; a second registration of the same method and path cannot be reached. */
-const askedRows = (): EntryRow[] => httpRows()
-  .filter(row => row.kind === 'route' && !/ #\d+$/.test(row.key) && !NOT_ASKED.includes(row.key))
-
-/**
- * Data rows that have no object-level case yet, per family (attendance rows are the AOI ADR's to prove and are not
- * counted here). Every session row already has its gate case; these still owe the object assertions.
- */
-const PENDING_OBJECT_CASES: Readonly<Record<string, number>> = {
-  'MX-01': 21, 'MX-02': 1, 'MX-03': 28, 'MX-04': 13, 'MX-05': 7, 'MX-06': 7, 'MX-08': 1, 'MX-10': 6,
-  'MX-11': 3, 'MX-12': 18, 'MX-13': 45, 'MX-14': 7, 'MX-15': 2, 'MX-16': 32, 'MX-17': 7, 'MX-18': 201,
-  'MX-19': 6, 'MX-20': 18, 'MX-21': 96, 'MX-22': 15, 'MX-23': 19, 'MX-24': 7, 'MX-25': 10, 'MX-26': 30,
-  'MX-27': 2, 'MX-28': 97, 'MX-29': 9, 'MX-30': 9, 'MX-31': 17, 'MX-32': 35, 'MX-33': 68, 'MX-34': 7,
-  'MX-37': 8, 'MX-38': 2, 'MX-39': 9, 'MX-40': 214, 'MX-42': 70, 'MX-43': 8, 'MX-44': 9, 'MX-50': 6,
-  'MX-51': 9, 'MX-52': 18, 'MX-53': 12, 'MX-54': 1, 'MX-55': 7, 'MX-56': 2, 'MX-60': 2, 'MX-61': 11,
-  'MX-62': 10, 'MX-63': 1, 'MX-65': 5, 'MX-66': 4, 'MX-68': 3,
-}
-
 const siteKey = (site: SourceSite): string => `${site.file} ${site.within} ${site.callee}(${site.arg})`
 
 let runtime: RuntimeInventory
@@ -97,6 +80,10 @@ const unauthenticated = new Map<string, number>()
  * that write rejects outside the handler. It is not mounted in production.
  */
 const NOT_ASKED: readonly string[] = ['GET /api/auth/dev-token']
+
+/** One request per registration; a second registration of the same method and path cannot be reached. */
+const askedRows = (): EntryRow[] => httpRows()
+  .filter(row => row.kind === 'route' && !/ #\d+$/.test(row.key) && !NOT_ASKED.includes(row.key))
 
 function ask(port: number, method: string, path: string): Promise<number> {
   return new Promise((resolve) => {
@@ -294,17 +281,55 @@ describe('object-level cases: what is proven, and what is still owed', () => {
     expect(Object.keys(OPEN_WRITE_CASES).filter(key => !OPEN_WRITE_PROBES.some(probe => probe.row === key))).toEqual([])
   })
 
+  it('every crossing is a gap row, named once', () => {
+    const keys = CROSSINGS.map(crossing => crossing.row)
+    expect(keys.filter(key => byKey.get(key)?.status !== 'gap')).toEqual([])
+    expect(keys).toEqual([...new Set(keys)])
+  })
+
   /**
-   * A new data row reds here until it gets a case in matrix-expectations.ts or is counted; the slice that seals a family
-   * writes its cases and lowers its number. MO-S3 needs every number gone together with every gap.
+   * A new data row reds here until it has a case or a line in pending-object-cases.ts; the slice that seals a row writes
+   * its case and deletes the line. MO-S3 needs the list empty together with every gap. Attendance rows are only
+   * registered here (their cases come with the AOI slices).
    */
-  it('pending object cases, family by family', () => {
-    const pending: Record<string, number> = {}
-    for (const row of entryRows()) {
-      // Attendance rows are only registered here: their cases come with the AOI slices.
-      if ((row.status !== 'gap' && row.status !== 'sealed') || row.owner === 'AOI' || row.key in cases) continue
-      pending[row.family] = (pending[row.family] ?? 0) + 1
+  it('the data rows without an object case are exactly the listed ones', () => {
+    const proven = new Set([...Object.keys(cases), ...CROSSINGS.map(crossing => crossing.row)])
+    const owed = entryRows()
+      .filter(row => (row.status === 'gap' || row.status === 'sealed') && row.owner !== 'AOI' && !proven.has(row.key))
+      .map(row => row.key)
+    expect(difference(owed, PENDING_OBJECT_CASES), 'write the case, or list the row in pending-object-cases.ts').toEqual([])
+    expect(difference(PENDING_OBJECT_CASES, owed), 'listed rows that have a case now, or are gone: delete the lines').toEqual([])
+    expect(PENDING_OBJECT_CASES.length).toBe(new Set(PENDING_OBJECT_CASES).size)
+  })
+})
+
+/** The scan is only as closed as the call shapes it knows: each shape, in a snippet, is seen. */
+describe('the static scan sees each shape it is meant to see', () => {
+  const found = scanText('packages/core-backend/src/snippet.ts', `
+    const reporting = Router()
+    export function mount(api: Router) {
+      if (process.env.X === 'true') reporting.get('/behind-a-switch', handler)
+      api.post('/typed-parameter', handler)
+      reporting.use('/nested', child)
+      setInterval(sweep, 1000)
+      setTimeout(tick, 1000)
+      new Promise(done => setTimeout(done, 5))
+      importQueue.process('jobs', 'commit', worker)
+      cron.schedule('* * * * *', poll)
+      messageBus.subscribePattern('orders.*', onOrder)
+      eventBus.subscribe('record.created', onRecord)
     }
-    expect(pending).toEqual(PENDING_OBJECT_CASES)
+  `)
+
+  it('routes on a router whatever it is called', () => {
+    expect(found.routeSites.map(site => `${site.callee} ${site.arg}`)).toEqual(['reporting.get /behind-a-switch', 'api.post /typed-parameter'])
+    expect(found.useSites.map(site => site.callee)).toEqual(['reporting.use'])
+  })
+
+  it('timers, deferred calls, queues, schedules and subscriptions; not a sleep inside a promise', () => {
+    expect(found.nonHttp.map(site => `${site.kind} ${site.callee}`)).toEqual([
+      'timer setInterval', 'delay setTimeout', 'queue importQueue.process', 'schedule cron.schedule',
+      'subscription messageBus.subscribePattern', 'subscription eventBus.subscribe',
+    ])
   })
 })

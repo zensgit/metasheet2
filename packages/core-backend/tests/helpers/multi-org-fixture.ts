@@ -5,8 +5,11 @@
  *   the interface cannot create a second organization before isolation is enforced (MO-S3), and enforcing it here would
  *   refuse the organization-less inserts that the open rows exist to show.
  * - People: an ordinary member of each, a platform administrator homed in each, a member of `a` who will be moved to
- *   `b`, a member of the suspended organization, and an account with no membership. Every ordinary account holds the
- *   same broad, non-administrative permission codes, so a refusal can only come from the organization.
+ *   `b`, a member of `a` who is a delegated (not platform) administrator, a member of the suspended organization, and an
+ *   account with no membership. Every ordinary account holds the same broad permission codes, the ones over roles and
+ *   permissions included, short of platform administration: a refusal can only come from the organization or from being
+ *   no platform administrator.
+ * - Targets: members of `b` that nothing else uses, for the writes that change another organization's people.
  * - Objects: each organization gets its own set, created through the server's own endpoints by its own member, and the
  *   person to be moved makes a set of their own while still in `a`. Every set carries a marker string that no other
  *   object has, so a probe that reads another set's marker has read it.
@@ -25,7 +28,15 @@ import { assertSafeScratchDatabaseName, dropScratchDatabase, formatScratchDropOu
 import { INVENTORY_ENV } from '../org-isolation/entry-points/collect-runtime'
 
 export type OrgKey = 'a' | 'b'
-export type ActorKey = 'aMember' | 'bMember' | 'aAdmin' | 'bAdmin' | 'moved' | 'suspended' | 'noOrg'
+export type ActorKey = 'aMember' | 'bMember' | 'aAdmin' | 'bAdmin' | 'moved' | 'delegate' | 'suspended' | 'noOrg'
+
+/** What the writes on people need: members of `b` to reach for, and `a`'s own records to reach from. */
+export interface Targets {
+  /** Members of `b`, one per case so that no case spoils another. */
+  readonly users: Readonly<Record<'bind' | 'batchBind' | 'localAccount' | 'delegated', string>>
+  /** Unlinked accounts of `a`'s directory connection. */
+  readonly directoryAccounts: readonly [string, string]
+}
 
 export interface Reply { status: number; code?: string; text: string; data: any }
 
@@ -43,6 +54,7 @@ export interface MultiOrgFixture {
   orgs: Readonly<Record<OrgKey | 'c', string>>
   users: Readonly<Record<ActorKey, string>>
   objects: Readonly<Record<ObjectSet, OrgObjects>>
+  targets: Targets
   /** Ends the mover's membership of `a`, gives them `b`, and signs them in again. Irreversible; call it once. */
   moveMover(): Promise<void>
   call(actor: ActorKey | null, method: string, route: string, options?: { body?: unknown; headers?: Record<string, string> }): Promise<Reply>
@@ -59,6 +71,7 @@ export const MEMBER_PERMISSIONS: readonly string[] = [
   'comments:read', 'comments:write', 'data_sources:execute', 'data_sources:read', 'data_sources:write',
   'elearning:read', 'elearning:write', 'federation:read', 'federation:write', 'integration:read', 'integration:write',
   'multitable:manage-schema', 'multitable:read', 'multitable:share', 'multitable:submit-approval', 'multitable:write',
+  'permissions:read', 'permissions:write', 'roles:read', 'roles:write',
   'spreadsheet-permissions:read', 'spreadsheet-permissions:write',
   'spreadsheet:read', 'spreadsheet:write', 'spreadsheets:read', 'spreadsheets:write', 'stock-prep:operate',
   'stock-prep:pull', 'stock-prep:read', 'tasks:read', 'tasks:write', 'workflow:write',
@@ -122,7 +135,7 @@ export async function createMultiOrgFixture(baseUrl: string): Promise<MultiOrgFi
     Object.assign(process.env, FIXTURE_ENV, { DATABASE_URL: url })
 
     const orgs = { a: 'default', b: `s2a-b-${suffix}`, c: `s2a-c-${suffix}` }
-    const users = Object.fromEntries((['aMember', 'bMember', 'aAdmin', 'bAdmin', 'moved', 'suspended', 'noOrg'] as ActorKey[])
+    const users = Object.fromEntries((['aMember', 'bMember', 'aAdmin', 'bAdmin', 'moved', 'delegate', 'suspended', 'noOrg'] as ActorKey[])
       .map(actor => [actor, `s2a_${actor.toLowerCase()}_${suffix}`])) as Record<ActorKey, string>
     await seedPeople(db, orgs, users)
 
@@ -175,7 +188,8 @@ export async function createMultiOrgFixture(baseUrl: string): Promise<MultiOrgFi
       await connection.query('INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true)', [users.moved, orgs.b])
       await signIn('moved')
     }
-    return { db, orgs, users, objects, moveMover, call, close }
+    const targets = await seedTargets(db, orgs, users.delegate, objects.a.ids.integration!, suffix)
+    return { db, orgs, users, objects, targets, moveMover, call, close }
   } catch (error) {
     await close()
     throw error
@@ -198,7 +212,7 @@ async function seedPeople(db: Pool, orgs: Record<OrgKey | 'c', string>, users: R
   }
   const membership: Record<ActorKey, Array<[org: string, active: boolean]>> = {
     aMember: [[orgs.a, true]], bMember: [[orgs.b, true]], aAdmin: [[orgs.a, true]], bAdmin: [[orgs.b, true]],
-    moved: [[orgs.a, true]], suspended: [[orgs.c, true]], noOrg: [],
+    moved: [[orgs.a, true]], delegate: [[orgs.a, true]], suspended: [[orgs.c, true]], noOrg: [],
   }
   for (const [actor, id] of Object.entries(users) as Array<[ActorKey, string]>) {
     const role = actor === 'aAdmin' || actor === 'bAdmin' ? 'admin' : 'user'
@@ -214,6 +228,40 @@ async function seedPeople(db: Pool, orgs: Record<OrgKey | 'c', string>, users: R
         ON CONFLICT DO NOTHING`, [id, namespace])
     }
   }
+}
+
+/**
+ * Members of `b` to be reached for, `a`'s unlinked directory accounts, and the delegation: the delegate administers the
+ * `stock-prep` namespace for a member group, and member groups belong to no organization (MO-H14), so this one holds a
+ * member of `b`.
+ */
+async function seedTargets(
+  db: Pool, orgs: Record<OrgKey | 'c', string>, delegate: string, integration: string, suffix: string,
+): Promise<Targets> {
+  const users = Object.fromEntries((['bind', 'batchBind', 'localAccount', 'delegated'] as const)
+    .map(name => [name, `s2a_target_${name.toLowerCase()}_${suffix}`])) as Targets['users']
+  for (const id of Object.values(users)) {
+    await db.query(`INSERT INTO users (id, username, email, name, password_hash, role, is_admin, is_active, activation_status)
+      VALUES ($1, $1, $2, $1, 'x', 'user', false, true, 'activated')`, [id, `${id}@s2a.test`])
+    await db.query('INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true)', [id, orgs.b])
+  }
+
+  const directoryAccounts: [string, string] = [randomUUID(), randomUUID()]
+  for (const id of directoryAccounts) {
+    await db.query(`INSERT INTO directory_accounts
+        (id, integration_id, provider, corp_id, external_user_id, external_key, name, open_id, union_id, is_active)
+      VALUES ($1, $2, 'dingtalk', (SELECT corp_id FROM directory_integrations WHERE id = $3), $4, $5, $4, $6, $7, true)`,
+    [id, integration, integration, `ext-${id}`, `key-${id}`, `open-${id}`, `union-${id}`])
+  }
+
+  const group = randomUUID()
+  await db.query(`INSERT INTO roles (id, name) VALUES ('stock-prep_admin', 'stock-prep admin') ON CONFLICT DO NOTHING`)
+  await db.query(`INSERT INTO user_roles (user_id, role_id) VALUES ($1, 'stock-prep_admin') ON CONFLICT DO NOTHING`, [delegate])
+  await db.query('INSERT INTO platform_member_groups (id, name) VALUES ($1, $2)', [group, `s2a-group-${suffix}`])
+  await db.query('INSERT INTO platform_member_group_members (group_id, user_id) VALUES ($1, $2)', [group, users.delegated])
+  await db.query(`INSERT INTO delegated_role_admin_member_groups (admin_user_id, namespace, group_id)
+    VALUES ($1, 'stock-prep', $2)`, [delegate, group])
+  return { users, directoryAccounts }
 }
 
 /**

@@ -16,7 +16,7 @@ import { STRICT_SESSION_ORG_EXEMPT_ENDPOINTS, STRICT_SESSION_ORG_EXEMPT_PREFIXES
 import { createMultiOrgFixture, type ActorKey, type MultiOrgFixture, type ObjectSet, type Reply } from '../helpers/multi-org-fixture'
 import { concretePath } from '../org-isolation/entry-points/gate'
 import {
-  ACTOR_TARGET, OPEN_WRITE_PROBES, OWNERS, SEALED_WRITE_BODIES, injectOrg, probeUrl, writeRequest, type Leak,
+  ACTOR_TARGET, CROSSINGS, OPEN_WRITE_PROBES, OWNERS, SEALED_WRITE_BODIES, injectOrg, probeUrl, writeRequest, type Leak,
 } from '../org-isolation/entry-points/probes'
 import { httpRows, type EntryRow } from '../org-isolation/entry-points/rows'
 import { OPEN_WRITE_CASES, READ_CASES, SEALED_WRITE_CASES } from '../org-isolation/manifests/matrix-expectations'
@@ -147,12 +147,6 @@ suite('MO-S2a entry matrix: two organizations, strict mode', () => {
       if (row.key in PLATFORM_UNPROVEN) expect(ok(reply), describeReply(reply)).toBe(false)
       else expect([401, 403], describeReply(reply)).toContain(reply.status)
     })
-
-    it('MX-34 POST /api/admin/health/check is open to any member (gap)', async () => {
-      expect(rowOf('POST /api/admin/health/check').status).toBe('gap')
-      const reply = await fx.call('bMember', 'POST', '/api/admin/health/check', { body: {} })
-      expect(reply.status, describeReply(reply)).toBe(200)
-    })
   })
 
   /** A body the permission writes accept, so the answer comes from authorization and not from validation. */
@@ -223,6 +217,14 @@ suite('MO-S2a entry matrix: two organizations, strict mode', () => {
       }
       expect([asked.join(' '), through.join(' ')]).toEqual(OPEN_WRITE_CASES[probe.row])
       expect(row.status).toBe('gap')
+    })
+  })
+
+  describe('gap rows that cross by a person, a role or a permission answer: the effect is there', () => {
+    it.each(CROSSINGS.map(crossing => [rowOf(crossing.row).caseId, crossing] as const))('%s', async (_name, crossing) => {
+      expect(rowOf(crossing.row).status).toBe('gap')
+      const { reply, crossed } = await crossing.run(fx)
+      expect(crossed, describeReply(reply)).toBe(true)
     })
   })
 

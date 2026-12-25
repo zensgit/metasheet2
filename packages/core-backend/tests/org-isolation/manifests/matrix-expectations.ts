@@ -7,8 +7,8 @@
  *
  * A sealed row lets nobody through. A gap row lets someone through: that is the leak, seen. The slice that closes it
  * changes the row in entry-points.ts to `sealed` and empties the second column here; a gap row that stops leaking
- * reds until it does. A data row that appears in neither table has no object-level case yet
- * (PENDING_OBJECT_CASES).
+ * reds until it does. Rows that cross by a person, a role or a permission answer are CROSSINGS (probes.ts); a data row
+ * with no case in either place is listed in pending-object-cases.ts.
  */
 
 export type Expectation = readonly [asked: string, through: string]

@@ -3,9 +3,13 @@
  *
  * - HTTP: every registration call site must be reached by the runtime walk (collect-runtime.ts). A route behind a
  *   switch nobody turned on, or a router nobody mounts, shows up here as an unreached site and has to be named.
- * - Everything that is not HTTP (timers, socket events, bus subscriptions, background starts, ports): these cannot be
- *   enumerated from a running server without a database, so the call sites themselves are the entries. A site is
- *   identified by file, enclosing function and call text, never by line number.
+ * - Everything that is not HTTP (timers, delayed calls, queue processors, cron schedules, socket events, bus
+ *   subscriptions, background starts, ports): these cannot be enumerated from a running server without a database, so
+ *   the call sites themselves are the entries. A site is identified by file, enclosing function and call text, never by
+ *   line number.
+ *
+ * What it does not see: a loop written as `while (…) { await sleep() }`, and a registration reached only through a
+ * computed method name on a receiver that is not a router.
  */
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import path from 'node:path'
@@ -25,7 +29,7 @@ export interface SourceSite {
   arg: string
 }
 
-export type NonHttpKind = 'timer' | 'socket' | 'subscription' | 'start' | 'port' | 'job' | 'push'
+export type NonHttpKind = 'timer' | 'delay' | 'queue' | 'schedule' | 'socket' | 'subscription' | 'start' | 'port' | 'job' | 'push'
 
 export interface StaticScan {
   /** `x.get/post/…(path, …)`, `x.route(p)`, `addRoute(method, path, …)` */
@@ -114,72 +118,108 @@ function looksLikePath(node: ts.Node | undefined): boolean {
 
 const SOCKET_RECEIVER = /(^|\.)(socket|io|nsp|namespace|client|wss|server)$|Socket$|Namespace$|\.io$/i
 const BUS_RECEIVER = /(eventBus|events|messageBus|messaging|bus)$/i
-const BUS_METHODS = new Set(['on', 'once', 'subscribe', 'createRpcHandler', 'handle'])
+const BUS_METHODS = new Set(['on', 'once', 'subscribe', 'subscribePattern', 'createRpcHandler', 'handle'])
+const QUEUE_RECEIVER = /([Qq]ueue|(^|\.)provider)$/
+const SCHEDULE_RECEIVER = /(cron|[Ss]cheduler|delayService|^this)$/
+const ROUTER_FACTORY = /^(express\.)?Router$|^express$/
+const ROUTER_TYPE = /^(express\.)?(Router|IRouter|Express|Application)$/
 const START_NAME = /^(start|boot|subscribe|resume|recover|reconcile|requeue|schedule)([A-Z]|$)|^initialize$/
 const PORT_NAME = /^(register[A-Z]\w*(Port|Provider|Resolver|Source|Handler|Sink)|set[A-Z]\w*(Checker|Broadcaster|Resolver|Provider|Port|Interceptor))$/
 
+/** Every name in the file that holds a router or an app, whatever it is called. */
+function routerNames(source: ts.SourceFile): Set<string> {
+  const names = new Set<string>()
+  const isFactory = (node: ts.Expression | undefined): boolean =>
+    !!node && ts.isCallExpression(node) && ROUTER_FACTORY.test(node.expression.getText(source))
+  const visit = (node: ts.Node): void => {
+    if ((ts.isVariableDeclaration(node) || ts.isPropertyDeclaration(node)) && isFactory(node.initializer)) names.add(node.name.getText(source))
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken && isFactory(node.right)) names.add(node.left.getText(source))
+    if (ts.isParameter(node) && node.type && ROUTER_TYPE.test(node.type.getText(source))) names.add(node.name.getText(source))
+    ts.forEachChild(node, visit)
+  }
+  visit(source)
+  return names
+}
+
+/** A `setTimeout` that only bounds or sleeps an await: written inside a Promise, or settling one. */
+function onlyWaits(node: ts.CallExpression, source: ts.SourceFile): boolean {
+  for (let parent: ts.Node | undefined = node.parent; parent; parent = parent.parent) {
+    if (ts.isNewExpression(parent) && parent.expression.getText(source) === 'Promise') return true
+  }
+  return /\b(resolve|reject|abort)\(/.test(node.arguments[0]?.getText(source) ?? '')
+}
+
 export function scanSource(files: string[] = runtimeSourceFiles()): StaticScan {
   const result: StaticScan = { routeSites: [], useSites: [], nonHttp: [] }
-  for (const file of files) {
-    const text = readFileSync(path.join(REPO_DIR, file), 'utf8')
-    const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true,
-      file.endsWith('.ts') ? ts.ScriptKind.TS : ts.ScriptKind.JS)
-    const usesSockets = /socket\.io|from 'ws'|require\('ws'\)|WebSocketServer/.test(text)
-    const scope: string[] = []
+  for (const file of files) scanText(file, readFileSync(path.join(REPO_DIR, file), 'utf8'), result)
+  return result
+}
 
-    const site = (node: ts.Node, callee: string, first: ts.Node | undefined): SourceSite => ({
-      file,
-      line: source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1,
-      within: scope.join('.') || '(module)',
-      callee,
-      arg: argText(first, source),
-    })
+/** One file's sites, from its text; the guard's self-test hands it snippets. */
+export function scanText(file: string, text: string, result: StaticScan = { routeSites: [], useSites: [], nonHttp: [] }): StaticScan {
+  const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true,
+    file.endsWith('.ts') ? ts.ScriptKind.TS : ts.ScriptKind.JS)
+  const usesSockets = /socket\.io|from 'ws'|require\('ws'\)|WebSocketServer/.test(text)
+  const routers = routerNames(source)
+  const isRouter = (receiver: string): boolean => routers.has(receiver) || ROUTER_RECEIVER.test(receiver)
+  const scope: string[] = []
 
-    const visit = (node: ts.Node): void => {
-      const scopeName = nameOfScope(node, source)
-      if (scopeName) scope.push(scopeName)
-      if (ts.isCallExpression(node)) {
-        const target = node.expression
-        const [first] = node.arguments
-        if (ts.isIdentifier(target)) {
-          const name = target.text
-          if (name === 'setInterval') result.nonHttp.push({ kind: 'timer', ...site(target, name, first) })
-          else if (name === 'addRoute') result.routeSites.push(site(target, name, first))
-          else if (PORT_NAME.test(name)) result.nonHttp.push({ kind: 'port', ...site(target, name, first) })
-          else if (START_NAME.test(name) && file === 'packages/core-backend/src/index.ts') result.nonHttp.push({ kind: 'start', ...site(target, name, first) })
-        } else if (ts.isPropertyAccessExpression(target)) {
-          const method = target.name.text
-          const receiver = textOf(target.expression, source)
-          const callee = `${receiver}.${method}`
-          const here = () => site(target.name, callee, first)
-          if (method === 'setInterval') result.nonHttp.push({ kind: 'timer', ...here() })
-          else if (method === 'addRoute') result.routeSites.push(here())
-          else if (method === 'registerJob') result.nonHttp.push({ kind: 'job', ...here() })
-          else if (VERBS.has(method) && ROUTER_RECEIVER.test(receiver) && looksLikePath(first) && node.arguments.length >= 2) result.routeSites.push(here())
-          else if (method === 'route' && ROUTER_RECEIVER.test(receiver) && looksLikePath(first)) result.routeSites.push(here())
-          else if (method === 'use' && ROUTER_RECEIVER.test(receiver)) result.useSites.push(here())
-          if (PORT_NAME.test(method)) result.nonHttp.push({ kind: 'port', ...here() })
-          if (usesSockets && (method === 'on' || method === 'of') && SOCKET_RECEIVER.test(receiver) && first && ts.isStringLiteralLike(first)) {
-            result.nonHttp.push({ kind: 'socket', ...here() })
-          } else if (BUS_METHODS.has(method) && BUS_RECEIVER.test(receiver)) {
-            result.nonHttp.push({ kind: 'subscription', ...here() })
-          } else if (file === 'packages/core-backend/src/index.ts' && START_NAME.test(method)) {
-            result.nonHttp.push({ kind: 'start', ...here() })
-          }
-          // Where something is sent to a user or a room: the outbound side of the realtime surface.
-          if (method === 'sendTo' || method === 'broadcastTo') result.nonHttp.push({ kind: 'push', ...here() })
-        } else if (ts.isElementAccessExpression(target)) {
-          const receiver = textOf(target.expression, source)
-          if (ROUTER_RECEIVER.test(receiver) && node.arguments.length >= 2) {
-            result.routeSites.push(site(target.argumentExpression, `${receiver}[${textOf(target.argumentExpression, source)}]`, first))
-          }
+  const site = (node: ts.Node, callee: string, first: ts.Node | undefined): SourceSite => ({
+    file,
+    line: source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1,
+    within: scope.join('.') || '(module)',
+    callee,
+    arg: argText(first, source),
+  })
+
+  const visit = (node: ts.Node): void => {
+    const scopeName = nameOfScope(node, source)
+    if (scopeName) scope.push(scopeName)
+    if (ts.isCallExpression(node)) {
+      const target = node.expression
+      const [first] = node.arguments
+      if (ts.isIdentifier(target)) {
+        const name = target.text
+        if (name === 'setInterval') result.nonHttp.push({ kind: 'timer', ...site(target, name, first) })
+        else if (name === 'setTimeout') { if (!onlyWaits(node, source)) result.nonHttp.push({ kind: 'delay', ...site(target, name, first) }) }
+        else if (name === 'addRoute') result.routeSites.push(site(target, name, first))
+        else if (PORT_NAME.test(name)) result.nonHttp.push({ kind: 'port', ...site(target, name, first) })
+        else if (START_NAME.test(name) && file === 'packages/core-backend/src/index.ts') result.nonHttp.push({ kind: 'start', ...site(target, name, first) })
+      } else if (ts.isPropertyAccessExpression(target)) {
+        const method = target.name.text
+        const receiver = textOf(target.expression, source)
+        const callee = `${receiver}.${method}`
+        const here = () => site(target.name, callee, first)
+        if (method === 'setInterval') result.nonHttp.push({ kind: 'timer', ...here() })
+        else if (method === 'setTimeout') { if (!onlyWaits(node, source)) result.nonHttp.push({ kind: 'delay', ...here() }) }
+        else if (method === 'process' && QUEUE_RECEIVER.test(receiver)) result.nonHttp.push({ kind: 'queue', ...here() })
+        else if (method === 'schedule' && SCHEDULE_RECEIVER.test(receiver)) result.nonHttp.push({ kind: 'schedule', ...here() })
+        else if (method === 'addRoute') result.routeSites.push(here())
+        else if (method === 'registerJob') result.nonHttp.push({ kind: 'job', ...here() })
+        else if (VERBS.has(method) && isRouter(receiver) && looksLikePath(first) && node.arguments.length >= 2) result.routeSites.push(here())
+        else if (method === 'route' && isRouter(receiver) && looksLikePath(first)) result.routeSites.push(here())
+        else if (method === 'use' && isRouter(receiver)) result.useSites.push(here())
+        if (PORT_NAME.test(method)) result.nonHttp.push({ kind: 'port', ...here() })
+        if (usesSockets && (method === 'on' || method === 'of') && SOCKET_RECEIVER.test(receiver) && first && ts.isStringLiteralLike(first)) {
+          result.nonHttp.push({ kind: 'socket', ...here() })
+        } else if (BUS_METHODS.has(method) && BUS_RECEIVER.test(receiver)) {
+          result.nonHttp.push({ kind: 'subscription', ...here() })
+        } else if (file === 'packages/core-backend/src/index.ts' && START_NAME.test(method)) {
+          result.nonHttp.push({ kind: 'start', ...here() })
+        }
+        // Where something is sent to a user or a room: the outbound side of the realtime surface.
+        if (method === 'sendTo' || method === 'broadcastTo') result.nonHttp.push({ kind: 'push', ...here() })
+      } else if (ts.isElementAccessExpression(target)) {
+        const receiver = textOf(target.expression, source)
+        if (isRouter(receiver) && node.arguments.length >= 2) {
+          result.routeSites.push(site(target.argumentExpression, `${receiver}[${textOf(target.argumentExpression, source)}]`, first))
         }
       }
-      ts.forEachChild(node, visit)
-      if (scopeName) scope.pop()
     }
-    visit(source)
+    ts.forEachChild(node, visit)
+    if (scopeName) scope.pop()
   }
+  visit(source)
   return result
 }
 
