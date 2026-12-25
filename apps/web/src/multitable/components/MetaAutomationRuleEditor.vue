@@ -5225,7 +5225,13 @@ const callConnectionSaveBlockReasons = computed<SaveBlockReason[]>(() => {
   const sent = buildPayload().actions ?? []
   const shape = { actionType: sent[0]?.type ?? '', actionConfig: sent[0]?.config, actions: sent }
   const placement = checkCallConnectionPlacement(shape)
-  if (placement && placement.code !== 'transform_first') push(`callConnection:placement:${placement.code}`, placement.code, indexes[0])
+  if (placement?.at !== undefined) {
+    reasons.push({
+      key: `callConnection:placement:${placement.code}`,
+      message: callConnectionBlockText(placement.code, placement.at, isZh.value),
+      anchor: `[data-action-index="${placement.at}"]`,
+    })
+  } else if (placement && placement.code !== 'transform_first') push(`callConnection:placement:${placement.code}`, placement.code, indexes[0])
   const built = indexes.map((idx) => ({ idx, config: buildCallConnectionConfig(actions[idx].config) }))
   const firstRead = indexes.find((index) => !actions[index].scope)
   const firstColumns = firstRead === undefined ? [] : callConnectionDraftOf(actions[firstRead]).ccRowColumns ?? []

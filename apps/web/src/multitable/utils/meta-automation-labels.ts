@@ -2385,8 +2385,12 @@ export function callConnectionBlockText(code: string, index: number | null, isZh
         : 'Read an external connection cannot share a rule with start approval or wait for callback.'
     case 'foreign_steps':
       return step + (zh
-        ? '只有「读取外部连接」的编号和分支的条件能用前面步骤的结果。请从其他动作里去掉这种引用。'
-        : 'only the number on Read an external connection and the conditions of a branch can use an earlier step. Remove that from the other actions.')
+        ? '这里不能用前面步骤的结果，请去掉这种引用。只有「读取外部连接」的编号和分支的条件能用。'
+        : 'the result of an earlier step cannot be used here. Remove it. Only the number on Read an external connection and the conditions of a branch can use it.')
+    case 'foreign_row':
+      return step + (zh
+        ? '这里不能用点选的那一行，请去掉这种引用。只有「读取外部连接」的编号能用。'
+        : 'the picked row cannot be used here. Remove it. Only the number on Read an external connection can use it.')
     case 'step_condition':
       return zh ? '有分支条件引用的步骤结果写法不对，请重新选择。' : 'A branch condition names a step result the wrong way. Choose it again.'
     case 'key_required':

@@ -1125,6 +1125,22 @@ describe('call_connection rule editor', () => {
     expect(validateCallConnectionPlacement({ actionType: 'call_connection', actionConfig: {}, actions }) === null).toBe(allowed)
   })
 
+  it.each([
+    ['foreign_steps', '{{steps.orders.output.count}} rows', '动作 2：这里不能用前面步骤的结果，请去掉这种引用。只有「读取外部连接」的编号和分支的条件能用。'],
+    ['foreign_row', 'about {{row.item}}', '动作 2：这里不能用点选的那一行，请去掉这种引用。只有「读取外部连接」的编号能用。'],
+  ])('%s names the action to change and leads to it, not to the read', async (code, message, sentence) => {
+    const { container } = mountEditor({
+      rule: rule({ actions: [{ type: 'call_connection', config: storedCall() }, { type: 'send_notification', config: { userIds: ['user_1'], message } }] }),
+    })
+    await flush()
+    expect(blockText(container, `callConnection:placement:${code}`)).toBe(sentence)
+    const scrolled: Array<string | undefined> = []
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value(this: HTMLElement) { scrolled.push(this.dataset.actionIndex) } })
+    q(container, `[data-reason-key="callConnection:placement:${code}"]`)?.click()
+    await flush()
+    expect(scrolled).toEqual(['1'])
+  })
+
   it('req 11: everyday wording, and the panel styles use tokens', () => {
     const keys = [
       'editor.libraryDescCallConnection',

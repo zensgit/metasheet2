@@ -81,6 +81,8 @@ export interface CallConnectionCheck<C extends string> {
   code: C
   /** Byte-identical to the server's message for the same input and `path`. */
   message: string
+  /** The top-level action to change, where that is not the read. */
+  at?: number
 }
 
 export type CallConnectionParseCode =
@@ -392,18 +394,21 @@ export function checkCallConnectionPlacement(
     return { code: 'suspending', message: 'call_connection cannot share a rule with start_approval or wait_for_callback' }
   }
   const conditions: string[] = []
-  const rest = steps.filter((step) => step.type !== CALL_CONNECTION_ACTION_TYPE).map((step) => {
+  const rest = steps.map((step) => {
+    if (step.type === CALL_CONNECTION_ACTION_TYPE) return null
     const config = withoutStepConditions(step, conditions)
     return inBranch && step.type === 'condition_branch' && isRecord(config) ? withoutBranchReads(config) : config
   })
   if (conditions.some((fieldId) => !stepConditionField(fieldId))) {
     return { code: 'step_condition', message: 'a condition_branch condition names a step the wrong way: use steps.<name>.output.count or steps.<name>.output.first.<column>' }
   }
-  if (rest.some(usesStepOutput)) {
-    return { code: 'foreign_steps', message: 'only call_connection inputs and condition_branch conditions can use a steps.* value; remove it from the other actions of the rule' }
+  const foreignSteps = rest.findIndex(usesStepOutput)
+  if (foreignSteps >= 0) {
+    return { code: 'foreign_steps', at: foreignSteps, message: 'only call_connection inputs and condition_branch conditions can use a steps.* value; remove it from the other actions of the rule' }
   }
-  if (rest.some((config) => holdsText(config, (text) => ROW_TEMPLATE.test(text)))) {
-    return { code: 'foreign_row', message: 'only call_connection inputs can use a row.* value; remove it from the other actions of the rule' }
+  const foreignRow = rest.findIndex((config) => holdsText(config, (text) => ROW_TEMPLATE.test(text)))
+  if (foreignRow >= 0) {
+    return { code: 'foreign_row', at: foreignRow, message: 'only call_connection inputs can use a row.* value; remove it from the other actions of the rule' }
   }
   return null
 }
