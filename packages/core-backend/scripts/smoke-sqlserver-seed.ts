@@ -2,7 +2,8 @@
 //
 // Creates `smoke_db.dbo.smoke_probe` (a tiny, isolated DB so the smoke's schema introspection stays
 // clean and fast) so `smoke:sqlserver` can exercise tableExists / getTableInfo and BOTH select
-// branches (TOP + OFFSET/FETCH) against a real engine — not only connect/SELECT.
+// branches (TOP + OFFSET/FETCH) against a real engine — not only connect/SELECT. `smoke_shown` holds one row of the
+// column types whose value a driver changes on the way; the smoke compares it with what the server itself shows.
 //
 // It uses the `mssql` driver DIRECTLY for the DDL/DML: the production MSSQLAdapter is read-only by
 // design, so seeding does not go through it. Env-gated exactly like the smoke (skips with no target),
@@ -75,7 +76,16 @@ async function main(): Promise<void> {
         ' CREATE TABLE smoke_db.dbo.smoke_probe (id INT NOT NULL PRIMARY KEY, name NVARCHAR(50) NULL);' +
         " INSERT INTO smoke_db.dbo.smoke_probe (id, name) VALUES (1, 'a'), (2, 'b'), (3, 'c'), (4, 'd'), (5, 'e');"
     )
-    console.log('[ok] seeded smoke_db.dbo.smoke_probe (5 rows)')
+    await pool.request().query(
+      "IF OBJECT_ID('smoke_db.dbo.smoke_shown', 'U') IS NOT NULL DROP TABLE smoke_db.dbo.smoke_shown;" +
+        ' CREATE TABLE smoke_db.dbo.smoke_shown (id INT NOT NULL PRIMARY KEY, made_on DATE, made_clock TIME(3),' +
+        ' made_at DATETIME, made_at2 DATETIME2(3), made_small SMALLDATETIME, made_zoned DATETIMEOFFSET(3),' +
+        ' code CHAR(10), ncode NCHAR(10), title NVARCHAR(50), ratio REAL, amount DECIMAL(28,10), long_id BIGINT, flag BIT);' +
+        " INSERT INTO smoke_db.dbo.smoke_shown VALUES (1, '2026-12-25', '16:30:05.250'," +
+        " '2026-12-25T16:30:05', '2026-12-25T16:30:05.120', '2026-12-25T16:30:00', '2026-12-25T16:30:05+08:00'," +
+        " 'A-1', N'物料', N'文字', 2.3, 476751016.37, 9007199254740993, 1);"
+    )
+    console.log('[ok] seeded smoke_db.dbo.smoke_probe (5 rows) and smoke_shown (1 row)')
   } finally {
     await pool.close()
   }
