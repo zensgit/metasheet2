@@ -899,6 +899,14 @@ suite('MO-A3a home organization (real tables)', () => {
         .toEqual([heldId, unownedId].sort())
     })
 
+    it('1f activation compares a named organization with the source one as written, spaces around it included', async () => {
+      const padded = await newOrg(` padded-${uid()}`)
+      const userId = await newUser({ activation: 'pending_activation' })
+      await heldBy(padded, userId)
+      await activation.activatePendingUser({ userId, orgId: padded, mode: 'admin_no_password', adminUserId: ADMIN.id })
+      expect(await activeOrgs(userId)).toEqual([padded])
+    })
+
     it('2 activation: refused with its own code, the user stays pending and gets no membership', async () => {
       const p = person('activate')
       const userId = await outsider({ activation: 'pending_activation', email: p.email })

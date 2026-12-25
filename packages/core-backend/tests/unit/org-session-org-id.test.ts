@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isSessionOrgId, namedOrgId } from '../../src/org/org-membership-at-home'
+import { activationOrgId, isSessionOrgId, namedOrgId } from '../../src/org/org-membership-at-home'
 
 /**
  * MO-A3a: which organization ids a session may carry. In multi-organization mode an id with white space around it, in
@@ -28,6 +28,11 @@ describe('the organization id of a session', () => {
   it('reading a named id in multi-organization mode drops only ordinary spaces and line breaks', () => {
     expect([namedOrgId(' corp\n', MULTI), namedOrgId('\u00a0corp', MULTI), namedOrgId('\u00a0', MULTI)])
       .toEqual(['corp', '\u00a0corp', undefined])
+  })
+
+  it.each(PADDED)('activation compares it as written in multi-organization mode, with `trim` otherwise: %j', (id) => {
+    expect([activationOrgId(id, MULTI), activationOrgId(id, COMPAT)]).toEqual([id, id.trim()])
+    for (const env of [MULTI, COMPAT]) expect([activationOrgId('  ', env), activationOrgId(null, env)]).toEqual(['', ''])
   })
 
   it.each(PADDED)('in compatibility mode reads exactly what `trim` reads: %j', (id) => {

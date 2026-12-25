@@ -157,7 +157,7 @@ import { AttendanceW4OperationError } from '../attendance/w4c0-operation-contrac
 import { Logger } from '../core/logger'
 import { getCorrelationId } from '../context/request-context'
 import { isValidCorrelationId } from '../middleware/correlation'
-import { namedOrgId } from '../org/org-membership-at-home'
+import { activationOrgId } from '../org/org-membership-at-home'
 
 const logger = new Logger('AdminUsersRoutes')
 
@@ -2966,6 +2966,12 @@ function parseOptionalNonEmptyString(
   return value.trim()
 }
 
+// MO-A3a: validated as before; the id itself is read as activation reads the source's, so the two compare.
+function parseOptionalActivationOrgId(value: unknown): string | null | undefined {
+  const parsed = parseOptionalNonEmptyString(value, 'orgId')
+  return typeof parsed === 'string' ? activationOrgId(value) : parsed
+}
+
 function parseActivateRequest(
   raw: unknown,
   routeUserId?: string,
@@ -3016,9 +3022,7 @@ function parseActivateRequest(
     temporaryPassword: typeof body.temporaryPassword === 'string'
       ? body.temporaryPassword
       : undefined,
-    // MO-A3a: validated as before; the id itself is read as activation reads the source's (never renamed by `trim`
-    // in multi-organization mode).
-    orgId: parseOptionalNonEmptyString(body.orgId, 'orgId') && namedOrgId(body.orgId),
+    orgId: parseOptionalActivationOrgId(body.orgId),
     directoryAccountId: parseOptionalNonEmptyString(
       body.directoryAccountId,
       'directoryAccountId',

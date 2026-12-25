@@ -50,8 +50,7 @@ import {
   refuseDingTalkSource,
   type DingTalkLoginSource,
 } from './dingtalk-login-source'
-import { isMultiOrgEnabled } from '../org/multi-org-mode'
-import { namedOrgId } from '../org/org-membership-at-home'
+import { activationOrgId } from '../org/org-membership-at-home'
 
 export type ActivateMode = 'temp_password' | 'sso' | 'admin_no_password'
 
@@ -150,16 +149,6 @@ function throwCoded(message: string, code: ActivateErrorCode): never {
   throw err
 }
 
-// MO-A3a: with several organizations an id is taken as it is. Trimming a source's organization would write the
-// membership into another one. Without the switch both read as before.
-function sourceOrgId(value: unknown): string {
-  return isMultiOrgEnabled() ? String(value ?? '') : String(value || '').trim()
-}
-
-function requestedOrgIdOf(value: string | null | undefined): string | null {
-  return namedOrgId(value) ?? null
-}
-
 /**
  * Activate a pending user. All durable writes in one transaction.
  */
@@ -236,7 +225,7 @@ export async function activatePendingUser(
       directoryAccountId: input.directoryAccountId ?? null,
       requireDingTalkSso: input.mode === 'sso',
       expectedDingTalkIdentity: input.expectedDingTalkIdentity ?? null,
-      requestedOrgId: requestedOrgIdOf(input.orgId),
+      requestedOrgId: activationOrgId(input.orgId) || null,
     })
     membershipOrgId = source.orgId
     const activationScope = await resolveActivationCredentialScope(client, {
@@ -643,8 +632,8 @@ async function assertDirectorySourceActiveForActivate(
     // write, so it never joins the candidate set.
     const candidateOrgIds = [...new Set(
       activeEligibleRows
-        .map((candidate) => sourceOrgId(candidate.integration_org_id))
-        .filter((orgId) => orgId.trim().length > 0),
+        .map((candidate) => activationOrgId(candidate.integration_org_id))
+        .filter((orgId) => orgId.length > 0),
     )]
     if (candidateOrgIds.length === 0) {
       throwCoded(
@@ -654,7 +643,7 @@ async function assertDirectorySourceActiveForActivate(
     }
     const connectionIdsFor = (orgId: string): readonly string[] => {
       const ids = activeEligibleRows
-        .filter((candidate) => sourceOrgId(candidate.integration_org_id) === orgId)
+        .filter((candidate) => activationOrgId(candidate.integration_org_id) === orgId)
         .map((candidate) => String(candidate.integration_id || '').trim())
         .filter((id) => id.length > 0)
       return [...new Set(ids)].sort()
@@ -732,7 +721,7 @@ export async function resolveActivationDirectorySource(
     directoryAccountId,
     requireDingTalkSso: false,
     expectedDingTalkIdentity: null,
-    requestedOrgId: requestedOrgIdOf(input.requestedOrgId) || null,
+    requestedOrgId: activationOrgId(input.requestedOrgId) || null,
   })
   return { orgId: source.orgId, directoryAccountId }
 }

@@ -42,3 +42,13 @@ export function isSessionOrgId(value: unknown, env: NodeJS.ProcessEnv = process.
   if (typeof value !== 'string' || value.trim().length === 0) return false
   return !isMultiOrgEnabled(env) || value.trim() === value
 }
+
+/**
+ * An organization id as activation compares it, the source's and the one an administrator names alike: with `trim` in
+ * compatibility mode; exactly as written in multi-organization mode, where trimming would write the membership into
+ * another organization. Empty when there is none.
+ */
+export function activationOrgId(value: unknown, env: NodeJS.ProcessEnv = process.env): string {
+  if (typeof value !== 'string' || value.trim().length === 0) return ''
+  return isMultiOrgEnabled(env) ? value : value.trim()
+}
