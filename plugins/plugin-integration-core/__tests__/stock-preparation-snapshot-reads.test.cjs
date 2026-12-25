@@ -639,6 +639,17 @@ async function main() {
       ['GB-5782', null, 30, ['added']]]))
     assert.deepEqual(replaced.reviewItems, [])
   })
+  await run('parts below an assembly that is issued again never moved, even when its old issue is still used elsewhere', async () => {
+    const parts = { ...bom, old: ['J2601-05', '箱体', 'Q235', 'A'], new: ['J2601-05', '箱体', 'Q345', 'B'] }
+    const below = [['old', 'm8', 4], ['new', 'm8', 4]]
+    const before = [...frame, ['one', 'old', 1], ['two', 'old', 1], below[0]]
+    const after = [...frame, ['one', 'new', 1], ['two', 'old', 1], ...below]
+    for (const [from, to] of [[before, after], [after, before]]) {
+      const details = await compareBom('main', parts, from, 'main', parts, to)
+      assert.equal(details.rows.some(row => row.changes.includes('positionChanged')), false)
+      assert.deepEqual(held(details), [['GB-5782', '螺栓', 'M8x30', 'parent_unclear', 1, 1]])
+    }
+  })
   await run('an assembly that is edited and issued again is one changed row, and nothing below it moved', async () => {
     const parts = { ...bom, box: ['J2601-05', '箱体', 'Q235'], arm: ['J2601-06', '臂', 'Q235'], pin: ['J2601-07', '销', '45'],
       box2: ['J2601-05', '箱体', 'Q345', 'B'], arm2: ['J2601-06', '臂', 'Q345', 'B'], main2: ['J2601-00', '总图 改', 'Q235', 'B'] }

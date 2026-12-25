@@ -1027,7 +1027,7 @@ function pairSnapshotLines(base, batch) {
 
 // A line moved when its parents are not each other's pair. The row of a moved parent covers the lines below
 // it. Null when nobody can tell: a parent is not in the archive, is held for review, or may be the same part
-// edited and issued again, that is, a new part with the number of one that is gone.
+// edited and issued again, because both have one number. The old issue can still be in use elsewhere.
 function snapshotLineMoved(before, after) {
   const [from, to] = [before.parent, after.parent]
   if (before.position === after.position) return false
@@ -1036,7 +1036,7 @@ function snapshotLineMoved(before, after) {
   if (!from || !to) return null
   if (from.twin === to) return false
   if (from.twin || to.twin) return true
-  return from.held || to.held || (from.code === to.code && !from.known && !to.known) ? null : true
+  return from.held || to.held || from.code === to.code ? null : true
 }
 
 // Every archived business field, compared line by line. Anything unclear stays a review item that names
