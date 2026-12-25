@@ -530,14 +530,15 @@ export function createYidaOwnerClient(options: { onInvalidated?: (code?: string)
         return { targets, target }
       }, body, signal)
     },
-    listSettings(sheetId: string, signal?: AbortSignal): Promise<readonly YidaTargetSetting[]> {
-      const body = checkedInput(() => ({ sheetId: canonical(sheetId) }))
+    /** `columnIds`: every column a mapping of this sheet may use, by the rule the server also applies when saving. */
+    listSettings(sheetId: string, signal?: AbortSignal): Promise<{ settings: readonly YidaTargetSetting[]; columnIds: ReadonlySet<string> }> {
+      const body = checkedInput(() => ({ sheetId: canonical(sheetId), withColumns: true }))
       return request('/target-settings/list', 'POST', 200, value => {
-        const { settings } = object(value, ['settings'])
-        if (!Array.isArray(settings) || settings.length > 16) invalid()
+        const { settings, columnIds } = object(value, ['settings', 'columnIds'])
+        if (!Array.isArray(settings) || settings.length > 16 || !Array.isArray(columnIds)) invalid()
         const rows = settings.map(item => targetSetting(item, body.sheetId))
         if (new Set(rows.map(item => item.targetRef)).size !== rows.length) invalid()
-        return Object.freeze(rows)
+        return Object.freeze({ settings: Object.freeze(rows), columnIds: new Set(columnIds.map(canonical)) })
       }, body, signal)
     },
     saveSetting(input: YidaTargetSave, signal?: AbortSignal): Promise<YidaTargetSetting> {

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick, ref, shallowRef, type App } from 'vue'
 import StockPreparationYidaTargets from '../src/components/integration/stockPreparation/StockPreparationYidaTargets.vue'
 import { approval, catalog, commandId, connection, draft, fields, id, initialized, list, observation,
-  ok, preview, setting, submitted, token } from './fixtures/yidaTargetSettings'
+  ok, preview, setting, settingsList, submitted, token } from './fixtures/yidaTargetSettings'
 
 describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
   let app: App, root: HTMLDivElement
@@ -45,7 +45,7 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
   }
   it('opens the shared settings from a project without drafting, approving or sending anything', async () => {
     fetchSpy.mockResolvedValueOnce(ok(initialized)).mockResolvedValueOnce(ok(list([1])))
-      .mockResolvedValueOnce(ok({ settings: [setting(1)] }))
+      .mockResolvedValueOnce(ok(settingsList([setting(1)])))
     const onSettingsEntry = vi.fn()
     app = createApp(() => h(StockPreparationYidaTargets, {
       sheetId: 'sheet1', fields, views: [], availableRows: [], selectedIds: [], labels: {},
@@ -64,7 +64,7 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
 
   async function open(slots = [1, 2, 3], configured = slots, options = {}) {
     await mount(options)
-    fetchSpy.mockResolvedValueOnce(ok(list(slots))).mockResolvedValueOnce(ok({ settings: configured.map(slot => setting(slot)) }))
+    fetchSpy.mockResolvedValueOnce(ok(list(slots))).mockResolvedValueOnce(ok(settingsList(configured.map(slot => setting(slot)))))
     await click('sp-push-open')
     await click('sp-push-settings')
   }
@@ -147,7 +147,7 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
   })
   describe('stock-preparation push menu', () => {
     async function menu(settings = [setting(1), setting(2), setting(3)]) {
-      fetchSpy.mockResolvedValueOnce(ok(list())).mockResolvedValueOnce(ok({ settings }))
+      fetchSpy.mockResolvedValueOnce(ok(list())).mockResolvedValueOnce(ok(settingsList(settings)))
       await click('sp-push-open')
     }
     it('offers only enabled mappings for this sheet and previews exactly the checked targets on explicit action', async () => {
@@ -327,7 +327,7 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
       await menu()
       await click('sp-push-pick-1')
       await click('sp-push-open')
-      fetchSpy.mockResolvedValueOnce(ok(list([1]))).mockResolvedValueOnce(ok({ settings: [setting(2)] }))
+      fetchSpy.mockResolvedValueOnce(ok(list([1]))).mockResolvedValueOnce(ok(settingsList([setting(2)])))
       await click('sp-push-open')
       expect(q('sp-push-menu').textContent).toContain('无法读取')
       expect(find('sp-push-pick-1')).toBeNull()
@@ -380,7 +380,7 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
     expect(find('sp-batch-final')).toBeNull()
     expect(find('sp-batch-counts')).toBeNull()
     await click('sp-target-close')
-    fetchSpy.mockResolvedValueOnce(ok(list([1]))).mockResolvedValueOnce(ok({ settings: [setting(1)] }))
+    fetchSpy.mockResolvedValueOnce(ok(list([1]))).mockResolvedValueOnce(ok(settingsList([setting(1)])))
     await click('sp-push-open')
     await click('sp-push-settings')
     expect(q('sp-source-row-record1').checked).toBe(false)
@@ -471,6 +471,22 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
     expect(sent('/target-settings/draft')).toEqual([])
     expect(sent('/approvals')).toEqual([])
     expect(sent('/submissions')).toEqual([])
+  })
+
+  it('offers the columns that the server lists, no matter what the page knows about them', async () => {
+    await mount()
+    fetchSpy.mockResolvedValueOnce(ok(list([1, 2]))).mockResolvedValueOnce(ok(settingsList([setting(2)], ['column0', 'column1', 'unknown'])))
+    await click('sp-push-open')
+    await click('sp-push-settings')
+    const mapping = q('sp-target-mapping-2').textContent
+    expect(mapping).toContain(fields[1].name + ' → component1')
+    expect(mapping).toContain('列不可用 → component2')
+    expect(mapping).not.toContain(fields[2].name)
+    fetchSpy.mockResolvedValueOnce(ok({ connections: [connection] }))
+    await click('sp-target-edit-2')
+    await readForm(2)
+    expect([...q('sp-target-column-component1').querySelectorAll('option')].map(option => option.getAttribute('value')).filter(Boolean))
+      .toEqual(['column0', 'column1'])
   })
 
   it.each([1, 2])('shows the refusal of an option rule on an identity field beside that field, on the product form only (target %i)', async slot => {
@@ -741,7 +757,7 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
   })
   it('requires revocation before replacing an active grant after a settings change', async () => {
     await open(); await prepare([2]); await approve(2)
-    fetchSpy.mockResolvedValueOnce(ok(list())).mockResolvedValueOnce(ok({ settings: [setting(2, { version: 2 })] }))
+    fetchSpy.mockResolvedValueOnce(ok(list())).mockResolvedValueOnce(ok(settingsList([setting(2, { version: 2 })])))
     await click('sp-target-reload')
     expect(find('sp-send')).toBeNull()
     expect(q('sp-revoke', row(2))).toBeTruthy()
@@ -1086,7 +1102,7 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
       await click('sp-batch-all'); await click('sp-batch-review')
       fetchSpy.mockRejectedValueOnce(new Error('lost response'))
       await click('sp-batch-confirm')
-      fetchSpy.mockResolvedValueOnce(ok(list())).mockResolvedValueOnce(ok({ settings: [setting(1, { version: 2 })] }))
+      fetchSpy.mockResolvedValueOnce(ok(list())).mockResolvedValueOnce(ok(settingsList([setting(1, { version: 2 })])))
       await click('sp-target-reload')
       expect(find('sp-approve')).toBeNull()
       fetchSpy.mockResolvedValueOnce(ok({ matched: true, draft: a2.source }))
