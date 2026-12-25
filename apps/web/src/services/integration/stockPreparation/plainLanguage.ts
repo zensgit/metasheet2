@@ -338,14 +338,14 @@ export const STOCK_PREP_BLOCKER_PLAIN: Record<string, StockPrepPlainEntry> = Obj
   STOCK_PREP_CARRY_TARGET_NOT_OWNED: Object.freeze({
     zh: '系统没法确认服务器上绑定的备料主表属于您的工厂',
     en: 'The system cannot confirm that the stock-preparation table bound on the server belongs to your factory',
-    zhNext: '为保护数据,结转、导出和通知下一步都会被拒绝;拉取不做这项检查,已有数据没有变化。请让部署人员核对服务器上备料主表的绑定,在本页点「开始安装」解决不了。',
-    enNext: 'To protect the data, carry-over, export and notifying the next person are refused; a pull does not make this check, and existing data has not changed. Ask the people who run the server to check the table binding there — “Start install” on this page cannot fix it.',
+    zhNext: '所有项目共用这张主表时,结转、导出和通知下一步都会被拒绝。每个项目有自己的备料表时,这一条不影响这三项,但新建项目表和写入数据可能失败,新表也可能缺少客户自己的列。拉取不做这项检查,已有数据没有变化。请让部署人员核对服务器上备料主表的绑定,在本页点「开始安装」解决不了。',
+    enNext: 'Where all projects share this table, carry-over, export and notifying the next person are refused. Where every project has its own sheet this does not affect these three, but creating a project sheet or writing to it may fail, and a new sheet may lack the customer’s own columns. A pull does not make this check, and existing data has not changed. Ask the people who run the server to check the table binding there — “Start install” on this page cannot fix it.',
   }),
   STOCK_PREP_CARRY_TARGET_HUMAN_FIELDS_UNBOUND: Object.freeze({
     zh: '有些人工填写的列,在服务器的配置里没有对应到备料主表',
     en: 'Some columns that people fill in are not matched to the stock-preparation table in the server configuration',
-    zhNext: '拉取照常进行,已有数据没有变化;但是零件换了位置、变成新的一行时,这些列里填好的内容带不过去,结转也会被拒绝。请先让部署人员在服务器的配置里补全这些列。',
-    enNext: 'Pulls still run and existing data has not changed. But when a part moves and becomes a new row, what was filled into these columns does not come along, and carrying it over is refused. Ask the people who run the server to add these columns to the configuration first.',
+    zhNext: '拉取照常进行,已有数据没有变化。所有项目共用这张主表时,零件换了位置、变成新的一行,这些列里填好的内容就带不过去,结转也会被拒绝;每个项目有自己的备料表时不受影响。请先让部署人员在服务器的配置里补全这些列。',
+    enNext: 'Pulls still run and existing data has not changed. Where all projects share this table, a part that moves and becomes a new row leaves behind what was filled into these columns, and carrying it over is refused; projects with their own sheets are not affected. Ask the people who run the server to add these columns to the configuration first.',
   }),
 })
 

@@ -1249,9 +1249,9 @@ async function carryBindingReportsWhatTheWallWillDo() {
 async function carryBindingFaultsAreSilentWithProjectSheets() {
   const codes = [PREFLIGHT_BLOCKER_CODES.CARRY_TARGET_NOT_OWNED, PREFLIGHT_BLOCKER_CODES.CARRY_TARGET_HUMAN_FIELDS_UNBOUND]
   const reported = (res) => res.body.data.blockers.map((entry) => entry.code).filter((code) => codes.includes(code))
-  const faulty = (services, objectId = DECLARED_SANDBOX_OBJECT_ID) => mount({
-    packs: { [PACK_ID]: packDeclaring(DECLARED_SANDBOX_OBJECT_ID) },
-    extFieldMapping: EXT_FIELD_MAPPING_CONFIG,
+  const faulty = (services, objectId = DECLARED_SANDBOX_OBJECT_ID, packs = { [PACK_ID]: packDeclaring(DECLARED_SANDBOX_OBJECT_ID) }) => mount({
+    packs,
+    extFieldMapping: packs[PACK_ID] ? EXT_FIELD_MAPPING_CONFIG : undefined,
     objects: readyObjects(DECLARED_SANDBOX_OBJECT_ID),
     config: tableActionConfig({ objectId, sheetId: 'sheet_bound_by_hand', without: [HUMAN_PRESERVED_FIELD_IDS[0]] }),
     ownedSheetIds: [],
@@ -1278,6 +1278,12 @@ async function carryBindingFaultsAreSilentWithProjectSheets() {
   // New project sheets take their columns from the bound object, so naming another one is not harmless.
   const elsewhere = await preflight(faulty({ stockPreparationProjectTargetStore: store }, EXISTING_SANDBOX_OBJECT_ID), { env: switchedOn })
   assert.deepEqual(reported(elsewhere), codes, 'a binding to an object without the installed columns')
+
+  // Without a column list there are no such columns, but a project sheet still inherits the bound object's write permission.
+  const noList = (objectId, runEnv) => preflight(faulty({ stockPreparationProjectTargetStore: store }, objectId, {}), { env: runEnv })
+  assert.deepEqual(reported(await noList(DECLARED_SANDBOX_OBJECT_ID, switchedOn)), [], 'no column list')
+  assert.deepEqual(reported(await noList(EXISTING_SANDBOX_OBJECT_ID, switchedOn)), codes, 'no column list, and an object that may not be written')
+  assert.deepEqual(reported(await noList(DECLARED_SANDBOX_OBJECT_ID, env)), codes, 'no column list, one shared sheet')
 
   const noRegistry = await preflight(faulty({}), { env: switchedOn })
   assert.deepEqual(reported(noRegistry), codes, 'no registry: the routes still use the bound sheet')
