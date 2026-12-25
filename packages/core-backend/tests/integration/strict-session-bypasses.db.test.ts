@@ -533,10 +533,26 @@ suite('MO-S1 strict sessions: the ways around the gate', () => {
     const me = await call(strict, 'GET', '/api/auth/me', token)
     const elStrict = await call(strict, 'GET', '/api/elearning-app/installation', token)
     const payload = authService.readTokenPayload(token)
-    const caller = { query: (sql: string, params?: unknown[]) => db.query(sql, params) }
-    const refreshed = await strictMod.refreshStrictSession({ caller, payload, ...mint, env: age, requireActiveOrg: true })
+    // As the route does: renewing and switching each run on one client, in one READ COMMITTED transaction.
+    type Caller = { query(sql: string, params?: unknown[]): Promise<{ rows: Record<string, unknown>[] }> }
+    async function inTransaction<T>(work: (caller: Caller) => Promise<T>): Promise<T> {
+      const client = await db.connect()
+      try {
+        await client.query('BEGIN ISOLATION LEVEL READ COMMITTED')
+        const value = await work({ query: (sql, params) => client.query(sql, params) })
+        await client.query('COMMIT')
+        return value
+      } catch (error) {
+        await client.query('ROLLBACK').catch(() => undefined)
+        throw error
+      } finally {
+        client.release()
+      }
+    }
+    const refreshed = await inTransaction((caller) => strictMod.refreshStrictSession({ caller, payload, ...mint, env: age, requireActiveOrg: true }))
     const refusalCode = (error: unknown) => String((error as { code?: unknown }).code)
-    const switched = await strictMod.switchStrictSessionOrg({ caller, payload, orgId: orgC, ...mint, env: age, requireActiveOrg: true })
+    const switched = await inTransaction((caller) =>
+      strictMod.switchStrictSessionOrg({ caller, payload, orgId: orgC, ...mint, env: age, requireActiveOrg: true }))
       .then((result) => (result === null ? 'none' : 'switched'), refusalCode)
     const signInAgain = await signInWeb().then((result) => result.status, refusalCode)
 
