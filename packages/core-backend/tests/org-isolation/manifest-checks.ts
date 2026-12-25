@@ -54,6 +54,28 @@ export function tablesCreatedIn(dirs: string[]): Set<string> {
   return created
 }
 
+/** MO-H0 E11: every row of the unbound-writer backlog says why it stays, naming each function it excuses (so a further
+ *  write in another function cannot sit under an old reason), and no reason is left without a backlog row. */
+export function unboundReasonProblems(sites: readonly string[], reasons: Readonly<Record<string, string>>): string[] {
+  const rows = new Map<string, Set<string>>()
+  for (const site of sites) {
+    const [key, , fn] = site.split(' | ')
+    if (!rows.has(key)) rows.set(key, new Set())
+    rows.get(key)!.add(fn)
+  }
+  const problems: string[] = []
+  for (const [key, functions] of rows) {
+    const reason = reasons[key]
+    if (!reason?.trim()) { problems.push(`${key}: no reason`); continue }
+    for (const fn of functions) {
+      const named = new RegExp(`(?<![\\w.])${fn.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w.])`)
+      if (!named.test(reason)) problems.push(`${key}: the reason does not name ${fn}`)
+    }
+  }
+  for (const key of Object.keys(reasons)) if (!rows.has(key)) problems.push(`${key}: a reason without a backlog row`)
+  return problems
+}
+
 /** Tables a migration creates with no table-class row and no retirement entry, and retirement entries gone stale. */
 export function migrationRegistrationProblems(created: Set<string>, classes: Manifests['classes'], retired: readonly string[]): { missing: string[]; staleRetired: string[] } {
   return {

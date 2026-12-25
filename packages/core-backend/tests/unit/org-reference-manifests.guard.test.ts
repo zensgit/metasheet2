@@ -19,11 +19,11 @@ import { describe, expect, it } from 'vitest'
 import { checkPayloadWriters, createPayloadProgram, payloadTypeDigest, payloadWriterDigest, type PayloadBinding } from '../org-isolation/payload-digest'
 import { unboundJsonWriterSites } from '../org-isolation/json-writer-sites'
 import { OWNERSHIP_RESOLVERS, ownershipBasis, parentChain } from '../org-isolation/ownership'
-import { aoiAlignmentProblems, migrationRegistrationProblems, tablesCreatedIn } from '../org-isolation/manifest-checks'
+import { aoiAlignmentProblems, migrationRegistrationProblems, tablesCreatedIn, unboundReasonProblems } from '../org-isolation/manifest-checks'
 import { PERSISTED_REFERENCES } from '../org-isolation/manifests/persisted-references'
 import { REFERENCE_COLUMNS } from '../org-isolation/manifests/reference-columns'
 import { RETIRED_TABLES } from '../org-isolation/manifests/retired-tables'
-import { UNBOUND_JSON_WRITERS } from '../org-isolation/manifests/unbound-json-writers'
+import { UNBOUND_JSON_WRITERS, UNBOUND_REASONS } from '../org-isolation/manifests/unbound-json-writers'
 import { TABLE_CLASSES } from '../org-isolation/manifests/table-classes'
 
 const backend = path.resolve(__dirname, '../..')
@@ -228,7 +228,7 @@ const normalize = (row: { id: string }) => ({ ...row${normalize} })`
   it('E11 acceptance (field property, real writer path): a helper that adds a person field changes the output and turns the row red', () => {
     const key = 'meta_fields.property'
     const row = PERSISTED_REFERENCES[key]
-    expect(row.writer).toMatchObject({ kind: 'function', symbol: 'sanitizeFieldProperty' })
+    expect(([] as PayloadBinding[]).concat(row.writer!)).toContainEqual(expect.objectContaining({ kind: 'function', symbol: 'sanitizeFieldProperty' }))
     const scratch = scratchBackend()
     try {
       const rows = { [key]: row }
@@ -344,6 +344,29 @@ const normalize = (row: { id: string }) => ({ ...row${normalize} })`
       expect(unboundJsonWriterSites(scratch, bound, programOf(scratch, bound))).toEqual([])
     } finally { fs.rmSync(scratch, { recursive: true, force: true }) }
   }, 300_000)
+
+  it('E11 closed world: every row left in the backlog says why, naming the functions, and no reason is left over', () => {
+    expect(unboundReasonProblems(UNBOUND_JSON_WRITERS, UNBOUND_REASONS)).toEqual([])
+  })
+
+  it('E11 closed world: a backlog row without a reason, a reason without a row and an unnamed function are reported (negative case)', () => {
+    const sites = [
+      'alpha.data | src/a.ts | bigRouter | 00000001',
+      'alpha.data | src/a.ts | Service.write | 00000002',
+      'beta.meta | src/b.ts | <module> | 00000003',
+    ]
+    const reasons = {
+      'alpha.data': 'bigRouter: 900 lines; Service.write: 400 lines',
+      'beta.meta': '<module>: an anonymous route handler, no declaration to bind',
+    }
+    expect(unboundReasonProblems(sites, reasons)).toEqual([])
+    expect(unboundReasonProblems(sites, { 'alpha.data': reasons['alpha.data'] })).toEqual(['beta.meta: no reason'])
+    expect(unboundReasonProblems(sites, { ...reasons, 'beta.meta': '  ' })).toEqual(['beta.meta: no reason'])
+    expect(unboundReasonProblems(sites, { ...reasons, 'gamma.data': 'bound since' })).toEqual(['gamma.data: a reason without a backlog row'])
+    // A write in a further function of a listed row is not covered by the old reason; a longer name does not count.
+    expect(unboundReasonProblems(sites, { ...reasons, 'alpha.data': 'bigRouter: 900 lines; Service.writeAll: 400 lines' }))
+      .toEqual(['alpha.data: the reason does not name Service.write'])
+  })
 
   // Final review (2026-12-20): one entry per function hid a second write beside a listed one. Every write is an entry of
   // its own: a further write in the same function is a new entry (red against a list that held the first), an identical
