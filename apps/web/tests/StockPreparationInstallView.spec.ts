@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, nextTick, ref, type App as VueApp, type Component } from 'vue'
+import { createApp, h as createElement, nextTick, ref, type App as VueApp, type Component } from 'vue'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -1397,6 +1397,55 @@ describe('BOM备料 install page (§14 defaults for confirmation)', () => {
       expect(root.querySelector('[data-testid="stock-prep-install-intro"]')).not.toBeNull()
       expect(root.querySelector('[data-testid="stock-prep-install-review-section"]')).not.toBeNull()
       expect(root.querySelectorAll('[data-testid="stock-prep-install-fold"]').length).toBe(5)
+    })
+
+    describe('宜搭首次接入', () => {
+      const entry = '[data-testid="stock-prep-yida-setup-entry"]'
+      const setupPanel = '[data-testid="stock-prep-yida-preview-panel"]'
+      const yidaFetch = vi.fn()
+      beforeEach(() => { yidaFetch.mockReset(); vi.stubGlobal('fetch', yidaFetch) })
+      afterEach(() => { vi.unstubAllGlobals() })
+
+      it('sits between the install run and the list of what gets installed, folded', async () => {
+        h.permissions = ['stock-prep:admin', 'integration:admin']
+        const root = await mountView('review')
+        const order = ['stock-prep-install-run-panel', 'stock-prep-yida-setup-entry', 'stock-prep-install-defaults-drawer']
+        expect([...root.querySelectorAll<HTMLElement>('[data-testid]')].map(node => node.dataset.testid!).filter(id => order.includes(id))).toEqual(order)
+        expect(root.querySelector(setupPanel)).toBeNull()
+        expect(yidaFetch).not.toHaveBeenCalled()
+      })
+
+      it.each([
+        ['review', ['stock-prep:admin']],
+        ['wizard', ['stock-prep:admin', 'integration:admin']],
+        ['full', ['stock-prep:admin', 'integration:admin']],
+      ] as const)('is absent in mode %s for %j', async (mode, permissions) => {
+        h.permissions = [...permissions]
+        const root = await mountView(mode)
+        expect(root.querySelector(entry)).toBeNull()
+        expect(yidaFetch).not.toHaveBeenCalled()
+      })
+
+      it('goes and starts afresh with the mode of the one shared instance', async () => {
+        h.permissions = ['stock-prep:admin', 'integration:admin']
+        const mode = ref<'wizard' | 'review'>('review')
+        app = createApp(() => createElement(StockPreparationInstallView, { scope: SCOPE, mode: mode.value }))
+        app.mount(container!)
+        await flush()
+        const page = container!.querySelector('[data-testid="stock-prep-install"]')
+        const press = async () => { container!.querySelector<HTMLButtonElement>('[data-testid="stock-prep-yida-setup-toggle"]')!.click(); await flush() }
+        await press()
+        expect(container!.querySelector(setupPanel)).not.toBeNull()
+        const app1 = container!.querySelector<HTMLInputElement>('[data-testid="sp-yida-form-uuid"]')!
+        app1.value = 'FORM-SYN-01'; app1.dispatchEvent(new Event('input'))
+        mode.value = 'wizard'; await flush()
+        expect(container!.querySelector(entry)).toBeNull()
+        mode.value = 'review'; await flush()
+        expect(container!.querySelector('[data-testid="stock-prep-install"]')).toBe(page)
+        expect(container!.querySelector(setupPanel)).toBeNull()
+        await press()
+        expect(container!.querySelector<HTMLInputElement>('[data-testid="sp-yida-form-uuid"]')!.value).toBe('')
+      })
     })
 
     it('mode omitted (defaults to \'full\'): every existing assertion in this file is untouched', async () => {
