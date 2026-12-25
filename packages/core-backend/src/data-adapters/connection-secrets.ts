@@ -6,7 +6,7 @@ const SECRET_MASK = '***'
 
 /** A setting with such a name holds a credential. */
 const SECRET_NAME =
-  /pass(?:word|wd|phrase)|pwd|secret|token|(?:api|private)[_-]?key|credential|authorization|^(?:pass|auth|authentication|key|pfx)$/i
+  /pass(?:word|wd|phrase)|pwd|secret|token|(?:api|access)[_-]?key|key$|credential|authorization|auth(?:ority)?[_-]?code|^(?:pass|auth|authentication|pfx)$/i
 
 /** Headers that are never a credential. Any other header may be one, whatever its name is. */
 const PLAIN_HEADERS = new Set([
@@ -44,10 +44,13 @@ function headerSecrets(value: unknown): string[] {
 function secretsIn(settings: Settings | undefined): string[] {
   return Object.entries(settings ?? {}).flatMap(([name, value]) => {
     if (isHeaders(name)) return headerSecrets(value)
-    if (Array.isArray(value)) return value.flatMap((item) => (isSettings(item) ? secretsIn(item) : []))
+    if (Array.isArray(value)) return value.flatMap((item) => secretsIn({ [name]: item }))
     if (isSettings(value)) return secretsIn(value)
     if (typeof value !== 'string' || value === '') return []
-    return SECRET_NAME.test(name) ? [value] : secretsIn(parsedSettings(value))
+    if (SECRET_NAME.test(name)) return [value]
+    // The whole text too: a message that repeats it has the credential in its escaped form.
+    const inside = secretsIn(parsedSettings(value))
+    return inside.length > 0 ? [value, ...inside] : []
   })
 }
 
