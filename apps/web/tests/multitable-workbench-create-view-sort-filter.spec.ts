@@ -28,7 +28,10 @@
  * useMultitableSheetRealtime.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { computed, createApp, defineComponent, h, nextTick, ref, type App as VueApp, type Component } from 'vue'
+import { compileStyle, parse } from 'vue/compiler-sfc'
 
 vi.mock('vue-router', async () => {
   const actual = await vi.importActual<typeof import('vue-router')>('vue-router')
@@ -48,6 +51,7 @@ function stubComponent(name: string) {
 }
 
 let workbenchMock: any
+let canManageViews = true
 
 vi.mock('../src/multitable/composables/useMultitableWorkbench', () => ({
   useMultitableWorkbench: () => workbenchMock,
@@ -61,7 +65,7 @@ vi.mock('../src/multitable/composables/useMultitableCapabilities', () => ({
     canDeleteRecord: ref(true),
     canManageFields: ref(true),
     canManageSheetAccess: ref(true),
-    canManageViews: ref(true),
+    canManageViews: ref(canManageViews),
     canComment: ref(true),
     canManageAutomation: ref(false), canExport: ref(true),
   }),
@@ -123,6 +127,8 @@ vi.mock('../src/multitable/components/MetaGridTable.vue', () => ({
       viewSettingsLockedHint: { type: String, default: null },
       rowDensity: { type: String, default: '' },
       collapsedGroupKeys: { type: Array, default: () => [] },
+      columnWidths: { type: Object, default: () => ({}) },
+      visibleFields: { type: Array, default: () => [] },
     },
     emits: ['reorder-field', 'toggle-sort', 'set-frozen', 'set-frozen-rows', 'set-aggregation', 'resize-column', 'toggle-group'],
     setup(props, { emit }) {
@@ -132,6 +138,8 @@ vi.mock('../src/multitable/components/MetaGridTable.vue', () => ({
         'data-stub-MetaGridTable': 'true', 'data-sort-rules': JSON.stringify(props.sortRules),
         'data-sort-locked': String(props.sortLocked), 'data-view-locked-hint': props.viewSettingsLockedHint ?? '',
         'data-row-density': props.rowDensity, 'data-collapsed': JSON.stringify(props.collapsedGroupKeys),
+        'data-widths': JSON.stringify(props.columnWidths),
+        'data-columns': (props.visibleFields as Array<{ id: string }>).map((field) => field.id).join(' '),
       })
     },
   }),
@@ -140,7 +148,21 @@ vi.mock('../src/multitable/components/MetaFormView.vue', () => ({ default: stubC
 vi.mock('../src/multitable/components/MetaRecordInspector.vue', () => ({ default: stubComponent('MetaRecordInspector') }))
 vi.mock('../src/multitable/components/MetaCommentsDrawer.vue', () => ({ default: stubComponent('MetaCommentsDrawer') }))
 vi.mock('../src/multitable/components/MetaLinkPicker.vue', () => ({ default: stubComponent('MetaLinkPicker') }))
-vi.mock('../src/multitable/components/MetaFieldManager.vue', () => ({ default: stubComponent('MetaFieldManager') }))
+const fieldManagerProbe = vi.hoisted(() => ({ fields: [] as string[], move: null as null | ((id: string, takePlaceOf: string) => void) }))
+vi.mock('../src/multitable/components/MetaFieldManager.vue', () => ({
+  default: defineComponent({
+    name: 'MetaFieldManager',
+    props: { fields: { type: Array, default: () => [] } },
+    emits: ['update-field'],
+    setup(props, { emit }) {
+      fieldManagerProbe.move = (id, takePlaceOf) => emit('update-field', id, { takePlaceOf })
+      return () => {
+        fieldManagerProbe.fields = (props.fields as Array<{ id: string }>).map((field) => field.id)
+        return h('div', { 'data-stub-MetaFieldManager': 'true' })
+      }
+    },
+  }),
+}))
 vi.mock('../src/multitable/components/MetaKanbanView.vue', () => ({ default: stubComponent('MetaKanbanView') }))
 // MetaGalleryView stub that renders what the workbench hands every in-place-settings view (the active view's id and
 // stored config, the lock hint, the refused-write count) and can emit update-view-config.
@@ -181,6 +203,7 @@ vi.mock('../src/multitable/components/MetaToast.vue', () => ({
 }))
 
 import MultitableWorkbench from '../src/multitable/views/MultitableWorkbench.vue'
+import MetaToolbar from '../src/multitable/components/MetaToolbar.vue'
 import { multitableClient } from '../src/multitable/api/client'
 import { useMultitableSheetRealtime } from '../src/multitable/composables/useMultitableSheetRealtime'
 import { useLocale } from '../src/composables/useLocale'
@@ -368,6 +391,7 @@ function setup(opts: {
       createField: vi.fn(),
       preparePersonField: vi.fn(),
       updateField: vi.fn(),
+      listFields: vi.fn(async () => ({ fields: FIELDS })),
       deleteField: vi.fn(),
       createView,
       deleteView,
@@ -782,7 +806,7 @@ describe('MultitableWorkbench #6075 round 3: rejected sort/filter writes are sho
     env.forbiddenUpdates.add('view_grid')
     await saveDialogDroppingFirstSortRule(container!, 'All Records')
     expect(env.workbenchUpdateView).toHaveBeenCalledTimes(1)
-    expect(showErrorSpy).toHaveBeenCalledWith('Forbidden')
+    expect(showErrorSpy).toHaveBeenCalledWith('The change could not be saved to the view')
     expect(env.store.view_grid).toEqual(allRecords())
     expect(gridSortRules(container!)).toEqual([])
 
@@ -900,6 +924,8 @@ describe('MultitableWorkbench: a view whose shared settings this member may not 
     container = null
     document.body.innerHTML = ''
     showErrorSpy.mockReset()
+    canManageViews = true
+    window.history.replaceState(null, '', window.location.pathname) // an opened record stays in the address
     useLocale().setLocale('en')
     vi.restoreAllMocks()
     vi.useRealTimers()
@@ -1211,5 +1237,423 @@ describe('MultitableWorkbench: a view whose shared settings this member may not 
     sortTrigger(container!).click()
     await flushUi()
     expect(toolbarHint()).toBe(HINT_EN)
+  })
+
+  it('the buttons of a locked panel look disabled, those of its child components too', async () => {
+    // The styles are not loaded in jsdom: apply the component's own.
+    const { descriptor } = parse(readFileSync(join(__dirname, '../src/multitable/components/MetaToolbar.vue'), 'utf8'))
+    const style = document.createElement('style')
+    style.textContent = compileStyle({
+      source: descriptor.styles[0].content, filename: 'MetaToolbar.vue', scoped: true,
+      id: (MetaToolbar as unknown as { __scopeId: string }).__scopeId,
+    }).code
+    document.head.appendChild(style)
+    const buttonLooks = async (opts: Parameters<typeof setup>[0]) => {
+      await mountWorkbench(opts)
+      filterTrigger(container!).click()
+      await flushUi()
+      const buttons = Array.from(document.querySelectorAll('.meta-toolbar__filter-panel button'))
+      const looks = buttons.map((button) => [button.textContent?.trim(), getComputedStyle(button).opacity, getComputedStyle(button).pointerEvents])
+      app!.unmount()
+      app = null
+      return looks
+    }
+    try {
+      const names = ['×', '+ Add filter', '+ Add condition group', 'Clear all', 'Apply filters']
+      expect(await buttonLooks({ readOnlyViews: ['view_grid'] })).toEqual(names.map((name) => [name, '0.45', 'none']))
+      expect((await buttonLooks({})).map(([, opacity]) => opacity)).not.toContain('0.45')
+    } finally {
+      style.remove()
+    }
+  })
+
+  // The grant is lowered while the view is open: the page still offers the settings, the server refuses them.
+  async function mountThenLowerGrant(viewId = 'view_grid') {
+    const FULL = { canAccess: true, canConfigure: true, canDelete: true }
+    const loadedViewPermissions = { view_grid: FULL, view_gal_a: FULL }
+    const env = await mountWorkbench({ galleries: true, loadedViewPermissions })
+    env.activeViewId.value = viewId
+    await flushUi()
+    expect(gridStub(container!)?.dataset.viewLockedHint ?? '').toBe('')
+    env.forbiddenUpdates.add(viewId)
+    loadedViewPermissions[viewId as 'view_grid'] = { canAccess: true, canConfigure: false, canDelete: false }
+    return env
+  }
+  async function resizeTitle(width: number) {
+    vi.useFakeTimers()
+    gridTableProbe.emit!('resize-column', 'fld_title', width)
+    vi.advanceTimersByTime(1000)
+    vi.useRealTimers()
+    await flushUi()
+  }
+
+  it.each(['en', 'zh-CN'])('a refused width or density change says why, shows the stored value and locks the view (%s)', async (locale) => {
+    useLocale().setLocale(locale as 'en')
+    const hint = locale === 'en' ? HINT_EN : HINT_ZH
+    const env = await mountThenLowerGrant()
+    await resizeTitle(280)
+    expect(env.workbenchUpdateView).toHaveBeenCalledTimes(1)
+    expect(showErrorSpy.mock.calls).toEqual([[hint]])
+    expect(gridStub(container!).dataset).toMatchObject({ widths: '{}', viewLockedHint: hint })
+    // From here on the member is a read-only one: the width is their own, nothing is sent and nothing is said.
+    await resizeTitle(300)
+    expect(gridStub(container!).dataset.widths).toBe('{"fld_title":300}')
+    expect(env.workbenchUpdateView).toHaveBeenCalledTimes(1)
+    expect(showErrorSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('the grant a record opened earlier brought along does not outlive the refusal', async () => {
+    const env = await mountThenLowerGrant()
+    workbenchMock.client.getRecord.mockResolvedValue({
+      record: { id: 'rec_far', version: 1, data: {} },
+      viewPermissions: { view_grid: { canAccess: true, canConfigure: true, canDelete: true } },
+    })
+    app!.unmount()
+    app = createApp(defineComponent({ setup: () => () => h(MultitableWorkbench as Component, { recordId: 'rec_far' }) }))
+    app.mount(container!)
+    await flushUi(20)
+    expect(workbenchMock.client.getRecord).toHaveBeenCalled()
+    expect(gridStub(container!).dataset.viewLockedHint).toBe('') // the record's copy says the settings may be saved
+    await resizeTitle(280)
+    expect(showErrorSpy.mock.calls).toEqual([[HINT_EN]])
+    expect(gridStub(container!).dataset.viewLockedHint).toBe(HINT_EN)
+    await resizeTitle(300)
+    expect(gridStub(container!).dataset.widths).toBe('{"fld_title":300}')
+    expect(env.workbenchUpdateView).toHaveBeenCalledTimes(1)
+    expect(showErrorSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('a refusal that arrives after an earlier one was undone leaves the choices made since alone', async () => {
+    const env = await mountThenLowerGrant()
+    const refuse: Array<() => void> = []
+    env.workbenchUpdateView.mockImplementation(() => new Promise((_resolve, reject) => {
+      refuse.push(() => reject(Object.assign(new Error('Forbidden'), { status: 403, code: 'FORBIDDEN' })))
+    }))
+    toolbarEmit(container!, 'set-row-density', 'expanded')
+    await resizeTitle(280)
+    expect(refuse).toHaveLength(2)
+    refuse[1]()
+    await flushUi()
+    expect(gridStub(container!).dataset).toMatchObject({ widths: '{}', rowDensity: 'normal', viewLockedHint: HINT_EN })
+    await resizeTitle(300)
+    toolbarEmit(container!, 'set-row-density', 'compact')
+    await flushUi()
+    refuse[0]()
+    await flushUi()
+    expect(gridStub(container!).dataset).toMatchObject({ widths: '{"fld_title":300}', rowDensity: 'compact' })
+    expect(showErrorSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('a refused density change goes back to the stored density', async () => {
+    const env = await mountThenLowerGrant()
+    toolbarEmit(container!, 'set-row-density', 'expanded')
+    expect(env.workbenchUpdateView).toHaveBeenCalledTimes(1)
+    await flushUi()
+    expect(showErrorSpy.mock.calls).toEqual([[HINT_EN]])
+    expect(gridStub(container!).dataset).toMatchObject({ rowDensity: 'normal', viewLockedHint: HINT_EN })
+  })
+
+  it('a member who never could save them keeps a local width and density, silently', async () => {
+    canManageViews = false
+    const env = await mountWorkbench()
+    env.forbiddenUpdates.add('view_grid')
+    const loads = env.loadView.mock.calls.length
+    await resizeTitle(280)
+    toolbarEmit(container!, 'set-row-density', 'expanded')
+    await flushUi()
+    expect(env.workbenchUpdateView).toHaveBeenCalledTimes(2)
+    expect(gridStub(container!).dataset).toMatchObject({ widths: '{"fld_title":280}', rowDensity: 'expanded' })
+    expect(showErrorSpy).not.toHaveBeenCalled()
+    expect(env.loadView).toHaveBeenCalledTimes(loads)
+  })
+
+  it('a refused column pin or gallery setting is reported in the interface language, not with the server text', async () => {
+    useLocale().setLocale('zh-CN')
+    const env = await mountThenLowerGrant()
+    gridTableProbe.emit!('set-frozen', ['fld_title'])
+    await flushUi()
+    env.forbiddenUpdates.add('view_gal_a')
+    env.activeViewId.value = 'view_gal_a'
+    await flushUi()
+    galleryProbe.emitConfig!({ columns: 1 })
+    await flushUi()
+    expect(env.workbenchUpdateView).toHaveBeenCalledTimes(2)
+    expect(showErrorSpy.mock.calls).toEqual([['更改未能保存到视图'], ['更改未能保存到视图']])
+  })
+})
+
+describe('MultitableWorkbench: a column drag that moves the shared field order', () => {
+  let app: VueApp<Element> | null = null
+  let container: HTMLDivElement | null = null
+
+  afterEach(() => {
+    app?.unmount()
+    container?.remove()
+    app = null
+    container = null
+    document.body.innerHTML = ''
+    showErrorSpy.mockReset()
+    localStorage.removeItem('auth_token')
+    useLocale().setLocale('en')
+    vi.restoreAllMocks()
+  })
+
+  const refused = () => Object.assign(new Error('Forbidden'), { status: 403, code: 'FORBIDDEN' })
+  const drag = (fromId: string, toId: string) => gridTableProbe.emitReorder!(fromId, toId)
+
+  // A server that keeps the order of the sheet's fields. PATCH /fields/:id waits until the test answers it: `stores`
+  // says whether the move happened, `error` what the page is told.
+  async function mountDrag(opts: Parameters<typeof setup>[0] = {}) {
+    const env = setup(opts)
+    let stored = FIELDS.map((field) => field.id)
+    const listed = () => stored.map((id, order) => ({ ...FIELDS.find((field) => field.id === id)!, order }))
+    const loadView = env.loadView.getMockImplementation()!
+    env.loadView.mockImplementation(async (params) => {
+      const fields = listed() // read now, delivered when `loadView` lets go
+      return { ...await loadView(params), fields } as never
+    })
+    const listFields = workbenchMock.client.listFields as ReturnType<typeof vi.fn>
+    listFields.mockImplementation(async () => ({ fields: listed() }))
+    const loadSheetMeta = workbenchMock.loadSheetMeta.getMockImplementation()!
+    workbenchMock.loadSheetMeta.mockImplementation(async () => {
+      workbenchMock.fields.value = listed()
+      return loadSheetMeta()
+    })
+    const answers: Array<(error?: Error, stores?: boolean) => void> = []
+    workbenchMock.client.updateField.mockImplementation((id: string, { takePlaceOf }: { takePlaceOf: string }) => new Promise<void>((resolve, reject) => {
+      answers.push((error, stores = !error) => {
+        if (stores) {
+          const next = [...stored]
+          next.splice(stored.indexOf(takePlaceOf), 0, ...next.splice(stored.indexOf(id), 1))
+          stored = next
+        }
+        if (error) reject(error)
+        else resolve()
+      })
+    }))
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    app = createApp(defineComponent({ setup: () => () => h(MultitableWorkbench as Component) }))
+    app.mount(container)
+    await flushUi()
+    const columns = () => (container!.querySelector('[data-stub-MetaGridTable]') as HTMLElement).dataset.columns
+    expect(columns()).toBe('fld_title fld_key fld_owner')
+    const loads = env.loadView.mock.calls.length
+    return {
+      env, answers, columns, listFields,
+      calls: () => workbenchMock.client.updateField.mock.calls as Array<[string, { takePlaceOf: string }]>,
+      /** The page of rows was not read again: paging, ticked rows and the scroll position stay. */
+      expectNoReload: () => expect(env.loadView).toHaveBeenCalledTimes(loads),
+      moveStored: (ids: string[]) => { stored = ids },
+    }
+  }
+
+  it('one request names the field it was dropped on, then the stored order is read once', async () => {
+    const { answers, columns, calls, listFields, expectNoReload, moveStored } = await mountDrag()
+    drag('fld_owner', 'fld_title')
+    await flushUi()
+    expect(columns()).toBe('fld_owner fld_title fld_key')
+    expect(calls()).toEqual([['fld_owner', { takePlaceOf: 'fld_title' }]])
+    expect(listFields).not.toHaveBeenCalled()
+    moveStored(['fld_key', 'fld_title', 'fld_owner']) // another member was faster
+    answers[0]()
+    await flushUi()
+    expect(columns()).toBe('fld_key fld_owner fld_title')
+    expect(listFields.mock.calls).toEqual([['sheet_orders']])
+    expectNoReload()
+    expect(showErrorSpy).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['zh-CN', 'refused', '列顺序未能保存'],
+    ['en', 'refused', 'The column order could not be saved'],
+    ['zh-CN', 'unanswered', '未能确认列顺序是否已保存'],
+    ['en', 'unanswered', 'Could not confirm that the column order was saved'],
+  ])('%s: a move that was %s is reported and the stored order is shown', async (locale, how, message) => {
+    useLocale().setLocale(locale as 'en')
+    const { answers, columns, expectNoReload } = await mountDrag()
+    drag('fld_owner', 'fld_title')
+    await flushUi()
+    // Without an answer the move may have been stored all the same.
+    if (how === 'refused') answers[0](refused())
+    else answers[0](new TypeError('Failed to fetch'), true)
+    await flushUi()
+    expect(showErrorSpy.mock.calls).toEqual([[message]])
+    expect(columns()).toBe(how === 'refused' ? 'fld_title fld_key fld_owner' : 'fld_owner fld_title fld_key')
+    expectNoReload()
+  })
+
+  it('the fields cannot be read either: a refused move is taken back, a stored one stays', async () => {
+    const { answers, columns, listFields } = await mountDrag()
+    listFields.mockRejectedValue(new Error('offline'))
+    drag('fld_owner', 'fld_title')
+    await flushUi()
+    answers[0]()
+    await flushUi()
+    expect(columns()).toBe('fld_owner fld_title fld_key')
+    drag('fld_key', 'fld_owner')
+    await flushUi()
+    answers[1](refused())
+    await flushUi()
+    expect(columns()).toBe('fld_owner fld_title fld_key')
+  })
+
+  it('quick drags are shown at once and sent one after another', async () => {
+    const { answers, columns, calls, listFields } = await mountDrag()
+    drag('fld_owner', 'fld_title')
+    drag('fld_key', 'fld_title')
+    await flushUi()
+    expect(columns()).toBe('fld_owner fld_key fld_title')
+    expect(calls()).toEqual([['fld_owner', { takePlaceOf: 'fld_title' }]])
+    answers[0]()
+    await flushUi()
+    expect(columns()).toBe('fld_owner fld_key fld_title')
+    expect(calls().slice(1)).toEqual([['fld_key', { takePlaceOf: 'fld_title' }]])
+    expect(listFields).not.toHaveBeenCalled()
+    answers[1]()
+    await flushUi()
+    expect(columns()).toBe('fld_owner fld_key fld_title')
+    expect(listFields).toHaveBeenCalledTimes(1)
+    expect(showErrorSpy).not.toHaveBeenCalled()
+  })
+
+  it.each([[[1, 0]], [[0, 1]]])('a field list read before a newer drag does not undo it, answered in the order %j', async (order) => {
+    const { answers, columns, listFields } = await mountDrag()
+    const read = listFields.getMockImplementation()!
+    const lists: Array<() => void> = []
+    listFields.mockImplementation(async () => {
+      const answer = await read()
+      await new Promise<void>((resolve) => lists.push(resolve))
+      return answer
+    })
+    drag('fld_owner', 'fld_title')
+    await flushUi()
+    answers[0]()
+    await flushUi()
+    drag('fld_key', 'fld_owner')
+    await flushUi()
+    answers[1]()
+    await flushUi()
+    expect(lists).toHaveLength(2)
+    for (const index of order) {
+      lists[index]()
+      await flushUi()
+      expect(columns()).toBe('fld_key fld_owner fld_title')
+    }
+  })
+
+  it('text dropped on a header moves nothing and lets no drag overtake the one before it', async () => {
+    const { answers, columns, calls } = await mountDrag()
+    drag('fld_owner', 'fld_title')
+    drag('some text', 'fld_key')
+    drag('fld_key', 'fld_title')
+    await flushUi()
+    expect(columns()).toBe('fld_owner fld_key fld_title')
+    expect(calls()).toHaveLength(1)
+    answers[0]()
+    await flushUi()
+    expect(calls().slice(1)).toEqual([['fld_key', { takePlaceOf: 'fld_title' }]])
+  })
+
+  it('a reload already under way that read the old order does not bring it back', async () => {
+    const { env, answers, columns, listFields } = await mountDrag()
+    const release = env.holdLoadsFor('view_grid')
+    void realtimeReload()
+    await flushUi()
+    drag('fld_owner', 'fld_title')
+    await flushUi()
+    answers[0]()
+    await flushUi()
+    expect(listFields).not.toHaveBeenCalled()
+    release()
+    await flushUi(20)
+    expect(columns()).toBe('fld_owner fld_title fld_key')
+    expect(listFields).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['the sheet', 'the account', 'the mode'])('a waiting drag is dropped once %s changed', async (what) => {
+    const { answers, calls, columns } = await mountDrag({ personal: true })
+    drag('fld_owner', 'fld_title')
+    drag('fld_key', 'fld_title')
+    await flushUi()
+    if (what === 'the sheet') workbenchMock.activeSheetId.value = 'sheet_other'
+    if (what === 'the account') localStorage.setItem('auth_token', 'synthetic-session-b')
+    if (what === 'the mode') workbenchMock.personalOverrideViewIds.value = ['view_grid']
+    await flushUi()
+    answers[0]()
+    await flushUi()
+    expect(calls()).toEqual([['fld_owner', { takePlaceOf: 'fld_title' }]])
+    if (what === 'the mode') expect(columns()).toBe('fld_owner fld_title fld_key')
+  })
+
+  it('field manager: a second click on the arrow starts from the order the first one left', async () => {
+    const { answers, columns, calls } = await mountDrag()
+    fieldManagerProbe.move!('fld_owner', 'fld_key')
+    await nextTick()
+    expect(fieldManagerProbe.fields).toEqual(['fld_title', 'fld_owner', 'fld_key'])
+    fieldManagerProbe.move!('fld_owner', 'fld_title')
+    await flushUi()
+    answers[0]()
+    await flushUi()
+    expect(calls()).toEqual([['fld_owner', { takePlaceOf: 'fld_key' }], ['fld_owner', { takePlaceOf: 'fld_title' }]])
+    expect(fieldManagerProbe.fields).toEqual(['fld_owner', 'fld_title', 'fld_key'])
+    answers[1]()
+    await flushUi()
+    expect(fieldManagerProbe.fields).toEqual(['fld_owner', 'fld_title', 'fld_key'])
+    expect(columns()).toBe('fld_owner fld_title fld_key')
+  })
+
+  describe('in personal mode', () => {
+    /** view_other hides 唯一键: two columns. Each PUT of the personal order waits for its answer. */
+    async function mountPersonal() {
+      const page = await mountDrag({ personal: true })
+      const puts: Array<(error?: Error) => void> = []
+      page.env.putPersonalViewConfig.mockImplementation((() => new Promise<void>((resolve, reject) => {
+        puts.push((error) => (error ? reject(error) : resolve()))
+      })) as never)
+      page.env.activeViewId.value = 'view_other'
+      await flushUi()
+      expect(page.columns()).toBe('fld_title fld_owner')
+      return { ...page, puts }
+    }
+
+    it('a drag is saved at once, never waits, and never moves the shared order, not even after a reset to shared', async () => {
+      const { env, puts, columns, calls } = await mountPersonal()
+      drag('fld_owner', 'fld_title')
+      drag('fld_title', 'fld_owner')
+      await flushUi()
+      expect(env.putPersonalViewConfig.mock.calls).toEqual([
+        ['view_other', { fieldOrder: ['fld_owner', 'fld_title'] }],
+        ['view_other', { fieldOrder: ['fld_title', 'fld_owner'] }],
+      ])
+      workbenchMock.personalOverrideViewIds.value = []
+      await flushUi()
+      puts.forEach((answer) => answer())
+      await flushUi()
+      expect(columns()).toBe('fld_title fld_owner')
+      expect(calls()).toEqual([])
+      expect(showErrorSpy).not.toHaveBeenCalled()
+    })
+
+    it('a failure is reported and the last order that was not refused is shown again', async () => {
+      const { puts, columns } = await mountPersonal()
+      drag('fld_owner', 'fld_title')
+      await flushUi()
+      puts[0](refused())
+      await flushUi()
+      expect(columns()).toBe('fld_title fld_owner')
+      expect(showErrorSpy.mock.calls).toEqual([['The column order could not be saved']])
+      // Two in a row, neither saved, answered in either order.
+      for (const [first, second] of [[1, 2], [4, 3]]) {
+        drag('fld_owner', 'fld_title')
+        drag('fld_owner', 'fld_title')
+        await flushUi()
+        puts[first](refused())
+        await flushUi()
+        puts[second](refused())
+        await flushUi()
+        expect(columns()).toBe('fld_title fld_owner')
+      }
+    })
   })
 })

@@ -10286,6 +10286,29 @@ async function testStockPreparationSqlServerSealedSnapshotInternalRoute() {
     assert.equal(calls.length, before, 'invalid input never reaches runtime')
   }
 
+  // A deletion in progress excludes the run before it reads its source, and a run in progress
+  // holds the tenant activity lock (the project is unknown until decode) until it has persisted.
+  const lockEvents = []
+  let available = false
+  const writerActivity = { withConnection: work => work({ async query(sql, [, key]) {
+    const releasing = sql.includes('pg_advisory_unlock_shared')
+    lockEvents.push([releasing ? 'unlock' : 'lock', JSON.parse(key)])
+    return [releasing ? { released: true } : { locked: available }]
+  } }) }
+  const coordinated = createMockServices({
+    stockPreparationSqlServerRuntime: { async run() { lockEvents.push(['run']); return { status: 'COMPLETED' } } },
+  })
+  const fenced = mountRoutes(coordinated.services, { writerActivity })
+  const attempt = () => invoke(fenced.routes, 'POST', routePath, { body: { operationId: 'operation-4' }, user: admin, authenticatedTenantId: 'tenant-1' })
+  const busy = await attempt()
+  assert.equal(busy.statusCode, 409)
+  assert.equal(busy.body.error.code, 'STOCK_PREPARATION_PROJECT_DELETE_BUSY')
+  assert.deepEqual(lockEvents, [['lock', ['tenant-1', null]]])
+  available = true
+  lockEvents.length = 0
+  assertOkResponse(await attempt(), 200)
+  assert.deepEqual(lockEvents, [['lock', ['tenant-1', null]], ['run'], ['unlock', ['tenant-1', null]]])
+
   const nonAdmin = await invoke(routes, 'POST', routePath, {
     body: { operationId: 'operation-3' },
     user: {
