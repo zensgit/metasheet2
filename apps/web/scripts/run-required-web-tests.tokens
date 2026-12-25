@@ -797,6 +797,7 @@ useAutoSumTotal
 useDingTalkPersonRecipientStatus
 usePlmExportActions
 userManagementAtomicAuthorization
+userManagementHomeOrg
 userManagementRoleMembership
 userManagementView
 uuid-no-bare-randomuuid

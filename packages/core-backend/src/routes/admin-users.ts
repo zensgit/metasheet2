@@ -157,6 +157,7 @@ import { AttendanceW4OperationError } from '../attendance/w4c0-operation-contrac
 import { Logger } from '../core/logger'
 import { getCorrelationId } from '../context/request-context'
 import { isValidCorrelationId } from '../middleware/correlation'
+import { activationOrgId } from '../org/org-membership-at-home'
 
 const logger = new Logger('AdminUsersRoutes')
 
@@ -2824,6 +2825,11 @@ const ACTIVATE_ERROR_POLICY_SOURCE: Record<ActivateErrorCode, { status: number; 
     status: 503,
     message: 'Multiple directory connections include a strict login connection',
   },
+  // MO-A3a: the directory source's organization is not the person's home organization.
+  ACTIVATE_HOME_ORG_ELSEWHERE: {
+    status: 409,
+    message: 'The user belongs to another organization, or holds grants and has no home organization. Move their home organization or revoke the grants first.',
+  },
 }
 
 type ActivatePolicyRow = Readonly<{ status: number; message: string }>
@@ -2960,6 +2966,12 @@ function parseOptionalNonEmptyString(
   return value.trim()
 }
 
+// MO-A3a: validated as before; the id itself is read as activation reads the source's, so the two compare.
+function parseOptionalActivationOrgId(value: unknown): string | null | undefined {
+  const parsed = parseOptionalNonEmptyString(value, 'orgId')
+  return typeof parsed === 'string' ? activationOrgId(value) : parsed
+}
+
 function parseActivateRequest(
   raw: unknown,
   routeUserId?: string,
@@ -3010,7 +3022,7 @@ function parseActivateRequest(
     temporaryPassword: typeof body.temporaryPassword === 'string'
       ? body.temporaryPassword
       : undefined,
-    orgId: parseOptionalNonEmptyString(body.orgId, 'orgId'),
+    orgId: parseOptionalActivationOrgId(body.orgId),
     directoryAccountId: parseOptionalNonEmptyString(
       body.directoryAccountId,
       'directoryAccountId',

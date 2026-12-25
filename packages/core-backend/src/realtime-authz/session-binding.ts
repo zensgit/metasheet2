@@ -6,8 +6,10 @@
  * credential carries one, the registered session. Every later check reads the committed facts for
  * exactly this binding; nothing about the binding is taken from client messages.
  *
- * Pure module: the session classifier is passed in, so importing this file loads nothing else.
+ * Pure module: the session classifier is passed in, so importing this file loads nothing else but the
+ * import-free organization id rule.
  */
+import { namedOrgId } from '../org/org-membership-at-home'
 
 export type RealtimeSessionClass = 'ordinary' | 'strict'
 
@@ -55,7 +57,8 @@ export function bindVerifiedSessionClaims(
   const userId = textClaim(claims.userId) ?? textClaim(claims.id) ?? textClaim(claims.sub)
   if (!userId) return null
   const sessionId = textClaim(claims.sid)
-  const organizationId = textClaim(claims.tenantId)
+  // Compared with memberships as it is: an id that only differs by characters `trim` removes is another organization.
+  const organizationId = namedOrgId(claims.tenantId) ?? null
   if (classification === 'strict' && (!sessionId || !organizationId)) return null
   return Object.freeze({
     sessionClass: classification === 'strict' ? 'strict' : 'ordinary',
