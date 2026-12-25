@@ -1,5 +1,5 @@
 // 备料分批拉取第一期 step 6a-3 (S6-3; step-6 design §3.5, §3.8, §5.1, §5.4 as amended by the 2026-11-09 rebaseline;
-// register R-91) — 「拉取待确认」's RECOVERY CARD: the client shapes for the three S6-2 routes (#6837) and the pure helpers
+// register R-91) — 「物料变更确认」's RECOVERY CARD: the client shapes for the three S6-2 routes (#6837) and the pure helpers
 // the card is built from. Kept out of any `api/` directory on purpose (the vite browser harness routes `**/api/**`).
 //
 //   GET  …/projects/:projectNo/refresh/executions                                 the values-free executions list (PULL)

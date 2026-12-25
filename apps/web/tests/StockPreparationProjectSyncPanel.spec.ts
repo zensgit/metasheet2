@@ -504,7 +504,7 @@ describe('StockPreparationProjectSyncPanel', () => {
     expect(review?.querySelector('a, button, input, select, textarea, [tabindex]')).toBeNull()
     expect(root.querySelector(queueSelector)).toBeNull()
     expect(root.querySelector('[data-testid="stock-prep-project-sync-verdict"]')?.textContent).toContain('本次试算待确认 0 项')
-    expect(root.textContent).not.toContain('在「拉取待确认」里处理')
+    expect(root.textContent).not.toContain('在「物料变更确认」里处理')
     await runSync(root)
     expect(read).toHaveBeenCalledTimes(2)
     expect(root.querySelector(reviewSelector)).toBeNull()
@@ -792,7 +792,7 @@ describe('StockPreparationProjectSyncPanel', () => {
     expect(hint.textContent).toContain('不用在首页选模板')
     expect(hint.textContent).toContain('不要在那里新建 Base')
     // Default mount = 项目工作台: it points at 项目备料, and never promises a re-pull makes a link.
-    expect(hint.textContent).toContain('请在「项目备料」页打开这个项目')
+    expect(hint.textContent).toContain('请到「项目列表」打开这个项目')
     expect(hint.textContent).not.toContain('再拉取一次')
     expect(hint.textContent).not.toContain('自动建')
     // It sits in the same next-step row as the button it explains.
@@ -859,7 +859,7 @@ describe('StockPreparationProjectSyncPanel', () => {
     // THE REGISTER: a held plan is work outstanding, so the failure word must not be on the panel.
     const text = root.textContent || ''
     expect(text).not.toContain('失败')
-    expect(text).toContain('确认队列')
+    expect(text).toContain('数据冲突确认')
 
     // The write step is a SKIP whose reason is rendered with the same weight as an OK line.
     const write = root.querySelector('[data-step="apply"]') as HTMLElement
@@ -981,7 +981,7 @@ describe('StockPreparationProjectSyncPanel', () => {
     expect(step?.getAttribute('data-status')).toBe('fail')
     expect(step?.textContent).toContain('按批次拆分下发')
     expect(step?.textContent).toContain('与备料负责人核对已下发批次和数量')
-    expect(root.textContent).not.toContain('去「拉取待确认」')
+    expect(root.textContent).not.toContain('去「物料变更确认」')
 
     const tech = root.querySelector('[data-testid="stock-prep-project-sync-tech"]')
     expect(tech?.textContent).toContain(code)

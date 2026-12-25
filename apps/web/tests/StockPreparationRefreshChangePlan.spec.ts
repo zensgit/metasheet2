@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { createRequire } from 'node:module'
 
-// 备料分批拉取第一期 step 5 PR-9 (design §10.3, §13, §17 PR-9 row; register R-77) — 「拉取待确认」's 「变更计划」 and
+// 备料分批拉取第一期 step 5 PR-9 (design §10.3, §13, §17 PR-9 row; register R-77) — 「物料变更确认」's 「变更计划」 and
 // 「变更复核」 sections (StockPreparationRefreshChangePlan.vue) and the client they are built from (refreshChangePlan.ts).
 //
 //   CP-DORMANT   not_governed / unreadable / a governed project with only candidate or relationship holds read NO change
@@ -2403,7 +2403,7 @@ describe('Material change dispositions within the governed plan', () => {
     const state = serverState()
     const root = await mountView(state)
     await click(control(root, 'stock-prep-refresh-keep'))
-    expect(q(root, 'stock-prep-refresh-notice')?.textContent).toContain('其他符合条件的物料可在「变更计划」单独下发')
+    expect(q(root, 'stock-prep-refresh-notice')?.textContent).toContain('「变更计划」里能打开「下发本行」的其他物料可单独下发')
     const reads = holdReads(state).length
     // The second session confirmed this plan. Only its new hold set is relevant here.
     state.holds = []

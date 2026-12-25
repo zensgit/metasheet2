@@ -725,7 +725,7 @@ describe('StockPreparationWorkspace shell', () => {
       expect(reads).toEqual(['GET ' + targetPath, 'GET /project-targets', 'GET ' + rulesPath])
     })
 
-    it('uses the project query selection instead of a stale board number, and clears old filters', async () => {
+    it('uses the project whose summary is open on the list instead of a stale board number, and clears old filters', async () => {
       h.route.query = { tab: 'project-query', sel: registration.projectNo, q: 'syn', projectNo: 'OLD', projectId: 'old-handle' }
       const root = await mountShell()
       root.querySelector<HTMLButtonElement>(tab)!.click()
@@ -947,7 +947,7 @@ describe('StockPreparationWorkspace shell', () => {
   })
 
   /**
-   * Mount the shell and put 确认队列 on screen.
+   * Mount the shell and put 数据冲突确认 on screen.
    *
    * THE CLICK IS NOT DECORATION. Since PR #5555 this file's default actor (`integration:admin` +
    * `stock-prep:read`) is a PLATFORM ADMIN on the workbench, exactly as it always was on the server:
@@ -960,7 +960,7 @@ describe('StockPreparationWorkspace shell', () => {
   async function mountShellOnTheQueue(): Promise<HTMLDivElement> {
     const root = await mountShell()
     const tab = root.querySelector('[data-testid="stock-prep-tab-confirmation-queue"]') as HTMLButtonElement | null
-    expect(tab, '确认队列 must still be a tab this actor can open').not.toBeNull()
+    expect(tab, '数据冲突确认 must still be a tab this actor can open').not.toBeNull()
     tab!.click()
     await flushUi()
     return root
@@ -981,12 +981,13 @@ describe('StockPreparationWorkspace shell', () => {
     // `workbenchAccess.ts` now uses the server's own literal ladder over the auth SNAPSHOT, so this
     // principal is a platform admin here too and sees the whole rail. 14 -> 15 IS a new tab: P2-1's
     // 项目查询, in 【工作】 after 项目备料 — 4 【工作】 + 3 【部署与接入】 + 7 深度工具 (folded, still
-    // rendered) + 1 【帮助】. 15 -> 16 is 备料分批拉取第一期 step 4 PR-7's 拉取待确认 (R-62 ①), the last item of
+    // rendered) + 1 【帮助】. 15 -> 16 is 备料分批拉取第一期 step 4 PR-7's 物料变更确认 (R-62 ①), the last item of
     // 【工作】: PULL tier, which a platform admin satisfies through the ladder. 16 -> 13 is the owner's
     // 2026-10-27 ruling 「不用就去掉」: 旧「仪表盘」, 旧「备料行」 and 旧「异常队列」 left 深度工具.
     // 14 -> 13: 项目备料 is listed only while a project is open.
-    // 13 -> 11: 「物料映射确认」 and 「单位换算确认」 were retired on 2026-12-24.
-    expect(root.querySelectorAll('[data-testid^="stock-prep-tab-"]').length).toBe(11)
+    // 13 -> 12: 项目查询 was merged into 项目列表 (2026-12-25).
+    // 12 -> 10: 「物料映射确认」 and 「单位换算确认」 were retired on 2026-12-24.
+    expect(root.querySelectorAll('[data-testid^="stock-prep-tab-"]').length).toBe(10)
   })
 
   // O2 / R-11: the operator tier. The tab strip is itself a control surface, so a tab whose panel
@@ -1000,16 +1001,16 @@ describe('StockPreparationWorkspace shell', () => {
       expect(root.querySelector(`[data-testid="stock-prep-tab-${key}"]`), `${key} must be hidden`).toBeNull()
     }
     // P1-1: 1 -> 2, and P2-1 leaves it at 2. 【帮助】 joined, and only 【帮助】: a `stock-prep:read`
-    // holder is still refused 今天要处理 / 项目备料 / 项目查询 (all value-bearing, operate tier) and
+    // holder is still refused 今天要处理 / 项目备料 (value-bearing, operate tier) and
     // the whole 【部署与接入】 group.
-    expect(root.querySelector('[data-testid="stock-prep-tab-project-query"]'), '项目查询 is operate-tier').toBeNull()
+    expect(root.querySelector('[data-testid="stock-prep-tab-home"]'), '项目列表 is operate-tier').toBeNull()
     expect(root.querySelectorAll('[data-testid^="stock-prep-tab-"]').length).toBe(2)
     expect(root.querySelector('[data-testid="stock-prep-tab-help"]')).not.toBeNull()
     // ...and the panel really is the confirmation queue, not a legacy panel wearing its title.
     //
     // D2=A LEAVES THIS ONE ALONE, and that is the ruling working rather than an omission: this actor
     // is below the workbench-admin ceiling (so no 开始使用 / 记录与排查 landing) and below the
-    // operator tier (so no 今天要处理). 确认队列 is what is left, which is where they landed before.
+    // operator tier (so no 今天要处理). 数据冲突确认 is what is left, which is where they landed before.
     const panel = root.querySelector('[data-testid="stock-prep-panel"]') as HTMLElement
     expect(panel.getAttribute('data-active')).toBe('confirmation-queue')
     expect(root.querySelector('[data-testid="stock-prep-confirmation-queue"]')).not.toBeNull()
@@ -1034,17 +1035,18 @@ describe('StockPreparationWorkspace shell', () => {
     // P1-1: 2 -> 5 -> 7. The workbench-admin code opens the WHOLE 【部署与接入】 group, not just the
     // install page: 开始使用 (the wizard, promoted off the install page's first screen) and
     // 记录与排查 (the ops panel, which shipped mounted-but-unreachable) ride exactly the same
-    // `canOpenStockPrepInstallView` gate the install tab always did. Plus 确认队列 and 【帮助】.
+    // `canOpenStockPrepInstallView` gate the install tab always did. Plus 数据冲突确认 and 【帮助】.
     // 5 -> 7 is PR #5555: `stock-prep:admin` satisfies read AND operate on the server's ladder, and
     // the workbench now uses that ladder rather than this file's exact-code double — so 今天要处理
     // and 项目备料 come with the code, which is what StockPreparationRail.spec.ts's own
     // `stock-prep:admin` actor (already on the real ladder) always expected.
     // The seven legacy MVP tabs stay platform-admin and did NOT come along with this code.
     // 7 -> 8 is P2-1's 项目查询: same operate tier as 今天要处理 / 项目备料, which this code satisfies.
-    // 8 -> 9 is PR-7's 拉取待确认 (R-62 ①): PULL tier, which `stock-prep:admin` satisfies on the server's ladder.
+    // 8 -> 9 is PR-7's 物料变更确认 (R-62 ①): PULL tier, which `stock-prep:admin` satisfies on the server's ladder.
     // 10 -> 9: 项目备料 is listed only while a project is open.
-    expect(adminRoot.querySelectorAll('[data-testid^="stock-prep-tab-"]').length).toBe(9)
-    for (const key of ['home', 'project-query', 'refresh-queue', 'getting-started', 'install', 'ops', 'material-rules', 'confirmation-queue', 'help']) {
+    // 9 -> 8: 项目查询 was merged into 项目列表 (2026-12-25).
+    expect(adminRoot.querySelectorAll('[data-testid^="stock-prep-tab-"]').length).toBe(8)
+    for (const key of ['home', 'refresh-queue', 'getting-started', 'install', 'ops', 'material-rules', 'confirmation-queue', 'help']) {
       expect(adminRoot.querySelector(`[data-testid="stock-prep-tab-${key}"]`), `${key} must be visible`).not.toBeNull()
     }
     for (const key of LEGACY_MVP_VIEW_KEYS) {
@@ -1154,11 +1156,12 @@ describe('StockPreparationWorkspace shell', () => {
     // 12 -> 14 (PR #5555): this actor holds `stock-prep:admin` AND a bare `integration:admin`, and
     // both satisfy operate on the server's ladder — the ladder the workbench now uses — so 今天要处理
     // and 项目备料 join the twelve. 14 -> 15 (P2-1): 项目查询 rides that same operate tier.
-    // 15 -> 16 (PR-7, R-62 ①): 拉取待确认 rides the PULL tier, which both codes satisfy on the server's ladder.
+    // 15 -> 16 (PR-7, R-62 ①): 物料变更确认 rides the PULL tier, which both codes satisfy on the server's ladder.
     // 16 -> 13 (owner 2026-10-27, 「不用就去掉」): 旧「仪表盘」, 旧「备料行」 and 旧「异常队列」 were retired from 深度工具.
     // 14 -> 13: 项目备料 is listed only while a project is open.
-    // 13 -> 11: 「物料映射确认」 and 「单位换算确认」 were retired on 2026-12-24.
-    expect(root.querySelectorAll('[data-testid^="stock-prep-tab-"]').length).toBe(11)
+    // 13 -> 12: 项目查询 was merged into 项目列表 (2026-12-25).
+    // 12 -> 10: 「物料映射确认」 and 「单位换算确认」 were retired on 2026-12-24.
+    expect(root.querySelectorAll('[data-testid^="stock-prep-tab-"]').length).toBe(10)
     ;(root.querySelector('[data-testid="stock-prep-tab-install"]') as HTMLButtonElement).click()
     await flushUi()
 
@@ -1938,7 +1941,7 @@ describe('StockPreparationWorkspace shell', () => {
   })
 
   // -------------------------------------------------------------------------
-  // 确认队列's two PLATFORM-ADMIN buttons — the wiring, and what it may say
+  // 数据冲突确认's two PLATFORM-ADMIN buttons — the wiring, and what it may say
   // -------------------------------------------------------------------------
   //
   // THE BUG THESE PIN. `StockPreparationConfirmationQueueView` rendered 建立确认账本 and
@@ -2064,7 +2067,7 @@ describe('StockPreparationWorkspace shell', () => {
   // cases above all passed while this was broken.
 
   // D2 lands this actor on 开始使用 (see the landing case above), so the queue is opened explicitly —
-  // the claim is about the CHAIN under a real tab, and 确认队列 is the tab whose branch lost its
+  // the claim is about the CHAIN under a real tab, and 数据冲突确认 is the tab whose branch lost its
   // `v-else` when this broke.
   it('the container placeholder never renders under a real tab (the notice must not split the chain)', async () => {
     answerQueueReads()
@@ -2086,19 +2089,49 @@ describe('StockPreparationWorkspace shell', () => {
     expect(root.querySelector('[data-testid="stock-prep-panel-pending"]')).toBeNull()
   })
 
-  // P2-1's URL contract, the half the SHELL owns. 项目查询 is the one panel that mirrors `?tab=`
-  // itself, so the shell is the only thing that can clean the bit up when the reader leaves — and a
-  // staleness test that looked only at `q`/`status`/`source`/`sel` called a bare `?tab=project-query`
-  // clean. Two clicks reach that state (filter once, press the same chip again: every filter key
-  // deletes itself at its default and `tab` is what is left), and the next reload then threw the
-  // reader back into a panel they had already walked away from.
-  it('leaving 项目查询 clears a bare `?tab=project-query` — the four filter keys being absent is not "clean"', async () => {
+  // 项目查询 was merged into 项目列表 (2026-12-25). Its links must keep working, with their filters.
+  const LIST_PROJECTS = [
+    { projectNo: 'SYN-OLD-1', projectName: '甲', projectStatus: 'active', pendingDecisionCount: 2, sources: ['mvp'] },
+    { projectNo: 'SYN-OLD-2', projectName: '乙', projectStatus: 'active', pendingDecisionCount: 1, sources: ['pull_target'] },
+    { projectNo: 'SYN-OLD-3', projectName: '丙', projectStatus: 'active', pendingDecisionCount: 0, sources: ['mvp'] },
+  ]
+  function answerListReads(): void {
+    resetStockPreparationOperatorHomeDirectoryThrottle()
+    h.apiFetch.mockImplementation(async (url: string) => (String(url).includes('/operator/projects')
+      ? new Response(JSON.stringify({ ok: true, data: { tenantId: 'default', directoryReady: true, ledgerReady: true,
+        projectCount: 3, pendingProjectCount: 2, projects: LIST_PROJECTS } }))
+      : new Response(JSON.stringify({ ok: false, error: { code: 'NOT_FOUND' } }), { status: 404 })))
+  }
+  const listed = (root: HTMLElement) => [...root.querySelectorAll('[data-testid="stock-prep-operator-home-card"]')]
+    .map(card => card.getAttribute('data-project-no'))
+
+  it('an old 项目查询 link opens 项目列表 with the same filters, and rewrites the URL only when something changes', async () => {
     h.permissions = ['stock-prep:read', 'stock-prep:operate']
-    h.route.query = { tab: 'project-query' }
+    h.route.query = { tab: 'project-query', status: 'pending_decision', source: 'mvp', q: 'syn', keep: 'context' }
+    answerListReads()
+    const root = await mountShell()
+    await waitForSelector(root, '[data-testid="stock-prep-operator-home-card"]')
+    expect(root.querySelector('[data-testid="stock-prep-panel"]')?.getAttribute('data-active')).toBe('home')
+    expect(listed(root)).toEqual(['SYN-OLD-1'])
+    expect(root.querySelector<HTMLInputElement>('[data-testid="stock-prep-operator-home-search"]')!.value).toBe('syn')
+    expect(h.router.replace, '深链进来本身不发 replace').not.toHaveBeenCalled()
+
+    ;(root.querySelector('[data-testid="stock-prep-operator-home-filter-all"]') as HTMLButtonElement).click()
+    await flushUi()
+    expect(listed(root)).toEqual(['SYN-OLD-1', 'SYN-OLD-3'])
+    expect(h.router.push).not.toHaveBeenCalled()
+    expect(h.router.replace).toHaveBeenLastCalledWith({
+      query: { tab: 'home', q: 'syn', source: 'mvp', detail: '1', removed: '1', keep: 'context' },
+    })
+  })
+
+  it.each(['project-query', 'home'])('leaving the list clears a bare `?tab=%s` — no filter key left is not "clean"', async (tab) => {
+    h.permissions = ['stock-prep:read', 'stock-prep:operate']
+    h.route.query = { tab }
     answerQueueReads()
     const root = await mountShell()
-    expect(root.querySelector('[data-testid="stock-prep-panel"]')?.getAttribute('data-active')).toBe('project-query')
-    expect(h.router.replace, '深链进来本身不发 replace').not.toHaveBeenCalled()
+    expect(root.querySelector('[data-testid="stock-prep-panel"]')?.getAttribute('data-active')).toBe('home')
+    expect(h.router.replace).not.toHaveBeenCalled()
 
     ;(root.querySelector('[data-testid="stock-prep-tab-confirmation-queue"]') as HTMLButtonElement).click()
     await flushUi()
@@ -2106,19 +2139,16 @@ describe('StockPreparationWorkspace shell', () => {
     expect(h.router.replace.mock.calls[0][0]).toEqual({ query: {} })
   })
 
-  // The same guard, keyed off `effectiveKey` rather than the raw `activeKey`: `tabFromQuery()`
-  // accepts a key by NAME without asking whether this principal may see it, so a 纯 read 主体 can
-  // arrive with `activeKey === 'project-query'` while `activeView` folds them back to their landing.
-  // Reading `activeKey` would call that reader's panel "active" and keep five keys belonging to a
-  // screen they never saw — forever, and carried forward by every later replace.
-  it('a principal who cannot open 项目查询 does not carry its five keys around after a deep link', async () => {
+  // A 纯 read principal could not open 项目查询 and cannot open 项目列表: the link folds to their own
+  // landing page, reads no project, and its keys do not follow them around.
+  it('an old 项目查询 link lands a read-only principal on 数据冲突确认 and drops the list keys', async () => {
     h.permissions = ['stock-prep:read']
     h.route.query = { tab: 'project-query', status: 'ready', source: 'mvp', q: 'x', sel: 'PRJ-1' }
     answerQueueReads()
     const root = await mountShell()
-    // Folded back to their landing, and the panel they cannot see never mounted.
     expect(root.querySelector('[data-testid="stock-prep-panel"]')?.getAttribute('data-active')).toBe('confirmation-queue')
-    expect(root.querySelector('[data-testid="stock-prep-project-query"]')).toBeNull()
+    expect(root.querySelector('[data-testid="stock-prep-operator-home"]')).toBeNull()
+    expect(h.apiFetch.mock.calls.some(([url]) => String(url).includes('/operator/projects') || String(url).includes('PRJ-1'))).toBe(false)
 
     ;(root.querySelector('[data-testid="stock-prep-tab-help"]') as HTMLButtonElement).click()
     await flushUi()

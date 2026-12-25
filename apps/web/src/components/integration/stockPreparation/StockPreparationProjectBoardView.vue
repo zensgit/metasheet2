@@ -103,6 +103,9 @@
       :can-refresh-overview="canRefreshOverview"
       :can-ensure-overview="canEnsureOverview"
       :target-api="projectTargetApi"
+      :list-query="listQuery"
+      @list-query-change="(query: StockPrepListQuery) => emit('list-query-change', query)"
+      @navigate-stage="(viewKey: string, no: string) => emit('navigate-stage', viewKey, no)"
       @open-project="onHomeOpenProject"
       @open-project-settings="onHomeOpenProjectSettings"
       @open-project-in-queue="onHomeOpenProjectInQueue"
@@ -353,7 +356,7 @@
         <!-- 备料分批拉取第一期 step 4 PR-7 (design §13): THE REFRESH BANNER, for everyone who can open this board —
              counts and words only, never a hold payload. ABSENT (no element at all) for a project the batch refresh
              does not govern, for a complete-and-checked one, and for an older backend that sends no stanza, so every
-             such page is the DOM it was. The link to 「拉取待确认」 renders only for the PULL tier (R-11). -->
+             such page is the DOM it was. The link to 「物料变更确认」 renders only for the PULL tier (R-11). -->
         <p
           v-if="refreshBanner"
           class="sp-board__refresh-banner"
@@ -369,7 +372,7 @@
             class="sp-board__link"
             data-testid="stock-prep-project-board-refresh-open-queue"
             @click="openRefreshQueue"
-          >{{ bi('去「拉取待确认」', 'Open “Pull holds”') }}</button>
+          >{{ bi('去「物料变更确认」', 'Open Material Changes') }}</button>
         </p>
         <StockPreparationProjectBatches
           v-if="canOpenProjectBatches"
@@ -435,7 +438,7 @@
         <p class="sp-board__archive" data-testid="stock-prep-project-board-archive">
           {{ bi(archiveText.zh, archiveText.en) }}
         </p>
-        <!-- P1-2: the SENTENCE no longer says 「在『确认队列』里」. It was true when the only way to
+        <!-- P1-2: the SENTENCE no longer says 「在『数据冲突确认』里」. It was true when the only way to
              act was a tab switch; now 面板 2 below composes that queue on THIS page, so naming
              another tab would send the operator away from the control that is already in front of
              them. The link stays — it goes to the CROSS-PROJECT queue, which this page does not
@@ -451,7 +454,7 @@
             class="sp-board__link"
             data-testid="stock-prep-project-board-goto-queue"
             @click="emit('navigate-stage', 'confirmation-queue')"
-          >{{ bi('去确认队列', 'Open the confirmation queue') }}</button>
+          >{{ bi('去「数据冲突确认」', 'Open Data Conflicts') }}</button>
         </p>
       </section>
 
@@ -691,30 +694,23 @@
         @open-queue="openRefreshQueue"
         @recheck="requestTargetRecheck"
       />
-      <div v-if="board" class="sp-board__yida">
-        <template v-if="yidaEntriesVisible">
-          <button
-            type="button" class="sp-board__button sp-board__button--quiet"
-            data-testid="stock-prep-project-board-yida" :disabled="openingYida || busy"
-            :title="bi('在本项目备料表管理连接、配置字段和预览推送', 'Manage connections and preview pushes in the project sheet')"
-            @click="openYidaSettings"
-          >{{ openingYida ? bi('正在打开…', 'Opening…') : bi('宜搭推送与配置', 'Yida push and settings') }}</button>
-          <span class="sp-board__hint">{{ bi('首次接入在下面的「高级」里。', 'First-time setup is under “Advanced” below.') }}</span>
-        </template>
-        <button
-          v-else
-          type="button"
-          class="sp-board__button sp-board__button--placeholder"
-          data-testid="stock-prep-project-board-yida"
-          disabled
-          :title="bi('请联系平台管理员核对宜搭推送权限', 'Ask a platform administrator to check Yida access')"
-        >
-          {{ bi('宜搭推送（需管理员权限）', 'Yida push (admin access required)') }}
-        </button>
-        <p v-if="yidaEntryError && yidaEntriesVisible" role="alert" data-testid="stock-prep-project-yida-error">
-          {{ bi('无法打开本项目的宜搭配置。请核对项目表是否有效，以及是否有读取和导出权限。', 'Check that this project has an active sheet and you can read and export it.') }}
-        </p>
-      </div>
+      <StockPreparationYidaProjectSettings
+        v-if="yidaSectionVisible"
+        ref="projectYidaEl"
+        :key="JSON.stringify([homeGeneration, openedProjectNo, rulesSheetId, scope.tenantId, scope.workspaceId])"
+        :project-no="openedProjectNo"
+        :sheet-id="rulesSheetId"
+        :sheet-status="projectTarget?.status ?? null"
+        :api="projectYidaApi"
+        :is-current="projectYidaCurrent"
+        :allowed="yidaEntriesVisible"
+        :opening-sheet="openingYida"
+        :sheet-blocked="busy || !board"
+        :sheet-error="yidaEntryError"
+        @open-sheet="openYidaSettings"
+        @open-setup="openYidaSetup"
+        @recheck="requestTargetRecheck"
+      />
     </section>
 
     <!-- 高级 — rare or irreversible. Collapsed, but a prompt or an answer in it opens it (`advancedPending`). -->
@@ -893,10 +889,10 @@
         </template>
       </div>
       <!-- Deployment-wide first-time setup and the older single-row push share this one panel. -->
-      <div v-if="board && yidaEntriesVisible" class="sp-board__integration-tools">
+      <div v-if="yidaSectionVisible && yidaEntriesVisible" class="sp-board__integration-tools">
         <span>{{ bi('接入工具', 'Setup tools') }}</span>
         <button
-          type="button" class="sp-board__button sp-board__button--quiet"
+          ref="yidaSetupToggleEl" type="button" class="sp-board__button sp-board__button--quiet"
           data-testid="stock-prep-project-board-yida-preview-toggle"
           :aria-expanded="yidaPreviewOpen" @click="toggleYidaPreview"
         >{{ bi('宜搭首次接入与维护', 'Yida first-time setup and maintenance') }}</button>
@@ -965,6 +961,7 @@ import StockPreparationProjectDelete from './StockPreparationProjectDelete.vue'
 import StockPreparationProjectRules from './StockPreparationProjectRules.vue'
 import StockPreparationConfirmationQueueView from './StockPreparationConfirmationQueueView.vue'
 import StockPreparationYidaPreviewPanel from './StockPreparationYidaPreviewPanel.vue'
+import StockPreparationYidaProjectSettings from './StockPreparationYidaProjectSettings.vue'
 import {
   advanceStockPreparationHandoff,
   exportStockPreparationPrepLines,
@@ -1065,6 +1062,7 @@ import {
   recordStockPrepProjectVisit,
   type StockPrepRecentProjectEntry,
 } from '../../../services/integration/stockPreparation/operatorHomeMemory'
+import type { StockPrepListQuery } from '../../../services/integration/stockPreparation/projectQuery'
 
 const props = withDefaults(
   defineProps<{
@@ -1073,6 +1071,8 @@ const props = withDefaults(
     projectNo?: string
     /** One explicit request from the queue for this project's batch picker. */
     openBatchHistory?: boolean
+    /** The list's filters from the shell's URL — handed to the list, which starts from them. */
+    listQuery?: StockPrepListQuery | null
     /** Test seam ONLY — forwarded to the composed sync panel so specs never hit a real endpoint. */
     syncApi?: StockPreparationProjectSyncApi | null
     /** Test seam ONLY — forwarded to the large-BOM sub-panel. */
@@ -1085,7 +1085,7 @@ const props = withDefaults(
      */
     projectTargetApi?: StockPreparationProjectTargetApi | null
   }>(),
-  { scope: () => ({}), projectNo: '', syncApi: null, largeBomApi: null, largeBomPollWait: null, projectTargetApi: null },
+  { scope: () => ({}), projectNo: '', listQuery: null, syncApi: null, largeBomApi: null, largeBomPollWait: null, projectTargetApi: null },
 )
 
 const emit = defineEmits<{
@@ -1099,10 +1099,12 @@ const emit = defineEmits<{
   /** Mirrors the opened project into the shell's `?projectNo=` query. */
   (e: 'select-project-no', projectNo: string): void
   (e: 'batch-history-opened'): void
+  /** The list's filters changed. The shell mirrors them into the URL. */
+  (e: 'list-query-change', query: StockPrepListQuery): void
   (e: 'project-deleted'): void
   /**
    * 备料分批拉取第一期 step 4 PR-7: the open project's refresh stanza (values-free tokens / counts / booleans — the
-   * parsed board `refresh` key), or null when none is open / the backend sends none. The shell's 拉取待确认 rail
+   * parsed board `refresh` key), or null when none is open / the backend sends none. The shell's 物料变更确认 rail
    * count reads it (R-62 ④); nothing values-bearing rides this emit.
    */
   (e: 'refresh-changed', stanza: StockPrepRefreshStanza | null): void
@@ -1234,6 +1236,17 @@ function toggleYidaPreview(): void {
   // tick could let Vue batch false -> true and retain the previous account's inputs.
   if (checkBoardSession() || !yidaEntriesVisible.value) return
   yidaPreviewOpen.value = !yidaPreviewOpen.value
+}
+
+const yidaSetupToggleEl = ref<HTMLElement | null>(null)
+/** The project's YiDa settings point here while the first-time setup still lives under 「高级」. */
+async function openYidaSetup(): Promise<void> {
+  if (checkBoardSession() || !yidaEntriesVisible.value) return
+  advancedOpen.value = true
+  yidaPreviewOpen.value = true
+  await nextTick()
+  yidaSetupToggleEl.value?.scrollIntoView?.({ block: 'start' })
+  yidaSetupToggleEl.value?.focus({ preventScroll: true })
 }
 
 function onAdvancedToggle(event: Event) {
@@ -1813,7 +1826,7 @@ const posture = computed<StockPrepPosture>(() => {
  * backend sends none (pre-PR-5: the page is exactly what it was), the `unreadable` stanza for anything malformed.
  */
 const refreshStanza = computed<StockPrepRefreshStanza | null>(() => parseStockPrepRefreshStanza(board.value?.refresh))
-/** 「拉取待确认」 is the PULL tier exactly — the six routes' own gate (R-62 ①). */
+/** 「物料变更确认」 is the PULL tier exactly — the six routes' own gate (R-62 ①). */
 const canOpenRefreshQueue = computed<boolean>(() => {
   // The access snapshot also comes from storage, outside Vue's dependency tracking.
   void homeGeneration.value
@@ -1908,7 +1921,7 @@ const nextStep = computed<OperatorNextStepResult | null>(() => {
   if ((step.action === 'pull' || step.action === 'resync' || step.action === 'check') && !canRunPull.value) {
     return { ...step, action: null, actionZh: '', actionEn: '' }
   }
-  // PR-7: 「拉取待确认」 is the PULL tier exactly — absent, not disabled, for anyone else (R-11).
+  // PR-7: 「物料变更确认」 is the PULL tier exactly — absent, not disabled, for anyone else (R-11).
   if (step.action === 'go-refresh-queue' && !canOpenRefreshQueue.value) {
     return { ...step, action: null, actionZh: '', actionEn: '' }
   }
@@ -1974,7 +1987,7 @@ watch(() => ledgerPending.value, (count) => {
 // ONLY FOR A PROJECT THAT REALLY RESOLVED. Without the `board` guard a mistyped number would 404,
 // leave `board` null, settle on 「还没拉过」 and be remembered forever: the home page would grow a
 // permanent junk card per typo, and 30 of them would evict every real entry.
-// PR-7 (R-62 ④): the shell's 拉取待确认 rail count follows the OPEN project's stanza — values-free, null when none.
+// PR-7 (R-62 ④): the shell's 物料变更确认 rail count follows the OPEN project's stanza — values-free, null when none.
 watch(refreshStanza, (stanza) => {
   emit('refresh-changed', stanza)
 }, { immediate: true })
@@ -2672,13 +2685,27 @@ watch(projectTarget, (state) => {
 }, { flush: 'sync' })
 const rulesVisible = computed(() => openedProjectNo.value !== '' && canOpenRefreshQueue.value && rulesSheetId.value !== '')
 
-/** May the rules editor be left? Asks about unsaved edits and refuses while saving. A changed session keeps no edits. */
+/** Like the rules editor, the YiDa settings stay while the board or the registration is being read again. */
+const yidaSectionVisible = computed(() => board.value !== null || rulesSheetId.value !== '')
+const projectYidaEl = ref<InstanceType<typeof StockPreparationYidaProjectSettings> | null>(null)
+const projectYidaApi = computed(projectTargetClient)
+function projectYidaCurrent(): boolean {
+  return !checkBoardSession() && canOpenStockPrepYidaEntries(auth.getAccessSnapshot())
+}
+
+/** May the editors in 表设置 be left? A save in flight refuses before anything is asked: the YiDa one is checked here, the
+ * rules refuse by themselves and come first. Then each asks about its own unsaved edits, and they close only when both
+ * agree: a refusal keeps the edits of both. A changed session keeps none. */
 function confirmRuleLeave(): boolean {
-  return checkBoardSession() || (projectRulesEl.value?.confirmRuleLeave() ?? true)
+  if (checkBoardSession()) return true
+  const editors = [projectRulesEl.value, projectYidaEl.value]
+  if (projectYidaEl.value?.saving || !editors.every(editor => editor?.mayLeave() ?? true)) return false
+  editors.forEach(editor => editor?.close())
+  return true
 }
 
 const settingsVisible = computed(() => openedProjectNo.value !== ''
-  && (board.value !== null || projectFields.value !== null || rulesVisible.value))
+  && (yidaSectionVisible.value || projectFields.value !== null))
 
 const targetRecheck = ref<'idle' | 'confirm' | 'checking' | 'active' | 'archived' | 'absent' | 'unavailable'>('idle')
 const targetRecheckRevision = ref(0)
@@ -2880,7 +2907,7 @@ async function confirmLifecycle(): Promise<void> {
   const action = lifecyclePrompt.value
   const projectNo = openedProjectNo.value
   if (!action || !projectNo || lifecycleBusy.value || checkBoardSession()) return
-  // Archiving closes the rules editor.
+  // Archiving closes the editors in 表设置.
   if (action === 'archive' && !confirmRuleLeave()) return
   const ticket = ++lifecycleGeneration
   const current = () => ticket === lifecycleGeneration && openedProjectNo.value === projectNo && !checkBoardSession()
@@ -3019,7 +3046,7 @@ const pilotNoticeText = computed<StockPrepPlainEntry>(() => {
 const advancedOpen = ref(false)
 const advancedPending = computed(() => Boolean(lifecyclePrompt.value || lifecycleNotice.value || pilotPrompt.value || pilotNotice.value))
 const advancedVisible = computed(() => openedProjectNo.value !== '' && (canArchiveTarget.value || canRestoreTarget.value
-  || projectPilot.value !== null || advancedPending.value || (board.value !== null && yidaEntriesVisible.value)))
+  || projectPilot.value !== null || advancedPending.value || (yidaSectionVisible.value && yidaEntriesVisible.value)))
 watch([openedProjectNo, homeGeneration], () => {
   closePilotPrompt()
   pilotNotice.value = null
@@ -3215,10 +3242,6 @@ onMounted(async () => {
 .sp-board__fill-cta:disabled {
   opacity: 0.55;
   cursor: not-allowed;
-}
-
-.sp-board__button--placeholder {
-  border-style: dashed;
 }
 
 .sp-board__error,
@@ -3653,7 +3676,6 @@ onMounted(async () => {
 .sp-board__settings > * + * { padding-top: var(--ms-space-3); border-top: 1px solid var(--ms-border-light); }
 .sp-board__settings > .sp-board__settings-title + * { padding-top: 0; border-top: 0; }
 .sp-board__settings-title { margin: 0; font-size: 15px; }
-.sp-board__yida { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ms-space-2); }
 .sp-board__advanced > summary { color: var(--ms-text-2); cursor: pointer; }
 .sp-board__advanced > :not(summary) { margin-top: var(--ms-space-3); }
 .sp-board__advanced > .sp-board__link { display: block; }
