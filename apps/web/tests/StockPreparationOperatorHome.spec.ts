@@ -844,16 +844,22 @@ describe('首页项目的表格入口和设置', () => {
     } finally { unmount() }
   })
 
-  it('「导出预览」里点「导出 Excel」会真的下载文件', async () => {
+  it.each([
+    ['什么都没变', 1], ['已离开列表', 1], ['换了账号', 0], ['换了工作区', 0],
+  ] as const)('「导出预览」里点「导出 Excel」后，文件返回时%s：下载 %i 个文件', async (change, files) => {
+    let answer!: () => void
     h.apiFetch.mockReset()
-    h.apiFetch.mockImplementation(async () => new Response(new Blob(['synthetic']), { status: 200 }))
+    h.apiFetch.mockImplementation(() => new Promise<Response>(resolve => {
+      answer = () => resolve(new Response(new Blob(['synthetic']), { status: 200 }))
+    }))
     const saved = { create: URL.createObjectURL, revoke: URL.revokeObjectURL }
     URL.createObjectURL = vi.fn(() => 'blob:synthetic')
     URL.revokeObjectURL = vi.fn()
     const download = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
-    const { root, unmount } = mountIsolated(StockPreparationOperatorHome, {
-      scope: SCOPE, directoryLoaded: true, directory: directoryWith({ projectName, archived: false, pulledRowCount: 3 }), projectTargets: targetList(),
+    const options = shallowReactive({
+      scope: { ...SCOPE }, directoryLoaded: true, directory: directoryWith({ projectName, archived: false, pulledRowCount: 3 }), projectTargets: targetList(),
     })
+    const { root, unmount } = mountIsolated(() => vnode(StockPreparationOperatorHome as Component, { ...options }))
     try {
       const dialog = root.querySelector<HTMLDialogElement>('dialog.sp-home__export-dialog')!
       dialog.showModal = () => { dialog.open = true }
@@ -864,11 +870,17 @@ describe('首页项目的表格入口和设置', () => {
       expect(h.apiFetch).not.toHaveBeenCalled()
       await click(root, 'stock-prep-export-confirm')
       expect(dialog.open).toBe(false)
-      await vi.waitFor(() => expect(download).toHaveBeenCalledTimes(1))
       expect(h.apiFetch).toHaveBeenCalledTimes(1)
       expect(String(h.apiFetch.mock.calls[0][0])).toContain(PROJECT_NO)
+      if (change === '已离开列表') unmount()
+      if (change === '换了账号') localStorage.setItem('auth_token', 'synthetic-second-session')
+      if (change === '换了工作区') options.scope = { ...SCOPE, workspaceId: 'another-workspace' }
+      answer()
+      for (let turn = 0; turn < 5; turn++) await new Promise(resolve => setTimeout(resolve, 0))
+      expect(download).toHaveBeenCalledTimes(files)
     } finally {
-      unmount()
+      if (change === '换了账号') localStorage.removeItem('auth_token')
+      if (change !== '已离开列表') unmount()
       download.mockRestore()
       URL.createObjectURL = saved.create
       URL.revokeObjectURL = saved.revoke
@@ -884,6 +896,14 @@ describe('首页项目的表格入口和设置', () => {
       dialog.showModal = () => { dialog.open = true }
       await click(root, secondary)
       expect(dialog.querySelector('p')?.textContent?.trim()).toBe(PROJECT_NO)
+      // A close event that arrives late belongs to the previous preview.
+      dialog.dispatchEvent(new Event('close'))
+      await nextTick()
+      expect(find(root, 'stock-prep-export-confirm')).not.toBeNull()
+      dialog.open = false
+      dialog.dispatchEvent(new Event('close'))
+      await nextTick()
+      expect(find(root, 'stock-prep-export-confirm')).toBeNull()
     } finally { unmount() }
   })
 
@@ -1005,6 +1025,7 @@ describe('工作台首页拉取', () => {
         await nextTick()
         expect(document.activeElement).toBe(search)
         expect(root.querySelector('[data-testid="stock-prep-home-pull-error"]')?.textContent).toContain('完整项目号')
+        expect(root.querySelector('[data-testid="stock-prep-home-use-typed-number"]') !== null).toBe(partial === 'P2026-')
         expect(onPullProject).not.toHaveBeenCalled()
       }
       await type('  SYN-NEW-001  ')
@@ -1042,6 +1063,39 @@ describe('工作台首页拉取', () => {
       expect(onPullProject.mock.calls).toEqual(canPull ? [['P2026-00']] : [])
       expect(readVerifiedSheet.mock.calls.map(call => call[0])).toEqual(canPull ? [] : ['P2026-00'])
       expect(offer()).toBeNull()
+    } finally { unmount() }
+  })
+
+  it('asks before it takes a text for a project name when the text can also be a project number', async () => {
+    const { root, unmount, onPullProject, submit, type } = mountSearch({ directory: directoryWith({ projectName: 'P2026-00' }) })
+    try {
+      await type('P2026-00')
+      submit.click()
+      await nextTick()
+      expect(onPullProject).not.toHaveBeenCalled()
+      root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-home-use-typed-number"]')!.click()
+      expect(onPullProject.mock.calls).toEqual([['P2026-00']])
+    } finally { unmount() }
+  })
+
+  it('does not offer the typed number again while its table is being checked', async () => {
+    let finish!: (result: null) => void
+    const readVerifiedSheet = vi.fn(() => new Promise<null>(resolve => { finish = resolve }))
+    const { root, unmount, submit, type } = mountSearch({ canPull: false, targetApi: { readVerifiedSheet } })
+    const offer = () => root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-home-use-typed-number"]')
+    try {
+      await type('P2026-00')
+      submit.click()
+      await nextTick()
+      offer()!.click()
+      submit.click()
+      await nextTick()
+      expect(offer()).toBeNull()
+      finish(null)
+      await new Promise(resolve => setTimeout(resolve, 0))
+      expect(root.querySelector('[data-testid="stock-prep-home-pull-error"]')?.textContent).toContain('暂时无法打开表格')
+      expect(offer()).toBeNull()
+      expect(readVerifiedSheet).toHaveBeenCalledTimes(1)
     } finally { unmount() }
   })
 

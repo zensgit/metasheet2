@@ -368,7 +368,7 @@
       </div>
     </section>
 
-    <dialog ref="exportDialog" class="sp-home__export-dialog" aria-labelledby="sp-export-heading" @close="exportPreview = null">
+    <dialog ref="exportDialog" class="sp-home__export-dialog" aria-labelledby="sp-export-heading" @close="exportDialog?.open || (exportPreview = null)">
       <template v-if="exportPreview">
         <h3 id="sp-export-heading">{{ bi('导出预览', 'Export preview') }}</h3>
         <p>{{ [exportPreview.projectName, exportPreview.projectNo].filter(Boolean).join(' · ') }}</p>
@@ -600,6 +600,7 @@
 //
 // One filled action for quick open. Per-project actions stay outlined.
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useId, watch } from 'vue'
+import { readAuthSessionSignature } from '../../../composables/authPrincipal'
 import { useAuth } from '../../../composables/useAuth'
 import { useLocale } from '../../../composables/useLocale'
 import { useStockPrepSessionGuard } from '../../../composables/useStockPrepSessionGuard'
@@ -644,6 +645,7 @@ import {
 import {
   createStockPreparationProjectTargetApi,
   ensureStockPreparationProjectOverview,
+  isStockPrepProjectNo,
   probeStockPreparationProjectOverviewReadable,
   refreshStockPreparationProjectOverview,
   stockPrepProjectOverviewOpenTarget,
@@ -1126,7 +1128,7 @@ function pullOrOpen(projectNo: string) {
 }
 
 function submitSearch() {
-  if (props.pullingProjectNo) return
+  if (props.pullingProjectNo || openingSheet.value) return
   typedNumber.value = ''
   const value = keyword.value.trim()
   if (!value) {
@@ -1136,10 +1138,12 @@ function submitSearch() {
   }
   const byNumber = searchMatches.value.find(card => card.projectNo === value)
   const byName = searchMatches.value.filter(card => card.projectName === value)
-  const exact = byNumber ?? (byName.length === 1 ? byName[0] : undefined)
+  // A name that reads like a project number may be meant as one, so the person chooses.
+  const mayBeNumber = isStockPrepProjectNo(value)
+  const exact = byNumber ?? (byName.length === 1 && !mayBeNumber ? byName[0] : undefined)
   if (!exact && searchMatches.value.length) {
     searchHint.value = bi('请填写完整项目号，或在下方选择对应项目操作。', 'Enter the full project number or use the action on the matching row.')
-    if (!byName.length) typedNumber.value = value
+    if (mayBeNumber) typedNumber.value = value
     searchInput.value?.focus()
     return
   }
@@ -1657,10 +1661,15 @@ function triggerExportDownload(blob: Blob, filename: string): void {
 }
 
 async function exportCard(projectNo: string): Promise<void> {
+  const session = readAuthSessionSignature()
+  const { tenantId, workspaceId } = props.scope
+  const sameUser = () => readAuthSessionSignature() === session
+    && props.scope.tenantId === tenantId && props.scope.workspaceId === workspaceId
   exportNotice.value = null
   exportingProjectNo.value = projectNo
   try {
     const result = await exportStockPreparationPrepLines({ ...props.scope, projectNo })
+    if (!sameUser()) return
     triggerExportDownload(result.blob, result.filename)
     // The SAME sentence the workspace's own export uses for an empty result. A file that downloads
     // with nothing but headers, silently, is how somebody sends an empty sheet on to the next person.
@@ -1673,6 +1682,7 @@ async function exportCard(projectNo: string): Promise<void> {
       }
     }
   } catch (error) {
+    if (!sameUser()) return
     // THE TENANT WALL gets its own words: the bound 备料主表 is not provably this factory's, and
     // 「稍后再点一次」 would send the operator round in circles on a refusal no retry can change.
     const wall = stockPrepExportTenantWallPlain((error as { code?: unknown } | null)?.code)
