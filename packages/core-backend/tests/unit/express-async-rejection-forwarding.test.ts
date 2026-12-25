@@ -80,7 +80,7 @@ describe('async route rejections', () => {
   })
 
   const run = (...args: string[]) => new Promise<{ code: number | null; output: string }>((resolve, fail) => {
-    const child = spawn(process.execPath, ['--import', 'tsx', CHILD, ...args], { cwd: ROOT, env: { ...process.env, NODE_ENV: 'test' } })
+    const child = spawn(process.execPath, ['--import', 'tsx', CHILD, ...args], { cwd: ROOT, env: { ...process.env, NODE_ENV: 'test', LOG_LEVEL: 'info' } })
     let output = ''
     child.stdout.on('data', (chunk) => { output += chunk })
     child.stderr.on('data', (chunk) => { output += chunk })
