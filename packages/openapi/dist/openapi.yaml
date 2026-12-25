@@ -17174,10 +17174,11 @@ components:
                       one of its fields. contentChanged means that the PLM
                       source content or the declared relationship setting of the
                       line differs, also when the line moved. The response does
-                      not say which. Two total quantities that differ only by
-                      the binary rounding of a multiplication are one quantity,
-                      so they are no change. Whole numbers and quantities
-                      recorded for the line itself are compared exactly.
+                      not say which. A total quantity is the exact decimal
+                      product of the archived quantities on the BOM path, so
+                      increased and decreased hold to the last digit. Where such
+                      a quantity is not archived, two totals that differ only by
+                      the binary rounding of a multiplication are one quantity.
                     items:
                       type: string
                       enum:
