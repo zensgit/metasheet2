@@ -1492,7 +1492,7 @@ const LABELS: Record<AutomationLabelKey, { en: string; zh: string }> = {
   'reshape.dateFormat': { en: 'Date kind', zh: '日期样式' },
   'reshape.date': { en: 'Date', zh: '日期' },
   'reshape.dateTime': { en: 'Date and time', zh: '日期时间' },
-  'reshape.dateHint': { en: 'Reads 2026-12-25, 2026/12/25, 2026年12月25日 and 20261225, with or without a time, and a time in milliseconds since 1970. Blank stays blank. Anything else fails the step.', zh: '认得 2026-12-25、2026/12/25、2026年12月25日、20261225（都可以带时间），以及毫秒时间戳；空的还是空的；认不出的会让这一步失败。' },
+  'reshape.dateHint': { en: 'Reads for example 2026-12-25, 2026/12/25, 2026年12月25日 and 20261225, each also with a time (20261225163005), and 12 or 13 digits of milliseconds since 1970. Blank stays blank. A spelling it does not know fails the step.', zh: '认得的写法例如 2026-12-25、2026/12/25、2026年12月25日、20261225，都可以带时间（如 20261225163005），还有 12 或 13 位的毫秒时间戳；空的还是空的；认不出的会让这一步失败。' },
   'reshape.dictFrom': { en: 'Original value', zh: '原值' },
   'reshape.dictTo': { en: 'New value', zh: '新值' },
   'reshape.dictAdd': { en: 'Add a pair', zh: '加一对' },

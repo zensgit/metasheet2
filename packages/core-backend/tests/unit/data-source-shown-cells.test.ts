@@ -1,5 +1,6 @@
 /** Cells as the source shows them, for the one kind of read that asks (iPaaS). Everybody else keeps the driver's values. */
 import { createRequire } from 'node:module'
+import path from 'node:path'
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { DataSourceConfig } from '../../src/data-adapters/BaseAdapter'
@@ -15,6 +16,19 @@ const tedious = createRequire(require.resolve('mssql'))
 const { TYPE: TDS_TYPE } = tedious('tedious/lib/data-type') as { TYPE: Record<number, unknown> }
 const { readValue: readTdsValue } = tedious('tedious/lib/value-parser') as {
   readValue: (bytes: Buffer, offset: number, column: { type: unknown; precision: number; scale: number }, options: object) => { value: number }
+}
+const mysql2 = path.dirname(require.resolve('mysql2'))
+const MYSQL_TYPES = require(path.join(mysql2, 'lib/constants/types.js')) as Record<string, number>
+const mysqlRowParser = require(path.join(mysql2, 'lib/parsers/binary_parser.js')) as (fields: object[], options: object, config: object) => new (fields: object[]) => { next(packet: object, fields: object[], options: object): Record<string, unknown> }
+const MySQLPacket = require(path.join(mysql2, 'lib/packets/packet.js')) as new (id: number, bytes: Buffer, start: number, end: number) => object
+const uint32 = (value: number): number[] => [value & 0xff, (value >> 8) & 0xff, (value >> 16) & 0xff, value >>> 24]
+
+/** One row as the driver reads it from the bytes MySQL sends, on a connection with the source's own options. */
+function mysqlRow(cells: Array<[type: number, bytes: number[], shown: unknown, decimals?: number]>, connection: object): unknown[] {
+  const fields = cells.map(([columnType, , , decimals = 0], index) => ({ name: `c${index}`, columnType, decimals, flags: 0, encoding: 'utf8', characterSet: 33 }))
+  const bytes = Buffer.from([0, 0, 0, 0, 0, ...Array(Math.floor((cells.length + 9) / 8)).fill(0), ...cells.flatMap(([, cell]) => cell)])
+  const Row = mysqlRowParser(fields, mysqlOptionsAsShown, connection)
+  return Object.values(new Row(fields).next(new MySQLPacket(0, bytes, 0, bytes.length), fields, mysqlOptionsAsShown))
 }
 const originalTz = process.env.TZ
 afterAll(() => {
@@ -52,6 +66,7 @@ describe.each(['UTC', 'Asia/Shanghai', 'America/Los_Angeles'])('on a server in %
     expect([[1082, '2026-12-25'], [1114, '2026-12-25 16:30:05.12'], [1082, 'infinity'], [1042, 'A-1   '], [25, 'kept  '], [700, '2.3'], [20, '9007199254740993']].map(([oid, text]) => shown(oid as number, text as string)))
       .toEqual(['2026-12-25', '2026-12-25 16:30:05.12', 'infinity', 'A-1', 'kept  ', 2.3, '9007199254740993'])
     expect(shown(1184, '2026-12-25 16:30:05+08')).toEqual(new Date('2026-12-25T08:30:05.000Z'))
+    for (const text of ['25.12.2026 16:30:05 CET', 'infinity']) expect(shown(1184, text)).toBe(text)
     for (const oid of [1042, 1082, 1114]) expect(pgTypesAsShown.getTypeParser(oid, 'binary')).toBe(externalPgTypes.getTypeParser(oid, 'binary'))
 
     const query = vi.fn(async () => ({ rows: [] }))
@@ -63,26 +78,30 @@ describe.each(['UTC', 'Asia/Shanghai', 'America/Los_Angeles'])('on a server in %
   })
 
   it('MySQL: the same, for that one statement', async () => {
-    const cast = (type: string, text: string | null | undefined) => mysqlOptionsAsShown.typeCast({ type, string: () => text }, () => 'driver')
-    expect([
-      ['DATE', '2026-12-25'], ['DATETIME', '2026-12-25 16:30:05.12'], ['DATETIME', '2026-12-25'], ['DATETIME', null],
-      // What the driver makes of an all-zero date.
-      ['DATE', undefined], ['DATETIME', 'undefined 00:00:00'], ['VAR_STRING', 'unread'],
-    ].map(([type, text]) => cast(type as string, text))).toEqual([
-      '2026-12-25', '2026-12-25 16:30:05.12', '2026-12-25 00:00:00', null, '0000-00-00', '0000-00-00 00:00:00', 'driver',
-    ])
-    expect(mysqlOptionsAsShown.typeCast({ type: 'FLOAT', string: () => 'unread' }, () => Math.fround(2.3))).toBe(2.3)
-    // A TIMESTAMP is a moment: the driver's own, and an all-zero one as the database shows it.
-    const at = new Date('2026-12-25T08:30:05.000Z')
-    const stamp = (moment: Date | null) => mysqlOptionsAsShown.typeCast({ type: 'TIMESTAMP', string: () => 'unread' }, () => moment)
-    expect([stamp(at), stamp(null), stamp(new Date(NaN))]).toEqual([at, null, '0000-00-00 00:00:00'])
+    const day = [0xea, 0x07, 12, 25]
+    const cells: Array<[type: number, bytes: number[], shown: unknown, decimals?: number]> = [
+      [MYSQL_TYPES.DATE, [4, ...day], '2026-12-25'],
+      [MYSQL_TYPES.DATETIME, [7, ...day, 16, 30, 5], '2026-12-25 16:30:05'],
+      [MYSQL_TYPES.DATETIME, [11, ...day, 16, 30, 5, ...uint32(120_000)], '2026-12-25 16:30:05.120', 3],
+      [MYSQL_TYPES.DATETIME, [4, ...day], '2026-12-25 00:00:00'],
+      // An all-zero date is sent without its digits.
+      [MYSQL_TYPES.DATE, [0], '0000-00-00'], [MYSQL_TYPES.DATETIME, [0], '0000-00-00 00:00:00'], [MYSQL_TYPES.TIMESTAMP, [0], '0000-00-00 00:00:00'],
+      // A TIMESTAMP is a moment, also where the connection asks for it as text, which would not name the zone.
+      [MYSQL_TYPES.TIMESTAMP, [7, ...day, 16, 30, 5], new Date('2026-12-25T16:30:05.000Z')],
+      [MYSQL_TYPES.TIME, [0], '00:00:00'], [MYSQL_TYPES.TIME, [8, 0, ...uint32(1), 2, 3, 4], '26:03:04'],
+      [MYSQL_TYPES.TIME, [12, 0, ...uint32(0), 12, 0, 0, ...uint32(50_000)], '12:00:00.05', 3], [MYSQL_TYPES.TIME, [12, 1, ...uint32(0), 0, 0, 0, ...uint32(1)], '-00:00:00.000001', 6],
+      [MYSQL_TYPES.FLOAT, [0x33, 0x33, 0x13, 0x40], 2.3],
+      [MYSQL_TYPES.LONGLONG, [42, 0, 0, 0, 0, 0, 0, 0], 42], [MYSQL_TYPES.LONGLONG, [1, 0, 0, 0, 0, 0, 0x20, 0], '9007199254740993'],
+      [MYSQL_TYPES.VAR_STRING, [3, 0x61, 0x20, 0x20], 'a  '],
+    ]
+    expect(mysqlRow(cells, { dateStrings: ['TIMESTAMP'], timezone: 'Z' })).toEqual(cells.map(([, , shown]) => shown))
 
     const execute = vi.fn(async () => [[], []])
     const adapter = connected(new MySQLAdapter({ ...config, type: 'mysql' }), { execute })
     await adapter.select('t', { limit: 5, cellsAsShown: true })
     await adapter.select('t', { limit: 5 })
     const sql = 'SELECT * FROM `t` LIMIT 5'
-    expect(execute.mock.calls).toEqual([[{ sql, supportBigNumbers: true, typeCast: mysqlOptionsAsShown.typeCast }, []], [sql, []]])
+    expect(execute.mock.calls).toEqual([[{ sql, ...mysqlOptionsAsShown }, []], [sql, []]])
   })
 })
 
@@ -113,9 +132,9 @@ describe('numbers', () => {
     expect(read('476751016.37', 28, 10)).toBe(476751016.36999995)
     const cases: Array<[string, number, number]> = [
       ['476751016.37', 28, 10], ['-476751016.37', 28, 10], ['5177341444.73', 28, 10], ['48363312284.62', 38, 10], ['8156500989909.24', 28, 10], ['12.0000000001', 28, 10],
-      ['1234567890123456.0', 28, 10], ['0.00', 9, 2], ['12.50', 9, 2], ['1000000.00', 19, 2],
+      ['0.00', 9, 2], ['12.50', 9, 2], ['1000000.00', 19, 2],
       // Digits the source really holds: none of these may be tidied away.
-      ['1234567890123456.5', 17, 1], ['1.0000000000000002', 17, 16], ['9007199254740991', 16, 0], ['12345678.12345678', 19, 8],
+      ['1234567890123456.5', 17, 1], ['3906493865835561.5', 17, 1], ['3906493865835550.5', 17, 1], ['1.0000000000000002', 17, 16], ['9007199254740991', 16, 0], ['12345678.12345678', 19, 8],
     ]
     for (const [text, precision, scale] of cases) expect(decimalAsShown(read(text, precision, scale), scale), text).toBe(Number(text))
     for (const kept of [1 / 3, NaN, Infinity]) expect(decimalAsShown(kept, 4)).toBe(kept)

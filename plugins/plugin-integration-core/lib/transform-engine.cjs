@@ -138,7 +138,7 @@ function normalizeTransformStep(step) {
   }
 }
 
-function applyTransform(value, step, sourceRecord, toDate) {
+function applyTransform(value, step, sourceRecord, { toDate, toNumber }) {
   const { fn, args } = normalizeTransformStep(step)
   if (!SUPPORTED_TRANSFORMS.has(fn)) {
     throw new TransformError(`unsupported transform: ${fn}`, { fn })
@@ -153,7 +153,8 @@ function applyTransform(value, step, sourceRecord, toDate) {
       return value === undefined || value === null ? value : String(value).toLowerCase()
     case 'toNumber': {
       if (isBlank(value)) return value
-      return normalizeFiniteNumber(value)
+      const number = normalizeFiniteNumber(value)
+      return toNumber ? toNumber(number) : number
     }
     case 'toDate': {
       if (isBlank(value)) return value
@@ -204,15 +205,18 @@ function applyTransform(value, step, sourceRecord, toDate) {
   }
 }
 
-function transformValue(value, transform, sourceRecord = {}, toDate = undefined) {
+function transformValue(value, transform, sourceRecord = {}, own = {}) {
   return normalizeTransformList(transform).reduce(
-    (current, step) => applyTransform(current, step, sourceRecord, toDate),
+    (current, step) => applyTransform(current, step, sourceRecord, own),
     value,
   )
 }
 
-/** `toDate(value, format)`: a caller's own reading of a day, throwing for what is none. Pipelines pass none. */
-function transformRecord(sourceRecord, fieldMappings = [], { toDate } = {}) {
+/**
+ * `own` may hold the caller's own reading of a day, `toDate(value, format)`, and its check of a number just read,
+ * `toNumber(number)`. Both return the value to go on with, or throw. Pipelines pass neither.
+ */
+function transformRecord(sourceRecord, fieldMappings = [], own = {}) {
   if (!isPlainObject(sourceRecord)) {
     throw new TransformError('sourceRecord must be an object')
   }
@@ -236,7 +240,7 @@ function transformRecord(sourceRecord, fieldMappings = [], { toDate } = {}) {
         fieldValue = mapping.defaultValue
       }
 
-      setPath(value, targetField, transformValue(fieldValue, mapping.transform, sourceRecord, toDate))
+      setPath(value, targetField, transformValue(fieldValue, mapping.transform, sourceRecord, own))
     } catch (error) {
       errors.push({
         field: targetField || null,

@@ -67,8 +67,10 @@ describe('the functions, through the real engine', () => {
     expect(result).toEqual({ ok: false, failedRows: [2, 4], failedFields: ['n'] })
   })
 
-  it('fails a whole number too long to keep every digit', () => {
-    const config = parse([{ sourceField: 'a', targetField: 'n', transform: [{ fn: 'toNumber' }] }, { sourceField: 'a', targetField: 'kept' }])
+  it.each<[string, Json[]]>([
+    ['alone', []], ['before it becomes text again', [{ fn: 'trim' }]], ['before it is looked up', [{ fn: 'dictMap', args: { map: { '9007199254740992': 'another' }, defaultValue: '-' } }]],
+  ])('fails a whole number too long to keep every digit, %s', (_name, after) => {
+    const config = parse([{ sourceField: 'a', targetField: 'n', transform: [{ fn: 'toNumber' }, ...after] }, { sourceField: 'a', targetField: 'kept' }])
     expect(transformRows([{ a: '9007199254740991' }, { a: '9007199254740993' }], config, engine)).toEqual({ ok: false, failedRows: [2], failedFields: ['n'] })
   })
 
@@ -127,6 +129,9 @@ describe.each(['UTC', 'Asia/Shanghai', 'America/Los_Angeles'])('a date, on a ser
     [' 20261225 ', '2026-12-25', '2026-12-25 00:00:00'],
     [20261225, '2026-12-25', '2026-12-25 00:00:00'],
     ['20261225 16:30:05', '2026-12-25', '2026-12-25 16:30:05'],
+    ['20261225163005', '2026-12-25', '2026-12-25 16:30:05'],
+    [20261225163005, '2026-12-25', '2026-12-25 16:30:05'],
+    ['202612251630', '2026-12-25', '2026-12-25 16:30:00'],
     // What many an ERP keeps for "no date". Shanghai was 8:05:43 ahead then, which no offset can say.
     ['1900-01-01 00:00:00', '1900-01-01', '1900-01-01 00:00:00'],
     ['1899-12-31T16:00:00Z', '1900-01-01', '1899-12-31T16:00:00.000Z'],
@@ -135,6 +140,9 @@ describe.each(['UTC', 'Asia/Shanghai', 'America/Los_Angeles'])('a date, on a ser
     ['2026-12-25 23:30:05+08:00', '2026-12-25', '2026-12-25 23:30:05+08:00'],
     ['2026-12-25 16:30:05.25+00', '2026-12-26', '2026-12-26 00:30:05.250+08:00'],
     [1766620800000, '2025-12-25', '2025-12-25 08:00:00+08:00'],
+    // A BIGINT comes as text.
+    ['1766620800000', '2025-12-25', '2025-12-25 08:00:00+08:00'],
+    [123456789012, '1973-11-30', '1973-11-30 05:33:09.012+08:00'],
     // Finer than a millisecond is cut; rounded, both would be the next day.
     ['2026-12-25 23:59:59.9999999', '2026-12-25', '2026-12-25 23:59:59.999'],
     ['2026-12-25T15:59:59.999999Z', '2026-12-25', '2026-12-25 23:59:59.999+08:00'],
@@ -144,7 +152,10 @@ describe.each(['UTC', 'Asia/Shanghai', 'America/Los_Angeles'])('a date, on a ser
   })
 
   it.each([
-    ['产品 12'], ['2026-02-30'], ['20261301'], [20260230], [46016], ['1766620800000'], [1766620800000.5], ['12/25/2026'], ['2026'], ['0000-00-00'], [true],
+    ['产品 12'], ['2026-02-30'], ['20261301'], [20260230], [1766620800000.5],
+    // Days since 1900, seconds since 1970, and no clock time.
+    [46016], [1766620800], [0], ['20261301163005'], [99999999999999],
+    ['12/25/2026'], ['2026'], ['0000-00-00'], [true],
     ['2026-12-25 25:00'], ['2026-12-25 10:00:00+25:00'], ['9999-12-31T23:59:59.999Z'], [9e15],
   ])('%j is no date', (value) => {
     expect([date(value, 'date'), date(value, 'datetime')]).toEqual(['refused', 'refused'])
@@ -155,6 +166,8 @@ describe.each(['UTC', 'Asia/Shanghai', 'America/Los_Angeles'])('a date, on a ser
     expect([date('2026-12-25T01:00:00.000Z', 'date'), date('2026-12-25 23:30', 'date')]).toEqual(['2026-12-24', '2026-12-25'])
     // The clock is set back that night: twice half past one, an hour apart.
     expect([date('2026-11-01T05:30:00Z'), date('2026-11-01T06:30:00Z')]).toEqual(['2026-11-01 01:30:00-04:00', '2026-11-01 01:30:00-05:00'])
+    // There it is still the year before the first one.
+    expect([date('0001-01-01T00:00:00Z', 'date'), date('0001-01-01T00:00:00Z'), date('0001-01-02T00:00:00Z', 'date')]).toEqual(['refused', 'refused', '0001-01-01'])
     vi.unstubAllEnvs()
   })
 })

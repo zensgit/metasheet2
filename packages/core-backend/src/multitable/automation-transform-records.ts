@@ -45,7 +45,7 @@ export interface TransformRecordsConfig {
 export type TransformRecordFn = (
   row: Record<string, unknown>,
   mappings: readonly TransformFieldMapping[],
-  options?: { toDate: (value: unknown, format: unknown) => string },
+  options?: { toDate: (value: unknown, format: unknown) => string; toNumber: (value: unknown) => unknown },
 ) => {
   ok: boolean
   value: Record<string, unknown>
@@ -217,7 +217,7 @@ export function transformTooLarge(rows: ReadonlyArray<Readonly<Record<string, un
 }
 
 /** Text for the grid's date rules, cut to the millisecond (they round, and 23:59:59.9999 would be the next day), with PostgreSQL's `+08` in full. */
-export function dateText(value: unknown): string {
+function dateText(value: unknown): string {
   return normalizeDateTimeText(value).replace(/(\.\d{3})\d+/, '$1').replace(/(:\d{2}(?:\.\d+)?)([+-]\d{2})$/, '$1$2:00')
 }
 
@@ -230,30 +230,44 @@ function offsetText(minutes: number): string {
 }
 
 /**
- * A day, or a day and its clock time, by the grid's own date rules, plus two ways programs keep one: eight digits, and
- * milliseconds since 1970. The engine would read text in the server's own zone, and make a date of almost anything.
+ * A day, or a day and its clock time, by the grid's own date rules, plus the ways programs keep one: 20261225, with
+ * 1630 or 163005 behind it, and milliseconds since 1970. A shorter number is no date: it may as well count seconds, or
+ * days as a spreadsheet does. The engine would read text in the server's own zone, and make a date of almost anything.
  *
  * A clock time that names no zone stays the one it is. An exact moment becomes the clock of the business timezone and
  * keeps its offset, so it is still that moment.
  */
-function readDate(value: unknown, format: unknown, zone: string): string {
-  const epoch = typeof value === 'number' && Math.abs(value) >= 1e11
-  const input = epoch ? value : dateText(value).replace(/^(\d{4})(\d{2})(\d{2})(?=$|[ T]\d)/, '$1-$2-$3')
-  const read = epoch ? { kind: 'instant' as const, ms: value, hasZone: true } : parseDateTimeText(input, 'UTC')
-  if (read.kind !== 'instant' || !isValidDateOnlyInput(input, 'UTC')) throw new Error('not a date')
+export function readDate(value: unknown, format: unknown, zone: string): string {
+  const given = dateText(value)
+  const text = given
+    .replace(/^(\d{8})(\d{2})(\d{2})(\d{2})$/, '$1 $2:$3:$4')
+    // Twelve digits can be milliseconds too, but with such a beginning only of 1976.
+    .replace(/^((?:19|20)\d{6})(\d{2})(\d{2})$/, '$1 $2:$3')
+    .replace(/^(\d{4})(\d{2})(\d{2})(?=$|[ T]\d)/, '$1-$2-$3')
+  let read = parseDateTimeText(text, 'UTC')
+  if (read.kind !== 'instant' && /^-?\d{12,13}$/.test(given)) read = { kind: 'instant', ms: Number(given), hasZone: true }
+  else if (read.kind !== 'instant' || !isValidDateOnlyInput(text, 'UTC')) throw new Error('not a date')
   let shown: string
   if (read.hasZone) {
     const { year, month, day, hour, minute, second } = getZonedParts(read.ms, zone)
     const offset = utcMsFromParts(year, month, day, hour, minute, second) - Math.floor(read.ms / 1000) * 1000
+    // The parts do not say that a year is before Christ.
+    if (Math.abs(offset) > 86_400_000) throw new Error('not a date')
     shown = clockText(read.ms + offset)
     // Before standard time a zone could be seconds off, which an offset cannot say.
     if (format !== 'date') shown = offset % 60_000 === 0 ? shown + offsetText(offset / 60_000) : new Date(read.ms).toISOString()
   } else {
     // The grid's rules read a clock time to the second.
-    shown = clockText(read.ms + Math.round(Number(`0${/:\d{2}(\.\d+)$/.exec(input as string)?.[1] ?? ''}`) * 1000))
+    shown = clockText(read.ms + Math.round(Number(`0${/:\d{2}(\.\d+)$/.exec(text)?.[1] ?? ''}`) * 1000))
   }
   if (!/^(?!0000)\d{4}-/.test(shown)) throw new Error('not a date')
   return format === 'date' ? shown.slice(0, 10) : shown
+}
+
+/** Text made into a whole number past 2^53 has lost its last digits, and the next function would go on with them. */
+function exactNumber(value: unknown): unknown {
+  if (Number.isInteger(value) && !Number.isSafeInteger(value)) throw new Error('not exact')
+  return value
 }
 
 /** All or nothing: one row that cannot be converted fails them all. */
@@ -269,12 +283,10 @@ export function transformRows(
   const toDate = (value: unknown, format: unknown) => readDate(value, format, zone)
   const converted = rows.map((row, index) => {
     // No prototype: a column name can never reach an inherited member through the engine's path reader.
-    const { ok, value, errors } = transformRecord(Object.assign(Object.create(null) as Record<string, unknown>, row), fieldMappings, { toDate })
-    // Text made into a whole number past 2^53 has lost its last digits.
-    const tooLong = config.output.columns.filter((column) => Number.isInteger(value[column]) && !Number.isSafeInteger(value[column]))
-    if (!ok || tooLong.length > 0) {
+    const { ok, value, errors } = transformRecord(Object.assign(Object.create(null) as Record<string, unknown>, row), fieldMappings, { toDate, toNumber: exactNumber })
+    if (!ok) {
       failedRows.push(index + 1)
-      for (const field of [...errors.map((error) => error.field), ...tooLong]) if (typeof field === 'string' && config.output.columns.includes(field)) failedFields.add(field)
+      for (const { field } of errors) if (typeof field === 'string' && config.output.columns.includes(field)) failedFields.add(field)
     }
     return Object.fromEntries(config.output.columns.map((column) => [column, Object.is(value[column], -0) ? 0 : value[column] ?? null]))
   })

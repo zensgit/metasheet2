@@ -24,20 +24,21 @@ function asDriverReads(units: bigint, scale: number): number {
 }
 
 /**
- * Past 2^53 units that arithmetic can miss a bit: 476751016.37 in a decimal(28,10) arrives as 476751016.36999995. The
- * shortest decimal that the driver reads as this very number is the one shown; without one, the number stays as it came.
+ * Past 2^53 units that arithmetic can miss a bit: 476751016.37 in a decimal(28,10) arrives as 476751016.36999995. Shown
+ * is the decimal of up to 15 digits that the driver reads as this very number. Without one the number stays as it came,
+ * and so it does when that is itself exactly a decimal of the column: 3906493865835550.5 in a decimal(17,1).
  */
 export const decimalAsShown: Cast = (cell, scale) => {
   if (typeof cell !== 'number' || !Number.isFinite(cell) || scale === undefined) return cell
-  for (const digits of [15, 16]) {
-    const [mantissa, exponent] = Math.abs(cell).toExponential(digits - 1).split('e')
-    const written = BigInt(mantissa.replace('.', ''))
-    const zeros = scale + Number(exponent) - digits + 1
-    const power = 10n ** BigInt(Math.abs(zeros))
-    if (zeros < 0 && written % power !== 0n) continue
-    if (asDriverReads(zeros < 0 ? written / power : written * power, scale) === Math.abs(cell)) return Number(`${cell < 0 ? '-' : ''}${mantissa}e${exponent}`)
-  }
-  return cell
+  const decimals = String(cell).split('.')[1]?.length ?? 0
+  if (decimals <= scale && Number.isInteger(cell * 2 ** decimals)) return cell
+  const [mantissa, exponent] = Math.abs(cell).toExponential(14).split('e')
+  const digits = BigInt(mantissa.replace('.', ''))
+  const zeros = scale + Number(exponent) - 14
+  const power = 10n ** BigInt(Math.abs(zeros))
+  if (zeros < 0 && digits % power !== 0n) return cell
+  const units = zeros < 0 ? digits / power : digits * power
+  return asDriverReads(units, scale) === Math.abs(cell) ? Number(`${cell < 0 ? '-' : ''}${mantissa}e${exponent}`) : cell
 }
 
 /** SQL Server's driver keeps the wall clock in the UTC parts of the Date. */
@@ -70,11 +71,22 @@ export function mssqlRowsAsShown<T>(rows: T[]): T[] {
 
 const DAY_OR_CLOCK_TEXT = /^\d{4}-\d{2}-\d{2}(?: \d{2}:\d{2}:\d{2}(?:\.\d+)?)?$/
 
-/** For one MySQL statement; whole numbers too long for a number come as text. */
+/** A TIME from the bytes of the protocol: the driver's text turns 50 milliseconds into half a second. */
+function mysqlTime(bytes: Buffer): string {
+  if (bytes.length === 0) return '00:00:00'
+  const clock = [bytes.readUInt32LE(1) * 24 + bytes[5], bytes[6], bytes[7]].map((part) => String(part).padStart(2, '0')).join(':')
+  const fraction = bytes.length > 8 ? `.${String(bytes.readUInt32LE(8)).padStart(6, '0')}`.replace(/\.?0+$/, '') : ''
+  return `${bytes[0] ? '-' : ''}${clock}${fraction}`
+}
+
+/** For one MySQL statement; whole numbers too long for a number come as text, whatever the connection's own options say. */
 export const mysqlOptionsAsShown = {
   supportBigNumbers: true,
-  typeCast(field: { type: string; string(): string | null | undefined }, next: () => unknown): unknown {
+  // An empty list, not false: false would leave it to the connection, and a TIMESTAMP as text names no zone.
+  dateStrings: [],
+  typeCast(field: { type: string; string(): string | null | undefined; buffer(): Buffer }, next: () => unknown): unknown {
     if (field.type === 'FLOAT') return singleAsShown(next())
+    if (field.type === 'TIME') return mysqlTime(field.buffer())
     // A TIMESTAMP is a moment, shown in the session's zone, which its text does not name: the driver's Date stays.
     if (field.type === 'TIMESTAMP') {
       const moment = next()
