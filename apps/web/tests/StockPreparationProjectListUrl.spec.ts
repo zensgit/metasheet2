@@ -216,5 +216,25 @@ describe('项目列表 follows the address bar', () => {
     await go(() => router.push('/stock-prep?tab=home&pull=1&q=SYN'))
     expect(shown()).toEqual({ ...all, search: 'SYN' })
     expect(url()).toBe('/stock-prep?tab=home&q=SYN')
+    // The link differs from the open list by nothing else.
+    await go(() => router.push('/stock-prep?tab=home&pull=1&q=SYN'))
+    expect(url()).toBe('/stock-prep?tab=home&q=SYN')
+    // From a project page: the list was read a moment ago, and dropping the filter must not cancel the way there.
+    await go(() => router.push(`/stock-prep?projectNo=${A}`))
+    expect(panel()).toBe('project-board')
+    await go(() => router.push('/stock-prep?tab=home&pull=1&q=SYN'))
+    expect(panel()).toBe('home')
+    expect(url()).toBe('/stock-prep?tab=home&q=SYN')
+  })
+
+  it('removed projects follow the URL too', async () => {
+    await open('/stock-prep')
+    await go(() => root.querySelector<HTMLElement>(`[data-testid="stock-prep-operator-home-card"][data-project-no="${B}"] [data-testid="stock-prep-operator-home-card-remove"]`)!.click())
+    expect(shown().rows).not.toContain(B)
+    await go(() => router.push('/stock-prep?tab=home&removed=1'))
+    expect(shown().rows).toContain(B)
+    expect(home<HTMLInputElement>('include-removed')!.checked).toBe(true)
+    await go(() => router.back())
+    expect(shown().rows).not.toContain(B)
   })
 })

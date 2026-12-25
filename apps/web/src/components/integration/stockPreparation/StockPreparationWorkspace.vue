@@ -1067,8 +1067,6 @@ if (route.matched?.length && inject(matchedRouteKey, null)?.value) {
     if (review ? stockReviewKey.value !== '' : no === selectedProjectNo.value.trim()) return true
     if (!mayLeaveRules()) return false
     if (!review) {
-      // The list is painted before `route` changes, so give it the target's filters now.
-      followListUrl(to.query)
       applyProjectNo(no)
       if (!no && tabFromQuery(to.query) === 'home') activeKey.value = 'home'
     }

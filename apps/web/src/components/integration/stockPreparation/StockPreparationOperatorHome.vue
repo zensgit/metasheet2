@@ -1344,6 +1344,8 @@ watch(() => props.listQuery, (query) => {
   includeRemoved.value = query.includeRemoved
   fromQueryPage.value = query.fromQueryPage
   if (query.source !== 'all' || query.showDetails || query.includeRemoved) moreOpen.value = true
+  // Refused above, so nothing here changed and the watcher above stays silent: take it out of the URL as well.
+  if (query.pullOnly && !pullOnly.value) emit('list-query-change', { ...query, pullOnly: false })
 })
 
 // An empty table has a view too. Resolve it only on demand and never guess a destination
