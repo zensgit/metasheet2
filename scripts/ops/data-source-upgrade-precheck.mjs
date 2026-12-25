@@ -106,6 +106,15 @@ const QUERY_ALLOWLIST = Object.freeze({
   'list.error_connections': {
     sql: `SELECT id FROM integration_external_systems WHERE status = 'error' ORDER BY id`,
   },
+  'list.inactive_sources': {
+    sql: `SELECT id FROM integration_external_systems WHERE status = 'inactive' ORDER BY id`,
+  },
+  'list.approved_read_sources': {
+    sql: `SELECT DISTINCT system_id AS id FROM integration_read_source_configs WHERE status = 'approved'`,
+  },
+  'list.stock_prep_binding_sources': {
+    sql: `SELECT DISTINCT external_system_id AS id FROM integration_stock_prep_source_binding`,
+  },
 })
 
 for (const entry of Object.values(QUERY_ALLOWLIST)) Object.freeze(entry)
@@ -129,6 +138,11 @@ const TABLE_SPECS = Object.freeze({
   stockPrepBindings: {
     name: 'integration_stock_prep_source_binding',
     required: ['id', 'action_id', 'external_system_id'],
+    optional: [],
+  },
+  readSourceConfigs: {
+    name: 'integration_read_source_configs',
+    required: ['system_id', 'status'],
     optional: [],
   },
 })
@@ -387,6 +401,39 @@ async function checkErrorConnections(exec, schema) {
   }
 }
 
+async function listIds(exec, tag) {
+  return (await runQuery(exec, tag)).rows.map(row => normalizeId(row.id))
+}
+
+async function checkInactiveSources(exec, schema, env) {
+  if (!hasSchema(schema, 'externalSystems', ['id', 'status'])) return incomplete(6)
+  let defaultSystemId = null
+  try {
+    defaultSystemId = readStockPreparationConfig(env).defaultSystemId
+  } catch {
+    // Item 4 is incomplete for this already.
+  }
+  // An installation without one of the tables is older than what the table is for.
+  const uses = {
+    APPROVED_READ: schema.readSourceConfigs.exists ? await listIds(exec, 'list.approved_read_sources') : [],
+    STOCK_PREP_BINDING: schema.stockPrepBindings.exists ? await listIds(exec, 'list.stock_prep_binding_sources') : [],
+    STOCK_PREP_SETTINGS: [defaultSystemId],
+  }
+  const sources = []
+  for (const id of await listIds(exec, 'list.inactive_sources')) {
+    const usedBy = Object.keys(uses).filter(use => uses[use].includes(id))
+    if (usedBy.length > 0) sources.push({ id, usedBy })
+    // The settings are not in the database. Without them here, only a person can compare.
+    else if (!defaultSystemId) sources.push({ id, usedBy: ['UNKNOWN'] })
+  }
+  return {
+    status: 'OK',
+    conclusion: sources.length > 0 ? 'MANUAL_CONFIRMATION_REQUIRED' : 'NO_INACTIVE_SOURCE_IN_USE',
+    count: sources.length,
+    sources,
+  }
+}
+
 function finalizeReport(checks) {
   const incompleteItems = Object.values(checks).filter(check => check.status === 'INCOMPLETE').map(check => check.item)
   const manualItems = []
@@ -397,6 +444,7 @@ function finalizeReport(checks) {
   if (checks.pipelines.conclusion === 'MANUAL_CONFIRMATION_REQUIRED') manualItems.push(3)
   if (checks.stockPreparation.conclusion === 'MANUAL_CONFIRMATION_REQUIRED') manualItems.push(4)
   if (checks.errorConnections.conclusion === 'REVIEW_INACTIVE_INTENT') manualItems.push(5)
+  if (checks.inactiveSources.conclusion === 'MANUAL_CONFIRMATION_REQUIRED') manualItems.push(6)
 
   const status = incompleteItems.length > 0
     ? 'INCOMPLETE'
@@ -430,13 +478,14 @@ async function buildReport({ exec, env = process.env }) {
     pipelines: await checkPipelines(exec, schema),
     stockPreparation: await checkStockPreparation(exec, schema, env),
     errorConnections: await checkErrorConnections(exec, schema),
+    inactiveSources: await checkInactiveSources(exec, schema, env),
   }
   return finalizeReport(checks)
 }
 
 function renderHumanSummary(report) {
   const lines = [`Data source upgrade precheck: ${report.status}`]
-  const { timezone, dataSources, pipelines, stockPreparation, errorConnections } = report.checks
+  const { timezone, dataSources, pipelines, stockPreparation, errorConnections, inactiveSources } = report.checks
   lines.push(`1. Process timezone: ${timezone.process.status}; current offset minutes=${timezone.process.currentOffsetMinutes}; non-UTC days=${timezone.process.nonUtcDayCount}`)
   lines.push(`   Database session: ${timezone.databaseSession.status}; current offset seconds=${timezone.databaseSession.currentOffsetSeconds}`)
   lines.push('   Run this script with the same environment as the backend process. If that process runs in UTC and no MySQL source has a timezone of its own, items 2 to 4 need no action even where they are listed for review.')
@@ -470,6 +519,18 @@ function renderHumanSummary(report) {
     lines.push(`5. Error connections: ${errorConnections.conclusion}; count=${errorConnections.count}`)
     for (const id of errorConnections.ids) lines.push(`   connection id=${id}; status=error`)
     if (errorConnections.count > 0) lines.push('   After #7396, archiving reads these sources; set sources intended to be disabled to inactive.')
+  }
+
+  if (inactiveSources.status === 'INCOMPLETE') lines.push('6. Inactive sources in use: INCOMPLETE (required schema is unavailable)')
+  else {
+    lines.push(`6. Inactive sources in use: ${inactiveSources.conclusion}; count=${inactiveSources.count}`)
+    for (const source of inactiveSources.sources) lines.push(`   source id=${source.id}; status=inactive; used by=${source.usedBy.join(',')}`)
+    if (inactiveSources.count > 0) {
+      lines.push('   After #7374 and #7396, an approved read of an inactive source is refused, in the stock-preparation source runs too. What stock preparation pulls from one it is bound to is not archived. Set the sources still needed to active.')
+    }
+    if (inactiveSources.sources.some(source => source.usedBy.includes('UNKNOWN'))) {
+      lines.push(`   The stock-preparation settings are not in this environment. Compare the ids marked UNKNOWN with source.externalSystemId in the backend's ${STOCK_PREP_ACTIONS_ENV} (or ${LEGACY_TABLE_ACTIONS_ENV}); without either, stock preparation does not use them.`)
+    }
   }
 
   if (report.incompleteItems.length > 0) lines.push(`Incomplete items: ${report.incompleteItems.join(',')}`)
