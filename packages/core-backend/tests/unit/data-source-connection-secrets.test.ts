@@ -85,7 +85,9 @@ describe('a connection failure never repeats a stored credential', () => {
 
   it.each(['two words', 'Pass/123', 'a?b#c', 'at@home'])('that is stored in an address, unescaped: %s', (password) => {
     const url = `http://reader:${password}@db:80/x`
-    expect(redact(`cannot parse ${url}`, { connection: { url } })).toBe('cannot parse http://***@db:80/x')
+    for (const connection of [{ url }, { headers: { Referer: url } }]) {
+      expect(redact(`cannot parse ${url}`, { connection })).toBe('cannot parse http://***@db:80/x')
+    }
   })
 
   it('that has more than one line, in a message with JSON', () => {
@@ -239,7 +241,7 @@ describe('the routes never give back, or audit, a credential that sits in the co
     const shown = 'http://***@127.0.0.1:9/x?y=1'
     expect((await request(pinned.url()).get(url)).body.data.connection)
       .toEqual({ url: shown, mirrors: [shown], headers: { Referer: shown }, path: '/x?y=1&token=***' })
-    const send = (sent: string) => request(pinned.url()).put(url).send({ connection: { url: sent } })
+    const send = (sent: string, name = 'url') => request(pinned.url()).put(url).send({ connection: { [name]: sent } })
 
     expect((await send(shown)).status).toBe(200)
     expect(stored('conn-address').url).toBe(address)
@@ -249,10 +251,28 @@ describe('the routes never give back, or audit, a credential that sits in the co
       code: 'VALIDATION_ERROR',
       message: 'connection.url: *** stands for a stored credential. Enter the credential itself to change this setting.',
     })
+    expect((await send(shown, '')).status).toBe(400)
     expect(stored('conn-address').url).toBe(address)
     expect((await send('http://127.0.0.1:9/x?y=1')).status).toBe(200)
     expect(stored('conn-address').url).toBe('http://127.0.0.1:9/x?y=1')
     expect(JSON.stringify(vi.mocked(auditLog).mock.calls)).not.toContain(TOKEN)
+  })
+
+  it('nor the ones in an option', async () => {
+    pinned.setApp(app)
+    await add('conn-option')
+    const manager = getDataSourceManager()
+    const itemType = `http://reader:${TOKEN}@127.0.0.1:9`
+    manager.getDataSource('conn-option').getConfig().options!.itemType = itemType
+    const url = '/api/data-sources/conn-option'
+    const { options } = (await request(pinned.url()).get(url)).body.data
+    expect(options.itemType).toBe('http://***@127.0.0.1:9')
+
+    expect((await request(pinned.url()).put(url).send({ options: { ...options, tenantId: 'tenant-b' } })).status).toBe(200)
+    expect(manager.getDataSource('conn-option').getConfig().options).toMatchObject({ itemType, tenantId: 'tenant-b', token: TOKEN })
+    const refused = await request(pinned.url()).put(url).send({ options: { itemType: 'http://***@127.0.0.1:10' } })
+    expect(refused.status).toBe(400)
+    expect(refused.body.error.message).toMatch(/^options\.itemType: \*\*\* stands for a stored credential\./)
   })
 
   it('and a text that is nested without end is a text like any other', async () => {
