@@ -22589,7 +22589,7 @@
                     },
                     "changes": {
                       "type": "array",
-                      "description": "positionChanged means that the line is below another parent line than before. Lines that stay below a moved parent are not listed for it. levelChanged means that the line is at another BOM level, while it is unclear whether its parent is the same. With positionChanged the level is one of its fields. contentChanged means that the PLM source content or the declared relationship setting of the line differs, also when the line moved. The response does not say which. Two quantities that differ only by binary rounding are one quantity, so they are no change.",
+                      "description": "positionChanged means that the line is below another parent line than before. Lines that stay below a moved parent are not listed for it. levelChanged means that the line is at another BOM level, while it is unclear whether its parent is the same. With positionChanged the level is one of its fields. contentChanged means that the PLM source content or the declared relationship setting of the line differs, also when the line moved. The response does not say which. Two total quantities that differ only by the binary rounding of a multiplication are one quantity, so they are no change. Whole numbers and quantities recorded for the line itself are compared exactly.",
                       "items": {
                         "type": "string",
                         "enum": [

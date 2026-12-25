@@ -839,11 +839,17 @@ const SNAPSHOT_CHANGE_DETAIL_KINDS = Object.freeze(['added', 'removed', 'increas
   'unitChanged', 'positionChanged', 'levelChanged', 'parentChanged', 'versionChanged', 'materialChanged', 'nameChanged',
   'perLevelChanged', 'statusChanged', 'contentChanged'])
 
-// One archived value. Totals are products of decimal quantities along the BOM path, so one amount can differ in
-// the last binary digits. The tolerance covers that rounding for 30 levels, and a real change is far above it.
+// Whether two archived totals are one amount. A total is a product of decimal quantities along the BOM path, so one
+// amount can differ in the last binary digits. The tolerance covers that rounding for 30 levels, and a real change is
+// far above it. A whole number, or a total that is the amount recorded for the line itself, has no such rounding.
 // The batch page shows quantities with the same tolerance.
-const isSameValue = (left, right) => left === right || (typeof left === 'number' && typeof right === 'number'
-  && Math.abs(left - right) <= 64 * Number.EPSILON * Math.max(Math.abs(left), Math.abs(right)))
+function isSameTotal(before, after) {
+  const [left, right] = [before, after].map(line => toNumber(line.totalQuantity))
+  if (left === right || left === null || right === null) return left === right
+  if (Number.isInteger(left) && Number.isInteger(right)) return false
+  if ([before, after].every(line => toNumber(line.designQty) === toNumber(line.totalQuantity))) return false
+  return Math.abs(left - right) <= 64 * Number.EPSILON * Math.max(Math.abs(left), Math.abs(right))
+}
 
 // What a position key says about a line: its own PLM part, the declared relationship that tells two
 // uses of one part apart, the use of that part in the PLM part above it, and the place of the line above it.
@@ -1162,7 +1168,7 @@ function collectSnapshotChangeDetails(batch, base) {
     const units = [before, after].map(({ line }) => optionalString(line.designUnit))
     if (units[0] !== units[1]) changes.add('unitChanged')
     if (prior === null && current === null) skip('quantity')
-    else if (!isSameValue(prior, current)) {
+    else if (!isSameTotal(before.line, after.line)) {
       if (prior === null || current === null || prior < 0 || current < 0) hold('quantity_unreadable', [before], [after])
       // Amounts in two different units have no direction. The row shows each with its own unit.
       else if (units[0] === units[1]) {
@@ -1180,7 +1186,7 @@ function collectSnapshotChangeDetails(batch, base) {
       ['parentChanged', 'parentName', 'parentName', optionalString], ['levelChanged', 'bomLevel', 'bomLevel', toNumber],
       ['perLevelChanged', 'perLevelQuantity', 'designQty', toNumber], ['statusChanged', 'lineStatus', 'lineStatus', optionalString]]) {
       const [left, right] = [read(before.line[key]), read(after.line[key])]
-      if (isSameValue(left, right)) continue
+      if (left === right) continue
       if (field === 'specification') changes.add(kind)
       // With no separate per-level quantity this column repeats the total already compared above.
       else if (field === 'perLevelQuantity' && left === prior && right === current) continue
@@ -1346,7 +1352,7 @@ function projectSnapshotChanges(batch, base, pageIndex = 0) {
       const changes = []
       const prior = toNumber(before.totalQuantity)
       const current = toNumber(after.totalQuantity)
-      const same = isSameValue(prior, current)
+      const same = isSameTotal(before, after)
       if (before.designUnit !== after.designUnit || (!same && (!knownText(after.designUnit)
         || prior === null || current === null || prior < 0 || current < 0))) {
         reviewCount++

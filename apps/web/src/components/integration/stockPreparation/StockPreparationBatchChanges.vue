@@ -40,9 +40,7 @@
               <td>{{ row.changes.map(label).join(bi('、', ', ')) }}</td>
               <td>
                 {{ quantities(row) }}
-                <small v-if="row.changes.includes('increased') || row.changes.includes('decreased')">
-                  {{ delta(row.beforeQuantity, row.afterQuantity) }}
-                </small>
+                <small v-if="hasDirection(row)">{{ delta(row) }}</small>
               </td>
               <td>{{ compare(row.beforeSpecification, row.afterSpecification, row.changes.includes('specChanged') ? notRecorded() : '—') }}</td>
               <td v-if="hasOtherContent"><div v-for="line in otherContent(row)" :key="line">{{ line }}</div></td>
@@ -158,9 +156,6 @@ const unchanged = computed(() => {
     ? bi('其余两批都有记录的内容未发现变化。', 'No changes were found in the rest of the content recorded in both batches.')
     : bi('按两批都有记录的内容比较，本批未发现变化。', 'No changes were found in the content recorded in both batches.')
 })
-const formatDelta = computed(() => new Intl.NumberFormat(locale.value, {
-  signDisplay: 'exceptZero', maximumSignificantDigits: 15,
-}))
 let sequence = 0
 
 function label(kind: StockPreparationBatchChangeKind): string {
@@ -185,50 +180,69 @@ function reviewReason(reason: string): string {
   return bi(...(known(reviewReasons, reason) ?? ['系统无法自动判断', 'Could not be compared for certain']))
 }
 
+type ChangeRow = StockPreparationSnapshotChanges['rows'][number]
+
 // A total is a product of decimal quantities, so its last binary digits can be off. The server compares
-// with this tolerance. Show the shortest decimal within it.
+// with this tolerance. Whole numbers have no such rounding.
 function sameQuantity(left: number, right: number): boolean {
-  return Math.abs(left - right) <= 64 * Number.EPSILON * Math.max(Math.abs(left), Math.abs(right))
+  return left === right || (!(Number.isInteger(left) && Number.isInteger(right))
+    && Math.abs(left - right) <= 64 * Number.EPSILON * Math.max(Math.abs(left), Math.abs(right)))
 }
 
-function shortest(value: number, fits: (short: number) => boolean): number {
-  for (let digits = 1; digits < 17; digits++) {
-    const short = Number(value.toPrecision(digits))
-    if (fits(short)) return short
-  }
-  return value
-}
-
+// A number with rounding in it needs more than 15 digits. Show the shortest decimal within the tolerance.
 function plain(quantity: number | null): number | null {
-  return quantity === null ? null : shortest(quantity, short => sameQuantity(short, quantity))
+  if (quantity === null || Number.isInteger(quantity) || Number(quantity.toPrecision(15)) === quantity) return quantity
+  for (let digits = 1; digits < 15; digits++) {
+    const short = Number(quantity.toPrecision(digits))
+    if (sameQuantity(short, quantity)) return short
+  }
+  return Number(quantity.toPrecision(15))
+}
+
+// The two amounts of a change as they are shown. When only the last digits differ, every digit is shown.
+function distinct(before: number | null, after: number | null): [number | null, number | null] {
+  return plain(before) === plain(after) ? [before, after] : [plain(before), plain(after)]
+}
+
+function hasDirection(row: ChangeRow): boolean {
+  return row.changes.includes('increased') || row.changes.includes('decreased')
+}
+
+// The totals of a row as they are shown: one amount where the server found no change. An older server, whose
+// answer has no review items, calls rounding a change as well.
+function totals(row: ChangeRow): [number | null, number | null] {
+  const { beforeQuantity: before, afterQuantity: after } = row
+  const confirmed = hasDirection(row) && changes.value?.reviewItems !== undefined
+  if (!confirmed && before !== null && after !== null && sameQuantity(before, after)) return [plain(after), plain(after)]
+  return distinct(before, after)
 }
 
 function amount(quantity: number | null, unit: string | null | undefined): string {
   return `${plain(quantity) ?? '—'} ${unit ?? bi('（未记录单位）', '(no unit recorded)')}`
 }
 
-function quantities(row: StockPreparationSnapshotChanges['rows'][number]): string {
-  const { beforeQuantity: before, afterQuantity: after } = row
-  if (row.changes.includes('unitChanged')) return `${amount(before, row.beforeUnit)} → ${amount(after, row.afterUnit)}`
-  const same = before !== null && after !== null && sameQuantity(before, after)
-  return `${compare(plain(same ? after : before), plain(after))} ${row.designUnit ?? ''}`
+function quantities(row: ChangeRow): string {
+  if (row.changes.includes('unitChanged')) return `${amount(row.beforeQuantity, row.beforeUnit)} → ${amount(row.afterQuantity, row.afterUnit)}`
+  return `${compare(...totals(row))} ${row.designUnit ?? ''}`
 }
 
 function notRecorded(): string {
   return bi('未记录', 'not recorded')
 }
 
-function otherContent(row: StockPreparationSnapshotChanges['rows'][number]): string[] {
+function otherContent(row: ChangeRow): string[] {
   const shown = (field: string, value: string | number | null) => {
     if (value === null) return notRecorded()
-    if (typeof value === 'number') return String(plain(value))
+    if (typeof value === 'number') return String(value)
     const status = field === 'lineStatus' ? known(statusLabels, value) : undefined
     return status ? bi(...status) : value
   }
   // An added or removed line exists in one batch only, so it has one value and no before and after.
   const single = row.changes.includes('added') || row.changes.includes('removed')
-  const lines = (row.fields ?? []).map(({ field, before, after }) => fieldLabel(field) + bi('：', ': ')
-    + (single ? shown(field, after ?? before) : `${shown(field, before)} → ${shown(field, after)}`))
+  const lines = (row.fields ?? []).map(({ field, before: was, after: is }) => {
+    const [before, after] = typeof was !== 'string' && typeof is !== 'string' ? distinct(was, is) : [was, is]
+    return fieldLabel(field) + bi('：', ': ') + (single ? shown(field, after ?? before) : `${shown(field, before)} → ${shown(field, after)}`)
+  })
   if (row.changes.includes('positionChanged') && !row.fields?.some(({ field }) => field.startsWith('parent') || field === 'bomLevel')) {
     lines.push(bi('BOM 路径不同，归档里没有可显示的上级或层级差别', 'The BOM path differs. The archive shows no difference in parent or level'))
   }
@@ -274,10 +288,20 @@ function compare(before: string | number | null, after: string | number | null, 
   return `${before ?? blank} → ${after ?? blank}`
 }
 
-// The shortest decimal that leads from one quantity to the other.
-function delta(before: number | null, after: number | null): string {
-  if (before === null || after === null || sameQuantity(before, after)) return ''
-  return formatDelta.value.format(shortest(after - before, short => sameQuantity(before + short, after)))
+// The difference of the two amounts that are shown, digit by digit. A subtraction of binary numbers adds its own rounding.
+function delta(row: ChangeRow): string {
+  const [before, after] = totals(row)
+  if (before === null || after === null || before === after) return ''
+  const amounts = [before, after].map(quantity => {
+    const [digits, exponent = '0'] = String(quantity).split('e')
+    const [whole, fraction = ''] = digits.split('.')
+    return { units: BigInt(whole + fraction), places: fraction.length - Number(exponent) }
+  })
+  const places = Math.max(0, ...amounts.map(own => own.places))
+  const [from, to] = amounts.map(own => own.units * BigInt(10) ** BigInt(places - own.places))
+  const text = String(to > from ? to - from : from - to).padStart(places + 1, '0')
+  const [whole, fraction] = [text.slice(0, text.length - places), text.slice(text.length - places).replace(/0+$/, '')]
+  return (to > from ? '+' : '-') + new Intl.NumberFormat(locale.value).format(BigInt(whole)) + (fraction && `.${fraction}`)
 }
 
 function close(): void {

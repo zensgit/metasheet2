@@ -1748,6 +1748,46 @@ describe('registered project batch picker', () => {
     expect(root.querySelector('[data-testid="stock-prep-batch-changes"] tbody tr')?.textContent).toContain('单层用量：0.1 → 0.3')
   })
 
+  it.each([
+    ['whole numbers', 100000000000004, 100000000000015, '100000000000004 → 100000000000015 件 +11'],
+    ['whole numbers next to a round one', 99999999999999, 100000000000001, '99999999999999 → 100000000000001 件 +2'],
+    ['a recorded amount', 1, 1.00000000000001, '1 → 1.00000000000001 件 +0.00000000000001'],
+    ['a recorded amount that grows', 1.00000000000001, 2, '1.00000000000001 → 2 件 +0.99999999999999'],
+    ['amounts that differ only in the last digits', 0.1234567890123456, 0.1234567890123457, '0.1234567890123456 → 0.1234567890123457 件 +0.0000000000000001'],
+    ['a large and a small amount', 10000000, 0.0000012345, '10000000 → 0.0000012345 件 -9,999,999.9999987655'],
+    ['a deep product', 44.10203999999998, 88.20408, '44.10204 → 88.20408 件 +44.10204'],
+  ])('never shows a confirmed change as one amount, and its difference fits both amounts (%s)', async (_name, less, more, expected) => {
+    const row = { componentCode: 'SYN', componentName: null, designUnit: '件', beforeUnit: '件', afterUnit: '件', beforeSpecification: null, afterSpecification: null, fields: [] }
+    const kinds = more > less ? ['increased', 'decreased'] : ['decreased', 'increased']
+    await showChanges({ counts: { increased: 1, decreased: 1 }, notCompared: {}, reviewItems: [], rows: [
+      { ...row, snapshotLineId: 'a', beforeQuantity: less, afterQuantity: more, changes: [kinds[0]] },
+      { ...row, snapshotLineId: 'b', beforeQuantity: more, afterQuantity: less, changes: [kinds[1]] },
+    ] })
+    const cells = [...root.querySelectorAll('[data-testid="stock-prep-batch-changes"] tbody tr')]
+      .map(tr => tr.querySelectorAll('td')[2]?.textContent?.replace(/\s+/g, ' ').trim())
+    const [, from, to, sign, difference] = /^(\S+) → (\S+) 件 ([+-])(\S+)$/.exec(expected) ?? []
+    expect(cells).toEqual([expected, `${to} → ${from} 件 ${sign === '+' ? '-' : '+'}${difference}`])
+  })
+
+  it('shows one amount where only an older server calls rounding a change', async () => {
+    await showChanges({ counts: { added: 0, removed: 0, increased: 1, decreased: 0, specChanged: 0 }, reviewCount: 0, rows: [{ snapshotLineId: 'a', componentCode: 'SYN', componentName: null,
+      designUnit: '件', beforeQuantity: 0.3, afterQuantity: 0.30000000000000004, beforeSpecification: null, afterSpecification: null, changes: ['increased'] }] })
+    const cell = root.querySelectorAll('[data-testid="stock-prep-batch-changes"] tbody td')[2]
+    expect(cell?.textContent?.replace(/\s+/g, ' ').trim()).toBe('0.3 件')
+  })
+
+  it('shows both amounts of a per-level change and of a difference without a unit, however close they are', async () => {
+    const row = { componentCode: 'SYN', componentName: null, designUnit: null, beforeUnit: null, afterUnit: null, beforeSpecification: null, afterSpecification: null }
+    await showChanges({ counts: { perLevelChanged: 1, versionChanged: 1 }, reviewCount: 1, notCompared: {},
+      reviewItems: [{ componentCode: 'SYN', componentName: null, reason: 'unit_missing', beforeLines: 1, afterLines: 1 }], rows: [
+        { ...row, snapshotLineId: 'a', beforeQuantity: 3, afterQuantity: 3, changes: ['perLevelChanged'], fields: [{ field: 'perLevelQuantity', before: 0.3, after: 0.30000000000000004 }] },
+        { ...row, snapshotLineId: 'b', beforeQuantity: 100000000000000, afterQuantity: 100000000000001, changes: ['versionChanged'], fields: [{ field: 'sourceVersion', before: 'A', after: 'B' }] },
+      ] })
+    const text = [...root.querySelectorAll('[data-testid="stock-prep-batch-changes"] tbody tr')].map(tr => tr.textContent)
+    expect(text[0]).toContain('单层用量：0.3 → 0.30000000000000004')
+    expect(text[1]).toContain('100000000000000 → 100000000000001')
+  })
+
   it('gives a name that it does not know a general label, also when objects have a property of that name', async () => {
     await showChanges({ counts: { statusChanged: 1 }, reviewCount: 1, notCompared: { constructor: 1, quantity: 2 },
       reviewItems: [{ componentCode: 'SYN', componentName: null, reason: 'toString', beforeLines: 1, afterLines: 1 }],

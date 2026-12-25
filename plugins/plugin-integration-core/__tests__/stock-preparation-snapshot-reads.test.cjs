@@ -934,6 +934,33 @@ async function main() {
       assert.deepEqual([result.counts.increased, result.details.counts.increased], [1, 1], `${before} to ${after}`)
     }
   })
+  await run('whole numbers and amounts recorded for the line itself are compared to the last digit', async () => {
+    const kinds = (before, after) => {
+      const { counts, details } = projectSnapshotChanges(changeBatch(2, [['A', ...after]]), changeBatch(1, [['A', ...before]]))
+      assert.deepEqual([details.counts.increased, details.counts.decreased], [counts.increased, counts.decreased], 'both parts of the answer agree')
+      return kindsOf(details).flatMap(([, changes]) => changes)
+    }
+    const direct = quantity => [quantity, { designQty: quantity }]
+    for (const [less, more] of [[[100000000000000], [100000000000001]], [[99999999999999], [100000000000001]], [direct(1), direct(1.00000000000001)]]) {
+      assert.deepEqual([kinds(less, more), kinds(more, less)], [['increased'], ['decreased']], less + ' and ' + more)
+    }
+    assert.deepEqual(kinds([3, { designQty: 0.3 }], [3, { designQty: 0.30000000000000004 }]), ['perLevelChanged'])
+    // One of the two totals can still have rounding in it.
+    assert.deepEqual([kinds([0.1 * 3 * 10, { designQty: 0.1 }], [3, { designQty: 0.1 }]), kinds([3, { designQty: 0.1 }], [0.1 * 3 * 10, { designQty: 0.1 }])], [[], []])
+    assert.deepEqual([kinds([3 * 0.1, { designQty: 0.1 }], direct(0.3)), kinds(direct(0.3), [3 * 0.1, { designQty: 0.1 }])], [['perLevelChanged'], ['perLevelChanged']])
+  })
+  await run('one amount that is multiplied down a deep BOM path in another order is still one amount', async () => {
+    // The rounding of five factors adds up to more than the last binary digit.
+    const factors = [1.2, 2.9, 2.9, 2.3, 1.9]
+    const parts = { ...bom, ...Object.fromEntries(factors.map((_, i) => ['p' + i, ['K-' + i, '件' + i, 'Q235']])) }
+    const chain = amounts => amounts.map((amount, i) => [i ? 'p' + (i - 1) : 'main', 'p' + i, amount])
+    const [before, after] = [await receivedBom(1, 'main', parts, chain(factors)), await receivedBom(2, 'main', parts, chain(factors.slice().reverse()))]
+    const total = ({ lines }) => [...lines.values()].find(line => line.childDrawingNo === 'K-4').totalQuantity
+    assert.ok(Math.abs(total(after) - total(before)) > 2 * Number.EPSILON * total(after))
+    const { rows, details } = projectSnapshotChanges(after, before)
+    assert.equal(rows.some(row => row.componentCode === 'K-4'), false)
+    assert.deepEqual(kindsOf(details).at(-1), ['K-4', ['perLevelChanged']])
+  })
   await run('a declared relationship setting that changed is named for a line that moved as well', async () => {
     const parts = { ...bom, clip: ['J2601-07', '卡箍', 'Q235'] }
     const uses = (parent, mounting) => [['main', 'one', 1, 'C1', 'R1'], ['main', 'two', 1, 'C2', 'R2'], [parent, 'clip', 1, mounting, 'R3']]
