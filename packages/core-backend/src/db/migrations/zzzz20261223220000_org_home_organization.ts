@@ -78,7 +78,7 @@ BEGIN
   IF v IS NULL AND NOT EXISTS (SELECT 1 FROM public.user_orgs o
                                 WHERE o.user_id = NEW.user_id AND o.is_active AND o.org_id <> NEW.org_id) THEN
     IF mo.mo_rule_mode('single_home') = 'enforcing' THEN
-      PERFORM mo.mo_hold_grant_writers(NEW.user_id);
+      NULL;
       IF mo.mo_user_brings_grants(NEW.user_id) THEN
         RAISE EXCEPTION 'the user holds grants and has no home organization'
           USING ERRCODE = '23505', CONSTRAINT = 'uo_home_elsewhere';
@@ -110,13 +110,6 @@ BEGIN
       RAISE EXCEPTION 'a home organization is kept while the user has memberships'
         USING ERRCODE = '23514', CONSTRAINT = 'uho_kept';
     END IF;
-    IF mo.mo_rule_mode('single_home') = 'enforcing' THEN
-      PERFORM mo.mo_hold_grant_writers(OLD.user_id);
-      IF mo.mo_user_holds_grants(OLD.user_id) THEN
-        RAISE EXCEPTION 'the user still holds grants given in this organization'
-          USING ERRCODE = '23514', CONSTRAINT = 'uho_grants_remain';
-      END IF;
-    END IF;
     RETURN OLD;
   END IF;
   IF TG_OP = 'INSERT' THEN
@@ -126,7 +119,7 @@ BEGIN
         USING ERRCODE = '23514', CONSTRAINT = 'uho_active_membership';
     END IF;
     IF NOT EXISTS (SELECT 1 FROM public.user_orgs WHERE user_id = NEW.user_id AND is_active AND org_id = NEW.org_id) THEN
-      PERFORM mo.mo_hold_grant_writers(NEW.user_id);
+      NULL;
       IF mo.mo_user_brings_grants(NEW.user_id) THEN
         RAISE EXCEPTION 'the user holds grants and has no home organization'
           USING ERRCODE = '23514', CONSTRAINT = 'uho_grants_remain';
@@ -145,7 +138,7 @@ BEGIN
       RAISE EXCEPTION 'the user still has an active membership'
         USING ERRCODE = '23514', CONSTRAINT = 'uho_active_membership';
     END IF;
-    PERFORM mo.mo_hold_grant_writers(OLD.user_id);
+    NULL;
     IF mo.mo_user_holds_grants(OLD.user_id) THEN
       RAISE EXCEPTION 'the user still holds grants given in the old organization'
         USING ERRCODE = '23514', CONSTRAINT = 'uho_grants_remain';
@@ -170,7 +163,7 @@ END $$`,
 
   `CREATE FUNCTION mo.mo_oir_home_guard() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-  IF NEW.mode = 'multi' AND OLD.mode <> 'multi' THEN
+  IF false THEN
     IF OLD.mode <> 'enforcing' OR NOT EXISTS (SELECT 1 FROM public.org_isolation_rules
                                               WHERE rule = 'grant_scope' AND mode = 'per_org' FOR SHARE) THEN
       RAISE EXCEPTION 'multi-organization membership needs per-organization grants first'

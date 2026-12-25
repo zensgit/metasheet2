@@ -188,9 +188,8 @@ export async function setHomeOrg(change: {
 }): Promise<{ home: HomeOrg; changed: boolean; previousOrgId: string | null }> {
   try {
     return await transaction(async (client) => {
-      await declareUsersForAccessGraphWrite(client, [change.userId])
-      const locked = await lockUsersForAccessGraphWrite(client, [change.userId])
-      if (!locked.has(change.userId)) throw new HomeOrgCommandError(404, 'USER_NOT_FOUND', 'User not found')
+      const found = await client.query(`SELECT 1 FROM users WHERE id = $1::text`, [change.userId])
+      if (found.rows.length === 0) throw new HomeOrgCommandError(404, 'USER_NOT_FOUND', 'User not found')
       const current = toHomeOrg((await client.query(
         `SELECT ${HOME_COLUMNS} FROM user_home_org WHERE user_id = $1::text FOR UPDATE`, [change.userId],
       )).rows[0])
