@@ -1223,7 +1223,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: 'close'): void
   (e: 'create-field', input: { sheetId: string; name: string; type: string; property?: Record<string, unknown> }): void
-  (e: 'update-field', fieldId: string, input: { name?: string; order?: number; type?: string; property?: Record<string, unknown> }): void
+  (e: 'update-field', fieldId: string, input: { name?: string; takePlaceOf?: string; type?: string; property?: Record<string, unknown> }): void
   (e: 'delete-field', fieldId: string): void
   (e: 'update:dirty', dirty: boolean): void
   // B-3: open the AI bulk-fill (whole-column) review-before-write dialog for a
@@ -2982,7 +2982,7 @@ function cancelRename() {
 }
 
 function moveField(fieldId: string, newIdx: number) {
-  emit('update-field', fieldId, { order: newIdx })
+  emit('update-field', fieldId, { takePlaceOf: props.fields[newIdx].id })
 }
 
 /** Which edge of `fieldId`'s row the dragged field would land on -- the drop placeholder. Dragging
@@ -3026,7 +3026,7 @@ function onRowDragLeave(event: DragEvent, fieldId: string) {
 
 /** LOAD-BEARING: the drop persists through `moveField` -- the very function the ▲▼ buttons call --
  *  so drag and the arrows are ONE code path, ONE `update-field` emit, and ONE ordering semantics
- *  (`order` = destination index). Nothing is written on dragstart/dragover/dragend, so a cancelled
+ *  (take the place of the field at the destination index). Nothing is written on dragstart/dragover/dragend, so a cancelled
  *  drag (Escape, or a drop outside the list) persists nothing at all. */
 function onRowDrop(targetIdx: number) {
   const fromId = dragFieldId.value

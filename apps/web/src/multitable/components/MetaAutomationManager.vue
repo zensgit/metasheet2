@@ -890,7 +890,7 @@
           </div>
         </div>
       </div>
-    <MetaAutomationStepsPreview :visible="visible" :sheet-id="sheetId" :rules="rules" :client="client" />
+    <MetaAutomationStepsPreview :visible="visible" :sheet-id="sheetId" :rules="rules" :fields="fields" :client="client" @records-changed="emit('records-changed')" />
     <MetaAutomationIntegrationPreview :visible="visible" :sheet-id="sheetId" :rules="rules" :client="client" />
     <MetaAutomationRuleEditor
       :visible="showRuleEditor"
@@ -1066,6 +1066,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: 'close'): void
   (e: 'updated'): void
+  (e: 'records-changed'): void
   (e: 'open-dingtalk-groups'): void
 }>()
 

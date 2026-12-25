@@ -34,10 +34,10 @@ const GENERATED_LAYOUT_PKEY = 'integration_yida_generated_layout_pkey'
 const LAYOUT_CONFLICT = Object.freeze({ admissible: false, code: 'GENERATED_LAYOUT_CONFLICT' })
 const layoutAdmissible = sealed => Object.freeze({ admissible: true, sealed })
 // Slice YE (external review recommendation 2, 2026-11-08): the compiler's deterministic source-validation kinds
-// (SOURCE_OPTION_UNMAPPED since the #7366 follow-up: a cell value without an option in its choice field).
+// (since the #7366 follow-up also a cell value without an option in its choice field, and an empty required field).
 // validateDraftSource answers exactly these as a verdict; every other compile failure keeps its closed UNAVAILABLE.
 const SOURCE_PROBLEMS = new Set(['SOURCE_UNBOUND', 'SOURCE_PROJECT_MISMATCH', 'SOURCE_KEY_MISMATCH', 'SOURCE_KEY_FIELD_MISMATCH',
-  'SOURCE_OPTION_UNMAPPED'])
+  'SOURCE_OPTION_UNMAPPED', 'SOURCE_REQUIRED_EMPTY'])
 const SOURCE_VALID = Object.freeze({ valid: true })
 const DIGEST_RE = /^[0-9a-f]{64}$/
 const ERROR_CODES = new Set(['INPUT', 'UNAVAILABLE', 'NOT_FOUND', 'CONFLICT'])

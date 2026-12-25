@@ -1738,6 +1738,8 @@ npx vitest run attendance-punch-outcome --reporter=dot || exit $?
 # position after `multitable-automation-rule-editor`; no token contains it or is contained in it.
 # iPaaS S3-b1 (2026-12-23): `multitable-call-connection-editor.spec.ts`, a full file name at its case-insensitive
 # position before `multitable-call-connection-step-view.spec.ts`; no token contains it or is contained in it.
+# iPaaS S4-c (2026-12-23): `multitable-transform-records-editor.spec.ts`, a full file name at its case-insensitive
+# position between `multitable-timeline-view` and `multitable-trash-fe`; no token contains it or is contained in it.
 # iPaaS SQL read panel (2026-12-23): `IntegrationSqlReadConfigPanel.spec.ts`, a full file name at its
 # case-insensitive position after `IntegrationRunDetail`; no token contains it or is contained in it.
 # Company-zone display (2026-12-17): TWO tokens added, each a new spec that no CI entry ran before.
@@ -1987,6 +1989,7 @@ exec npx vitest run \
   managementRouteGuardFailClosed.spec.ts \
   materialChangeRules.spec.ts \
   materialDisposition.spec.ts \
+  materialRulePlans.spec.ts \
   materialRulesHistoryContract.spec.ts \
   meta-ai-bulk-labels \
   meta-api-error-labels \
@@ -2101,6 +2104,7 @@ exec npx vitest run \
   multitable-external-context-sync \
   multitable-field-config-i18n \
   multitable-field-display-i18n \
+  multitable-field-header-resize \
   multitable-field-manager \
   multitable-field-validation-panel \
   multitable-field-visibility \
@@ -2207,6 +2211,7 @@ exec npx vitest run \
   multitable-template-detail-view \
   multitable-template-save-as \
   multitable-timeline-view \
+  multitable-transform-records-editor.spec.ts \
   multitable-trash-fe \
   multitable-ui \
   multitable-view-display-prefs-util \
@@ -2345,8 +2350,10 @@ exec npx vitest run \
   StockPreparationYidaOptions \
   StockPreparationYidaOwnerSend \
   StockPreparationYidaPreview \
+  StockPreparationYidaProjectSettings \
   StockPreparationYidaPushHistory \
   StockPreparationYidaTargets \
+  StockPreparationYidaTargetSettings \
   stockPrepDecisionSession.spec.ts \
   StockPrepExecutionCheck.spec.ts \
   stockPrepFollowup.spec.ts \

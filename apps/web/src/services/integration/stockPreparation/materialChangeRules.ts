@@ -59,13 +59,18 @@ function invalid(): never {
   throw new Error('Invalid material change rules')
 }
 
-const englishPresetNames: Record<PresetId, string> = {
-  std: 'standard equipment', custom: 'custom equipment', spare: 'after-sales spares',
+export const englishPresetNames: Readonly<Record<PresetId, string>> = {
+  std: 'Standard equipment', custom: 'Custom equipment', spare: 'After-sales spares',
 }
 const reservedNames = new Map<string, PresetId>()
 for (const id of presetIds) {
   reservedNames.set(defaultPlan(id).name.toLowerCase(), id)
-  reservedNames.set(englishPresetNames[id], id)
+  reservedNames.set(englishPresetNames[id].toLowerCase(), id)
+}
+
+/** A built-in preset's own name, in either language: a shared plan may not take it. */
+export function isReservedPlanName(name: string): boolean {
+  return reservedNames.has(name.trim().toLowerCase())
 }
 
 // The entire document is a single revision. Dropping an invalid copy would silently delete it
@@ -100,7 +105,7 @@ export function parseMaterialChangeRules(input: unknown): MaterialChangeRules {
   return Object.keys(builtinOverrides).length ? { active, saved, builtinOverrides } : { active, saved }
 }
 
-function state(data: unknown, projectNo: string): MaterialRulesState {
+export function parseMaterialRulesState(data: unknown, projectNo: string): MaterialRulesState {
   if (!record(data) || data.projectNo !== projectNo || !projectNo.trim()
     || typeof data.targetId !== 'string' || !data.targetId.trim()
     || typeof data.sheetId !== 'string' || !data.sheetId.trim()
@@ -113,7 +118,7 @@ function state(data: unknown, projectNo: string): MaterialRulesState {
   }
 }
 
-function samePlan(a: DispositionPlan, b: DispositionPlan) {
+export function samePlan(a: DispositionPlan, b: DispositionPlan) {
   return a.name === b.name && a.preset === b.preset && samePreferences(a, b)
     && dispositionChangeTypes.every(key => a.overrides[key] === b.overrides[key])
 }
@@ -153,12 +158,86 @@ function previousPlans(data: unknown, current: MaterialRulesState): MaterialRule
   })
 }
 
-export function createMaterialRulesApi(scope: IntegrationScope, ownerCurrent?: () => boolean): MaterialRulesApi {
+export function bindScope(scope: IntegrationScope, ownerCurrent?: () => boolean) {
   const { tenantId, workspaceId } = scope
   const scopeCurrent = () => tenantId === scope.tenantId && workspaceId === scope.workspaceId && (ownerCurrent?.() ?? true)
   const query = new URLSearchParams()
   if (tenantId) query.set('tenantId', tenantId)
   if (workspaceId) query.set('workspaceId', workspaceId)
+  return { scopeCurrent, query }
+}
+
+/** Where a sheet stands against the shared plan last copied into it. */
+export interface MaterialRulesOrigin {
+  planId: string
+  planVersion: number
+  sheetChanged: boolean
+  planState: 'same' | 'updated' | 'retired' | 'unreadable'
+}
+
+/** An absent origin is an older server; anything else must be complete. */
+export function parseMaterialRulesOrigin(input: unknown): MaterialRulesOrigin | null {
+  if (input === undefined || input === null) return null
+  if (!record(input)) return invalid()
+  const { planId, planVersion, sheetChanged, planState } = input
+  if (typeof planId !== 'string' || !planId
+    || typeof planVersion !== 'number' || !Number.isSafeInteger(planVersion) || planVersion < 1
+    || typeof sheetChanged !== 'boolean'
+    || (planState !== 'same' && planState !== 'updated' && planState !== 'retired' && planState !== 'unreadable')) return invalid()
+  return { planId, planVersion, sheetChanged, planState }
+}
+
+/** One registered sheet and the plan it uses. The rules themselves stay in the single-project read. */
+export interface MaterialRulesUsageRow {
+  projectNo: string
+  sheetId: string | null
+  status: 'active' | 'archived' | null
+  /** More than one registration names this sheet, so it does not identify a project. */
+  shared: boolean
+  /** 0 means the rules were never set. Null, with no plan, means this row could not be read. */
+  version: number | null
+  /** `adjusted`: the plan acts differently from the built-in it is based on. */
+  plan: { name: string; preset: PresetId; adjusted: boolean } | null
+  copies: string[]
+  /** The registration, needed to apply a shared plan. Null from an older server. */
+  targetId: string | null
+  /** Null when the sheet's plan is its own. */
+  origin: MaterialRulesOrigin | null
+}
+
+function isUsageStatus(value: unknown): value is MaterialRulesUsageRow['status'] {
+  return value === null || value === 'active' || value === 'archived'
+}
+
+function usageRow(input: unknown): MaterialRulesUsageRow {
+  if (!record(input) || typeof input.projectNo !== 'string' || !input.projectNo
+    || (input.sheetId !== null && typeof input.sheetId !== 'string')
+    || !isUsageStatus(input.status)
+    || typeof input.shared !== 'boolean' || typeof input.readable !== 'boolean'
+    || !Array.isArray(input.copies) || input.copies.some(name => typeof name !== 'string')) return invalid()
+  const { projectNo, sheetId, status, shared, version, plan, copies } = input
+  const targetId = input.targetId ?? null
+  if (targetId !== null && (typeof targetId !== 'string' || !targetId)) return invalid()
+  const row = { projectNo, sheetId, status, shared, copies: [...copies], targetId }
+  if (!input.readable) return { ...row, version: null, plan: null, copies: [], origin: null }
+  const preset = record(plan) && presetIds.find(id => id === plan.preset)
+  if (!record(plan) || !preset || typeof plan.name !== 'string' || !plan.name.trim() || typeof plan.adjusted !== 'boolean'
+    || typeof version !== 'number' || !Number.isSafeInteger(version) || version < 0) return invalid()
+  return { ...row, version, plan: { name: plan.name, preset, adjusted: plan.adjusted }, origin: parseMaterialRulesOrigin(input.origin) }
+}
+
+export async function listMaterialRulesUsage(scope: IntegrationScope, ownerCurrent?: () => boolean): Promise<MaterialRulesUsageRow[]> {
+  const { scopeCurrent, query } = bindScope(scope, ownerCurrent)
+  const path = '/api/integration/stock-preparation/material-change-rules/usage'
+  const data = await readPrivatePage(query.size ? `${path}?${query}` : path,
+    response => parseStockPreparationConfirmResponse<unknown>(response, { interruptible: true }),
+    'Material rules session changed', scopeCurrent)
+  if (!record(data) || !Array.isArray(data.items) || data.count !== data.items.length) return invalid()
+  return data.items.map(usageRow)
+}
+
+export function createMaterialRulesApi(scope: IntegrationScope, ownerCurrent?: () => boolean): MaterialRulesApi {
+  const { scopeCurrent, query } = bindScope(scope, ownerCurrent)
   function path(projectNo: string, history = false) {
     if (!projectNo.trim()) return invalid()
     const base = `/api/integration/stock-preparation/projects/${encodeURIComponent(projectNo)}/target/material-change-rules`
@@ -173,7 +252,7 @@ export function createMaterialRulesApi(scope: IntegrationScope, ownerCurrent?: (
   }
   return {
     async read(projectNo) {
-      return state(await readRulesPage(projectNo), projectNo)
+      return parseMaterialRulesState(await readRulesPage(projectNo), projectNo)
     },
     async history(current) {
       return previousPlans(await readRulesPage(current.projectNo, true), current)
@@ -187,7 +266,7 @@ export function createMaterialRulesApi(scope: IntegrationScope, ownerCurrent?: (
         expectedTargetId: targetId, expectedVersion: version, rules: expected,
       }, parseStockPreparationConfirmResponse<unknown>, scopeCurrent, 'Material rules session changed')
       if (!record(receipt) || receipt.written !== expectedWritten) return invalid()
-      const updated = state(receipt, projectNo)
+      const updated = parseMaterialRulesState(receipt, projectNo)
       if (!updated.canSave || updated.targetId !== targetId || updated.sheetId !== sheetId
         || updated.version !== version + Number(expectedWritten) || !sameRules(updated.rules, expected)) return invalid()
       return updated

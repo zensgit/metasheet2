@@ -719,9 +719,11 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   gap: var(--ms-space-2);
-  padding: var(--ms-space-3);
-  border: 1px solid var(--ms-color-danger, currentColor);
-  border-radius: 4px;
+  padding: 18px clamp(14px, 2vw, 24px);
+  border: 1px solid color-mix(in srgb, var(--ms-color-danger, #c45656) 55%, var(--ms-bg-card));
+  border-radius: 12px;
+  background: var(--ms-bg-card);
+  overflow-wrap: anywhere;
 }
 
 .sp-recovery__head,
@@ -734,7 +736,7 @@ onBeforeUnmount(() => {
 
 .sp-recovery__title {
   margin: 0;
-  font-size: 15px;
+  font-size: 17px;
   color: var(--ms-text-1);
 }
 
@@ -796,26 +798,34 @@ onBeforeUnmount(() => {
 }
 
 .sp-recovery__table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
   border-collapse: collapse;
-  font-size: 12px;
+  font-size: 13px;
 }
 
 .sp-recovery__table th,
 .sp-recovery__table td {
-  border: 1px solid var(--ms-border-1, currentColor);
-  padding: 2px var(--ms-space-2);
+  border-bottom: 1px solid var(--ms-border-light, #e3e9f1);
+  padding: 8px 12px;
   text-align: left;
 }
 
 .sp-recovery__button {
-  padding: 4px 12px;
-  font-size: 13px;
+  min-height: 38px;
+  padding: 6px 15px;
+  border: 1px solid color-mix(in srgb, var(--ms-text-2) 30%, var(--ms-border-light, #e3e9f1));
+  border-radius: 8px;
+  background: var(--ms-bg-card);
+  color: var(--ms-text-1);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
   cursor: pointer;
 }
-
-.sp-recovery__button--primary {
-  font-weight: 600;
-}
+.sp-recovery__button:disabled { opacity: .55; cursor: not-allowed; }
+.sp-recovery__button--primary:enabled { border-color: var(--ms-color-primary, #245dce); background: var(--ms-color-primary, #245dce); color: #fff; }
 
 .sp-recovery__link {
   border: none;
@@ -826,8 +836,14 @@ onBeforeUnmount(() => {
   font-size: 13px;
 }
 
+.sp-recovery__runbook > .sp-recovery__button { align-self: flex-start; }
+
 .sp-recovery__runbook {
+  min-width: 0;
   margin: var(--ms-space-2) 0 0;
+  padding: 12px 14px;
+  border: 1px solid var(--ms-border-light, #e3e9f1);
+  border-radius: 10px;
   display: flex;
   flex-direction: column;
   gap: var(--ms-space-1);
@@ -838,6 +854,11 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: var(--ms-space-2);
-  font-size: 13px;
+  font-size: 14px;
+}
+.sp-recovery__typed { flex-wrap: wrap; }
+.sp-recovery__typed input {
+  box-sizing: border-box; min-height: 38px; max-width: 100%; padding: 6px 10px; border-radius: 8px; font: inherit;
+  border: 1px solid color-mix(in srgb, var(--ms-text-2) 30%, var(--ms-border-light, #e3e9f1)); background: var(--ms-bg-card); color: var(--ms-text-1);
 }
 </style>
