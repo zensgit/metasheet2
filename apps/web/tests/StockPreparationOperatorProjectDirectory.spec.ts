@@ -69,8 +69,10 @@ vi.mock('../src/utils/api', async () => {
 import StockPreparationConfirmationQueueView from '../src/components/integration/stockPreparation/StockPreparationConfirmationQueueView.vue'
 import {
   STOCK_PREP_OPERATE,
+  STOCK_PREP_PULL,
   STOCK_PREP_READ,
   canOpenStockPrepProjectBoard,
+  canRunStockPrepProjectSync,
 } from '../src/services/integration/stockPreparation/workbenchAccess'
 import {
   STOCK_PREP_DIRECTORY_EMPTY_PLAIN,
@@ -344,6 +346,7 @@ describe('一线看得见自己工厂的项目 — the operator project director
   })
 
   it('W-06d / P0-9 nothing_pending renders ONLY when the project is real, provisioned and genuinely clear — with the closure button', async () => {
+    h.permissions = [STOCK_PREP_READ, STOCK_PREP_OPERATE, STOCK_PREP_PULL]
     const onNavigateStage = vi.fn()
     const root = mountView({ onNavigateStage })
     await flush()
@@ -769,44 +772,38 @@ describe('一线看得见自己工厂的项目 — the operator project director
   })
 
   // ---------------------------------------------------------------------------
-  // P0-9 — 「再同步一次」 is gated on WHO CAN ACTUALLY ARRIVE at 项目备料页 (R-11「可见即可用」)
+  // P0-9 — 「再同步一次」 is gated on WHO CAN SYNC (R-11「可见即可用」)
   // ---------------------------------------------------------------------------
   //
-  // The button navigates to the `project-board` tab, whose predicate is `canOpenStockPrepProjectBoard`
-  // = operate ∧ read. Its SIBLING in the same `<p>` (去装:开始使用) is gated on the install tab's
-  // predicate for exactly this reason: a button that teleports someone to a tab they cannot see is a
-  // NEW dead end, not a closed one — it sets `activeKey`, the shell folds it back to their landing
-  // tab, and the screen does not move.
-  //
-  // IS IT REACHABLE TODAY? No — and this case says so rather than pretending otherwise. The directory
-  // read that produces every one of these empty states is an OPERATE-tier capability, and
-  // `canStockPrepCapability` computes that tier as the SAME conjunction (operate ∧ read). So the two
-  // predicates coincide for every principal, and the gate is defence in depth. What this pins is the
-  // coincidence itself plus the coupling: the button's presence tracks the BOARD predicate, so on the
-  // day either side moves, the button stops being offered instead of quietly becoming inert.
+  // The button promises a sync, so its predicate is the sync panel's own `canRunStockPrepProjectSync`
+  // (pull ∧ operate ∧ read). A floor operator reaches this empty state too, but has no sync button on
+  // the project page to be sent to; they are told in words to ask a pull operator.
 
-  it('P0-9: 再同步一次 is offered exactly to the callers who can open 项目备料页', async () => {
+  it('P0-9: 再同步一次 is offered exactly to the callers who can sync; the rest are told who can', async () => {
     const principals: string[][] = [
       [STOCK_PREP_READ],
       [STOCK_PREP_OPERATE],
       [STOCK_PREP_READ, STOCK_PREP_OPERATE],
+      [STOCK_PREP_READ, STOCK_PREP_OPERATE, STOCK_PREP_PULL],
+      [STOCK_PREP_READ, STOCK_PREP_PULL],
     ]
     for (const permissions of principals) {
       h.permissions = [...permissions]
       routeFetch()
-      // The prop watcher rather than 刷新列表: that control is READ-tier, and two of these three
-      // principals do not have it — the watcher is how the queue can load for any of them.
+      // The prop watcher rather than 刷新列表: that control is READ-tier, and one of these
+      // principals does not have it — the watcher is how the queue can load for any of them.
       const { projectNoProp } = mountWithReactiveProjectNo('')
       await flush()
       projectNoProp.value = P2.no
       await flush()
 
       const mayOpenBoard = canOpenStockPrepProjectBoard({ roles: h.roles, permissions: h.permissions })
+      const maySync = canRunStockPrepProjectSync({ roles: h.roles, permissions: h.permissions })
       const label = JSON.stringify(permissions)
       expect(
         Boolean(q(container!, 'stock-prep-confirmation-empty-resync')),
-        `${label}: the button is offered iff the tab it navigates to is`,
-      ).toBe(mayOpenBoard)
+        `${label}: the button is offered iff the sync it names can be run`,
+      ).toBe(maySync)
       // The DIRECTORY control is the OPERATE-tier capability in DOM form. Its presence matching the
       // board predicate is what makes the empty state unreachable for the two who cannot act on it —
       // the coincidence the paragraph above depends on, asserted rather than assumed.
@@ -815,8 +812,10 @@ describe('一线看得见自己工厂的项目 — the operator project director
         `${label}: the directory tier and the board tier are the same conjunction today`,
       ).toBe(mayOpenBoard)
       if (mayOpenBoard) {
-        // ...and for the one who CAN, the sentence and the control say the same thing.
-        expect(q(container!, 'stock-prep-confirmation-empty')!.textContent).toContain('可以回到上面再同步一次')
+        // ...and the sentence says the same thing as the control.
+        const empty = q(container!, 'stock-prep-confirmation-empty')!.textContent
+        expect(empty).toContain(maySync ? '可以回到上面再同步一次' : '请拉取人员再同步一次')
+        if (!maySync) expect(empty).not.toContain('可以回到上面再同步一次')
       }
 
       if (app) app.unmount()

@@ -159,7 +159,7 @@ describe('StockPreparationLargeBomPullPanel', () => {
     expect(plainLink.getAttribute('data-fill-target')).toBe('none')
     expect(plainLink.textContent).toContain('打开多维表首页')
     expect(plain.querySelector('[data-testid="stock-prep-large-bom-no-sheet-link-hint"]')?.textContent).toContain('不用在首页选模板')
-    expect(plain.querySelector('[data-testid="stock-prep-large-bom-no-sheet-link-hint"]')?.textContent).toContain('请在「项目备料」页打开这个项目')
+    expect(plain.querySelector('[data-testid="stock-prep-large-bom-no-sheet-link-hint"]')?.textContent).toContain('请到「项目列表」打开这个项目')
     app?.unmount()
     app = null
     container!.innerHTML = ''
