@@ -1882,6 +1882,49 @@ describe('view settings locked: a read-only member sends no PATCH and sees why (
     expect(grid().sortFilterDirty.value).toBe(false)
   })
 
+  it('losing shared view access keeps an invalid date pending but leaves paging read-only', async () => {
+    const server = makeServer({ fields: DATE_FIELDS })
+    const rule = { fieldId: 'due', operator: 'is', value: '2026-12-25' }
+    server.store.view_new.filterInfo = { conjunction: 'and', conditions: [rule] }
+    const lockedHint = ref<string | null>(null)
+    const { container, grid } = mountHarness(server, 'view_new', undefined, undefined, undefined, lockedHint)
+    await flush()
+    filterTrigger(container).click()
+    await flush()
+    const input = document.querySelector<HTMLInputElement>('.meta-toolbar__filter-panel input[aria-label="Filter value"]')!
+    input.value = '2027-02-29'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await flush()
+    expect(input.getAttribute('aria-invalid')).toBe('true')
+    expect(grid().filterInvalid.value).toBe(true)
+
+    filterTrigger(container).click()
+    await flush()
+    lockedHint.value = HINT
+    await grid().loadViewData()
+    await flush()
+
+    await openPanel(container, 'Filter')
+    const panel = panelOf('filter')
+    expect(panel.tagName).toBe('FIELDSET')
+    expect((panel as HTMLFieldSetElement).disabled).toBe(true)
+    const lockedInput = panel.querySelector<HTMLInputElement>('input[aria-label="Filter value"]')!
+    expect(lockedInput.value).toBe('2027-02-29')
+    expect(lockedInput.getAttribute('aria-invalid')).toBe('true')
+    expect(grid().filterInvalid.value).toBe(true)
+
+    const reads = server.loadView.mock.calls.length
+    grid().page.value = { offset: 0, limit: 50, total: 500, hasMore: true }
+    grid().goToPage(2)
+    await flush()
+    // The mock returns zero rows, so the second page falls back to the first.
+    expect(server.loadView.mock.calls.slice(reads).map(([query]) => query.offset)).toEqual([50, 0])
+    expect(grid().filterInvalid.value).toBe(true)
+    grid().applySortFilter()
+    await flush()
+    expect(server.updateView).not.toHaveBeenCalled()
+  })
+
   it('personal mode is not locked: the same edit goes to the member\'s own config, never to the shared view', async () => {
     const server = makeServer()
     vi.spyOn(server.client, 'getPersonalViewConfig').mockResolvedValue({ viewId: 'view_all', config: {} as never, updatedAt: null })
@@ -1896,6 +1939,25 @@ describe('view settings locked: a read-only member sends no PATCH and sees why (
     await flush()
     expect(putPersonal).toHaveBeenCalledTimes(1)
     expect(server.updateView).not.toHaveBeenCalled()
+  })
+
+  it('personal mode: an invalid editable draft blocks paging and both save paths under the shared lock', async () => {
+    const server = makeServer()
+    vi.spyOn(server.client, 'getPersonalViewConfig').mockResolvedValue({ viewId: 'view_all', config: {} as never, updatedAt: null })
+    const putPersonal = vi.spyOn(server.client, 'putPersonalViewConfig').mockResolvedValue({ viewId: 'view_all', config: {} as never, updatedAt: null })
+    const lockedHint = ref<string | null>(null)
+    const { grid } = mountHarness(server, 'view_all', () => true, undefined, undefined, lockedHint)
+    await flush()
+    lockedHint.value = HINT
+    grid().setFilterInvalid(true)
+    const reads = server.loadView.mock.calls.length
+    grid().page.value = { offset: 0, limit: 50, total: 100, hasMore: true }
+    grid().goToPage(2)
+    await flush()
+    expect(grid().filterInvalid.value).toBe(true)
+    expect(server.loadView).toHaveBeenCalledTimes(reads)
+    expect(server.updateView).not.toHaveBeenCalled()
+    expect(putPersonal).not.toHaveBeenCalled()
   })
 
   it('everyone else is unchanged: without the hint the panels are the same <div>s and a header click is saved', async () => {

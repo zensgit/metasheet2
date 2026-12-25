@@ -2929,7 +2929,7 @@ const gridUsesInfiniteScroll = computed(() => grid.groupFields.value.length === 
 const gridCanLoadMore = computed(() => gridUsesInfiniteScroll.value && grid.canLoadMore.value)
 // Rows-per-page select (MetaGridTable footer): store the choice for this user + sheet, then reload page 1 at it.
 function onSetGridPageSize(size: number) {
-  if (grid.filterInvalid?.value) return
+  if (grid.filterInvalid?.value && !toolbarViewSettingsLockedHint.value) return
   const next = clampGridPageSize(size)
   writeGridPageSize(gridPageSizeUserId.value, workbench.activeSheetId.value, next)
   void grid.setPageSize(next)

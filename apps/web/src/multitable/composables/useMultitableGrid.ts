@@ -1615,7 +1615,11 @@ export function useMultitableGrid(opts: {
   // --- Pagination ---
 
   function goToPage(p: number) {
-    if (filterInvalid.value) return
+    if (filterInvalid.value) {
+      // A locked shared toolbar cannot correct the draft. Paging only reads the saved view.
+      const vid = opts.viewId.value
+      if (!vid || isPersonalConfig(vid) || opts.isSharedViewConfigLocked?.(vid) !== true) return
+    }
     const safePage = Math.min(Math.max(1, p), totalPages.value)
     const offset = Math.max(0, (safePage - 1) * pageSize.value)
     if (offset === page.value.offset) return
