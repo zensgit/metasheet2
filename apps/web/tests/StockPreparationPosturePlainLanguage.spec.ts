@@ -364,10 +364,11 @@ describe('stock-prep posture plain language', () => {
       // Its own words, not the export's: a handoff click is never described as an export.
       expect(plain.zh, `${code} is not the export sentence`).not.toContain('导出')
     }
-    // The binding refusals name the admin's first check — the preflight step, by its on-screen name.
+    // The binding refusals name the admin's first check by the words on its button, before and after an answer.
+    // StockPreparationInstallView.spec.ts pins the button itself.
     for (const code of ['STOCK_PREPARATION_HANDOFF_TARGET_TENANT_MISMATCH', 'STOCK_PREPARATION_HANDOFF_TARGET_OWNER_UNKNOWN']) {
-      expect(stockPrepErrorPlain(code).zhNext, `${code} names the preflight step`).toContain('看看还缺什么')
-      expect(stockPrepErrorPlain(code).enNext, `${code} names the preflight step (en)`).toContain('See what is missing')
+      expect(stockPrepErrorPlain(code).zhNext, `${code} names the button`).toContain('在「数据来源与体检」里点「检查一下」或「重新检查」')
+      expect(stockPrepErrorPlain(code).enNext, `${code} names the button (en)`).toContain('press "Run the check" or "Check again" under Sources & Health Check')
     }
     // The 501 is a server upgrade, which the preflight cannot fix; it says so instead.
     expect(stockPrepErrorPlain('STOCK_PREPARATION_HANDOFF_PROVISIONING_UNAVAILABLE').zhNext).toContain('升级服务端')

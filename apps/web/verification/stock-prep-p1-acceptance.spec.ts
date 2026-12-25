@@ -1016,6 +1016,49 @@ test.describe('原「项目查询」并入项目列表', () => {
     expectNoUnmockedRoutes(log)
   })
 
+  test('浏览器的后退、前进和页内链接:地址栏与项目列表的筛选始终一致,逐字输入不丢字', async ({ page }) => {
+    const log = await openStockPrepHarness(page, {
+      actor: 'operator', scenario: 'ready', projectNo: SYN_PROJECT_A, query: { harnessBrowserHistory: 'true' },
+    })
+    const panel = page.getByTestId('stock-prep-panel')
+    const search = page.getByTestId('stock-prep-operator-home-search')
+    const cards = page.getByTestId('stock-prep-operator-home-card')
+    const pending = page.getByTestId('stock-prep-operator-home-filter-pending_decision')
+    // harness 用 hash 历史:真正的路由地址在 # 后面。
+    const routeQuery = () => new URL(new URL(page.url()).hash.slice(1), page.url()).searchParams
+    const topLink = () => page.evaluate(() => { window.location.hash = '#/stock-prep' })
+    const agrees = async (q: string, only?: string) => {
+      await expect(search).toHaveValue(q)
+      await expect.poll(() => routeQuery().get('q') ?? '').toBe(q)
+      if (only) await expect(cards).toHaveCount(1)
+      await expect(cards.filter({ hasText: only ?? SYN_PROJECT_A })).toBeVisible()
+      if (!only) await expect(cards.filter({ hasText: SYN_PROJECT_B })).toBeVisible()
+    }
+    await expect(panel).toHaveAttribute('data-active', 'project-board')
+
+    await topLink()
+    await agrees('')
+    await search.pressSequentially(SYN_PROJECT_B)
+    await agrees(SYN_PROJECT_B, SYN_PROJECT_B)
+    await page.goBack()
+    await expect(panel).toHaveAttribute('data-active', 'project-board')
+    await page.goForward()
+    await agrees(SYN_PROJECT_B, SYN_PROJECT_B)
+
+    await topLink()
+    await agrees('')
+    await search.pressSequentially(SYN_PROJECT_A)
+    await pending.click()
+    await agrees(SYN_PROJECT_A, SYN_PROJECT_A)
+    await page.goBack()
+    await agrees(SYN_PROJECT_B, SYN_PROJECT_B)
+    await expect(pending).toHaveAttribute('aria-pressed', 'false')
+    await page.goForward()
+    await agrees(SYN_PROJECT_A, SYN_PROJECT_A)
+    await expect(pending).toHaveAttribute('aria-pressed', 'true')
+    expectNoUnmockedRoutes(log)
+  })
+
   for (const width of [1440, 390]) {
     test(`${width}px:更多筛选、行内来源和项目摘要都在屏内,菜单里能打开摘要`, async ({ page }) => {
       await page.setViewportSize({ width, height: 900 })

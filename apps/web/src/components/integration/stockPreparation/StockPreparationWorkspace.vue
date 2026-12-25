@@ -331,8 +331,8 @@
 // Boundary (mutation-tested gates): READONLY-FIRST — this shell has no write path, calls no service,
 // and only renders values-free copy. NAMING — the snapshot surface uses 快照批次 / "snapshot batch"
 // to avoid colliding with PLM view-state "snapshot" and k3WiseSetup "mapping" vocabularies.
-import { computed, inject, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { matchedRouteKey, onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter, type LocationQueryRaw } from 'vue-router'
+import { computed, inject, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { matchedRouteKey, onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter, type LocationQuery, type LocationQueryRaw } from 'vue-router'
 import { useLocale } from '../../../composables/useLocale'
 import { AppRouteNames } from '../../../router/types'
 import { getDefaultIntegrationScope } from '../../../services/integration/workbench'
@@ -1066,7 +1066,12 @@ if (route.matched?.length && inject(matchedRouteKey, null)?.value) {
     const no = typeof to.query.projectNo === 'string' ? to.query.projectNo.trim() : ''
     if (review ? stockReviewKey.value !== '' : no === selectedProjectNo.value.trim()) return true
     if (!mayLeaveRules()) return false
-    if (!review) applyProjectNo(no)
+    if (!review) {
+      // The list is painted before `route` changes, so give it the target's filters now.
+      followListUrl(to.query)
+      applyProjectNo(no)
+      if (!no && tabFromQuery(to.query) === 'home') activeKey.value = 'home'
+    }
     return true
   })
 }
@@ -1076,21 +1081,30 @@ const stockReviewKey = computed(() => typeof route.query?.bomReview === 'string'
 /**
  * 项目列表's filters in the URL, so a reload or a shared link reopens the same list.
  *
- * The list emits its state and the SHELL is the only writer. The shell also drops the keys once another
- * page is active: otherwise a reader who filters, opens 数据冲突确认 and reloads would be thrown back into
- * a filtered list they had already left. `tab` is one of those keys, because clearing every filter leaves
- * it as the only one.
+ * The list emits its state and the SHELL is the only writer. `listQuery` is what the list shows. The list's
+ * own change sets it before the URL is written, so the URL of that write matches it and is not applied
+ * again; a URL that differs came from Back, Forward or a link, and the list follows it.
+ *
+ * The shell also drops the keys once another page is active: otherwise a reader who filters, opens
+ * 数据冲突确认 and reloads would be thrown back into a filtered list they had already left. `tab` is one of
+ * those keys, because clearing every filter leaves it as the only one.
  *
  * Links of the retired 项目查询 page (`?tab=project-query&q=&status=&source=&sel=`) open the list with
  * the same filters; see `stockPrepListQueryFromRoute`.
  */
-const listQuery = computed(() => stockPrepListQueryFromRoute(route.query ?? {}))
-/** The project whose summary is open on the list, known here before the query string catches up. */
-const listSelection = ref(listQuery.value.selection)
+const listQuery = shallowRef(stockPrepListQueryFromRoute(route.query ?? {}))
+const sameListUrl = (a: StockPrepListQuery, b: StockPrepListQuery) =>
+  JSON.stringify(stockPrepListUrlState(a)) === JSON.stringify(stockPrepListUrlState(b))
+
+function followListUrl(query: LocationQuery | undefined): void {
+  const next = stockPrepListQueryFromRoute(query ?? {})
+  if (next.fromQueryPage !== listQuery.value.fromQueryPage || !sameListUrl(next, listQuery.value)) listQuery.value = next
+}
+watch(() => route.query, followListUrl, { flush: 'sync' })
 
 function onListQueryChange(next: StockPrepListQuery): void {
-  if (!sessionCurrent() || effectiveKey.value !== 'home') return
-  listSelection.value = next.selection
+  if (!sessionCurrent() || effectiveKey.value !== 'home' || sameListUrl(next, listQuery.value)) return
+  listQuery.value = next
   const query: LocationQueryRaw = { ...shellQueryBase(), tab: 'home' }
   for (const [key, value] of Object.entries(stockPrepListUrlState(next))) {
     if (value === undefined) delete query[key]
@@ -1149,8 +1163,8 @@ function dropStaleListState(): void {
  * Two pages are the exception, both written by the shell: the rules tab with its project number, and
  * the list with its filters (`onListQueryChange` above). The retired 项目查询 key opens the list.
  */
-function tabFromQuery(): StockPreparationViewKey | null {
-  const raw = route.query?.tab
+function tabFromQuery(query: LocationQuery | undefined = route.query): StockPreparationViewKey | null {
+  const raw = query?.tab
   const value = Array.isArray(raw) ? raw[0] : raw
   if (typeof value !== 'string' || value.length === 0) return null
   if (value === STOCK_PREP_RETIRED_QUERY_TAB) return 'home'
@@ -1191,7 +1205,6 @@ watch(selectedProjectNo, () => {
 // The `?tab=` seed, applied now that `route` exists. Synchronous — before the first render — so a
 // deep link never paints the landing first.
 activeKey.value = tabFromQuery()
-watch(effectiveKey, () => { listSelection.value = '' }, { flush: 'sync' })
 
 const projectBoard = ref<InstanceType<typeof StockPreparationProjectBoardView> | null>(null)
 const headingNo = computed(() => {
@@ -1232,7 +1245,7 @@ function handleRailSelect(key: string): void {
     const current = effectiveKey.value
     if (current === key) return
     // Opens the list of sheets. Only a project whose summary is open on the list goes straight to its own rules.
-    const no = current === 'home' ? listSelection.value : ''
+    const no = current === 'home' ? listQuery.value.selection : ''
     activeKey.value = key
     handleProjectNoSelect(no)
     return
