@@ -803,7 +803,7 @@ pm2 restart metasheet-backend --update-env
 
 **每日自动备份(常规运维,不同于上面升级前的一次性手工备份)**:222 上已注册 Windows 计划任务 `metasheet-daily-pg-dump`(以 `SYSTEM` 身份运行,每日 03:30 触发,脚本 `C:\metasheet\secrets\daily-pg-dump.ps1`,所在目录 ACL 仅 `Administrators`/`SYSTEM` 可读),执行 `pg_dump -Fc` 把整库导出到 `C:\metasheet\output\backups\daily\metasheet-<时间戳>.dump`,保留最近 14 天(超过的自动清理),日志写 `daily-pg-dump.log`。首次运行已验证成功。恢复方法与下面「最后手段」相同,`-Backup` 换成要恢复的那个 `.dump` 文件。同样只在确认要接受"备份时间点之后所有模块的新数据被抹掉"这个代价时才用,必须先经 owner/客户方确认。
 
-**最后手段(数据库级,慎用)**:只在"迁移本身跑成功了,但之后发现数据被破坏"这种场景使用,**必须先经 owner/客户方确认**——若该部署上同时运行其他业务模块(如考勤、审批),退回后备份时间点之后**所有模块**的新数据都看不到了。恢复到一个**新的**数据库,核对无误再换过去,正在用的库不动。完整步骤见 `ipaas-rollout-runbook-20261225.md` 第 12 节:
+**最后手段(数据库级,慎用)**:只在"迁移本身跑成功了,但之后发现数据被破坏"这种场景使用,**必须先经 owner/客户方确认**——若该部署上同时运行其他业务模块(如考勤、审批),退回后备份时间点之后**所有模块**的新数据都看不到了。恢复到一个**新的**数据库,核对无误再换过去,正在用的库不动。完整步骤见 `ipaas-rollout-runbook-20261225.md` 第 12 节,下面命令里的 `$root`、`$envFile`、`$pgbin` 照那份手册第 1 节设:
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$root\scripts\ops\Restore-Backup.ps1" -EnvFile $envFile -PgBin $pgbin -Backup "$backupDir\pre-upgrade-db.dump" -NewDatabase metasheet_old
