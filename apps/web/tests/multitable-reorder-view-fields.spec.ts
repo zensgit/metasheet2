@@ -1,7 +1,7 @@
 /**
  * Slice 3c — column-reorder write path (personal vs shared). Goldens for the two load-bearing constraints:
  *  C1: personal mode ⇒ writes ONLY personal-config.fieldOrder, NEVER updateField (shared order untouched);
- *      shared mode ⇒ the unchanged updateField path, no personal-config call.
+ *      shared mode ⇒ the updateField path, no personal-config call.
  *  C2: writing fieldOrder PRESERVES the actor's other personal facets (read-merge-write).
  *
  * Design: docs/development/multitable-personal-views-slice3-fe-toggle-design-lock-20260706.md
@@ -31,7 +31,7 @@ describe('moveWithin', () => {
 })
 
 describe('reorderViewFields — C1 write-target routing', () => {
-  it('SHARED (isPersonal=false): reorders grid.fields + updateField per field; NO personal-config call', async () => {
+  it('SHARED (isPersonal=false): reorders grid.fields + one updateField naming the field it was dropped on; NO personal-config call', async () => {
     const client = mockClient()
     const onSharedOrder = vi.fn()
     const onPersonalOrder = vi.fn()
@@ -42,10 +42,7 @@ describe('reorderViewFields — C1 write-target routing', () => {
       client, onSharedOrder, onPersonalOrder,
     })
     expect(onSharedOrder).toHaveBeenCalledWith([field('c'), field('a'), field('b')])
-    expect(client.updateField).toHaveBeenCalledTimes(3)
-    expect(client.updateField).toHaveBeenCalledWith('c', { order: 0 })
-    expect(client.updateField).toHaveBeenCalledWith('a', { order: 1 })
-    expect(client.updateField).toHaveBeenCalledWith('b', { order: 2 })
+    expect(vi.mocked(client.updateField).mock.calls).toEqual([['c', { takePlaceOf: 'a' }]])
     // shared drag must NEVER touch the personal config, and never the personal apply
     expect(client.putPersonalViewConfig).not.toHaveBeenCalled()
     expect(client.getPersonalViewConfig).not.toHaveBeenCalled()

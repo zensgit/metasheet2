@@ -22,7 +22,7 @@ const { createExternalSystemRegistry } = require('./lib/external-systems.cjs')
 const { createConnectionResolver } = require('./lib/connection-resolver.cjs')
 const { createConnectionShareStore } = require('./lib/connection-share-store.cjs')
 const { createReadSourceConfigStore } = require('./lib/read-source-config-store.cjs')
-const { createStockPreparationProjectDelete, isProjectDeleted } = require('./lib/stock-preparation-project-delete.cjs')
+const { createStockPreparationProjectDelete, isProjectDeleted, wasProjectDeletedSince } = require('./lib/stock-preparation-project-delete.cjs')
 const { createStockPreparationAuditStore } = require('./lib/stock-preparation-audit-store.cjs')
 const { createStockPreparationSourceBindingStore } = require('./lib/stock-preparation-source-binding-store.cjs')
 const { createStockPreparationHandoffStore } = require('./lib/stock-preparation-handoff-store.cjs')
@@ -540,7 +540,11 @@ module.exports = {
             externalSystemRegistry,
             identityKey: stockPreparationRuntimeConfig.identityKey,
             persistStockPreparation:
-              createStockPreparationRuntimePersist({ context }),
+              createStockPreparationRuntimePersist({
+                context,
+                projectDeletedSince: context.api.database?.transaction
+                  ? scope => wasProjectDeletedSince(context.api.database, scope) : null,
+              }),
             privateSignerMaterials:
               stockPreparationRuntimeConfig.privateSignerMaterials,
             qualificationKeyring:
