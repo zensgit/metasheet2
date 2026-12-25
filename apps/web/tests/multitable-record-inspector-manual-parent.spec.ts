@@ -296,6 +296,48 @@ describe('MP-D MetaManualRowDialog 「父组件」', () => {
   })
 })
 
+describe('MetaManualRowDialog without a prefill', () => {
+  async function openPlain() {
+    const opener = document.createElement('button')
+    document.body.appendChild(opener)
+    opener.focus()
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const state = reactive({ visible: false, submitting: false })
+    mounted = createApp({ render: () => h(MetaManualRowDialog, { plan: PLAN, ...state, onCancel: () => { state.visible = false } }) })
+    mounted.mount(container)
+    state.visible = true
+    await flushUi()
+    expect(document.activeElement).toBe(opener) // it does not take the focus itself
+    fieldInput(F.name)!.focus()
+    return { opener, state }
+  }
+
+  // Ctrl+Z reaches the grid only from inside the workbench.
+  it.each(['a save', 'Cancel'])('gives the focus back to its opener after %s', async (how) => {
+    const { opener, state } = await openPlain()
+    if (how === 'Cancel') q<HTMLButtonElement>('[data-action="manual-row-dialog-cancel"]')!.click()
+    else {
+      state.submitting = true
+      await flushUi()
+      Object.assign(state, { visible: false, submitting: false })
+    }
+    await flushUi()
+    expect(q('[data-testid="manual-row-dialog"]')).toBeNull()
+    expect(document.activeElement).toBe(opener)
+  })
+
+  it('leaves the focus on a control that already took it', async () => {
+    const { state } = await openPlain()
+    const next = document.createElement('button')
+    document.body.appendChild(next)
+    state.visible = false
+    next.focus()
+    await flushUi()
+    expect(document.activeElement).toBe(next)
+  })
+})
+
 describe('MetaManualRowDialog prefill keyboard navigation', () => {
   const dialog = () => q('[data-testid="manual-row-dialog"]')!
   const action = (name: 'close' | 'cancel' | 'submit') => q<HTMLButtonElement>(`[data-action="manual-row-dialog-${name}"]`)!

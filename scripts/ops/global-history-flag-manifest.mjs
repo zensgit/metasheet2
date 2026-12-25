@@ -1398,6 +1398,17 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     source: 'plugins/plugin-integration-core/lib/connection-call-admission.cjs#isCallConnectionEnabled',
   },
   {
+    key: 'INTEGRATION_AUTOMATION_CALL_CONNECTION_SCHEDULE_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      "iPaaS — a rule carrying a call_connection action may be left enabled, retried and run by its schedule (packages/core-backend/src/multitable/automation-call-connection.ts). Default OFF; exact literal 'true' only (no trim, no case folding; '1', 'TRUE', ' true' stay OFF). READ whenever a rule is saved or switched on (OFF: 403 CALL_CONNECTION_SCHEDULE_DISABLED for a rule left enabled; saving it switched off is allowed), at a retry (409), and before every read that is not a manual preview (OFF: skipped(schedule_disabled), nothing is sent, the rule stops). A manual steps preview does not read it. Without INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED it opens nothing. danger=high: ON lets a rule read a bound external system unattended, as often as every 15 minutes.",
+    source: 'packages/core-backend/src/multitable/automation-call-connection.ts#isCallConnectionScheduleEnabled',
+  },
+  {
     key: 'INTEGRATION_CONNECTION_SHARING_ENABLED',
     type: 'boolean',
     activationValue: 'true',

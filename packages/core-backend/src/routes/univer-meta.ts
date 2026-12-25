@@ -6324,7 +6324,7 @@ async function loadSheetFields(
   if (entry.cached) return entry.cached
 
   const fieldRes = await pool.query(
-    'SELECT id, name, type, property, "order" FROM meta_fields WHERE sheet_id = $1 ORDER BY "order" ASC',
+    'SELECT id, name, type, property, "order" FROM meta_fields WHERE sheet_id = $1 ORDER BY "order" ASC, id ASC',
     [sheetId],
   )
   const fields = fieldRes.rows.map((f: any) => serializeFieldRow(f))
@@ -8859,6 +8859,16 @@ function viewConfigChangedByFieldDrop(fieldId: string, v: any): boolean {
   )
 }
 
+/**
+ * Every writer that renumbers a sheet's fields takes the rows of all of them first, always by id: two at once then
+ * wait for each other instead of deadlocking. Returns their orders as they are now, after any such wait; an order read
+ * earlier may be stale.
+ */
+async function lockSheetFieldRows(query: TxnQuery, sheetId: string): Promise<Map<string, number>> {
+  const locked = await query('SELECT id, "order" FROM meta_fields WHERE sheet_id = $1 ORDER BY id FOR NO KEY UPDATE', [sheetId])
+  return new Map((locked.rows as Array<{ id: string; order: number }>).map((r) => [String(r.id), Number(r.order)]))
+}
+
 /** U3-L2: forward field-delete cascade, txn-parameterized. Shared by DELETE /fields AND un-create execute. */
 async function dropFieldCascade(query: TxnQuery, opts: {
   sheetId: string
@@ -8869,7 +8879,8 @@ async function dropFieldCascade(query: TxnQuery, opts: {
   restoredFromId?: string | null
 }): Promise<void> {
   const { sheetId, fieldId, fieldRow, actorId } = opts
-  const order = Number(fieldRow.order ?? 0)
+  // Before the first write: the later fields are renumbered below.
+  const order = (await lockSheetFieldRows(query, sheetId)).get(fieldId) ?? Number(fieldRow.order ?? 0)
   const configBatchId = randomUUID() // one batchId — the deleted field + the order-shift of later fields share it
 
   // 4c-2 forward tombstone-capture (design-lock 2026-07-07/#3809+#3830, ratified). MUST run before the very
@@ -9595,6 +9606,7 @@ async function recreateFieldFromConfig(query: TxnQuery, opts: {
   const order = Number(before.order ?? 0)
   const configBatchId = randomUUID()
   // U4-L2: re-insert at the original order — shift trailing fields +1 (the inverse of the delete's -1), record each.
+  await lockSheetFieldRows(query, sheetId)
   const shifted = ((await query('UPDATE meta_fields SET "order" = "order" + 1 WHERE sheet_id = $1 AND "order" >= $2 RETURNING id, "order"', [sheetId, order])) as any).rows as Array<{ id: string; order: number }>
   await recordFieldOrderShifts(query, sheetId, shifted.map((r) => ({ id: String(r.id), newOrder: Number(r.order) })), 1, configBatchId, actorId)
   try {
@@ -13729,6 +13741,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           let fieldRow: any = null
           let viewRow: any = null
           if (rev.entity_type === 'field') {
+            await lockSheetFieldRows(query, sheetId) // before this field's own row, like every writer that renumbers
             const f = (await query('SELECT id, sheet_id, name, type, property, "order" FROM meta_fields WHERE id = $1 FOR UPDATE', [rev.entity_id])) as any
             if (f.rows.length === 0) return { status: 409, code: 'ENTITY_GONE', message: 'The field no longer exists; cannot un-create.' }
             fieldRow = f.rows[0]
@@ -16421,6 +16434,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           order = Number.isFinite(maxOrder) ? maxOrder + 1 : 0
         } else {
           // T9-R1: insert-in-middle shifts existing fields +1 — record each shifted field's order change too.
+          await lockSheetFieldRows(query, sheetId)
           const shifted = ((await query('UPDATE meta_fields SET "order" = "order" + 1 WHERE sheet_id = $1 AND "order" >= $2 RETURNING id, "order"', [sheetId, order])) as any).rows as Array<{ id: string; order: number }>
           await recordFieldOrderShifts(query, sheetId, shifted.map((r) => ({ id: String(r.id), newOrder: Number(r.order) })), 1, configBatchId, getRequestActorId(req))
         }
@@ -16730,7 +16744,10 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       type: z.enum(MULTITABLE_FIELD_INPUT_TYPES).optional(),
       property: z.record(z.unknown()).optional(),
       order: z.number().int().nonnegative().optional(),
+      // Move the field to where this other field of the sheet stands: after it when moving down, before it when moving up.
+      takePlaceOf: z.string().min(1).max(50).optional(),
     }).refine((v) => Object.keys(v).length > 0, { message: 'At least one field must be updated' })
+      .refine((v) => v.order === undefined || v.takePlaceOf === undefined, { message: 'order and takePlaceOf exclude each other' })
 
     const parsed = schema.safeParse(req.body)
     if (!parsed.success) {
@@ -16777,8 +16794,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         if (parsed.data.type !== undefined || parsed.data.property !== undefined) {
           await enterAttendanceMirrorFieldEditFence(query as unknown as AttendanceMirrorSourceQueryFn, preflightSheetId)
         }
-        // Unlocked on purpose: locking here would hold the row through validation and the sibling shift below, and the
-        // web client's shared column drag (one PATCH per field, all at once) would deadlock on it.
+        // Unlocked on purpose: locking here would hold the row through validation and the sibling shift below, and a
+        // page older than `takePlaceOf` (one PATCH per field for a shared column drag, all at once) would deadlock on it.
         const existing = await query(PATCH_FIELD_READ_SQL, [fieldId])
         if ((existing as any).rows.length === 0) throw new NotFoundError(`Field not found: ${fieldId}`)
 
@@ -16786,7 +16803,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         // What this attempt validates, deep-copied before any validation code can touch it (compared under the lock).
         const validated = snapshotFieldRowForRecheck(row)
         sheetId = String(row.sheet_id)
-        const currentOrder = Number(row.order ?? 0)
+        let currentOrder = Number(row.order ?? 0)
         const currentType = mapFieldType(String(row.type))
         const currentProperty = normalizeJson(row.property)
 
@@ -16990,6 +17007,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           bulkRecomputeRecordIds = liveRecordIds
         }
 
+        if (typeof desiredOrder === 'number') currentOrder = (await lockSheetFieldRows(query, sheetId)).get(fieldId) ?? currentOrder
         if (typeof desiredOrder === 'number' && desiredOrder !== currentOrder) {
           // T9-R1: a reorder shifts the fields BETWEEN old and new position — record each shifted field's order too.
           if (desiredOrder < currentOrder) {
@@ -17007,6 +17025,35 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           }
         }
 
+        let takenOrder: number | undefined
+        if (parsed.data.takePlaceOf !== undefined) {
+          await lockSheetFieldRows(query, sheetId)
+          // A statement of its own, so that it sees what a writer it waited for stored.
+          const stored = ((await query(
+            'SELECT id, "order" FROM meta_fields WHERE sheet_id = $1 ORDER BY "order" ASC, id ASC',
+            [sheetId],
+          )) as any).rows as Array<{ id: string; order: number }>
+          const ids = stored.map((r) => String(r.id))
+          const from = ids.indexOf(fieldId)
+          const to = ids.indexOf(parsed.data.takePlaceOf)
+          if (from < 0) throw new NotFoundError(`Field not found: ${fieldId}`)
+          if (to < 0 || to === from) throw new ValidationError('takePlaceOf must be another field of the same sheet')
+          ids.splice(to, 0, ...ids.splice(from, 1))
+          takenOrder = to
+          // Numbered 0..n-1, which also parts fields that shared a number.
+          const before = new Map(stored.map((r) => [String(r.id), Number(r.order)]))
+          const moved = ids
+            .map((id, newOrder) => ({ id, newOrder, delta: newOrder - before.get(id)! }))
+            .filter((f) => f.id !== fieldId && f.delta !== 0)
+          if (moved.length > 0) {
+            await query(
+              'UPDATE meta_fields SET "order" = moved."order" FROM unnest($2::text[], $3::int[]) AS moved(id, "order") WHERE meta_fields.sheet_id = $1 AND meta_fields.id = moved.id',
+              [sheetId, moved.map((f) => f.id), moved.map((f) => f.newOrder)],
+            )
+            for (const f of moved) await recordFieldOrderShifts(query, sheetId, [f], f.delta, configBatchId, getRequestActorId(req))
+          }
+        }
+
         // Lost-update guard: the locked re-read, one statement before the UPDATE. It sits after the sibling shift, so
         // the row is first locked where the UPDATE used to lock it (no new lock-order edge); FOR NO KEY UPDATE is the
         // lock the UPDATE itself takes, so FK child inserts (links, attachments, auto-number) are never blocked by it.
@@ -17019,7 +17066,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         const writeProperty = carryPullBatchBandMarker(locked.property, carryManualRowPolicy(locked.property, carryHumanWriteLock(locked.property, nextProperty)))
         // `order` is not compared (a sibling's shift moves this row during a shared drag): a PATCH without `order`
         // keeps the row's CURRENT order instead of writing back the one it read.
-        const nextOrder = typeof desiredOrder === 'number' ? desiredOrder : Number(locked.order ?? 0)
+        const nextOrder = takenOrder ?? (typeof desiredOrder === 'number' ? desiredOrder : Number(locked.order ?? 0))
 
         const update = await query(
           `UPDATE meta_fields
