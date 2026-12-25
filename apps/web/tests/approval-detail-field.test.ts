@@ -494,6 +494,11 @@ describe('detailField — buildDisplayFields (B1-02 humanized scalar snapshot)',
       // no zone label (it would be the viewer's zone, not the submitter's). Host-independent literal.
       expect(buildDisplayFields(minuteRange, { fld_trip: { start: '2026-10-08T09:30:00', end: '2026-10-09T18:00:00' } })[0].value)
         .toBe('2026/10/8 09:30:00 ~ 2026/10/9 18:00:00')
+
+      const mixed = { start: '2026-03-08T01:30:00Z', end: '2026-03-08T02:30:00' }
+      expect(buildDisplayFields(minuteRange, { fld_trip: mixed })[0].value).toBe(
+        `${hostInstant(mixed.start)} ~ ${hostInstant(mixed.end)}`,
+      )
     })
   })
 

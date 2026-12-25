@@ -1157,8 +1157,6 @@ export const STOCK_PREP_RAIL_GROUPS: readonly StockPrepRailGroup[] = Object.free
     advanced: Object.freeze([
       'project-workspace',
       'bom-snapshot-diff',
-      'material-mapping',
-      'unit-conversion',
     ]),
   }),
   Object.freeze({

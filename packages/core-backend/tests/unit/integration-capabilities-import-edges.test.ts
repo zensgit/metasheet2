@@ -194,6 +194,8 @@ describe('source files that name a capability table', () => {
     'packages/core-backend/src/db/migrations/_org-registry-columns.ts',
     'packages/core-backend/src/db/migrations/zzzz20261106130000_create_directory_integration_capabilities.ts',
     'packages/core-backend/src/db/migrations/zzzz20261117183000_admin_grant_receiving_invalidation.ts',
+    // MO-A1b discard: lists the history table's integration_id as a reference that may dangle. It builds no SQL on it.
+    'packages/core-backend/src/directory/org-directory-sources.ts',
     'packages/core-backend/src/integrations/directory-integration-capabilities-write-service.ts',
     'packages/core-backend/src/integrations/integration-capability-evaluate.ts',
     'packages/core-backend/src/integrations/integration-capability-resolve-core.ts',
