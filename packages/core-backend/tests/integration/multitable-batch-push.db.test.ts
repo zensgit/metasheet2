@@ -1870,6 +1870,28 @@ suite('generic batch push with real approvals and PostgreSQL', () => {
         })
         expect((await submit(gone, stranger)).status).toBe('approved')
       })
+      // A record hidden from the handler blocks the post while it exists, and no longer once it is deleted.
+      await withRecords(['A', 'A'], async extra => {
+        const hiding = await launch(extra, definitionId)
+        await q('UPDATE meta_sheets SET row_level_read_permissions_enabled=true WHERE id=$1', [sheet])
+        await q("INSERT INTO record_permissions(sheet_id,record_id,subject_type,subject_id,access_level) VALUES($1,$2,'user',$3,'none')", [sheet, extra[0], handler])
+        try {
+          await stageSave(hiding, { [resultField]: 'Ready' }, [extra[1]])
+          const blocked = await stageContext(hiding)
+          expect(blocked).toMatchObject({ rows: [{ id: extra[1] }], handling: { blockedReason: 'source_write_denied' } })
+          expect(blocked.deletedCount ?? 0).toBe(0)
+          await expect(submit(hiding, handler)).rejects.toMatchObject({ code: 'BATCH_RESULTS_INCOMPLETE' })
+          await q('DELETE FROM meta_records WHERE id=$1', [extra[0]])
+          const free = await stageContext(hiding)
+          expect(free.handling).toMatchObject({ blockedReason: null, missingRecordIds: [] })
+          // The page does not say that a record this person could not see is gone.
+          expect(free.deletedCount ?? 0).toBe(0)
+          expect((await submit(hiding, handler)).status).toBe('pending')
+        } finally {
+          await q("DELETE FROM record_permissions WHERE sheet_id=$1 AND record_id=$2 AND subject_id=$3", [sheet, extra[0], handler])
+          await q('UPDATE meta_sheets SET row_level_read_permissions_enabled=false WHERE id=$1', [sheet])
+        }
+      })
       const inTab = async (user: string, tab: 'cc' | 'pending' | 'mine', id: string) =>
         (await bridge.listApprovals({ actorId: user, tab, templateId })).data.find(item => item.id === id)
       const notices = async (id: string) => (await q(`SELECT user_id, message FROM meta_record_subscription_notifications

@@ -11,10 +11,8 @@ export function batchSubmitLabel(isZh: boolean) {
 }
 
 export function batchDeletedLabel(count: number, isZh: boolean) {
-  if (isZh) return `本批有 ${count} 条记录已从表中删除，不用办理。`
-  return count === 1
-    ? '1 record in this batch was deleted from the table. It needs no action.'
-    : `${count} records in this batch were deleted from the table. They need no action.`
+  const records = count === 1 ? '1 record in this batch was' : `${count} records in this batch were`
+  return isZh ? `本批有 ${count} 条记录已从表中删除，不用办理。` : `${records} deleted from the table. No action is needed.`
 }
 
 export function isBatchPostStep(row: UnifiedApprovalDTO | undefined | null) {

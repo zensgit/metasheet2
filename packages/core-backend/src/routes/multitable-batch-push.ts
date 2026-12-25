@@ -854,8 +854,11 @@ export function createMultitableBatchPushRoutes(): Router {
             ? await personalBatchResults(query, visible, readable, round.nodeKey, round.entryEpoch, access.userId!)
             : { savedRecordIds: source.rows.map(row => row.id).filter(id => savedIds.has(id)) }
           const fields = authority.ctx.readableEchoFields.filter(field => scoped.result_fields.some(result => result.id === field.id && result.type === field.type))
+          // A rule that hides a record outlives it, so ask whether one of the hidden records still exists.
+          const hiddenLive = !!post && invisible.size > 0
+            && (await query('SELECT 1 FROM meta_records WHERE sheet_id=$1 AND id=ANY($2::text[]) LIMIT 1', [group.sheet_id, [...invisible]])).rows.length > 0
           const writeDenied = (source.rows.length > 0 && !authority.editable.length)
-            || (post && (!sourceActive || invisible.size || authority.editable.length !== source.rows.length))
+            || (post && (!sourceActive || hiddenLive || authority.editable.length !== source.rows.length))
           handling = { fields,
             requiredFieldIds: scoped.result_fields.filter(field => field.required && fields.some(current => current.id === field.id)).map(field => field.id),
             round: round ? { nodeKey: round.nodeKey, entryEpoch: round.entryEpoch } : null, editableRecordIds: round ? authority.editable : [], ...progress,

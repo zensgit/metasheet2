@@ -142,16 +142,18 @@ export async function postIsComplete(query: BatchQuery, instanceId: string, grou
   const ids = records.map(row => row.id)
   const rows = (await query(`SELECT id, data, locked, locked_by, created_by FROM meta_records
     WHERE sheet_id=$1 AND id=ANY($2::text[]) ORDER BY id FOR SHARE`, [sheet, ids])).rows as Array<Row & LockGuardRow>
+  // A deleted record needs no result, also when a rule hid it: such a rule outlives the record.
+  const liveIds = rows.map(row => row.id)
   try {
-    if (!await postSourceActive(query, sheet, actor, rows.map(row => row.id))) return false
+    if (!await postSourceActive(query, sheet, actor, liveIds)) return false
   } catch (error) {
     // The actions endpoint uses the approval error contract, not the sheet route's HTTP errors.
     if (error instanceof BatchPushError && (error.status === 403 || error.status === 409)) return false
     throw error
   }
-  const grants = await loadRecordPermissionScopeMap(query, sheet, ids, post.userId)
+  const grants = await loadRecordPermissionScopeMap(query, sheet, liveIds, post.userId)
   if (!actor.isAdminRole && await loadRowLevelReadDenyEnabledStrict(query, sheet)
-    && (await loadDeniedRecordIds(query, sheet, post.userId, ids)).size) return false
+    && (await loadDeniedRecordIds(query, sheet, post.userId, liveIds)).size) return false
   for (const row of rows) {
     if (!ensureRecordWriteAllowed(capabilities, sheetScope, actor, typeof row.created_by === 'string' ? row.created_by : null, 'edit', grants, row.id)) return false
     try { ensureRecordNotLocked(post.userId, row, () => new Error('Record locked')) } catch { return false }

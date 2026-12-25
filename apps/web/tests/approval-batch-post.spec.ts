@@ -164,7 +164,7 @@ describe('on-sheet batch handling by position', () => {
     expect(document.querySelector('[data-result-row="a"] textarea:enabled')).toBeTruthy()
     props.isZh = false
     await flush()
-    expect(text()).toContain('1 record in this batch was deleted from the table. It needs no action.')
+    expect(text()).toContain('1 record in this batch was deleted from the table. No action is needed.')
   })
 
   it('allows submission when all rows were deleted and still requires the handling comment', async () => {
@@ -181,7 +181,7 @@ describe('on-sheet batch handling by position', () => {
     expect(dispatch).not.toHaveBeenCalled()
     props.isZh = false
     await flush()
-    expect(text()).toContain('2 records in this batch were deleted from the table. They need no action.')
+    expect(text()).toContain('2 records in this batch were deleted from the table. No action is needed.')
     await change(document.querySelector<HTMLInputElement>('.post-panel input')!, 'Checked')
     submit().click()
     await flush()
