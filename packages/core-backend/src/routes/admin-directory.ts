@@ -741,10 +741,11 @@ export function adminDirectoryRouter(options: MultiOrgModeOptions = {}): Router 
     }
   })
 
+  // MO-H0 adds the hard-rule scan, run only when asked for (`?scan=hard-rules`): it reads every referencing row.
   router.get('/sources/readiness', async (req: Request, res: Response) => {
     if (!await ensurePlatformAdmin(req, res)) return
     try {
-      jsonOk(res, await readReadinessSnapshot(transaction))
+      jsonOk(res, await readReadinessSnapshot(transaction, { hardRules: req.query?.scan === 'hard-rules' }))
     } catch (error) {
       sendDirectoryFailure(res, error, 'DIRECTORY_SOURCES_READINESS_FAILED', 'Failed to load directory source readiness')
     }

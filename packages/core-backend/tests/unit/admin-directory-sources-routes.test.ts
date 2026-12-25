@@ -26,7 +26,7 @@ import { DirectorySourceRefusedError, DirectorySourceNotFoundError } from '../..
 type Stub = { statusCode: number; body: unknown; status(code: number): Stub; json(body: unknown): Stub; setHeader(): Stub }
 type Layer = { route?: { path: string; methods: Record<string, boolean>; stack: Array<{ handle: (req: Request, res: Response, next: (e?: unknown) => void) => unknown }> } }
 
-async function call(path: '/sources' | '/sources/readiness', user: Record<string, unknown> | undefined): Promise<Stub> {
+async function call(path: '/sources' | '/sources/readiness', user: Record<string, unknown> | undefined, params: Record<string, string> = {}): Promise<Stub> {
   const layer = (adminDirectoryRouter() as unknown as { stack: Layer[] }).stack.find(l => l.route?.path === path && l.route.methods.get)
   if (!layer?.route) throw new Error(`GET ${path} is not registered`)
   const res: Stub = {
@@ -35,7 +35,7 @@ async function call(path: '/sources' | '/sources/readiness', user: Record<string
     json(body) { this.body = body; return this },
     setHeader() { return this },
   }
-  const req = { method: 'GET', url: path, headers: {}, params: {}, query: {}, body: {}, user } as unknown as Request
+  const req = { method: 'GET', url: path, headers: {}, params: {}, query: params, body: {}, user } as unknown as Request
   let failure: unknown
   await layer.route.stack[layer.route.stack.length - 1].handle(req, res as unknown as Response, e => { failure = e })
   if (failure) throw failure
@@ -50,6 +50,8 @@ function fakeSnapshot(options: { registry?: boolean } = {}) {
   const query = vi.fn(async (sql: string) => {
     statements.push(sql)
     if (/SET TRANSACTION/.test(sql)) return { rows: [] }
+    // MO-H0: a database whose catalog holds none of the scanned columns, so every check reports itself pending.
+    if (/FROM information_schema\.columns/.test(sql)) return { rows: [] }
     if (/FROM org_isolation_rules/.test(sql)) {
       return { rows: registry
         ? [rule('directory_sources', 'shadow'), rule('isolation', 'shadow'), rule('multi_org_data', 'absent'), rule('registry', 'open'), rule('single_home', 'shadow')]
@@ -113,8 +115,9 @@ describe('MO-A1a GET /sources and GET /sources/readiness', () => {
     expect(res.statusCode).toBe(200)
     expect(statements[0]).toMatch(/SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY/)
     const data = (res.body as { ok: boolean; data: Record<string, unknown> }).data
-    expect(Object.keys(data).sort()).toEqual(['blockers', 'home', 'isolation', 'mode', 'neverSyncedSources', 'organizationsWithSeveralEnterprises',
-      'ready', 'registry', 'shadowLog', 'sources', 'strictMode', 'unfinishedEnterpriseTransfers'])
+    expect(Object.keys(data).sort()).toEqual(['blockers', 'hardRules', 'home', 'isolation', 'mode', 'neverSyncedSources',
+      'organizationsWithSeveralEnterprises', 'ready', 'registry', 'shadowLog', 'sources', 'strictMode', 'unfinishedEnterpriseTransfers'])
+    expect(data.hardRules).toBeNull()
     expect(Object.keys(data.strictMode as object).sort()).toEqual(['loginSource', 'platformAdministratorsWithoutOrganization', 'ready', 'switches'])
     expect(Object.keys(data.blockers as object).sort()).toEqual(['accountsSplitAcrossConnections', 'emptyEnterpriseKey',
       'enterpriseInSeveralOrganizations', 'severalSyncConnections'])
@@ -165,6 +168,28 @@ describe('MO-A1a GET /sources and GET /sources/readiness', () => {
     expect(count).toHaveLength(1)
     expect(count[0]).not.toMatch(/\borgs\b/)
     expect(statements.filter(sql => sql !== count[0]).some(sql => /FROM orgs|mo_scoped_table_blockers|FROM user_orgs/.test(sql))).toBe(false)
+  })
+
+  it('/sources/readiness: the MO-H0 hard-rule scan runs only when asked for, and answers with counts', async () => {
+    const quiet = fakeSnapshot()
+    await call('/sources/readiness', PLATFORM_ADMIN, { scan: 'something-else' })
+    expect(quiet.statements.some(sql => /information_schema/.test(sql))).toBe(false)
+
+    const { statements } = fakeSnapshot()
+    const res = await call('/sources/readiness', PLATFORM_ADMIN, { scan: 'hard-rules' })
+    expect(res.statusCode).toBe(200)
+    expect(statements.some(sql => /information_schema/.test(sql))).toBe(true)
+    const { hardRules } = (res.body as { data: { hardRules: Record<string, unknown> } }).data
+    expect(Object.keys(hardRules).sort()).toEqual(
+      ['checks', 'clean', 'dangling', 'findings', 'listed', 'partial', 'pending', 'ran', 'unresolved', 'violations'])
+    expect(hardRules).toMatchObject({ ran: 0, violations: 0, clean: false, findings: [] })
+    expect(hardRules.checks).toBeGreaterThan(1000)
+  })
+
+  it('/sources/readiness: the hard-rule scan is refused to an organization-level administrator before any read', async () => {
+    const res = await call('/sources/readiness', ORG_ADMIN, { scan: 'hard-rules' })
+    expect(res.statusCode).toBe(403)
+    expect(pgMocks.transaction).not.toHaveBeenCalled()
   })
 
   it('/sources: a platform administrator gets the source rows and the switch mode, not who changed it', async () => {
