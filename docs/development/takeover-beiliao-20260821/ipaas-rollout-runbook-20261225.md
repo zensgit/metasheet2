@@ -131,7 +131,7 @@ node "$root\scripts\ops\data-source-upgrade-precheck.mjs"; "返回码：$LASTEXI
 ```sql
 SELECT s.id, s.name, s.kind, s.status, u.email AS owner
 FROM integration_external_systems s
-LEFT JOIN data_sources d ON d.id = COALESCE(s.connection_id, s.config ->> 'dataSourceId')
+LEFT JOIN data_sources d ON d.id = COALESCE(to_jsonb(s) ->> 'connection_id', s.config ->> 'dataSourceId')
 LEFT JOIN users u ON u.id = COALESCE(s.config ->> 'dataSourceOwnerId', d.owner_id)
 WHERE s.id = '<编号>';
 ```
