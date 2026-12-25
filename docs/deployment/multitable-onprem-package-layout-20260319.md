@@ -66,7 +66,7 @@ For upgrades, do not hand-copy selected directories over a running install.
 Use the matching PowerShell sidecar to generate and approve a plan first.
 R90 Windows applies and restores with all seven YiDa switches disabled.
 Use the matching R90 verification kit and its R90-Windows.md instructions.
-For the R89 profile only, Windows installs and upgrades enable seven YiDa settings by default.
+For the R89 profile only, also used by R91, Windows installs and upgrades enable seven YiDa settings by default.
 Use the matching PS1 bootstrap with `-NoYidaPush` to disable them. Keep the
 rollback ID for the selected configuration. See [R89 Windows](R89-Windows.zh-CN.md).
 
