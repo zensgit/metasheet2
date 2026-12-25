@@ -1725,14 +1725,25 @@ suite('generic batch push with real approvals and PostgreSQL', () => {
       const progress = async (id: string) => (await bridge.getApproval(id, sender))!.batchPost!.postProgress
       const narrowed = (actorId: string, id = instance) => batchRead('/view', { sheetId: sheet, limit: '50', offset: '0', batchRows: id }, actorId)
       // A person who fills a post works on their own page only, before and after submitting. The sender may review.
+      // The details offer the link to exactly those who may follow it. Without a view nobody would be offered one.
       const postsStayOut = async (actors: string[]) => {
-        for (const actorId of actors) {
-          const refused = await narrowed(actorId)
-          expect([refused.status, refused.body]).toEqual([404, BATCH_REFUSAL])
+        const grid = 'batch-posts-grid-' + suffix
+        await q("INSERT INTO meta_views(id,sheet_id,name,type,config) VALUES($1,$2,$1,'grid','{}'::jsonb)", [grid, sheet])
+        try {
+          for (const actorId of actors) {
+            const refused = await narrowed(actorId)
+            expect([refused.status, refused.body]).toEqual([404, BATCH_REFUSAL])
+            const context = await stageContext(instance, actorId)
+            expect(context.sheetId).toBe(sheet)
+            expect(context).not.toHaveProperty('viewId')
+          }
+          expect((await stageContext(instance, sender)).viewId).toBe(grid)
+          const review = await narrowed(sender)
+          expect(review.status, review.text).toBe(200)
+          expect(review.body.data.rows.map((row: { id: string }) => row.id).sort()).toEqual(first)
+        } finally {
+          await q('DELETE FROM meta_views WHERE id=$1', [grid])
         }
-        const review = await narrowed(sender)
-        expect(review.status, review.text).toBe(200)
-        expect(review.body.data.rows.map((row: { id: string }) => row.id).sort()).toEqual(first)
       }
       await postsStayOut([handler, stranger])
       // A record hidden from the reviewer is left out of both pages, and neither says so.
@@ -1829,6 +1840,18 @@ suite('generic batch push with real approvals and PostgreSQL', () => {
       expect((await stageContext(instance)).rows[0].data).toEqual({ [resultField]: 'in progress' })
       await postsStayOut([handler, stranger])
       expect(await stageContext(instance, stranger)).not.toHaveProperty('independentResults')
+      // The same person at a later step without posts: the page shows the whole batch but offers no link it would refuse.
+      const frozen = (await q('SELECT handler_results FROM multitable_batch_push_groups WHERE instance_id=$1', [instance])).rows[0].handler_results
+      try {
+        await q('UPDATE multitable_batch_push_groups SET handler_results=$2::jsonb WHERE instance_id=$1', [instance,
+          JSON.stringify({ ...frozen, posts: frozen.posts.map((post: object) => ({ ...post, nodeKey: 'earlier' })) })])
+        const later = await stageContext(instance, stranger)
+        expect(later.rows.map((row: { id: string }) => row.id)).toEqual(first)
+        expect(later.fields.length).toBeGreaterThan(1)
+        await postsStayOut([stranger])
+      } finally {
+        await q('UPDATE multitable_batch_push_groups SET handler_results=$2::jsonb WHERE instance_id=$1', [instance, JSON.stringify(frozen)])
+      }
       expect((await bridge.getApproval(instance, stranger))?.independentHandlerResults).toBeUndefined()
       expect(await inTab(handler, 'pending', instance)).toBeUndefined()
       expect((await inTab(sender, 'mine', instance))?.batchPost?.postProgress[0].submittedAt).toBeTruthy()

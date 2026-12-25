@@ -2234,6 +2234,16 @@ export const STOCK_PREP_LARGE_BOM_ERROR_PLAIN: Record<string, StockPrepPlainEntr
     zh: '这个项目受分批拉取保护,不走后台大 BOM 通道;这个作业没有写入任何数据。',
     en: 'This project is protected by the batch refresh and never takes the background large-BOM channel; this job wrote nothing.',
   }),
+  /**
+   * Refused at the start (nothing written yet) or at a later chunk of a job approved before this check existed (earlier
+   * chunks stay in the sheet), so the sentence never says that nothing was written.
+   */
+  TABLE_ACTION_DUPLICATE_RESOLUTION_REVIEW_REQUIRED: Object.freeze({
+    zh: '有物料要按「几条都留着」写入,但系统没有收到您对这些行的确认,所以没有继续写入',
+    en: 'Some materials are set to “keep them all”, but the system has no confirmation from you for those rows, so it did not go ahead with the write',
+    zhNext: '请重新同步一次:重新展开后会先列出有几组、几行,您看过并点「确认写入」才会写;已经写进去的行不会重复写。如果没有出现这段说明又停在这里,请把这一页截图发给平台管理员。',
+    enNext: 'Sync again: after a fresh expansion you are shown how many groups and rows there are, and they are written only when you press “Write it”; rows that landed will not be written twice. If that note does not appear and it stops here again, send a screenshot of this page to a platform administrator.',
+  }),
 })
 
 /**
@@ -2257,6 +2267,8 @@ export const STOCK_PREP_LARGE_BOM_ERROR_REASON_PLAIN: Record<string, StockPrepPl
 export function stockPrepLargeBomErrorPlain(code: string, reason?: string | null): StockPrepPlainEntry {
   return (reason ? lookup(STOCK_PREP_LARGE_BOM_ERROR_REASON_PLAIN, `${code}/${reason}`) : undefined)
     ?? lookup(STOCK_PREP_LARGE_BOM_ERROR_PLAIN, code)
+    // The page's own stops over 「几条都留着」 read as they do on the ordinary sync.
+    ?? (code.startsWith('WRITE_KEPT_DUPLICATES_') ? stockPrepSyncReasonPlain(code) : null)
     ?? stockPrepErrorPlain(code)
 }
 
@@ -3359,7 +3371,7 @@ export const STOCK_PREP_HOME_PULL_TARGET_UNREADABLE: StockPrepPlainText = Object
   en: 'Projects pulled by operators could not be read this time; the directory lists platform-registered projects only. You can still open a project by typing its number.',
 })
 
-/** Q8: the 「来源」 word for the `mvp` source, shared by 项目查询 and 首页 (code id stays `mvp`). */
+/** Q8: the 「来源」 word for the `mvp` source, used by 项目列表 (code id stays `mvp`). */
 export const STOCK_PREP_SOURCE_MVP_LABEL: StockPrepPlainText = Object.freeze({
   zh: '平台登记',
   en: 'Platform-registered',
@@ -3393,10 +3405,7 @@ export interface StockPrepPullBanner {
 }
 
 /**
- * U2 契约 (P0 补项 5)'s priority chain, shared (hardening wave, 2026-09-08) between 今天要处理 and
- * 项目查询 — both panels read the identical directory shape and owe the reader the identical sentence
- * for the identical reason. Before this the three-way `if` chain below was pasted into both `.vue`
- * files' own `pullBanner` computed; one function now, called from both.
+ * U2 契约 (P0 补项 5)'s priority chain, used by 项目列表.
  *
  * At most ONE of three sentences, mutually exclusive, in this priority order:
  *   1. `pullTargetReady === false` — the operator's own pull-target store could not be read at all.
@@ -4568,12 +4577,12 @@ export function stockPrepSyncVerdictPlain(verdict: string): StockPrepPlainEntry 
 }
 
 // ---------------------------------------------------------------------------
-// 大 BOM 后台通道 — the seven phases of largeBomPull.ts's run
+// 大 BOM 后台通道 — the phases of largeBomPull.ts's run
 // ---------------------------------------------------------------------------
 
 /**
  * `PLAN_LARGE_BOM_BOUNDED` above says the ONE sentence that fires the moment the SKIP lands; these
- * six cover every NON-FAILURE phase of the background channel after that, one entry per
+ * cover every NON-FAILURE phase of the background channel after that, one entry per
  * non-`failed` `StockPreparationLargeBomPullPhase`. There is deliberately NO `failed` entry here: a
  * failure renders through `stockPrepErrorPlain` below instead — the SAME lookup every other failure
  * on this workbench uses (`FORBIDDEN`, a confirm-request failure, …) — rather than a second, bespoke
@@ -4598,6 +4607,12 @@ export const STOCK_PREP_LARGE_BOM_PHASE_PLAIN: Record<string, StockPrepPlainEntr
     en: 'Some rows need a person to confirm',
     zhNext: '这条 BOM 太大,现在还不能在这个面板里帮您确认这些行;请联系我们安排处理。到目前为止什么都没有写入。',
     enNext: 'This BOM is too large for this panel to walk you through those rows yet — ask us to arrange it. Nothing has been written so far.',
+  }),
+  awaiting_answer: Object.freeze({
+    zh: '已经核对好了,正在等您确认',
+    en: 'The check is done — waiting for your answer',
+    zhNext: '请在上面的确认框里选「确认写入」或「先不写」;您确认之前不会写入备料数据。',
+    enNext: 'Choose “Write it” or “Not now” in the box above. No preparation rows are written until you confirm.',
   }),
   applying: Object.freeze({
     zh: '正在把展开出来的数据写进多维表…',
@@ -5249,8 +5264,7 @@ export function stockPrepKeptDuplicatesPromptText(
 /**
  * Every sentence the S3 surfaces say: the three project-level fields on 项目备料页's sheet-state line
  * (labels, 保存, 已保存, the archived read-only line, the per-field 422 lines), the home page's
- * 刷新项目总览 / 打开项目总览 and its 「已归档（N）」 section, and 项目查询's 含已归档 toggle and
- * 已归档 tag. Front-end ids only (nothing server-side emits them).
+ * 刷新项目总览 / 打开项目总览 and its 「已归档（N）」 section with the 已归档 tag. Front-end ids only (nothing server-side emits them).
  *
  * TWO RULES. (1) The 422 lines name the FIELD and its rule — never the value the operator typed.
  * (2) S4's fix round 1 holds here too: archiving freezes these three columns (the route answers 409),
@@ -5320,7 +5334,6 @@ export const STOCK_PREP_PROJECT_OVERVIEW_PLAIN: Record<string, StockPrepPlainEnt
   }),
   archived_tag: Object.freeze({ zh: '已归档', en: 'Archived' }),
   home_archived_section: Object.freeze({ zh: '已归档', en: 'Archived' }),
-  query_include_archived: Object.freeze({ zh: '含已归档', en: 'Include archived' }),
 })
 
 export function stockPrepProjectOverviewPlain(id: string): StockPrepPlainEntry | null {

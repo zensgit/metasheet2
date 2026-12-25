@@ -103,6 +103,9 @@
       :can-refresh-overview="canRefreshOverview"
       :can-ensure-overview="canEnsureOverview"
       :target-api="projectTargetApi"
+      :list-query="listQuery"
+      @list-query-change="(query: StockPrepListQuery) => emit('list-query-change', query)"
+      @navigate-stage="(viewKey: string, no: string) => emit('navigate-stage', viewKey, no)"
       @open-project="onHomeOpenProject"
       @open-project-settings="onHomeOpenProjectSettings"
       @open-project-in-queue="onHomeOpenProjectInQueue"
@@ -1059,6 +1062,7 @@ import {
   recordStockPrepProjectVisit,
   type StockPrepRecentProjectEntry,
 } from '../../../services/integration/stockPreparation/operatorHomeMemory'
+import type { StockPrepListQuery } from '../../../services/integration/stockPreparation/projectQuery'
 
 const props = withDefaults(
   defineProps<{
@@ -1067,6 +1071,8 @@ const props = withDefaults(
     projectNo?: string
     /** One explicit request from the queue for this project's batch picker. */
     openBatchHistory?: boolean
+    /** The list's filters from the shell's URL — handed to the list, which starts from them. */
+    listQuery?: StockPrepListQuery | null
     /** Test seam ONLY — forwarded to the composed sync panel so specs never hit a real endpoint. */
     syncApi?: StockPreparationProjectSyncApi | null
     /** Test seam ONLY — forwarded to the large-BOM sub-panel. */
@@ -1079,7 +1085,7 @@ const props = withDefaults(
      */
     projectTargetApi?: StockPreparationProjectTargetApi | null
   }>(),
-  { scope: () => ({}), projectNo: '', syncApi: null, largeBomApi: null, largeBomPollWait: null, projectTargetApi: null },
+  { scope: () => ({}), projectNo: '', listQuery: null, syncApi: null, largeBomApi: null, largeBomPollWait: null, projectTargetApi: null },
 )
 
 const emit = defineEmits<{
@@ -1093,6 +1099,8 @@ const emit = defineEmits<{
   /** Mirrors the opened project into the shell's `?projectNo=` query. */
   (e: 'select-project-no', projectNo: string): void
   (e: 'batch-history-opened'): void
+  /** The list's filters changed. The shell mirrors them into the URL. */
+  (e: 'list-query-change', query: StockPrepListQuery): void
   (e: 'project-deleted'): void
   /**
    * 备料分批拉取第一期 step 4 PR-7: the open project's refresh stanza (values-free tokens / counts / booleans — the

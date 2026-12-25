@@ -90,7 +90,6 @@ import {
 } from '../src/services/integration/stockPreparation/operatorHomeMemory'
 import { buildOperatorHomeCards } from '../src/services/integration/stockPreparation/operatorHomeCards'
 import type { StockPreparationOperatorDirectory, StockPreparationOperatorProject } from '../src/services/integration/stockPreparation/confirmationQueue'
-import { buildStockPrepProjectQueryRows, filterStockPrepProjectQueryRows } from '../src/services/integration/stockPreparation/projectQuery'
 
 const nodeRequire = createRequire(import.meta.url)
 const PLUGIN_LIB = '../../../plugins/plugin-integration-core/lib/'
@@ -1027,7 +1026,7 @@ describe('OH — 今天要处理 keeps 刷新未完成', () => {
     }
   })
 
-  it('OH-DIR-QUERY (8c): 项目查询 inherits it — the 「可以导出」 chip never lists a row the server says is blocked', () => {
+  it('OH-DIR-QUERY (8c): 项目列表 and old 项目查询 links — 「可以导出」 never covers a row the server says is blocked', () => {
     const directory = {
       tenantId: 'tenant-syn', directoryReady: true, ledgerReady: true,
       projects: [
@@ -1035,8 +1034,7 @@ describe('OH — 今天要处理 keeps 刷新未完成', () => {
         registryRow({ projectNo: 'SYN-Q-REVIEW', refreshBlocked: 'change_pending_review', openRefreshHoldCount: 0, pendingReviewCount: 1 }),
       ],
     } as unknown as StockPreparationOperatorDirectory
-    const rows = buildStockPrepProjectQueryRows(directory, [])
-    const ready = filterStockPrepProjectQueryRows(rows, { status: 'ready', source: 'all', search: '' } as never).map((row) => row.projectNo)
+    const ready = buildOperatorHomeCards(directory.projects, []).filter((card) => card.posture.key === 'ready').map((card) => card.projectNo)
     expect(ready).toEqual(['SYN-Q-READY'])
   })
 })

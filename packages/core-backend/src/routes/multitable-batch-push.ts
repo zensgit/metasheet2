@@ -8,7 +8,7 @@ import { loadDeniedRecordIds, loadRuleDeniedTrashRecordIds, resolveSheetCapabili
 import { deriveRecordPermissions, deriveViewPermissions, isFieldWriteForbidden } from '../multitable/permission-derivation'
 import { loadReadableRecordFieldIdsForAccess, buildRecordPatchContext, createManualRecordWriter } from './univer-meta'
 import { batchPostSummaries, currentPostWriteVersion, postSource, postSourceActive } from '../multitable/batch-posts'
-import { isBatchOrgMember } from '../multitable/batch-rows'
+import { isBatchOrgMember, readsAsPostHandler } from '../multitable/batch-rows'
 import { BATCH_RESULT_TYPES, postFor, allBatchResultFields, completedBatchResults, effectiveBatchResultFields, personalBatchResults, type BatchHandlerResults, type BatchResultField } from '../multitable/batch-results'
 import { batchResultChanges, prepareBatchResultReceipt, resultSaveSchema } from '../multitable/batch-result-receipts'
 import { ensureRecordNotLocked, type LockGuardRow } from '../multitable/record-lock'
@@ -848,6 +848,8 @@ export function createMultitableBatchPushRoutes(): Router {
         const scope = viewPost ? postSource(viewPost, posts, readable, source.rows) : source
         // A post handler fills the batch from their own page, so they get no link to the whole table.
         const view = viewPost ? null : await sourceView(query, group.sheet_id, source.access)
+        // Also at a later ordinary step: the link would be refused. The hidden columns still apply to this page.
+        const linkedView = view && !(await readsAsPostHandler(query, req.params.instanceId, access.userId!, group.actor_id, posts)) ? view : null
         const shown = (ids: string[]) => ids.filter(id => scope.fields.some(field => field.id === id))
         const hiddenFieldIds = shown(view?.hiddenFieldIds ?? [])
         const grouping = (await query('SELECT group_field_ids AS ids FROM multitable_batch_pushes WHERE id=$1', [group.push_id])).rows[0] as { ids: string[] } | undefined
@@ -856,7 +858,7 @@ export function createMultitableBatchPushRoutes(): Router {
         const approvalStep = (await query(`SELECT 1 FROM approval_instances i JOIN approval_published_definitions d ON d.id=i.published_definition_id
           WHERE i.id=$1 AND i.status='pending'
             AND d.runtime_graph->'nodes' @> jsonb_build_array(jsonb_build_object('key',i.current_node_key,'type','approval'))`, [req.params.instanceId])).rows.length > 0
-        return { groupId: group.id, sheetId: group.sheet_id, ...(view ? { viewId: view.id } : {}),
+        return { groupId: group.id, sheetId: group.sheet_id, ...(linkedView ? { viewId: linkedView.id } : {}),
           ...(hiddenFieldIds.length ? { hiddenFieldIds } : {}), ...(groupFieldIds.length ? { groupFieldIds } : {}),
           ...(approvalStep ? { approvalStep } : {}),
           fields: scope.fields, rows: scope.rows, handling,

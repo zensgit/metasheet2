@@ -1,480 +1,405 @@
 <template>
   <section class="stock-prep-gs" data-testid="stock-prep-getting-started">
-    <h3 class="stock-prep-gs__title">
-      {{ bi('开始使用', 'Getting started') }}
-      <!-- 进度 N/7 (wireframe B, one row longer since ① became ①a + ①b). `done` only —
-           未检查/看不到/需要别人做 are not progress. -->
-      <span class="stock-prep-gs__progress" data-testid="stock-prep-getting-started-progress">
-        {{ bi('进度', 'Progress') }} {{ progress.done }}/{{ progress.total }}
-      </span>
-    </h3>
-    <p class="stock-prep-gs__intro" data-testid="stock-prep-getting-started-intro">
-      {{ bi(
-        '第一次接入,按顺序走完这七步(第①步是两件事,分成 ①a、①b),一线就能开始用了。整个过程不会碰您 ERP/K3 里的数据。任何一步都能点开看 —— 这是一张地图,不是一道闸机。',
-        'First time setting up: work through these seven steps in order (the first one is two separate acts, so it is split into 1a and 1b) and the floor can start using it. None of this touches your ERP/K3 data. Any step can be opened at any time — this is a map, not a gate.',
-      ) }}
-    </p>
+    <header class="stock-prep-gs__header">
+      <div class="stock-prep-gs__heading">
+        <h2 class="stock-prep-gs__title" data-testid="stock-prep-getting-started-title">{{ bi('开始使用', 'Getting started') }}</h2>
+        <!-- `done` only: 未检查 / 看不到 / 需要别人做 are not progress. -->
+        <p class="stock-prep-gs__progress" data-testid="stock-prep-getting-started-progress">
+          <span>{{ bi('进度', 'Progress') }} {{ progress.done }}/{{ progress.total }}</span>
+          <span class="stock-prep-gs__bar" aria-hidden="true"><i :style="{ width: `${(progress.done / progress.total) * 100}%` }" /></span>
+        </p>
+      </div>
+      <p class="stock-prep-gs__intro" data-testid="stock-prep-getting-started-intro">
+        {{ bi(
+          '做完下面三件事，一线就能开始用。全程不会改动您 ERP/K3 里的数据。详细说明在右上角「帮助」。',
+          'Finish the three parts below and the floor can start using it. Nothing here changes your ERP/K3 data. Details are under “Help” at the top right.',
+        ) }}
+      </p>
+      <p v-if="nextStep" class="stock-prep-gs__next" data-testid="stock-prep-getting-started-next" :data-step="nextStep">
+        <span>{{ bi('下一步', 'Next') }}</span>
+        <button type="button" class="stock-prep-gs__next-link" data-testid="stock-prep-getting-started-next-go" @click="goToStep(nextStep)">
+          {{ bi(stepLabel(nextStep).zh, stepLabel(nextStep).en) }}
+          <span aria-hidden="true">↓</span>
+        </button>
+      </p>
+    </header>
 
-    <!-- THE SEVEN-STEP MAP. Every badge is DERIVED (gettingStarted.ts) from data this page already has
-         via props — nothing here fetches. It renders on the FIRST tick, before any button anywhere on
-         this page has been pressed: `steps` computes off whatever the parent already holds (all null
-         on first mount, which the derivation reads as 「未检查」 / 「? 看不到」 / 「需要别人做」,
-         never as a blank and never as 「没完成」). -->
-    <ol class="stock-prep-gs__map" data-testid="stock-prep-getting-started-map" role="list">
-      <li
-        v-for="key in stepOrder"
-        :key="key"
-        class="stock-prep-gs__step"
-        data-testid="stock-prep-getting-started-step"
-        :data-step="key"
-        :data-badge="steps[key]"
-      >
-        <span class="stock-prep-gs__glyph" :class="`stock-prep-gs__glyph--${badgeOf(key).tone}`">{{ badgeOf(key).glyph }}</span>
-        <span class="stock-prep-gs__step-label">{{ bi(stepLabel(key).zh, stepLabel(key).en) }}</span>
-        <span
-          class="stock-prep-gs__badge"
-          :class="`stock-prep-gs__badge--${badgeOf(key).tone}`"
-          data-testid="stock-prep-getting-started-step-badge"
-        >{{ bi(badgeOf(key).zh, badgeOf(key).en) }}</span>
-        <!-- WHY the badge reads what it reads, from the same envelope the badge came from. Absent
-             when no evidence exists — a row says less rather than inventing a reason. -->
-        <small
-          v-if="evidenceOf(key)"
-          class="stock-prep-gs__evidence"
-          data-testid="stock-prep-getting-started-step-evidence"
-        >{{ bi(evidenceOf(key)!.zh, evidenceOf(key)!.en) }}</small>
-      </li>
-    </ol>
-
-    <!-- ①a / ①b — BOTH off-page by construction; the one thing this page can do is link out.
-         WHY TWO ROWS AND NOT ONE. 整合切片 (2026-09-09) folded 外接数据源 into 数据工厂's
-         连接管理 section, and that section now holds TWO controls doing two different things:
-         the panel at its top registers a physical connection + credentials (writes `data_sources`),
-         and the editor below it creates a connection draft that REFERENCES one by `connectionId`.
-         They are done at different times, by possibly different people, and — the reason the map
-         had to split — they are answered by two DIFFERENT reads: ①a by the data-source registry
-         (`dataSourceRegistry.ts`), ①b by the source-binding envelope. One row could only ever badge
-         one of them, and it badged ①b while its sentence described ①a.
-
-         THE LINKS ARE GATED, THE SENTENCES ARE NOT. Both destinations are the same 数据工厂 page,
-         whose route declares `permissions: ['integration:write']`. A `stock-prep:admin` holder —
-         the audience 交付指南 lists for 「开始使用」 — holds no `integration:write` and would be
-         bounced to the home path by the router guard: a link that redirects is not an entry point,
-         it is the R-11 「看得见点不动」 failure. Denied readers get the same fact in words
-         instead — which permission, and who to ask — in the same shape step ②'s `denied` control
-         already uses. A plain <a>, not <router-link>: this component is mounted bare in its own
-         spec (no router, no router-link stub), where a <router-link> would silently resolve to
-         nothing and take the link — and the step it explains — off the page. -->
-    <!-- F06 (2026-09-10 对抗复核): a `bridge:legacy-sql-readonly` deployment can NEVER be offered a
-         `data-source:sql-readonly` system — the server narrows `eligibleSources` to the action's own
-         frozen kind — so ①a and ①b are not 「还没做」 for it, they are NOT ITS STEPS. Before this,
-         such a deployment was told to go register a data source the action cannot use, and ①b's
-         evidence called its working configuration 「都是旧式桥接」 as though that were a shortfall.
-         One sentence replaces both instructions; the two MAP ROWS stay (G5 — the map is not a gate,
-         and a step that does not apply still has to be visible with its reason). -->
-    <p
-      v-if="isLegacyBridgeDeployment"
-      class="stock-prep-gs__hint"
-      data-testid="stock-prep-getting-started-step-source-legacy-bridge"
-    >
-      {{ bi(
-        '本部署走的是旧式桥接(bridge:legacy-sql-readonly),连接信息就在桥接自身上 —— 在数据工厂里连接系统对本部署不适用。',
-        'This deployment runs on the legacy bridge (bridge:legacy-sql-readonly), which carries its own connection details — connecting a system in Data Factory does not apply here.',
-      ) }}
-    </p>
-    <p v-if="!isLegacyBridgeDeployment && steps['source-register'] !== 'done'" class="stock-prep-gs__hint" data-testid="stock-prep-getting-started-step-source-register">
-      {{ bi(
-        '①a 先在数据工厂连接客户的数据库。',
-        '(1a) First connect the customer database in Data Factory.',
-      ) }}
-      <a
-        v-if="props.canOpenDataFactory"
-        href="/integrations/workbench?connect=sql"
-        data-testid="stock-prep-getting-started-link-data-sources"
-      >{{ bi('去数据工厂 · 连接系统', 'Open Data Factory · Connect a system') }}</a>
-      <span v-else data-testid="stock-prep-getting-started-link-data-sources-denied">{{ bi(
-        '连接系统需要数据工厂权限(integration:write),请联系实施。',
-        'Connecting a system needs Data Factory permission (integration:write) — ask the implementer.',
-      ) }}</span>
-    </p>
-    <p v-if="!isLegacyBridgeDeployment && steps['source-connect'] !== 'done'" class="stock-prep-gs__hint" data-testid="stock-prep-getting-started-step-source-connect">
-      {{ bi(
-        '①b 系统连上之后,备料就可以使用这条连接。',
-        '(1b) After the system is connected, stock-prep can use that connection.',
-      ) }}
-      <a
-        v-if="props.canOpenDataFactory"
-        href="/integrations/workbench?connect=sql"
-        data-testid="stock-prep-getting-started-link-connection-draft"
-      >{{ bi('去数据工厂查看已连接的系统', 'Open Data Factory to see the connected system') }}</a>
-      <span v-else data-testid="stock-prep-getting-started-link-connection-draft-denied">{{ bi(
-        '同样需要数据工厂权限(integration:write),请联系实施。',
-        'This also needs Data Factory permission (integration:write) — ask the implementer.',
-      ) }}</span>
-    </p>
-
-    <!-- ② 证明它只能读 — 线框 B says 「在哪做 = 本页」, and P1-1 is what made that need saying: when
-         the wizard has a rail item of its own, the 源就绪预检 card that carries this action stays
-         behind on 数据来源与体检. Without an entry point here, ② would read 「未检查」 forever on the
-         one page the ruling lands a new deployment's admin on, with nothing on screen to check it
-         with. Absent (`'none'`) whenever that card IS on screen — one action, one control. -->
-    <p
-      v-if="props.sourceCheckControl === 'run'"
-      class="stock-prep-gs__hint"
-      data-testid="stock-prep-getting-started-step-source-verify"
-    >
-      {{ bi(
-        '②「证明它只能读」要真跑一次才有答案 —— 只读一小页,不动对方任何东西。',
-        'Step ② only has an answer once it has actually been run — it reads one small page and changes nothing on their side.',
-      ) }}
-      <button
-        type="button"
-        class="stock-prep-gs__button"
-        data-testid="stock-prep-getting-started-run-source-preflight"
-        :disabled="props.busy"
-        @click="emit('run-source-preflight')"
-      >{{ bi('检查这个源', 'Check this source') }}</button>
-    </p>
-    <p
-      v-else-if="props.sourceCheckControl === 'denied'"
-      class="stock-prep-gs__hint"
-      data-testid="stock-prep-getting-started-step-source-verify-denied"
-    >
-      {{ bi(
-        '②「证明它只能读」要读对方的库,所以只有对接权限的人能跑。您看得到结果,点不了这一步。',
-        'Step ② reads the customer’s database, so only an integration role may run it. You can read the result; you cannot run it yourself.',
-      ) }}
-    </p>
-
-    <!-- ④ 建表 + 装列 — the one step this page actually DRIVES. Blockers split by fix.kind (I-8/I-9):
-         an `http` blocker's next-step sentence points at THE card's own 「开始安装」 and carries the
-         "重复点是安全的" reassurance; an `env` blocker gets no fix path at all — only a copy-for-ops
-         line, because no input on this page can supply deployment-machine data (G6 restated for
-         buttons: a control the page cannot back is absent, not disabled).
-
-         ONE PRIMARY PER SCREEN (G1). Wireframe B puts a single ★[开始安装] at the FOOT of this card
-         and gives the http rows a sentence, not a button of their own. An earlier cut put a fix
-         button on every http row as well, which meant one action rendered up to three times on one
-         screen — the exact "两卡长得像" confusion I-11 exists to prevent, reproduced within a card. -->
-    <section class="stock-prep-gs__card" data-testid="stock-prep-getting-started-step-install">
-      <h4 class="stock-prep-gs__h4">{{ bi('④ 建表 + 装列', '④ Create tables and install columns') }}</h4>
-
-      <template v-if="props.preflight && !props.preflight.ready">
-        <ul class="stock-prep-gs__list">
+    <!-- THE MAP. Seven rows in three groups. Every badge is derived (gettingStarted.ts) from what this
+         page already holds. A row folds only its instructions: denials, missing items and anything this
+         page cannot see sit outside the fold. No row is ever locked by another row's state. -->
+    <div class="stock-prep-gs__map" data-testid="stock-prep-getting-started-map">
+      <section v-for="group in groups" :key="group.zh" class="stock-prep-gs__group" data-testid="stock-prep-getting-started-group">
+        <h3 class="stock-prep-gs__group-title">{{ bi(group.zh, group.en) }}</h3>
+        <ol class="stock-prep-gs__rows" role="list">
           <li
-            v-for="blocker in preflightBlockers"
-            :key="blocker.code"
-            class="stock-prep-gs__blocker"
-            data-testid="stock-prep-getting-started-blocker"
-            :data-fix-kind="blockerKind(blocker)"
+            v-for="key in group.steps"
+            :key="key"
+            :ref="(el) => setRowElement(key, el as HTMLElement | null)"
+            class="stock-prep-gs__step"
+            data-testid="stock-prep-getting-started-step"
+            :data-step="key"
+            :data-badge="steps[key]"
+            tabindex="-1"
           >
-            <strong v-if="blockerPlain(blocker.code)">{{ bi(blockerPlain(blocker.code)!.zh, blockerPlain(blocker.code)!.en) }}</strong>
-            <strong v-else>{{ blocker.what }}</strong>
-            <small v-if="blockerPlain(blocker.code)" class="stock-prep-gs__hint">
-              {{ bi(blockerPlain(blocker.code)!.zhNext || '', blockerPlain(blocker.code)!.enNext || '') }}
-            </small>
-            <code class="stock-prep-gs__token">{{ blocker.code }}</code>
+            <div :data-testid="STEP_TESTID[key]">
+              <div v-bind="key === 'grant-access' ? { 'data-testid': 'stock-prep-getting-started-access-state', 'data-state': accessStateKey } : {}">
+                <component
+                  :is="foldable(key) ? 'details' : 'div'"
+                  class="stock-prep-gs__fold"
+                  v-bind="foldable(key) ? { open: rowOpen(key), 'data-testid': 'stock-prep-getting-started-fold' } : {}"
+                >
+                  <component
+                    :is="foldable(key) ? 'summary' : 'div'"
+                    class="stock-prep-gs__head"
+                    @click.prevent="toggleRow(key)"
+                  >
+                    <span class="stock-prep-gs__glyph" :class="`stock-prep-gs__glyph--${badgeOf(key).tone}`" aria-hidden="true">{{ badgeOf(key).glyph }}</span>
+                    <span class="stock-prep-gs__head-text">
+                      <span class="stock-prep-gs__step-label">{{ bi(stepLabel(key).zh, stepLabel(key).en) }}</span>
+                      <!-- ⑤ says its whole reading here; the others quote the envelope the badge came from. -->
+                      <span
+                        v-if="key === 'grant-access'"
+                        class="stock-prep-gs__evidence"
+                        data-testid="stock-prep-getting-started-access-headline"
+                      >{{ bi(accessVerdict.zh, accessVerdict.en) }}</span>
+                      <span
+                        v-else-if="evidenceOf(key)"
+                        class="stock-prep-gs__evidence"
+                        data-testid="stock-prep-getting-started-step-evidence"
+                      >{{ bi(evidenceOf(key)!.zh, evidenceOf(key)!.en) }}</span>
+                    </span>
+                    <span
+                      class="stock-prep-gs__badge"
+                      :class="`stock-prep-gs__badge--${badgeOf(key).tone}`"
+                      data-testid="stock-prep-getting-started-step-badge"
+                    >{{ bi(badgeOf(key).zh, badgeOf(key).en) }}</span>
+                  </component>
 
-            <!-- http: the idempotency reassurance, next to the card's own 「开始安装」 further down
-                 (I-7/I-8). Suppressed for a caller who cannot see that button: a reassurance about
-                 pressing a control the reader does not have is worse than silence. -->
-            <span v-if="blockerKind(blocker) === 'http'" class="stock-prep-gs__blocker-action">
-              <small
-                v-if="props.canRunInstall"
-                class="stock-prep-gs__hint"
-                data-testid="stock-prep-getting-started-blocker-safe-note"
-              >{{ bi('用下面的「开始安装」补齐;重复点是安全的。', 'Use “Start install” below to supply it — pressing it again is safe.') }}</small>
-            </span>
+                  <div class="stock-prep-gs__body" @click="pinRow(key)" @focusin="pinRow(key)">
+                    <!-- ①a / ①b are done in 数据工厂. Its route needs integration:write, so a reader without
+                         it gets the sentence below the fold instead of a link that would bounce them. -->
+                    <template v-if="key === 'source-register'">
+                      <p v-if="isLegacyBridgeDeployment" data-testid="stock-prep-getting-started-step-source-legacy-bridge">
+                        {{ bi(
+                          '本部署走的是旧式桥接(bridge:legacy-sql-readonly),连接信息就在桥接自身上 —— 在数据工厂里连接系统对本部署不适用。',
+                          'This deployment runs on the legacy bridge (bridge:legacy-sql-readonly), which carries its own connection details — connecting a system in Data Factory does not apply here.',
+                        ) }}
+                      </p>
+                      <div v-else class="stock-prep-gs__line" data-testid="stock-prep-getting-started-step-source-register">
+                        <p>{{ bi('先在数据工厂连接客户的数据库，只需做一次。', 'First connect the customer database in Data Factory. It only has to be done once.') }}</p>
+                        <a
+                          v-if="props.canOpenDataFactory"
+                          class="stock-prep-gs__button"
+                          href="/integrations/workbench?connect=sql"
+                          data-testid="stock-prep-getting-started-link-data-sources"
+                        >{{ bi('去数据工厂 · 连接系统', 'Open Data Factory · Connect a system') }}</a>
+                      </div>
+                    </template>
 
-            <!-- env: NO "立即修复" button — this page has no field for deployment-machine data and
-                 must never grow one (STOCK_PREP_BLOCKER_PLAIN's own discipline). Copy only. -->
-            <span v-else class="stock-prep-gs__blocker-action">
-              <button
-                type="button"
-                class="stock-prep-gs__button"
-                data-testid="stock-prep-getting-started-blocker-copy"
-                @click="copyBlockerForOps(blocker)"
-              >{{ blockerCopyLabel === 'copy' ? bi('复制这条给运维', 'Copy this for ops') : bi('已复制', 'Copied') }}</button>
-            </span>
+                    <template v-else-if="key === 'source-connect'">
+                      <p v-if="isLegacyBridgeDeployment">{{ bi('本部署不需要这一步。', 'This deployment does not need this step.') }}</p>
+                      <div v-else class="stock-prep-gs__line" data-testid="stock-prep-getting-started-step-source-connect">
+                        <p>{{ bi('系统连上之后，备料就可以使用这条连接。', 'After the system is connected, stock-prep can use that connection.') }}</p>
+                        <a
+                          v-if="props.canOpenDataFactory"
+                          class="stock-prep-gs__button"
+                          href="/integrations/workbench?connect=sql"
+                          data-testid="stock-prep-getting-started-link-connection-draft"
+                        >{{ bi('去数据工厂查看已连接的系统', 'Open Data Factory to see the connected system') }}</a>
+                      </div>
+                    </template>
+
+                    <template v-else-if="key === 'source-verify'">
+                      <div class="stock-prep-gs__line" data-testid="stock-prep-getting-started-step-source-verify">
+                        <p>{{ bi('真读一小页来证明：只读，不改对方任何数据。', 'It reads one small page to prove it: read-only, nothing on their side changes.') }}</p>
+                        <button
+                          v-if="props.sourceCheckControl === 'run'"
+                          type="button"
+                          class="stock-prep-gs__button"
+                          data-testid="stock-prep-getting-started-run-source-preflight"
+                          :disabled="props.busy"
+                          @click="emit('run-source-preflight')"
+                        >{{ bi('检查这个源', 'Check this source') }}</button>
+                      </div>
+                    </template>
+
+                    <!-- ③ is the source panel itself, handed in by the page that owns it. -->
+                    <slot v-else-if="key === 'source-bind'" name="source" />
+
+                    <template v-else-if="key === 'install-tables'">
+                      <p v-if="props.installing" data-testid="stock-prep-getting-started-installing">
+                        {{ bi('正在安装：正在建表、装列，请稍等。', 'Installing: creating the tables and columns, please wait.') }}
+                      </p>
+                      <ul v-else-if="props.preflight && !props.preflight.ready" class="stock-prep-gs__blockers">
+                        <li
+                          v-for="blocker in preflightBlockers"
+                          :key="blocker.code"
+                          class="stock-prep-gs__blocker"
+                          data-testid="stock-prep-getting-started-blocker"
+                          :data-fix-kind="blockerKind(blocker)"
+                        >
+                          <strong v-if="blockerPlain(blocker.code)">{{ bi(blockerPlain(blocker.code)!.zh, blockerPlain(blocker.code)!.en) }}</strong>
+                          <strong v-else>{{ blocker.what }}</strong>
+                          <span v-if="blockerPlain(blocker.code)">{{ bi(blockerPlain(blocker.code)!.zhNext || '', blockerPlain(blocker.code)!.enNext || '') }}</span>
+                          <code class="stock-prep-gs__token">{{ blocker.code }}</code>
+                          <!-- http: this page's own button supplies it. env: only the deployment machine can,
+                               so the row offers a copy and never a repair button. -->
+                          <template v-if="blockerKind(blocker) === 'http'">
+                            <span v-if="props.canRunInstall" data-testid="stock-prep-getting-started-blocker-safe-note">
+                              {{ bi('用下面的「开始安装」补齐;重复点是安全的。', 'Use “Start install” below to supply it — pressing it again is safe.') }}
+                            </span>
+                          </template>
+                          <button
+                            v-else
+                            type="button"
+                            class="stock-prep-gs__button stock-prep-gs__button--small"
+                            data-testid="stock-prep-getting-started-blocker-copy"
+                            @click="copyBlockerForOps(blocker)"
+                          >{{ blockerCopyLabel === 'copy' ? bi('复制这条给运维', 'Copy this for ops') : bi('已复制', 'Copied') }}</button>
+                        </li>
+                      </ul>
+                      <p v-else-if="props.preflight && props.preflight.ready" data-testid="stock-prep-getting-started-install-ready">
+                        {{ bi('都齐了,可以安装。', 'Everything is in place — ready to install.') }}
+                      </p>
+                      <p v-else data-testid="stock-prep-getting-started-install-not-started">
+                        {{ props.preflightChecking
+                          ? bi('正在检查这套部署还缺什么…', 'Checking what this deployment is missing…')
+                          : props.preflightErrorStatus === null
+                            ? bi('还没检查过,点「只检查,先不装」就能看到现在缺什么。', 'Not checked yet — press “Check only, do not install” to see what is missing.')
+                            : bi('这次没读到检查结果,可以点「重新检查」再试。', 'The check could not be read this time — press “Check again” to retry.') }}
+                      </p>
+                      <div v-if="props.installFailure" class="stock-prep-gs__alert" data-testid="stock-prep-getting-started-install-failure" role="alert">
+                        <strong>{{ props.installFailure.verdict }}</strong>
+                        <span v-if="props.installFailure.reason">{{ props.installFailure.reason }}</span>
+                        <span>{{ bi('每一步的结果和修复行在「数据来源与体检」的「安装 / 重装」里。', 'Each step’s result and fix lines are on “Sources & Health Check”, under “Install or reinstall”.') }}</span>
+                        <button
+                          type="button"
+                          class="stock-prep-gs__button stock-prep-gs__button--small"
+                          data-testid="stock-prep-getting-started-install-failure-go"
+                          @click="emit('navigate-stage', 'install')"
+                        >{{ bi('去看每一步的结果', 'See each step') }}</button>
+                      </div>
+
+                      <p v-if="!props.canRunInstall" data-testid="stock-prep-getting-started-install-held">
+                        {{ bi('这一步不归您做：建表要平台管理员来做。您可以把要做的事复制给他。', 'This is not your step: creating tables is a platform administrator’s job. You can copy the to-do for them.') }}
+                      </p>
+                      <!-- Neither control is ever gated on WHAT the check found, only on `busy`. -->
+                      <div class="stock-prep-gs__actions">
+                        <button
+                          v-if="props.canRunInstall"
+                          type="button"
+                          class="stock-prep-gs__button"
+                          :class="{ 'stock-prep-gs__button--primary': !showCompletion }"
+                          data-testid="stock-prep-getting-started-run-install"
+                          :disabled="props.busy"
+                          @click="emit('run-install')"
+                        >{{ bi('开始安装', 'Start install') }}</button>
+                        <button
+                          v-else
+                          type="button"
+                          class="stock-prep-gs__button"
+                          :class="{ 'stock-prep-gs__button--primary': !showCompletion }"
+                          data-testid="stock-prep-getting-started-copy-todo-install"
+                          @click="copyInstallTodo"
+                        >{{ installTodoCopyLabel === 'copy' ? bi('复制一份待办给平台管理员', 'Copy a to-do for a platform administrator') : bi('已复制', 'Copied') }}</button>
+                        <button
+                          type="button"
+                          class="stock-prep-gs__button"
+                          data-testid="stock-prep-getting-started-check-preflight"
+                          :disabled="props.busy"
+                          @click="emit('run-preflight-check')"
+                        >{{ props.preflight || props.preflightErrorStatus !== null
+                          ? bi('重新检查', 'Check again')
+                          : bi('只检查,先不装', 'Check only, do not install') }}</button>
+                        <span v-if="props.canRunInstall" class="stock-prep-gs__hint">
+                          {{ bi('已经建好的不会重复建，重复点是安全的。', 'What already exists is not created twice — running it again is safe.') }}
+                        </span>
+                      </div>
+
+                      <!-- The plan's text is what installRun.ts carries; nothing here re-authors it. -->
+                      <div class="stock-prep-gs__plan" data-testid="stock-prep-getting-started-plan">
+                        <p data-testid="stock-prep-getting-started-plan-summary">
+                          {{ bi(
+                            `安装一共九步：其中 ${drivenCount} 步会自动完成；剩下 ${heldCount} 步要人来做，会记成「跳过」。跳过不等于失败。`,
+                            `The install has nine steps: ${drivenCount} run by themselves; the other ${heldCount} need a person and are recorded as SKIP. A skip is not a failure.`,
+                          ) }}
+                        </p>
+                        <details class="stock-prep-gs__more">
+                          <summary>{{ bi('要人来做的是哪几步', 'Which steps need a person') }}</summary>
+                          <ul>
+                            <li
+                              v-for="row in heldPlanRows"
+                              :key="row.id"
+                              data-testid="stock-prep-getting-started-plan-held-step"
+                              :data-step="row.id"
+                            >
+                              <strong>{{ bi(row.zh, row.en) }}</strong>
+                              <span data-testid="stock-prep-getting-started-plan-held">{{ bi(row.heldZh || '', row.heldEn || '') }}</span>
+                            </li>
+                          </ul>
+                        </details>
+                      </div>
+                    </template>
+
+                    <template v-else-if="key === 'grant-access'">
+                      <p v-if="accessVerdict.nextZh" data-testid="stock-prep-getting-started-access-next">
+                        {{ bi(accessVerdict.nextZh, accessVerdict.nextEn) }}
+                      </p>
+                      <p>
+                        {{ bi('装好之后，系统不会自动给任何人权限。一线要能干活，stock-prep:read 和 stock-prep:operate 两个都要，少一个就只能看不能做。', 'Once installed, nobody gets any permission automatically. For the floor to do the work, both stock-prep:read and stock-prep:operate are needed — missing either leaves them able to look but not act.') }}
+                      </p>
+                      <div class="stock-prep-gs__actions">
+                        <!-- Plain anchors: both leave the workbench for platform routes. -->
+                        <a class="stock-prep-gs__button" href="/admin/roles" data-testid="stock-prep-getting-started-link-roles">{{ bi('去配角色 ↗', 'Go configure roles ↗') }}</a>
+                        <a class="stock-prep-gs__button" href="/admin/users" data-testid="stock-prep-getting-started-link-users">{{ bi('去把人放进角色 ↗', 'Go add people to the role ↗') }}</a>
+                        <button
+                          type="button"
+                          class="stock-prep-gs__button"
+                          data-testid="stock-prep-getting-started-access-recheck"
+                          :disabled="accessChecking"
+                          @click="checkAccessReadiness"
+                        >{{ accessChecking ? bi('正在看…', 'Checking…') : bi('重新检查', 'Check again') }}</button>
+                        <button
+                          type="button"
+                          class="stock-prep-gs__button"
+                          data-testid="stock-prep-getting-started-copy-todo-access"
+                          @click="copyAccessTodo"
+                        >{{ accessTodoCopyLabel === 'copy' ? bi('复制一份待办给平台管理员', 'Copy a to-do for a platform administrator') : bi('已复制', 'Copied') }}</button>
+                      </div>
+                      <p class="stock-prep-gs__hint" data-testid="stock-prep-getting-started-access-fallback">
+                        {{ bi(
+                          '这两个页面需要平台管理员权限；打不开就复制一份待办交出去。',
+                          'Both pages need platform-administrator rights; if they will not open, copy the to-do and hand it off.',
+                        ) }}
+                      </p>
+                      <!-- Role names and integer counts only: the projection carries no user identity. -->
+                      <details class="stock-prep-gs__more">
+                        <summary>{{ bi('权限说明与角色明细', 'Permissions and roles in detail') }}</summary>
+                        <ul data-testid="stock-prep-getting-started-permission-list">
+                          <li v-for="code in accessCodes" :key="code" data-testid="stock-prep-getting-started-permission-row">
+                            <span v-if="permissionPlain(code)">{{ bi(permissionPlain(code)!.zh, permissionPlain(code)!.en) }}</span>
+                            <span v-else>{{ bi('这条权限的说明本页还没有;请在角色管理里按这个代码查。', 'This page has no wording for this code yet — look it up by the code in Role Management.') }}</span>
+                            <code class="stock-prep-gs__token">{{ code }}</code>
+                          </li>
+                        </ul>
+                        <ul v-if="accessRoles.length > 0">
+                          <li v-for="(role, index) in accessRoles" :key="index" data-testid="stock-prep-getting-started-access-role">
+                            <span>{{ role.name ?? bi('(这个角色没有名字)', '(unnamed role)') }}</span>
+                            <span>{{ bi(`${role.memberCount} 人`, `${role.memberCount} member(s)`) }}</span>
+                          </li>
+                        </ul>
+                        <p v-if="accessRoleOverflow > 0" data-testid="stock-prep-getting-started-access-overflow">
+                          {{ bi(
+                            `还有 ${accessRoleOverflow} 个角色也满足,这里没有全部列出 —— 上面那几个是角色目录返回的前几个,不是「最主要的」。`,
+                            `${accessRoleOverflow} further role(s) also qualify and are not listed — the ones above are simply the first the catalog returned, not the "main" ones.`,
+                          ) }}
+                        </p>
+                        <p v-if="accessDoubleCounted" data-testid="stock-prep-getting-started-access-double-count">
+                          {{ bi(
+                            '人数是各角色成员数相加;同时在两个角色里的人会被数两次。',
+                            'The headcount is the sum of the roles’ member counts; anyone in two of these roles is counted twice.',
+                          ) }}
+                        </p>
+                        <p v-if="accessAdminNote" data-testid="stock-prep-getting-started-access-admin-note">{{ bi(accessAdminNote.zh, accessAdminNote.en) }}</p>
+                        <p v-if="accessPlatformAdminNote" data-testid="stock-prep-getting-started-access-platform-admin-note">{{ bi(accessPlatformAdminNote.zh, accessPlatformAdminNote.en) }}</p>
+                        <!-- The catalog has no tenant predicate, so this never says 「贵司的配置」. -->
+                        <p data-testid="stock-prep-getting-started-access-scope">
+                          {{ bi(
+                            '这里读的是平台的角色目录(整个平台一份,不按租户划分),看的是「有没有这样的角色、里面有几个人」。权限只能通过角色给 —— 直接把权限码勾在某个人身上不生效,那个账号打开备料仍然是没权限。',
+                            'This reads the platform-wide role catalog (one catalog for the whole platform, not per tenant) and answers only “is there such a role, and how many people are in it”. Permissions only take effect through a role — ticking a code directly on a person does not work, and that account still gets refused.',
+                          ) }}
+                        </p>
+                      </details>
+                    </template>
+
+                    <template v-else>
+                      <div class="stock-prep-gs__line">
+                        <p>{{ bi(
+                          '找一个项目，从 PLM 拉一遍，看结果对不对。这只是试算，不是正式验收。',
+                          'Pick a project, pull it from PLM, and see whether the result looks right. This is a trial run, not formal acceptance.',
+                        ) }}</p>
+                        <button
+                          type="button"
+                          class="stock-prep-gs__button"
+                          data-testid="stock-prep-getting-started-go-project-board"
+                          @click="emit('navigate-stage', 'project-board')"
+                        >{{ bi('去项目列表试一遍', 'Go try it on the project list') }}</button>
+                      </div>
+                    </template>
+                  </div>
+                </component>
+
+                <!-- OUTSIDE THE FOLD — readable whether the row is open or not. -->
+                <div v-if="hasNote(key)" class="stock-prep-gs__note" data-testid="stock-prep-getting-started-note">
+                  <p v-if="key === 'source-register'" data-testid="stock-prep-getting-started-link-data-sources-denied">
+                    {{ bi('连接系统需要数据工厂权限(integration:write),请联系实施。', 'Connecting a system needs Data Factory permission (integration:write) — ask the implementer.') }}
+                  </p>
+                  <p v-else-if="key === 'source-connect'" data-testid="stock-prep-getting-started-link-connection-draft-denied">
+                    {{ bi('这一步也要数据工厂权限(integration:write),请联系实施。', 'This step also needs Data Factory permission (integration:write) — ask the implementer.') }}
+                  </p>
+                  <template v-else-if="key === 'source-verify'">
+                    <p v-if="props.sourceCheckControl === 'denied'" data-testid="stock-prep-getting-started-step-source-verify-denied">
+                      {{ bi(
+                        '这一步要读对方的库，只有对接权限的人能跑，您这个账号跑不了。',
+                        'This step reads the customer’s database, so only an integration role may run it. This account cannot.',
+                      ) }}
+                    </p>
+                    <p
+                      v-if="props.sourcePreflightError"
+                      class="stock-prep-gs__alert"
+                      data-testid="stock-prep-getting-started-source-verify-error"
+                      role="alert"
+                    >
+                      <span>{{ props.sourcePreflightError.text }}</span>
+                      <span v-if="props.sourcePreflightError.next">{{ props.sourcePreflightError.next }}</span>
+                      <code class="stock-prep-gs__token">HTTP {{ props.sourcePreflightError.status }}</code>
+                    </p>
+                    <ul v-if="sourceFindings.length > 0" class="stock-prep-gs__blockers">
+                      <li v-for="finding in sourceFindings" :key="finding.code" class="stock-prep-gs__blocker" data-testid="stock-prep-getting-started-source-finding">
+                        <strong>{{ finding.plain ? bi(finding.plain.zh, finding.plain.en) : finding.code }}</strong>
+                        <span v-if="finding.plain?.zhNext">{{ bi(finding.plain.zhNext, finding.plain.enNext ?? '') }}</span>
+                        <code v-if="finding.plain" class="stock-prep-gs__token">{{ finding.code }}</code>
+                      </li>
+                    </ul>
+                  </template>
+                  <!-- The third condition, which no read on this page can answer. -->
+                  <p v-else-if="key === 'grant-access'" data-testid="stock-prep-getting-started-access-admission">
+                    {{ bi(
+                      '还有一件本页看不到的事：人放进角色之后，平台管理员还要到「用户管理」→ 这个人 →「插件使用」里开通 stock-prep，显示「当前实际可用」才算数。加进角色不会自动开通；漏了这一步，打开备料仍然是没权限。',
+                      'One more thing this page cannot see: after people are in the role, a platform administrator still has to open User Management → that person → “Plugin access” and enable stock-prep; it has to read “currently effective”. Joining a role does not enable it, and without it they are still refused.',
+                    ) }}
+                  </p>
+                  <p v-else data-testid="stock-prep-getting-started-first-run-tenancy">
+                    {{ bi(
+                      '如果您这个账号没有归属到某一家工厂，项目页您自己可能打不开（它按工厂取数）。这不影响一线使用，让一线的同事试就行。',
+                      'If your account does not belong to any one factory, the project page may not open for you (it reads per factory). That does not affect the floor — have a colleague there run this step.',
+                    ) }}
+                  </p>
+                </div>
+              </div>
+            </div>
           </li>
-        </ul>
-      </template>
-      <p v-else-if="props.preflight && props.preflight.ready" class="stock-prep-gs__hint" data-testid="stock-prep-getting-started-install-ready">
-        {{ bi('都齐了,可以安装。', 'Everything is in place — ready to install.') }}
-      </p>
-      <p v-else class="stock-prep-gs__hint" data-testid="stock-prep-getting-started-install-not-started">
-        {{ bi('还没检查过。', 'Not checked yet.') }}
-      </p>
+        </ol>
+      </section>
+    </div>
 
-      <!-- The run controls. "只检查" is a READ (stock-prep:read tier — the same route the ungated
-           preflight-check button below this wizard already exposes to a workbench admin), so it is
-           NEVER gated here either — R-11 the other direction: a control the caller CAN exercise must
-           not be hidden. "开始安装" stays platform-admin only (R-11), and neither is ever gated on
-           blocker CONTENT, so ledger-not-ready (or any other http blocker) never locks it (G5). -->
-      <div class="stock-prep-gs__actions">
-        <template v-if="props.canRunInstall">
-          <button
-            type="button"
-            class="stock-prep-gs__button"
-            :class="{ 'stock-prep-gs__button--primary': !showCompletion }"
-            data-testid="stock-prep-getting-started-run-install"
-            :disabled="props.busy"
-            @click="emit('run-install')"
-          >{{ bi('开始安装', 'Start install') }}</button>
-        </template>
-        <button
-          type="button"
-          class="stock-prep-gs__button"
-          data-testid="stock-prep-getting-started-check-preflight"
-          :disabled="props.busy"
-          @click="emit('run-preflight-check')"
-        >{{ bi('只检查,先不装', 'Check only, do not install') }}</button>
-        <small v-if="props.canRunInstall" class="stock-prep-gs__hint">
-          {{ bi('这会把该建的都建一遍。已经建好的不会重复建,重复点是安全的。', 'This creates everything that still needs creating. What already exists is not created twice — running it again is safe.') }}
-        </small>
-      </div>
-      <div v-if="!props.canRunInstall" class="stock-prep-gs__hint" data-testid="stock-prep-getting-started-install-held">
-        <p>{{ bi('这一步不归您做。建表要平台管理员来做,您这边能做的是把要做的事说清楚交出去:', 'This is not your step — creating tables is a platform administrator’s job. What you can do is hand it off with the details already spelled out:') }}</p>
-        <button
-          type="button"
-          class="stock-prep-gs__button"
-          :class="{ 'stock-prep-gs__button--primary': !showCompletion }"
-          data-testid="stock-prep-getting-started-copy-todo-install"
-          @click="copyInstallTodo"
-        >{{ installTodoCopyLabel === 'copy' ? bi('复制一份待办给平台管理员', 'Copy a to-do for a platform administrator') : bi('已复制', 'Copied') }}</button>
-      </div>
-    </section>
-
-    <!-- ⑤ 谁能用 — the LIVE check (P1-3 / line B2). The three permission codes are still the same
-         authored table the install page's own §14 defaults panel renders; what is new below them is
-         a real read of the PLATFORM role catalog, projected to role names and integer counts only.
-         No user id, email or display name is fetched, so none can be rendered. -->
-    <section class="stock-prep-gs__card" data-testid="stock-prep-getting-started-step-grant-access">
-      <h4 class="stock-prep-gs__h4">{{ bi('⑤ 谁能用', '⑤ Who can use it') }}</h4>
-      <p class="stock-prep-gs__hint">
-        {{ bi(
-          '装好之后,系统不会自动给任何人权限。要让一线能打开这个页面,得先把下面的权限挂到一个角色上,再把人放进那个角色。',
-          'Once installed, nobody gets any permission automatically. For the floor to open this page, these permissions have to be attached to a role, and people placed in that role.',
-        ) }}
-      </p>
-      <ul class="stock-prep-gs__list stock-prep-gs__list--plain" data-testid="stock-prep-getting-started-permission-list">
-        <li v-for="code in accessCodes" :key="code" data-testid="stock-prep-getting-started-permission-row">
-          <code class="stock-prep-gs__token">{{ code }}</code>
-          <!-- B2 wants a sentence beside EVERY code. A manifest that grows a code this table has no
-               words for still gets one, rather than a bare token nobody can act on. -->
-          <span v-if="permissionPlain(code)">{{ bi(permissionPlain(code)!.zh, permissionPlain(code)!.en) }}</span>
-          <span v-else>{{ bi('这条权限的说明本页还没有;请在角色管理里按这个代码查。', 'This page has no wording for this code yet — look it up by the code in Role Management.') }}</span>
-        </li>
-      </ul>
-      <p class="stock-prep-gs__hint">
-        <!-- The two codes BY NAME (B2's own sentence). An earlier cut said 「查看和填写两项都要」,
-             which is a third name for the same two things the list directly above calls
-             `stock-prep:read` and `stock-prep:operate`. -->
-        {{ bi('一线要能干活,stock-prep:read 和 stock-prep:operate 两个都要,少一个就只能看不能做。', 'For the floor to do the work, both stock-prep:read and stock-prep:operate are needed — missing either leaves them able to look but not act.') }}
-      </p>
-
-      <!-- 现在的情况 (线框 B2) — THE ONE LIVE READ IN THIS COMPONENT.
-           Four verdicts, and none of them is 「没完成」: ✔ 有角色有人 / ⚠ 有角色没人 / ⚠ 没有这样的角色
-           / ? 看不到. The last one is what a `stock-prep:admin` holder sees, because the catalog route
-           is platform-admin — and telling them 「还没配」 would push them to redo work that may well
-           already be done (G4). Nothing in this block gates anything: every button and link in this
-           card stays live in all four states (G5). -->
-      <p class="stock-prep-gs__probe-label" data-testid="stock-prep-getting-started-access-label">
-        {{ bi('现在的情况', 'Where this stands right now') }}
-      </p>
-      <div
-        class="stock-prep-gs__probe"
-        data-testid="stock-prep-getting-started-access-state"
-        :data-state="accessStateKey"
-      >
-        <p class="stock-prep-gs__probe-headline">
-          <span class="stock-prep-gs__glyph" :class="`stock-prep-gs__glyph--${accessVerdict.tone}`">{{ accessVerdict.glyph }}</span>
-          <span data-testid="stock-prep-getting-started-access-headline">{{ bi(accessVerdict.zh, accessVerdict.en) }}</span>
-        </p>
-        <!-- Role NAMES and integer COUNTS. That is the whole projection `onboardingReadiness.ts`
-             hands over — there is no user id, email or display name anywhere in it to render. -->
-        <ul v-if="accessRoles.length > 0" class="stock-prep-gs__list stock-prep-gs__list--plain">
-          <li v-for="(role, index) in accessRoles" :key="index" data-testid="stock-prep-getting-started-access-role">
-            <code class="stock-prep-gs__token">{{ role.name ?? bi('(这个角色没有名字)', '(unnamed role)') }}</code>
-            <span>{{ bi(`${role.memberCount} 人`, `${role.memberCount} member(s)`) }}</span>
-          </li>
-        </ul>
-        <p v-if="accessRoleOverflow > 0" class="stock-prep-gs__hint" data-testid="stock-prep-getting-started-access-overflow">
-          <!-- WHICH ones were listed is a fact about the catalog's own ordering, not a ranking this
-               page made. Saying so stops 「主要的那几个」 being read into an `ORDER BY id`. -->
-          {{ bi(
-            `还有 ${accessRoleOverflow} 个角色也满足,这里没有全部列出 —— 上面那几个是角色目录返回的前几个,不是「最主要的」。`,
-            `${accessRoleOverflow} further role(s) also qualify and are not listed — the ones above are simply the first the catalog returned, not the "main" ones.`,
-          ) }}
-        </p>
-        <p v-if="accessDoubleCounted" class="stock-prep-gs__hint" data-testid="stock-prep-getting-started-access-double-count">
-          {{ bi(
-            '人数是各角色成员数相加;同时在两个角色里的人会被数两次。',
-            'The headcount is the sum of the roles’ member counts; anyone in two of these roles is counted twice.',
-          ) }}
-        </p>
-        <p v-if="accessVerdict.nextZh" class="stock-prep-gs__hint" data-testid="stock-prep-getting-started-access-next">
-          {{ bi(accessVerdict.nextZh, accessVerdict.nextEn) }}
-        </p>
-        <p v-if="accessAdminNote" class="stock-prep-gs__hint" data-testid="stock-prep-getting-started-access-admin-note">
-          {{ bi(accessAdminNote.zh, accessAdminNote.en) }}
-        </p>
-        <!-- Platform-admin roles satisfy the gate through the short-circuit, so they are NOT missing
-             from the picture — they are deliberately outside the verdict, and the page says which. -->
-        <p v-if="accessPlatformAdminNote" class="stock-prep-gs__hint" data-testid="stock-prep-getting-started-access-platform-admin-note">
-          {{ bi(accessPlatformAdminNote.zh, accessPlatformAdminNote.en) }}
-        </p>
-        <!-- THE THIRD LEG, said in every verdict that is not 「看不到」. Two of the three conditions
-             are readable here; this one is a per-person switch on another page, and a wizard that
-             stopped at two would send an administrator away believing the floor can work. -->
-        <p v-if="accessStateKey !== 'unknown'" class="stock-prep-gs__hint" data-testid="stock-prep-getting-started-access-admission">
-          {{ bi(
-            '还有一件本页看不到的事:角色配好、人也放进去之后,平台管理员还要到「用户管理」找到这个人 →「插件使用」→ 把 stock-prep 开通(那一行显示「当前实际可用」才算数)。把已有的人加进角色不会自动开通它,漏了这一步,人打开备料仍然是没权限。',
-            'One more thing this page cannot see: after the role is set up and the people are in it, a platform administrator still has to open User Management → that person → "Plugin access" → enable stock-prep (the row has to read "currently effective"). Adding an existing person to a role does not enable it automatically, and without it they still get refused.',
-          ) }}
-        </p>
-        <!-- F9, said out loud: the catalog SQL has no tenant predicate, so this is a platform-wide
-             answer. An earlier draft called it 「贵司的配置」, which would have been a plain lie on a
-             host serving more than one tenant. -->
-        <p class="stock-prep-gs__hint" data-testid="stock-prep-getting-started-access-scope">
-          {{ bi(
-            '这里读的是平台的角色目录(整个平台一份,不按租户划分),看的是「有没有这样的角色、里面有几个人」。权限只能通过角色给 —— 直接把权限码勾在某个人身上不生效,那个账号打开备料仍然是没权限。',
-            'This reads the platform-wide role catalog (one catalog for the whole platform, not per tenant) and answers only “is there such a role, and how many people are in it”. Permissions only take effect through a role — ticking a code directly on a person does not work, and that account still gets refused.',
-          ) }}
-        </p>
-        <button
-          type="button"
-          class="stock-prep-gs__button"
-          data-testid="stock-prep-getting-started-access-recheck"
-          :disabled="accessChecking"
-          @click="checkAccessReadiness"
-        >{{ accessChecking ? bi('正在看…', 'Checking…') : bi('重新检查', 'Check again') }}</button>
-      </div>
-
-      <!-- Native anchors, deliberately: these leave the workbench for two platform routes, and a
-           full page load is the honest thing for a destination this SPA route does not own. They are
-           also what keeps this component mountable in a bare `createApp` host with no router
-           installed (F3: the stock-prep specs mount exactly that way). -->
-      <div class="stock-prep-gs__actions">
-        <a href="/admin/roles" data-testid="stock-prep-getting-started-link-roles">{{ bi('去配角色 ↗', 'Go configure roles ↗') }}</a>
-        <a href="/admin/users" data-testid="stock-prep-getting-started-link-users">{{ bi('去把人放进角色 ↗', 'Go add people to the role ↗') }}</a>
-      </div>
-      <p class="stock-prep-gs__hint" data-testid="stock-prep-getting-started-access-fallback">
-        {{ bi(
-          '这两个页面需要平台管理员权限;打不开就用下面这个把事交出去。',
-          'Both pages need platform-administrator rights; if they will not open, hand the work off with the button below instead.',
-        ) }}
-      </p>
-      <button
-        type="button"
-        class="stock-prep-gs__button"
-        data-testid="stock-prep-getting-started-copy-todo-access"
-        @click="copyAccessTodo"
-      >{{ accessTodoCopyLabel === 'copy' ? bi('复制一份待办给平台管理员', 'Copy a to-do for a platform administrator') : bi('已复制', 'Copied') }}</button>
-    </section>
-
-    <!-- ⑥ 拿一个项目跑一遍 — held in P0 (no embedded project-sync panel yet). The link is NEVER
-         conditioned on the source verdict: a `no-go` reading does not lock this step (G5) because
-         nothing here reads `sourcePreflight.verdict` at all. -->
-    <section class="stock-prep-gs__card" data-testid="stock-prep-getting-started-step-first-run">
-      <h4 class="stock-prep-gs__h4">{{ bi('⑥ 拿一个项目跑一遍', '⑥ Run one project through it') }}</h4>
-      <p class="stock-prep-gs__hint">
-        {{ bi(
-          '正式验收由随版本发布的脚本判定,不在本页点按钮完成。这一步是浏览器里的一次试算:找一个项目,从 PLM 拉一遍,看结果对不对。',
-          'Formal acceptance is judged by the script that ships with the release, not by a button here. This step is a trial run in the browser: pick a project, pull it from PLM, and see whether the result looks right.',
-        ) }}
-      </p>
-      <button
-        type="button"
-        class="stock-prep-gs__button"
-        data-testid="stock-prep-getting-started-go-project-board"
-        @click="emit('navigate-stage', 'project-board')"
-      >{{ bi('去项目备料页试一遍', 'Go try it on the project board') }}</button>
-      <!-- Line B3's closing ⓘ, which BOTH source drafts dropped. The project board reads through the
-           operator (per-factory) value plane, and a platform administrator with no factory of their
-           own is refused there — so this button can genuinely land its most likely presser on a page
-           they cannot use. Said up front rather than discovered as an unexplained refusal. -->
-      <p class="stock-prep-gs__hint" data-testid="stock-prep-getting-started-first-run-tenancy">
-        {{ bi(
-          '提示:如果您这个账号没有归属到某一家工厂,这个项目页您自己可能打不开(它按工厂取数)。这不影响一线使用 —— 让一线的同事试这一步就行。',
-          'Note: if your account does not belong to any one factory, this project page may not open for you (it reads per factory). That does not affect the floor — have a colleague on the floor run this step instead.',
-        ) }}
-      </p>
-    </section>
-
-    <!-- THE NINE-STEP INSTALL PLAN, as ONE LINE plus the part the page below does not say.
-         (design §6.1 acceptance #5, design 流程3「向导只给一行摘要 + 链接」.)
-
-         The install panel further down this same page ALREADY renders all nine steps with their live
-         status — re-rendering the same nine rows here made one plan look like two, from the same
-         data, with the same statuses. What that panel does NOT render before a run is WHY the five
-         non-driven steps will report SKIP: it shows only 「尚未运行」. So this section keeps exactly
-         that missing half — the held explanations, unprompted, before any button is pressed — and
-         hands the status half to the one panel that owns it.
-
-         Every sentence is the text `STOCK_PREPARATION_INSTALL_STEPS` already carries (installRun.ts);
-         nothing here re-authors it, so the two surfaces cannot disagree. -->
-    <section class="stock-prep-gs__card" data-testid="stock-prep-getting-started-plan">
-      <h4 class="stock-prep-gs__h4">{{ bi('安装一共九步', 'The install plan is nine steps') }}</h4>
-      <p class="stock-prep-gs__hint" data-testid="stock-prep-getting-started-plan-summary">
-        {{ bi(
-          `其中 ${drivenCount} 步「开始安装」会自己跑完;剩下 ${heldCount} 步系统不会替您做,会记成「跳过」—— 跳过不等于失败。每一步的实时状态在本页下方「开始安装 / 再体检一次」那一段里逐条列着。`,
-          `${drivenCount} of them run themselves when you press Start install; the other ${heldCount} are not something the system does for you and will be recorded as SKIP — a skip is not a failure. Live per-step status is listed further down this page, under “Install, or run a health check”.`,
-        ) }}
-      </p>
-      <h5 class="stock-prep-gs__h5">{{ bi('要人来做的那几步,以及为什么', 'The steps that need a person, and why') }}</h5>
-      <ul class="stock-prep-gs__plan">
-        <li
-          v-for="row in heldPlanRows"
-          :key="row.id"
-          class="stock-prep-gs__plan-row"
-          data-testid="stock-prep-getting-started-plan-held-step"
-          :data-step="row.id"
-        >
-          <span>{{ bi(row.zh, row.en) }}</span>
-          <small class="stock-prep-gs__hint" data-testid="stock-prep-getting-started-plan-held">
-            {{ bi(row.heldZh || '', row.heldEn || '') }}
-          </small>
-        </li>
-      </ul>
-    </section>
-
-    <!-- THE HAND-OFF CARD — appears once the install run itself reports pass.
-         WHAT `pass` ACTUALLY MEANS, and what this card is therefore allowed to say.
-         `installRun.ts` computes `pass = failed === null` and says so in its own words: "A run that
-         is all SKIP still passes — held is not broken". Five of the nine steps are `driven: false`
-         and can only ever SKIP in this wave. So `pass === true` means EXACTLY 「该建的都建好了,没有
-         失败」 — it does not mean a project was pulled, and it certainly does not mean the two
-         script-judged acceptance criteria hold. An earlier cut of this card led with 「装好了,而且
-         真的跑通了一次」 while the map two screens up still read 「⑥ 拿一个项目跑一遍 ⚑ 需要别人做」:
-         one page, two answers, and the confident one was the false one (design line 244「向导不冒充
-         它们」, G4). The heading below now says only what `pass` supports, and names the count of what
-         is still outstanding. -->
-    <section v-if="showCompletion" class="stock-prep-gs__card stock-prep-gs__card--complete" data-testid="stock-prep-getting-started-complete">
-      <h4 class="stock-prep-gs__h4" data-testid="stock-prep-getting-started-complete-verdict">
+    <!-- THE HAND-OFF CARD, once the run reports pass. `pass` means only 「该建的都建好了,没有失败」
+         (skips included), so the card claims that much and names what is still outstanding. -->
+    <section v-if="showCompletion" class="stock-prep-gs__complete" data-testid="stock-prep-getting-started-complete">
+      <h3 class="stock-prep-gs__group-title" data-testid="stock-prep-getting-started-complete-verdict">
         {{ bi(
           `该建的都建好了,没有失败。还有 ${outstandingSteps} 步要人来做 —— 上面每条写了是什么。`,
           `Everything that needed creating is created, with no failures. ${outstandingSteps} step(s) still need a person — each one is spelled out above.`,
         ) }}
-      </h4>
-      <p class="stock-prep-gs__hint">
-        <!-- 「落在哪个 tab」 IS A FACT ABOUT THE SHELL, not a wish: `landsOnStockPrepProjectBoard`
-             sends a read+operate holder to the project board, and the confirmation queue is where a
-             read-only account lands. This card is copied into a customer group chat, so it names
-             neither — it names the address and what to do there. -->
+      </h3>
+      <p>
+        <!-- Names no landing tab: which one a person gets depends on their own permissions. -->
         {{ bi(
           '接下来把它交给一线:把下面这个地址发给他们,让他们用自己的账号打开。',
           'Next, hand it to the floor: send them the address below and have them open it with their own account.',
         ) }}
       </p>
-      <!-- 线框 B3 第 2 行, AND the fix for a card that used to contradict the step⑤ two screens up:
-           `report.pass` says the install run had no failure, and says NOTHING about who may open the
-           page. Handing the address to the floor before step⑤ is done sends them to a 403, so this
-           line carries step⑤'s own current answer rather than assuming it. It never gates the
-           buttons (G5) — it tells the reader what they are about to hand over. -->
-      <p class="stock-prep-gs__hint" data-testid="stock-prep-getting-started-complete-access">
-        {{ bi(handoffReadiness.zh, handoffReadiness.en) }}
-      </p>
+      <p data-testid="stock-prep-getting-started-complete-access">{{ bi(handoffReadiness.zh, handoffReadiness.en) }}</p>
       <div class="stock-prep-gs__actions">
         <button type="button" class="stock-prep-gs__button stock-prep-gs__button--primary" data-testid="stock-prep-getting-started-copy-handoff" @click="copyHandoffMessage">
           {{ handoffCopyLabel === 'copy' ? bi('复制一段发群里', 'Copy a message for the group chat') : bi('已复制', 'Copied') }}
@@ -483,7 +408,7 @@
           {{ linkCopyLabel === 'copy' ? bi('复制链接', 'Copy link') : bi('已复制', 'Copied') }}
         </button>
       </div>
-      <p class="stock-prep-gs__hint">
+      <p>
         {{ bi(
           '还没做的:拿一个项目实际跑一遍(第⑥步,本页不替您跑)。正式验收的两条(数据真的写进去了 / 再同步一次不重复写)由随版本发布的脚本判定,不在本页点按钮完成。',
           'Not done yet: actually running one project through it (step ⑥ — this page does not run it for you). The two formal acceptance criteria (the data really landed / syncing again writes nothing twice) are judged by the release script, not by a button here.',
@@ -494,15 +419,11 @@
 </template>
 
 <script setup lang="ts">
-// BOM备料 接入向导「开始使用」(P0-4) — a二级视图寄生在既有 install tab 顶部,零 tab 结构改动。
+// BOM备料 接入向导「开始使用」(P0-4).
 //
-// PRESENTATIONAL, WITH EXACTLY ONE READ OF ITS OWN. Every prop below is state
-// `StockPreparationInstallView.vue` already owns and already loads through its EXISTING calls
-// (manifest, deployment preflight, source preflight, the install run). That is what makes "在没点任何
-// 按钮之前就渲染" true for free: the parent's initial state (preflight=null, sourcePreflight=null,
-// report=null) IS the wizard's "nothing run yet" rendering, and the parent's existing buttons driving
-// this component's emits is what keeps D6 (source preflight never auto-runs) true without this file
-// having to know the rule.
+// PRESENTATIONAL. Every prop below is state `StockPreparationInstallView.vue` already owns and loads,
+// so the page renders before any button is pressed. That view runs the DEPLOYMENT check once by itself when
+// the page opens (it only looks at this system); the SOURCE preflight still never runs by itself.
 //
 // THE ONE EXCEPTION IS ⑤「谁能用」 (P1-3). No existing call on the install page answers "is anybody
 // authorised to use this yet", and the answer lives on a PLATFORM route (`/api/admin/roles`) that has
@@ -519,7 +440,7 @@
 // the verdict for that link at all), and an outstanding `STOCK_PREP_CONFIRMATION_LEDGER_NOT_READY`
 // blocker (an `http`-kind blocker) never disables ④'s "开始安装" button (its `:disabled` is
 // `busy` alone).
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useLocale } from '../../../composables/useLocale'
 import { copyTextToClipboard } from '../../../views/plm/plmClipboard'
 import type { StockPreparationInstallDefaults, StockPreparationPreflight, StockPreparationPreflightBlocker } from '../../../services/integration/stockPreparation/installPlan'
@@ -550,6 +471,8 @@ import {
 import {
   stockPrepBlockerPlain,
   stockPrepPermissionPlain,
+  stockPrepSourceBlockerPlain,
+  stockPrepSourceWarningPlain,
 } from '../../../services/integration/stockPreparation/plainLanguage'
 import { STOCK_PREPARATION_LEGACY_BRIDGE_KIND } from '../../../services/integration/stockPreparation/sourceBinding'
 
@@ -558,6 +481,10 @@ const props = defineProps<{
   preflight: StockPreparationPreflight | null
   /** The DEPLOYMENT-PREFLIGHT read's own status slot — not the page-wide error banner's. */
   preflightErrorStatus: number | null
+  /** The deployment check is out and there is no current result to show meanwhile. */
+  preflightChecking?: boolean
+  /** An install run is creating the tables. It writes, so it is never described as a check. */
+  installing?: boolean
   sourcePreflight: StockPrepSourcePreflight | null
   sourcePreflightErrorStatus: number | null
   /** The source-binding panel's server answer, `null` when this page has none (→「? 看不到」). */
@@ -583,6 +510,14 @@ const props = defineProps<{
    * own /api/data-sources gate decides what anyone can do there.
    */
   canOpenDataFactory?: boolean
+  /** ③'s panel has not answered yet: hold 「下一步」 rather than point at a step that is about to be done. */
+  sourcePending?: boolean
+  /** ③'s panel holds something that must stay in view, so its row cannot be folded away. */
+  sourceNeedsAttention?: boolean
+  /** Why ②'s read was refused or failed, already in words. */
+  sourcePreflightError?: { status: number; text: string; next: string } | null
+  /** Where an install run stopped, and why. */
+  installFailure?: { verdict: string; reason: string } | null
 }>()
 
 const emit = defineEmits<{
@@ -599,7 +534,16 @@ function bi(zh: string, en: string): string {
   return locale.value === 'zh-CN' ? zh : en
 }
 
-const stepOrder = STOCK_PREP_GETTING_STARTED_STEP_ORDER
+const groups: ReadonlyArray<{ zh: string; en: string; steps: readonly StockPrepGettingStartedStepKey[] }> = [
+  { zh: '一、接上数据来源', en: '1. Connect the data source', steps: STOCK_PREP_GETTING_STARTED_STEP_ORDER.slice(0, 4) },
+  { zh: '二、把表建好', en: '2. Create the tables', steps: STOCK_PREP_GETTING_STARTED_STEP_ORDER.slice(4, 5) },
+  { zh: '三、交给一线', en: '3. Hand it to the floor', steps: STOCK_PREP_GETTING_STARTED_STEP_ORDER.slice(5) },
+]
+const STEP_TESTID: Partial<Record<StockPrepGettingStartedStepKey, string>> = {
+  'install-tables': 'stock-prep-getting-started-step-install',
+  'grant-access': 'stock-prep-getting-started-step-grant-access',
+  'first-project-run': 'stock-prep-getting-started-step-first-run',
+}
 
 function stepLabel(key: StockPrepGettingStartedStepKey) {
   return STOCK_PREP_GETTING_STARTED_STEP_LABEL[key]
@@ -839,6 +783,8 @@ onMounted(() => { void loadDataSourceRegistry() })
 const derivationInput = computed(() => ({
   preflight: props.preflight,
   preflightErrorStatus: props.preflightErrorStatus,
+  preflightChecking: props.preflightChecking,
+  installing: props.installing,
   sourcePreflight: props.sourcePreflight,
   sourcePreflightErrorStatus: props.sourcePreflightErrorStatus,
   binding: props.binding,
@@ -878,6 +824,95 @@ function badgeOf(key: StockPrepGettingStartedStepKey) {
 function evidenceOf(key: StockPrepGettingStartedStepKey) {
   return stockPrepGettingStartedEvidence(key, derivationInput.value)
 }
+
+// ---------------------------------------------------------------------------
+// Which row is open. ④ never folds: it holds the page's one solid button and the missing-items list.
+// The rest start folded except the next step this account can act on and anything blocked. A choice the
+// reader made wins over both, and working inside a row counts as choosing to keep it open.
+// ---------------------------------------------------------------------------
+
+const readerChoice = reactive<Partial<Record<StockPrepGettingStartedStepKey, boolean>>>({})
+const rowElements = new Map<StockPrepGettingStartedStepKey, HTMLElement>()
+function setRowElement(key: StockPrepGettingStartedStepKey, element: HTMLElement | null): void {
+  if (element) rowElements.set(key, element)
+  else rowElements.delete(key)
+}
+
+function foldable(key: StockPrepGettingStartedStepKey): boolean {
+  return key !== 'install-tables'
+}
+
+/** Has this step's own answer arrived? A verdict still on its way must not be announced as work to do. */
+function settled(key: StockPrepGettingStartedStepKey): boolean {
+  if (key === 'source-register') return dataSourceRegistry.value !== null
+  if (key === 'source-connect' || key === 'source-bind') return !props.sourcePending
+  if (key === 'install-tables') return !props.preflightChecking && !props.installing
+  if (key === 'grant-access') return accessReadiness.value !== null
+  return true
+}
+
+/** Can this account do anything about the step from here? ④⑤⑥ always offer at least a hand-off. */
+function actionable(key: StockPrepGettingStartedStepKey): boolean {
+  if (key === 'source-register' || key === 'source-connect') return Boolean(props.canOpenDataFactory)
+  if (key === 'source-verify') return props.sourceCheckControl === 'run'
+  if (key === 'source-bind') return props.canRunInstall
+  return true
+}
+
+/** Nothing left to do here that this page knows of. ⑤ never badges 已完成, so its reading is used. */
+function behindUs(key: StockPrepGettingStartedStepKey): boolean {
+  if (steps.value[key] === 'done') return true
+  if (key === 'source-register' || key === 'source-connect') return steps.value['source-bind'] === 'done'
+  return key === 'grant-access' && accessReadiness.value?.state === 'ready'
+}
+
+const nextStep = computed<StockPrepGettingStartedStepKey | null>(() => {
+  if (props.sourcePending) return null
+  for (const key of STOCK_PREP_GETTING_STARTED_STEP_ORDER) {
+    if (behindUs(key) || !actionable(key)) continue
+    return settled(key) ? key : null
+  }
+  return null
+})
+
+function rowOpen(key: StockPrepGettingStartedStepKey): boolean {
+  if (key === 'source-bind' && props.sourceNeedsAttention) return true
+  return readerChoice[key] ?? (key === nextStep.value || steps.value[key] === 'blocked')
+}
+
+function toggleRow(key: StockPrepGettingStartedStepKey): void {
+  if (foldable(key)) readerChoice[key] = !rowOpen(key)
+}
+
+function pinRow(key: StockPrepGettingStartedStepKey): void {
+  if (foldable(key)) readerChoice[key] = true
+}
+
+async function goToStep(key: StockPrepGettingStartedStepKey): Promise<void> {
+  if (foldable(key)) readerChoice[key] = true
+  await nextTick()
+  const row = rowElements.get(key)
+  row?.focus({ preventScroll: true })
+  row?.scrollIntoView?.({ behavior: 'smooth', block: 'center' })
+}
+
+/** Does this row have something to say outside its fold? */
+function hasNote(key: StockPrepGettingStartedStepKey): boolean {
+  if (key === 'source-register' || key === 'source-connect') {
+    return !props.canOpenDataFactory && !isLegacyBridgeDeployment.value && steps.value[key] !== 'done'
+  }
+  if (key === 'source-verify') {
+    return props.sourceCheckControl === 'denied' || Boolean(props.sourcePreflightError) || sourceFindings.value.length > 0
+  }
+  if (key === 'grant-access') return accessStateKey.value !== 'unknown'
+  return key === 'first-project-run'
+}
+
+/** What ②'s check objected to: refusals first, then warnings. */
+const sourceFindings = computed(() => [
+  ...(props.sourcePreflight?.blockers ?? []).map(({ code }) => ({ code, plain: stockPrepSourceBlockerPlain(code) })),
+  ...(props.sourcePreflight?.warnings ?? []).map(({ code }) => ({ code, plain: stockPrepSourceWarningPlain(code) })),
+])
 
 const preflightBlockers = computed<StockPreparationPreflightBlocker[]>(() =>
   Array.isArray(props.preflight?.blockers) ? (props.preflight!.blockers as StockPreparationPreflightBlocker[]) : [])
@@ -1022,8 +1057,8 @@ function copyInstallTodo(): void {
   // StockPreparationGettingStarted.spec.ts so the next move of this view reddens a test rather than
   // a chat message somebody already pasted.
   const head = bi(
-    '备料工作台第 4 步(建表 + 装列)还没过。请平台管理员打开备料工作台 → 左栏「开始使用」→ 第④步 → 点「开始安装」。重复运行是安全的。',
-    'Stock-prep step 4 (create tables and install columns) has not passed. Please have a platform administrator open the stock-preparation workbench → "Getting started" in the left rail → step ④ → press "Start install". Running it again is safe.',
+    '备料工作台第 4 步(建表)还没过。请平台管理员打开备料工作台 → 左栏「开始使用」→ 第④步 → 点「开始安装」。重复运行是安全的。',
+    'Stock-prep step 4 (create the tables) has not passed. Please have a platform administrator open the stock-preparation workbench → "Getting started" in the left rail → step ④ → press "Start install". Running it again is safe.',
   )
   const detail = lines.length > 0
     ? `\n${bi('还差这些:', 'Outstanding:')}\n${lines.join('\n')}`
@@ -1087,194 +1122,380 @@ function copyHandoffMessage(): void {
 
 <style scoped>
 .stock-prep-gs {
-  margin: 0 0 var(--ms-space-4);
-  padding: var(--ms-space-3);
-  border: 1px solid var(--ms-border-light);
-  border-radius: 8px;
-  background: var(--ms-bg-card);
+  --ink: var(--ms-text-1);
+  --sub: var(--ms-text-2);
+  --line: var(--ms-border-light);
+  --paper: var(--ms-bg-card);
+  --blue: var(--sp-accent, var(--ms-color-primary));
+  --inset: clamp(16px, 2.1vw, 30px);
+  container: getting-started / inline-size;
+  display: grid;
+  gap: 18px;
+  min-width: 0;
+  color: var(--ink);
+  font-size: 14px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.stock-prep-gs :is(p, h2, h3, ul, ol) {
+  margin: 0;
+}
+
+.stock-prep-gs__header {
+  display: grid;
+  gap: 8px;
+}
+
+.stock-prep-gs__heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 20px;
 }
 
 .stock-prep-gs__title {
-  margin: 0 0 var(--ms-space-2);
-  font-size: var(--ms-font-size-section-title);
-  color: var(--ms-text-1);
+  font-size: clamp(22px, 2.1vw, 29px);
+  font-weight: 700;
+  line-height: 1.35;
+}
+
+.stock-prep-gs__progress {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--sub);
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+}
+
+.stock-prep-gs__bar {
+  width: 140px;
+  height: 6px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--sub) 18%, var(--paper));
+}
+
+.stock-prep-gs__bar i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--blue);
 }
 
 .stock-prep-gs__intro {
-  margin: 0 0 var(--ms-space-3);
-  color: var(--ms-text-2);
-  line-height: 1.6;
+  color: var(--sub);
+  font-size: 15px;
+}
+
+.stock-prep-gs__next {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  width: fit-content;
+  max-width: 100%;
+  margin-top: 4px;
+  padding: 10px 16px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--blue) 8%, var(--paper));
+  color: var(--sub);
+}
+
+.stock-prep-gs__next-link {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--blue);
+  font: inherit;
+  font-size: 15px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+
+.stock-prep-gs__next-link:hover {
+  text-decoration: underline;
 }
 
 .stock-prep-gs__map {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--ms-space-2);
-  margin: 0 0 var(--ms-space-3);
+  display: grid;
+  gap: 18px;
+  min-width: 0;
+}
+
+.stock-prep-gs__group,
+.stock-prep-gs__complete {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--paper);
+}
+
+.stock-prep-gs__group-title {
+  font-size: 17px;
+  font-weight: 650;
+}
+
+.stock-prep-gs__group > .stock-prep-gs__group-title {
+  padding: 16px var(--inset);
+}
+
+.stock-prep-gs__complete {
+  display: grid;
+  gap: 10px;
+  padding: 22px var(--inset);
+  border-color: light-dark(#067451, #72dfb0);
+}
+
+.stock-prep-gs__rows {
   padding: 0;
   list-style: none;
 }
 
 .stock-prep-gs__step {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 10px;
-  border: 1px solid var(--ms-border-light);
-  border-radius: 999px;
-  font-size: 13px;
+  border-top: 1px solid var(--line);
+  scroll-margin-top: 80px;
 }
 
-/* 现在的情况 (线框 B2). A bordered block rather than a colour wash: three of the four verdicts are
-   deliberately NOT green, and a tinted panel would have to pick a background for 「看不到」 that says
-   something the state does not. */
-/* 线框 B2's 「现在的情况」 heading — the probe block used to sit label-less directly under the ⓘ
-   conjunction sentence, which read as a continuation of it rather than as a live reading. */
-.stock-prep-gs__probe-label {
-  margin: 0 0 6px;
-  color: var(--ms-text-2);
+.stock-prep-gs__step:focus {
+  outline: none;
+}
+
+.stock-prep-gs__head {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) auto 14px;
+  align-items: center;
+  gap: 4px 14px;
+  padding: 16px var(--inset);
+  list-style: none;
+}
+
+.stock-prep-gs__head::-webkit-details-marker {
+  display: none;
+}
+
+summary.stock-prep-gs__head {
+  cursor: pointer;
+}
+
+summary.stock-prep-gs__head:hover {
+  background: color-mix(in srgb, var(--blue) 3%, var(--paper));
+}
+
+summary.stock-prep-gs__head::after {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-right: 1.5px solid var(--sub);
+  border-bottom: 1.5px solid var(--sub);
+  transform: translateY(-2px) rotate(45deg);
+}
+
+.stock-prep-gs__fold[open] > summary.stock-prep-gs__head::after {
+  transform: translateY(2px) rotate(225deg);
+}
+
+.stock-prep-gs__glyph {
+  font-size: 15px;
+  text-align: center;
+}
+
+.stock-prep-gs__head-text {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 14px;
+  min-width: 0;
+}
+
+.stock-prep-gs__step-label {
+  font-size: 16px;
   font-weight: 600;
 }
 
-.stock-prep-gs__probe {
-  margin: 0 0 var(--ms-space-2);
-  padding: var(--ms-space-2);
-  border: 1px solid var(--ms-border-light);
-  border-radius: 6px;
+.stock-prep-gs__evidence,
+.stock-prep-gs__hint {
+  color: var(--sub);
+  font-size: 13px;
 }
-
-.stock-prep-gs__probe-headline {
-  display: flex;
-  align-items: baseline;
-  gap: 6px;
-  margin: 0 0 6px;
-  color: var(--ms-text-1);
-  line-height: 1.6;
-}
-
-.stock-prep-gs__glyph--success { color: var(--ms-color-success); }
-.stock-prep-gs__glyph--info { color: var(--ms-color-info); }
-.stock-prep-gs__glyph--warning { color: var(--ms-color-warning); }
-.stock-prep-gs__glyph--danger { color: var(--ms-color-danger); }
-.stock-prep-gs__glyph--muted { color: var(--ms-text-3); }
 
 .stock-prep-gs__badge {
-  font-size: 12px;
-  color: var(--ms-text-3);
-}
-
-.stock-prep-gs__badge--success { color: var(--ms-color-success); }
-.stock-prep-gs__badge--info { color: var(--ms-color-info); }
-.stock-prep-gs__badge--warning { color: var(--ms-color-warning); }
-.stock-prep-gs__badge--danger { color: var(--ms-color-danger); }
-
-.stock-prep-gs__card {
-  margin: 0 0 var(--ms-space-3);
-  padding: var(--ms-space-3);
-  border: 1px solid var(--ms-border-light);
+  padding: 3px 10px;
   border-radius: 8px;
-  background: var(--ms-bg-page);
-}
-
-.stock-prep-gs__card--complete {
-  border-color: var(--ms-color-success);
-}
-
-.stock-prep-gs__h4 {
-  margin: 0 0 var(--ms-space-2);
-  font-size: 14px;
-  color: var(--ms-text-1);
-}
-
-.stock-prep-gs__hint {
-  margin: 4px 0;
-  color: var(--ms-text-2);
+  background: color-mix(in srgb, currentColor 9%, var(--paper));
   font-size: 13px;
-  line-height: 1.6;
+  font-weight: 500;
+  white-space: nowrap;
 }
 
-.stock-prep-gs__list {
-  margin: 0;
-  padding-left: var(--ms-space-4);
+.stock-prep-gs__badge,
+.stock-prep-gs__glyph { color: var(--sub); }
+.stock-prep-gs__badge--success,
+.stock-prep-gs__glyph--success { color: light-dark(#067451, #72dfb0); }
+.stock-prep-gs__badge--warning,
+.stock-prep-gs__glyph--warning { color: light-dark(#985300, #f8c36c); }
+.stock-prep-gs__badge--danger,
+.stock-prep-gs__glyph--danger { color: light-dark(#b13435, #ff9a95); }
+
+/* Body and note start under the label, not under the glyph. */
+.stock-prep-gs__body,
+.stock-prep-gs__note {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  padding: 0 var(--inset) 18px calc(var(--inset) + 34px);
 }
 
-.stock-prep-gs__list--plain {
-  list-style: none;
-  padding-left: 0;
+.stock-prep-gs__note {
+  gap: 8px;
+  color: var(--sub);
+  font-size: 13px;
 }
 
-.stock-prep-gs__blocker {
-  margin-bottom: var(--ms-space-2);
-}
-
-.stock-prep-gs__blocker-action {
-  display: block;
-  margin-top: 4px;
-}
-
-.stock-prep-gs__token {
-  margin-left: 6px;
-  font-size: 12px;
-  color: var(--ms-text-3);
+.stock-prep-gs__line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 18px;
 }
 
 .stock-prep-gs__actions {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--ms-space-2);
   align-items: center;
-  margin-top: var(--ms-space-2);
+  gap: 10px;
 }
 
-.stock-prep-gs__plan {
-  margin: 0;
-  padding-left: var(--ms-space-4);
-}
-
-.stock-prep-gs__plan-row {
-  margin-bottom: 4px;
-  font-size: 13px;
-}
-
-/* G1 —— 每屏一个主操作位. Exactly ONE filled `--ms-color-primary` button exists per rendering of this
-   wizard: 「开始安装」 when the reader can run it, otherwise 「复制一份待办给平台管理员」, which is
-   that reader's one real action. Everything else is a plain bordered button or a text link.
-   (The four per-step run-status colours that used to sit here went with the duplicated nine-step
-   list: status is rendered once, by the install panel further down this page.) */
 .stock-prep-gs__button {
-  padding: 4px 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  min-height: 40px;
+  padding: 6px 18px;
   border: 1px solid var(--ms-border);
-  border-radius: 4px;
-  background: var(--ms-bg-card);
-  color: var(--ms-text-1);
+  border-radius: 8px;
+  background: var(--paper);
+  color: var(--ink);
+  font: inherit;
+  font-weight: 500;
+  text-decoration: none;
   cursor: pointer;
 }
 
+.stock-prep-gs__button:hover {
+  border-color: var(--blue);
+  color: var(--blue);
+}
+
+.stock-prep-gs__button--small {
+  justify-self: start;
+  min-height: 32px;
+  padding: 3px 12px;
+  font-size: 13px;
+}
+
+/* One solid button per screen: 「开始安装」, or the hand-off when that is this reader's real action. */
+.stock-prep-gs__button--primary,
+.stock-prep-gs__button--primary:hover {
+  border-color: #245dce;
+  background: #245dce;
+  color: #fff;
+  font-weight: 600;
+}
+
+.stock-prep-gs__button--primary:hover {
+  filter: brightness(0.93);
+}
+
 .stock-prep-gs__button:disabled {
-  color: var(--ms-text-3);
+  opacity: 0.55;
   cursor: not-allowed;
 }
 
-.stock-prep-gs__button--primary {
-  border-color: var(--ms-color-primary);
-  background: var(--ms-color-primary);
-  color: #fff;
+.stock-prep-gs :is(button, a, summary):focus-visible,
+.stock-prep-gs__step:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
 }
 
-.stock-prep-gs__progress {
-  margin-left: var(--ms-space-2);
-  font-size: 13px;
-  font-weight: normal;
-  color: var(--ms-text-2);
+.stock-prep-gs__blockers {
+  display: grid;
+  gap: 12px;
+  padding: 0;
+  list-style: none;
 }
 
-.stock-prep-gs__evidence {
-  color: var(--ms-text-2);
+.stock-prep-gs__blocker {
+  display: grid;
+  gap: 3px;
+  padding-left: 12px;
+  border-left: 3px solid light-dark(#d88b22, #f8c36c);
+  color: var(--sub);
 }
 
-.stock-prep-gs__h5 {
-  margin: var(--ms-space-2) 0 var(--ms-space-1);
-  font-size: 13px;
-  color: var(--ms-text-2);
+.stock-prep-gs__blocker strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.stock-prep-gs__alert {
+  display: grid;
+  gap: 3px;
+  padding: 10px 14px;
+  border-radius: 8px;
+  background: color-mix(in srgb, #e36c37 9%, var(--paper));
+  color: light-dark(#9f361a, #ffb196);
+}
+
+.stock-prep-gs__token {
+  color: var(--sub);
+  font-size: 12px;
+}
+
+.stock-prep-gs__plan {
+  display: grid;
+  gap: 6px;
+  color: var(--sub);
+}
+
+.stock-prep-gs__more > summary {
+  width: fit-content;
+  padding: 4px 0;
+  color: var(--blue);
+  cursor: pointer;
+}
+
+.stock-prep-gs .stock-prep-gs__more > :not(summary) {
+  margin-top: 8px;
+}
+
+.stock-prep-gs__more ul {
+  display: grid;
+  gap: 8px;
+  padding-left: 1.2em;
+}
+
+.stock-prep-gs__more li > * + * {
+  margin-left: 8px;
+}
+
+.stock-prep-gs__more :is(p, li) {
+  color: var(--sub);
+}
+
+.stock-prep-gs__more strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+@container getting-started (max-width: 560px) {
+  .stock-prep-gs__title { font-size: 21px; }
+  .stock-prep-gs__head { gap: 4px 10px; padding-block: 14px; }
+  .stock-prep-gs__body,
+  .stock-prep-gs__note { padding-left: var(--inset); }
 }
 </style>

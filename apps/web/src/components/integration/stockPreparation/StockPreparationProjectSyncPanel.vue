@@ -656,6 +656,7 @@
       :key="largeBomChannel.projectNo"
       :project-no="largeBomChannel.projectNo"
       :confirm-write="largeBomChannel.confirmWrite"
+      :confirm-kept-duplicates="largeBomChannel.confirmKeptDuplicates"
       :scope="scope"
       :api="largeBomApi"
       :wait="largeBomPollWait"
@@ -1238,7 +1239,9 @@ function askOperator(request: StockPrepProjectTargetConfirmRequest, ticket: Stoc
   if (request.kind === 'recreate_shared') results.value = []
   return new Promise<StockPreparationWriteAnswer>((resolve) => {
     targetPrompt.value = { request, resolve, ticket }
-    if (props.homePull) void nextTick(() => {
+    // The background channel asks minutes after the press, when the person has likely scrolled away: bring them to the
+    // question, as the home page does. Focus lands on the box, never on a button, so a stray Enter answers nothing.
+    if (props.homePull || largeBomChannel.value) void nextTick(() => {
       if (targetPrompt.value?.resolve !== resolve || !runGuard.isCurrent(ticket)) return
       confirmationEl.value?.focus()
       confirmationEl.value?.scrollIntoView?.({ block: 'center' })
@@ -1451,6 +1454,8 @@ function applyPullOutcome(outcome: StockPrepProjectPullOutcome, ticket: StockPre
       projectNo: submittedProjectNo.value,
       context: runContextKey.value,
       confirmWrite: outcome.mode === 'created' || outcome.mode === 'shared_recreated' || props.homePull ? async (planned) => await askOperator({ kind: 'write', planned }, ticket) === true : undefined,
+      // As in `syncRunner`: a pull that asks nothing before writing still asks when the plan holds 「几条都留着」 groups.
+      confirmKeptDuplicates: (planned, keptDuplicates) => askOperator({ kind: 'write', planned, keptDuplicates }, ticket),
     }
   }
   afterState.value = outcome.after
@@ -1531,6 +1536,7 @@ const runContextKey = computed<string>(() => JSON.stringify([props.projectNo ?? 
  */
 const largeBomChannel = ref<{
   projectNo: string; context: string; confirmWrite?: StockPreparationLargeBomPullOptions['confirmWrite']
+  confirmKeptDuplicates: StockPreparationLargeBomPullOptions['confirmKeptDuplicates']
 } | null>(null)
 
 function onLargeBomSynced(): void {
