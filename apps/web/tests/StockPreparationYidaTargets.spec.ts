@@ -542,13 +542,14 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
     expect(sent('/submissions')).toEqual([])
   })
   describe('a refused save', () => {
-    async function refuse(code: string, status: number) {
+    async function refuse(code: string, status: number, reason?: string, slot = 2) {
       await open([1, 2], [1, 2])
       fetchSpy.mockResolvedValueOnce(ok({ connections: [connection] }))
-      await click('sp-target-edit-2')
-      await readForm(2)
+      await click('sp-target-edit-' + slot)
+      await readForm(slot)
       await click('sp-target-confirm')
-      fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({ ok: false, error: { code } }), { status, headers: { 'content-type': 'application/json' } }))
+      fetchSpy.mockResolvedValueOnce(new Response(JSON.stringify({ ok: false, error: { code } }), { status,
+        headers: { 'content-type': 'application/json', ...(reason ? { 'X-Yida-Setting-Reason': reason } : {}) } }))
       await click('sp-target-save')
     }
     it.each([
@@ -567,6 +568,25 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
       expect(note.nextElementSibling?.textContent).toContain('重新勾选确认')
       expect(q('sp-target-save').disabled).toBe(true)
     })
+    it.each([
+      ['YIDA_SETTING_CHANGED', 2, '已被别处修改'],
+      ['YIDA_SETTING_EXISTS', 2, '本表已有这张宜搭表单的推送配置'],
+      ['YIDA_SETTING_CONNECTION_CHANGED', 2, '所选连接刚刚更新过'],
+      ['YIDA_SETTING_TARGET_MISMATCH', 2, '换回登记时使用的连接。'],
+      // The product form also seals which fields identify a record.
+      ['YIDA_SETTING_TARGET_MISMATCH', 1, '项目号、图号等关键字段的对应'],
+      ['SOMETHING_ELSE', 2, '也可能是配置已在别处改过'],
+    ])('a conflict named %s on form %i says that cause only', async (reason, slot, text) => {
+      await refuse('YIDA_INITIALIZATION_CONFLICT', 409, reason, slot)
+      const note = q('sp-target-error').textContent
+      expect(note).toContain(text)
+      if (reason !== 'SOMETHING_ELSE') expect(note).not.toContain('也可能是')
+      expect(sent('/submissions')).toEqual([])
+    })
+    it('ignores a cause that comes with another refusal', async () => {
+      await refuse('YIDA_INITIALIZATION_INPUT', 400, 'YIDA_SETTING_EXISTS')
+      expect(q('sp-target-error').textContent).toContain('不符合要求')
+    })
     it('closes the window on a denied save, but leaves the reason until it is dismissed', async () => {
       await refuse('YIDA_INITIALIZATION_DENIED', 403)
       expect(find('sp-target-dialog')).toBeNull()
@@ -574,6 +594,38 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
       await click('sp-target-closed-dismiss')
       expect(find('sp-target-closed')).toBeNull()
     })
+  })
+  it('keeps typed options and columns when the same form is read again, and names what no longer fits', async () => {
+    await open([1, 2], [1, 2])
+    fetchSpy.mockResolvedValueOnce(ok({ connections: [connection] }))
+    await click('sp-target-edit-2')
+    const read = async (list: readonly unknown[]) => {
+      fetchSpy.mockResolvedValueOnce(ok({ commandId, mode: 'saved', outcome: 'ok', tokenIssued: true, tokenRetained: false,
+        externalWriteAttempted: false, canSend: false, formRead: { outcome: 'ok', fields: list } }))
+      await click('sp-yida-reuse-read')
+    }
+    const form = catalog(2).fields.map((field, i) => i === 0 ? { ...field, componentName: 'SelectField' } : field)
+    await read(form)
+    expect(find('sp-target-reread')).toBeNull()
+    await type('sp-choice-options-component0', '甲\n乙')
+    await type('sp-target-column-component4', '')
+    await click('sp-target-confirm')
+    // A failed read must not lose the draft either.
+    fetchSpy.mockResolvedValueOnce(new Response('{}', { status: 503 }))
+    await click('sp-yida-reuse-read')
+    expect(q('sp-target-draft-kept').textContent).toContain('重新读取同一张表单后')
+    expect(find('sp-target-save')).toBeNull()
+    await read(form)
+    expect(q('sp-choice-options-component0').value).toBe('甲\n乙')
+    expect(q('sp-target-column-component0').value).toBe('column0')
+    expect(find('sp-target-column-component4')).toBeNull()
+    expect(q('sp-target-reread').textContent).toContain('都已保留')
+    expect(q('sp-yida-target-editor').textContent).not.toContain('已加载上次保存')
+    expect(q('sp-target-confirm').checked).toBe(false)
+    await read(form.filter((_, i) => i !== 1))
+    expect(q('sp-target-reread').textContent).toContain('「图号」已不在表单中或改了类型')
+    expect(q('sp-choice-options-component0').value).toBe('甲\n乙')
+    expect(sent('/target-settings/save')).toEqual([])
   })
   it('locks required fields returned by the catalog and refuses to save without their source column', async () => {
     await open()

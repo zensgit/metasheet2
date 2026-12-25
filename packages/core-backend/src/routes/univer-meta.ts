@@ -256,6 +256,9 @@ import {
   parseViewerFilterParam,
   viewerFilterFieldsPermitted,
 } from '../multitable/viewer-filter'
+import {
+  BATCH_ROWS_QUERY_PARAM, BATCH_ROWS_UNAVAILABLE_CODE, BATCH_ROWS_UNAVAILABLE_MESSAGE, loadBatchRowIds, parseBatchRowsParam,
+} from '../multitable/batch-rows'
 import { assistantSessionAuthorityCurrent, assistantSessionUser, findAssistantFollowUpGrid, isBusinessAssistantEnabled, readBusinessAssistantMode } from '../multitable/business-assistant-policy'
 import { findBomOccurrenceTarget, matchesBomOccurrence, readLatestBomOccurrenceReceipt, resolveRegisteredOccurrence } from '../multitable/stock-preparation-bom-occurrence'
 import { isRegisteredProcurementGrid, resolveProcurementFieldBindings } from '../multitable/stock-preparation-procurement-bindings'
@@ -801,6 +804,8 @@ type UniverMetaView = {
     computedFilterSort?: boolean
     ignoredSortFieldIds?: string[]
     ignoredFilterFieldIds?: string[]
+    /** Only on a `batchRows` read: how many records of the batch this reader can read. */
+    batchRows?: { total: number }
     capabilityOrigin?: MultitableCapabilityOrigin
     permissions?: MultitableScopedPermissions
   }
@@ -10122,7 +10127,17 @@ async function loadViewRecordSelection(
   fields: readonly { id: string; property?: unknown }[],
   access: ResolvedRequestAccess,
   manualRowsOnly: boolean,
-): Promise<{ where: string; params: unknown[] }> {
+  batchRowIds?: string[],
+): Promise<{ where: string; params: unknown[]; batchTotal?: number }> {
+  if (batchRowIds) {
+    const base = await loadViewRecordSelection(query, sheetId, fields, access, manualRowsOnly)
+    // loadBatchRowIds has already left out the records this reader cannot read, so the size counts none of them.
+    return {
+      where: `${base.where} AND id = ANY($${base.params.length + 1}::text[])`,
+      params: [...base.params, batchRowIds],
+      batchTotal: batchRowIds.length,
+    }
+  }
   if (!manualRowsOnly) return { where: 'sheet_id = $1', params: [sheetId] }
   const keyFieldId = manualSupplementKeyFieldId(await loadPlmRowSheetProfile(query, sheetId, fields))
   if (keyFieldId === null) return { where: 'sheet_id = $1 AND FALSE', params: [sheetId] }
@@ -10135,6 +10150,19 @@ async function loadViewRecordSelection(
       AND NOT (id = ANY($5::text[]))`,
     params: [sheetId, keyFieldId, MANUAL_ROW_KEY_V1_PREFIX, manualIdentityWhitespace, denied],
   }
+}
+
+/** `batchRows`: undefined when it was not asked for, null when it is refused (always the same answer). API tokens and
+ * embeds act for no approval reader, so only a session may use it. */
+async function resolveBatchRowIds(req: Request, query: QueryFn, sheetId: string, access: ResolvedRequestAccess): Promise<string[] | null | undefined> {
+  const asked = parseBatchRowsParam(req.query[BATCH_ROWS_QUERY_PARAM])
+  if (asked.kind === 'absent') return undefined
+  if (asked.kind === 'invalid' || !assistantSessionUser(req)) return null
+  return loadBatchRowIds(query, { instanceId: asked.instanceId, sheetId, access })
+}
+
+function sendBatchRowsUnavailable(res: Response): Response {
+  return res.status(404).json({ ok: false, error: { code: BATCH_ROWS_UNAVAILABLE_CODE, message: BATCH_ROWS_UNAVAILABLE_MESSAGE } })
 }
 
 /** The manual-row routes' refusal mapping (null = not one of theirs; the route answers 500). */
@@ -19663,6 +19691,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       // COUNT/SUM is a wrong number, and this route hard-fails rather than truncate by design), and its
       // footer count is exactly the roster cardinality the window withholds. Same values-free 403.
       if (refuseBoundedSheetBulkRead(res, await resolvePeopleSheetReadBound(pool.query.bind(pool), sheetId))) return
+      const batchRowIds = await resolveBatchRowIds(req, pool.query.bind(pool), sheetId, access)
+      if (batchRowIds === null) return sendBatchRowsUnavailable(res)
 
       // #5839 B2 (optional move): the view lookup is a meta_views probe outside the sheet-existence
       // guard's scope, so it moved to AFTER the authority/liveness checks above (it was previously
@@ -19680,7 +19710,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
 
       // max-rows guard: COUNT first, HARD-FAIL (413) with total — never truncate (aggregates must be exact)
       const sheetFields = await loadFieldsForSheetShared(pool.query.bind(pool), sheetId)
-      const selection = await loadViewRecordSelection(pool.query.bind(pool), sheetId, sheetFields, access, manualRowsOnly)
+      const selection = await loadViewRecordSelection(pool.query.bind(pool), sheetId, sheetFields, access, manualRowsOnly, batchRowIds)
       const maxRows = Number(process.env.MULTITABLE_AGGREGATE_MAX_ROWS || '10000')
       const countRes = await pool.query(`SELECT COUNT(*)::int AS n FROM meta_records WHERE ${selection.where}`, selection.params)
       const rawCount = Number((countRes.rows[0] as { n?: number })?.n ?? 0)
@@ -20048,6 +20078,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: VIEWER_FILTER_INVALID_MESSAGE } })
       }
       if (!sheetIdParam || !viewIdParam || req.query.seed !== undefined || req.query.includeLinkSummaries !== undefined
+        || req.query[BATCH_ROWS_QUERY_PARAM] !== undefined
         || (req.query.offset !== undefined && req.query.offset !== '0')
         || (req.query.assistantDetail !== undefined && req.query.assistantDetail !== 'aiFields' && req.query.assistantDetail !== 'summarySources' && !assistantCount && !bomReview && !occurrenceRead)
         || (req.query.limit !== undefined && (typeof req.query.limit !== 'string' || !/^[1-9][0-9]{0,8}$/.test(req.query.limit)))) {
@@ -20099,6 +20130,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       // be created by server provisioning.
       if (seedMayMaterialize && isStockPreparationOverviewSheetIdCandidate(sheetId)) return sendDerivedSheetIdReserved(res)
       if (!seedMayMaterialize && sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
+      const batchRowIds = await resolveBatchRowIds(req, pool.query.bind(pool), sheetId, access)
+      if (batchRowIds === null) return sendBatchRowsUnavailable(res)
       // #5807 — People system sheet: bound the QUANTITY, never the authority. Resolved AFTER the 401/403/
       // 404 above (it must add no oracle) and BEFORE every record query below, so the SQL itself asks for
       // at most the window. `readBound.bounded` is false for every ordinary sheet and every branch below
@@ -20300,7 +20333,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       let rows: UniverMetaRecord[] = []
       let page: UniverMetaView['page'] | undefined
 
-      const selection = await loadViewRecordSelection(pool.query.bind(pool), sheetId, fields, access, manualRowsOnly)
+      const selection = await loadViewRecordSelection(pool.query.bind(pool), sheetId, fields, access, manualRowsOnly, batchRowIds)
       const hasSearch = search.length > 0
       const hasFilterOrSort = sortRules.length > 0 || !!filterInfo
       const hasSimpleSearchFastPath = hasSearch && !hasFilterOrSort
@@ -20791,7 +20824,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         ...(personSummaries ? { personSummaries } : {}),
         ...(attachmentSummaries ? { attachmentSummaries } : {}),
         ...(viewConfig ? { view: redactViewConfigFilterLiterals(viewConfig, allowedFieldIds) } : {}),
-        ...(meta ? { meta } : {}),
+        meta: selection.batchTotal === undefined ? meta : { ...meta, batchRows: { total: selection.batchTotal } },
         ...(page ? { page } : {}),
       }
       return res.json({ ok: true, data: view })

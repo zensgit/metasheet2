@@ -3429,6 +3429,35 @@ describe('MultitableWorkbench view wiring', () => {
     }
   })
 
+  it.each([
+    ['a visible column', {}, {}, 'P-1'],
+    ['a column hidden on the sheet', { property: { hidden: true } }, {}, ''],
+    ['a column this user may not see', {}, { fld_project: { visible: false, readOnly: false } }, ''],
+  ])('hands the loaded rows and only visible columns to the start of a linked workflow: project number in %s', async (_name, field, permissions, expected) => {
+    workbenchMock.capabilities.value.canSubmitApproval = true
+    workbenchMock.client.getBatchWorkflowSettings = vi.fn().mockResolvedValue({ requiresTemplateLink: true })
+    workbenchMock.client.getBatchWorkflowForm = vi.fn().mockResolvedValue({
+      definitionId: 'v4', template: { id: 'published', formFields: [{ id: 'number', type: 'text', label: '项目号', required: true }] },
+    })
+    const picker = vi.spyOn(workflowOptions, 'getWorkflowOptions').mockResolvedValue({
+      version: 4, links: [{ templateId: 'published', definitionId: 'v4', name: 'Review' }],
+    })
+    gridMock.fields.value = [...gridMock.fields.value, { id: 'fld_project', name: '项目号', type: 'string', ...field }]
+    gridMock.fieldPermissions.value = { ...gridMock.fieldPermissions.value, ...permissions }
+    gridMock.rows.value = [{ id: 'rec_1', version: 1, data: { fld_project: 'P-1' } }]
+    try {
+      mountWorkbench()
+      await flushUi()
+      container!.querySelector<HTMLButtonElement>('[data-select-rows]')!.click()
+      await flushUi()
+      document.querySelector<HTMLButtonElement>('[data-testid="linked-workflow-start"]')!.click()
+      await flushUi()
+      expect(document.querySelector<HTMLInputElement>('[data-testid="record-approval-field-number"]')!.value).toBe(expected)
+    } finally {
+      picker.mockRestore()
+    }
+  })
+
   it('opens workflow designer with multitable context when automation is enabled', async () => {
     workbenchMock.capabilities.value.canManageAutomation = true
     mountWorkbench()

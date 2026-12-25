@@ -1,7 +1,7 @@
 import { onAuthPrincipalChange, readAuthSessionSignature, readStoredToken, TOKEN_KEYS } from '../../composables/authPrincipal'
 import { EXPLICIT_SESSION_ORG_KEY } from '../../utils/explicitSessionOrg'
-import { registrationRows, targetConfig, type YidaTargetConfig, type YidaTargetDraftInput, type YidaTargetSave,
-  type YidaTargetSetting, type YidaTargetState } from './yidaTargetSettings'
+import { registrationRows, targetConfig, yidaSettingReason, type YidaSettingReason, type YidaTargetConfig,
+  type YidaTargetDraftInput, type YidaTargetSave, type YidaTargetSetting, type YidaTargetState } from './yidaTargetSettings'
 import { YIDA_SEND_REQUEST_MAX_BYTES } from './yidaSendBudget'
 
 export interface YidaOwnerDraftInput {
@@ -182,7 +182,12 @@ const errorStatuses: Readonly<Record<string, readonly number[]>> = Object.freeze
 })
 export class YidaOwnerClientError extends Error {
   readonly code: string
-  constructor(code: string) { super(code); this.name = 'YidaOwnerClientError'; this.code = code }
+  /** The named cause of a refused target setting, when the server gave one. */
+  readonly reason?: YidaSettingReason
+  constructor(code: string, reason?: YidaSettingReason) {
+    super(code); this.name = 'YidaOwnerClientError'; this.code = code
+    if (reason) this.reason = reason
+  }
 }
 type Row = Record<string, unknown>
 function invalid(): never { throw new YidaOwnerClientError('YIDA_OWNER_RESPONSE_INVALID') }
@@ -473,7 +478,7 @@ export function createYidaOwnerClient(options: { onInvalidated?: (code?: string)
         const error = object(envelope.error, ['code'])
         if (typeof error.code !== 'string' || !Object.prototype.hasOwnProperty.call(errorStatuses, error.code) || !errorStatuses[error.code].includes(response.status)) invalid()
         if (error.code === 'YIDA_OWNER_HTTP_DENIED' || error.code === 'YIDA_INITIALIZATION_DENIED') invalidate(error.code)
-        throw new YidaOwnerClientError(error.code)
+        throw new YidaOwnerClientError(error.code, yidaSettingReason(error.code, response.headers))
       }
       if (response.status !== status) invalid()
       const result = parse(envelope.data)

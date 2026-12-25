@@ -110,6 +110,30 @@ const PROJECT_TARGET_PULL_CODE_UNKNOWN = 'UNKNOWN'
 // overview write makes host calls while it holds the lock, and registry transitions must not wait on it.
 const PROJECT_OVERVIEW_LOCK_PREFIX = 'stock-prep-project-overview:'
 
+// What each built-in plan does before anyone changes it, for telling an adjusted plan from an untouched one.
+// The editor owns these defaults (materialDisposition.ts, materialRuleOptions.ts); materialChangeRules.spec.ts
+// compares every choice against them. Anything not listed is 'must' for a level and 'keep' for a manual column.
+const PLAN_LEVEL_DEFAULTS = Object.freeze({
+  std: Object.freeze({ added: 'auto', version_changed: 'warn', parent_changed: 'warn', name_changed: 'warn' }),
+  custom: Object.freeze({}),
+  spare: Object.freeze({ added: 'auto', version_changed: 'log', parent_changed: 'log', name_changed: 'log' }),
+})
+const PLAN_ACTION_DEFAULTS = Object.freeze({
+  std: Object.freeze({ quantity_increase: 'supplement', added: 'append', designer_changed: 'log', remark_changed: 'log' }),
+  custom: Object.freeze({ designer_changed: 'log', remark_changed: 'warn' }),
+  spare: Object.freeze({ quantity_increase: 'independent', added: 'append', designer_changed: 'log', remark_changed: 'log' }),
+})
+const PLAN_MANUAL_DEFAULTS = Object.freeze({ arrival_date: 'reconfirm', warehouse_status: 'initialize' })
+
+/** Does this plan act differently from the built-in it is based on? Choosing the default again does not count. */
+function materialChangePlanAdjusted(plan) {
+  const differs = (choices, defaults, otherwise) =>
+    Object.entries(choices || {}).some(([key, choice]) => choice !== (defaults[key] || otherwise))
+  return differs(plan.overrides, PLAN_LEVEL_DEFAULTS[plan.preset], 'must')
+    || differs(plan.actions, PLAN_ACTION_DEFAULTS[plan.preset], 'choose')
+    || differs(plan.manual, PLAN_MANUAL_DEFAULTS, 'keep')
+}
+
 class StockPreparationProjectTargetStoreError extends Error {
   constructor(status, code, message, details = {}) {
     super(message)
@@ -439,6 +463,37 @@ function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.ran
     return input.includeHistory === true ? { ...state, history: materialChangeHistory(row) } : state
   }
 
+  // Which plan each of this tenant's sheets uses, in one query. The plan's name and whether it was changed:
+  // no levels, choices or history. A damaged document marks its own row, and the other rows are still listed.
+  async function listMaterialChangeRulesUsage(input = {}) {
+    const rows = await tenantRows(requiredString(input.tenantId, 'tenantId'))
+    // An archived registration of the same sheet counts too: the sheet no longer identifies one project.
+    const registrations = new Map()
+    for (const row of rows) if (row.sheet_id) registrations.set(row.sheet_id, (registrations.get(row.sheet_id) || 0) + 1)
+    return rows.map(row => {
+      let state = null
+      try {
+        state = materialChangeState(row)
+      } catch (error) {
+        if (error?.code !== 'STOCK_PREP_MATERIAL_CHANGE_RULES_CORRUPT') throw error
+      }
+      return {
+        projectNo: row.project_no,
+        sheetId: optionalString(row.sheet_id) || null,
+        status: PROJECT_TARGET_STATUSES.includes(row.status) ? row.status : null,
+        shared: registrations.get(row.sheet_id) > 1,
+        readable: state !== null,
+        version: state ? state.version : null,
+        plan: state ? {
+          name: state.rules.active.name,
+          preset: state.rules.active.preset,
+          adjusted: materialChangePlanAdjusted(state.rules.active),
+        } : null,
+        copies: state ? state.rules.saved.map(copy => copy.name) : [],
+      }
+    })
+  }
+
   // Limit the wait for a membership verdict, including on older hosts that
   // borrow a second connection. A late approval cannot resume the write.
   // This does not cancel a database query or bound the time needed to roll back.
@@ -523,15 +578,17 @@ function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.ran
     })
   }
 
-  /** Every row of this tenant (active and archived), oldest first. The 200-row cap counts both. */
-  async function list(input = {}) {
-    const tenantId = requiredString(input.tenantId, 'tenantId')
-    const rows = allRows(await db.select(PROJECT_TARGET_TABLE, {
+  async function tenantRows(tenantId) {
+    return allRows(await db.select(PROJECT_TARGET_TABLE, {
       where: { tenant_id: tenantId },
       orderBy: ['created_at', 'ASC'],
       limit: 1000,
     }))
-    return rows.map(rowToPublicTarget)
+  }
+
+  /** Every row of this tenant (active and archived), oldest first. The 200-row cap counts both. */
+  async function list(input = {}) {
+    return (await tenantRows(requiredString(input.tenantId, 'tenantId'))).map(rowToPublicTarget)
   }
 
   /** Registered rows of this tenant, archived INCLUDED — an archived sheet is still a live sheet. */
@@ -989,7 +1046,7 @@ function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.ran
 
   return {
     get, list, count, create, archive, restore, withActiveRowLocked, updateProjectFields, getProjectFields, listProjectFields, recordPullOutcome, recordCounts, tryWithOverviewLock,
-    getActiveRegistrationId, getActiveRegistrationIdWithin, getMaterialRulesBinding, getMaterialChangeRules, updateMaterialChangeRules,
+    getActiveRegistrationId, getActiveRegistrationIdWithin, getMaterialRulesBinding, getMaterialChangeRules, listMaterialChangeRulesUsage, updateMaterialChangeRules,
     getPilotState, getPilotStateBySheetId, listPilotStates, markPilotEnabled, probeTableReadable,
   }
 }
@@ -1024,5 +1081,6 @@ module.exports = {
     rowToPilotState,
     dayOrNull,
     isUniqueViolation,
+    materialChangePlanAdjusted,
   },
 }
