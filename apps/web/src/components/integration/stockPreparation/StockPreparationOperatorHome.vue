@@ -194,13 +194,16 @@
           <span>{{ bi('最近更新', 'Last update') }}</span>
           <span>{{ bi('操作', 'Actions') }}</span>
         </div>
+        <!-- Nothing is said about matches until the list has been read: a link can start the page filtered. -->
         <p
-          v-if="visibleCards.length === 0"
+          v-if="directorySettled && visibleCards.length === 0"
           class="sp-home__filter-empty"
           data-testid="stock-prep-operator-home-filter-empty"
           data-empty-state="filter_empty"
         >
-          {{ searchTerm && !searchMatches.length && archivedCards.length
+          {{ !directoryAvailable
+            ? bi('完整的项目清单这次没有读到，列表里只有这台电脑记得的项目，其中没有符合条件的。清除筛选后可以查看这些项目。', 'The full project list could not be read. This list only has projects this computer remembers, and none of them match. Clear filters to see them.')
+            : searchTerm && !searchMatches.length && archivedCards.length
             ? bi(`未归档的项目里没有匹配的，下面「已归档」里有 ${archivedCards.length} 个。清除筛选后可以查看全部项目。`, `No match among projects that are not archived. ${archivedCards.length} under Archived below. Clear filters to see all projects.`)
             : searchTerm && !searchMatches.length && canPull
             ? bi('当前列表没有匹配的项目。输入完整项目号后点「＋ 拉取项目」查询 PLM，或清除筛选查看全部项目。', 'No matching project. Enter the full number and select Pull project to check PLM, or clear filters to see all projects.')
@@ -378,7 +381,7 @@
       class="sp-home__archived"
       data-testid="stock-prep-operator-home-archived"
       :data-archived-count="archivedCards.length"
-      :open="fromQueryPage || !!searchTerm"
+      :open="(fromQueryPage && activeFilter === 'all') || !!searchTerm"
     >
       <summary class="sp-home__archived-summary" data-testid="stock-prep-operator-home-archived-summary">
         {{ bi(archivedHeading.zh, archivedHeading.en) }}
@@ -1224,7 +1227,7 @@ const visibleCards = computed(() => {
 // ── 更多筛选 and 项目摘要: what the former 项目查询 page added ───────────────────────────────────────
 
 const moreFiltersId = useId()
-/** The link came from the former 项目查询 page, which listed archived projects with the others. */
+/** The link came from the former 项目查询 page, which listed archived projects under 「全部」 only. */
 const fromQueryPage = props.listQuery?.fromQueryPage === true
 const source = ref<StockPrepProjectQuerySourceKey>(props.listQuery?.source ?? 'all')
 const showDetails = ref(props.listQuery?.showDetails ?? false)
@@ -1292,7 +1295,7 @@ const oldLinkExtra = computed(() => oldLinkStatus.value === 'all' ? 0
 const selection = ref(props.listQuery?.selection ?? '')
 const summaryEl = ref<InstanceType<typeof StockPreparationProjectSummary>>()
 const selectedCard = computed(() => allCards.value.find(card => card.projectNo === selection.value))
-const selectionOutsideList = computed(() => !!selectedCard.value
+const selectionOutsideList = computed(() => directorySettled.value && !!selectedCard.value
   && ![...visibleCards.value, ...archivedCards.value].some(card => card.projectNo === selection.value))
 let summaryOpener: HTMLElement | null = null
 

@@ -17,6 +17,8 @@ import { createApp, h as render, nextTick, ref, type App as VueApp } from 'vue'
 //   Q-15 the summary's row count never prints 「读不到」 as 0.
 //   Q-17 projects removed from the list can still be found.
 //   Q-18 an old link's status says how many projects this list groups elsewhere.
+//   Q-19 a filtered link says nothing about matches while the list is being read, and after a failed
+//        read speaks only for the projects this computer remembers.
 // The URL half (which keys are written, the old `?tab=`) is in StockPreparationWorkspace.spec.ts.
 
 const h = vi.hoisted(() => ({ locale: 'zh-CN' as string, apiFetch: vi.fn() }))
@@ -91,7 +93,7 @@ async function flush(): Promise<void> {
     await new Promise((resolve) => setTimeout(resolve, 0))
   }
 }
-async function mount(input: { directory?: Row | null; memory?: StockPrepRecentProjectEntry[]; targets?: Row[]; query?: Record<string, unknown> } = {}): Promise<void> {
+async function mount(input: { directory?: Row | null; loaded?: boolean; memory?: StockPrepRecentProjectEntry[]; targets?: Row[]; query?: Record<string, unknown> } = {}): Promise<void> {
   app?.unmount()
   root.innerHTML = ''
   emitted = []
@@ -100,7 +102,7 @@ async function mount(input: { directory?: Row | null; memory?: StockPrepRecentPr
     render: () => render(StockPreparationOperatorHome, {
       scope: SCOPE,
       directory: (input.directory === undefined ? three() : input.directory) as never,
-      directoryLoaded: true,
+      directoryLoaded: input.loaded ?? true,
       memory: input.memory ?? [],
       projectTargets: input.targets ? { count: input.targets.length, limit: 200, items: input.targets } as never : null,
       listQuery: input.query ? stockPrepListQueryFromRoute(input.query) : null,
@@ -293,6 +295,35 @@ describe('links (Q-02 / Q-03 / Q-16 / Q-18)', () => {
     await mount({ ...input, query: { tab: 'home', status: 'ready' } })
     expect(listed()).toEqual([A])
     expect(home('old-link-note')).toBeNull()
+  })
+})
+
+describe('a filtered link before the list is read, or when it cannot be (Q-19)', () => {
+  const memory = [{ projectNo: A, updatedAt: '2026-09-01T00:00:00.000Z', postureKey: 'ready' as const }]
+  const links = [{ q: '甲项目' }, { status: 'pending_decision' }]
+
+  it.each(links)('says nothing about matches while the list is being read: %o', async (link) => {
+    const query = { tab: 'project-query', sel: A, ...link }
+    await mount({ directory: null, loaded: false, memory, query })
+    expect(home('loading')).not.toBeNull()
+    expect(listed()).toEqual([])
+    expect(home('filter-empty')).toBeNull()
+    expect(summary('outside-list')).toBeNull()
+    // The same link once the list is read: the project was there all along.
+    await mount({ memory, query })
+    expect(listed()).toContain(A)
+  })
+
+  it.each(links)('after a failed read speaks only for what this computer remembers, and never says to pull: %o', async (link) => {
+    await mount({ directory: null, memory, query: { tab: 'project-query', ...link } })
+    expect(home('empty')!.dataset.emptyState).toBe('directory_unavailable')
+    const text = home('filter-empty')!.textContent!
+    expect(text).toContain('完整的项目清单这次没有读到')
+    expect(text).toContain('这台电脑记得的项目')
+    expect(text).not.toMatch(/拉取|PLM|一个项目都没有/)
+    home<HTMLButtonElement>('clear-search')!.click()
+    await flush()
+    expect(listed()).toEqual([A])
   })
 })
 
