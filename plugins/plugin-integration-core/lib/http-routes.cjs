@@ -6914,7 +6914,7 @@ function requireStockPreparationAudit() {
           // The overview sheet shows the same counts; it follows behind the answer.
           void (async () => {
             for (const projectNo of result.changedProjectNos) await updateProjectOverviewRowBestEffort(tenantId, projectNo)
-          })()
+          })().catch(() => {})
         } catch (error) {
           failure = error
         }
@@ -6923,7 +6923,7 @@ function requireStockPreparationAudit() {
             code: loggableOverviewUpdateCode(failure),
           })
         }
-      })
+      }).catch(() => {})
       entry.tail = entry.waiting
     }
     let timer

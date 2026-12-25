@@ -2910,6 +2910,64 @@ test('O-34d a slow recount does not hold the list: it answers with the counts it
   }
 })
 
+test('O-34e what happened while a sheet was being counted again stays: a later count, an archived project, one deleted and created again; an earlier count that comes in between does not', async () => {
+  const h = mount()
+  try {
+    withSheetChangeTimes(h)
+    h.seedRegistryRow(PROJECT)
+    const a = seedProjectRows(h, PROJECT, { total: 3, active: 3 })
+    assert.equal((await ensure(h, PULLER)).statusCode, 200)
+    assert.equal((await refresh(h)).statusCode, 200)
+    const row = registryRow(h)
+    const read = h.records.queryRecords
+    // Everything is ticked and the list opened; `meanwhile` runs after the rows were read and before the counts are saved.
+    const openWhile = async (meanwhile) => {
+      h.twoMinutesPass()
+      h.edit(a.sheetId, markDone(a.objectId))
+      h.records.queryRecords = async (input) => {
+        const page = await read(input)
+        if (input.sheetId === a.sheetId) { h.records.queryRecords = read; meanwhile() }
+        return page
+      }
+      await listedCounts(h)
+      return [row.active_row_count, row.procurement_open_count, row.warehouse_open_count]
+    }
+    assert.deepEqual(await openWhile(() => {
+      Object.assign(row, { active_row_count: 5, procurement_open_count: 2, warehouse_open_count: 1, counts_at: new Date(new Date().getTime() + 1000) })
+    }), [5, 2, 1], 'a pull saved a later count')
+    assert.deepEqual(await openWhile(() => { row.status = 'archived' }), [5, 2, 1], 'archived')
+    row.status = 'active'
+    const createdAt = row.created_at
+    assert.deepEqual(await openWhile(() => { row.created_at = new Date() }), [5, 2, 1], 'deleted and created again')
+    row.created_at = createdAt
+    const update = h.db.updateRow
+    h.db.updateRow = async (table, set, where) => {
+      h.db.updateRow = update
+      row.counts_at = new Date(row.counts_at.getTime() + 1000)
+      return update(table, set, where)
+    }
+    assert.deepEqual(await openWhile(() => {}), [3, 0, 0], 'a count that began earlier was saved first')
+  } finally { h.restore() }
+})
+
+test('O-34f a logger that throws neither fails the list nor stops later recounts', async () => {
+  const h = mount({ logger: { info() {}, error() {}, warn() { throw new Error('the disk is full') } } })
+  try {
+    withSheetChangeTimes(h)
+    h.seedRegistryRow(PROJECT)
+    const a = seedProjectRows(h, PROJECT, { total: 3, active: 3 })
+    assert.equal((await ensure(h, PULLER)).statusCode, 200)
+    assert.equal((await refresh(h)).statusCode, 200)
+    h.twoMinutesPass()
+    h.edit(a.sheetId, markDone(a.objectId))
+    const read = h.records.queryRecords
+    h.records.queryRecords = async () => { throw new Error('cannot read') }
+    assert.deepEqual(await listedCounts(h), [3, 3, 3])
+    h.records.queryRecords = read
+    assert.deepEqual(await listedCounts(h), [3, 0, 0])
+  } finally { h.restore() }
+})
+
 // S3 follow-ups 2, fix round 1 (R5): the runner's own self-tests, OUTSIDE it — synchronous, at top level, before it. A
 // failure here is an uncaught throw: this suite exits 1 even when the runner's own failure exit is broken.
 for (const [name, fn] of runnerSelfTests) {

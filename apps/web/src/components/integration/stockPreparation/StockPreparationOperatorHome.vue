@@ -241,7 +241,7 @@
             >{{ pullLabel(card) }}</button>
             <button
               v-if="hasStatusAction(card)" type="button" class="sp-home__card-open sp-home__status-action"
-              data-testid="stock-prep-operator-home-card-action" :disabled="exportingProjectNo === card.projectNo"
+              data-testid="stock-prep-operator-home-card-action" :disabled="!directorySettled || exportingProjectNo === card.projectNo"
               @click="onCardAction(card)"
             >{{ cardActionLabel(card) }}</button>
             <p v-if="card.postureFromMemory" class="sp-home__card-note">
@@ -693,6 +693,8 @@ const props = withDefaults(
      * says exactly what it said before S2.
      */
     projectTargets?: StockPrepProjectTargetList | null
+    /** The registry list was not read (yet). Then no project with its own sheet is said to be ready: rows may be open. */
+    countsUnread?: boolean
     /**
      * S3 (R-37): whether THIS viewer holds `projectOverview.refresh` — the parent resolves it from the
      * workbench manifest mirror (`grantedStockPrepCapabilities`), the same way it resolves the
@@ -721,6 +723,7 @@ const props = withDefaults(
     pullNotice: '',
     canOpenRefreshQueue: false,
     projectTargets: null,
+    countsUnread: false,
     canRefreshOverview: false,
     canEnsureOverview: false,
     targetApi: null,
@@ -820,8 +823,26 @@ const hiddenCount = computed(() => effectiveHidden.value.size)
  */
 const partitionedCards = computed(() => partitionOperatorHomeCards(allCards.value
   .filter(card => includeRemoved.value || !isRemoved(card))))
+// Use the newest complete directory and registry snapshot. Never issue one request per project.
+const targetRows = computed(() => {
+  const indexed = new Map<string, StockPrepProjectTargetList['items'][number] | null>()
+  for (const row of props.projectTargets?.items ?? []) {
+    indexed.set(row.projectNo, indexed.has(row.projectNo) ? null : row)
+  }
+  return indexed
+})
+/**
+ * The directory, with the row counts of the registry list: the directory can be read while edited sheets are still being
+ * counted again, the list is read after that.
+ */
+const countedProjects = computed(() => directoryProjects.value.map((project) => {
+  if (typeof project.archived !== 'boolean') return project
+  if (props.countsUnread) return { ...project, pulledRowCount: null }
+  const rowCount = targetRows.value.get(project.projectNo)?.rowCount
+  return typeof rowCount === 'number' ? { ...project, pulledRowCount: rowCount } : project
+}))
 /** Every project this page knows, including the ones this computer removed from the list. */
-const allCards = computed(() => sortOperatorHomeCards(buildOperatorHomeCards(directoryProjects.value, props.memory ?? [])))
+const allCards = computed(() => sortOperatorHomeCards(buildOperatorHomeCards(countedProjects.value, props.memory ?? [])))
 const includeRemoved = ref(props.listQuery?.includeRemoved ?? false)
 function isRemoved(card: StockPrepHomeCard): boolean {
   // The same exception the card builder makes: a project with live pending work is never hidden.
@@ -1146,14 +1167,6 @@ const removedMatchCount = computed(() => !searchTerm.value || includeRemoved.val
 const matchingPulls = computed(() => sourceMatches.value.filter(card => pendingWork.value.get(card.projectNo)?.kind === 'pull'))
 const matchingPullCount = computed(() => matchingPulls.value.length)
 const filteredProjects = computed(() => pullOnly.value ? matchingPulls.value : sourceMatches.value)
-// Use the newest complete directory and registry snapshot. Never issue one request per project.
-const targetRows = computed(() => {
-  const indexed = new Map<string, StockPrepProjectTargetList['items'][number] | null>()
-  for (const row of props.projectTargets?.items ?? []) {
-    indexed.set(row.projectNo, indexed.has(row.projectNo) ? null : row)
-  }
-  return indexed
-})
 const directoryRows = computed(() => new Map(directoryProjects.value.map(row => [row.projectNo, row])))
 
 function activeCount(no: string) {

@@ -635,9 +635,10 @@ async function recountChangedProjectSheets({ provisioning, recordsApi, store, te
         result.lastError = Object.assign(new Error('the rows of a project sheet could not be read'), { code: 'STOCK_PREP_PROJECT_ROWS_UNREADABLE' })
         continue
       }
-      await store.recordCounts({
+      const written = await store.recordCounts({
         tenantId,
         projectNo: target.projectNo,
+        onlyIfStill: target,
         rowCount: counts.rowCount,
         activeRowCount: counts.activeRowCount,
         countsBounded: counts.bounded === true,
@@ -645,7 +646,7 @@ async function recountChangedProjectSheets({ provisioning, recordsApi, store, te
         warehouseOpenCount: counts.warehouseOpenCount,
         countsAt,
       })
-      if (countsDifferFromRegistry(target, counts)) result.changedProjectNos.push(target.projectNo)
+      if (written && countsDifferFromRegistry(target, counts)) result.changedProjectNos.push(target.projectNo)
     } catch (error) {
       result.lastError = error
     }

@@ -869,6 +869,29 @@ describe('首页项目的表格入口和设置', () => {
     } finally { unmount() }
   })
 
+  it('项目清单读得比重新统计早时，以项目表清单里的行数为准', () => {
+    const { root, unmount } = mountIsolated(StockPreparationOperatorHome, {
+      scope: SCOPE, canPull: false, directoryLoaded: true, projectTargets: targetList(8, 8),
+      directory: directoryWith({ projectName, archived: false, pendingDecisionCount: 0, pulledRowCount: 0 }),
+    })
+    try {
+      expect(find(root, 'stock-prep-operator-home-card-badge')?.textContent).toContain('待填写')
+    } finally { unmount() }
+  })
+
+  it('清单还没读完时，这台电脑记得的项目先不能导出', async () => {
+    const loaded = ref(false)
+    const { root, unmount } = mountIsolated(defineComponent(() => () => vnode(StockPreparationOperatorHome, {
+      scope: SCOPE, canPull: false, directoryLoaded: loaded.value, memory: [{ projectNo: PROJECT_NO, postureKey: 'ready', updatedAt: '2026-12-25T01:00:00.000Z' }],
+    })), {})
+    try {
+      expect(find(root, secondary)?.disabled).toBe(true)
+      loaded.value = true
+      await nextTick()
+      expect(find(root, secondary)?.disabled).toBe(false)
+    } finally { unmount() }
+  })
+
   it.each(['missing', 'denied', 'network'] as const)('未获核验的表格留在首页提示 (%s)', async failure => {
     const readVerifiedSheet = vi.fn()
     if (failure === 'network') readVerifiedSheet.mockRejectedValue(new TypeError('synthetic network failure'))
