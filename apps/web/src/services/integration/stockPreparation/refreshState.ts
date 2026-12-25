@@ -226,7 +226,7 @@ export interface StockPrepRefreshBanner {
   /** The open-hold count folded into the sentence (pending_confirmation only), else null. */
   count: number | null
   /**
-   * True only for a puller (`canOpenQueue`) AND a project with work on 拉取待确认: holds to decide, or (PR-9, R-77 ⑥) a
+   * True only for a puller (`canOpenQueue`) AND a project with work on 物料变更确认: holds to decide, or (PR-9, R-77 ⑥) a
    * written change awaiting its review (变更复核 is a section of that page).
    */
   link: boolean
@@ -282,7 +282,7 @@ export function stockPrepPendingSplit(board: { pendingDecisionCount?: unknown } 
 }
 
 /**
- * The rail badge of 拉取待确认 for the OPEN project (R-62 ④): its open holds PLUS its written changes awaiting review
+ * The rail badge of 物料变更确认 for the OPEN project (R-62 ④): its open holds PLUS its written changes awaiting review
  * (PR-9, R-77 ⑤ — both are the puller's work on that page), when positive; else null.
  */
 export function stockPrepRefreshRailCount(stanza: StockPrepRefreshStanza | null): number | null {

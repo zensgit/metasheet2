@@ -84,7 +84,7 @@ test.describe('设计稿 §6.1 —— P0 验收', () => {
     expectNoUnmockedRoutes(emptyLog)
   })
 
-  test('P0-02 从工作区进确认队列,输入框自动带上项目号;换一个项目号,队列跟着变', async ({ page }) => {
+  test('P0-02 从工作区进数据冲突确认,输入框自动带上项目号;换一个项目号,队列跟着变', async ({ page }) => {
     const log = await openStockPrepHarness(page, {
       actor: 'operator',
       scenario: 'ready',

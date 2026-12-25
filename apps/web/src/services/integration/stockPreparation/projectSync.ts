@@ -31,7 +31,7 @@
 // does NOT apply. It could — the server mints a token even in that state and `acceptManualConfirmHold`
 // would push the plan through with the held rows unwritten — and it deliberately does not, because
 // "the import half-succeeded and nobody said so" is precisely the failure the confirmation queue
-// exists to prevent. Instead it reconciles (which is what puts those rows in the 确认队列 tab) and
+// exists to prevent. Instead it reconciles (which is what puts those rows in the 数据冲突确认 tab) and
 // reports the write step as SKIP with the pending count, in the install page's SKIP-aware register:
 // a skipped step is human work still outstanding, rendered as prominently as a successful one.
 //
@@ -128,7 +128,7 @@ export type StockPreparationProjectSyncReason =
   | 'PLAN_PILOT_OVER_SMALL_LANE_LIMIT'
   | 'PLAN_PILOT_STATE_UNREADABLE'
   // 备料分批拉取第一期 step 4 PR-7 (design §13, §23.8 F-19). SUSPENDED: a governed project's preview found holds only
-  // a 拉取人员 decides (on 「拉取待确认」) — the plan WAS produced, so the step is OK with the counts, and the write
+  // a 拉取人员 decides (on 「物料变更确认」) — the plan WAS produced, so the step is OK with the counts, and the write
   // SKIPs. RECOVERY_PENDING: an earlier write did not finish ("awaiting recovery" — never the source-data sentence of
   // PLAN_NOT_APPLYABLE). STATE_MOVED: 409, a write finished / a relationship was decided during this preview
   // ("preview again", the reason shown — never 「没能连上取数」). REFRESH_STORE_UNAVAILABLE: the batch-refresh store
@@ -142,7 +142,7 @@ export type StockPreparationProjectSyncReason =
   | 'PLAN_REFRESH_STORE_UNAVAILABLE'
   | 'PLAN_REFRESH_SCOPE_CHANGED'
   // 备料分批拉取第一期 step 5 PR-9 (R-77 ⑦, mirroring R-62 ⑦'s `suspended`): a governed project with a WRITTEN content
-  // change awaiting its review (变更复核 on 「拉取待确认」). The plan was produced — the step is OK with the count of
+  // change awaiting its review (变更复核 on 「物料变更确认」). The plan was produced — the step is OK with the count of
   // pending reviews — and the write SKIPs (the server mints no token). Human work, not a fault; never PLAN_NOT_APPLYABLE.
   | 'PLAN_REVIEW_PENDING'
   // 2. 确认
@@ -595,7 +595,7 @@ export interface StockPreparationProjectSyncReport {
   verdict: StockPreparationProjectSyncVerdict
   /** Rows the plan stopped on: `counts.manual_confirm` from the dry run. */
   pendingConfirmCount: number
-  /** Decisions now waiting in the 确认队列 tab (reconcile's `counts.pending`). */
+  /** Decisions now waiting in the 数据冲突确认 tab (reconcile's `counts.pending`). */
   queuedDecisionCount: number
   /** The plan's own numbers, for the plain sentence. Null until the dry run lands. */
   planned: { add: number; update: number; skip: number; inactive: number; manualConfirm: number } | null
@@ -1765,7 +1765,7 @@ export async function runStockPreparationProjectSync(
   }
   if (planStep.status !== 'ok') return done()
 
-  // PR-7 (design §13; R-62 ⑦): a SUSPENDED pull stops here. The holds are a puller's decision on 「拉取待确认」 first;
+  // PR-7 (design §13; R-62 ⑦): a SUSPENDED pull stops here. The holds are a puller's decision on 「物料变更确认」 first;
   // the ledger reconcile is deferred (a confirm re-keys it, design §6.2) and the write is NEVER attempted — not with
   // the absent token, and never with `acceptManualConfirmHold` (the module header's rule extends to holds).
   if (planStep.reason === 'PLAN_SUSPENDED') {

@@ -1,4 +1,4 @@
-// 备料分批拉取第一期 step 5 PR-9 (design §10.3, §13; register R-77) — 「拉取待确认」's change-plan sections: the client for
+// 备料分批拉取第一期 step 5 PR-9 (design §10.3, §13; register R-77) — 「物料变更确认」's change-plan sections: the client for
 // the three PR-8 routes (#6584) and the pure helpers the sections are built from. Kept out of any `api/` directory on
 // purpose (the vite browser harness routes `**/api/**`).
 //
