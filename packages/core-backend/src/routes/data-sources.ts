@@ -35,7 +35,6 @@ import {
   K3_DESTINATION_MARKER_IMMUTABLE_MESSAGE,
 } from '../data-adapters/k3-destination-write-fence'
 import { DATA_SOURCE_DEFAULT_LIMIT, DATA_SOURCE_MAX_ROWS } from '../data-adapters/BaseAdapter'
-import { namedOrgId } from '../org/org-membership-at-home'
 
 const logger = new Logger('DataSourcesRouter')
 
@@ -387,7 +386,8 @@ function resolveUserId(req: Request): string | undefined {
  * caller-controlled x-tenant-id compatibility header.
  */
 function resolveAuthenticatedTenantId(req: Request): string | undefined {
-  return namedOrgId(req.authenticatedTenantId)
+  const tenantId = req.authenticatedTenantId
+  return typeof tenantId === 'string' && tenantId.trim().length > 0 ? tenantId.trim() : undefined
 }
 
 /**

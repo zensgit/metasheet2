@@ -72,7 +72,6 @@ import {
 } from '../org-profile/org-profile-text'
 import { jsonError, jsonOk } from '../util/response'
 import { ensurePlatformAdmin } from './admin-users'
-import { namedOrgId } from '../org/org-membership-at-home'
 
 const logger = new Logger('OrgProfileRoutes')
 
@@ -124,7 +123,7 @@ function answering(scope: string, handler: Handler): RequestHandler {
 
 /** The organization of the verified session token, or '' when the session has none. Nothing else is consulted. */
 function sessionOrgIdOf(req: Request): string {
-  return namedOrgId(req.authenticatedTenantId) ?? ''
+  return typeof req.authenticatedTenantId === 'string' ? req.authenticatedTenantId.trim() : ''
 }
 
 /** The signed-in user, from `req.user.id` only. */

@@ -157,6 +157,7 @@ import { AttendanceW4OperationError } from '../attendance/w4c0-operation-contrac
 import { Logger } from '../core/logger'
 import { getCorrelationId } from '../context/request-context'
 import { isValidCorrelationId } from '../middleware/correlation'
+import { namedOrgId } from '../org/org-membership-at-home'
 
 const logger = new Logger('AdminUsersRoutes')
 
@@ -3015,7 +3016,9 @@ function parseActivateRequest(
     temporaryPassword: typeof body.temporaryPassword === 'string'
       ? body.temporaryPassword
       : undefined,
-    orgId: parseOptionalNonEmptyString(body.orgId, 'orgId'),
+    // MO-A3a: validated as before; the id itself is read as activation reads the source's (never renamed by `trim`
+    // in multi-organization mode).
+    orgId: parseOptionalNonEmptyString(body.orgId, 'orgId') && namedOrgId(body.orgId),
     directoryAccountId: parseOptionalNonEmptyString(
       body.directoryAccountId,
       'directoryAccountId',

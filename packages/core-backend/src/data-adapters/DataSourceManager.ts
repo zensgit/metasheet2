@@ -17,7 +17,6 @@ import {
 import { assertNotK3Destination, preserveK3Marker } from './k3-destination-write-fence'
 import { assertSqlWriteAllowed, assertSqlSourceProvisionableAtRuntime, pinSqlSourceConnection } from './sql-write-arm-binding'
 import type { IConfigService, ILogger } from '../di/identifiers'
-import { namedOrgId } from '../org/org-membership-at-home'
 
 // PostgreSQL SQLSTATE for undefined_table. The referential delete guard trusts
 // ONLY this code for its "integration schema not installed → zero references"
@@ -393,7 +392,7 @@ function isDataSourceScopeKind(value: unknown): value is DataSourceScopeKind {
 }
 
 function normalizeTenantId(value: unknown): string | null {
-  return namedOrgId(value) ?? null
+  return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null
 }
 
 /**

@@ -25,7 +25,13 @@ describe('the organization id of a session', () => {
     }
   })
 
-  it('reading a named id drops only ordinary spaces and line breaks', () => {
-    expect([namedOrgId(' corp\n'), namedOrgId('\u00a0corp'), namedOrgId('\u00a0')]).toEqual(['corp', '\u00a0corp', undefined])
+  it('reading a named id in multi-organization mode drops only ordinary spaces and line breaks', () => {
+    expect([namedOrgId(' corp\n', MULTI), namedOrgId('\u00a0corp', MULTI), namedOrgId('\u00a0', MULTI)])
+      .toEqual(['corp', '\u00a0corp', undefined])
+  })
+
+  it.each(PADDED)('in compatibility mode reads exactly what `trim` reads: %j', (id) => {
+    expect(namedOrgId(id, COMPAT)).toBe(id.trim())
+    expect(namedOrgId('\u00a0', COMPAT)).toBeUndefined()
   })
 })

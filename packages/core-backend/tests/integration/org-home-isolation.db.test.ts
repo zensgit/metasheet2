@@ -1447,6 +1447,46 @@ suite('MO-A3a home organization: nothing crosses into another company (real tabl
       expect((await q(`SELECT org_id FROM user_orgs WHERE user_id = $1`, [user.id])).map((row) => row.org_id)).toEqual([orgSpaced])
     })
 
+    it('compatibility mode signs in, renews and verifies with the organization id read by `trim`, as before', async () => {
+      await setMode('shadow')
+      const base = `corpcompat${uid()}`
+      const spaced = `\u00a0${base}`
+      await newOrg(spaced)
+      await newOrg(base)
+      const member = async (...orgs: string[]) => {
+        const user = await newUser()
+        for (const org of orgs) await q(`INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true)`, [user.id, org])
+        return user
+      }
+      const claim = (token: string | null | undefined) => (token ? authService.readTokenPayload(token)?.tenantId ?? null : null)
+      const verified = async (token: string) => (await authService.verifyToken(token))?.tenantId ?? null
+      const created: string[] = []
+      process.env.MULTI_ORG_ENABLED = 'false'
+      try {
+        const [plain, padded, both] = [await member(base), await member(spaced), await member(base, spaced)]
+        created.push(plain.id, padded.id, both.id)
+        const a = (await authService.login(plain.email, PASSWORD))!
+        const renewed = await authService.refreshToken(a.token)
+        const b = (await authService.login(padded.email, PASSWORD))!
+        const renewedPadded = await authService.refreshToken(b.token)
+        const c = (await authService.login(both.email, PASSWORD, { tenantId: spaced }))!
+        expect({
+          plain: [a.user.tenantId, claim(a.token), await verified(a.token), claim(renewed)],
+          // the reply names the membership, the token carries it trimmed, and that claim does not hold
+          padded: [b.user.tenantId, claim(b.token), await verified(b.token), claim(renewedPadded)],
+          hinted: [c.user.tenantId, claim(c.token), await verified(c.token)],
+        }).toEqual({
+          plain: [base, base, base, base],
+          padded: [spaced, base, null, null],
+          hinted: [base, base, base],
+        })
+      } finally {
+        process.env.MULTI_ORG_ENABLED = 'true'
+        await q(`DELETE FROM user_orgs WHERE user_id = ANY($1::text[])`, [created])
+        await setMode('enforcing')
+      }
+    })
+
     it('the group destination routes refuse an organization outside the home, named or not', async () => {
       await setMode('enforcing')
       const orgA = await newOrg(`org-f4c-a-${uid()}`)
@@ -1737,14 +1777,10 @@ suite('MO-A3a home organization: nothing crosses into another company (real tabl
       await newOrg(orgSpaced)
       await newOrg(orgPlain)
 
-      // 分支 A：先在 '\u00a0corp' 登录拿 token，再离开 '\u00a0corp'、合法迁到 'corp' 并切 enforcing（零 replica）
+      // Branch A: claims that still name the padded organization, held by someone who has since left it for the plain
+      // one. No token issued in multi-organization mode carries such a claim; the binding is made from claims directly.
       const mover = await newUser()
       await q(`INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true)`, [mover.id, orgSpaced])
-      // A token from before the switch was turned on still names the padded id (compatibility issues it).
-      process.env.MULTI_ORG_ENABLED = 'false'
-      const staleSpacedLogin = await authService.login(mover.email, PASSWORD, { tenantId: orgSpaced })
-      process.env.MULTI_ORG_ENABLED = 'true'
-      expect(staleSpacedLogin?.user.tenantId).toBe(orgSpaced)
       await q(`UPDATE user_orgs SET is_active = false WHERE user_id = $1 AND org_id = $2`, [mover.id, orgSpaced])
       const moveRes = await request(app).post(`/api/admin/users/${mover.id}/home-org`).set('Authorization', `Bearer ${adminToken}`).send({ orgId: orgPlain })
       expect(moveRes.status).toBe(200)
@@ -1752,8 +1788,10 @@ suite('MO-A3a home organization: nothing crosses into another company (real tabl
       const sw = await request(app).post('/api/admin/orgs/rules/single-home').set('Authorization', `Bearer ${adminToken}`).send({ mode: 'enforcing' })
       expect(sw.status).toBe(200)
 
-      const httpVerifyStale = await authService.verifyToken(staleSpacedLogin!.token)
-      const staleBinding = rtProdMod.bindProductionCredential(staleSpacedLogin!.token)!
+      const staleBinding = rtBindMod.bindVerifiedSessionClaims(
+        { userId: mover.id, tenantId: orgSpaced, iat: Math.floor(Date.now() / 1000), exp: 9_999_999_999 },
+        () => 'standard',
+      )!
       const reader = rtAuthMod.createRealtimeAuthorityReader({ query: (sql, params) => pool.query(sql, params), verifyStrict: async () => false })
       const staleVerdict = (await reader.read([staleBinding])).get(rtBindMod.bindingKey(staleBinding))
 
@@ -1766,14 +1804,12 @@ suite('MO-A3a home organization: nothing crosses into another company (real tabl
       const aliceVerdict = (await reader.read([aliceBinding])).get(rtBindMod.bindingKey(aliceBinding))
 
       expect({
-        httpVerifyStaleTenantId: httpVerifyStale?.tenantId ?? null,
         staleBindingOrgId: staleBinding.organizationId,
         staleVerdictState: staleVerdict?.state ?? null,
         aliceBindingOrgId: aliceBinding.organizationId,
         aliceVerdictState: aliceVerdict?.state ?? null,
         aliceVerdictReason: aliceVerdict && 'reason' in aliceVerdict ? aliceVerdict.reason : null,
       }).toEqual({
-        httpVerifyStaleTenantId: null,
         staleBindingOrgId: orgSpaced,
         staleVerdictState: 'denied',
         aliceBindingOrgId: null,

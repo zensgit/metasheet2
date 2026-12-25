@@ -25,7 +25,6 @@ import {
 import { loadStockPreparationSheetStamps, restrictGridExportCapabilities } from './sheet-grid-export-closure'
 import { applyStockPreparationProjectSheetSchemaClamp } from './stock-preparation-project-sheet-schema-clamp'
 import { deriveCanSubmitApproval } from './submit-approval-permission'
-import { namedOrgId } from '../org/org-membership-at-home'
 
 // ── Permission code sets ────────────────────────────────────────────
 
@@ -334,7 +333,9 @@ export async function resolveSheetCapabilitiesForUser(
     )
     // Context-less callers (collab/Yjs/API-token helpers) cannot substitute
     // user_orgs membership for the authenticated session tenant.
-    const tenantId = namedOrgId(authenticatedTenantId) ?? ''
+    const tenantId = typeof authenticatedTenantId === 'string'
+      ? authenticatedTenantId.trim()
+      : ''
     const authorized = Boolean(
       projectionIdentityValid
       && (

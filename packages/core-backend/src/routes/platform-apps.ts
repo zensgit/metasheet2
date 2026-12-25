@@ -16,7 +16,6 @@ import {
   listPlatformAppInstances,
   type PlatformAppInstanceRecord,
 } from '../services/PlatformAppInstanceRegistryService'
-import { namedOrgId } from '../org/org-membership-at-home'
 
 export interface PlatformAppsRouterOptions {
   pluginLoader: PluginLoader
@@ -87,9 +86,8 @@ function canSeePlatformApp(req: Request, app: PlatformAppSummary): boolean {
 }
 
 function resolveTenantId(req: Request): string {
-  const sessionTenant = namedOrgId(req.user?.tenantId)
-  if (sessionTenant) {
-    return sessionTenant
+  if (typeof req.user?.tenantId === 'string' && req.user.tenantId.trim().length > 0) {
+    return req.user.tenantId.trim()
   }
   const currentTenantId = tenantContext.getTenantId()
   if (typeof currentTenantId === 'string' && currentTenantId.trim().length > 0) {

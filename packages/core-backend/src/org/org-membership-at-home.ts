@@ -22,13 +22,14 @@ export function membershipAtHomeSql(userColumn: string, orgColumn: string): stri
 const PLAIN_PADDING = /^[\t\n\v\f\r ]+|[\t\n\v\f\r ]+$/g
 
 /**
- * The organization id a value names, or nothing: ordinary spaces and line breaks around it are dropped, every other
- * character is kept, since ids are compared exactly.
+ * The organization id a value names, or nothing. Compatibility mode reads it with `trim`, as it always has. In
+ * multi-organization mode only ordinary spaces and line breaks are dropped and every other character is kept, since
+ * ids are compared exactly and `trim` also strips characters (a no-break space) that are part of another id.
  */
-export function namedOrgId(value: unknown): string | undefined {
+export function namedOrgId(value: unknown, env: NodeJS.ProcessEnv = process.env): string | undefined {
   if (typeof value !== 'string') return undefined
-  const id = value.replace(PLAIN_PADDING, '')
-  return id.length > 0 && id.trim().length > 0 ? id : undefined
+  const id = isMultiOrgEnabled(env) ? value.replace(PLAIN_PADDING, '') : value.trim()
+  return id.trim().length > 0 ? id : undefined
 }
 
 /**

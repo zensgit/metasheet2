@@ -129,7 +129,7 @@ async function hydrateAuthenticatedUser(req: Request, token: string, readOnlyPer
     }
 
     // MO-A3a: whatever set it, an id a session may not carry is neither the verified organization nor the user's.
-    if (user.tenantId && !isSessionOrgId(user.tenantId)) user.tenantId = undefined
+    if (user.tenantId?.trim() && !isSessionOrgId(user.tenantId)) user.tenantId = undefined
     const authenticatedTenantId = namedOrgId(user.tenantId) ?? ''
     if (authenticatedTenantId) {
       req.authenticatedTenantId = authenticatedTenantId

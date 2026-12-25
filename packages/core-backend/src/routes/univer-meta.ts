@@ -651,7 +651,6 @@ import {
   type ParsedXlsxResult,
   type XlsxModule,
 } from '../multitable/xlsx-service'
-import { namedOrgId } from '../org/org-membership-at-home'
 
 const multitableFormulaEngine = new MultitableFormulaEngine()
 
@@ -3959,7 +3958,7 @@ function attendanceMirrorReadingOrgIds(
 ): { sessionOrgId: string | undefined; hydrationOrgId: string | undefined } {
   const sessionOrgId = authorityAccess
     ? authorityAccess.authenticatedTenantId
-    : namedOrgId(req?.authenticatedTenantId)
+    : (typeof req?.authenticatedTenantId === 'string' ? req.authenticatedTenantId.trim() : undefined)
   const hydrationOrgId = sessionOrgId === undefined && !authorityAccess && req
     ? attendanceMirrorHydrationOrgByWriterContext.get(req)
     : sessionOrgId
@@ -6400,7 +6399,8 @@ const INVALID_DISPLAY_NAME_MESSAGE =
  * `IS NOT DISTINCT FROM` 匹配,只会匹到同样没有租户的行 —— 不会跨到任何具体租户。
  */
 export function resolveTemplateTenantId(req: Request): string | null {
-  return namedOrgId(req.authenticatedTenantId) ?? null
+  const tenantId = req.authenticatedTenantId
+  return typeof tenantId === 'string' && tenantId.trim().length > 0 ? tenantId.trim() : null
 }
 
 /**

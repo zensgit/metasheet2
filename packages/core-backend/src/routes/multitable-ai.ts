@@ -87,7 +87,6 @@ import {
   type BulkJobRowSeed,
 } from '../services/ai-bulk-job-service'
 import type { QueueService } from '../types/plugin'
-import { namedOrgId } from '../org/org-membership-at-home'
 
 /**
  * Multitable AI routes — A1 readiness (M1b) + A2 shortcut preview/run (M2).
@@ -1328,7 +1327,7 @@ export function createMultitableAiRoutes(deps: MultitableAiRouteDeps = {}): Rout
   /** AOI-15: may this session read a job of this sheet under the attendance mirror fence? Not a mirror: yes. */
   async function isBulkJobSheetReadableUnderMirrorFence(req: Request, query: AiUsageQueryFn, jobSheetId: string): Promise<boolean> {
     const verdicts = await loadAttendanceMirrorVerdicts(query, [jobSheetId])
-    const sessionOrgId = namedOrgId(req.authenticatedTenantId) ?? ''
+    const sessionOrgId = typeof req.authenticatedTenantId === 'string' ? req.authenticatedTenantId.trim() : ''
     return isAttendanceMirrorReadable(verdicts.get(jobSheetId), sessionOrgId)
   }
 

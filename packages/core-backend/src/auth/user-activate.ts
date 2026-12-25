@@ -157,7 +157,7 @@ function sourceOrgId(value: unknown): string {
 }
 
 function requestedOrgIdOf(value: string | null | undefined): string | null {
-  return (isMultiOrgEnabled() ? namedOrgId(value) : value?.trim()) || null
+  return namedOrgId(value) ?? null
 }
 
 /**

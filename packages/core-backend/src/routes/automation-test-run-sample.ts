@@ -3,7 +3,6 @@ import { readAttendanceSessionOrgEnforceFlagV1 } from '../attendance/notificatio
 import { loadFieldsForSheet } from '../multitable/loaders'
 import type { QueryFn } from '../multitable/record-write-service'
 import { requireRecordReadable, resolveAttendanceMirrorWithheldFieldIds } from './univer-meta'
-import { namedOrgId } from '../org/org-membership-at-home'
 
 export interface ReadableAutomationSampleRecord {
   recordId: string
@@ -99,7 +98,7 @@ async function withoutAttendanceMirrorWithheldFields(
 ): Promise<Record<string, unknown>> {
   if (!readAttendanceSessionOrgEnforceFlagV1()) return data
   const fields = await loadFieldsForSheet(query, sheetId)
-  const sessionOrgId = namedOrgId(req.authenticatedTenantId)
+  const sessionOrgId = typeof req.authenticatedTenantId === 'string' ? req.authenticatedTenantId.trim() : undefined
   const withheld = await resolveAttendanceMirrorWithheldFieldIds(query, sheetId, fields, sessionOrgId)
   const live = new Set(fields.map((field) => field.id))
   const kept: Record<string, unknown> = {}
