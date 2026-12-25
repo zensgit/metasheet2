@@ -66,13 +66,14 @@ export const STOCK_PREP_GETTING_STARTED_STEP_LABEL: Record<StockPrepGettingStart
 })
 
 // ---------------------------------------------------------------------------
-// The badge vocabulary — six states, one pure function, no per-step reinvention.
+// The badge vocabulary — seven states, one pure function, no per-step reinvention.
 // ---------------------------------------------------------------------------
 
 export type StockPrepGettingStartedBadgeKey =
   | 'done'
   | 'pending_items'
   | 'not_checked'
+  | 'checking'
   | 'held'
   | 'unknown'
   | 'blocked'
@@ -86,7 +87,7 @@ export interface StockPrepGettingStartedBadgeText {
 }
 
 /**
- * The six badges. `unknown` is THE THIRD STATE (G4): a 403 on the read that would answer a step means
+ * The seven badges. `unknown` is THE THIRD STATE (G4): a 403 on the read that would answer a step means
  * the page genuinely cannot tell whether the step is done, and rendering that as 「还没开始」 would be
  * a claim nobody can back — the same discipline `StockPrepSourceCheckRow.unknown` already established
  * for the source-preflight rows below this wizard on the same page.
@@ -97,12 +98,14 @@ export const STOCK_PREP_GETTING_STARTED_BADGE: Record<StockPrepGettingStartedBad
   // preflight comes back with only page-fixable blockers, NOTHING is running — there is simply work
   // left that this page's own button can do. The count itself rides in the evidence column below.
   pending_items: Object.freeze({ zh: '还差几件事', en: 'A few things left', tone: 'warning', glyph: '◐' }),
-  // G4's THIRD-STATE PAIR, and they are NOT the same state. `not_checked` = a manual probe nobody has
-  // run yet (§4.4 「ⓘ 未检查」); `unknown` = a read that was attempted and could not be answered
+  // G4's THIRD-STATE PAIR, and they are NOT the same state. `not_checked` = a check that has
+  // not run yet (§4.4 「ⓘ 未检查」); `unknown` = a read that was attempted and could not be answered
   // for this caller (§4.4 「? 看不到」). Neither is green, neither is red, and neither is
   // 「还没开始」 — the word this vocabulary deliberately no longer contains, because a deployment
   // that has been running for months would have been described by it every single time.
   not_checked: Object.freeze({ zh: '未检查', en: 'Not checked', tone: 'info', glyph: 'ⓘ' }),
+  // The check is running now. Not a verdict, so it is as neutral as the two around it.
+  checking: Object.freeze({ zh: '正在检查…', en: 'Checking…', tone: 'muted', glyph: '⋯' }),
   held: Object.freeze({ zh: '需要别人做', en: 'Needs someone else', tone: 'warning', glyph: '⚑' }),
   unknown: Object.freeze({ zh: '? 看不到', en: '? Cannot tell', tone: 'muted', glyph: '?' }),
   blocked: Object.freeze({ zh: '卡住了', en: 'Blocked', tone: 'danger', glyph: '✖' }),
@@ -203,6 +206,8 @@ export interface StockPrepGettingStartedInput {
    * `unknown` (G4「看不到」≠「没完成」); only 403 used to qualify, which painted a 500 red.
    */
   preflightErrorStatus: number | null
+  /** The deployment check is running and nothing is known from an earlier one. */
+  preflightChecking?: boolean
   sourcePreflight: StockPrepSourcePreflight | null
   /** Non-null on a source-preflight read failure — same rule as above: any status means `unknown`. */
   sourcePreflightErrorStatus: number | null
@@ -231,8 +236,9 @@ export type StockPrepGettingStartedSteps = Record<StockPrepGettingStartedStepKey
 /**
  * THE DERIVATION. Every branch reads a field the server already answered; nothing here re-probes or
  * guesses. ① and ③ come from the source-binding envelope (see `StockPrepGettingStartedBinding`); ②
- * and ④ come from the two manual preflights and read `not_checked` until somebody runs them — a
- * deployment that has been serving the floor for months is 「未检查」 on those two, not 「还没开始」.
+ * and ④ come from the two preflights and read `not_checked` until one has run — never 「还没开始」, which
+ * would be false of a deployment that has been serving the floor for months. ②'s is manual only; ④'s
+ * runs once by itself when the page opens and reads `checking` meanwhile.
  * ⑤ now reads the platform role catalog for real (P1-3, `onboardingReadiness.ts`) and ⑥ still has no
  * derivable signal in P0/P1 (the project-sync panel is not embedded here yet), so ⑥ reads `held`:
  * work that exists and is somebody's, which this page does not claim to have observed.
@@ -241,6 +247,7 @@ export function stockPrepGettingStartedSteps(input: StockPrepGettingStartedInput
   const {
     preflight,
     preflightErrorStatus,
+    preflightChecking,
     sourcePreflight,
     sourcePreflightErrorStatus,
     binding,
@@ -293,19 +300,21 @@ export function stockPrepGettingStartedSteps(input: StockPrepGettingStartedInput
         ? 'done'
         : 'blocked'
 
-  // ④ — the other manual probe, plus the one step this page can actually drive.
+  // ④ — the deployment check (this system only, so it may run by itself), plus the one step this page can actually drive.
   const installUnknown = preflightErrorStatus !== null
   const installNotRun = preflight === null && preflightErrorStatus === null
   const blockers = Array.isArray(preflight?.blockers) ? (preflight!.blockers as StockPreparationPreflightBlocker[]) : []
-  const installTables: StockPrepGettingStartedBadgeKey = installUnknown
-    ? 'unknown'
-    : installNotRun
-      ? 'not_checked'
-      : preflight && preflight.ready === true
-        ? 'done'
-        : (blockers.length > 0 && blockers.every((blocker) => !stockPrepBlockerNeedsDeploymentData(blocker))
-          ? 'pending_items'
-          : 'blocked')
+  const installTables: StockPrepGettingStartedBadgeKey = preflightChecking
+    ? 'checking'
+    : installUnknown
+      ? 'unknown'
+      : installNotRun
+        ? 'not_checked'
+        : preflight && preflight.ready === true
+          ? 'done'
+          : (blockers.length > 0 && blockers.every((blocker) => !stockPrepBlockerNeedsDeploymentData(blocker))
+            ? 'pending_items'
+            : 'blocked')
 
   // ⑤ — the platform role catalog's answer, projected. Nothing here re-decides anything: the service
   // already applied the gate's ladder and already collapsed every unanswerable read into `unknown`.

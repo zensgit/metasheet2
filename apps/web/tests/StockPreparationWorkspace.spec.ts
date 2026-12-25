@@ -1235,8 +1235,7 @@ describe('StockPreparationWorkspace shell', () => {
       dialog.open = false
       dialog.dispatchEvent(new Event('close'))
     }
-    await waitForSelector(root, '[data-testid="stock-prep-install-preflight-run"]:enabled')
-    root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-install-preflight-run"]')!.click()
+    // Nothing is pressed: the page runs the deployment check itself, once.
     const blocker = await waitForSelector(root, '[data-testid="stock-prep-install-blocker"]')
 
     const pointer = root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-install-code-pointer-go"]')!

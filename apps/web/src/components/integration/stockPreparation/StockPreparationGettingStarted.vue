@@ -159,9 +159,11 @@
                         {{ bi('都齐了,可以安装。', 'Everything is in place — ready to install.') }}
                       </p>
                       <p v-else data-testid="stock-prep-getting-started-install-not-started">
-                        {{ props.preflightErrorStatus === null
-                          ? bi('还没检查过,点「只检查,先不装」就能看到现在缺什么。', 'Not checked yet — press “Check only, do not install” to see what is missing.')
-                          : bi('这次没读到检查结果,可以再点一次「只检查,先不装」。', 'The check could not be read this time — press “Check only, do not install” to try again.') }}
+                        {{ props.preflightChecking
+                          ? bi('正在检查这套部署还缺什么…', 'Checking what this deployment is missing…')
+                          : props.preflightErrorStatus === null
+                            ? bi('还没检查过,点「只检查,先不装」就能看到现在缺什么。', 'Not checked yet — press “Check only, do not install” to see what is missing.')
+                            : bi('这次没读到检查结果,可以点「重新检查」再试。', 'The check could not be read this time — press “Check again” to retry.') }}
                       </p>
                       <div v-if="props.installFailure" class="stock-prep-gs__alert" data-testid="stock-prep-getting-started-install-failure" role="alert">
                         <strong>{{ props.installFailure.verdict }}</strong>
@@ -203,7 +205,9 @@
                           data-testid="stock-prep-getting-started-check-preflight"
                           :disabled="props.busy"
                           @click="emit('run-preflight-check')"
-                        >{{ bi('只检查,先不装', 'Check only, do not install') }}</button>
+                        >{{ props.preflight || props.preflightErrorStatus !== null
+                          ? bi('重新检查', 'Check again')
+                          : bi('只检查,先不装', 'Check only, do not install') }}</button>
                         <span v-if="props.canRunInstall" class="stock-prep-gs__hint">
                           {{ bi('已经建好的不会重复建，重复点是安全的。', 'What already exists is not created twice — running it again is safe.') }}
                         </span>
@@ -415,7 +419,8 @@
 // BOM备料 接入向导「开始使用」(P0-4).
 //
 // PRESENTATIONAL. Every prop below is state `StockPreparationInstallView.vue` already owns and loads,
-// so the page renders before any button is pressed, and the source preflight still never runs by itself.
+// so the page renders before any button is pressed. That view runs the DEPLOYMENT check once by itself when
+// the page opens (it only looks at this system); the SOURCE preflight still never runs by itself.
 //
 // THE ONE EXCEPTION IS ⑤「谁能用」 (P1-3). No existing call on the install page answers "is anybody
 // authorised to use this yet", and the answer lives on a PLATFORM route (`/api/admin/roles`) that has
@@ -473,6 +478,8 @@ const props = defineProps<{
   preflight: StockPreparationPreflight | null
   /** The DEPLOYMENT-PREFLIGHT read's own status slot — not the page-wide error banner's. */
   preflightErrorStatus: number | null
+  /** The deployment check is out and there is no earlier result to show meanwhile. */
+  preflightChecking?: boolean
   sourcePreflight: StockPrepSourcePreflight | null
   sourcePreflightErrorStatus: number | null
   /** The source-binding panel's server answer, `null` when this page has none (→「? 看不到」). */
@@ -771,6 +778,7 @@ onMounted(() => { void loadDataSourceRegistry() })
 const derivationInput = computed(() => ({
   preflight: props.preflight,
   preflightErrorStatus: props.preflightErrorStatus,
+  preflightChecking: props.preflightChecking,
   sourcePreflight: props.sourcePreflight,
   sourcePreflightErrorStatus: props.sourcePreflightErrorStatus,
   binding: props.binding,
@@ -832,6 +840,7 @@ function foldable(key: StockPrepGettingStartedStepKey): boolean {
 function settled(key: StockPrepGettingStartedStepKey): boolean {
   if (key === 'source-register') return dataSourceRegistry.value !== null
   if (key === 'source-connect' || key === 'source-bind') return !props.sourcePending
+  if (key === 'install-tables') return !props.preflightChecking
   if (key === 'grant-access') return accessReadiness.value !== null
   return true
 }

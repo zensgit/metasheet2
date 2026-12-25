@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, nextTick, ref, type App as VueApp, type Component } from 'vue'
+import { createApp, h as createVNode, nextTick, ref, shallowReactive, type App as VueApp, type Component } from 'vue'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -58,6 +58,7 @@ vi.mock('../src/utils/api', async () => {
   return { ...actual, apiFetch: h.apiFetch }
 })
 
+import { notifyAuthPrincipalChange } from '../src/composables/authPrincipal'
 import StockPreparationInstallView from '../src/components/integration/stockPreparation/StockPreparationInstallView.vue'
 
 const SCOPE = { tenantId: 'tenant-a', workspaceId: 'workspace-default' }
@@ -782,7 +783,7 @@ describe('BOM备料 install page (§14 defaults for confirmation)', () => {
     expect(root.querySelectorAll('[data-testid="stock-prep-getting-started-step"]').length).toBe(7)
   })
 
-  it('P0-4: a MANIFEST failure does not repaint the wizard\'s ④ badge', async () => {
+  it('P0-4: a MANIFEST failure does not repaint the wizard\'s ④ badge, and a good check does not clear its banner', async () => {
     // `errorStatus` is the page-wide banner slot, shared by three actions. Feeding it to the wizard
     // meant the manifest read — which runs on mount, unprompted — decided what 「建表 + 装列」 said.
     // A deployment whose backend is simply down was told step ④ was 「卡住了」 / 「? 看不到」 before
@@ -791,9 +792,9 @@ describe('BOM备料 install page (§14 defaults for confirmation)', () => {
     const root = await mountView()
     // The banner still fires — this is a real read failure and the page says so.
     expect(root.querySelector('[data-testid="stock-prep-install-error"]')).not.toBeNull()
-    // ...but the step whose own read nobody has run reads 未检查, not blocked and not unknown.
+    // ...but ④ says what its OWN read answered (the page ran it, and it passed), not blocked or unknown.
     const step = root.querySelector('[data-testid="stock-prep-getting-started-step"][data-step="install-tables"]') as HTMLElement
-    expect(step.dataset.badge).toBe('not_checked')
+    expect(step.dataset.badge).toBe('done')
   })
 
   // ---------------------------------------------------------------------------
@@ -1026,16 +1027,292 @@ describe('BOM备料 install page (§14 defaults for confirmation)', () => {
     return false
   }
 
-  it('the status strip says 未检查 before anything has run, and never paints it green', async () => {
-    h.permissions = PLATFORM
+  it('the status strip says 未检查 for what has not run, and never paints it green', async () => {
+    // The deployment check runs by itself except for an account its route refuses, so that is where its
+    // 未检查 is still seen; the source check is 未检查 for everybody until it is pressed.
+    h.permissions = ['integration:read', 'integration:write']
     installRoutes({ sourceBinding: boundSource() })
     const cells = strip(await mountView('review'))
     expect(Object.keys(cells)).toEqual(['source', 'preflight', 'install'])
-    expect(cells.source.text).toContain('合成只读源')
     expect(cells.source.text).toContain('未检查')
     expect(cells.preflight.text).toBe('未检查点「检查一下」就能看到')
     expect(cells.install.text).toBe('这次还没运行')
     expect(Object.values(cells).map((cell) => cell.tone)).toEqual(['unknown', 'unknown', 'unknown'])
+  })
+
+  // ---------------------------------------------------------------------------
+  // The deployment check runs once by itself when either page opens. The SOURCE check never does.
+  // ---------------------------------------------------------------------------
+
+  describe('the automatic deployment check', () => {
+    interface Read { url: string; answer: (data?: Record<string, unknown>, status?: number) => Promise<void> }
+    const READY = () => preflightPayload({ ready: true })
+    const MISSING = () => preflightPayload({ ready: false })
+    let reads: Read[] = []
+    const view = shallowReactive<{ scope: Record<string, string>; mode: 'wizard' | 'review' }>({ scope: SCOPE, mode: 'review' })
+
+    /** Every other route answers at once; a deployment check waits until the test answers it. */
+    async function open(mode: 'wizard' | 'review', behaviour: RouteBehaviour = {}): Promise<HTMLDivElement> {
+      reads = []
+      installRoutes({ sourceBinding: boundSource(), ...behaviour })
+      const others = h.apiFetch.getMockImplementation()!
+      h.apiFetch.mockImplementation((input: string) => {
+        if (!String(input).includes('/stock-preparation/preflight')) return others(input)
+        return new Promise<Response>((resolve) => {
+          reads.push({
+            url: String(input),
+            answer: async (data = READY(), status = 200) => {
+              resolve(new Response(JSON.stringify({ ok: status < 400, data }), { status }))
+              await flush()
+            },
+          })
+        })
+      })
+      Object.assign(view, { scope: SCOPE, mode })
+      app = createApp({ render: () => createVNode(StockPreparationInstallView as Component, { ...view }) })
+      app.mount(container!)
+      await flush()
+      return container!
+    }
+
+    async function show(next: Partial<typeof view>): Promise<void> {
+      Object.assign(view, next)
+      await flush()
+    }
+
+    const button = (root: HTMLElement) => root.querySelector('[data-testid="stock-prep-install-preflight-run"]') as HTMLButtonElement
+    const sourceReads = () => h.apiFetch.mock.calls.filter(([url]) => String(url).includes('/source-preflight'))
+
+    function signIn(sub: string, issue = 1): void {
+      localStorage.setItem('auth_token', `h.${btoa(JSON.stringify({ sub, issue }))}.s`)
+      notifyAuthPrincipalChange()
+    }
+
+    beforeEach(() => { h.permissions = PLATFORM })
+    afterEach(() => { localStorage.clear() })
+
+    it('opens with one check on either page, says 正在检查… meanwhile, and leaves every button usable', async () => {
+      const root = await open('review')
+      expect(reads).toHaveLength(1)
+      expect(strip(root).preflight).toEqual({ text: '正在检查…', tone: 'unknown' })
+      expect(button(root).textContent?.trim()).toBe('检查一下')
+      for (const id of ['install-preflight-run', 'source-preflight-run', 'install-run']) {
+        expect((root.querySelector(`[data-testid="stock-prep-${id}"]`) as HTMLButtonElement).disabled, id).toBe(false)
+      }
+      await reads[0].answer()
+      expect(strip(root).preflight).toEqual({ text: '都齐了', tone: 'ok' })
+      expect(button(root).textContent?.trim()).toBe('重新检查')
+
+      app!.unmount()
+      const wizard = await open('wizard')
+      expect(reads).toHaveLength(1)
+      const step = wizard.querySelector('[data-testid="stock-prep-getting-started-step"][data-step="install-tables"]') as HTMLElement
+      expect(step.dataset.badge).toBe('checking')
+      expect(step.textContent).toContain('正在检查…')
+      expect(step.textContent).not.toContain('未检查')
+      await reads[0].answer(MISSING())
+      expect(step.dataset.badge).toBe('pending_items')
+    })
+
+    it('the button also changes in English', async () => {
+      h.locale = 'en'
+      const root = await open('review')
+      expect(button(root).textContent?.trim()).toBe('Run the check')
+      await reads[0].answer()
+      expect(button(root).textContent?.trim()).toBe('Check again')
+    })
+
+    it('NEVER runs the source check by itself: not on opening, changing page, changing scope or failing', async () => {
+      await open('wizard')
+      await reads[0].answer({}, 500)
+      await show({ mode: 'review' })
+      await reads[1].answer()
+      await show({ mode: 'wizard' })
+      await show({ scope: { tenantId: 'tenant-b', workspaceId: 'workspace-default' } })
+      await reads[2].answer(MISSING())
+      expect(sourceReads()).toEqual([])
+      // And opening the pages wrote nothing at all.
+      expect(h.apiFetch.mock.calls.filter(([, init]) => (init?.method ?? 'GET') !== 'GET')).toEqual([])
+      // Control: a press is what sends it.
+      await press(container!, 'stock-prep-getting-started-run-source-preflight')
+      expect(sourceReads()).toHaveLength(1)
+    })
+
+    it('changing page repeats neither a finished check nor one still out', async () => {
+      const root = await open('wizard')
+      await show({ mode: 'review' })
+      expect(reads).toHaveLength(1)
+      await reads[0].answer()
+      expect(strip(root).preflight.text).toBe('都齐了')
+      await show({ mode: 'wizard' })
+      await show({ mode: 'review' })
+      expect(reads).toHaveLength(1)
+    })
+
+    it('a failed check keeps 没读到, the HTTP code and the button, and is not tried again until a page is opened', async () => {
+      const root = await open('review')
+      await reads[0].answer({}, 500)
+      expect(strip(root).preflight).toEqual({ text: '没读到', tone: 'danger' })
+      expect(text(root, '[data-testid="stock-prep-install-error"]')).toContain('HTTP 500')
+      expect(button(root).textContent?.trim()).toBe('重新检查')
+      await flush(16)
+      expect(reads).toHaveLength(1)
+
+      await show({ mode: 'wizard' })
+      expect(reads).toHaveLength(2)
+      await reads[1].answer({}, 500)
+      await flush(16)
+      expect(reads).toHaveLength(2)
+
+      await show({ mode: 'review' })
+      await reads[2].answer({}, 500)
+      button(root).click()
+      await flush()
+      expect(strip(root).preflight.text).toBe('正在检查…')
+      await reads[3].answer()
+      expect(strip(root).preflight.text).toBe('都齐了')
+      expect(root.querySelector('[data-testid="stock-prep-install-error"]')).toBeNull()
+    })
+
+    it('a failed check does not replace the banner of another failed read', async () => {
+      const root = await open('review', { manifestStatus: 503 })
+      await reads[0].answer({}, 500)
+      expect(text(root, '[data-testid="stock-prep-install-error"]')).toContain('HTTP 503')
+      expect(strip(root).preflight.text).toBe('没读到')
+    })
+
+    it('a 200 that is not a check result reads 没读到 instead of breaking the page', async () => {
+      const root = await open('review')
+      await reads[0].answer({})
+      expect(strip(root).preflight).toEqual({ text: '没读到', tone: 'danger' })
+      expect(button(root).disabled).toBe(false)
+    })
+
+    it('a press wins over the automatic answer, whichever lands last', async () => {
+      const root = await open('review')
+      button(root).click()
+      await flush()
+      expect(reads).toHaveLength(2)
+      await reads[1].answer()
+      await reads[0].answer(MISSING())
+      expect(strip(root).preflight.text).toBe('都齐了')
+
+      app!.unmount()
+      const other = await open('review')
+      button(other).click()
+      await flush()
+      await reads[0].answer({}, 500)
+      expect(strip(other).preflight.text, 'the pressed one is still out').toBe('正在检查…')
+      expect(other.querySelector('[data-testid="stock-prep-install-error"]')).toBeNull()
+      await reads[1].answer(MISSING())
+      expect(strip(other).preflight.text).toBe('还差 1 项')
+    })
+
+    it('an install run wins over the automatic answer, during the run and after it', async () => {
+      const root = await open('review')
+      ;(root.querySelector('[data-testid="stock-prep-install-run"]') as HTMLButtonElement).click()
+      await flush()
+      expect(reads.length).toBeGreaterThan(1)
+      await reads[0].answer(MISSING())
+      expect(strip(root).preflight.text, 'the old answer must not land mid-run').toBe('正在检查…')
+      for (let index = 1; index < reads.length; index += 1) await reads[index].answer()
+      expect(strip(root).preflight.text).toBe('都齐了')
+      expect(button(root).disabled).toBe(false)
+    })
+
+    it('a scope change drops the old answer and checks the new scope once', async () => {
+      const root = await open('review')
+      await show({ scope: { tenantId: 'tenant-b', workspaceId: 'workspace-default' } })
+      expect(reads.map((read) => new URL(read.url, 'http://x').searchParams.get('tenantId'))).toEqual(['tenant-a', 'tenant-b'])
+      await reads[0].answer()
+      expect(strip(root).preflight.text).toBe('正在检查…')
+      await reads[1].answer(MISSING())
+      expect(strip(root).preflight.text).toBe('还差 1 项')
+      // The same scope handed over as a new object is not a change.
+      await show({ scope: { tenantId: 'tenant-b', workspaceId: 'workspace-default' } })
+      expect(reads).toHaveLength(2)
+    })
+
+    it('an account change drops the result and any late answer, and sends nothing for the new account until a page is opened', async () => {
+      signIn('person-a')
+      const root = await open('review')
+      signIn('person-b')
+      await flush()
+      await reads[0].answer()
+      expect(strip(root).preflight.text).toContain('未检查')
+      expect(reads).toHaveLength(1)
+      await show({ mode: 'wizard' })
+      await show({ mode: 'review' })
+      expect(reads).toHaveLength(2)
+      await reads[1].answer()
+      expect(strip(root).preflight.text).toBe('都齐了')
+
+      // A new token for the same person keeps the result.
+      signIn('person-b', 2)
+      await flush()
+      expect(strip(root).preflight.text).toBe('都齐了')
+      signIn('person-c')
+      await flush()
+      expect(strip(root).preflight.text).toContain('未检查')
+    })
+
+    it('an account swapped by another tab, which notifies nobody, still cannot receive the old answer', async () => {
+      signIn('person-a')
+      const root = await open('review')
+      localStorage.setItem('auth_token', `h.${btoa(JSON.stringify({ sub: 'person-b' }))}.s`)
+      await reads[0].answer()
+      expect(strip(root).preflight.text).toContain('未检查')
+    })
+
+    it('sends nothing for an account whose tier the route refuses', async () => {
+      for (const permissions of [[], ['integration:read', 'integration:write'], ['stock-prep:operate']]) {
+        h.permissions = permissions
+        const root = await open('review')
+        await show({ mode: 'wizard' })
+        await show({ mode: 'review' })
+        expect(reads, permissions.join()).toEqual([])
+        expect(strip(root).preflight.text).toBe('未检查点「检查一下」就能看到')
+        app!.unmount()
+      }
+      h.permissions = ['stock-prep:read']
+      await open('review')
+      expect(reads).toHaveLength(1)
+    })
+
+    it('an answer after leaving the page asks for nothing more and warns about nothing', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      for (const status of [200, 500]) {
+        await open('review')
+        app!.unmount()
+        const calls = h.apiFetch.mock.calls.length
+        await reads[0].answer(READY(), status)
+        expect(h.apiFetch.mock.calls).toHaveLength(calls)
+      }
+      expect(warn).not.toHaveBeenCalled()
+      warn.mockRestore()
+    })
+
+    it('neither moves the focus nor scrolls when the answer lands', async () => {
+      const scroll = vi.fn()
+      const original = Element.prototype.scrollIntoView
+      Element.prototype.scrollIntoView = scroll
+      try {
+        for (const [mode, id] of [
+          ['review', 'stock-prep-install-preflight-run'],
+          ['wizard', 'stock-prep-getting-started-check-preflight'],
+        ] as const) {
+          const root = await open(mode)
+          const focused = root.querySelector(`[data-testid="${id}"]`) as HTMLButtonElement
+          focused.focus()
+          await reads[0].answer(MISSING())
+          expect(document.activeElement, mode).toBe(focused)
+          app!.unmount()
+        }
+        expect(scroll).not.toHaveBeenCalled()
+      } finally {
+        Element.prototype.scrollIntoView = original
+      }
+    })
   })
 
   it('the status strip follows the answers, and only a verdict on THIS connection counts', async () => {
