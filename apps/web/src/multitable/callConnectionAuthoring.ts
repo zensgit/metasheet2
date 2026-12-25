@@ -28,7 +28,8 @@ export const CALL_CONNECTION_STEP_OUTPUTS_DISABLED_MESSAGE =
   "step outputs are disabled on this deployment (AUTOMATION_STEP_OUTPUTS_ENABLED is not 'true'): remove stepKey and every steps.* value"
 
 const DAY_MINUTES = 24 * 60
-const CONFIG_KEYS: ReadonlySet<string> = new Set(['stepKey', 'operation', 'inputs', 'rowSource', 'connection', 'output', 'binding', 'rowInput'])
+const CONFIG_KEYS: ReadonlySet<string> = new Set(['stepKey', 'operation', 'inputs', 'rowSource', 'connection', 'output', 'binding', 'rowInput', 'onError'])
+const ROW_INPUT_KEYS: ReadonlySet<string> = new Set(['columns', 'writeBack'])
 const OPERATION_KEYS: ReadonlySet<string> = new Set(['kind', 'configId', 'workspaceId', 'contentKey'])
 const INPUT_KEYS: ReadonlySet<string> = new Set(['key', 'pageIndex'])
 const STEP_KEY = /^[A-Za-z][A-Za-z0-9_]{0,31}$/
@@ -63,8 +64,10 @@ const PLAN_MESSAGES: Readonly<Record<string, string>> = Object.freeze({
 
 export interface CallConnectionRequest {
   stepKey?: string
+  /** An explicit `stop` is accepted and not kept: it says what leaving it out says. */
+  onError?: 'continue'
   /** Columns of the row a person picks for a preview: name to field id. */
-  rowInput?: { columns: Record<string, string> }
+  rowInput?: { columns: Record<string, string>; writeBack?: Record<string, string> }
   operation: { kind: 'read_source_config'; configId: string; workspaceId: string | null }
   inputs: { key?: string; pageIndex?: number }
 }
@@ -145,6 +148,10 @@ export function isCallConnectionStepKey(value: string): boolean {
   return STEP_KEY.test(value) && !RESERVED_NAMES.has(value)
 }
 
+function copyRowInput({ columns, writeBack }: { columns: Record<string, string>; writeBack?: Record<string, string> }) {
+  return { columns: { ...columns }, ...(writeBack !== undefined ? { writeBack: { ...writeBack } } : {}) }
+}
+
 export function checkCallConnectionRequest(
   config: unknown,
   path: string,
@@ -152,19 +159,25 @@ export function checkCallConnectionRequest(
   const fail = (code: CallConnectionParseCode, text: string) => ({ code, message: `${path}${text}` })
   if (!isRecord(config)) return fail('not_object', ' must be an object')
   const extra = unknownKey(config, CONFIG_KEYS)
-  if (extra !== undefined) return fail('unknown_key', `.${extra} is not an accepted key (accepted: stepKey, operation, inputs, rowInput)`)
+  if (extra !== undefined) return fail('unknown_key', `.${extra} is not an accepted key (accepted: stepKey, operation, inputs, rowInput, onError)`)
   if (config.stepKey !== undefined && (typeof config.stepKey !== 'string' || !STEP_KEY.test(config.stepKey))) {
     return fail('step_key', '.stepKey must start with a letter and use at most 32 letters, digits or underscores')
   }
+  if (config.onError !== undefined && config.onError !== 'stop' && config.onError !== 'continue') return fail('unknown_key', '.onError must be stop or continue')
   const { rowInput } = config
   if (rowInput !== undefined) {
-    if (!isRecord(rowInput) || Object.keys(rowInput).join() !== 'columns' || !isRecord(rowInput.columns)) {
-      return fail('row_input', '.rowInput must be { columns: { <name>: <field id> } }')
+    if (!isRecord(rowInput) || unknownKey(rowInput, ROW_INPUT_KEYS) !== undefined || !isRecord(rowInput.columns)) {
+      return fail('row_input', '.rowInput must be { columns: { <name>: <field id> }, writeBack?: { <field id>: <column> } }')
     }
     const columns = Object.entries(rowInput.columns)
     if (columns.length === 0 || columns.length > ROW_INPUT_MAX_COLUMNS) return fail('row_input', `.rowInput.columns must have 1 to ${ROW_INPUT_MAX_COLUMNS} entries`)
     if (columns.some(([name, fieldId]) => !isColumnName(name) || typeof fieldId !== 'string' || !ID.test(fieldId))) {
       return fail('row_input', '.rowInput.columns must map names of letters, digits or underscores to field ids')
+    }
+    if (rowInput.writeBack !== undefined) {
+      const targets = isRecord(rowInput.writeBack) ? Object.entries(rowInput.writeBack) : []
+      if (targets.length === 0 || targets.length > ROW_INPUT_MAX_COLUMNS) return fail('row_input', `.rowInput.writeBack must have 1 to ${ROW_INPUT_MAX_COLUMNS} entries`)
+      if (targets.some(([fieldId, column]) => !ID.test(fieldId) || !isColumnName(column))) return fail('row_input', '.rowInput.writeBack must map field ids to result columns')
     }
   }
   const { operation } = config
@@ -203,7 +216,8 @@ export function checkCallConnectionRequest(
   return {
     request: {
       ...(config.stepKey !== undefined ? { stepKey: config.stepKey as string } : {}),
-      ...(rowInput !== undefined ? { rowInput: { columns: { ...(rowInput as { columns: Record<string, string> }).columns } } } : {}),
+      ...(config.onError === 'continue' ? { onError: 'continue' as const } : {}),
+      ...(rowInput !== undefined ? { rowInput: copyRowInput(rowInput as { columns: Record<string, string>; writeBack?: Record<string, string> }) } : {}),
       operation: { kind: 'read_source_config', configId: operation.configId as string, workspaceId: workspaceId as string | null },
       inputs: {
         ...(key !== undefined ? { key: key as string } : {}),
@@ -648,6 +662,10 @@ export interface CallConnectionDraft {
   ccColumns: string[]
   /** Name → field id, in the order the author listed them. Absent only when a loaded rowInput could not be read as columns. */
   ccRowColumns?: CallConnectionRowColumn[]
+  /** When this step fails, the reads and conversions after it still run. */
+  continueOnError?: boolean
+  /** Which result column goes to which field of the picked row once a person confirms a preview. */
+  ccWriteBack?: Array<{ fieldId: string; column: string }>
   /** The loaded rowInput, kept only when it is not a columns map, so a save does not drop it. */
   ccRowInput?: Record<string, unknown>
   /** False while the selected read's columns are not known. A loaded output's columns count as known. */
@@ -672,7 +690,8 @@ export function defaultCallConnectionDraft(): CallConnectionDraft {
 }
 
 function storedRowColumns(rowInput: unknown): CallConnectionRowColumn[] | null {
-  if (!isRecord(rowInput) || Object.keys(rowInput).join() !== 'columns' || !isRecord(rowInput.columns)) return null
+  if (!isRecord(rowInput) || unknownKey(rowInput, ROW_INPUT_KEYS) !== undefined || !isRecord(rowInput.columns)) return null
+  if (rowInput.writeBack !== undefined && !(isRecord(rowInput.writeBack) && Object.values(rowInput.writeBack).every((column) => typeof column === 'string'))) return null
   const entries = Object.entries(rowInput.columns)
   if (entries.some(([, fieldId]) => typeof fieldId !== 'string')) return null
   return entries.map(([name, fieldId]) => ({ name, fieldId: fieldId as string }))
@@ -702,8 +721,13 @@ export function callConnectionDraftFromConfig(config: Record<string, unknown>): 
     ccColumnsKnown: rawColumns !== null,
   }
   if (typeof inputs.pageIndex === 'number') draft.ccPageIndex = inputs.pageIndex
+  if (config.onError === 'continue') draft.continueOnError = true
   const rowColumns = storedRowColumns(config.rowInput)
-  if (rowColumns && rowColumns.length > 0) draft.ccRowColumns = rowColumns
+  if (rowColumns && rowColumns.length > 0) {
+    draft.ccRowColumns = rowColumns
+    const { writeBack } = config.rowInput as { writeBack?: Record<string, string> }
+    if (writeBack) draft.ccWriteBack = Object.entries(writeBack).map(([fieldId, column]) => ({ fieldId, column }))
+  }
   else if (isRecord(config.rowInput)) draft.ccRowInput = config.rowInput
   else draft.ccRowColumns = []
   return draft
@@ -724,12 +748,15 @@ export function buildCallConnectionConfig(draft: Partial<CallConnectionDraft> | 
         .filter((entry) => typeof entry?.name === 'string')
         .map((entry) => [entry.name, typeof entry.fieldId === 'string' ? entry.fieldId : ''])),
     }
+    const writeBack = Array.isArray(draft.ccWriteBack) ? draft.ccWriteBack as Array<{ fieldId: string; column: string }> : []
+    if (writeBack.length > 0) rowInput.writeBack = Object.fromEntries(writeBack.map(({ fieldId, column }) => [fieldId, column]))
   } else if (isRecord(draft.ccRowInput)) {
     rowInput = draft.ccRowInput
   }
   return {
     ...(stepKey !== '' ? { stepKey } : {}),
     ...(rowInput !== undefined ? { rowInput } : {}),
+    ...(draft.continueOnError === true ? { onError: 'continue' } : {}),
     operation: {
       kind: 'read_source_config',
       configId: typeof draft.ccConfigId === 'string' ? draft.ccConfigId : '',

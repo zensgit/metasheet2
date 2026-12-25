@@ -3654,7 +3654,7 @@ describe('项目备料页 — the operator project board', () => {
     expect(root.querySelector('[data-testid="stock-prep-project-board-confirm-progress"]')).toBeNull()
   })
 
-  it('P1-2 (§4.2 rule 4): confirming the last row IN PLACE re-reads the board — one screen, one number, and 再同步一次 finally fires', async () => {
+  it('P1-2 (§4.2 rule 4): confirming the last row IN PLACE re-reads the board — one screen, one number, and rule 4 finally fires', async () => {
     const state: ConfirmPanelState = { boardPending: 2, byStatus: { confirmed: 0, pending: 2 } }
     routeApiWithConfirmPanel(state)
     const root = await mountBoard()
@@ -3680,11 +3680,13 @@ describe('项目备料页 — the operator project board', () => {
       'and so is the status card sentence about things waiting',
     ).toBeNull()
     expect(root.querySelector('[data-testid="stock-prep-project-board-confirm-progress"]')?.textContent).toContain('已处理 2 / 共 2')
-    // §4.2 rule 4 — 「都确认完了。再同步一次,数据才会写进多维表。」 The design calls this the step lost
-    // most often, and on the in-place path it could never fire at all before this.
+    // §4.2 rule 4 — what follows the last decision. The design calls this the step lost most often, and
+    // on the in-place path it could never fire at all before this. It offers no button: after none of
+    // the three choices does a plain sync write (confirmationOutcomeCopy.ts).
     const bar = root.querySelector('[data-testid="stock-prep-project-board-next-step"]') as HTMLElement
     expect(bar.getAttribute('data-next-step')).toBe('resync')
-    expect(root.querySelector('[data-testid="stock-prep-project-board-next-step-action"]')?.textContent).toContain('再同步一次')
+    expect(bar.textContent).toContain('选了「几条都留着」的,目前再同步也写不进去,请联系管理员')
+    expect(root.querySelector('[data-testid="stock-prep-project-board-next-step-action"]')).toBeNull()
   })
 
   it('P1-2 (线框 D ④): 回到上面再同步一次 scrolls up AND runs the sync — it never navigates away', async () => {

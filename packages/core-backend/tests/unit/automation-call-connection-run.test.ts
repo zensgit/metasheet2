@@ -8,9 +8,10 @@ import { inspect } from 'node:util'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ConnectionCallPort } from '../../src/core/connection-call-port'
 import { Logger } from '../../src/core/logger'
+import { continuesAfterFailure } from '../../src/multitable/automation-call-connection'
 import { recheckCallConnectionStep, runCallConnectionStep, runningConnectionRunCount, type CallConnectionRunDeps } from '../../src/multitable/automation-call-connection-run'
 import { AutomationExecutor, type AutomationDeps, type AutomationRule } from '../../src/multitable/automation-executor'
-import { activeStepOutputExecutionCount } from '../../src/multitable/automation-step-outputs'
+import { activeStepOutputExecutionCount, STEP_OUTPUT_REASON_CONTINUABLE, STEP_OUTPUT_REASON_OUTCOME } from '../../src/multitable/automation-step-outputs'
 import { STOCK_PREP_PROJECT_SHEETS_ENABLED_ENV } from '../../src/multitable/stock-preparation-manual-rows-gate'
 
 const CALL_FLAG = 'INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED'
@@ -215,6 +216,64 @@ describe('one step', () => {
     expect(reads).toHaveLength(1)
   })
 
+  describe('while another read of the connection is running', () => {
+    beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] }) })
+    afterEach(() => { vi.useRealTimers() })
+    const busyFor = (times: number) => { readAnswer = () => (reads.length <= times ? refused('busy') : answer(ONE)) }
+
+    it('a scheduled step asks again every second, from the start, and reads once it is free', async () => {
+      busyFor(2)
+      const result = step()
+      await vi.advanceTimersByTimeAsync(1_999)
+      expect(reads).toHaveLength(2)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(await result).toMatchObject({ reason: 'ok', counts: { rows: 1 } })
+      expect([reads.length, descriptions]).toEqual([3, 3])
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(reads).toHaveLength(3)
+    })
+
+    it('gives up as busy after 20 seconds, before the step runs out of time', async () => {
+      busyFor(Infinity)
+      const result = step()
+      await vi.advanceTimersByTimeAsync(20_000)
+      expect(await result).toMatchObject({ reason: 'busy' })
+      expect(reads).toHaveLength(21)
+    })
+
+    it.each([
+      ['the creator lost the right', () => { authority = { ok: false, reason: 'principal_unauthorized' } }, 'principal_unauthorized'],
+      ['the sheet is no longer registered', () => { registryRow = null }, 'rule_sheet_unregistered'],
+      ['the approval was withdrawn', () => { describeAnswer = () => refused('operation_not_approved') }, 'operation_not_approved'],
+      ['the switch was turned off', () => { vi.stubEnv(SCHEDULE_FLAG, '') }, 'schedule_disabled'],
+    ] as const)('reads nothing once %s meanwhile', async (_name, meanwhile, reason) => {
+      busyFor(1)
+      const result = step()
+      await vi.advanceTimersByTimeAsync(500)
+      meanwhile()
+      await vi.advanceTimersByTimeAsync(500)
+      expect(await result).toMatchObject({ reason })
+      expect(reads).toHaveLength(1)
+    })
+
+    it.each(['steps_preview', 'steps_draft'])('a person is told at once (%s)', async (origin) => {
+      busyFor(1)
+      expect(await step(undefined, {}, { origin })).toMatchObject({ reason: 'busy' })
+      expect(reads).toHaveLength(1)
+    })
+
+    it('a shutdown ends the wait', async () => {
+      busyFor(Infinity)
+      const stopped = new AbortController()
+      const result = step(undefined, { shutdownSignal: stopped.signal })
+      await vi.advanceTimersByTimeAsync(500)
+      stopped.abort()
+      expect(await result).toMatchObject({ reason: 'shutdown' })
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(reads).toHaveLength(1)
+    })
+  })
+
   it('leaves nothing attached to the service\'s shutdown signal', async () => {
     const { signal } = new AbortController()
     const [added, removed] = [vi.spyOn(signal, 'addEventListener'), vi.spyOn(signal, 'removeEventListener')]
@@ -380,6 +439,87 @@ describe('a rule', () => {
     readAnswer = () => answer(ONE, { capReached: true })
     expect((await fire([list(), lookup('{{steps.list.output.count}}'), click])).steps).toEqual(['failed failed(row_cap_reached)', 'skipped', 'skipped'])
     expect(reads).toHaveLength(1)
+  })
+
+  describe('that keeps reading after a failure', () => {
+    const ON_ERROR = 'INTEGRATION_AUTOMATION_STEP_ON_ERROR_ENABLED'
+    const keepOn = (config: Config = {}) => action(stamped({ onError: 'continue', ...config }))
+    const shaped = (extra: Config = {}) => ({ type: 'transform_records', config: { stepKey: 'shaped', source: { fromStep: 'list' }, mapping: { dialect: 'field_mappings_v1', fieldMappings: [{ sourceField: 'code', targetField: 'c' }] }, output: { columns: ['c'] }, ...extra } })
+    const failFirst = (reason = 'source_error') => { readAnswer = () => (reads.length === 1 ? refused(reason) : answer(ONE)) }
+    beforeEach(() => { vi.stubEnv(ON_ERROR, 'true') })
+
+    it('runs the later reads, but no other action, and still fails', async () => {
+      failFirst()
+      const http = vi.fn()
+      const { execution, steps } = await fire([
+        keepOn(), click, { type: 'send_webhook', config: { url: 'https://hook.example.test' } }, action(stamped()),
+        { type: 'update_record', config: { fields: { f: 1 } } }, { type: 'send_notification', config: { userIds: ['u'], message: 'm' } },
+      ], 'live', { fetchFn: http as never })
+      expect(steps).toEqual(['failed failed(source_error)', 'skipped', 'skipped', 'success', 'skipped', 'skipped'])
+      expect([execution.status, execution.error]).toEqual(['failed', 'failed(source_error)'])
+      expect(reads).toHaveLength(2)
+      expect(http).not.toHaveBeenCalled()
+    })
+
+    it('a step that needed the failed one fails too, and stops the rule unless it says otherwise', async () => {
+      failFirst()
+      const needs = '{{steps.list.output.count}}'
+      expect((await fire([list({ onError: 'continue' }), lookup(needs), action(stamped())])).steps)
+        .toEqual(['failed failed(source_error)', 'failed not_started(input_unresolved)', 'skipped'])
+      reads = []
+      expect((await fire([list({ onError: 'continue' }), lookup(needs, { onError: 'continue' }), shaped({ onError: 'continue' }), action(stamped())])).steps)
+        .toEqual(['failed failed(source_error)', 'failed not_started(input_unresolved)', 'failed not_started(input_unresolved)', 'success'])
+    })
+
+    it.each(Object.entries(STEP_OUTPUT_REASON_CONTINUABLE).filter(([reason]) => reason !== 'ok'))('%s: goes on is %s', async (reason, goesOn) => {
+      expect(continuesAfterFailure(keepOn(), reason)).toBe(goesOn)
+      expect(continuesAfterFailure(action(stamped()), reason)).toBe(false)
+      expect(continuesAfterFailure({ type: 'send_webhook', config: { onError: 'continue' } }, reason)).toBe(false)
+    })
+
+    it.each(['redirect_refused', 'operation_changed', 'shutdown'])('%s stops the rule all the same', async (reason) => {
+      failFirst(reason)
+      expect((await fire([keepOn(), action(stamped())])).steps[1]).toBe('skipped')
+      expect(reads).toHaveLength(1)
+    })
+
+    it('goes on for exactly these reasons', () => {
+      expect(Object.keys(STEP_OUTPUT_REASON_CONTINUABLE).filter((reason) => continuesAfterFailure(keepOn(), reason)).sort()).toEqual([
+        'input_unresolved', 'output_not_scalar', 'output_too_large', 'row_cap_reached', 'source_error', 'source_incomplete', 'timeout', 'transform_failed',
+      ])
+    })
+
+    it('a conversion that breaks lets the next read run', async () => {
+      const broken = { loadTransformRecord: async () => { throw new Error('gone') } } as Partial<AutomationDeps>
+      expect((await fire([list(), shaped({ onError: 'continue' }), action(stamped())], 'live', broken)).steps)
+        .toEqual(['success', 'failed failed(transform_failed)', 'success'])
+    })
+
+    it('a rule that keeps a job per action records the skipped ones as skipped', async () => {
+      failFirst()
+      const jobs: string[] = []
+      const lifecycle = {
+        onStart: async () => {},
+        onSettled: async (index: number, _action: unknown, result: { status: string }) => { jobs.push(`${index} ${result.status}`) },
+        onSkipped: async (index: number) => { jobs.push(`${index} skipped`) },
+      }
+      const branch = { type: 'condition_branch', config: { branches: [], defaultBranch: { key: 'd', actions: [click] } } }
+      const rule = { id: 'atr_1', sheetId: SHEET, createdBy: CREATOR, name: 'r', enabled: true, executionMode: 'workflow_job_v1', trigger: { type: 'schedule.cron', config: {} }, actions: [keepOn(), branch, click, action(stamped())] } as unknown as AutomationRule
+      const execution = await executor().execute(rule, { _triggeredBy: 'schedule' }, (() => lifecycle) as never)
+      expect(jobs).toEqual(['0 failed', '1 skipped', '2 skipped', '3 success'])
+      expect(execution.status).toBe('failed')
+    })
+
+    it('every reason is sorted, and a reason nobody knows stops the rule', () => {
+      expect(Object.keys(STEP_OUTPUT_REASON_CONTINUABLE).sort()).toEqual(Object.keys(STEP_OUTPUT_REASON_OUTCOME).sort())
+      for (const reason of ['toString', 'new_reason', undefined, 1]) expect(continuesAfterFailure(keepOn(), reason)).toBe(false)
+    })
+
+    it.each([['false', 'continue'], ['TRUE', 'continue'], ['true', 'stop'], ['true', undefined]])('switch %j and onError %j: the rule stops', async (value, onError) => {
+      vi.stubEnv(ON_ERROR, value)
+      failFirst()
+      expect((await fire([action(stamped(onError ? { onError } : {})), action(stamped())])).steps).toEqual(['failed failed(source_error)', 'skipped'])
+    })
   })
 
   it('every refusal stops what follows, switch off included', async () => {

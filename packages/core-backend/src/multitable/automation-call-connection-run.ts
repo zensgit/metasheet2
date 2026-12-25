@@ -51,6 +51,9 @@ import type { ManualRowsQueryFn } from './stock-preparation-manual-rows-gate'
 
 /** The configured read's own 5 s limit, plus 25 s for the checks and the connection around it. Covers the whole step. */
 export const CALL_CONNECTION_STEP_TIMEOUT_MS = 30_000
+/** How long, and how often, a scheduled step asks again while another read of the connection is running. */
+const BUSY_WAIT_MS = 20_000
+const BUSY_RETRY_MS = 1_000
 
 export interface CallConnectionRunInput {
   config: unknown
@@ -151,7 +154,7 @@ export async function runCallConnectionStep(input: CallConnectionRunInput, deps:
     ...(extra.errorClass !== undefined ? { errorClass: extra.errorClass } : {}),
   })
   try {
-    return settle('ok', { counts: await withinTimeLimit(deps, (limit) => readAndPublish(input, deps, limit)) })
+    return settle('ok', { counts: await withinTimeLimit(deps, (limit) => readWhenFree(input, deps, limit)) })
   } catch (error) {
     // Anything not refused by name below is a fault around the read; its text may hold values and is dropped.
     return error instanceof Stop ? settle(error.reason, error.extra) : settle('source_error')
@@ -259,6 +262,24 @@ export async function recheckCallConnectionStep(input: CallConnectionRunInput, d
     return null
   } catch (error) {
     return error instanceof Stop ? error.reason : 'authority_unavailable'
+  }
+}
+
+/**
+ * Rules on the same clock minute meet at one connection, which takes one read at a time, and nobody is there to try a
+ * scheduled run again. Every try is a whole one: a right, a share or an approval withdrawn meanwhile refuses it. A
+ * person looking at a preview is told at once.
+ */
+async function readWhenFree(input: CallConnectionRunInput, deps: CallConnectionRunDeps, limit: TimeLimit): Promise<StepOutput['counts']> {
+  const lastTry = performance.now() + BUSY_WAIT_MS
+  for (;;) {
+    try {
+      return await readAndPublish(input, deps, limit)
+    } catch (error) {
+      const waits = error instanceof Stop && error.reason === 'busy' && (input.origin ?? 'schedule') === 'schedule'
+      if (!waits || performance.now() + BUSY_RETRY_MS > lastTry) throw error
+    }
+    await limit.untilStopped(() => new Promise((resolve) => setTimeout(resolve, BUSY_RETRY_MS)))
   }
 }
 
