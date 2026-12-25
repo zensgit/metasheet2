@@ -338,7 +338,7 @@
           v-if="showYidaTargets"
           class="meta-toolbar__view-action"
           :key="JSON.stringify(['yida', workbench.activeSheetId.value, workbench.activeViewId.value, gridPageSizeUserId])"
-          :sheet-id="workbench.activeSheetId.value" :fields="visiblePageFields" :views="visibleWorkbenchViews"
+          :sheet-id="workbench.activeSheetId.value" :fields="workbench.fields.value" :views="visibleWorkbenchViews"
           :open-settings-on-entry="yidaSettingsRequested" @settings-entry="consumeYidaSettingsEntry"
           :available-rows="yidaAvailableRows" :selected-ids="yidaGridSelection" :labels="yidaRowLabels"
         />

@@ -4,6 +4,7 @@ import { createApp, h, nextTick } from 'vue'
 import MetaAutomationLogViewer from '../src/multitable/components/MetaAutomationLogViewer.vue'
 import type { AutomationExecution, AutomationStats } from '../src/multitable/types'
 import { useLocale } from '../src/composables/useLocale'
+import { conditionBranchStepView } from '../src/multitable/conditionBranchStepView'
 
 interface MockClientOptions {
   logs?: AutomationExecution[]
@@ -182,7 +183,7 @@ describe('MetaAutomationLogViewer — backend contract normalization', () => {
     const triggerCell = mounted.container.querySelector(
       '[data-log-id="exec-pass"] [data-field="triggeredBy"]',
     )
-    expect(triggerCell?.textContent?.trim()).toBe('event')
+    expect(triggerCell?.textContent?.trim()).toBe('Event')
   })
 
   it('renders `duration` ms in the duration column (not the removed `durationMs`)', async () => {
@@ -630,5 +631,156 @@ describe('MetaAutomationLogViewer — a send_email run that only simulated (deli
     const text = item.textContent ?? ''
     expect(text).not.toContain('email_transport_simulated')
     expect(text).not.toContain('not_sent')
+  })
+})
+
+
+function conditionBranchExecution(id: string, output: unknown, error?: string): AutomationExecution {
+  return {
+    id,
+    ruleId: 'rule-1',
+    status: error ? 'failed' : 'success',
+    triggeredBy: 'schedule',
+    triggeredAt: '2026-12-25T01:00:00Z',
+    duration: 8,
+    steps: [{ actionType: 'condition_branch', status: error ? 'failed' : 'success', output, ...(error ? { error } : {}) }],
+  }
+}
+
+const READ_OUTPUT = {
+  outcome: 'completed',
+  reason: 'ok',
+  operation: { kind: 'read_source_config', configId: 'cfg_hidden' },
+  counts: { rows: 2, columns: 3, bytes: 20 },
+}
+
+describe('MetaAutomationLogViewer — condition branch steps', () => {
+  it('zh: shows the selected label and each nested step without raw output JSON', async () => {
+    useLocale().setLocale('zh-CN')
+    const execution = conditionBranchExecution('exec-branch', {
+      matched: true,
+      selectedBranchKey: 'few',
+      selectedBranchLabel: '少量',
+      branchSteps: [
+        { actionType: 'call_connection', status: 'success', output: READ_OUTPUT },
+        { actionType: 'transform_records', status: 'skipped', output: { outcome: 'skipped', reason: 'input_unresolved' } },
+        { actionType: 'update_record', status: 'success', output: { privateValue: 'do-not-show' } },
+      ],
+    })
+    mounted = mount({ visible: true, sheetId: 's', ruleId: 'rule-1', client: makeMockClient({ logs: [execution] }) })
+    await flushPromises()
+    const item = await expandLog(mounted.container, 'exec-branch')
+
+    expect(item.querySelector('[data-field="step-reason"]')?.textContent).toBe('走分支「少量」。')
+    const rows = [...item.querySelectorAll('[data-field="condition-branch-step"]')]
+    expect(rows).toHaveLength(3)
+    expect(rows[0].textContent).toContain('1.')
+    expect(rows[0].textContent).toContain('读取外部连接')
+    expect(rows[0].textContent).toContain('成功')
+    expect(rows[0].textContent).toContain('读取完成：2 行，3 列')
+    expect(rows[1].textContent).toContain('转换读到的数据')
+    expect(rows[1].textContent).toContain('已跳过')
+    expect(rows[1].textContent).toContain('没有执行：前面的步骤没有给出可用的编号')
+    expect(item.querySelector('[data-field="step-output"]')).toBeNull()
+    for (const token of ['{"matched"', 'selectedBranchKey', 'do-not-show', 'cfg_hidden']) {
+      expect(item.textContent ?? '').not.toContain(token)
+    }
+  })
+
+  it.each([
+    [{ matched: false, selectedBranchKey: 'few', selectedBranchLabel: '少量' }, '没有条件符合，走默认分支「少量」。'],
+    [{ matched: false, selectedBranchKey: 'few' }, '没有条件符合，走默认分支「few」。'],
+    [{ matched: false, selectedBranchKey: null, branchSteps: [] }, '没有条件符合，没有执行任何分支。'],
+  ])('zh: explains an old default branch or no branch: %j', async (output, sentence) => {
+    useLocale().setLocale('zh-CN')
+    const execution = conditionBranchExecution('exec-branch-old', output)
+    mounted = mount({ visible: true, sheetId: 's', ruleId: 'rule-1', client: makeMockClient({ logs: [execution] }) })
+    await flushPromises()
+    const item = await expandLog(mounted.container, 'exec-branch-old')
+    expect(item.querySelector('[data-field="step-reason"]')?.textContent).toBe(sentence)
+    expect(item.querySelector('[data-field="step-output"]')).toBeNull()
+  })
+
+  it('en: a failed nested read explains itself and suppresses the duplicate outer error', async () => {
+    const execution = conditionBranchExecution('exec-branch-failed', {
+      matched: true,
+      selectedBranchKey: 'few',
+      branchSteps: [{ actionType: 'call_connection', status: 'failed', output: { outcome: 'failed', reason: 'source_error' } }],
+    }, 'failed(source_error)')
+    mounted = mount({ visible: true, sheetId: 's', ruleId: 'rule-1', client: makeMockClient({ logs: [execution] }) })
+    await flushPromises()
+    const item = await expandLog(mounted.container, 'exec-branch-failed')
+
+    expect(item.querySelector('[data-field="step-reason"]')?.textContent).toBe('Took branch "few".')
+    expect(item.querySelector('[data-field="condition-branch-step"]')?.textContent).toContain('Failed: the source returned an error')
+    expect(item.querySelector('[data-field="step-error"]')).toBeNull()
+    expect(item.textContent ?? '').not.toContain('failed(source_error)')
+  })
+
+  it.each([
+    ['failed(source_error)', '执行失败：数据来源返回错误'],
+    ['failed(vendor_specific)', 'failed(vendor_specific)'],
+  ])('zh: a legacy outer error becomes readable only for a known reason: %s', async (error, sentence) => {
+    useLocale().setLocale('zh-CN')
+    const execution = conditionBranchExecution('exec-branch-legacy-error', { matched: true, selectedBranchKey: 'few' }, error)
+    mounted = mount({ visible: true, sheetId: 's', ruleId: 'rule-1', client: makeMockClient({ logs: [execution] }) })
+    await flushPromises()
+    const item = await expandLog(mounted.container, 'exec-branch-legacy-error')
+    expect(item.querySelector('[data-field="step-error"]')?.textContent).toBe(sentence)
+  })
+
+  it('a busy connection is explained once, by the step that met it', async () => {
+    const execution = conditionBranchExecution('exec-branch-busy', {
+      matched: true,
+      selectedBranchKey: 'few',
+      branchSteps: [{ actionType: 'call_connection', status: 'failed', output: { outcome: 'skipped', reason: 'busy' } }],
+    }, 'skipped(busy)')
+    mounted = mount({ visible: true, sheetId: 's', ruleId: 'rule-1', client: makeMockClient({ logs: [execution] }) })
+    await flushPromises()
+    const item = await expandLog(mounted.container, 'exec-branch-busy')
+    expect(item.querySelector('[data-field="condition-branch-step-reason"]')?.textContent).toContain('the same connection is already being read')
+    expect(item.querySelector('[data-field="step-error"]')).toBeNull()
+    expect(item.textContent ?? '').not.toContain('skipped(busy)')
+  })
+
+  it('masks an address typed as a branch label', () => {
+    const { summary } = conditionBranchStepView({ matched: true, selectedBranchKey: 'few', selectedBranchLabel: 'someone@example.com' }, false)
+    expect(summary).toContain('Took branch')
+    expect(summary).not.toContain('someone@example.com')
+    expect(conditionBranchStepView({ matched: true, selectedBranchKey: 'few', selectedBranchLabel: 'a\n```\nb' }, false).summary).toBe('Took branch "a ``` b".')
+  })
+
+  it('malformed output and nested entries fall back safely without showing unknown content', async () => {
+    for (const output of [null, 7, 'raw-secret', [], { matched: 'false' }, { selectedBranchKey: {} }]) {
+      expect(conditionBranchStepView(output, true)).toEqual({ summary: '没有可显示的分支执行详情。', steps: [] })
+    }
+    const view = conditionBranchStepView({
+      matched: true,
+      selectedBranchKey: 'few',
+      branchSteps: [null, {}, { actionType: 4, status: 'failed' }, { actionType: 'call_connection', status: 'failed', output: { outcome: 'failed', reason: 'source_error', privateValue: 'raw-secret' } }],
+    }, true)
+    expect(view.steps).toHaveLength(1)
+    expect(view.steps[0].detail).toBe('执行失败：数据来源返回错误')
+
+    const execution = conditionBranchExecution('exec-branch-malformed', { unexpected: 'raw-secret' })
+    mounted = mount({ visible: true, sheetId: 's', ruleId: 'rule-1', client: makeMockClient({ logs: [execution] }) })
+    await flushPromises()
+    const item = await expandLog(mounted.container, 'exec-branch-malformed')
+    expect(item.querySelector('[data-field="step-reason"]')?.textContent).toBe('Branch execution details are unavailable.')
+    expect(item.textContent ?? '').not.toContain('raw-secret')
+  })
+})
+
+describe('MetaAutomationLogViewer — fixed trigger sources', () => {
+  it('zh: localizes schedule but leaves a user id untouched', async () => {
+    useLocale().setLocale('zh-CN')
+    const scheduled = conditionBranchExecution('exec-schedule', { matched: false, selectedBranchKey: null })
+    const byUser = { ...scheduled, id: 'exec-user', triggeredBy: 'user_123' }
+    const inheritedName = { ...scheduled, id: 'exec-inherited', triggeredBy: 'constructor' }
+    mounted = mount({ visible: true, sheetId: 's', ruleId: 'rule-1', client: makeMockClient({ logs: [scheduled, byUser, inheritedName] }) })
+    await flushPromises()
+    expect(mounted.container.querySelector('[data-log-id="exec-schedule"] [data-field="triggeredBy"]')?.textContent).toBe('定时')
+    expect(mounted.container.querySelector('[data-log-id="exec-user"] [data-field="triggeredBy"]')?.textContent).toBe('user_123')
+    expect(mounted.container.querySelector('[data-log-id="exec-inherited"] [data-field="triggeredBy"]')?.textContent).toBe('constructor')
   })
 })
