@@ -177,7 +177,6 @@ import {
 import { getConnectionCallPort } from '../core/connection-call-port'
 import {
   ruleCarriesCallConnection,
-  ruleTakesPickedRow,
   validateCallConnectionConditions,
   validateCallConnectionTrigger,
 } from './automation-call-connection'
@@ -185,7 +184,7 @@ import {
   gateCallConnectionActor,
   gateCallConnectionEnable,
   gateCallConnectionSave,
-  ROW_INPUT_PREVIEW_ONLY,
+  unattendedRunRefusal,
   type CallConnectionReadDeps,
   type CallConnectionRefusalCode,
   type StampedCallConnectionShape,
@@ -2007,7 +2006,7 @@ export class AutomationService {
       this.assertCallConnectionNextState(input.triggerType, input.triggerConfig ?? null, input.conditions ?? null)
       actionConfig = callConnectionSave.actionConfig
       actions = callConnectionSave.actions
-      this.assertPickedRowRuleIsOff(input.enabled ?? true, { actionType: input.actionType, actionConfig, actions })
+      this.assertMayRunUnattended(input.enabled ?? true, { actionType: input.actionType, actionConfig, actions })
     }
     // S3 fix round 2 (F2): a result write-back may not target the read-only stock-preparation overview.
     const overviewWritebackError = await validateStockPrepOverviewResultWritebackTargets(
@@ -2819,12 +2818,12 @@ export class AutomationService {
     // a user who may use its connection operations themself. An edit of the actions asks that of a disabled rule too:
     // it was just described with the CREATOR's access, and the answer goes back to this user.
     if (nextActionShapeForConditions || (input.enabled !== undefined ? input.enabled : boundRule.enabled !== false)) {
-      this.assertPickedRowRuleIsOff(input.enabled !== undefined ? input.enabled : boundRule.enabled !== false, resultingShape)
       const refusal = await gateCallConnectionActor(authoringActorId, resultingShape, this.callConnectionReadDeps('save'))
         ?? (input.enabled === true && !nextActionShapeForConditions
           ? await gateCallConnectionEnable({ sheetId: boundRule.sheet_id, shape: resultingShape }, this.queryFn)
           : null)
       if (refusal) throw new AutomationRuleValidationError(refusal.message, refusal.code)
+      this.assertMayRunUnattended(input.enabled !== undefined ? input.enabled : boundRule.enabled !== false, resultingShape)
     }
 
     // F1: the row version moves strictly forward with every write, in the statement that writes it (see updateRule).
@@ -3684,9 +3683,10 @@ export class AutomationService {
     return result
   }
 
-  /** iPaaS S4-d: a rule that reads from a picked row is previewed, never run. */
-  private assertPickedRowRuleIsOff(enabledAfterWrite: boolean, shape: Parameters<typeof ruleTakesPickedRow>[0]): void {
-    if (enabledAfterWrite && ruleTakesPickedRow(shape)) throw new AutomationRuleValidationError(ROW_INPUT_PREVIEW_ONLY.message, ROW_INPUT_PREVIEW_ONLY.code)
+  /** An enabled rule runs on its schedule: refused for one that needs a picked row, and for any connection read while scheduled reads are off. */
+  private assertMayRunUnattended(enabledAfterWrite: boolean, shape: Parameters<typeof unattendedRunRefusal>[0]): void {
+    const refusal = enabledAfterWrite ? unattendedRunRefusal(shape) : null
+    if (refusal) throw new AutomationRuleValidationError(refusal.message, refusal.code)
   }
 
   /** The trigger and the conditions as they will be STORED beside a call_connection. */
@@ -4900,16 +4900,21 @@ export class AutomationService {
     if (jobRetryVerdict === 'unavailable') {
       return { status: 409, code: 'RUN_INTEGRATION_JOB_RETRY_UNAUTHORIZED', message: RUN_INTEGRATION_JOB_RETRY_AUTHORITY_UNAVAILABLE_MESSAGE }
     }
-    const callConnectionRefusal = await gateCallConnectionActor(initiatedBy, {
+    const callConnectionShape = {
       actionType: rule.action_type,
       actionConfig: (rule.action_config ?? null) as Record<string, unknown> | null,
       actions: rule.actions ?? null,
-    }, this.callConnectionReadDeps('retry'))
+    }
+    const callConnectionRefusal = await gateCallConnectionActor(initiatedBy, callConnectionShape, this.callConnectionReadDeps('retry'))
     if (callConnectionRefusal?.code === 'CALL_CONNECTION_DISABLED') {
       return { status: 409, code: 'CALL_CONNECTION_DISABLED', message: callConnectionRefusal.message }
     }
     if (callConnectionRefusal) {
       return { status: 409, code: 'CALL_CONNECTION_USER_UNAUTHORIZED', message: callConnectionRefusal.message }
+    }
+    const unattendedRefusal = unattendedRunRefusal(callConnectionShape)
+    if (unattendedRefusal?.code === 'CALL_CONNECTION_SCHEDULE_DISABLED') {
+      return { status: 409, code: 'CALL_CONNECTION_SCHEDULE_DISABLED', message: unattendedRefusal.message }
     }
     const firstRetryAttempt = await claimFirstAutomationRetryAttempt(this.queryFn, rootExecutionId)
     const isGenuinelyFirstRetry = firstRetryAttempt && original.rerunOfExecutionId == null

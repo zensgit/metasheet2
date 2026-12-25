@@ -2545,16 +2545,26 @@ describe('StockPreparationProjectSyncPanel — 批次标识 lines (BI-3)', () =>
   })
 
   it.each([
-    ['zh-CN', ['写入没有完成', '停了下来', '没写进去', '没有变化', '没有写入', '还没拉过'], '没有等到写入结果', '看不到进度'],
-    ['en', ['did not finish', 'stopped part-way', 'could not be written', 'nothing was changed', 'Nothing was written', 'Not pulled yet'], 'No answer to the write came back', 'Progress not visible'],
-  ])('a write whose answer was lost: the whole panel says it is not known, nowhere that it failed or stopped (%s)', async (locale, falseClaims, said, progress) => {
+    { status: 504 },
+    { status: 409, code: 'TABLE_ACTION_DRY_RUN_TOKEN_INVALID' },
+    { status: 409, code: 'STOCK_PREP_PROJECT_WRITE_LOCKED' },
+    { status: 409, code: 'STOCK_PREP_PROJECT_WRITE_LOCKED', detailReason: 'contention' },
+  ].flatMap(answer => [
+    { answer, locale: 'zh-CN', falseClaims: ['写入没有完成', '停了下来', '没写进去', '没有变化', '没有写', '还没拉过', '失败', '✖', 'FAIL 1'],
+      said: '没有等到写入结果', progress: '看不到进度', badge: '待核对' },
+    { answer, locale: 'en', falseClaims: ['did not finish', 'stopped part-way', 'could not be written', 'nothing was changed', 'no data was changed', 'othing was written', 'did not write', 'Not pulled yet', 'Failed', '✖', 'FAIL 1'],
+      said: 'No answer to the write came back', progress: 'Progress not visible', badge: 'To be checked' },
+  ]))('a write whose answer was lost: the whole panel says it is not known, nowhere that it failed or stopped ($locale, $answer)', async ({ answer, locale, falseClaims, said, progress, badge }) => {
     const before = h.locale
     h.locale = locale
     try {
-      const root = await runWith({ apply: vi.fn().mockRejectedValue(new StockPreparationProjectSyncCallError(504, '/apply', {})) })
+      const { status, ...options } = answer
+      const root = await runWith({ apply: vi.fn().mockRejectedValue(new StockPreparationProjectSyncCallError(status, '/apply', options)) })
       const verdict = root.querySelector('[data-testid="stock-prep-project-sync-verdict"]')
       expect(verdict?.getAttribute('data-verdict')).toBe('write_unconfirmed')
       expect(verdict?.textContent).toContain(said)
+      expect(verdict?.textContent).toContain(`FAIL 0 · ${badge} 1`)
+      expect(root.querySelector('[data-step="apply"] .sp-sync__status')?.textContent).toBe(badge)
       expect(root.querySelector('[data-testid="stock-prep-project-sync-posture"]')?.textContent).toContain(progress)
       for (const claim of falseClaims) expect(root.textContent).not.toContain(claim)
     } finally {

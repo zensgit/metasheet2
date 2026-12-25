@@ -1082,9 +1082,12 @@ export type StockPrepProjectPullOutcome =
   /** No sheet yet, and this caller cannot create one. */
   | { kind: 'contact_puller' }
   /** Archived: no pull (nor decisions / handoff) until a puller restores it — the grid itself stays fillable (S4: 「恢复并重新拉取」 when `mayRestore`). */
-  | { kind: 'archived'; mayRestore: boolean; state: StockPrepProjectTargetState }
+  /** `foundAfterCreate`: seen only after this run's own create, so whoever shows the project still has it without a sheet. */
+  | { kind: 'archived'; mayRestore: boolean; state: StockPrepProjectTargetState; foundAfterCreate?: true }
   /** The create (or the repair's replay) was refused; nothing was pulled. */
   | { kind: 'create_refused'; status: number; code: string | null }
+  /** The create's answer was lost and no active sheet was found afterwards: it may or may not have been made. */
+  | { kind: 'create_unconfirmed' }
   /** The sheet state could not be read (not the switch-off 404): nothing was pulled. */
   | { kind: 'probe_failed'; status: number; code: string | null }
 
@@ -1103,6 +1106,16 @@ export interface StockPrepProjectPullDeps {
   isCurrent?: () => boolean
   /** A previously confirmed recreation whose manual import has not finished on this panel. */
   sharedRetry?: { deletionId: string | null; remember: (deletionId: string | null) => void }
+}
+
+/**
+ * No answer to the create, a gateway's in its place, or one that cannot be read: the server may have made the sheet.
+ * A 409 without its code too: the browser sends a create again when its connection drops, and that can be EXISTS.
+ */
+function createAnswerLost(error: unknown): boolean {
+  if (projectTargetErrorCode(error) !== null) return false
+  const status = projectTargetErrorStatus(error)
+  return status === 0 || status === 409 || status >= 500 || (error instanceof StockPreparationProjectTargetCallError && error.malformed)
 }
 
 async function rereadCounts(
@@ -1193,10 +1206,14 @@ export async function runStockPreparationProjectPull(
     } catch (error) {
       const code = projectTargetErrorCode(error)
       if (isStockPrepProjectSheetsDisabled(error)) return legacy()
-      if (code !== STOCK_PREP_PROJECT_TARGET_EXISTS_CODE) {
+      if (!createAnswerLost(error) && code !== STOCK_PREP_PROJECT_TARGET_EXISTS_CODE) {
         return { kind: 'create_refused', status: projectTargetErrorStatus(error), code }
       }
-      // EXISTS: a colleague's create won the race — it is this project's one sheet; carry on.
+      // Look once, never create again. A sheet that is there is this project's one sheet, whoever made it. EXISTS too:
+      // the create that won the race may still be at work, and until it is done a preview finds no sheet.
+      const found = await rereadCounts(api, projectNo, deps.isCurrent)
+      if (found?.status === 'archived') return { kind: 'archived', mayRestore: found.may.restore, state: found, foundAfterCreate: true }
+      if (found?.status !== 'active') return { kind: 'create_unconfirmed' }
     } finally {
       deps.onSourceChecked?.()
     }

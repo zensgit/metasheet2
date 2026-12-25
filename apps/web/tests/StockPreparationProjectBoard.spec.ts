@@ -84,6 +84,8 @@ import {
   STOCK_PREP_OPERATOR_PULL_STEPS,
   STOCK_PREP_PLATFORM_ADMIN_PULL_STEPS,
 } from '../src/services/integration/stockPreparation/workbenchAccess'
+import { StockPreparationProjectSyncCallError } from '../src/services/integration/stockPreparation/projectSync'
+import { StockPreparationProjectTargetCallError } from '../src/services/integration/stockPreparation/projectTarget'
 import { resetStockPreparationOperatorHomeDirectoryThrottle } from '../src/services/integration/stockPreparation/operatorHomeDirectory'
 import {
   connection as yidaConnection, fields as yidaFields, initialized as yidaInitialized, list as yidaList, ok as yidaOk, setting as yidaSetting, token as yidaToken,
@@ -3442,6 +3444,110 @@ describe('项目备料页 — the operator project board', () => {
     expect(root.textContent).toContain(created ? '项目表已建立' : '已取消本次写入')
     expect(listReads() - before.list).toBe(rereads)
     expect(directoryReads() - before.directory).toBe(rereads)
+  })
+
+  /** Pull a project that has no sheet yet from the home page, answering its write question when there is one. */
+  async function firstHomePull(options: { probe?: () => Promise<never>; create?: () => Promise<unknown>; dryRun?: () => Promise<unknown>
+    apply?: () => Promise<unknown>; found?: boolean; answer?: 'confirm' | 'cancel' }) {
+    const newProject = 'SYN-NEW-1'
+    let exists = false
+    const state = () => (exists ? todoTarget : { ...todoTarget, status: 'absent', sheetId: null, viewId: null, todoViewId: null,
+      may: { create: true, archive: false, restore: false } })
+    const projectTargetApi = {
+      get: vi.fn(async () => (options.probe ? options.probe() : state())),
+      create: vi.fn(async () => {
+        exists = options.found !== false
+        // From here on the server's directory has the project.
+        if (exists) routeApi({ directory: { projects: [{ projectNo: newProject, sources: ['pull_target'], pendingDecisionCount: 0 }] } })
+        return options.create ? options.create() : { ...todoTarget, created: true }
+      }),
+      list: vi.fn().mockResolvedValue(null),
+    }
+    const syncApi = syncApiDouble({ ...(options.dryRun ? { dryRun: vi.fn(options.dryRun) } : {}), ...(options.apply ? { apply: vi.fn(options.apply) } : {}) })
+    const root = await mountBoard({ projectNo: '', syncApi, projectTargetApi })
+    const listReads = projectTargetApi.list.mock.calls.length
+    const search = root.querySelector<HTMLInputElement>('[data-testid="stock-prep-operator-home-search"]')!
+    search.value = newProject
+    search.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+    root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-home-quick-open"]')!.click()
+    await flush()
+    if (options.answer) {
+      root.querySelector<HTMLButtonElement>(`[data-testid="stock-prep-project-sync-target-prompt-${options.answer}"]`)!.click()
+      await flush()
+    }
+    expect(root.querySelector('[data-testid="stock-prep-operator-home"]')).not.toBeNull()
+    expect(projectTargetApi.create).toHaveBeenCalledTimes(options.probe ? 0 : 1)
+    return { syncApi, rereads: projectTargetApi.list.mock.calls.length - listReads,
+      card: root.querySelector(`[data-testid="stock-prep-operator-home-card"][data-project-no="${newProject}"]`),
+      error: root.querySelector('[data-testid="stock-prep-home-pull-error"]')?.textContent?.trim() ?? '' }
+  }
+
+  it.each([
+    { status: 504 },
+    { status: 409, code: 'TABLE_ACTION_DRY_RUN_TOKEN_INVALID' },
+    { status: 409, code: 'STOCK_PREP_PROJECT_WRITE_LOCKED' },
+  ])('a first pull whose write answer was lost ($status $code): asks to check the project and lists it', async ({ status, code }) => {
+    const { syncApi, card, error } = await firstHomePull({ answer: 'confirm',
+      apply: async () => { throw new StockPreparationProjectSyncCallError(status, '/apply', { code }) } })
+    expect(syncApi.apply).toHaveBeenCalledTimes(1)
+    expect(error).toContain('写入结果需要核对')
+    expect(error).not.toContain('没有变化')
+    expect(card).not.toBeNull()
+  })
+
+  it('a first pull that found a sheet made meanwhile lists the project even when the write is cancelled', async () => {
+    const { syncApi, card } = await firstHomePull({ answer: 'cancel',
+      create: async () => { throw new StockPreparationProjectTargetCallError(409, 'POST', { code: 'STOCK_PREPARATION_PROJECT_TARGET_EXISTS' }) } })
+    expect(syncApi.apply).not.toHaveBeenCalled()
+    expect(card).not.toBeNull()
+  })
+
+  it.each([
+    { name: 'a check that took too long', status: 503, code: 'STOCK_PREPARATION_PLM_PROJECT_CHECK_SLOW', rereads: 0,
+      says: '核对这个项目的物料超时了，规定时间内还没有查到物料。未创建备料表。请稍后再拉取一次；若多次如此，请联系管理员查看 PLM 是否繁忙。' },
+    { name: 'a next step that asks for the code', status: 500, code: 'STOCK_PREPARATION_ROUTE_FAILED', rereads: 0,
+      says: '这一步没能完成,服务器那边出了问题。先刷新看一下结果再决定要不要重试;如果一直这样,请把这条报错代码给平台管理员。 (STOCK_PREPARATION_ROUTE_FAILED)' },
+    { name: 'no code came back, so none is asked for', status: 403, code: null, rereads: 0,
+      says: '这一步没有保存成功,数据没有变化。' },
+    { name: 'a lost create answer', status: 504, code: null, rereads: 1,
+      says: '没能确认建表是否完成,这个项目的备料表可能已经建好;这次没有拉取数据。请过几分钟再拉取一次;不会建出第二张表。' },
+  ])('the home page says the next step of a refused create too: $name', async ({ status, code, rereads, says }) => {
+    const pulled = await firstHomePull({ found: false, create: async () => { throw new StockPreparationProjectTargetCallError(status, 'POST', { code }) } })
+    expect(pulled.syncApi.dryRun).not.toHaveBeenCalled()
+    expect(pulled.error).toBe(says)
+    expect(pulled.rereads).toBe(rereads)
+  })
+
+  it.each([
+    { error: new TypeError('synthetic connection reset'), says: '没能读到这个项目的备料表状态,这次没有拉取,什么都没有改动。' },
+    { error: new StockPreparationProjectTargetCallError(500, 'GET', { code: 'SOME_FAILURE' }),
+      says: '没能读到这个项目的备料表状态,这次没有拉取,什么都没有改动。请再试一次;一直这样就把报错代码给管理员。 (SOME_FAILURE)' },
+  ])('a sheet state that could not be read: the home page asks for the error code only when it shows one ($error.message)', async ({ error, says }) => {
+    expect((await firstHomePull({ probe: async () => { throw error } })).error).toBe(says)
+  })
+
+  it.each([
+    { locale: 'zh-CN', status: 409, code: 'STOCK_PREP_PROJECT_WRITE_LOCKED',
+      says: '项目表已建立。另一次同步正在写入这张备料表。等它写完再试算一次;这次没有写入数据。' },
+    { locale: 'en', status: 409, code: 'STOCK_PREP_PROJECT_WRITE_LOCKED',
+      says: 'The project sheet was created. Another run is writing this stock-prep sheet right now. Try again once it finishes; no data was written this time.' },
+    // Its next step is about the technical details, which only the project page has.
+    { locale: 'zh-CN', status: 422, code: 'SOME_REFUSAL', says: '项目表已建立。没能连上取数,原因暂时无法判断' },
+    { locale: 'en', status: 422, code: 'SOME_REFUSAL', says: 'The project sheet was created. Could not reach the source, and the cause could not be identified' },
+  ])('a first pull refused at the preview: the home page says the next step it can offer ($locale $code)', async ({ locale, status, code, says }) => {
+    h.locale = locale
+    const { syncApi, card, error } = await firstHomePull({
+      dryRun: async () => { throw new StockPreparationProjectSyncCallError(status, '/dry-run', { code }) } })
+    expect(error).toBe(says)
+    expect(syncApi.apply).not.toHaveBeenCalled()
+    expect(card).not.toBeNull()
+  })
+
+  it('a first pull whose preview brought nothing to write with: the home page says so, not that the preview went well', async () => {
+    const { syncApi, error } = await firstHomePull({ dryRun: async () => ({ status: 'ready', canApply: true, dryRunToken: null, counts: { add: 2 } }) })
+    expect(error).toBe('项目表已建立。没有可以执行的计划,所以没有写入。请重新试算一次。这次没有写入数据。')
+    expect(syncApi.apply).not.toHaveBeenCalled()
   })
 
   it('retains the typed number and the list on a refused preview, without loading a board or writing', async () => {
