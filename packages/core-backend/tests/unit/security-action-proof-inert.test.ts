@@ -287,7 +287,10 @@ describe('module boundaries', () => {
     const directorySources = path.join(SRC, 'directory', 'org-directory-sources.ts')
     const registryColumns = path.join(SRC, 'db', 'migrations', '_org-registry-columns.ts')
     expect(readFileSync(registryColumns, 'utf8').match(new RegExp(`'${TABLE}\\.[a-z_]+'`, 'g'))).toEqual([`'${TABLE}.org_id'`])
-    expect(files.sort()).toEqual([SERVICE, PROOF_STORAGE, MIGRATION, PROOF_SET_MIGRATION, SCOPE_MIGRATION, runner, registryColumns, directorySources].sort())
+    // MO-H0: the hard-rule readiness scan counts the challenge rows' cross-organization references (read-only;
+    // org-hard-rule-spec.guard.test.ts refuses a write statement in the scan modules).
+    const orgScan = path.join(SRC, 'org', 'hard-rule-spec-generated.ts')
+    expect(files.sort()).toEqual([SERVICE, PROOF_STORAGE, MIGRATION, PROOF_SET_MIGRATION, SCOPE_MIGRATION, runner, registryColumns, directorySources, orgScan].sort())
     const help = readFileSync(runner, 'utf8')
     expect(help).not.toMatch(new RegExp(`(?:FROM|INTO|UPDATE|TABLE|JOIN|regclass\\(')\\s*${TABLE}`))
     expect(help.split(TABLE)).toHaveLength(3)

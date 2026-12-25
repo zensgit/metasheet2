@@ -1,5 +1,5 @@
 /**
- * MO-H0: the shape of the hard-rule scan (ADR v5 A.3, I-09). The specification in hard-rule-spec.generated.ts is
+ * MO-H0: the shape of the hard-rule scan (ADR v5 A.3, I-09). The specification in hard-rule-spec-generated.ts is
  * derived from the MO-S2b reference manifests (which live with the tests) by
  * tests/org-isolation/generate-hard-rule-spec.ts; hard-rule-scanner.ts turns it into count queries.
  */

@@ -1,6 +1,6 @@
 /**
  * MO-H0: the hard-rule readiness scan (ADR v5 A.3, I-09). No stored reference may cross organizations; this counts the
- * ones that do, in any mode, from the specification derived from the reference manifests (hard-rule-spec.generated.ts).
+ * ones that do, in any mode, from the specification derived from the reference manifests (hard-rule-spec-generated.ts).
  *
  * Read-only, counts only. A finding names a check (a table and a column) and numbers, never a row, a value, a person or
  * an organization. Per check:
@@ -16,7 +16,7 @@
  * Running it against production reads customer rows and is an owner step (O-1): the readiness route runs it only when
  * asked to.
  */
-import { HARD_RULE_SPEC as GENERATED_SPEC } from './hard-rule-spec.generated'
+import { HARD_RULE_SPEC as GENERATED_SPEC } from './hard-rule-spec-generated'
 import { KIND_TABLES, OBJECT_TABLES } from './hard-rule-kinds'
 import type { ScanCheck, ScanSpec, ScanTableOrg, ScanTarget } from './hard-rule-types'
 import { HARD_RULE_EXTRA_CHECKS, vectorsOfCheck } from './hard-rule-vectors'

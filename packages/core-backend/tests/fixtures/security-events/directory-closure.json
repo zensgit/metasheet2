@@ -4913,7 +4913,7 @@
       "coverage": "pending_other_source"
     },
     {
-      "file": "packages/core-backend/src/org/hard-rule-spec.generated.ts",
+      "file": "packages/core-backend/src/org/hard-rule-spec-generated.ts",
       "symbol": "HARD_RULE_SPEC",
       "category": "audit-sql-text",
       "ordinal": 1,
@@ -4922,7 +4922,7 @@
       "reason": "MO-H0 hard-rule readiness scan: names the tables whose cross-organization references it counts; read-only, records no event"
     },
     {
-      "file": "packages/core-backend/src/org/hard-rule-spec.generated.ts",
+      "file": "packages/core-backend/src/org/hard-rule-spec-generated.ts",
       "symbol": "HARD_RULE_SPEC",
       "category": "audit-sql-text",
       "ordinal": 2,
@@ -4931,7 +4931,7 @@
       "reason": "MO-H0 hard-rule readiness scan: names the tables whose cross-organization references it counts; read-only, records no event"
     },
     {
-      "file": "packages/core-backend/src/org/hard-rule-spec.generated.ts",
+      "file": "packages/core-backend/src/org/hard-rule-spec-generated.ts",
       "symbol": "HARD_RULE_SPEC",
       "category": "audit-sql-text",
       "ordinal": 3,
@@ -4940,7 +4940,7 @@
       "reason": "MO-H0 hard-rule readiness scan: names the tables whose cross-organization references it counts; read-only, records no event"
     },
     {
-      "file": "packages/core-backend/src/org/hard-rule-spec.generated.ts",
+      "file": "packages/core-backend/src/org/hard-rule-spec-generated.ts",
       "symbol": "HARD_RULE_SPEC",
       "category": "audit-sql-text",
       "ordinal": 4,
@@ -4949,7 +4949,7 @@
       "reason": "MO-H0 hard-rule readiness scan: names the tables whose cross-organization references it counts; read-only, records no event"
     },
     {
-      "file": "packages/core-backend/src/org/hard-rule-spec.generated.ts",
+      "file": "packages/core-backend/src/org/hard-rule-spec-generated.ts",
       "symbol": "HARD_RULE_SPEC",
       "category": "audit-sql-text",
       "ordinal": 5,
@@ -4958,7 +4958,7 @@
       "reason": "MO-H0 hard-rule readiness scan: names the tables whose cross-organization references it counts; read-only, records no event"
     },
     {
-      "file": "packages/core-backend/src/org/hard-rule-spec.generated.ts",
+      "file": "packages/core-backend/src/org/hard-rule-spec-generated.ts",
       "symbol": "HARD_RULE_SPEC",
       "category": "audit-sql-text",
       "ordinal": 6,
@@ -4967,7 +4967,7 @@
       "reason": "MO-H0 hard-rule readiness scan: names the tables whose cross-organization references it counts; read-only, records no event"
     },
     {
-      "file": "packages/core-backend/src/org/hard-rule-spec.generated.ts",
+      "file": "packages/core-backend/src/org/hard-rule-spec-generated.ts",
       "symbol": "HARD_RULE_SPEC",
       "category": "audit-sql-text",
       "ordinal": 7,
@@ -4976,7 +4976,7 @@
       "reason": "MO-H0 hard-rule readiness scan: names the tables whose cross-organization references it counts; read-only, records no event"
     },
     {
-      "file": "packages/core-backend/src/org/hard-rule-spec.generated.ts",
+      "file": "packages/core-backend/src/org/hard-rule-spec-generated.ts",
       "symbol": "HARD_RULE_SPEC",
       "category": "audit-sql-text",
       "ordinal": 8,
@@ -4985,7 +4985,7 @@
       "reason": "MO-H0 hard-rule readiness scan: names the tables whose cross-organization references it counts; read-only, records no event"
     },
     {
-      "file": "packages/core-backend/src/org/hard-rule-spec.generated.ts",
+      "file": "packages/core-backend/src/org/hard-rule-spec-generated.ts",
       "symbol": "HARD_RULE_SPEC",
       "category": "audit-sql-text",
       "ordinal": 9,
@@ -4994,7 +4994,7 @@
       "reason": "MO-H0 hard-rule readiness scan: names the tables whose cross-organization references it counts; read-only, records no event"
     },
     {
-      "file": "packages/core-backend/src/org/hard-rule-spec.generated.ts",
+      "file": "packages/core-backend/src/org/hard-rule-spec-generated.ts",
       "symbol": "HARD_RULE_SPEC",
       "category": "audit-sql-text",
       "ordinal": 10,
@@ -5003,7 +5003,7 @@
       "reason": "MO-H0 hard-rule readiness scan: names the tables whose cross-organization references it counts; read-only, records no event"
     },
     {
-      "file": "packages/core-backend/src/org/hard-rule-spec.generated.ts",
+      "file": "packages/core-backend/src/org/hard-rule-spec-generated.ts",
       "symbol": "HARD_RULE_SPEC",
       "category": "audit-sql-text",
       "ordinal": 11,
@@ -5012,7 +5012,7 @@
       "reason": "MO-H0 hard-rule readiness scan: names the tables whose cross-organization references it counts; read-only, records no event"
     },
     {
-      "file": "packages/core-backend/src/org/hard-rule-spec.generated.ts",
+      "file": "packages/core-backend/src/org/hard-rule-spec-generated.ts",
       "symbol": "HARD_RULE_SPEC",
       "category": "audit-sql-text",
       "ordinal": 12,
@@ -5021,7 +5021,7 @@
       "reason": "MO-H0 hard-rule readiness scan: names the tables whose cross-organization references it counts; read-only, records no event"
     },
     {
-      "file": "packages/core-backend/src/org/hard-rule-spec.generated.ts",
+      "file": "packages/core-backend/src/org/hard-rule-spec-generated.ts",
       "symbol": "HARD_RULE_SPEC",
       "category": "audit-sql-text",
       "ordinal": 13,
@@ -5030,7 +5030,7 @@
       "reason": "MO-H0 hard-rule readiness scan: names the tables whose cross-organization references it counts; read-only, records no event"
     },
     {
-      "file": "packages/core-backend/src/org/hard-rule-spec.generated.ts",
+      "file": "packages/core-backend/src/org/hard-rule-spec-generated.ts",
       "symbol": "HARD_RULE_SPEC",
       "category": "audit-sql-text",
       "ordinal": 14,
@@ -5039,7 +5039,7 @@
       "reason": "MO-H0 hard-rule readiness scan: names the tables whose cross-organization references it counts; read-only, records no event"
     },
     {
-      "file": "packages/core-backend/src/org/hard-rule-spec.generated.ts",
+      "file": "packages/core-backend/src/org/hard-rule-spec-generated.ts",
       "symbol": "HARD_RULE_SPEC",
       "category": "audit-sql-text",
       "ordinal": 15,
@@ -5048,7 +5048,7 @@
       "reason": "MO-H0 hard-rule readiness scan: names the tables whose cross-organization references it counts; read-only, records no event"
     },
     {
-      "file": "packages/core-backend/src/org/hard-rule-spec.generated.ts",
+      "file": "packages/core-backend/src/org/hard-rule-spec-generated.ts",
       "symbol": "HARD_RULE_SPEC",
       "category": "audit-sql-text",
       "ordinal": 16,
@@ -5057,7 +5057,7 @@
       "reason": "MO-H0 hard-rule readiness scan: names the tables whose cross-organization references it counts; read-only, records no event"
     },
     {
-      "file": "packages/core-backend/src/org/hard-rule-spec.generated.ts",
+      "file": "packages/core-backend/src/org/hard-rule-spec-generated.ts",
       "symbol": "HARD_RULE_SPEC",
       "category": "audit-sql-text",
       "ordinal": 17,
@@ -5066,7 +5066,7 @@
       "reason": "MO-H0 hard-rule readiness scan: names the tables whose cross-organization references it counts; read-only, records no event"
     },
     {
-      "file": "packages/core-backend/src/org/hard-rule-spec.generated.ts",
+      "file": "packages/core-backend/src/org/hard-rule-spec-generated.ts",
       "symbol": "HARD_RULE_SPEC",
       "category": "audit-sql-text",
       "ordinal": 18,
@@ -5075,7 +5075,7 @@
       "reason": "MO-H0 hard-rule readiness scan: names the tables whose cross-organization references it counts; read-only, records no event"
     },
     {
-      "file": "packages/core-backend/src/org/hard-rule-spec.generated.ts",
+      "file": "packages/core-backend/src/org/hard-rule-spec-generated.ts",
       "symbol": "HARD_RULE_SPEC",
       "category": "audit-sql-text",
       "ordinal": 19,
@@ -5084,7 +5084,7 @@
       "reason": "MO-H0 hard-rule readiness scan: names the tables whose cross-organization references it counts; read-only, records no event"
     },
     {
-      "file": "packages/core-backend/src/org/hard-rule-spec.generated.ts",
+      "file": "packages/core-backend/src/org/hard-rule-spec-generated.ts",
       "symbol": "HARD_RULE_SPEC",
       "category": "audit-sql-text",
       "ordinal": 20,
@@ -5093,7 +5093,7 @@
       "reason": "MO-H0 hard-rule readiness scan: names the tables whose cross-organization references it counts; read-only, records no event"
     },
     {
-      "file": "packages/core-backend/src/org/hard-rule-spec.generated.ts",
+      "file": "packages/core-backend/src/org/hard-rule-spec-generated.ts",
       "symbol": "HARD_RULE_SPEC",
       "category": "audit-sql-text",
       "ordinal": 21,
@@ -5102,7 +5102,7 @@
       "reason": "MO-H0 hard-rule readiness scan: names the tables whose cross-organization references it counts; read-only, records no event"
     },
     {
-      "file": "packages/core-backend/src/org/hard-rule-spec.generated.ts",
+      "file": "packages/core-backend/src/org/hard-rule-spec-generated.ts",
       "symbol": "HARD_RULE_SPEC",
       "category": "audit-sql-text",
       "ordinal": 22,
@@ -5111,7 +5111,7 @@
       "reason": "MO-H0 hard-rule readiness scan: names the tables whose cross-organization references it counts; read-only, records no event"
     },
     {
-      "file": "packages/core-backend/src/org/hard-rule-spec.generated.ts",
+      "file": "packages/core-backend/src/org/hard-rule-spec-generated.ts",
       "symbol": "HARD_RULE_SPEC",
       "category": "audit-sql-text",
       "ordinal": 23,
