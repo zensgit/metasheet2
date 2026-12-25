@@ -1,0 +1,101 @@
+/**
+ * MO-H0: the integration suite is not one environment. CI runs it in lanes, each with its own flags and some with a
+ * database of their own, and a suite without them stops before its first test. The multi-organization run gives every
+ * file what its lane gives it in CI, each lane on a throwaway database of its own (tests/multi-org/run-lanes.ts).
+ */
+export interface LaneContext {
+  /** The lane's database. */
+  url: string
+  /** An empty directory of the lane, for suites that ask for one. */
+  directory: string
+}
+
+export interface Lane {
+  name: string
+  /** Created for the lane. A counted lane has the recorder installed in it, so its name says it is disposable. */
+  database: string
+  config: string
+  env: (context: LaneContext) => Record<string, string>
+  counted: boolean
+  migrate: boolean
+  /** The lane's own files; the one lane without this takes every file nothing else names. */
+  takes?: (file: string) => boolean
+}
+
+const named = (...names: string[]) => {
+  const files = new Set(names.map(name => `tests/integration/${name}`))
+  return Object.assign((file: string) => files.has(file), { files: [...files] })
+}
+
+/** The files plugin-tests.yml runs on `attendance_timezone_ci`: their calendar policy reads every organization. */
+export const ATTENDANCE_TIMEZONE = named(
+  'attendance-timezone-policy-routes.db.test.ts', 'attendance-business-trip.db.test.ts',
+  'attendance-multitimezone-browser.db.test.ts', 'attendance-timezone-display-browser.db.test.ts',
+  'attendance-timezone-policy-write-routes.db.test.ts', 'attendance-timezone-target-routes.db.test.ts',
+  'attendance-timezone-read-context.db.test.ts', 'attendance-timezone-default-recovery.db.test.ts',
+  'attendance-timezone-legacy-repair.db.test.ts', 'attendance-timezone-policy-preview.db.test.ts',
+  'attendance-timezone-runtime-locks.db.test.ts', 'attendance-timezone-runtime.db.test.ts',
+  'attendance-timezone-scheduled.db.test.ts', 'attendance-trip-context-transition-dates.db.test.ts',
+  'attendance-timezone-policy-store.db.test.ts', 'attendance-daily-calendar.db.test.ts',
+)
+
+/** Suites with a config of their own, which leaves token trust off; they ask for this database name. */
+export const ADMIN_REVIEW = named('admin-user-batch-review.db.test.ts', 'admin-user-recycle-review.db.test.ts')
+
+/** Suites that accept no database but a shared CI name, and then build their own from it: nothing to count. */
+export const FIXED_NAME = named('security-events-directory.db.test.ts', 'security-events-schema.db.test.ts')
+
+/**
+ * Run only inside the sandbox of scripts/ops/run-stock-preparation-yida-browser-ci.mjs, on a database cluster it
+ * builds itself. Not run here: nothing they write can reach a counted database.
+ */
+export const SANDBOXED = named(
+  'yida-initialization-runtime-realdb.test.ts', 'stock-preparation-yida-owner-http-realdb.test.ts',
+  'stock-preparation-yida-owner-browser-realdb.test.ts', 'stock-preparation-yida-initialization-http-realdb.test.ts',
+  'stock-preparation-yida-initialization-browser-realdb.test.ts', 'automation-synthetic-preview-browser-realdb.test.ts',
+)
+
+const INTEGRATION_CONFIG = 'vitest.multi-org.config.ts'
+
+const realDatabase = ({ url, directory }: LaneContext): Record<string, string> => ({
+  EXPECT_DB: '1',
+  METASHEET_REAL_DB_TEST_STEP: '1',
+  ATTENDANCE_TEST_DATABASE_URL: url,
+  METASHEET_ENV_DIR: `${directory}/empty-env`,
+  ATTENDANCE_BROWSER_OUTPUT_DIR: `${directory}/browser-evidence`,
+  AUTH_REGISTER_MAX_PER_IP: '50',
+})
+
+export const LANES: readonly Lane[] = [
+  {
+    name: 'attendance-timezone', database: 'mo_multiorg_attendance_timezone', config: INTEGRATION_CONFIG,
+    env: realDatabase, counted: true, migrate: true, takes: ATTENDANCE_TIMEZONE,
+  },
+  {
+    name: 'tasks', database: 'mo_multiorg_tasks', config: INTEGRATION_CONFIG,
+    // The literals of tasks-realdb.yml: a synthetic secret for a throwaway database.
+    env: () => ({ EXPECT_DB: '1', TASKS_ENABLED: 'true', JWT_SECRET: 'tasks-rbac-trust-jwt-secret-min-32b!', RBAC_OPTIONAL: '' }),
+    counted: true, migrate: true, takes: file => /^tests\/integration\/task-[^/]+\.db\.test\.ts$/.test(file),
+  },
+  {
+    name: 'admin-review', database: 'admin_review_synthetic_mo_multiorg', config: 'vitest.multi-org-admin.config.ts',
+    env: () => ({ EXPECT_DB: '1', NODE_ENV: 'test' }), counted: true, migrate: true, takes: ADMIN_REVIEW,
+  },
+  {
+    name: 'fixed-name', database: 'metasheet_test', config: 'vitest.integration.config.ts',
+    env: () => ({ EXPECT_DB: '1', E1A_PG_MAJOR: '14' }), counted: false, migrate: false, takes: FIXED_NAME,
+  },
+  { name: 'default', database: 'mo_multiorg_ci', config: INTEGRATION_CONFIG, env: realDatabase, counted: true, migrate: true },
+]
+
+/** The files of each lane, and those no lane runs. Every file is in exactly one of them. */
+export function partition(files: readonly string[]): { lanes: Map<string, string[]>; sandboxed: string[] } {
+  const lanes = new Map<string, string[]>(LANES.map(lane => [lane.name, []]))
+  const sandboxed: string[] = []
+  for (const file of [...files].sort()) {
+    if (SANDBOXED(file)) { sandboxed.push(file); continue }
+    const lane = LANES.find(one => one.takes?.(file)) ?? LANES.find(one => !one.takes)!
+    lanes.get(lane.name)!.push(file)
+  }
+  return { lanes, sandboxed }
+}

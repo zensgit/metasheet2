@@ -2,9 +2,20 @@
  * MO-H0: the multi-organization run changes the schema and a switch of the database it is given, so it takes only one
  * named as disposable. No environment variable overrides that.
  */
+import fs from 'node:fs'
+import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { setup } from '../multi-org/global-setup'
-import { mergeOrigins, normalizeStatement, originOfStack, reportOfDatabase, summarizeWrites } from '../multi-org/recorder'
+import { ADMIN_REVIEW, ATTENDANCE_TIMEZONE, FIXED_NAME, LANES, partition, SANDBOXED } from '../multi-org/lanes'
+import {
+  isDisposableDatabase, mergeOrigins, mergeReports, normalizeStatement, originOfStack, reportOfDatabase, summarizeWrites,
+  testFileResults,
+} from '../multi-org/recorder'
+
+const backend = path.resolve(__dirname, '../..')
+const read = (file: string): string => fs.readFileSync(path.join(backend, '../..', file), 'utf8')
+const onDisk = fs.readdirSync(path.join(backend, 'tests/integration'))
+  .filter(name => /\.(test|spec)\.(c|m)?[jt]sx?$/.test(name)).map(name => `tests/integration/${name}`)
 
 describe('MO-H0 multi-organization run', () => {
   afterEach(() => { vi.unstubAllEnvs() })
@@ -53,5 +64,64 @@ describe('MO-H0 multi-organization run', () => {
     })
     // More attributed than counted, or a table with no count at all, is not a report of these counts.
     expect(reportOfDatabase('run', { t: 1 }, lines).overcounted).toEqual(['t', 'u'])
+  })
+
+  it('gives every integration file exactly one lane, or says it only runs in the sandbox', () => {
+    const { lanes, sandboxed } = partition(onDisk)
+    expect([...[...lanes.values()].flat(), ...sandboxed].sort()).toEqual([...onDisk].sort())
+    // A name in a list that is no file any more would leave the real file in the default lane.
+    for (const list of [ADMIN_REVIEW, ATTENDANCE_TIMEZONE, FIXED_NAME, SANDBOXED]) {
+      expect(list.files.filter(file => !onDisk.includes(file))).toEqual([])
+    }
+    // Only the lane whose suites accept one shared CI name goes uncounted; every other database is named disposable.
+    for (const lane of LANES) expect(isDisposableDatabase(lane.database), lane.name).toBe(lane.counted)
+  })
+
+  it('keeps the lanes in step with the CI lanes they copy', () => {
+    const names = (text: string): string[] => [...text.matchAll(/tests\/integration\/[\w.-]+\.ts/g)].map(match => match[0])
+    const plugin = read('.github/workflows/plugin-tests.yml')
+    const isolated = plugin.slice(plugin.indexOf('attendance_timezone_ci pnpm --filter @metasheet/core-backend exec vitest'))
+    expect(names(isolated.slice(0, isolated.indexOf('- name:'))).sort()).toEqual([...ATTENDANCE_TIMEZONE.files].sort())
+    const sandbox = read('scripts/ops/run-stock-preparation-yida-browser-ci.mjs')
+    expect(names(sandbox.slice(sandbox.indexOf('TEST_FILES'), sandbox.indexOf('])'))).sort()).toEqual([...SANDBOXED.files].sort())
+    const tasks = names(read('.github/workflows/tasks-realdb.yml')).filter(file => file.includes('/task-') && !file.includes('enablement'))
+    expect(tasks.length).toBeGreaterThan(20)
+    expect(partition(tasks).lanes.get('tasks')).toEqual([...new Set(tasks)].sort())
+  })
+
+  it('accepts the suffix a suite-named database gets, and no shared name', () => {
+    expect(isDisposableDatabase('admin_review_synthetic_mo_multiorg')).toBe(true)
+    for (const name of ['admin_review_synthetic', 'metasheet_test', 'metasheet', 'mo_multiorg']) {
+      expect(isDisposableDatabase(name), name).toBe(false)
+    }
+  })
+
+  it('adds the lanes up: counts, writes and the lines of other databases', () => {
+    const line = (database: string, origin: 'business' | 'fixture'): string =>
+      JSON.stringify({ database, table: 't', statement: 's', origin, testFile: null })
+    const one = reportOfDatabase('a', { t: 2 }, [line('a', 'business'), line('other', 'fixture')])
+    const two = reportOfDatabase('b', { t: 1, u: 1 }, [line('b', 'business')])
+    expect(mergeReports([one, two])).toMatchObject({
+      tables: 2, inserts: 4, attributed: 2, unattributed: 2, otherDatabases: 1, overcounted: [], counts: { t: 3, u: 1 },
+      byOrigin: { business: 2, fixture: 0, mixed: 0, unknown: 0 },
+      writers: [{ table: 't', statement: 's', origin: 'business', testFile: null, count: 2 }],
+    })
+    // A lane that attributed more than it counted stays listed even when the sum looks right.
+    const over = reportOfDatabase('c', {}, [line('c', 'fixture')])
+    expect(mergeReports([one, over]).overcounted).toEqual(['t'])
+  })
+
+  it('reads a test run as files passed, failed and skipped, with what a failing file said first', () => {
+    const file = (name: string, status: string, states: string[], message = '') => ({
+      name: `/r/${name}`, status, message,
+      assertionResults: states.map(state => ({ status: state, failureMessages: state === 'failed' ? ['boom\nat x'] : [] })),
+    })
+    expect(testFileResults({ testResults: [
+      file('a', 'passed', ['passed']), file('b', 'failed', [], 'needs EXPECT_DB=1\n at y'),
+      file('c', 'passed', ['pending']), file('d', 'failed', ['passed', 'failed']),
+    ] }, '/r')).toEqual({
+      files: 4, passed: 1, failed: 2, skipped: 1,
+      failures: [{ file: 'b', message: 'needs EXPECT_DB=1' }, { file: 'd', message: 'boom' }],
+    })
   })
 })
