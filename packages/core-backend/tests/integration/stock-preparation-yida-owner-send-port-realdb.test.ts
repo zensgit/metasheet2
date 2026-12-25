@@ -502,6 +502,31 @@ databaseSuite('SA05 internal owner send port — actual authority and synthetic-
     return { f, primary, retry, ledgerId: result.delivery!.id }
   }
 
+  it('#7251: a sign-in that uses up the time of the run leaves the row its one retry, once it has really ended', async () => {
+    const f = await fixture(), primary = await multiSession(), peer = await multiSession(), slow = http(), working = http()
+    const retry = { grantId: f.grant.grantId, submissionId: 'synthetic-retry', retryConfirmed: true }
+    const late = slow.gateToken(), answer = slow.fetch
+    let gaveUp: Promise<unknown> | undefined
+    slow.fetch = (url, init) => {
+      gaveUp ??= new Promise(resolve => init.signal!.addEventListener('abort', resolve, { once: true }))
+      return answer(url, init)
+    }
+    const run = primary.port(slow, undefined, 2000).submit(f.request)
+    try {
+      await reached(late); await gaveUp
+      // The sign-in is still open: nothing is recorded about it, and nobody can retry.
+      expect(await tableRows(RETRY_EVENTS)).toEqual([])
+      await rejected(peer.port(working).submit(retry))
+    } finally { late.release() }
+    // It then answers with a token after all, and nothing is sent with it.
+    expect(await run).toMatchObject({ status: 'prepared', retryAvailable: true, externalWriteAttempted: false, durable: true,
+      approval: { status: 'admitted', remainingAttempts: 0 } })
+    expect([slow.token, slow.form, working.token, working.form]).toEqual([1, 0, 0, 0])
+    expect((await tableRows(RETRY_EVENTS)).map(row => row.event)).toEqual(['token_failed'])
+    expect(await peer.port(working).submit(retry)).toMatchObject({ status: 'acknowledged', reused: false, externalWriteAttempted: true })
+    expect([slow.form, working.token, working.form]).toEqual([0, 1, 1])
+  })
+
   it('#7251: the retry is a separate confirmation on the same admission and ledger, consumed once across two PIDs', async () => {
     const { f, primary, retry, ledgerId } = await failedExchange(), peer = await multiSession()
     const one = http(), two = http()
@@ -1115,6 +1140,142 @@ databaseSuite('SA05 internal owner send port — actual authority and synthetic-
     expect(within.reused).toBe(false)
     expect(await draftCounts()).toEqual([before[0], before[1] + 1, before[2] + 1, before[3] + 1])
   })
+  // #7366: the settings dialog can save a select / radio whose option differs from the sheet value (fixed or mapped) and
+  // multi-choice fields. Such a payload cannot be read back as its row, so the send authority takes the row from the
+  // persisted source. One field per rule, none of them a key field, on the slot's own locator and key definition.
+  function choices(value: Input, patch: Row = {}, wide = 0): Input {
+    const config = value.config as { fieldCatalog: Row[]; fieldMap: Row[] }
+    const options = (index: number) => Array.from({ length: 64 }, (_, option) => `${index}-${option}-`.padEnd(128, '项'))
+    const fields: Array<Row & { id: string }> = [
+      { id: 'grade', control: 'select', options: ['一级', '二级'],
+        selection: { mode: 'map', entries: [{ from: 'A', values: ['一级'] }, { from: 'B', values: ['二级'] }] } },
+      { id: 'pick', control: 'radio', options: ['甲', '乙'], selection: { mode: 'fixed', values: ['乙'] } },
+      { id: 'tags', control: 'multiSelect', options: ['x', 'y', 'z'] },
+      { id: 'marks', control: 'checkbox', options: ['x', 'y', 'z'], selection: { mode: 'fixed', values: ['z', 'x'] } },
+      { id: 'flags', control: 'checkbox', options: ['x', 'y', 'z'],
+        selection: { mode: 'map', entries: [{ from: 'F1', values: ['y', 'x'] }, { from: 'F2', values: ['z'] }] } },
+      ...Array.from({ length: wide }, (_, index) => ({ id: 'wide' + index, control: 'checkbox', options: options(index),
+        selection: { mode: 'fixed', values: options(index) } }))]
+    const cells: Row = { col_grade: 'A', col_pick: 'SYN-ANY', col_tags: 'y', col_marks: 'SYN-ANY', col_flags: 'F1',
+      ...Object.fromEntries(Array.from({ length: wide }, (_, index) => ['col_wide' + index, 'x'])), ...patch }
+    return { config: { ...value.config,
+      fieldCatalog: [...config.fieldCatalog, ...fields.map(field => ({ required: false, ...field }))],
+      fieldMap: [...config.fieldMap, ...fields.map(field => ({ source: 'col_' + field.id, target: field.id, type: 'string', required: false }))] },
+    rowsText: JSON.stringify((JSON.parse(value.rowsText) as Row[]).map(row => ({ ...row, ...cells, unmapped: 'SYN-UNMAPPED' }))),
+    allocation: value.allocation }
+  }
+  const chosen = { grade: '一级', pick: '乙', tags: ['y'], marks: ['z', 'x'], flags: ['y', 'x'] }
+
+  it.each(['original', 'equal_integer', 'equal_decimal_exact'])('#7366 product key: a row with a mapped option and multi-choice lists is drafted, previewed, approved, admitted and sent once; the form body is the preview payload: %s', async mode => {
+    await slot()
+    const ordinal = mode === 'original' ? 0 : 2
+    const drafted = await first.authority.prepareDraft(choices(input(mode, mode === 'equal_decimal_exact' ? 0.3 : 6)))
+    expect(drafted.reused).toBe(false)
+    const rowKey = drafted.rows[ordinal].rowKey
+    const previewed = await first.authority.preview({ operationId: drafted.operationId, rowKey })
+    expect(previewed.payload).toEqual({ project: mode === 'original' ? 'DEMO-P1' : 'DEMO-P3', line: 'LINE-1',
+      qty: mode === 'original' ? 6 : mode === 'equal_integer' ? 2 : 0.1, description: 'synthetic owner port part', ...chosen })
+    const grant = await first.authority.approvals.approve({ operationId: drafted.operationId, rowKey, confirmationId: 'synthetic-confirmation' })
+    const fake = http(), request = { grantId: grant.grantId, submissionId: 'synthetic-submission' }
+    const sent = await first.port(fake).submit(request)
+    expect([sent.status, sent.reused, sent.externalWriteAttempted]).toEqual(['acknowledged', false, true])
+    expect([fake.token, fake.form, fake.requestValid]).toEqual([1, 1, true])
+    expect(canonical(fake.formPayload) === canonical(previewed.payload)).toBe(true)
+    expect(JSON.stringify(fake.formPayload).includes('SYN-')).toBe(false)
+    expect((await tableRows(LEDGER)).map(row => row.status)).toEqual(['acknowledged'])
+    // A second session only observes: no second grant, admission, token or form request.
+    const before = await evidence(), again = http()
+    const observed = await second.port(again).submit(request)
+    expect([observed.status, observed.reused, observed.externalWriteAttempted, again.token, again.form]).toEqual(['acknowledged', true, false, 0, 0])
+    expect(await evidence()).toEqual(before)
+  })
+
+  it('#7366 product key: a value without a matching option is refused before any draft row; a selection that changes a key field is refused before any grant', async () => {
+    await slot()
+    const before = await draftCounts()
+    await rejected(first.authority.prepareDraft(choices(input(), { col_grade: 'C' })), 'YIDA_SEND_APPROVAL_SOURCE_OPTION_UNMAPPED')
+    await rejected(first.authority.prepareDraft(choices(input(), { col_tags: 'y,z' })), 'YIDA_SEND_APPROVAL_SOURCE_OPTION_UNMAPPED')
+    expect(await draftCounts()).toEqual(before)
+    // `line` is one of the slot's key fields. The create fence records the key of the sheet value, and a record that is
+    // already in the form is known by the value in the form: a mapping that changes it stays refused.
+    const keyed = (values: string[]) => {
+      const value = choices(input()), config = value.config as { fieldCatalog: Row[] }
+      return { ...value, config: { ...value.config, fieldCatalog: config.fieldCatalog.map(field => field.id !== 'line' ? field
+        : { id: 'line', control: 'select', required: true, options: ['LINE-1', '一号线'], selection: { mode: 'map', entries: [{ from: 'LINE-1', values }] } }) } }
+    }
+    const changed = await first.authority.prepareDraft(keyed(['一号线'])), evidenceBefore = await evidence()
+    await rejected(first.authority.preview({ operationId: changed.operationId, rowKey: changed.rows[0].rowKey }), 'YIDA_SEND_APPROVAL_UNAVAILABLE')
+    await rejected(first.authority.approvals.approve({ operationId: changed.operationId, rowKey: changed.rows[0].rowKey,
+      confirmationId: 'synthetic-confirmation' }), 'YIDA_SEND_APPROVAL_UNAVAILABLE')
+    expect(await evidence()).toEqual(evidenceBefore)
+    const kept = await first.authority.prepareDraft(keyed(['LINE-1']))
+    expect((await first.authority.preview({ operationId: kept.operationId, rowKey: kept.rows[0].rowKey })).payload).toMatchObject({ line: 'LINE-1', ...chosen })
+  })
+
+  it('#7366 product key: lists over the send budget are not assessed when a slot-1 draft is created (legacy v2 rule) and are refused at approval with no grant', async () => {
+    await slot()
+    const drafted = await first.authority.prepareDraft(choices(input(), {}, 6)), rowKey = drafted.rows[0].rowKey
+    const previewed = await first.authority.preview({ operationId: drafted.operationId, rowKey })
+    expect((previewed.payload.wide5 as string[]).length).toBe(64)
+    const before = await evidence()
+    await rejected(first.authority.approvals.approve({ operationId: drafted.operationId, rowKey, confirmationId: 'synthetic-confirmation' }),
+      'YIDA_SEND_APPROVAL_LIMIT')
+    expect(await evidence()).toEqual(before)
+  })
+
+  it('#7366 managed target (source identity): a bound row with a mapped option and multi-choice lists passes the draft budget and is sent once; an unknown value or lists over the budget write no draft row', async () => {
+    await owner.query(readFileSync(path.join(root, 'packages/core-backend/migrations/087_create_integration_stock_prep_project_target.sql'), 'utf8'))
+    await owner.query(`INSERT INTO integration_stock_prep_project_target (id, tenant_id, project_no, sheet_id, object_id, status)
+      VALUES ('synthetic-registry', $1, 'DEMO-P1', 'synthetic-sheet', 'synthetic-object', 'active')`, [context().tenantId])
+    await owner.query(YIDA_MULTI_TARGET_UP_SQL)
+    await slot()
+    // Form B is keyed by the server's creation identity: `idempotencyKey` is the sheet's key column, read but never mapped.
+    const managed = (patch: Row = {}, wide = 0): Input => {
+      const value = choices(input(), patch, wide)
+      return { ...value, config: { ...value.config, target: { appType: 'synthetic_owner_app', formUuid: 'synthetic_owner_form_b' },
+        businessKey: ['idempotencyKey'], emptyKeyFields: [] },
+      rowsText: JSON.stringify((JSON.parse(value.rowsText) as Row[]).map(row => ({ ...row, idempotencyKey: 'SYN-KEY-1' }))) }
+    }
+    const producerModule = await importNative(pathToFileURL(path.join(root, 'plugins/plugin-integration-core/lib/yida-initialization-producer.mjs')).href)
+    const producer = producerModule.createYidaInitializationBinding({ security: {
+      encrypt: security.encrypt.bind(security), decrypt: security.decrypt.bind(security) } }).createInitializationProducer({
+      actorId: context().ownerId, tenantId: context().tenantId, workspaceId: null })
+    await owner.query('BEGIN')
+    let targetB = ''
+    try {
+      targetB = (await producer.registerTargetInTransaction({ query: owner.query.bind(owner) },
+        { commandId: randomUUID(), material: material(), draft: managed(),
+          attestation: { kind: 'owner-reviewed-target', reviewRef: 'synthetic-review-b', executionIdentity: material().userId } })).targetRef as string
+      await owner.query('COMMIT')
+    } catch (error) { await owner.query('ROLLBACK'); throw error }
+    const active = await session(context(), undefined, {}, { multiTarget: true,
+      reauthorizeSourceBinding: async () => Object.freeze({ authorized: true }) })
+    const bound = (value: Input) => ({ ...value, targetRef: targetB, sourceBinding: { sheetId: 'synthetic-sheet', keyFieldId: 'fld_key',
+      fieldBindings: { idempotencyKey: 'fld_key', ...Object.fromEntries((value.config.fieldMap as Array<{ source: string }>)
+        .map(entry => [entry.source, 'fld_' + entry.source])) },
+      records: [{ recordId: 'synthetic-record-1', keyValue: 'SYN-KEY-1', projectNo: 'DEMO-P1' }] } })
+    const before = await draftCounts()
+    await rejected(active.authority.prepareDraft(bound(managed({ col_flags: 'F9' }))), 'YIDA_SEND_APPROVAL_SOURCE_OPTION_UNMAPPED')
+    // Decision C1 holds for a managed target: the lists are assessed as they will be sent, when the draft is created.
+    await rejected(active.authority.prepareDraft(bound(managed({}, 6))), 'YIDA_SEND_APPROVAL_LIMIT')
+    expect(await draftCounts()).toEqual(before)
+    const made = await active.authority.prepareDraft(bound(managed()))
+    expect(made.reused).toBe(false)
+    const [member] = (await tableRows('integration_yida_draft_rows')).filter(row => row.operation_id === made.operationId)
+    expect(/^[0-9a-f]{64}$/.test(String(member.creation_identity_digest))).toBe(true)
+    const rowKey = made.rows[0].rowKey
+    const previewed = await active.authority.preview({ operationId: made.operationId, rowKey, targetRef: targetB })
+    expect(previewed.payload).toEqual({ project: 'DEMO-P1', line: 'LINE-1', qty: 6, description: 'synthetic owner port part', ...chosen })
+    const grant = await active.authority.approvals.approve({ operationId: made.operationId, rowKey, confirmationId: randomUUID(),
+      ttlMs: 900000, targetRef: targetB })
+    const fake = http()
+    const sent = await active.port(fake).submit({ grantId: grant.grantId, submissionId: randomUUID() })
+    expect([sent.status, sent.reused, sent.externalWriteAttempted, fake.token, fake.form, fake.requestValid]).toEqual(['acknowledged', false, true, 1, 1, true])
+    expect(canonical(fake.formPayload) === canonical(previewed.payload)).toBe(true)
+    expect(/SYN-|idempotencyKey/.test(JSON.stringify(fake.formPayload))).toBe(false)
+    const [delivered] = await tableRows(LEDGER)
+    expect([delivered.target_ref, delivered.status, delivered.creation_identity_digest]).toEqual([targetB, 'acknowledged', member.creation_identity_digest])
+  })
   // D17 b (owner 2026-11-07, R-88): INTEGRATION_YIDA_SHEET_SOURCE_ENABLED. Without multi-target, the run's authority takes the
   // host's sheet-source binding only when the runtime told it the switch is on (sheetSource: true); the bound draft lands on
   // slot 1 with both binding digests. Off (today's coupling, D17 a) the same input is refused at the closed key set.
@@ -1287,7 +1448,8 @@ databaseSuite('SA05 internal owner send port — actual authority and synthetic-
     let verdict: unknown = Object.freeze({ valid: true })
     const probe = await session(context(), undefined, { validateDraftSource: () => verdict })
     const before = await draftCounts()
-    for (const code of ['SOURCE_UNBOUND', 'SOURCE_PROJECT_MISMATCH', 'SOURCE_KEY_MISMATCH', 'SOURCE_KEY_FIELD_MISMATCH']) {
+    for (const code of ['SOURCE_UNBOUND', 'SOURCE_PROJECT_MISMATCH', 'SOURCE_KEY_MISMATCH', 'SOURCE_KEY_FIELD_MISMATCH', 'SOURCE_OPTION_UNMAPPED',
+      'SOURCE_REQUIRED_EMPTY']) {
       verdict = Object.freeze({ valid: false, code })
       await rejected(probe.authority.prepareDraft(liftV3(input())), `YIDA_SEND_APPROVAL_${code}`)
     }

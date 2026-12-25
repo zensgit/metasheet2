@@ -1,10 +1,13 @@
 <template>
   <fieldset v-if="enabled" class="yida-reuse" data-testid="sp-yida-reuse" :disabled="locked">
-    <legend>{{ forTarget ? '连接与字段目录' : '在同一宜搭应用中复用连接' }}</legend>
+    <legend>{{ forTarget ? '选择宜搭接收表单' : '在同一宜搭应用中复用连接' }}</legend>
+    <p v-if="forTarget">{{ preset
+      ? '核对接收表单后，点击「测试连接并读取表单字段」，自动匹配当前表的字段。'
+      : '选择已保存的应用连接，或点击「新增宜搭连接」，再读取目标表单字段。' }}</p>
     <p v-if="!forTarget">选择已保存的连接即可读取另一张表。这里不会修改原表配置、启用新表或发送业务数据。</p>
     <div class="yida-reuse__row">
       <label>应用连接
-        <select v-model="selectedId" data-testid="sp-yida-reuse-select" :disabled="!listed || changing">
+        <select v-model="selectedId" data-testid="sp-yida-reuse-select" :disabled="!listed || changing || adding">
           <option value="">请选择连接</option>
           <option v-for="item in choices" :key="item.connectionId" :value="item.connectionId">
             {{ item.name }} · {{ item.appType }} · {{ item.appKeyHint }}
@@ -12,7 +15,34 @@
         </select>
       </label>
       <button type="button" data-testid="sp-yida-reuse-reload" :disabled="!!pending" @click="reload">刷新连接列表</button>
+      <button
+        v-if="forTarget && !adding" type="button" data-testid="sp-yida-new-open"
+        :disabled="!listed || !canRead || !!pending" @click="beginNew">新增宜搭连接</button>
     </div>
+    <fieldset v-if="adding" class="yida-reuse__new" data-testid="sp-yida-new">
+      <legend>新增宜搭连接</legend>
+      <p>使用有权读取该表单的应用凭据。测试通过后，连接将保存在服务器。</p>
+      <div class="yida-reuse__row">
+        <label>连接名称<input v-model.trim="newName" maxlength="64" autocomplete="off" :disabled="!!pending" data-testid="sp-yida-new-name"></label>
+        <label>应用 ID（appType）<input v-model.trim="newApp" maxlength="128" :readonly="!!preset" :disabled="!!pending" autocomplete="off" data-testid="sp-yida-new-app"></label>
+        <label>测试表单 ID（formUuid）<input v-model.trim="newForm" maxlength="128" :readonly="!!preset" :disabled="!!pending" autocomplete="off" data-testid="sp-yida-new-form"></label>
+        <label>组织 ID（选填）<input v-model.trim="newOrg" maxlength="128" :disabled="!!pending" autocomplete="off" data-testid="sp-yida-new-org"></label>
+      </div>
+      <div ref="materialInputs" class="yida-reuse__row" @input="checkMaterial">
+        <label v-for="item in credentialFields" :key="item.key">{{ item.label }}
+          <input
+            :name="item.key" :data-testid="'sp-yida-new-' + item.key" type="password" autocomplete="off" spellcheck="false"
+            :maxlength="item.key === 'userId' ? 128 : 4096" :disabled="!!pending">
+        </label>
+      </div>
+      <p v-if="newDuplicate" role="status">已有同名连接，请更换名称或使用已保存的连接。</p>
+      <div class="yida-reuse__row">
+        <button type="button" data-testid="sp-yida-new-save" :disabled="!mayAdd" @click="testAndSave">
+          {{ pending === 'save' ? (savingCandidate ? '正在保存连接…' : '正在测试表单…') : '测试并保存连接' }}
+        </button>
+        <button type="button" data-testid="sp-yida-new-cancel" @click="cancelNew">取消</button>
+      </div>
+    </fieldset>
     <p v-if="pending === 'list'" role="status">正在读取连接列表…</p>
     <p v-else-if="listed && !choices.length">尚无可用连接。可从已启用的第一张表单创建连接。</p>
     <details v-if="listed" :open="!connections.length" data-testid="sp-yida-reuse-create">
@@ -28,7 +58,7 @@
         我确认从已启用的第一张表单创建命名连接
       </label>
       <button type="button" data-testid="sp-yida-reuse-save" :disabled="!maySave" @click="save">
-        {{ pending === 'save' ? '正在创建…' : '确认创建连接' }}
+        {{ pending === 'save' && !adding ? '正在创建…' : '确认创建连接' }}
       </button>
     </details>
     <p v-if="notice" role="status" data-testid="sp-yida-reuse-notice">{{ notice }}</p>
@@ -37,13 +67,29 @@
       <p v-if="!canRead" data-testid="sp-yida-reuse-disabled">需要同时开启“测试连接”和“读取表单字段”才能读取新表。</p>
       <div v-else class="yida-reuse__row">
         <label>{{ preset ? "已登记的表单 ID" : "同一应用下的新表单 ID" }}
-          <input v-model.trim="formUuid" data-testid="sp-yida-reuse-form" maxlength="128" autocomplete="off" :disabled="changing || !!preset">
+          <input v-model.trim="formUuid" data-testid="sp-yida-reuse-form" maxlength="128" placeholder="FORM-…" autocomplete="off" :disabled="changing || !!preset">
         </label>
-        <button type="button" data-testid="sp-yida-reuse-read" :disabled="!mayRead" @click="readForm">
+        <button type="button" data-testid="sp-yida-reuse-read" :class="{ primary: forTarget }" :disabled="!mayRead" @click="readForm">
           {{ pending === 'read' ? '读取中…' : '测试连接并读取表单字段' }}
         </button>
       </div>
       <p v-if="formUuid && !formValid">表单 ID 只能包含英文字母、数字、下划线或短横线。</p>
+      <button
+        v-if="!adding && !confirmingRevoke" type="button" class="yida-reuse__revoke" data-testid="sp-yida-reuse-revoke"
+        :disabled="!!pending" @click="confirmingRevoke = true">撤销此连接</button>
+      <section v-else-if="!adding" class="yida-reuse__new yida-reuse__danger" aria-label="撤销连接" data-testid="sp-yida-reuse-revoke-panel">
+        <strong>撤销连接「{{ selected.name }}」？</strong>
+        <p>服务器会删除这条连接保存的凭据，不能恢复。同一组织内的人员都不能再用它读取表单或保存推送配置。</p>
+        <p>已登记的目标另存有发送凭据，撤销后仍可继续发送。如果凭据已泄露，还需要到钉钉和宜搭更换密钥。</p>
+        <p>由第一张表单创建的连接，撤销后不能再从第一张表单创建，只能重新填写凭据新增。</p>
+        <p v-if="fields">当前读取的表单字段和未保存的字段对应也会清空。</p>
+        <div class="yida-reuse__row">
+          <button type="button" data-testid="sp-yida-reuse-revoke-confirm" :disabled="!mayRevoke" @click="revoke">
+            {{ pending === 'revoke' ? '正在撤销…' : '确认撤销' }}
+          </button>
+          <button type="button" data-testid="sp-yida-reuse-revoke-cancel" :disabled="!!pending" @click="confirmingRevoke = false">取消</button>
+        </div>
+      </section>
     </template>
     <p v-if="error" role="alert" data-testid="sp-yida-reuse-error">{{ error }}</p>
     <section v-if="fields && !forTarget" data-testid="sp-yida-reuse-catalog">
@@ -71,7 +117,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import { validYidaConnectionName, YidaInitializationClientError, type createYidaInitializationClient,
+import { validYidaConnectionName, YidaInitializationClientError, type YidaInitializationMaterial, type createYidaInitializationClient,
   type YidaFormFieldDefinition, type YidaInitializationState, type YidaSavedConnection } from '../../../services/integration/yidaInitialization'
 import { defaultMappingRows, STOCK_PREP_YIDA_SOURCE_FIELDS, yidaComponentLabel, yidaControlOf } from '../../../services/integration/yidaSetupMapping'
 
@@ -94,11 +140,95 @@ const duplicate = computed(() => connections.value.some(item => item.name === na
 const nameValid = computed(() => validYidaConnectionName(name.value.trim()) && !duplicate.value)
 const formValid = computed(() => /^[A-Za-z0-9_-]{1,128}$/u.test(formUuid.value))
 const notice = ref(''), error = ref('')
-const pending = ref<'list' | 'save' | 'read' | null>(null)
-const changing = computed(() => pending.value === 'save' || pending.value === 'list')
+const pending = ref<'list' | 'save' | 'read' | 'revoke' | null>(null)
+const changing = computed(() => pending.value === 'save' || pending.value === 'list' || pending.value === 'revoke')
 const available = computed(() => enabled.value && !props.locked && !pending.value)
-const maySave = computed(() => available.value && listed.value && nameValid.value && confirmed.value)
-const mayRead = computed(() => available.value && canRead.value && selected.value && formValid.value)
+const adding = ref(false), newName = ref(''), newApp = ref(''), newForm = ref(''), newOrg = ref('')
+const maySave = computed(() => !adding.value && available.value && listed.value && nameValid.value && confirmed.value)
+const mayRead = computed(() => !adding.value && available.value && canRead.value && selected.value && formValid.value)
+const confirmingRevoke = ref(false)
+const mayRevoke = computed(() => confirmingRevoke.value && !adding.value && available.value && !!selected.value)
+const materialInputs = ref<HTMLElement>()
+const materialComplete = ref(false)
+const savingCandidate = ref(false)
+const credentialFields = [
+  { key: 'appKey', label: '应用 Key（appKey）' }, { key: 'appSecret', label: '应用密钥（appSecret）' },
+  { key: 'systemToken', label: '系统令牌（systemToken）' }, { key: 'userId', label: '默认执行人 ID（userId）' },
+] as const
+const newDuplicate = computed(() => connections.value.some(item => item.name === newName.value))
+const identifier = /^[A-Za-z0-9_-]{1,128}$/u
+const mayAdd = computed(() => adding.value && props.forTarget && available.value && listed.value && canRead.value
+  && validYidaConnectionName(newName.value) && !newDuplicate.value && identifier.test(newApp.value)
+  && identifier.test(newForm.value) && materialComplete.value
+  && (!props.preset || (props.preset.appType === newApp.value && props.preset.formUuid === newForm.value)))
+function checkMaterial() {
+  const inputs = materialInputs.value?.querySelectorAll('input')
+  materialComplete.value = inputs?.length === 4 && [...inputs].every(input => !!input.value.trim())
+}
+function clearMaterial() {
+  materialInputs.value?.querySelectorAll('input').forEach(input => { input.value = '' })
+  materialComplete.value = false
+}
+let candidateGeneration = 0
+function clearNew() {
+  candidateGeneration++
+  clearMaterial()
+  savingCandidate.value = false
+  newName.value = newApp.value = newForm.value = newOrg.value = ''
+  adding.value = false
+}
+function cancelNew() {
+  if (adding.value && pending.value === 'save') {
+    controller?.abort()
+    if (savingCandidate.value) notice.value = '保存请求已发出，请刷新连接列表核对结果。'
+  }
+  clearNew()
+}
+function beginNew() {
+  if (!props.forTarget || !available.value || !listed.value || !canRead.value) return
+  clearCatalog()
+  confirmingRevoke.value = false
+  newApp.value = props.preset?.appType ?? ''
+  newForm.value = props.preset?.formUuid ?? ''
+  adding.value = true
+}
+async function testAndSave() {
+  if (!mayAdd.value || !materialInputs.value) return
+  // Read directly from the inputs only for this request. No reactive draft or persistent storage holds these values.
+  const inputs = materialInputs.value
+  const read = (key: keyof YidaInitializationMaterial) => inputs.querySelector<HTMLInputElement>(`input[name="${key}"]`)?.value ?? ''
+  const material: YidaInitializationMaterial = {
+    appKey: read('appKey'), appSecret: read('appSecret'), systemToken: read('systemToken'), userId: read('userId'),
+  }
+  const appType = newApp.value, form = newForm.value, name = newName.value, organizationId = newOrg.value
+  const scope = props.state.commandId
+  const generation = candidateGeneration
+  clearMaterial()
+  await perform('save', async signal => {
+    const client = props.sessionClient()
+    const test = await client.testConnection({ commandId: scope, mode: 'candidate', purpose: 'add-connection',
+      material: { appKey: material.appKey, appSecret: material.appSecret },
+      form: { appType, formUuid: form, systemToken: material.systemToken, userId: material.userId } }, signal)
+    if (signal.aborted || test.outcome !== 'ok' || test.formRead?.outcome !== 'ok') return null
+    client.assertCurrentSession()
+    savingCandidate.value = true
+    const saved = await client.saveConnection({ name, appType, material, ...(organizationId ? { organizationId } : {}) }, signal)
+    return { saved, catalog: test.formRead.fields }
+  }, result => {
+    if (!result) { error.value = '测试未通过，请核对凭据、表单和执行人的读取权限。'; return }
+    const { saved, catalog } = result
+    if (saved.appType !== appType || (props.preset && saved.appType !== props.preset.appType)) {
+      error.value = '连接返回的应用不匹配，请刷新连接列表。'; return
+    }
+    connections.value = [saved, ...connections.value.filter(item => item.connectionId !== saved.connectionId)]
+    selectedId.value = saved.connectionId
+    formUuid.value = form
+    fields.value = catalog
+    emit('catalog-change', { connectionId: saved.connectionId, appType, formUuid: form, fields: catalog })
+    notice.value = `已选择连接「${saved.name}」。`
+  })
+  if (generation === candidateGeneration) clearNew()
+}
 const fields = shallowRef<readonly YidaFormFieldDefinition[] | null>(null)
 const mapping = ref<Record<string, string>>({})
 function sources(field: YidaFormFieldDefinition) {
@@ -119,15 +249,18 @@ function resetSelection() {
   notice.value = ''; error.value = ''; clearCatalog()
 }
 watch(name, () => { confirmed.value = false }, { flush: 'sync' })
-watch(selectedId, () => { formUuid.value = props.preset?.formUuid ?? ''; confirmed.value = false; notice.value = '' }, { flush: 'sync' })
+watch(selectedId, () => { formUuid.value = props.preset?.formUuid ?? ''; confirmed.value = false; confirmingRevoke.value = false; notice.value = '' }, { flush: 'sync' })
+watch([() => props.preset?.appType, () => props.preset?.formUuid, () => props.preset?.connectionId, () => props.forTarget, () => props.locked], cancelNew, { flush: 'sync' })
 watch([selectedId, formUuid], () => { clearCatalog(); error.value = '' }, { flush: 'sync' })
 watch(() => props.state, () => {
+  clearNew()
   controller?.abort()
+  controller = null; pending.value = null
   connections.value = []; listed.value = false; name.value = ''
   resetSelection()
   if (enabled.value) void reload()
-})
-onBeforeUnmount(() => { controller?.abort(); clearCatalog() })
+}, { deep: true, flush: 'sync' })
+onBeforeUnmount(() => { controller?.abort(); clearNew(); clearCatalog() })
 onMounted(reload)
 
 async function perform<T>(kind: NonNullable<typeof pending.value>, request: (signal: AbortSignal) => Promise<T>, apply: (value: T) => void) {
@@ -148,7 +281,7 @@ async function perform<T>(kind: NonNullable<typeof pending.value>, request: (sig
       resetSelection(); connections.value = []; listed.value = false
       error.value = '当前账号无权操作或登录状态已变化，请重新登录。'
     } else if (code === 'YIDA_INITIALIZATION_CONFLICT' || code === 'YIDA_SAVED_CONNECTION_CONFLICT') {
-      error.value = '连接或表单状态已变化，请刷新列表核对是否已有同名连接。'
+      error.value = kind === 'revoke' ? '此连接已被更改，未撤销。请刷新连接列表后重新核对。' : '连接或表单状态已变化，请刷新列表核对是否已有同名连接。'
     } else if (code.endsWith('_APP_MISMATCH')) {
       error.value = '应用不匹配，请选择新表单所属应用的连接。'
     } else if (code.endsWith('_CONNECTION_REVOKED') || code === 'YIDA_SAVED_CONNECTION_NOT_FOUND') {
@@ -158,7 +291,9 @@ async function perform<T>(kind: NonNullable<typeof pending.value>, request: (sig
       resetSelection(); connections.value = []; listed.value = false
       error.value = '服务器未开放此功能，请刷新页面核对开关和版本。'
     } else {
-      error.value = kind === 'save' ? '创建结果未确认，请先刷新列表核对。重试时使用原名称。'
+      error.value = adding.value && kind === 'save' && !savingCandidate.value ? '未能完成连接测试，请核对凭据和表单后重试。'
+        : kind === 'save' ? '创建结果未确认，请先刷新列表核对。重试时使用原名称。'
+        : kind === 'revoke' ? '撤销结果未确认，请刷新连接列表核对。列表中仍有此连接，表示尚未撤销。'
         : kind === 'list' ? '未能读取连接，请刷新连接列表。' : '未能读取字段，请核对连接与表单 ID 后重试。'
     }
   } finally {
@@ -167,6 +302,7 @@ async function perform<T>(kind: NonNullable<typeof pending.value>, request: (sig
 }
 async function reload() {
   if (!available.value) return
+  clearNew()
   resetSelection(); connections.value = []; listed.value = false
   await perform('list', signal => props.sessionClient().listConnections(signal), list => {
     connections.value = list; listed.value = true
@@ -186,6 +322,17 @@ async function save() {
     selectedId.value = item.connectionId; formUuid.value = props.preset?.formUuid ?? ''
     notice.value = props.preset ? `已选择连接「${item.name}」。` : `已选择连接「${item.name}」，可填写新表单 ID。`
   })
+}
+// Sends the version on screen: a connection replaced meanwhile is refused, not revoked unseen.
+async function revoke() {
+  const connection = selected.value
+  if (!connection || !mayRevoke.value) return
+  await perform('revoke', signal => props.sessionClient().revokeConnection(connection.connectionId, connection.version, signal), () => {
+    connections.value = connections.value.filter(item => item.connectionId !== connection.connectionId)
+    selectedId.value = ''
+    notice.value = `已撤销连接「${connection.name}」，服务器不再保留这条连接的凭据。`
+  })
+  confirmingRevoke.value = false
 }
 async function readForm() {
   const connection = selected.value
@@ -212,6 +359,7 @@ async function readForm() {
 <style scoped>
 .yida-reuse { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; min-width: 0; padding: 12px; border: 1px solid var(--ms-border-light); border-radius: 8px; }
 .yida-reuse legend { font-weight: 600; }
+.yida-reuse__new { min-width: 0; display: grid; gap: 8px; border: 1px solid var(--ms-border-light); border-radius: 6px; }
 .yida-reuse p { margin: 0; overflow-wrap: anywhere; }
 .yida-reuse__row { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; }
 .yida-reuse__row label { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; flex: 1 1 240px; min-width: 0; }
@@ -221,5 +369,7 @@ async function readForm() {
 .yida-reuse__confirm { display: flex; align-items: center; gap: 6px; }
 .yida-reuse table { display: block; overflow-x: auto; border-collapse: collapse; }
 .yida-reuse th, .yida-reuse td { padding: 5px 8px; text-align: left; border: 1px solid var(--ms-border-light); }
+.yida-reuse__revoke { justify-self: start; }
+.yida-reuse__danger { padding: 10px 12px; border-color: var(--ms-color-danger); }
 .yida-reuse [role="alert"] { color: var(--ms-color-danger); }
 </style>

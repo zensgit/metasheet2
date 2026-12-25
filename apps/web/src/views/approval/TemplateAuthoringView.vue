@@ -1366,6 +1366,7 @@
         <el-form label-position="top" class="template-authoring__grid">
           <el-form-item label="样例发起人（留空 = 以当前管理员身份预览）">
             <ApprovalUserPicker
+              :key="tryRunSampleEpoch"
               v-model="sampleRequesterId"
               placeholder="搜索用户名 / 邮箱（可留空）"
               data-testid="approval-template-tryrun-requester-picker"
@@ -1673,6 +1674,8 @@ import { createRoutePreviewController } from '../../approvals/routePreviewContro
 import { routePreviewAssigneeSummary } from '../../approvals/routePreviewSummary'
 import { describeRoutePreviewError } from '../../approvals/routePreviewErrors'
 import { useLocale } from '../../composables/useLocale'
+import { readAuthSessionSignature } from '../../composables/authPrincipal'
+import { onTodoSessionChange } from '../../todo/session'
 import { computeRequesterPreviewFields } from '../../approvals/requesterPreviewFields'
 import {
   APPROVAL_CIVIL_DATE_VALUE_FORMAT,
@@ -2528,6 +2531,7 @@ function invalidateConditionFormulaDryRuns(): void {
 }
 // D1 values-first: dry-run reads the same typed 试运行 sampleFormData (no per-branch JSON parse).
 async function dryRunConditionFormula(nodeKey: string, branch: ConditionBranchEdit): Promise<void> {
+  if (!tryRunSampleStillCurrent()) return
   const expression = branch.formulaExpression.trim()
   if (!expression) {
     setConditionFormulaDryRunResult(nodeKey, branch.edgeKey, '请输入公式')
@@ -2546,7 +2550,7 @@ async function dryRunConditionFormula(nodeKey: string, branch: ConditionBranchEd
       expression,
       formData,
     })
-    if (runEpoch !== conditionFormulaDryRunEpoch) return
+    if (runEpoch !== conditionFormulaDryRunEpoch || !tryRunSampleStillCurrent()) return
     if (result.success) {
       setConditionFormulaDryRunResult(nodeKey, branch.edgeKey, `结果：${result.result ? 'true' : 'false'}`)
     } else {
@@ -2557,7 +2561,7 @@ async function dryRunConditionFormula(nodeKey: string, branch: ConditionBranchEd
       )
     }
   } catch (error) {
-    if (runEpoch !== conditionFormulaDryRunEpoch) return
+    if (runEpoch !== conditionFormulaDryRunEpoch || !tryRunSampleStillCurrent()) return
     const message = error instanceof Error ? error.message : '公式测试失败'
     setConditionFormulaDryRunResult(nodeKey, branch.edgeKey, `错误：${message}`)
   } finally {
@@ -4802,6 +4806,7 @@ const tryRunDisabledReason = computed<string>(() => {
   return visibleSampleDateInvalidReason.value
 })
 
+let tryRunSampleSession = readAuthSessionSignature()
 const routePreviewController = createRoutePreviewController(
   async (req: { sampleFormData: Record<string, unknown>; sampleRequesterId?: string }) => {
     try {
@@ -4824,13 +4829,28 @@ const routePreviewController = createRoutePreviewController(
     }
   },
   (patch) => {
+    if (readAuthSessionSignature() !== tryRunSampleSession) {
+      routePreview.value = null
+      routePreviewLoading.value = false
+      routePreviewError.value = ''
+      invalidateConditionFormulaDryRuns()
+      return
+    }
     if ('preview' in patch) routePreview.value = patch.preview ?? null
     if (patch.loading !== undefined) routePreviewLoading.value = patch.loading
     if (patch.error !== undefined) routePreviewError.value = patch.error
   },
 )
 
+watch(canManageTemplates, (allowed) => {
+  if (allowed) return
+  sampleFieldInvalid.value = {}
+  routePreviewController.invalidate()
+  invalidateConditionFormulaDryRuns()
+})
+
 async function runTemplateRoutePreview() {
+  if (!tryRunSampleStillCurrent()) return
   if (tryRunDisabledReason.value) return
   await routePreviewController.run({
     sampleFormData: omitEmptyDateRanges(requesterVisibleFields.value, sampleFormData.value),
@@ -4940,6 +4960,20 @@ function resetTryRunSample(): void {
   routePreviewController.invalidate()
 }
 
+function tryRunSampleStillCurrent(): boolean {
+  const next = readAuthSessionSignature()
+  if (next === tryRunSampleSession) return true
+  tryRunSampleSession = next
+  resetTryRunSample()
+  return false
+}
+const stopTryRunSampleSessionChange = onTodoSessionChange(() => {
+  // setToken notifies before writing. Permission-only refreshes keep the sample.
+  queueMicrotask(() => {
+    tryRunSampleStillCurrent()
+  })
+})
+
 function sampleFieldUnsupportedReason(field: FormField): string | null {
   if (field.type === 'detail') return '试运行暂不支持明细子表单的样例值，已跳过（不影响其余字段的走图）'
   if (field.type === 'attachment') return '试运行暂不支持附件类型的样例值，已跳过'
@@ -5009,6 +5043,7 @@ watch(isDraftDirty, (dirty) => {
 })
 
 onUnmounted(() => {
+  stopTryRunSampleSessionChange()
   window.removeEventListener('resize', syncCanvasViewportState)
   window.onbeforeunload = null
   if (highlightStepTimer) clearTimeout(highlightStepTimer)

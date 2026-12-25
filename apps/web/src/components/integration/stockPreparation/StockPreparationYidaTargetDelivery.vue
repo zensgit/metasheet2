@@ -1,6 +1,6 @@
 <template>
   <section class="yida-delivery" data-testid="sp-target-delivery" aria-label="推送核对">
-    <YidaDeliveryManifest v-if="review" :items="review" confirming data-testid="sp-batch-final">
+    <YidaDeliveryManifest v-if="review" :items="review" :column-label="columnLabel" confirming data-testid="sp-batch-final">
       <div class="yida-delivery__actions">
         <button type="button" data-testid="sp-batch-back" @click="review = null">返回调整</button>
         <button type="button" class="primary" data-testid="sp-batch-confirm" @click="confirmReview">
@@ -18,7 +18,7 @@
       <p>按每个目标的来源范围分别筛选。预览与授权均不会向宜搭写入业务记录。</p>
       <p v-if="rows.length < selectedIds.length">已合并 {{ selectedIds.length - rows.length }} 次重复选行。</p>
       <p v-if="progress" role="status" data-testid="sp-batch-progress">{{ progress }}</p>
-      <YidaDeliveryManifest v-if="approved.length" :items="approved" data-testid="sp-batch-send-list" />
+      <YidaDeliveryManifest v-if="approved.length" :items="approved" :column-label="columnLabel" data-testid="sp-batch-send-list" />
       <button
         type="button" class="primary yida-delivery__send" data-testid="sp-target-send-approved"
         :disabled="busy || !approved.length" @click="sendApproved()"
@@ -72,12 +72,13 @@
               <summary>实际发送字段和值</summary>
               <dl>
                 <template v-for="(value, key) in item.preview.payload" :key="key">
-                  <dt>{{ columnLabel(item, String(key)) }}</dt><dd>{{ value === '' ? '（空文本）' : value }}</dd>
+                  <dt>{{ columnLabel(item, String(key)) }}</dt><dd><YidaFieldValue :value="value" /></dd>
                 </template>
               </dl>
             </details>
             <p v-else>当前无法确认来源读取权限，已隐藏字段内容。</p>
             <p v-if="item.grant">授权号 <code>{{ item.grant.grantId }}</code> · 有效至 {{ new Date(item.grant.expiresAt).toLocaleString() }}</p>
+            <p v-if="retryable(item)" data-testid="sp-retry-note">这一项没有发送到宜搭。请先确认能连上宜搭，再在授权到期前重试，只能重试一次；重试前不要修改这一行。到期后，这一行不能再推送到此目标。</p>
             <div class="yida-delivery__actions">
               <template v-if="eligible(item) || (item.approvalUnknown && current(item))">
                 <label>
@@ -112,6 +113,7 @@ import type { YidaOwnerClient } from '../../../services/integration/yidaOwner'
 import type { YidaTargetSetting } from '../../../services/integration/yidaTargetSettings'
 import type { MetaField } from '../../../multitable/types'
 import YidaDeliveryManifest from './StockPreparationYidaDeliveryManifest.vue'
+import YidaFieldValue from './StockPreparationYidaFieldValue.vue'
 
 const props = defineProps<{
   client: YidaOwnerClient
@@ -122,7 +124,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ busy: [busy: boolean]; hideLabel: [recordId: string] }>()
 const { active, approved, busy, eligibleItems, groups, progress, review, rows, selected, authorize, beginReview, confirmReview,
-  current, eligible, observe, preview, retry, retryable, revocable, revoke, sendApproved, sendable, status, summary } =
+  current, eligible, observe, preview, recheckRetries, retry, retryable, revocable, revoke, sendApproved, sendable, status, summary } =
   useYidaTargetDelivery(props, value => emit('busy', value), id => emit('hideLabel', id))
 
 // A denied history read invalidates prior previews of the same row, even if
@@ -133,7 +135,7 @@ function hideHistory(recordId: string) {
     for (const item of group.entries) if (item.recordId === recordId) item.hideContent = true
   }
 }
-defineExpose({ preview, hideHistory })
+defineExpose({ preview, hideHistory, recheckRetries })
 
 function allSelected(items: YidaDelivery[]) { return !!items.length && items.every(item => item.selected) }
 function partial(items: YidaDelivery[]) { return items.some(item => item.selected) && !allSelected(items) }

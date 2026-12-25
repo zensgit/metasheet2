@@ -105,6 +105,7 @@
               <el-input v-model="(draft.triggerConfig.cron as string)" type="text" placeholder="* * * * *" data-field="cronExpression" />
             </template>
             <div class="meta-rule-editor__hint" data-field="cronTimezoneHint">{{ automationCronTimezoneHint(scheduleTriggerTimezone, isZh) }}</div>
+            <div v-if="draftCarriesCallConnection" class="meta-rule-editor__hint" data-field="callConnectionCronHint">{{ automationLabel('callConnection.cronHint', isZh) }}</div>
             <div v-if="scheduleOnLegacyUtc" class="meta-rule-editor__hint meta-rule-editor__hint--warning" data-field="scheduleLegacyUtcNotice">
               {{ automationLegacyUtcScheduleNotice({ triggerType: 'schedule.cron', cron: cronSwitchImpact }, isZh) }}
               <el-button size="small" data-action="switchScheduleToBusinessTimezone" @click="switchScheduleToBusinessTimezone">{{ automationSwitchToBusinessTimezoneLabel(isZh) }}</el-button>
@@ -114,7 +115,8 @@
           <!-- schedule.interval config -->
           <template v-if="draft.triggerType === 'schedule.interval'">
             <label class="meta-rule-editor__label">{{ automationLabel('trigger.intervalMinutes', isZh) }}</label>
-            <el-input v-model.number="(draft.triggerConfig.intervalMinutes as number | undefined)" type="number" min="1" placeholder="5" data-field="intervalMinutes" />
+            <el-input v-model.number="(draft.triggerConfig.intervalMinutes as number | undefined)" type="number" :min="draftCarriesCallConnection ? 15 : 1" placeholder="5" data-field="intervalMinutes" />
+            <div v-if="draftCarriesCallConnection" class="meta-rule-editor__hint" data-field="callConnectionIntervalHint">{{ automationLabel('callConnection.intervalHint', isZh) }}</div>
           </template>
 
           <!-- schedule.date_field (date reminder) config -->
@@ -413,7 +415,7 @@
               <span class="meta-rule-editor__action-num">{{ idx + 1 }}.</span>
               <el-select v-model="action.type" class="meta-rule-editor__select" @change="onDraftActionTypeChange(action)">
                 <el-option
-                  v-for="type in selectableActionTypes(action.type)"
+                  v-for="type in selectableActionTypes(action.type, draft.actions.length, idx)"
                   :key="type"
                   :value="type"
                   :data-value="type"
@@ -1540,6 +1542,15 @@
               />
             </div>
 
+            <MetaAutomationReadStepConfig
+              v-if="action.type === 'call_connection' || action.type === 'transform_records'"
+              :type="action.type"
+              :config="action.config"
+              v-bind="readStepProps(idx, action.config)"
+              @rename-step="onProducerRename(action.config, $event)"
+              @rename-row-column="onRowColumnRename"
+            />
+
             <!-- lock_record config -->
             <div v-if="action.type === 'lock_record'" class="meta-rule-editor__action-config">
               <el-checkbox
@@ -1580,7 +1591,7 @@
                 {{ automationLabel('conditionBranch.readOnly', isZh) }}
               </div>
               <template v-else>
-                <div class="meta-rule-editor__hint">{{ automationLabel('conditionBranch.hint', isZh) }}</div>
+                <div class="meta-rule-editor__hint">{{ automationLabel(conditionBranchHintKey, isZh) }}</div>
                 <div v-for="(branch, bIdx) in action.config.branches" :key="bIdx" class="meta-rule-editor__branch" :data-branch-index="bIdx">
                   <div class="meta-rule-editor__branch-header">
                     <el-input v-model="branch.key" class="meta-rule-editor__input--sm" :placeholder="automationLabel('conditionBranch.key', isZh)" data-field="branch-key" />
@@ -1601,6 +1612,7 @@
                           <span class="meta-rule-editor__field-option-name">{{ f.name }}</span>
                           <span class="meta-rule-editor__field-type-hint" data-field-type-hint="">{{ fieldTypeLabel(conditionFieldDisplayType(f), isZh) }}</span>
                         </el-option>
+                        <el-option v-for="option in stepConditionOptions(idx, cond.fieldId)" :key="option.id" :value="option.id" :data-value="option.id" :label="option.label" />
                       </el-select>
                       <el-select :model-value="cond.operator" class="meta-rule-editor__select meta-rule-editor__select--sm" :disabled="!cond.fieldId" :placeholder="automationLabel('condition.selectFieldFirst', isZh)" data-condition-operator="" @change="onConditionOperatorChange(cond, $event as ConditionOperator)">
                         <el-option v-for="op in conditionOperatorOptionsForRow(cond)" :key="op.value" :value="op.value" :data-value="op.value" :label="conditionOperatorLabelForRow(cond, op.value)" />
@@ -1619,15 +1631,15 @@
                     <!-- #4b (review of #6107): a row whose field is not on the sheet any more. The backend refuses it
                          on EVERY save of the rule (even a rename), so the row says why and the save is blocked. -->
                     <div
-                      v-if="isBranchConditionFieldMissing(cond)"
+                      v-if="branchConditionProblem(cond, idx)"
                       class="meta-rule-editor__hint meta-rule-editor__hint--error"
                       :data-branch-condition-field-missing="cIdx"
-                    >{{ automationLabel('condition.fieldMissing', isZh) }}</div>
+                    >{{ automationLabel(branchConditionProblem(cond, idx)!, isZh) }}</div>
                   </template>
                   <el-button size="small" class="meta-rule-editor__btn" data-action="add-branch-condition" @click="addBranchCondition(branch)">{{ automationLabel('condition.addCondition', isZh) }}</el-button>
                   <div v-for="(bAct, aIdx) in branch.actions" :key="aIdx" class="meta-rule-editor__branch-action" :data-branch-action-index="aIdx">
                     <el-select v-model="bAct.type" class="meta-rule-editor__select meta-rule-editor__select--sm" @change="onBranchActionTypeChange(bAct)">
-                      <el-option v-for="t in CONDITION_BRANCH_AUTHORABLE_ACTION_TYPES" :key="t" :value="t" :data-value="t" :disabled="isDeletedTriggerBlockedActionType(t)" :label="automationActionTypeLabel(t, isZh)" />
+                      <el-option v-for="t in conditionBranchActionTypes(idx, branch, aIdx)" :key="t" :value="t" :data-value="t" :disabled="isDeletedTriggerBlockedActionType(t)" :label="automationActionTypeLabel(t, isZh)" />
                     </el-select>
                     <template v-if="bAct.type === 'update_record'">
                       <div v-for="(pair, pIdx) in bAct.fieldUpdates" :key="pIdx" class="meta-rule-editor__field-pair">
@@ -1687,7 +1699,15 @@
                     <template v-else-if="bAct.type === 'wait_for_callback'">
                       <span class="meta-rule-editor__hint" data-field="branch-wait-for-callback-hint">{{ automationLabel('actionConfig.waitForCallbackHint', isZh) }}</span>
                     </template>
-                    <el-button size="small" class="meta-rule-editor__btn meta-rule-editor__btn--icon" @click="removeBranchAction(branch, aIdx)">&times;</el-button>
+                    <MetaAutomationReadStepConfig
+                      v-else-if="bAct.config"
+                      :key="readStepId(bAct.config)"
+                      :type="bAct.type"
+                      :config="bAct.config"
+                      v-bind="readStepProps(idx, bAct.config, branch, aIdx)"
+                      @rename-step="onProducerRename(bAct.config!, $event)"
+                    />
+                    <el-button size="small" class="meta-rule-editor__btn meta-rule-editor__btn--icon" data-action="remove-branch-action" @click="removeBranchAction(branch, aIdx)">&times;</el-button>
                   </div>
                   <el-button size="small" class="meta-rule-editor__btn" data-action="add-branch-action" @click="addBranchAction(branch)">{{ automationLabel('conditionBranch.addAction', isZh) }}</el-button>
                 </div>
@@ -1700,7 +1720,7 @@
                   </div>
                   <div v-for="(bAct, aIdx) in action.config.defaultBranch.actions" :key="aIdx" class="meta-rule-editor__branch-action" :data-default-branch-action-index="aIdx">
                     <el-select v-model="bAct.type" class="meta-rule-editor__select meta-rule-editor__select--sm" @change="onBranchActionTypeChange(bAct)">
-                      <el-option v-for="t in CONDITION_BRANCH_AUTHORABLE_ACTION_TYPES" :key="t" :value="t" :data-value="t" :disabled="isDeletedTriggerBlockedActionType(t)" :label="automationActionTypeLabel(t, isZh)" />
+                      <el-option v-for="t in conditionBranchActionTypes(idx, action.config.defaultBranch, aIdx)" :key="t" :value="t" :data-value="t" :disabled="isDeletedTriggerBlockedActionType(t)" :label="automationActionTypeLabel(t, isZh)" />
                     </el-select>
                     <template v-if="bAct.type === 'update_record'">
                       <div v-for="(pair, pIdx) in bAct.fieldUpdates" :key="pIdx" class="meta-rule-editor__field-pair">
@@ -1760,7 +1780,15 @@
                     <template v-else-if="bAct.type === 'wait_for_callback'">
                       <span class="meta-rule-editor__hint" data-field="branch-wait-for-callback-hint">{{ automationLabel('actionConfig.waitForCallbackHint', isZh) }}</span>
                     </template>
-                    <el-button size="small" class="meta-rule-editor__btn meta-rule-editor__btn--icon" @click="removeBranchAction(action.config.defaultBranch, aIdx)">&times;</el-button>
+                    <MetaAutomationReadStepConfig
+                      v-else-if="bAct.config"
+                      :key="readStepId(bAct.config)"
+                      :type="bAct.type"
+                      :config="bAct.config"
+                      v-bind="readStepProps(idx, bAct.config, action.config.defaultBranch, aIdx)"
+                      @rename-step="onProducerRename(bAct.config!, $event)"
+                    />
+                    <el-button size="small" class="meta-rule-editor__btn meta-rule-editor__btn--icon" data-action="remove-branch-action" @click="removeBranchAction(action.config.defaultBranch, aIdx)">&times;</el-button>
                   </div>
                   <el-button size="small" class="meta-rule-editor__btn" @click="addBranchAction(action.config.defaultBranch)">{{ automationLabel('conditionBranch.addAction', isZh) }}</el-button>
                 </div>
@@ -2000,6 +2028,10 @@ import {
 } from '../utils/dingtalkInternalViewLinkWarnings'
 import {
   automationActionTypeLabel,
+  callConnectionBlockText,
+  callConnectionSummaryText,
+  transformBlockText,
+  transformRecordsSummaryText,
   automationConditionOperatorLabel,
   automationCronPresetLabel,
   automationCronTimezoneHint,
@@ -2076,6 +2108,47 @@ import {
 } from '../automationActionSummary'
 import { automationTargetSheetOptions, type AutomationTargetSheetOption } from '../utils/automation-target-sheet-options'
 import { fieldTypeLabel } from '../utils/meta-core-labels'
+import MetaAutomationReadStepConfig from './MetaAutomationReadStepConfig.vue'
+import {
+  CALL_CONNECTION_ACTION_TYPE,
+  CALL_CONNECTION_SUSPENDING_TYPES,
+  PICKED_ROW_FIELD_TYPES,
+  buildCallConnectionConfig,
+  callConnectionDraftFromConfig,
+  callConnectionKeyUseMessage,
+  checkCallConnectionConditions,
+  checkCallConnectionDraftReferences,
+  checkCallConnectionPlacement,
+  checkCallConnectionRequest,
+  checkCallConnectionTrigger,
+  defaultCallConnectionDraft,
+  isCallConnectionSelectable,
+  isCallConnectionStepKey,
+  isUsableColumnName,
+  rewriteCallConnectionRowColumn,
+  rewriteCallConnectionStepKey,
+  rowReferenceColumn,
+  usesStepOutputs,
+  namesAStep,
+  stepConditionField,
+  type CallConnectionDraft,
+  type CallConnectionDraftStep,
+  type CallConnectionRowColumn,
+} from '../callConnectionAuthoring'
+import {
+  TRANSFORM_RECORDS_ACTION_TYPE,
+  buildTransformRecordsConfig,
+  checkTransformColumns,
+  checkTransformRecordsConfig,
+  defaultTransformRecordsDraft,
+  isTransformRecordsSelectable,
+  isTransformStepKey,
+  transformDraftColumns,
+  transformRecordsDraftFromConfig,
+  transformWithRowError,
+  rewriteTransformRowColumn,
+  type TransformRecordsDraft,
+} from '../transformRecordsAuthoring'
 import {
   RUN_INTEGRATION_JOB_ACTION_TYPE,
   RUN_INTEGRATION_JOB_AUTHORABLE_APPLY_MODE,
@@ -2269,16 +2342,73 @@ const saving = ref(false)
 // G-B2-22: root of the drawer's scrollable body, scoped so scroll-to-reason navigation never
 // reaches outside this editor instance.
 const editorBodyRef = ref<HTMLElement | null>(null)
+// The refusal is written above the form, and Save is below it: whoever saved from a lower step would not see it.
+watch(() => error.value || props.saveError, (message) => {
+  const shown = message ? editorBodyRef.value?.querySelector('[data-field="saveError"]') : null
+  if (shown && typeof shown.scrollIntoView === 'function') shown.scrollIntoView({ block: 'nearest' })
+}, { flush: 'post' })
 const featureFlags = useFeatureFlags()
 // FWB production authoring — surfaces APPROVAL_FWB_WRITEBACK_ENABLED (default OFF).
 const fwbWritebackEnabled = computed(() => featureFlags.hasFeature('approvalFwbWriteback'))
 // R-69 1b-iii: run_integration_job is offered for a NEW selection only while the server switch is on
 // (INTEGRATION_AUTOMATION_RUN_ACTION_ENABLED, surfaced as the session feature integrationAutomationRunAction).
 const integrationRunActionEnabled = computed(() => featureFlags.hasFeature('integrationAutomationRunAction'))
+// iPaaS S3-b1: call_connection is offered for a NEW selection only while both the action switch and,
+// for step names / earlier-step numbers, the step-output switch, are on. A loaded action stays listed.
+const callConnectionEnabled = computed(() => featureFlags.hasFeature('integrationAutomationCallConnection'))
+const stepOutputsEnabled = computed(() => featureFlags.hasFeature('automationStepOutputs'))
+// Off: the server refuses to leave such a rule enabled, so it is saved switched off and previewed.
+const rowWriteBackEnabled = computed(() => featureFlags.hasFeature('integrationAutomationRowWriteBack'))
+const stepOnErrorEnabled = computed(() => featureFlags.hasFeature('integrationAutomationStepOnError'))
+const stepConditionsEnabled = computed(() => featureFlags.hasFeature('integrationAutomationStepConditions'))
+const branchStepsEnabled = computed(() => featureFlags.hasFeature('integrationAutomationBranchSteps'))
+
+interface DraftStep {
+  type: AutomationActionType
+  config: DraftActionConfig
+  topIndex: number
+  anchor: string
+  scope?: string
+  branch?: DefaultBranchDraft
+  actionIndex?: number
+}
+
+// Positions keep two branches separate even while the author is editing duplicate keys.
+const draftSteps = computed(() => {
+  const steps: DraftStep[] = []
+  draft.value.actions.forEach(({ type, config }, topIndex) => {
+    const anchor = `[data-action-index="${topIndex}"]`
+    steps.push({ type, config, topIndex, anchor })
+    if (type !== 'condition_branch') return
+    const branches = [...(config.branches ?? []), config.defaultBranch]
+    branches.forEach((branch, index) => {
+      if (!branch) return
+      const isDefault = branch === config.defaultBranch
+      const scope = anchor + (isDefault ? ' [data-field="default-branch"]' : ` [data-branch-index="${index}"]`)
+      branch.actions.forEach((action, actionIndex) => {
+        if (!action.config) return
+        const row = `${scope} [data-${isDefault ? 'default-' : ''}branch-action-index="${actionIndex}"]`
+        steps.push({ type: action.type, config: action.config, topIndex, scope, branch, actionIndex, anchor: row })
+      })
+    })
+  })
+  return steps
+})
+
+/** What a preview of this rule ends with: the columns of its last read or convert step. */
+const lastResultColumns = computed<string[]>(() => {
+  const last = [...draftSteps.value].reverse().find(({ type }) => type === CALL_CONNECTION_ACTION_TYPE || type === TRANSFORM_RECORDS_ACTION_TYPE)
+  if (!last || last.scope) return []
+  return last.type === TRANSFORM_RECORDS_ACTION_TYPE
+    ? transformDraftColumns(last.config as { trMappings?: Array<{ targetField?: string }> })
+    : (Array.isArray(last.config.ccColumns) ? last.config.ccColumns.filter((column): column is string => typeof column === 'string') : [])
+})
+const scheduledReadsEnabled = computed(() => featureFlags.hasFeature('integrationAutomationCallConnectionSchedule'))
 // R-69 I6d fix round 2 (F2): run_integration_job is its rule's ONLY action (server: validateRunIntegrationJobSoleAction).
 // While the draft carries one, no action is added beside it; a LOADED rule that already has others is shown whole
 // and blocked at save (runIntegrationJobSaveBlockReasons) until they are removed.
 const draftCarriesRunIntegrationJob = computed(() => draft.value.actions.some((action) => action.type === RUN_INTEGRATION_JOB_ACTION_TYPE))
+const draftCarriesCallConnection = computed(() => draftSteps.value.some((action) => action.type === CALL_CONNECTION_ACTION_TYPE))
 // Integration assistant 1b (R-99 ③): which layout the actions section shows. Form is the default and the
 // only place config is edited; Flow is a second view of the same draft (see MetaAutomationFlowEditPanel).
 const EDITOR_MODES = ['form', 'flow'] as const
@@ -2653,7 +2783,9 @@ function isUnsupportedSelectableActionType(type: AutomationActionType): boolean 
 function selectableActionTypes(
   currentType: AutomationActionType,
   actionCount: number = draft.value.actions.length,
+  actionIndex?: number,
 ): AutomationActionType[] {
+  const index = actionIndex ?? actionCount - 1
   const types: AutomationActionType[] = [...SUPPORTED_SELECTABLE_ACTION_TYPES]
   // FWB: newly selectable only when flag ON + approval.completed; a loaded FWB action always remains
   // in the option list so it is never silently dropped from the UI.
@@ -2670,6 +2802,30 @@ function selectableActionTypes(
   // R-69 I6d fix round 2 (F2): and only on a rule with ONE action row — the job is its rule's only action.
   if (isRunIntegrationJobSelectable(integrationRunActionEnabled.value, draft.value.triggerType, currentType, actionCount)) {
     if (!types.includes(RUN_INTEGRATION_JOB_ACTION_TYPE)) types.push(RUN_INTEGRATION_JOB_ACTION_TYPE)
+  }
+  // iPaaS S3-b1: new rows only with the switch on, a cron or interval trigger, and no suspending sibling.
+  // A row that already is call_connection stays listed so a loaded rule is never quietly dropped.
+  if (isCallConnectionSelectable({
+    switchOn: callConnectionEnabled.value,
+    triggerType: draft.value.triggerType,
+    currentType,
+    siblingTypes: callConnectionSiblingTypes(currentType),
+  })) {
+    if (!types.includes(CALL_CONNECTION_ACTION_TYPE)) types.push(CALL_CONNECTION_ACTION_TYPE)
+  }
+  // iPaaS S4-c: a new reshape step needs both switches and an earlier named read or reshape step.
+  // A row that already is one stays listed, so a loaded rule is never quietly dropped.
+  if (isTransformRecordsSelectable({
+    callOn: callConnectionEnabled.value,
+    stepOutputsOn: stepOutputsEnabled.value,
+    currentType,
+    earlierNamed: hasNamedProducerBefore(index),
+  })) {
+    if (!types.includes(TRANSFORM_RECORDS_ACTION_TYPE)) types.push(TRANSFORM_RECORDS_ACTION_TYPE)
+  }
+  if (draftCarriesCallConnection.value) {
+    return types.filter((type) => type === currentType || !CALL_CONNECTION_SUSPENDING_TYPES.includes(type))
+      .concat(isUnsupportedSelectableActionType(currentType) && !types.includes(currentType) ? [currentType] : [])
   }
   if (isUnsupportedSelectableActionType(currentType) && !types.includes(currentType)) {
     types.push(currentType)
@@ -3166,7 +3322,14 @@ const savedRuleHasDingTalkActions = computed(() => ruleHasDingTalkActions(props.
 // so an already-saved rule with unsaved draft edits must not offer Test Run — it would silently
 // run the stale saved version (e.g. empty notification recipients) instead of what's on screen.
 // Reuses the B1-07 open-time snapshot as the dirty baseline (same one requestClose() uses).
-const isDraftDirty = computed(() => JSON.stringify(draft.value) !== draftSnapshot.value)
+const isDraftDirty = computed(() => draftFingerprint() !== draftSnapshot.value)
+/** The draft without what the connection panel only shows: its list arrives later and changes nothing the rule holds. */
+function draftFingerprint(): string {
+  return JSON.stringify(draft.value, (_key, value: unknown) => {
+    if (!isPlainRecord(value) || value.type !== CALL_CONNECTION_ACTION_TYPE || !isPlainRecord(value.config) || value.config.ccConfigId === undefined) return value
+    return { ...value, config: buildCallConnectionConfig(value.config), rowLines: value.config.ccRowColumns ?? [] }
+  })
+}
 const testRunBlockedBySavedRuleDirty = computed(() => !!props.rule?.id && isDraftDirty.value)
 function dingTalkTestRunConfirmMessage(): string {
   const separator = isZh.value ? '' : ' '
@@ -3249,7 +3412,7 @@ function optionsFromOperators(operators: readonly ConditionOperator[]): Conditio
 }
 
 function conditionOperatorsForField(fieldId: string): ConditionOperatorOption[] {
-  const fieldType = props.fields.find((field) => field.id === fieldId)?.type
+  const fieldType = (props.fields.find((field) => field.id === fieldId) ?? stepConditionField(fieldId))?.type
   if (!fieldType) return optionsFromOperators(EMPTY_VALUE_OPERATOR_OPTIONS)
 
   switch (fieldType) {
@@ -3288,7 +3451,7 @@ function firstOperatorForField(fieldId: string): ConditionOperator {
 }
 
 function conditionField(condition: AutomationCondition): AutomationRuleEditorField | undefined {
-  return props.fields.find((field) => field.id === condition.fieldId)
+  return props.fields.find((field) => field.id === condition.fieldId) ?? stepConditionField(condition.fieldId) ?? undefined
 }
 
 // 客户反馈 2026-09-24 #4b: the value control (ConditionValueInput.vue) and the saved value shape per field
@@ -3588,6 +3751,13 @@ function draftConfigFromAction(type: AutomationActionType, config: Record<string
     // R-69 1b-iii: UI keys only (rij*); the stamped `binding` is not carried — the server re-stamps it.
     return { ...runIntegrationJobDraftFromConfig(config) }
   }
+  if (type === CALL_CONNECTION_ACTION_TYPE) {
+    // Client draft keys only. Server-stamped fields stay on originalConfig and are not sent back.
+    return { ...callConnectionDraftFromConfig(config) }
+  }
+  if (type === TRANSFORM_RECORDS_ACTION_TYPE) {
+    return { ...transformRecordsDraftFromConfig(config) }
+  }
   return { ...config }
 }
 
@@ -3671,6 +3841,16 @@ function draftFromTemplateSeed(seed: AutomationRuleTemplateSeed): Draft {
 }
 
 const draft = ref<Draft>(emptyDraft())
+const conditionBranchHintKey = computed<AutomationLabelKey>(() => {
+  const readable = isCallConnectionSelectable({
+    switchOn: branchStepsEnabled.value && callConnectionEnabled.value,
+    triggerType: draft.value.triggerType,
+    currentType: '',
+    siblingTypes: draftSteps.value.map(({ type }) => type),
+  })
+  if (!readable) return 'conditionBranch.hint'
+  return stepOutputsEnabled.value ? 'conditionBranch.hintReadAndTransform' : 'conditionBranch.hintRead'
+})
 // B1-07: serialized snapshot taken when the editor opens — the dirty check for close-path
 // discard protection. JSON.stringify is stable here: the draft is rebuilt from the same
 // builders on every open, so key order is deterministic.
@@ -3736,6 +3916,29 @@ function isBranchConditionFieldMissing(condition: AutomationCondition): boolean 
   return conditionField(condition) === undefined
 }
 
+/** What a branch of the step at `index` can ask about the steps before it, and what `current` already asks. */
+function stepConditionOptions(index: number, current: string): Array<{ id: string; label: string }> {
+  const ids = stepConditionsEnabled.value
+    ? producerStepsBefore(index).flatMap(({ stepKey, columns }) => [`steps.${stepKey}.output.count`, ...columns.map((column) => `steps.${stepKey}.output.first.${column}`)])
+    : []
+  if (namesAStep(current) && !ids.includes(current) && !props.fields.some((field) => field.id === current)) ids.push(current)
+  return ids.map((id) => {
+    const field = stepConditionField(id)
+    if (!field) return { id, label: id }
+    return { id, label: `${field.stepKey} · ${field.column ?? automationLabel('conditionBranch.stepRowCount', isZh.value)}` }
+  })
+}
+
+function branchConditionProblem(condition: AutomationCondition, index: number): 'condition.fieldMissing' | 'conditionBranch.stepOff' | 'conditionBranch.stepMissing' | null {
+  if (!namesAStep(condition.fieldId) || props.fields.some((field) => field.id === condition.fieldId)) return isBranchConditionFieldMissing(condition) ? 'condition.fieldMissing' : null
+  if (!stepConditionsEnabled.value) return 'conditionBranch.stepOff'
+  const field = stepConditionField(condition.fieldId)
+  const step = producerStepsBefore(index).find(({ stepKey }) => stepKey === field?.stepKey)
+  // A step whose columns are not loaded yet says nothing about them; the save asks the server.
+  const known = step && field && (field.column === null || step.columns.length === 0 || step.columns.includes(field.column))
+  return known ? null : 'conditionBranch.stepMissing'
+}
+
 // 客户反馈 2026-09-24 #4b: a condition_branch condition row must be complete (field + operator + a value in its
 // field type's shape) exactly like a rule-level row — the branch rows used to save whatever the text box held
 // (and a blank row reached the backend as a 400). A row on a field the sheet no longer has is incomplete too
@@ -3745,7 +3948,7 @@ const firstIncompleteBranchConditionAnchor = computed<string | undefined>(() => 
     if (action.type !== 'condition_branch' || action.config.branchUnsupportedReason) continue
     for (const [branchIndex, branch] of (action.config.branches ?? []).entries()) {
       for (const [conditionIndex, condition] of branch.conditions.entries()) {
-        if (isBranchConditionFieldMissing(condition) || !isConditionLeafComplete(condition)) {
+        if (branchConditionProblem(condition, actionIndex) || !isConditionLeafComplete(condition)) {
           return `[data-action-index="${actionIndex}"] [data-branch-index="${branchIndex}"] [data-branch-condition-index="${conditionIndex}"]`
         }
       }
@@ -3812,7 +4015,13 @@ function removeBranchAction(branch: BranchDraft | DefaultBranchDraft | ParallelB
   branch.actions.splice(index, 1)
 }
 function onBranchActionTypeChange(action: BranchActionDraft): void {
-  if (action.type === 'update_record') {
+  delete action.config
+  if (action.type === CALL_CONNECTION_ACTION_TYPE || action.type === TRANSFORM_RECORDS_ACTION_TYPE) {
+    delete action.fieldUpdates
+    delete action.userId
+    delete action.message
+    action.config = defaultConfigForActionType(action.type)
+  } else if (action.type === 'update_record') {
     action.fieldUpdates = action.fieldUpdates ?? []
     delete action.userId
     delete action.message
@@ -3944,7 +4153,7 @@ watch(
       draft.value = props.rule ? draftFromRule(props.rule) : props.seedRule ? draftFromTemplateSeed(props.seedRule) : emptyDraft()
       editorMode.value = 'form' // 1b: the layout is per open, never persisted
       cronPreset.value = cronPresetForDraft(draft.value)
-      draftSnapshot.value = JSON.stringify(draft.value) // B1-07: dirty baseline per open
+      draftSnapshot.value = draftFingerprint() // B1-07: dirty baseline per open
       resetDeleteRecordAcknowledgements()
       error.value = ''
       saving.value = false
@@ -4365,7 +4574,17 @@ function buildActionSummarySnapshot(action: DraftAction): ActionSummarySnapshot 
 }
 
 const actionSummaries = computed<string[]>(() =>
-  draft.value.actions.map((action) => summarizeAutomationAction(buildActionSummarySnapshot(action), isZh.value)),
+  draft.value.actions.map((action) => {
+    if (action.type === CALL_CONNECTION_ACTION_TYPE) {
+      const label = typeof action.config.ccObjectLabel === 'string' ? action.config.ccObjectLabel : ''
+      return callConnectionSummaryText(label, isZh.value)
+    }
+    if (action.type === TRANSFORM_RECORDS_ACTION_TYPE) {
+      const count = Array.isArray(action.config.trMappings) ? action.config.trMappings.length : 0
+      return transformRecordsSummaryText(count, isZh.value)
+    }
+    return summarizeAutomationAction(buildActionSummarySnapshot(action), isZh.value)
+  }),
 )
 
 // G-B2-25: per-action collapse state. DEFAULT policy: an action loaded from an already-saved rule
@@ -4453,16 +4672,28 @@ function flowLibraryLockReasonFor(type: AutomationActionType): string {
     deletedTriggerBlocked: isDeletedTriggerBlockedActionType,
     fwb: { flagOn: fwbWritebackEnabled.value, triggerType: draft.value.triggerType, outcomes: approvalCompletedOutcomes.value },
     runIntegrationJob: { switchOn: integrationRunActionEnabled.value, triggerType: draft.value.triggerType, actionCount: nextCount },
+    callConnection: {
+      switchOn: callConnectionEnabled.value,
+      triggerType: draft.value.triggerType,
+      blockedBySuspending: callConnectionSiblingTypes(NEW_ACTION_TYPE).some((type) => CALL_CONNECTION_SUSPENDING_TYPES.includes(type)),
+    },
+    transformRecords: {
+      callOn: callConnectionEnabled.value,
+      stepOutputsOn: stepOutputsEnabled.value,
+      hasEarlierNamed: hasNamedProducerBefore(draft.value.actions.length),
+    },
   }, isZh.value)
 }
 
 const flowLibraryGroups = computed(() => buildFlowLibrary({
-  catalog: FLOW_LIBRARY_CATALOG,
+  catalog: callConnectionEnabled.value ? [...FLOW_LIBRARY_CATALOG, CALL_CONNECTION_ACTION_TYPE, TRANSFORM_RECORDS_ACTION_TYPE] : FLOW_LIBRARY_CATALOG,
   isZh: isZh.value,
   lockReason: flowLibraryLockReasonFor,
 }))
 
-const flowLibraryComingSoonEntries = computed(() => flowLibraryComingSoon(isZh.value))
+const flowLibraryComingSoonEntries = computed(() => flowLibraryComingSoon(isZh.value)
+  // The real entries take their place.
+  .filter(({ id }) => !callConnectionEnabled.value || (id !== 'connection_call' && id !== 'field_transform')))
 
 // 1c: 上线门 — read-only; only the switches this editor already reads, plus the rule's loaded enabled state.
 const flowGates = computed(() => buildFlowGates({
@@ -4633,6 +4864,452 @@ function runIntegrationJobCouplingBlockText(code: string): string {
     : 'Run integration job needs the schedule trigger to declare a timezone: use "switch to business time" first.'
 }
 
+function callConnectionSiblingTypes(currentType: string): string[] {
+  const types = draft.value.actions.flatMap(({ type, config }) => type === 'condition_branch' ? [
+    type,
+    ...(config.branches ?? []).flatMap((branch) => branch.actions.map((action) => action.type)),
+    ...(config.defaultBranch?.actions ?? []).map((action) => action.type),
+  ] : [type])
+  const idx = types.indexOf(currentType as AutomationActionType)
+  return types.filter((_, index) => index !== idx)
+}
+
+function conditionBranchActionTypes(index: number, branch: DefaultBranchDraft, actionIndex: number) {
+  const currentType = branch.actions[actionIndex].type
+  return CONDITION_BRANCH_AUTHORABLE_ACTION_TYPES.filter((type) => {
+    if (type === currentType) return true
+    if (type === 'wait_for_callback') return !draftCarriesCallConnection.value
+    if (type === CALL_CONNECTION_ACTION_TYPE) {
+      return isCallConnectionSelectable({
+        switchOn: branchStepsEnabled.value && callConnectionEnabled.value,
+        triggerType: draft.value.triggerType,
+        currentType,
+        siblingTypes: callConnectionSiblingTypes(currentType),
+      })
+    }
+    if (type === TRANSFORM_RECORDS_ACTION_TYPE) {
+      return isTransformRecordsSelectable({
+        callOn: branchStepsEnabled.value && callConnectionEnabled.value,
+        stepOutputsOn: stepOutputsEnabled.value,
+        currentType,
+        earlierNamed: producerStepsBefore(index, branch, actionIndex).length > 0,
+      })
+    }
+    return true
+  })
+}
+
+function producerStepsBefore(index: number, branch?: DefaultBranchDraft, actionIndex = 0): Array<{ stepKey: string; columns: string[] }> {
+  const steps: Array<{ stepKey: string; columns: string[] }> = []
+  for (const action of draftSteps.value) {
+    if (action.scope ? action.branch !== branch || action.actionIndex! >= actionIndex : action.topIndex >= index) continue
+    // A partial rename can temporarily duplicate an option key.
+    if (steps.some(({ stepKey }) => stepKey === (action.config.ccStepKey ?? action.config.trStepKey))) continue
+    if (action.type === CALL_CONNECTION_ACTION_TYPE) {
+      const stepKey = action.config.ccStepKey
+      if (typeof stepKey !== 'string' || !isCallConnectionStepKey(stepKey)) continue
+      const columns = Array.isArray(action.config.ccColumns)
+        ? action.config.ccColumns.filter((column): column is string => typeof column === 'string')
+        : []
+      steps.push({ stepKey, columns })
+      continue
+    }
+    if (action.type !== TRANSFORM_RECORDS_ACTION_TYPE) continue
+    const stepKey = action.config.trStepKey
+    if (typeof stepKey !== 'string' || !isTransformStepKey(stepKey)) continue
+    steps.push({ stepKey, columns: transformDraftColumns(action.config as { trMappings?: Array<{ targetField?: string }> }) })
+  }
+  return steps
+}
+
+function hasNamedProducerBefore(index: number): boolean {
+  return producerStepsBefore(index).length > 0
+}
+
+const firstCallConnectionIndex = computed(() => draft.value.actions.findIndex((action) => action.type === CALL_CONNECTION_ACTION_TYPE))
+
+function pickedRowColumnsForReshape(): Array<{ name: string; type: string }> {
+  const first = draft.value.actions.find((action) => action.type === CALL_CONNECTION_ACTION_TYPE)
+  const columns = Array.isArray(first?.config.ccRowColumns) ? first.config.ccRowColumns as CallConnectionRowColumn[] : []
+  return columns
+    .filter((column) => isUsableColumnName(column.name))
+    .map((column) => ({
+      name: column.name,
+      type: props.fields.find((field) => field.id === column.fieldId)?.type ?? '',
+    }))
+}
+
+function columnsReadWithPickedRow(): string[] {
+  return draftSteps.value.flatMap(({ type, config, topIndex, branch, actionIndex }) => {
+    if (type !== TRANSFORM_RECORDS_ACTION_TYPE || config.trWithRow !== true) return []
+    return producerStepsBefore(topIndex, branch, actionIndex).find(({ stepKey }) => stepKey === config.trFromStep)?.columns ?? []
+  })
+}
+
+// A panel holds the draft it mounted with. Removing the row before it must not give it another row's draft.
+const readStepIds = new WeakMap<object, symbol>()
+function readStepId(config: DraftActionConfig): symbol {
+  if (!readStepIds.has(config)) readStepIds.set(config, Symbol())
+  return readStepIds.get(config)!
+}
+
+function readStepProps(index: number, current: DraftActionConfig, branch?: DefaultBranchDraft, actionIndex = 0) {
+  const takenNames = draftSteps.value.flatMap(({ config }) => {
+    const name = config.ccStepKey ?? config.trStepKey ?? config.stepKey
+    return config !== current && typeof name === 'string' && name !== '' ? [name] : []
+  })
+  return {
+    isZh: isZh.value,
+    fields: props.fields,
+    callConnectionEnabled: callConnectionEnabled.value,
+    branchDisabled: !!branch && !branchStepsEnabled.value,
+    stepOutputsEnabled: stepOutputsEnabled.value,
+    rowWriteBackEnabled: rowWriteBackEnabled.value,
+    scheduledReadsEnabled: scheduledReadsEnabled.value,
+    stepOnErrorEnabled: stepOnErrorEnabled.value,
+    earlierSteps: producerStepsBefore(index, branch, actionIndex),
+    takenNames,
+    rowColumns: pickedRowColumnsForReshape(),
+    mergedColumns: columnsReadWithPickedRow(),
+    resultColumns: lastResultColumns.value,
+    isFirstRead: !branch && index === firstCallConnectionIndex.value,
+    inBranch: !!branch,
+  }
+}
+
+function onProducerRename(current: DraftActionConfig, payload: { from: string; to: string }): void {
+  const steps = draftSteps.value
+  const index = steps.findIndex(({ config }) => config === current)
+  if (index < 0) return
+  const { scope } = steps[index]
+  steps.forEach((action, actionIndex) => {
+    if (actionIndex <= index || (scope && action.scope !== scope)) return
+    if (action.type === CALL_CONNECTION_ACTION_TYPE && typeof action.config.ccKey === 'string') {
+      action.config.ccKey = rewriteCallConnectionStepKey(action.config.ccKey, payload.from, payload.to)
+    }
+    if (action.type === TRANSFORM_RECORDS_ACTION_TYPE && action.config.trFromStep === payload.from) {
+      action.config.trFromStep = payload.to
+    }
+    for (const branch of action.type === 'condition_branch' ? action.config.branches ?? [] : []) {
+      for (const condition of branch.conditions) {
+        if (stepConditionField(condition.fieldId)?.stepKey === payload.from) condition.fieldId = condition.fieldId.replace(`steps.${payload.from}.`, `steps.${payload.to}.`)
+      }
+    }
+  })
+}
+
+function onRowColumnRename(payload: { from: string; to: string }): void {
+  draftSteps.value.forEach((action) => {
+    if (action.type === CALL_CONNECTION_ACTION_TYPE && typeof action.config.ccKey === 'string') {
+      action.config.ccKey = rewriteCallConnectionRowColumn(action.config.ccKey, payload.from, payload.to)
+    }
+    if (action.type === TRANSFORM_RECORDS_ACTION_TYPE) {
+      rewriteTransformRowColumn(action.config as unknown as TransformRecordsDraft, payload.from, payload.to)
+    }
+  })
+}
+
+function callConnectionTriggerConfigForCheck(): Record<string, unknown> {
+  const triggerConfig: Record<string, unknown> = { ...draft.value.triggerConfig }
+  if (draft.value.triggerType === 'schedule.cron' && cronPreset.value !== 'custom') {
+    triggerConfig.cron = cronPreset.value
+  }
+  if (draft.value.triggerType === 'schedule.interval') {
+    delete triggerConfig.intervalMs
+    const minutes = triggerConfig.intervalMinutes
+    if (typeof minutes === 'number' && Number.isFinite(minutes) && minutes > 0) {
+      const ms = Math.round(minutes * 60_000)
+      if (Number.isFinite(ms) && ms >= 1000) triggerConfig.intervalMs = ms
+    }
+  }
+  if (draft.value.triggerType === 'schedule.cron' || draft.value.triggerType === 'schedule.interval') {
+    const timezone = triggerTimezoneForSave({
+      triggerType: draft.value.triggerType,
+      draftTimezone: triggerConfig.timezone,
+      storedRule: props.rule ?? null,
+    })
+    if (timezone) triggerConfig.timezone = timezone
+  }
+  return triggerConfig
+}
+
+function callConnectionDraftOf(action: DraftStep): CallConnectionDraft {
+  return action.config as unknown as CallConnectionDraft
+}
+
+function referenceStepsOf(actions: DraftStep[]): CallConnectionDraftStep[] {
+  return actions.map((action) => {
+    if (action.type === CALL_CONNECTION_ACTION_TYPE) {
+      const row = callConnectionDraftOf(action)
+      return {
+        type: action.type, scope: action.scope,
+        ...(row.ccStepKey !== '' ? { stepKey: row.ccStepKey } : {}),
+        ...(row.ccKey !== '' ? { key: row.ccKey } : {}),
+        columns: row.ccColumnsKnown ? row.ccColumns : null,
+      }
+    }
+    if (action.type === TRANSFORM_RECORDS_ACTION_TYPE) {
+      const stepKey = typeof action.config.trStepKey === 'string' ? action.config.trStepKey : ''
+      const fromStep = typeof action.config.trFromStep === 'string' ? action.config.trFromStep : ''
+      return {
+        type: action.type, scope: action.scope,
+        ...(stepKey !== '' ? { stepKey } : {}),
+        ...(fromStep !== '' ? { fromStep } : {}),
+        columns: transformDraftColumns(action.config as { trMappings?: Array<{ targetField?: string }> }),
+      }
+    }
+    const stepKey = action.config.stepKey
+    return {
+      type: action.type, scope: action.scope,
+      ...(typeof stepKey === 'string' && stepKey !== '' ? { stepKey } : {}),
+      columns: null,
+    }
+  })
+}
+
+function pushReferenceIssue(reasons: SaveBlockReason[], issue: ReturnType<typeof checkCallConnectionDraftReferences>): void {
+  if (!issue) return
+  const fromStep = issue.via === 'fromStep'
+  const step = draftSteps.value[issue.index]
+  reasons.push({
+    key: fromStep ? `reshape:ref:${issue.code}:${issue.index}` : `callConnection:${issue.code}:${issue.index}`,
+    message: fromStep
+      ? transformBlockText(issue.code, step.topIndex, isZh.value, issue.name)
+      : callConnectionBlockText(issue.code, step.topIndex, isZh.value, issue.name),
+    anchor: `${step.anchor} [data-action-config="${step.type}"]`,
+  })
+}
+
+function reshapeSourceColumns(index: number, stepKey: string): { columns: readonly string[] } | 'unknown' | null {
+  const steps = draftSteps.value
+  for (let i = 0; i < index; i += 1) {
+    const action = steps[i]
+    if (action.scope && action.scope !== steps[index].scope) continue
+    if (action.type === CALL_CONNECTION_ACTION_TYPE && action.config.ccStepKey === stepKey && isCallConnectionStepKey(stepKey)) {
+      if (action.config.ccColumnsKnown !== true) return 'unknown'
+      const columns = Array.isArray(action.config.ccColumns)
+        ? action.config.ccColumns.filter((column): column is string => typeof column === 'string')
+        : []
+      return { columns }
+    }
+    if (action.type === TRANSFORM_RECORDS_ACTION_TYPE && action.config.trStepKey === stepKey && isTransformStepKey(stepKey)) {
+      return { columns: transformDraftColumns(action.config as { trMappings?: Array<{ targetField?: string }> }) }
+    }
+  }
+  return null
+}
+
+/** Two lines of one table for the same value: a save would keep the last one only. */
+function repeatedDictionaryValue(config: Record<string, unknown>): string | undefined {
+  const mappings = Array.isArray(config.trMappings) ? config.trMappings as TransformRecordsDraft['trMappings'] : []
+  for (const { fns } of mappings) {
+    for (const { fn, pairs } of fns) {
+      if (fn !== 'dictMap') continue
+      const repeated = pairs.find(({ from }, index) => pairs.findIndex((pair) => pair.from === from) !== index)
+      if (repeated) return repeated.from
+    }
+  }
+  return undefined
+}
+
+function repeatedTargetName(config: Record<string, unknown>): string | undefined {
+  const mapping = isPlainRecord(config.mapping) ? config.mapping : null
+  const rows = mapping && Array.isArray(mapping.fieldMappings) ? mapping.fieldMappings as Array<{ targetField?: unknown }> : []
+  const names = rows.map((row) => (typeof row?.targetField === 'string' ? row.targetField : ''))
+  return names.find((name, nameIndex) => name !== '' && names.indexOf(name) !== nameIndex)
+}
+
+const callConnectionSaveBlockReasons = computed<SaveBlockReason[]>(() => {
+  const actions = draftSteps.value
+  const indexes = actions
+    .map((action, idx) => (action.type === CALL_CONNECTION_ACTION_TYPE ? idx : -1))
+    .filter((idx) => idx >= 0)
+  const reasons: SaveBlockReason[] = []
+  const anchorFor = (idx: number) => `${actions[idx].anchor} [data-action-config="call_connection"]`
+  const branchStep = actions.find((action) => action.scope)
+  if (branchStep && !branchStepsEnabled.value) {
+    reasons.push({ key: 'callConnection:branch_off', message: callConnectionBlockText('branch_off', null, isZh.value), anchor: branchStep.anchor })
+  }
+  // A rule without the action is left to the server: its drafts keep earlier text the save does not send.
+  if (indexes.length === 0) {
+    if (actions.some((action) => action.type === TRANSFORM_RECORDS_ACTION_TYPE)) {
+      pushReferenceIssue(reasons, checkCallConnectionDraftReferences(referenceStepsOf(actions)))
+    }
+    return reasons
+  }
+  const push = (key: string, code: string, index: number | null, detail?: string) => {
+    reasons.push({
+      key,
+      message: callConnectionBlockText(code, index === null ? null : actions[index].topIndex, isZh.value, detail),
+      anchor: index === null ? anchorFor(indexes[0]) : anchorFor(index),
+    })
+  }
+  if (!callConnectionEnabled.value) push('callConnection:switch', 'switch_off', null)
+  // Judged on what the save would send, not on the draft.
+  const sent = buildPayload().actions ?? []
+  const shape = { actionType: sent[0]?.type ?? '', actionConfig: sent[0]?.config, actions: sent }
+  const placement = checkCallConnectionPlacement(shape)
+  if (placement && placement.code !== 'transform_first') push(`callConnection:placement:${placement.code}`, placement.code, indexes[0])
+  const built = indexes.map((idx) => ({ idx, config: buildCallConnectionConfig(actions[idx].config) }))
+  const firstRead = indexes.find((index) => !actions[index].scope)
+  const firstColumns = firstRead === undefined ? [] : callConnectionDraftOf(actions[firstRead]).ccRowColumns ?? []
+  let anyStepOutputs = false
+  for (const entry of built) {
+    const parsed = checkCallConnectionRequest(entry.config, `actions[${entry.idx}].config`)
+    if (!('request' in parsed)) {
+      const code = parsed.code === 'config_id' || parsed.code === 'not_object' || parsed.code === 'kind' || parsed.code === 'operation_required'
+        ? 'choose_read'
+        : parsed.code === 'step_key'
+          ? 'step_key'
+          : parsed.code === 'key_reference' || parsed.code === 'key_type'
+            ? 'key_reference'
+            : parsed.code === 'key_plain'
+              ? 'key_plain'
+              : parsed.code === 'row_input'
+                ? 'row_input'
+                : 'invalid'
+      push(`callConnection:${code}:${entry.idx}`, code, entry.idx)
+      continue
+    }
+    if (usesStepOutputs(parsed.request)) anyStepOutputs = true
+    const draftRow = callConnectionDraftOf(actions[entry.idx])
+    const rowColumns = Array.isArray(draftRow.ccRowColumns) ? draftRow.ccRowColumns : []
+    if (entry.idx === firstRead) {
+      const names = rowColumns.map((column) => column.name)
+      if (names.some((name, nameIndex) => name !== '' && names.indexOf(name) !== nameIndex)) {
+        push(`callConnection:row_duplicate:${entry.idx}`, 'row_duplicate', entry.idx)
+      }
+      const wrong = rowColumns.find((column) => {
+        if (!isUsableColumnName(column.name)) return false
+        const field = props.fields.find((item) => item.id === column.fieldId)
+        return !field || !PICKED_ROW_FIELD_TYPES.has(field.type)
+      })
+      if (wrong) push(`callConnection:row_field:${entry.idx}`, 'row_field', entry.idx, wrong.name)
+    } else if (rowColumns.length > 0 || isPlainRecord(draftRow.ccRowInput)) {
+      push(`callConnection:row_late:${entry.idx}`, 'row_late', entry.idx)
+    }
+    const keyColumn = typeof parsed.request.inputs.key === 'string' ? rowReferenceColumn(parsed.request.inputs.key) : null
+    if (keyColumn !== null) {
+      const declared = firstColumns.find((column) => column.name === keyColumn)
+      if (!declared) push(`callConnection:row_undeclared:${entry.idx}`, 'row_undeclared', entry.idx)
+      else if (props.fields.find((field) => field.id === declared.fieldId)?.type === 'boolean') {
+        push(`callConnection:row_checkbox:${entry.idx}`, 'row_checkbox', entry.idx)
+      }
+    }
+    if (draftRow.ccNeedsKey !== null) {
+      const keyUse = callConnectionKeyUseMessage(
+        `actions[${entry.idx}].config`,
+        draftRow.ccNeedsKey,
+        parsed.request.inputs.key !== undefined,
+      )
+      if (keyUse) {
+        const code = draftRow.ccNeedsKey ? 'key_required' : 'key_unused'
+        push(`callConnection:${code}:${entry.idx}`, code, entry.idx)
+      }
+    }
+  }
+  if (!stepOutputsEnabled.value && anyStepOutputs) push('callConnection:stepOutputs', 'step_outputs', null)
+  if (props.rule?.enabled === true && built.some((entry) => isPlainRecord(entry.config.rowInput))) {
+    push('callConnection:preview_only', 'preview_only', null)
+  } else if (props.rule?.enabled === true && !scheduledReadsEnabled.value) {
+    push('callConnection:schedule_off', 'schedule_off', null)
+  }
+  pushReferenceIssue(reasons, checkCallConnectionDraftReferences(referenceStepsOf(actions)))
+  const trigger = checkCallConnectionTrigger(draft.value.triggerType, callConnectionTriggerConfigForCheck())
+  if (trigger) {
+    const code = trigger.code === 'too_often'
+      ? (draft.value.triggerType === 'schedule.interval' ? 'too_often_interval' : 'too_often_cron')
+      : trigger.code
+    push(`callConnection:trigger:${code}`, code, null)
+  }
+  const conditions = checkCallConnectionConditions(
+    draft.value.conditions.conditions.length > 0
+      ? { conjunction: draft.value.conditions.conjunction, conditions: draft.value.conditions.conditions }
+      : null,
+  )
+  if (conditions) push('callConnection:conditions', 'conditions', null)
+  return reasons
+})
+
+const transformRecordsSaveBlockReasons = computed<SaveBlockReason[]>(() => {
+  const actions = draftSteps.value
+  const indexes = actions
+    .map((action, idx) => (action.type === TRANSFORM_RECORDS_ACTION_TYPE ? idx : -1))
+    .filter((idx) => idx >= 0)
+  if (indexes.length === 0) return []
+  const reasons: SaveBlockReason[] = []
+  const anchorFor = (idx: number) => `${actions[idx].anchor} [data-action-config="transform_records"]`
+  if (!callConnectionEnabled.value || !stepOutputsEnabled.value) {
+    reasons.push({
+      key: 'reshape:disabled',
+      message: transformBlockText(callConnectionEnabled.value ? 'step_outputs' : 'switch_off', null, isZh.value),
+      anchor: anchorFor(indexes[0]),
+    })
+  }
+  if (!actions.some((action) => action.type === CALL_CONNECTION_ACTION_TYPE)) {
+    reasons.push({
+      key: 'reshape:needs_call',
+      message: transformBlockText('needs_call', null, isZh.value),
+      anchor: anchorFor(indexes[0]),
+    })
+  }
+  if (actions[0]?.type === TRANSFORM_RECORDS_ACTION_TYPE) {
+    reasons.push({
+      key: 'reshape:transform_first',
+      message: transformBlockText('transform_first', null, isZh.value),
+      anchor: anchorFor(0),
+    })
+  }
+  const firstCall = actions.findIndex((action) => !action.scope && action.type === CALL_CONNECTION_ACTION_TYPE)
+  const firstBuilt = firstCall >= 0 ? buildCallConnectionConfig(actions[firstCall].config) : null
+  const rowInput = isPlainRecord(firstBuilt?.rowInput) ? firstBuilt.rowInput : null
+  const rowColumnNames = rowInput && isPlainRecord(rowInput.columns) ? Object.keys(rowInput.columns) : []
+  for (const idx of indexes) {
+    const built = buildTransformRecordsConfig(actions[idx].config)
+    const parsed = checkTransformRecordsConfig(built, `actions[${idx}].config`)
+    if (!('config' in parsed)) {
+      const code = parsed.code === 'duplicate_target' || parsed.code === 'target_field' || parsed.code === 'step_key'
+        ? parsed.code
+        : 'invalid'
+      reasons.push({
+        key: `reshape:${code}:${idx}`,
+        message: transformBlockText(code, actions[idx].topIndex, isZh.value, code === 'duplicate_target' ? repeatedTargetName(built) : undefined),
+        anchor: anchorFor(idx),
+      })
+      continue
+    }
+    const repeated = repeatedDictionaryValue(actions[idx].config)
+    if (repeated !== undefined) {
+      reasons.push({ key: `reshape:dict_duplicate:${idx}`, message: transformBlockText('dict_duplicate', actions[idx].topIndex, isZh.value, repeated), anchor: anchorFor(idx) })
+      continue
+    }
+    const path = `actions[${idx}].config`
+    if (transformWithRowError(path, parsed.config.source.withRow === true, rowInput !== null)) {
+      reasons.push({
+        key: `reshape:with_row:${idx}`,
+        message: transformBlockText('with_row', actions[idx].topIndex, isZh.value),
+        anchor: anchorFor(idx),
+      })
+      continue
+    }
+    const source = reshapeSourceColumns(idx, parsed.config.source.fromStep)
+    if (source === null || source === 'unknown') continue
+    const columnIssue = checkTransformColumns(
+      path,
+      parsed.config,
+      source.columns,
+      parsed.config.source.withRow === true ? rowColumnNames : [],
+    )
+    if (!columnIssue) continue
+    reasons.push({
+      key: `reshape:${columnIssue.code}:${idx}`,
+      message: transformBlockText(columnIssue.code, actions[idx].topIndex, isZh.value, columnIssue.column),
+      anchor: anchorFor(idx),
+    })
+  }
+  return reasons
+})
+
 // G-B2-22: saveBlockReasons is the single source of truth for "why can't I save" — canSave is
 // derived from it below so the button's disabled state and the reasons shown to the author can
 // never disagree. See automationSaveBlockReasons.ts for the aggregation itself; every condition
@@ -4666,7 +5343,7 @@ const saveBlockReasons = computed<SaveBlockReason[]>(() => {
     actions: saveBlockActionSnapshots.value,
     // #5742: client mirror of the backend select-option check on the approval-result writeback.
     startApprovalOutcomeValueBlocks: resultWritebackOutcomeBlocks.value,
-  }).concat(runIntegrationJobSaveBlockReasons.value).concat(integrationRunFinishedBlockReason.value
+  }).concat(runIntegrationJobSaveBlockReasons.value).concat(callConnectionSaveBlockReasons.value).concat(transformRecordsSaveBlockReasons.value).concat(integrationRunFinishedBlockReason.value
     ? [{ key: 'integrationRunFinished', message: integrationRunFinishedBlockReason.value, anchor: '[data-field="integrationRunFinishedBlockReason"]' }]
     : [])
 })
@@ -5580,6 +6257,10 @@ function defaultConfigForActionType(type: AutomationActionType): DraftActionConf
       }
     case 'run_integration_job':
       return { ...defaultRunIntegrationJobDraft() }
+    case 'call_connection':
+      return { ...defaultCallConnectionDraft() }
+    case 'transform_records':
+      return { ...defaultTransformRecordsDraft() }
     default:
       return {}
   }
@@ -6359,6 +7040,14 @@ function buildPayload(): Partial<AutomationRule> {
       // actionId? }, timeoutMs }. No binding (server-stamped from the rule's creator), no retry (reserved).
       return { type: action.type, config: buildRunIntegrationJobConfig(action.config) }
     }
+    if (action.type === CALL_CONNECTION_ACTION_TYPE) {
+      // Client half only. contentKey / rowSource / connection / output / binding are server-stamped.
+      return { type: action.type, config: buildCallConnectionConfig(action.config) }
+    }
+    if (action.type === TRANSFORM_RECORDS_ACTION_TYPE) {
+      // Client half only. output is server-stamped and is never sent back.
+      return { type: action.type, config: buildTransformRecordsConfig(action.config) }
+    }
     // Passthrough types (send_webhook, lock_record, wait_for_callback, send_dingtalk_approval_card,
     // record_click): there is NO rebuild, so nothing can be dropped — `draftConfigFromAction` returns
     // `{ ...loadedConfig }` for them and the template edits the few modelled keys (url/method/locked) in
@@ -6401,9 +7090,16 @@ function buildPayload(): Partial<AutomationRule> {
   // R-69 1b-ii (owner-approved 2026-11-11): a job rule cannot carry conditions, and the server judges the NEXT stored
   // conditions (incoming ?? stored). An omitted key keeps the stored ones, so a job rule whose conditions the author
   // removed sends an explicit `null` — the clearing the server allows. Other rules keep the omit-when-empty payload.
-  if (payload.conditions === undefined && actions.some((action) => action.type === RUN_INTEGRATION_JOB_ACTION_TYPE)) {
+  if (
+    payload.conditions === undefined
+    && (draftCarriesCallConnection.value || actions.some((action) => action.type === RUN_INTEGRATION_JOB_ACTION_TYPE))
+  ) {
     (payload as Record<string, unknown>).conditions = null
   }
+  // The server switches a new rule on unless told otherwise, and refuses to enable one that can only be previewed.
+  if (!props.rule?.id && draftCarriesCallConnection.value && (
+    !scheduledReadsEnabled.value || actions.some(({ type, config }) => type === CALL_CONNECTION_ACTION_TYPE && isPlainRecord(config.rowInput))
+  )) payload.enabled = false
   return payload
 }
 

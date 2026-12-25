@@ -123,13 +123,63 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     key: 'MULTITABLE_STOCK_PREP_TABLE_ACTION_MVP_PERSIST_ENABLED',
     type: 'boolean',
     activationValue: 'true',
-    caseInsensitive: true, // `.trim().toLowerCase() === 'true'` at the single reader, so ' TRUE ' also turns it on
+    caseInsensitive: true, // The MVP route normalizes. Selected dispatch separately requires the exact literal.
     dependsOn: [],
     conflictsWith: [],
     danger: 'high',
     purpose:
-      '备料存档 (table-action MVP persist): default OFF. Read per request by POST /api/integration/table-actions/:actionId/mvp-persist (handler tableActionMvpPersist), which re-runs the approved read-only table action and commits its expansion into the MetaSheet-internal MVP snapshot tables: the import flow’s archive step; no external system is written. While off, that route answers 403 STOCK_PREPARATION_TABLE_ACTION_MVP_PERSIST_DISABLED right after the admin check and before any read or write, the web import reports the step as SKIP (BATCH_ARCHIVE_DISABLED), and the project-writer fence hands the request straight to that refusal. Danger=high: when on it writes snapshot rows in the deployment database. Registration only; turning it on at a site needs separate owner approval.',
+      '备料存档 (table-action MVP persist): default OFF. Read per request by POST /api/integration/table-actions/:actionId/mvp-persist (handler tableActionMvpPersist), which re-runs the approved read-only table action and commits its expansion into the MetaSheet-internal MVP snapshot tables: the import flow’s archive step; no external system is written. While off, that route answers 403 STOCK_PREPARATION_TABLE_ACTION_MVP_PERSIST_DISABLED right after the admin check and before any read or write, the web import reports the step as SKIP (BATCH_ARCHIVE_DISABLED), and the project-writer fence hands the request straight to that refusal. Danger=high: when on it writes snapshot rows in the deployment database. Selected dispatch also checks the raw value for exact true. Turning it on at a site needs separate owner approval.',
     source: 'plugins/plugin-integration-core/lib/http-routes.cjs#stockPreparationTableActionMvpPersistEnabled',
+  },
+  {
+    key: 'STOCK_PREP_SANDBOX_MODE',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose: 'Default OFF. Allow sandbox operations only for explicitly listed deployment targets. Never authorizes production apply.',
+    source: 'plugins/plugin-integration-core/lib/stock-preparation-table-actions.cjs#resolveStockPrepApplySandboxPolicy',
+  },
+  {
+    key: 'STOCK_PREP_SANDBOX_TARGET_OBJECT_IDS',
+    type: 'list',
+    activationValue: 'Comma-separated deployment sandbox object IDs, empty by default',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose: 'Deployment sandbox allowlist. Selected dispatch requires a nonempty list of sandbox objects with no direct project sheets. The operator count does not validate identifiers.',
+    source: 'packages/core-backend/src/plugin-runtime-config.ts#resolveSelectedDispatchSandbox',
+  },
+  {
+    key: 'STOCK_PREP_SANDBOX_CAPTURE_SELECTED_DISPATCH_PREVIEWS_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: ['STOCK_PREP_SANDBOX_MODE', 'MULTITABLE_STOCK_PREP_TABLE_ACTION_MVP_PERSIST_ENABLED'],
+    conflictsWith: [],
+    danger: 'high',
+    purpose: 'Default OFF. Activates local selected dispatch and preview archiving for registered sandbox projects at plugin startup. Requires a valid STOCK_PREP_SANDBOX_TARGET_OBJECT_IDS allowlist. Reductions have a separate opt-in.',
+    source: 'packages/core-backend/src/plugin-runtime-config.ts#resolveSelectedDispatchSandbox',
+    rules: [{
+      kind: 'requires-exact',
+      id: 'selected-dispatch-without-exact-sandbox-persist',
+      description: 'Selected dispatch requires sandbox mode and MVP persistence both exactly true.',
+    }],
+  },
+  {
+    key: 'STOCK_PREP_SANDBOX_SELECTED_REDUCTIONS_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: ['STOCK_PREP_SANDBOX_CAPTURE_SELECTED_DISPATCH_PREVIEWS_ENABLED'],
+    conflictsWith: [],
+    danger: 'high',
+    purpose: 'Default OFF. Permits confirmed quantity reductions in the selected sandbox workflow only. The registered project, authorization, execution evidence and write checks still apply. No external writeback.',
+    source: 'packages/core-backend/src/plugin-runtime-config.ts#resolveSelectedDispatchSandbox',
+    rules: [{
+      kind: 'requires-exact',
+      id: 'selected-reductions-without-dispatch-capture',
+      description: 'Selected sandbox reductions require preview archiving to be exactly true.',
+    }],
   },
   {
     key: 'ACCOUNT_CENTER_READ_ENABLED',
@@ -1194,7 +1244,7 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     conflictsWith: [],
     danger: 'high',
     purpose:
-      "Attendance org isolation enforcement (AOI-0 registers it; AOI-1..13 wire it; AOI-10 seals it). Default OFF; exact literal 'true' only (no trim, no case folding: ' true' and 'TRUE' stay off). Read once at attendance plugin activation. While the build-complete constant ATTENDANCE_SESSION_ORG_ENFORCEMENT_BUILD_COMPLETE is false (every build before the sealing slice), switching it on makes the attendance plugin refuse to activate, so every attendance route is unavailable; the refusal message names the switch, never its value. Orthogonal to the shadow switch. Core also reads it once when constructing attendance notification jobs. When enabled, reminder and digest enqueues and DingTalk/WeCom deliveries require active membership in the row's org. Add later core readers from AOI-8, AOI-9, AOI-12 and AOI-13 to source as each lands. danger=high: once sealed, it replaces today's selector-or-'default' org resolution with the verified session org and refuses requests without one.",
+      "Attendance org isolation enforcement (AOI-0 registers it; AOI-1..17 wire it; AOI-10 seals it). Default OFF; exact literal 'true' only (no trim, no case folding: ' true' and 'TRUE' stay off). Read once at attendance plugin activation. While the build-complete constant ATTENDANCE_SESSION_ORG_ENFORCEMENT_BUILD_COMPLETE is false (every build before the sealing slice), switching it on makes the attendance plugin refuse to activate, so every attendance route is unavailable; the refusal message names the switch, never its value. Orthogonal to the shadow switch. Core also reads it once when constructing attendance notification jobs. When enabled, reminder and digest enqueues and DingTalk/WeCom deliveries require active membership in the row's org. The other core readers call the same core reader on every use. AOI-8: when an org has no default attendance rule of its own, the core decision trace no longer borrows the default org's rule. AOI-9: POST /api/admin/users with an attendance group or default shift takes the org from the verified session claim only, and answers 403 SESSION_ORG_REQUIRED without one. AOI-12: the approval service refuses approve, reject and revoke on a cancel round over an attendance request with a 409 refusal (its code is minted in the core gate leaf only) unless the attendance cancel-round routes dispatch it through the entry port. AOI-13: a multitable sheet that the plugin object registry attributes to the attendance plugin keeps its capabilities only for a session whose org equals the sheet's owning org, with no administrator exception, and the session-less resolvers grant it nothing; the automation runs API (list, detail, retry, resume) treats a fenced mirror's runs as absent. AOI-14: the same refusal, on any cancel round, when no round row names it as its engine instance (only a direct database write makes that state). AOI-15: the formula taint check counts such a mirror the session's org may not read as unreadable and cross-base (the same-base opt-out does not unmask it) and withholds relation formulas over it and the same-sheet formulas over those, on reads and on write recomputes (in a sheet copy's recompute, lookups and rollups are judged with the copier's verified org; relation formulas over such a mirror are left uncomputed); an AI bulk job on such a mirror answers like an absent job to every session whose org may not read the mirror, the job's creator included. AOI-16: chart data and the automation test-run sample treat a field whose values come from such a mirror like a field the caller cannot see; a field edit, delete, un-create or undelete after which a field that reads a mirror would no longer read it is refused 403 FORBIDDEN, as is a field create whose caller-chosen id the sheet's config history names; these edits hold the sheet's canonical fence first. AOI-17: the same judgement for values that reach a sheet from a mirror through other sheets (lookups, rollups and their filters, relation formulas and their criteria, and formulas over them, however many sheets away); a walk follows only what the judged fields read, loads at most 64 further sheets and counts what lies beyond them as unreadable. Record replies and views of stored rows (a record write's and a form edit's reply, record lists, form context, trash, record and base history and its search, point-in-time, a view footer's counts, filter and search, the people search, manual rows, row handoffs, batch push and webhook deliveries), link displays and record summaries leave such values out; a webhook delivery carries no session org, so it leaves them out for every org. Deleting or un-creating a field whose values come from a mirror answers 403 FORBIDDEN while a field of another sheet reads it, a sheet in the trash included; the owning org removes those readers first (a sheet in the trash is restored first). An undelete counts a field of another sheet that is gone with what it read when it was deleted; on any sheet, an undelete that reads such a field is refused when the other sheet's config history does not hold that field's delete, when the gone fields read each other, or when more than 64 gone fields would have to be resolved, counted over all fields of the sheet the undelete is on. Through the field and config routes, creates, type or property edits, deletes, un-creates and undeletes of link, lookup, rollup and formula fields run one after another across all sheets (one transaction lock), so one can wait behind a long delete, and many waiting ones hold database connections. A saved AI shortcut with a source field that now reads a mirror of any org, directly or through other fields, answers 400 VALIDATION_ERROR for every org. The recovery archive worker carries no session org, so it counts such values as unreadable for every org, and a restore job accepted on a sheet that holds them is abandoned. These core effects (AOI-8, 9, 12, 13, 14, 15, 16 and 17) apply whenever the switch is on, even before the seal: set early, central reject and revoke on attendance cancel rounds answer 409 with no working door, because the plugin is not active. Rollback note: the card update that retires a DingTalk stream card's buttons on this refusal is one way; switching the flag off does not restore them. danger=high: once sealed, it replaces today's selector-or-'default' org resolution with the verified session org and refuses requests without one.",
     source: 'plugins/plugin-attendance/lib/attendance-session-org.cjs#readAttendanceSessionOrgEnforceFlagV1; packages/core-backend/src/attendance/notification-membership.ts#readAttendanceSessionOrgEnforceFlagV1',
   },
   {
@@ -1335,6 +1385,106 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
       "R-69 unattended NON-DRY pipeline runs (ADR Q12b; owner layer O ②/③). REGISTERED, NOT READ in 1b-ii: the pipeline job kind is refused at save in this slice and the port only ever calls the dry-run path (dryRun: true, no C6 write-lifecycle marker), so no code consults this switch (automation-run-integration-job.ts). Default OFF; exact literal 'true' only. A later, owner-approved slice adds the read points (save validation of dryRun:false and the trigger-time check). danger=high: once read, ON lets an automation rule run a pipeline that writes its target (multitable rows, or an allow-listed HTTP target) unattended.",
     source: 'packages/core-backend/src/multitable/automation-run-integration-job.ts#INTEGRATION_AUTOMATION_RUN_FLAGS_NOT_READ_IN_1B_II',
   },
+  // iPaaS S1-b (ADR adr-ipaas-steps-s1-s4-20261116 §7.8): switch 1 of the connection-call line.
+  {
+    key: 'INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      "iPaaS S1-b — an automation step may read an external system through an APPROVED configured read. Default OFF; exact literal 'true' only (no trim, no case folding; '1', 'TRUE', ' true' stay OFF). READ by plugin-integration-core before every outbound call of the ConnectionCallPort (lib/connection-call-service.cjs) and by the adapter listing, which reports automationCallable=false while it is OFF; and by core whenever a rule carrying a call_connection action is saved, left enabled or retried, on every run of the step, and at every check of a manual steps preview (routes/automation.ts steps-preview, which returns the rows to the rule's owner) (packages/core-backend/src/multitable/automation-call-connection.ts, action CHECK zzzz20261223120000). Off: callRead answers action_disabled before any lookup, and such a save is refused 403 CALL_CONNECTION_DISABLED. On: reads only (kind data-source:sql-readonly, modes single_record and list_page, at most 99 rows per call), never a write. A run while OFF is skipped(action_disabled), which stops the rule. It implies no other switch. danger=high: ON lets a saved rule read a bound external system.",
+    source: 'plugins/plugin-integration-core/lib/connection-call-admission.cjs#isCallConnectionEnabled',
+  },
+  {
+    key: 'INTEGRATION_AUTOMATION_CALL_CONNECTION_SCHEDULE_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      "iPaaS — a rule carrying a call_connection action may be left enabled, retried and run by its schedule (packages/core-backend/src/multitable/automation-call-connection.ts). Default OFF; exact literal 'true' only (no trim, no case folding; '1', 'TRUE', ' true' stay OFF). READ whenever a rule is saved or switched on (OFF: 403 CALL_CONNECTION_SCHEDULE_DISABLED for a rule left enabled; saving it switched off is allowed), at a retry (409), and before every read that is not a manual preview (OFF: skipped(schedule_disabled), nothing is sent, the rule stops). A manual steps preview does not read it. Without INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED it opens nothing. danger=high: ON lets a rule read a bound external system unattended, as often as every 15 minutes.",
+    source: 'packages/core-backend/src/multitable/automation-call-connection.ts#isCallConnectionScheduleEnabled',
+  },
+  {
+    key: 'INTEGRATION_AUTOMATION_ROW_WRITEBACK_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      "iPaaS R-115 ② — a person may confirm that the one row a steps preview read is written to the picked row (packages/core-backend/src/integration/automation-row-writeback.ts). Default OFF; exact literal 'true' only (no trim, no case folding; '1', 'TRUE', ' true' stay OFF). READ at rule save (OFF: 403 ROW_WRITEBACK_DISABLED for a rule carrying rowInput.writeBack), at every preview (OFF: no write is offered) and at the confirmation (OFF: 404, nothing is read or written). The write is the person's own edit, with their field and record rights; no schedule or automation run reaches it. Without INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED and AUTOMATION_STEP_OUTPUTS_ENABLED it opens nothing. danger=high: ON lets data read from an external system be written to business rows.",
+    source: 'packages/core-backend/src/multitable/automation-call-connection.ts#isRowWriteBackEnabled',
+  },
+  {
+    key: 'INTEGRATION_AUTOMATION_STEP_ON_ERROR_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'medium',
+    purpose:
+      "iPaaS step 7 (a) — a read or convert step that says onError 'continue' lets the reads and conversions after it run when it fails for a listed data or source reason (packages/core-backend/src/multitable/automation-step-outputs.ts#STEP_OUTPUT_REASON_CONTINUABLE). Default OFF; exact literal 'true' only (no trim, no case folding; '1', 'TRUE', ' true' stay OFF). READ at rule save (OFF: 403 STEP_ON_ERROR_DISABLED) and at every failed step (OFF: the rule stops, as without onError). After a failure no write, notification or send of the rule runs, whatever this switch says, and the run still counts as failed. Without INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED it opens nothing.",
+    source: 'packages/core-backend/src/multitable/automation-call-connection.ts#isStepOnErrorEnabled',
+  },
+  {
+    key: 'INTEGRATION_AUTOMATION_STEP_CONDITIONS_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'medium',
+    purpose:
+      "iPaaS step 7 (b) — a condition_branch condition may name an earlier read or convert step's row count or the column of its only row, so what an external system answers decides which branch's actions run (packages/core-backend/src/multitable/automation-step-condition-values.ts#matchBranch). Default OFF; exact literal 'true' only (no trim, no case folding; '1', 'TRUE', ' true' stay OFF). READ at rule save (OFF: 403 STEP_CONDITIONS_DISABLED) and when the branch is decided, live and in a preview (OFF: the step fails and none of its actions run). A value that is not there fails the step too, before any condition is judged. Without INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED and AUTOMATION_STEP_OUTPUTS_ENABLED it opens nothing.",
+    source: 'packages/core-backend/src/multitable/automation-step-condition-values.ts#isStepConditionsEnabled',
+  },
+  {
+    key: 'INTEGRATION_AUTOMATION_BRANCH_STEPS_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'medium',
+    purpose:
+      "iPaaS E3 — the selected condition branch, including the default branch, can read and convert rows. Outputs stay in that branch. Previews run only reads and conversions. Default OFF, exact literal 'true' only. OFF refuses save and enable with 403 BRANCH_STEPS_DISABLED and fails a stored branch step with action_disabled before any request. The call_connection and step output checks still apply.",
+    source: 'packages/core-backend/src/multitable/automation-call-connection.ts#isBranchStepsEnabled',
+  },
+  {
+    key: 'INTEGRATION_CONNECTION_SHARING_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      "iPaaS C2 — tenant sharing of approved SQL automation reads. Default OFF, exact literal 'true' only. When OFF the plugin refuses new grants with 403 and ignores existing grants. The owner or an integration admin can still revoke them. When ON only the connection owner can grant access. Core opts in for call_connection, pins the grant ID at save and rechecks the grant and owner membership on each run. The automation call switch remains independent.",
+    source: 'plugins/plugin-integration-core/lib/connection-share-store.cjs#isConnectionSharingEnabled',
+  },
+  {
+    key: 'INTEGRATION_AUTOMATION_CALL_CONNECTION_WRITE_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      "iPaaS — an automation step WRITING to an external system (ADR adr-ipaas-steps-s1-s4-20261116 §4.3; owner layer O ②/③). REGISTERED, NOT READ: operation.kind write_target_config is refused at save (400) WHATEVER this switch says, and the port has no write method. Default OFF; exact literal 'true' only. A later, owner-approved slice adds the read points. danger=high: once read, ON lets an automation rule write an external system unattended.",
+    source: 'packages/core-backend/src/multitable/automation-call-connection.ts#CALL_CONNECTION_FLAGS_NOT_READ',
+  },
+  {
+    key: 'AUTOMATION_STEP_OUTPUTS_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'medium',
+    purpose:
+      "iPaaS S3-a1 — a step of a rule may publish named output columns and a later step may use them as {{steps.<name>.output…}} (packages/core-backend/src/multitable/automation-call-connection.ts). Default OFF; exact literal 'true' only (no trim, no case folding; '1', 'TRUE', ' true' stay OFF). READ at save: OFF refuses a rule with a stepKey or a steps.* value (403 STEP_OUTPUTS_DISABLED); ON also refuses a steps.* value in an action that cannot use one. READ on every run of a step that uses either: OFF is skipped(action_disabled); and at every check of a manual steps preview: OFF answers 404. It implies no other switch. danger=medium: ON lets one step's result choose what a later read asks for.",
+    source: 'packages/core-backend/src/multitable/automation-call-connection.ts#isAutomationStepOutputsEnabled',
+  },
   {
     key: 'ENABLE_SCHEDULER_LEADER_LOCK',
     type: 'boolean',
@@ -1430,6 +1580,28 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     purpose:
       "Default OFF; only the byte-exact literal 'true' enables continuous authorization of established realtime connections (the default collaboration channel and the /yjs namespace). No trim or case folding. On: every protected receive and delivery is re-checked against the committed session, watermark and membership facts of the session the connection is bound to; a connection whose session is no longer current is closed and a new handshake with the same credential is refused; each serving process holds one dedicated database session for invalidation notices, outside its pool; while that session or the authoritative read is unavailable the instance serves no protected realtime traffic. Off, with no committed login scope and no enablement record in the database: ordinary collaboration behaves as before with no extra statement and no listening session. Off while the database carries a committed login scope: protected realtime handshakes are refused. The switch is not an authorization input and never restores a revoked session. Every process that serves realtime traffic must carry the same value. Setting a deployed value is a separate owner decision.",
     source: 'packages/core-backend/src/realtime-authz/revalidation-flag.ts#isRealtimeRevalidationEnabled',
+  },
+  {
+    key: 'MULTI_ORG_DIRECTORY_SOURCES_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      "MO-A1b (multi-organization ADR v5 C.0). Default OFF; only the byte-exact literal 'true' turns it on (no trim, no case folding). On: platform administrators may unbind, rebind and discard directory sources and switch the persisted `directory_sources` rule between shadow and enforcing (POST /api/admin/directory/sources/:sourceId/unbind, /rebind, DELETE /sources/:sourceId, POST /sources/enforcement). Off: those four routes answer 409 MULTI_ORG_DISABLED before any read. The variable never relaxes the database: a database already switched to enforcing stays enforcing when it is turned off, and returning to shadow needs the variable on (and is refused once multi-organization data is latched). Turning it on, and each switch to enforcing, are separate owner decisions.",
+    source: 'packages/core-backend/src/directory/org-directory-sources.ts#isDirectorySourceCommandsEnabled',
+  },
+  {
+    key: 'MULTI_ORG_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      "MO-A2b (multi-organization ADR v5 A.2, C.0). Default OFF; only the byte-exact literal 'true' turns it on (no trim, no case folding). Strict multi-organization mode needs it AND the build seal MULTI_ORG_ISOLATION_BUILD_COMPLETE, which stays false until MO-S3, so on builds before MO-S3 it never makes a process strict. On: the platform administrator may close the organization registry (POST /api/admin/orgs/registry/close, one way); off, that command answers 409 MULTI_ORG_DISABLED before any read. It never relaxes the database and never reopens a fenced process: once the persisted multi_org_data latch is down, a process that is not strict serves only health, session and platform-organization endpoints and starts no consumer, whatever this variable says. Every process must carry the same value. Turning it on, and closing the registry, are separate owner decisions.",
+    source: 'packages/core-backend/src/org/multi-org-mode.ts#isMultiOrgEnabled',
   },
 ])
 

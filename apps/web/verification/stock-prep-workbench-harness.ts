@@ -22,8 +22,10 @@
 // registered it would mask exactly that class of defect. The stylesheet is not imported either: the
 // rail's 「默认收起」 assertion turns on the absence of a global `[hidden]` reset, and a lane that
 // pulled in another stylesheet could only weaken that.
-import { createApp, defineComponent, h } from 'vue'
-import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
+import { createApp, defineAsyncComponent, defineComponent, h, type Component } from 'vue'
+import { createMemoryHistory, createRouter, createWebHashHistory, RouterView, useRoute } from 'vue-router'
+import { buildMultitableRoute } from '../src/router/multitableRoute'
+import { AppRouteNames } from '../src/router/types'
 import '../src/styles/tokens.css'
 
 /** The four principals §7 of the design distinguishes, spelled as the server spells them. */
@@ -32,11 +34,13 @@ const ACTORS = {
   reader: { roles: [] as string[], permissions: ['stock-prep:read'] },
   // 一线:read ∧ operate(合取,不是蕴含 —— workbenchAccess.ts 的原话)。
   operator: { roles: [] as string[], permissions: ['stock-prep:read', 'stock-prep:operate'] },
+  // 拥有字段回填权限的岗位，无 PLM 拉取及批次档案权限。
+  filler: { roles: [] as string[], permissions: ['stock-prep:read', 'stock-prep:operate', 'multitable:read', 'multitable:write'] },
   // 工作台管理员:stock-prep:admin,能开安装页,但 /admin/roles 会 403(F10)。
   stockadmin: { roles: [] as string[], permissions: ['stock-prep:admin'] },
   // 平台管理员:role:admin。
   platform: { roles: ['admin'], permissions: [] as string[] },
-  // 拉取人员(R-33):pull ∧ operate ∧ read —— 备料分批拉取第一期 step 4 PR-7 的「拉取待确认」只对这一档及以上开放。
+  // 拉取人员(R-33):pull ∧ operate ∧ read —— 备料分批拉取第一期 step 4 PR-7 的「物料变更确认」只对这一档及以上开放。
   puller: { roles: [] as string[], permissions: ['stock-prep:read', 'stock-prep:operate', 'stock-prep:pull'] },
 } as const
 
@@ -54,8 +58,57 @@ function resolveActor(raw: string | null): ActorKey {
   return raw && Object.prototype.hasOwnProperty.call(ACTORS, raw) ? raw as ActorKey : 'operator'
 }
 
+// The Back scenarios mount the real embed host with this probe in place of the
+// grid. Other scenarios mount the probe directly through the production route.
+const stockPrepHarnessMultitableProbe = defineComponent({
+  props: {
+    sheetId: { type: String, default: '' },
+    viewId: { type: String, default: '' },
+    recordId: { type: String, default: '' },
+  },
+  setup(props) {
+    const route = useRoute()
+    return () => h('div', {
+      'data-testid': 'stock-prep-harness-multitable-destination',
+      'data-full-path': route.fullPath,
+      'data-sheet-id': props.sheetId,
+      'data-view-id': props.viewId,
+      'data-record-id': props.recordId,
+    }, '待填写')
+  },
+})
+
+const harnessParams = new URLSearchParams(window.location.search)
+// The toolbar's 「表设置」, mounted as MultitableWorkbench.vue mounts it: one per sheet.
+const sheetSettingsToolbar = defineAsyncComponent(async () => {
+  const { default: SheetSettings } = await import('../src/multitable/components/MetaMaterialChangeRules.vue')
+  return defineComponent({
+    props: { sheetId: { type: String, default: '' } },
+    setup: props => () => h(SheetSettings, { key: props.sheetId, sheetId: props.sheetId, isZh: true }),
+  })
+})
+
+// The document's scoped import map supplies this component only to the real embed host.
+// Resolve production modules after priming the synthetic identity, as for the workspace below.
+export default harnessParams.get('harnessSheetSettings') === 'true' ? sheetSettingsToolbar : harnessParams.get('harnessExecutionGrid') === 'true'
+  ? defineAsyncComponent(async () => {
+    const grids = import.meta.glob<{ default: Component }>([
+      '../src/multitable/components/MetaGridTable.vue',
+      '../src/multitable/components/StockPrepLightFill.vue',
+    ])
+    const [{ createExecutionCheckGrid }, { default: Grid }, { default: LightFill }, { multitableClient }] = await Promise.all([
+      import('./stock-prep-fixtures'),
+      grids['../src/multitable/components/MetaGridTable.vue'](),
+      grids['../src/multitable/components/StockPrepLightFill.vue'](),
+      import('../src/multitable/api/client'),
+    ])
+    return createExecutionCheckGrid(Grid, LightFill, multitableClient)
+  })
+  : stockPrepHarnessMultitableProbe
+
 async function main(): Promise<void> {
   const params = new URLSearchParams(window.location.search)
+  const browserHistory = params.get('harnessBrowserHistory') === 'true'
   const actorKey = resolveActor(params.get('actor'))
   const actor = ACTORS[actorKey]
   const scenario = params.get('scenario') ?? 'ready'
@@ -92,9 +145,21 @@ async function main(): Promise<void> {
     '../src/components/integration/stockPreparation/StockPreparationWorkspace.vue'
   )
 
+  let multitableDestination: Component = stockPrepHarnessMultitableProbe
+  if (browserHistory) {
+    // Exercise the real host's route and history handling with the child selected above.
+    const hosts = import.meta.glob<{ default: Component }>('../src/multitable/views/MultitableEmbedHost.vue')
+    const loadHost = hosts['../src/multitable/views/MultitableEmbedHost.vue']
+    if (!loadHost) throw new Error('Missing Multitable embed host')
+    multitableDestination = (await loadHost()).default
+  }
   const router = createRouter({
-    history: createMemoryHistory(),
-    routes: [{ path: '/stock-prep', name: 'stock-prep', component: StockPreparationWorkspace }],
+    // Only the Back acceptance case needs the browser history stack. Keep the harness document at its test URL.
+    history: browserHistory ? createWebHashHistory() : createMemoryHistory(),
+    routes: [
+      { path: '/stock-prep', name: AppRouteNames.INTEGRATION_STOCK_PREPARATION, component: StockPreparationWorkspace },
+      buildMultitableRoute(multitableDestination),
+    ],
   })
 
   // The query is carried over VERBATIM: `?tab=` and `?projectNo=` are the shell's own deep links and
@@ -103,7 +168,7 @@ async function main(): Promise<void> {
   await router.push({ path: '/stock-prep', query: Object.fromEntries(params.entries()) })
   await router.isReady()
 
-  const app = createApp(defineComponent({ render: () => h(RouterView) }))
+  const app = createApp(RouterView)
   app.use(router)
   app.mount('#app')
 

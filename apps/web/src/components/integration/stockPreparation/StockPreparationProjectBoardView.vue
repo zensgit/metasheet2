@@ -1,42 +1,9 @@
 <template>
   <div class="sp-board" data-testid="stock-prep-project-board" data-control="stock-prep-operator-project-board">
-    <p class="sp-board__lede" data-testid="stock-prep-project-board-lede">
-      {{ bi(
-        '一个项目,一页做完:先把 BOM 从 PLM 拉过来,再到多维表里填采购和仓库的进度,填完通知下一步,需要给别人时导出成 Excel。',
-        'One project, one page: pull the BOM in from PLM, fill in purchasing and warehouse progress in the multitable, tell the next person when you are done, and export to Excel when someone needs a copy.',
-      ) }}
-    </p>
-
     <p v-if="showHome && projectDeleteSucceeded" class="sp-board__delete-success" role="status" data-testid="stock-prep-project-delete-success">
       {{ bi('项目及全部备料数据已删除。', 'The project and all its stock-preparation data were deleted.') }}
     </p>
 
-    <!-- P0-2 (§2.3 寄生): `?projectNo=` empty renders the task-oriented home page, right here inside
-         the SAME `project-board` tab — zero tab-structure change, zero landing-page change. Once a
-         project is opened (below, or from a home card) this gives way to the existing workspace,
-         which renders exactly as it did before this pass. -->
-    <StockPreparationOperatorHome
-      v-if="showHome"
-      :scope="scope"
-      :directory="directory"
-      :directory-loaded="directoryLoaded"
-      :memory="recentProjects"
-      :can-pull="canRunPull"
-      :project-targets="projectTargetList"
-      :can-refresh-overview="canRefreshOverview"
-      :can-ensure-overview="canEnsureOverview"
-      :target-api="projectTargetApi"
-      @open-project="onHomeOpenProject"
-      @open-project-in-queue="onHomeOpenProjectInQueue"
-      @focus-quick-open="focusProjectNoInput"
-      @open-multitable="onHomeOpenMultitable"
-      @overview-refreshed="loadProjectTargetList"
-      @overview-ensured="loadProjectTargetList"
-    />
-
-    <!-- 线框 C ①: the way BACK. Without it `?projectNo=` is a one-way door — once an operator opens
-         any project the home page is unreachable for the rest of the browser session, which would
-         rebuild on the new landing page exactly the dead end this redesign exists to remove. -->
     <div v-if="!showHome" class="sp-board__back">
       <button
         type="button"
@@ -44,16 +11,110 @@
         data-testid="stock-prep-project-board-back-home"
         @click="goHome"
       >
-        {{ bi('‹ 返回今天要处理', '‹ Back to what needs you today') }}
+        {{ bi('‹ 返回项目列表', '‹ Back to projects') }}
       </button>
-      <StockPreparationProjectDelete
-        :key="openedProjectNo"
-        :project-no="openedProjectNo"
-        :scope="scope"
-        :disabled="busy || refreshing"
-        @receipt-closed="returnFromDeleteReceipt"
-      />
+      <button
+        ref="switchProjectEl"
+        type="button"
+        class="sp-board__quiet"
+        data-testid="stock-prep-project-board-switch"
+        aria-controls="stock-prep-quick-open"
+        :aria-expanded="quickOpen"
+        @click="quickOpen ? closeQuickOpen() : focusProjectNoInput()"
+      >{{ bi('切换项目', 'Switch project') }}</button>
     </div>
+
+    <div v-if="!showHome" v-show="quickOpen" id="stock-prep-quick-open" class="sp-board__search" @keydown.esc="closeQuickOpen">
+      <label class="sp-board__field">
+        <span>{{ bi('项目号', 'Project number') }}</span>
+        <input
+          ref="projectNoInputEl"
+          v-model="projectNoInput"
+          type="text"
+          list="stock-prep-board-directory-options"
+          data-testid="stock-prep-project-board-input"
+          :placeholder="bi('输入或选择项目号', 'Enter or select a project number')"
+          @keydown.enter="onProjectNumberEnter"
+        >
+        <!-- D1=A: the union, not the directory alone. The home page's quick-open hint (#6088) says the
+             list holds 「这台电脑最近开过的项目、平台登记的项目,以及备料表里已经有数据的项目」 — so it
+             has to. A directory row is labelled by its own name; a row only this computer's memory
+             knows is labelled with the home page's words for that half of the list, verbatim. The
+             memory is written only when this page opens a project, so "opened" is literally true. -->
+        <datalist id="stock-prep-board-directory-options" data-testid="stock-prep-project-board-datalist">
+          <option
+            v-for="project in directoryProjects"
+            :key="project.projectId ?? project.projectNo ?? ''"
+            :value="project.projectNo ?? ''"
+          >{{ project.projectName ?? '' }}</option>
+          <option
+            v-for="entry in memoryOnlyProjectNos"
+            :key="`memory:${entry}`"
+            :value="entry"
+          >{{ bi('这台电脑最近开过的项目', 'A project this computer recently opened') }}</option>
+        </datalist>
+      </label>
+      <button
+        type="button"
+        class="sp-board__open"
+        data-testid="stock-prep-project-board-open"
+        :disabled="busy || refreshing || projectNoInput.trim().length === 0"
+        @click="openProject"
+      >
+        {{ busy ? bi('正在打开…', 'Opening…') : bi('打开这个项目', 'Open this project') }}
+      </button>
+      <button type="button" class="sp-board__quiet" @click="closeQuickOpen">{{ bi('取消', 'Cancel') }}</button>
+    </div>
+
+    <h2 v-if="!showHome" ref="projectTitleEl" tabindex="-1" class="sp-board__title" :data-testid="board ? 'stock-prep-project-board-title' : undefined">
+      <span class="sp-board__identity">
+        <span>{{ board?.projectName || openedProjectNo }}</span>
+        <span v-if="board?.projectName" class="sp-board__no">{{ board.projectNo }}</span>
+      </span>
+      <!-- P0-6: the workspace title's own posture badge — same word as the home card / the sync
+           panel's own status line, one shared `stockPrepPosture` call. -->
+      <span
+        v-if="board" class="sp-board__posture"
+        :class="`sp-board__posture--${syncPanelEl?.pullPhase === 'waiting' ? 'warning' : posture.tone}`"
+        data-testid="stock-prep-project-board-posture"
+      >{{ syncPanelEl?.pullPhase === 'waiting' ? bi('等待确认', 'Awaiting confirmation')
+        : syncPanelEl?.pullPhase === 'checking' ? bi('正在查询 PLM', 'Checking PLM') : bi(posture.zh, posture.en) }}</span>
+    </h2>
+
+    <!-- P0-2 (§2.3 寄生): `?projectNo=` empty renders the task-oriented home page, right here inside
+         the SAME `project-board` tab — zero tab-structure change, zero landing-page change. Once a
+         project is opened (below, or from a home card) this gives way to the existing workspace,
+         which renders exactly as it did before this pass. -->
+    <StockPreparationOperatorHome
+      v-if="showHome"
+      ref="homePanelEl"
+      :key="homeGeneration"
+      :scope="scope"
+      :directory="directory"
+      :directory-loaded="directoryLoaded"
+      :memory="recentProjects"
+      :can-pull="canRunPull"
+      :pulling-project-no="pullingProjectNo"
+      :pull-phase="syncPanelEl?.pullPhase"
+      :pull-error="pullError"
+      :pull-notice="pullNotice"
+      :can-open-refresh-queue="canOpenRefreshQueue"
+      :project-targets="projectTargetList"
+      :can-refresh-overview="canRefreshOverview"
+      :can-ensure-overview="canEnsureOverview"
+      :target-api="projectTargetApi"
+      :list-query="listQuery"
+      @list-query-change="(query: StockPrepListQuery) => emit('list-query-change', query)"
+      @navigate-stage="(viewKey: string, no: string) => emit('navigate-stage', viewKey, no)"
+      @open-project="onHomeOpenProject"
+      @open-project-settings="onHomeOpenProjectSettings"
+      @open-project-in-queue="onHomeOpenProjectInQueue"
+      @open-project-in-refresh="onHomeOpenProjectInRefresh"
+      @pull-project="onHomePullProject"
+      @open-multitable="onHomeOpenMultitable"
+      @overview-refreshed="loadProjectTargetList"
+      @overview-ensured="loadProjectTargetList"
+    />
 
     <!-- The clamped enum code stays on screen — it is what a person quotes when they ask for help —
          subordinate to a sentence that says what actually happened.
@@ -100,7 +161,13 @@
       data-testid="stock-prep-project-board-next-step"
       :data-next-step="nextStep.key"
     >
-      <p class="sp-board__next-step-text">{{ bi(nextStep.zh, nextStep.en) }}</p>
+      <div>
+        <strong class="sp-board__next-step-label">{{ bi('下一步', 'Next step') }}</strong>
+        <p class="sp-board__next-step-text">{{ bi(nextStep.zh, nextStep.en) }}</p>
+        <p v-if="primaryOpensFillTarget" class="sp-board__fill-hint">
+          {{ bi('填写前请核对表里的项目号。', 'Check the project number in the table before filling it in.') }}
+        </p>
+      </div>
       <button
         v-if="nextStep.action"
         type="button"
@@ -113,51 +180,47 @@
       </button>
     </section>
 
-    <!-- ── 1. 搜项目 ────────────────────────────────────────────────────────────────────────────
-         The SAME native datalist #5445 built for the confirmation queue: option VALUE is the number
-         and option LABEL is the name, so the browser's own type-ahead filters on either. An operator
-         who only remembers 「示例乙型」 finds 200000006 without being told it, and the trained
-         operator who types the number keeps the path they already use. -->
-    <div class="sp-board__search" :class="{ 'sp-board__search--home': showHome }">
-      <label class="sp-board__field">
-        <span>{{ bi('项目号(可按号码或名称搜)', 'Project no. (search by number or name)') }}</span>
-        <input
-          ref="projectNoInputEl"
-          v-model="projectNoInput"
-          type="text"
-          list="stock-prep-board-directory-options"
-          data-testid="stock-prep-project-board-input"
-          :placeholder="bi('项目号或名称', 'Project number or name')"
-          @keyup.enter="openProject"
+    <section v-if="board" class="sp-board__actions" data-testid="stock-prep-project-board-actions">
+      <!-- 从PLM拉取 lives ABOVE, outside `v-if="board"` — see the section that renders it. It is
+           ONE instance either way: mounting a second copy here would give the operator two panels
+           that disagree about which run is in flight. -->
+      <div class="sp-board__buttons">
+        <!-- 通知下一步 — the #5442 contract. ABSENT, not disabled, when the deployment has no
+             handoff chain: a disabled button still tells the operator the capability exists here. -->
+        <button
+          v-if="handoff"
+          type="button"
+          class="sp-board__button"
+          data-testid="stock-prep-project-board-notify-next"
+          :disabled="busy || !notifyPressable"
+          :title="notifyTitle"
+          @click="notifyNext"
         >
-        <!-- D1=A: the union, not the directory alone. The home page's quick-open hint (#6088) says the
-             list holds 「这台电脑最近开过的项目、平台登记的项目,以及备料表里已经有数据的项目」 — so it
-             has to. A directory row is labelled by its own name; a row only this computer's memory
-             knows is labelled with the home page's words for that half of the list, verbatim. The
-             memory is written only when this page opens a project, so "opened" is literally true. -->
-        <datalist id="stock-prep-board-directory-options" data-testid="stock-prep-project-board-datalist">
-          <option
-            v-for="project in directoryProjects"
-            :key="project.projectId ?? project.projectNo ?? ''"
-            :value="project.projectNo ?? ''"
-          >{{ project.projectName ?? '' }}</option>
-          <option
-            v-for="entry in memoryOnlyProjectNos"
-            :key="`memory:${entry}`"
-            :value="entry"
-          >{{ bi('这台电脑最近开过的项目', 'A project this computer recently opened') }}</option>
-        </datalist>
-      </label>
-      <button
-        type="button"
-        class="sp-board__open"
-        data-testid="stock-prep-project-board-open"
-        :disabled="busy || refreshing || projectNoInput.trim().length === 0"
-        @click="openProject"
-      >
-        {{ busy ? bi('正在打开…', 'Opening…') : bi('打开这个项目', 'Open this project') }}
-      </button>
-    </div>
+          {{ notifyLabel }}
+        </button>
+
+        <!-- 导出Excel — the #5437 client, reused. Same route, same gate, same download trigger. -->
+        <button
+          type="button"
+          class="sp-board__button"
+          data-testid="stock-prep-project-board-export"
+          :disabled="busy || !board.projectNo"
+          @click="exportMaterials"
+        >
+          {{ bi('导出物料清单(Excel)', 'Export materials (Excel)') }}
+        </button>
+      </div>
+
+      <p v-if="handoffNotice" class="sp-board__notice" data-testid="stock-prep-project-board-handoff-notice" role="status">
+        {{ handoffNotice }}
+      </p>
+      <p v-if="exportEmptyNotice" class="sp-board__notice" data-testid="stock-prep-project-board-export-empty">
+        {{ bi(
+          '这个项目号下没有有效的物料行,已下载一份仅含表头的空白模板。',
+          'This project number has no active material rows — an empty, headers-only template was downloaded.',
+        ) }}
+      </p>
+    </section>
 
     <!-- ── 2'. 从PLM拉取, OUTSIDE the board ────────────────────────────────────────────────────────
          THE BUG THIS FIXES. The pull panel used to live inside `v-if="board"`, and the board 404s
@@ -177,17 +240,18 @@
          it. A caller without the pull right is told to contact a pull operator — never pointed at a
          button they do not have. -->
     <section
-      v-if="openedProjectNo && projectTarget"
+      v-if="openedProjectNo && (projectTarget || targetRecheck !== 'idle')"
       class="sp-board__target"
-      data-testid="stock-prep-project-target-status"
-      :data-target-status="projectTarget.status"
+      :data-testid="projectTarget ? 'stock-prep-project-target-status' : undefined"
+      :data-target-status="projectTarget?.status"
     >
-      <p class="sp-board__target-line">
+      <p v-if="projectTarget" class="sp-board__target-line">
         {{ bi(targetStatusText.zh, targetStatusText.en) }}
         <span v-if="targetRowsText" class="sp-board__target-rows" data-testid="stock-prep-project-target-rows">{{ targetRowsText }}</span>
       </p>
       <p v-if="targetNextText" class="sp-board__hint" data-testid="stock-prep-project-target-next">
         {{ bi(targetNextText.zh, targetNextText.en) }}
+        <template v-if="canRestoreTarget">{{ bi('恢复按钮在本页下方的「高级」里。', 'The restore button is under “Advanced” further down this page.') }}</template>
       </p>
       <button
         v-if="projectTargetFillTarget"
@@ -196,170 +260,350 @@
         data-testid="stock-prep-project-target-open"
         @click="openProjectTargetSheet"
       >
-        {{ projectTarget.status === 'archived'
+        {{ projectTarget?.status === 'archived'
           ? bi(targetPlain('open_archived_action').zh, targetPlain('open_archived_action').en)
           : bi(targetPlain('open_action').zh, targetPlain('open_action').en) }}
       </button>
-      <!-- S4 (ADR §6, register R-38) — 归档代替删除 (Q2). The projectTarget.archive / .restore controls
-           of the workbench manifest (PULL tier): rendered only when the caller holds that capability
-           AND the server says the action fits this sheet's state (`may.archive` / `may.restore`). A
-           caller without the pull right gets no button — the line above already says to contact a
-           pull operator. Pressing asks for the project number to be TYPED before anything is sent. -->
       <button
-        v-if="canArchiveTarget"
+        v-if="registeredTodoTarget && targetRecheck !== 'checking' && targetRecheck !== 'confirm'"
         type="button"
         class="sp-board__link"
-        data-testid="stock-prep-project-target-archive"
-        :disabled="lifecycleBusy"
-        @click="openLifecyclePrompt('archive')"
-      >{{ bi(targetPlain('archive_action').zh, targetPlain('archive_action').en) }}</button>
-      <button
-        v-if="canRestoreTarget"
-        type="button"
-        class="sp-board__link"
-        data-testid="stock-prep-project-target-restore"
-        :disabled="lifecycleBusy"
-        @click="openLifecyclePrompt('restore')"
-      >{{ bi(targetPlain('restore_action').zh, targetPlain('restore_action').en) }}</button>
-      <div
-        v-if="lifecyclePrompt"
-        class="sp-board__lifecycle"
-        role="group"
-        data-testid="stock-prep-project-target-lifecycle-prompt"
-        :data-action="lifecyclePrompt"
+        data-testid="stock-prep-project-target-open-todo"
+        :disabled="todoNavigation === 'checking'"
+        @click="openRegisteredTodo"
       >
+        {{ todoNavigation === 'checking'
+          ? bi('正在核对待填写视图…', 'Checking pending entries…')
+          : bi('打开待填写', 'Open pending entries') }}
+      </button>
+      <p
+        v-if="registeredTodoTarget && todoNavigation === 'unavailable'"
+        class="sp-board__hint" role="status" data-testid="stock-prep-project-target-todo-status"
+      >
+        {{ bi('暂时无法打开待填写视图，请核对表格访问权限。', 'Cannot open pending entries right now. Check your access to the table.') }}
+      </p>
+      <button
+        v-if="todoNavigation === 'unavailable' || targetRecheck === 'unavailable' || targetRecheck === 'checking'"
+        type="button" class="sp-board__link" data-testid="stock-prep-project-target-recheck"
+        :disabled="targetRecheckBusy || targetRecheck === 'confirm'" @click="requestTargetRecheck"
+      >{{ bi('重新核对登记表', 'Recheck the registered table') }}</button>
+      <div v-if="targetRecheck === 'confirm'" data-testid="stock-prep-project-target-recheck-confirmation">
         <p class="sp-board__hint">
-          {{ lifecyclePrompt === 'archive'
-            ? bi(targetPlain('confirm_archive').zh, targetPlain('confirm_archive').en)
-            : bi(targetPlain('confirm_restore').zh, targetPlain('confirm_restore').en) }}
+          {{ bi('项目资料有未保存的修改。重新核对登记表会丢弃这些修改。', 'Unsaved changes to project details will be discarded if you recheck the registered table.') }}
         </p>
-        <p v-if="lifecyclePrompt === 'archive'" class="sp-board__hint" data-testid="stock-prep-project-target-lifecycle-remove-vs-archive">
-          {{ bi(targetPlain('remove_vs_archive').zh, targetPlain('remove_vs_archive').en) }}
-        </p>
-        <label class="sp-board__lifecycle-field">
-          <span>
-            {{ bi(targetPlain('confirm_type_project_no').zh, targetPlain('confirm_type_project_no').en) }}
-            <strong data-testid="stock-prep-project-target-lifecycle-project-no">{{ openedProjectNo }}</strong>
-          </span>
-          <input
-            v-model="lifecycleTyped"
-            type="text"
-            class="sp-board__lifecycle-input"
-            data-testid="stock-prep-project-target-lifecycle-input"
-            :disabled="lifecycleBusy"
-            :aria-label="bi(targetPlain('confirm_type_project_no').zh, targetPlain('confirm_type_project_no').en)"
-          />
-        </label>
         <button
-          type="button"
-          class="sp-board__link"
-          data-testid="stock-prep-project-target-lifecycle-confirm"
-          :disabled="lifecycleBusy || !lifecycleTypedMatches"
-          @click="confirmLifecycle"
+          type="button" class="sp-board__link" data-testid="stock-prep-project-target-recheck-confirm"
+          :disabled="targetRecheckBusy" @click="recheckProjectTarget"
+        >{{ bi('丢弃修改并重新核对', 'Discard changes and recheck') }}</button>
+        <button
+          type="button" class="sp-board__link" data-testid="stock-prep-project-target-recheck-cancel"
+          @click="targetRecheck = 'idle'"
+        >{{ bi('取消', 'Cancel') }}</button>
+      </div>
+      <p
+        v-if="targetRecheckText" class="sp-board__hint" role="status" data-testid="stock-prep-project-target-recheck-status"
+        :data-recheck-state="targetRecheck"
+      >{{ targetRecheckText }}</p>
+    </section>
+
+    <section v-if="openedProjectNo || pullingProjectNo" v-show="!quietReadOnlyBoard" class="sp-board__pull" data-testid="stock-prep-project-board-pull">
+      <!-- H14: this page's step 1 is 从PLM拉取数据, and its empty state already sends people to a
+           button by that name. `run-variant` makes the button actually carry it. See the panel. -->
+      <StockPreparationProjectSyncPanel
+        ref="syncPanelEl"
+        :scope="scope"
+        :project-no="openedProjectNo || pullingProjectNo"
+        :home-pull="showHome"
+        :pending-shared-recreation="pendingSharedRecreations.get(openedProjectNo || pullingProjectNo)"
+        @shared-recreation-retry="rememberSharedRecreation"
+        run-variant="pull"
+        :run-emphasis="nextStep ? 'secondary' : 'primary'"
+        :api="syncApi"
+        :large-bom-api="largeBomApi"
+        :large-bom-poll-wait="largeBomPollWait"
+        :fill-target="composedFillTarget"
+        :target-api="projectTargetApi"
+        no-link-hint-context="board"
+        :refresh-status="refreshStanza ? refreshStanza.status : null"
+        :refresh-settled="refreshStanza ? refreshStanza.settled : false"
+        :can-open-refresh-queue="canOpenRefreshQueue"
+        :can-open-project-batches="canOpenProjectBatches"
+        :project-target="projectTarget"
+        @navigate-stage="(key: string) => emit('navigate-stage', key)"
+        @open-multitable="openFillTarget"
+        @open-project-batches="openProjectBatches"
+        @synced="onSyncReportChanged"
+        @received-archive-available="receivedArchiveRevision++"
+        @busy-changed="onSyncBusyChanged"
+        @project-target-changed="onProjectTargetChanged"
+      />
+    </section>
+
+    <template v-if="board">
+      <StockPreparationBoardAssistant
+        v-if="board.assistantEnabled && board.projectNo === openedProjectNo"
+        :key="openedProjectNo"
+        :project-no="openedProjectNo"
+        :scope="scope"
+        :target="targetRecheck === 'idle' && !blockLegacyFillTarget ? board.fillTarget : projectTargetFillTarget"
+        :can-read-plan="canOpenRefreshQueue"
+        @open-multitable="onHomeOpenMultitable"
+      />
+      <!-- ── 2. 状态条 ──────────────────────────────────────────────────────────────────────────
+           Everything an operator needs to know before deciding what to press, in one line each. No
+           row values: a name, a number, counts, a step key and two timestamps. -->
+      <section class="sp-board__status" data-testid="stock-prep-project-board-status">
+        <!-- 备料分批拉取第一期 step 4 PR-7 (design §13): THE REFRESH BANNER, for everyone who can open this board —
+             counts and words only, never a hold payload. ABSENT (no element at all) for a project the batch refresh
+             does not govern, for a complete-and-checked one, and for an older backend that sends no stanza, so every
+             such page is the DOM it was. The link to 「物料变更确认」 renders only for the PULL tier (R-11). -->
+        <p
+          v-if="refreshBanner"
+          class="sp-board__refresh-banner"
+          data-testid="stock-prep-project-board-refresh-banner"
+          :data-refresh-status="refreshBanner.key"
+          role="status"
         >
-          {{ lifecyclePrompt === 'archive'
-            ? bi(targetPlain('confirm_archive_action').zh, targetPlain('confirm_archive_action').en)
-            : bi(targetPlain('confirm_restore_action').zh, targetPlain('confirm_restore_action').en) }}
-        </button>
-        <button
-          type="button"
-          class="sp-board__link"
-          data-testid="stock-prep-project-target-lifecycle-cancel"
-          :disabled="lifecycleBusy"
-          @click="closeLifecyclePrompt"
-        >{{ bi(targetPlain('confirm_lifecycle_cancel').zh, targetPlain('confirm_lifecycle_cancel').en) }}</button>
-      </div>
-      <p
-        v-if="lifecycleNotice"
-        class="sp-board__hint"
-        role="status"
-        data-testid="stock-prep-project-target-lifecycle-result"
-        :data-result="lifecycleNotice.kind"
+          {{ bi(refreshBanner.zh, refreshBanner.en) }}
+          <span class="sp-board__hint">{{ bi(refreshBanner.zhNext, refreshBanner.enNext) }}</span>
+          <button
+            v-if="refreshBanner.link"
+            type="button"
+            class="sp-board__link"
+            data-testid="stock-prep-project-board-refresh-open-queue"
+            @click="openRefreshQueue"
+          >{{ bi('去「物料变更确认」', 'Open Material Changes') }}</button>
+        </p>
+        <StockPreparationProjectBatches
+          v-if="canOpenProjectBatches"
+          ref="projectBatchesEl"
+          :key="JSON.stringify([homeGeneration, targetRecheckRevision, openedProjectNo, projectBatchesSheetId, scope.tenantId, scope.workspaceId])"
+          :project-no="openedProjectNo" :scope="scope" :is-current="projectBatchesCurrent"
+          :processing-history-revision="processingHistoryRevision"
+          :received-archive-revision="receivedArchiveRevision"
+        />
+        <dl class="sp-board__facts">
+          <div class="sp-board__fact" data-testid="stock-prep-project-board-rows">
+            <dt :title="bi(rowsTooltip.zh, rowsTooltip.en)">{{ bi('表里有多少行', 'Rows in the table') }}</dt>
+            <dd>{{ rowsText }}</dd>
+          </div>
+          <div class="sp-board__fact" data-testid="stock-prep-project-board-pull-state">
+            <dt>{{ bi('拉取状态', 'Pull status') }}</dt>
+            <dd>{{ pullStateText }}</dd>
+          </div>
+          <div class="sp-board__fact" data-testid="stock-prep-project-board-turn">
+            <dt>{{ bi('轮到谁', 'Whose turn') }}</dt>
+            <dd>{{ turnText }}</dd>
+          </div>
+          <div class="sp-board__fact" data-testid="stock-prep-project-board-last-changed-from-plm">
+            <dt
+              :title="bi(
+              '该项目最近一次同步中有行发生变更(新增/更新/失效)的时间;同步无变更时不更新,不代表最近一次同步的时间。',
+              'The last time a sync for this project actually changed a row (added/updated/inactivated). It does not update on a sync with no changes, so it is NOT the last sync time.',
+            )">{{ bi('最近变更(来自 PLM)', 'Last change (from PLM)') }}</dt>
+            <dd>{{ lastChangedFromPlmText }}</dd>
+          </div>
+          <div class="sp-board__fact" data-testid="stock-prep-project-board-last-export">
+            <dt>{{ bi('最近导出', 'Last export') }}</dt>
+            <dd>{{ lastExportText }}</dd>
+          </div>
+        </dl>
+        <!-- 批次标识 BI-3 (design §11, §5.5; R-65): the latest pull batch, or why batches are paused — a status line, no
+             control (P-7) — and ONCE under it what 首次批次 / 本次拉取 mean on THIS sheet, following its CAPTURED rule.
+             ABSENT (no element) while the switch is off: the server sends no `pullBatch` key, so the page is the DOM it
+             was (C6). The label is the ledger's own, rendered verbatim. -->
+        <p
+          v-if="pullBatchBoard && pullBatchLine"
+          class="sp-board__pull-batch"
+          data-testid="stock-prep-project-board-pull-batch"
+          :data-pull-batch-state="pullBatchBoard.state"
+          role="status"
+        >
+          {{ bi(pullBatchLine.zh, pullBatchLine.en) }}
+          <span v-if="pullBatchLine.zhNext" class="sp-board__hint">{{ bi(pullBatchLine.zhNext, pullBatchLine.enNext ?? '') }}</span>
+        </p>
+        <p
+          v-if="pullBatchBoard && pullBatchMeaning.length > 0"
+          class="sp-board__hint"
+          data-testid="stock-prep-project-board-pull-batch-meaning"
+          :data-pull-batch-rule="pullBatchBoard.rule ?? 'none'"
+        >
+          <span v-for="(sentence, idx) in pullBatchMeaning" :key="idx" class="sp-board__pull-batch-sentence">{{ bi(sentence.zh, sentence.en) }}</span>
+        </p>
+        <!-- THE ADMINISTRATOR'S ARCHIVE, said to be exactly that. These numbers come from the MVP
+             snapshot tables, which mvp-persist writes and mvp-persist is platform-admin — so on an
+             operator's own run they are legitimately absent, and a bare 「0 次」 above the fold read
+             as 「还没拉过」 when the rows were sitting in the sheet the whole time. Subordinate,
+             labelled, and never the answer to 「拉过了吗?」. -->
+        <p class="sp-board__archive" data-testid="stock-prep-project-board-archive">
+          {{ bi(archiveText.zh, archiveText.en) }}
+        </p>
+        <!-- P1-2: the SENTENCE no longer says 「在『数据冲突确认』里」. It was true when the only way to
+             act was a tab switch; now 面板 2 below composes that queue on THIS page, so naming
+             another tab would send the operator away from the control that is already in front of
+             them. The link stays — it goes to the CROSS-PROJECT queue, which this page does not
+             replace — but it is a text link, not the primary action; the 「下一步」 bar above owns
+             that (G1) and now opens 面板 2 in place. -->
+        <p v-if="ledgerPending > 0" class="sp-board__pending" data-testid="stock-prep-project-board-pending">
+          {{ bi(
+            `这个项目有 ${ledgerPending} 件事等您拿主意 —— 在下面的「等您拿主意」里就能处理。`,
+            `${ledgerPending} thing(s) on this project are waiting for your decision — you can handle them in 「等您拿主意」 below.`,
+          ) }}
+          <button
+            type="button"
+            class="sp-board__link"
+            data-testid="stock-prep-project-board-goto-queue"
+            @click="emit('navigate-stage', 'confirmation-queue')"
+          >{{ bi('去「数据冲突确认」', 'Open Data Conflicts') }}</button>
+        </p>
+      </section>
+
+      <!-- ── 2c. 面板 2:等您拿主意 (P1-2, 设计稿 §6.2 P1-2 / 线框 C·D) ───────────────────────────
+           Composes #5445's confirmation queue IN PLACE, via its own `embedded` prop — same service
+           calls, same capability gates, same rows; this section only decides WHERE it renders. The
+           progress bar reads the SAME response the composed view already fetched (`byStatus`) via its
+           `queue-changed` emit — no second fetch, no new interface.
+
+           COLLAPSED BY DEFAULT. 线框 C's own marginal note tags the expand toggle itself as the P1
+           feature; nothing under it calls the server until the operator presses 展开 — which also
+           means every existing fixture that never clicks it (nearly all of them: the default
+           `pendingDecisionCount` is 0) gains no request it did not already make.
+
+           ENTRY CONDITION §2.4 P-2c: `pendingDecisionCount > 0`. The `|| confirmPanelExpanded` half is
+           not a loosening of it — it is what stops the panel from vanishing UNDER the operator at the
+           exact moment they confirm the last row in it, which is the one moment this panel exists
+           for. Once they collapse it (or open another project, which resets the flag) the entry
+           condition is the only thing left holding it open. -->
+      <section
+        v-if="ledgerPending > 0 || confirmPanelExpanded"
+        ref="confirmPanelEl"
+        class="sp-board__confirm-panel"
+        data-testid="stock-prep-project-board-confirm-panel"
       >
-        {{ bi(lifecycleNoticeText.zh, lifecycleNoticeText.en) }}
-        <span v-if="lifecycleNoticeText.zhNext">{{ bi(lifecycleNoticeText.zhNext, lifecycleNoticeText.enNext ?? '') }}</span>
-        <code v-if="lifecycleNotice.kind === 'refused' && lifecycleNotice.code" class="sp-board__token">{{ lifecycleNotice.code }}</code>
-      </p>
-      <!-- 备料分批拉取第一期 step 3 PR B (register R-53 / R-54) — THE PILOT MARKER. The projectTarget.pilotRead
-           control (ADMIN): read LAZILY, only once this line knows the sheet exists (active or archived — never on
-           absent) and only for a holder of the capability; it says whether the pilot is on and, while it is off,
-           WHICH readiness checks still fail (closed ids, never values). 「启用分批拉取试点」 is the
-           projectTarget.pilotEnable control (ADMIN): rendered only for its holder AND when the server says the
-           sheet is ready and not yet enabled (`may.enable`). Enabling is SET-ONCE (no disable anywhere — R-53 ②),
-           so the project number must be typed before anything is sent. -->
-      <p
-        v-if="projectPilot"
-        class="sp-board__hint"
-        data-testid="stock-prep-project-pilot-status"
-        :data-pilot-enabled="projectPilot.pilot && projectPilot.pilot.enabled ? 'true' : 'false'"
-        :data-pilot-ready="projectPilot.readiness ? (projectPilot.readiness.ready ? 'true' : 'false') : 'none'"
-      >
-        {{ bi(pilotStatusText.zh, pilotStatusText.en) }}
-        <template v-if="pilotFailingIds.length > 0">
-          <span>{{ bi(targetPlain('pilot_not_ready').zh, targetPlain('pilot_not_ready').en) }}</span>
-          <code v-for="id in pilotFailingIds" :key="id" class="sp-board__token" data-testid="stock-prep-project-pilot-failing">{{ id }}</code>
-        </template>
-      </p>
-      <button
-        v-if="canEnablePilot"
-        type="button"
-        class="sp-board__link"
-        data-testid="stock-prep-project-pilot-enable"
-        :disabled="pilotBusy"
-        @click="openPilotPrompt"
-      >{{ bi(targetPlain('pilot_enable_action').zh, targetPlain('pilot_enable_action').en) }}</button>
-      <div
-        v-if="pilotPrompt"
-        class="sp-board__lifecycle"
-        role="group"
-        data-testid="stock-prep-project-pilot-prompt"
-      >
-        <p class="sp-board__hint">{{ bi(targetPlain('pilot_confirm_enable').zh, targetPlain('pilot_confirm_enable').en) }}</p>
-        <label class="sp-board__lifecycle-field">
-          <span>
-            {{ bi(targetPlain('confirm_type_project_no').zh, targetPlain('confirm_type_project_no').en) }}
-            <strong data-testid="stock-prep-project-pilot-project-no">{{ openedProjectNo }}</strong>
-          </span>
-          <input
-            v-model="pilotTyped"
-            type="text"
-            class="sp-board__lifecycle-input"
-            data-testid="stock-prep-project-pilot-input"
-            :disabled="pilotBusy"
-            :aria-label="bi(targetPlain('confirm_type_project_no').zh, targetPlain('confirm_type_project_no').en)"
+        <div class="sp-board__confirm-panel-header">
+          <h3 class="sp-board__confirm-panel-title">
+            {{ bi('等您拿主意', 'Waiting on your decision') }}
+            <span v-if="ledgerPending > 0">({{ ledgerPending }})</span>
+          </h3>
+          <button
+            type="button"
+            class="sp-board__link"
+            data-testid="stock-prep-project-board-confirm-toggle"
+            @click="confirmPanelExpanded = !confirmPanelExpanded"
+          >
+            {{ confirmPanelExpanded ? bi('收起 ▴', 'Collapse ▴') : bi('展开逐条处理 ▾', 'Expand to review one by one ▾') }}
+          </button>
+        </div>
+        <!-- I-3 (线框 C 面板 2): the STANDING sentence, in BOTH states. Collapsed, it is the only
+             thing on screen that says what this box is and that confirming is not the last step;
+             expanded, it is the reminder the closed-loop button at the bottom acts on. -->
+        <p class="sp-board__confirm-panel-note" data-testid="stock-prep-project-board-confirm-note">
+          {{ bi(confirmPanelNote.zh, confirmPanelNote.en) }}
+        </p>
+        <template v-if="confirmPanelExpanded">
+          <!-- 进度条 — 已确认 / 待确认, straight off the composed queue's OWN `byStatus`. `null` (no
+               bar) until it has answered once, or when confirmed+pending is 0 (nothing to show a
+               ratio of — the empty-state text inside the composed queue already says so in words).
+
+               INSIDE THE EXPANDED REGION (线框 D ① draws it there). Outside it, a collapsed panel kept
+               showing the last ratio it saw — including, after a project switch, the PREVIOUS
+               project's, since the numbers come from a composed child that is no longer mounted.
+
+               NOT GREEN UNTIL IT IS ACTUALLY DONE. §4.4 reserves 🟢 for 可以导出/已就绪; a half-filled
+               green bar next to 「等您拿主意 (2)」 is a mixed signal, so the fill is `primary` until
+               the ratio reaches 100%. -->
+          <div
+            v-if="confirmProgress"
+            class="sp-board__confirm-progress"
+            data-testid="stock-prep-project-board-confirm-progress"
+          >
+            <span
+              :title="bi(
+              '「共」= 已确认 + 待确认,不含已作废(被新一次扫描取代)的行,所以它可能小于下面表格的行数。',
+              'The total counts confirmed + pending only. Superseded rows (replaced by a later scan) are excluded, so it can be smaller than the row count in the table below.',
+            )">{{ bi(
+              `进度:已处理 ${confirmProgress.confirmed} / 共 ${confirmProgress.total}`,
+              `Progress: ${confirmProgress.confirmed} of ${confirmProgress.total} handled`,
+            ) }}</span>
+            <div class="sp-board__confirm-progress-track">
+              <div
+                class="sp-board__confirm-progress-fill"
+                :class="{ 'sp-board__confirm-progress-fill--done': confirmProgress.percent >= 100 }"
+                :style="{ width: `${confirmProgress.percent}%` }"
+              />
+            </div>
+          </div>
+          <!-- `@navigate-stage` is the composed queue's ONE surviving navigation in embedded mode:
+               the `ledger_missing` empty state's 去装:开始使用 (its 「回到上面再同步一次」 sibling
+               routes through `embedded-resync` instead). Forwarded verbatim, exactly the way the sync
+               panel above forwards its own, so the button lands on 开始使用 rather than emitting into
+               nothing. One argument, like this view's own emit — the second one the queue can pass is
+               a project number, and the only branch that carries it is the non-embedded one. -->
+          <StockPreparationConfirmationQueueView
+            ref="confirmQueueEl"
+            :scope="scope"
+            :project-no="openedProjectNo"
+            embedded
+            @queue-changed="onEmbeddedQueueChanged"
+            @embedded-resync="onEmbeddedResync"
+            @navigate-stage="(key: string) => emit('navigate-stage', key)"
           />
-        </label>
-        <button
-          type="button"
-          class="sp-board__link"
-          data-testid="stock-prep-project-pilot-confirm"
-          :disabled="pilotBusy || !pilotTypedMatches"
-          @click="confirmPilotEnable"
-        >{{ bi(targetPlain('pilot_confirm_enable_action').zh, targetPlain('pilot_confirm_enable_action').en) }}</button>
-        <button
-          type="button"
-          class="sp-board__link"
-          data-testid="stock-prep-project-pilot-cancel"
-          :disabled="pilotBusy"
-          @click="closePilotPrompt"
-        >{{ bi(targetPlain('pilot_confirm_enable_cancel').zh, targetPlain('pilot_confirm_enable_cancel').en) }}</button>
-      </div>
-      <p
-        v-if="pilotNotice"
-        class="sp-board__hint"
-        role="status"
-        data-testid="stock-prep-project-pilot-result"
-        :data-result="pilotNotice.kind"
-      >
-        {{ bi(pilotNoticeText.zh, pilotNoticeText.en) }}
-        <span v-if="pilotNoticeText.zhNext">{{ bi(pilotNoticeText.zhNext, pilotNoticeText.enNext ?? '') }}</span>
-        <code v-if="pilotNotice.kind === 'refused' && pilotNotice.code" class="sp-board__token">{{ pilotNotice.code }}</code>
-        <template v-if="pilotNotice.kind === 'refused' && pilotNotice.failing.length > 0">
-          <code v-for="id in pilotNotice.failing" :key="id" class="sp-board__token" data-testid="stock-prep-project-pilot-refused-failing">{{ id }}</code>
         </template>
-      </p>
+      </section>
+
+      <!-- ── 4. 填写区 ──────────────────────────────────────────────────────────────────────────
+           Filling happens in the multitable grid, not here — this page has no editable cell by
+           design. What it offers is the shortest path to the right sheet. -->
+      <section
+        v-if="(!blockLegacyFillTarget || projectTargetFillTarget) && !primaryOpensFillTarget"
+        class="sp-board__fill" data-testid="stock-prep-project-board-fill"
+      >
+        <template v-if="board.fillTarget || (targetRecheck !== 'idle' && projectTargetFillTarget)">
+          <button
+            type="button"
+            class="sp-board__fill-cta"
+            data-testid="stock-prep-project-board-open-multitable"
+            @click="openFillTarget"
+          >
+            {{ bi('到多维表填写这个项目', 'Open the multitable to fill this project in') }}
+          </button>
+          <p class="sp-board__fill-hint">
+            {{ bi(
+              '这是这套部署的备料表,请按项目号确认是您要处理的项目。',
+              'This is this deployment’s stock-preparation table — confirm the project number before you work on it.',
+            ) }}
+          </p>
+        </template>
+        <template v-else>
+          <!-- NO HANDLE IS NOT NO DESTINATION. The board only issues a `fillTarget` when the server
+               has proved the bound sheet exists AND is this tenant's own; without one there is still
+               the plain multitable workbench, which is exactly where the legacy tab's own button
+               goes. So the control stays, says plainly that it cannot land on the right sheet, and
+               opens the workbench — never nothing, which is what a no-op button teaches an operator
+               to expect from every other button too. -->
+          <button
+            type="button"
+            class="sp-board__fill-cta sp-board__fill-cta--fallback"
+            data-testid="stock-prep-project-board-open-multitable-fallback"
+            @click="openFillTarget"
+          >
+            {{ bi('打开多维表首页', 'Open the multitable home') }}
+          </button>
+          <p class="sp-board__fill-hint" data-testid="stock-prep-project-board-no-fill-target">
+            {{ bi(
+              '填写用的备料主表还没建好,所以没法直接跳到那张表 —— 这个按钮只会打开多维表首页。请管理员在「数据来源与体检」里把表建出来。',
+              'The stock-preparation table you would fill in has not been created yet, so there is no direct jump to it — this button opens the multitable home instead. Ask an administrator to create it on the Sources & Health Check tab.',
+            ) }}
+          </p>
+        </template>
+      </section>
+    </template>
+    <!-- 表设置 — what is set once per project sheet, below the daily work. Outside `v-if="board"`: the rules editor
+         must survive a board that is being read again. -->
+    <section v-if="settingsVisible" class="sp-board__settings" data-testid="stock-prep-project-settings">
+      <h3 ref="settingsTitleEl" tabindex="-1" class="sp-board__settings-title" data-testid="stock-prep-project-settings-title">{{ bi('表设置', 'Sheet settings') }}</h3>
       <!-- S3 (ADR §5 O2(a), register R-37) — 负责人 / 备注 / 计划完成. The projectFields.read control of the
-           workbench manifest (OPERATE): read LAZILY, only once this line knows the sheet exists (active or
+           workbench manifest (OPERATE): read LAZILY, only once this page knows the sheet exists (active or
            archived — never on absent), and only for a holder of the capability. 「保存」 is the
            projectFields.update control: rendered only for its holder AND when the server says the sheet
            takes the write (`may.update`, i.e. active). Saving sends ONLY the fields the operator changed.
@@ -438,378 +682,251 @@
           <code v-if="fieldsNotice.kind === 'refused' && fieldsNotice.code" class="sp-board__token">{{ fieldsNotice.code }}</code>
         </p>
       </div>
-    </section>
-
-    <section v-if="openedProjectNo" class="sp-board__pull" data-testid="stock-prep-project-board-pull">
-      <!-- H14: this page's step 1 is 从PLM拉取数据, and its empty state already sends people to a
-           button by that name. `run-variant` makes the button actually carry it. See the panel. -->
-      <StockPreparationProjectSyncPanel
-        ref="syncPanelEl"
+      <StockPreparationProjectRules
+        v-if="rulesVisible"
+        ref="projectRulesEl"
+        :key="rulesSheetId"
         :scope="scope"
         :project-no="openedProjectNo"
-        run-variant="pull"
-        :run-emphasis="nextStep ? 'secondary' : 'primary'"
-        :api="syncApi"
-        :large-bom-api="largeBomApi"
-        :large-bom-poll-wait="largeBomPollWait"
-        :fill-target="composedFillTarget"
-        :target-api="projectTargetApi"
-        no-link-hint-context="board"
-        :refresh-status="refreshStanza ? refreshStanza.status : null"
-        :refresh-settled="refreshStanza ? refreshStanza.settled : false"
-        :can-open-refresh-queue="canOpenRefreshQueue"
-        @navigate-stage="(key: string) => emit('navigate-stage', key)"
-        @open-multitable="openFillTarget"
-        @synced="onSyncReportChanged"
-        @busy-changed="onSyncBusyChanged"
-        @project-target-changed="onProjectTargetChanged"
+        :sheet-id="rulesSheetId"
+        :refresh="refreshStanza"
+        :registration-unread="projectTarget === null"
+        @open-queue="openRefreshQueue"
+        @recheck="requestTargetRecheck"
+      />
+      <StockPreparationYidaProjectSettings
+        v-if="yidaSectionVisible"
+        ref="projectYidaEl"
+        :key="JSON.stringify([homeGeneration, openedProjectNo, rulesSheetId, scope.tenantId, scope.workspaceId])"
+        :project-no="openedProjectNo"
+        :sheet-id="rulesSheetId"
+        :sheet-status="projectTarget?.status ?? null"
+        :api="projectYidaApi"
+        :is-current="projectYidaCurrent"
+        :allowed="yidaEntriesVisible"
+        :opening-sheet="openingYida"
+        :sheet-blocked="busy || !board"
+        :sheet-error="yidaEntryError"
+        @open-sheet="openYidaSettings"
+        @open-setup="openYidaSetup"
+        @recheck="requestTargetRecheck"
       />
     </section>
 
-    <template v-if="board">
-      <StockPreparationBoardAssistant
-        v-if="board.assistantEnabled && board.projectNo === openedProjectNo"
+    <!-- 高级 — rare or irreversible. Collapsed, but a prompt or an answer in it opens it (`advancedPending`). -->
+    <details
+      v-if="advancedVisible" class="sp-board__advanced" data-testid="stock-prep-project-advanced"
+      :open="advancedOpen" @toggle="onAdvancedToggle"
+    >
+      <summary>{{ bi('高级', 'Advanced') }}</summary>
+      <!-- S4 (ADR §6, register R-38) — 归档代替删除 (Q2). The projectTarget.archive / .restore controls
+           of the workbench manifest (PULL tier): rendered only when the caller holds that capability
+           AND the server says the action fits this sheet's state (`may.archive` / `may.restore`). A
+           caller without the pull right gets no button — the sheet line above already says to contact a
+           pull operator. Pressing asks for the project number to be TYPED before anything is sent. -->
+      <button
+        v-if="canArchiveTarget"
+        type="button"
+        class="sp-board__link"
+        data-testid="stock-prep-project-target-archive"
+        :disabled="lifecycleBusy"
+        @click="openLifecyclePrompt('archive')"
+      >{{ bi(targetPlain('archive_action').zh, targetPlain('archive_action').en) }}</button>
+      <button
+        v-if="canRestoreTarget"
+        type="button"
+        class="sp-board__link"
+        data-testid="stock-prep-project-target-restore"
+        :disabled="lifecycleBusy"
+        @click="openLifecyclePrompt('restore')"
+      >{{ bi(targetPlain('restore_action').zh, targetPlain('restore_action').en) }}</button>
+      <div
+        v-if="lifecyclePrompt"
+        class="sp-board__lifecycle"
+        role="group"
+        data-testid="stock-prep-project-target-lifecycle-prompt"
+        :data-action="lifecyclePrompt"
+      >
+        <p class="sp-board__hint">
+          {{ lifecyclePrompt === 'archive'
+            ? bi(targetPlain('confirm_archive').zh, targetPlain('confirm_archive').en)
+            : bi(targetPlain('confirm_restore').zh, targetPlain('confirm_restore').en) }}
+        </p>
+        <p v-if="lifecyclePrompt === 'archive'" class="sp-board__hint" data-testid="stock-prep-project-target-lifecycle-remove-vs-archive">
+          {{ bi(targetPlain('remove_vs_archive').zh, targetPlain('remove_vs_archive').en) }}
+        </p>
+        <label class="sp-board__lifecycle-field">
+          <span>
+            {{ bi(targetPlain('confirm_type_project_no').zh, targetPlain('confirm_type_project_no').en) }}
+            <strong data-testid="stock-prep-project-target-lifecycle-project-no">{{ openedProjectNo }}</strong>
+          </span>
+          <input
+            v-model="lifecycleTyped"
+            type="text"
+            class="sp-board__lifecycle-input"
+            data-testid="stock-prep-project-target-lifecycle-input"
+            :disabled="lifecycleBusy"
+            :aria-label="bi(targetPlain('confirm_type_project_no').zh, targetPlain('confirm_type_project_no').en)"
+          />
+        </label>
+        <button
+          type="button"
+          class="sp-board__link"
+          data-testid="stock-prep-project-target-lifecycle-confirm"
+          :disabled="lifecycleBusy || !lifecycleTypedMatches"
+          @click="confirmLifecycle"
+        >
+          {{ lifecyclePrompt === 'archive'
+            ? bi(targetPlain('confirm_archive_action').zh, targetPlain('confirm_archive_action').en)
+            : bi(targetPlain('confirm_restore_action').zh, targetPlain('confirm_restore_action').en) }}
+        </button>
+        <button
+          type="button"
+          class="sp-board__link"
+          data-testid="stock-prep-project-target-lifecycle-cancel"
+          :disabled="lifecycleBusy"
+          @click="closeLifecyclePrompt"
+        >{{ bi(targetPlain('confirm_lifecycle_cancel').zh, targetPlain('confirm_lifecycle_cancel').en) }}</button>
+      </div>
+      <p
+        v-if="lifecycleNotice"
+        class="sp-board__hint"
+        role="status"
+        data-testid="stock-prep-project-target-lifecycle-result"
+        :data-result="lifecycleNotice.kind"
+      >
+        {{ bi(lifecycleNoticeText.zh, lifecycleNoticeText.en) }}
+        <span v-if="lifecycleNoticeText.zhNext">{{ bi(lifecycleNoticeText.zhNext, lifecycleNoticeText.enNext ?? '') }}</span>
+        <code v-if="lifecycleNotice.kind === 'refused' && lifecycleNotice.code" class="sp-board__token">{{ lifecycleNotice.code }}</code>
+      </p>
+      <!-- 备料分批拉取第一期 step 3 PR B (register R-53 / R-54) — THE PILOT MARKER. The projectTarget.pilotRead
+           control (ADMIN): read LAZILY, only once this page knows the sheet exists (active or archived — never on
+           absent) and only for a holder of the capability; it says whether the pilot is on and, while it is off,
+           WHICH readiness checks still fail (closed ids, never values). 「启用分批拉取试点」 is the
+           projectTarget.pilotEnable control (ADMIN): rendered only for its holder AND when the server says the
+           sheet is ready and not yet enabled (`may.enable`). Enabling is SET-ONCE (no disable anywhere — R-53 ②),
+           so the project number must be typed before anything is sent. -->
+      <div
+        v-if="projectPilot"
+        class="sp-board__hint"
+        data-testid="stock-prep-project-pilot-status"
+        :data-pilot-enabled="projectPilot.pilot && projectPilot.pilot.enabled ? 'true' : 'false'"
+        :data-pilot-ready="projectPilot.readiness ? (projectPilot.readiness.ready ? 'true' : 'false') : 'none'"
+      >
+        {{ bi(pilotStatusText.zh, pilotStatusText.en) }}
+        <template v-if="pilotFailingIds.length > 0">
+          <span>{{ bi(targetPlain('pilot_not_ready').zh, targetPlain('pilot_not_ready').en) }}</span>
+          <ul class="sp-board__conditions">
+            <li v-for="id in pilotFailingIds" :key="id" data-testid="stock-prep-project-pilot-failing">{{ bi(stockPrepPilotConditionPlain(id).zh, stockPrepPilotConditionPlain(id).en) }}</li>
+          </ul>
+          <StockPrepTechnicalDetails testid="stock-prep-project-pilot-failing-tech">
+            <code v-for="id in pilotFailingIds" :key="id" class="sp-board__token">{{ id }}</code>
+          </StockPrepTechnicalDetails>
+        </template>
+      </div>
+      <button
+        v-if="canEnablePilot"
+        type="button"
+        class="sp-board__link"
+        data-testid="stock-prep-project-pilot-enable"
+        :disabled="pilotBusy"
+        @click="openPilotPrompt"
+      >{{ bi(targetPlain('pilot_enable_action').zh, targetPlain('pilot_enable_action').en) }}</button>
+      <div
+        v-if="pilotPrompt"
+        class="sp-board__lifecycle"
+        role="group"
+        data-testid="stock-prep-project-pilot-prompt"
+      >
+        <p class="sp-board__hint">{{ bi(targetPlain('pilot_confirm_enable').zh, targetPlain('pilot_confirm_enable').en) }}</p>
+        <label class="sp-board__lifecycle-field">
+          <span>
+            {{ bi(targetPlain('confirm_type_project_no').zh, targetPlain('confirm_type_project_no').en) }}
+            <strong data-testid="stock-prep-project-pilot-project-no">{{ openedProjectNo }}</strong>
+          </span>
+          <input
+            v-model="pilotTyped"
+            type="text"
+            class="sp-board__lifecycle-input"
+            data-testid="stock-prep-project-pilot-input"
+            :disabled="pilotBusy"
+            :aria-label="bi(targetPlain('confirm_type_project_no').zh, targetPlain('confirm_type_project_no').en)"
+          />
+        </label>
+        <button
+          type="button"
+          class="sp-board__link"
+          data-testid="stock-prep-project-pilot-confirm"
+          :disabled="pilotBusy || !pilotTypedMatches"
+          @click="confirmPilotEnable"
+        >{{ bi(targetPlain('pilot_confirm_enable_action').zh, targetPlain('pilot_confirm_enable_action').en) }}</button>
+        <button
+          type="button"
+          class="sp-board__link"
+          data-testid="stock-prep-project-pilot-cancel"
+          :disabled="pilotBusy"
+          @click="closePilotPrompt"
+        >{{ bi(targetPlain('pilot_confirm_enable_cancel').zh, targetPlain('pilot_confirm_enable_cancel').en) }}</button>
+      </div>
+      <div
+        v-if="pilotNotice"
+        class="sp-board__hint"
+        role="status"
+        data-testid="stock-prep-project-pilot-result"
+        :data-result="pilotNotice.kind"
+      >
+        {{ bi(pilotNoticeText.zh, pilotNoticeText.en) }}
+        <span v-if="pilotNoticeText.zhNext">{{ bi(pilotNoticeText.zhNext, pilotNoticeText.enNext ?? '') }}</span>
+        <code v-if="pilotNotice.kind === 'refused' && pilotNotice.code" class="sp-board__token">{{ pilotNotice.code }}</code>
+        <template v-if="pilotNotice.kind === 'refused' && pilotNotice.failing.length > 0">
+          <span>{{ bi(targetPlain('pilot_not_ready').zh, targetPlain('pilot_not_ready').en) }}</span>
+          <ul class="sp-board__conditions">
+            <li v-for="id in pilotNotice.failing" :key="id" data-testid="stock-prep-project-pilot-refused-failing">{{ bi(stockPrepPilotConditionPlain(id).zh, stockPrepPilotConditionPlain(id).en) }}</li>
+          </ul>
+          <StockPrepTechnicalDetails testid="stock-prep-project-pilot-refused-failing-tech">
+            <code v-for="id in pilotNotice.failing" :key="id" class="sp-board__token">{{ id }}</code>
+          </StockPrepTechnicalDetails>
+        </template>
+      </div>
+      <!-- Deployment-wide first-time setup and the older single-row push share this one panel. -->
+      <div v-if="yidaSectionVisible && yidaEntriesVisible" class="sp-board__integration-tools">
+        <span>{{ bi('接入工具', 'Setup tools') }}</span>
+        <button
+          ref="yidaSetupToggleEl" type="button" class="sp-board__button sp-board__button--quiet"
+          data-testid="stock-prep-project-board-yida-preview-toggle"
+          :aria-expanded="yidaPreviewOpen" @click="toggleYidaPreview"
+        >{{ bi('宜搭首次接入与维护', 'Yida first-time setup and maintenance') }}</button>
+        <StockPreparationYidaPreviewPanel v-if="yidaPreviewOpen && yidaEntriesVisible" />
+      </div>
+    </details>
+
+    <footer v-if="!showHome" class="sp-board__secondary">
+      <details class="sp-board__guide">
+        <summary>{{ bi('备料流程说明', 'Preparation guide') }}</summary>
+        <p class="sp-board__lede" data-testid="stock-prep-project-board-lede">
+          {{ bi(
+            '从 PLM 拉取物料清单。采购和仓库在多维表更新进度，完成后通知下一步。需要交付清单时可导出 Excel。',
+            'Pull the bill of materials from PLM. Purchasing and warehouse staff update progress in the multitable and notify the next person when finished. Export to Excel when a copy is needed.',
+          ) }}
+        </p>
+        <p v-if="quietReadOnlyBoard" class="sp-board__lede">
+          {{ bi('需要再次从 PLM 拉取时，请联系拉取人员或平台管理员。', 'For another PLM pull, contact a pull operator or platform administrator.') }}
+        </p>
+      </details>
+      <StockPreparationProjectDelete
         :key="openedProjectNo"
         :project-no="openedProjectNo"
         :scope="scope"
-        :target="board.fillTarget"
-        :can-read-plan="canOpenRefreshQueue"
-        @open-multitable="onHomeOpenMultitable"
+        :disabled="busy || refreshing"
+        @receipt-closed="returnFromDeleteReceipt"
       />
-      <!-- ── 2. 状态条 ──────────────────────────────────────────────────────────────────────────
-           Everything an operator needs to know before deciding what to press, in one line each. No
-           row values: a name, a number, counts, a step key and two timestamps. -->
-      <section class="sp-board__status" data-testid="stock-prep-project-board-status">
-        <h3 class="sp-board__title" data-testid="stock-prep-project-board-title">
-          <span class="sp-board__no">{{ board.projectNo }}</span>
-          <span v-if="board.projectName" class="sp-board__name">{{ board.projectName }}</span>
-          <!-- P0-6: the workspace title's own posture badge — same word as the home card / the sync
-               panel's own status line, one shared `stockPrepPosture` call. -->
-          <span
-            class="sp-board__posture"
-            :class="`sp-board__posture--${posture.tone}`"
-            data-testid="stock-prep-project-board-posture"
-          >{{ bi(posture.zh, posture.en) }}</span>
-        </h3>
-        <!-- 备料分批拉取第一期 step 4 PR-7 (design §13): THE REFRESH BANNER, for everyone who can open this board —
-             counts and words only, never a hold payload. ABSENT (no element at all) for a project the batch refresh
-             does not govern, for a complete-and-checked one, and for an older backend that sends no stanza, so every
-             such page is the DOM it was. The link to 「拉取待确认」 renders only for the PULL tier (R-11). -->
-        <p
-          v-if="refreshBanner"
-          class="sp-board__refresh-banner"
-          data-testid="stock-prep-project-board-refresh-banner"
-          :data-refresh-status="refreshBanner.key"
-          role="status"
-        >
-          {{ bi(refreshBanner.zh, refreshBanner.en) }}
-          <span class="sp-board__hint">{{ bi(refreshBanner.zhNext, refreshBanner.enNext) }}</span>
-          <button
-            v-if="refreshBanner.link"
-            type="button"
-            class="sp-board__link"
-            data-testid="stock-prep-project-board-refresh-open-queue"
-            @click="openRefreshQueue"
-          >{{ bi('去「拉取待确认」', 'Open “Pull holds”') }}</button>
-        </p>
-        <dl class="sp-board__facts">
-          <div class="sp-board__fact" data-testid="stock-prep-project-board-rows">
-            <dt :title="bi(rowsTooltip.zh, rowsTooltip.en)">{{ bi('表里有多少行', 'Rows in the table') }}</dt>
-            <dd>{{ rowsText }}</dd>
-          </div>
-          <div class="sp-board__fact" data-testid="stock-prep-project-board-pull-state">
-            <dt>{{ bi('拉取状态', 'Pull status') }}</dt>
-            <dd>{{ pullStateText }}</dd>
-          </div>
-          <div class="sp-board__fact" data-testid="stock-prep-project-board-turn">
-            <dt>{{ bi('轮到谁', 'Whose turn') }}</dt>
-            <dd>{{ turnText }}</dd>
-          </div>
-          <div class="sp-board__fact" data-testid="stock-prep-project-board-last-changed-from-plm">
-            <dt :title="bi(
-              '该项目最近一次同步中有行发生变更(新增/更新/失效)的时间;同步无变更时不更新,不代表最近一次同步的时间。',
-              'The last time a sync for this project actually changed a row (added/updated/inactivated). It does not update on a sync with no changes, so it is NOT the last sync time.',
-            )">{{ bi('最近变更(来自 PLM)', 'Last change (from PLM)') }}</dt>
-            <dd>{{ lastChangedFromPlmText }}</dd>
-          </div>
-          <div class="sp-board__fact" data-testid="stock-prep-project-board-last-export">
-            <dt>{{ bi('最近导出', 'Last export') }}</dt>
-            <dd>{{ lastExportText }}</dd>
-          </div>
-        </dl>
-        <!-- 批次标识 BI-3 (design §11, §5.5; R-65): the latest pull batch, or why batches are paused — a status line, no
-             control (P-7) — and ONCE under it what 首次批次 / 本次拉取 mean on THIS sheet, following its CAPTURED rule.
-             ABSENT (no element) while the switch is off: the server sends no `pullBatch` key, so the page is the DOM it
-             was (C6). The label is the ledger's own, rendered verbatim. -->
-        <p
-          v-if="pullBatchBoard && pullBatchLine"
-          class="sp-board__pull-batch"
-          data-testid="stock-prep-project-board-pull-batch"
-          :data-pull-batch-state="pullBatchBoard.state"
-          role="status"
-        >
-          {{ bi(pullBatchLine.zh, pullBatchLine.en) }}
-          <span v-if="pullBatchLine.zhNext" class="sp-board__hint">{{ bi(pullBatchLine.zhNext, pullBatchLine.enNext ?? '') }}</span>
-        </p>
-        <p
-          v-if="pullBatchBoard && pullBatchMeaning.length > 0"
-          class="sp-board__hint"
-          data-testid="stock-prep-project-board-pull-batch-meaning"
-          :data-pull-batch-rule="pullBatchBoard.rule ?? 'none'"
-        >
-          <span v-for="(sentence, idx) in pullBatchMeaning" :key="idx" class="sp-board__pull-batch-sentence">{{ bi(sentence.zh, sentence.en) }}</span>
-        </p>
-        <!-- THE ADMINISTRATOR'S ARCHIVE, said to be exactly that. These numbers come from the MVP
-             snapshot tables, which mvp-persist writes and mvp-persist is platform-admin — so on an
-             operator's own run they are legitimately absent, and a bare 「0 次」 above the fold read
-             as 「还没拉过」 when the rows were sitting in the sheet the whole time. Subordinate,
-             labelled, and never the answer to 「拉过了吗?」. -->
-        <p class="sp-board__archive" data-testid="stock-prep-project-board-archive">
-          {{ bi(archiveText.zh, archiveText.en) }}
-        </p>
-        <!-- P1-2: the SENTENCE no longer says 「在『确认队列』里」. It was true when the only way to
-             act was a tab switch; now 面板 2 below composes that queue on THIS page, so naming
-             another tab would send the operator away from the control that is already in front of
-             them. The link stays — it goes to the CROSS-PROJECT queue, which this page does not
-             replace — but it is a text link, not the primary action; the 「下一步」 bar above owns
-             that (G1) and now opens 面板 2 in place. -->
-        <p v-if="ledgerPending > 0" class="sp-board__pending" data-testid="stock-prep-project-board-pending">
-          {{ bi(
-            `这个项目有 ${ledgerPending} 件事等您拿主意 —— 在下面的「等您拿主意」里就能处理。`,
-            `${ledgerPending} thing(s) on this project are waiting for your decision — you can handle them in 「等您拿主意」 below.`,
-          ) }}
-          <button
-            type="button"
-            class="sp-board__link"
-            data-testid="stock-prep-project-board-goto-queue"
-            @click="emit('navigate-stage', 'confirmation-queue')"
-          >{{ bi('去确认队列', 'Open the confirmation queue') }}</button>
-        </p>
-      </section>
-
-      <!-- ── 2c. 面板 2:等您拿主意 (P1-2, 设计稿 §6.2 P1-2 / 线框 C·D) ───────────────────────────
-           Composes #5445's confirmation queue IN PLACE, via its own `embedded` prop — same service
-           calls, same capability gates, same rows; this section only decides WHERE it renders. The
-           progress bar reads the SAME response the composed view already fetched (`byStatus`) via its
-           `queue-changed` emit — no second fetch, no new interface.
-
-           COLLAPSED BY DEFAULT. 线框 C's own marginal note tags the expand toggle itself as the P1
-           feature; nothing under it calls the server until the operator presses 展开 — which also
-           means every existing fixture that never clicks it (nearly all of them: the default
-           `pendingDecisionCount` is 0) gains no request it did not already make.
-
-           ENTRY CONDITION §2.4 P-2c: `pendingDecisionCount > 0`. The `|| confirmPanelExpanded` half is
-           not a loosening of it — it is what stops the panel from vanishing UNDER the operator at the
-           exact moment they confirm the last row in it, which is the one moment this panel exists
-           for. Once they collapse it (or open another project, which resets the flag) the entry
-           condition is the only thing left holding it open. -->
-      <section
-        v-if="ledgerPending > 0 || confirmPanelExpanded"
-        ref="confirmPanelEl"
-        class="sp-board__confirm-panel"
-        data-testid="stock-prep-project-board-confirm-panel"
-      >
-        <div class="sp-board__confirm-panel-header">
-          <h3 class="sp-board__confirm-panel-title">
-            {{ bi('等您拿主意', 'Waiting on your decision') }}
-            <span v-if="ledgerPending > 0">({{ ledgerPending }})</span>
-          </h3>
-          <button
-            type="button"
-            class="sp-board__link"
-            data-testid="stock-prep-project-board-confirm-toggle"
-            @click="confirmPanelExpanded = !confirmPanelExpanded"
-          >
-            {{ confirmPanelExpanded ? bi('收起 ▴', 'Collapse ▴') : bi('展开逐条处理 ▾', 'Expand to review one by one ▾') }}
-          </button>
-        </div>
-        <!-- I-3 (线框 C 面板 2): the STANDING sentence, in BOTH states. Collapsed, it is the only
-             thing on screen that says what this box is and that confirming is not the last step;
-             expanded, it is the reminder the closed-loop button at the bottom acts on. -->
-        <p class="sp-board__confirm-panel-note" data-testid="stock-prep-project-board-confirm-note">
-          {{ bi(confirmPanelNote.zh, confirmPanelNote.en) }}
-        </p>
-        <template v-if="confirmPanelExpanded">
-          <!-- 进度条 — 已确认 / 待确认, straight off the composed queue's OWN `byStatus`. `null` (no
-               bar) until it has answered once, or when confirmed+pending is 0 (nothing to show a
-               ratio of — the empty-state text inside the composed queue already says so in words).
-
-               INSIDE THE EXPANDED REGION (线框 D ① draws it there). Outside it, a collapsed panel kept
-               showing the last ratio it saw — including, after a project switch, the PREVIOUS
-               project's, since the numbers come from a composed child that is no longer mounted.
-
-               NOT GREEN UNTIL IT IS ACTUALLY DONE. §4.4 reserves 🟢 for 可以导出/已就绪; a half-filled
-               green bar next to 「等您拿主意 (2)」 is a mixed signal, so the fill is `primary` until
-               the ratio reaches 100%. -->
-          <div
-            v-if="confirmProgress"
-            class="sp-board__confirm-progress"
-            data-testid="stock-prep-project-board-confirm-progress"
-          >
-            <span :title="bi(
-              '「共」= 已确认 + 待确认,不含已作废(被新一次扫描取代)的行,所以它可能小于下面表格的行数。',
-              'The total counts confirmed + pending only. Superseded rows (replaced by a later scan) are excluded, so it can be smaller than the row count in the table below.',
-            )">{{ bi(
-              `进度:已处理 ${confirmProgress.confirmed} / 共 ${confirmProgress.total}`,
-              `Progress: ${confirmProgress.confirmed} of ${confirmProgress.total} handled`,
-            ) }}</span>
-            <div class="sp-board__confirm-progress-track">
-              <div
-                class="sp-board__confirm-progress-fill"
-                :class="{ 'sp-board__confirm-progress-fill--done': confirmProgress.percent >= 100 }"
-                :style="{ width: `${confirmProgress.percent}%` }"
-              />
-            </div>
-          </div>
-          <!-- `@navigate-stage` is the composed queue's ONE surviving navigation in embedded mode:
-               the `ledger_missing` empty state's 去装:开始使用 (its 「回到上面再同步一次」 sibling
-               routes through `embedded-resync` instead). Forwarded verbatim, exactly the way the sync
-               panel above forwards its own, so the button lands on 开始使用 rather than emitting into
-               nothing. One argument, like this view's own emit — the second one the queue can pass is
-               a project number, and the only branch that carries it is the non-embedded one. -->
-          <StockPreparationConfirmationQueueView
-            ref="confirmQueueEl"
-            :scope="scope"
-            :project-no="openedProjectNo"
-            embedded
-            @queue-changed="onEmbeddedQueueChanged"
-            @embedded-resync="onEmbeddedResync"
-            @navigate-stage="(key: string) => emit('navigate-stage', key)"
-          />
-        </template>
-      </section>
-
-      <!-- ── 3. 四个动作 ────────────────────────────────────────────────────────────────────────
-           从PLM拉取 / 通知下一步 / 导出Excel / 推送宜搭. Every control that renders is one the
-           server answers for this caller (R-11); the ones that do not render say why in words.
-           The 宜搭 entries follow the browser's platform-admin view; the server still checks the
-           anchored owner, namespace admission and tenant membership on every action. -->
-      <section class="sp-board__actions" data-testid="stock-prep-project-board-actions">
-        <!-- 从PLM拉取 lives ABOVE, outside `v-if="board"` — see the section that renders it. It is
-             ONE instance either way: mounting a second copy here would give the operator two panels
-             that disagree about which run is in flight. -->
-        <div class="sp-board__buttons">
-          <!-- 通知下一步 — the #5442 contract. ABSENT, not disabled, when the deployment has no
-               handoff chain: a disabled button still tells the operator the capability exists here. -->
-          <button
-            v-if="handoff"
-            type="button"
-            class="sp-board__button"
-            data-testid="stock-prep-project-board-notify-next"
-            :disabled="busy || !notifyPressable"
-            :title="notifyTitle"
-            @click="notifyNext"
-          >
-            {{ notifyLabel }}
-          </button>
-
-          <!-- 导出Excel — the #5437 client, reused. Same route, same gate, same download trigger. -->
-          <button
-            type="button"
-            class="sp-board__button"
-            data-testid="stock-prep-project-board-export"
-            :disabled="busy || !board.projectNo"
-            @click="exportMaterials"
-          >
-            {{ bi('导出物料清单(Excel)', 'Export materials (Excel)') }}
-          </button>
-
-          <!-- 宜搭 — the two preparation entries render only for the literal platform admin the server's
-               live gate admits (`canOpenStockPrepYidaEntries`). Opening either screen approves and sends
-               nothing; the 单行 CREATE entry inside the preview appears only once the server reported its
-               send switch ON. Everyone else keeps main's PLACEHOLDER below, unchanged: it says「还没接入」
-               in a factory's words, and it is not a permission gate, so it is not an R-11 decoy. -->
-          <template v-if="yidaEntriesVisible">
-            <button
-              type="button"
-              class="sp-board__button"
-              data-testid="stock-prep-project-board-yida"
-              :title="bi('仅打开本地预演和准备界面；本入口不发送', 'Open local preview and preparation only; this entry does not send')"
-              @click="openYidaPreparation"
-            >
-              {{ bi('打开宜搭准备（不发送）', 'Open Yida preparation (no sending)') }}
-            </button>
-            <button
-              type="button"
-              class="sp-board__button"
-              data-testid="stock-prep-project-board-yida-preview-toggle"
-              @click="toggleYidaPreview"
-            >宜搭表单配置（不发送）</button>
-          </template>
-          <button
-            v-else
-            type="button"
-            class="sp-board__button sp-board__button--placeholder"
-            data-testid="stock-prep-project-board-yida"
-            disabled
-            :title="bi('宜搭推送暂未接入', 'Pushing to Yida is not connected yet')"
-          >
-            {{ bi('推送宜搭(暂未接入)', 'Push to Yida (not connected yet)') }}
-          </button>
-        </div>
-
-        <StockPreparationYidaPreviewPanel v-if="yidaPreviewOpen && yidaEntriesVisible" />
-
-        <p v-if="handoffNotice" class="sp-board__notice" data-testid="stock-prep-project-board-handoff-notice" role="status">
-          {{ handoffNotice }}
-        </p>
-        <p v-if="exportEmptyNotice" class="sp-board__notice" data-testid="stock-prep-project-board-export-empty">
-          {{ bi(
-            '这个项目号下没有有效的物料行,已下载一份仅含表头的空白模板。',
-            'This project number has no active material rows — an empty, headers-only template was downloaded.',
-          ) }}
-        </p>
-      </section>
-
-      <!-- ── 4. 填写区 ──────────────────────────────────────────────────────────────────────────
-           Filling happens in the multitable grid, not here — this page has no editable cell by
-           design. What it offers is the shortest path to the right sheet. -->
-      <section class="sp-board__fill" data-testid="stock-prep-project-board-fill">
-        <template v-if="board.fillTarget">
-          <button
-            type="button"
-            class="sp-board__fill-cta"
-            data-testid="stock-prep-project-board-open-multitable"
-            @click="openFillTarget"
-          >
-            {{ bi('到多维表填写这个项目', 'Open the multitable to fill this project in') }}
-          </button>
-          <p class="sp-board__fill-hint">
-            {{ bi(
-              '这是这套部署的备料表,请按项目号确认是您要处理的项目。',
-              'This is this deployment’s stock-preparation table — confirm the project number before you work on it.',
-            ) }}
-          </p>
-        </template>
-        <template v-else>
-          <!-- NO HANDLE IS NOT NO DESTINATION. The board only issues a `fillTarget` when the server
-               has proved the bound sheet exists AND is this tenant's own; without one there is still
-               the plain multitable workbench, which is exactly where the legacy tab's own button
-               goes. So the control stays, says plainly that it cannot land on the right sheet, and
-               opens the workbench — never nothing, which is what a no-op button teaches an operator
-               to expect from every other button too. -->
-          <button
-            type="button"
-            class="sp-board__fill-cta sp-board__fill-cta--fallback"
-            data-testid="stock-prep-project-board-open-multitable-fallback"
-            @click="openFillTarget"
-          >
-            {{ bi('打开多维表首页', 'Open the multitable home') }}
-          </button>
-          <p class="sp-board__fill-hint" data-testid="stock-prep-project-board-no-fill-target">
-            {{ bi(
-              '填写用的备料主表还没建好,所以没法直接跳到那张表 —— 这个按钮只会打开多维表首页。请管理员在「数据来源与体检」里把表建出来。',
-              'The stock-preparation table you would fill in has not been created yet, so there is no direct jump to it — this button opens the multitable home instead. Ask an administrator to create it on the Sources & Health Check tab.',
-            ) }}
-          </p>
-        </template>
-      </section>
-    </template>
+    </footer>
   </div>
 </template>
 
 <script setup lang="ts">
 import StockPreparationBoardAssistant from './StockPreparationBoardAssistant.vue'
+import StockPreparationProjectBatches from './StockPreparationProjectBatches.vue'
 // 项目备料页 — THE PAGE THAT STRINGS THE FOUR STEPS TOGETHER.
 //
 // WHAT THIS COMPONENT IS, AND WHAT IT DELIBERATELY IS NOT.
@@ -833,15 +950,18 @@ import StockPreparationBoardAssistant from './StockPreparationBoardAssistant.vue
 // project's rows — because a transient per-project filter turned out to need changes across the
 // multitable view model and ACL layers, and promising a filter we did not build would be worse than
 // the honest sentence.
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { onAuthSessionSwitch, readAuthSessionSignature } from '../../../composables/authPrincipal'
 import { useLocale } from '../../../composables/useLocale'
 import type { IntegrationScope } from '../../../services/integration/workbench'
 import StockPreparationProjectSyncPanel from './StockPreparationProjectSyncPanel.vue'
 import StockPreparationOperatorHome from './StockPreparationOperatorHome.vue'
+import StockPrepTechnicalDetails from './StockPrepTechnicalDetails.vue'
 import StockPreparationProjectDelete from './StockPreparationProjectDelete.vue'
+import StockPreparationProjectRules from './StockPreparationProjectRules.vue'
 import StockPreparationConfirmationQueueView from './StockPreparationConfirmationQueueView.vue'
 import StockPreparationYidaPreviewPanel from './StockPreparationYidaPreviewPanel.vue'
+import StockPreparationYidaProjectSettings from './StockPreparationYidaProjectSettings.vue'
 import {
   advanceStockPreparationHandoff,
   exportStockPreparationPrepLines,
@@ -855,7 +975,8 @@ import {
   type StockPreparationOperatorDirectory,
   type StockPreparationOperatorProject,
 } from '../../../services/integration/stockPreparation/confirmationQueue'
-import { readStockPreparationOperatorHomeDirectory } from '../../../services/integration/stockPreparation/operatorHomeDirectory'
+import { invalidateStockPreparationOperatorHomeDirectory, readStockPreparationOperatorHomeDirectory } from '../../../services/integration/stockPreparation/operatorHomeDirectory'
+import { homePendingWork } from '../../../services/integration/stockPreparation/operatorHomePending'
 import { onStockPrepProjectDeleteCommitted } from '../../../services/integration/stockPreparation/projectDelete'
 import {
   readStockPreparationHandoff,
@@ -863,7 +984,11 @@ import {
   type StockPreparationHandoffCursor,
   type StockPreparationProjectBoard,
 } from '../../../services/integration/stockPreparation/projectBoard'
-import type { StockPreparationProjectSyncApi, StockPreparationProjectSyncReport } from '../../../services/integration/stockPreparation/projectSync'
+import {
+  STOCK_PREP_PROTECTED_SPEC_CHANGE_REASON,
+  type StockPreparationProjectSyncApi,
+  type StockPreparationProjectSyncReport,
+} from '../../../services/integration/stockPreparation/projectSync'
 import {
   changeStockPreparationProjectTargetLifecycle,
   createStockPreparationProjectTargetApi,
@@ -892,6 +1017,7 @@ import {
   STOCK_PREP_TOOLTIP_TOOLBAR_ROWS_ARE_VIEW_ROWS,
   stockPrepBoardErrorPlain,
   stockPrepProjectOverviewPlain,
+  stockPrepPilotConditionPlain,
   stockPrepProjectTargetPlain,
   stockPrepProjectTargetRowCountText,
   stockPrepErrorCopyText,
@@ -903,6 +1029,7 @@ import {
 } from '../../../services/integration/stockPreparation/plainLanguage'
 import { copyTextToClipboard } from '../../../views/plm/plmClipboard'
 import {
+  canOpenStockPrepProjectBoard,
   canOpenStockPrepRefreshQueue,
   canOpenStockPrepYidaEntries,
   canRunStockPrepProjectSync,
@@ -922,6 +1049,7 @@ import {
   type StockPrepPullBatchBoard,
 } from '../../../services/integration/stockPreparation/pullBatch'
 import { useAuth } from '../../../composables/useAuth'
+import { isStockPreparationDispatchLocatorHandle } from '../../../services/integration/stockPreparation/bomSnapshotDiff'
 import {
   operatorNextStep,
   STOCK_PREP_NOTIFY_LAST_STEP_LABEL,
@@ -934,12 +1062,17 @@ import {
   recordStockPrepProjectVisit,
   type StockPrepRecentProjectEntry,
 } from '../../../services/integration/stockPreparation/operatorHomeMemory'
+import type { StockPrepListQuery } from '../../../services/integration/stockPreparation/projectQuery'
 
 const props = withDefaults(
   defineProps<{
     scope?: IntegrationScope
     /** Seeded from the shell's `?projectNo=` query so a reload or a shared link keeps the project. */
     projectNo?: string
+    /** One explicit request from the queue for this project's batch picker. */
+    openBatchHistory?: boolean
+    /** The list's filters from the shell's URL — handed to the list, which starts from them. */
+    listQuery?: StockPrepListQuery | null
     /** Test seam ONLY — forwarded to the composed sync panel so specs never hit a real endpoint. */
     syncApi?: StockPreparationProjectSyncApi | null
     /** Test seam ONLY — forwarded to the large-BOM sub-panel. */
@@ -952,23 +1085,26 @@ const props = withDefaults(
      */
     projectTargetApi?: StockPreparationProjectTargetApi | null
   }>(),
-  { scope: () => ({}), projectNo: '', syncApi: null, largeBomApi: null, largeBomPollWait: null, projectTargetApi: null },
+  { scope: () => ({}), projectNo: '', listQuery: null, syncApi: null, largeBomApi: null, largeBomPollWait: null, projectTargetApi: null },
 )
 
 const emit = defineEmits<{
   /** Reuses the shell's ONE tab-nav surface. */
-  (e: 'navigate-stage', viewKey: string): void
+  (e: 'navigate-stage', viewKey: string, projectNo?: string): void
   /**
    * The shell owns routing; this view composes no route. `null` means "no handle — open the plain
    * multitable workbench", which is what the legacy tab's own button does. It is never "do nothing".
    */
-  (e: 'open-multitable', target: { sheetId: string; viewId: string } | null): void
+  (e: 'open-multitable', target: { sheetId: string; viewId: string; yidaSettings?: true } | null): void
   /** Mirrors the opened project into the shell's `?projectNo=` query. */
   (e: 'select-project-no', projectNo: string): void
+  (e: 'batch-history-opened'): void
+  /** The list's filters changed. The shell mirrors them into the URL. */
+  (e: 'list-query-change', query: StockPrepListQuery): void
   (e: 'project-deleted'): void
   /**
    * 备料分批拉取第一期 step 4 PR-7: the open project's refresh stanza (values-free tokens / counts / booleans — the
-   * parsed board `refresh` key), or null when none is open / the backend sends none. The shell's 拉取待确认 rail
+   * parsed board `refresh` key), or null when none is open / the backend sends none. The shell's 物料变更确认 rail
    * count reads it (R-62 ④); nothing values-bearing rides this emit.
    */
   (e: 'refresh-changed', stanza: StockPrepRefreshStanza | null): void
@@ -1016,9 +1152,28 @@ const handoff = ref<StockPreparationHandoffCursor | null>(null)
 const handoffNotice = ref<string>('')
 const exportEmptyNotice = ref(false)
 const projectNoInputEl = ref<HTMLInputElement | null>(null)
+const switchProjectEl = ref<HTMLButtonElement | null>(null)
+const projectTitleEl = ref<HTMLElement | null>(null)
+const settingsTitleEl = ref<HTMLElement | null>(null)
+const quickOpen = ref(false)
+let quickOpenTrigger: HTMLElement | null = null
 const directory = ref<StockPreparationOperatorDirectory | null>(null)
+// The shell may display only the name matching its current number, never the full directory.
+defineExpose({
+  projectNameFor(no: string): string {
+    if (!no) return ''
+    const current = board.value
+    if (current?.projectNo === no && current.tenantId === props.scope.tenantId
+      && typeof current.projectName === 'string' && current.projectName.trim()) return current.projectName.trim()
+    if (!directory.value || (props.scope.tenantId && directory.value.tenantId !== props.scope.tenantId)) return ''
+    const matches = directoryProjects.value.filter(project => project.projectNo === no)
+    return matches.length === 1 && typeof matches[0].projectName === 'string' ? matches[0].projectName.trim() : ''
+  },
+  confirmRuleLeave,
+})
 const projectDeleteSucceeded = ref(false)
 let directoryGeneration = 0
+const homeGeneration = ref(0)
 /** True once the FIRST directory read has settled (success or failure) — see `directoryLoaded` below. */
 const directoryLoaded = ref(false)
 /**
@@ -1032,15 +1187,26 @@ const directoryLoaded = ref(false)
  */
 const openedProjectNo = ref<string>((props.projectNo ?? '').trim())
 const yidaPreviewOpen = ref(false)
+const openingYida = ref(false)
+const yidaEntryError = ref(false)
+let yidaAttempt = 0
+function resetYidaEntry() {
+  yidaAttempt++
+  openingYida.value = false
+  yidaEntryError.value = false
+  yidaPreviewOpen.value = false
+}
 
 watch([openedProjectNo, () => props.projectNo, () => props.scope.tenantId, () => props.scope.workspaceId], () => {
-  yidaPreviewOpen.value = false
+  resetYidaEntry()
 }, { flush: 'sync' })
 
-function yidaPreviewSessionSignature(): string {
+function boardSessionSignature(): string {
   try {
+    const session = readAuthSessionSignature()
+    if (session === 'invalid') return 'invalid'
     return JSON.stringify([
-      readAuthSessionSignature(),
+      session,
       localStorage.getItem('user_permissions'),
       localStorage.getItem('user_roles'),
     ])
@@ -1049,37 +1215,84 @@ function yidaPreviewSessionSignature(): string {
   }
 }
 
-let yidaPreviewSession = yidaPreviewSessionSignature()
+let boardSession = boardSessionSignature()
+let disposed = false
 /** R-11: the 宜搭 entries follow the same session snapshot, re-read whenever that snapshot changes. */
 const yidaEntriesVisible = ref<boolean>(canOpenStockPrepYidaEntries(auth.getAccessSnapshot()))
-function checkYidaPreviewSession(): boolean {
-  const current = yidaPreviewSessionSignature()
-  if (current === yidaPreviewSession) return false
-  yidaPreviewSession = current
-  yidaPreviewOpen.value = false
+function checkBoardSession(): boolean {
+  if (disposed) return true
+  const current = boardSessionSignature()
+  if (current === boardSession) return current === 'invalid'
+  boardSession = current
+  resetYidaEntry()
   yidaEntriesVisible.value = canOpenStockPrepYidaEntries(auth.getAccessSnapshot())
+  invalidateStockPreparationOperatorHomeDirectory(props.scope)
+  resetHomeContext()
   return true
 }
 
 function toggleYidaPreview(): void {
   // A missed cross-tab event must first unmount the old editor. Reopening in this same
   // tick could let Vue batch false -> true and retain the previous account's inputs.
-  if (checkYidaPreviewSession() || !yidaEntriesVisible.value) return
+  if (checkBoardSession() || !yidaEntriesVisible.value) return
   yidaPreviewOpen.value = !yidaPreviewOpen.value
 }
 
-function openYidaPreparation(): void {
-  if (checkYidaPreviewSession() || !yidaEntriesVisible.value) return
+const yidaSetupToggleEl = ref<HTMLElement | null>(null)
+/** The project's YiDa settings point here while the first-time setup still lives under 「高级」. */
+async function openYidaSetup(): Promise<void> {
+  if (checkBoardSession() || !yidaEntriesVisible.value) return
+  advancedOpen.value = true
   yidaPreviewOpen.value = true
+  await nextTick()
+  yidaSetupToggleEl.value?.scrollIntoView?.({ block: 'start' })
+  yidaSetupToggleEl.value?.focus({ preventScroll: true })
 }
 
-const stopYidaPreviewSessionSwitch = onAuthSessionSwitch(checkYidaPreviewSession)
-window.addEventListener('storage', checkYidaPreviewSession)
-window.addEventListener('focus', checkYidaPreviewSession)
+function onAdvancedToggle(event: Event) {
+  advancedOpen.value = (event.target as HTMLDetailsElement).open
+  if (!advancedOpen.value) yidaPreviewOpen.value = false
+}
+
+async function openYidaSettings() {
+  if (checkBoardSession() || !yidaEntriesVisible.value || openingYida.value || busy.value) return
+  const project = openedProjectNo.value
+  const generation = homeGeneration.value
+  const providedApi = props.projectTargetApi
+  const target = projectBatchesSheetId.value
+  const attempt = ++yidaAttempt
+  const current = () => attempt === yidaAttempt && !checkBoardSession() && generation === homeGeneration.value
+    && providedApi === props.projectTargetApi && project === openedProjectNo.value && project === board.value?.projectNo
+    && (!target || target === projectBatchesSheetId.value) && canOpenStockPrepYidaEntries(auth.getAccessSnapshot())
+  openingYida.value = true
+  yidaEntryError.value = false
+  try {
+    const verified = await projectTargetClient().readVerifiedYidaSheet?.(project, target, current)
+    if (!current()) return
+    if (!verified || (projectBatchesSheetId.value && verified.sheetId !== projectBatchesSheetId.value)) {
+      yidaEntryError.value = true
+      return
+    }
+    emit('open-multitable', { sheetId: verified.sheetId, viewId: verified.viewId, yidaSettings: true })
+  } catch {
+    if (current()) yidaEntryError.value = true
+  } finally {
+    if (attempt === yidaAttempt) openingYida.value = false
+  }
+}
+
+const stopBoardSessionSwitch = onAuthSessionSwitch(checkBoardSession)
+window.addEventListener('storage', checkBoardSession)
+window.addEventListener('focus', checkBoardSession)
 onBeforeUnmount(() => {
-  stopYidaPreviewSessionSwitch()
-  window.removeEventListener('storage', checkYidaPreviewSession)
-  window.removeEventListener('focus', checkYidaPreviewSession)
+  disposed = true
+  loadGeneration++
+  projectTargetGeneration++
+  directoryGeneration++
+  projectTargetListGeneration++
+  stopBoardSessionSwitch()
+  window.removeEventListener('storage', checkBoardSession)
+  window.removeEventListener('focus', checkBoardSession)
 })
 
 // ---------------------------------------------------------------------------
@@ -1111,8 +1324,30 @@ const memoryOnlyProjectNos = computed<string[]>(() => {
 
 /** The composed sync panel's own report, mirrored up here ONLY so the "下一步" bar can read it. */
 const syncReport = ref<StockPreparationProjectSyncReport | null>(null)
+const processingHistoryRevision = ref(0)
+const receivedArchiveRevision = ref(0)
 const syncBusy = ref(false)
 const syncPanelEl = ref<InstanceType<typeof StockPreparationProjectSyncPanel> | null>(null)
+const pullingProjectNo = ref('')
+const homePanelEl = ref<{ focusPullFeedback(): void } | null>(null)
+const pullError = ref('')
+const pullNotice = ref('')
+const pendingSharedRecreations = reactive(new Map<string, string>())
+let homePullRequest = 0
+
+function rememberSharedRecreation(project: string, deletionId: string | null): void {
+  if (checkBoardSession() || project !== (openedProjectNo.value || pullingProjectNo.value)) return
+  if (deletionId) pendingSharedRecreations.set(project, deletionId)
+  else pendingSharedRecreations.delete(project)
+}
+
+function clearHomePull(): void {
+  homePullRequest++
+  pullingProjectNo.value = ''
+  pullError.value = ''
+  pullNotice.value = ''
+}
+const projectBatchesEl = ref<InstanceType<typeof StockPreparationProjectBatches> | null>(null)
 
 // ---------------------------------------------------------------------------
 // P1-2 (§6.2 P1-2, 线框 C/D) — Panel 2: 就地展开 embedded 队列 + 进度条.
@@ -1279,9 +1514,6 @@ const directoryProjects = computed<StockPreparationOperatorProject[]>(() => {
  */
 const canRunPull = computed<boolean>(() => canRunStockPrepProjectSync(auth.getAccessSnapshot()))
 
-const projectKnown = computed<boolean>(() =>
-  directoryProjects.value.some((project) => project.projectNo === openedProjectNo.value))
-
 /**
  * WHICH empty state, if any — decided by #5445's pure helper rather than inline, so the copy and the
  * condition it belongs to cannot drift apart. `pendingRowCount` is 1 when a board is in hand, which
@@ -1309,8 +1541,8 @@ const emptyPlain = computed<StockPrepPlainEntry | null>(() => {
     return {
       zh: `这个项目号在您这里还没有数据。`,
       en: 'There is no data for this project number here yet.',
-      zhNext: '可以直接用下面的「从PLM拉取数据」把它拉进来。如果号码是打错的,改一下再打开。',
-      enNext: 'Use 从PLM拉取数据 just below to pull it in. If the number was a typo, correct it and open again.',
+      zhNext: '点击下面的「从PLM拉取数据」查询项目。新项目找到可拉取的物料后，会自动建表并试算，供您确认写入。',
+      enNext: 'Use 从PLM拉取数据 below to check PLM. For a new project with available materials, the table is created and changes are previewed for confirmation.',
     }
   }
   return {
@@ -1594,8 +1826,37 @@ const posture = computed<StockPrepPosture>(() => {
  * backend sends none (pre-PR-5: the page is exactly what it was), the `unreadable` stanza for anything malformed.
  */
 const refreshStanza = computed<StockPrepRefreshStanza | null>(() => parseStockPrepRefreshStanza(board.value?.refresh))
-/** 「拉取待确认」 is the PULL tier exactly — the six routes' own gate (R-62 ①). */
-const canOpenRefreshQueue = computed<boolean>(() => canOpenStockPrepRefreshQueue(auth.getAccessSnapshot()))
+/** 「物料变更确认」 is the PULL tier exactly — the six routes' own gate (R-62 ①). */
+const canOpenRefreshQueue = computed<boolean>(() => {
+  // The access snapshot also comes from storage, outside Vue's dependency tracking.
+  void homeGeneration.value
+  return canOpenStockPrepRefreshQueue(auth.getAccessSnapshot())
+})
+const projectBatchesSheetId = computed(() => {
+  const target = projectTarget.value
+  if (!openedProjectNo.value || board.value?.projectNo !== openedProjectNo.value || target?.status !== 'active') return null
+  return target.sheetId
+})
+const canOpenProjectBatches = computed(() => canOpenRefreshQueue.value && !!projectBatchesSheetId.value)
+
+function projectBatchesCurrent(): boolean {
+  return !checkBoardSession() && !!projectBatchesSheetId.value
+    && canOpenStockPrepRefreshQueue(auth.getAccessSnapshot())
+}
+
+function openProjectBatches(): boolean {
+  const picker = projectBatchesEl.value
+  if (!picker || !projectBatchesCurrent()) return false
+  void picker.openProjectBatches()
+  return true
+}
+
+// The board and its active target arrive independently. Only the mounted
+// picker can accept the request. The operator still chooses the batch.
+watch([() => props.openBatchHistory, projectBatchesEl], ([requested, picker]) => {
+  if (requested && picker && openedProjectNo.value === props.projectNo.trim()
+    && projectTargetHomeGeneration.value === homeGeneration.value && openProjectBatches()) emit('batch-history-opened')
+}, { flush: 'post' })
 /**
  * The board's 「等您拿主意」 is LEDGER work only (R-62 ⑥): since PR-5 `board.pendingDecisionCount` is the union of
  * the ledger's pending rows and the open holds; the holds are a puller's, shown by the banner. For an absent /
@@ -1616,7 +1877,7 @@ const pullBatchMeaning = computed<StockPrepPlainText[]>(() => (
 ))
 
 function openRefreshQueue(): void {
-  if (!canOpenRefreshQueue.value) return
+  if (checkBoardSession() || !canOpenStockPrepRefreshQueue(auth.getAccessSnapshot())) return
   emit('navigate-stage', 'refresh-queue')
 }
 
@@ -1660,12 +1921,22 @@ const nextStep = computed<OperatorNextStepResult | null>(() => {
   if ((step.action === 'pull' || step.action === 'resync' || step.action === 'check') && !canRunPull.value) {
     return { ...step, action: null, actionZh: '', actionEn: '' }
   }
-  // PR-7: 「拉取待确认」 is the PULL tier exactly — absent, not disabled, for anyone else (R-11).
+  // PR-7: 「物料变更确认」 is the PULL tier exactly — absent, not disabled, for anyone else (R-11).
   if (step.action === 'go-refresh-queue' && !canOpenRefreshQueue.value) {
     return { ...step, action: null, actionZh: '', actionEn: '' }
   }
   return step
 })
+
+// An operator can still see reports, warnings and first-pull guidance. Only suppress
+// the empty intake controls when the board positively confirms a ready table.
+const quietReadOnlyBoard = computed(() => !canRunPull.value && board.value?.pullTargetReady
+  && posture.value.key === 'ready' && !refreshBanner.value && !errorCode.value
+  && !busy.value && !refreshing.value && !syncBusy.value && !syncReport.value
+  && (!projectTarget.value || projectTarget.value.status === 'active') && targetRecheck.value === 'idle'
+  && (nextStep.value?.key === 'fill' || nextStep.value?.key === 'notify' || nextStep.value?.key === 'clear'))
+const primaryOpensFillTarget = computed(() => quietReadOnlyBoard.value && nextStep.value?.action === 'open-fill'
+  && !!board.value?.fillTarget && !!composedFillTarget.value)
 
 /**
  * §4.2 rule 4's real condition: everything this browser knows says the operator has just finished
@@ -1716,13 +1987,13 @@ watch(() => ledgerPending.value, (count) => {
 // ONLY FOR A PROJECT THAT REALLY RESOLVED. Without the `board` guard a mistyped number would 404,
 // leave `board` null, settle on 「还没拉过」 and be remembered forever: the home page would grow a
 // permanent junk card per typo, and 30 of them would evict every real entry.
-// PR-7 (R-62 ④): the shell's 拉取待确认 rail count follows the OPEN project's stanza — values-free, null when none.
+// PR-7 (R-62 ④): the shell's 物料变更确认 rail count follows the OPEN project's stanza — values-free, null when none.
 watch(refreshStanza, (stanza) => {
   emit('refresh-changed', stanza)
 }, { immediate: true })
 
 watch(posture, (value) => {
-  if (!openedProjectNo.value || board.value === null) return
+  if (!openedProjectNo.value || board.value === null || checkBoardSession()) return
   recordStockPrepProjectVisit(openedProjectNo.value, value.key, props.scope)
   recentProjects.value = readStockPrepRecentProjects(props.scope)
 })
@@ -1782,13 +2053,15 @@ async function loadDirectory(): Promise<void> {
   const home = showHome.value
   const mine = ++directoryGeneration
   try {
+    if (checkBoardSession()) return
     // See operatorHomeDirectory.ts for why the home call (and only it) opts in and throttles: the
     // confirmation queue's own directory read stays the plain, un-opted-in, un-throttled call too.
     if (home) void loadProjectTargetList()
     const next = home
       ? await readStockPreparationOperatorHomeDirectory(props.scope)
       : await readStockPreparationOperatorDirectory(props.scope)
-    if (mine === directoryGeneration) {
+    if (mine === directoryGeneration && !checkBoardSession()) {
+      if (home && props.scope.tenantId && next.tenantId !== props.scope.tenantId) throw new Error('Directory scope mismatch')
       directory.value = next
       if (home && next.deletedRecentProjectNos?.length) recentProjects.value = readStockPrepRecentProjects(props.scope)
     }
@@ -1816,7 +2089,11 @@ async function loadDirectory(): Promise<void> {
  * is a superset of what the workspace needs; re-reading there would pay for less data.
  */
 watch(showHome, (isHome) => {
-  if (isHome) void loadDirectory()
+  if (!isHome) return
+  quickOpen.value = false
+  quickOpenTrigger = null
+  resetProjectDirectory()
+  void loadDirectory()
 })
 
 /**
@@ -1837,9 +2114,12 @@ watch(showHome, (isHome) => {
  * a different project would be worse than none.
  */
 async function loadBoard(projectNo: string, mode: 'open' | 'refresh' = 'open'): Promise<void> {
+  if (checkBoardSession()) return
   const mine = ++loadGeneration
   const target = projectNo.trim()
-  const refresh = mode === 'refresh' && board.value !== null && openedProjectNo.value === target
+  const stale = () => mine !== loadGeneration || openedProjectNo.value !== target || checkBoardSession()
+  const changesProject = openedProjectNo.value !== target
+  const refresh = mode === 'refresh' && board.value !== null && !changesProject
   // Read the remembered conclusion BEFORE this mount's own `watch(posture)` overwrites it — that
   // watch fires as soon as the board lands, so anything read afterwards would be this mount's own
   // echo rather than what the previous mount left behind. A refresh must not re-read it: by then the
@@ -1856,9 +2136,7 @@ async function loadBoard(projectNo: string, mode: 'open' | 'refresh' = 'open'): 
     handoffNotice.value = ''
     exportEmptyNotice.value = false
     projectTarget.value = null
-    // S4: a question about one project's lifecycle never survives a switch to another project.
-    closeLifecyclePrompt()
-    lifecycleNotice.value = null
+    if (changesProject || !lifecycleBusy.value) resetLifecycle()
   }
   if (!target) return
   // S2: this project's sheet state — independent of the board read, silent on failure (switch off is
@@ -1870,11 +2148,12 @@ async function loadBoard(projectNo: string, mode: 'open' | 'refresh' = 'open'): 
     errorShape.value = 'read'
     try {
       const next = await readStockPreparationProjectBoard({ ...props.scope, projectNo: target })
+      if (stale()) return
       const nextHandoff = await readStockPreparationHandoff({ ...props.scope, projectNo: target })
       // STALE RESPONSES ARE DROPPED, not rendered. If a newer load started while this one was in
       // flight — the operator opened another project — this answer is about a project nobody is
       // looking at any more, and writing it would silently show them the wrong board.
-      if (mine !== loadGeneration || openedProjectNo.value !== target) return
+      if (stale()) return
       board.value = next
       handoff.value = nextHandoff
     } catch {
@@ -1888,10 +2167,11 @@ async function loadBoard(projectNo: string, mode: 'open' | 'refresh' = 'open'): 
   }
   await run(async () => {
     const next = await readStockPreparationProjectBoard({ ...props.scope, projectNo: target })
+    if (stale()) return
     // The handoff route may not exist on this deployment. `null` means "render no button", and only
     // an absent/unconfigured route produces it — a real failure still surfaces as an error code.
     const nextHandoff = await readStockPreparationHandoff({ ...props.scope, projectNo: target })
-    if (mine !== loadGeneration || openedProjectNo.value !== target) return
+    if (stale()) return
     board.value = next
     handoff.value = nextHandoff
   })
@@ -1901,19 +2181,38 @@ async function loadBoard(projectNo: string, mode: 'open' | 'refresh' = 'open'): 
  *  funnel through this, so "typed a number" and "clicked a home card" can never diverge in behaviour. */
 async function openProjectByNo(no: string): Promise<void> {
   const target = no.trim()
-  if (!target) return
+  if (!target || (target !== openedProjectNo.value && !confirmRuleLeave())) return
   projectNoInput.value = target
   emit('select-project-no', target)
   await loadBoard(target)
 }
 
 async function openProject(): Promise<void> {
-  await openProjectByNo(projectNoInput.value)
+  const target = projectNoInput.value.trim()
+  if (!target || busy.value || refreshing.value) return
+  const hadFocus = projectNoInputEl.value?.closest('.sp-board__search')?.contains(document.activeElement)
+  await openProjectByNo(target)
+  if (disposed || openedProjectNo.value !== target || !quickOpen.value) return
+  quickOpen.value = false
+  quickOpenTrigger = null
+  if (hadFocus && projectNoInputEl.value?.closest('.sp-board__search')?.contains(document.activeElement)) {
+    (projectTitleEl.value ?? switchProjectEl.value)?.focus()
+  }
+}
+
+function onProjectNumberEnter(event: KeyboardEvent): void {
+  if (event.isComposing) return
+  event.preventDefault()
+  void openProject()
 }
 
 /** 线框 C ①: back to 今天要处理. The shell owns the URL, so this asks it to drop `?projectNo=`;
  *  the prop watcher below then brings this view home, exactly as a browser Back button would. */
 function goHome(): void {
+  if (confirmRuleLeave()) leaveToHome()
+}
+
+function leaveToHome(): void {
   emit('select-project-no', '')
   void loadBoard('')
 }
@@ -1926,9 +2225,31 @@ function resetProjectDirectory(): void {
   projectTargetList.value = null
 }
 
+function resetHomeContext(): void {
+  pendingSharedRecreations.clear()
+  clearHomePull()
+  quickOpen.value = false
+  quickOpenTrigger = null
+  resetProjectDirectory()
+  loadGeneration++
+  projectTargetGeneration++
+  refreshing.value = false
+  homeGeneration.value++
+  resetLifecycle()
+  recentProjects.value = readStockPrepRecentProjects(props.scope)
+  if (showHome.value) {
+    projectNoInput.value = ''
+    if (boardSession !== 'invalid') {
+      // A workspace that is being closed for a session change unmounts before this tick.
+      void nextTick(() => { if (!disposed && showHome.value) void loadDirectory() })
+    } else directoryLoaded.value = true
+  }
+}
+watch([() => props.scope.tenantId, () => props.scope.workspaceId], resetHomeContext, { flush: 'sync' })
+
 function returnFromDeleteReceipt(): void {
   resetProjectDirectory()
-  goHome()
+  leaveToHome()
 }
 
 const stopProjectDelete = onStockPrepProjectDeleteCommitted(({ projectNo, scope }) => {
@@ -1945,24 +2266,109 @@ const stopProjectDelete = onStockPrepProjectDeleteCommitted(({ projectNo, scope 
   refreshing.value = false
   projectDeleteSucceeded.value = true
   emit('project-deleted')
-  goHome()
+  // The project is gone: there is nothing left to save its rules to.
+  leaveToHome()
 })
 onBeforeUnmount(stopProjectDelete)
 
 async function focusProjectNoInput(): Promise<void> {
+  if (!quickOpen.value) quickOpenTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null
+  quickOpen.value = true
   await nextTick()
   projectNoInputEl.value?.focus()
 }
 
+function closeQuickOpen(): void {
+  quickOpen.value = false
+  if (quickOpenTrigger?.isConnected) quickOpenTrigger.focus()
+  else switchProjectEl.value?.focus()
+  quickOpenTrigger = null
+}
+
 /** P0-2: a home card / the home page's own fallback input opened a project. */
 async function onHomeOpenProject(projectNo: string): Promise<void> {
+  if (checkBoardSession()) return
+  quickOpen.value = false
+  quickOpenTrigger = null
   await openProjectByNo(projectNo)
 }
 
-/** P0-2: a home card whose posture is 等您拿主意 — open the project AND land straight in the queue. */
-async function onHomeOpenProjectInQueue(projectNo: string): Promise<void> {
-  await openProjectByNo(projectNo)
-  emit('navigate-stage', 'confirmation-queue')
+/** 「表设置」 on a home card: the same open, then the section it names. Every other way in stays at the top. */
+async function onHomeOpenProjectSettings(projectNo: string): Promise<void> {
+  await onHomeOpenProject(projectNo)
+  await nextTick()
+  // Without a board the error at the top is what to read. And whoever moved on while it loaded is not pulled away.
+  if (disposed || openedProjectNo.value !== projectNo.trim() || board.value?.projectNo !== openedProjectNo.value
+    || (document.activeElement && document.activeElement !== document.body)) return
+  settingsTitleEl.value?.scrollIntoView?.({ block: 'start' })
+  settingsTitleEl.value?.focus({ preventScroll: true })
+}
+
+async function onHomePullProject(value: string): Promise<void> {
+  if (disposed || checkBoardSession() || !showHome.value || pullingProjectNo.value) return
+  pullError.value = ''
+  pullNotice.value = ''
+  if (!canRunPull.value) {
+    pullError.value = bi('请联系有拉取权限的同事。', 'Contact a colleague with pull access.')
+    return
+  }
+  const project = typeof value === 'string' ? value.trim() : ''
+  if (!/^[A-Za-z0-9][A-Za-z0-9._/-]{0,79}$/.test(project)) {
+    pullError.value = bi('请输入完整、有效的项目号。', 'Enter a complete, valid project number.')
+    return
+  }
+  const request = ++homePullRequest
+  const current = () => !disposed && !checkBoardSession() && request === homePullRequest
+    && canRunPull.value && showHome.value && pullingProjectNo.value === project
+  pullingProjectNo.value = project
+  try {
+    await nextTick()
+    if (!current()) return
+    const result = await syncPanelEl.value?.runFromHome()
+    if (!current()) return
+    if (result) invalidateStockPreparationOperatorHomeDirectory(props.scope)
+    if (!result?.open) {
+      const message = result?.message || bi('未完成拉取，请重试。', 'Pull did not finish. Try again.')
+      if (result?.cancelled) pullNotice.value = message
+      else pullError.value = message
+      // The page stays on the list, and nothing else re-reads it: without this a sheet the run just created is missing
+      // until a reload, under a notice that says it was created.
+      if (result?.listChanged) void loadDirectory()
+      return
+    }
+    const session = boardSession
+    const generation = homeGeneration.value
+    const opening = onHomeOpenProject(project)
+    const boardLoad = loadGeneration
+    await opening
+    if (!disposed && !checkBoardSession() && boardSession === session && homeGeneration.value === generation
+      && loadGeneration === boardLoad && openedProjectNo.value === project && result.report) syncReport.value = result.report
+  } catch {
+    if (current()) pullError.value = bi('未完成拉取，请核对项目号和权限后重试。', 'Pull did not finish. Check the project number and access, then try again.')
+  } finally {
+    if (request === homePullRequest) {
+      pullingProjectNo.value = ''
+      await nextTick()
+      if (request === homePullRequest && (pullError.value || pullNotice.value)) homePanelEl.value?.focusPullFeedback?.()
+    }
+  }
+}
+
+watch([openedProjectNo, canRunPull], clearHomePull, { flush: 'sync' })
+
+/** Bind the project and regular queue in a single navigation, without a speculative board read. */
+function onHomeOpenProjectInQueue(projectNo: string): void {
+  if (checkBoardSession() || !showHome.value || !directoryLoaded.value) return
+  const work = homePendingWork(directory.value, props.scope.tenantId).get(projectNo)
+  if (!work?.ledger) return
+  emit('navigate-stage', 'confirmation-queue', projectNo)
+}
+
+/** One shell navigation binds the project and queue together. No speculative board or private hold read. */
+function onHomeOpenProjectInRefresh(projectNo: string): void {
+  if (checkBoardSession() || !showHome.value || !directoryLoaded.value || !canOpenStockPrepRefreshQueue(auth.getAccessSnapshot())) return
+  const work = homePendingWork(directory.value, props.scope.tenantId).get(projectNo)
+  if (work?.kind === 'pull' || work?.kind === 'review') emit('navigate-stage', 'refresh-queue', projectNo)
 }
 
 /**
@@ -1976,7 +2382,14 @@ async function reloadBoard(): Promise<void> {
 
 /** P0-3: the composed sync panel just finished a run (or forwarded the large-BOM channel's own). */
 function onSyncReportChanged(report: StockPreparationProjectSyncReport | null): void {
+  if (showHome.value) return
   syncReport.value = report
+  // The received rows are an archive, but their processing history can change in place.
+  if (report?.imported || report?.verdict === 'partial' || report?.steps.some(step =>
+    step.id === 'dry-run' && step.reason === 'PLAN_SUSPENDED' &&
+    step.detail.reopenedReason === STOCK_PREP_PROTECTED_SPEC_CHANGE_REASON)) {
+    processingHistoryRevision.value++
+  }
   void reloadBoard()
 }
 
@@ -2146,6 +2559,7 @@ const composedFillTarget = computed(() => {
   // S2: once the project has its OWN sheet (switch on, registry row), that sheet's fill view is the
   // destination — the registry is the one authority for "which sheet is this project's" (ADR §3).
   if (projectTargetFillTarget.value) return projectTargetFillTarget.value
+  if (blockLegacyFillTarget.value) return null
   if (board.value) return board.value.fillTarget ?? null
   return directory.value?.fillTarget ?? null
 })
@@ -2167,7 +2581,7 @@ function openFillTarget(): void {
   // from the SAME tenant gate, so preferring the board's is a matter of freshness, not of trust.
   // The workspace's own directory read is un-opted-in and carries no handle, which is exactly why
   // this falls through to `null` there rather than inventing one.
-  emit('open-multitable', composedFillTarget.value)
+  if (!blockLegacyFillTarget.value || composedFillTarget.value) emit('open-multitable', composedFillTarget.value)
 }
 
 /**
@@ -2177,6 +2591,8 @@ function openFillTarget(): void {
  * shell unchanged — the shell's `handleOpenFillTarget` pushes `/multitable/<sheetId>/<viewId>`.
  */
 function onHomeOpenMultitable(target?: { sheetId: string; viewId: string }): void {
+  if (checkBoardSession()) return
+  if (openedProjectNo.value && blockLegacyFillTarget.value && !projectTargetFillTarget.value) return
   if (target && typeof target.sheetId === 'string' && target.sheetId && typeof target.viewId === 'string' && target.viewId) {
     emit('open-multitable', { sheetId: target.sheetId, viewId: target.viewId })
     return
@@ -2192,6 +2608,10 @@ function onHomeOpenMultitable(target?: { sheetId: string; viewId: string }): voi
 watch(() => props.projectNo, (next) => {
   const target = (next ?? '').trim()
   if (target === openedProjectNo.value) return
+  if (!confirmRuleLeave()) {
+    emit('select-project-no', openedProjectNo.value)
+    return
+  }
   projectNoInput.value = target
   void loadBoard(target)
 })
@@ -2200,6 +2620,8 @@ watch(() => props.projectNo, (next) => {
 
 /** This project's sheet; null = no line (switch off, unreadable, or not loaded yet). */
 const projectTarget = ref<StockPrepProjectTargetState | null>(null)
+// A project number can be reused across scopes. Only a target read for this board can offer pending entries.
+const projectTargetHomeGeneration = ref(-1)
 /** The tenant's registry rows, for 今天要处理; null = the switch is off or the list was unreadable. */
 const projectTargetList = ref<StockPrepProjectTargetList | null>(null)
 let projectTargetGeneration = 0
@@ -2209,13 +2631,23 @@ function projectTargetClient(): StockPreparationProjectTargetApi {
   return props.projectTargetApi ?? createStockPreparationProjectTargetApi(props.scope)
 }
 
-async function loadProjectTarget(projectNo: string): Promise<void> {
+async function loadProjectTarget(
+  projectNo: string, ownerCurrent?: () => boolean,
+): Promise<StockPrepProjectTargetState | null | undefined> {
   const mine = ++projectTargetGeneration
+  const current = () => mine === projectTargetGeneration && openedProjectNo.value === projectNo
+    && (!ownerCurrent || ownerCurrent()) && !checkBoardSession()
   try {
-    const state = await projectTargetClient().get(projectNo)
-    if (mine === projectTargetGeneration && openedProjectNo.value === projectNo) projectTarget.value = state
+    const api = projectTargetClient()
+    const state = ownerCurrent ? await api.get(projectNo, current) : await api.get(projectNo)
+    if (!current()) return
+    projectTargetHomeGeneration.value = homeGeneration.value
+    projectTarget.value = state
+    return state
   } catch {
-    if (mine === projectTargetGeneration) projectTarget.value = null
+    if (!current()) return
+    projectTarget.value = null
+    return null
   }
 }
 
@@ -2223,7 +2655,7 @@ async function loadProjectTargetList(): Promise<void> {
   const mine = ++projectTargetListGeneration
   try {
     const list = await projectTargetClient().list()
-    if (mine === projectTargetListGeneration) projectTargetList.value = list
+    if (mine === projectTargetListGeneration && !checkBoardSession()) projectTargetList.value = list
   } catch {
     if (mine === projectTargetListGeneration) projectTargetList.value = null
   }
@@ -2233,13 +2665,155 @@ async function loadProjectTargetList(): Promise<void> {
 function onProjectTargetChanged(state: StockPrepProjectTargetState | null): void {
   if (state) {
     projectTargetGeneration += 1
+    projectTargetHomeGeneration.value = homeGeneration.value
     projectTarget.value = state
   } else if (openedProjectNo.value) {
     void loadProjectTarget(openedProjectNo.value)
   }
 }
 
-const projectTargetFillTarget = computed(() => stockPrepProjectTargetFillTarget(projectTarget.value))
+/**
+ * The active sheet the rules editor is open on, as last CONFIRMED by the registry. A read that failed (`projectTarget`
+ * null) says nothing about the sheet and must not unmount an editor with unsaved edits. Another sheet, an archive, no
+ * sheet, another project or another session does.
+ */
+const rulesSheetId = ref('')
+const projectRulesEl = ref<InstanceType<typeof StockPreparationProjectRules> | null>(null)
+watch([openedProjectNo, homeGeneration, () => props.projectTargetApi], () => { rulesSheetId.value = '' }, { flush: 'sync' })
+watch(projectTarget, (state) => {
+  if (state) rulesSheetId.value = state.status === 'active' && state.sheetId ? state.sheetId : ''
+}, { flush: 'sync' })
+const rulesVisible = computed(() => openedProjectNo.value !== '' && canOpenRefreshQueue.value && rulesSheetId.value !== '')
+
+/** Like the rules editor, the YiDa settings stay while the board or the registration is being read again. */
+const yidaSectionVisible = computed(() => board.value !== null || rulesSheetId.value !== '')
+const projectYidaEl = ref<InstanceType<typeof StockPreparationYidaProjectSettings> | null>(null)
+const projectYidaApi = computed(projectTargetClient)
+function projectYidaCurrent(): boolean {
+  return !checkBoardSession() && canOpenStockPrepYidaEntries(auth.getAccessSnapshot())
+}
+
+/** May the editors in 表设置 be left? A save in flight refuses before anything is asked: the YiDa one is checked here, the
+ * rules refuse by themselves and come first. Then each asks about its own unsaved edits, and they close only when both
+ * agree: a refusal keeps the edits of both. A changed session keeps none. */
+function confirmRuleLeave(): boolean {
+  if (checkBoardSession()) return true
+  const editors = [projectRulesEl.value, projectYidaEl.value]
+  if (projectYidaEl.value?.saving || !editors.every(editor => editor?.mayLeave() ?? true)) return false
+  editors.forEach(editor => editor?.close())
+  return true
+}
+
+const settingsVisible = computed(() => openedProjectNo.value !== ''
+  && (yidaSectionVisible.value || projectFields.value !== null))
+
+const targetRecheck = ref<'idle' | 'confirm' | 'checking' | 'active' | 'archived' | 'absent' | 'unavailable'>('idle')
+const targetRecheckRevision = ref(0)
+const boardBeforeTargetRecheck = ref<StockPreparationProjectBoard | null>(null)
+const blockLegacyFillTarget = computed(() =>
+  targetRecheck.value === 'checking' || targetRecheck.value === 'absent' || targetRecheck.value === 'unavailable'
+  || (boardBeforeTargetRecheck.value !== null && boardBeforeTargetRecheck.value === board.value))
+const projectTargetFillTarget = computed(() => projectTargetHomeGeneration.value === homeGeneration.value
+  && targetRecheck.value !== 'checking' ? stockPrepProjectTargetFillTarget(projectTarget.value) : null)
+const registeredTodoTarget = computed(() => {
+  const state = projectTarget.value
+  const projectNo = openedProjectNo.value
+  if (!projectNo || board.value?.projectNo !== projectNo || projectTargetHomeGeneration.value !== homeGeneration.value
+    || state?.status !== 'active' || !canOpenStockPrepProjectBoard(auth.getAccessSnapshot())
+    || (props.projectTargetApi && !props.projectTargetApi.readVerifiedTodo)
+    || !isStockPreparationDispatchLocatorHandle(state.sheetId) || !isStockPreparationDispatchLocatorHandle(state.viewId)
+    || !isStockPreparationDispatchLocatorHandle(state.todoViewId) || state.todoViewId === state.viewId
+    || state.todoViewId === state.sheetId || state.viewId === state.sheetId) return null
+  return { sheetId: state.sheetId, viewId: state.todoViewId }
+})
+const todoNavigation = ref<'idle' | 'checking' | 'unavailable'>('idle')
+let todoNavigationGeneration = 0
+watch(registeredTodoTarget, () => {
+  todoNavigationGeneration += 1
+  todoNavigation.value = 'idle'
+}, { flush: 'sync' })
+
+async function openRegisteredTodo(): Promise<void> {
+  if (checkBoardSession() || todoNavigation.value === 'checking'
+    || targetRecheck.value === 'checking' || targetRecheck.value === 'confirm') return
+  const target = registeredTodoTarget.value
+  const client = projectTargetClient()
+  if (!target || !client.readVerifiedTodo) return
+  const read = client.readVerifiedTodo
+  const providedApi = props.projectTargetApi
+  const projectNo = openedProjectNo.value
+  const scope = props.scope
+  const targetGeneration = projectTargetGeneration
+  const ticket = ++todoNavigationGeneration
+  const current = () => ticket === todoNavigationGeneration && target === registeredTodoTarget.value
+    && targetGeneration === projectTargetGeneration && openedProjectNo.value === projectNo && scope === props.scope
+    && providedApi === props.projectTargetApi && client.readVerifiedTodo === read
+    && canOpenStockPrepProjectBoard(auth.getAccessSnapshot()) && !checkBoardSession()
+  if (!current()) return
+  todoNavigation.value = 'checking'
+  try {
+    const verified = await client.readVerifiedTodo(projectNo, target.sheetId, current)
+    if (!current()) return
+    if (verified?.sheetId === target.sheetId && verified.viewId === target.viewId) emit('open-multitable', target)
+    else todoNavigation.value = 'unavailable'
+  } catch {
+    if (current()) todoNavigation.value = 'unavailable'
+  } finally {
+    if (ticket === todoNavigationGeneration && todoNavigation.value === 'checking') todoNavigation.value = 'idle'
+  }
+}
+
+const targetRecheckBusy = computed(() => targetRecheck.value === 'checking' || fieldsBusy.value
+  || lifecycleBusy.value || pilotBusy.value || syncBusy.value || refreshing.value)
+const targetRecheckText = computed(() => {
+  switch (targetRecheck.value) {
+    case 'checking': return bi('正在核对登记表…', 'Checking the registered table…')
+    case 'active': return registeredTodoTarget.value
+      ? bi('已重新核对登记表。请再次点击「打开待填写」。', 'Registered table verified. Select Open pending entries again.')
+      : bi('已核对登记表，当前没有可用的待填写视图。', 'Registered table verified. A pending entries view is unavailable.')
+    case 'archived': return bi('项目已归档，当前不能打开待填写。', 'This project is archived. Pending entries cannot be opened.')
+    case 'absent': return bi('项目当前没有已登记的备料表。', 'No stock preparation table is registered for this project.')
+    case 'unavailable': return bi('暂时无法核对登记表，请稍后重试。', 'Cannot verify the registered table right now. Try again later.')
+    default: return ''
+  }
+})
+watch([openedProjectNo, homeGeneration, () => props.projectTargetApi], () => {
+  targetRecheck.value = 'idle'
+}, { flush: 'sync' })
+
+function requestTargetRecheck(): void {
+  if (checkBoardSession() || targetRecheckBusy.value || !canOpenStockPrepProjectBoard(auth.getAccessSnapshot())) return
+  if (fieldsChanged.value) targetRecheck.value = 'confirm'
+  else void recheckProjectTarget()
+}
+
+async function recheckProjectTarget(): Promise<void> {
+  if (checkBoardSession() || targetRecheckBusy.value || !canOpenStockPrepProjectBoard(auth.getAccessSnapshot())) return
+  if (fieldsChanged.value && targetRecheck.value !== 'confirm') return
+  const projectNo = openedProjectNo.value
+  if (!projectNo) return
+  const scope = props.scope
+  const api = props.projectTargetApi
+  const owner = homeGeneration.value
+  const revision = ++targetRecheckRevision.value
+  const current = () => revision === targetRecheckRevision.value && targetRecheck.value === 'checking'
+    && owner === homeGeneration.value && openedProjectNo.value === projectNo && scope === props.scope
+    && api === props.projectTargetApi && canOpenStockPrepProjectBoard(auth.getAccessSnapshot()) && !checkBoardSession()
+  targetRecheck.value = 'checking'
+  boardBeforeTargetRecheck.value = board.value
+  todoNavigation.value = 'idle'
+  // The registration may have changed even if all its public handles are reused.
+  projectTarget.value = null
+  projectFieldsGeneration += 1
+  setProjectFields(null)
+  fieldsNotice.value = null
+  closeLifecyclePrompt()
+  closePilotPrompt()
+  lifecycleNotice.value = null
+  pilotNotice.value = null
+  const state = await loadProjectTarget(projectNo, current)
+  if (current()) targetRecheck.value = state?.status ?? 'unavailable'
+}
 
 function targetPlain(id: string): StockPrepPlainEntry {
   return stockPrepProjectTargetPlain(id) ?? { zh: id, en: id }
@@ -2307,6 +2881,8 @@ const lifecyclePrompt = ref<StockPrepProjectLifecycleAction | null>(null)
 const lifecycleTyped = ref('')
 const lifecycleBusy = ref(false)
 const lifecycleNotice = ref<StockPrepProjectLifecycleOutcome | null>(null)
+let lifecycleGeneration = 0
+watch(() => props.projectTargetApi, resetLifecycle, { flush: 'sync' })
 const lifecycleTypedMatches = computed<boolean>(() => stockPrepProjectNumbersMatch(openedProjectNo.value, lifecycleTyped.value))
 
 function openLifecyclePrompt(action: StockPrepProjectLifecycleAction): void {
@@ -2320,28 +2896,36 @@ function closeLifecyclePrompt(): void {
   lifecycleTyped.value = ''
 }
 
+function resetLifecycle(): void {
+  lifecycleGeneration += 1
+  closeLifecyclePrompt()
+  lifecycleNotice.value = null
+  lifecycleBusy.value = false
+}
+
 async function confirmLifecycle(): Promise<void> {
   const action = lifecyclePrompt.value
   const projectNo = openedProjectNo.value
-  if (!action || !projectNo || lifecycleBusy.value) return
+  if (!action || !projectNo || lifecycleBusy.value || checkBoardSession()) return
+  // Archiving closes the editors in 表设置.
+  if (action === 'archive' && !confirmRuleLeave()) return
+  const ticket = ++lifecycleGeneration
+  const current = () => ticket === lifecycleGeneration && openedProjectNo.value === projectNo && !checkBoardSession()
   lifecycleBusy.value = true
   try {
     const outcome = await changeStockPreparationProjectTargetLifecycle({
       targetApi: projectTargetClient(),
       canPull: holdsLifecycleCapability(action === 'archive' ? 'projectTarget.archive' : 'projectTarget.restore'),
+      isCurrent: current,
     }, action, projectNo, lifecycleTyped.value)
+    if (!current()) return
     lifecycleNotice.value = outcome
     if (outcome.kind === 'done') {
       closeLifecyclePrompt()
-      if (outcome.state && openedProjectNo.value === projectNo) {
-        projectTargetGeneration += 1
-        projectTarget.value = outcome.state
-      } else if (openedProjectNo.value === projectNo) {
-        void loadProjectTarget(projectNo)
-      }
+      onProjectTargetChanged(outcome.state)
     }
   } finally {
-    lifecycleBusy.value = false
+    if (current()) lifecycleBusy.value = false
   }
 }
 
@@ -2434,6 +3018,7 @@ async function confirmPilotEnable(): Promise<void> {
       targetApi: projectTargetClient(),
       canEnable: holdsWorkbenchCapability('projectTarget.pilotEnable'),
     }, projectNo, pilotTyped.value)
+    if (openedProjectNo.value !== projectNo) return
     pilotNotice.value = outcome
     if (outcome.kind === 'done') {
       closePilotPrompt()
@@ -2455,6 +3040,20 @@ const pilotNoticeText = computed<StockPrepPlainEntry>(() => {
   if (notice.kind === 'mismatch') return stockPrepErrorPlain('STOCK_PREPARATION_PROJECT_CONFIRM_MISMATCH')
   if (notice.kind === 'not_permitted') return targetPlain('pilot_not_permitted')
   return stockPrepErrorPlain(notice.code ?? '')
+})
+
+// 「高级」 starts collapsed on every project. A prompt or an answer inside it opens it, so neither can go unseen.
+const advancedOpen = ref(false)
+const advancedPending = computed(() => Boolean(lifecyclePrompt.value || lifecycleNotice.value || pilotPrompt.value || pilotNotice.value))
+const advancedVisible = computed(() => openedProjectNo.value !== '' && (canArchiveTarget.value || canRestoreTarget.value
+  || projectPilot.value !== null || advancedPending.value || (yidaSectionVisible.value && yidaEntriesVisible.value)))
+watch([openedProjectNo, homeGeneration], () => {
+  closePilotPrompt()
+  pilotNotice.value = null
+  advancedOpen.value = false
+}, { flush: 'sync' })
+watch([lifecyclePrompt, lifecycleNotice, pilotPrompt, pilotNotice], () => {
+  if (advancedPending.value) advancedOpen.value = true
 })
 
 // ── S3 (ADR §5 O2(a) / Q5, register R-37) — the project-level columns and the overview refresh ─────
@@ -2502,7 +3101,7 @@ async function loadProjectFields(projectNo: string): Promise<void> {
 watch(
   // Multi-source on purpose: Vue compares each source on its own, so replacing `projectTarget` with
   // an equal-status state (every board re-read does) does not re-read the fields.
-  [openedProjectNo, () => projectTarget.value?.status ?? null],
+  [openedProjectNo, () => projectTarget.value?.status ?? null, targetRecheckRevision],
   ([projectNo, status], previous) => {
     if (!previous || previous[0] !== projectNo) fieldsNotice.value = null
     if (!projectNo || (status !== 'active' && status !== 'archived') || !holdsWorkbenchCapability('projectFields.read')) {
@@ -2514,10 +3113,11 @@ watch(
   },
 )
 
-/** Editable iff the caller holds `projectFields.update` AND the server says the sheet takes it (`may.update`, active). */
+/** Editing also waits while an uncertain registration is being rechecked or the draft discard is undecided. */
 const canSaveProjectFields = computed<boolean>(() => {
   const state = projectFields.value
-  return Boolean(state && state.status === 'active' && state.may.update && holdsWorkbenchCapability('projectFields.update'))
+  return Boolean(targetRecheck.value !== 'confirm' && targetRecheck.value !== 'checking'
+    && state && state.status === 'active' && state.may.update && holdsWorkbenchCapability('projectFields.update'))
 })
 
 const fieldsEditable = computed<boolean>(() => canSaveProjectFields.value)
@@ -2567,8 +3167,9 @@ const fieldsNoticeText = computed<StockPrepPlainEntry>(() => {
 
 onMounted(async () => {
   const seeded = (props.projectNo ?? '').trim()
+  const generation = homeGeneration.value
   await loadDirectory()
-  if (seeded) await loadBoard(seeded)
+  if (seeded && generation === homeGeneration.value && seeded === openedProjectNo.value && !checkBoardSession()) await loadBoard(seeded)
 })
 </script>
 
@@ -2577,6 +3178,13 @@ onMounted(async () => {
   display: flex;
   flex-direction: column;
   gap: var(--ms-space-4);
+  min-width: 0;
+  color: var(--ms-text-1);
+}
+
+.sp-board :is(button, summary, input):focus-visible {
+  outline: 2px solid var(--sp-accent, var(--ms-color-primary));
+  outline-offset: 2px;
 }
 
 .sp-board__lede {
@@ -2590,7 +3198,11 @@ onMounted(async () => {
   display: flex;
   flex-wrap: wrap;
   align-items: flex-end;
-  gap: var(--ms-space-3);
+  gap: var(--ms-space-2);
+  padding: var(--ms-space-3);
+  border: 1px solid var(--ms-border-light);
+  border-radius: var(--ms-radius-md);
+  background: var(--ms-bg-card);
 }
 
 .sp-board__field {
@@ -2602,8 +3214,12 @@ onMounted(async () => {
 }
 
 .sp-board__field input {
-  min-width: 240px;
-  padding: 6px 8px;
+  box-sizing: border-box;
+  width: min(100%, 260px);
+  min-height: 36px;
+  padding: 6px 10px;
+  color: var(--ms-text-1);
+  background: var(--ms-bg-card);
   border: 1px solid var(--ms-border-light);
   border-radius: 6px;
   font: inherit;
@@ -2626,10 +3242,6 @@ onMounted(async () => {
 .sp-board__fill-cta:disabled {
   opacity: 0.55;
   cursor: not-allowed;
-}
-
-.sp-board__button--placeholder {
-  border-style: dashed;
 }
 
 .sp-board__error,
@@ -2657,6 +3269,7 @@ onMounted(async () => {
 }
 
 .sp-board__status {
+  background: var(--ms-bg-card);
   padding: var(--ms-space-3);
   border: 1px solid var(--ms-border-light);
   border-radius: 8px;
@@ -2664,16 +3277,26 @@ onMounted(async () => {
 
 .sp-board__title {
   display: flex;
+  align-items: center;
   flex-wrap: wrap;
-  align-items: baseline;
-  gap: var(--ms-space-2);
-  margin: 0 0 var(--ms-space-3);
-  font-size: 15px;
+  gap: var(--ms-space-3);
+  margin: 0;
+  font-size: clamp(20px, 2.5vw, 26px);
+  line-height: 1.3;
 }
 
-.sp-board__name {
+.sp-board__identity {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.sp-board__no {
   color: var(--ms-text-2);
+  font-size: 13px;
   font-weight: 400;
+  font-variant-numeric: tabular-nums;
 }
 
 .sp-board__posture {
@@ -2686,7 +3309,7 @@ onMounted(async () => {
 
 .sp-board__posture--warning { background: color-mix(in srgb, var(--ms-color-warning) 16%, transparent); color: var(--ms-color-warning); }
 .sp-board__posture--danger { background: color-mix(in srgb, var(--ms-color-danger) 16%, transparent); color: var(--ms-color-danger); }
-.sp-board__posture--primary { background: color-mix(in srgb, var(--ms-color-primary) 16%, transparent); color: var(--ms-color-primary); }
+.sp-board__posture--primary { background: color-mix(in srgb, var(--ms-color-primary) 16%, transparent); color: var(--sp-accent, var(--ms-color-primary)); }
 .sp-board__posture--success { background: color-mix(in srgb, var(--ms-color-success) 16%, transparent); color: var(--ms-color-success); }
 .sp-board__posture--info { background: color-mix(in srgb, var(--ms-color-info) 20%, transparent); color: var(--ms-color-info); }
 .sp-board__posture--neutral { background: var(--ms-bg-page); color: var(--ms-text-3); }
@@ -2711,20 +3334,49 @@ onMounted(async () => {
   padding: 4px 0;
   border: none;
   background: none;
-  color: var(--ms-color-primary, #1677ff);
+  color: var(--sp-accent, var(--ms-color-primary));
   font: inherit;
   font-size: 13px;
   cursor: pointer;
 }
 
-/* In home mode the search box IS the 「拉一个新项目」 card's input, so it joins the dashed block the
-   home page renders directly above it rather than floating loose under the cards. */
-.sp-board__search--home {
-  margin-top: calc(var(--ms-space-4) * -1);
-  padding: 0 var(--ms-space-3) var(--ms-space-3);
-  border: 1px dashed var(--ms-border-light);
-  border-top: none;
-  border-radius: 0 0 8px 8px;
+.sp-board__quiet,
+.sp-board__button--quiet {
+  padding: 6px 10px;
+  border: 1px solid transparent;
+  border-radius: var(--ms-radius-sm);
+  background: transparent;
+  color: var(--ms-text-2);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.sp-board__secondary {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--ms-space-3);
+  border-top: 1px solid var(--ms-border-light);
+  padding-top: var(--ms-space-3);
+}
+
+.sp-board__guide {
+  min-width: 0;
+  max-width: 65ch;
+  color: var(--ms-text-2);
+  font-size: 13px;
+}
+
+.sp-board__guide summary { cursor: pointer; }
+.sp-board__guide[open] summary { margin-bottom: var(--ms-space-2); }
+
+.sp-board__button:hover:not(:disabled),
+.sp-board__open:hover:not(:disabled),
+.sp-board__quiet:hover {
+  border-color: var(--sp-accent, var(--ms-color-primary));
+  color: var(--sp-accent, var(--ms-color-primary));
 }
 
 .sp-board__next-step {
@@ -2734,9 +3386,10 @@ onMounted(async () => {
   justify-content: space-between;
   gap: var(--ms-space-3);
   padding: var(--ms-space-3);
-  border: 1px solid var(--ms-color-primary);
+  border: 1px solid var(--ms-border-light);
+  border-inline-start: 3px solid var(--ms-color-primary);
   border-radius: 8px;
-  background: color-mix(in srgb, var(--ms-color-primary) 6%, var(--ms-bg-card));
+  background: var(--sp-selected, var(--ms-bg-page));
 }
 
 .sp-board__next-step-text {
@@ -2744,6 +3397,11 @@ onMounted(async () => {
   color: var(--ms-text-1);
   font-size: 13px;
   line-height: 1.7;
+}
+
+.sp-board__next-step-label {
+  color: var(--sp-accent, var(--ms-color-primary));
+  font-size: 13px;
 }
 
 .sp-board__next-step-button {
@@ -2760,7 +3418,7 @@ onMounted(async () => {
 
 .sp-board__facts {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
   gap: var(--ms-space-3);
   margin: 0;
 }
@@ -2798,7 +3456,7 @@ onMounted(async () => {
   border: none;
   background: none;
   padding: 0;
-  color: var(--ms-color-primary, #1677ff);
+  color: var(--sp-accent, var(--ms-color-primary));
   font: inherit;
   cursor: pointer;
   text-decoration: underline;
@@ -3004,6 +3662,25 @@ onMounted(async () => {
   line-height: 1.6;
 }
 
+/* 表设置 and 高级: one card each, their parts one under the other. */
+.sp-board__settings,
+.sp-board__advanced {
+  padding: var(--ms-space-3);
+  border: 1px solid var(--ms-border-light);
+  border-radius: 8px;
+  background: var(--ms-bg-card);
+  font-size: 13px;
+  line-height: 1.6;
+}
+.sp-board__settings { display: grid; gap: var(--ms-space-3); min-width: 0; }
+.sp-board__settings > * + * { padding-top: var(--ms-space-3); border-top: 1px solid var(--ms-border-light); }
+.sp-board__settings > .sp-board__settings-title + * { padding-top: 0; border-top: 0; }
+.sp-board__settings-title { margin: 0; font-size: 15px; }
+.sp-board__advanced > summary { color: var(--ms-text-2); cursor: pointer; }
+.sp-board__advanced > :not(summary) { margin-top: var(--ms-space-3); }
+.sp-board__advanced > .sp-board__link { display: block; }
+.sp-board__conditions { margin: 4px 0; padding-inline-start: 1.4em; }
+
 .sp-board__target-line {
   margin: 0;
   color: var(--ms-text-1);
@@ -3013,4 +3690,11 @@ onMounted(async () => {
   margin-left: var(--ms-space-2);
   color: var(--ms-text-2);
 }
+@media (max-width: 600px) {
+  .sp-board__field { flex-basis: 100%; }
+  .sp-board__field input { width: 100%; }
+  .sp-board__next-step-button { max-width: 100%; }
+  .sp-board__posture { margin-left: 0; }
+}
+.sp-board__integration-tools > span { color: var(--ms-text-2); }
 </style>

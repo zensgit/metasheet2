@@ -698,3 +698,360 @@ describe('exportApprovalsCsv (F3-E1)', () => {
     // `URL.createObjectURL` is the very Blob this function returned).
   })
 })
+
+/**
+ * `listApprovals`'s optional session check (the to-do page passes one). It must reach `apiFetch` on
+ * both request paths the function has, and a call without it must send no check at all.
+ */
+describe('listApprovals session check', () => {
+  async function withListClient(run: (api: typeof import('../src/approvals/api'), fetchMock: ReturnType<typeof vi.fn>) => Promise<void>): Promise<void> {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ data: [], total: 0 }), { status: 200 }))
+    vi.resetModules()
+    vi.stubEnv('DEV', false)
+    vi.stubGlobal('fetch', fetchMock)
+    try {
+      await run(await import('../src/approvals/api'), fetchMock)
+    } finally {
+      vi.unstubAllEnvs()
+      vi.unstubAllGlobals()
+      vi.resetModules()
+    }
+  }
+
+  it.each([
+    ['the attendance list', { tab: 'pending', workflowKey: 'attendance.request' }],
+    ['any other list', { tab: 'pending' }],
+  ] as const)('refuses a changed session before sending %s, and lets a call without a check through', async (_name, query) => {
+    await withListClient(async (api, fetchMock) => {
+      await expect(api.listApprovals(query, () => { throw new Error('SESSION_CHANGED') })).rejects.toThrow('SESSION_CHANGED')
+      expect(fetchMock).not.toHaveBeenCalled()
+      await expect(api.listApprovals(query)).resolves.toEqual({ data: [], total: 0 })
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+    })
+  })
+})
+
+describe('approval writes from a retired session', () => {
+  type ApprovalApi = typeof import('../src/approvals/api')
+  const request = { templateId: 'tpl_synthetic', formData: {} }
+  const orgKey = 'metasheet.explicitSessionOrg.v1'
+  const fetchMock = vi.fn()
+
+  function deferResponse() {
+    let settle!: (response: Response) => void
+    fetchMock.mockReturnValueOnce(new Promise<Response>(resolve => { settle = resolve }))
+    return settle
+  }
+
+  function failedSubmitResponse(message: string) {
+    return new Response(JSON.stringify({ error: { message } }), { status: 400 })
+  }
+
+  function installSession(actor: string, tenantId: string) {
+    const exp = Math.floor(Date.now() / 1000) + 3600
+    const token = `test.${btoa(JSON.stringify({ sub: actor, tenantId, exp }))}.test`
+    const marker = JSON.stringify({ state: 'ready', token, actor, tenantId, exp, epoch: tenantId })
+    localStorage.setItem('auth_token', token)
+    localStorage.setItem('jwt', token)
+    localStorage.setItem(orgKey, marker)
+    return { token, marker }
+  }
+
+  beforeEach(() => {
+    vi.resetModules()
+    vi.stubEnv('DEV', false)
+    vi.stubGlobal('fetch', fetchMock.mockReset())
+    installSession('member', 'org-a')
+    return () => {
+      for (const key of ['auth_token', 'jwt', orgKey]) localStorage.removeItem(key)
+      vi.unstubAllEnvs()
+      vi.unstubAllGlobals()
+      vi.resetModules()
+    }
+  })
+
+  const requests = [
+    ['createApproval', (api: ApprovalApi) => api.createApproval(request)],
+    ['previewApprovalRoute', (api: ApprovalApi) => api.previewApprovalRoute(request)],
+    ['previewTemplateRoute', (api: ApprovalApi) => api.previewTemplateRoute(request.templateId, { sampleFormData: {} })],
+  ] as const
+
+  async function setupStore() {
+    const { createPinia } = await import('pinia')
+    const { useApprovalStore } = await import('../src/approvals/store')
+    return useApprovalStore(createPinia())
+  }
+
+  function installOrdinarySession(actor: string) {
+    const { token } = installSession(actor, 'org-a')
+    localStorage.removeItem(orgKey)
+    return token
+  }
+
+  function switchOrdinarySession(actor: string) {
+    const newValue = installOrdinarySession(actor)
+    fetchMock.mockResolvedValueOnce(new Response('{}', { status: 200 }))
+    window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token', newValue }))
+  }
+
+  async function setupStorageStore() {
+    const { effectScope } = await import('vue')
+    const { useAuth } = await import('../src/composables/useAuth')
+    const scope = effectScope()
+    scope.run(() => { useAuth() })
+    const store = await setupStore()
+    return { store, scope }
+  }
+
+  it.each(requests)('does not sign out a replacement account or organization on a late %s 401', async (name, start) => {
+    const api = await import('../src/approvals/api')
+    const settle = deferResponse()
+    const pending = start(api)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    const { token, marker } = name === 'createApproval'
+      ? installSession('other', 'org-a')
+      : installSession('member', 'org-b')
+    settle(new Response(null, { status: 401 }))
+    await expect(pending).rejects.toThrow()
+    expect(localStorage.getItem('auth_token')).toBe(token)
+    expect(localStorage.getItem('jwt')).toBe(token)
+    expect(localStorage.getItem(orgKey)).toBe(marker)
+  })
+
+  it('still clears current credentials for a same-session 401', async () => {
+    const api = await import('../src/approvals/api')
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 401 }))
+    await expect(api.createApproval(request)).rejects.toThrow()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(localStorage.getItem('auth_token')).toBeNull()
+    expect(localStorage.getItem(orgKey)).toBeNull()
+  })
+
+  it('retires a pending submit and keeps a late error out of the next session', async () => {
+    const { notifyAuthPrincipalChange } = await import('../src/composables/authPrincipal')
+    const store = await setupStore()
+    try {
+      const settle = deferResponse()
+      const pending = store.submitApproval(request)
+      expect(store.loading).toBe(true)
+      installSession('member', 'org-b')
+      notifyAuthPrincipalChange()
+      await Promise.resolve()
+      expect.soft(store.loading).toBe(false)
+
+      const settleNew = deferResponse()
+      const current = store.submitApproval(request)
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+      store.error = 'new session error'
+      settle(new Response(JSON.stringify({ error: { message: 'old submission rejected' } }), { status: 400 }))
+      await expect(pending).rejects.toThrow()
+      expect.soft(store.error).toBe('new session error')
+      expect.soft(store.loading).toBe(true)
+      settleNew(new Response(JSON.stringify({ id: 'current' }), { status: 200 }))
+      await expect(current).resolves.toEqual({ id: 'current' })
+      expect(store.loading).toBe(false)
+    } finally {
+      store.$dispose()
+    }
+  })
+
+  it('still reports both successful submits from the same session', async () => {
+    const store = await setupStore()
+    try {
+      const firstResponse = deferResponse()
+      const first = store.submitApproval(request)
+      const secondResponse = deferResponse()
+      const second = store.submitApproval(request)
+      firstResponse(new Response(JSON.stringify({ id: 'first' })))
+      await expect(first).resolves.toEqual({ id: 'first' })
+      expect(store.loading).toBe(true)
+      secondResponse(new Response(JSON.stringify({ id: 'second' })))
+      await expect(second).resolves.toEqual({ id: 'second' })
+      expect(store.loading).toBe(false)
+    } finally {
+      store.$dispose()
+    }
+  })
+
+  it.each(requests)('rejects a late %s DTO when the session changes after the response arrives but before JSON finishes', async (name, start) => {
+    const api = await import('../src/approvals/api')
+    const { notifyAuthPrincipalChange } = await import('../src/composables/authPrincipal')
+    const settle = deferResponse()
+    let resolveJson!: (value: unknown) => void
+    let markJsonStarted!: () => void
+    const jsonBody = new Promise<unknown>(resolve => { resolveJson = resolve })
+    const jsonStarted = new Promise<void>(resolve => { markJsonStarted = resolve })
+    const response = new Response(null, { status: 200 })
+    const json = vi.spyOn(response, 'json').mockImplementation(() => {
+      markJsonStarted()
+      return jsonBody
+    })
+    const pending = start(api)
+    settle(response)
+    await jsonStarted
+    expect(json).toHaveBeenCalledTimes(1)
+
+    installSession('other', 'org-b')
+    notifyAuthPrincipalChange()
+    const rejection = expect(pending).rejects.toThrow('TODO_SESSION_CHANGED')
+    resolveJson(name === 'createApproval'
+      ? { id: 'retired-approval' }
+      : { route: [], truncated: false })
+    await rejection
+  })
+
+  it('clears submit loading after a current-session 401 really removes credentials', async () => {
+    const store = await setupStore()
+    try {
+      fetchMock.mockResolvedValueOnce(new Response(null, { status: 401 }))
+      await expect(store.submitApproval(request)).rejects.toThrow()
+      expect(localStorage.getItem('auth_token')).toBeNull()
+      expect(localStorage.getItem('jwt')).toBeNull()
+      expect(localStorage.getItem(orgKey)).toBeNull()
+      expect(store.loading).toBe(false)
+    } finally {
+      store.$dispose()
+    }
+  })
+
+  it('clears a failed submit error on identity change and preserves the replacement request error', async () => {
+    const { notifyAuthPrincipalChange } = await import('../src/composables/authPrincipal')
+    const store = await setupStore()
+    try {
+      fetchMock.mockResolvedValueOnce(new Response(
+        JSON.stringify({ error: { message: 'old submission failed' } }),
+        { status: 400 },
+      ))
+      await expect(store.submitApproval(request)).rejects.toThrow('old submission failed')
+      expect(store.error).toBe('old submission failed')
+
+      installSession('other', 'org-a')
+      notifyAuthPrincipalChange()
+      await Promise.resolve()
+      expect(store.error).toBeNull()
+
+      fetchMock.mockResolvedValueOnce(new Response(
+        JSON.stringify({ error: { message: 'new submission failed' } }),
+        { status: 400 },
+      ))
+      await expect(store.submitApproval(request)).rejects.toThrow('new submission failed')
+      expect(store.error).toBe('new submission failed')
+      expect(store.loading).toBe(false)
+    } finally {
+      store.$dispose()
+    }
+  })
+
+  it('keeps history loading set while the replacement session request is pending and the old request settles', async () => {
+    const { notifyAuthPrincipalChange } = await import('../src/composables/authPrincipal')
+    const store = await setupStore()
+    try {
+      const settleOld = deferResponse()
+      const oldSubmit = store.submitApproval(request)
+      expect(store.loading).toBe(true)
+
+      installSession('member', 'org-b')
+      notifyAuthPrincipalChange()
+      const settleCurrent = deferResponse()
+      const currentHistory = store.loadHistory('apv_current')
+      expect(store.loading).toBe(true)
+
+      await Promise.resolve()
+      expect.soft(store.loading).toBe(true)
+      settleOld(new Response(null, { status: 401 }))
+      await expect(oldSubmit).rejects.toThrow()
+      expect(store.history).toEqual([])
+      expect(store.loading).toBe(true)
+
+      settleCurrent(new Response(JSON.stringify([{ id: 'current-history' }]), { status: 200 }))
+      await currentHistory
+      expect(store.history).toEqual([{ id: 'current-history' }])
+      expect(store.loading).toBe(false)
+    } finally {
+      store.$dispose()
+    }
+  })
+
+  it('clears a failed submit on a real storage account switch without an organization marker', async () => {
+    installOrdinarySession('account-a')
+    const { store, scope } = await setupStorageStore()
+    try {
+      fetchMock.mockResolvedValueOnce(failedSubmitResponse('account A submission failed'))
+      await expect(store.submitApproval(request)).rejects.toThrow('account A submission failed')
+      expect(store.error).toBe('account A submission failed')
+
+      switchOrdinarySession('account-b')
+      await Promise.resolve()
+      expect(localStorage.getItem(orgKey)).toBeNull()
+      expect(store.error).toBeNull()
+
+      fetchMock.mockResolvedValueOnce(failedSubmitResponse('account B submission failed'))
+      await expect(store.submitApproval(request)).rejects.toThrow('account B submission failed')
+      expect(store.error).toBe('account B submission failed')
+      expect(store.loading).toBe(false)
+    } finally {
+      store.$dispose()
+      scope.stop()
+    }
+  })
+
+  it('transfers pending submit state through a real storage account switch without an organization marker', async () => {
+    installOrdinarySession('account-a')
+    const { store, scope } = await setupStorageStore()
+    try {
+      const settleOld = deferResponse()
+      const oldSubmit = store.submitApproval(request)
+      expect(store.loading).toBe(true)
+
+      switchOrdinarySession('account-b')
+      await Promise.resolve()
+      expect(localStorage.getItem(orgKey)).toBeNull()
+      expect(store.loading).toBe(false)
+
+      const settleCurrent = deferResponse()
+      const current = store.submitApproval(request)
+      // Switching accounts also refreshes the admin capabilities of the new account.
+      expect(fetchMock.mock.calls.map(([url, init]) => [
+        init?.method ?? 'GET', new URL(String(url), window.location.origin).pathname,
+      ])).toEqual([
+        ['POST', '/api/approvals'],
+        ['GET', '/api/admin/access-capabilities'],
+        ['POST', '/api/approvals'],
+      ])
+      store.error = 'account B submission error'
+      settleOld(failedSubmitResponse('account A late rejection'))
+      await expect(oldSubmit).rejects.toThrow('TODO_SESSION_CHANGED')
+      expect(store.error).toBe('account B submission error')
+      expect(store.loading).toBe(true)
+
+      settleCurrent(new Response(JSON.stringify({ id: 'account-b-approval' }), { status: 200 }))
+      await expect(current).resolves.toEqual({ id: 'account-b-approval' })
+      expect(store.error).toBe('account B submission error')
+      expect(store.loading).toBe(false)
+    } finally {
+      store.$dispose()
+      scope.stop()
+    }
+  })
+
+  it('keeps the current submit through a same-account permission storage refresh', async () => {
+    installOrdinarySession('account-a')
+    const { store, scope } = await setupStorageStore()
+    try {
+      const settle = deferResponse()
+      const current = store.submitApproval(request)
+      expect(store.loading).toBe(true)
+
+      window.dispatchEvent(new StorageEvent('storage', { key: 'user_permissions' }))
+      await Promise.resolve()
+      expect(store.loading).toBe(true)
+
+      settle(new Response(JSON.stringify({ id: 'current-approval' }), { status: 200 }))
+      await expect(current).resolves.toEqual({ id: 'current-approval' })
+      expect(store.loading).toBe(false)
+    } finally {
+      store.$dispose()
+      scope.stop()
+    }
+  })
+})

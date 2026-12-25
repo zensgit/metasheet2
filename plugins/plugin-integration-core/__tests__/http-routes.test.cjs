@@ -1012,6 +1012,7 @@ async function testExternalSystemRoutes() {
     kind: 'erp',
     role: 'target',
     status: 'active',
+    expectedStatus: 'active',
     lastTestedAt: testStatusUpdate.lastTestedAt,
     lastError: null,
   })
@@ -1116,10 +1117,10 @@ async function testExternalSystemTestPersistsFailureAndPreservesInactive() {
 
   assertOkResponse(res, 200)
   assert.equal(res.body.data.ok, false)
-  assert.equal(res.body.data.system.status, 'error')
+  assert.equal(res.body.data.system.status, 'inactive')
   const statusUpdate = findCall(calls, 'upsertExternalSystem')[1]
   assert.equal(statusUpdate.projectId, 'project_inactive', 'failed connection test preserves project scope')
-  assert.equal(statusUpdate.status, 'error')
+  assert.equal(statusUpdate.status, 'inactive', 'failed test does not make a disabled system readable')
   assert.equal(statusUpdate.lastError, 'ERP endpoint unavailable')
 
   calls.length = 0
@@ -1145,6 +1146,29 @@ async function testExternalSystemTestPersistsFailureAndPreservesInactive() {
   assert.equal(inactiveUpdate.projectId, 'project_inactive', 'successful connection test preserves project scope')
   assert.equal(inactiveUpdate.status, 'inactive', 'successful test does not activate inactive systems')
   assert.equal(inactiveUpdate.lastError, null)
+
+  // Disabled while an active system was being tested: the first write is refused, the second leaves status alone.
+  const writes = []
+  const registry = {
+    async getExternalSystemForAdapter(input) {
+      return { id: input.id, tenantId: input.tenantId, workspaceId: null, projectId: null, name: 'ERP', kind: 'erp', role: 'target', status: 'active' }
+    },
+    async upsertExternalSystem(input) {
+      writes.push(input)
+      if (writes.length === 1) throw Object.assign(new Error('changed'), { code: 'EXTERNAL_SYSTEM_CHANGED_MEANWHILE' })
+      return { id: input.id, status: 'inactive' }
+    },
+  }
+  const raced = createMockServices({
+    externalSystemRegistry: registry,
+    adapterRegistry: { createAdapter: () => ({ async testConnection() { return { ok: true } } }) },
+  })
+  const disabled = await invoke(mountRoutes(raced.services).routes, 'POST', '/api/integration/external-systems/:id/test', {
+    user: WRITE_USER, params: { id: 'sys_raced' },
+  })
+  assertOkResponse(disabled, 200)
+  assert.deepEqual(writes.map(({ status, expectedStatus }) => [status, expectedStatus]), [['active', 'active'], [undefined, undefined]])
+  assert.equal(writes[1].lastError, null)
 }
 
 async function testExternalSystemTestClearsErrorToActiveOnSuccess() {
@@ -1450,6 +1474,7 @@ async function testDiscoveryRoutes() {
   const dataSourceMetadata = res.body.data.find((adapter) => adapter.kind === 'data-source:sql-readonly')
   assert.equal(dataSourceMetadata.label, 'Read-only SQL data source')
   assert.equal(dataSourceMetadata.advanced, true)
+  assert.equal(dataSourceMetadata.readSetup, 'sql_table')
   assert.deepEqual(dataSourceMetadata.roles, ['source'], 'data-source:sql-readonly is source-only (NOT source/target/bidirectional)')
   assert.deepEqual(dataSourceMetadata.supports, ['testConnection', 'listObjects', 'getSchema', 'read'], 'data-source:sql-readonly supports has no upsert')
   assert.equal(dataSourceMetadata.supports.includes('upsert'), false, 'data-source:sql-readonly never advertises upsert')
@@ -5727,7 +5752,18 @@ async function testTableActionMvpPersistRoute() {
   assert.equal(adapterCalls.length, 0, 'inactive source fails before adapter creation')
   assert.equal(sourceCalls.length, 0, 'inactive source performs no source read')
   assert.equal(store.writes.length, 0, 'inactive source performs no internal write')
-  sourceStatus = 'active'
+  sourceStatus = undefined
+  res = await invoke(routes, 'POST', '/api/integration/table-actions/:actionId/mvp-persist', {
+    user: ADMIN_USER,
+    params: { actionId: PLM_STOCK_PREPARATION_ACTION_ID },
+    body: { parameters: { projectNo: 'P-001' } },
+  })
+  assert.equal(res.statusCode, 409, 'a source with no status is not taken for an active one')
+  assert.equal(res.body.error.code, 'TABLE_ACTION_SOURCE_NOT_ACTIVE')
+  assertArchiveLog(res, 'fail')
+  assert.equal(adapterCalls.length, 0)
+  // Everything below runs on `error`: a failed connection test must not hold back the archive.
+  sourceStatus = 'error'
 
   provisioningApi.findObjectSheet = undefined
   res = await invoke(routes, 'POST', '/api/integration/table-actions/:actionId/mvp-persist', {
@@ -6309,6 +6345,20 @@ async function testLargeBomLaneRefusesForeignProjectOnPlanStartAndRun() {
     const text = JSON.stringify(res.body)
     assert.equal(text.includes('P-OTHER') || text.includes('FOREIGN_PART') || text.includes('FOREIGN_KEY'), false, label + ': no row value leaks')
   }
+  const SPLIT_ID = 'dispatched_split_row'
+  const SPLIT_KEY = `split:v1:${'b'.repeat(64)}`
+  const addSplit = () => records.rows.push({
+    id: SPLIT_ID, sheetId: 'sheet_stock_configured', version: 1,
+    data: { projectNo: 'P-001', idempotencyKey: SPLIT_KEY, active: true, quantity: 3 },
+  })
+  const removeSplit = () => records.rows.splice(records.rows.findIndex((row) => row.id === SPLIT_ID), 1)
+  const assertSplitRefusal = (response) => {
+    assert.equal(response.statusCode, 409)
+    assert.equal(response.body.error.code, 'STOCK_PREP_SELECTED_APPEND_REVIEW_REQUIRED')
+    assert.deepEqual({ ...response.body.error.details }, { reason: 'selected_append_review_required', partial: false })
+    assert.ok(!JSON.stringify(response.body).includes(SPLIT_KEY))
+    assert.equal(writeCount(), 0, 'a refused legacy job leaves all business rows intact')
+  }
 
   let res = await invoke(mount.routes, 'POST', '/api/integration/table-actions/:actionId/large-bom/expansion-jobs', {
     user: READ_USER,
@@ -6333,6 +6383,13 @@ async function testLargeBomLaneRefusesForeignProjectOnPlanStartAndRun() {
   assertForeignRefusal(res, 'PLAN')
   assert.equal(writeCount(), 0, 'PLAN refusal writes nothing')
   removeForeign()
+  addSplit()
+  res = await invoke(mount.routes, 'POST', '/api/integration/table-actions/:actionId/large-bom/expansion-jobs/:jobId/plan', {
+    user: READ_USER,
+    params: { actionId: PLM_STOCK_PREPARATION_ACTION_ID, jobId },
+  })
+  assertSplitRefusal(res)
+  removeSplit()
   res = await invoke(mount.routes, 'POST', '/api/integration/table-actions/:actionId/large-bom/expansion-jobs/:jobId/plan', {
     user: READ_USER,
     params: { actionId: PLM_STOCK_PREPARATION_ACTION_ID, jobId },
@@ -6350,6 +6407,14 @@ async function testLargeBomLaneRefusesForeignProjectOnPlanStartAndRun() {
   assertForeignRefusal(res, 'START')
   assert.equal(writeCount(), 0, 'START refusal writes nothing')
   removeForeign()
+  addSplit()
+  res = await invoke(mount.routes, 'POST', '/api/integration/table-actions/:actionId/large-bom/expansion-jobs/:jobId/apply-jobs', {
+    user: WRITE_USER,
+    params: { actionId: PLM_STOCK_PREPARATION_ACTION_ID, jobId },
+    body: { confirm: {} },
+  })
+  assertSplitRefusal(res)
+  removeSplit()
   res = await invoke(mount.routes, 'POST', '/api/integration/table-actions/:actionId/large-bom/expansion-jobs/:jobId/apply-jobs', {
     user: WRITE_USER,
     params: { actionId: PLM_STOCK_PREPARATION_ACTION_ID, jobId },
@@ -6373,6 +6438,19 @@ async function testLargeBomLaneRefusesForeignProjectOnPlanStartAndRun() {
   assertOkResponse(res, 200)
   assert.equal(res.body.data.status, 'queued', 'RUN refusal leaves the apply job in the state it was in')
   removeForeign()
+  addSplit()
+  res = await invoke(mount.routes, 'POST', '/api/integration/table-actions/:actionId/large-bom/expansion-jobs/:jobId/apply-jobs/:applyJobId/run', {
+    user: WRITE_USER,
+    params: { actionId: PLM_STOCK_PREPARATION_ACTION_ID, jobId, applyJobId },
+  })
+  assertSplitRefusal(res)
+  res = await invoke(mount.routes, 'GET', '/api/integration/table-actions/:actionId/large-bom/expansion-jobs/:jobId/apply-jobs/:applyJobId', {
+    user: READ_USER,
+    params: { actionId: PLM_STOCK_PREPARATION_ACTION_ID, jobId, applyJobId },
+  })
+  assertOkResponse(res, 200)
+  assert.equal(res.body.data.status, 'queued', 'split detected after approval does not advance the job')
+  removeSplit()
   res = await invoke(mount.routes, 'POST', '/api/integration/table-actions/:actionId/large-bom/expansion-jobs/:jobId/apply-jobs/:applyJobId/run', {
     user: WRITE_USER,
     params: { actionId: PLM_STOCK_PREPARATION_ACTION_ID, jobId, applyJobId },
@@ -8461,13 +8539,13 @@ async function testReadSourceCompositionRoutes() {
     ],
   }
 
-  function compositionServices({ itemRows, bomRows, compositionStatus = 'approved', bomConfigStatus = 'approved', bomConfigMode = 'resolver_lookup' } = {}) {
+  function compositionServices({ itemRows, bomRows, compositionStatus = 'approved', bomConfigStatus = 'approved', bomConfigMode = 'resolver_lookup', systemStatus = 'active' } = {}) {
     const reads = []
     const writes = []
     const services = createMockServices({
       externalSystemRegistry: {
         async getExternalSystemForAdapter(input) {
-          return { id: input.id, kind: 'erp:k3-wise-webapi', credentials: { bearerToken: 'secret-token' }, config: { objects: {} } }
+          return { id: input.id, kind: 'erp:k3-wise-webapi', status: systemStatus, credentials: { bearerToken: 'secret-token' }, config: { objects: {} } }
         },
       },
       readSourceCompositionConfigStore: {
@@ -8538,6 +8616,29 @@ async function testReadSourceCompositionRoutes() {
     const evStr = JSON.stringify(ok.body.data.evidence)
     for (const leak of ['ITEM-777', 'internal_id', 'FItemID', 'FBOMNumber', 'M-001', 'secret-token', '/K3API', 'bom_number']) {
       assert.ok(!evStr.includes(leak), `composition evidence must not leak ${leak}`)
+    }
+  }
+
+  // ── a disabled system is not read, by a chain or by a single approved config; `error` (a failed
+  //    connection test) is still read ──
+  for (const [route, id] of [
+    ['/api/integration/read-source-compositions/:id/run', 'rscc_1'],
+    ['/api/integration/read-source-configs/:id/read', 'cfg-item'],
+  ]) {
+    for (const systemStatus of ['inactive', 'error']) {
+      const { services, reads } = compositionServices({
+        itemRows: [{ FItemID: 'I' }], bomRows: [{ FBOMNumber: 'B' }], systemStatus,
+      })
+      const res = await invoke(mountRoutes(services).routes, 'POST', route, {
+        user: READ_USER, params: { id }, body: { inputs: { key: 'M-001' } },
+      })
+      if (systemStatus === 'error') {
+        assertOkResponse(res, 200)
+        continue
+      }
+      assert.equal(res.statusCode, 409)
+      assert.equal(res.body.error.code, 'READ_SOURCE_SYSTEM_INACTIVE')
+      assert.equal(reads.length, 0, 'the disabled system is never contacted')
     }
   }
 
@@ -8815,26 +8916,26 @@ async function testBridgeAgentChecklistRoutes() {
   console.log('  testBridgeAgentChecklistRoutes OK')
 }
 
+function normalizedSourceConfig(systemId, requiredKind, fieldMap) {
+  const validation = validateReadSourceConfig({
+    version: 1,
+    systemId,
+    requiredKind,
+    object: 'stock-preparation-source',
+    mode: 'list_page',
+    readPath: '/readonly/stock-preparation',
+    readMethod: 'POST',
+    operations: ['read'],
+    containerPaths: ['Rows'],
+    fieldMap,
+  })
+  assert.equal(validation.valid, true, JSON.stringify(validation.errors))
+  return validation.normalized
+}
+
 // #3889: route-level proof that only an approved config reference reaches the feeder, the response
 // stays values-free, no internal/external write surface runs, and raw payload controls are rejected.
 async function testStockPreparationReadonlySourceRunRoutes() {
-  function normalizedSourceConfig(systemId, requiredKind, fieldMap) {
-    const validation = validateReadSourceConfig({
-      version: 1,
-      systemId,
-      requiredKind,
-      object: 'stock-preparation-source',
-      mode: 'list_page',
-      readPath: '/readonly/stock-preparation',
-      readMethod: 'POST',
-      operations: ['read'],
-      containerPaths: ['Rows'],
-      fieldMap,
-    })
-    assert.equal(validation.valid, true, JSON.stringify(validation.errors))
-    return validation.normalized
-  }
-
   const PLM_CONFIG_ID = 'private_plm_config_3889'
   const ERP_CONFIG_ID = 'private_erp_config_3889'
   const PLM_SYSTEM_ID = 'private_plm_system_3889'
@@ -9163,6 +9264,78 @@ async function testStockPreparationSourceRunRejectsSystemKindMismatch() {
   assert.equal(res.body.error.code, 'STOCK_PREPARATION_SOURCE_KIND_MISMATCH')
   assert.equal(adapterCalls, 0, 'a kind mismatch fails before any adapter is built')
   console.log('  testStockPreparationSourceRunRejectsSystemKindMismatch OK')
+}
+
+// A source somebody switched off feeds neither run; `error` only records a failed connection test, so
+// the run goes on to the source, which answers for itself.
+async function testStockPreparationSourceRunHonoursSystemStatus() {
+  let status
+  let adapterCalls = 0
+  const { services } = createMockServices({
+    readSourceConfigStore: {
+      async getForRuntime(input) {
+        const erp = input.id === 'private_status_erp_config'
+        return {
+          id: input.id,
+          status: 'approved',
+          systemId: 'private_status_system',
+          config: normalizedSourceConfig('private_status_system', erp ? 'erp:k3-wise-webapi' : 'plm:yuantus-wrapper', erp
+            ? [
+                { source: 'FItemID', target: 'erpMaterialInternalId' },
+                { source: 'FNumber', target: 'erpMaterialCode' },
+                { source: 'FName', target: 'erpMaterialName' },
+              ]
+            : [
+                { source: 'path', target: 'bomLinePath' },
+                { source: 'childCode', target: 'childDrawingNo' },
+                { source: 'quantity', target: 'designQty' },
+              ]),
+        }
+      },
+    },
+    externalSystemRegistry: {
+      async getExternalSystemForAdapter(input) {
+        return { id: input.id, tenantId: input.tenantId, kind: currentKind, status, credentials: {}, config: {} }
+      },
+    },
+    adapterRegistry: {
+      createAdapter() {
+        adapterCalls += 1
+        throw new Error('stop at the adapter')
+      },
+    },
+  })
+  let currentKind
+  const { routes } = mountRoutes(services)
+  for (const [kind, route, body] of [
+    ['plm:yuantus-wrapper', '/api/integration/stock-preparation/mvp/source-runs/plm-bom', {
+      projectId: 'business_project_1',
+      sourceProjectNo: 'SOURCE-PROJECT-1',
+      readSourceConfigId: 'private_status_plm_config',
+      syncRunId: 'plm_source_run_status',
+      snapshotBatchId: 'plm_snapshot_status',
+      snapshotVersion: 1,
+    }],
+    ['erp:k3-wise-webapi', '/api/integration/stock-preparation/mvp/source-runs/erp-materials', {
+      readSourceConfigId: 'private_status_erp_config',
+      syncRunId: 'erp_source_run_status',
+    }],
+  ]) {
+    currentKind = kind
+    adapterCalls = 0
+    status = 'inactive'
+    const refused = await invoke(routes, 'POST', route, { user: ADMIN_USER, body })
+    assert.equal(refused.statusCode, 409, `${kind}: an inactive source is refused`)
+    assert.equal(refused.body.error.code, 'READ_SOURCE_SYSTEM_INACTIVE')
+    assert.equal(adapterCalls, 0, `${kind}: no adapter is built for an inactive source`)
+    for (const readable of ['error', 'active']) {
+      adapterCalls = 0
+      status = readable
+      await invoke(routes, 'POST', route, { user: ADMIN_USER, body })
+      assert.equal(adapterCalls, 1, `${kind}: ${readable} goes on to the source`)
+    }
+  }
+  console.log('  testStockPreparationSourceRunHonoursSystemStatus OK')
 }
 
 // #3889: the approved-only gate lives in the config store, and the route must surrender to it. The happy
@@ -10113,6 +10286,29 @@ async function testStockPreparationSqlServerSealedSnapshotInternalRoute() {
     assert.equal(calls.length, before, 'invalid input never reaches runtime')
   }
 
+  // A deletion in progress excludes the run before it reads its source, and a run in progress
+  // holds the tenant activity lock (the project is unknown until decode) until it has persisted.
+  const lockEvents = []
+  let available = false
+  const writerActivity = { withConnection: work => work({ async query(sql, [, key]) {
+    const releasing = sql.includes('pg_advisory_unlock_shared')
+    lockEvents.push([releasing ? 'unlock' : 'lock', JSON.parse(key)])
+    return [releasing ? { released: true } : { locked: available }]
+  } }) }
+  const coordinated = createMockServices({
+    stockPreparationSqlServerRuntime: { async run() { lockEvents.push(['run']); return { status: 'COMPLETED' } } },
+  })
+  const fenced = mountRoutes(coordinated.services, { writerActivity })
+  const attempt = () => invoke(fenced.routes, 'POST', routePath, { body: { operationId: 'operation-4' }, user: admin, authenticatedTenantId: 'tenant-1' })
+  const busy = await attempt()
+  assert.equal(busy.statusCode, 409)
+  assert.equal(busy.body.error.code, 'STOCK_PREPARATION_PROJECT_DELETE_BUSY')
+  assert.deepEqual(lockEvents, [['lock', ['tenant-1', null]]])
+  available = true
+  lockEvents.length = 0
+  assertOkResponse(await attempt(), 200)
+  assert.deepEqual(lockEvents, [['lock', ['tenant-1', null]], ['run'], ['unlock', ['tenant-1', null]]])
+
   const nonAdmin = await invoke(routes, 'POST', routePath, {
     body: { operationId: 'operation-3' },
     user: {
@@ -10220,6 +10416,7 @@ async function main() {
   await testBridgeAgentChecklistRoutes()
   await testStockPreparationReadonlySourceRunRoutes()
   await testStockPreparationSourceRunRejectsUnapprovedConfig()
+  await testStockPreparationSourceRunHonoursSystemStatus()
   await testStockPreparationSourceRunRejectsSystemKindMismatch()
   await testStockPreparationErpSourceRunAutoPersistOn()
   await testStockPreparationErpSourceRunAutoPersistSteering()

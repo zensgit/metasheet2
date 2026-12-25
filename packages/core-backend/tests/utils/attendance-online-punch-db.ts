@@ -32,7 +32,7 @@ export function createOnlinePunchDbFixture(options: { retainHistoryInIsolatedDat
     const raw = await response.text()
     return { status: response.status, body: JSON.parse(raw), raw }
   }
-  async function user(admin = true) {
+  async function user(admin = true, memberOrgId = orgId) {
     const userId = randomUUID()
     users.push(userId)
     await pool.query(`INSERT INTO users (id,email,username,name,password_hash,role,permissions,is_active,is_admin)
@@ -46,8 +46,8 @@ export function createOnlinePunchDbFixture(options: { retainHistoryInIsolatedDat
       await pool.query('INSERT INTO user_roles (user_id,role_id) VALUES ($1,$2)',[userId,roleId])
       await pool.query("INSERT INTO user_namespace_admissions (user_id,namespace,enabled,source) VALUES ($1,'attendance',true,'test_fixture')",[userId])
     }
-    await pool.query('INSERT INTO user_orgs (user_id,org_id,is_active) VALUES ($1,$2,true)', [userId, orgId])
-    const minted = await request(`/api/auth/dev-token?userId=${userId}&tenantId=${orgId}&roles=viewer&perms=attendance:read,attendance:write,attendance:admin`, undefined, undefined, 'GET')
+    await pool.query('INSERT INTO user_orgs (user_id,org_id,is_active) VALUES ($1,$2,true)', [userId, memberOrgId])
+    const minted = await request(`/api/auth/dev-token?userId=${userId}&tenantId=${memberOrgId}&roles=viewer&perms=attendance:read,attendance:write,attendance:admin`, undefined, undefined, 'GET')
     if (minted.status !== 200 || typeof minted.body.token !== 'string') throw new Error('ONLINE_PUNCH_TOKEN_FIXTURE_FAILED')
     return { userId, token: minted.body.token as string }
   }

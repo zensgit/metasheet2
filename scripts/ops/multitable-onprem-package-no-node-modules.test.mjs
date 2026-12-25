@@ -18,7 +18,7 @@ const packageWorkflowPath = path.join(repoRoot, '.github/workflows/multitable-on
 const mainVerifyWorkflowPath = path.join(repoRoot, '.github/workflows/stock-prep-main-package-verify.yml')
 const buildScript = fs.readFileSync(buildScriptPath, 'utf8')
 const verifyScript = fs.readFileSync(verifyScriptPath, 'utf8')
-const packageWorkflow = fs.readFileSync(packageWorkflowPath, 'utf8')
+const packageWorkflow = fs.readFileSync(packageWorkflowPath, 'utf8').replace(/\r\n/g, '\n')
 const mainVerifyWorkflow = fs.readFileSync(mainVerifyWorkflowPath, 'utf8')
 
 function linuxApplyFixture(t) {
@@ -664,8 +664,8 @@ test('on-prem package build emits first-hop Windows bootstrap sidecar assets', (
   )
   assert.match(
     buildScript,
-    /cp "\$\{ROOT_DIR\}\/scripts\/ops\/multitable-onprem-deploy-launcher\.ps1" "\$BOOTSTRAP_PS1_TMP_PATH"/,
-    'the bootstrap PowerShell sidecar should reuse the current launcher implementation',
+    /cp "\$\{PACKAGE_ROOT\}\/scripts\/ops\/multitable-onprem-deploy-launcher\.ps1" "\$BOOTSTRAP_PS1_TMP_PATH"/,
+    'the bootstrap PowerShell sidecar must match the staged launcher, including its release policy',
   )
   assert.match(
     buildScript,

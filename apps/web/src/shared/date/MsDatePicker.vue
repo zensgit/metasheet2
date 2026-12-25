@@ -14,7 +14,9 @@ import MsCalendarPanel from './MsCalendarPanel.vue'
 defineOptions({ inheritAttrs: false })
 
 const props = defineProps<{
-  modelValue: string
+  modelValue?: string | null
+  contextKey?: string | number
+  commitOnChange?: boolean
   min?: string
   max?: string
   disabled?: boolean
@@ -51,7 +53,10 @@ const localToday = ref(localTodayIso())
 const anchor = computed(() => civilIso(props.today ?? '') ?? localToday.value)
 const tomorrowIso = computed(() => addCivilDays(anchor.value, 1))
 const nextMondayIso = computed(() => nextMonday(anchor.value))
-const selectedIso = computed(() => civilIso(accepted.value) ?? '')
+const selectedIso = computed(() => {
+  const typed = props.commitOnChange && !errorKind.value ? civilIso(draft.value) : null
+  return typed ?? civilIso(accepted.value) ?? ''
+})
 const errorMessage = computed(() => {
   if (errorKind.value === 'confirm') return isZh.value
     ? '可选范围已更新。按回车确认输入，或按 Esc 取消。'
@@ -75,11 +80,10 @@ function validationError(raw: string): ErrorKind | null {
   return isWithinCivilRange(raw, props.min, props.max) ? null : 'range'
 }
 
-function setError(kind: ErrorKind | null): void {
-  if (errorKind.value === kind) return
+function setError(kind: ErrorKind | null, reportContext = false): void {
   const wasInvalid = errorKind.value !== null
   errorKind.value = kind
-  if (wasInvalid !== (kind !== null)) emit('invalid', kind !== null)
+  if (reportContext || wasInvalid !== (kind !== null)) emit('invalid', kind !== null)
 }
 
 function describedBy(): string | undefined {
@@ -125,10 +129,18 @@ function commit(event: Event): void {
     return
   }
   const raw = target.value
+  // Bounds can make an untouched draft valid; blur's native change must not accept it.
+  if (event.type === 'change' && errorKind.value === 'confirm' && raw === draft.value) return
   const kind = validationError(raw)
   if (kind) {
     draft.value = raw
     setError(kind)
+    return
+  }
+  // In record editors an update can immediately persist. Keep intermediate keystrokes local.
+  if (props.commitOnChange && event.type === 'input') {
+    draft.value = raw
+    setError(null)
     return
   }
   accept(displayValue(raw))
@@ -206,7 +218,7 @@ let handlingEscape = false
 function onEnter(event: KeyboardEvent): void {
   if (event.isComposing) return
   event.preventDefault()
-  if (errorKind.value === 'confirm') commit(event)
+  if (props.commitOnChange || errorKind.value === 'confirm') commit(event)
   revealIfLeft()
 }
 
@@ -248,15 +260,18 @@ function unbind(): void {
   window.removeEventListener('scroll', place, true)
 }
 
-watch(() => props.modelValue, (value) => {
-  const next = value ?? ''
-  if (next === accepted.value) return
-  accepted.value = next
-  draft.value = displayValue(next)
-  open.value = false
-  showError.value = false
-  setError(validationError(next))
-})
+watch(
+  () => [props.contextKey, props.modelValue ?? ''] as const,
+  ([context, next], previous) => {
+    const contextChanged = context !== previous[0]
+    if (!contextChanged && next === accepted.value) return
+    accepted.value = next
+    draft.value = displayValue(next)
+    open.value = false
+    showError.value = false
+    setError(validationError(next), contextChanged)
+  },
+)
 
 watch(() => [props.min, props.max], () => {
   const changed = draft.value !== displayValue(accepted.value)

@@ -483,6 +483,18 @@ describe('ApprovalNewView — real date/datetime pickers (test report 2026-10-08
     }
   })
 
+  it.each(['date_half_day', 'date_minute'])('offset-free spring gap %s keeps wall clock order', async dateType => {
+    await mountView(rangeSchema(dateType))
+    for (const [key, time] of [['start', '02:30'], ['end', '03:15']]) {
+      typeInto(rangeDateInput('approval-date-range-' + key), '2026-03-08')
+      await flushUi()
+      await typeRangeTime('approval-date-range-' + key + '-time', time)
+    }
+    expect.soft(container!.querySelector('[data-testid="approval-date-range-duration-value"]')?.textContent).toMatch(/45 (分钟|min)/)
+    const formData = await submit()
+    expect(formData.trip).toEqual({ start: '2026-03-08T02:30:00', end: '2026-03-08T03:15:00' })
+  })
+
   it('a half-filled range blocks submit and route preview, and does not keep the filled end as a submit', async () => {
     await mountView(rangeSchema('date'))
     await pickRangeEndpoint('approval-date-range-start', '2026-10-15')

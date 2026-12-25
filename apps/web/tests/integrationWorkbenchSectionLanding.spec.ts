@@ -3,7 +3,10 @@ import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
+  resolveLegacyWorkbenchBookmarkRedirect,
   resolveWorkbenchLandingGroupId,
+  WORKBENCH_ADVANCED_PATH,
+  WORKBENCH_CATALOG_PATH,
   WORKBENCH_RAIL_GROUP_IDS,
   WORKBENCH_SECTION_GROUP_IDS,
 } from '../src/views/integrationWorkbenchLanding'
@@ -83,6 +86,37 @@ describe('resolveWorkbenchLandingGroupId', () => {
     for (const [sectionId, groupId] of Object.entries(WORKBENCH_SECTION_GROUP_IDS)) {
       expect(resolveWorkbenchLandingGroupId({ hash: `#${sectionId}` })).toBe(groupId)
     }
+  })
+})
+
+describe('resolveLegacyWorkbenchBookmarkRedirect', () => {
+  it('rewrites a catalog hash bookmark onto the implementer page once', () => {
+    expect(resolveLegacyWorkbenchBookmarkRedirect({
+      path: WORKBENCH_CATALOG_PATH,
+      hash: '#int-sec-connection',
+    })).toEqual({ path: WORKBENCH_ADVANCED_PATH, hash: '#int-sec-connection' })
+  })
+
+  it('rewrites ?section= onto the implementer page and keeps the query', () => {
+    expect(resolveLegacyWorkbenchBookmarkRedirect({
+      path: WORKBENCH_CATALOG_PATH,
+      query: { section: 'monitoring' },
+    })).toEqual({ path: WORKBENCH_ADVANCED_PATH, query: { section: 'monitoring' } })
+  })
+
+  it('leaves an ordinary catalog visit, including ?connect=, on the catalog', () => {
+    expect(resolveLegacyWorkbenchBookmarkRedirect({ path: WORKBENCH_CATALOG_PATH })).toBeNull()
+    expect(resolveLegacyWorkbenchBookmarkRedirect({
+      path: WORKBENCH_CATALOG_PATH,
+      query: { connect: 'sql' },
+    })).toBeNull()
+  })
+
+  it('does not rewrite the implementer page itself', () => {
+    expect(resolveLegacyWorkbenchBookmarkRedirect({
+      path: WORKBENCH_ADVANCED_PATH,
+      hash: '#int-sec-connection',
+    })).toBeNull()
   })
 })
 

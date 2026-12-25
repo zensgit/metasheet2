@@ -190,14 +190,20 @@ describe('source files that name a capability table', () => {
     'packages/core-backend/src/auth/admin-grant-target-ceremony.ts',
     'packages/core-backend/src/auth/strict-dingtalk-entry.ts',
     'packages/core-backend/src/db/migrate.ts',
+    // MO-A2a: the frozen organization-id column list the registry backfill reads (bound_org_id only, read-only).
+    'packages/core-backend/src/db/migrations/_org-registry-columns.ts',
     'packages/core-backend/src/db/migrations/zzzz20261106130000_create_directory_integration_capabilities.ts',
     'packages/core-backend/src/db/migrations/zzzz20261117183000_admin_grant_receiving_invalidation.ts',
+    // MO-A1b discard: lists the history table's integration_id as a reference that may dangle. It builds no SQL on it.
+    'packages/core-backend/src/directory/org-directory-sources.ts',
     'packages/core-backend/src/integrations/directory-integration-capabilities-write-service.ts',
     'packages/core-backend/src/integrations/integration-capability-evaluate.ts',
     'packages/core-backend/src/integrations/integration-capability-resolve-core.ts',
+    // R90 kit test fixture: a frozen list of migration file names. It runs no SQL.
+    'scripts/ops/r90/fixtures/migration-names.txt',
   ]
 
-  it('are exactly the audited readers, the one writer, the two migrations, and the runner help text', () => {
+  it('are exactly the audited readers, the one writer, the two migrations, the runner help text, and the R90 name list', () => {
     const named: string[] = []
     for (const root of ROOTS) {
       expect(existsSync(root), root).toBe(true)

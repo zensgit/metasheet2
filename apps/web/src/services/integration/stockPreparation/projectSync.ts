@@ -31,7 +31,7 @@
 // does NOT apply. It could — the server mints a token even in that state and `acceptManualConfirmHold`
 // would push the plan through with the held rows unwritten — and it deliberately does not, because
 // "the import half-succeeded and nobody said so" is precisely the failure the confirmation queue
-// exists to prevent. Instead it reconciles (which is what puts those rows in the 确认队列 tab) and
+// exists to prevent. Instead it reconciles (which is what puts those rows in the 数据冲突确认 tab) and
 // reports the write step as SKIP with the pending count, in the install page's SKIP-aware register:
 // a skipped step is human work still outstanding, rendered as prominently as a successful one.
 //
@@ -55,6 +55,9 @@
 // OPERATOR TYPED, which the panel echoes back to them and which never comes from a response.
 import { apiFetch } from '../../../utils/api'
 import { buildQueryString, type IntegrationApiEnvelope, type IntegrationScope } from '../workbench'
+import { createMaterialRulesApi } from './materialChangeRules'
+import { latestRestoredQuantityReviews, restoredQuantityReviewContextOf, type RestoredQuantityReview } from './refreshChangePlan'
+import { createStockPrepRefreshQueueApi, readLatestStockPrepQuantityReview } from './refreshQueue'
 import {
   parseStockPrepPullBatchOutcome,
   parseStockPrepPullBatchPreview,
@@ -77,6 +80,7 @@ export type StockPreparationProjectSyncStepStatus = 'pending' | 'ok' | 'skip' | 
 
 /** The closed reason vocabulary. The panel maps these to prose; nothing else reaches the DOM. */
 export type StockPreparationProjectSyncReason =
+  | 'SPLIT_BATCH_REVIEW_REQUIRED'
   // 1. 试算
   | 'PLAN_READY'
   | 'PLAN_HELD_FOR_CONFIRMATION'
@@ -124,7 +128,7 @@ export type StockPreparationProjectSyncReason =
   | 'PLAN_PILOT_OVER_SMALL_LANE_LIMIT'
   | 'PLAN_PILOT_STATE_UNREADABLE'
   // 备料分批拉取第一期 step 4 PR-7 (design §13, §23.8 F-19). SUSPENDED: a governed project's preview found holds only
-  // a 拉取人员 decides (on 「拉取待确认」) — the plan WAS produced, so the step is OK with the counts, and the write
+  // a 拉取人员 decides (on 「物料变更确认」) — the plan WAS produced, so the step is OK with the counts, and the write
   // SKIPs. RECOVERY_PENDING: an earlier write did not finish ("awaiting recovery" — never the source-data sentence of
   // PLAN_NOT_APPLYABLE). STATE_MOVED: 409, a write finished / a relationship was decided during this preview
   // ("preview again", the reason shown — never 「没能连上取数」). REFRESH_STORE_UNAVAILABLE: the batch-refresh store
@@ -133,10 +137,12 @@ export type StockPreparationProjectSyncReason =
   | 'PLAN_SUSPENDED'
   | 'PLAN_RECOVERY_PENDING'
   | 'PLAN_STATE_MOVED'
+  | 'PLAN_PROTECTED_SPEC_CHANGE'
+  | 'PLAN_PROTECTED_SPEC_UNVERIFIED'
   | 'PLAN_REFRESH_STORE_UNAVAILABLE'
   | 'PLAN_REFRESH_SCOPE_CHANGED'
   // 备料分批拉取第一期 step 5 PR-9 (R-77 ⑦, mirroring R-62 ⑦'s `suspended`): a governed project with a WRITTEN content
-  // change awaiting its review (变更复核 on 「拉取待确认」). The plan was produced — the step is OK with the count of
+  // change awaiting its review (变更复核 on 「物料变更确认」). The plan was produced — the step is OK with the count of
   // pending reviews — and the write SKIPs (the server mints no token). Human work, not a fault; never PLAN_NOT_APPLYABLE.
   | 'PLAN_REVIEW_PENDING'
   // 2. 确认
@@ -167,7 +173,8 @@ export type StockPreparationProjectSyncReason =
   | 'WRITE_FAILED'
   // Batch-refresh phase 0 step 1 — the write was refused or stopped by the project write lock. Each has
   // its own next step, and none of them may read 「数据没有变化,再点一次」 when that is not what happened:
-  // LOCKED (someone else is writing: retry later), SUPERSEDED (a newer preview exists: preview again),
+  // LOCKED (a write is running, possibly an earlier copy of this one: check the sheet),
+  // SUPERSEDED (a newer preview exists: preview again),
   // INTERRUPTED (this run lost its write turn part-way: some rows may have landed; preview again),
   // LOCK_UNAVAILABLE (the write-lock store is down: ask the platform admin).
   | 'WRITE_PROJECT_LOCKED'
@@ -175,8 +182,9 @@ export type StockPreparationProjectSyncReason =
   | 'WRITE_INTERRUPTED'
   | 'WRITE_LOCK_UNAVAILABLE'
   // Review round 1: the write-lock refusals split by what actually happened. BUSY: lost a race for the
-  // lock, no writer. TAKEN_OVER: the run lost its turn before writing anything. LOCK_FAILED_MIDWAY: the
-  // lock store failed after some rows landed (they may be on the sheet; never "nothing changed").
+  // lock, no writer (an earlier copy of this write may still have run). TAKEN_OVER: the run lost its turn
+  // before writing anything. LOCK_FAILED_MIDWAY: the lock store failed after some rows landed (they may be
+  // on the sheet; never "nothing changed").
   | 'WRITE_LOCK_BUSY'
   | 'WRITE_TAKEN_OVER'
   | 'WRITE_LOCK_FAILED_MIDWAY'
@@ -184,10 +192,23 @@ export type StockPreparationProjectSyncReason =
   // written" nor "rows landed" can be claimed (F1). And: the token was minted unbound (a preview by a
   // caller without write rights, or one from before the lock existed) — not "a newer preview exists" (F6).
   | 'WRITE_STOPPED_UNCONFIRMED'
+  // No answer to the write (the connection dropped, or a gateway gave up first), or only the refusal of a second copy the
+  // browser sent: the server may well have finished it.
+  | 'WRITE_ANSWER_LOST'
   | 'WRITE_TOKEN_UNBOUND'
   // S2 (R-36, Q4): the puller looked at the preview of a freshly created sheet and chose not to write.
   // Nothing was written; the new sheet stays (empty, 「还没拉过」) — there is no 「撤销新建」.
   | 'WRITE_NOT_CONFIRMED'
+  // KEPT DUPLICATES (「几条都留着」): the server refuses such a plan unless the request says a person accepted it
+  // (`confirm.acceptDuplicateResolution`), so the run either shows the operator how many groups and rows that is and
+  // writes on their yes, or stops without sending a write. DECLINED: they read it and said no (a SKIP). NOT_SHOWN:
+  // nobody was shown it (no confirm hook, or a yes that does not name the shown numbers). UNREADABLE: the plan's
+  // numbers are missing or contradict each other. REVIEW_REQUIRED: the server refused the write with
+  // 409 TABLE_ACTION_DUPLICATE_RESOLUTION_REVIEW_REQUIRED (before any host write).
+  | 'WRITE_KEPT_DUPLICATES_DECLINED'
+  | 'WRITE_KEPT_DUPLICATES_NOT_SHOWN'
+  | 'WRITE_KEPT_DUPLICATES_UNREADABLE'
+  | 'WRITE_KEPT_DUPLICATES_REVIEW_REQUIRED'
   // PR-7 — the apply's batch-refresh refusals (plugin stock-preparation-refresh-lanes.cjs), each with its own next
   // step: PULL_SUSPENDED (a SKIP — holds to decide, nothing written by construction), BINDING_STALE / STATE_MOVED
   // (preview again), RECOVERY_PENDING (awaiting recovery), REFRESH_STORE_UNAVAILABLE (503/501; "may have landed"
@@ -209,6 +230,8 @@ export type StockPreparationProjectSyncReason =
   | 'WRITE_ROW_CHANGED_MIDWAY'
   | 'WRITE_ROW_CHANGED'
   | 'WRITE_CHANGE_PLAN_STALE'
+  | 'WRITE_REDUCTION_REVIEW_REQUIRED'
+  | 'WRITE_PROTECTED_SPEC_CHANGE'
   // 4. 批次存档
   | 'BATCH_ARCHIVED'
   | 'BATCH_ALREADY_ARCHIVED'
@@ -230,6 +253,9 @@ export type StockPreparationProjectSyncReason =
   | 'BATCH_ARCHIVE_SOURCE_BINDING_SPLIT'
   | 'BATCH_ARCHIVE_SOURCE_PROJECT_NOT_FOUND'
   | 'BATCH_ARCHIVE_PLAN_NOT_READY'
+  // The same refusal on a run whose plan holds kept duplicates: the snapshot keys a line by its BOM path, so it
+  // cannot hold them, and syncing again would not help. The sheet itself is written.
+  | 'BATCH_ARCHIVE_KEPT_DUPLICATES'
   // #6475 round 2 — the archive is not what this sync wrote: the source changed after step ③, or the
   // sheet does not hold all of it. A FAIL, like the refusals above.
   | 'BATCH_ARCHIVE_SYNC_PARITY_MISMATCH'
@@ -244,6 +270,8 @@ export type StockPreparationProjectSyncReason =
   // archive). Its own reason because BATCH_ARCHIVE_NOT_ATTEMPTED says nothing was written, and here
   // some rows were.
   | 'BATCH_ARCHIVE_WRITE_INCOMPLETE'
+  // The write's answer was lost (WRITE_ANSWER_LOST): all, some or none of the rows may be in the sheet.
+  | 'BATCH_ARCHIVE_WRITE_UNCONFIRMED'
 
 export interface StockPreparationProjectSyncStepDescriptor {
   id: StockPreparationProjectSyncStepId
@@ -547,6 +575,8 @@ export type StockPreparationProjectSyncVerdict =
   // rows may already be in the sheet. Never `blocked`, whose headline is 「数据没有变化」 (G-4: `blocked` is reserved
   // for runs where nothing was written).
   | 'interrupted'
+  // WRITE_ANSWER_LOST: whether the write finished is not known. Not `interrupted`, which says that it stopped part-way.
+  | 'write_unconfirmed'
   | 'blocked'
   | 'not_run'
 
@@ -565,7 +595,7 @@ export interface StockPreparationProjectSyncReport {
   verdict: StockPreparationProjectSyncVerdict
   /** Rows the plan stopped on: `counts.manual_confirm` from the dry run. */
   pendingConfirmCount: number
-  /** Decisions now waiting in the 确认队列 tab (reconcile's `counts.pending`). */
+  /** Decisions now waiting in the 数据冲突确认 tab (reconcile's `counts.pending`). */
   queuedDecisionCount: number
   /** The plan's own numbers, for the plain sentence. Null until the dry run lands. */
   planned: { add: number; update: number; skip: number; inactive: number; manualConfirm: number } | null
@@ -589,6 +619,14 @@ export interface StockPreparationProjectSyncReport {
    * `openExecutions`. `null` for every not-governed run (the server sends no stanza).
    */
   refresh: { holdCount: number | null; confirmableCount: number | null; openExecutions: number | null } | null
+  /** Original intake on a suspended preview, independent of the post-write archive step. */
+  receivedArchive?: 'available' | 'unavailable'
+  /** Values-free binding for the separately authorized read of a zero-hold trial. */
+  restoredQuantityReviewContext?: string
+  /** The zero-hold trial has already been covered by a verified selected dispatch. */
+  alreadyCoveredByDispatch?: true
+  /** The post-write archive confirmed that the registered original intake can be opened. */
+  registeredIntakeAvailable?: true
   /**
    * 批次标识 BI-3 (R-65): how this run's write was / would be recorded as a pull batch — the dry run's preview and the
    * apply's answer, both clamped (pullBatch.ts). The KEY IS ABSENT unless one of the two is there, i.e. on every run
@@ -744,6 +782,7 @@ export const STOCK_PREP_PILOT_STATE_UNREADABLE_CODE = 'STOCK_PREP_PILOT_STATE_UN
  * REFRESH_LANE_ERROR_CODES, the continuation store and the governance reader). PR-7 gives each its own reason.
  */
 export const STOCK_PREP_PULL_SUSPENDED_CODE = 'STOCK_PREP_PULL_SUSPENDED'
+export const STOCK_PREP_SELECTED_APPEND_REVIEW_REQUIRED_CODE = 'STOCK_PREP_SELECTED_APPEND_REVIEW_REQUIRED'
 export const STOCK_PREP_REFRESH_BINDING_STALE_CODE = 'STOCK_PREP_REFRESH_BINDING_STALE'
 export const STOCK_PREP_REFRESH_RECOVERY_PENDING_CODE = 'STOCK_PREP_REFRESH_RECOVERY_PENDING'
 export const STOCK_PREP_PULL_STATE_MOVED_CODE = 'STOCK_PREP_PULL_STATE_MOVED'
@@ -765,6 +804,7 @@ export const STOCK_PREP_REFRESH_SCOPE_CHANGED_CODES: readonly string[] = Object.
  * CHANGE_PLAN_STALE_CODE; the lanes and the continuation store spell the same literal).
  */
 export const STOCK_PREP_CHANGE_PLAN_STALE_CODE = 'STOCK_PREP_CHANGE_PLAN_STALE'
+export const STOCK_PREP_PROTECTED_SPEC_CHANGE_REASON = 'protected_spec_change'
 
 /**
  * The `details.reason` tokens of STOCK_PREP_CHANGE_PLAN_STALE that ONLY an apply bound to a confirmed change plan can
@@ -791,14 +831,23 @@ export const STOCK_PREP_CHANGE_PLAN_BOUND_STALE_REASONS: readonly string[] = Obj
  */
 export function classifyRefreshApplyFailure(
   errorCode: string | null,
-  context: { partial?: boolean | null; detailReason?: string | null } = {},
+  context: { status?: number; partial?: boolean | null; detailReason?: string | null } = {},
 ): StockPreparationProjectSyncReason | null {
+  if (context.status === 409 && context.detailReason === STOCK_PREP_PROTECTED_SPEC_CHANGE_REASON
+    && (errorCode === 'STOCK_PREP_CHANGE_PLAN_NOT_ALLOWED' || errorCode === STOCK_PREP_CHANGE_PLAN_STALE_CODE)) {
+    return 'WRITE_PROTECTED_SPEC_CHANGE'
+  }
+  if (errorCode === 'STOCK_PREP_CHANGE_PLAN_NOT_ALLOWED' && context.status === 409 &&
+    context.detailReason === 'reduction_requires_review' && context.partial === false) {
+    return 'WRITE_REDUCTION_REVIEW_REQUIRED'
+  }
   if (errorCode === STOCK_PREP_CHANGE_PLAN_STALE_CODE) {
     if (context.partial === true) return 'WRITE_ROW_CHANGED_MIDWAY'
     return context.detailReason && STOCK_PREP_CHANGE_PLAN_BOUND_STALE_REASONS.includes(context.detailReason)
       ? 'WRITE_CHANGE_PLAN_STALE'
       : 'WRITE_ROW_CHANGED'
   }
+  if (errorCode === STOCK_PREP_SELECTED_APPEND_REVIEW_REQUIRED_CODE) return 'SPLIT_BATCH_REVIEW_REQUIRED'
   if (errorCode === STOCK_PREP_PULL_SUSPENDED_CODE) return 'WRITE_PULL_SUSPENDED'
   // PR-9 (R-77 ⑦): refused before any write by construction (`partial: false`) — a SKIP, like PULL_SUSPENDED.
   if (errorCode === STOCK_PREP_REFRESH_REVIEW_PENDING_CODE) return 'WRITE_REVIEW_PENDING'
@@ -820,8 +869,8 @@ export const STOCK_PREP_PROJECT_WRITE_LOCK_NOT_WIRED_CODE = 'STOCK_PREP_PROJECT_
  * `partial` is the server's TRI-STATE `details.partial` (`true` a host write was attempted, `false` none
  * was, `null` not reported), `detailReason` its `details.reason`. "Rows may have landed" only on `true`;
  * "nothing was written" only on a positive `false` (or a refusal that by construction precedes every
- * write: a busy sheet, a lock that is not wired); an unreported stop gets the neutral sentence. A lost
- * race never claims that someone else is writing.
+ * write: a lock that is not wired). A busy sheet says neither: an earlier copy of the same request may be the
+ * one writing. An unreported stop gets the neutral sentence. A lost race never claims that someone else is writing.
  */
 export function classifyWriteLockFailure(
   errorCode: string | null,
@@ -861,6 +910,7 @@ export function classifyPlanReadFailureReason(
     return STOCK_PREP_PROJECT_SHEET_ONLY_REFUSAL_REASONS[errorCode]
   }
   if (errorCode === 'TARGET_SHEET_FOREIGN_PROJECT') return 'PLAN_READ_FAILED_FOREIGN_PROJECT'
+  if (errorCode === STOCK_PREP_SELECTED_APPEND_REVIEW_REQUIRED_CODE) return 'SPLIT_BATCH_REVIEW_REQUIRED'
   // PR B: BY CODE, ahead of the status rules, and a FAILURE on both (classifyPlanStep marks every reason of a
   // refused dry run `fail`): the panel never auto-starts the large lane on a pilot project's over-cap refusal
   // (that happens only on the `large_bom_bounded` SKIP), and an unreadable marker never reads as transient.
@@ -875,6 +925,10 @@ export function classifyPlanReadFailureReason(
   // PR-7 (F-19): the batch-refresh refusals BY CODE, ahead of the status rules — a 409 STATE_MOVED is "preview
   // again" (never PLAN_READ_FAILED_UNKNOWN's 「截图发给管理员」), a 503 store failure is not the transient source
   // sentence, a retargeted record is "nothing was read".
+  if (status === 409 && errorCode === 'STOCK_PREP_CHANGE_PLAN_NOT_ALLOWED'
+    && context.detailReason === STOCK_PREP_PROTECTED_SPEC_CHANGE_REASON) return 'PLAN_PROTECTED_SPEC_CHANGE'
+  if (status === 409 && errorCode === STOCK_PREP_CHANGE_PLAN_STALE_CODE
+    && context.detailReason === 'protected_spec_unverified') return 'PLAN_PROTECTED_SPEC_UNVERIFIED'
   if (errorCode === STOCK_PREP_PULL_STATE_MOVED_CODE) return 'PLAN_STATE_MOVED'
   if (errorCode === STOCK_PREP_REFRESH_RECOVERY_PENDING_CODE) return 'PLAN_RECOVERY_PENDING'
   if (errorCode && STOCK_PREP_REFRESH_STORE_UNAVAILABLE_CODES.includes(errorCode)) return 'PLAN_REFRESH_STORE_UNAVAILABLE'
@@ -943,6 +997,7 @@ export function classifyPlanStep(
     const detail = { ...base }
     if (hold && hold.holdCount !== null) detail.holdCount = hold.holdCount
     if (hold && hold.confirmableCount !== null) detail.confirmableCount = hold.confirmableCount
+    if (plan.dryRunToken === null && hold?.reopenedReason) detail.reopenedReason = hold.reopenedReason
     return result(index, 'dry-run', 'ok', 'PLAN_SUSPENDED', detail)
   }
   // PR-9 (R-77 ⑦): a written content change awaits its review — the plan WAS produced (no token), the write SKIPs.
@@ -965,7 +1020,7 @@ export function classifyPlanStep(
  * contract: "rows may have landed" only on a positive `details.partial: true`, "nothing was written" only on a positive
  * `false`). Always: the readings that are themselves "may have landed" or "not known" (WRITE_INTERRUPTED, the lock
  * store failing mid-run, the version fence stopping mid-run, the unconfirmed stop). Also any failure whose step detail
- * carries the server's `partial: 1`. And the two neutral change-plan readings unless the server POSITIVELY reported
+ * carries the server's `partial: 1`. And neutral change-plan stops unless the server POSITIVELY reported
  * `partial: false`.
  */
 const STOCK_PREP_WRITE_MAY_HAVE_LANDED_REASONS: readonly StockPreparationProjectSyncReason[] = Object.freeze([
@@ -974,14 +1029,29 @@ const STOCK_PREP_WRITE_MAY_HAVE_LANDED_REASONS: readonly StockPreparationProject
   'WRITE_ROW_CHANGED_MIDWAY',
   'WRITE_STOPPED_UNCONFIRMED',
 ])
+/**
+ * This write's own outcome is not known. A browser sends a request again by itself when its connection drops, so the
+ * run holding the lock may be the first copy of this very write.
+ */
+const STOCK_PREP_WRITE_UNKNOWN_REASONS: readonly StockPreparationProjectSyncReason[] = Object.freeze([
+  'WRITE_ANSWER_LOST',
+  'WRITE_PROJECT_LOCKED',
+  'WRITE_LOCK_BUSY',
+])
 const STOCK_PREP_WRITE_NEUTRAL_STOP_REASONS: readonly StockPreparationProjectSyncReason[] = Object.freeze([
   'WRITE_ROW_CHANGED',
   'WRITE_CHANGE_PLAN_STALE',
+  'WRITE_PROTECTED_SPEC_CHANGE',
 ])
+
+/** Whether this step is a write whose own outcome is not known: neither done nor failed. */
+export function applyStepUnconfirmed(step: StockPreparationProjectSyncStepResult | null | undefined): boolean {
+  return step?.id === 'apply' && step.status === 'fail' && STOCK_PREP_WRITE_UNKNOWN_REASONS.includes(step.reason)
+}
 
 export function applyStepMayHaveLanded(step: StockPreparationProjectSyncStepResult | null | undefined): boolean {
   if (!step || step.id !== 'apply' || step.status !== 'fail') return false
-  if (STOCK_PREP_WRITE_MAY_HAVE_LANDED_REASONS.includes(step.reason)) return true
+  if (STOCK_PREP_WRITE_MAY_HAVE_LANDED_REASONS.includes(step.reason) || applyStepUnconfirmed(step)) return true
   const partial = step.detail ? step.detail.partial : undefined
   if (partial === 1) return true
   return STOCK_PREP_WRITE_NEUTRAL_STOP_REASONS.includes(step.reason) && partial !== 0
@@ -1017,7 +1087,7 @@ export function summarizeProjectSync(
   // where the panel must not say "nothing changed" — see the verdict type's note.
   else if (write?.reason === 'WRITE_PARTIAL') verdict = 'partial'
   else if (write?.reason === 'WRITE_HELD_FOR_CONFIRMATION') verdict = 'held'
-  else if (write?.reason === 'WRITE_NOT_CONFIRMED') verdict = 'not_written'
+  else if (write?.reason === 'WRITE_NOT_CONFIRMED' || write?.reason === 'WRITE_KEPT_DUPLICATES_DECLINED') verdict = 'not_written'
   // PR-7: a suspended pull (at the preview, or refused at the apply) is human work for a puller, not a fault;
   // an awaiting-recovery project says so instead of 「这次没有导入成功」.
   else if (plan?.reason === 'PLAN_SUSPENDED' || write?.reason === 'WRITE_PULL_SUSPENDED') verdict = 'suspended'
@@ -1025,6 +1095,7 @@ export function summarizeProjectSync(
   else if (plan?.reason === 'PLAN_REVIEW_PENDING' || write?.reason === 'WRITE_REVIEW_PENDING') verdict = 'review_pending'
   else if (plan?.reason === 'PLAN_RECOVERY_PENDING' || write?.reason === 'WRITE_RECOVERY_PENDING') verdict = 'awaiting_recovery'
   // PR-8 review fix B1: a write that stopped after rows may have landed never reads 「数据没有变化」.
+  else if (applyStepUnconfirmed(write)) verdict = 'write_unconfirmed'
   else if (applyStepMayHaveLanded(write)) verdict = 'interrupted'
   else if (steps.length > 0) verdict = 'blocked'
 
@@ -1080,9 +1151,12 @@ export interface StockPreparationProjectSyncPlan {
   /**
    * PR-7: the values-free hold stanza a GOVERNED preview answers beside `evidence` (server refresh-lanes.cjs
    * `refreshHoldStanza`: `{ held, holdCount, confirmableCount, kinds, holdSetFingerprint }`); absent for every
-   * not-governed preview. Untyped at the boundary: read through `refreshHoldOf`, which keeps two integers only.
+   * not-governed preview. `refreshHoldOf` keeps only the two counts and a recognized reopen reason.
    */
   refreshHold?: unknown
+  receivedArchive?: unknown
+  restoredQuantityReviewContext?: unknown
+  alreadyCoveredByDispatch?: unknown
   /** PR-7: the recovery stanza (`{ pending, openExecutions }`) of a preview answering `recovery_pending`. */
   refreshRecovery?: unknown
   /**
@@ -1098,16 +1172,78 @@ export interface StockPreparationProjectSyncPlan {
   pullBatch?: unknown
 }
 
+function receivedArchiveOf(plan: StockPreparationProjectSyncPlan | null): Pick<StockPreparationProjectSyncReport, 'receivedArchive'> {
+  if (plan?.status !== 'suspended' || plan.canApply !== false || plan.dryRunToken !== null) return {}
+  const { receivedArchive } = plan
+  return receivedArchive === 'available' || receivedArchive === 'unavailable' ? { receivedArchive } : {}
+}
+
+function zeroHoldTrialProofOf(
+  plan: StockPreparationProjectSyncPlan | null,
+): Pick<StockPreparationProjectSyncReport, 'restoredQuantityReviewContext' | 'alreadyCoveredByDispatch'> {
+  if (plan?.status !== 'suspended' || plan.canApply !== false || plan.dryRunToken !== null
+    || !plan.refreshHold || typeof plan.refreshHold !== 'object' || Array.isArray(plan.refreshHold)) return {}
+  const hold = plan.refreshHold as Record<string, unknown>
+  if (hold.held !== true || hold.holdCount !== 0 || hold.confirmableCount !== 0) return {}
+  const context = restoredQuantityReviewContextOf(plan.restoredQuantityReviewContext)
+  if (!context) return {}
+  return {
+    restoredQuantityReviewContext: context,
+    ...(plan.alreadyCoveredByDispatch === true && hold.holdSetFingerprint === null && plan.receivedArchive === undefined
+      ? { alreadyCoveredByDispatch: true as const } : {}),
+  }
+}
+
 function nonNegativeIntegerOrNull(value: unknown): number | null {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : null
 }
 
-/** PR-7: the preview's hold stanza, as two integers (never `kinds`, never the digest), or null when absent. */
-export function refreshHoldOf(plan: { refreshHold?: unknown } | null | undefined): { holdCount: number | null; confirmableCount: number | null } | null {
+/** How many material groups a plan writes under 「几条都留着」, and how many rows they are. */
+export interface StockPreparationKeptDuplicates {
+  groupCount: number
+  rowCount: number
+}
+
+/** The server's refusal of a plan with kept duplicates the request did not acknowledge (409, before any write). */
+export const STOCK_PREP_KEPT_DUPLICATES_REVIEW_REQUIRED_CODE = 'TABLE_ACTION_DUPLICATE_RESOLUTION_REVIEW_REQUIRED'
+
+/**
+ * The plan's kept duplicates, read from `evidence.plan.duplicateExpandedKeyResolution` (server
+ * stock-preparation-conflict-planner.cjs `compactDuplicateResolutionSummary`). The server leaves the stanza out when
+ * no duplicate group exists, so an absent stanza is `none`. A PRESENT stanza must add up (counts that are
+ * non-negative integers, at least two rows per group, as many listed policies as groups) or it is `unreadable`: a
+ * number that cannot be trusted must not be shown to someone as what they are agreeing to.
+ */
+export function keptDuplicatesOf(
+  plan: Pick<StockPreparationProjectSyncPlan, 'evidence'> | null | undefined,
+): { state: 'none' | 'unreadable' } | ({ state: 'kept' } & StockPreparationKeptDuplicates) {
+  const raw = plan?.evidence?.plan?.duplicateExpandedKeyResolution
+  if (raw === undefined || raw === null) return { state: 'none' }
+  if (typeof raw !== 'object' || Array.isArray(raw)) return { state: 'unreadable' }
+  const stanza = raw as { resolvedGroupCount?: unknown; resolvedRowCount?: unknown; resolvedPolicies?: unknown }
+  const groupCount = nonNegativeIntegerOrNull(stanza.resolvedGroupCount)
+  const rowCount = nonNegativeIntegerOrNull(stanza.resolvedRowCount)
+  if (groupCount === null || rowCount === null) return { state: 'unreadable' }
+  if (stanza.resolvedPolicies !== undefined
+    && (!Array.isArray(stanza.resolvedPolicies) || stanza.resolvedPolicies.length !== groupCount)) return { state: 'unreadable' }
+  if (groupCount === 0) return { state: rowCount === 0 ? 'none' : 'unreadable' }
+  return rowCount >= groupCount * 2 ? { state: 'kept', groupCount, rowCount } : { state: 'unreadable' }
+}
+
+/** The preview's two hold counts and an explicit reopen reason, or null when absent. */
+export function refreshHoldOf(plan: { refreshHold?: unknown } | null | undefined): {
+  holdCount: number | null
+  confirmableCount: number | null
+  reopenedReason?: typeof STOCK_PREP_PROTECTED_SPEC_CHANGE_REASON
+} | null {
   const raw = plan?.refreshHold
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
-  const stanza = raw as { holdCount?: unknown; confirmableCount?: unknown }
-  return { holdCount: nonNegativeIntegerOrNull(stanza.holdCount), confirmableCount: nonNegativeIntegerOrNull(stanza.confirmableCount) }
+  const stanza = raw as { holdCount?: unknown; confirmableCount?: unknown; reopenedReason?: unknown }
+  return {
+    holdCount: nonNegativeIntegerOrNull(stanza.holdCount),
+    confirmableCount: nonNegativeIntegerOrNull(stanza.confirmableCount),
+    ...(stanza.reopenedReason === STOCK_PREP_PROTECTED_SPEC_CHANGE_REASON ? { reopenedReason: stanza.reopenedReason } : {}),
+  }
 }
 
 /** PR-9: the preview's review stanza — one integer and one boolean (never anything else), or null when absent. */
@@ -1174,6 +1310,7 @@ export interface StockPreparationProjectSyncArchiveResult {
   status?: string
   persisted?: boolean
   created?: Record<string, number>
+  registeredIntakeAvailable?: unknown
 }
 
 // ---------------------------------------------------------------------------
@@ -1228,6 +1365,8 @@ export interface StockPreparationDryRunOptions {
 export interface StockPreparationDryRunJobSnapshot {
   status: 'running' | 'succeeded' | 'failed'
   elapsedMs: number
+  restoredQuantityReviewContext?: string
+  alreadyCoveredByDispatch?: true
 }
 
 export interface StockPreparationProjectSyncApi {
@@ -1239,8 +1378,19 @@ export interface StockPreparationProjectSyncApi {
    * injected double need not implement it (and a mount with one makes no extra request).
    */
   dryRunJobStatus?(projectNo: string): Promise<StockPreparationDryRunJobSnapshot | null>
+  /** An optional private read, performed only after the latest zero-hold trial asks for it. */
+  readChangePlanForReview?(projectNo: string): Promise<unknown>
+  readLatestQuantityReview?(projectNo: string, sheetId: string, current: () => boolean): Promise<RestoredQuantityReview[] | null>
   reconcile(projectNo: string): Promise<{ counts?: Record<string, number> }>
-  apply(projectNo: string, dryRunToken: string): Promise<StockPreparationProjectSyncApplyResult>
+  /**
+   * `options` is passed ONLY after the operator accepted the plan's kept duplicates, so every other apply is the
+   * two-argument call it always was.
+   */
+  apply(
+    projectNo: string,
+    dryRunToken: string,
+    options?: { acceptDuplicateResolution: true },
+  ): Promise<StockPreparationProjectSyncApplyResult>
   /**
    * `options` is passed ONLY when step ③ answered a digest, so a double written against the old
    * one-argument shape sees exactly the call it always did.
@@ -1279,10 +1429,13 @@ export class StockPreparationProjectSyncCallError extends Error {
   /** True when the transport succeeded and the payload was not this API's envelope. */
   malformed: boolean
 
+  /** True when the call failed and its body was not this API's envelope (an error page, a cut-off answer). */
+  unreadable: boolean
+
   constructor(
     status: number,
     route: string,
-    options: { code?: string | null; malformed?: boolean; detailTarget?: string | null; detailReason?: string | null; detailPartial?: unknown; detailHoldCount?: unknown; detailPendingReviews?: unknown } = {},
+    options: { code?: string | null; malformed?: boolean; unreadable?: boolean; detailTarget?: string | null; detailReason?: string | null; detailPartial?: unknown; detailHoldCount?: unknown; detailPendingReviews?: unknown } = {},
   ) {
     super(`stock-preparation project sync call failed (${route} -> ${status})`)
     this.name = 'StockPreparationProjectSyncCallError'
@@ -1298,6 +1451,7 @@ export class StockPreparationProjectSyncCallError extends Error {
       ? options.detailPendingReviews
       : null
     this.malformed = options.malformed === true
+    this.unreadable = options.unreadable === true
   }
 }
 
@@ -1307,6 +1461,27 @@ function statusOf(error: unknown): number {
 
 function codeOf(error: unknown): string | null {
   return error instanceof StockPreparationProjectSyncCallError ? error.code : null
+}
+
+/**
+ * The write was sent and this server's own answer never came: nothing arrived, it could not be read (any 4xx but a 409
+ * refused the request, readable or not), or a gateway answered in its place (502 / 503 / 504 without this server's code). An apply reads the whole BOM again, so on a slow
+ * PLM the gateway can give up while the server goes on writing.
+ *
+ * Also a token that is already gone. When the connection drops before an answer, the browser itself sends the request
+ * again; the first copy used the token and may have written, the second gets this code. `expired` is the server's word
+ * that nobody had used the token, so that one is a plain refusal.
+ *
+ * Two more refusals such a second copy can get: a source-read authorization that is already spent (it covers one run,
+ * and that run may be the first copy), and a 409 whose code did not arrive, which can be any of the above.
+ */
+function writeAnswerLost(error: unknown): boolean {
+  const reason = error instanceof StockPreparationProjectSyncCallError ? error.detailReason : null
+  if (codeOf(error) === 'TABLE_ACTION_DRY_RUN_TOKEN_INVALID') return reason !== 'expired'
+  if (codeOf(error) === 'B2A_AUTHORIZATION_INVALID') return reason === 'operation_already_consumed'
+  if (codeOf(error) !== null) return false
+  if (isMalformed(error) || [0, 409, 502, 503, 504].includes(statusOf(error))) return true
+  return error instanceof StockPreparationProjectSyncCallError && error.unreadable && error.status >= 500
 }
 
 function isMalformed(error: unknown): boolean {
@@ -1477,6 +1652,29 @@ function missingComponentsFallbackReason(error: unknown): StockPreparationMissin
 // ---------------------------------------------------------------------------
 
 /**
+ * The operator's answer to `confirmWrite`. `true` is a yes to the ordinary preview ONLY. A plan with kept duplicates
+ * needs the second form, a yes that names the numbers the prompt had on screen, so a prompt that never said them
+ * (or said other ones) cannot be mistaken for consent.
+ */
+export type StockPreparationWriteAnswer = boolean | { confirmed: true; keptDuplicates: StockPreparationKeptDuplicates }
+
+/**
+ * Ask about a plan's kept duplicates (`null`: their numbers could not be read) and say why nothing may be written, or
+ * `null` when the yes names exactly the numbers shown. The large-BOM channel (largeBomPull.ts) asks through it too.
+ */
+export async function keptDuplicatesStop(
+  kept: StockPreparationKeptDuplicates | null,
+  ask: ((kept: StockPreparationKeptDuplicates) => Promise<StockPreparationWriteAnswer> | StockPreparationWriteAnswer) | undefined,
+): Promise<'WRITE_KEPT_DUPLICATES_UNREADABLE' | 'WRITE_KEPT_DUPLICATES_NOT_SHOWN' | 'WRITE_KEPT_DUPLICATES_DECLINED' | null> {
+  if (!kept) return 'WRITE_KEPT_DUPLICATES_UNREADABLE'
+  if (!ask) return 'WRITE_KEPT_DUPLICATES_NOT_SHOWN'
+  const answer = await ask({ ...kept })
+  if (!answer) return 'WRITE_KEPT_DUPLICATES_DECLINED'
+  return answer === true || answer.confirmed !== true || answer.keptDuplicates?.groupCount !== kept.groupCount
+    || answer.keptDuplicates.rowCount !== kept.rowCount ? 'WRITE_KEPT_DUPLICATES_NOT_SHOWN' : null
+}
+
+/**
  * S2 (ADR adr-stock-prep-project-sheets-20261008 §4, R-36) — the ONE optional seam the project-sheet
  * flow needs inside the run: 「预览『将写入 N 行』→ 确认 → apply」 for a sheet that was just created.
  * Asked once, after a plan that WOULD write (not held, token in hand) and before the write. Anything
@@ -1487,11 +1685,12 @@ export interface StockPreparationProjectSyncHooks {
   /**
    * 批次标识 BI-3 (planner decision P-4): the second argument carries the dry run's pull-batch preview (`null` when the
    * plan had none), so the create path's write prompt can say whether the write will be recorded as a batch.
+   * `keptDuplicates` is present only when the plan writes 「几条都留着」 groups; see `StockPreparationWriteAnswer`.
    */
   confirmWrite?: (
     planned: NonNullable<StockPreparationProjectSyncReport['planned']>,
-    context?: { pullBatch: StockPrepPullBatchPreview | null },
-  ) => Promise<boolean> | boolean
+    context?: { pullBatch: StockPrepPullBatchPreview | null; keptDuplicates?: StockPreparationKeptDuplicates },
+  ) => Promise<StockPreparationWriteAnswer> | StockPreparationWriteAnswer
   /**
    * S2 fix round 1: the run is on a PROJECT SHEET (the project-sheet flow sets it). Only then does a
    * refusal code that both sheet kinds can answer (`TARGET_SCHEMA_INCOMPLETE`) read in its
@@ -1582,7 +1781,7 @@ export async function runStockPreparationProjectSync(
   }
   if (planStep.status !== 'ok') return done()
 
-  // PR-7 (design §13; R-62 ⑦): a SUSPENDED pull stops here. The holds are a puller's decision on 「拉取待确认」 first;
+  // PR-7 (design §13; R-62 ⑦): a SUSPENDED pull stops here. The holds are a puller's decision on 「物料变更确认」 first;
   // the ledger reconcile is deferred (a confirm re-keys it, design §6.2) and the write is NEVER attempted — not with
   // the absent token, and never with `acceptManualConfirmHold` (the module header's rule extends to holds).
   if (planStep.reason === 'PLAN_SUSPENDED') {
@@ -1590,7 +1789,7 @@ export async function runStockPreparationProjectSync(
     record(result(2, 'confirm-queue', 'skip', 'RECONCILE_DEFERRED_SUSPENDED', { holdCount }))
     record(result(3, 'apply', 'skip', 'WRITE_PULL_SUSPENDED', { holdCount }))
     record(result(4, 'archive', 'skip', 'BATCH_ARCHIVE_NOT_ATTEMPTED', {}))
-    return done()
+    return { ...done(), ...receivedArchiveOf(plan), ...zeroHoldTrialProofOf(plan) }
   }
   // PR-9 (R-77 ⑦): the same stop for a written change awaiting its review — no token was minted; the ledger reconcile
   // is deferred and the write is NEVER attempted (never `acceptManualConfirmHold` either).
@@ -1655,8 +1854,23 @@ export async function runStockPreparationProjectSync(
     record(result(4, 'archive', 'skip', 'BATCH_ARCHIVE_NOT_ATTEMPTED', {}))
     return done()
   }
-  // S2: the preview's yes/no, asked only now — the plan exists and would write. See the hook's type.
-  if (hooks.confirmWrite) {
+  // Kept duplicates are written only on a yes to their own numbers. Every other way out sends NO write: without the
+  // acknowledgement the server refuses 409, and the acknowledgement is never sent on anyone's behalf.
+  const keptPlan = keptDuplicatesOf(plan)
+  const kept: StockPreparationKeptDuplicates | null = keptPlan.state === 'kept'
+    ? { groupCount: keptPlan.groupCount, rowCount: keptPlan.rowCount } : null
+  if (kept || keptPlan.state === 'unreadable') {
+    const { confirmWrite } = hooks
+    const stop = await keptDuplicatesStop(kept, confirmWrite && ((shown) => (
+      confirmWrite(planned ?? plannedCountsOf(undefined), { pullBatch: pullBatchPreview, keptDuplicates: shown }))))
+    if (stop) {
+      record(result(3, 'apply', stop === 'WRITE_KEPT_DUPLICATES_DECLINED' ? 'skip' : 'fail', stop,
+        kept ? { keptGroups: kept.groupCount, keptRows: kept.rowCount } : {}))
+      record(result(4, 'archive', 'skip', 'BATCH_ARCHIVE_NOT_ATTEMPTED', {}))
+      return done()
+    }
+  } else if (hooks.confirmWrite) {
+    // S2: the preview's yes/no, asked only now — the plan exists and would write. See the hook's type.
     const shown = planned ?? plannedCountsOf(undefined)
     const go = await hooks.confirmWrite(shown, { pullBatch: pullBatchPreview })
     if (go !== true) {
@@ -1675,7 +1889,9 @@ export async function runStockPreparationProjectSync(
   // #6475 round 2: and WHAT it read, likewise handed to ④ untouched.
   let sourceContentDigest: string | null = null
   try {
-    const applied = await api.apply(projectNo, token)
+    const applied = await (kept
+      ? api.apply(projectNo, token, { acceptDuplicateResolution: true })
+      : api.apply(projectNo, token))
     pullBatchOutcome = parseStockPrepPullBatchOutcome(applied?.pullBatch)
     sourceScopeDigest = sourceScopeDigestOf(applied?.sourceScopeDigest)
     sourceContentDigest = sourceContentDigestOf(applied?.sourceContentDigest)
@@ -1704,7 +1920,8 @@ export async function runStockPreparationProjectSync(
       writeOk = true
       writePartial = true
     } else {
-      record(result(3, 'apply', 'fail', 'WRITE_FAILED', detail))
+      // An answer without a status this page knows does not say whether rows were written.
+      record(result(3, 'apply', 'fail', applyStatus === STOCK_PREPARATION_UNKNOWN_TOKEN ? 'WRITE_ANSWER_LOST' : 'WRITE_FAILED', detail))
     }
   } catch (error) {
     const detail: Record<string, string | number> = { status: statusOf(error) }
@@ -1719,6 +1936,7 @@ export async function runStockPreparationProjectSync(
     // token ride to the detail so "may have landed" is said only on `true`. PR-8 review fix B1: the change-plan /
     // version-fence stop is classified BY that tri-state (and its reason token), like LEASE_LOST.
     const refreshReason = lockReason ? null : classifyRefreshApplyFailure(code, {
+      status: statusOf(error),
       partial: error instanceof StockPreparationProjectSyncCallError ? error.detailPartial : null,
       detailReason: error instanceof StockPreparationProjectSyncCallError ? error.detailReason : null,
     })
@@ -1741,7 +1959,8 @@ export async function runStockPreparationProjectSync(
       if (pendingReviews !== null) detail.pendingReviews = pendingReviews
       record(result(3, 'apply', 'skip', 'WRITE_REVIEW_PENDING', detail))
     } else {
-      record(result(3, 'apply', 'fail', lockReason ?? refreshReason ?? 'WRITE_FAILED', detail))
+      const keptReason = code === STOCK_PREP_KEPT_DUPLICATES_REVIEW_REQUIRED_CODE ? 'WRITE_KEPT_DUPLICATES_REVIEW_REQUIRED' : null
+      record(result(3, 'apply', 'fail', lockReason ?? refreshReason ?? keptReason ?? (writeAnswerLost(error) ? 'WRITE_ANSWER_LOST' : 'WRITE_FAILED'), detail))
     }
   }
 
@@ -1751,7 +1970,7 @@ export async function runStockPreparationProjectSync(
     // be false — the archive is skipped as an incomplete write instead (its own sentence: some rows did not land).
     const write = steps.find((step) => step.id === 'apply')
     if (applyStepMayHaveLanded(write)) {
-      record(result(4, 'archive', 'skip', 'BATCH_ARCHIVE_WRITE_INCOMPLETE', {}))
+      record(result(4, 'archive', 'skip', applyStepUnconfirmed(write) ? 'BATCH_ARCHIVE_WRITE_UNCONFIRMED' : 'BATCH_ARCHIVE_WRITE_INCOMPLETE', {}))
       return done()
     }
     record(result(4, 'archive', 'skip', 'BATCH_ARCHIVE_NOT_ATTEMPTED', {}))
@@ -1785,6 +2004,13 @@ export async function runStockPreparationProjectSync(
     if (archived?.persisted === true) record(result(4, 'archive', 'ok', 'BATCH_ARCHIVED', detail))
     else if (archived?.persisted === false) record(result(4, 'archive', 'ok', 'BATCH_ALREADY_ARCHIVED', detail))
     else record(result(4, 'archive', 'ok', 'BATCH_ARCHIVE_OUTCOME_UNKNOWN', detail))
+
+    if (archived?.registeredIntakeAvailable === true && !Array.isArray(archived) && (
+      (archived.status === 'created' && archived.persisted === true) ||
+      (archived.status === 'skipped_existing' && archived.persisted === false)
+    )) {
+      return { ...done(), registeredIntakeAvailable: true }
+    }
   } catch (error) {
     const code = codeOf(error)
     const detail: Record<string, string | number> = { status: statusOf(error) }
@@ -1806,7 +2032,8 @@ export async function runStockPreparationProjectSync(
     // Whatever it decides is NON-FATAL: `report.imported` is already true and stays true, because the
     // rows are in the sheet. A FAIL is still visible — it is this run's entry in 批次与差异 missing.
     const outcome = classifyArchiveFailure(statusOf(error), code)
-    record(result(4, 'archive', outcome.status, outcome.reason, detail))
+    const reason = kept && outcome.reason === 'BATCH_ARCHIVE_PLAN_NOT_READY' ? 'BATCH_ARCHIVE_KEPT_DUPLICATES' : outcome.reason
+    record(result(4, 'archive', outcome.status, reason, detail))
   }
   return done()
 }
@@ -1824,6 +2051,9 @@ export interface StockPreparationSettlementCheckResult {
    * this: the authority is the board's re-read stanza (`settled`), which the panel waits for.
    */
   outcome: StockPreparationSettlementCheckOutcome
+  receivedArchive?: StockPreparationProjectSyncReport['receivedArchive']
+  restoredQuantityReviewContext?: string
+  alreadyCoveredByDispatch?: true
   /** The plan's counts (null when the preview failed). */
   planned: NonNullable<StockPreparationProjectSyncReport['planned']> | null
   /** The step-① reason the preview classified as (the same vocabulary the panel's step list renders). */
@@ -1857,7 +2087,10 @@ export async function runStockPreparationSettlementCheck(
   }
   const step = classifyPlanStep(1, plan)
   const planned = plannedCountsOf(plan?.counts)
-  if (step.reason === 'PLAN_SUSPENDED') return { outcome: 'suspended', planned, reason: step.reason, detail: step.detail }
+  if (step.reason === 'PLAN_SUSPENDED') {
+    return { outcome: 'suspended', planned, reason: step.reason, detail: step.detail,
+      ...receivedArchiveOf(plan), ...zeroHoldTrialProofOf(plan) }
+  }
   if (step.reason === 'PLAN_RECOVERY_PENDING') return { outcome: 'awaiting_recovery', planned, reason: step.reason, detail: step.detail }
   // PR-9 (R-77 ⑨): 核对 met a written change still awaiting its review — not a failed check; the review comes first.
   if (step.reason === 'PLAN_REVIEW_PENDING') return { outcome: 'review_pending', planned, reason: step.reason, detail: step.detail }
@@ -1900,6 +2133,7 @@ async function readEnvelope<T>(response: Response | undefined, route: string): P
       : {}
     throw new StockPreparationProjectSyncCallError(status, route, {
       code: clampErrorCode(envelope?.error?.code),
+      unreadable: envelope === null,
       // Clamped to lower_snake tokens inside the constructor; anything else is dropped.
       detailTarget: typeof detailRecord.target === 'string' ? detailRecord.target : null,
       detailReason: typeof detailRecord.reason === 'string' ? detailRecord.reason : null,
@@ -2095,7 +2329,9 @@ export function createStockPreparationProjectSyncApi(
         try {
           const job = await readJob(projectNo, includeMissingComponents)
           if (job.status === 'running' || job.status === 'succeeded' || job.status === 'failed') {
-            return { status: job.status, elapsedMs: intOf(job.elapsedMs) }
+            const review = job.status === 'succeeded'
+              ? zeroHoldTrialProofOf((job.result ?? null) as StockPreparationProjectSyncPlan | null) : {}
+            return { status: job.status, elapsedMs: intOf(job.elapsedMs), ...review }
           }
           return null
         } catch (error) {
@@ -2109,6 +2345,23 @@ export function createStockPreparationProjectSyncApi(
       return null
     },
 
+    async readChangePlanForReview(projectNo: string) {
+      return createStockPrepRefreshQueueApi(scope).readChangePlan(projectNo)
+    },
+
+    async readLatestQuantityReview(projectNo: string, sheetId: string, current: () => boolean) {
+      const materialRules = createMaterialRulesApi({ tenantId: scope.tenantId }, current)
+      const before = await materialRules.read(projectNo)
+      if (!current() || before.status !== 'active' || before.sheetId !== sheetId) return null
+      const page = await readLatestStockPrepQuantityReview(scope, projectNo, current)
+      if (!current()) return null
+      const rows = latestRestoredQuantityReviews(page, before)
+      if (!rows) return null
+      const after = await materialRules.read(projectNo)
+      return current() && after.status === 'active' && after.sheetId === before.sheetId
+        && after.targetId === before.targetId && after.version === before.version ? rows : null
+    },
+
     async reconcile(projectNo: string) {
       const route = `${base}/confirmation-decisions/reconcile`
       const response = await apiFetch(`${route}${suffix}`, {
@@ -2119,14 +2372,19 @@ export function createStockPreparationProjectSyncApi(
       return readEnvelope<{ counts?: Record<string, number> }>(response, route)
     },
 
-    async apply(projectNo: string, dryRunToken: string) {
+    async apply(projectNo: string, dryRunToken: string, options?: { acceptDuplicateResolution: true }) {
       const route = `${base}/apply`
       const response = await apiFetch(`${route}${suffix}`, {
         method: 'POST',
         headers: json,
-        // `confirm.dryRunToken` only. `acceptManualConfirmHold` is deliberately never sent — a held
-        // plan does not reach this call at all (see the module header).
-        body: JSON.stringify({ parameters: { projectNo }, confirm: { dryRunToken } }),
+        // `acceptManualConfirmHold` is deliberately never sent — a held plan does not reach this call at
+        // all (see the module header). `acceptDuplicateResolution` rides only on the operator's own yes.
+        body: JSON.stringify({
+          parameters: { projectNo },
+          confirm: options?.acceptDuplicateResolution === true
+            ? { dryRunToken, acceptDuplicateResolution: true }
+            : { dryRunToken },
+        }),
       })
       return readEnvelope<StockPreparationProjectSyncApplyResult>(response, route)
     },

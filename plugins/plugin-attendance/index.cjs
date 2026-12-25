@@ -63,7 +63,7 @@ const { resolveAttendanceFixedScheduleSelfRouteIdentity } = require('./lib/atten
 const { resolvePunchOrgIdV1, extractRequestedPunchOrgIdV1 } = require('./lib/attendance-punch-org-resolution.cjs')
 const { hasReversedLivePunchOrder } = require('./lib/attendance-live-punch-order.cjs')
 const { CLIENT_TIMESTAMP_CODE, CLIENT_TIMESTAMP_MESSAGE, hasClientPunchTimestamp, getOnlinePunchServerInstant } = require('./lib/attendance-online-punch-clock.cjs')
-const { registerAttendanceTimezonePolicyRoutes } = require('./lib/attendance-timezone-policy-routes.cjs')
+const { registerAttendanceTimezonePolicyRoutes, createAttendanceDisplayTimezonesReader } = require('./lib/attendance-timezone-policy-routes.cjs')
 const { registerAttendanceTimezoneTargetRoutes } = require('./lib/attendance-timezone-target-routes.cjs')
 const { createAttendanceTimezoneReadContext } = require('./lib/attendance-timezone-read-context.cjs')
 const { withTimezoneExportColumns, formatAttendanceTimezoneExportLabel, formatAttendanceTimezoneSourceLabel } = require('./lib/attendance-timezone-export-columns.cjs')
@@ -19717,7 +19717,14 @@ function normalizeAttendanceComprehensiveHoursCapMinutes(input = {}) {
   for (const value of hourCandidates) {
     const hours = Number(value)
     if (Number.isFinite(hours) && hours > 0) {
-      return { ok: true, capMinutes: Math.floor(hours * 60) }
+      // 4.1 * 60 is 245.99999999999997, so take the nearest minute when
+      // hours * 60 is within 1e-6 of an integer and floor otherwise.
+      const rawMinutes = hours * 60
+      const nearestMinutes = Math.round(rawMinutes)
+      const capMinutes = Math.abs(rawMinutes - nearestMinutes) <= 1e-6
+        ? nearestMinutes
+        : Math.floor(rawMinutes)
+      return { ok: true, capMinutes }
     }
   }
   return buildAttendanceComprehensiveHoursError(
@@ -45090,6 +45097,10 @@ module.exports = {
 	            res.status(422).json({ ok: false, error: { code: errorCode, message: errorCode } })
 	            return
 	          }
+	          if (errorCode === 'ATTENDANCE_IMPORT_LEGACY_PLAN_PRECONDITION_CHANGED') {
+	            res.status(409).json({ ok: false, error: { code: errorCode, message: errorCode } })
+	            return
+	          }
 	          if (isDatabaseSchemaError(error)) {
 	            res.status(503).json({ ok: false, error: { code: 'DB_NOT_READY', message: 'Attendance tables missing' } })
 	            return
@@ -45782,6 +45793,10 @@ module.exports = {
 	          res.status(422).json({ ok: false, error: { code: errorCode, message: errorCode } })
 	          return
 	        }
+	        if (errorCode === 'ATTENDANCE_IMPORT_LEGACY_PLAN_PRECONDITION_CHANGED') {
+	          res.status(409).json({ ok: false, error: { code: errorCode, message: errorCode } })
+	          return
+	        }
 	        if (isDatabaseSchemaError(error)) {
 	          res.status(503).json({ ok: false, error: { code: 'DB_NOT_READY', message: 'Attendance tables missing' } })
 	          return
@@ -46284,6 +46299,10 @@ module.exports = {
 	          }
 	          if (errorCode === 'W4C3A_IMPORT_FREEZE_INVALID') {
 	            res.status(422).json({ ok: false, error: { code: errorCode, message: errorCode } })
+	            return
+	          }
+	          if (errorCode === 'ATTENDANCE_IMPORT_LEGACY_PLAN_PRECONDITION_CHANGED') {
+	            res.status(409).json({ ok: false, error: { code: errorCode, message: errorCode } })
 	            return
 	          }
 	          logger.error('Attendance integration sync failed', error)
@@ -53438,6 +53457,7 @@ module.exports = {
       })
     )
 
+    const readAttendanceDisplayTimezones = createAttendanceDisplayTimezonesReader({ db, logger })
     context.api.http.addRoute(
       'GET',
       '/api/attendance/rules/me',
@@ -53500,7 +53520,9 @@ module.exports = {
               }), source },
             }
           })
-          res.json({ ok: true, data })
+          // Display only. After the transaction, so this read can neither fail nor abort the authoritative answer.
+          const displayTimezones = await readAttendanceDisplayTimezones(orgId)
+          res.json({ ok: true, data: displayTimezones.length > 0 ? { ...data, displayTimezones } : data })
         } catch (error) {
           if (error instanceof HttpError) {
             res.status(error.status).json({ ok: false, error: { code: error.code, message: error.message } })

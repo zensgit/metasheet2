@@ -2,6 +2,12 @@
   <div class="meta-toolbar" role="toolbar" :aria-label="l('toolbar.aria')">
     <div class="meta-toolbar__left">
       <!--
+        View settings locked (owner decision 2026-12-24): with `viewSettingsLockedHint` set, each of the four panels
+        below (fields / sort / filter / group) still opens and shows the stored settings, but as a disabled
+        <fieldset> (every control inside is natively disabled, child components included) under the hint.
+        Without it the panels are the same <div>s as before.
+      -->
+      <!--
         Hide Fields (UI-P2-1c slice-3: migrated to shared MtPopover, NOT MtMenu — this is a
         multi-toggle field list, so toggling one field must NOT close the panel, unlike MtMenu's
         select-and-close row semantics). Open/close + click-outside/Escape now come from MtPopover;
@@ -15,12 +21,13 @@
             <span v-if="hiddenCount" class="meta-toolbar__badge">{{ hiddenCount }}</span>
           </MtButton>
         </template>
-        <div class="meta-toolbar__field-panel">
+        <component :is="lockablePanelTag" class="meta-toolbar__field-panel" :disabled="lockablePanelDisabled">
+          <p v-if="viewSettingsLockedHint" class="meta-toolbar__locked-hint" data-testid="meta-toolbar-view-locked">{{ viewSettingsLockedHint }}</p>
           <label v-for="field in fields" :key="field.id" class="meta-toolbar__field-toggle">
             <input type="checkbox" :checked="!hiddenFieldIds.includes(field.id)" @change="emit('toggle-field', field.id)" />
             <span>{{ field.name }}</span>
           </label>
-        </div>
+        </component>
       </MtPopover>
 
       <!--
@@ -39,21 +46,22 @@
             <span v-if="sortRules.length" class="meta-toolbar__badge">{{ sortRules.length }}</span>
           </MtButton>
         </template>
-        <div class="meta-toolbar__sort-panel">
+        <component :is="lockablePanelTag" class="meta-toolbar__sort-panel" :disabled="lockablePanelDisabled">
+          <p v-if="viewSettingsLockedHint" class="meta-toolbar__locked-hint" data-testid="meta-toolbar-view-locked">{{ viewSettingsLockedHint }}</p>
           <div v-for="(rule, idx) in sortRules" :key="idx" class="meta-toolbar__sort-rule">
             <select :value="rule.fieldId" @change="onSortFieldChange(idx, ($event.target as HTMLSelectElement).value)">
-              <option v-for="f in fields" :key="f.id" :value="f.id">{{ f.name }}</option>
+              <option v-for="f in fields" :key="f.id" :value="f.id" :disabled="f.id !== rule.fieldId && isSorted(f.id)">{{ f.name }}</option>
             </select>
             <select :value="rule.direction" @change="onSortDirChange(idx, ($event.target as HTMLSelectElement).value as 'asc'|'desc')">
               <option value="asc">{{ l('toolbar.sortAsc') }}</option>
               <option value="desc">{{ l('toolbar.sortDesc') }}</option>
             </select>
-            <button class="meta-toolbar__remove" @click="emit('remove-sort', rule.fieldId)">&times;</button>
+            <button class="meta-toolbar__remove" @click="emit('remove-sort', rule.fieldId, idx)">&times;</button>
           </div>
-          <button v-if="fields.length" class="meta-toolbar__add" @click="emit('add-sort', { fieldId: fields[0].id, direction: 'asc' })">{{ l('toolbar.addSort') }}</button>
+          <button v-if="nextSortField" class="meta-toolbar__add" @click="emit('add-sort', { fieldId: nextSortField.id, direction: 'asc' })">{{ l('toolbar.addSort') }}</button>
           <!-- `|| sortFilterDirty`: after removing the LAST sort rule the button must stay, or the removal can never be applied/saved (客户反馈 2026-09-24 #5). -->
-          <button v-if="sortRules.length || sortFilterDirty" class="meta-toolbar__apply" @click="emit('apply-sort-filter')">{{ l('toolbar.apply') }}</button>
-        </div>
+          <button v-if="sortRules.length || sortFilterDirty" class="meta-toolbar__apply" :disabled="filterHasInvalid" @click="applySortFilter">{{ l('toolbar.apply') }}</button>
+        </component>
       </MtPopover>
 
       <!--
@@ -64,12 +72,9 @@
         move from a hand-rolled `showFilterPanel` ref + `.meta-toolbar__panel` to MtPopover's
         `v-model:open` + built-in click-outside/Escape. The panel's own `@keydown.escape` handler is
         dropped — MtPopover's document-level Escape listener now covers it.
-        NESTED-OVERLAY note: every inner field/operator/value control rendered by
-        MetaFilterConditionRow and MetaFilterGroup (recursively) is a native <select>/<input> — none
-        of them Teleports its own menu outside MtPopover's panel — so MtPopover's
-        `panelRef.contains(target)` outside-click check always sees these interactions as "inside"
-        and the popover safely stays open through editing (verified by
-        meta-toolbar-filter-builder-mtpopover-migration.spec.ts).
+        NESTED-OVERLAY note: D1 date calendars stay inside MtPopover's panel. The date-time cell picker
+        Teleports its own panel and stops panel mousedown propagation, so the outer outside-click listener
+        does not treat calendar editing as an outside click (covered by meta-toolbar-filter-builder specs).
       -->
       <MtPopover v-model:open="showFilterPanel">
         <template #trigger>
@@ -79,7 +84,8 @@
             <span v-if="filterRules.length + filterGroups.length" class="meta-toolbar__badge">{{ filterRules.length + filterGroups.length }}</span>
           </MtButton>
         </template>
-        <div class="meta-toolbar__filter-panel meta-toolbar__panel--filter">
+        <component :is="lockablePanelTag" class="meta-toolbar__filter-panel meta-toolbar__panel--filter" :disabled="lockablePanelDisabled">
+          <p v-if="viewSettingsLockedHint" class="meta-toolbar__locked-hint" data-testid="meta-toolbar-view-locked">{{ viewSettingsLockedHint }}</p>
           <div v-if="(filterRules.length + filterGroups.length) > 1" class="meta-toolbar__conjunction">
             <span>{{ l('toolbar.where') }}</span>
             <select :value="filterConjunction" @change="emit('set-conjunction', ($event.target as HTMLSelectElement).value as 'and'|'or')">
@@ -90,31 +96,46 @@
           </div>
           <MetaFilterConditionRow
             v-for="(rule, idx) in filterRules"
-            :key="idx"
+            :key="filterNodeKey(rule)"
             :rule="rule"
             :fields="fields"
-            @update="(r) => emit('update-filter', idx, r)"
-            @remove="emit('remove-filter', idx)"
+            :draft="getFilterDraft(rule)"
+            @update="(r) => onFilterUpdate(idx, r)"
+            @invalid="onNodeInvalid(rule, $event)"
+            @draft="onFilterDraft"
+            @remove="onFilterRemove(idx)"
           />
           <MetaFilterGroup
             v-for="(group, gidx) in filterGroups"
-            :key="'g' + gidx"
+            :key="filterNodeKey(group)"
             :model-value="group"
             :fields="fields"
             :depth="1"
+            :get-draft="getFilterDraft"
             removable
-            @update:model-value="(g) => emit('update-filter-group', gidx, g)"
-            @remove="emit('remove-filter-group', gidx)"
+            @update:model-value="(g) => onFilterGroupUpdate(gidx, g)"
+            @invalid="onNodeInvalid(group, $event)"
+            @draft="onFilterDraft"
+            @remove="onFilterGroupRemove(gidx)"
           />
           <div class="meta-toolbar__filter-actions">
             <button v-if="fields.length" class="meta-toolbar__add" @click="onAddFilter">{{ l('toolbar.addFilter') }}</button>
             <button v-if="fields.length" class="meta-toolbar__add" data-add-filter-group="true" @click="onAddFilterGroup">{{ l('toolbar.addGroup') }}</button>
-            <button v-if="filterRules.length || filterGroups.length" class="meta-toolbar__add meta-toolbar__add--danger" @click="emit('clear-filters')">{{ l('toolbar.clearAll') }}</button>
+            <button v-if="filterRules.length || filterGroups.length" class="meta-toolbar__add meta-toolbar__add--danger" @click="clearFilters">{{ l('toolbar.clearAll') }}</button>
           </div>
+          <p v-if="filterHasInvalid" :id="filterErrorId" class="meta-toolbar__filter-invalid" role="alert">
+            {{ isZh ? '请先修正无效日期或时间，再应用筛选。' : 'Correct the invalid date or time before applying filters.' }}
+          </p>
           <!-- `|| sortFilterDirty`: same as the sort panel — removing the LAST condition (×) must still be appliable. -->
-          <button v-if="filterRules.length || filterGroups.length || sortFilterDirty" class="meta-toolbar__apply" @click="emit('apply-sort-filter')">{{ applyButtonLabel }}</button>
+          <button
+            v-if="filterRules.length || filterGroups.length || sortFilterDirty"
+            class="meta-toolbar__apply"
+            :disabled="filterHasInvalid"
+            :aria-describedby="filterHasInvalid ? filterErrorId : undefined"
+            @click="applySortFilter"
+          >{{ applyButtonLabel }}</button>
           <p v-if="filterRules.length && sortFilterDirty" class="meta-toolbar__apply-hint">{{ l('toolbar.stagedHint') }}</p>
-        </div>
+        </component>
       </MtPopover>
 
       <!-- Group By (nested / multi-level: ordered 1-3 levels) — UI-P2-1c slice-6: migrated to shared
@@ -130,7 +151,8 @@
             <span v-if="activeGroupFieldIds.length" class="meta-toolbar__badge">{{ activeGroupFieldIds.length }}</span>
           </MtButton>
         </template>
-        <div class="meta-toolbar__group-panel meta-toolbar__panel--group">
+        <component :is="lockablePanelTag" class="meta-toolbar__group-panel meta-toolbar__panel--group" :disabled="lockablePanelDisabled">
+          <p v-if="viewSettingsLockedHint" class="meta-toolbar__locked-hint" data-testid="meta-toolbar-view-locked">{{ viewSettingsLockedHint }}</p>
           <div v-for="(levelId, levelIndex) in groupLevels" :key="levelIndex" class="meta-toolbar__group-level">
             <span class="meta-toolbar__group-level-prefix">{{ levelIndex === 0 ? l('toolbar.group') : l('toolbar.groupThenBy') }}</span>
             <select
@@ -157,7 +179,7 @@
             class="meta-toolbar__group-add"
             @click="onAddGroupLevel"
           >{{ l('toolbar.groupAddLevel') }}</button>
-        </div>
+        </component>
       </MtPopover>
 
       <slot name="view-actions" />
@@ -217,8 +239,6 @@
         <template #icon><el-icon><component :is="ICON.print" /></el-icon></template>
         {{ l('toolbar.print') }}
       </MtButton>
-      <MtButton v-if="manualSiblingShortcut" data-testid="toolbar-copy-manual-sibling" @click="emit('copy-manual-sibling')">{{ manualRowLabel('entry.copySibling', isZh) }}</MtButton>
-      <MtButton v-if="manualChildShortcut" data-testid="toolbar-add-manual-child" @click="emit('add-manual-child')">{{ manualRowLabel('entry.addChild', isZh) }}</MtButton>
       <MtButton v-if="canCreateRecord" :title="l('toolbar.importRecords')" :aria-label="l('toolbar.importRecords')" @click="emit('import')">
         <template #icon><el-icon><component :is="ICON.import" /></el-icon></template>
         {{ l('toolbar.import') }}
@@ -253,16 +273,17 @@
         </MtButton>
       </span>
       <!-- UI-P2-1c: primary CTA migrated to shared MtButton variant="primary". -->
-      <MtButton v-if="canCreateRecord" variant="primary" @click="emit('add-record')">{{ l('toolbar.newRecord') }}</MtButton>
+      <MtButton v-if="canCreateRecord && !createInFooter" variant="primary" @click="emit('add-record')">{{ l('toolbar.newRecord') }}</MtButton>
       <!-- 人工补充行 B3 (ADR §8 B3.3): on a registered project sheet in state `allowed` the same place holds
-           「+ 新增人工补充行」 (`canCreateRecord` is off there, so never both). -->
-      <MtButton v-if="manualRowCreate && !canCreateRecord" variant="primary" data-testid="toolbar-add-manual-row" @click="emit('add-manual-row')">+ {{ manualRowLabel('entry.create', isZh) }}</MtButton>
+           「+ 新增人工补充行」 (`canCreateRecord` is off there, so never both). Focused by hand, since Safari does not
+           focus a clicked button: the dialog gives the focus back to its opener. -->
+      <MtButton v-if="manualRowCreate && !canCreateRecord && !createInFooter" variant="primary" data-testid="toolbar-add-manual-row" @click="($event.currentTarget as HTMLElement).focus(); emit('add-manual-row')">+ {{ manualRowLabel('entry.create', isZh) }}</MtButton>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, computed } from 'vue'
+import { ref, computed, shallowRef, toRaw, useId, watch } from 'vue'
 import type { MetaField, RowDensity } from '../types'
 import type { SortRule, FilterRule, FilterGroup, FilterConjunction } from '../composables/useMultitableGrid'
 import { useLocale } from '../../composables/useLocale'
@@ -334,8 +355,8 @@ const props = withDefaults(defineProps<{
   // 人工补充行 B3: true ⇒ the 「+ 新建记录」 place reads 「+ 新增人工补充行」 and emits `add-manual-row` (the workbench
   // passes it only in state `allowed` of a registered project sheet). Absent / false ⇒ unchanged.
   manualRowCreate?: boolean
-  manualSiblingShortcut?: boolean
-  manualChildShortcut?: boolean
+  /** The grid's own footer carries the create entry, so the toolbar shows none (import keeps `canCreateRecord`). */
+  createInFooter?: boolean
   canExport?: boolean
   // 备料分批拉取第一期 step 3: non-empty ⇒ the sheet's generic grid export is closed; the export buttons render
   // disabled with this reason. Absent / empty ⇒ unchanged (`canExport` alone decides, as before).
@@ -354,12 +375,15 @@ const props = withDefaults(defineProps<{
   // Slice 3: true only when personal views are enabled for the session AND the personal toggle is ON for
   // the active view — absent/false hides the action entirely (no request can ever originate from it).
   canResetToShared?: boolean
+  // Owner decision 2026-12-24: non-empty ⇒ this member may not change the view's shared settings; the fields / sort /
+  // filter / group panels render read-only under this text. Absent / empty ⇒ unchanged.
+  viewSettingsLockedHint?: string | null
 }>(), { filterGroups: () => [] })
 
 const emit = defineEmits<{
   (e: 'toggle-field', fieldId: string): void
   (e: 'add-sort', rule: SortRule): void
-  (e: 'remove-sort', fieldId: string): void
+  (e: 'remove-sort', fieldId: string, index: number): void
   (e: 'update-sort', index: number, rule: SortRule): void
   (e: 'add-filter', rule: FilterRule): void
   (e: 'update-filter', index: number, rule: FilterRule): void
@@ -370,10 +394,9 @@ const emit = defineEmits<{
   (e: 'clear-filters'): void
   (e: 'set-conjunction', conj: FilterConjunction): void
   (e: 'apply-sort-filter'): void
+  (e: 'filterInvalid', value: boolean): void
   (e: 'add-record'): void
   (e: 'add-manual-row'): void
-  (e: 'copy-manual-sibling'): void
-  (e: 'add-manual-child'): void
   (e: 'undo'): void
   (e: 'redo'): void
   (e: 'set-group-fields', fieldIds: string[]): void
@@ -390,6 +413,8 @@ const emit = defineEmits<{
 const { isZh } = useLocale()
 const l = (key: MetaCoreLabelKey) => metaCoreLabel(key, isZh.value)
 const resetToSharedLabel = computed(() => (isZh.value ? '恢复为共享视图' : 'Reset to shared'))
+const lockablePanelTag = computed(() => (props.viewSettingsLockedHint ? 'fieldset' : 'div'))
+const lockablePanelDisabled = computed(() => (props.viewSettingsLockedHint ? true : undefined))
 
 const showFieldPicker = ref(false)
 const showSortPanel = ref(false)
@@ -464,7 +489,88 @@ const hiddenCount = computed(() => props.hiddenFieldIds.length)
 const applyButtonLabel = computed(() => props.sortFilterDirty
   ? metaCoreLabel('toolbar.applyFilterChanges', isZh.value)
   : metaCoreLabel('toolbar.applyFilters', isZh.value))
+type ToolbarFilterNode = FilterRule | FilterGroup
+type FilterDraftSnapshot = {
+  kind: 'date' | 'range' | 'dateTime'
+  value: string
+  endValue?: string
+  invalid: true
+}
+let filterDrafts = new WeakMap<FilterRule, FilterDraftSnapshot>()
+function getFilterDraft(rule: FilterRule): FilterDraftSnapshot | undefined {
+  return filterDrafts.get(toRaw(rule))
+}
+function onFilterDraft(rule: FilterRule, draft: FilterDraftSnapshot | undefined): void {
+  if (draft) filterDrafts.set(toRaw(rule), draft)
+  else filterDrafts.delete(toRaw(rule))
+}
 
+const filterNodeKeys = new WeakMap<ToolbarFilterNode, number>()
+let nextFilterNodeKey = 0
+function filterNodeKey(node: ToolbarFilterNode): number {
+  const raw = toRaw(node)
+  let key = filterNodeKeys.get(raw)
+  if (key === undefined) {
+    key = ++nextFilterNodeKey
+    filterNodeKeys.set(raw, key)
+  }
+  return key
+}
+function transferFilterNodeKey(previous: ToolbarFilterNode, node: ToolbarFilterNode): void {
+  filterNodeKeys.set(toRaw(node), filterNodeKey(previous))
+}
+
+const filterErrorId = `${useId()}-filter-invalid`
+const invalidFilterNodes = shallowRef(new Map<FilterRule | FilterGroup, boolean>())
+const filterHasInvalid = computed(() => [...props.filterRules, ...props.filterGroups]
+  .some((node) => invalidFilterNodes.value.get(toRaw(node)) === true))
+watch(filterHasInvalid, (value) => emit('filterInvalid', value), { immediate: true, flush: 'sync' })
+
+function onNodeInvalid(node: FilterRule | FilterGroup, value: boolean): void {
+  const raw = toRaw(node)
+  const next = new Map(invalidFilterNodes.value)
+  if (value) next.set(raw, true)
+  else next.delete(raw)
+  if (!value && 'fieldId' in node) filterDrafts.delete(toRaw(node))
+  invalidFilterNodes.value = next
+}
+function transferInvalid(previous: FilterRule | FilterGroup, node: FilterRule | FilterGroup): void {
+  const wasInvalid = invalidFilterNodes.value.get(toRaw(previous)) === true
+  onNodeInvalid(previous, false)
+  if (wasInvalid) onNodeInvalid(node, true)
+}
+function onFilterUpdate(index: number, rule: FilterRule): void {
+  transferFilterNodeKey(props.filterRules[index], rule)
+  transferInvalid(props.filterRules[index], rule)
+  filterDrafts.delete(toRaw(rule))
+  emit('update-filter', index, rule)
+}
+function onFilterGroupUpdate(index: number, group: FilterGroup): void {
+  transferFilterNodeKey(props.filterGroups[index], group)
+  transferInvalid(props.filterGroups[index], group)
+  emit('update-filter-group', index, group)
+}
+function onFilterRemove(index: number): void {
+  filterDrafts.delete(toRaw(props.filterRules[index]))
+  onNodeInvalid(props.filterRules[index], false)
+  emit('remove-filter', index)
+}
+function onFilterGroupRemove(index: number): void {
+  onNodeInvalid(props.filterGroups[index], false)
+  emit('remove-filter-group', index)
+}
+function clearFilters(): void {
+  filterDrafts = new WeakMap()
+  invalidFilterNodes.value = new Map()
+  emit('clear-filters')
+}
+function applySortFilter(): void {
+  if (filterHasInvalid.value) return
+  emit('apply-sort-filter')
+}
+
+const isSorted = (fieldId: string) => props.sortRules.some((rule) => rule.fieldId === fieldId)
+const nextSortField = computed(() => props.fields.find((field) => !isSorted(field.id)))
 function onSortFieldChange(idx: number, fieldId: string) { emit('update-sort', idx, { ...props.sortRules[idx], fieldId }) }
 function onSortDirChange(idx: number, direction: 'asc'|'desc') { emit('update-sort', idx, { ...props.sortRules[idx], direction }) }
 function onAddFilter() {
@@ -539,7 +645,15 @@ function onAddFilterGroup() {
 .meta-toolbar__add--danger { color: #f56c6c; }
 .meta-toolbar__apply { display: block; width: 100%; margin-top: 8px; padding: 5px 0; background: var(--ms-color-primary, #245bdb); color: #fff; border: none; border-radius: var(--ms-radius-sm, 6px); font-size: 12px; cursor: pointer; }
 .meta-toolbar__apply:hover { background: var(--el-color-primary-dark-2, #1e4fc0); }
+.meta-toolbar__apply:disabled { cursor: not-allowed; opacity: 0.55; }
+.meta-toolbar__filter-invalid { margin: 8px 0 0; color: var(--ms-color-danger, #d92d20); font-size: 12px; }
 .meta-toolbar__apply-hint { margin: 6px 0 0; color: #777; font-size: 11px; }
+/* A locked panel is a <fieldset>: drop the element's own frame, the panel classes keep padding and width. */
+fieldset.meta-toolbar__field-panel, fieldset.meta-toolbar__sort-panel, fieldset.meta-toolbar__filter-panel, fieldset.meta-toolbar__group-panel { border: 0; margin: 0; }
+/* Without pointer events a disabled button also keeps its hover colours off; the cursor then comes from the panel. */
+fieldset:disabled, fieldset:disabled .meta-toolbar__field-toggle { cursor: not-allowed; }
+fieldset:disabled :deep(button) { opacity: 0.45; pointer-events: none; }
+.meta-toolbar__locked-hint { margin: 0 0 6px; max-width: 320px; color: #8a5a00; font-size: 12px; line-height: 1.4; white-space: normal; }
 .meta-toolbar__group-none { color: #999; }
 .meta-toolbar__field-type { font-size: 10px; color: #aaa; margin-left: auto; }
 .meta-toolbar__panel--group { min-width: 260px; }

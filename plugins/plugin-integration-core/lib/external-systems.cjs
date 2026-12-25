@@ -15,11 +15,13 @@ const crypto = require('node:crypto')
 // records within one request, so a fresh random key per process gives unlinkability across
 // restarts and removes the account set from anything that might leak.
 const INSTANCE_DIGEST_KEY = crypto.randomBytes(32)
-const { sanitizeIntegrationPayload } = require('./payload-redaction.cjs')
+const { hasUnresolvedRedaction, projectPublicConfig, restoreRedactedConfig } = require('./external-system-config-projection.cjs')
+const { REBIND_REQUIRED_CODE, connectionOwner, movesOrigin, unstatedAuthMaterial } = require('./external-system-rebind.cjs')
 const { pinLockProtocolIsolation } = require('./external-system-pointer-lock.cjs')
 
 const TABLE = 'integration_external_systems'
 const SQL_READONLY_SOURCE_KIND = 'data-source:sql-readonly'
+const HTTP_KIND = 'http'
 const K3_WISE_WEBAPI_KIND = 'erp:k3-wise-webapi'
 const PRIVATE_CONFIG_KEYS_BY_KIND = new Map([
   [SQL_READONLY_SOURCE_KIND, new Set(['lookupProjection'])],
@@ -31,7 +33,8 @@ const VALID_STATUSES = new Set(['active', 'inactive', 'error'])
 // server-side after the binder validates config.dataSourceId (P2-A); since the update path now
 // MERGES a payload over the stored config, an accepted client value would overwrite the stored
 // stamp and re-attribute somebody else's pin. Stripped at the single normalize choke point.
-const SERVER_OWNED_CONFIG_KEYS = new Set(['dataSourceOwnerId'])
+// `connectionOwnerId` is the same for an `http` system, whose credentials live here (see connectionOwner).
+const SERVER_OWNED_CONFIG_KEYS = new Set(['dataSourceOwnerId', 'connectionOwnerId'])
 // The binding side's PARTICIPATION in the data-source delete lock protocol (#5784 ②, PR-B) is the
 // foreign key on `connection_id`, not a SELECT of this module's own: `lib/db.cjs` is scoped to
 // `integration_*` tables and must not be widened to reach `data_sources`. Since core-backend
@@ -45,6 +48,21 @@ const LIVE_CONNECTION_FK = 'fk_integration_external_systems_live_connection_id'
 // same way so a not-yet-migrated schema reports a hard-deleted source identically.
 const LEGACY_CONNECTION_FK = 'fk_integration_external_systems_connection_id'
 const CONNECTION_NOT_LIVE_CODE = 'EXTERNAL_SYSTEM_CONNECTION_NOT_LIVE'
+// CREATE-ONLY WRITES. An upsert without an id addresses its row by NAME, which is what the seed,
+// replay and K3 preset callers rely on to be re-runnable. For a "new connection" form the same rule is
+// destructive: a name collision re-points a system that approved reads already reference by id. A
+// caller that means "new" says `createOnly: true`; a taken name is then a 409 and nothing is written.
+// The unique index below (migration 057) is the authority under concurrency, the lookup is the
+// ordinary answer. `23505` on any OTHER constraint is not a name conflict and passes through.
+const NAME_CONFLICT_CODE = 'EXTERNAL_SYSTEM_NAME_CONFLICT'
+const SCOPE_NAME_UNIQUE_INDEX = 'uniq_integration_external_systems_scope_name'
+// A canonical SQL binding keeps the connection it was created with, like `kind` and `role`: approved
+// reads reference the system id, so moving the connection would re-point them with no new approval.
+// Rows still carrying the cutover's rollback marker keep their documented one-time re-point, which
+// retires the marker; from then on this rule holds for them too.
+const CONNECTION_IMMUTABLE_CODE = 'EXTERNAL_SYSTEM_CONNECTION_IMMUTABLE'
+const CHANGED_MEANWHILE_CODE = 'EXTERNAL_SYSTEM_CHANGED_MEANWHILE'
+const CONFIG_REDACTED_CODE = 'EXTERNAL_SYSTEM_CONFIG_REDACTED'
 
 // SECOND-ORDER POINTERS AT THIS TABLE (the delete guard's blind spot until now).
 //
@@ -163,6 +181,29 @@ function translateConnectionFkViolation(error) {
     'the selected connection is not live: the data source it names has been deleted (or its delete committed while this write waited); pick a live connection',
     { field: 'connectionId', code: CONNECTION_NOT_LIVE_CODE, constraint: constraint || null },
   )
+}
+
+function nameConflict() {
+  return new ExternalSystemConflictError(
+    'an external system with this name already exists in this scope',
+    { field: 'name', code: NAME_CONFLICT_CODE },
+  )
+}
+
+function translateNameUniqueViolation(error) {
+  return error && error.code === '23505' && error.constraint === SCOPE_NAME_UNIQUE_INDEX ? nameConflict() : error
+}
+
+/** Exact boolean only: a truthy string must not silently fall back to update-by-name. */
+function isCreateOnly(input) {
+  if (input.createOnly === undefined || input.createOnly === false) return false
+  if (input.createOnly !== true) {
+    throw new ExternalSystemValidationError('createOnly must be a boolean', { field: 'createOnly' })
+  }
+  if (input.id !== undefined && input.id !== null && input.id !== '') {
+    throw new ExternalSystemValidationError('createOnly cannot be combined with id', { field: 'id' })
+  }
+  return true
 }
 
 function requiredString(value, field) {
@@ -285,7 +326,7 @@ function createdAtSortKey(row) {
 
 function rowToPublicExternalSystem(row, credentialFingerprint = null) {
   if (!row) return null
-  const sanitizedConfig = sanitizeIntegrationPayload(row.config ?? {})
+  const sanitizedConfig = projectPublicConfig(row.config ?? {})
   const publicConfig = sanitizedConfig && typeof sanitizedConfig === 'object' && !Array.isArray(sanitizedConfig)
     ? { ...sanitizedConfig }
     : {}
@@ -409,6 +450,19 @@ function patchConfig(existingConfig, nextConfig) {
   return { ...existingConfig, ...nextConfig }
 }
 
+function withConnectionOwner(config, storedConfig, input) {
+  const { connectionOwnerId: _previous, ...rest } = config || {}
+  const owner = connectionOwner({
+    storedConfig,
+    nextConfig: rest,
+    credentialsSent: input.credentials !== undefined,
+    principal: input.principal,
+  })
+  // Untouched when nothing changes, so that an equal config still compares equal as text.
+  if (config && owner === config.connectionOwnerId) return config
+  return owner === undefined ? rest : { ...rest, connectionOwnerId: owner }
+}
+
 async function maybeEncryptCredentials(credentialStore, credentials) {
   if (credentials === undefined) return undefined
   if (credentials === null || credentials === '') return null
@@ -515,6 +569,14 @@ function createExternalSystemRegistry({
     return { ...config, dataSourceOwnerId: principal }
   }
 
+  function assertNoUnresolvedRedaction(nextConfig, storedConfig) {
+    if (!hasUnresolvedRedaction(nextConfig, storedConfig)) return
+    throw new ExternalSystemValidationError(
+      'config contains a hidden credential placeholder; enter the credential again',
+      { field: 'config', code: CONFIG_REDACTED_CODE },
+    )
+  }
+
   // The effective config for an update that DID supply one: the payload patched over the stored
   // config (see patchConfig), then the P2-A binding rules applied to the result.
   //
@@ -526,7 +588,10 @@ function createExternalSystemRegistry({
   // would mean a co-worker renaming a colleague's bridge either gets refused or silently steals the
   // attribution the core delete guard counts.
   async function resolveUpdatedConfig(existing, nextConfig, rawInput) {
-    const merged = patchConfig(existing.config, nextConfig)
+    // A form that loaded the public projection sends its redacted values back. Those stand for the
+    // stored value, never for the marker text itself.
+    const merged = patchConfig(existing.config, restoreRedactedConfig(existing.config, nextConfig))
+    assertNoUnresolvedRedaction(merged, existing.config)
     if (!isPlainObject(merged)) return merged
     // `nextConfig` is normalized input, so a client-sent dataSourceOwnerId is already gone; what
     // remains here is the stored stamp.
@@ -796,7 +861,9 @@ function createExternalSystemRegistry({
 
   async function upsertExternalSystem(input) {
     const normalized = normalizeExternalSystemInput(input)
+    const createOnly = isCreateOnly(input)
     const existing = await findExisting(normalized)
+    if (createOnly && existing) throw nameConflict()
     if (!existing) await assertHintedIdDoesNotTargetTenantWideRow(normalized)
     const connectionId = requestedConnectionId(normalized, existing)
     // A SQL read-only Binding references the platform Connection that owns all
@@ -843,7 +910,29 @@ function createExternalSystemRegistry({
           requestedRole: role,
         })
       }
+      if (
+        normalized.kind === SQL_READONLY_SOURCE_KIND
+        && existing.connection_id
+        && existing.legacy_connection_fallback_eligible !== true
+        && connectionId !== existing.connection_id
+      ) {
+        throw new ExternalSystemConflictError(
+          'the connection of a SQL read-only system cannot be changed; register a new system and approve its reads',
+          { field: 'connectionId', code: CONNECTION_IMMUTABLE_CODE },
+        )
+      }
       const updateRow = { ...baseRow, role, status }
+      // Omission preserves, `null` clears: the same rule config and capabilities follow below.
+      if (input.projectId === undefined) updateRow.project_id = existing.project_id ?? null
+      // The last test describes the config, credentials and connection it ran against. A write that
+      // re-supplies any of them resets it (unchanged); a status- or name-only write keeps it.
+      const resuppliesTestedMaterial = input.config !== undefined
+        || input.credentials !== undefined
+        || input.connectionId !== undefined
+      if (!resuppliesTestedMaterial) {
+        if (input.lastTestedAt === undefined) updateRow.last_tested_at = existing.last_tested_at ?? null
+        if (input.lastError === undefined) updateRow.last_error = existing.last_error ?? null
+      }
       // Preserve stored config/capabilities when the caller did not explicitly
       // provide them. A status-only or name-only update must not wipe stored
       // connection config (baseUrl, orgId, etc.) or capability flags.
@@ -852,6 +941,23 @@ function createExternalSystemRegistry({
       // and `{ key: null }` remains the one explicit way to clear one.
       if (input.config === undefined) updateRow.config = existing.config
       else updateRow.config = await resolveUpdatedConfig(existing, updateRow.config, input)
+      const unstated = unstatedAuthMaterial({
+        kind: normalized.kind,
+        storedConfig: existing.config,
+        sentConfig: input.config,
+        nextConfig: updateRow.config,
+        credentialsStored: Boolean(existing.credentials_encrypted),
+        credentialsSent: input.credentials !== undefined,
+      })
+      if (unstated.length > 0) {
+        throw new ExternalSystemConflictError(
+          'the address moves to another origin; enter the authentication details again in the same request',
+          { id: existing.id, fields: unstated, code: REBIND_REQUIRED_CODE },
+        )
+      }
+      if (normalized.kind === HTTP_KIND && (input.config !== undefined || input.credentials !== undefined)) {
+        updateRow.config = withConnectionOwner(updateRow.config, existing.config, input)
+      }
       if (input.capabilities === undefined) updateRow.capabilities = existing.capabilities
       assertLegacyBindingRepointCarriesCanonicalConnection(existing, normalized)
       // The other half of the same rule: a write that MOVES a rollback-eligible row's binding to a
@@ -916,12 +1022,54 @@ function createExternalSystemRegistry({
       // The write that takes the data_sources KEY SHARE lock through the connection FK (see
       // LIVE_CONNECTION_FK): if the named source is gone by the time the lock is granted, the FK
       // refuses here and the refusal is a 409, not a 500.
+      //
+      // Everything above was decided on `existing`, so the write must not undo what somebody else saved since:
+      // a column this caller did not speak about is not written at all, and the two facts a decision rests on
+      // (a SQL row's binding, the status a connection test started from) are compared again by the UPDATE.
+      const guard = {}
+      if (normalized.kind === SQL_READONLY_SOURCE_KIND) {
+        guard.connection_id = existing.connection_id ?? null
+        if (existing.legacy_connection_fallback_eligible !== undefined) {
+          guard.legacy_connection_fallback_eligible = existing.legacy_connection_fallback_eligible
+        }
+      }
+      // An address and the secret for it belong together: neither lands beside one somebody else just saved.
+      if (normalized.kind === HTTP_KIND && (input.config !== undefined || input.credentials !== undefined)) {
+        guard.config = existing.config ?? null
+        if (movesOrigin(existing.config, updateRow.config ?? existing.config)) {
+          guard.credentials_encrypted = existing.credentials_encrypted ?? null
+        }
+      }
+      if (input.expectedStatus !== undefined) guard.status = input.expectedStatus
+      // `error` is a test's outcome, never a decision, and it is readable. An edit form opened before the
+      // system was disabled still submits it; that must not undo the disabling, now or while this runs.
+      if (normalized.status === 'error' && input.status !== undefined) {
+        if (existing.status === 'inactive' || guard.status === 'inactive') delete updateRow.status
+        else if (guard.status === undefined) guard.status = existing.status
+      }
+      if (input.projectId === undefined) delete updateRow.project_id
+      if (input.status === undefined) delete updateRow.status
+      if (input.capabilities === undefined) delete updateRow.capabilities
+      if (!resuppliesTestedMaterial) {
+        if (input.lastTestedAt === undefined) delete updateRow.last_tested_at
+        if (input.lastError === undefined) delete updateRow.last_error
+      }
+      if (input.config === undefined && JSON.stringify(updateRow.config) === JSON.stringify(existing.config)) {
+        delete updateRow.config
+      }
       const rows = await db.updateRow(TABLE, updateRow, {
         ...scopeWhere(normalized),
         id: existing.id,
-      }).catch((error) => { throw translateConnectionFkViolation(error) })
+        ...guard,
+      }).catch((error) => { throw translateConnectionFkViolation(translateNameUniqueViolation(error)) })
       const row = Array.isArray(rows) ? rows[0] : rows?.rows?.[0]
       if (!row) {
+        if (Object.keys(guard).length > 0 && await db.selectOne(TABLE, { ...scopeWhere(normalized), id: existing.id })) {
+          throw new ExternalSystemConflictError(
+            'external system was changed by somebody else meanwhile; reload it and try again',
+            { id: existing.id, code: CHANGED_MEANWHILE_CODE },
+          )
+        }
         throw new ExternalSystemNotFoundError('external system not found during update', {
           id: existing.id,
           tenantId: normalized.tenantId,
@@ -932,6 +1080,7 @@ function createExternalSystemRegistry({
     }
 
     let insertConfig = normalized.config
+    assertNoUnresolvedRedaction(insertConfig, null)
     if (normalized.kind === SQL_READONLY_SOURCE_KIND) {
       await validateCanonicalConnectionBinding({
         id: normalized.id || null,
@@ -951,6 +1100,7 @@ function createExternalSystemRegistry({
       })
     } else {
       insertConfig = await withValidatedDataSourceBinding(insertConfig, input)
+      if (normalized.kind === HTTP_KIND) insertConfig = withConnectionOwner(insertConfig, null, input)
     }
     const insertRow = {
       id: normalized.id || idGenerator(),
@@ -961,7 +1111,9 @@ function createExternalSystemRegistry({
     // Same FK participation as the update branch: a bind racing a delete waits on the source's
     // row lock, then fails its FK re-check against data_sources(live_id) and surfaces as a 409.
     const rows = await db.insertOne(TABLE, insertRow)
-      .catch((error) => { throw translateConnectionFkViolation(error) })
+      .catch((error) => {
+        throw translateConnectionFkViolation(createOnly ? translateNameUniqueViolation(error) : error)
+      })
     const row = Array.isArray(rows) ? rows[0] : rows?.rows?.[0]
     return publicRow(credentialStore, row || insertRow)
   }

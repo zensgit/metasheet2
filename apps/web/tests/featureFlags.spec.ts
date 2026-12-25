@@ -9,10 +9,49 @@ describe('featureFlags', () => {
 
   afterEach(() => {
     localStorage.clear()
+    document.head.querySelector('meta[name="metasheet-default-home"]')?.remove()
     vi.restoreAllMocks()
     vi.resetModules()
     vi.unstubAllEnvs()
   })
+
+  it('offers the stock-prep homepage only on configured sites and only to board operators', async () => {
+    const { useFeatureFlags } = await import('../src/stores/featureFlags')
+    const { resolveHomePath } = useFeatureFlags()
+    localStorage.setItem('user_roles', JSON.stringify(['admin']))
+    expect(resolveHomePath()).toBe('/home')
+    const meta = document.createElement('meta')
+    meta.name = 'metasheet-default-home'
+    meta.content = '/untrusted-path'
+    document.head.appendChild(meta)
+    expect(resolveHomePath()).toBe('/home')
+    meta.content = 'stock-prep'
+    expect(resolveHomePath()).toBe('/stock-prep')
+    localStorage.removeItem('user_roles')
+    for (const permissions of [[], ['stock-prep:read'], ['stock-prep:operate'], ['*:*']]) {
+      localStorage.setItem('user_permissions', JSON.stringify(permissions))
+      expect(resolveHomePath()).toBe('/home')
+    }
+    localStorage.setItem('user_permissions', JSON.stringify(['stock-prep:read', 'stock-prep:operate']))
+    expect(resolveHomePath()).toBe('/stock-prep')
+  })
+
+  it.each([['attendance', '/attendance'], ['plm-workbench', '/plm']])(
+    'preserves the %s focused home even if the site prefers stock prep',
+    async (mode, expected) => {
+      const meta = document.createElement('meta')
+      meta.name = 'metasheet-default-home'
+      meta.content = 'stock-prep'
+      document.head.appendChild(meta)
+      localStorage.setItem('user_roles', JSON.stringify(['admin']))
+      localStorage.setItem('metasheet_product_mode', mode)
+      localStorage.setItem('metasheet_features', JSON.stringify({ attendance: true, plm: true }))
+      const { useFeatureFlags } = await import('../src/stores/featureFlags')
+      const flags = useFeatureFlags()
+      await flags.loadProductFeatures(true, { skipSessionProbe: true })
+      expect(flags.resolveHomePath()).toBe(expected)
+    },
+  )
 
   it('skips auth bootstrap when feature loading is requested for a public route', async () => {
     localStorage.setItem('metasheet_features', JSON.stringify({
@@ -84,6 +123,7 @@ describe('featureFlags', () => {
     expect(anonymous.attendance).toBe(false)
     expect(anonymous.attendanceAdmin).toBe(false)
 
+    localStorage.setItem('auth_token', 'session-token')
     const authenticated = await flags.loadProductFeatures()
     expect(authenticated.attendanceAdmin).toBe(true)
     const urls = fetchMock.mock.calls.map((call) => String(call[0]))

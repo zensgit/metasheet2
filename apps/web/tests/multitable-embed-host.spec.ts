@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, defineComponent, h, nextTick, onMounted, type App as VueApp } from 'vue'
-import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
+import { createMemoryHistory, createRouter, createWebHistory, RouterView } from 'vue-router'
 import { buildMultitableRoute } from '../src/router/multitableRoute'
 import { AppRouteNames } from '../src/router/types'
 
@@ -26,6 +26,7 @@ type EmbedHostState = {
 let replayExternalContextResult:
   | ((payload: { status: 'applied' | 'failed'; context: { baseId: string; sheetId: string; viewId: string }; reason?: string; requestId?: string | number }) => void)
   | null = null
+let endBatchRows: (() => void) | null = null
 type NavigationResult = {
   status: 'applied' | 'deferred' | 'blocked' | 'failed' | 'superseded'
   baseId?: string
@@ -47,6 +48,7 @@ vi.mock('../src/multitable/views/MultitableWorkbench.vue', () => ({
       baseId: { type: String, default: undefined },
       sheetId: { type: String, default: undefined },
       viewId: { type: String, default: undefined },
+      batchRows: { type: String, default: undefined },
       recordId: { type: String, default: undefined },
       commentId: { type: String, default: undefined },
       fieldId: { type: String, default: undefined },
@@ -55,6 +57,7 @@ vi.mock('../src/multitable/views/MultitableWorkbench.vue', () => ({
       role: { type: String, default: undefined },
     },
     setup(props, { expose, emit }) {
+      endBatchRows = () => emit('batch-rows-end')
       replayExternalContextResult = (payload) => {
         emit('external-context-result', payload)
       }
@@ -78,6 +81,7 @@ vi.mock('../src/multitable/views/MultitableWorkbench.vue', () => ({
         'data-workbench-base-id': props.baseId ?? '',
         'data-workbench-sheet-id': props.sheetId ?? '',
         'data-workbench-view-id': props.viewId ?? '',
+        'data-workbench-batch-rows': props.batchRows ?? '',
         'data-workbench-record-id': props.recordId ?? '',
         'data-workbench-comment-id': props.commentId ?? '',
         'data-workbench-field-id': props.fieldId ?? '',
@@ -140,7 +144,7 @@ describe('multitable embed host guards', () => {
     })
   })
 
-  async function mountRouteHost(path = '/multitable/sheet_orders/view_grid?baseId=base_ops') {
+  async function mountRouteHost(path = '/multitable/sheet_orders/view_grid?baseId=base_ops', history = createMemoryHistory()) {
     container = document.createElement('div')
     document.body.appendChild(container)
     const navigated: Array<{ sheetId?: string; viewId?: string }> = []
@@ -153,6 +157,7 @@ describe('multitable embed host guards', () => {
         baseId: { type: String, default: undefined },
         sheetId: { type: String, default: undefined },
         viewId: { type: String, default: undefined },
+        batchRows: { type: String, default: undefined },
         recordId: { type: String, default: undefined },
         commentId: { type: String, default: undefined },
         fieldId: { type: String, default: undefined },
@@ -172,6 +177,7 @@ describe('multitable embed host guards', () => {
           :base-id="baseId"
           :sheet-id="sheetId"
           :view-id="viewId"
+          :batch-rows="batchRows"
           :record-id="recordId"
           :comment-id="commentId"
           :field-id="fieldId"
@@ -186,7 +192,7 @@ describe('multitable embed host guards', () => {
     })
 
     const router = createRouter({
-      history: createMemoryHistory(),
+      history,
       routes: [
         {
           path: '/',
@@ -221,6 +227,70 @@ describe('multitable embed host guards', () => {
     await nextTick()
     return { router, navigated, navigationResults }
   }
+
+  it.each([
+    ['sheet_deals', 'view_grid'],
+    ['sheet_orders', 'view_schedule'],
+  ])('strips the previous handoff on host navigation to %s / %s', async (sheetId, viewId) => {
+    const { router } = await mountRouteHost('/multitable/sheet_orders/view_grid?baseId=base_ops&stockPrepHandoff=11111111-1111-4111-8111-111111111111&keepme=1')
+    expect(router.currentRoute.value.query.stockPrepHandoff).toBeTruthy()
+    window.dispatchEvent(new MessageEvent('message', {
+      origin: window.location.origin,
+      data: { type: 'mt:navigate', baseId: 'base_ops', sheetId, viewId, requestId: 'handoff-context' },
+    }))
+    await vi.waitFor(() => expect(router.currentRoute.value.params).toMatchObject({ sheetId, viewId }))
+    expect(router.currentRoute.value.query.stockPrepHandoff).toBeUndefined()
+    expect(router.currentRoute.value.query.keepme).toBe('1')
+  })
+
+  it('keeps the batch of a source table link on its own view only, and drops it from the address once it ends', async () => {
+    const path = '/multitable/sheet_orders/view_grid?baseId=base_ops&batchRows=instance-1&keepme=1'
+    const { router } = await mountRouteHost(path)
+    const seen: string[] = []
+    const shown = () => container!.querySelector('[data-workbench-batch-rows]')!
+    const observer = new MutationObserver(() => seen.push(`${shown().getAttribute('data-workbench-view-id')}:${shown().getAttribute('data-workbench-batch-rows')}`))
+    observer.observe(shown(), { attributes: true })
+    expect(shown().getAttribute('data-workbench-batch-rows')).toBe('instance-1')
+    window.dispatchEvent(new MessageEvent('message', {
+      origin: window.location.origin,
+      data: { type: 'mt:navigate', baseId: 'base_ops', sheetId: 'sheet_orders', viewId: 'view_schedule', requestId: 'other-view' },
+    }))
+    await vi.waitFor(() => expect(router.currentRoute.value.params.viewId).toBe('view_schedule'))
+    expect(router.currentRoute.value.query).toEqual({ baseId: 'base_ops', keepme: '1' })
+    await nextTick()
+    expect(seen).not.toContain('view_schedule:instance-1')
+    observer.disconnect()
+
+    app!.unmount(); container!.remove()
+    const again = await mountRouteHost(path)
+    endBatchRows!()
+    await vi.waitFor(() => expect(again.router.currentRoute.value.query.batchRows).toBeUndefined())
+    expect(again.router.currentRoute.value.fullPath).toBe('/multitable/sheet_orders/view_grid?baseId=base_ops&keepme=1')
+    expect(shown().getAttribute('data-workbench-batch-rows')).toBe('')
+  })
+
+  it.each([
+    ['sheet_orders', 'view_grid', true],
+    ['sheet_deals', 'view_grid', false],
+    ['sheet_orders', 'view_schedule', false],
+  ] as const)('keeps a pending Yida settings request only on its own route (%s / %s)', async (sheetId, viewId, sameTarget) => {
+    const { router } = await mountRouteHost('/multitable/sheet_orders/view_grid?stockPrepYida=settings&keepme=1')
+    const grid = () => container?.querySelector('[data-workbench-sheet-id]')
+    expect(grid()?.getAttribute('data-workbench-sheet-id')).toBe('sheet_orders')
+    expect(grid()?.getAttribute('data-workbench-view-id')).toBe('view_grid')
+    expect(router.currentRoute.value.query.stockPrepYida).toBe('settings')
+    // A host can resolve the base while the initialization check is still running.
+    window.dispatchEvent(new MessageEvent('message', {
+      origin: window.location.origin,
+      data: { type: 'mt:navigate', baseId: 'base_ops', sheetId, viewId, requestId: 'settings-entry' },
+    }))
+    await vi.waitFor(() => expect(router.currentRoute.value.query.baseId).toBe('base_ops'))
+    expect(router.currentRoute.value.params).toMatchObject({ sheetId, viewId })
+    expect(grid()?.getAttribute('data-workbench-sheet-id')).toBe(sheetId)
+    expect(grid()?.getAttribute('data-workbench-view-id')).toBe(viewId)
+    expect(router.currentRoute.value.query.stockPrepYida).toBe(sameTarget ? 'settings' : undefined)
+    expect(router.currentRoute.value.query.keepme).toBe('1')
+  })
 
   it('#5750 keeps ?baseId= in the URL when the applied context carries no base id', async () => {
     const { router } = await mountRouteHost('/multitable/sheet_orders/view_grid?baseId=base_ops&keepme=1')
@@ -274,6 +344,30 @@ describe('multitable embed host guards', () => {
     expect(confirmPageLeaveSpy).toHaveBeenCalledTimes(1)
     expect(router.currentRoute.value.name).toBe(AppRouteNames.MULTITABLE)
     expect(container?.querySelector('[data-workbench-sheet-id]')?.getAttribute('data-workbench-sheet-id')).toBe('sheet_orders')
+  })
+
+  it('returns to the source entry with one browser Back after opening a record by query', async () => {
+    const { href } = window.location
+    const initial = window.history.state
+    window.history.replaceState(null, '', '/app/')
+    const history = createWebHistory('/app/')
+    try {
+      const { router } = await mountRouteHost('/', history)
+      history.replace('/', { ...history.state, sourceHint: 'synthetic' })
+      const depth = window.history.length
+      await router.push('/multitable/sheet_orders/view_grid?recordId=rec_7')
+      await nextTick()
+      expect(container?.querySelector('[data-workbench-record-id]')?.getAttribute('data-workbench-record-id')).toBe('rec_7')
+      expect(window.history.length).toBe(depth + 1)
+      expect(history.state.sourceHint).toBeUndefined()
+      window.history.back()
+      await vi.waitFor(() => expect(router.currentRoute.value.name).toBe('root'))
+      expect(confirmPageLeaveSpy).toHaveBeenCalledTimes(1)
+      expect(history.state.sourceHint).toBe('synthetic')
+    } finally {
+      history.destroy()
+      window.history.replaceState(initial, '', href)
+    }
   })
 
   it('forwards comment jump query props into the workbench', async () => {

@@ -207,7 +207,11 @@ function failure(cause: unknown, submitted: boolean): void {
         return
       case 'STOCK_PREPARATION_PROJECT_DELETE_DEPENDENCY':
         if (cause.reason === 'attachment') {
-          error.value = ['项目含有未清理的附件。请先在附件管理中处理，再重新预览。', 'The project has retained attachment files. Resolve them before previewing again.']
+          // A file is kept while a row lists it, a row in the recycle bin included: waiting does not clear this.
+          error.value = [
+            '项目的行仍带有附件，暂不能删除。请先把附件从行中移除；回收站里的行，请先恢复该行、移除附件、再次删除该行。完成后重新预览。',
+            'Rows of the project still hold attachment files. Remove the files from the rows; for a row in the recycle bin, restore the row, remove the file, then delete the row again. Then preview again.',
+          ]
           return
         }
         if (cause.reason === 'recovery') {
@@ -393,6 +397,7 @@ onBeforeUnmount(() => {
 }
 
 .sp-delete__dialog {
+  margin: auto;
   width: min(42rem, calc(100% - 2rem));
   max-height: calc(100dvh - 2rem);
   box-sizing: border-box;

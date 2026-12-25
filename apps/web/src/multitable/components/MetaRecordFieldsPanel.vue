@@ -166,7 +166,7 @@
             v-field-value="[textControlValue(controlValue(field.id)), record?.id]"
             :aria-invalid="fieldAriaInvalid(field.id)"
             :aria-describedby="fieldAriaDescribedBy(field.id)"
-            @change="emitPatch(field.id, ($event.target as HTMLInputElement).value)"
+            @change="commitCode(field.id, $event.target as HTMLInputElement)"
           />
           <input
             v-else-if="canEditField(field.id) && field.type === 'qrcode'"
@@ -178,7 +178,7 @@
             v-field-value="[textControlValue(controlValue(field.id)), record?.id]"
             :aria-invalid="fieldAriaInvalid(field.id)"
             :aria-describedby="fieldAriaDescribedBy(field.id)"
-            @change="emitPatch(field.id, ($event.target as HTMLInputElement).value)"
+            @change="commitCode(field.id, $event.target as HTMLInputElement)"
           />
           <input
             v-else-if="canEditField(field.id) && field.type === 'location'"
@@ -201,20 +201,26 @@
             :aria-describedby="fieldAriaDescribedBy(field.id)"
             @change="onNumberChange(field.id, $event)"
           />
-          <input
+          <div
             v-else-if="canEditField(field.id) && field.type === 'date'"
-            :id="`drawer_field_${field.id}`"
-            class="meta-record-drawer__input"
-            type="date"
-            v-field-value="[formatDateOnlyValue(controlValue(field.id)) ?? '', record?.id]"
-            :aria-invalid="fieldAriaInvalid(field.id)"
-            :aria-describedby="fieldAriaDescribedBy(field.id)"
-            @change="emitPatch(field.id, ($event.target as HTMLInputElement).value)"
-          />
+            class="meta-record-drawer__date"
+          >
+            <MsDatePicker
+              commit-on-change
+              :id="`drawer_field_${field.id}`"
+              :key="`${record?.id ?? ''}:${field.id}`"
+              class="meta-record-drawer__input"
+              :model-value="dateControlText(controlValue(field.id))"
+              :today="businessTodayKey()"
+              :aria-invalid="fieldAriaInvalid(field.id)"
+              :aria-describedby="fieldAriaDescribedBy(field.id)"
+              @update:model-value="emitPatch(field.id, $event)"
+            />
+          </div>
           <!-- dateTime: business-timezone wall clock, YYYY-MM-DD HH:mm 24h (客户反馈 2026-09-24 #4c).
                `change` carries the parsed UTC ISO (or null) and fires only when the instant differs. B2: a
                draft the parser rejects stays in the box, patches nothing, and the field error below names the
-               format (values-free). S3: the calendar button opens the Element Plus date-time panel. -->
+               format (values-free). The calendar button opens the shared date-time panel and writes only on confirm. -->
           <template v-else-if="canEditField(field.id) && field.type === 'dateTime'">
             <div class="meta-record-drawer__datetime">
               <MetaDateTimeInput
@@ -227,8 +233,10 @@
                 :aria-describedby="fieldAriaDescribedBy(field.id)"
                 @change="emitPatch(field.id, $event)"
                 @update:invalid="setDateTimeDraftInvalid(field.id, $event)"
+                @vue:unmounted="setDateTimeDraftInvalid(field.id, false)"
               />
               <MetaDateTimePicker
+                :key="`${record?.id ?? ''}:${field.id}`"
                 :model-value="controlValue(field.id)"
                 :timezone="resolveDateTimeTimezone(field.property)"
                 @update:model-value="emitPatch(field.id, $event)"
@@ -453,12 +461,13 @@ import {
   locationAddressValue,
   locationValueFromAddress,
 } from '../utils/field-display'
-import { dateTimeZoneHint, resolveDateTimeTimezone } from '../utils/business-timezone'
+import { businessTodayKey, dateTimeZoneHint, resolveDateTimeTimezone } from '../utils/business-timezone'
 import MetaDateTimeInput from './cells/MetaDateTimeInput.vue'
 import MetaDateTimePicker from './cells/MetaDateTimePicker.vue'
+import MsDatePicker from '../../shared/date/MsDatePicker.vue'
 import { qrSvgFromText } from '../utils/qr-code'
 import { isImeKeyEvent } from '../utils/ime-keys'
-import { vFieldValue } from '../utils/field-value-directive'
+import { revertFieldValue, shownFieldValue, vFieldValue } from '../utils/field-value-directive'
 import {
   canEditField as canEditFieldShared,
   formatRecordFieldValue,
@@ -576,9 +585,22 @@ function onNumberChange(fieldId: string, event: Event) {
   emitPatch(fieldId, input.value === '' ? null : Number(input.value))
 }
 
-function emitPatch(fieldId: string, value: unknown) {
-  rejectedDrafts.value = { ...rejectedDrafts.value, [fieldId]: value }
+// barcode, qrcode: the server stores them trimmed, so that is what is sent. The box keeps its text until the answer:
+// rewriting it here would cost it its typing history. Only spaces added to what it showed is not an edit.
+function commitCode(fieldId: string, input: HTMLInputElement) {
+  const text = input.value.trim()
+  if (text === shownFieldValue(input) && !fieldError(fieldId)) revertFieldValue(input)
+  else emitPatch(fieldId, text, input.value)
+}
+
+function emitPatch(fieldId: string, value: unknown, draft = value) {
+  rejectedDrafts.value = { ...rejectedDrafts.value, [fieldId]: draft }
   emit('patch', fieldId, value)
+}
+
+function dateControlText(value: unknown): string {
+  if (value === null || value === undefined || value === '') return ''
+  return formatDateOnlyValue(value) ?? ''
 }
 
 // B2 (客户反馈 2026-09-24 #4c): dateTime drafts the parser rejected on a commit attempt, per field. Local to
@@ -1231,6 +1253,10 @@ function attachmentAllowsMultiple(field: MetaField): boolean {
 .meta-record-drawer__comment-anchor--active { border-color: var(--ms-color-comment-active-border); background: var(--ms-color-comment-active-bg); color: var(--ms-color-comment-active-text); }
 .meta-record-drawer__comment-anchor--idle { border-color: #d8e1ee; background: #fff; color: #64748b; }
 .meta-record-drawer__input { width: 100%; padding: 4px 8px; border: 1px solid #ddd; border-radius: 3px; font-size: 13px; }
+.meta-record-drawer__date { width: 100%; }
+.meta-record-drawer__date :deep(.ms-date) { display: flex; width: 100%; }
+.meta-record-drawer__date :deep(.ms-date__field) { width: 100%; }
+.meta-record-drawer__date :deep(.ms-date__input) { flex: 1 1 auto; width: auto; min-width: 0; }
 .meta-record-drawer__tz-hint { display: inline-block; margin-top: 2px; font-size: 12px; color: #909399; }
 /* dateTime composite (客户反馈 2026-09-24 #4c): the strict text box takes the width, the picker button sits beside it. */
 .meta-record-drawer__datetime { display: flex; align-items: center; gap: 6px; }

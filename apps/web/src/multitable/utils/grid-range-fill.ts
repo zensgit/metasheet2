@@ -1,4 +1,5 @@
 import type { MetaField, MetaRecord } from '../types'
+import { parseDateTimeTextToUtcMs, resolveDateTimeTimezone } from './business-timezone'
 import { isFieldAlwaysReadOnly, isFieldHumanWriteLocked, isPropertyHiddenField } from './field-permissions'
 import { resolveAttachmentFieldProperty, resolveLinkFieldProperty, resolveRatingFieldProperty, resolveSelectFieldOptions } from './field-config'
 import { isPersonSingleRecordField } from './person-fields'
@@ -14,7 +15,7 @@ export interface RangeChange { recordId: string; fieldId: string; value: unknown
  * read-only cell keeps the old all-or-nothing READ_ONLY refusal.
  */
 export interface RangePlan { changes: RangeChange[]; skippedLockedCells: number }
-type ErrorCode = 'INVALID_RANGE' | 'TOO_LARGE' | 'INVALID_CLIPBOARD' | 'OUT_OF_BOUNDS'
+type ErrorCode = 'INVALID_RANGE' | 'TOO_LARGE' | 'INVALID_CLIPBOARD' | 'OUT_OF_BOUNDS' | 'PASTE_SIZE_MISMATCH'
   | 'READ_ONLY' | 'INVALID_VALUE' | 'INCOMPATIBLE_TYPE' | 'INVALID_SERIES'
 export class RangeOperationError extends Error {
   readonly code: ErrorCode
@@ -55,19 +56,19 @@ export function rangeContains(range: CellRange, point: CellPoint): boolean {
 }
 export function rangeSize(range: CellRange): number { return (range.bottom - range.top + 1) * (range.right - range.left + 1) }
 
-function matrixShape(matrix: unknown[][]): { height: number; width: number } {
+function matrixShape(matrix: unknown[][], limit = LIMIT): { height: number; width: number } {
   const height = matrix.length, width = matrix[0]?.length ?? 0
   if (!height || !width || matrix.some(row => row.length !== width)) fail('INVALID_CLIPBOARD')
-  if (height * width > LIMIT) fail('TOO_LARGE')
+  if (height * width > limit) fail('TOO_LARGE')
   return { height, width }
 }
 
 /** TSV quoting uses doubled quotes; a single optional final record terminator is not an extra row. */
-export function parseClipboardMatrix(text: string): string[][] {
+export function parseClipboardMatrix(text: string, limit = LIMIT): string[][] {
   const matrix: string[][] = []
   let row: string[] = [], cell = '', quoted = false, closed = false, count = 0
-  const pushCell = () => { row.push(cell); cell = ''; closed = false; if (++count > LIMIT) fail('TOO_LARGE') }
-  const pushRow = () => { pushCell(); matrix.push(row); row = []; if (matrix.length > LIMIT) fail('TOO_LARGE') }
+  const pushCell = () => { row.push(cell); cell = ''; closed = false; if (++count > limit) fail('TOO_LARGE') }
+  const pushRow = () => { pushCell(); matrix.push(row); row = []; if (matrix.length > limit) fail('TOO_LARGE') }
   for (let i = 0; i < text.length; i++) {
     const char = text[i]
     if (quoted) {
@@ -81,7 +82,7 @@ export function parseClipboardMatrix(text: string): string[][] {
     if (char === '\r' || char === '\n') {
       if (char === '\r' && text[i + 1] === '\n') i++
       pushRow()
-      if (i === text.length - 1) { matrixShape(matrix); return matrix }
+      if (i === text.length - 1) { matrixShape(matrix, limit); return matrix }
       continue
     }
     if (closed) fail('INVALID_CLIPBOARD')
@@ -92,14 +93,17 @@ export function parseClipboardMatrix(text: string): string[][] {
   }
   if (quoted) fail('INVALID_CLIPBOARD')
   pushRow()
-  matrixShape(matrix)
+  matrixShape(matrix, limit)
   return matrix
 }
 
-export function serializeClipboardMatrix(values: unknown[][]): string {
-  matrixShape(values)
-  return values.map(row => row.map(value => {
+/** `limit` bounds the cells of a range copy, which can be pasted back over cells. A copy of whole rows passes Infinity. */
+export function serializeClipboardMatrix(values: unknown[][], limit = LIMIT): string {
+  const { width, height } = matrixShape(values, limit)
+  return values.map((row, index) => row.map(value => {
     const text = value == null ? '' : typeof value === 'object' ? JSON.stringify(value) : String(value)
+    // A bare final newline terminates the previous row. A tab already marks a multi-column blank row.
+    if (width === 1 && index === height - 1 && text === '') return '""'
     return /[\t\r\n"]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text
   }).join('\t')).join('\n')
 }
@@ -228,7 +232,11 @@ function clipboardValue(text: string, field: MetaField): unknown {
   } else if (field.type === 'boolean') {
     if (!/^(true|false)$/i.test(text)) fail('INVALID_VALUE')
     value = text.toLowerCase() === 'true'
-  } else if (field.type === 'dateTime') value = instant(text)
+  } else if (field.type === 'dateTime') {
+    // As the grid shows it, which is also how a copied row and a spreadsheet write it: a wall clock in the field's zone.
+    value = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}(?::\d{2})?$/.test(text)
+      ? parseDateTimeTextToUtcMs(text, resolveDateTimeTimezone(field.property)) ?? fail('INVALID_VALUE') : instant(text)
+  }
   return normalizeRangeValue(value, field)
 }
 
@@ -262,7 +270,7 @@ export function planRangePasteWithSkips(args: PlanContext & { target: CellRange;
     ? { ...args.target, bottom: args.target.top + height - 1, right: args.target.left + width - 1 } : args.target
   checkRange(target, args)
   if (rangeSize(target) > LIMIT) fail('TOO_LARGE')
-  if ((target.bottom - target.top + 1) % height || (target.right - target.left + 1) % width) fail('INVALID_RANGE')
+  if ((target.bottom - target.top + 1) % height || (target.right - target.left + 1) % width) fail('PASTE_SIZE_MISMATCH')
   const changes: RangeChange[] = []
   let skippedLockedCells = 0
   for (let row = target.top; row <= target.bottom; row++) {

@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { computed, createApp, defineComponent, h, inject, nextTick, provide, ref, type App as VueApp, type InjectionKey } from 'vue'
+import { notifyAuthPrincipalChange } from '../src/composables/authPrincipal'
 import TemplateAuthoringView from '../src/views/approval/TemplateAuthoringView.vue'
 import type { ApprovalNodeConfig, ApprovalTemplateDetailDTO, AutoApprovalPolicy, RuntimePolicy } from '../src/types/approval'
 import { APPROVAL_ROLE_CONFIGURE_SENTINEL } from '../src/types/approval'
@@ -98,6 +99,7 @@ const listTemplateCategoriesSpy = vi.fn()
 // R-43 follow-up (a): the 试运行 button calls previewTemplateRoute; the mock module previously had
 // no such export (no test here clicked the button).
 const previewTemplateRouteSpy = vi.fn()
+const searchApprovalDirectoryUsersSpy = vi.fn()
 
 vi.mock('../src/approvals/api', () => ({
   // The real class, not a stand-in: templateAuthoringErrors.ts does `instanceof ApprovalApiError`
@@ -136,6 +138,7 @@ vi.mock('../src/approvals/api', () => ({
   dryRunApprovalConditionFormula: (payload: unknown) => dryRunApprovalConditionFormulaSpy(payload),
   listTemplateCategories: () => listTemplateCategoriesSpy(),
   previewTemplateRoute: (id: string, body: unknown) => previewTemplateRouteSpy(id, body),
+  searchApprovalDirectoryUsers: (query: string) => searchApprovalDirectoryUsersSpy(query),
 }))
 
 // T2 (record-link target pickers on the default Designer 2.0 surface): the record-link catalog is
@@ -1516,7 +1519,9 @@ describe('TemplateAuthoringView', () => {
     dryRunApprovalConditionFormulaSpy.mockReset()
     listTemplateCategoriesSpy.mockReset()
     previewTemplateRouteSpy.mockReset()
+    searchApprovalDirectoryUsersSpy.mockReset()
     listTemplateCategoriesSpy.mockResolvedValue(['差旅', '采购'])
+    searchApprovalDirectoryUsersSpy.mockResolvedValue([])
     pushSpy.mockClear()
     replaceSpy.mockClear()
     createTemplateSpy.mockImplementation(async (payload) => ({
@@ -3600,6 +3605,38 @@ describe('TemplateAuthoringView', () => {
     }
   })
 
+  it.each(['date_half_day', 'date_minute'])('offset-free spring gap %s preview keeps wall clock order', async (dateType) => {
+    setRouteParams({ id: `tpl_tryrun_${dateType}` })
+    getTemplateSpy.mockResolvedValue(rangeOnlyTemplate(dateType))
+    previewTemplateRouteSpy.mockResolvedValue({ route: [], truncated: false })
+    await mountView()
+    await openTryRun()
+
+    const start = container!.querySelector('[data-testid="approval-date-range-start"]') as HTMLInputElement
+    const end = container!.querySelector('[data-testid="approval-date-range-end"]') as HTMLInputElement
+    expect(start.placeholder).toBe('离开')
+    expect(end.placeholder).toBe('返回')
+    setInput('approval-date-range-start', '2026-03-08')
+    setInput('approval-date-range-end', '2026-03-08')
+    await flushUi()
+    expect(tryRunButton().disabled).toBe(true)
+    tryRunButton().click()
+    await flushUi()
+    expect(previewTemplateRouteSpy).not.toHaveBeenCalled()
+
+    setInput('approval-date-range-start-time', '02:30')
+    setInput('approval-date-range-end-time', '03:15')
+    await flushUi()
+
+    expect(tryRunButton().disabled).toBe(false)
+    expect.soft(container!.querySelector('[data-testid="approval-date-range-duration-value"]')?.textContent).toMatch(/45 (分钟|min)/)
+    tryRunButton().click()
+    await flushUi()
+    expect(previewTemplateRouteSpy).toHaveBeenCalledWith(`tpl_tryrun_${dateType}`, {
+      sampleFormData: { trip: { start: '2026-03-08T02:30:00', end: '2026-03-08T03:15:00' } },
+    })
+  })
+
   it.each(['date_half_day', 'date_minute'])('D5: %s range try-run uses two real datetime groups and keeps offset-free seconds', async (dateType) => {
     setRouteParams({ id: `tpl_tryrun_${dateType}` })
     getTemplateSpy.mockResolvedValue(rangeOnlyTemplate(dateType))
@@ -3721,6 +3758,204 @@ describe('TemplateAuthoringView', () => {
     expect(remounted.getAttribute('aria-invalid')).not.toBe('true')
     expect(container!.querySelector('[data-ms-date-popup]')).toBeNull()
     expect(tryRunButton().disabled).toBe(false)
+  })
+
+  const writeSession = (sub: string, tenantId: string) => {
+    const token = `header.${btoa(JSON.stringify({ sub, tenantId }))}.signature`
+    window.localStorage.setItem('auth_token', token)
+    window.localStorage.setItem('jwt', token)
+  }
+  const requesterPicker = () => container!.querySelector(
+    '[data-testid="approval-template-tryrun-requester-picker"]',
+  ) as HTMLSelectElement
+
+  it('D5: session switches clear try-run drafts, old errors and requester while a permission refresh keeps the draft', async () => {
+    const announceSession = async (sub: string, tenantId: string) => {
+      writeSession(sub, tenantId)
+      notifyAuthPrincipalChange()
+      await Promise.resolve()
+      await flushUi()
+    }
+    const dateInput = () => container!.querySelector(
+      '[data-testid="approval-template-tryrun-panel"] .ms-date__input',
+    ) as HTMLInputElement
+    const runWithDraft = async (day: string) => {
+      requesterPicker().value = 'requester-a'
+      requesterPicker().dispatchEvent(new Event('change'))
+      dateInput().value = day
+      dateInput().dispatchEvent(new Event('input'))
+      await flushUi()
+      tryRunButton().click()
+      await flushUi()
+      expect(previewTemplateRouteSpy).toHaveBeenLastCalledWith('tpl_tryrun_session', {
+        sampleFormData: { day },
+        sampleRequesterId: 'requester-a',
+      })
+      expect(container!.querySelector('[data-testid="approval-template-tryrun-error"]')?.textContent)
+        .toContain('旧主体试运行错误')
+    }
+    const expectCleared = () => {
+      expect(dateInput().value).toBe('')
+      expect(requesterPicker().value).toBe('')
+      expect(container!.querySelector('[data-testid="approval-template-tryrun-error"]')).toBeNull()
+      expect(tryRunButton().disabled).toBe(false)
+    }
+
+    window.localStorage.clear()
+    try {
+      writeSession('user-a', 'org-a')
+      setRouteParams({ id: 'tpl_tryrun_session' })
+      getTemplateSpy.mockResolvedValue(buildTemplate({
+        formSchema: { fields: [{ id: 'day', type: 'date', label: '日期' }] } as any,
+      }))
+      searchApprovalDirectoryUsersSpy.mockResolvedValue([
+        { id: 'requester-a', name: '发起人甲', email: 'requester-a@example.test' },
+      ])
+      previewTemplateRouteSpy.mockRejectedValue(new Error('旧主体试运行错误'))
+      await mountView()
+      await openTryRun()
+      await runWithDraft('2026-12-25')
+
+      window.localStorage.setItem('user_permissions', JSON.stringify(['approval-templates:manage']))
+      window.dispatchEvent(new StorageEvent('storage', {
+        key: 'user_permissions',
+        newValue: window.localStorage.getItem('user_permissions'),
+      }))
+      notifyAuthPrincipalChange()
+      await Promise.resolve()
+      await flushUi()
+      expect(dateInput().value).toBe('2026-12-25')
+
+      await announceSession('user-b', 'org-a')
+      expectCleared()
+
+      await runWithDraft('2026-12-26')
+      await announceSession('user-b', 'org-b')
+      expectCleared()
+      expect(previewTemplateRouteSpy).toHaveBeenCalledTimes(2)
+    } finally {
+      window.localStorage.clear()
+    }
+  })
+
+  it('D5: restoring template permission after an invalid try-run date lets the author edit and run again', async () => {
+    setRouteParams({ id: 'tpl_tryrun_permission_date' })
+    getTemplateSpy.mockResolvedValue(buildTemplate({
+      formSchema: { fields: [{ id: 'day', type: 'date', label: '日期', required: false }] },
+    }))
+    previewTemplateRouteSpy.mockResolvedValue({ route: [], truncated: false })
+    await mountView()
+    await openTryRun()
+    const dateInput = () => container!.querySelector(
+      '[data-testid="approval-template-tryrun-panel"] .ms-date__input',
+    ) as HTMLInputElement
+
+    dateInput().value = '2026-12-25'
+    dateInput().dispatchEvent(new Event('input'))
+    await flushUi()
+    expect(tryRunButton().disabled).toBe(false)
+
+    dateInput().value = '2027-02-29'
+    dateInput().dispatchEvent(new Event('input'))
+    await flushUi()
+    expect(tryRunButton().disabled).toBe(true)
+    expect(dateInput().getAttribute('aria-invalid')).toBe('true')
+
+    canManageTemplates.value = false
+    await flushUi()
+    expect(container!.querySelector('[data-testid="approval-template-tryrun-panel"]')).toBeNull()
+
+    canManageTemplates.value = true
+    await flushUi()
+    expect(dateInput().getAttribute('aria-invalid')).not.toBe('true')
+    expect(container!.querySelector('[data-ms-date-error]')).toBeNull()
+    expect(tryRunButton().disabled).toBe(false)
+    dateInput().value = '2026-12-26'
+    dateInput().dispatchEvent(new Event('input'))
+    await flushUi()
+    tryRunButton().click()
+    await flushUi()
+    expect(previewTemplateRouteSpy).toHaveBeenLastCalledWith('tpl_tryrun_permission_date', {
+      sampleFormData: { day: '2026-12-26' },
+    })
+  })
+
+  it.each(['before sending', 'before returning'])('discards a sample when the session changes %s without a notification', async stage => {
+    let releasePreview!: (value: { route: unknown[]; truncated: boolean }) => void
+    previewTemplateRouteSpy.mockImplementationOnce(() => new Promise(resolve => { releasePreview = resolve }))
+    window.localStorage.clear()
+    try {
+      writeSession('user-a', 'org-a')
+      setRouteParams({ id: 'tpl_tryrun_session_gap' })
+      getTemplateSpy.mockResolvedValue(buildTemplate({
+        formSchema: { fields: [{ id: 'day', type: 'date', label: '日期', required: false }] },
+      }))
+      await mountView()
+      await openTryRun()
+      const input = container!.querySelector<HTMLInputElement>('[data-testid="approval-template-tryrun-panel"] .ms-date__input')!
+      input.value = '2026-12-25'
+      input.dispatchEvent(new Event('input'))
+      await flushUi()
+      expect(tryRunButton().disabled).toBe(false)
+
+      if (stage === 'before sending') writeSession('user-b', 'org-b')
+      tryRunButton().click()
+      await flushUi()
+      if (stage === 'before sending') {
+        expect(previewTemplateRouteSpy).not.toHaveBeenCalled()
+      } else {
+        expect(previewTemplateRouteSpy).toHaveBeenCalledWith('tpl_tryrun_session_gap', {
+          sampleFormData: { day: '2026-12-25' },
+        })
+        writeSession('user-b', 'org-b')
+        releasePreview({ route: [], truncated: false })
+        await flushUi()
+        expect(container!.querySelector('[data-testid="approval-template-tryrun-result"]')).toBeNull()
+      }
+    } finally {
+      window.localStorage.clear()
+    }
+  })
+
+  it('D5: a late requester directory response cannot replace options after an account/org switch', async () => {
+    type DirectoryUser = { id: string; name: string; email: string }
+    let releaseA!: (users: DirectoryUser[]) => void
+    const pendingA = new Promise<DirectoryUser[]>((resolve) => {
+      releaseA = resolve
+    })
+    let session: 'a' | 'b' = 'a'
+    searchApprovalDirectoryUsersSpy.mockImplementation(() => session === 'a'
+      ? pendingA
+      : Promise.resolve([{ id: 'requester-b', name: '发起人乙', email: 'requester-b@example.test' }]))
+    const expectOnlyB = () => {
+      expect(Array.from(requesterPicker().options).map((option) => [option.value, option.textContent]))
+        .toEqual([['requester-b', '发起人乙 · requester-b@example.test']])
+    }
+
+    window.localStorage.clear()
+    try {
+      writeSession('user-a', 'org-a')
+      setRouteParams({ id: 'tpl_tryrun_picker_session' })
+      getTemplateSpy.mockResolvedValue(buildTemplate())
+      await mountView()
+      await openTryRun()
+      expect(searchApprovalDirectoryUsersSpy).toHaveBeenCalled()
+
+      session = 'b'
+      writeSession('user-b', 'org-b')
+      notifyAuthPrincipalChange()
+      await Promise.resolve()
+      await flushUi()
+      requesterPicker().dispatchEvent(new CustomEvent('visible-change'))
+      await flushUi()
+      expectOnlyB()
+
+      releaseA([{ id: 'requester-a', name: '发起人甲', email: 'requester-a@example.test' }])
+      await flushUi()
+      expectOnlyB()
+    } finally {
+      window.localStorage.clear()
+    }
   })
 
   it('D5: hiding a conditionally invalid date clears its stale error so revealing it does not block try-run', async () => {
@@ -4021,6 +4256,25 @@ describe('TemplateAuthoringView', () => {
     rejectThird(new Error('late failure'))
     await flushUi()
     expect(formulaResult()).toBeNull()
+
+    // A tab can receive a response after another tab changes the account but before its storage event.
+    try {
+      await editDate('2026-12-23')
+      await openFlow()
+      let resolveLast!: (result: { success: true; result: boolean }) => void
+      dryRunApprovalConditionFormulaSpy.mockImplementationOnce(() => new Promise(resolve => { resolveLast = resolve }))
+      await runFormula()
+      expect(dryRunApprovalConditionFormulaSpy).toHaveBeenCalledTimes(4)
+      writeSession('user-b', 'org-b')
+      resolveLast({ success: true, result: true })
+      await flushUi()
+      expect.soft(formulaResult()).toBeNull()
+      writeSession('user-c', 'org-c')
+      await runFormula()
+      expect(dryRunApprovalConditionFormulaSpy).toHaveBeenCalledTimes(4)
+    } finally {
+      window.localStorage.clear()
+    }
   })
 
   it('keeps the experimental Canvas V2 surface absent while its explicit feature flag is off', async () => {

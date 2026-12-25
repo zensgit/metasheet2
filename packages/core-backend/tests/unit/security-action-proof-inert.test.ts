@@ -281,8 +281,13 @@ describe('module boundaries', () => {
     const files = listSourceFiles(SRC).filter((file) => readFileSync(file, 'utf8').includes(TABLE))
     const runner = path.join(SRC, 'db', 'migrate.ts')
     // Service statements, the admin-grant storage writer, the creating migration, the proof-set
-    // constraint migration, the scope migration, and the runner help text. No other file.
-    expect(files.sort()).toEqual([SERVICE, PROOF_STORAGE, MIGRATION, PROOF_SET_MIGRATION, SCOPE_MIGRATION, runner].sort())
+    // constraint migration, the scope migration, the runner help text, and the MO-A2a organization-id column list
+    // (the registry backfill reads the org_id column only). Then the MO-A1b discard: it counts the unexpired proofs that
+    // name a connection it is about to delete, and writes nothing to the table. No other file.
+    const directorySources = path.join(SRC, 'directory', 'org-directory-sources.ts')
+    const registryColumns = path.join(SRC, 'db', 'migrations', '_org-registry-columns.ts')
+    expect(readFileSync(registryColumns, 'utf8').match(new RegExp(`'${TABLE}\\.[a-z_]+'`, 'g'))).toEqual([`'${TABLE}.org_id'`])
+    expect(files.sort()).toEqual([SERVICE, PROOF_STORAGE, MIGRATION, PROOF_SET_MIGRATION, SCOPE_MIGRATION, runner, registryColumns, directorySources].sort())
     const help = readFileSync(runner, 'utf8')
     expect(help).not.toMatch(new RegExp(`(?:FROM|INTO|UPDATE|TABLE|JOIN|regclass\\(')\\s*${TABLE}`))
     expect(help.split(TABLE)).toHaveLength(3)

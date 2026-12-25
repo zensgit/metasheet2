@@ -13,8 +13,11 @@ const {
   REVIEW_STATUSES,
   StockPreparationSnapshotDiffError,
   planBomSnapshotDiff,
+  planBomSnapshotDiffForReview,
   summarizeSnapshotDiffForEvidence,
 } = require(path.join(__dirname, '..', 'lib', 'stock-preparation-snapshot-diff.cjs'))
+
+const { planBomSnapshotSyncRun } = require(path.join(__dirname, '..', 'lib', 'stock-preparation-sync-run-plan.cjs'))
 
 function clone(value) {
   return JSON.parse(JSON.stringify(value))
@@ -72,7 +75,222 @@ function assertEvidenceValuesFree(result) {
   }
 }
 
+function assertReviewRollups() {
+  const quantity = CHANGE_TYPES.QUANTITY_CHANGED
+  const fingerprint = CHANGE_TYPES.SOURCE_FINGERPRINT_CHANGED
+  const version = CHANGE_TYPES.VERSION_CHANGED
+  const previous = line({ totalQuantity: '4' })
+
+  // Each entry describes the original verdict. The read-only projection may add one label
+  // to an already-changed pair, preserving the exact handles, reason, status and other tokens.
+  for (const [changes, original, expected] of [
+    [{}, [], []],
+    [{ sourceFingerprint: 'other' }, [fingerprint], [quantity, fingerprint]],
+    [{ childVersion: 'B' }, [version], [quantity, version]],
+    [{ childVersion: 'B', sourceFingerprint: 'other' }, [version, fingerprint], [quantity, version, fingerprint]],
+    [{ pathKey: 'root/moved' }, [CHANGE_TYPES.PATH_CHANGED], [quantity, CHANGE_TYPES.PATH_CHANGED]],
+    [{ designQty: 3 }, [quantity], [quantity]],
+  ]) {
+    const input = baseInput({ previousLines: [previous], currentLines: [line({ totalQuantity: 2.5, ...changes })] })
+    const sync = planBomSnapshotDiff(input)
+    const review = planBomSnapshotDiffForReview(input)
+    assert.deepEqual(sync.diffs[0].changeTypes, original)
+    assert.deepEqual(review.diffs, [{ ...sync.diffs[0], changeTypes: expected }])
+    assert.equal(review.status, original.length ? 'held' : 'ready')
+    assert.equal(review.valid, sync.valid)
+    assert.deepEqual(review.evidence.result.byReviewStatus, sync.evidence.result.byReviewStatus)
+    assert.equal(review.evidence.result.byChangeType.quantity_changed, original.length ? 1 : undefined)
+    assertEvidenceValuesFree(review)
+  }
+
+  for (const value of [undefined, null, '', 'invalid', Infinity, ' 4.0 ']) {
+    for (const [before, after] of [[value, 4], [4, value]]) {
+      const input = baseInput({
+        previousLines: [line({ totalQuantity: before })],
+        currentLines: [line({ totalQuantity: after, childVersion: 'B', sourceFingerprint: 'other' })],
+      })
+      assert.deepEqual(planBomSnapshotDiffForReview(input), planBomSnapshotDiff(input), 'no inferred rollup on either side')
+    }
+  }
+
+  // A change to the persisted run string would turn an exact retry into a conflict.
+  const row = { componentCode: 'A', path: '/A', sourceVersion: 'A', rawQuantity: 2, totalQuantity: 4 }
+  const common = { permission: 'admin', projectId: 'project', defaultDesignUnit: 'pcs' }
+  const first = planBomSnapshotSyncRun({
+    ...common, syncRunId: 'run1', snapshotBatchId: 'b1', expansionResult: [row],
+  })
+  const second = planBomSnapshotSyncRun({
+    ...common, syncRunId: 'run2', snapshotBatchId: 'b2',
+    previousSnapshotBatchId: 'b1', previousLines: first.snapshotLines,
+    expansionResult: [{ ...row, sourceVersion: 'B', totalQuantity: 6 }],
+  })
+  assert.deepEqual(JSON.parse(second.syncRun.resultShape).diff, {
+    diffs: 1, byChangeType: { version_changed: 1, source_fingerprint_changed: 1 },
+  })
+  const review = planBomSnapshotDiffForReview({
+    previousSnapshotBatchId: 'b1', currentSnapshotBatchId: 'b2',
+    previousLines: first.snapshotLines, currentLines: second.snapshotLines,
+  })
+  assert.deepEqual(review.diffs[0].changeTypes, [quantity, version, fingerprint])
+}
+
+function assertReviewUnitCase() {
+  const unit = CHANGE_TYPES.UNIT_CHANGED
+  const quantity = CHANGE_TYPES.QUANTITY_CHANGED
+  const common = { permission: 'admin', projectId: 'project' }
+  const row = { componentCode: 'A', path: '/A', rawQuantity: 2, designUnit: 'mg' }
+  const first = planBomSnapshotSyncRun({
+    ...common, syncRunId: 'r1', snapshotBatchId: 'b1', expansionResult: [row],
+  })
+  const next = {
+    ...common, syncRunId: 'r2', snapshotBatchId: 'b2',
+    previousSnapshotBatchId: 'b1', previousLines: first.snapshotLines,
+  }
+  const control = planBomSnapshotSyncRun({ ...next, expansionResult: [row] })
+  const second = planBomSnapshotSyncRun({ ...next, expansionResult: [{ ...row, designUnit: 'Mg' }] })
+  assert.deepEqual(second.snapshotLines, [{ ...control.snapshotLines[0], designUnit: 'Mg' }])
+  assert.deepEqual(second.syncRun, control.syncRun, 'sync replay shapes must stay byte-identical')
+  assert.deepEqual(second.diff, control.diff)
+  assert.equal(second.diff.diffs[0].diffType, 'unchanged')
+  assert.equal(second.diff.diffs[0].reviewStatus, 'ready')
+  const pair = {
+    previousSnapshotBatchId: 'b1', currentSnapshotBatchId: 'b2',
+    previousLines: first.snapshotLines, currentLines: second.snapshotLines,
+  }
+  const review = planBomSnapshotDiffForReview(pair)
+  assert.deepEqual(review.diffs, [{
+    ...second.diff.diffs[0], diffType: 'changed', reason: 'matched_path_changed', changeTypes: [unit],
+  }])
+  assert.deepEqual(review.evidence.result, {
+    ...second.diff.evidence.result, byDiffType: { changed: 1 }, byChangeType: { unit_changed: 1 },
+  })
+  assert.deepEqual(planBomSnapshotDiffForReview(pair, { compareSpecs: false }), second.diff)
+
+  const previous = line({ designUnit: ' Mg ', totalQuantity: 4, spec: 'v1' })
+  const current = line({ snapshotBatchId: 'batch_current', designUnit: 'mg', totalQuantity: 4, spec: 'v1' })
+  for (const [changes, expected] of [
+    [{ designQty: 3 }, [quantity, unit]],
+    [{ totalQuantity: 6 }, [quantity, unit]],
+    [{ designQty: 3, totalQuantity: 6, spec: 'v2' }, [quantity, unit, CHANGE_TYPES.SPEC_CHANGED]],
+    [{ designUnit: 'kg', designQty: 3 }, [quantity, unit]],
+    [{ designUnit: 'Mg' }, []],
+    [{ pathKey: '/moved' }, [CHANGE_TYPES.PATH_CHANGED, unit]],
+  ]) {
+    const input = baseInput({ previousLines: [previous], currentLines: [{ ...current, ...changes }] })
+    const sync = planBomSnapshotDiff(input)
+    const projected = planBomSnapshotDiffForReview(input)
+    assert.deepEqual(projected.diffs[0].changeTypes, expected)
+    assert.deepEqual(projected.evidence.result.byReviewStatus, sync.evidence.result.byReviewStatus)
+    assert.equal(projected.status, sync.status)
+    assert.equal(projected.valid, sync.valid)
+    assert.equal(projected.diffs[0].diffId, sync.diffs[0].diffId)
+    assert.deepEqual(planBomSnapshotDiffForReview(input, { compareSpecs: false }), sync)
+  }
+
+  // A missing or unusable stored unit cannot create a new annotation or relax an existing hold.
+  for (const absent of [undefined, null, ' ', 0, false, {}, ['mg']]) {
+    for (const [before, after] of [[absent, 'mg'], ['Mg', absent], [absent, absent]]) {
+      const input = baseInput({
+        previousLines: [{ ...previous, designUnit: before }],
+        currentLines: [{ ...current, designUnit: after }],
+      })
+      assert.deepEqual(planBomSnapshotDiffForReview(input), planBomSnapshotDiff(input))
+    }
+  }
+  const ambiguous = baseInput({
+    previousLines: [previous, { ...previous, pathKey: null }],
+    currentLines: [{ ...current, pathKey: '/moved' }],
+  })
+  assert.deepEqual(planBomSnapshotDiffForReview(ambiguous), planBomSnapshotDiff(ambiguous))
+}
+
+function assertReviewSpecifications() {
+  const spec = CHANGE_TYPES.SPEC_CHANGED
+  const quantity = CHANGE_TYPES.QUANTITY_CHANGED
+  assert.equal(spec, 'spec_changed')
+  const oldSpec = 'SYNTHETIC_SPEC_before'
+  const newSpec = 'SYNTHETIC_SPEC_after'
+  const row = { componentCode: 'A', path: '/A', sourceVersion: 'A', rawQuantity: 2, spec: oldSpec }
+  const common = { permission: 'admin', projectId: 'project', defaultDesignUnit: 'pcs' }
+  const first = planBomSnapshotSyncRun({
+    ...common, syncRunId: 'run1', snapshotBatchId: 'b1', expansionResult: [row],
+  })
+  const next = {
+    ...common, syncRunId: 'run2', snapshotBatchId: 'b2',
+    previousSnapshotBatchId: 'b1', previousLines: first.snapshotLines,
+  }
+  const control = planBomSnapshotSyncRun({ ...next, expansionResult: [row] })
+  const second = planBomSnapshotSyncRun({ ...next, expansionResult: [{ ...row, spec: newSpec }] })
+  assert.deepEqual(second.syncRun, control.syncRun, 'exact replay keeps both shape strings')
+  assert.deepEqual(second.snapshotLines, [{ ...control.snapshotLines[0], spec: newSpec }])
+  assert.deepEqual(second.diff, control.diff)
+  assert.equal(second.diff.diffs[0].diffType, 'unchanged')
+  assert.equal(second.diff.diffs[0].reviewStatus, 'ready')
+  const review = planBomSnapshotDiffForReview({
+    previousSnapshotBatchId: 'b1', currentSnapshotBatchId: 'b2',
+    previousLines: first.snapshotLines, currentLines: second.snapshotLines,
+  })
+  assert.deepEqual(review.diffs, [{
+    ...second.diff.diffs[0], diffType: 'changed', reason: 'matched_path_changed', changeTypes: [spec],
+  }])
+  assert.deepEqual(review.evidence.result, {
+    ...second.diff.evidence.result, byDiffType: { changed: 1 }, byChangeType: { spec_changed: 1 },
+  })
+  assert.equal(review.status, 'ready')
+  assert.equal(review.valid, true)
+  for (const value of [oldSpec, newSpec]) assert.ok(!JSON.stringify(review).includes(value))
+
+  const before = line({ spec: oldSpec, totalQuantity: 4 })
+  const after = line({ spec: newSpec, snapshotBatchId: 'batch_current' })
+  for (const [changes, expected] of [
+    [{ spec: oldSpec.toLowerCase() }, [spec]],
+    [{ totalQuantity: '6' }, [quantity, spec]],
+    [{ designQty: 3, totalQuantity: 6 }, [quantity, spec]],
+    [{ childVersion: 'B', totalQuantity: 6 }, [quantity, CHANGE_TYPES.VERSION_CHANGED, spec]],
+    [{ pathKey: '/moved' }, [CHANGE_TYPES.PATH_CHANGED, spec]],
+    [{ designQty: 0, missingChildBom: true }, [quantity, CHANGE_TYPES.INVALID_QTY, CHANGE_TYPES.MISSING_CHILD_BOM, spec]],
+  ]) {
+    const input = baseInput({ previousLines: [before], currentLines: [{ ...after, ...changes }] })
+    const sync = planBomSnapshotDiff(input)
+    const projected = planBomSnapshotDiffForReview(input)
+    assert.deepEqual(projected.diffs[0].changeTypes, expected)
+    assert.deepEqual(projected.evidence.result.byReviewStatus, sync.evidence.result.byReviewStatus)
+    assert.equal(projected.diffs[0].diffId, sync.diffs[0].diffId)
+    assert.equal(projected.diffs[0].reviewStatus, sync.diffs[0].reviewStatus)
+    assert.equal(projected.status, sync.status)
+  }
+
+  function assertNoAnnotation(previousLines, currentLines) {
+    const input = baseInput({ previousLines, currentLines })
+    assert.deepEqual(planBomSnapshotDiffForReview(input), planBomSnapshotDiff(input))
+  }
+  for (const value of [undefined, null, '', ' \t ', 12, false, {}, ['spec']]) {
+    assertNoAnnotation([{ ...before, spec: value }], [after])
+    assertNoAnnotation([before], [{ ...after, spec: value }])
+  }
+  assertNoAnnotation([line({ childName: oldSpec, specification: oldSpec })], [after])
+  assertNoAnnotation([before], [{ ...after, spec: `  ${oldSpec}  ` }])
+  assertNoAnnotation([before], [{ ...after, childDrawingNo: 'different' }])
+  assertNoAnnotation([before], [{ ...after, childDrawingNo: null }])
+  assertNoAnnotation([{ ...before, childDrawingNo: '' }], [{ ...after, childDrawingNo: null }])
+  assertNoAnnotation([before, before], [after])
+  assertNoAnnotation([{ ...before, pathKey: '' }], [after])
+  assertNoAnnotation([before, { ...before, pathKey: '/other' }], [{ ...after, pathKey: '/moved' }])
+  // Discarding malformed paths can leave a seemingly unique move for an ambiguous identity.
+  const moved = { ...after, pathKey: '/moved' }
+  const duplicate = { ...before, pathKey: '/duplicate' }
+  assertNoAnnotation([before, duplicate, duplicate], [moved])
+  assertNoAnnotation([before], [moved, { ...after, pathKey: null }])
+  // A different drawing's path error does not prevent a known move from being compared.
+  const unrelated = { ...before, childDrawingNo: 'other', pathKey: '' }
+  const mixed = planBomSnapshotDiffForReview(baseInput({ previousLines: [before, unrelated], currentLines: [moved] }))
+  assert.deepEqual(mixed.evidence.result.byChangeType, { missing_path_key: 1, path_changed: 1, spec_changed: 1 })
+}
+
 function main() {
+  assertReviewRollups()
+  assertReviewSpecifications()
+  assertReviewUnitCase()
   const unchanged = plan()
   assert.equal(unchanged.valid, true)
   assert.equal(unchanged.status, 'ready')
@@ -224,9 +442,8 @@ function main() {
   // reached the comparator, an entire BOM would light up as changed and every row would be held for
   // a review of a change that never happened.
   //
-  // The rule: the four are PERSISTED and CARRIED, never COMPARED. They are also deliberately NOT in
-  // `sourceIdentity` (the mapper hashes the same keys it always did), so the fingerprint of an
-  // unchanged row is unchanged too — see the expansion-snapshot-mapper suite for that half.
+  // The sync plan carries the four fields without adding a named change for any of them.
+  // The mapper already hashes totalQuantity, even for batches where it was not saved separately.
   // ══════════════════════════════════════════════════════════════════════════════════════════
   const SEVEN_FIELD_ADDITIONS = {
     parentName: '筒体组件B',
@@ -268,9 +485,7 @@ function main() {
     assert.equal(backward.diffs[0].diffType, DIFF_TYPES.UNCHANGED)
   }
 
-  // Not merely "absent on one side": a DIFFERENT value on both sides is still not a change type of
-  // its own. These four are carried for the operator and the material matcher, not adjudicated —
-  // whatever they reflect is already inside the fingerprint dimensions that ARE compared.
+  // Even when both sides differ, the sync plan preserves its original fingerprint verdict.
   const bothSidesDiffer = plan({
     previousLines: [line({ ...SEVEN_FIELD_ADDITIONS })],
     currentLines: [
@@ -287,7 +502,7 @@ function main() {
   assert.deepEqual(
     bothSidesDiffer.diffs[0].changeTypes,
     [CHANGE_TYPES.SOURCE_FINGERPRINT_CHANGED],
-    'the four carried fields add NO named change type — the vocabulary is unchanged by this PR',
+    'the four carried fields add no named change type to the sync plan',
   )
 
   // And they do not disturb the tokens that DO fire: a real material substitution on lines that also
@@ -309,8 +524,7 @@ function main() {
     'carrying the four fields leaves an existing material substitution byte-identical in its verdict',
   )
 
-  // Vocabulary guard: the two decomposed tokens follow the existing naming style and both BLOCK
-  // (the design's tier work comes later; today every change type holds the row).
+  // The two decomposed sync tokens both block.
   assert.equal(CHANGE_TYPES.MATERIAL_CHANGED, 'material_changed')
   assert.equal(CHANGE_TYPES.COMPONENT_CODE_CHANGED, 'component_code_changed')
   assert.ok(BLOCKING_CHANGE_TYPES.includes(CHANGE_TYPES.MATERIAL_CHANGED), 'material_changed blocks')
@@ -365,13 +579,12 @@ function main() {
     'array contract is enforced',
   )
 
-  // W3a: BLOCKING_CHANGE_TYPES is the exported single policy source — frozen, and (currently) the
-  // FULL change-type vocabulary: every single change type alone yields a HELD row; no changes => ready.
+  // Every sync token still blocks. The specification token is exclusive to the read projection.
   assert.ok(Object.isFrozen(BLOCKING_CHANGE_TYPES), 'blocking policy array is frozen')
   assert.deepEqual(
     [...BLOCKING_CHANGE_TYPES].sort(),
-    Object.values(CHANGE_TYPES).sort(),
-    'blocking policy currently blocks on every change type',
+    Object.values(CHANGE_TYPES).filter(type => type !== CHANGE_TYPES.SPEC_CHANGED).sort(),
+    'blocking policy still covers the entire sync vocabulary',
   )
   for (const changeType of [CHANGE_TYPES.QUANTITY_CHANGED, CHANGE_TYPES.VERSION_CHANGED, CHANGE_TYPES.UNIT_CHANGED]) {
     const previousLine = { snapshotLineId: 'bp1', childDrawingNo: 'BLK', childVersion: 'V1', pathKey: '/root/BLK', designQty: 1, designUnit: 'pcs' }

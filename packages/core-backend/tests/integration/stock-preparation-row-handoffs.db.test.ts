@@ -2,7 +2,8 @@ import express from 'express'
 import request from 'supertest'
 import { Client } from 'pg'
 import { randomUUID } from 'node:crypto'
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { beforeAll, afterAll, it, expect, describe, vi } from 'vitest'
@@ -11,12 +12,20 @@ import { DingTalkTaskDeliveryChannel } from '../../src/services/task-notificatio
 import { usePinnedServer } from '../utils/pinned-server'
 import { univerMetaRouter } from '../../src/routes/univer-meta'
 import { poolManager } from '../../src/integration/db/connection-pool'
-import { getObjectFieldId, getObjectViewId } from '../../src/multitable/provisioning'
+import {
+  ensureView, getObjectFieldId, getObjectViewId, type MultitableProvisioningViewDescriptor,
+} from '../../src/multitable/provisioning'
 import { MANUAL_ROW_KEY_V1_PREFIX } from '../../src/multitable/stock-preparation-manual-rows'
 import { ApprovalProductService } from '../../src/services/ApprovalProductService'
 import { reconcileHandoffFlows } from '../../src/multitable/stock-preparation-handoff-flow'
 import { ApprovalBridgeService } from '../../src/services/ApprovalBridgeService'
 import { createStockPreparationHandoffFlowDependencies } from '../../src/routes/stock-preparation-row-handoffs'
+
+const requirePlugin = createRequire(import.meta.url)
+const { buildStockPreparationTodoViewDescriptor } = requirePlugin(
+  '../../../../plugins/plugin-integration-core/lib/stock-preparation-target-provisioning.cjs',
+)
+const { pickDefaultViewName } = requirePlugin('../../../../plugins/plugin-integration-core/lib/stock-preparation-templates.cjs')
 
 const suite = process.env.DATABASE_URL ? describe.sequential : describe.skip
 suite('Registered stock-preparation row handoffs over HTTP and PostgreSQL', () => {
@@ -108,9 +117,10 @@ suite('Registered stock-preparation row handoffs over HTTP and PostgreSQL', () =
     }
     await q('INSERT INTO meta_bases(id,name) VALUES($1,$1)', [base])
     await q('INSERT INTO meta_sheets(id,base_id,name) VALUES($1,$2,$1)', [sheet, base])
-    await q("INSERT INTO meta_views(id,sheet_id,name,type) VALUES($1,$2,$2,'grid')", [
+    await q("INSERT INTO meta_views(id,sheet_id,name,type) VALUES($1,$2,$3,'grid')", [
       getObjectViewId(project, object, 'default'),
       sheet,
+      pickDefaultViewName('records', { locale: 'zh' }),
     ])
     await q(
       "INSERT INTO plugin_multitable_object_registry(sheet_id,project_id,object_id,plugin_name) VALUES($1,$2,$3,'plugin-integration-core')",
@@ -174,6 +184,199 @@ suite('Registered stock-preparation row handoffs over HTTP and PostgreSQL', () =
     vi.unstubAllEnvs()
     rmSync(root, { recursive: true, force: true })
   })
+  it('opens the exact increment in the to-fill context and preserves the completed model through ordinary role edits', async () => {
+    const fillPath = '/api/multitable/sheets/' + sheet + '/stock-prep-fill-progress'
+    const draftId = sheet + '-new-increment'
+    const laterId = sheet + '-second-increment'
+    const completedId = sheet + '-old-completed'
+    const inactiveId = sheet + '-inactive'
+    const todo: MultitableProvisioningViewDescriptor = buildStockPreparationTodoViewDescriptor({
+      provisioning: { getFieldId: getObjectFieldId }, projectId: project, objectId: object, locale: 'zh',
+    })
+    const allViewId = getObjectViewId(project, object, 'default')
+    const todoViewId = getObjectViewId(project, object, todo.id)
+    const types: Record<string, string> = {
+      projectNo: 'string', leadTimeDays: 'number', notes: 'string', componentSpec: 'string', totalQuantity: 'number',
+      procurementDone: 'boolean', warehouseDone: 'boolean', parentComponentCode: 'string', componentCode: 'string',
+    }
+    const physical = Object.fromEntries(Object.keys(types).map(key => [key, getObjectFieldId(project, object, key)]))
+    const initialConfig = readFileSync(conf, 'utf8')
+    const transport = vi.spyOn(DingTalkTaskDeliveryChannel.prototype, 'prepare').mockImplementation(async () => {
+      throw new Error('Ordinary edits must not dispatch a handoff notice')
+    })
+    const selected = [completedId, draftId]
+    const eligibleRows = (version: number) => [{ id: completedId, version: 1 }, { id: draftId, version }]
+    const inspect = (actor: string) => post(fillPath, actor, { recordIds: selected }).expect(200)
+    const openPendingRecord = (actor: string, recordId = draftId, viewId = todoViewId) =>
+      get('/api/multitable/records/' + recordId, actor).query({ sheetId: sheet, viewId })
+    type GridRow = { id: string; version: number; data: Record<string, unknown> }
+    const readGrid = async (actor: string, todoOnly: boolean): Promise<GridRow[]> => {
+      const viewId = todoOnly ? todoViewId : allViewId
+      const { body } = await get('/api/multitable/view', actor).query({ sheetId: sheet, viewId }).expect(200)
+      expect(body.data.view).toMatchObject({ id: viewId, name: todoOnly ? '待填写' : '全部记录' })
+      expect(body.data.meta?.ignoredFilterFieldIds ?? []).toEqual([])
+      return body.data.rows.filter((item: GridRow) => selected.includes(item.id) || item.id === inactiveId)
+    }
+    const patch = (actor: string, field: string, value: string | number | boolean, expectedVersion: number) =>
+      request(server.url()).patch('/api/multitable/records/' + draftId).set('x-test-actor', actor)
+        .send({ sheetId: sheet, data: { [field]: value }, expectedVersion })
+    const ledger = async () => (await q(
+      `SELECT
+        (SELECT count(*)::int FROM stock_prep_row_handoffs WHERE sheet_id=$1) AS handoffs,
+        (SELECT count(*)::int FROM multitable_record_approval_submissions WHERE sheet_id=$1) AS approvals,
+        (SELECT count(*)::int FROM stock_prep_row_handoff_notices n
+          JOIN stock_prep_row_handoff_events e ON e.operation_id=n.operation_id
+          JOIN stock_prep_row_handoffs h ON h.id=e.batch_id WHERE h.sheet_id=$1) AS notices`, [sheet],
+    )).rows[0]
+    try {
+      writeFileSync(conf, JSON.stringify({ tenantId: tenant, steps: [
+        { key: 'prep_entry', handlerUserIds: [a] },
+        { key: 'process', handlerUserIds: [b], editableFieldKeys: ['leadTimeDays'] },
+        { key: 'planning', handlerUserIds: [c], editableFieldKeys: ['notes'] },
+      ] }))
+      for (const [key, id] of Object.entries(physical)) {
+        const human = ['notes', 'leadTimeDays', 'procurementDone', 'warehouseDone'].includes(key)
+        await q('INSERT INTO meta_fields(id,sheet_id,name,type,property) VALUES($1,$2,$3,$4,$5::jsonb)',
+          [id, sheet, key, types[key], JSON.stringify(human ? {} : { humanWriteLock: 'plm_system' })])
+      }
+      for (const [actor, otherField] of [[b, physical.notes], [c, physical.leadTimeDays]]) {
+        await q(`INSERT INTO field_permissions(sheet_id,field_id,subject_type,subject_id,visible,read_only)
+          VALUES($1,$2,'user',$3,true,true)`, [sheet, otherField, actor])
+      }
+      const provisioned = await ensureView({ query: q, projectId: project, sheetId: sheet, descriptor: todo })
+      expect(provisioned.id).toBe(todoViewId)
+      for (const id of [...selected, inactiveId]) {
+        await q('INSERT INTO meta_records(id,sheet_id,data,version) VALUES($1,$2,$3::jsonb,1)', [id, sheet, JSON.stringify({
+          [physical.projectNo]: project, [fields.active]: id !== inactiveId,
+          [fields.idempotencyKey]: id === draftId ? 'split:v1:' + 'a'.repeat(64) : 'prior-' + id,
+          [physical.parentComponentCode]: 'assembly', [physical.componentCode]: 'part',
+          [physical.componentSpec]: id === draftId ? 'M2' : 'M1', [physical.totalQuantity]: id === draftId ? 2 : 4,
+          ...(id === completedId ? {
+            [physical.leadTimeDays]: 4, [physical.notes]: 'Synthetic prior entry',
+            [physical.procurementDone]: true, [physical.warehouseDone]: true,
+          } : {}),
+        })])
+      }
+      const noFlow = { handoffs: 0, approvals: 0, notices: 0 }
+      expect(await ledger()).toEqual(noFlow)
+      const allRows = await readGrid(a, false)
+      expect(allRows.map(item => item.id).sort()).toEqual([...selected, inactiveId].sort())
+      const prior = allRows.find(item => item.id === completedId)
+      expect(prior).toMatchObject({ id: completedId, version: 1, data: {
+        [physical.componentSpec]: 'M1', [physical.totalQuantity]: 4,
+        [physical.procurementDone]: true, [physical.warehouseDone]: true,
+      } })
+      const pending = await readGrid(b, true)
+      expect(pending).toHaveLength(1)
+      expect(pending[0]).toMatchObject({ id: draftId, version: 1, data: {
+        [physical.componentSpec]: 'M2', [physical.totalQuantity]: 2,
+      } })
+      expect(pending[0].data).not.toHaveProperty(physical.procurementDone)
+      expect(pending[0].data).not.toHaveProperty(physical.warehouseDone)
+      const opened = await openPendingRecord(b).expect(200)
+      expect(opened.body.data).toMatchObject({
+        sheet: { id: sheet }, view: { id: todoViewId, name: '待填写' },
+        record: { id: draftId, version: 1, data: { [physical.componentSpec]: 'M2', [physical.totalQuantity]: 2 } },
+        fieldPermissions: { [physical.leadTimeDays]: { readOnly: false }, [physical.notes]: { readOnly: true } },
+      })
+      expect((await openPendingRecord(c).expect(200)).body.data).toMatchObject({
+        record: { id: draftId },
+        fieldPermissions: { [physical.leadTimeDays]: { readOnly: true }, [physical.notes]: { readOnly: false } },
+      })
+      await openPendingRecord(b, draftId + '-missing').expect(404)
+      await q('UPDATE meta_sheets SET row_level_read_permissions_enabled=true WHERE id=$1', [sheet])
+      try {
+        await q("INSERT INTO record_permissions(sheet_id,record_id,subject_type,subject_id,access_level) VALUES($1,$2,'user',$3,'none')",
+          [sheet, draftId, x])
+        const denied = await openPendingRecord(x).expect(403)
+        expect(denied.body.data).toBeUndefined()
+      } finally {
+        await q('DELETE FROM record_permissions WHERE sheet_id=$1 AND record_id=$2 AND subject_id=$3', [sheet, draftId, x])
+        await q('UPDATE meta_sheets SET row_level_read_permissions_enabled=false WHERE id=$1', [sheet])
+      }
+      const role = (stepKey: string, mine: boolean, fieldId: string, pendingIds: string[]) =>
+        ({ stepKey, mine, fieldIds: [fieldId], pendingIds })
+      expect((await inspect(b)).body.data).toMatchObject({ available: true, rows: eligibleRows(1), roles: [
+        role('process', true, physical.leadTimeDays, [draftId]), role('planning', false, physical.notes, [draftId]),
+      ] })
+      expect((await inspect(c)).body.data.roles).toEqual([
+        role('process', false, physical.leadTimeDays, [draftId]), role('planning', true, physical.notes, [draftId]),
+      ])
+      const noRole = await post(fillPath, x, { recordIds: selected }).set('x-test-sheet-only', 'true').set('x-test-readonly', 'true')
+      expect(noRole.body.data).toEqual({ available: false })
+
+      await patch(b, physical.totalQuantity, 6, 1).expect(403)
+      await patch(c, physical.componentSpec, 'M1', 1).expect(403)
+      await patch(b, physical.notes, 'Synthetic out-of-role attempt', 1).expect(403)
+      await patch(c, physical.leadTimeDays, 6, 1).expect(403)
+      await patch(c, physical.notes, 'Synthetic planning entry', 1).expect(200)
+      expect((await inspect(a)).body.data).toMatchObject({ available: true, rows: eligibleRows(2), roles: [
+        role('process', false, physical.leadTimeDays, [draftId]), role('planning', false, physical.notes, []),
+      ] })
+      await patch(b, physical.leadTimeDays, 0, 1).expect(409)
+      await patch(b, physical.leadTimeDays, 0, 2).expect(200)
+      expect((await inspect(a)).body.data).toMatchObject({ available: true, rows: eligibleRows(3), roles: [
+        role('process', false, physical.leadTimeDays, []), role('planning', false, physical.notes, []),
+      ] })
+      // Completed role fields are distinct from the department checkboxes used by the saved view.
+      expect((await readGrid(c, true)).map(item => item.id)).toEqual([draftId])
+      await patch(b, physical.procurementDone, true, 3).expect(200)
+      expect((await readGrid(c, true)).map(item => item.id)).toEqual([draftId])
+      await patch(c, physical.warehouseDone, true, 3).expect(409)
+      await patch(c, physical.warehouseDone, true, 4).expect(200)
+      expect(await readGrid(a, true)).toEqual([])
+      await patch(b, physical.procurementDone, false, 5).expect(200)
+      expect((await readGrid(b, true)).map(item => item.id)).toEqual([draftId])
+      await patch(b, physical.procurementDone, true, 6).expect(200)
+      expect(await readGrid(c, true)).toEqual([])
+      const finalRows = await readGrid(a, false)
+      expect(finalRows.find(item => item.id === completedId)).toEqual(prior)
+      expect(finalRows.find(item => item.id === draftId)).toMatchObject({ version: 7, data: {
+        [physical.componentSpec]: 'M2', [physical.totalQuantity]: 2,
+        [physical.notes]: 'Synthetic planning entry', [physical.leadTimeDays]: 0,
+        [physical.procurementDone]: true, [physical.warehouseDone]: true,
+      } })
+      const reopened = await openPendingRecord(a).expect(200)
+      expect(reopened.body.data.record).toMatchObject({ id: draftId, version: 7, data: {
+        [physical.componentSpec]: 'M2', [physical.totalQuantity]: 2,
+      } })
+      await q('INSERT INTO meta_records(id,sheet_id,data,version) VALUES($1,$2,$3::jsonb,1)', [laterId, sheet, JSON.stringify({
+        [physical.projectNo]: project, [fields.active]: true,
+        [fields.idempotencyKey]: 'split:v1:' + 'b'.repeat(64),
+        [physical.componentSpec]: 'M2', [physical.totalQuantity]: 1, [physical.notes]: 'Synthetic existing role entry',
+      })])
+      const receiptRows = [draftId, laterId]
+      const visibleReceipts = await post(fillPath, a, { recordIds: receiptRows }).expect(200)
+      expect(visibleReceipts.headers['cache-control']).toBe('private, no-store')
+      expect(visibleReceipts.body.data).toEqual({
+        available: true, sheetId: sheet, rows: [{ id: draftId, version: 7 }, { id: laterId, version: 1 }],
+        roles: [role('process', false, physical.leadTimeDays, [laterId]), role('planning', false, physical.notes, [])],
+      })
+      await q('UPDATE meta_sheets SET row_level_read_permissions_enabled=true WHERE id=$1', [sheet])
+      try {
+        await q("INSERT INTO record_permissions(sheet_id,record_id,subject_type,subject_id,access_level) VALUES($1,$2,'user',$3,'none')",
+          [sheet, laterId, a])
+        expect((await post(fillPath, a, { recordIds: receiptRows }).expect(200)).body.data).toEqual({
+          available: true, sheetId: sheet, rows: [{ id: draftId, version: 7 }],
+          roles: [role('process', false, physical.leadTimeDays, []), role('planning', false, physical.notes, [])],
+        })
+        expect((await post(fillPath, a, { recordIds: [laterId] }).expect(200)).body.data).toEqual({ available: false })
+      } finally {
+        await q('DELETE FROM record_permissions WHERE sheet_id=$1 AND record_id=$2 AND subject_id=$3', [sheet, laterId, a])
+        await q('UPDATE meta_sheets SET row_level_read_permissions_enabled=false WHERE id=$1', [sheet])
+      }
+      await post(fillPath, a, { recordIds: Array.from({ length: 201 }, (_, index) => 'synthetic-' + index) }).expect(400)
+      expect(await ledger()).toEqual(noFlow)
+      expect(transport).not.toHaveBeenCalled()
+    } finally {
+      transport.mockRestore()
+      writeFileSync(conf, initialConfig)
+      await q('DELETE FROM meta_views WHERE sheet_id=$1 AND id=$2', [sheet, todoViewId])
+      await q('DELETE FROM meta_records WHERE sheet_id=$1 AND id=ANY($2::text[])', [sheet, [...selected, inactiveId, laterId]])
+      await q('DELETE FROM field_permissions WHERE sheet_id=$1 AND field_id=ANY($2::text[])', [sheet, Object.values(physical)])
+      await q('DELETE FROM meta_fields WHERE sheet_id=$1 AND id=ANY($2::text[])', [sheet, Object.values(physical)])
+    }
+  })
   it('reads demand dates across pages from the committed project tree and respects hidden input fields', async () => {
     const dateFields = Object.fromEntries(['projectNo', 'path', 'demandDate', 'leadTimeDays'].map(key =>
       [key, getObjectFieldId(project, object, key)]))
@@ -212,6 +415,21 @@ suite('Registered stock-preparation row handoffs over HTTP and PostgreSQL', () =
       expect(await read()).toEqual(projected('2026-12-16'))
       await q('UPDATE meta_records SET data=data || $2::jsonb WHERE id=$1', [childId, JSON.stringify({ [dateFields.path]: JSON.stringify(['assembly', 'leaf']) })])
       expect(await read()).toEqual(projected('2026-12-18'))
+      const editLead = (expectedVersion: number, days: number | null) =>
+        request(server.url()).patch('/api/multitable/records/' + childId).set('x-test-actor', a)
+          .send({ sheetId: sheet, expectedVersion, data: { [dateFields.leadTimeDays]: days } }).expect(200)
+      // Zero follows the current parent, not the former parent's manual date. Clearing it requires review.
+      await editLead(1, 0)
+      expect(await read()).toEqual(projected('2026-12-20'))
+      await editLead(2, null)
+      expect((await read()).dates).toEqual([{ recordId: childId, effectiveDemandDate: null, status: 'needs_review', valid: false }])
+      await editLead(3, 0)
+      expect(await read()).toEqual(projected('2026-12-20'))
+      // The former parent now claims the same PLM position with a different date.
+      await q('UPDATE meta_records SET data=data || $2::jsonb WHERE id=$1', [parentId, JSON.stringify({ [dateFields.path]: JSON.stringify(['assembly']) })])
+      expect((await read()).dates).toEqual([{ recordId: childId, effectiveDemandDate: null, status: 'needs_review', valid: false }])
+      await q('UPDATE meta_records SET data=data || $2::jsonb WHERE id=$1', [parentId, JSON.stringify({ [fields.active]: false })])
+      expect(await read()).toEqual(projected('2026-12-20'))
       const noManualWrite = await q('SELECT data ? $2 as overridden FROM meta_records WHERE id=$1', [childId, dateFields.demandDate])
       expect(noManualWrite.rows[0].overridden).toBe(false)
       await q('UPDATE meta_sheets SET row_level_read_permissions_enabled=true WHERE id=$1', [sheet])
@@ -225,6 +443,134 @@ suite('Registered stock-preparation row handoffs over HTTP and PostgreSQL', () =
       await q('UPDATE meta_sheets SET row_level_read_permissions_enabled=false WHERE id=$1', [sheet])
       await q('DELETE FROM meta_records WHERE sheet_id=$1 AND id=ANY($2::text[])', [sheet, [childId, parentId, rootId]])
       await q('DELETE FROM meta_fields WHERE sheet_id=$1 AND id=ANY($2::text[])', [sheet, Object.values(dateFields)])
+    }
+  })
+  it('dates a manual row whose parent text is the unsplit name its PLM siblings carry, and only when that names one component', async () => {
+    const cols = Object.fromEntries(['projectNo', 'path', 'demandDate', 'leadTimeDays', 'componentCode', 'componentName',
+      'parentComponentCode', 'parentComponentName'].map(key => [key, getObjectFieldId(project, object, key)]))
+    for (const [key, id] of Object.entries(cols)) {
+      await q('INSERT INTO meta_fields(id,sheet_id,name,type) VALUES($1,$2,$3,$4)',
+        [id, sheet, key, key === 'demandDate' ? 'date' : key === 'leadTimeDays' ? 'number' : 'string'])
+    }
+    const ids: string[] = []
+    const insert = async (id: string, key: string, creator: string | null, active: boolean, cells: Record<string, unknown>) => {
+      ids.push(id)
+      await q('INSERT INTO meta_records(id,sheet_id,data,version,created_by) VALUES($1,$2,$3::jsonb,1,$4)', [id, sheet, JSON.stringify({
+        [cols.projectNo]: project, [fields.active]: active, [fields.idempotencyKey]: key,
+        ...Object.fromEntries(Object.entries(cells).map(([name, value]) => [cols[name], value])),
+      }), creator])
+    }
+    // A PLM component keeps the first segment of its name; its children carry the unsplit text (`carried`, one child each).
+    type Part = { own: string; carried?: string[]; at?: string; source?: string; date?: string; childActive?: boolean }
+    const code = (label: string) => 'SYN ' + label
+    const partId = (label: string, index: number) => [sheet, label, index].join('-')
+    const childId = (label: string, index: number, child: number) => [sheet, label, index, 'child', child].join('-')
+    const manualId = (label: string) => sheet + '-' + label + '-manual'
+    const scene = async (label: string, parts: Part[], parentName: string, ownDate?: string) => {
+      for (const [index, part] of parts.entries()) {
+        const path = [part.at ?? 'assembly', part.source ?? label + index]
+        await insert(partId(label, index), 'plm-' + partId(label, index), null, true, {
+          path: JSON.stringify(path), componentCode: code(label), componentName: part.own, demandDate: part.date ?? '2027-03-31' })
+        for (const [child, name] of (part.carried ?? []).entries()) {
+          const id = childId(label, index, child)
+          await insert(id, 'plm-' + id, null, part.childActive ?? true, { path: JSON.stringify([...path, 'leaf' + child]), leadTimeDays: 5,
+            parentComponentCode: code(label), parentComponentName: name })
+        }
+      }
+      await insert(manualId(label), MANUAL_ROW_KEY_V1_PREFIX + manualId(label), a, true,
+        { leadTimeDays: 5, parentComponentCode: code(label), parentComponentName: parentName, ...(ownDate ? { demandDate: ownDate } : {}) })
+    }
+    const other = '2027-06-30'
+    const dated: Record<string, [Part[], string]> = {
+      unsplit: [[{ own: 'MOTOR', carried: ['MOTOR Y2-90', 'MOTOR Y2-90'] }], 'MOTOR Y2-90'],
+      spaces: [[{ own: 'MOTOR', carried: ['MOTOR  Y2-90 B5 380V'] }], 'MOTOR  Y2-90 B5 380V'],
+      // Only an ordinary space splits a PLM name.
+      wide: [[{ own: '电机　Y2', carried: ['电机　Y2 90'] }], '电机　Y2 90'],
+      widewhole: [[{ own: '电机　Y2', carried: ['电机　Y2'] }], '电机　Y2'],
+      trailing: [[{ own: 'PUMP', carried: ['PUMP X  '] }], 'PUMP X'],
+      trailingonly: [[{ own: 'PUMP', carried: ['PUMP '] }], 'PUMP '],
+      plain: [[{ own: 'FRAME', carried: ['FRAME'] }], 'FRAME'],
+      split: [[{ own: 'MOTOR', carried: ['MOTOR Y2-90'] }], 'MOTOR'],
+      samecode: [[{ own: 'COVER', carried: ['COVER B'], date: other }, { own: 'SHAFT', carried: ['SHAFT A'] }], 'SHAFT A'],
+      oldchild: [[{ own: 'VALVE', carried: ['VALVE DN50'] }, { own: 'SEAL', carried: ['VALVE DN50'], childActive: false, date: other }], 'VALVE DN50'],
+    }
+    const review: Record<string, [Part[], string]> = {
+      codeonly: [[{ own: 'MOTOR', carried: ['MOTOR Y2-90'] }], 'MOTOR Y2-100'],
+      inactive: [[{ own: 'MOTOR', carried: ['MOTOR Y2-90'], childActive: false }], 'MOTOR Y2-90'],
+      twoplaces: [[{ own: 'MOTOR', carried: ['MOTOR Y2-90'], source: 'same' }, { own: 'MOTOR', carried: ['MOTOR Y2-90'], source: 'same', at: 'second', date: other }], 'MOTOR Y2-90'],
+      onechild: [[{ own: 'MOTOR', carried: ['MOTOR Y2-90'], source: 'one' }, { own: 'MOTOR', source: 'one', at: 'second', date: other }], 'MOTOR Y2-90'],
+      twoparents: [[{ own: 'VALVE', carried: ['VALVE DN50'] }, { own: 'SEAL', carried: ['VALVE DN50'], date: other }], 'VALVE DN50'],
+      // One component is stored under the text that another component's children carry.
+      ownother: [[{ own: 'GEAR', carried: ['GEAR Z20'] }, { own: 'GEAR Z20', date: other }], 'GEAR Z20'],
+      // Two parts that differ only after the first space: the picker lists one name for their 图号.
+      samefirst: [[{ own: 'PLATE', carried: ['PLATE 5mm'] }, { own: 'PLATE', carried: ['PLATE 8mm'], date: other }], 'PLATE 5mm'],
+      // Two active rows on the parent's path: the child's text names neither, nor the unrelated component stored under it.
+      sharedpath: [[{ own: 'RING', carried: ['RING R8'], source: 'dup' }, { own: 'BAND', source: 'dup' }, { own: 'RING R8', date: other }], 'RING R8'],
+      // Rows of the reserved key namespace that are no manual rows are no PLM rows either: no child, no parent by path.
+      reservedchild: [[{ own: 'SHAFT' }], 'SHAFT S1'],
+      reservedparent: [[], 'CASE BIG'],
+    }
+    // Its own date keeps a row valid whatever its parent text names: more than one component, or nothing.
+    const own = '2027-01-15'
+    const manual: Record<string, [Part[], string]> = {
+      owntwoparents: review.twoparents, owncodeonly: review.codeonly, ownunsplit: dated.unsplit, ownplain: dated.plain,
+    }
+    const labels = [...Object.keys(dated), ...Object.keys(review), ...Object.keys(manual)]
+    const read = async (recordIds: string[]) => {
+      const response = await post('/api/multitable/sheets/' + sheet + '/stock-prep-effective-demand-dates', a, { recordIds })
+      expect(response.status).toBe(200)
+      return Object.fromEntries(response.body.data.dates.map((row: { recordId: string; effectiveDemandDate: string | null; status: string }) =>
+        [row.recordId, [row.effectiveDemandDate, row.status]])) as Record<string, [string | null, string]>
+    }
+    const calculated = ['2027-03-26', 'calculated']
+    const needsReview = [null, 'needs_review']
+    const deny = (recordId: string) => q(
+      "INSERT INTO record_permissions(sheet_id,record_id,subject_type,subject_id,access_level) VALUES($1,$2,'user',$3,'none')", [sheet, recordId, a])
+    const allow = () => q('DELETE FROM record_permissions WHERE sheet_id=$1 AND subject_id=$2', [sheet, a])
+    try {
+      for (const [label, [parts, name]] of Object.entries({ ...dated, ...review })) await scene(label, parts, name)
+      for (const [label, [parts, name]] of Object.entries(manual)) await scene(label, parts, name, own)
+      const reserved = (label: string, path: string[], cells: Record<string, unknown>) =>
+        insert(sheet + '-' + label + '-reserved', 'manual:v1:' + sheet + '-' + label + '-elsewhere', null, true, { path: JSON.stringify(path), ...cells })
+      await reserved('reservedchild', ['assembly', 'reservedchild0', 'leaf'], { parentComponentCode: code('reservedchild'), parentComponentName: 'SHAFT S1' })
+      await reserved('reservedparent', ['assembly', 'held'], { componentCode: code('reservedparent'), componentName: 'CASE', demandDate: '2027-03-31' })
+      await insert(childId('reservedparent', 0, 0), 'plm-' + childId('reservedparent', 0, 0), null, true, {
+        path: JSON.stringify(['assembly', 'held', 'leaf']), leadTimeDays: 5, parentComponentCode: code('reservedparent'), parentComponentName: 'CASE BIG' })
+      const stored = () => q('SELECT id,version,data FROM meta_records WHERE sheet_id=$1 ORDER BY id', [sheet]).then(result => result.rows)
+      const before = await stored()
+      const dates = await read(labels.map(manualId))
+      expect(Object.fromEntries(labels.map(label => [label, dates[manualId(label)]]))).toEqual({
+        ...Object.fromEntries(Object.keys(dated).map(label => [label, calculated])),
+        ...Object.fromEntries(Object.keys(review).map(label => [label, needsReview])),
+        ...Object.fromEntries(Object.keys(manual).map(label => [label, [own, 'manual']])),
+      })
+      expect((await read([childId('unsplit', 0, 0)]))[childId('unsplit', 0, 0)], 'the PLM sibling it was copied from').toEqual(calculated)
+      expect(await stored(), 'read-only').toEqual(before)
+
+      // Rows the actor may not read: a sibling supplies no parent, but still makes the text ambiguous.
+      await q('UPDATE meta_sheets SET row_level_read_permissions_enabled=true WHERE id=$1', [sheet])
+      const unsplit = async () => (await read([manualId('unsplit')]))[manualId('unsplit')]
+      await deny(childId('unsplit', 0, 0))
+      expect(await unsplit()).toEqual(calculated)
+      await deny(childId('unsplit', 0, 1))
+      expect(await unsplit()).toEqual(needsReview)
+      await allow()
+      await deny(partId('unsplit', 0))
+      expect(await unsplit()).toEqual(needsReview)
+      // A parent the actor may not read is named by its own pair only: its children's text leaves a row as it was
+      // without that text, so a row with its own date stays valid. Neither answer tells the two apart from no parent.
+      await deny(partId('ownunsplit', 0))
+      await deny(partId('ownplain', 0))
+      const denied = await read(['ownunsplit', 'ownplain', 'owncodeonly'].map(manualId))
+      expect(['ownunsplit', 'ownplain', 'owncodeonly'].map(label => denied[manualId(label)])).toEqual([[own, 'manual'], needsReview, [own, 'manual']])
+      await allow()
+      await deny(childId('twoparents', 1, 0))
+      expect((await read([manualId('twoparents')]))[manualId('twoparents')]).toEqual(needsReview)
+    } finally {
+      await allow()
+      await q('UPDATE meta_sheets SET row_level_read_permissions_enabled=false WHERE id=$1', [sheet])
+      await q('DELETE FROM meta_records WHERE sheet_id=$1 AND id=ANY($2::text[])', [sheet, ids])
+      await q('DELETE FROM meta_fields WHERE sheet_id=$1 AND id=ANY($2::text[])', [sheet, Object.values(cols)])
     }
   })
   it('refuses a queued handoff after the sheet is soft-deleted and keeps its ledger empty', async () => {
@@ -525,6 +871,65 @@ suite('Registered stock-preparation row handoffs over HTTP and PostgreSQL', () =
     } finally {
       transport.mockRestore()
       vi.stubEnv('PUBLIC_APP_URL', '')
+    }
+  })
+  it('keeps mixed notice outcomes separate from a saved role result on replay', async () => {
+    const previousConfig = readFileSync(conf, 'utf8')
+    const recordId = sheet + '-mixed-notices'
+    const payload = { operationId: randomUUID(), recordIds: [recordId] }
+    const send = vi.fn(async () => ({ ok: true as const }))
+    const transport = vi.spyOn(DingTalkTaskDeliveryChannel.prototype, 'prepare').mockImplementation(async target => {
+      if (target.recipientUserId === c) {
+        return { ok: false, result: { ok: false, retryable: false, skip: true, error: 'dingtalk_recipient_not_bound' } }
+      }
+      return { ok: true, send }
+    })
+    try {
+      vi.stubEnv('PUBLIC_APP_URL', 'https://handoff.example.invalid')
+      writeFileSync(conf, JSON.stringify({ tenantId: tenant, steps: [
+        { key: 'prep_entry', handlerUserIds: [a] },
+        { key: 'process', handlerUserIds: [b, c], editableFieldKeys: ['material'] },
+      ] }))
+      await q(
+        'INSERT INTO meta_records(id,sheet_id,data,created_by,version) VALUES($1,$2,$3::jsonb,$4,1)',
+        [recordId, sheet, JSON.stringify({ [fields.material]: 'original', [fields.active]: true,
+          [fields.idempotencyKey]: MANUAL_ROW_KEY_V1_PREFIX + recordId }), a],
+      )
+      const notification = { status: 'not_configured', stepKey: 'process' }
+      const created = (await post(path, a, payload).expect(200)).body.data
+      expect(created).toMatchObject({ notification, rows: [{ recordId, recordVersion: 1,
+        steps: [{ stepKey: 'process', status: 'pending', result: null }] }] })
+      const notices = async () => (await q(
+        'SELECT recipient,status FROM stock_prep_row_handoff_notices WHERE operation_id=$1 ORDER BY recipient',
+        [payload.operationId],
+      )).rows
+      const outcomes = [{ recipient: b, status: 'sent' }, { recipient: c, status: 'not_configured' }]
+      expect(await notices()).toEqual(outcomes)
+
+      // C is still an assigned handler. The notification outcome grants or removes no editing right.
+      const detail = path + '/' + created.id
+      const forC = (await get(detail, c).expect(200)).body.data
+      expect(forC).toMatchObject({ notification, rows: [{ recordId, canHandle: true }] })
+      const save = { operationId: randomUUID(), result: '已核对', data: { [fields.material]: '已填写' }, recordVersion: 1 }
+      await mutate(created.id, recordId, c, 1, 'save', save).expect(200)
+      await mutate(created.id, recordId, c, 1, 'save', save).expect(200)
+      const replay = (await post(path, a, payload).expect(200)).body.data
+      const saved = { id: created.id, notification, rows: [{ recordId, recordVersion: 2,
+        steps: [{ stepKey: 'process', status: 'saved', result: save.result }] }] }
+      expect(replay).toMatchObject(saved)
+      expect((await get(detail, b).expect(200)).body.data).toMatchObject(saved)
+      expect((await q('SELECT version,data->>$2 AS value FROM meta_records WHERE id=$1', [recordId, fields.material])).rows)
+        .toEqual([{ version: 2, value: '已填写' }])
+      expect(await notices()).toEqual(outcomes)
+      expect(transport).toHaveBeenCalledTimes(2)
+      for (const recipientUserId of [b, c]) {
+        expect(transport).toHaveBeenCalledWith({ deliveryId: payload.operationId, orgId: tenant, recipientUserId })
+      }
+      expect(send).toHaveBeenCalledTimes(1)
+    } finally {
+      transport.mockRestore()
+      vi.stubEnv('PUBLIC_APP_URL', '')
+      writeFileSync(conf, previousConfig)
     }
   })
   it('recovers a committed notice awaiting delivery and preserves an uncertain transport attempt', async () => {

@@ -237,7 +237,8 @@ describeIfDatabase('detail / sub-form (明细) submit→freeze→read — real-D
     const { id } = await started.json() as { id: string }
     const read = await req(base, `/api/approvals/${id}`, reqTok)
     expect(read.status).toBe(200)
-    expect((await read.json()).formSnapshot).toEqual(formData)
+    const { formSnapshot } = await read.json() as { formSnapshot: unknown }
+    expect(formSnapshot).toEqual(formData)
     const expected = [{ id, form_snapshot: formData }]
     expect(await snapshots()).toEqual(expected)
     const invalid: Array<[Partial<typeof formData>, string]> = [
@@ -251,8 +252,29 @@ describeIfDatabase('detail / sub-form (明细) submit→freeze→read — real-D
     for (const [edit, error] of invalid) {
       const rejected = await submit({ ...formData, ...edit })
       expect(rejected.status).toBe(400)
-      expect((await rejected.json()).error).toMatchObject({ code: 'VALIDATION_ERROR', details: { errors: [error] } })
+      expect(await rejected.json()).toMatchObject({
+        error: { code: 'VALIDATION_ERROR', details: { errors: [error] } },
+      })
       expect(await snapshots()).toEqual(expected)
     }
+
+    const interval = { start: '2026-03-08T02:30:00', end: '2026-03-08T03:15:00' }
+    const reversed = { start: interval.end, end: interval.start }
+    for (const field of ['half', 'span'] as const) {
+      const rejected = await submit({ ...formData, [field]: reversed })
+      expect(rejected.status).toBe(400)
+      expect(await rejected.json()).toMatchObject({
+        error: { code: 'VALIDATION_ERROR', details: { errors: [`${field} start must not be after end`] } },
+      })
+      expect(await snapshots()).toEqual(expected)
+    }
+    const spring = { ...formData, half: interval, span: interval }
+    const accepted = await submit(spring)
+    expect(accepted.status).toBe(201)
+    const { id: springId } = await accepted.json() as { id: string }
+    const rows = await snapshots()
+    expect(rows).toHaveLength(2)
+    expect(rows).toContainEqual(expected[0])
+    expect(rows).toContainEqual({ id: springId, form_snapshot: spring })
   })
 })

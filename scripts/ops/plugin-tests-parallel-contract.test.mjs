@@ -5,8 +5,8 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { isQuotedInTestExclude, parseYamlDocument, realDbStepWholeFileArgs, requireExecutableRealDbStep } from './ci-realdb-step-contract.mjs'
-import { REQUIRED_SUITES, requireSuccessfulSuites } from './plugin-tests-required-gate.mjs'
-import { requiredSuiteJob, requiredSuiteJobBody } from './plugin-tests-workflow-contract.mjs'
+import { REQUIRED_SHARDS, REQUIRED_SUITES, requireSuccessfulSuites, shardOutputs } from './plugin-tests-required-gate.mjs'
+import { requiredSuiteJob, requiredSuiteJobBody, SHARDED_SUITE, shardPassedStep, shardsOfCommand } from './plugin-tests-workflow-contract.mjs'
 
 const workflow = readFileSync(new URL('../../.github/workflows/plugin-tests.yml', import.meta.url), 'utf8')
 const baseline = JSON.parse(readFileSync(new URL('./fixtures/plugin-tests-serial-baseline-20261030.json', import.meta.url)))
@@ -213,9 +213,103 @@ const grantDbFiles = [
   'tests/integration/user-access-protocol.db.test.ts',
   // MO-A1a directory sources (own scratch database, all migrations).
   'tests/integration/org-directory-sources.db.test.ts',
+  // MO-A1a attack round 4: the reds (own scratch database) and the recovered regressions.
+  'tests/integration/org-directory-sources-attacks.db.test.ts',
+  'tests/integration/org-directory-sources-regression.db.test.ts',
+  // MO-A1a repair, negative test round 5 (own scratch database).
+  'tests/integration/org-directory-sources-attacks-round5.db.test.ts',
+  // MO-A1b enforcing mode and source commands (own scratch database, all migrations).
+  'tests/integration/org-directory-sources-enforcing.db.test.ts',
   // MO-S2b reference manifests vs the migrated schema (own scratch database, all migrations).
   'tests/integration/org-reference-manifests.db.test.ts',
+  // MO-S2b attack round 4: the reds and the recovered regressions (own scratch database).
+  'tests/integration/org-reference-manifests-attacks.db.test.ts',
+  'tests/integration/org-reference-manifests-regression.db.test.ts',
+  // MO-S2b repair, negative test round 5.
+  'tests/integration/org-reference-manifests-attacks-round5.db.test.ts',
+  'tests/integration/org-reference-manifests-regression-round5.db.test.ts',
+  // MO-A2a organization registry (own scratch database, all migrations).
+  'tests/integration/org-registry.db.test.ts',
+  // MO-A2b organization lifecycle (own scratch database, all migrations).
+  'tests/integration/org-lifecycle.db.test.ts',
+  // MO-A2b review round 6: directory by acting organization, compatibility responses, fallback acceptance (own scratch).
+  'tests/integration/directory-acting-org.db.test.ts',
+  'tests/integration/directory-compat-responses.db.test.ts',
+  'tests/integration/multi-org-latch-fallback.db.test.ts',
 ]
+
+// Two of the original jobs were later split again for speed. Each new leg is checked exactly and then joined
+// back, so the frozen inventory below still compares every original step, byte for byte: a file or a step
+// that got lost, duplicated or changed in the split cannot reproduce the original command.
+const splitLegs = { [SHARDED_SUITE]: 'unit', 'attendance-plugin-db': 'attendance-db' }
+const attendancePluginLine = '  tests/integration/attendance-plugin.test.ts \\\n'
+const attendancePluginPredecessor = '  tests/integration/attendance-import-user-identity.db.test.ts \\\n'
+
+// Checks the leg's own copy of the workspace (and database) setup and returns the steps after it.
+function stepsAfterSetup(doc, leg, setupIndexes) {
+  assert.ok(doc.jobs[leg], `Missing required suite ${leg}`)
+  const steps = structuredClone(doc.jobs[leg].steps)
+  const setup = steps.splice(0, setupIndexes.length)
+  const log = setup.find(step => step.name === 'Upload install log on failure')
+  assert.equal(log?.with?.name, `install-log-${nodeMatrix}-${leg}${leg === SHARDED_SUITE ? '-${{ matrix.shard }}' : ''}`)
+  log.with.name = `install-log-${nodeMatrix}`
+  assert.deepEqual(setup.map(digest), setupIndexes.map(index => baseline.steps[index].sha256), `${leg} must keep the original setup`)
+  return steps
+}
+
+function joinSplitLegs(doc) {
+  const joined = structuredClone(doc)
+  const workspaceSetup = [0, 1, 60, 61, 62, 63, 64, 65, 66]
+
+  const coreSteps = stepsAfterSetup(doc, SHARDED_SUITE, workspaceSetup)
+  const upload = resultUpload(SHARDED_SUITE)
+  upload.with.name += '-${{ matrix.shard }}'
+  const total = shardsOfCommand(coreSteps[0]?.run).length
+  // `run test` is the same package script as `test`; only that spelling hands extra flags on in every pnpm version.
+  const sharded = `pnpm --filter @metasheet/core-backend run test --shard=\${{ matrix.shard }}/${total}\n`
+  assert.deepEqual(coreSteps, [{ name: 'Run core-backend tests', run: sharded }, shardPassedStep, upload],
+    'Each shard runs only the sharded suite, reports that it passed and uploads under its own name')
+  const unitSteps = joined.jobs.unit.steps
+  const smoke = unitSteps.findIndex(step => step.name === 'Run compiled YiDa bootstrap CLI smoke')
+  assert.ok(smoke >= 0, 'Keep the compiled YiDa CLI smoke step')
+  unitSteps.splice(smoke + 1, 0, { name: 'Run core-backend tests', run: 'pnpm --filter @metasheet/core-backend test\n' })
+
+  const pluginSteps = stepsAfterSetup(doc, 'attendance-plugin-db', [...workspaceSetup, 90, 91, 97])
+  assert.deepEqual(pluginSteps.pop(), resultUpload('attendance-plugin-db'))
+  const pluginIndex = pluginSteps.findIndex(step => step.id === 'attendance-plugin-timezone-real-db-integration')
+  assert.ok(pluginIndex >= 0, 'Keep the attendance plugin and timezone step')
+  // Joined back, the steps of both legs look alike; only here is it visible on which runner (and PostgreSQL) each runs.
+  assert.deepEqual(pluginSteps.map(step => step.name), [
+    'Build web app',
+    'Rehearse attendance QA self-service fixtures in a disposable database',
+    'Prepare real attendance browser qualification',
+    'Create isolated attendance timezone database',
+    'Run attendance plugin and timezone integration tests',
+    'Remove isolated attendance timezone database',
+  ], 'The preparation and the cleanup of the plugin and timezone suites run in the job of those suites')
+  const plugin = pluginSteps[pluginIndex]
+  const sharedSteps = joined.jobs['attendance-db'].steps
+  const sharedIndex = sharedSteps.findIndex(step => step.id === 'attendance-real-db-integration')
+  assert.ok(sharedIndex >= 0, 'Keep the shared-database attendance step')
+  const shared = sharedSteps[sharedIndex]
+  assert.deepEqual({ ...plugin, run: '' }, {
+    name: 'Run attendance plugin and timezone integration tests',
+    id: 'attendance-plugin-timezone-real-db-integration',
+    env: shared.env,
+    run: '',
+  }, 'Both attendance steps run unconditionally with the same environment')
+  const reporter = '  --reporter=dot\n'
+  const preamble = shared.run.slice(0, shared.run.indexOf('  tests/integration/'))
+  assert.ok(shared.run.endsWith(reporter))
+  assert.ok(plugin.run.startsWith(preamble + attendancePluginLine + reporter),
+    'attendance-plugin.test.ts runs first and alone on the fresh database, as it always did')
+  assert.equal(shared.run.split(attendancePluginLine).length, 1, 'attendance-plugin.test.ts must not run in both legs')
+  assert.equal(shared.run.split(attendancePluginPredecessor).length, 2)
+  shared.run = shared.run.replace(attendancePluginPredecessor, attendancePluginPredecessor + attendancePluginLine)
+    + plugin.run.slice((preamble + attendancePluginLine + reporter).length)
+  sharedSteps.splice(sharedIndex, 1, ...pluginSteps.slice(0, pluginIndex), shared, ...pluginSteps.slice(pluginIndex + 1))
+  return joined
+}
 
 function assertParallelWorkflow(doc) {
   const metadata = Object.fromEntries(Object.entries(doc).filter(([key]) => key !== 'jobs'))
@@ -230,6 +324,7 @@ function assertParallelWorkflow(doc) {
       assert.equal(digest(doc.jobs[id]), hash, `${id} remains unchanged`)
     }
   }
+  const joined = joinSplitLegs(doc)
   for (const suite of REQUIRED_SUITES) {
     const job = requiredSuiteJob(doc, suite)
     assert.equal(job['runs-on'], 'ubuntu-22.04', 'Keep the original isolated hosted VM')
@@ -237,13 +332,15 @@ function assertParallelWorkflow(doc) {
       'runs-on', 'timeout-minutes', 'strategy', 'steps',
       ...(['contracts', 'permissions'].includes(suite) ? [] : ['needs']),
       ...(suite === 'runtime-db' ? ['services'] : []),
-    ].sort(), 'Only the permission browser gate adds a job service')
+      ...(suite === SHARDED_SUITE ? ['outputs'] : []),
+    ].sort(), 'Only the permission browser gate adds a job service, and only the shards report outputs')
     if (suite === 'runtime-db') {
       assert.deepEqual(job.services, { 'permission-browser-postgres': permissionBrowserDatabase },
         'Keep the permission browser PostgreSQL 16 service isolated on its dedicated loopback port')
     }
+    if (suite in splitLegs) continue // compared below as part of the job it was split from
     const originals = baseline.steps.filter(step => step.jobs.includes(suite))
-    const actual = structuredClone(job.steps)
+    const actual = joined.jobs[suite].steps
     if (suite === 'contracts') {
       assert.deepEqual(actual.splice(2, 1), [inventoryStep])
       const batchReuseIndex = actual.findIndex(step => step.id === batchConfigReuseContractsStep.id)
@@ -540,7 +637,20 @@ function assertParallelWorkflow(doc) {
         const runJobAddition = '  tests/integration/multitable-automation-run-integration-job-realdb.test.ts \\\n'
         assert.equal(step.run.split(runJobAddition).length - 1, 1, 'run_integration_job real-DB suite must run exactly once')
         assert.ok(step.run.includes(leaseAddition + runJobAddition), 'Keep the run_integration_job suite right after the job-lease suite')
-        step.run = step.run.replace(leaseAddition, '').replace(runJobAddition, '')
+        // iPaaS S3-a1: the call_connection real-DB suite, right after the run_integration_job suite.
+        const callConnectionAddition = '  tests/integration/multitable-automation-call-connection-realdb.test.ts \\\n'
+        assert.equal(step.run.split(callConnectionAddition).length - 1, 1, 'call_connection real-DB suite must run exactly once')
+        assert.ok(step.run.includes(runJobAddition + callConnectionAddition), 'Keep the call_connection suite right after the run_integration_job suite')
+        // iPaaS C3: the shared data source real-DB suite, right after the data-source re-seal suite.
+        const sharedTargetAddition = '  tests/integration/data-source-shared-target-realdb.test.ts \\\n'
+        const sharedTargetPredecessor = '  tests/integration/data-source-reseal-load-failed-realdb.test.ts \\\n'
+        assert.equal(step.run.split(sharedTargetAddition).length - 1, 1, 'shared data source real-DB suite must run exactly once')
+        assert.ok(step.run.includes(sharedTargetPredecessor + sharedTargetAddition), 'Keep the shared data source suite right after the re-seal suite')
+        // iPaaS end to end (real plugin port, shared connection, schedule, write-back), right after the call_connection suite.
+        const ipaasChainAddition = '  tests/integration/multitable-automation-ipaas-chain-realdb.test.ts \\\n'
+        assert.equal(step.run.split(ipaasChainAddition).length - 1, 1, 'iPaaS chain real-DB suite must run exactly once')
+        assert.ok(step.run.includes(callConnectionAddition + ipaasChainAddition), 'Keep the iPaaS chain suite right after the call_connection suite')
+        step.run = step.run.replace(leaseAddition, '').replace(runJobAddition, '').replace(callConnectionAddition, '').replace(sharedTargetAddition, '').replace(ipaasChainAddition, '')
       }
       if (suite === 'runtime-db' && step.id === lockProtocolStepId) {
         const tail = `  --reporter=verbose${lockProtocolJsonReporter}\n${lockProtocolZeroSkipLine}`
@@ -559,6 +669,13 @@ function assertParallelWorkflow(doc) {
         assert.equal(step.run.split(deliveryAddition).length - 1, 1, 'Delivery-result DB suite must run exactly once')
         assert.ok(step.run.includes(deliveryPredecessor + deliveryAddition), 'Keep the delivery-result suite at its reviewed position')
         step.run = step.run.replace(deliveryAddition, '')
+        // View configuration enforcement (owner decision 2026-12-24): explicit additive suite, whole-file, right
+        // after the management-surface 403 matrix it extends.
+        const viewConfigAddition = '  tests/integration/multitable-view-config-enforcement-realdb.test.ts \\\n'
+        const viewConfigPredecessor = '  tests/integration/multitable-permmatrix-b3-mgmt-403-matrix-realdb.test.ts \\\n'
+        assert.equal(step.run.split(viewConfigAddition).length - 1, 1, 'View configuration enforcement real-DB suite must run exactly once')
+        assert.ok(step.run.includes(viewConfigPredecessor + viewConfigAddition), 'Keep the view configuration enforcement suite right after the management-surface 403 matrix')
+        step.run = step.run.replace(viewConfigAddition, '')
       }
       if (suite === 'attendance-db' && step.id === 'attendance-real-db-integration') {
         // Explicit additive suite (attendance approval center access): asserted once at its reviewed position,
@@ -880,7 +997,10 @@ for (const [file, predecessor] of [
     const line = `  ${file} \\\n`
     const anchor = `  ${predecessor} \\\n`
     const doc = parseYamlDocument(workflow)
-    const attendanceStep = candidate => candidate.jobs['attendance-db'].steps.find(entry => entry.id === 'attendance-real-db-integration')
+    // The timezone batch runs in the second attendance leg; everything else here is in the first.
+    const attendanceStep = candidate => (file.includes('attendance-timezone-')
+      ? candidate.jobs['attendance-plugin-db'].steps.find(entry => entry.id === 'attendance-plugin-timezone-real-db-integration')
+      : candidate.jobs['attendance-db'].steps.find(entry => entry.id === 'attendance-real-db-integration'))
     const otherLane = candidate => candidate.jobs['runtime-db'].steps.find(entry => entry.run)
     assert.equal(attendanceStep(doc).run.split(line).length - 1, 1)
     assert.equal(attendanceStep(doc).run.split(anchor).length - 1, 1)
@@ -927,7 +1047,7 @@ test('the grant database suites are excluded from the default job and run whole-
 
 test('each database suite owns a fresh runner/database and migration ordering', () => {
   const doc = parseYamlDocument(workflow)
-  for (const suite of ['checkpoint', 'runtime-db', 'multitable-db', 'approval-db', 'attendance-db']) {
+  for (const suite of ['checkpoint', 'runtime-db', 'multitable-db', 'approval-db', 'attendance-db', 'attendance-plugin-db']) {
     const steps = requiredSuiteJob(doc, suite).steps
     const setup = steps.findIndex(step => step.name === 'Start Postgres')
     const create = steps.findIndex(step => step.name === 'Create test database')
@@ -1035,7 +1155,7 @@ test('removed/filtered/reordered steps, disabled suites and a weakened aggregate
     doc => { const step = doc.jobs.unit.steps.find(s => s.name === directoryClientLintStep.name); assert.ok(step.run.includes(' src/directory/adapters/wecom-directory-errors.ts')); step.run = step.run.replace(' src/directory/adapters/wecom-directory-errors.ts', '') },
     doc => { const step = doc.jobs.unit.steps.find(s => s.name === directoryClientLintStep.name); assert.ok(step.run.includes(' src/auth/external/wecom-identity-adapter.ts')); step.run = step.run.replace(' src/auth/external/wecom-identity-adapter.ts', '') },
     doc => { doc.jobs.unit.steps.pop() },
-    doc => { doc.jobs.unit.steps.find(step => step.name === 'Run core-backend tests').run += ' -t selected' },
+    doc => { doc.jobs['core-backend'].steps.find(step => step.name === 'Run core-backend tests').run += ' -t selected' },
     doc => {
       const step = doc.jobs.unit.steps.find(step => step.name === 'Run elearning V0.1 unit canaries')
       step.run = step.run.replace('  tests/unit/elearning-gradebook-routes.test.ts \\\n', '')
@@ -1080,6 +1200,151 @@ test('removed/filtered/reordered steps, disabled suites and a weakened aggregate
   }
 })
 
+test('the core-backend shards are complete: a dropped, extra, repeated or mismatched shard is refused', () => {
+  const doc = parseYamlDocument(workflow)
+  const coreStep = candidate => candidate.jobs[SHARDED_SUITE].steps.find(step => step.name === 'Run core-backend tests')
+  const shards = shardsOfCommand(coreStep(doc).run)
+  assert.ok(shards.length >= 2)
+  assert.deepEqual(requiredSuiteJob(doc, SHARDED_SUITE).strategy.matrix.shard, shards)
+  const setShards = value => candidate => { candidate.jobs[SHARDED_SUITE].strategy.matrix.shard = value }
+  const setCommand = replace => candidate => {
+    const step = coreStep(candidate)
+    const before = step.run
+    step.run = replace(before)
+    assert.notEqual(step.run, before)
+  }
+  const total = `/${shards.length}`
+  const mutations = {
+    'last shard dropped': setShards(shards.slice(0, -1)),
+    'first shard dropped': setShards(shards.slice(1)),
+    'shard beyond the total': setShards([...shards, shards.length + 1]),
+    'shard run twice instead of its sibling': setShards(shards.map(() => 1)),
+    'no shard matrix': candidate => { delete candidate.jobs[SHARDED_SUITE].strategy.matrix.shard },
+    'matrix exclude': candidate => { candidate.jobs[SHARDED_SUITE].strategy.matrix.exclude = [{ shard: 2 }] },
+    'fail-fast cancels the sibling': candidate => { candidate.jobs[SHARDED_SUITE].strategy['fail-fast'] = true },
+    'larger total in the command': setCommand(run => run.replace(total, `/${shards.length + 1}`)),
+    'total of one': setCommand(run => run.replace(total, '/1')),
+    'same literal shard on every leg': setCommand(run => run.replace('\${{ matrix.shard }}', '1')),
+    'no shard flag': setCommand(run => run.replace(/ --shard=\S+ matrix\.shard \}\}\/\d/, '')),
+    'path filter': setCommand(run => run.replace(' --shard', ' tests/unit --shard')),
+    'swallowed failure': setCommand(run => run.replace('\n', ' || true\n')),
+    'conditional step': candidate => { coreStep(candidate).if = 'matrix.shard == 1' },
+    'step continue-on-error': candidate => { coreStep(candidate)['continue-on-error'] = true },
+    'conditional job': candidate => { candidate.jobs[SHARDED_SUITE].if = false },
+    'job continue-on-error': candidate => { candidate.jobs[SHARDED_SUITE]['continue-on-error'] = true },
+    'job removed': candidate => { delete candidate.jobs[SHARDED_SUITE] },
+    'shard that does not report': candidate => {
+      candidate.jobs[SHARDED_SUITE].steps = candidate.jobs[SHARDED_SUITE].steps.filter(step => step.id !== shardPassedStep.id)
+    },
+    'shard that reports before its tests': candidate => {
+      const { steps } = candidate.jobs[SHARDED_SUITE]
+      const at = steps.findIndex(step => step.id === shardPassedStep.id)
+      steps.splice(at - 1, 2, steps[at], steps[at - 1])
+    },
+    'shard that reports after a failure': candidate => {
+      candidate.jobs[SHARDED_SUITE].steps.find(step => step.id === shardPassedStep.id).if = 'always()'
+    },
+    'output of a shard dropped': candidate => { delete candidate.jobs[SHARDED_SUITE].outputs.shard_2 },
+    'output that is always set': candidate => { candidate.jobs[SHARDED_SUITE].outputs.shard_2 = 'passed' },
+    'shared artifact name': candidate => { candidate.jobs[SHARDED_SUITE].steps.at(-1).with.name = `test-results-${SHARDED_SUITE}-${nodeMatrix}` },
+    'shard flag in a job without shards': candidate => {
+      const step = candidate.jobs['approval-db'].steps.find(entry => entry.id === 'approval-real-db-integration')
+      step.run = step.run.replace('--reporter=dot', '--reporter=dot --shard=1/2')
+    },
+  }
+  for (const [name, mutate] of Object.entries(mutations)) {
+    const candidate = structuredClone(doc)
+    mutate(candidate)
+    assert.throws(() => assertParallelWorkflow(candidate), { name: 'AssertionError' }, name)
+  }
+  for (const [from, to] of [
+    [`        shard: [${shards.join(', ')}]\n`, '        shard: [1]\n'],
+    [`}}${total}\n`, `}}/${shards.length + 1}\n`],
+  ]) {
+    assert.equal(workflow.split(from).length, 2)
+    // The text-only guards (no YAML parser) refuse it too, whichever suite they read.
+    assert.throws(() => requiredSuiteJobBody(workflow.replace(from, to), 'contracts'), { name: 'AssertionError' })
+  }
+})
+
+test('the required gate depends on every leg, and every leg result reaches it', () => {
+  const doc = parseYamlDocument(workflow)
+  const optional = ['test', ...Object.keys(baseline.otherJobs)]
+  assert.deepEqual(doc.jobs.test.needs, Object.keys(doc.jobs).filter(id => !optional.includes(id)))
+  for (const suite of REQUIRED_SUITES) {
+    const candidate = structuredClone(doc)
+    candidate.jobs.test.needs = candidate.jobs.test.needs.filter(id => id !== suite)
+    assert.throws(() => assertParallelWorkflow(candidate), { name: 'AssertionError' }, suite)
+  }
+})
+
+test('the two attendance legs are one complete partition of the original command', () => {
+  const doc = parseYamlDocument(workflow)
+  const legs = [['attendance-db', 'attendance-real-db-integration'], ['attendance-plugin-db', 'attendance-plugin-timezone-real-db-integration']]
+  const step = (candidate, leg) => candidate.jobs[legs[leg][0]].steps.find(entry => entry.id === legs[leg][1])
+  const files = leg => [...step(doc, leg).run.matchAll(/^\s+(tests\/integration\/\S+) \\$/gm)].map(match => match[1])
+  assert.equal(files(0).filter(file => files(1).includes(file)).length, 0, 'No file runs in both legs')
+  const timezone = '  tests/integration/attendance-daily-calendar.db.test.ts \\\n'
+  const shared = '  tests/integration/attendance-expiry-service.test.ts \\\n'
+  const drop = (leg, line) => candidate => {
+    const target = step(candidate, leg)
+    assert.equal(target.run.split(line).length, 2)
+    target.run = target.run.replace(line, '')
+  }
+  const add = (leg, anchor, line) => candidate => {
+    const target = step(candidate, leg)
+    assert.equal(target.run.split(anchor).length, 2)
+    target.run = target.run.replace(anchor, anchor + line)
+  }
+  const mutations = {
+    'plugin suite dropped': drop(1, attendancePluginLine),
+    'plugin suite in both legs': add(0, attendancePluginPredecessor, attendancePluginLine),
+    'plugin suite moved back without its setup': candidate => {
+      drop(1, attendancePluginLine)(candidate)
+      add(0, attendancePluginPredecessor, attendancePluginLine)(candidate)
+    },
+    'timezone suite dropped': drop(1, timezone),
+    'shared suite dropped': drop(0, shared),
+    'shared suite in both legs': add(1, attendancePluginLine, shared),
+    'suite moved to the other leg': candidate => { drop(0, shared)(candidate); add(1, attendancePluginLine, shared)(candidate) },
+    'timezone batch on the shared database': candidate => {
+      step(candidate, 1).run = step(candidate, 1).run.replaceAll('attendance_timezone_ci', 'metasheet_test')
+    },
+    'conditional step': candidate => { step(candidate, 1).if = false },
+    'other database': candidate => { step(candidate, 1).env.DATABASE_URL += '_other' },
+    'no migration': candidate => {
+      const steps = candidate.jobs['attendance-plugin-db'].steps
+      steps.splice(steps.findIndex(entry => entry.name === 'Run DB migrations'), 1)
+    },
+    'no web build': candidate => {
+      const steps = candidate.jobs['attendance-plugin-db'].steps
+      steps.splice(steps.findIndex(entry => entry.name === 'Build web app'), 1)
+    },
+    'job removed': candidate => { delete candidate.jobs['attendance-plugin-db'] },
+  }
+  for (const [name, mutate] of Object.entries(mutations)) {
+    const candidate = structuredClone(doc)
+    mutate(candidate)
+    assert.throws(() => assertParallelWorkflow(candidate), { name: 'AssertionError' }, name)
+  }
+})
+
+test('the preparation and cleanup of the plugin and timezone suites cannot move to the other attendance job', () => {
+  const doc = parseYamlDocument(workflow)
+  const names = ['Build web app', 'Prepare real attendance browser qualification',
+    'Create isolated attendance timezone database', 'Remove isolated attendance timezone database']
+  for (const name of names) {
+    const candidate = structuredClone(doc)
+    const from = candidate.jobs['attendance-plugin-db'].steps
+    const [step] = from.splice(from.findIndex(entry => entry.name === name), 1)
+    assert.equal(step.name, name)
+    const to = candidate.jobs['attendance-db'].steps
+    const tests = to.findIndex(entry => entry.id === 'attendance-real-db-integration')
+    to.splice(name.startsWith('Remove') ? tests + 1 : tests, 0, step)
+    assert.throws(() => assertParallelWorkflow(candidate), { name: 'AssertionError' }, name)
+  }
+})
+
 test('the capability PATCH DB suite is accepted at any position of the approval real-DB step', () => {
   const line = '  tests/integration/directory-integration-capabilities-patch.db.test.ts \\\n'
   for (const anchor of [
@@ -1095,12 +1360,14 @@ test('the capability PATCH DB suite is accepted at any position of the approval 
   }
 })
 
-const success = () => Object.fromEntries(REQUIRED_SUITES.map(id => [id, { result: 'success', outputs: {} }]))
+const success = () => Object.fromEntries(REQUIRED_SUITES.map(id => [id, {
+  result: 'success', outputs: id === SHARDED_SUITE ? shardOutputs() : {},
+}]))
 
 test('Node-only wiring guards require exact gate headers without Python or npm dependencies', () => {
   for (const suite of REQUIRED_SUITES) assert.ok(requiredSuiteJobBody(workflow, suite))
   for (const candidate of [
-    workflow.replace('    needs: [contracts, permissions, unit, checkpoint, runtime-db, multitable-db, approval-db, attendance-db]', '    needs: [contracts]'),
+    workflow.replace(`    needs: [${REQUIRED_SUITES.join(', ')}]`, '    needs: [contracts]'),
     workflow.replace('\n    if: always()\n', '\n    if: success()\n'),
     workflow.replace('  contracts:\n', '  "contracts":\n'),
     workflow.replace('  contracts:\n', '  contracts:\n    if: false\n'),
@@ -1134,6 +1401,19 @@ test('every failure, cancellation, skip, missing or unknown suite fails the requ
     delete missing[suite]
     assert.throws(() => requireSuccessfulSuites(missing))
   }
+  // A shard cancelled before it started leaves the matrix `success` and its own output empty.
+  for (const shard of Object.keys(shardOutputs())) {
+    for (const value of [undefined, '', 'failed']) {
+      const results = success()
+      if (value === undefined) delete results[SHARDED_SUITE].outputs[shard]
+      else results[SHARDED_SUITE].outputs[shard] = value
+      assert.throws(() => requireSuccessfulSuites(results))
+    }
+  }
+  assert.equal(Object.keys(shardOutputs()).length, REQUIRED_SHARDS)
+  const silent = success()
+  delete silent[SHARDED_SUITE].outputs
+  assert.throws(() => requireSuccessfulSuites(silent))
   assert.throws(() => requireSuccessfulSuites({ ...success(), unexpected: { result: 'success' } }))
   for (const input of [null, [], {}, 'success']) assert.throws(() => requireSuccessfulSuites(input))
 })

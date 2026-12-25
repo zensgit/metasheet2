@@ -24,7 +24,7 @@ export interface StockPrepHomeCard {
   /**
    * S3 (ADR §5, register R-37): TRUE only for a directory row the server's project-sheet registry
    * reports as archived. The home page lists such a card in its 「已归档（N）」 section, never in the
-   * main list; 项目查询 tags it 「已归档」.
+   * main list.
    */
   archived: boolean
 }
@@ -77,31 +77,21 @@ function registryPosture(project: StockPreparationOperatorProject, pending: numb
 }
 
 /**
- * The five home filter chips, matching §3 wireframe A ④ (全部 / 等您拿主意 / 卡住了 / 可以导出 /
- * 还没拉过). `all` is a real chip rather than "press nothing": with `unknown` cards in the grid the
+ * The five home filters (全部 / 待确认 / 受阻 / 可导出 / 未拉取); links of the former 项目查询 page use the same keys.
+ * `all` is a real chip rather than "press nothing": with `unknown` projects in the list the
  * other four no longer sum to the card count, so a person who pressed one needs a labelled way back
  * that also tells them how many there are in total.
  */
 export const STOCK_PREP_HOME_FILTER_KEYS = ['all', 'pending_decision', 'blocked', 'ready', 'not_pulled'] as const
 export type StockPrepHomeFilterKey = typeof STOCK_PREP_HOME_FILTER_KEYS[number]
 
-/**
- * The FIVE CHIP WORDS, shared (hardening wave, 2026-09-08) between 今天要处理's filter row and 项目查询's
- * status chips — 项目查询's `StockPrepProjectQueryStatusKey` (projectQuery.ts) is a straight type alias
- * of `StockPrepHomeFilterKey`, not a second vocabulary, because `STOCK_PREP_PROJECT_QUERY_STATUS_KEYS`
- * IS `STOCK_PREP_HOME_FILTER_KEYS` (see that file's own comment on why). Before this the two `.vue`
- * files each carried a byte-identical `Record<..., [string, string]>` literal of their own — two
- * copies of the same five words with nothing tying them together, so a wording change made to one chip
- * row silently left the other saying something different for the identical status. One map, imported
- * by both; `stockPrepPermissionMatrix`-style drift is now impossible because there is only one file to
- * edit. `stockPrepHomeStatusLabel` below is the one place a caller turns a key into the bilingual pair.
- */
+/** The FIVE CHIP WORDS. `stockPrepHomeStatusLabel` below turns a key into the bilingual pair. */
 export const STOCK_PREP_HOME_STATUS_LABELS: Record<StockPrepHomeFilterKey, readonly [string, string]> = Object.freeze({
   all: ['全部', 'All'],
-  pending_decision: ['等您拿主意', 'Waiting on you'],
-  blocked: ['卡住了', 'Blocked'],
-  ready: ['可以导出', 'Ready to export'],
-  not_pulled: ['还没拉过', 'Not pulled yet'],
+  pending_decision: ['待确认', 'Pending'],
+  blocked: ['受阻', 'Blocked'],
+  ready: ['可导出', 'Ready to export'],
+  not_pulled: ['未拉取', 'Not pulled'],
 })
 
 /** `bi(...)`-ready accessor — spares every caller its own `STOCK_PREP_HOME_STATUS_LABELS[key]` index. */
@@ -157,10 +147,7 @@ function memoryPosture(key: StockPrepPostureKey): StockPrepPosture {
  *
  * `hidden` (客户反馈 2026-09-24 #1a / A8, optional — every existing caller keeps passing two
  * arguments). A project number this principal asked 从列表移除 for, via `operatorHomeMemory.ts`'s
- * sibling hidden list. Skips that project's card ON THE HOME PAGE ONLY:
- *   - `StockPreparationProjectQueryView.vue`'s 项目查询 goes through `projectQuery.ts`'s
- *     `buildStockPrepProjectQueryRows`, which calls this function WITHOUT a third argument — it stays
- *     the complete list, by construction, not by a flag this function has to check on its behalf.
+ * sibling hidden list. Skips that project's card, but
  *   - NEVER hides a directory row whose LIVE `pendingDecisionCount > 0`: a card the ledger says is
  *     waiting on this operator right now must not vanish because of a click made before that became
  *     true. Once the count drops back to 0 the hide takes effect on the next render.

@@ -38,8 +38,11 @@ For a fresh install, check that the selected PM2 home has no existing
 If verification reports a conflicting app, check the PM2 home and installation
 directory before retrying. Leave the other installation running.
 
-R89 and later enable the seven YiDa switches on every Windows install and
-upgrade. Add `-NoYidaPush` to both PS1 commands below to set all seven to
+R90 Windows applies and restores with all seven YiDa switches disabled.
+Follow R90-Windows.md in the matching verification kit before applying.
+
+The R89 profile, also used by R91, enables the seven YiDa switches on every
+Windows install and upgrade. Add `-NoYidaPush` to both PS1 commands below to set all seven to
 `false`. Planning only reports the choice. Apply backs up the selected file
 before changing it and prints the rollback ID. Installation does not send
 forms. Approval and sending are separate actions. See [Windows verification
@@ -278,9 +281,10 @@ bash scripts/ops/multitable-onprem-network-selfcheck.sh --base-url http://<your-
 `-BaseUrl` / `--base-url` is the front door people type in the browser: scheme, host and optional
 port only, with no path, query, credentials or fragment.
 
-To add the one authenticated business-path check, put a session token in the environment variable
-`MULTITABLE_SELFCHECK_TOKEN` for that one run. The token is never a command-line argument, never
-printed, and only used for a single `GET /api/auth/me`:
+For full acceptance, put a session token in the environment variable `MULTITABLE_SELFCHECK_TOKEN` for
+that one run. The token is never a command-line argument and never printed. It is sent with checks 1-5
+and with check 7 (`GET /api/auth/me`), always to the address given in the base URL; the health check
+does not carry it:
 
 ```powershell
 $env:MULTITABLE_SELFCHECK_TOKEN = '<token>'

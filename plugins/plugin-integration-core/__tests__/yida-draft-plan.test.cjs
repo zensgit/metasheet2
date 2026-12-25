@@ -1326,7 +1326,7 @@ test('generated (rowIdOf names the bound key field; hardening 2026-11-08): a pre
 })
 
 // ---- Slice YE (external review recommendation 2, 2026-11-08): dedicated kinds for the deterministic source refusals ----
-test('YE: the four source-validation refusals are their own fixed kinds, read only through yidaDraftPlanErrorKind; every other compile failure keeps its kind', async () => {
+test('YE: the source-validation refusals are their own fixed kinds, read only through yidaDraftPlanErrorKind; every other compile failure keeps its kind', async () => {
   const { compileYidaSendDraft, YidaDraftPlanError, yidaDraftPlanErrorKind } = await modulePromise
   const caught = (candidate) => { try { compileYidaSendDraft(candidate) } catch (error) { return error } assert.fail('compiled') }
   const offKey = (layout) => { layout.fieldMap.at(-1).template = [{ preset: 'material-code-v1', rowIdOf: 'drawingNo', projectOf: 'project' }]; return layout }
@@ -1340,6 +1340,37 @@ test('YE: the four source-validation refusals are their own fixed kinds, read on
     assert.ok(error instanceof YidaDraftPlanError)
     assert.equal(error.code, `YIDA_DRAFT_${kind}`)
     assert.equal(yidaDraftPlanErrorKind(error), kind)
+  }
+  // A cell value without an option is its own kind when that is known to be the only problem: a v3 draft without a preset.
+  // With one, a refused row's project cell is not compared, so the answer is PLAN, whether that cell is right or not.
+  const choice = (layout) => {
+    layout.fieldMap = layout.fieldMap.map((entry) => entry.target === 'processRule'
+      ? { transform: 'direct', source: 'blankType', target: 'processRule', type: 'string', required: true } : entry)
+      .filter((entry) => entry.target !== 'materialTypeText')
+    layout.fieldCatalog = layout.fieldCatalog.filter((item) => item.id !== 'materialTypeText')
+    return layout
+  }
+  const noPreset = (layout) => {
+    choice(layout).fieldMap.pop()
+    layout.fieldCatalog.pop()
+    return layout
+  }
+  const cells = (project, ...values) => (rows) => rows.map((row, index) => ({ ...row, blankType: values[index], ...(index ? { projectNo: project } : {}) }))
+  const known = cells('DEMO-P1', 'SYN-RULE-A', 'SYN-RULE-B'), unknown = cells('DEMO-P1', 'SYN-RULE-A', 'SYN-RULE-C')
+  assert.equal(compileYidaSendDraft((await generatedInput({ config: noPreset, rows: known })).bound).rowSpecs.length, 2)
+  assert.equal(yidaDraftPlanErrorKind(caught((await generatedInput({ config: noPreset, rows: unknown })).bound)), 'SOURCE_OPTION_UNMAPPED')
+  assert.equal(compileYidaSendDraft((await generatedInput({ config: choice, rows: known })).bound).rowSpecs.length, 2)
+  // The same for a required cell that is empty, also next to a value without an option.
+  const empty = cells('DEMO-P1', 'SYN-RULE-A', ''), both = cells('DEMO-P1', 'SYN-RULE-C', '')
+  // An identity column counts when it is required; the optional parent column with only spaces is another problem.
+  const identity = (patch) => (rows) => known(rows).map((row, index) => index ? { ...row, ...patch } : row)
+  const emptyKey = identity({ componentCode: '' })
+  for (const rows of [empty, both, emptyKey]) {
+    assert.equal(yidaDraftPlanErrorKind(caught((await generatedInput({ config: noPreset, rows })).bound)), 'SOURCE_REQUIRED_EMPTY')
+  }
+  assert.equal(yidaDraftPlanErrorKind(caught((await generatedInput({ config: noPreset, rows: identity({ parentComponentCode: ' ' }) })).bound)), 'PLAN')
+  for (const rows of [unknown, cells('DEMO-P2', 'SYN-RULE-A', 'SYN-RULE-C'), empty, both, cells('DEMO-P2', 'SYN-RULE-A', ''), emptyKey]) {
+    assert.equal(yidaDraftPlanErrorKind(caught((await generatedInput({ config: choice, rows })).bound)), 'PLAN')
   }
   // Other compile failures keep their kinds: a duplicate generated value (PLAN), a malformed binding (INPUT), a v1 config (CONFIG).
   const twin = await generatedInput({ rows: (rows) => [rows[0], { ...rows[0], componentCode: 'DEMO-DRW-7' }] })

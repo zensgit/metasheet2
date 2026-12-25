@@ -14,8 +14,11 @@ const PROTOCOL_CONFIG_KEYS = new Set([...CONFIG_KEYS, 'fieldCatalog', 'emptyKeyF
 const TARGET_KEYS = new Set(['appType', 'formUuid'])
 const MAP_KEYS = new Set(['source', 'target', 'type', 'required'])
 const CATALOG_KEYS = new Set(['id', 'control', 'required', 'options'])
+const CREATE_CATALOG_KEYS = new Set([...CATALOG_KEYS, 'selection'])
 const TYPES = new Set(['string', 'number', 'boolean'])
 const CONTROLS = new Set(['text', 'number', 'select', 'radio'])
+const MULTI_CONTROLS = new Set(['multiSelect', 'checkbox'])
+const OPTION_CONTROLS = new Set(['select', 'radio', ...MULTI_CONTROLS])
 const JSON_NUMBER = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/
 // Same C0/DEL/C1 range the form transport refuses in every identifier it sends.
 const CONTROL = /[\u0000-\u001f\u007f-\u009f]/u
@@ -148,8 +151,65 @@ function protocolHead(root, issues, version) {
   return { target, intent }
 }
 
-// Shared by v2 and v3: the explicit local field catalog.
-function protocolCatalog(root, issues) {
+function selectionText(value) {
+  return plainText(value, 128) && value === value.trim()
+}
+
+function selectedOptions(raw, options, multiple) {
+  const values = dataArray(raw, multiple ? 64 : 1)
+  if (!values?.length || new Set(values).size !== values.length
+    || !values.every(value => selectionText(value) && options.includes(value))) return null
+  return values
+}
+
+function normalizeSelection(raw, options, multiple) {
+  const selection = dataObject(raw)
+  if (!selection) return null
+  if (selection.mode?.value === 'fixed' && exactKeys(selection, ['mode', 'values'])) {
+    const values = selectedOptions(selection.values.value, options, multiple)
+    return values ? { mode: 'fixed', values } : null
+  }
+  if (selection.mode?.value !== 'map' || !exactKeys(selection, ['mode', 'entries'])) return null
+  const rawEntries = dataArray(selection.entries.value, 64)
+  if (!rawEntries?.length) return null
+  const entries = []
+  const sources = new Set()
+  for (const rawEntry of rawEntries) {
+    const entry = dataObject(rawEntry)
+    if (!entry?.from || !entry.values || Object.keys(entry).length !== 2) return null
+    const from = entry.from.value
+    const values = selectedOptions(entry.values.value, options, multiple)
+    if (!selectionText(from) || sources.has(from) || !values) return null
+    sources.add(from)
+    entries.push({ from, values })
+  }
+  return { mode: 'map', entries }
+}
+
+/** Resolve the destination value for a validated catalog field. Source identity uses the original row. */
+export function resolveYidaSelection(field, value) {
+  if (!OPTION_CONTROLS.has(field.control) || typeof value !== 'string' || missing(value)) return undefined
+  const multiple = MULTI_CONTROLS.has(field.control)
+  if (field.selection === undefined) {
+    if (!field.options.includes(value)) return undefined
+    return multiple ? [value] : value
+  }
+  const selection = field.selection
+  const values = selection.mode === 'fixed' ? selection.values : selection.entries.find(entry => entry.from === value)?.values
+  if (!values) return undefined
+  return multiple ? [...values] : values[0]
+}
+
+// #7366: a selection (fixed or mapped) replaces the row value and a multi-choice control sends a
+// list, so the payload of such a config no longer says what its row columns held. Only a v2 CREATE
+// catalog can carry either; every config that was valid before #7366 answers false.
+export function yidaUsesSelectionMapping(config) {
+  return config.version === 2
+    && config.fieldCatalog.some(item => item.selection !== undefined || MULTI_CONTROLS.has(item.control))
+}
+
+// The existing v2 update and v3 catalog keep their original four controls.
+function protocolCatalog(root, issues, createSelections = false) {
   const rawCatalog = dataArray(root.fieldCatalog?.value, 32)
   const catalog = []
   if (!rawCatalog || rawCatalog.length < 1) {
@@ -162,22 +222,25 @@ function protocolCatalog(root, issues) {
       const control = fields?.control?.value
       const required = fields?.required?.value
       const hasOptions = fields && Object.prototype.hasOwnProperty.call(fields, 'options')
+      const hasSelection = fields && Object.hasOwn(fields, 'selection')
       const rawOptions = hasOptions ? dataArray(fields.options.value, 64) : null
-      const optionsValid = control === 'select' || control === 'radio'
+      const multiple = MULTI_CONTROLS.has(control)
+      const optionsValid = OPTION_CONTROLS.has(control)
         ? rawOptions && rawOptions.length >= 1 && new Set(rawOptions).size === rawOptions.length
-          && rawOptions.every((option) => typeof option === 'string'
-            && option.length <= 128 && option.trim().length > 0)
+          && rawOptions.every(option => multiple || hasSelection ? selectionText(option)
+            : typeof option === 'string' && option.length <= 128 && option.trim().length > 0)
         : !hasOptions
-      if (!fields || !allowedKeys(fields, CATALOG_KEYS)
-        || Object.keys(fields).length !== (hasOptions ? 4 : 3)
-        || !validIdentifier(id) || ids.has(id) || !CONTROLS.has(control)
-        || typeof required !== 'boolean' || !optionsValid) {
+      const selection = hasSelection && createSelections && optionsValid && rawOptions
+        ? normalizeSelection(fields.selection.value, rawOptions, multiple) : null
+      if (!fields || !allowedKeys(fields, createSelections ? CREATE_CATALOG_KEYS : CATALOG_KEYS)
+        || !validIdentifier(id) || ids.has(id) || !(CONTROLS.has(control) || (createSelections && multiple))
+        || typeof required !== 'boolean' || !optionsValid || (hasSelection && !selection)) {
         issues.push(configIssue('CONFIG_FIELD_CATALOG_INVALID', 'fieldCatalog'))
         break
       }
       ids.add(id)
       catalog.push({ id, control, required,
-        ...((control === 'select' || control === 'radio') ? { options: [...rawOptions] } : {}) })
+        ...(hasOptions ? { options: rawOptions } : {}), ...(selection ? { selection } : {}) })
     }
   }
   return catalog
@@ -195,7 +258,7 @@ export function yidaUsesSourceIdentity(config) {
 function validateProtocolConfig(root) {
   const issues = []
   const { target, intent } = protocolHead(root, issues, 2)
-  const catalog = protocolCatalog(root, issues)
+  const catalog = protocolCatalog(root, issues, intent === 'create')
 
   const rawMap = dataArray(root.fieldMap?.value, 32)
   const map = []
@@ -224,8 +287,8 @@ function validateProtocolConfig(root) {
       map.push({ source, target: mappedTarget, type, required })
     }
   }
-  if (catalog.some((item) => item.required
-    && !map.some((entry) => entry.target === item.id && entry.required))) {
+  if (catalog.some(item => (item.required || item.selection || MULTI_CONTROLS.has(item.control))
+    && !map.some(entry => entry.target === item.id && (!item.required || entry.required)))) {
     issues.push(configIssue('CONFIG_FIELD_CATALOG_INVALID', 'fieldCatalog'))
   }
 
@@ -1024,9 +1087,10 @@ export function buildYidaStaticPlan(input) {
           issues.push(rowIssue(index, 'FIELD_NUMBER_INVALID', [entry]))
           continue
         }
-        if ((control.control === 'select' || control.control === 'radio')
-          && !control.options.includes(value)) {
-          issues.push(rowIssue(index, 'FIELD_OPTION_INVALID', [entry]))
+        if (OPTION_CONTROLS.has(control.control)) {
+          const selected = resolveYidaSelection(control, value)
+          if (selected === undefined) issues.push(rowIssue(index, 'FIELD_OPTION_INVALID', [entry]))
+          else payload[entry.target] = selected
           continue
         }
       }

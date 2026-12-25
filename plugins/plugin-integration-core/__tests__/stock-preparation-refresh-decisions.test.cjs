@@ -15,6 +15,7 @@
 //          clones; step-4 review follow-ups, item 7)
 //   RD-R5  (step 5 PR-8) a page index outside the hold's page count is never recorded, so the public flag and verify
 //          agree (the change-plan page pages on past a written plan's last page)
+//   RD-R6 / RD-R7 recheck access after audit and previous receipt lookup, including pages without a receipt
 //   RD-P1  the hold payload: a candidate's pairs and comparison items paged together; a relationship hold's
 //          verification incl. componentNewPositionCount; a content change; other kinds pass their detail; a page
 //          past the end is 400
@@ -55,7 +56,7 @@ function receiptEnv() {
 }
 
 const hold = (id, fp = 'h') => ({ id, fingerprint: `${fp}-fingerprint`, comparisonFingerprint: `${fp}-comparison`, evidenceFingerprint: `${fp}-evidence` })
-const page = (h, pairPageIndex, pairPageCount) => ({ holdId: h.id, fingerprint: h.fingerprint, comparisonFingerprint: h.comparisonFingerprint, evidenceFingerprint: h.evidenceFingerprint, pairPageIndex, pairPageCount })
+const page = (h, pairPageIndex, pairPageCount, pairPageSize = 20) => ({ holdId: h.id, fingerprint: h.fingerprint, comparisonFingerprint: h.comparisonFingerprint, evidenceFingerprint: h.evidenceFingerprint, pairPageIndex, pairPageCount, pairPageSize })
 
 test('RD-R1 the receipt store: a fresh id; pages accumulate on the same id; moved fingerprints start the hold over; an unknown, foreign or expired id starts a FRESH receipt on a read', async () => {
   const { clock, storage, receipts } = receiptEnv()
@@ -86,10 +87,77 @@ test('RD-R1 the receipt store: a fresh id; pages accumulate on the same id; move
   // Values-free record: ids, digests, counts, timestamps.
   const stored = storage.get(`${READ_RECEIPT_KEY_PREFIX}${first.id}`)
   assert.deepEqual(Object.keys(stored).sort(), ['actorId', 'createdAt', 'expiresAt', 'holds', 'id', 'projectNo', 'sheetId', 'tenantId', 'v'])
-  assert.deepEqual(Object.keys(stored.holds.hold_a).sort(), ['comparisonFingerprint', 'evidenceFingerprint', 'fingerprint', 'pairPageCount', 'pairPagesServed'])
+  assert.deepEqual(Object.keys(stored.holds.hold_a).sort(), ['comparisonFingerprint', 'evidenceFingerprint', 'fingerprint', 'pairPageCount', 'pairPageSize', 'pairPagesServed'])
   // No storage => 501 by name.
   const none = createReadReceiptStore({ storage: null })
   await assert.rejects(() => none.record({ scope: SCOPE, actorId: 'u_a', pages: [] }), (error) => error.status === 501 && error.code === CODES.RECEIPT_STORE_UNAVAILABLE)
+})
+
+test('RD-R1a registered receipts keep the registration private and check the original scope and actor first', async () => {
+  const { storage, receipts } = receiptEnv()
+  const scope = { ...SCOPE, registrationId: 'registration-original' }
+  const item = hold('hold_a')
+  const first = await receipts.record({ scope, actorId: 'u_a', pages: [page(item, 0, 1)] })
+  assert.doesNotMatch(JSON.stringify(first), /registrationId|registration-original/)
+  const stored = storage.get(READ_RECEIPT_KEY_PREFIX + first.id)
+  assert.equal(stored.v, 2)
+  assert.equal(stored.registrationId, scope.registrationId)
+  const verify = (target, actorId = 'u_a') => receipts.verify({ receiptId: first.id, scope: target, actorId, hold: item })
+  assert.deepEqual(await verify(scope), { ok: true, pagesServed: 1, pageCount: 1 })
+  const replacement = { ...SCOPE, registrationId: 'registration-replacement' }
+  for (const patch of [OTHER_SCOPE, { projectNo: 'other-project' }, { sheetId: 'other-sheet' }]) {
+    assert.deepEqual(await verify({ ...replacement, ...patch }), { ok: false, reason: 'receipt_scope', pagesServed: 0, pageCount: null })
+  }
+  assert.deepEqual(await verify(replacement, 'u_b'), { ok: false, reason: 'receipt_actor', pagesServed: 0, pageCount: null })
+  assert.deepEqual(await verify(replacement), { ok: false, reason: 'registration_moved', pagesServed: 0, pageCount: null })
+})
+
+test('RD-R1b a shared or replaced registration cannot inherit coverage, even with identical hold fingerprints', async () => {
+  const original = { ...SCOPE, registrationId: 'registration-original' }
+  const replacement = { ...SCOPE, registrationId: 'registration-replacement' }
+  const item = hold('hold_a')
+  for (const [from, to] of [[SCOPE, original], [original, replacement], [original, SCOPE]]) {
+    const { storage, receipts } = receiptEnv()
+    const read = (scope, index, receiptId) => receipts.record({ scope, actorId: 'u_a', receiptId, pages: [page(item, index, 2)] })
+    const verify = (scope, receiptId, actorId = 'u_a') => receipts.verify({ scope, actorId, receiptId, hold: item })
+    const first = await read(from, 0)
+    const prior = storage.get(READ_RECEIPT_KEY_PREFIX + first.id)
+    if (from === SCOPE) {
+      assert.equal(prior.v, 1)
+      assert.equal(Object.hasOwn(prior, 'registrationId'), false)
+    }
+    assert.equal((await verify({ ...to, ...OTHER_SCOPE }, first.id)).reason, 'receipt_scope')
+    assert.equal((await verify(to, first.id, 'u_b')).reason, 'receipt_actor')
+    assert.deepEqual(await verify(to, first.id), { ok: false, reason: 'registration_moved', pagesServed: 0, pageCount: null })
+    const second = await read(to, 1, first.id)
+    assert.notEqual(second.id, first.id)
+    assert.deepEqual(second.holds.hold_a, { pageCount: 2, pagesServed: [1], complete: false })
+    assert.deepEqual(await verify(from, first.id), { ok: false, reason: 'pages_missing', pagesServed: 1, pageCount: 2 })
+    assert.deepEqual(await verify(to, second.id), { ok: false, reason: 'pages_missing', pagesServed: 1, pageCount: 2 })
+    const complete = await read(to, 0, second.id)
+    assert.equal(complete.id, second.id)
+    assert.deepEqual(await verify(to, complete.id), { ok: true, pagesServed: 2, pageCount: 2 })
+    assert.deepEqual(await verify(from, complete.id), { ok: false, reason: 'registration_moved', pagesServed: 0, pageCount: null })
+  }
+})
+
+test('RD-R2a legacy multi-page coverage must be read again but a complete one-page hold remains covered', async () => {
+  const { storage, receipts } = receiptEnv()
+  const one = hold('hold_one')
+  const many = hold('hold_many')
+  const scope = { scope: SCOPE, actorId: 'u_a' }
+  const receipt = await receipts.record({ ...scope, pages: [page(one, 0, 1), page(many, 0, 2), page(many, 1, 2)] })
+  const input = { ...scope, receiptId: receipt.id }
+  const stored = storage.get(READ_RECEIPT_KEY_PREFIX + receipt.id)
+  assert.equal(stored.holds.hold_many.pairPageSize, 20)
+  assert.equal(receipt.holds.hold_many.complete, true)
+  assert.equal(receipt.holds.hold_many.pairPageSize, undefined)
+  delete stored.holds.hold_many.pairPageSize
+  assert.equal((await receipts.verify({ ...input, hold: many })).ok, false)
+  assert.equal((await receipts.verify({ ...input, hold: one })).ok, true)
+  const restarted = await receipts.record({ ...input, pages: [page(many, 1, 2)] })
+  assert.deepEqual(restarted.holds.hold_many, { pageCount: 2, pagesServed: [1], complete: false })
+  assert.equal(restarted.holds.hold_one.complete, true)
 })
 
 test('RD-R2 verify is strict on every point and ok only with every pair page served under the current fingerprints', async () => {
@@ -250,6 +318,119 @@ async function realConsult() {
 
 const is501 = (code, reason) => (error) => error.status === 501 && (code === undefined || error.code === code) && (reason === undefined || (error.details && error.details.reason === reason))
 
+test('RD-R6 ordinary holds, deferred holds and written plans recheck after audit without crediting a refused page', async () => {
+  const { hold: candidate } = await refreshKit.candidateHoldFixture()
+  const open = { ...candidate, ...SCOPE, id: 'hold_rd', status: 'open' }
+  const written = {
+    id: 'plan_rd', status: 'written', planFingerprint: 'plan-fp', writtenContentDigest: 'written-digest',
+    recordCount: 2, recordSet: ['r1', 'r2'].map(recordId => ({ recordId, fields: { material: { before: 'A', after: 'B' } } })),
+  }
+  const proposal = {
+    ...SCOPE, id: 'hold_proposal', status: 'open', kind: 'content_change', confirmable: false, fingerprint: 'proposal-fp',
+    detail: { recordId: 'p1', key: 'private-key', fields: { material: { before: 'C', after: 'D' } } },
+  }
+  const consult = await realConsult()
+  for (const [read, query, next, subject] of [
+    [decisions.listHolds, { pairLimit: 3 }, { holdId: open.id, pairCursor: 1 }, open],
+    [decisions.listHolds, { deferredOnly: 'true', pairLimit: 3 }, { holdId: open.id, pairCursor: 1 }, open],
+    [decisions.readChangePlanCurrent, { recordLimit: 1 }, { recordCursor: 1 }, written],
+  ]) {
+    const { clock, receipts, storage } = receiptEnv()
+    const order = []
+    const ctx = {
+      scope: SCOPE, actorId: 'u_rd', registrationId: 'reg_rd',
+      consult: read === decisions.readChangePlanCurrent
+        ? { ...consult, holds: [proposal], changePlans: [written] }
+        : { ...consult, holds: [open] },
+      store: { readHold: assert.fail, readContinuation: assert.fail, readChangePlan: async () => written },
+      readSheetRows: async () => [],
+      audit: {
+        listKeptOpenHoldIds: async () => [open.id],
+        append: async () => {
+          await Promise.resolve()
+          order.push('audited')
+        },
+      },
+      receipts: { record: assert.fail },
+    }
+    const revoked = new Error('access revoked')
+    let allowed = false
+    const accessArgs = []
+    const recheck = async (...args) => {
+      await Promise.resolve()
+      order.push('rechecked')
+      accessArgs.push(args)
+      if (!allowed) throw revoked
+    }
+    // An adapter exposing only record() must still be guarded before it is called.
+    await assert.rejects(() => read(ctx, query, recheck), error => error === revoked)
+    assert.deepEqual(order.splice(0), ['audited', 'rechecked'])
+    assert.equal(storage.size, 0)
+    ctx.receipts = receipts
+    const set = storage.set.bind(storage)
+    storage.set = (key, value) => {
+      order.push('stored')
+      return set(key, value)
+    }
+    allowed = true
+    const first = await read(ctx, query, recheck)
+    assert.deepEqual(order.splice(0), ['audited', 'rechecked', 'stored'])
+    assert.deepEqual(first.readReceipt.holds[subject.id], { pageCount: 2, pagesServed: [0], complete: false })
+    const before = JSON.stringify([...storage.entries()])
+    const second = { ...query, ...next, receipt: first.readReceipt.id }
+    // Membership can be lost while the durable store looks up the first page.
+    const get = storage.get.bind(storage)
+    storage.get = async key => {
+      const value = await get(key)
+      order.push('loaded')
+      allowed = false
+      return value
+    }
+    await assert.rejects(() => read(ctx, second, recheck), error => error === revoked)
+    assert.deepEqual(order.splice(0), ['audited', 'loaded', 'rechecked'])
+    assert.equal(JSON.stringify([...storage.entries()]), before)
+    storage.get = get
+    const verify = () => receipts.verify({
+      scope: ctx.scope, actorId: ctx.actorId, receiptId: first.readReceipt.id,
+      hold: first.page ? first.page.holds[0] : {
+        id: written.id, fingerprint: written.planFingerprint, comparisonFingerprint: written.writtenContentDigest,
+        evidenceFingerprint: first.current.written.currentContentDigest,
+      },
+    })
+    assert.deepEqual(await verify(), { ok: false, reason: 'pages_missing', pagesServed: 1, pageCount: 2 })
+    allowed = true
+    clock.advance(1000)
+    const complete = await read(ctx, second, recheck)
+    assert.deepEqual(order.splice(0), ['audited', 'rechecked', 'stored'])
+    assert.equal(complete.readReceipt.id, first.readReceipt.id)
+    assert.equal(complete.readReceipt.expiresAt, first.readReceipt.expiresAt)
+    assert.deepEqual(await verify(), { ok: true, pagesServed: 2, pageCount: 2 })
+    // A one-row proposal and a two-row written plan share the cursor. No private data enters the guard.
+    assert.deepEqual(accessArgs, read === decisions.readChangePlanCurrent ? [[true], [true], [false], [false]] : [[], [], [], []])
+    ctx.audit.append = async () => { throw new Error('audit refused') }
+    await assert.rejects(() => read(ctx, second, recheck), query.deferredOnly ? error => error.status === 503 : /audit refused/)
+    assert.deepEqual(order, [])
+  }
+})
+
+test('RD-R7 a receipt-free read still rechecks, and the deferred filter always requires its guard', async () => {
+  const consult = await realConsult()
+  const order = []
+  const ctx = {
+    scope: SCOPE, actorId: 'u_rd', registrationId: 'reg_rd', consult,
+    store: { readHold: assert.fail, readContinuation: assert.fail, readChangePlan: assert.fail },
+    receipts: { record: assert.fail },
+    audit: { append: async () => order.push('audited'), listKeptOpenHoldIds: async () => [] },
+  }
+  await assert.rejects(() => decisions.listHolds(ctx, { deferredOnly: 'true' }), is501(CODES.STORE_UNAVAILABLE))
+  for (const [read, query] of [
+    [decisions.listHolds, {}], [decisions.listHolds, { deferredOnly: 'true' }], [decisions.readChangePlanCurrent, {}],
+  ]) {
+    await assert.rejects(() => read(ctx, query, async () => { throw new Error('access revoked') }), /access revoked/)
+    assert.deepEqual(order.splice(0), ['audited'])
+  }
+})
+
 test('RD-CP1 the change-plan legs refuse a half-wired context by name (501) before any read: the page, the confirm and the review', async () => {
   const consult = await realConsult()
   assert.equal(consult.ok, true)
@@ -262,6 +443,16 @@ test('RD-CP1 the change-plan legs refuse a half-wired context by name (501) befo
     audit: { append: unexpected('audit append') },
   })
   const receipts = { record: unexpected('receipt record'), verify: unexpected('receipt verify') }
+  // Keeping a hold changes only its audit history. It must never fall back to a bare append.
+  const keepBase = base()
+  const keepStore = { ...keepBase.store, recordKeptHold: unexpected('kept hold') }
+  const keepAudit = { ...keepBase.audit, appendWithin: unexpected('keep audit') }
+  await assert.rejects(() => decisions.keepHold(keepBase, 'hold'), is501(CODES.STORE_UNAVAILABLE, 'decision_store'))
+  await assert.rejects(() => decisions.keepHold({ ...keepBase, store: keepStore }, 'hold'), is501('AUDIT_STORE_UNAVAILABLE', 'append_within'))
+  await assert.rejects(() => decisions.keepHold({ ...keepBase, store: keepStore, audit: keepAudit }, 'hold'), is501(CODES.STORE_UNAVAILABLE, 'keep_access'))
+  await assert.rejects(() => decisions.keepHold({
+    ...keepBase, store: keepStore, audit: keepAudit, action: { projectTarget: { status: 'active' } },
+  }, 'hold', {}, async () => true), is501(CODES.STORE_UNAVAILABLE, 'keep_registration'))
   // The page.
   await assert.rejects(() => decisions.readChangePlanCurrent(base()), is501(CODES.RECEIPT_STORE_UNAVAILABLE, 'receipts'))
   await assert.rejects(() => decisions.readChangePlanCurrent({ ...base(), receipts }), is501(CODES.STORE_UNAVAILABLE, 'decision_store'))
@@ -281,6 +472,9 @@ test('RD-CP1 the change-plan legs refuse a half-wired context by name (501) befo
   })
   await assert.rejects(() => decisions.confirmChangePlan(decisionBase(), {}), is501(CODES.STORE_UNAVAILABLE, 'decision_store'))
   await assert.rejects(() => decisions.confirmChangePlan({ ...decisionBase(), store: { ...decisionBase().store, confirmChangePlan: unexpected('plan confirm') } }, {}), is501(CODES.RECEIPT_STORE_UNAVAILABLE, 'receipts'))
+  await assert.rejects(() => decisions.confirmChangePlan({
+    ...decisionBase(), receipts, store: { ...decisionBase().store, confirmChangePlan: unexpected('plan confirm') },
+  }, {}), is501(CODES.STORE_UNAVAILABLE, 'confirmation_access'))
   // The review.
   const reviewStore = { ...base().store, readChangePlan: unexpected('plan read'), completeChangeReview: unexpected('review') }
   const withinAudit = { append: unexpected('audit append'), appendWithin: unexpected('audit appendWithin') }
@@ -289,6 +483,16 @@ test('RD-CP1 the change-plan legs refuse a half-wired context by name (501) befo
   await assert.rejects(() => decisions.completeChangeReview({ ...base(), store: reviewStore, audit: withinAudit }, {}), is501(CODES.RECEIPT_STORE_UNAVAILABLE, 'receipts'))
   await assert.rejects(() => decisions.completeChangeReview({ ...base(), store: reviewStore, audit: withinAudit, receipts }, {}), is501(undefined, 'assert_no_live_writer'))
   await assert.rejects(() => decisions.completeChangeReview({ ...base(), store: reviewStore, audit: withinAudit, receipts, projectWriteLock: { assertNoLiveWriter: unexpected('live writer') } }, {}), is501(CODES.STORE_UNAVAILABLE, 'sheet_reader'))
+  for (const partial of [{ registrationId: 'registered' }, { lockDecisionRegistrationWithin: unexpected('lock') }]) {
+    const registered = { ...decisionBase(), receipts, action: { projectTarget: { status: 'active' } }, ...partial }
+    await assert.rejects(() => decisions.confirmChangePlan({
+      ...registered, store: { ...registered.store, confirmChangePlan: unexpected('plan confirm') },
+    }, {}, async () => true), is501(CODES.STORE_UNAVAILABLE, 'confirmation_registration'))
+    await assert.rejects(() => decisions.completeChangeReview({
+      ...registered, store: reviewStore, projectWriteLock: { assertNoLiveWriter: unexpected('live writer') },
+      readSheetRows: unexpected('sheet'),
+    }, {}, async () => true), is501(CODES.STORE_UNAVAILABLE, 'review_registration'))
+  }
 })
 
 test('RD-CP2 the change-plan body normalizers refuse field by field (400, the field named), trim ids and echoes, carry the combined candidates and the review\'s optional notes', () => {
@@ -336,6 +540,103 @@ test('RD-CP2 the change-plan body normalizers refuse field by field (400, the fi
     const body = label === 'not an object' ? mutate() : (() => { const b = JSON.parse(JSON.stringify(goodReview)); mutate(b); return b })()
     assert.throws(() => normalizeReviewBody(body), (error) => error.status === 400 && error.code === CODES.REQUEST_INVALID && error.details.field === field, label)
   }
+})
+
+test('RD-RELATIONSHIP an incomplete permission or registration guard refuses before any private read', async () => {
+  const ctx = {
+    scope: SCOPE, actorId: 'puller', consult: { ok: true }, receipts: { verify: assert.fail },
+    projectWriteLock: { bumpGenerationWithin: assert.fail }, audit: { append: assert.fail, appendWithin: assert.fail },
+    store: {
+      readContinuation: assert.fail, readHold: assert.fail,
+      confirmContinuation: assert.fail, reconfirmContinuation: assert.fail, endContinuation: assert.fail,
+    },
+  }
+  for (const [name, run] of [
+    ['continuation_confirm', (input, access) => decisions.confirm(input, {}, access)],
+    ['continuation_end', (input, access) => decisions.end(input, 'rel', {}, access)],
+  ]) {
+    await assert.rejects(() => run(ctx), is501(CODES.STORE_UNAVAILABLE, name + '_access'))
+    for (const partial of [{ registrationId: 'registered' }, { lockDecisionRegistrationWithin: assert.fail }]) {
+      await assert.rejects(() => run({ ...ctx, action: { projectTarget: { status: 'active' } }, ...partial }, assert.fail),
+        is501(CODES.STORE_UNAVAILABLE, name + '_registration'))
+    }
+  }
+})
+
+test('RD-RELATIONSHIP end needs the verified transaction on a registered sheet and two access checks even on a shared sheet', async () => {
+  const consult = await realConsult()
+  const body = { revision: 2, outcome: 'escalate_special_repair' }
+  for (const scenario of ['shared', 'registered', 'skipped', 'other_handle', 'first_denial', 'last_denial']) {
+    const events = []
+    const trx = {}
+    const registered = ['registered', 'skipped', 'other_handle'].includes(scenario)
+    const ctx = {
+      scope: SCOPE, actorId: 'puller', consult, projectWriteLock: { bumpGenerationWithin: assert.fail },
+      ...(registered ? {
+        action: { projectTarget: { status: 'active' } }, registrationId: 'reg_syn',
+        lockDecisionRegistrationWithin(handle) { assert.equal(handle, trx); events.push('lock') },
+      } : {}),
+      audit: {
+        append: assert.fail,
+        appendWithin(handle, row) {
+          assert.equal(handle, trx)
+          assert.equal(row.subjectId, 'rel')
+          events.push('audit')
+        },
+      },
+      store: {
+        readHold: assert.fail, confirmContinuation: assert.fail, reconfirmContinuation: assert.fail,
+        readContinuation: async () => ({ continuation: { id: 'rel' } }),
+        async endContinuation(input, hooks) {
+          assert.equal(input.revision, body.revision)
+          events.push('store')
+          if (!registered) assert.equal(hooks.lockRegistrationWithin, undefined)
+          else if (scenario !== 'skipped') await hooks.lockRegistrationWithin(trx)
+          const event = { operation: 'continuation_ended', continuationId: 'rel', revision: 2, endedOutcome: input.outcome }
+          await hooks.auditWithin(scenario === 'other_handle' ? {} : trx, event)
+          return event
+        },
+      },
+    }
+    const run = () => decisions.end(ctx, 'rel', body, async () => {
+      events.push('access')
+      return scenario !== 'first_denial' && !(scenario === 'last_denial' && events.includes('audit'))
+    })
+    if (scenario === 'skipped' || scenario === 'other_handle') {
+      await assert.rejects(run, is501(CODES.STORE_UNAVAILABLE, 'registration_lock'))
+      assert.equal(events.includes('audit'), false)
+    } else if (scenario.endsWith('_denial')) {
+      await assert.rejects(run, error => error.status === 403 && error.code === 'OPERATOR_SCOPE_TENANT_MEMBERSHIP_DENIED')
+      assert.deepEqual(events, scenario === 'first_denial' ? ['access'] : ['access', 'store', 'audit', 'access'])
+    } else {
+      assert.equal((await run()).status, 'ended')
+      assert.deepEqual(events, ['access', 'store', ...(registered ? ['lock'] : []), 'audit', 'access'])
+    }
+  }
+})
+
+test('RD-KEEP a shared deployment revalidates access without a registry and projects only its own receipt', async () => {
+  const events = []
+  const trx = {}
+  const row = { ...hold('hold_syn'), status: 'open', kind: 'content_change' }
+  const result = await decisions.keepHold({
+    scope: SCOPE, actorId: 'puller', action: {}, consult: { ok: true },
+    audit: { append: assert.fail, appendWithin: (handle, event) => {
+      assert.equal(handle, trx)
+      assert.equal(event.subjectId, row.id)
+      events.push('audit')
+    } },
+    store: {
+      readContinuation: assert.fail, readHold: async () => row,
+      async recordKeptHold(input, hooks) {
+        assert.equal(input.holdFingerprint, row.fingerprint)
+        await hooks.auditWithin(trx, { operation: 'continuation_hold_kept', holdId: row.id, kind: row.kind })
+        return { holdId: row.id, kept: true, privateField: 'never project storage details' }
+      },
+    },
+  }, row.id, {}, async () => { events.push('access'); return true })
+  assert.deepEqual(events, ['access', 'audit', 'access'])
+  assert.deepEqual(result, { kept: true, holdId: row.id })
 })
 
 require('./support/fail-closed-suite-runner.cjs').runFailClosedSuite('stock-preparation-refresh-decisions.test.cjs', tests)

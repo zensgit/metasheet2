@@ -212,6 +212,17 @@ describe('Lock-8 L8-B OD-L8-8 — derived duration is display-only, renders and 
     expect(second).not.toBe(first) // the positive control: changing ONE endpoint changes the rendered text.
   })
 
+  it.each(['date_half_day', 'date_minute'] as const)('measures %s wall times independently of daylight saving transitions', dateType => {
+    const duration = (a: string, b: string) => computeDateRangeDurationText(dateType, a, b, false)
+    const earlier = '2026-03-08T02:30:00'
+    const later = '2026-03-08T03:15:00'
+    expect(duration(earlier, later)).toBe('45 min')
+    expect(duration(later, earlier)).toBeNull()
+    expect(duration('2026-03-08T02:30', later + '.00')).toBe('45 min')
+    expect(duration(earlier + '-05:00', later + '-04:00')).toBeNull()
+    expect(duration(later + '-04:00', earlier + '-05:00')).toBe('15 min')
+  })
+
   it('renders null (no duration) for an out-of-order or incomplete pair — not negative/nonsensical text', () => {
     expect(computeDateRangeDurationText('date', '2026-08-05', '2026-08-01', true)).toBeNull()
     expect(computeDateRangeDurationText('date', '2026-08-01', '', true)).toBeNull()
