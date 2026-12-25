@@ -1963,6 +1963,8 @@ function openRuleEditor(rule?: AutomationRule) {
 
 function closeRuleEditor() {
   showRuleEditor.value = false
+  // The refusal was about the draft that is now gone; the list behind it has nothing wrong.
+  if (ruleEditorSaveError.value !== null) error.value = null
   ruleEditorSeed.value = null
 }
 
@@ -2549,6 +2551,8 @@ function describeTrigger(rule: AutomationRule): string {
     case 'approval.completed':
     case 'approval.task_created':
     case 'integration.run_finished':
+    case 'schedule.cron':
+    case 'schedule.interval':
       return automationTriggerTypeLabel(rule.triggerType, isZh.value)
     default:
       return String(rule.triggerType)
@@ -2587,6 +2591,9 @@ function describeActionType(actionType: AutomationActionType, actionConfig: Reco
     case 'send_dingtalk_group_message':
     case 'send_dingtalk_person_message':
       return `${automationCardActionSummary(actionType, '', isZh.value)}${describeDingTalkActionLinks(actionConfig)}`
+    case 'call_connection':
+    case 'transform_records':
+      return automationActionTypeLabel(actionType, isZh.value)
     default:
       return String(actionType)
   }

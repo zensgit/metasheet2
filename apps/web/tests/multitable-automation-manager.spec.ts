@@ -354,6 +354,19 @@ describe('MetaAutomationManager', () => {
     })
   })
 
+  it('a scheduled rule with connection steps is described in words', async () => {
+    useLocale().setLocale('zh-CN')
+    const { client } = mockClient([fakeRule({
+      triggerType: 'schedule.cron', actionType: 'call_connection',
+      actions: [{ type: 'call_connection', config: {} }, { type: 'transform_records', config: {} }],
+    })])
+    const { container } = mount({ visible: true, sheetId: 'sheet_1', fields, views, client })
+    await flushPromises()
+    const text = container.querySelector('.meta-automation__card-desc')?.textContent ?? ''
+    expect(text).toContain('读取外部连接')
+    expect(text).not.toMatch(/schedule|call_connection|transform_records/)
+  })
+
   it('renders rule list when visible', async () => {
     const { client } = mockClient([fakeRule()])
     const { container } = mount({ visible: true, sheetId: 'sheet_1', fields, views, client })
@@ -1093,6 +1106,21 @@ describe('MetaAutomationManager', () => {
       expect(container.querySelector('.meta-automation__error[role="alert"]')?.textContent?.trim()).toBe(SERVER_SENTENCE)
       // The panel asked the server what it stored instead of trusting its own copy.
       expect(listCallsAfterPatch(fetchFn)).toBe(1)
+    })
+
+    it.each([
+      ['zh-CN', '本部署没有开启定时读取。这条规则只能存为停用，并用预览来读取。'],
+      ['en', 'Scheduled reads are turned off on this deployment. This rule can only be saved switched off and previewed.'],
+    ] as const)('a rule with connection steps is refused in the reader\'s own language (%s), without the setting\'s name', async (locale, sentence) => {
+      useLocale().setLocale(locale)
+      const { client } = mockClient([deletedTriggerRule({ triggerType: 'record.created' })], {
+        patchError: { status: 403, code: 'CALL_CONNECTION_SCHEDULE_DISABLED', message: "scheduled reads are disabled (X_ENABLED is not 'true')" },
+      })
+      const { container } = mount({ visible: true, sheetId: 'sheet_1', fields, views, client })
+      await flushPromises()
+      toggleInput(container).click()
+      await flushPromises()
+      expect(container.querySelector('.meta-automation__error[role="alert"]')?.textContent?.trim()).toBe(sentence)
     })
 
     it('a switch-on that failed in transit but was stored: the panel shows what the SERVER has (on), not what it assumed', async () => {

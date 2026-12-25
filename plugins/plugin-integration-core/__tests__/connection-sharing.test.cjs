@@ -225,6 +225,34 @@ const tests = [
     assert.deepEqual(m.db.calls, [])
   }],
 
+  ['The automation view says whose connection a rule would read through, and nothing else', async () => {
+    const m = mount()
+    m.db.rowsOf(SYSTEMS).push(
+      { ...m.system, id: 'mine', config: { dataSourceOwnerId: reader.id } },
+      { ...m.system, id: 'http', kind: 'http', config: { connectionOwnerId: reader.id } },
+    )
+    const list = async (user) => {
+      const res = await m.route('GET', '/api/integration/external-systems', user, { query: { workspaceId, view: 'automation' } })
+      return res.body.data
+    }
+    const http = { id: 'http', access: 'unsupported' }
+    assert.deepEqual(await list(reader), [{ id: 'sys', access: 'none' }, { id: 'mine', access: 'own' }, http])
+    await m.open()
+    assert.deepEqual(await list(reader), [{ id: 'sys', access: 'shared' }, { id: 'mine', access: 'own' }, http])
+    // An owner who may automate would find the share too: own comes first.
+    for (const user of [owner, { ...owner, permissions: ['integration:read', 'workflow:execute'] }]) assert.equal((await list(user))[0].access, 'own')
+    const noAutomation = { ...reader, permissions: ['integration:read'] }
+    assert.deepEqual(await list(noAutomation), [{ id: 'sys', access: 'none' }, { id: 'mine', access: 'own' }, http])
+    // A session without a tenant claim keeps its own connections and sees no share.
+    const claimless = await m.route('GET', '/api/integration/external-systems', reader, { authenticatedTenantId: undefined, query: { workspaceId, view: 'automation' } })
+    assert.deepEqual(claimless.body.data, [{ id: 'sys', access: 'none' }, { id: 'mine', access: 'own' }, http])
+    m.system.status = 'inactive'
+    assert.equal((await list(reader))[0].access, 'inactive')
+    m.system.status = 'active'
+    delete m.env.INTEGRATION_CONNECTION_SHARING_ENABLED
+    assert.equal((await list(reader))[0].access, 'none')
+  }],
+
   ['An owner who can only read may still revoke, but not open', async () => {
     const m = mount()
     await m.open()
