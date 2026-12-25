@@ -42,6 +42,12 @@ function addressLogin(text: string): string {
   return start < 3 ? '' : text.slice(start, Math.max(start, text.lastIndexOf('@')))
 }
 
+/** The password in an address, or the token in its place. A rule below hides the user, whom a message may name elsewhere. */
+function addressSecrets(text: string): string[] {
+  const login = addressLogin(text)
+  return login ? [login.slice(login.indexOf(':') + 1)] : []
+}
+
 /** Every text inside a value, at any depth. A JSON text is one itself, and so is what it holds. */
 function textsIn(value: unknown): string[] {
   if (typeof value === 'object' && value !== null) return Object.values(value).flatMap(textsIn)
@@ -52,8 +58,9 @@ function headerSecrets(value: unknown): string[] {
   const texts = typeof value === 'string' ? [value] : []
   const headers = typeof value === 'string' ? parsedSettings(value) : isSettings(value) ? value : {}
   for (const [header, text] of Object.entries(headers)) {
-    if (typeof text !== 'string' || PLAIN_HEADERS.has(header.toLowerCase())) continue
-    texts.push(text, text.replace(/^\s*(?:bearer|basic)\s+/i, ''))
+    if (typeof text !== 'string') continue
+    if (PLAIN_HEADERS.has(header.toLowerCase())) texts.push(...addressSecrets(text))
+    else texts.push(text, text.replace(/^\s*(?:bearer|basic)\s+/i, ''))
   }
   return texts.filter((text) => text.length >= SHORTEST_HEADER_SECRET)
 }
@@ -68,9 +75,7 @@ function secretsIn(settings: Settings | undefined): string[] {
     if (typeof value !== 'string') return []
     // The whole text too: a message that repeats it has the credential in its escaped form.
     const inside = secretsIn(parsedSettings(value))
-    if (inside.length > 0) return [value, ...inside]
-    const login = addressLogin(value)
-    return login ? [login, login.slice(login.indexOf(':') + 1)] : []
+    return inside.length > 0 ? [value, ...inside] : addressSecrets(value)
   })
 }
 
