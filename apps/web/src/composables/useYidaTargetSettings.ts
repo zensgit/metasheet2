@@ -2,6 +2,7 @@ import { computed, ref, shallowRef } from 'vue'
 import { createYidaInitializationClient, type YidaInitializationState } from '../services/integration/yidaInitialization'
 import { createYidaOwnerClient, YidaOwnerClientError, type YidaOwnerClient, type YidaOwnerTarget } from '../services/integration/yidaOwner'
 import type { YidaTargetSetting } from '../services/integration/yidaTargetSettings'
+import type { MetaField } from '../multitable/types'
 
 /** Why this page may or may not configure the sheet's YiDa targets. Display only: the server re-checks every request. */
 export type YidaSettingsAccess = 'idle' | 'checking' | 'setup-required' | 'multi-target-off' | 'ready'
@@ -9,6 +10,8 @@ export type YidaSettingsAccess = 'idle' | 'checking' | 'setup-required' | 'multi
 
 export interface YidaTargetSettingsOptions {
   sheetId: () => string
+  /** All columns of the sheet. Which of them this account may use comes with the list, see `columns`. */
+  fields: () => readonly MetaField[]
   /** False once the host has closed: a late list reply is then ignored. */
   active: () => boolean
   /** Other work of the host (a running delivery) that must finish before the list may change. */
@@ -36,6 +39,9 @@ export function useYidaTargetSettings(options: YidaTargetSettingsOptions) {
   const state = shallowRef<YidaInitializationState>(), client = shallowRef<YidaOwnerClient>()
   const targets = shallowRef<readonly YidaOwnerTarget[]>([]), settings = shallowRef<readonly YidaTargetSetting[]>([])
   const editing = shallowRef<{ target?: YidaOwnerTarget; setting?: YidaTargetSetting } | null>(null)
+  const columnIds = shallowRef<ReadonlySet<string>>(new Set())
+  /** A view may hide a column that a form needs, so what the current view shows does not decide. */
+  const columns = computed(() => options.fields().filter(field => columnIds.value.has(field.id)))
   const loaded = ref(false), busy = ref(false), error = ref(''), notice = ref('')
   const blocked = computed(() => busy.value || !!options.blocked?.())
   // Reading the list clears `loaded` first, so busy with a loaded list is always a write in flight.
@@ -52,7 +58,7 @@ export function useYidaTargetSettings(options: YidaTargetSettingsOptions) {
     lifetime.abort()
     initialization?.dispose(); client.value?.dispose()
     state.value = undefined; client.value = undefined
-    editing.value = null; targets.value = []; settings.value = []
+    editing.value = null; targets.value = []; settings.value = []; columnIds.value = new Set()
     loaded.value = false; busy.value = false; error.value = ''; notice.value = ''
   }
   // The clients end the session on a refusal BEFORE the caller's catch runs, and the server uses one code for the owner
@@ -92,11 +98,11 @@ export function useYidaTargetSettings(options: YidaTargetSettingsOptions) {
       const list = await client.value.targets(signal)
       if (signal.aborted || !options.active()) return
       ownerProven = true
-      const configured = await client.value.listSettings(options.sheetId(), signal)
+      const { settings: configured, columnIds: readable } = await client.value.listSettings(options.sheetId(), signal)
       if (signal.aborted || !options.active()) return
       if (configured.some(s => !list.some(t => t.targetRef === s.targetRef && t.appType === s.config.target.appType
         && t.formUuid === s.config.target.formUuid))) throw new Error()
-      targets.value = list; settings.value = configured
+      targets.value = list; settings.value = configured; columnIds.value = readable
       options.onListLoaded?.(configured)
       loaded.value = true
       access.value = 'ready'
@@ -104,7 +110,7 @@ export function useYidaTargetSettings(options: YidaTargetSettingsOptions) {
       if (signal.aborted) return
       const code = reason instanceof YidaOwnerClientError ? reason.code : ''
       access.value = code === 'NOT_FOUND' ? 'multi-target-off' : code.endsWith('_DENIED') ? refused() : 'unavailable'
-      targets.value = []; settings.value = []
+      targets.value = []; settings.value = []; columnIds.value = new Set()
       options.onListLost?.()
       error.value = '无法读取本表的宜搭目标，请检查备料表的读取与导出权限、目标登记和多目标开关。'
     } finally { busy.value = false }
@@ -133,7 +139,7 @@ export function useYidaTargetSettings(options: YidaTargetSettingsOptions) {
     } finally { busy.value = false }
   }
   return {
-    access, state, client, sessionClient, signal, targets, settings, entries, enabledEntries, loaded, busy, blocked, saving,
+    access, state, client, sessionClient, signal, targets, settings, columns, entries, enabledEntries, loaded, busy, blocked, saving,
     error, notice, canEdit, missingEditSwitches, editing, start, load, edit, saved, toggle, dispose: () => end('idle'),
   }
 }

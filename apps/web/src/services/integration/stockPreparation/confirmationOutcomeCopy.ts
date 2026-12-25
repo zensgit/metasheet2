@@ -29,8 +29,8 @@ export const STOCK_PREP_KEPT_ROWS_COPY = Object.freeze({
   ),
   /** Sync report, step 3: the plan still holds rows. */
   held: text(
-    '先到「确认队列」逐条定下来。全部选「几条都留着」的,再同步一次,看过要写几行并确认后就会写入;有一条选了另外两种,要等源系统的数据改了再同步。都定完了还是停在这里,请联系管理员。如果上面那步「拿不准的交给人」没有跑成,这些行还没进队列,得先让它跑起来。',
-    'Decide them one by one in the confirmation queue. If every row is kept, sync again and confirm how many rows there are to write them. If any row is handled another way, sync again only after the source data changes. If it still stops here once everything is decided, contact an administrator. If the step above (the one that queues them) did not run, they are not in the queue yet — that step has to run first.',
+    '先到「数据冲突确认」逐条定下来。全部选「几条都留着」的,再同步一次,看过要写几行并确认后就会写入;有一条选了另外两种,要等源系统的数据改了再同步。都定完了还是停在这里,请联系管理员。如果上面那步「拿不准的交给人」没有跑成,这些行还没列到那一页,得先让它跑起来。',
+    'Decide them one by one in Data Conflicts. If every row is kept, sync again and confirm how many rows there are to write them. If any row is handled another way, sync again only after the source data changes. If it still stops here once everything is decided, contact an administrator. If the step above (the one that hands them to a person) did not run, they are not on that page yet — that step has to run first.',
   ),
   /** Sync report, step 3: the write was refused or failed. */
   writeFailed: text(

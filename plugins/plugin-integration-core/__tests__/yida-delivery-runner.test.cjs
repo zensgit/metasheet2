@@ -420,6 +420,36 @@ test('ignored-abort business fetch keeps BUSY until settlement; the late 2xx is 
   assert.equal(h.businessFetches.length, 1)
 })
 
+test('a sign-in that uses up the time of the run is a failed sign-in: no claim, no request, also after a late token', async (t) => {
+  const h = await harness(t, { timeoutMs: 20 })
+  const late = deferred(), answer = h.tokenFetch
+  h.tokenFetch = async (...args) => { await late.promise; return answer(...args) }
+  let error
+  await assert.rejects(h.runner.run(request()), (value) => { error = value; return true })
+  assert.equal(error.code, 'YIDA_RUN_TOKEN_FAILED')
+  assert.equal(h.runner.isPreclaimTokenFailure(error), true)
+  late.resolve(); await h.client.disposeAndDrain()
+  assert.equal(h.db.rows()[0].status, 'prepared')
+  assert.deepEqual(h.db.rows(AUDIT).map((row) => row.event), ['prepare'])
+  assert.equal(h.tokenFetches.length, 1); assert.equal(h.businessFetches.length, 0)
+})
+
+test('a time limit before the sign-in started, a switch-off or an ended approval is not a failed sign-in', async (t) => {
+  for (const [name, code] of [['slow', 'YIDA_RUN_TIMEOUT'], ['off', 'YIDA_RUN_DISABLED'], ['ended', 'YIDA_RUN_SNAPSHOT_EXPIRED']]) {
+    const h = await harness(t, { timeoutMs: 20 })
+    if (name === 'slow') h.resolver = (_input, { signal }) => new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(new Error('synthetic')), { once: true }))
+    else h.tokenFetch = (_url, { signal }) => new Promise((_resolve, reject) => signal.addEventListener('abort', () => {
+      if (name === 'off') h.enablement = 'false'; else h.now = h.snapshot.expiresAt
+      reject(new Error('synthetic'))
+    }, { once: true }))
+    let error
+    await assert.rejects(h.runner.run(request()), (value) => { error = value; return true })
+    assert.equal(error.code, code, name)
+    assert.equal(h.runner.isPreclaimTokenFailure(error), false, name)
+    assert.equal(h.businessFetches.length, 0)
+  }
+})
+
 test('business timeout retains the slot for an ignored fetch and keeps BUSY; the late 2xx is acknowledged (gate 6)', async (t) => {
   const h = await harness(t, { timeoutMs: 20 })
   const reached = deferred(); const release = deferred(); let signal
