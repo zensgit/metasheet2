@@ -421,8 +421,11 @@ class Builder {
     // Every (value, kind) the paths find, one per row and value.
     const found = check.paths.map(([path, kind]) =>
       `SELECT j #>> '{}' AS v, ${literal(kind)} AS kind FROM jsonb_path_query(${column}, ${literal(`lax ${path}`)}) AS j WHERE jsonb_typeof(j) = 'string'`)
+    // A value two paths find is counted once, under the more telling kind: a typed path over `any`, a live capability
+    // over a signature, anything over `anyHistory`.
     const values = `public.${ident(check.table)} ${alias}
-      CROSS JOIN LATERAL (SELECT DISTINCT v, kind FROM (${found.join(' UNION ALL ')}) u WHERE v <> '') x`
+      CROSS JOIN LATERAL (SELECT DISTINCT ON (v) v, kind FROM (${found.join(' UNION ALL ')}) u WHERE v <> ''
+        ORDER BY v, CASE kind WHEN 'anyHistory' THEN 3 WHEN 'any' THEN 2 WHEN 'actor' THEN 1 ELSE 0 END) x`
     const parts: string[] = []
     const kinds = [...new Set(check.paths.map(([, kind]) => kind))]
     for (const kind of kinds) {

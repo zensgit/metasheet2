@@ -554,6 +554,15 @@ suite('MO-H0 hard-rule scan', () => {
       expect(good, `${id}: the same plant where nothing is wrong`).toEqual({ violations: 0, dangling: 0, unresolved: 0, listed: 0 })
     })
 
+    it('counts a value that two paths of one row find only once', async () => {
+      // `meta_views.config` reads `foreignSheetId` both as a sheet and, through `$.*`, as a value of unknown kind.
+      const check = HARD_RULE_SPEC.checks.find(one => one.id === 'json:meta_views.config')!
+      const found = await planted(check, async () => {
+        await seeder.row('meta_views', A, { config: JSON.stringify({ foreignSheetId: await object('meta_sheets', B) }) })
+      })
+      expect(found.violations).toBe(1)
+    })
+
     const jsonCases = HARD_RULE_SPEC.checks
       .filter((c): c is Extract<ScanCheck, { kind: 'json' }> => c.kind === 'json')
       .flatMap(check => check.paths.map(([jsonPath, kind]) => [check.id, jsonPath, kind, check] as const))
