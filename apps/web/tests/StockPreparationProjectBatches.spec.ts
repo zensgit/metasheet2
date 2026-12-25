@@ -1716,7 +1716,7 @@ describe('registered project batch picker', () => {
     const cells = [...root.querySelectorAll('[data-testid="stock-prep-batch-changes"] tbody tr')]
       .map(tr => [...tr.querySelectorAll('td')].slice(3).map(td => td.textContent?.trim()))
     expect(cells).toEqual([['未记录 → 6x30', ''], ['6x30 → 未记录', ''], ['M8x30 → —', '材料：8.8'], ['— → M10x40', '材料：10.9']])
-    expect(el('batch-changes-review')?.textContent).toContain('不足以判断是不是同一种零件')
+    expect(el('batch-changes-review')?.textContent).toMatch(/SYN-HALF · 图号相同，归档的内容不足以判断是不是同一种零件/)
   })
 
   it('shows a level that changed where the move is unclear', async () => {
@@ -1730,62 +1730,57 @@ describe('registered project batch picker', () => {
     expect(row).not.toContain('位置')
   })
 
-  it('shows totals and differences without the rounding of the multiplication, and every digit that is real', async () => {
-    const row = { componentName: null, designUnit: '米', beforeUnit: '米', afterUnit: '米', beforeSpecification: null, afterSpecification: null, fields: [] }
-    await showChanges({ counts: { positionChanged: 1, increased: 4, unitChanged: 1 }, notCompared: {}, reviewItems: [], rows: [
-      { ...row, snapshotLineId: 'a', componentCode: 'A', beforeQuantity: 3 * 0.1, afterQuantity: 0.3, changes: ['positionChanged'],
-        fields: [{ field: 'perLevelQuantity', before: 0.1, after: 3 * 0.1 }] },
-      { ...row, snapshotLineId: 'b', componentCode: 'B', beforeQuantity: 3 * 0.1, afterQuantity: 0.7, changes: ['increased'] },
-      { ...row, snapshotLineId: 'c', componentCode: 'C', beforeQuantity: 1000000, afterQuantity: 1000000.1, changes: ['increased'] },
-      { ...row, snapshotLineId: 'd', componentCode: 'D', beforeQuantity: 1000000000, afterQuantity: 1000000000.001, changes: ['increased'] },
-      { ...row, snapshotLineId: 'e', componentCode: 'E', beforeQuantity: 0, afterQuantity: 12345.678901, changes: ['increased'] },
-      { ...row, snapshotLineId: 'f', componentCode: 'F', beforeQuantity: 3 * 0.1, afterQuantity: 7 * 0.1, afterUnit: '件', changes: ['unitChanged'] },
-    ] })
-    const cells = [...root.querySelectorAll('[data-testid="stock-prep-batch-changes"] tbody tr')]
-      .map(tr => tr.querySelectorAll('td')[2]?.textContent?.replace(/\s+/g, ' ').trim())
-    expect(cells).toEqual(['0.3 米', '0.3 → 0.7 米 +0.4', '1000000 → 1000000.1 米 +0.1', '1000000000 → 1000000000.001 米 +0.001',
-      '0 → 12345.678901 米 +12,345.678901', '0.3 米 → 0.7 件'])
-    expect(root.querySelector('[data-testid="stock-prep-batch-changes"] tbody tr')?.textContent).toContain('单层用量：0.1 → 0.3')
-  })
+  // The quantity cell of each row.
+  const amountsOf = () => [...root.querySelectorAll('[data-testid="stock-prep-batch-changes"] tbody tr')]
+    .map(tr => tr.querySelectorAll('td')[2]?.textContent?.replace(/\s+/g, ' ').trim())
+  const plainRow = { componentCode: 'SYN', componentName: null, designUnit: '件', beforeUnit: '件', afterUnit: '件', beforeSpecification: null, afterSpecification: null, fields: [] }
 
   it.each([
+    ['a decimal next to a whole number', 100000000000001, 100000000000001.25, '100000000000001 → 100000000000001.25 件 +0.25'],
     ['whole numbers', 100000000000004, 100000000000015, '100000000000004 → 100000000000015 件 +11'],
     ['whole numbers next to a round one', 99999999999999, 100000000000001, '99999999999999 → 100000000000001 件 +2'],
     ['a recorded amount', 1, 1.00000000000001, '1 → 1.00000000000001 件 +0.00000000000001'],
     ['a recorded amount that grows', 1.00000000000001, 2, '1.00000000000001 → 2 件 +0.99999999999999'],
     ['amounts that differ only in the last digits', 0.1234567890123456, 0.1234567890123457, '0.1234567890123456 → 0.1234567890123457 件 +0.0000000000000001'],
     ['a large and a small amount', 10000000, 0.0000012345, '10000000 → 0.0000012345 件 -9,999,999.9999987655'],
-    ['a deep product', 44.10203999999998, 88.20408, '44.10204 → 88.20408 件 +44.10204'],
-  ])('never shows a confirmed change as one amount, and its difference fits both amounts (%s)', async (_name, less, more, expected) => {
-    const row = { componentCode: 'SYN', componentName: null, designUnit: '件', beforeUnit: '件', afterUnit: '件', beforeSpecification: null, afterSpecification: null, fields: [] }
+    ['decimals whose binary difference is not exact', 0.3, 0.7, '0.3 → 0.7 件 +0.4'],
+    ['a difference with zeros at the end', 0.125, 1.625, '0.125 → 1.625 件 +1.5'],
+    ['a whole difference of decimals', 0.5, 1000.5, '0.5 → 1000.5 件 +1,000'],
+    ['an amount that is written with an exponent', 0, 1.5e-7, '0 → 1.5e-7 件 +0.00000015'],
+    ['an amount that is larger than any with all digits', 1e21, 3e21, '1e+21 → 3e+21 件 +2,000,000,000,000,000,000,000'],
+  ])('shows both amounts of a change as they were sent, and their exact difference (%s)', async (_name, less, more, expected) => {
     const kinds = more > less ? ['increased', 'decreased'] : ['decreased', 'increased']
     await showChanges({ counts: { increased: 1, decreased: 1 }, notCompared: {}, reviewItems: [], rows: [
-      { ...row, snapshotLineId: 'a', beforeQuantity: less, afterQuantity: more, changes: [kinds[0]] },
-      { ...row, snapshotLineId: 'b', beforeQuantity: more, afterQuantity: less, changes: [kinds[1]] },
+      { ...plainRow, snapshotLineId: 'a', beforeQuantity: less, afterQuantity: more, changes: [kinds[0]] },
+      { ...plainRow, snapshotLineId: 'b', beforeQuantity: more, afterQuantity: less, changes: [kinds[1]] },
     ] })
-    const cells = [...root.querySelectorAll('[data-testid="stock-prep-batch-changes"] tbody tr')]
-      .map(tr => tr.querySelectorAll('td')[2]?.textContent?.replace(/\s+/g, ' ').trim())
     const [, from, to, sign, difference] = /^(\S+) → (\S+) 件 ([+-])(\S+)$/.exec(expected) ?? []
-    expect(cells).toEqual([expected, `${to} → ${from} 件 ${sign === '+' ? '-' : '+'}${difference}`])
+    expect(amountsOf()).toEqual([expected, `${to} → ${from} 件 ${sign === '+' ? '-' : '+'}${difference}`])
   })
 
-  it('shows one amount where only an older server calls rounding a change', async () => {
-    await showChanges({ counts: { added: 0, removed: 0, increased: 1, decreased: 0, specChanged: 0 }, reviewCount: 0, rows: [{ snapshotLineId: 'a', componentCode: 'SYN', componentName: null,
-      designUnit: '件', beforeQuantity: 0.3, afterQuantity: 0.30000000000000004, beforeSpecification: null, afterSpecification: null, changes: ['increased'] }] })
-    const cell = root.querySelectorAll('[data-testid="stock-prep-batch-changes"] tbody td')[2]
-    expect(cell?.textContent?.replace(/\s+/g, ' ').trim()).toBe('0.3 件')
-  })
-
-  it('shows both amounts of a per-level change and of a difference without a unit, however close they are', async () => {
-    const row = { componentCode: 'SYN', componentName: null, designUnit: null, beforeUnit: null, afterUnit: null, beforeSpecification: null, afterSpecification: null }
-    await showChanges({ counts: { perLevelChanged: 1, versionChanged: 1 }, reviewCount: 1, notCompared: {},
-      reviewItems: [{ componentCode: 'SYN', componentName: null, reason: 'unit_missing', beforeLines: 1, afterLines: 1 }], rows: [
-        { ...row, snapshotLineId: 'a', beforeQuantity: 3, afterQuantity: 3, changes: ['perLevelChanged'], fields: [{ field: 'perLevelQuantity', before: 0.3, after: 0.30000000000000004 }] },
-        { ...row, snapshotLineId: 'b', beforeQuantity: 100000000000000, afterQuantity: 100000000000001, changes: ['versionChanged'], fields: [{ field: 'sourceVersion', before: 'A', after: 'B' }] },
+  it('shows both amounts wherever they differ, and a difference only for an increase or decrease', async () => {
+    const [close, near] = [{ beforeQuantity: 1, afterQuantity: 1.00000000000001 }, { beforeQuantity: 100000000000000, afterQuantity: 100000000000001 }]
+    await showChanges({ counts: { versionChanged: 2, unitChanged: 1, perLevelChanged: 1 }, reviewCount: 1, notCompared: {},
+      reviewItems: [{ componentCode: 'SYN', componentName: null, reason: 'unit_missing', beforeLines: 2, afterLines: 2 }], rows: [
+        { ...plainRow, ...close, snapshotLineId: 'a', designUnit: null, beforeUnit: null, afterUnit: null, changes: ['versionChanged'] },
+        { ...plainRow, ...near, snapshotLineId: 'b', designUnit: null, beforeUnit: null, afterUnit: null, changes: ['versionChanged'] },
+        { ...plainRow, ...close, snapshotLineId: 'c', afterUnit: '米', changes: ['unitChanged'] },
+        { ...plainRow, snapshotLineId: 'd', beforeQuantity: 3, afterQuantity: 3, changes: ['perLevelChanged'], fields: [{ field: 'perLevelQuantity', before: 0.3, after: 0.30000000000000004 }] },
       ] })
-    const text = [...root.querySelectorAll('[data-testid="stock-prep-batch-changes"] tbody tr')].map(tr => tr.textContent)
-    expect(text[0]).toContain('单层用量：0.3 → 0.30000000000000004')
-    expect(text[1]).toContain('100000000000000 → 100000000000001')
+    expect(amountsOf()).toEqual(['1 → 1.00000000000001', '100000000000000 → 100000000000001', '1 件 → 1.00000000000001 米', '3 件'])
+    expect(root.querySelector('[data-testid="stock-prep-batch-changes"] tbody tr:last-child')?.textContent).toContain('单层用量：0.3 → 0.30000000000000004')
+  })
+
+  it.each([
+    [0.3, 0.30000000000000004, '0.3 件'],
+    [3 * 0.1, 7 * 0.1, '0.3 → 0.7 件 +0.4'],
+    [44.10203999999998, 88.20408, '44.10204 → 88.20408 件 +44.10204'],
+    [100000000000000, 100000000000001, '100000000000000 → 100000000000001 件 +1'],
+    [1, 1.00000000000001, '1 → 1.00000000000001 件 +0.00000000000001'],
+  ])('shows the amounts of an older server without the rounding that it sends (%d to %d)', async (before, after, expected) => {
+    await showChanges({ counts: { added: 0, removed: 0, increased: 1, decreased: 0, specChanged: 0 }, reviewCount: 0, rows: [{ snapshotLineId: 'a', componentCode: 'SYN', componentName: null,
+      designUnit: '件', beforeQuantity: before, afterQuantity: after, beforeSpecification: null, afterSpecification: null, changes: ['increased'] }] })
+    expect(amountsOf()).toEqual([expected])
   })
 
   it('gives a name that it does not know a general label, also when objects have a property of that name', async () => {
