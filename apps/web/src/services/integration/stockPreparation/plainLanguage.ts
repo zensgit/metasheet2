@@ -1355,6 +1355,13 @@ export const STOCK_PREP_ERROR_PLAIN: Record<string, StockPrepPlainEntry> = Objec
     zhNext: '点上面的「刷新列表」再试一次;如果一直这样,把下面的报错代码给管理员。',
     enNext: 'Press 刷新列表 above to try again; if it keeps happening, give an administrator the code below.',
   }),
+  // The decision was saved, only the list read right after it failed: 「没有保存成功」 would make people save again.
+  STOCK_PREPARATION_DECISION_SAVED_LIST_UNREAD: Object.freeze({
+    zh: '这一条已经保存好了,只是最新的列表没有读回来。',
+    en: 'This one is saved; only the updated list did not come back.',
+    zhNext: '不用再保存一次。点「刷新列表」看现在的情况。',
+    enNext: 'There is no need to save it again. Press Refresh the list to see how things stand now.',
+  }),
   FORBIDDEN: Object.freeze({
     zh: '当前账号没有做这件事的权限。',
     en: 'This account is not allowed to do that.',
@@ -1396,8 +1403,8 @@ export const STOCK_PREP_ERROR_PLAIN: Record<string, StockPrepPlainEntry> = Objec
     enNext: 'Press Refresh the list and decide again from what it shows now.',
   }),
   CONFIRMATION_DECISION_NOT_FOUND: Object.freeze({
-    zh: '系统里找不到这一行了,这次没有保存任何内容。',
-    en: 'This row can no longer be found in the system, so nothing was saved.',
+    zh: '系统里找不到这一行了。如果您刚才点的是保存,没有存进去。',
+    en: 'This row can no longer be found in the system. If you were saving it, it was not saved.',
     zhNext: '点「刷新列表」看现在还有哪些行;如果这一行还在、还是这样,把这条报错代码给管理员。',
     enNext: 'Press Refresh the list to see which rows are left; if this one is still there and this happens again, give an administrator this error code.',
   }),

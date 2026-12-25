@@ -369,6 +369,32 @@ describe('通知下一步 — the multi-person handoff on the confirmation queue
     expect(advanceButton()).not.toBeNull()
   })
 
+  it('H-02c: a turn passed on while the number changed is known as passed on when the number comes back', async () => {
+    asActor([STOCK_PREP_READ, STOCK_PREP_OPERATE])
+    let answer: (response: Response) => void = () => {}
+    serve({
+      handoff: [() => json({ ok: true, data: handoffStatus() }), () => new Promise<Response>((resolve) => { answer = resolve }) as never],
+      advance: () => json({ ok: true, data: { status: 'advanced', currentStepKey: 'purchase', notifyOutcome: 'sent' } }),
+    })
+    await render()
+    const box = container!.querySelector('[data-testid="stock-prep-confirmation-project-input"]') as HTMLInputElement
+    const type = async (value: string): Promise<void> => {
+      box.value = value
+      box.dispatchEvent(new Event('input'))
+      await nextTick()
+    }
+    advanceButton()!.click()
+    await flush()
+    expect(noticeLine()).not.toBeNull()
+    await type('200000007')
+    expect(noticeLine(), 'what was just passed on is not said of another project').toBeNull()
+    answer(json({ ok: true, data: handoffStatus({ isCurrentHandler: false }) }))
+    await flush()
+    await type(PROJECT_NO)
+    expect(statusLine()).not.toBeNull()
+    expect(advanceButton(), 'the turn is somebody else\'s now').toBeNull()
+  })
+
   it('H-03: the button is ABSENT for a read-only principal even when it IS their turn', async () => {
     asActor([STOCK_PREP_READ])
     serve({ handoff: [() => json({ ok: true, data: handoffStatus({ isCurrentHandler: true }) })] })
