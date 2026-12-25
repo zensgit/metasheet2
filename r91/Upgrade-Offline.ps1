@@ -1,23 +1,21 @@
 ﻿# Upgrades an existing Windows site from an offline kit, one step at a time: Plan, Apply, Verify.
-# Each step stops at its first failed check. Apply runs once per plan, needs the fingerprint that Plan
-# printed, and reuses the site, configuration, port and YiDa choice that Plan was run with.
+# Each step stops at its first failed check. Apply needs the id that Plan printed, runs at most once for each plan,
+# and reuses the site, configuration, kit files and YiDa choice of that plan. One kit folder upgrades one site.
 [CmdletBinding()]
 param(
   [Parameter(Mandatory = $true)][ValidateSet('Plan', 'Apply', 'Verify')][string]$Step,
   [string]$RootDir,
   [string]$EnvFile,
-  [int]$BackendPort,
   [switch]$NoYidaPush,
-  [string]$Target
+  [string]$PlanId
 )
 $ErrorActionPreference = 'Stop'
 $kit = $PSScriptRoot
 $stateFile = Join-Path $kit 'upgrade-state.json'
 $self = 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Upgrade-Offline.ps1'
+$fileHashes = @()
 
 function Read-JsonFile([string]$File) { Get-Content -LiteralPath $File -Raw -Encoding UTF8 | ConvertFrom-Json }
-
-function Save-State($State) { $State | ConvertTo-Json | Set-Content -LiteralPath $stateFile -Encoding UTF8 }
 
 function Get-KitFile([string]$Name) {
   $found = @(Get-ChildItem -LiteralPath $kit -File | Where-Object { $_.Name -like $Name })
@@ -28,6 +26,7 @@ function Get-KitFile([string]$Name) {
     throw "文件校验失败：$($found[0].Name)"
   }
   Write-Host "SHA256 OK  $($found[0].Name)"
+  $script:fileHashes += $sha
   return $file
 }
 
@@ -62,15 +61,25 @@ function Get-BootstrapArguments($State, [string]$PlanFile) {
 
 function New-PlanFile { Join-Path $kit ('plan-' + [Guid]::NewGuid().ToString('N') + '.json') }
 
-$state = $null
-if ($Step -ne 'Plan') {
-  if ($RootDir -or $EnvFile -or $BackendPort -or $NoYidaPush) { throw '目录、配置、端口和宜搭选择沿用预检时的值。需要修改时请重新预检。' }
-  if (!(Test-Path -LiteralPath $stateFile)) { throw '没有预检结果，请先执行 -Step Plan。' }
-  $state = Read-JsonFile $stateFile
-}
-if ($Step -eq 'Apply') {
-  if ($state.started) { throw '这份预检已经用过一次。请先按 START-HERE.txt 第六节核对现场，需要再次执行时重新预检。' }
-  if ($Target -notmatch '^[0-9a-f]{8}$' -or !$state.target.StartsWith($Target)) { throw '指纹与预检结果不符。请把预检最后显示的命令整行复制执行。' }
+# Next to its plan file a plan has two marks: '.started' once an apply was begun, '.done' once the installer reported success.
+$state = if (Test-Path -LiteralPath $stateFile) { Read-JsonFile $stateFile } else { $null }
+if ($Step -eq 'Plan') {
+  if ($PlanId) { throw '预检不接受 -PlanId。' }
+  if ($state) {
+    if (Test-Path -LiteralPath ($state.plan + '.done')) {
+      throw '用这个目录已经完成过一次升级。核验请执行 -Step Verify。升级其他站点时，请把外包解压到另一个全新目录。'
+    }
+    # From here on an unused earlier plan cannot be applied, whatever becomes of this one. A used one cannot be applied
+    # again anyway, and stays available to Verify until a new plan replaces it.
+    if (!(Test-Path -LiteralPath ($state.plan + '.started'))) { Remove-Item -LiteralPath $stateFile }
+  }
+} else {
+  if ($RootDir -or $EnvFile -or $NoYidaPush) { throw '目录、配置和宜搭选择沿用预检时的值。需要修改时请重新预检。' }
+  if (!$state) { throw '没有预检结果，请先执行 -Step Plan。' }
+  $begun = Test-Path -LiteralPath ($state.plan + '.started')
+  if ($Step -eq 'Verify' -and !$begun) { throw '还没有执行升级，不能核验。' }
+  if ($Step -eq 'Apply' -and $PlanId -ne $state.id) { throw '编号与最近一次预检不符。请把预检最后显示的命令整行复制执行。' }
+  if ($Step -eq 'Apply' -and $begun) { throw '这份预检已经用过一次。请先按 START-HERE.txt 第六节核对现场，需要再次执行时重新预检。' }
 }
 
 $manifestFile = Get-KitFile 'R*-migrations.json'
@@ -78,16 +87,21 @@ $manifest = Read-JsonFile $manifestFile
 $short = $manifest.gitCommit.Substring(0, 10)
 $boot = Get-KitFile "metasheet-multitable-onprem-*-$short-deploy-bootstrap.ps1"
 $zip = Get-KitFile "metasheet-multitable-onprem-*-$short.zip"
+if ($state -and $Step -ne 'Plan' -and ($fileHashes -join ' ') -ne $state.files) { throw '套件文件在预检后被更换。请重新解压并重新预检。' }
 $env:COREPACK_HOME = Join-Path $kit 'Offline\corepack-cache'
 $env:COREPACK_ENABLE_AUTO_PIN = '0'
 $env:COREPACK_ENABLE_NETWORK = '0'
 $env:npm_config_offline = 'true'
 
 if ($Step -eq 'Plan') {
-  if (Test-Path -LiteralPath $stateFile) { Remove-Item -LiteralPath $stateFile }
-  if (!$RootDir -or !$EnvFile -or !$BackendPort) { throw '预检需要 -RootDir、-EnvFile 和 -BackendPort，请填站点实际使用的值。' }
+  if (!$RootDir -or !$EnvFile) { throw '预检需要 -RootDir 和 -EnvFile，请填站点实际使用的值。' }
   $root = (Resolve-Path -LiteralPath $RootDir).ProviderPath
   $config = (Resolve-Path -LiteralPath $EnvFile).ProviderPath
+  if ($root -match '\s') { throw "安装目录的路径里有空格，安装程序不支持：$root" }
+  # The backend listens on the port of its own configuration, so the site cannot be given another one's.
+  $ports = @(Get-Content -LiteralPath $config -Encoding UTF8 | Where-Object { $_ -match '^\s*PORT\s*=' })
+  if ($ports.Count -ne 1 -or !($ports[0] -match '^\s*PORT\s*=\s*["'']?(\d{1,5})["'']?\s*$')) { throw "配置文件里应当有且只有一行 PORT=端口号：$config" }
+  $port = [int]$Matches[1]
   $provenance = Join-Path $root 'BUILD_PROVENANCE.json'
   if (!(Test-Path -LiteralPath $provenance)) { throw "安装目录里没有 BUILD_PROVENANCE.json，无法确认原版：$root" }
   $installed = "$((Read-JsonFile $provenance).gitCommit)"
@@ -95,38 +109,40 @@ if ($Step -eq 'Plan') {
   if ($from.Count -ne 1) { throw "本套件不支持从这个原版升级：$installed" }
   powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $kit 'Prepare-Offline.ps1') -RootDir $root
   if ($LASTEXITCODE) { throw '离线依赖缓存准备失败，没有执行升级。' }
-  $state = [pscustomobject]@{ root = $root; envFile = $config; port = $BackendPort; noYidaPush = [bool]$NoYidaPush
-    from = $from[0]; plan = (New-PlanFile); target = ''; after = ''; started = $false }
-  $bootstrap = Get-BootstrapArguments $state $state.plan
+  $planFile = New-PlanFile
+  $state = [pscustomobject]@{ id = [IO.Path]::GetFileName($planFile).Substring(0, 13); root = $root; envFile = $config; port = $port
+    noYidaPush = [bool]$NoYidaPush; from = $from[0]; files = ($fileHashes -join ' '); plan = $planFile; target = ''; after = '' }
+  $bootstrap = Get-BootstrapArguments $state $planFile
   powershell.exe @bootstrap -PlanMigrations
   if ($LASTEXITCODE) { throw '预检失败，没有执行升级。' }
-  Confirm-Plan $state.plan $state.from
-  $plan = Read-JsonFile $state.plan
+  Confirm-Plan $planFile $state.from
+  $plan = Read-JsonFile $planFile
   $state.target = $plan.target
   $state.after = $plan.after
-  Save-State $state
+  $state | ConvertTo-Json | Set-Content -LiteralPath $stateFile -Encoding UTF8
   $pending = @($plan.migrations)
   Write-Host "`n待执行的迁移："
   $pending | ForEach-Object { Write-Host "  $_" }
   Write-Host "`n预检通过，程序和数据库都没有改动。请人工核对："
   Write-Host "  安装目录    $root"
   Write-Host "  配置文件    $config"
-  Write-Host "  后端端口    $BackendPort"
+  Write-Host "  后端端口    $port"
   Write-Host "  版本        $($state.from) -> $short"
   Write-Host "  迁移数量    $($manifest.freshCount - $pending.Count) -> $($manifest.freshCount)，待执行 $($pending.Count) 项"
   Write-Host "  数据库指纹  $($plan.target)"
   Write-Host "  宜搭七项    $(if ($NoYidaPush) { '升级后全部关闭' } else { '升级后全部打开' })"
   Write-Host "`n以上都正确、备份可以恢复、业务写入已暂停后，再整行复制执行："
-  Write-Host "$self -Step Apply -Target $($plan.target.Substring(0, 8))"
+  Write-Host "$self -Step Apply -PlanId $($state.id)"
 } elseif ($Step -eq 'Apply') {
   Confirm-Plan $state.plan $state.from
   $plan = Read-JsonFile $state.plan
   if ($plan.target -ne $state.target -or $plan.after -ne $state.after) { throw '计划文件在预检后被改动，没有执行升级。请重新预检。' }
-  $state.started = $true
-  Save-State $state
+  # Creating the mark is the claim: of two applies started together, only one gets past this line.
+  [IO.File]::Open($state.plan + '.started', [IO.FileMode]::CreateNew).Dispose()
   $bootstrap = Get-BootstrapArguments $state $state.plan
   powershell.exe @bootstrap
   if ($LASTEXITCODE) { throw '升级失败。请保持停写并保留现场，按 START-HERE.txt 第六节处理，不要重复执行。' }
+  [IO.File]::WriteAllText($state.plan + '.done', '')
   Write-Host "`n升级命令已完成。请执行核验："
   Write-Host "$self -Step Verify"
 } else {
@@ -163,5 +179,6 @@ if ($Step -eq 'Plan') {
   Confirm-Plan $again 'recheck'
   $recheck = Read-JsonFile $again
   if ($recheck.target -ne $state.target -or $recheck.before -ne $state.after) { throw '复检的数据库或迁移记录与升级时不一致。' }
+  if (!(Test-Path -LiteralPath ($state.plan + '.done'))) { throw '各项检查都已通过，但升级命令当时没有成功结束。请按 START-HERE.txt 第六节查明原因，不能算核验通过。' }
   Write-Host "`n核验通过：版本 $short，迁移 $($manifest.freshCount) 项，没有待执行项。请按 ACCEPTANCE.txt 逐项验收。"
 }

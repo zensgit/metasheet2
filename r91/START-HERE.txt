@@ -12,7 +12,7 @@
 
 升级脚本会从安装目录的 BUILD_PROVENANCE.json 识别原版，并按 R91-migrations.json 逐项核对数据库的迁移记录，不符就停止。其他版本、来源不明或没有可靠备份时，请先停下来。禁止删改迁移记录或跳过迁移。
 
-请先在隔离副本上完整走一遍，验收通过并获批后，再安排正式站的维护窗口。副本要与外网隔离，避免原有的自动化规则对外发送。副本上只用合成数据，不做真实推送。
+请先在隔离副本上完整走一遍，验收通过并获批后，再安排正式站的维护窗口。副本上只用合成数据，不做真实推送。如果副本是从正式库恢复的，启动前先断开外网，避免原有的自动化规则对外发送。
 
 先停业务写入，确认可以恢复同一时间点的数据库、程序目录、配置（含外置 app.env）、上传文件和 PM2 配置。保持原后端在线并直连 PostgreSQL。沿用原服务账户、PM2_HOME、安装目录、实际使用的配置文件和后端端口。
 
@@ -24,22 +24,22 @@
 
 (Get-FileHash .\MetaSheet-R91-Windows-Offline-d5f1ef8cac.zip).Hash -eq (Get-Content .\MetaSheet-R91-Windows-Offline-d5f1ef8cac.zip.sha256).Split(' ')[0]
 
-只解压外包到全新的短目录，例如 C:\R91，确认里面直接有 START-HERE.txt。不要解压内层应用 ZIP，不要覆盖安装目录。解压目录和站点目录不能相互包含。
+只解压外包到全新的短目录，例如 C:\R91，确认里面直接有 START-HERE.txt。每个解压目录只用于升级一个站点，副本和正式站要分别解压。不要解压内层应用 ZIP，不要覆盖安装目录。解压目录和站点目录不能相互包含。
 
 三、预检
 
-下面两行逐行执行。请先把 C:\R91、C:\ms89、app.env 的路径和 8900 换成实际值，路径里有空格时加英文双引号。需要让七项宜搭开关保持关闭时，在第二行末尾加 -NoYidaPush，后面两步会沿用。
+下面两行逐行执行。请先把 C:\R91、C:\ms89 和 app.env 的路径换成实际值，app.env 要选原服务实际使用的那一份，路径里有空格时加英文双引号。安装目录的路径里不能有空格。需要让七项宜搭开关保持关闭时，在第二行末尾加 -NoYidaPush，后面两步会沿用。
 
 cd C:\R91
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Upgrade-Offline.ps1 -Step Plan -RootDir C:\ms89 -EnvFile C:\ms89\docker\app.env -BackendPort 8900
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Upgrade-Offline.ps1 -Step Plan -RootDir C:\ms89 -EnvFile C:\ms89\docker\app.env
 
-预检会准备离线依赖缓存并生成迁移计划，不升级程序，也不改数据库。看到“预检通过”后，逐项核对显示的安装目录、配置文件、端口、版本、迁移数量、数据库指纹和宜搭选择。出现红色报错时请停止。
+预检会准备离线依赖缓存并生成迁移计划，不升级程序，也不改数据库。看到“预检通过”后，逐项核对显示的安装目录、配置文件、端口（取自 app.env）、版本、迁移数量、数据库指纹和宜搭选择。出现红色报错时请停止。需要修改时可以重新预检，之前的预检随即作废。
 
 四、执行升级
 
-核对无误、备份可以恢复、业务写入已暂停后，把预检最后显示的命令整行复制执行。它的形式如下，末尾 8 位指纹以预检显示的为准：
+核对无误、备份可以恢复、业务写入已暂停后，把预检最后显示的命令整行复制执行。它的形式如下，末尾的编号以预检显示的为准：
 
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Upgrade-Offline.ps1 -Step Apply -Target <8位指纹>
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Upgrade-Offline.ps1 -Step Apply -PlanId <预检显示的编号>
 
 执行期间不要切断电源、关闭窗口或运行其他安装程序。每份预检只能执行一次。日志里如出现 YiDa rollback ID，请记录并留在本机，回退开关时要用。
 
@@ -47,7 +47,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Upgrade-Offline.ps1 -S
 
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Upgrade-Offline.ps1 -Step Verify
 
-脚本只读核对服务状态、页面版本、七项宜搭开关和迁移记录，最后显示“核验通过”。输出里的 migrationsNotRunByInstaller 和 upgradeCount 是相对 R88 v15 的参考，不能用来判断本次的待执行项数。无需执行配套工具的 install。浏览器强制刷新后，按 ACCEPTANCE.txt 逐项验收。
+脚本只读核对服务状态、页面版本、七项宜搭开关和迁移记录，最后显示“核验通过”。没有看到这四个字就不算通过。输出里的 migrationsNotRunByInstaller 和 upgradeCount 是相对 R88 v15 的参考，不能用来判断本次的待执行项数。无需执行配套工具的 install。浏览器强制刷新后，按 ACCEPTANCE.txt 逐项验收。
 
 六、异常和回退
 

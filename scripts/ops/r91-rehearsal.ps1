@@ -84,30 +84,38 @@ if ($case -ne 'fresh') {
   Typed $cmd[1]; if ((Get-Location).Path -ne 'C:\R91') { throw 'not in the kit directory' }
   $planLine = if ($off) { "$($cmd[2]) -NoYidaPush" } else { $cmd[2] }
   if ($case -eq 'r89') {
-    Refused 'no plan yet' ($cmd[3] -replace '<[^>]*>', '00000000')
+    Refused 'no plan yet' ($cmd[3] -replace '<[^>]*>', 'plan-00000000')
     $p = "$root\BUILD_PROVENANCE.json"; $keep = [IO.File]::ReadAllText($p)
     [IO.File]::WriteAllText($p, $keep.Replace('a933175fdd', '0123456789')); Refused 'unknown installed version' $planLine
     [IO.File]::WriteAllText($p, $keep.Replace('a933175fdd', '786ad0f144')); Refused 'the ledger is not the one of the installed version' $planLine
     [IO.File]::WriteAllText($p, $keep)
-    Refused 'a failed plan leaves nothing to apply' ($cmd[3] -replace '<[^>]*>', '00000000')
+    Refused 'a failed plan leaves nothing to apply' ($cmd[3] -replace '<[^>]*>', 'plan-00000000')
+  }
+  $id = 'plan-[0-9a-f]{8}'
+  if ($off) {
+    Write-Host "`nPS> $($cmd[2])"; $shown = Invoke-Expression $cmd[2] | ForEach-Object { Write-Host $_; $_ }; if ($LASTEXITCODE) { throw 'plan failed' }
+    $first = @($shown | Where-Object { $_ -match "^powershell\.exe .* -Step Apply -PlanId $id$" })[0]
   }
   Write-Host "`nPS> $planLine"; $shown = Invoke-Expression $planLine | ForEach-Object { Write-Host $_; $_ }; if ($LASTEXITCODE) { throw 'plan failed' }
   if ("$(Installed) $(Count)" -notmatch " $($expect[$case])$") { throw 'the plan changed the database' }
-  $apply = @($shown | Where-Object { $_ -match '^powershell\.exe .* -Step Apply -Target [0-9a-f]{8}$' })
-  if ($apply.Count -ne 1 -or ($apply[0] -replace '[0-9a-f]{8}$', '') -cne ($cmd[3] -replace '<[^>]*>', '')) { throw 'the command that Plan shows is not the one in START-HERE.txt' }
+  $apply = @($shown | Where-Object { $_ -match "^powershell\.exe .* -Step Apply -PlanId $id$" })
+  if ($apply.Count -ne 1 -or ($apply[0] -replace "$id$", '') -cne ($cmd[3] -replace '<[^>]*>', '')) { throw 'the command that Plan shows is not the one in START-HERE.txt' }
   if (!@($shown | Where-Object { $_ -like "*YiDa: seven switches will be set to $want on apply*" }).Count) { throw 'the YiDa choice was not passed on' }
   if ($case -eq 'r89') {
-    Refused 'another fingerprint' ($apply[0] -replace '[0-9a-f]{8}$', '00000000')
+    Refused 'another plan' ($apply[0] -replace "$id$", 'plan-00000000')
     Refused 'other parameters at apply' ($apply[0] + ' -NoYidaPush')
     $p = (Get-Content 'C:\R91\upgrade-state.json' -Raw -Encoding UTF8 | ConvertFrom-Json).plan; $keep = [IO.File]::ReadAllText($p)
     $cut = $keep | ConvertFrom-Json; $cut.migrations = @($cut.migrations | Select-Object -Skip 1); [IO.File]::WriteAllText($p, ($cut | ConvertTo-Json -Compress)); Refused 'a changed plan file' $apply[0]
     [IO.File]::WriteAllText($p, $keep)
   }
+  if ($off) { if (!$first -or $first -eq $apply[0]) { throw 'two plans show the same command' }; Refused 'the plan that a later one replaced' $first }
+  if ($case -eq 'r891') { Refused 'verify before the apply' $cmd[4] }
   Typed $apply[0]
   if ($case -eq 'r89') { Refused 'the same plan twice' $apply[0] }
   Typed $cmd[4]
   $id = @(Get-ChildItem "$root\output\yida-backup" -Directory | Sort-Object LastWriteTime)[-1].Name
   Typed ($cmd[5] -replace '<ID>', $id)
+  if ($case -eq 'r891') { Refused 'another upgrade from the same folder' $planLine }
 } else {
   Step 'R89-Windows.zh-CN.md, as written, for a new site'
   New-Item -ItemType Directory -Force 'C:\R89' | Out-Null
