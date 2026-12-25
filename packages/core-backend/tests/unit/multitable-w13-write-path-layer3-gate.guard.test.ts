@@ -561,6 +561,9 @@ const WRITE_PORTS: Record<PortId, Port> = {
       'routes/stock-preparation-row-handoffs.ts': [
         { disposition: 'GATED', reason: 'Row save or correction calls patchRecords with a preWriteGuard. Inside the writer transaction it resolves the sheet and actor again and admits only step fields that are readable and writable by this subject.' },
       ],
+      'integration/automation-row-writeback.ts': [
+        { disposition: 'GATED', reason: 'A confirmed preview written back to its row (iPaaS R-115 ②): writeContext refuses a field that is locked for people or that isFieldWriteForbidden rejects for this subject, over buildRecordPatchContext(...).fieldPermissions resolved for THIS confirmation, and writeRowBack answers FORBIDDEN before patchRecords.' },
+      ],
       'routes/multitable-batch-push.ts': [
         { disposition: 'GATED', reason: 'Batch result write-back checks every frozen result column against the actor’s readable and writable fields, then repeats the row and field checks inside preWriteGuard under authority locks.' },
       ],
@@ -1263,6 +1266,15 @@ describe('W1-3 GW7 — durable structural guard: every record write port is enum
     expect(allowed).toContain('ctx.readableEchoFields.filter(')
     expect(allowed).toContain('ids.has(f.id) &&')
     expect(allowed).toContain('!isFieldWriteForbidden(ctx.fieldPermissions[f.id])')
+  })
+
+  test('smoke: a confirmed row write-back refuses a field the subject may not write before patchRecords', () => {
+    const source = read('integration/automation-row-writeback.ts')
+    const gate = source.split('async function writeContext(')[1].split('\n}\n')[0]
+    expect(gate).toContain('const context = await deps.buildPatchContext(req, deps.query, sheetId, access, capabilities)')
+    expect(gate).toContain('if (fieldIds.some((fieldId) => isFieldWriteForbidden(fieldPermissions[fieldId]))) return null')
+    const write = source.split('export async function writeRowBack(')[1].split('.patchRecords({')[0]
+    expect(write).toMatch(/const allowed = await writeContext\(req, target\.sheetId, read\.map\([\s\S]*?if \(!allowed\) return fail\('FORBIDDEN'\)/)
   })
 
   test('smoke: batch result write-back rechecks the actor’s field and row permissions in the writer transaction', () => {

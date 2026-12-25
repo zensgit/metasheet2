@@ -581,6 +581,15 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
     }
     expect(logs.length).toBeGreaterThan(0)
     expect(inspect(logs, { depth: null, colors: false, getters: false }).includes('SYN-F9')).toBe(false)
+    // An empty cell (cleared in the grid, null or never filled) in the required field: also a fixed 422, the same when
+    // another column is empty too. The answer names no column, row or value.
+    for (const change of [`data || '{"memo":""}'`, `data || '{"memo":null}'`, `data - 'memo'`, `data || '{"memo":"SYN-F9","source3":""}'`]) {
+      await admin.query(`UPDATE meta_records SET data=${change} WHERE id='second'`)
+      const refused = await prepare('second')
+      denied(refused, 422, 'YIDA_SEND_APPROVAL_SOURCE_REQUIRED_EMPTY')
+      expect(JSON.stringify(refused.body)).not.toMatch(/memo|source3|second|SYN-F9/u)
+    }
+    await admin.query(`UPDATE meta_records SET data=data || '{"source3":"spec"}' WHERE id='second'`)
     expect(await counts()).toEqual(before)
     expect(delivered).toHaveLength(1)
     // Corrected in the sheet, the same row is drafted.
@@ -773,6 +782,47 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
     expect(delivered).toHaveLength(1)
   }, 30000)
 
+  it('#7251/#7279: a reloaded page finds the authorization of a failed delivery and keeps its single retry', async () => {
+    const { targetRef, post, save } = await managedTarget(true)
+    data(await post('save', save), 200)
+    const scope = { sheetId, targetRef, version: 1 }
+    const read = async (headers: Record<string, string>) => (data(await http('POST', '/target-settings/history',
+      { ...scope, recordIds: ['shown'] }, headers), 200).items as Row[])
+    const history = () => read({ 'X-MetaSheet-Yida-History-Version': '2' })
+    const { command } = await reviewedItem(targetRef, 'shown')
+    const { grantId } = data(await http('POST', '/approvals', command), 201)
+    // An authorization alone is not a delivery and must not be listed.
+    expect(await history()).toEqual([expect.objectContaining({ ledgerId: null, status: 'unsubmitted' })])
+    tokenOutcome = 'reject'
+    expect(data(await http('POST', '/submissions', { grantId, submissionId: randomUUID() }), 200))
+      .toMatchObject({ status: 'prepared', retryAvailable: true })
+    tokenOutcome = 'ok'
+    const before = await counts()
+    const [item] = await history()
+    expect(item).toEqual({ recordId: 'shown', sourceKind: 'plm', ledgerId: expect.any(String), status: 'prepared',
+      updatedAt: expect.any(String), settingVersion: 1, comparison: 'none', changes: [], reviewToken: null, reviewedAt: null, grantId })
+    expect(await counts()).toEqual(before)
+    // A page from before this field parses with a closed key set and must keep working.
+    expect((await read({}))[0]).not.toHaveProperty('grantId')
+    // Any later edit of the row rules the retry out, and the list says so instead of offering it.
+    const stored = (await admin.query('SELECT data FROM meta_records WHERE id=$1', ['shown'])).rows[0].data
+    await admin.query("UPDATE meta_records SET data=data || '{\"unmappedNote\":\"edited\"}'::jsonb WHERE id=$1", ['shown'])
+    expect((await history())[0]).toMatchObject({ grantId, sourceChanged: true })
+    await admin.query('UPDATE meta_records SET data=$2 WHERE id=$1', ['shown', stored])
+    expect((await history())[0]).toEqual(item)
+    // Nothing from the previous page is needed: the listed number alone leads to the server's decision.
+    expect(data(await http('GET', '/approvals/' + String(item.grantId)), 200))
+      .toMatchObject({ retryAvailable: true, delivery: { id: item.ledgerId } })
+    const retry = (submissionId: string) => http('POST', '/submissions/retry', { grantId: item.grantId, submissionId, acknowledgeOnce: true })
+    expect(data(await retry(randomUUID()), 200)).toMatchObject({ status: 'acknowledged', externalWriteAttempted: true })
+    // The one retry is used up. Submission refusals are masked by the route; what matters is that nothing is sent.
+    expect((await retry(randomUUID())).status).toBeGreaterThanOrEqual(400)
+    const [sent] = await history()
+    expect(sent).toMatchObject({ ledgerId: item.ledgerId, status: 'acknowledged' })
+    expect(sent).not.toHaveProperty('grantId')
+    expect(delivered).toHaveLength(1)
+  }, 30000)
+
   it('#7279: two rows and two targets get independent, replay-safe approvals and only send on explicit submission', async () => {
     const { targetRef, post, save, addTarget } = await managedTarget()
     data(await post('save', save), 200)
@@ -822,6 +872,20 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
     denied(await http('POST', '/preview', selection), 409, 'YIDA_SEND_APPROVAL_IDENTITY_RESERVED')
   }, 30000)
 
+  // The connection panel tells the administrator this before a revoke: it ends reading and saving, not a registered target.
+  it('#7066: a revoked connection can no longer save a configuration, but a registered target still sends with its own sealed material', async () => {
+    const { targetRef, post, save } = await managedTarget()
+    data(await post('save', save), 200)
+    expect(data(await http('POST', `/connections/${save.connectionId}/revoke`, { expectedVersion: 1 }), 200))
+      .toEqual({ connectionId: save.connectionId, revoked: true })
+    denied(await post('save', { ...save, expectedVersion: 1 }), 409, 'YIDA_INITIALIZATION_CONNECTION_REVOKED')
+    const { command } = await reviewedItem(targetRef, 'shown')
+    const grant = data(await http('POST', '/approvals', command), 201)
+    expect(delivered).toEqual([])
+    expect(data(await http('POST', '/submissions', { grantId: grant.grantId, submissionId: randomUUID() }), 200))
+      .toMatchObject({ status: 'acknowledged' })
+    expect(delivered.map(item => item.form)).toEqual([secondForm])
+  }, 30000)
   it('#7279: a live grant reserves this target and business key across operations until revoked or expired', async () => {
     const { targetRef, post, save } = await managedTarget()
     data(await post('save', save), 200)

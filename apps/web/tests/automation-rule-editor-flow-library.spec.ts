@@ -151,6 +151,7 @@ describe('automationFlowLibrary (pure)', () => {
     fwb: { flagOn: false, triggerType: 'record.created', outcomes: ['approved'] },
     runIntegrationJob: { switchOn: false, triggerType: 'record.created', actionCount: 2 },
     callConnection: { switchOn: false, triggerType: 'record.created', blockedBySuspending: false },
+    transformRecords: { callOn: false, stepOutputsOn: false, hasEarlierNamed: false },
     ...over,
   })
 

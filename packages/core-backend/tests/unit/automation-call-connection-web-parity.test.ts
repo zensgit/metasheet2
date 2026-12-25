@@ -8,7 +8,7 @@
  *
  * The editor cannot stamp a read (describeRead, binding, rule sheet). Those sentences are not mirrored.
  * Key-use is compared to the live stamp. Plan sentences are compared to deriveCallConnectionPlan's code,
- * prefixed the way gateCallConnectionSave writes them. The two switch sentences are pinned by reading
+ * prefixed the way gateCallConnectionSave writes them. The switch sentences are pinned by reading
  * automation-call-connection-save.ts, where they are not exported.
  */
 import { readFileSync } from 'node:fs'
@@ -27,11 +27,13 @@ import {
   validateCallConnectionTrigger as triggerServer,
 } from '../../src/multitable/automation-call-connection'
 import { parseCronExpression } from '../../src/multitable/automation-scheduler'
+import { stepConditionField as stepConditionServer } from '../../src/multitable/automation-step-condition-values'
 import { isRunValueStoreError } from '../../src/multitable/automation-run-values'
 import type { ConnectionCallDescription } from '../../src/core/connection-call-port'
 // LIVE import of the web module across the package boundary (apps/web is not a dependency).
 // eslint-disable-next-line import/no-relative-packages
 import {
+  BRANCH_STEPS_DISABLED_MESSAGE,
   CALL_CONNECTION_ACTION_TYPE as WEB_ACTION_TYPE,
   CALL_CONNECTION_DISABLED_MESSAGE,
   CALL_CONNECTION_MAX_STEPS as WEB_MAX_STEPS,
@@ -39,9 +41,11 @@ import {
   CALL_CONNECTION_STEP_OUTPUTS_DISABLED_MESSAGE,
   callConnectionKeyUseMessage,
   callConnectionPlanMessage,
+  checkCallConnectionDraftReferences,
   parseCallConnectionRequest as parseWeb,
   smallestCallConnectionCronGapMinutes,
   validateCallConnectionConditions as conditionsWeb,
+  stepConditionField as stepConditionWeb,
   validateCallConnectionPlacement as placementWeb,
   validateCallConnectionTrigger as triggerWeb,
 } from '../../../../apps/web/src/multitable/callConnectionAuthoring'
@@ -143,6 +147,14 @@ const PARSE_CASES: Array<[string, unknown, boolean]> = [
   ['exact column reference', stored({ inputs: { key: '{{steps.orders.output.first.orderNo}}' } }), true],
   ['exact count reference', stored({ inputs: { key: '{{steps.orders.output.count}}' } }), true],
   ['a picked row', stored({ rowInput: { columns: { item: 'fld_1' } }, inputs: { key: '{{row.item}}' } }), true],
+  ['a picked row that is written back to', stored({ rowInput: { columns: { item: 'fld_1' }, writeBack: { fld_2: 'code' } } }), true],
+  ['a failure that lets the later reads run', stored({ onError: 'continue' }), true],
+  ['a failure that stops, spelled out', stored({ onError: 'stop' }), true],
+  ['an unknown failure rule', stored({ onError: 'ignore' }), false],
+  ['a write-back to nothing', stored({ rowInput: { columns: { item: 'fld_1' }, writeBack: {} } }), false],
+  ['a write-back of no column name', stored({ rowInput: { columns: { item: 'fld_1' }, writeBack: { fld_2: 'a b' } } }), false],
+  ['a write-back as a list', stored({ rowInput: { columns: { item: 'fld_1' }, writeBack: ['fld_2'] } }), false],
+  ['17 fields to write', stored({ rowInput: { columns: { item: 'fld_1' }, writeBack: Object.fromEntries(Array.from({ length: 17 }, (_, i) => [`f${i}`, 'code'])) } }), false],
   ['a picked row with more than columns', stored({ rowInput: { columns: { item: 'fld_1' }, recordId: 'rec_1' } }), false],
   ['a picked row without a column', stored({ rowInput: { columns: {} } }), false],
   ['17 picked columns', stored({ rowInput: { columns: Object.fromEntries(Array.from({ length: 17 }, (_, i) => [`c${i}`, 'f'])) } }), false],
@@ -156,11 +168,26 @@ const PARSE_CASES: Array<[string, unknown, boolean]> = [
   ['pageIndex 1.5', stored({ inputs: { pageIndex: 1.5 } }), false],
 ]
 
+type Action = { type: string; config: unknown }
+const branch = (actions: Action[], fallback: Action[] = [], key = 'yes') => ({
+  type: 'condition_branch',
+  config: { branches: [{ key, actions }], defaultBranch: { key: 'other', actions: fallback } },
+})
+const read = (stepKey: string, fromStep?: string) => call(stored({
+  stepKey,
+  inputs: fromStep ? { key: `{{steps.${fromStep}.output.first.qty}}` } : {},
+}))
+const convert = (stepKey: string, fromStep: string) => ({
+  type: 'transform_records',
+  config: { stepKey, source: { fromStep }, output: { columns: ['qty'] } },
+})
+const picked = call({ rowInput: { columns: { item: 'fld_1' }, writeBack: { fld_2: 'qty' } } })
+
 const PLACEMENT_CASES: Array<[string, Shape, boolean]> = [
   ['one top-level step', shape([call()]), true],
   ['eight steps', shape(Array.from({ length: 8 }, () => call())), true],
   ['nine steps', shape(Array.from({ length: 9 }, () => call())), false],
-  ['nested in a branch', shape([{
+  ['read in a branch with no key', shape([{
     type: 'condition_branch',
     config: { branches: [{ actions: [{ type: 'call_connection', config: {} }] }] },
   }], 'condition_branch'), false],
@@ -168,7 +195,23 @@ const PLACEMENT_CASES: Array<[string, Shape, boolean]> = [
   ['beside start_approval', shape([call(), { type: 'start_approval', config: {} }]), false],
   ['beside wait_for_callback', shape([call(), { type: 'wait_for_callback', config: {} }]), false],
   ['another action carries a steps template', shape([call(), { type: 'notify', config: { message: '{{steps.orders.output.count}}' } }]), false],
-  ['a transform in a branch', shape([call(), { type: 'condition_branch', config: { branches: [{ actions: [{ type: 'transform_records', config: {} }] }] } }]), false],
+  ['a transform in a branch with no key', shape([call(), { type: 'condition_branch', config: { branches: [{ actions: [{ type: 'transform_records', config: {} }] }] } }]), false],
+  ['a branch can hold the only read', shape([branch([call()])]), true],
+  ['default branch uses a top-level output', shape([read('a'), branch([], [read('b', 'a')])]), true],
+  ['a branch uses a row column', shape([picked, branch([call({ inputs: { key: '{{row.item}}' } })]), call()]), true],
+  ['a branch cannot declare the row', shape([branch([], [picked])]), false],
+  ['ambiguous write-back', shape([picked, branch([call()])]), false],
+  ['write-back has a fixed final step', shape([branch([call()]), picked]), true],
+  ['a safe branch key', shape([branch([call()], [], 'A_-1')]), true],
+  ['a branch key with a slash', shape([branch([call()], [], 'bad/key')]), false],
+  ['a path longer than 128 characters', shape([branch([call()], [], 'x'.repeat(118))]), false],
+  ['same key as the default branch', shape([branch([call()], [call()], 'other')]), false],
+  ['eight reads across branches', shape([call(), branch(Array(4).fill(call()), Array(3).fill(call()))]), true],
+  ['nine reads across branches', shape([call(), branch(Array(4).fill(call()), Array(4).fill(call()))]), false],
+  ['a parallel branch', shape([{ ...branch([call()]), type: 'parallel_branch' }]), false],
+  ['a nested condition branch', shape([branch([branch([call()])])]), false],
+  ['a branch read beside a wait', shape([branch([call()], [{ type: 'wait_for_callback', config: {} }])]), false],
+  ['a branch action uses step data', shape([branch([read('orders'), { type: 'notify', config: { text: '{{steps.orders.output.count}}' } }])]), false],
   ['a transform first', shape([{ type: 'transform_records', config: {} }, call()]), false],
   ['a transform after a read', shape([call(), { type: 'transform_records', config: { source: { fromStep: 'orders' } } }]), true],
   ['another action carries a row template', shape([call(), { type: 'notify', config: { message: '{{ row.item }}' } }]), false],
@@ -217,6 +260,20 @@ const GAP_CASES: Array<[string, number | null]> = [
 ]
 
 const PLAN_CASES: Array<[string, Array<{ type: string; config: unknown }>, boolean]> = [
+  ['a branch can read a top-level and then a local result', [read('a'), branch([read('b', 'a'), convert('c', 'b'), read('d', 'c')])], true],
+  ['the default branch can convert a top-level and then a local result', [read('a'), branch([], [convert('b', 'a'), convert('c', 'b')])], true],
+  ['the default branch cannot use another branch', [branch([read('a')], [read('b', 'a')])], false],
+  ['a branch cannot convert the default branch result', [branch([convert('b', 'a')], [read('a')])], false],
+  ['branch outputs do not escape', [branch([read('a')]), read('b', 'a')], false],
+  ['a later condition cannot ask about a branch output', [branch([read('a')]), {
+    type: 'condition_branch', config: { branches: [{ key: 'yes', conditions: { conditions: [{ fieldId: 'steps.a.output.count' }] } }] },
+  }], false],
+  ['branches with the same key at different positions are separate', [branch([read('a')]), branch([read('b', 'a')])], false],
+  ['a forward reference in a branch', [branch([read('a', 'b'), read('b')])], false],
+  ['a self reference in a branch', [branch([read('a', 'a')])], false],
+  ['the same name across branches', [branch([read('a')], [read('a')])], false],
+  ['eight names across branches', [read('a'), branch(Array.from({ length: 4 }, (_, i) => convert(`b${i}`, 'a')), Array.from({ length: 3 }, (_, i) => convert(`c${i}`, 'a')))], true],
+  ['nine names across branches', [read('a'), branch(Array.from({ length: 4 }, (_, i) => convert(`b${i}`, 'a')), Array.from({ length: 4 }, (_, i) => convert(`c${i}`, 'a')))], false],
   ['a later step reads an earlier column', [
     { type: 'call_connection', config: stored({ inputs: { key: 'SO-1' } }) },
     { type: 'call_connection', config: stored({ stepKey: 'lines', inputs: { key: '{{steps.orders.output.first.qty}}' } }) },
@@ -269,10 +326,11 @@ describe('call_connection save checks — server/web byte parity', () => {
     expect(WEB_MIN_INTERVAL).toBe(15)
   })
 
-  it('the two switch sentences are the save module\'s own constants', () => {
+  it('the switch sentences are the save module\'s own constants', () => {
     const src = readFileSync(resolve(__dirname, '../../src/multitable/automation-call-connection-save.ts'), 'utf8')
     expect(src).toContain(CALL_CONNECTION_DISABLED_MESSAGE)
     expect(src).toContain(CALL_CONNECTION_STEP_OUTPUTS_DISABLED_MESSAGE)
+    expect(src).toContain(BRANCH_STEPS_DISABLED_MESSAGE)
     for (const sentence of Object.values(PLAN_SENTENCES)) expect(src).toContain(sentence)
   })
 
@@ -293,6 +351,29 @@ describe('call_connection save checks — server/web byte parity', () => {
       expect(JSON.stringify(web)).not.toContain('contentKey')
       expect(JSON.stringify(web)).not.toContain('rowSource')
       expect(JSON.stringify(web)).not.toContain('ck_orders')
+    })
+  })
+
+  describe('a branch that asks about a step', () => {
+    const asks = (fieldId: string, value: unknown = 1) => {
+      const list = [{ type: 'call_connection', config: stored() }, { type: 'condition_branch', config: { branches: [{ key: 'a', actions: [], conditions: { conditions: [{ conditions: [{ fieldId, operator: 'equals', value }] }] } }] } }]
+      return { actionType: 'call_connection', actionConfig: list[0].config, actions: list }
+    }
+    it.each<[string, unknown, boolean]>([
+      ['steps.orders.output.count', 1, true],
+      ['steps.orders.output.first.orderNo', 'A', true],
+      ['steps.orders.output.first.constructor', 'A', false],
+      ['steps.constructor.output.count', 1, false],
+      ['steps.orders.count', 1, false],
+      [' steps.orders.output.count', 1, false],
+      ['fld_1', '{{steps.orders.output.count}}', false],
+      ['fld_1', 'x', true],
+    ])('%s against %j', (fieldId, value, expectAccept) => {
+      const server = placementServer(asks(fieldId, value))
+      expect(placementWeb(asks(fieldId, value))).toBe(server)
+      expect(server === null).toBe(expectAccept)
+      const known = stepConditionServer(fieldId)
+      expect(stepConditionWeb(fieldId)?.type).toBe(known?.type)
     })
   })
 
@@ -376,5 +457,15 @@ describe('call_connection save checks — server/web byte parity', () => {
       expect(web).toBe(server)
       expect(server === null).toBe(expectAccept)
     })
+  })
+
+  it('the editor checks draft references within a branch and names across the rule', () => {
+    const top = { type: 'call_connection', columns: ['qty'], stepKey: 'a' }
+    const local = { type: 'transform_records', columns: ['qty'], stepKey: 'b', fromStep: 'a', scope: '1.branch.yes' }
+    const next = { ...top, stepKey: 'c', key: '{{steps.b.output.first.qty}}' }
+    expect(checkCallConnectionDraftReferences([top, local, { ...next, scope: local.scope }])).toBeNull()
+    expect(checkCallConnectionDraftReferences([top, local, next])?.code).toBe('ref_unknown')
+    expect(checkCallConnectionDraftReferences([top, local, { ...local, stepKey: 'c', fromStep: 'b', scope: '1.branch.no' }])?.code).toBe('ref_unknown')
+    expect(checkCallConnectionDraftReferences([top, local, { ...local, scope: '1.branch.no' }])?.code).toBe('step_key_duplicate')
   })
 })

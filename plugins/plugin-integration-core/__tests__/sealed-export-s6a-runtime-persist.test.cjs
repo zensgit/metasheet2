@@ -159,9 +159,49 @@ async function main() {
       return true
     },
   )
+  await resumedCaptureCannotOutliveADeletion()
   await nonFirstPartyThrowKeepsIdentity()
   await snapshotTableDriftIsRemintedUnprocessableBeforeAnyWrite()
   console.log('sealed-export-s6a-runtime-persist.test.cjs OK')
+}
+
+// An operation id can be resumed from its durable checkpoint in a later request. The rows were read
+// when the run began, so a deletion committed since then makes them stale. Nothing is written.
+async function resumedCaptureCannotOutliveADeletion() {
+  const startedAt = '2026-01-02T03:04:05.000Z'
+  const run = async (projectDeletedSince) => {
+    const calls = []
+    const persist = createStockPreparationRuntimePersist({ context: contextFixture(calls), projectDeletedSince })
+    const decoded = decodedFixture()
+    decoded.intake.runRecord.startedAt = startedAt
+    const outcome = await persist({ decoded, scope: { tenantId: 'tenant-1', workspaceId: null } })
+      .catch((error) => error)
+    return { calls, outcome }
+  }
+  const asked = []
+  const current = await run(async (input) => { asked.push(input); return false })
+  assert.equal(current.outcome.persisted, true)
+  assert.deepEqual(asked, [{ tenantId: 'tenant-1', projectNo: 'source-project-1', since: startedAt }])
+
+  for (const [answer, status, code] of [
+    [async () => true, 409, 'STOCK_PREPARATION_PROJECT_DELETE_STALE'],
+    [async () => undefined, 409, 'STOCK_PREPARATION_PROJECT_DELETE_STALE'],
+    [async () => { throw new Error('private database detail') }, 503, 'STOCK_PREPARATION_PERSIST_FAILED'],
+  ]) {
+    const { calls, outcome } = await run(answer)
+    assert.equal(isStockPreparationRuntimePersistFailure(outcome), true)
+    assert.deepEqual([outcome.status, outcome.code, outcome.details], [status, code, {}])
+    assert.equal(JSON.stringify(outcome).includes('source-project-1'), false)
+    assert.equal(outcome.message.includes('private'), false)
+    assert.deepEqual(calls, [], 'refused before any target I/O')
+  }
+  assert.throws(
+    () => createStockPreparationRuntimePersist({ context: contextFixture([]), projectDeletedSince: 'yes' }),
+    (error) => isTrustedSealedExportError(error),
+  )
+  // The capability is only useful when activation hands it over.
+  const activation = require('node:fs').readFileSync(require.resolve('../index.cjs'), 'utf8')
+  assert.match(activation, /createStockPreparationRuntimePersist\(\{\s+context,\s+projectDeletedSince: context\.api\.database\?\.transaction\s+\? scope => wasProjectDeletedSince\(context\.api\.database, scope\) : null,/)
 }
 
 // The sealed runtime rides the SAME persist module as the mvp-persist route, so it inherits the MVP

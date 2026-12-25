@@ -166,9 +166,16 @@ function createConnectionCallPort({ governedEntries, env = process.env } = {}) {
       const capReached = evidence.capReached === true
       const incomplete = incompleteReason(evidence, page)
       if (incomplete) return settle(incomplete, { capReached })
+      // A mapped column no row has was renamed or dropped at the source. It reads as null everywhere, which a later
+      // step would take for an empty cell.
+      const { records } = data.containers.primary
+      const found = page.fieldResolution
+      if (records.length > 0 && described.columns.some((column) => !Object.hasOwn(found, column))) {
+        return settle('source_error', { errorClass: 'CONNECTION_CALL_COLUMN_MISSING' })
+      }
       return settle('ok', {
         complete: true,
-        data: { columns: described.columns, rows: data.containers.primary.records.map(withTextDates) },
+        data: { columns: described.columns, rows: records.map(withTextDates) },
       })
     },
   })
