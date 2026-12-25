@@ -844,6 +844,49 @@ describe('首页项目的表格入口和设置', () => {
     } finally { unmount() }
   })
 
+  it('「导出预览」里点「导出 Excel」会真的下载文件', async () => {
+    h.apiFetch.mockReset()
+    h.apiFetch.mockImplementation(async () => new Response(new Blob(['synthetic']), { status: 200 }))
+    const saved = { create: URL.createObjectURL, revoke: URL.revokeObjectURL }
+    URL.createObjectURL = vi.fn(() => 'blob:synthetic')
+    URL.revokeObjectURL = vi.fn()
+    const download = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    const { root, unmount } = mountIsolated(StockPreparationOperatorHome, {
+      scope: SCOPE, directoryLoaded: true, directory: directoryWith({ projectName, archived: false, pulledRowCount: 3 }), projectTargets: targetList(),
+    })
+    try {
+      const dialog = root.querySelector<HTMLDialogElement>('dialog.sp-home__export-dialog')!
+      dialog.showModal = () => { dialog.open = true }
+      dialog.close = () => { dialog.open = false }
+      expect(find(root, secondary)?.textContent?.trim()).toBe('导出预览')
+      await click(root, secondary)
+      expect(dialog.open).toBe(true)
+      expect(h.apiFetch).not.toHaveBeenCalled()
+      await click(root, 'stock-prep-export-confirm')
+      expect(dialog.open).toBe(false)
+      await vi.waitFor(() => expect(download).toHaveBeenCalledTimes(1))
+      expect(h.apiFetch).toHaveBeenCalledTimes(1)
+      expect(String(h.apiFetch.mock.calls[0][0])).toContain(PROJECT_NO)
+    } finally {
+      unmount()
+      download.mockRestore()
+      URL.createObjectURL = saved.create
+      URL.revokeObjectURL = saved.revoke
+    }
+  })
+
+  it('没有项目名时，「导出预览」只写项目号', async () => {
+    const { root, unmount } = mountIsolated(StockPreparationOperatorHome, {
+      scope: SCOPE, directoryLoaded: true, directory: directoryWith({ archived: false, pulledRowCount: 3 }), projectTargets: targetList(),
+    })
+    try {
+      const dialog = root.querySelector<HTMLDialogElement>('dialog.sp-home__export-dialog')!
+      dialog.showModal = () => { dialog.open = true }
+      await click(root, secondary)
+      expect(dialog.querySelector('p')?.textContent?.trim()).toBe(PROJECT_NO)
+    } finally { unmount() }
+  })
+
   it.each(['missing', 'denied', 'network'] as const)('未获核验的表格留在首页提示 (%s)', async failure => {
     const readVerifiedSheet = vi.fn()
     if (failure === 'network') readVerifiedSheet.mockRejectedValue(new TypeError('synthetic network failure'))
@@ -970,6 +1013,35 @@ describe('工作台首页拉取', () => {
       submit.click()
       expect(onPullProject.mock.calls).toEqual([['SYN-NEW-001']])
       expect(onOpenProject).not.toHaveBeenCalled()
+    } finally { unmount() }
+  })
+
+  it.each([
+    { canPull: true, label: '拉取「P2026-00」' },
+    { canPull: false, label: '打开「P2026-00」' },
+  ])('a complete number that is part of a listed one can still be used ($label)', async ({ canPull, label }) => {
+    const readVerifiedSheet = vi.fn().mockResolvedValue(null)
+    const { root, unmount, onPullProject, submit, type } = mountSearch({ canPull, targetApi: { readVerifiedSheet } })
+    const offer = () => root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-home-use-typed-number"]')
+    try {
+      expect(offer()).toBeNull()
+      await type(' P2026-00 ')
+      expect(offer()).toBeNull()
+      submit.click()
+      await nextTick()
+      expect(offer()?.textContent).toContain(label)
+      expect(onPullProject).not.toHaveBeenCalled()
+      expect(readVerifiedSheet).not.toHaveBeenCalled()
+      await type('P2026-0')
+      expect(offer()).toBeNull()
+      await type('P2026-00')
+      submit.click()
+      await nextTick()
+      offer()!.click()
+      await nextTick()
+      expect(onPullProject.mock.calls).toEqual(canPull ? [['P2026-00']] : [])
+      expect(readVerifiedSheet.mock.calls.map(call => call[0])).toEqual(canPull ? [] : ['P2026-00'])
+      expect(offer()).toBeNull()
     } finally { unmount() }
   })
 

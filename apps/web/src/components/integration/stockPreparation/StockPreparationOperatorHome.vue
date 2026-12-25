@@ -58,7 +58,14 @@
     </div>
     <p
       v-if="searchHint || (pullError && !dismissedFeedback)" ref="pullFeedback" tabindex="-1" class="sp-home__pull-error" role="alert"
-      data-testid="stock-prep-home-pull-error">{{ searchHint || pullError }}</p>
+      data-testid="stock-prep-home-pull-error">
+      {{ searchHint || pullError }}
+      <button
+        v-if="searchHint && typedNumber" type="button" class="sp-home__link"
+        data-testid="stock-prep-home-use-typed-number" @click="pullOrOpen(typedNumber)"
+      >{{ canPull ? bi(`就是这个项目号，拉取「${typedNumber}」`, `This is the full number: pull ${typedNumber}`)
+        : bi(`就是这个项目号，打开「${typedNumber}」`, `This is the full number: open ${typedNumber}`) }}</button>
+    </p>
     <p
       v-else-if="pullingProjectNo || (pullNotice && !dismissedFeedback)" ref="pullFeedback" tabindex="-1" class="sp-home__pull-banner" role="status"
       data-testid="stock-prep-home-pull-status">
@@ -364,7 +371,7 @@
     <dialog ref="exportDialog" class="sp-home__export-dialog" aria-labelledby="sp-export-heading" @close="exportPreview = null">
       <template v-if="exportPreview">
         <h3 id="sp-export-heading">{{ bi('导出预览', 'Export preview') }}</h3>
-        <p>{{ exportPreview.projectName }} · {{ exportPreview.projectNo }}</p>
+        <p>{{ [exportPreview.projectName, exportPreview.projectNo].filter(Boolean).join(' · ') }}</p>
         <p>{{ rowCounts.get(exportPreview.projectNo) || bi('尚未统计有效明细', 'Active count unavailable') }}</p>
         <p>{{ bi('将导出物料清单。实际行数以导出时核对的项目数据为准。', 'The workbook uses the rows verified at export time.') }}</p>
         <div><button class="sp-home__link" type="button" @click="exportDialog?.close()">{{ bi('取消', 'Cancel') }}</button>
@@ -1088,6 +1095,8 @@ const toolbar = ref<HTMLElement>()
 const searchInput = ref<HTMLInputElement>()
 const keyword = ref(props.listQuery?.search ?? '')
 const searchHint = ref('')
+// Offered with the hint above: what was typed can be complete although it is part of a listed number, as P2026-1 is of P2026-10.
+const typedNumber = ref('')
 const dismissedFeedback = ref(false)
 const pullFeedback = ref<HTMLElement>()
 async function focusPullFeedback() {
@@ -1110,8 +1119,15 @@ function requestPull(projectNo: string) {
   emit('pull-project', projectNo.trim())
 }
 
+function pullOrOpen(projectNo: string) {
+  typedNumber.value = ''
+  if (props.canPull) requestPull(projectNo)
+  else void openSheet(projectNo, true)
+}
+
 function submitSearch() {
   if (props.pullingProjectNo) return
+  typedNumber.value = ''
   const value = keyword.value.trim()
   if (!value) {
     searchHint.value = bi('请先在搜索框输入完整项目号。', 'Enter the full project number in the search box.')
@@ -1123,12 +1139,11 @@ function submitSearch() {
   const exact = byNumber ?? (byName.length === 1 ? byName[0] : undefined)
   if (!exact && searchMatches.value.length) {
     searchHint.value = bi('请填写完整项目号，或在下方选择对应项目操作。', 'Enter the full project number or use the action on the matching row.')
+    if (!byName.length) typedNumber.value = value
     searchInput.value?.focus()
     return
   }
-  const target = exact?.projectNo ?? value
-  if (props.canPull) requestPull(target)
-  else void openSheet(target, true)
+  pullOrOpen(exact?.projectNo ?? value)
 }
 const searchTerm = computed(() => keyword.value.trim().toLowerCase())
 const pullOnly = ref(props.listQuery?.pullOnly ?? false)
@@ -1593,7 +1608,8 @@ const removalNoticeText = computed<readonly [string, string] | null>(() => {
   ]
 })
 
-const exportPreview = ref<StockPrepHomeCard | null>(null)
+// Shallow: a deep ref would hold a proxy, and confirming looks for this very card in the plain list.
+const exportPreview = shallowRef<StockPrepHomeCard | null>(null)
 const exportDialog = ref<HTMLDialogElement>()
 function canPreviewExport(card: StockPrepHomeCard) {
   return card.posture.key === 'ready' && !card.postureFromMemory && !needsFill(card)
