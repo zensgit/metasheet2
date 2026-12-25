@@ -967,13 +967,12 @@ function pairSnapshotLines(trees) {
   for (const { part, code } of nodes) if (part && code) numbers.set(part, [code, undefined].includes(numbers.get(part)) ? code : null)
   // The uses that the other batch has as well. An assembly that is issued again adds the uses that it kept.
   const shared = [new Set(uses[1]), new Set(uses[0])]
-  const [byUse, byCode] = ['use', 'code'].map(key => new Map(nodes.map(node => [node[key], []])))
+  const byUse = new Map(nodes.map(node => [node.use, []]))
   for (const node of nodes) {
     node.known = parts[1 - node.side].has(node.part)
     node.number = node.code ?? numbers.get(node.part) ?? null
     node.repeated = positions.some(lines => lines.get(node.position) === null)
     byUse.get(node.use).push(node)
-    byCode.get(node.code).push(node)
   }
   const isOpen = node => !node.twin && !node.gone
   const isCarried = node => Boolean(node.parent) && shared[node.side].has(node.use)
@@ -1033,11 +1032,24 @@ function pairSnapshotLines(trees) {
     Object.assign(after, { twin: before, index: pairs.length })
     pairs.push([before, after])
   }
+  // The open lines of each number, by PLM part.
+  const openParts = new Map()
+  // A line that got its pair, or is gone. When its number has only two open parts left, an assembly may be issued again.
+  function close(node) {
+    leave(node)
+    const parts = openParts.get(node.code)
+    const lines = parts.get(node.part)
+    lines.delete(node)
+    if (lines.size === 0) {
+      parts.delete(node.part)
+      if (parts.size === 2) for (const others of parts.values()) others.forEach(look)
+    }
+    node.children.forEach(place)
+  }
   function pair(before, after) {
     match(before, after)
     for (const node of [before, after]) {
-      leave(node)
-      node.children.forEach(place)
+      close(node)
       // An assembly that is in both batches has the same uses in both. The lines of a shared use are in their places.
       if (!isBelowPair(before, after) || shared[node.side].has(node.use) || (node.parent.known && before.parent.part !== after.parent.part)) continue
       shared[node.side].add(node.use)
@@ -1063,8 +1075,7 @@ function pairSnapshotLines(trees) {
     const isSettled = ({ parent }) => !parent || parent.twin || parent.gone
     for (const node of lines.filter(node => node.code && isPairable(node) && isSettled(node) && isAlone(node, kind => !['anywhere', 'place'].includes(kind)))) {
       node.gone = true
-      leave(node)
-      node.children.forEach(place)
+      close(node)
     }
   }
 
@@ -1073,14 +1084,19 @@ function pairSnapshotLines(trees) {
     const twin = positions[1].get(node.position)
     if (twin && isPairable(node)) match(node, twin)
   }
+  for (const node of nodes.filter(isOpen)) {
+    if (!openParts.has(node.code)) openParts.set(node.code, new Map())
+    const parts = openParts.get(node.code)
+    if (!parts.has(node.part)) parts.set(node.part, new Set())
+    parts.get(node.part).add(node)
+  }
   // A line without a readable part may be any part with its number.
   const unreadable = new Set(nodes.filter(node => isOpen(node) && !node.part).map(node => node.code))
   const isOnlyPart = ([before, after]) => !unreadable.has(before.code) && !unreadable.has(after.code)
     && isAlone(before, kind => kind === 'part', after) && isAlone(after, kind => kind === 'part', before)
-  const pairReissued = lines => pairFound('number', isReissued)([...new Set(lines.map(({ code }) => code))]
-    .map(code => byCode.get(code).filter(isOpen)).filter(open => new Set(open.map(({ part }) => part)).size === 2).flat())
   const steps = [pairFound('below'), findGone, pairFound('part', nodes => isMoved(nodes) && isOnlyPart(nodes)),
-    pairFound('content', nodes => !nodes.every(({ known }) => known) && nodes.every(node => isAlone(node, kind => kind === 'anywhere'))), pairReissued]
+    pairFound('content', nodes => !nodes.every(({ known }) => known) && nodes.every(node => isAlone(node, kind => kind === 'anywhere'))),
+    pairFound('number', nodes => openParts.get(nodes[0].code).size === 2 && isReissued(nodes))]
   nodes.forEach(place)
   for (let step = 0; step < steps.length; step = queues[0].size ? 0 : step + 1) {
     const lines = [...queues[step]]

@@ -1407,6 +1407,21 @@ async function main() {
       assert.ok(Number(process.hrtime.bigint() - started) < 5e9, 'compared within seconds')
     }
   })
+  await run('housings that are issued again one after the other are compared without reading all of their screws again for each', () => {
+    // Each casing has the number of the next housing, so every housing can be paired only after the one before it.
+    const count = 4000
+    const batch = (version, name) => changeBatch(version, [['M', 1, { pathKey: '["m"]' }], ...Array.from({ length: count }, (_, i) => {
+      const [housing, casing] = [name + i, 's' + i]
+      const at = (...path) => ({ pathKey: JSON.stringify(['m', housing, ...path]) })
+      return [['Z' + i, 1, { childName: name, childVersion: name, ...at() }], ['Z' + (i + 1), 1, { childName: 'Casing', parentVersion: name, ...at(casing) }],
+        ...['M8', 'M10'].map(size => ['STD', 1, { childName: size, ...at(casing, size) }])]
+    }).flat()])
+    const [before, after] = [batch(1, 'left'), batch(2, 'right')]
+    const started = process.hrtime.bigint()
+    const { counts, reviewCount } = detailOf(after, before)
+    assert.deepEqual([counts.versionChanged, counts.nameChanged, counts.parentChanged, counts.added + counts.removed, reviewCount], [count, count, count, 0, 0])
+    assert.ok(Number(process.hrtime.bigint() - started) < 5e9, 'compared within seconds')
+  })
   await run('many lines that share one drawing number are told apart without reading them again for each line', () => {
     // Every part changed its name to the one of the next part. Each batch has a part of its own with each of the names
     // as well, which can be either of the two. So all of them hang together.
