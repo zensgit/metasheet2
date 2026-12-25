@@ -1946,6 +1946,10 @@ const nextStep = computed<OperatorNextStepResult | null>(() => {
   if ((step.action === 'pull' || step.action === 'resync' || step.action === 'check') && !canRunPull.value) {
     return { ...step, action: null, actionZh: '', actionEn: '' }
   }
+  // Another project is still being written from this page: the panel below says so, and no pull starts meanwhile.
+  if ((step.action === 'pull' || step.action === 'resync') && syncPanelEl.value?.writingProjectNo) {
+    return { ...step, action: null, actionZh: '', actionEn: '' }
+  }
   // PR-7: 「物料变更确认」 is the PULL tier exactly — absent, not disabled, for anyone else (R-11).
   if (step.action === 'go-refresh-queue' && !canOpenRefreshQueue.value) {
     return { ...step, action: null, actionZh: '', actionEn: '' }
@@ -2167,7 +2171,7 @@ async function loadBoard(projectNo: string, mode: 'open' | 'refresh' = 'open'): 
   if (!target) return
   // S2: this project's sheet state — independent of the board read, silent on failure (switch off is
   // a 404 DISABLED and means "no line", not an error the operator should see).
-  void loadProjectTarget(target)
+  const sheetRead = loadProjectTarget(target)
   if (refresh) {
     refreshing.value = true
     errorCode.value = null
@@ -2176,6 +2180,8 @@ async function loadBoard(projectNo: string, mode: 'open' | 'refresh' = 'open'): 
       const next = await readStockPreparationProjectBoard({ ...props.scope, projectNo: target })
       if (stale()) return
       const nextHandoff = await readStockPreparationHandoff({ ...props.scope, projectNo: target })
+      // The badge reads both answers: a new board beside the earlier sheet state could call an unfinished project ready.
+      await sheetRead
       // STALE RESPONSES ARE DROPPED, not rendered. If a newer load started while this one was in
       // flight — the operator opened another project — this answer is about a project nobody is
       // looking at any more, and writing it would silently show them the wrong board.

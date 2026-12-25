@@ -962,7 +962,8 @@ function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.ran
    * (`nothingToWrite`). A stopped apply cannot finish an earlier write either.
    *
    * A pull that stopped at held rows stays the last word as well until a `complete` preview or an apply: an attempt that
-   * could not read the source, or a first look at a large project, knows nothing newer about the table.
+   * could not read the source, a first look at a large project, or a pull that began reading before that one ended
+   * knows nothing newer.
    */
   async function recordPullOutcome(input = {}) {
     const { tenantId, projectNo } = scope(input)
@@ -996,9 +997,10 @@ function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.ran
       const markedAt = where.last_pull_at === null ? NaN : new Date(where.last_pull_at).getTime()
       const ownMark = input.writtenThrough instanceof Date && input.writtenThrough.getTime() >= markedAt
       const newerPull = input.startedAt instanceof Date && input.startedAt.getTime() > markedAt
+      const olderPull = input.startedAt instanceof Date && input.startedAt.getTime() < markedAt
       const canFinish = !input.stopped && (ownMark || newerPull)
       const held = where.last_pull_outcome === 'previewed' && where.last_pull_code === PROJECT_TARGET_PULL_CODE_HELD
-      const saysLess = outcome === 'refused' || (outcome === 'previewed' && code === null && input.complete !== true)
+      const saysLess = outcome === 'refused' || (outcome === 'previewed' && code === null && (input.complete !== true || olderPull))
       const keep = (failed && noWrite) || (held && saysLess) || (unfinished && !marking && !canFinish)
       const set = { updated_at: at }
       if (Number.isInteger(input.missingComponentsCount) && input.missingComponentsCount >= 0) {

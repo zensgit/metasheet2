@@ -242,11 +242,12 @@ describe('StockPreparationLargeBomPullPanel', () => {
   it.each([
     ['a write that broke off', { runApplyChunk: vi.fn().mockRejectedValue(new StockPreparationProjectSyncCallError(500, 'run', { code: 'INTERNAL_ERROR' })) }, 'failed', 1],
     ['a plan with held rows', { planExpansion: vi.fn().mockResolvedValue({ jobId: 'job-1', status: 'completed', authoritative: true, evidence: { plan: { counts: { add: 1, manual_confirm: 3 } } } }) }, 'confirm_required', 1],
-    ['a plan that failed: the project was not touched', { planExpansion: vi.fn().mockRejectedValue(new StockPreparationProjectSyncCallError(500, 'plan', { code: 'INTERNAL_ERROR' })) }, 'failed', 0],
+    ['a plan without an answer', { planExpansion: vi.fn().mockRejectedValue(new StockPreparationProjectSyncCallError(500, 'plan', { code: 'INTERNAL_ERROR' })) }, 'failed', 1],
+    ['a write that was declined', {}, 'write_declined', 1, { confirmWrite: async () => false }],
     ['a finished write', {}, 'done', 0],
-  ])('tells the page to read the project again after %s', async (_label, overrides, phase, times) => {
+  ] as Array<[string, Record<string, unknown>, string, number, Record<string, unknown>?]>)('tells the page to read the project again after %s', async (_label, overrides, phase, times, props) => {
     const onStopped = vi.fn()
-    const root = mountPanel({ api: doneApi(overrides as never), onStopped })
+    const root = mountPanel({ api: doneApi(overrides as never), onStopped, ...props })
     await flushUi(12)
     expect(phaseOf(root)).toBe(phase)
     expect(onStopped).toHaveBeenCalledTimes(times)

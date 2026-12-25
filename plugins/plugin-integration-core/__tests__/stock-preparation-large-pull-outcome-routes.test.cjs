@@ -17,6 +17,7 @@
 //   LP-9..13  admission, competing stamps, ordinary interruptions and the last handoff
 //   LP-14..15  resuming old checkpoints across skips
 //   LP-16  the notice about held rows stays until a complete preview or a write says otherwise, in both lanes
+//   LP-17  a batch of held rows only is not an unfinished write
 //
 // Synthetic values only.
 
@@ -515,6 +516,9 @@ test('LP-16 the notice about held rows stays until a complete preview or a write
     const stamp = (outcome, extra) => w.store.recordPullOutcome({ tenantId: TENANT, projectNo: PROJECT, outcome, ...extra })
     assert.equal(await stamp('refused', { code: 'TABLE_ACTION_PLAN_CHANGED' }), false)
     assert.equal(await stamp('previewed', { complete: false }), false)
+    // A complete preview that began reading PLM before this one ended: PLM may have changed since.
+    const before = new Date(new Date(w.row().last_pull_at).getTime() - 1)
+    assert.equal(await stamp('previewed', { complete: true, startedAt: before }), false)
     assert.deepEqual(w.lastPull(), HELD)
 
     // Complete previews, also when the person does not write what they found.
@@ -526,10 +530,36 @@ test('LP-16 the notice about held rows stays until a complete preview or a write
     assert.equal((await w.plan(PULLER)).counts.manual_confirm, 0)
     assert.deepEqual(w.lastPull(), ['previewed', null], 'the background lane')
     assert.equal((await w.shown()).overview, 'ready')
+
+    // The same in the background lane: the colleague's pull stops at held rows while this expansion is being planned.
+    const plans = w.h.projectTargetStore.recordPullOutcome
+    w.store.recordPullOutcome = async (input) => {
+      w.store.recordPullOutcome = plans
+      await plans({ tenantId: TENANT, projectNo: PROJECT, outcome: HELD[0], code: HELD[1], at: new Date(input.startedAt.getTime() + 1) })
+      return plans(input)
+    }
+    assert.equal((await w.plan(PULLER)).counts.manual_confirm, 0)
+    assert.deepEqual(w.lastPull(), HELD, 'the older expansion')
+
     await hold()
     w.lines = [...numbered(2), '0003']
     await w.finish(await w.approve(PULLER), PULLER)
     assert.deepEqual(w.lastPull(), ['applied', null])
+  })
+})
+
+test('LP-17 a batch of held rows only does not mark the write as unfinished', async () => {
+  // 101 held decisions fill the first batch and leave the job paused, although nothing on the sheet changes.
+  const pairs = numbered(101).flatMap((part) => [part, part])
+  await world({ lines: pairs }, async (w) => {
+    const { jobId, counts } = await w.plan(PULLER)
+    assert.deepEqual([counts.add, counts.manual_confirm], [0, 101])
+    const approved = await w.call('POST', `${JOBS_PATH}/:jobId/apply-jobs`, { params: { jobId }, body: { confirm: { acceptManualConfirmHold: true } } })
+    assert.equal(approved.statusCode, 202, JSON.stringify(approved.body))
+    const job = { jobId, applyJobId: approved.body.data.jobId }
+    assert.equal((await w.batch(job, PULLER)).body.data.status, 'paused')
+    assert.equal(w.creates(), 0)
+    assert.deepEqual(w.lastPull(), HELD)
   })
 })
 

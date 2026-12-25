@@ -146,7 +146,7 @@ const emit = defineEmits<{
    * it), because a partial write still put rows in the sheet.
    */
   (e: 'synced'): void
-  /** The run ended without landing, after the server had recorded something about the project: re-read it. */
+  /** The run ended without landing. The server may have recorded something about the project meanwhile: re-read it. */
   (e: 'stopped'): void
 }>()
 
@@ -248,7 +248,7 @@ onMounted(async () => {
       if (state.phase === 'done') {
         announcedCompletion = true
         emit('synced')
-      } else if (state.phase === 'confirm_required' || (state.phase === 'failed' && state.applyJobId !== null)) {
+      } else if (!running.value) {
         announcedCompletion = true
         emit('stopped')
       }

@@ -2005,6 +2005,38 @@ describe('项目备料页 — the operator project board', () => {
     expect(text('posture')).not.toBe('正在跑')
   })
 
+  it('the button of the next step pulls the project on screen, not the number typed into the box, and is away while another project is written', async () => {
+    h.apiFetch.mockImplementation(async (path: string) => {
+      if (path.includes('/target?') || path.endsWith('/target')) return notFound('STOCK_PREPARATION_PROJECT_SHEETS_DISABLED')
+      if (path.includes('/operator/projects')) return ok(directoryPayload())
+      if (path.includes('/board')) return ok(boardPayload({ pendingDecisionCount: 0, pulledRowCount: 0, activePulledRowCount: 0 }))
+      if (path.includes('/handoff')) return new Response('', { status: 404 })
+      return ok({})
+    })
+    const dryRun = vi.fn().mockResolvedValue({ status: 'large_bom_bounded', canApply: false, dryRunToken: null, counts: {}, evidence: {} })
+    let finish: (value: unknown) => void = () => {}
+    const root = await mountBoard({
+      syncApi: syncApiDouble({ dryRun }),
+      largeBomApi: { ...largeBomApiDouble(), runApplyChunk: vi.fn(() => new Promise((resolve) => { finish = resolve })) },
+      largeBomPollWait: async () => {},
+    })
+    const action = () => root.querySelector('[data-testid="stock-prep-project-board-next-step-action"]') as HTMLButtonElement | null
+    expect(action()?.textContent).toContain('拉取')
+    await runPullPanel(root, 'PRJ-OTHER')
+    expect(action(), 'pressing it would cut the write of PRJ-OTHER off').toBeNull()
+    expect(root.querySelector('[data-testid="stock-prep-project-sync-writing"]')?.textContent).toContain('项目「PRJ-OTHER」还在这一页后台拉取')
+    finish({ jobId: 'apply_1', status: 'succeeded', counts: { created: 620, updated: 0, inactive: 0, skipped: 0, held: 0, failed: 0 } })
+    await flush()
+    const box = root.querySelector('[data-testid="stock-prep-project-sync-project-no"]') as HTMLInputElement
+    expect(box.value).toBe('PRJ-OTHER')
+    box.value = ''
+    box.dispatchEvent(new Event('input'))
+    await flush()
+    action()!.click()
+    await flush()
+    expect(dryRun.mock.calls.map(([projectNo]) => projectNo), 'also with an emptied box').toEqual(['PRJ-OTHER', PROJECT_NO])
+  })
+
   it('a background pull started for another project does not put this board in the running state', async () => {
     const root = await mountBoard({
       syncApi: syncApiDouble({
@@ -4051,23 +4083,35 @@ describe('项目备料页 — the operator project board', () => {
     return { control, get, api: { get, create: vi.fn(), list: vi.fn().mockResolvedValue({ count: 0, limit: 200, items: [] }) } }
   }
 
-  it('a refresh that follows no pull keeps the known sheet state on screen while it asks again', async () => {
+  it('a refresh shows the new counts and the new sheet state together, never one beside the old other', async () => {
     const state: ConfirmPanelState = { boardPending: 2, byStatus: { confirmed: 0, pending: 2 } }
     routeApiWithConfirmPanel(state)
-    const { control, get, api } = holdableSheet()
-    const root = await mountBoard({ projectTargetApi: api })
+    const sheet = { status: 'active', sheetId: SHEET_ID, viewId: VIEW_ID, lastPullOutcome: 'applied', lastPullCode: null as string | null, may: { create: false, archive: false, restore: false } }
+    let answer: (() => void) | null = null
+    let hold = false
+    const get = vi.fn(() => new Promise((resolve) => {
+      if (hold) answer = () => resolve({ ...sheet })
+      else resolve({ ...sheet })
+    }))
+    const root = await mountBoard({ projectTargetApi: { get, create: vi.fn(), list: vi.fn().mockResolvedValue({ count: 0, limit: 200, items: [] }) } })
+    const word = () => root.querySelector('[data-testid="stock-prep-project-board-posture"]')?.textContent?.trim()
+    const before = word()
+    expect(before).toContain('2')
     toggleConfirmPanel(root)
     await flush()
-    const before = get.mock.calls.length
 
-    control.hold = true
+    // A colleague decided both rows, and that write broke off. The counts answer before the sheet state.
+    hold = true
     state.byStatus = { confirmed: 2, pending: 0 }
     state.boardPending = 0
     ;(root.querySelector('[data-testid="stock-prep-confirmation-queue-refresh"]') as HTMLButtonElement).click()
     await flush()
-    expect(get.mock.calls.length, 'the sheet state is asked for again').toBeGreaterThan(before)
-    expect(root.querySelector('[data-testid="stock-prep-project-board-posture"]')?.textContent?.trim()).toBe('可以导出')
-    expect(root.querySelector('[data-testid="stock-prep-project-board-next-step"]')?.getAttribute('data-next-step')).toBe('resync')
+    expect(answer, 'the sheet state is asked for again').not.toBeNull()
+    expect(word(), 'neither 可以导出 nor an unknown state meanwhile').toBe(before)
+    Object.assign(sheet, { lastPullOutcome: 'failed', lastPullCode: 'STOCK_PREP_LARGE_WRITE_UNFINISHED' })
+    answer!()
+    await flush()
+    expect(word()).toBe('上次没有写完')
   })
 
   it('after a pull the earlier sheet state proves nothing, so the page waits for the new one', async () => {

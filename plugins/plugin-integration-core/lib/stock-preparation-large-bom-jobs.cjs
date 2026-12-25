@@ -1617,8 +1617,10 @@ async function runLargeBomCheckpointApplyJobChunk(input = {}) {
       }
       end += 1
     }
-    // Mark only after all gates pass, before even storing 'running'.
-    if (typeof input.onRunAdmitted === 'function') await input.onRunAdmitted(writes > 0)
+    // Mark only after all gates pass, before even storing 'running'. A held row changes nothing on the sheet.
+    if (typeof input.onRunAdmitted === 'function') {
+      await input.onRunAdmitted(decisions.slice(start, end).some(({ decision }) => decision !== 'skip' && decision !== 'manual_confirm'))
+    }
     if (start >= decisions.length) {
       job.status = terminalApplyStatus(job.counts)
       job.updatedAt = isoNow(typeof input.now === 'function' ? input.now() : undefined)

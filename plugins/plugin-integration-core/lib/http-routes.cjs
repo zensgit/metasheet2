@@ -11777,7 +11777,7 @@ function requireStockPreparationAudit() {
       // The page does not go on to write a plan with held rows, so the pull ends here. A plan without any is the complete
       // preview of a large project: whatever an earlier pull was held by is gone, also when the person does not write now.
       const heldPlan = planned.planEvidence.counts.manual_confirm > 0
-      await stampProjectPullOutcome(planProjectAction, routeScope.tenantId, { outcome: 'previewed', complete: !heldPlan, ...(heldPlan ? previewStampCode('manual_confirm_required') : {}) })
+      await stampProjectPullOutcome(planProjectAction, routeScope.tenantId, { outcome: 'previewed', startedAt: new Date(job.createdAt), complete: !heldPlan, ...(heldPlan ? previewStampCode('manual_confirm_required') : {}) })
       if (isPlainObject(planProjectAction.projectTarget)) await updateProjectOverviewRowBestEffort(routeScope.tenantId, planProjectAction.projectTarget.projectNo)
       return sendOk(res, pullBatchLanes.withPullBatchStanza(largeBomJobResponse(publicBackgroundExpansionJob(planned)), planPullBatch && planPullBatch.preview))
     },

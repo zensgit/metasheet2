@@ -2166,21 +2166,29 @@ describe('StockPreparationProjectSyncPanel', () => {
       expect(channel.getAttribute('data-phase')).toBe('done')
     })
 
-    it('R78-d3 (kept): A → B → A, then 同步 again — the old channel is unmounted and its write stops between chunks', async () => {
-      const { root, board, double, jobApi, channel, releaseChunk } = await largeTrialOnAHeldAtChunk('running')
+    it('R78-d3: while A is written in the background no other run starts, on A or on B; afterwards one does', async () => {
+      const { root, board, double, channel, releaseChunk } = await largeTrialOnAHeldAtChunk()
+      const button = () => root.querySelector('[data-testid="stock-prep-project-sync-run"]') as HTMLButtonElement
+      const why = () => root.querySelector('[data-testid="stock-prep-project-sync-writing"]')?.textContent?.trim() ?? null
+      expect(button().disabled, 'another run would cut the write of A off').toBe(true)
+      expect(why()).toBe('这个项目还在后台拉取,完成后才能再拉取。')
       board.projectNo = PROJECT_B
       await flushUi()
-      board.projectNo = PROJECT_A
-      await flushUi()
-      ;(double.dryRun as ReturnType<typeof vi.fn>).mockResolvedValue(PLAN)
-      await press(root, 'stock-prep-project-sync-run')
-      expect(channel.isConnected, 'the new run unmounts the old channel').toBe(false)
-      expect(root.querySelector('[data-testid="stock-prep-large-bom-pull"]')).toBeNull()
-      expect(verdictOf(root)).toBe('imported')
-      // The held chunk answers "still running": the unmounted loop must not tick again.
+      expect(button().disabled).toBe(true)
+      expect(why()).toContain(`项目「${PROJECT_A}」还在这一页后台拉取`)
+      const box = root.querySelector('[data-testid="stock-prep-project-sync-project-no"]') as HTMLInputElement
+      box.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter' }))
+      await flushUi(12)
+      expect(double.dryRun, 'Enter in the box starts nothing either').toHaveBeenCalledTimes(1)
+      expect(channel.isConnected).toBe(true)
       releaseChunk()
       await flushUi(12)
-      expect(jobApi.runApplyChunk).toHaveBeenCalledTimes(1)
+      expect(channel.getAttribute('data-phase')).toBe('done')
+      expect(why()).toBeNull()
+      ;(double.dryRun as ReturnType<typeof vi.fn>).mockResolvedValue(PLAN)
+      await press(root, 'stock-prep-project-sync-run')
+      expect(verdictOf(root)).toBe('imported')
+      expect(root.querySelector('[data-testid="stock-prep-large-bom-pull"]'), 'the finished channel goes').toBeNull()
     })
 
     function activeTarget(log: string[], options: { restore?: () => Promise<unknown>; archived?: boolean } = {}): StockPreparationProjectTargetApi {
