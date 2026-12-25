@@ -87,7 +87,7 @@ if ($LASTEXITCODE) { throw '宜搭预演失败' }
 
 ### 第一次使用宜搭前登记负责人
 
-宜搭只由一个负责人账号配置和推送。没有登记时，页面只会提示暂时读不到宜搭配置。每个站点登记一次，**登记后不能更换，也不能撤销**，所以要由项目负责人指定一个长期使用的账号。它必须已启用、只加入一个组织，并且是平台管理员或集成管理员。新站点先按快速指南用 `bootstrap-admin.bat` 建好第一个管理员。它只读取 `docker\app.env`，配置放在别处时，改用 `scripts\ops\multitable-onprem-bootstrap-admin.ps1` 并带上 `-EnvFile`。配置文件里的 `ENCRYPTION_KEY` 和 `ENCRYPTION_SALT` 要先设置好，保存宜搭凭据后不能再改。
+宜搭只由一个负责人账号配置和推送。没有登记时，页面读不到宜搭配置，只会提示网络或服务器问题。每个站点登记一次，**登记后不能更换，也不能撤销**，所以要由项目负责人指定一个长期使用的账号。它必须已启用、只加入一个组织，并且是平台管理员或集成管理员。新站点先按快速指南用 `bootstrap-admin.bat` 建好第一个管理员。它只读取 `docker\app.env`，并经 80 端口的反向代理核对登录。配置放在别处，或没有反向代理时，改用 `scripts\ops\multitable-onprem-bootstrap-admin.ps1`，带上 `-EnvFile` 和 `-ApiBase http://127.0.0.1:<后端端口>/api`。配置文件里的 `ENCRYPTION_KEY` 和 `ENCRYPTION_SALT` 要先设置好，保存宜搭凭据后不能再改。
 
 使用带 `Register-YidaOwner.ps1` 的离线套件时，在套件根目录先执行下面的命令，把登录名换成实际值。它只查看，不写入。已经登记过时会直接显示是谁。
 

@@ -8,15 +8,17 @@ $data = Join-Path $fixture 'db.json'
 $calls = Join-Path $fixture 'calls.log'
 $script = Join-Path $PSScriptRoot '../Register-YidaOwner.ps1'
 $encoding = [Console]::OutputEncoding
+$before = @{}
+foreach ($name in 'TEST_DB', 'TEST_CALLS', 'TEST_TOOL_FAILS', 'TEST_CONNECTION_LOST_LATER', 'PGHOST') { $before[$name] = [Environment]::GetEnvironmentVariable($name) }
 
 function Write-Text([string]$File, [string]$Text) {
   [void][IO.Directory]::CreateDirectory((Split-Path $File))
   [IO.File]::WriteAllText($File, $Text, (New-Object Text.UTF8Encoding($false)))
 }
-function Set-Database([string]$Registered, [string]$Orgs = '["o1"]', [string]$Refusal = '') {
-  Write-Text $data "{`"registered`":[$Registered],`"orgs`":$Orgs,`"refusal`":`"$Refusal`",`"accounts`":[$ada,$bob]}"
+function Set-Database([string]$Registered, [string]$Orgs = '["o1"]', [string]$Refusal = '', [string]$Schema = 'site') {
+  Write-Text $data "{`"registered`":[$Registered],`"orgs`":$Orgs,`"refusal`":`"$Refusal`",`"schema`":`"$Schema`",`"accounts`":[$ada,$bob]}"
 }
-# What was committed: 'commit' for a transaction of the script itself, the account id for a run of the tool.
+# The account id of every run of the tool, and any transaction of the script itself that was not rolled back.
 function Get-Writes { if (Test-Path -LiteralPath $calls) { @(Get-Content -LiteralPath $calls) -join ',' } else { '' } }
 # The shell that a site uses, whatever shell runs this test.
 function Invoke-Script([string[]]$Arguments) {
@@ -42,18 +44,18 @@ try {
   Write-Text (Join-Path $core 'node_modules\pg\index.js') @"
 const fs = require('node:fs')
 exports.Client = class {
-  constructor(options) { this.url = options.connectionString; this.host = 'localhost'; this.port = 5432; this.database = 'ms' }
+  constructor(options) { this.url = options.connectionString; this.host = 'localhost'; this.port = 5432 }
   async connect() {
     const { DATABASE_URL, PGOPTIONS, PGHOST } = process.env
     if (this.url !== 'postgres://site/ms?a=b' || DATABASE_URL !== this.url || PGOPTIONS !== '-c search_path=site' || PGHOST) throw Object.assign(new Error('secret'), { code: 'ECONNREFUSED' })
   }
   async query(text, values) {
     const db = JSON.parse(fs.readFileSync(process.env.TEST_DB, 'utf8'))
-    if (text.startsWith('BEGIN')) this.open = true
-    if (text === 'ROLLBACK') this.open = false
-    if (text === 'COMMIT') fs.appendFileSync(process.env.TEST_CALLS, 'commit\n')
-    if (text === 'STEP' && !this.open) throw new Error('not in a transaction')
-    if (text === 'STEP' && db.refusal) throw Object.assign(new Error('refused'), { code: db.refusal })
+    if (text === 'BEGIN ISOLATION LEVEL READ COMMITTED') { this.open = true; process.once('exit', () => { if (this.open) fs.appendFileSync(process.env.TEST_CALLS, 'left open\n') }) }
+    else if (text === 'ROLLBACK') this.open = false
+    else if (text === 'STEP' && this.open) { if (db.refusal) throw Object.assign(new Error('refused'), { code: db.refusal }) }
+    else if (!text.startsWith('SELECT ')) fs.appendFileSync(process.env.TEST_CALLS, 'unexpected ' + text + '\n')
+    if (text.includes('current_schema()')) return { rows: [{ name: 'ms', schema: db.schema }] }
     if (text.includes('initialization_anchor')) return { rows: db.registered }
     if (text.includes('FROM users')) return { rows: db.accounts.filter(account => account.login === values[0]) }
     if (text.includes('FROM user_orgs')) return { rows: db.orgs.map(org_id => ({ org_id })) }
@@ -86,14 +88,14 @@ console.log('{"ok":true,"status":"provisioned"}')
   $env:PGHOST = 'console-host'
   $at = @('-RootDir', $site, '-EnvFile', $config)
   $me = $at + @('-Login', 'ADA@example.test')
-  $go = $me + @('-ConfirmId', 'u-1')
+  $go = $me + @('-Code', '000000000000')
 
   Set-Database ''
   [void](Expect 'a call without the site' 1 '需要 -RootDir 和 -EnvFile' @('-Login', 'ada@example.test'))
   [void](Expect 'a folder that is not the site' 1 '安装目录里没有登记工具' @('-RootDir', $fixture, '-EnvFile', $config))
   [void](Expect 'nobody is registered' 0 '还没有登记宜搭负责人' $at)
-  [void](Expect 'a registration without an account' 1 '登记需要用 -Login 指定账号' ($at + @('-ConfirmId', 'u-1')))
-  [void](Expect 'an unknown account' 1 '登录名 nobody@example.test 对应 0 个账号' ($at + @('-Login', 'nobody@example.test', '-ConfirmId', 'u-1')))
+  [void](Expect 'a registration without an account' 1 '登记需要用 -Login 指定账号' ($at + @('-Code', '000000000000')))
+  [void](Expect 'an unknown account' 1 '登录名 nobody@example.test 对应 0 个账号' ($at + @('-Login', 'nobody@example.test', '-Code', '000000000000')))
   Set-Database '' '[]'
   [void](Expect 'an account without an organization' 1 '加入了 0 个组织' $go)
   Set-Database '' '["o1","o2"]'
@@ -101,7 +103,7 @@ console.log('{"ok":true,"status":"provisioned"}')
   Set-Database '' '["o1"]' 'YIDA_INITIALIZATION_DENIED'
   [void](Expect 'an account without the right' 1 '它必须已启用，并且是平台管理员或集成管理员' $go)
   Set-Database '' '["o1"]' 'YIDA_INITIALIZATION_CONFLICT'
-  [void](Expect 'another refusal of the server' 1 '预演没有通过，没有写入：YIDA_INITIALIZATION_CONFLICT' $go)
+  [void](Expect 'another refusal of the server' 1 '预演没有通过。没有写入：YIDA_INITIALIZATION_CONFLICT' $go)
 
   Set-Database ''
   $keep = [IO.File]::ReadAllText($config)
@@ -114,9 +116,17 @@ console.log('{"ok":true,"status":"provisioned"}')
 
   $result = Expect 'a look at the account' 0 '姓名 Ada 张' $me
   $next = @($result.Lines | Where-Object { $_ -match '^powershell\.exe ' })
-  $want = "-RootDir '$site' -EnvFile '$($config.Replace("'", "''"))' -Login 'ada@example.test' -ConfirmId 'u-1'"
-  if ($next.Count -ne 1 -or !$next[0].EndsWith($want)) { throw "the next command is not the expected one:`n$($result.Lines -join "`n")" }
-  [void](Expect 'an account that is not the one that was shown' 1 '不是刚才查看的账号' ($me + @('-ConfirmId', 'u-2')))
+  $want = "-RootDir '$site' -EnvFile '$($config.Replace("'", "''"))' -Login 'ada@example.test' -Code "
+  if ($next.Count -ne 1 -or $next[0] -notmatch ([regex]::Escape($want) + '([0-9a-f]{12})$') -or !$result.Text.Contains('localhost:5432/ms(site)')) {
+    throw "the next command is not the expected one:`n$($result.Lines -join "`n")"
+  }
+  [void](Expect 'a code that was not shown' 1 '和查看时不一样了' $go)
+  $go = $me + @('-Code', $Matches[1])
+  Set-Database '' '["o2"]'
+  [void](Expect 'an account that moved to another organization' 1 '和查看时不一样了' $go)
+  Set-Database '' '["o1"]' '' 'copy'
+  [void](Expect 'another schema of the database' 1 '和查看时不一样了' $go)
+  Set-Database ''
   $env:TEST_TOOL_FAILS = '1'
   [void](Expect 'a registration that did not work' 1 '没有查到登记结果' $go 'u-1')
   $env:TEST_TOOL_FAILS = ''
@@ -133,13 +143,16 @@ console.log('{"ok":true,"status":"provisioned"}')
   Write-Host 'ok - the command that was shown registers the account'
   $writes = Get-Writes
   [void](Expect 'the same registration again' 0 '已登记的宜搭负责人：Ada 张（ada@example.test，账号 ID u-1）' $go $writes)
+  [void](Expect 'a code of another account' 1 '和查看时不一样了' ($me + @('-Code', '000000000000')) $writes)
   [void](Expect 'a look without an account' 0 '已登记的宜搭负责人：Ada 张' $at $writes)
-  [void](Expect 'a second account' 1 '已经登记了另一个账号，不能更换：Ada 张' ($at + @('-Login', 'bob@example.test', '-ConfirmId', 'u-2')) $writes)
+  [void](Expect 'a second account' 1 '已经登记了另一个账号，不能更换：Ada 张' ($at + @('-Login', 'bob@example.test')) $writes)
   Set-Database $ada '["o1"]' 'AUTOMATION_ACTOR_AUTHORITY_DENIED'
-  [void](Expect 'a registered account that lost its right' 1 '现在不能使用宜搭：Ada 张' $me $writes)
+  [void](Expect 'a registered account that lost its right' 1 '登记的账号现在不能使用宜搭：Ada 张' $me $writes)
+  Set-Database $ada '["o1"]' 'AUTOMATION_ACTOR_AUTHORITY_UNAVAILABLE'
+  [void](Expect 'a right that could not be checked' 1 '没能核对登记账号的权限：Ada 张' $me $writes)
   Write-Host 'YiDa owner registration checks passed'
 } finally {
   [Console]::OutputEncoding = $encoding
-  foreach ($name in 'TEST_DB', 'TEST_CALLS', 'TEST_TOOL_FAILS', 'TEST_CONNECTION_LOST_LATER', 'PGHOST') { Remove-Item "Env:$name" -ErrorAction SilentlyContinue }
+  foreach ($name in $before.Keys) { [Environment]::SetEnvironmentVariable($name, $before[$name]) }
   if (Test-Path -LiteralPath $fixture) { Remove-Item -LiteralPath $fixture -Recurse -Force }
 }
