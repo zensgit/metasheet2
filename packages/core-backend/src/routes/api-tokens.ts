@@ -28,6 +28,7 @@ import {
   UpdateWebhookSchema,
   type WebhookDelivery,
 } from '../multitable/webhooks'
+import { namedOrgId } from '../org/org-membership-at-home'
 
 const logger = new Logger('ApiTokenRoutes')
 
@@ -84,7 +85,7 @@ function getSheetId(value: unknown): string {
 }
 
 function getOrgId(value: unknown): string {
-  return typeof value === 'string' ? value.trim() : ''
+  return namedOrgId(value) ?? ''
 }
 
 function isAdminRequest(req: Request): boolean {

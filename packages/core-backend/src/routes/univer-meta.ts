@@ -6400,8 +6400,7 @@ const INVALID_DISPLAY_NAME_MESSAGE =
  * `IS NOT DISTINCT FROM` 匹配,只会匹到同样没有租户的行 —— 不会跨到任何具体租户。
  */
 export function resolveTemplateTenantId(req: Request): string | null {
-  const tenantId = req.authenticatedTenantId
-  return typeof tenantId === 'string' && tenantId.trim().length > 0 ? tenantId.trim() : null
+  return namedOrgId(req.authenticatedTenantId) ?? null
 }
 
 /**

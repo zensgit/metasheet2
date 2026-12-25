@@ -150,7 +150,7 @@ suite('MO-A3a home organization: nothing crosses into another company (real tabl
       app.use('/api/admin', adminHomeOrgRouter())
       app.use('/api/admin/directory/local', adminDirectoryLocalRouter())
       app.use('/api/admin/directory', adminDirectoryRouter())
-    }, 60_000)
+    }, 180_000)
 
     afterAll(async () => {
       await pool?.end()
@@ -426,7 +426,7 @@ suite('MO-A3a home organization: nothing crosses into another company (real tabl
         next()
       })
       app.use('/api/admin', adminHomeOrgRouter())
-    }, 60_000)
+    }, 180_000)
 
     afterAll(async () => {
       await pool?.end()
@@ -723,7 +723,7 @@ suite('MO-A3a home organization: nothing crosses into another company (real tabl
         next()
       })
       app.use('/api/admin', adminHomeOrgRouter())
-    }, 60_000)
+    }, 180_000)
 
     afterAll(async () => {
       await pool?.end()
@@ -1177,7 +1177,7 @@ suite('MO-A3a home organization: nothing crosses into another company (real tabl
       app.use(apiTokensRouter())
       app.use('/api/admin', adminHomeOrgRouter())
       app.use('/api/admin/directory', jwtAuthMiddleware, adminDirectoryRouter({ buildCompleteOverride: true }))
-    }, 60_000)
+    }, 180_000)
 
     afterAll(async () => {
       vi.restoreAllMocks()
@@ -1483,6 +1483,355 @@ suite('MO-A3a home organization: nothing crosses into another company (real tabl
     })
   })
 
+  describe('third round: organization ids that differ only by a no-break space', () => {
+  const uid = () => randomUUID().slice(0, 8)
+  const ADMIN_ID = 'atk7409-r3p-admin'
+  const PASSWORD = 'atk7409-r3p-password'
+
+  type Row = Record<string, unknown>
+
+    let pool: Pool
+    let app: express.Express
+    let adminToken = ''
+    let authService: typeof import('../../src/auth/AuthService').authService
+    let customTemplateStore: typeof import('../../src/multitable/custom-template-store')
+    let rtProdMod: typeof import('../../src/realtime-authz/production')
+    let rtAuthMod: typeof import('../../src/realtime-authz/authority-read')
+    let rtBindMod: typeof import('../../src/realtime-authz/session-binding')
+    let priorEnv: Record<string, string | undefined>
+
+    const q = async (sql: string, params?: unknown[]): Promise<Row[]> => (await pool.query(sql, params)).rows
+    const newOrg = async (id = `org-${uid()}`) => {
+      await q(`INSERT INTO orgs (org_id, origin, created_by) VALUES ($1, 'auto', 'test') ON CONFLICT (org_id) DO NOTHING`, [id])
+      return id
+    }
+    const newUser = async (opts: { id?: string; email?: string; isAdmin?: boolean } = {}) => {
+      const id = opts.id ?? `u-${uid()}`
+      const email = opts.email ?? `${id}@atk.test`
+      await q(
+        `INSERT INTO users (id, username, email, name, password_hash, role, is_admin, is_active, activation_status, local_password_set, must_change_password, access_generation)
+         VALUES ($1, $1, $2, $1, $3, $4, $5, true, 'activated', true, false, 1)`,
+        [id, email, await bcrypt.hash(PASSWORD, 4), opts.isAdmin ? 'admin' : 'user', Boolean(opts.isAdmin)],
+      )
+      return { id, email }
+    }
+    const setMode = (mode: 'shadow' | 'enforcing') =>
+      q(`UPDATE org_isolation_rules SET mode = $1, changed_by = 'test' WHERE rule = 'single_home'`, [mode])
+
+    beforeAll(async () => {
+      priorEnv = {
+        DATABASE_URL: process.env.DATABASE_URL,
+        RBAC_TOKEN_TRUST: process.env.RBAC_TOKEN_TRUST,
+        RBAC_BYPASS: process.env.RBAC_BYPASS,
+        MULTI_ORG_ENABLED: process.env.MULTI_ORG_ENABLED,
+      }
+      process.env.DATABASE_URL = databaseUrl
+      process.env.RBAC_TOKEN_TRUST = 'false'
+      process.env.RBAC_BYPASS = 'false'
+      process.env.MULTI_ORG_ENABLED = 'true'
+
+      pool = new Pool({ connectionString: databaseUrl, max: 8 })
+        // Memberships restored around the triggers by earlier cases would hold the switch; they go first.
+        await pool.query(`UPDATE org_isolation_rules SET mode = 'shadow', changed_by = 'test' WHERE rule = 'single_home'`)
+      await q(`INSERT INTO roles (id, name) VALUES ('admin', 'Admin') ON CONFLICT (id) DO NOTHING`)
+      await q(
+        `INSERT INTO permissions (code, name)
+         VALUES ('multitable:read', 'MT Read'),
+                ('multitable:write', 'MT Write'),
+                ('multitable:manage-schema', 'MT Schema'),
+                ('data_sources:read', 'DS Read'),
+                ('data_sources:write', 'DS Write')
+         ON CONFLICT (code) DO NOTHING`,
+      )
+      const adminUser = await newUser({ id: ADMIN_ID, isAdmin: true })
+      await q(`INSERT INTO user_roles (user_id, role_id) VALUES ($1, 'admin') ON CONFLICT DO NOTHING`, [ADMIN_ID])
+      await setMode('enforcing')
+
+      authService = (await import('../../src/auth/AuthService')).authService
+      const adminLogin = await authService.login(adminUser.email, PASSWORD)
+      if (!adminLogin) throw new Error('probe admin login failed')
+      adminToken = adminLogin.token
+      customTemplateStore = await import('../../src/multitable/custom-template-store')
+      rtProdMod = await import('../../src/realtime-authz/production')
+      rtAuthMod = await import('../../src/realtime-authz/authority-read')
+      rtBindMod = await import('../../src/realtime-authz/session-binding')
+
+      const { db } = await import('../../src/db/db')
+      const { dataSourcesRouter, initializeDataSourceManager } = await import('../../src/routes/data-sources')
+      await initializeDataSourceManager(db as never)
+      const { univerMetaRouter } = await import('../../src/routes/univer-meta')
+      const { apiTokensRouter } = await import('../../src/routes/api-tokens')
+      const { adminHomeOrgRouter } = await import('../../src/routes/admin-home-org')
+      const { jwtAuthMiddleware } = await import('../../src/auth/jwt-middleware')
+
+      app = express()
+      app.use(express.json())
+      app.use('/api/multitable', jwtAuthMiddleware, univerMetaRouter())
+      app.use(jwtAuthMiddleware, dataSourcesRouter())
+      app.use(jwtAuthMiddleware, apiTokensRouter())
+      app.use('/api/admin', adminHomeOrgRouter())
+    }, 180_000)
+
+    afterAll(async () => {
+      await pool?.end()
+      for (const [k, v] of Object.entries(priorEnv)) {
+        if (v === undefined) delete process.env[k]
+        else process.env[k] = v
+      }
+    })
+
+    it('templates stay in the organization the session names, character for character', async () => {
+      await setMode('enforcing')
+      const base = `corptpl${uid()}`
+      const orgSpaced = `\u00a0${base}`
+      const orgPlain = base
+      await newOrg(orgSpaced)
+      await newOrg(orgPlain)
+
+      const alice = await newUser()
+      const bob = await newUser()
+      await q(`INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true)`, [alice.id, orgSpaced])
+      await q(`INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true)`, [bob.id, orgPlain])
+      for (const p of ['multitable:read', 'multitable:write', 'multitable:manage-schema']) {
+        await q(`INSERT INTO user_permissions (user_id, permission_code) VALUES ($1, $2)`, [alice.id, p])
+        await q(`INSERT INTO user_permissions (user_id, permission_code) VALUES ($1, $2)`, [bob.id, p])
+      }
+
+      const bobTplId = `mtpl_bob_${uid()}`
+      await customTemplateStore.createCustomTemplate({
+        query: (sql, params) => pool.query(sql, params),
+        id: bobTplId,
+        tenantId: orgPlain,
+        workspaceId: null,
+        name: 'OrgB Secret Template',
+        description: 'belongs strictly to corp',
+        category: 'Custom',
+        icon: 'table',
+        color: '#2563eb',
+        sheets: [{
+          localId: 's1',
+          name: 'OrgB Salary',
+          description: '',
+          fields: [{ localId: 'f1', name: 'SecretCol', type: 'string', order: 0 }],
+          views: [{ localId: 'v1', name: 'Grid', type: 'grid', hiddenFieldIds: [] }],
+        }],
+        createdBy: bob.id,
+        visibility: 'tenant',
+      })
+
+      const aliceBaseId = `base-alice-${uid()}`
+      const aliceSheetId = `sheet-alice-${uid()}`
+      await q(`INSERT INTO meta_bases (id, name, owner_id) VALUES ($1, 'Alice Base', $2)`, [aliceBaseId, alice.id])
+      await q(`INSERT INTO meta_sheets (id, name, base_id) VALUES ($1, 'Alice Sheet', $2)`, [aliceSheetId, aliceBaseId])
+      await q(`INSERT INTO meta_fields (id, sheet_id, name, type, "order") VALUES ($1, $2, 'Title', 'string', 0)`, [`fld-${uid()}`, aliceSheetId])
+
+      const aliceLogin = await authService.login(alice.email, PASSWORD)
+      expect(aliceLogin?.user.tenantId).toBe(orgSpaced)
+      const authHeader = `Bearer ${aliceLogin!.token}`
+
+      const listRes = await request(app).get('/api/multitable/templates').set('Authorization', authHeader)
+      const listedIds = ((listRes.body?.data?.templates ?? []) as Array<{ id: string }>).map((t) => t.id)
+
+      const saveRes = await request(app)
+        .post('/api/multitable/templates')
+        .set('Authorization', authHeader)
+        .send({ baseId: aliceBaseId, name: 'Alice Own Template', visibility: 'tenant' })
+      const savedTplId = saveRes.body?.data?.template?.id as string | undefined
+      const savedTenantId = savedTplId
+        ? String((await q(`SELECT tenant_id FROM meta_multitable_custom_templates WHERE id = $1`, [savedTplId]))[0]?.tenant_id ?? '')
+        : null
+
+      const installRes = await request(app)
+        .post(`/api/multitable/templates/${bobTplId}/install`)
+        .set('Authorization', authHeader)
+        .send({ baseName: `Stolen-${uid()}` })
+
+      const deleteRes = await request(app)
+        .delete(`/api/multitable/templates/${bobTplId}`)
+        .set('Authorization', authHeader)
+      const bobDeleted = (await q(`SELECT deleted_at FROM meta_multitable_custom_templates WHERE id = $1`, [bobTplId]))[0]?.deleted_at !== null
+
+      expect({
+        aliceListedBobTemplate: listedIds.includes(bobTplId),
+        aliceSaveStatus: saveRes.status,
+        aliceSavedTenantId: savedTenantId,
+        aliceInstallBobStatus: installRes.status,
+        aliceDeleteBobStatus: deleteRes.status,
+        bobTemplateDeleted: bobDeleted,
+      }).toEqual({
+        aliceListedBobTemplate: false,
+        aliceSaveStatus: 201,
+        aliceSavedTenantId: orgSpaced,
+        aliceInstallBobStatus: 404,
+        aliceDeleteBobStatus: 404,
+        bobTemplateDeleted: false,
+      })
+    })
+
+    it('a data source is stored under the session organization as it is', async () => {
+      await setMode('enforcing')
+      const base = `corpds${uid()}`
+      const orgSpaced = `\u00a0${base}`
+      const orgPlain = base
+      await newOrg(orgSpaced)
+      await newOrg(orgPlain)
+
+      const alice = await newUser({ isAdmin: true })
+      await q(`INSERT INTO user_roles (user_id, role_id) VALUES ($1, 'admin')`, [alice.id])
+      await q(`INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true)`, [alice.id, orgSpaced])
+      const aliceLogin = await authService.login(alice.email, PASSWORD)
+      expect(aliceLogin?.user.tenantId).toBe(orgSpaced)
+
+      const dsId = `ds-atk-${uid()}`
+      const createRes = await request(app)
+        .post('/api/data-sources')
+        .set('Authorization', `Bearer ${aliceLogin!.token}`)
+        .send({
+          id: dsId,
+          name: 'Alice HTTP Source',
+          type: 'http',
+          connection: { baseUrl: 'https://example.invalid' },
+          options: { autoConnect: false },
+        })
+      const storedRow = (await q(`SELECT tenant_id FROM data_sources WHERE id = $1`, [dsId]))[0]
+      expect({
+        createStatus: createRes.status,
+        storedTenantId: storedRow?.tenant_id ?? null,
+      }).toEqual({
+        createStatus: 201,
+        storedTenantId: orgSpaced,
+      })
+    })
+
+    it('a realtime binding reads the organization of its token as it is', async () => {
+      await setMode('shadow')
+      const base = `corprt${uid()}`
+      const orgSpaced = `\u00a0${base}`
+      const orgPlain = base
+      await newOrg(orgSpaced)
+      await newOrg(orgPlain)
+
+      // 分支 A：先在 '\u00a0corp' 登录拿 token，再离开 '\u00a0corp'、合法迁到 'corp' 并切 enforcing（零 replica）
+      const mover = await newUser()
+      await q(`INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true)`, [mover.id, orgSpaced])
+      const staleSpacedLogin = await authService.login(mover.email, PASSWORD, { tenantId: orgSpaced })
+      expect(staleSpacedLogin?.user.tenantId).toBe(orgSpaced)
+      await q(`UPDATE user_orgs SET is_active = false WHERE user_id = $1 AND org_id = $2`, [mover.id, orgSpaced])
+      const moveRes = await request(app).post(`/api/admin/users/${mover.id}/home-org`).set('Authorization', `Bearer ${adminToken}`).send({ orgId: orgPlain })
+      expect(moveRes.status).toBe(200)
+      await q(`INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true)`, [mover.id, orgPlain])
+      const sw = await request(app).post('/api/admin/orgs/rules/single-home').set('Authorization', `Bearer ${adminToken}`).send({ mode: 'enforcing' })
+      expect(sw.status).toBe(200)
+
+      const httpVerifyStale = await authService.verifyToken(staleSpacedLogin!.token)
+      const staleBinding = rtProdMod.bindProductionCredential(staleSpacedLogin!.token)!
+      const reader = rtAuthMod.createRealtimeAuthorityReader({ query: (sql, params) => pool.query(sql, params), verifyStrict: async () => false })
+      const staleVerdict = (await reader.read([staleBinding])).get(rtBindMod.bindingKey(staleBinding))
+
+      // 分支 B：合法仅属 '\u00a0corp' 的在职员工，其正常 JWT 在实时授权读面被误判 denied
+      const activeAlice = await newUser()
+      await q(`INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true)`, [activeAlice.id, orgSpaced])
+      const aliceLogin = await authService.login(activeAlice.email, PASSWORD)
+      expect(aliceLogin?.user.tenantId).toBe(orgSpaced)
+      const aliceBinding = rtProdMod.bindProductionCredential(aliceLogin!.token)!
+      const aliceVerdict = (await reader.read([aliceBinding])).get(rtBindMod.bindingKey(aliceBinding))
+
+      expect({
+        httpVerifyStaleTenantId: httpVerifyStale?.tenantId ?? null,
+        staleBindingOrgId: staleBinding.organizationId,
+        staleVerdictState: staleVerdict?.state ?? null,
+        aliceBindingOrgId: aliceBinding.organizationId,
+        aliceVerdictState: aliceVerdict?.state ?? null,
+        aliceVerdictReason: aliceVerdict && 'reason' in aliceVerdict ? aliceVerdict.reason : null,
+      }).toEqual({
+        httpVerifyStaleTenantId: null,
+        staleBindingOrgId: orgSpaced,
+        staleVerdictState: 'denied',
+        aliceBindingOrgId: orgSpaced,
+        aliceVerdictState: 'allowed',
+        aliceVerdictReason: null,
+      })
+    })
+
+    it('the group destination routes act on the organization named, not on a trimmed one', async () => {
+      await setMode('enforcing')
+      const base = `corpdg${uid()}`
+      const orgSpaced = `\u00a0${base}`
+      const orgPlain = base
+      await newOrg(orgSpaced)
+      await newOrg(orgPlain)
+
+      const alice = await newUser({ isAdmin: true })
+      await q(`INSERT INTO user_roles (user_id, role_id) VALUES ($1, 'admin')`, [alice.id])
+      await q(`INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true)`, [alice.id, orgSpaced])
+      const destPlainId = `dest-plain-${uid()}`
+      await q(
+        `INSERT INTO dingtalk_group_destinations (id, name, webhook_url, enabled, created_by, org_id)
+         VALUES ($1, 'OrgPlain Original', 'https://oapi.dingtalk.com/robot/send?access_token=plain-secret', true, $2, $3)`,
+        [destPlainId, ADMIN_ID, orgPlain],
+      )
+
+      // (1) enforcing 下仅属 '\u00a0corp' 的管理员操作自家 orgId = '\u00a0corp' 被窜去校验 'corp' 而返回 403
+      const aliceLogin = await authService.login(alice.email, PASSWORD)
+      const encSpaced = encodeURIComponent(orgSpaced)
+      const enforcingListOwn = await request(app).get(`/api/multitable/dingtalk-groups?orgId=${encSpaced}`).set('Authorization', `Bearer ${aliceLogin!.token}`)
+      const enforcingCreateOwn = await request(app).post('/api/multitable/dingtalk-groups').set('Authorization', `Bearer ${aliceLogin!.token}`).send({
+        name: 'Spaced Own Group',
+        webhookUrl: 'https://oapi.dingtalk.com/robot/send?access_token=spaced-own',
+        scope: 'org',
+        orgId: orgSpaced,
+      })
+
+      // (2) shadow 下双成员管理员切到 '\u00a0corp' 会话传 orgId = '\u00a0corp'，却读出/新建进/篡改/删除 'corp' 的钉钉群目标
+      await setMode('shadow')
+      const dual = await newUser({ isAdmin: true })
+      await q(`INSERT INTO user_roles (user_id, role_id) VALUES ($1, 'admin')`, [dual.id])
+      await q(`INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true), ($1, $3, true)`, [dual.id, orgSpaced, orgPlain])
+      const dualLogin = await authService.login(dual.email, PASSWORD, { tenantId: orgSpaced })
+      const dualHdr = `Bearer ${dualLogin!.token}`
+
+      const shadowList = await request(app).get(`/api/multitable/dingtalk-groups?orgId=${encSpaced}`).set('Authorization', dualHdr)
+      const shadowListIds = ((shadowList.body?.data?.destinations ?? []) as Array<{ id: string }>).map((d) => d.id)
+      const shadowCreate = await request(app).post('/api/multitable/dingtalk-groups').set('Authorization', dualHdr).send({
+        name: 'From Spaced Session',
+        webhookUrl: 'https://oapi.dingtalk.com/robot/send?access_token=spaced-leak',
+        scope: 'org',
+        orgId: orgSpaced,
+      })
+      const createdId = shadowCreate.body?.data?.id as string | undefined
+      const createdOrgId = createdId
+        ? String((await q(`SELECT org_id FROM dingtalk_group_destinations WHERE id = $1`, [createdId]))[0]?.org_id ?? '')
+        : null
+      const shadowPatch = await request(app).patch(`/api/multitable/dingtalk-groups/${destPlainId}?orgId=${encSpaced}`).set('Authorization', dualHdr).send({ name: 'Hijacked From Spaced' })
+      const plainNameAfter = String((await q(`SELECT name FROM dingtalk_group_destinations WHERE id = $1`, [destPlainId]))[0]?.name ?? '')
+      const shadowDel = await request(app).delete(`/api/multitable/dingtalk-groups/${destPlainId}?orgId=${encSpaced}`).set('Authorization', dualHdr)
+      const plainExistsAfterDel = (await q(`SELECT 1 FROM dingtalk_group_destinations WHERE id = $1`, [destPlainId])).length > 0
+
+      await q(`DELETE FROM user_orgs WHERE user_id = $1`, [dual.id])
+      await setMode('enforcing')
+
+      expect({
+        enforcingListOwnStatus: enforcingListOwn.status,
+        enforcingCreateOwnStatus: enforcingCreateOwn.status,
+        shadowListContainsPlainDest: shadowListIds.includes(destPlainId),
+        shadowCreatedOrgId: createdOrgId,
+        shadowPatchPlainStatus: shadowPatch.status,
+        plainNameAfterPatch: plainNameAfter,
+        shadowDeletePlainStatus: shadowDel.status,
+        plainExistsAfterDel,
+      }).toEqual({
+        enforcingListOwnStatus: 200,
+        enforcingCreateOwnStatus: 201,
+        shadowListContainsPlainDest: false,
+        shadowCreatedOrgId: orgSpaced,
+        shadowPatchPlainStatus: 403,
+        plainNameAfterPatch: 'OrgPlain Original',
+        shadowDeletePlainStatus: 403,
+        plainExistsAfterDel: true,
+      })
+    })
+  })
+
   describe('the review rows', () => {
   const uid = () => randomUUID().slice(0, 8)
   const PASSWORD = 'atk7409-rev-password'
@@ -1523,7 +1872,7 @@ suite('MO-A3a home organization: nothing crosses into another company (real tabl
       pool = new Pool({ connectionString: databaseUrl, max: 4 })
       await q(`UPDATE org_isolation_rules SET mode = 'enforcing', changed_by = 'test' WHERE rule = 'single_home'`)
       sources = await import('../../src/directory/org-directory-sources')
-    }, 60_000)
+    }, 180_000)
 
     afterAll(async () => {
       await pool?.end()

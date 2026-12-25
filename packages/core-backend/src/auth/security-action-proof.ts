@@ -51,6 +51,7 @@ import { assessSecurityActionPrivilege } from './security-action-privilege'
 import { runOwnedAttempt } from './security-action-attempt-admission'
 import { isSecurityActionProofEnabled } from './security-action-proof-flag'
 import { evaluateUserAuthenticationGate } from './user-activation'
+import { namedOrgId } from '../org/org-membership-at-home'
 
 export const SECURITY_ACTION_PROOF_TTL_SECONDS = 300
 export const SECURITY_ACTION_FAILURE_LIMIT = 5
@@ -280,8 +281,8 @@ export function readAuthenticatedSessionContext(req: Request): AuthenticatedSess
   if (typeof tokenIssuedAt !== 'number' || !Number.isSafeInteger(tokenIssuedAt) || tokenIssuedAt <= 0) return null
   const claimedUser = trimmedNonEmpty(payload.userId) ?? trimmedNonEmpty(payload.id) ?? trimmedNonEmpty(payload.sub)
   if (claimedUser !== userId) return null
-  const orgId = trimmedNonEmpty(req.authenticatedTenantId)
-  if (orgId !== null && trimmedNonEmpty(payload.tenantId) !== orgId) return null
+  const orgId = namedOrgId(req.authenticatedTenantId) ?? null
+  if (orgId !== null && namedOrgId(payload.tenantId) !== orgId) return null
   const context = Object.freeze({ userId, sessionId, tokenIssuedAt, orgId }) as unknown as AuthenticatedSessionContext
   sessionContexts.add(context)
   return context
