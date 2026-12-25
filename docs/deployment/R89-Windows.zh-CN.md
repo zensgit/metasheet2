@@ -1,8 +1,8 @@
-# R89 Windows 安装和宜搭验收
+# R89 / R91 Windows 安装和宜搭验收
 
-本指南仅适用于 R89。R90 安装和恢复时强制关闭七项宜搭开关，请使用同版校验包中的 `R90-Windows.md`。
+本指南适用于 R89 和 R91，两版的安装、宜搭默认值和回退步骤相同，下文写 R89 的地方对 R91 同样有效，迁移数量以各自的发布说明为准。R90 安装和恢复时强制关闭七项宜搭开关，请使用同版校验包中的 `R90-Windows.md`。
 
-R89 Windows 新装和升级默认将七项宜搭开关写为 `true`，包括原来显式关闭的项。需要全部关闭时，在同版 PowerShell 引导脚本预检和执行时都带 `-NoYidaPush`。后续每次升级重新选择。预检和普通 PM2 重启只读取配置。
+R89 和 R91 的 Windows 新装和升级默认将七项宜搭开关写为 `true`，包括原来显式关闭的项。需要全部关闭时，在同版 PowerShell 引导脚本预检和执行时都带 `-NoYidaPush`。后续每次升级重新选择。预检和普通 PM2 重启只读取配置。
 
 安装只开放保存连接、连接测试、字段读取、配置草稿、表格来源、多目标和负责人发送。问题确认回写、对账读取、未绑定测试目标清单独立管理。安装、启动和确认授权均不会提交宜搭表单。发送需要另行操作，三张正式表单各自第一次真实推送前都要 Harold 单独确认。验收仅使用合成数据和模拟接收端。
 
@@ -71,10 +71,10 @@ if ($LASTEXITCODE) { throw '安装失败，先核对迁移登记及日志' }
 
 全量安装在迁移后、启动前处理选定配置。有变化时，先把原文件和校验记录备份到安装目录下的 `output\yida-backup\<ID>`，核验后写入。保存安装日志中的 `YiDa rollback ID`。配置文件和备份仅供服务管理账号使用。选定配置、数据库或 PM2 实例不一致时，先核对原始安装记录。
 
-使用同版套件的 `R89-YiDa` 子目录核对。`check` 和 `install --dry-run` 只读，`--env-file` 必须与全量安装的 `-EnvFile` 是同一绝对路径。`appEnv` 是该路径，`runningNow` 是七项运行值。按默认安装时应全部为 `true`，`willSet` 为空。按关闭方式安装时，给这两条命令加 `--no-yida-push`，置于 `--dry-run` 前，运行值应全部为 `false`。没有连接或表单绑定时两个健康端点仍应为 200，模拟端新增记录为 0。
+使用同版套件的 `R89-YiDa`（R91 为 `R91-YiDa`）子目录核对。`check` 和 `install --dry-run` 只读，`--env-file` 必须与全量安装的 `-EnvFile` 是同一绝对路径。`appEnv` 是该路径，`runningNow` 是七项运行值。按默认安装时应全部为 `true`，`willSet` 为空。按关闭方式安装时，给这两条命令加 `--no-yida-push`，置于 `--dry-run` 前，运行值应全部为 `false`。没有连接或表单绑定时两个健康端点仍应为 200，模拟端新增记录为 0。
 
 ```powershell
-$tool = (Resolve-Path '.\R89-YiDa\metasheet-r88-test-package.mjs').Path
+$tool = (Resolve-Path '.\R*-YiDa\metasheet-r88-test-package.mjs').Path
 node $tool verify
 if ($LASTEXITCODE) { throw '清单核验失败' }
 node $tool check $root $port --env-file $envFile
