@@ -202,6 +202,17 @@ describe('BOM备料 install run — the plan', () => {
     expect(step.detail.codes).toBe('STOCK_PREP_CONFIRMATION_LEDGER_NOT_READY')
   })
 
+  it('I-03: a binding this run cannot clear does not stop it, and is not called something it creates', () => {
+    const NOT_OWNED = { code: 'STOCK_PREP_CARRY_TARGET_NOT_OWNED', what: 'the bound table is not registered for this tenant', fix: { kind: 'http' as const, run: 'POST /ensure, then paste the answer' } }
+    for (const blockers of [[NOT_OWNED], [HTTP_BLOCKER, NOT_OWNED]]) {
+      const step = classifyPreflightStep(1, preflight({ ready: false, blockerCount: blockers.length, blockers }))
+      expect(step.status).toBe('skip')
+      expect(step.reason).toBe('PREFLIGHT_BLOCKERS_PARTLY_BELOW')
+    }
+    // Deployment data still stops the run, whatever stands beside it.
+    expect(classifyPreflightStep(1, preflight({ ready: false, blockerCount: 2, blockers: [NOT_OWNED, ENV_BLOCKER] })).status).toBe('fail')
+  })
+
   it('I-03: any blocker needing deployment data is FAIL — this page has no env field', () => {
     const step = classifyPreflightStep(1, preflight({
       ready: false,
