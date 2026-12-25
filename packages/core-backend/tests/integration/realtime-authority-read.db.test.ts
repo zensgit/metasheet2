@@ -108,6 +108,9 @@ async function authorityFixture(target: Pool, userId: string, omit: string[] = [
     user_session_revocations: 'CREATE TABLE user_session_revocations (user_id text PRIMARY KEY, revoked_after timestamptz)',
     user_orgs: `CREATE TABLE user_orgs (user_id text, org_id text, is_active boolean);
                 INSERT INTO user_orgs VALUES ('${userId}', 'o1', true)`,
+    // MO-A3a: the membership is read together with the home organization and its switch.
+    org_isolation_rules: 'CREATE TABLE org_isolation_rules (rule text PRIMARY KEY, mode text)',
+    user_home_org: 'CREATE TABLE user_home_org (user_id text PRIMARY KEY, org_id text)',
     user_sessions: `CREATE TABLE user_sessions (id text PRIMARY KEY, user_id text, revoked_at timestamptz);
                     INSERT INTO user_sessions VALUES ('s1', '${userId}', NULL)`,
   }
@@ -303,7 +306,7 @@ describeDb('realtime authority reader when a structure cannot be read', () => {
     }
   })
 
-  it.each(['user_session_revocations', 'user_sessions'])('answers unknown when the reading role may not read %s', async (table) => {
+  it.each(['user_session_revocations', 'user_sessions', 'org_isolation_rules', 'user_home_org'])('answers unknown when the reading role may not read %s', async (table) => {
     const isolated = await isolatedSchema()
     const role = `a2rt_reader_${randomBytes(6).toString('hex')}`
     keptRoles.push(role)
