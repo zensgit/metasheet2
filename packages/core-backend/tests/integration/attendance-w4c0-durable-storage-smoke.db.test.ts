@@ -297,4 +297,71 @@ describeIfDatabase('W4C-0 Stage A — durable storage migration smoke (real DB)'
     )
     expect(Number(fn.rows[0].n)).toBe(1)
   })
+
+  // A plain pg_restore writes the rows with an empty search_path (zzzz20261225140000).
+  it('gives every function that a constraint, an index or a default calls a fixed search_path', async () => {
+    const { rows } = await query<{ signature: string; fixed: boolean }>(`
+      SELECT DISTINCT p.oid::regprocedure::text AS signature,
+             EXISTS (SELECT 1 FROM unnest(p.proconfig) AS setting WHERE setting LIKE 'search_path=%') AS fixed
+        FROM pg_depend d
+        JOIN pg_proc p ON d.refclassid = 'pg_proc'::regclass AND p.oid = d.refobjid
+        JOIN pg_language l ON l.oid = p.prolang
+       WHERE p.pronamespace = 'public'::regnamespace
+         AND l.lanname IN ('sql', 'plpgsql')
+         AND (d.classid IN ('pg_constraint'::regclass, 'pg_attrdef'::regclass)
+              OR (d.classid = 'pg_class'::regclass
+                  AND EXISTS (SELECT 1 FROM pg_class i WHERE i.oid = d.objid AND i.relkind IN ('i', 'I'))))
+         AND NOT EXISTS (SELECT 1 FROM pg_depend e
+                          WHERE e.classid = 'pg_proc'::regclass AND e.objid = p.oid AND e.deptype = 'e')
+       ORDER BY 1`)
+    expect(rows.map((row) => row.signature)).toContain('attendance_w4_uuidv5(uuid,bytea)')
+    expect(
+      rows.filter((row) => !row.fixed).map((row) => row.signature),
+      'pg_restore writes rows with an empty search_path, so these functions can fail there and the restored table '
+        + 'stays empty. Add a migration with "ALTER FUNCTION public.<signature> SET search_path = pg_catalog, public". '
+        + 'If a test replayed an older migration on this database, it has to run zzzz20261225140000 after it.',
+    ).toEqual([])
+  })
+
+  it('accepts valid rows with an empty search_path, as pg_restore writes them', async () => {
+    const pool = new Pool({ connectionString: dbUrl })
+    const client = await pool.connect()
+    try {
+      const scheduledNs = 'e4363171-f53f-47d7-a074-607ef3fad391'
+      const runId = uuid()
+      const userId = uuid()
+      const batchId = uuid()
+      const ids = (
+        await client.query<{ scheduled: string; item: string }>(
+          `SELECT attendance_w4_uuidv5($1::uuid, attendance_w4_scheduled_name_bytes($2::uuid, $3::uuid, '2026-12-01'))::text AS scheduled,
+                  attendance_w4_uuidv5($4::uuid, attendance_w4_item_name_bytes($5::uuid, 0, $6))::text AS item`,
+          [scheduledNs, runId, userId, IMPORT_NS, batchId, HEX64_A],
+        )
+      ).rows[0]
+      await client.query('BEGIN')
+      // pg_restore creates triggers and foreign keys after the rows.
+      await client.query('SET LOCAL session_replication_role = replica')
+      await client.query("SELECT pg_catalog.set_config('search_path', '', true)")
+      await client.query(
+        `INSERT INTO public.attendance_scheduled_run_targets
+          (org_id, run_id, work_date, ordinal, user_id, target_kind, operation_id)
+         VALUES ($1, $2, '2026-12-01', 0, $3, 'generate', $4)`,
+        [ORG, runId, userId, ids.scheduled],
+      )
+      await client.query(
+        `INSERT INTO public.attendance_result_operations
+          (org_id, entrypoint, operation_id, batch_command_id, input_ordinal, identity_source_kind,
+           source_root_id, proof_semantic_fingerprint, source_ref, actor_id, actor_posture, capability,
+           subject_scope, command_fingerprint, accepted_write_posture, state,
+           normalized_business_input_snapshot, response_snapshot)
+         VALUES ($1, 'import_batch', $2, $3, 0, 'import_item', $3, $4, 'item:smoke', 'actor-smoke',
+                 'delegated_import', 'import', '{}'::jsonb, $5, 'shadow', 'completed', '{}'::jsonb, '{"ok":true}'::jsonb)`,
+        [ORG, ids.item, batchId, HEX64_A, 'c'.repeat(64)],
+      )
+    } finally {
+      await client.query('ROLLBACK').catch(() => undefined)
+      client.release()
+      await pool.end()
+    }
+  })
 })
