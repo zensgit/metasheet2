@@ -2953,8 +2953,8 @@ export interface StockPrepOpenOptions {
   /** `?projectNo=` — §2.3's 首页 ⇄ 工作区 state bit. */
   projectNo?: string
   /**
-   * Any FURTHER query parameters the shared link carries — P2-1's 项目查询 owns four of its own
-   * (`q` / `status` / `source` / `sel`). Kept as an open bag rather than four named options because
+   * Any FURTHER query parameters the shared link carries — 项目列表 owns several of its own
+   * (`q` / `status` / `source` / `sel` …). Kept as an open bag rather than four named options because
    * the harness passes the whole query through verbatim anyway; a named option per state bit would
    * be a second place to keep that list in step.
    */

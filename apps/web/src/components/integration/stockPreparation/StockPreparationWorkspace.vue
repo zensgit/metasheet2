@@ -175,23 +175,14 @@
         :scope="scope"
         :project-no="effectiveKey === 'home' ? '' : selectedProjectNo"
         :open-batch-history="effectiveKey === 'project-board' && batchHistoryProjectNo === selectedProjectNo"
+        :list-query="listQuery"
+        @list-query-change="onListQueryChange"
         @batch-history-opened="batchHistoryProjectNo = null"
         @navigate-stage="handleNavigateStage"
         @open-multitable="handleOpenFillTarget"
         @select-project-no="handleProjectNoSelect"
         @project-deleted="onProjectDeleted"
         @refresh-changed="onRefreshChanged"
-      />
-      <!-- 项目查询 (P2-1) — 「怎么查询」。A SIBLING BRANCH of 今天要处理 / 项目备料, not a passenger
-           on them: it owns four URL state bits of its own (`q` / `status` / `source` / `sel`) and one
-           board read per selection, and folding it into the board component would have made that
-           component read its own directory twice under two different opt-ins. Its two actions go out
-           through the SAME `navigate-stage` the stepper and the wizard use — one nav surface. -->
-      <StockPreparationProjectQueryView
-        v-else-if="effectiveKey === 'project-query'"
-        ref="projectQuery"
-        :scope="scope"
-        @navigate-stage="handleNavigateStage"
       />
       <StockPreparationMaterialRulesView
         v-else-if="effectiveKey === 'material-rules'"
@@ -360,7 +351,6 @@ import StockPreparationUnitConfirmView from './StockPreparationUnitConfirmView.v
 import StockPreparationConfirmationQueueView from './StockPreparationConfirmationQueueView.vue'
 import StockPreparationOccurrenceReview from './StockPreparationOccurrenceReview.vue'
 import StockPreparationProjectBoardView from './StockPreparationProjectBoardView.vue'
-import StockPreparationProjectQueryView from './StockPreparationProjectQueryView.vue'
 import StockPreparationMaterialRulesView from './StockPreparationMaterialRulesView.vue'
 import StockPreparationRefreshQueueView from './StockPreparationRefreshQueueView.vue'
 import StockPreparationInstallView from './StockPreparationInstallView.vue'
@@ -379,7 +369,6 @@ import {
   canOpenStockPrepInstallView,
   canOpenStockPrepMembersPage,
   canOpenStockPrepProjectBoard,
-  canOpenStockPrepProjectQuery,
   canOpenStockPrepRefreshQueue,
   canUseLegacyMvpTabs,
   landsOnStockPrepProjectBoard,
@@ -398,13 +387,19 @@ import {
   stockPrepErrorPlain,
   type StockPrepPlainText,
 } from '../../../services/integration/stockPreparation/plainLanguage'
+import {
+  STOCK_PREP_LIST_URL_KEYS,
+  STOCK_PREP_RETIRED_QUERY_TAB,
+  stockPrepListQueryFromRoute,
+  stockPrepListUrlState,
+  type StockPrepListQuery,
+} from '../../../services/integration/stockPreparation/projectQuery'
 
 const { locale } = useLocale()
 const auth = useAuth()
 const scope = getDefaultIntegrationScope()
 const { expired, current: sessionCurrent, guardInteraction } = useStockPrepSessionGuard()
 const refreshQueue = ref<InstanceType<typeof StockPreparationRefreshQueueView>>()
-const projectQuery = ref<InstanceType<typeof StockPreparationProjectQueryView>>()
 const materialRules = ref<InstanceType<typeof StockPreparationMaterialRulesView>>()
 const helpButton = ref<HTMLButtonElement | null>(null)
 const helpDialog = ref<HTMLDialogElement | null>(null)
@@ -445,7 +440,6 @@ type StockPreparationViewKey =
   | 'members'
   | 'help'
   | 'project-board'
-  | 'project-query'
   | 'confirmation-queue'
   // 备料分批拉取第一期 step 4 PR-7 (R-62 ①): 物料变更确认.
   | 'refresh-queue'
@@ -554,22 +548,6 @@ const views: StockPreparationViewTab[] = [
     enDesc: 'One project, one page: pull the BOM in from PLM, fill in purchasing and warehouse progress in the multitable, tell the next person when you are done, and export to Excel when someone needs a copy.',
     endpoint: '/api/integration/stock-preparation/projects/:projectNo/board',
     confirmWrites: true,
-  },
-  // 项目查询 (P2-1, 设计稿 §6.3 第一行) — 「怎么查询」的那一屏:两级筛选 + 主从视图 + URL 状态位。
-  //
-  // Same `operatorBoard` tier as the two above, and for the same reason 今天要处理 shares it: the
-  // panel's data is the SAME U2 directory union (through the same throttled wrapper) plus one board
-  // read for the row the reader selects — no read this tier is not already granted, and no value it
-  // is not already shown. Listed immediately after 项目备料 because that is where 设计稿 §2.2 puts it
-  // in 【工作】, and the rail's ORDER comes from the manifest, not from this array.
-  {
-    key: 'project-query',
-    operatorBoard: true,
-    zh: '项目查询',
-    en: 'Project Query',
-    zhDesc: '按状态和来源筛出一批项目,再点开其中一个看它的行数、待确认和最近变更。筛选条件写在网址里,刷新或者发给别人都还是这一屏。',
-    enDesc: 'Filter projects by status and source, then open one to see its row count, pending decisions and latest change. The filters live in the URL, so a reload or a shared link reopens the same view.',
-    endpoint: '/api/integration/stock-preparation/operator/projects',
   },
   // O1' §附 (owner, 2026-08-29): `/stock-prep` is adopted as THE CONFIRMATION-QUEUE WORKBENCH — the
   // operator entry into the human confirmation loop. It stays the PLATFORM ADMIN's landing view (see
@@ -769,10 +747,6 @@ const visibleViews = computed(() => {
     // S5b: the permission half AND the server's answer — see `membersOutcome`.
     if (view.membersPage) return canOpenStockPrepMembersPage(principal) && membersPageAvailable.value
     if (view.pullOnly) return canOpenStockPrepRefreshQueue(principal)
-    // 项目查询 rides its OWN named predicate rather than the board's, even though the two are one
-    // expression today: the rail manifest gates it on its own token, and a shell that consulted a
-    // different predicate than the manifest names is precisely the drift F-09 exists to catch.
-    if (view.key === 'project-query') return canOpenStockPrepProjectQuery(principal)
     if (view.operatorBoard) return canOpenStockPrepProjectBoard(principal)
     if (view.helpOnly) return canOpenStockPrepHelp(principal)
     return true
@@ -1054,68 +1028,60 @@ const router = useRouter()
 const stockReviewKey = computed(() => typeof route.query?.bomReview === 'string' ? route.query.bomReview : '')
 
 /**
- * 项目查询's OWN four URL state bits (P2-1) — the shell's half of that contract.
+ * 项目列表's filters in the URL, so a reload or a shared link reopens the same list.
  *
- * The panel writes `?tab=project-query&q=&status=&source=&sel=` itself (see its own header for why it
- * mirrors `?tab=` when nothing else on this page does). What it cannot do is clean up after itself:
- * by the time the reader has clicked another rail item the panel is unmounted, and an unmount-time
- * `router.replace` would race the shell's own. So the SHELL drops the five keys the moment the active
- * key stops being `project-query` — otherwise a reader who filters, then opens 数据冲突确认, then reloads
- * is thrown back into a query panel they had already left, with filters they had already finished
- * with. That is the same class of URL-disagrees-with-page state `handleProjectNoSelect` warns about.
+ * The list emits its state and the SHELL is the only writer. The shell also drops the keys once another
+ * page is active: otherwise a reader who filters, opens 数据冲突确认 and reloads would be thrown back into
+ * a filtered list they had already left. `tab` is one of those keys, because clearing every filter leaves
+ * it as the only one.
  *
- * EVERY GUARD HERE IS 「are those keys actually present」, never 「which tab is it」 alone: with none of
- * them in the query this is a pure no-op that issues NO `router.replace` at all, which is what keeps
- * the shell's existing replace-call contract (the project-number specs read `replace.mock.calls[0]`)
- * byte-identical for every route that never visits this panel.
- *
- * `tab` IS ONE OF THOSE KEYS, and it has to be. The panel writes `tab=project-query` on every state
- * write while a DEFAULT value deletes its own key, so 「筛一下、再筛回全部」 leaves a URL carrying
- * `?tab=project-query` and nothing else. A staleness test that looked only at the four filter keys
- * called that clean, issued no replace, and let the tab bit outlive the visit — so the next reload
- * threw the reader back into a panel they had already left. That is the exact failure this block was
- * written to prevent, reached by two clicks. (No route outside this panel can carry the value: the
- * shell never writes `?tab=` itself.)
+ * Links of the retired 项目查询 page (`?tab=project-query&q=&status=&source=&sel=`) open the list with
+ * the same filters; see `stockPrepListQueryFromRoute`.
  */
-const PROJECT_QUERY_STATE_KEYS = ['q', 'status', 'source', 'sel'] as const
+const listQuery = computed(() => stockPrepListQueryFromRoute(route.query ?? {}))
+/** The project whose summary is open on the list, known here before the query string catches up. */
+const listSelection = ref(listQuery.value.selection)
 
-/**
- * True when the URL still carries 项目查询's state while the panel is no longer the active one.
- *
- * Keyed off `effectiveKey`, never off the raw `activeKey` ref — the same rule every panel branch
- * above follows. `tabFromQuery()` accepts a key by NAME, without asking whether this principal may
- * see it, so a reader who cannot open 项目查询 can still arrive with `activeKey === 'project-query'`
- * while `activeView` folds them back to their landing. Reading `activeKey` here would call that
- * reader's panel "active", keep five keys belonging to a screen they never saw, and carry them
- * forward through every later replace.
- */
-function hasStaleProjectQueryState(): boolean {
-  if (effectiveKey.value === 'project-query') return false
-  if (route.query?.tab === 'material-rules' && effectiveKey.value !== 'material-rules') return true
-  if (route.query?.tab === 'project-query') return true
-  return PROJECT_QUERY_STATE_KEYS.some((key) => route.query?.[key] !== undefined)
+function onListQueryChange(next: StockPrepListQuery): void {
+  if (!sessionCurrent() || effectiveKey.value !== 'home') return
+  listSelection.value = next.selection
+  const query: LocationQueryRaw = { ...shellQueryBase(), tab: 'home' }
+  for (const [key, value] of Object.entries(stockPrepListUrlState(next))) {
+    if (value === undefined) delete query[key]
+    else query[key] = value
+  }
+  // Replace, not push: refining a filter is not a history step.
+  void router.replace({ query })
 }
 
 /**
- * `{ ...route.query }` for every replace this shell makes, minus 项目查询's bits when that panel is
- * not the active one. Every existing call site spread `route.query` directly; routing them through
- * this is what stops one of them from faithfully carrying a stale `sel=` forward into a URL that has
- * nothing to do with it.
+ * True when the URL still carries the list's state while another page is active. Keyed off
+ * `effectiveKey`, never the raw `activeKey`: a reader who may not open the list can still arrive on
+ * such a link, and is folded back to their own landing page.
  */
+function hasStaleListState(): boolean {
+  const tab = route.query?.tab
+  if (tab === 'material-rules' && effectiveKey.value !== 'material-rules') return true
+  if (effectiveKey.value === 'home') return false
+  return tab === 'home' || tab === STOCK_PREP_RETIRED_QUERY_TAB
+    || STOCK_PREP_LIST_URL_KEYS.some((key) => route.query?.[key] !== undefined)
+}
+
+/** `{ ...route.query }` for every replace this shell makes, minus the list's keys when the list is not active. */
 function shellQueryBase(): LocationQueryRaw {
   const query: LocationQueryRaw = { ...route.query }
   delete query.bomReview
   if (effectiveKey.value === 'material-rules') query.tab = 'material-rules'
   else if (query.tab === 'material-rules') delete query.tab
-  if (effectiveKey.value === 'project-query') return query
-  for (const key of PROJECT_QUERY_STATE_KEYS) delete query[key]
-  if (query.tab === 'project-query') delete query.tab
+  if (effectiveKey.value === 'home') return query
+  for (const key of STOCK_PREP_LIST_URL_KEYS) delete query[key]
+  if (query.tab === 'home' || query.tab === STOCK_PREP_RETIRED_QUERY_TAB) delete query.tab
   return query
 }
 
 /** Drop them on their own, for the paths that make no other replace. No-op when there is nothing to drop. */
-function dropStaleProjectQueryState(): void {
-  if (!hasStaleProjectQueryState()) return
+function dropStaleListState(): void {
+  if (!hasStaleListState()) return
   void router.replace({ query: shellQueryBase() })
 }
 
@@ -1134,16 +1100,14 @@ function dropStaleProjectQueryState(): void {
  * `replace.mock.calls[0]`), and a landing-time replace would insert a call ahead of every one of
  * them. Deep links in, no URL churn out — see the PR body's 「没做/偏离」.
  *
- * The shell keeps the rules tab with its project number. 项目查询 writes `tab=project-query`
- * itself, because its four filter keys are worthless in a URL that reopens on somebody else's
- * landing tab. It is the WRITER; the shell is the CLEANER (`hasStaleProjectQueryState` /
- * `shellQueryBase` above), so no unmount-time replace from the panel can race one of the shell's.
- * Any future panel that mirrors its own `?tab=` inherits both halves of that deal.
+ * Two pages are the exception, both written by the shell: the rules tab with its project number, and
+ * the list with its filters (`onListQueryChange` above). The retired 项目查询 key opens the list.
  */
 function tabFromQuery(): StockPreparationViewKey | null {
   const raw = route.query?.tab
   const value = Array.isArray(raw) ? raw[0] : raw
   if (typeof value !== 'string' || value.length === 0) return null
+  if (value === STOCK_PREP_RETIRED_QUERY_TAB) return 'home'
   const hit = views.find((view) => view.key === value)
   return hit ? hit.key : null
 }
@@ -1181,6 +1145,7 @@ watch(selectedProjectNo, () => {
 // The `?tab=` seed, applied now that `route` exists. Synchronous — before the first render — so a
 // deep link never paints the landing first.
 activeKey.value = tabFromQuery()
+watch(effectiveKey, () => { listSelection.value = '' }, { flush: 'sync' })
 
 const projectBoard = ref<InstanceType<typeof StockPreparationProjectBoardView> | null>(null)
 const headingNo = computed(() => {
@@ -1220,8 +1185,8 @@ function handleRailSelect(key: string): void {
   if (key === 'material-rules') {
     const current = effectiveKey.value
     if (current === key) return
-    // Opens the list of sheets. Only a project selected in the query view goes straight to its own rules.
-    const no = current === 'project-query' ? projectQuery.value?.selection ?? '' : ''
+    // Opens the list of sheets. Only a project whose summary is open on the list goes straight to its own rules.
+    const no = current === 'home' ? listSelection.value : ''
     activeKey.value = key
     handleProjectNoSelect(no)
     return
@@ -1239,7 +1204,7 @@ function handleRailSelect(key: string): void {
     handleProjectNoSelect('')
     return
   }
-  dropStaleProjectQueryState()
+  dropStaleListState()
 }
 
 /** Select a project number on screen. Returns whether it changed; the URL is the caller's. */
@@ -1317,12 +1282,12 @@ function handleNavigateStage(viewKey: string, projectNo?: string): boolean {
   activeKey.value = viewKey as StockPreparationViewKey
   if (typeof projectNo === 'string' && projectNo.trim().length > 0) {
     // One replace, made by `handleProjectNoSelect` — whose query already comes from `shellQueryBase()`,
-    // so 项目查询's bits are dropped in the SAME navigation rather than in a second one racing it.
+    // so the list's filter keys are dropped in the SAME navigation rather than in a second one racing it.
     handleProjectNoSelect(projectNo.trim())
   } else if (viewKey === 'home' && selectedProjectNo.value.length > 0) {
     // Same as picking 项目列表 in the menu: the list means no project is open.
     handleProjectNoSelect('')
-  } else dropStaleProjectQueryState()
+  } else dropStaleListState()
   return true
 }
 
@@ -1368,7 +1333,7 @@ watch(expired, closed => {
   selectedProjectId.value = undefined
   currentRefresh.value = null
   const query: LocationQueryRaw = { ...route.query }
-  for (const key of [...PROJECT_QUERY_STATE_KEYS, 'tab', 'bomReview', 'projectNo', 'projectId']) delete query[key]
+  for (const key of [...STOCK_PREP_LIST_URL_KEYS, 'tab', 'bomReview', 'projectNo', 'projectId']) delete query[key]
   void router.replace({ query })
 }, { immediate: true, flush: 'sync' })
 

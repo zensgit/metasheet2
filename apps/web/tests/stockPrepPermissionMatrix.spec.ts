@@ -102,7 +102,6 @@ import {
   canOpenStockPrepInstallView,
   canOpenStockPrepOpsPanel,
   canOpenStockPrepMembersPage,
-  canOpenStockPrepProjectQuery,
   canOpenStockPrepRailItem,
   canOpenStockPrepRefreshQueue,
   canOpenStockPrepYidaEntries,
@@ -812,7 +811,9 @@ const CONTROLS_NOT_ON_THE_QUEUE_VIEW: readonly string[] = Object.freeze([
     // 16 -> 17 是 备料分批拉取第一期 step 4 PR-7(R-62 ①)的 物料变更确认,【工作】的最后一项,PULL 档(`pull` 闸)。
     // 17 -> 14:旧 仪表盘 / 异常队列 / 备料行 下线(owner 2026-10-27 不用就去掉),深度工具 7 -> 4。
     // 物料变更规则 keeps the pull gate when moved from the board into 部署与接入.
-    expect(keys.length).toBe(15)
+    // 15 -> 14:项目查询 并入 项目列表(2026-12-25),【工作】少一项;旧链接由壳转到 项目列表。
+    expect(keys.length).toBe(14)
+    expect(keys).not.toContain('project-query')
     expect(STOCK_PREP_RAIL_GROUPS.find(group => group.group === 'deploy')?.items)
       .toContainEqual({ key: 'material-rules', gate: 'pull' })
     expect(new Set(keys).size).toBe(keys.length)
@@ -859,11 +860,6 @@ const CONTROLS_NOT_ON_THE_QUEUE_VIEW: readonly string[] = Object.freeze([
       // The right-hand sides are the SERVER's answers, so this is a cross-side equality as well
       // rather than the browser agreeing with itself.
       expect(canOpenStockPrepHome(principal()), `${actor.name} home`)
-        .toBe(backendAccess.satisfiesStockPrepRailGate(flattened(), 'operator-board'))
-      // 项目查询 (P2-1) rides the SAME operator tier, through its own named predicate: the shell asks
-      // this one, the manifest names `operator-board`, and this line is what stops the two from ever
-      // meaning different things.
-      expect(canOpenStockPrepProjectQuery(principal()), `${actor.name} project-query`)
         .toBe(backendAccess.satisfiesStockPrepRailGate(flattened(), 'operator-board'))
       expect(canOpenStockPrepInstallView(principal()), `${actor.name} install view`)
         .toBe(backendAccess.satisfiesStockPrepRailGate(flattened(), 'workbench-admin'))

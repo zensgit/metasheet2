@@ -164,13 +164,17 @@ function setting(row: Row, sheetId: string, targets: readonly YidaTargetSummary[
     version: row.version, enabled: required(row.enabled) }
 }
 
+/** What a mapping may use: every column this account can read, whether or not a view hides it. */
+async function readableColumns(actor: Actor, sheet: YidaSheetSourceDependencies, sheetId: string, capabilities: unknown) {
+  const fields = await sheet.loadFields(sheetId)
+  return { fields, allowed: await sheet.readableFieldIds(sheetId, actor.actorId, fields, capabilities) }
+}
 async function access(req: Request, actor: Actor, sheet: YidaSheetSourceDependencies, sheetId: string, config?: Definition) {
   const rights = await sheet.resolveAccess(req, sheetId)
   if (rights.userId !== actor.actorId || !rights.live || !rights.canRead || !rights.canExport || rights.bounded) fail('DENIED')
   if (!await sheet.resolveProjectSheet?.(req, sheetId)) fail('DENIED')
-  if (!config) return
-  const fields = await sheet.loadFields(sheetId)
-  const allowed = await sheet.readableFieldIds(sheetId, actor.actorId, fields, rights.capabilities)
+  if (!config) return rights
+  const { fields, allowed } = await readableColumns(actor, sheet, sheetId, rights.capabilities)
   const keys = fields.filter(isKeyColumn)
   if (keys.length !== 1 || !allowed.has(keys[0].id)) fail('DENIED')
   for (const c of config.columns) {
@@ -181,9 +185,10 @@ async function access(req: Request, actor: Actor, sheet: YidaSheetSourceDependen
       || numeric !== (config.config.fieldMap.find(m => m.source === c.source)?.type === 'number')) fail()
   }
   if (config.viewId && (await sheet.loadView(config.viewId))?.sheetId !== sheetId) fail()
+  return rights
 }
 
-type Action = HistoryAction | { kind: 'list'; sheetId: string }
+type Action = HistoryAction | { kind: 'list'; sheetId: string; withColumns?: true }
   | { kind: 'save'; sheetId: string; targetRef: string; expectedVersion: number; enabled: boolean; definition: unknown }
   | { kind: 'state'; sheetId: string; targetRef: string; expectedVersion: number; enabled: boolean }
   | { kind: 'draft'; sheetId: string; targetRef: string; version: number; recordId: string }
@@ -220,7 +225,7 @@ export function createYidaTargetSettings(deps: Dependencies) {
       if (action.kind !== 'list' && !target) fail('CONFLICT')
       const next = action.kind === 'save' ? definition(action.definition, sheetId, target!) : undefined
       if (next && target!.slot === 1 && identityAltered(next.config)) fail()
-      await access(req, actor, sheet, sheetId, next)
+      const { capabilities } = await access(req, actor, sheet, sheetId, next)
       // Verify the immutable send identity, application, executor and sealed key definition. A concurrent
       // replacement between this check and the settings transaction must not silently redirect the form read.
       const verified = next ? await deps.verifyTargetConnection(actor, {
@@ -271,7 +276,10 @@ export function createYidaTargetSettings(deps: Dependencies) {
         if (written.rows.length !== 1) fail('CONFLICT')
         return [setting(written.rows[0], sheetId, targets)]
       })
-      if (action.kind === 'list') return { settings: rows }
+      if (action.kind === 'list') {
+        if (!action.withColumns) return { settings: rows }
+        return { settings: rows, columnIds: [...(await readableColumns(actor, sheet, sheetId, capabilities)).allowed] }
+      }
       if (action.kind === 'history' || action.kind === 'review') {
         const current = rows[0]
         const ids = action.kind === 'history' ? action.recordIds : [action.recordId]
