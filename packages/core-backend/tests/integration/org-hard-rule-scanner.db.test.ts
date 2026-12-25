@@ -10,6 +10,9 @@
  */
 import { randomUUID } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
+import { createRequire } from 'node:module'
+import os from 'node:os'
+import fs from 'node:fs'
 import type { AddressInfo } from 'node:net'
 import path from 'node:path'
 import express from 'express'
@@ -1063,7 +1066,7 @@ suite('MO-H0 hard-rule scan', () => {
       }])
     })
 
-    it('keeps the writes of another database out of the report of this one', async () => {
+    it('keeps the writes of another database, and who issued them, out of the report of this one', async () => {
       // A database of its own, as suites make them, with the same trigger on a table of the same name.
       const otherName = `${scratchName}_other`
       assertSafeScratchDatabaseName(otherName)
@@ -1074,6 +1077,13 @@ suite('MO-H0 hard-rule scan', () => {
       const restore = watchClients(write => lines.push(JSON.stringify(write)))
       const here = new Client({ connectionString: scratchUrl })
       const other = new Client({ connectionString: url.toString() })
+      const pooled = new Pool({ connectionString: scratchUrl, max: 1 })
+      // A caller whose frame reads as application code: a source file outside the tests.
+      const application = fs.mkdtempSync(path.join(os.tmpdir(), 'mo-h0-app-'))
+      fs.mkdirSync(path.join(application, 'src'))
+      fs.writeFileSync(path.join(application, 'src/writer.cjs'), 'module.exports = (client, sql, values) => client.query(sql, values)\n')
+      const asApplication = createRequire(__filename)(path.join(application, 'src/writer.cjs')) as
+        (client: Client | Pool, sql: string, values: unknown[]) => Promise<unknown>
       try {
         await here.connect()
         await other.connect()
@@ -1086,21 +1096,29 @@ suite('MO-H0 hard-rule scan', () => {
         const count = async (): Promise<number> => (await readMissingOrgCounts(writer)).dingtalk_group_destinations ?? 0
         const before = await count()
         const insert = 'INSERT INTO dingtalk_group_destinations (id, org_id) VALUES ($1, $2)'
-        await here.query(insert, ['h0-here', null])
+        // The other database's fixture runs the statement first, then the application runs the same one here.
         await other.query(insert, ['h0-there', null])
+        await asApplication(here, insert, ['h0-here', null])
+        await asApplication(pooled, insert, ['h0-here-pooled', null])
         await other.query('BEGIN')
         await other.query(insert, ['h0-there-rolled-back', null])
         await other.query('ROLLBACK')
         const counted = { dingtalk_group_destinations: (await count()) - before }
-        // All three reach this worker; only this database's own is set against this database's count.
-        expect(lines).toHaveLength(3)
+        // All four reach this worker, each with the origin of its own database.
+        expect(lines.map(line => JSON.parse(line) as RecordedWrite).map(write => [write.database, write.origin])).toEqual([
+          [otherName, 'fixture'], [scratchName, 'business'], [scratchName, 'business'], [otherName, 'fixture'],
+        ])
+        // Only this database's own are set against this database's count.
         expect(reportOfDatabase(scratchName, counted, lines)).toMatchObject({
-          inserts: 1, attributed: 1, unattributed: 0, otherDatabases: 2, overcounted: [],
+          inserts: 2, attributed: 2, unattributed: 0, otherDatabases: 2, overcounted: [],
+          byOrigin: { business: 2, fixture: 0, mixed: 0, unknown: 0 },
         })
       } finally {
         restore()
         await here.end()
         await other.end()
+        await pooled.end()
+        fs.rmSync(application, { recursive: true, force: true })
         await dropScratchDatabase(admin, otherName)
       }
     }, 60_000)
