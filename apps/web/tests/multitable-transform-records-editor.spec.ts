@@ -1039,13 +1039,14 @@ describe('transform_records rule editor', () => {
       const fields = [
         ...FIELDS,
         { id: 'fld_plm', name: '物料号', type: 'string', property: { humanWriteLock: 'plm_system' } },
+        { id: 'fld_fixed', name: '固定', type: 'string', property: { readOnly: true } },
       ]
       const fresh = mountEditor({ rule: byRow(), fields })
       await flush()
       ;(section(fresh.container)!.querySelector('[data-field="callConnectionWriteBackAdd"]') as HTMLButtonElement).click()
       await flush()
       const added = section(fresh.container)!.querySelector('[data-field="callConnectionWriteBackField"]')
-      expect(epOptions(added).map((opt) => opt.value)).not.toContain('fld_plm')
+      expect(epOptions(added).map((opt) => opt.value).filter((id) => id === 'fld_plm' || id === 'fld_fixed')).toEqual([])
       expect(epOptions(ccPanel(fresh.container).querySelector('[data-field="callConnectionRowField"]')).map((opt) => opt.value)).toContain('fld_plm')
       release(fresh)
 
@@ -1055,6 +1056,14 @@ describe('transform_records rule editor', () => {
         .find((opt) => opt.value === 'fld_plm')
       expect(kept?.textContent).toContain('物料号')
       expect(kept?.textContent).toContain('这个字段不能写')
+      const refusal = (container: HTMLElement) => blockText(container, 'callConnection:write_back_field:0')
+      expect(refusal(stored.container)).toBe('动作 1：「物料号」不能写回，请换一个字段。')
+      const gone = mountEditor({ rule: byRow({ fld_gone: 'qty' }), fields })
+      await flush()
+      expect(refusal(gone.container)).toBe('动作 1：写回到的字段已不在本表，请换一个字段。')
+      const fine = mountEditor({ rule: byRow({ fld_name: 'qty' }), fields })
+      await flush()
+      expect(refusal(fine.container)).toBe('')
     })
 
     it('a step can let the later reads run when it fails; off, only a loaded choice shows', async () => {

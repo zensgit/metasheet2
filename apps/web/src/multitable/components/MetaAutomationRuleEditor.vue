@@ -2108,6 +2108,7 @@ import {
 } from '../automationActionSummary'
 import { automationTargetSheetOptions, type AutomationTargetSheetOption } from '../utils/automation-target-sheet-options'
 import { fieldTypeLabel } from '../utils/meta-core-labels'
+import { isFieldReadOnlyForPeople } from '../utils/field-permissions'
 import MetaAutomationReadStepConfig from './MetaAutomationReadStepConfig.vue'
 import {
   CALL_CONNECTION_ACTION_TYPE,
@@ -5273,6 +5274,12 @@ const callConnectionSaveBlockReasons = computed<SaveBlockReason[]>(() => {
         return !field || !PICKED_ROW_FIELD_TYPES.has(field.type)
       })
       if (wrong) push(`callConnection:row_field:${entry.idx}`, 'row_field', entry.idx, wrong.name)
+      for (const { fieldId } of writeBackRowsOf(actions[entry.idx])) {
+        const target = props.fields.find((item) => item.id === fieldId)
+        if (!fieldId || (target && PICKED_ROW_FIELD_TYPES.has(target.type) && !isFieldReadOnlyForPeople(target))) continue
+        push(`callConnection:write_back_field:${entry.idx}`, 'write_back_field', entry.idx, target?.name)
+        break
+      }
     } else if (rowColumns.length > 0 || isPlainRecord(draftRow.ccRowInput)) {
       push(`callConnection:row_late:${entry.idx}`, 'row_late', entry.idx)
     }

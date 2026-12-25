@@ -24,7 +24,7 @@ import {
   callConnectionUnlistedText,
   callConnectionUnsharedText,
 } from '../utils/meta-automation-labels'
-import { isFieldHumanWriteLocked } from '../utils/field-permissions'
+import { isFieldReadOnlyForPeople } from '../utils/field-permissions'
 
 const props = defineProps<{
   config: Record<string, unknown>
@@ -148,10 +148,10 @@ function writeBackFields(current: string): Array<{ id: string; label: string }> 
   const locked = automationLabel('callConnection.writeBackFieldLocked', props.isZh)
   const options = props.fields
     .filter((field) => PICKED_ROW_FIELD_TYPES.has(field.type))
-    .filter((field) => field.id === current || !isFieldHumanWriteLocked(field))
+    .filter((field) => field.id === current || !isFieldReadOnlyForPeople(field))
     .map((field) => ({
       id: field.id,
-      label: isFieldHumanWriteLocked(field)
+      label: isFieldReadOnlyForPeople(field)
         ? (props.isZh ? `${field.name}（${locked}）` : `${field.name} (${locked})`)
         : field.name,
     }))

@@ -2452,6 +2452,10 @@ export function callConnectionBlockText(code: string, index: number | null, isZh
       return step + (zh
         ? '有一行写回还没填完。请补齐，或删掉这一行。'
         : 'A write-back row is unfinished. Complete it, or remove that row.')
+    case 'write_back_field':
+      return step + (detail
+        ? (zh ? `「${detail}」不能写回，请换一个字段。` : `"${detail}" cannot be written back to. Choose another field.`)
+        : (zh ? '写回到的字段已不在本表，请换一个字段。' : 'a field it writes back to is no longer on this sheet. Choose another field.'))
     case 'write_back_column':
       return step + (zh
         ? '写回用了最后一步没有的列。请重新选择写回的来源列。'

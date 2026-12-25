@@ -931,6 +931,10 @@ describe('whose authority', () => {
     expect(await enable(COLLEAGUE)).toBe("CALL_CONNECTION_USER_UNAUTHORIZED: you cannot use one of this rule's connection operations yourself, or that could not be checked; nothing was saved or run")
     h.seed({ enabled: false, actions: null })
     expect(await enable(CREATOR)).toContain(': actionConfig.operation cannot be used')
+    port.refuse = null
+    port.denyKeyedFor = CREATOR
+    h.seed({ enabled: false, actions: [stamped('cfg_list'), stamped('cfg_keyed', { inputs: { key: 'A' } })].map((config) => ({ type: 'call_connection', config })) })
+    expect(await enable(CREATOR)).toContain(': actions[1].config.operation cannot be used')
     authority.unavailable = true
     expect(await enable(CREATOR)).toMatch(/^CALL_CONNECTION_OPERATION_UNAVAILABLE: .*\(authority_unavailable\)/)
     expect(await enable(COLLEAGUE)).toMatch(/^CALL_CONNECTION_USER_UNAUTHORIZED: /)
