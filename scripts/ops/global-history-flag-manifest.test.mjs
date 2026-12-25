@@ -1869,6 +1869,19 @@ test('row write-back: one exact-literal reader, read at save, at the preview and
   assert.match(readRepoSource('.env.example'), new RegExp(`\\n# ${key}=false\\n`))
 })
 
+test('branch conditions on a step result: one exact-literal reader, read at save and when the branch is decided', () => {
+  const key = 'INTEGRATION_AUTOMATION_STEP_CONDITIONS_ENABLED'
+  const home = 'packages/core-backend/src/multitable/automation-step-condition-values.ts'
+  const flag = GLOBAL_HISTORY_FLAG_BY_KEY[key]
+  assert.equal(flag.source, `${home}#isStepConditionsEnabled`)
+  for (const value of ['TRUE', ' true', '1', '', undefined]) assert.equal(isActivated(flag, value), false, String(value))
+  const module = readRepoSource(home)
+  assert.ok(module.includes(`return env.${key} === 'true'`))
+  assert.ok(module.includes('if (!isStepConditionsEnabled()) throw'))
+  assert.ok(readRepoSource('packages/core-backend/src/multitable/automation-call-connection-save.ts').includes('!isStepConditionsEnabled()'))
+  assert.match(readRepoSource('.env.example'), new RegExp(`\\n# ${key}=false\\n`))
+})
+
 test('continue after a failed step: one exact-literal reader, read at save and at every failed step', () => {
   const key = 'INTEGRATION_AUTOMATION_STEP_ON_ERROR_ENABLED'
   const flag = GLOBAL_HISTORY_FLAG_BY_KEY[key]

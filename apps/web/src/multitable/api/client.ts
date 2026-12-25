@@ -854,6 +854,8 @@ export interface AutomationStepsPreviewResult {
   outcome: string
   reason: string
   steps: Array<{ index: number; type: string; output: Record<string, unknown> }>
+  /** Which way each branch that asks about a step's result would go; null: none of them. */
+  branches?: Array<{ index: number; key: string | null }>
   columns?: string[]
   rows?: Array<Record<string, unknown>>
   failed?: { rows: number[]; fields: string[] }

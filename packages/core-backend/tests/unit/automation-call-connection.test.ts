@@ -503,6 +503,48 @@ describe('a rule that reads from a picked row', () => {
     })
   })
 
+  describe('with a branch that asks what a step read', () => {
+    beforeEach(() => { vi.stubEnv('INTEGRATION_AUTOMATION_STEP_CONDITIONS_ENABLED', 'true') })
+    const jobs = { ...off, executionMode: 'workflow_job_v1' }
+    const branch = (fieldId: string, extra: Record<string, unknown> = {}): Action => ({ type: 'condition_branch', config: { branches: [{ key: 'some', conditions: { conjunction: 'AND', conditions: [{ fieldId, operator: 'equals', value: '1', ...extra }] }, actions: [notify()] }] } })
+    const named = () => call('cfg_list', { stepKey: 'found' })
+
+    it.each(['steps.found.output.count', 'steps.found.output.first.itemCode'])('keeps %s', async (fieldId) => {
+      const h = makeService()
+      const rule = await h.create(body([named(), branch(fieldId)], jobs))
+      expect(JSON.stringify(h.rules.get(rule.id)?.actions)).toContain(`"fieldId":"${fieldId}"`)
+    })
+
+    it.each([
+      ['a step after it', [branch('steps.found.output.count'), named()], /earlier step/],
+      ['no such step', [named(), branch('steps.gone.output.count')], /does not exist/],
+      ['no such column', [named(), branch('steps.found.output.first.price')], /does not exist/],
+      ['another spelling', [named(), branch('steps.found.count')], /the wrong way/],
+      ['a step in the value compared with', [named(), branch('fld_item', { value: '{{steps.found.output.count}}' })], /condition_branch conditions can use/],
+    ])('refuses %s', async (_label, actions, message) => {
+      const h = makeService()
+      expect(await refusal(h, h.create(body(actions as Action[], jobs)))).toMatch(message)
+    })
+
+    it('refuses a step value in an action of the branch', async () => {
+      const h = makeService()
+      const action = branch('steps.found.output.count')
+      ;(action.config.branches as Array<{ actions: Action[] }>)[0].actions = [notify({ text: '{{steps.found.output.count}}' })]
+      expect(await refusal(h, h.create(body([named(), action], jobs)))).toMatch(/condition_branch conditions can use/)
+    })
+
+    it.each(['', 'TRUE', '1'])('is refused while its switch is %j', async (value) => {
+      vi.stubEnv('INTEGRATION_AUTOMATION_STEP_CONDITIONS_ENABLED', value)
+      const h = makeService()
+      expect(await refusal(h, h.create(body([named(), branch('steps.found.output.count')], jobs)))).toMatch(/^STEP_CONDITIONS_DISABLED: /)
+      await h.create(body([named(), branch('fld_item')], jobs))
+      const stored = makeService()
+      const read = { type: 'call_connection', config: stamped('cfg_list', { stepKey: 'found' }) }
+      stored.rules.set('atr_1', storedRule({ enabled: false, execution_mode: 'workflow_job_v1', action_config: read.config, actions: [read, branch('steps.found.output.count')] }))
+      expect(await refusal(stored, stored.patch({ enabled: true }))).toMatch(/^STEP_CONDITIONS_DISABLED: /)
+    })
+  })
+
   it('needs the step-output switch', async () => {
     vi.stubEnv(OUTPUTS_FLAG, 'false')
     const h = makeService()

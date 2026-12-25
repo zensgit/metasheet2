@@ -30,7 +30,8 @@ import {
   type JobLeaseHeartbeatOptions,
 } from './automation-job-lease'
 import { continuesAfterFailure, isReadStepType } from './automation-call-connection'
-import { runCallConnectionStep, runTransformRecordsStep, withCallConnectionOutputs } from './automation-call-connection-run'
+import { resolveStepCondition, runCallConnectionStep, runTransformRecordsStep, withCallConnectionOutputs } from './automation-call-connection-run'
+import { matchBranch } from './automation-step-condition-values'
 import type { StepOutput } from './automation-step-outputs'
 import type { TransformRecordFn } from './automation-transform-records'
 import { loadTransformRecord } from '../integration/transform-engine-loader'
@@ -2830,13 +2831,8 @@ export class AutomationExecutor {
     try {
       // #4b: branch conditions compare by field type exactly like the rule's top-level conditions.
       const conditionOptions = await this.conditionEvaluationOptions(context)
-      for (const branch of branches) {
-        if (branch.conditions && evaluateConditions(branch.conditions, context.recordData, conditionOptions)) {
-          selected = branch
-          matched = true
-          break
-        }
-      }
+      selected = matchBranch({ branches }, context.recordData, conditionOptions, (reference) => resolveStepCondition(context.executionId, stepIndex, reference))
+      matched = selected !== null
     } catch (error) {
       return {
         lastJobId: parentJobId,
