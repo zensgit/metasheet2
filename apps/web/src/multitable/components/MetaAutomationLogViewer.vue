@@ -264,8 +264,10 @@ function branchNamesAt(stepIndex: number): ConditionBranchName[] | undefined {
   return names.length > 0 ? names : undefined
 }
 
+/** Null for a branch that never ran: it stores no output, and there is nothing to say about it. */
 function conditionBranchView(step: AutomationStepResult, stepIndex: number): ConditionBranchStepView | null {
-  return step.actionType === 'condition_branch' ? conditionBranchStepView(step.output, isZh.value, branchNamesAt(stepIndex)) : null
+  if (step.actionType !== 'condition_branch' || step.output === undefined || step.output === null) return null
+  return conditionBranchStepView(step.output, isZh.value, branchNamesAt(stepIndex))
 }
 
 function stepOutputView(step: AutomationStepResult, stepIndex = 0): AutomationStepOutputView {

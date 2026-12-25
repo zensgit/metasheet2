@@ -794,6 +794,17 @@ describe('MetaAutomationLogViewer — condition branch steps', () => {
     expect(conditionBranchStepView({ matched: true, selectedBranchKey: 'few', selectedBranchLabel: 'a\n```\nb' }, false).summary).toBe('Took branch "a ``` b".')
   })
 
+  it('says nothing about a branch that never ran', async () => {
+    useLocale().setLocale('zh-CN')
+    const execution = conditionBranchExecution('exec-branch-skipped', undefined)
+    execution.steps[0].status = 'skipped'
+    mounted = mount({ visible: true, sheetId: 's', ruleId: 'rule-1', client: makeMockClient({ logs: [execution] }) })
+    await flushPromises()
+    const item = await expandLog(mounted.container, 'exec-branch-skipped')
+    expect(item.textContent).toContain('条件分支')
+    expect(item.querySelector('[data-field="step-reason"]')).toBeNull()
+  })
+
   it('malformed output and nested entries fall back safely without showing unknown content', async () => {
     for (const output of [null, 7, 'raw-secret', [], { matched: 'false' }, { selectedBranchKey: {} }]) {
       expect(conditionBranchStepView(output, true)).toEqual({ summary: '没有可显示的分支执行详情。', steps: [] })
