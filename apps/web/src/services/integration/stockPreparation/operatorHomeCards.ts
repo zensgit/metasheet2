@@ -61,18 +61,19 @@ function registryRefreshInputOf(project: StockPreparationOperatorProject): Pick<
 }
 
 function registryPosture(project: StockPreparationOperatorProject, pending: number): StockPrepPosture | null {
-  if (typeof project.archived !== 'boolean') return null
+  const gap = stockPrepPullGap(project)
+  if (typeof project.archived !== 'boolean' && !gap) return null
   const missing = registryCountOf(project.missingComponentsCount)
   const pulled = registryCountOf(project.pulledRowCount)
   const refresh = registryRefreshInputOf(project)
-  // An unfinished write decides on its own as well: its rows may not have been counted yet.
-  const blocked = (refresh !== undefined && typeof refresh.refreshStatus === 'string') || stockPrepPullGap(project) === 'unfinished'
+  // A live pull gap outranks memory even before the rows have been counted.
+  const blocked = (refresh !== undefined && typeof refresh.refreshStatus === 'string') || gap !== null
   if (project.archived !== true && pending <= 0 && !(missing !== null && missing > 0) && pulled === null && !blocked) return null
   return stockPrepPosture({
     archived: project.archived === true,
     pendingDecisionCount: pending,
     missingComponentsCount: missing ?? 0,
-    pulledRowCount: pulled ?? 0,
+    pulledRowCount: pulled,
     lastPullOutcome: project.lastPullOutcome,
     lastPullCode: project.lastPullCode,
     ...(refresh ?? {}),

@@ -1845,6 +1845,12 @@ export const STOCK_PREP_ERROR_REASON_PLAIN: Record<string, StockPrepPlainEntry> 
     zhNext: '等它结束后再导出。',
     enNext: 'Export again after it finishes.',
   }),
+  'STOCK_PREP_HANDOFF_BLOCKED_BY_REFRESH_STATE/write_unfinished': Object.freeze({
+    zh: '上次拉取没有写完，这次没有交接。',
+    en: 'The last pull did not finish writing, so nothing was handed over.',
+    zhNext: '请拉取人员再拉取一次，写完后再交接。',
+    enNext: 'Ask a puller to pull once more. Hand over after the write finishes.',
+  }),
   // S6-3 (the S6-2 follow-up, R-91): the handoff's TERMINAL hop refused on a held write turn — holder-neutral: during a
   // recovery check (or right after its close, before the release) it is NOT a pull writing.
   'STOCK_PREP_HANDOFF_BLOCKED_BY_REFRESH_STATE/lease_in_flight': Object.freeze({

@@ -62,7 +62,7 @@ const EXPORT_GATE_REASONS = Object.freeze([
   'lease_in_flight',
   'machine_columns_changed',
   'generation_moved',
-  // Thrown by the route's own `readData`: a background write of the project never ended.
+  // A background write of the project never ended.
   'write_unfinished',
 ])
 
@@ -249,8 +249,7 @@ async function runFormalExportGate(deps = {}) {
  *
  *   G0  a FRESH lock generation read;
  *   C1  a FRESH derived state — the formal-surface verdict decides as before (unreadable / unfinished / unsettled
- *       refuse; a NOT-governed project passes here, exactly as today: no lease check, no G1 — its behaviour does not
- *       change);
+ *       refuse). A not-governed project checks for an unfinished registry write, without a lease check or G1.
  *       (governed only) any lease at G0, live or abandoned => refused `lease_in_flight`;
  *   G1  (governed only) a FRESH lock generation read: same presence, same `generationToken`, same `fencingEpoch`,
  *       no lease — else refused `state_changed`. The epoch is what catches a WHOLE zero-write failed run that lands
@@ -271,7 +270,10 @@ async function runHandoffTerminalGate(deps = {}) {
   const state = isPlainObject(read) && isPlainObject(read.state) ? read.state : null
   const verdict = formalSurfaceVerdict(state)
   if (!verdict.allowed) return Object.freeze({ allowed: false, reason: verdict.reason, state, governed: Boolean(state && state.status !== 'not_governed') })
-  if (state.status === 'not_governed') return Object.freeze({ allowed: true, reason: null, state, governed: false })
+  if (state.status === 'not_governed') {
+    const unfinished = await deps.writeUnfinished?.()
+    return Object.freeze({ allowed: !unfinished, reason: unfinished ? 'write_unfinished' : null, state, governed: false })
+  }
   if (g0.leaseId !== null) return Object.freeze({ allowed: false, reason: 'lease_in_flight', state, governed: true })
   const g1 = generationStamp(await deps.readGeneration(), 'g1')
   if (g1.leaseId !== null || !sameGeneration(g0, g1)) {

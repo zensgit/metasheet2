@@ -255,6 +255,7 @@ interface RouteOptions {
 /** Route the mocked apiFetch by path so a spec can vary one endpoint without restating the others. */
 function routeApi(options: RouteOptions = {}): void {
   h.apiFetch.mockImplementation(async (path: string) => {
+    if (path.includes('/target?') || path.endsWith('/target')) return notFound('STOCK_PREPARATION_PROJECT_SHEETS_DISABLED')
     if (path.includes('/operator/projects')) {
       // FAITHFUL TO THE SERVER CONTRACT, and B-11 depends on it: `fillTarget` rides the U2 opt-in,
       // so the un-opted-in read 项目备料页 makes (see the view's `loadDirectory`) carries NO handle at
@@ -2002,6 +2003,20 @@ describe('项目备料页 — the operator project board', () => {
     expect(root.querySelector('[data-testid="stock-prep-large-bom-pull"]')?.getAttribute('data-phase')).toBe('failed')
     expect(boardReads).toBeGreaterThan(before)
     expect(text('posture')).not.toBe('正在跑')
+  })
+
+  it('a background pull started for another project does not put this board in the running state', async () => {
+    const root = await mountBoard({
+      syncApi: syncApiDouble({
+        dryRun: vi.fn().mockResolvedValue({ status: 'large_bom_bounded', canApply: false, dryRunToken: null, counts: {}, evidence: {} }),
+      }),
+      largeBomApi: { ...largeBomApiDouble(), runApplyChunk: vi.fn(() => new Promise(() => {})) },
+      largeBomPollWait: async () => {},
+    })
+    await runPullPanel(root, 'PRJ-OTHER')
+    expect(root.querySelector('[data-testid="stock-prep-large-bom-pull"]')?.getAttribute('data-phase')).toBe('applying')
+    expect(root.querySelector('[data-testid="stock-prep-project-board-posture"]')?.textContent?.trim()).toBe('可以导出')
+    expect(root.querySelector('[data-testid="stock-prep-project-board-next-step"]')?.getAttribute('data-next-step')).toBe('clear')
   })
 
   // ---- B-14: THE EMPTY STATE POINTS AT THE FIX, WHICH IS DIRECTLY BELOW IT --------------------
@@ -3894,6 +3909,7 @@ describe('项目备料页 — the operator project board', () => {
    *  disagree for a moment — the operator has just confirmed the last row — and the page must notice. */
   function routeApiWithConfirmPanel(state: ConfirmPanelState): void {
     h.apiFetch.mockImplementation(async (path: string) => {
+      if (path.includes('/target?') || path.endsWith('/target')) return notFound('STOCK_PREPARATION_PROJECT_SHEETS_DISABLED')
       if (path.includes('/operator/projects')) {
         const directory = directoryPayload() as Record<string, unknown>
         if (state.ledgerReady === false) directory.ledgerReady = false
@@ -4025,6 +4041,53 @@ describe('项目备料页 — the operator project board', () => {
     expect(bar.getAttribute('data-next-step')).toBe('resync')
     expect(bar.textContent).toContain('全部选「几条都留着」的,再同步一次,看过要写几行并确认后就会写入')
     expect(root.querySelector('[data-testid="stock-prep-project-board-next-step-action"]')?.textContent).toContain('再同步一次')
+  })
+
+  /** The sheet state answers until `hold`; from then on every read stays open. */
+  function holdableSheet() {
+    const sheet = { status: 'active', sheetId: SHEET_ID, viewId: VIEW_ID, lastPullOutcome: 'applied', lastPullCode: null, may: { create: false, archive: false, restore: false } }
+    const control = { hold: false }
+    const get = vi.fn(() => control.hold ? new Promise(() => {}) : Promise.resolve(sheet))
+    return { control, get, api: { get, create: vi.fn(), list: vi.fn().mockResolvedValue({ count: 0, limit: 200, items: [] }) } }
+  }
+
+  it('a refresh that follows no pull keeps the known sheet state on screen while it asks again', async () => {
+    const state: ConfirmPanelState = { boardPending: 2, byStatus: { confirmed: 0, pending: 2 } }
+    routeApiWithConfirmPanel(state)
+    const { control, get, api } = holdableSheet()
+    const root = await mountBoard({ projectTargetApi: api })
+    toggleConfirmPanel(root)
+    await flush()
+    const before = get.mock.calls.length
+
+    control.hold = true
+    state.byStatus = { confirmed: 2, pending: 0 }
+    state.boardPending = 0
+    ;(root.querySelector('[data-testid="stock-prep-confirmation-queue-refresh"]') as HTMLButtonElement).click()
+    await flush()
+    expect(get.mock.calls.length, 'the sheet state is asked for again').toBeGreaterThan(before)
+    expect(root.querySelector('[data-testid="stock-prep-project-board-posture"]')?.textContent?.trim()).toBe('可以导出')
+    expect(root.querySelector('[data-testid="stock-prep-project-board-next-step"]')?.getAttribute('data-next-step')).toBe('resync')
+  })
+
+  it('after a pull the earlier sheet state proves nothing, so the page waits for the new one', async () => {
+    const { control, api } = holdableSheet()
+    const root = await mountBoard({
+      projectTargetApi: api,
+      syncApi: syncApiDouble({
+        dryRun: vi.fn().mockResolvedValue({ status: 'large_bom_bounded', canApply: false, dryRunToken: null, counts: {}, evidence: {} }),
+      }),
+      largeBomApi: largeBomApiDouble({ onApplied: () => { control.hold = true } }),
+      largeBomPollWait: async () => {},
+    })
+    const word = () => root.querySelector('[data-testid="stock-prep-project-board-posture"]')?.textContent?.trim()
+    expect(word()).toBe('可以导出')
+    await runPullPanel(root)
+    // The project has its own sheet, so the panel asks before it pulls again.
+    ;(root.querySelector('[data-testid="stock-prep-project-sync-target-prompt-confirm"]') as HTMLButtonElement).click()
+    await flush()
+    expect(root.querySelector('[data-testid="stock-prep-large-bom-pull"]')?.getAttribute('data-phase')).toBe('done')
+    expect(word()).toBe('看不到进度')
   })
 
   it('P1-2 (线框 D ④): 回到上面再同步一次 scrolls up AND runs the sync — it never navigates away', async () => {

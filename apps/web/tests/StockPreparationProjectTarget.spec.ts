@@ -1516,7 +1516,7 @@ describe('PT-BOARD — 项目备料页 says which sheet is the project\'s own', 
     expect(onOpen).toHaveBeenLastCalledWith({ sheetId: SHEET, viewId: FILL_VIEW })
   })
 
-  function routeBoardWithRows(): void {
+  function routeBoardWithRows(overrides: Record<string, unknown> = {}): void {
     h.apiFetch.mockImplementation(async (path: string) => {
       if (path.includes('/board')) {
         return ok({
@@ -1524,12 +1524,21 @@ describe('PT-BOARD — 项目备料页 says which sheet is the project\'s own', 
           snapshotBatchCount: 0, openExceptionCount: 0, heldLineCount: 0, readyLineCount: 0, archivedSnapshotPresent: false,
           pullTargetReady: true, pulledRowCount: 12, activePulledRowCount: 10, pulledRowCountBounded: false,
           lastChangedFromPlmAt: null, lastChangedFromPlmBounded: false, pendingDecisionCount: 0, lastExportAt: null, fillTarget: null,
-          directoryReady: true, ledgerReady: true,
+          directoryReady: true, ledgerReady: true, ...overrides,
         })
       }
       return refused(404, 'NOT_ROUTED_IN_THIS_SUITE')
     })
   }
+
+  it('says that the write is unfinished also while decisions are open, which the badge names first', async () => {
+    routeBoardWithRows({ pendingDecisionCount: 2 })
+    const target = targetState({ lastPullOutcome: 'failed', lastPullCode: 'STOCK_PREP_LARGE_WRITE_UNFINISHED' })
+    const root = mount(StockPreparationProjectBoardView as Component, { scope: SCOPE, projectNo: PROJECT, projectTargetApi: targetDouble([], [target]) })
+    await flush()
+    expect(testid(root, 'stock-prep-project-board-posture')?.textContent).toBe('等您拿主意 2 件')
+    expect(testid(root, 'stock-prep-project-board-pull-state')?.textContent).toContain('上次没有写完,表里现在有 10 行可以用')
+  })
 
   it.each([
     ['failed', 'STOCK_PREP_LARGE_WRITE_UNFINISHED', '上次没有写完', '表里可能只有一部分数据,请先不要导出'],
@@ -1551,26 +1560,34 @@ describe('PT-BOARD — 项目备料页 says which sheet is the project\'s own', 
     }
   })
 
-  it('the board waits for the sheet state, so the good news is never shown first', async () => {
+  it('shows the board before the sheet answers, without guessing progress or the next step', async () => {
     routeBoardWithRows()
     let answer: (state: StockPrepProjectTargetState) => void = () => {}
     const api = targetDouble([], [targetState()])
     api.get = vi.fn(() => new Promise<StockPrepProjectTargetState>((resolve) => { answer = resolve })) as never
     const root = mount(StockPreparationProjectBoardView as Component, { scope: SCOPE, projectNo: PROJECT, projectTargetApi: api })
     await flush()
-    expect(testid(root, 'stock-prep-project-board-posture')).toBeNull()
+    expect(testid(root, 'stock-prep-project-board-posture')?.textContent).toBe('看不到进度')
+    expect(testid(root, 'stock-prep-project-board-next-step')).toBeNull()
     answer(targetState({ lastPullOutcome: 'failed', lastPullCode: 'STOCK_PREP_LARGE_WRITE_UNFINISHED' }))
     await flush()
     expect(testid(root, 'stock-prep-project-board-posture')?.textContent).toBe('上次没有写完')
   })
 
-  it.each([
-    ['previewed', null], ['applied', null], [null, null], ['failed-unreadable', null],
-  ])('a preview that was only looked at, a finished pull, an old project and an unreadable state read as before (%s)', async (lastPullOutcome, lastPullCode) => {
+  it('a failed sheet read cannot make the board or next step say ready', async () => {
     routeBoardWithRows()
-    const answer = lastPullOutcome === 'failed-unreadable'
-      ? new StockPreparationProjectTargetCallError(503, 'GET …/target', { code: 'SYNTHETIC' })
-      : targetState({ lastPullOutcome: lastPullOutcome as 'applied' | null, lastPullCode })
+    const error = new StockPreparationProjectTargetCallError(503, 'GET …/target', { code: 'SYNTHETIC' })
+    const root = mount(StockPreparationProjectBoardView as Component, { scope: SCOPE, projectNo: PROJECT, projectTargetApi: targetDouble([], [error]) })
+    await flush()
+    expect(testid(root, 'stock-prep-project-board-posture')?.textContent).toBe('看不到进度')
+    expect(testid(root, 'stock-prep-project-board-next-step')).toBeNull()
+  })
+
+  it.each(['previewed', 'applied', null, 'disabled'] as const)('a preview, a finished pull, an old project and disabled sheets read as before (%s)', async (lastPullOutcome) => {
+    routeBoardWithRows()
+    const answer = lastPullOutcome === 'disabled'
+      ? disabledError()
+      : targetState({ lastPullOutcome, lastPullCode: null })
     const root = mount(StockPreparationProjectBoardView as Component, { scope: SCOPE, projectNo: PROJECT, projectTargetApi: targetDouble([], [answer]) })
     await flush()
     expect(testid(root, 'stock-prep-project-board-posture')?.textContent).toBe('可以导出')

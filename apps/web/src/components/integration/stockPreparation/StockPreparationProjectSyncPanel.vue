@@ -1545,8 +1545,12 @@ const largeBomChannel = ref<{
 
 const largeBomPanelEl = ref<InstanceType<typeof StockPreparationLargeBomPullPanel> | null>(null)
 /** A background pull of the project on screen is running on this page. */
-const largeBomRunning = computed<boolean>(() => largeBomChannel.value?.context === runContextKey.value
-  && largeBomPanelEl.value?.running === true)
+const largeBomRunning = computed<boolean>(() => {
+  const channel = largeBomChannel.value
+  return channel !== null && channel.context === runContextKey.value
+    && stockPrepProjectNumbersMatch(props.projectNo, channel.projectNo)
+    && largeBomPanelEl.value?.running === true
+})
 
 function onLargeBomSynced(): void {
   const channel = largeBomChannel.value
@@ -2116,6 +2120,7 @@ const posture = computed<StockPrepPosture>(() => {
       || (!showsSheetLink.value && (afterState.value?.rowCount ?? 0) > 0),
     pendingDecisionCount,
     missingComponentsCount,
+    lastPullOutcome: value.verdict === 'partial' ? 'failed' : null,
     pulledRowCount: showsSheetLink.value ? 1 : 0,
   })
 })

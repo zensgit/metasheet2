@@ -64,8 +64,8 @@ export interface StockPrepPostureInput {
   pendingDecisionCount?: number
   /** Distinct missing parts the latest dry-run/report found; 0 when none or unknown. */
   missingComponentsCount?: number
-  /** Rows already written into the sheet for this project; 0/absent = never pulled. */
-  pulledRowCount?: number
+  /** A registry row can report a pull before it has a count (null). */
+  pulledRowCount?: number | null
   /** Step-4-only override: on this deployment archiving is never the operator's job. */
   notYours?: boolean
   /**
@@ -112,7 +112,7 @@ export function stockPrepPullGap(
 }
 
 // Word for word the server's PULL_INCOMPLETE_POSTURE.
-const PULL_INCOMPLETE: Readonly<Record<StockPrepPullGap, StockPrepPosture>> = Object.freeze({
+export const PULL_INCOMPLETE: Readonly<Record<StockPrepPullGap, StockPrepPosture>> = Object.freeze({
   unfinished: { key: 'pull_incomplete', zh: '上次没有写完', en: 'Last write did not finish', tone: 'danger' },
   partial: { key: 'pull_incomplete', zh: '有些行没有写进去', en: 'Some rows were not written', tone: 'warning' },
   held: { key: 'pull_incomplete', zh: '上次拉取未写入', en: 'Last pull not written', tone: 'warning' },
@@ -229,8 +229,8 @@ export function stockPrepPosture(input: StockPrepPostureInput): StockPrepPosture
   if (blockedPull) return blockedPull
   const pulled = input.pulledRowCount ?? 0
   const gap = stockPrepPullGap(input)
-  // An unfinished write is said without looking at the row count: it may not have been counted yet.
-  if (gap && (gap === 'unfinished' || pulled > 0)) return PULL_INCOMPLETE[gap]
+  // Only a known empty table rules out earlier rows. An unfinished write matters even then.
+  if (gap && (gap === 'unfinished' || input.pulledRowCount === null || pulled > 0)) return PULL_INCOMPLETE[gap]
   if (input.progressUnknown) return UNKNOWN
   if (pulled > 0) return READY
   return NOT_PULLED

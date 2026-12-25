@@ -1051,6 +1051,7 @@ describe('StockPreparationProjectSyncPanel', () => {
     // THE VERDICT AND THE HEADLINE, both pinned. Asserting only the step reason is what let the false
     // headline ship: the step said WRITE_PARTIAL while the sentence above it said nothing changed.
     expect(verdict.getAttribute('data-verdict')).toBe('partial')
+    expect(root.querySelector('[data-testid="stock-prep-project-sync-posture"]')?.textContent?.trim()).toBe('有些行没有写进去')
     expect(verdict.textContent).toContain('写入了一部分')
     expect(verdict.textContent).not.toContain('数据没有变化')
     expect(verdict.textContent).not.toContain('没有导入成功')

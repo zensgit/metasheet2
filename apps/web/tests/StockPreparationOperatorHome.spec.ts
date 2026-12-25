@@ -498,6 +498,18 @@ describe('本机记忆 (D1=A 的本机那一半 / D8) — operatorHomeMemory.ts'
 })
 
 describe('目录 ∪ 本机记忆的合并方向 (D1=A) — operatorHomeCards.ts', () => {
+  it.each([
+    ['failed', 'SELECT_OPTION_NOT_FOUND', '有些行没有写进去'],
+    ['previewed', 'STOCK_PREP_PULL_HELD', '上次拉取未写入'],
+  ])('a live %s pull without counts wins over a remembered ready badge', (lastPullOutcome, lastPullCode, word) => {
+    const [card] = buildOperatorHomeCards(
+      [directoryRow({ archived: false, pulledRowCount: null, lastPullOutcome, lastPullCode })],
+      [{ projectNo: PROJECT_NO, updatedAt: '2026-09-08T00:00:00.000Z', postureKey: 'ready' }],
+    )
+    expect(card.posture.zh).toBe(word)
+    expect(card.postureFromMemory).toBe(false)
+  })
+
   it('a directory row\'s LIVE pending count wins over anything remembered', () => {
     const cards = buildOperatorHomeCards(
       [directoryRow({ pendingDecisionCount: 2 })],
@@ -821,6 +833,7 @@ describe('三处徽标同词一致 (P0-6) — home card / workspace title / sync
     h.apiFetch.mockImplementation(async (path: string) => {
       if (path.includes('/operator/projects')) return ok(emptyDirectory())
       if (path.includes('/board')) return ok(boardPayload({ pendingDecisionCount: 0, pulledRowCount: 12 }))
+      if (path.includes('/target')) return new Response(JSON.stringify({ ok: false, error: { code: 'STOCK_PREPARATION_PROJECT_SHEETS_DISABLED' } }), { status: 404 })
       if (path.includes('/handoff')) return new Response('', { status: 404 })
       return ok({})
     })
@@ -842,6 +855,7 @@ describe('三处徽标同词一致 (P0-6) — home card / workspace title / sync
     h.apiFetch.mockImplementation(async (path: string) => {
       if (path.includes('/operator/projects')) return ok(emptyDirectory())
       if (path.includes('/board')) return ok(boardPayload({ pendingDecisionCount: 0, pulledRowCount: 12 }))
+      if (path.includes('/target')) return new Response(JSON.stringify({ ok: false, error: { code: 'STOCK_PREPARATION_PROJECT_SHEETS_DISABLED' } }), { status: 404 })
       if (path.includes('/handoff')) return new Response('', { status: 404 })
       return ok({})
     })

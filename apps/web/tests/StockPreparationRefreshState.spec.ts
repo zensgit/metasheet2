@@ -401,6 +401,12 @@ describe('RS-COPY — every step-4 code has its own copy (the cross-side tripwir
     const unfinished = stockPrepExportRefreshGatePlain('STOCK_PREP_EXPORT_BLOCKED', 'write_unfinished')
     expect(unfinished?.zh).toContain('表里可能只有一部分数据')
     expect(unfinished?.zhNext).toContain('再拉取一次,会接着写完')
+    const handoff = stockPrepErrorPlain('STOCK_PREP_HANDOFF_BLOCKED_BY_REFRESH_STATE', 'write_unfinished')
+    expect(handoff.zh).toContain('上次拉取没有写完')
+    expect(handoff.zh).toContain('没有交接')
+    expect(handoff.zhNext).toContain('拉取人员再拉取一次')
+    expect(handoff.en).toContain('nothing was handed over')
+    expect(handoff.enNext).toContain('pull once more')
     // F-19: STATE_MOVED during a preview reads "preview again", with the cause.
     const moved = stockPrepErrorPlain('STOCK_PREP_PULL_STATE_MOVED', 'execution_finished_during_preview')
     expect(moved.zh).toContain('写入刚好结束')

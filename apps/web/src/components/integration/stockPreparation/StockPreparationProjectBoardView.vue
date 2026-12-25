@@ -993,6 +993,7 @@ import {
   changeStockPreparationProjectTargetLifecycle,
   createStockPreparationProjectTargetApi,
   enableStockPreparationProjectPilot,
+  isStockPrepProjectSheetsDisabled,
   saveStockPreparationProjectFields,
   stockPrepProjectFieldsChangedPatch,
   stockPrepProjectFieldsDraft,
@@ -1055,7 +1056,7 @@ import {
   STOCK_PREP_NOTIFY_LAST_STEP_LABEL,
   type OperatorNextStepResult,
 } from '../../../services/integration/stockPreparation/operatorNextStep'
-import { stockPrepPosture, stockPrepPullGap, type StockPrepPosture } from '../../../services/integration/stockPreparation/projectPosture'
+import { PULL_INCOMPLETE, stockPrepPosture, stockPrepPullGap, type StockPrepPosture, type StockPrepPullGap } from '../../../services/integration/stockPreparation/projectPosture'
 import {
   readStockPrepRecentProjects,
   readStockPrepRememberedPosture,
@@ -1330,6 +1331,7 @@ const syncBusy = ref(false)
 const syncPanelEl = ref<InstanceType<typeof StockPreparationProjectSyncPanel> | null>(null)
 /** This project's sheet; null = no line (switch off, unreadable, or not loaded yet). */
 const projectTarget = ref<StockPrepProjectTargetState | null>(null)
+const progressUnknown = ref(true)
 const pullingProjectNo = ref('')
 const homePanelEl = ref<{ focusPullFeedback(): void } | null>(null)
 const pullError = ref('')
@@ -1634,8 +1636,10 @@ const pullStateText = computed<string>(() => {
   // what made the bar say 「还没从 PLM 拉过这个项目」 over a table full of rows they had just
   // imported. If there are rows for this project, it has been pulled. That is not an inference.
   if (current.pulledRowCount > 0) {
-    if (posture.value.key === 'pull_incomplete') {
-      return bi(`${posture.value.zh},表里现在有 ${current.activePulledRowCount} 行可以用`, `${posture.value.en}; ${current.activePulledRowCount} usable row(s) in the table now`)
+    // Not from the badge: open decisions come first there, and the write is still unfinished behind them.
+    const gap = pullGap.value && PULL_INCOMPLETE[pullGap.value]
+    if (gap) {
+      return bi(`${gap.zh},表里现在有 ${current.activePulledRowCount} 行可以用`, `${gap.en}; ${current.activePulledRowCount} usable row(s) in the table now`)
     }
     if (current.activePulledRowCount < current.pulledRowCount) {
       return bi(
@@ -1814,7 +1818,8 @@ const posture = computed<StockPrepPosture>(() => {
     pendingDecisionCount: ledgerPending.value,
     missingComponentsCount: missingComponentsCount.value,
     pulledRowCount: board.value?.pulledRowCount ?? 0,
-    lastPullOutcome: projectTarget.value?.lastPullOutcome,
+    progressUnknown: progressUnknown.value,
+    lastPullOutcome: progressUnknown.value ? null : projectTarget.value?.lastPullOutcome,
     lastPullCode: projectTarget.value?.lastPullCode,
     // PR-7 (#6566 review N5): `settled`, NEVER `exportAllowed` — a complete-but-unsettled project is 「待核对」.
     // Absent stanza (older backend): no refresh input at all, so the posture is exactly the pre-PR-5 one.
@@ -1834,6 +1839,15 @@ const posture = computed<StockPrepPosture>(() => {
  */
 const refreshStanza = computed<StockPrepRefreshStanza | null>(() => parseStockPrepRefreshStanza(board.value?.refresh))
 const largeBomRunning = computed<boolean>(() => syncPanelEl.value?.largeBomRunning === true)
+/** Why the table does not hold what the last pull should have written; null while that is not known. */
+const pullGap = computed<StockPrepPullGap | null>(() => stockPrepPullGap({
+  lastPullOutcome: progressUnknown.value ? null : projectTarget.value?.lastPullOutcome,
+  lastPullCode: projectTarget.value?.lastPullCode,
+  refreshStatus: refreshStanza.value?.status,
+}))
+/** The project whose sheet state was read since the last pull on this page. */
+let progressReadFor = ''
+watch(() => syncBusy.value || largeBomRunning.value, () => { progressReadFor = '' }, { flush: 'sync' })
 /** 「物料变更确认」 is the PULL tier exactly — the six routes' own gate (R-62 ①). */
 const canOpenRefreshQueue = computed<boolean>(() => {
   // The access snapshot also comes from storage, outside Vue's dependency tracking.
@@ -1898,6 +1912,7 @@ function openRefreshQueue(): void {
  */
 const nextStep = computed<OperatorNextStepResult | null>(() => {
   if (!openedProjectNo.value || visibleErrorCode.value) return null
+  if (posture.value.key === 'unknown' || (progressUnknown.value && syncBusy.value && !largeBomRunning.value)) return null
   const stanza = refreshStanza.value
   const step = operatorNextStep({
     boardFound: board.value !== null,
@@ -1920,11 +1935,7 @@ const nextStep = computed<OperatorNextStepResult | null>(() => {
     // R-33: the SAME predicate as the pull button, so the two pull-driving sentences name the
     // 拉取人员 for a floor operator instead of telling them to press a button they do not have.
     canPull: canRunPull.value,
-    pullGap: stockPrepPullGap({
-      lastPullOutcome: projectTarget.value?.lastPullOutcome,
-      lastPullCode: projectTarget.value?.lastPullCode,
-      refreshStatus: stanza?.status,
-    }),
+    pullGap: pullGap.value,
     backgroundPullRunning: largeBomRunning.value,
   })
   // R-11 again: a control the caller cannot exercise is ABSENT, not disabled and not silently inert.
@@ -2150,12 +2161,13 @@ async function loadBoard(projectNo: string, mode: 'open' | 'refresh' = 'open'): 
     handoffNotice.value = ''
     exportEmptyNotice.value = false
     projectTarget.value = null
+    progressReadFor = ''
     if (changesProject || !lifecycleBusy.value) resetLifecycle()
   }
   if (!target) return
   // S2: this project's sheet state — independent of the board read, silent on failure (switch off is
   // a 404 DISABLED and means "no line", not an error the operator should see).
-  const targetRead = loadProjectTarget(target)
+  void loadProjectTarget(target)
   if (refresh) {
     refreshing.value = true
     errorCode.value = null
@@ -2185,8 +2197,6 @@ async function loadBoard(projectNo: string, mode: 'open' | 'refresh' = 'open'): 
     // The handoff route may not exist on this deployment. `null` means "render no button", and only
     // an absent/unconfigured route produces it — a real failure still surfaces as an error code.
     const nextHandoff = await readStockPreparationHandoff({ ...props.scope, projectNo: target })
-    // The sheet state says whether the last pull was written; a board shown before it could call the data complete.
-    await targetRead
     if (stale()) return
     board.value = next
     handoff.value = nextHandoff
@@ -2649,6 +2659,8 @@ async function loadProjectTarget(
   projectNo: string, ownerCurrent?: () => boolean,
 ): Promise<StockPrepProjectTargetState | null | undefined> {
   const mine = ++projectTargetGeneration
+  // A plain refresh keeps the state on screen; after a pull, or for another project, the earlier one proves nothing.
+  if (progressReadFor !== projectNo) progressUnknown.value = true
   const current = () => mine === projectTargetGeneration && openedProjectNo.value === projectNo
     && (!ownerCurrent || ownerCurrent()) && !checkBoardSession()
   try {
@@ -2657,10 +2669,14 @@ async function loadProjectTarget(
     if (!current()) return
     projectTargetHomeGeneration.value = homeGeneration.value
     projectTarget.value = state
+    progressUnknown.value = false
+    progressReadFor = projectNo
     return state
-  } catch {
+  } catch (error) {
     if (!current()) return
     projectTarget.value = null
+    progressUnknown.value = !isStockPrepProjectSheetsDisabled(error)
+    progressReadFor = progressUnknown.value ? '' : projectNo
     return null
   }
 }
@@ -2681,6 +2697,8 @@ function onProjectTargetChanged(state: StockPrepProjectTargetState | null): void
     projectTargetGeneration += 1
     projectTargetHomeGeneration.value = homeGeneration.value
     projectTarget.value = state
+    progressUnknown.value = false
+    progressReadFor = openedProjectNo.value
   } else if (openedProjectNo.value) {
     void loadProjectTarget(openedProjectNo.value)
   }
@@ -2818,6 +2836,7 @@ async function recheckProjectTarget(): Promise<void> {
   todoNavigation.value = 'idle'
   // The registration may have changed even if all its public handles are reused.
   projectTarget.value = null
+  progressReadFor = ''
   projectFieldsGeneration += 1
   setProjectFields(null)
   fieldsNotice.value = null

@@ -14,6 +14,9 @@
 //   LP-6  looking at a preview does not take the mark away; a preview that finds nothing left to write does
 //   LP-7  a preview that stops at held rows is recorded, in both lanes; one that found changes is recorded as before
 //   LP-8  the export is refused while a write is unfinished, and only then
+//   LP-9..13  admission, competing stamps, ordinary interruptions and the last handoff
+//   LP-14..15  resuming old checkpoints across skips
+//   LP-16  the notice about held rows stays until a complete preview or a write says otherwise, in both lanes
 //
 // Synthetic values only.
 
@@ -37,10 +40,11 @@ const test = (name, fn) => tests.push([name, fn])
 /** `lines`: the part number of each order line. The same part twice is a group that needs a decision. */
 const numbered = (count) => Array.from({ length: count }, (_, index) => String(index + 1).padStart(4, '0'))
 
-async function world({ lines }, run) {
+async function world({ lines, handoff }, run) {
   const source = harness.makeSourceAdapter(PROJECT)
   const readBase = source.adapter.read
   source.adapter.read = async (input = {}) => {
+    if (w.sourceDown) throw new Error('synthetic: the source does not answer')
     const wanted = Object.entries(input.filters || {})
     const answer = (rows) => ({ records: rows.filter((row) => wanted.every(([field, value]) => row[field] === value)), nextCursor: null, done: true })
     if (input.object === 'DN_PDM_OrderDetailInfo') {
@@ -55,7 +59,12 @@ async function world({ lines }, run) {
     tenantId: TENANT,
     projectNo: PROJECT,
     stampsSystemKind: true,
+    configExtras: handoff ? { stockPreparationHandoff: {
+      tenantId: TENANT,
+      steps: [{ key: 'prep_entry', handlerUserIds: [PULLER.id] }, { key: 'final_review', handlerUserIds: [COLLEAGUE.id] }],
+    } } : {},
     serviceExtras: {
+      stockPreparationHandoffStore: handoff,
       adapterRegistry: { createAdapter: () => source.adapter, listAdapterKinds: () => [] },
       stockPreparationXlsxExport: { async buildWorkbookBuffer({ rows }) { return Buffer.from(String(rows.length)) } },
     },
@@ -72,6 +81,9 @@ async function world({ lines }, run) {
     lastPull: () => [w.row().last_pull_outcome, w.row().last_pull_code],
     creates: () => h.records.calls.filter(([name]) => name === 'createRecord').length,
     store: h.projectTargetStore,
+    mark: (at = new Date(0)) => w.store.recordPullOutcome({ tenantId: TENANT, projectNo: PROJECT, outcome: UNFINISHED[0], code: UNFINISHED[1], at }),
+    stored: ({ applyJobId }) => [...h.context.storage.values()].find((job) => job.jobId === applyJobId),
+    apply: ({ dryRunToken }) => call('POST', '/api/integration/table-actions/:actionId/apply', { body: { parameters: { projectNo: PROJECT }, confirm: { dryRunToken } } }),
     async dryRun(user) { return ok(await call('POST', '/api/integration/table-actions/:actionId/dry-run', { user, body: { parameters: { projectNo: PROJECT } } })) },
     async plan(user) {
       const { jobId } = ok(await call('POST', JOBS_PATH, { user, body: { parameters: { projectNo: PROJECT } } }), 202)
@@ -135,7 +147,7 @@ test('LP-1 the project says "not finished" before the first row lands and after 
   await world({ lines: numbered(125) }, async (w) => {
     const job = await w.approve(PULLER)
     assert.equal(job.counts.add, 125)
-    assert.deepEqual(w.lastPull(), [undefined, undefined], 'an approval writes nothing and marks nothing')
+    assert.deepEqual(w.lastPull(), ['previewed', null], 'the plan was a preview; an approval writes nothing and marks nothing')
     const atFirstRow = []
     w.onCreate = () => { if (atFirstRow.length === 0) atFirstRow.push(w.lastPull()) }
     const first = await w.batch(job, PULLER)
@@ -153,19 +165,21 @@ test('LP-2 another person pulls again: only the missing rows are written, then t
     const rest = await w.approve(COLLEAGUE)
     assert.deepEqual([rest.counts.add, rest.counts.update, rest.counts.skip], [25, 0, 100], 'the rows of the first batch are recognised')
     assert.deepEqual(w.lastPull(), UNFINISHED, 'planning alone does not finish anything')
-    assert.equal((await w.finish(rest, COLLEAGUE)).status, 'succeeded')
+    const retry = (await w.batch(rest, COLLEAGUE)).body.data
+    assert.equal(retry.status, 'succeeded', '100 skips and 25 writes fit in one batch')
+    assert.deepEqual([retry.counts.skipped, retry.counts.created], [100, 25])
     assert.equal(w.creates(), 125, 'no row twice')
     assert.deepEqual(w.lastPull(), ['applied', null])
     assert.equal(w.row().row_count, 125)
     assert.deepEqual(await w.shown(), { overview: 'ready', listedRows: 125, pageRows: 125 })
 
-    // Nothing new in PLM: the page still runs the plan. Leaving it half-way is no reason for a warning, and finishing it
-    // proves the table whole even when the mark of an earlier write was left behind.
+    // A plan of skips alone proves the table whole in one request.
+    await w.mark()
     const same = await w.approve(PULLER)
-    assert.equal((await w.batch(same, PULLER)).body.data.status, 'paused')
-    assert.deepEqual(w.lastPull(), ['applied', null])
-    await w.store.recordPullOutcome({ tenantId: TENANT, projectNo: PROJECT, outcome: UNFINISHED[0], code: UNFINISHED[1] })
-    assert.equal((await w.finish(same, PULLER)).status, 'succeeded')
+    const done = (await w.batch(same, PULLER)).body.data
+    assert.equal(done.status, 'succeeded')
+    assert.equal(done.counts.skipped, 125)
+    assert.deepEqual(w.stored(same).checkpoint, { completedChunks: 1, nextDecisionIndex: 125 })
     assert.equal(w.creates(), 125)
     assert.deepEqual(w.lastPull(), ['applied', null])
   })
@@ -247,7 +261,7 @@ test('LP-6 looking at a preview does not take the mark away; one that finds noth
     assert.equal(w.row().missing_components_count, 4, 'the other fact of the same stamp is kept')
 
     // A write that marks the project between the read and the update of a preview's stamp is not overwritten.
-    await stamp('applied')
+    await stamp('applied', { startedAt: new Date(at.getTime() + 1) })
     const { db } = w.h
     const selectOne = db.selectOne
     db.selectOne = async (table, where) => {
@@ -261,7 +275,7 @@ test('LP-6 looking at a preview does not take the mark away; one that finds noth
     assert.deepEqual(w.lastPull(), UNFINISHED)
 
     await w.batch(await w.approve(PULLER), PULLER)
-    await stamp('failed', { code: UNFINISHED[1] })
+    await w.mark()
     const same = await w.dryRun(PULLER)
     assert.deepEqual([same.status, same.counts.add, same.counts.skip], ['ready', 0, 3])
     assert.deepEqual(w.lastPull(), ['previewed', null])
@@ -308,6 +322,214 @@ test('LP-8 the export is refused while a write is unfinished, and works again wh
     // Some rows the table refused: known, shown on the page, and no reason to hold the other rows back.
     await w.store.recordPullOutcome({ tenantId: TENANT, projectNo: PROJECT, outcome: 'failed', code: 'SELECT_OPTION_NOT_FOUND' })
     assert.equal((await w.exportFile()).statusCode, 200)
+  })
+})
+
+test('LP-9 an unavailable mark refuses before running and the same job can retry', async () => {
+  await world({ lines: numbered(2) }, async (w) => {
+    const job = await w.approve(PULLER)
+    const before = harness.clone(w.stored(job))
+    const record = w.store.recordPullOutcome
+    for (const unavailable of [async () => { throw new Error('unavailable') }, async () => false]) {
+      w.store.recordPullOutcome = unavailable
+      const refused = await w.batch(job, PULLER)
+      assert.equal(refused.statusCode, 503)
+      assert.equal(refused.body.error.code, 'STOCK_PREPARATION_PROJECT_TARGET_STORE_UNAVAILABLE')
+      assert.equal(w.creates(), 0)
+      assert.deepEqual(harness.clone(w.stored(job)), before)
+    }
+    w.store.recordPullOutcome = record
+    assert.equal((await w.batch(job, PULLER)).body.data.status, 'succeeded')
+    assert.equal(w.creates(), 2)
+  })
+})
+
+for (const lane of ['apply', 'preview']) {
+  test(`LP-10 a newer mark survives a late ${lane} stamp`, async () => {
+    await world({ lines: numbered(2) }, async (w) => {
+      const dry = await w.dryRun(PULLER)
+      if (lane === 'preview') assert.equal((await w.apply(dry)).statusCode, 200)
+      // A wall clock read by the route would put the operation after the synthetic mark.
+      w.store.now = () => new Date(10)
+      const record = w.store.recordPullOutcome
+      w.store.recordPullOutcome = async (input) => {
+        w.store.recordPullOutcome = record
+        await w.mark(new Date(20))
+        return record(input)
+      }
+      if (lane === 'preview') assert.equal((await w.dryRun(PULLER)).counts.skip, 2)
+      else assert.equal((await w.apply(dry)).statusCode, 200)
+      assert.deepEqual(w.lastPull(), UNFINISHED)
+    })
+  })
+}
+
+test('LP-11 a competing update is reconsidered, including a newer mark with the same outcome and code', async () => {
+  await world({ lines: numbered(1) }, async (w) => {
+    const { db } = w.h
+    const update = db.updateRow
+    const apply = () => w.store.recordPullOutcome({ tenantId: TENANT, projectNo: PROJECT, outcome: 'applied', startedAt: new Date(10) })
+    await w.mark()
+    db.updateRow = async (...args) => {
+      db.updateRow = update
+      assert.deepEqual(args[2], {
+        tenant_id: TENANT, project_no: PROJECT, last_pull_at: new Date(0),
+        last_pull_outcome: UNFINISHED[0], last_pull_code: UNFINISHED[1],
+      })
+      await w.mark(new Date(10))
+      return update(...args)
+    }
+    await apply()
+    assert.deepEqual(w.lastPull(), UNFINISHED, 'a tie cannot prove the apply began later')
+    assert.equal(w.row().last_pull_at.getTime(), 10)
+    await w.mark()
+    let attempts = 0
+    db.updateRow = async (...args) => ++attempts === 1 ? [] : update(...args)
+    assert.equal(await apply(), true)
+    assert.equal(attempts, 2)
+    assert.deepEqual(w.lastPull(), ['applied', null])
+    attempts = 0
+    db.updateRow = async () => { attempts += 1; return [] }
+    assert.equal(await apply(), false)
+    assert.ok(attempts > 1 && attempts <= 5)
+  })
+})
+
+test('LP-12 a stopped apply keeps the export blocked until a pull finishes, even with a refused row', async () => {
+  await world({ lines: numbered(3) }, async (w) => {
+    await w.mark()
+    w.onCreate = () => {
+      if (w.creates() === 2) throw Object.assign(new Error('stop'), { code: 'PLUGIN_WRITE_FENCE_UNAVAILABLE' })
+    }
+    const stopped = await w.apply(await w.dryRun(PULLER))
+    assert.equal(stopped.statusCode, 503, JSON.stringify(stopped.body))
+    assert.equal(stopped.body.error.details.partial, true)
+    assert.deepEqual(w.lastPull(), UNFINISHED)
+    assert.equal(w.row().last_pull_at.getTime(), 0)
+    assert.equal((await w.exportFile()).statusCode, 409)
+    w.onCreate = () => {
+      if (w.creates() === 3) throw Object.assign(new Error('refused'), { code: 'VALIDATION_ERROR', details: { fieldErrors: {} } })
+    }
+    const finished = await w.apply(await w.dryRun(PULLER))
+    assert.equal(finished.statusCode, 200, JSON.stringify(finished.body))
+    assert.deepEqual(w.lastPull(), ['failed', finished.body.data.apply.errorCodes[0].toUpperCase()])
+    assert.equal((await w.exportFile()).statusCode, 200)
+  })
+})
+
+test('LP-13 only the final handoff waits for the write and the cursor does not move', async () => {
+  const handoff = {
+    stepIndex: 0,
+    async get() { return { stepIndex: this.stepIndex } },
+    async advance({ toStepIndex }) {
+      this.stepIndex = toStepIndex
+      return { changed: true, handoff: { stepIndex: toStepIndex, notifiedStepIndex: null } }
+    },
+    async claimNotification() { assert.fail('no destination') },
+  }
+  await world({ lines: numbered(2), handoff }, async (w) => {
+    const advance = (user, fromStepKey) => w.call('POST', '/api/integration/stock-preparation/handoff/advance', { user, body: { projectNo: PROJECT, fromStepKey } })
+    await w.finish(await w.approve(PULLER), PULLER)
+    await w.mark()
+    const first = await advance(PULLER, 'prep_entry')
+    assert.equal(first.statusCode, 200, JSON.stringify(first.body))
+    const refused = await advance(COLLEAGUE, 'final_review')
+    assert.equal(refused.statusCode, 409, JSON.stringify(refused.body))
+    assert.equal(refused.body.error.code, 'STOCK_PREP_HANDOFF_BLOCKED_BY_REFRESH_STATE')
+    assert.equal(refused.body.error.details.reason, 'write_unfinished')
+    assert.equal(handoff.stepIndex, 1)
+    assert.equal(w.h.auditAppends.at(-1).detail.reason, 'write_unfinished')
+    await w.dryRun(PULLER)
+    assert.equal((await advance(COLLEAGUE, 'final_review')).statusCode, 200)
+  })
+})
+
+test('LP-14 an old checkpoint resumes across skips, stops at the original index and consumes trailing skips', async () => {
+  await world({ lines: numbered(125) }, async (w) => {
+    await w.finish(await w.approve(PULLER), PULLER)
+    w.lines = numbered(226)
+    const job = await w.approve(PULLER)
+    const stored = w.stored(job)
+    const decisions = stored.plan.decisions
+    assert.equal(decisions[124].decision, 'skip')
+    // Move two skips behind the 101 writes, one between writes. The first ten skips are already counted.
+    decisions.push(...decisions.splice(0, 2))
+    decisions.splice(123, 0, decisions.shift())
+    stored.status = 'paused'
+    stored.counts.skipped = 10
+    stored.checkpoint = { nextDecisionIndex: 10, completedChunks: 1 }
+    w.onCreate = () => {
+      if (w.creates() === 127) throw Object.assign(new Error('stop'), { code: 'PLUGIN_WRITE_FENCE_UNAVAILABLE' })
+    }
+    const stopped = await w.batch(job, PULLER)
+    assert.equal(stopped.statusCode, 503)
+    assert.equal(stopped.body.error.details.abortedAtDecisionIndex, 124)
+    assert.deepEqual(w.stored(job).checkpoint, { nextDecisionIndex: 124, completedChunks: 1 })
+    const done = (await w.batch(job, PULLER)).body.data
+    assert.equal(done.status, 'succeeded')
+    assert.deepEqual([done.counts.created, done.counts.skipped], [101, 125])
+    assert.deepEqual(w.stored(job).checkpoint, { nextDecisionIndex: 226, completedChunks: 2 })
+  })
+})
+
+test('LP-15 an old job with only trailing skips can finish its own write, but an older all-skip plan cannot clear a newer mark', async () => {
+  await world({ lines: numbered(101) }, async (w) => {
+    await w.finish(await w.approve(PULLER), PULLER)
+    const same = await w.approve(PULLER)
+    await w.mark(new Date())
+    await w.finish(same, PULLER)
+    assert.deepEqual(w.lastPull(), UNFINISHED)
+
+    // Reconstruct an old checkpoint after 100 writes, before the last unchanged row.
+    const legacy = await w.approve(PULLER)
+    const stored = w.stored(legacy)
+    for (const entry of stored.plan.decisions.slice(0, 100)) entry.decision = 'add'
+    stored.checkpoint = { nextDecisionIndex: 100, completedChunks: 1 }
+    stored.status = 'paused'
+    stored.counts.created = 100
+    await w.mark(new Date())
+    stored.updatedAt = new Date().toISOString()
+    const last = (await w.batch(legacy, PULLER)).body.data
+    assert.equal(last.status, 'succeeded')
+    assert.deepEqual([last.counts.created, last.counts.skipped], [100, 1])
+    assert.deepEqual(w.lastPull(), ['applied', null])
+  })
+})
+
+test('LP-16 the notice about held rows stays until a complete preview or a write says otherwise', async () => {
+  await world({ lines: numbered(2) }, async (w) => {
+    await w.batch(await w.approve(PULLER), PULLER)
+    const hold = async () => {
+      w.lines = ['0001', '0002', '0002']
+      assert.equal((await w.dryRun(PULLER)).status, 'manual_confirm_required')
+      assert.deepEqual(w.lastPull(), HELD)
+    }
+    await hold()
+    w.sourceDown = true
+    assert.notEqual((await w.dryRun(COLLEAGUE)).status, 'ready')
+    assert.deepEqual(w.lastPull(), HELD, 'the source did not answer')
+    assert.equal((await w.shown()).overview, 'pull_incomplete')
+    w.sourceDown = false
+
+    // A pull that ended before it read anything, and the first look at a large project, which stops at its limit.
+    const stamp = (outcome, extra) => w.store.recordPullOutcome({ tenantId: TENANT, projectNo: PROJECT, outcome, ...extra })
+    assert.equal(await stamp('refused', { code: 'TABLE_ACTION_PLAN_CHANGED' }), false)
+    assert.equal(await stamp('previewed', { complete: false }), false)
+    assert.deepEqual(w.lastPull(), HELD)
+
+    // Complete previews, also when the person does not write what they found.
+    w.lines = [...numbered(2), '0003']
+    assert.equal((await w.dryRun(PULLER)).status, 'ready')
+    assert.deepEqual(w.lastPull(), ['previewed', null])
+    await hold()
+    w.lines = [...numbered(2), '0003']
+    assert.equal((await w.plan(PULLER)).counts.manual_confirm, 0)
+    assert.deepEqual(w.lastPull(), ['previewed', null], 'the background lane')
+    assert.equal((await w.shown()).overview, 'ready')
+    await hold()
+    w.lines = [...numbered(2), '0003']
+    await w.finish(await w.approve(PULLER), PULLER)
+    assert.deepEqual(w.lastPull(), ['applied', null])
   })
 })
 
