@@ -506,6 +506,10 @@ function Get-Pm2PreservedSettings {
     $name = $property.Name
     if ($YidaSwitchKeys -contains $name -or $name -eq 'METASHEET_ONPREM_ENV_FILE') { continue }
     if ($RetiredSensitiveEnvKeys -contains $name -and !$envFileKeys.ContainsKey($name)) { continue }
+    # The pm2 command marks its own environment, and a restart hands the mark on to
+    # the app. pm2-runtime, which a scheduled task runs, does not: there the mark
+    # only appears with the restart of this activation. It is no setting of the site.
+    if ($name -ceq 'PM2_USAGE' -and $property.Value -ceq 'CLI') { continue }
     if ($property.Value -isnot [string]) {
       throw "PACKAGE_PM2_CONFIG_UNVERIFIED: invalid application setting $name"
     }
@@ -627,8 +631,9 @@ function Assert-Pm2UpgradeConfiguration {
   }
   if ($null -ne $Preserved) {
     $actual = Get-Pm2PreservedSettings -App $app -Recreate:$Recreate
-    if ($actual.Count -ne $Preserved.Count) {
-      throw 'PACKAGE_PM2_CONFIG_MISMATCH: the set of application settings changed during activation'
+    $changed = @($actual.Keys | Where-Object { !$Preserved.ContainsKey($_) }) + @($Preserved.Keys | Where-Object { !$actual.ContainsKey($_) })
+    if ($changed.Count) {
+      throw "PACKAGE_PM2_CONFIG_MISMATCH: the set of application settings changed during activation: $($changed -join ', ')"
     }
     foreach ($name in $Preserved.Keys) {
       if (!$actual.ContainsKey($name) -or $actual[$name] -cne $Preserved[$name]) {
