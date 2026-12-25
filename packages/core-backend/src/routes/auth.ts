@@ -1132,7 +1132,6 @@ function sendAuthWriteOutcomeUnknown(res: Response): Response {
 
 authRouter.post('/invite/accept', async (req: Request, res: Response) => {
   try {
-    const ip = getClientIP(req)
     const token = typeof req.body?.token === 'string' ? req.body.token.trim() : ''
     const password = typeof req.body?.password === 'string' ? req.body.password.trim() : ''
     const requestedName = typeof req.body?.name === 'string' ? sanitizeName(req.body.name) : ''
@@ -1209,7 +1208,7 @@ authRouter.post('/invite/accept', async (req: Request, res: Response) => {
 
     const passwordHash = await bcrypt.hash(password, getBcryptSaltRounds())
     // Ledger-first + user password in one transaction (see applyInviteAcceptanceWrites).
-    await applyInviteAcceptanceWrites({
+    const passwordChangeWatermark = await applyInviteAcceptanceWrites({
       inviteToken: token,
       userId: payload.userId,
       email: payload.email,
@@ -1217,15 +1216,30 @@ authRouter.post('/invite/accept', async (req: Request, res: Response) => {
       requestedName,
     })
 
-    const result = await authService.login(payload.email, password, {
-      ipAddress: ip,
-      userAgent: req.headers['user-agent'] || null,
-      tenantId: resolveRequestTenantId(req),
-    })
+    // Issued like the session after a password change: a token of the second the watermark was
+    // written in counts as revoked. The acceptance is committed, so a failure here must not reach
+    // the answers below that say nothing was written.
+    let result: { user: User; token: string } | null = null
+    try {
+      const user = await authService.checkPasswordLogin(payload.email, password)
+      if (user) {
+        const sessionToken = await issueAuthSessionToken(user, req, {
+          expectedAccessGeneration: Number(user.access_generation ?? 0),
+          passwordChangeWatermark,
+          origin: closedPasswordOrigin(),
+        })
+        // Roles can change while we wait for the next second.
+        const currentUser = await authService.verifyToken(sessionToken)
+        if (currentUser) result = { user: currentUser, token: sessionToken }
+      }
+    } catch (error) {
+      logger.error('Automatic login after invite acceptance failed', error instanceof Error ? error : undefined)
+    }
     if (!result) {
       return res.status(500).json({
         success: false,
         error: 'Invite accepted but automatic login failed',
+        code: 'INVITE_ACCEPTED_LOGIN_REQUIRED',
       })
     }
 
