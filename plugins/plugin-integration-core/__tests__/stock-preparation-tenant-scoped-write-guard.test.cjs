@@ -406,6 +406,10 @@ const PINNED_VALUE_BEARING_READ_HANDLERS = [
   'stockPreparationProjectMaterialChangeRulesGet',
   'stockPreparationProjectMaterialChangeRulesSet',
   'stockPreparationMaterialChangeRulesUsage',
+  // The shared rule plans: the list and the save touch the tenant's library only, the apply also its registry row.
+  'stockPreparationMaterialRulePlansList',
+  'stockPreparationMaterialRulePlanSave',
+  'stockPreparationProjectMaterialRulePlanApply',
   // 批次标识 BI-1b (register R-65). The pull-batch status READ answers the caller's OWN tenant's project sheet state
   // (values-free, but WHOSE sheet is decided by the scope). It derives its staging project in the shared status-deps
   // helper (`pullBatchStatusDepsFor`, from the scope's tenant with no request projectId), not inline, so it is not in

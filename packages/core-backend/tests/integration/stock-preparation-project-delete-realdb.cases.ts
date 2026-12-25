@@ -11,6 +11,7 @@ import { exerciseSharedTrashCleanup } from './stock-preparation-project-delete-s
 import { usePinnedServer } from '../utils/pinned-server'
 import { checkProjectDeleteRuntime } from './stock-preparation-project-delete-runtime-realdb.cases'
 import { registerProjectDeleteAdoptionCases } from './stock-preparation-project-delete-adoption-realdb.cases'
+import { registerMaterialRulePlanDeletionCases } from './stock-preparation-material-rule-plans-realdb.cases'
 import { registerProjectDeleteSharedHistoryCases } from './stock-preparation-project-delete-shared-history-realdb.cases'
 import { defineStockPreparationProjectDeleteAuthorityRealDbCases } from './stock-preparation-project-delete-authority-realdb.cases'
 import { defineProjectDeleteConcurrencyRealDbCases } from './stock-preparation-project-delete-concurrency-realdb.cases'
@@ -207,6 +208,7 @@ export function defineStockPreparationProjectDeleteRealDbCases() {
     let fixture: ReturnType<typeof stack>
     const newScope = (projectNo: string) => project(tenant(), projectNo)
     registerProjectDeleteAdoptionCases(() => fixture, newScope)
+    registerMaterialRulePlanDeletionCases(() => fixture, newScope)
     registerProjectDeleteSharedHistoryCases(() => fixture, newScope)
     registerProjectDeleteRetentionCases(() => fixture, newScope, genericApp, snapshot)
     defineStockPreparationProjectDeleteAuthorityRealDbCases()

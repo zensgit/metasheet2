@@ -440,12 +440,13 @@ test('the usage list names each sheet’s plan in one query and never carries ru
   const result = await listUsage(h, { query: { tenantId, workspaceId: 'synthetic-workspace' } })
   assert.equal(result.statusCode, 200, JSON.stringify(result.body))
   assert.equal(result.headers['Cache-Control'], 'private, no-store')
-  const standard = { readable: true, version: 0, plan: { name: '标准设备', preset: 'std', adjusted: false }, copies: [] }
+  const standard = { readable: true, version: 0, plan: { name: '标准设备', preset: 'std', adjusted: false }, copies: [], origin: null }
+  const [, second, third] = h.registryRows()
   assert.deepEqual(result.body.data, { count: 3, items: [
-    { projectNo, sheetId, status: 'active', shared: false, readable: true, version: 3,
-      plan: { name: 'Synthetic active', preset: 'custom', adjusted: true }, copies: ['Synthetic spare'] },
-    { projectNo: 'PRJ-RULES-2', sheetId: archivedSheet, status: 'archived', shared: true, ...standard },
-    { projectNo: 'PRJ-RULES-3', sheetId: archivedSheet, status: 'active', shared: true, ...standard },
+    { projectNo, targetId: row.id, sheetId, status: 'active', shared: false, readable: true, version: 3,
+      plan: { name: 'Synthetic active', preset: 'custom', adjusted: true }, copies: ['Synthetic spare'], origin: null },
+    { projectNo: 'PRJ-RULES-2', targetId: second.id, sheetId: archivedSheet, status: 'archived', shared: true, ...standard },
+    { projectNo: 'PRJ-RULES-3', targetId: third.id, sheetId: archivedSheet, status: 'active', shared: true, ...standard },
   ] })
   assert.doesNotMatch(JSON.stringify(result.body), /version_changed|parent_changed|overrides|planted-secret|Other tenant plan/)
   assert.equal(h.db.calls.length, 1, 'one query serves the whole list')

@@ -853,11 +853,19 @@ export interface AutomationIntegrationPreviewCatalog {
 export interface AutomationStepsPreviewResult {
   outcome: string
   reason: string
-  steps: Array<{ index: number; type: string; output: Record<string, unknown> }>
+  steps: Array<{ index: number; stepPath?: string; type: string; output: Record<string, unknown> }>
+  /** Which branch was selected for preview. A null key means none matched. */
+  branches?: Array<{ index: number; key: string | null }>
   columns?: string[]
   rows?: Array<Record<string, unknown>>
   failed?: { rows: number[]; fields: string[] }
+  /** Only when the rule names fields to write back to and the deployment allows it. */
+  writeBack?: AutomationRowWriteBackOffer
 }
+
+export type AutomationRowWriteBackOffer =
+  | { ready: true; recordVersion: number; digest: string; row: Array<{ fieldId: string; value: unknown }>; changes: Array<{ fieldId: string; column: string; value: unknown; current: unknown }> }
+  | { ready: false; reason: string; fieldIds?: string[] }
 
 export interface AutomationIntegrationPreviewRequest {
   planId: string
@@ -5100,6 +5108,19 @@ export class MultitableApiClient implements CommentsApiClient {
       },
     )
     return (await this.parseJson<{ preview: AutomationStepsPreviewResult }>(res)).preview
+  }
+
+  /** Writes what the preview offered, and nothing else: the server reads again and compares. */
+  async confirmAutomationRowWriteBack(
+    sheetId: string,
+    ruleId: string,
+    confirmation: { recordId: string; recordVersion: number; digest: string },
+  ): Promise<{ recordVersion: number }> {
+    const res = await this.fetch(
+      `/api/multitable/sheets/${encodeURIComponent(sheetId)}/automations/${encodeURIComponent(ruleId)}/steps-preview/write-back`,
+      { method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(confirmation) },
+    )
+    return (await this.parseJson<{ written: { recordVersion: number } }>(res)).written
   }
 
   async getAutomationLogs(sheetId: string, ruleId: string, limit?: number): Promise<AutomationExecution[]> {
