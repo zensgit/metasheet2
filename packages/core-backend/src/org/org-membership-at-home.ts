@@ -19,7 +19,18 @@ export function membershipAtHomeSql(userColumn: string, orgColumn: string): stri
 }
 
 // Only these: JavaScript's `trim` also strips a no-break space and other characters that are part of an organization id.
-const PLAIN_PADDING = /^[\t\n\v\f\r ]+|[\t\n\v\f\r ]+$/g
+const PLAIN_PADDING: ReadonlySet<string> = new Set(['\t', '\n', '\v', '\f', '\r', ' '])
+
+// Cut from the two ends one character at a time, so the time is linear whatever is in between. The value can be a
+// request's own (sign-in reads it before the password is checked); an end-anchored pattern retries at every position
+// of a long run of spaces in the middle.
+function withoutPlainPadding(value: string): string {
+  let start = 0
+  let end = value.length
+  while (start < end && PLAIN_PADDING.has(value[start])) start += 1
+  while (end > start && PLAIN_PADDING.has(value[end - 1])) end -= 1
+  return value.slice(start, end)
+}
 
 /**
  * The organization id a value names, or nothing. Compatibility mode reads it with `trim`, as it always has. In
@@ -28,7 +39,7 @@ const PLAIN_PADDING = /^[\t\n\v\f\r ]+|[\t\n\v\f\r ]+$/g
  */
 export function namedOrgId(value: unknown, env: NodeJS.ProcessEnv = process.env): string | undefined {
   if (typeof value !== 'string') return undefined
-  const id = isMultiOrgEnabled(env) ? value.replace(PLAIN_PADDING, '') : value.trim()
+  const id = isMultiOrgEnabled(env) ? withoutPlainPadding(value) : value.trim()
   return id.trim().length > 0 ? id : undefined
 }
 

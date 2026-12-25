@@ -30,6 +30,16 @@ describe('the organization id of a session', () => {
       .toEqual(['corp', '\u00a0corp', undefined])
   })
 
+  // A long run of spaces inside an id must not cost more than reading it once: an end-anchored pattern takes several
+  // seconds here, a walk from both ends a few milliseconds.
+  it('reads an id with a long run of spaces inside quickly and unchanged', () => {
+    const inner = `a${' '.repeat(100_000)}b`
+    const started = performance.now()
+    expect(namedOrgId(inner, MULTI)).toBe(inner)
+    expect(namedOrgId(`  ${inner}\n`, MULTI)).toBe(inner)
+    expect(performance.now() - started).toBeLessThan(2_000)
+  })
+
   it.each(PADDED)('activation compares it as written in multi-organization mode, with `trim` otherwise: %j', (id) => {
     expect([activationOrgId(id, MULTI), activationOrgId(id, COMPAT)]).toEqual([id, id.trim()])
     for (const env of [MULTI, COMPAT]) expect([activationOrgId('  ', env), activationOrgId(null, env)]).toEqual(['', ''])
