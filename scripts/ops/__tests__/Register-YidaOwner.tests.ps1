@@ -64,8 +64,9 @@ exports.Client = class {
 }
 "@
   Write-Text (Join-Path $core 'dist\src\integration\yida-initialization-bootstrap.js') @"
+const { orgs } = JSON.parse(require('node:fs').readFileSync(process.env.TEST_DB, 'utf8'))
 exports.provisionYidaInitializationAnchor = ({ database }, { ownerId, tenantId }) => database.transaction(db =>
-  ownerId && tenantId === 'o1' ? db.query('STEP') : Promise.reject(new Error('unexpected account')))
+  ownerId && tenantId === orgs[0] ? db.query('STEP') : Promise.reject(new Error('unexpected account')))
 "@
   Write-Text (Join-Path $core 'dist\src\integration\automation-live-authority.js') @"
 exports.assertAutomationIntegrationActor = (db, { actorId, tenantId, workspaceId }) =>
@@ -117,11 +118,12 @@ console.log('{"ok":true,"status":"provisioned"}')
   $result = Expect 'a look at the account' 0 '姓名 Ada 张' $me
   $next = @($result.Lines | Where-Object { $_ -match '^powershell\.exe ' })
   $want = "-RootDir '$site' -EnvFile '$($config.Replace("'", "''"))' -Login 'ada@example.test' -Code "
-  if ($next.Count -ne 1 -or $next[0] -notmatch ([regex]::Escape($want) + '([0-9a-f]{12})$') -or !$result.Text.Contains('localhost:5432/ms(site)')) {
+  $code = [regex]::Match("$next", '[0-9a-f]{12}$').Value
+  if ($next.Count -ne 1 -or !$code -or !$next[0].EndsWith($want + $code) -or !$result.Text.Contains('localhost:5432/ms(site)')) {
     throw "the next command is not the expected one:`n$($result.Lines -join "`n")"
   }
   [void](Expect 'a code that was not shown' 1 '和查看时不一样了' $go)
-  $go = $me + @('-Code', $Matches[1])
+  $go = $me + @('-Code', $code)
   Set-Database '' '["o2"]'
   [void](Expect 'an account that moved to another organization' 1 '和查看时不一样了' $go)
   Set-Database '' '["o1"]' '' 'copy'
