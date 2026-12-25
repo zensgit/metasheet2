@@ -7,14 +7,12 @@
  *   nothing else — not a header, not the body, not `req.user.tenantId` (which a header can fill). A session without
  *   one gets 403 SESSION_ORG_REQUIRED.
  *
- * Strict mode is reached in tests only: through a router factory's `MultiOrgModeOptions` when the router is mounted on
- * its own, and through the server factory's override, which the server records on every request. Production mounts pass
- * neither.
+ * Strict mode is reached only through a router factory's `MultiOrgModeOptions` (tests); production mounts pass none.
  */
 import type { Request, Response } from 'express'
 import { jsonError } from '../util/response'
 import { actingOrgOf } from './acting-org'
-import { isRouterRequestStrict, type MultiOrgModeOptions } from './multi-org-mode'
+import { isMultiOrgStrict, type MultiOrgModeOptions } from './multi-org-mode'
 
 /** The organization every directory surface uses in compatibility mode. */
 export const COMPAT_DIRECTORY_ORG_ID = 'default'
@@ -23,7 +21,7 @@ export type DirectoryActingOrg = { ok: true; orgId: string; strict: boolean } | 
 
 /** The acting organization, or `{ ok: false }` when strict mode finds no verified session organization. */
 export function directoryActingOrgOf(req: Request, options: MultiOrgModeOptions = {}): DirectoryActingOrg {
-  if (!isRouterRequestStrict(req, options)) return { ok: true, orgId: COMPAT_DIRECTORY_ORG_ID, strict: false }
+  if (!isMultiOrgStrict(process.env, options)) return { ok: true, orgId: COMPAT_DIRECTORY_ORG_ID, strict: false }
   const orgId = actingOrgOf(req)
   return orgId ? { ok: true, orgId, strict: true } : { ok: false }
 }

@@ -11,7 +11,7 @@
  * Every probe is preceded by the same request from the object's owner: a probe that cannot see the object proves
  * nothing and reds. That the manifest names every entry is tests/unit/org-entry-points-closed-world.guard.test.ts.
  */
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { STRICT_SESSION_ORG_EXEMPT_ENDPOINTS, STRICT_SESSION_ORG_EXEMPT_PREFIXES } from '../../src/routes/strict-session-org-middleware'
 import { createMultiOrgFixture, type ActorKey, type MultiOrgFixture, type ObjectSet, type Reply } from '../helpers/multi-org-fixture'
 import { concretePath } from '../org-isolation/entry-points/gate'
@@ -20,6 +20,18 @@ import {
 } from '../org-isolation/entry-points/probes'
 import { httpRows, type EntryRow } from '../org-isolation/entry-points/rows'
 import { OPEN_WRITE_CASES, READ_CASES, SEALED_WRITE_CASES } from '../org-isolation/manifests/matrix-expectations'
+
+// The seal open, as MO-S3 will leave it. The server factory's override reaches the gate and the mode it records on each
+// request, but not the directory administration routers: production mounts them with no options, and they ask the
+// switch and the seal themselves. Without this they stay in compatibility mode here and their sealed rows prove nothing.
+vi.mock('../../src/org/multi-org-mode', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/org/multi-org-mode')>()
+  return {
+    ...actual,
+    isMultiOrgStrict: (env: NodeJS.ProcessEnv = process.env, options: { buildCompleteOverride?: boolean } = {}): boolean =>
+      actual.isMultiOrgStrict(env, { buildCompleteOverride: options.buildCompleteOverride ?? true }),
+  }
+})
 
 const baseUrl = process.env.DATABASE_URL
 if (!baseUrl && process.env.EXPECT_DB === '1') throw new Error('org-entry-points-matrix.db.test.ts: DATABASE_URL is required when EXPECT_DB=1')

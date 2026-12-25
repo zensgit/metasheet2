@@ -59,15 +59,6 @@ export function isRequestStrict(req: object): boolean {
 }
 
 /**
- * The mode of one request inside a router that takes options. A router given its own override answers from it (tests
- * that mount a router alone). Mounted in a server it is given none, and the request carries the server's mode, the one
- * every other surface reads; a request no server marked answers from the process's switch and seal.
- */
-export function isRouterRequestStrict(req: object, options: MultiOrgModeOptions = {}): boolean {
-  return options.buildCompleteOverride === undefined ? isRequestStrict(req) : isMultiOrgStrict(process.env, options)
-}
-
-/**
  * The persisted latch as this process reads it.
  * - `not_installed`: the registry does not exist yet (an image that runs before the MO-A2a migration); nothing can be
  *   latched there.

@@ -11,7 +11,8 @@
  *   person to be moved makes a set of their own while still in `a`. Every set carries a marker string that no other
  *   object has, so a probe that reads another set's marker has read it.
  *
- * Strict mode is reached the only way tests may: the switch plus the server factory's build override.
+ * Strict mode: the switch plus the server factory's build override. The directory administration routers take no part in
+ * that override, so the matrix also opens the seal in the mode module for its own file (see the matrix test).
  */
 import { randomUUID } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
