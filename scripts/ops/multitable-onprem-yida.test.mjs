@@ -44,7 +44,7 @@ else if (cmd === 'start' || cmd === 'restart') {
   }
   env.PM2_USAGE = 'CLI' // the real command sets it for itself, and it is merged with the rest
   if (cmd === 'start') env.unique_id = require('node:crypto').randomUUID()
-  if (fs.existsSync(state + '.mutate')) env.KEEP = 'drift'
+  if (fs.existsSync(state + '.mutate')) env[fs.readFileSync(state + '.mutate', 'utf8')] = 'drift'
   const pid = (apps[0]?.pid ?? 100) + 1
   fs.writeFileSync(state, JSON.stringify([{ name: 'metasheet-backend', pid, pm_id: 0,
     pm2_env: { status: 'online', pm_cwd: root, pm_exec_path: path.join(root, 'packages/core-backend/dist/src/index.js'),
@@ -242,14 +242,17 @@ else {
   assert.deepEqual(otherSettings(), beforeOff)
   verify('false')
   // PM2 ignoring or altering a non-switch setting must not be saved as a success.
-  fs.writeFileSync(state + '.mutate', '')
   const beforeDrift = fs.readFileSync(state)
   const startup = path.join(root, 'scripts/ops', start)
   const hash = createHash('sha256').update(fs.readFileSync(file)).digest('hex')
-  for (const activation of ['upgrade', 'rollback']) {
+  for (const [activation, name] of [['upgrade', 'KEEP'], ['rollback', 'KEEP'], ['upgrade', 'KEYS']]) {
+    fs.writeFileSync(state + '.mutate', name)
     await assert.rejects(shell('-File', startup, ...site, '-VerifyStartedConfig', '-YidaActivation', activation,
       '-ExpectedEnvHash', hash), error => {
-      assert.match(error.stderr, /PACKAGE_PM2_CONFIG_MISMATCH/)
+      // The console wraps long lines. The message names the setting and keeps its value to itself.
+      const said = error.stderr.replace(/\s/g, '')
+      assert.match(said, new RegExp(`PACKAGE_PM2_CONFIG_MISMATCH:\\w+:${name}`))
+      assert.doesNotMatch(said, /drift/)
       assert.doesNotMatch(error.stdout, /pm2 service is ready/)
       return true
     })

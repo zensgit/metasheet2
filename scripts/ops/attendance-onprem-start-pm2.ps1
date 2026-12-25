@@ -506,10 +506,6 @@ function Get-Pm2PreservedSettings {
     $name = $property.Name
     if ($YidaSwitchKeys -contains $name -or $name -eq 'METASHEET_ONPREM_ENV_FILE') { continue }
     if ($RetiredSensitiveEnvKeys -contains $name -and !$envFileKeys.ContainsKey($name)) { continue }
-    # The pm2 command marks its own environment, and a restart hands the mark on to
-    # the app. pm2-runtime, which a scheduled task runs, does not: there the mark
-    # only appears with the restart of this activation. It is no setting of the site.
-    if ($name -ceq 'PM2_USAGE' -and $property.Value -ceq 'CLI') { continue }
     if ($property.Value -isnot [string]) {
       throw "PACKAGE_PM2_CONFIG_UNVERIFIED: invalid application setting $name"
     }
@@ -517,6 +513,10 @@ function Get-Pm2PreservedSettings {
     if ($null -ne $top -and ($top.Value -isnot [string] -or $top.Value -cne $property.Value)) {
       throw "PACKAGE_PM2_CONFIG_MISMATCH: PM2 views disagree on $name"
     }
+    # The pm2 command marks its own environment, and a restart hands the mark on to
+    # the app. pm2-runtime, which a scheduled task runs, does not: there the mark
+    # only appears with the restart of this activation. It is no setting of the site.
+    if ($name -ceq 'PM2_USAGE' -and $property.Value -ceq 'CLI') { continue }
     # PM2 God.prepare generates a new UUID when delete/start replaces the
     # definition. Never replay that ID. Ordinary restarts still compare it.
     if ($Recreate -and $name -ceq 'unique_id' -and
@@ -631,11 +631,12 @@ function Assert-Pm2UpgradeConfiguration {
   }
   if ($null -ne $Preserved) {
     $actual = Get-Pm2PreservedSettings -App $app -Recreate:$Recreate
-    $changed = @($actual.Keys | Where-Object { !$Preserved.ContainsKey($_) }) + @($Preserved.Keys | Where-Object { !$actual.ContainsKey($_) })
+    # PSBase, because a setting named KEYS would otherwise answer with its value.
+    $changed = @($actual.PSBase.Keys | Where-Object { !$Preserved.ContainsKey($_) }) + @($Preserved.PSBase.Keys | Where-Object { !$actual.ContainsKey($_) })
     if ($changed.Count) {
       throw "PACKAGE_PM2_CONFIG_MISMATCH: the set of application settings changed during activation: $($changed -join ', ')"
     }
-    foreach ($name in $Preserved.Keys) {
+    foreach ($name in $Preserved.PSBase.Keys) {
       if (!$actual.ContainsKey($name) -or $actual[$name] -cne $Preserved[$name]) {
         throw "PACKAGE_PM2_CONFIG_MISMATCH: setting outside the seven switches changed: $name"
       }
