@@ -31,11 +31,14 @@ import {
   type AutomationStoredRunSheetCheck,
   type AutomationTestRunSampleRecord,
 } from '../multitable/automation-service'
+import { readAttendanceSessionOrgEnforceFlagV1 } from '../attendance/notification-membership'
 import {
   isAttendanceMirrorReadable,
   loadAttendanceMirrorVerdicts,
   type AttendanceMirrorQueryFn,
 } from '../multitable/attendance-mirror-access'
+import { isRecordEvent, scopeRuleEvent, withholdRunText } from '../multitable/automation-mirror-values'
+import { isPlainObject } from '../multitable/field-codecs'
 import { redactAutomationExecutionForResponse } from '../multitable/automation-log-service'
 import { syntheticPreviewErrorCode } from '../integration/automation-synthetic-preview'
 import { readPickedRow } from '../integration/automation-picked-row'
@@ -86,6 +89,7 @@ import {
 } from '../multitable/approval-fwb-activation'
 import { canReadApprovalTemplateForAutomation } from '../multitable/automation-approval-template-access'
 import { loadReadableAutomationSampleRecord } from './automation-test-run-sample'
+import { resolveAttendanceMirrorCallerView } from './univer-meta'
 import { isUndefinedColumnError, isUndefinedTableError } from '../utils/database-errors'
 import { resolveMultitableBusinessTimezone } from '../multitable/business-timezone'
 import {
@@ -400,6 +404,60 @@ async function listReadableExecutions(
     if (newlyRefused.length === 0 || batch.length < filter.limit || round >= RUNS_LIST_REFILL_ROUNDS) return page
     refused.push(...newlyRefused)
     batch = await svc.logs.listExecutions({ ...filter, excludeSheetIds: refused })
+  }
+}
+
+// ── AOI-18: values from an attendance mirror in a stored run ────────────────────────────────────────────────────────
+//
+// A run of a rule on an ordinary sheet can hold values that came from a mirror through that sheet's lookup, rollup and
+// formula fields. Under ATTENDANCE_SESSION_ORG_ENFORCE_V1 each view of a stored run (the list, the detail with its
+// persisted jobs, a rule's log, the answers of retry and resume) shows its caller what the caller's session organization
+// may read (resolveAttendanceMirrorCallerView): of the stored event the fields it may read, and the texts of the run only
+// when nothing of the sheet is withheld from it. That a run happened, when, and how it and each step ended is shown to
+// every caller of the route. With the switch off the views are as before and nothing is read.
+
+/**
+ * The finished `views` of stored `executions` as this caller may read them, so stored steps and persisted jobs are both
+ * covered. Each sheet is judged once: the one the route has authorized, else the one stored with the run. A run whose
+ * stored event names no record (a schedule, an inbound request, an approval, an integration run) was handed no record's
+ * values and is shown as it is: a rule that reads a connection runs on a schedule only, and its steps store codes and
+ * counts. The stored summary of a preview by hand names no event and is judged by its sheet. A run that stores neither
+ * an event nor a sheet keeps no text. A failed read propagates.
+ */
+async function runViewsForCaller<T extends object>(
+  req: Request,
+  executions: readonly AutomationExecution[],
+  views: T[],
+  shape: 'run' | 'log' = 'run',
+  authorizedSheetId?: string,
+): Promise<T[]> {
+  if (!readAttendanceSessionOrgEnforceFlagV1()) return views
+  const bySheet = new Map([['', { allowed: new Set<string>(), texts: false }]])
+  const shown: T[] = []
+  for (const [index, view] of views.entries()) {
+    const event: unknown = executions[index].triggerEvent
+    if (isPlainObject(event) && !isRecordEvent(event)) {
+      shown.push(view)
+      continue
+    }
+    const sheetId = authorizedSheetId ?? executions[index].sheetId ?? ''
+    const caller = bySheet.get(sheetId) ?? await resolveAttendanceMirrorCallerView(runsMirrorFenceQuery, sheetId, runsSessionOrgId(req), req)
+    bySheet.set(sheetId, caller)
+    const scoped = 'triggerEvent' in view
+      ? { ...view, triggerEvent: isRecordEvent(view.triggerEvent) ? scopeRuleEvent(view.triggerEvent, caller.allowed) : null }
+      : view
+    shown.push(caller.texts ? scoped : withholdRunText(scoped, shape))
+  }
+  return shown
+}
+
+/** The view of one run after a retry or a resume. The run has happened, so a failed read is no error of the request: no
+ *  view, and the route answers the ids and the status only. */
+async function runViewForCallerOrNone<T extends object>(req: Request, execution: AutomationExecution, view: T): Promise<T | undefined> {
+  try {
+    return (await runViewsForCaller(req, [execution], [view]))[0]
+  } catch {
+    return undefined
   }
 }
 
@@ -1364,7 +1422,8 @@ export function createAutomationRoutes(
       const executions = await svc.logs.getByRule(ruleId, limit)
       // Client does parseJson<{ executions: AutomationExecution[] }>(res) — shape pinned; each row is
       // the rule-scoped view (no ruleSnapshot / triggerEvent), never the raw persisted row.
-      return res.json({ executions: executions.map(toRuleScopedExecutionView) })
+      // AOI-18: as this caller may read them, judged by the sheet authorized above.
+      return res.json({ executions: await runViewsForCaller(req, executions, executions.map(toRuleScopedExecutionView), 'log', authorized.sheetId) })
     } catch (err) {
       // VALUES-FREE, like the gate three screens up: a pg/kysely failure carries host, port, role and
       // SQL text in `err.message`, and this handler used to hand that to the browser verbatim. The
@@ -1435,13 +1494,12 @@ export function createAutomationRoutes(
       // N+1), and a lookup failure never masks the underlying execution list (see
       // safeResolveExecutionNameMaps); each row degrades to its raw id on its own.
       const nameMaps = await safeResolveExecutionNameMaps(svc, executions)
-      return res.json({
-        executions: executions.map((e) => ({
-          ...toRunView(e, { includeSnapshot: false }),
-          ...executionDisplayNames(e.ruleId, e.sheetId, nameMaps),
-        })),
-        businessTimezone,
-      })
+      const views = executions.map((e) => ({
+        ...toRunView(e, { includeSnapshot: false }),
+        ...executionDisplayNames(e.ruleId, e.sheetId, nameMaps),
+      }))
+      // AOI-18: as this caller may read them.
+      return res.json({ executions: await runViewsForCaller(req, executions, views), businessTimezone })
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Failed to load runs'
       return res.status(500).json({ error: message })
@@ -1469,7 +1527,8 @@ export function createAutomationRoutes(
       // Detail-only: list avoids the per-row job fetch (N+1). A job-read failure
       // must not hide the parent execution behind a 500.
       const jobs = await safeListJobs(svc, executionId)
-      return res.json(toRunView(execution, { includeSnapshot: true, jobs }))
+      // AOI-18: as this caller may read it, its persisted jobs included.
+      return res.json((await runViewsForCaller(req, [execution], [toRunView(execution, { includeSnapshot: true, jobs })]))[0])
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Failed to load run'
       return res.status(500).json({ error: message })
@@ -1514,7 +1573,8 @@ export function createAutomationRoutes(
       // fall through to the minimal safe body below (never a 500 that hides the completed run).
       const persisted = await safeGetPersistedExecution(svc, result.execution.id)
       if (persisted) {
-        return res.json(toRunView(persisted, { includeSnapshot: true }))
+        const view = await runViewForCallerOrNone(req, persisted, toRunView(persisted, { includeSnapshot: true }))
+        if (view) return res.json(view)
       }
       // record() is fire-and-forget; if persistence was swallowed, return a minimal safe
       // body (ids/status only) — never the raw in-memory snapshot/steps.
@@ -1562,7 +1622,8 @@ export function createAutomationRoutes(
       // Same as retry: serialize the PERSISTED (redacted) row, never the raw in-memory execution.
       const persisted = await safeGetPersistedExecution(svc, result.execution.id)
       if (persisted) {
-        return res.json(toRunView(persisted, { includeSnapshot: true }))
+        const view = await runViewForCallerOrNone(req, persisted, toRunView(persisted, { includeSnapshot: true }))
+        if (view) return res.json(view)
       }
       return res.json({
         id: result.execution.id,

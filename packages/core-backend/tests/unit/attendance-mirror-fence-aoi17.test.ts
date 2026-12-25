@@ -1541,8 +1541,9 @@ describe('AOI-17 mirror fence — values through another sheet where the fence d
     // to a mirror). ids: field ids, types, permissions or structure only, no value. writes: a write that answers its
     // outcome, or whose echo RecordWriteService hydrates. plain: values of string, long text, number, boolean, date or
     // select fields only (the route checks the type). raw: stored values reach the caller with no type check: must
-    // withhold. run-context: a button's run (AOI-18). name: an import, a re-export or a type that names it, no call.
-    // hands-on: a property that hands it to another file under a name this census follows (HANDED_ON).
+    // withhold. run-context: a button's run, whose context carries no record values (the contexts census of AOI-18).
+    // name: an import, a re-export or a type that names it, no call. hands-on: a property that hands it to another file
+    // under a name this census follows (HANDED_ON).
     type Kind = 'withheld' | 'prompt' | 'ids' | 'writes' | 'plain' | 'raw' | 'run-context' | 'name' | 'hands-on'
     const CONSUMERS: Record<string, Kind> = {
       'integration/automation-row-writeback.ts::function parseConfirmation#1': 'name', // the dependency's type: two names on one line

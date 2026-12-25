@@ -1,0 +1,1179 @@
+{
+  "rule:create": {
+    "result": {
+      "body": "{\"ok\":true,\"data\":{\"rule\":{\"id\":\"atr_<uuid#1>\",\"sheetId\":\"sht_aoi18_identity_m2\",\"name\":\"aoi18 saved\",\"triggerType\":\"schedule.date_field\",\"triggerConfig\":{\"dateFieldId\":\"fld_aoi18_when\",\"offsetDays\":1,\"direction\":\"after\",\"timeOfDay\":\"00:00\",\"effectiveAt\":\"2026-06-15T08:00:00.000Z\"},\"trigger\":{\"type\":\"schedule.date_field\",\"config\":{\"dateFieldId\":\"fld_aoi18_when\",\"offsetDays\":1,\"direction\":\"after\",\"timeOfDay\":\"00:00\",\"effectiveAt\":\"2026-06-15T08:00:00.000Z\"}},\"actions\":[{\"type\":\"send_webhook\",\"config\":{\"url\":\"https://203.0.113.10/aoi18-identity\"}}],\"actionType\":\"send_webhook\",\"actionConfig\":{\"url\":\"https://203.0.113.10/aoi18-identity\"},\"enabled\":true,\"createdAt\":\"2026-06-15T08:00:00.000Z\",\"updatedAt\":\"2026-06-15T08:00:00.000Z\",\"createdBy\":\"u_aoi18_admin\",\"executionMode\":null}}}",
+      "status": 200
+    },
+    "statements": [
+      {
+        "params": [
+          "sht_aoi18_identity_m2"
+        ],
+        "sql": "SELECT deleted_at FROM meta_sheets WHERE id = $1"
+      },
+      {
+        "params": [
+          "u_aoi18_admin",
+          [
+            "sht_aoi18_identity_m2"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          "sht_aoi18_identity_m2",
+          "fld_aoi18_when"
+        ],
+        "sql": "SELECT type FROM meta_fields WHERE sheet_id = $1 AND id = $2"
+      },
+      {
+        "params": [
+          "atr_<uuid#1>",
+          "sht_aoi18_identity_m2",
+          "aoi18 saved",
+          "schedule.date_field",
+          "{\"dateFieldId\":\"fld_aoi18_when\",\"offsetDays\":1,\"direction\":\"after\",\"timeOfDay\":\"00:00\",\"effectiveAt\":\"2026-06-15T08:00:00.000Z\"}",
+          "send_webhook",
+          "{\"url\":\"https://203.0.113.10/aoi18-identity\"}",
+          true,
+          "u_aoi18_admin",
+          null,
+          "[{\"type\":\"send_webhook\",\"config\":{\"url\":\"https://203.0.113.10/aoi18-identity\"}}]",
+          null
+        ],
+        "sql": "insert into \"automation_rules\" (\"id\", \"sheet_id\", \"name\", \"trigger_type\", \"trigger_config\", \"action_type\", \"action_config\", \"enabled\", \"created_by\", \"conditions\", \"actions\", \"execution_mode\") values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)"
+      },
+      {
+        "params": [
+          "atr_<uuid#1>"
+        ],
+        "sql": "SELECT enabled FROM automation_rules WHERE id = $1"
+      }
+    ],
+    "transports": []
+  },
+  "rule:create-no-org": {
+    "result": {
+      "body": "{\"ok\":true,\"data\":{\"rule\":{\"id\":\"atr_<uuid#1>\",\"sheetId\":\"sht_aoi18_identity_m2\",\"name\":\"aoi18 saved\",\"triggerType\":\"schedule.date_field\",\"triggerConfig\":{\"dateFieldId\":\"fld_aoi18_when\",\"offsetDays\":1,\"direction\":\"after\",\"timeOfDay\":\"00:00\",\"effectiveAt\":\"2026-06-15T08:00:00.000Z\"},\"trigger\":{\"type\":\"schedule.date_field\",\"config\":{\"dateFieldId\":\"fld_aoi18_when\",\"offsetDays\":1,\"direction\":\"after\",\"timeOfDay\":\"00:00\",\"effectiveAt\":\"2026-06-15T08:00:00.000Z\"}},\"actions\":[{\"type\":\"send_webhook\",\"config\":{\"url\":\"https://203.0.113.10/aoi18-identity\"}}],\"actionType\":\"send_webhook\",\"actionConfig\":{\"url\":\"https://203.0.113.10/aoi18-identity\"},\"enabled\":true,\"createdAt\":\"2026-06-15T08:00:00.000Z\",\"updatedAt\":\"2026-06-15T08:00:00.000Z\",\"createdBy\":\"u_aoi18_admin\",\"executionMode\":null}}}",
+      "status": 200
+    },
+    "statements": [
+      {
+        "params": [
+          "sht_aoi18_identity_m2"
+        ],
+        "sql": "SELECT deleted_at FROM meta_sheets WHERE id = $1"
+      },
+      {
+        "params": [
+          "u_aoi18_admin",
+          [
+            "sht_aoi18_identity_m2"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          "sht_aoi18_identity_m2",
+          "fld_aoi18_when"
+        ],
+        "sql": "SELECT type FROM meta_fields WHERE sheet_id = $1 AND id = $2"
+      },
+      {
+        "params": [
+          "atr_<uuid#1>",
+          "sht_aoi18_identity_m2",
+          "aoi18 saved",
+          "schedule.date_field",
+          "{\"dateFieldId\":\"fld_aoi18_when\",\"offsetDays\":1,\"direction\":\"after\",\"timeOfDay\":\"00:00\",\"effectiveAt\":\"2026-06-15T08:00:00.000Z\"}",
+          "send_webhook",
+          "{\"url\":\"https://203.0.113.10/aoi18-identity\"}",
+          true,
+          "u_aoi18_admin",
+          null,
+          "[{\"type\":\"send_webhook\",\"config\":{\"url\":\"https://203.0.113.10/aoi18-identity\"}}]",
+          null
+        ],
+        "sql": "insert into \"automation_rules\" (\"id\", \"sheet_id\", \"name\", \"trigger_type\", \"trigger_config\", \"action_type\", \"action_config\", \"enabled\", \"created_by\", \"conditions\", \"actions\", \"execution_mode\") values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)"
+      },
+      {
+        "params": [
+          "atr_<uuid#1>"
+        ],
+        "sql": "SELECT enabled FROM automation_rules WHERE id = $1"
+      }
+    ],
+    "transports": []
+  },
+  "rule:rename": {
+    "result": {
+      "body": "{\"ok\":true,\"data\":{\"rule\":{\"id\":\"atr_aoi18_hook\",\"sheetId\":\"sht_aoi18_identity_m2\",\"name\":\"atr_aoi18_hook\",\"triggerType\":\"schedule.date_field\",\"triggerConfig\":{\"dateFieldId\":\"fld_aoi18_when\",\"offsetDays\":1,\"direction\":\"after\",\"timeOfDay\":\"00:00\",\"effectiveAt\":\"2026-01-01T00:00:00.000Z\"},\"trigger\":{\"type\":\"schedule.date_field\",\"config\":{\"dateFieldId\":\"fld_aoi18_when\",\"offsetDays\":1,\"direction\":\"after\",\"timeOfDay\":\"00:00\",\"effectiveAt\":\"2026-01-01T00:00:00.000Z\"}},\"actions\":[{\"type\":\"send_webhook\",\"config\":{\"url\":\"https://203.0.113.10/aoi18-identity\"}},{\"type\":\"send_email\",\"config\":{\"recipients\":[\"aoi18-identity@example.com\"],\"subjectTemplate\":\"aoi18 {{record.fld_aoi18_formula}} {{record.fld_aoi18_over_rollup}}\",\"bodyTemplate\":\"aoi18 {{record.fld_aoi18_formula}} {{record.fld_aoi18_over_rollup}}\"}},{\"type\":\"send_dingtalk_group_message\",\"config\":{\"destinationId\":\"dtg_aoi18_identity\",\"titleTemplate\":\"aoi18\",\"bodyTemplate\":\"aoi18 {{record.fld_aoi18_formula}} {{record.fld_aoi18_over_rollup}}\"}}],\"actionType\":\"send_webhook\",\"actionConfig\":{\"url\":\"https://203.0.113.10/aoi18-identity\"},\"enabled\":true,\"createdAt\":\"2026-01-01T00:00:00.000Z\",\"updatedAt\":\"2026-06-15T08:00:00.000Z\",\"createdBy\":\"u_aoi18_creator\",\"executionMode\":null}}}",
+      "status": 200
+    },
+    "statements": [
+      {
+        "params": [
+          "sht_aoi18_identity_m2"
+        ],
+        "sql": "SELECT deleted_at FROM meta_sheets WHERE id = $1"
+      },
+      {
+        "params": [
+          "u_aoi18_admin",
+          [
+            "sht_aoi18_identity_m2"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          "atr_aoi18_hook"
+        ],
+        "sql": "select * from \"automation_rules\" where \"id\" = $1"
+      },
+      {
+        "params": [
+          "aoi18 renamed",
+          "2026-06-15T08:00:00.000Z",
+          "atr_aoi18_hook",
+          "sht_aoi18_identity_m2",
+          "2026-01-01T00:00:00.000Z"
+        ],
+        "sql": "update \"automation_rules\" set \"name\" = $1, \"updated_at\" = GREATEST($2::timestamptz, date_trunc('milliseconds', updated_at) + interval '1 millisecond') where \"id\" = $3 and \"sheet_id\" = $4 and date_trunc('milliseconds', updated_at) = date_trunc('milliseconds', $5::timestamptz) returning *"
+      },
+      {
+        "params": [
+          "atr_aoi18_hook"
+        ],
+        "sql": "SELECT enabled FROM automation_rules WHERE id = $1"
+      }
+    ],
+    "transports": []
+  },
+  "rule:retarget": {
+    "result": {
+      "body": "{\"ok\":true,\"data\":{\"rule\":{\"id\":\"atr_aoi18_hook\",\"sheetId\":\"sht_aoi18_identity_m2\",\"name\":\"atr_aoi18_hook\",\"triggerType\":\"schedule.date_field\",\"triggerConfig\":{\"dateFieldId\":\"fld_aoi18_when\",\"offsetDays\":1,\"direction\":\"after\",\"timeOfDay\":\"00:00\",\"effectiveAt\":\"2026-01-01T00:00:00.000Z\"},\"trigger\":{\"type\":\"schedule.date_field\",\"config\":{\"dateFieldId\":\"fld_aoi18_when\",\"offsetDays\":1,\"direction\":\"after\",\"timeOfDay\":\"00:00\",\"effectiveAt\":\"2026-01-01T00:00:00.000Z\"}},\"actions\":[{\"type\":\"send_webhook\",\"config\":{\"url\":\"https://203.0.113.10/aoi18-identity\"}},{\"type\":\"send_email\",\"config\":{\"recipients\":[\"aoi18-identity@example.com\"],\"subjectTemplate\":\"aoi18 {{record.fld_aoi18_formula}} {{record.fld_aoi18_over_rollup}}\",\"bodyTemplate\":\"aoi18 {{record.fld_aoi18_formula}} {{record.fld_aoi18_over_rollup}}\"}},{\"type\":\"send_dingtalk_group_message\",\"config\":{\"destinationId\":\"dtg_aoi18_identity\",\"titleTemplate\":\"aoi18\",\"bodyTemplate\":\"aoi18 {{record.fld_aoi18_formula}} {{record.fld_aoi18_over_rollup}}\"}}],\"actionType\":\"send_webhook\",\"actionConfig\":{\"url\":\"https://203.0.113.10/aoi18-identity\"},\"enabled\":true,\"createdAt\":\"2026-01-01T00:00:00.000Z\",\"updatedAt\":\"2026-06-15T08:00:00.000Z\",\"createdBy\":\"u_aoi18_creator\",\"executionMode\":null}}}",
+      "status": 200
+    },
+    "statements": [
+      {
+        "params": [
+          "sht_aoi18_identity_m2"
+        ],
+        "sql": "SELECT deleted_at FROM meta_sheets WHERE id = $1"
+      },
+      {
+        "params": [
+          "u_aoi18_admin",
+          [
+            "sht_aoi18_identity_m2"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          "atr_aoi18_hook"
+        ],
+        "sql": "select * from \"automation_rules\" where \"id\" = $1"
+      },
+      {
+        "params": [
+          "atr_aoi18_hook"
+        ],
+        "sql": "select * from \"automation_rules\" where \"id\" = $1"
+      },
+      {
+        "params": [
+          "[{\"type\":\"send_webhook\",\"config\":{\"url\":\"https://203.0.113.10/aoi18-identity-other\"}}]",
+          "2026-06-15T08:00:00.000Z",
+          "atr_aoi18_hook",
+          "sht_aoi18_identity_m2",
+          "2026-01-01T00:00:00.000Z"
+        ],
+        "sql": "update \"automation_rules\" set \"actions\" = $1, \"updated_at\" = GREATEST($2::timestamptz, date_trunc('milliseconds', updated_at) + interval '1 millisecond') where \"id\" = $3 and \"sheet_id\" = $4 and date_trunc('milliseconds', updated_at) = date_trunc('milliseconds', $5::timestamptz) returning *"
+      },
+      {
+        "params": [
+          "atr_aoi18_hook"
+        ],
+        "sql": "SELECT enabled FROM automation_rules WHERE id = $1"
+      }
+    ],
+    "transports": []
+  },
+  "rule:switch-off": {
+    "result": {
+      "body": "{\"ok\":true,\"data\":{\"rule\":{\"id\":\"atr_aoi18_hook\",\"sheetId\":\"sht_aoi18_identity_m2\",\"name\":\"atr_aoi18_hook\",\"triggerType\":\"schedule.date_field\",\"triggerConfig\":{\"dateFieldId\":\"fld_aoi18_when\",\"offsetDays\":1,\"direction\":\"after\",\"timeOfDay\":\"00:00\",\"effectiveAt\":\"2026-01-01T00:00:00.000Z\"},\"trigger\":{\"type\":\"schedule.date_field\",\"config\":{\"dateFieldId\":\"fld_aoi18_when\",\"offsetDays\":1,\"direction\":\"after\",\"timeOfDay\":\"00:00\",\"effectiveAt\":\"2026-01-01T00:00:00.000Z\"}},\"actions\":[{\"type\":\"send_webhook\",\"config\":{\"url\":\"https://203.0.113.10/aoi18-identity\"}},{\"type\":\"send_email\",\"config\":{\"recipients\":[\"aoi18-identity@example.com\"],\"subjectTemplate\":\"aoi18 {{record.fld_aoi18_formula}} {{record.fld_aoi18_over_rollup}}\",\"bodyTemplate\":\"aoi18 {{record.fld_aoi18_formula}} {{record.fld_aoi18_over_rollup}}\"}},{\"type\":\"send_dingtalk_group_message\",\"config\":{\"destinationId\":\"dtg_aoi18_identity\",\"titleTemplate\":\"aoi18\",\"bodyTemplate\":\"aoi18 {{record.fld_aoi18_formula}} {{record.fld_aoi18_over_rollup}}\"}}],\"actionType\":\"send_webhook\",\"actionConfig\":{\"url\":\"https://203.0.113.10/aoi18-identity\"},\"enabled\":true,\"createdAt\":\"2026-01-01T00:00:00.000Z\",\"updatedAt\":\"2026-06-15T08:00:00.000Z\",\"createdBy\":\"u_aoi18_creator\",\"executionMode\":null}}}",
+      "status": 200
+    },
+    "statements": [
+      {
+        "params": [
+          "sht_aoi18_identity_m2"
+        ],
+        "sql": "SELECT deleted_at FROM meta_sheets WHERE id = $1"
+      },
+      {
+        "params": [
+          "u_aoi18_admin",
+          [
+            "sht_aoi18_identity_m2"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )"
+      },
+      {
+        "params": [
+          "atr_aoi18_hook"
+        ],
+        "sql": "select * from \"automation_rules\" where \"id\" = $1"
+      },
+      {
+        "params": [
+          false,
+          "2026-06-15T08:00:00.000Z",
+          "atr_aoi18_hook",
+          "sht_aoi18_identity_m2",
+          "2026-01-01T00:00:00.000Z"
+        ],
+        "sql": "update \"automation_rules\" set \"enabled\" = $1, \"updated_at\" = GREATEST($2::timestamptz, date_trunc('milliseconds', updated_at) + interval '1 millisecond') where \"id\" = $3 and \"sheet_id\" = $4 and date_trunc('milliseconds', updated_at) = date_trunc('milliseconds', $5::timestamptz) returning *"
+      },
+      {
+        "params": [
+          "atr_aoi18_hook"
+        ],
+        "sql": "SELECT enabled FROM automation_rules WHERE id = $1"
+      }
+    ],
+    "transports": []
+  },
+  "runs:detail": {
+    "result": {
+      "body": "{\"id\":\"axe_aoi18_failed\",\"ruleId\":\"atr_aoi18_hook\",\"sheetId\":\"sht_aoi18_identity_m2\",\"status\":\"failed\",\"statusLegacy\":\"failed\",\"triggeredBy\":\"date_reminder\",\"triggeredAt\":\"2026-06-15T07:00:00.000Z\",\"finishedAt\":\"2026-01-01T00:00:00.000Z\",\"duration\":1,\"error\":\"aoi18\",\"schemaVersion\":1,\"rerunOfExecutionId\":null,\"initiatedBy\":null,\"steps\":[{\"id\":\"axe_aoi18_failed:step:0\",\"executionId\":\"axe_aoi18_failed\",\"stepKey\":\"0\",\"status\":\"failed\",\"upstreamJobId\":null,\"result\":null,\"error\":\"aoi18\"}],\"triggerEvent\":{\"recordId\":\"rec_aoi18_identity_m2\",\"sheetId\":\"sht_aoi18_identity_m2\",\"occurrenceTs\":\"<ts>\",\"_triggeredBy\":\"date_reminder\",\"data\":{\"fld_aoi18_title\":\"aoi18 row\",\"fld_aoi18_formula\":\"aoi18 stored value formula\",\"fld_aoi18_over_rollup\":\"aoi18 stored value over rollup\",\"fld_aoi18_when\":\"2026-06-14\",\"fld_aoi18_dropped\":\"aoi18 stored value dropped\"}},\"ruleSnapshot\":{\"id\":\"atr_aoi18_hook\",\"sheetId\":\"sht_aoi18_identity_m2\",\"actions\":[{\"type\":\"send_webhook\",\"config\":{\"url\":\"https://203.0.113.10/aoi18-identity\"}},{\"type\":\"send_email\",\"config\":{\"recipients\":[\"aoi18-identity@example.com\"],\"subjectTemplate\":\"aoi18 {{record.fld_aoi18_formula}} {{record.fld_aoi18_over_rollup}}\",\"bodyTemplate\":\"aoi18 {{record.fld_aoi18_formula}} {{record.fld_aoi18_over_rollup}}\"}},{\"type\":\"send_dingtalk_group_message\",\"config\":{\"destinationId\":\"dtg_aoi18_identity\",\"titleTemplate\":\"aoi18\",\"bodyTemplate\":\"aoi18 {{record.fld_aoi18_formula}} {{record.fld_aoi18_over_rollup}}\"}}]}}",
+      "status": 200
+    },
+    "statements": [
+      {
+        "params": [
+          "axe_aoi18_failed"
+        ],
+        "sql": "select * from \"multitable_automation_executions\" where \"id\" = $1"
+      },
+      {
+        "params": [
+          "axe_aoi18_failed"
+        ],
+        "sql": "select * from \"multitable_automation_jobs\" where \"execution_id\" = $1 order by \"step_index\" asc, \"created_at\" asc, \"step_key\" asc"
+      }
+    ],
+    "transports": []
+  },
+  "runs:detail-no-org": {
+    "result": {
+      "body": "{\"id\":\"axe_aoi18_failed\",\"ruleId\":\"atr_aoi18_hook\",\"sheetId\":\"sht_aoi18_identity_m2\",\"status\":\"failed\",\"statusLegacy\":\"failed\",\"triggeredBy\":\"date_reminder\",\"triggeredAt\":\"2026-06-15T07:00:00.000Z\",\"finishedAt\":\"2026-01-01T00:00:00.000Z\",\"duration\":1,\"error\":\"aoi18\",\"schemaVersion\":1,\"rerunOfExecutionId\":null,\"initiatedBy\":null,\"steps\":[{\"id\":\"axe_aoi18_failed:step:0\",\"executionId\":\"axe_aoi18_failed\",\"stepKey\":\"0\",\"status\":\"failed\",\"upstreamJobId\":null,\"result\":null,\"error\":\"aoi18\"}],\"triggerEvent\":{\"recordId\":\"rec_aoi18_identity_m2\",\"sheetId\":\"sht_aoi18_identity_m2\",\"occurrenceTs\":\"<ts>\",\"_triggeredBy\":\"date_reminder\",\"data\":{\"fld_aoi18_title\":\"aoi18 row\",\"fld_aoi18_formula\":\"aoi18 stored value formula\",\"fld_aoi18_over_rollup\":\"aoi18 stored value over rollup\",\"fld_aoi18_when\":\"2026-06-14\",\"fld_aoi18_dropped\":\"aoi18 stored value dropped\"}},\"ruleSnapshot\":{\"id\":\"atr_aoi18_hook\",\"sheetId\":\"sht_aoi18_identity_m2\",\"actions\":[{\"type\":\"send_webhook\",\"config\":{\"url\":\"https://203.0.113.10/aoi18-identity\"}},{\"type\":\"send_email\",\"config\":{\"recipients\":[\"aoi18-identity@example.com\"],\"subjectTemplate\":\"aoi18 {{record.fld_aoi18_formula}} {{record.fld_aoi18_over_rollup}}\",\"bodyTemplate\":\"aoi18 {{record.fld_aoi18_formula}} {{record.fld_aoi18_over_rollup}}\"}},{\"type\":\"send_dingtalk_group_message\",\"config\":{\"destinationId\":\"dtg_aoi18_identity\",\"titleTemplate\":\"aoi18\",\"bodyTemplate\":\"aoi18 {{record.fld_aoi18_formula}} {{record.fld_aoi18_over_rollup}}\"}}]}}",
+      "status": 200
+    },
+    "statements": [
+      {
+        "params": [
+          "axe_aoi18_failed"
+        ],
+        "sql": "select * from \"multitable_automation_executions\" where \"id\" = $1"
+      },
+      {
+        "params": [
+          "axe_aoi18_failed"
+        ],
+        "sql": "select * from \"multitable_automation_jobs\" where \"execution_id\" = $1 order by \"step_index\" asc, \"created_at\" asc, \"step_key\" asc"
+      }
+    ],
+    "transports": []
+  },
+  "runs:list": {
+    "result": {
+      "body": "{\"executions\":[{\"id\":\"axe_aoi18_failed\",\"ruleId\":\"atr_aoi18_hook\",\"sheetId\":\"sht_aoi18_identity_m2\",\"status\":\"failed\",\"statusLegacy\":\"failed\",\"triggeredBy\":\"date_reminder\",\"triggeredAt\":\"2026-06-15T07:00:00.000Z\",\"finishedAt\":\"2026-01-01T00:00:00.000Z\",\"duration\":1,\"error\":\"aoi18\",\"schemaVersion\":1,\"rerunOfExecutionId\":null,\"initiatedBy\":null,\"steps\":[{\"id\":\"axe_aoi18_failed:step:0\",\"executionId\":\"axe_aoi18_failed\",\"stepKey\":\"0\",\"status\":\"failed\",\"upstreamJobId\":null,\"result\":null,\"error\":\"aoi18\"}],\"ruleName\":\"atr_aoi18_hook\",\"sheetName\":\"sht_aoi18_identity_m2\"}],\"businessTimezone\":\"Asia/Shanghai\"}",
+      "status": 200
+    },
+    "statements": [
+      {
+        "params": [
+          "button",
+          "integration_preview",
+          "steps_preview",
+          50
+        ],
+        "sql": "select * from \"multitable_automation_executions\" where \"triggered_by\" not in ($1, $2, $3) order by \"created_at\" desc limit $4"
+      },
+      {
+        "params": [
+          "atr_aoi18_hook"
+        ],
+        "sql": "select \"id\", \"name\" from \"automation_rules\" where \"id\" in ($1)"
+      },
+      {
+        "params": [
+          "sht_aoi18_identity_m2"
+        ],
+        "sql": "select \"id\", \"name\" from \"meta_sheets\" where \"id\" in ($1) and \"deleted_at\" is null"
+      }
+    ],
+    "transports": []
+  },
+  "runs:list-of-sheet": {
+    "result": {
+      "body": "{\"executions\":[{\"id\":\"axe_aoi18_failed\",\"ruleId\":\"atr_aoi18_hook\",\"sheetId\":\"sht_aoi18_identity_m2\",\"status\":\"failed\",\"statusLegacy\":\"failed\",\"triggeredBy\":\"date_reminder\",\"triggeredAt\":\"2026-06-15T07:00:00.000Z\",\"finishedAt\":\"2026-01-01T00:00:00.000Z\",\"duration\":1,\"error\":\"aoi18\",\"schemaVersion\":1,\"rerunOfExecutionId\":null,\"initiatedBy\":null,\"steps\":[{\"id\":\"axe_aoi18_failed:step:0\",\"executionId\":\"axe_aoi18_failed\",\"stepKey\":\"0\",\"status\":\"failed\",\"upstreamJobId\":null,\"result\":null,\"error\":\"aoi18\"}],\"ruleName\":\"atr_aoi18_hook\",\"sheetName\":\"sht_aoi18_identity_m2\"}],\"businessTimezone\":\"Asia/Shanghai\"}",
+      "status": 200
+    },
+    "statements": [
+      {
+        "params": [
+          "button",
+          "integration_preview",
+          "steps_preview",
+          "sht_aoi18_identity_m2",
+          50
+        ],
+        "sql": "select * from \"multitable_automation_executions\" where \"triggered_by\" not in ($1, $2, $3) and \"sheet_id\" = $4 order by \"created_at\" desc limit $5"
+      },
+      {
+        "params": [
+          "atr_aoi18_hook"
+        ],
+        "sql": "select \"id\", \"name\" from \"automation_rules\" where \"id\" in ($1)"
+      },
+      {
+        "params": [
+          "sht_aoi18_identity_m2"
+        ],
+        "sql": "select \"id\", \"name\" from \"meta_sheets\" where \"id\" in ($1) and \"deleted_at\" is null"
+      }
+    ],
+    "transports": []
+  },
+  "runs:resume": {
+    "result": {
+      "body": "{\"id\":\"axe_aoi18_suspended\",\"ruleId\":\"atr_aoi18_wait\",\"sheetId\":\"sht_aoi18_identity_m2\",\"status\":\"running\",\"statusLegacy\":\"running\",\"triggeredBy\":\"date_reminder\",\"triggeredAt\":\"2026-06-15T07:00:00.000Z\",\"finishedAt\":null,\"duration\":1,\"error\":null,\"schemaVersion\":1,\"rerunOfExecutionId\":null,\"initiatedBy\":null,\"steps\":[],\"triggerEvent\":{\"recordId\":\"rec_aoi18_identity_m2\",\"sheetId\":\"sht_aoi18_identity_m2\",\"occurrenceTs\":\"<ts>\",\"_triggeredBy\":\"date_reminder\",\"data\":{\"fld_aoi18_title\":\"aoi18 row\",\"fld_aoi18_formula\":\"aoi18 stored value formula\",\"fld_aoi18_over_rollup\":\"aoi18 stored value over rollup\",\"fld_aoi18_when\":\"2026-06-14\",\"fld_aoi18_dropped\":\"aoi18 stored value dropped\"}},\"ruleSnapshot\":{\"id\":\"atr_aoi18_wait\",\"sheetId\":\"sht_aoi18_identity_m2\",\"actions\":[{\"type\":\"wait_for_callback\",\"config\":{}},{\"type\":\"send_webhook\",\"config\":{\"url\":\"https://203.0.113.10/aoi18-identity\"}}]}}",
+      "status": 200
+    },
+    "statements": [
+      {
+        "params": [
+          "aoi18-identity-resume-token-0000000000000001"
+        ],
+        "sql": "select * from \"multitable_automation_suspensions\" where \"resume_token\" = $1"
+      },
+      {
+        "params": [
+          "atr_aoi18_wait"
+        ],
+        "sql": "select * from \"automation_rules\" where \"id\" = $1"
+      },
+      {
+        "params": [
+          [
+            "sht_aoi18_identity_m2"
+          ]
+        ],
+        "sql": "SELECT id, deleted_at FROM meta_sheets WHERE id = ANY($1::text[])"
+      },
+      {
+        "params": [
+          "rec_aoi18_identity_m2",
+          "sht_aoi18_identity_m2"
+        ],
+        "sql": "SELECT data FROM meta_records WHERE id = $1 AND sheet_id = $2"
+      },
+      {
+        "params": [
+          "axe_aoi18_suspended"
+        ],
+        "sql": "select * from \"multitable_automation_executions\" where \"id\" = $1"
+      },
+      {
+        "params": [
+          "resumed",
+          "2026-06-15T08:00:00.000Z",
+          "aoi18-identity-resume-token-0000000000000001",
+          "pending"
+        ],
+        "sql": "update \"multitable_automation_suspensions\" set \"status\" = $1, \"resumed_at\" = $2 where \"resume_token\" = $3 and \"status\" = $4 returning \"id\""
+      },
+      {
+        "params": [
+          "resolved",
+          null,
+          null,
+          "2026-06-15T08:00:00.000Z",
+          0,
+          "2026-06-15T08:00:00.000Z",
+          "axe_aoi18_suspended:job:0"
+        ],
+        "sql": "update \"multitable_automation_jobs\" set \"status\" = $1, \"result\" = $2, \"error\" = $3, \"finished_at\" = $4, \"duration_ms\" = $5, \"updated_at\" = $6 where \"id\" = $7"
+      },
+      {
+        "params": [
+          "axe_aoi18_suspended:job:1",
+          "axe_aoi18_suspended",
+          "atr_aoi18_wait",
+          "sht_aoi18_identity_m2",
+          1,
+          "1",
+          "send_webhook",
+          "running",
+          "axe_aoi18_suspended:job:0",
+          null,
+          null,
+          "2026-06-15T08:00:00.000Z",
+          null,
+          null,
+          1
+        ],
+        "sql": "insert into \"multitable_automation_jobs\" (\"id\", \"execution_id\", \"rule_id\", \"sheet_id\", \"step_index\", \"step_key\", \"action_type\", \"status\", \"upstream_job_id\", \"result\", \"error\", \"started_at\", \"finished_at\", \"duration_ms\", \"schema_version\") values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)"
+      },
+      {
+        "params": [
+          "resolved",
+          "{\"httpStatus\":200,\"attempt\":1}",
+          null,
+          "2026-06-15T08:00:00.000Z",
+          0,
+          "2026-06-15T08:00:00.000Z",
+          "axe_aoi18_suspended:job:1"
+        ],
+        "sql": "update \"multitable_automation_jobs\" set \"status\" = $1, \"result\" = $2::jsonb, \"error\" = $3, \"finished_at\" = $4, \"duration_ms\" = $5, \"updated_at\" = $6 where \"id\" = $7"
+      },
+      {
+        "params": [
+          "success",
+          "[{\"actionType\":\"wait_for_callback\",\"status\":\"success\",\"durationMs\":0},{\"actionType\":\"send_webhook\",\"status\":\"success\",\"output\":{\"httpStatus\":200,\"attempt\":1},\"durationMs\":0}]",
+          null,
+          1,
+          "sht_aoi18_identity_m2",
+          "{\"recordId\":\"rec_aoi18_identity_m2\",\"sheetId\":\"sht_aoi18_identity_m2\",\"occurrenceTs\":\"<ts>\",\"_triggeredBy\":\"date_reminder\",\"data\":{\"fld_aoi18_title\":\"aoi18 row\",\"fld_aoi18_formula\":\"aoi18 stored value formula\",\"fld_aoi18_over_rollup\":\"aoi18 stored value over rollup\",\"fld_aoi18_when\":\"2026-06-14\",\"fld_aoi18_dropped\":\"aoi18 stored value dropped\"}}",
+          "{\"id\":\"atr_aoi18_wait\",\"sheetId\":\"sht_aoi18_identity_m2\",\"actions\":[{\"type\":\"wait_for_callback\",\"config\":{}},{\"type\":\"send_webhook\",\"config\":{\"url\":\"https://203.0.113.10/aoi18-identity\"}}]}",
+          "2026-06-15T08:00:00.000Z",
+          1,
+          null,
+          "u_aoi18_admin",
+          "axe_aoi18_suspended"
+        ],
+        "sql": "update \"multitable_automation_executions\" set \"status\" = $1, \"steps\" = $2::jsonb, \"error\" = $3, \"duration\" = $4, \"sheet_id\" = $5, \"trigger_event\" = $6::jsonb, \"rule_snapshot\" = $7::jsonb, \"finished_at\" = $8, \"schema_version\" = $9, \"rerun_of_execution_id\" = $10, \"initiated_by\" = $11 where \"id\" = $12"
+      },
+      {
+        "params": [
+          "axe_aoi18_suspended"
+        ],
+        "sql": "select * from \"multitable_automation_executions\" where \"id\" = $1"
+      }
+    ],
+    "transports": [
+      {
+        "body": "{\"ruleId\":\"sht_aoi18_identity_m2\",\"recordId\":\"rec_aoi18_identity_m2\",\"data\":{\"fld_aoi18_title\":\"aoi18 row\",\"fld_aoi18_formula\":\"aoi18 stored value formula\",\"fld_aoi18_over_rollup\":\"aoi18 stored value over rollup\",\"fld_aoi18_when\":\"2026-06-14\"},\"triggeredAt\":\"2026-06-15T08:00:00.000Z\"}",
+        "method": "POST",
+        "url": "https://203.0.113.10/aoi18-identity",
+        "via": "fetch"
+      }
+    ]
+  },
+  "runs:retry": {
+    "result": {
+      "body": "{\"id\":\"axe_<uuid#1>\",\"status\":\"resolved\",\"statusLegacy\":\"success\",\"rerunOfExecutionId\":\"axe_aoi18_failed\",\"initiatedBy\":\"u_aoi18_admin\"}",
+      "status": 200
+    },
+    "statements": [
+      {
+        "params": [
+          "axe_aoi18_failed"
+        ],
+        "sql": "select * from \"multitable_automation_executions\" where \"id\" = $1"
+      },
+      {
+        "params": [
+          "<ts>"
+        ],
+        "sql": "WITH deleted AS ( DELETE FROM meta_automation_action_applied WHERE applied_at < $1::timestamptz RETURNING 1 ) SELECT count(*)::int AS count FROM deleted"
+      },
+      {
+        "params": [
+          "axe_aoi18_failed",
+          "axe_aoi18_failed"
+        ],
+        "sql": "select \"id\" from \"multitable_automation_approval_bridges\" where (\"execution_id\" in ($1) or \"root_execution_id\" in ($2)) and \"approval_instance_id\" is not null"
+      },
+      {
+        "params": [
+          "atr_aoi18_hook"
+        ],
+        "sql": "select * from \"automation_rules\" where \"id\" = $1"
+      },
+      {
+        "params": [
+          [
+            "sht_aoi18_identity_m2"
+          ]
+        ],
+        "sql": "SELECT id, deleted_at FROM meta_sheets WHERE id = ANY($1::text[])"
+      },
+      {
+        "params": [
+          "axe_aoi18_failed"
+        ],
+        "sql": "WITH claimed AS ( UPDATE multitable_automation_executions SET first_retry_attempted_at = NOW() WHERE id = $1 AND first_retry_attempted_at IS NULL RETURNING 1 ) SELECT EXISTS (SELECT 1 FROM claimed) AS first_retry_attempt"
+      },
+      {
+        "params": [
+          [
+            "dtg_aoi18_identity"
+          ],
+          "sht_aoi18_identity_m2",
+          "u_aoi18_creator"
+        ],
+        "sql": "SELECT id, name, webhook_url, secret, enabled FROM dingtalk_group_destinations dg WHERE id = ANY($1) AND ( sheet_id = $2 OR (sheet_id IS NULL AND org_id IS NULL AND created_by = $3) OR ( sheet_id IS NULL AND org_id IS NOT NULL AND EXISTS ( SELECT 1 FROM user_orgs uo JOIN users u ON u.id = uo.user_id WHERE uo.user_id = $3 AND uo.org_id = dg.org_id AND uo.is_active = true AND u.is_active = true ) ) )"
+      },
+      {
+        "params": [
+          "<uuid#2>",
+          "dtg_aoi18_identity",
+          "automation",
+          "aoi18",
+          "aoi18 aoi18 stored value formula aoi18 stored value over rollup",
+          true,
+          200,
+          "{\"errcode\":0,\"errmsg\":\"ok\"}",
+          null,
+          "atr_aoi18_hook",
+          "rec_aoi18_identity_m2",
+          null,
+          "2026-06-15T08:00:00.000Z"
+        ],
+        "sql": "INSERT INTO dingtalk_group_deliveries ( id, destination_id, source_type, subject, content, success, http_status, response_body, error_message, automation_rule_id, record_id, initiated_by, delivered_at ) VALUES ( $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13 )"
+      },
+      {
+        "params": [
+          "axe_<uuid#1>",
+          "atr_aoi18_hook",
+          "date_reminder",
+          "2026-06-15T08:00:00.000Z",
+          "success",
+          "[{\"actionType\":\"send_webhook\",\"status\":\"success\",\"output\":{\"httpStatus\":200,\"attempt\":1},\"durationMs\":0},{\"actionType\":\"send_email\",\"status\":\"success\",\"output\":{\"notificationId\":\"aoi18-notification\",\"notificationStatus\":\"sent\",\"recipientCount\":1},\"durationMs\":0},{\"actionType\":\"send_dingtalk_group_message\",\"status\":\"success\",\"output\":{\"destinationId\":\"dtg_aoi18_identity\",\"destinationName\":\"aoi18\",\"staticDestinationCount\":1,\"dynamicDestinationCount\":0,\"destinationIds\":[\"dtg_aoi18_identity\"],\"destinationNames\":[\"aoi18\"],\"destinationFieldPath\":null,\"destinationFieldPaths\":[],\"sentCount\":1,\"linkCount\":0},\"durationMs\":0}]",
+          null,
+          0,
+          "sht_aoi18_identity_m2",
+          "{\"recordId\":\"rec_aoi18_identity_m2\",\"sheetId\":\"sht_aoi18_identity_m2\",\"occurrenceTs\":\"<ts>\",\"_triggeredBy\":\"date_reminder\",\"data\":{\"fld_aoi18_title\":\"aoi18 row\",\"fld_aoi18_formula\":\"aoi18 stored value formula\",\"fld_aoi18_over_rollup\":\"aoi18 stored value over rollup\",\"fld_aoi18_when\":\"2026-06-14\",\"fld_aoi18_dropped\":\"aoi18 stored value dropped\"}}",
+          "{\"id\":\"atr_aoi18_hook\",\"name\":\"atr_aoi18_hook\",\"sheetId\":\"sht_aoi18_identity_m2\",\"trigger\":{\"type\":\"schedule.date_field\",\"config\":{\"dateFieldId\":\"fld_aoi18_when\",\"offsetDays\":1,\"direction\":\"after\",\"timeOfDay\":\"00:00\",\"effectiveAt\":\"2026-01-01T00:00:00.000Z\"}},\"actions\":[{\"type\":\"send_webhook\",\"config\":{\"url\":\"https://203.0.113.10/aoi18-identity\"}},{\"type\":\"send_email\",\"config\":{\"recipients\":[\"aoi18-identity@example.com\"],\"subjectTemplate\":\"aoi18 {{record.fld_aoi18_formula}} {{record.fld_aoi18_over_rollup}}\",\"bodyTemplate\":\"aoi18 {{record.fld_aoi18_formula}} {{record.fld_aoi18_over_rollup}}\"}},{\"type\":\"send_dingtalk_group_message\",\"config\":{\"destinationId\":\"dtg_aoi18_identity\",\"titleTemplate\":\"aoi18\",\"bodyTemplate\":\"aoi18 {{record.fld_aoi18_formula}} {{record.fld_aoi18_over_rollup}}\"}}],\"enabled\":true,\"createdBy\":\"u_aoi18_creator\",\"createdAt\":\"2026-01-01T00:00:00.000Z\",\"updatedAt\":\"2026-01-01T00:00:00.000Z\"}",
+          "2026-06-15T08:00:00.000Z",
+          1,
+          "f0f2814490a2fc69a0e21703e44110f771cf8b987173aa8f1ede647481c7a046",
+          "axe_aoi18_failed",
+          "u_aoi18_admin"
+        ],
+        "sql": "insert into \"multitable_automation_executions\" (\"id\", \"rule_id\", \"triggered_by\", \"triggered_at\", \"status\", \"steps\", \"error\", \"duration\", \"sheet_id\", \"trigger_event\", \"rule_snapshot\", \"finished_at\", \"schema_version\", \"rule_action_fingerprint\", \"rerun_of_execution_id\", \"initiated_by\") values ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10::jsonb, $11::jsonb, $12, $13, $14, $15, $16)"
+      },
+      {
+        "params": [
+          "axe_<uuid#1>"
+        ],
+        "sql": "select * from \"multitable_automation_executions\" where \"id\" = $1"
+      }
+    ],
+    "transports": [
+      {
+        "body": "{\"ruleId\":\"sht_aoi18_identity_m2\",\"recordId\":\"rec_aoi18_identity_m2\",\"data\":{\"fld_aoi18_title\":\"aoi18 row\",\"fld_aoi18_formula\":\"aoi18 stored value formula\",\"fld_aoi18_over_rollup\":\"aoi18 stored value over rollup\",\"fld_aoi18_when\":\"2026-06-14\",\"fld_aoi18_dropped\":\"aoi18 stored value dropped\"},\"triggeredAt\":\"2026-06-15T08:00:00.000Z\"}",
+        "method": "POST",
+        "url": "https://203.0.113.10/aoi18-identity",
+        "via": "fetch"
+      },
+      {
+        "notification": {
+          "channel": "email",
+          "content": "aoi18 aoi18 stored value formula aoi18 stored value over rollup",
+          "metadata": {
+            "actionType": "send_email",
+            "actorId": null,
+            "recordId": "rec_aoi18_identity_m2",
+            "ruleId": "atr_aoi18_hook",
+            "sheetId": "sht_aoi18_identity_m2",
+            "source": "automation"
+          },
+          "recipients": [
+            {
+              "id": "aoi18-identity@example.com",
+              "type": "email"
+            }
+          ],
+          "subject": "aoi18 aoi18 stored value formula aoi18 stored value over rollup"
+        },
+        "via": "notification"
+      },
+      {
+        "body": "{\"msgtype\":\"markdown\",\"markdown\":{\"title\":\"aoi18\",\"text\":\"### aoi18\\n\\naoi18 aoi18 stored value formula aoi18 stored value over rollup\"}}",
+        "method": "POST",
+        "url": "https://oapi.dingtalk.com/robot/send?access_token=aoi18identity",
+        "via": "fetch"
+      }
+    ]
+  },
+  "scan:condition": {
+    "statements": [
+      {
+        "params": [
+          "atr_aoi18_condition"
+        ],
+        "sql": "select * from \"automation_rules\" where \"id\" = $1"
+      },
+      {
+        "params": [
+          "<ts>"
+        ],
+        "sql": "WITH deleted AS ( DELETE FROM meta_automation_date_reminder_fires WHERE fired_at < $1 RETURNING 1 ) SELECT count(*)::int AS count FROM deleted"
+      },
+      {
+        "params": [
+          "sht_aoi18_identity_m2",
+          "fld_aoi18_when"
+        ],
+        "sql": "SELECT type FROM meta_fields WHERE sheet_id = $1 AND id = $2"
+      },
+      {
+        "params": [
+          "sht_aoi18_identity_m2",
+          "fld_aoi18_when",
+          "fld_aoi18_when",
+          "2026-06-10",
+          "2026-06-17"
+        ],
+        "sql": "SELECT id, data FROM meta_records WHERE sheet_id = $1 AND data ->> $2 IS NOT NULL AND data ->> $3 BETWEEN $4 AND $5"
+      },
+      {
+        "params": [
+          "atr_aoi18_condition",
+          "rec_aoi18_identity_m2",
+          "<ts>"
+        ],
+        "sql": "INSERT INTO meta_automation_date_reminder_fires (rule_id, record_id, occurrence_ts) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING RETURNING record_id"
+      },
+      {
+        "params": [
+          "sht_aoi18_identity_m2"
+        ],
+        "sql": "SELECT id, type, property FROM meta_fields WHERE sheet_id = $1"
+      },
+      {
+        "params": [
+          "axe_<uuid#1>",
+          "atr_aoi18_condition",
+          "date_reminder",
+          "2026-06-15T08:00:00.000Z",
+          "success",
+          "[{\"actionType\":\"send_webhook\",\"status\":\"success\",\"output\":{\"httpStatus\":200,\"attempt\":1},\"durationMs\":0}]",
+          null,
+          0,
+          "sht_aoi18_identity_m2",
+          "{\"recordId\":\"rec_aoi18_identity_m2\",\"data\":{\"fld_aoi18_title\":\"aoi18 row\",\"fld_aoi18_formula\":\"aoi18 stored value formula\",\"fld_aoi18_over_rollup\":\"aoi18 stored value over rollup\",\"fld_aoi18_when\":\"2026-06-14\"},\"sheetId\":\"sht_aoi18_identity_m2\",\"occurrenceTs\":\"<ts>\",\"_triggeredBy\":\"date_reminder\"}",
+          "{\"id\":\"atr_aoi18_condition\",\"name\":\"atr_aoi18_condition\",\"sheetId\":\"sht_aoi18_identity_m2\",\"trigger\":{\"type\":\"schedule.date_field\",\"config\":{\"dateFieldId\":\"fld_aoi18_when\",\"offsetDays\":1,\"direction\":\"after\",\"timeOfDay\":\"00:00\",\"effectiveAt\":\"2026-01-01T00:00:00.000Z\"}},\"conditions\":{\"logic\":\"and\",\"conditions\":[{\"fieldId\":\"fld_aoi18_formula\",\"operator\":\"contains\",\"value\":\"aoi18 stored value\"}]},\"actions\":[{\"type\":\"send_webhook\",\"config\":{\"url\":\"https://203.0.113.10/aoi18-identity\"}}],\"enabled\":true,\"createdBy\":\"u_aoi18_creator\",\"createdAt\":\"2026-01-01T00:00:00.000Z\",\"updatedAt\":\"2026-01-01T00:00:00.000Z\"}",
+          "2026-06-15T08:00:00.000Z",
+          1,
+          "d1dfd44f59006f6047a0684367282898aadb59e61fa0d3c92e45ef5522fb7865",
+          null,
+          null
+        ],
+        "sql": "insert into \"multitable_automation_executions\" (\"id\", \"rule_id\", \"triggered_by\", \"triggered_at\", \"status\", \"steps\", \"error\", \"duration\", \"sheet_id\", \"trigger_event\", \"rule_snapshot\", \"finished_at\", \"schema_version\", \"rule_action_fingerprint\", \"rerun_of_execution_id\", \"initiated_by\") values ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10::jsonb, $11::jsonb, $12, $13, $14, $15, $16)"
+      }
+    ],
+    "transports": [
+      {
+        "body": "{\"ruleId\":\"sht_aoi18_identity_m2\",\"recordId\":\"rec_aoi18_identity_m2\",\"data\":{\"fld_aoi18_title\":\"aoi18 row\",\"fld_aoi18_formula\":\"aoi18 stored value formula\",\"fld_aoi18_over_rollup\":\"aoi18 stored value over rollup\",\"fld_aoi18_when\":\"2026-06-14\"},\"triggeredAt\":\"2026-06-15T08:00:00.000Z\"}",
+        "method": "POST",
+        "url": "https://203.0.113.10/aoi18-identity",
+        "via": "fetch"
+      }
+    ]
+  },
+  "scan:reminder": {
+    "statements": [
+      {
+        "params": [
+          "atr_aoi18_hook"
+        ],
+        "sql": "select * from \"automation_rules\" where \"id\" = $1"
+      },
+      {
+        "params": [
+          "<ts>"
+        ],
+        "sql": "WITH deleted AS ( DELETE FROM meta_automation_date_reminder_fires WHERE fired_at < $1 RETURNING 1 ) SELECT count(*)::int AS count FROM deleted"
+      },
+      {
+        "params": [
+          "sht_aoi18_identity_m2",
+          "fld_aoi18_when"
+        ],
+        "sql": "SELECT type FROM meta_fields WHERE sheet_id = $1 AND id = $2"
+      },
+      {
+        "params": [
+          "sht_aoi18_identity_m2",
+          "fld_aoi18_when",
+          "fld_aoi18_when",
+          "2026-06-10",
+          "2026-06-17"
+        ],
+        "sql": "SELECT id, data FROM meta_records WHERE sheet_id = $1 AND data ->> $2 IS NOT NULL AND data ->> $3 BETWEEN $4 AND $5"
+      },
+      {
+        "params": [
+          "atr_aoi18_hook",
+          "rec_aoi18_identity_m2",
+          "<ts>"
+        ],
+        "sql": "INSERT INTO meta_automation_date_reminder_fires (rule_id, record_id, occurrence_ts) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING RETURNING record_id"
+      },
+      {
+        "params": [
+          [
+            "dtg_aoi18_identity"
+          ],
+          "sht_aoi18_identity_m2",
+          "u_aoi18_creator"
+        ],
+        "sql": "SELECT id, name, webhook_url, secret, enabled FROM dingtalk_group_destinations dg WHERE id = ANY($1) AND ( sheet_id = $2 OR (sheet_id IS NULL AND org_id IS NULL AND created_by = $3) OR ( sheet_id IS NULL AND org_id IS NOT NULL AND EXISTS ( SELECT 1 FROM user_orgs uo JOIN users u ON u.id = uo.user_id WHERE uo.user_id = $3 AND uo.org_id = dg.org_id AND uo.is_active = true AND u.is_active = true ) ) )"
+      },
+      {
+        "params": [
+          "<uuid#1>",
+          "dtg_aoi18_identity",
+          "automation",
+          "aoi18",
+          "aoi18 aoi18 stored value formula aoi18 stored value over rollup",
+          true,
+          200,
+          "{\"errcode\":0,\"errmsg\":\"ok\"}",
+          null,
+          "atr_aoi18_hook",
+          "rec_aoi18_identity_m2",
+          null,
+          "2026-06-15T08:00:00.000Z"
+        ],
+        "sql": "INSERT INTO dingtalk_group_deliveries ( id, destination_id, source_type, subject, content, success, http_status, response_body, error_message, automation_rule_id, record_id, initiated_by, delivered_at ) VALUES ( $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13 )"
+      },
+      {
+        "params": [
+          "axe_<uuid#2>",
+          "atr_aoi18_hook",
+          "date_reminder",
+          "2026-06-15T08:00:00.000Z",
+          "success",
+          "[{\"actionType\":\"send_webhook\",\"status\":\"success\",\"output\":{\"httpStatus\":200,\"attempt\":1},\"durationMs\":0},{\"actionType\":\"send_email\",\"status\":\"success\",\"output\":{\"notificationId\":\"aoi18-notification\",\"notificationStatus\":\"sent\",\"recipientCount\":1},\"durationMs\":0},{\"actionType\":\"send_dingtalk_group_message\",\"status\":\"success\",\"output\":{\"destinationId\":\"dtg_aoi18_identity\",\"destinationName\":\"aoi18\",\"staticDestinationCount\":1,\"dynamicDestinationCount\":0,\"destinationIds\":[\"dtg_aoi18_identity\"],\"destinationNames\":[\"aoi18\"],\"destinationFieldPath\":null,\"destinationFieldPaths\":[],\"sentCount\":1,\"linkCount\":0},\"durationMs\":0}]",
+          null,
+          0,
+          "sht_aoi18_identity_m2",
+          "{\"recordId\":\"rec_aoi18_identity_m2\",\"data\":{\"fld_aoi18_title\":\"aoi18 row\",\"fld_aoi18_formula\":\"aoi18 stored value formula\",\"fld_aoi18_over_rollup\":\"aoi18 stored value over rollup\",\"fld_aoi18_when\":\"2026-06-14\"},\"sheetId\":\"sht_aoi18_identity_m2\",\"occurrenceTs\":\"<ts>\",\"_triggeredBy\":\"date_reminder\"}",
+          "{\"id\":\"atr_aoi18_hook\",\"name\":\"atr_aoi18_hook\",\"sheetId\":\"sht_aoi18_identity_m2\",\"trigger\":{\"type\":\"schedule.date_field\",\"config\":{\"dateFieldId\":\"fld_aoi18_when\",\"offsetDays\":1,\"direction\":\"after\",\"timeOfDay\":\"00:00\",\"effectiveAt\":\"2026-01-01T00:00:00.000Z\"}},\"actions\":[{\"type\":\"send_webhook\",\"config\":{\"url\":\"https://203.0.113.10/aoi18-identity\"}},{\"type\":\"send_email\",\"config\":{\"recipients\":[\"aoi18-identity@example.com\"],\"subjectTemplate\":\"aoi18 {{record.fld_aoi18_formula}} {{record.fld_aoi18_over_rollup}}\",\"bodyTemplate\":\"aoi18 {{record.fld_aoi18_formula}} {{record.fld_aoi18_over_rollup}}\"}},{\"type\":\"send_dingtalk_group_message\",\"config\":{\"destinationId\":\"dtg_aoi18_identity\",\"titleTemplate\":\"aoi18\",\"bodyTemplate\":\"aoi18 {{record.fld_aoi18_formula}} {{record.fld_aoi18_over_rollup}}\"}}],\"enabled\":true,\"createdBy\":\"u_aoi18_creator\",\"createdAt\":\"2026-01-01T00:00:00.000Z\",\"updatedAt\":\"2026-01-01T00:00:00.000Z\"}",
+          "2026-06-15T08:00:00.000Z",
+          1,
+          "f0f2814490a2fc69a0e21703e44110f771cf8b987173aa8f1ede647481c7a046",
+          null,
+          null
+        ],
+        "sql": "insert into \"multitable_automation_executions\" (\"id\", \"rule_id\", \"triggered_by\", \"triggered_at\", \"status\", \"steps\", \"error\", \"duration\", \"sheet_id\", \"trigger_event\", \"rule_snapshot\", \"finished_at\", \"schema_version\", \"rule_action_fingerprint\", \"rerun_of_execution_id\", \"initiated_by\") values ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10::jsonb, $11::jsonb, $12, $13, $14, $15, $16)"
+      }
+    ],
+    "transports": [
+      {
+        "body": "{\"ruleId\":\"sht_aoi18_identity_m2\",\"recordId\":\"rec_aoi18_identity_m2\",\"data\":{\"fld_aoi18_title\":\"aoi18 row\",\"fld_aoi18_formula\":\"aoi18 stored value formula\",\"fld_aoi18_over_rollup\":\"aoi18 stored value over rollup\",\"fld_aoi18_when\":\"2026-06-14\"},\"triggeredAt\":\"2026-06-15T08:00:00.000Z\"}",
+        "method": "POST",
+        "url": "https://203.0.113.10/aoi18-identity",
+        "via": "fetch"
+      },
+      {
+        "notification": {
+          "channel": "email",
+          "content": "aoi18 aoi18 stored value formula aoi18 stored value over rollup",
+          "metadata": {
+            "actionType": "send_email",
+            "actorId": null,
+            "recordId": "rec_aoi18_identity_m2",
+            "ruleId": "atr_aoi18_hook",
+            "sheetId": "sht_aoi18_identity_m2",
+            "source": "automation"
+          },
+          "recipients": [
+            {
+              "id": "aoi18-identity@example.com",
+              "type": "email"
+            }
+          ],
+          "subject": "aoi18 aoi18 stored value formula aoi18 stored value over rollup"
+        },
+        "via": "notification"
+      },
+      {
+        "body": "{\"msgtype\":\"markdown\",\"markdown\":{\"title\":\"aoi18\",\"text\":\"### aoi18\\n\\naoi18 aoi18 stored value formula aoi18 stored value over rollup\"}}",
+        "method": "POST",
+        "url": "https://oapi.dingtalk.com/robot/send?access_token=aoi18identity",
+        "via": "fetch"
+      }
+    ]
+  },
+  "test-run:approval-simulate": {
+    "result": {
+      "dryRun": true,
+      "duration": 0,
+      "finishedAt": "2026-06-15T08:00:00.000Z",
+      "id": "axe_<uuid#1>",
+      "ruleActionFingerprint": "00f25204389ee5959cdcceb89533b826a1bdc7f43304bb8e85dacf5d790427e3",
+      "ruleId": "atr_aoi18_approval",
+      "ruleSnapshot": {
+        "actions": [
+          {
+            "config": {
+              "formDataMapping": {
+                "byRecord": "{{record.fld_aoi18_formula}}",
+                "byTrigger": "{{trigger.data.fld_aoi18_over_rollup}}"
+              },
+              "requester": {
+                "mode": "rule_creator"
+              },
+              "templateId": "00000000-0000-4000-8000-0000000a0118"
+            },
+            "type": "start_approval"
+          }
+        ],
+        "createdAt": "2026-01-01T00:00:00.000Z",
+        "createdBy": "u_aoi18_creator",
+        "enabled": true,
+        "executionMode": "workflow_job_v1",
+        "id": "atr_aoi18_approval",
+        "name": "atr_aoi18_approval",
+        "sheetId": "sht_aoi18_identity_m2",
+        "trigger": {
+          "config": {
+            "dateFieldId": "fld_aoi18_when",
+            "direction": "after",
+            "effectiveAt": "2026-01-01T00:00:00.000Z",
+            "offsetDays": 1,
+            "timeOfDay": "00:00"
+          },
+          "type": "schedule.date_field"
+        },
+        "updatedAt": "2026-01-01T00:00:00.000Z"
+      },
+      "schemaVersion": 1,
+      "sheetId": "sht_aoi18_identity_m2",
+      "status": "success",
+      "steps": [
+        {
+          "actionType": "start_approval",
+          "durationMs": 0,
+          "output": {
+            "dispatched": false,
+            "dryRun": true,
+            "plan": {
+              "payload": {
+                "formData": {
+                  "byRecord": "aoi18 stored value formula",
+                  "byTrigger": "aoi18 stored value over rollup"
+                }
+              },
+              "target": {
+                "requesterMode": "rule_creator",
+                "templateId": "00000000-0000-4000-8000-0000000a0118"
+              },
+              "wouldCreateApproval": true
+            }
+          },
+          "simulated": true,
+          "status": "success"
+        }
+      ],
+      "triggerEvent": {
+        "_triggeredBy": "manual_test",
+        "actorId": "u_aoi18_admin",
+        "data": {
+          "fld_aoi18_formula": "aoi18 stored value formula",
+          "fld_aoi18_over_rollup": "aoi18 stored value over rollup",
+          "fld_aoi18_title": "aoi18 row",
+          "fld_aoi18_when": "2026-06-14"
+        },
+        "recordId": "rec_aoi18_identity_m2",
+        "sheetId": "sht_aoi18_identity_m2"
+      },
+      "triggeredAt": "2026-06-15T08:00:00.000Z",
+      "triggeredBy": "manual_test"
+    },
+    "statements": [
+      {
+        "params": [
+          "atr_aoi18_approval"
+        ],
+        "sql": "select * from \"automation_rules\" where \"id\" = $1"
+      },
+      {
+        "params": [
+          [
+            "sht_aoi18_identity_m2"
+          ]
+        ],
+        "sql": "SELECT id, deleted_at FROM meta_sheets WHERE id = ANY($1::text[])"
+      },
+      {
+        "params": [
+          "axe_<uuid#1>",
+          "atr_aoi18_approval",
+          "manual_test",
+          "2026-06-15T08:00:00.000Z",
+          "running",
+          "[]",
+          null,
+          null,
+          "sht_aoi18_identity_m2",
+          null,
+          null,
+          null,
+          1,
+          "00f25204389ee5959cdcceb89533b826a1bdc7f43304bb8e85dacf5d790427e3",
+          null,
+          null
+        ],
+        "sql": "insert into \"multitable_automation_executions\" (\"id\", \"rule_id\", \"triggered_by\", \"triggered_at\", \"status\", \"steps\", \"error\", \"duration\", \"sheet_id\", \"trigger_event\", \"rule_snapshot\", \"finished_at\", \"schema_version\", \"rule_action_fingerprint\", \"rerun_of_execution_id\", \"initiated_by\") values ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)"
+      },
+      {
+        "params": [
+          "axe_<uuid#1>:job:0",
+          "axe_<uuid#1>",
+          "atr_aoi18_approval",
+          "sht_aoi18_identity_m2",
+          0,
+          "0",
+          "start_approval",
+          "running",
+          null,
+          null,
+          null,
+          "2026-06-15T08:00:00.000Z",
+          null,
+          null,
+          1
+        ],
+        "sql": "insert into \"multitable_automation_jobs\" (\"id\", \"execution_id\", \"rule_id\", \"sheet_id\", \"step_index\", \"step_key\", \"action_type\", \"status\", \"upstream_job_id\", \"result\", \"error\", \"started_at\", \"finished_at\", \"duration_ms\", \"schema_version\") values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)"
+      },
+      {
+        "params": [
+          "resolved",
+          "{\"dryRun\":true,\"dispatched\":false}",
+          null,
+          "2026-06-15T08:00:00.000Z",
+          0,
+          "2026-06-15T08:00:00.000Z",
+          "axe_<uuid#1>:job:0"
+        ],
+        "sql": "update \"multitable_automation_jobs\" set \"status\" = $1, \"result\" = $2::jsonb, \"error\" = $3, \"finished_at\" = $4, \"duration_ms\" = $5, \"updated_at\" = $6 where \"id\" = $7"
+      },
+      {
+        "params": [
+          "success",
+          "[{\"actionType\":\"start_approval\",\"status\":\"success\",\"simulated\":true,\"output\":{\"dryRun\":true,\"dispatched\":false},\"durationMs\":0}]",
+          null,
+          0,
+          "sht_aoi18_identity_m2",
+          null,
+          null,
+          "2026-06-15T08:00:00.000Z",
+          1,
+          null,
+          null,
+          "axe_<uuid#1>"
+        ],
+        "sql": "update \"multitable_automation_executions\" set \"status\" = $1, \"steps\" = $2::jsonb, \"error\" = $3, \"duration\" = $4, \"sheet_id\" = $5, \"trigger_event\" = $6, \"rule_snapshot\" = $7, \"finished_at\" = $8, \"schema_version\" = $9, \"rerun_of_execution_id\" = $10, \"initiated_by\" = $11 where \"id\" = $12"
+      }
+    ],
+    "transports": []
+  },
+  "test-run:outbound-simulate": {
+    "result": {
+      "dryRun": true,
+      "duration": 0,
+      "finishedAt": "2026-06-15T08:00:00.000Z",
+      "id": "axe_<uuid#1>",
+      "ruleActionFingerprint": "f0f2814490a2fc69a0e21703e44110f771cf8b987173aa8f1ede647481c7a046",
+      "ruleId": "atr_aoi18_hook",
+      "ruleSnapshot": {
+        "actions": [
+          {
+            "config": {
+              "url": "https://203.0.113.10/aoi18-identity"
+            },
+            "type": "send_webhook"
+          },
+          {
+            "config": {
+              "bodyTemplate": "aoi18 {{record.fld_aoi18_formula}} {{record.fld_aoi18_over_rollup}}",
+              "recipients": [
+                "aoi18-identity@example.com"
+              ],
+              "subjectTemplate": "aoi18 {{record.fld_aoi18_formula}} {{record.fld_aoi18_over_rollup}}"
+            },
+            "type": "send_email"
+          },
+          {
+            "config": {
+              "bodyTemplate": "aoi18 {{record.fld_aoi18_formula}} {{record.fld_aoi18_over_rollup}}",
+              "destinationId": "dtg_aoi18_identity",
+              "titleTemplate": "aoi18"
+            },
+            "type": "send_dingtalk_group_message"
+          }
+        ],
+        "createdAt": "2026-01-01T00:00:00.000Z",
+        "createdBy": "u_aoi18_creator",
+        "enabled": true,
+        "id": "atr_aoi18_hook",
+        "name": "atr_aoi18_hook",
+        "sheetId": "sht_aoi18_identity_m2",
+        "trigger": {
+          "config": {
+            "dateFieldId": "fld_aoi18_when",
+            "direction": "after",
+            "effectiveAt": "2026-01-01T00:00:00.000Z",
+            "offsetDays": 1,
+            "timeOfDay": "00:00"
+          },
+          "type": "schedule.date_field"
+        },
+        "updatedAt": "2026-01-01T00:00:00.000Z"
+      },
+      "schemaVersion": 1,
+      "sheetId": "sht_aoi18_identity_m2",
+      "status": "success",
+      "steps": [
+        {
+          "actionType": "send_webhook",
+          "durationMs": 0,
+          "output": {
+            "dispatched": false,
+            "dryRun": true,
+            "plan": {
+              "payload": {
+                "body": {
+                  "data": {
+                    "fld_aoi18_formula": "aoi18 stored value formula",
+                    "fld_aoi18_over_rollup": "aoi18 stored value over rollup",
+                    "fld_aoi18_title": "aoi18 row",
+                    "fld_aoi18_when": "2026-06-14"
+                  },
+                  "recordId": "rec_aoi18_identity_m2",
+                  "ruleId": "sht_aoi18_identity_m2",
+                  "triggeredAt": "2026-06-15T08:00:00.000Z"
+                },
+                "method": "POST"
+              },
+              "target": {
+                "host": "203.0.113.10"
+              }
+            }
+          },
+          "simulated": true,
+          "status": "success"
+        },
+        {
+          "actionType": "send_email",
+          "durationMs": 0,
+          "output": {
+            "dispatched": false,
+            "dryRun": true,
+            "plan": {
+              "payload": {
+                "content": "aoi18 aoi18 stored value formula aoi18 stored value over rollup",
+                "subject": "aoi18 aoi18 stored value formula aoi18 stored value over rollup"
+              },
+              "target": {
+                "recipients": [
+                  "aoi18-identity@example.com"
+                ]
+              }
+            }
+          },
+          "simulated": true,
+          "status": "success"
+        },
+        {
+          "actionType": "send_dingtalk_group_message",
+          "durationMs": 0,
+          "output": {
+            "dispatched": false,
+            "dryRun": true,
+            "plan": {
+              "payload": {
+                "body": "aoi18 aoi18 stored value formula aoi18 stored value over rollup",
+                "title": "aoi18"
+              },
+              "target": {
+                "destinationIds": [
+                  "dtg_aoi18_identity"
+                ]
+              }
+            }
+          },
+          "simulated": true,
+          "status": "success"
+        }
+      ],
+      "triggerEvent": {
+        "_triggeredBy": "manual_test",
+        "actorId": "u_aoi18_admin",
+        "data": {
+          "fld_aoi18_formula": "aoi18 stored value formula",
+          "fld_aoi18_over_rollup": "aoi18 stored value over rollup",
+          "fld_aoi18_title": "aoi18 row",
+          "fld_aoi18_when": "2026-06-14"
+        },
+        "recordId": "rec_aoi18_identity_m2",
+        "sheetId": "sht_aoi18_identity_m2"
+      },
+      "triggeredAt": "2026-06-15T08:00:00.000Z",
+      "triggeredBy": "manual_test"
+    },
+    "statements": [
+      {
+        "params": [
+          "atr_aoi18_hook"
+        ],
+        "sql": "select * from \"automation_rules\" where \"id\" = $1"
+      },
+      {
+        "params": [
+          [
+            "sht_aoi18_identity_m2"
+          ]
+        ],
+        "sql": "SELECT id, deleted_at FROM meta_sheets WHERE id = ANY($1::text[])"
+      },
+      {
+        "params": [
+          "axe_<uuid#1>",
+          "atr_aoi18_hook",
+          "manual_test",
+          "2026-06-15T08:00:00.000Z",
+          "success",
+          "[{\"actionType\":\"send_webhook\",\"status\":\"success\",\"simulated\":true,\"output\":{\"dryRun\":true,\"dispatched\":false},\"durationMs\":0},{\"actionType\":\"send_email\",\"status\":\"success\",\"simulated\":true,\"output\":{\"dryRun\":true,\"dispatched\":false},\"durationMs\":0},{\"actionType\":\"send_dingtalk_group_message\",\"status\":\"success\",\"simulated\":true,\"output\":{\"dryRun\":true,\"dispatched\":false},\"durationMs\":0}]",
+          null,
+          0,
+          "sht_aoi18_identity_m2",
+          null,
+          null,
+          "2026-06-15T08:00:00.000Z",
+          1,
+          "f0f2814490a2fc69a0e21703e44110f771cf8b987173aa8f1ede647481c7a046",
+          null,
+          null
+        ],
+        "sql": "insert into \"multitable_automation_executions\" (\"id\", \"rule_id\", \"triggered_by\", \"triggered_at\", \"status\", \"steps\", \"error\", \"duration\", \"sheet_id\", \"trigger_event\", \"rule_snapshot\", \"finished_at\", \"schema_version\", \"rule_action_fingerprint\", \"rerun_of_execution_id\", \"initiated_by\") values ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)"
+      }
+    ],
+    "transports": []
+  }
+}

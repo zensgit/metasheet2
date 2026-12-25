@@ -347,6 +347,26 @@ describe('automationStepOutputView', () => {
     })
   })
 
+  it('a step of a run that did nothing because of a field its rule may not read → one sentence, reason dropped (AOI-18)', () => {
+    expect(automationStepOutputView({ reason: 'condition_field_unavailable' }, true)).toEqual({
+      reason: '未执行：触发或条件用到了本规则不可读取的字段。若该字段来自考勤镜像，需由可读取该镜像的组织的管理员重新保存规则（若规则最后由其他组织修改，需保存两次）；若该表读取的其他表过多、无法全部核对，重新保存也无效。',
+      output: null,
+    })
+    expect(automationStepOutputView({ recordId: 'rec_1', reason: 'condition_field_unavailable' }, false)).toEqual({
+      reason: 'Not run: a trigger or condition uses a field this rule may not read. If the field reads an attendance mirror, an administrator of an organization that may read that mirror has to save the rule again. If another organization changed the rule last, save it twice. If its sheet reads too many other sheets to check them all, saving again does not help.',
+      output: { recordId: 'rec_1' },
+    })
+    // The refusal of a re-run and of a resume names the same two causes, each with what helps, and who can do it first.
+    for (const [key, zh, en] of [
+      ['runs.rerunError.conditionFieldUnavailable', '未重新执行：', 'Nothing was re-run: '], ['runs.resumeError.conditionFieldUnavailable', '未恢复执行：', 'Nothing was resumed: '],
+    ] as const) {
+      expect([automationLabel(key, true), automationLabel(key, false)]).toEqual([
+        automationLabel('log.reason.conditionFieldUnavailable', true).replace('未执行：', zh).replace('需由', '需先由'),
+        automationLabel('log.reason.conditionFieldUnavailable', false).replace('Not run: ', en).replace('save the rule again.', 'save the rule again first.'),
+      ])
+    }
+  })
+
   it('leaves everything else untouched (same reference), including a cross-base backwriteSkipped sentence', () => {
     const others: unknown[] = [
       null,
