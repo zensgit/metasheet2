@@ -36,6 +36,8 @@ node __tests__/credential-store.test.cjs
 node __tests__/db.test.cjs
 node __tests__/external-systems.test.cjs
 node __tests__/external-systems-write-rules.test.cjs
+node __tests__/external-system-rebind.test.cjs
+node __tests__/external-system-connection-owner.test.cjs
 node __tests__/external-systems-list-workspace-fallback.test.cjs
 node __tests__/external-systems-delete-dependent-references.test.cjs
 node __tests__/external-systems-delete-bind-lock-protocol.test.cjs
@@ -43,6 +45,7 @@ node __tests__/connection-resolver.test.cjs
 node __tests__/legacy-binding-canonical-invariant.test.cjs
 node __tests__/pr1-canonical-legacy-read-equivalence.test.cjs
 node __tests__/adapter-contracts.test.cjs
+node __tests__/adapter-read-setup-describe.test.cjs
 node __tests__/provenance-contracts.test.cjs
 node __tests__/connector-action-contracts.test.cjs
 node __tests__/connector-template-derive.test.cjs
@@ -75,6 +78,7 @@ node __tests__/stock-preparation-handoff-advance-tenant-wall.test.cjs
 node __tests__/stock-preparation-project-target-store.test.cjs
 node __tests__/stock-preparation-project-targets.test.cjs
 node __tests__/stock-preparation-project-target-routes.test.cjs
+node __tests__/stock-preparation-project-source-check-limit.test.cjs
 node __tests__/stock-preparation-project-delete-routes.test.cjs
 node __tests__/stock-preparation-project-target-call-site-guard.test.cjs
 node __tests__/stock-preparation-project-target-pack-reinstall.test.cjs
@@ -228,6 +232,7 @@ node __tests__/reference-mapping-resolver.test.cjs
 node __tests__/reference-mapping-source.test.cjs
 node __tests__/http-adapter.test.cjs
 node __tests__/outbound-http-write-gate.test.cjs
+node __tests__/strict-read-transport.test.cjs
 node __tests__/bridge-agent-readonly-adapter.test.cjs
 node __tests__/metasheet-staging-source-adapter.test.cjs
 node __tests__/metasheet-multitable-target-adapter.test.cjs
@@ -240,6 +245,8 @@ node __tests__/payload-redaction.test.cjs
 node __tests__/pipeline-runner.test.cjs
 node __tests__/governed-entry-abort-checkpoints.test.cjs
 node __tests__/governed-configured-read-entry.test.cjs
+node __tests__/connection-read-principal.test.cjs
+node __tests__/connection-sharing.test.cjs
 node __tests__/connection-call-service.test.cjs
 node __tests__/integration-run-port.test.cjs
 node __tests__/integration-run-finished-publish.test.cjs
@@ -271,6 +278,7 @@ node __tests__/data-source-sql-readonly-source-adapter.test.cjs
 node __tests__/data-source-sql-write-gated-target-adapter.test.cjs
 node __tests__/external-write-dry-run.test.cjs
 node __tests__/read-source-config.test.cjs
+node __tests__/read-source-config-completeness.test.cjs
 node __tests__/read-source-probe-contract.test.cjs
 node __tests__/read-source-probe-runtime.test.cjs
 node __tests__/read-source-config-store.test.cjs
@@ -381,11 +389,16 @@ node __tests__/yida-send-budget.test.cjs
 node __tests__/yida-static-plan.test.cjs
 node __tests__/yida-token-client.test.cjs
 node __tests__/yida-token-exchange.test.cjs
+node __tests__/app-token-cache.test.cjs
+node __tests__/app-token-exchange.test.cjs
+node __tests__/app-token-parity.test.cjs
 node __tests__/stock-preparation-manual-rows.test.cjs
 node __tests__/stock-preparation-manual-rows-pull.test.cjs
 node __tests__/stock-preparation-manual-rows-export.test.cjs
 node __tests__/stock-preparation-manual-rows-switch-routes.test.cjs
 node __tests__/stock-preparation-material-change-rules-routes.test.cjs
+node __tests__/stock-preparation-material-rule-plans.test.cjs
+node __tests__/stock-preparation-material-rule-plans-routes.test.cjs
 node __tests__/stock-preparation-pull-batch-settings-routes.test.cjs
 # --- sealed-export stage tail: S4 -> S5 -> S6-A, in stage order, must remain LAST ---
 # (pinned by __tests__/sealed-export-s4-generation-migration.test.cjs)

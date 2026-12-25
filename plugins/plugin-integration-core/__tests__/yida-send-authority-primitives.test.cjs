@@ -614,11 +614,11 @@ test('preview rejects authenticated permanent target identity change after selec
   await rejected(f.port.previewInTransaction(f.trx, f.selection()), 'CONFLICT')
 })
 
-async function mutantPrimitives(remove) {
+async function mutantPrimitives(remove, insert = '') {
   const file = path.resolve(__dirname, '../lib/yida-send-authority-primitives.mjs')
   const source = fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n')
   assert(source.includes(remove))
-  const mutated = source.replace(remove, '').replace(/from '(\.\/[^']+)'/g,
+  const mutated = source.replace(remove, () => insert).replace(/from '(\.\/[^']+)'/g,
     (_, relative) => `from '${pathToFileURL(path.resolve(path.dirname(file), relative)).href}'`)
   return (await import('data:text/javascript;base64,' + Buffer.from(mutated).toString('base64'))).createYidaSendAuthorityPrimitives
 }
@@ -1236,4 +1236,421 @@ test('YD × YE: the D2 preset form under the draft-time checks — uuid-32 is a 
     }
     assert.equal(f.state[LAYOUT].length, 1)
   }
+})
+
+// ---- #7366 selections and multi-choice fields: the selected rows come from the persisted source ----
+// One choice field per control and rule, each on a column of its own and none of them a key field, so the
+// slot keeps its locator and key definition. A mapped or fixed option is never the value its column held,
+// and a multi-choice field sends a list: neither can be read back from the payload.
+const CHOICE_OPTIONS = ['甲', '乙', '丙']
+const CHOICE_FIELDS = ['select', 'radio', 'multiSelect', 'checkbox'].flatMap(control => ['direct', 'fixed', 'map'].map(rule => {
+  const multiple = control === 'multiSelect' || control === 'checkbox'
+  // Listed out of option order on purpose: the form receives the configured order.
+  const selection = rule === 'fixed' ? { mode: 'fixed', values: multiple ? ['丙', '甲'] : ['丙'] }
+    : rule === 'map' ? { mode: 'map', entries: [{ from: 'A', values: multiple ? ['丙', '甲'] : ['乙'] }, { from: 'B', values: ['甲'] }] } : undefined
+  return { id: `${control}_${rule}`, column: `col_${control}_${rule}`, control, rule, multiple, selection }
+}))
+const choiceCell = (field, origin) => (field.rule === 'direct' ? ['乙', '丙'][origin] : field.rule === 'map' ? ['A', 'B'][origin] : 'SYN-ANY-' + origin)
+function choiceValue(field, origin) {
+  const values = field.rule === 'direct' ? [choiceCell(field, origin)]
+    : field.rule === 'fixed' ? field.selection.values : field.selection.entries[origin].values
+  return field.multiple ? [...values] : values[0]
+}
+function choiceSource(base, fields = CHOICE_FIELDS, cell = choiceCell) {
+  const source = structuredClone(base)
+  source.config.fieldCatalog.push(...fields.map(field => ({ id: field.id, control: field.control, required: field.required === true,
+    options: field.options ?? CHOICE_OPTIONS, ...(field.selection ? { selection: field.selection } : {}) })))
+  source.config.fieldMap.push(...fields.map(field => ({ source: field.column, target: field.id, type: 'string', required: field.required === true })))
+  source.rowsText = JSON.stringify(JSON.parse(source.rowsText).map((row, origin) => {
+    const cells = fields.map(field => [field.column, cell(field, origin)]).filter(([, value]) => value !== undefined)
+    return { ...row, ...Object.fromEntries(cells), unmapped: 'SYN-UNMAPPED' }
+  }))
+  return source
+}
+// What the runner does with the snapshot row (yida-delivery-runner.mjs compileSnapshot): plan the ONE row
+// again from the snapshot's own config; its data must give the approved execution digest.
+async function runnerPlan(selected) {
+  const [, , { buildYidaStaticPlan }] = await modules
+  const plan = buildYidaStaticPlan({ config: selected.config, rows: [selected.selectedRow] }), planned = plan.rows[0]
+  assert.deepEqual([plan.rows.length, planned.status, planned.issues.length], [1, 'planned_create', 0])
+  return planned
+}
+function oracleExecutionDigest(selected, authorization, payload) {
+  const data = { appType: selected.config.target.appType, formUuid: selected.config.target.formUuid, formDataJson: stableCanonicalStringify(payload) }
+  return createHash('sha256').update(stableCanonicalStringify({
+    version: 2, grantRef: authorization.grantRef, expiresAt: authorization.expiresAt, actorId: authorization.actorId,
+    targetRef: selected.targetRef, targetRevision: selected.targetRevision, planRevision: selected.planRevision,
+    intent: 'create', data, formUuid: selected.config.target.formUuid,
+    sourceRecordDigest: selected.sourceRecordDigest, creationIdentityDigest: selected.creationIdentityDigest })).digest('hex')
+}
+
+for (const mode of ['original', 'equal_integer', 'equal_decimal_exact']) {
+  test(`#7366 product key, ${mode}: every choice control (direct, fixed, mapped) is drafted, previewed, digested and prepared from its persisted row`, async () => {
+    const f = await fixture(mode), source = choiceSource(f.source)
+    const projects = mode === 'original' ? 1 : source.allocation.projects.length
+    assert.deepEqual(f.port.validateDraftSource(source), { valid: true })
+    const made = await f.port.prepareDraftInTransaction(f.trx, source)
+    assert.equal(made.rows.length, 2 * projects)
+    const mapped = source.config.fieldMap.map(field => field.source), authorization = grant()
+    for (const { rowKey, index } of made.rows) {
+      // The ONE shared expansion: for each source row, for each project.
+      const request = { operationId: made.operationId, rowKey }, origin = Math.floor(index / projects)
+      const selected = await f.port.resolveSelectionInTransaction(f.trx, request)
+      // The row is the persisted one: what the column held, never the option it becomes, mapped columns only.
+      for (const field of CHOICE_FIELDS) assert.equal(selected.selectedRow[field.column], choiceCell(field, origin), field.id)
+      assert.equal(Object.keys(selected.selectedRow).every(column => mapped.includes(column)), true)
+      assert.equal(JSON.stringify(selected.selectedRow).includes('SYN-UNMAPPED'), false)
+      if (mode !== 'original') {
+        assert.equal(selected.selectedRow.projectNo, source.allocation.projects[index % projects])
+        assert.equal(selected.selectedRow.quantity, selected.plan.rows[index].payload.qty)
+      }
+      const preview = await f.port.previewInTransaction(f.trx, request)
+      for (const field of CHOICE_FIELDS) assert.deepEqual(preview.payload[field.id], choiceValue(field, origin), field.id)
+      assert.deepEqual(preview.payload, selected.plan.rows[index].payload)
+      const planned = await runnerPlan(selected)
+      assert.deepEqual(planned.payload, preview.payload)
+      assert.equal(createHash('sha256').update(planned.localBusinessKey).digest('hex'), selected.businessKeyDigest)
+      assert.equal(f.port.executionPayloadDigest(selected, authorization), oracleExecutionDigest(selected, authorization, preview.payload))
+      assert.deepEqual(f.port.sendBudget(selected, authorization), { withinBudget: true })
+    }
+    // Admission of one such row: the ledger row carries the digest over the previewed payload.
+    const first = await f.port.resolveSelectionInTransaction(f.trx, { operationId: made.operationId, rowKey: made.rows[0].rowKey })
+    const payloadDigest = f.port.executionPayloadDigest(first, authorization)
+    const admitted = await f.port.prepareInTransaction(f.trx, prepared(first, payloadDigest))
+    assert.deepEqual([admitted.reused, admitted.record.status, f.state[LEDGER].length], [false, 'prepared', 1])
+    assert.deepEqual([f.state[LEDGER][0].payload_digest, f.state[LEDGER][0].business_key_digest], [payloadDigest, first.businessKeyDigest])
+  })
+}
+
+// The managed-target shape (#7251): the key is the server's creation identity, no mapped field is a key
+// field, and decision C1 assesses the draft when it is created.
+function identityChoiceSource(example, fields = CHOICE_FIELDS, cell = choiceCell) {
+  const config = structuredClone(example.config)
+  config.businessKey = ['idempotencyKey']; config.emptyKeyFields = []
+  config.fieldMap = config.fieldMap.slice(0, 5); config.fieldCatalog = config.fieldCatalog.slice(0, 5)
+  const rows = JSON.parse(example.text).map((row, index) => ({ ...row, idempotencyKey: 'KEY-' + index, decoy: 'KEY-' + index }))
+  const registration = choiceSource({ config, allocation: { mode: 'original' }, rowsText: JSON.stringify(rows) }, fields, cell)
+  const sourceBinding = { sheetId: 'sheet_registered', keyFieldId: 'fld_key', profileVersion: 1, profileDigest: 'a'.repeat(64),
+    fieldBindings: { idempotencyKey: 'fld_key', decoy: 'fld_decoy',
+      ...Object.fromEntries(registration.config.fieldMap.map(field => [field.source, 'fld_' + field.source])) },
+    records: rows.map((row, index) => ({ recordId: 'record_' + index, keyValue: row.idempotencyKey, projectNo: 'DEMO-P1' })) }
+  return { registration, source: { ...registration, sourceBinding } }
+}
+
+test('#7366 source identity: every choice control passes the draft budget, preview, digest and admission; the snapshot row holds no unmapped column', async () => {
+  const [, , { createYidaProtocolExample }] = await modules
+  const { registration, source } = identityChoiceSource(createYidaProtocolExample())
+  const f = await fixture('original', undefined, registration)
+  assert.deepEqual(f.port.validateDraftSource(source), { valid: true })
+  // Decision C1: assessed when the draft is created, on the rows and data the approval will see.
+  assert.deepEqual(f.port.draftSendBudget(source), { withinBudget: true })
+  const made = await f.port.prepareDraftInTransaction(f.trx, source)
+  assert.equal(made.rows.length, 2)
+  const columns = [...source.config.fieldMap.map(field => field.source), 'idempotencyKey'].sort(), authorization = grant()
+  f.state[REGISTRY].push(registryRow())
+  for (const { rowKey, index } of made.rows) {
+    const request = { operationId: made.operationId, rowKey }
+    const selected = await f.port.resolveSelectionInTransaction(f.trx, request)
+    // The key column of the sheet and the unmapped decoy never enter the snapshot row; the key is the server's digest.
+    assert.deepEqual(Object.keys(selected.selectedRow).sort(), columns)
+    assert.equal(selected.selectedRow.idempotencyKey, selected.creationIdentityDigest)
+    assert.doesNotMatch(JSON.stringify(selected.selectedRow), /KEY-|SYN-UNMAPPED/)
+    for (const field of CHOICE_FIELDS) assert.equal(selected.selectedRow[field.column], choiceCell(field, index), field.id)
+    const preview = await f.port.previewInTransaction(f.trx, request)
+    for (const field of CHOICE_FIELDS) assert.deepEqual(preview.payload[field.id], choiceValue(field, index), field.id)
+    assert.deepEqual(preview.payload, selected.plan.rows[index].payload)
+    assert.doesNotMatch(JSON.stringify(preview), /idempotencyKey|KEY-|profileDigest|profileVersion/)
+    assert.equal(JSON.stringify(preview).includes(selected.creationIdentityDigest), false)
+    const planned = await runnerPlan(selected)
+    assert.deepEqual(planned.payload, preview.payload)
+    assert.equal(createHash('sha256').update(planned.localBusinessKey).digest('hex'), selected.businessKeyDigest)
+    const payloadDigest = f.port.executionPayloadDigest(selected, authorization)
+    assert.equal(payloadDigest, oracleExecutionDigest(selected, authorization, preview.payload))
+    assert.deepEqual(f.port.sendBudget(selected, authorization), { withinBudget: true })
+    const admitted = await f.port.prepareInTransaction(f.trx, { ...prepared(selected, payloadDigest), sourceRecordDigest: selected.sourceRecordDigest,
+      creationIdentityDigest: selected.creationIdentityDigest, sourceBinding: selected.sourceBinding })
+    assert.deepEqual([admitted.reused, admitted.record.status], [false, 'prepared'])
+  }
+  assert.deepEqual(f.state[LEDGER].map(row => row.creation_identity_digest).sort(),
+    f.state[ROWS].filter(row => row.operation_id === made.operationId).map(row => row.creation_identity_digest).sort())
+})
+
+test('#7366: an empty, blank or absent optional choice cell is left out and stays as it was; a fixed value still needs its column', async () => {
+  const optional = [
+    { id: 'pick', column: 'col_pick', control: 'select', selection: { mode: 'map', entries: [{ from: 'A', values: ['乙'] }] } },
+    { id: 'marks', column: 'col_marks', control: 'multiSelect', selection: { mode: 'fixed', values: ['丙', '甲'] } },
+    { id: 'boxes', column: 'col_boxes', control: 'checkbox' },
+    { id: 'radio', column: 'col_radio', control: 'radio', selection: { mode: 'fixed', values: ['乙'] } }]
+  // Row 0: null, absent, empty, absent. Row 1: blank, any text, an option, any text.
+  const cells = { col_pick: [null, '   '], col_marks: [undefined, 'SYN-ANY'], col_boxes: ['', '乙'], col_radio: [undefined, 'SYN-ANY'] }
+  const f = await fixture(), source = choiceSource(f.source, optional, (field, origin) => cells[field.column][origin])
+  const made = await f.port.prepareDraftInTransaction(f.trx, source)
+  const selections = []
+  for (const { rowKey } of made.rows) selections.push(await f.port.resolveSelectionInTransaction(f.trx, { operationId: made.operationId, rowKey }))
+  // An absent column stays absent, null stays null, text stays text: nothing is invented and nothing is dropped.
+  assert.deepEqual(['col_pick', 'col_marks', 'col_boxes', 'col_radio'].map(column => Object.hasOwn(selections[0].selectedRow, column)), [true, false, true, false])
+  assert.deepEqual([selections[0].selectedRow.col_pick, selections[0].selectedRow.col_boxes], [null, ''])
+  assert.deepEqual(['col_pick', 'col_marks', 'col_boxes', 'col_radio'].map(column => selections[1].selectedRow[column]), ['   ', 'SYN-ANY', '乙', 'SYN-ANY'])
+  const payloads = []
+  for (const [index, selected] of selections.entries()) {
+    const preview = await f.port.previewInTransaction(f.trx, { operationId: made.operationId, rowKey: made.rows[index].rowKey })
+    assert.deepEqual((await runnerPlan(selected)).payload, preview.payload)
+    assert.equal(f.port.executionPayloadDigest(selected, grant()), oracleExecutionDigest(selected, grant(), preview.payload))
+    payloads.push(preview.payload)
+  }
+  assert.deepEqual(optional.map(field => Object.hasOwn(payloads[0], field.id)), [false, false, false, false])
+  assert.deepEqual([Object.hasOwn(payloads[1], 'pick'), payloads[1].marks, payloads[1].boxes, payloads[1].radio], [false, ['丙', '甲'], ['乙'], '乙'])
+  // The same field required: the row without its column cannot be drafted at all, and the verdict says a required value is missing.
+  const drafts = f.state[OP].length
+  const required = choiceSource(f.source, optional.map(field => ({ ...field, required: field.id === 'marks' })), (field, origin) => cells[field.column][origin])
+  await rejected(f.port.prepareDraftInTransaction(f.trx, required))
+  assert.deepEqual(f.port.validateDraftSource(required), { valid: false, code: 'SOURCE_REQUIRED_EMPTY' })
+  assert.equal(f.state[OP].length, drafts)
+})
+
+test('#7366: a value without a matching option and an empty required cell have their own verdicts; mixed with another issue, a repeated option, a repeated column or one column for two fields stays closed; never a draft row', async () => {
+  const [, , { createYidaProtocolExample }] = await modules
+  const f = await fixture(), drafts = f.state[OP].length
+  const single = (rule, cell) => choiceSource(f.source, [CHOICE_FIELDS.find(field => field.id === rule)], () => cell)
+  // Only a cell value without an option: its own closed verdict (SOURCE_OPTION_UNMAPPED), on every row or on one of them.
+  const oneRow = single('select_map', 'C')
+  oneRow.rowsText = oneRow.rowsText.replace('"col_select_map":"C"', '"col_select_map":"A"')
+  const unmapped = [single('select_map', 'C'), single('radio_map', 'a'), single('multiSelect_map', 'A '), single('checkbox_map', '甲'),
+    single('select_direct', '丁'), single('multiSelect_direct', '甲,乙'), oneRow]
+  assert.deepEqual(JSON.parse(oneRow.rowsText).map(row => row.col_select_map), ['A', 'C'])
+  for (const source of unmapped) {
+    const verdict = f.port.validateDraftSource(source)
+    assert.deepEqual(verdict, { valid: false, code: 'SOURCE_OPTION_UNMAPPED' })
+    assert.equal(Object.isFrozen(verdict), true)
+    await rejected(f.port.prepareDraftInTransaction(f.trx, source))
+    assert.throws(() => f.port.draftSendBudget(source), { code: 'YIDA_SEND_AUTHORITY_UNAVAILABLE' })
+  }
+  // The send entry only: initialization and registration (compileYidaDraft) keep the generic PLAN. The error holds no value.
+  const [, { compileYidaDraft, compileYidaSendDraft, yidaDraftPlanErrorKind }] = await modules
+  const kind = compile => { try { compile(oneRow) } catch (error) { assert.deepEqual(Object.keys(error).sort(), ['code', 'name']); return yidaDraftPlanErrorKind(error) } }
+  assert.deepEqual([kind(compileYidaSendDraft), kind(compileYidaDraft)], ['SOURCE_OPTION_UNMAPPED', 'PLAN'])
+  // A required cell that is empty: its own verdict too, on every row, on one row, or next to a value without an option.
+  const needed = (...values) => choiceSource(f.source, [{ ...CHOICE_FIELDS.find(field => field.id === 'select_map'), required: true }], (_, origin) => values[origin])
+  for (const source of [needed('', ''), needed('A', null), needed(undefined, 'A'), needed('  ', 'C')]) {
+    const verdict = f.port.validateDraftSource(source)
+    assert.deepEqual(verdict, { valid: false, code: 'SOURCE_REQUIRED_EMPTY' })
+    assert.equal(Object.isFrozen(verdict), true)
+    await rejected(f.port.prepareDraftInTransaction(f.trx, source))
+    assert.throws(() => compileYidaDraft(source), { code: 'YIDA_DRAFT_PLAN' })
+  }
+  // The same for each required identity column of the product form (the planner names it KEY_MISSING), also next to an
+  // empty 数量 or a value without an option.
+  const first = patch => ({ ...f.source, rowsText: JSON.stringify(JSON.parse(f.source.rowsText).map((row, index) => index ? row : { ...row, ...patch })) })
+  for (const column of ['projectNo', 'componentCode', 'componentName', 'specification', 'material', 'version']) {
+    for (const patch of [{ [column]: '' }, { [column]: '  ' }, { [column]: null }, { [column]: undefined },
+      { [column]: '', quantity: null }, { [column]: '', priority: 'SYN-NONE' }]) {
+      assert.deepEqual(f.port.validateDraftSource(first(patch)), { valid: false, code: 'SOURCE_REQUIRED_EMPTY' }, JSON.stringify(patch))
+    }
+    assert.throws(() => compileYidaDraft(first({ [column]: '' })), { code: 'YIDA_DRAFT_PLAN' })
+  }
+  // Mixed with any other issue (a wrong type, a repeated key) the answer is the closed one it was.
+  const mixed = [single('select_map', 'C'), single('select_map', 'C'), needed('', 7), needed('', 'A')]
+  mixed[0].rowsText = mixed[0].rowsText.replace('"col_select_map":"C"', '"col_select_map":7')
+  mixed[1].rowsText = JSON.stringify(JSON.parse(mixed[1].rowsText).map((row, _, rows) => ({ ...rows[0], col_select_map: row === rows[0] ? 'C' : 'A' })))
+  mixed[3].rowsText = JSON.stringify(JSON.parse(mixed[3].rowsText).map(({ col_select_map }, _, rows) => ({ ...rows[0], col_select_map })))
+  // Only spaces in the optional parent column is not an empty required field.
+  mixed.push(first({ parentCode: ' ' }), first({ parentCode: ' ', specification: '' }), first({ specification: '', quantity: 'x' }))
+  const refused = [...mixed, single('checkbox_direct', 7),
+    choiceSource(f.source, [{ id: 'twice', column: 'col_twice', control: 'checkbox', selection: { mode: 'fixed', values: ['甲', '甲'] } }]),
+    choiceSource(f.source, [{ id: 'none', column: 'col_none', control: 'multiSelect', selection: { mode: 'fixed', values: [] } }]),
+    choiceSource(f.source, [{ id: 'other', column: 'col_other', control: 'select', selection: { mode: 'fixed', values: ['丁'] } }])]
+  // One column feeding two fields, and one column written twice in a row.
+  const shared = single('multiSelect_direct', '甲')
+  shared.config.fieldCatalog.push({ id: 'again', control: 'checkbox', required: false, options: CHOICE_OPTIONS })
+  shared.config.fieldMap.push({ source: 'col_multiSelect_direct', target: 'again', type: 'string', required: false })
+  const repeated = single('multiSelect_direct', '甲')
+  repeated.rowsText = repeated.rowsText.replaceAll('"col_multiSelect_direct":"甲"', '"col_multiSelect_direct":"甲","col_multiSelect_direct":"乙"')
+  assert.equal(repeated.rowsText.includes('"col_multiSelect_direct":"乙"'), true)
+  for (const source of [...refused, shared, repeated]) {
+    await rejected(f.port.prepareDraftInTransaction(f.trx, source))
+    assert.throws(() => f.port.validateDraftSource(source), { code: 'YIDA_SEND_AUTHORITY_UNAVAILABLE' })
+    assert.throws(() => f.port.draftSendBudget(source), { code: 'YIDA_SEND_AUTHORITY_UNAVAILABLE' })
+  }
+  // The same on a managed target: the unmapped value is the compiler's refusal, not a budget verdict.
+  const { registration, source } = identityChoiceSource(createYidaProtocolExample(), [CHOICE_FIELDS.find(field => field.id === 'checkbox_map')], () => 'C')
+  const good = identityChoiceSource(createYidaProtocolExample(), [CHOICE_FIELDS.find(field => field.id === 'checkbox_map')])
+  const b = await fixture('original', undefined, good.registration)
+  assert.equal(registration.rowsText.includes('"col_checkbox_map":"C"'), true)
+  assert.deepEqual(b.port.validateDraftSource(source), { valid: false, code: 'SOURCE_OPTION_UNMAPPED' })
+  assert.throws(() => b.port.draftSendBudget(source), { code: 'YIDA_SEND_AUTHORITY_UNAVAILABLE' })
+  await rejected(b.port.prepareDraftInTransaction(b.trx, source))
+  assert.deepEqual(b.port.draftSendBudget(good.source), { withinBudget: true })
+  assert.deepEqual([f.state[OP].length, f.state[DRAFT_AUDIT].length, b.state[OP].length], [drafts, 0, 1])
+})
+
+test('#7366: the order of a multi-choice value is the configured one and is part of every digest', async () => {
+  const f = await fixture(), seen = []
+  for (const values of [['丙', '甲'], ['甲', '丙']]) {
+    const source = choiceSource(f.source, [{ id: 'marks', column: 'col_marks', control: 'checkbox', selection: { mode: 'fixed', values } }], () => 'SYN-ANY')
+    const made = await f.port.prepareDraftInTransaction(f.trx, source), request = { operationId: made.operationId, rowKey: made.rows[0].rowKey }
+    const selected = await f.port.resolveSelectionInTransaction(f.trx, request)
+    assert.deepEqual((await f.port.previewInTransaction(f.trx, request)).payload.marks, values)
+    assert.deepEqual((await runnerPlan(selected)).payload.marks, values)
+    seen.push([selected.planDigest, selected.rowPayloadDigest, f.port.executionPayloadDigest(selected, grant())])
+  }
+  for (const index of [0, 1, 2]) assert.notEqual(seen[0][index], seen[1][index])
+})
+
+// The create fence records a key computed over the row's columns, and the key of a record that is already
+// in the form is computed over the values in the form. A selection on one of the key fields is therefore
+// accepted only when the field reaches the form unchanged, exactly as the payload reversal accepted it.
+const KEY_FIELD_GUARD = "      if (keyFields.some(field => Object.hasOwn(planned.payload, field.target)\n"
+  + "        && planned.payload[field.target] !== sourceRows[index][field.source])) fail('UNAVAILABLE')"
+// `other` (a non-key column) makes each case its own draft: a draft with the same rows is reused, with its old controls.
+function keyChoiceSource(base, item, target = 'material', other) {
+  const source = structuredClone(base)
+  if (other !== undefined) source.rowsText = JSON.stringify(JSON.parse(source.rowsText).map(row => ({ ...row, quantity: row.quantity + other })))
+  source.config.fieldCatalog = source.config.fieldCatalog.map(entry => (entry.id === target ? { id: target, required: true, ...item } : entry))
+  return source
+}
+
+test('#7366: a selection on a business-key field is accepted only when the key field reaches the form unchanged', async () => {
+  const f = await fixture()
+  const draft = async (port, source) => {
+    const made = await port.prepareDraftInTransaction(f.trx, source)
+    assert.equal(made.reused, false, 'every case is a draft of its own')
+    return { operationId: made.operationId, rowKey: made.rows[0].rowKey }
+  }
+  const storedControl = async (request, target) => {
+    const envelope = await f.unseal(f.state[OP].find(row => row.operation_id === request.operationId).snapshot_encrypted)
+    return envelope.source.config.fieldCatalog.find(entry => entry.id === target).control
+  }
+  let other = 0
+  const unchanged = [
+    { control: 'select', options: ['MAT-1', 'MAT-2'], selection: { mode: 'map', entries: [{ from: 'MAT-1', values: ['MAT-1'] }] } },
+    { control: 'radio', options: ['MAT-1', 'MAT-2'], selection: { mode: 'fixed', values: ['MAT-1'] } }]
+  for (const item of unchanged) {
+    const request = await draft(f.port, keyChoiceSource(f.source, item, 'material', other += 1))
+    assert.equal(await storedControl(request, 'material'), item.control)
+    const selected = await f.port.resolveSelectionInTransaction(f.trx, request)
+    assert.equal((await f.port.previewInTransaction(f.trx, request)).payload.material, 'MAT-1')
+    assert.equal(selected.selectedRow.material, 'MAT-1')
+  }
+  const changed = [
+    { control: 'select', options: ['钢', '铝'], selection: { mode: 'map', entries: [{ from: 'MAT-1', values: ['钢'] }] } },
+    { control: 'radio', options: ['钢', '铝'], selection: { mode: 'fixed', values: ['钢'] } },
+    { control: 'multiSelect', options: ['MAT-1', 'MAT-2'] },
+    { control: 'checkbox', options: ['MAT-1', 'MAT-2'], selection: { mode: 'fixed', values: ['MAT-1'] } }]
+  const mutant = (await mutantPrimitives(KEY_FIELD_GUARD))({ security: f.security, context })
+  for (const item of changed) {
+    const request = await draft(f.port, keyChoiceSource(f.source, item, 'material', other += 1))
+    assert.equal(await storedControl(request, 'material'), item.control)
+    await rejected(f.port.resolveSelectionInTransaction(f.trx, request))
+    await rejected(f.port.previewInTransaction(f.trx, request))
+    // Without the rule the row would be selected with a key that is not what the form receives.
+    const selected = await mutant.resolveSelectionInTransaction(f.trx, request)
+    assert.notDeepEqual(selected.plan.rows[0].payload.material, selected.selectedRow.material)
+    console.log(`MUTATION key-field-unchanged ${item.control}: RED (selected without the rule)`)
+  }
+  // A split by project: the project is a key field. Mapped to other names it is refused, named as it is it is sent.
+  const projects = ['SYN-A', 'SYN-B', 'SYN-C']
+  const split = item => {
+    const source = keyChoiceSource(f.source, item, 'project'), parsed = JSON.parse(source.rowsText)
+    parsed[0].quantity = 6; parsed[1].quantity = 3
+    return { ...source, rowsText: JSON.stringify(parsed), allocation: { mode: 'equal_integer', projects, projectField: 'projectNo', quantityField: 'quantity' } }
+  }
+  const renamed = await draft(f.port, split({ control: 'select', options: ['甲', '乙', '丙'],
+    selection: { mode: 'map', entries: projects.map((from, index) => ({ from, values: [['甲', '乙', '丙'][index]] })) } }))
+  await rejected(f.port.previewInTransaction(f.trx, renamed))
+  const kept = await draft(f.port, split({ control: 'select', options: projects, selection: { mode: 'map', entries: projects.map(from => ({ from, values: [from] })) } }))
+  assert.equal((await f.port.previewInTransaction(f.trx, kept)).payload.project, 'SYN-A')
+  assert.equal(f.state[LEDGER].length, 0)
+})
+
+test('#7366: an option the form transport refuses in a list is refused before approval, and nothing is claimed', async () => {
+  for (const option of ['A\u200bB', 'A\ud800B']) {
+    const f = await fixture(), marks = { id: 'marks', column: 'col_marks', control: 'checkbox', options: [option, '甲'] }
+    const made = await f.port.prepareDraftInTransaction(f.trx, choiceSource(f.source, [marks], () => option))
+    const request = { operationId: made.operationId, rowKey: made.rows[0].rowKey }
+    await rejected(f.port.previewInTransaction(f.trx, request))
+    await rejected(f.port.resolveSelectionInTransaction(f.trx, request))
+    assert.equal(f.state[LEDGER].length, 0)
+  }
+})
+
+test('#7366: a changed sealed payload, source cell or member digest of a selection draft is refused, and so is a projection that plans another payload', async () => {
+  const fields = CHOICE_FIELDS.filter(field => ['select_map', 'checkbox_map'].includes(field.id))
+  for (const variant of ['plan-payload', 'plan-list', 'source-cell', 'member-digest']) {
+    const f = await fixture(), made = await f.port.prepareDraftInTransaction(f.trx, choiceSource(f.source, fields))
+    const request = { operationId: made.operationId, rowKey: made.rows[0].rowKey }
+    await f.port.previewInTransaction(f.trx, request)
+    if (variant === 'member-digest') f.state[ROWS].find(row => row.row_key === request.rowKey).payload_digest = 'e'.repeat(64)
+    else {
+      const operation = f.state[OP].find(row => row.operation_id === made.operationId), envelope = await f.unseal(operation.snapshot_encrypted)
+      // Each replacement is a value the config allows; only the row it belongs to says otherwise.
+      if (variant === 'plan-payload') envelope.plan.rows[0].payload.select_map = '甲'
+      else if (variant === 'plan-list') envelope.plan.rows[0].payload.checkbox_map = ['甲', '丙']
+      else envelope.source.rowsText = envelope.source.rowsText.replace('"col_select_map":"A"', '"col_select_map":"B"')
+      assert.notEqual(JSON.stringify(envelope), JSON.stringify(await f.unseal(operation.snapshot_encrypted)))
+      operation.snapshot_encrypted = await f.seal(envelope)
+    }
+    await rejected(f.port.resolveSelectionInTransaction(f.trx, request))
+    await rejected(f.port.previewInTransaction(f.trx, request))
+  }
+  // Defence in depth behind the draft reader: rows that do not plan the compiled payload are never selected.
+  const projection = "  return expanded.map(row => Object.fromEntries(columns\n"
+    + "    .filter(column => Object.hasOwn(row, column)).map(column => [column, row[column]])))"
+  const mutants = [
+    ['another-row', projection.replace('expanded.map', '[...expanded].reverse().map')],
+    ['column-dropped', projection.replace('Object.hasOwn(row, column))', "Object.hasOwn(row, column) && column !== 'col_checkbox_map')")],
+    ['cell-changed', projection.replace('[column, row[column]]', "[column, row[column] === 'A' ? 'B' : row[column]]")]]
+  for (const [name, replacement] of mutants) {
+    assert.notEqual(replacement, projection)
+    const f = await fixture('original', await mutantPrimitives(projection, replacement))
+    const made = await f.port.prepareDraftInTransaction(f.trx, choiceSource(f.source, fields))
+    for (const row of made.rows) {
+      await rejected(f.port.resolveSelectionInTransaction(f.trx, { operationId: made.operationId, rowKey: row.rowKey }), 'UNAVAILABLE')
+      await rejected(f.port.previewInTransaction(f.trx, { operationId: made.operationId, rowKey: row.rowKey }), 'UNAVAILABLE')
+    }
+    console.log(`MUTATION projection ${name}: refused`)
+  }
+})
+
+// A fixed or mapped list is config-borne: 64 options of 128 characters reach the form from a one-character
+// cell. The config carries them twice (options and rule), so the snapshot bound is the one they reach first.
+function wideChoices(count) {
+  return Array.from({ length: count }, (_, index) => {
+    const options = Array.from({ length: 64 }, (_, option) => `${index}-${option}-`.padEnd(128, '项'))
+    return { id: 'wide' + index, column: 'col_wide' + index, control: 'checkbox', options, selection: { mode: 'fixed', values: options } }
+  })
+}
+
+test('#7366 budget: a list is assessed as it is sent — refused when a managed draft is created, and at approval on slot 1; within at draft time implies within at approval', async () => {
+  const [, , { createYidaProtocolExample }] = await modules
+  const verdicts = []
+  for (let count = 0; count <= 6; count++) {
+    const { registration, source } = identityChoiceSource(createYidaProtocolExample(), wideChoices(count), () => 'x')
+    const f = await fixture('original', undefined, registration)
+    const verdict = f.port.draftSendBudget(source)
+    assert.deepEqual([Object.isFrozen(verdict), Object.keys(verdict)], [true, ['withinBudget']])
+    verdicts.push(verdict.withinBudget)
+    if (!verdict.withinBudget) continue
+    const made = await f.port.prepareDraftInTransaction(f.trx, source)
+    for (const row of made.rows) {
+      const selected = await f.port.resolveSelectionInTransaction(f.trx, { operationId: made.operationId, rowKey: row.rowKey })
+      assert.equal(selected.plan.rows[row.index].payload['wide' + (count - 1)]?.length, count ? 64 : undefined)
+      assert.deepEqual(f.port.sendBudget(selected, { ...grant(), expiresAt: Number.MAX_SAFE_INTEGER }), { withinBudget: true }, `x ${count}`)
+    }
+  }
+  // More lists, never back within: the first refusal is where the lists no longer fit.
+  assert.deepEqual([verdicts[0], verdicts[1], verdicts[6]], [true, true, false])
+  assert.deepEqual(verdicts, [...verdicts].sort((left, right) => Number(right) - Number(left)))
+  // Slot 1 keeps the legacy v2 rule: no assessment when the draft is created. The gate at approval and
+  // admission still sees the lists, so nothing over budget is granted.
+  const f = await fixture(), over = verdicts.indexOf(false)
+  for (const [count, within] of [[1, true], [over, false], [6, false]]) {
+    const source = choiceSource(f.source, wideChoices(count), () => 'x')
+    assert.ok(Buffer.byteLength(source.rowsText, 'utf8') < 2048)
+    assert.deepEqual(f.port.draftSendBudget(source), { withinBudget: true })
+    const made = await f.port.prepareDraftInTransaction(f.trx, source), request = { operationId: made.operationId, rowKey: made.rows[0].rowKey }
+    const selected = await f.port.resolveSelectionInTransaction(f.trx, request)
+    assert.equal((await f.port.previewInTransaction(f.trx, request)).payload['wide' + (count - 1)].length, 64)
+    assert.deepEqual(f.port.sendBudget(selected, grant()), { withinBudget: within }, `slot 1 x ${count}`)
+  }
+  assert.equal(f.state[LEDGER].length, 0)
 })

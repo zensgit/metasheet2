@@ -20,12 +20,14 @@ const { createCredentialStore } = require('./lib/credential-store.cjs')
 const { createDb } = require('./lib/db.cjs')
 const { createExternalSystemRegistry } = require('./lib/external-systems.cjs')
 const { createConnectionResolver } = require('./lib/connection-resolver.cjs')
+const { createConnectionShareStore } = require('./lib/connection-share-store.cjs')
 const { createReadSourceConfigStore } = require('./lib/read-source-config-store.cjs')
-const { createStockPreparationProjectDelete, isProjectDeleted } = require('./lib/stock-preparation-project-delete.cjs')
+const { createStockPreparationProjectDelete, isProjectDeleted, wasProjectDeletedSince } = require('./lib/stock-preparation-project-delete.cjs')
 const { createStockPreparationAuditStore } = require('./lib/stock-preparation-audit-store.cjs')
 const { createStockPreparationSourceBindingStore } = require('./lib/stock-preparation-source-binding-store.cjs')
 const { createStockPreparationHandoffStore } = require('./lib/stock-preparation-handoff-store.cjs')
 const { createStockPreparationProjectTargetStore } = require('./lib/stock-preparation-project-target-store.cjs')
+const { createStockPreparationMaterialRulePlanStore } = require('./lib/stock-preparation-material-rule-plan-store.cjs')
 const { createConfirmationDecisionReconcileLease } = require('./lib/stock-preparation-confirmation-decisions.cjs')
 const { createStockPreparationProjectWriteLock } = require('./lib/stock-preparation-project-write-lock.cjs')
 const { createStockPreparationContinuationStore } = require('./lib/stock-preparation-continuation-store.cjs')
@@ -96,6 +98,7 @@ let stockPreparationAuditStore = null
 let stockPreparationSourceBindingStore = null
 let stockPreparationHandoffStore = null
 let stockPreparationProjectTargetStore = null
+let stockPreparationMaterialRulePlanStore = null
 let stockPreparationPackInstallStore = null
 let stockPreparationConfirmationDecisionLease = null
 let stockPreparationProjectWriteLock = null
@@ -396,6 +399,8 @@ module.exports = {
     // so the three S1 routes can read / register rows. Absent (no SQL db) → no overlay is wired → the
     // action resolves the env target exactly as before S1, and the S1 routes fail closed (501).
     stockPreparationProjectTargetStore = createStockPreparationProjectTargetStore({ db })
+    // The tenant's library of shared material rule plans. Copying one into a sheet stays with the registry store above.
+    stockPreparationMaterialRulePlanStore = createStockPreparationMaterialRulePlanStore({ db })
     // Customer-pack install LEDGER (migration 076). Terminal-state rows only; it is what makes a
     // pack's `ext_` columns enumerable, which is what lets a PLM refresh honour their ownership
     // bands instead of falling back to the frozen-template ones.
@@ -539,7 +544,11 @@ module.exports = {
             externalSystemRegistry,
             identityKey: stockPreparationRuntimeConfig.identityKey,
             persistStockPreparation:
-              createStockPreparationRuntimePersist({ context }),
+              createStockPreparationRuntimePersist({
+                context,
+                projectDeletedSince: context.api.database?.transaction
+                  ? scope => wasProjectDeletedSince(context.api.database, scope) : null,
+              }),
             privateSignerMaterials:
               stockPreparationRuntimeConfig.privateSignerMaterials,
             qualificationKeyring:
@@ -629,6 +638,7 @@ module.exports = {
         //   { sendToDestinations({ destinationIds, title, body }) => Promise<{ delivered, failed }> }.
         stockPreparationHandoffNotifier: (context.services && context.services.stockPreparationHandoffNotifier) || null,
         externalSystemRegistry,
+        connectionShareStore: createConnectionShareStore({ db }),
         readSourceConfigStore,
         stockPreparationAuditStore,
         stockPreparationProjectDeletionStatus: context.api.database?.transaction
@@ -645,6 +655,7 @@ module.exports = {
         stockPreparationSourceBindingStore,
         stockPreparationHandoffStore,
         stockPreparationProjectTargetStore,
+        stockPreparationMaterialRulePlanStore,
         stockPreparationPackInstallStore,
         stockPreparationConfirmationDecisionLease,
         stockPreparationProjectWriteLock,
@@ -907,6 +918,7 @@ module.exports = {
     pipelineRunner = null
     stagingInstaller = null
     stockPreparationGovernedSheetProbe = null
+    stockPreparationMaterialRulePlanStore = null
     stockPreparationPullBatchStore = null
     stockPreparationComponentRulingStore = null
     stockPreparationSheetRepairStore = null

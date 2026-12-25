@@ -5,6 +5,7 @@ import { expect, test } from '@playwright/test'
 import {
   SYN_PROJECT_A,
   SYN_PROJECT_B,
+  clickStockPrepTab,
   openStockPrepHarness,
   primaryFilledButtonCount,
   type StockPrepRouteLog,
@@ -62,14 +63,24 @@ test.describe('设计稿 §6.1 —— P0 验收', () => {
     await expect(empty).toContainText('这里还没有您的项目')
     // 反向断言:通用兜底文案一个字都不许出现在这一屏上。
     await expect(page.locator('[data-testid="stock-prep-panel"]')).not.toContainText('暂无数据')
-    // 验收条的后半句:「+ 兜底输入框」。空态不是死路 —— 目录读不到项目的人仍然可以直接敲号码进去,
-    // 而且那颗按钮此刻是禁用的(输入框空),这就是 P0-07 缺的那个 disabled 正向对照。
-    const fallbackInput = page.locator('[data-testid="stock-prep-project-board-input"]')
-    await expect(fallbackInput).toBeVisible()
-    await expect(fallbackInput).toHaveValue('')
-    await expect(page.locator('[data-testid="stock-prep-project-board-open"]')).toBeDisabled()
-    await fallbackInput.fill(SYN_PROJECT_A)
-    await expect(page.locator('[data-testid="stock-prep-project-board-open"]')).toBeEnabled()
+    // Empty directory: an exact number is looked up. This deployment uses no project sheets, so it opens the
+    // project's page, without pulling anything.
+    const search = page.getByTestId('stock-prep-operator-home-search')
+    const open = page.getByTestId('stock-prep-home-quick-open')
+    await expect(open).toHaveText('按项目号打开')
+    await open.click()
+    await expect(search).toBeFocused()
+    await expect(search).toHaveValue('')
+    await expect(page.getByTestId('stock-prep-home-pull-error')).toContainText('完整项目号')
+    await expect(page.getByTestId('stock-prep-project-board-input')).toHaveCount(0)
+    await search.fill(SYN_PROJECT_A)
+    await open.click()
+    await expect(page.getByTestId('stock-prep-panel')).toHaveAttribute('data-active', 'project-board')
+    await expect(page.getByTestId('stock-prep-panel')).toContainText('这个项目号在您这里还没有数据')
+    await expect(page.getByTestId('stock-prep-panel')).toContainText('请联系拉取人员')
+    await expect(page.getByTestId('stock-prep-harness-multitable-destination')).toHaveCount(0)
+    expect(emptyLog.count('GET', '/context')).toBe(0)
+    expect(emptyLog.count('POST', '/dry-run-jobs')).toBe(0)
     expectNoUnmockedRoutes(emptyLog)
   })
 
@@ -95,14 +106,17 @@ test.describe('设计稿 §6.1 —— P0 验收', () => {
     const firstRead = log.urls('/confirmation-decisions').at(-1) ?? ''
     expect(firstRead, '第一次队列读带的是 A 的项目号').toContain(`projectNo=${SYN_PROJECT_A}`)
 
-    // 换一个号:回首页(清掉状态位)→ 用兜底输入框打开另一个项目 → 再进队列。
-    await page.locator('[data-testid="stock-prep-tab-home"]').click()
+    // 换一个号，回首页搜索另一项目，打开「表设置」后再进队列。
+    await clickStockPrepTab(page, 'home')
     await expect(page.locator('[data-testid="stock-prep-operator-home"]')).toBeVisible()
-    await page.locator('[data-testid="stock-prep-project-board-input"]').fill(SYN_PROJECT_B)
-    await page.locator('[data-testid="stock-prep-project-board-open"]').click()
+    await page.getByTestId('stock-prep-operator-home-search').fill(SYN_PROJECT_B)
+    const settings = page.getByTestId('stock-prep-operator-home-card-open')
+    await expect(settings).toHaveText('表设置')
+    await settings.click()
+    expect(log.count('POST', '/dry-run-jobs')).toBe(0)
     await expect(page.locator('[data-testid="stock-prep-project-board-title"]')).toContainText(SYN_PROJECT_B)
 
-    await page.locator('[data-testid="stock-prep-tab-confirmation-queue"]').click()
+    await clickStockPrepTab(page, 'confirmation-queue')
     await expect(page.locator('[data-testid="stock-prep-confirmation-project-input"]')).toHaveValue(SYN_PROJECT_B)
 
     // ...「队列跟着变」的后半:再读一次,读的必须是 B。断言的是发出去的查询串,不是输入框的值 ——
@@ -318,6 +332,7 @@ test.describe('设计稿 §6.1 —— P0 验收', () => {
     const before = log.count('GET', '/confirmation-decisions')
     expect(before, '第一次队列读').toBeGreaterThan(0)
 
+    await page.locator('[data-testid="stock-prep-confirmation-admin"] > summary').click()
     await page.locator('[data-testid="stock-prep-confirmation-reconcile"]').click()
     await expect(page.locator('[data-testid="stock-prep-admin-action-notice"]')).toBeVisible()
 

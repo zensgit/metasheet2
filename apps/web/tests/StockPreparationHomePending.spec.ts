@@ -88,16 +88,17 @@ async function render(projects: Row[], canOpenRefreshQueue = true) {
   const pull = vi.fn()
   const ledger = vi.fn()
   const open = vi.fn()
+  const settings = vi.fn()
   const options = shallowReactive({
     scope: { tenantId, workspaceId: 'synthetic-workspace' },
     directory: directory(projects), directoryLoaded: true, canOpenRefreshQueue,
   })
   app = createApp(() => h(StockPreparationOperatorHome, {
-    ...options, onOpenProjectInRefresh: pull, onOpenProjectInQueue: ledger, onOpenProject: open,
+    ...options, onOpenProjectInRefresh: pull, onOpenProjectInQueue: ledger, onOpenProject: open, onOpenProjectSettings: settings,
   }))
   app.mount(root)
   await nextTick()
-  return { pull, ledger, open, options }
+  return { pull, ledger, open, settings, options }
 }
 afterEach(() => { app?.unmount(); app = undefined })
 
@@ -254,8 +255,25 @@ describe('home project list', () => {
     expect(find('card-action')).toBeNull()
     expect(find('empty')).toBeNull()
     expect(find('pull-action')?.textContent).toBe('查看变更待复核')
+    expect((find('card-remove') as HTMLButtonElement).disabled).toBe(true)
     await click('pull-action')
     expect(pull).toHaveBeenCalledWith('S-1')
+  })
+
+  it('reveals a hidden shortcut again when a change starts waiting for review', async () => {
+    const { options } = await render([project('S-HIDE', {
+      pendingDecisionCount: 0, refreshBlocked: null, openRefreshHoldCount: 0,
+    })])
+    await click('card-remove')
+    expect(find('card')).toBeNull()
+    expect(find('hidden-banner')).not.toBeNull()
+    options.directory = directory([project('S-HIDE', {
+      pendingDecisionCount: 0, refreshBlocked: 'change_pending_review', openRefreshHoldCount: 0, pendingReviewCount: 1,
+    })])
+    await nextTick()
+    expect(find('hidden-banner')).toBeNull()
+    expect(find('pull-action')?.textContent).toBe('查看变更待复核')
+    expect((find('card-remove') as HTMLButtonElement).disabled).toBe(true)
   })
 
   it('retains the ordinary action without a pull grant and offers no action on the operator’s behalf', async () => {
@@ -283,11 +301,13 @@ describe('home project list', () => {
   })
 
   it('offers only a project check when the reported count exceeds the total', async () => {
-    const { open, ledger, pull } = await render([project('S-1', { openRefreshHoldCount: 7 })])
+    const { settings, ledger, pull } = await render([project('S-1', { openRefreshHoldCount: 7 })])
     expect(find('pull-action')).toBeNull()
     expect(find('card-badge')?.textContent).toBe('需核对项目')
-    await click('card-action')
-    expect(open).toHaveBeenCalledWith('S-1')
+    expect(find('card-action')).toBeNull()
+    expect(find('card-open')?.textContent?.trim()).toBe('表设置')
+    await click('card-open')
+    expect(settings).toHaveBeenCalledWith('S-1')
     expect(ledger).not.toHaveBeenCalled()
     expect(pull).not.toHaveBeenCalled()
   })
@@ -296,11 +316,12 @@ describe('home project list', () => {
     const row = project('S-1')
     delete row.refreshBlocked
     delete row.openRefreshHoldCount
-    const { open, ledger, pull } = await render([row])
+    const { settings, ledger, pull } = await render([row])
     expect(find('work-note')?.textContent).toContain('核对')
-    expect(find('card-open')).toBeNull()
-    await click('card-action')
-    expect(open).toHaveBeenCalledWith('S-1')
+    expect(find('card-action')).toBeNull()
+    expect(find('card-open')?.textContent?.trim()).toBe('表设置')
+    await click('card-open')
+    expect(settings).toHaveBeenCalledWith('S-1')
     expect(ledger).not.toHaveBeenCalled()
     expect(pull).not.toHaveBeenCalled()
   })
@@ -313,7 +334,8 @@ describe('home project list', () => {
     expect(ledger).toHaveBeenCalledWith('S-1')
     options.directory = directory([row], false)
     await nextTick()
-    expect(find('card-action')?.textContent).toContain('打开这个项目')
+    expect(find('card-action')).toBeNull()
+    expect(find('card-open')?.textContent?.trim()).toBe('表设置')
     expect(find('pull-action')).toBeNull()
   })
 })

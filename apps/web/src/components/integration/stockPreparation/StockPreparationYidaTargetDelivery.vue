@@ -1,6 +1,6 @@
 <template>
   <section class="yida-delivery" data-testid="sp-target-delivery" aria-label="推送核对">
-    <YidaDeliveryManifest v-if="review" :items="review" confirming data-testid="sp-batch-final">
+    <YidaDeliveryManifest v-if="review" :items="review" :column-label="columnLabel" confirming data-testid="sp-batch-final">
       <div class="yida-delivery__actions">
         <button type="button" data-testid="sp-batch-back" @click="review = null">返回调整</button>
         <button type="button" class="primary" data-testid="sp-batch-confirm" @click="confirmReview">
@@ -18,7 +18,7 @@
       <p>按每个目标的来源范围分别筛选。预览与授权均不会向宜搭写入业务记录。</p>
       <p v-if="rows.length < selectedIds.length">已合并 {{ selectedIds.length - rows.length }} 次重复选行。</p>
       <p v-if="progress" role="status" data-testid="sp-batch-progress">{{ progress }}</p>
-      <YidaDeliveryManifest v-if="approved.length" :items="approved" data-testid="sp-batch-send-list" />
+      <YidaDeliveryManifest v-if="approved.length" :items="approved" :column-label="columnLabel" data-testid="sp-batch-send-list" />
       <button
         type="button" class="primary yida-delivery__send" data-testid="sp-target-send-approved"
         :disabled="busy || !approved.length" @click="sendApproved()"
@@ -72,7 +72,7 @@
               <summary>实际发送字段和值</summary>
               <dl>
                 <template v-for="(value, key) in item.preview.payload" :key="key">
-                  <dt>{{ columnLabel(item, String(key)) }}</dt><dd>{{ value === '' ? '（空文本）' : value }}</dd>
+                  <dt>{{ columnLabel(item, String(key)) }}</dt><dd><YidaFieldValue :value="value" /></dd>
                 </template>
               </dl>
             </details>
@@ -112,6 +112,7 @@ import type { YidaOwnerClient } from '../../../services/integration/yidaOwner'
 import type { YidaTargetSetting } from '../../../services/integration/yidaTargetSettings'
 import type { MetaField } from '../../../multitable/types'
 import YidaDeliveryManifest from './StockPreparationYidaDeliveryManifest.vue'
+import YidaFieldValue from './StockPreparationYidaFieldValue.vue'
 
 const props = defineProps<{
   client: YidaOwnerClient

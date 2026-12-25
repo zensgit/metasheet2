@@ -27,6 +27,7 @@ import { resolveAdminRouteRedirect } from './router/adminAccess'
 import { appRoutes } from './router/appRoutes'
 import { buildRouteGuardContext, buildRouteGuardInput, resolveRouteGuardDecision } from './router/guardPolicy'
 import { ROUTE_PATHS } from './router/types'
+import { resolveLegacyWorkbenchBookmarkRedirect } from './views/integrationWorkbenchLanding'
 import { resolveRouteDocumentTitle } from './router/routeTitles'
 import { useFeatureFlags } from './stores/featureFlags'
 import { resolvePreferredLocale } from './utils/localePreference'
@@ -80,6 +81,11 @@ function isFailClosedManagementRoute(to: {
 }
 
 router.beforeEach(async (to, _from, next) => {
+  const legacyWorkbench = resolveLegacyWorkbenchBookmarkRedirect(to)
+  if (legacyWorkbench) {
+    return next(legacyWorkbench)
+  }
+
   const auth = useAuth()
   const token = auth.getToken()
   const isLoginRoute = to.path === ROUTE_PATHS.LOGIN

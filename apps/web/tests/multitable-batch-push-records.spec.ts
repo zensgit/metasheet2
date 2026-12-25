@@ -11,7 +11,7 @@ import {
   type BatchPushReviewRecord,
 } from '../src/multitable/utils/batch-push-review'
 
-interface Row { id: string; label: string; data: Record<string, unknown>; changed: boolean }
+interface Row { id: string; label: string; data: Record<string, unknown>; changed: boolean; missing?: boolean }
 interface Field { id: string; name: string; type: string }
 
 const names: Record<string, string> = { 'user-wang': '王芳', 'user-li': '李娜' }
@@ -92,6 +92,29 @@ describe('batch push review helpers', () => {
     expect(visibleReviewFields(reviewFields, records, 'different', 'who', sameName).map(field => field.id)).toEqual(['flag'])
     expect(visibleReviewFields(reviewFields, [records[0]!], 'filled', '', sameName).map(field => field.id)).toEqual(['flag', 'count', 'who'])
   })
+
+  it('treats date-times as different when only the seconds differ and the displayed minute matches', () => {
+    const cols: BatchPushReviewField[] = [
+      { id: 'city', name: 'City', type: 'string' },
+      { id: 'when', name: 'When', type: 'dateTime' },
+    ]
+    const minute: BatchPushFormatValue = (value, type) => {
+      if (type === 'dateTime' && typeof value === 'string') return value.slice(0, 16)
+      return String(value ?? '')
+    }
+    const rows: BatchPushReviewRecord[] = [
+      { id: 'a', data: { city: 'North', when: '2026-12-24T00:00:30.000Z' } },
+      { id: 'b', data: { city: 'North', when: '2026-12-24T00:00:45.000Z' } },
+    ]
+    expect(visibleReviewFields(cols, rows, 'different', '', minute).map(field => field.id)).toEqual(['city', 'when'])
+    const sameInstant: BatchPushReviewRecord[] = [
+      { id: 'a', data: { city: 'North', when: '2026-12-24T00:00:30.000Z' } },
+      { id: 'b', data: { city: 'North', when: '2026-12-24T00:00:30.000Z' } },
+    ]
+    expect(visibleReviewFields(cols, sameInstant, 'different', '', minute).map(field => field.id)).toEqual(['city'])
+    const bothEmpty: BatchPushReviewRecord[] = [{ id: 'a', data: { city: 'North' } }, { id: 'b', data: { city: 'North', when: null } }]
+    expect(visibleReviewFields(cols, bothEmpty, 'different', '', minute).map(field => field.id)).toEqual(['city'])
+  })
 })
 
 describe('batch push record details', () => {
@@ -132,6 +155,15 @@ describe('batch push record details', () => {
     expect(input.value).toBe('')
     expect(document.querySelector('[data-testid="batch-push-match-count"]')?.textContent).toContain('Matched 2 / 2')
     expect(document.querySelector('[data-testid="batch-push-no-match"]')).toBeNull()
+  })
+
+  it('marks a deleted record as deleted, not as changed', async () => {
+    mount([{ ...row('r1', {}, true), missing: true }, row('r2', { city: 'South' }, true)])
+    await open()
+    const marks = () => ['r1', 'r2'].map(id => document.querySelector(`[data-record-id="${id}"] .batch-push-changed-mark`)?.textContent)
+    expect(marks()).toEqual(['Deleted', 'Changed'])
+    ;[...document.querySelectorAll('button')].find(button => button.textContent === 'Vertical')!.click(); await nextTick()
+    expect(marks()).toEqual(['Deleted', 'Changed'])
   })
 
   it('filters columns from the whole group and says which columns are hidden', async () => {
@@ -256,6 +288,86 @@ describe('batch push record details', () => {
     await chooseColumns('different')
     expect(document.querySelectorAll('tbody tr')).toHaveLength(2)
     expect(hint()).not.toBeNull()
+  })
+
+  it('omits fields the batch window cannot fill and names them beside the column count', async () => {
+    const nextFields: Field[] = [
+      { id: 'city', name: 'City', type: 'string' },
+      { id: 'look', name: 'Lookup A', type: 'lookup' },
+      { id: 'roll', name: 'Rollup B', type: 'rollup' },
+      { id: 'created', name: 'Created', type: 'createdTime' },
+      { id: 'modified', name: 'Modified', type: 'modifiedTime' },
+      { id: 'creator', name: 'Creator', type: 'createdBy' },
+      { id: 'editor', name: 'Editor', type: 'modifiedBy' },
+      { id: 'note', name: 'Note', type: 'string' },
+    ]
+    mount([
+      row('r1', { city: 'North', look: 'secret-lookup', roll: 3, created: '2026-01-01T00:00:00.000Z', modified: '2026-01-02T00:00:00.000Z', creator: 'user-wang', editor: 'user-li', note: '' }),
+      row('r2', { city: 'North', look: 'other-lookup', roll: 9, created: '2026-06-01T00:00:00.000Z', modified: '2026-06-02T00:00:00.000Z', creator: 'user-li', editor: 'user-wang', note: '' }),
+    ], nextFields)
+    await open()
+    expect(headers()).toEqual(['#', 'City', 'Note'])
+    expect(document.querySelector('[data-testid="batch-push-column-count"]')?.textContent).toContain('Showing 2 / 2 columns')
+    expect(document.querySelector('[data-testid="batch-push-unavailable-fields"]')?.textContent).toBe('See these fields in the table: Lookup A, Rollup B, Created, Modified, Creator, Editor')
+    const search = document.querySelector<HTMLInputElement>('[data-testid="batch-push-record-search"]')!
+    setValue(search, 'secret-lookup')
+    await nextTick()
+    expect(document.querySelector('[data-testid="batch-push-no-match"]')).not.toBeNull()
+    setValue(search, '')
+    await nextTick()
+    await chooseColumns('filled')
+    expect(headers()).toEqual(['#', 'City'])
+    expect(document.querySelector('[data-testid="batch-push-column-count"]')?.getAttribute('title')).toBe('Note')
+    expect(document.querySelector('[data-testid="batch-push-column-count"]')?.getAttribute('title')).not.toContain('Lookup A')
+    await chooseColumns('different')
+    expect(headers()).toEqual(['#', 'City'])
+    expect(document.querySelector('[data-testid="batch-push-column-count"]')?.getAttribute('title')).toBe('Note')
+    await chooseColumns('all')
+    const finder = document.querySelector<HTMLInputElement>('[data-testid="batch-push-field-find"]')!
+    setValue(finder, 'Lookup')
+    await nextTick()
+    expect(headers()).toEqual(['#', 'City'])
+    expect(document.body.textContent).not.toContain('secret-lookup')
+    useLocale().setLocale('zh')
+    await nextTick()
+    expect(document.querySelector('[data-testid="batch-push-unavailable-fields"]')?.textContent).toBe('以下字段请在表格中查看：Lookup A、Rollup B、Created、Modified、Creator、Editor')
+  })
+
+  it('names whether the field finder, the column mode, or both hid the match', async () => {
+    mount([
+      row('r1', { owner: 'user-wang', city: 'North', note: 'needle', qty: 1 }),
+      row('r2', { owner: 'user-li', city: 'South', note: 'needle', qty: 2 }),
+    ])
+    await open()
+    const hint = () => document.querySelector('[data-testid="batch-push-hidden-hit"]')
+    const search = document.querySelector<HTMLInputElement>('[data-testid="batch-push-record-search"]')!
+    const finder = document.querySelector<HTMLInputElement>('[data-testid="batch-push-field-find"]')!
+    setValue(search, 'needle')
+    await nextTick()
+    expect(hint()).toBeNull()
+    setValue(finder, 'qty')
+    await nextTick()
+    expect(hint()?.textContent).toBe('Some records match in a hidden field. Clear Find a field to see it.')
+    setValue(finder, '')
+    await nextTick()
+    await chooseColumns('different')
+    expect(hint()?.textContent).toBe('Some records match in a hidden field. Choose All fields to see it.')
+    setValue(finder, 'qty')
+    await nextTick()
+    expect(hint()?.textContent).toBe('Some records match in a hidden field. Choose All fields and clear Find a field to see it.')
+    useLocale().setLocale('zh')
+    await nextTick()
+    expect(hint()?.textContent).toBe('部分记录的匹配内容在已隐藏的字段里，选「全部字段」并清空「查找字段」可查看。')
+    setValue(finder, '')
+    await nextTick()
+    expect(hint()?.textContent).toBe('部分记录的匹配内容在已隐藏的字段里，选「全部字段」可查看。')
+    await chooseColumns('all')
+    setValue(finder, 'qty')
+    await nextTick()
+    expect(hint()?.textContent).toBe('部分记录的匹配内容在已隐藏的字段里，清空「查找字段」可查看。')
+    // 「有内容」 shows this column by itself, so only the finder hides it.
+    await chooseColumns('filled')
+    expect(hint()?.textContent).toBe('部分记录的匹配内容在已隐藏的字段里，清空「查找字段」可查看。')
   })
 
   it('Escape clears a filled field finder first, and reaches the dialog only when it is empty', async () => {

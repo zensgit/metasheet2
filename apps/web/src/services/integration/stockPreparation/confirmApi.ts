@@ -63,12 +63,14 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 }
 
 export async function parseStockPreparationConfirmResponse<T>(
-  response: Response, options?: { requireReceipt: true },
+  response: Response, options?: { requireReceipt?: true; interruptible?: true },
 ): Promise<T> {
   let payload: IntegrationApiEnvelope<T> | null = null
   try {
     payload = await response.json() as IntegrationApiEnvelope<T>
-  } catch {
+  } catch (error) {
+    // A read whose body broke off on the way is a network failure, not an answer. Malformed JSON is a SyntaxError.
+    if (options?.interruptible && response.ok && error instanceof TypeError) throw error
     payload = null
   }
   if (!response.ok || payload?.ok === false) {
