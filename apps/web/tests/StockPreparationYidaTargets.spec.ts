@@ -62,9 +62,10 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
     expect(sent('/submissions')).toEqual([])
   })
 
-  async function open(slots = [1, 2, 3], configured = slots, options = {}) {
+  async function open(slots = [1, 2, 3], configured = slots, options = {}, overrides: Record<number, Parameters<typeof setting>[1]> = {}) {
     await mount(options)
-    fetchSpy.mockResolvedValueOnce(ok(list(slots))).mockResolvedValueOnce(ok({ settings: configured.map(slot => setting(slot)) }))
+    fetchSpy.mockResolvedValueOnce(ok(list(slots)))
+      .mockResolvedValueOnce(ok({ settings: configured.map(slot => setting(slot, overrides[slot])) }))
     await click('sp-push-open')
     await click('sp-push-settings')
   }
@@ -822,9 +823,9 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
       await send(grid)
       expect(selectedIds.value).toEqual([])
     })
-    async function arrange(filtered = false) {
+    async function arrange(filtered = false, overrides = {}) {
       selectedIds.value = ['record1', 'record2']
-      await open()
+      await open([1, 2, 3], [1, 2, 3], {}, overrides)
       for (const slot of [1, 2]) await click('sp-target-pick-' + slot)
       for (const item of grid) {
         if (filtered && item === b2) fetchSpy.mockResolvedValueOnce(ok({ matched: false, draft: null }))
@@ -1001,12 +1002,15 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
       expect(find('sp-retry')).toBeNull()
     })
 
+    const sentRows = () => sent('/submissions').map(i => i.grantId)
+    const grants = (...items: typeof grid) => items.map(i => i.grant().grantId)
+    const progress = () => q('sp-batch-progress').textContent
+
     it.each([
-      ['could not reach YiDa', () => ok(a1.result('prepared', true)), '明确失败'],
       ['has no known result', () => ok(a1.result('outcome_unknown')), '禁止重发'],
       ['is still being sent', () => ok(a1.result('dispatching')), '发送中'],
       ['lost the answer', () => null, '提交结果未确认'],
-      ['met a server that cannot answer', () => denied('YIDA_OWNER_RUNTIME_UNAVAILABLE', 503), '提交结果未确认'],
+      ['got no answer from the server', () => denied('YIDA_OWNER_RUNTIME_UNAVAILABLE', 503), '提交结果未确认'],
     ] as const)('holds the other rows of a target back once one of them %s, and still sends the next target', async (_why, answer, said) => {
       await arrange()
       await click('sp-batch-all'); await confirm(grid)
@@ -1014,43 +1018,90 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
       if (first) fetchSpy.mockResolvedValueOnce(first); else fetchSpy.mockRejectedValueOnce(new Error('no-echo'))
       fetchSpy.mockResolvedValueOnce(ok(b1.result('acknowledged'))).mockResolvedValueOnce(ok(b2.result('acknowledged')))
       await click('sp-target-send-approved')
-      expect(sent('/submissions').map(i => i.grantId)).toEqual([a1, b1, b2].map(i => i.grant().grantId))
+      expect(sentRows()).toEqual(grants(a1, b1, b2))
       expect(a1.card().textContent).toContain(said)
-      expect(q('sp-batch-progress').textContent).toContain('收到应答 2 项')
-      expect(q('sp-batch-progress').textContent).toContain('未发送 1 项')
+      expect(progress()).toContain('收到应答 2 项 · 明确失败 0 项 · 其余待核对 1 项 · 未发送 1 项')
+      expect(progress()).toContain('先不发送')
       expect(a2.card().textContent).toContain('已授权，待发送')
       expect(q('sp-batch-send-list').querySelectorAll('li')).toHaveLength(1)
       // The row that waited has not lost anything: another click sends it, and only it.
       fetchSpy.mockResolvedValueOnce(ok(a2.result('acknowledged')))
       await click('sp-target-send-approved')
-      expect(sent('/submissions').map(i => i.grantId)).toEqual([a1, b1, b2, a2].map(i => i.grant().grantId))
-      expect(q('sp-batch-progress').textContent).toContain('收到应答 1 项 · 明确失败 0 项 · 其余待核对 0 项')
-      expect(q('sp-batch-progress').textContent).not.toContain('未发送')
+      expect(sentRows()).toEqual(grants(a1, b1, b2, a2))
+      expect(progress()).toContain('收到应答 1 项 · 明确失败 0 项 · 其余待核对 0 项')
+      expect(progress()).not.toContain('未发送')
     })
 
-    it('goes on with the next row of the same target after a refusal that concerns one row only', async () => {
+    it.each([
+      ['share it', 90, [a1], 3],
+      ['have their own', 91, [a1, b1, b2], 1],
+    ] as const)('holds back every row on a connection that could not sign in, when the targets %s', async (_how, connectionOfB, reached, waiting) => {
+      await arrange(false, { 2: { connectionId: id(connectionOfB) } })
+      await click('sp-batch-all'); await confirm(grid)
+      fetchSpy.mockResolvedValueOnce(ok(a1.result('prepared', true)))
+      for (const item of reached.slice(1)) fetchSpy.mockResolvedValueOnce(ok(item.result('acknowledged')))
+      await click('sp-target-send-approved')
+      expect(sentRows()).toEqual(grants(...reached))
+      expect(progress()).toContain(`收到应答 ${reached.length - 1} 项 · 明确失败 1 项 · 其余待核对 0 项 · 未发送 ${waiting} 项`)
+      expect(q('sp-batch-send-list').querySelectorAll('li')).toHaveLength(waiting)
+    })
+
+    it.each([['YIDA_OWNER_RUNTIME_DISABLED', 403], ['YIDA_OWNER_RUNTIME_INACTIVE', 503]] as const)('keeps every other row for later once the server says %s', async (code, status) => {
       await arrange()
       await click('sp-batch-all'); await confirm(grid)
-      fetchSpy.mockResolvedValueOnce(denied('YIDA_SEND_APPROVAL_CONFLICT'))
+      fetchSpy.mockResolvedValueOnce(denied(code, status))
+      await click('sp-target-send-approved')
+      expect(sentRows()).toEqual(grants(a1))
+      expect(progress()).toContain('未发送 3 项')
+      expect(q('sp-target-send-approved').textContent).toContain('3')
       for (const item of [a2, b1, b2]) fetchSpy.mockResolvedValueOnce(ok(item.result('acknowledged')))
       await click('sp-target-send-approved')
-      expect(sent('/submissions').map(i => i.grantId)).toEqual(grid.map(i => i.grant().grantId))
-      expect(q('sp-batch-progress').textContent).toContain('收到应答 3 项')
-      expect(q('sp-batch-progress').textContent).not.toContain('未发送')
+      expect(sentRows()).toEqual(grants(a1, a2, b1, b2))
+    })
+
+    it('goes on after a row that was cancelled before it left', async () => {
+      await arrange()
+      await click('sp-batch-all'); await confirm(grid)
+      fetchSpy.mockResolvedValueOnce(ok(a1.result('not_sent')))
+      for (const item of [a2, b1, b2]) fetchSpy.mockResolvedValueOnce(ok(item.result('acknowledged')))
+      await click('sp-target-send-approved')
+      expect(sentRows()).toEqual(grants(...grid))
+      expect(progress()).toContain('收到应答 3 项')
+      expect(progress()).not.toContain('先不发送')
     })
 
     it('says beside a row that never left that it can be retried once, and only until its approval ends', async () => {
       vi.useFakeTimers()
       try {
-        await open(); await prepare([1]); await approve(1)
+        await open(); await prepare([1, 2]); await approve(1); await approve(2)
         expect(find('sp-retry-note')).toBeNull()
-        fetchSpy.mockResolvedValueOnce(ok(a1.result('prepared', true)))
+        fetchSpy.mockResolvedValueOnce(ok(a1.result('prepared'))).mockResolvedValueOnce(ok(b1.result('prepared', true)))
         await click('sp-target-send-approved')
-        expect(q('sp-retry-note', a1.card()).textContent).toContain('到期后，这一行不能再推送到此目标')
+        // Without the server's word that nothing left, there is neither the note nor a retry.
+        expect(a1.card().querySelector('[data-testid=sp-retry-note]')).toBeNull()
+        const note = q('sp-retry-note', b1.card()).textContent
+        for (const part of ['没有发送到宜搭', '授权到期前重试', '只能重试一次', '到期后，这一行不能再推送到此目标']) expect(note).toContain(part)
         await vi.advanceTimersByTimeAsync(900001); await flush()
         expect(find('sp-retry-note')).toBeNull()
         expect(find('sp-retry')).toBeNull()
       } finally { vi.useRealTimers() }
+    })
+
+    it('does not offer a retry again after the history was opened, until the row was checked', async () => {
+      await open(); await prepare([1]); await approve(1)
+      fetchSpy.mockResolvedValueOnce(ok(a1.result('prepared', true)))
+      await click('sp-target-send-approved')
+      expect(find('sp-retry')).toBeTruthy()
+      await click('sp-target-history')
+      await click('sp-target-settings'); await click('sp-target-pick-1')
+      expect(a1.card().textContent).toContain('明确失败')
+      expect(find('sp-retry-note')).toBeNull()
+      expect(find('sp-retry')).toBeNull()
+      fetchSpy.mockResolvedValueOnce(ok(observation(1, 'acknowledged')))
+      await click('sp-observe', a1.card())
+      expect(a1.card().textContent).toContain('业务结果待核实')
+      expect(find('sp-retry')).toBeNull()
+      expect(sent('/submissions/retry')).toEqual([])
     })
 
     it('keeps a prior live grant visible for revocation but never adds it to a later send list', async () => {
@@ -1215,6 +1266,8 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
         await vi.advanceTimersByTimeAsync(1200)
         finish(ok(a1.result('acknowledged'))); await flush()
         expect(b1.card().textContent).toContain('已过期')
+        expect(progress()).toContain('收到应答 1 项 · 明确失败 0 项 · 其余待核对 0 项 · 未发送 1 项。授权已过期的项请重新预览。')
+        expect(progress()).not.toContain('先不发送')
         expect(sent('/submissions').map(i => i.grantId)).toEqual([a1.grant().grantId])
         expect(q('sp-target-send-approved').disabled).toBe(true)
       } finally { vi.useRealTimers() }

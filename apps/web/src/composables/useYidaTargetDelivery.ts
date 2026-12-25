@@ -5,6 +5,8 @@ import { YidaOwnerClientError, type YidaOwnerApproval, type YidaOwnerApprovalInp
 import type { YidaTargetSetting } from '../services/integration/yidaTargetSettings'
 
 type Exclusion = 'filtered' | 'duplicate' | 'denied' | 'review'
+/** Which of the rows after a sent one would most likely fail the same way. */
+type Reach = 'none' | 'target' | 'connection' | 'all'
 export interface YidaDelivery {
   readonly key: string
   readonly setting: YidaTargetSetting
@@ -305,9 +307,8 @@ export function useYidaTargetDelivery(props: DeliveryProps, setBusy: (value: boo
       individualList = true
     })
   }
-  /** False when the row was handed over and no success came back. A refusal that concerns only this row is not that. */
-  async function submit(item: YidaDelivery, again: boolean): Promise<boolean> {
-    if (signal.aborted || !item.grant || (again ? !item.retryChecked || !retryable(item) : !sendable(item))) return true
+  async function submit(item: YidaDelivery, again: boolean): Promise<Reach> {
+    if (signal.aborted || !item.grant || (again ? !item.retryChecked || !retryable(item) : !sendable(item))) return 'none'
     item.error = ''; item.retryChecked = false
     item.submitted = true; item.uncertain = true
     if (again) item.retryNeedsObservation = true
@@ -316,11 +317,12 @@ export function useYidaTargetDelivery(props: DeliveryProps, setBusy: (value: boo
       const input = { grantId: item.grant.grantId, submissionId: again ? item.retrySubmissionId! : randomUuid() }
       const result = again ? await props.client.retry({ ...input, acknowledgeOnce: true }, signal) : await props.client.submit(input, signal)
       accept(item, result)
-      return result.delivery?.status === 'acknowledged'
+      if (['acknowledged', 'not_sent'].includes(result.delivery?.status ?? '')) return 'none'
+      // Only a failed sign-in at YiDa leaves a row that can be retried, and several targets can share that connection.
+      return result.retryAvailable ? 'connection' : 'target'
     } catch (error) {
-      if (!failure(item, error)) return true
-      item.error = '提交结果未确认，请按授权号核对记录，勿重新创建。'
-      return false
+      if (failure(item, error)) item.error = '提交结果未确认，请按授权号核对记录，勿重新创建。'
+      return error instanceof YidaOwnerClientError && /_RUNTIME_(?:DISABLED|INACTIVE)$/u.test(error.code) ? 'all' : 'target'
     }
   }
   function sendApproved(single?: YidaDelivery) {
@@ -328,24 +330,35 @@ export function useYidaTargetDelivery(props: DeliveryProps, setBusy: (value: boo
     const frozen = single ? [single] : approved.value.filter(sendable)
     if (!frozen.length) { tick(); return }
     return process(async generation => {
-      // A row that was handed over keeps its place at the target for good. When YiDa cannot be reached or refuses the
-      // form, every further row of that target would lose its place the same way, so they wait for another click.
-      const stopped = new Set<string>()
+      // A row that was handed over keeps its place at the target for good, also when nothing reached YiDa. So the rows
+      // that would fail the same way are not handed over: they keep their approval and wait for another click.
+      const held = new Set<string>()
       const handled: YidaDelivery[] = []
+      let reach: Reach = 'none'
       for (const item of frozen) {
         if (generation !== round.value || signal.aborted) return
-        if (stopped.has(item.setting.targetRef)) continue
+        const { targetRef, connectionId } = item.setting
+        if (held.has(targetRef) || held.has(connectionId) || !sendable(item)) continue
         handled.push(item)
         progress.value = `正在发送 ${handled.length}/${frozen.length}`
-        if (!await submit(item, false)) stopped.add(item.setting.targetRef)
+        reach = await submit(item, false)
+        if (reach === 'all') break
+        if (reach !== 'none') held.add(reach === 'target' ? targetRef : connectionId)
       }
       if (generation !== round.value || signal.aborted) return
       const acknowledged = handled.filter(i => i.observed?.delivery?.status === 'acknowledged').length
       const failed = handled.filter(i => i.observed?.retryAvailable === true).length
-      const waiting = frozen.length - handled.length
+      const unsent = frozen.length - handled.length
+      const stopped = held.size > 0 || reach === 'all'
       progress.value = `收到应答 ${acknowledged} 项 · 明确失败 ${failed} 项 · 其余待核对 ${handled.length - acknowledged - failed} 项`
-        + (waiting ? ` · 未发送 ${waiting} 项。有一项没有得到成功应答，同一目标后面的项先不发送，授权仍有效。请先处理那一项，再点“发送已授权项”。` : '')
+        + (unsent ? ` · 未发送 ${unsent} 项。` : '')
+        + (unsent && stopped ? '有的项没有得到成功应答，后面的项可能遇到同样的问题，先不发送。请先处理这些项，再点“发送已授权项”。' : '')
+        + (unsent ? '授权已过期的项请重新预览。' : '')
     })
+  }
+  /** The history panel can retry the same rows. What this list knows about them is then out of date. */
+  function recheckRetries() {
+    for (const item of [...active.value, ...history.value]) if (item.observed?.retryAvailable) item.retryNeedsObservation = true
   }
   function retry(item: YidaDelivery) {
     return process(async () => { progress.value = ''; await submit(item, true) })
@@ -373,5 +386,5 @@ export function useYidaTargetDelivery(props: DeliveryProps, setBusy: (value: boo
     })
   }
   return { active, approved, busy, eligibleItems, groups, progress, review, rows, selected, authorize, beginReview, confirmReview,
-    current, eligible, observe, preview, retry, retryable, revocable, revoke, sendApproved, sendable, status, summary }
+    current, eligible, observe, preview, recheckRetries, retry, retryable, revocable, revoke, sendApproved, sendable, status, summary }
 }
