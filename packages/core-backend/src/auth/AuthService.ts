@@ -374,7 +374,7 @@ export class AuthService {
       userId: user.id,
       email: user.email ?? '',
       role: user.role,
-      ...(namedOrgId(user.tenantId) ? { tenantId: namedOrgId(user.tenantId) } : {}),
+      ...(isSessionOrgId(user.tenantId) ? { tenantId: namedOrgId(user.tenantId) } : {}),
       ...(sid ? { sid } : {}),
       ...(options.issuedAt === undefined ? {} : { iat: options.issuedAt }),
       ...(externalAuth ? { xa: true as const } : {}),

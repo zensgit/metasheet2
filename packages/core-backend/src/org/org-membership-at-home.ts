@@ -1,7 +1,10 @@
 /**
  * MO-A3a (ADR v5 appendix X.8 E2), shared by every place that takes a membership as authority for an organization.
- * No imports: the realtime, automation and sign-in modules all read it.
+ * Imports only the multi-organization switch (import-free itself): the realtime, automation and sign-in modules all
+ * read this one.
  */
+
+import { isMultiOrgEnabled } from './multi-org-mode'
 
 /**
  * A predicate a membership row passes: once `single_home` is enforced it is also in the user's home organization.
@@ -20,8 +23,7 @@ const PLAIN_PADDING = /^[\t\n\v\f\r ]+|[\t\n\v\f\r ]+$/g
 
 /**
  * The organization id a value names, or nothing: ordinary spaces and line breaks around it are dropped, every other
- * character is kept, since ids are compared exactly. A session is issued only for an id this leaves unchanged, so
- * dropping them from a session's organization can never name another one.
+ * character is kept, since ids are compared exactly.
  */
 export function namedOrgId(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined
@@ -29,7 +31,13 @@ export function namedOrgId(value: unknown): string | undefined {
   return id.length > 0 && id.trim().length > 0 ? id : undefined
 }
 
-/** Whether a session may carry this organization id: one with ordinary spaces or line breaks around it may not. */
-export function isSessionOrgId(value: unknown): value is string {
-  return namedOrgId(value) === value
+/**
+ * Whether a session may carry this organization id. In multi-organization mode an id with anything around it that
+ * JavaScript reads as white space (a no-break space included) is given no session organization: many readers
+ * downstream `trim` what a session names, and trimming such an id would name another organization. Without the switch
+ * (compatibility mode) every id is issued as before.
+ */
+export function isSessionOrgId(value: unknown, env: NodeJS.ProcessEnv = process.env): value is string {
+  if (typeof value !== 'string' || value.trim().length === 0) return false
+  return !isMultiOrgEnabled(env) || value.trim() === value
 }

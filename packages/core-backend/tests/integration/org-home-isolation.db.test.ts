@@ -1012,7 +1012,7 @@ suite('MO-A3a home organization: nothing crosses into another company (real tabl
       })
     })
 
-    it('A3A-4e an organization id that differs by a no-break space stays the other organization', async () => {
+    it('A3A-4e an organization id that differs by a no-break space is never read as the other organization', async () => {
       const base = `corp4e${uid()}`
       const orgSpaced = `\u00a0${base}`
       const orgPlain = base
@@ -1039,10 +1039,11 @@ suite('MO-A3a home organization: nothing crosses into another company (real tabl
         matchedOtherCompany: payload?.tenantId === orgPlain,
         switchExactStatus: switchRes.status,
       }).toEqual({
-        jwtTenantId: orgSpaced,
+        // an id padded in JavaScript's reading is given no session organization, so no `trim` can rename it
+        jwtTenantId: null,
         exactOrgSpaced: orgSpaced,
         matchedOtherCompany: false,
-        switchExactStatus: 200,
+        switchExactStatus: 403,
       })
     })
   })
@@ -1307,7 +1308,7 @@ suite('MO-A3a home organization: nothing crosses into another company (real tabl
 
       // (i) 严格目录管理面：Alice 仅属 '\u00a0corp'，却直接读出 B 集成并确认 B 告警
       const aliceLogin = await authService.login(alice.email, PASSWORD)
-      expect(aliceLogin?.user.tenantId).toBe(orgSpaced)
+      expect(aliceLogin?.user.tenantId).toBeUndefined()
       const listIntRes = await request(app).get('/api/admin/directory/integrations').set('Authorization', `Bearer ${aliceLogin!.token}`)
       const ackRes = await request(app).post(`/api/admin/directory/alerts/${alertBId}/ack`).set('Authorization', `Bearer ${aliceLogin!.token}`)
       const alertAcked = (await q(`SELECT acknowledged_at FROM directory_sync_alerts WHERE id = $1::uuid`, [alertBId]))[0]?.acknowledged_at !== null
@@ -1347,13 +1348,13 @@ suite('MO-A3a home organization: nothing crosses into another company (real tabl
         shadowOrgBNameAfter: orgBNameAfter,
       }).toEqual({
         strictListContainsOrgBInt: false,
-        strictAckOrgBStatus: 404,
+        strictAckOrgBStatus: 403,
         strictAckOrgBAcked: false,
-        aliceHttpLoginTenant: orgSpaced,
+        aliceHttpLoginTenant: null,
         bobHttpLoginWithSpacedTenant: null,
-        mineCurrentOrgId: orgSpaced,
-        adminProfileStatus: 200,
-        shadowPutStatus: 200,
+        mineCurrentOrgId: null,
+        adminProfileStatus: 409,
+        shadowPutStatus: 409,
         shadowOrgBNameAfter: 'OrgB Original',
       })
     })
@@ -1580,7 +1581,7 @@ suite('MO-A3a home organization: nothing crosses into another company (real tabl
       }
     })
 
-    it('templates stay in the organization the session names, character for character', async () => {
+    it('a padded organization id is never read as the plain one on the template routes', async () => {
       await setMode('enforcing')
       const base = `corptpl${uid()}`
       const orgSpaced = `\u00a0${base}`
@@ -1626,7 +1627,7 @@ suite('MO-A3a home organization: nothing crosses into another company (real tabl
       await q(`INSERT INTO meta_fields (id, sheet_id, name, type, "order") VALUES ($1, $2, 'Title', 'string', 0)`, [`fld-${uid()}`, aliceSheetId])
 
       const aliceLogin = await authService.login(alice.email, PASSWORD)
-      expect(aliceLogin?.user.tenantId).toBe(orgSpaced)
+      expect(aliceLogin?.user.tenantId).toBeUndefined()
       const authHeader = `Bearer ${aliceLogin!.token}`
 
       const listRes = await request(app).get('/api/multitable/templates').set('Authorization', authHeader)
@@ -1661,14 +1662,15 @@ suite('MO-A3a home organization: nothing crosses into another company (real tabl
       }).toEqual({
         aliceListedBobTemplate: false,
         aliceSaveStatus: 201,
-        aliceSavedTenantId: orgSpaced,
+        // saved as any account without an organization saves: under none, never under the other one
+        aliceSavedTenantId: '',
         aliceInstallBobStatus: 404,
         aliceDeleteBobStatus: 404,
         bobTemplateDeleted: false,
       })
     })
 
-    it('a data source is stored under the session organization as it is', async () => {
+    it('a data source is not stored for a padded organization id', async () => {
       await setMode('enforcing')
       const base = `corpds${uid()}`
       const orgSpaced = `\u00a0${base}`
@@ -1680,7 +1682,7 @@ suite('MO-A3a home organization: nothing crosses into another company (real tabl
       await q(`INSERT INTO user_roles (user_id, role_id) VALUES ($1, 'admin')`, [alice.id])
       await q(`INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true)`, [alice.id, orgSpaced])
       const aliceLogin = await authService.login(alice.email, PASSWORD)
-      expect(aliceLogin?.user.tenantId).toBe(orgSpaced)
+      expect(aliceLogin?.user.tenantId).toBeUndefined()
 
       const dsId = `ds-atk-${uid()}`
       const createRes = await request(app)
@@ -1698,8 +1700,8 @@ suite('MO-A3a home organization: nothing crosses into another company (real tabl
         createStatus: createRes.status,
         storedTenantId: storedRow?.tenant_id ?? null,
       }).toEqual({
-        createStatus: 201,
-        storedTenantId: orgSpaced,
+        createStatus: 401,
+        storedTenantId: null,
       })
     })
 
@@ -1714,7 +1716,10 @@ suite('MO-A3a home organization: nothing crosses into another company (real tabl
       // 分支 A：先在 '\u00a0corp' 登录拿 token，再离开 '\u00a0corp'、合法迁到 'corp' 并切 enforcing（零 replica）
       const mover = await newUser()
       await q(`INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true)`, [mover.id, orgSpaced])
+      // A token from before the switch was turned on still names the padded id (compatibility issues it).
+      process.env.MULTI_ORG_ENABLED = 'false'
       const staleSpacedLogin = await authService.login(mover.email, PASSWORD, { tenantId: orgSpaced })
+      process.env.MULTI_ORG_ENABLED = 'true'
       expect(staleSpacedLogin?.user.tenantId).toBe(orgSpaced)
       await q(`UPDATE user_orgs SET is_active = false WHERE user_id = $1 AND org_id = $2`, [mover.id, orgSpaced])
       const moveRes = await request(app).post(`/api/admin/users/${mover.id}/home-org`).set('Authorization', `Bearer ${adminToken}`).send({ orgId: orgPlain })
@@ -1732,7 +1737,7 @@ suite('MO-A3a home organization: nothing crosses into another company (real tabl
       const activeAlice = await newUser()
       await q(`INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true)`, [activeAlice.id, orgSpaced])
       const aliceLogin = await authService.login(activeAlice.email, PASSWORD)
-      expect(aliceLogin?.user.tenantId).toBe(orgSpaced)
+      expect(aliceLogin?.user.tenantId).toBeUndefined()
       const aliceBinding = rtProdMod.bindProductionCredential(aliceLogin!.token)!
       const aliceVerdict = (await reader.read([aliceBinding])).get(rtBindMod.bindingKey(aliceBinding))
 
@@ -1747,7 +1752,7 @@ suite('MO-A3a home organization: nothing crosses into another company (real tabl
         httpVerifyStaleTenantId: null,
         staleBindingOrgId: orgSpaced,
         staleVerdictState: 'denied',
-        aliceBindingOrgId: orgSpaced,
+        aliceBindingOrgId: null,
         aliceVerdictState: 'allowed',
         aliceVerdictReason: null,
       })
