@@ -154,6 +154,8 @@ REQUIRED_PATHS=(
   # packages/core-backend, the second needs psql.
   "scripts/ops/data-source-upgrade-precheck.mjs"
   "scripts/ops/ipaas-predeploy-checks.sql"
+  # Restores a backup into a new database: tried before an upgrade, needed to go back to the version before it.
+  "scripts/ops/Restore-Backup.ps1"
   "scripts/ops/integration-k3wise-live-poc-preflight.mjs"
   "scripts/ops/integration-k3wise-live-poc-evidence.mjs"
   "scripts/ops/integration-k3wise-delivery-readiness.mjs"

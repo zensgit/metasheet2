@@ -44,6 +44,7 @@ const closures = {
     'scripts/ops/stock-preparation-scheduled-pull.mjs',
     'scripts/ops/data-source-upgrade-precheck.mjs',
     'scripts/ops/ipaas-predeploy-checks.sql',
+    'scripts/ops/Restore-Backup.ps1',
   ],
   attendance: [
     'scripts/ops/web-dist-retain-assets.mjs',

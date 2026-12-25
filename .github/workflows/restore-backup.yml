@@ -1,0 +1,61 @@
+name: Restore a backup
+
+# Restore-Backup.ps1 in the shell that operators use, on the oldest and the newest PostgreSQL that customers have.
+# The test starts a server of its own from the programs that come with the runner.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/restore-backup.yml'
+      - 'scripts/ops/Restore-Backup.ps1'
+      - 'scripts/ops/restore-backup.realdb.test.mjs'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/restore-backup.yml'
+      - 'scripts/ops/Restore-Backup.ps1'
+      - 'scripts/ops/restore-backup.realdb.test.mjs'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  restore:
+    name: Restore a backup (${{ matrix.os }}, ${{ matrix.shell }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            shell: powershell.exe
+          - os: windows-2025
+            shell: powershell.exe
+          - os: ubuntu-latest
+            shell: pwsh
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Setup Node.js 20.x
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20.x
+      - name: Find the PostgreSQL that comes with this runner
+        shell: pwsh
+        run: |
+          $places = if ($IsWindows) { 'C:\Program Files\PostgreSQL\*\bin' } else { '/usr/lib/postgresql/*/bin' }
+          $bin = Get-Item $places -ErrorAction SilentlyContinue | Where-Object { Get-ChildItem $_ -Filter 'initdb*' } | Select-Object -Last 1
+          if (!$bin) { throw "No PostgreSQL in $places" }
+          & (Join-Path $bin 'pg_restore') --version
+          "RESTORE_TEST_PGBIN=$bin" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      - name: Restore, compare, refuse
+        shell: pwsh
+        env:
+          EXPECT_DB: '1'
+          RESTORE_TEST_SHELL: ${{ matrix.shell }}
+        run: node --test scripts/ops/restore-backup.realdb.test.mjs
