@@ -231,7 +231,7 @@ describe('operatorNextStep — 设计稿 §4.2 七条规则(优先级从上到�
     expect(result.key).toBe('resync')
     expect(result.action).toBe('resync')
     expect(result.zh).toContain('全部选「几条都留着」的,再同步一次,看过要写几行并确认后就会写入')
-    expect(result.zh).toContain('要等源系统的数据改了再同步')
+    expect(result.zh).toContain('要等源系统的数据改了再同步。同步后仍没写进去,请联系管理员。')
   })
 
   it('5. 已写入且未导出 → 到多维表填写这个项目', () => {
