@@ -138,6 +138,7 @@
 #
 # 公共方案库 note (2026-12-24): ONE token added, `materialRulePlans.spec.ts` — the service spec of the shared rule
 # plan library. It is a substring of exactly one spec path; the spec is in the roster and on.push.paths.
+# Its page added a second, `StockPreparationRulePlans` (the library, the apply panel and the rules view), on the same terms.
 set -euo pipefail
 
 #
@@ -228,6 +229,7 @@ pnpm --filter @metasheet/web exec vitest run \
   StockPreparationProjectWorkspaceView \
   StockPreparationRouteFailedPlain \
   StockPreparationRuleMatrix \
+  StockPreparationRulePlans \
   StockPreparationScenarioBAcceptance \
   StockPreparationSnapshotDiffView \
   StockPreparationSourceBinding \

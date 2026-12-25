@@ -23,6 +23,40 @@
           {{ bi('返回清单', 'Back to the list') }}
         </button>
       </header>
+      <!-- Kept mounted while the list of sheets loads or fails: it may hold an unsaved plan. -->
+      <template v-if="!projectNo">
+        <StockPreparationRulePlanLibrary
+          v-if="library"
+          ref="libraryView"
+          :key="JSON.stringify([scope.tenantId, scope.workspaceId])"
+          :scope="scope"
+          :is-zh="isZh"
+          :can-edit="library.canSet"
+          :plans="library.items"
+          :rows="rows"
+          @changed="libraryChanged"
+          @apply="openApply"
+        />
+        <p v-if="libraryProblem" role="status" class="library-problem" data-testid="stock-prep-rule-plans-unavailable">
+          {{ tr(libraryProblem) }}
+          <template v-if="library">{{ bi('下面显示的是之前读到的内容。', 'The plans shown are from the last successful read.') }}</template>
+          <button type="button" :disabled="libraryLoading" @click="loadLibrary">{{ bi('重新读取公共方案', 'Read the shared plans again') }}</button>
+        </p>
+        <p v-else-if="!library" role="status">{{ bi('正在读取公共方案…', 'Loading the shared plans…') }}</p>
+        <StockPreparationRulePlanApply
+          v-if="applying"
+          ref="applyView"
+          :key="JSON.stringify([scope.tenantId, scope.workspaceId, applying.id])"
+          :scope="scope"
+          :is-zh="isZh"
+          :can-edit="library?.canSet ?? false"
+          :plan="applying"
+          :rows="rows"
+          :locked-reason="locked"
+          @done="refreshAll"
+          @close="closeApply"
+        />
+      </template>
       <p v-if="loading" role="status">{{ projectNo
         ? bi('正在核对项目登记…', 'Checking project registration…') : bi('正在读取规则清单…', 'Loading the list of rules…') }}</p>
       <p v-else-if="unavailable" role="status" data-testid="stock-prep-material-rules-unavailable">
@@ -30,8 +64,13 @@
         <button type="button" @click="load">{{ bi('重新核对', 'Check again') }}</button>
       </p>
       <div v-else data-testid="stock-prep-material-change-rules-usage">
-        <p>{{ bi('每张备料表各存一份规则。修改只影响这一张表；不同表里同名的方案互不相关。',
-          'Each sheet keeps its own copy of the rules. A change affects that sheet only, even when another sheet has a plan with the same name.') }}</p>
+        <h3>{{ bi('各备料表的规则', 'Rules of each sheet') }}</h3>
+        <p>{{ bi('每张备料表各存一份规则。修改公共方案不会自动改动任何备料表，需要时再应用到选中的表。',
+          'Each sheet keeps its own copy of the rules. Changing a shared plan never changes a sheet by itself. Apply it to the sheets you choose when needed.') }}</p>
+        <p v-if="usageStale" role="status" data-testid="stock-prep-material-rules-stale">
+          {{ bi('清单没有刷新成功，下面是之前读到的内容。', 'The list could not be refreshed. It shows the last successful read.') }}
+          <button type="button" @click="refreshUsage">{{ bi('刷新清单', 'Refresh the list') }}</button>
+        </p>
         <div class="filters">
           <label>
             {{ bi('项目', 'Project') }}
@@ -53,6 +92,7 @@
             <thead><tr>
               <th scope="col">{{ bi('项目', 'Project') }}</th>
               <th scope="col">{{ bi('使用的方案', 'Plan in use') }}</th>
+              <th scope="col">{{ bi('与公共方案', 'Shared plan') }}</th>
               <th scope="col">{{ bi('状态', 'Status') }}</th>
               <th scope="col">{{ bi('操作', 'Action') }}</th>
             </tr></thead>
@@ -62,11 +102,12 @@
                 <td>
                   <template v-if="row.plan">
                     {{ planText(row) }}
-                    <small v-if="renamed(row.plan)">{{ basedOn(row.plan) }}</small>
+                    <small v-if="isRenamedPlan(row.plan)">{{ basedOn(row.plan) }}</small>
                     <small v-if="otherCopies(row).length">{{ bi('本表另存的方案', 'Also saved with this sheet') }} · {{ otherCopies(row).join(bi('、', ', ')) }}</small>
                   </template>
                   <template v-else>{{ bi('无法读取', 'Unreadable') }}</template>
                 </td>
+                <td>{{ row.plan ? tr(originText(row.origin)) : bi('未知', 'Unknown') }}</td>
                 <td>{{ statusText(row) }}</td>
                 <td>
                   <span v-if="locked(row)">{{ locked(row) }}</span>
@@ -85,20 +126,24 @@
 </template>
 
 <script setup lang="ts">
-import { computed, defineAsyncComponent, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, ref, shallowRef, watch } from 'vue'
 import { useAuth } from '../../../composables/useAuth'
 import { useStockPrepSessionGuard } from '../../../composables/useStockPrepSessionGuard'
 import type { IntegrationScope } from '../../../services/integration/workbench'
 import { isStockPreparationDispatchLocatorHandle } from '../../../services/integration/stockPreparation/bomSnapshotDiff'
-import { englishPresetNames, listMaterialRulesUsage, type MaterialRulesUsageRow } from '../../../services/integration/stockPreparation/materialChangeRules'
-import { defaultPlan } from '../../../services/integration/stockPreparation/materialDisposition'
+import { listMaterialRulesUsage, type MaterialRulesUsageRow } from '../../../services/integration/stockPreparation/materialChangeRules'
+import { listRulePlans, type RulePlanItem, type RulePlanList } from '../../../services/integration/stockPreparation/materialRulePlans'
 import { createStockPreparationProjectTargetApi } from '../../../services/integration/stockPreparation/projectTarget'
 import { canOpenStockPrepRefreshQueue, satisfiesStockPrepAccess, STOCK_PREP_ADMIN } from '../../../services/integration/stockPreparation/workbenchAccess'
+import StockPreparationRulePlanApply from './StockPreparationRulePlanApply.vue'
+import StockPreparationRulePlanLibrary from './StockPreparationRulePlanLibrary.vue'
+import { isRenamedPlan, originText, planBasis, planDisplayName, serverRefusalText, type RulePlanText } from './rulePlanText'
 
 const MetaMaterialChangeRules = defineAsyncComponent(() => import('../../../multitable/components/MetaMaterialChangeRules.vue'))
 const props = defineProps<{ scope: IntegrationScope; projectNo: string; isZh: boolean }>()
 const emit = defineEmits<{ (e: 'select-project-no', projectNo: string): void }>()
 const bi = (zh: string, en: string) => props.isZh ? zh : en
+const tr = (text: RulePlanText) => bi(...text)
 const auth = useAuth()
 const { current, expired } = useStockPrepSessionGuard()
 const allowed = () => current() && canOpenStockPrepRefreshQueue(auth.getAccessSnapshot())
@@ -110,13 +155,37 @@ const sheetId = ref('')
 const rows = ref<MaterialRulesUsageRow[]>([])
 const search = ref('')
 const planFilter = ref('')
+const usageStale = ref(false)
+const libraryView = ref<InstanceType<typeof StockPreparationRulePlanLibrary>>()
+const applyView = ref<InstanceType<typeof StockPreparationRulePlanApply>>()
+const library = shallowRef<RulePlanList>()
+const libraryLoading = ref(false)
+const libraryProblem = shallowRef<RulePlanText>()
+/** The plan being copied into sheets, as last read. Kept if a later read fails, with the results on screen. */
+const applying = shallowRef<RulePlanItem>()
 let selected: MaterialRulesUsageRow | undefined
 let generation = 0
+let usageRun = 0
+let libraryRun = 0
 
 function confirmRuleLeave(): boolean {
-  return editor.value?.confirmRuleLeave() ?? true
+  // A running copy is asked first: it refuses without a question.
+  return (applyView.value?.confirmRuleLeave() ?? true)
+    && (libraryView.value?.confirmRuleLeave() ?? true)
+    && (editor.value?.confirmRuleLeave() ?? true)
 }
 defineExpose({ confirmRuleLeave })
+const unsaved = computed(() => Boolean(libraryView.value?.unsaved || applyView.value?.running))
+function warnBeforeUnload(event: BeforeUnloadEvent) {
+  if (!unsaved.value || !current()) return
+  event.preventDefault()
+  event.returnValue = true
+}
+watch(unsaved, (protect, _previous, onCleanup) => {
+  if (!protect) return
+  window.addEventListener('beforeunload', warnBeforeUnload)
+  onCleanup(() => window.removeEventListener('beforeunload', warnBeforeUnload))
+})
 
 function switchProject() {
   if (allowed() && confirmRuleLeave()) emit('select-project-no', '')
@@ -132,22 +201,16 @@ const visibleRows = computed(() => {
   return rows.value.filter(row => row.projectNo.toLowerCase().includes(text)
     && (!planFilter.value || row.plan?.name === planFilter.value))
 })
-function renamed(plan: UsagePlan) {
-  return plan.name !== defaultPlan(plan.preset).name
-}
-function displayName(plan: UsagePlan) {
-  return renamed(plan) ? plan.name : bi(plan.name, englishPresetNames[plan.preset])
-}
+const displayName = (plan: UsagePlan) => tr(planDisplayName(plan))
 const adjustedText = () => bi('（已调整）', ' (adjusted)')
 function planText(row: MaterialRulesUsageRow) {
   const plan = row.plan!
   // A renamed plan is compared on the line below its name, next to the built-in it is based on.
   return displayName(plan) + (row.version === 0 ? bi('（默认）', ' (default)')
-    : plan.adjusted && !renamed(plan) ? adjustedText() : '')
+    : plan.adjusted && !isRenamedPlan(plan) ? adjustedText() : '')
 }
 function basedOn(plan: UsagePlan) {
-  return bi('基于' + defaultPlan(plan.preset).name, 'Based on ' + englishPresetNames[plan.preset])
-    + (plan.adjusted ? adjustedText() : '')
+  return tr(planBasis(plan)) + (plan.adjusted ? adjustedText() : '')
 }
 function otherCopies(row: MaterialRulesUsageRow) {
   return row.copies.filter(name => name !== row.plan?.name)
@@ -167,9 +230,71 @@ function locked(row: MaterialRulesUsageRow): string {
   return ''
 }
 function openRow(row: MaterialRulesUsageRow) {
-  if (!allowed() || loading.value || props.projectNo || locked(row)) return
+  if (!allowed() || loading.value || props.projectNo || locked(row) || !confirmRuleLeave()) return
   selected = row
   emit('select-project-no', row.projectNo)
+}
+
+function showUsage(usage: MaterialRulesUsageRow[]) {
+  rows.value = usage
+  usageStale.value = false
+  if (!usage.some(row => row.plan?.name === planFilter.value)) planFilter.value = ''
+}
+
+/** Read the list again behind the page. A failure keeps the rows on screen and says so. */
+async function refreshUsage() {
+  // Nothing is listed yet, or a full read is already under way.
+  if (loading.value || unavailable.value || props.projectNo) return
+  const list = generation
+  const own = ++usageRun
+  const live = () => list === generation && own === usageRun && allowed()
+  try {
+    const usage = await listMaterialRulesUsage({ ...props.scope }, live)
+    if (live()) showUsage(usage)
+  } catch {
+    if (live()) usageStale.value = true
+  }
+}
+
+/** The library is read apart from the list of sheets, so neither failure hides the other. */
+async function loadLibrary() {
+  const own = ++libraryRun
+  const live = () => own === libraryRun && allowed()
+  if (props.projectNo || !live()) return
+  libraryLoading.value = true
+  try {
+    const list = await listRulePlans({ ...props.scope }, live)
+    if (!live()) return
+    library.value = list
+    libraryProblem.value = undefined
+    applying.value = list.items.find(item => item.id === applying.value?.id) ?? applying.value
+  } catch (error) {
+    if (live()) libraryProblem.value = serverRefusalText(error) ?? ['公共方案暂时无法读取，请重试。', 'The shared plans cannot be read right now. Try again.']
+  } finally {
+    if (own === libraryRun) libraryLoading.value = false
+  }
+}
+function refreshAll() {
+  void loadLibrary()
+  void refreshUsage()
+}
+function libraryChanged(items: RulePlanItem[]) {
+  const list = library.value
+  if (list) {
+    const known = new Map(list.items.map(item => [item.id, item]))
+    for (const item of items) if (item.version >= (known.get(item.id)?.version ?? 0)) known.set(item.id, item)
+    library.value = { ...list, items: [...known.values()] }
+  }
+  refreshAll()
+}
+function openApply(planId: string) {
+  const item = library.value?.items.find(entry => entry.id === planId)
+  if (!item || !library.value?.canSet || !(applyView.value?.confirmRuleLeave() ?? true)) return
+  applying.value = item
+}
+function closeApply() {
+  applying.value = undefined
+  libraryView.value?.focusHeading()
 }
 
 async function load() {
@@ -179,6 +304,7 @@ async function load() {
   rows.value = []
   sheetId.value = ''
   unavailable.value = ''
+  usageStale.value = false
   loading.value = true
   try {
     if (!live()) return
@@ -186,8 +312,7 @@ async function load() {
       selected = undefined
       const usage = await listMaterialRulesUsage({ ...props.scope }, live)
       if (!live()) return
-      rows.value = usage
-      if (!usage.some(row => row.plan?.name === planFilter.value)) planFilter.value = ''
+      showUsage(usage)
       if (!usage.length) unavailable.value = bi('还没有已登记的项目备料表。', 'No project sheet is registered yet.')
       return
     }
@@ -210,7 +335,13 @@ async function load() {
   }
 }
 
-watch([() => props.projectNo, () => props.scope.tenantId, () => props.scope.workspaceId], () => { void load() },
+watch([() => props.projectNo, () => props.scope.tenantId, () => props.scope.workspaceId], () => {
+  library.value = undefined
+  libraryProblem.value = undefined
+  applying.value = undefined
+  void load()
+  void loadLibrary()
+},
   { immediate: true, flush: 'sync' })
 </script>
 
@@ -219,9 +350,11 @@ watch([() => props.projectNo, () => props.scope.tenantId, () => props.scope.work
 header, label, .filters { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
 header { justify-content: space-between; margin-bottom: 1rem; }
 h2 { margin: 0; font-size: 1.2rem; }
+h3 { margin: 1.5rem 0 0; font-size: 1.05rem; }
+.library-problem, .plan-apply { margin-top: 1rem; }
 p { color: var(--ms-text-2, #596b82); }
 .usage { margin-top: 1rem; overflow-x: auto; }
-table { width: 100%; border-collapse: collapse; }
+table { width: 100%; min-width: 38rem; border-collapse: collapse; }
 th, td { padding: 10px 8px; border-bottom: 1px solid var(--ms-border-light, #e3e9f1); text-align: start; vertical-align: top; overflow-wrap: anywhere; }
 thead th { color: var(--ms-text-2, #596b82); font-weight: 500; white-space: nowrap; }
 small { display: block; color: var(--ms-text-2, #596b82); }

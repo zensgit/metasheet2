@@ -15,10 +15,15 @@ const registryPath = '/api/integration/stock-preparation/project-targets'
 const targetPath = '/api/integration/stock-preparation/projects/' + SYN_PROJECT_A + '/target'
 const rulesPath = targetPath + '/material-change-rules'
 const usagePath = '/api/integration/stock-preparation/material-change-rules/usage'
+const plansPath = '/api/integration/stock-preparation/material-change-rules/plans'
 const initial: MaterialChangeRules = { active: defaultPlan('std'), saved: [] }
 const target = SYN_REGISTERED_DISPATCH_TARGET
 const adjusted = { ...defaultPlan('std'), actions: { quantity_increase: 'choose' as const } }
 const adjustedLabel = adjusted.name + '（已调整）'
+const sharedPlan = {
+  id: 'srp_00000000-0000-4000-8000-000000000001', version: 1, status: 'active', updatedAt: null,
+  plan: { ...defaultPlan('custom'), name: '公共检修规则' },
+}
 const copied = { ...adjusted, name: '设备检修', manual: { purchase_reply: 'reconfirm' as const } }
 
 async function openRulesWorld(page: Page, actor: StockPrepActor, tab: string, projectNo?: string) {
@@ -38,7 +43,7 @@ async function openRulesWorld(page: Page, actor: StockPrepActor, tab: string, pr
     const request = route.request()
     const url = new URL(request.url())
     const path = url.pathname
-    if (![registryPath, targetPath, rulesPath, usagePath].includes(path)) return route.fallback()
+    if (![registryPath, targetPath, rulesPath, usagePath, plansPath].includes(path)) return route.fallback()
     expect(url.searchParams.get('tenantId')).toBe(SYN_TENANT_ID)
     if (request.method() === 'GET') reads.push(path)
     if (path === registryPath && request.method() === 'GET') {
@@ -48,11 +53,14 @@ async function openRulesWorld(page: Page, actor: StockPrepActor, tab: string, pr
       ] } } })
     }
     if (path === usagePath && request.method() === 'GET') {
-      const row = { status: 'active', shared: false, readable: true, version: 0, plan: { name: '标准设备', preset: 'std', adjusted: false }, copies: [] }
+      const row = { status: 'active', shared: false, readable: true, version: 0, plan: { name: '标准设备', preset: 'std', adjusted: false }, copies: [], origin: null }
       return route.fulfill({ json: { ok: true, data: { count: 2, items: [
-        { ...row, projectNo: SYN_PROJECT_B, sheetId: 'syn-sheet-b', status: 'archived' },
-        { ...row, projectNo: SYN_PROJECT_A, sheetId: target.sheetId, version },
+        { ...row, projectNo: SYN_PROJECT_B, sheetId: 'syn-sheet-b', targetId: 'syn-registration-b', status: 'archived' },
+        { ...row, projectNo: SYN_PROJECT_A, sheetId: target.sheetId, targetId: target.registrationId, version },
       ] } } })
+    }
+    if (path === plansPath && request.method() === 'GET') {
+      return route.fulfill({ json: { ok: true, data: { count: 1, limit: 100, items: [sharedPlan], may: { set: actor === 'stockadmin' } } } })
     }
     if (path !== rulesPath || url.searchParams.has('history')) return route.fallback()
     if (request.method() === 'POST') {
@@ -98,6 +106,9 @@ test('从项目经清单进入规则，调整内置方案后另存为独立副�
   await expect(page.locator('#stock-prep-panel')).toHaveAttribute('data-active', 'material-rules')
   const row = view.getByTestId('stock-prep-material-rules-row').filter({ hasText: SYN_PROJECT_A })
   await expect(row).toContainText('标准设备')
+  await expect(row).toContainText('本表自有方案')
+  await expect(view.getByTestId('stock-prep-rule-plan-row')).toContainText('公共检修规则')
+  await expect(view.getByTestId('stock-prep-rule-plans-unavailable')).toHaveCount(0)
   await row.getByRole('button').click()
   const editor = view.getByTestId('material-rules-settings')
   const name = editor.getByTestId('stock-prep-rule-name')
@@ -179,6 +190,11 @@ test('未选择项目时列出各表使用的方案，拉取人员按服务端�
   const rows = view.getByTestId('stock-prep-material-rules-row')
   await expect(rows).toHaveCount(2)
   await expect(rows.filter({ hasText: SYN_PROJECT_B })).toContainText('已归档，只读')
+  const library = view.getByTestId('stock-prep-material-rule-plans')
+  await expect(library.getByTestId('stock-prep-rule-plan-row')).toContainText('公共检修规则')
+  for (const control of ['copy', 'edit', 'retire', 'apply-open', 'from-sheet']) {
+    await expect(library.getByTestId('stock-prep-rule-plan-' + control)).toHaveCount(0)
+  }
   expect(reads).not.toContain(rulesPath)
   await rows.filter({ hasText: SYN_PROJECT_A }).getByRole('button').click()
   await expect(view.getByTestId('stock-prep-rule-name')).toBeDisabled()

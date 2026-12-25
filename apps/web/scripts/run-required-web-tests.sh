@@ -2334,6 +2334,7 @@ exec npx vitest run \
   StockPreparationReviewOriginContract.spec.ts \
   StockPreparationRouteFailedPlain \
   StockPreparationRuleMatrix \
+  StockPreparationRulePlans \
   StockPreparationScenarioBAcceptance \
   StockPreparationSnapshotDiffView \
   StockPreparationSourceBinding \
