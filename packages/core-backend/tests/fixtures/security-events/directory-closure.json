@@ -156,6 +156,27 @@
       "4c946f2dc78eaa5697518990b11e6fcae4c8b5d5a0fcbd9f0bf593ad301445d2"
     ],
     [
+      "packages/core-backend/scripts/start-recovery-object-service.mts",
+      "createRequire",
+      "loader-reference",
+      "<module>",
+      "020b366bee6457449d5cd1a77a497c9a90f88ebb4c7616e299ca43f2775b236a"
+    ],
+    [
+      "packages/core-backend/scripts/start-recovery-object-service.mts",
+      "createRequire",
+      "loader-reference",
+      "require",
+      "4506161869017b711ca726ab9062e3926fac759a584ad0e460e825635a24fb53"
+    ],
+    [
+      "packages/core-backend/scripts/start-recovery-object-service.mts",
+      "require",
+      "loader-reference",
+      "require",
+      "4c946f2dc78eaa5697518990b11e6fcae4c8b5d5a0fcbd9f0bf593ad301445d2"
+    ],
+    [
       "packages/core-backend/scripts/start-recovery-remote.mts",
       "createRequire",
       "loader-reference",
