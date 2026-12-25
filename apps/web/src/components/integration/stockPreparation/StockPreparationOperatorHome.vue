@@ -90,7 +90,7 @@
     </p>
 
     <EmptyState
-      v-if="emptyState && (emptyState !== 'nothing_today' || !projectTargets)"
+      v-if="emptyState && (emptyState !== 'nothing_today' || !(projectTargets || fillUnread))"
       class="sp-home__empty"
       :data-testid="'stock-prep-operator-home-empty'"
       :data-empty-state="emptyState"
@@ -184,6 +184,9 @@
           data-testid="stock-prep-operator-home-clear-search" @click="clearSearch"
         >{{ bi('清除筛选', 'Clear filters') }}</button>
       </div>
+      <p v-if="fillUnread" class="sp-home__hidden-banner" data-testid="stock-prep-operator-home-counts-unread">
+        {{ bi('各项目填完了没有，现在还没有读到。过一会儿请刷新页面；一直这样请联系管理员。', 'Whether the projects are filled in has not been read yet. Refresh the page shortly; if it stays like this, contact an administrator.') }}
+      </p>
       <div
         class="sp-home__cards" data-testid="stock-prep-operator-home-cards"
       >
@@ -203,6 +206,8 @@
         >
           {{ !directoryAvailable
             ? bi('完整的项目清单这次没有读到，列表里只有这台电脑记得的项目，其中没有符合条件的。清除筛选后可以查看这些项目。', 'The full project list could not be read. This list only has projects this computer remembers, and none of them match. Clear filters to see them.')
+            : groupUnread
+            ? bi('这一类有哪些项目，现在还没有读到。选择「全部」查看项目。', 'Which projects are in this group has not been read yet. Select All to see the projects.')
             : searchTerm && !searchMatches.length && archivedCards.length
             ? bi(`未归档的项目里没有匹配的，下面「已归档」里有 ${archivedCards.length} 个。清除筛选后可以查看全部项目。`, `No match among projects that are not archived. ${archivedCards.length} under Archived below. Clear filters to see all projects.`)
             : searchTerm && !searchMatches.length && canPull
@@ -440,7 +445,7 @@
     </details>
 
     <footer class="sp-home__footer" data-testid="stock-prep-home-footer">
-      <div v-if="cards.length" class="sp-home__total" role="status" aria-atomic="true">
+      <div v-if="cards.length && !groupUnread" class="sp-home__total" role="status" aria-atomic="true">
         <span data-testid="stock-prep-home-project-total">{{ bi(`共 ${visibleCards.length} 个项目`, `${visibleCards.length} projects`) }}</span>
         <span v-if="isFiltered">{{ bi('已筛选', 'Filtered') }}</span>
       </div>
@@ -840,13 +845,15 @@ const countedProjects = computed(() => directoryProjects.value.map((project) => 
   const rowCount = typeof project.archived === 'boolean' ? targetRows.value.get(project.projectNo ?? '')?.rowCount : null
   return typeof rowCount === 'number' ? { ...project, pulledRowCount: rowCount } : project
 }))
+const registeredNos = computed(() => new Set(directoryProjects.value.filter(({ archived }) => typeof archived === 'boolean').map(({ projectNo }) => projectNo)))
+/** Without sheets of their own no project is counted there, and a missing registry list says nothing. */
+const fillUnread = computed(() => props.countsUnread === true && registeredNos.value.size > 0)
 /** Every project this page knows, including the ones this computer removed from the list. */
 const allCards = computed(() => {
   const built = buildOperatorHomeCards(countedProjects.value, props.memory ?? [])
-  if (!props.countsUnread) return sortOperatorHomeCards(built)
+  if (!fillUnread.value) return sortOperatorHomeCards(built)
   // Neither the directory nor what this computer remembers says whether rows of a project sheet are still open.
-  const registered = new Set(directoryProjects.value.filter(({ archived }) => typeof archived === 'boolean').map(({ projectNo }) => projectNo))
-  return sortOperatorHomeCards(built.map(card => card.posture.key === 'ready' && registered.has(card.projectNo)
+  return sortOperatorHomeCards(built.map(card => card.posture.key === 'ready' && registeredNos.value.has(card.projectNo)
     ? { ...card, posture: stockPrepPosture({ progressUnknown: true }), postureFromMemory: false } : card))
 })
 const includeRemoved = ref(props.listQuery?.includeRemoved ?? false)
@@ -1207,6 +1214,7 @@ function listStatus(card: StockPrepHomeCard) {
   return card.posture.key
 }
 const activeFilter = ref<StockPrepListStatusKey>(props.listQuery?.status ?? 'all')
+const groupUnread = computed(() => fillUnread.value && (activeFilter.value === 'fill' || activeFilter.value === 'ready'))
 const filters = computed(() => {
   const counts = new Map<string, number>()
   for (const card of filteredProjects.value) {
@@ -1217,7 +1225,8 @@ const filters = computed(() => {
   return order.map(key => ({
     key,
     label: key === 'fill' ? bi('待填写', 'To fill') : bi(...stockPrepHomeStatusLabel(key)),
-    count: key === 'all' ? filteredProjects.value.length : counts.get(key) ?? 0,
+    // Not 0 while the counts are unread: every ready project then shows 「看不到进度」.
+    count: key === 'all' ? filteredProjects.value.length : fillUnread.value && (key === 'fill' || key === 'ready') ? '—' : counts.get(key) ?? 0,
   })).filter(({ key, count }) => (key !== 'not_pulled' && key !== 'blocked') || count || activeFilter.value === key)
 })
 

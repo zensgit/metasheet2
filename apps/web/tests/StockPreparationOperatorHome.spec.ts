@@ -879,7 +879,7 @@ describe('首页项目的表格入口和设置', () => {
     } finally { unmount() }
   })
 
-  it('项目表清单读不到时，不凭这台电脑的记忆说可以导出', () => {
+  it('项目表清单读不到时，不凭这台电脑的记忆说可以导出', async () => {
     const { root, unmount } = mountIsolated(StockPreparationOperatorHome, {
       scope: SCOPE, canPull: false, directoryLoaded: true, countsUnread: true,
       memory: [{ projectNo: PROJECT_NO, postureKey: 'ready', updatedAt: '2026-12-25T01:00:00.000Z' }],
@@ -888,6 +888,32 @@ describe('首页项目的表格入口和设置', () => {
     try {
       expect(find(root, 'stock-prep-operator-home-card-badge')?.textContent).toContain('看不到进度')
       expect(find(root, secondary)).toBeNull()
+      // No zero for a number nobody has, and one sentence that says why.
+      for (const key of ['fill', 'ready']) expect(find(root, `stock-prep-operator-home-filter-${key}`)?.textContent).toContain('—')
+      expect(find(root, 'stock-prep-operator-home-filter-pending_decision')?.textContent).toContain('0')
+      expect(find(root, 'stock-prep-operator-home-counts-unread')?.textContent).toContain('现在还没有读到')
+      // The dates still come from the directory. Nothing says that no work is waiting, or that a group is empty.
+      expect(root.textContent).toContain('最近更新')
+      expect(root.textContent).not.toContain('今天没有等您的事')
+      ;(find(root, 'stock-prep-operator-home-filter-fill') as HTMLButtonElement).click()
+      await nextTick()
+      expect(find(root, 'stock-prep-operator-home-filter-empty')?.textContent).toContain('现在还没有读到')
+      expect(find(root, 'stock-prep-home-project-total')).toBeNull()
+    } finally { unmount() }
+  })
+
+  it('所有项目共用一张表的环境没有项目表清单，不说没有读到', () => {
+    const { root, unmount } = mountIsolated(StockPreparationOperatorHome, {
+      scope: SCOPE, canPull: false, directoryLoaded: true, countsUnread: true,
+      memory: [{ projectNo: PROJECT_NO, postureKey: 'ready', updatedAt: '2026-12-25T01:00:00.000Z' }],
+      directory: directoryWith({ projectName, pendingDecisionCount: 0, pulledRowCount: 8 }),
+    })
+    try {
+      expect(find(root, 'stock-prep-operator-home-counts-unread')).toBeNull()
+      for (const [key, count] of [['fill', '0'], ['ready', '1']]) {
+        expect(find(root, `stock-prep-operator-home-filter-${key}`)?.textContent).toContain(count)
+      }
+      expect(root.textContent).toContain('今天没有等您的事')
     } finally { unmount() }
   })
 
