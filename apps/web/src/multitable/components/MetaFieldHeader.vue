@@ -140,16 +140,27 @@ const headerStyle = computed(() => {
   return style
 })
 
+const MIN_WIDTH = 60, MAX_WIDTH = 600
+
 function onResizeStart(e: MouseEvent) {
   const startX = e.clientX
-  const startWidth = props.width ?? 160
+  // A column that was never resized has no width of its own: the table stretches it to fill the screen, so the drag
+  // starts from what is on screen. A stored width stays the start: a table whose columns all have one may stretch them
+  // too, and storing the stretched number would make the column jump.
+  const shown = (e.currentTarget as HTMLElement | null)?.closest('th')?.offsetWidth
+  const startWidth = props.width ?? (shown || 160)
+  const max = Math.max(MAX_WIDTH, startWidth)
   function onMouseMove(ev: MouseEvent) {
-    const w = Math.max(60, Math.min(600, startWidth + ev.clientX - startX))
+    const w = Math.max(MIN_WIDTH, Math.min(max, startWidth + ev.clientX - startX))
     emit('resize', props.field.id, w)
   }
   function onMouseUp() {
     document.removeEventListener('mousemove', onMouseMove)
     document.removeEventListener('mouseup', onMouseUp)
+    // The browser follows the release with a click, on the handle or on the header itself: it is not a sort.
+    const swallow = (click: MouseEvent) => click.stopPropagation()
+    document.addEventListener('click', swallow, { capture: true, once: true })
+    setTimeout(() => document.removeEventListener('click', swallow, true))
   }
   document.addEventListener('mousemove', onMouseMove)
   document.addEventListener('mouseup', onMouseUp)
