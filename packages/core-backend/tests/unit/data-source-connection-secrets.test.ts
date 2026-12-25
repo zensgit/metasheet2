@@ -62,6 +62,7 @@ describe('a connection failure never repeats a stored credential', () => {
     ['headers kept as text', { connection: { headers: JSON.stringify({ 'X-Site-Pass': TOKEN }) } }],
     ['a token beside the address', { connection: { accessToken: TOKEN } }],
     ['a private key', { connection: { privateKey: TOKEN } }],
+    ['a list of keys', { connection: { ssl: { key: [TOKEN] } } }],
     ['a setting inside a setting', { connection: { ssl: { key: TOKEN } } }],
     ['settings kept as text', { connection: { ssl: JSON.stringify({ pfx: TOKEN }) } }],
     ['the bearer token', { credentials: { bearerToken: TOKEN } }],
@@ -76,6 +77,11 @@ describe('a connection failure never repeats a stored credential', () => {
     expect(redact(`cannot read '${headers}'`, { connection: { headers } })).toBe("cannot read '***'")
   })
 
+  it('that is stored in a JSON text which the message repeats', () => {
+    const ssl = JSON.stringify({ key: `first line\n${TOKEN}` })
+    expect(redact(`Unknown SSL profile '${ssl}'`, { connection: { ssl } })).toBe("Unknown SSL profile '***'")
+  })
+
   it('and leaves the rest of the message alone', () => {
     const message = 'connect ECONNREFUSED 10.0.0.1:1433 for erp.example.test (tenant-a, attempt 1 of 3)'
     expect(redact(message, {
@@ -86,8 +92,10 @@ describe('a connection failure never repeats a stored credential', () => {
 
   it('and does not take long over a long message', () => {
     for (const part of ['a', 'a-', 'a.', 'a://', 'token="', 'authorization ']) {
-      const message = part.repeat(200_000 / part.length)
-      expect(redact(message).length).toBeGreaterThan(1000)
+      const message = part.repeat(100_000 / part.length)
+      const started = performance.now()
+      redact(message)
+      expect(performance.now() - started, part).toBeLessThan(1_000)
     }
   })
 
@@ -166,7 +174,8 @@ describe('the routes never give back, or audit, a credential that sits in the co
 
   it.each([
     ['auth', `Bearer ${TOKEN}`], ['privateKey', TOKEN], ['clientSecret', TOKEN], ['refresh_token', TOKEN], ['pwd', TOKEN],
-    ['ssl', JSON.stringify({ pfx: TOKEN })],
+    ['accessKey', TOKEN], ['appKey', TOKEN], ['authorityCode', TOKEN],
+    ['ssl', JSON.stringify({ pfx: TOKEN })], ['tls', JSON.stringify({ key: [TOKEN] })],
   ])('whatever it is called: %s', async (name, value) => {
     pinned.setApp(app)
     await add(`conn-${name}`, { [name]: value, encrypt: true, note: '{ not settings' })
@@ -206,7 +215,7 @@ describe('MySQL', () => {
       connection: { host: 'db', database: 'erp' }, credentials: { username: 'u', password: 'p' },
       options: {
         autoConnect: false, timeout: 1000, retryAttempts: 1, readOnly: true, c6WriteTarget: false, genericQueryDisabled: false,
-        k3Destination: false, apiMode: '', tenantId: 't', orgId: 'o', itemType: 'part', connectTimeout: 1234,
+        k3Destination: false, apiMode: '', tenantId: 't', orgId: 'o', itemType: 'part', connectTimeout: 1234, debug: true,
       },
     }, { ownerId: 'alice' })
     await manager.connectDataSource('mysql-options')
@@ -214,5 +223,6 @@ describe('MySQL', () => {
     expect(complaints.mock.calls.map(([text]) => String(text)).filter((text) => text.includes('invalid configuration option'))).toEqual([])
     expect(seen).toHaveLength(1)
     expect(seen[0].connectTimeout).toBe(1234)
+    expect(seen[0]).not.toHaveProperty('debug')
   })
 })

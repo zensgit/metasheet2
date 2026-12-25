@@ -65,14 +65,17 @@ interface MySQLTypeCastField {
   string(): string | null | undefined
 }
 
-/** Options of this product. mysql2 knows none of them and prints a complaint about each one for every pool. */
-const PRODUCT_OPTIONS = new Set([
+/**
+ * Options that mysql2 does not get. It knows none of this product's and prints a complaint about each one for every
+ * pool. `debug` is its own: it would print every packet to the log, and with them the password.
+ */
+const NOT_FOR_DRIVER = new Set([
   'autoConnect', 'timeout', 'retryAttempts', 'readOnly', 'c6WriteTarget', 'genericQueryDisabled', 'k3Destination',
-  'apiMode', 'tenantId', 'orgId', 'itemType',
+  'apiMode', 'tenantId', 'orgId', 'itemType', 'debug',
 ])
 
 function driverSettings<T extends object>(settings: T): T {
-  return Object.fromEntries(Object.entries(settings).filter(([name]) => !PRODUCT_OPTIONS.has(name))) as T
+  return Object.fromEntries(Object.entries(settings).filter(([name]) => !NOT_FOR_DRIVER.has(name))) as T
 }
 
 /**
