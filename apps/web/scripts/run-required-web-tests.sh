@@ -2103,6 +2103,7 @@ exec npx vitest run \
   multitable-external-context-sync \
   multitable-field-config-i18n \
   multitable-field-display-i18n \
+  multitable-field-header-resize \
   multitable-field-manager \
   multitable-field-validation-panel \
   multitable-field-visibility \
