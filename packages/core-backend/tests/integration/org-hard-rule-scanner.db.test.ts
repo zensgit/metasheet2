@@ -186,8 +186,9 @@ function steps(jsonPath: string): Step[] {
     let m: RegExpMatchArray | null
     if ((m = rest.match(/^\.keyvalue\(\)\.key/))) out.push({ keys: true })
     else if ((m = rest.match(/^ \? \(@\.(\w+) == "([^"]+)"\)/))) out.push({ filter: [m[1], m[2]] })
-    // "not a role node": a node that does not say its type satisfies it.
-    else if ((m = rest.match(/^ \? \(!\(exists\(@\.\w+\)\) \|\| @\.\w+ != "[^"]+"\)/))) out.push({})
+    else if ((m = rest.match(/^ \? \(!\(exists\(@\.\w+\)\) \|\| @\.\w+ != "[^"]+"\)/))) {
+      // "not a role node": a node that does not say its type satisfies it, so the document needs no step for it.
+    }
     else if ((m = rest.match(/^\.\*\*/))) out.push({ any: true })
     else if ((m = rest.match(/^\.\*/))) out.push({ any: true })
     else if ((m = rest.match(/^\.(\w+)/))) out.push({ key: m[1] })
