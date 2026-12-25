@@ -311,6 +311,10 @@ describe('snapshot GET response binding', () => {
     await expect(getStockPreparationSnapshotChanges(batch, 1)).resolves.toEqual({
       ...batch, baseSnapshotVersion: 2, ...details, rows: [{ ...row, designUnit: 'Mg' }],
     })
+    // A part that is only held has a row without quantities and units.
+    const own = { ...row, beforeQuantity: null, afterQuantity: null, beforeUnit: null, afterUnit: null, changes: ['versionChanged'] }
+    reply({ ...top, details: { ...details, rows: [own] } })
+    expect((await getStockPreparationSnapshotChanges(batch, 1)).rows).toEqual([{ ...own, designUnit: null }])
     const { specification: _specification, ...olderItem } = item
     reply({ ...top, details: { ...details, reviewItems: [olderItem] } })
     expect((await getStockPreparationSnapshotChanges(batch, 1)).reviewItems).toEqual([{ ...item, specification: null }])

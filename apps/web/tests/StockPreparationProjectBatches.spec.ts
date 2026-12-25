@@ -1700,8 +1700,25 @@ describe('registered project batch picker', () => {
         beforeUnit: '件', afterUnit: '件', beforeSpecification: null, afterSpecification: null, changes: ['increased'], fields: [] }] })
     expect(root.querySelector('[data-testid="stock-prep-batch-changes"] tbody tr')?.textContent).toMatch(/SYN-PIN.*数量增加.*4 → 40 件/s)
     expect(el('batch-changes-review')?.previousElementSibling?.textContent)
-      .toBe('以下物料有系统无法自动判断的地方，请到 PLM 核对。其中能确定的变化，仍会列在变更表里。')
+      .toBe('以下物料没有比较完整：数量、位置或其他内容可能没有比较，请到 PLM 核对。系统能确定的变化列在变更表里。')
     expect(el('batch-changes-review')?.textContent).toMatch(/SYN-PIN 销 · 有的行没有图号/)
+  })
+
+  it('shows the changes of a part that needs review, and says that its quantity was not compared', async () => {
+    const own = { ...plainRow, beforeQuantity: null, afterQuantity: null, designUnit: null, beforeUnit: null, afterUnit: null }
+    await showChanges({ counts: { versionChanged: 1, specChanged: 1, removed: 1 }, reviewCount: 1, notCompared: {},
+      reviewItems: [{ componentCode: 'SYN-7', componentName: '侧板', reason: 'parent_unclear', beforeLines: 1, afterLines: 1 }], rows: [
+        { ...own, snapshotLineId: 'a', componentCode: 'SYN-7', changes: ['specChanged', 'versionChanged'], beforeSpecification: '2x20', afterSpecification: '3x20',
+          fields: [{ field: 'sourceVersion', before: 'A', after: 'B' }] },
+        { ...own, snapshotLineId: 'b', changes: ['removed'] },
+      ] })
+    expect(amountsOf()).toEqual(['未比较', '—'])
+    expect(root.querySelector('[data-testid="stock-prep-batch-changes"] tbody tr')?.textContent).toMatch(/SYN-7.*规格变更、版本变更.*2x20 → 3x20.*版本：A → B/s)
+    locale.value = 'en'
+    await nextTick()
+    expect(amountsOf()).toEqual(['Not compared', '—'])
+    expect(el('batch-changes-review')?.previousElementSibling?.textContent).toBe('These materials were not fully compared. '
+      + 'Their quantity, position or other content may not have been compared, so check them in PLM. Changes that could be confirmed are in the change table.')
   })
 
   it('says why lines cannot be told apart without calling their positions different, and what a move leaves unchanged', async () => {

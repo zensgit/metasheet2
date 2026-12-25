@@ -49,8 +49,8 @@
         </table>
       </div>
       <template v-if="changes.reviewItems?.length">
-        <p>{{ bi('以下物料有系统无法自动判断的地方，请到 PLM 核对。其中能确定的变化，仍会列在变更表里。',
-                 'Something about these materials could not be compared for certain. Check them in PLM. Changes that are certain are still listed in the change table.') }}</p>
+        <p>{{ bi('以下物料没有比较完整：数量、位置或其他内容可能没有比较，请到 PLM 核对。系统能确定的变化列在变更表里。',
+                 'These materials were not fully compared. Their quantity, position or other content may not have been compared, so check them in PLM. Changes that could be confirmed are in the change table.') }}</p>
         <ul class="batch-changes__review" data-testid="stock-prep-batch-changes-review">
           <li v-for="(item, index) in changes.reviewItems" :key="index">
             <strong>{{ item.componentCode ?? item.componentName ?? bi('没有图号和名称的物料', 'Material with no code or name') }}</strong>{{ reviewMaterial(item) }}
@@ -212,8 +212,15 @@ function totals(row: ChangeRow): [number | null, number | null] {
   return [total(row.beforeQuantity), total(row.afterQuantity)]
 }
 
+// An added or removed line exists in one batch only.
+function isWholeLine(row: ChangeRow): boolean {
+  return row.changes.includes('added') || row.changes.includes('removed')
+}
+
 function quantities(row: ChangeRow): string {
   const [before, after] = totals(row)
+  // A row for a material that needs review can hold only the changes of the part itself, with no quantity and no unit.
+  if (!isWholeLine(row) && [before, after, row.beforeUnit, row.afterUnit].every(value => value === null)) return bi('未比较', 'Not compared')
   const amount = (quantity: number | null, unit: string | null | undefined) => `${plain(quantity ?? '—')} ${unit ?? bi('（未记录单位）', '(no unit recorded)')}`
   if (row.changes.includes('unitChanged')) return `${amount(before, row.beforeUnit)} → ${amount(after, row.afterUnit)}`
   return `${compare(before, after)} ${row.designUnit ?? ''}`
@@ -230,8 +237,8 @@ function otherContent(row: ChangeRow): string[] {
     const status = field === 'lineStatus' ? known(statusLabels, value) : undefined
     return status ? bi(...status) : value
   }
-  // An added or removed line exists in one batch only, so it has one value and no before and after.
-  const single = row.changes.includes('added') || row.changes.includes('removed')
+  // Such a line has one value and no before and after.
+  const single = isWholeLine(row)
   const lines = (row.fields ?? []).map(({ field, before, after }) =>
     fieldLabel(field) + bi('：', ': ') + (single ? shown(field, after ?? before) : `${shown(field, before)} → ${shown(field, after)}`))
   if (row.changes.includes('positionChanged') && !row.fields?.some(({ field }) => field.startsWith('parent') || field === 'bomLevel')) {
