@@ -85,7 +85,10 @@ import {
   STOCK_PREP_OPERATOR_PULL_STEPS,
   STOCK_PREP_PLATFORM_ADMIN_PULL_STEPS,
 } from '../src/services/integration/stockPreparation/workbenchAccess'
+import { StockPreparationProjectSyncCallError } from '../src/services/integration/stockPreparation/projectSync'
+import { StockPreparationProjectTargetCallError } from '../src/services/integration/stockPreparation/projectTarget'
 import { resetStockPreparationOperatorHomeDirectoryThrottle } from '../src/services/integration/stockPreparation/operatorHomeDirectory'
+import { defaultPlan } from '../src/services/integration/stockPreparation/materialDisposition'
 import { recordStockPrepProjectVisit } from '../src/services/integration/stockPreparation/operatorHomeMemory'
 import {
   stockPreparationHandoffFromStepKey,
@@ -1293,18 +1296,46 @@ describe('项目备料页 — the operator project board', () => {
 
   const rulesCard = '[data-testid="stock-prep-project-material-rules"]'
   const rulesToggle = '[data-testid="stock-prep-project-material-rules-toggle"]'
+  const rulesEditor = '[data-testid="material-rules-settings"]'
+  const ruleChoice = '[data-testid="stock-prep-rule-quantity_increase"]'
+  const rulesRequested = () => h.apiFetch.mock.calls.some(([url]) => /project-targets|material-change-rules/.test(url))
 
-  it.each(['active', 'absent', 'unavailable', 'archived', 'floor'])('keeps rule settings off the project board (%s)', async reason => {
+  /** The editor's own two reads (the reverse registration, then the rules) and its save, answered for this project. */
+  function routeRules(save: () => Response | Promise<Response> = () => notFound('NOT_EXPECTED')) {
+    const routed = h.apiFetch.getMockImplementation()!
+    const registration = { projectNo: PROJECT_NO, sheetId: SHEET_ID, status: 'active' }
+    h.apiFetch.mockImplementation(async (url: string, options?: RequestInit) => {
+      if (url.includes('/project-targets')) return ok({ items: [registration], count: 1, limit: 200 })
+      if (!url.includes('/material-change-rules')) return routed(url, options)
+      if (options?.method === 'POST') return save()
+      return ok({ ...registration, targetId: 'syn-registration', version: 2, may: { set: true }, rules: { active: defaultPlan('std'), saved: [] } })
+    })
+  }
+
+  async function editRules(root: HTMLElement): Promise<HTMLSelectElement> {
+    root.querySelector<HTMLButtonElement>(rulesToggle)!.click()
+    await vi.waitFor(() => expect(root.querySelector(ruleChoice)).not.toBeNull(), { timeout: 5000 })
+    const choice = root.querySelector<HTMLSelectElement>(ruleChoice)!
+    expect(choice.value).not.toBe('choose')
+    choice.value = 'choose'
+    choice.dispatchEvent(new Event('change'))
+    await nextTick()
+    return choice
+  }
+
+  it.each(['active', 'absent', 'unavailable', 'archived', 'floor'])('offers the rules, unread until expanded, only on an active sheet to a puller (%s)', async reason => {
     if (reason === 'floor') h.permissions = ['stock-prep:read', 'stock-prep:operate']
     const target = reason === 'unavailable' ? null : { ...todoTarget, status: reason === 'floor' ? 'active' : reason }
     const root = await mountBoard({ projectTargetApi: { get: vi.fn().mockResolvedValue(target) } })
-    expect(root.querySelector(rulesToggle)).toBeNull()
-    expect(root.querySelector(rulesCard)).toBeNull()
-    expect(root.querySelector('[data-testid="material-rules-settings"]')).toBeNull()
-    expect(h.apiFetch.mock.calls.some(([url]) => url.includes('material-change-rules'))).toBe(false)
+    const offered = reason === 'active'
+    expect(root.querySelector(rulesCard) !== null).toBe(offered)
+    expect(root.querySelector(rulesToggle) !== null).toBe(offered)
+    if (offered) expect(root.querySelector(rulesToggle)!.getAttribute('aria-expanded')).toBe('false')
+    expect(root.querySelector(rulesEditor)).toBeNull()
+    expect(rulesRequested()).toBe(false)
   })
 
-  it('does not mount rule settings after the first pull registers the project table', async () => {
+  it('offers the rules after the first pull registers the project table, and reads them only when expanded', async () => {
     let created = false
     const absent = { ...todoTarget, status: 'absent', sheetId: null, viewId: null, todoViewId: null,
       may: { create: true, archive: false, restore: false } }
@@ -1313,6 +1344,7 @@ describe('项目备料页 — the operator project board', () => {
       create: vi.fn(async () => { created = true; return { ...todoTarget, created: true } }),
     }
     routeApi({ board: () => created ? ok(boardPayload()) : notFound('STOCK_PREPARATION_PROJECT_BOARD_NOT_FOUND') })
+    routeRules()
     const root = await mountBoard({ projectTargetApi: targetApi, syncApi: syncApiDouble() })
     expect(root.querySelector(rulesCard)).toBeNull()
     expect(root.querySelector(rulesToggle)).toBeNull()
@@ -1325,8 +1357,267 @@ describe('项目备料页 — the operator project board', () => {
     }
     await press('stock-prep-project-sync-target-prompt-confirm')
     expect(targetApi.create).toHaveBeenCalledOnce()
-    expect(root.querySelector(rulesToggle)).toBeNull()
-    expect(h.apiFetch.mock.calls.some(([url]) => url.includes('material-change-rules'))).toBe(false)
+    expect(root.querySelector(rulesEditor)).toBeNull()
+    expect(rulesRequested()).toBe(false)
+    await press('stock-prep-project-material-rules-toggle')
+    await vi.waitFor(() => expect(root.querySelector(rulesEditor)?.textContent).toContain('订单方案 v2'), { timeout: 5000 })
+  })
+
+  const refreshOf = (overrides: Record<string, unknown>) => ({
+    readable: true, status: 'not_governed', statusLabel: '', governed: 'none', exportAllowed: true, settled: true, counts: null, ...overrides,
+  })
+  it.each([
+    ['no', refreshOf({}), '未启用分批拉取'],
+    ['yes', refreshOf({ status: 'pending_confirmation', governed: 'protected', counts: { pendingConfirm: 3 } }), '现在有 3 项拉取待确认'],
+    ['unknown', refreshOf({ readable: false, status: 'unreadable', governed: 'unknown' }), '不能确定规则是否参与确认'],
+    ['unknown', undefined, '不能确定规则是否参与确认'],
+  ])('says from the server refresh state whether the rules take part in confirmation (%s)', async (governed, refresh, sentence) => {
+    routeApi({ board: ok(boardPayload({ refresh })) })
+    const stages = vi.fn()
+    // The pilot flag says the opposite on purpose: a project can be governed without it.
+    const getPilot = vi.fn().mockResolvedValue({ status: 'active', pilot: { enabled: governed === 'no' }, readiness: null, may: { enable: false } })
+    const root = await mountBoard({ projectTargetApi: { get: vi.fn().mockResolvedValue(todoTarget), getPilot }, onNavigateStage: stages })
+    const card = root.querySelector<HTMLElement>(rulesCard)!
+    expect(card.dataset.governed).toBe(governed)
+    expect(card.textContent).toContain(sentence)
+    expect(card.textContent).toContain('不会自动确认')
+    const queue = card.querySelector<HTMLButtonElement>('[data-testid="stock-prep-project-material-rules-open-queue"]')
+    expect(queue !== null).toBe(governed === 'yes')
+    queue?.click()
+    expect(stages.mock.calls).toEqual(governed === 'yes' ? [['refresh-queue']] : [])
+  })
+
+  it('asks before unsaved rules are collapsed, or left for the home page, another project or a changed address', async () => {
+    routeRules()
+    const projectNo = ref(PROJECT_NO)
+    const select = vi.fn((no: string) => { projectNo.value = no })
+    const projectTargetApi = { get: vi.fn().mockResolvedValue(todoTarget) }
+    app = createApp(() => createElement(StockPreparationProjectBoardView, {
+      scope: SCOPE, projectNo: projectNo.value, projectTargetApi, onSelectProjectNo: select,
+    }))
+    app.mount(container!)
+    await flush()
+    const root = container!
+    const choice = await editRules(root)
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    try {
+      root.querySelector<HTMLButtonElement>(rulesToggle)!.click()
+      root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-project-board-back-home"]')!.click()
+      const input = root.querySelector<HTMLInputElement>('[data-testid="stock-prep-project-board-input"]')!
+      input.value = 'SYN-OTHER'
+      input.dispatchEvent(new Event('input'))
+      await nextTick()
+      root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-project-board-open"]')!.click()
+      await flush()
+      expect(confirm).toHaveBeenCalledTimes(3)
+      expect(select).not.toHaveBeenCalled()
+      projectNo.value = 'SYN-OTHER'
+      await flush()
+      expect(confirm).toHaveBeenCalledTimes(4)
+      expect(projectNo.value).toBe(PROJECT_NO)
+      expect(root.querySelector(ruleChoice)).toBe(choice)
+      expect(choice.value).toBe('choose')
+
+      confirm.mockReturnValue(true)
+      projectNo.value = 'SYN-OTHER'
+      await flush()
+      expect(confirm).toHaveBeenCalledTimes(5)
+      expect(root.querySelector('[data-testid="stock-prep-project-board-title"]')).not.toBeNull()
+      expect(root.querySelector(rulesEditor)).toBeNull()
+      expect(root.querySelector(rulesToggle)?.getAttribute('aria-expanded')).toBe('false')
+    } finally { confirm.mockRestore() }
+  })
+
+  it('asks before archiving over unsaved rules, and sends nothing when declined', async () => {
+    routeRules()
+    const archivable = { ...todoTarget, may: { create: false, archive: true, restore: false } }
+    const archive = vi.fn().mockRejectedValue(new Error('synthetic'))
+    const root = await mountBoard({ projectTargetApi: { get: vi.fn().mockResolvedValue(archivable), archive } })
+    const choice = await editRules(root)
+    const press = async (id: string) => { root.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)!.click(); await flush() }
+    await press('stock-prep-project-target-archive')
+    const typed = root.querySelector<HTMLInputElement>('[data-testid="stock-prep-project-target-lifecycle-input"]')!
+    typed.value = PROJECT_NO
+    typed.dispatchEvent(new Event('input'))
+    await nextTick()
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    try {
+      await press('stock-prep-project-target-lifecycle-confirm')
+      expect(confirm).toHaveBeenCalledOnce()
+      expect(archive).not.toHaveBeenCalled()
+      expect(root.querySelector(ruleChoice)).toBe(choice)
+      confirm.mockReturnValue(true)
+      await press('stock-prep-project-target-lifecycle-confirm')
+      expect(archive).toHaveBeenCalledOnce()
+    } finally { confirm.mockRestore() }
+  })
+
+  it('refuses to collapse or leave while the rules are being saved, without asking', async () => {
+    let answer!: (response: Response) => void
+    routeRules(() => new Promise<Response>(resolve => { answer = resolve }))
+    const select = vi.fn()
+    const root = await mountBoard({ projectTargetApi: { get: vi.fn().mockResolvedValue(todoTarget) }, onSelectProjectNo: select })
+    await editRules(root)
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    try {
+      const save = [...root.querySelectorAll<HTMLButtonElement>(`${rulesEditor} button`)].find(button => button.textContent?.trim() === '保存')!
+      save.click()
+      await vi.waitFor(() => expect(answer).toBeTypeOf('function'))
+      await nextTick()
+      root.querySelector<HTMLButtonElement>(rulesToggle)!.click()
+      root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-project-board-back-home"]')!.click()
+      await nextTick()
+      expect(root.querySelector(rulesEditor)?.textContent).toContain('正在保存，完成后才能收起或离开')
+      expect(select).not.toHaveBeenCalled()
+      expect(confirm).not.toHaveBeenCalled()
+      answer(notFound('SYN_REFUSED'))
+      await flush()
+    } finally { confirm.mockRestore() }
+  })
+
+  it('keeps unsaved rules when the registration cannot be read again, and closes them once it names no such sheet', async () => {
+    routeRules()
+    const get = vi.fn().mockResolvedValueOnce(todoTarget)
+    const root = await mountBoard({ projectTargetApi: { get } })
+    const choice = await editRules(root)
+    get.mockRejectedValueOnce(new TypeError('network error'))
+    // The same project opened again: the board and the registration are both read afresh.
+    root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-project-board-open"]')!.click()
+    await flush()
+    expect(get).toHaveBeenCalledTimes(2)
+    expect(root.querySelector('[data-testid="stock-prep-project-target-status"]')).toBeNull()
+    expect(root.querySelector(ruleChoice)).toBe(choice)
+    expect(choice.value).toBe('choose')
+    const recheck = () => root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-project-material-rules-recheck"]')
+    get.mockResolvedValueOnce({ ...todoTarget })
+    recheck()!.click()
+    await flush()
+    expect(recheck()).toBeNull()
+    expect(root.querySelector(ruleChoice)).toBe(choice)
+    get.mockResolvedValueOnce({ ...todoTarget, status: 'archived' })
+    root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-project-board-open"]')!.click()
+    await flush()
+    expect(root.querySelector(rulesCard)).toBeNull()
+  })
+
+  it.each(['another sheet', 'another workspace'])('drops the editor without asking on %s', async change => {
+    routeRules()
+    const scope = ref(SCOPE)
+    const projectTargetApi = { get: vi.fn().mockResolvedValueOnce(todoTarget).mockResolvedValue(replacementTodo) }
+    app = createApp(() => createElement(StockPreparationProjectBoardView, { scope: scope.value, projectNo: PROJECT_NO, projectTargetApi }))
+    app.mount(container!)
+    await flush()
+    await editRules(container!)
+    const confirm = vi.spyOn(window, 'confirm')
+    try {
+      if (change === 'another workspace') scope.value = { ...SCOPE, workspaceId: 'syn-other-workspace' }
+      else container!.querySelector<HTMLButtonElement>('[data-testid="stock-prep-project-board-open"]')!.click()
+      await flush()
+      expect(container!.querySelector(rulesEditor)).toBeNull()
+      // Another workspace has confirmed no sheet of its own yet.
+      expect(container!.querySelector(rulesCard) !== null).toBe(change === 'another sheet')
+      expect(confirm).not.toHaveBeenCalled()
+    } finally { confirm.mockRestore() }
+  })
+
+  describe('表设置 on a home card', () => {
+    const settingsTitle = '[data-testid="stock-prep-project-settings-title"]'
+    const scrolledTo: Element[] = []
+    beforeEach(() => {
+      // jsdom has no scrollIntoView. Record what the page would scroll to.
+      scrolledTo.length = 0
+      HTMLElement.prototype.scrollIntoView = function (this: HTMLElement) { scrolledTo.push(this) }
+    })
+    afterEach(() => { Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView') })
+    async function openSettings(whileLoading?: () => void, props: Record<string, unknown> = {}): Promise<HTMLElement> {
+      const root = mount(StockPreparationProjectBoardView, { scope: SCOPE, ...props })
+      await flush()
+      const button = root.querySelector<HTMLButtonElement>(`[data-project-no="${PROJECT_NO}"] [data-testid="stock-prep-operator-home-card-open"]`)!
+      button.focus()
+      button.click()
+      await nextTick()
+      whileLoading?.()
+      await flush()
+      return root
+    }
+
+    it('opens the project at that section and puts the reader on its heading', async () => {
+      const root = await openSettings()
+      const title = root.querySelector<HTMLElement>(settingsTitle)!
+      expect(title.textContent).toBe('表设置')
+      expect(scrolledTo).toEqual([title])
+      expect(document.activeElement).toBe(title)
+      expect(title.tabIndex).toBe(-1)
+    })
+
+    it('leaves a project opened any other way at the top', async () => {
+      // A deployment without project sheets: 「打开表格」 opens the project page.
+      const readVerifiedSheet = vi.fn().mockResolvedValue({ none: 'disabled' })
+      const root = mount(StockPreparationProjectBoardView, { scope: SCOPE, projectTargetApi: {
+        get: vi.fn().mockResolvedValue(null), list: vi.fn().mockRejectedValue(new Error('disabled')), readVerifiedSheet,
+      } })
+      await flush()
+      root.querySelector<HTMLButtonElement>(`[data-project-no="${PROJECT_NO}"] [data-testid="stock-prep-home-open-sheet"]`)!.click()
+      await flush()
+      expect(readVerifiedSheet).toHaveBeenCalledOnce()
+      expect(root.querySelector(settingsTitle)).not.toBeNull()
+      expect(scrolledTo).toEqual([])
+      expect(document.activeElement).toBe(document.body)
+    })
+
+    it('stays at the error when the project cannot be read', async () => {
+      routeApi({ board: () => notFound('STOCK_PREPARATION_PROJECT_BOARD_NOT_FOUND') })
+      // The sheet itself is registered, so its settings are on the page below the error.
+      const root = await openSettings(undefined, { projectTargetApi: { get: vi.fn().mockResolvedValue(todoTarget) } })
+      expect(root.querySelector(settingsTitle)).not.toBeNull()
+      expect(scrolledTo).toEqual([])
+      expect(document.activeElement).toBe(document.body)
+    })
+
+    it('does nothing to another project opened before the first one was read', async () => {
+      const readBoard = h.apiFetch.getMockImplementation()!
+      let finishFirst!: () => void
+      const first = new Promise<void>(resolve => { finishFirst = resolve })
+      h.apiFetch.mockImplementation(async (path: string, ...rest: unknown[]) => {
+        if (path.includes('/projects/SYN-OTHER/board')) return ok(boardPayload({ projectNo: 'SYN-OTHER' }))
+        if (path.includes('/board')) await first
+        return readBoard(path, ...rest)
+      })
+      const opened = ref('')
+      app = createApp(() => createElement(StockPreparationProjectBoardView, {
+        scope: SCOPE, projectNo: opened.value, onSelectProjectNo: (no: string) => { opened.value = no },
+      }))
+      app.mount(container!)
+      await flush()
+      container!.querySelector<HTMLButtonElement>(`[data-project-no="${PROJECT_NO}"] [data-testid="stock-prep-operator-home-card-open"]`)!.click()
+      await flush()
+      opened.value = 'SYN-OTHER'
+      await flush()
+      expect(container!.querySelector('[data-testid="stock-prep-project-board-title"]')?.textContent).toContain('SYN-OTHER')
+      finishFirst()
+      await flush()
+      expect(container!.querySelector(settingsTitle)).not.toBeNull()
+      expect(scrolledTo).toEqual([])
+    })
+
+    it('does not pull away someone who moved on while it loaded', async () => {
+      const root = await openSettings(() => {
+        container!.querySelector<HTMLButtonElement>('[data-testid="stock-prep-project-board-switch"]')!.focus()
+      })
+      expect(root.querySelector(settingsTitle)).not.toBeNull()
+      expect(scrolledTo).toEqual([])
+      expect((document.activeElement as HTMLElement).dataset.testid).toBe('stock-prep-project-board-switch')
+    })
+  })
+
+  it('puts daily work before 表设置 and 表设置 before 高级', async () => {
+    asYidaAdmin()
+    const root = await mountBoard({ projectTargetApi: { get: vi.fn().mockResolvedValue({ ...todoTarget, may: { create: false, archive: true, restore: false } }) } })
+    const order = ['stock-prep-project-board-actions', 'stock-prep-project-target-status', 'stock-prep-project-board-pull',
+      'stock-prep-project-board-status', 'stock-prep-project-settings-title', 'stock-prep-project-material-rules',
+      'stock-prep-project-board-yida', 'stock-prep-project-advanced', 'stock-prep-project-board-yida-preview-toggle']
+    const found = [...root.querySelectorAll<HTMLElement>('[data-testid]')].map(element => element.dataset.testid!).filter(id => order.includes(id))
+    expect(found).toEqual(order)
   })
 
   it.each(['current', 'cancelled', 'archived', 'workspace changed', 'pull revoked'])(
@@ -1492,6 +1783,21 @@ describe('项目备料页 — the operator project board', () => {
     expect(note()?.value).toBe('current registration')
     expect(root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-project-fields-save"]')?.disabled).toBe(true)
     expect(updateProjectFields).not.toHaveBeenCalled()
+  })
+
+  it('opens the rules on this page without dropping unsaved project fields', async () => {
+    h.permissions = ['stock-prep:read', 'stock-prep:operate', 'stock-prep:pull']
+    const state = { status: 'active', fields: { responsibleLabel: null, note: 'saved', plannedFinishOn: null }, may: { update: true } }
+    const root = await mountBoard({ projectTargetApi: { get: vi.fn().mockResolvedValue(todoTarget), readVerifiedTodo: vi.fn().mockResolvedValue(null),
+      getProjectFields: vi.fn().mockResolvedValue(state), updateProjectFields: vi.fn() } })
+    const note = root.querySelector<HTMLInputElement>('[data-testid="stock-prep-project-fields-note"]')!
+    note.value = 'edited draft'
+    note.dispatchEvent(new Event('input'))
+    await flush()
+    root.querySelector<HTMLButtonElement>(rulesToggle)!.click()
+    await flush()
+    expect(root.querySelector<HTMLInputElement>('[data-testid="stock-prep-project-fields-note"]')).toBe(note)
+    expect(note.value).toBe('edited draft')
   })
 
   it('opens the verified registered pending view on demand for the operator without pull permission', async () => {
@@ -2550,7 +2856,7 @@ describe('项目备料页 — the operator project board', () => {
   /** The shell has no '?projectNo=' in these specs, so a board only appears once one is opened. */
   async function openProjectInShell(root: HTMLElement): Promise<void> {
     const project = root.querySelector<HTMLButtonElement>(`[data-project-no="${PROJECT_NO}"] [data-testid="stock-prep-operator-home-card-open"]`)!
-    expect(project.textContent).toContain('此表设置')
+    expect(project.textContent).toContain('表设置')
     project.click()
     await flush()
   }
@@ -2789,6 +3095,154 @@ describe('项目备料页 — the operator project board', () => {
     expect(onSelectProjectNo.mock.calls).toEqual([[PROJECT_NO]])
     expect(root.querySelector('[data-testid="stock-prep-project-board-title"]')?.textContent).toContain(PROJECT_NO)
     expect(root.querySelector('[data-testid="stock-prep-operator-home"]')).toBeNull()
+  })
+
+  it.each([
+    { name: 'a cancelled write after creating the sheet', created: true, blocked: false, rereads: 1 },
+    { name: 'a blocked preview after creating the sheet', created: true, blocked: true, rereads: 1 },
+    { name: 'a cancelled write on an existing sheet', created: false, blocked: false, rereads: 0 },
+  ])('re-reads the home list only when the run changed it: $name', async ({ created, blocked, rereads }) => {
+    const newProject = 'SYN-NEW-1'
+    let exists = !created
+    const state = () => (exists ? todoTarget : { ...todoTarget, status: 'absent', sheetId: null, viewId: null, todoViewId: null,
+      may: { create: true, archive: false, restore: false } })
+    const projectTargetApi = {
+      get: vi.fn(async () => state()),
+      create: vi.fn(async () => { exists = true; return { ...todoTarget, created: true } }),
+      list: vi.fn().mockResolvedValue(null),
+    }
+    const syncApi = syncApiDouble(blocked
+      ? { dryRun: vi.fn().mockResolvedValue({ status: 'blocked', canApply: false, dryRunToken: null }) } : {})
+    const root = await mountBoard({ projectNo: '', syncApi, projectTargetApi })
+    const listReads = () => projectTargetApi.list.mock.calls.length
+    const directoryReads = () => h.apiFetch.mock.calls.filter(([url]) => String(url).includes('includePullTargets=1')).length
+    const before = { list: listReads(), directory: directoryReads() }
+    const search = root.querySelector<HTMLInputElement>('[data-testid="stock-prep-operator-home-search"]')!
+    search.value = newProject
+    search.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+    root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-home-quick-open"]')!.click()
+    await flush()
+    if (!created) {
+      root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-project-sync-target-prompt-confirm"]')!.click()
+      await flush()
+    }
+    if (!blocked) {
+      // Waiting on the operator: nothing has been re-read yet.
+      expect(listReads()).toBe(before.list)
+      root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-project-sync-target-prompt-cancel"]')!.click()
+      await flush()
+    }
+    expect(projectTargetApi.create).toHaveBeenCalledTimes(created ? 1 : 0)
+    expect(syncApi.apply).not.toHaveBeenCalled()
+    expect(root.querySelector('[data-testid="stock-prep-operator-home"]')).not.toBeNull()
+    expect(root.textContent).toContain(created ? '项目表已建立' : '已取消本次写入')
+    expect(listReads() - before.list).toBe(rereads)
+    expect(directoryReads() - before.directory).toBe(rereads)
+  })
+
+  /** Pull a project that has no sheet yet from the home page, answering its write question when there is one. */
+  async function firstHomePull(options: { probe?: () => Promise<never>; create?: () => Promise<unknown>; dryRun?: () => Promise<unknown>
+    apply?: () => Promise<unknown>; found?: boolean; answer?: 'confirm' | 'cancel' }) {
+    const newProject = 'SYN-NEW-1'
+    let exists = false
+    const state = () => (exists ? todoTarget : { ...todoTarget, status: 'absent', sheetId: null, viewId: null, todoViewId: null,
+      may: { create: true, archive: false, restore: false } })
+    const projectTargetApi = {
+      get: vi.fn(async () => (options.probe ? options.probe() : state())),
+      create: vi.fn(async () => {
+        exists = options.found !== false
+        // From here on the server's directory has the project.
+        if (exists) routeApi({ directory: { projects: [{ projectNo: newProject, sources: ['pull_target'], pendingDecisionCount: 0 }] } })
+        return options.create ? options.create() : { ...todoTarget, created: true }
+      }),
+      list: vi.fn().mockResolvedValue(null),
+    }
+    const syncApi = syncApiDouble({ ...(options.dryRun ? { dryRun: vi.fn(options.dryRun) } : {}), ...(options.apply ? { apply: vi.fn(options.apply) } : {}) })
+    const root = await mountBoard({ projectNo: '', syncApi, projectTargetApi })
+    const listReads = projectTargetApi.list.mock.calls.length
+    const search = root.querySelector<HTMLInputElement>('[data-testid="stock-prep-operator-home-search"]')!
+    search.value = newProject
+    search.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+    root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-home-quick-open"]')!.click()
+    await flush()
+    if (options.answer) {
+      root.querySelector<HTMLButtonElement>(`[data-testid="stock-prep-project-sync-target-prompt-${options.answer}"]`)!.click()
+      await flush()
+    }
+    expect(root.querySelector('[data-testid="stock-prep-operator-home"]')).not.toBeNull()
+    expect(projectTargetApi.create).toHaveBeenCalledTimes(options.probe ? 0 : 1)
+    return { syncApi, rereads: projectTargetApi.list.mock.calls.length - listReads,
+      card: root.querySelector(`[data-testid="stock-prep-operator-home-card"][data-project-no="${newProject}"]`),
+      error: root.querySelector('[data-testid="stock-prep-home-pull-error"]')?.textContent?.trim() ?? '' }
+  }
+
+  it.each([
+    { status: 504 },
+    { status: 409, code: 'TABLE_ACTION_DRY_RUN_TOKEN_INVALID' },
+    { status: 409, code: 'STOCK_PREP_PROJECT_WRITE_LOCKED' },
+  ])('a first pull whose write answer was lost ($status $code): asks to check the project and lists it', async ({ status, code }) => {
+    const { syncApi, card, error } = await firstHomePull({ answer: 'confirm',
+      apply: async () => { throw new StockPreparationProjectSyncCallError(status, '/apply', { code }) } })
+    expect(syncApi.apply).toHaveBeenCalledTimes(1)
+    expect(error).toContain('写入结果需要核对')
+    expect(error).not.toContain('没有变化')
+    expect(card).not.toBeNull()
+  })
+
+  it('a first pull that found a sheet made meanwhile lists the project even when the write is cancelled', async () => {
+    const { syncApi, card } = await firstHomePull({ answer: 'cancel',
+      create: async () => { throw new StockPreparationProjectTargetCallError(409, 'POST', { code: 'STOCK_PREPARATION_PROJECT_TARGET_EXISTS' }) } })
+    expect(syncApi.apply).not.toHaveBeenCalled()
+    expect(card).not.toBeNull()
+  })
+
+  it.each([
+    { name: 'a check that took too long', status: 503, code: 'STOCK_PREPARATION_PLM_PROJECT_CHECK_SLOW', rereads: 0,
+      says: '核对这个项目的物料超时了，规定时间内还没有查到物料。未创建备料表。请稍后再拉取一次；若多次如此，请联系管理员查看 PLM 是否繁忙。' },
+    { name: 'a next step that asks for the code', status: 500, code: 'STOCK_PREPARATION_ROUTE_FAILED', rereads: 0,
+      says: '这一步没能完成,服务器那边出了问题。先刷新看一下结果再决定要不要重试;如果一直这样,请把这条报错代码给平台管理员。 (STOCK_PREPARATION_ROUTE_FAILED)' },
+    { name: 'no code came back, so none is asked for', status: 403, code: null, rereads: 0,
+      says: '这一步没有保存成功,数据没有变化。' },
+    { name: 'a lost create answer', status: 504, code: null, rereads: 1,
+      says: '没能确认建表是否完成,这个项目的备料表可能已经建好;这次没有拉取数据。请过几分钟再拉取一次;不会建出第二张表。' },
+  ])('the home page says the next step of a refused create too: $name', async ({ status, code, rereads, says }) => {
+    const pulled = await firstHomePull({ found: false, create: async () => { throw new StockPreparationProjectTargetCallError(status, 'POST', { code }) } })
+    expect(pulled.syncApi.dryRun).not.toHaveBeenCalled()
+    expect(pulled.error).toBe(says)
+    expect(pulled.rereads).toBe(rereads)
+  })
+
+  it.each([
+    { error: new TypeError('synthetic connection reset'), says: '没能读到这个项目的备料表状态,这次没有拉取,什么都没有改动。' },
+    { error: new StockPreparationProjectTargetCallError(500, 'GET', { code: 'SOME_FAILURE' }),
+      says: '没能读到这个项目的备料表状态,这次没有拉取,什么都没有改动。请再试一次;一直这样就把报错代码给管理员。 (SOME_FAILURE)' },
+  ])('a sheet state that could not be read: the home page asks for the error code only when it shows one ($error.message)', async ({ error, says }) => {
+    expect((await firstHomePull({ probe: async () => { throw error } })).error).toBe(says)
+  })
+
+  it.each([
+    { locale: 'zh-CN', status: 409, code: 'STOCK_PREP_PROJECT_WRITE_LOCKED',
+      says: '项目表已建立。另一次同步正在写入这张备料表。等它写完再试算一次;这次没有写入数据。' },
+    { locale: 'en', status: 409, code: 'STOCK_PREP_PROJECT_WRITE_LOCKED',
+      says: 'The project sheet was created. Another run is writing this stock-prep sheet right now. Try again once it finishes; no data was written this time.' },
+    // Its next step is about the technical details, which only the project page has.
+    { locale: 'zh-CN', status: 422, code: 'SOME_REFUSAL', says: '项目表已建立。没能连上取数,原因暂时无法判断' },
+    { locale: 'en', status: 422, code: 'SOME_REFUSAL', says: 'The project sheet was created. Could not reach the source, and the cause could not be identified' },
+  ])('a first pull refused at the preview: the home page says the next step it can offer ($locale $code)', async ({ locale, status, code, says }) => {
+    h.locale = locale
+    const { syncApi, card, error } = await firstHomePull({
+      dryRun: async () => { throw new StockPreparationProjectSyncCallError(status, '/dry-run', { code }) } })
+    expect(error).toBe(says)
+    expect(syncApi.apply).not.toHaveBeenCalled()
+    expect(card).not.toBeNull()
+  })
+
+  it('a first pull whose preview brought nothing to write with: the home page says so, not that the preview went well', async () => {
+    const { syncApi, error } = await firstHomePull({ dryRun: async () => ({ status: 'ready', canApply: true, dryRunToken: null, counts: { add: 2 } }) })
+    expect(error).toBe('项目表已建立。没有可以执行的计划,所以没有写入。请重新试算一次。这次没有写入数据。')
+    expect(syncApi.apply).not.toHaveBeenCalled()
   })
 
   it('retains the typed number and the list on a refused preview, without loading a board or writing', async () => {

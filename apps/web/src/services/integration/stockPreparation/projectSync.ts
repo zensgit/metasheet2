@@ -173,7 +173,8 @@ export type StockPreparationProjectSyncReason =
   | 'WRITE_FAILED'
   // Batch-refresh phase 0 step 1 — the write was refused or stopped by the project write lock. Each has
   // its own next step, and none of them may read 「数据没有变化,再点一次」 when that is not what happened:
-  // LOCKED (someone else is writing: retry later), SUPERSEDED (a newer preview exists: preview again),
+  // LOCKED (a write is running, possibly an earlier copy of this one: check the sheet),
+  // SUPERSEDED (a newer preview exists: preview again),
   // INTERRUPTED (this run lost its write turn part-way: some rows may have landed; preview again),
   // LOCK_UNAVAILABLE (the write-lock store is down: ask the platform admin).
   | 'WRITE_PROJECT_LOCKED'
@@ -181,8 +182,9 @@ export type StockPreparationProjectSyncReason =
   | 'WRITE_INTERRUPTED'
   | 'WRITE_LOCK_UNAVAILABLE'
   // Review round 1: the write-lock refusals split by what actually happened. BUSY: lost a race for the
-  // lock, no writer. TAKEN_OVER: the run lost its turn before writing anything. LOCK_FAILED_MIDWAY: the
-  // lock store failed after some rows landed (they may be on the sheet; never "nothing changed").
+  // lock, no writer (an earlier copy of this write may still have run). TAKEN_OVER: the run lost its turn
+  // before writing anything. LOCK_FAILED_MIDWAY: the lock store failed after some rows landed (they may be
+  // on the sheet; never "nothing changed").
   | 'WRITE_LOCK_BUSY'
   | 'WRITE_TAKEN_OVER'
   | 'WRITE_LOCK_FAILED_MIDWAY'
@@ -190,6 +192,9 @@ export type StockPreparationProjectSyncReason =
   // written" nor "rows landed" can be claimed (F1). And: the token was minted unbound (a preview by a
   // caller without write rights, or one from before the lock existed) — not "a newer preview exists" (F6).
   | 'WRITE_STOPPED_UNCONFIRMED'
+  // No answer to the write (the connection dropped, or a gateway gave up first), or only the refusal of a second copy the
+  // browser sent: the server may well have finished it.
+  | 'WRITE_ANSWER_LOST'
   | 'WRITE_TOKEN_UNBOUND'
   // S2 (R-36, Q4): the puller looked at the preview of a freshly created sheet and chose not to write.
   // Nothing was written; the new sheet stays (empty, 「还没拉过」) — there is no 「撤销新建」.
@@ -252,6 +257,8 @@ export type StockPreparationProjectSyncReason =
   // archive). Its own reason because BATCH_ARCHIVE_NOT_ATTEMPTED says nothing was written, and here
   // some rows were.
   | 'BATCH_ARCHIVE_WRITE_INCOMPLETE'
+  // The write's answer was lost (WRITE_ANSWER_LOST): all, some or none of the rows may be in the sheet.
+  | 'BATCH_ARCHIVE_WRITE_UNCONFIRMED'
 
 export interface StockPreparationProjectSyncStepDescriptor {
   id: StockPreparationProjectSyncStepId
@@ -555,6 +562,8 @@ export type StockPreparationProjectSyncVerdict =
   // rows may already be in the sheet. Never `blocked`, whose headline is 「数据没有变化」 (G-4: `blocked` is reserved
   // for runs where nothing was written).
   | 'interrupted'
+  // WRITE_ANSWER_LOST: whether the write finished is not known. Not `interrupted`, which says that it stopped part-way.
+  | 'write_unconfirmed'
   | 'blocked'
   | 'not_run'
 
@@ -847,8 +856,8 @@ export const STOCK_PREP_PROJECT_WRITE_LOCK_NOT_WIRED_CODE = 'STOCK_PREP_PROJECT_
  * `partial` is the server's TRI-STATE `details.partial` (`true` a host write was attempted, `false` none
  * was, `null` not reported), `detailReason` its `details.reason`. "Rows may have landed" only on `true`;
  * "nothing was written" only on a positive `false` (or a refusal that by construction precedes every
- * write: a busy sheet, a lock that is not wired); an unreported stop gets the neutral sentence. A lost
- * race never claims that someone else is writing.
+ * write: a lock that is not wired). A busy sheet says neither: an earlier copy of the same request may be the
+ * one writing. An unreported stop gets the neutral sentence. A lost race never claims that someone else is writing.
  */
 export function classifyWriteLockFailure(
   errorCode: string | null,
@@ -1007,15 +1016,29 @@ const STOCK_PREP_WRITE_MAY_HAVE_LANDED_REASONS: readonly StockPreparationProject
   'WRITE_ROW_CHANGED_MIDWAY',
   'WRITE_STOPPED_UNCONFIRMED',
 ])
+/**
+ * This write's own outcome is not known. A browser sends a request again by itself when its connection drops, so the
+ * run holding the lock may be the first copy of this very write.
+ */
+const STOCK_PREP_WRITE_UNKNOWN_REASONS: readonly StockPreparationProjectSyncReason[] = Object.freeze([
+  'WRITE_ANSWER_LOST',
+  'WRITE_PROJECT_LOCKED',
+  'WRITE_LOCK_BUSY',
+])
 const STOCK_PREP_WRITE_NEUTRAL_STOP_REASONS: readonly StockPreparationProjectSyncReason[] = Object.freeze([
   'WRITE_ROW_CHANGED',
   'WRITE_CHANGE_PLAN_STALE',
   'WRITE_PROTECTED_SPEC_CHANGE',
 ])
 
+/** Whether this step is a write whose own outcome is not known: neither done nor failed. */
+export function applyStepUnconfirmed(step: StockPreparationProjectSyncStepResult | null | undefined): boolean {
+  return step?.id === 'apply' && step.status === 'fail' && STOCK_PREP_WRITE_UNKNOWN_REASONS.includes(step.reason)
+}
+
 export function applyStepMayHaveLanded(step: StockPreparationProjectSyncStepResult | null | undefined): boolean {
   if (!step || step.id !== 'apply' || step.status !== 'fail') return false
-  if (STOCK_PREP_WRITE_MAY_HAVE_LANDED_REASONS.includes(step.reason)) return true
+  if (STOCK_PREP_WRITE_MAY_HAVE_LANDED_REASONS.includes(step.reason) || applyStepUnconfirmed(step)) return true
   const partial = step.detail ? step.detail.partial : undefined
   if (partial === 1) return true
   return STOCK_PREP_WRITE_NEUTRAL_STOP_REASONS.includes(step.reason) && partial !== 0
@@ -1059,6 +1082,7 @@ export function summarizeProjectSync(
   else if (plan?.reason === 'PLAN_REVIEW_PENDING' || write?.reason === 'WRITE_REVIEW_PENDING') verdict = 'review_pending'
   else if (plan?.reason === 'PLAN_RECOVERY_PENDING' || write?.reason === 'WRITE_RECOVERY_PENDING') verdict = 'awaiting_recovery'
   // PR-8 review fix B1: a write that stopped after rows may have landed never reads 「数据没有变化」.
+  else if (applyStepUnconfirmed(write)) verdict = 'write_unconfirmed'
   else if (applyStepMayHaveLanded(write)) verdict = 'interrupted'
   else if (steps.length > 0) verdict = 'blocked'
 
@@ -1352,10 +1376,13 @@ export class StockPreparationProjectSyncCallError extends Error {
   /** True when the transport succeeded and the payload was not this API's envelope. */
   malformed: boolean
 
+  /** True when the call failed and its body was not this API's envelope (an error page, a cut-off answer). */
+  unreadable: boolean
+
   constructor(
     status: number,
     route: string,
-    options: { code?: string | null; malformed?: boolean; detailTarget?: string | null; detailReason?: string | null; detailPartial?: unknown; detailHoldCount?: unknown; detailPendingReviews?: unknown } = {},
+    options: { code?: string | null; malformed?: boolean; unreadable?: boolean; detailTarget?: string | null; detailReason?: string | null; detailPartial?: unknown; detailHoldCount?: unknown; detailPendingReviews?: unknown } = {},
   ) {
     super(`stock-preparation project sync call failed (${route} -> ${status})`)
     this.name = 'StockPreparationProjectSyncCallError'
@@ -1371,6 +1398,7 @@ export class StockPreparationProjectSyncCallError extends Error {
       ? options.detailPendingReviews
       : null
     this.malformed = options.malformed === true
+    this.unreadable = options.unreadable === true
   }
 }
 
@@ -1380,6 +1408,27 @@ function statusOf(error: unknown): number {
 
 function codeOf(error: unknown): string | null {
   return error instanceof StockPreparationProjectSyncCallError ? error.code : null
+}
+
+/**
+ * The write was sent and this server's own answer never came: nothing arrived, it could not be read (any 4xx but a 409
+ * refused the request, readable or not), or a gateway answered in its place (502 / 503 / 504 without this server's code). An apply reads the whole BOM again, so on a slow
+ * PLM the gateway can give up while the server goes on writing.
+ *
+ * Also a token that is already gone. When the connection drops before an answer, the browser itself sends the request
+ * again; the first copy used the token and may have written, the second gets this code. `expired` is the server's word
+ * that nobody had used the token, so that one is a plain refusal.
+ *
+ * Two more refusals such a second copy can get: a source-read authorization that is already spent (it covers one run,
+ * and that run may be the first copy), and a 409 whose code did not arrive, which can be any of the above.
+ */
+function writeAnswerLost(error: unknown): boolean {
+  const reason = error instanceof StockPreparationProjectSyncCallError ? error.detailReason : null
+  if (codeOf(error) === 'TABLE_ACTION_DRY_RUN_TOKEN_INVALID') return reason !== 'expired'
+  if (codeOf(error) === 'B2A_AUTHORIZATION_INVALID') return reason === 'operation_already_consumed'
+  if (codeOf(error) !== null) return false
+  if (isMalformed(error) || [0, 409, 502, 503, 504].includes(statusOf(error))) return true
+  return error instanceof StockPreparationProjectSyncCallError && error.unreadable && error.status >= 500
 }
 
 function isMalformed(error: unknown): boolean {
@@ -1777,7 +1826,8 @@ export async function runStockPreparationProjectSync(
       writeOk = true
       writePartial = true
     } else {
-      record(result(3, 'apply', 'fail', 'WRITE_FAILED', detail))
+      // An answer without a status this page knows does not say whether rows were written.
+      record(result(3, 'apply', 'fail', applyStatus === STOCK_PREPARATION_UNKNOWN_TOKEN ? 'WRITE_ANSWER_LOST' : 'WRITE_FAILED', detail))
     }
   } catch (error) {
     const detail: Record<string, string | number> = { status: statusOf(error) }
@@ -1815,7 +1865,7 @@ export async function runStockPreparationProjectSync(
       if (pendingReviews !== null) detail.pendingReviews = pendingReviews
       record(result(3, 'apply', 'skip', 'WRITE_REVIEW_PENDING', detail))
     } else {
-      record(result(3, 'apply', 'fail', lockReason ?? refreshReason ?? 'WRITE_FAILED', detail))
+      record(result(3, 'apply', 'fail', lockReason ?? refreshReason ?? (writeAnswerLost(error) ? 'WRITE_ANSWER_LOST' : 'WRITE_FAILED'), detail))
     }
   }
 
@@ -1825,7 +1875,7 @@ export async function runStockPreparationProjectSync(
     // be false — the archive is skipped as an incomplete write instead (its own sentence: some rows did not land).
     const write = steps.find((step) => step.id === 'apply')
     if (applyStepMayHaveLanded(write)) {
-      record(result(4, 'archive', 'skip', 'BATCH_ARCHIVE_WRITE_INCOMPLETE', {}))
+      record(result(4, 'archive', 'skip', applyStepUnconfirmed(write) ? 'BATCH_ARCHIVE_WRITE_UNCONFIRMED' : 'BATCH_ARCHIVE_WRITE_INCOMPLETE', {}))
       return done()
     }
     record(result(4, 'archive', 'skip', 'BATCH_ARCHIVE_NOT_ATTEMPTED', {}))
@@ -1987,6 +2037,7 @@ async function readEnvelope<T>(response: Response | undefined, route: string): P
       : {}
     throw new StockPreparationProjectSyncCallError(status, route, {
       code: clampErrorCode(envelope?.error?.code),
+      unreadable: envelope === null,
       // Clamped to lower_snake tokens inside the constructor; anything else is dropped.
       detailTarget: typeof detailRecord.target === 'string' ? detailRecord.target : null,
       detailReason: typeof detailRecord.reason === 'string' ? detailRecord.reason : null,

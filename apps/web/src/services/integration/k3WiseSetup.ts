@@ -177,6 +177,8 @@ export interface K3WiseSetupForm {
   bomAuditPath: string
   sqlEnabled: boolean
   sqlSystemId: string
+  /** Status the SQL system was loaded or saved with; blank when there is none yet. */
+  sqlSystemStatus: IntegrationSystemStatus | ''
   sqlHasCredentials: boolean
   sqlName: string
   sqlMode: K3SqlServerMode
@@ -986,6 +988,7 @@ export function createDefaultK3WiseSetupForm(): K3WiseSetupForm {
     bomAuditPath: '/K3API/BOM/Audit',
     sqlEnabled: false,
     sqlSystemId: '',
+    sqlSystemStatus: '',
     sqlHasCredentials: false,
     sqlName: 'K3 WISE SQL Server',
     sqlMode: 'readonly',
@@ -1952,7 +1955,6 @@ export function buildK3WiseSetupPayloads(form: K3WiseSetupForm): K3WiseSetupPayl
   const baseSystem = {
     tenantId: resolveTenantId(form),
     workspaceId,
-    status: 'active',
   }
   const webApiCredentials: Record<string, unknown> = {}
   if (trim(form.authorityCode) || trim(form.username) || trim(form.acctId) || trim(form.password)) {
@@ -1963,7 +1965,9 @@ export function buildK3WiseSetupPayloads(form: K3WiseSetupForm): K3WiseSetupPayl
   }
   const webApi = {
     ...baseSystem,
-    ...(optionalString(form.webApiSystemId) ? { id: trim(form.webApiSystemId) } : {}),
+    // Only a new system names its status. This page has no enable control for the WebAPI, so saving
+    // it must not re-enable a K3 write target that somebody disabled.
+    ...(optionalString(form.webApiSystemId) ? { id: trim(form.webApiSystemId) } : { status: 'active' }),
     name: trim(form.webApiName),
     kind: WEBAPI_KIND,
     role: 'target',
@@ -2018,7 +2022,8 @@ export function buildK3WiseSetupPayloads(form: K3WiseSetupForm): K3WiseSetupPayl
 
   if (!form.sqlEnabled) {
     const sqlSystemId = optionalString(form.sqlSystemId)
-    if (sqlSystemId) {
+    // Already disabled when loaded: nothing to change, so do not touch it.
+    if (sqlSystemId && form.sqlSystemStatus !== 'inactive') {
       return {
         webApi,
         sqlServer: {
@@ -2046,6 +2051,8 @@ export function buildK3WiseSetupPayloads(form: K3WiseSetupForm): K3WiseSetupPayl
   const sqlServer = {
     ...baseSystem,
     ...(optionalString(form.sqlSystemId) ? { id: trim(form.sqlSystemId) } : {}),
+    // The checkbox is the enable control: name the status only for a new system or when it was ticked here.
+    ...(!optionalString(form.sqlSystemId) || form.sqlSystemStatus === 'inactive' ? { status: 'active' } : {}),
     name: trim(form.sqlName),
     kind: SQLSERVER_KIND,
     role: 'bidirectional',
@@ -2212,8 +2219,9 @@ export function applyExternalSystemToForm(form: K3WiseSetupForm, system: Integra
   }
   if (system.kind === SQLSERVER_KIND) {
     const config = system.config || {}
-    next.sqlEnabled = true
+    next.sqlEnabled = system.status !== 'inactive'
     next.sqlSystemId = system.id
+    next.sqlSystemStatus = system.status
     next.sqlHasCredentials = system.hasCredentials === true
     next.sqlUsername = ''
     next.sqlPassword = ''

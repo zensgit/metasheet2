@@ -323,6 +323,8 @@ export interface MetaViewMeta {
   computedFilterSort?: boolean
   ignoredSortFieldIds?: string[]
   ignoredFilterFieldIds?: string[]
+  /** Present exactly when the server narrowed the read to a batch. `total`: the batch records this reader can read. */
+  batchRows?: { total: number }
   capabilityOrigin?: MetaCapabilityOrigin
   permissions?: MetaScopedPermissions
 }
@@ -416,6 +418,8 @@ export interface MetaManualRowParentOption {
 export interface MetaManualRowParentOptionsPage {
   items: MetaManualRowParentOption[]
   truncated: boolean
+  /** Only for a request that names a `component`, and only when the server is sure of it. */
+  childParent?: { code: string; name: string }
 }
 
 /**
@@ -1257,6 +1261,8 @@ export interface UpdateFieldInput {
   type?: string
   property?: Record<string, unknown>
   order?: number
+  /** Move the field to where this one stands: after it when moving down, before it when moving up. Not with `order`. */
+  takePlaceOf?: string
 }
 
 export interface CreateViewInput {
@@ -1487,6 +1493,12 @@ export type AutomationActionType =
   // R-69 1b-iii: run an integration job (stock-prep pull, DRY RUN ONLY) on a schedule.cron rule; offered only
   // while the server switch is on (session feature integrationAutomationRunAction). R-69 is OPEN.
   | 'run_integration_job'
+  // iPaaS S3-b1: read one approved external source on a schedule. Offered only while the session feature
+  // integrationAutomationCallConnection is on. Step names and earlier-step references also need automationStepOutputs.
+  | 'call_connection'
+  // iPaaS S4-c: reshape the rows an earlier read (or reshape) step produced. Offered only while both
+  // integrationAutomationCallConnection and automationStepOutputs are on, and an earlier named producer exists.
+  | 'transform_records'
   // Legacy aliases
   | 'notify'
   | 'update_field'

@@ -437,6 +437,14 @@ export const STOCK_PREP_WORKBENCH_CAPABILITIES: readonly StockPrepCapability[] =
     path: '/api/integration/stock-preparation/projects/:projectNo/target/material-change-rules',
     control: 'stock-prep-project-material-change-rules-set',
   }),
+  // The list of sheets and the plan each one uses: the same readers as one project's settings.
+  Object.freeze({
+    capability: 'projectTarget.materialChangeRulesUsage',
+    code: STOCK_PREP_PULL,
+    method: 'GET',
+    path: '/api/integration/stock-preparation/material-change-rules/usage',
+    control: 'stock-prep-material-change-rules-usage',
+  }),
   // 批次标识 BI-1b (R-65) — byte-equal to the plugin manifest's pull-batch status row. `control: null`: no control renders
   // this ADMIN read yet (BI-3 / BI-7 give it one), so F-04 does not pair it.
   Object.freeze({

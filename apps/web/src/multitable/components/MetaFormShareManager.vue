@@ -11,12 +11,14 @@
         <div v-if="loading" class="meta-form-share__empty">{{ f('state.loading') }}</div>
 
         <template v-else>
+          <p v-if="lockedHint" class="meta-form-share__hint" data-form-share-locked="true">{{ lockedHint }}</p>
           <div class="meta-form-share__toggle-row">
             <label class="meta-form-share__toggle">
               <input
                 type="checkbox"
                 :checked="config?.enabled"
                 data-form-share-toggle="true"
+                :disabled="!!lockedHint"
                 @change="onToggleEnabled"
               />
               <span>{{ config?.enabled ? f('toggle.enabled') : f('toggle.disabled') }}</span>
@@ -37,7 +39,7 @@
                 class="meta-form-share__input"
                 :value="config.accessMode"
                 data-form-share-access-mode="true"
-                :disabled="busy"
+                :disabled="writeBlocked"
                 @change="onAccessModeChange"
               >
                 <option value="public">{{ f('access.option.public') }}</option>
@@ -59,7 +61,7 @@
             <div v-if="showAllowlistSection" class="meta-form-share__allowlist-section">
               <div class="meta-form-share__allowlist-header">
                 <div>
-                  <label class="meta-form-share__label" for="meta-form-share-allowlist-search">{{ f('allowlist.label') }}</label>
+                  <label class="meta-form-share__label" :for="lockedHint ? undefined : 'meta-form-share-allowlist-search'">{{ f('allowlist.label') }}</label>
                   <p class="meta-form-share__hint">
                     {{ f('allowlist.hint') }}
                   </p>
@@ -75,6 +77,7 @@
               </div>
 
               <input
+                v-if="!lockedHint"
                 id="meta-form-share-allowlist-search"
                 v-model.trim="candidateQuery"
                 class="meta-form-share__input"
@@ -108,7 +111,7 @@
                     <button
                       class="meta-form-share__chip-remove"
                       type="button"
-                      :disabled="busy"
+                      :disabled="writeBlocked"
                       :data-form-share-remove-user="user.subjectId"
                       @click="void removeAllowedSubject('user', user.subjectId)"
                     >
@@ -117,7 +120,7 @@
                   </span>
                 </div>
                 <div v-else class="meta-form-share__empty">
-                  {{ f('allowlist.userEmpty') }}
+                  {{ f(lockedHint ? 'allowlist.userEmptyLocked' : 'allowlist.userEmpty') }}
                 </div>
               </div>
 
@@ -144,7 +147,7 @@
                     <button
                       class="meta-form-share__chip-remove"
                       type="button"
-                      :disabled="busy"
+                      :disabled="writeBlocked"
                       :data-form-share-remove-group="group.subjectId"
                       @click="void removeAllowedSubject('member-group', group.subjectId)"
                     >
@@ -153,11 +156,12 @@
                   </span>
                 </div>
                 <div v-else class="meta-form-share__empty">
-                  {{ f('allowlist.groupEmpty') }}
+                  {{ f(lockedHint ? 'allowlist.groupEmptyLocked' : 'allowlist.groupEmpty') }}
                 </div>
               </div>
 
-              <div class="meta-form-share__allowlist-subsection">
+              <!-- Read-only (lockedHint): nobody can be added, so no search result and no request to type one. -->
+              <div v-if="!lockedHint" class="meta-form-share__allowlist-subsection">
                 <label class="meta-form-share__label">{{ f('candidate.addSection') }}</label>
                 <div v-if="candidatesLoading" class="meta-form-share__empty">{{ f('candidate.loading') }}</div>
                 <!-- #5795: a term-less candidate call answers `requiresQuery` + no items (the endpoint no
@@ -174,7 +178,7 @@
                     :key="`${candidate.subjectType}:${candidate.subjectId}`"
                     class="meta-form-share__candidate"
                     type="button"
-                    :disabled="busy || (candidate.subjectType === 'user' && !candidate.isActive)"
+                    :disabled="writeBlocked || (candidate.subjectType === 'user' && !candidate.isActive)"
                     :data-form-share-add-subject="`${candidate.subjectType}:${candidate.subjectId}`"
                     @click="void addAllowedSubject(candidate)"
                   >
@@ -230,7 +234,7 @@
                 class="meta-form-share__btn"
                 type="button"
                 data-form-share-regenerate="true"
-                :disabled="busy"
+                :disabled="writeBlocked"
                 @click="onRegenerate"
               >
                 {{ f('link.regenerate') }}
@@ -251,6 +255,7 @@
                   type="date"
                   :value="expiryDateValue"
                   data-form-share-expiry="true"
+                  :disabled="!!lockedHint"
                   @change="onExpiryChange"
                 />
                 <button
@@ -258,7 +263,7 @@
                   class="meta-form-share__btn"
                   type="button"
                   data-form-share-clear-expiry="true"
-                  :disabled="busy"
+                  :disabled="writeBlocked"
                   @click="onClearExpiry"
                 >
                   {{ f('expiry.none') }}
@@ -295,6 +300,9 @@ const props = defineProps<{
   viewId: string
   visible: boolean
   client?: MultitableApiClient
+  // Owner decision 2026-12-24, non-empty: this member may not change the view's shared settings, so enabling the
+  // share, its audience, expiry and token are read-only under this text. Reading and copying the link stay.
+  lockedHint?: string | null
 }>()
 
 const emit = defineEmits<{
@@ -306,6 +314,7 @@ const config = ref<FormShareConfig | null>(null)
 const loading = ref(false)
 const error = ref<string | null>(null)
 const busy = ref(false)
+const writeBlocked = computed(() => busy.value || !!props.lockedHint)
 const copied = ref(false)
 const copyFailed = ref(false)
 const candidateQuery = ref('')
@@ -422,7 +431,7 @@ function scheduleCandidateLoad() {
 }
 
 async function persistAllowlist(update: Pick<FormShareConfig, 'allowedUserIds' | 'allowedMemberGroupIds'>) {
-  if (!props.client || busy.value || !config.value) return
+  if (!props.client || writeBlocked.value || !config.value) return
   busy.value = true
   error.value = null
   try {
@@ -467,7 +476,7 @@ async function removeAllowedSubject(subjectType: 'user' | 'member-group', subjec
 }
 
 async function onToggleEnabled() {
-  if (!props.client || busy.value) return
+  if (!props.client || writeBlocked.value) return
   busy.value = true
   error.value = null
   try {
@@ -483,7 +492,7 @@ async function onToggleEnabled() {
 }
 
 async function onAccessModeChange(event: Event) {
-  if (!props.client || busy.value || !config.value) return
+  if (!props.client || writeBlocked.value || !config.value) return
   const select = event.target as HTMLSelectElement | null
   if (!select) return
   if (
@@ -510,7 +519,7 @@ async function onAccessModeChange(event: Event) {
 }
 
 async function onRegenerate() {
-  if (!props.client || busy.value) return
+  if (!props.client || writeBlocked.value) return
   busy.value = true
   error.value = null
   try {
@@ -546,7 +555,7 @@ function onPreview() {
 }
 
 async function onExpiryChange(event: Event) {
-  if (!props.client || busy.value) return
+  if (!props.client || writeBlocked.value) return
   const input = event.target as HTMLInputElement
   const dateStr = input.value
   if (!dateStr) return
@@ -565,7 +574,7 @@ async function onExpiryChange(event: Event) {
 }
 
 async function onClearExpiry() {
-  if (!props.client || busy.value) return
+  if (!props.client || writeBlocked.value) return
   busy.value = true
   error.value = null
   try {

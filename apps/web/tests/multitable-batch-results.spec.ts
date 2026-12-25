@@ -8,6 +8,8 @@ import type { BatchPushContext, BatchResultConfig } from '../src/multitable/api/
 import BatchResultEditor from '../src/views/approval/BatchResultEditor.vue'
 import MetaBatchResultConfig from '../src/multitable/components/MetaBatchResultConfig.vue'
 import BatchPushContext from '../src/views/approval/BatchPushContext.vue'
+import { createMemoryHistory, createRouter } from 'vue-router'
+import { ROUTE_PATHS } from '../src/router/types'
 
 let app: ReturnType<typeof createApp> | undefined
 const flush = async () => { for (let i = 0; i < 8; i++) await new Promise(resolve => setTimeout(resolve, 0)) }
@@ -37,6 +39,58 @@ function mountBatchContext() {
   app = createApp({ render: () => h(BatchPushContext, props) }); app.mount(host)
   return props
 }
+it('opens the source table through the real multitable route, and offers no link without a view', async () => {
+  const get = vi.spyOn(multitableClient, 'getBatchPushContext').mockResolvedValue({ ...context(), sheetId: 's/1', viewId: 'v 1', handling: null })
+  const props = mountBatchContext()
+  await flush()
+  const href = document.querySelector('[data-testid="batch-open-source"]')!.getAttribute('href')!
+  expect(href).toBe('/multitable/s%2F1/v%201?batchRows=instance')
+  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: ROUTE_PATHS.MULTITABLE, name: 'sheet', component: {} }] })
+  expect(router.resolve(href)).toMatchObject({ name: 'sheet', params: { sheetId: 's/1', viewId: 'v 1' }, query: { batchRows: 'instance' } })
+  get.mockResolvedValue({ ...context(), handling: null })
+  props.version = 2
+  await flush()
+  expect(document.querySelector('[data-testid="batch-push-context"]')!.textContent).toContain('Batch records')
+  expect(document.querySelector('[data-testid="batch-open-source"]')).toBeNull()
+})
+it('collapses system and empty columns until asked, and never the title, grouping or result columns', async () => {
+  const text = (id: string) => ({ id, name: id, type: 'string' })
+  const data: BatchPushContext = { groupId: 'group', sheetId: 'sheet', changedRecordIds: [],
+    fields: ['key', 'runId', 'name', 'group', 'result', 'empty', 'sometimes', 'braces', 'zero', 'mixed'].map(text),
+    hiddenFieldIds: ['runId'], groupFieldIds: ['group'],
+    rows: [1, 2].map(n => ({ id: `r${n}`, version: 1, data: {
+      key: JSON.stringify({ part: n }), runId: `run-${n}`, name: '', group: '', empty: n === 1 ? ' ' : null,
+      sometimes: n === 1 ? 'A' : '', braces: '{ not JSON', zero: 0, mixed: n === 1 ? '{"a":1}' : 'plain',
+    } })),
+    handling: { fields: [{ id: 'result', name: 'result', type: 'longText' }], requiredFieldIds: [], round: null, editableRecordIds: [], savedRecordIds: [] } }
+  vi.spyOn(multitableClient, 'getBatchPushContext').mockResolvedValue(data)
+  mountBatchContext()
+  await flush()
+  const columns = () => [...document.querySelectorAll('.batch-context-scroll th')].slice(1).map(item => item.textContent)
+  expect(columns()).toEqual(['name', 'group', 'result', 'sometimes', 'braces', 'zero', 'mixed'])
+  await click('Show all columns')
+  expect(columns()).toEqual(data.fields.map(field => field.id))
+  await click('Collapse system and empty columns')
+  expect(columns()).toHaveLength(7)
+})
+it('says that an approval step needs no input, and how to collect some only when nothing is configured', async () => {
+  const note = () => document.querySelector('[data-testid="batch-approval-only"]')?.textContent ?? ''
+  const get = vi.spyOn(multitableClient, 'getBatchPushContext').mockResolvedValue({ ...context(), handling: null, approvalStep: true })
+  const props = mountBatchContext()
+  await flush()
+  expect(note()).toContain('only needs approval')
+  expect(note()).toContain('administrator adds a handler step')
+  get.mockResolvedValue({ ...context(), handling: { ...context().handling!, round: null }, approvalStep: true })
+  props.version = 2
+  await flush()
+  expect(note()).toContain('only needs approval')
+  expect(note()).not.toContain('administrator')
+  // At a handler step there may be work to do, even without result columns.
+  get.mockResolvedValue({ ...context(), handling: null })
+  props.version = 3
+  await flush()
+  expect(note()).toBe('')
+})
 function deferredContext() {
   let resolve!: (value: BatchPushContext | null) => void
   const promise = new Promise<BatchPushContext | null>(done => { resolve = done })
@@ -289,18 +343,45 @@ describe('batch result handling', () => {
     vi.spyOn(multitableClient, 'getBatchWorkflowTemplate').mockResolvedValue({
       supportsOwners: true,
       definitionId: 'owners-published',
-      template: { approvalGraph: { nodes: [] } },
+      template: { approvalGraph: { nodes: [{ key: 'handle', name: 'Handle', type: 'handler' }] } },
     } as ReturnType<typeof definition>)
     const save = vi.spyOn(multitableClient, 'saveBatchResultConfig').mockResolvedValue({ version: 9, fields: [], workflow })
     const host = document.createElement('div'); document.body.append(host)
     app = createApp({ render: () => h(MetaBatchResultConfig, { sheetId: 'sheet', fields: [...context().handling!.fields, { id: 'owner', name: 'Owner', type: 'person' }] }) }); app.mount(host)
     const details = document.querySelector('details')!; details.open = true; details.dispatchEvent(new Event('toggle')); await flush()
-    expect(document.querySelector('.batch-result-config__advanced')).toBeNull()
     expect((document.querySelector('[data-testid="batch-config-template"]') as HTMLSelectElement).value).toBe('owners')
     expect((document.querySelector('[data-testid="batch-config-owner"]') as HTMLSelectElement).value).toBe('owner')
     expect((document.querySelector('.batch-result-config__groups input[value="owner"]') as HTMLInputElement).checked).toBe(true)
     await click('Save configuration')
     expect(save).toHaveBeenCalledWith('sheet', { version: 8, fields: [{ id: 'result', required: true }], workflow, definitionId: 'owners-published' })
+  })
+  it('refuses result columns on a workflow without a handler before any request, and never traps an existing bad setting', async () => {
+    const fields = [{ id: 'result', type: 'longText', required: true }]
+    const { template, save } = configApi({ version: 6, fields, workflow })
+    template.mockResolvedValue(definition('approval-only', []))
+    save.mockResolvedValue({ version: 7, fields: [], workflow })
+    const note = () => document.querySelector('[data-testid="batch-config-handler-required"]')
+    await mountConfig()
+    expect(document.querySelector('.batch-result-config__advanced')).toBeNull()
+    expect(note()?.textContent).toContain('no handler step')
+    expect(note()?.getAttribute('role')).toBe('alert')
+    expect(trial().disabled).toBe(true)
+    expect(button('Save configuration').disabled).toBe(true)
+    await click('Save configuration')
+    expect(save).not.toHaveBeenCalled()
+    // Without a default workflow only the sender's choice decides, so saving stays open with a reminder.
+    await select('[data-testid="batch-config-template"]', '')
+    expect(note()).toBeNull()
+    expect(document.querySelector('[data-testid="batch-config-handler-hint"]')).not.toBeNull()
+    expect(button('Save configuration').disabled).toBe(false)
+    // Clearing the columns also gets an existing bad setting out, and an approval-only workflow is fine by itself.
+    await select('[data-testid="batch-config-template"]', 'flow')
+    expect(button('Save configuration').disabled).toBe(true)
+    document.querySelector<HTMLInputElement>('.batch-result-config__field input')!.click()
+    await flush()
+    expect(note()).toBeNull()
+    await click('Save configuration')
+    expect(save).toHaveBeenCalledWith('sheet', { version: 6, fields: [], workflow, definitionId: 'approval-only' })
   })
 })
 

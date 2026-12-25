@@ -620,6 +620,7 @@ describe('PT-FLOW — runStockPreparationProjectPull', () => {
     [422, 'STOCK_PREPARATION_PLM_PROJECT_EMPTY'],
     [422, 'STOCK_PREPARATION_PLM_PROJECT_INCOMPLETE'],
     [503, 'STOCK_PREPARATION_PLM_PROJECT_CHECK_FAILED'],
+    [503, 'STOCK_PREPARATION_PLM_PROJECT_CHECK_SLOW'],
     [403, 'STOCK_PREPARATION_PLM_PROJECT_CHECK_DENIED'],
     [400, 'STOCK_PREPARATION_PROJECT_TARGET_REQUEST_INVALID'],
   ] as const)('source check stops before planning, no fallback to blank creation (%s)', async (status, code) => {
@@ -673,14 +674,55 @@ describe('PT-FLOW — runStockPreparationProjectPull', () => {
     const raceLog: string[] = []
     const race = deps(raceLog, [ABSENT(), targetState()], {}, true, async () => { throw new StockPreparationProjectTargetCallError(409, 'POST', { code: 'STOCK_PREPARATION_PROJECT_TARGET_EXISTS' }) })
     const raced = await runStockPreparationProjectPull(race.deps, PROJECT)
-    expect(raced.kind).toBe('synced')
-    expect(raceLog).toContain('dryRun')
+    expect(raced).toMatchObject({ kind: 'synced', createdSheet: false })
+    expect(raceLog.slice(0, 4)).toEqual(['target.get', 'target.create', 'target.get', 'dryRun'])
 
     const offLog: string[] = []
     const off = deps(offLog, [ABSENT()], {}, true, async () => { throw disabledError() })
     const fellBack = await runStockPreparationProjectPull(off.deps, PROJECT)
     expect(fellBack.kind === 'synced' && fellBack.mode).toBe('legacy')
     expect(offLog).not.toContain('confirm:write')
+  })
+
+  const LOST_CREATES: Array<[string, Error]> = [
+    ['no answer at all', new TypeError('synthetic connection reset')],
+    ['a gateway timeout', new StockPreparationProjectTargetCallError(504, 'POST')],
+    ['an answer that cannot be read', new StockPreparationProjectTargetCallError(201, 'POST', { malformed: true })],
+    ['a 409 whose code did not arrive', new StockPreparationProjectTargetCallError(409, 'POST')],
+  ]
+  const EXISTS = new StockPreparationProjectTargetCallError(409, 'POST', { code: 'STOCK_PREPARATION_PROJECT_TARGET_EXISTS' })
+  it.each(LOST_CREATES)('a create whose answer was lost (%s): looks once and carries on with the sheet it finds, asking before the write', async (_name, error) => {
+    const log: string[] = []
+    const { deps: d } = deps(log, [ABSENT(), targetState()], { write: false }, true, async () => { throw error })
+    const outcome = await runStockPreparationProjectPull({ ...d, onSourceChecked: () => log.push('checked') }, PROJECT)
+    expect(log).toEqual(['target.get', 'target.create', 'target.get', 'checked', 'dryRun', 'confirm:write', 'target.get'])
+    expect(outcome).toMatchObject({ kind: 'synced', mode: 'created', createdSheet: false })
+  })
+
+  it.each([
+    ...LOST_CREATES.map(([name, error]) => [name, error, ABSENT()] as const),
+    ['a gateway timeout, then no answer to the look either', LOST_CREATES[1][1], new TypeError('synthetic connection reset')] as const,
+    ['EXISTS while the create that won is still at work', EXISTS, ABSENT()] as const,
+  ])('a create whose answer was lost (%s) and no sheet found: the outcome is unknown, nothing is created or planned again', async (_name, error, second) => {
+    const log: string[] = []
+    const { deps: d } = deps(log, [ABSENT(), second], {}, true, async () => { throw error })
+    expect(await runStockPreparationProjectPull(d, PROJECT)).toEqual({ kind: 'create_unconfirmed' })
+    expect(log).toEqual(['target.get', 'target.create', 'target.get'])
+  })
+
+  it('EXISTS, and the sheet is already archived: stops as for any archived sheet', async () => {
+    const log: string[] = []
+    const archived = targetState({ status: 'archived', may: { create: false, archive: false, restore: true } })
+    const { deps: d } = deps(log, [ABSENT(), archived], {}, true, async () => { throw EXISTS })
+    expect(await runStockPreparationProjectPull(d, PROJECT)).toEqual({ kind: 'archived', mayRestore: true, state: archived, foundAfterCreate: true })
+    expect(log).toEqual(['target.get', 'target.create', 'target.get'])
+  })
+
+  it('a refusal without a code (a 4xx) is still a refusal: no second look', async () => {
+    const log: string[] = []
+    const { deps: d } = deps(log, [ABSENT()], {}, true, async () => { throw new StockPreparationProjectTargetCallError(403, 'POST') })
+    expect(await runStockPreparationProjectPull(d, PROJECT)).toEqual({ kind: 'create_refused', status: 403, code: null })
+    expect(log).toEqual(['target.get', 'target.create'])
   })
 
   it('ACTIVE: one 「重新拉取」 question carrying the bounded counts, then the unchanged run (no preview question)', async () => {
@@ -789,6 +831,7 @@ describe('PT-CODES — every project-sheet refusal says who acts next', () => {
   it('each refusal code has its own two-line sentence (never the generic one)', () => {
     expect(STOCK_PREP_PROJECT_TARGET_ERROR_CODES.length).toBeGreaterThanOrEqual(11)
     expect(STOCK_PREP_PROJECT_TARGET_ERROR_CODES).toContain('STOCK_PREPARATION_PLM_PROJECT_INCOMPLETE')
+    expect(STOCK_PREP_PROJECT_TARGET_ERROR_CODES).toContain('STOCK_PREPARATION_PLM_PROJECT_CHECK_SLOW')
     for (const code of STOCK_PREP_PROJECT_TARGET_ERROR_CODES) {
       const entry = STOCK_PREP_ERROR_PLAIN[code]
       expect(entry, code).toBeTruthy()
@@ -923,6 +966,43 @@ describe('PT-PANEL — the pull panel', () => {
     expect(refusal?.textContent).toContain(STOCK_PREP_ERROR_PLAIN.STOCK_PREPARATION_PROJECT_TARGET_LIMIT.zh)
     expect(refusal?.textContent).toContain('STOCK_PREPARATION_PROJECT_TARGET_LIMIT')
     expect(limitLog).not.toContain('dryRun')
+    // Archived sheets count toward the limit, so archiving one is no way out.
+    const limitPlain = STOCK_PREP_ERROR_PLAIN.STOCK_PREPARATION_PROJECT_TARGET_LIMIT
+    expect(limitPlain.zhNext).toContain('归档不会腾出位置')
+    expect(limitPlain.enNext).toContain('Archiving a sheet does not free a place')
+  })
+
+  it.each([
+    { locale: 'zh-CN', never: '拉过', rows: '表里现在共 12 行' },
+    { locale: 'en', never: 'pulled yet', rows: 'The sheet now has 12 rows' },
+  ])('the preview declined on a sheet a colleague already filled: nowhere that it was never pulled, beside its row count ($locale)', async ({ locale, never, rows }) => {
+    h.locale = locale
+    const { root } = mountPanel([], [ABSENT(), targetState()], {
+      create: async () => { throw new StockPreparationProjectTargetCallError(409, 'POST', { code: 'STOCK_PREPARATION_PROJECT_TARGET_EXISTS' }) } })
+    await typeAndRun(root)
+    await press(root, 'stock-prep-project-sync-target-prompt-cancel')
+    expect(testid(root, 'stock-prep-project-sync-verdict')?.dataset.verdict).toBe('not_written')
+    expect(testid(root, 'stock-prep-project-sync-target-rows')?.textContent).toContain(rows)
+    expect(root.textContent).not.toContain(never)
+  })
+
+  it('EXISTS on a sheet that is archived by now: says so, and the board is handed the archived sheet', async () => {
+    const archived = targetState({ status: 'archived', may: { create: false, archive: false, restore: false } })
+    const { root, onTarget } = mountPanel([], [ABSENT(), archived], {
+      create: async () => { throw new StockPreparationProjectTargetCallError(409, 'POST', { code: 'STOCK_PREPARATION_PROJECT_TARGET_EXISTS' }) } })
+    await typeAndRun(root)
+    expect(testid(root, 'stock-prep-project-sync-target-notice')?.dataset.notice).toBe('archived')
+    expect(onTarget.mock.calls).toEqual([[archived]])
+  })
+
+  it('a create whose answer was lost says the sheet may exist, never that nothing changed', async () => {
+    const { root } = mountPanel([], [ABSENT()], { create: async () => { throw new StockPreparationProjectTargetCallError(504, 'POST') } })
+    await typeAndRun(root)
+    const notice = testid(root, 'stock-prep-project-sync-target-notice')
+    expect(notice?.dataset.notice).toBe('create_unconfirmed')
+    expect(notice?.textContent).toContain('备料表可能已经建好')
+    expect(notice?.textContent).toContain('请过几分钟再拉取一次')
+    expect(notice?.textContent).not.toContain('没有变化')
   })
 
   it('switch OFF: no question, no create — the run is the pre-S2 run', async () => {

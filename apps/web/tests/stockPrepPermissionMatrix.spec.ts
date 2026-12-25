@@ -322,6 +322,9 @@ const CONTROLS_NOT_ON_THE_QUEUE_VIEW: readonly string[] = Object.freeze([
   // the server-returned may.set grants the save button for an active order.
   'stock-prep-project-material-change-rules-status',
   'stock-prep-project-material-change-rules-set',
+  // The list of sheets and their plans lives on 物料变更规则 (StockPreparationMaterialRulesView.vue), PULL tier. Who
+  // sees it, and that a reader without the pull tier never requests it, is asserted in StockPreparationWorkspace.spec.ts.
+  'stock-prep-material-change-rules-usage',
   // 批次标识 BI-7 (R-65): the pull-batch settings panel's status root, its 「保存默认值」 and the per-sheet edit live on
   // 数据来源与体检 (StockPreparationPullBatchSettingsPanel.vue), ADMIN tier, rendered only once the server's settings read
   // answered 200 (404 while a switch is off, ruling C6). Their alignment, both directions, per actor, is asserted there in

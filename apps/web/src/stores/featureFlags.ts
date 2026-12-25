@@ -96,6 +96,8 @@ export interface ProductFeatures {
   integrationAutomationCallConnection: boolean
   /** iPaaS S3-a1: the editor offers step names and steps.* values only when true. Default OFF. */
   automationStepOutputs: boolean
+  /** A rule that reads a connection may be switched on only when true; otherwise it is preview only. Default OFF. */
+  integrationAutomationCallConnectionSchedule: boolean
   mode: ProductMode
 }
 
@@ -141,6 +143,7 @@ const DEFAULT_FEATURES: ProductFeatures = {
   integrationAutomationRunEvent: false,
   integrationAutomationCallConnection: false,
   automationStepOutputs: false,
+  integrationAutomationCallConnectionSchedule: false,
   mode: 'platform',
 }
 
@@ -343,6 +346,8 @@ export function extractFeaturesFromPayload(payload: any): Partial<ProductFeature
       typeof featuresNode.integrationAutomationCallConnection === 'boolean' ? featuresNode.integrationAutomationCallConnection : undefined,
     automationStepOutputs:
       typeof featuresNode.automationStepOutputs === 'boolean' ? featuresNode.automationStepOutputs : undefined,
+    integrationAutomationCallConnectionSchedule:
+      typeof featuresNode.integrationAutomationCallConnectionSchedule === 'boolean' ? featuresNode.integrationAutomationCallConnectionSchedule : undefined,
     mode: normalizeMode(
       featuresNode.mode ??
       featuresNode.productMode ??
@@ -514,6 +519,10 @@ function resolveFeatures(
     override.automationStepOutputs,
     backend.automationStepOutputs,
   )
+  const integrationAutomationCallConnectionSchedule = boolOrDefault(
+    override.integrationAutomationCallConnectionSchedule,
+    backend.integrationAutomationCallConnectionSchedule,
+  )
 
   return {
     attendance,
@@ -536,6 +545,7 @@ function resolveFeatures(
     integrationAutomationRunEvent,
     integrationAutomationCallConnection,
     automationStepOutputs,
+    integrationAutomationCallConnectionSchedule,
     mode,
   }
 }

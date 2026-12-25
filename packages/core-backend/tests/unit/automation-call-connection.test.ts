@@ -40,6 +40,7 @@ import {
 import { STOCK_PREP_PROJECT_SHEETS_ENABLED_ENV } from '../../src/multitable/stock-preparation-manual-rows-gate'
 
 const CALL_FLAG = 'INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED'
+const SCHEDULE_FLAG = 'INTEGRATION_AUTOMATION_CALL_CONNECTION_SCHEDULE_ENABLED'
 const WRITE_FLAG = 'INTEGRATION_AUTOMATION_CALL_CONNECTION_WRITE_ENABLED'
 const OUTPUTS_FLAG = 'AUTOMATION_STEP_OUTPUTS_ENABLED'
 const SHEET = 'sheet_1'
@@ -164,6 +165,7 @@ async function refusal(h: { writes: () => number }, work: Promise<unknown>): Pro
 
 beforeEach(() => {
   vi.stubEnv(CALL_FLAG, 'true')
+  vi.stubEnv(SCHEDULE_FLAG, 'true')
   vi.stubEnv(OUTPUTS_FLAG, 'true')
   vi.stubEnv(STOCK_PREP_PROJECT_SHEETS_ENABLED_ENV, 'true')
   authority.authorized = new Set([`${CREATOR}@${TENANT}`, `${COLLEAGUE}@${TENANT}`])
@@ -599,6 +601,25 @@ describe('whose authority', () => {
     expect(await refusal(archived, archived.patch({ enabled: true }))).toContain('active registered project sheet')
   })
 
+  it.each([undefined, 'TRUE', ' true', '1'])('while scheduled reads are off (%s), such a rule is stored switched off only', async (value) => {
+    vi.stubEnv(SCHEDULE_FLAG, value)
+    const h = makeService()
+    expect(await refusal(h, h.create(body([call()])))).toMatch(/^CALL_CONNECTION_SCHEDULE_DISABLED: /)
+    expect(await refusal(h, h.create(body([call()], { enabled: true })))).toMatch(/^CALL_CONNECTION_SCHEDULE_DISABLED: /)
+    const rule = await h.create(body([call()], { enabled: false }))
+    expect(h.rules.get(rule.id)!.enabled).toBe(false)
+    await h.create(body([notify({})]))
+    h.seed({ action_type: 'record_click', action_config: {}, actions: [notify({})] })
+    await h.patch({ name: 'a rule that reads nothing stays on' })
+    h.seed({ enabled: false })
+    await h.patch({ name: 'renamed' })
+    expect(await refusal(h, h.patch({ enabled: true }))).toMatch(/^CALL_CONNECTION_SCHEDULE_DISABLED: /)
+    h.seed()
+    expect(await refusal(h, h.patch({ name: 'renamed' })), 'a rule already on').toMatch(/^CALL_CONNECTION_SCHEDULE_DISABLED: /)
+    await h.patch({ enabled: false })
+    expect(h.rules.get('atr_1')!.enabled).toBe(false)
+  })
+
   it('a new pair without the list is refused, not dropped', async () => {
     const h = makeService()
     h.seed()
@@ -643,6 +664,9 @@ describe('whose authority', () => {
     vi.stubEnv(CALL_FLAG, 'false')
     expect(await h.service.retryExecution('axe_1', COLLEAGUE)).toMatchObject({ status: 409, code: 'CALL_CONNECTION_DISABLED' })
     vi.stubEnv(CALL_FLAG, 'true')
+    vi.stubEnv(SCHEDULE_FLAG, 'false')
+    expect(await h.service.retryExecution('axe_1', COLLEAGUE)).toMatchObject({ status: 409, code: 'CALL_CONNECTION_SCHEDULE_DISABLED' })
+    vi.stubEnv(SCHEDULE_FLAG, 'true')
     expect(spent()).toBe(0)
     expect(internals.executeRule).not.toHaveBeenCalled()
     expect(await h.service.retryExecution('axe_1', COLLEAGUE)).toMatchObject({ execution: { id: 'axe_2' } })
