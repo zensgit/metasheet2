@@ -37,7 +37,7 @@ async function main(): Promise<void> {
     throw new Error('multi-org run: DATABASE_URL must name a disposable database of a throwaway server')
   }
   const urlOf = (database: string): string => Object.assign(new URL(base), { pathname: `/${database}` }).toString()
-  const { lanes, sandboxed } = partition(integrationFiles())
+  const { lanes, notRun } = partition(integrationFiles())
   fs.rmSync(artifacts, { recursive: true, force: true })
   fs.mkdirSync(path.join(artifacts, 'lanes'), { recursive: true })
 
@@ -84,7 +84,7 @@ async function main(): Promise<void> {
     await server.end()
   }
   fs.writeFileSync(path.join(artifacts, 'missing-org.json'), JSON.stringify(
-    { ...mergeReports(reports), lanes: summaries, sandboxed, problems }, null, 2) + '\n')
+    { ...mergeReports(reports), lanes: summaries, notRun, problems }, null, 2) + '\n')
   if (problems.length) {
     console.error(`multi-org run: ${problems.join('; ')}`)
     process.exitCode = 1
