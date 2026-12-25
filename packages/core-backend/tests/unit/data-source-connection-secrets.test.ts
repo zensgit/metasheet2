@@ -63,6 +63,9 @@ describe('a connection failure never repeats a stored credential', () => {
     ['a token beside the address', { connection: { accessToken: TOKEN } }],
     ['a private key', { connection: { privateKey: TOKEN } }],
     ['a list of keys', { connection: { ssl: { key: [TOKEN] } } }],
+    ['a list of keys with their settings', { connection: { ssl: { pfx: [{ buf: TOKEN }] } } }],
+    ['settings under such a name', { connection: { auth: { in: 'query', value: TOKEN } } }],
+    ['settings kept as text under such a name', { connection: { credentials: JSON.stringify([{ value: TOKEN }]) } }],
     ['a setting inside a setting', { connection: { ssl: { key: TOKEN } } }],
     ['settings kept as text', { connection: { ssl: JSON.stringify({ pfx: TOKEN }) } }],
     ['the bearer token', { credentials: { bearerToken: TOKEN } }],
@@ -70,6 +73,10 @@ describe('a connection failure never repeats a stored credential', () => {
     ['a header of one endpoint', { options: { endpoints: [{ url: '/items', headers: { Authorization: `Bearer ${TOKEN}` } }] } }],
   ])('that is stored as %s', (_where, config) => {
     expect(redact(`the server said no to ${TOKEN}`, config)).toBe('the server said no to ***')
+  })
+
+  it('that is stored as a number', () => {
+    expect(redact('Received type number (12345678)', { connection: { password: 12345678 } })).toBe('Received type number (***)')
   })
 
   it('that is stored in a text of its own form', () => {
@@ -91,11 +98,12 @@ describe('a connection failure never repeats a stored credential', () => {
   })
 
   it('and does not take long over a long message', () => {
-    for (const part of ['a', 'a-', 'a.', 'a://', 'token="', 'authorization ']) {
-      const message = part.repeat(100_000 / part.length)
+    const parts = ['a', 'a-', 'a.', 'a://', 'token="', 'authorization ']
+    const spaces = ' '.repeat(100_000)
+    for (const message of [...parts.map((part) => part.repeat(100_000 / part.length)), `authorization:${spaces})`, `token=${spaces})`]) {
       const started = performance.now()
       redact(message)
-      expect(performance.now() - started, part).toBeLessThan(1_000)
+      expect(performance.now() - started, message.slice(0, 16)).toBeLessThan(1_000)
     }
   })
 
@@ -174,7 +182,7 @@ describe('the routes never give back, or audit, a credential that sits in the co
 
   it.each([
     ['auth', `Bearer ${TOKEN}`], ['privateKey', TOKEN], ['clientSecret', TOKEN], ['refresh_token', TOKEN], ['pwd', TOKEN],
-    ['accessKey', TOKEN], ['appKey', TOKEN], ['authorityCode', TOKEN],
+    ['apiKey2', TOKEN], ['accessKeyId', TOKEN], ['appKey', TOKEN], ['authorityCode', TOKEN], ['privateKeyData', TOKEN], ['keyPem', TOKEN],
     ['ssl', JSON.stringify({ pfx: TOKEN })], ['tls', JSON.stringify({ key: [TOKEN] })],
   ])('whatever it is called: %s', async (name, value) => {
     pinned.setApp(app)
@@ -196,6 +204,21 @@ describe('the routes never give back, or audit, a credential that sits in the co
     const saved = await request(pinned.url()).put(url).send({ name: 'renamed', connection: shown.connection })
     expect(saved.status).toBe(200)
     expect(stored('conn-echo')).toEqual({ ...connection, headers })
+  })
+
+  it('not even inside an address, which stays as it is until another one is sent', async () => {
+    pinned.setApp(app)
+    const address = `http://reader:${TOKEN}@127.0.0.1:9`
+    await add('conn-address', { url: address, mirrors: [address] })
+    const url = '/api/data-sources/conn-address'
+    const shown = (await request(pinned.url()).get(url)).body.data.connection
+    expect(shown).toMatchObject({ url: 'http://127.0.0.1:9', mirrors: ['http://127.0.0.1:9'] })
+
+    await request(pinned.url()).put(url).send({ connection: { url: shown.url } })
+    expect(stored('conn-address').url).toBe(address)
+    await request(pinned.url()).put(url).send({ connection: { url: 'http://127.0.0.1:10' } })
+    expect(stored('conn-address').url).toBe('http://127.0.0.1:10')
+    expect(JSON.stringify(vi.mocked(auditLog).mock.calls)).not.toContain(TOKEN)
   })
 })
 

@@ -35,7 +35,7 @@ import {
   K3_DESTINATION_MARKER_IMMUTABLE_MESSAGE,
 } from '../data-adapters/k3-destination-write-fence'
 import { DATA_SOURCE_DEFAULT_LIMIT, DATA_SOURCE_MAX_ROWS } from '../data-adapters/BaseAdapter'
-import { settingsWithoutSecrets } from '../data-adapters/connection-secrets'
+import { changedSettings, settingsWithoutSecrets } from '../data-adapters/connection-secrets'
 
 const logger = new Logger('DataSourcesRouter')
 
@@ -859,7 +859,7 @@ export function dataSourcesRouter(): Router {
         // database} would otherwise drop encrypt / trustServerCertificate / tlsMinVersion / tlsCiphers
         // / legacyTls / timeouts (weakening cert validation or breaking legacy TLS). Removing a
         // connection key requires an explicit delete, not a partial PUT.
-        connection: { ...oldConfig.connection, ...parse.data.connection },
+        connection: { ...oldConfig.connection, ...changedSettings(oldConfig.connection, parse.data.connection ?? {}) },
         options: { ...oldConfig.options, ...parse.data.options },
         poolConfig: { ...oldConfig.poolConfig, ...parse.data.poolConfig },
         id // Preserve original ID

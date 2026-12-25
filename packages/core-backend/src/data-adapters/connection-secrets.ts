@@ -6,7 +6,7 @@ const SECRET_MASK = '***'
 
 /** A setting with such a name holds a credential. */
 const SECRET_NAME =
-  /pass(?:word|wd|phrase)|pwd|secret|token|(?:api|access)[_-]?key|key$|credential|authorization|auth(?:ority)?[_-]?code|^(?:pass|auth|authentication|pfx)$/i
+  /pass(?:word|wd|phrase)|pwd|secret|token|(?:api|access|private)[_-]?key|(?:key|pem)$|credential|authorization|auth(?:ority)?[_-]?code|^(?:pass|auth|authentication|pfx)$/i
 
 /** Headers that are never a credential. Any other header may be one, whatever its name is. */
 const PLAIN_HEADERS = new Set([
@@ -24,11 +24,17 @@ const isSettings = (value: unknown): value is Settings =>
 /** The settings in a text such as `{"pfx":"…"}`: the API takes no objects inside a connection, so some arrive as JSON. */
 function parsedSettings(text: string): Settings {
   try {
-    const parsed: unknown = text.trimStart().startsWith('{') ? JSON.parse(text) : null
-    return isSettings(parsed) ? parsed : {}
+    const parsed: unknown = /^\s*[[{]/.test(text) ? JSON.parse(text) : null
+    return typeof parsed === 'object' && parsed !== null ? (parsed as Settings) : {}
   } catch {
     return {}
   }
+}
+
+/** Every text inside a value, at any depth. A JSON text is one itself, and so is what it holds. */
+function textsIn(value: unknown): string[] {
+  if (typeof value === 'object' && value !== null) return Object.values(value).flatMap(textsIn)
+  return typeof value === 'string' && value !== '' ? [value, ...textsIn(parsedSettings(value))] : []
 }
 
 function headerSecrets(value: unknown): string[] {
@@ -44,10 +50,11 @@ function headerSecrets(value: unknown): string[] {
 function secretsIn(settings: Settings | undefined): string[] {
   return Object.entries(settings ?? {}).flatMap(([name, value]) => {
     if (isHeaders(name)) return headerSecrets(value)
+    // Everything below such a name is one: a TLS key, for example, may be a list of `{ pem, passphrase }`.
+    if (SECRET_NAME.test(name)) return typeof value === 'number' ? [String(value)] : textsIn(value)
     if (Array.isArray(value)) return value.flatMap((item) => secretsIn({ [name]: item }))
     if (isSettings(value)) return secretsIn(value)
-    if (typeof value !== 'string' || value === '') return []
-    if (SECRET_NAME.test(name)) return [value]
+    if (typeof value !== 'string') return []
     // The whole text too: a message that repeats it has the credential in its escaped form.
     const inside = secretsIn(parsedSettings(value))
     return inside.length > 0 ? [value, ...inside] : []
@@ -64,7 +71,7 @@ const SECRET_FIELD = new RegExp(
 // Authorization carries a scheme + token (e.g. "Bearer xyz"); consume the whole credential so the
 // token after the scheme is not left behind (a single-token rule would leave "Bearer ***  xyz").
 const AUTHORIZATION_FIELD = new RegExp(
-  String.raw`(\bauthorization${FIELD_END})(?:${QUOTED}|\\?["']?(?:bearer|basic|digest|negotiate)?\s*[^\s;,)]+)`, 'gi')
+  String.raw`(\bauthorization${FIELD_END})(?:${QUOTED}|\\?["']?(?:(?:bearer|basic|digest|negotiate)\s+)?[^\s;,)]+)`, 'gi')
 
 /** A message without the credentials of this source, and without anything that looks like one. */
 export function messageWithoutSecrets(
@@ -79,9 +86,15 @@ export function messageWithoutSecrets(
     .replace(AUTHORIZATION_FIELD, `$1${SECRET_MASK}`)
 }
 
+function shownValue(value: ConfigValue): ConfigValue {
+  if (typeof value === 'string') return value.replace(URL_USERINFO, '$1')
+  if (Array.isArray(value)) return value.map(shownValue)
+  return isSettings(value) ? settingsWithoutSecrets(value) : value
+}
+
 /**
- * Settings as they may be returned or audited. A credential is left out, so that a form which sends back what it was
- * shown leaves the stored value as it is. In `headers` the name stays, because an update cannot send that object.
+ * Settings as they may be returned or audited. A credential is left out, also one inside an address
+ * (`https://user:password@host`). In `headers` the name stays, because an update cannot send that object.
  */
 export function settingsWithoutSecrets(settings: Settings): Settings {
   const shown: Settings = {}
@@ -93,11 +106,15 @@ export function settingsWithoutSecrets(settings: Settings): Settings {
       )
     } else if (SECRET_NAME.test(name) || (typeof value === 'string' && secretsIn(parsedSettings(value)).length > 0)) {
       continue
-    } else if (Array.isArray(value)) {
-      shown[name] = value.map((item) => (isSettings(item) ? settingsWithoutSecrets(item) : item))
     } else {
-      shown[name] = isSettings(value) ? settingsWithoutSecrets(value) : value
+      shown[name] = shownValue(value)
     }
   }
   return shown
+}
+
+/** What an update changes. A form sends back what it was shown: such a value keeps the credential that was left out of it. */
+export function changedSettings(stored: Settings, sent: Settings): Settings {
+  const shown = settingsWithoutSecrets(stored)
+  return Object.fromEntries(Object.entries(sent).filter(([name, value]) => value !== shown[name]))
 }
