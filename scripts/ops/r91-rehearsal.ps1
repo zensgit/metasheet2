@@ -1,6 +1,6 @@
-# Temporary: install an old release on a disposable Windows runner, upgrade it to R91 and check the result. Synthetic data only.
+﻿# Temporary: install an old release on a disposable Windows runner, upgrade it to R91 and check the result. Synthetic data only.
 param([Parameter(Mandatory=$true)][string]$From, [Parameter(Mandatory=$true)][string]$Commit)
-$ErrorActionPreference = 'Stop'
+$ErrorActionPreference = 'Stop'; $case = $From; $repo = (Get-Location).Path
 $root = 'C:\ms89'; $data = 'C:\ms89-data'; $port = 8900; $work = 'C:\kit'
 $envFile = "$root\docker\app.env"; $bin = Join-Path $env:MS_PG17_FIXTURE 'pgsql\bin'
 $keys = 'OWNER_SEND','MULTI_TARGET','SHEET_SOURCE','CONNECTION_TEST','FORM_FIELDS_READ','SAVED_CONNECTIONS','SETUP_DRAFTS' | ForEach-Object { "INTEGRATION_YIDA_${_}_ENABLED" }
@@ -34,13 +34,13 @@ function Healthy() {
 
 Step 'database'
 & "$bin\initdb.exe" -D C:\pgdata -U metasheet -A trust -E UTF8 --locale=C | Out-Null; Native 'initdb'
-Start-Process "$bin\pg_ctl.exe" -ArgumentList '-D','C:\pgdata','-l','C:\pg.log','-o','"-h 127.0.0.1 -p 55432"','start' -WindowStyle Hidden
+Start-Process "$bin\pg_ctl.exe" -ArgumentList '-D','C:\pgdata','-l','C:\pgdata\server.log','-o','"-h 127.0.0.1 -p 55432"','start' -WindowStyle Hidden
 foreach ($i in 1..60) { & "$bin\pg_isready.exe" -h 127.0.0.1 -p 55432 | Out-Null; if ($LASTEXITCODE -eq 0) { break }; Start-Sleep 1 }; Native 'pg_isready'
 & "$bin\createdb.exe" -U metasheet -h 127.0.0.1 -p 55432 ms; Native 'createdb'
 
 Step 'configuration'
 New-Item -ItemType Directory -Force "$root\docker", "$data\import", "$data\attachments", $work | Out-Null
-$first = if ($From -eq 'fresh') { 'C:\new' } else { 'C:\old' }
+$first = if ($case -eq 'fresh') { 'C:\R91' } else { 'C:\old' }
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $z = [IO.Compression.ZipFile]::OpenRead((One $first 'metasheet-multitable-onprem-*.zip'))
 $e = @($z.Entries | Where-Object { $_.FullName -like '*docker/app.env.multitable-onprem.template' })[0]
@@ -52,30 +52,36 @@ $lines = Get-Content $envFile | ForEach-Object { $l = $_; foreach ($k in $set.Ke
 [IO.File]::WriteAllText($envFile, (($lines -join "`n") + "`n"), (New-Object Text.UTF8Encoding($false)))
 
 $expect = @{ r89 = 537; r891 = 539 }
-if ($From -ne 'fresh') {
-  Step "install $From with the YiDa switches off"
+# The two questions the instructions ask are answered here; everything else is run as written.
+function Read-Host([string]$prompt) {
+  if ($prompt -like '*提交号*') { return @{ r89 = 'a933175fdd'; r891 = '786ad0f144' }[$case] }
+  if ($prompt -like '*rollback ID*') { return @(Get-ChildItem "$root\output\yida-backup" -Directory | Sort-Object LastWriteTime)[-1].Name }
+  throw "unexpected question: $prompt"
+}
+if ($case -ne 'fresh') {
+  Step "install $case with the YiDa switches off"
   Install 'C:\old' @('-NoYidaPush') | Out-Null
-  if ([int](Sql 'select count(*) from kysely_migration') -ne $expect[$From]) { throw 'unexpected old migration count' }
+  if ([int](Sql 'select count(*) from kysely_migration') -ne $expect[$case]) { throw 'unexpected old migration count' }
   Healthy; Switches 'false'
   Sql "create table rehearsal_rows as select table_name, (xpath('/row/c/text()', query_to_xml('select count(*) as c from public.' || quote_ident(table_name), false, true, '')))[1]::text::bigint as n from information_schema.tables where table_schema='public' and table_type='BASE TABLE'" | Out-Null
+  Step 'START-HERE.txt, as written'
+  Set-Location 'C:\outer'; . "$repo\r91\start-here.ps1"
+} else {
+  Step 'R89-Windows.zh-CN.md, as written, for a new site'
+  New-Item -ItemType Directory -Force 'C:\R89' | Out-Null
+  Set-Location 'C:\R91'; . "$repo\r91\guide.ps1"
 }
-Step 'install R91 with the defaults'
-$ran = Install 'C:\new' @()
-$have = [int](Sql 'select count(*) from kysely_migration'); Write-Host "migrations now $have, run by this step $ran"
-if ($have -ne 560) { throw 'unexpected R91 migration count' }
-if ($From -ne 'fresh' -and $ran -ne 560 - $expect[$From]) { throw 'unexpected number of migrations in the plan' }
+Step 'independent checks'
+$have = [int](Sql 'select count(*) from kysely_migration'); if ($have -ne 560) { throw "unexpected R91 migration count $have" }; Write-Host 'OK 560 migrations'
 Healthy; Switches 'true'
-if ((Get-Content "$root\BUILD_PROVENANCE.json" -Raw | ConvertFrom-Json).gitCommit -ne $Commit) { throw 'installed commit differs' }
-if ($From -ne 'fresh') {
-  $lost = Sql "select string_agg(table_name || ' ' || n, ', ') from rehearsal_rows r where n > coalesce((xpath('/row/c/text()', query_to_xml('select count(*) as c from public.' || quote_ident(table_name), false, true, '')))[1]::text::bigint, 0) and table_name not in ('rehearsal_rows')"
+if ((Get-Content "$root\BUILD_PROVENANCE.json" -Raw | ConvertFrom-Json).gitCommit -ne $Commit) { throw 'installed commit differs' }; Write-Host "OK installed commit $Commit"
+$on = node -e "const a=JSON.parse(require('fs').readFileSync(process.argv[1],'utf8').replace(/^\uFEFF/,'')).find(x=>x.name==='metasheet-backend').pm2_env;console.log(Object.keys(a).filter(k=>/^[A-Z0-9_]+$/.test(k)&&/ENABLED|ENFORCE/.test(k)&&a[k]==='true').sort().join(' '))" "$work\pm2.json"
+Write-Host "switches that are on in the running process: $on"
+$new = @($on -split ' ' | Where-Object { $_ -match '^(STOCK_PREP_ASSISTANT_|STOCK_PREP_SANDBOX_|INTEGRATION_AUTOMATION_|INTEGRATION_CONNECTION_SHARING_|AUTOMATION_STEP_OUTPUTS_|MULTI_ORG_)' })
+if ($new.Count) { throw "a new feature is on without being asked for: $new" }; Write-Host 'OK the features added since R89 are off'
+if ($case -ne 'fresh') {
+  $lost = Sql "select string_agg(table_name || ' ' || n, ', ') from rehearsal_rows r where table_name <> 'rehearsal_rows' and n > coalesce((xpath('/row/c/text()', query_to_xml('select count(*) as c from public.' || quote_ident(table_name), false, true, '')))[1]::text::bigint, 0)"
   if ($lost) { throw "fewer rows after the upgrade: $lost" }; Write-Host 'OK no table has fewer rows'
-  Step 'rehearse turning the switches back'
-  $id = @(Get-ChildItem "$root\output\yida-backup" -Directory | Sort-Object LastWriteTime)[-1].Name
-  powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$root\scripts\ops\attendance-onprem-start-pm2.ps1" -RootDir $root -EnvFile $envFile -RollbackYidaPush $id -DryRun | Out-Host; Native 'rollback dry run'
 }
-Step 'plan again'
-$plan = "$work\again.json"; $zip = One 'C:\new' 'metasheet-multitable-onprem-*.zip'; $boot = One 'C:\new' 'metasheet-multitable-onprem-*-deploy-bootstrap.ps1'
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File $boot -RootDir $root -PackageArchive $zip -EnvFile $envFile -BackendPort $port -MigrationPlan $plan -PlanMigrations | Out-Host; Native 'second plan'
-if (@((Get-Content $plan -Raw -Encoding UTF8 | ConvertFrom-Json).migrations).Count -ne 0) { throw 'migrations still pending' }
-if ([int](Sql "select count(*) from integration_yida_delivery_ledger") -ne 0) { throw 'something was sent' }
-Write-Host "`nREHEARSAL PASS $From -> R91"
+if ([int](Sql 'select count(*) from integration_yida_delivery_ledger') -ne 0) { throw 'something was sent' }; Write-Host 'OK nothing was sent to YiDa'
+Write-Host "`nREHEARSAL PASS $case -> R91"
