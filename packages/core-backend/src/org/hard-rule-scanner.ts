@@ -18,7 +18,7 @@
  */
 import { HARD_RULE_SPEC as GENERATED_SPEC } from './hard-rule-spec-generated'
 import { KIND_TABLES, OBJECT_TABLES } from './hard-rule-kinds'
-import type { ScanCheck, ScanSpec, ScanTableOrg, ScanTarget } from './hard-rule-types'
+import type { ScanCheck, ScanRetired, ScanSpec, ScanTableOrg, ScanTarget } from './hard-rule-types'
 import { HARD_RULE_EXTRA_CHECKS, vectorsOfCheck } from './hard-rule-vectors'
 import type { IsolationRulesQuery } from './isolation-rules'
 
@@ -383,7 +383,11 @@ class Builder {
     }
     const when = check.when ? ` AND ${alias}.${ident(check.when.column)} = ${literal(check.when.value)}` : ''
     if (check.when) this.type(check.table, check.when.column)
-    const parts = [this.people(source + many.from, rowOrg, present.join(' AND ') + when, user, siblings)]
+    const held = present.join(' AND ') + when
+    const ended = check.retired?.length ? this.retired(check.table, alias, check.retired) : null
+    const parts = [this.people(source + many.from, rowOrg, ended ? `${held} AND NOT ${ended}` : held, user, siblings)]
+    // A row that has ended for good is history: its holder is listed, never a violation.
+    if (ended) parts.push(this.history(source + many.from, rowOrg, `${held} AND ${ended}`, user))
     if (check.group && check.when) {
       try {
         const lookup = this.lookup([{ table: 'platform_member_groups' }], `(${many.value})::text`, 'text', true)
@@ -395,6 +399,27 @@ class Builder {
       }
     }
     return sum(parts)
+  }
+
+  /** True for a row one of `conditions` has ended (never NULL, so its negation is the live rows). */
+  private retired(table: string, alias: string, conditions: ReadonlyArray<ScanRetired>): string {
+    const ended = conditions.map(condition => {
+      this.type(table, condition.column)
+      const at = `${alias}.${ident(condition.column)}`
+      const is: Record<ScanRetired['is'], string> = {
+        set: `${at} IS NOT NULL`,
+        true: `${at} IS TRUE`,
+        false: `${at} IS FALSE`,
+        past: `${at} <= now()`,
+        'past-ms': `${at} <= (extract(epoch FROM now()) * 1000)`,
+      }
+      if (!condition.unless) return is[condition.is]
+      this.type(table, condition.unless.column)
+      const [object, key] = condition.unless.path
+      const waiting = `${alias}.${ident(condition.unless.column)} -> ${literal(object)} ->> ${literal(key)}`
+      return `(${is[condition.is]} AND (${waiting}) IS DISTINCT FROM ${literal(condition.unless.equals)})`
+    })
+    return `COALESCE((${ended.join(' OR ')}), false)`
   }
 
   /** The single active membership of a person, or NULL. */

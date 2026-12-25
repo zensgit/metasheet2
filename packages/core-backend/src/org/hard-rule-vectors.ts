@@ -25,7 +25,10 @@ export const HARD_RULE_EXTRA_CHECKS: ReadonlyArray<ScanCheck> = [
       JOIN public.plugin_multitable_object_registry g ON g.sheet_id = s.id
       WHERE s.base_id = 'base_legacy' AND s.deleted_at IS NULL AND g.project_id ~ '^[^:]+:.+' AND split_part(g.project_id, ':', 1) <> 'default'`),
   },
-  { id: 'v:V-20.token-creator', kind: 'p-live', table: 'multitable_api_tokens', column: 'created_by', owner: 'MO-H3', person: { kind: 'user' } },
+  {
+    id: 'v:V-20.token-creator', kind: 'p-live', table: 'multitable_api_tokens', column: 'created_by', owner: 'MO-H3', person: { kind: 'user' },
+    retired: [{ column: 'revoked', is: 'true' }, { column: 'revoked_at', is: 'set' }, { column: 'expires_at', is: 'past' }],
+  },
   { id: 'v:V-21.webhook-owner', kind: 'p-live', table: 'multitable_webhooks', column: 'created_by', owner: 'MO-H16', person: { kind: 'user' } },
   {
     id: 'v:V-29.template-used-by-several-organizations', kind: 'sql', owner: 'MO-H7a',

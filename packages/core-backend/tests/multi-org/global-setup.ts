@@ -12,8 +12,9 @@ const url = (): string => {
   const value = process.env.DATABASE_URL
   if (!value) throw new Error('multi-org run: DATABASE_URL is required')
   const name = new URL(value).pathname.slice(1)
-  if (!isDisposableDatabase(name) && process.env.MO_MULTI_ORG_ALLOW_SCHEMA_CHANGE !== '1') {
-    throw new Error(`multi-org run: "${name}" does not look disposable; it gets triggers and a second organization (set MO_MULTI_ORG_ALLOW_SCHEMA_CHANGE=1 to override)`)
+  // No override: the run disables a trigger, changes a switch and adds triggers. A disposable database is named so.
+  if (!isDisposableDatabase(name)) {
+    throw new Error(`multi-org run: "${name}" does not look disposable (ms2t_*, ms2_* or mo_multiorg_*); it gets triggers and a second organization`)
   }
   return value
 }
@@ -31,7 +32,7 @@ export async function setup(): Promise<void> {
 
 export async function teardown(): Promise<void> {
   const counts = await withClient(readMissingOrgCounts)
-  const report = process.env.MO_MULTI_ORG_REPORT ?? path.resolve(__dirname, '../../artifacts/multi-org/missing-org.json')
+  const report = path.resolve(__dirname, '../../artifacts/multi-org/missing-org.json')
   fs.mkdirSync(path.dirname(report), { recursive: true })
   fs.writeFileSync(report, JSON.stringify({ tables: Object.keys(counts).length, inserts: Object.values(counts).reduce((a, b) => a + b, 0), counts }, null, 2) + '\n')
   console.info(`multi-org run: ${Object.keys(counts).length} tables were written without an organization; report at ${report}`)
