@@ -803,11 +803,12 @@ describe('首页项目的表格入口和设置', () => {
     const readVerifiedTodo = vi.fn()
     const onOpenMultitable = vi.fn()
     const onOpenProject = vi.fn()
+    const onOpenProjectSettings = vi.fn()
     const { root, unmount } = mountIsolated(StockPreparationOperatorHome, {
       scope: SCOPE, canPull: false, directoryLoaded: true,
       directory: directoryWith({ projectName, archived, pendingDecisionCount: pending, pulledRowCount: count }),
       projectTargets: targetList(count, unfilled, archived ? 'archived' : 'active'),
-      targetApi: { readVerifiedSheet, readVerifiedTodo }, onOpenMultitable, onOpenProject,
+      targetApi: { readVerifiedSheet, readVerifiedTodo }, onOpenMultitable, onOpenProject, onOpenProjectSettings,
     })
     try {
       expect(find(root, primary)?.textContent?.trim()).toBe('打开表格')
@@ -816,7 +817,7 @@ describe('首页项目的表格入口和设置', () => {
       if (unfilled) expect(find(root, 'stock-prep-operator-home-card-badge')?.textContent).toContain('待填写')
       if (count === 0) expect(find(root, 'stock-prep-operator-home-card-rows')?.textContent).toContain('0 行')
       const settingsId = archived ? 'stock-prep-operator-home-archived-open' : settings
-      expect(find(root, settingsId)?.textContent?.trim()).toBe('此表设置')
+      expect(find(root, settingsId)?.textContent?.trim()).toBe('表设置')
       if (action) expect(find(root, secondary)?.textContent).toContain(action)
       else expect(find(root, secondary)).toBeNull()
       expect(root.textContent).not.toContain('继续填写')
@@ -829,8 +830,10 @@ describe('首页项目的表格入口和设置', () => {
       expect(onOpenMultitable.mock.calls).toEqual([[handle], [handle]])
       expect(onOpenProject).not.toHaveBeenCalled()
       expect(readVerifiedTodo).not.toHaveBeenCalled()
+      expect(onOpenProjectSettings).not.toHaveBeenCalled()
       await click(root, settingsId)
-      expect(onOpenProject.mock.calls).toEqual([[PROJECT_NO]])
+      expect(onOpenProjectSettings.mock.calls).toEqual([[PROJECT_NO]])
+      expect(onOpenProject).not.toHaveBeenCalled()
       expect(onOpenMultitable).toHaveBeenCalledTimes(2)
     } finally { unmount() }
   })

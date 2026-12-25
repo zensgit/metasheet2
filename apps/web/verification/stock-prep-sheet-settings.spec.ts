@@ -14,10 +14,12 @@ function expectNoUnmockedRoutes(log: StockPrepRouteLog): void {
 const registryPath = '/api/integration/stock-preparation/project-targets'
 const targetPath = '/api/integration/stock-preparation/projects/' + SYN_PROJECT_A + '/target'
 const rulesPath = targetPath + '/material-change-rules'
+const usagePath = '/api/integration/stock-preparation/material-change-rules/usage'
 const initial: MaterialChangeRules = { active: defaultPlan('std'), saved: [] }
 const target = SYN_REGISTERED_DISPATCH_TARGET
-const renamed = { ...defaultPlan('std'), name: '生产设备', actions: { quantity_increase: 'choose' as const } }
-const copied = { ...renamed, name: '设备检修', manual: { purchase_reply: 'reconfirm' as const } }
+const adjusted = { ...defaultPlan('std'), actions: { quantity_increase: 'choose' as const } }
+const adjustedLabel = adjusted.name + '（已调整）'
+const copied = { ...adjusted, name: '设备检修', manual: { purchase_reply: 'reconfirm' as const } }
 
 async function openRulesWorld(page: Page, actor: StockPrepActor, tab: string, projectNo?: string) {
   const log = await installStockPrepRoutes(page, 'archivedReceipts')
@@ -36,13 +38,20 @@ async function openRulesWorld(page: Page, actor: StockPrepActor, tab: string, pr
     const request = route.request()
     const url = new URL(request.url())
     const path = url.pathname
-    if (![registryPath, targetPath, rulesPath].includes(path)) return route.fallback()
+    if (![registryPath, targetPath, rulesPath, usagePath].includes(path)) return route.fallback()
     expect(url.searchParams.get('tenantId')).toBe(SYN_TENANT_ID)
     if (request.method() === 'GET') reads.push(path)
     if (path === registryPath && request.method() === 'GET') {
       return route.fulfill({ json: { ok: true, data: { count: 2, limit: 200, items: [
         { status: 'active', projectNo: SYN_PROJECT_B, sheetId: 'syn-sheet-b' },
         { status: 'active', projectNo: SYN_PROJECT_A, sheetId: target.sheetId },
+      ] } } })
+    }
+    if (path === usagePath && request.method() === 'GET') {
+      const row = { status: 'active', shared: false, readable: true, version: 0, plan: { name: '标准设备', preset: 'std', adjusted: false }, copies: [] }
+      return route.fulfill({ json: { ok: true, data: { count: 2, items: [
+        { ...row, projectNo: SYN_PROJECT_B, sheetId: 'syn-sheet-b', status: 'archived' },
+        { ...row, projectNo: SYN_PROJECT_A, sheetId: target.sheetId, version },
       ] } } })
     }
     if (path !== rulesPath || url.searchParams.has('history')) return route.fallback()
@@ -69,12 +78,16 @@ async function openRulesWorld(page: Page, actor: StockPrepActor, tab: string, pr
   return { log, changes, reads, versions, writes }
 }
 
-test('从项目进入规则，保存改名后另存为独立副本，刷新保留当前方案', async ({ page }, testInfo) => {
+test('从项目经清单进入规则，调整内置方案后另存为独立副本，刷新保留当前方案', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1360, height: 950 })
   const { log, reads, changes, versions, writes } = await openRulesWorld(page, 'stockadmin', 'home')
   const card = page.getByTestId('stock-prep-operator-home-card').filter({ hasText: SYN_PROJECT_A })
   await card.getByTestId('stock-prep-operator-home-card-open').click()
   await expect(page.locator('#stock-prep-panel')).toHaveAttribute('data-active', 'project-board')
+  // 「表设置」 opens the page at the section it names.
+  const settings = page.getByTestId('stock-prep-project-settings-title')
+  await expect(settings).toBeFocused()
+  await expect(settings).toBeInViewport()
   expect(reads).not.toContain(rulesPath)
   await openStockPrepNavigation(page)
   const tab = page.getByTestId('stock-prep-tab-material-rules')
@@ -83,6 +96,9 @@ test('从项目进入规则，保存改名后另存为独立副本，刷新保�
   const view = page.getByTestId('stock-prep-material-rules-view')
   await expect(view).toBeVisible()
   await expect(page.locator('#stock-prep-panel')).toHaveAttribute('data-active', 'material-rules')
+  const row = view.getByTestId('stock-prep-material-rules-row').filter({ hasText: SYN_PROJECT_A })
+  await expect(row).toContainText('标准设备')
+  await row.getByRole('button').click()
   const editor = view.getByTestId('material-rules-settings')
   const name = editor.getByTestId('stock-prep-rule-name')
   const quantity = editor.getByTestId('stock-prep-rule-quantity_increase')
@@ -97,23 +113,24 @@ test('从项目进入规则，保存改名后另存为独立副本，刷新保�
     await pick(label).click()
     await expect(quantity).toHaveValue(value)
   }
-  await name.fill(renamed.name)
+  await expect(name).not.toBeEditable()
   await quantity.selectOption('choose')
+  await expect(editor.getByTestId('stock-prep-rule-builtin')).toContainText('基于标准设备')
   expect(changes).toEqual([])
   await save.click()
-  await expect(pick(renamed.name)).toHaveAttribute('aria-pressed', 'true')
-  await expect(pick('标准设备')).toHaveCount(0)
+  await expect(pick(adjustedLabel)).toHaveAttribute('aria-pressed', 'true')
   for (const label of ['非标设备', '售后备件']) await expect(pick(label)).toBeVisible()
-  const renamedRules = { active: renamed, saved: [], builtinOverrides: { std: renamed } }
-  expect(writes).toEqual([renamedRules])
+  const adjustedRules = { active: adjusted, saved: [], builtinOverrides: { std: adjusted } }
+  expect(writes).toEqual([adjustedRules])
+  await pick('恢复默认').click()
+  await expect(quantity).toHaveValue('supplement')
+  await pick('取消').click()
+  await expect(quantity).toHaveValue('choose')
 
   await saveAs.click()
   await copyForm.getByRole('textbox').fill('取消副本')
   await copyForm.getByRole('button', { name: '取消' }).click()
   await expect(pick('取消副本')).toHaveCount(0)
-  await name.fill('取消改名')
-  await pick('取消').click()
-  await expect(name).toHaveValue(renamed.name)
   expect(writes).toHaveLength(1)
 
   await purchase.selectOption('reconfirm')
@@ -121,7 +138,11 @@ test('从项目进入规则，保存改名后另存为独立副本，刷新保�
   await copyForm.getByRole('textbox').fill(copied.name)
   await copyForm.getByRole('button', { name: '确认另存为' }).click()
   await expect(pick(copied.name)).toHaveAttribute('aria-pressed', 'true')
-  expect(writes).toEqual([renamedRules, { active: copied, saved: [copied], builtinOverrides: { std: renamed } }])
+  expect(writes).toEqual([adjustedRules, { active: copied, saved: [copied], builtinOverrides: { std: adjusted } }])
+  await name.fill('取消改名')
+  await pick('取消').click()
+  await expect(name).toHaveValue(copied.name)
+  expect(writes).toHaveLength(2)
   // The harness seeds each fresh document from its outer query. Carry the application's generated
   // deep link into that entry point, then verify a real reload of the same project and plan.
   const generated = new URL(new URL(page.url()).hash.slice(1), page.url())
@@ -137,10 +158,9 @@ test('从项目进入规则，保存改名后另存为独立副本，刷新保�
   await expect(pick(copied.name)).toHaveAttribute('aria-pressed', 'true')
   await expect(purchase).toHaveValue('reconfirm')
   expect(versions.at(-1)).toBe(3)
-  await pick(renamed.name).click()
+  await pick(adjustedLabel).click()
   await expect(quantity).toHaveValue('choose')
   await expect(purchase).toHaveValue('keep')
-  await expect(pick('标准设备')).toHaveCount(0)
   await pick(copied.name).click()
   await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight))
   await page.screenshot({ path: testInfo.outputPath('material-rule-settings-desktop.png'), fullPage: true })
@@ -153,19 +173,20 @@ test('从项目进入规则，保存改名后另存为独立副本，刷新保�
   expectNoUnmockedRoutes(log)
 })
 
-test('未选择项目时先选登记项目，拉取人员按服务端权限只读', async ({ page }) => {
+test('未选择项目时列出各表使用的方案，拉取人员按服务端权限只读', async ({ page }) => {
   const { log, reads, changes } = await openRulesWorld(page, 'puller', 'material-rules')
   const view = page.getByTestId('stock-prep-material-rules-view')
-  const select = view.getByTestId('stock-prep-material-rules-project')
-  await expect(select).toHaveValue('')
+  const rows = view.getByTestId('stock-prep-material-rules-row')
+  await expect(rows).toHaveCount(2)
+  await expect(rows.filter({ hasText: SYN_PROJECT_B })).toContainText('已归档，只读')
   expect(reads).not.toContain(rulesPath)
-  await select.selectOption(SYN_PROJECT_A)
+  await rows.filter({ hasText: SYN_PROJECT_A }).getByRole('button').click()
   await expect(view.getByTestId('stock-prep-rule-name')).toBeDisabled()
   await expect(view.getByTestId('stock-prep-project-material-change-rules-set')).toHaveCount(0)
   await expect(view.getByTestId('stock-prep-rule-save-as')).toHaveCount(0)
   await expect(view).toContainText('只读')
   await view.getByTestId('stock-prep-material-rules-switch').click()
-  await expect(select).toHaveValue('')
+  await expect(rows).toHaveCount(2)
   const route = new URL(new URL(page.url()).hash.slice(1), page.url())
   expect(route.searchParams.get('projectNo')).toBeNull()
   expect(changes).toEqual([])

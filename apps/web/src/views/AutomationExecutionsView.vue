@@ -512,8 +512,9 @@ const RERUN_ERROR_LABELS: Record<string, AutomationLabelKey> = {
   INTEGRATION_RUN_FINISHED_RETRY_CREATOR_UNAUTHORIZED: 'runs.rerunError.integrationRunFinishedCreatorUnauthorized',
   INTEGRATION_RUN_FINISHED_RETRY_UNAUTHORIZED: 'runs.rerunError.integrationRunFinishedRetryUnauthorized',
   RUN_INTEGRATION_JOB_RETRY_UNAUTHORIZED: 'runs.rerunError.runIntegrationJobRetryUnauthorized',
-  // iPaaS S3-a1: items 16-17 of the enumeration below.
+  // iPaaS S3-a1: items 16-18 of the enumeration below.
   CALL_CONNECTION_DISABLED: 'runs.rerunError.callConnectionDisabled',
+  CALL_CONNECTION_SCHEDULE_DISABLED: 'runs.rerunError.callConnectionScheduleDisabled',
   CALL_CONNECTION_USER_UNAUTHORIZED: 'runs.rerunError.callConnectionUserUnauthorized',
   // Round-2 B5 — the route guard's 403 body is `{ error: 'AccessDenied', code: 'ADMIN_REQUIRED',
   // message: '<English>' }` (routes/automation.ts:793 requireAdminRole). The SHARED normalizer
@@ -600,7 +601,9 @@ function mapRerunError(err: unknown): string {
  *      INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED is not 'true' (a deployment switch, not on the run view).
  *  17. 409 CALL_CONNECTION_USER_UNAUTHORIZED  S3-a1 — the re-running admin may not use one of the rule's connection
  *      operations in the rule's tenant, or it could not be checked (a live server read).
- *      12-17: nothing runs or is recorded and the first-retry marker is not spent.
+ *  18. 409 CALL_CONNECTION_SCHEDULE_DISABLED  the rule calls a connection while
+ *      INTEGRATION_AUTOMATION_CALL_CONNECTION_SCHEDULE_ENABLED is not 'true' (a deployment switch, not on the run view).
+ *      12-18: nothing runs or is recorded and the first-retry marker is not spent.
  *  (400 CONFIRM_SIDE_EFFECTS_REQUIRED is not a row property — this client always sends the flag;
  *   403 ADMIN_REQUIRED is mirrored by `isAdmin`, an approximation — see the B4 disclosure.)
  */
@@ -656,7 +659,8 @@ const RERUN_LEAF_TYPES: Record<Exclude<AutomationActionType, 'condition_branch' 
   update_record: true, create_record: true, send_webhook: true, send_notification: true,
   start_approval: true, send_email: true, send_dingtalk_group_message: true,
   send_dingtalk_person_message: true, send_dingtalk_approval_card: true, delete_record: true,
-  lock_record: true, wait_for_callback: true, write_approval_form_values: true,
+  lock_record: true, wait_for_callback: true, write_approval_form_values: true, call_connection: true,
+  transform_records: true,
   // R-69 1b-iii: a top-level leaf; a re-run lists it like any other action (it re-runs the dry run only).
   run_integration_job: true,
   notify: true, update_field: true,

@@ -1,6 +1,10 @@
-import type { Request } from 'express'
+import { EventEmitter } from 'node:events'
+import type { Request, Response } from 'express'
 import { describe, expect, it, vi } from 'vitest'
 import type { Queryable } from '../../src/multitable/automation-durable-dispatcher'
+import { YidaInitializationError } from '../../src/integration/yida-initialization-bootstrap'
+import { createIntegrationYidaOwnerRouter, type YidaConnectionTestHttpPort, type YidaInitializationHttpPort,
+  type YidaOwnerHttpPort, type YidaSavedConnectionHttpPort } from '../../src/routes/integration-yida-owner'
 import { createYidaTargetSettings } from '../../src/integration/yida-target-settings'
 import type { YidaSheetSourceDependencies } from '../../src/integration/yida-sheet-source'
 
@@ -20,10 +24,21 @@ function definition(control: string, extra: Row = {}) {
     businessKey: ['idempotencyKey'], emptyKeyFields: [],
   } }
 }
+// The 产品资料表 layout (slot 1): the seven identity fields and the quantity; `material` is the field under test.
+const identity = ['projectNo', 'componentCode', 'componentName', 'specification', 'material', 'version', 'parentCode']
+function product(control: string, extra: Row = {}, slot = 1) {
+  const sources = [...identity, 'quantity']
+  return { name: '合成表', connectionId, columns: sources.map(source => ({ fieldId: 'f_' + source, source })), config: {
+    version: 2, kind: 'yida-form-protocol-static', intent: 'create', target,
+    fieldCatalog: sources.map(source => (source === 'material' ? { id: source, control, required: true, options, ...extra }
+      : { id: source, control: source === 'quantity' ? 'number' : 'text', required: true }) as Row),
+    fieldMap: sources.map(source => ({ source, target: source, type: source === 'quantity' ? 'number' : 'string', required: true })),
+    businessKey: slot === 1 ? identity : ['idempotencyKey'], emptyKeyFields: [],
+  } }
+}
 
 // Exercise the actual save/read projections against JSON storage. No network, external store or send port.
-function fixture(type = 'string') {
-  let stored: Row | undefined
+function fixture(type = 'string', slot = 2, stored?: Row) {
   let operation: Row | undefined
   const data = { key: 'synthetic-key', column: '备料' }
   const query: Queryable['query'] = async (sql, params = []) => {
@@ -62,13 +77,35 @@ function fixture(type = 'string') {
   const sheet = {
     resolveAccess: async () => ({ userId: actor.actorId, live: true, canRead: true, canExport: true, bounded: false }),
     resolveProjectSheet: async () => ({ projectNo: 'SYN' }),
-    loadFields: async () => [{ id: 'key', type: 'string', property: { stockPreparation: { key: true } } }, { id: 'column', type }],
-    readableFieldIds: async () => new Set(['key', 'column']),
+    loadFields: async () => [{ id: 'key', type: 'string', property: { stockPreparation: { key: true } } }, { id: 'column', type },
+      ...identity.map(source => ({ id: 'f_' + source, type: 'string' })), { id: 'f_quantity', type: 'number' }],
+    readableFieldIds: async () => new Set(['key', 'column', 'f_quantity', ...identity.map(source => 'f_' + source)]),
     loadRecord: async () => [{ id: 'record', data }], readableRecordIds: async () => new Set(['record']),
   } as unknown as YidaSheetSourceDependencies
   const execute = (action: Parameters<typeof settings.execute>[4]) => settings.execute({} as Request, actor, sheet,
-    [{ slot: 2, targetRef: scope.targetRef, ...target }], action, new AbortController().signal, prepare)
-  return { execute, prepare, verifyTargetConnection, hasVerifiedFormRead,
+    [{ slot, targetRef: scope.targetRef, ...target }], action, new AbortController().signal, prepare)
+  // The production router over the same settings and storage. Only the ports around it are synthetic.
+  const post = async (path: 'save' | 'state' | 'draft', body: Row) => {
+    const req = Object.assign(new EventEmitter(), { method: 'POST', url: '/target-settings/' + path, headers: {}, query: {}, body,
+      user: { id: actor.actorId }, authenticatedTenantId: actor.tenantId, aborted: false })
+    const headers: Row = {}
+    let status = 0
+    const router = createIntegrationYidaOwnerRouter(
+      { sendEnabled: () => true, multiTargetEnabled: () => true } as unknown as YidaOwnerHttpPort,
+      { targets: async () => ({ targets: [{ slot: 1, targetRef: connectionId, appType: target.appType, formUuid: 'FORM-ONE' },
+        { slot: 2, targetRef: scope.targetRef, ...target }], registered: null, canSend: false, tokenIssued: false,
+      externalWriteAttempted: false }) } as unknown as YidaInitializationHttpPort,
+      { connectionTestEnabled: () => true, formFieldsReadEnabled: () => true, savedConnectionsEnabled: () => true } as unknown as YidaConnectionTestHttpPort, sheet, undefined,
+      { enabled: () => true } as unknown as YidaSavedConnectionHttpPort, undefined, settings)
+    const result = await new Promise<unknown>((resolve, reject) => {
+      const res = Object.assign(new EventEmitter(), { writableEnded: false, destroyed: false, headersSent: false,
+        setHeader(key: string, value: unknown) { headers[key.toLowerCase()] = value },
+        status(value: number) { status = value; return this }, json(sent: unknown) { this.writableEnded = true; resolve(sent) } })
+      router(req as unknown as Request, res as unknown as Response, reject)
+    })
+    return { status, result, reason: headers['x-yida-setting-reason'] }
+  }
+  return { execute, post, prepare, verifyTargetConnection, hasVerifiedFormRead,
     save: (input: unknown) => execute({ kind: 'save', ...scope, expectedVersion: 0, enabled: true, definition: input }) }
 }
 
@@ -108,6 +145,31 @@ describe('YiDa target settings v2 choice catalogue', () => {
     expect(await f.execute({ kind: 'list', sheetId: scope.sheetId })).toEqual({ settings: [] })
   })
 
+  it('names the actionable causes of a refused save in a header, behind the unchanged generic conflict', async () => {
+    const f = fixture()
+    const input = definition('select')
+    const body = (expectedVersion: number) => ({ ...scope, ...input, expectedVersion, enabled: true, confirmRequired: true })
+    const conflict = (reason?: string) => ({ status: 409, result: { ok: false, error: { code: 'YIDA_INITIALIZATION_CONFLICT' } }, reason })
+    f.verifyTargetConnection.mockRejectedValueOnce(new YidaInitializationError('CONFLICT'))
+    expect(await f.post('save', body(0))).toEqual(conflict('YIDA_SETTING_TARGET_MISMATCH'))
+    f.verifyTargetConnection.mockResolvedValueOnce({ connectionVersion: 2 })
+    expect(await f.post('save', body(0))).toEqual(conflict('YIDA_SETTING_CONNECTION_CHANGED'))
+    // Nothing stored for a version the page claims to have edited: no more precise cause to give.
+    expect(await f.post('save', body(3))).toEqual(conflict())
+    expect(await f.execute({ kind: 'list', sheetId: scope.sheetId })).toEqual({ settings: [] })
+
+    expect(await f.post('save', body(0))).toMatchObject({ status: 200, reason: undefined })
+    expect(await f.post('save', body(0))).toEqual(conflict('YIDA_SETTING_EXISTS'))
+    expect(await f.post('save', body(2))).toEqual(conflict('YIDA_SETTING_CHANGED'))
+    expect(await f.post('state', { ...scope, expectedVersion: 2, enabled: false })).toEqual(conflict('YIDA_SETTING_CHANGED'))
+    expect(await f.post('draft', { ...scope, version: 2, recordId: 'record' })).toEqual(conflict())
+    // Another failure of the same check keeps its own code and says nothing more.
+    f.verifyTargetConnection.mockRejectedValueOnce(new YidaInitializationError('CONNECTION_REVOKED'))
+    expect(await f.post('save', body(1))).toEqual({ status: 409, reason: undefined,
+      result: { ok: false, error: { code: 'YIDA_INITIALIZATION_CONNECTION_REVOKED' } } })
+    expect(await f.execute({ kind: 'list', sheetId: scope.sheetId })).toMatchObject({ settings: [{ version: 1 }] })
+  })
+
   it('rejects unbound or untyped choices and malformed rules before verifying any target', async () => {
     const f = fixture()
     const inherited = Object.assign(Object.create({ values: ['甲'] }), { mode: 'fixed' })
@@ -132,5 +194,36 @@ describe('YiDa target settings v2 choice catalogue', () => {
     }
     expect(f.verifyTargetConnection).not.toHaveBeenCalled()
     await expect(fixture('number').save(definition('checkbox', { selection: fixed }))).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_INPUT' })
+  })
+
+  // The send authority refuses such a row on every push (the key of a record already in the form is its form values).
+  const same = { mode: 'map', entries: options.map(from => ({ from, values: [from] })) }
+  const altered: Array<[string, Row]> = [['select', { selection: { mode: 'map', entries: [{ from: '甲', values: ['乙'] }] } }],
+    ['select', { selection: { mode: 'map', entries: [...same.entries.slice(0, 1), { from: '丙', values: ['乙'] }] } }],
+    ['radio', { selection: fixed }], ['multiSelect', {}], ['checkbox', { selection: mapped }], ['checkbox', { selection: same }]]
+  it('slot 1 refuses to save an identity field that is not sent as it is; a plain choice or a same-value map is saved', async () => {
+    const f = fixture('string', 1)
+    for (const [control, extra] of altered) {
+      await expect(f.save(product(control, extra))).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_INPUT' })
+    }
+    expect(f.verifyTargetConnection).not.toHaveBeenCalled()
+    expect(await f.execute({ kind: 'list', sheetId: scope.sheetId })).toEqual({ settings: [] })
+    for (const [control, extra] of [['text', { options: undefined }], ['select', {}], ['radio', { selection: same }]] as const) {
+      const input = JSON.parse(JSON.stringify(product(control, extra)))
+      expect(await fixture('string', 1).save(input)).toMatchObject({ config: input.config, version: 1 })
+    }
+  })
+
+  it('the rule is for saving only: a stored slot-1 setting of that kind still lists and toggles, and a managed target is not restricted', async () => {
+    for (const [control, extra] of altered) {
+      const definition = product(control, extra)
+      const f = fixture('string', 1, { target_ref: scope.targetRef, version: 1, enabled: true, definition })
+      expect(await f.execute({ kind: 'list', sheetId: scope.sheetId })).toEqual({ settings: [{ ...scope, ...definition, version: 1, enabled: true }] })
+      expect(await f.execute({ kind: 'state', ...scope, expectedVersion: 1, enabled: false })).toMatchObject({ config: definition.config, version: 2 })
+      await expect(f.execute({ kind: 'save', ...scope, expectedVersion: 2, enabled: true, definition })).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_INPUT' })
+      // The same columns on a managed target: its key is the server's creation identity, so nothing is refused.
+      const managed = product(control, extra, 2)
+      expect(await fixture().save(managed)).toMatchObject({ config: managed.config, version: 1 })
+    }
   })
 })

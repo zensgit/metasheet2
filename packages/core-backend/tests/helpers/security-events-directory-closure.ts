@@ -30,6 +30,17 @@ function parse(file: string, source: string): ts.SourceFile {
   }
   return tree
 }
+/** A file's entries depend only on its path and text, so checks that change one file rescan only that file. */
+function perFile<T>(scan: (file: string, source: string) => readonly T[]): (file: string, source: string) => readonly T[] {
+  const scanned = new Map<string, { source: string; result: readonly T[] }>()
+  return (file, source) => {
+    const known = scanned.get(file)
+    if (known?.source === source) return known.result
+    const result = scan(file, source)
+    scanned.set(file, { source, result })
+    return result
+  }
+}
 
 function enclosingSymbol(node: ts.Node, tree: ts.SourceFile): string {
   let parent = node.parent
@@ -51,35 +62,38 @@ function importTarget(file: string, specifier: string): string {
   return specifier
 }
 
-/** Register loading expressions and their enclosing symbols, independent of other file contents. */
-export function eventEdges(sources: Sources) {
+const fileEdges = perFile((file, source) => {
   const edges: string[][] = []
-  for (const [file, source] of sources) {
-    const tree = parse(file, source)
-    const visit = (node: ts.Node) => {
-      const isLoad = ts.isImportDeclaration(node) || ts.isExportDeclaration(node) && !!node.moduleSpecifier
-        || ts.isImportEqualsDeclaration(node) || ts.isImportTypeNode(node)
-        || ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword
-          || ts.isIdentifier(node.expression) && node.expression.text === 'require')
-      if (isLoad) {
-        const load = moduleLoads(ts.isImportTypeNode(node) ? 'type Module = ' + node.getText(tree) : node.getText(tree), file)[0]
-        if (load) {
-          const target = importTarget(file, load.specifier)
-          if (file.startsWith(eventRoot) || target.includes('security-events') || load.specifier === '<non-literal>') {
-            edges.push([file, target.replace(/\.js$/, '').replace(/\.ts$/, ''), load.kind, String(load.typeOnly),
-              enclosingSymbol(node, tree), hash(node.getText(tree))])
-          }
+  const tree = parse(file, source)
+  const visit = (node: ts.Node) => {
+    const isLoad = ts.isImportDeclaration(node) || ts.isExportDeclaration(node) && !!node.moduleSpecifier
+      || ts.isImportEqualsDeclaration(node) || ts.isImportTypeNode(node)
+      || ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword
+        || ts.isIdentifier(node.expression) && node.expression.text === 'require')
+    if (isLoad) {
+      const load = moduleLoads(ts.isImportTypeNode(node) ? 'type Module = ' + node.getText(tree) : node.getText(tree), file)[0]
+      if (load) {
+        const target = importTarget(file, load.specifier)
+        if (file.startsWith(eventRoot) || target.includes('security-events') || load.specifier === '<non-literal>') {
+          edges.push([file, target.replace(/\.js$/, '').replace(/\.ts$/, ''), load.kind, String(load.typeOnly),
+            enclosingSymbol(node, tree), hash(node.getText(tree))])
         }
       }
-      if (ts.isIdentifier(node) && (['createRequire', 'eval', 'Function'].includes(node.text)
-        || (node.text === 'require' && !(ts.isCallExpression(node.parent) && node.parent.expression === node)))) {
-        edges.push([file, node.text, 'loader-reference', enclosingSymbol(node, tree), hash(node.parent.getText(tree))])
-      }
-      ts.forEachChild(node, visit)
     }
-    visit(tree)
+    if (ts.isIdentifier(node) && (['createRequire', 'eval', 'Function'].includes(node.text)
+      || (node.text === 'require' && !(ts.isCallExpression(node.parent) && node.parent.expression === node)))) {
+      edges.push([file, node.text, 'loader-reference', enclosingSymbol(node, tree), hash(node.parent.getText(tree))])
+    }
+    ts.forEachChild(node, visit)
   }
-  return edges.sort((a, b) => compare(JSON.stringify(a), JSON.stringify(b)))
+  visit(tree)
+  return edges
+})
+
+/** Register loading expressions and their enclosing symbols, independent of other file contents. */
+export function eventEdges(sources: Sources) {
+  return [...sources].flatMap(([file, source]) => fileEdges(file, source).map(edge => [...edge]))
+    .sort((a, b) => compare(JSON.stringify(a), JSON.stringify(b)))
 }
 
 /** Production consumers load only the observation entry point, including type-only loads. */
@@ -137,59 +151,62 @@ const logRoots = /\/src\/(?:auth|rbac|admin|directory|security|middleware|multit
 const auditTables = /\b(?:audit_logs|operation_audit_logs|authorization_operation_audit)\b/
 export type PopulationEntry = { file: string; symbol: string; category: string; ordinal: number; sha256: string }
 
+const filePopulation = perFile((file, source) => {
+  const entries: PopulationEntry[] = []
+  const tree = parse(file, source)
+  const auditNames = new Set(['auditLog'])
+  const logNames = new Set<string>()
+  const ordinals = new Map<string, number>()
+  const add = (node: ts.Node, category: string) => {
+    let parent: ts.Node | undefined = node.parent, symbol = '<module>'
+    while (parent) {
+      if ((ts.isFunctionDeclaration(parent) || ts.isMethodDeclaration(parent) || ts.isVariableDeclaration(parent)) && parent.name) {
+        symbol = parent.name.getText(tree); break
+      }
+      parent = parent.parent
+    }
+    const key = symbol + '/' + category
+    const ordinal = (ordinals.get(key) ?? 0) + 1
+    ordinals.set(key, ordinal)
+    entries.push({ file, symbol, category, ordinal, sha256: hash(node.getText(tree)) })
+  }
+  const aliases = (node: ts.Node) => {
+    if (ts.isImportSpecifier(node) && (node.propertyName?.text ?? node.name.text) === 'auditLog') auditNames.add(node.name.text)
+    if (ts.isBindingElement(node) && node.propertyName?.getText(tree) === 'auditLog' && ts.isIdentifier(node.name)) auditNames.add(node.name.text)
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer
+      && ts.isIdentifier(node.initializer) && auditNames.has(node.initializer.text)) auditNames.add(node.name.text)
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer && ts.isPropertyAccessExpression(node.initializer)
+      && ['warn', 'error'].includes(node.initializer.name.text)) logNames.add(node.name.text)
+    if (ts.isBindingElement(node) && ['warn', 'error'].includes(node.propertyName?.getText(tree) ?? node.name.getText(tree))
+      && ts.isIdentifier(node.name)) logNames.add(node.name.text)
+    ts.forEachChild(node, aliases)
+  }
+  aliases(tree)
+  const visit = (node: ts.Node) => {
+    if (ts.isCallExpression(node)) {
+      const expression = node.expression
+      const method = ts.isPropertyAccessExpression(expression) ? expression.name.text
+        : ts.isElementAccessExpression(expression) && expression.argumentExpression && ts.isStringLiteral(expression.argumentExpression)
+          ? expression.argumentExpression.text : ts.isIdentifier(expression) ? expression.text : ''
+      if (auditNames.has(method)) add(node, 'audit-call')
+      if (logRoots.test(file) && (['warn', 'error'].includes(method) || logNames.has(method))) add(node, 'warning-or-error')
+      if (node.arguments.some(argument => auditTables.test(argument.getText(tree)))) add(node, 'audit-sql-or-wrapper')
+    }
+    if ((ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node) || ts.isTemplateExpression(node))
+      && auditTables.test(node.getText(tree))) add(node, 'audit-sql-text')
+    if (ts.isIdentifier(node) && auditNames.has(node.text) && !(ts.isCallExpression(node.parent) && node.parent.expression === node)) add(node, 'audit-reference')
+    if (file.endsWith('/rbac/authorization-input-writers.ts') && ts.isObjectLiteralExpression(node)
+      && node.properties.some(property => ts.isPropertyAssignment(property) && property.name.getText(tree) === 'id')) add(node, 'authorization-writer')
+    ts.forEachChild(node, visit)
+  }
+  visit(tree)
+  return entries
+})
+
 /** Conservative population: audit references, warning/error calls, audit SQL and writer declarations. */
 export function sourcePopulation(sources: Sources): PopulationEntry[] {
-  const entries: PopulationEntry[] = []
-  for (const [file, source] of [...sources].sort(([a], [b]) => compare(a, b))) {
-    const tree = parse(file, source)
-    const auditNames = new Set(['auditLog'])
-    const logNames = new Set<string>()
-    const ordinals = new Map<string, number>()
-    const add = (node: ts.Node, category: string) => {
-      let parent: ts.Node | undefined = node.parent, symbol = '<module>'
-      while (parent) {
-        if ((ts.isFunctionDeclaration(parent) || ts.isMethodDeclaration(parent) || ts.isVariableDeclaration(parent)) && parent.name) {
-          symbol = parent.name.getText(tree); break
-        }
-        parent = parent.parent
-      }
-      const key = symbol + '/' + category
-      const ordinal = (ordinals.get(key) ?? 0) + 1
-      ordinals.set(key, ordinal)
-      entries.push({ file, symbol, category, ordinal, sha256: hash(node.getText(tree)) })
-    }
-    const aliases = (node: ts.Node) => {
-      if (ts.isImportSpecifier(node) && (node.propertyName?.text ?? node.name.text) === 'auditLog') auditNames.add(node.name.text)
-      if (ts.isBindingElement(node) && node.propertyName?.getText(tree) === 'auditLog' && ts.isIdentifier(node.name)) auditNames.add(node.name.text)
-      if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer
-        && ts.isIdentifier(node.initializer) && auditNames.has(node.initializer.text)) auditNames.add(node.name.text)
-      if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer && ts.isPropertyAccessExpression(node.initializer)
-        && ['warn', 'error'].includes(node.initializer.name.text)) logNames.add(node.name.text)
-      if (ts.isBindingElement(node) && ['warn', 'error'].includes(node.propertyName?.getText(tree) ?? node.name.getText(tree))
-        && ts.isIdentifier(node.name)) logNames.add(node.name.text)
-      ts.forEachChild(node, aliases)
-    }
-    aliases(tree)
-    const visit = (node: ts.Node) => {
-      if (ts.isCallExpression(node)) {
-        const expression = node.expression
-        const method = ts.isPropertyAccessExpression(expression) ? expression.name.text
-          : ts.isElementAccessExpression(expression) && expression.argumentExpression && ts.isStringLiteral(expression.argumentExpression)
-            ? expression.argumentExpression.text : ts.isIdentifier(expression) ? expression.text : ''
-        if (auditNames.has(method)) add(node, 'audit-call')
-        if (logRoots.test(file) && (['warn', 'error'].includes(method) || logNames.has(method))) add(node, 'warning-or-error')
-        if (node.arguments.some(argument => auditTables.test(argument.getText(tree)))) add(node, 'audit-sql-or-wrapper')
-      }
-      if ((ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node) || ts.isTemplateExpression(node))
-        && auditTables.test(node.getText(tree))) add(node, 'audit-sql-text')
-      if (ts.isIdentifier(node) && auditNames.has(node.text) && !(ts.isCallExpression(node.parent) && node.parent.expression === node)) add(node, 'audit-reference')
-      if (file.endsWith('/rbac/authorization-input-writers.ts') && ts.isObjectLiteralExpression(node)
-        && node.properties.some(property => ts.isPropertyAssignment(property) && property.name.getText(tree) === 'id')) add(node, 'authorization-writer')
-      ts.forEachChild(node, visit)
-    }
-    visit(tree)
-  }
-  return entries
+  return [...sources].sort(([a], [b]) => compare(a, b))
+    .flatMap(([file, source]) => filePopulation(file, source).map(item => ({ ...item })))
 }
 
 export function entryViolations(sources: Sources): string[] {

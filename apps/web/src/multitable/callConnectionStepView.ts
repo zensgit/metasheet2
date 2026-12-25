@@ -21,6 +21,7 @@ const OUTCOME_LABELS: Readonly<Record<string, Label>> = Object.freeze({
 export const CALL_CONNECTION_REASON_LABELS: Readonly<Record<string, Label>> = Object.freeze({
   ok: { zh: '已完成', en: 'done' },
   action_disabled: { zh: '本部署没有开启这个功能', en: 'this feature is turned off on this deployment' },
+  schedule_disabled: { zh: '本部署没有开启定时读取，只能手动预览', en: 'scheduled reads are turned off on this deployment; only a manual preview can read' },
   rule_sheet_unregistered: { zh: '规则所在的表不是在用的项目表', en: 'the rule is not on an active project sheet' },
   principal_unauthorized: { zh: '规则创建者没有权限', en: 'the rule creator is not authorized' },
   operation_not_found: { zh: '找不到这个读取配置', en: 'the read configuration was not found' },
