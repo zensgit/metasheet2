@@ -11,8 +11,10 @@
  */
 import { randomUUID } from 'node:crypto'
 import {
+  continuesAfterFailure,
   isAutomationStepOutputsEnabled,
   isCallConnectionActionEnabled,
+  isRowWriteBackEnabled,
   parsePersistedCallConnectionConfig,
   topLevelSteps,
   validateCallConnectionPlacement,
@@ -54,11 +56,15 @@ export interface StepsPreviewResult {
   outcome: StepOutput['outcome']
   reason: StepOutputReason
   steps: StepsPreviewStep[]
-  /** The last step's rows; absent unless every step completed. */
+  /** The last step's rows, when it completed; an earlier step may still have failed and been passed over. */
   columns?: string[]
   rows?: Array<Record<string, unknown>>
   /** Which rows and target columns a transform could not convert. */
   failed?: { rows: number[]; fields: string[] }
+  /** Field id to result column, as the rule that ran says; only for a completed preview while write-back is on. */
+  writeBack?: Record<string, string>
+  /** With `writeBack`: the fields the rule takes from the picked row, by which a person knows it. */
+  rowFields?: string[]
 }
 
 export type StepsPreviewLogEntry = Readonly<{
@@ -182,20 +188,26 @@ export async function runStepsPreview(scope: StepsPreviewScope, body: unknown, d
       } else {
         const turned = await untilStopped(() => runTransformRecordsStep({ config: step.config, executionId, stepPath: String(step.index), deliver: runDeps.deliver }, deps.loadTransformRecord))
         output = turned.output
-        failed = turned.failed
+        failed ??= turned.failed
       }
       throwIfStopped()
       steps.push({ index: step.index, type: step.type, output })
-      if (output.outcome !== 'completed') { stopped = output.reason; return }
+      if (output.outcome !== 'completed') {
+        stopped ??= output.reason
+        delivered = undefined
+        if (!continuesAfterFailure(step, output.reason)) return
+      }
     }
+    if (stopped && !delivered) return
     // Once more before the rows are handed out: still the owner's rule, a row this person may still see (its values can
     // be among the results), and still reads they may make.
     await checkpoint()
-    if (await pickRow() === null) { stopped = 'row_unavailable'; return }
+    const withhold = (reason: StepOutputReason) => { stopped = reason; delivered = undefined }
+    if (await pickRow() === null) return withhold('row_unavailable')
     for (const step of chosen) {
       if (step.type !== CALL_CONNECTION_ACTION_TYPE) continue
-      stopped = await recheckCallConnectionStep(inputOf(step), runDeps)
-      if (stopped) return
+      const refused = await recheckCallConnectionStep(inputOf(step), runDeps)
+      if (refused) return withhold(refused)
     }
     throwIfStopped()
   }
@@ -226,7 +238,8 @@ export async function runStepsPreview(scope: StepsPreviewScope, body: unknown, d
     outcome: STEP_OUTPUT_REASON_OUTCOME[reason],
     reason,
     steps,
-    ...(reason === 'ok' && delivered ? { columns: [...delivered.columns], rows: delivered.rows.map((row) => ({ ...row })) } : {}),
+    ...(delivered ? { columns: [...delivered.columns], rows: delivered.rows.map((row) => ({ ...row })) } : {}),
     ...(failed ? { failed } : {}),
+    ...(reason === 'ok' && delivered && rowInput?.writeBack && isRowWriteBackEnabled() ? { writeBack: { ...rowInput.writeBack }, rowFields: Object.values(rowInput.columns) } : {}),
   }
 }

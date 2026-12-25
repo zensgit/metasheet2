@@ -17,6 +17,8 @@ import {
   isAutomationStepOutputsEnabled,
   isCallConnectionActionEnabled,
   isCallConnectionScheduleEnabled,
+  isRowWriteBackEnabled,
+  isStepOnErrorEnabled,
   parseCallConnectionRequest,
   parsePersistedCallConnectionConfig,
   rowReferenceColumn,
@@ -45,11 +47,13 @@ export type CallConnectionRefusalCode =
   | 'CALL_CONNECTION_OPERATION_UNAVAILABLE'
   | 'CALL_CONNECTION_USER_UNAUTHORIZED'
   | 'ROW_INPUT_PREVIEW_ONLY'
+  | 'ROW_WRITEBACK_DISABLED'
+  | 'STEP_ON_ERROR_DISABLED'
 
 export type CallConnectionRefusal = Readonly<{ code: CallConnectionRefusalCode; message: string }>
 
 /** A switch that is off is a 403; every other refusal of a save is a 400. */
-export const CALL_CONNECTION_FORBIDDEN_CODES: ReadonlySet<string> = new Set(['CALL_CONNECTION_DISABLED', 'CALL_CONNECTION_SCHEDULE_DISABLED', 'STEP_OUTPUTS_DISABLED'])
+export const CALL_CONNECTION_FORBIDDEN_CODES: ReadonlySet<string> = new Set(['CALL_CONNECTION_DISABLED', 'CALL_CONNECTION_SCHEDULE_DISABLED', 'STEP_OUTPUTS_DISABLED', 'ROW_WRITEBACK_DISABLED', 'STEP_ON_ERROR_DISABLED'])
 
 export interface CallConnectionReadDeps {
   /** Each check commits its own transaction before the next port call. */
@@ -71,6 +75,14 @@ const DISABLED: CallConnectionRefusal = Object.freeze({
 const STEP_OUTPUTS_DISABLED: CallConnectionRefusal = Object.freeze({
   code: 'STEP_OUTPUTS_DISABLED',
   message: "step outputs are disabled on this deployment (AUTOMATION_STEP_OUTPUTS_ENABLED is not 'true'): remove stepKey and every steps.* value",
+})
+const ROW_WRITEBACK_DISABLED: CallConnectionRefusal = Object.freeze({
+  code: 'ROW_WRITEBACK_DISABLED',
+  message: "writing a result back to the picked row is disabled on this deployment (INTEGRATION_AUTOMATION_ROW_WRITEBACK_ENABLED is not 'true'): remove rowInput.writeBack",
+})
+const STEP_ON_ERROR_DISABLED: CallConnectionRefusal = Object.freeze({
+  code: 'STEP_ON_ERROR_DISABLED',
+  message: "continuing after a failed step is disabled on this deployment (INTEGRATION_AUTOMATION_STEP_ON_ERROR_ENABLED is not 'true'): remove onError",
 })
 const USER_UNAUTHORIZED: CallConnectionRefusal = Object.freeze({
   code: 'CALL_CONNECTION_USER_UNAUTHORIZED',
@@ -168,11 +180,14 @@ async function rowInputError(
     const waiting = transforms.find(({ config }) => config.source.withRow)
     return waiting ? `${waiting.path}.source.withRow needs a rowInput on the first call_connection step` : null
   }
-  const fieldIds = [...new Set(Object.values(columns))]
+  const targets = Object.keys(firstRowInput(requests)?.writeBack ?? {})
+  const fieldIds = [...new Set([...Object.values(columns), ...targets])]
   const { rows } = await query('SELECT id, type FROM meta_fields WHERE sheet_id = $1 AND id = ANY($2::text[])', [sheetId, fieldIds])
   const types = new Map((rows as Array<{ id: string; type: string }>).map(({ id, type }) => [id, type]))
   const wrong = Object.entries(columns).find(([, fieldId]) => !PICKED_ROW_FIELD_TYPES.has(types.get(fieldId) ?? ''))
   if (wrong) return `${requests[0].path}.rowInput.columns.${wrong[0]} must be a plain text, number, date or choice field of this sheet`
+  const target = targets.find((fieldId) => !PICKED_ROW_FIELD_TYPES.has(types.get(fieldId) ?? ''))
+  if (target !== undefined) return `${requests[0].path}.rowInput.writeBack.${target} must be a plain text, number, date or choice field of this sheet`
   const ticked = requests.find(({ request: { inputs: { key } } }) => {
     const column = key === undefined ? null : rowReferenceColumn(key)
     return column !== null && types.get(columns[column]) === 'boolean'
@@ -216,12 +231,22 @@ export async function gateCallConnectionSave(
       if ('error' in parsed) return { refusal: invalid(parsed.error) }
       transforms.set(index, { path, config: parsed.config })
     }
-    if (step.type !== CALL_CONNECTION_ACTION_TYPE) continue
+    if (step.type !== CALL_CONNECTION_ACTION_TYPE) {
+      if (step.type !== TRANSFORM_RECORDS_ACTION_TYPE && (step.config as { onError?: unknown } | null | undefined)?.onError !== undefined) {
+        return { refusal: invalid(`${path}.onError is only for a read or convert step`) }
+      }
+      continue
+    }
     const parsed = parseCallConnectionRequest(step.config, path)
     if ('error' in parsed) return { refusal: invalid(parsed.error) }
     requests.set(index, { path, request: parsed.request })
   }
   if (!isAutomationStepOutputsEnabled() && (transforms.size > 0 || [...requests.values()].some(({ request }) => usesStepOutputs(request)))) return { refusal: STEP_OUTPUTS_DISABLED }
+
+  if (!isRowWriteBackEnabled() && [...requests.values()].some(({ request }) => request.rowInput?.writeBack)) return { refusal: ROW_WRITEBACK_DISABLED }
+
+  const continues = [...requests.values()].some(({ request }) => request.onError === 'continue') || [...transforms.values()].some(({ config }) => config.onError === 'continue')
+  if (continues && !isStepOnErrorEnabled()) return { refusal: STEP_ON_ERROR_DISABLED }
 
   const binding = await deps.resolveBinding()
   const sheet = await checkRunIntegrationJobRuleSheet(deps.query, { sheetId: input.sheetId, tenantId: binding.tenantId })
@@ -256,6 +281,14 @@ export async function gateCallConnectionSave(
     if (twice !== undefined) return { refusal: invalid(`${path}.source.withRow: the picked row and the source step both have a column ${twice}`) }
     const unknown = transformSourceColumns(config).find(({ column }) => !source?.columns.includes(column) && !rowColumns.includes(column))
     if (unknown) return { refusal: invalid(`${path}${unknown.at} names a column the source step does not have`) }
+  }
+
+  const writeBack = firstRowInput(requests.values())?.writeBack
+  if (writeBack) {
+    // The rows a preview shows are the last producing step's.
+    const last = stamped[Math.max(...requests.keys(), ...transforms.keys())].config as { output: { columns: string[] } }
+    const missing = Object.values(writeBack).find((column) => !last.output.columns.includes(column))
+    if (missing !== undefined) return { refusal: invalid(`${[...requests.values()][0].path}.rowInput.writeBack names a column the last read or convert step does not have`) }
   }
 
   const listed = Boolean(input.actions?.length)
