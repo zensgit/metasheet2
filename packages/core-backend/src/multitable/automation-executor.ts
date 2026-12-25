@@ -2806,7 +2806,7 @@ export class AutomationExecutor {
     stepIndex: number,
     action: AutomationAction,
     context: ExecutionContext,
-    jobLifecycle: ActionJobLifecycle,
+    lifecycle: ActionJobLifecycle,
   ): Promise<{
     // A6-3-3: `suspended` is set when a branch-local `wait_for_callback` suspended the
     // execution mid-branch; `cursor` then carries the resume position. Otherwise `result`
@@ -2864,6 +2864,26 @@ export class AutomationExecutor {
       matched,
     }
     if (selectedBranchLabel) output.selectedBranchLabel = selectedBranchLabel
+    // The run log shows a branch as one step. A branch that reads also says how each of its steps ended; what a read or
+    // conversion puts out is values-free (a reason and counts), and no other step's output is copied here.
+    const branchSteps: Array<{ actionType: string; status: AutomationStepResult['status']; output?: unknown }> = []
+    const reads = branchActions.some(({ type }) => isReadStepType(type))
+    if (reads) output.branchSteps = branchSteps
+    const jobLifecycle: ActionJobLifecycle = !reads ? lifecycle : {
+      ...lifecycle,
+      onSettled: (index, branchAction, result, meta) => {
+        branchSteps.push({
+          actionType: branchAction.type,
+          status: result.status,
+          ...(isReadStepType(branchAction.type) && result.output !== undefined ? { output: result.output } : {}),
+        })
+        return lifecycle.onSettled(index, branchAction, result, meta)
+      },
+      onSkipped: (index, branchAction, meta) => {
+        branchSteps.push({ actionType: branchAction.type, status: 'skipped' })
+        return lifecycle.onSkipped(index, branchAction, meta)
+      },
+    }
 
     if (!selected || branchActions.length === 0) {
       return {
