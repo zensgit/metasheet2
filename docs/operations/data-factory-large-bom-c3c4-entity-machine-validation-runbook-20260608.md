@@ -164,6 +164,8 @@ body: {
 
 Use `acceptManualConfirmHold=true` only when held rows are explicitly expected to remain held and the owner has approved that posture. It does not make held rows writeable.
 
+If the plan answered `evidence.plan.duplicateExpandedKeyResolution.resolvedGroupCount>0`, a saved or run-only policy (such as "keep multiple rows") decided those duplicate groups. Review the group and row counts first, then add `"acceptDuplicateResolution": true` to `confirm`. Without it the call answers 409 `TABLE_ACTION_DUPLICATE_RESOLUTION_REVIEW_REQUIRED` and creates no apply job. An apply job approved before this check existed is refused at its next chunk with the same code; rows it already wrote stay, and a new expansion is needed.
+
 Expected values-free response:
 
 ```text

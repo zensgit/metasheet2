@@ -2234,6 +2234,16 @@ export const STOCK_PREP_LARGE_BOM_ERROR_PLAIN: Record<string, StockPrepPlainEntr
     zh: '这个项目受分批拉取保护,不走后台大 BOM 通道;这个作业没有写入任何数据。',
     en: 'This project is protected by the batch refresh and never takes the background large-BOM channel; this job wrote nothing.',
   }),
+  /**
+   * Refused at the start (nothing written yet) or at a later chunk of a job approved before this check existed (earlier
+   * chunks stay in the sheet), so the sentence never says that nothing was written.
+   */
+  TABLE_ACTION_DUPLICATE_RESOLUTION_REVIEW_REQUIRED: Object.freeze({
+    zh: '有物料要按「几条都留着」写入,但系统没有收到您对这些行的确认,所以没有继续写入',
+    en: 'Some materials are set to “keep them all”, but the system has no confirmation from you for those rows, so it did not go ahead with the write',
+    zhNext: '请重新同步一次:重新展开后会先列出有几组、几行,您看过并点「确认写入」才会写;已经写进去的行不会重复写。如果没有出现这段说明又停在这里,请把这一页截图发给平台管理员。',
+    enNext: 'Sync again: after a fresh expansion you are shown how many groups and rows there are, and they are written only when you press “Write it”; rows that landed will not be written twice. If that note does not appear and it stops here again, send a screenshot of this page to a platform administrator.',
+  }),
 })
 
 /**
@@ -2257,6 +2267,8 @@ export const STOCK_PREP_LARGE_BOM_ERROR_REASON_PLAIN: Record<string, StockPrepPl
 export function stockPrepLargeBomErrorPlain(code: string, reason?: string | null): StockPrepPlainEntry {
   return (reason ? lookup(STOCK_PREP_LARGE_BOM_ERROR_REASON_PLAIN, `${code}/${reason}`) : undefined)
     ?? lookup(STOCK_PREP_LARGE_BOM_ERROR_PLAIN, code)
+    // The page's own stops over 「几条都留着」 read as they do on the ordinary sync.
+    ?? (code.startsWith('WRITE_KEPT_DUPLICATES_') ? stockPrepSyncReasonPlain(code) : null)
     ?? stockPrepErrorPlain(code)
 }
 

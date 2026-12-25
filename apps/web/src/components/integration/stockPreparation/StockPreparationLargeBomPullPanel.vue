@@ -86,6 +86,7 @@ import {
 } from '../../../services/integration/stockPreparation/largeBomPull'
 import {
   STOCK_PREPARATION_PULL_BOM_ACTION_ID,
+  STOCK_PREP_KEPT_DUPLICATES_REVIEW_REQUIRED_CODE,
   STOCK_PREP_SELECTED_APPEND_REVIEW_REQUIRED_CODE,
 } from '../../../services/integration/stockPreparation/projectSync'
 import type { IntegrationScope } from '../../../services/integration/workbench'
@@ -102,6 +103,7 @@ const props = withDefaults(
   defineProps<{
     projectNo: string
     confirmWrite?: StockPreparationLargeBomPullOptions['confirmWrite']
+    confirmKeptDuplicates?: StockPreparationLargeBomPullOptions['confirmKeptDuplicates']
     scope?: IntegrationScope
     actionId?: string
     /** Test seam ONLY — production always builds its own client from `scope`/`actionId`. */
@@ -185,9 +187,17 @@ const statusText = computed<string>(() => {
   return plain ? bi(plain.zh, plain.en) : ''
 })
 
+/** The failures that say what to do next. */
+const FAILURES_WITH_NEXT_STEP: readonly string[] = [
+  STOCK_PREP_SELECTED_APPEND_REVIEW_REQUIRED_CODE,
+  STOCK_PREP_KEPT_DUPLICATES_REVIEW_REQUIRED_CODE,
+  'WRITE_KEPT_DUPLICATES_NOT_SHOWN',
+  'WRITE_KEPT_DUPLICATES_UNREADABLE',
+]
+
 const statusNext = computed<string>(() => {
   if (state.phase === 'failed') {
-    if (state.errorCode !== STOCK_PREP_SELECTED_APPEND_REVIEW_REQUIRED_CODE) return ''
+    if (!state.errorCode || !FAILURES_WITH_NEXT_STEP.includes(state.errorCode)) return ''
     const plain = stockPrepLargeBomErrorPlain(state.errorCode, state.errorReason)
     return bi(plain.zhNext ?? '', plain.enNext ?? '')
   }
@@ -218,6 +228,7 @@ onMounted(async () => {
   const api = props.api ?? createStockPreparationLargeBomJobApi(props.scope, props.actionId)
   await runStockPreparationLargeBomPull(api, props.projectNo, {
     confirmWrite: props.confirmWrite,
+    confirmKeptDuplicates: props.confirmKeptDuplicates,
     onUpdate: (next) => {
       Object.assign(state, next)
       // ROWS ARE IN THE SHEET -> tell the parent, so the board re-reads. Guarded by `cancelled` for

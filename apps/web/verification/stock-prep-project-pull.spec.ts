@@ -221,4 +221,59 @@ for (const entry of ['首页', '项目内'] as const) {
     await expect(page.getByTestId(sync + 'verdict')).toHaveAttribute('data-verdict', 'imported')
     expect(steps).toEqual(['preview', 'preview', 'apply'])
   })
+
+  test(`${entry}大项目走后台拉取、含「几条都留着」的物料：看到几组几行才开始写，取消不写`, async ({ page }, testInfo) => {
+    const { steps, noOtherWrites } = await installProjectPull(page, true, true)
+    await page.route('**/table-actions/*/dry-run-jobs*', route => route.request().method() === 'GET' && steps.includes('preview')
+      ? route.fulfill({ json: { ok: true, data: { status: 'succeeded', result: { status: 'large_bom_bounded', canApply: false, dryRunToken: null, counts: {} } } } })
+      : route.fallback())
+    await page.route('**/large-bom/expansion-jobs**', route => {
+      const [, tail = ''] = new URL(route.request().url()).pathname.split('/expansion-jobs')
+      const job = { jobId: 'syn-large', status: 'completed', authoritative: true }
+      const answers: Record<string, [string, unknown, unknown]> = {
+        '': ['expand', { parameters: { projectNo } }, { ...job, status: 'queued', authoritative: false }],
+        '/syn-large/run': ['expanded', {}, job],
+        '/syn-large/plan': ['plan', {}, { ...job, evidence: { plan: { counts: { add: 5, update: 0, skip: 0, inactive: 0, manual_confirm: 0 },
+          duplicateExpandedKeyResolution: { resolvedGroupCount: 2, resolvedRowCount: 5, heldGroupCount: 0, heldRowCount: 0 } } } }],
+        '/syn-large/apply-jobs': ['start', { confirm: { acceptDuplicateResolution: true } }, { jobId: 'syn-write', status: 'queued', counts: {} }],
+        '/syn-large/apply-jobs/syn-write/run': ['write', {}, { jobId: 'syn-write', status: 'succeeded', counts: { created: 5 } }],
+      }
+      const [step, body, data] = answers[tail]
+      expect(route.request().postDataJSON()).toEqual(body)
+      steps.push(step)
+      return route.fulfill({ json: { ok: true, data } })
+    })
+    const home = entry === '首页'
+    const channel = page.getByTestId('stock-prep-large-bom-pull')
+    const note = page.getByTestId(prompt + '-kept-duplicates')
+    const asked = ['preview', 'expand', 'expanded', 'plan']
+    async function openWritePrompt() {
+      await page.goto(`${STOCK_PREP_HARNESS}?actor=puller&scenario=ready&${home ? 'tab=home' : 'projectNo=' + projectNo}`)
+      await (home ? page.getByTestId('stock-prep-operator-home-card').filter({ hasText: projectNo })
+        .getByTestId('stock-prep-home-pull-project') : page.getByTestId(sync + 'run')).click()
+      await expect(page.getByTestId(prompt)).toHaveAttribute('data-prompt', 'repull')
+      await page.getByTestId(prompt + '-confirm').click()
+      await expect(page.getByTestId(prompt)).toHaveAttribute('data-prompt', 'write')
+      await expect(note).toContainText(`有 2 组物料是按「几条都留着」写入的,共 5 行,会写进项目 ${projectNo} 的备料表`)
+    }
+
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await openWritePrompt()
+    // Nobody scrolls first: the question comes minutes into the run and must be in sight where the person is.
+    await expect(note).toBeInViewport({ ratio: 0.99 })
+    await expect(page.getByTestId(prompt + '-confirm')).toBeInViewport({ ratio: 0.99 })
+    await page.screenshot({ path: testInfo.outputPath('large-kept-duplicates.png') })
+    await page.getByTestId(prompt + '-cancel').click()
+    await expect(channel).toHaveAttribute('data-phase', 'write_declined')
+    expect(steps).toEqual(asked)
+    noOtherWrites()
+
+    steps.length = 0
+    await openWritePrompt()
+    expect(steps).toEqual(asked)
+    await page.getByTestId(prompt + '-confirm').click()
+    await expect(channel).toHaveAttribute('data-phase', 'done')
+    await expect(channel).toContainText('新增 5 行')
+    expect(steps).toEqual([...asked, 'start', 'write'])
+  })
 }

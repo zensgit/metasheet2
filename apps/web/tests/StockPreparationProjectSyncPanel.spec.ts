@@ -1117,6 +1117,69 @@ describe('StockPreparationProjectSyncPanel', () => {
     expect(largeBomApi.startApply).toHaveBeenCalledTimes(write ? 1 : 0)
   })
 
+  // 「几条都留着」 in the background channel: every way a run reaches it asks with the numbers and writes only on a yes.
+  describe('L-BOM kept duplicates', () => {
+    const prompt = 'stock-prep-project-sync-target-prompt'
+    const q = (root: HTMLElement, id: string) => root.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)
+    const phase = (root: HTMLElement) => q(root, 'stock-prep-large-bom-pull')?.getAttribute('data-phase')
+    const bounded = () => api({ dryRun: vi.fn().mockResolvedValue({ status: 'large_bom_bounded', canApply: false, dryRunToken: null, counts: {} }) })
+    const keptJobs = () => largeBomJobApi({ planExpansion: vi.fn().mockResolvedValue({
+      jobId: 'large-bom-expansion-panel-1', status: 'completed', authoritative: true,
+      evidence: { plan: { counts: { add: 40, update: 10, skip: 0, inactive: 0, manual_confirm: 0 }, duplicateExpandedKeyResolution: { resolvedGroupCount: 2, resolvedRowCount: 5 } } },
+    }) })
+    const target = (status: 'absent' | 'active'): StockPreparationProjectTargetApi => ({
+      get: vi.fn().mockResolvedValue({ status, sheetId: status === 'active' ? 'sheet_syn' : null, viewId: null, todoViewId: null, rowCount: 9, activeRowCount: 9, rowCountBounded: false,
+        lastPulledAt: null, lastPullOutcome: null, archivedAt: null, may: { create: status === 'absent', archive: false, restore: false } }),
+      create: vi.fn().mockResolvedValue({ status: 'active', created: true, sheetId: 'sheet_syn', viewId: null, todoViewId: null }), list: vi.fn(),
+    } as unknown as StockPreparationProjectTargetApi)
+
+    const ENTRIES: Array<[string, StockPreparationProjectTargetApi | null]> = [
+      ['the shared sheet, which asks nothing else', null], ['a new project', target('absent')], ['a project pulled again', target('active')],
+    ]
+    const walk = async (targetApi: StockPreparationProjectTargetApi | null, largeBomApi: StockPreparationLargeBomJobApi) => {
+      const root = mountPanel({ api: bounded(), targetApi, largeBomApi, largeBomPollWait: async () => {} })
+      await runSync(root)
+      await flushUi(12)
+      if (q(root, prompt)?.dataset.prompt === 'repull') {
+        q(root, prompt + '-confirm')!.click()
+        await flushUi(12)
+      }
+      return root
+    }
+
+    it.each(ENTRIES.flatMap(([label, targetApi]) => [true, false].map((write) => [label, write, targetApi] as const)))(
+      '%s: the note says groups, rows and project first; only a yes starts the write (write=%s)', async (_label, write, targetApi) => {
+        const jobApi = keptJobs()
+        const root = await walk(targetApi, jobApi)
+        expect(q(root, prompt)?.dataset.prompt).toBe('write')
+        expect(q(root, prompt + '-kept-duplicates')?.textContent).toContain(`有 2 组物料是按「几条都留着」写入的,共 5 行,会写进项目 ${PROJECT_NO} 的备料表。`)
+        expect(jobApi.startApply).not.toHaveBeenCalled()
+        q(root, prompt + (write ? '-confirm' : '-cancel'))!.click()
+        await flushUi(12)
+        expect(vi.mocked(jobApi.startApply).mock.calls).toEqual(write ? [['large-bom-expansion-panel-1', { acceptDuplicateResolution: true }]] : [])
+        expect(phase(root)).toBe(write ? 'done' : 'write_declined')
+        expect(q(root, prompt)).toBeNull()
+      })
+
+    it('a yes given while the note is not on screen starts nothing', async () => {
+      const jobApi = keptJobs()
+      const root = await walk(null, jobApi)
+      q(root, prompt + '-kept-duplicates')!.remove()
+      q(root, prompt + '-confirm')!.click()
+      await flushUi(12)
+      expect(jobApi.startApply).not.toHaveBeenCalled()
+      expect(phase(root)).toBe('failed')
+    })
+
+    it('without kept rows a pull into the shared sheet still asks nothing and starts as before', async () => {
+      const jobApi = largeBomJobApi()
+      const root = await walk(null, jobApi)
+      expect(q(root, prompt)).toBeNull()
+      expect(vi.mocked(jobApi.startApply).mock.calls).toEqual([['large-bom-expansion-panel-1']])
+      expect(phase(root)).toBe('done')
+    })
+  })
+
   it('L-BOM: a large_bom_bounded plan mounts the background channel, which drives itself to done', async () => {
     const jobApi = largeBomJobApi()
     const double = api({
@@ -1996,6 +2059,34 @@ describe('StockPreparationProjectSyncPanel', () => {
       expect(jobApi.runApplyChunk).toHaveBeenCalledTimes(1)
       // The channel's own completion is `synced(null)` — "re-read your board", never A's report.
       expect(onSynced.mock.calls.map((call) => call[0])).toEqual([expect.objectContaining({ verdict: expect.any(String) }), null])
+    })
+
+    // 「几条都留着」 can only be agreed to on A's own board: a question A's channel reaches after the switch, or leaves
+    // open across it, is a no. Nothing is written, and A's board says the write was cancelled.
+    it.each(['before the question', 'while it is open'])('large BOM with kept rows: the board opens B %s — nothing is asked on B and nothing is written', async (when) => {
+      const plan = held({ jobId: 'large-bom-expansion-panel-1', status: 'completed', authoritative: true,
+        evidence: { plan: { counts: { add: 2, update: 0, skip: 0, inactive: 0, manual_confirm: 0 }, duplicateExpandedKeyResolution: { resolvedGroupCount: 1, resolvedRowCount: 2 } } } })
+      const jobApi = largeBomJobApi({ planExpansion: plan.fn as never })
+      const { root, board } = mountOnBoard({ api: api({ dryRun: vi.fn().mockResolvedValue(LARGE_PLAN) }), largeBomApi: jobApi, largeBomPollWait: vi.fn().mockResolvedValue(undefined) })
+      await flushUi()
+      await press(root, 'stock-prep-project-sync-run')
+      if (when === 'while it is open') {
+        plan.release()
+        await flushUi(12)
+        expect(promptOf(root)).toBe('write')
+        expect(promptProjectNo(root)).toBe(PROJECT_A)
+      }
+      board.projectNo = PROJECT_B
+      await flushUi()
+      plan.release()
+      await flushUi(12)
+      expect(promptOf(root)).toBeNull()
+      expect(jobApi.startApply).not.toHaveBeenCalled()
+      board.projectNo = PROJECT_A
+      await flushUi()
+      const channel = root.querySelector('[data-testid="stock-prep-large-bom-pull"]') as HTMLElement
+      expect(channel.getAttribute('data-phase')).toBe('write_declined')
+      expect(channel.textContent).toContain('已取消本次写入')
     })
 
     it('large BOM: a session switch stops the page-driven write (it never continues under another principal)', async () => {

@@ -656,6 +656,7 @@
       :key="largeBomChannel.projectNo"
       :project-no="largeBomChannel.projectNo"
       :confirm-write="largeBomChannel.confirmWrite"
+      :confirm-kept-duplicates="largeBomChannel.confirmKeptDuplicates"
       :scope="scope"
       :api="largeBomApi"
       :wait="largeBomPollWait"
@@ -1451,6 +1452,8 @@ function applyPullOutcome(outcome: StockPrepProjectPullOutcome, ticket: StockPre
       projectNo: submittedProjectNo.value,
       context: runContextKey.value,
       confirmWrite: outcome.mode === 'created' || outcome.mode === 'shared_recreated' || props.homePull ? async (planned) => await askOperator({ kind: 'write', planned }, ticket) === true : undefined,
+      // As in `syncRunner`: a pull that asks nothing before writing still asks when the plan holds 「几条都留着」 groups.
+      confirmKeptDuplicates: (planned, keptDuplicates) => askOperator({ kind: 'write', planned, keptDuplicates }, ticket),
     }
   }
   afterState.value = outcome.after
@@ -1531,6 +1534,7 @@ const runContextKey = computed<string>(() => JSON.stringify([props.projectNo ?? 
  */
 const largeBomChannel = ref<{
   projectNo: string; context: string; confirmWrite?: StockPreparationLargeBomPullOptions['confirmWrite']
+  confirmKeptDuplicates: StockPreparationLargeBomPullOptions['confirmKeptDuplicates']
 } | null>(null)
 
 function onLargeBomSynced(): void {
