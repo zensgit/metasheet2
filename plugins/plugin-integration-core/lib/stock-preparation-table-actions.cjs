@@ -65,6 +65,7 @@ const {
   EXISTING_ROW_RECORD_REF,
   EXISTING_ROW_AMBIGUOUS_FIELDS,
   duplicateExpandedKeyDiagnosticsForRows,
+  heldIdentityChangesOf,
   planStockPreparationConflicts,
   summarizeConflictPlanForEvidence,
 } = require('./stock-preparation-conflict-planner.cjs')
@@ -2616,7 +2617,7 @@ async function assertB2aReadHardeningBeforeExpansion({ b2aTrialRegistration, b2a
 // `extFieldMapping` with the strict inputs the handle reads (TD-22): a governed computation plans, verifies,
 // settles and writes with those only.
 function planRefreshConflicts({ action, parameters, expansion, existingRows, runId, plannedAt,
-  review, installedFieldProperties, complete, refresh, sourceContentDigest, reopenProtectedSpecification }) {
+  review, installedFieldProperties, complete, refresh, sourceContentDigest, reopenProtectedSpecification, acceptIdentityUpdates }) {
   return mapContinuationStraddle(planStockPreparationConflicts)({
     template: action.template,
     conflictStrategy: action.conflictStrategy,
@@ -2633,6 +2634,7 @@ function planRefreshConflicts({ action, parameters, expansion, existingRows, run
     carryPolicy: action.carryPolicy,
     preserveReparentedPrepFields: complete,
     ...(reopenProtectedSpecification ? { reopenProtectedSpecification: true } : {}),
+    ...(acceptIdentityUpdates === true ? { acceptIdentityUpdates: true } : {}),
     ...(refresh?.governed ? { continuation: continuationInputFor(refresh, { action, expansion, sourceContentDigest }) } : {}),
   })
 }
@@ -3032,11 +3034,12 @@ async function computeDryRun({ action, parameters, sourceAdapter, recordsApi, pl
     && mayReopenProtectedSpecification(refresh?.consult)
   // PR-3a: BOTH planner calls (the first plan and the re-plan after the ledger readback) carry the projection
   // for a governed project (P3-G10), and a straddling consult maps to a retryable 409 (P3-G9).
-  function planWithReview(review) {
+  function planWithReview(review, acceptIdentityUpdates = false) {
     return planRefreshConflicts({
       action, parameters, expansion, existingRows: reviewOnly?.comparisonRows ?? existingRows, runId, plannedAt, review, installedFieldProperties, complete, refresh,
       sourceContentDigest: refresh?.governed ? stockPreparationSourceContentDigest(sourceContentRevision) : null,
       reopenProtectedSpecification,
+      acceptIdentityUpdates,
     })
   }
   let plan = planWithReview(conflictPolicyReview)
@@ -3086,6 +3089,9 @@ async function computeDryRun({ action, parameters, sourceAdapter, recordsApi, pl
     } : {}),
     canApply: !reviewOnly && !hasGlobalErrors && !hasHardRowErrors && plan.suspended !== true && !(refresh && refresh.governed && !complete),
     hasGlobalErrors,
+    // For the apply only, after the person's yes: this expansion and these rows once more, with the held identity
+    // changes as updates. `plan` and `revision` above stay the held ones that were shown.
+    planWithIdentityUpdates: () => planWithReview(conflictPolicyReview, true),
     conflictPolicyReview,
     confirmationDecision: confirmationDecisionEvidence(confirmationReview, confirmationInputRevision),
     // Returned so evidence can name WHICH mapping produced the `ext_` half of these rows. It is not
@@ -3918,7 +3924,7 @@ async function applyStockPreparationAction(input = {}) {
   const tableScopeReview = input.policyStore
     ? await loadTableScopeConflictPolicies({ action, policyStore: input.policyStore })
     : null
-  const dryRun = await computeDryRun({
+  let dryRun = await computeDryRun({
     action,
     parameters,
     sourceAdapter: input.sourceAdapter,
@@ -3989,6 +3995,11 @@ async function applyStockPreparationAction(input = {}) {
   }
   if (!dryRun.canApply) {
     throw new StockPreparationTableActionError(409, 'TABLE_ACTION_DRY_RUN_NOT_APPLYABLE', 'current dry-run is not applyable')
+  }
+  // The yes to parts that were renamed in PLM (name, code, material, version). Only here, behind the token check: the
+  // same source and the same sheet as shown. Any other held row, and every governed project, keeps the held plan.
+  if (input.acceptIdentityUpdates === true && heldIdentityChangesOf(dryRun.plan)?.onlyHolds) {
+    dryRun = { ...dryRun, plan: dryRun.planWithIdentityUpdates() }
   }
   if (dryRun.plan.counts[DECISIONS.MANUAL_CONFIRM] > 0 && input.acceptManualConfirmHold !== true) {
     throw new StockPreparationTableActionError(409, 'TABLE_ACTION_MANUAL_CONFIRM_REQUIRED', 'manual-confirm rows require acceptManualConfirmHold=true')

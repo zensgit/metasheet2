@@ -84,7 +84,7 @@ const lockLib = require(path.join(LIB, 'stock-preparation-project-write-lock.cjs
 const { HUMAN_PRESERVED_FIELD_IDS, MACHINE_WRITEBACK_FIELD_IDS } = require(path.join(LIB, 'stock-preparation-templates.cjs'))
 const { __internals: auditInternals } = require(path.join(LIB, 'stock-preparation-audit-store.cjs'))
 const { assertHostFencedWriteSupported } = require(path.join(LIB, 'stock-preparation-apply-writer.cjs'))
-const { CHANGE_PLAN_UPDATE_TYPE, EXISTING_ROW_RECORD_REF } = require(path.join(LIB, 'stock-preparation-conflict-planner.cjs'))
+const { CHANGE_PLAN_UPDATE_TYPE, CONFIRMED_IDENTITY_UPDATE_TYPE, EXISTING_ROW_RECORD_REF } = require(path.join(LIB, 'stock-preparation-conflict-planner.cjs'))
 const kit = require('./support/stock-preparation-sheet-repair-kit.cjs')
 const F = require('./support/stock-preparation-continuation-fixtures.cjs')
 const lockKit = require('./support/stock-preparation-project-write-lock-kit.cjs')
@@ -542,7 +542,7 @@ test('CA-01 every row of the nested copy a retire leaves LIVE must hold `active`
 const SMALL_LANE_RUN_ID = 'table-action:plm.stock-preparation.pull-bom.v1'
 const CHANGE_PLAN_ID = `chp_${'0123456789abcdef'.repeat(2)}`
 
-test('MS-01 what a BACKUP may hold of the three RUN stamp cells: only a cell that is byte for byte one of the plugin\'s own writers\' — the three run-id grammars, the closed decisions, the four summary texts with field ids; anything else (free text, a part id or a drawing number in a stamp cell, an unknown type or key, a text that is not the writer\'s serialization) refuses the retire, is counted and stores nothing', () => {
+test('MS-01 what a BACKUP may hold of the three RUN stamp cells: only a cell that is byte for byte one of the plugin\'s own writers\' — the three run-id grammars, the closed decisions, the five summary texts with field ids; anything else (free text, a part id or a drawing number in a stamp cell, an unknown type or key, a text that is not the writer\'s serialization) refuses the retire, is counted and stores nothing', () => {
   const analyzed = (patch) => refusalsOf(kit.doubledSheet({ mutate: (spec) => (spec.id === 'rec_old_2' ? { ...spec, ...patch } : spec) }))
   const refused = (label, patch) => {
     const component = analyzed(patch)
@@ -588,7 +588,7 @@ test('MS-01 what a BACKUP may hold of the three RUN stamp cells: only a cell tha
   for (const decision of ['add', 'update', 'inactive', 'skip', 'manual_confirm', '', null]) stored(`decision ${JSON.stringify(decision)}`, { decision }, [true, SMALL_LANE_RUN_ID, decision, ''])
   for (const decision of ['SENTINEL', 'Add', 'add ', 'S-001']) refused(`decision ${JSON.stringify(decision)}`, { decision })
 
-  // ── THE SUMMARY CELL: blank, or one of the writers' four texts, byte for byte. ──
+  // ── THE SUMMARY CELL: blank, or one of the writers' five texts, byte for byte. ──
   const writers = [
     '',
     '{"type":"missing_from_plm"}',
@@ -596,6 +596,7 @@ test('MS-01 what a BACKUP may hold of the three RUN stamp cells: only a cell tha
     '{"type":"plm_system_refresh","changedFields":["componentName","material","ext_componentSortNo","ext_nameAndSpec"]}',
     '{"type":"plm_system_refresh","changedFields":[]}',
     `{"type":"change_plan_update","changePlanId":"${CHANGE_PLAN_ID}","changedFields":["material"]}`,
+    '{"type":"confirmed_identity_update","changedFields":["componentName","totalQuantity"]}',
     kit.RETIRE_SUMMARY,
   ]
   for (const summary of writers) {
@@ -626,6 +627,7 @@ test('MS-01 what a BACKUP may hold of the three RUN stamp cells: only a cell tha
   refused('a type that is an object key of every object', { summary: '{"type":"constructor"}' })
   refused('no type', { summary: '{"changedFields":["material"]}' })
   refused('a change-plan id that is not the store\'s', { summary: '{"type":"change_plan_update","changePlanId":"SENTINEL-D100-01-03","changedFields":["material"]}' })
+  refused('a confirmed identity update with a key no writer writes', { summary: '{"type":"confirmed_identity_update","changedFields":["material"],"by":"SENTINEL"}' })
   refused('a short change-plan id', { summary: '{"type":"change_plan_update","changePlanId":"chp_1a2b","changedFields":["material"]}' })
   refused('free text', { summary: 'SENTINEL free text a person typed' })
   refused('a JSON list', { summary: '["missing_from_plm"]' })
@@ -665,8 +667,11 @@ test('MS-02 the gate\'s grammars are the WRITERS\' own: every stamp the real pla
   })
   const refreshed = F.plan(await F.expand(F.firstPullSource()), tampered, { runId: SMALL_LANE_RUN_ID })
   const swept = F.plan(await F.expand(F.secondPullSource({ sLine: false })), first, { runId: SMALL_LANE_RUN_ID })
+  // A renamed part the puller said yes to: the sheet still holds the older name.
+  const older = first.map((row, index) => (index === 1 ? { ...row, componentName: `${row.componentName}-older` } : row))
+  const accepted = F.plan(await F.expand(F.firstPullSource()), older, { runId: SMALL_LANE_RUN_ID, acceptIdentityUpdates: true })
   const stamps = []
-  for (const decision of first.map((row) => ({ decision: 'add', record: row })).concat(refreshed.decisions, swept.decisions)) {
+  for (const decision of first.map((row) => ({ decision: 'add', record: row })).concat(refreshed.decisions, swept.decisions, accepted.decisions)) {
     const cells = decision.record || decision.patch
     if (!cells) continue
     stamps.push([decision.decision, cells.lastPlmRefreshRunId, cells.lastPlmRefreshDecision, cells.lastPlmConflictSummary])
@@ -676,6 +681,7 @@ test('MS-02 the gate\'s grammars are the WRITERS\' own: every stamp the real pla
     JSON.stringify([SMALL_LANE_RUN_ID, 'add', '']),
     JSON.stringify([SMALL_LANE_RUN_ID, 'inactive', '{"type":"missing_from_plm"}']),
     JSON.stringify([SMALL_LANE_RUN_ID, 'update', '{"type":"plm_system_refresh","changedFields":["totalQuantity"]}']),
+    JSON.stringify([SMALL_LANE_RUN_ID, 'update', '{"type":"confirmed_identity_update","changedFields":["componentName"]}']),
   ].sort())
   for (const [decision, runId, decisionCell, summary] of stamps) {
     assert.deepEqual(R.__internals.stampCellsOf({ lastPlmRefreshRunId: runId, lastPlmRefreshDecision: decisionCell, lastPlmConflictSummary: summary }), { runId, decision: decisionCell, summary }, `the planner's ${decision} stamp is admitted as written`)
@@ -703,9 +709,19 @@ test('MS-02 the gate\'s grammars are the WRITERS\' own: every stamp the real pla
   // Every producer of a stamp cell is one of these four `runPatch` calls (and `runPatch` writes the cells as handed).
   assert.deepEqual(
     Array.from(planner.matchAll(/runPatch\(runId, plannedAt, DECISIONS\.([A-Z_]+)(?:, JSON\.stringify\(\{ ([^}]*) \}\))?\)/g)).map((match) => [match[1], match[2] || '']).sort(),
-    [['ADD', ''], ['INACTIVE', 'type: \'missing_from_plm\''], ['UPDATE', 'type: \'plm_system_refresh\', changedFields: changed'], ['UPDATE', 'type: CHANGE_PLAN_UPDATE_TYPE, changePlanId, changedFields: changed']].sort(),
+    [['ADD', ''], ['INACTIVE', 'type: \'missing_from_plm\''], ['UPDATE', 'type, changedFields: changed'], ['UPDATE', 'type: CHANGE_PLAN_UPDATE_TYPE, changePlanId, changedFields: changed']].sort(),
   )
   assert.equal(planner.split('runPatch(').length - 1, 5, 'four calls and the definition: no other producer')
+  // The `type` of the one variable stamp: an ordinary refresh by default, the confirmed one from its one caller.
+  assert.deepEqual(
+    Array.from(planner.matchAll(/makeUpdateDecision\(row, [^)]*\)/g)).map((match) => match[0]).sort(),
+    [
+      'makeUpdateDecision(row, existing, runId, plannedAt, plmFields, humanFields, changed, type = \'plm_system_refresh\')',
+      'makeUpdateDecision(row, existingRow, runId, plannedAt, plmFields, humanFields, changed, CONFIRMED_IDENTITY_UPDATE_TYPE)',
+      'makeUpdateDecision(row, existingRow, runId, plannedAt, plmFields, humanFields, refreshChanges)',
+    ],
+  )
+  assert.equal(CONFIRMED_IDENTITY_UPDATE_TYPE, 'confirmed_identity_update')
   assert.equal(CHANGE_PLAN_UPDATE_TYPE, 'change_plan_update')
   // The change-plan id is the continuation store's `chp_` + 32 hex.
   const continuationStore = sourceOf('stock-preparation-continuation-store.cjs')

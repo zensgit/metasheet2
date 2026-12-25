@@ -104,6 +104,7 @@ const props = withDefaults(
     projectNo: string
     confirmWrite?: StockPreparationLargeBomPullOptions['confirmWrite']
     confirmKeptDuplicates?: StockPreparationLargeBomPullOptions['confirmKeptDuplicates']
+    confirmIdentityChanges?: StockPreparationLargeBomPullOptions['confirmIdentityChanges']
     scope?: IntegrationScope
     actionId?: string
     /** Test seam ONLY — production always builds its own client from `scope`/`actionId`. */
@@ -193,6 +194,7 @@ const FAILURES_WITH_NEXT_STEP: readonly string[] = [
   STOCK_PREP_KEPT_DUPLICATES_REVIEW_REQUIRED_CODE,
   'WRITE_KEPT_DUPLICATES_NOT_SHOWN',
   'WRITE_KEPT_DUPLICATES_UNREADABLE',
+  'WRITE_IDENTITY_CHANGES_NOT_SHOWN',
 ]
 
 const statusNext = computed<string>(() => {
@@ -229,6 +231,7 @@ onMounted(async () => {
   await runStockPreparationLargeBomPull(api, props.projectNo, {
     confirmWrite: props.confirmWrite,
     confirmKeptDuplicates: props.confirmKeptDuplicates,
+    confirmIdentityChanges: props.confirmIdentityChanges,
     onUpdate: (next) => {
       Object.assign(state, next)
       // ROWS ARE IN THE SHEET -> tell the parent, so the board re-reads. Guarded by `cancelled` for

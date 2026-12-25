@@ -10,8 +10,10 @@ const fs = require('node:fs')
 const path = require('node:path')
 
 const {
+  CONFIRMED_IDENTITY_UPDATE_TYPE,
   DECISIONS,
   DENORMALIZED_PLM_FIELD_IDS,
+  IDENTITY_FIELD_IDS,
   StockPreparationConflictPlannerError,
   __internals,
   planStockPreparationConflicts,
@@ -161,6 +163,81 @@ function testDuplicatesAndConflictsFailClosed() {
   ])
   assert.equal(plan.counts.add, 0, 'duplicates/conflicts do not fall through to add')
   assert.equal(plan.counts.update, 0, 'duplicates/conflicts do not fall through to update')
+}
+
+// A part that keeps its place and PLM id while its name, code, material or version changes: held, counted for the
+// question, and an update only under the explicit yes.
+function testConfirmedIdentityUpdates() {
+  const renamed = row({ componentSourceId: 'PART-REN', pathTokens: ['PART-REN'], componentName: 'New name', sourceVersion: 'V2', rawQuantity: 7, totalQuantity: 7 })
+  const recoded = row({ componentSourceId: 'PART-COD', pathTokens: ['PART-COD'], componentName: 'New name 2' })
+  const moreOfIt = row({ componentSourceId: 'PART-QTY', pathTokens: ['PART-QTY'], totalQuantity: 9 })
+  const gone = row({ componentSourceId: 'PART-GONE', pathTokens: ['PART-GONE'] })
+  const existingRows = [
+    { ...renamed, componentName: 'Old name', sourceVersion: 'V1', rawQuantity: 2, totalQuantity: 2, notes: 'typed by a person', demandDate: '2026-12-31' },
+    { ...recoded, componentName: 'Old name 2' },
+    { ...moreOfIt, totalQuantity: 2 },
+    gone,
+  ]
+  const input = { expandedRows: [renamed, recoded, moreOfIt], existingRows, runId: 'run-id', plannedAt: '2026-06-04T09:00:00.000Z' }
+
+  const held = planStockPreparationConflicts(input)
+  assert.equal(held.valid, false)
+  assert.deepEqual(held.counts, { add: 0, update: 1, skip: 0, inactive: 1, manual_confirm: 2 })
+  assert.deepEqual(planStockPreparationConflicts({ ...input, acceptIdentityUpdates: false }), held)
+  for (const notYes of ['true', 1, null]) {
+    assert.deepEqual(planStockPreparationConflicts({ ...input, acceptIdentityUpdates: notYes }), held, `${notYes} is not a yes`)
+  }
+  const evidence = summarizeConflictPlanForEvidence(held)
+  assert.deepEqual(evidence.identityChanges, { rowCount: 2, changedFieldCounts: { componentName: 2, sourceVersion: 1 }, onlyHolds: true })
+  assert.equal('acceptedIdentityUpdates' in evidence, false)
+  assert.equal(/Old name|New name|PART-/.test(JSON.stringify(evidence.identityChanges)), false, 'counts and field ids only')
+
+  // The strategy that leaves PLM changes of a row alone does not turn a yes into half a row.
+  for (const conflictStrategy of [undefined, { ...STOCK_PREPARATION_MAIN_TABLE_TEMPLATE.conflictStrategy, refreshPlmSystemFields: false }]) {
+    const accepted = planStockPreparationConflicts({ ...input, conflictStrategy, acceptIdentityUpdates: true })
+    const refreshes = !conflictStrategy
+    assert.equal(accepted.valid, true)
+    assert.deepEqual(accepted.counts, { add: 0, update: refreshes ? 3 : 2, skip: refreshes ? 0 : 1, inactive: 1, manual_confirm: 0 })
+    const update = byDecision(accepted, DECISIONS.UPDATE).find((entry) => entry.idempotencyKey === renamed.idempotencyKey)
+    assert.deepEqual(update.changedFields.slice().sort(), ['componentName', 'rawQuantity', 'sourceVersion', 'totalQuantity'])
+    assert.deepEqual([update.patch.componentName, update.patch.sourceVersion, update.patch.totalQuantity], ['New name', 'V2', 7])
+    assertNoHumanFields(update.patch, 'confirmed identity update')
+    assert.deepEqual(update.conflictSummary, { type: CONFIRMED_IDENTITY_UPDATE_TYPE, changedFieldCount: 4 })
+    assert.deepEqual(JSON.parse(update.patch.lastPlmConflictSummary), { type: 'confirmed_identity_update', changedFields: update.changedFields })
+    const acceptedEvidence = summarizeConflictPlanForEvidence(accepted)
+    assert.equal(acceptedEvidence.acceptedIdentityUpdates, 2)
+    assert.equal('identityChanges' in acceptedEvidence, false)
+    if (!refreshes) continue
+    // Apart from what the row says about itself, it is the patch an ordinary refresh of a changed row writes.
+    const ordinary = byDecision(planStockPreparationConflicts({
+      ...input, existingRows: [{ ...renamed, rawQuantity: 2, totalQuantity: 2 }, recoded, existingRows[2], gone],
+    }), DECISIONS.UPDATE).find((entry) => entry.idempotencyKey === renamed.idempotencyKey)
+    const stampless = ({ lastPlmConflictSummary, ...patch }) => patch
+    assert.deepEqual(stampless(update.patch), stampless(ordinary.patch))
+    const written = existingRows.slice(0, 3).map((existing) => ({ ...existing, ...byDecision(accepted, DECISIONS.UPDATE).find((entry) => entry.idempotencyKey === existing.idempotencyKey).patch }))
+    assert.equal(written[0].notes, 'typed by a person')
+    const next = planStockPreparationConflicts({ ...input, existingRows: written })
+    assert.deepEqual([next.valid, next.counts.skip, next.counts.update], [true, 3, 0], 'the next pull has nothing left to do')
+  }
+
+  // Each of the four fields is counted under its own id.
+  for (const field of IDENTITY_FIELD_IDS) {
+    const next = row({ [field]: 'changed' })
+    const plan = planStockPreparationConflicts({ expandedRows: [next], existingRows: [row()], runId: 'run-one', plannedAt: '2026-06-04T09:00:00.000Z' })
+    assert.deepEqual(summarizeConflictPlanForEvidence(plan).identityChanges, { rowCount: 1, changedFieldCounts: { [field]: 1 }, onlyHolds: true })
+  }
+
+  // Next to any other held row the page must not ask, and that other row stays held whatever the flag says.
+  const duplicate = row({ componentSourceId: 'PART-DUP', pathTokens: ['PART-DUP'] })
+  const mixedInput = { ...input, expandedRows: [...input.expandedRows, duplicate, { ...duplicate }] }
+  assert.equal(summarizeConflictPlanForEvidence(planStockPreparationConflicts(mixedInput)).identityChanges.onlyHolds, false)
+  assert.equal(planStockPreparationConflicts({ ...mixedInput, acceptIdentityUpdates: true }).counts.manual_confirm, 1)
+  const lineage = planStockPreparationConflicts({
+    ...input, existingRows: [{ ...existingRows[0], parentSourceId: 'OTHER' }], expandedRows: [renamed], acceptIdentityUpdates: true,
+  })
+  assert.deepEqual([lineage.counts.manual_confirm, lineage.counts.update], [1, 0], 'another place is not a rename')
+  const plain = summarizeConflictPlanForEvidence(planStockPreparationConflicts({ ...input, existingRows: [] }))
+  assert.equal('identityChanges' in plain || 'acceptedIdentityUpdates' in plain, false, 'no such row, no new key')
 }
 
 function testMissingKeysAndStrategyGuards() {
@@ -1903,6 +1980,7 @@ function main() {
   testAddUpdateSkipInactive()
   testRowErrorsDoNotAbortGoodRows()
   testDuplicatesAndConflictsFailClosed()
+  testConfirmedIdentityUpdates()
   testMissingKeysAndStrategyGuards()
   testHumanFieldWhitelistOrderIndependent()
   testPrimitiveValueComparisonFastPath()

@@ -1173,6 +1173,81 @@ describe('PT-PANEL — the pull panel', () => {
     expect(testid(root, 'stock-prep-project-sync-verdict')?.dataset.verdict).toBe('imported')
   })
 
+  // PARTS RENAMED IN PLM — the same question, in the same place; the person is never sent to 「数据冲突确认」 for them.
+  describe('parts renamed in PLM', () => {
+    const prompt = 'stock-prep-project-sync-target-prompt'
+    const note = prompt + '-identity-changes'
+    const renamedPlan = (identityChanges: unknown = { rowCount: 1, changedFieldCounts: { componentName: 1 }, onlyHolds: true }, manual = 1) => ({
+      status: 'manual_confirm_required', canApply: true, dryRunToken: 'tok_syn',
+      counts: { add: 2, update: 3, skip: 4, inactive: 1, manual_confirm: manual }, evidence: { plan: { identityChanges } },
+    })
+    let apply = vi.fn()
+    beforeEach(() => {
+      apply = vi.fn(async () => ({ status: 'succeeded', apply: { counts: { created: 2, updated: 4, inactive: 1, skipped: 4, held: 0, failed: 0 } } }))
+    })
+    const sync = (log: string[], plan: unknown = renamedPlan()) => ({ dryRun: vi.fn(async () => { log.push('dryRun'); return plan }) as never, apply: apply as never })
+
+    const ENTRIES: Array<[string, (log: string[]) => Promise<HTMLElement>]> = [
+      ['a project pulled again', async (log) => {
+        const { root } = mountPanel(log, [targetState()], { sync: sync(log) })
+        await typeAndRun(root)
+        await press(root, prompt + '-confirm')
+        return root
+      }],
+      ['the shared sheet', async (log) => {
+        const { root } = mountPanel(log, [disabledError()], { sync: sync(log) })
+        await typeAndRun(root)
+        return root
+      }],
+    ]
+
+    it.each(ENTRIES)('%s: asks with the rows and the rest of the write; the yes writes', async (_label, walk) => {
+      const log: string[] = []
+      const root = await walk(log)
+      expect(testid(root, prompt)?.dataset.prompt).toBe('write')
+      expect(testid(root, prompt + '-preview')?.textContent).toContain('这次将写入 7 行(新增 2、更新 4、标成无效 1),4 行已经是最新的')
+      const text = testid(root, note)?.textContent ?? ''
+      expect(text).toContain('有 1 行在 PLM 里改了名称。')
+      expect(text).toContain('确认后按 PLM 的新内容更新这 1 行,表里人填的内容保留;写入后请核对这几行。')
+      expect(apply).not.toHaveBeenCalled()
+      await press(root, prompt + '-confirm')
+      expect(apply.mock.calls).toEqual([[PROJECT, 'tok_syn', { acceptIdentityUpdates: true }]])
+      expect(testid(root, 'stock-prep-project-sync-verdict')?.dataset.verdict).toBe('imported')
+      expect(log).not.toContain('reconcile')
+      expect(testid(root, 'stock-prep-project-sync-open-queue')).toBeNull()
+    })
+
+    it.each(ENTRIES)('%s: 「先不写」 writes nothing, says so, and points at no other page', async (_label, walk) => {
+      const log: string[] = []
+      const root = await walk(log)
+      await press(root, prompt + '-cancel')
+      expect(apply).not.toHaveBeenCalled()
+      expect(log).not.toContain('archive')
+      const verdict = testid(root, 'stock-prep-project-sync-verdict')
+      expect(verdict?.dataset.verdict).toBe('not_written')
+      expect(verdict?.textContent).toContain('您看过在 PLM 里改了内容的行后选择了先不写,表里什么都没有改动')
+      expect(testid(root, 'stock-prep-project-sync-open-queue')).toBeNull()
+      expect(root.textContent).not.toContain('还没拉过')
+      expect(root.textContent).not.toContain('拿个主意')
+    })
+
+    it('several rows and columns: each column gets its own count', async () => {
+      const changes = { rowCount: 3, changedFieldCounts: { componentCode: 1, componentName: 2, sourceVersion: 3 }, onlyHolds: true }
+      const { root } = mountPanel([], [disabledError()], { sync: sync([], renamedPlan(changes, 3)) })
+      await typeAndRun(root)
+      expect(testid(root, note)?.textContent).toContain('有 3 行在 PLM 里改了内容:名称 2 行、图号 1 行、源版本 3 行(同一行可能改了几处)。')
+    })
+
+    it('a yes given while the note is not on screen writes nothing', async () => {
+      const { root } = mountPanel([], [disabledError()], { sync: sync([]) })
+      await typeAndRun(root)
+      testid(root, note)!.remove()
+      await press(root, prompt + '-confirm')
+      expect(apply).not.toHaveBeenCalled()
+      expect(root.textContent).toContain(STOCK_PREP_SYNC_REASON_PLAIN.WRITE_IDENTITY_CHANGES_NOT_SHOWN.zh)
+    })
+  })
+
   // KEPT DUPLICATES 「几条都留着」 — every way this panel reaches the write asks, says the numbers, and writes only on a yes.
   describe('kept duplicates', () => {
     const note = 'stock-prep-project-sync-target-prompt-kept-duplicates'

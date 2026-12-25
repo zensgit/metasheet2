@@ -876,6 +876,32 @@ describe('StockPreparationProjectSyncPanel', () => {
     expect(double.apply).not.toHaveBeenCalled()
   })
 
+  // A held plan with nothing to answer: the old headline promised that a decision would finish it, and the button led
+  // to an empty page.
+  it.each([
+    ['every row was already decided', { counts: { pending: 0, confirmed: 2 } }, '都已经定过了,不用再定', '要等源系统的数据改了再同步', false],
+    ['no page takes the row', { counts: { pending: 0, confirmed: 0 }, evidence: { outOfScopeManualConfirm: { lineage_mismatch: 2 } } }, '没有页面能处理它们', '截图发给平台管理员', false],
+    ['one waits and another has no page', { counts: { pending: 1, confirmed: 0 }, evidence: { outOfScopeManualConfirm: { lineage_mismatch: 1 } } }, '没有页面能处理它们', '只定那些还是写不进去', true],
+  ])('P-02: %s: says what holds the write, that nothing was written, and links only to a page with work on it', async (_label, reconciled, headline, next, linked) => {
+    const double = api({
+      dryRun: vi.fn().mockResolvedValue({
+        status: 'manual_confirm_required', canApply: true, dryRunToken: 'tok_held', counts: { add: 4, update: 0, skip: 0, inactive: 0, manual_confirm: 2 },
+      }),
+      reconcile: vi.fn().mockResolvedValue(reconciled),
+    })
+    const root = mountPanel({ api: double })
+    await runSync(root)
+    const verdict = root.querySelector('[data-testid="stock-prep-project-sync-verdict"]') as HTMLElement
+    expect(verdict.getAttribute('data-verdict')).toBe('held')
+    expect(verdict.textContent).toContain('这次什么都没有写入')
+    expect(verdict.textContent).toContain(headline)
+    expect(root.querySelector('[data-step="apply"]')?.textContent).toContain(next)
+    expect(root.textContent).not.toContain('拿个主意')
+    expect(root.textContent).not.toContain('失败')
+    expect(root.querySelector('[data-testid="stock-prep-project-sync-open-queue"]') !== null).toBe(linked)
+    expect(double.apply).not.toHaveBeenCalled()
+  })
+
   // ---- P-03 --------------------------------------------------------------------------------
   it('P-03: a failed batch archive shows its own FAIL line while the headline still says imported', async () => {
     const double = api({
@@ -1179,6 +1205,22 @@ describe('StockPreparationProjectSyncPanel', () => {
       await flushUi(12)
       expect(jobApi.startApply).not.toHaveBeenCalled()
       expect(phase(root)).toBe('failed')
+    })
+
+    it.each([true, false])('parts renamed in PLM are asked about in the same box, and only a yes starts the write (write=%s)', async (write) => {
+      const jobApi = largeBomJobApi({ planExpansion: vi.fn().mockResolvedValue({
+        jobId: 'large-bom-expansion-panel-1', status: 'completed', authoritative: true,
+        evidence: { plan: { counts: { add: 40, update: 10, skip: 0, inactive: 0, manual_confirm: 2 }, identityChanges: { rowCount: 2, changedFieldCounts: { material: 2 }, onlyHolds: true } } },
+      }) })
+      const root = await walk(null, jobApi)
+      expect(phase(root)).toBe('awaiting_answer')
+      expect(q(root, prompt + '-preview')?.textContent).toContain('更新 12')
+      expect(q(root, prompt + '-identity-changes')?.textContent).toContain('有 2 行在 PLM 里改了材料。')
+      expect(jobApi.startApply).not.toHaveBeenCalled()
+      q(root, prompt + (write ? '-confirm' : '-cancel'))!.click()
+      await flushUi(12)
+      expect(vi.mocked(jobApi.startApply).mock.calls).toEqual(write ? [['large-bom-expansion-panel-1', { acceptIdentityUpdates: true }]] : [])
+      expect(phase(root)).toBe(write ? 'done' : 'write_declined')
     })
 
     it('without kept rows a pull into the shared sheet still asks nothing and starts as before', async () => {

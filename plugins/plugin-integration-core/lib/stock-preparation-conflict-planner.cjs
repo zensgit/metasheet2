@@ -63,6 +63,11 @@ const IDENTITY_FIELD_IDS = Object.freeze([
 // pairing module's post-condition admits it only as the plan authorizes it).
 const CHANGE_PLAN_UPDATE_TYPE = 'change_plan_update'
 
+// The held type of a row whose IDENTITY_FIELD_IDS changed in PLM, and the type of the UPDATE it becomes once the
+// person who pulls said yes to it. The row's own conflict summary carries the second one.
+const IDENTITY_CONFLICT_TYPE = 'component_identity_conflict'
+const CONFIRMED_IDENTITY_UPDATE_TYPE = 'confirmed_identity_update'
+
 // Frozen persisted vocabulary. Tokens are NEVER removed from this list: table-scope policy
 // selections are persisted under `integration:table-action:conflict-policies:` and re-validated
 // against this list on read, so dropping a token would turn "this selection does nothing" into
@@ -1380,10 +1385,10 @@ function makeAddDecision(row, runId, plannedAt, plmFields, humanFields) {
   }
 }
 
-function makeUpdateDecision(row, existing, runId, plannedAt, plmFields, humanFields, changed) {
+function makeUpdateDecision(row, existing, runId, plannedAt, plmFields, humanFields, changed, type = 'plm_system_refresh') {
   const patch = {
     ...pickFields(row, plmFields),
-    ...runPatch(runId, plannedAt, DECISIONS.UPDATE, JSON.stringify({ type: 'plm_system_refresh', changedFields: changed })),
+    ...runPatch(runId, plannedAt, DECISIONS.UPDATE, JSON.stringify({ type, changedFields: changed })),
   }
   assertNoHumanFields(patch, humanFields, 'update patch')
   assertNoMachineWritebackFields(patch, 'update patch')
@@ -1392,7 +1397,7 @@ function makeUpdateDecision(row, existing, runId, plannedAt, plmFields, humanFie
     idempotencyKey: row.idempotencyKey,
     patch,
     changedFields: changed,
-    conflictSummary: makeConflictSummary('plm_system_refresh', { changedFieldCount: changed.length }),
+    conflictSummary: makeConflictSummary(type, { changedFieldCount: changed.length }),
   }
 }
 
@@ -1889,9 +1894,17 @@ function planOnce(input, continuationInput, changePlanAuthorization) {
         addDecision(decisions, counts, makeChangePlanUpdateDecision(existingRow.idempotencyKey, authorized, runId, plannedAt, humanFields, governed.authorization.changePlanId))
         continue
       }
+      // The person who pulls said yes to these rows: the UPDATE an ordinary refresh of the row writes, also where
+      // `refreshPlmSystemFields` is off. They were told the row gets the new PLM content; a new name next to the old
+      // quantity would be a row that PLM never had. A governed project has its own review and never comes here.
+      if (!governed && input.acceptIdentityUpdates === true) {
+        const changed = changedFields(row, existingRow, plmFields, templateFields)
+        addDecision(decisions, counts, makeUpdateDecision(row, existingRow, runId, plannedAt, plmFields, humanFields, changed, CONFIRMED_IDENTITY_UPDATE_TYPE))
+        continue
+      }
       manualConfirm(decisions, counts, {
         idempotencyKey: key,
-        type: 'component_identity_conflict',
+        type: IDENTITY_CONFLICT_TYPE,
         source: 'existing_row',
         changedFields: identityChanges,
         details: { changedFieldCount: identityChanges.length },
@@ -2033,8 +2046,31 @@ function planOnce(input, continuationInput, changePlanAuthorization) {
   }
 }
 
+// The held rows a person can answer in the pull itself: how many, which of the four fields changed (rows per field id)
+// and whether nothing else is held. Null without such a row, and for a governed plan, whose review decides them.
+function heldIdentityChangesOf(plan) {
+  if (!isPlainObject(plan) || !Array.isArray(plan.decisions) || plan.continuation) return null
+  const held = plan.decisions.filter((decision) => decision.decision === DECISIONS.MANUAL_CONFIRM)
+  const rows = held.filter((decision) => decision.source === 'existing_row' && decision.conflictSummary.type === IDENTITY_CONFLICT_TYPE)
+  if (rows.length === 0) return null
+  const changedFieldCounts = {}
+  for (const fieldId of IDENTITY_FIELD_IDS) {
+    const count = rows.filter((decision) => decision.changedFields.includes(fieldId)).length
+    if (count > 0) changedFieldCounts[fieldId] = count
+  }
+  return { rowCount: rows.length, changedFieldCounts, onlyHolds: rows.length === held.length }
+}
+
+function acceptedIdentityUpdateCount(plan) {
+  if (!isPlainObject(plan) || !Array.isArray(plan.decisions)) return 0
+  return plan.decisions.filter((decision) => decision.decision === DECISIONS.UPDATE
+    && isPlainObject(decision.conflictSummary) && decision.conflictSummary.type === CONFIRMED_IDENTITY_UPDATE_TYPE).length
+}
+
 function summarizeConflictPlanForEvidence(plan = {}) {
   const summary = isPlainObject(plan.summary) ? plan.summary : {}
+  const heldIdentityChanges = heldIdentityChangesOf(plan)
+  const acceptedIdentityUpdates = acceptedIdentityUpdateCount(plan)
   return {
     valid: plan.valid === true,
     runIdPresent: summary.runIdPresent === true,
@@ -2070,6 +2106,9 @@ function summarizeConflictPlanForEvidence(plan = {}) {
     ...(isPlainObject(summary.carry) ? { carry: JSON.parse(JSON.stringify(summary.carry)) } : {}),
     // Step 4: the values-free continuation stanza, ONLY when present. `plan.holds` is never read here.
     ...(isPlainObject(summary.continuation) ? { continuation: JSON.parse(JSON.stringify(summary.continuation)) } : {}),
+    // Values-free, and only when there are such rows: what the page asks about, and what a yes made of them.
+    ...(heldIdentityChanges ? { identityChanges: heldIdentityChanges } : {}),
+    ...(acceptedIdentityUpdates > 0 ? { acceptedIdentityUpdates } : {}),
   }
 }
 
@@ -2077,6 +2116,7 @@ module.exports = {
   DECISIONS,
   RUN_FIELD_IDS,
   CHANGE_PLAN_UPDATE_TYPE,
+  CONFIRMED_IDENTITY_UPDATE_TYPE,
   LINEAGE_FIELD_IDS,
   IDENTITY_FIELD_IDS,
   DENORMALIZED_PLM_FIELD_IDS,
@@ -2095,9 +2135,11 @@ module.exports = {
   UNIMPLEMENTED_DUPLICATE_EXPANDED_KEY_POLICIES,
   PACK_FIELD_OWNERSHIP_REASONS,
   StockPreparationConflictPlannerError,
+  acceptedIdentityUpdateCount,
   baseIdempotencyKeyOf,
   derivePackAwarePlmWritableFields,
   duplicateExpandedKeyDiagnosticsForRows,
+  heldIdentityChangesOf,
   planStockPreparationConflicts,
   summarizeConflictPlanForEvidence,
   __internals: {

@@ -4029,6 +4029,23 @@ describe('项目备料页 — the operator project board', () => {
     expect(navigateStageSpy, 'never asked the shell to switch tabs — the panel already IS 上面').not.toHaveBeenCalled()
   })
 
+  it.each([[1, 'resync'], [0, 'clear']])('P1-2 (§4.2 rule 4): after a held run with %s row(s) waiting there, a count that drops to zero reads as %s', async (waiting, step) => {
+    const state: ConfirmPanelState = { boardPending: 2, byStatus: { confirmed: 0, pending: 2 } }
+    routeApiWithConfirmPanel(state)
+    const syncApi = syncApiDouble({
+      dryRun: vi.fn().mockResolvedValue({ status: 'manual_confirm_required', canApply: true, dryRunToken: 'tok', counts: { manual_confirm: 1 } }),
+      // The run's own reconcile closed the old rows; what is held now is of a kind that page does not take, or one row waits.
+      reconcile: vi.fn().mockResolvedValue({ counts: { pending: waiting, confirmed: 0 }, evidence: { outOfScopeManualConfirm: waiting ? {} : { lineage_mismatch: 1 } } }),
+    })
+    const root = await mountBoard({ syncApi })
+    state.boardPending = 0 // what the board reads after the run
+    ;(root.querySelector('[data-testid="stock-prep-project-sync-run"]') as HTMLButtonElement).click()
+    await vi.waitFor(() => expect(root.querySelector('[data-testid="stock-prep-project-sync-verdict"]')?.getAttribute('data-verdict')).toBe('held'))
+    await flush()
+    const bar = root.querySelector('[data-testid="stock-prep-project-board-next-step"]') as HTMLElement
+    expect(bar.getAttribute('data-next-step')).toBe(step)
+  })
+
   it('P1-2 (R-11): 面板 2 carries no control whose click goes nowhere, and no second way to change project', async () => {
     // The account that would see the most: platform-admin capabilities on top of the operator tier.
     h.permissions = ['stock-prep:read', 'stock-prep:operate', 'integration:admin']

@@ -18,6 +18,8 @@ const {
   summarizeBomExpansionForEvidence,
 } = require('./stock-preparation-bom-expansion.cjs')
 const {
+  acceptedIdentityUpdateCount,
+  heldIdentityChangesOf,
   planStockPreparationConflicts,
   summarizeConflictPlanForEvidence,
 } = require('./stock-preparation-conflict-planner.cjs')
@@ -1342,7 +1344,10 @@ async function createLargeBomCheckpointApplyJob(input = {}) {
   })
   assertAuthoritativeLargeBomPlan(sourceJob)
   const planArtifact = sourceJob.planArtifact
-  const plan = cloneJson(planArtifact.plan)
+  // The person's yes to parts renamed in PLM. Without it, or with any other held row, the held plan stays.
+  const plan = cloneJson(input.acceptIdentityUpdates === true && isPlainObject(planArtifact.planWithIdentityUpdates)
+    ? planArtifact.planWithIdentityUpdates
+    : planArtifact.plan)
   // Batch-refresh step 4 PR-3b: a governed-shape plan or an unconsulted expansion is refused HERE — before the
   // manual-confirm acknowledgement, before the binder's bump (a refusal supersedes nothing) and before the job is stored.
   assertLargePlanApprovable(sourceJob, plan)
@@ -1405,6 +1410,7 @@ async function createLargeBomCheckpointApplyJob(input = {}) {
       acceptManualConfirmHold: input.acceptManualConfirmHold === true,
       // Only on a plan with kept duplicates, so every other job is stored byte-identical.
       ...(duplicateResolutionAccepted ? { acceptDuplicateResolution: true } : {}),
+      ...(acceptedIdentityUpdateCount(plan) > 0 ? { acceptIdentityUpdates: true } : {}),
       approvedAt: now,
     },
     permission,
@@ -1752,14 +1758,15 @@ async function planLargeBomBackgroundExpansionJob(input = {}) {
   // O-1 (batch-refresh step 4 PR-3b): an EXPLICIT literal — no `continuation` key and no spread of `input`, so the large
   // planner never plans a governed project's projection and its plan never carries `holds` (a governed project is
   // refused by the route before this point). Pinned by the step-4 scan suite (SC-7) and the O-1 planner spy.
-  const plan = planStockPreparationConflicts({
+  const planWith = (acceptIdentityUpdates, plannedAt) => planStockPreparationConflicts({
     template: job.actionSnapshot && job.actionSnapshot.template,
     conflictStrategy: job.actionSnapshot && job.actionSnapshot.conflictStrategy,
     expandedRows,
     existingRows,
     rowErrors: [],
     runId: input.runId || `large-bom:${job.jobId}`,
-    plannedAt: input.plannedAt,
+    plannedAt,
+    acceptIdentityUpdates,
     duplicatePolicyReview: conflictPolicyReview,
     // OPTIONAL pack-aware ownership projection, threaded (never fetched — this module
     // does no field I/O). Omitted => the frozen-template bands, i.e. today's behaviour.
@@ -1782,6 +1789,11 @@ async function planLargeBomBackgroundExpansionJob(input = {}) {
     // normalized deploy config). Absent => byte-identical pre-wiring planning.
     carryPolicy: job.actionSnapshot && job.actionSnapshot.carryPolicy,
   })
+  const plan = planWith(false, input.plannedAt)
+  // The existing rows are not kept with the job, so what a yes at approval would write is planned here, from the same
+  // rows, and waits beside the held plan. Nothing reads it without that yes (createLargeBomCheckpointApplyJob).
+  const heldIdentityChanges = heldIdentityChangesOf(plan)
+  const planWithIdentityUpdates = heldIdentityChanges && heldIdentityChanges.onlyHolds ? planWith(true, plan.plannedAt) : null
   const revision = largeBomPlanRevision({ job, plan, existingRows, conflictPolicyReview })
   // 批次标识 BI-1b (design §6.4, P-3): the route's pull-batch planner, called with the plan and the artifact rows AFTER the
   // revision (never hashed) and BEFORE the job is touched; its answer is the job's SIBLING pullBatchPlan, kept out of
@@ -1794,6 +1806,7 @@ async function planLargeBomBackgroundExpansionJob(input = {}) {
     revision,
     artifactRevision: job.artifactRevision || artifact.revision,
     plan: cloneJson(plan),
+    ...(planWithIdentityUpdates ? { planWithIdentityUpdates: cloneJson(planWithIdentityUpdates) } : {}),
     existingRowCount: existingRows.length,
     plannedAt: plan.plannedAt,
   }
@@ -1886,6 +1899,7 @@ function summarizeLargeBomCheckpointApplyJobForEvidence(job = {}) {
     )
   }
   const evidence = isPlainObject(job.evidence) ? job.evidence : {}
+  const acceptedIdentityUpdates = acceptedIdentityUpdateCount(job.plan)
   return {
     jobIdPresent: Boolean(optionalString(job.jobId)),
     status: normalizeStatus(job.status, LARGE_BOM_CHECKPOINT_APPLY_STATUSES, 'status'),
@@ -1897,6 +1911,7 @@ function summarizeLargeBomCheckpointApplyJobForEvidence(job = {}) {
       resultStatuses: safeTokenList(evidence.resultStatuses || job.resultStatuses, 'resultStatuses'),
       errorCodes: safeTokenList(evidence.errorCodes || job.errorCodes, 'errorCodes'),
       fieldCategories: safeTokenList(evidence.fieldCategories || job.fieldCategories, 'fieldCategories'),
+      ...(acceptedIdentityUpdates > 0 ? { acceptedIdentityUpdates } : {}),
     },
   }
 }

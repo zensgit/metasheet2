@@ -596,6 +596,27 @@ test('selected review refuses unverifiable projections, marker drift and incompl
 
 // ── SL-S2: E-1 LAYER (a) — the apply lib refuses a suspended recompute itself ─────────────────────
 
+test('SL-S1b a governed project ignores acceptIdentityUpdates: a renamed part stays with 物料变更确认, the flag writes nothing, and the page is not told to ask', async () => {
+  const w = await world()
+  await w.firstPullApplied()
+  const first = F.firstPullSource()
+  w.source.state.data = { ...first, DN_PDM_PartLibraryInfo: first.DN_PDM_PartLibraryInfo.map((part) => ({ ...part, IdentityName: `${part.IdentityName}-new` })) }
+  const suspended = await w.dryRun()
+  assert.equal(suspended.status, 'suspended')
+  assert.equal('identityChanges' in suspended.evidence.plan, false)
+  const token = await tableActions.__internals.createDryRunToken(w.tokenStore, {
+    actionId: 'plm.stock-preparation.pull-bom.v1',
+    parametersHash: tableActions.__internals.hashJson({ projectNo: PROJECT }),
+    revision: suspended.revision,
+    conflictPolicyReview: null,
+    ...writeBindingFromGeneration(await w.generation()),
+  })
+  const writes = w.sheet.writes()
+  const refused = await expectCode(w.apply(token, { acceptIdentityUpdates: true }), { status: 409, code: 'STOCK_PREP_PULL_SUSPENDED' })
+  assert.deepEqual(Object.keys(refused.details.kinds), ['content_change'])
+  assert.equal(w.sheet.writes(), writes)
+})
+
 test('SL-S2 (E-1 layer a) a suspended in-lease recompute is refused 409 STOCK_PREP_PULL_SUSPENDED by the APPLY LIB — with a forged token (suspended revision, current binding), a stale one, and acceptManualConfirmHold:true — before any writer call or execution row', async () => {
   const w = await world()
   await w.firstPullApplied()

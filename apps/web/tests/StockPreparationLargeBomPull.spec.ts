@@ -390,6 +390,70 @@ describe('大 BOM 后台通道 — 「几条都留着」 is written only when th
   })
 })
 
+describe('大 BOM 后台通道 — parts renamed in PLM are written only on a yes', () => {
+  const COUNTS = { add: 5, update: 1, skip: 0, inactive: 0, manual_confirm: 2 }
+  const CHANGES = { rowCount: 2, changedFieldCounts: { componentName: 2 }, onlyHolds: true }
+  const NOTE = { rowCount: 2, fields: [{ fieldId: 'componentName', rowCount: 2 }] }
+  const SHOWN = { add: 5, update: 3, skip: 0, inactive: 0, manualConfirm: 0 }
+  const planWith = (extra: Record<string, unknown> = {}) => makeApi({
+    planExpansion: vi.fn().mockResolvedValue({ jobId: 'large-bom-expansion-1', status: 'completed', evidence: { plan: { counts: COUNTS, identityChanges: CHANGES, ...extra } } }),
+  })
+
+  it('asks once, with the rows and the whole write; the yes carries the acknowledgement', async () => {
+    const api = planWith()
+    const confirmWrite = vi.fn().mockResolvedValue(true)
+    const confirmIdentityChanges = vi.fn(async () => {
+      expect(api.startApply).not.toHaveBeenCalled()
+      return { confirmed: true, identityChanges: NOTE } as never
+    })
+    const state = await runStockPreparationLargeBomPull(api, PROJECT_NO, { wait: instantWait(), confirmWrite, confirmIdentityChanges })
+    expect(confirmIdentityChanges.mock.calls).toEqual([[SHOWN, { identityChanges: NOTE }]])
+    expect(confirmWrite).not.toHaveBeenCalled()
+    expect(vi.mocked(api.startApply).mock.calls).toEqual([['large-bom-expansion-1', { acceptIdentityUpdates: true }]])
+    expect(state.phase).toBe('done')
+  })
+
+  it('with 「几条都留着」 in the same plan: one question, both acknowledgements', async () => {
+    const api = planWith({ duplicateExpandedKeyResolution: { resolvedGroupCount: 1, resolvedRowCount: 2 } })
+    const confirmKeptDuplicates = vi.fn()
+    const confirmIdentityChanges = vi.fn(async (_planned: unknown, notes: object) => ({ confirmed: true, ...notes }) as never)
+    await runStockPreparationLargeBomPull(api, PROJECT_NO, { wait: instantWait(), confirmKeptDuplicates, confirmIdentityChanges })
+    expect(confirmIdentityChanges.mock.calls).toEqual([[SHOWN, { keptDuplicates: { groupCount: 1, rowCount: 2 }, identityChanges: NOTE }]])
+    expect(confirmKeptDuplicates).not.toHaveBeenCalled()
+    expect(vi.mocked(api.startApply).mock.calls).toEqual([['large-bom-expansion-1', { acceptDuplicateResolution: true, acceptIdentityUpdates: true }]])
+  })
+
+  it.each([
+    ['a no', async () => false, 'write_declined', null],
+    ['a bare yes', async () => true, 'failed', 'WRITE_IDENTITY_CHANGES_NOT_SHOWN'],
+    ['nobody to ask', undefined, 'failed', 'WRITE_IDENTITY_CHANGES_NOT_SHOWN'],
+  ])('%s starts no write', async (_label, confirmIdentityChanges, phase, errorCode) => {
+    const api = planWith()
+    const confirmWrite = vi.fn().mockResolvedValue(true)
+    const state = await runStockPreparationLargeBomPull(api, PROJECT_NO, { wait: instantWait(), confirmWrite, confirmIdentityChanges })
+    expect(state).toMatchObject({ phase, errorCode, imported: false, applyJobId: null })
+    expect(confirmWrite).not.toHaveBeenCalled()
+    expect(api.startApply).not.toHaveBeenCalled()
+  })
+
+  it('next to any other held row nobody is asked and nothing starts', async () => {
+    const api = planWith({ identityChanges: { ...CHANGES, rowCount: 1, changedFieldCounts: { componentName: 1 }, onlyHolds: false } })
+    const confirmIdentityChanges = vi.fn()
+    const state = await runStockPreparationLargeBomPull(api, PROJECT_NO, { wait: instantWait(), confirmIdentityChanges })
+    expect(state).toMatchObject({ phase: 'confirm_required', manualConfirmCount: 2 })
+    expect(confirmIdentityChanges).not.toHaveBeenCalled()
+    expect(api.startApply).not.toHaveBeenCalled()
+  })
+
+  // The body the plugin suite posts to the real route (stock-preparation-renamed-part-routes.test.cjs, RP-2).
+  it('the wire: the yes says so', async () => {
+    wireFetch.mockReset()
+    wireFetch.mockImplementation(async () => new Response(JSON.stringify({ ok: true, data: applyJob() }), { status: 202 }))
+    await createStockPreparationLargeBomJobApi({}, 'action-1').startApply('job-1', { acceptIdentityUpdates: true })
+    expect((wireFetch.mock.calls[0][1] as RequestInit).body).toBe('{"confirm":{"acceptIdentityUpdates":true}}')
+  })
+})
+
 describe('大 BOM 后台通道 — the pure helpers', () => {
   it('largeBomExpansionPercent reads rowsExpanded/maxRows first, falls back to readCount/maxReadCount', () => {
     expect(largeBomExpansionPercent({ rowsExpanded: 250 }, { maxRows: 1000 })).toBe(25)

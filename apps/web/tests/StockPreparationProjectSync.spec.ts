@@ -45,6 +45,7 @@ import {
   classifyWriteLockFailure,
   clampErrorCode,
   createStockPreparationProjectSyncApi,
+  identityChangesOf,
   keptDuplicatesOf,
   plannedCountsOf,
   runStockPreparationProjectSync,
@@ -1973,5 +1974,153 @@ describe('KEPT DUPLICATES — written only when the operator has seen how many',
     // The same refusal without kept duplicates keeps its own sentence.
     const other = wired(plan({ dryRunToken: 'TOKEN' }), { archiveRefuse: code })
     expect(stepOf(await runStockPreparationProjectSync(other.api, 'P-001'), 'archive').reason).toBe('BATCH_ARCHIVE_PLAN_NOT_READY')
+  })
+})
+
+// =============================================================================================
+// PARTS RENAMED IN PLM — the pull asks, and writes them only on a yes
+//
+//   N-1 a yes that names the shown rows → the request carries `acceptIdentityUpdates: true`, and nothing goes to the ledger
+//   N-2 a no → nothing is sent
+//   N-3 no hook / a yes that does not name the rows → nothing is sent
+//   N-4 anything else held, or numbers that do not add up → not asked, and nothing is sent
+//   N-5 together with 「几条都留着」 → one question, both acknowledgements
+//   N-6 held rows that nobody can answer on 「数据冲突确认」 → the report says so and does not send anyone there
+//
+// The yes body is the one the plugin suite posts to the real route
+// (plugins/plugin-integration-core/__tests__/stock-preparation-renamed-part-routes.test.cjs, RP-1).
+// =============================================================================================
+
+describe('RENAMED IN PLM — asked in the pull, written only on a yes', () => {
+  const COUNTS = { add: 1, update: 2, skip: 7, inactive: 1, manual_confirm: 3 }
+  const CHANGES = { rowCount: 3, changedFieldCounts: { componentName: 2, material: 1 }, onlyHolds: true }
+  const NOTE = { rowCount: 3, fields: [{ fieldId: 'componentName', rowCount: 2 }, { fieldId: 'material', rowCount: 1 }] } as const
+  const KEPT = { resolvedGroupCount: 2, resolvedRowCount: 5 }
+  const heldPlan = (evidence: Record<string, unknown> = {}, counts: Record<string, number> = COUNTS) => plan({
+    status: 'manual_confirm_required', dryRunToken: 'TOKEN', counts, evidence: { plan: { identityChanges: CHANGES, ...evidence } },
+  })
+  const seen: StockPreparationWriteAnswer = { confirmed: true, identityChanges: NOTE }
+
+  function wired(thePlan: unknown, reconciled: unknown = { counts: { pending: 0, confirmed: 0 } }) {
+    const bodies: string[] = []
+    wireFetch.mockReset()
+    wireFetch.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (/\/apply(\?|$)/.test(String(url))) bodies.push(String(init?.body))
+      return new Response(JSON.stringify({ ok: true, data: String(url).includes('/mvp-persist') ? archived() : applied() }), { status: 200 })
+    })
+    const api = {
+      ...createStockPreparationProjectSyncApi({}), dryRun: vi.fn().mockResolvedValue(thePlan), reconcile: vi.fn().mockResolvedValue(reconciled),
+    } as StockPreparationProjectSyncApi
+    return { bodies, api }
+  }
+
+  function expectNothingSent(report: StockPreparationProjectSyncReport, bodies: string[], status: 'skip' | 'fail', reason: string): void {
+    expect(bodies).toEqual([])
+    expect(stepOf(report, 'apply')).toMatchObject({ status, reason })
+    expect(stepOf(report, 'archive')).toMatchObject({ status: 'skip', reason: 'BATCH_ARCHIVE_NOT_ATTEMPTED' })
+    expect(report.imported).toBe(false)
+    const plain = STOCK_PREP_SYNC_REASON_PLAIN[reason]
+    expect(plain.zh).toContain('写入')
+    expect((plain.zhNext ?? '').length * (plain.en ?? '').length * (plain.enNext ?? '').length).toBeGreaterThan(0)
+  }
+
+  it('N-1: the hook gets the whole write and the renamed rows; the yes sends the acknowledgement and nothing goes to the ledger', async () => {
+    const confirmWrite = vi.fn().mockResolvedValue(seen)
+    const { api, bodies } = wired(heldPlan())
+    const report = await runStockPreparationProjectSync(api, 'P-001', undefined, { confirmWrite })
+    expect(confirmWrite.mock.calls).toEqual([[
+      { add: 1, update: 5, skip: 7, inactive: 1, manualConfirm: 0 }, { pullBatch: null, identityChanges: NOTE },
+    ]])
+    expect(bodies).toEqual(['{"parameters":{"projectNo":"P-001"},"confirm":{"dryRunToken":"TOKEN","acceptIdentityUpdates":true}}'])
+    expect(api.reconcile).not.toHaveBeenCalled()
+    expect(report.steps.map((step) => step.reason)).toEqual(['PLAN_IDENTITY_CHANGES', 'CONFIRMATIONS_ASKED_AT_WRITE', 'IMPORTED', 'BATCH_ARCHIVED'])
+    expect(report).toMatchObject({ verdict: 'imported', pendingConfirmCount: 0, queuedDecisionCount: 0 })
+  })
+
+  it.each([false, undefined, null])('N-2: a no (%s) sends nothing', async (answer) => {
+    const { api, bodies } = wired(heldPlan())
+    const report = await runStockPreparationProjectSync(api, 'P-001', undefined, { confirmWrite: () => answer as never })
+    expectNothingSent(report, bodies, 'skip', 'WRITE_IDENTITY_CHANGES_DECLINED')
+    expect(stepOf(report, 'apply').detail).toEqual({ identityRows: 3 })
+    expect(report).toMatchObject({ verdict: 'not_written', pass: true, pendingConfirmCount: 0 })
+    expect(api.reconcile).not.toHaveBeenCalled()
+  })
+
+  it('N-3: without a hook nothing is sent', async () => {
+    const { api, bodies } = wired(heldPlan())
+    const report = await runStockPreparationProjectSync(api, 'P-001')
+    expectNothingSent(report, bodies, 'fail', 'WRITE_IDENTITY_CHANGES_NOT_SHOWN')
+  })
+
+  it.each([
+    ['a bare yes', true],
+    ['another row count', { confirmed: true, identityChanges: { ...NOTE, rowCount: 2 } }],
+    ['a yes to something else', { confirmed: true, keptDuplicates: { groupCount: 2, rowCount: 5 } }],
+    ['numbers without a yes', { identityChanges: NOTE }],
+  ])('N-3: %s is not consent to the renamed rows', async (_label, answer) => {
+    const { api, bodies } = wired(heldPlan())
+    const report = await runStockPreparationProjectSync(api, 'P-001', undefined, { confirmWrite: () => answer as never })
+    expectNothingSent(report, bodies, 'fail', 'WRITE_IDENTITY_CHANGES_NOT_SHOWN')
+  })
+
+  it.each([
+    ['another row is held too', { ...CHANGES, onlyHolds: false }],
+    ['the plan holds another number', { ...CHANGES, rowCount: 2 }],
+    ['no row count', { ...CHANGES, rowCount: undefined }],
+    ['no columns', { ...CHANGES, changedFieldCounts: {} }],
+    ['an unknown column', { ...CHANGES, changedFieldCounts: { componentName: 2, notes: 1 } }],
+    ['more changed than held', { ...CHANGES, changedFieldCounts: { componentName: 4 } }],
+    ['a zero', { ...CHANGES, changedFieldCounts: { componentName: 0 } }],
+    ['a text', { ...CHANGES, changedFieldCounts: { componentName: '2' } }],
+    ['an array', [CHANGES]],
+  ])('N-4: %s: nobody is asked and nothing is sent', async (_label, identityChanges) => {
+    const confirmWrite = vi.fn().mockResolvedValue(seen)
+    const { api, bodies } = wired(heldPlan({ identityChanges }), { counts: { pending: 2, confirmed: 0 } })
+    const report = await runStockPreparationProjectSync(api, 'P-001', undefined, { confirmWrite })
+    expect(confirmWrite).not.toHaveBeenCalled()
+    expectNothingSent(report, bodies, 'skip', 'WRITE_HELD_FOR_CONFIRMATION')
+    expect(report).toMatchObject({ verdict: 'held', queuedDecisionCount: 2, pendingConfirmCount: 3 })
+  })
+
+  it('N-4: a plan that holds nothing carries no such note', () => {
+    expect(identityChangesOf(plan() as never)).toBeNull()
+    expect(identityChangesOf(null)).toBeNull()
+  })
+
+  it('N-5: with 「几条都留着」 in the same plan there is one question, and the yes to both sends both', async () => {
+    const both = heldPlan({ duplicateExpandedKeyResolution: KEPT })
+    const kept = { groupCount: 2, rowCount: 5 }
+    const confirmWrite = vi.fn().mockResolvedValue({ confirmed: true, identityChanges: NOTE, keptDuplicates: kept })
+    const first = wired(both)
+    await runStockPreparationProjectSync(first.api, 'P-001', undefined, { confirmWrite })
+    expect(confirmWrite.mock.calls.map((call) => call[1])).toEqual([{ pullBatch: null, keptDuplicates: kept, identityChanges: NOTE }])
+    expect(first.bodies).toEqual(['{"parameters":{"projectNo":"P-001"},"confirm":{"dryRunToken":"TOKEN","acceptDuplicateResolution":true,"acceptIdentityUpdates":true}}'])
+    // A yes to the renamed rows alone does not write the kept ones.
+    const second = wired(both)
+    const report = await runStockPreparationProjectSync(second.api, 'P-001', undefined, { confirmWrite: () => seen })
+    expectNothingSent(report, second.bodies, 'fail', 'WRITE_KEPT_DUPLICATES_NOT_SHOWN')
+  })
+
+  describe('N-6: a held plan with nothing to answer on 「数据冲突确认」', () => {
+    const other = (byType: Record<string, number>, counts: Record<string, number>, deferred: Record<string, number> = {}) => (
+      { counts, evidence: { outOfScopeManualConfirm: byType, anonymousHoldIdentity: { deferredByFamily: deferred } } })
+
+    it.each([
+      ['every row there was answered', other({}, { pending: 0, confirmed: 2 }), 'WRITE_HELD_ALREADY_DECIDED', 'CONFIRMATIONS_NONE_WAITING', 0, {}],
+      ['answered, next to renamed parts', other({ component_identity_conflict: 1 }, { pending: 0, confirmed: 2 }), 'WRITE_HELD_ALREADY_DECIDED', 'CONFIRMATIONS_NONE_WAITING', 0, {}],
+      ['a kind no page takes', other({ lineage_mismatch: 1 }, { pending: 0, confirmed: 0 }), 'WRITE_HELD_NO_PAGE', 'CONFIRMATIONS_NONE_WAITING', 0, { lineage_mismatch: 1 }],
+      ['a row error the ledger cannot name', other({}, { pending: 0, confirmed: 1 }, { invalid_quantity: 2 }), 'WRITE_HELD_NO_PAGE', 'CONFIRMATIONS_NONE_WAITING', 0, { invalid_quantity: 2 }],
+      ['only renamed parts this run could not ask about', other({ component_identity_conflict: 3 }, { pending: 0, confirmed: 0 }), 'WRITE_HELD_NO_PAGE', 'CONFIRMATIONS_NONE_WAITING', 0, {}],
+      ['some waiting, one that no page takes', other({ lineage_mismatch: 1 }, { pending: 2, confirmed: 0 }), 'WRITE_HELD_NO_PAGE', 'CONFIRMATIONS_QUEUED', 3, { lineage_mismatch: 1 }],
+      ['some waiting, renamed parts beside them', other({ component_identity_conflict: 1 }, { pending: 2, confirmed: 0 }), 'WRITE_HELD_FOR_CONFIRMATION', 'CONFIRMATIONS_QUEUED', 3, {}],
+      ['an answer without counts', {}, 'WRITE_HELD_FOR_CONFIRMATION', 'CONFIRMATIONS_QUEUED', 3, {}],
+    ])('%s', async (_label, reconciled, reason, queueReason, pendingConfirmCount, kinds) => {
+      const { api, bodies } = wired(heldPlan({ identityChanges: undefined }), reconciled)
+      const report = await runStockPreparationProjectSync(api, 'P-001', undefined, { confirmWrite: () => true })
+      expectNothingSent(report, bodies, 'skip', reason)
+      expect(stepOf(report, 'confirm-queue').reason).toBe(queueReason)
+      expect(stepOf(report, 'apply').detail).toEqual({ manualConfirm: 3, pending: report.queuedDecisionCount, ...kinds })
+      expect(report).toMatchObject({ verdict: 'held', pass: true, pendingConfirmCount })
+    })
   })
 })
