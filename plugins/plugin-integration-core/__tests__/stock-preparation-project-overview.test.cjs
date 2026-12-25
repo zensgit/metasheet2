@@ -742,6 +742,28 @@ test('O-09 the bounded count of one project sheet: active rule, two open counts,
   } finally { h.restore() }
 })
 
+test('only exact stored true flags close procurement and warehouse work', async () => {
+  const h = mount()
+  try {
+    h.seedRegistryRow(PROJECT)
+    const { objectId, sheetId } = seedProjectRows(h, PROJECT, { total: 3, active: 3 })
+    const rows = h.rows.filter(row => row.sheetId === sheetId)
+    const procurement = phys(objectId, 'procurementDone')
+    const warehouse = phys(objectId, 'warehouseDone')
+    rows[0].data[procurement] = 'true'
+    rows[0].data[warehouse] = 'false'
+    rows[1].data[procurement] = 'false'
+    rows[1].data[warehouse] = 'true'
+    rows[2].data[procurement] = 'TRUE'
+    rows[2].data[warehouse] = ' true '
+    const counts = await overview.countProjectSheetRows({
+      recordsApi: h.records, provisioning: h.provisioning, projectId: STAGING, row: { projectNo: PROJECT, objectId, sheetId },
+    })
+    assert.equal(counts.procurementOpenCount, 2)
+    assert.equal(counts.warehouseOpenCount, 2)
+  } finally { h.restore() }
+})
+
 // ── O-10 ───────────────────────────────────────────────────────────────────────────────────────────
 test('O-10 the projection end to end: one row per registry row, deep link, posture, texts, counts, 截至, registry stamped; (R7) an unchanged refresh writes NOTHING', async () => {
   const h = mount()

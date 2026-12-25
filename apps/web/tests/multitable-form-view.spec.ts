@@ -10,6 +10,25 @@ async function flushUi(cycles = 4) {
 }
 
 describe('MetaFormView attachment flow', () => {
+  it('reads a tick box stored as text by an older paste like the real value', async () => {
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const data = { yes: true, no: false, oldYes: 'true', oldNo: 'false' }
+    const app = createApp({
+      render: () => h(MetaFormView, {
+        fields: Object.keys(data).map((id) => ({ id, name: id, type: 'boolean' })),
+        record: { id: 'rec_1', version: 1, data }, loading: false, readOnly: false, onSubmit: vi.fn(), onOpenLinkPicker: vi.fn(),
+      }),
+    })
+    app.mount(container)
+    await flushUi()
+    const boxes = [...container.querySelectorAll<HTMLLabelElement>('.meta-form-view__check')]
+    expect(boxes.map((box) => box.querySelector('input')?.checked)).toEqual([true, false, true, false])
+    expect(boxes[3].textContent?.trim()).toBe(boxes[1].textContent?.trim())
+    app.unmount()
+    container.remove()
+  })
+
   it('renders longText as textarea and submits multiline values unchanged', async () => {
     const submitSpy = vi.fn()
     const container = document.createElement('div')

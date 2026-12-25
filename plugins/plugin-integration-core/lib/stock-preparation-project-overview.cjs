@@ -65,6 +65,7 @@ const {
   pickTemplateLabel,
   resolveTemplateLabelLocale,
 } = require('./stock-preparation-templates.cjs')
+const { normalizeCompletionFlag } = require('./stock-preparation-common.cjs')
 const { resolveStockPreparationOwnBase } = require('./stock-preparation-own-base.cjs')
 const { STOCK_PREPARATION_TODO_VIEW_LOGICAL_ID } = require('./stock-preparation-target-provisioning.cjs')
 const {
@@ -568,8 +569,8 @@ function cellData(row) {
 /**
  * Rows / active rows / 采购未完成 / 仓库未完成 of ONE project's sheet, narrowed to that project's own
  * number through the binding the pull resolves. "Active" is the pull-target scan's rule
- * (`active !== false`, the fill view's reading); 未完成 is an ACTIVE row whose 完成 flag is not
- * strictly true. Pages are bounded exactly like the directory's scan; past the bound the counts are
+ * (`active !== false`). Only true and the legacy text 'true' count as done.
+ * Pages are bounded exactly like the directory's scan; past the bound the counts are
  * a floor and `bounded` is true. DEGRADES, never throws: a sheet the host cannot read answers
  * `ready: false` and the overview row keeps the registry's last counts.
  */
@@ -607,8 +608,8 @@ async function countProjectSheetRows({ recordsApi, provisioning, projectId, row 
         const active = data[bindings.active] !== false
         if (!active) continue
         activeRowCount += 1
-        if (data[bindings.procurementDone] !== true) procurementOpenCount += 1
-        if (data[bindings.warehouseDone] !== true) warehouseOpenCount += 1
+        if (normalizeCompletionFlag(data[bindings.procurementDone]) !== true) procurementOpenCount += 1
+        if (normalizeCompletionFlag(data[bindings.warehouseDone]) !== true) warehouseOpenCount += 1
       }
       if (pageRows.length < PULL_TARGET_PAGE_LIMIT) {
         bounded = false
