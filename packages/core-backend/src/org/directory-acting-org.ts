@@ -2,18 +2,19 @@
  * Which organization a directory administration request works in (ADR v5 C.1 MO-A2b, "目录管理面认会话组织").
  *
  * - COMPATIBILITY mode (today, and every deployment until MO-S3 seals strict mode): `default`, exactly as the directory
- *   routes and services resolve it today. The request is not read at all, so the answers stay byte-identical.
- * - STRICT mode (this server's, as recorded on the request, or a router factory's): the organization of the verified
- *   session token (`actingOrgOf`, src/org/acting-org.ts, MO-S1) and
+ *   routes and services resolve it today. Nothing the client sent is read, so the answers stay byte-identical.
+ * - STRICT mode: the organization of the verified session token (`actingOrgOf`, src/org/acting-org.ts, MO-S1) and
  *   nothing else — not a header, not the body, not `req.user.tenantId` (which a header can fill). A session without
  *   one gets 403 SESSION_ORG_REQUIRED.
  *
- * Strict mode is reached only through a router factory's `MultiOrgModeOptions` (tests); production mounts pass none.
+ * The routers are mounted without options, so a strict server's mode reaches them as the record its fence puts on every
+ * request (`isRequestStrict`); a router mounted on its own is strict through its factory's `MultiOrgModeOptions`
+ * (tests). With the switch off neither can make anything strict, and the request is not looked at.
  */
 import type { Request, Response } from 'express'
 import { jsonError } from '../util/response'
 import { actingOrgOf } from './acting-org'
-import { isMultiOrgStrict, isRequestStrict, type MultiOrgModeOptions } from './multi-org-mode'
+import { isMultiOrgEnabled, isMultiOrgStrict, isRequestStrict, type MultiOrgModeOptions } from './multi-org-mode'
 
 /** The organization every directory surface uses in compatibility mode. */
 export const COMPAT_DIRECTORY_ORG_ID = 'default'
@@ -22,8 +23,8 @@ export type DirectoryActingOrg = { ok: true; orgId: string; strict: boolean } | 
 
 /** The acting organization, or `{ ok: false }` when strict mode finds no verified session organization. */
 export function directoryActingOrgOf(req: Request, options: MultiOrgModeOptions = {}): DirectoryActingOrg {
-  // The routers are mounted without options, so a strict server's mode reaches them on the request (MO-S1).
-  if (!isRequestStrict(req) && !isMultiOrgStrict(process.env, options)) return { ok: true, orgId: COMPAT_DIRECTORY_ORG_ID, strict: false }
+  const strict = isMultiOrgStrict(process.env, options) || (isMultiOrgEnabled() && isRequestStrict(req))
+  if (!strict) return { ok: true, orgId: COMPAT_DIRECTORY_ORG_ID, strict: false }
   const orgId = actingOrgOf(req)
   return orgId ? { ok: true, orgId, strict: true } : { ok: false }
 }
