@@ -952,7 +952,7 @@ function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.ran
    * wins, no lock needed, no precondition: an archived row may legitimately record the refusal that
    * archiving caused. `missingComponentsCount`, when given, is the run's distinct count (the board's
    * number). Values-free by shape: the outcome is a closed enum, the code must have error-code shape.
-   * Returns whether a row was stamped (false = no registry row; never a throw for that).
+   * Returns whether a row was stamped (false = no registry row, or nothing to stamp; never a throw for that).
    */
   async function recordPullOutcome(input = {}) {
     const { tenantId, projectNo } = scope(input)
@@ -964,6 +964,9 @@ function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.ran
     // route logs that it happened, values-free).
     if (!PROJECT_TARGET_PULL_OUTCOMES.includes(outcome)) return false
     const code = normalizeProjectPullCode(input.code).code
+    // An apply whose token is already gone is not a pull of its own: when a connection drops, the browser sends the
+    // same apply again, and the copy that used the token has stamped (or will stamp) what really happened.
+    if (outcome === 'refused' && code === 'TABLE_ACTION_DRY_RUN_TOKEN_INVALID') return false
     const at = input.at instanceof Date ? input.at : now()
     const set = { last_pull_at: at, last_pull_outcome: outcome, last_pull_code: code, updated_at: at }
     if (Number.isInteger(input.missingComponentsCount) && input.missingComponentsCount >= 0) {

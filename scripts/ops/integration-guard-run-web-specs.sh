@@ -236,6 +236,7 @@ pnpm --filter @metasheet/web exec vitest run \
   StockPreparationUnitConfirmView \
   StockPreparationWorkspace \
   StockPreparationYidaConnectionReuse \
+  StockPreparationYidaFieldValue \
   StockPreparationYidaOptions \
   StockPreparationYidaOwnerSend \
   StockPreparationYidaPreview \

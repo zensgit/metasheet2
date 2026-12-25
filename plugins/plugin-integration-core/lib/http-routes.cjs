@@ -8382,6 +8382,7 @@ function requireStockPreparationAudit() {
     if (!system || system.kind !== preparedRead.plan.requiredKind) {
       throw new HttpRouteError(409, 'STOCK_PREPARATION_SOURCE_KIND_MISMATCH', 'approved source-run system kind does not match its config')
     }
+    assertReadSourceSystemEnabled(system)
     return {
       preparedRead,
       system,
@@ -8831,7 +8832,10 @@ function requireStockPreparationAudit() {
       Object.prototype.hasOwnProperty.call(options, 'principal') ? options.principal : null,
     )
     const system = await loadSystem(scopedAdapterInput(req, sourceScope, principal))
-    if (options.requireActive === true && (!system || system.status !== 'active')) {
+    // `inactive` is somebody's decision and refuses. `error` only records that the last connection test
+    // failed — the read below finds out for itself whether the source answers, and the dry-run and
+    // apply that precede an archive never looked at it. Any other or missing status still refuses.
+    if (options.requireActive === true && (!system || !['active', 'error'].includes(system.status))) {
       throw new HttpRouteError(409, 'TABLE_ACTION_SOURCE_NOT_ACTIVE', 'configured table action source is not active')
     }
     if (!system || system.kind !== action.source.kind) {
@@ -9116,6 +9120,8 @@ function requireStockPreparationAudit() {
   // provision, without granting a target or accepting any source settings or evidence from the client.
   async function requirePullableProject(req, res, tenantId, projectNo) {
     const parameters = { projectNo }
+    // The check's time budget counts from here: authorization and the adapter load come out of it too.
+    const startedAtMs = Date.now()
     let verdict
     try {
       const action = await tableActions.getTableAction({
@@ -9130,7 +9136,7 @@ function requireStockPreparationAudit() {
       verdict = await checkStockPreparationProjectSource({
         action, parameters, tenantId, sourceAdapter, extFieldMapping: stockPreparationExtFieldMapping,
         b2aTrialRegistry, b2aClaimStore: context.storage, b2aOperationClaim,
-        b2aRunId: runId, b2aSourceObjects: sourceObjects,
+        b2aRunId: runId, b2aSourceObjects: sourceObjects, startedAtMs,
       })
     } catch (error) {
       // Preserve authorization refusals. Adapter messages may contain connection or source details.
@@ -9148,6 +9154,10 @@ function requireStockPreparationAudit() {
     }
     if (verdict === 'incomplete') {
       throw new HttpRouteError(422, 'STOCK_PREPARATION_PLM_PROJECT_INCOMPLETE', 'PLM project has an active BOM without component rows')
+    }
+    // The check ran out of time before it found any material; nothing else is known to be wrong.
+    if (verdict === 'slow') {
+      throw new HttpRouteError(503, 'STOCK_PREPARATION_PLM_PROJECT_CHECK_SLOW', 'PLM project check ran out of time')
     }
     if (verdict !== 'ready' || res.destroyed) {
       throw new HttpRouteError(503, 'STOCK_PREPARATION_PLM_PROJECT_CHECK_FAILED', 'PLM project check did not complete')
@@ -15497,6 +15507,7 @@ function requireStockPreparationAudit() {
       const effectiveSourceProblem = effective
         ? sourceBindingRefusalReason(effectiveSystem, {
             requiredKind,
+            alreadyBound: true,
             dataSourceAccessible: dataSourceAccessibility
               ? dataSourceAccessibility.get(effective.externalSystemId)
               : undefined,

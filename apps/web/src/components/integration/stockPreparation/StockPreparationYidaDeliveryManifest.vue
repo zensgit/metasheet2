@@ -18,7 +18,7 @@
           </summary>
           <dl v-if="item.preview">
             <template v-for="(value, key) in item.preview.payload" :key="key">
-              <dt>{{ key }}</dt><dd>{{ Array.isArray(value) ? value.join('、') : value === '' ? '（空文本）' : value }}</dd>
+              <dt>{{ columnLabel(item, String(key)) }}</dt><dd><YidaFieldValue :value="value" /></dd>
             </template>
           </dl>
         </details>
@@ -30,7 +30,13 @@
 
 <script setup lang="ts">
 import { deliverySize, type YidaDelivery } from '../../../composables/useYidaTargetDelivery'
-defineProps<{ items: readonly YidaDelivery[]; confirming?: boolean }>()
+import YidaFieldValue from './StockPreparationYidaFieldValue.vue'
+defineProps<{
+  items: readonly YidaDelivery[]
+  confirming?: boolean
+  /** Same wording as the preview: a component id alone does not tell the owner which column is being approved. */
+  columnLabel: (item: YidaDelivery, key: string) => string
+}>()
 </script>
 
 <style scoped>

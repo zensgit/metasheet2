@@ -25,7 +25,8 @@
               :key="field.id"
               :field="field"
               :sort-direction="getSortDir(field.id)"
-              :sortable="isSortable(field)"
+              :sortable="isSortable(field) && !sortLocked"
+              :freeze-locked-hint="viewSettingsLockedHint"
               :analysis-only="analysisOnly"
               :width="columnWidths?.[field.id]"
               :frozen="isFrozen(fi)"
@@ -289,7 +290,8 @@
                   :class="{ 'meta-grid__row-pin--on': isFrozenRow(ri) }"
                   data-test="grid-freeze-row"
                   :aria-label="frozenTopRowsCountEffective === ri + 1 ? l('grid.unfreezeRows') : l('grid.freezeUpToRow')"
-                  :title="frozenTopRowsCountEffective === ri + 1 ? l('grid.unfreezeRows') : l('grid.freezeUpToRow')"
+                  :title="viewSettingsLockedHint || (frozenTopRowsCountEffective === ri + 1 ? l('grid.unfreezeRows') : l('grid.freezeUpToRow'))"
+                  :disabled="!!viewSettingsLockedHint"
                   @click.stop="onToggleFreezeRows(ri)"
                   @mousedown.stop
                 >&#x1F4CC;</button>
@@ -432,6 +434,8 @@
                 class="meta-grid__foot-fn"
                 :value="aggregationConfig?.[field.id] ?? ''"
                 :aria-label="`aggregation for ${field.name}`"
+                :title="viewSettingsLockedHint || undefined"
+                :disabled="!!viewSettingsLockedHint"
                 @change="onAggChange(field.id, $event)"
               >
                 <option value="">{{ '—' }}</option>
@@ -464,12 +468,13 @@
         >
           <span class="meta-grid__add-row-plus" aria-hidden="true">+</span> {{ l('grid.addRecordInline') }}
         </button>
+        <!-- Focused by hand, since Safari does not focus a clicked button: the dialog gives the focus back to its opener. -->
         <button
           v-if="mayAddManualRow"
           type="button"
           class="meta-grid__page-btn meta-grid__footer-add-btn"
           data-testid="grid-footer-add-manual-row"
-          @click="emit('create-manual-row')"
+          @click="($event.currentTarget as HTMLElement).focus(); emit('create-manual-row')"
         >
           <span class="meta-grid__add-row-plus" aria-hidden="true">+</span> {{ manualRowLabel('entry.create', isZh) }}
         </button>
@@ -655,6 +660,11 @@ const props = defineProps<{
   canBulkRestore?: boolean
   canCreate?: boolean
   analysisOnly?: boolean
+  // Owner decision 2026-12-24 — the view's shared settings are read-only for this member. `sortLocked`: a header
+  // click would write the shared sort, so headers are not sortable. `viewSettingsLockedHint` (non-empty): the column
+  // pin, the row pin and the footer aggregation picker are disabled with this reason. Absent ⇒ unchanged.
+  sortLocked?: boolean
+  viewSettingsLockedHint?: string | null
   frozenLeftColumnIds?: string[]
   // #5863c: first N rows (flat/ungrouped path only — see isFrozenRow) pinned under the sticky
   // header, same opaque-config narrowing pattern as frozenLeftColumnIds (see utils/frozen-rows.ts).
@@ -3088,6 +3098,7 @@ thead .meta-grid__check-col {
 .meta-grid__row-num:hover .meta-grid__row-pin { opacity: 0.4; }
 .meta-grid__row-pin:hover { opacity: 0.85; }
 .meta-grid__row-pin--on { opacity: 0.9; }
+.meta-grid__row-pin:disabled, .meta-grid__foot-fn:disabled { cursor: not-allowed; }
 .meta-grid__row:hover { background: var(--ms-bg-page, #f5f6f8); }
 .meta-grid__row--selected, .meta-grid__row--focused { background: #ecf5ff; }
 .meta-grid__demand-date-source { margin-inline-start: 4px; color: var(--text-secondary, #555); }
