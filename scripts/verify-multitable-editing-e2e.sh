@@ -65,6 +65,7 @@ export JWT_SECRET
 export PRODUCT_MODE=platform
 export RBAC_TOKEN_TRUST=true RBAC_BYPASS=false RBAC_OPTIONAL=''
 export ATTACHMENT_PATH="$out/attachments"
+export AUTH_SELF_REGISTRATION_ENABLED=true
 export SKIP_PLUGINS=true DISABLE_WORKFLOW=true DISABLE_EVENT_BUS=true
 # Never forward developer tokens to a service through a configured proxy.
 export NO_PROXY='*' no_proxy='*'

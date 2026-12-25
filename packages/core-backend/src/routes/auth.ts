@@ -5,6 +5,7 @@
 
 import type { Request, Response, NextFunction } from 'express';
 import { Router } from 'express'
+import { resolveClientAddress } from '../auth/client-address'
 import { readDirectoryWebLogin, webLoginStatus } from '../auth/directory-web-login'
 import { randomUUID } from 'node:crypto'
 import * as bcrypt from 'bcryptjs'
@@ -314,11 +315,7 @@ function getAuthRateLimitConfig(): AuthRateLimitConfig {
 }
 
 function getClientIP(req: Request): string {
-  const forwarded = req.headers['x-forwarded-for']
-  if (typeof forwarded === 'string') {
-    return forwarded.split(',')[0].trim()
-  }
-  return req.ip || req.socket.remoteAddress || 'unknown'
+  return resolveClientAddress(req)
 }
 
 function strictDingTalkRequestFields(req: Request): { ipAddress: string; userAgent: string | null } {
@@ -410,6 +407,17 @@ const loginRateLimiter = (req: Request, res: Response, next: NextFunction) => {
     })
   }
   next()
+}
+
+// Anyone who can reach the server could otherwise create an account and be signed in at once.
+// Accounts are normally made by an administrator, an invitation or directory sync.
+const requireSelfRegistrationEnabled = (_req: Request, res: Response, next: NextFunction) => {
+  if (process.env.AUTH_SELF_REGISTRATION_ENABLED === 'true') return next()
+  return res.status(403).json({
+    success: false,
+    error: 'Self-registration is disabled. Ask an administrator for an account.',
+    code: 'SELF_REGISTRATION_DISABLED',
+  })
 }
 
 // Rate limit middleware for registration
@@ -952,9 +960,10 @@ authRouter.post('/login', loginRateLimiter, async (req: Request, res: Response) 
 
 /**
  * 用户注册
+ * Off unless AUTH_SELF_REGISTRATION_ENABLED is exactly 'true'.
  * Protected by configurable rate limiting: default 3 registrations per IP per 15 minutes
  */
-authRouter.post('/register', registerRateLimiter, async (req: Request, res: Response) => {
+authRouter.post('/register', requireSelfRegistrationEnabled, registerRateLimiter, async (req: Request, res: Response) => {
   const ip = getClientIP(req)
 
   try {

@@ -284,7 +284,7 @@ NODEJS
 # by the login step below, never here.
 echo "[create-l1-admin] step 1/3: register via /api/auth/register (stdin credential)"
 if ! printf '%s' "$PW_B64" | docker exec -i "$BACKEND" node -e "$NODE_PROG" register "$EMAIL"; then
-  echo "ERROR: register step failed — see status above" >&2
+  echo "ERROR: register step failed — see status above (403: set AUTH_SELF_REGISTRATION_ENABLED=true on staging for this step, then remove it)" >&2
   exit 1
 fi
 
