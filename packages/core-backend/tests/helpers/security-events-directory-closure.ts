@@ -104,10 +104,16 @@ export function eventImportViolations(edges: string[][]): string[][] {
 }
 
 /** Event-table SQL belongs only to the event implementation and schema migrations. */
+/** MO-H0: the hard-rule readiness scan counts cross-organization references in every table, the event tables among
+ *  them. Its specification names them; the scanner only reads (org-hard-rule-spec.guard.test.ts refuses a write
+ *  statement in the scan modules) and records no event. */
+const ORG_SCAN_SPECIFICATION = 'packages/core-backend/src/org/hard-rule-spec.generated.ts'
+
 export function eventSqlViolations(sources: Sources): string[] {
   const violations: string[] = []
   for (const [file, source] of sources) {
-    if (file.startsWith(eventRoot) || file.startsWith('packages/core-backend/src/db/migrations/') || !/security_event(?:s|_deliveries)/.test(source)) continue
+    if (file.startsWith(eventRoot) || file === ORG_SCAN_SPECIFICATION || file.startsWith('packages/core-backend/src/db/migrations/')
+      || !/security_event(?:s|_deliveries)/.test(source)) continue
     const tree = parse(file, source)
     const visit = (node: ts.Node) => {
       if ((ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node) || ts.isTemplateExpression(node))

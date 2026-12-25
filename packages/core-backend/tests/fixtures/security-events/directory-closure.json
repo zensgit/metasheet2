@@ -4865,6 +4865,267 @@
       "coverage": "pending_other_source"
     },
     {
+      "file": "packages/core-backend/src/org/hard-rule-spec.generated.ts",
+      "symbol": "HARD_RULE_SPEC",
+      "category": "audit-sql-text",
+      "ordinal": 1,
+      "sha256": "438324d41b9c2d770e7ff3f4af76ae352551dd141d60b951e24323e706dc0467",
+      "coverage": "excluded",
+      "reason": "MO-H0 hard-rule readiness scan: names the tables whose cross-organization references it counts; read-only, records no event"
+    },
+    {
+      "file": "packages/core-backend/src/org/hard-rule-spec.generated.ts",
+      "symbol": "HARD_RULE_SPEC",
+      "category": "audit-sql-text",
+      "ordinal": 2,
+      "sha256": "438324d41b9c2d770e7ff3f4af76ae352551dd141d60b951e24323e706dc0467",
+      "coverage": "excluded",
+      "reason": "MO-H0 hard-rule readiness scan: names the tables whose cross-organization references it counts; read-only, records no event"
+    },
+    {
+      "file": "packages/core-backend/src/org/hard-rule-spec.generated.ts",
+      "symbol": "HARD_RULE_SPEC",
+      "category": "audit-sql-text",
+      "ordinal": 3,
+      "sha256": "438324d41b9c2d770e7ff3f4af76ae352551dd141d60b951e24323e706dc0467",
+      "coverage": "excluded",
+      "reason": "MO-H0 hard-rule readiness scan: names the tables whose cross-organization references it counts; read-only, records no event"
+    },
+    {
+      "file": "packages/core-backend/src/org/hard-rule-spec.generated.ts",
+      "symbol": "HARD_RULE_SPEC",
+      "category": "audit-sql-text",
+      "ordinal": 4,
+      "sha256": "438324d41b9c2d770e7ff3f4af76ae352551dd141d60b951e24323e706dc0467",
+      "coverage": "excluded",
+      "reason": "MO-H0 hard-rule readiness scan: names the tables whose cross-organization references it counts; read-only, records no event"
+    },
+    {
+      "file": "packages/core-backend/src/org/hard-rule-spec.generated.ts",
+      "symbol": "HARD_RULE_SPEC",
+      "category": "audit-sql-text",
+      "ordinal": 5,
+      "sha256": "438324d41b9c2d770e7ff3f4af76ae352551dd141d60b951e24323e706dc0467",
+      "coverage": "excluded",
+      "reason": "MO-H0 hard-rule readiness scan: names the tables whose cross-organization references it counts; read-only, records no event"
+    },
+    {
+      "file": "packages/core-backend/src/org/hard-rule-spec.generated.ts",
+      "symbol": "HARD_RULE_SPEC",
+      "category": "audit-sql-text",
+      "ordinal": 6,
+      "sha256": "438324d41b9c2d770e7ff3f4af76ae352551dd141d60b951e24323e706dc0467",
+      "coverage": "excluded",
+      "reason": "MO-H0 hard-rule readiness scan: names the tables whose cross-organization references it counts; read-only, records no event"
+    },
+    {
+      "file": "packages/core-backend/src/org/hard-rule-spec.generated.ts",
+      "symbol": "HARD_RULE_SPEC",
+      "category": "audit-sql-text",
+      "ordinal": 7,
+      "sha256": "85b0f971967135c229ff8519be241eca96101449aa5266020ddb66ee625a511d",
+      "coverage": "excluded",
+      "reason": "MO-H0 hard-rule readiness scan: names the tables whose cross-organization references it counts; read-only, records no event"
+    },
+    {
+      "file": "packages/core-backend/src/org/hard-rule-spec.generated.ts",
+      "symbol": "HARD_RULE_SPEC",
+      "category": "audit-sql-text",
+      "ordinal": 8,
+      "sha256": "cafdefa11b4e7ea4319cf6064def127e7d68ee4c0259f2655ddd4c75d8e40548",
+      "coverage": "excluded",
+      "reason": "MO-H0 hard-rule readiness scan: names the tables whose cross-organization references it counts; read-only, records no event"
+    },
+    {
+      "file": "packages/core-backend/src/org/hard-rule-spec.generated.ts",
+      "symbol": "HARD_RULE_SPEC",
+      "category": "audit-sql-text",
+      "ordinal": 9,
+      "sha256": "4de171137e6a594a6135de9d2a10aecbe51f6085444de2f16fc384d749610c32",
+      "coverage": "excluded",
+      "reason": "MO-H0 hard-rule readiness scan: names the tables whose cross-organization references it counts; read-only, records no event"
+    },
+    {
+      "file": "packages/core-backend/src/org/hard-rule-spec.generated.ts",
+      "symbol": "HARD_RULE_SPEC",
+      "category": "audit-sql-text",
+      "ordinal": 10,
+      "sha256": "438324d41b9c2d770e7ff3f4af76ae352551dd141d60b951e24323e706dc0467",
+      "coverage": "excluded",
+      "reason": "MO-H0 hard-rule readiness scan: names the tables whose cross-organization references it counts; read-only, records no event"
+    },
+    {
+      "file": "packages/core-backend/src/org/hard-rule-spec.generated.ts",
+      "symbol": "HARD_RULE_SPEC",
+      "category": "audit-sql-text",
+      "ordinal": 11,
+      "sha256": "d963fd3b6210a2d4ce861430175703b8fe39cf3b0cd286e6705321916bbee087",
+      "coverage": "excluded",
+      "reason": "MO-H0 hard-rule readiness scan: names the tables whose cross-organization references it counts; read-only, records no event"
+    },
+    {
+      "file": "packages/core-backend/src/org/hard-rule-spec.generated.ts",
+      "symbol": "HARD_RULE_SPEC",
+      "category": "audit-sql-text",
+      "ordinal": 12,
+      "sha256": "85b0f971967135c229ff8519be241eca96101449aa5266020ddb66ee625a511d",
+      "coverage": "excluded",
+      "reason": "MO-H0 hard-rule readiness scan: names the tables whose cross-organization references it counts; read-only, records no event"
+    },
+    {
+      "file": "packages/core-backend/src/org/hard-rule-spec.generated.ts",
+      "symbol": "HARD_RULE_SPEC",
+      "category": "audit-sql-text",
+      "ordinal": 13,
+      "sha256": "f7fb0e108c2f9bada1378e82ed5f287a5a2e0406031c4843c3f3f8122615b5df",
+      "coverage": "excluded",
+      "reason": "MO-H0 hard-rule readiness scan: names the tables whose cross-organization references it counts; read-only, records no event"
+    },
+    {
+      "file": "packages/core-backend/src/org/hard-rule-spec.generated.ts",
+      "symbol": "HARD_RULE_SPEC",
+      "category": "audit-sql-text",
+      "ordinal": 14,
+      "sha256": "cafdefa11b4e7ea4319cf6064def127e7d68ee4c0259f2655ddd4c75d8e40548",
+      "coverage": "excluded",
+      "reason": "MO-H0 hard-rule readiness scan: names the tables whose cross-organization references it counts; read-only, records no event"
+    },
+    {
+      "file": "packages/core-backend/src/org/hard-rule-spec.generated.ts",
+      "symbol": "HARD_RULE_SPEC",
+      "category": "audit-sql-text",
+      "ordinal": 15,
+      "sha256": "74ce288c230704d6ac3dc4b0fe96c2e7e56cbb23a3b859523d947499fded7320",
+      "coverage": "excluded",
+      "reason": "MO-H0 hard-rule readiness scan: names the tables whose cross-organization references it counts; read-only, records no event"
+    },
+    {
+      "file": "packages/core-backend/src/org/hard-rule-spec.generated.ts",
+      "symbol": "HARD_RULE_SPEC",
+      "category": "audit-sql-text",
+      "ordinal": 16,
+      "sha256": "cafdefa11b4e7ea4319cf6064def127e7d68ee4c0259f2655ddd4c75d8e40548",
+      "coverage": "excluded",
+      "reason": "MO-H0 hard-rule readiness scan: names the tables whose cross-organization references it counts; read-only, records no event"
+    },
+    {
+      "file": "packages/core-backend/src/org/hard-rule-spec.generated.ts",
+      "symbol": "HARD_RULE_SPEC",
+      "category": "audit-sql-text",
+      "ordinal": 17,
+      "sha256": "438324d41b9c2d770e7ff3f4af76ae352551dd141d60b951e24323e706dc0467",
+      "coverage": "excluded",
+      "reason": "MO-H0 hard-rule readiness scan: names the tables whose cross-organization references it counts; read-only, records no event"
+    },
+    {
+      "file": "packages/core-backend/src/org/hard-rule-spec.generated.ts",
+      "symbol": "HARD_RULE_SPEC",
+      "category": "audit-sql-text",
+      "ordinal": 18,
+      "sha256": "438324d41b9c2d770e7ff3f4af76ae352551dd141d60b951e24323e706dc0467",
+      "coverage": "excluded",
+      "reason": "MO-H0 hard-rule readiness scan: names the tables whose cross-organization references it counts; read-only, records no event"
+    },
+    {
+      "file": "packages/core-backend/src/org/hard-rule-spec.generated.ts",
+      "symbol": "HARD_RULE_SPEC",
+      "category": "audit-sql-text",
+      "ordinal": 19,
+      "sha256": "438324d41b9c2d770e7ff3f4af76ae352551dd141d60b951e24323e706dc0467",
+      "coverage": "excluded",
+      "reason": "MO-H0 hard-rule readiness scan: names the tables whose cross-organization references it counts; read-only, records no event"
+    },
+    {
+      "file": "packages/core-backend/src/org/hard-rule-spec.generated.ts",
+      "symbol": "HARD_RULE_SPEC",
+      "category": "audit-sql-text",
+      "ordinal": 20,
+      "sha256": "9e41da28d1e43a464b5d8d9e2989e46b9afe0f7d8b87f772e5b81245619a04ab",
+      "coverage": "excluded",
+      "reason": "MO-H0 hard-rule readiness scan: names the tables whose cross-organization references it counts; read-only, records no event"
+    },
+    {
+      "file": "packages/core-backend/src/org/hard-rule-spec.generated.ts",
+      "symbol": "HARD_RULE_SPEC",
+      "category": "audit-sql-text",
+      "ordinal": 21,
+      "sha256": "438324d41b9c2d770e7ff3f4af76ae352551dd141d60b951e24323e706dc0467",
+      "coverage": "excluded",
+      "reason": "MO-H0 hard-rule readiness scan: names the tables whose cross-organization references it counts; read-only, records no event"
+    },
+    {
+      "file": "packages/core-backend/src/org/hard-rule-spec.generated.ts",
+      "symbol": "HARD_RULE_SPEC",
+      "category": "audit-sql-text",
+      "ordinal": 22,
+      "sha256": "438324d41b9c2d770e7ff3f4af76ae352551dd141d60b951e24323e706dc0467",
+      "coverage": "excluded",
+      "reason": "MO-H0 hard-rule readiness scan: names the tables whose cross-organization references it counts; read-only, records no event"
+    },
+    {
+      "file": "packages/core-backend/src/org/hard-rule-spec.generated.ts",
+      "symbol": "HARD_RULE_SPEC",
+      "category": "audit-sql-text",
+      "ordinal": 23,
+      "sha256": "438324d41b9c2d770e7ff3f4af76ae352551dd141d60b951e24323e706dc0467",
+      "coverage": "excluded",
+      "reason": "MO-H0 hard-rule readiness scan: names the tables whose cross-organization references it counts; read-only, records no event"
+    },
+    {
+      "file": "packages/core-backend/src/org/hard-rule-vectors.ts",
+      "symbol": "HARD_RULE_EXTRA_CHECKS",
+      "category": "audit-sql-text",
+      "ordinal": 1,
+      "sha256": "30c19eba3e96fc7dbffdd36983fa1af7e8a0a88621aa3891779887d9f4e2e4b6",
+      "coverage": "excluded",
+      "reason": "MO-H0 hard-rule readiness scan: names the tables whose cross-organization references it counts; read-only, records no event"
+    },
+    {
+      "file": "packages/core-backend/src/org/hard-rule-vectors.ts",
+      "symbol": "HARD_RULE_EXTRA_CHECKS",
+      "category": "audit-sql-text",
+      "ordinal": 2,
+      "sha256": "1953ef87d70fdfeeaeceaad27373c8398f5a1051bc3317a8ec083c5117393418",
+      "coverage": "excluded",
+      "reason": "MO-H0 hard-rule readiness scan: names the tables whose cross-organization references it counts; read-only, records no event"
+    },
+    {
+      "file": "packages/core-backend/src/org/hard-rule-vectors.ts",
+      "symbol": "HARD_RULE_EXTRA_CHECKS",
+      "category": "audit-sql-text",
+      "ordinal": 3,
+      "sha256": "1f206cbd75b7e5cc8116b55ecc61aef7d5359986f7f13a121c15746ca24140d5",
+      "coverage": "excluded",
+      "reason": "MO-H0 hard-rule readiness scan: names the tables whose cross-organization references it counts; read-only, records no event"
+    },
+    {
+      "file": "packages/core-backend/src/org/hard-rule-vectors.ts",
+      "symbol": "HARD_RULE_EXTRA_CHECKS",
+      "category": "audit-sql-text",
+      "ordinal": 4,
+      "sha256": "2e1079fb5d855cca3ef77c3294ab3ad4f78c59b85f25ab9f8d47345259058fd9",
+      "coverage": "excluded",
+      "reason": "MO-H0 hard-rule readiness scan: names the tables whose cross-organization references it counts; read-only, records no event"
+    },
+    {
+      "file": "packages/core-backend/src/org/hard-rule-vectors.ts",
+      "symbol": "HARD_RULE_EXTRA_CHECKS",
+      "category": "audit-sql-or-wrapper",
+      "ordinal": 1,
+      "sha256": "ee46795605f414efc2fcc261c7d99bb16a99c10a635ad69368d79d5cc04a7e2d",
+      "coverage": "excluded",
+      "reason": "MO-H0 hard-rule readiness scan: names the tables whose cross-organization references it counts; read-only, records no event"
+    },
+    {
+      "file": "packages/core-backend/src/org/hard-rule-vectors.ts",
+      "symbol": "HARD_RULE_EXTRA_CHECKS",
+      "category": "audit-sql-text",
+      "ordinal": 5,
+      "sha256": "751ffd0b118777fc70bb6e094ec9d1719fe50b547c86521d1e1d8556592e62d2",
+      "coverage": "excluded",
+      "reason": "MO-H0 hard-rule readiness scan: names the tables whose cross-organization references it counts; read-only, records no event"
+    },
+    {
       "file": "packages/core-backend/src/rbac/authorization-input-writers.ts",
       "symbol": "AUTHORIZATION_INPUT_WRITERS",
       "category": "authorization-writer",
