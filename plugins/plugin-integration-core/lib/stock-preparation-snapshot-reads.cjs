@@ -1200,7 +1200,7 @@ const LINE_FIELDS = [['versionChanged', 'sourceVersion', 'childVersion'],
   ['specChanged', 'specification', 'spec'], ['nameChanged', 'componentName', 'childName'], ['materialChanged', 'material', 'material'],
   ['parentChanged', 'parentName', 'parentName'], ['levelChanged', 'bomLevel', 'bomLevel', toNumber],
   ['perLevelChanged', 'perLevelQuantity', 'designQty', toNumber], ['statusChanged', 'lineStatus', 'lineStatus']]
-const PART_KINDS = ['versionChanged', 'specChanged', 'nameChanged', 'materialChanged']
+const PART_FIELDS = LINE_FIELDS.filter(([kind]) => ['versionChanged', 'specChanged', 'nameChanged', 'materialChanged'].includes(kind))
 
 // Every archived business field, compared line by line. Anything unclear stays a review item that names the material and
 // never says which line is which. Position keys, PLM part ids and fingerprints are compared here but never projected.
@@ -1251,9 +1251,13 @@ function collectSnapshotChangeDetails(trees) {
     }
   }
   // One PLM part has one record in each batch. So the changes in it are certain where the quantity and the place are not.
-  // Such a row has no quantity and no unit, and says nothing about them.
-  function compareHeld(before, after) {
-    const own = LINE_FIELDS.filter(([kind]) => PART_KINDS.includes(kind))
+  // Such a row has no quantity and no unit, and says nothing about them. It stands for all lines of the part that are held
+  // together, unless a damaged archive has several values for them.
+  function compareHeld(lines) {
+    const values = lines.map(nodes => new Set(nodes.map(({ line }) => JSON.stringify(PART_FIELDS.map(([, , key]) => optionalString(line[key]))))))
+    if (values.some(({ size }) => size !== 1)) return
+    const [before, after] = lines.map(nodes => nodes.reduce((first, node) => node.line.snapshotLineId < first.line.snapshotLineId ? node : first))
+    const own = PART_FIELDS
       .map(([kind, field, key]) => ({ kind, field, before: optionalString(before.line[key]), after: optionalString(after.line[key]) }))
       .filter(change => change.before !== change.after)
     const fields = own.filter(({ field }) => field !== 'specification').map(({ kind, ...change }) => change)
@@ -1327,7 +1331,12 @@ function collectSnapshotChangeDetails(trees) {
       if (reason) hold(reason, left, right)
       else add(left[0], right[0], [left.length ? 'removed' : 'added'])
     }
-    if (isOnePart) compareHeld(before[0], after[0])
+    const parts = new Map()
+    for (const node of [...before, ...after].filter(({ part }) => part)) {
+      if (!parts.has(node.part)) parts.set(node.part, [[], []])
+      parts.get(node.part)[node.side].push(node)
+    }
+    for (const lines of parts.values()) compareHeld(lines)
   }
   for (const [before, after] of pairs) {
     // Another drawing number is another material. Both sides are shown whole.

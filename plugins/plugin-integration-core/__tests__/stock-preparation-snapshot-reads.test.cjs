@@ -1363,6 +1363,40 @@ async function main() {
     const elsewhere = await compareBom('main', parts, [...frame, ['one', 'plain', 3]], 'main', parts, [...frame, ['two', 'plain', 30]])
     assert.deepEqual([brief(elsewhere), held(elsewhere)], [[['垫片', 3, 30, ['increased', 'parentChanged']]], [['垫片', '垫片', null, 'code_missing', 1, 1]]])
   })
+  await run('a part whose lines are held together with others still lists its own changes, once', async () => {
+    const parts = { ...bom, one: ['J-1', '支架', 'Q235'], two: ['J-2', '底座', 'Q235'], left: ['J-5', '箱体 左', 'Q235', 'V1'], center: ['J-5', '箱体 中', 'Q235', 'V2'], right: ['J-5', '箱体 右', 'Q235', 'V3'],
+      next: ['J-5', '机箱', 'Q235', 'V1'], pin: ['J-7', '销', '45'], plate: ['J-4', '盖板', 'Q235'], weld1: [null, '焊接组件', 'Q235'], weld2: [null, '焊接组件', 'Q235'], again: [null, '焊接组件', 'Q235'] }
+    const told = async (before, edited, after, edit) => {
+      const answers = []
+      const batches = [await receivedBom(1, 'main', parts, before), await receivedBom(2, 'main', { ...parts, ...edited }, after)]
+      edit?.(batches)
+      const turned = batch => ({ ...batch, lines: new Map([...batch.lines].reverse()) })
+      for (const [is, was, isBack] of [[batches[1], batches[0], false], [{ ...batches[0], snapshotVersion: 2 }, { ...batches[1], snapshotVersion: 1 }, true]]) {
+        const details = detailOf(is, was)
+        assert.deepEqual(detailOf(turned(is), turned(was)), details)
+        const own = details.rows.filter(row => [row.beforeQuantity, row.afterQuantity, row.beforeUnit, row.afterUnit].every(value => value === null))
+        answers.push([own.map(row => [row.componentCode ?? row.componentName, ...row.fields.map(({ field, before: from, after: to }) => [field, ...isBack ? [to, from] : [from, to]].join(' '))]),
+          details.counts, held(details).map(([code, , , reason, from, to]) => [code, reason, ...isBack ? [to, from] : [from, to]].join(' '))])
+      }
+      assert.deepEqual(answers[1], answers[0])
+      return [answers[0][0], answers[0][2]]
+    }
+    // Three boxes with one drawing number follow one another, and the one in the middle is edited.
+    const pins = ['left', 'center', 'right'].map(box => [box, 'pin', 1])
+    assert.deepEqual(await told([...frame, ['one', 'left', 2], ['two', 'center', 5], ...pins.slice(0, 2)], { center: ['J-5', '箱体 中', 'Q345', 'V2a'] }, [...frame, ['one', 'center', 2], ['two', 'right', 5], ...pins.slice(1)]),
+      [[['J-5', 'sourceVersion V2 V2a', 'material Q235 Q345']], ['J-5 position_ambiguous 1 1', 'J-5 position_ambiguous 0 1', 'J-5 position_ambiguous 1 0', 'J-7 position_ambiguous 2 2']])
+    // The plate in a box that is renamed at both of its places has two lines, and one record.
+    const boxes = box => [...frame, ['one', box, 2], ['two', box, 5], [box, 'plate', 1]]
+    const plate = { plate: ['J-4', '盖板', 'Q345'] }
+    assert.deepEqual(await told(boxes('left'), plate, boxes('next')), [[['J-4', 'material Q235 Q345']], ['J-4 position_ambiguous 2 2']])
+    // A damaged archive with two values for the plate in one batch shows no certain change.
+    assert.deepEqual(await told(boxes('left'), plate, boxes('next'), ([, after]) => { [...after.lines.values()].find(line => line.childDrawingNo === 'J-4').material = 'Q390' }),
+      [[], ['J-4 position_ambiguous 2 2']])
+    // One of two weldments without a number is in both batches.
+    const welds = (first, box) => [...frame, ['one', first, 2], ['one', box, 1], [box, 'weld2', 5]]
+    assert.deepEqual(await told(welds('weld1', 'left'), { weld2: [null, '焊接组件', 'Q345', 'B'] }, welds('again', 'next')),
+      [[['焊接组件', 'sourceVersion A B', 'material Q235 Q345']], ['焊接组件 code_missing 2 2']])
+  })
   await run('a re-issued part is not paired while another open line could be the same part', async () => {
     const parts = { ...bom, copy: bom.m8, bare: ['GB-5782', null, null], three: ['J2601-08', '侧板', 'Q235'], four: ['J2601-09', '盖板', 'Q235'] }
     const all = [...frame, ['main', 'three', 1], ['main', 'four', 1]]
@@ -1374,7 +1408,7 @@ async function main() {
     assert.deepEqual(await compared({}, [['two', 'copy', 4], ['three', 'bare', 4]]),
       [[], new Set([item('螺栓', 'M8x30', 1, 1), item(null, null, 0, 1)])])
     assert.deepEqual(await compared({ m8: ['GB-5782', '螺栓 M9x30', '8.8'] }, [['two', 'copy', 4], ['three', 'm8', 4], ['four', 'm8', 4]]),
-      [[], new Set([item('螺栓', 'M8x30', 1, 1), item('螺栓', 'M9x30', 0, 2)])])
+      [[['GB-5782', null, null, ['specChanged']]], new Set([item('螺栓', 'M8x30', 1, 1), item('螺栓', 'M9x30', 0, 2)])])
   })
   await run('a part that gets its first drawing number is not called new where its lines cannot be paired', async () => {
     const parts = { ...bom, three: ['J2601-08', '侧板', 'Q235'], four: ['J2601-09', '盖板', 'Q235'], plain: [null, '垫片', 'Q235'] }

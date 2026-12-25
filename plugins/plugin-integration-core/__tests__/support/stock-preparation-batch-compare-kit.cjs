@@ -318,6 +318,13 @@ async function checkCompareCase(seed) {
       else if (has(now, 'positionChanged') && !was.some(line => !stayed(line) && line.part === now.part && otherParent(line, now))) problem('false move', subject)
     }
     if (missing > held[1]) problem('hidden', subject)
+    // The record of a PLM part that is in both batches is the same wherever the part is.
+    for (const id of new Set(is.map(entry => entry.id))) {
+      const [then, now] = [was, is].map(entries => entries.filter(entry => entry.id === id))
+      const changed = then.length ? ownOnly(expectedChanges(then[0], now[0])) : new Set()
+      if (changed.size && !now.some(entry => [...changed].every(kind => has(entry, kind)))
+        && !(then.every(entry => rowOf(entry)) && now.every(entry => has(entry, 'added')))) problem(`own changes ${[...changed]} are in no row`, subject)
+    }
 
     // How often each part is used directly below each parent, whatever happened higher up.
     let [fewer, more] = [0, 0]
