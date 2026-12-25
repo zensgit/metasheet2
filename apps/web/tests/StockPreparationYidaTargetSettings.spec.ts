@@ -448,7 +448,7 @@ describe('the sheet dialog on the shared settings', () => {
     ['multi-target is off', ok({ ...initialized, multiTargetEnabled: false }), [[false]]],
     ['setup is not finished', ok({ ...initialized, status: 'ready', draft: null }), [[false]]],
     ['the service is down', refuse('YIDA_INITIALIZATION_UNAVAILABLE', 503), [[false]]],
-    ['the account is refused', refuse('YIDA_INITIALIZATION_DENIED', 403), []],
+    ['the account is refused', refuse('YIDA_INITIALIZATION_DENIED', 403), [[false]]],
   ] as const)('answers the project link when %s', async (_name, answer, expected) => {
     await mount(answer)
     expect(onSettingsEntry.mock.calls).toEqual(expected)

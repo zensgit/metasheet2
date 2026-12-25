@@ -122,7 +122,8 @@ function createStockPreparationRuntimePersist({ context, projectDeletedSince = n
       try {
         deleted = await projectDeletedSince({
           tenantId: scope.tenantId,
-          projectNo: decoded.request.sourceProjectNo,
+          // The number that is written, not the raw one: a deletion is recorded without outer spaces.
+          projectNo: persistInput.sourceProjectNo,
           since: decoded.intake.runRecord && decoded.intake.runRecord.startedAt,
         })
       } catch (error) {

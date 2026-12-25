@@ -1119,8 +1119,18 @@ onBeforeUnmount(() => {
 // check that fails must not blank the deployment preflight an operator is reading, and vice versa.
 // The two answer different questions about different machines.
 // ---------------------------------------------------------------------------
-const sourcePreflight = ref<StockPrepSourcePreflight | null>(null)
-const sourcePreflightErrorStatus = ref<number | null>(null)
+/** The chosen source, where this account may see it. */
+const visibleSourceId = computed(() => (sourceStatus.value?.state === 'ready' ? sourceStatus.value.externalSystemId : null))
+/** A check counts only for the connection it was made on. One that names none, or a source nobody can see here, is kept. */
+const checkedCurrentSource = (id: string | null): boolean => !id || !visibleSourceId.value || id === visibleSourceId.value
+const lastSourcePreflight = ref<StockPrepSourcePreflight | null>(null)
+const sourcePreflight = computed(() => (
+  lastSourcePreflight.value && checkedCurrentSource(lastSourcePreflight.value.externalSystemId) ? lastSourcePreflight.value : null
+))
+const lastSourcePreflightError = ref<{ status: number; sourceId: string | null } | null>(null)
+const sourcePreflightErrorStatus = computed(() => (
+  lastSourcePreflightError.value && checkedCurrentSource(lastSourcePreflightError.value.sourceId) ? lastSourcePreflightError.value.status : null
+))
 // WHICH OF 「检查这个源」's OWN REFUSALS this was, as a constant entry from plainLanguage.ts — never the
 // server's code or text. `null` keeps the generic read-failure sentence (an outage, a proxy error).
 const sourcePreflightRefusal = ref<StockPrepPlainEntry | null>(null)
@@ -1227,18 +1237,19 @@ function sourceBridgeText(bridge: string): string {
 
 async function loadSourcePreflight(declaredBridge?: StockPrepDeclarableBridge): Promise<void> {
   busy.value = true
-  sourcePreflightErrorStatus.value = null
+  lastSourcePreflightError.value = null
+  const sourceId = visibleSourceId.value
   try {
     // The declaration rides as an argument, never as component state: each run says explicitly
     // whether a bridge was declared for THAT run, so a stale declaration cannot silently colour a
     // later check of a different source.
-    sourcePreflight.value = await readStockPreparationSourcePreflight(props.scope, undefined, declaredBridge)
+    lastSourcePreflight.value = await readStockPreparationSourcePreflight(props.scope, undefined, declaredBridge)
     if (measurementsFold.value && sourceMeasurementsMatter.value) measurementsFold.value.open = true
   } catch (error) {
     // Only a status reaches state, plus — when the status and code name one of the route's own
     // refusals — a constant sentence chosen from plainLanguage.ts. A server message could carry a
     // value, and this page's whole contract with the customer's data is that none of it lands here.
-    sourcePreflightErrorStatus.value = error instanceof StockPrepSourcePreflightError ? error.status : 0
+    lastSourcePreflightError.value = { status: error instanceof StockPrepSourcePreflightError ? error.status : 0, sourceId }
     sourcePreflightRefusal.value = error instanceof StockPrepSourcePreflightError
       ? stockPrepSourcePreflightRefusalPlain(error.status, error.code)
       : null
@@ -1535,10 +1546,7 @@ function sourceCell(): Pick<StatusCell, 'value' | 'note' | 'tone'> {
   const value = status.state === 'admin-only' ? bi('这个账号看不到', 'Not visible to this account') : (status.name ?? '')
   if (status.unreadable) return { value, note: bi('现在读不了', 'cannot be read now'), tone: 'danger' }
   if (sourcePreflightErrorStatus.value !== null) return { value, note: bi('检查没成功', 'the check did not succeed'), tone: 'warning' }
-  // A verdict counts only for the connection it was measured on.
-  const verdict = sourcePreflight.value && (status.state === 'admin-only' || sourcePreflight.value.externalSystemId === status.externalSystemId)
-    ? sourcePreflight.value.verdict
-    : null
+  const verdict = sourcePreflight.value?.verdict ?? null
   if (verdict === 'go') return { value, note: bi('读得到，可以接', 'readable, ready to connect'), tone: 'ok' }
   if (verdict !== null) return { value, note: bi('现在还接不了', 'cannot be connected yet'), tone: 'danger' }
   return { value, note: bi('未检查能不能读', 'not checked for reading'), tone: 'unknown' }

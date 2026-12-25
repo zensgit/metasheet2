@@ -214,7 +214,7 @@ onMounted(async () => {
   await controller.start()
   if (access.value === 'ready') honorSettingsEntry()
   // An ended session answers through closedReason or a new page, not as an unavailable setup.
-  else if (props.openSettingsOnEntry && ['setup-required', 'multi-target-off', 'unavailable'].includes(access.value)) emit('settingsEntry', false)
+  else if (props.openSettingsOnEntry && ['setup-required', 'multi-target-off', 'not-owner', 'unavailable'].includes(access.value)) emit('settingsEntry', false)
 })
 onBeforeUnmount(controller.dispose)
 async function toggleMenu(open: boolean) {
