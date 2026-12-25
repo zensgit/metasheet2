@@ -4,11 +4,12 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 // The operator manifest is plain JavaScript outside this package.
-import { GLOBAL_HISTORY_FLAG_BY_KEY, isActivated } from '../../../../scripts/ops/global-history-flag-manifest.mjs'
+import { countListEntries, GLOBAL_HISTORY_FLAG_BY_KEY, isActivatedIn } from '../../../../scripts/ops/global-history-flag-manifest.mjs'
 import { shouldAutoLinkEmail, shouldAutoProvision } from '../../src/auth/dingtalk-account-admission-flags'
 import { isDingTalkContainerLoginEnabled } from '../../src/auth/dingtalk-container-login-flag'
 import { isPlmEnabled } from '../../src/config/product-mode'
 import { isDirectoryDeprovisionEnabled } from '../../src/directory/deprovision-flag'
+import { readDingTalkAllowedCorpIds } from '../../src/integrations/dingtalk/runtime-policy'
 import { readStrictModeReadiness } from '../../src/org/strict-mode-readiness'
 import { isOrgPinEnabled } from '../../src/services/approval-instance-readability'
 import { isMetricsStreamEnabled } from '../../src/services/metrics-stream-flag'
@@ -19,7 +20,7 @@ const KEYS = [
   'RBAC_BYPASS', 'ENABLE_METRICS_STREAM', 'DIRECTORY_DEPROVISION_ENABLED', 'APPROVAL_S1_ORG_PIN_ENABLED',
   'DINGTALK_CONTAINER_LOGIN_ENABLED',
 ]
-const ENV = [...KEYS, 'PRODUCT_MODE', 'DINGTALK_CLIENT_ID', 'DINGTALK_APP_KEY', 'DINGTALK_CORP_ID']
+const ENV = [...KEYS, 'PRODUCT_MODE', 'DINGTALK_CLIENT_ID', 'DINGTALK_APP_KEY', 'DINGTALK_CORP_ID', 'DINGTALK_ALLOWED_CORP_IDS']
 const VALUES = [undefined, '', 'true', 'TRUE', ' true ', '1', 'yes', 'on', 'enabled', 'false', '0', 'no', 'off', 'disabled', 'maybe']
 
 const saved: Record<string, string | undefined> = {}
@@ -33,9 +34,11 @@ afterEach(() => {
 })
 
 type Row = Record<string, unknown>
-function reads(options: { connections?: Row[]; bound?: boolean; admins?: string } = {}) {
-  return vi.fn(async (sql: string) => {
-    if (/FROM directory_integrations/.test(sql)) return { rows: options.connections ?? [] }
+/** `connections`: what the sign-in selection returns, by application key. `saved`: the web selection row. */
+function reads(options: { connections?: Record<string, Row[]>; bound?: boolean; admins?: string; saved?: Row } = {}) {
+  return vi.fn(async (sql: string, params?: unknown[]) => {
+    if (/FROM directory_web_login/.test(sql)) return { rows: options.saved ? [options.saved] : [] }
+    if (/FROM directory_integrations/.test(sql)) return { rows: options.connections?.[String(params?.[0])] ?? [] }
     if (/FROM org_directory_sources/.test(sql)) return { rows: options.bound ? [{ found: 1 }] : [] }
     if (/FROM users u/.test(sql)) return { rows: [{ count: options.admins ?? '0' }] }
     throw new Error(`unexpected statement: ${sql}`)
@@ -95,10 +98,29 @@ describe('MO-S1 readiness: switches', () => {
         const enabled = parser()
         const entry = await item(key)
         expect(entry.reading !== 'off', `${key}=${JSON.stringify(value)}`).toBe(enabled)
-        expect(isActivated(GLOBAL_HISTORY_FLAG_BY_KEY[key], value), `manifest ${key}=${JSON.stringify(value)}`).toBe(enabled)
+        expect(isActivatedIn(GLOBAL_HISTORY_FLAG_BY_KEY[key], { [key]: value }), `manifest ${key}=${JSON.stringify(value)}`).toBe(enabled)
       }
     })
   }
+
+  it('ENABLE_PLM under every product mode: the manifest answers what the parser answers', () => {
+    for (const mode of [undefined, 'platform', 'plm-workbench', 'attendance', 'attendance-focused', 'Attendance']) {
+      for (const value of VALUES) {
+        setEnv('PRODUCT_MODE', mode)
+        setEnv('ENABLE_PLM', value)
+        expect(isActivatedIn(GLOBAL_HISTORY_FLAG_BY_KEY.ENABLE_PLM, { ENABLE_PLM: value, PRODUCT_MODE: mode }), `${mode} ${value}`)
+          .toBe(isPlmEnabled())
+      }
+    }
+  })
+
+  it('DINGTALK_ALLOWED_CORP_IDS: the manifest counts what the runtime reads', () => {
+    for (const value of ['', 'a', 'a,b', 'a b', ' a ,, b\ta\nc ', 'a,a a', ' , ']) {
+      process.env.DINGTALK_ALLOWED_CORP_IDS = value
+      expect(countListEntries(value, GLOBAL_HISTORY_FLAG_BY_KEY.DINGTALK_ALLOWED_CORP_IDS.listEncoding), JSON.stringify(value))
+        .toBe(readDingTalkAllowedCorpIds().length)
+    }
+  })
 
   it('classes a value without returning it', async () => {
     process.env.DINGTALK_AUTH_AUTO_LINK_EMAIL = 'yes'
@@ -126,34 +148,74 @@ describe('MO-S1 readiness: switches', () => {
   })
 })
 
-describe('MO-S1 readiness: sign-in application and platform administrators', () => {
+describe('MO-S1 readiness: sign-in applications and platform administrators', () => {
   const connection = { id: 'c1', org_id: 'org-a', corp_id: 'corp-a', status: 'active' }
+  const none = { configured: false, resolvesToOneBoundSource: false }
+  const resolved = { configured: true, resolvesToOneBoundSource: true }
+  const unresolved = { configured: true, resolvesToOneBoundSource: false }
+  /** The directory's saved web sign-in application, as readDirectoryWebLogin selects it. */
+  const saved = {
+    integration_id: 'c1', revision: 'r1', redirect_uri: 'https://example.test/login/dingtalk/callback', corp_id: 'corp-a',
+    app_key: 'web-app', status: 'active', has_secret: true, secret: null, matches: true,
+  }
 
   it('asks nothing of a deployment without a DingTalk application', async () => {
     satisfy()
     const query = reads()
     const report = await readStrictModeReadiness(query)
-    expect(report.loginSource).toEqual({ appConfigured: false, resolvesToOneBoundSource: false, met: true })
-    expect(query.mock.calls.some(([sql]) => /FROM directory_integrations/.test(sql))).toBe(false)
+    expect(report.loginSource).toEqual({ webSelection: none, environment: none, met: true })
+    expect(query.mock.calls.some(([sql]) => /FROM directory_integrations/.test(sql) && !/directory_web_login/.test(sql))).toBe(false)
   })
 
-  const cases: Array<[string, Row[], boolean, boolean]> = [
+  const environment: Array<[string, Row[], boolean, boolean]> = [
     ['one active connection of a bound source', [connection], true, true],
     ['one connection whose source is not bound', [connection], false, false],
     ['no connection', [], true, false],
     ['two connections', [connection, { ...connection, id: 'c2' }], true, false],
     ['a connection that is not active', [{ ...connection, status: 'inactive' }], true, false],
   ]
-  for (const [name, connections, bound, resolves] of cases) {
-    it(`${name}: ${resolves ? 'resolves' : 'blocks'}`, async () => {
+  for (const [name, connections, bound, resolves] of environment) {
+    it(`the environment's application, ${name}: ${resolves ? 'resolves' : 'blocks'}`, async () => {
       satisfy()
-      process.env.DINGTALK_APP_KEY = 'app'
-      const report = await readStrictModeReadiness(reads({ connections, bound }))
-      expect(report.loginSource).toEqual({ appConfigured: true, resolvesToOneBoundSource: resolves, met: resolves })
+      process.env.DINGTALK_APP_KEY = 'env-app'
+      const report = await readStrictModeReadiness(reads({ connections: { 'env-app': connections }, bound }))
+      expect(report.loginSource).toEqual({ webSelection: none, environment: resolves ? resolved : unresolved, met: resolves })
       expect(report.ready).toBe(resolves)
-      expect(JSON.stringify(report)).not.toMatch(/corp-a|org-a|c1|"app"/)
+      expect(JSON.stringify(report)).not.toMatch(/corp-a|org-a|c1|env-app/)
     })
   }
+
+  const web: Array<[string, Row, Row[], boolean]> = [
+    ['resolves to its own bound connection', saved, [connection], true],
+    ['shares the application with a second connection', saved, [connection, { ...connection, id: 'c2' }], false],
+    ['resolves to another connection', saved, [{ ...connection, id: 'c9' }], false],
+    ['is refused at sign-in (connection inactive)', { ...saved, status: 'inactive' }, [connection], false],
+  ]
+  for (const [name, row, connections, resolves] of web) {
+    it(`the saved web application ${name}: ${resolves ? 'resolves' : 'blocks'}, with no environment application`, async () => {
+      satisfy()
+      const report = await readStrictModeReadiness(reads({ saved: row, connections: { 'web-app': connections }, bound: true }))
+      expect(report.loginSource).toEqual({ webSelection: resolves ? resolved : unresolved, environment: none, met: resolves })
+      expect(report.ready).toBe(resolves)
+      expect(JSON.stringify(report)).not.toMatch(/corp-a|org-a|web-app|example\.test/)
+    })
+  }
+
+  it('checks the environment application too when a web application is saved: in-app sign-in still uses it', async () => {
+    satisfy()
+    process.env.DINGTALK_APP_KEY = 'env-app'
+    const report = await readStrictModeReadiness(reads({ saved, connections: { 'web-app': [connection] }, bound: true }))
+    expect(report.loginSource).toEqual({ webSelection: resolved, environment: unresolved, met: false })
+  })
+
+  it('compares the enterprise with the source key folded to lower case', async () => {
+    process.env.DINGTALK_APP_KEY = 'env-app'
+    const query = reads({ connections: { 'env-app': [{ ...connection, corp_id: 'Corp-A' }] }, bound: true })
+    await readStrictModeReadiness(query)
+    const bound = query.mock.calls.find(([sql]) => /FROM org_directory_sources/.test(sql))!
+    expect(bound[0]).toContain('tenant_key = lower($2)')
+    expect(bound[1]).toEqual(['org-a', 'Corp-A'])
+  })
 
   it('counts platform administrators without an organization without blocking on them', async () => {
     satisfy()

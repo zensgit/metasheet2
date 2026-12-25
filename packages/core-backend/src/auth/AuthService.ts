@@ -401,7 +401,7 @@ export class AuthService {
   async login(
     identifier: string,
     password: string,
-    options: { ipAddress?: string | null; userAgent?: string | null; tenantId?: string | null } = {},
+    options: { ipAddress?: string | null; userAgent?: string | null; tenantId?: string | null; multiOrgStrict?: boolean } = {},
   ): Promise<{ user: User; token: string } | null> {
     try {
       const user = await this.getUserByIdentifier(identifier)
@@ -422,7 +422,7 @@ export class AuthService {
       }
 
       const sessionId = crypto.randomUUID()
-      const tenantId = await this.resolveSessionTenantId(user.id, options.tenantId)
+      const tenantId = await this.resolveSessionTenantId(user.id, options.tenantId, undefined, options.multiOrgStrict)
       const token = this.createToken(tenantId ? { ...user, tenantId } : user, { sid: sessionId, externalAuth: false })
       const payload = this.readTokenPayload(token)
       if (payload?.exp) {
@@ -1066,7 +1066,7 @@ export class AuthService {
   /**
    * 刷新token
    */
-  async refreshToken(oldToken: string): Promise<string | null> {
+  async refreshToken(oldToken: string, multiOrgStrict?: boolean): Promise<string | null> {
     try {
       // 验证旧token（忽略过期）
       const payload = this.verifySessionTokenPayload(oldToken, { ignoreExpiration: true })
@@ -1088,7 +1088,7 @@ export class AuthService {
       if (!await this.isOrdinarySessionCurrent(payload, userId)) return null
       const user = await this.getUserById(userId, false, false)
       if (!user || evaluateUserAuthenticationGate(user)) return null
-      const renewed = await this.renewOrdinarySession(payload, user)
+      const renewed = await this.renewOrdinarySession(payload, user, undefined, {}, multiOrgStrict)
       return renewed.kind === 'ok' ? renewed.token : null
     } catch (error) {
       if (isSessionRenewalBusyError(error)) throw error
@@ -1098,14 +1098,14 @@ export class AuthService {
   }
 
   async switchOrdinarySessionOrg(
-    token: string, user: User, orgId: string, requestInfo: SessionRequestInfo,
+    token: string, user: User, orgId: string, requestInfo: SessionRequestInfo, multiOrgStrict?: boolean,
   ): Promise<SessionRenewal> {
     const payload = this.readTokenPayload(token)
     if (!payload || classifyVerifiedSessionPayload(payload) !== 'standard' || this.resolveTokenUserId(payload) !== user.id) {
       return { kind: 'changed' }
     }
     if (!await this.isOrdinarySessionCurrent(payload, user.id)) return { kind: 'changed' }
-    return this.renewOrdinarySession(payload, user, orgId, requestInfo)
+    return this.renewOrdinarySession(payload, user, orgId, requestInfo, multiOrgStrict)
   }
 
   private async isOrdinarySessionCurrent(payload: SessionTokenClaims, userId: string): Promise<boolean> {
@@ -1126,6 +1126,7 @@ export class AuthService {
 
   private async renewOrdinarySession(
     payload: SessionTokenClaims, user: User, targetOrg?: string, requestInfo: SessionRequestInfo = {},
+    multiOrgStrict?: boolean,
   ): Promise<SessionRenewal> {
     const originalSid = this.normalizeClaimString(payload.sid)
     const sessionId = originalSid ?? this.createSessionId()
@@ -1153,7 +1154,8 @@ export class AuthService {
         [user.id, payload.iat, originalSid ?? null],
       )
       if (current.rows[0]?.eligible !== true) return { kind: 'changed' }
-      const tenantId = await this.resolveSessionTenantId(user.id, targetOrg ?? this.normalizeClaimString(payload.tenantId), client)
+      const tenantId = await this.resolveSessionTenantId(
+        user.id, targetOrg ?? this.normalizeClaimString(payload.tenantId), client, multiOrgStrict)
       if (targetOrg !== undefined && tenantId !== targetOrg) return { kind: 'not_member' }
       // Only refresh accepts a correctly signed but expired input. Recheck live org-switch input after lock waits.
       if (targetOrg !== undefined && typeof payload.exp === 'number' && payload.exp <= Date.now() / 1000) {

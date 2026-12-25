@@ -65,6 +65,7 @@ function fakeSnapshot(options: { registry?: boolean } = {}) {
       return { rows: [{ several_enterprises: '1', unfinished_transfers: '0', never_synced: '4', total: '6', bound: '5', unbound: '1' }] }
     }
     if (/FROM org_directory_source_shadow_log/.test(sql)) return { rows: [{ rule: 'ods_tenant_one_org', count: '2', last_noted_at: new Date() }] }
+    if (/FROM directory_web_login/.test(sql)) return { rows: [] }
     if (/FROM users u/.test(sql)) return { rows: [{ count: '0' }] }
     if (/FROM org_directory_sources s/.test(sql)) {
       return { rows: [{ id: 'src-1', org_id: 'org-a', provider: 'dingtalk', tenant_key: 'corp-a', state: 'bound', slot: 0, tenant_claim: 0, first_synced_at: null, revision: '1', updated_at: new Date(), integration_count: '1' }] }

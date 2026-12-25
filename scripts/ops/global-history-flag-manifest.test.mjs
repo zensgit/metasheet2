@@ -16,6 +16,7 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import {
+  GLOBAL_HISTORY_CONTEXT_KEYS,
   GLOBAL_HISTORY_FLAG_BY_KEY,
   GLOBAL_HISTORY_FLAG_KEYS,
   GLOBAL_HISTORY_FLAG_MANIFEST,
@@ -1019,6 +1020,7 @@ const MULTI_ORG_STRICT_READS = [
   ['DIRECTORY_DEPROVISION_ENABLED', 'packages/core-backend/src/directory/deprovision-flag.ts'],
   ['APPROVAL_S1_ORG_PIN_ENABLED', 'packages/core-backend/src/services/approval-instance-readability.ts'],
   ['ENABLE_PLM', 'packages/core-backend/src/config/product-mode.ts'],
+  // PRODUCT_MODE is not a flag: it is the context ENABLE_PLM is judged in (GLOBAL_HISTORY_CONTEXT_KEYS).
   ['RBAC_BYPASS', ATTENDANCE_PLUGIN_SOURCE],
   ['ENABLE_METRICS_STREAM', 'packages/core-backend/src/services/metrics-stream-flag.ts'],
 ]
@@ -1058,6 +1060,23 @@ test('MULTI_ORG_ENABLED rules (MO-S1): needs its three prerequisites, excludes u
   assert.ok(ids({ ...good, RBAC_BYPASS: 'true' }).includes(unscoped))
   assert.ok(ids({ ...good, ENABLE_PLM: undefined }).includes(unscoped), 'PLM is on when unset')
   assert.ok(!ids({ ...good, MULTI_ORG_ENABLED: 'false', ENABLE_PLM: undefined }).includes(unscoped))
+  // The attendance product mode turns PLM off whatever ENABLE_PLM says (N1): no conflict there, only there.
+  for (const PRODUCT_MODE of ['attendance', 'attendance-focused']) {
+    for (const ENABLE_PLM of [undefined, 'true', 'false']) assert.ok(!ids({ ...good, ENABLE_PLM, PRODUCT_MODE }).includes(unscoped), `${PRODUCT_MODE} ${ENABLE_PLM}`)
+  }
+  for (const PRODUCT_MODE of [undefined, 'platform', 'plm-workbench', 'Attendance', ' attendance']) {
+    assert.ok(ids({ ...good, ENABLE_PLM: undefined, PRODUCT_MODE }).includes(unscoped), String(PRODUCT_MODE))
+  }
+  assert.deepEqual(GLOBAL_HISTORY_CONTEXT_KEYS, ['PRODUCT_MODE'])
+  assert.match(readRepoSource('packages/core-backend/src/config/product-mode.ts'), /process\.env\.PRODUCT_MODE/)
+})
+
+test('DINGTALK_ALLOWED_CORP_IDS counts entries the way the runtime splits them: commas or white space, each once', () => {
+  const spec = GLOBAL_HISTORY_FLAG_BY_KEY.DINGTALK_ALLOWED_CORP_IDS
+  assert.equal(spec.listEncoding, 'comma-or-space-set')
+  assert.equal(renderFlagValueForOperator(spec, 'corp-a corp-b\tcorp-a,,corp-c\n'), 'set(count=3)')
+  assert.equal(renderFlagValueForOperator(spec, '  , '), 'set(count=0)')
+  assert.match(readRepoSource('packages/core-backend/src/integrations/dingtalk/runtime-policy.ts'), /\.split\(\/\[\\s,\]\+\/\)/)
 })
 
 test('completeness (source-derived, non-tautological): manifest covers every Global-History flag read in packages/core-backend/src, plus plugins/plugin-attendance/index.cjs for the ATTENDANCE_CANCEL_ROUND_ family', () => {

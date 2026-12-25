@@ -11,6 +11,7 @@ import { createRequire } from 'node:module'
 import { basename, resolve } from 'node:path'
 import { shouldAutoLinkEmail, shouldAutoProvision } from '../auth/dingtalk-account-admission-flags'
 import { isDingTalkContainerLoginEnabled } from '../auth/dingtalk-container-login-flag'
+import { DirectoryWebLoginError, readDirectoryWebLogin } from '../auth/directory-web-login'
 import { DINGTALK_LOGIN_SOURCE_SQL, readDingTalkLoginAppEnv } from '../auth/dingtalk-login-source'
 import { isPlmEnabled } from '../config/product-mode'
 import { isDirectoryDeprovisionEnabled } from '../directory/deprovision-flag'
@@ -34,12 +35,27 @@ export interface SwitchReadiness {
   met: boolean
 }
 
+/** One application sign-in can use. `resolvesToOneBoundSource`: it names exactly one active connection whose
+ *  directory source is bound (and, for the web selection, the selected connection). False when not configured. */
+export interface SignInApplication {
+  configured: boolean
+  resolvesToOneBoundSource: boolean
+}
+
 export interface StrictModeReadiness {
-  /** True when every switch requirement is met and the sign-in application resolves. */
+  /** True when every switch requirement is met and every sign-in application resolves. */
   ready: boolean
   switches: SwitchReadiness[]
-  /** The DingTalk application users sign in with must resolve to exactly one connection of a bound source. */
-  loginSource: { appConfigured: boolean; resolvesToOneBoundSource: boolean; met: boolean }
+  /** Every DingTalk application users can sign in with must resolve. */
+  loginSource: {
+    /** The application saved in the directory for web scan sign-in: when present, web sign-in uses it and not the
+     *  environment's (routes/auth.ts, /dingtalk/callback). */
+    webSelection: SignInApplication
+    /** The process environment's application: in-app sign-in, binding and activation, and web sign-in without a
+     *  selection. */
+    environment: SignInApplication
+    met: boolean
+  }
   /** Active platform administrators with no active organization membership: in strict mode they can use the
    *  platform commands and nothing else. A count, not a blocker. */
   platformAdministratorsWithoutOrganization: number
@@ -88,26 +104,60 @@ function readSwitch(spec: SwitchSpec): SwitchReadiness {
   return { key: spec.key, reading, requirement: spec.requirement, met }
 }
 
+// Source keys are stored folded to lower case (zzzz20261223090000); the connection keeps the enterprise as entered.
 const BOUND_SOURCE_SQL = `SELECT 1 AS found FROM org_directory_sources
-  WHERE org_id = $1 AND provider = 'dingtalk' AND tenant_key = $2 AND state = 'bound'`
+  WHERE org_id = $1 AND provider = 'dingtalk' AND tenant_key = lower($2) AND state = 'bound'`
 
+// Who the platform gate admits (ensurePlatformAdmin, routes/admin-directory.ts): the role 'admin' from the account or
+// from RBAC, or the '*:*' permission by any grant. `users.is_admin` alone admits nobody, so it does not count.
 const PLATFORM_ADMIN_WITHOUT_ORG_SQL = `SELECT count(*) AS count FROM users u
-  WHERE u.is_active = true
+  WHERE u.is_active = true AND u.activation_status = 'activated'
     AND (to_jsonb(u) ->> 'deleted_at') IS NULL AND (to_jsonb(u) ->> 'purged_at') IS NULL
-    AND (u.role = 'admin' OR u.is_admin = true
-      OR EXISTS (SELECT 1 FROM user_roles ur WHERE ur.user_id = u.id AND ur.role_id = 'admin'))
+    AND (u.role <> 'disabled' OR EXISTS (SELECT 1 FROM user_roles ur WHERE ur.user_id = u.id AND ur.role_id = 'admin'))
+    AND (u.role = 'admin'
+      OR to_jsonb(u.permissions) ? '*:*'
+      OR EXISTS (SELECT 1 FROM user_roles ur WHERE ur.user_id = u.id AND ur.role_id = 'admin')
+      OR EXISTS (SELECT 1 FROM user_permissions up WHERE up.user_id = u.id AND up.permission_code = '*:*')
+      OR EXISTS (SELECT 1 FROM user_roles ur JOIN role_permissions rp ON rp.role_id = ur.role_id
+                  WHERE ur.user_id = u.id AND rp.permission_code = '*:*'))
     AND NOT EXISTS (SELECT 1 FROM user_orgs uo WHERE uo.user_id = u.id AND uo.is_active = true)`
 
-async function readLoginSource(query: IsolationRulesQuery): Promise<StrictModeReadiness['loginSource']> {
-  const { appKey, configuredCorp } = readDingTalkLoginAppEnv()
-  if (!appKey) return { appConfigured: false, resolvesToOneBoundSource: false, met: true }
-  const rows = (await query(DINGTALK_LOGIN_SOURCE_SQL, [appKey, configuredCorp])).rows
+/** The same selection sign-in makes for an application and enterprise, then: is that connection's source bound? */
+async function resolvesToOneBoundSource(
+  query: IsolationRulesQuery, appKey: string, corp: string | null, connectionId?: string,
+): Promise<boolean> {
+  const rows = (await query(DINGTALK_LOGIN_SOURCE_SQL, [appKey, corp])).rows
   const row = rows.length === 1 ? rows[0] : undefined
-  let resolves = false
-  if (row && row.status === 'active' && row.corp_id && row.org_id) {
-    resolves = (await query(BOUND_SOURCE_SQL, [row.org_id, row.corp_id])).rows.length === 1
+  if (!row || row.status !== 'active' || !row.corp_id || !row.org_id) return false
+  if (connectionId !== undefined && row.id !== connectionId) return false
+  return (await query(BOUND_SOURCE_SQL, [row.org_id, row.corp_id])).rows.length === 1
+}
+
+async function readWebSelection(query: IsolationRulesQuery): Promise<SignInApplication> {
+  let selected: Awaited<ReturnType<typeof readDirectoryWebLogin>>
+  try {
+    selected = await readDirectoryWebLogin(false, { query })
+  } catch (error) {
+    // A saved application that sign-in refuses (changed, inactive, no secret, not allowed) does not resolve.
+    if (!(error instanceof DirectoryWebLoginError)) throw error
+    return { configured: true, resolvesToOneBoundSource: false }
   }
-  return { appConfigured: true, resolvesToOneBoundSource: resolves, met: resolves }
+  if (!selected) return { configured: false, resolvesToOneBoundSource: false }
+  const { clientId, corpId } = selected.config
+  return { configured: true, resolvesToOneBoundSource: await resolvesToOneBoundSource(query, clientId, corpId, selected.id) }
+}
+
+async function readEnvironmentApplication(query: IsolationRulesQuery): Promise<SignInApplication> {
+  const { appKey, configuredCorp } = readDingTalkLoginAppEnv()
+  if (!appKey) return { configured: false, resolvesToOneBoundSource: false }
+  return { configured: true, resolvesToOneBoundSource: await resolvesToOneBoundSource(query, appKey, configuredCorp) }
+}
+
+async function readLoginSource(query: IsolationRulesQuery): Promise<StrictModeReadiness['loginSource']> {
+  const webSelection = await readWebSelection(query)
+  const environment = await readEnvironmentApplication(query)
+  const met = [webSelection, environment].every(app => !app.configured || app.resolvesToOneBoundSource)
+  return { webSelection, environment, met }
 }
 
 export async function readStrictModeReadiness(query: IsolationRulesQuery): Promise<StrictModeReadiness> {
