@@ -96,6 +96,16 @@ export interface ProductFeatures {
   integrationAutomationCallConnection: boolean
   /** iPaaS S3-a1: the editor offers step names and steps.* values only when true. Default OFF. */
   automationStepOutputs: boolean
+  /** A rule that reads a connection may be switched on only when true; otherwise it is preview only. Default OFF. */
+  integrationAutomationCallConnectionSchedule: boolean
+  /** A person may confirm that a preview's result is written to the picked row. Default OFF. */
+  integrationAutomationRowWriteBack: boolean
+  /** The editor offers "keep reading when this step fails" only when true. Default OFF. */
+  integrationAutomationStepOnError: boolean
+  /** A branch condition can ask about an earlier step's result only when true. Default OFF. */
+  integrationAutomationStepConditions: boolean
+  /** A condition branch may contain reads and conversions. Default OFF. */
+  integrationAutomationBranchSteps: boolean
   mode: ProductMode
 }
 
@@ -141,6 +151,11 @@ const DEFAULT_FEATURES: ProductFeatures = {
   integrationAutomationRunEvent: false,
   integrationAutomationCallConnection: false,
   automationStepOutputs: false,
+  integrationAutomationCallConnectionSchedule: false,
+  integrationAutomationRowWriteBack: false,
+  integrationAutomationStepOnError: false,
+  integrationAutomationStepConditions: false,
+  integrationAutomationBranchSteps: false,
   mode: 'platform',
 }
 
@@ -343,6 +358,16 @@ export function extractFeaturesFromPayload(payload: any): Partial<ProductFeature
       typeof featuresNode.integrationAutomationCallConnection === 'boolean' ? featuresNode.integrationAutomationCallConnection : undefined,
     automationStepOutputs:
       typeof featuresNode.automationStepOutputs === 'boolean' ? featuresNode.automationStepOutputs : undefined,
+    integrationAutomationCallConnectionSchedule:
+      typeof featuresNode.integrationAutomationCallConnectionSchedule === 'boolean' ? featuresNode.integrationAutomationCallConnectionSchedule : undefined,
+    integrationAutomationRowWriteBack:
+      typeof featuresNode.integrationAutomationRowWriteBack === 'boolean' ? featuresNode.integrationAutomationRowWriteBack : undefined,
+    integrationAutomationStepOnError:
+      typeof featuresNode.integrationAutomationStepOnError === 'boolean' ? featuresNode.integrationAutomationStepOnError : undefined,
+    integrationAutomationStepConditions:
+      typeof featuresNode.integrationAutomationStepConditions === 'boolean' ? featuresNode.integrationAutomationStepConditions : undefined,
+    integrationAutomationBranchSteps:
+      typeof featuresNode.integrationAutomationBranchSteps === 'boolean' ? featuresNode.integrationAutomationBranchSteps : undefined,
     mode: normalizeMode(
       featuresNode.mode ??
       featuresNode.productMode ??
@@ -514,6 +539,26 @@ function resolveFeatures(
     override.automationStepOutputs,
     backend.automationStepOutputs,
   )
+  const integrationAutomationCallConnectionSchedule = boolOrDefault(
+    override.integrationAutomationCallConnectionSchedule,
+    backend.integrationAutomationCallConnectionSchedule,
+  )
+  const integrationAutomationRowWriteBack = boolOrDefault(
+    override.integrationAutomationRowWriteBack,
+    backend.integrationAutomationRowWriteBack,
+  )
+  const integrationAutomationStepOnError = boolOrDefault(
+    override.integrationAutomationStepOnError,
+    backend.integrationAutomationStepOnError,
+  )
+  const integrationAutomationStepConditions = boolOrDefault(
+    override.integrationAutomationStepConditions,
+    backend.integrationAutomationStepConditions,
+  )
+  const integrationAutomationBranchSteps = boolOrDefault(
+    override.integrationAutomationBranchSteps,
+    backend.integrationAutomationBranchSteps,
+  )
 
   return {
     attendance,
@@ -536,6 +581,11 @@ function resolveFeatures(
     integrationAutomationRunEvent,
     integrationAutomationCallConnection,
     automationStepOutputs,
+    integrationAutomationCallConnectionSchedule,
+    integrationAutomationRowWriteBack,
+    integrationAutomationStepOnError,
+    integrationAutomationStepConditions,
+    integrationAutomationBranchSteps,
     mode,
   }
 }

@@ -320,6 +320,7 @@ export const TABLE_CLASSES: Readonly<Record<string, TableClassEntry>> = {
   "integration_stock_prep_refresh_hold": {"class":"O-direct","owner":"MO-H10","orgColumn":"tenant_id","note":"own tenant_id column (integration-core uses tenant_id)"},
   "integration_stock_prep_refresh_state": {"class":"O-direct","owner":"MO-H10","orgColumn":"tenant_id","note":"own tenant_id column (integration-core uses tenant_id)"},
   "integration_stock_prep_reviewed_cell": {"class":"O-direct","owner":"MO-H10","orgColumn":"tenant_id","note":"own tenant_id column (integration-core uses tenant_id)"},
+  "integration_stock_prep_rule_plan": {"class":"O-direct","owner":"MO-H10","orgColumn":"tenant_id","note":"own tenant_id column (integration-core uses tenant_id)"},
   "integration_stock_prep_selected_append_receipt": {"class":"O-direct","owner":"MO-H10","orgColumn":"tenant_id","note":"Append receipt scoped to the original project registration and tenant."},
   "integration_stock_prep_selected_hold_receipt": {"class":"O-parent","owner":"MO-H10","parent":"registration_id,operation_id -> integration_stock_prep_selected_append_receipt","note":"The composite foreign key binds this hold to its tenant-scoped append receipt."},
   "integration_stock_prep_selected_reduction_receipt": {"class":"O-direct","owner":"MO-H10","orgColumn":"tenant_id","note":"Immutable reduction receipt scoped by tenant, project, sheet and registration."},

@@ -11,6 +11,8 @@ const preview = ref<Preview | null>(null)
 const action = ref<Decision | null>(null)
 const comment = ref('')
 const notice = ref('')
+/** Set only while the notice sends the reader to the details page. */
+const detailsHref = ref('')
 let seq = 0
 let currentId = ''
 let guard: () => void
@@ -26,6 +28,7 @@ function retire() {
   action.value = null
   comment.value = ''
   notice.value = ''
+  detailsHref.value = ''
 }
 
 function retireUnlessEligible(stillEligible: (id: string) => boolean) {
@@ -41,6 +44,10 @@ function retireUnlessEligible(stillEligible: (id: string) => boolean) {
 
 onBeforeUnmount(retire)
 defineExpose({ open, retire, retireUnlessEligible })
+
+function detailsPath(id: string) {
+  return `/approvals/${encodeURIComponent(id)}`
+}
 
 function needs(mode: Preview['commentRequired'], chosen: Decision) {
   return mode === 'always' || (mode === 'reject_only' && chosen === 'reject')
@@ -87,6 +94,7 @@ async function open(id: string, assertSession: () => void) {
     return
   }
   phase.value = 'missing'
+  detailsHref.value = detailsPath(id)
   notice.value = t('无法快捷审批，请打开详情处理。', 'Quick approval is unavailable. Open the details.')
 }
 
@@ -116,6 +124,7 @@ async function submit() {
       changed: t('申请状态或权限已变化，请打开详情核对。', 'The request or your access changed. Open the details.'),
       uncertain: t('提交结果尚未确认，请先查看详情，避免重复提交。', 'Check the details before submitting again.'),
     }[result]
+    if (result !== 'ok') detailsHref.value = detailsPath(currentId)
     phase.value = 'done'
     preview.value = null
     emit('refresh')
@@ -152,14 +161,18 @@ function cancel() {
       </div>
     </form>
     <p v-else-if="phase === 'submitting'" role="status">{{ t('正在提交…', 'Submitting…') }}</p>
-    <button v-else type="button" data-testid="todo-approval-cancel" @click="cancel">
-      {{ phase === 'loading' ? t('取消', 'Cancel') : t('关闭', 'Close') }}
-    </button>
+    <div v-else class="qa-row">
+      <router-link v-if="detailsHref" class="qa-details" data-testid="todo-approval-details" :to="detailsHref">{{ t('打开详情', 'Open details') }}</router-link>
+      <button type="button" data-testid="todo-approval-cancel" @click="cancel">
+        {{ phase === 'loading' ? t('取消', 'Cancel') : t('关闭', 'Close') }}
+      </button>
+    </div>
   </dialog>
 </template>
 
 <style scoped>
 .qa {
+  margin: auto;
   width: min(28rem, calc(100vw - 32px));
   padding: 22px;
   border: 1px solid var(--el-border-color-lighter, #e2e8f0);
@@ -175,7 +188,7 @@ h2 { margin: 0 0 8px; font-size: 18px; }
 .qa-row { display: flex; flex-wrap: wrap; gap: 10px; }
 .qa-title, .qa-warn, .qa-hint, .qa-note { margin: 6px 0; overflow-wrap: anywhere; }
 .qa-warn { color: var(--el-color-danger, #b42318); font-weight: 600; }
-textarea, button {
+textarea, button, .qa-details {
   font: inherit;
   border: 1px solid var(--el-border-color, #d0d5dd);
   border-radius: 6px;
@@ -187,6 +200,7 @@ textarea { width: 100%; box-sizing: border-box; resize: vertical; }
 button:enabled { cursor: pointer; }
 button:disabled { opacity: .55; }
 button[aria-pressed='true'] { border-color: currentColor; color: var(--el-color-primary, #3465cd); }
-button[type='submit'] { background: var(--el-color-primary, #3465cd); color: white; }
+.qa-details { text-decoration: none; }
+button[type='submit'], .qa-details { background: var(--el-color-primary, #3465cd); color: white; }
 button[type='submit'].reject { background: var(--el-color-danger, #b42318); }
 </style>

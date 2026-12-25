@@ -117,8 +117,10 @@ export const MO_A2A_ORGANIZATION_ID_TABLES: readonly string[] = Object.freeze(
 
 /**
  * Organization columns of the manifest that a migration after this slice creates — the backfill cannot read them, so
- * they are not listed above — each with the migration that creates it. Empty: every organization column of the manifest
+ * they are not listed above — each with the migration that creates it. Every other organization column of the manifest
  * existed before this slice or is listed anyway. The real-schema check refuses an entry whose column already exists
  * when the backfill runs.
  */
-export const MO_A2A_COLUMNS_CREATED_AFTER_BACKFILL: Readonly<Record<string, string>> = Object.freeze({})
+export const MO_A2A_COLUMNS_CREATED_AFTER_BACKFILL: Readonly<Record<string, string>> = Object.freeze({
+  'integration_stock_prep_rule_plan.tenant_id': 'zzzz20261224100000_stock_prep_rule_plans.ts',
+})

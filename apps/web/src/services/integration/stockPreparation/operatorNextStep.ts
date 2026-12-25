@@ -10,6 +10,7 @@
 // `board.pulledRowCount` / `board.pendingDecisionCount` (project board), `report.missingComponents`
 // (the composed sync panel), `handoff.isCurrentHandler` (通知下一步). This module adds no fetch of
 // its own — see 设计稿 §4.2's own note: "状态全部由既有数据反推 … 零新接口。"
+import { STOCK_PREP_KEPT_ROWS_COPY } from './confirmationOutcomeCopy'
 
 export type OperatorNextStepAction =
   | 'pull'
@@ -238,14 +239,12 @@ export function operatorNextStep(input: OperatorNextStepInput): OperatorNextStep
     const n = input.pendingDecisionCount
     return {
       key: 'pending',
-      // R-33: the trailing clause is the one part of this rule that drives a pull, so it follows
-      // `canPull` like rules 1 and 4; the action (go and decide) is the floor's own and stays.
-      zh: canPull
-        ? `有 ${n} 件系统拿不准的事等您拿主意;处理完回来再同步一次。`
-        : `有 ${n} 件系统拿不准的事等您拿主意;处理完告知拉取人员再同步一次。`,
-      en: canPull
-        ? `${n} thing(s) need your call — come back and sync again once you are done.`
-        : `${n} thing(s) need your call — once you are done, tell a pull operator (拉取人员) to sync again.`,
+      // R-33: what follows the decisions is a pull, so that clause follows `canPull` like rules 1 and
+      // 4; the action (go and decide) is the floor's own and stays. It does not promise that a sync
+      // then writes: that depends on what was chosen (confirmationOutcomeCopy.ts).
+      zh: `有 ${n} 件系统拿不准的事等您拿主意;没定完之前,新数据不会写进项目表。${canPull ? '' : '定完请告知拉取人员。'}`,
+      en: `${n} thing(s) need your call; until they are settled, no new data is written to the project sheet.`
+        + (canPull ? '' : ' Once you are done, tell a pull operator (拉取人员).'),
       actionZh: `现在就处理这 ${n} 件事`,
       actionEn: `Handle these ${n} now`,
       action: 'go-confirm',
@@ -255,25 +254,13 @@ export function operatorNextStep(input: OperatorNextStepInput): OperatorNextStep
   const refresh = refreshNextStep(input, canPull)
   if (refresh) return refresh
   // 4. 刚确认完(本次会话内 pending 归零且上次 verdict=held)
+  // This rule cannot see WHICH choices were saved, so the sentence covers all three (confirmationOutcomeCopy.ts).
+  // A sync is safe after any of them: it asks before writing kept rows and writes nothing while a row is held.
   if (input.justConfirmed) {
-    if (!canPull) {
-      return {
-        key: 'resync',
-        zh: '都确认完了。请联系拉取人员再同步一次,数据才会写进多维表。',
-        en: 'All confirmed. Please ask a pull operator (拉取人员) to sync again so the data is written into the multitable.',
-        actionZh: '',
-        actionEn: '',
-        action: null,
-      }
-    }
-    return {
-      key: 'resync',
-      zh: '都确认完了。再同步一次,数据才会写进多维表。',
-      en: 'All confirmed. Sync again so the data is written into the multitable.',
-      actionZh: '再同步一次',
-      actionEn: 'Sync again',
-      action: 'resync',
-    }
+    const copy = canPull ? STOCK_PREP_KEPT_ROWS_COPY.justDecided : STOCK_PREP_KEPT_ROWS_COPY.justDecidedNoPull
+    return { key: 'resync', zh: copy.zh, en: copy.en, ...(canPull
+      ? { actionZh: '再同步一次', actionEn: 'Sync again', action: 'resync' as const }
+      : { actionZh: '', actionEn: '', action: null }) }
   }
   // 5. 已写入 且 未导出 (pulledRowCount > 0 is already guaranteed by rule 1 having fallen through)
   if (!input.hasExported) {

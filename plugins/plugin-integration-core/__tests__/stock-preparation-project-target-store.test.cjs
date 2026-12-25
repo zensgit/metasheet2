@@ -667,6 +667,41 @@ test('material change rules: lock, guarded update and audit, tenant-scoped readb
   assert.deepEqual(row.material_change_rules_history, [])
 })
 
+test('material change rules: a save under the same plan name keeps the link to its shared plan, another plan ends it', async () => {
+  const { db, store, row, scope, request, audits } = await materialFixture()
+  const { active } = request.rules
+  const other = { preset: 'spare', name: '方案 C', overrides: {} }
+  const link = { material_rule_plan_id: 'srp_test', material_rule_plan_version: 2, material_rule_plan_digest: 'a'.repeat(64) }
+  const unlinked = { material_rule_plan_id: null, material_rule_plan_version: null, material_rule_plan_digest: null }
+  const ordinary = ['material_change_rules', 'material_change_rules_history', 'material_change_rules_version', 'updated_at']
+  const save = async (origin, rules) => {
+    Object.assign(row, { material_change_rules: { active, saved: [active, other] }, material_change_rules_version: 3, material_change_rules_history: [], ...origin })
+    db.calls.length = 0
+    audits.length = 0
+    const { written } = await store.updateMaterialChangeRules({ ...request, expectedVersion: 3, rules })
+    // The audit row says nothing about the link either way.
+    assert.deepEqual(audits, written ? [{ targetId: row.id, projectNo: 'MAT', sheetId: scope.sheetId, version: 4 }] : [])
+    const { material_rule_plan_id, material_rule_plan_version, material_rule_plan_digest } = row
+    return [db.calls.find(call => call[0] === 'trx.updateRow')?.[3], { material_rule_plan_id, material_rule_plan_version, material_rule_plan_digest }]
+  }
+  const edited = { ...active, overrides: { added: 'must' } }
+  for (const rules of [
+    { active: edited, saved: [edited, other] }, { active: edited, saved: [active, other] }, { active, saved: [active] },
+    { active: { ...active, name: active.name.toLowerCase() }, saved: [active, other] },
+  ]) assert.deepEqual(await save(link, rules), [ordinary, link])
+  assert.deepEqual(await save(link, { active, saved: [active, other] }), [undefined, link])
+  const leaving = { active: other, saved: [active, other] }
+  assert.deepEqual(await save(link, leaving), [[...ordinary, ...Object.keys(link)].sort(), unlinked])
+  assert.deepEqual(await save(unlinked, leaving), [ordinary, unlinked])
+  // The database must confirm that the link is gone.
+  const transaction = db.transaction
+  for (const column of Object.keys(link)) {
+    db.transaction = fn => transaction(trx => fn({ ...trx, updateRow: async (_table, set) => [{ ...row, ...set, [column]: link[column] }] }))
+    await expectStoreError(save(link, leaving), 500, 'STOCK_PREP_MATERIAL_CHANGE_RULES_CORRUPT')
+    assert.deepEqual(audits, [])
+  }
+})
+
 test('material history: keep the last ten saved active plans including copy-only edits, never copies or v0', async () => {
   const { db, store, row, scope, request, audits } = await materialFixture()
   const read = () => makeStore(db).getMaterialChangeRules({ ...scope, includeHistory: true })

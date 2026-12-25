@@ -58,6 +58,13 @@ export interface BatchIndependentResult {
 export interface BatchPushContext {
   postProgress?: BatchPostProgress[]
   groupId: string; sheetId: string; fields: BatchPushField[]; rows: MetaRecord[]; changedRecordIds: string[]
+  /** The view the source table opens in. Absent when the reader has no view of it to open. */
+  viewId?: string
+  /** Columns the stock-preparation fill view hides (system columns). Collapsed by default here too. */
+  hiddenFieldIds?: string[]
+  groupFieldIds?: string[]
+  /** The approval is at an approval step, where nothing can be filled. */
+  approvalStep?: true
   handling?: BatchResultHandling | null
   independentResults?: BatchIndependentResult[]
 }
