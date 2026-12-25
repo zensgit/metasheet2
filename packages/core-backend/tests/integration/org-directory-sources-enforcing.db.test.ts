@@ -643,6 +643,114 @@ suite('MO-A1b directory sources: enforcing mode, commands and refusal codes (rea
     })
   })
 
+  // Columns that hold a connection id with no foreign key: the catalog cannot see them (DISCARD_SOFT_REFERENCES).
+  describe('discard counts the references that have no foreign key', () => {
+    const seed = () => seedDirectorySource(fq, `o-${uid()}`, `corp-${uid()}`, { status: 'inactive' })
+    const connectionExists = async (id: string) => (await q('SELECT 1 FROM directory_integrations WHERE id = $1', [id])).length === 1
+    const referencesOf = (answer: Answer) => answer.body.error?.details?.references as Array<Record<string, unknown>>
+
+    async function todoMirror(integrationId: string, status: string, extra: { taskId?: string | null; redeliverySafe?: boolean } = {}): Promise<void> {
+      await q(`INSERT INTO dingtalk_todo_mirrors (org_id, instance_id, node_key, recipient_user_id, integration_id, source_key, dingtalk_task_id, status, redelivery_safe)
+        VALUES ('o', 'inst', 'node', 'user', $1, $2, $3, $4, $5)`,
+      [integrationId, `key-${randomUUID()}`, extra.taskId === undefined ? 'task' : extra.taskId, status, extra.redeliverySafe ?? false])
+    }
+
+    /** A proof row as its writers leave it: inserted as issued (or failed), then possibly consumed or superseded. */
+    async function proof(columns: { connectionId?: string; methodConnectionId?: string }, state: 'live' | 'expired' | 'consumed' | 'superseded' | 'failed'): Promise<void> {
+      const id = randomUUID()
+      const user = `u-${uid()}`
+      await q(`INSERT INTO users (id, email, password_hash) VALUES ($1, $2, 'synthetic')`, [user, `${user}@example.test`])
+      const failed = state === 'failed'
+      const external = columns.methodConnectionId !== undefined
+      await q(`INSERT INTO security_action_challenges
+        (id, user_id, session_id, purpose, connection_id, target_kind, target_witness, method, method_connection_id, assurance, status,
+         failure_code, proof_hash, policy_revision, access_generation, credential_witness, privilege_witness, privilege_class, created_at, expires_at)
+        VALUES ($1, $2, $3, 'external_identity_bind', $4, 'empty_slot', $5, $6, $7, $8, $9, $10, $11, 1, 0, $5, $5, 'standard',
+          now() - $12::interval, ${failed ? 'NULL' : 'now() - $12::interval + interval \'300 seconds\''})`,
+      [id, user, `s-${uid()}`, columns.connectionId ?? null, 'a'.repeat(64), external ? 'external_reauth' : 'local_password',
+        columns.methodConnectionId ?? null, failed ? null : external ? 'external_platform_asserted' : 'local_password',
+        failed ? 'failed' : 'issued', failed ? 'credential_rejected' : null, failed ? null : 'b'.repeat(64),
+        state === 'expired' ? '10 minutes' : '1 second'])
+      if (state === 'consumed') await q(`UPDATE security_action_challenges SET status = 'consumed', consumed_at = now() WHERE id = $1`, [id])
+      if (state === 'superseded') await q(`UPDATE security_action_challenges SET status = 'superseded', superseded_at = now() WHERE id = $1`, [id])
+    }
+
+    it('refuses while a DingTalk todo mirror can still need the connection, and deletes nothing', async () => {
+      const seeded = await seed()
+      await todoMirror(seeded.integrationId, 'created')
+      const answer = await discard(seeded.sourceId, seeded.revision)
+      expect(answer.status).toBe(409)
+      expect(codeOf(answer)).toBe('DIRECTORY_SOURCE_REFERENCED')
+      expect(referencesOf(answer)).toEqual([{ table: 'public.dingtalk_todo_mirrors', constraints: [], columns: ['integration_id'], count: 1 }])
+      expect(await connectionExists(seeded.integrationId)).toBe(true)
+      expect(await source(seeded.sourceId)).toBeTruthy()
+    })
+
+    it('counts a todo mirror row by its state: open or requeueable rows block, finished rows stay behind', async () => {
+      const seeded = await seed()
+      for (const status of ['pending', 'sending', 'created', 'completing']) await todoMirror(seeded.integrationId, status)
+      // Failed, definitely not delivered, todo exists: the operator requeue sends it back to `completing`.
+      await todoMirror(seeded.integrationId, 'failed', { redeliverySafe: true })
+      const [{ n: open }] = await q('SELECT count(*)::int AS n FROM dingtalk_todo_mirrors WHERE integration_id = $1', [seeded.integrationId])
+      const openIds = (await q('SELECT id FROM dingtalk_todo_mirrors WHERE integration_id = $1', [seeded.integrationId])).map((row) => row.id)
+      for (const status of ['completed', 'superseded', 'skipped', 'outcome_unknown']) await todoMirror(seeded.integrationId, status, { redeliverySafe: true })
+      // Failed for good (never requeued), and failed with no todo (a requeue creates afresh and resolves the connection then).
+      await todoMirror(seeded.integrationId, 'failed', { redeliverySafe: false })
+      await todoMirror(seeded.integrationId, 'failed', { redeliverySafe: true, taskId: null })
+      const refused = await discard(seeded.sourceId, seeded.revision)
+      expect(codeOf(refused)).toBe('DIRECTORY_SOURCE_REFERENCED')
+      expect(open).toBe(5)
+      expect(referencesOf(refused)).toEqual([expect.objectContaining({ table: 'public.dingtalk_todo_mirrors', count: 5 })])
+      await q('DELETE FROM dingtalk_todo_mirrors WHERE id = ANY($1::uuid[])', [openIds])
+      expect((await discard(seeded.sourceId, seeded.revision)).status).toBe(200)
+      expect(await q('SELECT count(*)::int AS n FROM dingtalk_todo_mirrors WHERE integration_id = $1', [seeded.integrationId])).toEqual([{ n: 6 }])
+    })
+
+    it('refuses while an unexpired security proof names the connection in either column, one row counted once', async () => {
+      const seeded = await seed()
+      await proof({ connectionId: seeded.integrationId }, 'live')
+      await proof({ methodConnectionId: seeded.integrationId }, 'live')
+      await proof({ connectionId: seeded.integrationId, methodConnectionId: seeded.integrationId }, 'live')
+      const answer = await discard(seeded.sourceId, seeded.revision)
+      expect(codeOf(answer)).toBe('DIRECTORY_SOURCE_REFERENCED')
+      expect(referencesOf(answer)).toEqual([
+        { table: 'public.security_action_challenges', constraints: [], columns: ['connection_id', 'method_connection_id'], count: 3 },
+      ])
+      expect(await connectionExists(seeded.integrationId)).toBe(true)
+    })
+
+    it('does not count spent or expired security proofs', async () => {
+      const seeded = await seed()
+      for (const state of ['expired', 'consumed', 'superseded', 'failed'] as const) await proof({ connectionId: seeded.integrationId }, state)
+      expect((await discard(seeded.sourceId, seeded.revision)).status).toBe(200)
+    })
+
+    it('discards past journal rows, which keep the deleted connection id', async () => {
+      const seeded = await seed()
+      await q(`INSERT INTO directory_integration_capability_history (integration_id, bound_provider, revision, actor_id, changed, directory_enabled, login_enabled, notification_enabled)
+        VALUES ($1, 'dingtalk', 1, 'test', ARRAY['directory'], true, false, false)`, [seeded.integrationId])
+      await q(`INSERT INTO org_directory_source_shadow_log (rule, org_id, provider, tenant_key, integration_id, detail)
+        VALUES ('test', 'o', 'dingtalk', 'x', $1, 'synthetic')`, [seeded.integrationId])
+      expect((await discard(seeded.sourceId, seeded.revision)).status).toBe(200)
+      expect(await connectionExists(seeded.integrationId)).toBe(false)
+      for (const table of ['directory_integration_capability_history', 'org_directory_source_shadow_log']) {
+        expect(await q(`SELECT count(*)::int AS n FROM ${table} WHERE integration_id = $1`, [seeded.integrationId]), table).toEqual([{ n: 1 }])
+      }
+    })
+
+    it('every blocking entry of the list is a uuid column whose condition the migrated table accepts', async () => {
+      const listed = Object.entries(sources!.DISCARD_SOFT_REFERENCES)
+        .flatMap(([table, columns]) => Object.entries(columns).map(([column, entry]) => ({ table, column, entry })))
+      for (const { table, column, entry } of listed) {
+        if (entry.blocksWhile === null) continue
+        const key = `${table}.${column}`
+        expect(await q(`SELECT udt_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1 AND column_name = $2`, [table, column]), key)
+          .toEqual([{ udt_name: 'uuid' }])
+        await q(`SELECT 1 FROM public.${table} c WHERE ${entry.blocksWhile} LIMIT 1`)
+      }
+    })
+  })
+
   describe('named two-session cases', () => {
     it('two organizations bind one enterprise at the same time in enforcing mode: exactly one wins, the other is told DIRECTORY_CORP_BOUND_ELSEWHERE', async () => {
       await setMode('enforcing')
