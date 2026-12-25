@@ -1042,6 +1042,7 @@ import {
 } from '../automationRecipes'
 import { useFeatureFlags } from '../../stores/featureFlags'
 import { storedRuleHasDeletedTriggerSelfMutation } from '../automationSaveBlockReasons'
+import { CALL_CONNECTION_ACTION_TYPE, TRANSFORM_RECORDS_ACTION_TYPE } from '../callConnectionAuthoring'
 
 const props = defineProps<{
   visible: boolean
@@ -2147,6 +2148,18 @@ function isDingTalkActionType(actionType: AutomationActionType): boolean {
   return actionType === 'send_dingtalk_group_message' || actionType === 'send_dingtalk_person_message'
 }
 
+/** By what the run did, not by what the rule holds: a branch that was not taken simulated nothing. */
+function simulatedReads(execution: AutomationExecution): boolean {
+  const ran = (step: unknown) => {
+    const { actionType, status } = (step ?? {}) as { actionType?: unknown; status?: unknown }
+    return status === 'success' && (actionType === CALL_CONNECTION_ACTION_TYPE || actionType === TRANSFORM_RECORDS_ACTION_TYPE)
+  }
+  return (execution.steps ?? []).some((step) => {
+    const nested = step.actionType === 'condition_branch' ? (step.output as { branchSteps?: unknown } | null | undefined)?.branchSteps : null
+    return ran(step) || (Array.isArray(nested) && nested.some(ran))
+  })
+}
+
 function describeTestRunExecution(execution: AutomationExecution): AutomationTestRunState {
   const failedStep = execution.steps?.find((step) => step.status === 'failed')
   const durationMs = typeof execution.duration === 'number' ? execution.duration : undefined
@@ -2183,7 +2196,7 @@ function describeTestRunExecution(execution: AutomationExecution): AutomationTes
   const simulatedPersonMessage = (execution.steps ?? []).some(
     (step) => step.actionType === 'send_dingtalk_person_message' && step.simulated === true,
   )
-  const succeeded = automationTestRunSucceeded(duration, isZh.value)
+  const succeeded = automationTestRunSucceeded(duration, isZh.value, simulatedReads(execution))
   return {
     status: 'success',
     message: simulatedPersonMessage
@@ -2593,6 +2606,7 @@ function describeActionType(actionType: AutomationActionType, actionConfig: Reco
       return `${automationCardActionSummary(actionType, '', isZh.value)}${describeDingTalkActionLinks(actionConfig)}`
     case 'call_connection':
     case 'transform_records':
+    case 'condition_branch':
       return automationActionTypeLabel(actionType, isZh.value)
     default:
       return String(actionType)
