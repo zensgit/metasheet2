@@ -181,6 +181,7 @@ export type AutomationLabelKey =
   | 'editor.libraryLockTransformSwitchOff'
   | 'editor.libraryLockTransformStepOutputsOff'
   | 'editor.libraryLockTransformNeedsEarlier'
+  | 'callConnection.sheetHint'
   | 'callConnection.disabled'
   | 'callConnection.stepOutputsOff'
   | 'callConnection.readLabel'
@@ -789,6 +790,7 @@ export const AUTOMATION_LABEL_KEYS: readonly AutomationLabelKey[] = [
   'editor.libraryLockTransformSwitchOff',
   'editor.libraryLockTransformStepOutputsOff',
   'editor.libraryLockTransformNeedsEarlier',
+  'callConnection.sheetHint',
   'callConnection.disabled',
   'callConnection.stepOutputsOff',
   'callConnection.readLabel',
@@ -1412,6 +1414,7 @@ const LABELS: Record<AutomationLabelKey, { en: string; zh: string }> = {
   'editor.libraryLockTransformSwitchOff': { en: 'Reading an external connection is switched off, so reshaping those rows is not offered (integrationAutomationCallConnection)', zh: '本部署没有开启「读取外部连接」，所以不能加「转换读到的数据」（integrationAutomationCallConnection）' },
   'editor.libraryLockTransformStepOutputsOff': { en: 'Step results are off, so reshaping those rows is not offered (automationStepOutputs)', zh: '本部署没有开步骤结果，所以不能加「转换读到的数据」（automationStepOutputs）' },
   'editor.libraryLockTransformNeedsEarlier': { en: 'Choose an earlier named read or conversion. This cannot be the first action or run in a parallel branch.', zh: '前面要有起了名的读取或转换。不能是第一个动作，也不能放进并行分支。' },
+  'callConnection.sheetHint': { en: 'A rule with a read step can only be on a registered, active project sheet of this organization.', zh: '带读取步骤的规则只能放在本组织已登记、在用的项目表上。' },
   'callConnection.disabled': { en: 'This deployment has not enabled reading an external connection. The action stays as it was, and the rule cannot be saved.', zh: '本部署没有开启「读取外部连接」。这条规则里的动作会原样显示，但不能保存。' },
   'callConnection.stepOutputsOff': { en: 'Step results are off on this deployment. The step name and any number taken from an earlier step stay as they are, and the rule cannot be saved.', zh: '本部署没有开步骤结果。步骤名和用前面步骤填的编号都先留着，但不能保存。' },
   'callConnection.readLabel': { en: 'Approved read', zh: '已批准的读取' },

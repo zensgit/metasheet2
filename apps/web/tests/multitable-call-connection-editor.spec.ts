@@ -301,6 +301,17 @@ describe('call_connection rule editor', () => {
     expect(fieldInput(box, 'callConnectionStepKey').value).toBe('orders')
   })
 
+  it('says first of all which sheets such a rule can be on', async () => {
+    flagState.integrationAutomationCallConnection = true
+    const { container } = mountEditor({ rule: rule({ actions: [{ type: 'call_connection', config: {} }] }) })
+    await flush()
+    const first = () => panel(container).firstElementChild?.textContent?.trim()
+    expect(first()).toBe('带读取步骤的规则只能放在本组织已登记、在用的项目表上。')
+    useLocale().setLocale('en')
+    await flush()
+    expect(first()).toBe('A rule with a read step can only be on a registered, active project sheet of this organization.')
+  })
+
   it('req 2: groups own and shared reads and keeps only missing connections unmatched', async () => {
     listReads.mockResolvedValue(READS)
     listSystems.mockResolvedValue(SYSTEMS)
@@ -1080,12 +1091,25 @@ describe('call_connection rule editor', () => {
     expect((payload.actions as Array<{ config: unknown }>)[0].config).toMatchObject({ rowInput, inputs: { key: '{{row.item}}' } })
   })
 
+  it.each([
+    ['steps.v2.pdf is ready', true],
+    ['steps.orders.output', true],
+    ['steps.orders.output.count rows', true],
+    ['steps.orders.output.count', false],
+    [' steps.orders.output.first.orderNo\n', false],
+    ['Hi {{ steps.v2.pdf }}', false],
+  ])('another action may say %j: %s', (message, allowed) => {
+    const actions = [{ type: 'call_connection', config: {} }, { type: 'send_notification', config: { message } }]
+    expect(validateCallConnectionPlacement({ actionType: 'call_connection', actionConfig: {}, actions }) === null).toBe(allowed)
+  })
+
   it('req 11: everyday wording, and the panel styles use tokens', () => {
     const keys = [
       'editor.libraryDescCallConnection',
       'editor.libraryLockCallConnectionSwitchOff',
       'editor.libraryLockCallConnectionTrigger',
       'editor.libraryLockCallConnectionSuspending',
+      'callConnection.sheetHint',
       'callConnection.disabled',
       'callConnection.stepOutputsOff',
       'callConnection.readLabel',

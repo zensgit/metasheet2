@@ -184,6 +184,8 @@ import {
 } from './automation-call-connection'
 import { stepConditionField, stepConditionIds } from './automation-step-condition-values'
 import {
+  CREATOR_ORG_REFUSALS,
+  USER_UNAUTHORIZED as CALL_CONNECTION_USER_UNAUTHORIZED,
   gateCallConnectionActor,
   gateCallConnectionEnable,
   gateCallConnectionSave,
@@ -3516,16 +3518,21 @@ export class AutomationService {
 
   /**
    * ADR §6.1 ③ / §6.5: the binding tenant is the creator's SINGLE active `user_orgs` row — never a request field.
-   * `label` names the rule kind in the refusal (R-69 1c reuses this for integration.run_finished rules).
+   * `label` names the rule kind in the refusal (R-69 1c reuses this for integration.run_finished rules); only
+   * call_connection passes codes of its own.
    */
-  private async resolveRunIntegrationJobBinding(createdBy: string | null, label = 'run_integration_job'): Promise<{ principalId: string; tenantId: string }> {
+  private async resolveRunIntegrationJobBinding(
+    createdBy: string | null,
+    label = 'run_integration_job',
+    refusals?: typeof CREATOR_ORG_REFUSALS,
+  ): Promise<{ principalId: string; tenantId: string }> {
     const principalId = typeof createdBy === 'string' ? createdBy.trim() : ''
-    if (!principalId) throw new AutomationRuleValidationError(`${label} rules need an authenticated creator (the binding principal)`)
+    if (!principalId) throw new AutomationRuleValidationError(`${label} rules need an authenticated creator (the binding principal)`, refusals?.notOne.code)
     let rows: unknown[]
     try {
       rows = (await this.queryFn('SELECT org_id FROM user_orgs WHERE user_id = $1 AND is_active = true ORDER BY org_id', [principalId])).rows
     } catch {
-      throw new AutomationRuleValidationError(`${label}: the creator's tenant membership could not be read; the rule was not saved`)
+      throw new AutomationRuleValidationError(`${label}: the creator's tenant membership could not be read; the rule was not saved`, refusals?.unreadable.code)
     }
     const tenantIds = [...new Set(rows
       .map((row) => (row as { org_id?: unknown }).org_id)
@@ -3533,7 +3540,7 @@ export class AutomationService {
     if (tenantIds.length !== 1) {
       throw new AutomationRuleValidationError(tenantIds.length === 0
         ? `${label} rules need a creator bound to exactly one active tenant (none found): a tenantless principal cannot bind the job`
-        : `${label} rules need a creator bound to exactly one active tenant (several found)`)
+        : `${label} rules need a creator bound to exactly one active tenant (several found)`, refusals?.notOne.code)
     }
     return { principalId, tenantId: tenantIds[0] }
   }
@@ -3680,7 +3687,7 @@ export class AutomationService {
     const result = await gateCallConnectionSave(input, {
       ...this.callConnectionReadDeps('save'),
       query: this.queryFn,
-      resolveBinding: () => this.resolveRunIntegrationJobBinding(input.createdBy, 'call_connection'),
+      resolveBinding: () => this.resolveRunIntegrationJobBinding(input.createdBy, 'call_connection', CREATOR_ORG_REFUSALS),
     })
     if (result === null) return null
     if ('refusal' in result) throw new AutomationRuleValidationError(result.refusal.message, result.refusal.code)
@@ -4915,8 +4922,9 @@ export class AutomationService {
     if (callConnectionRefusal?.code === 'CALL_CONNECTION_DISABLED') {
       return { status: 409, code: 'CALL_CONNECTION_DISABLED', message: callConnectionRefusal.message }
     }
-    if (callConnectionRefusal?.code === 'CALL_CONNECTION_USER_UNAUTHORIZED') {
-      return { status: 409, code: 'CALL_CONNECTION_USER_UNAUTHORIZED', message: callConnectionRefusal.message }
+    // The second is what a save tells the creator; a retry says the same to everyone.
+    if (callConnectionRefusal?.code === 'CALL_CONNECTION_USER_UNAUTHORIZED' || callConnectionRefusal?.code === 'CALL_CONNECTION_OPERATION_UNAVAILABLE') {
+      return { status: 409, code: 'CALL_CONNECTION_USER_UNAUTHORIZED', message: CALL_CONNECTION_USER_UNAUTHORIZED.message }
     }
     // A step option that is switched off, or a sheet that no longer qualifies: the message says which.
     if (callConnectionRefusal) {

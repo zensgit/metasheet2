@@ -286,6 +286,9 @@ onMounted(() => {
     <div v-if="readOnly" class="ms-cc__note" role="status" data-field="callConnectionDisabled">
       {{ automationLabel(branchDisabled ? 'conditionBranch.stepsOff' : 'callConnection.disabled', isZh) }}
     </div>
+    <div v-else class="ms-cc__hint" data-field="callConnectionSheetHint">
+      {{ automationLabel('callConnection.sheetHint', isZh) }}
+    </div>
     <div
       v-if="!stepOutputsOn && (cfg.ccStepKey !== '' || cfg.ccKeyMode === 'reference' || cfg.ccKeyMode === 'row' || rowColumns.length > 0)"
       class="ms-cc__note"
