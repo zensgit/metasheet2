@@ -1678,9 +1678,26 @@ describe('registered project batch picker', () => {
     expect(el('batch-changes-none')).toBeNull()
   })
 
+  it('shows a value that was filled in or cleared, and one value for a line that exists in one batch', async () => {
+    const row = { componentCode: 'SYN', componentName: null, beforeQuantity: 4, afterQuantity: 4, designUnit: '件', beforeUnit: '件', afterUnit: '件',
+      beforeSpecification: null, afterSpecification: null, fields: [] }
+    await showChanges({ counts: { specChanged: 2, removed: 1, added: 1 }, reviewCount: 1, notCompared: {},
+      reviewItems: [{ componentCode: 'SYN-HALF', componentName: null, reason: 'part_unclear', beforeLines: 1, afterLines: 1 }],
+      rows: [
+        { ...row, snapshotLineId: 'a', changes: ['specChanged'], afterSpecification: '6x30' },
+        { ...row, snapshotLineId: 'b', changes: ['specChanged'], beforeSpecification: '6x30' },
+        { ...row, snapshotLineId: 'c', changes: ['removed'], afterQuantity: null, beforeSpecification: 'M8x30', fields: [{ field: 'material', before: '8.8', after: null }] },
+        { ...row, snapshotLineId: 'd', changes: ['added'], beforeQuantity: null, afterSpecification: 'M10x40', fields: [{ field: 'material', before: null, after: '10.9' }] },
+      ] })
+    const cells = [...root.querySelectorAll('[data-testid="stock-prep-batch-changes"] tbody tr')]
+      .map(tr => [...tr.querySelectorAll('td')].slice(3).map(td => td.textContent?.trim()))
+    expect(cells).toEqual([['未记录 → 6x30', ''], ['6x30 → 未记录', ''], ['M8x30 → —', '材料：8.8'], ['— → M10x40', '材料：10.9']])
+    expect(el('batch-changes-review')?.textContent).toContain('不足以判断是不是同一种零件')
+  })
+
   it.each([
     ['everything compared', { notCompared: {}, reviewItems: [] }, /^按两批都有记录的内容比较，本批未发现变化。$/, null],
-    ['some content not recorded', { notCompared: { material: 2 }, reviewItems: [] }, /^其余两批都有记录的内容未发现变化。$/, '材料 2 行'],
+    ['some content not recorded', { notCompared: { quantity: 2 }, reviewItems: [] }, /^其余两批都有记录的内容未发现变化。$/, '数量 2 行'],
     ['an older server', {}, /版本、材料等其他内容这次没有比较/, null],
     ['only review items', { reviewCount: 1, notCompared: {}, reviewItems: [{ componentCode: 'SYN', componentName: null, reason: 'new', beforeLines: 1, afterLines: 0 }] }, null, null],
   ])('says nothing changed only as far as it was compared (%s)', async (_name, result, none, missing) => {
@@ -1696,7 +1713,7 @@ describe('registered project batch picker', () => {
     [{ status: 409, details: { reason: 'incomplete', target: 'current' } }, 'incomplete', '第 3 批的归档不完整'],
     [{ status: 409, details: { reason: 'incomplete_lines', target: 'base' } }, 'incomplete_lines', '第 2 批里有没读全的 BOM 行'],
     [{ status: 409, details: { reason: 'ambiguous_lines', target: 'current' } }, 'ambiguous_lines', '编号重复的明细行'],
-    [{ status: 404, details: { reason: 'receipt_missing', target: 'base' } }, 'receipt_missing', '第 2 批没有当前项目表的接收登记'],
+    [{ status: 404, details: { reason: 'receipt_missing', target: 'base' } }, 'receipt_missing', /第 2 批的归档读到了，但它在当前项目表没有接收登记.*请到 PLM 核对.*连续两批都有登记/],
     [{ status: 409, code: 'STOCK_PREPARATION_SNAPSHOT_CHANGES_UNAVAILABLE' }, 'unverified', '无法核实上一批'],
     [{ status: 404 }, 'not_found', '重新打开「按批次查看」'],
     [{ status: 409, details: { reason: 'toString' } }, 'read_failed', '不代表没有变化'],
@@ -1707,7 +1724,7 @@ describe('registered project batch picker', () => {
     await select()
     await press('batch-changes-load')
     expect(el('batch-changes-failure')?.dataset.reason).toBe(reason)
-    expect(el('batch-changes-failure')?.textContent).toContain(text)
+    expect(el('batch-changes-failure')?.textContent).toMatch(text)
     expect(root.textContent).not.toMatch(/SYNTHETIC-PRIVATE|未发现/)
     expect(el('batch-changes-load')?.disabled).toBe(false)
   })

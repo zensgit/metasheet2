@@ -28,6 +28,23 @@ describe('registered stock preparation contracts', () => {
     expect(Boolean(op.requestBody)).toBe(method === 'post')
   })
 
+  it('publishes the full batch comparison beside the older five kinds, and why a comparison is refused', () => {
+    const { details, counts } = spec.components.schemas.StockPrepSnapshotChangePage.properties
+    expect(spec.components.schemas.StockPrepSnapshotChangePage.required).not.toContain('details')
+    expect(counts.required).toEqual(['added', 'removed', 'increased', 'decreased', 'specChanged'])
+    const kinds = details.properties.rows.items.properties.changes.items.enum
+    expect(kinds).toHaveLength(14)
+    expect(details.properties.counts.required).toEqual(kinds)
+    expect(Object.keys(details.properties.counts.properties)).toEqual(kinds)
+    const { responses } = spec.paths[batch + 'changes'].get
+    for (const status of ['404', '409']) {
+      expect(responses[status].content['application/json'].schema.$ref).toContain('StockPrepSnapshotChangeRefusal')
+    }
+    type Details = components['schemas']['StockPrepSnapshotChangePage']['details']
+    expectTypeOf<undefined>().toMatchTypeOf<Details>()
+    expectTypeOf<NonNullable<Details>['rows'][number]['fields'][number]['before']>().toEqualTypeOf<string | number | null>()
+  })
+
   it('permits legacy plans and only the documented non-empty action and manual-field choices', () => {
     const plan = spec.components.schemas.StockPrepMaterialDispositionPlan
     expect(plan.required).toEqual(['preset', 'name', 'overrides'])

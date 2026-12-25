@@ -13114,7 +13114,7 @@ export interface paths {
         };
         /**
          * Read changes against the preceding received batch
-         * @description Requires the pull role. The server resolves the preceding receipt in the same registration. Each page contains up to 100 changed lines.
+         * @description Requires the pull role. The server resolves the preceding receipt in the same registration. Each page contains up to 100 changed lines. The details object compares every archived field and has its own page, with up to 100 changed lines and 100 review items for the same page number. A page number is valid while either page has it.
          */
         get: operations["readStockPreparationSnapshotChanges"];
         put?: never;
@@ -29253,6 +29253,84 @@ export interface components {
                 afterSpecification: string | null;
                 changes: ("added" | "removed" | "increased" | "decreased" | "specChanged")[];
             }[];
+            /** @description The full comparison of every archived field, with its own counts and page. An older server omits it. The older fields beside it keep their five kinds. */
+            details?: {
+                counts: {
+                    added: number;
+                    removed: number;
+                    increased: number;
+                    decreased: number;
+                    specChanged: number;
+                    unitChanged: number;
+                    positionChanged: number;
+                    parentChanged: number;
+                    versionChanged: number;
+                    materialChanged: number;
+                    nameChanged: number;
+                    perLevelChanged: number;
+                    statusChanged: number;
+                    contentChanged: number;
+                };
+                /** @description All review items, on every page. */
+                reviewCount: number;
+                /** @description Matched lines per field that could not be compared because the archived evidence is missing. */
+                notCompared: {
+                    [key: string]: number;
+                };
+                /** @description Covers rows and reviewItems together, and can have more pages than the older page beside it. */
+                page: {
+                    index: number;
+                    count: number;
+                    next: number | null;
+                };
+                rows: {
+                    snapshotLineId: string;
+                    componentCode: string | null;
+                    componentName: string | null;
+                    beforeUnit: string | null;
+                    afterUnit: string | null;
+                    beforeQuantity: number | null;
+                    afterQuantity: number | null;
+                    beforeSpecification: string | null;
+                    afterSpecification: string | null;
+                    /** @description contentChanged means that the PLM source content differs and the archive does not record which part. */
+                    changes: ("added" | "removed" | "increased" | "decreased" | "specChanged" | "unitChanged" | "positionChanged" | "parentChanged" | "versionChanged" | "materialChanged" | "nameChanged" | "perLevelChanged" | "statusChanged" | "contentChanged")[];
+                    /** @description Changed fields with their archived values. For an added or removed line, the identifying fields of its one side. */
+                    fields: {
+                        /** @enum {string} */
+                        field: "sourceVersion" | "material" | "componentName" | "parentCode" | "parentVersion" | "parentName" | "bomLevel" | "perLevelQuantity" | "lineStatus";
+                        before: (string | null) | number;
+                        after: (string | null) | number;
+                    }[];
+                }[];
+                /** @description Materials whose lines cannot be compared for certain. The reason is a code, never a value. */
+                reviewItems: {
+                    componentCode: string | null;
+                    componentName: string | null;
+                    /** @enum {string} */
+                    reason: "position_ambiguous" | "position_duplicate" | "position_missing" | "part_unclear" | "code_missing" | "quantity_unreadable" | "unit_missing";
+                    beforeLines: number;
+                    afterLines: number;
+                }[];
+            };
+        };
+        StockPrepSnapshotChangeRefusal: {
+            /** @enum {boolean} */
+            ok: false;
+            error: {
+                code: string;
+                message: string;
+                /** @description Why the two batches cannot be compared. Codes only. Other refusals omit the reason. */
+                details?: {
+                    /** @enum {string} */
+                    reason?: "archive_unavailable" | "version_unclear" | "ambiguous" | "incomplete" | "base_missing" | "incomplete_lines" | "ambiguous_lines" | "receipt_missing";
+                    /**
+                     * @description The previous batch or the requested batch.
+                     * @enum {string}
+                     */
+                    target?: "base" | "current";
+                };
+            };
         };
         StockPrepSnapshotDispatchHistory: {
             snapshotBatchId: string;
@@ -34937,8 +35015,24 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
-            404: components["responses"]["NotFound"];
-            409: components["responses"]["Conflict"];
+            /** @description The requested batch or its receipt cannot be verified. The reason receipt_missing means that only the preceding batch has no receipt in the current registration. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StockPrepSnapshotChangeRefusal"];
+                };
+            };
+            /** @description The registration changed, or the two batches cannot be compared. In the second case the details carry a reason code. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StockPrepSnapshotChangeRefusal"];
+                };
+            };
             /** @description Internal server error */
             500: {
                 headers: {

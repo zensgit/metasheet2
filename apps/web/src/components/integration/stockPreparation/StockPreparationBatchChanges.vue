@@ -44,7 +44,7 @@
                   {{ delta(row.beforeQuantity, row.afterQuantity) }}
                 </small>
               </td>
-              <td>{{ compare(row.beforeSpecification, row.afterSpecification) }}</td>
+              <td>{{ compare(row.beforeSpecification, row.afterSpecification, row.changes.includes('specChanged') ? notRecorded() : '—') }}</td>
               <td v-if="hasOtherContent"><div v-for="line in otherContent(row)" :key="line">{{ line }}</div></td>
             </tr>
           </tbody>
@@ -131,6 +131,7 @@ const reviewReasons: Record<string, [string, string]> = {
   position_duplicate: ['同一 BOM 位置有重复行', 'More than one line is at the same BOM position'],
   position_missing: ['有的行没有记录 BOM 位置', 'A line has no recorded BOM position'],
   code_missing: ['有的行没有图号', 'A line has no drawing number'],
+  part_unclear: ['图号相同、位置不同，归档的内容不足以判断是不是同一种零件', 'Same drawing number at different positions. The archive does not show whether they are the same part'],
   quantity_unreadable: ['有一批的数量缺失或为负数', 'The quantity is missing or negative in one of the batches'],
   unit_missing: ['数量不同，但两批都没有记录单位', 'The quantities differ but neither batch recorded a unit'],
 }
@@ -181,11 +182,17 @@ function quantities(row: StockPreparationSnapshotChanges['rows'][number]): strin
     : `${compare(row.beforeQuantity, row.afterQuantity)} ${row.designUnit ?? ''}`
 }
 
+function notRecorded(): string {
+  return bi('未记录', 'not recorded')
+}
+
 function otherContent(row: StockPreparationSnapshotChanges['rows'][number]): string[] {
-  const shown = (field: string, value: string | number | null) => value === null ? bi('未记录', 'not recorded')
+  const shown = (field: string, value: string | number | null) => value === null ? notRecorded()
     : field === 'lineStatus' && statusLabels[value] ? bi(...statusLabels[value]) : String(value)
-  const lines = (row.fields ?? []).map(({ field, before, after }) =>
-    `${fieldLabel(field)}${bi('：', ': ')}${shown(field, before)} → ${shown(field, after)}`)
+  // An added or removed line exists in one batch only, so it has one value and no before and after.
+  const single = row.changes.includes('added') || row.changes.includes('removed')
+  const lines = (row.fields ?? []).map(({ field, before, after }) => fieldLabel(field) + bi('：', ': ')
+    + (single ? shown(field, after ?? before) : `${shown(field, before)} → ${shown(field, after)}`))
   if (row.changes.includes('positionChanged') && !row.fields?.some(({ field }) => field.startsWith('parent') || field === 'bomLevel')) {
     lines.push(bi('BOM 路径不同，归档里没有可显示的上级或层级差别', 'The BOM path differs. The archive shows no difference in parent or level'))
   }
@@ -213,7 +220,8 @@ function explainFailure(error: unknown): { reason: string; text: string } {
     ambiguous: bi(`第 ${version} 批的归档记录有重复或冲突，无法确定用哪一份比较。`, `The archive records for batch ${version} are duplicated or conflicting, so it is unclear which to compare. `) + admin,
     ambiguous_lines: bi('两批里有编号重复的明细行，无法分清，所以没有比较。', 'Some lines share an identifier and cannot be told apart, so the batches were not compared. ') + admin,
     version_unclear: bi('这个项目有批次的版本号或归属无法识别，无法确定上一批。', 'A batch in this project has an unreadable version or owner, so the previous batch cannot be determined. ') + admin,
-    receipt_missing: bi(`第 ${version} 批没有当前项目表的接收登记，不能用来比较。`, `Batch ${version} has no receipt for the current project sheet, so it cannot be compared. `) + admin,
+    receipt_missing: bi(`第 ${version} 批的归档读到了，但它在当前项目表没有接收登记：可能是开始登记之前接收的，也可能是在以前的项目表下接收的。所以系统不比较这两批，请到 PLM 核对。以后连续两批都有登记，就可以比较。`,
+      `The archive for batch ${version} was read, but the batch has no receipt for the current project sheet. It may have been received before receipts were kept, or under an earlier project sheet. These two batches are therefore not compared here, so compare them in PLM. Comparison works again once two consecutive batches have receipts.`),
     archive_unavailable: bi('批次归档目前不可用，无法比较。', 'The batch archive is unavailable, so nothing can be compared. ') + admin,
     too_large: bi('批次数据超过一次能比较的上限，没有比较。', 'The batch data is over the limit for one comparison, so it was not compared. ') + admin,
     unverified: bi('系统无法核实上一批，所以没有比较。', 'The previous batch could not be verified, so nothing was compared. ') + admin,
@@ -225,9 +233,9 @@ function explainFailure(error: unknown): { reason: string; text: string } {
     'Changes for this batch are unavailable. The read did not succeed, which does not mean nothing changed. Try again later.') }
 }
 
-function compare(before: string | number | null, after: string | number | null): string {
+function compare(before: string | number | null, after: string | number | null, blank = '—'): string {
   if (before === after) return String(after ?? '—')
-  return `${before ?? '—'} → ${after ?? '—'}`
+  return `${before ?? blank} → ${after ?? blank}`
 }
 
 function delta(before: number | null, after: number | null): string {

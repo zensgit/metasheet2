@@ -65,7 +65,7 @@ export interface StockPreparationSnapshotChanges extends StockPreparationProject
   baseSnapshotVersion: number | null
   counts: Partial<Record<StockPreparationBatchChangeKind, number>>
   reviewCount: number
-  /** Lines per field that were stored in too few batches to compare. Absent, like `reviewItems`,
+  /** Lines per field whose stored evidence cannot be compared. Absent, like `reviewItems`,
    * when the server is older and compared only additions, removals, quantities and specifications. */
   notCompared?: Record<string, number>
   reviewItems?: StockPreparationBatchReviewItem[]

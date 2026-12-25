@@ -839,9 +839,24 @@ const SNAPSHOT_CHANGE_DETAIL_KINDS = Object.freeze(['added', 'removed', 'increas
   'unitChanged', 'positionChanged', 'parentChanged', 'versionChanged', 'materialChanged', 'nameChanged',
   'perLevelChanged', 'statusChanged', 'contentChanged'])
 
+// What a position key says about a line: its own PLM part, the parts above it, and the declared
+// relationship that tells two uses of one part apart. Null when the key is not a PLM part path.
+function bomOccurrence(line) {
+  let key
+  try { key = JSON.parse(line.pathKey) } catch { return null }
+  const tokens = pathTokensOf({ path: isPlainObject(key) ? key.path : key })
+  if (!tokens) return null
+  const relations = isPlainObject(key) && Array.isArray(key.relationshipConfigs) ? key.relationshipConfigs : []
+  return {
+    part: tokens.at(-1), above: tokens.slice(0, -1), relation: relations.at(-1),
+    place: JSON.stringify([tokens, relations]), parentPlace: JSON.stringify([tokens.slice(0, -1), relations.slice(0, -1)]),
+  }
+}
+
 // Every archived business field, compared line by line. Lines pair at one unique position with the
-// same drawing, or as the ONLY unresolved occurrence of a drawing on each side (a move). Anything
-// else stays a review item that names the material and never says which occurrence moved.
+// same drawing number, then at the same place under a re-issued parent, then as a move of one part.
+// Standard parts share a drawing number, so that number alone never makes two lines one part.
+// Anything unclear stays a review item that names the material and never says which one moved.
 // Position keys and fingerprints are compared here but never projected.
 function collectSnapshotChangeDetails(batch, base) {
   const counts = Object.fromEntries(SNAPSHOT_CHANGE_DETAIL_KINDS.map(kind => [kind, 0]))
@@ -851,11 +866,37 @@ function collectSnapshotChangeDetails(batch, base) {
   const review = new Map()
   const position = line => optionalString(line.pathKey)
   const drawing = line => optionalString(line.childDrawingNo)
+  // The drawing number with the archived name, specification and material. Null when nothing backs the number.
+  const content = line => {
+    const stored = [line.childName, line.spec, line.material].map(optionalString)
+    return drawing(line) && stored.some(Boolean) ? JSON.stringify([drawing(line), ...stored]) : null
+  }
+  const occurrences = new Map()
+  const occurrence = line => occurrences.get(line)
+  const sides = [base, batch].map(source => {
+    const side = { lines: new Map(), codes: new Map(), places: new Set() }
+    for (const line of source.lines.values()) {
+      const at = position(line)
+      if (at) side.lines.set(at, [...(side.lines.get(at) ?? []), line])
+      const own = bomOccurrence(line)
+      if (!own) continue
+      occurrences.set(line, own)
+      side.codes.set(own.part, drawing(line))
+      side.places.add(own.place)
+    }
+    return side
+  })
   const skip = field => { notCompared[field] = (notCompared[field] ?? 0) + 1 }
   function add(before, after, changes, fields = []) {
     const line = after ?? before
     if (seen.has(line.snapshotLineId)) diffBatchAmbiguous('current', 'ambiguous_lines')
     seen.add(line.snapshotLineId)
+    // A whole line has no other side. Its stored content tells it apart from parts with the same number.
+    if (!before || !after) {
+      fields = [['sourceVersion', 'childVersion'], ['material', 'material'], ['parentCode', 'parentDrawingNo']]
+        .map(([field, key]) => ({ field, before: optionalString(before?.[key]), after: optionalString(after?.[key]) }))
+        .filter(field => field.before !== null || field.after !== null)
+    }
     for (const change of changes) counts[change]++
     rows.push({
       snapshotLineId: line.snapshotLineId, componentCode: drawing(line), componentName: optionalString(line.childName),
@@ -895,77 +936,138 @@ function collectSnapshotChangeDetails(batch, base) {
         else changes.add(current > prior ? 'increased' : 'decreased')
       }
     }
-    // These columns are as old as the archive, so an empty one means the source gave no value.
-    for (const [kind, field, key] of [['versionChanged', 'sourceVersion', 'childVersion'],
-      ['parentChanged', 'parentCode', 'parentDrawingNo'], ['parentChanged', 'parentVersion', 'parentVersion']]) {
-      const [left, right] = [optionalString(before[key]), optionalString(after[key])]
-      if (left !== right) note(moved && kind === 'parentChanged' ? 'positionChanged' : kind, field, left, right)
-    }
-    const marks = [optionalString(before.sourceFingerprint), optionalString(after.sourceFingerprint)]
-    const sameSource = marks[0] !== null && marks[0] === marks[1]
-    // Older archives lack some of these columns. A value on one side only is not proof of a change.
-    for (const [kind, field, key, read] of [['specChanged', 'specification', 'spec', optionalString],
+    // Both receipts prove that every archived line equals what was mapped from PLM at intake, and these
+    // columns are older than receipts. An empty one means that PLM gave no value.
+    for (const [kind, field, key, read] of [['versionChanged', 'sourceVersion', 'childVersion', optionalString],
+      ['parentChanged', 'parentCode', 'parentDrawingNo', optionalString], ['parentChanged', 'parentVersion', 'parentVersion', optionalString],
+      ['specChanged', 'specification', 'spec', optionalString],
       ['nameChanged', 'componentName', 'childName', optionalString], ['materialChanged', 'material', 'material', optionalString],
       ['parentChanged', 'parentName', 'parentName', optionalString], ['positionChanged', 'bomLevel', 'bomLevel', toNumber],
       ['perLevelChanged', 'perLevelQuantity', 'designQty', toNumber], ['statusChanged', 'lineStatus', 'lineStatus', optionalString]]) {
       const [left, right] = [read(before[key]), read(after[key])]
       if (left === right) continue
-      if (left === null || right === null) {
-        // The source fingerprint covers the material, so an equal one settles it.
-        if (field !== 'material' || !sameSource) skip(field)
-      } else if (field === 'specification') changes.add(kind)
+      if (field === 'specification') changes.add(kind)
       // With no separate per-level quantity this column repeats the total already compared above.
       else if (field !== 'perLevelQuantity' || left !== prior || right !== current) {
         note(moved && kind === 'parentChanged' ? 'positionChanged' : kind, field, left, right)
       }
     }
-    if (moved) changes.add('positionChanged')
-    // A named change the fingerprint covers explains a different one. Otherwise only the
-    // fact that the source content differs is known, not which part of it.
-    if ((marks[0] === null) !== (marks[1] === null)) skip('sourceContent')
-    else if (marks[0] !== marks[1] && prior === current
-      && !['versionChanged', 'materialChanged', 'positionChanged', 'perLevelChanged'].some(kind => changes.has(kind))) {
+    const [own, next] = [occurrence(before), occurrence(after)]
+    // The row of a moved or re-issued parent covers the lines below it. A line that left a parent
+    // which is still in the other batch moved by itself, even between two parents with one number.
+    if (moved || (own && next && own.parentPlace !== next.parentPlace
+      && (sides[1].places.has(own.parentPlace) || sides[0].places.has(next.parentPlace)))) changes.add('positionChanged')
+    // Only the fact that the source content differs is known here, not which part of it. A named
+    // change that the fingerprint covers explains a different one.
+    if (position(before) === position(after)) {
+      const marks = [optionalString(before.sourceFingerprint), optionalString(after.sourceFingerprint)]
+      if ((marks[0] === null) !== (marks[1] === null)) skip('sourceContent')
+      else if (marks[0] !== marks[1] && prior === current
+        && !['versionChanged', 'materialChanged', 'positionChanged', 'perLevelChanged'].some(kind => changes.has(kind))) {
+        changes.add('contentChanged')
+      }
+    // The fingerprint covers the path, so at two paths it always differs. Compare the line's own PLM record.
+    } else if (own && next && !changes.has('versionChanged') && !changes.has('materialChanged')
+      && (own.part !== next.part || (own.parentPlace === next.parentPlace && own.relation && next.relation && own.relation !== next.relation))) {
       changes.add('contentChanged')
     }
     if (changes.size) add(before, after, SNAPSHOT_CHANGE_DETAIL_KINDS.filter(kind => changes.has(kind)), fields)
   }
 
-  const positions = [base, batch].map(source => {
-    const lines = new Map()
-    for (const line of source.lines.values()) {
-      const at = position(line)
-      if (at) lines.set(at, [...(lines.get(at) ?? []), line])
-    }
-    return lines
-  })
-  const unresolved = new Map()
+  let pending = [[], []]
   for (const [side, source] of [base, batch].entries()) {
     for (const line of source.lines.values()) {
-      const at = position(line)
-      const own = positions[side].get(at) ?? []
-      const other = positions[1 - side].get(at) ?? []
+      const own = sides[side].lines.get(position(line)) ?? []
+      const other = sides[1 - side].lines.get(position(line)) ?? []
       const match = own.length === 1 && other.length === 1 ? other[0] : null
-      const code = drawing(line)
-      if (match && (!code || !drawing(match))) {
-        if (side === 0) hold('code_missing', [line], [match])
-      } else if (match && code === drawing(match)) {
+      if (match && drawing(line) === drawing(match)) {
         if (side === 0) compare(line, match, false)
-      } else if (!code) {
-        hold('code_missing', side === 0 ? [line] : [], side === 1 ? [line] : [])
-      } else {
-        const sides = unresolved.get(code) ?? [[], []]
-        sides[side].push(line)
-        unresolved.set(code, sides)
-      }
+      } else if (match && (!drawing(line) || !drawing(match))) {
+        if (side === 0) hold('code_missing', [line], [match])
+      } else pending[side].push(line)
     }
   }
-  for (const [before, after] of unresolved.values()) {
-    const repeated = (line, side) => (positions[side].get(position(line)) ?? []).length > 1
-    const reason = [...before, ...after].some(line => !position(line)) ? 'position_missing'
-      : before.some(line => repeated(line, 0)) || after.some(line => repeated(line, 1)) ? 'position_duplicate' : null
+  const repeated = (line, side) => (sides[side].lines.get(position(line)) ?? []).length > 1
+  const unplaced = new Set(pending.flat().filter(line => !position(line)).map(drawing))
+  // Pair the lines whose key occurs exactly once on each side. Every pending line counts.
+  function pair(keyOf, moved) {
+    const groups = new Map()
+    for (const [side, lines] of pending.entries()) {
+      for (const line of lines) {
+        const parts = keyOf(line, occurrence(line), side)
+        if (parts.some(part => part === null || part === undefined)) continue
+        const key = JSON.stringify([drawing(line), ...parts])
+        const group = groups.get(key) ?? [[], []]
+        group[side].push(line)
+        groups.set(key, group)
+      }
+    }
+    const paired = new Set()
+    for (const [before, after] of groups.values()) {
+      if (before.length !== 1 || after.length !== 1 || unplaced.has(drawing(before[0]))
+        || repeated(before[0], 0) || repeated(after[0], 1)) continue
+      compare(before[0], after[0], moved)
+      paired.add(before[0]).add(after[0])
+    }
+    pending = pending.map(lines => lines.filter(line => !paired.has(line)))
+  }
+  // A re-issued parent changes the PLM path of every line below it although nothing moved. The
+  // drawing numbers above a line say so exactly, then its parent drawing number and level.
+  const chain = (own, side) => {
+    const codes = own?.above.map(part => sides[side].codes.get(part) ?? null)
+    return codes && !codes.includes(null) ? codes : null
+  }
+  const seat = line => {
+    const [parent, level] = [optionalString(line.parentDrawingNo), toNumber(line.bomLevel)]
+    return level !== null && (parent || level === 0) ? [parent, level] : null
+  }
+  for (const place of [(line, own, side) => chain(own, side), seat]) {
+    pair((line, own, side) => [own?.part, place(line, own, side)], false)
+    pair((line, own, side) => [content(line), place(line, own, side)], false)
+  }
+  pair((line, own) => [drawing(line), own?.part], true)
+
+  // Split the lines of one drawing number into parts that are provably different: another PLM part
+  // with another name, specification or material. Without that evidence they stay together.
+  function splitParts(group) {
+    if (group.flat().some(line => !occurrence(line) || !content(line))) return [group]
+    const parts = new Map()
+    for (const [side, lines] of group.entries()) {
+      for (const line of lines) {
+        const keys = ['part ' + occurrence(line).part, 'content ' + content(line)]
+        const [target = { keys: [], lines: [[], []] }, linked] = new Set(keys.map(key => parts.get(key)).filter(Boolean))
+        target.lines[side].push(line)
+        if (linked) target.lines = target.lines.map((own, i) => own.concat(linked.lines[i]))
+        for (const key of [...keys, ...(linked?.keys ?? [])]) {
+          if (parts.get(key) === target) continue
+          parts.set(key, target)
+          target.keys.push(key)
+        }
+      }
+    }
+    return [...new Set(parts.values())].map(part => part.lines)
+  }
+  const unresolved = new Map()
+  for (const [side, lines] of pending.entries()) {
+    for (const line of lines) {
+      const code = drawing(line)
+      if (!code) {
+        hold('code_missing', side === 0 ? [line] : [], side === 1 ? [line] : [])
+        continue
+      }
+      const group = unresolved.get(code) ?? [[], []]
+      group[side].push(line)
+      unresolved.set(code, group)
+    }
+  }
+  for (const [before, after] of [...unresolved.values()].flatMap(splitParts)) {
     if (before.length && after.length) {
-      if (!reason && before.length === 1 && after.length === 1) compare(before[0], after[0], true)
-      else hold(reason ?? 'position_ambiguous', before, after)
+      const single = before.length === 1 && after.length === 1
+      const reason = [...before, ...after].some(line => !position(line)) ? 'position_missing'
+        : before.some(line => repeated(line, 0)) || after.some(line => repeated(line, 1)) ? 'position_duplicate'
+          : !single ? 'position_ambiguous' : content(before[0]) && content(before[0]) === content(after[0]) ? null : 'part_unclear'
+      if (reason) hold(reason, before, after)
+      else compare(before[0], after[0], true)
       continue
     }
     for (const [side, lines] of [before, after].entries()) {

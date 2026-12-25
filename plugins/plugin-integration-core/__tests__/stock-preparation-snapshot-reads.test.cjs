@@ -39,6 +39,8 @@ const {
 const {
   StockPreparationTargetProvisioningError,
 } = require(path.join(__dirname, '..', 'lib', 'stock-preparation-target-provisioning.cjs'))
+const { expandPlmProjectBom, PLM_STOCK_PREPARATION_BOM_READ_PLAN } = require(path.join(__dirname, '..', 'lib', 'stock-preparation-bom-expansion.cjs'))
+const { mapExpansionRowsToSnapshotLines } = require(path.join(__dirname, '..', 'lib', 'stock-preparation-expansion-snapshot-mapper.cjs'))
 const {
   assertKnownFieldIds,
   physicalRow,
@@ -471,12 +473,142 @@ async function main() {
     ])
     assert.equal(details.reviewCount, 7)
   })
-  await run('a value stored on one side only is reported as not compared, never as a change', () => {
-    const before = changeBatch(1, [['A', 1, { spec: null, sourceFingerprint: 'same' }], ['B', 1, { sourceFingerprint: 'one' }], ['C', null]])
-    const after = changeBatch(2, [['A', 1, { material: 'M', sourceFingerprint: 'same' }], ['B', 1, { material: 'M', sourceFingerprint: 'two' }], ['C', null]])
+  await run('a value on one side only is a named change, and only an absent quantity or fingerprint is not compared', () => {
+    const before = changeBatch(1, [['A', 1, { spec: null, sourceFingerprint: 'same' }], ['B', 1, { sourceFingerprint: 'one' }],
+      ['C', null], ['D', 1]])
+    const after = changeBatch(2, [['A', 1, { sourceFingerprint: 'same' }], ['B', 1, { material: 'M', sourceFingerprint: 'two' }],
+      ['C', null], ['D', 1, { sourceFingerprint: 'new' }]])
     const details = detailOf(after, before)
-    assert.deepEqual(details.notCompared, { specification: 1, material: 1, quantity: 1 }, 'an equal fingerprint settles the material')
-    assert.deepEqual(kindsOf(details), [['B', ['contentChanged']]])
+    assert.deepEqual(details.notCompared, { quantity: 1, sourceContent: 1 })
+    assert.deepEqual(kindsOf(details), [['A', ['specChanged']], ['B', ['materialChanged']]])
+    assert.deepEqual([details.rows[0].beforeSpecification, details.rows[0].afterSpecification], [null, 'model'])
+    assert.deepEqual(details.rows[1].fields, [{ field: 'material', before: null, after: 'M' }])
+  })
+
+  // The real expansion and mapping, so that position keys, parents and fingerprints are the archived ones.
+  // `parts` is id -> [drawing number, name with specification, material, version]; `uses` is [parent, child, quantity, mounting].
+  const receivedBom = async (version, root, parts, uses, relations = false) => {
+    const data = {
+      DN_PDM_PathExAttrInfo: [{ FileCode: 'P', Parent_OBJ_ID: 'PATH' }],
+      DN_PDM_PathInfo: [{ OBJ_ID: 'PATH' }],
+      DN_PDM_OrderHeadInfo: [{ OBJ_ID: 'ORDER', path_id: 'PATH' }],
+      DN_PDM_OrderDetailInfo: [{ order_id: 'ORDER', part_id: root, quantity: '1', sort_id: 1 }],
+      DN_PDM_PartLibraryInfo: Object.entries(parts).map(([id, [code, name, material, ver = 'A']]) =>
+        ({ OBJ_ID: id, IdentityNo: code, IdentityName: name, Material: material, SysVer: ver })),
+      DN_PDM_BomHeadInfo: [...new Set(uses.map(([parent]) => parent))].map(id =>
+        ({ part_id: id, bom_id: 'BOM-' + id, SysVer: parts[id][3] ?? 'A', bom_able: true })),
+      DN_PDM_BomDetailsInfo: uses.map(([parent, child, quantity, mounting], i) => ({ bom_pid: 'BOM-' + parent, part_id: child,
+        Bom_ExAttr1: String(quantity), sort_id: i, ...(relations ? { rel_id: 'R' + i, rel_config: mounting } : {}) })),
+    }
+    const read = async ({ object, filters }) => ({ done: true, nextCursor: null, metadata: { filtersApplied: true, filterFields: Object.keys(filters).sort() },
+      records: data[object].filter(row => Object.entries(filters).every(([key, value]) => row[key] === value)).map(row => ({ ...row })) })
+    const readPlan = relations ? { ...PLM_STOCK_PREPARATION_BOM_READ_PLAN, bomDetail: { ...PLM_STOCK_PREPARATION_BOM_READ_PLAN.bomDetail,
+      relationshipIdField: 'rel_id', relationshipConfigField: 'rel_config' } } : PLM_STOCK_PREPARATION_BOM_READ_PLAN
+    const expansion = await expandPlmProjectBom({ sourceAdapter: { read }, projectNo: 'P', readPlan })
+    assert.deepEqual([expansion.valid, expansion.rowErrors], [true, []])
+    const { lines } = mapExpansionRowsToSnapshotLines(expansion, { snapshotBatchId: 'archive-' + version, readPlan, defaultDesignUnit: '件' })
+    return { snapshotBatchId: 'archive-' + version, snapshotVersion: version, lines: new Map(lines.map(line => [line.snapshotLineId, line])) }
+  }
+  const bom = {
+    main: ['J2601-00', '总图', 'Q235', 'V1'], one: ['J2601-01', '支架', 'Q235'], two: ['J2601-02', '底座', 'Q235'],
+    m8: ['GB-5782', '螺栓 M8x30', '8.8'], m10: ['GB-5782', '螺栓 M10x40', '10.9'],
+  }
+  const frame = [['main', 'one', 1], ['main', 'two', 1]]
+  const compareBom = async (root, parts, uses, nextRoot, nextParts, nextUses, relations) => {
+    const [before, after] = [await receivedBom(1, root, parts, uses, relations), await receivedBom(2, nextRoot, nextParts, nextUses, relations)]
+    const { details } = projectSnapshotChanges(after, before)
+    assert.doesNotMatch(JSON.stringify(details), /pathKey|\\"|BOM-|"(main|one|two|m8|m10)"/)
+    return details
+  }
+  const brief = ({ rows }) => rows.map(row => [row.componentCode ?? row.componentName, row.beforeQuantity, row.afterQuantity, row.changes])
+
+  await run('two standard parts under one drawing number are removed and added, never one moved line', async () => {
+    for (const [uses, next, parent] of [
+      [[['one', 'm8', 4]], [['one', 'm10', 6]], 'J2601-01'],
+      [[['one', 'm8', 4]], [['two', 'm10', 6]], 'J2601-02'],
+    ]) {
+      const details = await compareBom('main', bom, [...frame, ...uses], 'main', bom, [...frame, ...next])
+      assert.deepEqual(new Set(brief(details)), new Set([['GB-5782', 4, null, ['removed']], ['GB-5782', null, 6, ['added']]]))
+      const row = kind => details.rows.find(({ changes }) => changes.includes(kind))
+      assert.deepEqual([row('removed').beforeSpecification, row('added').afterSpecification], ['M8x30', 'M10x40'])
+      assert.deepEqual([row('removed').beforeUnit, row('added').afterUnit], ['件', '件'])
+      assert.deepEqual(row('removed').fields, [{ field: 'sourceVersion', before: 'A', after: null },
+        { field: 'material', before: '8.8', after: null }, { field: 'parentCode', before: 'J2601-01', after: null }])
+      assert.deepEqual(row('added').fields.at(-1), { field: 'parentCode', before: null, after: parent })
+      assert.deepEqual([details.counts.positionChanged, details.reviewItems], [0, []])
+    }
+  })
+  await run('a part that moves is followed by its own PLM part even when a namesake moves too', async () => {
+    const details = await compareBom('main', bom, [...frame, ['one', 'm8', 4], ['two', 'm10', 6]],
+      'main', bom, [...frame, ['two', 'm8', 5], ['one', 'm10', 6]])
+    assert.deepEqual(details.rows.map(row => [row.afterSpecification, row.changes]).sort(),
+      [['M10x40', ['positionChanged']], ['M8x30', ['increased', 'positionChanged']]])
+    assert.deepEqual(details.reviewItems, [])
+  })
+  await run('a specification or material that is filled in or cleared is named with its stored value', async () => {
+    const parts = { ...bom, pin: ['J2601-03', '销', null], pad: ['J2601-04', '垫块 50x50', 'Q235'] }
+    const next = { ...parts, pin: ['J2601-03', '销 6x30', 'HT200'], pad: ['J2601-04', '垫块', 'Q235'] }
+    const uses = quantity => [...frame, ['one', 'pin', quantity], ['two', 'pad', 1]]
+    const details = await compareBom('main', parts, uses(2), 'main', next, uses(3))
+    assert.deepEqual(details.rows.map(row => [row.componentCode, row.changes, row.beforeSpecification, row.afterSpecification, row.fields]), [
+      ['J2601-03', ['increased', 'specChanged', 'materialChanged'], null, '6x30', [{ field: 'material', before: null, after: 'HT200' }]],
+      ['J2601-04', ['specChanged'], '50x50', null, []],
+    ])
+    assert.deepEqual([details.notCompared, details.counts.contentChanged], [{}, 0])
+  })
+  await run('a re-issued main drawing moves nothing and does not hide the real change below it', async () => {
+    const parts = { ...bom, box: ['J2601-05', '箱体', 'Q235'], plain: [null, '垫片', 'Q235'] }
+    const next = { ...parts, main3: ['J2601-00', '总图', 'Q235', 'V3'] }
+    const uses = (root, bolts) => [[root, 'one', 1], [root, 'two', 1], ['one', 'm8', bolts], ['two', 'm8', 2], ['one', 'm10', 1],
+      ['one', 'box', 1], ['two', 'box', 1], ['box', 'm8', 8], ['two', 'plain', 3]]
+    const details = await compareBom('main', parts, uses('main', 4), 'main3', next, uses('main3', 6))
+    assert.deepEqual(brief(details), [['GB-5782', 4, 6, ['increased']], ['J2601-00', 1, 1, ['versionChanged']],
+      ['J2601-01', 1, 1, ['parentChanged']], ['J2601-02', 1, 1, ['parentChanged']]])
+    assert.deepEqual(details.rows[2].fields, [{ field: 'parentVersion', before: 'V1', after: 'V3' }])
+    assert.deepEqual([details.reviewItems, details.notCompared], [[], {}])
+  })
+  await run('a re-issued part keeps its line, and an invisible difference is said without naming a field', async () => {
+    const uses = child => [...frame, ['one', child, 4]]
+    const reissued = async record => brief(await compareBom('main', { ...bom, arm: ['J2601-06', '臂', 'Q235', 'A'] }, uses('arm'),
+      'main', { ...bom, arm2: record }, uses('arm2')))
+    assert.deepEqual(await reissued(['J2601-06', '臂', 'Q235', 'B']), [['J2601-06', 4, 4, ['versionChanged']]])
+    assert.deepEqual(await reissued(['J2601-06', '臂', 'Q235', 'A']), [['J2601-06', 4, 4, ['contentChanged']]])
+    const mounted = mounting => [['main', 'one', 1, 'c1'], ['one', 'm8', 4, 'c2'], ['one', 'm8', 4, mounting]]
+    assert.deepEqual(brief(await compareBom('main', bom, mounted('c3'), 'main', bom, mounted('c4'), true)),
+      [['GB-5782', 4, 4, ['contentChanged']]])
+    assert.deepEqual(brief(await compareBom('main', bom, mounted('c3'), 'main', bom, mounted('c3'), true)), [])
+  })
+  await run('a moved assembly is one position change, and a line that leaves a parent that stays is its own', async () => {
+    const parts = { ...bom, box: ['J2601-05', '箱体', 'Q235'], twin: ['J2601-05', '箱体 右', 'Q235'] }
+    const moved = await compareBom('main', parts, [...frame, ['one', 'box', 1], ['box', 'm8', 8]],
+      'main', parts, [...frame, ['two', 'box', 1], ['box', 'm8', 8]])
+    assert.deepEqual(brief(moved), [['J2601-05', 1, 1, ['positionChanged']]])
+    assert.deepEqual(moved.rows[0].fields.map(({ field, before, after }) => [field, before, after]),
+      [['parentCode', 'J2601-01', 'J2601-02'], ['parentName', '支架', '底座']])
+    const twins = [...frame, ['one', 'box', 1], ['one', 'twin', 1], ['box', 'm10', 1], ['twin', 'm10', 1]]
+    const between = await compareBom('main', parts, [...twins, ['box', 'm8', 8]], 'main', parts, [...twins, ['twin', 'm8', 8]])
+    assert.deepEqual(brief(between), [['GB-5782', 8, 8, ['positionChanged']]], 'two parents may share one drawing number')
+  })
+  await run('a line without a drawing number at an unchanged position is compared and named', async () => {
+    const parts = { ...bom, plain: [null, '垫片', 'Q235'], shim: [null, '调整片', 'Q235'] }
+    const uses = quantity => [...frame, ['one', 'plain', quantity], ['two', 'shim', 1]]
+    const details = await compareBom('main', parts, uses(3), 'main', { ...parts, plain: [null, '垫片', 'SUS304'] }, uses(30))
+    assert.deepEqual(brief(details), [['垫片', 3, 30, ['increased', 'materialChanged']]])
+    assert.deepEqual(details.reviewItems, [])
+    const gone = await compareBom('main', parts, uses(3), 'main', parts, frame)
+    assert.deepEqual(gone.reviewItems.map(item => [item.componentName, item.reason]), [['垫片', 'code_missing'], ['调整片', 'code_missing']])
+    const numbered = await compareBom('main', parts, uses(3), 'main', { ...parts, plain: ['J2601-07', '垫片', 'Q235'] }, uses(3))
+    assert.deepEqual(numbered.reviewItems.map(item => [item.componentCode, item.reason]), [['J2601-07', 'code_missing']])
+  })
+  await run('moves that the archive cannot settle stay with a person', async () => {
+    const parts = { ...bom, three: ['J2601-08', '侧板', 'Q235'], four: ['J2601-09', '盖板', 'Q235'] }
+    const all = [...frame, ['main', 'three', 1], ['main', 'four', 1]]
+    const details = await compareBom('main', parts, [...all, ['one', 'm8', 1], ['two', 'm8', 2]],
+      'main', parts, [...all, ['three', 'm8', 1], ['four', 'm8', 2]])
+    assert.deepEqual([brief(details), details.reviewItems], [[], [{ componentCode: 'GB-5782', componentName: '螺栓',
+      reason: 'position_ambiguous', beforeLines: 2, afterLines: 2 }]])
+    const unclear = detailOf(changeBatch(2, [['A', 6, { pathKey: 'moved', spec: 'M10' }]]), changeBatch(1, [['A', 4, { spec: 'M8' }]]))
+    assert.deepEqual([unclear.rows, unclear.reviewItems.map(item => item.reason)], [[], ['part_unclear']])
   })
   await run('details page on their own count while the older page keeps its own', () => {
     const codes = Array.from({ length: 101 }, (_, i) => 'P' + String(i).padStart(3, '0'))

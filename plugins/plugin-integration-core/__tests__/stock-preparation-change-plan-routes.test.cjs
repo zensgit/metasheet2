@@ -409,7 +409,7 @@ test('a replaced batch registration and a membership lost during audit both with
   }
 })
 
-function registeredSnapshotFixture(st) {
+function registeredSnapshotFixture(st, extraLines = []) {
   const { BATCH_OBJECT_ID, LINE_OBJECT_ID, RUN_OBJECT_ID } = require('../lib/stock-preparation-snapshot-reads.cjs')
   const { provisioning, staging, context, services } = st.h
   const batches = [1, 2].map(snapshotVersion => ({
@@ -427,11 +427,11 @@ function registeredSnapshotFixture(st) {
   seed('plm_stock_preparation_project', [{ projectId: 'business', sourceProjectNo: PROJECT, sourceSystem: 'synthetic' }])
   seed(BATCH_OBJECT_ID, batches)
   seed(RUN_OBJECT_ID, batches.map(batch => ({ runId: batch.syncRunId, runType: 'plm_sync', status: 'succeeded',
-    resultShape: JSON.stringify({ snapshotLines: 1 }) })))
-  seed(LINE_OBJECT_ID, batches.map(batch => ({
+    resultShape: JSON.stringify({ snapshotLines: 1 + extraLines.filter(line => line.snapshotBatchId === batch.snapshotBatchId).length }) })))
+  seed(LINE_OBJECT_ID, [...batches.map(batch => ({
     snapshotBatchId: batch.snapshotBatchId, snapshotLineId: 'line-' + batch.snapshotVersion, childDrawingNo: 'SYN-PART',
     designUnit: 'pc', spec: 'M' + batch.snapshotVersion, totalQuantity: batch.snapshotVersion * 2, pathKey: 'private-position',
-  })))
+  })), ...extraLines])
   const reads = []
   context.api.multitable.records.queryRecords = async ({ sheetId, filters }) => {
     reads.push(sheetId)
@@ -622,6 +622,23 @@ test('PULL compares two registered intakes with zero dispatches and audits only 
     assert.deepEqual(checked.slice(2), [receipts[0]])
     expectRefusal(await request({ query: { page: '1' } }), { status: 400, code: 'STOCK_PREPARATION_SNAPSHOT_CHANGES_INVALID' })
     assert.equal(st.audits().length, 2)
+  } finally { st.restore() }
+})
+
+test('the change audit counts version-only lines and review materials that the older rows leave out', async () => {
+  const st = mount({ pilot: false })
+  try {
+    const line = (version, id, childDrawingNo, pathKey, childVersion) => ({ snapshotBatchId: 'batch-' + version,
+      snapshotLineId: id + '-' + version, childDrawingNo, pathKey, childVersion, designUnit: 'pc', spec: 'S', totalQuantity: 1 })
+    const { request } = registeredSnapshotFixture(st, [
+      line(1, 'version', 'SYN-VERSION', 'private-v', 'A'), line(2, 'version', 'SYN-VERSION', 'private-v', 'B'),
+      line(1, 'twice-a', 'SYN-TWICE', 'private-1', 'A'), line(1, 'twice-b', 'SYN-TWICE', 'private-2', 'A'),
+      line(2, 'twice-a', 'SYN-TWICE', 'private-3', 'A'), line(2, 'twice-b', 'SYN-TWICE', 'private-4', 'A'),
+    ])
+    const data = dataOf(await request())
+    assert.deepEqual([data.rows.length, data.details.rows.length, data.details.reviewItems.length], [1, 2, 1])
+    assert.equal(st.audits()[0].detail.recordCount, 3)
+    assert.doesNotMatch(JSON.stringify(st.audits()), /private-|SYN-/)
   } finally { st.restore() }
 })
 
