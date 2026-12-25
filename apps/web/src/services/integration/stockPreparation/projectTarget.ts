@@ -53,6 +53,8 @@
 // number the OPERATOR typed, which is sent in the path and checked against the pending-view target echo, and —
 // on the S3 fields routes only — the three project-level texts the operator reads and edits.
 import { readAuthSessionSignature } from '../../../composables/authPrincipal'
+import type { MetaField, MetaView } from '../../../multitable/types'
+import { filterPropertyVisibleFields } from '../../../multitable/utils/field-permissions'
 import { apiFetch } from '../../../utils/api'
 import { readStockPrepBrowserScope } from '../../../utils/stockPrepBrowserScope'
 import { isStockPreparationDispatchLocatorHandle } from './bomSnapshotDiff'
@@ -649,6 +651,17 @@ type SharedRecreationState = { status: 'ready'; deletionId: string | null } | { 
 /** The server's own word that there is no sheet to open: this project has none, or this site uses no project sheets. */
 export interface StockPrepNoProjectSheet { none: 'absent' | 'disabled' }
 
+/**
+ * What the project page needs to configure Yida targets for its own sheet, or the reason it cannot. Only the cause
+ * is named: no server message, project number or field name travels with a refusal.
+ */
+export type StockPrepYidaConfiguration =
+  | { status: 'ready'; sheetId: string; viewId: string; fields: MetaField[]; views: MetaView[] }
+  | {
+    status: 'absent' | 'archived' | 'sheets-disabled' | 'unreadable' | 'no-export'
+      | 'export-closed' | 'changed' | 'unavailable'
+  }
+
 export interface StockPreparationProjectTargetApi {
   get(projectNo: string, ownerCurrent?: () => boolean): Promise<StockPrepProjectTargetState>
   /** Recheck the active project and the host's view access on an explicit operator click. */
@@ -657,6 +670,8 @@ export interface StockPreparationProjectTargetApi {
   readVerifiedSheet?(projectNo: string, boundSheetId: string | null, current: () => boolean):
     Promise<{ sheetId: string; viewId: string } | StockPrepNoProjectSheet | null>
   readVerifiedYidaSheet?(projectNo: string, boundSheetId: string | null, current: () => boolean): Promise<{ sheetId: string; viewId: string } | null>
+  /** The same proof as `readVerifiedYidaSheet`, plus the fields and views this caller may see. `null` = no sheet confirmed yet. */
+  readYidaConfiguration?(projectNo: string, boundSheetId: string | null, current: () => boolean): Promise<StockPrepYidaConfiguration>
   create(projectNo: string, purpose?: 'pull'): Promise<StockPrepProjectTargetCreated>
   list(ownerCurrent?: () => boolean): Promise<StockPrepProjectTargetList>
   sharedRecreation?(projectNo: string, deletionId?: string): Promise<SharedRecreationState>
@@ -706,6 +721,7 @@ async function readEnvelope<T>(
 }
 
 const TARGET_BASE = '/api/integration/stock-preparation'
+const PROJECT_NO_PATH = /^[A-Za-z0-9][A-Za-z0-9._\-/]{0,79}$/
 
 // The registry derives a handle even if provisioning skipped the view. Require the
 // host's own permission and the specific provisioned grid, never a default view.
@@ -743,6 +759,46 @@ async function readVerifiedProjectContext(sheetId: string, viewId: string, curre
   }
 }
 
+type YidaContext =
+  | { status: 'unreadable' | 'no-export' | 'export-closed' }
+  | { status: 'ready'; views: MetaView[]; fieldPermissions: Record<string, unknown> }
+
+/**
+ * Name why the fill grid cannot carry a Yida configuration. `ready` still passes through `verifiedProjectContext`,
+ * so this read never accepts a sheet the verified jump would refuse. Null = not an answer about this sheet.
+ */
+function yidaContextOf(raw: unknown, sheetId: string, viewId: string): YidaContext | null {
+  if (!isRecord(raw) || !isRecord(raw.sheet) || raw.sheet.id !== sheetId || !isRecord(raw.capabilities)
+    || !isRecord(raw.viewPermissions) || !Array.isArray(raw.views)) return null
+  const { capabilities, viewPermissions } = raw
+  const accessible = (id: unknown) => {
+    const permission = typeof id === 'string' ? viewPermissions[id] : null
+    return isRecord(permission) && permission.canAccess === true
+  }
+  const listed = raw.views.some(view => isRecord(view) && view.id === viewId)
+  if (capabilities.canRead !== true || (listed && !accessible(viewId))) return { status: 'unreadable' }
+  if (capabilities.canExport !== true) {
+    // The host sends this marker only on a sheet it closed for the batched-pull pilot.
+    return { status: isRecord(capabilities.gridExportClosure) ? 'export-closed' : 'no-export' }
+  }
+  if (!verifiedProjectContext(raw, sheetId, viewId, 'yida')) return null
+  const views = raw.views.filter(view => isRecord(view) && accessible(view.id))
+  if (!views.every(view => view.sheetId === sheetId && typeof view.name === 'string' && typeof view.type === 'string'
+    && (view.hiddenFieldIds === undefined || Array.isArray(view.hiddenFieldIds)))) return null
+  return { status: 'ready', views, fieldPermissions: isRecord(raw.fieldPermissions) ? raw.fieldPermissions : {} }
+}
+
+/** The fields route returns hidden fields too: keep only those the context explicitly marks visible. */
+function yidaFieldsOf(raw: unknown, permissions: Record<string, unknown>): MetaField[] | null {
+  if (!isRecord(raw) || !Array.isArray(raw.fields)
+    || !raw.fields.every(field => isRecord(field) && typeof field.id === 'string' && field.id
+      && typeof field.name === 'string' && typeof field.type === 'string')) return null
+  return filterPropertyVisibleFields(raw.fields as MetaField[]).filter(({ id }) => {
+    const permission = permissions[id]
+    return isRecord(permission) && permission.visible === true
+  })
+}
+
 export function readVerifiedTodoContext(sheetId: string, viewId: string, current: () => boolean): Promise<boolean> {
   return readVerifiedProjectContext(sheetId, viewId, current, 'todo')
 }
@@ -760,15 +816,19 @@ export function createStockPreparationProjectTargetApi(scope: IntegrationScope):
     'Project target session changed',
     () => current() && scope.tenantId === tenantId && scope.workspaceId === workspaceId,
   )
+  /** One read's owner: the caller's own check plus the session, browser scope, tenant and workspace it began with. */
+  const boundTo = (current: () => boolean) => {
+    const session = readAuthSessionSignature()
+    const browserScope = readStockPrepBrowserScope()
+    return () => current() && scope.tenantId === tenantId && scope.workspaceId === workspaceId
+      && readAuthSessionSignature() === session && readStockPrepBrowserScope() === browserScope
+  }
   async function readProjectView(
     kind: ProjectViewKind, projectNo: string, boundSheetId: string | null, current: () => boolean,
     onNone?: (none: StockPrepNoProjectSheet['none']) => void,
   ) {
-    const session = readAuthSessionSignature()
-    const browserScope = readStockPrepBrowserScope()
-    const live = () => current() && scope.tenantId === tenantId && scope.workspaceId === workspaceId
-      && readAuthSessionSignature() === session && readStockPrepBrowserScope() === browserScope
-    if (!live() || typeof projectNo !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._\-/]{0,79}$/.test(projectNo)
+    const live = boundTo(current)
+    if (!live() || typeof projectNo !== 'string' || !PROJECT_NO_PATH.test(projectNo)
       || ((kind === 'todo' || boundSheetId !== null) && !isStockPreparationDispatchLocatorHandle(boundSheetId))) return null
     try {
       const target = await readPrivateTarget(projectNo, live)
@@ -785,6 +845,32 @@ export function createStockPreparationProjectTargetApi(scope: IntegrationScope):
     } catch (error) {
       if (live() && isStockPrepProjectSheetsDisabled(error)) onNone?.('disabled')
       return null
+    }
+  }
+  /** Registry, then the host's context, then its fields. Never GET /multitable/views: that route may insert a view. */
+  async function readYidaPages(projectNo: string, boundSheetId: string | null, live: () => boolean): Promise<StockPrepYidaConfiguration> {
+    if (typeof projectNo !== 'string' || !PROJECT_NO_PATH.test(projectNo)
+      || (boundSheetId !== null && !isStockPreparationDispatchLocatorHandle(boundSheetId))) return { status: 'unavailable' }
+    try {
+      const target = await readPrivateTarget(projectNo, live)
+      if (target.status !== 'active') return { status: target.status }
+      const { sheetId, viewId, todoViewId } = target
+      if (!isStockPreparationDispatchLocatorHandle(sheetId) || !isStockPreparationDispatchLocatorHandle(viewId)
+        || viewId === sheetId || viewId === todoViewId) return { status: 'unavailable' }
+      if (boundSheetId !== null && sheetId !== boundSheetId) return { status: 'changed' }
+      const sheet = encodeURIComponent(sheetId)
+      const context = await readPrivatePage(`/api/multitable/context?sheetId=${sheet}&viewId=${encodeURIComponent(viewId)}`,
+        response => readEnvelope(response, 'GET /api/multitable/context', raw => yidaContextOf(raw, sheetId, viewId)),
+        'Project view session changed', live)
+      if (context.status !== 'ready') return { status: context.status }
+      const fields = await readPrivatePage(`/api/multitable/fields?sheetId=${sheet}`,
+        response => readEnvelope(response, 'GET /api/multitable/fields', raw => yidaFieldsOf(raw, context.fieldPermissions)),
+        'Project fields session changed', live)
+      return { status: 'ready', sheetId, viewId, fields, views: context.views }
+    } catch (error) {
+      if (isStockPrepProjectSheetsDisabled(error)) return { status: 'sheets-disabled' }
+      const status = (error as { status?: unknown } | null)?.status
+      return { status: status === 401 || status === 403 ? 'unreadable' : 'unavailable' }
     }
   }
   return {
@@ -818,6 +904,12 @@ export function createStockPreparationProjectTargetApi(scope: IntegrationScope):
     },
     readVerifiedYidaSheet(projectNo, boundSheetId, current) {
       return readProjectView('yida', projectNo, boundSheetId, current)
+    },
+    async readYidaConfiguration(projectNo, boundSheetId, current) {
+      const live = boundTo(current)
+      const result = await readYidaPages(projectNo, boundSheetId, live)
+      // An answer or refusal that outlived its owner says nothing about the page now on screen.
+      return live() ? result : { status: 'changed' }
     },
     async readVerifiedSheet(projectNo, boundSheetId, current) {
       let none: StockPrepNoProjectSheet['none'] | undefined
@@ -990,9 +1082,12 @@ export type StockPrepProjectPullOutcome =
   /** No sheet yet, and this caller cannot create one. */
   | { kind: 'contact_puller' }
   /** Archived: no pull (nor decisions / handoff) until a puller restores it — the grid itself stays fillable (S4: 「恢复并重新拉取」 when `mayRestore`). */
-  | { kind: 'archived'; mayRestore: boolean; state: StockPrepProjectTargetState }
+  /** `foundAfterCreate`: seen only after this run's own create, so whoever shows the project still has it without a sheet. */
+  | { kind: 'archived'; mayRestore: boolean; state: StockPrepProjectTargetState; foundAfterCreate?: true }
   /** The create (or the repair's replay) was refused; nothing was pulled. */
   | { kind: 'create_refused'; status: number; code: string | null }
+  /** The create's answer was lost and no active sheet was found afterwards: it may or may not have been made. */
+  | { kind: 'create_unconfirmed' }
   /** The sheet state could not be read (not the switch-off 404): nothing was pulled. */
   | { kind: 'probe_failed'; status: number; code: string | null }
 
@@ -1011,6 +1106,16 @@ export interface StockPrepProjectPullDeps {
   isCurrent?: () => boolean
   /** A previously confirmed recreation whose manual import has not finished on this panel. */
   sharedRetry?: { deletionId: string | null; remember: (deletionId: string | null) => void }
+}
+
+/**
+ * No answer to the create, a gateway's in its place, or one that cannot be read: the server may have made the sheet.
+ * A 409 without its code too: the browser sends a create again when its connection drops, and that can be EXISTS.
+ */
+function createAnswerLost(error: unknown): boolean {
+  if (projectTargetErrorCode(error) !== null) return false
+  const status = projectTargetErrorStatus(error)
+  return status === 0 || status === 409 || status >= 500 || (error instanceof StockPreparationProjectTargetCallError && error.malformed)
 }
 
 async function rereadCounts(
@@ -1101,10 +1206,14 @@ export async function runStockPreparationProjectPull(
     } catch (error) {
       const code = projectTargetErrorCode(error)
       if (isStockPrepProjectSheetsDisabled(error)) return legacy()
-      if (code !== STOCK_PREP_PROJECT_TARGET_EXISTS_CODE) {
+      if (!createAnswerLost(error) && code !== STOCK_PREP_PROJECT_TARGET_EXISTS_CODE) {
         return { kind: 'create_refused', status: projectTargetErrorStatus(error), code }
       }
-      // EXISTS: a colleague's create won the race — it is this project's one sheet; carry on.
+      // Look once, never create again. A sheet that is there is this project's one sheet, whoever made it. EXISTS too:
+      // the create that won the race may still be at work, and until it is done a preview finds no sheet.
+      const found = await rereadCounts(api, projectNo, deps.isCurrent)
+      if (found?.status === 'archived') return { kind: 'archived', mayRestore: found.may.restore, state: found, foundAfterCreate: true }
+      if (found?.status !== 'active') return { kind: 'create_unconfirmed' }
     } finally {
       deps.onSourceChecked?.()
     }

@@ -6,11 +6,12 @@ import type { MetaField } from '../src/multitable/types'
 import { MultitableApiClient } from '../src/multitable/api/client'
 import type { BatchPushPage, BatchPushPlan, BatchPushSummary } from '../src/multitable/api/batch-push'
 import { resetBusinessTimezone } from '../src/multitable/utils/business-timezone'
+import { projectNoPrefill } from '../src/multitable/utils/project-no-prefill'
 
-const dialogState = vi.hoisted(() => ({ props: null as Record<string, Function> | null }))
+const dialogState = vi.hoisted(() => ({ props: null as Record<string, Function> | null, emit: null as ((event: 'close') => void) | null }))
 vi.mock('../src/multitable/components/MetaRecordApprovalSubmitDialog.vue', () => ({ default: defineComponent({
-  props: ['visible', 'submitBatch', 'previewBatch', 'loadTemplate'], emits: ['batch-submitted', 'close'],
-  setup(props, { emit }) { dialogState.props = props; return () => props.visible ? h('button', { 'data-test-send-form': '', onClick: async () => { await props.loadTemplate('template'); await props.submitBatch({ templateId: 'template', formData: { note: 'Shared' } }); emit('batch-submitted') } }, 'Send form') : null },
+  props: ['visible', 'submitBatch', 'previewBatch', 'loadTemplate', 'initialTemplateId', 'autoPreview', 'projectNo'], emits: ['batch-submitted', 'close'],
+  setup(props, { emit }) { dialogState.props = props; dialogState.emit = emit; return () => props.visible ? h('button', { 'data-test-send-form': '', onClick: async () => { await props.loadTemplate('template'); await props.submitBatch({ templateId: 'template', formData: { note: 'Shared' } }); emit('batch-submitted') } }, 'Send form') : null },
 }) }))
 import MetaBatchPush from '../src/multitable/components/MetaBatchPush.vue'
 
@@ -274,6 +275,124 @@ describe('batch push selection and recovery', () => {
     // Another refusal of the same routes keeps the sentence the server sent.
     const other = new MultitableApiClient({ fetchFn: (async () => new Response(JSON.stringify({ ok: false, error: { code: 'BATCH_OWNER_CHANGED', message: '本组负责人已变化' } }), { status: 409 })) as unknown as typeof fetch })
     await expect(other.sendBatchPushGroup('plan', 'A')).rejects.toThrow('本组负责人已变化')
+  })
+})
+
+describe('direct push', () => {
+  beforeEach(() => useLocale().setLocale('en'))
+  afterEach(() => { app?.unmount(); document.body.innerHTML = ''; vi.restoreAllMocks() })
+  const configured = (): BatchPushPlan => ({ ...plan(), workflow: { templateId: 'template' } })
+  function setupDirect(saved = configured()) {
+    const result = setup()
+    ;(result.client.getBatchWorkflowSettings as ReturnType<typeof vi.fn>).mockResolvedValue({ templateId: 'template' })
+    result.setSaved(saved)
+    return result
+  }
+  const form = () => document.querySelector('[data-test-send-form]')
+  const alert = () => document.querySelector('.batch-push [role="alert"]')?.textContent ?? ''
+
+  it('saves the batch, opens the default workflow without the grouping page and leaves the sending to the user', async () => {
+    const { client } = setupDirect({ ...configured(), workflow: { templateId: 'changed-since' } })
+    await click('Push selected records (2)')
+    expect(document.querySelector('[data-testid="batch-push-direct-hint"]')).toBeNull()
+    await click('Push directly')
+    expect(client.previewBatchPush).toHaveBeenCalledTimes(1)
+    expect(client.previewBatchPush).toHaveBeenCalledWith('sheet', { operationId: expect.any(String), recordIds: ['row-A', 'row-B'], groupFieldIds: [] })
+    expect(form()).not.toBeNull()
+    expect(document.querySelector('.batch-push')).toBeNull()
+    // The saved batch names the workflow, not the settings read when the window opened.
+    expect(dialogState.props!.initialTemplateId).toBe('changed-since')
+    expect(dialogState.props!.autoPreview).toBe(true)
+    expect(client.sendBatchPushGroup).not.toHaveBeenCalled()
+    await click('Send form')
+    expect(client.sendBatchPushGroup.mock.calls).toEqual(['A', 'B'].map(id => ['plan', id, { templateId: 'template', formData: { note: 'Shared' }, definitionId: 'published-definition' }, 'seen-' + id]))
+    expect(document.querySelector('[data-testid="batch-push-summary"]')?.textContent).toContain('2 sent')
+  })
+  it('is off with a reason when the sheet has no default workflow, and off when settings cannot be read', async () => {
+    const { client } = setup()
+    client.getBatchWorkflowSettings.mockRejectedValueOnce(new Error('Settings unavailable'))
+    await click('Push selected records (2)')
+    expect(button('Push directly').disabled).toBe(true)
+    await click('Reload push settings')
+    expect(button('Push directly').disabled).toBe(true)
+    expect(button('Preview batches').disabled).toBe(false)
+    useLocale().setLocale('zh-CN'); await nextTick()
+    expect(document.querySelector('[data-testid="batch-push-direct-hint"]')?.textContent).toContain('自动化 → 批次下推与办理设置')
+    expect(button('直接下推').disabled).toBe(true)
+    expect(client.previewBatchPush).not.toHaveBeenCalled()
+  })
+  it('refuses more than 500 records', async () => {
+    const { client, props } = setupDirect()
+    props.selectedIds = Array.from({ length: 501 }, (_, index) => `row-${index}`); await nextTick()
+    await click('Push selected records (501)')
+    expect(button('Push directly').disabled).toBe(true)
+    expect(client.previewBatchPush).not.toHaveBeenCalled()
+  })
+  it.each<[string, (saved: BatchPushPlan) => void, string]>([
+    ['a changed record', saved => { saved.groups[1].records[0].changed = true }, 'changed or were deleted'],
+    ['a deleted record', saved => { Object.assign(saved.groups[1].records[0], { changed: true, missing: true }) }, 'changed or were deleted'],
+    ['a group without owners', saved => { saved.workflow!.ownerFieldId = 'owner'; saved.groups[0].ownerIds = ['u']; saved.groups[1].ownerIds = null }, 'no owner'],
+    ['no default workflow any more', saved => { saved.workflow!.templateId = null }, 'no longer has a default workflow'],
+    ['a group that was already sent', saved => { saved.groups[0].instanceId = 'instance-A' }, 'already handled'],
+    ['a group with a prepared request', saved => { saved.groups[0].hasRequest = true }, 'already handled'],
+  ])('stops on the grouping page for %s and neither refreshes nor sends', async (_name, change, reason) => {
+    const saved = configured(); change(saved)
+    const { client } = setupDirect(saved)
+    await click('Push selected records (2)'); await click('Push directly')
+    expect(form()).toBeNull()
+    expect(document.querySelector('[data-testid="batch-push-summary"]')).not.toBeNull()
+    expect(alert()).toContain(reason)
+    expect(client.refreshBatchPushGroup).not.toHaveBeenCalled()
+    expect(client.sendBatchPushGroup).not.toHaveBeenCalled()
+  })
+  it('shows a refusal of the preview itself and opens nothing', async () => {
+    const { client } = setupDirect()
+    client.previewBatchPush.mockRejectedValueOnce(new Error('Workflow stopped'))
+    await click('Push selected records (2)'); await click('Push directly')
+    expect(form()).toBeNull()
+    expect(alert()).toBe('Workflow stopped')
+  })
+  it('does not accept a group without human steps, and returns to the manual form after closing', async () => {
+    const { client } = setupDirect()
+    const previewBatchRoute = client.previewBatchRoute as unknown as ReturnType<typeof vi.fn>
+    previewBatchRoute.mockResolvedValue([
+      { groupId: 'A', position: 0, preview: { truncated: false, route: [{ nodeKey: 'review', nodeLabel: 'Review' }] } },
+      { groupId: 'B', position: 1, preview: { truncated: false, route: [] } },
+    ])
+    await click('Push selected records (2)'); await click('Push directly')
+    const dialog = dialogState.props!
+    await dialog.loadTemplate('template')
+    await expect(dialog.previewBatch({ templateId: 'template', formData: {} })).rejects.toThrow('Group 2 has no human steps')
+    dialogState.emit!('close'); await flush()
+    await click('Choose workflow and push (2 groups)')
+    expect(dialogState.props!.autoPreview).toBe(false)
+    await dialog.loadTemplate('template')
+    expect((await dialog.previewBatch({ templateId: 'template', formData: {} })).route).toHaveLength(1)
+  })
+  it('takes the project number from the saved batch, only for the groups that will be sent', async () => {
+    const saved = configured()
+    saved.fields = [{ id: 'number', name: '项目号', type: 'string' }]
+    saved.groups[0].records[0].data = { number: 'P-1' }; saved.groups[1].records[0].data = { number: 'P-2' }
+    setupDirect(saved)
+    await click('Push selected records (2)'); await click('Preview batches'); await click('Choose workflow and push (2 groups)')
+    expect(dialogState.props!.projectNo).toEqual({ value: '', mixed: true })
+    dialogState.emit!('close'); await flush()
+    document.querySelector<HTMLInputElement>('[data-group-id="B"] input')!.click(); await nextTick()
+    await click('Choose workflow and push (1 groups)')
+    expect(dialogState.props!.projectNo).toEqual({ value: 'P-1', mixed: false })
+  })
+  it('fills in a project number only from one text column with one value on every record', () => {
+    const column = { id: 'number', name: '项目号', type: 'string' }
+    const rows = [{ number: 'P-1' }, { number: 'P-1' }]
+    const none = { value: '', mixed: false }
+    expect(projectNoPrefill([column, { id: 'x', name: '其他', type: 'string' }], rows)).toEqual({ value: 'P-1', mixed: false })
+    expect(projectNoPrefill([column], [...rows, { number: 'P-2' }])).toEqual({ value: '', mixed: true })
+    expect(projectNoPrefill([column], [...rows, { number: ' ' }])).toEqual(none)
+    expect(projectNoPrefill([column], [...rows, undefined])).toEqual(none)
+    expect(projectNoPrefill([column, { ...column, id: 'second' }], rows)).toEqual(none)
+    expect(projectNoPrefill([{ ...column, type: 'number' }], rows)).toEqual(none)
+    expect(projectNoPrefill([{ ...column, name: '项目号 ' }], rows)).toEqual(none)
+    expect(projectNoPrefill([column], [])).toEqual(none)
   })
 })
 

@@ -2962,6 +2962,8 @@ test.describe('备料分批拉取 step 4 PR-7 —— 拉取待确认', () => {
     const confirm = page.getByTestId('stock-prep-project-target-lifecycle-confirm')
     const notice = page.getByTestId('stock-prep-project-target-lifecycle-result')
     const raw = page.getByTestId('stock-prep-received-lines')
+    // Archive and restore sit in 「高级」, which closes again whenever the project changes.
+    const openAdvanced = () => page.getByTestId('stock-prep-project-advanced').locator('summary').first().click()
     const selectProject = async (projectNo: string) => {
       await page.getByTestId('stock-prep-project-board-switch').click()
       await page.getByTestId('stock-prep-project-board-input').fill(projectNo)
@@ -2984,6 +2986,7 @@ test.describe('备料分批拉取 step 4 PR-7 —— 拉取待确认', () => {
     await expect(target).toHaveAttribute('data-target-status', 'archived')
     await expect(batches).toHaveCount(0)
     const firstTargetReadsA = log.count('GET', targetPath(SYN_PROJECT_A))
+    await openAdvanced()
     await restore.click()
     await typed.fill(SYN_PROJECT_A)
     const restoringA = waitFor(targetPath(SYN_PROJECT_A) + '/restore', 'POST')
@@ -2997,6 +3000,7 @@ test.describe('备料分批拉取 step 4 PR-7 —— 拉取待确认', () => {
         rows: [{ snapshotLineId: 'syn-overlap-b-line-0002', sourceVersion: 'SYN-V2-B' }],
       })
       await expect(raw.locator('[data-received-line="syn-overlap-b-line-0002"]')).toBeVisible()
+      await openAdvanced()
       await archive.click()
       await typed.fill(SYN_PROJECT_B)
     } finally {

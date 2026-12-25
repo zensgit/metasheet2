@@ -1,5 +1,5 @@
 <template>
-  <section class="target-edit" data-testid="sp-yida-target-editor">
+  <section class="target-edit" data-testid="sp-yida-target-editor" @input="touched = true" @change="touched = true">
     <header>
       <strong>{{ !target ? '添加宜搭目标' : previous ? '编辑推送配置' : '关联本表' }}</strong>
       <button type="button" :disabled="saving" data-testid="sp-target-cancel" @click="emit('close')">返回列表</button>
@@ -30,11 +30,13 @@ type="button" :disabled="saving" data-testid="sp-target-connection-toggle"
       :preset="target ? { ...target, connectionId: previous?.connectionId } : undefined"
       @catalog-change="readCatalog"
     />
+    <p v-if="!catalog && draft" role="status" data-testid="sp-target-draft-kept">已填的对应和选项暂时保留。重新读取同一张表单后，仍适用的会恢复。</p>
     <template v-if="catalog">
       <p v-if="duplicate" role="alert">此应用下的表单已登记，请返回列表，选择「关联本表」或「编辑」。</p>
       <p v-if="unavailable" role="alert">原配置中有已删除或不支持的宜搭字段，请按当前表单重新核对。</p>
+      <p v-if="rereadNote" role="status" data-testid="sp-target-reread">{{ rereadNote }}</p>
       <StockPreparationYidaFieldMap
-        v-model="rows" :fields="visible" :primary="primary" :saved="!!previous" :disabled="saving"
+        v-model="rows" :fields="visible" :primary="primary" :saved="!!previous" :reread="!!rereadNote" :disabled="saving"
         :issue="mapping.issue" :unsupported="catalog.fields.length - rows.length"
       />
       <div class="target-edit__checks">
@@ -71,7 +73,7 @@ import { randomUuid } from '../../../utils/uuid'
 import { YidaOwnerClientError, type YidaOwnerClient, type YidaOwnerTarget } from '../../../services/integration/yidaOwner'
 import { validYidaConnectionName, type createYidaInitializationClient, type YidaInitializationState } from '../../../services/integration/yidaInitialization'
 import StockPreparationYidaFieldMap from './StockPreparationYidaFieldMap.vue'
-import { buildTargetMapping, targetMappingRows, type YidaSheetMapping, type YidaTargetCatalog, type YidaTargetSetting } from '../../../services/integration/yidaTargetSettings'
+import { buildTargetMapping, droppedYidaRows, targetMappingRows, type YidaSheetMapping, type YidaTargetCatalog, type YidaTargetSetting } from '../../../services/integration/yidaTargetSettings'
 import type { MetaField, MetaView } from '../../../multitable/types'
 import StockPreparationYidaConnectionReuse from './StockPreparationYidaConnectionReuse.vue'
 
@@ -99,6 +101,9 @@ const name = ref(props.previous?.name ?? (primary.value ? '产品资料表' : ''
 const viewId = ref(props.previous?.viewId ?? ''), enabled = ref(props.previous?.enabled ?? true)
 const reviewRef = ref(''), confirmed = ref(false), register = ref(false), saving = ref(false), error = ref('')
 const catalog = shallowRef<YidaTargetCatalog | null>(null)
+// Input events bubble up from every field, including the credential inputs of the connection picker.
+const touched = ref(false)
+defineExpose({ dirty: touched, saving })
 const rows = ref<YidaSheetMapping[]>([])
 const unknownView = computed(() => !!viewId.value && !props.views.some(view => view.id === viewId.value))
 const duplicate = computed(() => !target.value && props.targets.some(item => item.appType === catalog.value?.appType && item.formUuid === catalog.value?.formUuid))
@@ -107,10 +112,24 @@ const visible = computed(() => {
   const hidden = props.views.find(view => view.id === viewId.value)?.hiddenFieldIds ?? []
   return props.fields.filter(field => !hidden.includes(field.id))
 })
+// Every re-read clears the catalog first. What was filled in waits here until the same form is read again.
+const draft = shallowRef<{ appType: string; formUuid: string; rows: YidaSheetMapping[] } | null>(null)
+const rereadNote = ref('')
 function readCatalog(value: YidaTargetCatalog | null) {
+  if (catalog.value) draft.value = { appType: catalog.value.appType, formUuid: catalog.value.formUuid, rows: rows.value }
   showConnection.value = false
   catalog.value = value
-  rows.value = value ? targetMappingRows(value, visible.value, primary.value, props.previous) : []
+  if (value) touched.value = true
+  const kept = value && draft.value?.appType === value.appType && draft.value.formUuid === value.formUuid ? draft.value.rows : []
+  rows.value = value ? targetMappingRows(value, visible.value, primary.value, props.previous, kept) : []
+  rereadNote.value = kept.length ? describeReread(kept) : ''
+}
+function describeReread(kept: readonly YidaSheetMapping[]) {
+  const dropped = droppedYidaRows(kept, rows.value)
+  const added = rows.value.filter(row => !kept.some(old => old.target === row.target)).length
+  return (dropped.length
+    ? `已重新读取表单。${dropped.map(label => `「${label}」`).join('')}已不在表单中或改了类型，原来的对应和选项已清除，其余已保留。`
+    : '已重新读取表单，已填的对应和选项都已保留。') + (added ? `表单新增 ${added} 个字段，请核对。` : '')
 }
 const mapping = computed(() => {
   if (!catalog.value) return { issue: '', value: null }
@@ -137,13 +156,19 @@ const errorNote = ref<HTMLElement | null>(null)
 // The server answers with a closed code only. Each sentence names what the owner can do about that code.
 const saveFailures: Readonly<Record<string, string>> = {
   YIDA_INITIALIZATION_CONFLICT: '没有保存。可能是所选连接的凭据、组织 ID，或项目号、物料编码等关键字段的对应与登记此目标时不一致，也可能是配置已在别处改过。请先返回列表刷新，再用登记时的连接和字段对应重试。',
-  YIDA_INITIALIZATION_FORM_READ_REQUIRED: '没有保存。表单字段的读取结果已过期，或与当前的字段对应不符。请点「查看连接」重新读取表单字段。重新读取会重建下方的字段对应，请先记下手工填写的选项。',
+  YIDA_INITIALIZATION_FORM_READ_REQUIRED: '没有保存。表单字段的读取结果已过期，或与当前的字段对应不符。请点「查看连接」重新读取表单字段，仍适用的对应和选项会保留。',
+  YIDA_SETTING_CHANGED: '没有保存。此配置已被别处修改。请返回列表并刷新，打开最新配置后再改。',
+  YIDA_SETTING_EXISTS: '没有保存。本表已有这张宜搭表单的推送配置。请返回列表并刷新，点「编辑」修改。',
+  YIDA_SETTING_CONNECTION_CHANGED: '没有保存。所选连接刚刚更新过。请点「查看连接」重新读取表单字段，仍适用的对应和选项会保留。',
+  YIDA_SETTING_TARGET_MISMATCH: '没有保存。所选连接的凭据、执行人或组织 ID 与登记此目标时不一致。请点「查看连接」，换回登记时使用的连接。',
   YIDA_INITIALIZATION_CONNECTION_REVOKED: '没有保存。所选的宜搭连接已停用或已被删除，请点「查看连接」换一个可用的连接。',
   YIDA_INITIALIZATION_APP_MISMATCH: '没有保存。所选连接属于另一个宜搭应用，请点「查看连接」选择此表单所在应用的连接。',
   YIDA_INITIALIZATION_INPUT: '没有保存。有字段对应或选项不符合要求，请核对必填项、字段类型和宜搭选项。',
   YIDA_OWNER_HTTP_INPUT: '没有保存。有字段对应或选项不符合要求，请核对必填项、字段类型和宜搭选项。',
   YIDA_CONNECTION_TEST_DISABLED: '没有保存。保存连接、测试连接或读取表单字段的开关未开启，请联系平台管理员。',
 }
+// Only the product form also seals which fields identify a record.
+const primaryMismatch = '没有保存。所选连接的凭据、执行人或组织 ID，或项目号、图号等关键字段的对应，与登记此目标时不一致。请换回登记时使用的连接和对应。'
 async function save() {
   const data = mapping.value.value, directory = catalog.value
   if (!maySave.value || !data || !directory) return
@@ -175,9 +200,11 @@ async function save() {
     if (!signal.aborted) emit('saved', saved)
   } catch (reason) {
     if (signal.aborted) return
-    const code = reason instanceof YidaOwnerClientError ? reason.code : ''
+    const refusal: { code: string; reason?: string } = reason instanceof YidaOwnerClientError ? reason : { code: '' }
+    const code = refusal.reason ?? refusal.code
     confirmed.value = false; register.value = false
     error.value = !target.value ? '未确认登记结果。请刷新目标列表核对后再操作。'
+      : code === 'YIDA_SETTING_TARGET_MISMATCH' && primary.value ? primaryMismatch
       : Object.hasOwn(saveFailures, code) ? saveFailures[code]
         : code.endsWith('_DENIED') ? '没有保存此配置的权限。'
           : '未确认配置保存结果。请刷新列表核对，必要时重新读表。已登记的目标无需再次登记。'

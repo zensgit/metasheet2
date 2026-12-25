@@ -126,17 +126,21 @@ function isEligibleSourceKind(kind) {
  * one place both the picker and the POST consult — rather than being left to surface later as a
  * refusal an admin cannot connect to anything they did.
  *
+ * `alreadyBound` asks about the source an action reads TODAY rather than a candidate: a failed last test
+ * (`error`) does not stop those reads, so it is not a reason to call the source unreadable.
+ *
  * Passing `requiredKind` is therefore how a caller says "for THIS action, as deployed". Omitting it
  * keeps the old, wider question ("is this a bindable 备料 source at all") for callers that genuinely
  * have no action context.
  */
-function sourceBindingRefusalReason(system, { dataSourceAccessible, requiredKind } = {}) {
+function sourceBindingRefusalReason(system, { dataSourceAccessible, requiredKind, alreadyBound = false } = {}) {
   if (!isPlainObject(system)) return 'not_found'
   if (!isEligibleSourceKind(system.kind)) return 'kind_ineligible'
   const wanted = optionalString(requiredKind)
   if (wanted && optionalString(system.kind) !== wanted) return 'kind_mismatch'
   if (INELIGIBLE_ROLES.includes(optionalString(system.role))) return 'role_ineligible'
-  if (optionalString(system.status) !== ELIGIBLE_STATUS) return 'not_active'
+  const status = optionalString(system.status)
+  if (status !== ELIGIBLE_STATUS && !(alreadyBound && status === 'error')) return 'not_active'
   // The #5401 join. A `data-source:*` system carries only a REFERENCE to a core data source, and the
   // right to use that source is the owner's, not the integration admin's — `assertAccess` has no
   // admin bypass on the data plane. `false` here is the host facade's uniform refusal (owner

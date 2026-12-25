@@ -26,7 +26,9 @@ import {
 const props = defineProps<{
   config: Record<string, unknown>
   readOnly: boolean
+  branchDisabled?: boolean
   stepOutputsOn: boolean
+  scheduledReadsOn: boolean
   /** Names the other steps of the rule have now. */
   takenNames: readonly string[]
   earlierSteps: ReadonlyArray<{ stepKey: string; columns: readonly string[] }>
@@ -35,6 +37,10 @@ const props = defineProps<{
   /** Both switches on: the picked-row editor can be changed. */
   rowInputOn: boolean
   isFirstRead: boolean
+  /** The deployment lets a confirmed preview be written to the picked row. */
+  writeBackOn: boolean
+  /** Columns of the rule's last read or convert step: what a preview shows. */
+  resultColumns: readonly string[]
   /** Columns of the steps some later step reads together with the picked row. */
   mergedColumns: readonly string[]
   /** The columns the first read declares: any read of the rule may use one as its number. */
@@ -121,6 +127,16 @@ function rowFieldOptions(currentId: string): Array<{ id: string; label: string }
   return options
 }
 
+const writeBack = computed(() => (Array.isArray(cfg.ccWriteBack) ? cfg.ccWriteBack : []))
+const showWriteBack = computed(() => props.isFirstRead && (writeBack.value.length > 0 || (props.writeBackOn && rowColumns.value.length > 0)))
+const writeBackDisabled = computed(() => rowControlsDisabled.value || !props.writeBackOn)
+const writeBackColumns = (current: string) => (!current || props.resultColumns.includes(current) ? props.resultColumns : [current, ...props.resultColumns])
+/** A field can take one column only, so one that is already chosen on another line is left out. */
+const writeBackFields = (current: string) => rowFieldOptions(current).filter(({ id }) => id === current || !writeBack.value.some(({ fieldId }) => fieldId === id))
+function addWriteBack(): void {
+  cfg.ccWriteBack = [...writeBack.value, { fieldId: '', column: '' }]
+}
+
 function addRowColumn(): void {
   if (!Array.isArray(cfg.ccRowColumns)) cfg.ccRowColumns = []
   if (cfg.ccRowColumns.length >= ROW_INPUT_MAX_COLUMNS) return
@@ -131,6 +147,8 @@ function addRowColumn(): void {
 function removeRowColumn(index: number): void {
   cfg.ccRowColumns?.splice(index, 1)
   appliedRowNames.splice(index, 1)
+  // Without a picked row there is nothing to write back to: gone from the screen as it will be from the rule.
+  if (rowColumns.value.length === 0) cfg.ccWriteBack = []
 }
 
 /** Runs when the author has finished the name (left the box or pressed Enter), never on what is typed on the way. */
@@ -246,14 +264,14 @@ const referenceSentence = computed(() => {
 })
 
 onMounted(() => {
-  void load()
+  if (!props.branchDisabled) void load()
 })
 </script>
 
 <template>
   <div class="ms-cc" data-action-config="call_connection">
     <div v-if="readOnly" class="ms-cc__note" role="status" data-field="callConnectionDisabled">
-      {{ automationLabel('callConnection.disabled', isZh) }}
+      {{ automationLabel(branchDisabled ? 'conditionBranch.stepsOff' : 'callConnection.disabled', isZh) }}
     </div>
     <div
       v-if="!stepOutputsOn && (cfg.ccStepKey !== '' || cfg.ccKeyMode === 'reference' || cfg.ccKeyMode === 'row' || rowColumns.length > 0)"
@@ -394,6 +412,10 @@ onMounted(() => {
       </button>
     </template>
 
+    <div v-if="isFirstRead && !readOnly && !scheduledReadsOn && !showRowPreview" class="ms-cc__note" role="status" data-field="callConnectionScheduleOff">
+      {{ automationLabel('callConnection.scheduleOff', isZh) }}
+    </div>
+
     <section v-if="showRowSection" class="ms-cc__rows" data-field="callConnectionRowInput">
       <div class="ms-cc__label">{{ automationLabel('callConnection.rowSection', isZh) }}</div>
       <div v-if="showRowPreview" class="ms-cc__note" role="status" data-field="callConnectionRowPreviewOnly">
@@ -440,6 +462,36 @@ onMounted(() => {
         @click="addRowColumn"
       >
         {{ automationLabel('callConnection.rowAdd', isZh) }}
+      </button>
+    </section>
+
+    <section v-if="showWriteBack" class="ms-cc__rows" data-field="callConnectionWriteBack">
+      <div class="ms-cc__label">{{ automationLabel('callConnection.writeBackSection', isZh) }}</div>
+      <div class="ms-cc__note" role="status" data-field="callConnectionWriteBackNote">
+        {{ automationLabel(writeBackOn ? 'callConnection.writeBackNote' : 'callConnection.writeBackOff', isZh) }}
+      </div>
+      <div v-for="(entry, index) in writeBack" :key="index" class="ms-cc__row" :data-write-back="index">
+        <label class="ms-cc__label">{{ automationLabel('callConnection.writeBackColumn', isZh) }}</label>
+        <el-select v-model="entry.column" class="ms-cc__control" :disabled="writeBackDisabled" data-field="callConnectionWriteBackColumn">
+          <el-option v-for="column in writeBackColumns(entry.column)" :key="column" :value="column" :data-value="column" :label="column" />
+        </el-select>
+        <label class="ms-cc__label">{{ automationLabel('callConnection.writeBackField', isZh) }}</label>
+        <el-select v-model="entry.fieldId" class="ms-cc__control" :disabled="writeBackDisabled" data-field="callConnectionWriteBackField">
+          <el-option v-for="field in writeBackFields(entry.fieldId)" :key="field.id" :value="field.id" :data-value="field.id" :label="field.label" />
+        </el-select>
+        <button type="button" class="ms-cc__retry" data-field="callConnectionWriteBackRemove" :disabled="controlsDisabled" @click="cfg.ccWriteBack?.splice(index, 1)">
+          {{ automationLabel('callConnection.rowRemove', isZh) }}
+        </button>
+      </div>
+      <button
+        v-if="writeBackOn"
+        type="button"
+        class="ms-cc__retry"
+        data-field="callConnectionWriteBackAdd"
+        :disabled="writeBackDisabled || writeBack.length >= ROW_INPUT_MAX_COLUMNS || resultColumns.length === 0"
+        @click="addWriteBack"
+      >
+        {{ automationLabel('callConnection.writeBackAdd', isZh) }}
       </button>
     </section>
   </div>

@@ -25,14 +25,15 @@ type Row = Record<string, unknown>
 //   SOURCE_PROJECT_MISMATCH   a bound row whose preset project cell is not the project its binding names;
 //   SOURCE_KEY_MISMATCH       a bound row whose preset row-id cell is not the key value the server read;
 //   SOURCE_KEY_FIELD_MISMATCH a bound draft whose preset row id does not name the bound key field;
-//   SOURCE_OPTION_UNMAPPED    a row whose only problem is a cell value without an option in its choice field.
+//   SOURCE_OPTION_UNMAPPED    a row whose only problem is a cell value without an option in its choice field;
+//   SOURCE_REQUIRED_EMPTY     a row whose required field is empty, with no other problem than that or an unmapped option.
 // Database, decryption and every other failure keep UNAVAILABLE.
 type ErrorCode = 'INPUT' | 'NOT_FOUND' | 'CONFLICT' | 'EXPIRED' | 'REVOKED' | 'CANCELLED' | 'UNAVAILABLE' | 'LIMIT' | 'IDENTITY_RESERVED'
   | 'GENERATED_LAYOUT_CONFLICT' | SourceProblem
 type SourceProblem = 'SOURCE_UNBOUND' | 'SOURCE_PROJECT_MISMATCH' | 'SOURCE_KEY_MISMATCH' | 'SOURCE_KEY_FIELD_MISMATCH'
-  | 'SOURCE_OPTION_UNMAPPED'
+  | 'SOURCE_OPTION_UNMAPPED' | 'SOURCE_REQUIRED_EMPTY'
 const SOURCE_PROBLEMS = new Set<unknown>(['SOURCE_UNBOUND', 'SOURCE_PROJECT_MISMATCH', 'SOURCE_KEY_MISMATCH', 'SOURCE_KEY_FIELD_MISMATCH',
-  'SOURCE_OPTION_UNMAPPED'])
+  'SOURCE_OPTION_UNMAPPED', 'SOURCE_REQUIRED_EMPTY'])
 const CODES = new Set<unknown>(['INPUT', 'NOT_FOUND', 'CONFLICT', 'EXPIRED', 'REVOKED', 'CANCELLED', 'UNAVAILABLE', 'LIMIT', 'IDENTITY_RESERVED',
   'GENERATED_LAYOUT_CONFLICT', ...SOURCE_PROBLEMS])
 const ownErrors = new WeakMap<object, ErrorCode>()

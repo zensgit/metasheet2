@@ -31,6 +31,10 @@ const reservedNames = new Map([
   ['非标设备', 'custom'], ['custom equipment', 'custom'],
   ['售后备件', 'spare'], ['after-sales spares', 'spare'],
 ])
+/** The built-in plans keep their names, in either language. No copy or shared plan may take one. */
+function isReservedPlanName(name) {
+  return typeof name === 'string' && reservedNames.has(name.trim().toLowerCase())
+}
 const MATERIAL_CHANGE_RULES_HISTORY_LIMIT = 10
 // These choices are operator suggestions in a versioned plan. Execution and review use their own contracts.
 const actionChoices = {
@@ -157,6 +161,8 @@ function parseRulesAtReceipt(snapshot) {
 }
 
 module.exports = {
+  parsePlan,
+  isReservedPlanName,
   readRegisteredMaterialChangeRules,
   rulesAtReceipt,
   parseRulesAtReceipt,

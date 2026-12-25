@@ -30,6 +30,7 @@ const listSystems = vi.hoisted(() => vi.fn())
 const flagState = vi.hoisted(() => ({
   integrationAutomationCallConnection: false as boolean,
   automationStepOutputs: false as boolean,
+  integrationAutomationCallConnectionSchedule: true as boolean,
 }))
 
 vi.mock('../src/stores/featureFlags', () => ({
@@ -943,7 +944,7 @@ describe('call_connection rule editor', () => {
     expect(style).not.toMatch(/#[0-9a-fA-F]{3,8}\b/)
     expect(style).not.toMatch(/rgb\(|hsl\(/)
     expect(BRANCH_AUTHORABLE_ACTION_TYPES as readonly string[]).not.toContain('call_connection')
-    expect(CONDITION_BRANCH_AUTHORABLE_ACTION_TYPES as readonly string[]).not.toContain('call_connection')
+    expect(CONDITION_BRANCH_AUTHORABLE_ACTION_TYPES).toContain('call_connection')
     expect(CALL_CONNECTION_MAX_STEPS).toBe(8)
     const nine = Array.from({ length: 9 }, () => ({ type: 'call_connection', config: {} }))
     expect(validateCallConnectionPlacement({ actionType: 'call_connection', actionConfig: {}, actions: nine }))
