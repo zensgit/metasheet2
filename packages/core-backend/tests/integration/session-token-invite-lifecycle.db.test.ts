@@ -175,6 +175,7 @@ async function answer(pending: PromiseLike<{ status: number; body: unknown }>): 
 }
 
 const http = {
+  login: (identifier: string, password: string) => answer(request(pinned.url()).post('/api/auth/login').send({ identifier, password })),
   gated: (token: string) => answer(request(pinned.url()).get('/gated').auth(token, { type: 'bearer' })),
   me: (token: string) => answer(request(pinned.url()).get('/api/auth/me').auth(token, { type: 'bearer' })),
   adminInvites: (token: string) => answer(request(pinned.url()).get('/api/admin/invites').auth(token, { type: 'bearer' })),
@@ -656,27 +657,36 @@ describeIfDatabase('session tokens and the invite lifecycle (real PostgreSQL)', 
     })
 
     it.each([
-      ['every session of the account is ended', "UPDATE user_session_revocations SET revoked_after = clock_timestamp(), reason = 'admin-force-logout' WHERE user_id = $1"],
-      ['the access of the account changes', 'UPDATE users SET access_generation = COALESCE(access_generation, 0) + 1 WHERE id = $1'],
+      ['every session of the account is ended', 'UPDATE user_session_revocations SET revoked_after = clock_timestamp() WHERE user_id = $1 RETURNING user_id, revoked_after'],
+      ['the access of the account changes', 'UPDATE users SET access_generation = COALESCE(access_generation, 0) + 1 WHERE id = $1 RETURNING id AS user_id'],
     ])('is not issued when %s between the acceptance and the sign-in; the acceptance stays', async (_label, change) => {
       const admin = await seedUser({ admin: true })
       const invitee = await seedUser()
       const invite = await recordInviteFor(invitee, admin)
-      let placed = 0
+      let changed: Array<Record<string, unknown>> = []
       queryHooks.before = async (sql, run) => {
         if (!SESSION_REGISTRATION.test(sql)) return
         queryHooks.before = null
-        placed += 1
-        await run(change, [invitee.id])
+        changed = (await run(change, [invitee.id])).rows
       }
 
       const answered = await http.accept(invite.token)
 
-      expect(placed).toBe(1)
-      expect(answered).toEqual({ status: 500, body: { success: false, error: 'Invite accepted but automatic login failed' } })
+      expect(changed).toHaveLength(1)
+      expect(changed[0].user_id).toBe(invitee.id)
+      expect(answered).toEqual({
+        status: 500,
+        body: { success: false, error: 'Invite accepted but automatic login failed', code: 'INVITE_ACCEPTED_LOGIN_REQUIRED' },
+      })
       expect((await snapshot(invitee.id)).sessions).toEqual([])
       expect((await inviteRow(invite.inviteId)).status).toBe('accepted')
-      expect(await authService.checkPasswordLogin(invitee.email, NEW_PASSWORD)).not.toBeNull()
+
+      // A token issued in the same second as the cutoff is still revoked.
+      if (changed[0].revoked_after) await new Promise((resolve) => setTimeout(resolve, 1005 - Date.now() % 1000))
+      const signedIn = await http.login(invitee.email, NEW_PASSWORD)
+      expect(signedIn.status).toBe(200)
+      const { token } = (signedIn.body as { data: { token: string } }).data
+      expect(await http.gated(token)).toEqual({ status: 200, body: { ok: true, userId: invitee.id } })
     })
   })
 

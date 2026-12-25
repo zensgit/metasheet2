@@ -1228,8 +1228,9 @@ authRouter.post('/invite/accept', async (req: Request, res: Response) => {
           passwordChangeWatermark,
           origin: closedPasswordOrigin(),
         })
-        const tenantId = authService.readTokenPayload(sessionToken)?.tenantId
-        result = { user: tenantId ? { ...user, tenantId } : user, token: sessionToken }
+        // Roles can change while we wait for the next second.
+        const currentUser = await authService.verifyToken(sessionToken)
+        if (currentUser) result = { user: currentUser, token: sessionToken }
       }
     } catch (error) {
       logger.error('Automatic login after invite acceptance failed', error instanceof Error ? error : undefined)
@@ -1238,6 +1239,7 @@ authRouter.post('/invite/accept', async (req: Request, res: Response) => {
       return res.status(500).json({
         success: false,
         error: 'Invite accepted but automatic login failed',
+        code: 'INVITE_ACCEPTED_LOGIN_REQUIRED',
       })
     }
 

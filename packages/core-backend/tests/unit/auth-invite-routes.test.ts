@@ -11,7 +11,6 @@ const authServiceMocks = vi.hoisted(() => ({
   checkPasswordLogin: vi.fn(),
   resolveSessionTenantId: vi.fn(),
   sessionExpiresAt: vi.fn(),
-  readTokenPayload: vi.fn(),
   register: vi.fn(),
   refreshToken: vi.fn(),
   verifyToken: vi.fn(),
@@ -502,7 +501,7 @@ describe('auth invite routes', () => {
       .mockResolvedValueOnce({ rows: [{ id: 'session-1', user_id: 'user-1' }] })
       .mockResolvedValueOnce({ rows: [] }) // last_login_at
     bcryptMocks.hash.mockResolvedValue('hashed-password')
-    authServiceMocks.checkPasswordLogin.mockResolvedValue({
+    const user = {
       id: 'user-1',
       email: 'alpha@example.com',
       name: 'Alpha User',
@@ -511,11 +510,13 @@ describe('auth invite routes', () => {
       access_generation: 1,
       created_at: new Date('2026-03-13T00:00:00.000Z'),
       updated_at: new Date('2026-03-13T00:00:00.000Z'),
-    })
+    }
+    // Admin access was removed while the session waited for the next second.
+    authServiceMocks.checkPasswordLogin.mockResolvedValue({ ...user, role: 'admin', permissions: ['attendance:admin'] })
+    authServiceMocks.verifyToken.mockResolvedValue({ ...user, tenantId: 'org-1' })
     authServiceMocks.resolveSessionTenantId.mockResolvedValue('org-1')
     authServiceMocks.sessionExpiresAt.mockReturnValue(1773446701)
     authServiceMocks.createToken.mockReturnValue('jwt-after-invite')
-    authServiceMocks.readTokenPayload.mockReturnValue({ tenantId: 'org-1' })
 
     const response = await invokeRoute('post', '/invite/accept', {
       body: {
@@ -572,10 +573,15 @@ describe('auth invite routes', () => {
       expect.objectContaining({ id: 'user-1', tenantId: 'org-1' }),
       expect.objectContaining({ externalAuth: false, issuedAt: 1773360301 }),
     )
-    expect((response.body as Record<string, any>).data.user).toMatchObject({ id: 'user-1', tenantId: 'org-1' })
-    expect((response.body as Record<string, any>).data.token).toBe('jwt-after-invite')
-    expect((response.body as Record<string, any>).data.features.attendance).toBe(true)
-    expect((response.body as Record<string, any>).data.onboarding.homePath).toBe('/attendance')
+    expect(response.body).toMatchObject({
+      data: {
+        user: { id: 'user-1', tenantId: 'org-1', role: 'user', permissions: ['attendance:read'] },
+        token: 'jwt-after-invite',
+        features: { attendance: true, attendanceAdmin: false, attendanceImport: false },
+        onboarding: { homePath: '/attendance' },
+      },
+    })
+    expect(authServiceMocks.verifyToken).toHaveBeenCalledWith('jwt-after-invite')
   })
 
   it('rejects invite accept for pending_activation without writes', async () => {
@@ -863,7 +869,11 @@ describe('auth invite routes', () => {
       const response = await invokeRoute('post', '/invite/accept', { body: { token: 'invite-accept-token', password: 'WelcomePass9A' } })
 
       expect(response.statusCode).toBe(500)
-      expect(response.body).toEqual({ success: false, error: 'Invite accepted but automatic login failed' })
+      expect(response.body).toEqual({
+        success: false,
+        error: 'Invite accepted but automatic login failed',
+        code: 'INVITE_ACCEPTED_LOGIN_REQUIRED',
+      })
     })
   })
 })
