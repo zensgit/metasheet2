@@ -34,16 +34,15 @@
 // permanent and unlabelled — no way to remove one, and no line explaining that a card is only a
 // shortcut, not the operator's only route to a project. `removeStockPrepRecentProject` below adds a
 // SIBLING hidden list (project numbers only, nothing richer) that `operatorHomeCards.ts` consults to
-// skip a card on the home page ONLY — the project's actual data, and 项目查询's own complete list,
-// are untouched. `recordStockPrepProjectVisit` clears an entry back out of that list on the next visit,
+// skip a card on the list ONLY — the project's actual data is untouched, and the list itself can still
+// show it (「更多筛选」, or a search that matches it). `recordStockPrepProjectVisit` clears an entry back out of that list on the next visit,
 // and `clearStockPrepOperatorHomeMemory` sweeps it on every auth transition, same as everything else
 // here.
 //
 // [B1, adversarial review 2026-09-26] An earlier revision of `removeStockPrepRecentProject` ALSO
 // deleted the memory entry, on the theory that the hidden list alone left it "resurrectable". That was
-// wrong: this memory is not private to the home page. 项目查询 (`projectQuery.ts` →
-// `buildStockPrepProjectQueryRows`) reads the exact same per-tenant+principal list, and so does
-// `StockPreparationProjectBoardView.vue`'s rule-4 "刚确认完" nudge
+// wrong: the list still shows a removed project with its status when asked to, and
+// `StockPreparationProjectBoardView.vue` reads this same per-tenant+principal memory for its rule-4 "刚确认完" nudge
 // (`readStockPrepRememberedPosture`). Deleting the entry took the remembered posture away from BOTH of
 // those, silently, for a click made on a page that knows about neither. Hiding is now a pure VIEW-LAYER
 // decision that lives entirely in the hidden list; `removeStockPrepRecentProject` no longer touches
@@ -266,11 +265,10 @@ export type StockPrepRemoveRecentProjectResult = 'hidden' | 'already_hidden' | '
  * remembered-posture list above, on the theory that a card the home page still had a reason to show
  * (see `buildOperatorHomeCards`'s live-`pendingDecisionCount` guard) should not silently regain its
  * remembered posture from a stale write. That reasoning only considered the home page. The remembered
- * list is READ BY OTHER THINGS: 项目查询 (`projectQuery.ts`) folds it into a row that is supposed to
- * stay the COMPLETE list regardless of what is hidden here, and the board's rule-4 "刚确认完，再同步
+ * list is READ BY OTHER THINGS: 项目列表 can show removed projects too (「更多筛选」), and the board's rule-4 "刚确认完，再同步
  * 一次" nudge (`StockPreparationProjectBoardView.vue`, `readStockPrepRememberedPosture`) depends on it
- * surviving between mounts. Deleting the entry made a memory-only project vanish from 项目查询
- * entirely, dropped a directory project out of the 可以导出 filter there (its remembered `ready`
+ * surviving between mounts. Deleting the entry made a memory-only project vanish
+ * entirely, dropped a directory project out of the 可以导出 filter (its remembered `ready`
  * became the honest-but-wrong `看不到`), and erased rule 4's memory of "this was just held pending" —
  * all from a click on a screen that knows about none of those three consumers. Hiding is therefore
  * ENTIRELY a view-layer decision inside the hidden list; nothing this browser remembers changes. This

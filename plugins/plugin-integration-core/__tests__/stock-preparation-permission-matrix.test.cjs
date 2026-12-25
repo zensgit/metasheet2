@@ -2562,29 +2562,26 @@ function theRailVocabularyAndTheLandingRuleHold() {
       assert.ok(STOCK_PREP_RAIL_GATES.includes(group.advancedGate), 'rail: 深度工具 names a known gate')
     }
   }
-  // 【工作】 — its composition and ORDER, item by item. P2-1 put 项目查询 between 项目备料 and
-  // 数据冲突确认 (设计稿 §2.2 / §6.3), and the rail renders the manifest's order verbatim, so the order
-  // is a contract rather than a detail. Its gate is the OPERATOR tier: the panel reads the same U2
-  // directory union 今天要处理 reads plus the selected project's own board, and a `stock-prep:read`
-  // queue watcher must not be handed a page of project numbers.
+  // 【工作】 — its composition and ORDER, item by item: the rail renders the manifest's order verbatim, so
+  // the order is a contract. 项目查询 was the third item until 2026-12-25, when it was merged into 项目列表
+  // (`home`), which rides the same OPERATOR gate — so nobody lost their entry and nobody gained one.
   const work = STOCK_PREP_RAIL_GROUPS.find((group) => group.group === 'work')
   // 备料分批拉取第一期 step 4 PR-7 (register R-62 ①): 物料变更确认 is appended LAST, on the PULL gate — exactly the
   // six refresh routes' own `requireAccess(req, STOCK_PREP_PULL)`.
   assert.deepEqual(
     work.items.map((item) => item.key),
-    ['home', 'project-board', 'project-query', 'confirmation-queue', 'refresh-queue'],
-    'rail: 【工作】 lists 项目查询 between 项目备料 and 数据冲突确认, and 物料变更确认 last',
+    ['home', 'project-board', 'confirmation-queue', 'refresh-queue'],
+    'rail: 【工作】 lists 项目列表, 项目备料, 数据冲突确认, and 物料变更确认 last',
   )
   assert.deepEqual(
     work.items.map((item) => item.gate),
     [
       STOCK_PREP_RAIL_GATE_OPERATOR_BOARD,
       STOCK_PREP_RAIL_GATE_OPERATOR_BOARD,
-      STOCK_PREP_RAIL_GATE_OPERATOR_BOARD,
       STOCK_PREP_RAIL_GATE_ROUTE,
       STOCK_PREP_RAIL_GATE_PULL,
     ],
-    'rail: 项目查询 rides the operator tier, like the two items it sits beside; 物料变更确认 rides PULL',
+    'rail: 项目列表 and 项目备料 ride the operator tier; 物料变更确认 rides PULL',
   )
   assert.equal(STOCK_PREP_RAIL_GATE_PULL, 'pull', 'rail: the PULL gate token')
 

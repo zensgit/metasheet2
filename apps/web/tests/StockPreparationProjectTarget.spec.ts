@@ -19,7 +19,7 @@ import { createApp, createVNode, nextTick, ref, type App as VueApp, type Compone
 //              project's OWN handle, 「请联系拉取人员」 for a caller without the pull right.
 //   PT-HOME    今天要处理: the 「每个项目一张备料表」 line and per-card row counts from the registry;
 //              Q8 「平台登记」 wording with the switch off.
-//   PT-QUERY   项目查询: the `mvp` source reads 「平台登记」, never 「归档过」 (Q8).
+//   PT-QUERY   the list's 来源 filter: the `mvp` source reads 「平台登记」, never 「归档过」 (Q8).
 //   PT-ALIGN   the three new manifest controls render for EXACTLY the actors the SERVER grants (the
 //              plugin module, imported live), on the surfaces they live on; the client rows for them
 //              are byte-equal to the plugin's (the web matrix suite defers to this block).
@@ -1380,7 +1380,7 @@ describe('PT-BOARD — 项目备料页 says which sheet is the project\'s own', 
   })
 })
 
-describe('PT-HOME / PT-QUERY — 今天要处理 and 项目查询', () => {
+describe('PT-HOME / PT-QUERY — 项目列表', () => {
   function directory(): Record<string, unknown> {
     return {
       tenantId: SCOPE.tenantId, directoryReady: true, ledgerReady: true, projectCount: 1, pendingProjectCount: 0,
@@ -1414,9 +1414,9 @@ describe('PT-HOME / PT-QUERY — 今天要处理 and 项目查询', () => {
     expect(hint).not.toContain('归档过')
   })
 
-  it('项目查询\'s `mvp` source label is 「平台登记」 (code key unchanged)', async () => {
+  it('the 来源 filter\'s `mvp` label is 「平台登记」 (code key unchanged)', async () => {
     expect(STOCK_PREP_SOURCE_MVP_LABEL).toEqual({ zh: '平台登记', en: 'Platform-registered' })
-    const source = await import('../src/components/integration/stockPreparation/StockPreparationProjectQueryView.vue?raw')
+    const source = await import('../src/components/integration/stockPreparation/StockPreparationOperatorHome.vue?raw')
     const text = String((source as { default: string }).default)
     expect(text).not.toMatch(/['"]归档过/)
     expect(text).toContain('mvp: [STOCK_PREP_SOURCE_MVP_LABEL.zh, STOCK_PREP_SOURCE_MVP_LABEL.en]')
