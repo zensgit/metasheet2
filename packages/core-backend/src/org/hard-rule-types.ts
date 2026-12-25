@@ -41,6 +41,8 @@ export type ScanCheck =
   | { id: string; kind: 'p-live'; table: string; column: string; owner: string; person: ScanPerson; when?: { column: string; value: string }; group?: { value: string } }
   /** The ids inside a JSON column. `paths` are PostgreSQL jsonpaths with the kind of the value found there. */
   | { id: string; kind: 'json'; table: string; column: string; owner: string; paths: ReadonlyArray<readonly [string, string]> }
+  /** A hand-written count over `needs` (`table.column`), returning violations, dangling, unresolved and listed. */
+  | { id: string; kind: 'sql'; owner: string; needs: ReadonlyArray<string>; sql: string }
 
 export interface ScanSpec {
   tables: Readonly<Record<string, ScanTableOrg>>

@@ -6,6 +6,7 @@
  * The checks themselves are proved on the migrated schema by tests/integration/org-hard-rule-scanner.db.test.ts.
  */
 import fs from 'node:fs'
+import path from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { HARD_RULE_SPEC } from '../../src/org/hard-rule-spec.generated'
 import { buildHardRuleSpec, renderHardRuleSpec, SPEC_FILE, SPEC_INPUTS, type SpecInputs } from '../org-isolation/generate-hard-rule-spec'
@@ -29,6 +30,13 @@ describe('MO-H0 hard-rule scan specification', () => {
 
   it('gives a reason wherever there is nothing to compare', () => {
     for (const [item, why] of Object.entries(HARD_RULE_SPEC.nothingToCompare)) expect(why.length, item).toBeGreaterThan(10)
+  })
+
+  it('only reads: no statement in the scan modules writes', () => {
+    for (const file of ['hard-rule-kinds.ts', 'hard-rule-scanner.ts', 'hard-rule-spec.generated.ts', 'hard-rule-vectors.ts']) {
+      const source = fs.readFileSync(path.resolve(__dirname, '../../src/org', file), 'utf8')
+      expect(source.match(/\b(INSERT\s+INTO|UPDATE\s+[\w."]+\s+SET|DELETE\s+FROM|TRUNCATE|ALTER\s+TABLE|DROP\s+\w+|CREATE\s+\w+|FOR\s+UPDATE|FOR\s+SHARE)\b/i), file).toBeNull()
+    }
   })
 
   const withColumn = (key: string, row: SpecInputs['columns'][string]): SpecInputs =>

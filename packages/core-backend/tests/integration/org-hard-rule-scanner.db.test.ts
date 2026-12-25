@@ -13,8 +13,8 @@ import { spawnSync } from 'node:child_process'
 import path from 'node:path'
 import { Client, Pool } from 'pg'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { HARD_RULE_SPEC } from '../../src/org/hard-rule-spec.generated'
 import {
+  HARD_RULE_SPEC,
   KIND_TABLES,
   readHardRuleScan,
   readScanCatalog,
@@ -25,6 +25,7 @@ import {
   type ScanCatalog,
 } from '../../src/org/hard-rule-scanner'
 import type { ScanCheck, ScanTarget } from '../../src/org/hard-rule-types'
+import { HARD_RULE_EXTRA_CHECKS, HARD_RULE_VECTORS, vectorsOfCheck } from '../../src/org/hard-rule-vectors'
 import { readReadiness } from '../../src/org/readiness'
 import { assertSafeScratchDatabaseName, dropScratchDatabase, formatScratchDropOutcome } from '../helpers/scratch-database'
 
@@ -238,9 +239,25 @@ suite('MO-H0 hard-rule scan', () => {
       expect(Object.keys(hardRules!).sort()).toEqual(
         ['checks', 'clean', 'dangling', 'findings', 'listed', 'partial', 'pending', 'ran', 'unresolved', 'violations'])
       for (const finding of hardRules!.findings) {
-        expect(Object.keys(finding).sort()).toEqual(['dangling', 'id', 'listed', 'owner', 'unresolved', 'violations'])
+        expect(Object.keys(finding).sort()).toEqual(['dangling', 'id', 'listed', 'owner', 'unresolved', 'vectors', 'violations'])
       }
     }, 120_000)
+  })
+
+  describe('the 54 vectors of A.3', () => {
+    it('each names checks that exist, or says why nothing is counted', () => {
+      const ids = new Set(HARD_RULE_SPEC.checks.map(check => check.id))
+      expect(Object.keys(HARD_RULE_VECTORS)).toEqual(Array.from({ length: 54 }, (_, i) => `V-${String(i + 1).padStart(2, '0')}`))
+      for (const [name, vector] of Object.entries(HARD_RULE_VECTORS)) {
+        if ('none' in vector) expect(vector.none.length, name).toBeGreaterThan(20)
+        else {
+          expect(vector.checks.length, name).toBeGreaterThan(0)
+          expect(vector.checks.filter(id => !ids.has(id)), name).toEqual([])
+        }
+      }
+      // Every hand-written check counts for the vector it is named after.
+      for (const check of HARD_RULE_EXTRA_CHECKS) expect(vectorsOfCheck(check.id)).toContain(check.id.slice(2, 6))
+    })
   })
 
   describe('every check counts its planted violation', () => {
@@ -249,6 +266,8 @@ suite('MO-H0 hard-rule scan', () => {
 
     beforeAll(async () => {
       for (const { table, column } of COLUMNS_TO_ADD) await client.query(`ALTER TABLE public."${table}" ADD COLUMN IF NOT EXISTS "${column}" text`)
+      // MO-H12 gives the two audit tables their attribution.
+      for (const table of ['audit_logs', 'operation_audit_logs']) await client.query(`ALTER TABLE public."${table}" ADD COLUMN IF NOT EXISTS org_attribution text`)
       // A scanned column the database computes from others is planted directly.
       const computed = await client.query(`SELECT table_name, column_name FROM information_schema.columns
         WHERE table_schema = 'public' AND is_generated = 'ALWAYS'`)
@@ -460,6 +479,78 @@ suite('MO-H0 hard-rule scan', () => {
           await source(check, { [check.column]: group, [check.when!.column]: check.group!.value })
         })
       }
+    })
+
+    // The hand-written checks: what each counts, and the same shape inside one organization.
+    const sqlCases: Record<string, { bad: () => Promise<void>; good: () => Promise<void>; expected: Plant }> = {
+      'v:V-04.sheet-not-recorded': {
+        bad: async () => { await seeder.insert('formula_dependencies', { sheet_id: 's', depends_on_sheet_id: null }) },
+        good: async () => { await seeder.insert('formula_dependencies', { sheet_id: 's', depends_on_sheet_id: 's' }) },
+        expected: { unresolved: 1 },
+      },
+      'v:V-18.plugin-table-on-shared-base': {
+        bad: async () => { await pluginSheet(B) },
+        good: async () => { await pluginSheet('default') },
+        expected: { violations: 1 },
+      },
+      'v:V-29.template-used-by-several-organizations': {
+        bad: async () => { await instances([A, B]) },
+        good: async () => { await instances([A, A]) },
+        expected: { violations: 1 },
+      },
+      'v:V-36.person-in-several-organizations': {
+        bad: async () => { await seeder.person([A, B]) },
+        good: async () => { await seeder.person([A]) },
+        expected: { violations: 1 },
+      },
+      'v:V-36.active-person-without-organization': {
+        bad: async () => { await seeder.insert('users', { id: 'h0-nobody', is_active: true }) },
+        good: async () => { await seeder.insert('users', { id: 'h0-nobody', is_active: false }) },
+        expected: { listed: 1 },
+      },
+      'v:V-37.scope-template-spanning-organizations': {
+        bad: async () => { await scopeTemplate([A, B]) },
+        good: async () => { await scopeTemplate([A, A]) },
+        expected: { violations: 1 },
+      },
+      'v:V-44.legacy-audit-after-switch': {
+        bad: async () => { await audit('legacy') },
+        good: async () => { await audit('org') },
+        expected: { violations: 1 },
+      },
+    }
+
+    async function pluginSheet(org: string): Promise<void> {
+      const sheet = `h0-plugin-sheet-${org}`
+      await seeder.insert('meta_sheets', { id: sheet, base_id: 'base_legacy' })
+      await seeder.insert('plugin_multitable_object_registry', { sheet_id: sheet, project_id: `${org}:integration-core`, object_id: 'h0' })
+    }
+    async function instances(orgs: string[]): Promise<void> {
+      const template = randomUUID()
+      for (const org of orgs) await seeder.insert('approval_instances', { template_id: template, org_id: org })
+    }
+    async function scopeTemplate(orgs: string[]): Promise<void> {
+      const template = randomUUID()
+      for (const org of orgs) {
+        const department = await object('directory_departments', org)
+        await seeder.insert('delegated_role_scope_template_departments', { template_id: template, directory_department_id: department })
+      }
+    }
+    async function audit(attribution: string): Promise<void> {
+      await client.query(`UPDATE org_isolation_rules SET mode = 'enforcing', changed_at = now() - interval '1 hour' WHERE rule = 'isolation'`)
+      await seeder.insert('operation_audit_logs', { org_attribution: attribution, created_at: new Date().toISOString() })
+    }
+
+    const sqlChecks = HARD_RULE_SPEC.checks.filter((c): c is Extract<ScanCheck, { kind: 'sql' }> => c.kind === 'sql')
+    it('every hand-written count has a seeded case', () => {
+      expect(Object.keys(sqlCases).sort()).toEqual(sqlChecks.map(check => check.id).sort())
+    })
+    it.each(sqlChecks.map(c => [c.id, c] as const))('%s', async (id, check) => {
+      const seeded = sqlCases[id]
+      const bad = await planted(check, seeded.bad)
+      for (const [name, n] of Object.entries(seeded.expected)) expect(bad[name as keyof HardRuleCounts], `${id}: ${name}`).toBe(n)
+      const good = await planted(check, seeded.good)
+      expect(good, `${id}: the same plant where nothing is wrong`).toEqual({ violations: 0, dangling: 0, unresolved: 0, listed: 0 })
     })
 
     const jsonCases = HARD_RULE_SPEC.checks
