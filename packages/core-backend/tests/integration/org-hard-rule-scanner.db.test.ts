@@ -647,8 +647,11 @@ suite('MO-H0 hard-rule scan', () => {
       const state = await writer.query(`SELECT (SELECT count(*) FROM orgs WHERE org_id = $1) AS second,
         (SELECT mode FROM org_isolation_rules WHERE rule = 'isolation') AS isolation,
         (SELECT mode FROM org_isolation_rules WHERE rule = 'multi_org_data') AS latch`, [SECOND_ORG])
-      // The latch stays absent: the application under test still serves its business routes.
       expect(state.rows[0]).toEqual({ second: '1', isolation: 'enforcing', latch: 'absent' })
+      // Suites register organizations of their own as they go. None of that latches multi-organization data, or the
+      // application under test would answer 503 to every business route from then on.
+      await writer.query(`INSERT INTO orgs (org_id, origin, created_by) VALUES ('mo-h0-registered-later', 'auto', 'test')`)
+      expect((await writer.query(`SELECT mode FROM org_isolation_rules WHERE rule = 'multi_org_data'`)).rows[0].mode).toBe('absent')
 
       const before = (await readMissingOrgCounts(writer)).dingtalk_group_destinations ?? 0
       const insert = (id: string, org: string | null) => writer.query(`INSERT INTO dingtalk_group_destinations (id, org_id) VALUES ($1, $2)`, [id, org])
