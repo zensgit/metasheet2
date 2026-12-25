@@ -520,7 +520,7 @@ SELECT id, name, sheet_id, enabled
    开头会写这份备份是什么时候做的，核对一下。看到 `恢复完成` 才能往下做。它下面一行有两个数，前一个应该比后一个小；两个一样，就是选错了备份，停下；只有那次升级本来就没改数据库时才会一样。上面列出了和现在不一样的几行，请开发人员先补好。
 
    `metasheet_old` 这个名字已经有了，或者中途停下了，就换一个名字重来。
-5. 把两个数据库的名字对调。命令里的 `metasheet` 是现在这个数据库，`metasheet_old` 是第 4 步新建的那个，名字不一样就照实际的改：
+5. 把两个数据库的名字对调。命令里的 `metasheet` 是现在这个数据库，`metasheet_old` 是第 4 步新建的那个，名字不一样就照实际的改。问密码时输入 `postgres` 的密码：
 
    ```powershell
    & "$pgbin\psql.exe" -X -1 -v ON_ERROR_STOP=1 -U postgres -d postgres -c 'ALTER DATABASE metasheet RENAME TO metasheet_upgraded' -c 'ALTER DATABASE metasheet_old RENAME TO metasheet'
