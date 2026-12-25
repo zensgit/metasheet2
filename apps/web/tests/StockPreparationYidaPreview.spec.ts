@@ -308,6 +308,45 @@ describe('宜搭表单配置 — four operator steps', () => {
     expect(q('map-issues').textContent).toContain('优先级')
   })
 
+  // 优先级 is row 8; the form has two text choice fields it can go to.
+  const withOptions = (first: string[] | undefined, second?: string[]) => [
+    ...yidaFields.map(field => field.fieldId === 'selectField_pri' && first ? { ...field, options: first } : field),
+    { fieldId: 'radioField_other', label: '处理方式', componentName: 'RadioField', parentId: null, ...(second ? { options: second } : {}) },
+  ]
+  it('fills an empty option list from the form, and drops it when the row moves to another field', async () => {
+    await mount(); await fillStep1(); await testOk(withOptions(['普通', '加急'], ['自制', '外协']))
+    expect(q<HTMLTextAreaElement>('map-options-8').value).toBe('普通\n加急')
+    expect(q('map-options-note-8').textContent).toContain('选项已从宜搭表单读取，共 2 个')
+    await choose('map-target-8', 'radioField_other')
+    expect(q<HTMLTextAreaElement>('map-options-8').value).toBe('自制\n外协')
+    await testOk(withOptions(['普通', '加急']))
+    // Same field, list unknown this time: what is there stays, without a claim about the form.
+    expect(q<HTMLTextAreaElement>('map-options-8').value).toBe('自制\n外协')
+    expect(absent('map-options-note-8')).toBe(true)
+    await choose('map-target-8', 'selectField_pri')
+    expect(q<HTMLTextAreaElement>('map-options-8').value).toBe('普通\n加急')
+    await choose('map-target-8', 'radioField_other')
+    expect(q<HTMLTextAreaElement>('map-options-8').value).toBe('')
+  })
+  it('follows the form on a new read only while the list is untouched', async () => {
+    await mount(); await fillStep1(); await testOk(withOptions(['普通', '加急']))
+    await testOk(withOptions(['普通', '特急']))
+    expect(q<HTMLTextAreaElement>('map-options-8').value).toBe('普通\n特急')
+    await type('map-options-8', '普通\n暂缓')
+    await testOk(withOptions(['普通', '加急'], ['自制']))
+    expect(q<HTMLTextAreaElement>('map-options-8').value).toBe('普通\n暂缓')
+    expect(q('map-options-note-8').textContent).toContain('表单里有、这里没有：加急。这里有、表单里没有：暂缓。')
+    await choose('map-target-8', 'radioField_other')
+    expect(q<HTMLTextAreaElement>('map-options-8').value).toBe('普通\n暂缓')
+    expect(q('map-options-note-8').textContent).toContain('不一致，请核对')
+  })
+  it('does not carry a filled list to another form', async () => {
+    await mount(); await fillStep1(); await testOk(withOptions(['普通', '加急']))
+    await type('form-uuid', 'FORM-SYN-02')
+    await testOk(withOptions(undefined))
+    expect(q<HTMLSelectElement>('map-target-8').value).toBe('selectField_pri')
+    expect(q<HTMLTextAreaElement>('map-options-8').value).toBe('')
+  })
   it('a successful read without mappable fields cannot fall back to manual field IDs', async () => {
     await mount(); await fillStep1(); await testOk([])
     expect(q('form-read-result').textContent).toContain('可映射字段为 0 个')

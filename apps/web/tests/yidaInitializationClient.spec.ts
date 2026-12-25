@@ -601,6 +601,23 @@ describe('Yida connection test client: optional form-definition read', () => {
       await expect(value.testConnection(request())).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_RESPONSE_INVALID' })
     }
   })
+  it('asks for the options of choice fields, parses a closed list and still reads a reply without one', async () => {
+    const value = client(); fetchSpy.mockResolvedValueOnce(json(readyWithBit())); await value.observe()
+    const choice = { fieldId: 'selectField_syn01', label: '状态', componentName: 'SelectField', parentId: null }
+    fetchSpy.mockResolvedValueOnce(json(view({ outcome: 'ok', fields: [{ ...choice, options: ['甲', '乙'] }] })))
+    const read = (await value.testConnection(request())).formRead
+    expect(read?.fields).toEqual([{ ...choice, options: ['甲', '乙'] }])
+    expect(Object.isFrozen(read?.fields[0].options)).toBe(true)
+    expect(fetchSpy.mock.calls.map(([, init]) => new Headers(init.headers).get('X-MetaSheet-Yida-Form-Read-Options'))).toEqual([null, '1'])
+    fetchSpy.mockResolvedValueOnce(json(view({ outcome: 'ok', fields: [choice] })))
+    expect(Object.hasOwn((await value.testConnection(request())).formRead!.fields[0], 'options')).toBe(false)
+    for (const bad of [{ options: null }, { options: '甲' }, { options: [] }, { options: Array.from({ length: 65 }, (_, n) => `v${n}`) },
+      { options: ['甲', '甲'] }, { options: [1] }, { options: ['甲 '] }, { options: ['x'.repeat(129)] }, { options: ['甲\n乙'] },
+      { componentName: 'TextField', options: ['甲'] }, { parentId: 'tableField_a', options: ['甲'] }]) {
+      fetchSpy.mockResolvedValueOnce(json(view({ outcome: 'ok', fields: [{ ...choice, ...bad }] })))
+      await expect(value.testConnection(request())).rejects.toMatchObject({ code: 'YIDA_INITIALIZATION_RESPONSE_INVALID' })
+    }
+  })
   it('sends exactly the named form and parses the closed formRead; the ready command is not consumed', async () => {
     const value = client(); fetchSpy.mockResolvedValueOnce(json(readyWithBit())); await value.observe()
     fetchSpy.mockResolvedValueOnce(json(view({ outcome: 'ok', fields })))

@@ -85,6 +85,16 @@ const rejected = (promise: Promise<unknown>, code: string) => expect(promise).re
 const base = (outcome = 'ok') => ({ commandId, mode: 'candidate', outcome, tokenIssued: outcome === 'ok',
   tokenRetained: false, externalWriteAttempted: false, canSend: false })
 
+const choice = { fieldId: 'selectField_a', label: '状态', componentName: 'SelectField', parentId: null }
+const badOptions: Array<[string, Row]> = [
+  ['undefined', { options: undefined }], ['null', { options: null }], ['string', { options: '甲' }], ['empty', { options: Object.freeze([]) }],
+  ['65 entries', { options: Object.freeze(Array.from({ length: 65 }, (_, n) => `v${n}`)) }], ['duplicate', { options: Object.freeze(['甲', '甲']) }],
+  ['number', { options: Object.freeze([1]) }], ['hole', { options: Object.freeze(new Array(1)) }], ['padded', { options: Object.freeze(['甲 ']) }],
+  ['too long', { options: Object.freeze(['x'.repeat(129)]) }], ['control character', { options: Object.freeze(['甲\n乙']) }],
+  ['proxy', { options: new Proxy(Object.freeze(['甲']), {}) }],
+  ['text control', { componentName: 'TextField', options: Object.freeze(['甲']) }], ['nested field', { parentId: 'tableField_a', options: Object.freeze(['甲']) }],
+]
+
 describe('YiDa connection test — form-definition read (runtime)', () => {
   it.each([undefined, 'false', 'TRUE', ' true', '1', true])('form switch %j: a named form is DISABLED before any transaction or fetch', async value => {
     const f = await active({ formEnablement: value })
@@ -114,6 +124,18 @@ describe('YiDa connection test — form-definition read (runtime)', () => {
     expect(Object.fromEntries(read.searchParams)).toEqual(form())
     expect(f.fetchCalls[1].init?.method).toBe('GET')
     expect((f.fetchCalls[1].init?.headers as Row)['x-acs-dingtalk-access-token']).toBe('synthetic-access-token')
+  })
+  it('carries the options of a choice field as a frozen copy; a receipt without them (older plugin) still parses', async () => {
+    const definition = (props?: Row) => ({ fieldId: 'selectField_a', label: '状态', componentName: 'SelectField', behavior: 'NORMAL', ...(props ? { props } : {}) })
+    const field = { fieldId: 'selectField_a', label: '状态', componentName: 'SelectField', parentId: null }
+    const f = await active({ respondDefinitions: () => Response.json({ success: true, result: [definition({ dataSource: [{ text: '甲', value: '甲' }, { value: '乙' }] })] }) })
+    const read = (await f.runtime.test(actor, input())).formRead
+    expect(read).toEqual({ outcome: 'ok', fields: [{ ...field, options: ['甲', '乙'] }] })
+    expect(Object.isFrozen(read?.fields[0].options)).toBe(true)
+    const older = await active({ respondDefinitions: () => Response.json({ success: true, result: [definition()] }) })
+    const [plain] = (await older.runtime.test(actor, input())).formRead!.fields
+    expect(plain).toEqual(field)
+    expect(Object.hasOwn(plain, 'options')).toBe(false)
   })
   it('only proves top-level supported controls with their observed types for initialization', async () => {
     const supported = [
@@ -214,6 +236,9 @@ describe('YiDa connection test — form-definition read (runtime)', () => {
     ['fields on a failed read', { outcome: 'ok', form: Object.freeze({ outcome: 'upstream_rejected', fields: Object.freeze([]) }) }],
     ['form read after a rejected pair', { outcome: 'upstream_rejected', form: Object.freeze({ outcome: 'upstream_rejected' }) }],
     ['field with an extra key', { outcome: 'ok', form: Object.freeze({ outcome: 'ok', fields: Object.freeze([Object.freeze({ fieldId: 'textField_a', label: '', componentName: 'TextField', parentId: null, value: 'x' })]) }) }],
+    ...badOptions.map(([name, extra]) => [`options: ${name}`, { outcome: 'ok', form: Object.freeze({ outcome: 'ok',
+      fields: Object.freeze([Object.freeze({ ...choice, ...extra })]) }) }] as [string, Row]),
+    ['options that are not frozen', { outcome: 'ok', form: Object.freeze({ outcome: 'ok', fields: Object.freeze([Object.freeze({ ...choice, options: ['甲'] })]) }) }],
     ['unfrozen form', { outcome: 'ok', form: { outcome: 'not_attempted' } }],
     ['rejection on an unreachable read', { outcome: 'ok', form: Object.freeze({ outcome: 'unreachable',
       rejection: Object.freeze({ category: 'server_error', httpStatus: 500, code: null, subcode: null }) }) }],
@@ -292,14 +317,17 @@ describe('YiDa connection test — result log line (issue #7062)', () => {
       { fieldId: 'observed_text', componentName: 'TextField', behavior: 'NORMAL' },
       { fieldId: 'observed_table', componentName: 'TableField', behavior: 'NORMAL' },
       { fieldId: 'observed_missing', componentName: 'RadioField' },
+      { fieldId: 'observed_choice', componentName: 'SelectField', behavior: 'NORMAL', props: { dataSource: [{ value: 'synthetic-option' }] } },
       { fieldId: 'observed_hidden', componentName: 'TextField', behavior: 'HIDDEN' },
     ] }) })
-    await inOwnerContext(() => f.runtime.test(actor, input()))
+    const result = await inOwnerContext(() => f.runtime.test(actor, input()))
+    expect(JSON.stringify(result)).toContain('synthetic-option')
+    expect(JSON.stringify(lines)).not.toContain('synthetic-option')
     const found = resultLines()
     expect(found).toHaveLength(1)
     expect(found[0].level).toBe('info')
-    expect(found[0].meta).toEqual({ correlation_id: CORRELATION, outcome: 'ok', formReadOutcome: 'ok', fieldCount: 4,
-      mappableFieldCount: 1, topLevelMissingBehaviorCount: 1, topLevelNonEditableCount: 1 })
+    expect(found[0].meta).toEqual({ correlation_id: CORRELATION, outcome: 'ok', formReadOutcome: 'ok', fieldCount: 5,
+      mappableFieldCount: 2, topLevelMissingBehaviorCount: 1, topLevelNonEditableCount: 1 })
   })
   it('outside a request the correlation id is null; a non-UUID correlation id is never copied', async () => {
     const f = await active({ respondDefinitions: () => new Response('{}', { status: 500 }) })
@@ -409,6 +437,22 @@ describe('YiDa connection test — form-definition read (HTTP contract)', () => 
     const misplaced = await dispatch('POST', '/initialization/connection-test', body(),
       port({ ...base(), formRead: { outcome: 'timeout', fields: [], rejection } }, true).value)
     expect(misplaced.status).toBe(503)
+  })
+  it('sends field options only to a page that asks for them; a malformed list is refused for every page', async () => {
+    const view = { ...base(), formRead: { outcome: 'ok', fields: [{ ...choice, required: true, options: ['甲', '乙'] }] } }
+    const without = { ...base(), formRead: { outcome: 'ok', fields: [{ ...choice, required: true }] } }
+    const send = (sent: unknown, headers?: Record<string, string>) => dispatch('POST', '/initialization/connection-test', body(), port(sent, true).value, headers)
+    const asks = { 'x-metasheet-yida-form-read-version': '2', 'x-metasheet-yida-form-read-options': '1' }
+    expect((await send(view, asks)).result).toEqual({ ok: true, data: view })
+    expect((await send(without, asks)).result).toEqual({ ok: true, data: without })
+    // A page opened before the upgrade parses a closed key set.
+    for (const headers of [{}, { 'x-metasheet-yida-form-read-version': '2' }, { 'x-metasheet-yida-form-read-options': 'true' }]) {
+      expect((await send(view, headers)).result).toEqual({ ok: true, data: without })
+    }
+    for (const [name, extra] of badOptions) {
+      const bad = { ...base(), formRead: { outcome: 'ok', fields: [{ ...choice, ...extra }] } }
+      for (const headers of [{}, asks]) expect((await send(bad, headers)).status, name).toBe(503)
+    }
   })
   it('a port view with a malformed field is refused (no field text leaks through an unchecked shape)', async () => {
     const f = port({ ...base(), formRead: { outcome: 'ok', fields: [{ ...fields[0], value: 'x' }] } }, true)

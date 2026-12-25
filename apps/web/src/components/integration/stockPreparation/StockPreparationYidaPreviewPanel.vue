@@ -134,6 +134,7 @@
           <label>控件<select v-model="row.control" :data-testid="`sp-yida-map-control-${index}`"><option value="text">文本</option><option value="number">数字</option><option value="select">下拉单选</option><option value="radio">单选</option><option value="multiSelect">下拉多选</option><option value="checkbox">多选</option></select></label>
         </template>
         <label v-if="row.control === 'select' || row.control === 'radio' || row.control === 'multiSelect' || row.control === 'checkbox'">选项（一行一项，与宜搭里完全一致）<textarea v-model="row.optionsText" :data-testid="`sp-yida-map-options-${index}`" rows="2" spellcheck="false"></textarea></label>
+        <p v-if="optionsNote(row)" class="sp-yida-setup__note" :data-testid="`sp-yida-map-options-note-${index}`">{{ optionsNote(row) }}</p>
         <label><input v-model="row.yidaRequired" type="checkbox" :data-testid="`sp-yida-map-required-${index}`">宜搭里是必填</label>
         <button type="button" :data-testid="`sp-yida-map-remove-${index}`" @click="mappingRows.splice(index, 1)">移除</button>
         <div v-if="checkFor(index)" class="sp-yida-setup__map-check" :data-level="checkFor(index)!.level" :data-testid="`sp-yida-map-check-${index}`">
@@ -233,6 +234,7 @@ import { createYidaInitializationClient, YidaInitializationClientError, yidaCred
 import type { YidaOwnerDraftInput } from '../../../services/integration/yidaOwner'
 import { blankMappingRow, buildYidaSetupConfig, defaultMappingRows, mappableYidaFields, STOCK_PREP_YIDA_SOURCE_FIELDS,
   stockPrepYidaSourceField, yidaComponentLabel, yidaControlOf, type YidaSetupMappingRow } from '../../../services/integration/yidaSetupMapping'
+import { isYidaChoice, yidaOptionDifference } from '../../../services/integration/yidaTargetSettings'
 import { checkYidaMappings, yidaMappingFlagText, type YidaMappingCheck, type YidaMappingCheckFlag } from '../../../services/integration/yidaMappingCheck'
 
 /** What the server last said about the setup, for the page around this panel. */
@@ -547,18 +549,38 @@ watch(
     }
     if ((oldApp && app !== oldApp) || (oldForm && form !== oldForm)) {
       // Component IDs and their settings belong to the previous form, including manually chosen IDs.
-      for (const row of mappingRows) Object.assign(row, blankMappingRow(row.source))
+      for (const row of mappingRows) Object.assign(row, blankMappingRow(row.source), { filledOptions: undefined })
     }
   },
   { flush: 'sync' },
 )
 const mappable = computed(() => mappableYidaFields(yidaFields.value))
 function componentLabel(name: string): string { return yidaComponentLabel(name) }
+function formOptionsOf(row: YidaSetupMappingRow): readonly string[] | undefined {
+  return yidaFields.value.find(field => field.fieldId === row.target)?.options
+}
+// Fills an empty list from the form. Only text this page filled in itself is replaced, or cleared when the row moves
+// to another field; typed or restored text stays.
+function fillOptions(row: YidaSetupMappingRow, moved: boolean): void {
+  const text = formOptionsOf(row)?.join('\n')
+  if (row.optionsText === row.filledOptions && (moved || text)) row.optionsText = ''
+  if (text && (!row.optionsText.trim() || row.optionsText === text)) row.optionsText = row.filledOptions = text
+  else if (moved) row.filledOptions = undefined
+}
+function optionsNote(row: YidaSetupMappingRow): string {
+  const options = formOptionsOf(row)
+  if (!options || !isYidaChoice(row.control)) return ''
+  const { added, gone } = yidaOptionDifference(row.optionsText, options)
+  if (!added.length && !gone.length) return `选项已从宜搭表单读取，共 ${options.length} 个，与填写的一致。`
+  return ['与从宜搭表单读取的选项不一致，请核对。', added.length ? `表单里有、这里没有：${added.join('、')}。` : '',
+    gone.length ? `这里有、表单里没有：${gone.join('、')}。` : ''].join('')
+}
 // A fresh field list fills in only the rows the operator has not chosen yet, and drops a choice that is not on this form.
 function adoptFields(fields: readonly YidaFormFieldDefinition[]): void {
   const ids = new Set(mappableYidaFields(fields).map(field => field.fieldId))
   const defaults = defaultMappingRows(fields)
   for (const row of mappingRows) {
+    const before = row.target
     if (row.target && !ids.has(row.target)) row.target = ''
     if (!row.target) {
       const match = defaults.find(candidate => candidate.source === row.source && candidate.target && !mappingRows.some(other => other.target === candidate.target))
@@ -568,6 +590,7 @@ function adoptFields(fields: readonly YidaFormFieldDefinition[]): void {
       const control = field ? yidaControlOf(field.componentName) : null
       if (control) row.control = control
     }
+    fillOptions(row, row.target !== before)
   }
 }
 function sourceOptions(index: number) {
@@ -592,6 +615,7 @@ function targetChanged(row: YidaSetupMappingRow, event: Event): void {
   const field = yidaFields.value.find(candidate => candidate.fieldId === row.target)
   const control = field ? yidaControlOf(field.componentName) : null
   if (control) row.control = control
+  fillOptions(row, true)
 }
 const buildResult = computed(() => buildYidaSetupConfig({ appType: appType.value, formUuid: formUuid.value, rows: mappingRows }))
 const mappingIssues = computed(() => buildResult.value.ok ? [] : buildResult.value.issues)
@@ -875,7 +899,9 @@ const DRAFT_DELAY = 1500
 function draftContent(): YidaSetupDraftContent {
   return { appType: appType.value, formUuid: formUuid.value, organizationId: usingConnection.value ? '' : organizationId.value,
     connectionId: usingConnection.value && selectedConnection.value ? selectedConnection.value.connectionId : '',
-    mappingRows: mappingRows.map(row => ({ source: row.source, target: row.target, control: row.control, optionsText: row.optionsText,
+    // One over-long list would refuse the whole draft. A list from the form comes back with the next read.
+    mappingRows: mappingRows.map(row => ({ source: row.source, target: row.target, control: row.control,
+      optionsText: row.optionsText === row.filledOptions && new TextEncoder().encode(row.optionsText).length > 8 * 1024 ? '' : row.optionsText,
       yidaRequired: row.yidaRequired })),
     rowsText: rowsText.value, allocationMode: allocationMode.value, allocationProjectsText: allocationProjectsText.value, reviewRef: reviewRef.value }
 }
@@ -1088,6 +1114,7 @@ onBeforeUnmount(() => { generation += 1; clearRetry(); clearDraftTimer(); client
 .sp-yida-setup__primary { border-color: var(--ms-color-primary); font-weight: 600; }
 .sp-yida-setup__req { color: var(--ms-color-danger); margin-left: 2px; }
 .sp-yida-setup__note { color: var(--ms-text-3); }
+.sp-yida-setup__map-row .sp-yida-setup__note { flex-basis: 100%; }
 .sp-yida-setup__error { color: var(--ms-color-danger); }
 .sp-yida-setup__draft { display: grid; gap: var(--ms-space-2); padding: var(--ms-space-3); border: 1px solid var(--ms-color-primary); border-radius: 6px; }
 .sp-yida-setup details { display: grid; gap: var(--ms-space-2); }

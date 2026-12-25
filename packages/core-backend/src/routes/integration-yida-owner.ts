@@ -4,7 +4,7 @@ import { Router, type ErrorRequestHandler, type Request, type RequestHandler, ty
 import { yidaOwnerRuntimeErrorCode, type createYidaOwnerRuntime, type YidaOwnerActor } from '../integration/yida-owner-runtime'
 import { yidaSendApprovalErrorCode } from '../integration/yida-send-approval-service'
 import { yidaInitializationErrorCode, type YidaInitializationConnectionInput, type YidaInitializationInput } from '../integration/yida-initialization-runtime'
-import { knownYidaFormReadCode, yidaConnectionTestErrorCode, type YidaConnectionTestInput } from '../integration/yida-connection-test-runtime'
+import { knownYidaFormReadCode, yidaConnectionTestErrorCode, yidaFormFieldOptions, type YidaConnectionTestInput } from '../integration/yida-connection-test-runtime'
 import { yidaSavedConnectionErrorCode } from '../integration/yida-saved-connection-runtime'
 import { captureYidaSetupDraftContent, yidaSetupDraftErrorCode } from '../integration/yida-setup-draft-runtime'
 import { yidaReconciliationErrorCode, type YidaReconciliationInput } from '../integration/yida-reconciliation-runtime'
@@ -431,7 +431,7 @@ function formReadRejection(value: unknown) {
   return { category: row.category, httpStatus: row.httpStatus as number | null,
     code: knownYidaFormReadCode(row.code), subcode: knownYidaFormReadCode(row.subcode) }
 }
-function formReadView(value: unknown, includeRejection: boolean) {
+function formReadView(value: unknown, includeRejection: boolean, includeOptions: boolean) {
   const row = record(value, ['outcome', 'fields'], ['rejection'])
   if (typeof row.outcome !== 'string' || !formReadOutcomes.includes(row.outcome) || !Array.isArray(row.fields)
     || row.fields.length > 256 || (row.outcome !== 'ok' && row.fields.length !== 0)
@@ -439,20 +439,23 @@ function formReadView(value: unknown, includeRejection: boolean) {
   const rejection = Object.hasOwn(row, 'rejection') ? formReadRejection(row.rejection) : undefined
   const seen = new Set<string>()
   const fields = row.fields.map(item => {
-    const field = record(item, ['fieldId', 'label', 'componentName', 'parentId'], ['required'])
+    const field = record(item, ['fieldId', 'label', 'componentName', 'parentId'], ['required', 'options'])
     if (Object.hasOwn(field, 'required') && field.required !== true) fail()
     if (typeof field.fieldId !== 'string' || !YIDA_FIELD_ID.test(field.fieldId) || seen.has(field.fieldId)
       || typeof field.componentName !== 'string' || !YIDA_COMPONENT.test(field.componentName)
       || typeof field.label !== 'string' || field.label.length > 256 || /\p{Cc}/u.test(field.label)
       || (field.parentId !== null && (typeof field.parentId !== 'string' || !YIDA_FIELD_ID.test(field.parentId)))) fail()
+    const options = yidaFormFieldOptions(field.options, field)
+    if (Object.hasOwn(field, 'options') && !options) fail()
     seen.add(field.fieldId)
     return { fieldId: field.fieldId, label: field.label, componentName: field.componentName, parentId: field.parentId,
-      ...(field.required === true ? { required: true as const } : {}) }
+      ...(field.required === true ? { required: true as const } : {}), ...(includeOptions && options ? { options } : {}) }
   })
-  // Legacy pages allow only outcome and fields. Validate the full port result for both versions.
+  // Legacy pages allow only outcome and fields, and no field options. Validate the full port result for every page.
   return { outcome: row.outcome, fields, ...(includeRejection && rejection !== undefined ? { rejection } : {}) }
 }
-function connectionTestView(value: unknown, commandId: string, formRequested: boolean, mode: 'candidate' | 'saved', includeRejection: boolean) {
+function connectionTestView(value: unknown, commandId: string, formRequested: boolean, mode: 'candidate' | 'saved',
+  includeRejection: boolean, includeOptions: boolean) {
   const row = record(value, ['commandId', 'mode', 'outcome', 'tokenIssued', 'tokenRetained', 'externalWriteAttempted', 'canSend'],
     formRequested ? ['formRead'] : [])
   if (id(row.commandId) !== commandId || row.mode !== mode || typeof row.outcome !== 'string'
@@ -460,7 +463,7 @@ function connectionTestView(value: unknown, commandId: string, formRequested: bo
     || row.tokenRetained !== false || row.externalWriteAttempted !== false || row.canSend !== false
     || formRequested !== Object.hasOwn(row, 'formRead')) fail()
   return { commandId, mode, outcome: row.outcome, tokenIssued: row.outcome === 'ok',
-    tokenRetained: false, externalWriteAttempted: false, canSend: false, ...(formRequested ? { formRead: formReadView(row.formRead, includeRejection) } : {}) }
+    tokenRetained: false, externalWriteAttempted: false, canSend: false, ...(formRequested ? { formRead: formReadView(row.formRead, includeRejection, includeOptions) } : {}) }
 }
 function initialization(value: unknown, sendEnabled: boolean, connectionTestEnabled: boolean, multiTargetEnabled = false,
   formFieldsReadEnabled = false, savedConnections = false, setupDrafts = false) {
@@ -896,7 +899,9 @@ export function createIntegrationYidaOwnerRouter(port: YidaOwnerHttpPort, initia
     if (input.mode === 'candidate' && input.purpose === 'add-connection' && !connectionTestEnabled()) fail('YIDA_CONNECTION_TEST_DISABLED')
     const result = await connectionTestPort.test(owner, input, { signal })
     const includeRejection = req.headers['x-metasheet-yida-form-read-version'] === '2'
-    return dto(() => connectionTestView(result, input.commandId, Object.hasOwn(input, 'form'), input.mode, includeRejection))
+    // A header of its own rather than version 3: an older server that knows only '2' keeps sending the rejection.
+    const includeOptions = req.headers['x-metasheet-yida-form-read-options'] === '1'
+    return dto(() => connectionTestView(result, input.commandId, Object.hasOwn(input, 'form'), input.mode, includeRejection, includeOptions))
   }))
   // Issue #7066: named application connections. While the switch is OFF every path falls through to the generic 404.
   // No network on any of them; save/replace need this owner's just-passed candidate test of the same material.

@@ -17,9 +17,21 @@
         </select>
       </label>
     </div>
-    <p v-if="projectCode">请填写宜搭表单中实际可选的编号，每行一个，不要填写「设备编号」或「项目号」这样的字段名。</p>
-    <p v-else>请填写宜搭表单里可选的文字，不要填写字段名。</p>
-    <p>系统不会与宜搭核对这些选项，请从宜搭表单的选项设置中原样复制。</p>
+    <div v-if="row.formOptions" class="yo__form" :data-testid="'sp-choice-form-' + row.target">
+      <template v-if="difference">
+        <p class="yo__warning">上面的选项与从宜搭表单读取的不一致，系统没有改动上面的内容。</p>
+        <p v-if="difference.added.length">表单里有、上面没有：{{ difference.added.join('、') }}</p>
+        <p v-if="difference.gone.length">上面有、表单里没有：{{ difference.gone.join('、') }}</p>
+        <button type="button" :data-testid="'sp-choice-use-form-' + row.target" @click="optionsText = row.formOptions.join('\n')">改用表单的选项</button>
+      </template>
+      <p v-else>选项已从宜搭表单读取，共 {{ row.formOptions.length }} 个，与上面一致。</p>
+      <p>保存后系统不会再自动核对。宜搭表单改了选项时，请重新读取表单字段。</p>
+    </div>
+    <template v-else>
+      <p v-if="projectCode">请填写宜搭表单中实际可选的编号，每行一个，不要填写「设备编号」或「项目号」这样的字段名。</p>
+      <p v-else>请填写宜搭表单里可选的文字，不要填写字段名。</p>
+      <p>系统不会与宜搭核对这些选项，请从宜搭表单的选项设置中原样复制。</p>
+    </template>
     <p v-if="mode === 'original'">按「{{ sourceLabel }}」的值匹配宜搭选项。</p>
     <p v-else-if="mode === 'fixed'">「{{ sourceLabel }}」有值时，统一选用下列选项。</p>
     <p v-else>为「{{ sourceLabel }}」中的每个来源值选择对应的宜搭选项。未配置对应的值将阻断推送。</p>
@@ -69,7 +81,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { resolveYidaSelection } from '../../../../../../plugins/plugin-integration-core/lib/yida-static-plan.mjs'
-import { isYidaChoice, yidaChoiceIssue, yidaTargetOptions, type YidaSheetMapping } from '../../../services/integration/yidaTargetSettings'
+import { isYidaChoice, yidaChoiceIssue, yidaOptionDifference, yidaTargetOptions, type YidaSheetMapping } from '../../../services/integration/yidaTargetSettings'
 
 const props = defineProps<{ row: YidaSheetMapping; disabled: boolean; sourceLabel: string; identity?: boolean }>()
 const emit = defineEmits<{
@@ -94,6 +106,10 @@ const mode = computed<'original' | 'fixed' | 'map'>({
   },
 })
 const options = computed(() => yidaTargetOptions(props.row.optionsText))
+const difference = computed(() => {
+  const found = yidaOptionDifference(props.row.optionsText, props.row.formOptions ?? [])
+  return found.added.length || found.gone.length ? found : null
+})
 const choices = computed(() => [...new Set(options.value)])
 const projectCode = computed(() => /项目号|项目编号|设备编号/u.test(props.sourceLabel) || /设备编号/u.test(props.row.label))
 const missingOptions = (values: string[]) => [...new Set(values.filter(value => !choices.value.includes(value)))]
@@ -147,6 +163,7 @@ const result = computed(() => {
 .yo legend { padding-inline: 4px; font-weight: 600; }
 .yo__setup { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); align-items: start; gap: 8px 12px; }
 .yo__groups { display: grid; gap: 6px; max-height: 23rem; overflow: auto; }
+.yo__form { display: grid; justify-items: start; gap: 4px; }
 .yo__removed { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; color: var(--ms-color-danger, #b42318); }
 .yo p { margin: 0; color: var(--ms-text-2); }
 .yo .yo__warning { color: var(--ms-color-danger, #b42318); }

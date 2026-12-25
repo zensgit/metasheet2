@@ -31,7 +31,9 @@ export type YidaConnectionTestSavedInput = Readonly<{
 export type YidaConnectionTestInput = YidaConnectionTestCandidateInput | YidaConnectionTestSavedInput
 export type YidaConnectionTestOutcome = 'ok' | 'upstream_rejected' | 'unreachable' | 'timeout'
 export type YidaFormReadOutcome = 'ok' | 'upstream_rejected' | 'unreachable' | 'timeout' | 'not_attempted'
-export type YidaFormFieldDefinition = Readonly<{ fieldId: string; label: string; componentName: string; parentId: string | null; required?: true }>
+export type YidaFormFieldDefinition = Readonly<{ fieldId: string; label: string; componentName: string; parentId: string | null; required?: true
+  /** Option values of a top-level choice control; absent whenever the plugin could not read the list with certainty. */
+  options?: readonly string[] }>
 /** Issue #7062: why DingTalk refused the field read. Values-free: a closed category, the HTTP status and the DingTalk
  * error code identifiers only (never the upstream message, a credential, the token or a form identifier). */
 export type YidaFormReadRejectionCategory = 'permission_denied' | 'auth_failed' | 'invalid_request' | 'not_found'
@@ -165,6 +167,16 @@ function rejectionReceipt(value: unknown): YidaFormReadRejection {
   return Object.freeze({ category: row.category as YidaFormReadRejectionCategory, httpStatus: row.httpStatus as number | null,
     code: knownYidaFormReadCode(row.code), subcode: knownYidaFormReadCode(row.subcode) })
 }
+const CHOICE_COMPONENTS = new Set<unknown>(['SelectField', 'RadioField', 'MultiSelectField', 'CheckboxField'])
+/** The closed shape of a field's `options`: a frozen copy, or undefined for anything else. */
+export function yidaFormFieldOptions(value: unknown, field: Readonly<Record<string, unknown>>): readonly string[] | undefined {
+  if (!Array.isArray(value) || types.isProxy(value) || value.length < 1 || value.length > 64
+    || field.parentId !== null || !CHOICE_COMPONENTS.has(field.componentName)) return undefined
+  const options: string[] = Array.from(value)
+  if (options.some(option => typeof option !== 'string' || !option || option.length > 128 || option.trim() !== option
+    || /[\p{Cc}\p{Cf}\p{Cs}]/u.test(option)) || new Set(options).size !== options.length) return undefined
+  return Object.freeze(options)
+}
 function captureForm(value: unknown): YidaConnectionTestForm {
   const form = record(value, ['appType', 'formUuid', 'systemToken', 'userId'])
   // appType/formUuid become URL path segments: a closed identifier shape, nothing else.
@@ -232,7 +244,7 @@ function receipt(value: unknown): 'ok' | 'upstream_rejected' | 'unreachable' {
   } catch { fail('UNAVAILABLE') }
 }
 // probeForm receipt: closed, frozen { outcome, form }; form is { outcome } or (ok only) { outcome, fields }.
-// Each field is re-checked and copied here, so nothing but the four closed keys reaches the view.
+// Each field is re-checked and copied here, so nothing but the closed keys reaches the view.
 const parseFailures = new Set(['invalid_json', 'result_missing', 'result_type', 'field_limit', 'entry_type',
   'field_id_missing', 'field_id_invalid', 'duplicate_field_id', 'component_type', 'parent_type', 'success_type', 'upstream_unsuccessful', 'subtable_children'])
 function formReceipt(value: unknown): { outcome: 'ok' | 'upstream_rejected' | 'unreachable'; form: YidaFormReadView; parseFailure?: string } {
@@ -258,15 +270,17 @@ function formReceipt(value: unknown): { outcome: 'ok' | 'upstream_rejected' | 'u
       const seen = new Set<string>()
       fields = list.map(item => {
         const keys = ['fieldId', 'label', 'componentName', 'parentId']
-        const field = record(item, [...keys, 'required'], keys)
+        const field = record(item, [...keys, 'required', 'options'], keys)
         if (Object.hasOwn(field, 'required') && field.required !== true) fail('UNAVAILABLE')
         if (typeof field.fieldId !== 'string' || !FIELD_ID.test(field.fieldId) || seen.has(field.fieldId)
           || typeof field.componentName !== 'string' || !COMPONENT.test(field.componentName)
           || typeof field.label !== 'string' || field.label.length > 256 || /[\u0000-\u001f\u007f-\u009f]/u.test(field.label)
           || (field.parentId !== null && (typeof field.parentId !== 'string' || !FIELD_ID.test(field.parentId)))) fail('UNAVAILABLE')
+        const options = yidaFormFieldOptions(field.options, field)
+        if (Object.hasOwn(field, 'options') && (!options || !Object.isFrozen(field.options))) fail('UNAVAILABLE')
         seen.add(field.fieldId)
         return Object.freeze({ fieldId: field.fieldId, label: field.label, componentName: field.componentName, parentId: field.parentId as string | null,
-          ...(field.required === true ? { required: true as const } : {}) })
+          ...(field.required === true ? { required: true as const } : {}), ...(options ? { options } : {}) })
       })
     }
     return { outcome: row.outcome as 'ok' | 'upstream_rejected' | 'unreachable',
