@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { text } from 'node:stream/consumers'
 import { expect, test, type Locator, type Page } from '@playwright/test'
-import { API_BASE_URL, captureEditingCells, createField, getRecord, injectTokenAndGo, makeAuthClient, patchRecord, seedEditingGrid, trackRequests } from './multitable-helpers'
+import { API_BASE_URL, captureEditingCells, createField, createView, getRecord, injectTokenAndGo, makeAuthClient, patchRecord, seedEditingGrid, trackRequests } from './multitable-helpers'
 
 type Grid = Awaited<ReturnType<typeof seedEditingGrid>>
 
@@ -35,6 +35,72 @@ test('a saved drawer edit is visible in the grid after closing the drawer', asyn
   await expect(title).toBeHidden()
   await expect(cell(a, text)).toContainText('Edited in drawer')
   await captureEditingCells(grid.row(a))
+})
+
+test('form, drawer and toolbar agree on the saved calendar day', async ({ page, request }) => {
+  const grid = await seedEditingGrid(page, request)
+  const { client, sheetId, viewId, a, b, text, date } = grid
+  const form = await createView(client, sheetId, 'Dates', 'form')
+  const pickDay = async (input: Locator, capture = false) => {
+    await input.click()
+    if (capture) await captureEditingCells(page.locator('[data-ms-date-popup]'))
+    await page.locator('[data-ms-date-popup] [data-date="2026-01-08"]').click()
+    await expect(input).toHaveValue('2026-01-08')
+    await expect(input).toBeFocused()
+  }
+
+  await page.goto(`/multitable/${sheetId}/${form.id}`)
+  await page.locator(`input[id="field_${text}"]`).fill('Gamma')
+  const formDate = page.locator(`input[id="field_${date}"]`)
+  await formDate.fill('2026-01-01')
+  await pickDay(formDate, true)
+  const submitted = page.waitForResponse(res => res.request().method() === 'POST'
+    && new URL(res.url()).pathname.endsWith(`/views/${form.id}/submit`))
+  await page.locator('[data-form-submit]').click()
+  const response = await submitted
+  expect(response.status()).toBe(200)
+  const { data } = await response.json()
+  expect(data.mode).toBe('create')
+  expect((await getRecord(client, sheetId, data.record.id)).data).toMatchObject({ [text]: 'Gamma', [date]: '2026-01-08' })
+
+  await page.goto(`/multitable/${sheetId}/${viewId}`)
+  const before = await getRecord(client, sheetId, a)
+  await openDrawer(page, grid)
+  const input = drawerInput(page, date)
+  const patches = await trackRequests(page, '/api/multitable/patch', 'POST')
+  await expect(input).toHaveValue('2026-01-01')
+  await input.clear()
+  await commit(input, '2026-02-30')
+  await expect(input).toHaveAttribute('aria-invalid', 'true')
+  expect((await getRecord(client, sheetId, a)).version).toBe(before.version)
+  await input.press('Escape')
+  await expect(input).toHaveValue('2026-01-01')
+  expect(patches.count()).toBe(0)
+  await pickDay(input)
+  await input.press('Tab')
+  await expect.poll(() => getRecord(client, sheetId, a)).toMatchObject({
+    data: { [date]: '2026-01-08' }, version: before.version + 1,
+  })
+  await page.getByRole('button', { name: 'Close record drawer' }).click()
+  await expect(input).toBeHidden()
+  expect(patches.count()).toBe(1)
+
+  await expect(grid.row(b)).toBeVisible()
+  await page.getByRole('button', { name: 'Filter', exact: true }).click()
+  const panel = page.locator('.meta-toolbar__filter-panel')
+  await panel.getByRole('button', { name: '+ Add filter', exact: true }).click()
+  await panel.getByLabel('Filter field', { exact: true }).selectOption(date)
+  const value = panel.getByLabel('Filter value', { exact: true })
+  await value.fill('2026-01-01')
+  await value.fill('2027-02-29')
+  await expect(panel.locator('.meta-toolbar__apply')).toBeDisabled()
+  await value.press('Escape')
+  await expect(value).toHaveValue('2026-01-01')
+  await pickDay(value)
+  await panel.locator('.meta-toolbar__apply').click()
+  await expect(grid.row(b)).toHaveCount(0)
+  await expect(grid.cell(a, text)).toContainText('Alpha')
+  await expect(page.getByRole('gridcell', { name: 'Title', exact: true }).filter({ hasText: 'Gamma' })).toBeVisible()
 })
 
 test('drawer saves a date and a number when the first write is still pending', async ({ page, request }) => {
