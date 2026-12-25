@@ -130,7 +130,7 @@
         <label>备料字段<select v-model="row.source" :data-testid="`sp-yida-map-source-${index}`" @change="sourceChanged(row)"><option value="">请选择</option><option v-for="field in sourceOptions(index)" :key="field.source" :value="field.source">{{ field.label }}{{ field.identity || field.required ? '（必映射）' : '' }}</option></select></label>
         <label v-if="!manualTargets">宜搭字段<select :value="row.target" :data-testid="`sp-yida-map-target-${index}`" @change="targetChanged(row, $event)"><option value="">请选择</option><option v-for="field in targetOptions(index)" :key="field.fieldId" :value="field.fieldId">{{ field.label || field.fieldId }} · {{ componentLabel(field.componentName) }} · {{ field.fieldId }}</option></select></label>
         <template v-else>
-          <label>宜搭组件 ID<input v-model="row.target" :data-testid="`sp-yida-map-target-${index}`" autocomplete="off"></label>
+          <label>宜搭组件 ID<input v-model="row.target" :data-testid="`sp-yida-map-target-${index}`" autocomplete="off" @input="fillOptions(row)"></label>
           <label>控件<select v-model="row.control" :data-testid="`sp-yida-map-control-${index}`"><option value="text">文本</option><option value="number">数字</option><option value="select">下拉单选</option><option value="radio">单选</option><option value="multiSelect">下拉多选</option><option value="checkbox">多选</option></select></label>
         </template>
         <label v-if="row.control === 'select' || row.control === 'radio' || row.control === 'multiSelect' || row.control === 'checkbox'">选项（一行一项，与宜搭里完全一致）<textarea v-model="row.optionsText" :data-testid="`sp-yida-map-options-${index}`" rows="2" spellcheck="false"></textarea></label>
@@ -549,7 +549,7 @@ watch(
     }
     if ((oldApp && app !== oldApp) || (oldForm && form !== oldForm)) {
       // Component IDs and their settings belong to the previous form, including manually chosen IDs.
-      for (const row of mappingRows) Object.assign(row, blankMappingRow(row.source), { filledOptions: undefined })
+      for (const row of mappingRows) Object.assign(row, blankMappingRow(row.source), { filled: undefined })
     }
   },
   { flush: 'sync' },
@@ -560,27 +560,29 @@ function formOptionsOf(row: YidaSetupMappingRow): readonly string[] | undefined 
   return yidaFields.value.find(field => field.fieldId === row.target)?.options
 }
 // Fills an empty list from the form. Only text this page filled in itself is replaced, or cleared when the row moves
-// to another field; typed or restored text stays.
-function fillOptions(row: YidaSetupMappingRow, moved: boolean): void {
+// to another field; typed or restored text stays, also when it equals the form's list.
+function fillOptions(row: YidaSetupMappingRow): void {
   const text = formOptionsOf(row)?.join('\n')
-  if (row.optionsText === row.filledOptions && (moved || text)) row.optionsText = ''
-  if (text && (!row.optionsText.trim() || row.optionsText === text)) row.optionsText = row.filledOptions = text
-  else if (moved) row.filledOptions = undefined
+  if (row.optionsText !== row.filled?.text) row.filled = undefined
+  else if (text || row.target !== row.filled.target) row.optionsText = ''
+  if (!row.optionsText.trim()) {
+    row.filled = text ? { target: row.target, text } : undefined
+    if (text) row.optionsText = text
+  }
 }
 function optionsNote(row: YidaSetupMappingRow): string {
   const options = formOptionsOf(row)
   if (!options || !isYidaChoice(row.control)) return ''
-  const { added, gone } = yidaOptionDifference(row.optionsText, options)
-  if (!added.length && !gone.length) return `选项已从宜搭表单读取，共 ${options.length} 个，与填写的一致。`
+  const { added, gone, repeated } = yidaOptionDifference(row.optionsText, options)
+  if (!added.length && !gone.length && !repeated.length) return `选项已从宜搭表单读取，共 ${options.length} 个，与填写的一致。`
   return ['与从宜搭表单读取的选项不一致，请核对。', added.length ? `表单里有、这里没有：${added.join('、')}。` : '',
-    gone.length ? `这里有、表单里没有：${gone.join('、')}。` : ''].join('')
+    gone.length ? `这里有、表单里没有：${gone.join('、')}。` : '', repeated.length ? `这里重复填写：${repeated.join('、')}。` : ''].join('')
 }
 // A fresh field list fills in only the rows the operator has not chosen yet, and drops a choice that is not on this form.
 function adoptFields(fields: readonly YidaFormFieldDefinition[]): void {
   const ids = new Set(mappableYidaFields(fields).map(field => field.fieldId))
   const defaults = defaultMappingRows(fields)
   for (const row of mappingRows) {
-    const before = row.target
     if (row.target && !ids.has(row.target)) row.target = ''
     if (!row.target) {
       const match = defaults.find(candidate => candidate.source === row.source && candidate.target && !mappingRows.some(other => other.target === candidate.target))
@@ -590,7 +592,7 @@ function adoptFields(fields: readonly YidaFormFieldDefinition[]): void {
       const control = field ? yidaControlOf(field.componentName) : null
       if (control) row.control = control
     }
-    fillOptions(row, row.target !== before)
+    fillOptions(row)
   }
 }
 function sourceOptions(index: number) {
@@ -615,7 +617,7 @@ function targetChanged(row: YidaSetupMappingRow, event: Event): void {
   const field = yidaFields.value.find(candidate => candidate.fieldId === row.target)
   const control = field ? yidaControlOf(field.componentName) : null
   if (control) row.control = control
-  fillOptions(row, true)
+  fillOptions(row)
 }
 const buildResult = computed(() => buildYidaSetupConfig({ appType: appType.value, formUuid: formUuid.value, rows: mappingRows }))
 const mappingIssues = computed(() => buildResult.value.ok ? [] : buildResult.value.issues)
@@ -901,7 +903,7 @@ function draftContent(): YidaSetupDraftContent {
     connectionId: usingConnection.value && selectedConnection.value ? selectedConnection.value.connectionId : '',
     // One over-long list would refuse the whole draft. A list from the form comes back with the next read.
     mappingRows: mappingRows.map(row => ({ source: row.source, target: row.target, control: row.control,
-      optionsText: row.optionsText === row.filledOptions && new TextEncoder().encode(row.optionsText).length > 8 * 1024 ? '' : row.optionsText,
+      optionsText: row.optionsText === row.filled?.text && new TextEncoder().encode(row.optionsText).length > 8 * 1024 ? '' : row.optionsText,
       yidaRequired: row.yidaRequired })),
     rowsText: rowsText.value, allocationMode: allocationMode.value, allocationProjectsText: allocationProjectsText.value, reviewRef: reviewRef.value }
 }

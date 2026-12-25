@@ -205,13 +205,41 @@ function blank(value) {
   return value === undefined || value === null || value === false || value === ''
     || (Array.isArray(value) && value.length === 0) || (plainObject(value) && Object.keys(value).length === 0)
 }
+// A public form tool (github.com/openyida/openyida, lib/app/create-form.js) also writes the source settings on a list
+// typed by hand: type 'custom', no address, no formula. Those settings are judged by what they hold, and a setting
+// not known here must be blank. The fetch hooks do nothing without an address.
+const SEARCH_KEYS = new Set(['dataType', 'type', 'beforeFetch', 'afterFetch'])
+function noSearch(value) {
+  return blank(value) || (plainObject(value) && value.url === '' && Object.keys(value).every(key => SEARCH_KEYS.has(key) || blank(value[key])))
+}
+function noFormula(value) {
+  return blank(value) || (plainObject(value) && Object.keys(value).every(key => blank(value[key])
+    || (key === 'event' && plainObject(value.event) && Object.values(value.event).every(blank))))
+}
+function sameList(value, values) {
+  const own = optionValues(value)
+  return own !== undefined && own.length === values.length && own.every(item => values.includes(item))
+}
+function customSource(value, values) {
+  return blank(value) || (plainObject(value) && value.complexType === 'custom' && Object.keys(value).every((key) => {
+    // The stash keeps typed options while another source type is chosen; it is not the list in use.
+    if (key === 'complexType' || key === 'customStashOptions') return true
+    if (key === 'options') return sameList(value.options, values)
+    if (key === 'formula') return noFormula(value.formula)
+    return key === 'searchConfig' ? noSearch(value.searchConfig) : blank(value[key])
+  }))
+}
 // A list that may be loaded or replaced at run time is not the list in `dataSource`. showSearch only adds a search
 // box; filterLocal: false tells the control that a server does the filtering.
-function listedElsewhere(props) {
+function listedElsewhere(props, values) {
   return Object.keys(props).some((key) => {
-    if (key === 'dataSource' || (key === 'showSearch' && typeof props[key] === 'boolean')) return false
-    if (key === 'filterLocal') return props[key] !== true
-    return LIST_SOURCE.test(key) && !blank(props[key])
+    const value = props[key]
+    if (key === 'dataSource' || (key === 'showSearch' && typeof value === 'boolean')) return false
+    if (key === 'filterLocal') return value !== true
+    if (key === 'dataSourceType') return !blank(value) && value !== 'custom'
+    if (key === 'searchConfig') return !noSearch(value)
+    if (key === 'defaultDataSource') return !customSource(value, values)
+    return LIST_SOURCE.test(key) && !blank(value)
   })
 }
 function optionText(text) {
@@ -232,18 +260,21 @@ function optionValue(entry) {
   if (text !== undefined && text !== null && text !== value && optionText(text) !== value) return undefined
   return value
 }
-function optionsOf(props) {
-  if (typeof props === 'string') { try { props = JSON.parse(props) } catch { return undefined } }
-  if (!plainObject(props) || !Array.isArray(props.dataSource) || listedElsewhere(props)) return undefined
-  const { length } = props.dataSource
-  if (length < 1 || length > FORM_MAX_OPTIONS) return undefined
+function optionValues(list) {
+  if (!Array.isArray(list) || list.length < 1 || list.length > FORM_MAX_OPTIONS) return undefined
   const values = new Set()
-  for (const entry of props.dataSource) {
+  for (const entry of list) {
     const value = optionValue(entry)
     if (value === undefined || values.has(value)) return undefined
     values.add(value)
   }
-  return Object.freeze([...values])
+  return [...values]
+}
+function optionsOf(props) {
+  if (typeof props === 'string') { try { props = JSON.parse(props) } catch { return undefined } }
+  if (!plainObject(props)) return undefined
+  const values = optionValues(props.dataSource)
+  return values === undefined || listedElsewhere(props, values) ? undefined : Object.freeze(values)
 }
 function componentOf(name, answer) {
   if (typeof name !== 'string' || !name || name.length > 64 || name.trim() !== name || /[\p{Cc}\p{Cf}\p{Cs}]/u.test(name)) {

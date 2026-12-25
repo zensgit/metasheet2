@@ -49,8 +49,9 @@ export function yidaTargetOptions(text: string): string[] {
 }
 /** How the written list differs from the form's. The order means nothing to YiDa. */
 export function yidaOptionDifference(text: string, form: readonly string[]) {
-  const written = [...new Set(yidaTargetOptions(text))]
-  return { added: form.filter(value => !written.includes(value)), gone: written.filter(value => !form.includes(value)) }
+  const lines = yidaTargetOptions(text), written = [...new Set(lines)]
+  return { added: form.filter(value => !written.includes(value)), gone: written.filter(value => !form.includes(value)),
+    repeated: written.filter(value => lines.indexOf(value) !== lines.lastIndexOf(value)) }
 }
 // `identity`: the row is one of the 产品资料表 identity fields. A record already in the form is known by these
 // values, so the server refuses every push that would change one or send it as a list; refused when saving.

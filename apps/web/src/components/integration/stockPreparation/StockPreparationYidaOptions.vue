@@ -5,7 +5,7 @@
       <label class="yo__field">
         表单中的选项值（每行一个）
         <textarea
-          v-model="optionsText" rows="2" :aria-label="row.label + ' 可选值'"
+          ref="optionsBox" v-model="optionsText" rows="2" :aria-label="row.label + ' 可选值'"
           :data-testid="'sp-choice-options-' + row.target" :placeholder="projectCode ? '每行一个宜搭表单中的可选编号' : '每行一个宜搭表单中的选项值'" />
       </label>
       <label class="yo__field">
@@ -22,7 +22,8 @@
         <p class="yo__warning">上面的选项与从宜搭表单读取的不一致，系统没有改动上面的内容。</p>
         <p v-if="difference.added.length">表单里有、上面没有：{{ difference.added.join('、') }}</p>
         <p v-if="difference.gone.length">上面有、表单里没有：{{ difference.gone.join('、') }}</p>
-        <button type="button" :data-testid="'sp-choice-use-form-' + row.target" @click="optionsText = row.formOptions.join('\n')">改用表单的选项</button>
+        <p v-if="difference.repeated.length">上面重复填写：{{ difference.repeated.join('、') }}</p>
+        <button type="button" :data-testid="'sp-choice-use-form-' + row.target" @click="useFormOptions(row.formOptions)">改用表单的选项</button>
       </template>
       <p v-else>选项已从宜搭表单读取，共 {{ row.formOptions.length }} 个，与上面一致。</p>
       <p>保存后系统不会再自动核对。宜搭表单改了选项时，请重新读取表单字段。</p>
@@ -79,7 +80,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { resolveYidaSelection } from '../../../../../../plugins/plugin-integration-core/lib/yida-static-plan.mjs'
 import { isYidaChoice, yidaChoiceIssue, yidaOptionDifference, yidaTargetOptions, type YidaSheetMapping } from '../../../services/integration/yidaTargetSettings'
 
@@ -91,6 +92,13 @@ const optionsText = computed({
   get: () => props.row.optionsText,
   set: (value: string) => emit('change', { optionsText: value }),
 })
+const optionsBox = ref<HTMLTextAreaElement>()
+async function useFormOptions(form: readonly string[]) {
+  optionsText.value = form.join('\n')
+  // The button goes away once the lists agree; keep the keyboard on this row.
+  await nextTick()
+  optionsBox.value?.focus()
+}
 function setSelection(selection: YidaSheetMapping['selection']) {
   emit('change', { selection })
 }
@@ -108,7 +116,7 @@ const mode = computed<'original' | 'fixed' | 'map'>({
 const options = computed(() => yidaTargetOptions(props.row.optionsText))
 const difference = computed(() => {
   const found = yidaOptionDifference(props.row.optionsText, props.row.formOptions ?? [])
-  return found.added.length || found.gone.length ? found : null
+  return found.added.length || found.gone.length || found.repeated.length ? found : null
 })
 const choices = computed(() => [...new Set(options.value)])
 const projectCode = computed(() => /项目号|项目编号|设备编号/u.test(props.sourceLabel) || /设备编号/u.test(props.row.label))
