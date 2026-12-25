@@ -570,6 +570,7 @@ export type AutomationLabelKey =
   | 'error.loadRules'
   | 'error.createRule'
   | 'error.updateRule'
+  | 'error.ruleChanged'
   | 'error.deleteRule'
   | 'error.saveFailed'
   | 'error.unknown'
@@ -1174,6 +1175,7 @@ export const AUTOMATION_LABEL_KEYS: readonly AutomationLabelKey[] = [
   'error.loadRules',
   'error.createRule',
   'error.updateRule',
+  'error.ruleChanged',
   'error.deleteRule',
   'error.saveFailed',
   'error.unknown',
@@ -1960,6 +1962,10 @@ const LABELS: Record<AutomationLabelKey, { en: string; zh: string }> = {
   'error.loadRules': { en: 'Failed to load automation rules', zh: '加载自动化规则失败' },
   'error.createRule': { en: 'Failed to create automation rule', zh: '创建自动化规则失败' },
   'error.updateRule': { en: 'Failed to update automation rule', zh: '更新自动化规则失败' },
+  'error.ruleChanged': {
+    en: 'This rule was changed after you opened it, so nothing was saved. Close it, open it again and repeat your change.',
+    zh: '这条规则在你打开之后被改过，这次没有保存。请关掉重新打开，再改一遍。',
+  },
   'error.deleteRule': { en: 'Failed to delete automation rule', zh: '删除自动化规则失败' },
   'error.saveFailed': { en: 'Save failed', zh: '保存失败' },
   'error.unknown': { en: 'Unknown error', zh: '未知错误' },

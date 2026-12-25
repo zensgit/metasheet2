@@ -228,6 +228,7 @@ const MAX_AUTOMATION_DEPTH = 3
  */
 export type AutomationRuleValidationCode =
   | 'VALIDATION_ERROR'
+  | 'AUTOMATION_RULE_CHANGED'
   | 'RECIPIENT_NOT_AUTHORIZED'
   | 'NO_RECIPIENTS'
   | 'ROSTER_UNAVAILABLE'
@@ -409,13 +410,19 @@ export class AutomationRuleValidationError extends Error {
 /**
  * R-69 I6d fix round 2 (F1) — AutomationService.updateRule. One attempt answers RULE_WRITE_LOST_RACE when the stored
  * row changed between its read and its write (the guarded UPDATE matched no row at the version that was validated;
- * nothing was written). updateRule validates again on the row as it now is, RULE_WRITE_MAX_ATTEMPTS attempts in all,
+ * nothing was written). Without an editor version, updateRule retries, RULE_WRITE_MAX_ATTEMPTS attempts in all,
  * then refuses with the existing 400 code VALIDATION_ERROR and this fixed, values-free message.
  */
 const RULE_WRITE_LOST_RACE = Symbol('automation-rule-write-lost-race')
 export const RULE_WRITE_MAX_ATTEMPTS = 3
 export const AUTOMATION_RULE_CHANGED_DURING_SAVE_MESSAGE =
   'the rule was changed by another save while this one was being checked; nothing was written — reload the rule and save again'
+
+function assertRuleVersion(updatedAt: string, expectedUpdatedAt?: string): void {
+  if (expectedUpdatedAt !== undefined && Date.parse(updatedAt) !== Date.parse(expectedUpdatedAt)) {
+    throw new AutomationRuleValidationError('The rule has changed since it was opened. Reload it and try again.', 'AUTOMATION_RULE_CHANGED')
+  }
+}
 
 export type AutomationTestRunMode = 'simulate' | 'real_fire'
 
@@ -2162,6 +2169,9 @@ export class AutomationService {
       conditions: input.conditions ? JSON.stringify(input.conditions) : null,
       actions: actions ? JSON.stringify(actions) : null,
       execution_mode: executionMode,
+      // The version answered below must be the stored one, or the first edit of the new rule would be refused.
+      created_at: now,
+      updated_at: now,
     }
 
     await this.db
@@ -2234,7 +2244,7 @@ export class AutomationService {
    *     forward — `GREATEST(app clock, stored version + 1 ms)` — so every write of this method is a new version
    *     whatever the clocks say (two saves stamped in one millisecond; a clock that stepped back);
    *   - on 0 rows has written nothing: the row was changed, moved or deleted since it was read — the save LOST A RACE.
-   * A lost race is not answered at once: the whole method runs again on the row as it now is — the same result as
+   * A lost race conflicts immediately when the caller supplied a version. Otherwise the method runs again — as
    * if this save had arrived after the other one, so a refusal is the validators' own (same codes, same messages)
    * and a rule that is gone answers null from the first read, as it always did. RULE_WRITE_MAX_ATTEMPTS losses in
    * a row end as a 400 VALIDATION_ERROR (AUTOMATION_RULE_CHANGED_DURING_SAVE_MESSAGE); nothing was written, and
@@ -2256,10 +2266,14 @@ export class AutomationService {
     sheetId: string,
     input: UpdateRuleInput,
     authoringActorId?: string | null,
+    expectedUpdatedAt?: string,
   ): Promise<AutomationRule | null> {
     for (let attempt = 1; ; attempt += 1) {
-      const outcome = await this.updateRuleOnce(ruleId, sheetId, input, authoringActorId)
+      const outcome = await this.updateRuleOnce(ruleId, sheetId, input, authoringActorId, expectedUpdatedAt)
       if (outcome !== RULE_WRITE_LOST_RACE) return outcome
+      if (expectedUpdatedAt !== undefined) {
+        throw new AutomationRuleValidationError(AUTOMATION_RULE_CHANGED_DURING_SAVE_MESSAGE, 'AUTOMATION_RULE_CHANGED')
+      }
       if (attempt >= RULE_WRITE_MAX_ATTEMPTS) throw new AutomationRuleValidationError(AUTOMATION_RULE_CHANGED_DURING_SAVE_MESSAGE)
     }
   }
@@ -2270,6 +2284,7 @@ export class AutomationService {
     sheetId: string,
     input: UpdateRuleInput,
     authoringActorId?: string | null,
+    expectedUpdatedAt?: string,
   ): Promise<AutomationRule | null | typeof RULE_WRITE_LOST_RACE> {
     if (input.triggerType !== undefined && !VALID_TRIGGER_TYPES.has(input.triggerType)) {
       throw new AutomationRuleValidationError(`Invalid trigger_type: ${input.triggerType}`)
@@ -2286,6 +2301,7 @@ export class AutomationService {
     let boundRule: AutomationRule | undefined
     const readStoredRule = async (): Promise<AutomationRule | null> => {
       const stored = await this.getRule(ruleId)
+      if (stored?.sheet_id === sheetId) assertRuleVersion(stored.updated_at, expectedUpdatedAt)
       if (stored && validatedVersion === undefined) {
         validatedVersion = stored.updated_at
         boundRule = stored
@@ -6949,6 +6965,7 @@ export async function preflightAutomationRuleUpdate(
   ruleId: string,
   input: UpdateRuleInput,
   service: Pick<AutomationService, 'getRule'>,
+  expectedUpdatedAt?: string,
 ): Promise<AutomationRuleUpdatePreflight | null> {
   const touchesAction =
     input.actionType !== undefined ||
@@ -6958,6 +6975,7 @@ export async function preflightAutomationRuleUpdate(
 
   const existing = await service.getRule(ruleId)
   if (!existing || existing.sheet_id !== sheetId) return null
+  assertRuleVersion(existing.updated_at, expectedUpdatedAt)
 
   const nextActionType = input.actionType ?? existing.action_type
   const nextActionConfig = input.actionConfig ?? existing.action_config

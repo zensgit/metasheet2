@@ -58,6 +58,7 @@ function mockClient(
     dingTalkGroups?: Array<Record<string, unknown>>
     /** #6155: the rule PATCH answers this error body (`{ ok:false, error:{ code, message } }`) instead of 204. */
     patchError?: { status: number; code: string; message: string }
+    patchRule?: AutomationRule
     /** #6155: once a PATCH has been attempted, the rule list the SERVER answers (what it really stored). */
     rulesAfterPatch?: AutomationRule[]
     /** #6155: the rule PATCH does not answer until this settles (lets a spec look at the in-flight state). */
@@ -216,6 +217,7 @@ function mockClient(
           { status, headers: { 'Content-Type': 'application/json' } },
         )
       }
+      if (options.patchRule) return ok({ rule: options.patchRule })
       return noContent()
     }
     if (method === 'DELETE' && url.includes('/automations/')) {
@@ -717,6 +719,76 @@ describe('MetaAutomationManager', () => {
     expect(container.querySelector('[data-field="saveError"]')).toBeNull()
     app.unmount()
     container.remove()
+  })
+
+  it.each([
+    ['advanced', 'en', 'This rule was changed after you opened it, so nothing was saved. Close it, open it again and repeat your change.'],
+    ['quick', 'zh-CN', '这条规则在你打开之后被改过，这次没有保存。请关掉重新打开，再改一遍。'],
+  ])('%s edit sends the opening version after a reload and keeps the draft on conflict', async (form, locale, sentence) => {
+    useLocale().setLocale(locale)
+    const rule = fakeRule({
+      updatedAt: '2026-12-01T00:00:00.000Z',
+      actionType: 'send_notification',
+      actionConfig: { message: 'Hello', userIds: ['user_1'] },
+    })
+    const rules = [rule]
+    const { client, fetchFn } = mockClient(rules, {
+      patchError: { status: 409, code: 'AUTOMATION_RULE_CHANGED', message: 'Conflict' },
+      rulesAfterPatch: [{ ...rule, name: 'Latest', updatedAt: '2026-12-03T00:00:00.000Z' }],
+    })
+    const { container, app } = mount({ visible: true, sheetId: 'sheet_1', fields, views, client })
+    await flushPromises()
+    // Only the advanced editor has a card button.
+    const { setupState: manager } = app._instance!.subTree.component as unknown as {
+      setupState: {
+        openEditForm(rule: AutomationRule): void
+        loadRules(sheetId: string): Promise<void>
+      }
+    }
+    const quick = form === 'quick'
+    if (quick) manager.openEditForm(rule)
+    else container.querySelector<HTMLButtonElement>('[data-automation-edit]')!.click()
+    await flushPromises()
+    const name = () => container.querySelector<HTMLInputElement>(quick ? '[data-automation-field="name"]' : '[data-field="name"]')!
+    name().value = 'My draft'
+    name().dispatchEvent(new Event('input'))
+    rules[0] = { ...rule, name: 'Reloaded', updatedAt: '2026-12-02T00:00:00.000Z' }
+    await manager.loadRules('sheet_1')
+    expect(container.querySelector('.meta-automation__card-name')?.textContent).toBe('Reloaded')
+
+    container.querySelector<HTMLButtonElement>(quick ? '.meta-automation__btn--primary' : '[data-action="save"]')!.click()
+    await flushPromises()
+    const patch = fetchFn.mock.calls.find(([, init]) => init?.method === 'PATCH')
+    expect.soft(JSON.parse(String(patch?.[1]?.body))).toMatchObject({ name: 'My draft', expectedUpdatedAt: rule.updatedAt })
+    expect.soft(container.querySelector('.meta-automation__card-name')?.textContent).toBe('Latest')
+    expect.soft(container.querySelector(quick ? '[data-field="managerError"]' : '[data-field="saveError"]')?.textContent).toBe(sentence)
+    expect(name().value).toBe('My draft')
+    app.unmount()
+  })
+
+  it.each(['edit', 'toggle'])('uses the version returned by a successful %s when editing the rule again', async (write) => {
+    const rule = fakeRule({ actionType: 'lock_record', actionConfig: { locked: true }, updatedAt: '2026-12-01T00:00:00.000Z' })
+    const patchRule = { ...rule, enabled: write !== 'toggle', updatedAt: '2026-12-02T00:00:00.000Z' }
+    const { client, fetchFn } = mockClient([rule], { patchRule })
+    const { container, app } = mount({ visible: true, sheetId: 'sheet_1', fields, views, client })
+    await flushPromises()
+    const editAndSave = async () => {
+      container.querySelector<HTMLButtonElement>('[data-automation-edit]')!.click()
+      await flushPromises()
+      container.querySelector<HTMLButtonElement>('[data-action="save"]')!.click()
+      await flushPromises()
+    }
+    if (write === 'toggle') {
+      container.querySelector<HTMLInputElement>('[data-automation-toggle] input')!.click()
+      await flushPromises()
+    } else {
+      await editAndSave()
+    }
+    await editAndSave()
+    const patches = fetchFn.mock.calls.filter(([, init]) => init?.method === 'PATCH').map(([, init]) => JSON.parse(String(init?.body)))
+    if (write === 'toggle') expect(patches[0]).toEqual({ enabled: false })
+    expect(patches[1]).toMatchObject({ expectedUpdatedAt: patchRule.updatedAt })
+    app.unmount()
   })
 
   it('a save that fails after the page was left names the rule', async () => {
