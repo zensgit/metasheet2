@@ -144,6 +144,8 @@ const componentRulingStoreLib = require(path.join(PLUGIN_LIB, 'stock-preparation
 const sheetCensusLib = require(path.join(PLUGIN_LIB, 'stock-preparation-sheet-census.cjs')) as any
 // S6-5b (readiness v7, migration 108): the sheet-repair ledger the open-run check reads.
 const sheetRepairStoreLib = require(path.join(PLUGIN_LIB, 'stock-preparation-sheet-repair-store.cjs')) as any
+// The tenant's shared material rule plans (migration zzzz20261224100000), drilled by G9-U03.
+const rulePlanStoreLib = require(path.join(PLUGIN_LIB, 'stock-preparation-material-rule-plan-store.cjs')) as any
 // The MVP archive's four sheets (the p4 host's set); the batch sheet holds snapshotBatchId and syncRunId.
 const BATCH_OBJECT_ID = 'plm_stock_preparation_bom_snapshot_batch'
 const MVP_OBJECT_IDS = ['plm_stock_preparation_project', BATCH_OBJECT_ID, 'plm_stock_preparation_bom_snapshot_line', 'plm_stock_preparation_run']
@@ -436,7 +438,7 @@ export function defineStockPreparationG9AcceptanceRealDbCases(kit: Record<string
   afterAll(async () => {
     for (const sheetId of mvpSheets) await dropSheet(sheetId)
     for (const tenantId of tenants) {
-      for (const table of ['integration_stock_prep_pull_batch_execution', 'integration_stock_prep_pull_batch', 'integration_stock_prep_pull_batch_sheet', 'integration_stock_prep_pack_install', 'integration_stock_prep_source_binding', RULING_TABLE, sheetRepairStoreLib.SHEET_REPAIR_TABLES.claim, sheetRepairStoreLib.SHEET_REPAIR_TABLES.run]) {
+      for (const table of ['integration_stock_prep_pull_batch_execution', 'integration_stock_prep_pull_batch', 'integration_stock_prep_pull_batch_sheet', 'integration_stock_prep_pack_install', 'integration_stock_prep_source_binding', 'integration_stock_prep_rule_plan', RULING_TABLE, sheetRepairStoreLib.SHEET_REPAIR_TABLES.claim, sheetRepairStoreLib.SHEET_REPAIR_TABLES.run]) {
         await q(`DELETE FROM ${table} WHERE tenant_id = $1`, [tenantId]).catch(() => {})
       }
     }
@@ -1149,8 +1151,9 @@ export function defineStockPreparationG9AcceptanceRealDbCases(kit: Record<string
 
     // ── G9-U03: the authorization drill ─────────────────────────────────────────────────────────────────────────────
     g9Case(['G9-U03', 'G9-S65-U03'], '(U03; S6-5\'s census and remnant routes join it) every step-4/5/6 route and every 批次标识 route of the capability manifest, plus every pull step of the operator split: below its tier 403 with no audit row and nothing written; the pull / admin tiers admitted; a TENANTLESS platform admin and a cross-tenant puller / admin, sent THIS tenant\'s REAL hold / continuation / execution / change-plan ids with valid requests (no unlisted request-validation stops) and steering tenantId carriers, answer exactly what they answer for ids that exist nowhere, are refused at the tenant gate for supported carriers or by the pinned parser for closed carriers, never echo this tenant\'s ids, and those refusals write nothing; the OWNER-GATED legacy path (G9-U03-LEGACY-TENANTLESS-ADMIN, pre-existing) is PINNED, not certified: with the tenant-claim flag off the tenantless admin naming this tenant previews (200, a token) and APPLIES (200, written 1) into it, with the flag \'true\' it is refused 403 on every carrier and nothing is written while this tenant\'s own claimed puller still previews (ready, a token)', async () => {
-      const ledgerStore = pullBatchStoreLib.createStockPreparationPullBatchStore({ db: createDb({ database: createProductionPluginContext().api.database }) })
-      const st = await s3aStack('g9_u03', { pilot: true, serviceExtras: { stockPreparationPullBatchStore: ledgerStore, stockPreparationComponentRulingStore: rulingStore() } })
+      const drillDb = createDb({ database: createProductionPluginContext().api.database })
+      const ledgerStore = pullBatchStoreLib.createStockPreparationPullBatchStore({ db: drillDb })
+      const st = await s3aStack('g9_u03', { pilot: true, serviceExtras: { stockPreparationPullBatchStore: ledgerStore, stockPreparationComponentRulingStore: rulingStore(), stockPreparationMaterialRulePlanStore: rulePlanStoreLib.createStockPreparationMaterialRulePlanStore({ db: drillDb }) } })
       tenants.push(st.tenantId)
       // THE FIXTURE: this tenant owns one of every id kind the routes address — ledger batches (the band born empty, two
       // landed pulls), a continuation (the route confirm), executions, a change plan (the route confirm) and holds.
@@ -1207,6 +1210,12 @@ export function defineStockPreparationG9AcceptanceRealDbCases(kit: Record<string
       expect(acknowledged.statusCode, JSON.stringify(acknowledged.body)).toBe(201)
       REAL.componentHandle = componentHandle
       REAL.acknowledgementId = acknowledged.body.data.acknowledgementId
+      // A shared rule plan of this tenant, created through the REAL route.
+      const planCreated = await both<any>(true, () => callRoute(st.routes, 'POST', '/api/integration/stock-preparation/material-change-rules/plans', {
+        user: spAdminOfSt, params: {}, query: {}, body: { planId: null, expectedVersion: 0, status: 'active', plan: { preset: 'custom', name: 'G9 shared synthetic', overrides: {} } },
+      }))
+      expect(planCreated.statusCode, JSON.stringify(planCreated.body)).toBe(200)
+      REAL.rulePlanId = planCreated.body.data.item.id
       // Well-formed ids that exist nowhere (a handle of no component, a ruling id never minted): the shape checks pass.
       const BOGUS: Record<string, string> = {
         snapshotBatchId: 'g9-u03-absent-batch', snapshotLineId: 'g9-u03-absent-line',
@@ -1215,6 +1224,7 @@ export function defineStockPreparationG9AcceptanceRealDbCases(kit: Record<string
         holdId: 'hold_g9_u03_none', continuationId: 'cont_g9_u03_none', executionId: 'exe_g9_u03_none', changePlanId: 'cp_g9_u03_none',
         componentHandle: sheetCensusLib.__internals.componentHandle(st.tenantId, st.projectNo, 'G9-NO-SUCH-PART'),
         acknowledgementId: 'cr_00000000-0000-4000-8000-000000000000',
+        rulePlanId: 'srp_00000000-0000-4000-8000-000000000000',
       }
       const ledgerIds = [
         ...(await q('SELECT id FROM integration_stock_prep_pull_batch WHERE tenant_id = $1', [st.tenantId])).rows.map((row: any) => row.id),
@@ -1233,6 +1243,10 @@ export function defineStockPreparationG9AcceptanceRealDbCases(kit: Record<string
         'projectTarget.pilotEnable': 'admin',
         'projectTarget.materialChangeRulesRead': 'pull',
         'projectTarget.materialChangeRulesSet': 'admin',
+        'projectTarget.materialChangeRulesUsage': 'pull',
+        'projectTarget.materialRulePlansRead': 'pull',
+        'projectTarget.materialRulePlansSave': 'admin',
+        'projectTarget.materialRulePlanApply': 'admin',
         'projectTarget.pullBatchRead': 'admin',
         'pullBatch.settingsRead': 'admin',
         'pullBatch.settingsSet': 'admin',
@@ -1367,6 +1381,13 @@ export function defineStockPreparationG9AcceptanceRealDbCases(kit: Record<string
             expectedTargetId: ids.targetId, expectedVersion: staleVersion,
             rules: { active: { preset: 'custom', name: 'G9 synthetic', overrides: {} }, saved: [] },
           },
+          // An edit with a stale version, never a create: no caller can add a plan to any tenant.
+          'projectTarget.materialRulePlansSave': {
+            planId: ids.rulePlanId, expectedVersion: staleVersion, status: 'active', plan: { preset: 'custom', name: 'G9 synthetic', overrides: {} },
+          },
+          'projectTarget.materialRulePlanApply': {
+            expectedTargetId: ids.targetId, expectedVersion: staleVersion, planId: ids.rulePlanId, expectedPlanVersion: 1, replaceExisting: false,
+          },
           'projectTarget.pullBatchSettingsSet': { confirmProjectNo, expectedVersion: staleVersion, firstPullBatchRule: pullBatchPureLib.DEFAULT_PULL_BATCH_CONFIG.firstPullBatchRule },
           'pullBatch.settingsSet': { expectedVersion: staleVersion, firstPullBatchRule: pullBatchPureLib.DEFAULT_PULL_BATCH_CONFIG.firstPullBatchRule },
           'pull.dry-run': { parameters: { projectNo: st.projectNo } },
@@ -1401,12 +1422,13 @@ export function defineStockPreparationG9AcceptanceRealDbCases(kit: Record<string
         const audits = Number((await q('SELECT count(*)::int AS n FROM integration_stock_prep_audit WHERE tenant_id = $1', [st.tenantId])).rows[0].n)
         const plans = (await q(`SELECT id, status FROM ${RT.changePlan} WHERE tenant_id = $1 ORDER BY id`, [st.tenantId])).rows
         const lock = (await q(`SELECT generation, generation_token, lease_id FROM ${PROJECT_WRITE_LOCK_TABLE} WHERE scope_key = $1`, [st.key])).rows
-        const registry = (await q('SELECT status, pilot_enabled_at, pilot_readiness_version, sheet_id, material_change_rules_version, material_change_rules, material_change_rules_history FROM integration_stock_prep_project_target WHERE tenant_id = $1', [st.tenantId])).rows
+        const registry = (await q('SELECT status, pilot_enabled_at, pilot_readiness_version, sheet_id, material_change_rules_version, material_change_rules, material_change_rules_history, material_rule_plan_id, material_rule_plan_version, material_rule_plan_digest FROM integration_stock_prep_project_target WHERE tenant_id = $1', [st.tenantId])).rows
+        const rulePlans = (await q('SELECT id, version, status, plan, updated_at FROM integration_stock_prep_rule_plan WHERE tenant_id = $1 ORDER BY id', [st.tenantId])).rows
         const settings = (await q('SELECT * FROM integration_stock_prep_pull_batch_settings WHERE tenant_id = $1', [st.tenantId])).rows
         const rulings = (await q(`SELECT id, kind, status, component_digest FROM ${RULING_TABLE} WHERE tenant_id = $1 ORDER BY id`, [st.tenantId])).rows
         const sheetLedger = (await q('SELECT history_status, version, first_pull_batch_rule, label_format FROM integration_stock_prep_pull_batch_sheet WHERE tenant_id = $1', [st.tenantId])).rows
         const ledger = await ledgerOf(st.tenantId)
-        const parts: Record<string, unknown> = { stepFour: await stepFour(st.tenantId), main: await st.main(), continuations: await continuations(st), plans, lock, registry, settings, sheetLedger, rulings, ledger, stTokens: await stTokens() }
+        const parts: Record<string, unknown> = { stepFour: await stepFour(st.tenantId), main: await st.main(), continuations: await continuations(st), plans, lock, registry, settings, sheetLedger, rulings, rulePlans, ledger, stTokens: await stTokens() }
         return { audits, parts, fingerprint: JSON.stringify(Object.values(parts)) }
       }
       // The named parts that moved between two snapshots (the owner-gated leg pins them exactly).
@@ -1431,7 +1453,7 @@ export function defineStockPreparationG9AcceptanceRealDbCases(kit: Record<string
           ? claimedSend(entry, user, request, user.tenantId)
           : both(true, () => callRoute(st.routes, entry.method, entry.path, { user, ...request })))
       // THIS tenant's ids — none may appear in a foreign answer of ANY status, except an id the caller itself sent.
-      const tenantIds = [st.sheetId, st.objectId, REAL.targetId, REAL.snapshotBatchId, REAL.snapshotLineId, ...(await st.rows()).map((row: any) => row.id), ...holdRows.map((row: any) => row.id), ...executionRows.map((row: any) => row.id), REAL.continuationId, REAL.changePlanId, REAL.componentHandle, REAL.acknowledgementId, ...ledgerIds]
+      const tenantIds = [st.sheetId, st.objectId, REAL.targetId, REAL.snapshotBatchId, REAL.snapshotLineId, ...(await st.rows()).map((row: any) => row.id), ...holdRows.map((row: any) => row.id), ...executionRows.map((row: any) => row.id), REAL.continuationId, REAL.changePlanId, REAL.componentHandle, REAL.acknowledgementId, REAL.rulePlanId, ...ledgerIds]
       const leaks: string[] = []
       const leakCheck = (label: string, res: any, sent: string[]) => {
         const text = JSON.stringify(res.body || {})
@@ -1458,6 +1480,18 @@ export function defineStockPreparationG9AcceptanceRealDbCases(kit: Record<string
           expect(Array.isArray(previous.body.data.history) && previous.body.data.history.length <= 10).toBe(true)
           expect(Object.hasOwn(previous.body.data, 'rules')).toBe(false)
         }
+      }
+      const usageEntry = drilled.find((route: any) => route.id === 'projectTarget.materialChangeRulesUsage')
+      const usage = await send(usageEntry, callers.puller, validRequest(usageEntry, REAL))
+      ownControl['projectTarget.materialChangeRulesUsage'] = answerOf(usage)
+      expect(usage.body.data.items.map((item: any) => [item.projectNo, item.sheetId, item.readable])).toContainEqual([st.projectNo, st.sheetId, true])
+      const planListEntry = drilled.find((route: any) => route.id === 'projectTarget.materialRulePlansRead')
+      const planList = await send(planListEntry, callers.puller, validRequest(planListEntry, REAL))
+      ownControl['projectTarget.materialRulePlansRead'] = answerOf(planList)
+      expect(planList.body.data.items.map((item: any) => item.id)).toEqual([REAL.rulePlanId])
+      for (const id of ['projectTarget.materialRulePlansSave', 'projectTarget.materialRulePlanApply']) {
+        const entry = drilled.find((route: any) => route.id === id)
+        ownControl[id] = answerOf(await send(entry, callers.spAdmin, validRequest(entry, REAL)))
       }
       for (const id of ['refresh.evidence', 'refresh.continuation', 'refresh.executionConfirmation', 'refresh.recover']) {
         const entry = drilled.find((route: any) => route.id === id)
@@ -1545,6 +1579,8 @@ export function defineStockPreparationG9AcceptanceRealDbCases(kit: Record<string
         'pullBatch.settingsSet': tenantSettingsVersion,
         'projectTarget.pullBatchSettingsSet': sheetSettingsVersion,
         'projectTarget.materialChangeRulesSet': Number(registration.material_change_rules_version),
+        'projectTarget.materialRulePlansSave': Number(planCreated.body.data.item.version),
+        'projectTarget.materialRulePlanApply': Number(registration.material_change_rules_version),
       }
       for (const [id, realVersion] of Object.entries(settingsVersions)) {
         const entry = drilled.find((route: any) => route.id === id)
@@ -1678,6 +1714,8 @@ export function defineStockPreparationG9AcceptanceRealDbCases(kit: Record<string
         // The four decision routes that carry a real id: a cross-tenant caller's VALID body reaches the scoped read.
         decisionForeign: Object.fromEntries(['crossPuller', 'crossAdmin'].map((name) => [name, decisionIds.map((id) => foreignAnswers[name][id])])),
         executionConfirmationForeign: ['crossPuller', 'crossAdmin'].map((name) => foreignAnswers[name]['refresh.executionConfirmation']),
+        // The shared rule plans [list, save, apply]: a cross-tenant caller lists its own (empty) library and finds no plan of this tenant.
+        rulePlansForeign: Object.fromEntries(Object.keys(foreign).map((name) => [name, ['materialRulePlansRead', 'materialRulePlansSave', 'materialRulePlanApply'].map((id) => foreignAnswers[name][`projectTarget.${id}`])])),
         // The settings-set routes, steered (stale version from the drill, then this tenant's REAL version): every
         // carrier naming this tenant is refused at the gate, whatever the version says.
         settingsSteering: { stale: settingsSteeredStale, realVersion: settingsSteering },
@@ -1698,6 +1736,10 @@ export function defineStockPreparationG9AcceptanceRealDbCases(kit: Record<string
           'projectTarget.sharedRecreate': '409:STOCK_PREPARATION_PROJECT_RECREATE_MODE',
           'projectTarget.materialChangeRulesRead': '200:-',
           'projectTarget.materialChangeRulesSet': '409:STOCK_PREP_MATERIAL_CHANGE_RULES_CONFLICT',
+          'projectTarget.materialChangeRulesUsage': '200:-',
+          'projectTarget.materialRulePlansRead': '200:-',
+          'projectTarget.materialRulePlansSave': '409:STOCK_PREP_RULE_PLAN_CONFLICT',
+          'projectTarget.materialRulePlanApply': '409:STOCK_PREP_MATERIAL_CHANGE_RULES_CONFLICT',
           'refresh.evidence': '200:-',
           'refresh.continuation': '200:-',
           // The last successful execution predates this project's confirmed plan. Never return the newer plan.
@@ -1719,10 +1761,15 @@ export function defineStockPreparationG9AcceptanceRealDbCases(kit: Record<string
           crossAdmin: ['404:STOCK_PREP_REFRESH_HOLD_NOT_FOUND', '404:STOCK_PREP_CONTINUATION_NOT_FOUND', '409:STOCK_PREP_CHANGE_PLAN_STALE', '404:STOCK_PREP_CHANGE_PLAN_NOT_FOUND'],
         },
         executionConfirmationForeign: ['404:STOCK_PREP_REFRESH_EXECUTION_NOT_FOUND', '404:STOCK_PREP_REFRESH_EXECUTION_NOT_FOUND'],
+        rulePlansForeign: {
+          tenantless: ['403:OPERATOR_SCOPE_TENANT_REQUIRED', '403:OPERATOR_SCOPE_TENANT_REQUIRED', '403:OPERATOR_SCOPE_TENANT_REQUIRED'],
+          crossPuller: ['200:-', '403:FORBIDDEN', '403:FORBIDDEN'],
+          crossAdmin: ['200:-', '409:STOCK_PREP_RULE_PLAN_ABSENT', '409:STOCK_PREP_MATERIAL_CHANGE_RULES_CONFLICT'],
+        },
         settingsSteering: (() => {
           // The tenantless admin is refused for naming a tenant it holds no claim to, the cross-tenant puller below the
           // admin tier, the cross-tenant admin for naming another tenant than its own — on every carrier and version.
-          const expected = Object.fromEntries(['pullBatch.settingsSet', 'projectTarget.pullBatchSettingsSet', 'projectTarget.materialChangeRulesSet'].flatMap((id) => [
+          const expected = Object.fromEntries(['pullBatch.settingsSet', 'projectTarget.pullBatchSettingsSet', 'projectTarget.materialChangeRulesSet', 'projectTarget.materialRulePlansSave', 'projectTarget.materialRulePlanApply'].flatMap((id) => [
             ['tenantless', '403:OPERATOR_SCOPE_TENANT_REQUIRED'], ['crossPuller', '403:FORBIDDEN'], ['crossAdmin', '403:OPERATOR_SCOPE_TENANT_MISMATCH'],
           ].flatMap(([name, answer]) => ['query', 'params'].map((carrier) => [`${name}:${id}:${carrier}`, answer]))))
           return { stale: expected, realVersion: expected }

@@ -29,6 +29,16 @@ function resolveMultitableProps(path: string) {
 }
 
 describe('multitable app shell route wiring', () => {
+  it.each([
+    ['', undefined],
+    ['?batchRows=instance-1', 'instance-1'],
+    // Asked for a batch without naming one: refused by the server, never the whole table.
+    ['?batchRows=', '-'],
+    ['?batchRows', '-'],
+  ])('maps the batch of a source table link %s', async (query, batchRows) => {
+    expect((await resolveMultitableProps('/multitable/sheet_orders/view_grid' + query)).batchRows).toBe(batchRows)
+  })
+
   it('maps the pilot grid URL contract into embed host props', async () => {
     const props = await resolveMultitableProps('/multitable/sheet_orders/view_grid?baseId=base_ops')
 
