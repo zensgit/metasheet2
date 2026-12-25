@@ -596,7 +596,7 @@ test('mutation (harness P3): reverting the readiness gate to pg_isready reds the
 // container-side node program here and only records psql.
 // ---------------------------------------------------------------------------
 
-async function runWithRegistrationOff({ accountPassword, code = 'SELF_REGISTRATION_DISABLED' }) {
+async function runWithRegistrationOff({ accountPassword, refusal = { code: 'SELF_REGISTRATION_DISABLED' } }) {
   const dir = mkdtempSync(join(tmpdir(), 'l1admin-off-'))
   const requests = []
   const server = createServer((req, res) => {
@@ -608,7 +608,7 @@ async function runWithRegistrationOff({ accountPassword, code = 'SELF_REGISTRATI
       res.writeHead(authenticated ? 200 : req.url === '/api/auth/login' ? 401 : 403, { 'Content-Type': 'application/json' })
       res.end(JSON.stringify(authenticated
         ? { success: true, data: { user: { id: 'verified-id' } } }
-        : { success: false, ...(req.url === '/api/auth/register' ? { code } : {}) }))
+        : { success: false, ...(req.url === '/api/auth/register' ? refusal : {}) }))
     })
   })
   try {
@@ -658,14 +658,20 @@ test('registration off: an account whose password we do not have, or that does n
   const run = await runWithRegistrationOff({ accountPassword: 'somebody-elses-password' })
   assert.notEqual(run.status, 0, run.output)
   assert.equal(run.promotion, '')
-  assert.match(run.output, /does not exist yet: self-registration is off[^\n]*AUTH_SELF_REGISTRATION_ENABLED=true/)
+  assert.match(run.output, /does not exist yet: self-registration is off[^\n]*AUTH_SELF_REGISTRATION_ENABLED=true[^\n]*recreate the backend container[^\n]*password file must be supplied again[^\n]*set it back to false and recreate/)
 })
 
-test('any other 403 from the register step still stops the script', async () => {
-  const run = await runWithRegistrationOff({ accountPassword: 'intended-password', code: 'FORBIDDEN' })
-  assert.notEqual(run.status, 0, run.output)
-  assert.deepEqual(run.requests, ['/api/auth/register'])
-  assert.equal(run.promotion, '')
+test('any other 403 from the register step still stops the script, also one that mentions the code elsewhere', async () => {
+  for (const refusal of [
+    { code: 'FORBIDDEN' },
+    { code: 'FORBIDDEN', details: { code: 'SELF_REGISTRATION_DISABLED' } },
+    { success: true, code: 'SELF_REGISTRATION_DISABLED' },
+  ]) {
+    const run = await runWithRegistrationOff({ accountPassword: 'intended-password', refusal })
+    assert.notEqual(run.status, 0, run.output)
+    assert.deepEqual(run.requests, ['/api/auth/register'])
+    assert.equal(run.promotion, '')
+  }
 })
 
 // ---------------------------------------------------------------------------

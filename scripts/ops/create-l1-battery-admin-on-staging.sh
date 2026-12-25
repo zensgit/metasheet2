@@ -241,7 +241,10 @@ process.stdin.on("end", () => {
         if (isReg) {
           const created = r.statusCode >= 200 && r.statusCode < 300;
           const dup = r.statusCode === 409 && /already exists/i.test(d);
-          const off = r.statusCode === 403 && /"SELF_REGISTRATION_DISABLED"/.test(d);
+          let refusal = null;
+          try { refusal = JSON.parse(d); } catch (e) { refusal = null; }
+          const off = r.statusCode === 403 && refusal !== null && refusal.success === false &&
+            refusal.code === "SELF_REGISTRATION_DISABLED";
           console.log("register: status=" + r.statusCode +
             (created ? " CREATED" : dup ? " ALREADY_EXISTS(idempotent)" : off ? " REGISTRATION_OFF" : " FAILED"));
           process.exit(created || dup ? 0 : off ? 3 : 1);
@@ -313,7 +316,7 @@ echo "[create-l1-admin] step 2/3: login-first identity verification via /api/aut
 if ! LOGIN_OUT="$(printf '%s' "$PW_B64" | docker exec -i "$BACKEND" node -e "$NODE_PROG" login "$EMAIL")"; then
   echo "ERROR: login verification failed — the intended password does not authenticate '${EMAIL}'; refusing to promote (no privilege writes; a plain user row from register may remain, safe to re-run)" >&2
   if [[ "$REGISTER_RC" == 3 ]]; then
-    echo "       If '${EMAIL}' does not exist yet: self-registration is off, so it could not be created. Set AUTH_SELF_REGISTRATION_ENABLED=true on staging, run this script again, then remove it." >&2
+    echo "       If '${EMAIL}' does not exist yet: self-registration is off, so it could not be created. Set AUTH_SELF_REGISTRATION_ENABLED=true in the staging environment file and recreate the backend container, run this script again (the password file must be supplied again), then set it back to false and recreate the backend container once more." >&2
   fi
   exit 1
 fi

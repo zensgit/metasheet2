@@ -674,10 +674,10 @@ test('fresh plans check the PM2 list and verified starts never replace a differe
 test('an upgrade is refused, with the next step, while a sign-in setting differs between the file and the backend', { timeout: 180000 }, t => {
   const fixture = createFixture(t)
   const selected = path.join(fixture.root, 'docker/app.env')
-  const verify = (file, top, nested = top, mode = []) => {
+  const verify = (file, top, nested = top, mode = [], bound = selected) => {
     fs.rmSync(fixture.logPath, { force: true })
     writeUtf8(selected, Object.entries(file).map(([k, v]) => k + '=' + v).join('\n'))
-    const app = matchingApp(fixture.root, { ...top, status: 'online', env: { ...nested, METASHEET_ONPREM_ENV_FILE: selected } })
+    const app = matchingApp(fixture.root, { ...top, status: 'online', env: { ...nested, METASHEET_ONPREM_ENV_FILE: bound } })
     writeFakeConfig(fixture, { jlist: nativeOk(JSON.stringify(app)) })
     return runStartPm2(fixture, ['-EnvFile', selected, '-VerifyUpgradeConfig', ...mode])
   }
@@ -688,10 +688,11 @@ test('an upgrade is refused, with the next step, while a sign-in setting differs
     const wanted = { ...db, [key]: value }
     const agreed = verify(wanted, wanted)
     assert.equal(agreed.status, 0, agreed.output)
-    // Before activation, and after it (-VerifyStartedConfig).
+    // Before activation, and after it (-VerifyStartedConfig). A value that only one PM2 view has counts as missing.
     for (const [file, top, nested, mode] of [
       [wanted, db, db], [wanted, { ...db, [key]: other }, { ...db, [key]: other }, ['-VerifyStartedConfig']],
       [wanted, wanted, { ...db, [key]: other }], [db, wanted, db], [db, db, wanted],
+      [wanted, wanted, db], [wanted, db, wanted],
     ]) {
       const result = verify(file, top, nested, mode)
       assertFailedWithoutReady(result)
@@ -700,6 +701,12 @@ test('an upgrade is refused, with the next step, while a sign-in setting differs
       assert.ok(text.includes('PACKAGE_PM2_CONFIG_MISMATCH:' + key), result.output)
       assert.ok(text.includes('restartthebackendwithattendance-onprem-start-pm2.ps1'), result.output)
     }
+    // The backend runs with another file: never advise a restart that would take the selected one.
+    const wrongFile = verify(wanted, db, db, [], path.join(fixture.root, 'other.env'))
+    assertFailedWithoutReady(wrongFile)
+    const text = wrongFile.output.replace(/\x1b\[[0-9;]*m/g, '').replace(/[\s|]+/g, '')
+    assert.ok(text.includes('backendusesadifferentconfigurationfile'), wrongFile.output)
+    assert.ok(!text.includes('restartthebackend'), wrongFile.output)
   }
 })
 

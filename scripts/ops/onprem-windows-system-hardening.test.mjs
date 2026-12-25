@@ -1020,7 +1020,7 @@ test('an upgrade compares the two sign-in settings and names the next step when 
   assert.match(script, /\$SignInSettingKeys = @\(\s+'AUTH_SELF_REGISTRATION_ENABLED',\s+'AUTH_TRUSTED_PROXY_COUNT'\s+\)/)
   assert.match(script, /\$UpgradeConfigKeys = @\([^)]+\) \+ \$SignInSettingKeys \+ \$YidaSwitchKeys/)
   const refusal = script.slice(script.indexOf('$SignInSettingKeys -contains $key'))
-  assert.match(refusal, /restart the backend with attendance-onprem-start-pm2\.ps1 [^"\n]+ then run the upgrade again"/)
+  assert.match(refusal, /default: \$default\), restart the backend with attendance-onprem-start-pm2\.ps1 [^"\n]+ then start the upgrade again from its first step"/)
   assert.match(refusal, /differs between the selected file and the backend\$nextStep"/)
 })
 

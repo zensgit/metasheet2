@@ -600,6 +600,9 @@ function Assert-Pm2UpgradeConfiguration {
   if ($BeforeActivation -and $ExpectedBackendPid -and $app.pid -ne $ExpectedBackendPid) {
     throw 'PACKAGE_PM2_CONFIG_MISMATCH: backend changed since the selected configuration was verified'
   }
+  $bound = $app.pm2_env.env.METASHEET_ONPREM_ENV_FILE
+  $top = $app.pm2_env.METASHEET_ONPREM_ENV_FILE
+  $otherFile = @(@($bound, $top) | Where-Object { $null -ne $_ -and $_ -ine $envFile }).Count
   foreach ($key in $UpgradeConfigKeys) {
     # Only the seven approved values can differ between preflight and activation.
     if ($BeforeActivation -and $YidaSwitchKeys -contains $key) { continue }
@@ -613,20 +616,24 @@ function Assert-Pm2UpgradeConfiguration {
     if ($isSwitch -and !$envFileKeys.ContainsKey($key) -and $null -eq $fileValue -and $values.Count) {
       $fileValue = 'false'
     }
-    if ((!$values.Count -and $null -ne $fileValue) -or @($values | Where-Object {
+    $isSignIn = $SignInSettingKeys -contains $key
+    # Replacing the PM2 definition copies one of the two views, so a sign-in value must be in both.
+    $needed = if ($isSignIn) { 2 } else { 1 }
+    if (($values.Count -lt $needed -and $null -ne $fileValue) -or @($values | Where-Object {
       ($isSwitch -and $_.Value -isnot [string]) -or $_.Value -cne $fileValue
     }).Count) {
       $nextStep = ''
-      if ($SignInSettingKeys -contains $key) {
-        # PM2 keeps a value whose line was removed, so the file must state one.
-        $nextStep = "; make sure the selected file states the wanted $key, restart the backend with attendance-onprem-start-pm2.ps1 and the same -RootDir and -EnvFile so that it takes the file, then run the upgrade again"
+      if ($isSignIn) {
+        # A restart would make the backend take this file with everything in it.
+        if ($otherFile) { throw 'PACKAGE_PM2_CONFIG_MISMATCH: backend uses a different configuration file' }
+        # PM2 keeps a value whose line was removed or left empty, so the file must state one.
+        $default = if ($key -eq 'AUTH_TRUSTED_PROXY_COUNT') { '1' } else { 'false' }
+        $nextStep = "; write the wanted value into the selected file, never an empty one (default: $default), restart the backend with attendance-onprem-start-pm2.ps1 and the same -RootDir and -EnvFile so that it takes the file, then start the upgrade again from its first step"
       }
       throw "PACKAGE_PM2_CONFIG_MISMATCH: $key differs between the selected file and the backend$nextStep"
     }
   }
   # An older backend may have no binding yet. Every verified new start must publish it.
-  $bound = $app.pm2_env.env.METASHEET_ONPREM_ENV_FILE
-  $top = $app.pm2_env.METASHEET_ONPREM_ENV_FILE
   if (($RequireOnline -or $null -ne $bound -or $null -ne $top) -and
       ($bound -ine $envFile -or ($null -ne $top -and $top -ine $envFile))) {
     throw 'PACKAGE_PM2_CONFIG_MISMATCH: backend uses a different configuration file'
