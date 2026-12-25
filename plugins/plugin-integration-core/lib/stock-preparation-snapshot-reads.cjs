@@ -846,7 +846,8 @@ const isSameValue = (left, right) => left === right || (typeof left === 'number'
   && Math.abs(left - right) <= 64 * Number.EPSILON * Math.max(Math.abs(left), Math.abs(right)))
 
 // What a position key says about a line: its own PLM part, the declared relationship that tells two
-// uses of one part apart, and the place of the line above it. Null when the key is not a PLM part path.
+// uses of one part apart, the use of that part in the PLM part above it, and the place of the line above it.
+// Null when the key is not a PLM part path.
 const TOP_PLACE = JSON.stringify([[], []])
 function bomOccurrence(line) {
   let key
@@ -855,7 +856,7 @@ function bomOccurrence(line) {
   if (!tokens) return null
   const relations = isPlainObject(key) && Array.isArray(key.relationshipConfigs) ? key.relationshipConfigs : []
   return {
-    part: tokens.at(-1), relation: relations.at(-1),
+    part: tokens.at(-1), relation: relations.at(-1), use: JSON.stringify([tokens.at(-2), relations.at(-1), tokens.at(-1)]),
     place: JSON.stringify([tokens, relations]), parentPlace: JSON.stringify([tokens.slice(0, -1), relations.slice(0, -1)]),
   }
 }
@@ -891,11 +892,13 @@ function isReissued(before, after) {
 }
 
 // Split the open lines of one drawing number into parts that are provably different: another PLM part
-// with another name, specification or material. Without that evidence they stay together.
+// with another name, specification or material, or two PLM parts that are both in both batches and of which none
+// may have taken the place of another. Without that evidence they stay together.
 function splitSnapshotParts(group) {
   const nodes = group.flat()
   if (nodes.some(node => !node.part || (node.code && !node.content))) return [group]
-  const keysOf = node => ['part ' + node.part, ...(node.content ? ['content ' + node.content] : [])]
+  const doubtful = new Set(nodes.filter(node => !node.partKnown || node.rivals).map(node => node.content))
+  const keysOf = node => ['part ' + node.part, ...(node.content && doubtful.has(node.content) ? ['content ' + node.content] : [])]
   const linked = new Map()
   for (const node of nodes) for (const key of keysOf(node)) linked.set(key, (linked.get(key) ?? new Set()).add(node))
   const parts = new Map()
@@ -929,7 +932,8 @@ function openSnapshotLines(trees) {
   // A line without a PLM part or without content could be any part of its drawing number.
   const isVague = node => !node.part || !node.content
   const groupsOf = node => [group('code', node.code), ...(node.part ? [group('part', node.part)] : []),
-    ...(node.content ? [group('content', node.content)] : []), ...(isVague(node) ? [group('vague', node.code)] : [])]
+    ...(node.part && !node.carried ? [group('use', node.part)] : []), ...(node.content ? [group('content', node.content)] : []),
+    ...(isVague(node) ? [group('vague', node.code)] : [])]
   for (const [side, { nodes }] of trees.entries()) {
     for (const node of nodes) {
       if (!node.twin) for (const own of groupsOf(node)) own[side].add(node)
@@ -937,8 +941,20 @@ function openSnapshotLines(trees) {
   }
   const codes = [...new Set(trees.flatMap(({ nodes }) => nodes.map(node => node.code)))]
   const withoutPart = new Set(codes.filter(code => group('vague', code).some(nodes => [...nodes].some(node => !node.part))))
+  // Each is counted once. A later pair takes a place from both sides, so it does not change which part lost more.
+  const counts = new Map()
+  const once = (key, count) => counts.get(key) ?? counts.set(key, count()).get(key)
+  const places = nodes => new Set([...nodes].map(node => node.use)).size
+  // How many more places a part left than it got, seen from one side.
+  const lost = (part, side) => once(JSON.stringify(['part', part, side]), () =>
+    Math.max(0, places(group('use', part)[side]) - places(group('use', part)[1 - side])))
+  const lostByAll = (content, side) => once(JSON.stringify(['content', content, side]), () =>
+    [...new Set([...group('content', content)[side]].map(node => node.part))].reduce((sum, part) => sum + lost(part, side), 0))
+  const isUsed = (part, side) => group('use', part)[side].size > 0
   return {
-    has: (part, side) => group('part', part)[side].size > 0,
+    isUsed,
+    // Whether a part left at least as many places as the other parts with its content have got.
+    gaveWay: ({ part, content }, side) => lost(part, side) >= Math.max(1, lostByAll(content, 1 - side)),
     // Take out a paired line. Returns the lines that may have lost their last competitor.
     remove(node, side) {
       const touched = groupsOf(node).filter(own => own[side].delete(node) && (size(own) <= 2 || own[side].size === 0))
@@ -950,10 +966,11 @@ function openSnapshotLines(trees) {
       const lines = () => group('part', node.part).map(([first]) => first)
       return node.part && isPair(group('part', node.part)) && !lines().some(({ code }) => withoutPart.has(code)) ? lines() : null
     },
-    // Or because they have one content that no other line can be, and nothing with it took the place of either.
+    // Or because they have one content that no other line can be, one part is gone and the other new, and nothing
+    // with that content took the place of either.
     onlyContent(node) {
       const lines = () => group('content', node.content).map(([first]) => first)
-      const alone = ({ part, rivals }) => !rivals && (!part || size(group('part', part)) === 1)
+      const alone = ({ part, partKnown, rivals }) => !partKnown && !rivals && (!part || size(group('part', part)) === 1)
       return node.content && isPair(group('content', node.content)) && lines().every(alone)
         && (isPair(group('code', node.code)) || size(group('vague', node.code)) === 0) ? lines() : null
     },
@@ -982,24 +999,21 @@ function openSnapshotLines(trees) {
 function pairSnapshotLines(base, batch) {
   const trees = [base, batch].map(snapshotLineTree)
   const nodes = trees.flatMap(tree => tree.nodes)
-  const stored = trees.map(tree => new Set(tree.nodes.flatMap(node => [node.part, node.content])))
+  const stored = trees.map(tree => new Set(tree.nodes.flatMap(node => [node.part, node.content, node.use])))
   const positions = trees.map(tree => {
     const counts = new Map()
     for (const { position } of tree.nodes) counts.set(position, (counts.get(position) ?? 0) + 1)
     return counts
   })
-  // The assemblies that use each PLM part, by drawing number, so that an assembly issued again counts once.
-  const users = trees.map(tree => {
-    const sets = new Map()
-    for (const { part, parent } of tree.nodes) sets.set(part, (sets.get(part) ?? new Set()).add(parent?.code ?? parent?.part))
-    return sets
-  })
-  const uses = (part, side) => users[side].get(part)?.size ?? 0
   for (const [side, tree] of trees.entries()) {
     for (const node of tree.nodes) {
       node.repeated = node.position !== null && positions.some(counts => counts.get(node.position) > 1)
       // The other batch has this part or this content as well, so it is neither gone nor new.
-      node.known = [node.part, node.content].some(value => value && stored[1 - side].has(value))
+      const isKnown = value => Boolean(value) && stored[1 - side].has(value)
+      node.partKnown = isKnown(node.part)
+      node.known = node.partKnown || isKnown(node.content)
+      // The assembly above has this part in the other batch as well, so the line only came or went with that assembly.
+      node.carried = isKnown(node.use)
       // Its number or title may then be that of another part, so neither can make it a pair.
       if (node.known || !node.children.length || !node.code) continue
       // Two parts can share a number, so a number alone is no title.
@@ -1009,7 +1023,7 @@ function pairSnapshotLines(base, batch) {
   }
   const pairs = []
   let open
-  const queues = [[], nodes.slice(), nodes.slice()]
+  const queues = [nodes.slice(), nodes.slice(), []]
   const pairable = node => !node.twin && node.position !== null && !node.repeated
   function pair(before, after) {
     before.twin = after
@@ -1017,14 +1031,21 @@ function pairSnapshotLines(base, batch) {
     pairs.push([before, after])
     if (open) for (const line of [...open.remove(before, 0), ...open.remove(after, 1)]) for (const queue of queues) queue.push(line)
   }
-  // Whether one PLM part took the place of another with the same content, as a new version does. Not when a part
-  // is also open elsewhere in the other batch and no fewer assemblies use it there: it may only have changed
-  // places. When both are open elsewhere, the two may have swapped. Such rivals are looked at again later.
-  function isReplaced(before, after) {
-    const elsewhere = [[before.part, 1], [after.part, 0]].filter(([part, side]) => open.has(part, side))
-    if (elsewhere.length < 2 && elsewhere.every(([part, side]) => uses(part, side) < uses(part, 1 - side))) return true
-    before.rivals = after.rivals = [before, after]
+  // The lines of a pair whose part is also open at another place of the other batch.
+  const openElsewhere = ([before, after]) => [[before, 0], [after, 1]].filter(([{ part }, side]) => open.isUsed(part, 1 - side))
+  // Whether one PLM part took the place of another with the same content, as a new version does. A part that is
+  // open elsewhere as well may only have changed places. Such rivals are looked at again when nothing else pairs.
+  function isReplaced(...pair) {
+    if (!openElsewhere(pair).length) return true
+    for (const node of pair) node.rivals = pair
+    queues.at(-1).push(pair[0])
     return false
+  }
+  // Then it was replaced here only when every new place of it still has an old one that it can come from. When both
+  // are open elsewhere, the two may have swapped.
+  function isSettled(pair) {
+    const moved = openElsewhere(pair)
+    return moved.length < 2 && moved.every(([node, side]) => open.gaveWay(node, side))
   }
   // Pair the lines that alone carry a key on their side. The first field of a key must be known.
   function pairUnique(sides, fields, isSame = () => true) {
@@ -1047,7 +1068,7 @@ function pairSnapshotLines(base, batch) {
   pairUnique(trees.map(tree => tree.nodes), ['position'])
   open = openSnapshotLines(trees)
   // What can pair lines anywhere in the BOM, from the best evidence to the weakest.
-  const finders = [({ rivals }) => rivals && isReplaced(...rivals) ? rivals : null, open.onlyPart, open.onlyContent]
+  const finders = [open.onlyPart, open.onlyContent, ({ rivals }) => rivals && isSettled(rivals) ? rivals : null]
   let [next, step] = [0, 0]
   while (step < finders.length) {
     for (; next < pairs.length; next++) {
@@ -1066,8 +1087,9 @@ function pairSnapshotLines(base, batch) {
 }
 
 // A line moved when its parents are not each other's pair. The row of a moved parent covers the lines below
-// it. Null when nobody can tell: a parent is not in the archive, is held for review, or may be the same part
-// edited and issued again, because both have one number. The old issue can still be in use elsewhere.
+// it. Null when nobody can tell: a parent is not in the archive or has no number, or both can be the same part,
+// edited and issued again, because they have one number. The old issue can still be in use elsewhere. Parts with
+// two numbers are never each other, also where the uses of either part cannot be told apart.
 function snapshotLineMoved(before, after) {
   const [from, to] = [before.parent, after.parent]
   if (before.position === after.position) return false
@@ -1076,7 +1098,7 @@ function snapshotLineMoved(before, after) {
   if (!from || !to) return null
   if (from.twin === to) return false
   if (from.twin || to.twin) return true
-  return from.held || to.held || from.code === to.code ? null : true
+  return from.code && to.code && from.code !== to.code && from.part !== to.part ? true : null
 }
 
 // Every archived business field, compared line by line. Anything unclear stays a review item that names
@@ -1119,7 +1141,6 @@ function collectSnapshotChangeDetails(batch, base) {
     const several = [before, after].some(nodes => new Set(nodes.map(({ name, spec }) => JSON.stringify([name, spec]))).size > 1)
     for (const [count, nodes] of [['beforeLines', before], ['afterLines', after]]) {
       for (const node of nodes) {
-        node.held = true
         const { code, name, spec } = several ? node : shown
         const key = JSON.stringify([reason, code, name, spec])
         const item = review.get(key) ?? { componentCode: code, componentName: name, specification: spec, reason, beforeLines: 0, afterLines: 0 }
@@ -1188,7 +1209,6 @@ function collectSnapshotChangeDetails(batch, base) {
   }
 
   const { pairs, open } = pairSnapshotLines(base, batch)
-  // Open lines come first: whether a pair moved depends on which parents are held.
   for (const [before, after] of open) {
     // Lines on both sides of one drawing number cannot be told apart. All others stand alone.
     const together = before.length > 0 && after.length > 0 && [...before, ...after].some(node => node.code !== null)
