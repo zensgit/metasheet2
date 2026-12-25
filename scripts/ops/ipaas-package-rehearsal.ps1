@@ -60,7 +60,7 @@ $dump = Block 'pg_dump.exe" -Fc'; $trial = Block 'Restore-Backup.ps1" -EnvFile $
 $openPsql = @($blocks | Where-Object { $_ -ceq '& "$pgbin\psql.exe" -X -P pager=off -d $env:DATABASE_URL' })
 if ($openPsql.Count -ne 1) { throw 'the block that opens psql has changed' }
 # One window of the manual is a process of its own. Its statements run one after the other, as when they are pasted one by one.
-function Window([string]$name, [string[]]$texts, [switch]$Admin) {
+function Window([string]$name, [string[]]$texts, [switch]$Admin, [string]$Expected = '') {
   $s = New-Object Text.StringBuilder
   foreach ($text in $texts) {
     $errors = $null; $tokens = $null
@@ -81,6 +81,9 @@ function Window([string]$name, [string[]]$texts, [switch]$Admin) {
   Run 'cmd.exe' "/d /s /c `"chcp 65001 >nul & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $file > $out 2>&1 < nul`"" -Admin:$Admin
   $said = Contents $out
   Write-Host "---- window $name"; Write-Host $said
+  foreach ($red in [regex]::Matches($said, '(?m)^\s+\+ FullyQualifiedErrorId : (.+?)\r?$')) {
+    if (!$Expected -or $red.Groups[1].Value -notmatch $Expected) { throw "NOT AS THE MANUAL SAYS: the window shows red text: $($red.Groups[1].Value)" }
+  }
   return $said
 }
 
@@ -228,10 +231,11 @@ if ($Part -eq 'upgrade') {
   $apply = Changed (Pick $guideBlocks "throw '安装失败，先核对迁移登记及日志'") @{ '-BackendPort $port -MigrationPlan $plan' = '-BackendPort $port -MigrationPlan $plan -NoYidaPush' }
   $between = "`"[after the plan] `$(& '$bin\psql.exe' -X -At -d '$(Url 'metasheet')' -c 'SELECT count(*) FROM kysely_migration') migrations, `$((Get-Content '$root\BUILD_PROVENANCE.json' -Raw | ConvertFrom-Json).gitCommit)`""
   if ($StartedBy -eq 'task') {
-    $said = Window 'another-window' @("Set-Location 'C:\R92'", $verify, $plan)
+    $said = Window 'another-window' @("Set-Location 'C:\R92'", $verify, $plan) -Expected '^预检失败，请停止$'
     Check 'from another window the plan is refused, and nothing is changed' ($said.Contains('PACKAGE_PM2_CONFIG_UNVERIFIED') -and !(Test-Path 'C:\R92\plan-01.json') -and (Migrations) -eq 539 -and (Up))
   }
   $said = Window 'upgrade' @($variables, "Set-Location 'C:\R92'", $verify, $plan, $between, $apply)
+  Check 'the installer ends well, both times' ([regex]::Matches($said, 'apply exit=0').Count -eq 2 -and $said -notmatch 'PACKAGE_[A-Z0-9_]+_(REQUIRED|MISMATCH|UNVERIFIED)')
   Check 'the plan alone changes nothing' ($said.Contains("[after the plan] 539 migrations, $was"))
   $pending = @((Get-Content 'C:\R92\plan-01.json' -Raw -Encoding UTF8 | ConvertFrom-Json).migrations).Count
   Healthy; $now = Installed; Write-Host "installed: $now, $(Migrations) migrations, $pending of them new"
@@ -324,7 +328,7 @@ Check 'the data of before the upgrade is back' ((Differing (Steady ([IO.File]::R
 
 Step 'section 12, step 6: the directories of that day in their old place'
 Move-Installation $root 'C:\metasheet-upgraded'; Move-Installation 'C:\数据' 'C:\数据-upgraded'
-$said = Window 'back-5' @($variables, $settings, "`$backup = '$($state.day)'", ($copy -split "`r`n")[0], 'Copy-All "$backup\files" $root', "Copy-All `"`$backup\data`" 'C:\数据'")
+$said = Window 'back-5' @($variables, "`$backup = '$($state.day)'", ($copy -split "`r`n")[0], 'Copy-All "$backup\files" $root', "Copy-All `"`$backup\data`" 'C:\数据'")
 Check 'both directories are copied back' ([regex]::Matches($said, '(?m)^复制好了：').Count -eq 2 -and $said -notmatch '(?m)^没有复制好')
 Links "$root\node_modules"
 Check 'no link leads to the renamed directory or to the backup' (!(& cmd.exe /d /c "dir /AL /S `"$root`" 2>nul" | Select-String -SimpleMatch 'metasheet-upgraded', 'metasheet-backup'))
@@ -339,12 +343,22 @@ $said = Window 'back-6' @($variables, (Block '/health"'), $oneProcess); Check 's
 Check 'the administrator of before can log in and give a role' ((Role-Preview) -eq 200)
 $said = Window 'back-7' @($variables, $settings, (Block 'SELECT count(*) FROM kysely_migration')); Check 'the number is the first one of step 4' ($said -match '(?m)^539\r?$')
 
-Step 'and the upgrade once more, from the restored site'
-$verify = Pick $guideBlocks '$zip = (Get-Item'
-$plan = Changed (Pick $guideBlocks '-PlanMigrations -MigrationPlan $plan') @{ "'C:\ms89'" = "'$root'"; "'C:\R89\plan-01.json'" = "'C:\R92\plan-02.json'"; '-PlanMigrations -MigrationPlan $plan' = '-PlanMigrations -MigrationPlan $plan -NoYidaPush' }
-$apply = Changed (Pick $guideBlocks "throw '安装失败，先核对迁移登记及日志'") @{ '-BackendPort $port -MigrationPlan $plan' = '-BackendPort $port -MigrationPlan $plan -NoYidaPush' }
-$said = Window 'again' @($variables, "Set-Location 'C:\R92'", $verify, $plan, $apply); Healthy
-Check 'the restored site can be upgraded again' ((Migrations) -eq $upgraded -and (Installed) -notlike '786ad0f144*')
+Step 'and the next upgrade, from the restored site: the kit that is published, as its own instructions and section 4 say'
+$offline = 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Upgrade-Offline.ps1'
+if (!((Contents 'C:\R91\START-HERE.txt').Contains("$offline -Step Plan -RootDir C:\ms89 -EnvFile C:\ms89\docker\app.env"))) { throw 'the instructions of the kit have changed' }
+# The installer of this kit still takes a mark that the pm2 command leaves for a changed setting. A start with the
+# script of the old version leaves that mark beforehand.
+if ($state.startedBy -eq 'task') { $said = Window 'kit-before' @($variables, $start); Healthy; Check 'the backend stays with the task' ((Keeper) -eq 'task') }
+$said = Window 'kit-plan' @($variables, "Set-Location 'C:\R91'", "$offline -Step Plan -RootDir $root -EnvFile $envFile -NoYidaPush")
+$line = [regex]::Match($said, '(?m)^powershell\.exe .*-Step Apply -PlanId \S+?(?=\r?$)').Value
+Check 'the plan is good, YiDa stays off, and the last line is the next command' ($said.Contains('预检通过') -and $said.Contains('升级后全部关闭') -and $line -and $said.TrimEnd().EndsWith($line))
+$said = Window 'kit-apply' @($variables, "Set-Location 'C:\R91'", $line); Healthy
+Check 'the upgrade is done' ($said.Contains('升级命令已完成。请执行核验') -and $said -notmatch 'PACKAGE_[A-Z0-9_]+_(REQUIRED|MISMATCH|UNVERIFIED)')
+$said = Window 'kit-verify' @($variables, "Set-Location 'C:\R91'", "$offline -Step Verify")
+Check 'the last line says that it is verified' ($said -match '核验通过：版本 eb3d202668，迁移 560 项，没有待执行项。')
+Check 'the published version is installed' ((Migrations) -eq 560 -and (Installed) -like 'eb3d202668*')
+Check "and the backend belongs to: $($state.startedBy)" ((Keeper) -eq $state.startedBy)
+
 if ($state.startedBy -eq 'task') {
   # Not a step of the manual, but the reason for one of its warnings.
   foreach ($between in 'nothing', 'pm2 list') {

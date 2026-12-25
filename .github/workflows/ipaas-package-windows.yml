@@ -20,7 +20,7 @@ jobs:
         # The backend is started by the script of the package, or by a scheduled task that runs pm2-runtime.
         started-by: [script, task]
     env:
-      BUILD_RUN: '51827299537'
+      BUILD_RUN: '51850993005'
     steps:
       - name: Keep files as they are in the repository
         run: git config --global core.autocrlf false
@@ -48,8 +48,11 @@ jobs:
           TAR=/c/Windows/System32/tar.exe
           mkdir -p /c/dl /c/old /c/new /c/R92 /c/ref
           gh release download onprem-r89.1-20261221-786ad0f144 -p 'MetaSheet-R89-Windows-Offline-786ad0f144.zip*' -D 'C:\dl'
-          (cd /c/dl && sha256sum -c ./*.sha256)
+          (cd /c/dl && sha256sum -c MetaSheet-R89-*.sha256)
           $TAR -xf 'C:\dl\MetaSheet-R89-Windows-Offline-786ad0f144.zip' -C 'C:\old'
+          gh release download onprem-r91-20261225-eb3d202668 -p 'MetaSheet-R91-Windows-Offline-eb3d202668.zip*' -D 'C:\dl'
+          (cd /c/dl && sha256sum -c MetaSheet-R91-*.sha256)
+          mkdir -p /c/R91 && $TAR -xf 'C:\dl\MetaSheet-R91-Windows-Offline-eb3d202668.zip' -C 'C:\R91' && ls /c/R91
           gh run download "$BUILD_RUN" -D 'C:\new'
           P=$(dirname "$(find /c/new -name 'metasheet-multitable-onprem-*.zip')")
           cp "$P"/*.zip "$P"/*.zip.sha256 "$P"/*-deploy-bootstrap.* /c/R92/
