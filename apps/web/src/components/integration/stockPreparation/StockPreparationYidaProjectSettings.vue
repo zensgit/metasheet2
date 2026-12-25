@@ -40,11 +40,11 @@
           {{ bi('正在保存，完成后才能收起或离开。', 'Saving. Wait for it to finish before collapsing or leaving.') }}
         </p>
         <p v-if="unseenColumns" role="status" data-testid="stock-prep-project-yida-unseen">
-          {{ bi('有配置用到了这里看不到的列。修改前请先到多维表核对，避免覆盖原来的对应。',
-            'A saved mapping uses a column you cannot see here. Check it in the multitable before editing, so the mapping is not overwritten.') }}
+          {{ bi('有配置用到了这里没有列出的列：可能刚刚新增、已被删除，或当前账号不能查看。修改前请先收起再打开核对，避免覆盖原来的对应。',
+            'A saved mapping uses a column that is not listed here: it may be new, deleted, or not visible to your account. Collapse this and open it again before editing, so the mapping is not overwritten.') }}
         </p>
         <StockPreparationYidaTargetSettingsPanel
-          ref="panel" :controller="controller" :sheet-id="sheetId" :fields="configured.fields" :views="configured.views"
+          ref="panel" :controller="controller" :sheet-id="sheetId" :views="configured.views"
         >
           <template #edit-hint>
             <p data-testid="stock-prep-project-yida-switches">{{ switchHint }}</p>
@@ -114,6 +114,7 @@ const shown = computed<Shown>(() => {
   if (answer.value.sheetId !== props.sheetId) return 'changed'
   if (!answer.value.fields.length) return 'no-fields'
   const access = controller.value?.access.value ?? 'checking'
+  if (access === 'ready' && controller.value?.loaded.value && !controller.value.columns.value.length) return 'no-fields'
   return access === 'idle' || access === 'checking' ? 'reading' : access
 })
 const message = computed<Message>(() => {
@@ -130,7 +131,7 @@ const switchHint = computed(() => {
     `You can view, enable and disable. Adding or editing also needs: ${missing.map(item => item.en).join(', ')}.`)
 })
 const unseenColumns = computed(() => controller.value?.settings.value.some(setting =>
-  setting.columns.some(column => !configured.value?.fields.some(field => field.id === column.fieldId))))
+  setting.columns.some(column => !controller.value?.columns.value.some(field => field.id === column.fieldId))))
 
 let attempt = 0
 /** Has this attempt read the sheet, or begun to? An absent or archived one needs no read. */
@@ -153,7 +154,7 @@ async function begin() {
   if (mine !== attempt) return
   answer.value = read ?? { status: 'unavailable' }
   if (read?.status !== 'ready' || read.sheetId !== props.sheetId || !read.fields.length) return
-  const next = useYidaTargetSettings({ sheetId: () => props.sheetId, active: () => open.value })
+  const next = useYidaTargetSettings({ sheetId: () => props.sheetId, fields: () => read.fields, active: () => open.value })
   controller.value = next
   await next.start()
   if (next.access.value === 'ready') await next.load()

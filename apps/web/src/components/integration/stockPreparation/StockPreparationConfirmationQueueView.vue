@@ -8,7 +8,7 @@
          this view in place (StockPreparationProjectBoardView's Panel 2) already carries its own
          heading for the same section. -->
     <header v-if="!embedded" class="stock-prep-confirm__header">
-      <h2>{{ bi('确认队列', 'Confirmation Queue') }}</h2>
+      <h2>{{ bi('数据冲突确认', 'Data Conflicts') }}</h2>
       <p class="stock-prep-confirm__lead" data-testid="stock-prep-confirmation-lead">
         {{ canDecide
           ? bi('同步时系统拿不准的行，会列在这里等您来定。没定完之前，同步不会写入这个项目的新数据。', 'Rows a sync is unsure about are listed here for you to decide. Until all are settled, syncing does not write this project\'s new data.')
@@ -23,9 +23,9 @@
           <button
             type="button" class="stock-prep-confirm__quiet" data-testid="stock-prep-confirmation-go-refresh"
             @click="goRefreshQueue"
-          >{{ bi('去「拉取待确认」', 'Open Pull Holds') }}</button>
+          >{{ bi('去「物料变更确认」', 'Open Material Changes') }}</button>
         </template>
-        <template v-else>{{ bi('物料换了位置、内容有变，拉取停住的，由拉取人员在「拉取待确认」处理。', 'If a pull stopped because materials moved or changed, the puller handles it in Pull Holds.') }}</template>
+        <template v-else>{{ bi('物料换了位置、内容有变，拉取停住的，由拉取人员在「物料变更确认」处理。', 'If a pull stopped because materials moved or changed, the puller handles it in Material Changes.') }}</template>
       </p>
       <p v-if="refusedJump && refusedJump === projectNo.trim()" class="stock-prep-confirm__notice stock-prep-confirm__notice--warn" data-testid="stock-prep-confirmation-jump-refused" role="alert">
         {{ bi(`系统里查不到项目号「${refusedJump}」，没有跳转。请核对号码，或到「项目列表」打开项目。`, `Project number "${refusedJump}" was not found, so nothing was opened. Check the number, or open the project from Projects.`) }}
@@ -66,7 +66,7 @@
             <span class="stock-prep-confirm__worklist-count">
               {{ bi('等您处理', 'waiting') }}: {{ worklistCounts(project).here }}
               <small v-if="worklistCounts(project).holds > 0" data-testid="stock-prep-operator-project-pull-holds">
-                {{ bi(`另有 ${worklistCounts(project).holds} 项在「拉取待确认」`, `${worklistCounts(project).holds} more in Pull Holds`) }}
+                {{ bi(`另有 ${worklistCounts(project).holds} 项在「物料变更确认」`, `${worklistCounts(project).holds} more in Material Changes`) }}
               </small>
             </span>
           </button>
@@ -79,7 +79,7 @@
       class="stock-prep-confirm__elsewhere" data-testid="stock-prep-operator-hold-only"
     >
       <template v-if="canOpenRefreshQueue">
-        <span>{{ bi('只在「拉取待确认」等着的项目：', 'Waiting only in Pull Holds:') }}</span>
+        <span>{{ bi('只在「物料变更确认」等着的项目：', 'Waiting only in Material Changes:') }}</span>
         <button
           v-for="project in holdOnlyProjects" :key="project.projectId ?? project.projectNo ?? ''"
           type="button" class="stock-prep-confirm__quiet" data-testid="stock-prep-operator-hold-only-pick"
@@ -644,6 +644,7 @@
           `${STOCK_PREP_KEPT_ROWS_COPY.note.zh}选另外两种，${heldProject.zh}${STOCK_PREP_DECISION_FINAL.zh}`,
           `${STOCK_PREP_KEPT_ROWS_COPY.note.en} With either other choice: ${heldProject.en} ${STOCK_PREP_DECISION_FINAL.en}`,
         ) }}</p>
+        <p data-testid="stock-prep-confirmation-notes-old-name">{{ bi('这一页原来叫「确认队列」。', 'This page used to be called Confirmation Queue.') }}</p>
         <p>{{ bi('数据量特别大、走后台拉取的项目，拿不准的行不会出现在这里，请联系管理员。', 'For very large projects pulled in the background, these rows do not appear here. Contact an administrator.') }}</p>
       </div>
     </details>
@@ -890,7 +891,7 @@ const canOpenInstallView = computed(() => canOpenStockPrepInstallView(auth.getAc
 
 /** The sync panel's own rule. Anyone it answers `false` for has no sync button to be sent to. */
 const canSync = computed(() => canRunStockPrepProjectSync(auth.getAccessSnapshot()))
-/** The shell's own rule for 「拉取待确认」: anyone it answers `false` for gets the words, not a link. */
+/** The shell's own rule for 「物料变更确认」: anyone it answers `false` for gets the words, not a link. */
 const canOpenRefreshQueue = computed(() => canOpenStockPrepRefreshQueue(auth.getAccessSnapshot()))
 const canDecide = computed(() => can('confirmationQueue.confirm'))
 const pendingTooltip = computed(() => (canDecide.value
@@ -1180,7 +1181,7 @@ function handleResync(): void {
 /**
  * The shell keeps whatever project it has open when no number is sent, so the number in the box always
  * goes along; one the directory does not hold is refused here instead. Without a directory nothing can
- * be checked, and 「拉取待确认」 shows the number it was given.
+ * be checked, and 「物料变更确认」 shows the number it was given.
  */
 const refusedJump = ref('')
 function goRefreshQueue(): void {

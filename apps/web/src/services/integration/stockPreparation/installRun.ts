@@ -151,8 +151,8 @@ export const STOCK_PREPARATION_INSTALL_STEPS: readonly StockPreparationInstallSt
       'POST /api/integration/stock-preparation/confirmation-decisions/confirm',
     ]),
     driven: false,
-    heldZh: '这一步要人来拿主意,机器替不了:先排空待确认清单,再做验收。顺序是有原因的 —— 只要还留着没处理的暂挂,验收就会一直过不去。请到「确认队列」页逐条处理,处理完再回来重跑。',
-    heldEn: 'A person has to decide here; nothing automatic can. Clear the pending list first, then run acceptance — the order matters: while anything is still parked, acceptance keeps refusing to complete. Work through them on the confirmation-queue tab, then run this again.',
+    heldZh: '这一步要人来拿主意,机器替不了:先排空待确认清单,再做验收。顺序是有原因的 —— 只要还留着没处理的暂挂,验收就会一直过不去。请到「数据冲突确认」页逐条处理,处理完再回来重跑。',
+    heldEn: 'A person has to decide here; nothing automatic can. Clear the pending list first, then run acceptance — the order matters: while anything is still parked, acceptance keeps refusing to complete. Work through them in Data Conflicts, then run this again.',
   }),
   Object.freeze({
     id: 'acceptance-dry-run' as const,
