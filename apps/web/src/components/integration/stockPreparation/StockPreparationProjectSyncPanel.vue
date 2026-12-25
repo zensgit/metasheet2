@@ -317,7 +317,9 @@
       {{ bi('同号项目已重建，后续拉取沿用现有定时策略。', 'The project number was recreated. Future pulls follow its existing schedule.') }}
     </p>
     <!-- 「导进去了吗?」 — one sentence, before any step is read. -->
-    <p v-if="report" class="sp-sync__verdict" data-testid="stock-prep-project-sync-verdict" :data-verdict="report.verdict">
+    <!-- Not for a pull that went to the background: that preview was cut short, so its verdict, posture and counts say
+         nothing about the project. The large-BOM panel below tells how it goes. -->
+    <p v-if="report && !showsLargeBomPull" class="sp-sync__verdict" data-testid="stock-prep-project-sync-verdict" :data-verdict="report.verdict">
       <strong>{{ verdictText }}</strong>
       <!-- The count that makes a partial write actionable: HOW MANY are still missing. It lives here
            rather than inside the plain-language table because only the component has the number. -->
@@ -369,7 +371,7 @@
     <!-- P0-6: the SAME `stockPrepPosture` word the home card and the workspace title use, fed from
          this run's own report — the third of the "三处同词一致" call sites. -->
     <p
-      v-if="report && !report.restoredQuantityReviewContext"
+      v-if="report && !report.restoredQuantityReviewContext && !showsLargeBomPull"
       class="sp-sync__posture"
       :class="`sp-sync__posture--${posture.tone}`"
       data-testid="stock-prep-project-sync-posture"
@@ -378,12 +380,12 @@
     </p>
 
     <!-- What the plan found, as a sentence rather than five chips. -->
-    <p v-if="report && report.planned" class="sp-sync__counts" data-testid="stock-prep-project-sync-counts">
+    <p v-if="report && report.planned && !showsLargeBomPull" class="sp-sync__counts" data-testid="stock-prep-project-sync-counts">
       {{ countsSentence }}
     </p>
     <!-- ADR §7 (S2): after a project-sheet run, how many rows the sheet holds NOW — re-read from the
          server, bounded, values-free. Absent on the old (switch-off) path and when it could not count. -->
-    <p v-if="report && afterRowsText" class="sp-sync__counts" data-testid="stock-prep-project-sync-target-rows">
+    <p v-if="report && afterRowsText && !showsLargeBomPull" class="sp-sync__counts" data-testid="stock-prep-project-sync-target-rows">
       {{ afterRowsText }}
     </p>
     <!-- 批次标识 BI-3 (§4.3): how this run's write was recorded (记为 / 并入 / 没有新增 / 未标记：原因), from the apply's own
@@ -653,6 +655,7 @@
     <StockPreparationLargeBomPullPanel
       v-if="largeBomChannel"
       v-show="largeBomChannel.context === runContextKey"
+      ref="largeBomPanelEl"
       :key="largeBomChannel.projectNo"
       :project-no="largeBomChannel.projectNo"
       :confirm-write="largeBomChannel.confirmWrite"
@@ -664,6 +667,7 @@
       :no-link-hint-context="noLinkHintContext"
       @open-multitable="emit('open-multitable')"
       @synced="onLargeBomSynced"
+      @stopped="emit('synced', null)"
     />
 
     <StockPrepTechnicalDetails v-if="report" testid="stock-prep-project-sync-tech">
@@ -1539,6 +1543,11 @@ const largeBomChannel = ref<{
   confirmKeptDuplicates: StockPreparationLargeBomPullOptions['confirmKeptDuplicates']
 } | null>(null)
 
+const largeBomPanelEl = ref<InstanceType<typeof StockPreparationLargeBomPullPanel> | null>(null)
+/** A background pull of the project on screen is running on this page. */
+const largeBomRunning = computed<boolean>(() => largeBomChannel.value?.context === runContextKey.value
+  && largeBomPanelEl.value?.running === true)
+
 function onLargeBomSynced(): void {
   const channel = largeBomChannel.value
   if (channel?.confirmWrite && channel.context === runContextKey.value && sharedRetry.value?.projectNo === channel.projectNo) {
@@ -1937,7 +1946,7 @@ const suspendedHoldCount = computed<number | null>(() => {
  * without this the parent would need its own second copy of `onRun`'s logic to drive a resync, and
  * two copies is how the two eventually disagree about what "同步" does. PR-7: and the bar's 「核对」.
  */
-defineExpose({ run: onRun, runFromHome, runSettlementCheck, pullPhase })
+defineExpose({ run: onRun, runFromHome, runSettlementCheck, pullPhase, largeBomRunning })
 
 /** What a step is shown as: its status, except that a write whose answer was lost is not shown as failed. */
 type ShownStepStatus = StockPreparationProjectSyncStepStatus | 'unconfirmed'

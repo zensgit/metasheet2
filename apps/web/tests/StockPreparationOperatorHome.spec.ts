@@ -234,6 +234,40 @@ describe('operatorNextStep — 设计稿 §4.2 七条规则(优先级从上到�
     expect(result.zh).toContain('要等源系统的数据改了再同步。同步后仍没写进去,请联系管理员。')
   })
 
+  it('0. this page is driving a background pull → say so, with no button that would replace that pull', () => {
+    const result = operatorNextStep({ ...base, hasExported: false, pulledRowCount: 0, pullGap: 'unfinished', backgroundPullRunning: true })
+    expect(result.key).toBe('running')
+    expect(result.action).toBeNull()
+    expect(result.zh).toContain('写完之前请不要关闭、刷新或离开这一页')
+  })
+
+  it('3c. the last write did not finish → do not export, pull again; it never claims that everything is in the table', () => {
+    for (const extra of [{ hasExported: false }, { isCurrentHandler: true }, { justConfirmed: true }, {}]) {
+      const result = operatorNextStep({ ...base, ...extra, pullGap: 'unfinished' })
+      expect(result.key).toBe('pull-gap')
+      expect(result.action).toBe('resync')
+      expect(result.zh).toContain('上次拉取没有写完,表里可能只有一部分数据,请先不要导出。再拉取一次,会接着写完')
+    }
+    const asker = operatorNextStep({ ...base, pullGap: 'unfinished', canPull: false })
+    expect(asker.action).toBeNull()
+    expect(asker.zh).toContain('请先不要导出。请联系拉取人员再拉取一次')
+    // Decisions and missing parts still come first: a pull cannot finish before them.
+    expect(operatorNextStep({ ...base, pullGap: 'unfinished', pendingDecisionCount: 2 }).key).toBe('pending')
+    expect(operatorNextStep({ ...base, pullGap: 'partial' }).zh).toContain('上次拉取有些行没有写进表里')
+  })
+
+  it('4b. the last pull stopped at held rows → the table holds the earlier data; a decision just made on this page speaks first', () => {
+    const result = operatorNextStep({ ...base, hasExported: false, pullGap: 'held' })
+    expect(result.key).toBe('pull-gap')
+    expect(result.action).toBe('resync')
+    expect(result.zh).toContain('所以没有写入。表里还是之前拉取的数据')
+    expect(result.zh).not.toContain('都在多维表里')
+    expect(operatorNextStep({ ...base, pullGap: 'held', canPull: false }).action).toBeNull()
+    expect(operatorNextStep({ ...base, pullGap: 'held', justConfirmed: true }).key).toBe('resync')
+    // No gap: the rules read as before.
+    expect(operatorNextStep({ ...base, hasExported: false, pullGap: null }).key).toBe('fill')
+  })
+
   it('5. 已写入且未导出 → 到多维表填写这个项目', () => {
     const result = operatorNextStep({ ...base, hasExported: false })
     expect(result.action).toBe('open-fill')
@@ -659,6 +693,49 @@ describe('三处徽标同词一致 (P0-6) — home card / workspace title / sync
       expect(memoryCards[0].posture.zh).toBe(posture.zh)
     }
     expect(memoryCards[0].posture.tone).toBe(posture.tone)
+  })
+
+  it.each([
+    ['failed', 'STOCK_PREP_LARGE_WRITE_UNFINISHED', '上次没有写完', '表里可能只有一部分数据,请先不要导出'],
+    ['previewed', 'STOCK_PREP_PULL_HELD', '上次拉取未写入', '表里还是之前拉取的数据'],
+    ['failed', 'SELECT_OPTION_NOT_FOUND', '有些行没有写进去', '上次拉取有些行没有写进表里'],
+  ])('the list says that the last pull is not in the table (%s, %s): neither 可以导出 nor 待填写', (lastPullOutcome, lastPullCode, badge, note) => {
+    const projectTargets = { count: 1, limit: 200, items: [{
+      projectNo: PROJECT_NO, sheetId: 'sheet_syn', status: 'active', activeRowCount: 100, rowCount: 100, countsBounded: false, procurementOpenCount: 5,
+    }] }
+    for (const canPull of [true, false]) {
+      const { root, unmount } = mountIsolated(StockPreparationOperatorHome as Component, {
+        scope: SCOPE, canPull, directoryLoaded: true, projectTargets,
+        directory: directoryWith({ archived: false, pulledRowCount: 100, lastPullOutcome, lastPullCode }),
+      })
+      try {
+        expect(root.querySelector('[data-testid="stock-prep-operator-home-card-badge"]')?.textContent?.trim()).toBe(badge)
+        const text = root.querySelector('[data-testid="stock-prep-operator-home-pull-gap"]')?.textContent ?? ''
+        expect(text).toContain(note)
+        expect(text.includes('请联系拉取人员')).toBe(!canPull)
+        expect(root.querySelector('[data-testid="stock-prep-operator-home-card-action"]')).toBeNull()
+      } finally { unmount() }
+    }
+  })
+
+  it.each([
+    ['previewed', null, 100],
+    ['applied', null, 100],
+    [null, null, 100],
+    [undefined, undefined, 100],
+  ])('the list reads as before when nothing is missing (%s, %s)', (lastPullOutcome, lastPullCode, pulledRowCount) => {
+    const { root, unmount } = mountIsolated(StockPreparationOperatorHome as Component, {
+      scope: SCOPE, directoryLoaded: true, directory: directoryWith({ archived: false, pulledRowCount, lastPullOutcome, lastPullCode }),
+    })
+    try {
+      expect(root.querySelector('[data-testid="stock-prep-operator-home-card-badge"]')?.textContent?.trim()).toBe('可以导出')
+      expect(root.querySelector('[data-testid="stock-prep-operator-home-pull-gap"]')).toBeNull()
+    } finally { unmount() }
+  })
+
+  it('a remembered project keeps the state across a visit whose directory cannot be read', () => {
+    const [card] = buildOperatorHomeCards([], [{ projectNo: PROJECT_NO, updatedAt: '2026-09-08T00:00:00.000Z', postureKey: 'pull_incomplete' }])
+    expect(card.posture).toMatchObject({ key: 'pull_incomplete', zh: '上次拉取没有完成' })
   })
 
   it('the home card badge says exactly what stockPrepPosture() says', () => {

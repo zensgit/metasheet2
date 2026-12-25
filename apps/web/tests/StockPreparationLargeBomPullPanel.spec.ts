@@ -226,6 +226,32 @@ describe('StockPreparationLargeBomPullPanel', () => {
     expect(onSynced).not.toHaveBeenCalled()
   })
 
+  it('says that the page has to stay open while it writes, and nowhere after the write', async () => {
+    const stay = '写完之前请不要关闭、刷新或离开这一页'
+    let finish: (job: unknown) => void = () => {}
+    const root = mountPanel({ api: doneApi({ runApplyChunk: vi.fn(() => new Promise((resolve) => { finish = resolve })) as never }) })
+    await flushUi(12)
+    expect(phaseOf(root)).toBe('applying')
+    expect(root.textContent).toContain(stay)
+    finish({ jobId: 'job-apply-1', status: 'succeeded', counts: { created: 90 } })
+    await flushUi(12)
+    expect(phaseOf(root)).toBe('done')
+    expect(root.textContent).not.toContain(stay)
+  })
+
+  it.each([
+    ['a write that broke off', { runApplyChunk: vi.fn().mockRejectedValue(new StockPreparationProjectSyncCallError(500, 'run', { code: 'INTERNAL_ERROR' })) }, 'failed', 1],
+    ['a plan with held rows', { planExpansion: vi.fn().mockResolvedValue({ jobId: 'job-1', status: 'completed', authoritative: true, evidence: { plan: { counts: { add: 1, manual_confirm: 3 } } } }) }, 'confirm_required', 1],
+    ['a plan that failed: the project was not touched', { planExpansion: vi.fn().mockRejectedValue(new StockPreparationProjectSyncCallError(500, 'plan', { code: 'INTERNAL_ERROR' })) }, 'failed', 0],
+    ['a finished write', {}, 'done', 0],
+  ])('tells the page to read the project again after %s', async (_label, overrides, phase, times) => {
+    const onStopped = vi.fn()
+    const root = mountPanel({ api: doneApi(overrides as never), onStopped })
+    await flushUi(12)
+    expect(phaseOf(root)).toBe(phase)
+    expect(onStopped).toHaveBeenCalledTimes(times)
+  })
+
   it('「几条都留着」: a refusal over them says why and what to do next, and never that nothing was written once rows landed', async () => {
     const code = 'TABLE_ACTION_DUPLICATE_RESOLUTION_REVIEW_REQUIRED'
     const api = doneApi({

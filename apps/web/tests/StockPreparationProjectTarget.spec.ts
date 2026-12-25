@@ -62,6 +62,7 @@ vi.mock('../src/utils/api', async () => {
 })
 
 vi.mock('vue-router', () => ({
+  routerKey: Symbol('router'),
   useRoute: () => ({ query: {} }),
   useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
 }))
@@ -729,6 +730,12 @@ describe('PT-CLIENT — the three project-sheet routes', () => {
     expect(state('applied')?.lastPullOutcome).toBe('applied')
     expect(state('succeeded')?.lastPullOutcome).toBeNull()
     expect(state('FAILED')?.lastPullOutcome).toBeNull()
+    const code = (lastPullCode: unknown) => clampStockPrepProjectTargetState({
+      status: 'active', sheetId: 'sheet_g1', lastPullOutcome: 'failed', lastPullCode, may: { create: false, archive: true, restore: false },
+    })?.lastPullCode
+    expect(code('STOCK_PREP_LARGE_WRITE_UNFINISHED')).toBe('STOCK_PREP_LARGE_WRITE_UNFINISHED')
+    expect(code('some free text')).toBeNull()
+    expect(code(undefined)).toBeNull()
   })
 })
 
@@ -1507,6 +1514,67 @@ describe('PT-BOARD — 项目备料页 says which sheet is the project\'s own', 
     expect(testid(root, 'stock-prep-project-target-rows')?.textContent).toContain('表里现在共 12 行(有效 10 行)')
     await press(root, 'stock-prep-project-target-open')
     expect(onOpen).toHaveBeenLastCalledWith({ sheetId: SHEET, viewId: FILL_VIEW })
+  })
+
+  function routeBoardWithRows(): void {
+    h.apiFetch.mockImplementation(async (path: string) => {
+      if (path.includes('/board')) {
+        return ok({
+          tenantId: SCOPE.tenantId, projectId: 'p_syn_1', projectNo: PROJECT, projectName: null, projectStatus: 'active', lastSyncRunId: null,
+          snapshotBatchCount: 0, openExceptionCount: 0, heldLineCount: 0, readyLineCount: 0, archivedSnapshotPresent: false,
+          pullTargetReady: true, pulledRowCount: 12, activePulledRowCount: 10, pulledRowCountBounded: false,
+          lastChangedFromPlmAt: null, lastChangedFromPlmBounded: false, pendingDecisionCount: 0, lastExportAt: null, fillTarget: null,
+          directoryReady: true, ledgerReady: true,
+        })
+      }
+      return refused(404, 'NOT_ROUTED_IN_THIS_SUITE')
+    })
+  }
+
+  it.each([
+    ['failed', 'STOCK_PREP_LARGE_WRITE_UNFINISHED', '上次没有写完', '表里可能只有一部分数据,请先不要导出'],
+    ['previewed', 'STOCK_PREP_PULL_HELD', '上次拉取未写入', '表里还是之前拉取的数据'],
+  ])('a project opened after its last pull did not reach the table says so (%s, %s)', async (lastPullOutcome, lastPullCode, word, step) => {
+    routeBoardWithRows()
+    for (const permissions of [PULLER, FLOOR]) {
+      h.permissions = [...permissions]
+      const target = targetState({ lastPullOutcome: lastPullOutcome as 'failed', lastPullCode })
+      const root = mount(StockPreparationProjectBoardView as Component, { scope: SCOPE, projectNo: PROJECT, projectTargetApi: targetDouble([], [target]) })
+      await flush()
+      expect(testid(root, 'stock-prep-project-board-posture')?.textContent).toBe(word)
+      const next = testid(root, 'stock-prep-project-board-next-step')
+      expect(next?.textContent).toContain(step)
+      expect(root.textContent).toContain(`${word},表里现在有 10 行可以用`)
+      expect(root.textContent).not.toContain('都在多维表里')
+      expect(testid(root, 'stock-prep-project-board-next-step-action')?.textContent?.trim()).toBe(permissions === PULLER ? '再拉取一次' : undefined)
+      unmountAll()
+    }
+  })
+
+  it('the board waits for the sheet state, so the good news is never shown first', async () => {
+    routeBoardWithRows()
+    let answer: (state: StockPrepProjectTargetState) => void = () => {}
+    const api = targetDouble([], [targetState()])
+    api.get = vi.fn(() => new Promise<StockPrepProjectTargetState>((resolve) => { answer = resolve })) as never
+    const root = mount(StockPreparationProjectBoardView as Component, { scope: SCOPE, projectNo: PROJECT, projectTargetApi: api })
+    await flush()
+    expect(testid(root, 'stock-prep-project-board-posture')).toBeNull()
+    answer(targetState({ lastPullOutcome: 'failed', lastPullCode: 'STOCK_PREP_LARGE_WRITE_UNFINISHED' }))
+    await flush()
+    expect(testid(root, 'stock-prep-project-board-posture')?.textContent).toBe('上次没有写完')
+  })
+
+  it.each([
+    ['previewed', null], ['applied', null], [null, null], ['failed-unreadable', null],
+  ])('a preview that was only looked at, a finished pull, an old project and an unreadable state read as before (%s)', async (lastPullOutcome, lastPullCode) => {
+    routeBoardWithRows()
+    const answer = lastPullOutcome === 'failed-unreadable'
+      ? new StockPreparationProjectTargetCallError(503, 'GET …/target', { code: 'SYNTHETIC' })
+      : targetState({ lastPullOutcome: lastPullOutcome as 'applied' | null, lastPullCode })
+    const root = mount(StockPreparationProjectBoardView as Component, { scope: SCOPE, projectNo: PROJECT, projectTargetApi: targetDouble([], [answer]) })
+    await flush()
+    expect(testid(root, 'stock-prep-project-board-posture')?.textContent).toBe('可以导出')
+    expect(testid(root, 'stock-prep-project-board-next-step')?.dataset.nextStep).toBe('fill')
   })
 
   it('absent: the puller is told the pull creates it; the floor operator is told to contact a pull operator', async () => {

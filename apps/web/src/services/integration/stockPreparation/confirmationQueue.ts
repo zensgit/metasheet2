@@ -212,6 +212,9 @@ export interface StockPreparationOperatorProject {
   archived?: boolean | null
   pulledRowCount?: number | null
   missingComponentsCount?: number | null
+  /** The registry's last pull (closed outcome and error-code shape); `null` for a project with batch refresh. */
+  lastPullOutcome?: string | null
+  lastPullCode?: string | null
   /**
    * Pre-pilot fix batch 8(c) (register R-91) — PRESENT ONLY on a registry row of a server whose refresh governance is
    * wired. `refreshBlocked` is the CLOSED token of the project's unfinished / unreadable refresh state (the server's

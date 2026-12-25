@@ -604,6 +604,21 @@ describe('PO-MIRROR — the web posture and the plugin\'s `projectOverviewPostur
     { archived: true, pulledRowCount: 4, refreshStatus: 'failed_pending_recovery' },
     { pendingDecisionCount: 2, pulledRowCount: 4, refreshStatus: 'failed_pending_recovery' },
     { missingComponentsCount: 1, pulledRowCount: 4, refreshStatus: 'executing' },
+    // The last pull did not write everything: three words, and every neighbour that must not get one of them.
+    { pulledRowCount: 100, lastPullOutcome: 'failed', lastPullCode: 'STOCK_PREP_LARGE_WRITE_UNFINISHED' },
+    { pulledRowCount: 0, lastPullOutcome: 'failed', lastPullCode: 'STOCK_PREP_LARGE_WRITE_UNFINISHED' },
+    { pulledRowCount: 4, lastPullOutcome: 'failed', lastPullCode: 'SELECT_OPTION_NOT_FOUND' },
+    { pulledRowCount: 0, lastPullOutcome: 'failed', lastPullCode: 'SELECT_OPTION_NOT_FOUND' },
+    { pulledRowCount: 4, lastPullOutcome: 'previewed', lastPullCode: 'STOCK_PREP_PULL_HELD' },
+    { pulledRowCount: 0, lastPullOutcome: 'previewed', lastPullCode: 'STOCK_PREP_PULL_HELD' },
+    { pulledRowCount: 4, lastPullOutcome: 'previewed', lastPullCode: null },
+    { pulledRowCount: 4, lastPullOutcome: 'applied', lastPullCode: null },
+    { pulledRowCount: 4, lastPullOutcome: 'refused', lastPullCode: 'TABLE_ACTION_PLAN_CHANGED' },
+    { pulledRowCount: 4, lastPullOutcome: null, lastPullCode: null },
+    { archived: true, pulledRowCount: 4, lastPullOutcome: 'failed', lastPullCode: 'STOCK_PREP_LARGE_WRITE_UNFINISHED' },
+    { pendingDecisionCount: 2, pulledRowCount: 4, lastPullOutcome: 'previewed', lastPullCode: 'STOCK_PREP_PULL_HELD' },
+    { pulledRowCount: 4, refreshStatus: 'complete', refreshSettled: true, lastPullOutcome: 'failed', lastPullCode: 'STOCK_PREP_LARGE_WRITE_UNFINISHED' },
+    { pulledRowCount: 4, refreshStatus: 'not_governed', lastPullOutcome: 'failed', lastPullCode: 'STOCK_PREP_LARGE_WRITE_UNFINISHED' },
   ]
 
   it('drives both with the same inputs and asserts key / zh / en / tone equal', () => {
@@ -616,8 +631,22 @@ describe('PO-MIRROR — the web posture and the plugin\'s `projectOverviewPostur
       expect(pick(web), JSON.stringify(input)).toEqual(pick(server))
       keys.add(web.key)
     }
-    // Anti-vacuity: the matrix reaches all six overview states (PR-5 adds the blocked refresh state).
-    expect([...keys].sort()).toEqual(['archived', 'blocked', 'blocked_pull_state', 'not_pulled', 'pending_decision', 'ready'])
+    // Anti-vacuity: the matrix reaches all seven overview states (PR-5 adds the blocked refresh state).
+    expect([...keys].sort()).toEqual(['archived', 'blocked', 'blocked_pull_state', 'not_pulled', 'pending_decision', 'pull_incomplete', 'ready'])
+  })
+
+  it('says 「可以导出」 only when nothing says that the last pull is missing from the table', () => {
+    const word = (lastPullOutcome: string | null, lastPullCode: string | null, pulledRowCount = 4) =>
+      stockPrepPosture({ pulledRowCount, lastPullOutcome, lastPullCode }).zh
+    expect(word('failed', 'STOCK_PREP_LARGE_WRITE_UNFINISHED')).toBe('上次没有写完')
+    // The rows of a write that broke off may not have been counted yet.
+    expect(word('failed', 'STOCK_PREP_LARGE_WRITE_UNFINISHED', 0)).toBe('上次没有写完')
+    expect(word('failed', 'SELECT_OPTION_NOT_FOUND')).toBe('有些行没有写进去')
+    expect(word('previewed', 'STOCK_PREP_PULL_HELD')).toBe('上次拉取未写入')
+    // A preview the person did not write, a finished pull, and a project from before the codes existed.
+    expect(word('previewed', null)).toBe('可以导出')
+    expect(word('applied', null)).toBe('可以导出')
+    expect(word(null, null)).toBe('可以导出')
   })
 
   it('PR-5 (U01 / C04): no unfinished or unreadable refresh state is ever 「可以导出」 on either side, whatever the pulled count; only not_governed and a SETTLED complete are', () => {

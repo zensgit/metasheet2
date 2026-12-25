@@ -1216,6 +1216,12 @@ describe('StockPreparationProjectSyncPanel', () => {
     // The small-BOM apply/archive steps never ran — the plan stopped before them.
     expect(double.apply).not.toHaveBeenCalled()
 
+    // That run's own verdict (没有导入成功), state and counts are about the cut-short preview, not about the project.
+    for (const id of ['verdict', 'counts', 'target-rows']) {
+      expect(root.querySelector(`[data-testid="stock-prep-project-sync-${id}"]`), id).toBeNull()
+    }
+    expect(root.textContent).not.toContain('没有导入成功')
+
     // The background channel is now visible and already driving itself (it starts on its own mount).
     const largeBom = root.querySelector('[data-testid="stock-prep-large-bom-pull"]') as HTMLElement
     expect(largeBom).not.toBeNull()

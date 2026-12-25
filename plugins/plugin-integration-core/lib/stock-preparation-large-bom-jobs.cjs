@@ -1605,6 +1605,9 @@ async function runLargeBomCheckpointApplyJobChunk(input = {}) {
     // every chunk (resumes and takeovers included): 409 INSTALL_IN_PROGRESS / JOB_REPLAN_REQUIRED and 503 leave the job
     // untouched. No gate (a direct lib caller) / switch off => null: the chunk is byte-identical.
     const pullBatchRun = typeof input.pullBatchGate === 'function' ? await input.pullBatchGate({ job: cloneJson(job) }) : null
+    // The route's mark that this project's write has not ended. After every refusal above, so a run that changes nothing
+    // marks nothing; before the first change, so whatever stops this run leaves the mark behind.
+    if (typeof input.onRunAdmitted === 'function') await input.onRunAdmitted()
     const start = nextDecisionIndex(job)
     const decisions = plan.decisions
     if (start >= decisions.length) {

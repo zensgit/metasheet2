@@ -35,6 +35,7 @@ export type StockPrepPostureKey =
   | 'not_yours' // ⊘ 不归您做 — stepper 第④步(存档),对一线恒为此
   | 'archived' // 已归档 — 项目表的登记行已归档(ADR adr-stock-prep-project-sheets-20261008 §5 「状态」,S3)
   | 'blocked_pull_state' // 批量刷新第 4 步 PR-5:刷新状态未完成或读不到(待确认 / 已确认待执行 / 正在写入 / 上次写入未完成 / 已执行待核对 / 变更待复核 / 状态读取失败),正式导出被服务端拒绝,永远不是「可以导出」
+  | 'pull_incomplete' // 上次拉取没写完 / 有些行没写进去 / 没写入 — 表里不是上次应有的数据,永远不是「可以导出」
 
 export type StockPrepPostureTone = 'warning' | 'danger' | 'primary' | 'success' | 'neutral' | 'info'
 
@@ -89,7 +90,33 @@ export interface StockPrepPostureInput {
   refreshSettled?: boolean
   /** PR-5: the derived counts.pendingConfirm, folded into 「待确认 N 件」. */
   refreshPendingConfirmCount?: number
+  /** The registry's last pull (outcome and code); absent on a surface that has no registry row to read. */
+  lastPullOutcome?: string | null
+  lastPullCode?: string | null
 }
+
+/** The registry's two codes that say what the outcome word alone does not (stock-preparation-project-target-store.cjs). */
+const WRITE_UNFINISHED_CODE = 'STOCK_PREP_LARGE_WRITE_UNFINISHED'
+const PULL_HELD_CODE = 'STOCK_PREP_PULL_HELD'
+
+/** Why the table does not hold what the last pull should have written; null when nothing says so. */
+export type StockPrepPullGap = 'unfinished' | 'partial' | 'held'
+
+export function stockPrepPullGap(
+  input: Pick<StockPrepPostureInput, 'lastPullOutcome' | 'lastPullCode' | 'refreshStatus'>,
+): StockPrepPullGap | null {
+  // A project with batch refresh: its refresh state answers for its writes.
+  if (input.refreshStatus && input.refreshStatus !== 'not_governed') return null
+  if (input.lastPullOutcome === 'failed') return input.lastPullCode === WRITE_UNFINISHED_CODE ? 'unfinished' : 'partial'
+  return input.lastPullOutcome === 'previewed' && input.lastPullCode === PULL_HELD_CODE ? 'held' : null
+}
+
+// Word for word the server's PULL_INCOMPLETE_POSTURE.
+const PULL_INCOMPLETE: Readonly<Record<StockPrepPullGap, StockPrepPosture>> = Object.freeze({
+  unfinished: { key: 'pull_incomplete', zh: '上次没有写完', en: 'Last write did not finish', tone: 'danger' },
+  partial: { key: 'pull_incomplete', zh: '有些行没有写进去', en: 'Some rows were not written', tone: 'warning' },
+  held: { key: 'pull_incomplete', zh: '上次拉取未写入', en: 'Last pull not written', tone: 'warning' },
+})
 
 // PR-5: the words of every blocked refresh state — WORD FOR WORD the server's REFRESH_BLOCKED_TEXT.
 type BlockedRefreshText = { zh: (n: number) => string; en: (n: number) => string; tone: StockPrepPostureTone }
@@ -200,8 +227,11 @@ export function stockPrepPosture(input: StockPrepPostureInput): StockPrepPosture
   // that IS known says more than "this screen cannot see the pull").
   const blockedPull = refreshBlockedPosture(input)
   if (blockedPull) return blockedPull
-  if (input.progressUnknown) return UNKNOWN
   const pulled = input.pulledRowCount ?? 0
+  const gap = stockPrepPullGap(input)
+  // An unfinished write is said without looking at the row count: it may not have been counted yet.
+  if (gap && (gap === 'unfinished' || pulled > 0)) return PULL_INCOMPLETE[gap]
+  if (input.progressUnknown) return UNKNOWN
   if (pulled > 0) return READY
   return NOT_PULLED
 }

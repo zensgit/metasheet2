@@ -62,6 +62,8 @@ const EXPORT_GATE_REASONS = Object.freeze([
   'lease_in_flight',
   'machine_columns_changed',
   'generation_moved',
+  // Thrown by the route's own `readData`: a background write of the project never ended.
+  'write_unfinished',
 ])
 
 class StockPreparationExportGateError extends Error {

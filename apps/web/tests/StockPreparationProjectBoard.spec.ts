@@ -1974,6 +1974,36 @@ describe('项目备料页 — the operator project board', () => {
     ).not.toBeNull()
   })
 
+  it('while the background pull runs the board says so and offers no second pull; when it breaks off it reads the project again', async () => {
+    let boardReads = 0
+    h.apiFetch.mockImplementation(async (path: string) => {
+      if (path.includes('/operator/projects')) return ok(directoryPayload())
+      if (path.includes('/board')) { boardReads += 1; return ok(boardPayload({ pendingDecisionCount: 0 })) }
+      if (path.includes('/handoff')) return new Response('', { status: 404 })
+      return ok({})
+    })
+    let breakOff: (error: Error) => void = () => {}
+    const root = await mountBoard({
+      syncApi: syncApiDouble({
+        dryRun: vi.fn().mockResolvedValue({ status: 'large_bom_bounded', canApply: false, dryRunToken: null, counts: {}, evidence: {} }),
+      }),
+      largeBomApi: { ...largeBomApiDouble(), runApplyChunk: vi.fn(() => new Promise((_resolve, reject) => { breakOff = reject })) },
+      largeBomPollWait: async () => {},
+    })
+    await runPullPanel(root)
+    const text = (id: string) => root.querySelector(`[data-testid="stock-prep-project-board-${id}"]`)?.textContent?.trim()
+    expect(root.querySelector('[data-testid="stock-prep-large-bom-pull"]')?.getAttribute('data-phase')).toBe('applying')
+    expect(text('posture')).toBe('正在跑')
+    expect(text('next-step')).toContain('写完之前请不要关闭、刷新或离开这一页')
+    expect(text('next-step-action')).toBeUndefined()
+    const before = boardReads
+    breakOff(new Error('synthetic network failure'))
+    await flush()
+    expect(root.querySelector('[data-testid="stock-prep-large-bom-pull"]')?.getAttribute('data-phase')).toBe('failed')
+    expect(boardReads).toBeGreaterThan(before)
+    expect(text('posture')).not.toBe('正在跑')
+  })
+
   // ---- B-14: THE EMPTY STATE POINTS AT THE FIX, WHICH IS DIRECTLY BELOW IT --------------------
   //
   // The board reused the DIRECTORY's three-way empty state, which was written for the confirmation

@@ -1055,7 +1055,7 @@ import {
   STOCK_PREP_NOTIFY_LAST_STEP_LABEL,
   type OperatorNextStepResult,
 } from '../../../services/integration/stockPreparation/operatorNextStep'
-import { stockPrepPosture, type StockPrepPosture } from '../../../services/integration/stockPreparation/projectPosture'
+import { stockPrepPosture, stockPrepPullGap, type StockPrepPosture } from '../../../services/integration/stockPreparation/projectPosture'
 import {
   readStockPrepRecentProjects,
   readStockPrepRememberedPosture,
@@ -1328,6 +1328,8 @@ const processingHistoryRevision = ref(0)
 const receivedArchiveRevision = ref(0)
 const syncBusy = ref(false)
 const syncPanelEl = ref<InstanceType<typeof StockPreparationProjectSyncPanel> | null>(null)
+/** This project's sheet; null = no line (switch off, unreadable, or not loaded yet). */
+const projectTarget = ref<StockPrepProjectTargetState | null>(null)
 const pullingProjectNo = ref('')
 const homePanelEl = ref<{ focusPullFeedback(): void } | null>(null)
 const pullError = ref('')
@@ -1632,6 +1634,9 @@ const pullStateText = computed<string>(() => {
   // what made the bar say 「还没从 PLM 拉过这个项目」 over a table full of rows they had just
   // imported. If there are rows for this project, it has been pulled. That is not an inference.
   if (current.pulledRowCount > 0) {
+    if (posture.value.key === 'pull_incomplete') {
+      return bi(`${posture.value.zh},表里现在有 ${current.activePulledRowCount} 行可以用`, `${posture.value.en}; ${current.activePulledRowCount} usable row(s) in the table now`)
+    }
     if (current.activePulledRowCount < current.pulledRowCount) {
       return bi(
         `已拉进来,${current.activePulledRowCount} 行可以用(另有 ${current.pulledRowCount - current.activePulledRowCount} 行已失效)`,
@@ -1804,11 +1809,13 @@ const notifyLabel = computed<string>(() => {
 const posture = computed<StockPrepPosture>(() => {
   const stanza = refreshStanza.value
   return stockPrepPosture({
-    busy: syncBusy.value,
+    busy: syncBusy.value || largeBomRunning.value,
     // PR-7: the LEDGER part only — holds are a puller's work, said by the banner and the refresh posture below.
     pendingDecisionCount: ledgerPending.value,
     missingComponentsCount: missingComponentsCount.value,
     pulledRowCount: board.value?.pulledRowCount ?? 0,
+    lastPullOutcome: projectTarget.value?.lastPullOutcome,
+    lastPullCode: projectTarget.value?.lastPullCode,
     // PR-7 (#6566 review N5): `settled`, NEVER `exportAllowed` — a complete-but-unsettled project is 「待核对」.
     // Absent stanza (older backend): no refresh input at all, so the posture is exactly the pre-PR-5 one.
     ...(stanza
@@ -1826,6 +1833,7 @@ const posture = computed<StockPrepPosture>(() => {
  * backend sends none (pre-PR-5: the page is exactly what it was), the `unreadable` stanza for anything malformed.
  */
 const refreshStanza = computed<StockPrepRefreshStanza | null>(() => parseStockPrepRefreshStanza(board.value?.refresh))
+const largeBomRunning = computed<boolean>(() => syncPanelEl.value?.largeBomRunning === true)
 /** 「物料变更确认」 is the PULL tier exactly — the six routes' own gate (R-62 ①). */
 const canOpenRefreshQueue = computed<boolean>(() => {
   // The access snapshot also comes from storage, outside Vue's dependency tracking.
@@ -1912,6 +1920,12 @@ const nextStep = computed<OperatorNextStepResult | null>(() => {
     // R-33: the SAME predicate as the pull button, so the two pull-driving sentences name the
     // 拉取人员 for a floor operator instead of telling them to press a button they do not have.
     canPull: canRunPull.value,
+    pullGap: stockPrepPullGap({
+      lastPullOutcome: projectTarget.value?.lastPullOutcome,
+      lastPullCode: projectTarget.value?.lastPullCode,
+      refreshStatus: stanza?.status,
+    }),
+    backgroundPullRunning: largeBomRunning.value,
   })
   // R-11 again: a control the caller cannot exercise is ABSENT, not disabled and not silently inert.
   // Both sync-driving actions are gated by the same predicate the composed panel gates its own run
@@ -2141,7 +2155,7 @@ async function loadBoard(projectNo: string, mode: 'open' | 'refresh' = 'open'): 
   if (!target) return
   // S2: this project's sheet state — independent of the board read, silent on failure (switch off is
   // a 404 DISABLED and means "no line", not an error the operator should see).
-  void loadProjectTarget(target)
+  const targetRead = loadProjectTarget(target)
   if (refresh) {
     refreshing.value = true
     errorCode.value = null
@@ -2171,6 +2185,8 @@ async function loadBoard(projectNo: string, mode: 'open' | 'refresh' = 'open'): 
     // The handoff route may not exist on this deployment. `null` means "render no button", and only
     // an absent/unconfigured route produces it — a real failure still surfaces as an error code.
     const nextHandoff = await readStockPreparationHandoff({ ...props.scope, projectNo: target })
+    // The sheet state says whether the last pull was written; a board shown before it could call the data complete.
+    await targetRead
     if (stale()) return
     board.value = next
     handoff.value = nextHandoff
@@ -2618,8 +2634,6 @@ watch(() => props.projectNo, (next) => {
 
 // ── 一个项目一张备料表 (S2, R-36) — the project's own sheet, as the server's registry states it ──────
 
-/** This project's sheet; null = no line (switch off, unreadable, or not loaded yet). */
-const projectTarget = ref<StockPrepProjectTargetState | null>(null)
 // A project number can be reused across scopes. Only a target read for this board can offer pending entries.
 const projectTargetHomeGeneration = ref(-1)
 /** The tenant's registry rows, for 今天要处理; null = the switch is off or the list was unreadable. */

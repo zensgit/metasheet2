@@ -112,6 +112,10 @@ const PROJECT_TARGET_PULL_CODE_PATTERN = /^[A-Z][A-Z0-9_]{0,63}$/
 // S3 fix round 1 (R10): what a refusal whose code does not have error-code shape is recorded as. The
 // stamp never throws over a shape it was handed — it records this closed word instead (the route logs it).
 const PROJECT_TARGET_PULL_CODE_UNKNOWN = 'UNKNOWN'
+// Two codes the pages read (the web keeps the same two words in projectPosture.ts). With `failed`: a background write has
+// started and has not ended. With `previewed`: the pull stopped on rows that need a decision, so nothing was written.
+const PROJECT_TARGET_PULL_CODE_WRITE_UNFINISHED = 'STOCK_PREP_LARGE_WRITE_UNFINISHED'
+const PROJECT_TARGET_PULL_CODE_HELD = 'STOCK_PREP_PULL_HELD'
 
 // S3 fix round 1 (R3 / R5): the per-tenant advisory-lock key every WRITE of the project overview takes —
 // the full refresh and the per-event row update alike — so two writers of one tenant's overview never
@@ -953,6 +957,10 @@ function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.ran
    * archiving caused. `missingComponentsCount`, when given, is the run's distinct count (the board's
    * number). Values-free by shape: the outcome is a closed enum, the code must have error-code shape.
    * Returns whether a row was stamped (false = no registry row, or nothing to stamp; never a throw for that).
+   *
+   * A `previewed` or `refused` pull wrote nothing, so it does not make a table whole that a `failed` write left
+   * incomplete: that mark stays until an apply ends, or until a complete preview finds nothing left to write
+   * (`nothingToWrite`). Both also update only the outcome they read, so a mark set in between is never lost.
    */
   async function recordPullOutcome(input = {}) {
     const { tenantId, projectNo } = scope(input)
@@ -972,7 +980,18 @@ function createStockPreparationProjectTargetStore({ db, idGenerator = crypto.ran
     if (Number.isInteger(input.missingComponentsCount) && input.missingComponentsCount >= 0) {
       set.missing_components_count = input.missingComponentsCount
     }
-    const rows = allRows(await db.updateRow(PROJECT_TARGET_TABLE, set, { tenant_id: tenantId, project_no: projectNo }))
+    const where = { tenant_id: tenantId, project_no: projectNo }
+    if ((outcome === 'previewed' || outcome === 'refused') && input.nothingToWrite !== true) {
+      const row = await db.selectOne(PROJECT_TARGET_TABLE, where)
+      if (!row) return false
+      where.last_pull_outcome = row.last_pull_outcome ?? null
+      if (row.last_pull_outcome === 'failed') {
+        delete set.last_pull_at
+        delete set.last_pull_outcome
+        delete set.last_pull_code
+      }
+    }
+    const rows = allRows(await db.updateRow(PROJECT_TARGET_TABLE, set, where))
     return rows.length > 0
   }
 
@@ -1185,6 +1204,8 @@ module.exports = {
   PROJECT_FIELDS_INVALID_CODE,
   PROJECT_TARGET_PULL_OUTCOMES,
   PROJECT_TARGET_PULL_CODE_UNKNOWN,
+  PROJECT_TARGET_PULL_CODE_WRITE_UNFINISHED,
+  PROJECT_TARGET_PULL_CODE_HELD,
   PROJECT_OVERVIEW_LOCK_PREFIX,
   // PR B (migration 101): the pilot projection, apart from the public target.
   PROJECT_TARGET_PILOT_STATE_MOVED_CODE,

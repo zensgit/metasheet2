@@ -770,6 +770,8 @@ const {
   normalizeProjectFieldsPatch,
   // S3 fix round 1 (R10): a pull's refusal code as the registry may store it (UNKNOWN for a bad shape).
   normalizeProjectPullCode,
+  PROJECT_TARGET_PULL_CODE_WRITE_UNFINISHED,
+  PROJECT_TARGET_PULL_CODE_HELD,
 } = require('./stock-preparation-project-target-store.cjs')
 // 备料分批拉取第一期 step 3 PR B: the pilot lane gate (large lane refused / over-cap preview refused for
 // a pilot project; an unreadable state is 503, never "not pilot") and the readiness evaluator the enable
@@ -966,6 +968,7 @@ const { REFRESH_STORE_TABLES, UNFINISHED_EXECUTION_STATUSES: STOCK_PREP_UNFINISH
 // the settlement and the export share, and the ONE predicate every formal surface (export, handoff terminal hop)
 // keys on.
 const {
+  EXPORT_GATE_ERROR_CODES,
   StockPreparationExportGateError,
   auditableRefusalDetail,
   continuationExportInputOf,
@@ -6953,7 +6956,7 @@ function requireStockPreparationAudit() {
    * fact, so a stamp that cannot be written is logged (values-free) and the response stands. A no-op
    * when no overlay was applied (switch off / env target) or the store cannot stamp.
    */
-  async function stampProjectPullOutcome(action, tenantId, { outcome, code, missingComponentsCount } = {}) {
+  async function stampProjectPullOutcome(action, tenantId, { outcome, code, missingComponentsCount, nothingToWrite } = {}) {
     if (!action || !isPlainObject(action.projectTarget) || !stockPreparationProjectTargets || typeof stockPreparationProjectTargets.recordPullOutcome !== 'function') return
     // S3 fix round 1 (R10): a refusal whose code does not have error-code shape is recorded as UNKNOWN —
     // never a throw over a shape, never the shape itself in the registry or the log.
@@ -6968,6 +6971,7 @@ function requireStockPreparationAudit() {
         outcome,
         code: pullCode.code,
         ...(Number.isInteger(missingComponentsCount) && missingComponentsCount >= 0 ? { missingComponentsCount } : {}),
+        ...(nothingToWrite === true ? { nothingToWrite: true } : {}),
       })
     } catch (error) {
       if (routeLogger && typeof routeLogger.warn === 'function') {
@@ -6998,6 +7002,36 @@ function requireStockPreparationAudit() {
     const raw = dominant ? dominant.code : fallback
     return { outcome: 'failed', code: raw ? raw.trim().toUpperCase() : 'APPLY_FAILED' }
   }
+  /**
+   * The last-pull facts around ONE batch of a background write. The page asks for the batches one by one and can go away
+   * between two of them, so the project says "not finished" from before the first change until the job ends. `begin` and
+   * `end` run inside the write lease, where no other write of this sheet can come between; a request for a job that has
+   * already ended, or that a newer plan replaced, never reaches `begin` and so changes nothing.
+   */
+  function largeWritePullMark(action, tenantId, pendingJob, decisions) {
+    // A pull that found nothing new passes all its rows without a change; stopping it half-way leaves nothing missing.
+    const changesRows = decisions.some((entry) => entry && entry.decision !== 'skip')
+    let begun = false
+    let ended = true
+    return {
+      async begin() {
+        begun = true
+        if (changesRows) await stampProjectPullOutcome(action, tenantId, { outcome: 'failed', code: PROJECT_TARGET_PULL_CODE_WRITE_UNFINISHED })
+      },
+      async end(job) {
+        ended = job.status !== 'paused'
+        if (begun && ended) {
+          await stampProjectPullOutcome(action, tenantId, projectPullOutcomeForApply({ apply: { counts: job.counts, errorCodes: job.evidence && job.evidence.errorCodes } }))
+        }
+        return job
+      },
+      // Counting reads the whole sheet: once when the job ends or a batch breaks off, not after every batch.
+      async updateOverview() {
+        if (!begun || !isPlainObject(action.projectTarget) || !(ended || pendingJob.status === 'queued')) return
+        await updateProjectOverviewRowBestEffort(tenantId, action.projectTarget.projectNo, { recount: ended })
+      },
+    }
+  }
   /** The run's DISTINCT missing-component count, off the result's values-free evidence (the board's number). */
   function distinctMissingComponentCount(result) {
     if (!isPlainObject(result)) return undefined
@@ -7007,13 +7041,20 @@ function requireStockPreparationAudit() {
     const expansion = isPlainObject(dryRunEvidence.expansion) ? dryRunEvidence.expansion : null
     return expansion && Number.isInteger(expansion.missingComponentDistinctCount) ? expansion.missingComponentDistinctCount : undefined
   }
-  /** PR-3a: the code a `previewed` stamp carries for the two preview statuses that say "this pull will not apply". */
+  /** PR-3a: the code a `previewed` stamp carries for the preview statuses that say "this pull will not apply". */
   function previewStampCode(status) {
+    // Rows wait for a decision: nothing is written, so the table keeps the earlier data.
+    if (status === 'manual_confirm_required') return { code: PROJECT_TARGET_PULL_CODE_HELD }
     if (status === 'suspended') return { code: 'STOCK_PREP_PULL_SUSPENDED' }
     if (status === 'recovery_pending') return { code: 'STOCK_PREP_REFRESH_RECOVERY_PENDING' }
     // Step 5 PR-8: a written change awaits its review (the apply would answer REVIEW_PENDING).
     if (status === 'review_pending') return { code: 'STOCK_PREP_REFRESH_REVIEW_PENDING' }
     return {}
+  }
+  /** A complete preview that found the table equal to the PLM data. */
+  function previewFoundNothingToWrite(result) {
+    const counts = isPlainObject(result.counts) ? result.counts : {}
+    return result.status === 'ready' && ['add', 'update', 'inactive', 'manual_confirm'].every((name) => counts[name] === 0)
   }
   const tableActions = createStockPreparationTableActionRegistry({
     actions: configuredTableActions,
@@ -9317,7 +9358,7 @@ function requireStockPreparationAudit() {
       // PR-3a (AMB-6): a SUSPENDED preview is stamped `previewed` WITH the suspension code, and (review round 1) a
       // preview awaiting RECOVERY with the recovery code (shape-only; no vocabulary migration); every other
       // preview's stamp is unchanged.
-      await stampProjectPullOutcome(action, dryRunTenantId, { outcome: 'previewed', missingComponentsCount: distinctMissingComponentCount(dryRunResult), ...previewStampCode(dryRunResult.status) })
+      await stampProjectPullOutcome(action, dryRunTenantId, { outcome: 'previewed', missingComponentsCount: distinctMissingComponentCount(dryRunResult), nothingToWrite: previewFoundNothingToWrite(dryRunResult), ...previewStampCode(dryRunResult.status) })
       if (isPlainObject(action.projectTarget)) await updateProjectOverviewRowBestEffort(dryRunTenantId, action.projectTarget.projectNo, { recount: true })
       return dryRunResult
     }
@@ -11620,16 +11661,13 @@ function requireStockPreparationAudit() {
       // small lane's, and the §6 table puts 大 BOM with dry-run / apply: an archived project refuses
       // 409 STOCK_PREPARATION_PROJECT_ARCHIVED here, before the field probe and the existing-row read,
       // instead of planning a write that apply-start would then refuse. (Was 'read' in S1.)
-      assertLargeBomJobTargetMatchesProjectTarget(
-        action.target,
-        await tableActions.getTableAction({
-          ...routeScope,
-          actionId,
-          projectNo: job.parameters && job.parameters.projectNo,
-          targetPurpose: 'write',
-        }),
-        'expansion',
-      )
+      const planProjectAction = await tableActions.getTableAction({
+        ...routeScope,
+        actionId,
+        projectNo: job.parameters && job.parameters.projectNo,
+        targetPurpose: 'write',
+      })
+      assertLargeBomJobTargetMatchesProjectTarget(action.target, planProjectAction, 'expansion')
       // PR B (L01): a pilot project is refused here — after the staleness check, before the field probe and
       // the existing-row read — by project number and by the snapshot's sheet.
       await assertLargeLaneAllowedForPilot({ tenantId: routeScope.tenantId, projectNo: job.parameters && job.parameters.projectNo, sheetId: action.target.sheetId }, 'large_plan')
@@ -11718,6 +11756,11 @@ function requireStockPreparationAudit() {
         // 批次标识 BI-1b: present only while the switch is on and the sheet stamps (or pauses on gap rows).
         ...(planPullBatch && planPullBatch.pullBatchPlanFor ? { pullBatchPlanFor: planPullBatch.pullBatchPlanFor } : {}),
       })
+      // The page does not go on to write a plan with held rows, so the pull ends here.
+      if (planned.planEvidence.counts.manual_confirm > 0) {
+        await stampProjectPullOutcome(planProjectAction, routeScope.tenantId, { outcome: 'previewed', ...previewStampCode('manual_confirm_required') })
+        if (isPlainObject(planProjectAction.projectTarget)) await updateProjectOverviewRowBestEffort(routeScope.tenantId, planProjectAction.projectTarget.projectNo)
+      }
       return sendOk(res, pullBatchLanes.withPullBatchStanza(largeBomJobResponse(publicBackgroundExpansionJob(planned)), planPullBatch && planPullBatch.preview))
     },
 
@@ -11943,13 +11986,14 @@ function requireStockPreparationAudit() {
       // no lock service -> 501. The chunk refuses a job whose approval binding is no longer current.
       const chunkWriteLock = requireStockPreparationProjectWriteLock()
       const chunkWriteScope = sheetWriteScopeKey(pendingJob.target && pendingJob.target.sheetId)
+      const pullMark = largeWritePullMark(runProjectAction, routeScope.tenantId, pendingJob, planDecisions)
       const job = await chunkWriteLock.withProjectWriteLease(chunkWriteScope, { purpose: 'large_apply_chunk', runId: pendingJob.jobId, tenantId: routeScope.tenantId }, async (projectWriteGuard) => {
         // Use the existing sheet scan inside the lease so a late append cannot slip between the
         // check and this chunk. A refused run leaves the stored job and its checkpoint untouched.
         await tableActionInternals.assertTargetSheetHoldsNoForeignActiveRows(
           getMultitableRecordsApi(), runSnapshotAction.target, chunkPilotInput.projectNo, { protectSelectedAppends: true },
         )
-        return runLargeBomCheckpointApplyJobChunk({
+        return pullMark.end(await runLargeBomCheckpointApplyJobChunk({
           storage: context.storage,
           ...routeScope,
           actionId,
@@ -11960,8 +12004,9 @@ function requireStockPreparationAudit() {
           // 批次标识 BI-1b (design §6.4): inside the lease, before `running` (see largeChunkPullBatchGate).
           pullBatchGate: ({ job: chunkJob }) => pullBatchLanes.largeChunkPullBatchGate({ lane: pullBatchLaneInLease(chunkPullBatchLane, projectWriteGuard), probe: chunkPullBatchProbe, job: chunkJob, projectNo: chunkPilotInput.projectNo, writeFence: projectWriteGuard, logger: routeLogger }),
           projectWriteGuard,
-        })
-      })
+          onRunAdmitted: pullMark.begin,
+        }))
+      }).finally(pullMark.updateOverview)
       return sendOk(res, pullBatchLanes.withPullBatchStanza(largeBomJobResponse(publicCheckpointApplyJob(job)), pullBatchLanes.largeChunkAnswerOf(chunkPullBatchLane, job)))
     },
 
@@ -13696,6 +13741,7 @@ function requireStockPreparationAudit() {
           rowCountBounded: null,
           lastPulledAt: null,
           lastPullOutcome: null,
+          lastPullCode: null,
           archivedAt: null,
           may: { create: canPull, archive: false, restore: false },
         })
@@ -13724,6 +13770,7 @@ function requireStockPreparationAudit() {
         rowCountBounded: rowFacts ? rowFacts.bounded === true : null,
         lastPulledAt: row.lastPullAt,
         lastPullOutcome: row.lastPullOutcome,
+        lastPullCode: row.lastPullCode,
         archivedAt: row.archivedAt,
         may: {
           create: false,
@@ -16210,6 +16257,13 @@ function requireStockPreparationAudit() {
           readGeneration: () => exportLock.readGeneration(sheetWriteScopeKey(action.target.sheetId)),
           readRefreshState: () => refreshServices.governance.readRefreshState(exportScope),
           readData: async (read, { governed }) => {
+            // A background write that stopped part-way left only some of the rows: such a file would look complete.
+            // Inside the bracket, so a write that starts after this read is refused at G1. A governed project never takes
+            // that path; the state read above speaks for it.
+            const registered = !governed && isPlainObject(action.projectTarget) ? await stockPreparationProjectTargets.get({ tenantId, projectNo }) : null
+            if (registered && registered.lastPullOutcome === 'failed' && registered.lastPullCode === PROJECT_TARGET_PULL_CODE_WRITE_UNFINISHED) {
+              throw new StockPreparationExportGateError(409, EXPORT_GATE_ERROR_CODES.BLOCKED, 'the last background write of this project did not finish; pull again before exporting', { reason: 'write_unfinished', partial: false })
+            }
             // The export rows FIRST (today's read, byte for byte for a not-governed project)...
             const exportResult = await exportStockPreparationPrepLines({
               recordsApi: exportRecordsApi,
