@@ -27,8 +27,8 @@
         </template>
         <template v-else>{{ bi('物料换了位置、内容有变，拉取停住的，由拉取人员在「物料变更确认」处理。', 'If a pull stopped because materials moved or changed, the puller handles it in Material Changes.') }}</template>
       </p>
-      <p v-if="refusedJump && refusedJump === projectNo.trim()" class="stock-prep-confirm__notice stock-prep-confirm__notice--warn" data-testid="stock-prep-confirmation-jump-refused" role="alert">
-        {{ bi(`系统里查不到项目号「${refusedJump}」，没有跳转。请核对号码，或到「项目列表」打开项目。`, `Project number "${refusedJump}" was not found, so nothing was opened. Check the number, or open the project from Projects.`) }}
+      <p v-if="refusedJump && refusedJump === projectNo.trim() && !projectKnown" class="stock-prep-confirm__notice stock-prep-confirm__notice--warn" data-testid="stock-prep-confirmation-jump-refused" role="alert">
+        {{ bi(`项目清单里没有「${refusedJump}」，没有跳转。请核对号码；刚拉取的项目，先点「刷新我的项目」再试。`, `"${refusedJump}" is not in the project list, so nothing was opened. Check the number; if the project was pulled just now, press Refresh my projects and try again.`) }}
       </p>
     </header>
 
@@ -170,7 +170,7 @@
         class="stock-prep-confirm__quiet"
         data-testid="stock-prep-operator-project-directory"
         :disabled="directoryBusy"
-        @click="loadDirectory"
+        @click="loadDirectory()"
       >
         {{ bi('刷新我的项目', 'Refresh my projects') }}
       </button>
@@ -187,7 +187,7 @@
       </button>
 
       <!-- 按项目导出物料 Excel — 仓库/采购 take this after the approval chain completes. Gated one
-           notch tighter than the queue (same code as "看我填过什么"), because the workbook carries
+           notch tighter than the queue (same code as "看填过的内容"), because the workbook carries
            material names and quantities, not just handles/enums. -->
       <!-- P1-2: EMBEDDED MODE hides this — G1「每屏一个主操作位」. The host renders 导出物料清单(Excel)
            in its OWN 面板 3 for the SAME project, with its own disabled rule; two identically-worded
@@ -388,7 +388,7 @@
       <tbody>
         <tr
           v-for="row in queue.rows" :key="row.decisionId || ''" data-testid="stock-prep-confirmation-row"
-          :class="{ 'is-selected': Boolean(selected) && selected?.decisionId === row.decisionId }"
+          :class="{ 'is-selected': Boolean(row.decisionId) && row.decisionId === (selected ? selected.decisionId : refusedDecisionId) }"
         >
           <td class="stock-prep-confirm__what" :title="row.conflictType || undefined" data-testid="stock-prep-confirmation-conflict-type">{{ conflictTypeLabel(row.conflictType) }}</td>
           <td class="stock-prep-confirm__progress">
@@ -399,8 +399,9 @@
           </td>
           <td class="stock-prep-confirm__ref" :data-label="bi('编号', 'Reference')"><code class="stock-prep-confirm__token">{{ row.decisionId }}</code></td>
           <td class="stock-prep-confirm__act">
+            <!-- The server takes a decision on a pending row only. -->
             <button
-              v-if="can('confirmationQueue.confirm')"
+              v-if="can('confirmationQueue.confirm') && row.status === 'pending'"
               type="button"
               class="stock-prep-confirm__btn stock-prep-confirm__btn--tinted"
               data-testid="stock-prep-confirmation-select"
@@ -418,7 +419,7 @@
               :disabled="busy || !row.decisionId"
               @click="loadValueEntry(row.decisionId)"
             >
-              {{ bi('看我填过什么', 'See what I entered') }}
+              {{ bi('看填过的内容', 'See what was entered') }}
             </button>
             <!-- SAY WHY, AND SAY WHAT WOULD WORK. A disabled button with no reason sends the
                  operator to support; this row's whole problem is that the answer is not in this
@@ -430,7 +431,7 @@
             >
               {{ rowUnconfirmableReason(row) }}
             </p>
-            <span v-if="!canDecide" class="stock-prep-confirm__hint" data-testid="stock-prep-confirmation-reader-hint">{{ readerHint(row) }}</span>
+            <span v-if="!canDecide || row.status !== 'pending'" class="stock-prep-confirm__hint" data-testid="stock-prep-confirmation-reader-hint">{{ readerHint(row) }}</span>
           </td>
         </tr>
       </tbody>
@@ -520,7 +521,8 @@
       class="stock-prep-confirm__card stock-prep-confirm__pane"
       data-testid="stock-prep-confirmation-value-entry-pane"
     >
-      <h3>{{ bi('您在这一条上填过的内容', 'What you entered on this one') }}</h3>
+      <!-- The answer does not say who entered it, so neither may the page. -->
+      <h3>{{ bi('这一条上填过的内容', 'What was entered on this one') }}</h3>
       <p v-if="valueEntry.decisionId" class="stock-prep-confirm__hint">{{ bi('编号', 'Reference') }}<code class="stock-prep-confirm__token">{{ valueEntry.decisionId }}</code></p>
       <!-- 2026-09-10 field report: the raw request-body field name (`resolvedValue` etc.) used to sit
            right next to the plain label here, and a reader who is not the person who built this page
@@ -528,11 +530,11 @@
            same three names are still on screen, verbatim, in 技术详情 below (「请求体字段名」), which
            is where an implementer actually needs them; this readback keeps only the plain label. -->
       <dl>
-        <dt>{{ bi('填的值', 'The value you entered') }}</dt>
+        <dt>{{ bi('填的值', 'The value entered') }}</dt>
         <dd data-testid="stock-prep-confirmation-value-entry-value">{{ valueEntry.valueEntry.resolvedValue }}</dd>
         <dt>{{ bi('附带的值', 'The extra value') }}</dt>
         <dd data-testid="stock-prep-confirmation-value-entry-aux">{{ valueEntry.valueEntry.resolvedAuxValue }}</dd>
-        <dt>{{ bi('备注', 'Your note') }}</dt>
+        <dt>{{ bi('备注', 'Note') }}</dt>
         <dd data-testid="stock-prep-confirmation-value-entry-notes">{{ valueEntry.valueEntry.notes }}</dd>
       </dl>
     </section>
@@ -636,8 +638,8 @@
       <div class="stock-prep-confirm__fold-body">
         <p data-testid="stock-prep-confirmation-scope">
           {{ bi(
-            '这里列出系统拿不准、需要人拿主意的事。每一条说明是什么情况,选一个处理办法。列表本身不显示具体内容,只有点开某一条时才会读出您填过的值。',
-            'This is where the system lists what it cannot decide on its own. Each row says what the situation is, to be handled one by one. The list itself shows no content — what you typed is read back only when you open a single row.',
+            '这里列出系统拿不准、需要人拿主意的事。每一条说明是什么情况,选一个处理办法。列表本身不显示具体内容,只有点开某一条时才会读出填过的值。',
+            'This is where the system lists what it cannot decide on its own. Each row says what the situation is, to be handled one by one. The list itself shows no content — what was entered is read back only when you open a single row.',
           ) }}
         </p>
         <p data-testid="stock-prep-confirmation-notes-outcome">{{ bi(
@@ -740,7 +742,12 @@ import {
   STOCK_PREP_KEPT_ROWS_COPY,
   STOCK_PREP_MAY_SYNC,
   stockPrepHeldProjectCopy,
+  stockPrepStandingDecisionCopy,
 } from '../../../services/integration/stockPreparation/confirmationOutcomeCopy'
+import {
+  invalidateStockPreparationOperatorHomeDirectory,
+  readStockPreparationOperatorHomeDirectory,
+} from '../../../services/integration/stockPreparation/operatorHomeDirectory'
 import StockPrepTechnicalDetails from './StockPrepTechnicalDetails.vue'
 import { copyTextToClipboard } from '../../../views/plm/plmClipboard'
 import {
@@ -966,6 +973,8 @@ watch(queue, (value) => {
 const readiness = ref<StockPreparationDecisionReadiness | null>(null)
 const valueEntry = ref<StockPreparationDecisionValueEntry | null>(null)
 const selected = ref<StockPreparationDecisionRow | null>(null)
+/** The row whose decision the server just refused: marked in the list, so its result can be found. */
+const refusedDecisionId = ref<string | null>(null)
 const formEl = ref<HTMLFormElement | null>(null)
 const resolutionAction = ref<StockPreparationResolutionAction>('keep_multiple_rows')
 const resolvedValue = ref('')
@@ -992,20 +1001,26 @@ const directoryProjects = computed<StockPreparationOperatorProject[]>(() => {
   return projects.filter((project) => typeof project.projectNo === 'string' && project.projectNo.length > 0)
 })
 
+/** An archived project takes no decisions, and the project list keeps it apart as well. */
+const activeProjects = computed(() => directoryProjects.value.filter((project) => project.archived !== true))
+
 /** The worklist proper: the projects with something waiting ON THIS PAGE, busiest first, then by number. */
 const worklist = computed<StockPreparationOperatorProject[]>(() =>
-  directoryProjects.value
+  activeProjects.value
     .filter((project) => worklistCounts(project).here > 0)
     .slice()
     .sort((left, right) => (worklistCounts(right).here - worklistCounts(left).here)
       || String(left.projectNo).localeCompare(String(right.projectNo))))
 /** Projects whose waiting items are all pull holds: opening them here would show nothing to do. */
 const holdOnlyProjects = computed<StockPreparationOperatorProject[]>(() =>
-  directoryProjects.value.filter((project) => worklistCounts(project).here === 0 && worklistCounts(project).holds > 0))
+  activeProjects.value.filter((project) => worklistCounts(project).here === 0 && worklistCounts(project).holds > 0))
 
-/** Does the number currently in the box name a project in the caller's own directory? */
-const projectKnown = computed<boolean>(() =>
-  directoryProjects.value.some((project) => project.projectNo === projectNo.value))
+/** Is the number in the box a project of the caller's? The host only embeds this view in a project it has read. */
+const projectKnown = computed<boolean>(() => props.embedded === true
+  || directoryProjects.value.some((project) => project.projectNo === projectNo.value.trim()))
+/** False when the server could not read every project: a number missing from the answer then proves nothing. */
+const directoryComplete = computed<boolean>(() => directory.value !== null
+  && directory.value.pullTargetReady !== false && directory.value.directoryMayBeIncomplete !== true)
 
 /**
  * WHICH empty state, if any. Decided by the pure helper in plainLanguage.ts rather than inline, so
@@ -1020,15 +1035,15 @@ const projectKnown = computed<boolean>(() =>
  */
 const emptyState = computed<string | null>(() => {
   const loaded = directory.value
+  // `directoryReady` is about the archive table only; with one table per project, projects exist without it.
+  const hasProject = projectKnown.value || directoryProjects.value.length > 0
   return stockPrepDirectoryEmptyState({
-    directoryAvailable: loaded !== null,
+    directoryAvailable: loaded !== null && (directoryComplete.value || projectKnown.value),
     // Coerced defensively for the same reason as above: a partial payload must degrade to the most
     // conservative diagnosis ("nothing synced"), never crash and never claim "all clear".
-    directoryReady: loaded !== null && loaded.directoryReady === true,
+    directoryReady: hasProject || (loaded !== null && loaded.directoryReady === true),
     ledgerReady: loaded !== null && loaded.ledgerReady === true,
-    projectCount: loaded !== null && typeof loaded.projectCount === 'number'
-      ? loaded.projectCount
-      : directoryProjects.value.length,
+    projectCount: hasProject ? 1 : loaded?.projectCount ?? 0,
     projectNo: projectNo.value,
     projectKnown: projectKnown.value,
     pendingRowCount: queue.value && Array.isArray(queue.value.rows) ? queue.value.rows.length : 0,
@@ -1046,6 +1061,7 @@ const filterHidesRows = computed(() => Boolean(loadedStatus.value) && loadedStat
   && (emptyState.value === 'nothing_pending' || emptyState.value === 'directory_unavailable'))
 
 const heldProject = computed<StockPrepPlainText>(() => stockPrepHeldProjectCopy(canSync.value))
+const standingDecision = computed<StockPrepPlainText>(() => stockPrepStandingDecisionCopy(canSync.value))
 const syncWhenNeeded = computed<StockPrepPlainText>(() => (canSync.value ? STOCK_PREP_MAY_SYNC : STOCK_PREP_ASK_PULLER_TO_SYNC))
 
 const emptyNext = computed<string>(() => {
@@ -1065,7 +1081,7 @@ const settledText = computed<string>(() => {
   const kept = chosen.some((row) => row.resolutionAction === 'keep_multiple_rows')
   const held = chosen.filter((row) => row.resolutionAction === 'accept_current' || row.resolutionAction === 'manual_hold').length
   const parts = [canDecide.value ? bi('没有等您定的行了。', 'Nothing is waiting for you.') : bi('没有等着定的行了。', 'Nothing is waiting for a decision.')]
-  if (held > 0) parts.push(bi(`有 ${held} 条选了先不采用新数据，${heldProject.value.zh}`, `${held} row(s) were set not to use the new data. ${heldProject.value.en}`))
+  if (held > 0) parts.push(bi(`有 ${held} 条选了先不采用新数据。${standingDecision.value.zh}`, `${held} row(s) were set not to use the new data. ${standingDecision.value.en}`))
   if (kept) parts.push(bi(STOCK_PREP_KEPT_ROWS_COPY.settled.zh, STOCK_PREP_KEPT_ROWS_COPY.settled.en))
   if (!held && !kept) parts.push(bi(syncWhenNeeded.value.zh, syncWhenNeeded.value.en))
   return parts.join(bi('', ' '))
@@ -1144,12 +1160,31 @@ const DIRECTORY_NOT_FOR_THIS_PRINCIPAL = Object.freeze([
   'OPERATOR_SCOPE_DIRECTORY_UNAVAILABLE',
 ])
 
-async function loadDirectory(): Promise<void> {
+let directoryRead = 0
+
+/**
+ * The tab needs the project list's own read: with one table per project, only that one returns the projects
+ * people pulled. It shares one answer for five seconds, which is good enough on opening the page; whoever
+ * presses refresh or has just saved a decision needs a new one. Embedded, only `ledgerReady` is used, so
+ * that stays the plain read (its cost ruling is in operatorHomeDirectory.ts).
+ */
+async function loadDirectory(when: 'opened' | 'asked' | 'decided' = 'asked'): Promise<void> {
   if (!can('confirmationQueue.projectDirectory')) return
+  const mine = ++directoryRead
   directoryBusy.value = true
   try {
-    directory.value = await readStockPreparationOperatorDirectory(props.scope)
+    if (when !== 'opened') invalidateStockPreparationOperatorHomeDirectory(props.scope)
+    const loaded = await (props.embedded
+      ? readStockPreparationOperatorDirectory(props.scope)
+      : readStockPreparationOperatorHomeDirectory(props.scope))
+    if (mine === directoryRead) directory.value = loaded
   } catch (error) {
+    if (mine !== directoryRead) return
+    // The decision itself was saved, so no error line; the old counts are wrong now and must not stay.
+    if (when === 'decided') {
+      directory.value = null
+      return
+    }
     if (error instanceof StockPreparationConfirmApiError
       && DIRECTORY_NOT_FOR_THIS_PRINCIPAL.includes(error.code)) {
       // Not an error to report — see above. `directory.value` stays null, which is what the empty
@@ -1161,7 +1196,7 @@ async function loadDirectory(): Promise<void> {
     // dishonesty this change exists to remove.
     recordError(error)
   } finally {
-    directoryBusy.value = false
+    if (mine === directoryRead) directoryBusy.value = false
   }
 }
 
@@ -1180,14 +1215,14 @@ function handleResync(): void {
 
 /**
  * The shell keeps whatever project it has open when no number is sent, so the number in the box always
- * goes along; one the directory does not hold is refused here instead. Without a directory nothing can
- * be checked, and 「物料变更确认」 shows the number it was given.
+ * goes along; one the directory does not hold is refused here instead. Without a complete directory nothing
+ * can be checked, and 「物料变更确认」 shows the number it was given.
  */
 const refusedJump = ref('')
 function goRefreshQueue(): void {
   const target = projectNo.value.trim()
-  const known = target === (props.projectNo ?? '').trim() || directoryProjects.value.some((project) => project.projectNo === target)
-  refusedJump.value = directory.value && !known ? target : ''
+  const known = target === (props.projectNo ?? '').trim() || projectKnown.value
+  refusedJump.value = directoryComplete.value && !known ? target : ''
   if (refusedJump.value) return
   if (target) emit('navigate-stage', 'refresh-queue', target)
   else emit('navigate-stage', 'refresh-queue')
@@ -1203,7 +1238,7 @@ async function pickProject(project: StockPreparationOperatorProject): Promise<vo
 // The page opens on the operator's own work. A caller without the capability loads nothing and sees
 // exactly the surface they saw before this change.
 onMounted(() => {
-  void loadDirectory()
+  void loadDirectory('opened')
 })
 
 /**
@@ -1415,6 +1450,9 @@ async function loadQueue(): Promise<void> {
       parkedCount: typeof result.parkedCount === 'number' ? result.parkedCount : 0,
       rows: Array.isArray(result.rows) ? result.rows : [],
     }
+    // The form may stay open only for a row that is on screen and still waiting.
+    const open = selected.value
+    if (open) selected.value = queue.value.rows.find((row) => row.decisionId === open.decisionId && row.status === 'pending') ?? null
   })
   await loadHandoff()
 }
@@ -1492,7 +1530,7 @@ async function advanceHandoff(): Promise<void> {
  * So the row says that, instead of offering three buttons that all fail.
  */
 function rowUnconfirmableReason(row: StockPreparationDecisionRow): string {
-  if (!row.decisionId) return ''
+  if (!row.decisionId || row.status !== 'pending') return ''
   if (isConfirmableConflictType(row.conflictType)) return ''
   if (row.conflictType === 'missing_component') {
     return bi(
@@ -1567,14 +1605,14 @@ const allPendingRowsUnconfirmable = computed<boolean>(() =>
   pendingQueueRows.value.length > 0 && pendingUnconfirmableCount.value === pendingQueueRows.value.length,
 )
 
-/** An account without a button in 「处理」 still gets an answer there, unless the row already explains itself. */
+/** A row without a button in 「处理」 still gets an answer there, unless the row already explains itself. */
 function readerHint(row: StockPreparationDecisionRow): string {
   if (row.status !== 'pending') return bi('不用再处理', 'Nothing left to do')
   return rowUnconfirmableReason(row) ? '' : bi('由备料人员处理', 'For the preparation team')
 }
 
 function selectRow(row: StockPreparationDecisionRow): void {
-  if (!isConfirmableConflictType(row.conflictType)) return
+  if (row.status !== 'pending' || !isConfirmableConflictType(row.conflictType)) return
   selected.value = row
   resolvedValue.value = ''
   resolvedAuxValue.value = ''
@@ -1583,21 +1621,41 @@ function selectRow(row: StockPreparationDecisionRow): void {
   void nextTick(() => formEl.value?.scrollIntoView?.({ block: 'nearest' }))
 }
 
+/** The server's answers for a row that changed since it was read; saving it again can never work. */
+const ROW_CHANGED_CODES = Object.freeze([
+  'CONFIRMATION_DECISION_NOT_PENDING',
+  'CONFIRMATION_DECISION_REVISION_MISMATCH',
+  'CONFIRMATION_DECISION_NOT_FOUND',
+])
+
 async function submitConfirm(): Promise<void> {
   const row = selected.value
   if (!row || !row.decisionId || !row.inputFingerprint) return
+  refusedDecisionId.value = null
+  let refusal = ''
   await run(async () => {
-    await confirmStockPreparationDecision({
-      decisionId: row.decisionId as string,
-      inputFingerprint: row.inputFingerprint as string,
-      resolutionAction: resolutionAction.value,
-      resolvedValue: resolvedValue.value,
-      resolvedAuxValue: resolvedAuxValue.value,
-      notes: notes.value,
-    })
+    try {
+      await confirmStockPreparationDecision({
+        decisionId: row.decisionId as string,
+        inputFingerprint: row.inputFingerprint as string,
+        resolutionAction: resolutionAction.value,
+        resolvedValue: resolvedValue.value,
+        resolvedAuxValue: resolvedAuxValue.value,
+        notes: notes.value,
+      })
+    } catch (error) {
+      if (!(error instanceof StockPreparationConfirmApiError) || !ROW_CHANGED_CODES.includes(error.code)) throw error
+      refusal = error.code
+      refusedDecisionId.value = row.decisionId
+      // A filter on 「等您确认」 would hide the very row whose result is to be shown.
+      statusFilter.value = ''
+    }
     selected.value = null
+    void loadDirectory('decided')
     await loadQueue()
   })
+  // Last, because the reload clears the error line.
+  if (refusal) errorCode.value = refusal
 }
 
 // P0-8: the shell's ONE handle onto this view for the "action → result → auto-reload" wiring — after
@@ -1768,6 +1826,7 @@ defineExpose({ can, loadQueue, loadDirectory })
 .stock-prep-confirm__ref .stock-prep-confirm__token { margin: 0; }
 .stock-prep-confirm__act .stock-prep-confirm__quiet { margin-inline-start: 14px; }
 .stock-prep-confirm__act .stock-prep-confirm__quiet:first-child { margin-inline-start: 0; }
+.stock-prep-confirm__act .stock-prep-confirm__quiet + .stock-prep-confirm__hint { margin-inline-start: 14px; }
 .stock-prep-confirm__badge {
   --tone: var(--sub);
   display: inline-flex;

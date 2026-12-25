@@ -67,6 +67,7 @@ vi.mock('../src/utils/api', async () => {
 })
 
 import StockPreparationConfirmationQueueView from '../src/components/integration/stockPreparation/StockPreparationConfirmationQueueView.vue'
+import { resetStockPreparationOperatorHomeDirectoryThrottle } from '../src/services/integration/stockPreparation/operatorHomeDirectory'
 import {
   STOCK_PREP_OPERATE,
   STOCK_PREP_PULL,
@@ -214,6 +215,7 @@ describe('一线看得见自己工厂的项目 — the operator project director
     // mirror computes it the same way, so both are held.
     h.permissions = [STOCK_PREP_READ, STOCK_PREP_OPERATE]
     h.roles = []
+    resetStockPreparationOperatorHomeDirectoryThrottle()
     routeFetch()
     container = document.createElement('div')
     document.body.appendChild(container)
