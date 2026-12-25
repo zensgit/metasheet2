@@ -185,12 +185,14 @@ describeIfDatabase.sequential('iPaaS chain: shared connection, rule, preview, sc
     // The external system: two tables another team owns.
     await q(`CREATE SCHEMA ${EXTERNAL}`)
     await q(`CREATE TABLE ${EXTERNAL}.items (code text PRIMARY KEY, name text NOT NULL, qty integer NOT NULL)`)
-    await q(`CREATE TABLE ${EXTERNAL}.details (
-      code text PRIMARY KEY, note text NOT NULL, weight integer NOT NULL,
+    // Two tables, and two columns, that differ only in case: PostgreSQL reads a bare name in lower case.
+    await q(`CREATE TABLE ${EXTERNAL}.details ("Code" text, code text, note text, weight integer)`)
+    await q(`CREATE TABLE ${EXTERNAL}."Details" (
+      "Code" text PRIMARY KEY, code text, note text NOT NULL, weight integer NOT NULL,
       made_on date DEFAULT '2026-12-25', made_at timestamp DEFAULT '2026-12-25 23:30:05', kind char(8) DEFAULT 'A-1', ratio real DEFAULT 2.3
     )`)
     await q(`INSERT INTO ${EXTERNAL}.items VALUES ($1, $2, 3)`, [`  ${CODE}  `, NAME])
-    await q(`INSERT INTO ${EXTERNAL}.details VALUES ($1, $2, 7), ($3, $4, 1)`, [CODE, NOTE, WB_KEY, WB_NOTE])
+    await q(`INSERT INTO ${EXTERNAL}."Details" VALUES ($1, 'other', $2, 7), ($3, 'other', $4, 1)`, [CODE, NOTE, WB_KEY, WB_NOTE])
 
     await q(
       `INSERT INTO integration_stock_prep_project_target (id, tenant_id, project_no, sheet_id, object_id, status, created_by) VALUES ($1, $2, $3, $4, $5, 'active', 'syn')`,
@@ -299,7 +301,7 @@ describeIfDatabase.sequential('iPaaS chain: shared connection, rule, preview, sc
     expect(tested.body, JSON.stringify(tested.body)).toMatchObject({ ok: true, data: { ok: true, connected: true, system: { status: 'active' } } })
 
     listConfig = await approvedRead({ object: `${EXTERNAL}.items`, mode: 'list_page', fieldMap: [{ source: 'code', target: 'code' }, { source: 'name', target: 'name' }] })
-    keyedConfig = await approvedRead({ object: `${EXTERNAL}.details`, mode: 'single_record', keyField: 'code', fieldMap: ['code', 'note', 'made_on', 'made_at', 'kind', 'ratio'].map((column) => ({ source: column, target: column })) })
+    keyedConfig = await approvedRead({ object: `${EXTERNAL}.Details`, mode: 'single_record', keyField: 'Code', fieldMap: ['Code', 'note', 'made_on', 'made_at', 'kind', 'ratio'].map((column) => ({ source: column, target: column.toLowerCase() })) })
   })
 
   it('before it is shared the colleague cannot save a rule on it', async () => {
@@ -333,7 +335,7 @@ describeIfDatabase.sequential('iPaaS chain: shared connection, rule, preview, sc
     // The key is the list's first code after the convert step trimmed it.
     expect(selects.mock.calls.slice(before).map(([, table, options]) => [table, (options as { where?: unknown }).where])).toEqual([
       [`${EXTERNAL}.items`, undefined],
-      [`${EXTERNAL}.details`, { code: CODE }],
+      [`${EXTERNAL}.Details`, { Code: CODE }],
     ])
     expect(said(await preview(OWNER)).status, 'the owner of the connection is not the owner of the rule').toBe(403)
   })
@@ -526,7 +528,7 @@ describeIfDatabase.sequential('iPaaS chain: shared connection, rule, preview, sc
       await q(tables.map(({ name }) => `SELECT '${name}' AS name WHERE EXISTS (SELECT 1 FROM ${name} t WHERE t::text LIKE '%' || $1 || '%')`).join(' UNION ALL '), [text])
     ).rows.map((found) => (found as { name: string }).name).sort()
     for (const value of values) expect(await holding(value), value).toEqual([])
-    expect(await holding(CODE, everywhere), 'the search finds what is there').toEqual([`${EXTERNAL}.details`, `${EXTERNAL}.items`])
+    expect(await holding(CODE, everywhere), 'the search finds what is there').toEqual([`${EXTERNAL}."Details"`, `${EXTERNAL}.items`])
     expect(await holding(execution.id)).toContain('public.multitable_automation_executions')
     // The one value a person confirmed is in the row it was written to and in that edit's history.
     expect(await holding(WB_NOTE)).toEqual(['public.meta_record_revisions', 'public.meta_records'])

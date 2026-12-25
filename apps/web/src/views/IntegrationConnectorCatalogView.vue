@@ -329,10 +329,12 @@ function approvedReadLabel(row: ReadSourceConfigRow): string {
 
 function disableConfirmCopy(system: IntegrationHubSystem): { zh: string; en: string } {
   const name = connectorName(system)
+  const effectZh = '停用后，已批准的读取会被拒绝；备料的拉取仍会读它。'
+  const effectEn = 'After you disable it, approved reads will be rejected; stock preparation pulls still read from it.'
   if (approvedConfigsState.value !== 'ready') {
     return {
-      zh: `停用「${name}」？没能查到使用情况。停用后，已批准的读取会被拒绝。`,
-      en: `Disable "${name}"? Could not check what is using it. Approved reads will be rejected after you disable it.`,
+      zh: `停用「${name}」？没能查到使用情况。${effectZh}`,
+      en: `Disable "${name}"? Could not check what is using it. ${effectEn}`,
     }
   }
   const labels = (operationsBySystemId.value[system.id] ?? []).map(approvedReadLabel)
@@ -347,8 +349,8 @@ function disableConfirmCopy(system: IntegrationHubSystem): { zh: string; en: str
     ? 'No approved reads use it right now.'
     : `Approved reads using it: ${shown.join(', ')}${moreEn}.`
   return {
-    zh: `停用「${name}」？${usageZh}停用后，经它的读取会被拒绝。`,
-    en: `Disable "${name}"? ${usageEn} Reads through it will be rejected after you disable it.`,
+    zh: `停用「${name}」？${usageZh}${effectZh}`,
+    en: `Disable "${name}"? ${usageEn} ${effectEn}`,
   }
 }
 

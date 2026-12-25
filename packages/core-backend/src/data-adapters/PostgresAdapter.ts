@@ -220,11 +220,14 @@ export class PostgresAdapter extends BaseDataAdapter {
   }
 
   async select<T = Record<string, DbValue>>(table: string, options: QueryOptions = {}): Promise<QueryResult<T>> {
+    const name = (identifier: string): string => (options.exactNames
+      ? this.sanitizeIdentifier(identifier).split('.').map(segment => `"${segment}"`).join('.')
+      : this.sanitizeIdentifier(identifier))
     const selectClause = options.select?.length
-      ? options.select.map(col => this.sanitizeIdentifier(col)).join(', ')
+      ? options.select.map(name).join(', ')
       : '*'
 
-    let sql = `SELECT ${selectClause} FROM ${this.sanitizeIdentifier(table)}`
+    let sql = `SELECT ${selectClause} FROM ${name(table)}`
     let params: DbValue[] = []
 
     // Add joins
@@ -237,7 +240,7 @@ export class PostgresAdapter extends BaseDataAdapter {
 
     // Add where clause
     if (options.where && Object.keys(options.where).length > 0) {
-      const whereClause = this.buildWhereClause(options.where)
+      const whereClause = this.buildWhereClause(options.where, name)
       sql += ` ${whereClause.sql}`
       params = whereClause.params
     }
@@ -245,7 +248,7 @@ export class PostgresAdapter extends BaseDataAdapter {
     // Add order by
     if (options.orderBy?.length) {
       const orderClauses = options.orderBy.map(
-        order => `${this.sanitizeIdentifier(order.column)} ${order.direction.toUpperCase()}`
+        order => `${name(order.column)} ${order.direction.toUpperCase()}`
       )
       sql += ` ORDER BY ${orderClauses.join(', ')}`
     }

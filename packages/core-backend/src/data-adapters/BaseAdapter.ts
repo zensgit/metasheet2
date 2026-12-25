@@ -78,6 +78,11 @@ export interface QueryOptions {
   strictOffsetOrdering?: boolean
   /** Cells as the source itself shows them instead of the driver's own values; see shown-cells.ts. SQL adapters only. */
   cellsAsShown?: boolean
+  /**
+   * The table and column names are spelled as the source's catalogue has them. PostgreSQL reads a bare name in lower
+   * case, so `Sales.orders` would silently be `sales.orders`; the other SQL adapters always quote.
+   */
+  exactNames?: boolean
 }
 
 /**
@@ -382,8 +387,11 @@ export abstract class BaseDataAdapter extends EventEmitter {
     return this.sanitizeIdentifier(key)
   }
 
-  protected buildWhereClause(where: WhereClause): { sql: string; params: DbValue[] } {
-    const result = this.buildWhereConditions(where, 1)
+  protected buildWhereClause(
+    where: WhereClause,
+    identifier = (key: string): string => this.whereIdentifier(key)
+  ): { sql: string; params: DbValue[] } {
+    const result = this.buildWhereConditions(where, 1, identifier)
     return {
       sql: result.conditions.length > 0 ? `WHERE ${result.conditions.join(' AND ')}` : '',
       params: result.params
@@ -392,7 +400,8 @@ export abstract class BaseDataAdapter extends EventEmitter {
 
   private buildWhereConditions(
     where: WhereClause,
-    startParamIndex: number
+    startParamIndex: number,
+    identifier: (key: string) => string
   ): { conditions: string[]; params: DbValue[]; nextParamIndex: number } {
     const conditions: string[] = []
     const params: DbValue[] = []
@@ -412,7 +421,7 @@ export abstract class BaseDataAdapter extends EventEmitter {
           if (!clause || typeof clause !== 'object' || Array.isArray(clause)) {
             throw new Error(`${key} entries must be where clause objects`)
           }
-          const nested = this.buildWhereConditions(clause, paramIndex)
+          const nested = this.buildWhereConditions(clause, paramIndex, identifier)
           paramIndex = nested.nextParamIndex
           params.push(...nested.params)
           if (nested.conditions.length === 0) {
@@ -422,11 +431,11 @@ export abstract class BaseDataAdapter extends EventEmitter {
         }
         conditions.push(`(${nestedParts.join(key === '$or' ? ' OR ' : ' AND ')})`)
       } else if (value === null) {
-        conditions.push(`${this.whereIdentifier(key)} IS NULL`)
+        conditions.push(`${identifier(key)} IS NULL`)
       } else if (Array.isArray(value)) {
         const list = value as DbValue[]
         const placeholders = list.map(() => `$${paramIndex++}`).join(', ')
-        conditions.push(`${this.whereIdentifier(key)} IN (${placeholders})`)
+        conditions.push(`${identifier(key)} IN (${placeholders})`)
         params.push(...list)
       } else if (isWhereOperator(value)) {
         // Handle operators like { $gt: 5, $lt: 10 }
@@ -438,26 +447,26 @@ export abstract class BaseDataAdapter extends EventEmitter {
                 throw new Error(`${op} must be a non-empty array`)
               }
               const placeholders = val.map(() => `$${paramIndex++}`).join(', ')
-              conditions.push(`${this.whereIdentifier(key)} ${operator} (${placeholders})`)
+              conditions.push(`${identifier(key)} ${operator} (${placeholders})`)
               params.push(...val)
             } else if (op === '$between') {
               if (!Array.isArray(val) || val.length !== 2) {
                 throw new Error('$between must be a two-value array')
               }
-              conditions.push(`${this.whereIdentifier(key)} BETWEEN $${paramIndex++} AND $${paramIndex++}`)
+              conditions.push(`${identifier(key)} BETWEEN $${paramIndex++} AND $${paramIndex++}`)
               params.push(...val)
             } else {
-              conditions.push(`${this.whereIdentifier(key)} ${operator} $${paramIndex++}`)
+              conditions.push(`${identifier(key)} ${operator} $${paramIndex++}`)
               params.push(val)
             }
           }
         }
       } else if (typeof value === 'object' && value !== null) {
         // Handle nested objects as JSON equality
-        conditions.push(`${this.whereIdentifier(key)} = $${paramIndex++}`)
+        conditions.push(`${identifier(key)} = $${paramIndex++}`)
         params.push(value)
       } else {
-        conditions.push(`${this.whereIdentifier(key)} = $${paramIndex++}`)
+        conditions.push(`${identifier(key)} = $${paramIndex++}`)
         params.push(value)
       }
     }

@@ -54,6 +54,7 @@ export type CallConnectionRefusalCode =
   | 'CALL_CONNECTION_OPERATION_UNAVAILABLE'
   | 'CALL_CONNECTION_USER_UNAUTHORIZED'
   | 'CALL_CONNECTION_RULE_OUTDATED'
+  | 'PROJECT_SHEETS_DISABLED'
   | 'CALL_CONNECTION_SHEET_NOT_PROJECT'
   | 'CALL_CONNECTION_CREATOR_ORG'
   | 'CALL_CONNECTION_CHECK_UNAVAILABLE'
@@ -66,7 +67,7 @@ export type CallConnectionRefusalCode =
 export type CallConnectionRefusal = Readonly<{ code: CallConnectionRefusalCode; message: string }>
 
 /** A switch that is off is a 403; every other refusal of a save is a 400. */
-export const CALL_CONNECTION_FORBIDDEN_CODES: ReadonlySet<string> = new Set(['CALL_CONNECTION_DISABLED', 'CALL_CONNECTION_SCHEDULE_DISABLED', 'STEP_OUTPUTS_DISABLED', 'ROW_WRITEBACK_DISABLED', 'STEP_ON_ERROR_DISABLED', 'STEP_CONDITIONS_DISABLED', 'BRANCH_STEPS_DISABLED'])
+export const CALL_CONNECTION_FORBIDDEN_CODES: ReadonlySet<string> = new Set(['CALL_CONNECTION_DISABLED', 'CALL_CONNECTION_SCHEDULE_DISABLED', 'STEP_OUTPUTS_DISABLED', 'ROW_WRITEBACK_DISABLED', 'STEP_ON_ERROR_DISABLED', 'STEP_CONDITIONS_DISABLED', 'BRANCH_STEPS_DISABLED', 'PROJECT_SHEETS_DISABLED'])
 
 export interface CallConnectionReadDeps {
   /** Each check commits its own transaction before the next port call. */
@@ -141,9 +142,11 @@ const RULE_SHEET_MESSAGES: Readonly<Record<Exclude<RunIntegrationJobRuleSheetVer
   project_mismatch: 'call_connection rules must live on an active registered project sheet; the rule was not saved',
   unreadable: 'call_connection: the project-sheet registration could not be read; the rule was not saved',
 })
-const wrongSheet = (refusal: keyof typeof RULE_SHEET_MESSAGES): CallConnectionRefusal => (refusal === 'unreadable'
-  ? { code: 'CALL_CONNECTION_CHECK_UNAVAILABLE', message: RULE_SHEET_MESSAGES[refusal] }
-  : { code: 'CALL_CONNECTION_SHEET_NOT_PROJECT', message: RULE_SHEET_MESSAGES[refusal] })
+const wrongSheet = (refusal: keyof typeof RULE_SHEET_MESSAGES): CallConnectionRefusal => {
+  const message = RULE_SHEET_MESSAGES[refusal]
+  if (refusal === 'switch_off') return { code: 'PROJECT_SHEETS_DISABLED', message }
+  return refusal === 'unreadable' ? { code: 'CALL_CONNECTION_CHECK_UNAVAILABLE', message } : { code: 'CALL_CONNECTION_SHEET_NOT_PROJECT', message }
+}
 
 /** For the lookup of the creator's tenant: the other rule kinds that share it keep the generic code. */
 export const CREATOR_ORG_REFUSALS = Object.freeze({

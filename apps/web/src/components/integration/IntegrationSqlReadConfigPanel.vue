@@ -263,8 +263,12 @@ const filteredObjects = computed(() => objects.value.filter((object) => (
 )))
 // A table can also be named by hand: the list covers one schema, can be cut short, and can fail to load.
 const unlistedObjects = computed(() => {
-  const typed = matchingObjects.value.length === 0 || objectsTruncated.value ? objectSearch.value.trim() : ''
-  return [...new Set([typed, selectedObject.value])].filter((name) => (
+  const typed = objectSearch.value.trim()
+  // `sales.orders` is a name of its own although it is found inside `presales.orders`; `dbo.ord` is half of a listed one.
+  const complete = isUsableTypedName(typed)
+    && !objects.value.some((object) => object.name.toLocaleLowerCase().startsWith(typed.toLocaleLowerCase()))
+  const offered = matchingObjects.value.length === 0 || objectsTruncated.value || complete
+  return [...new Set([offered ? typed : '', selectedObject.value])].filter((name) => (
     name && !objects.value.some((object) => object.name === name)
   ))
 })
@@ -386,7 +390,7 @@ async function loadFields(object: string): Promise<void> {
 
 /** The server answers with this code when the connection does not let this account read, whatever the reason. */
 function loadErrorText(code: string, otherwise: string): string {
-  return code === 'CONNECTION_CANONICAL_UNAVAILABLE'
+  return code === 'CONNECTION_CANONICAL_UNAVAILABLE' || code === 'CONNECTION_LEGACY_UNAVAILABLE'
     ? bi('你的账号读不了这个连接，多半是因为它属于别人。请连接的所有者来设置读取；如果它就是你的，请联系管理员。', 'Your account cannot read this connection, most likely because it belongs to someone else. Ask its owner to set up the read. If it is yours, contact an administrator.')
     : otherwise
 }

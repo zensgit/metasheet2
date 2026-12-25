@@ -887,7 +887,7 @@ describe('whose authority', () => {
     const h = makeService()
     expect(await refusal(h, h.create(body([call()]), null))).toMatch(/^CALL_CONNECTION_CREATOR_ORG: /)
     vi.stubEnv(STOCK_PREP_PROJECT_SHEETS_ENABLED_ENV, 'false')
-    expect(await refusal(h, h.create(body([call()])))).toMatch(/^CALL_CONNECTION_SHEET_NOT_PROJECT: /)
+    expect(await refusal(h, h.create(body([call()])))).toMatch(/^PROJECT_SHEETS_DISABLED: /)
   })
 
   it('refuses a creator the port refuses, naming only the closed reason', async () => {

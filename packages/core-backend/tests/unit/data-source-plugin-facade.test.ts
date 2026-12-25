@@ -399,12 +399,12 @@ describe('createDataSourcePluginFacade', () => {
     })
   })
 
-  it('select passes cellsAsShown on only when it is exactly true', async () => {
+  it.each(['cellsAsShown', 'exactNames'])('select passes %s on only when it is exactly true', async (option) => {
     const m = managerStub()
     const facade = createDataSourcePluginFacade(() => m.manager)
-    await facade.select('pg', 't', { limit: 5, cellsAsShown: true }, 'owner-1')
-    await facade.select('pg', 't', { limit: 5, cellsAsShown: 'true' as never }, 'owner-1')
-    expect(m.stub.select.mock.calls.map(([, , options]) => options)).toEqual([{ limit: 5, offset: undefined, cellsAsShown: true }, { limit: 5, offset: undefined }])
+    await facade.select('pg', 't', { limit: 5, [option]: true }, 'owner-1')
+    await facade.select('pg', 't', { limit: 5, [option]: 'true' }, 'owner-1')
+    expect(m.stub.select.mock.calls.map(([, , options]) => options)).toEqual([{ limit: 5, offset: undefined, [option]: true }, { limit: 5, offset: undefined }])
   })
 
   it('select rejects malformed orderBy before DataSourceManager.select (direction allowlist)', async () => {

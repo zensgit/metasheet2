@@ -672,6 +672,12 @@ describe('IntegrationSqlReadConfigPanel', () => {
     setInput(complete.root, 'sql-object-search', 'other.orders')
     await flushUi()
     expect(optionValues(complete.root)).toEqual(['', 'other.orders'])
+    // Found inside a listed name, and still a name of its own; the start of a listed one is not.
+    for (const [typed, offered] of [['ory.stock', ['', 'ory.stock', 'inventory.stock']], ['INVENTORY.st', ['', 'inventory.stock']]] as const) {
+      setInput(complete.root, 'sql-object-search', typed)
+      await flushUi()
+      expect(optionValues(complete.root)).toEqual(offered)
+    }
     // A typed name that cannot be used says how to write it.
     for (const name of ['orders', 'erp.dbo.orders', '2024.orders']) {
       setInput(complete.root, 'sql-object-search', name)
@@ -742,8 +748,8 @@ describe('IntegrationSqlReadConfigPanel', () => {
     expect(requestBody(/read-source-probe/).config).toEqual(config)
   })
 
-  it('R9: says who can set up the read when the connection does not let this account read it', async () => {
-    const refused = () => errorResponse(400, 'CONNECTION_CANONICAL_UNAVAILABLE', 'raw resolver prose')
+  it.each(['CONNECTION_CANONICAL_UNAVAILABLE', 'CONNECTION_LEGACY_UNAVAILABLE'])('R9: says who can set up the read when the connection does not let this account read it (%s)', async (code) => {
+    const refused = () => errorResponse(400, code, 'raw resolver prose')
     installApi({ objects: refused(), schemas: { 'other.orders': refused() } })
     const { root } = mountPanel()
     await flushUi()

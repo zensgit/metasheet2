@@ -580,15 +580,21 @@ async function saveVersion(): Promise<void> {
   }
 }
 
+/** A button of the list is answered beside the list. A refused one is listed again too: its status may have moved. */
+async function onListed(work: () => Promise<unknown>): Promise<void> {
+  let refused = ''
+  try {
+    await work()
+  } catch (error) {
+    refused = coarseErrorMessage(error)
+  }
+  await refresh()
+  if (refused) listError.value = refused
+}
+
 async function approve(row: ReadSourceConfigRow): Promise<void> {
   if (!window.confirm(`审批后运行时即可选用该读取源(${row.object} v${row.version})。确认审批?`)) return
-  actionError.value = ''
-  try {
-    await approveReadSourceConfig(row.id, props.scope)
-    await refresh()
-  } catch (error) {
-    actionError.value = coarseErrorMessage(error)
-  }
+  await onListed(() => approveReadSourceConfig(row.id, props.scope))
 }
 
 // IU-3 step 4 (审批): the wizard's "save version → submit for approval" flow saves via the SAME
@@ -612,13 +618,7 @@ async function retire(row: ReadSourceConfigRow): Promise<void> {
   if (!window.confirm(row.status === 'draft'
     ? `丢弃草稿(${row.object} v${row.version})后不能恢复,以后也不能再保存完全相同的配置。确认丢弃?`
     : `停用该读取源(${row.object} v${row.version})后,所有用到它的地方(自动化规则、读取组合、备料取数)都会停止。停用后不能重新启用,要再用必须保存并审批一个新版本(配置需有改动)。确认停用?`)) return
-  actionError.value = ''
-  try {
-    await retireReadSourceConfig(row.id, props.scope, row.status)
-    await refresh()
-  } catch (error) {
-    actionError.value = coarseErrorMessage(error)
-  }
+  await onListed(() => retireReadSourceConfig(row.id, props.scope, row.status))
 }
 
 async function toggleAudit(row: ReadSourceConfigRow): Promise<void> {
@@ -627,12 +627,12 @@ async function toggleAudit(row: ReadSourceConfigRow): Promise<void> {
     auditRows.value = []
     return
   }
-  actionError.value = ''
+  listError.value = ''
   try {
     auditRows.value = await listReadSourceConfigAudit(row.id, props.scope)
     auditConfigId.value = row.id
   } catch (error) {
-    actionError.value = coarseErrorMessage(error)
+    listError.value = coarseErrorMessage(error)
   }
 }
 

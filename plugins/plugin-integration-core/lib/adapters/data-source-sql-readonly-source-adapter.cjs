@@ -613,6 +613,7 @@ function createDataSourceSqlReadonlySourceAdapter({ system, context, principal, 
       if (effectiveWhere) selectOptions.where = effectiveWhere
       if (watermarkPlan) selectOptions.orderBy = watermarkPlan.orderBy
       if (cellsAsShown === true) selectOptions.cellsAsShown = true
+      if (request.options.exactNames === true) selectOptions.exactNames = true
       // W-5: `b2aAuthorization` is the evidence-carrying stanza `assertB2aReadAuthorization` returned
       // for THIS run (undefined/null on a dormant or unauthorized deployment). `Boolean(...)` is the
       // ONLY thing that reaches the facade — never the stanza itself, keeping the read-only facade

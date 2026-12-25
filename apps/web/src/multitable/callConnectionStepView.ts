@@ -75,6 +75,7 @@ export const CALL_CONNECTION_SAVE_REFUSAL_LABELS: Readonly<Record<string, Label>
   CALL_CONNECTION_OPERATION_UNAVAILABLE: { zh: '规则没有保存：规则创建人用不了其中一个读取', en: 'The rule was not saved: its creator cannot use one of its reads' },
   CALL_CONNECTION_USER_UNAUTHORIZED: { zh: '你自己用不了这条规则里的某个读取，或暂时无法核实，所以没有保存。', en: 'You cannot use one of the reads in this rule yourself, or that could not be checked. Nothing was saved.' },
   CALL_CONNECTION_RULE_OUTDATED: { zh: '规则保存之后，用到的连接或读取有变化（例如重新共享过）。请打开规则重新保存一次。', en: 'A connection or read in this rule changed after the rule was saved, for example it was shared again. Open the rule and save it again.' },
+  PROJECT_SHEETS_DISABLED: { zh: '本部署没有开启备料项目表，规则没有保存。', en: 'Stock preparation project sheets are turned off on this deployment. The rule was not saved.' },
   CALL_CONNECTION_SHEET_NOT_PROJECT: { zh: '规则没有保存：带读取步骤的规则只能放在本组织已登记、在用的项目表上。', en: 'The rule was not saved: a rule with a read step can only be on a registered, active project sheet of this organization.' },
   CALL_CONNECTION_CREATOR_ORG: { zh: '规则没有保存：规则创建人必须只属于一个在用的组织。', en: 'The rule was not saved: its creator must belong to exactly one active organization.' },
   CALL_CONNECTION_CHECK_UNAVAILABLE: { zh: '规则没有保存：暂时无法核实这张表或规则创建人的组织，请稍后再试。', en: 'The rule was not saved: this sheet or the organization of the rule\'s creator could not be checked right now. Try again later.' },

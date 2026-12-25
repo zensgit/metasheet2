@@ -169,7 +169,7 @@ function isSqlName(value, pattern) {
 function isSqlObjectName(value) {
   if (typeof value !== 'string' || value.trim().length > 64) return false
   const segments = value.trim().split('.')
-  return segments.length <= 2 && segments.every((segment) => isSqlName(segment, SQL_COLUMN_PATTERN))
+  return segments.length <= 2 && segments.every((segment) => segment === segment.trim() && isSqlName(segment, SQL_COLUMN_PATTERN))
 }
 
 // The mode/column half of the SQL shape; the caller has already run the checks every kind shares.

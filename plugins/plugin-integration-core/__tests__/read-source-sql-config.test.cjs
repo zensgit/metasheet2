@@ -142,7 +142,7 @@ function testRefusedKeysAndNames() {
   for (const mode of ['detail_with_lines', 'resolver_lookup', undefined]) {
     assert.deepEqual(triples(sqlConfig({ mode })), ['READ_SOURCE_MODE_NOT_ALLOWED/mode/not_allowlisted'])
   }
-  for (const object of ['a.b.c', `dbo.${'x'.repeat(61)}`, 'orders;drop', 'orders where 1=1', 'or-ders', 'dbo:orders', '1orders', 'dbo.__proto__', 'constructor', '', undefined]) {
+  for (const object of ['dbo . orders', 'a.b.c', `dbo.${'x'.repeat(61)}`, 'orders;drop', 'orders where 1=1', 'or-ders', 'dbo:orders', '1orders', 'dbo.__proto__', 'constructor', '', undefined]) {
     assert.deepEqual(triples(sqlConfig({ object })), ['READ_SOURCE_OBJECT_INVALID/object/invalid_object'], String(object))
   }
   for (const keyField of ['dbo.order_no', 'order-no', 'order_no desc', 'constructor', '__proto__', 'x'.repeat(129), '', null]) {
@@ -206,7 +206,8 @@ async function testProbeRunsTheRecordPlane() {
     containers: { primary: { type: 'array', arrayLength: 1 } }, containerLocated: true,
     recordCount: 1, boundedSmokeExecuted: true, timeoutReached: false, capReached: false,
   })
-  assert.deepEqual(single.selects[0].options, { limit: 10, offset: 0, where: { order_no: 'SO-3' } })
+  // The names came from the source's own lists: they are read as spelled there.
+  assert.deepEqual(single.selects[0].options, { limit: 10, offset: 0, where: { order_no: 'SO-3' }, exactNames: true })
 
   // The configured read sends the same request and reports the same evidence; only it returns values.
   const outcome = await read(single, sqlConfig(), { key: 'SO-3' })
@@ -234,7 +235,7 @@ async function testProbeRunsTheRecordPlane() {
   const list = sqlSource()
   const listed = await probe(list, { config: listConfig(), boundedSmoke: true })
   assert.deepEqual([listed.ok, listed.recordCount, listed.capReached], [true, 10, true])
-  assert.deepEqual(list.selects[0].options, { limit: 10, offset: 0 })
+  assert.deepEqual(list.selects[0].options, { limit: 10, offset: 0, exactNames: true })
   assert.deepEqual((await read(list, listConfig())).evidence, listed)
 
   // The cells as the source shows them: decided where the adapter is made, never by a read request.

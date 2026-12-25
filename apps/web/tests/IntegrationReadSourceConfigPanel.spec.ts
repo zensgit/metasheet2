@@ -751,6 +751,27 @@ describe('IntegrationReadSourceConfigPanel', () => {
     expect(bodies).toEqual([{ from: status }])
   })
 
+  it.each(['rsc-discard-cfg_1', 'rsc-approve-cfg_1'])('a refused %s is explained beside the list, which then shows the read as it is now', async (testid) => {
+    let status = 'draft'
+    apiFetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        status = 'approved'
+        return errorResponse(409, 'READ_SOURCE_CONFIG_CONFLICT', 'raw conflict prose')
+      }
+      return jsonResponse(url.startsWith('/api/integration/read-source-configs')
+        ? [{ id: 'cfg_1', systemId: 'sys_1', object: 'material', mode: 'single_record', version: 2, status, contentKey: 'ck1' }]
+        : null)
+    })
+    const root = mountPanel()
+    await flushUi()
+    q<HTMLButtonElement>(root, testid).click()
+    await waitUntil(() => root.querySelector('[data-testid="rsc-list-error"]') !== null, 'the refusal appears')
+    expect(q(root, 'rsc-list-error').textContent).toContain('READ_SOURCE_CONFIG_CONFLICT')
+    expect(root.textContent).not.toContain('raw conflict prose')
+    expect(root.querySelector('[data-testid="rsc-error"]')).toBeNull()
+    expect(root.querySelector('[data-testid="rsc-retire-cfg_1"]')).not.toBeNull()
+  })
+
   it('switching the external system clears stale probe evidence and save state', async () => {
     apiFetchMock.mockImplementation(async (url: string) => {
       if (url.startsWith('/api/integration/read-source-configs')) return jsonResponse([])

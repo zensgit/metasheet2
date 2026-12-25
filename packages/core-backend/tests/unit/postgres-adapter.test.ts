@@ -115,6 +115,25 @@ describe('PostgresAdapter - structured read SQL', () => {
     expect(fp.calls[0].sql).not.toContain('open')
   })
 
+  it('exactNames reads every name as it is spelled; without it PostgreSQL folds them to lower case', async () => {
+    const fp = fakePgPool()
+    const options = {
+      select: ['Code'],
+      where: { Order: 'x', $or: [{ Qty: { $gte: 1 } }, { Note: null }] },
+      orderBy: [{ column: 'Made', direction: 'asc' as const }],
+      limit: 5,
+    }
+
+    await adapterWithFakePool(fp).select('Sales.Orders', { ...options, exactNames: true })
+    await adapterWithFakePool(fp).select('Sales.Orders', options)
+
+    expect(fp.calls.map(({ sql }) => normalizeSql(sql))).toEqual([
+      'SELECT "Code" FROM "Sales"."Orders" WHERE "Order" = $1 AND (("Qty" >= $2) OR ("Note" IS NULL)) ORDER BY "Made" ASC LIMIT 5',
+      'SELECT Code FROM Sales.Orders WHERE Order = $1 AND ((Qty >= $2) OR (Note IS NULL)) ORDER BY Made ASC LIMIT 5',
+    ])
+    await expect(adapterWithFakePool(fp).select('Sales.Or"ders', { exactNames: true })).rejects.toThrow(/Invalid identifier segment/)
+  })
+
   it('selects with structured OR groups for C3 composite keyset predicates', async () => {
     const fp = fakePgPool()
 
