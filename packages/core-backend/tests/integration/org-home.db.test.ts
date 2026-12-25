@@ -649,7 +649,8 @@ suite('MO-A3a home organization (real tables)', () => {
         await c.query('ROLLBACK')
       } finally {
         await c.end()
-        await setMode('enforcing')
+        // Past the triggers: were the guard missing, `multi` is one-way and the reset would hide the failed assertion.
+        await bypassing(`UPDATE org_isolation_rules SET mode = 'enforcing', changed_by = 'test' WHERE rule = 'single_home'`)
       }
     })
 
