@@ -1,5 +1,5 @@
 ﻿MetaSheet R91 Windows 离线安装包 · 宜搭默认打开
-冻结提交 d5f1ef8cac6cf0f40502af0fe1c345611eaf3848
+冻结提交 ae97b1b10071a8c374e60e1f96561fbf8ec04a63
 
 重要：本版在新装和升级时都会打开七项宜搭开关，包括原来关闭的项。打开后可以配置、测试连接和人工推送。每次推送都要由负责人确认，安装和启动不会触发推送。三张正式表单各自第一次真实推送前，须由负责人逐张确认。站点自己在自动化规则里配置的 webhook 和通知与这七项开关无关，服务启动后照原设置运行。
 
@@ -22,7 +22,7 @@
 
 将外包和同名 .sha256 放在同一目录，先与发布页上的校验值核对，再在该目录打开 Windows PowerShell 5.1，执行下面一行。显示 True 才能继续。
 
-(Get-FileHash .\MetaSheet-R91-Windows-Offline-d5f1ef8cac.zip).Hash -eq (Get-Content .\MetaSheet-R91-Windows-Offline-d5f1ef8cac.zip.sha256).Split(' ')[0]
+(Get-FileHash .\MetaSheet-R91-Windows-Offline-ae97b1b100.zip).Hash -eq (Get-Content .\MetaSheet-R91-Windows-Offline-ae97b1b100.zip.sha256).Split(' ')[0]
 
 只解压外包到全新的短目录，例如 C:\R91，确认里面直接有 START-HERE.txt。每个解压目录只用于升级一个站点，副本和正式站要分别解压。不要解压内层应用 ZIP，不要覆盖安装目录。解压目录和站点目录不能相互包含。
 
@@ -47,7 +47,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Upgrade-Offline.ps1 -S
 
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Upgrade-Offline.ps1 -Step Verify
 
-脚本只读核对服务状态、页面版本、七项宜搭开关和迁移记录，全部正确时最后一行显示“核验通过”。没有这一行，或出现红色报错，都不算通过。输出里的 migrationsNotRunByInstaller 和 upgradeCount 是相对 R88 v15 的参考，不能用来判断本次的待执行项数。无需执行配套工具的 install。浏览器强制刷新后，按 ACCEPTANCE.txt 逐项验收。
+脚本只读核对服务状态、页面版本、七项宜搭开关和迁移记录，全部正确时最后一行显示“核验通过”。没有这一行，或出现红色报错，都不算通过。输出里的 migrationsNotRunByInstaller 和 upgradeCount 是相对 R88 v15 的参考，不能用来判断本次的待执行项数。无需执行配套工具的 install。浏览器强制刷新后，按 ACCEPTANCE.txt 逐项验收。第一次使用宜搭的站点，先做第七节。
 
 六、异常和回退
 
@@ -56,3 +56,13 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Upgrade-Offline.ps1 -S
 下面一行只预演宜搭开关的回退。需要升级日志给出的 ID，并且原实例仍在线、使用原配置。实际回退会恢复安装前的开关值，不会还原程序或数据库。获批后才去掉 -DryRun。
 
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\ms89\scripts\ops\attendance-onprem-start-pm2.ps1 -RootDir C:\ms89 -EnvFile C:\ms89\docker\app.env -RollbackYidaPush <ID> -DryRun
+
+七、第一次使用宜搭前登记负责人
+
+宜搭只由一个负责人账号配置和推送。没有登记时，页面读不到宜搭配置，只会提示网络或服务器问题。请由项目负责人指定一个长期使用的账号，它必须已启用，并且是平台管理员或集成管理员。登记后不能更换，也不能撤销。
+
+先执行下面一行，把登录名换成实际值。它只查看，不写入。已经登记过时会直接显示是谁，不需要再做。
+
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Register-YidaOwner.ps1 -RootDir C:\ms89 -EnvFile C:\ms89\docker\app.env -Login owner@example.com
+
+还没有登记时，核对显示的姓名、登录名和数据库，确认数据库已有备份，再整行复制执行它最后显示的命令。看到“已登记的宜搭负责人”才算完成，不用重启服务。

@@ -8,6 +8,18 @@ $envFile = "$root\docker\app.env"; $bin = Join-Path $env:MS_PG17_FIXTURE 'pgsql\
 $keys = 'OWNER_SEND','MULTI_TARGET','SHEET_SOURCE','CONNECTION_TEST','FORM_FIELDS_READ','SAVED_CONNECTIONS','SETUP_DRAFTS' | ForEach-Object { "INTEGRATION_YIDA_${_}_ENABLED" }
 function Step([string]$t) { Write-Host "`n==== $t" }
 function Native([string]$what) { if ($LASTEXITCODE -ne 0) { throw "$what failed with $LASTEXITCODE" } }
+# The installer can leave a process behind that keeps the output open. A pipe would then never end, so nothing here reads
+# the installer through one: wait for the program itself, and let cmd write what is needed later to a file.
+function Run([string]$program, [string]$arguments) {
+  $p = Start-Process $program -ArgumentList $arguments -NoNewWindow -PassThru -WorkingDirectory (Get-Location).Path
+  $null = $p.Handle; $p.WaitForExit(); $global:LASTEXITCODE = $p.ExitCode
+}
+function Captured([string]$line) {
+  $file = "$work\said-$([Guid]::NewGuid().ToString('N')).txt"
+  $line = $ExecutionContext.InvokeCommand.ExpandString($line)
+  Run 'cmd.exe' "/d /s /c `"$line > $file 2>&1`""
+  Get-Content -LiteralPath $file -Encoding UTF8 | ForEach-Object { Write-Host $_; $_ }
+}
 function Sql([string]$q) { $r = & "$bin\psql.exe" -U metasheet -h 127.0.0.1 -p 55432 -d ms -Atc $q; Native 'psql'; return $r }
 function One([string]$dir, [string]$filter) { $f = @(Get-ChildItem $dir -Recurse -File -Filter $filter); if ($f.Count -ne 1) { throw "expected one $filter in $dir, found $($f.Count)" }; return $f[0].FullName }
 function Install([string]$dir, [string[]]$extra) {
@@ -15,9 +27,9 @@ function Install([string]$dir, [string[]]$extra) {
   foreach ($f in $zip, $boot) { $want = ((Get-Content "$f.sha256" -Raw).Trim() -split '\s+')[0]; if ((Get-FileHash $f -Algorithm SHA256).Hash -ne $want) { throw "checksum $f" } }
   $plan = "$work\plan-$([Guid]::NewGuid().ToString('N')).json"
   $a = @('-NoProfile','-ExecutionPolicy','Bypass','-File',$boot,'-RootDir',$root,'-PackageArchive',$zip,'-EnvFile',$envFile,'-BackendPort',"$port",'-MigrationPlan',$plan) + $extra
-  powershell.exe @a -PlanMigrations | Out-Host; Native 'plan'
+  Run 'powershell.exe' (($a + '-PlanMigrations') -join ' '); Native 'plan'
   $p = Get-Content $plan -Raw -Encoding UTF8 | ConvertFrom-Json; Write-Host "PLAN pending $(@($p.migrations).Count)"
-  powershell.exe @a | Out-Host; Native 'apply'
+  Run 'powershell.exe' ($a -join ' '); Native 'apply'
   return @($p.migrations).Count
 }
 function Switches([string]$want) {
@@ -60,12 +72,12 @@ function Count { return [int](Sql 'select count(*) from kysely_migration') }
 # An operator types or pastes one line at a time; every line below comes from START-HERE.txt or from what Plan printed.
 function Typed([string]$line) { Write-Host "`nPS> $line"; $global:LASTEXITCODE = 0; Invoke-Expression $line; if ($LASTEXITCODE) { throw "failed with $LASTEXITCODE" } }
 function Refused([string]$why, [string]$line) {
-  $ErrorActionPreference = 'Continue'; $before = "$(Installed) $(Count)"
-  Write-Host "`nPS> $line"; $out = Invoke-Expression "$line 2>&1" | Out-String; $code = $LASTEXITCODE
+  $before = "$(Installed) $(Count)"
+  Write-Host "`nPS> $line"; $out = @(Captured $line); $code = $LASTEXITCODE
   if ($code -eq 0) { throw "was not refused: $why" }
   if ("$(Installed) $(Count)" -ne $before) { throw "something changed although it was refused: $why" }
-  $said = @($out -split "`r?`n" | Where-Object { $_ -match '。' })
-  if (!$said.Count) { Write-Host $out; throw "refused without a reason: $why" }
+  $said = @($out | Where-Object { $_ -match '[。：]' })
+  if (!$said.Count) { throw "refused without a reason: $why" }
   Write-Host "OK refused, nothing changed ($why): $($said[0])"
 }
 $login = 'owner@example.com'; $secret = 'Aa1-' + (Hex)
@@ -87,7 +99,7 @@ function Register([string]$line) {
   Step 'register the YiDa owner'
   $before = Owner-Page; Write-Host "page before: $before"; if ($before -ne 'HTTP 503') { throw 'unexpected answer before the registration' }
   $wrong = $line.Replace($login, 'nobody@example.com'); Refused 'an unknown account' $wrong
-  Write-Host "`nPS> $line"; $shown = Invoke-Expression $line | ForEach-Object { Write-Host $_; $_ }; if ($LASTEXITCODE) { throw 'the look failed' }
+  Write-Host "`nPS> $line"; $shown = @(Captured $line); if ($LASTEXITCODE) { throw 'the look failed' }
   if ((Anchors) -ne 0) { throw 'the look wrote something' }
   $next = @($shown | Where-Object { $_ -match '^powershell\.exe .*Register-YidaOwner\.ps1 .* -Code [0-9a-f]{12}$' })
   if ($next.Count -ne 1) { throw 'the script did not show one next command' }
@@ -123,10 +135,10 @@ if ($case -ne 'fresh') {
   }
   $id = 'plan-[0-9a-f]{8}'
   if ($off) {
-    Write-Host "`nPS> $($cmd[2])"; $shown = Invoke-Expression $cmd[2] | ForEach-Object { Write-Host $_; $_ }; if ($LASTEXITCODE) { throw 'plan failed' }
+    Write-Host "`nPS> $($cmd[2])"; $shown = @(Captured $cmd[2]); if ($LASTEXITCODE) { throw 'plan failed' }
     $first = @($shown | Where-Object { $_ -match "^powershell\.exe .* -Step Apply -PlanId $id$" })[0]
   }
-  Write-Host "`nPS> $planLine"; $shown = Invoke-Expression $planLine | ForEach-Object { Write-Host $_; $_ }; if ($LASTEXITCODE) { throw 'plan failed' }
+  Write-Host "`nPS> $planLine"; $shown = @(Captured $planLine); if ($LASTEXITCODE) { throw 'plan failed' }
   if ("$(Installed) $(Count)" -notmatch " $($expect[$case])$") { throw 'the plan changed the database' }
   $apply = @($shown | Where-Object { $_ -match "^powershell\.exe .* -Step Apply -PlanId $id$" })
   if ($apply.Count -ne 1 -or ($apply[0] -replace "$id$", '') -cne ($cmd[3] -replace '<[^>]*>', '')) { throw 'the command that Plan shows is not the one in START-HERE.txt' }

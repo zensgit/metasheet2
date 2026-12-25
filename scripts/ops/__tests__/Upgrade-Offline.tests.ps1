@@ -179,7 +179,10 @@ console.log(JSON.stringify({ frozenCommit: '$commit', packagedIndex: 'x', curren
   [IO.File]::WriteAllText((Join-Path $fixture 'slow'), '')
   $before = (Get-Calls).Count
   $line = @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $kit 'Upgrade-Offline.ps1')) + (Get-Apply)
+  # Started from pwsh, Windows PowerShell would inherit pwsh's module path and fail to load its own core modules.
+  $modules = $env:PSModulePath; $env:PSModulePath = $null
   $two = @(1..2 | ForEach-Object { Start-Process powershell.exe -ArgumentList $line -PassThru -WindowStyle Hidden })
+  $env:PSModulePath = $modules
   foreach ($one in $two) { [void]$one.Handle }
   foreach ($i in 1..150) { if ((Get-Calls).Count -gt $before) { break }; Start-Sleep -Milliseconds 200 }
   Expect-Refusal 'a plan while an apply is running' $plan
