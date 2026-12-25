@@ -132,8 +132,8 @@
             @input="onNumberInput(field.id, $event)"
           />
           <label v-else-if="field.type === 'boolean'" class="meta-form-view__check">
-            <input type="checkbox" :disabled="isFieldReadOnly(field.id)" :checked="!!formData[field.id]" @change="formData[field.id] = ($event.target as HTMLInputElement).checked" />
-            {{ formData[field.id] ? lc('cell.yes') : lc('cell.no') }}
+            <input type="checkbox" :disabled="isFieldReadOnly(field.id)" :checked="isCheckboxChecked(formData[field.id])" @change="formData[field.id] = ($event.target as HTMLInputElement).checked" />
+            {{ isCheckboxChecked(formData[field.id]) ? lc('cell.yes') : lc('cell.no') }}
           </label>
           <input
             v-else-if="field.type === 'date'"
@@ -420,6 +420,7 @@ import {
 import {
   formatDateOnlyValue,
   formatFieldDisplay,
+  isCheckboxChecked,
   locationAddressValue,
   locationValueFromAddress,
 } from '../utils/field-display'

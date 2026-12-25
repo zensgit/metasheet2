@@ -243,7 +243,7 @@
           <label v-else-if="canEditField(field.id) && field.type === 'boolean'" class="meta-record-drawer__check">
             <input
               type="checkbox"
-              :checked="!!controlValue(field.id)"
+              :checked="isCheckboxChecked(controlValue(field.id))"
               :aria-invalid="fieldAriaInvalid(field.id)"
               :aria-describedby="fieldAriaDescribedBy(field.id)"
               @change="emitPatch(field.id, ($event.target as HTMLInputElement).checked)"
@@ -450,6 +450,7 @@ import { aiRetryCountdown, aiShortcutErrorMessage } from '../utils/meta-api-erro
 import type { AiShortcutState } from '../composables/useAiShortcut'
 import {
   formatDateOnlyValue,
+  isCheckboxChecked,
   locationAddressValue,
   locationValueFromAddress,
 } from '../utils/field-display'
