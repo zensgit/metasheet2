@@ -2024,6 +2024,7 @@ async function mountBoard(options: { board?: () => Response; exportAnswer?: () =
     if (path.includes('/prep-lines/export')) return options.exportAnswer ? options.exportAnswer() : json(500, { ok: false })
     if (path.includes('/board')) return options.board ? options.board() : json(200, { ok: true, data: boardPayload() })
     if (path.includes('/handoff')) return new Response('', { status: 404 })
+    if (path.includes('/target')) return json(404, { ok: false, error: { code: 'STOCK_PREPARATION_PROJECT_SHEETS_DISABLED' } })
     return json(200, { ok: true, data: {} })
   })
   app = createApp(StockPreparationProjectBoardView as Component, {
