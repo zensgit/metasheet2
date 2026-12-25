@@ -443,6 +443,36 @@ test('T-06 provisioning: the one create path, own-base opted in, to-fill view on
   assert.deepEqual(await ensureStockPreparationTodoView({ provisioning, projectId: PROJECT_ID, objectId, sheetId: '' }), { created: false, skipped: 'sheet_unknown', viewId: null })
 })
 
+test('T-06b the second of two first creates stops with EXISTS and writes nothing onto the sheet the first one made', async () => {
+  // The other create makes the sheet between this one's look and its ensure and has marked its columns by then, so the
+  // host refuses this one's ensure.
+  const run = async ({ refusal, otherMade }) => {
+    const provisioning = makeProvisioning()
+    const { ensureObject, resolveFieldIds } = provisioning
+    let made = false
+    provisioning.ensureObject = async (input) => {
+      if (otherMade !== 'nothing') { await ensureObject(input); made = true }
+      throw refusal
+    }
+    provisioning.resolveFieldIds = async (input) => (made && otherMade === 'half a sheet' ? {} : resolveFieldIds(input))
+    const context = { api: { multitable: { provisioning } } }
+    let caught = null
+    try { await provisionProjectSheet({ context, projectId: PROJECT_ID, tenantId: TENANT, projectNo: PROJECT, env: {} }) } catch (error) { caught = error }
+    const written = provisioning.calls.map(([op]) => op).filter((op) => ['patchObjectFieldProperty', 'ensureView', 'ensureObjectDefaultView'].includes(op))
+    assert.deepEqual(written, [], 'no option, column mark or view was written')
+    return caught
+  }
+  const refused = () => Object.assign(new Error('mock columns are marked'), { code: 'MULTITABLE_ENSURE_FIELDS_REFUSED' })
+  await expectError(run({ refusal: refused(), otherMade: 'the sheet' }).then((error) => { throw error }),
+    StockPreparationProjectTargetError, 409, 'STOCK_PREPARATION_PROJECT_TARGET_EXISTS')
+  for (const otherMade of ['nothing', 'half a sheet']) {
+    const refusal = refused()
+    assert.equal(await run({ refusal, otherMade }), refusal, `the refusal stays when the second look finds ${otherMade}`)
+  }
+  const other = new Error('mock host failure')
+  assert.equal(await run({ refusal: other, otherMade: 'the sheet' }), other, 'any other failure stays one')
+})
+
 // ── T-07: G1 ─────────────────────────────────────────────────────────────────────────────────────
 
 test('T-07 G1: skipped without roles, api_unavailable without the port, exact roles through the port, refusal propagates', async () => {

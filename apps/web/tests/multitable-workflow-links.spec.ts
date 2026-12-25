@@ -1,7 +1,9 @@
 import { createApp, h, nextTick, type App } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { notifyAuthPrincipalChange } from '../src/composables/authPrincipal'
 import { useLocale } from '../src/composables/useLocale'
 import { MultitableApiClient } from '../src/multitable/api/client'
+import type { MetaField, MetaRecord } from '../src/multitable/types'
 import type { TemplateLinkRef } from '../src/multitable/api/batch-workflow-links'
 import MetaLinkedWorkflowStart from '../src/multitable/components/MetaLinkedWorkflowStart.vue'
 import MetaWorkflowLinks from '../src/multitable/components/MetaWorkflowLinks.vue'
@@ -27,6 +29,9 @@ const get = <T extends HTMLElement = HTMLButtonElement>(id: string) => {
 }
 const flush = async () => { await new Promise(resolve => setTimeout(resolve, 0)); await nextTick() }
 const click = async (id: string) => { get(id).click(); await flush() }
+// The recipients are computed without a click, a moment after the form is complete.
+const previewed = () => vi.waitFor(() => expect(get('record-approval-submit').disabled).toBe(false), { timeout: 3000 })
+const refused = () => vi.waitFor(() => get('record-approval-submit-error'), { timeout: 3000 })
 async function change(id: string, value: string, i = 0) {
   const input = document.querySelectorAll<HTMLInputElement | HTMLSelectElement>('[data-testid="' + id + '"]')[i]
   if (!input) throw new Error('Missing ' + id + ': ' + document.body.textContent)
@@ -49,7 +54,7 @@ function plan(input: { recordIds: string[]; templateLink: TemplateLinkRef }, ins
     })),
   }] }
 }
-function start(ids = ['one', 'two']) {
+function start(ids = ['one', 'two'], sheet: { sheetId?: string; fields?: MetaField[]; rows?: MetaRecord[] } = {}) {
   const client = {
     listApprovalTemplates: vi.fn(),
     getBatchWorkflowForm: vi.fn(async (_sheet: string, id: string) => ({
@@ -62,13 +67,17 @@ function start(ids = ['one', 'two']) {
     }]),
     sendBatchPushGroup: vi.fn(async () => plan(client.previewBatchPush.mock.calls.at(-1)![1], 'instance')),
     getBatchPush: vi.fn(),
+    refreshBatchPushGroup: vi.fn(async () => plan(client.previewBatchPush.mock.calls.at(-1)![1])),
   }
-  mount(() => h(MetaLinkedWorkflowStart, { client: client as unknown as MultitableApiClient, sheetId: 's/1', selectedIds: ids }))
+  mount(() => h(MetaLinkedWorkflowStart, { client: client as unknown as MultitableApiClient, sheetId: 's/1', selectedIds: ids, ...sheet }))
   return client
 }
 
-beforeEach(() => { useLocale().setLocale('en'); fetchApi.mockReset() })
-afterEach(() => { app?.unmount(); document.body.innerHTML = ''; vi.restoreAllMocks() })
+// Synthetic sessions. Each test has its own user, because saved drafts outlive the component.
+let user = 0
+const signIn = (sub: string, issued = 1) => localStorage.setItem('auth_token', ['e30', btoa(JSON.stringify({ sub, issued })), 'sig'].join('.'))
+beforeEach(() => { useLocale().setLocale('en'); fetchApi.mockReset(); signIn('user-' + ++user) })
+afterEach(() => { app?.unmount(); document.body.innerHTML = ''; vi.useRealTimers(); vi.restoreAllMocks(); localStorage.removeItem('auth_token') })
 
 describe('start a linked workflow', () => {
   it('only lists linked options, pins the chosen version, reviews the exact PLM batch and sends once', async () => {
@@ -82,7 +91,9 @@ describe('start a linked workflow', () => {
     expect(select.value).toBe('')
     await change('record-approval-template-select', 'b')
     await change('record-approval-field-memo', 'review')
-    await click('record-approval-submit')
+    expect(get('record-approval-submit').textContent).toContain('Confirm start')
+    expect(get('record-approval-submit').disabled).toBe(true)
+    await previewed()
     const manual = client.previewBatchPush.mock.calls[0][1]
     expect(manual.recordIds).toEqual(['one', 'two'])
     expect(get('linked-workflow-review').textContent).toContain('Material one')
@@ -90,7 +101,8 @@ describe('start a linked workflow', () => {
     await change('linked-workflow-source', '0')
     expect(document.querySelector('[data-testid=linked-workflow-review]')).toBeNull()
     expect(get('linked-workflow-count').textContent).toContain('3 rows')
-    await click('record-approval-submit')
+    expect(get('record-approval-submit').disabled).toBe(true)
+    await previewed()
     expect(client.previewBatchPush).toHaveBeenLastCalledWith('s/1', expect.objectContaining({
       recordIds: ['p1', 'p2', 'p3'], groupFieldIds: [],
       templateLink: { version: 7, templateId: 'b', definitionId: 'v2', pullBatch: { fieldId: 'pull', value: 'PLM batch #3' } },
@@ -114,8 +126,10 @@ describe('start a linked workflow', () => {
     expect(get('record-approval-submit').disabled).toBe(true)
     await change('record-approval-field-memo', 'check')
     client.previewBatchPush.mockRejectedValueOnce(new Error('connection'))
-    await click('record-approval-submit')
-    await click('record-approval-submit')
+    await refused()
+    expect(get('record-approval-submit').disabled).toBe(true)
+    await click('batch-route-retry')
+    await previewed()
     expect(client.previewBatchPush.mock.calls[0][1].operationId).toBe(client.previewBatchPush.mock.calls[1][1].operationId)
     expect(client.sendBatchPushGroup).not.toHaveBeenCalled()
     client.sendBatchPushGroup.mockRejectedValueOnce(new Error('lost response'))
@@ -130,7 +144,7 @@ describe('start a linked workflow', () => {
     const refreshed = (input: Parameters<typeof plan>[0]) => { const next = plan(input); next.groups[0].revision = 'newer'; return next }
     await click('linked-workflow-start')
     await change('record-approval-field-memo', 'check')
-    await click('record-approval-submit')
+    await previewed()
     const input = client.previewBatchPush.mock.calls[0][1]
     client.sendBatchPushGroup.mockRejectedValueOnce(new Error('Records changed'))
     client.getBatchPush.mockResolvedValueOnce(refreshed(input))
@@ -140,7 +154,7 @@ describe('start a linked workflow', () => {
     client.previewBatchPush.mockImplementationOnce(async (_sheet, next) => refreshed(next))
     await click('linked-workflow-start')
     await change('record-approval-field-memo', 'check')
-    await click('record-approval-submit')
+    await previewed()
     expect(client.previewBatchPush.mock.calls[1][1].operationId).toBe(input.operationId)
     await click('record-approval-submit')
     expect(client.sendBatchPushGroup.mock.calls.map(call => (call as unknown[])[3])).toEqual(['reviewed', 'newer'])
@@ -157,7 +171,7 @@ describe('start a linked workflow', () => {
     }).sendBatchPushGroup('plan', 'group')
     await click('linked-workflow-start')
     await change('record-approval-field-memo', 'check')
-    await click('record-approval-submit')
+    await previewed()
     const input = client.previewBatchPush.mock.calls[0][1]
     for (const [code, en, zh] of [
       ['BATCH_SOURCE_CHANGED', 'The records changed.', '记录已变化'],
@@ -194,7 +208,7 @@ describe('start a linked workflow', () => {
     expect(get('record-approval-submit').disabled).toBe(true)
     expect(client.previewBatchPush).not.toHaveBeenCalled()
     await change('linked-workflow-source', '1')
-    await click('record-approval-submit')
+    await previewed()
     expect(client.previewBatchPush.mock.calls[0][1].recordIds).toEqual(['p1', 'p2', 'p3'])
   })
   it('never falls back to global templates or discloses hidden associations', async () => {
@@ -218,10 +232,172 @@ describe('start a linked workflow', () => {
     client.previewBatchPush.mockImplementationOnce(async (_sheet, input) => plan({ ...input, recordIds: ['one'] }))
     await click('linked-workflow-start')
     await change('record-approval-field-memo', 'review')
-    await click('record-approval-submit')
+    await refused()
     expect(get('record-approval-submit-error').textContent).toContain('Reopen')
+    expect(get('record-approval-submit').disabled).toBe(true)
     expect(client.previewBatchRoute).not.toHaveBeenCalled()
     expect(client.sendBatchPushGroup).not.toHaveBeenCalled()
+  })
+  describe('the draft saved by looking at the recipients', () => {
+    beforeEach(() => { fetchApi.mockResolvedValue(ok({ version: 5, links: [templates[0]] })) })
+    // As switching view, sheet or page does: a new component, opened and looked at.
+    async function look(ids?: string[], prepare?: (client: ReturnType<typeof start>) => void, sheetId = 's/1') {
+      app?.unmount(); document.body.innerHTML = ''
+      const client = start(ids, { sheetId })
+      prepare?.(client)
+      await click('linked-workflow-start')
+      await change('record-approval-field-memo', 'check')
+      await previewed()
+      return { client, input: client.previewBatchPush.mock.calls[0][1] as Parameters<typeof plan>[0] & { operationId: string } }
+    }
+    it('is used again after the component was replaced, and released by a successful start', async () => {
+      const first = await look()
+      const again = await look(['two', 'one'])
+      // The server compares the records in their saved order.
+      expect(again.input).toEqual(first.input)
+      expect((await look(['one'])).input.operationId).not.toBe(first.input.operationId)
+      const elsewhere = await look(undefined, client => {
+        client.previewBatchPush.mockImplementation(async (sheetId, input) => ({ ...plan(input), sheetId }))
+      }, 'another')
+      expect(elsewhere.input.operationId).not.toBe(first.input.operationId)
+      const last = await look()
+      expect(last.input).toEqual(first.input)
+      await click('record-approval-submit')
+      expect(last.client.sendBatchPushGroup).toHaveBeenCalledTimes(1)
+      expect((await look()).input.operationId).not.toBe(first.input.operationId)
+    })
+    it('survives a renewed token, but never reaches another user or a later session', async () => {
+      const first = await look()
+      signIn('user-' + user, 2); notifyAuthPrincipalChange(); await flush()
+      expect((await look()).input.operationId).toBe(first.input.operationId)
+      // Another tab changed the session: nothing is announced here.
+      signIn('other-' + user)
+      const other = await look()
+      expect(other.input.operationId).not.toBe(first.input.operationId)
+      signIn('user-' + user)
+      const back = await look()
+      expect([first.input.operationId, other.input.operationId]).not.toContain(back.input.operationId)
+      // Signed out and in again on this page, with nothing opened in between.
+      localStorage.removeItem('auth_token'); notifyAuthPrincipalChange(); await flush()
+      signIn('user-' + user); notifyAuthPrincipalChange(); await flush()
+      expect((await look()).input.operationId).not.toBe(back.input.operationId)
+    })
+    it('is brought up to date when its rows were edited since, instead of refusing or saving another one', async () => {
+      const first = await look()
+      const stale = (input: Parameters<typeof plan>[0]) => {
+        const next = plan(input); next.groups[0].revision = 'older'; next.groups[0].records[0].changed = true; return next
+      }
+      const { client, input } = await look(undefined, c => { c.previewBatchPush.mockImplementationOnce(async (_sheet, body) => stale(body)) })
+      expect(input.operationId).toBe(first.input.operationId)
+      expect(client.refreshBatchPushGroup.mock.calls).toEqual([['plan', 'group']])
+      expect(client.previewBatchPush).toHaveBeenCalledTimes(1)
+      await click('record-approval-submit')
+      expect((client.sendBatchPushGroup.mock.calls[0] as unknown[])[3]).toBe('reviewed')
+    })
+    it('is given up when one of its rows was deleted', async () => {
+      const first = await look()
+      app?.unmount(); document.body.innerHTML = ''
+      const client = start()
+      client.previewBatchPush.mockImplementationOnce(async (_sheet, input) => {
+        const next = plan(input); Object.assign(next.groups[0].records[0], { changed: true, missing: true }); return next
+      })
+      await click('linked-workflow-start')
+      await change('record-approval-field-memo', 'check')
+      await refused()
+      expect(get('record-approval-submit').disabled).toBe(true)
+      expect(client.refreshBatchPushGroup).not.toHaveBeenCalled()
+      await click('batch-route-retry')
+      await previewed()
+      const used = client.previewBatchPush.mock.calls.map(call => (call[1] as unknown as { operationId: string }).operationId)
+      expect(used[0]).toBe(first.input.operationId)
+      expect(used[1]).not.toBe(used[0])
+    })
+    it('is kept for the 100 most recently used scopes', async () => {
+      vi.useFakeTimers()
+      const pulls = Array.from({ length: 101 }, (_, i) => ({ fieldId: 'pull', value: 'Batch ' + i, recordIds: ['row-' + i] }))
+      fetchApi.mockResolvedValue(ok({ version: 5, links: [templates[0]], pullBatches: pulls }))
+      const settle = (ms: number) => vi.advanceTimersByTimeAsync(ms)
+      const set = async (id: string, value: string) => {
+        const input = get<HTMLSelectElement>(id)
+        input.value = value; input.dispatchEvent(new Event(input.tagName === 'SELECT' ? 'change' : 'input')); await settle(500)
+      }
+      const client = start([])
+      get('linked-workflow-start').click(); await settle(10)
+      await set('record-approval-field-memo', 'check')
+      for (let i = 0; i < 100; i++) await set('linked-workflow-source', String(i))
+      const ids = () => client.previewBatchPush.mock.calls.map(call => (call[1] as unknown as { operationId: string }).operationId)
+      expect(new Set(ids()).size).toBe(100)
+      await set('linked-workflow-source', '0')
+      expect(ids()[100]).toBe(ids()[0])
+      await set('linked-workflow-source', '100')
+      await set('linked-workflow-source', '0')
+      expect(ids()[102]).toBe(ids()[0])
+      await set('linked-workflow-source', '1')
+      expect(ids()).toHaveLength(104)
+      expect(ids()[103]).not.toBe(ids()[1])
+    })
+  })
+  it('sends once when an edit was undone while the recipients were being computed', async () => {
+    fetchApi.mockResolvedValue(ok({ version: 5, links: [templates[0]] }))
+    const client = start()
+    let answer!: () => void
+    client.previewBatchPush.mockImplementationOnce((_sheet, input) => new Promise(resolve => { answer = () => resolve(plan(input)) }))
+    await click('linked-workflow-start')
+    await change('record-approval-field-memo', 'x')
+    await vi.waitFor(() => expect(client.previewBatchPush).toHaveBeenCalledTimes(1), { timeout: 3000 })
+    await change('record-approval-field-memo', 'xy')
+    await change('record-approval-field-memo', 'x')
+    answer()
+    await previewed()
+    await new Promise(resolve => setTimeout(resolve, 600))
+    expect(client.previewBatchPush).toHaveBeenCalledTimes(1)
+    await click('record-approval-submit')
+    expect(document.querySelector('[data-testid=record-approval-submit-error]')).toBeNull()
+    expect(client.sendBatchPushGroup).toHaveBeenCalledTimes(1)
+  })
+  it('shows no false change notice when another workflow was looked at during a slow preview', async () => {
+    fetchApi.mockResolvedValue(ok({ version: 5, links: templates }))
+    const client = start()
+    client.getBatchWorkflowForm.mockImplementation(async (_sheet, id) => ({ definitionId: id === 'a' ? 'v1' : 'v2', independentNodeKeys: [],
+      template: { id, status: 'published', formFields: [] } }))
+    let answer!: () => void
+    client.previewBatchPush.mockImplementationOnce((_sheet, input) => new Promise(resolve => { answer = () => resolve(plan(input)) }))
+    await click('linked-workflow-start')
+    await change('record-approval-template-select', 'a')
+    await vi.waitFor(() => expect(client.previewBatchPush).toHaveBeenCalledTimes(1), { timeout: 3000 })
+    await change('record-approval-template-select', 'b')
+    await change('record-approval-template-select', 'a')
+    answer()
+    await flush()
+    expect(document.querySelector('[data-testid=record-approval-submit-error]')).toBeNull()
+    await previewed()
+    const [first, second] = client.previewBatchPush.mock.calls
+    expect(second[1]).toEqual(first[1])
+    await click('record-approval-submit')
+    expect(client.sendBatchPushGroup).toHaveBeenCalledTimes(1)
+  })
+  it('fills the project number from the loaded rows, and leaves it empty for a batch with rows that are not loaded', async () => {
+    fetchApi.mockResolvedValue(ok({ version: 7, links: [templates[0]], pullBatches }))
+    const row = (id: string, project: string) => ({ id, version: 1, data: { project } })
+    const client = start(['one', 'two'], {
+      fields: [{ id: 'project', name: '项目号', type: 'string' }],
+      rows: [row('one', 'P-1'), row('two', 'P-1'), row('p1', 'P-2'), row('p2', 'P-2')],
+    })
+    client.getBatchWorkflowForm.mockResolvedValue({ definitionId: 'v1', independentNodeKeys: [],
+      template: { id: 'a', status: 'published', formFields: [{ id: 'number', type: 'text', label: '项目号', required: false }] } })
+    await click('linked-workflow-start')
+    await flush()
+    const box = () => get<HTMLInputElement>('record-approval-field-number')
+    expect(box().value).toBe('P-1')
+    // Row p3 of the pull batch is not loaded. The value of the previous selection must not stay either.
+    await change('linked-workflow-source', '0')
+    expect(box().value).toBe('')
+    await change('record-approval-field-number', 'typed')
+    await change('linked-workflow-source', 'selection')
+    expect(box().value).toBe('typed')
+    await previewed()
+    await click('record-approval-submit')
+    expect(client.sendBatchPushGroup).toHaveBeenCalledWith('plan', 'group', { templateId: 'a', definitionId: 'v1', formData: { number: 'typed' } }, 'reviewed')
   })
 })
 

@@ -323,6 +323,8 @@ export interface MetaViewMeta {
   computedFilterSort?: boolean
   ignoredSortFieldIds?: string[]
   ignoredFilterFieldIds?: string[]
+  /** Present exactly when the server narrowed the read to a batch. `total`: the batch records this reader can read. */
+  batchRows?: { total: number }
   capabilityOrigin?: MetaCapabilityOrigin
   permissions?: MetaScopedPermissions
 }
@@ -1259,6 +1261,8 @@ export interface UpdateFieldInput {
   type?: string
   property?: Record<string, unknown>
   order?: number
+  /** Move the field to where this one stands: after it when moving down, before it when moving up. Not with `order`. */
+  takePlaceOf?: string
 }
 
 export interface CreateViewInput {
