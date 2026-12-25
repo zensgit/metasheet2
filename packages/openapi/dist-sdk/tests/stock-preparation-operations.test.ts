@@ -15,6 +15,10 @@ describe('registered stock preparation contracts', () => {
     [batch + 'changes', 'get', ['page']],
     [project + 'target/material-change-rules', 'get', ['tenantId', 'workspaceId', 'history']],
     [project + 'target/material-change-rules', 'post', ['tenantId', 'workspaceId']],
+    [integration + 'material-change-rules/usage', 'get', ['tenantId', 'workspaceId']],
+    [integration + 'material-change-rules/plans', 'get', ['tenantId', 'workspaceId']],
+    [integration + 'material-change-rules/plans', 'post', ['tenantId', 'workspaceId']],
+    [project + 'target/material-change-rules/apply-plan', 'post', ['tenantId', 'workspaceId']],
     [project + 'refresh/deferred-summary', 'get', ['tenantId']],
     [project + 'refresh/change-plans/current', 'get', ['tenantId', 'recordCursor', 'recordLimit', 'receipt', 'quantityReview']],
     [project + 'refresh/change-plans/dispatch-selected', 'post', []],
@@ -25,6 +29,35 @@ describe('registered stock preparation contracts', () => {
     expect(op.security).toEqual([{ bearerAuth: [] }])
     expect(op.responses['200'].headers['Cache-Control'].schema.enum).toEqual(['private, no-store'])
     expect(Boolean(op.requestBody)).toBe(method === 'post')
+  })
+
+  it('publishes the full batch comparison beside the older five kinds, and why a comparison is refused', () => {
+    const { details, counts } = spec.components.schemas.StockPrepSnapshotChangePage.properties
+    expect(spec.components.schemas.StockPrepSnapshotChangePage.required).not.toContain('details')
+    expect(counts.required).toEqual(['added', 'removed', 'increased', 'decreased', 'specChanged'])
+    const kinds = details.properties.rows.items.properties.changes.items.enum
+    expect(kinds).toHaveLength(15)
+    expect(kinds).toContain('levelChanged')
+    expect(details.properties.counts.required).toEqual(kinds)
+    expect(Object.keys(details.properties.counts.properties)).toEqual(kinds)
+    // Rows and review items can name the same line, and parts with one drawing number stay apart by specification.
+    expect(details.properties.reviewItems.description).toContain('A row and a review item may refer to the same line')
+    expect(details.properties.reviewItems.description).toContain('Lines with position_ambiguous, part_unclear or parent_unclear are matched to none, so no row compares their quantity or position')
+    expect(details.properties.reviewItems.description).toContain('Such a row has null quantities and units, and says nothing about them')
+    expect(details.properties.reviewItems.description).toContain('several such rows can belong to one item')
+    expect(details.properties.reviewItems.description).toContain('With code_missing no row says positionChanged')
+    expect(details.properties.rows.items.properties.changes.description).toContain('levelChanged is only for a line without a drawing number')
+    const { required, properties } = details.properties.reviewItems.items
+    expect(required).not.toContain('specification')
+    expect(properties.specification).toMatchObject({ type: 'string', nullable: true })
+    expect(properties.reason.enum).toContain('parent_unclear')
+    const { responses } = spec.paths[batch + 'changes'].get
+    for (const status of ['404', '409']) {
+      expect(responses[status].content['application/json'].schema.$ref).toContain('StockPrepSnapshotChangeRefusal')
+    }
+    type Details = components['schemas']['StockPrepSnapshotChangePage']['details']
+    expectTypeOf<undefined>().toMatchTypeOf<Details>()
+    expectTypeOf<NonNullable<Details>['rows'][number]['fields'][number]['before']>().toEqualTypeOf<string | number | null>()
   })
 
   it('permits legacy plans and only the documented non-empty action and manual-field choices', () => {
@@ -75,6 +108,23 @@ describe('registered stock preparation contracts', () => {
         { type: 'object', properties: { preset: { type: 'string', enum: [id] } } },
       ])
     }
+  })
+
+  it('types the shared plan library and the sheet copy of a plan', () => {
+    type Schemas = components['schemas']
+    type Origin = Schemas['StockPrepRulePlanOrigin']
+    expectTypeOf<Origin['planState']>().toEqualTypeOf<'same' | 'updated' | 'retired' | 'unreadable'>()
+    expectTypeOf<null>().toMatchTypeOf<Schemas['StockPrepRulePlan']['plan']>()
+    expectTypeOf<null>().toMatchTypeOf<Schemas['StockPrepRulePlanSaveRequest']['plan']>()
+    expectTypeOf<NonNullable<Schemas['StockPrepRulePlan']['plan']>['preset']>().toEqualTypeOf<'std' | 'custom' | 'spare'>()
+    expectTypeOf<null>().toMatchTypeOf<Schemas['StockPrepRulePlanApplied']['origin']>()
+    const usage = spec.paths[integration + 'material-change-rules/usage'].get
+    const row = usage.responses['200'].content['application/json'].schema.properties.data.properties.items.items
+    expect(row.required).toEqual(expect.arrayContaining(['targetId', 'origin']))
+    expect(row.properties.origin).toMatchObject({ nullable: true, allOf: [{ $ref: '#/components/schemas/StockPrepRulePlanOrigin' }] })
+    expect(spec.components.schemas.StockPrepRulePlanApplyRequest.required)
+      .toEqual(['expectedTargetId', 'expectedVersion', 'planId', 'expectedPlanVersion', 'replaceExisting'])
+    expect(spec.components.schemas.StockPrepRulePlanSaveRequest.required).toEqual(['planId', 'expectedVersion', 'status', 'plan'])
   })
 
   it('distinguishes the optional, nullable historical rules from the latest quantity review', () => {

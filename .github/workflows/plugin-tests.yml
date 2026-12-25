@@ -1116,10 +1116,6 @@ jobs:
           # ('ok 1 - <file path>'), so require the named test's own TAP line as well.
           grep -Fxq 'ok 1 - compiled YiDa bootstrap CLI refuses an empty invocation as a program' <<<"$smoke_out" || { echo 'compiled YiDa CLI smoke: the named test did not run' >&2; exit 1; }
 
-      - name: Run core-backend tests
-        run: |
-          pnpm --filter @metasheet/core-backend test
-
       # scripts/ops/__tests__/*.test.mjs — a plain SHELL GLOB, not individually-named files like the
       # steps above. Every OTHER `node --test scripts/ops/<name>.test.mjs` step in this job exists
       # because that file is invisible to `pnpm --filter core-backend test` AND to every workspace
@@ -1335,6 +1331,98 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: test-results-${{ matrix.node-version }}
+          path: |
+            packages/core-backend/coverage/
+            packages/core-backend/test-results/
+
+  # The whole no-DB core-backend suite, split by vitest itself: same config and same file list, each file
+  # in exactly one shard. The other steps of the former combined job stay in `unit`, once.
+  # To change the number of shards, change `shard`, `outputs`, the `/N` of the command and REQUIRED_SHARDS together;
+  # plugin-tests-parallel-contract.test.mjs refuses any other combination.
+  # One shard locally: CI=true pnpm --filter @metasheet/core-backend run test --shard=1/2 --maxWorkers=2 --minWorkers=1
+  core-backend:
+    needs: [contracts, permissions]
+    # Preserve the original test VM while splitting its suites; no runner upgrade in this change.
+    # Temporary compatibility probe for observed UID_MAP_WRITE_DENIED on the ubuntu-24.04 image.
+    # This does not establish a host fix; runner-images #14254 retires ubuntu-22.04 on 2027-04-17.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: [20.x]
+        shard: [1, 2]
+    # One entry per shard, written only by that shard after its tests passed. GitHub can report a matrix as
+    # successful although one of its jobs was cancelled before it started, so the gate asks for both.
+    outputs:
+      shard_1: ${{ steps.shard-passed.outputs.shard_1 }}
+      shard_2: ${{ steps.shard-passed.outputs.shard_2 }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          # Do not materialize the legacy tracked runtime env in this disposable test checkout.
+          # The owner proof still refuses every other non-example env file; no local file is removed.
+          sparse-checkout: |
+            /*
+            !/packages/core-backend/.env
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Node.js ${{ matrix.node-version }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.16.1
+          run_install: false
+      - name: Show pnpm version
+        run: pnpm -v
+      - name: Use empty npmrc for pnpm
+        run: |
+          echo "" > /tmp/empty-npmrc
+          echo "NPM_CONFIG_USERCONFIG=/tmp/empty-npmrc" >> "$GITHUB_ENV"
+
+      - name: Get pnpm store directory
+        id: pnpm-cache
+        shell: bash
+        run: |
+          echo "STORE_PATH=$(pnpm store path)" >> $GITHUB_OUTPUT
+
+      - name: Setup pnpm cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.pnpm-cache.outputs.STORE_PATH }}
+          key: ${{ runner.os }}-pnpm-store-${{ hashFiles('**/pnpm-lock.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-pnpm-store-
+
+      - name: Install dependencies (with log)
+        run: |
+          set -o pipefail
+          pnpm install --frozen-lockfile 2>&1 | tee install.log
+      - name: Upload install log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: install-log-${{ matrix.node-version }}-core-backend-${{ matrix.shard }}
+          path: install.log
+
+      - name: Run core-backend tests
+        run: |
+          pnpm --filter @metasheet/core-backend run test --shard=${{ matrix.shard }}/2
+
+      - name: Record that this shard passed
+        id: shard-passed
+        run: echo "shard_${{ matrix.shard }}=passed" >> "$GITHUB_OUTPUT"
+
+      - name: Upload core-backend test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-core-backend-${{ matrix.node-version }}-${{ matrix.shard }}
           path: |
             packages/core-backend/coverage/
             packages/core-backend/test-results/
@@ -2322,6 +2410,7 @@ jobs:
             tests/integration/stock-preparation-prep-line-export-tenant-wall-realdb.test.ts \
             tests/integration/multitable-lock12-partialsuccess-shared-batch-realdb.test.ts \
             tests/integration/multitable-permmatrix-b3-mgmt-403-matrix-realdb.test.ts \
+            tests/integration/multitable-view-config-enforcement-realdb.test.ts \
             tests/integration/multitable-w13-fieldperm-writegate-bridge-realdb.test.ts \
             tests/integration/multitable-w13-fieldperm-writegate-singlerecord-realdb.test.ts \
             tests/integration/multitable-conditional-rules-api.test.ts \
@@ -2527,6 +2616,7 @@ jobs:
             tests/integration/multitable-automation-job-lease-realdb.test.ts \
             tests/integration/multitable-automation-run-integration-job-realdb.test.ts \
             tests/integration/multitable-automation-call-connection-realdb.test.ts \
+            tests/integration/multitable-automation-ipaas-chain-realdb.test.ts \
             tests/integration/notification-delivery-result.db.test.ts \
             tests/integration/multitable-fwb-write-action-realdb.test.ts \
             tests/integration/multitable-fwb-activation-realdb.test.ts \
@@ -2881,6 +2971,8 @@ jobs:
             tests/integration/directory-acting-org.db.test.ts \
             tests/integration/directory-compat-responses.db.test.ts \
             tests/integration/multi-org-latch-fallback.db.test.ts \
+            tests/integration/org-home.db.test.ts \
+            tests/integration/org-home-isolation.db.test.ts \
             tests/integration/directory-source-freeze-lock-correctness.db.test.ts \
             tests/integration/invite-accept-concurrency-rollback.db.test.ts \
             tests/integration/directory-account-external-key-collision-mechanism.db.test.ts \
@@ -3072,30 +3164,8 @@ jobs:
       # to the test transaction by a db/pg mock local to that file); every one of them runs inside
       # a transaction it rolls back.
       # DATABASE_URL is required (bash :? and each suite throws).
-      - name: Build web app
-        run: |
-          pnpm --filter @metasheet/web build
-
-      - name: Rehearse attendance QA self-service fixtures in a disposable database
-        env:
-          NODE_ENV: test
-        run: |
-          attendance_qa_database="attendance_qa_ci_${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}"
-          createdb --host=localhost --username=postgres "$attendance_qa_database"
-          trap 'dropdb --host=localhost --username=postgres --if-exists "$attendance_qa_database"' EXIT
-          export DATABASE_URL="postgresql://postgres@localhost:5432/$attendance_qa_database"
-          export ATTENDANCE_TEST_DATABASE_URL="$DATABASE_URL"
-          pnpm --filter @metasheet/core-backend migrate
-          pnpm --filter @metasheet/core-backend exec tsx ../../scripts/ops/attendance-selfservice-fixture-verify.mts
-
-      - name: Prepare real attendance browser qualification
-        run: |
-          mkdir -p "$RUNNER_TEMP/attendance-browser-empty-env"
-          pnpm exec playwright install --with-deps chromium
-
-      - name: Create isolated attendance timezone database
-        run: createdb --host=localhost --username=postgres attendance_timezone_ci
-
+      # Everything that shares one database after attendance-plugin.test.ts. That suite (it always ran first, on
+      # the fresh database) and the timezone batch (its own database) run in `attendance-plugin-db`.
       - name: Run attendance integration tests
         # id added #4612 gate4 round 4 (P3-4): a stable id lets the new
         # attendance-w4c2-ci-wiring.test.mjs guard locate this step without
@@ -3117,7 +3187,6 @@ jobs:
           pnpm --filter @metasheet/core-backend exec vitest --config vitest.integration.config.ts run \
             tests/integration/attendance-report-cleaning-proposal.db.test.ts \
             tests/integration/attendance-import-user-identity.db.test.ts \
-            tests/integration/attendance-plugin.test.ts \
             tests/integration/attendance-live-punch-order.db.test.ts \
             tests/integration/attendance-approval-center-access.db.test.ts \
             tests/integration/attendance-online-punch-server-time.db.test.ts \
@@ -3262,6 +3331,139 @@ jobs:
             tests/integration/attendance-mirror-fence-session-org.db.test.ts \
             tests/integration/scratch-database-drain.db.test.ts \
             --reporter=dot
+
+      - name: Upload attendance-db test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-attendance-db-${{ matrix.node-version }}
+          path: |
+            packages/core-backend/coverage/
+            packages/core-backend/test-results/
+
+  # Second half of the attendance real-DB suites, on its own PostgreSQL: the suite that has always run first
+  # on a freshly migrated database, then the timezone batch, which has always had a database of its own.
+  attendance-plugin-db:
+    needs: [contracts, permissions]
+    # Preserve the original test VM while splitting its suites; no runner upgrade in this change.
+    # Temporary compatibility probe for observed UID_MAP_WRITE_DENIED on the ubuntu-24.04 image.
+    # This does not establish a host fix; runner-images #14254 retires ubuntu-22.04 on 2027-04-17.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: [20.x]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          # Do not materialize the legacy tracked runtime env in this disposable test checkout.
+          # The owner proof still refuses every other non-example env file; no local file is removed.
+          sparse-checkout: |
+            /*
+            !/packages/core-backend/.env
+          sparse-checkout-cone-mode: false
+
+      - name: Setup Node.js ${{ matrix.node-version }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.16.1
+          run_install: false
+      - name: Show pnpm version
+        run: pnpm -v
+      - name: Use empty npmrc for pnpm
+        run: |
+          echo "" > /tmp/empty-npmrc
+          echo "NPM_CONFIG_USERCONFIG=/tmp/empty-npmrc" >> "$GITHUB_ENV"
+
+      - name: Get pnpm store directory
+        id: pnpm-cache
+        shell: bash
+        run: |
+          echo "STORE_PATH=$(pnpm store path)" >> $GITHUB_OUTPUT
+
+      - name: Setup pnpm cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.pnpm-cache.outputs.STORE_PATH }}
+          key: ${{ runner.os }}-pnpm-store-${{ hashFiles('**/pnpm-lock.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-pnpm-store-
+
+      - name: Install dependencies (with log)
+        run: |
+          set -o pipefail
+          pnpm install --frozen-lockfile 2>&1 | tee install.log
+      - name: Upload install log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: install-log-${{ matrix.node-version }}-attendance-plugin-db
+          path: install.log
+
+      - name: Start Postgres
+        uses: ankane/setup-postgres@v1
+        with:
+          postgres-version: 14
+          user: postgres
+      - name: Create test database
+        run: |
+          # A self-hosted runner keeps its PostgreSQL service and databases between jobs (a GitHub-hosted
+          # runner is a fresh VM). Recreate the test database so every run migrates from empty.
+          dropdb -U postgres --if-exists metasheet_test
+          createdb -U postgres metasheet_test || true
+
+      - name: Run DB migrations
+        env:
+          DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+          # Same list as attendance-db above; see the notes there.
+          MIGRATION_EXCLUDE: 008_plugin_infrastructure.sql,048_create_event_bus_tables.sql,049_create_bpmn_workflow_tables.sql,042a_core_model_views.sql,20250924140000_create_gantt_tables.ts,20250925_create_view_tables.sql
+        run: |
+          pnpm --filter @metasheet/core-backend db:migrate
+
+      - name: Build web app
+        run: |
+          pnpm --filter @metasheet/web build
+
+      - name: Rehearse attendance QA self-service fixtures in a disposable database
+        env:
+          NODE_ENV: test
+        run: |
+          attendance_qa_database="attendance_qa_ci_${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}"
+          createdb --host=localhost --username=postgres "$attendance_qa_database"
+          trap 'dropdb --host=localhost --username=postgres --if-exists "$attendance_qa_database"' EXIT
+          export DATABASE_URL="postgresql://postgres@localhost:5432/$attendance_qa_database"
+          export ATTENDANCE_TEST_DATABASE_URL="$DATABASE_URL"
+          pnpm --filter @metasheet/core-backend migrate
+          pnpm --filter @metasheet/core-backend exec tsx ../../scripts/ops/attendance-selfservice-fixture-verify.mts
+
+      - name: Prepare real attendance browser qualification
+        run: |
+          mkdir -p "$RUNNER_TEMP/attendance-browser-empty-env"
+          pnpm exec playwright install --with-deps chromium
+
+      - name: Create isolated attendance timezone database
+        run: createdb --host=localhost --username=postgres attendance_timezone_ci
+
+      - name: Run attendance plugin and timezone integration tests
+        id: attendance-plugin-timezone-real-db-integration
+        env:
+          METASHEET_ENV_DIR: ${{ runner.temp }}/attendance-browser-empty-env
+          ATTENDANCE_BROWSER_OUTPUT_DIR: ${{ runner.temp }}/attendance-browser-evidence
+          DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+          ATTENDANCE_TEST_DATABASE_URL: postgresql://postgres@localhost:5432/metasheet_test
+        run: |
+          : "${DATABASE_URL:?DATABASE_URL is required for attendance integration}"
+          : "${ATTENDANCE_TEST_DATABASE_URL:?ATTENDANCE_TEST_DATABASE_URL is required for attendance integration}"
+          pnpm --filter @metasheet/core-backend exec vitest --config vitest.integration.config.ts run \
+            tests/integration/attendance-plugin.test.ts \
+            --reporter=dot
           # Global calendar policy validates every organization's live sources. Its
           # real-DB suite owns a fresh database; lower-level legacy fixtures above
           # intentionally retain partial synthetic schedules and immutable history.
@@ -3289,18 +3491,18 @@ jobs:
         if: always()
         run: dropdb --host=localhost --username=postgres --if-exists attendance_timezone_ci
 
-      - name: Upload attendance-db test results
+      - name: Upload attendance-plugin-db test results
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: test-results-attendance-db-${{ matrix.node-version }}
+          name: test-results-attendance-plugin-db-${{ matrix.node-version }}
           path: |
             packages/core-backend/coverage/
             packages/core-backend/test-results/
 
   test:
     # Keep the exact required context test (20.x), including merge-queue runs.
-    needs: [contracts, permissions, unit, checkpoint, runtime-db, multitable-db, approval-db, attendance-db]
+    needs: [contracts, permissions, unit, core-backend, checkpoint, runtime-db, multitable-db, approval-db, attendance-db, attendance-plugin-db]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 10

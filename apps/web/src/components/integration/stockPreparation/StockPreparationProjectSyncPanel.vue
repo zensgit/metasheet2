@@ -188,12 +188,23 @@
         <!-- 批次标识 BI-3 (P-4): whether the create path's write will be recorded as a pull batch. Absent while the switch
              is off (no preview), when nothing is added, and for a sheet without the band (not_installed). -->
         <p v-if="pullBatchPromptText" class="sp-sync__target-line" data-testid="stock-prep-project-sync-target-prompt-pull-batch">{{ pullBatchPromptText }}</p>
+        <!-- 「几条都留着」: how many groups and rows, and whose sheet. The yes that writes them (`answerWritePrompt`)
+             counts only while this note is on screen. Absent when the plan holds none. -->
+        <div
+          v-if="keptDuplicatesPrompt"
+          ref="keptDuplicatesEl"
+          class="sp-sync__kept"
+          data-testid="stock-prep-project-sync-target-prompt-kept-duplicates"
+        >
+          <strong>{{ bi(keptDuplicatesPrompt.zh, keptDuplicatesPrompt.en) }}</strong>
+          <span>{{ bi(keptDuplicatesPrompt.zhNext ?? '', keptDuplicatesPrompt.enNext ?? '') }}</span>
+        </div>
         <div class="sp-sync__target-actions">
           <button
             type="button"
             class="sp-sync__link"
             data-testid="stock-prep-project-sync-target-prompt-confirm"
-            @click="answerTargetPrompt(true)"
+            @click="answerWritePrompt"
           >{{ bi(targetPlain('confirm_write_action').zh, targetPlain('confirm_write_action').en) }}</button>
           <button
             type="button"
@@ -315,7 +326,8 @@
       </strong>
       <span v-if="verdictNext" class="sp-sync__verdict-next">{{ verdictNext }}</span>
       <span class="sp-sync__token">
-        OK {{ report.okCount }} · SKIP {{ report.skipCount }} · FAIL {{ report.failCount }}
+        OK {{ report.okCount }} · SKIP {{ report.skipCount }} · FAIL {{ report.failCount - (writeUnconfirmed ? 1 : 0) }}{{
+          writeUnconfirmed ? ` · ${statusLabel('unconfirmed')} 1` : '' }}
       </span>
     </p>
     <p v-if="showAlreadyCoveredByDispatch" class="sp-sync__hint" data-testid="stock-prep-sync-already-covered-by-dispatch" role="status">
@@ -536,7 +548,7 @@
       >
         {{ bi(noSheetLinkHint.zh, noSheetLinkHint.en) }}
       </p>
-      <!-- PR-7: a SUSPENDED run's work is the puller's holds — the link goes to 「拉取待确认」, PULL tier only. -->
+      <!-- PR-7: a SUSPENDED run's work is the puller's holds — the link goes to 「物料变更确认」, PULL tier only. -->
       <button
         v-if="report.verdict === 'suspended' && !report.restoredQuantityReviewContext && canOpenRefreshQueue"
         type="button"
@@ -544,9 +556,9 @@
         data-testid="stock-prep-project-sync-open-refresh-queue"
         @click="emit('navigate-stage', 'refresh-queue')"
       >
-        {{ bi('去「拉取待确认」处理', 'Go to “Pull holds”') }}<template v-if="suspendedHoldCount !== null && suspendedHoldCount > 0"> ({{ suspendedHoldCount }})</template>
+        {{ bi('去「物料变更确认」处理', 'Go to Material Changes') }}<template v-if="suspendedHoldCount !== null && suspendedHoldCount > 0"> ({{ suspendedHoldCount }})</template>
       </button>
-      <!-- PR-9 (R-77 ⑦): a run that met a written change awaiting review — the review is on 「拉取待确认」, PULL only. -->
+      <!-- PR-9 (R-77 ⑦): a run that met a written change awaiting review — the review is on 「物料变更确认」, PULL only. -->
       <button
         v-if="report.verdict === 'review_pending' && canOpenRefreshQueue"
         type="button"
@@ -554,7 +566,7 @@
         data-testid="stock-prep-project-sync-open-refresh-review"
         @click="emit('navigate-stage', 'refresh-queue')"
       >
-        {{ bi('去「拉取待确认」复核', 'Review it on “Pull holds”') }}<template v-if="reviewPendingCount !== null && reviewPendingCount > 0"> ({{ reviewPendingCount }})</template>
+        {{ bi('去「物料变更确认」复核', 'Review it on “Material Changes”') }}<template v-if="reviewPendingCount !== null && reviewPendingCount > 0"> ({{ reviewPendingCount }})</template>
       </button>
       <!-- …and never the ledger queue: on a suspended (or review-pending) run `pendingConfirmCount` is the plan's
            manual_confirm tally, not anything queued (the reconcile was deferred). -->
@@ -565,7 +577,7 @@
         data-testid="stock-prep-project-sync-open-queue"
         @click="emit('navigate-stage', 'confirmation-queue')"
       >
-        {{ bi('去「确认队列」处理', 'Go to the confirmation queue') }}
+        {{ bi('去「数据冲突确认」处理', 'Go to Data Conflicts') }}
         ({{ report.queuedDecisionCount > 0 ? report.queuedDecisionCount : report.pendingConfirmCount }})
       </button>
       <button
@@ -595,11 +607,11 @@
         :data-status="row.status"
       >
         <span class="sp-sync__step-marker" aria-hidden="true">
-          <span class="sp-sync__step-icon" :class="`sp-sync__step-icon--${row.status}`">{{ stepIcon(row.status) }}</span>
+          <span class="sp-sync__step-icon" :class="`sp-sync__step-icon--${row.shown}`">{{ stepIcon(row.shown) }}</span>
           <span class="sp-sync__step-index">{{ idx + 1 }}</span>
         </span>
         <span class="sp-sync__step-body">
-          <span class="sp-sync__status" :class="`sp-sync__status--${row.status}`">{{ statusLabel(row.status) }}</span>
+          <span class="sp-sync__status" :class="`sp-sync__status--${row.shown}`">{{ statusLabel(row.shown) }}</span>
           <span class="sp-sync__step-name">{{ bi(row.descriptor.zh, row.descriptor.en) }}</span>
           <!-- §4.4 row 6 / 线框 C ②: 第④步 存档 is not the operator's job on this deployment, and
                a bare SKIP reads as "something did not happen" rather than "this one was never
@@ -644,6 +656,7 @@
       :key="largeBomChannel.projectNo"
       :project-no="largeBomChannel.projectNo"
       :confirm-write="largeBomChannel.confirmWrite"
+      :confirm-kept-duplicates="largeBomChannel.confirmKeptDuplicates"
       :scope="scope"
       :api="largeBomApi"
       :wait="largeBomPollWait"
@@ -720,6 +733,7 @@ import {
   STOCK_PREPARATION_DRY_RUN_JOB_POLL_INTERVAL_MS,
   STOCK_PREPARATION_PROJECT_SYNC_STEPS,
   STOCK_PREP_PROTECTED_SPEC_CHANGE_REASON,
+  applyStepUnconfirmed,
   createStockPreparationProjectSyncApi,
   runStockPreparationProjectSync,
   runStockPreparationSettlementCheck,
@@ -731,15 +745,18 @@ import {
   type StockPreparationProjectSyncReport,
   type StockPreparationProjectSyncStepResult,
   type StockPreparationProjectSyncStepStatus,
+  type StockPreparationWriteAnswer,
 } from '../../../services/integration/stockPreparation/projectSync'
 import type { StockPreparationLargeBomJobApi, StockPreparationLargeBomPullOptions } from '../../../services/integration/stockPreparation/largeBomPull'
 import { canOpenStockPrepRefreshQueue, canRunStockPrepProjectSync } from '../../../services/integration/stockPreparation/workbenchAccess'
 import {
+  STOCK_PREP_KEPT_DUPLICATES_DECLINED,
   STOCK_PREP_MISSING_COMPONENTS_RESYNC_HINT,
   STOCK_PREP_PROTECTED_SPEC_REOPENED,
   STOCK_PREP_REFRESH_TOKEN_UNKNOWN,
   STOCK_PREP_TOOLTIP_MISSING_COMPONENTS,
   stockPrepErrorPlain,
+  stockPrepKeptDuplicatesPromptText,
   stockPrepNoSheetLinkHint,
   stockPrepProjectTargetPlain,
   stockPrepProjectTargetRowCountText,
@@ -860,7 +877,7 @@ const props = withDefaults(
      */
     refreshStatus?: string | null
     refreshSettled?: boolean
-    /** Whether the viewer may open 「拉取待确认」 (PULL tier exactly) — the suspended run's link renders only then. */
+    /** Whether the viewer may open 「物料变更确认」 (PULL tier exactly) — the suspended run's link renders only then. */
     canOpenRefreshQueue?: boolean
     /** Whether the board can open the batch list for its current project. */
     canOpenProjectBatches?: boolean
@@ -965,7 +982,7 @@ const restoredTrialPlain: StockPrepPlainEntry = {
 }
 const restoredTrialStepReasons = new Map<StockPreparationProjectSyncStepResult['reason'], [string, string]>([
   ['PLAN_SUSPENDED', ['本次试算已完成。', 'The trial is complete.']],
-  ['RECONCILE_DEFERRED_SUSPENDED', ['本次没有待确认项，无需核对确认队列。', 'This trial has no confirmation items.']],
+  ['RECONCILE_DEFERRED_SUSPENDED', ['本次没有待确认项，无需去「数据冲突确认」。', 'This trial has no confirmation items.']],
   ['WRITE_PULL_SUSPENDED', ['本次未写入备料记录。', 'No preparation records were written.']],
   ['BATCH_ARCHIVE_NOT_ATTEMPTED', ['已跳过写入后的批次存档。', 'The post-write batch archive was skipped.']],
 ])
@@ -1185,7 +1202,7 @@ watch(() => props.armedAt, async (next, previous) => {
 
 interface TargetPrompt {
   request: StockPrepProjectTargetConfirmRequest
-  resolve: (answer: boolean) => void
+  resolve: (answer: StockPreparationWriteAnswer) => void
   /** The run that asked. A yes counts only while that run is still current (see `answerTargetPrompt`). */
   ticket: StockPrepProjectSyncRunTicket
 }
@@ -1217,12 +1234,14 @@ function resolveTargetApi(): StockPreparationProjectTargetApi | null {
 
 /** Ask, and wait for one of the prompt's two buttons. */
 const confirmationEl = ref<HTMLElement | null>(null)
-function askOperator(request: StockPrepProjectTargetConfirmRequest, ticket: StockPrepProjectSyncRunTicket): Promise<boolean> {
+function askOperator(request: StockPrepProjectTargetConfirmRequest, ticket: StockPrepProjectSyncRunTicket): Promise<StockPreparationWriteAnswer> {
   if (!canRun.value || !runGuard.isCurrent(ticket)) return Promise.resolve(false)
   if (request.kind === 'recreate_shared') results.value = []
-  return new Promise<boolean>((resolve) => {
+  return new Promise<StockPreparationWriteAnswer>((resolve) => {
     targetPrompt.value = { request, resolve, ticket }
-    if (props.homePull) void nextTick(() => {
+    // The background channel asks minutes after the press, when the person has likely scrolled away: bring them to the
+    // question, as the home page does. Focus lands on the box, never on a button, so a stray Enter answers nothing.
+    if (props.homePull || largeBomChannel.value) void nextTick(() => {
       if (targetPrompt.value?.resolve !== resolve || !runGuard.isCurrent(ticket)) return
       confirmationEl.value?.focus()
       confirmationEl.value?.scrollIntoView?.({ block: 'center' })
@@ -1230,10 +1249,18 @@ function askOperator(request: StockPrepProjectTargetConfirmRequest, ticket: Stoc
   })
 }
 
-function answerTargetPrompt(answer: boolean): void {
+function answerTargetPrompt(answer: StockPreparationWriteAnswer): void {
   const prompt = targetPrompt.value
   targetPrompt.value = null
-  prompt?.resolve(answer === true && canRun.value && runGuard.isCurrent(prompt.ticket))
+  prompt?.resolve(canRun.value && runGuard.isCurrent(prompt.ticket) ? answer : false)
+}
+
+/** 「确认写入」. With kept duplicates the yes names the numbers of the note, and only while the note is on screen. */
+const keptDuplicatesEl = ref<HTMLElement | null>(null)
+function answerWritePrompt(): void {
+  const request = targetPrompt.value?.request
+  const kept = request?.kind === 'write' && keptDuplicatesEl.value?.isConnected ? request.keptDuplicates : undefined
+  answerTargetPrompt(kept ? { confirmed: true, keptDuplicates: { ...kept } } : true)
 }
 
 // #3365「卸载即作废」: a question nobody can answer any more is a no, never a hang.
@@ -1253,6 +1280,12 @@ const promptPreviewText = computed<string>(() => {
   if (!request || request.kind !== 'write') return ''
   const text = stockPrepProjectTargetWritePreviewText(request.planned)
   return bi(text.zh, text.en)
+})
+/** 「几条都留着」 in this write: the note's two sentences, or null when the plan holds none. */
+const keptDuplicatesPrompt = computed<StockPrepPlainEntry | null>(() => {
+  const request = targetPrompt.value?.request
+  if (!request || request.kind !== 'write' || !request.keptDuplicates) return null
+  return stockPrepKeptDuplicatesPromptText(request.keptDuplicates, submittedProjectNo.value)
 })
 /** 批次标识 BI-3 (§4.4, P-4): the create path's write prompt says whether the write will be recorded as a pull batch. */
 const pullBatchPromptText = computed<string>(() => {
@@ -1278,7 +1311,7 @@ const targetNoticeText = computed<StockPrepPlainEntry>(() => {
     const next = targetPlain(notice.mayRestore ? 'restore_pending' : 'contact_puller_restore')
     return { zh: status.zh, en: status.en, zhNext: next.zh, enNext: next.en }
   }
-  if (notice.kind === 'probe_failed') return targetPlain('probe_failed')
+  if (notice.kind === 'probe_failed' || notice.kind === 'create_unconfirmed') return targetPlain(notice.kind)
   return stockPrepErrorPlain(notice.code ?? '')
 })
 
@@ -1399,9 +1432,12 @@ function syncRunner(api: StockPreparationProjectSyncApi, target: string, ticket:
     // Render each step AS IT LANDS: a run that stops at the plan must still show the plan's counts.
     if (step.id === 'dry-run') dryRunProgress.value = null
     results.value = [...results.value, step]
-  }, { ...hooks, ...(confirmHomeWrite && !hooks?.confirmWrite ? {
-    confirmWrite: (planned, ctx) => askOperator({ kind: 'write', planned, pullBatch: ctx?.pullBatch }, ticket),
-  } : {}), dryRun: dryRunOptions(() => runGuard.isCurrent(ticket)) })
+  }, { ...hooks,
+    // A run that asks nothing before writing (a re-pull, a repair, the shared sheet) still asks when the plan holds
+    // 「几条都留着」 groups: they are written only on the operator's yes. Every other plan writes as before.
+    confirmWrite: hooks?.confirmWrite ?? ((planned, ctx) => (confirmHomeWrite || ctx?.keptDuplicates
+      ? askOperator({ kind: 'write', planned, ...ctx }, ticket) : true)),
+    dryRun: dryRunOptions(() => runGuard.isCurrent(ticket)) })
 }
 
 /** One way a run ends, whichever entry (run / repair) started it. */
@@ -1409,6 +1445,7 @@ function applyPullOutcome(outcome: StockPrepProjectPullOutcome, ticket: StockPre
   if (outcome.kind !== 'synced') {
     if (outcome.kind === 'shared_recreation_unavailable') results.value = []
     targetNotice.value = outcome
+    if (outcome.kind === 'archived' && outcome.foundAfterCreate && runMatchesSeededProject.value) emit('project-target-changed', outcome.state)
     return
   }
   report.value = outcome.report
@@ -1416,7 +1453,9 @@ function applyPullOutcome(outcome: StockPrepProjectPullOutcome, ticket: StockPre
     largeBomChannel.value = {
       projectNo: submittedProjectNo.value,
       context: runContextKey.value,
-      confirmWrite: outcome.mode === 'shared_recreated' || props.homePull ? (planned) => askOperator({ kind: 'write', planned }, ticket) : undefined,
+      confirmWrite: outcome.mode === 'created' || outcome.mode === 'shared_recreated' || props.homePull ? async (planned) => await askOperator({ kind: 'write', planned }, ticket) === true : undefined,
+      // As in `syncRunner`: a pull that asks nothing before writing still asks when the plan holds 「几条都留着」 groups.
+      confirmKeptDuplicates: (planned, keptDuplicates) => askOperator({ kind: 'write', planned, keptDuplicates }, ticket),
     }
   }
   afterState.value = outcome.after
@@ -1497,6 +1536,7 @@ const runContextKey = computed<string>(() => JSON.stringify([props.projectNo ?? 
  */
 const largeBomChannel = ref<{
   projectNo: string; context: string; confirmWrite?: StockPreparationLargeBomPullOptions['confirmWrite']
+  confirmKeptDuplicates: StockPreparationLargeBomPullOptions['confirmKeptDuplicates']
 } | null>(null)
 
 function onLargeBomSynced(): void {
@@ -1642,30 +1682,45 @@ async function onRun() {
   if (canRun.value && runGuard.isCurrent(ticket)) return outcome
 }
 
+/**
+ * What happened and what to do next, as one text. The home page shows no error code and no technical details of its
+ * own: a next step that asks for the code gets it in brackets, and one that needs what is not there is left out.
+ */
+function homeMessage(text: string, next: string, code?: string | null): string {
+  const asksForCode = /代码|\bcode\b/.test(next)
+  if (!next || (asksForCode && !code) || /技术详情|technical details|修复项目表/.test(next)) return text
+  return `${text.replace(/[。.]$/, '')}${bi('。', '. ')}${next}${asksForCode ? ` (${code})` : ''}`
+}
+
 async function runFromHome() {
   if (!props.homePull || projectNo.value.trim() !== props.projectNo?.trim()) return
   const outcome = await onRun()
   if (!outcome) return
   if (outcome.kind !== 'synced') {
-    return { open: false, cancelled: outcome.kind === 'cancelled', message: bi(targetNoticeText.value.zh, targetNoticeText.value.en) }
+    const { zh, en, zhNext = '', enNext = '' } = targetNoticeText.value
+    return { open: false, cancelled: outcome.kind === 'cancelled', listChanged: outcome.kind === 'create_unconfirmed',
+      message: homeMessage(bi(zh, en), bi(zhNext, enNext), 'code' in outcome ? outcome.code : null) }
   }
   const { report } = outcome
+  // The home list is on screen when the project is not opened: say whether this run changed what it lists.
+  // 'created' also covers a sheet a colleague (or a create whose answer was lost) made: the list does not have it yet.
+  const listChanged = outcome.mode === 'created' || outcome.mode === 'shared_recreated'
   const plan = report.steps.find(step => step.id === 'dry-run')
   if (report.verdict === 'not_written') {
     const message = outcome.mode === 'shared_recreated'
       ? bi('项目已恢复，已取消本次写入。', 'The project was restored. This write was cancelled.')
       : outcome.createdSheet ? bi('项目表已建立，已取消本次写入。', 'The project sheet was created. This write was cancelled.')
         : bi('已取消本次写入。', 'This write was cancelled.')
-    return { open: false, cancelled: true, message }
+    return { open: false, cancelled: true, listChanged, message }
   }
   if ((report.verdict === 'blocked' && !showsLargeBomPull.value) || report.verdict === 'not_run') {
-    const stopped = report.steps.find(step => step.status === 'fail') ?? plan
-    const reason = stopped ? reasonText(stopped) : bi('未完成拉取。', 'Pull did not finish.')
+    const stopped = report.steps.find(step => step.status === 'fail') ?? report.steps.find(step => step.reason === 'WRITE_NO_PLAN') ?? plan
+    const reason = stopped ? homeMessage(reasonText(stopped), reasonNext(stopped)) : bi('未完成拉取。', 'Pull did not finish.')
     const message = outcome.createdSheet ? bi(`项目表已建立。${reason}`, `The project sheet was created. ${reason}`) : reason
-    return { open: false, cancelled: false, message }
+    return { open: false, cancelled: false, listChanged, message }
   }
-  if (report.verdict === 'partial' || report.verdict === 'interrupted' || report.verdict === 'write_counts_unavailable') {
-    return { open: false, cancelled: false,
+  if (['partial', 'interrupted', 'write_unconfirmed', 'write_counts_unavailable'].includes(report.verdict)) {
+    return { open: false, cancelled: false, listChanged: true,
       message: bi('写入结果需要核对。请先打开这个项目检查已写入的记录，再决定是否重新拉取。',
         'Check the records already written to this project before pulling again.') }
   }
@@ -1838,7 +1893,7 @@ const checkLine = computed<{ text: string; next: string } | null>(() => {
         '核对已提交。本项目还有变更等待复核。复核不代替核对，两项都完成后才能正式导出。',
         'Check submitted. A change still awaits review. Both the check and the review must be complete before formal export.',
       ),
-      next: bi('拉取人员在「拉取待确认」里完成变更复核;之后以项目备料页为准,显示「已执行待核对」时再点「核对」。', 'The puller completes the change review on “Pull holds”; after that the project page decides — when it shows “written, awaiting check”, press “Check”.'),
+      next: bi('拉取人员在「物料变更确认」里完成变更复核;之后以项目备料页为准,显示「已执行待核对」时再点「核对」。', 'The puller completes the change review on “Material Changes”; after that the project page decides — when it shows “written, awaiting check”, press “Check”.'),
     }
   }
   const plain = stockPrepSyncReasonPlain(result.reason)
@@ -1884,17 +1939,23 @@ const suspendedHoldCount = computed<number | null>(() => {
  */
 defineExpose({ run: onRun, runFromHome, runSettlementCheck, pullPhase })
 
+/** What a step is shown as: its status, except that a write whose answer was lost is not shown as failed. */
+type ShownStepStatus = StockPreparationProjectSyncStepStatus | 'unconfirmed'
+
 /** Every planned step, with its result once it has one. Steps not reached are still listed. */
 const stepRows = computed(() => STOCK_PREPARATION_PROJECT_SYNC_STEPS.map((descriptor) => {
   const found = results.value.find((entry) => entry.id === descriptor.id) ?? null
+  const status = (found ? found.status : 'pending') as StockPreparationProjectSyncStepStatus
   return {
     descriptor,
     result: found,
-    status: (found ? found.status : 'pending') as StockPreparationProjectSyncStepStatus,
+    status,
+    shown: (applyStepUnconfirmed(found) ? 'unconfirmed' : status) as ShownStepStatus,
   }
 }))
+const writeUnconfirmed = computed(() => stepRows.value.some(row => row.shown === 'unconfirmed'))
 
-function statusLabel(status: StockPreparationProjectSyncStepStatus): string {
+function statusLabel(status: ShownStepStatus): string {
   const text = stockPrepStepOutcomeText(status)
   return bi(text.zh, text.en)
 }
@@ -1918,9 +1979,9 @@ function showsNotYoursBadge(row: { descriptor: { id: string }; result: StockPrep
 }
 
 /** P0-3 皮肤: purely decorative (aria-hidden — `statusLabel` above still carries the accessible text). */
-function stepIcon(status: StockPreparationProjectSyncStepStatus): string {
+function stepIcon(status: ShownStepStatus): string {
   if (status === 'ok') return '✔'
-  if (status === 'skip') return '●'
+  if (status === 'skip' || status === 'unconfirmed') return '●'
   if (status === 'fail') return '✖'
   return '○'
 }
@@ -1966,6 +2027,10 @@ function reasonNext(result: StockPreparationProjectSyncStepResult): string {
   return bi(plain.zhNext ?? '', plain.enNext ?? '')
 }
 
+function isKeptDuplicatesStop(step: StockPreparationProjectSyncStepResult): boolean {
+  return step.reason.startsWith('WRITE_KEPT_DUPLICATES_')
+}
+
 const verdictPlain = computed(() => {
   const run = report.value
   if (!run) return null
@@ -1973,6 +2038,7 @@ const verdictPlain = computed(() => {
   const preview = run.steps.find(step => step.id === 'dry-run')
   if (run.verdict === 'suspended' && preview?.reason === 'PLAN_SUSPENDED'
     && preview.detail.reopenedReason === STOCK_PREP_PROTECTED_SPEC_CHANGE_REASON) return STOCK_PREP_PROTECTED_SPEC_REOPENED
+  if (run.steps.some(step => step.reason === 'WRITE_KEPT_DUPLICATES_DECLINED')) return STOCK_PREP_KEPT_DUPLICATES_DECLINED
   return stockPrepSyncVerdictPlain(run.verdict)
 })
 
@@ -2011,7 +2077,7 @@ const showsSheetLink = computed<boolean>(() => {
  * P0-6: this run's own posture, fed to the SAME `stockPrepPosture` the home card and the workspace
  * title read. `pendingDecisionCount` prefers `queuedDecisionCount` (reconcile's real ledger count)
  * over `pendingConfirmCount` (the plan's own manualConfirm tally) — the identical precedence the
- * 「去确认队列」 link's own label already uses just below, so the two never disagree about which
+ * 「去数据冲突确认」 link's own label already uses just below, so the two never disagree about which
  * number is the true one.
  */
 const posture = computed<StockPrepPosture>(() => {
@@ -2034,7 +2100,11 @@ const posture = computed<StockPrepPosture>(() => {
   const missingComponentsCount = missingList && hasMissingComponents(missingList) ? effectiveDistinctCount(missingList) : 0
   return stockPrepPosture({
     busy: busy.value,
-    progressUnknown: value.verdict === 'write_counts_unavailable',
+    // Rows counted on a sheet this run did not write came from an earlier pull: not 「还没拉过」.
+    progressUnknown: ['write_counts_unavailable', 'write_unconfirmed', 'interrupted'].includes(value.verdict)
+      // A kept-duplicates stop also happens on a sheet that already holds rows.
+      || value.steps.some(isKeptDuplicatesStop)
+      || (!showsSheetLink.value && (afterState.value?.rowCount ?? 0) > 0),
     pendingDecisionCount,
     missingComponentsCount,
     pulledRowCount: showsSheetLink.value ? 1 : 0,
@@ -2406,6 +2476,16 @@ function onExportMissingComponents(): void {
   color: var(--ms-text-1);
 }
 
+.sp-sync__kept {
+  display: grid;
+  gap: var(--ms-space-1);
+  padding: var(--ms-space-2) var(--ms-space-3);
+  border-left: 3px solid var(--ms-color-warning);
+  background: color-mix(in srgb, var(--ms-color-warning) 10%, transparent);
+  color: var(--ms-text-1);
+  overflow-wrap: anywhere;
+}
+
 .sp-sync__target-actions {
   display: flex;
   flex-wrap: wrap;
@@ -2549,7 +2629,8 @@ function onExportMissingComponents(): void {
 }
 
 .sp-sync__step-icon--ok { border-color: var(--ms-color-success); color: var(--ms-color-success); }
-.sp-sync__step-icon--skip { border-color: var(--ms-color-warning); color: var(--ms-color-warning); }
+.sp-sync__step-icon--skip,
+.sp-sync__step-icon--unconfirmed { border-color: var(--ms-color-warning); color: var(--ms-color-warning); }
 .sp-sync__step-icon--fail { border-color: var(--ms-color-danger); color: var(--ms-color-danger); }
 
 .sp-sync__step-index {
@@ -2580,7 +2661,8 @@ function onExportMissingComponents(): void {
   color: var(--ms-color-success, #2f9e44);
 }
 
-.sp-sync__status--skip {
+.sp-sync__status--skip,
+.sp-sync__status--unconfirmed {
   color: var(--ms-color-warning, #b8860b);
 }
 

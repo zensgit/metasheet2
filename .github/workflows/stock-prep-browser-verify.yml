@@ -105,6 +105,7 @@ jobs:
                 apps/web/src/multitable/api/stock-prep-row-handoffs.ts|\
                 apps/web/src/multitable/components/MetaGridTable.vue|\
                 apps/web/src/multitable/components/MetaMaterialChangeRules.vue|\
+                apps/web/src/multitable/components/MetaPullBatchSheetSettings.vue|\
                 apps/web/src/multitable/components/StockPrepExecutionCheck.vue|\
                 apps/web/src/multitable/components/StockPrepLightFill.vue|\
                 apps/web/src/multitable/composables/useMultitableCapabilities.ts|\
@@ -112,7 +113,9 @@ jobs:
                 apps/web/src/multitable/types.ts|\
                 apps/web/src/multitable/utils/business-timezone.ts|\
                 apps/web/src/multitable/utils/conditional-rule-ops.ts|\
+                apps/web/src/multitable/utils/field-permissions.ts|\
                 apps/web/src/multitable/utils/meta-api-error-labels.ts|\
+                apps/web/src/multitable/utils/system-fields.ts|\
                 apps/web/src/shared/comments/api-client.ts|\
                 apps/web/src/shared/comments/normalize.ts|\
                 apps/web/src/shared/comments/types.ts|\
@@ -137,6 +140,7 @@ jobs:
                 apps/web/src/utils/localePreference.ts|\
                 apps/web/src/composables/useMobileViewport.ts|\
                 apps/web/src/composables/useStockPrepSessionGuard.ts|\
+                apps/web/src/composables/useYidaTargetSettings.ts|\
                 apps/web/src/composables/authPrincipal.ts|\
                 apps/web/src/router/multitableRoute.ts|\
                 apps/web/src/router/types.ts|\

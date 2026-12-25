@@ -237,10 +237,11 @@ describe('BOM备料 错误码对照抽屉 (P1-6)', () => {
   // ---------------------------------------------------------------------------
 
   it('H7: no entry names a page retired on 2026-12-24, in either language', () => {
-    // The labels those four pages carried in the menu, plus the short English name the archive entries used.
+    // The labels those four pages carried in the menu, plus the short names the archive entries used.
     const retired = [
       '项目工作台', 'Project Workspace',
       'BOM 快照批次与差异', 'BOM Snapshot Batch & Diff', 'snapshot-batch and diff',
+      '批次与差异', 'batches and differences', '「差异对比」', 'diff view',
       '物料映射确认', 'Material Mapping Confirm',
       '单位换算确认', 'Unit Conversion Confirm',
     ].map((name) => name.toLowerCase())

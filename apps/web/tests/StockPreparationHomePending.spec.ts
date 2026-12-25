@@ -88,16 +88,17 @@ async function render(projects: Row[], canOpenRefreshQueue = true) {
   const pull = vi.fn()
   const ledger = vi.fn()
   const open = vi.fn()
+  const settings = vi.fn()
   const options = shallowReactive({
     scope: { tenantId, workspaceId: 'synthetic-workspace' },
     directory: directory(projects), directoryLoaded: true, canOpenRefreshQueue,
   })
   app = createApp(() => h(StockPreparationOperatorHome, {
-    ...options, onOpenProjectInRefresh: pull, onOpenProjectInQueue: ledger, onOpenProject: open,
+    ...options, onOpenProjectInRefresh: pull, onOpenProjectInQueue: ledger, onOpenProject: open, onOpenProjectSettings: settings,
   }))
   app.mount(root)
   await nextTick()
-  return { pull, ledger, open, options }
+  return { pull, ledger, open, settings, options }
 }
 afterEach(() => { app?.unmount(); app = undefined })
 
@@ -231,7 +232,7 @@ describe('home project list', () => {
     expect(cards()).toEqual(['mx-2'])
     expect(find('filter-all')?.textContent).toContain('1')
     expect(find('card-badge')?.textContent).toContain('待确认 5 项')
-    expect(find('pull-action')?.textContent).toContain('拉取待确认 2 项')
+    expect(find('pull-action')?.textContent).toContain('物料变更确认 2 项')
     expect(find('card-action')?.textContent).toContain('普通确认 3 项')
     await search(' mX-1 ')
     expect(cards()).toEqual(['MX-1'])
@@ -300,13 +301,13 @@ describe('home project list', () => {
   })
 
   it('offers only a project check when the reported count exceeds the total', async () => {
-    const { open, ledger, pull } = await render([project('S-1', { openRefreshHoldCount: 7 })])
+    const { settings, ledger, pull } = await render([project('S-1', { openRefreshHoldCount: 7 })])
     expect(find('pull-action')).toBeNull()
     expect(find('card-badge')?.textContent).toBe('需核对项目')
     expect(find('card-action')).toBeNull()
-    expect(find('card-open')?.textContent?.trim()).toBe('此表设置')
+    expect(find('card-open')?.textContent?.trim()).toBe('表设置')
     await click('card-open')
-    expect(open).toHaveBeenCalledWith('S-1')
+    expect(settings).toHaveBeenCalledWith('S-1')
     expect(ledger).not.toHaveBeenCalled()
     expect(pull).not.toHaveBeenCalled()
   })
@@ -315,12 +316,12 @@ describe('home project list', () => {
     const row = project('S-1')
     delete row.refreshBlocked
     delete row.openRefreshHoldCount
-    const { open, ledger, pull } = await render([row])
+    const { settings, ledger, pull } = await render([row])
     expect(find('work-note')?.textContent).toContain('核对')
     expect(find('card-action')).toBeNull()
-    expect(find('card-open')?.textContent?.trim()).toBe('此表设置')
+    expect(find('card-open')?.textContent?.trim()).toBe('表设置')
     await click('card-open')
-    expect(open).toHaveBeenCalledWith('S-1')
+    expect(settings).toHaveBeenCalledWith('S-1')
     expect(ledger).not.toHaveBeenCalled()
     expect(pull).not.toHaveBeenCalled()
   })
@@ -334,7 +335,7 @@ describe('home project list', () => {
     options.directory = directory([row], false)
     await nextTick()
     expect(find('card-action')).toBeNull()
-    expect(find('card-open')?.textContent?.trim()).toBe('此表设置')
+    expect(find('card-open')?.textContent?.trim()).toBe('表设置')
     expect(find('pull-action')).toBeNull()
   })
 })

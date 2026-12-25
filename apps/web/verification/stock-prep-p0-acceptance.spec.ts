@@ -84,7 +84,7 @@ test.describe('设计稿 §6.1 —— P0 验收', () => {
     expectNoUnmockedRoutes(emptyLog)
   })
 
-  test('P0-02 从工作区进确认队列,输入框自动带上项目号;换一个项目号,队列跟着变', async ({ page }) => {
+  test('P0-02 从工作区进数据冲突确认,输入框自动带上项目号;换一个项目号,队列跟着变', async ({ page }) => {
     const log = await openStockPrepHarness(page, {
       actor: 'operator',
       scenario: 'ready',
@@ -106,12 +106,12 @@ test.describe('设计稿 §6.1 —— P0 验收', () => {
     const firstRead = log.urls('/confirmation-decisions').at(-1) ?? ''
     expect(firstRead, '第一次队列读带的是 A 的项目号').toContain(`projectNo=${SYN_PROJECT_A}`)
 
-    // 换一个号，回首页搜索另一项目，打开「此表设置」后再进队列。
+    // 换一个号，回首页搜索另一项目，打开「表设置」后再进队列。
     await clickStockPrepTab(page, 'home')
     await expect(page.locator('[data-testid="stock-prep-operator-home"]')).toBeVisible()
     await page.getByTestId('stock-prep-operator-home-search').fill(SYN_PROJECT_B)
     const settings = page.getByTestId('stock-prep-operator-home-card-open')
-    await expect(settings).toHaveText('此表设置')
+    await expect(settings).toHaveText('表设置')
     await settings.click()
     expect(log.count('POST', '/dry-run-jobs')).toBe(0)
     await expect(page.locator('[data-testid="stock-prep-project-board-title"]')).toContainText(SYN_PROJECT_B)
@@ -218,8 +218,9 @@ test.describe('设计稿 §6.1 —— P0 验收', () => {
 
   test('P0-06 env 类 blocker 没有「立即修复」只有复制;http 类旁边有「重复点是安全的」', async ({ page }) => {
     const log = await openStockPrepHarness(page, { actor: 'platform', scenario: 'fresh' })
-    // 部署预检是手动读(D6 的同款纪律:不随页面自动跑),所以先按「只检查,先不装」。
-    await page.locator('[data-testid="stock-prep-getting-started-check-preflight"]').click()
+    // 部署检查只看本系统,打开页面会自动跑一次,所以这里不按任何按钮;读客户库的源检查不会自动跑。
+    await expect(page.locator('[data-testid="stock-prep-getting-started-check-preflight"]')).toHaveText('重新检查')
+    expect(log.calls.filter((call) => call.path.endsWith('/source-preflight'))).toEqual([])
 
     const blockers = page.locator('[data-testid="stock-prep-getting-started-blocker"]')
     await expect(blockers).toHaveCount(2)
@@ -262,7 +263,9 @@ test.describe('设计稿 §6.1 —— P0 验收', () => {
     await page.locator('[data-testid="stock-prep-getting-started-run-source-preflight"]').click()
     await expect(page.locator('[data-testid="stock-prep-getting-started-step"][data-step="source-verify"]'))
       .toHaveAttribute('data-badge', 'blocked')
-    const goBoard = page.locator('[data-testid="stock-prep-getting-started-go-project-board"]')
+    const trialRow = page.locator('[data-testid="stock-prep-getting-started-step"][data-step="first-project-run"]')
+    await trialRow.locator('summary').click()
+    const goBoard = trialRow.locator('[data-testid="stock-prep-getting-started-go-project-board"]')
     await expect(goBoard).toBeVisible()
     await expect(goBoard).toBeEnabled()
 
@@ -332,6 +335,7 @@ test.describe('设计稿 §6.1 —— P0 验收', () => {
     const before = log.count('GET', '/confirmation-decisions')
     expect(before, '第一次队列读').toBeGreaterThan(0)
 
+    await page.locator('[data-testid="stock-prep-confirmation-admin"] > summary').click()
     await page.locator('[data-testid="stock-prep-confirmation-reconcile"]').click()
     await expect(page.locator('[data-testid="stock-prep-admin-action-notice"]')).toBeVisible()
 
@@ -363,19 +367,19 @@ test.describe('设计稿 §6.1 —— P0 验收', () => {
       landingByKey.set(match[1], (landingByKey.get(match[1]) ?? 0) + 1)
     }
     // 前两条是 D2 裁决本身(只读队列观察者与一线的落地);其余是 rail 各项的切换断言。
-    // 第四个落地键 `ops` 在 jsdom 侧没有断言 —— 它由本 lane 的「落地 · 平台管理员 + 已装完 →
+    // 第四个落地键 `ops` 在 jsdom 侧只有切换断言,没有落地断言 —— 落地由本 lane 的「落地 · 平台管理员 + 已装完 →
     // 记录与排查」在浏览器里证明,不假装这里有。
     const landingFloor: Record<string, number> = {
       'confirmation-queue': 4,
-      home: 1,
+      home: 2,
       'getting-started': 2,
       install: 1,
       // dashboard retired 2026-10-27 (owner: 「不用就去掉」).
       // 'exception-queue' retired 2026-10-27 (owner: 「不用就去掉」), 'unit-conversion', 'project-workspace' and
-      // 'bom-snapshot-diff' on 2026-12-24; the switch assertion they carried now lands on the two below.
-      'project-query': 2,
+      // 'bom-snapshot-diff' on 2026-12-24; the switch assertions they carried now land on home and the three below.
       'refresh-queue': 1,
-      'project-board': 2,
+      ops: 1,
+      'project-board': 3,
     }
     for (const [key, floor] of Object.entries(landingFloor)) {
       expect(landingByKey.get(key) ?? 0, `落地断言 data-active='${key}' 的条数`).toBeGreaterThanOrEqual(floor)

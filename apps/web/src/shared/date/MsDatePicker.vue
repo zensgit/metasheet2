@@ -16,6 +16,7 @@ defineOptions({ inheritAttrs: false })
 const props = defineProps<{
   modelValue?: string | null
   contextKey?: string | number
+  commitOnChange?: boolean
   min?: string
   max?: string
   disabled?: boolean
@@ -52,7 +53,10 @@ const localToday = ref(localTodayIso())
 const anchor = computed(() => civilIso(props.today ?? '') ?? localToday.value)
 const tomorrowIso = computed(() => addCivilDays(anchor.value, 1))
 const nextMondayIso = computed(() => nextMonday(anchor.value))
-const selectedIso = computed(() => civilIso(accepted.value) ?? '')
+const selectedIso = computed(() => {
+  const typed = props.commitOnChange && !errorKind.value ? civilIso(draft.value) : null
+  return typed ?? civilIso(accepted.value) ?? ''
+})
 const errorMessage = computed(() => {
   if (errorKind.value === 'confirm') return isZh.value
     ? '可选范围已更新。按回车确认输入，或按 Esc 取消。'
@@ -133,6 +137,12 @@ function commit(event: Event): void {
     setError(kind)
     return
   }
+  // In record editors an update can immediately persist. Keep intermediate keystrokes local.
+  if (props.commitOnChange && event.type === 'input') {
+    draft.value = raw
+    setError(null)
+    return
+  }
   accept(displayValue(raw))
   // Re-entering the accepted day in a different format need not trigger a render.
   target.value = draft.value
@@ -208,7 +218,7 @@ let handlingEscape = false
 function onEnter(event: KeyboardEvent): void {
   if (event.isComposing) return
   event.preventDefault()
-  if (errorKind.value === 'confirm') commit(event)
+  if (props.commitOnChange || errorKind.value === 'confirm') commit(event)
   revealIfLeft()
 }
 

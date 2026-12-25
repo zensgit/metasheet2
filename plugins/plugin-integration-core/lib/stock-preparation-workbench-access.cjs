@@ -390,6 +390,37 @@ const STOCK_PREP_WORKBENCH_CAPABILITIES = Object.freeze([
     path: '/api/integration/stock-preparation/projects/:projectNo/target/material-change-rules',
     control: 'stock-prep-project-material-change-rules-set',
   }),
+  // The list of sheets and the plan each one uses: the same readers as one project's settings.
+  Object.freeze({
+    capability: 'projectTarget.materialChangeRulesUsage',
+    code: STOCK_PREP_PULL,
+    method: 'GET',
+    path: '/api/integration/stock-preparation/material-change-rules/usage',
+    control: 'stock-prep-material-change-rules-usage',
+  }),
+  // The tenant's shared rule plans. Those who read a project's settings read them. Changing one, or copying one into
+  // a sheet, stays with those who may change a sheet's settings.
+  Object.freeze({
+    capability: 'projectTarget.materialRulePlansRead',
+    code: STOCK_PREP_PULL,
+    method: 'GET',
+    path: '/api/integration/stock-preparation/material-change-rules/plans',
+    control: 'stock-prep-material-rule-plans',
+  }),
+  Object.freeze({
+    capability: 'projectTarget.materialRulePlansSave',
+    code: STOCK_PREP_ADMIN,
+    method: 'POST',
+    path: '/api/integration/stock-preparation/material-change-rules/plans',
+    control: 'stock-prep-material-rule-plan-save',
+  }),
+  Object.freeze({
+    capability: 'projectTarget.materialRulePlanApply',
+    code: STOCK_PREP_ADMIN,
+    method: 'POST',
+    path: '/api/integration/stock-preparation/projects/:projectNo/target/material-change-rules/apply-plan',
+    control: 'stock-prep-material-rule-plan-apply',
+  }),
   Object.freeze({
     // 批次标识 BI-1b (design §8.7; register R-65): the pull-batch STATUS read of one project sheet — whether its two batch
     // columns are present / locked / visible, its ledger state and its values-free row classes. ADMIN (the install it
@@ -471,7 +502,7 @@ const STOCK_PREP_WORKBENCH_CAPABILITIES = Object.freeze([
   // `stock-prep:admin` and the platform admin through the ladder, a TENANTLESS platform admin refused by the
   // host-vouched scope). VALUE-BEARING (keys, quantities, before/after cells), every read audited.
   //
-  // PR-7 (register R-62) assigned their control ids: they live on the 「拉取待确认」 tab of the 「工作」 group
+  // PR-7 (register R-62) assigned their control ids: they live on the 「物料变更确认」 tab of the 「工作」 group
   // (the web's StockPreparationRefreshQueueView.vue), never on the confirmation-queue view; the web's
   // StockPreparationRefreshQueue.spec.ts (RQ-ALIGN) asserts presence = grant where they live, and the browser
   // mirror stays byte-equal (F-01).
@@ -528,7 +559,7 @@ const STOCK_PREP_WORKBENCH_CAPABILITIES = Object.freeze([
   // 备料分批拉取第一期 step 5 PR-8 (design §10.3, §13; register R-63) — THE CHANGE PLAN: the private page (the proposal
   // the open content holds make + the pending plan, a written plan's current diff), the confirm and the review. PULL
   // tier like the six above (D-14: the puller confirms AND reviews — two separate operations, C11). The controls are
-  // PR-9's (R-77 ⑩): the 「变更计划」 / 「变更复核」 sections of 「拉取待确认」.
+  // PR-9's (R-77 ⑩): the 「变更计划」 / 「变更复核」 sections of 「物料变更确认」.
   Object.freeze({
     capability: 'refresh.changePlan',
     code: STOCK_PREP_PULL,
@@ -630,7 +661,7 @@ const STOCK_PREP_WORKBENCH_CAPABILITIES = Object.freeze([
   // 备料分批拉取第一期 step 6a-2 (S6-2; step-6 design §3.5, §3.8, §5.1; register R-91) — THE RECOVERY of an unfinished
   // execution: the values-free executions list and the verify-and-close (PULL tier: the puller recovers with their own
   // account, G1), and the runbook escape close-unverified (ADMIN tier, owner runbook). Step 6a-3 (S6-3) assigned the
-  // control ids: they live on 「拉取待确认」's recovery card (StockPreparationRefreshRecoveryCard.vue).
+  // control ids: they live on 「物料变更确认」's recovery card (StockPreparationRefreshRecoveryCard.vue).
   Object.freeze({
     capability: 'refresh.executions',
     code: STOCK_PREP_PULL,
@@ -1066,7 +1097,7 @@ const STOCK_PREP_RAIL_GATE_WORKBENCH_ADMIN = 'workbench-admin'
 const STOCK_PREP_RAIL_GATE_PLATFORM_ADMIN = 'platform-admin'
 /**
  * 备料分批拉取第一期 step 4 PR-7 (register R-62 ①): the PULL tier exactly (`stock-prep:pull` ∧ operate ∧ read; the
- * ladder admits `stock-prep:admin` and a platform admin) — 「拉取待确认」, whose six routes gate on exactly this
+ * ladder admits `stock-prep:admin` and a platform admin) — 「物料变更确认」, whose six routes gate on exactly this
  * code. NOT `integration:write`: `satisfiesStockPrepAccess` never grants a stock-prep code to it.
  */
 const STOCK_PREP_RAIL_GATE_PULL = 'pull'
@@ -1089,12 +1120,8 @@ const STOCK_PREP_RAIL_GROUPS = Object.freeze([
     items: Object.freeze([
       Object.freeze({ key: 'home', gate: STOCK_PREP_RAIL_GATE_OPERATOR_BOARD }),
       Object.freeze({ key: 'project-board', gate: STOCK_PREP_RAIL_GATE_OPERATOR_BOARD }),
-      // 项目查询 (P2-1, 设计稿 §6.3 第一行). Same OPERATOR tier as 项目备料: the panel reads the U2
-      // directory union and, for the selected row, that project's own board — nothing this tier is
-      // not already granted, and nothing a lower tier may be shown.
-      Object.freeze({ key: 'project-query', gate: STOCK_PREP_RAIL_GATE_OPERATOR_BOARD }),
       Object.freeze({ key: 'confirmation-queue', gate: STOCK_PREP_RAIL_GATE_ROUTE }),
-      // 拉取待确认 (PR-7, R-62 ①) — the puller's holds of a governed project. The PULL tier re-tiers this one rail
+      // 物料变更确认 (PR-7, R-62 ①) — the puller's holds of a governed project. The PULL tier re-tiers this one rail
       // item (R-33's "the pull code re-tiers no rail item" no longer holds); appended LAST so every existing
       // item keeps its position.
       Object.freeze({ key: 'refresh-queue', gate: STOCK_PREP_RAIL_GATE_PULL }),

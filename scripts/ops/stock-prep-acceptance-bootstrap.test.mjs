@@ -299,6 +299,7 @@ function makeFakeApi(opts = {}) {
       if (typeof token !== 'string' || token === '') {
         return json(400, errEnvelope('TABLE_ACTION_DRY_RUN_TOKEN_REQUIRED'))
       }
+      if (opts.applyHeld) return json(409, errEnvelope('TABLE_ACTION_MANUAL_CONFIRM_REQUIRED'))
       return json(200, okEnvelope({
         status: 'applied',
         permission: 'sandbox',
@@ -615,6 +616,17 @@ describe('apply-body-shape rule', () => {
     const { report, state } = await run({ canApply: false })
     assert.equal(stepById(report, 'acceptance-dry-run').status, 'FAIL')
     assert.equal(state.applyBodies.length, 0)
+  })
+
+  test('a held plan names both the page to work in and the report step, at dry-run and at apply', async () => {
+    // The page was renamed; the step id was not. The hint must give the operator both names.
+    assert.ok(STEP_PLAN.some((s) => s.id === 'confirmation-queue'))
+    for (const [opts, stepId] of [[{ canApply: false }, 'acceptance-dry-run'], [{ applyHeld: true }, 'acceptance-apply']]) {
+      const { report } = await run(opts)
+      const step = stepById(report, stepId)
+      assert.equal(step.status, 'FAIL')
+      assert.match(step.fix, /「数据冲突确认」 \(Data Conflicts\) page first \(the confirmation-queue step runs before this one\)/)
+    }
   })
 })
 

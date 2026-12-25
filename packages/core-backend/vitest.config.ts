@@ -271,6 +271,9 @@ export default defineConfig({
       'tests/integration/directory-acting-org.db.test.ts',
       'tests/integration/directory-compat-responses.db.test.ts',
       'tests/integration/multi-org-latch-fallback.db.test.ts',
+      // MO-A3a home organization: its own scratch database, migrated by db:migrate; approval-db lane of plugin-tests.yml.
+      'tests/integration/org-home.db.test.ts',
+      'tests/integration/org-home-isolation.db.test.ts',
       // org-transfer Phase 1 §12.1: real-DB proof that corp_id is immutable once set (incl. the first-sync
       // window). DATABASE_URL-gated; excluded from the no-DB default job so it cannot skip-green, and wired
       // as a WHOLE FILE into the `Run approval real-DB integration` step in plugin-tests.yml.
@@ -1684,6 +1687,9 @@ export default defineConfig({
       // iPaaS S3-a1 call_connection saves (action CHECK, concurrent PATCH, retry refusal): real Postgres only,
       // whole-file wired into `Run multitable real-DB integration` in plugin-tests.yml.
       'tests/integration/multitable-automation-call-connection-realdb.test.ts',
+      // iPaaS end to end over the real plugin port and a shared connection: real Postgres only, whole-file wired into
+      // `Run multitable real-DB integration` in plugin-tests.yml.
+      'tests/integration/multitable-automation-ipaas-chain-realdb.test.ts',
       // Delivery-result truthfulness: the real EmailNotificationChannel driven through the executor's two-phase
       // send_email path against the REAL outbound-intent ledger + AutomationLogService.getStats — real Postgres
       // only (EXPECT_DB sentinel throws at import without it), excluded HERE so it cannot skip-green in the

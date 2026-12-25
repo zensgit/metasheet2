@@ -495,6 +495,34 @@ describe('BOM备料 数据来源 (工作台里选源)', () => {
   // S-09 (P0-8) — action → result → AUTO-REREAD, no manual refresh.
   // -------------------------------------------------------------------------
 
+  it('S-10: reports its state upward, and asks to stay in view while a refusal or a confirmation is open', async () => {
+    const statuses: Array<Record<string, unknown>> = []
+    const mountWith = async () => {
+      statuses.length = 0
+      app = createApp(StockPreparationSourceBindingPanel as Component, {
+        scope: SCOPE, onStatus: (status: Record<string, unknown>) => { statuses.push(status) },
+      })
+      app.mount(container!)
+      await flush()
+      return container!
+    }
+    const root = await mountWith()
+    expect(statuses[0]).toMatchObject({ state: 'loading' })
+    expect(statuses.at(-1)).toMatchObject({ state: 'ready', name: '内置演示源', externalSystemId: DEMO_SOURCE, needsAttention: false })
+    const select = node(root, 'stock-prep-source-select') as HTMLSelectElement
+    select.value = CUSTOMER_PLM
+    select.dispatchEvent(new Event('change'))
+    await flush(2)
+    ;(node(root, 'stock-prep-source-save') as HTMLButtonElement).click()
+    await flush(2)
+    expect(statuses.at(-1)).toMatchObject({ needsAttention: true })
+    app!.unmount()
+
+    h.permissions = ['stock-prep:admin']
+    await mountWith()
+    expect(statuses.at(-1)).toMatchObject({ state: 'admin-only', name: null, needsAttention: true })
+  })
+
   it('S-09: a successful save RE-READS the binding — the panel reflects the new source on its own', async () => {
     installRoutes({
       // The GET after the POST answers with the source that was just chosen — the server's own

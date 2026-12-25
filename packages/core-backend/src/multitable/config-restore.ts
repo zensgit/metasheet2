@@ -14,6 +14,7 @@ import { createHash } from 'node:crypto'
 import { carryHumanWriteLock, humanWriteLockKindOfProperty } from './human-write-lock'
 import { carryManualRowPolicy, manualRowsPolicyValueOf } from './stock-preparation-manual-rows'
 import { carryPullBatchBandMarker, hasPullBatchBandMarkerKey } from './stock-preparation-pull-batch-band'
+import { carryStockPrepOwnershipMarkers, hasStockPrepOwnershipMarker } from './stock-preparation-ownership-marker'
 
 type QueryFn = (text: string, params: unknown[]) => Promise<{ rows: unknown[] }>
 
@@ -31,16 +32,20 @@ type QueryFn = (text: string, params: unknown[]) => Promise<{ rows: unknown[] }>
  * turn manual rows off nor back on. The pull-batch band marker (`stockPreparationPullBatch`, stock-preparation-pull-batch-band.ts;
  * R-65) too: a revert can neither drop a band nor forge one. A field with none of the keys on either side is still
  * returned untouched.
+ *
+ * The plugin's column stanza (`stockPreparation` and siblings, stock-preparation-ownership-marker.ts): a STORED one wins
+ * too. A field that has lost its stanza may still get it back from an earlier revision.
  */
 export function fieldRevertPropertyKeepingLock(storedProperty: unknown, revertProperty: unknown): unknown {
   if (
     !humanWriteLockKindOfProperty(storedProperty) && !humanWriteLockKindOfProperty(revertProperty)
     && manualRowsPolicyValueOf(storedProperty) === null && manualRowsPolicyValueOf(revertProperty) === null
     && !hasPullBatchBandMarkerKey(storedProperty) && !hasPullBatchBandMarkerKey(revertProperty)
+    && !hasStockPrepOwnershipMarker(storedProperty)
   ) return revertProperty
-  const base = revertProperty && typeof revertProperty === 'object' && !Array.isArray(revertProperty)
+  const base = carryStockPrepOwnershipMarkers(storedProperty, revertProperty && typeof revertProperty === 'object' && !Array.isArray(revertProperty)
     ? (revertProperty as Record<string, unknown>)
-    : {}
+    : {})
   return carryPullBatchBandMarker(storedProperty, carryManualRowPolicy(storedProperty, carryHumanWriteLock(storedProperty, base)))
 }
 

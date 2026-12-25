@@ -18,10 +18,10 @@ import {
 } from './stock-prep-fixtures'
 
 // ---------------------------------------------------------------------------
-// 备料分批拉取第一期 step 4 PR-7 —— 「拉取待确认」与项目备料页的分批拉取横幅,在真浏览器里走一遍。
+// 备料分批拉取第一期 step 4 PR-7 —— 「物料变更确认」与项目备料页的分批拉取横幅,在真浏览器里走一遍。
 //
 // jsdom 的 StockPreparationRefreshQueue.spec.ts 已经钉住了每个分支;这条 lane 证明的是真实组件 +
-// 真实 apiFetch + 真实路由在一起时:拉取人员从 rail 进到「拉取待确认」,确认按钮要等两页对照都读过、
+// 真实 apiFetch + 真实路由在一起时:拉取人员从 rail 进到「物料变更确认」,确认按钮要等两页对照都读过、
 // 勾选历史不可查证、输入项目号之后才可用,确认之后页面说「必须重新试算」并把人送回项目备料页;
 // 一线(没有 pull)看得到横幅却没有入口;不受分批拉取管辖的项目(`ready` 世界)页面与以前一样,没有横幅。
 //
@@ -62,7 +62,7 @@ function expectPendingDestinationReads(log: StockPrepRouteLog, since: number, re
   })
 }
 
-test.describe('备料分批拉取 step 4 PR-7 —— 拉取待确认', () => {
+test.describe('备料分批拉取 step 4 PR-7 —— 物料变更确认', () => {
   test('RA-01 拉取人员:读完两页对照 + 勾选 + 输入项目号才可确认;确认后要求重新试算并回到项目备料', async ({ page }) => {
     const log = await openStockPrepHarness(page, {
       actor: 'puller',
@@ -2962,6 +2962,8 @@ test.describe('备料分批拉取 step 4 PR-7 —— 拉取待确认', () => {
     const confirm = page.getByTestId('stock-prep-project-target-lifecycle-confirm')
     const notice = page.getByTestId('stock-prep-project-target-lifecycle-result')
     const raw = page.getByTestId('stock-prep-received-lines')
+    // Archive and restore sit in 「高级」, which closes again whenever the project changes.
+    const openAdvanced = () => page.getByTestId('stock-prep-project-advanced').locator('summary').first().click()
     const selectProject = async (projectNo: string) => {
       await page.getByTestId('stock-prep-project-board-switch').click()
       await page.getByTestId('stock-prep-project-board-input').fill(projectNo)
@@ -2984,6 +2986,7 @@ test.describe('备料分批拉取 step 4 PR-7 —— 拉取待确认', () => {
     await expect(target).toHaveAttribute('data-target-status', 'archived')
     await expect(batches).toHaveCount(0)
     const firstTargetReadsA = log.count('GET', targetPath(SYN_PROJECT_A))
+    await openAdvanced()
     await restore.click()
     await typed.fill(SYN_PROJECT_A)
     const restoringA = waitFor(targetPath(SYN_PROJECT_A) + '/restore', 'POST')
@@ -2997,6 +3000,7 @@ test.describe('备料分批拉取 step 4 PR-7 —— 拉取待确认', () => {
         rows: [{ snapshotLineId: 'syn-overlap-b-line-0002', sourceVersion: 'SYN-V2-B' }],
       })
       await expect(raw.locator('[data-received-line="syn-overlap-b-line-0002"]')).toBeVisible()
+      await openAdvanced()
       await archive.click()
       await typed.fill(SYN_PROJECT_B)
     } finally {
@@ -3657,7 +3661,7 @@ test.describe('备料分批拉取 step 4 PR-7 —— 拉取待确认', () => {
     expectNoUnmockedRoutes(log)
   })
 
-  test('RA-06 一线:变更待复核只有横幅,没有入口、没有 rail 计数、没有「拉取待确认」', async ({ page }) => {
+  test('RA-06 一线:变更待复核只有横幅,没有入口、没有 rail 计数、没有「物料变更确认」', async ({ page }) => {
     const log = await openStockPrepHarness(page, { actor: 'operator', scenario: 'governedReview', projectNo: SYN_PROJECT_A })
     await expect(page.locator('[data-testid="stock-prep-project-board-refresh-banner"]')).toContainText('变更待复核')
     await expect(page.locator('[data-testid="stock-prep-project-board-refresh-open-queue"]')).toHaveCount(0)
@@ -3667,7 +3671,7 @@ test.describe('备料分批拉取 step 4 PR-7 —— 拉取待确认', () => {
     expectNoUnmockedRoutes(log)
   })
 
-  // 备料分批拉取第一期 step 6a-3 (S6-3, R-91) —— 「拉取待确认」's recovery card in the real browser.
+  // 备料分批拉取第一期 step 6a-3 (S6-3, R-91) —— 「物料变更确认」's recovery card in the real browser.
   test('RA-07 拉取人员:失败待恢复 —— 输入项目号才可核对;核对后才可结束;结束要求重新试算(批次开关关着:没有批次行)', async ({ page }) => {
     const log = await openStockPrepHarness(page, { actor: 'puller', scenario: 'governedRecovery', tab: 'refresh-queue', projectNo: SYN_PROJECT_A })
     const queue = page.locator('[data-testid="stock-prep-refresh-queue"]')

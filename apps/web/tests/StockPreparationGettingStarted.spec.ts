@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, nextTick, type App as VueApp, type Component } from 'vue'
+import { createApp, h as renderNode, nextTick, reactive, type App as VueApp, type Component } from 'vue'
 
 // BOM备料 接入向导「开始使用」(P0-4) — the seven-step map's DOM half.
 //
@@ -234,9 +234,15 @@ interface Props {
   canRunInstall?: boolean
   busy?: boolean
   canOpenDataFactory?: boolean
+  sourceCheckControl?: 'none' | 'run' | 'denied'
+  sourcePending?: boolean
+  sourceNeedsAttention?: boolean
+  sourcePreflightError?: { status: number; text: string; next: string } | null
+  installFailure?: { verdict: string; reason: string } | null
+  onNavigateStage?: (viewKey: string) => void
 }
 
-function defaultProps(overrides: Props = {}): Required<Props> {
+function defaultProps(overrides: Props = {}): Props {
   return {
     defaults: null,
     preflight: null,
@@ -327,6 +333,10 @@ describe('BOM备料 接入向导「开始使用」(P0-4)', () => {
     const root = await mount(props)
     await flushReadiness()
     return root
+  }
+
+  function checkLabel(root: HTMLElement): string | undefined {
+    return root.querySelector('[data-testid="stock-prep-getting-started-check-preflight"]')?.textContent?.trim()
   }
 
   function accessBlock(root: HTMLElement): HTMLElement {
@@ -549,11 +559,11 @@ describe('BOM备料 接入向导「开始使用」(P0-4)', () => {
   // ---------------------------------------------------------------------------
 
   it('an already-bound deployment reads 已完成 on ①③ from the binding envelope alone — no preflight needed', async () => {
-    // This is the "已经装好、天天在跑" deployment: nobody has pressed either preflight button today.
+    // Neither preflight has answered here (this suite mounts the wizard without its host).
     const root = await mount({ binding: binding({ eligibleSourceCount: 2 }) })
     expect(badgeOf(root, 'source-connect')).toBe('done')
     expect(badgeOf(root, 'source-bind')).toBe('done')
-    // ...and the two manual probes still read 未检查, not 卡住了.
+    // ...and the two checks still read 未检查, not 卡住了.
     expect(badgeOf(root, 'source-verify')).toBe('not_checked')
     expect(badgeOf(root, 'install-tables')).toBe('not_checked')
   })
@@ -683,11 +693,15 @@ describe('BOM备料 接入向导「开始使用」(P0-4)', () => {
   // G5 — the map is not a gate
   // ---------------------------------------------------------------------------
 
-  it('no-go does not lock step⑥: the "去项目备料页试一遍" button stays enabled and present', async () => {
-    const root = await mount({ sourcePreflight: sourcePreflight({ verdict: 'no-go' }) })
+  it('no-go does not lock step⑥: the "去项目列表试一遍" button stays enabled and present', async () => {
+    const onNavigateStage = vi.fn()
+    const root = await mount({ sourcePreflight: sourcePreflight({ verdict: 'no-go' }), onNavigateStage })
     const button = root.querySelector('[data-testid="stock-prep-getting-started-go-project-board"]') as HTMLButtonElement
     expect(button).not.toBeNull()
+    expect(button.textContent).toContain('去项目列表试一遍')
     expect(button.disabled).toBe(false)
+    button.click()
+    expect(onNavigateStage.mock.calls).toEqual([['project-board']])
     // ...and the tenancy caveat (wireframe B3's closing ⓘ) is said before the click, not after.
     expect(root.querySelector('[data-testid="stock-prep-getting-started-first-run-tenancy"]')?.textContent).toContain('工厂')
   })
@@ -702,6 +716,52 @@ describe('BOM备料 接入向导「开始使用」(P0-4)', () => {
     const checkButton = root.querySelector('[data-testid="stock-prep-getting-started-check-preflight"]') as HTMLButtonElement
     expect(runButton.disabled).toBe(false)
     expect(checkButton.disabled).toBe(false)
+  })
+
+  it('④ says how to find out before the check has run, and does not call a failed check 「没检查过」', async () => {
+    const note = (root: HTMLElement) => root.querySelector('[data-testid="stock-prep-getting-started-install-not-started"]')!.textContent
+    expect(note(await mount())).toContain('还没检查过,点「只检查,先不装」')
+    app!.unmount()
+    app = null
+    const failed = await mount({ preflightErrorStatus: 500 })
+    expect(note(failed)).toContain('没读到检查结果')
+    // The sentence names the button by the words the button now carries.
+    expect(note(failed)).toContain('「重新检查」')
+    expect(checkLabel(failed)).toBe('重新检查')
+  })
+
+  it('④ says 正在检查 while the check is out, holds 「下一步」, and renames its button once there is an answer', async () => {
+    const root = await mount({ preflightChecking: true, canRunInstall: true, binding: binding() })
+    expect(badgeOf(root, 'install-tables')).toBe('checking')
+    const step = root.querySelector('[data-testid="stock-prep-getting-started-step"][data-step="install-tables"]')!
+    expect(step.textContent).toContain('正在检查')
+    expect(step.textContent).not.toContain('未检查')
+    expect(step.textContent).not.toContain('还没检查过')
+    expect(root.querySelector('[data-testid="stock-prep-getting-started-next"]')?.getAttribute('data-step')).not.toBe('install-tables')
+    expect(checkLabel(root)).toBe('只检查,先不装')
+    for (const id of ['run-install', 'check-preflight']) {
+      expect((root.querySelector(`[data-testid="stock-prep-getting-started-${id}"]`) as HTMLButtonElement).disabled, id).toBe(false)
+    }
+    app!.unmount()
+    app = null
+    expect(checkLabel(await mount({ preflight: preflight({ blockers: [httpBlocker()] }) }))).toBe('重新检查')
+  })
+
+  it('④ says 正在安装 while a run writes, whatever the last check said, and holds 「下一步」', async () => {
+    for (const known of [
+      { preflightChecking: true },
+      { preflight: preflight({ blockers: [httpBlocker()] }) },
+      { preflight: preflight() },
+    ] as Props[]) {
+      const root = await mount({ ...known, installing: true, busy: true, canRunInstall: true, binding: binding() })
+      expect(badgeOf(root, 'install-tables')).toBe('installing')
+      const step = root.querySelector('[data-testid="stock-prep-getting-started-step"][data-step="install-tables"]')!
+      expect(step.textContent).toContain('正在安装…')
+      for (const stale of ['正在检查', '还差', '都齐了']) expect(step.textContent).not.toContain(stale)
+      expect(root.querySelector('[data-testid="stock-prep-getting-started-next"]')?.getAttribute('data-step')).not.toBe('install-tables')
+      app!.unmount()
+      app = null
+    }
   })
 
   it('「只检查」 is never gated on canRunInstall — a workbench admin (read tier) can still press it', async () => {
@@ -777,7 +837,7 @@ describe('BOM备料 接入向导「开始使用」(P0-4)', () => {
     expect(card).not.toBeNull()
     const text = card.textContent ?? ''
     expect(text).not.toContain('真的跑通了一次')
-    expect(text).not.toContain('确认队列')
+    expect(text).not.toContain('数据冲突确认')
     expect(card.querySelector('[data-testid="stock-prep-getting-started-complete-verdict"]')?.textContent).toContain('没有失败')
     expect(text).toContain('5 步要人来做')
     expect(text).toContain('由随版本发布的脚本判定')
@@ -1201,7 +1261,7 @@ describe('BOM备料 接入向导「开始使用」(P0-4)', () => {
     const payload = h.copied[0]
     expectValuesFree(payload)
     expect(payload).toContain('/stock-prep')
-    expect(payload).not.toContain('确认队列')
+    expect(payload).not.toContain('数据冲突确认')
     expect(payload).not.toContain('装好了')
   })
 
@@ -1368,5 +1428,174 @@ describe('BOM备料 接入向导「开始使用」(P0-4)', () => {
     const root = await mount({ sourcePreflightErrorStatus: 403 })
     const badge = root.querySelector('[data-testid="stock-prep-getting-started-step"][data-step="source-verify"] [data-testid="stock-prep-getting-started-step-badge"]')
     expect(badge?.textContent).toContain('Cannot tell')
+  })
+
+  // ---------------------------------------------------------------------------
+  // Layout: three groups, one 「下一步」, rows that fold only their instructions
+  // ---------------------------------------------------------------------------
+
+  const stepRow = (root: HTMLElement, step: string) => (
+    root.querySelector(`[data-testid="stock-prep-getting-started-step"][data-step="${step}"]`) as HTMLElement
+  )
+  const fold = (root: HTMLElement, step: string) => (
+    stepRow(root, step).querySelector('[data-testid="stock-prep-getting-started-fold"]') as HTMLDetailsElement
+  )
+  const openSteps = (root: HTMLElement) => (
+    Array.from(root.querySelectorAll<HTMLDetailsElement>('[data-testid="stock-prep-getting-started-fold"]'))
+      .filter((node) => node.open)
+      .map((node) => (node.closest('[data-step]') as HTMLElement).dataset.step)
+  )
+  const next = (root: HTMLElement) => (
+    root.querySelector('[data-testid="stock-prep-getting-started-next"]') as HTMLElement | null
+  )?.dataset.step ?? null
+  /** Would a reader see this without opening anything? */
+  function insideClosedFold(node: Element | null): boolean {
+    expect(node, 'the element must be on the page').not.toBeNull()
+    for (let parent = node!.parentElement; parent; parent = parent.parentElement) {
+      if (parent instanceof HTMLDetailsElement && !parent.open && !node!.closest('summary')) return true
+    }
+    return false
+  }
+
+  /** Every read answered: a source is bound, the role catalog is readable. */
+  async function mountAnswered(props: Props = {}): Promise<HTMLDivElement> {
+    h.registry = registry()
+    return mountWithReadiness(readiness(), {
+      binding: binding(), canRunInstall: true, canOpenDataFactory: true, sourceCheckControl: 'run', ...props,
+    })
+  }
+
+  it('the title is a single page heading and the steps sit in three groups', async () => {
+    const root = await mount()
+    const headings = Array.from(root.querySelectorAll('h1, h2, h3')).map((node) => node.textContent?.trim())
+    expect(headings).toEqual(['开始使用', '一、接上数据来源', '二、把表建好', '三、交给一线'])
+    const groups = Array.from(root.querySelectorAll('[data-testid="stock-prep-getting-started-group"]'))
+    expect(groups.map((group) => group.querySelectorAll('[data-testid="stock-prep-getting-started-step"]').length)).toEqual([4, 1, 2])
+  })
+
+  it('「下一步」 is the first unfinished step THIS account can act on, and only that row opens', async () => {
+    const platform = await mountAnswered()
+    expect(next(platform)).toBe('source-verify')
+    expect(openSteps(platform)).toEqual(['source-verify'])
+    if (app) app.unmount()
+    app = null
+
+    // A workbench admin can neither open 数据工厂 nor run the check: the first thing they can do is ④.
+    const admin = await mountWithReadiness(readiness({ state: 'unknown', status: 403, roles: [] }), { sourceCheckControl: 'denied' })
+    expect(next(admin)).toBe('install-tables')
+    expect(openSteps(admin)).toEqual([])
+  })
+
+  it('「下一步」 stays quiet until the source panel has answered', async () => {
+    // ①a alone would qualify — but a bound source makes it moot, and that answer is still on its way.
+    h.registry = registry({ state: 'absent', sqlCount: 0, totalCount: 0 })
+    const root = await mountWithReadiness(readiness(), { canOpenDataFactory: true, canRunInstall: true, sourcePending: true })
+    expect(badgeOf(root, 'source-register')).toBe('held')
+    expect(next(root)).toBeNull()
+    expect(openSteps(root)).toEqual([])
+  })
+
+  it('with everything done or handed over, 「下一步」 is the trial run — ⑤ never blocks it', async () => {
+    const root = await mountAnswered({ sourcePreflight: sourcePreflight(), preflight: preflight({ ready: true, blockers: [] }) })
+    expect(next(root)).toBe('first-project-run')
+    expect(badgeOf(root, 'grant-access')).toBe('held')
+  })
+
+  it('the reader can open and close any row, and working in a row keeps it open', async () => {
+    const root = await mountAnswered()
+    const toggle = async (step: string) => {
+      ;(fold(root, step).querySelector('summary') as HTMLElement).click()
+      await nextTick()
+    }
+    await toggle('source-register')
+    await toggle('source-verify')
+    expect(openSteps(root)).toEqual(['source-register'])
+    await toggle('grant-access')
+    ;(root.querySelector('[data-testid="stock-prep-getting-started-access-recheck"]') as HTMLButtonElement).click()
+    await flushReadiness()
+    expect(openSteps(root)).toContain('grant-access')
+    // The link in the header opens the row it names.
+    ;(root.querySelector('[data-testid="stock-prep-getting-started-next-go"]') as HTMLButtonElement).click()
+    await nextTick()
+    expect(openSteps(root)).toContain('source-verify')
+  })
+
+  it('a result does not fold the row the reader is working in', async () => {
+    h.registry = registry()
+    h.readiness = readiness()
+    const state = reactive<Props>({ ...defaultProps(), binding: binding(), canRunInstall: true, sourceCheckControl: 'run' })
+    app = createApp({ render: () => renderNode(StockPreparationGettingStarted as Component, { ...state }) })
+    app.mount(container!)
+    await flushReadiness()
+    expect(openSteps(container!)).toEqual(['source-verify'])
+    ;(container!.querySelector('[data-testid="stock-prep-getting-started-run-source-preflight"]') as HTMLButtonElement).click()
+    state.sourcePreflight = sourcePreflight()
+    await nextTick()
+    expect(badgeOf(container!, 'source-verify')).toBe('done')
+    expect(next(container!)).toBe('install-tables')
+    expect(openSteps(container!)).toEqual(['source-verify'])
+  })
+
+  it('a blocked step opens by itself and says why outside its fold', async () => {
+    // Not this reader's step to run, so nothing but 「卡住了」 opens it.
+    const root = await mountAnswered({
+      sourceCheckControl: 'denied',
+      sourcePreflight: sourcePreflight({ verdict: 'no-go', blockers: [{ code: 'SOURCE_UNREACHABLE' }] as never }),
+    })
+    expect(badgeOf(root, 'source-verify')).toBe('blocked')
+    expect(openSteps(root)).toContain('source-verify')
+    ;(fold(root, 'source-verify').querySelector('summary') as HTMLElement).click()
+    await nextTick()
+    const finding = root.querySelector('[data-testid="stock-prep-getting-started-source-finding"]')
+    expect(insideClosedFold(finding)).toBe(false)
+    expect(finding!.textContent).toContain('SOURCE_UNREACHABLE')
+  })
+
+  it('a refused source check says why, with its status, outside the fold', async () => {
+    const root = await mountAnswered({
+      sourcePreflightErrorStatus: 500, sourcePreflightError: { status: 500, text: '没读到。', next: '稍后再试。' },
+    })
+    const error = root.querySelector('[data-testid="stock-prep-getting-started-source-verify-error"]')
+    expect(insideClosedFold(error)).toBe(false)
+    expect(error!.textContent).toContain('没读到。')
+    expect(error!.textContent).toContain('稍后再试。')
+    expect(error!.textContent).toContain('HTTP 500')
+  })
+
+  it('③ cannot be folded away while its panel holds a refusal or an unanswered confirmation', async () => {
+    const root = await mountAnswered({ sourceNeedsAttention: true })
+    expect(fold(root, 'source-bind').open).toBe(true)
+    ;(fold(root, 'source-bind').querySelector('summary') as HTMLElement).click()
+    await nextTick()
+    expect(fold(root, 'source-bind').open).toBe(true)
+  })
+
+  it('denials, missing items and what this page cannot see are readable with every row closed', async () => {
+    const root = await mountWithReadiness(readiness(), {
+      sourceCheckControl: 'denied',
+      preflight: preflight({ blockers: [httpBlocker(), envBlocker()] }),
+      installFailure: { verdict: '没装完。', reason: '原因在这里。' },
+    })
+    expect(openSteps(root)).toEqual([])
+    for (const id of [
+      'link-data-sources-denied',
+      'link-connection-draft-denied',
+      'step-source-verify-denied',
+      'blocker',
+      'blocker-copy',
+      'install-held',
+      'install-failure',
+      'plan-summary',
+      'access-headline',
+      'access-admission',
+      'first-run-tenancy',
+    ]) {
+      expect(insideClosedFold(root.querySelector(`[data-testid="stock-prep-getting-started-${id}"]`)), id).toBe(false)
+    }
+    for (const badge of Array.from(root.querySelectorAll('[data-testid="stock-prep-getting-started-step-badge"]'))) {
+      expect(insideClosedFold(badge)).toBe(false)
+    }
+    // Control: the instructions themselves ARE folded, so the checks above mean something.
+    expect(insideClosedFold(root.querySelector('[data-testid="stock-prep-getting-started-go-project-board"]'))).toBe(true)
   })
 })

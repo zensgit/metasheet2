@@ -78,7 +78,8 @@ import { isApprovalCanvasV2Enabled } from '../services/approval-canvas-flag'
 import { isApprovalCcUnreadBadgeEnabled, isApprovalMineOutcomeBadgeEnabled } from '../services/approval-notify-badge-flags'
 import { isFwbWritebackEnabled } from '../multitable/approval-fwb-activation'
 import { isIntegrationAutomationRunActionEnabled } from '../multitable/automation-run-integration-job'
-import { isAutomationStepOutputsEnabled, isCallConnectionActionEnabled } from '../multitable/automation-call-connection'
+import { isAutomationStepOutputsEnabled, isBranchStepsEnabled, isCallConnectionActionEnabled, isCallConnectionScheduleEnabled, isRowWriteBackEnabled, isStepOnErrorEnabled } from '../multitable/automation-call-connection'
+import { isStepConditionsEnabled } from '../multitable/automation-step-condition-values'
 import { isIntegrationAutomationRunEventEnabled } from '../core/integration-run-events'
 import { isAttendanceGroupEffectivePolicyPanelEnabledForOrgV1 } from '../attendance/w6-group-effective-policy-panel-flag'
 import { extractTenantFromHeaders } from '../db/sharding/tenant-context'
@@ -90,6 +91,7 @@ import { isPlmEnabled, resolveEffectiveProductMode } from '../config/product-mod
 import { getBcryptSaltRounds, resolveRuntimeJwtSecret } from '../security/auth-runtime-config'
 import { DingTalkBusinessError, DingTalkRequestError } from '../integrations/dingtalk/client'
 import { classifyDirectoryFailureText } from '../directory/directory-failure-text'
+import { namedOrgId } from '../org/org-membership-at-home'
 
 const logger = new Logger('AuthRouter')
 
@@ -196,6 +198,16 @@ function buildFeaturePayload(authUser: User) {
     // STEP_OUTPUTS_DISABLED), so the editor offers only what a save would accept.
     integrationAutomationCallConnection: isCallConnectionActionEnabled(),
     automationStepOutputs: isAutomationStepOutputsEnabled(),
+    // Off: such a rule can only be saved switched off and previewed (403 CALL_CONNECTION_SCHEDULE_DISABLED).
+    integrationAutomationCallConnectionSchedule: isCallConnectionScheduleEnabled(),
+    // Off: 403 ROW_WRITEBACK_DISABLED for a rule that names fields to write back to, and no write is offered.
+    integrationAutomationRowWriteBack: isRowWriteBackEnabled(),
+    // Off: 403 STEP_ON_ERROR_DISABLED for a rule whose read or convert step says onError 'continue'.
+    integrationAutomationStepOnError: isStepOnErrorEnabled(),
+    // Off: 403 STEP_CONDITIONS_DISABLED for a rule whose branch asks about a step's result.
+    integrationAutomationStepConditions: isStepConditionsEnabled(),
+    // Off: 403 BRANCH_STEPS_DISABLED for a rule that reads or converts inside a condition branch.
+    integrationAutomationBranchSteps: isBranchStepsEnabled(),
     mode,
   }
 }
@@ -214,7 +226,7 @@ authRouter.get('/dev-token', async (req: Request, res: Response) => {
 
   const userId = typeof req.query.userId === 'string' && req.query.userId.trim() ? req.query.userId.trim() : 'dev-user'
   const tenantId =
-    (typeof req.query.tenantId === 'string' && req.query.tenantId.trim() ? req.query.tenantId.trim() : undefined)
+    namedOrgId(req.query.tenantId)
     || resolveRequestTenantId(req)
   const rolesParam = typeof req.query.roles === 'string' ? req.query.roles : 'admin'
   const permsParam = typeof req.query.perms === 'string'
@@ -321,11 +333,8 @@ function resolveRequestTenantId(req: Request): string | undefined {
   const headers = req.headers as Record<string, unknown> | undefined
   const body = req.body && typeof req.body === 'object' ? req.body as Record<string, unknown> : undefined
   const query = req.query && typeof req.query === 'object' ? req.query as Record<string, unknown> : undefined
-  const resolveString = (value: unknown): string | undefined => {
-    if (typeof value !== 'string') return undefined
-    const trimmed = value.trim()
-    return trimmed.length > 0 ? trimmed : undefined
-  }
+  // MO-A3a: an organization id is taken as given; trimming could name another organization.
+  const resolveString = namedOrgId
 
   return (
     extractTenantFromHeaders(headers)
@@ -1610,7 +1619,7 @@ authRouter.post('/session-org', async (req: Request, res: Response) => {
       || Object.keys(body).length !== 1 || typeof body.orgId !== 'string' || !body.orgId.trim()) {
       return res.status(400).json({ success: false, error: 'An explicit organization is required', code: 'SESSION_ORG_REQUIRED' })
     }
-    const orgId = body.orgId.trim()
+    const orgId = namedOrgId(body.orgId) ?? body.orgId
     const switched = await authService.switchOrdinarySessionOrg(token, user, orgId, {
       ipAddress: getClientIP(req), userAgent: typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'] : null,
     })

@@ -8295,6 +8295,20 @@
               "type": "string"
             }
           },
+          "batchRows": {
+            "type": "object",
+            "description": "Present only on a `batchRows` read.",
+            "properties": {
+              "total": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Number of records of the batch this reader can read. Hidden records are not counted."
+              }
+            },
+            "required": [
+              "total"
+            ]
+          },
           "capabilityOrigin": {
             "$ref": "#/components/schemas/MultitableCapabilityOrigin"
           },
@@ -11073,6 +11087,31 @@
           },
           "sheetId": {
             "type": "string"
+          },
+          "viewId": {
+            "type": "string",
+            "description": "View the source table opens in. Absent when the caller has no view of it to open."
+          },
+          "hiddenFieldIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Returned columns that the stock preparation fill view hides. Absent when there are none."
+          },
+          "groupFieldIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Returned columns the batch was grouped by. Absent when there are none."
+          },
+          "approvalStep": {
+            "type": "boolean",
+            "enum": [
+              true
+            ],
+            "description": "Present while a single approval step is current. Nothing can be filled in there."
           },
           "fields": {
             "type": "array",
@@ -19930,6 +19969,10 @@
           "workflowKey": {
             "type": "string",
             "nullable": true
+          },
+          "detailsOnly": {
+            "type": "boolean",
+            "description": "True when the item can only be handled on its details page. Absent otherwise."
           }
         }
       },
@@ -22354,6 +22397,387 @@
               }
             },
             "maxItems": 100
+          },
+          "details": {
+            "type": "object",
+            "description": "The full comparison of every archived field, with its own counts and page. An older server omits it. The older fields beside it keep their five kinds.",
+            "additionalProperties": false,
+            "required": [
+              "counts",
+              "reviewCount",
+              "notCompared",
+              "page",
+              "rows",
+              "reviewItems"
+            ],
+            "properties": {
+              "counts": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "added",
+                  "removed",
+                  "increased",
+                  "decreased",
+                  "specChanged",
+                  "unitChanged",
+                  "positionChanged",
+                  "levelChanged",
+                  "parentChanged",
+                  "versionChanged",
+                  "materialChanged",
+                  "nameChanged",
+                  "perLevelChanged",
+                  "statusChanged",
+                  "contentChanged"
+                ],
+                "properties": {
+                  "added": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "removed": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "increased": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "decreased": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "specChanged": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "unitChanged": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "positionChanged": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "levelChanged": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "parentChanged": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "versionChanged": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "materialChanged": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "nameChanged": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "perLevelChanged": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "statusChanged": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "contentChanged": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
+              },
+              "reviewCount": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "All review items, on every page."
+              },
+              "notCompared": {
+                "type": "object",
+                "description": "Matched lines per field that could not be compared because the archived evidence is missing.",
+                "additionalProperties": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              },
+              "page": {
+                "type": "object",
+                "description": "Covers rows and reviewItems together, and can have more pages than the older page beside it.",
+                "additionalProperties": false,
+                "required": [
+                  "index",
+                  "count",
+                  "next"
+                ],
+                "properties": {
+                  "index": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "count": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "next": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "nullable": true
+                  }
+                }
+              },
+              "rows": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "snapshotLineId",
+                    "componentCode",
+                    "componentName",
+                    "beforeUnit",
+                    "afterUnit",
+                    "beforeQuantity",
+                    "afterQuantity",
+                    "beforeSpecification",
+                    "afterSpecification",
+                    "changes",
+                    "fields"
+                  ],
+                  "properties": {
+                    "snapshotLineId": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "componentCode": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "componentName": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "beforeUnit": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "afterUnit": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "beforeQuantity": {
+                      "type": "number",
+                      "nullable": true
+                    },
+                    "afterQuantity": {
+                      "type": "number",
+                      "nullable": true
+                    },
+                    "beforeSpecification": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "afterSpecification": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "changes": {
+                      "type": "array",
+                      "description": "positionChanged means that the line is below another parent line than before. Lines that stay below a moved parent are not listed for it. With it, a changed parent or level is among its fields. levelChanged is only for a line without a drawing number that is below another parent line at another BOM level. contentChanged means that the PLM source content or the declared relationship setting of the line differs, also when the line moved. The response does not say which. A total quantity is the exact decimal product of the archived quantities on the BOM path, so increased and decreased hold to the last digit. Where such a quantity is not archived, two totals that differ only by the binary rounding of a multiplication are one quantity.",
+                      "items": {
+                        "type": "string",
+                        "enum": [
+                          "added",
+                          "removed",
+                          "increased",
+                          "decreased",
+                          "specChanged",
+                          "unitChanged",
+                          "positionChanged",
+                          "levelChanged",
+                          "parentChanged",
+                          "versionChanged",
+                          "materialChanged",
+                          "nameChanged",
+                          "perLevelChanged",
+                          "statusChanged",
+                          "contentChanged"
+                        ]
+                      },
+                      "minItems": 1,
+                      "uniqueItems": true
+                    },
+                    "fields": {
+                      "type": "array",
+                      "description": "Changed fields with their archived values. For an added or removed line, the identifying fields of its one side.",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "field",
+                          "before",
+                          "after"
+                        ],
+                        "properties": {
+                          "field": {
+                            "type": "string",
+                            "enum": [
+                              "sourceVersion",
+                              "material",
+                              "componentName",
+                              "parentCode",
+                              "parentVersion",
+                              "parentName",
+                              "bomLevel",
+                              "perLevelQuantity",
+                              "lineStatus"
+                            ]
+                          },
+                          "before": {
+                            "oneOf": [
+                              {
+                                "type": "string",
+                                "nullable": true
+                              },
+                              {
+                                "type": "number"
+                              }
+                            ]
+                          },
+                          "after": {
+                            "oneOf": [
+                              {
+                                "type": "string",
+                                "nullable": true
+                              },
+                              {
+                                "type": "number"
+                              }
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  }
+                },
+                "maxItems": 100
+              },
+              "reviewItems": {
+                "type": "array",
+                "description": "Materials whose lines cannot be compared for certain, by drawing number, name and specification. The reason is a code, never a value. A row and a review item may refer to the same line: the reason names what is unclear, and the certain changes of a line that was matched in both batches are still listed in rows. Lines with position_ambiguous, part_unclear or parent_unclear are matched to none, so no row compares their quantity or position. Where one PLM part has such lines in both batches, one row lists the changes of the part itself, which are its version, material, name and specification. It stands for all lines of that part that are held together, and its snapshotLineId names one of them. An item adds up all lines with one reason, drawing number, name and specification, so several such rows can belong to one item. Such a row has null quantities and units, and says nothing about them. With code_missing no row says positionChanged. Do not add the two counts together as a number of lines.",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "componentCode",
+                    "componentName",
+                    "reason",
+                    "beforeLines",
+                    "afterLines"
+                  ],
+                  "properties": {
+                    "componentCode": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "componentName": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "specification": {
+                      "type": "string",
+                      "nullable": true,
+                      "description": "The stored specification. An older server omits it."
+                    },
+                    "reason": {
+                      "type": "string",
+                      "enum": [
+                        "position_ambiguous",
+                        "position_duplicate",
+                        "position_missing",
+                        "part_unclear",
+                        "parent_unclear",
+                        "code_missing",
+                        "quantity_unreadable",
+                        "unit_missing"
+                      ]
+                    },
+                    "beforeLines": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "afterLines": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  }
+                },
+                "maxItems": 100
+              }
+            }
+          }
+        }
+      },
+      "StockPrepSnapshotChangeRefusal": {
+        "type": "object",
+        "required": [
+          "ok",
+          "error"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "enum": [
+              false
+            ]
+          },
+          "error": {
+            "type": "object",
+            "required": [
+              "code",
+              "message"
+            ],
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "details": {
+                "type": "object",
+                "description": "Why the two batches cannot be compared. Codes only. Other refusals omit the reason.",
+                "properties": {
+                  "reason": {
+                    "type": "string",
+                    "enum": [
+                      "archive_unavailable",
+                      "version_unclear",
+                      "ambiguous",
+                      "incomplete",
+                      "base_missing",
+                      "incomplete_lines",
+                      "ambiguous_lines",
+                      "receipt_missing"
+                    ]
+                  },
+                  "target": {
+                    "type": "string",
+                    "enum": [
+                      "base",
+                      "current"
+                    ],
+                    "description": "The previous batch or the requested batch."
+                  }
+                }
+              }
+            }
           }
         }
       },
@@ -22953,6 +23377,284 @@
           },
           "written": {
             "type": "boolean"
+          }
+        }
+      },
+      "StockPrepRulePlanOrigin": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Where a sheet stands against the shared plan last copied into it. Copies are never live-linked.",
+        "required": [
+          "planId",
+          "planVersion",
+          "sheetChanged",
+          "planState"
+        ],
+        "properties": {
+          "planId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "planVersion": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "sheetChanged": {
+            "type": "boolean",
+            "description": "The plan in use on the sheet no longer matches the copy."
+          },
+          "planState": {
+            "type": "string",
+            "enum": [
+              "same",
+              "updated",
+              "retired",
+              "unreadable"
+            ],
+            "description": "What happened to the shared plan since the copy."
+          }
+        }
+      },
+      "StockPrepRulePlan": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "version",
+          "status",
+          "plan",
+          "updatedAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "active",
+              "retired"
+            ]
+          },
+          "plan": {
+            "type": "object",
+            "nullable": true,
+            "description": "Null when the stored plan cannot be read.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/StockPrepMaterialDispositionPlan"
+              }
+            ]
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          }
+        }
+      },
+      "StockPrepRulePlanList": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "count",
+          "limit",
+          "items",
+          "may"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "limit": {
+            "type": "integer",
+            "enum": [
+              100
+            ]
+          },
+          "items": {
+            "type": "array",
+            "maxItems": 100,
+            "items": {
+              "$ref": "#/components/schemas/StockPrepRulePlan"
+            }
+          },
+          "may": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "set"
+            ],
+            "properties": {
+              "set": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      },
+      "StockPrepRulePlanSaveRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Create: planId null, expectedVersion 0, status active and a plan. Edit: planId, its version, status active and a plan. Retire: status retired and plan null. Restore: status active and plan null.",
+        "required": [
+          "planId",
+          "expectedVersion",
+          "status",
+          "plan"
+        ],
+        "properties": {
+          "planId": {
+            "type": "string",
+            "nullable": true,
+            "pattern": "^srp_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "expectedVersion": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "active",
+              "retired"
+            ]
+          },
+          "plan": {
+            "type": "object",
+            "nullable": true,
+            "description": "The name must not be a reserved preset name.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/StockPrepMaterialDispositionPlan"
+              }
+            ]
+          }
+        }
+      },
+      "StockPrepRulePlanSaved": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "item",
+          "written"
+        ],
+        "properties": {
+          "item": {
+            "$ref": "#/components/schemas/StockPrepRulePlan"
+          },
+          "written": {
+            "type": "boolean"
+          }
+        }
+      },
+      "StockPrepRulePlanApplyRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "expectedTargetId",
+          "expectedVersion",
+          "planId",
+          "expectedPlanVersion",
+          "replaceExisting"
+        ],
+        "properties": {
+          "expectedTargetId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "expectedVersion": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "planId": {
+            "type": "string",
+            "pattern": "^srp_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "expectedPlanVersion": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "replaceExisting": {
+            "type": "boolean",
+            "description": "Permit replacing this sheet's own changes or a same-named copy."
+          }
+        }
+      },
+      "StockPrepRulePlanApplied": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "projectNo",
+          "targetId",
+          "sheetId",
+          "status",
+          "version",
+          "rules",
+          "may",
+          "written",
+          "replaced",
+          "origin"
+        ],
+        "properties": {
+          "projectNo": {
+            "type": "string",
+            "minLength": 1
+          },
+          "targetId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "sheetId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "active",
+              "archived"
+            ]
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "rules": {
+            "$ref": "#/components/schemas/StockPrepMaterialChangeRules"
+          },
+          "may": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "set"
+            ],
+            "properties": {
+              "set": {
+                "type": "boolean"
+              }
+            }
+          },
+          "written": {
+            "type": "boolean"
+          },
+          "replaced": {
+            "type": "boolean"
+          },
+          "origin": {
+            "type": "object",
+            "nullable": true,
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/StockPrepRulePlanOrigin"
+              }
+            ]
           }
         }
       },
@@ -49837,7 +50539,7 @@
       "get": {
         "operationId": "readStockPreparationSnapshotChanges",
         "summary": "Read changes against the preceding received batch",
-        "description": "Requires the pull role. The server resolves the preceding receipt in the same registration. Each page contains up to 100 changed lines.",
+        "description": "Requires the pull role. The server resolves the preceding receipt in the same registration. Each page contains up to 100 changed lines. The details object compares every archived field and has its own page, with up to 100 changed lines and 100 review items for the same page number. A page number is valid while either page has it.",
         "security": [
           {
             "bearerAuth": []
@@ -49916,10 +50618,24 @@
             "$ref": "#/components/responses/Forbidden"
           },
           "404": {
-            "$ref": "#/components/responses/NotFound"
+            "description": "The requested batch or its receipt cannot be verified. The reason receipt_missing means that only the preceding batch has no receipt in the current registration.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StockPrepSnapshotChangeRefusal"
+                }
+              }
+            }
           },
           "409": {
-            "$ref": "#/components/responses/Conflict"
+            "description": "The registration changed, or the two batches cannot be compared. In the second case the details carry a reason code.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StockPrepSnapshotChangeRefusal"
+                }
+              }
+            }
           },
           "500": {
             "description": "Internal server error",
@@ -50160,6 +50876,591 @@
                     },
                     "data": {
                       "$ref": "#/components/schemas/StockPrepMaterialChangeRulesSaved"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request or selector",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Required backend service is unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        }
+      }
+    },
+    "/api/integration/stock-preparation/material-change-rules/usage": {
+      "get": {
+        "operationId": "listStockPreparationMaterialChangeRulesUsage",
+        "summary": "List the registered project sheets and the material change plan each one uses",
+        "description": "Requires the pull role. Returns plan names and whether each plan was adjusted, never the rules themselves. A row whose rules cannot be read has readable=false and does not fail the list.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "in": "query",
+            "name": "tenantId",
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "in": "query",
+            "name": "workspaceId",
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful result for the current tenant",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "private, no-store"
+                  ]
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "data"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "count",
+                        "items"
+                      ],
+                      "properties": {
+                        "count": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "items": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "projectNo",
+                              "targetId",
+                              "sheetId",
+                              "status",
+                              "shared",
+                              "readable",
+                              "version",
+                              "plan",
+                              "copies",
+                              "origin"
+                            ],
+                            "properties": {
+                              "projectNo": {
+                                "type": "string",
+                                "minLength": 1
+                              },
+                              "targetId": {
+                                "type": "string",
+                                "nullable": true,
+                                "description": "The registration, needed to apply a shared plan."
+                              },
+                              "sheetId": {
+                                "type": "string",
+                                "nullable": true
+                              },
+                              "status": {
+                                "type": "string",
+                                "nullable": true,
+                                "enum": [
+                                  "active",
+                                  "archived",
+                                  null
+                                ]
+                              },
+                              "shared": {
+                                "type": "boolean",
+                                "description": "More than one registered project names this sheet, so its rules cannot be edited by project."
+                              },
+                              "readable": {
+                                "type": "boolean"
+                              },
+                              "version": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "nullable": true,
+                                "description": "0 means the rules were never set and the default plan applies. Null when the row is not readable."
+                              },
+                              "plan": {
+                                "type": "object",
+                                "nullable": true,
+                                "additionalProperties": false,
+                                "required": [
+                                  "name",
+                                  "preset",
+                                  "adjusted"
+                                ],
+                                "properties": {
+                                  "name": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 32
+                                  },
+                                  "preset": {
+                                    "type": "string",
+                                    "enum": [
+                                      "std",
+                                      "custom",
+                                      "spare"
+                                    ]
+                                  },
+                                  "adjusted": {
+                                    "type": "boolean",
+                                    "description": "The plan acts differently from the built-in it is based on. The differences themselves are not listed."
+                                  }
+                                }
+                              },
+                              "copies": {
+                                "type": "array",
+                                "maxItems": 20,
+                                "description": "Names of the plans saved as copies with this sheet. The plan in use can be one of them.",
+                                "items": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 32
+                                }
+                              },
+                              "origin": {
+                                "type": "object",
+                                "nullable": true,
+                                "description": "Null when the plan on the sheet is its own, or the row is not readable.",
+                                "allOf": [
+                                  {
+                                    "$ref": "#/components/schemas/StockPrepRulePlanOrigin"
+                                  }
+                                ]
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request or selector",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Required backend service is unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        }
+      }
+    },
+    "/api/integration/stock-preparation/material-change-rules/plans": {
+      "get": {
+        "operationId": "listStockPreparationMaterialRulePlans",
+        "summary": "List the shared material change rule plans",
+        "description": "Requires the pull role. Retired plans are included.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "in": "query",
+            "name": "tenantId",
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "in": "query",
+            "name": "workspaceId",
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful result for the current tenant",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "private, no-store"
+                  ]
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "data"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/StockPrepRulePlanList"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request or selector",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Required backend service is unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        }
+      },
+      "post": {
+        "operationId": "saveStockPreparationMaterialRulePlan",
+        "summary": "Create, edit, retire or restore a shared material change rule plan",
+        "description": "Requires the stock preparation administrator role. No sheet changes. A save that changes nothing returns written=false.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "in": "query",
+            "name": "tenantId",
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "in": "query",
+            "name": "workspaceId",
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StockPrepRulePlanSaveRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful result for the current tenant",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "private, no-store"
+                  ]
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "data"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/StockPrepRulePlanSaved"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request or selector",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "500": {
+            "description": "Internal server error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "Required backend service is unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        }
+      }
+    },
+    "/api/integration/stock-preparation/projects/{projectNo}/target/material-change-rules/apply-plan": {
+      "post": {
+        "operationId": "applyStockPreparationMaterialRulePlan",
+        "summary": "Copy a shared plan into one project sheet",
+        "description": "Requires the stock preparation administrator role. Supply the expected registration, sheet version and plan version. The server reads the plan content itself. Accepted batches keep the rules recorded at receipt.",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "projectNo",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "in": "query",
+            "name": "tenantId",
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "in": "query",
+            "name": "workspaceId",
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StockPrepRulePlanApplyRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful result for the current tenant",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "private, no-store"
+                  ]
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "data"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "enum": [
+                        true
+                      ]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/StockPrepRulePlanApplied"
                     }
                   }
                 }
@@ -56862,6 +58163,10 @@
                   },
                   "order": {
                     "type": "integer"
+                  },
+                  "takePlaceOf": {
+                    "type": "string",
+                    "description": "Id of another field of the same sheet. Moves this field to where that one stands: after it when moving down, before it when moving up. The fields of the sheet are renumbered from 0 in the order they are shown. Not together with order."
                   }
                 }
               }
@@ -57364,6 +58669,15 @@
           },
           {
             "in": "query",
+            "name": "batchRows",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_-]{1,128}$"
+            },
+            "description": "Approval instance id of a pushed batch. Narrows the authorized view to that batch's records before pagination; the view's own filter still applies. Session requests only. Every refusal is the same 404 with code `BATCH_ROWS_UNAVAILABLE`."
+          },
+          {
+            "in": "query",
             "name": "search",
             "schema": {
               "type": "string"
@@ -57781,6 +59095,15 @@
               "maximum": 50,
               "default": 20
             }
+          },
+          {
+            "in": "query",
+            "name": "component",
+            "description": "Record id of the component a manual child is being added under; the answer may then carry childParent.",
+            "schema": {
+              "type": "string",
+              "maxLength": 255
+            }
           }
         ],
         "responses": {
@@ -57813,6 +59136,22 @@
                         },
                         "truncated": {
                           "type": "boolean"
+                        },
+                        "childParent": {
+                          "type": "object",
+                          "required": [
+                            "code",
+                            "name"
+                          ],
+                          "description": "Only with `component`, and only when the server is sure: the parent text a new manual child of that PLM component carries, as its PLM children store it, for this drawing number. Absent otherwise; the caller then keeps the component's own name.",
+                          "properties": {
+                            "code": {
+                              "type": "string"
+                            },
+                            "name": {
+                              "type": "string"
+                            }
+                          }
                         }
                       }
                     }
