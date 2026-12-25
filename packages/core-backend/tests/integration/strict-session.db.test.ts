@@ -1,7 +1,8 @@
 /**
  * MO-S1 strict sessions (ADR v5 I-06), on a real database and a real server. Strict mode is reached the only way tests
  * may: the switch plus the server factory's build override. One server without the override, on the same database,
- * shows what compatibility mode still does.
+ * shows what compatibility mode still does. Sessions are issued, listed, switched and refreshed over HTTP, so the
+ * server's mode reaches those paths the way it reaches the gate.
  *
  * The database is a scratch database of its own, migrated with the production `db:migrate`; the server is imported
  * after DATABASE_URL points there.
@@ -20,13 +21,12 @@ const suite = baseUrl ? describe : describe.skip
 const backendDir = path.resolve(__dirname, '../..')
 const scratchName = `ms2_strict_${randomUUID().replace(/-/g, '').slice(0, 12)}`
 const uid = () => randomUUID().slice(0, 8)
-const ENV_KEYS = ['DATABASE_URL', 'JWT_SECRET', 'RBAC_BYPASS', 'RBAC_TOKEN_TRUST', 'DISABLE_EVENT_BUS', 'MULTI_ORG_ENABLED'] as const
+const ENV_KEYS = [
+  'DATABASE_URL', 'JWT_SECRET', 'RBAC_BYPASS', 'RBAC_TOKEN_TRUST', 'DISABLE_EVENT_BUS', 'MULTI_ORG_ENABLED',
+  'DINGTALK_CLIENT_ID', 'DINGTALK_APP_KEY', 'DINGTALK_CORP_ID', 'DINGTALK_ALLOWED_CORP_IDS',
+] as const
 
 type ServerLike = { start(): Promise<void>; stop(reason?: string): Promise<void>; getAddress(): unknown }
-type AuthServiceLike = {
-  resolveSessionTenantId(userId: string, requested?: string, client?: undefined, strict?: boolean): Promise<string | undefined>
-  listActiveMembershipOrgIds(userId: string, strict?: boolean): Promise<string[]>
-}
 type Reply = { status: number; code?: string; data: Record<string, any> }
 
 suite('MO-S1 strict sessions: one verified, active organization per session request', () => {
@@ -34,17 +34,19 @@ suite('MO-S1 strict sessions: one verified, active organization per session requ
   let db: Pool
   let strict: ServerLike
   let compat: ServerLike
-  let authService: AuthServiceLike
   const saved: Record<string, string | undefined> = {}
-  const orgA = `ss-a-${uid()}`, orgB = `ss-b-${uid()}`, orgC = `ss-c-${uid()}`
+  const orgA = `ss-a-${uid()}`, orgB = `ss-b-${uid()}`, orgC = `ss-c-${uid()}`, orgD = `ss-d-${uid()}`
   const password = 'StrictSession!2345'
   const people = {
-    platform: `ss_platform_${uid()}`, memberB: `ss_member_b_${uid()}`, twoOrgs: `ss_two_${uid()}`,
-    leaver: `ss_leaver_${uid()}`, memberC: `ss_member_c_${uid()}`,
+    platform: `ss_platform_${uid()}`, rbacAdmin: `ss_rbac_admin_${uid()}`, wildcard: `ss_wildcard_${uid()}`,
+    roleWildcard: `ss_role_wildcard_${uid()}`, legacyWildcard: `ss_legacy_wildcard_${uid()}`, flagOnly: `ss_flag_only_${uid()}`, memberB: `ss_member_b_${uid()}`, twoOrgs: `ss_two_${uid()}`,
+    leaver: `ss_leaver_${uid()}`, memberC: `ss_member_c_${uid()}`, halfSuspended: `ss_half_${uid()}`,
   }
   const GROUPS = '/api/approval-template-groups'
   /** A data route with no organization check of its own: whatever refuses a session here is the strict gate. */
   const TEMPLATES = '/api/approval-templates'
+  const sheet = { base: `ss-base-${uid()}`, id: `ss-sheet-${uid()}`, field: `ss-field-${uid()}`, view: `ss-view-${uid()}`, token: `ss-public-${uid()}` }
+  const SEEDED = 'seeded-value'
 
   async function call(server: ServerLike, method: string, route: string, token?: string, body?: unknown, headers: Record<string, string> = {}): Promise<Reply> {
     const { port } = server.getAddress() as { port: number }
@@ -65,6 +67,16 @@ suite('MO-S1 strict sessions: one verified, active organization per session requ
     return reply.data.data.token as string
   }
 
+  /** The organization the signed token names. */
+  const claimOf = (token: string): string | undefined =>
+    (JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf8')) as { tenantId?: string }).tenantId
+
+  const offeredOrgs = async (server: ServerLike, token: string): Promise<string[]> => {
+    const reply = await call(server, 'GET', '/api/auth/session-orgs', token)
+    expect(reply.status, JSON.stringify(reply.data)).toBe(200)
+    return reply.data.data.orgs as string[]
+  }
+
   const groupNames = (reply: Reply): string[] => (reply.data.groups ?? []).map((group: { name: string }) => group.name)
 
   beforeAll(async () => {
@@ -81,6 +93,7 @@ suite('MO-S1 strict sessions: one verified, active organization per session requ
     db = new Pool({ connectionString: url, max: 4 })
 
     for (const key of ENV_KEYS) saved[key] = process.env[key]
+    for (const key of ['DINGTALK_CLIENT_ID', 'DINGTALK_APP_KEY', 'DINGTALK_CORP_ID', 'DINGTALK_ALLOWED_CORP_IDS']) delete process.env[key]
     process.env.DATABASE_URL = url
     process.env.JWT_SECRET = 'mo-s1-strict-session-secret-0123456789-abc'
     process.env.RBAC_BYPASS = 'false'
@@ -90,25 +103,52 @@ suite('MO-S1 strict sessions: one verified, active organization per session requ
 
     const hash = await bcrypt.hash(password, 4)
     await db.query(`INSERT INTO roles (id, name) VALUES ('admin', 'Admin'), ('user', 'User') ON CONFLICT DO NOTHING`)
-    const memberships: Record<keyof typeof people, string[]> = {
-      platform: [], memberB: [orgB], twoOrgs: [orgA, orgB], leaver: [orgB], memberC: [orgC],
+    const accounts: Record<keyof typeof people, { orgs: string[]; role?: 'admin'; isAdmin?: boolean; rbacRole?: 'admin'; permissions: string[] }> = {
+      platform: { orgs: [], role: 'admin', isAdmin: true, rbacRole: 'admin', permissions: [] },
+      rbacAdmin: { orgs: [], rbacRole: 'admin', permissions: [] },
+      wildcard: { orgs: [], permissions: ['*:*'] },
+      roleWildcard: { orgs: [], permissions: [] },
+      legacyWildcard: { orgs: [], permissions: [] },
+      flagOnly: { orgs: [], isAdmin: true, permissions: [] },
+      memberB: { orgs: [orgB], permissions: ['approvals:read', 'multitable:read'] },
+      twoOrgs: { orgs: [orgA, orgB], permissions: ['approvals:read'] },
+      leaver: { orgs: [orgB], permissions: ['approvals:read'] },
+      memberC: { orgs: [orgC], permissions: ['approvals:read'] },
+      halfSuspended: { orgs: [orgA, orgD], permissions: ['approvals:read'] },
     }
     for (const [who, id] of Object.entries(people) as Array<[keyof typeof people, string]>) {
-      const role = who === 'platform' ? 'admin' : 'user'
+      const account = accounts[who]
       await db.query(`INSERT INTO users (id, username, email, name, password_hash, role, is_admin, is_active, activation_status)
-        VALUES ($1, $1, $2, $1, $3, $4, $5, true, 'activated')`, [id, `${id}@strict.test`, hash, role, role === 'admin'])
-      await db.query('INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2) ON CONFLICT DO NOTHING', [id, role])
-      for (const org of memberships[who]) await db.query('INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true)', [id, org])
-      if (who !== 'platform') await db.query(`INSERT INTO user_permissions (user_id, permission_code) VALUES ($1, 'approvals:read')`, [id])
+        VALUES ($1, $1, $2, $1, $3, $4, $5, true, 'activated')`,
+        [id, `${id}@strict.test`, hash, account.role ?? 'user', account.isAdmin === true])
+      await db.query('INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2) ON CONFLICT DO NOTHING', [id, account.rbacRole ?? 'user'])
+      for (const org of account.orgs) await db.query('INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true)', [id, org])
+      for (const code of account.permissions) {
+        await db.query('INSERT INTO permissions (code, name) VALUES ($1, $1) ON CONFLICT DO NOTHING', [code])
+        await db.query('INSERT INTO user_permissions (user_id, permission_code) VALUES ($1, $2)', [id, code])
+      }
     }
+    // The other two ways the '*:*' permission is granted: through a role, and on the account row itself.
+    await db.query(`INSERT INTO permissions (code, name) VALUES ('*:*', '*:*') ON CONFLICT DO NOTHING`)
+    await db.query(`INSERT INTO roles (id, name) VALUES ('ss-operations', 'Operations')`)
+    await db.query(`INSERT INTO role_permissions (role_id, permission_code) VALUES ('ss-operations', '*:*')`)
+    await db.query(`INSERT INTO user_roles (user_id, role_id) VALUES ($1, 'ss-operations')`, [people.roleWildcard])
+    await db.query(`UPDATE users SET permissions = '["*:*"]'::jsonb WHERE id = $1`, [people.legacyWildcard])
     for (const [org, name] of [[orgA, 'A-group'], [orgB, 'B-group'], [orgC, 'C-group']] as const) {
       await db.query(`INSERT INTO approval_template_groups (id, org_id, name, sort_order, created_by) VALUES ($1, $2, $3, 1, $4)`,
         [`g-${org}`, org, name, people.platform])
     }
+    await db.query('INSERT INTO meta_bases (id, name) VALUES ($1, $2)', [sheet.base, 'Strict base'])
+    await db.query('INSERT INTO meta_sheets (id, base_id, name) VALUES ($1, $2, $3)', [sheet.id, sheet.base, 'Strict sheet'])
+    await db.query(`INSERT INTO meta_fields (id, sheet_id, name, type, property, "order") VALUES ($1, $2, 'Name', 'string', '{}'::jsonb, 0)`,
+      [sheet.field, sheet.id])
+    await db.query(`INSERT INTO meta_views (id, sheet_id, name, type, config) VALUES ($1, $2, 'Form', 'form', $3::jsonb)`,
+      [sheet.view, sheet.id, JSON.stringify({ publicForm: { enabled: true, publicToken: sheet.token, accessMode: 'public' } })])
+    await db.query('INSERT INTO meta_records (id, sheet_id, data, version) VALUES ($1, $2, $3::jsonb, 1)',
+      [`ss-record-${uid()}`, sheet.id, JSON.stringify({ [sheet.field]: SEEDED })])
 
     vi.resetModules()
     const { MetaSheetServer } = await import('../../src/index')
-    authService = (await import('../../src/auth/AuthService')).authService as unknown as AuthServiceLike
     const options = { port: 0, host: '127.0.0.1', pluginDirs: [], manageProcessSignals: false }
     strict = new MetaSheetServer({ ...options, multiOrg: { buildCompleteOverride: true, pollMs: 60_000, exitOnLatch: () => undefined } }) as unknown as ServerLike
     compat = new MetaSheetServer({ ...options, multiOrg: { pollMs: 60_000, exitOnLatch: () => undefined } }) as unknown as ServerLike
@@ -143,22 +183,26 @@ suite('MO-S1 strict sessions: one verified, active organization per session requ
     }
     expect((await call(compat, 'GET', TEMPLATES, token)).status).toBe(200)
     expect((await call(strict, 'GET', '/api/auth/me', token)).status).toBe(200)
-    const offered = await call(strict, 'GET', '/api/auth/session-orgs', token)
-    expect(offered.data.data.orgs).toEqual([orgA, orgB].sort())
+    expect(await offeredOrgs(strict, token)).toEqual([orgA, orgB].sort())
     const switched = await call(strict, 'POST', '/api/auth/session-org', token, { orgId: orgB })
     expect(switched.status, JSON.stringify(switched.data)).toBe(200)
     const chosen = await call(strict, 'GET', GROUPS, switched.data.data.token)
     expect([chosen.status, groupNames(chosen)]).toEqual([200, ['B-group']])
   })
 
-  it('a platform administrator without a membership runs the platform commands and nothing else', async () => {
+  it('a platform administrator without a membership runs the platform commands and nothing else, and the report counts exactly those the platform gate admits', async () => {
     const token = await signIn(people.platform)
     const data = await call(strict, 'GET', TEMPLATES, token)
     expect([data.status, data.code]).toEqual([403, 'SESSION_ORG_REQUIRED'])
-    expect((await call(strict, 'GET', '/api/admin/orgs', token)).status).toBe(200)
+    const admitted = [people.platform, people.rbacAdmin, people.wildcard, people.roleWildcard, people.legacyWildcard]
+    for (const who of admitted) {
+      expect((await call(strict, 'GET', '/api/admin/orgs', await signIn(who))).status, who).toBe(200)
+    }
+    // `users.is_admin` alone is not a platform administrator, at the gate or in the count.
+    expect((await call(strict, 'GET', '/api/admin/orgs', await signIn(people.flagOnly))).status).toBe(403)
     const report = await call(strict, 'GET', '/api/admin/directory/sources/readiness', token)
     expect(report.status, JSON.stringify(report.data)).toBe(200)
-    expect(report.data.data.strictMode.platformAdministratorsWithoutOrganization).toBe(1)
+    expect(report.data.data.strictMode.platformAdministratorsWithoutOrganization).toBe(admitted.length)
     expect(report.data.data.strictMode.ready).toBe(false)
     expect(JSON.stringify(report.data.data.strictMode)).not.toContain(people.platform)
   })
@@ -171,39 +215,138 @@ suite('MO-S1 strict sessions: one verified, active organization per session requ
     expect([after.status, after.code]).toEqual([403, 'SESSION_ORG_REQUIRED'])
   })
 
-  it('a suspended organization refuses the next request and is not issued again until it is resumed', async () => {
-    const token = await signIn(people.memberC)
+  it('a suspended organization refuses the next request and is not signed, listed, switched to or renewed until it is resumed', async () => {
+    const before = await signIn(people.memberC)
+    expect(claimOf(before)).toBe(orgC)
     const platform = await signIn(people.platform)
-    expect((await call(strict, 'GET', GROUPS, token)).status).toBe(200)
+    expect((await call(strict, 'GET', GROUPS, before)).status).toBe(200)
     expect((await call(strict, 'POST', `/api/admin/orgs/${orgC}/suspend`, platform)).status).toBe(200)
 
-    const after = await call(strict, 'GET', GROUPS, token)
+    const after = await call(strict, 'GET', GROUPS, before)
     expect([after.status, after.code]).toEqual([403, 'ORG_NOT_ACTIVE'])
-    expect(await authService.resolveSessionTenantId(people.memberC, orgC, undefined, true)).toBeUndefined()
-    expect(await authService.resolveSessionTenantId(people.memberC, undefined, undefined, true)).toBeUndefined()
-    expect(await authService.listActiveMembershipOrgIds(people.memberC, true)).toEqual([])
-    // Compatibility mode (the same database, no build override) behaves as before: the claim is kept.
-    expect(await authService.resolveSessionTenantId(people.memberC, orgC, undefined, false)).toBe(orgC)
-    const before = await call(compat, 'GET', GROUPS, token)
-    expect([before.status, groupNames(before)]).toEqual([200, ['C-group']])
+
+    // Signed: no organization in the token. Listed: nothing. Switched to: refused. Renewed: the claim is dropped.
+    const signed = await signIn(people.memberC)
+    expect(claimOf(signed)).toBeUndefined()
+    const data = await call(strict, 'GET', GROUPS, signed)
+    expect([data.status, data.code]).toEqual([403, 'SESSION_ORG_REQUIRED'])
+    expect(await offeredOrgs(strict, signed)).toEqual([])
+    const refused = await call(strict, 'POST', '/api/auth/session-org', signed, { orgId: orgC })
+    expect([refused.status, refused.code]).toEqual([403, 'SESSION_ORG_NOT_MEMBER'])
+    const renewed = await call(strict, 'POST', '/api/auth/refresh-token', undefined, { token: before })
+    expect(renewed.status, JSON.stringify(renewed.data)).toBe(200)
+    expect(claimOf(renewed.data.data.token)).toBeUndefined()
+
+    // The same database without the build override behaves as before.
+    const compatToken = await signIn(people.memberC, compat)
+    expect(claimOf(compatToken)).toBe(orgC)
+    expect(await offeredOrgs(compat, compatToken)).toEqual([orgC])
+    expect((await call(compat, 'POST', '/api/auth/session-org', compatToken, { orgId: orgC })).status).toBe(200)
+    const compatRenewed = await call(compat, 'POST', '/api/auth/refresh-token', undefined, { token: await signIn(people.memberC, compat) })
+    expect(claimOf(compatRenewed.data.data.token)).toBe(orgC)
 
     expect((await call(strict, 'POST', `/api/admin/orgs/${orgC}/resume`, platform)).status).toBe(200)
-    expect((await call(strict, 'GET', GROUPS, token)).status).toBe(200)
+    const resumed = await signIn(people.memberC)
+    expect(claimOf(resumed)).toBe(orgC)
+    expect((await call(strict, 'GET', GROUPS, resumed)).status).toBe(200)
   })
 
-  it('leaves requests that did not come in on a session token to their own checks', async () => {
+  it('with one of two organizations suspended, a strict sign-in takes the other one and offers only it', async () => {
+    const platform = await signIn(people.platform)
+    expect((await call(strict, 'POST', `/api/admin/orgs/${orgD}/suspend`, platform)).status).toBe(200)
+
+    const token = await signIn(people.halfSuspended)
+    expect(claimOf(token)).toBe(orgA)
+    expect(await offeredOrgs(strict, token)).toEqual([orgA])
+    const read = await call(strict, 'GET', GROUPS, token)
+    expect([read.status, groupNames(read)]).toEqual([200, ['A-group']])
+    const refused = await call(strict, 'POST', '/api/auth/session-org', token, { orgId: orgD })
+    expect([refused.status, refused.code]).toEqual([403, 'SESSION_ORG_NOT_MEMBER'])
+
+    const compatToken = await signIn(people.halfSuspended, compat)
+    expect(claimOf(compatToken)).toBeUndefined()
+    expect(await offeredOrgs(compat, compatToken)).toEqual([orgA, orgD].sort())
+  })
+
+  it('leaves a public form and an API token to their own checks: both read and write what they are for', async () => {
     const claimless = await signIn(people.twoOrgs)
+    const context = `/api/multitable/form-context?sheetId=${sheet.id}&viewId=${sheet.view}&publicToken=${sheet.token}`
     for (const token of [undefined, claimless]) {
-      const form = await call(strict, 'GET', '/api/multitable/form-context?publicToken=not-a-token&viewId=missing', token)
-      expect(form.code).not.toBe('SESSION_ORG_REQUIRED')
-      expect(form.status).not.toBe(503)
+      const form = await call(strict, 'GET', context, token)
+      expect(form.status, JSON.stringify(form.data)).toBe(200)
+      expect(form.data.data.fields.map((field: { name: string }) => field.name)).toEqual(['Name'])
+      const marker = `submitted-${uid()}`
+      const submitted = await call(strict, 'POST', `/api/multitable/views/${sheet.view}/submit`, token,
+        { publicToken: sheet.token, data: { [sheet.field]: marker } })
+      expect(submitted.status, JSON.stringify(submitted.data)).toBe(200)
+      expect((await db.query('SELECT 1 FROM meta_records WHERE sheet_id = $1 AND data ->> $2 = $3', [sheet.id, sheet.field, marker])).rows).toHaveLength(1)
     }
+    // A wrong public token is refused, so the answers above are the form's, not an open route.
+    expect((await call(strict, 'GET', context.replace(sheet.token, 'not-the-token'))).status).toBe(401)
+
     const created = await call(strict, 'POST', '/api/multitable/api-tokens', await signIn(people.memberB), { name: `ss-${uid()}`, scopes: ['records:read'] })
     expect(created.status, JSON.stringify(created.data)).toBe(201)
-    const apiToken = created.data.data.plaintext as string
-    const read = await call(strict, 'GET', '/api/multitable/fields?sheetId=missing', apiToken)
-    expect(read.status, JSON.stringify(read.data)).not.toBe(401)
-    expect(read.code).not.toBe('SESSION_ORG_REQUIRED')
-    expect(read.code).not.toBe('ORG_NOT_ACTIVE')
+    const read = await call(strict, 'GET', `/api/multitable/records?sheetId=${sheet.id}`, created.data.data.plaintext as string)
+    expect(read.status, JSON.stringify(read.data)).toBe(200)
+    expect(read.data.data.records.map((record: { data: Record<string, unknown> }) => record.data[sheet.field])).toContain(SEEDED)
+  })
+
+  /** The sign-in part of the readiness report, as a platform administrator reads it. */
+  async function loginSource(): Promise<Record<string, any>> {
+    const report = await call(strict, 'GET', '/api/admin/directory/sources/readiness', await signIn(people.platform))
+    expect(report.status, JSON.stringify(report.data)).toBe(200)
+    return report.data.data.strictMode.loginSource
+  }
+
+  /** A DingTalk connection; its directory source row is created by the database, keyed in lower case. */
+  async function connect(org: string, name: string, corp: string, appKey: string): Promise<string> {
+    return String((await db.query(`INSERT INTO directory_integrations (org_id, provider, name, corp_id, status, sync_enabled, config)
+      VALUES ($1, 'dingtalk', $2, $3, 'active', false, $4::jsonb) RETURNING id`,
+      [org, name, corp, JSON.stringify({ appKey, appSecret: 'not-a-real-secret' })])).rows[0].id)
+  }
+
+  const none = { configured: false, resolvesToOneBoundSource: false }
+  const resolved = { configured: true, resolvesToOneBoundSource: true }
+  const unresolved = { configured: true, resolvesToOneBoundSource: false }
+
+  it('readiness finds the bound source of a mixed-case enterprise id: the source key is folded to lower case', async () => {
+    const corp = `Corp-Env-${uid()}`, appKey = `env-app-${uid()}`
+    await connect(orgA, 'mixed-case', corp, appKey)
+    expect((await db.query(`SELECT state, tenant_key FROM org_directory_sources WHERE org_id = $1 AND tenant_key = lower($2)`, [orgA, corp])).rows)
+      .toEqual([{ state: 'bound', tenant_key: corp.toLowerCase() }])
+    process.env.DINGTALK_APP_KEY = appKey
+    try {
+      const report = await loginSource()
+      expect(report.met).toBe(true)
+      expect(report).toEqual({ webSelection: none, environment: resolved, met: true })
+    } finally {
+      delete process.env.DINGTALK_APP_KEY
+    }
+  })
+
+  it('readiness checks the application web sign-in actually uses: the one saved in the directory, by the same selection', async () => {
+    const corp = `corp-web-${uid()}`, appKey = `web-app-${uid()}`
+    const first = await connect(orgB, 'web', corp, appKey)
+    await db.query(`INSERT INTO directory_web_login (integration_id, org_id, corp_id, app_key, redirect_uri, updated_by)
+      VALUES ($1, $2, $3, $4, 'https://forms.example.test/login/dingtalk/callback', $5)`, [first, orgB, corp, appKey, people.platform])
+    const single = await loginSource()
+    expect(single.met).toBe(true)
+
+    // A second connection of the same application and enterprise: sign-in can no longer select one of them.
+    await connect(orgC, 'web-duplicate', corp, appKey)
+    const duplicated = await loginSource()
+    expect(duplicated.met).toBe(false)
+    expect(single).toEqual({ webSelection: resolved, environment: none, met: true })
+    expect(duplicated).toEqual({ webSelection: unresolved, environment: none, met: false })
+
+    // The environment's application is still what in-app sign-in uses, so it is checked beside the saved one.
+    process.env.DINGTALK_APP_KEY = `env-app-${uid()}`
+    try {
+      const both = await loginSource()
+      expect(both).toEqual({ webSelection: unresolved, environment: unresolved, met: false })
+      expect(JSON.stringify(both)).not.toContain(corp)
+    } finally {
+      delete process.env.DINGTALK_APP_KEY
+    }
   })
 })
