@@ -15,6 +15,7 @@ describe('registered stock preparation contracts', () => {
     [batch + 'changes', 'get', ['page']],
     [project + 'target/material-change-rules', 'get', ['tenantId', 'workspaceId', 'history']],
     [project + 'target/material-change-rules', 'post', ['tenantId', 'workspaceId']],
+    [integration + 'material-change-rules/usage', 'get', ['tenantId', 'workspaceId']],
     [project + 'refresh/deferred-summary', 'get', ['tenantId']],
     [project + 'refresh/change-plans/current', 'get', ['tenantId', 'recordCursor', 'recordLimit', 'receipt', 'quantityReview']],
     [project + 'refresh/change-plans/dispatch-selected', 'post', []],

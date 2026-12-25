@@ -1,4 +1,4 @@
-import type { YidaTargetSettings } from '../integration/yida-target-settings'
+import { YIDA_SETTING_REASON_HEADER, yidaSettingConflictReason, type YidaTargetSettings } from '../integration/yida-target-settings'
 import { types } from 'node:util'
 import { Router, type ErrorRequestHandler, type Request, type RequestHandler, type Response } from 'express'
 import { yidaOwnerRuntimeErrorCode, type createYidaOwnerRuntime, type YidaOwnerActor } from '../integration/yida-owner-runtime'
@@ -604,6 +604,8 @@ function sendError(res: Response, error: unknown) {
   const initialSuffix = initializationCode?.replace(/^YIDA_INITIALIZATION_/u, '')
   const isInitialization = initialSuffix !== undefined && Object.hasOwn(initializationStatus, initialSuffix)
   const safe = isInitialization ? initializationCode! : code !== undefined && Object.hasOwn(statuses, code) ? code : 'YIDA_OWNER_HTTP_UNAVAILABLE'
+  const settingReason = yidaSettingConflictReason(error)
+  if (settingReason && !res.headersSent && !res.destroyed) res.setHeader(YIDA_SETTING_REASON_HEADER, settingReason)
   if (!res.writableEnded && !res.destroyed) res.status(isInitialization ? initializationStatus[initialSuffix!] : statuses[safe]).json({ ok: false, error: { code: safe } })
 }
 export const yidaOwnerNoStoreMiddleware: RequestHandler = (_req, res, next) => {

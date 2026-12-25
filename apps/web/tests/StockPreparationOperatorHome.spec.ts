@@ -809,11 +809,12 @@ describe('首页项目的表格入口和设置', () => {
     const readVerifiedTodo = vi.fn()
     const onOpenMultitable = vi.fn()
     const onOpenProject = vi.fn()
+    const onOpenProjectSettings = vi.fn()
     const { root, unmount } = mountIsolated(StockPreparationOperatorHome, {
       scope: SCOPE, canPull: false, directoryLoaded: true,
       directory: directoryWith({ projectName, archived, pendingDecisionCount: pending, pulledRowCount: count }),
       projectTargets: targetList(count, unfilled, archived ? 'archived' : 'active'),
-      targetApi: { readVerifiedSheet, readVerifiedTodo }, onOpenMultitable, onOpenProject,
+      targetApi: { readVerifiedSheet, readVerifiedTodo }, onOpenMultitable, onOpenProject, onOpenProjectSettings,
     })
     try {
       expect(find(root, primary)?.textContent?.trim()).toBe('打开表格')
@@ -835,8 +836,10 @@ describe('首页项目的表格入口和设置', () => {
       expect(onOpenMultitable.mock.calls).toEqual([[handle], [handle]])
       expect(onOpenProject).not.toHaveBeenCalled()
       expect(readVerifiedTodo).not.toHaveBeenCalled()
+      expect(onOpenProjectSettings).not.toHaveBeenCalled()
       await click(root, settingsId)
-      expect(onOpenProject.mock.calls).toEqual([[PROJECT_NO]])
+      expect(onOpenProjectSettings.mock.calls).toEqual([[PROJECT_NO]])
+      expect(onOpenProject).not.toHaveBeenCalled()
       expect(onOpenMultitable).toHaveBeenCalledTimes(2)
     } finally { unmount() }
   })
