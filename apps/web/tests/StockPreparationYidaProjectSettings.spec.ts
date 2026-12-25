@@ -214,7 +214,7 @@ describe('StockPreparationYidaProjectSettings', () => {
     ['not-owner', [refuse('YIDA_INITIALIZATION_DENIED', 403)], '负责人账号', []],
     ['sheet-denied', listRefused('YIDA_INITIALIZATION_DENIED', 403), '服务器拒绝了本表', ['-retry']],
     ['unavailable', [refuse('YIDA_INITIALIZATION_UNAVAILABLE', 503)], '还没有开启宜搭', []],
-    ['unavailable', listRefused('YIDA_OWNER_HTTP_UNAVAILABLE', 503), '还没有开启宜搭', []],
+    ['list-unavailable', listRefused('YIDA_OWNER_HTTP_UNAVAILABLE', 503), '首次接入已完成', ['-retry']],
     ['session-changed', [refuse('UNAUTHORIZED', 401)], '请重新打开', ['-retry']],
   ])('explains %s and offers only what helps', async (state, answers, sentence, actions) => {
     await mount()

@@ -619,11 +619,11 @@ describe('物料变更规则 page', () => {
     on('GET', usagePath, () => usageOf([]))
     page()
     expect(text('stock-prep-material-rules-batch-note')).toBe(
-      '这些规则只在开启了分批拉取的项目里使用。没开启的项目，拉取时只会先告诉您一共改几行，确认后一起写入。')
+      '这些规则只在开启了分批拉取的项目里使用。没开启的项目也可以先保存规则，但拉取后不会按规则逐项核对。')
     app?.unmount()
     page(false)
     expect(text('stock-prep-material-rules-batch-note')).toBe(
-      'These rules are used only on projects with batched pulls turned on. On the others, a pull first tells you how many rows will change, and writes them together after you confirm.')
+      'These rules are used only on projects with batched pulls turned on. You can already save rules for the others, but their pulls are not checked item by item against them.')
   })
 
   it('says where each sheet stands against its shared plan', async () => {

@@ -18,13 +18,17 @@
         <p class="muted">{{ hasUnsavedRuleEdit
           ? bi('左边是您还没保存的，右边是最新保存的。这里不会合并。您可以照着重新填。', 'The left side is what you have not saved. The right side is the latest save. Nothing is merged. You can fill yours in again from this list.')
           : bi('仅核对本地已应用方案与最新方案。不会合并、覆盖或下发。', 'Review the applied local plan and latest plan. No changes are merged, overwritten or dispatched.') }}</p>
-        <table v-if="fieldDifferences.length || optionDifferences.length">
+        <table v-if="nameDifference || fieldDifferences.length || optionDifferences.length">
           <thead><tr>
             <th scope="col">{{ bi('变化', 'Change') }}</th>
             <th scope="col">{{ hasUnsavedRuleEdit ? bi('我的修改', 'My edit') : bi('本地', 'Local') }}</th>
             <th scope="col">{{ hasUnsavedRuleEdit ? bi('最新保存', 'Latest saved') : bi('最新', 'Latest') }}</th>
           </tr></thead>
-          <tbody><tr v-for="diff in fieldDifferences" :key="diff.type">
+          <tbody><tr v-if="nameDifference">
+            <th scope="row">{{ bi('方案', 'Plan') }}</th>
+            <td>{{ nameDifference.local }}</td><td>{{ nameDifference.remote }}</td>
+          </tr>
+          <tr v-for="diff in fieldDifferences" :key="diff.type">
             <th scope="row">{{ changeLabel(diff.type) }}</th>
             <td>{{ levelLabel(diff.local) }}</td><td>{{ levelLabel(diff.remote) }}</td>
           </tr>
@@ -35,7 +39,7 @@
           </tr></tbody>
         </table>
         <p v-else>{{ bi('两个方案的字段处置方式相同。', 'The field settings are identical.') }}</p>
-        <p v-if="copiesDiffer" class="muted">{{ bi('两边的副本列表也有变化。重读后只保留本单最新副本。', 'Saved copies differ. Reloading keeps only the latest order copies.') }}</p>
+        <p v-if="copyDifference" class="muted">{{ copyDifference }}</p>
       </div>
     </div>
     <ul v-else-if="!settingsOnly && filterOptions.length" class="totals filters" :aria-label="bi('按分级筛选本页物料', 'Filter materials on this page by level')">
@@ -78,6 +82,7 @@
         :plan-label="planLabel"
         :selected-version="historyVersion"
         :settings-only="settingsOnly"
+        :can-save="writable"
         @choose="chooseHistory"
         @reload="emit('reloadOrder')"
       />
@@ -332,6 +337,8 @@ function copy(plan: DispositionPlan): DispositionPlan {
     ...(plan.actions && { actions: { ...plan.actions } }), ...(plan.manual && { manual: { ...plan.manual } }) }
 }
 
+const naming = ref(false)
+const copyName = ref('')
 const current = ref(defaultPlan('std'))
 const candidate = ref(defaultPlan('std'))
 const selected = ref(defaultPlan('std'))
@@ -345,15 +352,28 @@ const maxSaved = 20
 const baseline = shallowRef<Configuration>()
 const writable = computed(() => !props.paused && props.canSave === true && Boolean(baseline.value))
 const localCopies = computed(() => saved.value.slice(baseline.value?.saved.length ?? 0).map(planLabel))
-const copiesDiffer = computed(() => {
+const copyDifference = computed(() => {
   const remote = props.latest?.rules.saved
-  return remote && (remote.length !== saved.value.length || saved.value.some((plan, index) => !samePlan(plan, remote[index])))
+  if (!remote || (remote.length === saved.value.length && saved.value.every((plan, index) => samePlan(plan, remote[index])))) return ''
+  const names = (plans: readonly DispositionPlan[]) => plans.map(planLabel).join(bi('、', ', ')) || bi('（没有）', '(none)')
+  const mine = names(saved.value), theirs = names(remote)
+  const what = mine === theirs
+    ? bi('两边的副本名称相同，但内容有变化。', 'The copies have the same names on both sides, but their settings differ. ')
+    : bi(`两边的副本列表也不一样：您这边是${mine}；最新保存的是${theirs}。`, `The lists of copies differ as well: yours has ${mine}; the latest saved one has ${theirs}. `)
+  return what + bi('重读后只保留最新保存的副本。', 'Reloading keeps only the latest saved copies.')
 })
+/** The name typed for “save as”. It is an edit of its own, also when the plan itself is unchanged. */
+const newCopyName = computed(() => props.settingsOnly && naming.value ? copyName.value.trim() : '')
 // `current` is already applied. An edit that is not saved yet stays on `candidate`
 // (`selected` is only which slot a save would replace; `trialCopies` are extra plans).
 // Reading `current` here would hide that edit after someone else saves.
-const hasUnsavedRuleEdit = computed(() => !samePlan(candidate.value, current.value))
+const hasUnsavedRuleEdit = computed(() => newCopyName.value !== '' || !samePlan(candidate.value, current.value))
 const planForComparison = computed(() => hasUnsavedRuleEdit.value ? candidate.value : current.value)
+const nameDifference = computed(() => {
+  const mine = planForComparison.value, latest = props.latest?.rules.active
+  if (!latest || (mine.preset === latest.preset && (newCopyName.value || displayName(mine)) === displayName(latest))) return null
+  return { local: newCopyName.value || planLabel(mine), remote: planLabel(latest) }
+})
 const optionDifferences = computed(() => props.latest ? preferenceDifferences(planForComparison.value, props.latest.rules.active) : [])
 const fieldDifferences = computed(() => {
   const latest = props.latest?.rules.active
@@ -375,7 +395,7 @@ const hasDraft = computed(() => dirty.value || hasUnappliedTrial.value)
 // Browsing a template or history is not itself an edit. Keep unapplied custom
 // fields separate so restoring a draft never applies it to the freshly read rows.
 const hasEdits = computed(() => dirty.value || trialCopies.value.length > 0
-  || (props.settingsOnly && naming.value && !!copyName.value.trim())
+  || newCopyName.value !== ''
   || (!samePlan(candidate.value, selected.value) && !samePlan(candidate.value, current.value)))
 function captureDraft(): RuleEditorDraft | null {
   if (!hasEdits.value) return null
@@ -388,7 +408,7 @@ function captureDraft(): RuleEditorDraft | null {
     ...(props.settingsOnly && naming.value && keepTrial ? { copyName: copyName.value } : {}),
   }
 }
-defineExpose({ hasDraft, hasEdits, captureDraft })
+defineExpose({ hasDraft, hasEdits, hasUnsavedRuleEdit, captureDraft })
 const canSubmit = computed(() => writable.value && dirty.value && !props.saving && !props.blocked && !hasUnappliedTrial.value)
 // Older orders stored a renamed template only in active. A named saved copy
 // has its own slot and must never replace its source preset.
@@ -411,8 +431,6 @@ const builtinChanged = computed(() => builtinSelected.value && !samePlan(candida
 const builtinRestored = computed(() => builtinSelected.value && !builtinChanged.value && !samePlan(selected.value, candidate.value))
 const renamedBuiltins = computed(() => options.value.slice(0, presets.length)
   .filter(plan => !equalName(plan.name, defaultPlan(plan.preset).name) && !equalName(plan.name, englishNames[plan.preset])))
-const naming = ref(false)
-const copyName = ref('')
 const copyInput = ref<HTMLInputElement>()
 const copyButton = ref<HTMLButtonElement>()
 const open = ref(false)
@@ -645,7 +663,8 @@ function saveOrder() {
 watch(current, plan => emit('preview', copy(plan)))
 watch(hasDraft, pending => { if (pending) emit('edited') })
 watch(() => props.loadHistory, () => {
-  if (historyVersion.value !== null) select(current.value)
+  // On a settings page an earlier plan stays chosen after a refused save: it is what the person wanted to save.
+  if (historyVersion.value !== null && !(props.settingsOnly && props.paused)) select(current.value)
 })
 watch(
   [() => props.scopeKey, () => props.configuration],

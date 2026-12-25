@@ -226,7 +226,9 @@ async function compareLatest() {
   }
 }
 function discardAndReload() {
-  if (hasEdits() && !window.confirm(bi('放弃未保存的方案修改，重新读取本单？', 'Discard your unsaved plan changes and reload this order?'))) return
+  // On a settings page a save writes the plan that is chosen, so a choice alone is worth a question too.
+  const chosen = props.settingsOnly && state.value?.canSave && panel.value?.hasUnsavedRuleEdit
+  if ((hasEdits() || chosen) && !window.confirm(bi('放弃未保存的方案修改，重新读取本单？', 'Discard your unsaved plan changes and reload this order?'))) return
   if (problem.value !== 'read') drafts?.clear()
   heading.value?.focus()
   void reload()

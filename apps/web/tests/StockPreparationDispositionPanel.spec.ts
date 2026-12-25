@@ -965,9 +965,9 @@ describe('Order disposition plan history', () => {
     api.read.mockResolvedValueOnce(state)
     await click('对照本单最新方案')
     expect(host.textContent).toContain('本单最新方案 v4 · 最新版')
-    expect(host.textContent).toContain('副本列表')
-    expect(host.querySelectorAll('tbody tr')).toHaveLength(1)
-    expect(host.querySelector('tbody')?.textContent).toMatch(/版本变更.*提示变化.*必须确认/s)
+    expect(host.textContent).toContain('您这边是Order copy、本地试制方案；最新保存的是Order copy。')
+    expect([...host.querySelectorAll('tbody tr')].map(row => [...row.children].map(cell => cell.textContent?.trim())))
+      .toEqual([['方案', '本地试制方案', '最新版'], ['版本变更', '提示变化', '必须确认']])
     expect(host.querySelector('.current-name')?.textContent).toBe('本地试制方案')
     expect(host.querySelector('[data-testid="stock-prep-project-material-change-rules-set"]')).toBeNull()
     expect(onPreview).toHaveBeenLastCalledWith(null)
@@ -1097,13 +1097,14 @@ describe('Order disposition plan history', () => {
     expect(api.save).not.toHaveBeenCalled()
   })
 
-  async function mountRuleSettings(isZh = true) {
+  async function mountRuleSettings(isZh = true, canSave = true, history?: MaterialRulesApi['history']) {
     const api = {
-      read: vi.fn(async (key: string) => projectState(key, true)),
+      read: vi.fn(async (key: string) => projectState(key, canSave)),
       save: vi.fn(async (state: MaterialRulesState, rules: Configuration) => ({ ...state, version: state.version + 1, rules })),
+      history,
     } satisfies MaterialRulesApi
     mountRoot(() => h(StockPreparationOrderDisposition, {
-      binding: { ...projectState('Order A', true), status: 'active' },
+      binding: { ...projectState('Order A', canSave), status: 'active' },
       rows: [], settingsOnly: true, api, isZh,
     }))
     await flushUpdates()
@@ -1197,6 +1198,68 @@ describe('Order disposition plan history', () => {
     expect(consent).toHaveBeenCalledTimes(2)
   })
 
+  it.each(['售后备件', 'v2 · 售后备件'])('asks as well when the plan was only chosen: %s', async (choice) => {
+    const api = await mountRuleSettings(true, true, vi.fn(async () => [{ version: 2, active: defaultPlan('spare') }]))
+    const consent = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    api.save.mockRejectedValue(new StockPreparationConfirmApiError(409, 'CONFLICT', null))
+    if (choice.startsWith('v2')) await click('查看历史方案')
+    await click(choice)
+    await click('保存')
+    await click('放弃本地修改并重读')
+    expect(consent).toHaveBeenCalledOnce()
+    expect(api.read).toHaveBeenCalledOnce()
+    consent.mockReturnValue(true)
+    await click('放弃本地修改并重读')
+    expect(api.read).toHaveBeenCalledTimes(2)
+  })
+
+  it('asks nothing of a person who can only look at the plans', async () => {
+    const history = vi.fn().mockRejectedValue(new StockPreparationConfirmApiError(409, 'CONFLICT', null))
+    const api = await mountRuleSettings(true, false, history)
+    const consent = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    await click('售后备件')
+    await click('查看历史方案')
+    await click('放弃本地修改并重读本单')
+    expect(consent).not.toHaveBeenCalled()
+    expect(api.read).toHaveBeenCalledTimes(2)
+  })
+
+  async function conflictWith(api: Awaited<ReturnType<typeof mountRuleSettings>>, save: string, saved: Configuration['saved']) {
+    api.save.mockRejectedValueOnce(new StockPreparationConfirmApiError(409, 'CONFLICT', null))
+    await click(save)
+    api.read.mockResolvedValueOnce({ ...projectState('Order A', true), version: 4, rules: { active: defaultPlan('std'), saved } })
+    await click('对照本单最新方案')
+  }
+
+  it.each([
+    ['another plan', '售后备件', async () => { await click('售后备件') }, '保存'],
+    ['a renamed copy', '改过的名字', async () => { await click('Order copy'); await namePlan('改过的名字') }, '保存'],
+    ['a new copy', '另存的名字', async () => {
+      await click('另存为')
+      const input = host.querySelector<HTMLInputElement>('[data-testid="stock-prep-rule-copy-name"]')!
+      input.value = '另存的名字'
+      input.dispatchEvent(new Event('input'))
+      await nextTick()
+    }, '确认另存为'],
+  ])('the comparison names %s that was not saved', async (_label, name, change, save) => {
+    const api = await mountRuleSettings()
+    await change()
+    await conflictWith(api, save, projectState('Order A', true).rules.saved)
+    expect(comparisonHead()).toEqual(['变化', '我的修改', '最新保存'])
+    expect(comparisonRows()[0]).toEqual(['方案', name, '标准设备'])
+    expect(host.textContent).not.toContain('重读后只保留最新保存的副本')
+  })
+
+  it.each([
+    ['one was added', [{ ...defaultPlan('std'), name: 'Order copy' }, { ...defaultPlan('spare'), name: '别人的副本' }], '您这边是Order copy；最新保存的是Order copy、别人的副本。'],
+    ['all were removed', [], '您这边是Order copy；最新保存的是（没有）。'],
+    ['one was changed', [{ ...defaultPlan('std'), name: 'Order copy', overrides: { name_changed: 'must' } }], '两边的副本名称相同，但内容有变化。'],
+  ] as Array<[string, Configuration['saved'], string]>)('the comparison says how the saved copies differ: %s', async (_label, saved, sentence) => {
+    const api = await mountRuleSettings()
+    await conflictWith(api, '保存', saved)
+    expect(host.textContent).toContain(sentence + '重读后只保留最新保存的副本。')
+  })
+
   it('says from when saved rules are used', async () => {
     await mountRuleSettings()
     await pick('stock-prep-rule-level-version_changed', 'must')
@@ -1215,5 +1278,12 @@ describe('Order disposition plan history', () => {
     expect(host.textContent).toContain(isZh ? '选一个以前的方案，保存后重新启用' : 'Pick an earlier plan')
     expect(host.textContent).not.toContain(isZh ? '试算本页数据' : 'classify this page')
     expect(loadHistory).toHaveBeenCalledOnce()
+  })
+
+  it.each([true, false])('tells nobody to save an earlier plan who cannot (zh %s)', async (isZh) => {
+    await mountRuleSettings(isZh, false, vi.fn(async () => [{ version: 2, active: defaultPlan('spare') }]))
+    await click(isZh ? '查看历史方案' : 'View plan history')
+    expect(host.textContent).toContain(isZh ? '选一个可以查看当时启用的方案' : 'Pick one to see the plan that was active then')
+    expect(host.textContent).not.toContain(isZh ? '保存后重新启用' : 'After you save')
   })
 })

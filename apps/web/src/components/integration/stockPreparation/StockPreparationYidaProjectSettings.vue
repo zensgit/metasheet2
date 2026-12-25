@@ -80,7 +80,7 @@ const emit = defineEmits<{ (e: 'open-sheet'): void; (e: 'open-setup'): void; (e:
 const { locale } = useLocale()
 const bi = (zh: string, en: string) => locale.value === 'zh-CN' ? zh : en
 
-type Shown = Exclude<StockPrepYidaConfiguration['status'] | YidaSettingsAccess, 'idle' | 'checking'> | 'reading' | 'no-fields' | 'sheet-unavailable'
+type Shown = Exclude<StockPrepYidaConfiguration['status'] | YidaSettingsAccess, 'idle' | 'checking'> | 'reading' | 'no-fields' | 'sheet-unavailable' | 'list-unavailable'
 interface Message { zh: string; en: string; action?: 'recheck' | 'retry' }
 const messages: Record<Exclude<Shown, 'ready'>, Message> = {
   reading: { zh: '正在读取宜搭配置…', en: 'Reading the Yida settings…' },
@@ -98,6 +98,7 @@ const messages: Record<Exclude<Shown, 'ready'>, Message> = {
   'not-owner': { zh: '只有首次接入时登记的负责人账号可以配置宜搭，并且该账号需要集成管理员权限。', en: 'Only the owner account registered at first-time setup can configure Yida. It also needs integration administrator permission.' },
   'sheet-denied': { zh: '服务器拒绝了本表的宜搭配置。请核对读取和导出权限、所用的列是否已被删除或当前账号不能读取，以及本表是否已归档或启用分批拉取试点。', en: 'The server refused Yida settings for this sheet. Check read and export permission, whether a column it uses was deleted or cannot be read by your account, and whether the sheet is archived or in the batched-pull pilot.', action: 'retry' },
   unavailable: { zh: '读不到宜搭配置。多半是还没有开启宜搭，也可能是没有登记接入负责人，或者网络不通。请联系实施人员。', en: 'The Yida settings cannot be read. Most often Yida is not turned on. It can also mean no setup owner was registered, or the network is down. Ask the implementation team.' },
+  'list-unavailable': { zh: '首次接入已完成，但暂时读不到本表的宜搭配置。请重新读取；还是不行，请联系实施人员。', en: 'First-time setup is finished, but the Yida settings of this sheet cannot be read right now. Read them again. If that does not help, ask the implementation team.', action: 'retry' },
   'session-changed': { zh: '登录状态已变化，请重新打开。', en: 'Your sign-in changed. Open this again.', action: 'retry' },
 }
 
@@ -116,6 +117,8 @@ const shown = computed<Shown>(() => {
   if (answer.value.sheetId !== props.sheetId) return 'changed'
   if (!answer.value.fields.length) return 'no-fields'
   const access = controller.value?.access.value ?? 'checking'
+  // Once the setup status was read, YiDa is known to be on and to have an owner.
+  if (access === 'unavailable' && controller.value?.state.value) return 'list-unavailable'
   if (access === 'ready' && controller.value?.loaded.value && !controller.value.columns.value.length) return 'no-fields'
   return access === 'idle' || access === 'checking' ? 'reading' : access
 })

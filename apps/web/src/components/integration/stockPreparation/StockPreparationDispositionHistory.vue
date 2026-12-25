@@ -5,7 +5,10 @@
     </button>
     <template v-if="open">
       <p class="hint">
-        {{ settingsOnly
+        {{ settingsOnly && !canSave
+          ? bi('最多显示本单最近 10 个历史版本。选一个可以查看当时启用的方案。这里不还原当时的批次，也不会改动历史或本单副本。',
+            'View up to 10 recent versions for this order. Pick one to see the plan that was active then. This does not reconstruct the old batch or change history or this order’s copies.')
+          : settingsOnly
           ? bi('最多显示本单最近 10 个历史版本。选一个以前的方案，保存后重新启用。这里不还原当时的批次，也不会改动历史或本单副本。',
             'View up to 10 recent versions for this order. Pick an earlier plan. After you save, that plan is used again. This does not reconstruct the old batch or change history or this order’s copies.')
           : bi('最多显示本单最近 10 个历史版本。选择当时启用的方案，按现行分级方式试算本页数据。这里不还原当时的批次，也不会改动历史或本单副本。',
@@ -43,6 +46,7 @@ const props = defineProps<{
   selectedVersion: number | null
   /** This page has settings and no rows, so a history choice cannot classify page data. */
   settingsOnly?: boolean
+  canSave?: boolean
 }>()
 const emit = defineEmits<{ choose: [entry: MaterialRulesHistoryEntry]; reload: [] }>()
 const bi = (zh: string, en: string) => props.isZh ? zh : en
