@@ -92,7 +92,7 @@ paths:
   /api/multitable/sheets/{sheetId}/batch-pushes/preview:
     post:
       summary: Create or reload a batch push plan
-      description: Saves the selected records, their versions and grouping as a plan owned by the caller. Requires table read, approval submission, readable source records and grouping fields, and readable scope for any configured template. Approval instances are created by the group send operation.
+      description: Saves the selected records, their versions and grouping as a plan owned by the caller. Requires table read, approval submission, readable source records and grouping fields, and readable scope for any configured template. Approval instances are created by the group send operation. Repeating an operation ID with the same selection returns its saved plan. A record deleted since then is marked missing in it.
       security: [ { bearerAuth: [] } ]
       parameters:
         - { in: path, name: sheetId, required: true, schema: { type: string } }
@@ -157,7 +157,7 @@ paths:
   /api/multitable/batch-pushes/{pushId}:
     get:
       summary: Read a batch push plan
-      description: Requires plan ownership, table read, approval submission and readable source records and grouping fields.
+      description: Requires plan ownership, table read, approval submission and readable source records and grouping fields. Deleted records are marked missing in their group.
       security: [ { bearerAuth: [] } ]
       parameters:
         - { in: path, name: pushId, required: true, schema: { type: string, format: uuid } }
@@ -165,7 +165,7 @@ paths:
         '200': *batchPlanResponse
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { description: Table or source access denied, content: *batchErrorContent }
-        '404': { description: Plan or source unavailable to the caller, content: *batchErrorContent }
+        '404': { description: Plan or source sheet unavailable to the caller, content: *batchErrorContent }
         '500': *batchInternalError
   /api/multitable/batch-pushes/{pushId}/route-preview:
     post:
@@ -201,14 +201,14 @@ paths:
         '400': { description: Invalid request or ineligible template or form values, content: *batchErrorContent }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { description: Source or approval access denied, content: *batchErrorContent }
-        '404': { description: 'Plan, unsent group, source or requester unavailable', content: *batchErrorContent }
-        '409': { description: Publication or owner routing has changed, content: *batchErrorContent }
+        '404': { description: 'Plan, unsent group, source sheet or requester unavailable', content: *batchErrorContent }
+        '409': { description: 'Publication or owner routing has changed, or a source record was deleted', content: *batchErrorContent }
         '422': { description: Group owners or workflow input cannot be resolved, content: *batchErrorContent }
         '500': *batchInternalError
   /api/multitable/batch-pushes/{pushId}/groups/{groupId}/send:
     post:
       summary: Send one batch group to approval
-      description: Requires plan ownership, table and source read access, approval submission, readable template scope and approval creation authority. A new request requires the active definition ID. An empty object retries the exact prepared request. A group already bound to an approval can return that binding without creating a duplicate.
+      description: Requires plan ownership, table and source read access, approval submission, readable template scope and approval creation authority. A new request requires the active definition ID. A body without request content retries the exact prepared request. Either may carry the reviewed group revision. A group already bound to an approval can return that binding without creating a duplicate.
       security: [ { bearerAuth: [] } ]
       parameters:
         - { in: path, name: pushId, required: true, schema: { type: string, format: uuid } }
@@ -219,14 +219,18 @@ paths:
             schema:
               oneOf:
                 - $ref: '#/components/schemas/MultitableBatchApprovalRequest'
-                - { type: object, additionalProperties: false, maxProperties: 0, description: Retry the exact saved request for this group. }
+                - type: object
+                  additionalProperties: false
+                  description: Retry the exact saved request for this group.
+                  properties:
+                    revision: { type: string, minLength: 1, maxLength: 200, description: Group revision that was reviewed. A mismatch on an unsent group returns 409. }
       responses:
         '200': *batchPlanResponse
         '400': { description: Invalid request or workflow input or no prepared request to retry, content: *batchErrorContent }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { description: Source or approval access denied, content: *batchErrorContent }
         '404': { description: 'Plan, group, source or requester unavailable', content: *batchErrorContent }
-        '409': { description: 'Prepared request, source snapshot, publication or result configuration conflict', content: *batchErrorContent }
+        '409': { description: 'Prepared request, reviewed revision, source snapshot, publication or result configuration conflict, or a deleted source record', content: *batchErrorContent }
         '422': { description: Group owners or workflow input cannot be resolved, content: *batchErrorContent }
         '500': *batchInternalError
   /api/multitable/batch-pushes/{pushId}/groups/{groupId}/refresh:
@@ -241,8 +245,8 @@ paths:
         '200': *batchPlanResponse
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { description: Table or source access denied, content: *batchErrorContent }
-        '404': { description: 'Plan, group or source unavailable', content: *batchErrorContent }
-        '409': { description: Owner field unavailable or group owners changed, content: *batchErrorContent }
+        '404': { description: 'Plan, group or source sheet unavailable', content: *batchErrorContent }
+        '409': { description: 'Owner field unavailable, group owners changed or a source record was deleted', content: *batchErrorContent }
         '422': { description: Group owners missing or ineligible, content: *batchErrorContent }
         '500': *batchInternalError
   /api/multitable/sheets/{sheetId}/batch-result-config:
@@ -1419,6 +1423,12 @@ paths:
                   additionalProperties: true
                 order:
                   type: integer
+                takePlaceOf:
+                  type: string
+                  description: >-
+                    Id of another field of the same sheet. Moves this field to where that one stands: after it when
+                    moving down, before it when moving up. The fields of the sheet are renumbered from 0 in the order
+                    they are shown. Not together with order.
       responses:
         '200':
           description: OK
@@ -1666,6 +1676,13 @@ paths:
           schema: { type: boolean, default: false }
           description: Restrict the authorized view to stock preparation manual supplementary rows before pagination.
         - in: query
+          name: batchRows
+          schema: { type: string, pattern: '^[a-zA-Z0-9_-]{1,128}$' }
+          description: >-
+            Approval instance id of a pushed batch. Narrows the authorized view to that batch's records before
+            pagination; the view's own filter still applies. Session requests only. Every refusal is the same 404
+            with code `BATCH_ROWS_UNAVAILABLE`.
+        - in: query
           name: search
           schema: { type: string }
           description: Case-insensitive partial match across text/number fields
@@ -1795,6 +1812,10 @@ paths:
           name: attachmentId
           required: true
           schema: { type: string }
+        - in: query
+          name: recordId
+          schema: { type: string }
+          description: The record to remove the file from; by default the record the file belongs to. Required (400 otherwise) while a record the file does not belong to lists it, such as a copied row, or any record when the file belongs to none. The stored file is deleted once no record lists it, a deleted row that can still be restored included.
       responses:
         '200':
           description: OK
@@ -1861,6 +1882,10 @@ paths:
         - { in: path, name: sheetId, required: true, schema: { type: string } }
         - { in: query, name: q, schema: { type: string, maxLength: 200 } }
         - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 50, default: 20 } }
+        - in: query
+          name: component
+          description: Record id of the component a manual child is being added under; the answer may then carry childParent.
+          schema: { type: string, maxLength: 255 }
       responses:
         '200':
           description: Parent choices after applying record and field visibility.
@@ -1879,6 +1904,16 @@ paths:
                         type: array
                         items: { $ref: '#/components/schemas/StockPreparationManualParentOption' }
                       truncated: { type: boolean }
+                      childParent:
+                        type: object
+                        required: [code, name]
+                        description: >-
+                          Only with `component`, and only when the server is sure: the parent text a new manual child
+                          of that PLM component carries, as its PLM children store it, for this drawing number.
+                          Absent otherwise; the caller then keeps the component's own name.
+                        properties:
+                          code: { type: string }
+                          name: { type: string }
         '403': { $ref: '#/components/responses/Forbidden' }
         '409': { $ref: '#/components/responses/Conflict' }
   /api/multitable/sheets/{sheetId}/manual-rows:

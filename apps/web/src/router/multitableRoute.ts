@@ -34,6 +34,8 @@ export function resolveMultitableRouteProps(route: MultitableRouteSource) {
     baseId: firstQueryValue(route.query.baseId),
     sheetId: typeof route.params.sheetId === 'string' ? route.params.sheetId : undefined,
     viewId: typeof route.params.viewId === 'string' ? route.params.viewId : undefined,
+    // An empty value still asks for a batch: `-` names none, so it is refused instead of opening the whole table.
+    batchRows: route.query.batchRows === undefined ? undefined : firstQueryValue(route.query.batchRows)?.trim() || '-',
     recordId: firstQueryValue(route.query.recordId),
     commentId: firstQueryValue(route.query.commentId),
     fieldId: firstQueryValue(route.query.fieldId),

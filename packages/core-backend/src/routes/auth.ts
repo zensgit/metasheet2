@@ -78,6 +78,8 @@ import { isApprovalCanvasV2Enabled } from '../services/approval-canvas-flag'
 import { isApprovalCcUnreadBadgeEnabled, isApprovalMineOutcomeBadgeEnabled } from '../services/approval-notify-badge-flags'
 import { isFwbWritebackEnabled } from '../multitable/approval-fwb-activation'
 import { isIntegrationAutomationRunActionEnabled } from '../multitable/automation-run-integration-job'
+import { isAutomationStepOutputsEnabled, isBranchStepsEnabled, isCallConnectionActionEnabled, isCallConnectionScheduleEnabled, isRowWriteBackEnabled, isStepOnErrorEnabled } from '../multitable/automation-call-connection'
+import { isStepConditionsEnabled } from '../multitable/automation-step-condition-values'
 import { isIntegrationAutomationRunEventEnabled } from '../core/integration-run-events'
 import { isAttendanceGroupEffectivePolicyPanelEnabledForOrgV1 } from '../attendance/w6-group-effective-policy-panel-flag'
 import { extractTenantFromHeaders } from '../db/sharding/tenant-context'
@@ -191,6 +193,20 @@ function buildFeaturePayload(authUser: User) {
     // published and received. The SAME predicate gates publish, receipt and dispatch. Not a new flag. Never
     // inferred from role/mode/plugin state.
     integrationAutomationRunEvent: isIntegrationAutomationRunEventEnabled(),
+    // iPaaS S3-a1: the two switches the call_connection save gate reads (403 CALL_CONNECTION_DISABLED /
+    // STEP_OUTPUTS_DISABLED), so the editor offers only what a save would accept.
+    integrationAutomationCallConnection: isCallConnectionActionEnabled(),
+    automationStepOutputs: isAutomationStepOutputsEnabled(),
+    // Off: such a rule can only be saved switched off and previewed (403 CALL_CONNECTION_SCHEDULE_DISABLED).
+    integrationAutomationCallConnectionSchedule: isCallConnectionScheduleEnabled(),
+    // Off: 403 ROW_WRITEBACK_DISABLED for a rule that names fields to write back to, and no write is offered.
+    integrationAutomationRowWriteBack: isRowWriteBackEnabled(),
+    // Off: 403 STEP_ON_ERROR_DISABLED for a rule whose read or convert step says onError 'continue'.
+    integrationAutomationStepOnError: isStepOnErrorEnabled(),
+    // Off: 403 STEP_CONDITIONS_DISABLED for a rule whose branch asks about a step's result.
+    integrationAutomationStepConditions: isStepConditionsEnabled(),
+    // Off: 403 BRANCH_STEPS_DISABLED for a rule that reads or converts inside a condition branch.
+    integrationAutomationBranchSteps: isBranchStepsEnabled(),
     mode,
   }
 }

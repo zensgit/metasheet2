@@ -3,7 +3,10 @@ import type { MetaField, MetaRecord } from '../types'
 export interface BatchPushField { id: string; name: string; type: string }
 export interface BatchPushGroup {
   id: string; position: number; values: unknown[]
-  records: Array<{ id: string; label: string; data: Record<string, unknown>; changed: boolean }>
+  /** Names the record versions and values shown. Send it back so the server can refuse a group that changed since. */
+  revision?: string
+  /** A missing record was deleted. Its data is empty and it also counts as changed. */
+  records: Array<{ id: string; label: string; data: Record<string, unknown>; changed: boolean; missing?: boolean }>
   instanceId: string | null; status: string; errorCode: string | null; hasRequest: boolean
   ownerIds?: string[] | null
 }
@@ -55,6 +58,13 @@ export interface BatchIndependentResult {
 export interface BatchPushContext {
   postProgress?: BatchPostProgress[]
   groupId: string; sheetId: string; fields: BatchPushField[]; rows: MetaRecord[]; changedRecordIds: string[]
+  /** The view the source table opens in. Absent when the reader has no view of it to open. */
+  viewId?: string
+  /** Columns the stock-preparation fill view hides (system columns). Collapsed by default here too. */
+  hiddenFieldIds?: string[]
+  groupFieldIds?: string[]
+  /** The approval is at an approval step, where nothing can be filled. */
+  approvalStep?: true
   handling?: BatchResultHandling | null
   independentResults?: BatchIndependentResult[]
 }

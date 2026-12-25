@@ -37,7 +37,7 @@ const definitionsResponse = () => new Response(JSON.stringify({ success: true, r
   { fieldId: 'numberField_qty01', label: '数量', componentName: 'NumberField', behavior: 'NORMAL' },
 ] }), { status: 200 })
 
-function fixture(options: { enablement?: unknown; formEnablement?: unknown; binding?: YidaConnectionTestRuntimeBinding
+function fixture(options: { enablement?: unknown; formEnablement?: unknown; savedEnablement?: string; binding?: YidaConnectionTestRuntimeBinding
   respondDefinitions?: () => Response; respondToken?: () => Response; beforeCommit?: () => void } = {}) {
   let formEnablement: unknown = Object.hasOwn(options, 'formEnablement') ? options.formEnablement : 'true'
   let transactions = 0
@@ -72,7 +72,7 @@ function fixture(options: { enablement?: unknown; formEnablement?: unknown; bind
   }) as unknown as typeof globalThis.fetch
   const runtime = createYidaConnectionTestRuntime({ database, fetch,
     readEnablement: () => Object.hasOwn(options, 'enablement') ? options.enablement : 'true',
-    readFormFieldsEnablement: () => formEnablement })
+    readFormFieldsEnablement: () => formEnablement, readSavedConnectionsEnablement: () => options.savedEnablement ?? 'false' })
   return { runtime, fetchCalls, binding: options.binding ?? createYidaConnectionProbeBinding(),
     setFormEnablement(value: unknown) { formEnablement = value }, get transactions() { return transactions } }
 }
@@ -119,25 +119,31 @@ describe('YiDa connection test — form-definition read (runtime)', () => {
     const supported = [
       ['name', 'TextField', 'text'], ['notes', 'TextareaField', 'text'], ['quantity', 'NumberField', 'number'],
       ['priority', 'SelectField', 'select'], ['choice', 'RadioField', 'radio'],
+      ['tags', 'MultiSelectField', 'multiSelect'], ['boxes', 'CheckboxField', 'checkbox'],
     ] as const
     const definitions = [
-      ...supported.map(([fieldId, componentName]) => ({ fieldId, componentName, behavior: 'NORMAL' })),
+      ...supported.map(([fieldId, componentName]) => ({ fieldId, componentName, behavior: 'NORMAL', required: fieldId === 'boxes' })),
       { fieldId: 'computed', componentName: 'FormulaField', behavior: 'NORMAL' },
       { fieldId: 'custom', componentName: '只读展示' },
       { fieldId: 'table', componentName: 'TableField', behavior: 'NORMAL', children: JSON.stringify([{ fieldId: 'child', componentName: 'TextField', behavior: 'NORMAL' }]) },
       { fieldId: 'readonly', componentName: 'TextField', behavior: 'READONLY' },
     ]
-    const f = await active({ respondDefinitions: () => Response.json({ success: true, result: definitions }) })
+    const f = await active({ savedEnablement: 'true', respondDefinitions: () => Response.json({ success: true, result: definitions }) })
     expect((await f.runtime.test(actor, input())).formRead?.outcome).toBe('ok')
 
     const { appType, formUuid, systemToken, userId } = form()
-    const verify = (fieldMap: Row[], fieldCatalog: Row[]) => f.runtime.hasVerifiedFormRead(actor, {
+    const verify = (fieldMap: Row[], fieldCatalog: Row[], settings = false) => f.runtime.hasVerifiedFormRead(actor, {
       commandId, material: { ...input().material, systemToken, userId },
       draft: { config: { target: { appType, formUuid }, fieldMap, fieldCatalog } }, attestation: {},
-    })
+    }, settings)
     const fieldMap = supported.map(([target, , control]) => ({ target, type: control === 'number' ? 'number' : 'string' }))
-    const fieldCatalog = supported.map(([id, , control]) => ({ id, control }))
+    const fieldCatalog = supported.map(([id, , control]) => ({ id, control, required: id === 'boxes' }))
     expect(verify(fieldMap, fieldCatalog)).toBe(true)
+    expect(verify(fieldMap, fieldCatalog, true)).toBe(true)
+    expect(verify(fieldMap, fieldCatalog.filter(field => field.id !== 'boxes'), true)).toBe(false)
+    expect(verify(fieldMap, fieldCatalog.map(field => ({ ...field, required: false })), true)).toBe(false)
+    expect(verify(fieldMap, fieldCatalog.map(field => field.id === 'boxes' ? { ...field, control: 'multiSelect' } : field), true)).toBe(false)
+    expect(verify([{ target: 'tags', type: 'number' }], fieldCatalog, true)).toBe(false)
     expect(verify([{ target: 'quantity', type: 'string' }], fieldCatalog)).toBe(false)
     expect(verify(fieldMap, [{ id: 'priority', control: 'text' }])).toBe(false)
     for (const id of ['computed', 'custom', 'child', 'readonly', 'unread']) {

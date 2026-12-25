@@ -29,10 +29,10 @@ const { consumableMap } = require('./support/consumable-storage.cjs')
 // and the archive still stores nothing. Storing a resolved group needs a snapshot line identity that
 // carries the discriminator — a snapshot-schema decision, not a plan-input one.
 //
-// (The project-sync panel never reaches this state anyway: its apply sends no
-// `acceptDuplicateResolution`, so a resolved group stops at step ③ with 409
-// TABLE_ACTION_DUPLICATE_RESOLUTION_REVIEW_REQUIRED. The workbench's acknowledged apply is the path
-// these cases drive.)
+// (The project-sync panel reaches this state too: once the operator has read how many groups and rows
+// are written under 「几条都留着」 and confirmed, its apply carries `acceptDuplicateResolution: true`.
+// Without that yes it sends no apply at all, because step ③ would answer 409
+// TABLE_ACTION_DUPLICATE_RESOLUTION_REVIEW_REQUIRED. D4 and D5 drive the panel's own requests.)
 //
 // CASES
 //   D1 the structural fact, lib-level: the two expanded rows of the group carry the same idempotency
@@ -42,6 +42,12 @@ const { consumableMap } = require('./support/consumable-storage.cjs')
 //   D3 CONFIRMED LEDGER DECISION, REPEAT PULL: reconcile → confirm → dry-run ready → apply writes →
 //      reconcile → confirm again (the write moved the revision the ledger binds to) → dry-run ready →
 //      apply writes nothing → mvp-persist answers 409 NOT_READY and NO snapshot row is written.
+//   D4 THE PANEL'S REQUESTS, AS A PULLER (`stock-prep:pull`, no integration permission): the preview, on
+//      the background lane and on the synchronous one, carries the resolved group and row counts the
+//      panel shows; the write body without the acknowledgement answers 409 and writes nothing; the
+//      body with it writes exactly the rows that were counted. The archive is not a puller's to run.
+//   D5 PULLING AGAIN: with nothing changed the decision stands and nothing is written twice; after a
+//      person fills a cell of any row the group is asked again, and confirming it still adds no row.
 //
 // MUTATIONS this suite is calibrated against (in-memory, never on disk):
 //   MG1 drop `|| !dryRun.plan.valid` from the archive's readiness gate        => D2 and D3 red (422)
@@ -115,11 +121,19 @@ const ADMIN_USER = Object.freeze({
 
 const ROUTE = Object.freeze({
   dryRun: '/api/integration/table-actions/:actionId/dry-run',
+  dryRunJobs: '/api/integration/table-actions/:actionId/dry-run-jobs',
   apply: '/api/integration/table-actions/:actionId/apply',
   reconcile: '/api/integration/table-actions/:actionId/confirmation-decisions/reconcile',
   confirm: '/api/integration/stock-preparation/confirmation-decisions/confirm',
   policies: '/api/integration/table-actions/:actionId/conflict-policies',
   mvpPersist: '/api/integration/table-actions/:actionId/mvp-persist',
+})
+// The operator who pulls from the workbench: the stock-prep tiers and nothing on the integration side.
+const PULLER_USER = Object.freeze({
+  id: 'user_puller',
+  tenantId: TENANT_ID,
+  roles: [],
+  permissions: ['stock-prep:read', 'stock-prep:operate', 'stock-prep:pull'],
 })
 const ACTION_PARAMS = Object.freeze({ actionId: PLM_STOCK_PREPARATION_ACTION_ID })
 
@@ -357,12 +371,12 @@ function createResponse() {
   }
 }
 
-async function call(routes, method, routePath, { body = {}, params = ACTION_PARAMS, query = PAGE_QUERY } = {}) {
+async function call(routes, method, routePath, { body = {}, params = ACTION_PARAMS, query = PAGE_QUERY, user = ADMIN_USER } = {}) {
   const handler = routes.get(`${method} ${routePath}`)
   assert.ok(handler, `route ${method} ${routePath} is registered`)
   const res = createResponse()
   try {
-    await handler({ user: ADMIN_USER, authenticatedTenantId: TENANT_ID, body, query, params }, res)
+    await handler({ user, authenticatedTenantId: TENANT_ID, body, query, params }, res)
   } catch (error) {
     res.statusCode = error && error.status ? error.status : 500
     res.body = { ok: false, error: { code: error && error.code ? error.code : 'THREW', message: error && error.message } }
@@ -390,12 +404,13 @@ async function applyAcknowledged(h, token) {
   return res.body.data
 }
 
-async function reconcileAndConfirm(h) {
-  const reconciled = await call(h.routes, 'POST', ROUTE.reconcile, { body: pull() })
+async function reconcileAndConfirm(h, user = ADMIN_USER) {
+  const reconciled = await call(h.routes, 'POST', ROUTE.reconcile, { body: pull(), user })
   assert.equal(reconciled.statusCode, 201, `reconcile: ${JSON.stringify(reconciled.body)}`)
   const pending = h.records.rows(`sheet_${LEDGER_OBJECT_ID}`).filter((row) => row.data.status === STATUSES.PENDING)
   assert.equal(pending.length, 1, 'exactly one pending decision is queued')
   const confirmed = await call(h.routes, 'POST', ROUTE.confirm, {
+    user,
     params: {},
     query: {},
     body: {
@@ -482,6 +497,91 @@ async function d3ConfirmedDecisionResolvedGroupStillRefusesTheArchive() {
   await assertArchiveRefusesNotReady(h, 'D3')
 }
 
+// ── D4 / D5: the project-sync panel's own requests ─────────────────────────────────────────────
+
+// Byte for byte what projectSync.ts sends; the web suite pins the same two strings
+// (apps/web/tests/StockPreparationProjectSync.spec.ts, KEPT DUPLICATES K-1 and K-4).
+const PANEL_PLAIN_BODY = '{"parameters":{"projectNo":"P-001"},"confirm":{"dryRunToken":"TOKEN"}}'
+const PANEL_ACCEPTED_BODY = '{"parameters":{"projectNo":"P-001"},"confirm":{"dryRunToken":"TOKEN","acceptDuplicateResolution":true}}'
+
+const panelApply = (h, template, token) => call(h.routes, 'POST', ROUTE.apply, {
+  body: JSON.parse(template.replace('TOKEN', token)), user: PULLER_USER,
+})
+
+/** The panel's preview: enqueue, then poll the caller's own job until it ends. */
+async function panelPreview(h) {
+  const queued = await call(h.routes, 'POST', ROUTE.dryRunJobs, {
+    body: { ...pull(), includeMissingComponents: true }, user: PULLER_USER,
+  })
+  assert.equal(queued.statusCode, 202, `enqueue: ${JSON.stringify(queued.body)}`)
+  for (let poll = 0; poll < 200; poll += 1) {
+    const job = await call(h.routes, 'GET', ROUTE.dryRunJobs, {
+      query: { ...PAGE_QUERY, projectNo: PROJECT_NO, includeMissingComponents: 'true' }, user: PULLER_USER,
+    })
+    assert.equal(job.statusCode, 200, `poll: ${JSON.stringify(job.body)}`)
+    if (job.body.data.status === 'succeeded') return job.body.data.result
+    assert.equal(job.body.data.status, 'running', `poll: ${JSON.stringify(job.body)}`)
+    await new Promise((resolve) => { setTimeout(resolve, 5) })
+  }
+  throw new Error('the background preview did not finish')
+}
+
+const sheetRows = (h) => h.records.rows(CANONICAL_SHEET_ID)
+const keptOf = (preview) => {
+  const { resolvedGroupCount, resolvedRowCount, resolvedPolicies } = preview.evidence.plan.duplicateExpandedKeyResolution
+  return { resolvedGroupCount, resolvedRowCount, listed: resolvedPolicies.length }
+}
+
+async function d4ThePanelsRequestsAsAPuller() {
+  const h = mount()
+  assert.equal((await panelPreview(h)).status, 'manual_confirm_required', 'D4 control: held before any decision')
+  await reconcileAndConfirm(h, PULLER_USER)
+  const preview = await panelPreview(h)
+  assert.equal(preview.status, 'ready')
+  assert.deepEqual(keptOf(preview), { resolvedGroupCount: 1, resolvedRowCount: 2, listed: 1 },
+    'D4: the background preview tells a puller how many groups and rows were kept')
+  const synchronous = await call(h.routes, 'POST', ROUTE.dryRun, { body: pull(), user: PULLER_USER })
+  assert.deepEqual(keptOf(synchronous.body.data), keptOf(preview), 'D4: and so does the synchronous one')
+
+  const refused = await panelApply(h, PANEL_PLAIN_BODY, synchronous.body.data.dryRunToken)
+  assert.equal(refused.statusCode, 409)
+  assert.equal(refused.body.error.code, 'TABLE_ACTION_DUPLICATE_RESOLUTION_REVIEW_REQUIRED')
+  assert.equal(sheetRows(h).length, 0, 'D4: without the acknowledgement not one row is written')
+
+  const fresh = await panelPreview(h)
+  const written = await panelApply(h, PANEL_ACCEPTED_BODY, fresh.dryRunToken)
+  assert.equal(written.statusCode, 200, `D4 apply: ${JSON.stringify(written.body)}`)
+  assert.equal(written.body.data.apply.counts.created, fresh.evidence.plan.duplicateExpandedKeyResolution.resolvedRowCount)
+  assert.deepEqual(sheetRows(h).map((row) => row.data.totalQuantity).sort(), [2, 3], 'D4: both rows, each with its own quantity')
+
+  const archive = await call(h.routes, 'POST', ROUTE.mvpPersist, { body: pull(), query: {}, user: PULLER_USER })
+  assert.equal(archive.statusCode, 403, 'D4: the archive refuses a puller before it looks at any row')
+}
+
+async function d5PullingAgainAsksAgainButNeverAddsARow() {
+  const h = mount()
+  const accept = async (expected, label) => {
+    const preview = await panelPreview(h)
+    assert.equal(preview.status, 'ready', label)
+    const written = await panelApply(h, PANEL_ACCEPTED_BODY, preview.dryRunToken)
+    assert.equal(written.statusCode, 200, `${label}: ${JSON.stringify(written.body)}`)
+    assert.equal(written.body.data.apply.counts.created, expected, label)
+    assert.equal(sheetRows(h).length, 2, `${label}: the sheet holds the two rows and no more`)
+  }
+  await reconcileAndConfirm(h, PULLER_USER)
+  await accept(2, 'D5 first pull')
+  assert.equal((await panelPreview(h)).status, 'manual_confirm_required', 'D5: the write itself re-opens the question')
+  await reconcileAndConfirm(h, PULLER_USER)
+  await accept(0, 'D5 second pull')
+  await accept(0, 'D5 third pull, nothing changed: not asked again')
+
+  const [row] = sheetRows(h)
+  await h.records.api.patchRecord({ sheetId: CANONICAL_SHEET_ID, recordId: row.id, changes: { notes: 'filled by a person' } })
+  assert.equal((await panelPreview(h)).status, 'manual_confirm_required', 'D5: a filled cell re-opens the question')
+  await reconcileAndConfirm(h, PULLER_USER)
+  await accept(0, 'D5 pull after a filled cell')
+}
+
 async function main() {
   const previousGate = process.env[MVP_PERSIST_GATE]
   process.env[MVP_PERSIST_GATE] = 'true'
@@ -489,6 +589,8 @@ async function main() {
     await d1TheGroupsRowsCollideOnOneSnapshotLineId()
     await d2TableScopePolicyResolvedGroupStillRefusesTheArchive()
     await d3ConfirmedDecisionResolvedGroupStillRefusesTheArchive()
+    await d4ThePanelsRequestsAsAPuller()
+    await d5PullingAgainAsksAgainButNeverAddsARow()
   } finally {
     if (previousGate === undefined) delete process.env[MVP_PERSIST_GATE]
     else process.env[MVP_PERSIST_GATE] = previousGate

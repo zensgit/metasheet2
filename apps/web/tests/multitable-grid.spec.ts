@@ -1191,6 +1191,17 @@ describe('useMultitableGrid', () => {
     expect(grid.error.value).toBeNull()
   })
 
+  it.each([
+    ['the loaded row\'s version when none is given', undefined, 4],
+    ['the version given, not the newer one of the loaded row', 3, 3],
+  ])('deleteRecord sends %s', async (_label, version, sent) => {
+    const fetchFn = vi.fn(async (_input: string) => new Response(JSON.stringify({ ok: true, data: {} }), { status: 200 }))
+    const grid = useMultitableGrid({ sheetId: ref(''), viewId: ref(''), client: new MultitableApiClient({ fetchFn }) })
+    grid.rows.value = [{ id: 'r1', version: 4, data: {} }]
+    await expect(grid.deleteRecord('r1', version)).resolves.toBe(true)
+    expect(fetchFn.mock.calls.map(([url]) => url)).toEqual([`/api/multitable/records/r1?expectedVersion=${sent}`])
+  })
+
   it('reloads and reapplies pending conflict edits', async () => {
     const fetchFn = vi.fn(async (input: string, init?: RequestInit) => {
       if (input.startsWith('/api/multitable/view')) {

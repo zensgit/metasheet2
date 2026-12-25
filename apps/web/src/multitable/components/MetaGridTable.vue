@@ -25,7 +25,8 @@
               :key="field.id"
               :field="field"
               :sort-direction="getSortDir(field.id)"
-              :sortable="isSortable(field)"
+              :sortable="isSortable(field) && !sortLocked"
+              :freeze-locked-hint="viewSettingsLockedHint"
               :analysis-only="analysisOnly"
               :width="columnWidths?.[field.id]"
               :frozen="isFrozen(fi)"
@@ -289,7 +290,8 @@
                   :class="{ 'meta-grid__row-pin--on': isFrozenRow(ri) }"
                   data-test="grid-freeze-row"
                   :aria-label="frozenTopRowsCountEffective === ri + 1 ? l('grid.unfreezeRows') : l('grid.freezeUpToRow')"
-                  :title="frozenTopRowsCountEffective === ri + 1 ? l('grid.unfreezeRows') : l('grid.freezeUpToRow')"
+                  :title="viewSettingsLockedHint || (frozenTopRowsCountEffective === ri + 1 ? l('grid.unfreezeRows') : l('grid.freezeUpToRow'))"
+                  :disabled="!!viewSettingsLockedHint"
                   @click.stop="onToggleFreezeRows(ri)"
                   @mousedown.stop
                 >&#x1F4CC;</button>
@@ -432,6 +434,8 @@
                 class="meta-grid__foot-fn"
                 :value="aggregationConfig?.[field.id] ?? ''"
                 :aria-label="`aggregation for ${field.name}`"
+                :title="viewSettingsLockedHint || undefined"
+                :disabled="!!viewSettingsLockedHint"
                 @change="onAggChange(field.id, $event)"
               >
                 <option value="">{{ '—' }}</option>
@@ -464,12 +468,13 @@
         >
           <span class="meta-grid__add-row-plus" aria-hidden="true">+</span> {{ l('grid.addRecordInline') }}
         </button>
+        <!-- Focused by hand, since Safari does not focus a clicked button: the dialog gives the focus back to its opener. -->
         <button
           v-if="mayAddManualRow"
           type="button"
           class="meta-grid__page-btn meta-grid__footer-add-btn"
           data-testid="grid-footer-add-manual-row"
-          @click="emit('create-manual-row')"
+          @click="($event.currentTarget as HTMLElement).focus(); emit('create-manual-row')"
         >
           <span class="meta-grid__add-row-plus" aria-hidden="true">+</span> {{ manualRowLabel('entry.create', isZh) }}
         </button>
@@ -582,6 +587,7 @@ import { glyphForIconKey, type ScaleIconGlyph } from '../utils/scale-icons'
 import MetaCellRenderer from './cells/MetaCellRenderer.vue'
 import MetaCellEditor from './cells/MetaCellEditor.vue'
 import { dateTimeExportText, formatFieldDisplay } from '../utils/field-display'
+import { isRichLongTextField, richLongTextToPlainTextFE } from '../utils/rich-longtext'
 import { parseDateTimeTextToUtcMs, resolveDateTimeTimezone } from '../utils/business-timezone'
 import MetaFieldHeader from './MetaFieldHeader.vue'
 import MetaGridRangeToolbar from './MetaGridRangeToolbar.vue'
@@ -654,6 +660,11 @@ const props = defineProps<{
   canBulkRestore?: boolean
   canCreate?: boolean
   analysisOnly?: boolean
+  // Owner decision 2026-12-24 — the view's shared settings are read-only for this member. `sortLocked`: a header
+  // click would write the shared sort, so headers are not sortable. `viewSettingsLockedHint` (non-empty): the column
+  // pin, the row pin and the footer aggregation picker are disabled with this reason. Absent ⇒ unchanged.
+  sortLocked?: boolean
+  viewSettingsLockedHint?: string | null
   frozenLeftColumnIds?: string[]
   // #5863c: first N rows (flat/ungrouped path only — see isFrozenRow) pinned under the sticky
   // header, same opaque-config narrowing pattern as frozenLeftColumnIds (see utils/frozen-rows.ts).
@@ -1877,7 +1888,10 @@ const range = useGridRangeSelection({
   contextKey: () => props.rangeContextKey ?? '',
   policyKey: () => JSON.stringify([props.canEdit, props.fieldReadOnlyIds, props.rowActionOverrides]),
   // Range copies do not require an inline editor; the planner checks field types and structural locks.
-  copyValue: (row, field) => cellDisplayValue(row, field.id),
+  copyValue: (row, field) => {
+    const value = cellDisplayValue(row, field.id)
+    return isEmptyCellValue(value) ? '' : value
+  },
   copyMatrix: async matrix => {
     const turn = rowCopyTurn
     const copied = await copyGridText(matrix)
@@ -2248,28 +2262,45 @@ function onContextSelect(item: MenuItem) {
 /** Keep the plain value usable for a round trip; render structured fields as their user-visible text. */
 function clipboardCellValue(row: MetaRecord, field: MetaField): unknown {
   const value = cellDisplayValue(row, field.id)
-  return value !== null && (typeof value === 'object' || field.type === 'createdBy' || field.type === 'modifiedBy')
-    ? formatFieldDisplay({
-        field, value, isZh: isZh.value,
-        linkSummaries: props.linkSummaries?.[row.id]?.[field.id],
-        personSummaries: props.personSummaries?.[row.id]?.[field.id],
-        attachmentSummaries: props.attachmentSummaries?.[row.id]?.[field.id],
-      })
-    : value
+  // The formatter would write an empty cell, such as a link with nothing in it, as a dash.
+  if (isEmptyCellValue(value)) return ''
+  return typeof value === 'object' || field.type === 'createdBy' || field.type === 'modifiedBy' ? clipboardDisplayText(row, field, value) : value
 }
 
-/** Text of the last row copy. A value with no tab or line break is one plain cell and stays a cell paste. */
+function isEmptyCellValue(value: unknown): boolean {
+  const blank = (item: unknown) => item === null || item === undefined || item === ''
+  return Array.isArray(value) ? value.every(blank) : blank(value)
+}
+
+function clipboardDisplayText(row: MetaRecord, field: MetaField, value: unknown): string {
+  return formatFieldDisplay({
+    field, value, isZh: isZh.value,
+    linkSummaries: props.linkSummaries?.[row.id]?.[field.id],
+    personSummaries: props.personSummaries?.[row.id]?.[field.id],
+    attachmentSummaries: props.attachmentSummaries?.[row.id]?.[field.id],
+  })
+}
+
+/** A copied row is read in a spreadsheet: date-times, numbered codes and rich text as the grid shows them. Plain numbers stay numbers. */
+function clipboardRowText(row: MetaRecord, field: MetaField): unknown {
+  const value = cellDisplayValue(row, field.id)
+  if (isRichLongTextField(field)) return richLongTextToPlainTextFE(value)
+  return !isEmptyCellValue(value) && (field.type === 'autoNumber' || dateTimeExportText(field, value) !== null)
+    ? clipboardDisplayText(row, field, value) : clipboardCellValue(row, field)
+}
+
+/** Text of the last row copy. It only says what the clipboard holds: the rows to add are kept by id. */
 function isCopiedRowsText(text: string): boolean {
   const plain = (value: string) => value.replace(/\r\n?/g, '\n').replace(/\n$/, '')
-  const rows = rowsOnClipboard.text
-  return rows !== null && /[\t\n]/.test(rows) && plain(text) === plain(rows)
+  return rowsOnClipboard.text !== null && plain(text) === plain(rowsOnClipboard.text)
 }
 
 /** The rows go to the row clipboard by id and, as the visible columns' text, to the system clipboard. */
 async function copyContextRows(recordIds: string[]) {
   const rows = recordIds.flatMap(id => filteredRows.value.find(row => row.id === id) ?? [])
   if (!rows.length) return
-  const matrix = rows.map(row => props.visibleFields.map(field => clipboardCellValue(row, field)))
+  const matrix = rows.map(row => props.visibleFields.map(field => clipboardRowText(row, field)))
+  const [earlierCell, earlierRange] = [cellPasteIntent.value?.target, range.pasteTurn()]
   emit('copy-rows', rows.map(row => row.id))
   const sequence = ++clipboardSequence
   // Whole rows are never pasted back over cells, so the range limit (1000 cells: 25 rows of 40 columns) is not theirs.
@@ -2281,8 +2312,8 @@ async function copyContextRows(recordIds: string[]) {
   if (copied) {
     Object.assign(rowsOnClipboard, { text: serializeClipboardMatrix(matrix, Infinity), waiting: turn === rowCopyTurn })
     // A cell chosen with 「粘贴」 before this copy was meant for the earlier clipboard, not for these rows.
-    cellPasteIntent.value = null
-    range.clearPendingPaste()
+    if (cellPasteIntent.value?.target === earlierCell) cellPasteIntent.value = null
+    if (range.pasteTurn() === earlierRange) range.clearPendingPaste()
   }
   if (sequence !== clipboardSequence) return
   if (props.canCopyAsNewRow) contextClipboardStatus.value = copied ? 'grid.contextRowsCopied' : 'grid.contextRowsCopiedInApp'
@@ -2602,7 +2633,7 @@ function copyFocusedCell() {
 // inside the value) is kept as typed, minus one trailing line break.
 function singleCellClipboardText(text: string): string {
   try {
-    return parseClipboardMatrix(text)[0]?.[0] ?? ''
+    return parseClipboardMatrix(text, Infinity)[0]?.[0] ?? ''
   } catch {
     return text.replace(/\r?\n$/, '')
   }
@@ -2728,12 +2759,17 @@ function onGridFocusOut(e: FocusEvent) {
 // root (or the focused gridcell itself), exactly what onKeydown's gate accepts; a focused descendant
 // control (checkbox, button, the cell editor's input) keeps its native paste. Two more rules: never
 // while a cell editor is open, and never when the caret sits inside an editable element.
+// One exception: a right-click in the row's checkbox column leaves the caret on the checkbox, so the paste
+// after 「复制此行」 is dispatched there. While copied rows wait to be pasted, their own text is taken from
+// it, and only that: any other text there names no cell the user chose.
 const PASTE_NATIVE_EDITABLE = 'input, textarea, select, [contenteditable]:not([contenteditable="false"])'
 function isGridPasteEvent(e: ClipboardEvent): boolean {
   if (typeof document === 'undefined') return false
   if (!isGridOwnFocusElement(document.activeElement as HTMLElement | null)) return false
   const target = e.target
-  return !(target instanceof Element && target !== gridRoot.value && target.closest(PASTE_NATIVE_EDITABLE))
+  if (!(target instanceof Element) || target === gridRoot.value) return true
+  if (target.matches('input[type="checkbox"]')) return rowsOnClipboard.waiting && isCopiedRowsText(pasteEventText(e) ?? '')
+  return !target.closest(PASTE_NATIVE_EDITABLE)
 }
 function onGridPaste(e: ClipboardEvent) {
   if (editCell.value || !isGridPasteEvent(e)) return
@@ -2742,9 +2778,10 @@ function onGridPaste(e: ClipboardEvent) {
   e.preventDefault()
   if (!canStartPaste('native')) return
   // Copied rows never spill their first column into the focused cell; the workbench asks before it adds them.
-  // A cell chosen with the menu's 「粘贴」 and the range mode keep their own meaning.
+  // This holds in range mode too, where the text would otherwise overwrite the rows below the focused cell.
+  // A cell or range chosen with the menu's 「粘贴」 keeps its own meaning.
   // Also while this sheet's permissions are still loading and the row menu is off.
-  if (!cellPasteIntent.value && !range.enabled.value && !range.hasPendingPaste() && isCopiedRowsText(text)) {
+  if (!cellPasteIntent.value && !range.hasPendingPaste() && isCopiedRowsText(text)) {
     recopy = null
     cancelContextClipboard()
     if (props.canCopyAsNewRow && props.pasteRowCount && rowsOnClipboard.waiting) emit('paste-rows', 'keyboard')
@@ -3061,6 +3098,7 @@ thead .meta-grid__check-col {
 .meta-grid__row-num:hover .meta-grid__row-pin { opacity: 0.4; }
 .meta-grid__row-pin:hover { opacity: 0.85; }
 .meta-grid__row-pin--on { opacity: 0.9; }
+.meta-grid__row-pin:disabled, .meta-grid__foot-fn:disabled { cursor: not-allowed; }
 .meta-grid__row:hover { background: var(--ms-bg-page, #f5f6f8); }
 .meta-grid__row--selected, .meta-grid__row--focused { background: #ecf5ff; }
 .meta-grid__demand-date-source { margin-inline-start: 4px; color: var(--text-secondary, #555); }

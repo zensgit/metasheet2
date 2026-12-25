@@ -265,7 +265,7 @@ async function parseJson<T>(res: Response, isZh = false): Promise<T> {
   const body = raw ? safeParseJson(raw) : null
   if (!res.ok) {
     const payload = normalizeApiErrorPayload(body, isZh)
-    // A code the client owns the copy for (today: FIELD_SCHEMA_CHANGED) is shown in the user's language even when
+    // A code the client owns the copy for (FIELD_SCHEMA_CHANGED, the two batch push refusals) is shown in the user's language even when
     // the server sent its own sentence; every other code keeps the server's message, as before.
     const error = new Error(firstFieldError(payload.fieldErrors) ?? apiCodeOwnedErrorMessage(payload.code, isZh) ?? payload.message ?? apiDefaultErrorMessage(payload.code, res.status, isZh)) as Error & {
       status?: number
@@ -848,6 +848,24 @@ export interface AutomationIntegrationPreviewCatalog {
   mappingPresetIds: string[]
   budget: { maxPages: number; maxRows: number; maxBytes: number; maxInFlight: number; deadlineMs: number }
 }
+
+/** iPaaS S4-d: one manual run of a rule's read and convert steps. `rows` are the last step's, with `columns` as keys. */
+export interface AutomationStepsPreviewResult {
+  outcome: string
+  reason: string
+  steps: Array<{ index: number; stepPath?: string; type: string; output: Record<string, unknown> }>
+  /** Which branch was selected for preview. A null key means none matched. */
+  branches?: Array<{ index: number; key: string | null }>
+  columns?: string[]
+  rows?: Array<Record<string, unknown>>
+  failed?: { rows: number[]; fields: string[] }
+  /** Only when the rule names fields to write back to and the deployment allows it. */
+  writeBack?: AutomationRowWriteBackOffer
+}
+
+export type AutomationRowWriteBackOffer =
+  | { ready: true; recordVersion: number; digest: string; row: Array<{ fieldId: string; value: unknown }>; changes: Array<{ fieldId: string; column: string; value: unknown; current: unknown }> }
+  | { ready: false; reason: string; fieldIds?: string[] }
 
 export interface AutomationIntegrationPreviewRequest {
   planId: string
@@ -2636,8 +2654,8 @@ export class MultitableApiClient implements CommentsApiClient {
     return this.parseJson(await this.fetch(`/api/multitable/batch-pushes/${encodeURIComponent(pushId)}`))
   }
 
-  async sendBatchPushGroup(pushId: string, groupId: string, body?: import('./batch-push').BatchPushRequest): Promise<import('./batch-push').BatchPushPlan> {
-    return this.parseJson(await this.fetch(`/api/multitable/batch-pushes/${encodeURIComponent(pushId)}/groups/${encodeURIComponent(groupId)}/send`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body ?? {}) }))
+  async sendBatchPushGroup(pushId: string, groupId: string, body?: import('./batch-push').BatchPushRequest, revision?: string): Promise<import('./batch-push').BatchPushPlan> {
+    return this.parseJson(await this.fetch(`/api/multitable/batch-pushes/${encodeURIComponent(pushId)}/groups/${encodeURIComponent(groupId)}/send`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...body, revision }) }))
   }
 
   async refreshBatchPushGroup(pushId: string, groupId: string): Promise<import('./batch-push').BatchPushPlan> {
@@ -3335,6 +3353,8 @@ export class MultitableApiClient implements CommentsApiClient {
     /** 备料 「查看子件」 / 「查看所有使用位置」: the grid's transient viewer filter (JSON), ANDed server-side for this read only. */
     viewerFilter?: string
     manualRowsOnly?: true
+    /** Only the records of this pushed batch (approval instance id), for this read only. */
+    batchRows?: string
   }): Promise<MetaViewData> {
     const res = await this.fetch(`/api/multitable/view${qs(params as Record<string, string | number | boolean | undefined>)}`)
     return this.parseJson(res)
@@ -3548,7 +3568,7 @@ export class MultitableApiClient implements CommentsApiClient {
   // Footer aggregation (#4-3b-1): server aggregates over the full filtered set. On 413 (too large)
   // parseJson throws a MultitableApiError with code 'AGGREGATE_TOO_LARGE' — caller handles, never
   // falls back to local aggregation.
-  async aggregateView(params: { sheetId: string; viewId?: string; search?: string; viewerFilter?: string; manualRowsOnly?: true; statsFields?: string[] }): Promise<ViewAggregateResult> {
+  async aggregateView(params: { sheetId: string; viewId?: string; search?: string; viewerFilter?: string; manualRowsOnly?: true; batchRows?: string; statsFields?: string[] }): Promise<ViewAggregateResult> {
     const { sheetId, statsFields, ...rest } = params
     // A5: request full-column numeric min/max/count for the given fields (conditional-formatting scale).
     // Joined CSV → the server omits `stats` entirely when this is absent (byte-identical footer shape).
@@ -4349,10 +4369,12 @@ export class MultitableApiClient implements CommentsApiClient {
 
   // 人工补充行的父组件 (ADR §12.6, host slice P1; session requests only). The picker's candidates: parents already used on
   // the sheet first, then any row's own 图号 + 名称; values exactly as stored. `q` ≤ 200 characters, `limit` ≤ 50.
-  async listManualRowParentOptions(sheetId: string, params?: { q?: string; limit?: number }): Promise<MetaManualRowParentOptionsPage> {
+  // `component` (a record id): the answer may carry `childParent`, the parent text a new child of that PLM component takes.
+  async listManualRowParentOptions(sheetId: string, params?: { q?: string; limit?: number; component?: string }): Promise<MetaManualRowParentOptionsPage> {
     const res = await this.fetch(`/api/multitable/sheets/${encodeURIComponent(sheetId)}/manual-rows/parent-options${qs({
       q: params?.q,
       limit: params?.limit,
+      component: params?.component,
     })}`)
     return this.parseJson(res)
   }
@@ -4496,8 +4518,9 @@ export class MultitableApiClient implements CommentsApiClient {
     return 'attachment' in data ? data.attachment : data
   }
 
-  async deleteAttachment(attachmentId: string): Promise<{ deleted: string }> {
-    const res = await this.fetch(`/api/multitable/attachments/${attachmentId}`, { method: 'DELETE' })
+  /** `recordId`: the record the file is taken out of. A copied row lists the original's files, which keeps them. */
+  async deleteAttachment(attachmentId: string, recordId?: string): Promise<{ deleted: string }> {
+    const res = await this.fetch(`/api/multitable/attachments/${attachmentId}${qs({ recordId })}`, { method: 'DELETE' })
     return this.parseJson(res)
   }
 
@@ -5070,6 +5093,34 @@ export class MultitableApiClient implements CommentsApiClient {
       },
     )
     return this.parseJson<AutomationIntegrationPreviewResult>(res)
+  }
+
+  /** A REAL read of the rule's connection. The answer holds read values: keep it in component memory only. */
+  async previewAutomationSteps(sheetId: string, ruleId: string, recordId: string | null, options: { signal?: AbortSignal } = {}): Promise<AutomationStepsPreviewResult> {
+    const res = await this.fetch(
+      `/api/multitable/sheets/${encodeURIComponent(sheetId)}/automations/${encodeURIComponent(ruleId)}/steps-preview`,
+      {
+        method: 'POST',
+        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(recordId === null ? {} : { recordId }),
+        ...(options.signal ? { signal: options.signal } : {}),
+      },
+    )
+    return (await this.parseJson<{ preview: AutomationStepsPreviewResult }>(res)).preview
+  }
+
+  /** Writes what the preview offered, and nothing else: the server reads again and compares. */
+  async confirmAutomationRowWriteBack(
+    sheetId: string,
+    ruleId: string,
+    confirmation: { recordId: string; recordVersion: number; digest: string },
+  ): Promise<{ recordVersion: number }> {
+    const res = await this.fetch(
+      `/api/multitable/sheets/${encodeURIComponent(sheetId)}/automations/${encodeURIComponent(ruleId)}/steps-preview/write-back`,
+      { method: 'POST', cache: 'no-store', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(confirmation) },
+    )
+    return (await this.parseJson<{ written: { recordVersion: number } }>(res)).written
   }
 
   async getAutomationLogs(sheetId: string, ruleId: string, limit?: number): Promise<AutomationExecution[]> {
