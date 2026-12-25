@@ -37,7 +37,7 @@
           :name="`stock-prep-pull-batch-${key}`"
           :value="value"
           :checked="draft[key] === value"
-          :disabled="busy || !canSetTenant"
+          :disabled="busy || sheetSaving || !canSetTenant"
           @change="draft = { ...draft, [key]: value }"
         >
         <span>{{ pick(stockPrepPullBatchSettingValuePlain(key, value)) }}</span>
@@ -56,7 +56,7 @@
       <button
         type="button"
         data-testid="stock-prep-pull-batch-settings-set"
-        :disabled="busy || Object.keys(tenantPatch).length === 0"
+        :disabled="busy || sheetSaving || Object.keys(tenantPatch).length === 0"
         @click="saveTenant"
       >
         {{ say('save') }}
@@ -82,86 +82,10 @@
     <!-- The values each registered project sheet CAPTURED (a tenant change never moves them). -->
     <div class="stock-prep-pull-batch-settings__sheets" data-testid="stock-prep-pull-batch-settings-sheets">
       <h4 class="stock-prep-pull-batch-settings__h4">{{ say('sheets_title') }}</h4>
-      <p v-if="sheetNotice" class="stock-prep-pull-batch-settings__notice" data-testid="stock-prep-pull-batch-settings-sheet-result" :data-result="sheetNotice.kind" role="status">
-        {{ pick(sheetNoticeText) }}
-        <code v-if="sheetNotice.kind === 'refused'" class="stock-prep-pull-batch-settings__token">{{ stockPrepErrorCopyText(sheetNotice.code, zh) }}</code>
-      </p>
-      <p v-if="ready.sheets.length === 0" class="stock-prep-pull-batch-settings__hint" data-testid="stock-prep-pull-batch-settings-sheets-empty">{{ say('sheets_empty') }}</p>
-      <table v-else class="stock-prep-pull-batch-settings__table">
-        <thead>
-          <tr>
-            <th>{{ say('col_projectNo') }}</th>
-            <th>{{ say('col_rule') }}</th>
-            <th>{{ say('col_format') }}</th>
-            <th>{{ say('col_locale') }}</th>
-            <th>{{ say('col_placement') }}</th>
-            <th>{{ say('col_landing') }}</th>
-            <th>{{ say('col_state') }}</th>
-          </tr>
-        </thead>
-        <tbody>
-          <template v-for="row in ready.sheets" :key="`${row.projectNo}`">
-            <tr
-              data-testid="stock-prep-pull-batch-settings-sheet-row"
-              :data-project="row.projectNo"
-              :data-captured="row.captured ? 'yes' : 'no'"
-              :data-registry="row.registryStatus"
-            >
-              <td data-testid="stock-prep-pull-batch-settings-sheet-project">{{ row.projectNo }}</td>
-              <td>{{ row.captured ? pick(stockPrepPullBatchSettingValuePlain('firstPullBatchRule', row.captured.firstPullBatchRule)) : '—' }}</td>
-              <td>{{ row.captured ? pick(stockPrepPullBatchSettingValuePlain('labelFormat', row.captured.labelFormat)) : '—' }}</td>
-              <td>{{ row.labelLocale === 'en' ? say('locale_en') : row.labelLocale === 'zh-CN' ? say('locale_zh') : '—' }}</td>
-              <td data-testid="stock-prep-pull-batch-settings-sheet-placement">{{ appliedText(row, 'placement') }}</td>
-              <td data-testid="stock-prep-pull-batch-settings-sheet-landing">{{ appliedText(row, 'landing') }}</td>
-              <td>
-                <span class="stock-prep-pull-batch-settings__lock" data-testid="stock-prep-pull-batch-settings-sheet-lock" :data-lock="lockState(row)">{{ lockText(row) }}</span>
-                <span v-if="row.captured === null" class="stock-prep-pull-batch-settings__hint" data-testid="stock-prep-pull-batch-settings-sheet-hint">{{ say('not_captured_hint') }}</span>
-                <span v-if="lockedAtText(row)" class="stock-prep-pull-batch-settings__hint" data-testid="stock-prep-pull-batch-settings-sheet-locked-at">{{ lockedAtText(row) }}</span>
-                <button
-                  v-if="row.may.set && canSetSheet"
-                  type="button"
-                  data-testid="stock-prep-project-pull-batch-settings-set"
-                  :disabled="busy"
-                  @click="openSheetForm(row)"
-                >
-                  {{ say('sheet_edit') }}
-                </button>
-              </td>
-            </tr>
-            <tr v-if="sheetForm && sheetForm.projectNo === row.projectNo" data-testid="stock-prep-pull-batch-settings-sheet-form">
-              <td colspan="7">
-                <fieldset v-for="key in SHEET_KEYS" :key="key" class="stock-prep-pull-batch-settings__setting" :data-key="key">
-                  <legend>{{ pick(STOCK_PREP_PULL_BATCH_SETTING_KEY_PLAIN[key]) }}</legend>
-                  <label v-for="value in SETTING_VALUES[key]" :key="value" data-testid="stock-prep-pull-batch-settings-sheet-option" :data-key="key" :data-value="value">
-                    <input
-                      type="radio"
-                      :name="`stock-prep-pull-batch-sheet-${key}`"
-                      :value="value"
-                      :checked="sheetForm.draft[key] === value"
-                      :disabled="busy"
-                      @change="sheetForm = { ...sheetForm, draft: { ...sheetForm.draft, [key]: value } }"
-                    >
-                    <span>{{ pick(stockPrepPullBatchSettingValuePlain(key, value)) }}</span>
-                  </label>
-                </fieldset>
-                <label class="stock-prep-pull-batch-settings__confirm">
-                  <span>{{ pick(stockPrepPullBatchConfirmPrompt(row.projectNo)) }}</span>
-                  <input v-model="sheetTyped" type="text" autocomplete="off" data-testid="stock-prep-pull-batch-settings-sheet-input" :disabled="busy">
-                </label>
-                <button
-                  type="button"
-                  data-testid="stock-prep-pull-batch-settings-sheet-save"
-                  :disabled="busy || Object.keys(sheetPatch).length === 0 || !sheetTypedMatches"
-                  @click="saveSheet"
-                >
-                  {{ say('sheet_save') }}
-                </button>
-                <button type="button" data-testid="stock-prep-pull-batch-settings-sheet-cancel" :disabled="busy" @click="closeSheetForm">{{ say('cancel') }}</button>
-              </td>
-            </tr>
-          </template>
-        </tbody>
-      </table>
+      <StockPreparationPullBatchSheetSettings
+        table :rows="ready.sheets" :scope="props.scope" :api="resolveApi()" :reread="refresh" :is-zh="zh" :disabled="busy"
+        @saving="sheetSaving = $event"
+      />
     </div>
     <p class="stock-prep-pull-batch-settings__footer" data-testid="stock-prep-pull-batch-settings-footer">{{ say('footer') }}</p>
   </section>
@@ -177,60 +101,49 @@
 <script setup lang="ts">
 // 批次标识 BI-7 — 数据来源与体检's pull-batch settings (design §5.5 / §7.1 / §10.3 / §11; rulings C2 / C6 / C10;
 // register R-65). The tenant DEFAULT of the four settings (built-in = the 10-27 design), the facts that are not
-// configurable, and the values each registered project sheet CAPTURED, with an edit of one captured, still-unlocked
-// sheet's rule / format behind a typed confirmation.
+// configurable, and the values each registered project sheet CAPTURED. That list and its edit of one sheet are
+// StockPreparationPullBatchSheetSettings.vue, which the sheet's own 「表设置」 shows as well.
 //
 // INVISIBLE WHILE OFF (C6): nothing renders until the read answered 200, any 404 renders nothing, and a caller below
 // stock-prep:admin sends no request. NO NEW WRITE AUTHORITY: every call is the plugin's own route with its own gate
 // (pullBatchSettings.ts); the client mirrors (`canSet*`) only hide controls the server would refuse.
 //
-// A FORM BELONGS TO THE SCOPE AND SESSION IT WAS OPENED UNDER (the MR-STRADDLE precedent, R80 verifier F1): a scope
-// move or a session switch closes an open per-sheet form and re-reads; a save click re-checks scope and session BY
-// VALUE before it writes (another tab replacing the session notifies nobody); an answer that lands after a switch is
-// not painted. VALUES-FREE: closed tokens, versions and times; the project numbers are the tenant's own (admin).
+// A scope move or a session switch re-reads; an answer that lands after a switch is not painted. VALUES-FREE: closed tokens, versions and times; the project numbers are the tenant's own (admin).
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { useLocale } from '../../../composables/useLocale'
 import { useAuth } from '../../../composables/useAuth'
 import { onAuthSessionSwitch } from '../../../composables/authPrincipal'
-import { readStockPrepProjectSyncRunSession } from '../../../services/integration/stockPreparation/projectSyncRunGuard'
 import type { IntegrationScope } from '../../../services/integration/workbench'
 import {
   canOpenStockPrepInstallView,
   grantedStockPrepCapabilities,
 } from '../../../services/integration/stockPreparation/workbenchAccess'
-import { stockPrepProjectNumbersMatch } from '../../../services/integration/stockPreparation/projectTarget'
 import {
-  STOCK_PREP_PULL_BATCH_CONFIG_LOCKED_CODE,
   STOCK_PREP_PULL_BATCH_FIXED_FACT_KEYS,
-  STOCK_PREP_PULL_BATCH_NOT_CAPTURED_CODE,
   STOCK_PREP_PULL_BATCH_SETTING_KEYS,
   STOCK_PREP_PULL_BATCH_SETTING_VALUES,
-  STOCK_PREP_PULL_BATCH_SHEET_SETTING_KEYS,
   STOCK_PREP_PULL_BATCH_VERSION_CONFLICT_CODE,
   changedPullBatchSettingsPatch,
   createStockPreparationPullBatchSettingsApi,
   loadStockPreparationPullBatchSettings,
-  setStockPreparationProjectPullBatchSettings,
+  pullBatchWriteContextIsCurrent,
+  readPullBatchWriteContext,
   setStockPreparationPullBatchTenantSettings,
   type StockPrepPullBatchSettingsLoad,
   type StockPrepPullBatchSettingsState,
-  type StockPrepPullBatchSheetRow,
-  type StockPrepPullBatchSheetSettingKey,
   type StockPreparationPullBatchSettingsApi,
 } from '../../../services/integration/stockPreparation/pullBatchSettings'
 import {
   STOCK_PREP_PULL_BATCH_SETTING_KEY_PLAIN,
   stockPrepErrorCopyText,
   stockPrepErrorPlain,
-  stockPrepPullBatchConfirmPrompt,
-  stockPrepPullBatchLockedAtText,
-  stockPrepPullBatchLockedKeysText,
   stockPrepPullBatchSavedText,
   stockPrepPullBatchSettingValuePlain,
   stockPrepPullBatchSettingsPlain,
   stockPrepPullBatchTenantSourceText,
   type StockPrepPlainText,
 } from '../../../services/integration/stockPreparation/plainLanguage'
+import StockPreparationPullBatchSheetSettings from './StockPreparationPullBatchSheetSettings.vue'
 
 const props = withDefaults(
   defineProps<{
@@ -242,7 +155,6 @@ const props = withDefaults(
 )
 
 const SETTING_KEYS = STOCK_PREP_PULL_BATCH_SETTING_KEYS
-const SHEET_KEYS = STOCK_PREP_PULL_BATCH_SHEET_SETTING_KEYS
 const SETTING_VALUES = STOCK_PREP_PULL_BATCH_SETTING_VALUES
 const FIXED_FACT_KEYS = STOCK_PREP_PULL_BATCH_FIXED_FACT_KEYS
 
@@ -260,30 +172,10 @@ function say(id: string): string {
 
 // The route's own gate is `requireAccess(req, STOCK_PREP_ADMIN)`; this is the browser mirror (the relabel panel's).
 const canSettings = computed<boolean>(() => canOpenStockPrepInstallView(auth.getAccessSnapshot()))
-function holds(capability: 'pullBatch.settingsSet' | 'projectTarget.pullBatchSettingsSet'): boolean {
-  return grantedStockPrepCapabilities(auth.getAccessSnapshot()).includes(capability)
-}
-const canSetTenant = computed<boolean>(() => holds('pullBatch.settingsSet'))
-const canSetSheet = computed<boolean>(() => holds('projectTarget.pullBatchSettingsSet'))
+const canSetTenant = computed<boolean>(() => grantedStockPrepCapabilities(auth.getAccessSnapshot()).includes('pullBatch.settingsSet'))
 
 function resolveApi(): StockPreparationPullBatchSettingsApi {
   return props.api ?? createStockPreparationPullBatchSettingsApi(props.scope)
-}
-
-interface WriteContext {
-  readonly tenantId: string | null
-  readonly workspaceId: string | null
-  readonly session: string
-}
-function currentContext(): WriteContext {
-  return { tenantId: props.scope.tenantId ?? null, workspaceId: props.scope.workspaceId ?? null, session: readStockPrepProjectSyncRunSession() }
-}
-function contextIsCurrent(context: WriteContext): boolean {
-  const now = currentContext()
-  return context.session !== 'invalid'
-    && context.tenantId === now.tenantId
-    && context.workspaceId === now.workspaceId
-    && context.session === now.session
 }
 
 const load = ref<StockPrepPullBatchSettingsLoad | null>(null)
@@ -293,23 +185,10 @@ const refusedRead = computed<{ status: number; code: string | null } | null>(() 
 ))
 
 const busy = ref(false)
+const sheetSaving = ref(false)
 const draft = ref<Record<string, string>>({})
 type TenantNotice = { kind: 'saved'; version: number } | { kind: 'unchanged' | 'conflict' | 'not_permitted' } | { kind: 'refused'; code: string | null }
 const tenantNotice = ref<TenantNotice | null>(null)
-interface SheetForm {
-  readonly projectNo: string
-  readonly version: number
-  readonly captured: Record<string, string>
-  readonly context: WriteContext
-  draft: Record<string, string>
-}
-const sheetForm = ref<SheetForm | null>(null)
-const sheetTyped = ref('')
-type SheetNotice =
-  | { kind: 'saved' | 'unchanged' | 'mismatch' | 'not_captured' | 'conflict' | 'not_permitted' | 'archived' }
-  | { kind: 'locked'; keys: StockPrepPullBatchSheetSettingKey[] }
-  | { kind: 'refused'; code: string | null }
-const sheetNotice = ref<SheetNotice | null>(null)
 
 // A read answers for the scope it was asked under, or not at all (a later read supersedes it).
 let readTicket = 0
@@ -326,28 +205,19 @@ async function refresh(): Promise<void> {
   if (answer.kind === 'ready') draft.value = { ...answer.state.tenant.settings }
 }
 
-function closeSheetForm(): void {
-  sheetForm.value = null
-  sheetTyped.value = ''
-}
-
 watch(
   [() => props.scope.tenantId, () => props.scope.workspaceId, canSettings],
   () => {
-    closeSheetForm()
     tenantNotice.value = null
-    sheetNotice.value = null
     void refresh()
   },
   { immediate: true },
 )
 
-// Another principal took the session: an open form is answered as cancel, and the panel is read again for the session
-// now held (a read still in flight for the old one is dropped by the ticket).
+// Another principal took the session: the panel is read again for the session now held (a read still in flight for the
+// old one is dropped by the ticket).
 const stopSessionSwitch = onAuthSessionSwitch(() => {
-  closeSheetForm()
   tenantNotice.value = null
-  sheetNotice.value = null
   void refresh()
 })
 onUnmounted(() => stopSessionSwitch())
@@ -364,14 +234,14 @@ function ruleHelp(value: string): string {
 
 async function saveTenant(): Promise<void> {
   const state = ready.value
-  if (!state || busy.value) return
+  if (!state || busy.value || sheetSaving.value) return
   const patch = tenantPatch.value
   if (Object.keys(patch).length === 0) return
-  const context = currentContext()
+  const context = readPullBatchWriteContext(props.scope)
   busy.value = true
   try {
     const outcome = await setStockPreparationPullBatchTenantSettings({ api: resolveApi(), canSet: canSetTenant.value }, state.tenant.version, patch)
-    if (!contextIsCurrent(context)) return
+    if (!pullBatchWriteContextIsCurrent(context, props.scope)) return
     if (outcome.kind === 'done') {
       tenantNotice.value = outcome.result.written ? { kind: 'saved', version: outcome.result.tenant.version } : { kind: 'unchanged' }
     } else if (outcome.kind === 'refused') {
@@ -394,106 +264,6 @@ const tenantNoticeText = computed<StockPrepPlainText>(() => {
   if (notice.kind === 'refused') return stockPrepErrorPlain(notice.code ?? 'UNKNOWN')
   return stockPrepPullBatchSettingsPlain('not_permitted')
 })
-
-// ── the per-sheet table and edit ──────────────────────────────────────────────────────────────────────────────
-
-function appliedText(row: StockPrepPullBatchSheetRow, key: 'landing' | 'placement'): string {
-  if (!row.captured) return '—'
-  const value = row.captured[key]
-  if (value === null) return say('not_applied')
-  return `${pick(stockPrepPullBatchSettingValuePlain(key, value))} · ${say('applied')}`
-}
-
-function lockState(row: StockPrepPullBatchSheetRow): 'archived' | 'not_captured' | 'locked' | 'unlocked' {
-  if (row.registryStatus === 'archived') return 'archived'
-  if (!row.captured || !row.locks) return 'not_captured'
-  return row.locks.firstPullBatchRule ? 'locked' : 'unlocked'
-}
-
-function lockText(row: StockPrepPullBatchSheetRow): string {
-  const state = lockState(row)
-  if (state === 'archived') return say('archived')
-  if (state === 'not_captured') return say('not_captured')
-  return say(state)
-}
-
-function lockedAtText(row: StockPrepPullBatchSheetRow): string {
-  if (!row.locks || !row.locks.firstPullBatchRule) return ''
-  return pick(stockPrepPullBatchLockedAtText(row.lockedAt))
-}
-
-function openSheetForm(row: StockPrepPullBatchSheetRow): void {
-  if (!row.may.set || !row.captured || row.version === null || !canSetSheet.value) return
-  const captured = { firstPullBatchRule: row.captured.firstPullBatchRule, labelFormat: row.captured.labelFormat }
-  sheetForm.value = { projectNo: row.projectNo, version: row.version, captured, context: currentContext(), draft: { ...captured } }
-  sheetTyped.value = ''
-  sheetNotice.value = null
-}
-
-const sheetPatch = computed(() => (sheetForm.value ? changedPullBatchSettingsPatch(sheetForm.value.captured, sheetForm.value.draft, SHEET_KEYS) : {}))
-const sheetTypedMatches = computed<boolean>(() => Boolean(sheetForm.value) && stockPrepProjectNumbersMatch(sheetForm.value!.projectNo, sheetTyped.value))
-
-async function saveSheet(): Promise<void> {
-  const form = sheetForm.value
-  if (!form || busy.value) return
-  // The click counts only for the scope and session the form was opened under; otherwise it is a cancel.
-  if (!contextIsCurrent(form.context)) {
-    closeSheetForm()
-    return
-  }
-  busy.value = true
-  try {
-    const outcome = await setStockPreparationProjectPullBatchSettings(
-      { api: resolveApi(), canSet: canSetSheet.value },
-      form.projectNo,
-      sheetTyped.value,
-      form.version,
-      sheetPatch.value,
-    )
-    // An answer for a scope or session the panel has left is not painted here.
-    if (!contextIsCurrent(form.context)) return
-    if (outcome.kind === 'mismatch') {
-      sheetNotice.value = { kind: 'mismatch' }
-      return
-    }
-    closeSheetForm()
-    if (outcome.kind === 'done') {
-      sheetNotice.value = { kind: outcome.result.written ? 'saved' : 'unchanged' }
-    } else if (outcome.kind === 'not_permitted') {
-      sheetNotice.value = { kind: 'not_permitted' }
-    } else if (outcome.code === STOCK_PREP_PULL_BATCH_CONFIG_LOCKED_CODE) {
-      sheetNotice.value = { kind: 'locked', keys: outcome.locked }
-    } else if (outcome.code === STOCK_PREP_PULL_BATCH_NOT_CAPTURED_CODE) {
-      sheetNotice.value = { kind: 'not_captured' }
-    } else if (outcome.code === STOCK_PREP_PULL_BATCH_VERSION_CONFLICT_CODE) {
-      sheetNotice.value = { kind: 'conflict' }
-    } else if (outcome.code === 'STOCK_PREPARATION_PROJECT_ARCHIVED') {
-      sheetNotice.value = { kind: 'archived' }
-    } else {
-      sheetNotice.value = { kind: 'refused', code: outcome.code }
-    }
-    // What the server holds now may differ from what this page showed: read it again.
-    await refresh()
-  } finally {
-    busy.value = false
-  }
-}
-
-const sheetNoticeText = computed<StockPrepPlainText>(() => {
-  const notice = sheetNotice.value
-  if (!notice) return { zh: '', en: '' }
-  switch (notice.kind) {
-    case 'saved': return stockPrepPullBatchSettingsPlain('sheet_saved')
-    case 'unchanged': return stockPrepPullBatchSettingsPlain('unchanged')
-    case 'mismatch': return stockPrepPullBatchSettingsPlain('sheet_mismatch')
-    case 'not_captured': return stockPrepPullBatchSettingsPlain('sheet_not_captured')
-    case 'conflict': return stockPrepPullBatchSettingsPlain('version_conflict')
-    case 'not_permitted': return stockPrepPullBatchSettingsPlain('not_permitted')
-    case 'locked': return stockPrepPullBatchLockedKeysText(notice.keys.length > 0 ? notice.keys : ['firstPullBatchRule', 'labelFormat'])
-    case 'archived': return stockPrepErrorPlain('STOCK_PREPARATION_PROJECT_ARCHIVED')
-    default: return stockPrepErrorPlain(notice.code ?? 'UNKNOWN')
-  }
-})
 </script>
 
 <style scoped>
@@ -509,11 +279,6 @@ const sheetNoticeText = computed<StockPrepPlainText>(() => {
 .stock-prep-pull-batch-settings__default { color: #6b7280; }
 .stock-prep-pull-batch-settings__actions { display: flex; gap: 12px; align-items: center; margin: 8px 0; }
 .stock-prep-pull-batch-settings__badge-fixed { display: inline-block; margin-right: 6px; padding: 0 6px; border-radius: 8px; background: #f3f4f6; font-size: 12px; }
-.stock-prep-pull-batch-settings__table { width: 100%; border-collapse: collapse; font-size: 13px; }
-.stock-prep-pull-batch-settings__table th,
-.stock-prep-pull-batch-settings__table td { border-bottom: 1px solid #e5e7eb; padding: 4px 6px; text-align: left; vertical-align: top; }
-.stock-prep-pull-batch-settings__lock { display: block; }
-.stock-prep-pull-batch-settings__confirm { display: block; margin: 6px 0; }
 .stock-prep-pull-batch-settings__error { color: #b91c1c; }
 .stock-prep-pull-batch-settings__token { margin-left: 6px; font-size: 12px; }
 </style>

@@ -281,6 +281,21 @@ export const STOCK_PREP_SOURCE_NO_RESTART = Object.freeze({
   en: 'Takes effect immediately after saving — no backend restart, and no editing a config file on the server.',
 })
 
+/**
+ * What the source panel currently shows, for the page around it. `state` keeps "nobody asked"
+ * (`admin-only`) and "the read failed" apart from "nothing chosen": neither may be shown as unset.
+ */
+export interface StockPrepSourcePanelStatus {
+  state: 'loading' | 'admin-only' | 'failed' | 'ready'
+  /** The bound connection, by name where the server's list knows it. `null` = none chosen. */
+  name: string | null
+  externalSystemId: string | null
+  /** The bound connection exists but cannot be read right now. */
+  unreadable: boolean
+  /** Something in the panel must stay in view: a refusal, a problem or an unanswered confirmation. */
+  needsAttention: boolean
+}
+
 /** Who may change it, for the read-only rendering a non-admin gets. */
 export const STOCK_PREP_SOURCE_ADMIN_ONLY = Object.freeze({
   zh: '只有平台管理员可以更改数据来源。',

@@ -5,7 +5,7 @@
     :data-recovery-state="state"
   >
     <!-- 备料分批拉取第一期 step 6a-3 (S6-3; step-6 design §5.4 as amended by the 2026-11-09 rebaseline; register R-91) —
-         「拉取待确认」's RECOVERY CARD. Rendered by the page ONLY while its refresh summary says 失败待恢复
+         「物料变更确认」's RECOVERY CARD. Rendered by the page ONLY while its refresh summary says 失败待恢复
          (failed_pending_recovery), so the audited executions list is never read for any other project (dormancy, RC-W1).
          Every control below carries its manifest control id (workbenchAccess.ts `refresh.executions` / `refresh.recover`
          / `refresh.closeUnverified`); each is PRESENT whenever the card offers it and DISABLED — never absent — while a
