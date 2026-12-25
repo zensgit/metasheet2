@@ -866,23 +866,30 @@ const UNIMPLEMENTED_DUPLICATE_EXPANDED_KEY_POLICIES = Object.freeze(
   DUPLICATE_EXPANDED_KEY_POLICIES.filter((policy) => !IMPLEMENTED_DUPLICATE_EXPANDED_KEY_POLICIES.includes(policy)),
 )
 
+// How the rows of one group can be told apart; the name is part of the key such a row is written under.
+const DUPLICATE_DISCRIMINATOR_VALUES = new Map([
+  ['sourceDetail', (row) => firstPresent(row, DUPLICATE_SOURCE_DETAIL_FIELDS)],
+  ['pathParent', (row) => (hasParentContext(row) ? parentContext(row) : undefined)],
+  ['sortLine', (row) => firstPresent(row, DUPLICATE_SORT_LINE_FIELDS)],
+])
+
 function duplicateGroupDiscriminator(rows) {
   if (hasDistinctStableDiscriminator(rows, DUPLICATE_SOURCE_DETAIL_FIELDS)) {
     return {
       kind: 'sourceDetail',
-      valueForRow: (row) => firstPresent(row, DUPLICATE_SOURCE_DETAIL_FIELDS),
+      valueForRow: DUPLICATE_DISCRIMINATOR_VALUES.get('sourceDetail'),
     }
   }
   if (rows.every(hasParentContext) && distinctCount(rows, parentContextKey) === rows.length) {
     return {
       kind: 'pathParent',
-      valueForRow: parentContext,
+      valueForRow: DUPLICATE_DISCRIMINATOR_VALUES.get('pathParent'),
     }
   }
   if (hasDistinctStableDiscriminator(rows, DUPLICATE_SORT_LINE_FIELDS)) {
     return {
       kind: 'sortLine',
-      valueForRow: (row) => firstPresent(row, DUPLICATE_SORT_LINE_FIELDS),
+      valueForRow: DUPLICATE_DISCRIMINATOR_VALUES.get('sortLine'),
     }
   }
   return null
@@ -911,6 +918,22 @@ function baseIdempotencyKeyOf(key) {
 function duplicateResolvedKey(baseKey, groupFingerprint, discriminatorKind, discriminatorValue) {
   const discriminatorHash = stableFingerprint(`${groupFingerprint}\0${discriminatorKind}\0${stableStringify(stableValue(discriminatorValue))}`)
   return `${baseKey}::duplicate:${discriminatorKind}:${discriminatorHash}`
+}
+
+/**
+ * Was this row written for a group that somebody kept apart (「几条都留着」), is that group held again, and does PLM
+ * still have the row? The end of its key says how it was told apart then, so today's rows are read in the same way.
+ * Where they no longer say it, nobody can tell which one left, and the row stays until the group is decided.
+ */
+function heldGroupStillHasRow(key, heldKeys, expandedKeyed) {
+  const at = typeof key === 'string' ? key.lastIndexOf(DUPLICATE_RESOLVED_KEY_SEPARATOR) : -1
+  const baseKey = at === -1 ? null : key.slice(0, at)
+  if (!heldKeys.has(baseKey)) return false
+  const kind = key.slice(at + DUPLICATE_RESOLVED_KEY_SEPARATOR.length).split(':', 1)[0]
+  const valueForRow = DUPLICATE_DISCRIMINATOR_VALUES.get(kind)
+  const rows = expandedKeyed.get(baseKey) || []
+  if (!valueForRow || !allValuesPresent(rows, valueForRow)) return true
+  return rows.some((row) => duplicateResolvedKey(baseKey, stableFingerprint(baseKey), kind, valueForRow(row)) === key)
 }
 
 function emptyDuplicateResolutionSummary() {
@@ -1761,17 +1784,12 @@ function planOnce(input, continuationInput, changePlanAuthorization) {
       })
     : null
 
-  // An existing row the missing-from-PLM sweep leaves alone. The last case: a row written for a group that somebody kept
-  // apart (「几条都留着」) has the group's key plus a suffix. While that group is held again, its rows are still in PLM.
-  const staysInPlan = (key) => expanded.keyed.has(key) || resolvedExpanded.keyed.has(key)
-    || duplicateExistingKeys.has(key) || duplicateExpandedKeys.has(baseIdempotencyKeyOf(key))
-
   // W4 carry: the pool of carry SOURCES is exactly the prior-batch rows this
   // plan's missing-from-PLM sweep treats as inactive — the already-inactive ones
   // (SKIP already_inactive below) as they stand, and the ones the sweep is ABOUT
   // to mark, annotated active:false so planCarry's precondition reads the state
-  // the plan itself establishes. The membership condition is the sweep's own
-  // (`staysInPlan`). Built only under opt-in — a no-config plan never touches
+  // the plan itself establishes. The membership condition mirrors the sweep's
+  // own, byte for byte. Built only under opt-in — a no-config plan never touches
   // this path.
   let carrySources = null
   let carryStats = null
@@ -1783,10 +1801,11 @@ function planOnce(input, continuationInput, changePlanAuthorization) {
       holdsByConflictType: {},
     }
     for (const [key, rows] of existing.keyed.entries()) {
-      if (staysInPlan(key)) continue
+      if (expanded.keyed.has(key) || resolvedExpanded.keyed.has(key) || duplicateExistingKeys.has(key)) continue
       // Step 4: a row a continuation protects (or a suspended candidate's old row) is NOT swept, so it
       // is not a predecessor either (design §6.2, third consumer).
       if (governed && (governed.continuedRefFor(key) || governed.candidateProtectHoldFor(key))) continue
+      if (heldGroupStillHasRow(key, duplicateExpandedKeys, expanded.keyed)) continue
       const existingRow = rows[0]
       carrySources.push(existingRow.active === false ? existingRow : { ...existingRow, active: false })
     }
@@ -1934,7 +1953,7 @@ function planOnce(input, continuationInput, changePlanAuthorization) {
   }
 
   for (const [key, rows] of existing.keyed.entries()) {
-    if (staysInPlan(key)) continue
+    if (expanded.keyed.has(key) || resolvedExpanded.keyed.has(key) || duplicateExistingKeys.has(key)) continue
     if (governed) {
       // Step 4, design §6.2 consumer 2 (the sweep), placed BEFORE `already_inactive`: an inactive old
       // row under a continuation is a verification failure (old_record_inactive), not a silent skip.
@@ -1956,6 +1975,7 @@ function planOnce(input, continuationInput, changePlanAuthorization) {
         continue
       }
     }
+    if (heldGroupStillHasRow(key, duplicateExpandedKeys, expanded.keyed)) continue
     const existingRow = rows[0]
     if (existingRow.active === false) {
       addDecision(decisions, counts, {

@@ -966,6 +966,24 @@ test('F-15a (PR-4) a SINGLE old S-001 root whose key is duplicate-resolved (`::d
   assert.deepEqual(writesOn(exited, underPath(['P-001', 'S-001'])), [], 'no ADD of the copy after pilot exit')
 })
 
+test('F-15c rows kept apart at the old root stay part of the suspended candidate while their group is held again', async () => {
+  const sheet = (await F.firstPullSheet()).flatMap((row) => (row.componentSourceId === 'S-001'
+    ? [10, 20].map((line) => F.withRecordRef({
+      ...row, idempotencyKey: `${row.idempotencyKey}::duplicate:sortLine:${stableFingerprint(`${stableFingerprint(row.idempotencyKey)}\0sortLine\0${line}`)}`,
+    }, `${row[EXISTING_ROW_RECORD_REF].id}_${line}`, 1))
+    : [row]))
+  const again = await F.expand(F.secondPullSource())
+  const oldRoot = (await F.expand(F.firstPullSource())).rows.find((row) => row.componentSourceId === 'S-001')
+  const planned = F.plan({ ...again, rows: [...again.rows, { ...oldRoot, sortLine: 10 }, { ...oldRoot, sortLine: 20 }] }, sheet, {
+    continuation: F.continuationInput({ demandEvidence: again.demandEvidence }),
+  })
+  assert.equal(planned.suspended, true)
+  assert.equal(planned.counts.manual_confirm, 1, 'the group is asked about again')
+  assert.equal(planned.counts.inactive, 0)
+  const skipped = new Set(planned.decisions.filter((entry) => entry.conflictSummary?.type === 'suspended_continuation_candidate').map((entry) => entry.idempotencyKey))
+  for (const row of sheet) assert.ok(skipped.has(row.idempotencyKey), 'every old row is named as part of the candidate')
+})
+
 test('F-15b (PR-4) verification of a relationship whose stored old-root key carries the suffix is structure_changed (the parser refuses it, by design — not reconfirmable, old rows still protected)', async () => {
   const { sheet, expansion, header, members } = await confirmedStory()
   const suffix = '::duplicate:sortLine:sha16:00000000000000bb'

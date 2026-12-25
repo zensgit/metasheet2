@@ -639,6 +639,56 @@ function testKeptRowsAreNotGoneWhileTheirGroupIsHeldAgain() {
   assert.equal(corrected.counts.inactive, 2, 'once PLM has one row again, the two kept ones are gone')
 }
 
+// While a group is held, exactly those of its rows go that would go if it were kept apart once more.
+function testARowThatLeftAHeldGroupIsGone() {
+  const cases = [
+    ['PART-DUP', {}],
+    // The part's own number holds the text that separates the group's key from its suffix.
+    ['part::duplicate:detail', {}],
+    // Each line below another parent: after one is gone the rest is told apart by the same means as before.
+    ['PART-DUP', { parents: true }],
+  ]
+  for (const [componentSourceId, { parents }] of cases) {
+    const base = row({ componentSourceId, parentSourceId: 'PARENT-A', pathTokens: ['ROOT', 'PARENT-A', componentSourceId] })
+    const lines = [10, 20, 30].map((sortLine) => ({
+      ...base, sortLine, rawQuantity: sortLine, totalQuantity: sortLine, ...(parents ? { parentSourceId: `PARENT-${sortLine}` } : {}),
+    }))
+    const pull = (expandedRows, existingRows, policy) => planStockPreparationConflicts({
+      expandedRows,
+      existingRows,
+      runId: 'run-shrinking-group',
+      plannedAt: '2026-06-07T09:00:00.000Z',
+      ...(policy ? { duplicatePolicyReview: duplicatePolicyReviewFor(base.idempotencyKey, policy, 'run_only') } : {}),
+      carryPolicy: { carryKey: 'component_source_id' },
+    })
+    const written = byDecision(pull(lines, [], 'keep_multiple_rows'), DECISIONS.ADD).map((entry) => entry.record)
+    assert.equal(written.length, 3)
+    const lineOf = (key) => written.find((entry) => entry.idempotencyKey === key).totalQuantity
+    const goneIn = (plan) => byDecision(plan, DECISIONS.INACTIVE).map((entry) => lineOf(entry.idempotencyKey)).sort()
+    for (const policy of [null, 'hold', 'keep_multiple_rows']) {
+      assert.deepEqual(goneIn(pull(lines, written, policy)), [], `${componentSourceId}: nothing left PLM (${policy})`)
+      assert.deepEqual(goneIn(pull(lines.slice(0, 2), written, policy)), [30], `${componentSourceId}: line 30 left PLM (${policy})`)
+    }
+    // A row that carries the entries of a person and left PLM is offered to a new row of the same part; the others are not.
+    const elsewhere = row({ componentSourceId, parentSourceId: 'PARENT-NEW', pathTokens: ['ROOT', 'PARENT-NEW', componentSourceId] })
+    const filled = written.map((entry) => ({ ...entry, notes: 'filled in by a person' }))
+    const carried = (expandedRows, existingRows) => pull([...expandedRows, elsewhere], existingRows).summary.carry.counts
+    assert.equal(carried(lines, filled).carryViaConfirm, 0)
+    assert.equal(carried(lines.slice(0, 2), filled).carryViaConfirm, 1)
+    assert.equal(carried(lines.slice(0, 2), filled.map((entry) => ({ ...entry, active: entry.totalQuantity !== 30 }))).carryViaConfirm, 1)
+  }
+
+  // The rows of today no longer say which line they are: nobody can tell which one left, so none goes before the answer.
+  const base = row({ componentSourceId: 'PART-DUP', pathTokens: ['PART-DUP'] })
+  const plan = (expandedRows, existingRows, duplicatePolicyReview) => planStockPreparationConflicts({
+    expandedRows, existingRows, duplicatePolicyReview, runId: 'run-unreadable-lines', plannedAt: '2026-06-07T09:00:00.000Z',
+  })
+  const written = byDecision(plan([10, 20, 30].map((sortLine) => ({ ...base, sortLine })), [],
+    duplicatePolicyReviewFor(base.idempotencyKey, 'keep_multiple_rows', 'run_only')), DECISIONS.ADD).map((entry) => entry.record)
+  assert.equal(written.length, 3)
+  assert.equal(plan([base, base], written).counts.inactive, 0)
+}
+
 function testKeepMultipleRowsWithoutStableDiscriminatorHolds() {
   const duplicateKey = 'DUP-NO-STABLE-DISCRIMINATOR'
   const duplicateA = row({ idempotencyKey: duplicateKey, componentSourceId: 'PART-DUP', pathTokens: ['PART-DUP'] })
@@ -1952,6 +2002,7 @@ function main() {
   testDuplicateResolutionEvidenceValuesFree()
   testKeepMultipleRowsCleanToCollisionHolds()
   testKeptRowsAreNotGoneWhileTheirGroupIsHeldAgain()
+  testARowThatLeftAHeldGroupIsGone()
   testKeepMultipleRowsWithoutStableDiscriminatorHolds()
   testSourceCorrectionRequiredHoldsWithExplicitReason()
   testUnimplementedDuplicatePoliciesRemainHeldAsUnsupported()
