@@ -35,6 +35,7 @@ import {
   K3_DESTINATION_MARKER_IMMUTABLE_MESSAGE,
 } from '../data-adapters/k3-destination-write-fence'
 import { DATA_SOURCE_DEFAULT_LIMIT, DATA_SOURCE_MAX_ROWS } from '../data-adapters/BaseAdapter'
+import { settingsWithoutSecrets } from '../data-adapters/connection-secrets'
 
 const logger = new Logger('DataSourcesRouter')
 
@@ -459,11 +460,13 @@ export function isReadOnlySql(raw: string): boolean {
   return /^\s*(select|with|explain|show)\b/i.test(sql)
 }
 
-// Helper to sanitize config for response (remove credentials)
+// Helper to sanitize config for a response or an audit row (remove credentials, also those kept in the connection)
 function sanitizeConfig(config: DataSourceConfig): Omit<DataSourceConfig, 'credentials'> & { hasCredentials: boolean } {
   const { credentials, ...rest } = config
   return {
     ...rest,
+    connection: settingsWithoutSecrets(config.connection ?? {}),
+    ...(config.options ? { options: settingsWithoutSecrets(config.options) } : {}),
     hasCredentials: !!credentials && Object.keys(credentials).length > 0
   }
 }

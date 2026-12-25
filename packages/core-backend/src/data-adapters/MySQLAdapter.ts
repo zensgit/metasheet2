@@ -66,6 +66,16 @@ interface MySQLTypeCastField {
   string(): string | null | undefined
 }
 
+/** Options of this product. mysql2 knows none of them and prints a complaint about each one for every pool. */
+const PRODUCT_OPTIONS = new Set([
+  'autoConnect', 'timeout', 'retryAttempts', 'readOnly', 'c6WriteTarget', 'genericQueryDisabled', 'k3Destination',
+  'apiMode', 'tenantId', 'orgId', 'itemType',
+])
+
+function driverSettings<T extends object>(settings: T): T {
+  return Object.fromEntries(Object.entries(settings).filter(([name]) => !PRODUCT_OPTIONS.has(name))) as T
+}
+
 /**
  * Whether the source's own options leave DATE to the driver's default reading. `dateStrings` (true, or a
  * list of types) already gives the day as text, and `typeCast` other than true is the source's own.
@@ -227,7 +237,7 @@ export class MySQLAdapter extends BaseDataAdapter {
     }
 
     try {
-      this.pool = mysql.createPool({
+      this.pool = mysql.createPool(driverSettings({
         host: this.config.connection.host,
         port: this.config.connection.port || 3306,
         database: this.config.connection.database,
@@ -241,7 +251,7 @@ export class MySQLAdapter extends BaseDataAdapter {
         keepAliveInitialDelay: 10_000,
         ...this.config.options,
         ...(readsDateByDefault(this.config.options) ? { typeCast: castMySQLCalendarDate } : {})
-      })
+      }))
 
       // Test connection
       const connection = await this.pool.getConnection()
