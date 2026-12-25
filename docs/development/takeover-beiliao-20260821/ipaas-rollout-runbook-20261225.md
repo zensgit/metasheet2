@@ -165,7 +165,7 @@ Select-String -LiteralPath $envFile -Pattern '^\s*ENABLE_SCHEDULER_LEADER_LOCK\s
 - `metasheet-backend` 有两行以上：停下。每个进程都会把定时规则各跑一遍。
 - `ENABLE_SCHEDULER_LEADER_LOCK` 是 `true`：停下。它要靠 Redis，Redis 一出问题，定时规则可能从此不再运行。只有一个进程时用不着它。
 
-### 3.5 备份，并且试着恢复一次
+### 3.5 备份
 
 备份做两次：提前一天做一次，用来试恢复；升级当天暂停业务写入之后再做一次，真要退回时用这一份。第二次把 `$backup` 换成另一个目录。
 
@@ -179,8 +179,48 @@ Select-String -LiteralPath $envFile -Pattern '^\s*ENABLE_SCHEDULER_LEADER_LOCK\s
 
    应该看到返回码 `0`，和十来行以 `;` 开头的说明。提示 `server version mismatch`，就把 `$pgbin` 换成和数据库同一版本的目录。
 2. 安装目录（连同依赖）、附件、配置文件和 PM2 启动信息，要在同一时刻一起备份。给整台服务器做快照最省事。附件目录看配置文件里的 `ATTACHMENT_PATH`，它可能不在安装目录里。
-3. 请开发人员把提前做的那份数据库备份，恢复到一个**新的空数据库**里试一次。**没有试成功，不要升级。**
-   这一步不要自己做：已经知道直接用 `pg_restore` 恢复时，有几张表会报错。给开发人员：处理办法在 `scripts/ops/attendance-staging-window-runner-remote.sh` 里，搜 `session_replication_role`。
+
+### 3.6 把备份试着恢复一次
+
+用提前做的那一份，恢复到一个**新的空数据库**里。**没有试成功，不要升级。** 现在的数据库不会动，但硬盘上要有再放一份数据库的空间。
+
+在检查窗口里一条一条运行，问密码时输入 `postgres` 的密码。数据库不在这台机器上，或者端口不是 5432，先运行 `$env:PGHOST = '地址'; $env:PGPORT = '端口'`。
+
+```powershell
+$new = 'metasheet_restore_test'
+$owner = & "$pgbin\psql.exe" -X -At -d $env:DATABASE_URL -c 'SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = current_database()'
+& "$pgbin\createdb.exe" -U postgres -O $owner -T template0 -E UTF8 $new; "返回码：$LASTEXITCODE"
+& "$pgbin\pg_restore.exe" -U postgres -d $new --exit-on-error --section=pre-data "$backup\metasheet.dump"; "返回码：$LASTEXITCODE"
+@'
+ALTER DATABASE :"DBNAME" SET session_replication_role = 'replica';
+CREATE TABLE public.restore_functions AS
+  SELECT p.oid::regprocedure::text AS f FROM pg_proc p JOIN pg_language l ON l.oid = p.prolang
+  WHERE p.pronamespace = 'public'::regnamespace AND p.prokind = 'f' AND l.lanname IN ('sql', 'plpgsql')
+    AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid AND d.deptype = 'e')
+    AND NOT EXISTS (SELECT 1 FROM unnest(p.proconfig) c WHERE c LIKE 'search_path=%');
+SELECT format('ALTER FUNCTION %s SET search_path = pg_catalog, public', f) FROM public.restore_functions \gexec
+'@ | & "$pgbin\psql.exe" -X -q -U postgres -d $new -v ON_ERROR_STOP=1; "返回码：$LASTEXITCODE"
+& "$pgbin\pg_restore.exe" -U postgres -d $new --exit-on-error --section=data --section=post-data "$backup\metasheet.dump"; "返回码：$LASTEXITCODE"
+@'
+SELECT format('ALTER FUNCTION %s RESET search_path', f) FROM public.restore_functions \gexec
+DROP TABLE public.restore_functions;
+ALTER DATABASE :"DBNAME" RESET session_replication_role;
+'@ | & "$pgbin\psql.exe" -X -q -U postgres -d $new -v ON_ERROR_STOP=1; "返回码：$LASTEXITCODE"
+$rows = "SELECT table_name || ' ' || (xpath('/row/c/text()', query_to_xml('SELECT count(*) AS c FROM public.' || quote_ident(table_name), false, true, '')))[1] FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE' ORDER BY 1"
+Compare-Object (& "$pgbin\psql.exe" -X -At -d $env:DATABASE_URL -c $rows) (& "$pgbin\psql.exe" -X -At -U postgres -d $new -c $rows)
+```
+
+应该看到五个 `返回码：0`，最后一条命令没有输出。
+
+- 有一个不是 `0` 就停下，找开发人员。要重来，先用下面的命令删掉这个试验库。
+- 最后一条列出了表名和行数：`<=` 是现在的，`=>` 是恢复出来的。备份之后有人用过系统，个别表差几行是正常的。差得多，或者恢复出来是 0，就停下。
+- 不要用一条 `pg_restore` 直接恢复。有几张考勤的表会报错，整张表的数据都没有了。
+
+试完删掉它：
+
+```powershell
+& "$pgbin\dropdb.exe" -U postgres $new
+```
 
 ## 4. 升级
 
@@ -492,7 +532,7 @@ SELECT id, name, sheet_id, enabled
 1. 告诉业务的人：升级之后录入的数据不在旧备份里，退回后就看不到了。
 2. 停用第 11 节查出来的所有规则，把开关 1 改成 `false`，运行启动脚本。
 3. 暂停业务写入，按第 3.5 节把现在的样子也备份一份，换一个目录。然后停掉后端。
-4. 新建一个**空的**数据库，把升级前的备份恢复进去，用第 3.5 节试成功的那个办法。
+4. 把升级前的备份恢复到一个新的空数据库里：照第 3.6 节做，第一行换一个名字，例如 `metasheet_old`，`$backup` 换成那份备份的目录。最后的比较不用做，恢复完也不要删。
 5. 把同一时刻的安装目录、依赖、附件和配置文件一起放回去，配置文件里的数据库地址改成新建的那个。
 6. 用旧版本自己的启动脚本启动，按第 5 节第 1、3 步检查。
 
