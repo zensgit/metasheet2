@@ -14,11 +14,14 @@ vi.mock('../../src/db/pg', () => ({ pool: null, query: vi.fn(), transaction: vi.
 import {
   DIRECTORY_SOURCE_REFUSALS,
   DISCARD_DELETED_WITH_CONNECTION,
+  DISCARD_SOFT_REFERENCES,
   ENFORCEMENT_BLOCKERS,
   directorySourceRefusalOf,
   isDirectorySourceCommandsEnabled,
   resolveDirectorySourceRefusal,
 } from '../../src/directory/org-directory-sources'
+import { REFERENCE_COLUMNS } from '../org-isolation/manifests/reference-columns'
+import type { ReferenceColumnEntry } from '../org-isolation/manifests/types'
 
 const pgError = (code: string, constraint: string, message = 'localized server text') => Object.assign(new Error(message), { code, constraint })
 
@@ -91,6 +94,59 @@ describe('MO-A1b refusal codes', () => {
 
   it('deletes only the sync runs together with a discarded connection (the whitelist is pinned)', () => {
     expect([...DISCARD_DELETED_WITH_CONNECTION]).toEqual(['public.directory_sync_runs.directory_sync_runs_integration_id_fkey'])
+  })
+})
+
+/**
+ * The discard finds foreign keys in the system catalog; a column that holds a connection or run id WITHOUT one is
+ * invisible there and must be listed by hand. The reference manifest is closed over every `_id` column of the schema,
+ * so the list is held equal to its rows for those two tables: a new such column fails here until it is classified.
+ */
+describe('MO-A1b discard: references without a foreign key', () => {
+  const TARGETS = ['directory_integrations', 'directory_sync_runs']
+  /** `table.column -> target` of every manifest column pointing at a connection or run with no foreign key to it. */
+  const softColumnsOf = (manifest: Readonly<Record<string, ReferenceColumnEntry>>) => Object.fromEntries(
+    Object.entries(manifest)
+      .filter(([key, entry]) => {
+        if (!TARGETS.includes(entry.target)) return false
+        const column = key.slice(key.indexOf('.') + 1)
+        // `name: (columns) -> target(columns)`: a key of THIS column towards its target.
+        return !(entry.fks ?? []).some((fk) => {
+          const match = /: \(([^)]*)\) -> (\w+)\(/.exec(fk)
+          return match !== null && match[2] === entry.target && match[1].split(',').includes(column)
+        })
+      })
+      .map(([key, entry]) => [key, entry.target]),
+  )
+  const entries = () => Object.entries(DISCARD_SOFT_REFERENCES)
+    .flatMap(([table, columns]) => Object.entries(columns).map(([column, entry]) => [`${table}.${column}`, entry] as const))
+  const TABLE_OF = { connection: 'directory_integrations', run: 'directory_sync_runs' } as const
+  const listed = () => Object.fromEntries(entries().map(([key, entry]) => [key, TABLE_OF[entry.holds]]))
+
+  it('lists exactly the manifest columns that point at a connection or run without a foreign key', () => {
+    expect(listed()).toEqual(softColumnsOf(REFERENCE_COLUMNS))
+  })
+
+  it('notices a column missing from the list, a new column in the manifest, and a dropped foreign key', () => {
+    const real = softColumnsOf(REFERENCE_COLUMNS)
+    const { 'dingtalk_todo_mirrors.integration_id': dropped, ...shorter } = listed()
+    expect(dropped).toBe('directory_integrations')
+    expect(shorter).not.toEqual(real)
+    const added = { ...REFERENCE_COLUMNS, 'new_table.integration_id': { target: 'directory_integrations', rule: 'X' as const, owner: 'MO-A1b' } }
+    expect(Object.keys(softColumnsOf(added))).toContain('new_table.integration_id')
+    expect(softColumnsOf(added)).not.toEqual(listed())
+    const unkeyed = { ...REFERENCE_COLUMNS, 'directory_accounts.integration_id': { ...REFERENCE_COLUMNS['directory_accounts.integration_id'], fks: [] } }
+    expect(Object.keys(softColumnsOf(unkeyed))).toContain('directory_accounts.integration_id')
+  })
+
+  it('blocks on exactly the two kinds of live rows; every entry says why', () => {
+    const blocking = entries().filter(([, entry]) => entry.blocksWhile !== null).map(([key]) => key)
+    expect(blocking.sort()).toEqual([
+      'dingtalk_todo_mirrors.integration_id',
+      'security_action_challenges.connection_id',
+      'security_action_challenges.method_connection_id',
+    ])
+    for (const [key, entry] of entries()) expect(entry.reason.length, key).toBeGreaterThan(20)
   })
 })
 
