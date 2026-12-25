@@ -1545,11 +1545,16 @@ describe('AOI-17 mirror fence — values through another sheet where the fence d
     // hands-on: a property that hands it to another file under a name this census follows (HANDED_ON).
     type Kind = 'withheld' | 'prompt' | 'ids' | 'writes' | 'plain' | 'raw' | 'run-context' | 'name' | 'hands-on'
     const CONSUMERS: Record<string, Kind> = {
+      'integration/automation-row-writeback.ts::function parseConfirmation#1': 'name', // the dependency's type: two names on one line
+      'integration/automation-row-writeback.ts::function parseConfirmation#2': 'name',
+      'integration/automation-row-writeback.ts::function writeContext#1': 'writes', // present values come from readPickedRow: plain field types only
       'multitable/batch-config-capture.ts::function captureIncludedBatchWorkflow#1': 'name', // the input's type
       'multitable/batch-config-capture.ts::function captureIncludedBatchWorkflow#2': 'name',
       'multitable/batch-config-capture.ts::function captureIncludedBatchWorkflow#3': 'ids', // readable field ids
       'multitable/batch-config-capture.ts::function captureIncludedBatchWorkflow#4': 'ids', // field structure; its query refuses meta_records
       'multitable/webhook-delivery-authority.ts::function loadReadableFieldIds#1': 'withheld',
+      'routes/automation.ts::function answerWithStepsPreview#1': 'name', // the import
+      'routes/automation.ts::function answerWithStepsPreview#2': 'hands-on', // buildPatchContext (the row write-back)
       'routes/multitable-ai.ts::(top)#1': 'name',
       'routes/multitable-ai.ts::post /sheets/:sheetId/ai/shortcut/preview#1': 'prompt',
       'routes/multitable-ai.ts::post /sheets/:sheetId/ai/shortcut/run#1': 'prompt',
@@ -1594,6 +1599,7 @@ describe('AOI-17 mirror fence — values through another sheet where the fence d
     /** The names the chokepoint is handed on under, by the file that calls it through them (a call, a property access or
      *  a destructuring of the name counts there). */
     const HANDED_ON: Record<string, RegExp> = {
+      'integration/automation-row-writeback.ts': /\bbuildPatchContext\b/,
       'routes/stock-preparation-row-handoffs.ts': /\bcontext\s*\(|\.context\b|[{,]\s*context\s*[,}:]/,
       'multitable/batch-config-capture.ts': /\b(loadReadableFieldIds|buildPatchContext)\b/,
     }

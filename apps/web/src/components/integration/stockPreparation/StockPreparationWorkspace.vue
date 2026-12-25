@@ -1104,7 +1104,8 @@ const activeView = computed(() => {
 // mounting the admin-only dashboard beneath it.
 const effectiveKey = computed<StockPreparationViewKey | null>(() => activeView.value?.key ?? null)
 const operatorPanel = computed(() => effectiveKey.value === 'home' || effectiveKey.value === 'project-board'
-  || effectiveKey.value === 'material-rules' || Boolean(activeView.value?.ownHeading))
+  || effectiveKey.value === 'material-rules' || effectiveKey.value === 'confirmation-queue'
+  || effectiveKey.value === 'refresh-queue' || Boolean(activeView.value?.ownHeading))
 
 // Shared project context (view 1 → view 2). The shell is the single owner of the selected
 // projectId: view 1 emits it (row action), view 2 receives it as a prop, and the `?projectId=`
