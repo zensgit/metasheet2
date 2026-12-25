@@ -76,11 +76,11 @@ describe('MO-H0 hard-rule scan specification', () => {
   })
 
   it('turns red for a new reference path in a scanned JSON column that no scan path reads', () => {
-    const row = SPEC_INPUTS.json['meta_views.config']
-    const refs = [...(row.refs as string[]), '$.publicForm.plantedOwnerId']
-    const planted: SpecInputs = { ...SPEC_INPUTS, json: { ...SPEC_INPUTS.json, 'meta_views.config': { ...row, refs } } }
-    // `meta_views.config` reads `$.*`, which does not reach a nested key.
-    expect(() => buildHardRuleSpec(planted)).toThrow(/meta_views\.config: \$\.publicForm\.plantedOwnerId/)
+    const row = SPEC_INPUTS.json['meta_views.group_info']
+    const refs = [...(row.refs as string[]), '$.nested.plantedOwnerId']
+    const planted: SpecInputs = { ...SPEC_INPUTS, json: { ...SPEC_INPUTS.json, 'meta_views.group_info': { ...row, refs } } }
+    // `meta_views.group_info` reads `$.fieldId` and `$.fieldIds[*]` only, which do not reach a nested key.
+    expect(() => buildHardRuleSpec(planted)).toThrow(/meta_views\.group_info: \$\.nested\.plantedOwnerId/)
   })
 
   it('turns red for typed paths of a row the manifest no longer scans', () => {
