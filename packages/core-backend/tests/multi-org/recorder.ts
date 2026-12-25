@@ -10,7 +10,9 @@
  * (fixture data, which is no writer anyone has to fix).
  *
  * A notice names its database: suites install recorders in scratch databases of their own, the same workers hear
- * them, and only the writes of the run's database are set against that database's counts.
+ * them, and only the writes of the run's database are set against that database's counts. Who issued a statement is
+ * kept per database for the same reason: a fixture of a scratch database often runs the very statement the
+ * application runs on the run's database.
  *
  * It changes the schema of the database it is given: only a disposable one.
  */
@@ -134,6 +136,23 @@ function captureStack(): string {
   try { return new Error().stack ?? '' } finally { Error.stackTraceLimit = limit }
 }
 
+type PoolLike = { options?: object; Client?: new (options?: object) => { database?: string } }
+const poolDatabases = new WeakMap<object, string>()
+
+/** The database a client, or the clients of a pool, talk to, as pg itself resolves it from their options. */
+function databaseOf(target: object): string {
+  const own = (target as { database?: string }).database
+  if (own) return own
+  let known = poolDatabases.get(target)
+  if (known === undefined) {
+    const pool = target as PoolLike
+    // What the pool does for each of its connections; constructing a client does not connect.
+    known = new (pool.Client ?? Client)(pool.options).database ?? ''
+    poolDatabases.set(target, known)
+  }
+  return known
+}
+
 /**
  * Hands `record` every notice the recorder's triggers raise on any client connected from now on. Returns the undo.
  * A pool hands a statement to its client from a callback that no longer shows the caller, so the pool's `query` is
@@ -149,12 +168,12 @@ export function watchClients(record: (write: RecordedWrite) => void): () => void
   for (const target of [client, pool]) {
     const query = target.query
     const own = Object.prototype.hasOwnProperty.call(target, 'query')
-    target.query = function (this: unknown, ...args: unknown[]) {
+    target.query = function (this: object, ...args: unknown[]) {
       const first = args[0] as string | { text?: string } | null | undefined
       const sql = typeof first === 'string' ? first : first?.text
       // Any of these can reach an insert, through its own words or through a trigger or function.
       if (typeof sql === 'string' && /\b(?:insert|update|delete|select)\b/i.test(sql)) {
-        const key = normalizeStatement(sql)
+        const key = JSON.stringify([databaseOf(this), normalizeStatement(sql)])
         const known = origins.get(key)
         if (known !== 'mixed') origins.set(key, mergeOrigins(known, originOfStack(captureStack())))
       }
@@ -170,7 +189,8 @@ export function watchClients(record: (write: RecordedWrite) => void): () => void
         if (!message.startsWith(NOTICE)) return
         const seen = JSON.parse(message.slice(NOTICE.length)) as RecordedWrite
         const statement = normalizeStatement(seen.statement)
-        record({ database: seen.database, table: seen.table, statement, origin: origins.get(statement) ?? 'unknown' })
+        const origin = origins.get(JSON.stringify([seen.database, statement])) ?? 'unknown'
+        record({ database: seen.database, table: seen.table, statement, origin })
       })
     }
     return connect.apply(this, args)
