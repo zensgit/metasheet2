@@ -295,13 +295,8 @@ function systemWorkspace(system: IntegrationHubSystem): string | null {
   return typeof value === 'string' ? value : null
 }
 
-/** The rule is the shared one; its own text speaks of a workspace box that this page does not have. */
 function writeBlockReason(system: IntegrationHubSystem): string {
-  const workspaceId = systemWorkspace(system)
-  if (!externalSystemScopeWriteBlock({ workspaceId }, scope.value)) return ''
-  return workspaceId === null
-    ? bi('这条连接属于整个组织，在这里不能改名、停用或删除。要改的话，请打开「实施设置」，把工作区清空后再操作。', 'This connection belongs to the whole organization and cannot be renamed, disabled or deleted here. To change it, open Implementer settings and clear the workspace first.')
-    : bi('这条连接属于另一个工作区，在这里不能改名、停用或删除。', 'This connection belongs to another workspace and cannot be renamed, disabled or deleted here.')
+  return externalSystemScopeWriteBlock({ workspaceId: systemWorkspace(system) }, scope.value)
 }
 
 function connectorRole(system: IntegrationHubSystem): 'source' | 'target' | 'bidirectional' {

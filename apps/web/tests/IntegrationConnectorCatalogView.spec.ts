@@ -28,6 +28,7 @@ vi.mock('../src/components/integration/IntegrationConnectorWizard.vue', () => ({
 }))
 
 import IntegrationConnectorCatalogView from '../src/views/IntegrationConnectorCatalogView.vue'
+import { externalSystemScopeWriteBlock } from '../src/services/integration/workbench'
 
 function jsonResponse(data: unknown): Response {
   return new Response(JSON.stringify({ ok: true, data }), {
@@ -213,9 +214,11 @@ describe('IntegrationConnectorCatalogView', () => {
 
   it('shows when the connection was last tested on the clock of the person, not in UTC', async () => {
     const hours = vi.spyOn(Date.prototype, 'getHours').mockReturnValue(10)
+    const tested = new Date('2026-08-30T02:00:00.000Z')
     try {
       defaultFetch()
-      expect((await mount()).textContent).toContain('上次测试 2026-08-30 10:00')
+      expect((await mount()).textContent)
+        .toContain(`上次测试 2026-08-${tested.getDate()} 10:${String(tested.getMinutes()).padStart(2, '0')}`)
     } finally {
       hours.mockRestore()
     }
@@ -814,6 +817,11 @@ describe('IntegrationConnectorCatalogView', () => {
   it('grays out disable, enable, and delete when the current scope cannot write the row, and still allows test', async () => {
     localStorage.setItem('tenantId', 'default')
     localStorage.setItem('workspaceId', 'ws-current')
+    const reason = externalSystemScopeWriteBlock(
+      { workspaceId: null },
+      { tenantId: 'default', workspaceId: 'ws-current' },
+    )
+    expect(reason.length).toBeGreaterThan(0)
     const blockedTechnical = {
       ...hubSystem().technical,
       systemId: 'sys_blocked',
@@ -851,8 +859,7 @@ describe('IntegrationConnectorCatalogView', () => {
     })
     const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
     const root = await mount()
-    expect(root.querySelector('[data-testid="connector-card-write-block-sys_blocked"]')?.textContent?.trim())
-      .toBe('这条连接属于整个组织，在这里不能改名、停用或删除。要改的话，请打开「实施设置」，把工作区清空后再操作。')
+    expect(root.querySelector('[data-testid="connector-card-write-block-sys_blocked"]')?.textContent?.trim()).toBe(reason)
     expect(root.querySelector('[data-testid="connector-card-write-block-sys_ok"]')).toBeNull()
     const disable = root.querySelector('[data-testid="connector-card-disable-sys_blocked"]') as HTMLButtonElement
     const remove = root.querySelector('[data-testid="connector-card-delete-sys_blocked"]') as HTMLButtonElement

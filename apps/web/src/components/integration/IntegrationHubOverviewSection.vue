@@ -123,6 +123,7 @@
 //     IntegrationHubOverview — so there is nothing here to leak. `hasLastError` is a boolean and
 //     renders as a coarse "上次测试失败" phrase, never as the driver's message.
 import { onMounted, ref, watch } from 'vue'
+import { formatLocalTimestamp } from '../../utils/networkErrors'
 import { useLocale } from '../../composables/useLocale'
 import {
   fetchIntegrationHubOverview,
@@ -131,7 +132,6 @@ import {
   type IntegrationHubSystem,
   type IntegrationScope,
 } from '../../services/integration/workbench'
-import { formatLocalTimestamp } from '../../utils/networkErrors'
 
 const props = defineProps<{ scope: IntegrationScope }>()
 const emit = defineEmits<{
