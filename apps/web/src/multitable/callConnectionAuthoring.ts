@@ -17,8 +17,6 @@ export const TRANSFORM_RECORDS_ACTION_TYPE = 'transform_records'
 
 export const CALL_CONNECTION_MAX_STEPS = 8
 export const CALL_CONNECTION_MIN_INTERVAL_MINUTES = 15
-/** External-system kind a listed read must belong to. Matched through the workbench system list. */
-export const CALL_CONNECTION_READ_KIND = 'data-source:sql-readonly'
 export const CALL_CONNECTION_READ_MODES: readonly string[] = Object.freeze(['single_record', 'list_page'])
 export const CALL_CONNECTION_SUSPENDING_TYPES: readonly string[] = Object.freeze(['start_approval', 'wait_for_callback'])
 
@@ -984,37 +982,42 @@ export interface CallConnectionReadRow {
 
 export interface CallConnectionSystemRow {
   id: string
-  kind?: string | null
+  access?: string | null
 }
 
 /**
- * Keep approved reads whose system kind is data-source:sql-readonly and whose mode is single_record or
- * list_page. A row whose system is missing or has no kind is counted in `unmatched` and not listed.
- * A known kind that is something else is dropped and not counted. Any other mode is neither.
+ * A connection of a kind no step can read is left out without a word; one that was not listed at all is `unmatched`.
+ * An unrecognized access counts as `none`, so a future server value cannot become selectable.
  */
 export function partitionCallConnectionReads<T extends CallConnectionReadRow>(
   rows: readonly T[],
   systems: readonly CallConnectionSystemRow[],
-): { listed: T[]; unmatched: number } {
-  const kindById = new Map<string, string | null>()
+): { own: T[]; shared: T[]; unshared: number; inactive: number; unmatched: number } {
+  const accessById = new Map<string, string | null | undefined>()
   for (const system of systems) {
-    if (!system || typeof system.id !== 'string' || kindById.has(system.id)) continue
-    kindById.set(system.id, typeof system.kind === 'string' && system.kind !== '' ? system.kind : null)
+    if (!system || typeof system.id !== 'string' || accessById.has(system.id)) continue
+    accessById.set(system.id, system.access)
   }
-  const listed: T[] = []
+  const own: T[] = []
+  const shared: T[] = []
+  let unshared = 0
+  let inactive = 0
   let unmatched = 0
   for (const row of rows) {
     if (!row || typeof row.id !== 'string' || row.id === '') continue
     if (row.status !== undefined && row.status !== 'approved') continue
     if (row.mode !== 'single_record' && row.mode !== 'list_page') continue
-    if (!kindById.has(row.systemId) || kindById.get(row.systemId) == null) {
+    if (!accessById.has(row.systemId)) {
       unmatched += 1
       continue
     }
-    if (kindById.get(row.systemId) !== CALL_CONNECTION_READ_KIND) continue
-    listed.push(row)
+    const access = accessById.get(row.systemId)
+    if (access === 'own') own.push(row)
+    else if (access === 'shared') shared.push(row)
+    else if (access === 'inactive') inactive += 1
+    else if (access !== 'unsupported') unshared += 1
   }
-  return { listed, unmatched }
+  return { own, shared, unshared, inactive, unmatched }
 }
 
 /** The column names of a listed read that a later step can name. */

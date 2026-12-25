@@ -31,6 +31,10 @@
 // `confirmation-decisions/reconcile` — that a large-BOM checkpoint plan never reaches), so
 // `confirm_required` says so honestly rather than pretending a queue exists to send the operator to.
 //
+// 「几条都留着」 IS ASKED HERE TOO. A saved table-scope policy can make this plan write several rows for one material. As in
+// the ordinary sync, the person sees how many groups and rows that is and says yes before the apply-job-start route is
+// called; that route refuses such a plan (409 `TABLE_ACTION_DUPLICATE_RESOLUTION_REVIEW_REQUIRED`) without the yes.
+//
 // VALUES-FREE, same discipline as projectSync.ts: every field on `StockPreparationLargeBomPullState`
 // is a status token, a count, or a clamped error code. No BOM row, source cell, or server message
 // ever reaches it.
@@ -43,7 +47,11 @@ import {
   StockPreparationProjectSyncCallError,
   clampErrorCode,
   clampToken,
+  keptDuplicatesOf,
+  keptDuplicatesStop,
   plannedCountsOf,
+  type StockPreparationKeptDuplicates,
+  type StockPreparationWriteAnswer,
 } from './projectSync'
 import { parseStockPrepPullBatchOutcome, type StockPrepPullBatchOutcome } from './pullBatch'
 import { apiFetch } from '../../../utils/api'
@@ -67,12 +75,14 @@ const EXPANSION_TERMINAL = new Set(['completed', 'failed', 'cancelled', 'expired
 const APPLY_NON_TERMINAL = new Set(['queued', 'running', 'paused'])
 const APPLY_LANDED = new Set(['succeeded', 'partial'])
 
-/** The seven-state progression the panel renders. Every state maps to ONE plainLanguage.ts entry. */
+/** The progression the panel renders. Every state maps to ONE plainLanguage.ts entry. */
 export type StockPreparationLargeBomPullPhase =
   | 'queued'
   | 'expanding'
   | 'planning'
   | 'confirm_required'
+  /** The plan is ready and the panel's write question is open: the run waits for the person. */
+  | 'awaiting_answer'
   | 'write_declined'
   | 'applying'
   | 'done'
@@ -188,7 +198,7 @@ export interface StockPreparationLargeBomExpansionJob {
   budgets?: Record<string, number>
   evidence?: {
     errorTypes?: string[]
-    plan?: { counts?: Record<string, number> }
+    plan?: { counts?: Record<string, number>; duplicateExpandedKeyResolution?: unknown }
   }
 }
 
@@ -204,7 +214,8 @@ export interface StockPreparationLargeBomJobApi {
   startExpansion(projectNo: string): Promise<StockPreparationLargeBomExpansionJob>
   runExpansion(jobId: string): Promise<StockPreparationLargeBomExpansionJob>
   planExpansion(jobId: string): Promise<StockPreparationLargeBomExpansionJob>
-  startApply(jobId: string): Promise<StockPreparationLargeBomApplyJob>
+  /** `acceptDuplicateResolution` rides only on the operator's own yes to the kept rows. */
+  startApply(jobId: string, options?: { acceptDuplicateResolution: true }): Promise<StockPreparationLargeBomApplyJob>
   runApplyChunk(jobId: string, applyJobId: string): Promise<StockPreparationLargeBomApplyJob>
 }
 
@@ -226,6 +237,11 @@ function reasonOfLargeBomError(error: unknown): string | null {
 
 export interface StockPreparationLargeBomPullOptions {
   confirmWrite?: (planned: ReturnType<typeof plannedCountsOf>) => Promise<boolean>
+  /** Asked INSTEAD of `confirmWrite`, on every run, when the plan writes 「几条都留着」 groups. Absent = nothing is written. */
+  confirmKeptDuplicates?: (
+    planned: ReturnType<typeof plannedCountsOf>,
+    kept: StockPreparationKeptDuplicates,
+  ) => Promise<StockPreparationWriteAnswer>
   /** Fires after every state transition, including the first ('queued'). */
   onUpdate?: (state: StockPreparationLargeBomPullState) => void
   /** Real `setTimeout` in production; an instant resolver in tests. */
@@ -334,10 +350,25 @@ export async function runStockPreparationLargeBomPull(
   if (isCancelled()) return state
 
   // ---- apply: write the expanded rows, one chunk at a time -------------------------------------
-  if (options.confirmWrite) {
-    const counts = planned.evidence?.plan?.counts
-    if (!counts || typeof counts !== 'object' || Array.isArray(counts)) return fail(new Error('Large BOM plan counts missing'))
+  const counts = planned.evidence?.plan?.counts
+  const countsMissing = !counts || typeof counts !== 'object' || Array.isArray(counts)
+  const keptPlan = keptDuplicatesOf(planned)
+  if (keptPlan.state !== 'none') {
+    const { confirmKeptDuplicates } = options
+    const stop = await keptDuplicatesStop(
+      keptPlan.state === 'kept' && !countsMissing ? { groupCount: keptPlan.groupCount, rowCount: keptPlan.rowCount } : null,
+      confirmKeptDuplicates && ((kept) => {
+        emit({ phase: 'awaiting_answer' })
+        return confirmKeptDuplicates(plannedCountsOf(counts), kept)
+      }),
+    )
     if (isCancelled()) return state
+    if (stop === 'WRITE_KEPT_DUPLICATES_DECLINED') return emit({ phase: 'write_declined' })
+    if (stop) return emit({ phase: 'failed', errorCode: stop })
+  } else if (options.confirmWrite) {
+    if (countsMissing) return fail(new Error('Large BOM plan counts missing'))
+    if (isCancelled()) return state
+    emit({ phase: 'awaiting_answer' })
     const confirmed = await options.confirmWrite(plannedCountsOf(counts))
     if (isCancelled()) return state
     if (!confirmed) return emit({ phase: 'write_declined' })
@@ -345,7 +376,9 @@ export async function runStockPreparationLargeBomPull(
   emit({ phase: 'applying' })
   let applyJob: StockPreparationLargeBomApplyJob
   try {
-    applyJob = await api.startApply(state.jobId)
+    applyJob = await (keptPlan.state === 'kept'
+      ? api.startApply(state.jobId, { acceptDuplicateResolution: true })
+      : api.startApply(state.jobId))
   } catch (error) {
     return fail(error)
   }
@@ -458,9 +491,10 @@ export function createStockPreparationLargeBomJobApi(
       return readEnvelope<StockPreparationLargeBomExpansionJob>(response, route)
     },
 
-    async startApply(jobId: string) {
+    async startApply(jobId: string, options?: { acceptDuplicateResolution: true }) {
       const route = `${base}/${encodeURIComponent(jobId)}/apply-jobs`
-      const response = await apiFetch(`${route}${suffix}`, { method: 'POST', headers: json, body: JSON.stringify({}) })
+      const body = options?.acceptDuplicateResolution === true ? { confirm: { acceptDuplicateResolution: true } } : {}
+      const response = await apiFetch(`${route}${suffix}`, { method: 'POST', headers: json, body: JSON.stringify(body) })
       return readEnvelope<StockPreparationLargeBomApplyJob>(response, route)
     },
 

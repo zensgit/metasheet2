@@ -52,6 +52,7 @@ export type CallConnectionRefusalCode =
   | 'STEP_OUTPUTS_DISABLED'
   | 'CALL_CONNECTION_OPERATION_UNAVAILABLE'
   | 'CALL_CONNECTION_USER_UNAUTHORIZED'
+  | 'CALL_CONNECTION_RULE_OUTDATED'
   | 'ROW_INPUT_PREVIEW_ONLY'
   | 'ROW_WRITEBACK_DISABLED'
   | 'STEP_ON_ERROR_DISABLED'
@@ -103,6 +104,12 @@ const BRANCH_STEPS_DISABLED: CallConnectionRefusal = Object.freeze({
 const USER_UNAUTHORIZED: CallConnectionRefusal = Object.freeze({
   code: 'CALL_CONNECTION_USER_UNAUTHORIZED',
   message: "you cannot use one of this rule's connection operations yourself, or that could not be checked; nothing was saved or run",
+})
+
+/** Nobody lacks a right: what the rule was saved with (a share, the columns of a read) is no longer what a run would find. */
+const RULE_OUTDATED: CallConnectionRefusal = Object.freeze({
+  code: 'CALL_CONNECTION_RULE_OUTDATED',
+  message: 'a connection or read of this rule changed since the rule was saved; open the rule and save it again',
 })
 
 /** A rule that waits for a picked row has nothing to wait for on a schedule (ADR §6.4). */
@@ -390,6 +397,7 @@ export async function gateCallConnectionActor(
       return USER_UNAUTHORIZED
     }
   }
+  let outdated = false
   const principals = branched && actorId !== createdBy ? [createdBy, actorId] : [actorId]
   for (const principalId of principals) {
     const describe = await describeAs({ principalId, tenantId }, deps)
@@ -403,9 +411,10 @@ export async function gateCallConnectionActor(
         if (!now) return USER_UNAUTHORIZED
         // The run reads under the creator's grant. Someone else, the connection's owner included, may reach it differently.
         if (principalId !== createdBy) now.connection.grantId = config.connection.grantId
-        if (!isDeepStrictEqual(now, config)) return USER_UNAUTHORIZED
+        if (!isDeepStrictEqual(now, config)) outdated = true
       }
     }
   }
-  return null
+  // Said only to someone who may use every read of the rule.
+  return outdated ? RULE_OUTDATED : null
 }

@@ -1142,7 +1142,7 @@ export async function runAcceptanceDryRunStep(ctx) {
   if (data.canApply !== true || typeof data.dryRunToken !== 'string' || data.dryRunToken === '') {
     return fail(
       `dry-run canApply=${data.canApply === true} status=${status} token=${typeof data.dryRunToken === 'string' && data.dryRunToken !== ''}`,
-      'status manual_confirm_required means the plan is held — work the confirmation queue (it runs before this step) first; no token is minted unless canApply is true',
+      'status manual_confirm_required means the plan is held — work through the 「数据冲突确认」 (Data Conflicts) page first (the confirmation-queue step runs before this one); no token is minted unless canApply is true',
     )
   }
   // A HELD PLAN AFTER A DRAINED QUEUE IS A REAL TERMINAL STATE, NOT A BROKEN INSTALL. Some
@@ -1236,7 +1236,7 @@ export async function runAcceptanceApplyStep(ctx) {
     // UNREGISTERED and the branch below never fired on the live run that motivated it.
     const code = res.errorCode
     const heldFix =
-      'the plan is HELD: work the confirmation queue first (that step now runs before acceptance), '
+      'the plan is HELD: work through the 「数据冲突确认」 (Data Conflicts) page first (the confirmation-queue step runs before this one), '
       + 'then re-run -- holds left by an earlier operator block apply until they are resolved'
     const shapeFix =
       'the apply body accepts ONLY parameters and confirm, with the token at confirm.dryRunToken; '

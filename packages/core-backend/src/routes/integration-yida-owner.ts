@@ -790,7 +790,13 @@ export function createIntegrationYidaOwnerRouter(port: YidaOwnerHttpPort, initia
           const result = await port.prepareDraft(owner, supplied)
           return draft(result)
         })
-      if (kind === 'list') return perform({ kind, sheetId: literalId(record(req.body, ['sheetId']).sheetId) })
+      if (kind === 'list') {
+        // Asked for by name: a page loaded before this rejects a second key in the reply.
+        const body = record(req.body, ['sheetId'], ['withColumns'])
+        const withColumns = Object.hasOwn(body, 'withColumns')
+        if (withColumns && body.withColumns !== true) fail()
+        return perform({ kind, sheetId: literalId(body.sheetId), ...(withColumns ? { withColumns } : {}) })
+      }
       if (kind === 'history' || kind === 'review') {
         const body = record(req.body, ['sheetId', 'targetRef', 'version', ...(kind === 'history'
           ? ['recordIds'] : ['recordId', 'ledgerId', 'reviewToken', 'confirmReviewed'])])

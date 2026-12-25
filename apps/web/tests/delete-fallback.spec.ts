@@ -974,7 +974,7 @@ describe('browser-lane module-path hazard: a lane\'s own route stubs must not ma
     for (const [source, localStubs] of [
       ['stock-prep-batch-preview.spec.ts', 1],
       ['stock-prep-project-list.spec.ts', 2],
-      ['stock-prep-sheet-settings.spec.ts', 1],
+      ['stock-prep-sheet-settings.spec.ts', 2],
     ] as const) {
       const lane = lanes.find((l) => l.source === source && l.entry === 'verification/stock-prep-workbench-harness.ts')
       expect(lane?.stubs, source).toHaveLength(localStubs + 1)

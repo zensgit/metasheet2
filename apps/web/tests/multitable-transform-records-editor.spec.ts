@@ -68,7 +68,7 @@ vi.mock('../src/services/integration/workbench', async () => {
   const actual = await vi.importActual<typeof import('../src/services/integration/workbench')>(
     '../src/services/integration/workbench',
   )
-  return { ...actual, listWorkbenchExternalSystems: listSystems }
+  return { ...actual, listAutomationConnections: listSystems }
 })
 
 const BANNED = /config|mapping|transform|fn|stepKey|payload/i
@@ -98,7 +98,7 @@ const ORDERS = {
   },
 }
 
-const SYSTEMS = [{ id: 'sys_sql', kind: 'data-source:sql-readonly' }]
+const SYSTEMS = [{ id: 'sys_sql', access: 'own' }]
 const READS = [ORDERS]
 
 function client() {
@@ -711,6 +711,42 @@ describe('transform_records rule editor', () => {
     const branchRow = (container: ParentNode, index: number) => q(container, `[data-branch-action-index="${index}"]`)!
     const fallback = (container: ParentNode) => q(container, '[data-default-branch-action-index="0"]')!
     const from = (root: ParentNode) => q(root, '[data-field="reshapeFrom"]')
+    const hint = (container: ParentNode) => q(container, '[data-action-config="condition_branch"] .meta-rule-editor__hint').textContent ?? ''
+    const updateOnly = {
+      type: 'condition_branch' as const,
+      config: { branches: [{ key: 'a', conditions: { conjunction: 'AND', conditions: [] }, actions: [{ type: 'update_record' as const, config: { fields: {} } }] }] },
+    }
+
+    it('claims branch reads and conversions only when their switches allow them', async () => {
+      const off = mountEditor({ rule: rule({ actions: [updateOnly] }) })
+      await flush()
+      expect(hint(off.container)).toContain('按条件走不同动作链')
+      expect(hint(off.container)).not.toContain('当前还可读取')
+      release(off)
+
+      flagState.integrationAutomationBranchSteps = true
+      flagState.integrationAutomationCallConnection = true
+      const readOnly = mountEditor({ rule: rule({ actions: [updateOnly] }) })
+      await flush()
+      expect(hint(readOnly.container)).toContain('当前还可读取外部连接')
+      expect(hint(readOnly.container)).toContain('开启「步骤结果」后可转换数据')
+      release(readOnly)
+
+      flagState.automationStepOutputs = true
+      const both = mountEditor({ rule: rule({ actions: [updateOnly] }) })
+      await flush()
+      expect(hint(both.container)).toContain('当前还可读取外部连接和转换数据')
+      release(both)
+
+      const waiting = mountEditor({ rule: rule({ actions: [updateOnly, { type: 'wait_for_callback', config: {} }] }) })
+      await flush()
+      expect(hint(waiting.container)).not.toContain('当前还可读取')
+      release(waiting)
+
+      const recordTrigger = mountEditor({ rule: rule({ triggerType: 'record.created', triggerConfig: {}, actions: [updateOnly] }) })
+      await flush()
+      expect(hint(recordTrigger.container)).not.toContain('当前还可读取')
+    })
 
     it('edits both scopes, follows visible renames, and sends the client half of the config', async () => {
       bothOn()
