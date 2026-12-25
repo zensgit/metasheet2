@@ -49,6 +49,7 @@ describe('a connection failure never repeats a stored credential', () => {
     ['a quoted key', `rejected {"password":"${TOKEN}","host":"db"}`, 'host'],
     ['a longer key', `rejected access_token=${TOKEN} client_secret: ${TOKEN} password2=${TOKEN} host=db`, 'host=db'],
     ['a URL', `cannot parse http://reader:${TOKEN}@db:80/x`, 'db:80/x'],
+    ['a query', `GET /x?authorityCode=${TOKEN} appKey: ${TOKEN} accessKey=${TOKEN} private_key=${TOKEN} passwd=a&${TOKEN}`, 'GET /x?'],
   ])('that nobody configured, written as %s', (_form, message, kept) => {
     const shown = redact(message)
     expect(shown).not.toContain(TOKEN)
@@ -70,6 +71,9 @@ describe('a connection failure never repeats a stored credential', () => {
     ['settings kept as text', { connection: { ssl: JSON.stringify({ pfx: TOKEN }) } }],
     ['the bearer token', { credentials: { bearerToken: TOKEN } }],
     ['an option', { options: { password2: TOKEN } }],
+    ['the password in an address', { connection: { uri: `mongodb://reader:${TOKEN}@db/erp?x=1` } }],
+    ['the token in an address', { connection: { url: `http://${TOKEN}@db` } }],
+    ['an address inside a JSON text', { connection: { proxy: JSON.stringify({ url: `http://reader:${TOKEN}@db` }) } }],
     ['a header of one endpoint', { options: { endpoints: [{ url: '/items', headers: { Authorization: `Bearer ${TOKEN}` } }] } }],
   ])('that is stored as %s', (_where, config) => {
     expect(redact(`the server said no to ${TOKEN}`, config)).toBe('the server said no to ***')
@@ -77,6 +81,27 @@ describe('a connection failure never repeats a stored credential', () => {
 
   it('that is stored as a number', () => {
     expect(redact('Received type number (12345678)', { connection: { password: 12345678 } })).toBe('Received type number (***)')
+  })
+
+  it.each(['two words', 'Pass/123', 'a?b#c', 'at@home'])('that is stored in an address, unescaped: %s', (password) => {
+    const url = `http://reader:${password}@db:80/x`
+    expect(redact(`cannot parse ${url}`, { connection: { url } })).toBe('cannot parse http://***@db:80/x')
+  })
+
+  it('that has more than one line, in a message with JSON', () => {
+    const key = `first line\n${TOKEN}`
+    expect(redact(`rejected ${JSON.stringify({ x: key })}`, { connection: { ssl: { key } } })).toBe('rejected {"x":"***"}')
+  })
+
+  it('and does not grow with a credential that looks like the mask', () => {
+    const apiKey = JSON.stringify(Array(6).fill('*'))
+    expect(redact('SELECT * FROM t', { credentials: { apiKey } })).toBe('SELECT * FROM t')
+    expect(redact('empty password', { connection: { url: 'http://reader:@db' } })).toBe('empty password')
+  })
+
+  it('and copes with a text that is nested without end', () => {
+    const nested = '['.repeat(20_000) + ']'.repeat(20_000)
+    expect(redact('it failed', { connection: { password: nested, note: nested } })).toBe('it failed')
   })
 
   it('that is stored in a text of its own form', () => {
@@ -206,19 +231,37 @@ describe('the routes never give back, or audit, a credential that sits in the co
     expect(stored('conn-echo')).toEqual({ ...connection, headers })
   })
 
-  it('not even inside an address, which stays as it is until another one is sent', async () => {
+  it('nor the user and password in an address: they stay, but they do not go along to another address', async () => {
     pinned.setApp(app)
-    const address = `http://reader:${TOKEN}@127.0.0.1:9`
-    await add('conn-address', { url: address, mirrors: [address] })
+    const address = `http://reader:a@two words/${TOKEN}@127.0.0.1:9/x?y=1`
+    await add('conn-address', { url: address, mirrors: [address], headers: { Referer: address }, path: `/x?y=1&token=${TOKEN}` })
     const url = '/api/data-sources/conn-address'
-    const shown = (await request(pinned.url()).get(url)).body.data.connection
-    expect(shown).toMatchObject({ url: 'http://127.0.0.1:9', mirrors: ['http://127.0.0.1:9'] })
+    const shown = 'http://***@127.0.0.1:9/x?y=1'
+    expect((await request(pinned.url()).get(url)).body.data.connection)
+      .toEqual({ url: shown, mirrors: [shown], headers: { Referer: shown }, path: '/x?y=1&token=***' })
+    const send = (sent: string) => request(pinned.url()).put(url).send({ connection: { url: sent } })
 
-    await request(pinned.url()).put(url).send({ connection: { url: shown.url } })
+    expect((await send(shown)).status).toBe(200)
     expect(stored('conn-address').url).toBe(address)
-    await request(pinned.url()).put(url).send({ connection: { url: 'http://127.0.0.1:10' } })
-    expect(stored('conn-address').url).toBe('http://127.0.0.1:10')
+    const refused = await send('http://***@127.0.0.1:10')
+    expect(refused.status).toBe(400)
+    expect(refused.body.error).toEqual({
+      code: 'VALIDATION_ERROR',
+      message: 'connection.url: *** stands for a stored credential. Enter the credential itself to change this setting.',
+    })
+    expect(stored('conn-address').url).toBe(address)
+    expect((await send('http://127.0.0.1:9/x?y=1')).status).toBe(200)
+    expect(stored('conn-address').url).toBe('http://127.0.0.1:9/x?y=1')
     expect(JSON.stringify(vi.mocked(auditLog).mock.calls)).not.toContain(TOKEN)
+  })
+
+  it('and a text that is nested without end is a text like any other', async () => {
+    pinned.setApp(app)
+    const note = '['.repeat(20_000) + ']'.repeat(20_000)
+    await add('conn-deep', { note })
+    const url = '/api/data-sources/conn-deep'
+    expect((await request(pinned.url()).get(url)).body.data.connection.note).toBe(note)
+    expect((await request(pinned.url()).put(url).send({ name: 'renamed' })).status).toBe(200)
   })
 })
 
