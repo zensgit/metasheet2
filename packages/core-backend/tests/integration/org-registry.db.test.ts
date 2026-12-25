@@ -28,6 +28,7 @@ import { Kysely, PostgresDialect } from 'kysely'
 import { Client, Pool } from 'pg'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import * as migration from '../../src/db/migrations/zzzz20261217100000_org_registry'
+import * as homeOrganization from '../../src/db/migrations/zzzz20261223220000_org_home_organization'
 import { MO_A2A_COLUMNS_CREATED_AFTER_BACKFILL, MO_A2A_ORGANIZATION_ID_COLUMNS as ORGANIZATION_ID_COLUMNS } from '../../src/db/migrations/_org-registry-columns'
 import { REFERENCE_COLUMNS } from '../org-isolation/manifests/reference-columns'
 import { readOrganizationReadiness, readReadinessSnapshot } from '../../src/org/readiness'
@@ -89,6 +90,14 @@ suite('MO-A2a organization registry on real tables (shadow mode)', () => {
     const migrate = spawnSync('pnpm', ['run', '--silent', 'db:migrate'], { cwd: backendDir, env, encoding: 'utf8', timeout: 240_000 })
     if (migrate.status !== 0) throw new Error(`scratch migration failed: ${migrate.stderr.slice(-2000)}`)
     pool = new Pool({ connectionString: url, max: 6 })
+    // This suite is about the slices up to its own and rolls their migrations back; MO-A3a (the home organization,
+    // tested by org-home.db.test.ts) depends on them, so it is rolled back first.
+    const later = new Kysely<unknown>({ dialect: new PostgresDialect({ pool: new Pool({ connectionString: url, max: 1 }) }) })
+    try {
+      await later.transaction().execute((trx) => homeOrganization.down(trx))
+    } finally {
+      await later.destroy()
+    }
   }, 300_000)
 
   afterAll(async () => {

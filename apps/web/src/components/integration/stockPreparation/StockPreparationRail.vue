@@ -12,11 +12,11 @@
       data-testid="stock-prep-navigation-toggle"
       aria-controls="stock-prep-navigation"
       :aria-expanded="open"
-      :aria-label="bi('项目备料导航', 'Project preparation navigation')"
+      :aria-label="bi(`${currentLabel}，备料工作台导航`, `${currentLabel}, stock preparation navigation`)"
       @click="open ? closeNavigation(true) : openNavigation()"
       @keydown.down.prevent="openNavigation"
     >
-      {{ bi('项目备料', 'Project preparation') }}
+      {{ currentLabel }}
       <svg class="sp-rail__icon" aria-hidden="true" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></svg>
     </button>
     <div
@@ -77,7 +77,7 @@
               <path role="presentation" :d="icons[item.key]" />
             </svg>
             {{ bi(item.zh, item.en) }}
-            <!-- 备料分批拉取第一期 step 4 PR-7 (R-62 ④): an item's count badge — today only 拉取待确认's, the open
+            <!-- 备料分批拉取第一期 step 4 PR-7 (R-62 ④): an item's count badge — today only 物料变更确认's, the open
                  project's open holds, passed ONLY for a PULL-tier viewer. aria-hidden keeps the tab's accessible
                  name its label alone (the P1-08 lane reads it). -->
             <span
@@ -175,7 +175,6 @@ const { locale } = useLocale()
 const icons: Record<string, string> = {
   home: 'M4 5h16v14H4z M4 10h16 M10 10v9',
   'project-board': 'M3 6h7l2 2h9v12H3z M7 12h10 M7 16h7',
-  'project-query': 'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0 M15 15l6 6',
   'confirmation-queue': 'M4 4h16v16H4z M8 12l3 3 6-7',
   'refresh-queue': 'M12 3v12m-5-5 5 5 5-5 M4 16v4h16v-4',
   'getting-started': 'M4 6h16v13H4z M9 6V3h6v3 M8 11h8 M8 15h5',
@@ -193,6 +192,13 @@ function bi(zh: string, en: string): string {
 function groupHeadingId(group: string): string {
   return `stock-prep-rail-group-title-${group}`
 }
+
+/** The open page's own name. While no page is decided yet, the workbench's name. */
+const currentLabel = computed<string>(() => {
+  const item = props.groups.flatMap((group) => [...group.items, ...group.advanced])
+    .find((entry) => entry.key === props.activeKey)
+  return item ? bi(item.zh, item.en) : bi('备料工作台', 'Stock preparation')
+})
 
 /** 默认收起 (设计稿 §2.2). Per-mount state: a fold is a view preference, not shared shell state. */
 const advancedOpen = ref(false)
@@ -413,7 +419,7 @@ function handleTablistKeydown(event: KeyboardEvent): void {
   fill: none;
 }
 
-/* PR-7: the 拉取待确认 count badge. */
+/* PR-7: the 物料变更确认 count badge. */
 .sp-rail__count {
   display: inline-block;
   min-width: 18px;

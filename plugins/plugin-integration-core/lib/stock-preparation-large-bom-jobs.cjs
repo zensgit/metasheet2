@@ -1283,6 +1283,23 @@ function countManualConfirmDecisions(plan = {}) {
     : 0
 }
 
+/**
+ * KEPT DUPLICATES (「几条都留着」): a plan that writes several rows for one material is written only after a person saw
+ * how many. Same rule and same code as the small apply (stock-preparation-table-actions.cjs); checked when a checkpoint
+ * job is approved, and again before every chunk for a job that carries no acknowledgement.
+ */
+function assertDuplicateResolutionAccepted(plan, accepted, details = {}) {
+  const resolution = plan.summary && plan.summary.duplicateExpandedKeyResolution
+  if (!resolution || !(Number(resolution.resolvedGroupCount || 0) > 0)) return false
+  if (accepted === true) return true
+  throw new StockPreparationLargeBomJobError(
+    'TABLE_ACTION_DUPLICATE_RESOLUTION_REVIEW_REQUIRED',
+    'resolved duplicate groups require acceptDuplicateResolution=true',
+    { ...details, partial: false },
+    409,
+  )
+}
+
 function requireTargetSnapshot(job = {}) {
   const target = job.actionSnapshot && job.actionSnapshot.target
   if (!isPlainObject(target)) {
@@ -1338,6 +1355,8 @@ async function createLargeBomCheckpointApplyJob(input = {}) {
       409,
     )
   }
+  // Before the binder's bump and before the job is stored: the same expansion can be approved again with the yes.
+  const duplicateResolutionAccepted = assertDuplicateResolutionAccepted(plan, input.acceptDuplicateResolution)
   const target = requireTargetSnapshot(sourceJob)
   const applyJobId = safeEvidenceToken(
     (typeof input.createApplyJobId === 'function' ? input.createApplyJobId() : '') ||
@@ -1384,6 +1403,8 @@ async function createLargeBomCheckpointApplyJob(input = {}) {
       principal,
       permission,
       acceptManualConfirmHold: input.acceptManualConfirmHold === true,
+      // Only on a plan with kept duplicates, so every other job is stored byte-identical.
+      ...(duplicateResolutionAccepted ? { acceptDuplicateResolution: true } : {}),
       approvedAt: now,
     },
     permission,
@@ -1577,6 +1598,9 @@ async function runLargeBomCheckpointApplyJobChunk(input = {}) {
     }
     const governance = await input.refreshGovernanceGate({ target: cloneJson(job.target), applyJobId: job.jobId })
     assertWriterAdmitsPlan({ plan, governance, writeFence: projectWriteGuard })
+    // A job approved before the acknowledgement existed carries none: refused like `job_unbound` above, the job left as
+    // it was. Its remedy is a NEW expansion, whose plan reads the rows it already wrote as existing rows.
+    assertDuplicateResolutionAccepted(plan, isPlainObject(job.approval) && job.approval.acceptDuplicateResolution, { reason: 'job_unacknowledged' })
     // 批次标识 BI-1b (design §6.4): the route's pull-batch gate, INSIDE the lease and BEFORE the job turns `running`, on
     // every chunk (resumes and takeovers included): 409 INSTALL_IN_PROGRESS / JOB_REPLAN_REQUIRED and 503 leave the job
     // untouched. No gate (a direct lib caller) / switch off => null: the chunk is byte-identical.

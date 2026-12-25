@@ -1087,6 +1087,20 @@
       "120ecfa2abd52659a2d1b918d8f9db7dfc7e779100cafb8c9e4749643cb2fc9f"
     ],
     [
+      "scripts/ops/data-source-upgrade-precheck.mjs",
+      "createRequire",
+      "loader-reference",
+      "<module>",
+      "020b366bee6457449d5cd1a77a497c9a90f88ebb4c7616e299ca43f2775b236a"
+    ],
+    [
+      "scripts/ops/data-source-upgrade-precheck.mjs",
+      "createRequire",
+      "loader-reference",
+      "{ Client }",
+      "c0808edd9375fc8b7c66bd984c4df7e80bef269852451416ec6a936680ba09e6"
+    ],
+    [
       "scripts/ops/fixtures/integration-k3wise/run-mock-poc-demo.mjs",
       "createRequire",
       "loader-reference",
@@ -5064,7 +5078,7 @@
       "symbol": "AUTHORIZATION_INPUT_WRITERS",
       "category": "authorization-writer",
       "ordinal": 27,
-      "sha256": "4125b56a2b8d921d4953c9d4f3a19036c34c6eea9f220b0e104b2ece004bf442",
+      "sha256": "70d2ac7d5b7b7412c9ffc64bc0e9d5a68d47df9ebff27362a87fdb0972b7766f",
       "coverage": "pending_other_source"
     },
     {
@@ -5072,7 +5086,7 @@
       "symbol": "AUTHORIZATION_INPUT_WRITERS",
       "category": "authorization-writer",
       "ordinal": 28,
-      "sha256": "aa36435b82c71e4aaa113c720d32f4fceb8ac8a2d40fdc2916a0ea6a6e192ad2",
+      "sha256": "4125b56a2b8d921d4953c9d4f3a19036c34c6eea9f220b0e104b2ece004bf442",
       "coverage": "pending_other_source"
     },
     {
@@ -5080,7 +5094,7 @@
       "symbol": "AUTHORIZATION_INPUT_WRITERS",
       "category": "authorization-writer",
       "ordinal": 29,
-      "sha256": "6ae7b42f98da7c681f04a7b103fa2d3749555aa899a8d93e7e292e2e7e66fe59",
+      "sha256": "aa36435b82c71e4aaa113c720d32f4fceb8ac8a2d40fdc2916a0ea6a6e192ad2",
       "coverage": "pending_other_source"
     },
     {
@@ -5088,7 +5102,7 @@
       "symbol": "AUTHORIZATION_INPUT_WRITERS",
       "category": "authorization-writer",
       "ordinal": 30,
-      "sha256": "907794dacbce361deb914c4f2b2d4cef586a6da2af407b736c8f77ef5d92c46e",
+      "sha256": "6ae7b42f98da7c681f04a7b103fa2d3749555aa899a8d93e7e292e2e7e66fe59",
       "coverage": "pending_other_source"
     },
     {
@@ -5096,7 +5110,7 @@
       "symbol": "AUTHORIZATION_INPUT_WRITERS",
       "category": "authorization-writer",
       "ordinal": 31,
-      "sha256": "c594a8faf8caec95cea77969033deadd40c2246ce0b493a2b02f5fb49e23caeb",
+      "sha256": "907794dacbce361deb914c4f2b2d4cef586a6da2af407b736c8f77ef5d92c46e",
       "coverage": "pending_other_source"
     },
     {
@@ -5104,7 +5118,7 @@
       "symbol": "AUTHORIZATION_INPUT_WRITERS",
       "category": "authorization-writer",
       "ordinal": 32,
-      "sha256": "558f52033337a2a93a683d5c1547b8251210e7f70524d9206e1bc6c216f84e6e",
+      "sha256": "c594a8faf8caec95cea77969033deadd40c2246ce0b493a2b02f5fb49e23caeb",
       "coverage": "pending_other_source"
     },
     {
@@ -5112,7 +5126,7 @@
       "symbol": "AUTHORIZATION_INPUT_WRITERS",
       "category": "authorization-writer",
       "ordinal": 33,
-      "sha256": "bc04cc18f4280f100f0ecf80082ce0bb00caa2005b43e06c9ee1ed65774a6165",
+      "sha256": "558f52033337a2a93a683d5c1547b8251210e7f70524d9206e1bc6c216f84e6e",
       "coverage": "pending_other_source"
     },
     {
@@ -5120,7 +5134,7 @@
       "symbol": "AUTHORIZATION_INPUT_WRITERS",
       "category": "authorization-writer",
       "ordinal": 34,
-      "sha256": "d8f02fff65ea607906186339b56daf618fcb5453b8a56a9a4faf4bc5144cebbf",
+      "sha256": "bc04cc18f4280f100f0ecf80082ce0bb00caa2005b43e06c9ee1ed65774a6165",
       "coverage": "pending_other_source"
     },
     {
@@ -5128,7 +5142,7 @@
       "symbol": "AUTHORIZATION_INPUT_WRITERS",
       "category": "authorization-writer",
       "ordinal": 35,
-      "sha256": "09d361aa33e63ddde412d9b0c6d800cc1feb391b00688eb3304e393b803dc6b0",
+      "sha256": "d8f02fff65ea607906186339b56daf618fcb5453b8a56a9a4faf4bc5144cebbf",
       "coverage": "pending_other_source"
     },
     {
@@ -5136,7 +5150,7 @@
       "symbol": "AUTHORIZATION_INPUT_WRITERS",
       "category": "authorization-writer",
       "ordinal": 36,
-      "sha256": "9c6780bfb2d4ca38b7c78c23caca5cf7db4adcde7b8750ae7a6d8064596d8519",
+      "sha256": "09d361aa33e63ddde412d9b0c6d800cc1feb391b00688eb3304e393b803dc6b0",
       "coverage": "pending_other_source"
     },
     {
@@ -5144,7 +5158,7 @@
       "symbol": "AUTHORIZATION_INPUT_WRITERS",
       "category": "authorization-writer",
       "ordinal": 37,
-      "sha256": "0dc1a9454bba2b78c4595b30311f3c4a587882cf76b5f82a8ce518766a5e6a15",
+      "sha256": "9c6780bfb2d4ca38b7c78c23caca5cf7db4adcde7b8750ae7a6d8064596d8519",
       "coverage": "pending_other_source"
     },
     {
@@ -5152,7 +5166,7 @@
       "symbol": "AUTHORIZATION_INPUT_WRITERS",
       "category": "authorization-writer",
       "ordinal": 38,
-      "sha256": "e9b7d11f1fac64cdd36b545f9bfdc7f21f09a0fa06bf5f286a28885bb93b29d1",
+      "sha256": "0dc1a9454bba2b78c4595b30311f3c4a587882cf76b5f82a8ce518766a5e6a15",
       "coverage": "pending_other_source"
     },
     {
@@ -5160,7 +5174,7 @@
       "symbol": "AUTHORIZATION_INPUT_WRITERS",
       "category": "authorization-writer",
       "ordinal": 39,
-      "sha256": "066d1bb19e6ab85fbdfba7a285a68209f5bf109aca06fd0c0d8d6df90c387f69",
+      "sha256": "e9b7d11f1fac64cdd36b545f9bfdc7f21f09a0fa06bf5f286a28885bb93b29d1",
       "coverage": "pending_other_source"
     },
     {
@@ -5168,7 +5182,7 @@
       "symbol": "AUTHORIZATION_INPUT_WRITERS",
       "category": "authorization-writer",
       "ordinal": 40,
-      "sha256": "637c57f38d7066ccdebefb7e5de9f1c91ca4558fe9f9fec01f69150ad5ff8b62",
+      "sha256": "066d1bb19e6ab85fbdfba7a285a68209f5bf109aca06fd0c0d8d6df90c387f69",
       "coverage": "pending_other_source"
     },
     {
@@ -5176,7 +5190,7 @@
       "symbol": "AUTHORIZATION_INPUT_WRITERS",
       "category": "authorization-writer",
       "ordinal": 41,
-      "sha256": "415a12e75cbe81fa2656255a53562f18a5cf76ab0a47f98fd0f267e596405ac6",
+      "sha256": "637c57f38d7066ccdebefb7e5de9f1c91ca4558fe9f9fec01f69150ad5ff8b62",
       "coverage": "pending_other_source"
     },
     {
@@ -5184,6 +5198,14 @@
       "symbol": "AUTHORIZATION_INPUT_WRITERS",
       "category": "authorization-writer",
       "ordinal": 42,
+      "sha256": "415a12e75cbe81fa2656255a53562f18a5cf76ab0a47f98fd0f267e596405ac6",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/rbac/authorization-input-writers.ts",
+      "symbol": "AUTHORIZATION_INPUT_WRITERS",
+      "category": "authorization-writer",
+      "ordinal": 43,
       "sha256": "52bf38d133c21282de638141b3cf39c2573ed9d4687384e6e7a257b5e491db51",
       "coverage": "pending_other_source"
     },
@@ -5929,6 +5951,30 @@
       "category": "audit-call",
       "ordinal": 1,
       "sha256": "70aff1b517e8f31d76c9881295bc3a256d529449e8417c1226b7c92dd99f373c",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/routes/admin-home-org.ts",
+      "symbol": "<module>",
+      "category": "audit-reference",
+      "ordinal": 1,
+      "sha256": "c46c39f1cf9be62a7abbb6c03051558600daac5bd5753e67690f4c761faa2448",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/routes/admin-home-org.ts",
+      "symbol": "adminHomeOrgRouter",
+      "category": "audit-call",
+      "ordinal": 1,
+      "sha256": "430848d398d892cb832f58c1d727c2348317488bcc17e5e860b476be607d098c",
+      "coverage": "pending_other_source"
+    },
+    {
+      "file": "packages/core-backend/src/routes/admin-home-org.ts",
+      "symbol": "adminHomeOrgRouter",
+      "category": "audit-call",
+      "ordinal": 2,
+      "sha256": "543dd32ea2ca60a94dc2f87af84ea58c4eaf69e1f739e5882f091049fae723e5",
       "coverage": "pending_other_source"
     },
     {

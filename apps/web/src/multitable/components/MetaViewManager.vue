@@ -29,20 +29,23 @@
           <template v-else>
             <span class="meta-view-mgr__name" :title="view.name">{{ view.name }}</span>
             <span class="meta-view-mgr__type">{{ viewTypeLabel(view.type, isZh) }}</span>
-            <button class="meta-view-mgr__action" :title="ml('action.configure')" @click="openConfig(view)">&#x2699;</button>
-            <button class="meta-view-mgr__action" :title="ml('action.conditionalFormatting')" @click="openConditionalFormatting(view)">&#x1F3A8;</button>
-            <button class="meta-view-mgr__action" :title="ml('formatting.scaleAction')" @click="openScaleFormatting(view)">&#x1F4CA;</button>
-            <button class="meta-view-mgr__action" :title="ml('action.rename')" @click="startRename(view)">&#x270E;</button>
+            <!-- Owner decision 2026-12-24: a view this member may not configure keeps its row, with every action disabled. -->
+            <span v-if="isViewLocked(view.id)" class="meta-view-mgr__type" data-view-locked="true" :title="viewLockedHint">{{ isZh ? '只读' : 'Read only' }}</span>
+            <button class="meta-view-mgr__action" :title="ml('action.configure')" :disabled="isViewLocked(view.id)" @click="openConfig(view)">&#x2699;</button>
+            <button class="meta-view-mgr__action" :title="ml('action.conditionalFormatting')" :disabled="isViewLocked(view.id)" @click="openConditionalFormatting(view)">&#x1F3A8;</button>
+            <button class="meta-view-mgr__action" :title="ml('formatting.scaleAction')" :disabled="isViewLocked(view.id)" @click="openScaleFormatting(view)">&#x1F4CA;</button>
+            <button class="meta-view-mgr__action" :title="ml('action.rename')" :disabled="isViewLocked(view.id)" @click="startRename(view)">&#x270E;</button>
             <button
               class="meta-view-mgr__action meta-view-mgr__action--danger"
               :title="ml('action.delete')"
-              :disabled="views.length <= 1"
+              :disabled="views.length <= 1 || isViewLocked(view.id)"
               @click="onDeleteView(view)"
             >&#x1F5D1;</button>
           </template>
         </div>
 
         <div v-if="!views.length" class="meta-view-mgr__empty">{{ ml('view.empty') }}</div>
+        <div v-if="views.some((view) => isViewLocked(view.id))" class="meta-view-mgr__warning" data-testid="view-mgr-locked-note">{{ viewLockedHint }}</div>
       </div>
 
       <div v-if="configTarget" class="meta-view-mgr__config">
@@ -318,38 +321,49 @@
             <div v-if="filterDraft.conditions.length" class="meta-view-mgr__rules">
               <div
                 v-for="(rule, idx) in filterDraft.conditions"
-                :key="idx"
+                :key="filterRuleKey(rule)"
                 class="meta-view-mgr__rule-row meta-view-mgr__rule-row--filter"
+                :class="{ 'meta-view-mgr__rule-row--shared': useSharedFilterRow(rule) }"
               >
-                <select
-                  :value="rule.fieldId"
-                  class="meta-view-mgr__select"
-                  @change="updateFilterField(idx, ($event.target as HTMLSelectElement).value)"
-                >
-                  <option v-for="field in configTargetFields" :key="field.id" :value="field.id">{{ field.name }}</option>
-                </select>
-                <select
-                  :value="rule.operator"
-                  class="meta-view-mgr__select"
-                  @change="updateFilterOperator(idx, ($event.target as HTMLSelectElement).value)"
-                >
-                  <option v-for="operator in operatorsForField(rule.fieldId)" :key="operator.value" :value="operator.value">{{ filterOperatorLabel(operator.value, operator.label, isZh) }}</option>
-                </select>
-                <span
-                  v-if="isPermissionHiddenFilterValue(rule)"
-                  class="meta-view-mgr__rule-empty meta-view-mgr__rule-hidden"
-                  :title="ml('view.valueHiddenByPermission')"
-                  data-test="filter-value-hidden"
-                >&#x1F512; {{ ml('view.valueHiddenByPermission') }}</span>
-                <input
-                  v-else-if="!isUnaryFilterOperator(rule.operator)"
-                  class="meta-view-mgr__input"
-                  :type="inputTypeForField(rule.fieldId)"
-                  :value="rule.value ?? ''"
-                  @change="updateFilterValue(idx, ($event.target as HTMLInputElement).value)"
+                <MetaFilterConditionRow
+                  v-if="useSharedFilterRow(rule)"
+                  :rule="rule"
+                  :fields="configTargetFields"
+                  @update="replaceFilterRule(idx, $event)"
+                  @invalid="onFilterRuleInvalid(rule, $event)"
+                  @remove="removeFilterRule(idx)"
                 />
-                <span v-else class="meta-view-mgr__rule-empty">{{ ml('view.noValue') }}</span>
-                <button class="meta-view-mgr__action meta-view-mgr__action--danger" @click="removeFilterRule(idx)">&times;</button>
+                <template v-else>
+                  <select
+                    :value="rule.fieldId"
+                    class="meta-view-mgr__select"
+                    @change="updateFilterField(idx, ($event.target as HTMLSelectElement).value)"
+                  >
+                    <option v-for="field in configTargetFields" :key="field.id" :value="field.id">{{ field.name }}</option>
+                  </select>
+                  <select
+                    :value="rule.operator"
+                    class="meta-view-mgr__select"
+                    @change="updateFilterOperator(idx, ($event.target as HTMLSelectElement).value)"
+                  >
+                    <option v-for="operator in operatorsForField(rule.fieldId)" :key="operator.value" :value="operator.value">{{ filterOperatorLabel(operator.value, operator.label, isZh) }}</option>
+                  </select>
+                  <span
+                    v-if="isPermissionHiddenFilterValue(rule)"
+                    class="meta-view-mgr__rule-empty meta-view-mgr__rule-hidden"
+                    :title="ml('view.valueHiddenByPermission')"
+                    data-test="filter-value-hidden"
+                  >&#x1F512; {{ ml('view.valueHiddenByPermission') }}</span>
+                  <input
+                    v-else-if="!isUnaryFilterOperator(rule.operator)"
+                    class="meta-view-mgr__input"
+                    :type="inputTypeForField(rule.fieldId)"
+                    :value="rule.value ?? ''"
+                    @change="updateFilterValue(idx, ($event.target as HTMLInputElement).value)"
+                  />
+                  <span v-else class="meta-view-mgr__rule-empty">{{ ml('view.noValue') }}</span>
+                  <button class="meta-view-mgr__action meta-view-mgr__action--danger" @click="removeFilterRule(idx)">&times;</button>
+                </template>
               </div>
             </div>
             <MtButton variant="plain" v-if="configTargetFields.length" data-filter-add="true" @click="addFilterRule">{{ ml('view.addFilter') }}</MtButton>
@@ -448,7 +462,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, reactive, ref, shallowRef, toRaw, watch } from 'vue'
 import { useLocale } from '../../composables/useLocale'
 import type {
   ConditionalFormattingRule,
@@ -462,6 +476,7 @@ import type {
   MetaKanbanViewConfig,
   MetaTimelineViewConfig,
   MetaView,
+  MetaViewPermission,
 } from '../types'
 import {
   FILTER_OPERATORS_BY_TYPE,
@@ -498,7 +513,9 @@ import {
   weekdayLabel,
   zoomLabel,
 } from '../utils/meta-manager-labels'
+import { metaCoreLabel } from '../utils/meta-core-labels'
 import ConditionalFormattingDialog from './ConditionalFormattingDialog.vue'
+import MetaFilterConditionRow from './MetaFilterConditionRow.vue'
 import ScaleFormattingDialog from './ScaleFormattingDialog.vue'
 import { MtButton, MtIconButton } from '../ui'
 
@@ -523,6 +540,9 @@ const props = defineProps<{
   // #UX-redacted-filter: the viewer's field-read permissions, so a filter value on a field they can't read
   // renders as "value hidden by permissions" (non-editable) instead of a misleading empty input.
   fieldPermissions?: Record<string, MetaFieldPermission>
+  // Per-view annotation from the server. `canConfigure === false` ⇒ that view's row is read-only here (the manager
+  // lists every view of the sheet, not only the one it was opened from). Absent ⇒ unchanged.
+  viewPermissions?: Record<string, MetaViewPermission>
 }>()
 
 const emit = defineEmits<{
@@ -541,6 +561,8 @@ const emit = defineEmits<{
 
 const { isZh } = useLocale()
 const ml = (key: Parameters<typeof managerLabel>[0]) => managerLabel(key, isZh.value)
+const isViewLocked = (viewId: string) => props.viewPermissions?.[viewId]?.canConfigure === false
+const viewLockedHint = computed(() => metaCoreLabel('view.settingsLocked', isZh.value))
 
 const newViewName = ref('')
 const newViewType = ref<string>('grid')
@@ -605,6 +627,12 @@ const sortDraft = reactive<{ rules: SortRule[] }>({
 const groupDraft = reactive<{ fieldId: string }>({
   fieldId: '',
 })
+const filterRuleKeys = new WeakMap<FilterRule, number>()
+let nextFilterRuleKey = 0
+const invalidFilterRules = shallowRef(new Map<FilterRule, boolean>())
+const filterHasInvalidValue = computed(() => filterDraft.conditions.some((rule) =>
+  invalidFilterRules.value.get(toRaw(rule)) === true || hasIncompleteDateBetween(rule),
+))
 const viewConfigBaseline = ref('')
 const viewConfigOutdated = ref(false)
 const viewConfigLiveRefreshText = ref('')
@@ -653,6 +681,11 @@ const viewConfigBlockingReason = computed(() => {
   // without this block the saveConfig sanitization would silently null the parent field.
   if (target.type === 'hierarchy' && hierarchyDraft.parentFieldId && !validLinkFieldIds.value.has(hierarchyDraft.parentFieldId)) {
     return ml('view.error.parentInvalid')
+  }
+  if (filterHasInvalidValue.value) {
+    return isZh.value
+      ? '请先修正无效日期或时间，再保存视图设置。'
+      : 'Correct the invalid date or time before saving view settings.'
   }
   if (!viewConfigOutdated.value) return ''
 
@@ -788,6 +821,7 @@ function resetConfigDrafts() {
     orphanMode: 'root',
   } satisfies Required<MetaHierarchyViewConfig>)
   filterDraft.conjunction = 'and'
+  invalidFilterRules.value = new Map()
   filterDraft.conditions.splice(0)
   filterDraft.groups.splice(0)
   sortDraft.rules.splice(0)
@@ -1075,6 +1109,49 @@ function isPermissionHiddenFilterValue(rule: FilterRule): boolean {
   return !isUnaryFilterOperator(rule.operator) && props.fieldPermissions?.[rule.fieldId]?.visible === false
 }
 
+function isDateFilterField(fieldId: string): boolean {
+  const type = props.fields.find((field) => field.id === fieldId)?.type
+  return type === 'date' || type === 'dateTime'
+}
+
+function useSharedFilterRow(rule: FilterRule): boolean {
+  return isDateFilterField(rule.fieldId) && props.fieldPermissions?.[rule.fieldId]?.visible !== false
+}
+
+function hasIncompleteDateBetween(rule: FilterRule): boolean {
+  if (rule.operator !== 'between' || !useSharedFilterRow(rule)) return false
+  return !Array.isArray(rule.value)
+    || rule.value.length !== 2
+    || rule.value.some((value) => typeof value !== 'string' || value.trim() === '')
+}
+
+function filterRuleKey(rule: FilterRule): number {
+  const raw = toRaw(rule)
+  let key = filterRuleKeys.get(raw)
+  if (key === undefined) {
+    key = ++nextFilterRuleKey
+    filterRuleKeys.set(raw, key)
+  }
+  return key
+}
+
+function onFilterRuleInvalid(rule: FilterRule, invalid: boolean): void {
+  const next = new Map(invalidFilterRules.value)
+  if (invalid) next.set(toRaw(rule), true)
+  else next.delete(toRaw(rule))
+  invalidFilterRules.value = next
+}
+
+function replaceFilterRule(index: number, rule: FilterRule): void {
+  const previous = filterDraft.conditions[index]
+  if (!previous) return
+  filterRuleKeys.set(toRaw(rule), filterRuleKey(previous))
+  const wasInvalid = invalidFilterRules.value.get(toRaw(previous)) === true
+  onFilterRuleInvalid(previous, false)
+  if (wasInvalid) onFilterRuleInvalid(rule, true)
+  filterDraft.conditions[index] = rule
+}
+
 function operatorsForField(fieldId: string) {
   // Slice 2b: a rollup field's operators follow its aggregation result kind, not a blanket numeric set.
   const field = props.fields.find((f) => f.id === fieldId)
@@ -1097,35 +1174,41 @@ function addFilterRule() {
 }
 
 function updateFilterField(index: number, fieldId: string) {
+  const rule = filterDraft.conditions[index]
+  if (!rule) return
   const operator = operatorsForField(fieldId)[0]?.value ?? 'is'
-  filterDraft.conditions[index] = {
+  onFilterRuleInvalid(rule, false)
+  replaceFilterRule(index, {
     fieldId,
     operator,
     value: isUnaryFilterOperator(operator) ? undefined : '',
-  }
+  })
 }
 
 function updateFilterOperator(index: number, operator: string) {
   const rule = filterDraft.conditions[index]
   if (!rule) return
-  filterDraft.conditions[index] = {
+  onFilterRuleInvalid(rule, false)
+  replaceFilterRule(index, {
     ...rule,
     operator,
     value: isUnaryFilterOperator(operator) ? undefined : rule.value ?? '',
-  }
+  })
 }
 
 function updateFilterValue(index: number, value: string) {
   const rule = filterDraft.conditions[index]
   if (!rule) return
   const fieldType = props.fields.find((field) => field.id === rule.fieldId)?.type ?? 'string'
-  filterDraft.conditions[index] = {
+  replaceFilterRule(index, {
     ...rule,
     value: ['number', 'currency', 'percent', 'rating', 'duration'].includes(fieldType) && value !== '' ? Number(value) : value,
-  }
+  })
 }
 
 function removeFilterRule(index: number) {
+  const rule = filterDraft.conditions[index]
+  if (rule) onFilterRuleInvalid(rule, false)
   filterDraft.conditions.splice(index, 1)
 }
 
@@ -1283,7 +1366,7 @@ function saveConfig() {
 
 const viewConfigDirty = computed(() => {
   if (!configTarget.value) return false
-  return serializeViewDraft(configTarget.value.type) !== viewConfigBaseline.value
+  return invalidFilterRules.value.size > 0 || serializeViewDraft(configTarget.value.type) !== viewConfigBaseline.value
 })
 
 const newViewDraftDirty = computed(() => newViewName.value.trim().length > 0 || newViewType.value !== 'grid')
@@ -1451,6 +1534,7 @@ onBeforeUnmount(() => {
 .meta-view-mgr__rules { display: flex; flex-direction: column; gap: 6px; }
 .meta-view-mgr__rule-row { display: grid; grid-template-columns: 1fr 120px auto; gap: 8px; align-items: center; }
 .meta-view-mgr__rule-row--filter { grid-template-columns: 1fr 130px minmax(80px, 1fr) auto; }
+.meta-view-mgr__rule-row--shared { display: block; }
 .meta-view-mgr__rule-empty { padding: 5px 10px; border: 1px dashed #cbd5e1; border-radius: 4px; color: #94a3b8; background: #f8fafc; }
 .meta-view-mgr__grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .meta-view-mgr__checks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 12px; max-height: 180px; overflow: auto; padding: 8px; border: 1px solid #e5e7eb; border-radius: 6px; background: #fff; }

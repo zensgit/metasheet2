@@ -397,6 +397,7 @@ onBeforeUnmount(() => {
 }
 
 .sp-delete__dialog {
+  margin: auto;
   width: min(42rem, calc(100% - 2rem));
   max-height: calc(100dvh - 2rem);
   box-sizing: border-box;

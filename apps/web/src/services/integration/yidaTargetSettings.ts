@@ -29,21 +29,37 @@ export interface YidaSheetMapping extends YidaSetupMappingRow {
   selection?: YidaSelection
 }
 
+// The server keeps the generic conflict code and names the cause in a header, so older pages still understand it.
+const settingReasons = ['YIDA_SETTING_CHANGED', 'YIDA_SETTING_EXISTS', 'YIDA_SETTING_TARGET_MISMATCH',
+  'YIDA_SETTING_CONNECTION_CHANGED'] as const
+export type YidaSettingReason = typeof settingReasons[number]
+export function yidaSettingReason(code: string, headers: Pick<Headers, 'get'>): YidaSettingReason | undefined {
+  if (code !== 'YIDA_INITIALIZATION_CONFLICT') return undefined
+  const value = headers.get('X-Yida-Setting-Reason')
+  return settingReasons.find(reason => reason === value)
+}
+
 export function isYidaChoice(control: YidaSetupControl): control is Exclude<YidaSetupControl, 'number' | 'text'> {
   return control === 'select' || control === 'radio' || control === 'multiSelect' || control === 'checkbox'
 }
 export function yidaTargetOptions(text: string): string[] {
   return text.split(/\r?\n/u).map(value => value.trim()).filter(Boolean)
 }
-export function yidaChoiceIssue(row: YidaSheetMapping): string {
+// `identity`: the row is one of the 产品资料表 identity fields. A record already in the form is known by these
+// values, so the server refuses every push that would change one or send it as a list; refused when saving.
+export function yidaChoiceIssue(row: YidaSheetMapping, identity = false): string {
   const options = yidaTargetOptions(row.optionsText)
   const valid = (value: string) => !!value && value.length <= 128 && value.trim() === value && !/[\p{Cc}\p{Cf}\p{Cs}]/u.test(value)
   if (!options.length) return '请填写宜搭中已有的选项值，每行一个。'
   if (options.length > 64 || options.some(value => !valid(value))) return '最多填写 64 个选项，每项限 128 个字符，不能含控制字符。'
   if (new Set(options).size !== options.length) return '宜搭选项不能重复。'
   const selection = row.selection
-  if (!selection) return ''
   const multiple = row.control === 'multiSelect' || row.control === 'checkbox'
+  if (identity && (multiple || selection?.mode === 'fixed'
+    || (selection?.mode === 'map' && selection.entries.some(entry => entry.values[0] !== entry.from)))) {
+    return '身份字段必须原样发送，不能改成其他选项，也不能用多选。'
+  }
+  if (!selection) return ''
   const check = (values: string[]) => {
     if (!values.length || (!multiple && values.length !== 1)) return multiple ? '请至少选择一个宜搭选项。' : '请选择一个宜搭选项。'
     return new Set(values).size === values.length && values.every(value => options.includes(value))
@@ -117,7 +133,7 @@ export function inferYidaSource(row: YidaSheetMapping, fields: readonly MetaFiel
   return standard?.type === rowType(row) ? standard.source : ''
 }
 
-/** Only the current view's readable fields are passed in. Never replace a saved or manual choice. */
+/** Only columns this account can read are passed in. Never replace a saved or manual choice. */
 export function autoMatchYidaRows(rows: YidaSheetMapping[], fields: readonly MetaField[], primary: boolean): number {
   const used = new Set(rows.map(row => row.fieldId).filter(Boolean))
   const reserved = new Set(rows.map(row => row.source).filter(Boolean))
@@ -164,27 +180,41 @@ export function autoMatchYidaRows(rows: YidaSheetMapping[], fields: readonly Met
 }
 
 export function targetMappingRows(catalog: YidaTargetCatalog, fields: readonly MetaField[], primary: boolean,
-  previous?: YidaTargetSetting): YidaSheetMapping[] {
-  const used = new Set(previous?.config.fieldMap.map(entry => entry.source))
+  previous?: YidaTargetSetting, draft: readonly YidaSheetMapping[] = []): YidaSheetMapping[] {
+  const used = new Set([...previous?.config.fieldMap ?? [], ...draft].map(entry => entry.source))
   let alias = 0
   function nextSource() {
     do { alias++ } while (used.has(`col${alias}`))
     return `col${alias}`
   }
-  const rows = mappableYidaFields(catalog.fields).map(field => {
+  const rows = mappableYidaFields(catalog.fields).map((field): YidaSheetMapping => {
     const target = field.fieldId, control = yidaControlOf(field.componentName)!
-    const saved = previous?.config.fieldMap.find(entry => entry.target === target)
-    const prior = previous?.config.fieldCatalog.find(entry => entry.id === target)
+    const label = field.label || target, requiredByForm = field.required === true
+    const typed = draft.find(row => row.target === target)
+    if (typed?.control === control) {
+      return { ...typed, label, requiredByForm, yidaRequired: requiredByForm || typed.yidaRequired }
+    }
+    // A field that changed type starts blank. Its saved mapping was made for the old type too.
+    const base = typed ? undefined : previous
+    const saved = base?.config.fieldMap.find(entry => entry.target === target)
+    const prior = base?.config.fieldCatalog.find(entry => entry.id === target)
     const source = saved?.source ?? (primary ? '' : nextSource())
-    const fieldId = previous?.columns.find(col => col.source === saved?.source)?.fieldId ?? ''
-    return { source, target, control, label: field.label || target, fieldId,
-      optionsText: prior?.options?.join('\n') ?? '', requiredByForm: field.required === true,
+    const fieldId = base?.columns.find(col => col.source === saved?.source)?.fieldId ?? ''
+    return { source, target, control, label, fieldId,
+      optionsText: prior?.options?.join('\n') ?? '', requiredByForm,
       ...(prior && 'selection' in prior && prior.selection
         ? { selection: JSON.parse(JSON.stringify(prior.selection)) as YidaSelection } : {}),
-      yidaRequired: field.required === true || prior?.required === true }
+      yidaRequired: requiredByForm || prior?.required === true }
   })
-  if (!previous) autoMatchYidaRows(rows, fields, primary)
+  // After a re-read an empty row may be the administrator's own choice, so nothing is matched for them.
+  if (!previous && !draft.length) autoMatchYidaRows(rows, fields, primary)
   return rows
+}
+
+/** Labels of the filled-in rows a re-read could not keep: the field is gone or has another type now. */
+export function droppedYidaRows(draft: readonly YidaSheetMapping[], rows: readonly YidaSheetMapping[]): string[] {
+  return draft.filter(old => (old.fieldId || old.optionsText.trim() || old.selection)
+    && !rows.some(row => row.target === old.target && row.control === old.control)).map(old => old.label)
 }
 
 // All column ids come from the current readable sheet. Extra targets send just
@@ -204,7 +234,7 @@ export function buildTargetMapping(catalog: YidaTargetCatalog, rows: readonly Yi
     const common = { id: row.target, required: row.yidaRequired }
     if (isYidaChoice(row.control)) {
       if (!row.fieldId) continue
-      const issue = yidaChoiceIssue(row)
+      const issue = yidaChoiceIssue(row, primary && stockPrepYidaSourceField(row.source)?.identity === true)
       if (issue) throw new Error('「' + row.label + '」' + issue)
       fieldCatalog.push({ ...common, control: row.control, options: yidaTargetOptions(row.optionsText),
         ...(row.selection ? { selection: row.selection } : {}) })

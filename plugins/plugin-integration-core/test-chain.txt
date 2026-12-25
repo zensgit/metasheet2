@@ -78,6 +78,7 @@ node __tests__/stock-preparation-handoff-advance-tenant-wall.test.cjs
 node __tests__/stock-preparation-project-target-store.test.cjs
 node __tests__/stock-preparation-project-targets.test.cjs
 node __tests__/stock-preparation-project-target-routes.test.cjs
+node __tests__/stock-preparation-project-source-check-limit.test.cjs
 node __tests__/stock-preparation-project-delete-routes.test.cjs
 node __tests__/stock-preparation-project-target-call-site-guard.test.cjs
 node __tests__/stock-preparation-project-target-pack-reinstall.test.cjs
@@ -106,6 +107,7 @@ node __tests__/stock-preparation-demand-evidence-golden.test.cjs
 node __tests__/stock-preparation-demand-evidence.test.cjs
 node __tests__/stock-preparation-project-subtree-bridge.test.cjs
 node __tests__/stock-preparation-large-bom-jobs.test.cjs
+node __tests__/stock-preparation-large-bom-kept-rows.test.cjs
 node __tests__/stock-preparation-conflict-planner.test.cjs
 node __tests__/stock-preparation-continuation-golden.test.cjs
 node __tests__/stock-preparation-continuation-pairing.test.cjs
@@ -277,6 +279,7 @@ node __tests__/data-source-sql-readonly-source-adapter.test.cjs
 node __tests__/data-source-sql-write-gated-target-adapter.test.cjs
 node __tests__/external-write-dry-run.test.cjs
 node __tests__/read-source-config.test.cjs
+node __tests__/read-source-config-completeness.test.cjs
 node __tests__/read-source-probe-contract.test.cjs
 node __tests__/read-source-probe-runtime.test.cjs
 node __tests__/read-source-config-store.test.cjs
@@ -395,6 +398,8 @@ node __tests__/stock-preparation-manual-rows-pull.test.cjs
 node __tests__/stock-preparation-manual-rows-export.test.cjs
 node __tests__/stock-preparation-manual-rows-switch-routes.test.cjs
 node __tests__/stock-preparation-material-change-rules-routes.test.cjs
+node __tests__/stock-preparation-material-rule-plans.test.cjs
+node __tests__/stock-preparation-material-rule-plans-routes.test.cjs
 node __tests__/stock-preparation-pull-batch-settings-routes.test.cjs
 # --- sealed-export stage tail: S4 -> S5 -> S6-A, in stage order, must remain LAST ---
 # (pinned by __tests__/sealed-export-s4-generation-migration.test.cjs)

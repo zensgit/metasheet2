@@ -31,8 +31,12 @@
  */
 import type { IntegrationRunPrincipalContext, IntegrationRunPrincipalUser } from '../core/integration-run-port'
 import { evaluateUserAuthenticationGate } from '../auth/user-activation'
-import { listUserPermissions } from '../rbac/service'
+import { membershipAtHomeSql } from '../org/org-membership-at-home'
+import { listUserPermissions, type RbacPermissionQueryFn } from '../rbac/service'
 import type { Queryable } from '../multitable/automation-durable-dispatcher'
+
+type Binding = { principalId: string; tenantId: string }
+type MemberTransaction = <T>(work: (trx: { query: RbacPermissionQueryFn }) => Promise<T>) => Promise<T>
 
 export type IntegrationRunPrincipalResolution =
   | { ok: true; user: IntegrationRunPrincipalUser }
@@ -44,17 +48,63 @@ function codesOf(rows: Array<Record<string, unknown>>, column: string): string[]
   return rows.flatMap((row) => (typeof row[column] === 'string' && (row[column] as string).trim() ? [(row[column] as string).trim()] : []))
 }
 
+async function lockMemberRows(trx: { query: RbacPermissionQueryFn }, binding: Binding) {
+  const users = (await trx.query(
+    'SELECT id, role, is_active, activation_status, deleted_at, purged_at FROM users WHERE id = $1 FOR SHARE',
+    [binding.principalId],
+  )).rows as Array<Record<string, unknown>>
+  const memberships = (await trx.query(
+    `SELECT user_id, org_id, is_active FROM user_orgs WHERE user_id = $1 AND org_id = $2 AND ${membershipAtHomeSql('user_orgs.user_id', 'user_orgs.org_id')} ORDER BY org_id FOR SHARE`,
+    [binding.principalId, binding.tenantId],
+  )).rows as Array<Record<string, unknown>>
+  return { users, memberships }
+}
+
+type MemberRows = Awaited<ReturnType<typeof lockMemberRows>>
+
+function activeMember({ users, memberships }: MemberRows, binding: Binding, isAdmin: boolean) {
+  const user = users[0]
+  if (users.length !== 1 || user?.id !== binding.principalId || user.is_active !== true) return null
+  const role = isAdmin ? 'admin' : typeof user.role === 'string' ? user.role : null
+  const gate = evaluateUserAuthenticationGate({
+    role,
+    is_active: user.is_active,
+    activation_status: typeof user.activation_status === 'string' ? user.activation_status : null,
+    deleted_at: user.deleted_at as never,
+    purged_at: user.purged_at as never,
+  })
+  if (gate !== null || memberships.length !== 1 || memberships[0]?.user_id !== binding.principalId
+    || memberships[0]?.org_id !== binding.tenantId || memberships[0]?.is_active !== true) return null
+  return { role }
+}
+
+/** A shared connection lends the owner's data identity, never their automation or integration rights. */
+export async function checkConnectionOwnerMembership(
+  transaction: MemberTransaction | undefined,
+  binding: Binding,
+): Promise<'principal_unauthorized' | 'authority_unavailable' | null> {
+  if (!transaction) return 'authority_unavailable'
+  try {
+    const member = await transaction(async (trx) => {
+      await trx.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
+      return activeMember(await lockMemberRows(trx, binding), binding, false)
+    })
+    return member ? null : 'principal_unauthorized'
+  } catch {
+    return 'authority_unavailable'
+  }
+}
+
 /**
  * Resolve the bound principal on `trx` (an OPEN read-committed transaction the caller commits right after).
  * The caller passes a `runQuery` wrapper of the same transaction for the RBAC resolver.
  */
 export async function resolveIntegrationRunPrincipalOnTransaction(
   trx: Queryable,
-  binding: { principalId: string; tenantId: string },
+  binding: Binding,
 ): Promise<IntegrationRunPrincipalResolution> {
   let roles: Array<Record<string, unknown>>
-  let users: Array<Record<string, unknown>>
-  let memberships: Array<Record<string, unknown>>
+  let memberRows: MemberRows
   let permissions: string[]
   try {
     // Lock order (automation-live-authority.ts): user_roles → role_permissions → user_permissions → users → user_orgs.
@@ -64,39 +114,16 @@ export async function resolveIntegrationRunPrincipalOnTransaction(
       await trx.query('SELECT role_id, permission_code FROM role_permissions WHERE role_id = ANY($1::text[]) ORDER BY role_id, permission_code FOR SHARE', [roleIds])
     }
     await trx.query('SELECT permission_code FROM user_permissions WHERE user_id = $1 ORDER BY permission_code FOR SHARE', [binding.principalId])
-    users = (await trx.query(
-      'SELECT id, role, is_active, activation_status, deleted_at, purged_at FROM users WHERE id = $1 FOR SHARE',
-      [binding.principalId],
-    )).rows
-    memberships = (await trx.query(
-      'SELECT user_id, org_id, is_active FROM user_orgs WHERE user_id = $1 AND org_id = $2 ORDER BY org_id FOR SHARE',
-      [binding.principalId, binding.tenantId],
-    )).rows
+    memberRows = await lockMemberRows(trx, binding)
     // The request path's resolver, on THIS transaction (namespace-admission filtered, uncached).
     permissions = await listUserPermissions(binding.principalId, (sqlText, params) => trx.query(sqlText, params))
   } catch {
     return { ok: false, reason: 'authority_unavailable' }
   }
 
-  const user = users[0]
   const isAdmin = roles.some((row) => row.role_id === 'admin')
-  const fallbackRole = typeof user?.role === 'string' ? user.role : null
-  const effectiveRole = isAdmin ? 'admin' : fallbackRole
-  if (users.length !== 1 || user?.id !== binding.principalId || user.is_active !== true) {
-    return { ok: false, reason: 'principal_unauthorized' }
-  }
-  const gate = evaluateUserAuthenticationGate({
-    role: effectiveRole,
-    is_active: user.is_active,
-    activation_status: typeof user.activation_status === 'string' ? user.activation_status : null,
-    deleted_at: user.deleted_at as never,
-    purged_at: user.purged_at as never,
-  })
-  if (gate !== null) return { ok: false, reason: 'principal_unauthorized' }
-  if (memberships.length !== 1 || memberships[0]?.user_id !== binding.principalId
-    || memberships[0]?.org_id !== binding.tenantId || memberships[0]?.is_active !== true) {
-    return { ok: false, reason: 'principal_unauthorized' }
-  }
+  const member = activeMember(memberRows, binding, isAdmin)
+  if (!member) return { ok: false, reason: 'principal_unauthorized' }
   const codes = [...new Set(permissions.map((code) => String(code).trim()).filter(Boolean))].sort()
   const canManageAutomation = isAdmin || codes.some((code) => AUTOMATION_CAPABILITY_CODES.has(code))
   if (!canManageAutomation) return { ok: false, reason: 'principal_unauthorized' }
@@ -107,7 +134,7 @@ export async function resolveIntegrationRunPrincipalOnTransaction(
       id: binding.principalId,
       permissions: codes,
       roles: isAdmin ? ['admin'] : [],
-      role: effectiveRole,
+      role: member.role,
       tenantId: binding.tenantId,
     },
   }

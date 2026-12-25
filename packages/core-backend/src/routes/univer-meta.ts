@@ -76,6 +76,7 @@ import {
   loadSheetMemberUserIdSet,
   loadSheetPermissionScopeMap,
   loadViewPermissionScopeMap,
+  canConfigureSharedViewForAccess,
   requiresOwnWriteRowPolicy,
   resolveBaseReadable,
   resolveBaseReadableForAccess,
@@ -200,6 +201,7 @@ import {
   withManualRowPolicyKey,
 } from '../multitable/stock-preparation-manual-rows'
 import { carryPullBatchBandMarker, stripPullBatchBandMarker } from '../multitable/stock-preparation-pull-batch-band'
+import { carryStockPrepOwnershipMarkers } from '../multitable/stock-preparation-ownership-marker'
 import {
   assertManualRowEditInTransaction,
   assertManualRowParentPairForCreate,
@@ -227,6 +229,7 @@ import {
   type ManualRowsContextBlock,
   type ManualRowsSheet,
 } from '../multitable/stock-preparation-manual-rows-gate'
+import { readStockPreparationChildParent } from '../multitable/stock-preparation-date-projection'
 import {
   MANUAL_ROW_PARENT_DEPENDENTS_SQL,
   MANUAL_ROW_PARENT_OPTIONS_SQL,
@@ -254,6 +257,9 @@ import {
   parseViewerFilterParam,
   viewerFilterFieldsPermitted,
 } from '../multitable/viewer-filter'
+import {
+  BATCH_ROWS_QUERY_PARAM, BATCH_ROWS_UNAVAILABLE_CODE, BATCH_ROWS_UNAVAILABLE_MESSAGE, loadBatchRowIds, parseBatchRowsParam,
+} from '../multitable/batch-rows'
 import { assistantSessionAuthorityCurrent, assistantSessionUser, findAssistantFollowUpGrid, isBusinessAssistantEnabled, readBusinessAssistantMode } from '../multitable/business-assistant-policy'
 import { findBomOccurrenceTarget, matchesBomOccurrence, readLatestBomOccurrenceReceipt, resolveRegisteredOccurrence } from '../multitable/stock-preparation-bom-occurrence'
 import { isRegisteredProcurementGrid, resolveProcurementFieldBindings } from '../multitable/stock-preparation-procurement-bindings'
@@ -799,6 +805,8 @@ type UniverMetaView = {
     computedFilterSort?: boolean
     ignoredSortFieldIds?: string[]
     ignoredFilterFieldIds?: string[]
+    /** Only on a `batchRows` read: how many records of the batch this reader can read. */
+    batchRows?: { total: number }
     capabilityOrigin?: MultitableCapabilityOrigin
     permissions?: MultitableScopedPermissions
   }
@@ -6317,7 +6325,7 @@ async function loadSheetFields(
   if (entry.cached) return entry.cached
 
   const fieldRes = await pool.query(
-    'SELECT id, name, type, property, "order" FROM meta_fields WHERE sheet_id = $1 ORDER BY "order" ASC',
+    'SELECT id, name, type, property, "order" FROM meta_fields WHERE sheet_id = $1 ORDER BY "order" ASC, id ASC',
     [sheetId],
   )
   const fields = fieldRes.rows.map((f: any) => serializeFieldRow(f))
@@ -8852,6 +8860,16 @@ function viewConfigChangedByFieldDrop(fieldId: string, v: any): boolean {
   )
 }
 
+/**
+ * Every writer that renumbers a sheet's fields takes the rows of all of them first, always by id: two at once then
+ * wait for each other instead of deadlocking. Returns their orders as they are now, after any such wait; an order read
+ * earlier may be stale.
+ */
+async function lockSheetFieldRows(query: TxnQuery, sheetId: string): Promise<Map<string, number>> {
+  const locked = await query('SELECT id, "order" FROM meta_fields WHERE sheet_id = $1 ORDER BY id FOR NO KEY UPDATE', [sheetId])
+  return new Map((locked.rows as Array<{ id: string; order: number }>).map((r) => [String(r.id), Number(r.order)]))
+}
+
 /** U3-L2: forward field-delete cascade, txn-parameterized. Shared by DELETE /fields AND un-create execute. */
 async function dropFieldCascade(query: TxnQuery, opts: {
   sheetId: string
@@ -8862,7 +8880,8 @@ async function dropFieldCascade(query: TxnQuery, opts: {
   restoredFromId?: string | null
 }): Promise<void> {
   const { sheetId, fieldId, fieldRow, actorId } = opts
-  const order = Number(fieldRow.order ?? 0)
+  // Before the first write: the later fields are renumbered below.
+  const order = (await lockSheetFieldRows(query, sheetId)).get(fieldId) ?? Number(fieldRow.order ?? 0)
   const configBatchId = randomUUID() // one batchId — the deleted field + the order-shift of later fields share it
 
   // 4c-2 forward tombstone-capture (design-lock 2026-07-07/#3809+#3830, ratified). MUST run before the very
@@ -9588,6 +9607,7 @@ async function recreateFieldFromConfig(query: TxnQuery, opts: {
   const order = Number(before.order ?? 0)
   const configBatchId = randomUUID()
   // U4-L2: re-insert at the original order — shift trailing fields +1 (the inverse of the delete's -1), record each.
+  await lockSheetFieldRows(query, sheetId)
   const shifted = ((await query('UPDATE meta_fields SET "order" = "order" + 1 WHERE sheet_id = $1 AND "order" >= $2 RETURNING id, "order"', [sheetId, order])) as any).rows as Array<{ id: string; order: number }>
   await recordFieldOrderShifts(query, sheetId, shifted.map((r) => ({ id: String(r.id), newOrder: Number(r.order) })), 1, configBatchId, actorId)
   try {
@@ -10108,7 +10128,17 @@ async function loadViewRecordSelection(
   fields: readonly { id: string; property?: unknown }[],
   access: ResolvedRequestAccess,
   manualRowsOnly: boolean,
-): Promise<{ where: string; params: unknown[] }> {
+  batchRowIds?: string[],
+): Promise<{ where: string; params: unknown[]; batchTotal?: number }> {
+  if (batchRowIds) {
+    const base = await loadViewRecordSelection(query, sheetId, fields, access, manualRowsOnly)
+    // loadBatchRowIds has already left out the records this reader cannot read, so the size counts none of them.
+    return {
+      where: `${base.where} AND id = ANY($${base.params.length + 1}::text[])`,
+      params: [...base.params, batchRowIds],
+      batchTotal: batchRowIds.length,
+    }
+  }
   if (!manualRowsOnly) return { where: 'sheet_id = $1', params: [sheetId] }
   const keyFieldId = manualSupplementKeyFieldId(await loadPlmRowSheetProfile(query, sheetId, fields))
   if (keyFieldId === null) return { where: 'sheet_id = $1 AND FALSE', params: [sheetId] }
@@ -10121,6 +10151,19 @@ async function loadViewRecordSelection(
       AND NOT (id = ANY($5::text[]))`,
     params: [sheetId, keyFieldId, MANUAL_ROW_KEY_V1_PREFIX, manualIdentityWhitespace, denied],
   }
+}
+
+/** `batchRows`: undefined when it was not asked for, null when it is refused (always the same answer). API tokens and
+ * embeds act for no approval reader, so only a session may use it. */
+async function resolveBatchRowIds(req: Request, query: QueryFn, sheetId: string, access: ResolvedRequestAccess): Promise<string[] | null | undefined> {
+  const asked = parseBatchRowsParam(req.query[BATCH_ROWS_QUERY_PARAM])
+  if (asked.kind === 'absent') return undefined
+  if (asked.kind === 'invalid' || !assistantSessionUser(req)) return null
+  return loadBatchRowIds(query, { instanceId: asked.instanceId, sheetId, access })
+}
+
+function sendBatchRowsUnavailable(res: Response): Response {
+  return res.status(404).json({ ok: false, error: { code: BATCH_ROWS_UNAVAILABLE_CODE, message: BATCH_ROWS_UNAVAILABLE_MESSAGE } })
 }
 
 /** The manual-row routes' refusal mapping (null = not one of theirs; the route answers 500). */
@@ -11459,7 +11502,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       // #2052 (b): allowed-field set for redacting filter literals — BOTH inputs keyed to effectiveSheetId
       // (activeFields above + this fieldScopeMap), so the redaction matches the sheet whose views ship.
       const allowedFieldIds = computeAllowedFieldIds(activeFields, capabilities, fieldScopeMap)
-      const viewPermissions = deriveViewPermissions(effectiveViews, capabilities, viewScopeMap)
+      const viewPermissions = deriveViewPermissions(effectiveViews, capabilities, viewScopeMap, access.isAdminRole)
       const followUpGrid = capabilities.canRead && effectiveSheetId && assistantSessionUser(req)
         ? await findAssistantFollowUpGrid(pool.query.bind(pool), effectiveSheetId, access) : undefined
 
@@ -12486,8 +12529,10 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `View not found: ${viewId}` } })
       }
       const sheetId = String((viewRow.rows[0] as any).sheet_id)
-      const { capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
-      if (!capabilities.canManageViews) return sendForbidden(res)
+      const { access, capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
+      // Owner decision 2026-12-24: on a view that has grants, only a write/admin grantee (or a platform / sheet-access
+      // administrator) edits them — a read grantee could otherwise hand itself write here.
+      if (!await canConfigureSharedViewForAccess(pool.query.bind(pool), viewId, access, capabilities)) return sendForbidden(res)
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
 
       if (subjectType === 'user') {
@@ -13417,7 +13462,9 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       if (!access.userId) return res.status(401).json({ ok: false, error: { code: 'UNAUTHENTICATED', message: 'Authentication required' } })
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
       const cap = rev.entity_type === 'field' ? capabilities.canManageFields
-        : rev.entity_type === 'view' ? capabilities.canManageViews
+        // A view revision restores that view's shared config (or drops / recreates the view): the per-view rule of
+        // PATCH and DELETE /views/:viewId (owner decision 2026-12-24).
+        : rev.entity_type === 'view' ? await canConfigureSharedViewForAccess(pool.query.bind(pool), rev.entity_id, access, capabilities)
         : rev.entity_type === 'sheet_config' ? capabilities.canManageSheetAccess
         : rev.entity_type === 'permission' ? capabilities.canManageSheetAccess
         : (capabilities.canManageFields || capabilities.canManageViews || capabilities.canManageSheetAccess)
@@ -13631,7 +13678,9 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       if (!access.userId) return res.status(401).json({ ok: false, error: { code: 'UNAUTHENTICATED', message: 'Authentication required' } })
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
       const cap = rev.entity_type === 'field' ? capabilities.canManageFields
-        : rev.entity_type === 'view' ? capabilities.canManageViews
+        // A view revision restores that view's shared config (or drops / recreates the view): the per-view rule of
+        // PATCH and DELETE /views/:viewId (owner decision 2026-12-24).
+        : rev.entity_type === 'view' ? await canConfigureSharedViewForAccess(pool.query.bind(pool), rev.entity_id, access, capabilities)
         : rev.entity_type === 'sheet_config' ? capabilities.canManageSheetAccess
         : rev.entity_type === 'permission' ? capabilities.canManageSheetAccess
         : (capabilities.canManageFields || capabilities.canManageViews || capabilities.canManageSheetAccess)
@@ -13693,6 +13742,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           let fieldRow: any = null
           let viewRow: any = null
           if (rev.entity_type === 'field') {
+            await lockSheetFieldRows(query, sheetId) // before this field's own row, like every writer that renumbers
             const f = (await query('SELECT id, sheet_id, name, type, property, "order" FROM meta_fields WHERE id = $1 FOR UPDATE', [rev.entity_id])) as any
             if (f.rows.length === 0) return { status: 409, code: 'ENTITY_GONE', message: 'The field no longer exists; cannot un-create.' }
             fieldRow = f.rows[0]
@@ -16385,6 +16435,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           order = Number.isFinite(maxOrder) ? maxOrder + 1 : 0
         } else {
           // T9-R1: insert-in-middle shifts existing fields +1 — record each shifted field's order change too.
+          await lockSheetFieldRows(query, sheetId)
           const shifted = ((await query('UPDATE meta_fields SET "order" = "order" + 1 WHERE sheet_id = $1 AND "order" >= $2 RETURNING id, "order"', [sheetId, order])) as any).rows as Array<{ id: string; order: number }>
           await recordFieldOrderShifts(query, sheetId, shifted.map((r) => ({ id: String(r.id), newOrder: Number(r.order) })), 1, configBatchId, getRequestActorId(req))
         }
@@ -16694,7 +16745,10 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       type: z.enum(MULTITABLE_FIELD_INPUT_TYPES).optional(),
       property: z.record(z.unknown()).optional(),
       order: z.number().int().nonnegative().optional(),
+      // Move the field to where this other field of the sheet stands: after it when moving down, before it when moving up.
+      takePlaceOf: z.string().min(1).max(50).optional(),
     }).refine((v) => Object.keys(v).length > 0, { message: 'At least one field must be updated' })
+      .refine((v) => v.order === undefined || v.takePlaceOf === undefined, { message: 'order and takePlaceOf exclude each other' })
 
     const parsed = schema.safeParse(req.body)
     if (!parsed.success) {
@@ -16741,8 +16795,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         if (parsed.data.type !== undefined || parsed.data.property !== undefined) {
           await enterAttendanceMirrorFieldEditFence(query as unknown as AttendanceMirrorSourceQueryFn, preflightSheetId)
         }
-        // Unlocked on purpose: locking here would hold the row through validation and the sibling shift below, and the
-        // web client's shared column drag (one PATCH per field, all at once) would deadlock on it.
+        // Unlocked on purpose: locking here would hold the row through validation and the sibling shift below, and a
+        // page older than `takePlaceOf` (one PATCH per field for a shared column drag, all at once) would deadlock on it.
         const existing = await query(PATCH_FIELD_READ_SQL, [fieldId])
         if ((existing as any).rows.length === 0) throw new NotFoundError(`Field not found: ${fieldId}`)
 
@@ -16750,18 +16804,21 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         // What this attempt validates, deep-copied before any validation code can touch it (compared under the lock).
         const validated = snapshotFieldRowForRecheck(row)
         sheetId = String(row.sheet_id)
-        const currentOrder = Number(row.order ?? 0)
+        let currentOrder = Number(row.order ?? 0)
         const currentType = mapFieldType(String(row.type))
         const currentProperty = normalizeJson(row.property)
 
         const nextName = typeof parsed.data.name === 'string' ? parsed.data.name.trim() : String(row.name)
         const requestedType = parsed.data.type ?? mapFieldType(String(row.type))
-        const { type: nextType, property: normalizedNextProperty } = await normalizeFieldWriteInput(
+        const { type: nextType, property: sanitizedNextProperty } = await normalizeFieldWriteInput(
           query as unknown as QueryFn,
           sheetId,
           requestedType,
           typeof parsed.data.property !== 'undefined' ? parsed.data.property : row.property,
         )
+        // The plugin's column stanza (`stockPreparation` and siblings, stock-preparation-ownership-marker.ts): the field
+        // manager sends only the keys its form knows, so a stored stanza is kept here or one option edit would erase it.
+        const normalizedNextProperty = carryStockPrepOwnershipMarkers(row.property, sanitizedNextProperty)
         // Human write lock: the STORED value wins over the body, whatever the body said (set, cleared,
         // changed or omitted). No administrator override — only plugin provisioning changes it. The manual-rows
         // switch is carried the same way (ADR adr-stock-prep-manual-rows-20261030 §4: only the plugin's switch route
@@ -16951,6 +17008,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           bulkRecomputeRecordIds = liveRecordIds
         }
 
+        if (typeof desiredOrder === 'number') currentOrder = (await lockSheetFieldRows(query, sheetId)).get(fieldId) ?? currentOrder
         if (typeof desiredOrder === 'number' && desiredOrder !== currentOrder) {
           // T9-R1: a reorder shifts the fields BETWEEN old and new position — record each shifted field's order too.
           if (desiredOrder < currentOrder) {
@@ -16968,6 +17026,35 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           }
         }
 
+        let takenOrder: number | undefined
+        if (parsed.data.takePlaceOf !== undefined) {
+          await lockSheetFieldRows(query, sheetId)
+          // A statement of its own, so that it sees what a writer it waited for stored.
+          const stored = ((await query(
+            'SELECT id, "order" FROM meta_fields WHERE sheet_id = $1 ORDER BY "order" ASC, id ASC',
+            [sheetId],
+          )) as any).rows as Array<{ id: string; order: number }>
+          const ids = stored.map((r) => String(r.id))
+          const from = ids.indexOf(fieldId)
+          const to = ids.indexOf(parsed.data.takePlaceOf)
+          if (from < 0) throw new NotFoundError(`Field not found: ${fieldId}`)
+          if (to < 0 || to === from) throw new ValidationError('takePlaceOf must be another field of the same sheet')
+          ids.splice(to, 0, ...ids.splice(from, 1))
+          takenOrder = to
+          // Numbered 0..n-1, which also parts fields that shared a number.
+          const before = new Map(stored.map((r) => [String(r.id), Number(r.order)]))
+          const moved = ids
+            .map((id, newOrder) => ({ id, newOrder, delta: newOrder - before.get(id)! }))
+            .filter((f) => f.id !== fieldId && f.delta !== 0)
+          if (moved.length > 0) {
+            await query(
+              'UPDATE meta_fields SET "order" = moved."order" FROM unnest($2::text[], $3::int[]) AS moved(id, "order") WHERE meta_fields.sheet_id = $1 AND meta_fields.id = moved.id',
+              [sheetId, moved.map((f) => f.id), moved.map((f) => f.newOrder)],
+            )
+            for (const f of moved) await recordFieldOrderShifts(query, sheetId, [f], f.delta, configBatchId, getRequestActorId(req))
+          }
+        }
+
         // Lost-update guard: the locked re-read, one statement before the UPDATE. It sits after the sibling shift, so
         // the row is first locked where the UPDATE used to lock it (no new lock-order edge); FOR NO KEY UPDATE is the
         // lock the UPDATE itself takes, so FK child inserts (links, attachments, auto-number) are never blocked by it.
@@ -16980,7 +17067,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         const writeProperty = carryPullBatchBandMarker(locked.property, carryManualRowPolicy(locked.property, carryHumanWriteLock(locked.property, nextProperty)))
         // `order` is not compared (a sibling's shift moves this row during a shared drag): a PATCH without `order`
         // keeps the row's CURRENT order instead of writing back the one it read.
-        const nextOrder = typeof desiredOrder === 'number' ? desiredOrder : Number(locked.order ?? 0)
+        const nextOrder = takenOrder ?? (typeof desiredOrder === 'number' ? desiredOrder : Number(locked.order ?? 0))
 
         const update = await query(
           `UPDATE meta_fields
@@ -17828,8 +17915,9 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       }
 
       const sheetId = String((current.rows[0] as any).sheet_id)
-      const { capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
-      if (!capabilities.canManageViews) return sendForbidden(res)
+      const { access, capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
+      // Owner decision 2026-12-24: a read grant on the view does not change its shared settings (canConfigureSharedView).
+      if (!await canConfigureSharedViewForAccess(pool.query.bind(pool), viewId, access, capabilities)) return sendForbidden(res)
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
       // #2068 re-save guard: the writer's allowed-field set, as it was when the request was accepted. A field that
       // becomes visible while the save waits below must not turn a redacted (value-less) condition into an erased one.
@@ -18045,8 +18133,10 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `View ${viewId} does not belong to sheet ${sheetId}` } })
       }
 
-      const { capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
+      const { access, capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
       if (!canManageFormShareForSheet(capabilities, sheetId)) return sendForbidden(res)
+      // The share settings live in the view's shared config: same per-view rule as PATCH /views/:viewId.
+      if (!await canConfigureSharedViewForAccess(pool.query.bind(pool), viewId, access, capabilities)) return sendForbidden(res)
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
 
       const beforeView = viewConfigSnapshotFromRow(row)
@@ -18253,8 +18343,10 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: `View ${viewId} does not belong to sheet ${sheetId}` } })
       }
 
-      const { capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
+      const { access, capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
       if (!canManageFormShareForSheet(capabilities, sheetId)) return sendForbidden(res)
+      // The share settings live in the view's shared config: same per-view rule as PATCH /views/:viewId.
+      if (!await canConfigureSharedViewForAccess(pool.query.bind(pool), viewId, access, capabilities)) return sendForbidden(res)
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
 
       const beforeView = viewConfigSnapshotFromRow(row)
@@ -18445,8 +18537,9 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       }
       const row: any = current.rows[0]
       const sheetId = String(row.sheet_id ?? '')
-      const { capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
-      if (!capabilities.canManageViews) return sendForbidden(res)
+      const { access, capabilities, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sheetId)
+      // Owner decision 2026-12-24: same per-view rule as PATCH /views/:viewId (a write grant is enough, as before).
+      if (!await canConfigureSharedViewForAccess(pool.query.bind(pool), viewId, access, capabilities)) return sendForbidden(res)
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
       await pool.transaction(async ({ query }) => {
         // D-H1: view delete is a config/view source deleter. Fence-before-check, then dropViewCascade.
@@ -19599,6 +19692,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       // COUNT/SUM is a wrong number, and this route hard-fails rather than truncate by design), and its
       // footer count is exactly the roster cardinality the window withholds. Same values-free 403.
       if (refuseBoundedSheetBulkRead(res, await resolvePeopleSheetReadBound(pool.query.bind(pool), sheetId))) return
+      const batchRowIds = await resolveBatchRowIds(req, pool.query.bind(pool), sheetId, access)
+      if (batchRowIds === null) return sendBatchRowsUnavailable(res)
 
       // #5839 B2 (optional move): the view lookup is a meta_views probe outside the sheet-existence
       // guard's scope, so it moved to AFTER the authority/liveness checks above (it was previously
@@ -19616,7 +19711,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
 
       // max-rows guard: COUNT first, HARD-FAIL (413) with total — never truncate (aggregates must be exact)
       const sheetFields = await loadFieldsForSheetShared(pool.query.bind(pool), sheetId)
-      const selection = await loadViewRecordSelection(pool.query.bind(pool), sheetId, sheetFields, access, manualRowsOnly)
+      const selection = await loadViewRecordSelection(pool.query.bind(pool), sheetId, sheetFields, access, manualRowsOnly, batchRowIds)
       const maxRows = Number(process.env.MULTITABLE_AGGREGATE_MAX_ROWS || '10000')
       const countRes = await pool.query(`SELECT COUNT(*)::int AS n FROM meta_records WHERE ${selection.where}`, selection.params)
       const rawCount = Number((countRes.rows[0] as { n?: number })?.n ?? 0)
@@ -19984,6 +20079,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: VIEWER_FILTER_INVALID_MESSAGE } })
       }
       if (!sheetIdParam || !viewIdParam || req.query.seed !== undefined || req.query.includeLinkSummaries !== undefined
+        || req.query[BATCH_ROWS_QUERY_PARAM] !== undefined
         || (req.query.offset !== undefined && req.query.offset !== '0')
         || (req.query.assistantDetail !== undefined && req.query.assistantDetail !== 'aiFields' && req.query.assistantDetail !== 'summarySources' && !assistantCount && !bomReview && !occurrenceRead)
         || (req.query.limit !== undefined && (typeof req.query.limit !== 'string' || !/^[1-9][0-9]{0,8}$/.test(req.query.limit)))) {
@@ -20035,6 +20131,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       // be created by server provisioning.
       if (seedMayMaterialize && isStockPreparationOverviewSheetIdCandidate(sheetId)) return sendDerivedSheetIdReserved(res)
       if (!seedMayMaterialize && sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
+      const batchRowIds = await resolveBatchRowIds(req, pool.query.bind(pool), sheetId, access)
+      if (batchRowIds === null) return sendBatchRowsUnavailable(res)
       // #5807 — People system sheet: bound the QUANTITY, never the authority. Resolved AFTER the 401/403/
       // 404 above (it must add no oracle) and BEFORE every record query below, so the SQL itself asks for
       // at most the window. `readBound.bounded` is false for every ordinary sheet and every branch below
@@ -20236,7 +20334,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       let rows: UniverMetaRecord[] = []
       let page: UniverMetaView['page'] | undefined
 
-      const selection = await loadViewRecordSelection(pool.query.bind(pool), sheetId, fields, access, manualRowsOnly)
+      const selection = await loadViewRecordSelection(pool.query.bind(pool), sheetId, fields, access, manualRowsOnly, batchRowIds)
       const hasSearch = search.length > 0
       const hasFilterOrSort = sortRules.length > 0 || !!filterInfo
       const hasSimpleSearchFastPath = hasSearch && !hasFilterOrSort
@@ -20705,7 +20803,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         }),
         rowActions: defaultRowActions,
         ...(rowActionOverrides ? { rowActionOverrides } : {}),
-        ...(viewConfig ? { viewPermissions: deriveViewPermissions([viewConfig], capabilities, viewScopeMap) } : {}),
+        ...(viewConfig ? { viewPermissions: deriveViewPermissions([viewConfig], capabilities, viewScopeMap, access.isAdminRole) } : {}),
       }
 
       const meta = warnings.length > 0 || hasFilterOrSort
@@ -20727,7 +20825,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         ...(personSummaries ? { personSummaries } : {}),
         ...(attachmentSummaries ? { attachmentSummaries } : {}),
         ...(viewConfig ? { view: redactViewConfigFilterLiterals(viewConfig, allowedFieldIds) } : {}),
-        ...(meta ? { meta } : {}),
+        meta: selection.batchTotal === undefined ? meta : { ...meta, batchRows: { total: selection.batchTotal } },
         ...(page ? { page } : {}),
       }
       return res.json({ ok: true, data: view })
@@ -20865,7 +20963,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         // AOI-17: stored values, no lookup or rollup hydrated: under enforcement, also not the mirror's (switch off: no statement).
         await withholdAttendanceMirrorFieldIds(req, pool.query.bind(pool), sheetId, readableFieldIds)
       }
-      const viewPermissions = resolved.view ? deriveViewPermissions([resolved.view], effectiveCapabilities, viewScopeMap) : {}
+      const viewPermissions = resolved.view ? deriveViewPermissions([resolved.view], effectiveCapabilities, viewScopeMap, effectiveAccess.isAdminRole) : {}
       // R-66 ① (plm-row-delete-guard.ts): an existing PLM row the actor could otherwise delete answers canDelete=false
       // + deleteBlockedReason, like GET /view. `record.data` is still unfiltered here. Public forms never delete. The
       // record carries its row identity (`id` and `createdBy`, read above), which lets the amended ① exempt a
@@ -22247,7 +22345,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         hiddenFieldIds: viewConfig?.hiddenFieldIds ?? [],
         fieldScopeMap,
       })
-      const viewPermissions = viewConfig ? deriveViewPermissions([viewConfig], capabilities, viewScopeMap) : {}
+      const viewPermissions = viewConfig ? deriveViewPermissions([viewConfig], capabilities, viewScopeMap, access.isAdminRole) : {}
       // R-66 ① (plm-row-delete-guard.ts): same per-row PLM block as GET /view, from the row's UNFILTERED stored data
       // (`record.data` was field-masked above), with the row identity (ADR adr-stock-prep-manual-rows-20261030 §3.5);
       // a manual row also carries `manualSupplement: true` for every actor who can read it (§3.7, OQ3). An actor who
@@ -23478,7 +23576,9 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
 
   // 人工补充行 — 父组件候选 (ADR §12.6). Session requests only; a READ (nothing is written, no fence is taken).
   //   GET …/sheets/:sheetId/manual-rows/parent-options?q=<text, optional, ≤200>&limit=<1–50, default 20>
-  //   200 { ok, data: { items: [{ code, name, kind: 'parent' | 'component', childCount? }], truncated } }
+  //   200 { ok, data: { items: [{ code, name, kind: 'parent' | 'component', childCount? }], truncated, childParent?: { code, name } } }
+  // `&component=<record id>` (「在此组件下新增子件」) adds `childParent` when the date projection is sure of it; the
+  // same gates, read set and row policy apply, and an unknown, unreadable or unsure row answers as if it were not asked.
   // Gates, in order: canRead (403) → canCreateRecord or canEditRecord (403) → the sheet is live (404) → the parent
   // pair's gate, i.e. the EDIT gate for a request that names the pair (409 / 503: not_project_sheet, lock_missing,
   // contract_mismatch, registry_unreadable) — so a switched-off or archived sheet still answers (rule P8: an existing
@@ -23499,7 +23599,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
     if (parsedQuery.kind === 'invalid') {
       return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: parsedQuery.message } })
     }
-    const { q, limit } = parsedQuery.value
+    const { q, limit, component } = parsedQuery.value
 
     try {
       const pool = poolManager.get()
@@ -23511,11 +23611,17 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       if (!capabilities.canRead) return sendForbidden(res)
       if (!capabilities.canCreateRecord && !capabilities.canEditRecord) return sendForbidden(res)
       if (sheetLiveness !== 'live') return sendSheetNotLive(res, sheetLiveness)
+      const actor = access.userId
 
       const fields = await loadFieldsForSheet(query, sheetId)
       const sheet = assertManualRowsAllowed(await loadManualRowParentPairVerdict(query, sheetId, fields))
       const { readableFieldIds, deniedRecordIds } = await loadManualRowParentReadScope(req, query, sheetId, fields, access, capabilities)
       const { derived } = sheet
+      const childParent = component && sheet.projectNo !== null
+        ? await readStockPreparationChildParent(query, {
+          sheet: sheetId, project: sheet.projectNo, objectId: sheet.hostObjectId, ids: derived, actor, auth: { access },
+        }, readableFieldIds, component)
+        : null
       const readableColumn = (fieldId: string) => (readableFieldIds.has(fieldId) ? fieldId : null)
       const columns = {
         code: readableColumn(derived.componentCode),
@@ -23546,7 +23652,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         const item = manualRowParentOptionOf(row, masked[ids.code], masked[ids.name])
         if (item) items.push(item)
       }
-      return res.json({ ok: true, data: { items, truncated: page.truncated } })
+      return res.json({ ok: true, data: { items, truncated: page.truncated, ...(childParent === null ? {} : { childParent }) } })
     } catch (err) {
       const refusal = sendManualRowWriteError(res, err)
       if (refusal) return refusal

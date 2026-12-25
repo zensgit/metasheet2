@@ -271,6 +271,9 @@ export default defineConfig({
       'tests/integration/directory-acting-org.db.test.ts',
       'tests/integration/directory-compat-responses.db.test.ts',
       'tests/integration/multi-org-latch-fallback.db.test.ts',
+      // MO-A3a home organization: its own scratch database, migrated by db:migrate; approval-db lane of plugin-tests.yml.
+      'tests/integration/org-home.db.test.ts',
+      'tests/integration/org-home-isolation.db.test.ts',
       // MO-S1 strict sessions: its own scratch database, migrated by db:migrate; approval-db lane of plugin-tests.yml.
       'tests/integration/strict-session.db.test.ts',
       // MO-S1: the ways around the strict session gate (own scratch database).
@@ -1688,6 +1691,9 @@ export default defineConfig({
       // iPaaS S3-a1 call_connection saves (action CHECK, concurrent PATCH, retry refusal): real Postgres only,
       // whole-file wired into `Run multitable real-DB integration` in plugin-tests.yml.
       'tests/integration/multitable-automation-call-connection-realdb.test.ts',
+      // iPaaS end to end over the real plugin port and a shared connection: real Postgres only, whole-file wired into
+      // `Run multitable real-DB integration` in plugin-tests.yml.
+      'tests/integration/multitable-automation-ipaas-chain-realdb.test.ts',
       // Delivery-result truthfulness: the real EmailNotificationChannel driven through the executor's two-phase
       // send_email path against the REAL outbound-intent ledger + AutomationLogService.getStats — real Postgres
       // only (EXPECT_DB sentinel throws at import without it), excluded HERE so it cannot skip-green in the

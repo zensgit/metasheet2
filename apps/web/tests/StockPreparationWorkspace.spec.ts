@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h as vh, nextTick, ref, type App as VueApp, type Component, type FunctionalComponent } from 'vue'
+import { matchedRouteKey } from 'vue-router'
 import { readFileSync } from 'node:fs'
 import {
   ATTENDANCE_FOCUS_ALLOWED_PATHS,
@@ -155,15 +156,14 @@ async function waitForSelector(container: HTMLElement, selector: string, cycles 
 // strip and is the landing tab. The keys below it are the legacy MVP tabs, which the same ruling
 // did not revive and which stay PLATFORM-ADMIN gated end to end — they render only for this spec's
 // default (admin) actor, never for a stock-prep operator. 旧「备料行」(prep-line) 与 旧「异常队列」
-// (exception-queue) were retired on 2026-10-27 (owner: 「不用就去掉」) — see RETIRED_LEGACY_VIEW_KEYS.
+// (exception-queue) were retired on 2026-10-27 (owner: 「不用就去掉」), 「物料映射确认」(material-mapping) and
+// 「单位换算确认」(unit-conversion) on 2026-12-24 — see RETIRED_LEGACY_VIEW_KEYS.
 const LEGACY_MVP_VIEW_KEYS = [
   'project-workspace',
   'bom-snapshot-diff',
-  'material-mapping',
-  'unit-conversion',
 ] as const
 // 旧「仪表盘」(dashboard) went with them: it was the navigator of the pipeline those two tabs ended.
-const RETIRED_LEGACY_VIEW_KEYS = ['dashboard', 'prep-line', 'exception-queue'] as const
+const RETIRED_LEGACY_VIEW_KEYS = ['dashboard', 'prep-line', 'exception-queue', 'material-mapping', 'unit-conversion'] as const
 const VIEW_KEYS = ['confirmation-queue', ...LEGACY_MVP_VIEW_KEYS] as const
 
 // Source-level drift pin (matching the repo idiom in approvalTemplateRouteGuard.spec.ts): importing
@@ -678,7 +678,8 @@ describe('StockPreparationWorkspace shell', () => {
 
   describe('物料变更规则 under 部署与接入', () => {
     const tab = '[data-testid="stock-prep-tab-material-rules"]'
-    const chooser = '[data-testid="stock-prep-material-rules-project"]'
+    const usage = '[data-testid="stock-prep-material-change-rules-usage"]'
+    const opener = '[data-testid="stock-prep-material-rules-open"]'
     const switcher = '[data-testid="stock-prep-material-rules-switch"]'
     const unavailable = '[data-testid="stock-prep-material-rules-unavailable"]'
     const registration = { projectNo: 'SYN/101', sheetId: 'sheet-one', status: 'active' }
@@ -686,13 +687,23 @@ describe('StockPreparationWorkspace shell', () => {
     const ok = (data: unknown) => Response.json({ ok: true, data })
     const targetPath = '/projects/SYN%2F101/target'
     const rulesPath = targetPath + '/material-change-rules'
+    const usagePath = '/material-change-rules/usage'
+    const plansPath = '/material-change-rules/plans'
+    const used = { projectNo: registration.projectNo, sheetId: registration.sheetId, status: 'active', shared: false,
+      readable: true, version: 0, plan: { name: '标准设备', preset: 'std', adjusted: false }, copies: [] as string[] }
+    const usageRows = (root: HTMLElement) => [...root.querySelectorAll('[data-testid="stock-prep-material-rules-row"]')]
+      .map(row => [...row.children].map(cell => [...cell.childNodes].filter(node => node.nodeType !== Node.COMMENT_NODE).map(node => node.textContent?.trim()).filter(Boolean).join('|')))
     const directory = (items: Array<{ projectNo: string; sheetId: string | null; status: string }> = [registration]) =>
       ok({ items, count: items.length, limit: 200 })
     let reads: string[]
     let maySet: boolean
+    let listed: unknown[]
+    const sharedPlan = { id: 'srp_00000000-0000-4000-8000-000000000001', version: 1, status: 'active',
+      plan: { ...defaultPlan('custom'), name: '公共检修规则' }, updatedAt: null }
     beforeEach(() => {
       reads = []
       maySet = false
+      listed = [used]
       h.permissions = ['stock-prep:read', 'stock-prep:operate', 'stock-prep:pull']
       h.route.query = { tab: 'material-rules', projectNo: registration.projectNo }
       h.apiFetch.mockImplementation(async (url: string, options?: RequestInit) => {
@@ -700,6 +711,8 @@ describe('StockPreparationWorkspace shell', () => {
         reads.push((options?.method ?? 'GET') + ' ' + path)
         if (path === '/project-targets') return directory()
         if (path === targetPath) return ok(target)
+        if (path === usagePath) return ok({ count: listed.length, items: listed })
+        if (path === plansPath) return ok({ count: 1, limit: 100, items: [sharedPlan], may: { set: maySet } })
         if (path === rulesPath) return ok({ ...registration, targetId: 'registration-one', version: 2,
           may: { set: maySet }, rules: { active: defaultPlan('std'), saved: [] } })
         return Response.json({ ok: false }, { status: 404 })
@@ -716,7 +729,7 @@ describe('StockPreparationWorkspace shell', () => {
       expect(reads).toEqual(['GET ' + targetPath, 'GET /project-targets', 'GET ' + rulesPath])
     })
 
-    it('uses the project query selection instead of a stale board number, and clears old filters', async () => {
+    it('uses the project whose summary is open on the list instead of a stale board number, and clears old filters', async () => {
       h.route.query = { tab: 'project-query', sel: registration.projectNo, q: 'syn', projectNo: 'OLD', projectId: 'old-handle' }
       const root = await mountShell()
       root.querySelector<HTMLButtonElement>(tab)!.click()
@@ -725,26 +738,81 @@ describe('StockPreparationWorkspace shell', () => {
       expect(reads.filter(call => call.endsWith('/material-change-rules'))).toEqual(['GET ' + rulesPath])
     })
 
-    it('requires an explicit selection and excludes archives, unbound or ambiguous sheets', async () => {
-      h.route.query = { tab: 'material-rules', projectNo: ['OLD', 'OTHER'] }
-      h.apiFetch.mockResolvedValueOnce(directory([registration,
-        { projectNo: 'ARCHIVE', sheetId: 'archive', status: 'archived' },
-        { projectNo: 'BAD', sheetId: 'duplicate', status: 'active' },
-        { projectNo: 'OLD', sheetId: 'duplicate', status: 'archived' },
-        { projectNo: 'EMPTY', sheetId: null, status: 'absent' },
-      ]))
+    it('opens the list, not one project’s editor, from the menu while a project is open', async () => {
+      h.route.query = { projectNo: registration.projectNo }
       const root = await mountShell()
-      const select = await waitForSelector(root, chooser) as HTMLSelectElement
-      expect([...select.options].map(item => item.value)).toEqual(['', registration.projectNo])
-      expect(select.value).toBe('')
-      expect(h.apiFetch).toHaveBeenCalledOnce()
-      select.value = registration.projectNo
-      select.dispatchEvent(new Event('change'))
+      expect(root.querySelector('[data-testid="stock-prep-panel"]')?.getAttribute('data-active')).toBe('project-board')
+      root.querySelector<HTMLButtonElement>(tab)!.click()
+      await waitForSelector(root, usage)
+      expect(h.router.replace).toHaveBeenLastCalledWith({ query: { tab: 'material-rules' } })
+      expect(reads).not.toContain('GET ' + rulesPath)
+    })
+
+    it('lists which plan each sheet uses and offers the editor only for its own active registration', async () => {
+      maySet = true
+      h.permissions = ['stock-prep:admin']
+      h.route.query = { tab: 'material-rules', projectNo: ['OLD', 'OTHER'] }
+      const workshop = { ...used, version: 3, plan: { name: '车间规则', preset: 'custom', adjusted: false } }
+      listed = [used,
+        { ...workshop, projectNo: 'SYN-COPY', sheetId: 'copy', copies: ['车间规则', '检修规则'] },
+        { ...used, projectNo: 'ARCHIVE', sheetId: 'archive', status: 'archived', version: 1 },
+        { ...workshop, projectNo: 'SHARED', sheetId: 'duplicate', shared: true },
+        { ...used, projectNo: 'DAMAGED', sheetId: 'damaged', readable: false, version: null, plan: null },
+        { ...used, projectNo: 'EMPTY', sheetId: null },
+        { ...used, projectNo: 'CHANGED', sheetId: 'changed', version: 4, plan: { ...used.plan, adjusted: true } },
+        { ...workshop, projectNo: 'CHANGED-COPY', sheetId: 'changed-copy', plan: { ...workshop.plan, adjusted: true } },
+      ]
+      const root = await mountShell()
+      const list = await waitForSelector(root, usage)
+      expect(list.textContent).toContain('每张备料表各存一份规则')
+      expect(usageRows(root)).toEqual([
+        [registration.projectNo, '标准设备（默认）', '本表自有方案', '使用中', '修改规则'],
+        ['SYN-COPY', '车间规则|基于非标设备|本表另存的方案 · 检修规则', '本表自有方案', '使用中', '修改规则'],
+        ['ARCHIVE', '标准设备', '本表自有方案', '已归档', '已归档，只读'],
+        ['SHARED', '车间规则|基于非标设备', '本表自有方案', '使用中', '多个项目登记了同一张表，不能按项目修改'],
+        ['DAMAGED', '无法读取', '未知', '使用中', '规则内容无法读取，不能修改'],
+        ['EMPTY', '标准设备（默认）', '本表自有方案', '使用中', '项目登记不完整，不能修改'],
+        ['CHANGED', '标准设备（已调整）', '本表自有方案', '使用中', '修改规则'],
+        ['CHANGED-COPY', '车间规则|基于非标设备（已调整）', '本表自有方案', '使用中', '修改规则'],
+      ])
+      expect(root.querySelectorAll(opener)).toHaveLength(4)
+      expect(reads.filter(call => /project-targets|material-change-rules/.test(call))).toEqual(['GET ' + usagePath, 'GET ' + plansPath])
+
+      const search = root.querySelector<HTMLInputElement>('[data-testid="stock-prep-material-rules-search"]')!
+      const plan = root.querySelector<HTMLSelectElement>('[data-testid="stock-prep-material-rules-plan"]')!
+      expect([...plan.options].map(option => option.text)).toEqual(['全部方案', '标准设备', '车间规则'])
+      const filter = async (text: string, name: string) => {
+        search.value = text
+        search.dispatchEvent(new Event('input'))
+        plan.value = name
+        plan.dispatchEvent(new Event('change'))
+        await nextTick()
+        return usageRows(root).map(row => row[0])
+      }
+      expect(await filter(' syn', '')).toEqual([registration.projectNo, 'SYN-COPY'])
+      expect(await filter('', '车间规则')).toEqual(['SYN-COPY', 'SHARED', 'CHANGED-COPY'])
+      expect(await filter('archive', '车间规则')).toEqual([])
+      expect(root.textContent).toContain('没有符合条件的备料表')
+      await filter('', '')
+
+      root.querySelector<HTMLButtonElement>(opener)!.click()
       await vi.waitFor(() => expect(root.textContent).toContain('订单方案 v2'))
       expect(h.router.replace).toHaveBeenLastCalledWith({ query: { tab: 'material-rules', projectNo: registration.projectNo } })
       root.querySelector<HTMLButtonElement>(switcher)!.click()
-      expect((await waitForSelector(root, chooser) as HTMLSelectElement).value).toBe('')
+      await waitForSelector(root, usage)
       expect(h.router.replace).toHaveBeenLastCalledWith({ query: { tab: 'material-rules' } })
+      expect(reads.slice(-2)).toEqual(['GET ' + usagePath, 'GET ' + plansPath])
+    })
+
+    it('offers someone without the administrator tier a view, not an edit, and says when the list cannot be read', async () => {
+      h.route.query = { tab: 'material-rules' }
+      h.apiFetch.mockResolvedValueOnce(Response.json({ ok: false }, { status: 503 }))
+      const root = await mountShell()
+      const notice = await waitForSelector(root, unavailable)
+      expect(notice.textContent).toContain('暂时无法读取规则清单')
+      notice.querySelector('button')!.click()
+      await waitForSelector(root, usage)
+      expect(usageRows(root).map(row => row.at(-1))).toEqual(['查看规则'])
     })
 
     it.each([{ status: 'archived' }, { status: 'absent' }, { sheetId: null }, { projectNo: 'OTHER' }])(
@@ -759,20 +827,22 @@ describe('StockPreparationWorkspace shell', () => {
     it('does not follow a changed registration after selection', async () => {
       h.route.query = { tab: 'material-rules' }
       const root = await mountShell()
-      const select = await waitForSelector(root, chooser) as HTMLSelectElement
+      const open = await waitForSelector(root, opener) as HTMLButtonElement
       h.apiFetch.mockResolvedValueOnce(ok({ ...target, sheetId: 'replacement' }))
-      select.value = registration.projectNo
-      select.dispatchEvent(new Event('change'))
+      open.click()
       await waitForSelector(root, unavailable)
-      expect(h.apiFetch).toHaveBeenCalledTimes(2)
+      // The two lists, then the target. The rules are never read.
+      expect(h.apiFetch).toHaveBeenCalledTimes(3)
     })
 
     it('keeps unsaved edits on cancelled project or tab switches', async () => {
       maySet = true
       const root = await mountShell()
-      const input = await waitForSelector(root, '[data-testid="stock-prep-rule-name"]') as HTMLInputElement
-      input.value = '本地修改'
-      input.dispatchEvent(new Event('input'))
+      const quantity = '[data-testid="stock-prep-rule-quantity_increase"]'
+      const input = await waitForSelector(root, quantity) as HTMLSelectElement
+      expect(input.value).not.toBe('choose')
+      input.value = 'choose'
+      input.dispatchEvent(new Event('change'))
       await nextTick()
       const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
       try {
@@ -780,7 +850,7 @@ describe('StockPreparationWorkspace shell', () => {
         root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-tab-refresh-queue"]')!.click()
         await nextTick()
         expect(confirm).toHaveBeenCalledTimes(2)
-        expect(root.querySelector<HTMLInputElement>('[data-testid="stock-prep-rule-name"]')?.value).toBe('本地修改')
+        expect(root.querySelector<HTMLSelectElement>(quantity)?.value).toBe('choose')
         expect(h.router.replace).not.toHaveBeenCalled()
         confirm.mockReturnValue(true)
         root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-tab-help"]')!.click()
@@ -788,6 +858,105 @@ describe('StockPreparationWorkspace shell', () => {
         expect(h.router.replace).toHaveBeenLastCalledWith({ query: { projectNo: registration.projectNo } })
         expect(root.querySelector('[data-testid="material-rules-settings"]')).toBeNull()
       } finally { confirm.mockRestore() }
+    })
+
+    it('asks once before a menu click or an opened sheet drops an unsaved shared plan', async () => {
+      maySet = true
+      h.permissions = ['stock-prep:admin']
+      h.route.query = { tab: 'material-rules' }
+      const root = await mountShell()
+      const name = '[data-testid="stock-prep-rule-plan-name"]'
+      ;(await waitForSelector(root, '[data-testid="stock-prep-rule-plan-edit"]') as HTMLButtonElement).click()
+      const input = await waitForSelector(root, name) as HTMLInputElement
+      input.value = '公共检修规则二'
+      input.dispatchEvent(new Event('input'))
+      await waitForSelector(root, opener)
+      const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+      try {
+        root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-tab-refresh-queue"]')!.click()
+        root.querySelector<HTMLButtonElement>(opener)!.click()
+        await nextTick()
+        expect(confirm).toHaveBeenCalledTimes(2)
+        expect(root.querySelector(name)).toBe(input)
+        expect(input.value).toBe('公共检修规则二')
+        expect(h.router.replace).not.toHaveBeenCalled()
+        confirm.mockReturnValue(true)
+        root.querySelector<HTMLButtonElement>(opener)!.click()
+        await flushUi()
+        expect(confirm).toHaveBeenCalledTimes(3)
+        expect(h.router.replace).toHaveBeenLastCalledWith({ query: { tab: 'material-rules', projectNo: registration.projectNo } })
+        expect(root.querySelector(name)).toBeNull()
+        expect(reads.some(call => call.startsWith('POST'))).toBe(false)
+      } finally { confirm.mockRestore() }
+    })
+
+    describe('opened inside the project page', () => {
+      const quantity = '[data-testid="stock-prep-rule-quantity_increase"]'
+      const active = (root: HTMLElement) => root.querySelector('[data-testid="stock-prep-panel"]')?.getAttribute('data-active')
+
+      async function editInProject(record?: object): Promise<HTMLDivElement> {
+        maySet = true
+        h.route.query = { projectNo: registration.projectNo }
+        app = createApp(StockPreparationWorkspace as Component)
+        if (record) {
+          Object.assign(h.route, { matched: [record] })
+          app.provide(matchedRouteKey, ref(record) as never)
+        }
+        app.mount(container!)
+        const root = container!
+        ;(await waitForSelector(root, '[data-testid="stock-prep-project-material-rules-toggle"]') as HTMLButtonElement).click()
+        const input = await waitForSelector(root, quantity) as HTMLSelectElement
+        input.value = 'choose'
+        input.dispatchEvent(new Event('change'))
+        await nextTick()
+        return root
+      }
+
+      it('asks once before a menu click drops unsaved rules, and stays when declined', async () => {
+        const root = await editInProject()
+        const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+        try {
+          root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-tab-refresh-queue"]')!.click()
+          root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-tab-home"]')!.click()
+          await nextTick()
+          expect(confirm).toHaveBeenCalledTimes(2)
+          expect(active(root)).toBe('project-board')
+          expect(root.querySelector<HTMLSelectElement>(quantity)?.value).toBe('choose')
+          expect(h.router.replace).not.toHaveBeenCalled()
+          confirm.mockReturnValue(true)
+          root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-tab-home"]')!.click()
+          await flushUi()
+          expect(confirm).toHaveBeenCalledTimes(3)
+          expect(active(root)).toBe('home')
+          expect(root.querySelector(quantity)).toBeNull()
+        } finally { confirm.mockRestore() }
+      })
+
+      it('holds browser Back and the page leave the same way, and follows an agreed Back to the other project', async () => {
+        const record = { leaveGuards: new Set<() => unknown>(), updateGuards: new Set<(to: unknown) => unknown>() }
+        const root = await editInProject(record)
+        const input = root.querySelector(quantity)
+        const [update] = record.updateGuards
+        const [leave] = record.leaveGuards
+        const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+        try {
+          expect(update({ query: { projectNo: registration.projectNo, tab: 'project-board' } })).toBe(true)
+          expect(confirm).not.toHaveBeenCalled()
+          expect(update({ query: { projectNo: 'SYN-OTHER' } })).toBe(false)
+          expect(update({ query: {} })).toBe(false)
+          expect(update({ query: { bomReview: 'syn-review' } })).toBe(false)
+          expect(leave()).toBe(false)
+          expect(confirm).toHaveBeenCalledTimes(4)
+          await flushUi()
+          expect(root.querySelector(quantity)).toBe(input)
+          confirm.mockReturnValue(true)
+          expect(update({ query: { projectNo: 'SYN-OTHER' } })).toBe(true)
+          await flushUi()
+          expect(confirm).toHaveBeenCalledTimes(5)
+          expect(root.querySelector(quantity)).toBeNull()
+          expect(reads).toContain('GET /projects/SYN-OTHER/board')
+        } finally { confirm.mockRestore() }
+      })
     })
 
     it('withdraws an in-flight rule lookup when the workspace changes', async () => {
@@ -813,7 +982,7 @@ describe('StockPreparationWorkspace shell', () => {
   })
 
   /**
-   * Mount the shell and put 确认队列 on screen.
+   * Mount the shell and put 数据冲突确认 on screen.
    *
    * THE CLICK IS NOT DECORATION. Since PR #5555 this file's default actor (`integration:admin` +
    * `stock-prep:read`) is a PLATFORM ADMIN on the workbench, exactly as it always was on the server:
@@ -826,7 +995,7 @@ describe('StockPreparationWorkspace shell', () => {
   async function mountShellOnTheQueue(): Promise<HTMLDivElement> {
     const root = await mountShell()
     const tab = root.querySelector('[data-testid="stock-prep-tab-confirmation-queue"]') as HTMLButtonElement | null
-    expect(tab, '确认队列 must still be a tab this actor can open').not.toBeNull()
+    expect(tab, '数据冲突确认 must still be a tab this actor can open').not.toBeNull()
     tab!.click()
     await flushUi()
     return root
@@ -840,16 +1009,20 @@ describe('StockPreparationWorkspace shell', () => {
     for (const key of VIEW_KEYS) {
       expect(root.querySelector(`[data-testid="stock-prep-tab-${key}"]`)).not.toBeNull()
     }
+    expect(root.querySelector('[data-testid="stock-prep-tab-project-board"]'), 'no project is open').toBeNull()
     // P1-1 (设计稿 §2.2, D3=A): 8 -> 9 -> 14 -> 15. 14 was PR #5555's alignment, not a new tab:
     // this actor holds a bare `integration:admin`, which the SERVER has always counted as a platform
     // admin (`PLATFORM_ADMIN_PERMISSIONS`) while the browser's `hasPermission` did not.
     // `workbenchAccess.ts` now uses the server's own literal ladder over the auth SNAPSHOT, so this
     // principal is a platform admin here too and sees the whole rail. 14 -> 15 IS a new tab: P2-1's
     // 项目查询, in 【工作】 after 项目备料 — 4 【工作】 + 3 【部署与接入】 + 7 深度工具 (folded, still
-    // rendered) + 1 【帮助】. 15 -> 16 is 备料分批拉取第一期 step 4 PR-7's 拉取待确认 (R-62 ①), the last item of
+    // rendered) + 1 【帮助】. 15 -> 16 is 备料分批拉取第一期 step 4 PR-7's 物料变更确认 (R-62 ①), the last item of
     // 【工作】: PULL tier, which a platform admin satisfies through the ladder. 16 -> 13 is the owner's
     // 2026-10-27 ruling 「不用就去掉」: 旧「仪表盘」, 旧「备料行」 and 旧「异常队列」 left 深度工具.
-    expect(root.querySelectorAll('[data-testid^="stock-prep-tab-"]').length).toBe(14)
+    // 14 -> 13: 项目备料 is listed only while a project is open.
+    // 13 -> 12: 项目查询 was merged into 项目列表 (2026-12-25).
+    // 12 -> 10: 「物料映射确认」 and 「单位换算确认」 were retired on 2026-12-24.
+    expect(root.querySelectorAll('[data-testid^="stock-prep-tab-"]').length).toBe(10)
   })
 
   // O2 / R-11: the operator tier. The tab strip is itself a control surface, so a tab whose panel
@@ -863,16 +1036,16 @@ describe('StockPreparationWorkspace shell', () => {
       expect(root.querySelector(`[data-testid="stock-prep-tab-${key}"]`), `${key} must be hidden`).toBeNull()
     }
     // P1-1: 1 -> 2, and P2-1 leaves it at 2. 【帮助】 joined, and only 【帮助】: a `stock-prep:read`
-    // holder is still refused 今天要处理 / 项目备料 / 项目查询 (all value-bearing, operate tier) and
+    // holder is still refused 今天要处理 / 项目备料 (value-bearing, operate tier) and
     // the whole 【部署与接入】 group.
-    expect(root.querySelector('[data-testid="stock-prep-tab-project-query"]'), '项目查询 is operate-tier').toBeNull()
+    expect(root.querySelector('[data-testid="stock-prep-tab-home"]'), '项目列表 is operate-tier').toBeNull()
     expect(root.querySelectorAll('[data-testid^="stock-prep-tab-"]').length).toBe(2)
     expect(root.querySelector('[data-testid="stock-prep-tab-help"]')).not.toBeNull()
     // ...and the panel really is the confirmation queue, not a legacy panel wearing its title.
     //
     // D2=A LEAVES THIS ONE ALONE, and that is the ruling working rather than an omission: this actor
     // is below the workbench-admin ceiling (so no 开始使用 / 记录与排查 landing) and below the
-    // operator tier (so no 今天要处理). 确认队列 is what is left, which is where they landed before.
+    // operator tier (so no 今天要处理). 数据冲突确认 is what is left, which is where they landed before.
     const panel = root.querySelector('[data-testid="stock-prep-panel"]') as HTMLElement
     expect(panel.getAttribute('data-active')).toBe('confirmation-queue')
     expect(root.querySelector('[data-testid="stock-prep-confirmation-queue"]')).not.toBeNull()
@@ -897,16 +1070,18 @@ describe('StockPreparationWorkspace shell', () => {
     // P1-1: 2 -> 5 -> 7. The workbench-admin code opens the WHOLE 【部署与接入】 group, not just the
     // install page: 开始使用 (the wizard, promoted off the install page's first screen) and
     // 记录与排查 (the ops panel, which shipped mounted-but-unreachable) ride exactly the same
-    // `canOpenStockPrepInstallView` gate the install tab always did. Plus 确认队列 and 【帮助】.
+    // `canOpenStockPrepInstallView` gate the install tab always did. Plus 数据冲突确认 and 【帮助】.
     // 5 -> 7 is PR #5555: `stock-prep:admin` satisfies read AND operate on the server's ladder, and
     // the workbench now uses that ladder rather than this file's exact-code double — so 今天要处理
     // and 项目备料 come with the code, which is what StockPreparationRail.spec.ts's own
     // `stock-prep:admin` actor (already on the real ladder) always expected.
     // The seven legacy MVP tabs stay platform-admin and did NOT come along with this code.
     // 7 -> 8 is P2-1's 项目查询: same operate tier as 今天要处理 / 项目备料, which this code satisfies.
-    // 8 -> 9 is PR-7's 拉取待确认 (R-62 ①): PULL tier, which `stock-prep:admin` satisfies on the server's ladder.
-    expect(adminRoot.querySelectorAll('[data-testid^="stock-prep-tab-"]').length).toBe(10)
-    for (const key of ['home', 'project-board', 'project-query', 'refresh-queue', 'getting-started', 'install', 'ops', 'material-rules', 'confirmation-queue', 'help']) {
+    // 8 -> 9 is PR-7's 物料变更确认 (R-62 ①): PULL tier, which `stock-prep:admin` satisfies on the server's ladder.
+    // 10 -> 9: 项目备料 is listed only while a project is open.
+    // 9 -> 8: 项目查询 was merged into 项目列表 (2026-12-25).
+    expect(adminRoot.querySelectorAll('[data-testid^="stock-prep-tab-"]').length).toBe(8)
+    for (const key of ['home', 'refresh-queue', 'getting-started', 'install', 'ops', 'material-rules', 'confirmation-queue', 'help']) {
       expect(adminRoot.querySelector(`[data-testid="stock-prep-tab-${key}"]`), `${key} must be visible`).not.toBeNull()
     }
     for (const key of LEGACY_MVP_VIEW_KEYS) {
@@ -1016,9 +1191,12 @@ describe('StockPreparationWorkspace shell', () => {
     // 12 -> 14 (PR #5555): this actor holds `stock-prep:admin` AND a bare `integration:admin`, and
     // both satisfy operate on the server's ladder — the ladder the workbench now uses — so 今天要处理
     // and 项目备料 join the twelve. 14 -> 15 (P2-1): 项目查询 rides that same operate tier.
-    // 15 -> 16 (PR-7, R-62 ①): 拉取待确认 rides the PULL tier, which both codes satisfy on the server's ladder.
+    // 15 -> 16 (PR-7, R-62 ①): 物料变更确认 rides the PULL tier, which both codes satisfy on the server's ladder.
     // 16 -> 13 (owner 2026-10-27, 「不用就去掉」): 旧「仪表盘」, 旧「备料行」 and 旧「异常队列」 were retired from 深度工具.
-    expect(root.querySelectorAll('[data-testid^="stock-prep-tab-"]').length).toBe(14)
+    // 14 -> 13: 项目备料 is listed only while a project is open.
+    // 13 -> 12: 项目查询 was merged into 项目列表 (2026-12-25).
+    // 12 -> 10: 「物料映射确认」 and 「单位换算确认」 were retired on 2026-12-24.
+    expect(root.querySelectorAll('[data-testid^="stock-prep-tab-"]').length).toBe(10)
     ;(root.querySelector('[data-testid="stock-prep-tab-install"]') as HTMLButtonElement).click()
     await flushUi()
 
@@ -1042,7 +1220,7 @@ describe('StockPreparationWorkspace shell', () => {
     const header = root.querySelector('[data-testid="stock-prep-workbench-header"]')!
     expect(header.querySelector('h1, h2')).toBeNull()
     expect(header.querySelector('[data-testid="stock-prep-standalone-brand"]')?.textContent).toContain('MetaSheet')
-    expect(header.querySelector('[data-testid="stock-prep-navigation-toggle"]')?.textContent).toContain('项目备料')
+    expect(header.querySelector('[data-testid="stock-prep-navigation-toggle"]')?.textContent?.trim()).toBe('项目列表')
     expect(header.querySelector('[data-testid="stock-prep-project-context"]')).toBeNull()
     expect(panel.querySelector('.stock-prep__panel-title')).toBeNull()
     expect(panel.querySelector('.stock-prep__panel-desc')).toBeNull()
@@ -1060,6 +1238,72 @@ describe('StockPreparationWorkspace shell', () => {
     expect(boundary.textContent).toContain('打开项目或预览不会发送数据到宜搭')
     expect(boundary.textContent).toContain('SQL')
     expect(boundary.querySelector('[data-testid="stock-prep-boundary-tech"]')?.textContent).toContain('K3 Save / Submit / Audit')
+  })
+
+  it.each([
+    ['getting-started', '开始使用', '正式验收由随版本发布的脚本判定'],
+    ['install', '数据来源与体检', '可以在多维表里改成贵司习惯的叫法'],
+  ])('%s titles itself once, and its longer explanations are in the help drawer', async (tab, title, moved) => {
+    h.permissions = ['stock-prep:read', 'stock-prep:admin']
+    h.route.query = { tab }
+    const root = await mountShell()
+    const panel = root.querySelector('[data-testid="stock-prep-panel"]')!
+    expect(panel.getAttribute('data-active')).toBe(tab)
+    expect(Array.from(panel.querySelectorAll('h1, h2, h3')).filter((node) => node.textContent?.trim() === title)).toHaveLength(1)
+    expect(panel.querySelector('.stock-prep__panel-desc')).toBeNull()
+    const dialog = root.querySelector('[data-testid="stock-prep-workbench-help-dialog"]')!
+    expect(dialog.querySelector(`[data-testid="stock-prep-desc-${tab}"]`)).not.toBeNull()
+    expect(dialog.querySelector('[data-testid="stock-prep-help-notes"]')?.textContent).toContain(moved)
+  })
+
+  it('looking up an error code, or moving between the two setup pages, keeps the result on screen', async () => {
+    h.permissions = ['stock-prep:read', 'stock-prep:admin', 'integration:admin']
+    h.route.query = { tab: 'install' }
+    const checks: string[] = []
+    h.apiFetch.mockImplementation(async (url: string) => {
+      if (String(url).includes('/stock-preparation/preflight')) {
+        checks.push(String(url))
+        return Response.json({ ok: true, data: { ready: false, blockerCount: 1, blockers: [{ code: 'SYN_MISSING', what: 'x', fix: { kind: 'env', run: 'X=1' } }] } })
+      }
+      return new Response('{}', { status: 500 })
+    })
+    const root = await mountShell()
+    const dialog = root.querySelector<HTMLDialogElement>('[data-testid="stock-prep-workbench-help-dialog"]')!
+    dialog.showModal = () => { dialog.open = true }
+    dialog.close = () => {
+      dialog.open = false
+      dialog.dispatchEvent(new Event('close'))
+    }
+    // Nothing is pressed: the page runs the deployment check itself, once.
+    const blocker = await waitForSelector(root, '[data-testid="stock-prep-install-blocker"]')
+
+    const pointer = root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-install-code-pointer-go"]')!
+    pointer.focus()
+    pointer.click()
+    await flushUi()
+    expect(dialog.open).toBe(true)
+    const tables = root.querySelectorAll<HTMLDetailsElement>('[data-testid="stock-prep-code-help"]')
+    expect(tables).toHaveLength(1)
+    expect(dialog.contains(tables[0])).toBe(true)
+    expect(tables[0].open).toBe(true)
+    expect(document.activeElement).toBe(tables[0].querySelector('input'))
+    expect(root.querySelector('[data-testid="stock-prep-panel"]')?.getAttribute('data-active')).toBe('install')
+    dialog.close()
+    expect(document.activeElement).toBe(pointer)
+    expect(root.querySelector('[data-testid="stock-prep-install-blocker"]')).toBe(blocker)
+
+    root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-tab-getting-started"]')!.click()
+    await flushUi()
+    expect(root.querySelector('[data-testid="stock-prep-getting-started-blocker"]')?.textContent).toContain('SYN_MISSING')
+    root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-tab-install"]')!.click()
+    await flushUi()
+    expect(root.querySelector('[data-testid="stock-prep-install-blocker"]')?.textContent).toContain('SYN_MISSING')
+    expect(checks).toHaveLength(1)
+
+    // The help page carries the same table itself, so the drawer must not add a second one there.
+    root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-tab-help"]')!.click()
+    await flushUi()
+    expect(root.querySelectorAll('[data-testid="stock-prep-code-help"]')).toHaveLength(1)
   })
 
   it('carries the verified project label into its queue and clears it when returning home', async () => {
@@ -1145,6 +1389,8 @@ describe('StockPreparationWorkspace shell', () => {
     expect(rail.textContent).toContain('BOM 快照批次与差异')
     // 旧「异常队列」 was retired (owner 2026-10-27); its label must not come back into the rail.
     expect(rail.textContent).not.toContain('异常队列')
+    expect(rail.textContent).not.toContain('物料映射确认')
+    expect(rail.textContent).not.toContain('单位换算确认')
     const boundary = root.querySelector('[data-testid="stock-prep-boundary"]') as HTMLElement
     expect(boundary.textContent).toContain('只读')
     expect(boundary.textContent).toMatch(/K3 Save/)
@@ -1159,6 +1405,8 @@ describe('StockPreparationWorkspace shell', () => {
     expect(rail.textContent).toContain('BOM Snapshot Batch & Diff')
     // 旧「异常队列」 was retired (owner 2026-10-27); its English label must not come back either.
     expect(rail.textContent).not.toContain('Exception Queue')
+    expect(rail.textContent).not.toContain('Material Mapping')
+    expect(rail.textContent).not.toContain('Unit Conversion')
     const boundary = root.querySelector('[data-testid="stock-prep-boundary"]') as HTMLElement
     expect(boundary.textContent).toContain('PLM and ERP/K3 access is read-only')
   })
@@ -1225,13 +1473,13 @@ describe('StockPreparationWorkspace shell', () => {
     expect(endpoint.textContent).toMatch(/GET/)
     expect(endpoint.textContent).toContain('/api/integration/stock-preparation/projects')
 
-    // Retargeted from the retired 旧「异常队列」 (owner 2026-10-27) to the last legacy tab still in 深度工具.
-    const unitTab = root.querySelector('[data-testid="stock-prep-tab-unit-conversion"]') as HTMLButtonElement
-    unitTab.click()
+    // Retargeted from the retired 「单位换算确认」 (2026-12-24) to the last legacy tab still in 深度工具.
+    const snapshotTab = root.querySelector('[data-testid="stock-prep-tab-bom-snapshot-diff"]') as HTMLButtonElement
+    snapshotTab.click()
     await flushUi()
     const panelAfter = root.querySelector('[data-testid="stock-prep-panel"]') as HTMLElement
-    expect(panelAfter.getAttribute('data-active')).toBe('unit-conversion')
-    expect(panelAfter.querySelector('[data-testid="stock-prep-desc-unit-conversion"]')).not.toBeNull()
+    expect(panelAfter.getAttribute('data-active')).toBe('bom-snapshot-diff')
+    expect(panelAfter.querySelector('[data-testid="stock-prep-desc-bom-snapshot-diff"]')).not.toBeNull()
   })
 
   // Shared project context (view 1 → view 2): values-free fixtures behind the REAL service modules
@@ -1292,80 +1540,6 @@ describe('StockPreparationWorkspace shell', () => {
                   incomplete: true,
                 },
               ],
-            },
-          }),
-          { status: 200 },
-        )
-      }
-      // Views 3/4 confirmation reads (values-free minimal fixtures) — order: sync/candidates
-      // fragments are all distinct from the summary fragments, so plain includes() is safe.
-      if (url.includes('/api/integration/stock-preparation/material-mappings/summary')) {
-        return new Response(
-          JSON.stringify({
-            ok: true,
-            data: {
-              totalMappingCount: 1,
-              activeMappingCount: 1,
-              matchStatusCounts: { matched: 0, pending_confirm: 1, multi_candidate: 0, not_found: 0, version_conflict: 0 },
-              versionPolicyCounts: { drawing_and_version: 1, drawing_only: 0, category_rule: 0, manual: 0 },
-              pendingConfirmCount: 1,
-            },
-          }),
-          { status: 200 },
-        )
-      }
-      if (url.includes('/api/integration/stock-preparation/material-mappings/candidates')) {
-        return new Response(
-          JSON.stringify({
-            ok: true,
-            data: {
-              rowCount: 1,
-              byMatchStatus: { matched: 0, pending_confirm: 1, multi_candidate: 0, not_found: 0, version_conflict: 0 },
-              rows: [
-                {
-                  mappingId: 'map-handle-alpha',
-                  matchStatus: 'pending_confirm',
-                  matchMethod: 'exact_code_candidate',
-                  versionPolicy: 'drawing_and_version',
-                  confidence: 0.9,
-                  isActive: true,
-                  confirmed: false,
-                  hasErpTarget: true,
-                  plmVersionPresent: true,
-                },
-              ],
-            },
-          }),
-          { status: 200 },
-        )
-      }
-      if (url.includes('/api/integration/stock-preparation/unit-conversions/summary')) {
-        return new Response(
-          JSON.stringify({
-            ok: true,
-            data: {
-              totalRuleCount: 1,
-              activeRuleCount: 1,
-              requiresConfirmationCount: 0,
-              scopeTypeCounts: { material: 1, category: 0, generic: 0 },
-              roundingRuleCounts: { none: 1, ceil: 0, floor: 0, nearest: 0, pack_size: 0 },
-              pendingUnitLineCount: 1,
-            },
-          }),
-          { status: 200 },
-        )
-      }
-      if (url.includes('/api/integration/stock-preparation/unit-conversions/candidates')) {
-        return new Response(
-          JSON.stringify({
-            ok: true,
-            data: {
-              status: 'pending_confirmation',
-              snapshotBatchId: 'batch-alpha',
-              rowCount: 1,
-              byOutcome: { candidate: 1 },
-              byReason: { unknown: 1 },
-              rows: [{ contextFingerprint: 'fp-handle-alpha', outcome: 'candidate', hasCandidate: true }],
             },
           }),
           { status: 200 },
@@ -1467,7 +1641,7 @@ describe('StockPreparationWorkspace shell', () => {
     expect(asked[0]).toContain('includePullTargets=1')
 
     // ONCE PER MOUNT: leaving the tab and coming back must not re-run the scan.
-    ;(root.querySelector('[data-testid="stock-prep-tab-unit-conversion"]') as HTMLButtonElement).click()
+    ;(root.querySelector('[data-testid="stock-prep-tab-bom-snapshot-diff"]') as HTMLButtonElement).click()
     await flushUi()
     ;(root.querySelector('[data-testid="stock-prep-tab-project-workspace"]') as HTMLButtonElement).click()
     await flushUi()
@@ -1651,6 +1825,58 @@ describe('StockPreparationWorkspace shell', () => {
     expect(root.textContent || '').not.toContain('proj-alpha')
   })
 
+  it.each([
+    { locale: 'zh-CN', notice: '旧版页面', back: '返回项目列表' },
+    { locale: 'en', notice: 'older page', back: 'Back to projects' },
+  ])('marks every legacy page as an older version with a way back to the project list ($locale)', async ({ locale, notice, back }) => {
+    mockStockPrepReads()
+    h.locale = locale
+    const root = await mountShell()
+    const active = () => root.querySelector('[data-testid="stock-prep-panel"]')?.getAttribute('data-active')
+    const note = () => root.querySelector<HTMLElement>('[data-testid="stock-prep-legacy-note"]')
+    for (const key of LEGACY_MVP_VIEW_KEYS) {
+      root.querySelector<HTMLButtonElement>(`[data-testid="stock-prep-tab-${key}"]`)!.click()
+      await flushUi()
+      expect(active()).toBe(key)
+      expect(note()?.textContent, key).toContain(notice)
+      expect(root.querySelector('[data-testid="stock-prep-panel"]')?.firstElementChild, `${key}: first line of the page`).toBe(note())
+      const button = root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-legacy-back"]')!
+      expect(button.textContent?.trim()).toBe(back)
+      button.click()
+      await flushUi()
+      expect(active()).toBe('home')
+      expect(note()).toBeNull()
+    }
+    for (const key of ['confirmation-queue', 'install', 'ops', 'help']) {
+      root.querySelector<HTMLButtonElement>(`[data-testid="stock-prep-tab-${key}"]`)!.click()
+      await flushUi()
+      expect(active()).toBe(key)
+      expect(note(), key).toBeNull()
+    }
+  })
+
+  it('stays on the page when a panel names one this account cannot see', async () => {
+    h.permissions = ['stock-prep:read']
+    h.route.query = { tab: 'help' }
+    const root = await mountShell()
+    const active = () => root.querySelector('[data-testid="stock-prep-panel"]')?.getAttribute('data-active')
+    const card = root.querySelector('[data-testid="stock-prep-help-card"]') as HTMLElement & {
+      __vueParentComponent: { emit: (event: string, ...args: unknown[]) => void }
+    }
+    // The card itself offers no such link; the event is raised directly to reach the shell's own check.
+    expect(card.querySelector('button')).toBeNull()
+    const { emit } = card.__vueParentComponent
+    for (const args of [['ops'], ['bom-snapshot-diff'], ['project-board', 'SYN-HIDDEN'], ['dashboard'], ['material-mapping'], ['unit-conversion']]) {
+      emit('navigate-stage', ...args)
+      await flushUi()
+      expect(active(), args.join(' ')).toBe('help')
+    }
+    expect(h.router.replace).not.toHaveBeenCalled()
+    emit('navigate-stage', 'confirmation-queue')
+    await flushUi()
+    expect(active(), 'a visible page still opens').toBe('confirmation-queue')
+  })
+
   it('drops the snapshot handle when the operator opens a different project by number', async () => {
     mockStockPrepReads()
     const read = h.apiFetch.getMockImplementation()!
@@ -1726,52 +1952,12 @@ describe('StockPreparationWorkspace shell', () => {
     await waitForSelector(root, '[data-testid="stock-prep-snapshot-overview"]')
   })
 
-  it('shares the projectId with views 3 and 4 — confirmation views open already scoped', async () => {
-    mockStockPrepReads()
-    const root = await mountShell()
-
-    // The dashboard (H1) is now the default tab — switch to view 1 explicitly before its row mounts.
-    ;(root.querySelector('[data-testid="stock-prep-tab-project-workspace"]') as HTMLButtonElement).click()
-    await flushUi()
-
-    // Pick a project in view 1 (REAL wire), then enter the two confirmation tabs.
-    const selectButton = (await waitForSelector(
-      root,
-      '[data-testid="stock-prep-project-select"]',
-    )) as HTMLButtonElement
-    selectButton.click()
-    await waitForSelector(root, '[data-testid="stock-prep-snapshot-overview"]')
-
-    // View 3 (material mapping): opens scoped — no re-select, reads carry the SAME handle.
-    ;(root.querySelector('[data-testid="stock-prep-tab-material-mapping"]') as HTMLButtonElement).click()
-    await waitForSelector(root, '[data-testid="stock-prep-mapping-overview"]')
-    expect(root.querySelector('[data-testid="stock-prep-mapping-no-project"]')).toBeNull()
-    const mappingSummaryCalls = h.apiFetch.mock.calls
-      .map((call) => String(call[0]))
-      .filter((url) => url.includes('/material-mappings/summary'))
-    expect(mappingSummaryCalls.length).toBe(1)
-    expect(mappingSummaryCalls[0]).toContain('projectId=proj-alpha')
-
-    // View 4 (unit conversion): same shared scope.
-    ;(root.querySelector('[data-testid="stock-prep-tab-unit-conversion"]') as HTMLButtonElement).click()
-    await waitForSelector(root, '[data-testid="stock-prep-unit-overview"]')
-    expect(root.querySelector('[data-testid="stock-prep-unit-no-project"]')).toBeNull()
-    const unitSummaryCalls = h.apiFetch.mock.calls
-      .map((call) => String(call[0]))
-      .filter((url) => url.includes('/unit-conversions/summary'))
-    expect(unitSummaryCalls.length).toBe(1)
-    expect(unitSummaryCalls[0]).toContain('projectId=proj-alpha')
-
-    // The internal handle stays values-free in the DOM across all tabs.
-    expect(root.textContent || '').not.toContain('proj-alpha')
-  })
-
   // 旧「备料行」(view 5) and 旧「异常队列」(view 6) were retired on 2026-10-27 (owner: 「不用就去掉」), and
-  // 旧「仪表盘」 with them. The
-  // test that used to walk the shared projectId into them is replaced by the retirement contract: no
+  // 旧「仪表盘」 with them; 「物料映射确认」(view 3) and 「单位换算确认」(view 4) followed on 2026-12-24. The
+  // tests that used to walk the shared projectId into them are replaced by the retirement contract: no
   // tab, no panel, no read of either route — and a stale `?tab=` deep link folds back to the landing
   // instead of opening a page that no longer exists.
-  it('retired legacy tabs (dashboard, prep-line, exception-queue): no rail item, and a stale ?tab= deep link folds to the landing', async () => {
+  it('retired legacy tabs: no rail item, and a stale ?tab= deep link folds to the landing', async () => {
     // Nothing answers the preflight here, so this platform admin's landing is 开始使用 (D2, asserted in
     // its own case above); read it from a plain mount rather than restating it.
     const landingRoot = await mountShell()
@@ -1782,7 +1968,8 @@ describe('StockPreparationWorkspace shell', () => {
       app?.unmount()
       app = null
       h.apiFetch.mockClear()
-      h.route.query = { tab: key }
+      // The project handle rides along: without one the old views asked nothing anyway.
+      h.route.query = { tab: key, projectId: 'proj-alpha' }
       const root = await mountShell()
       expect(root.querySelector(`[data-testid="stock-prep-tab-${key}"]`), `${key} must not be in the rail`).toBeNull()
       const panel = root.querySelector('[data-testid="stock-prep-panel"]') as HTMLElement
@@ -1793,8 +1980,33 @@ describe('StockPreparationWorkspace shell', () => {
       const retiredReads = h.apiFetch.mock.calls
         .map((call) => String(call[0]).split('?')[0])
         .filter((url) => url === '/api/integration/stock-preparation/prep-lines'
-          || url === '/api/integration/stock-preparation/exceptions')
+          || url === '/api/integration/stock-preparation/exceptions'
+          || url.startsWith('/api/integration/stock-preparation/material-mappings/')
+          || url.startsWith('/api/integration/stock-preparation/unit-conversions/'))
       expect(retiredReads, `?tab=${key} must not read a retired route`).toEqual([])
+    }
+  })
+
+  it.each([
+    { name: '只读', permissions: ['stock-prep:read'], landing: 'confirmation-queue' },
+    { name: '一线', permissions: ['stock-prep:read', 'stock-prep:operate'], landing: 'home' },
+    { name: '拉取人员', permissions: ['stock-prep:read', 'stock-prep:operate', 'stock-prep:pull'], landing: 'home' },
+    { name: '备料管理员', permissions: ['stock-prep:admin'], landing: 'getting-started' },
+    { name: '平台管理员', permissions: ['integration:admin', 'stock-prep:read'], landing: 'getting-started' },
+  ])('旧链接 ?tab=material-mapping / unit-conversion 落到$name自己的落地页,不报错、不空白', async ({ permissions, landing }) => {
+    h.permissions = permissions
+    for (const tab of ['material-mapping', 'unit-conversion']) {
+      app?.unmount()
+      app = null
+      h.route.query = { tab }
+      const root = await mountShell()
+      const panel = root.querySelector('[data-testid="stock-prep-panel"]') as HTMLElement
+      expect(panel.getAttribute('data-active'), tab).toBe(landing)
+      expect(panel.childElementCount, `${tab}: the landing has content`).toBeGreaterThan(0)
+      expect(root.querySelector(`[data-testid="stock-prep-tab-${landing}"]`)?.getAttribute('aria-selected')).toBe('true')
+      expect(root.querySelector('[data-testid="stock-prep-legacy-note"]')).toBeNull()
+      expect(root.querySelector('[data-testid="stock-prep-panel-pending"]')).toBeNull()
+      expect(root.querySelector('[data-testid="stock-prep-session-expired"]')).toBeNull()
     }
   })
 
@@ -1830,7 +2042,7 @@ describe('StockPreparationWorkspace shell', () => {
   })
 
   // -------------------------------------------------------------------------
-  // 确认队列's two PLATFORM-ADMIN buttons — the wiring, and what it may say
+  // 数据冲突确认's two PLATFORM-ADMIN buttons — the wiring, and what it may say
   // -------------------------------------------------------------------------
   //
   // THE BUG THESE PIN. `StockPreparationConfirmationQueueView` rendered 建立确认账本 and
@@ -1956,7 +2168,7 @@ describe('StockPreparationWorkspace shell', () => {
   // cases above all passed while this was broken.
 
   // D2 lands this actor on 开始使用 (see the landing case above), so the queue is opened explicitly —
-  // the claim is about the CHAIN under a real tab, and 确认队列 is the tab whose branch lost its
+  // the claim is about the CHAIN under a real tab, and 数据冲突确认 is the tab whose branch lost its
   // `v-else` when this broke.
   it('the container placeholder never renders under a real tab (the notice must not split the chain)', async () => {
     answerQueueReads()
@@ -1978,19 +2190,49 @@ describe('StockPreparationWorkspace shell', () => {
     expect(root.querySelector('[data-testid="stock-prep-panel-pending"]')).toBeNull()
   })
 
-  // P2-1's URL contract, the half the SHELL owns. 项目查询 is the one panel that mirrors `?tab=`
-  // itself, so the shell is the only thing that can clean the bit up when the reader leaves — and a
-  // staleness test that looked only at `q`/`status`/`source`/`sel` called a bare `?tab=project-query`
-  // clean. Two clicks reach that state (filter once, press the same chip again: every filter key
-  // deletes itself at its default and `tab` is what is left), and the next reload then threw the
-  // reader back into a panel they had already walked away from.
-  it('leaving 项目查询 clears a bare `?tab=project-query` — the four filter keys being absent is not "clean"', async () => {
+  // 项目查询 was merged into 项目列表 (2026-12-25). Its links must keep working, with their filters.
+  const LIST_PROJECTS = [
+    { projectNo: 'SYN-OLD-1', projectName: '甲', projectStatus: 'active', pendingDecisionCount: 2, sources: ['mvp'] },
+    { projectNo: 'SYN-OLD-2', projectName: '乙', projectStatus: 'active', pendingDecisionCount: 1, sources: ['pull_target'] },
+    { projectNo: 'SYN-OLD-3', projectName: '丙', projectStatus: 'active', pendingDecisionCount: 0, sources: ['mvp'] },
+  ]
+  function answerListReads(): void {
+    resetStockPreparationOperatorHomeDirectoryThrottle()
+    h.apiFetch.mockImplementation(async (url: string) => (String(url).includes('/operator/projects')
+      ? new Response(JSON.stringify({ ok: true, data: { tenantId: 'default', directoryReady: true, ledgerReady: true,
+        projectCount: 3, pendingProjectCount: 2, projects: LIST_PROJECTS } }))
+      : new Response(JSON.stringify({ ok: false, error: { code: 'NOT_FOUND' } }), { status: 404 })))
+  }
+  const listed = (root: HTMLElement) => [...root.querySelectorAll('[data-testid="stock-prep-operator-home-card"]')]
+    .map(card => card.getAttribute('data-project-no'))
+
+  it('an old 项目查询 link opens 项目列表 with the same filters, and rewrites the URL only when something changes', async () => {
     h.permissions = ['stock-prep:read', 'stock-prep:operate']
-    h.route.query = { tab: 'project-query' }
+    h.route.query = { tab: 'project-query', status: 'pending_decision', source: 'mvp', q: 'syn', keep: 'context' }
+    answerListReads()
+    const root = await mountShell()
+    await waitForSelector(root, '[data-testid="stock-prep-operator-home-card"]')
+    expect(root.querySelector('[data-testid="stock-prep-panel"]')?.getAttribute('data-active')).toBe('home')
+    expect(listed(root)).toEqual(['SYN-OLD-1'])
+    expect(root.querySelector<HTMLInputElement>('[data-testid="stock-prep-operator-home-search"]')!.value).toBe('syn')
+    expect(h.router.replace, '深链进来本身不发 replace').not.toHaveBeenCalled()
+
+    ;(root.querySelector('[data-testid="stock-prep-operator-home-filter-all"]') as HTMLButtonElement).click()
+    await flushUi()
+    expect(listed(root)).toEqual(['SYN-OLD-1', 'SYN-OLD-3'])
+    expect(h.router.push).not.toHaveBeenCalled()
+    expect(h.router.replace).toHaveBeenLastCalledWith({
+      query: { tab: 'home', q: 'syn', source: 'mvp', detail: '1', removed: '1', keep: 'context' },
+    })
+  })
+
+  it.each(['project-query', 'home'])('leaving the list clears a bare `?tab=%s` — no filter key left is not "clean"', async (tab) => {
+    h.permissions = ['stock-prep:read', 'stock-prep:operate']
+    h.route.query = { tab }
     answerQueueReads()
     const root = await mountShell()
-    expect(root.querySelector('[data-testid="stock-prep-panel"]')?.getAttribute('data-active')).toBe('project-query')
-    expect(h.router.replace, '深链进来本身不发 replace').not.toHaveBeenCalled()
+    expect(root.querySelector('[data-testid="stock-prep-panel"]')?.getAttribute('data-active')).toBe('home')
+    expect(h.router.replace).not.toHaveBeenCalled()
 
     ;(root.querySelector('[data-testid="stock-prep-tab-confirmation-queue"]') as HTMLButtonElement).click()
     await flushUi()
@@ -1998,19 +2240,16 @@ describe('StockPreparationWorkspace shell', () => {
     expect(h.router.replace.mock.calls[0][0]).toEqual({ query: {} })
   })
 
-  // The same guard, keyed off `effectiveKey` rather than the raw `activeKey`: `tabFromQuery()`
-  // accepts a key by NAME without asking whether this principal may see it, so a 纯 read 主体 can
-  // arrive with `activeKey === 'project-query'` while `activeView` folds them back to their landing.
-  // Reading `activeKey` would call that reader's panel "active" and keep five keys belonging to a
-  // screen they never saw — forever, and carried forward by every later replace.
-  it('a principal who cannot open 项目查询 does not carry its five keys around after a deep link', async () => {
+  // A 纯 read principal could not open 项目查询 and cannot open 项目列表: the link folds to their own
+  // landing page, reads no project, and its keys do not follow them around.
+  it('an old 项目查询 link lands a read-only principal on 数据冲突确认 and drops the list keys', async () => {
     h.permissions = ['stock-prep:read']
     h.route.query = { tab: 'project-query', status: 'ready', source: 'mvp', q: 'x', sel: 'PRJ-1' }
     answerQueueReads()
     const root = await mountShell()
-    // Folded back to their landing, and the panel they cannot see never mounted.
     expect(root.querySelector('[data-testid="stock-prep-panel"]')?.getAttribute('data-active')).toBe('confirmation-queue')
-    expect(root.querySelector('[data-testid="stock-prep-project-query"]')).toBeNull()
+    expect(root.querySelector('[data-testid="stock-prep-operator-home"]')).toBeNull()
+    expect(h.apiFetch.mock.calls.some(([url]) => String(url).includes('/operator/projects') || String(url).includes('PRJ-1'))).toBe(false)
 
     ;(root.querySelector('[data-testid="stock-prep-tab-help"]') as HTMLButtonElement).click()
     await flushUi()

@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createYidaOwnerClient } from '../src/services/integration/yidaOwner'
-import { autoMatchYidaRows, buildTargetMapping, inferYidaSource, registrationRows, sourceColumnType,
-  targetMappingRows } from '../src/services/integration/yidaTargetSettings'
+import { autoMatchYidaRows, buildTargetMapping, droppedYidaRows, inferYidaSource, registrationRows, sourceColumnType,
+  targetMappingRows, yidaSettingReason } from '../src/services/integration/yidaTargetSettings'
 import { buildYidaStaticPlan, parseYidaStaticRows } from '../../../plugins/plugin-integration-core/lib/yida-static-plan.mjs'
-import { catalog, connection, draft, fields, id, list, observation, ok, preview, setting, submitted, token } from './fixtures/yidaTargetSettings'
+import { catalog, connection, draft, fields, id, list, observation, ok, preview, setting, settingsList, submitted, token } from './fixtures/yidaTargetSettings'
 
 describe('#7251 sheet mappings', () => {
   const standard = ['projectNo', 'componentCode', 'componentName', 'specification', 'material', 'version', 'parentCode', 'quantity']
@@ -120,7 +120,43 @@ describe('#7251 sheet mappings', () => {
     expect(() => buildTargetMapping(form, rows, sheet, false)).toThrow('不可用')
   })
 
-  it.each(['SelectField', 'RadioField', 'MultiSelectField', 'CheckboxField'])('maps a project number to %s without replacing its business identity', componentName => {
+  it('keeps what was filled in through a re-read, and drops only fields that are gone or changed type', () => {
+    const form = catalog(2)
+    Object.assign(form.fields[1], { componentName: 'SelectField' })
+    const draft = targetMappingRows(form, fields, false)
+    Object.assign(draft[1], { fieldId: fields[1].id, optionsText: '甲\n乙', selection: { mode: 'fixed', values: ['乙'] } })
+    draft[0].fieldId = ''
+    draft[2].yidaRequired = true
+    const again = catalog(2)
+    Object.assign(again.fields[1], { componentName: 'SelectField', label: '新标签' })
+    Object.assign(again.fields[3], { componentName: 'NumberField' })
+    again.fields.splice(4, 1)
+    again.fields.unshift({ fieldId: 'extra', label: '新增项', componentName: 'TextField', parentId: null })
+    const rows = targetMappingRows(again, fields, false, undefined, draft)
+    // An emptied row stays empty, the new field takes an unused source, and the changed field starts blank.
+    expect(rows.map(row => [row.target, row.source, row.fieldId])).toEqual([
+      ['extra', 'col6', ''], ['component0', 'col1', ''], ['component1', 'col2', fields[1].id],
+      ['component2', 'col3', fields[2].id], ['component3', 'col7', ''],
+    ])
+    expect(rows[2]).toMatchObject({ label: '新标签', optionsText: '甲\n乙', selection: { mode: 'fixed', values: ['乙'] } })
+    expect(rows[3].yidaRequired).toBe(true)
+    expect(droppedYidaRows(draft, rows)).toEqual([draft[3].label, draft[4].label])
+    // A saved mapping made for the old type does not come back either.
+    expect(targetMappingRows(again, fields, false, setting(2), draft)[4]).toMatchObject({ target: 'component3', fieldId: '' })
+    expect(targetMappingRows(form, fields, false, undefined, []).filter(row => row.fieldId)).toHaveLength(5)
+  })
+
+  it('accepts a named conflict cause only from the known list and only beside the generic conflict', () => {
+    const reason = (code: string, value?: string) => yidaSettingReason(code, new Headers(value ? { 'x-yida-setting-reason': value } : {}))
+    expect(reason('YIDA_INITIALIZATION_CONFLICT', 'YIDA_SETTING_EXISTS')).toBe('YIDA_SETTING_EXISTS')
+    expect(reason('YIDA_INITIALIZATION_CONFLICT', 'SYN-UNKNOWN')).toBeUndefined()
+    expect(reason('YIDA_INITIALIZATION_CONFLICT')).toBeUndefined()
+    expect(reason('YIDA_INITIALIZATION_UNAVAILABLE', 'YIDA_SETTING_EXISTS')).toBeUndefined()
+  })
+
+  // The form knows a record that is already there by these seven values, so the server refuses every push of a row whose
+  // identity field is changed on the way or sent as a list. Such a setting is refused when it is saved, not at each push.
+  it.each(['SelectField', 'RadioField', 'MultiSelectField', 'CheckboxField'])('slot 1 sends a project number to %s only as it is', componentName => {
     const form = catalog(1)
     Object.assign(form.fields[0], { label: '设备编号', componentName })
     const rows = targetMappingRows(form, fields, true)
@@ -128,24 +164,55 @@ describe('#7251 sheet mappings', () => {
     rows[0].fieldId = fields[0].id
     rows[0].source = inferYidaSource(rows[0], fields)
     expect(rows[0].source).toBe('projectNo')
-    rows[0].optionsText = '设备甲\n设备乙'
+    rows[0].optionsText = 'SYN-01\n设备乙'
     const multi = ['MultiSelectField', 'CheckboxField'].includes(componentName)
-    const values = multi ? ['设备乙', '设备甲'] : ['设备乙']
-    rows[0].selection = { mode: 'map', entries: [{ from: 'SYN-01', values }] }
+    const reason = '「设备编号」身份字段必须原样发送，不能改成其他选项，也不能用多选。'
+    const same = { mode: 'map' as const, entries: [{ from: 'SYN-01', values: ['SYN-01'] }] }
+    for (const selection of [{ mode: 'map' as const, entries: [{ from: 'SYN-01', values: ['设备乙'] }] },
+      { mode: 'map' as const, entries: [...same.entries, { from: 'SYN-02', values: ['设备乙'] }] },
+      { mode: 'fixed' as const, values: ['SYN-01'] }]) {
+      rows[0].selection = selection
+      expect(() => buildTargetMapping(form, rows, fields, true)).toThrow(reason)
+    }
+    rows[0].selection = same
+    if (multi) {
+      expect(() => buildTargetMapping(form, rows, fields, true)).toThrow(reason)
+      delete rows[0].selection
+      expect(() => buildTargetMapping(form, rows, fields, true)).toThrow(reason)
+      return
+    }
     const data = buildTargetMapping(form, rows, fields, true)
     const saved = setting(1, data)
     const restored = targetMappingRows(form, fields, true, saved)
-    expect(restored[0].selection).toEqual(rows[0].selection)
+    expect(restored[0].selection).toEqual(same)
     if (restored[0].selection?.mode === 'map') restored[0].selection.entries[0].from = 'SYN-02'
-    expect(data.config.fieldCatalog[0].selection).toEqual(rows[0].selection)
+    expect(data.config.fieldCatalog[0].selection).toEqual(same)
     const raw = { projectNo: 'SYN-01', componentCode: 'D', componentName: '零件', specification: 'S',
       material: 'M', version: 'V1', quantity: 2, parentCode: 'P' }
     const planned = buildYidaStaticPlan({ config: data.config, rows: [raw] }).rows[0]
-    expect(planned.payload?.component0).toEqual(multi ? values : values[0])
+    expect(planned.payload?.component0).toBe('SYN-01')
     expect(planned.localBusinessKey).toContain('SYN-01')
     const bad = buildYidaStaticPlan({ config: data.config, rows: [{ ...raw, projectNo: 'SYN-02' }] }).rows[0]
     expect(bad.issues.map(issue => issue.code)).toContain('FIELD_OPTION_INVALID')
     expect(bad.payload).toBeUndefined()
+    // Without a rule the options themselves are the allowed values: also sent as it is.
+    delete rows[0].selection
+    expect(buildTargetMapping(form, rows, fields, true).config.fieldCatalog[0]).toEqual({ id: 'component0', control: data.config.fieldCatalog[0].control,
+      required: data.config.fieldCatalog[0].required, options: ['SYN-01', '设备乙'] })
+  })
+
+  it('a managed target has no identity field of its own: the same columns take a changed option, a fixed one or a list', () => {
+    for (const componentName of ['SelectField', 'CheckboxField']) {
+      const form = catalog(2)
+      form.fields[0].componentName = componentName
+      const rows = targetMappingRows(form, fields, false)
+      expect(rows[0].fieldId).toBe(fields[0].id)
+      rows[0].optionsText = 'SYN-01\n设备乙'
+      for (const selection of [{ mode: 'map' as const, entries: [{ from: 'SYN-01', values: ['设备乙'] }] }, { mode: 'fixed' as const, values: ['设备乙'] }]) {
+        rows[0].selection = selection
+        expect(buildTargetMapping(form, rows, fields, false).config.fieldCatalog[0].selection).toEqual(selection)
+      }
+    }
   })
 
   it('keeps the selected option rules specific to the sheet and validates before registration', () => {
@@ -256,16 +323,17 @@ describe('#7251 owner settings client', () => {
     const initial = setting(2, { viewId: 'view1' })
     const { version, ...definition } = initial
     const body = { ...definition, expectedVersion: 0, confirmRequired: true as const }
-    fetchSpy.mockResolvedValueOnce(ok(initial)).mockResolvedValueOnce(ok({ settings: [initial] }))
+    fetchSpy.mockResolvedValueOnce(ok(initial)).mockResolvedValueOnce(ok(settingsList([initial])))
       .mockResolvedValueOnce(ok({ matched: false, draft: null })).mockResolvedValueOnce(ok({ ...initial, version: 2, enabled: false }))
     expect(await client.saveSetting(body)).toEqual(initial)
-    expect(await client.listSettings('sheet1')).toEqual([initial])
+    expect(await client.listSettings('sheet1')).toEqual({ settings: [initial], columnIds: new Set(fields.map(field => field.id)) })
     const query = { sheetId: 'sheet1', targetRef: id(2), version, recordId: 'record1' }
     expect(await client.settingDraft(query)).toBeNull()
     expect(await client.setSettingState({ sheetId: 'sheet1', targetRef: id(2), expectedVersion: version, enabled: false }))
       .toMatchObject({ version: 2, enabled: false })
     expect(fetchSpy.mock.calls.map(([url, req]) => req.method + ' ' + url.split('/').at(-1))).toEqual(['POST save', 'POST list', 'POST draft', 'POST state'])
     expect(JSON.parse(fetchSpy.mock.calls[0][1].body)).toEqual(body)
+    expect(JSON.parse(fetchSpy.mock.calls[1][1].body)).toEqual({ sheetId: 'sheet1', withColumns: true })
     expect(JSON.parse(fetchSpy.mock.calls[2][1].body)).toEqual(query)
   })
   it('refuses stale, mixed or unconfirmed settings and malformed draft matches', async () => {
@@ -275,7 +343,12 @@ describe('#7251 owner settings client', () => {
     }
     expect(fetchSpy).not.toHaveBeenCalled()
     for (const settings of [[setting(2, { sheetId: 'different' })], [setting(1), setting(1)], [{ ...setting(1), material: {} }]]) {
-      fetchSpy.mockResolvedValueOnce(ok({ settings }))
+      fetchSpy.mockResolvedValueOnce(ok(settingsList(settings)))
+      await expect(client.listSettings('sheet1')).rejects.toMatchObject({ code: 'YIDA_OWNER_RESPONSE_INVALID' })
+    }
+    // Which columns may be used is never guessed.
+    for (const reply of [{ settings: [] }, settingsList([], null), settingsList([], [1]), settingsList([], [' column0'])]) {
+      fetchSpy.mockResolvedValueOnce(ok(reply))
       await expect(client.listSettings('sheet1')).rejects.toMatchObject({ code: 'YIDA_OWNER_RESPONSE_INVALID' })
     }
     fetchSpy.mockResolvedValueOnce(ok({ matched: false, draft: draft(2) }))

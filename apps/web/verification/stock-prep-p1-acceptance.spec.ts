@@ -33,7 +33,7 @@ import {
 // 夹具身份都至少被一条用例打开过」,免得再长出这种死码。
 //
 // 本 lane 明确不覆盖的半条(声明在这里,不藏在 PR 正文里):
-//   * §6.2 验收 3 的后半「确认队列 tab 独立打开时逐像素一致」—— 没有基线截图,config 里
+//   * §6.2 验收 3 的后半「数据冲突确认 tab 独立打开时逐像素一致」—— 没有基线截图,config 里
 //     `screenshot: 'off'`。要做就得先立基线并接受它的维护成本;今天不做,所以不声称。
 //   * P1-04 只跑了 ok / forbidden 两态。真实世界里还有 500 与超时,那两条与「? 看不到」同一分支。
 // ---------------------------------------------------------------------------
@@ -41,12 +41,11 @@ import {
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = join(HERE, '..', '..', '..')
 
-// 旧「仪表盘」(dashboard)、旧「备料行」(prep-line) 与 旧「异常队列」(exception-queue) 已于 2026-10-27 下线(owner:「不用就去掉」).
+// 旧「仪表盘」(dashboard)、旧「备料行」(prep-line) 与 旧「异常队列」(exception-queue) 已于 2026-10-27 下线(owner:「不用就去掉」);
+// 「物料映射确认」(material-mapping) 与「单位换算确认」(unit-conversion) 已于 2026-12-24 下线。
 const LEGACY_TAB_KEYS = [
   'project-workspace',
   'bom-snapshot-diff',
-  'material-mapping',
-  'unit-conversion',
 ] as const
 
 function expectNoUnmockedRoutes(log: StockPrepRouteLog): void {
@@ -325,10 +324,13 @@ test.describe('设计稿 §6.2 —— P1 验收', () => {
     // of the tablist rather than a descendant of it. `rail.locator(...)` would now find only the 10
     // regular items. There is exactly one rail on this page, so scoping to it bought nothing this
     // count actually needed.
-    // 15 -> 16 是 备料分批拉取第一期 step 4 PR-7 的 拉取待确认(R-62 ①),【工作】的最后一项,PULL 档 —— 平台管理员经梯子满足。
+    // 15 -> 16 是 备料分批拉取第一期 step 4 PR-7 的 物料变更确认(R-62 ①),【工作】的最后一项,PULL 档 —— 平台管理员经梯子满足。
     // 16 -> 13:旧「仪表盘」/「备料行」/「异常队列」 下线(owner 2026-10-27 不用就去掉),深度工具 7 -> 4。
-    await expect(page.locator('[data-testid^="stock-prep-tab-"]')).toHaveCount(14)
-    for (const key of ['home', 'project-board', 'project-query', 'confirmation-queue', 'refresh-queue', 'getting-started', 'material-rules', 'install', 'ops', 'help']) {
+    // 14 -> 13:「项目备料」只在打开项目后出现,这里没有打开项目。
+    // 13 -> 12:项目查询 并入 项目列表(2026-12-25)。
+    // 12 -> 10:「物料映射确认」/「单位换算确认」 下线(2026-12-24),深度工具 4 -> 2。
+    await expect(page.locator('[data-testid^="stock-prep-tab-"]')).toHaveCount(10)
+    for (const key of ['home', 'confirmation-queue', 'refresh-queue', 'getting-started', 'material-rules', 'install', 'ops', 'help']) {
       await expect(page.locator(`[data-testid="stock-prep-tab-${key}"]`)).toHaveAttribute('role', 'tab')
     }
     // ...and the tablist witness element itself now owns ONLY the 10 non-folded items directly — the
@@ -336,8 +338,8 @@ test.describe('设计稿 §6.2 —— P1 验收', () => {
     // ARIA-correct rather than merely convenient, and it is asserted (both states) by
     // StockPreparationRail.spec.ts's 「aria-controls / aria-expanded ... and aria-owns follows the
     // fold」 case.
-    // 物料变更规则与拉取待确认同属 PULL 权限，常驻项增至 10。
-    await expect(rail.locator('[data-testid^="stock-prep-tab-"]')).toHaveCount(10)
+    // 物料变更规则与物料变更确认同属 PULL 权限；没打开项目时常驻项是 8(项目查询 已并入 项目列表)。
+    await expect(rail.locator('[data-testid^="stock-prep-tab-"]')).toHaveCount(8)
 
     // ---- 这条只有真浏览器能答:`hidden` 的全部效力来自 UA 的 `[hidden]{display:none}`,而面板自己
     //      的 `.sp-rail__advanced-panel{display:flex}` 是作者来源、还带 scope 属性,两项都赢它。仓库里
@@ -403,17 +405,14 @@ test.describe('设计稿 §6.2 —— P1 验收', () => {
     //      StockPreparationRail.vue): moving focus selects NOTHING, so the panel must not budge for
     //      the whole roam — asserted after every key, not only at the end. ----
     await page.keyboard.press('ArrowDown')
-    await expect(page.locator('[data-testid="stock-prep-tab-project-board"]')).toBeFocused()
-    await expect(page.locator('[data-testid="stock-prep-panel"]')).toHaveAttribute('data-active', landing)
-    await page.keyboard.press('ArrowDown')
-    await expect(page.locator('[data-testid="stock-prep-tab-project-query"]')).toBeFocused()
+    await expect(page.locator('[data-testid="stock-prep-tab-confirmation-queue"]')).toBeFocused()
     await expect(page.locator('[data-testid="stock-prep-panel"]')).toHaveAttribute('data-active', landing)
     // ArrowRight is a SUPERSET, not a width-gated alternative to ArrowDown (F-KB in
     // StockPreparationRail.vue) — it must move focus too, at this (desktop) width.
     await page.keyboard.press('ArrowRight')
-    await expect(page.locator('[data-testid="stock-prep-tab-confirmation-queue"]')).toBeFocused()
+    await expect(page.locator('[data-testid="stock-prep-tab-refresh-queue"]')).toBeFocused()
     await page.keyboard.press('ArrowLeft')
-    await expect(page.locator('[data-testid="stock-prep-tab-project-query"]')).toBeFocused()
+    await expect(page.locator('[data-testid="stock-prep-tab-confirmation-queue"]')).toBeFocused()
     // Home jumps to the very first visible tab from anywhere in the list — still without selecting.
     await page.keyboard.press('Home')
     await expect(page.locator('[data-testid="stock-prep-tab-home"]')).toBeFocused()
@@ -424,16 +423,15 @@ test.describe('设计稿 §6.2 —— P1 验收', () => {
     //      behaviour turns Enter into the very same click a pointer makes. jsdom does not implement
     //      that behaviour at all, so its mirror case (R-05) can only assert the click path. ----
     await page.keyboard.press('ArrowDown')
-    await page.keyboard.press('ArrowDown')
-    await expect(page.locator('[data-testid="stock-prep-tab-project-query"]')).toBeFocused()
+    await expect(page.locator('[data-testid="stock-prep-tab-confirmation-queue"]')).toBeFocused()
     await page.keyboard.press('Enter')
-    await expect(page.locator('[data-testid="stock-prep-panel"]')).toHaveAttribute('data-active', 'project-query')
-    await expect(page.locator('[data-testid="stock-prep-tab-project-query"]')).toHaveAttribute('aria-selected', 'true')
+    await expect(page.locator('[data-testid="stock-prep-panel"]')).toHaveAttribute('data-active', 'confirmation-queue')
+    await expect(page.locator('[data-testid="stock-prep-tab-confirmation-queue"]')).toHaveAttribute('aria-selected', 'true')
     const toggle = page.getByTestId('stock-prep-navigation-toggle')
     await expect(toggle).toBeFocused()
     await expect(toggle).toHaveAttribute('aria-expanded', 'false')
     await toggle.press('ArrowDown')
-    await expect(page.getByTestId('stock-prep-tab-project-query')).toBeFocused()
+    await expect(page.getByTestId('stock-prep-tab-confirmation-queue')).toBeFocused()
     await page.keyboard.press('Escape')
     await expect(toggle).toBeFocused()
     await openStockPrepNavigation(page)
@@ -452,7 +450,7 @@ test.describe('设计稿 §6.2 —— P1 验收', () => {
         page.locator('[data-testid="stock-prep-rail-advanced-toggle"]'),
         `${key} 在 disclosure 上不许把焦点拽进 tablist`,
       ).toBeFocused()
-      await expect(page.locator('[data-testid="stock-prep-panel"]')).toHaveAttribute('data-active', 'project-query')
+      await expect(page.locator('[data-testid="stock-prep-panel"]')).toHaveAttribute('data-active', 'confirmation-queue')
     }
     // Enter on the disclosure still does what a disclosure does.
     await page.keyboard.press('Enter')
@@ -462,7 +460,7 @@ test.describe('设计稿 §6.2 —— P1 验收', () => {
     //      the disclosure is open — proving the earlier wrap was about visibility, not a dead key. ----
     await page.locator('[data-testid="stock-prep-tab-help"]').focus()
     await page.keyboard.press('End')
-    await expect(page.locator('[data-testid="stock-prep-tab-unit-conversion"]')).toBeFocused()
+    await expect(page.locator('[data-testid="stock-prep-tab-bom-snapshot-diff"]')).toBeFocused()
 
     // ---- tablist 直接子节点只有 tab (as the accessible-content invariant, see the note above) ----
     const disclosureOutside = await tablist.evaluate((el, toggleId) => {
@@ -513,14 +511,14 @@ test.describe('设计稿 §6.2 —— P1 验收', () => {
 
     const webSource = readFileSync(web, 'utf8')
     const pluginSource = readFileSync(plugin, 'utf8')
-    for (const key of ['home', 'project-board', 'project-query', 'confirmation-queue', 'getting-started', 'install', 'ops', 'help']) {
+    for (const key of ['home', 'project-board', 'confirmation-queue', 'getting-started', 'install', 'ops', 'help']) {
       expect(webSource, `web 侧 rail 清单缺 ${key}`).toContain(`'${key}'`)
       expect(pluginSource, `插件侧 rail 清单缺 ${key}`).toContain(`'${key}'`)
     }
     expect(pluginSource).toContain('STOCK_PREP_RAIL_GROUPS')
   })
 
-  test('P1-03 就地确认之后,不切 tab 就能看到「回到上面再同步一次」', async ({ page }) => {
+  test('P1-03 就地确认之后,不切 tab 就能看到接下来会怎样', async ({ page }) => {
     const log = await openStockPrepHarness(page, {
       actor: 'operator',
       scenario: 'ready',
@@ -550,17 +548,33 @@ test.describe('设计稿 §6.2 —— P1 验收', () => {
       .poll(() => log.count('POST', '/confirmation-decisions/confirm'), { message: '就地确认必须发出且只发出一次写' })
       .toBe(1)
 
-    // 确认完队列真的清空了,于是空态换成 nothing_pending —— 闭环按钮就挂在这个空态上。
-    const empty = embeddedQueue.locator('[data-testid="stock-prep-confirmation-empty"]')
-    await expect(empty).toBeVisible()
-    await expect(empty).toHaveAttribute('data-empty-state', 'nothing_pending')
-    const resync = embeddedQueue.locator('[data-testid="stock-prep-confirmation-empty-resync"]')
-    await expect(resync).toBeVisible()
-    // 线框 D ④ 的原话,而且是 embedded 专用那一版 —— 它真的会回到本页上面那块同步面板。
-    await expect(resync).toContainText('回到上面再同步一次')
+    // 定过的行留在队列里。这个账号不能拉取,所以说清由拉取人员再同步并确认,不给按钮。
+    await expect(embeddedQueue.locator('[data-testid="stock-prep-confirmation-row"]')).toHaveCount(1)
+    await expect(embeddedQueue.locator('[data-testid="stock-prep-confirmation-settled"]'))
+      .toContainText('选了「几条都留着」的，由拉取人员再同步一次，看过要写几行并确认后写进项目表')
+    await expect(embeddedQueue.locator('[data-testid="stock-prep-confirmation-empty-resync"]')).toHaveCount(0)
+    // 页面顶部的「下一步」说的是同一件事,也不给按钮。
+    const nextStep = page.locator('[data-testid="stock-prep-project-board-next-step"]')
+    await expect(nextStep).toHaveAttribute('data-next-step', 'resync')
+    await expect(nextStep).toContainText('请联系拉取人员再同步一次,由对方确认后写入')
+    await expect(page.locator('[data-testid="stock-prep-project-board-next-step-action"]')).toHaveCount(0)
 
     // 「不切 tab」不是形容词:整个过程结束时,壳渲染的还是同一个面板。
     await expect(page.locator('[data-testid="stock-prep-panel"]')).toHaveAttribute('data-active', 'project-board')
+    expectNoUnmockedRoutes(log)
+  })
+
+  test('P1-03b 从没有要定的行时,拉取人员仍能在面板里「回到上面再同步一次」', async ({ page }) => {
+    const log = await openStockPrepHarness(page, { actor: 'puller', scenario: 'ready', projectNo: SYN_PROJECT_A })
+    await page.route(url => url.pathname.startsWith('/api/integration/stock-preparation/confirmation-decisions'), route => route.fulfill({
+      contentType: 'application/json',
+      body: JSON.stringify({ ok: true, data: { rowCount: 0, byStatus: {}, byResolutionAction: {}, parkedCount: 0, rows: [] } }),
+    }))
+    await page.locator('[data-testid="stock-prep-project-board-confirm-toggle"]').click()
+    const empty = page.locator('[data-testid="stock-prep-confirmation-empty"]')
+    await expect(empty).toHaveAttribute('data-empty-state', 'nothing_pending')
+    // 线框 D ④ 的原话,而且是 embedded 专用那一版 —— 它真的会回到本页上面那块同步面板。
+    await expect(empty.locator('[data-testid="stock-prep-confirmation-empty-resync"]')).toContainText('回到上面再同步一次')
     expectNoUnmockedRoutes(log)
   })
 
@@ -750,6 +764,8 @@ test.describe('形态回归(jsdom 能写,只是没人写)', () => {
 test.describe('jsdom 盲区回归(只有真层叠能答)', () => {
   test('R-02 安装页的折叠分节样式真的生效(不是 UA 默认的 <details>)', async ({ page }) => {
     const log = await openStockPrepHarness(page, { actor: 'platform', scenario: 'ready', tab: 'install' })
+    // 五段清单收在「会装哪些东西」里。
+    await page.locator('[data-testid="stock-prep-install-defaults-drawer"] > summary').click()
     const fold = page.locator('[data-testid="stock-prep-install-fold"]').first()
     await expect(fold).toBeVisible()
 
@@ -794,17 +810,17 @@ test.describe('D2 落地裁决(§2.2 / workbenchAccess.stockPrepLandingKey)', ()
     expectNoUnmockedRoutes(log)
   })
 
-  test('落地 · 一线(operate ∧ read)→ 今天要处理,rail 是 五项(P2-1 把 项目查询 加进这一层)', async ({ page }) => {
+  test('落地 · 一线(operate ∧ read)→ 项目列表,rail 是 三项,打开项目后多出 项目备料', async ({ page }) => {
     const log = await openStockPrepHarness(page, { actor: 'operator', scenario: 'ready' })
     await expect(page.locator('[data-testid="stock-prep-panel"]')).toHaveAttribute('data-active', 'home')
     await expect(page.locator('[data-testid="stock-prep-operator-home"]')).toBeVisible()
 
     // 一线这一层的 rail 组成,在真浏览器里点名 —— 之前只有 jsdom 的 StockPreparationRail.spec 见证过
-    // 「operator 应看到几项」,而 P2-1 恰恰是往这一层里加了一项。数目 + 集合都断言:只数个数,换掉
+    // 「operator 应看到几项」。项目查询 并入 项目列表(2026-12-25)后是三项。数目 + 集合都断言:只数个数,换掉
     // 其中一项也照样绿。
     const rail = page.locator('[data-testid="stock-prep-tabs"]')
-    await expect(rail.locator('[data-testid^="stock-prep-tab-"]')).toHaveCount(5)
-    for (const key of ['home', 'project-board', 'project-query', 'confirmation-queue', 'help']) {
+    await expect(rail.locator('[data-testid^="stock-prep-tab-"]')).toHaveCount(3)
+    for (const key of ['home', 'confirmation-queue', 'help']) {
       await expect(rail.locator(`[data-testid="stock-prep-tab-${key}"]`)).toHaveCount(1)
     }
     // 反面:部署与接入整组、深度工具整组都不属于这一层。
@@ -812,10 +828,38 @@ test.describe('D2 落地裁决(§2.2 / workbenchAccess.stockPrepLandingKey)', ()
       await expect(rail.locator(`[data-testid="stock-prep-tab-${hidden}"]`)).toHaveCount(0)
     }
     await expect(page.locator('[data-testid="stock-prep-rail-advanced-toggle"]')).toHaveCount(0)
+
+    // 打开项目后「项目备料」出现并高亮,回到列表后消失;导航按钮写当前页名。
+    const toggle = page.getByTestId('stock-prep-navigation-toggle')
+    const board = page.getByTestId('stock-prep-tab-project-board')
+    await expect(toggle).toHaveText('项目列表')
+    await page.getByTestId('stock-prep-operator-home-search').fill(SYN_PROJECT_A)
+    await page.getByTestId('stock-prep-operator-home-card-open').click()
+    await expect(page.getByTestId('stock-prep-panel')).toHaveAttribute('data-active', 'project-board')
+    await expect(toggle).toHaveText('项目备料')
+    await openStockPrepNavigation(page)
+    await expect(board).toBeVisible()
+    await expect(board).toHaveAttribute('aria-selected', 'true')
+    await page.getByTestId('stock-prep-tab-home').click()
+    await expect(page.getByTestId('stock-prep-operator-home')).toBeVisible()
+    await expect(toggle).toHaveText('项目列表')
+    await expect(board).toHaveCount(0)
+
+    // 从帮助页的链接回列表,结果和点菜单一样。
+    await page.getByTestId('stock-prep-operator-home-search').fill(SYN_PROJECT_A)
+    await page.getByTestId('stock-prep-operator-home-card-open').click()
+    await expect(page.getByTestId('stock-prep-panel')).toHaveAttribute('data-active', 'project-board')
+    await openStockPrepNavigation(page)
+    await page.getByTestId('stock-prep-tab-help').click()
+    await page.getByTestId('stock-prep-help-link-daily').click()
+    await expect(page.getByTestId('stock-prep-operator-home')).toBeVisible()
+    await expect(toggle).toHaveText('项目列表')
+    await expect(board).toHaveCount(0)
+    await expect(page).not.toHaveURL(/projectNo=/)
     expectNoUnmockedRoutes(log)
   })
 
-  test('落地 · 只读队列观察者(只有 stock-prep:read)→ 确认队列,rail 只剩 确认队列 + 帮助', async ({ page }) => {
+  test('落地 · 只读队列观察者(只有 stock-prep:read)→ 数据冲突确认,rail 只剩 数据冲突确认 + 帮助', async ({ page }) => {
     // `STOCK_PREP_LANDING_KEYS` 的第四个键。这是四态里最容易被漏掉的一个:它是 `stockPrepLandingKey`
     // 的 fallback 分支 —— 既不是管理员、也不满足 operate ∧ read 的那个人。
     const log = await openStockPrepHarness(page, { actor: 'reader', scenario: 'ready' })
@@ -829,7 +873,7 @@ test.describe('D2 落地裁决(§2.2 / workbenchAccess.stockPrepLandingKey)', ()
     for (const visible of ['confirmation-queue', 'help']) {
       await expect(rail.locator(`[data-testid="stock-prep-tab-${visible}"]`)).toHaveCount(1)
     }
-    for (const hidden of ['home', 'project-board', 'project-query', 'getting-started', 'install', 'ops']) {
+    for (const hidden of ['home', 'project-board', 'getting-started', 'install', 'ops']) {
       await expect(rail.locator(`[data-testid="stock-prep-tab-${hidden}"]`)).toHaveCount(0)
     }
     // 深度工具那一组整组不属于他 —— 连折叠开关都不该在。
@@ -848,9 +892,10 @@ test.describe('D2 落地裁决(§2.2 / workbenchAccess.stockPrepLandingKey)', ()
     await expect(page.locator('[data-testid="stock-prep-panel"]')).toHaveAttribute('data-active', 'ops')
 
     const rail = page.locator('[data-testid="stock-prep-tabs"]')
-    // 常驻项含物料变更规则 —— `stock-prep:admin` 经梯子满足 PULL,所以 拉取待确认 随码而来。
-    await expect(rail.locator('[data-testid^="stock-prep-tab-"]')).toHaveCount(10)
-    for (const key of ['home', 'project-board', 'project-query', 'confirmation-queue', 'refresh-queue', 'getting-started', 'material-rules', 'install', 'ops', 'help']) {
+    // 没打开项目,所以没有「项目备料」。常驻项含物料变更规则 —— `stock-prep:admin` 经梯子满足 PULL,所以 物料变更确认 随码而来。
+    // 9 -> 8:项目查询 并入 项目列表(2026-12-25)。
+    await expect(rail.locator('[data-testid^="stock-prep-tab-"]')).toHaveCount(8)
+    for (const key of ['home', 'confirmation-queue', 'refresh-queue', 'getting-started', 'material-rules', 'install', 'ops', 'help']) {
       await expect(rail.locator(`[data-testid="stock-prep-tab-${key}"]`)).toHaveCount(1)
     }
     await expect(page.locator('[data-testid="stock-prep-rail-advanced-toggle"]')).toHaveCount(0)
@@ -927,99 +972,69 @@ test.describe('D2 落地裁决(§2.2 / workbenchAccess.stockPrepLandingKey)', ()
 })
 
 // ---------------------------------------------------------------------------
-// P2-1 项目查询 —— 四个 URL 状态位在真浏览器里活得过一次刷新
+// 原「项目查询」的链接 —— 打开项目列表,带着同样的筛选,活得过一次刷新
 // ---------------------------------------------------------------------------
 //
-// 为什么这条非得在浏览器里跑:jsdom 侧的 StockPreparationProjectQuery.spec.ts 用的是一个 route 替身,
-// 它证得了「组件从 query 里读出了什么、又往 router.replace 里写了什么」,证不了「这份 query 经过整个壳
-// 之后还在不在」。刷新才是那个判据 —— 一次真的 document 重建,壳重新决定落地页、重新种 `?tab=`、
-// 面板重新挂载。加上 G1:主按钮的个数得按解析后的色值数,jsdom 数的只是类名。
-//
-// 这条 lane 证不到的那一半,写在这里而不是写在 PR 正文里:harness 用 `createMemoryHistory()`(见
-// stock-prep-workbench-harness.ts 的注释 —— 故意的,免得壳的 replace 改写 harness 自己的地址),所以
-// 面板 `writeUrlState()` 写出去的 URL 从不进 `window.location`,`page.reload()` 读回来的还是最初
-// goto 的那一条。于是「从 URL 恢复 → 扛过一次真的 document 重建」被证到了,「筛完之后写出去的那条
-// URL 能不能被刷新/分享复现」没有。后者今天只有 jsdom 侧对 `router.replace` 入参的断言。
-test.describe('设计稿 §6.3 —— P2-1 项目查询', () => {
-  test('P2-1 `?tab=project-query&sel=…` 刷新后选中仍在,右栏仍然只读了一次看板;整屏解析后只有一个主色填充按钮;搜索词不落本机存储', async ({ page }) => {
+// 为什么在浏览器里跑:jsdom 侧(StockPreparationProjectQuery.spec.ts / StockPreparationWorkspace.spec.ts)
+// 用的是 route 替身,证不了真的 document 重建之后壳还会不会把这条链接带到项目列表。主色填充按钮的个数
+// 也得按解析后的色值数。harness 用 `createMemoryHistory()`,所以 `page.reload()` 读回来的是最初那条链接;
+// 「筛完之后写出去的 URL」由 jsdom 侧对 `router.replace` 入参的断言负责。
+test.describe('原「项目查询」并入项目列表', () => {
+  test('`?tab=project-query&sel=…` 打开项目列表,刷新后筛选与摘要仍在,每次只读一次看板;没有第二个主色按钮;搜索词不落本机存储', async ({ page }) => {
     const boardSuffix = `/projects/${SYN_PROJECT_A}/board`
     const log = await openStockPrepHarness(page, {
-      actor: 'operator',
+      actor: 'platform',
       scenario: 'ready',
       tab: 'project-query',
       query: { sel: SYN_PROJECT_A, status: 'pending_decision', source: 'mvp' },
     })
-
-    const panel = page.locator('[data-testid="stock-prep-panel"]')
-    // 一线的落地页本来是 今天要处理;`?tab=` 指名了这一屏,所以是这一屏。
-    await expect(panel).toHaveAttribute('data-active', 'project-query')
-    await expect(page.locator('[data-testid="stock-prep-project-query"]')).toBeVisible()
-
-    // 两级筛选都从 URL 里恢复了,不是默认值。
-    await expect(page.locator('[data-testid="stock-prep-project-query-status-pending_decision"]'))
-      .toHaveAttribute('aria-pressed', 'true')
-    await expect(page.locator('[data-testid="stock-prep-project-query-source"]')).toHaveValue('mvp')
-    const selected = page.locator(`[data-testid="stock-prep-project-query-row"][data-project-no="${SYN_PROJECT_A}"]`)
-    await expect(selected).toHaveAttribute('data-selected', 'true')
-
-    // 右栏读了看板,而且只读了一次 —— 「sel 变化才读」的正面与反面在同一条里。
-    await expect(page.locator('[data-testid="stock-prep-project-query-metric-pending"]')).toBeVisible()
-    await expect
-      .poll(() => log.count('GET', boardSuffix), { message: '选中的项目必须被读一次看板' })
-      .toBe(1)
-
-    // ---- 刷新。真的重建 document,壳重新走一遍落地决策。 ----
+    const restored = async (reads: number) => {
+      await expect(page.getByTestId('stock-prep-panel')).toHaveAttribute('data-active', 'home')
+      await expect(page.getByTestId('stock-prep-operator-home-filter-pending_decision')).toHaveAttribute('aria-pressed', 'true')
+      await expect(page.getByTestId('stock-prep-operator-home-source')).toBeVisible()
+      await expect(page.getByTestId('stock-prep-operator-home-source')).toHaveValue('mvp')
+      await expect(page.locator(`[data-testid="stock-prep-operator-home-card"][data-project-no="${SYN_PROJECT_A}"]`)).toBeVisible()
+      await expect(page.getByTestId('stock-prep-operator-home-card-details').first()).toBeVisible()
+      await expect(page.getByTestId('stock-prep-project-summary-pending')).toBeVisible()
+      await expect.poll(() => log.count('GET', boardSuffix), { message: '每次开页只读一次看板' }).toBe(reads)
+    }
+    await restored(1)
     await page.reload()
     await page.waitForFunction(
       () => (window as unknown as { __STOCK_PREP_READY__?: boolean }).__STOCK_PREP_READY__ === true,
     )
-    await page.locator('[data-testid="stock-prep-tabs"]').waitFor({ state: 'attached' })
+    await restored(2)
 
-    await expect(panel).toHaveAttribute('data-active', 'project-query')
-    await expect(page.locator('[data-testid="stock-prep-project-query-status-pending_decision"]'))
-      .toHaveAttribute('aria-pressed', 'true')
-    await expect(page.locator('[data-testid="stock-prep-project-query-source"]')).toHaveValue('mvp')
-    await expect(
-      page.locator(`[data-testid="stock-prep-project-query-row"][data-project-no="${SYN_PROJECT_A}"]`),
-    ).toHaveAttribute('data-selected', 'true')
-    // 刷新后又读了一次(新文档),而不是零次或三次:每次开页 per selection 一次,不轮询。
-    await expect
-      .poll(() => log.count('GET', boardSuffix), { message: '刷新之后同样只读一次' })
-      .toBe(2)
+    expect(await primaryFilledButtonCount(page, '[data-testid="stock-prep-project-summary"]'), '摘要里没有主色填充按钮').toBe(0)
 
-    // ---- G1:整屏(不是某个子树)解析之后被主色填充的按钮 ≤ 1 —— 这一条只有浏览器答得出来。 ----
-    // 选中已经存在,所以「打开项目备料」已经在屏上;左栏的 chip、行、次操作位一个都不许拿这个填充。
-    const panelPrimaries = await primaryFilledButtonCount(page, '[data-testid="stock-prep-project-query"]')
-    expect(panelPrimaries, '面板子树里主色填充的按钮必须恰好是「打开项目备料」那一个').toBe(1)
-    const openBoardIsPrimary = await primaryFilledButtonCount(
-      page,
-      '[data-testid="stock-prep-project-query-detail"]',
-      '[data-testid="stock-prep-project-query-open-queue"]',
-    )
-    expect(openBoardIsPrimary, '那一个必须是「打开项目备料」,不是它旁边的次操作位').toBe(1)
-
-    // ---- values-free:人填进搜索框的词只进地址栏,不落这台电脑的存储。 ----
     const needle = 'QRY-NEEDLE-7788'
-    await page.locator('[data-testid="stock-prep-project-query-search"]').fill(needle)
-    // 一个对不上任何项目的词 —— 左栏进 filter_empty,而不是通用的「暂无数据」。
-    const empty = page.locator('[data-testid="stock-prep-project-query-empty"]')
-    await expect(empty).toBeVisible()
-    await expect(empty).toHaveAttribute('data-empty-state', 'filter_empty')
-
-    const stored = await page.evaluate(() => {
-      const parts: string[] = []
-      for (let index = 0; index < localStorage.length; index += 1) {
-        const key = localStorage.key(index)
-        if (!key) continue
-        parts.push(key, localStorage.getItem(key) ?? '')
-      }
-      return parts.join('\n')
-    })
+    await page.getByTestId('stock-prep-operator-home-search').fill(needle)
+    await expect(page.getByTestId('stock-prep-operator-home-filter-empty')).toBeVisible()
+    const stored = await page.evaluate(() => Object.entries({ ...localStorage }).flat().join('\n'))
     expect(stored, '搜索词不得出现在 localStorage 的任何键或值里').not.toContain(needle)
-    // 也不得出现在任何一次请求里(目录读不带搜索参数,看板读只带项目号)。
-    for (const call of log.calls) {
-      expect(call.url, '搜索词不得出现在请求 URL 里').not.toContain(needle)
-    }
+    for (const call of log.calls) expect(call.url, '搜索词不得出现在请求 URL 里').not.toContain(needle)
     expectNoUnmockedRoutes(log)
   })
+
+  for (const width of [1440, 390]) {
+    test(`${width}px:更多筛选、行内来源和项目摘要都在屏内,菜单里能打开摘要`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 })
+      const log = await openStockPrepHarness(page, { actor: 'operator', scenario: 'ready', tab: 'home' })
+      const toggle = page.getByTestId('stock-prep-operator-home-more-toggle')
+      await expect(page.getByTestId('stock-prep-operator-home-more-filters')).toBeHidden()
+      await toggle.click()
+      await expect(toggle).toHaveAttribute('aria-expanded', 'true')
+      await page.getByTestId('stock-prep-operator-home-show-details').check()
+      const card = page.locator(`[data-testid="stock-prep-operator-home-card"][data-project-no="${SYN_PROJECT_A}"]`)
+      await expect(card.getByTestId('stock-prep-operator-home-card-details')).toBeVisible()
+      await card.locator('details summary').click()
+      await card.getByTestId('stock-prep-operator-home-card-summary').click()
+      await expect(page.getByTestId('stock-prep-project-summary-title')).toBeFocused()
+      await expect(page.getByTestId('stock-prep-project-summary-rows')).toBeInViewport()
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth), '不许出现横向滚动').toBeLessThanOrEqual(0)
+      await page.getByTestId('stock-prep-project-summary-open-board').click()
+      await expect(page.getByTestId('stock-prep-panel')).toHaveAttribute('data-active', 'project-board')
+      expectNoUnmockedRoutes(log)
+    })
+  }
 })

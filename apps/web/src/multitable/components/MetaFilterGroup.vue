@@ -32,21 +32,27 @@
       >&times;</button>
     </div>
     <div class="meta-filter-group__children">
-      <template v-for="(child, i) in modelValue.conditions" :key="i">
+      <template v-for="(child, i) in modelValue.conditions" :key="filterNodeKey(child)">
         <MetaFilterGroup
           v-if="isFilterGroup(child)"
           :model-value="child"
           :depth="depth + 1"
           :fields="fields"
+          :get-draft="getDraft"
           removable
           @update:model-value="(g: FilterGroup) => onChildUpdate(i, g)"
+          @invalid="onChildInvalid(child, $event)"
+          @draft="onChildDraft"
           @remove="onChildRemove(i)"
         />
         <MetaFilterConditionRow
           v-else
           :rule="child"
           :fields="fields"
+          :draft="getDraft?.(child)"
           @update="(r: FilterRule) => onChildUpdate(i, r)"
+          @invalid="onChildInvalid(child, $event)"
+          @draft="onChildDraft"
           @remove="onChildRemove(i)"
         />
       </template>
@@ -63,7 +69,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, shallowRef, toRaw, watch } from 'vue'
 import type { MetaField } from '../types'
 import type { FilterRule, FilterGroup, FilterNode, FilterConjunction } from '../composables/useMultitableGrid'
 import { isFilterGroup, MAX_FILTER_DEPTH } from '../composables/useMultitableGrid'
@@ -75,11 +81,30 @@ import { MtLink } from '../ui'
 
 defineOptions({ name: 'MetaFilterGroup' })
 
-const props = withDefaults(defineProps<{ modelValue: FilterGroup; fields: MetaField[]; depth?: number; removable?: boolean }>(), {
+type FilterDraftSnapshot = {
+  kind: 'date' | 'range' | 'dateTime'
+  value: string
+  endValue?: string
+  invalid: true
+}
+
+const props = withDefaults(defineProps<{
+  modelValue: FilterGroup
+  fields: MetaField[]
+  depth?: number
+  removable?: boolean
+  getDraft?: (rule: FilterRule) => FilterDraftSnapshot | undefined
+}>(), {
   depth: 0,
   removable: false,
+  getDraft: undefined,
 })
-const emit = defineEmits<{ (e: 'update:modelValue', value: FilterGroup): void; (e: 'remove'): void }>()
+const emit = defineEmits<{
+  (e: 'update:modelValue', value: FilterGroup): void
+  (e: 'remove'): void
+  (e: 'invalid', value: boolean): void
+  (e: 'draft', rule: FilterRule, draft: FilterDraftSnapshot | undefined): void
+}>()
 
 const { isZh } = useLocale()
 const l = (key: MetaCoreLabelKey) => metaCoreLabel(key, isZh.value)
@@ -87,6 +112,35 @@ const l = (key: MetaCoreLabelKey) => metaCoreLabel(key, isZh.value)
 // A child group created here lands at depth+1; only offer it while that stays within the backend cap
 // (a group nested at MAX_FILTER_DEPTH or deeper is dropped/rejected server-side).
 const canAddGroup = computed(() => props.depth + 1 < MAX_FILTER_DEPTH)
+const filterNodeKeys = new WeakMap<FilterNode, number>()
+let nextFilterNodeKey = 0
+function filterNodeKey(node: FilterNode): number {
+  const raw = toRaw(node)
+  let key = filterNodeKeys.get(raw)
+  if (key === undefined) {
+    key = ++nextFilterNodeKey
+    filterNodeKeys.set(raw, key)
+  }
+  return key
+}
+
+const invalidNodes = shallowRef(new Map<FilterNode, boolean>())
+const hasInvalidNode = computed(() => props.modelValue.conditions.some((node) => invalidNodes.value.get(toRaw(node)) === true))
+// Reopening the popover re-creates this group before its children's drafts are restored.
+watch(hasInvalidNode, (value) => emit('invalid', value), { flush: 'sync' })
+
+function onChildInvalid(node: FilterNode, value: boolean): void {
+  const next = new Map(invalidNodes.value)
+  if (value) next.set(toRaw(node), true)
+  else {
+    next.delete(toRaw(node))
+    if (!isFilterGroup(node)) emit('draft', node, undefined)
+  }
+  invalidNodes.value = next
+}
+function onChildDraft(rule: FilterRule, draft: FilterDraftSnapshot | undefined): void {
+  emit('draft', rule, draft)
+}
 
 function emitWith(conditions: FilterNode[], conjunction = props.modelValue.conjunction) {
   emit('update:modelValue', { conjunction, conditions })
@@ -95,11 +149,22 @@ function onConjunction(conjunction: FilterConjunction) {
   emitWith([...props.modelValue.conditions], conjunction)
 }
 function onChildUpdate(index: number, node: FilterNode) {
+  const previous = props.modelValue.conditions[index]
+  filterNodeKeys.set(toRaw(node), filterNodeKey(previous))
+  const wasInvalid = invalidNodes.value.get(toRaw(previous)) === true
+  const nextInvalid = new Map(invalidNodes.value)
+  nextInvalid.delete(toRaw(previous))
+  if (wasInvalid) nextInvalid.set(toRaw(node), true)
+  invalidNodes.value = nextInvalid
   const next = props.modelValue.conditions.slice()
   next[index] = node
   emitWith(next)
 }
 function onChildRemove(index: number) {
+  const previous = props.modelValue.conditions[index]
+  const nextInvalid = new Map(invalidNodes.value)
+  nextInvalid.delete(toRaw(previous))
+  invalidNodes.value = nextInvalid
   const next = props.modelValue.conditions.slice()
   next.splice(index, 1)
   emitWith(next)

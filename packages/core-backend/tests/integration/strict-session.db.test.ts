@@ -13,6 +13,7 @@ import path from 'node:path'
 import bcrypt from 'bcryptjs'
 import { Pool } from 'pg'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { readSessionOrgState } from '../../src/org/org-membership'
 import { assertSafeScratchDatabaseName, dropScratchDatabase, formatScratchDropOutcome } from '../helpers/scratch-database'
 
 const baseUrl = process.env.DATABASE_URL
@@ -348,6 +349,26 @@ suite('MO-S1 strict sessions: one verified, active organization per session requ
       expect(JSON.stringify(both)).not.toContain(corp)
     } finally {
       delete process.env.DINGTALK_APP_KEY
+    }
+  })
+
+  it('the gate takes a membership outside the home organization as none once single_home is enforced (MO-A3a)', async () => {
+    // As a restore that went around the triggers would leave it: enforced, with a membership outside the home. All of it
+    // is rolled back.
+    const client = await db.connect()
+    try {
+      await client.query('BEGIN')
+      await client.query('SET LOCAL session_replication_role = replica')
+      const read = (org: string) => readSessionOrgState((sql, params) => client.query(sql, params), people.twoOrgs, org)
+      await client.query(`INSERT INTO user_home_org (user_id, org_id, set_by) VALUES ($1, $2, 'test')
+        ON CONFLICT (user_id) DO UPDATE SET org_id = EXCLUDED.org_id`, [people.twoOrgs, orgA])
+      await client.query(`UPDATE org_isolation_rules SET mode = 'shadow' WHERE rule = 'single_home'`)
+      expect([await read(orgA), await read(orgB)]).toEqual(['active', 'active'])
+      await client.query(`UPDATE org_isolation_rules SET mode = 'enforcing' WHERE rule = 'single_home'`)
+      expect([await read(orgA), await read(orgB)]).toEqual(['active', 'not_member'])
+    } finally {
+      await client.query('ROLLBACK').catch(() => undefined)
+      client.release()
     }
   })
 

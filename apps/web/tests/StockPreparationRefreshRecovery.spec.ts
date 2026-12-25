@@ -5,7 +5,7 @@ import { resolve } from 'node:path'
 import { createRequire } from 'node:module'
 
 // 备料分批拉取第一期 step 6a-3 (S6-3; step-6 design §3.5, §3.8, §3.11, §5.4 as amended by the 2026-11-09 rebaseline;
-// register R-91) — 「拉取待确认」's RECOVERY CARD (StockPreparationRefreshRecoveryCard.vue) and the client it is built
+// register R-91) — 「物料变更确认」's RECOVERY CARD (StockPreparationRefreshRecoveryCard.vue) and the client it is built
 // from (refreshRecovery.ts, the three calls on refreshQueue.ts's one api seam).
 //
 //   RC-W1        visibility by state: the card (and the audited executions read) ONLY while the page's summary says
@@ -464,7 +464,7 @@ async function verifyFirst(root: HTMLElement): Promise<void> {
 
 // ---------------------------------------------------------------------------
 
-describe('「拉取待确认」 — the recovery card (RC)', () => {
+describe('「物料变更确认」 — the recovery card (RC)', () => {
   beforeEach(setup)
   afterEach(teardown)
 
@@ -1054,7 +1054,7 @@ describe('RC-ALIGN — the three recovery controls render for exactly the actors
     expect(adminSawThree).toBe(true)
   })
 
-  it('RC-ALIGN (board): the floor gets the banner sentence and no link; a puller the link to 「拉取待确认」', async () => {
+  it('RC-ALIGN (board): the floor gets the banner sentence and no link; a puller the link to 「物料变更确认」', async () => {
     const { stockPrepRefreshBanner, parseStockPrepRefreshStanza } = await import('../src/services/integration/stockPreparation/refreshState')
     const stanza = parseStockPrepRefreshStanza({ readable: true, status: 'failed_pending_recovery', governed: 'pilot', settled: false, counts: { pendingConfirm: 0 } })
     expect(stockPrepRefreshBanner(stanza, { canOpenQueue: false })?.link).toBe(false)

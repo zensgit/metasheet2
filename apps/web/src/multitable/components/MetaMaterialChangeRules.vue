@@ -1,10 +1,17 @@
 <template>
   <details v-if="!inline" ref="menu" class="mt-rules-menu" @toggle="toggleSettings">
     <summary ref="trigger">{{ label('表设置', 'Sheet settings') }}</summary>
-    <button v-if="entry" type="button" data-testid="material-rules-open" aria-haspopup="dialog" @click="open">
-      {{ label('物料变更规则', 'Material change rules') }}
-    </button>
-    <span v-else role="status">{{ loading ? label('正在读取…', 'Loading…') : label('没有可用的备料设置', 'No material settings available') }}</span>
+    <div class="mt-rules-menu__items">
+      <button v-if="entry" type="button" data-testid="material-rules-open" aria-haspopup="dialog" @click="open">
+        {{ label('物料变更规则', 'Material change rules') }}
+      </button>
+      <MetaPullBatchSheetSettings
+        :sheet-id="sheetId" :is-zh="isZh" :scope="scope" :menu-open="menuOpen"
+        @state="batchState = $event" @opened="closeMenu" @closed="trigger?.focus()"
+      />
+      <span v-if="(loading && !entry) || batchState === 'loading'" role="status">{{ label('正在读取…', 'Loading…') }}</span>
+      <span v-else-if="!entry && batchState === 'none'" role="status">{{ label('没有可用的备料设置', 'No material settings available') }}</span>
+    </div>
   </details>
   <Teleport to="body" :disabled="inline">
     <component
@@ -17,7 +24,7 @@
           <h2>{{ label('物料变更规则', 'Material change rules') }}</h2>
           <span v-if="entry">{{ label('项目', 'Project') }} {{ entry.binding.projectNo }}</span>
         </div>
-        <button v-if="!inline" type="button" :disabled="saving" @click="close">{{ label('关闭', 'Close') }}</button>
+        <button v-if="!inline" type="button" class="mt-material-rules__close" :disabled="saving" @click="close">{{ label('关闭', 'Close') }}</button>
         <slot v-else name="actions" :saving="saving" />
       </header>
       <p v-if="loading" role="status">{{ label('正在核对本表的项目登记…', 'Checking the project registration…') }}</p>
@@ -44,6 +51,7 @@ import { createStockPreparationProjectTargetApi } from '../../services/integrati
 import { createMaterialRulesApi, MaterialRulesNotSentError, type MaterialRulesApi } from '../../services/integration/stockPreparation/materialChangeRules'
 import type { StockPrepMaterialRulesBinding } from '../../services/integration/stockPreparation/refreshChangePlan'
 import { readStockPrepBrowserScope } from '../../utils/stockPrepBrowserScope'
+import MetaPullBatchSheetSettings, { type PullBatchMenuState } from './MetaPullBatchSheetSettings.vue'
 
 const props = defineProps<{
   sheetId: string
@@ -59,6 +67,8 @@ const menu = ref<HTMLDetailsElement>()
 const trigger = ref<HTMLElement>()
 const panel = ref<HTMLDialogElement | HTMLElement>()
 const opened = ref(false)
+const menuOpen = ref(false)
+const batchState = ref<PullBatchMenuState>('none')
 const loading = ref(false)
 const saving = ref(false)
 const drafts = createRuleDraftSession(() => entry.value?.current() === true)
@@ -171,11 +181,14 @@ async function resolve() {
   }
 }
 
+function closeMenu() {
+  if (menu.value) menu.value.open = false
+}
 async function open() {
   if (!entry.value?.current()) { await resolve(); return }
   openedBinding = entry.value.binding
   opened.value = true
-  if (menu.value) menu.value.open = false
+  closeMenu()
   void resolve()
   await nextTick()
   if (panel.value instanceof HTMLDialogElement) {
@@ -199,6 +212,7 @@ function refreshIfOpen() {
   else reset()
 }
 function toggleSettings() {
+  menuOpen.value = menu.value?.open === true
   if (menu.value?.open) void resolve()
   else if (!opened.value) reset()
 }
@@ -221,10 +235,18 @@ onBeforeUnmount(() => {
 <style scoped>
 .mt-rules-menu { position: relative; color: var(--ms-color-text, #343b43); font-size: 12px; white-space: nowrap; }
 .mt-rules-menu summary { padding: 3px 10px; border: 1px solid var(--ms-border-light, #d7dce2); border-radius: 4px; cursor: pointer; }
-.mt-rules-menu :is(button, [role="status"]) { position: absolute; z-index: 12; inset-inline-start: 0; top: 100%; padding: .55rem .8rem; border: 1px solid var(--ms-border-light, #d7dce2); border-radius: 4px; background: var(--ms-color-surface, #fff); color: inherit; font: inherit; cursor: pointer; }
+.mt-rules-menu__items { position: absolute; z-index: 12; inset-inline-start: 0; top: 100%; display: flex; flex-direction: column; min-width: 100%; border: 1px solid var(--ms-border-light, #d7dce2); border-radius: 4px; background: var(--ms-color-surface, #fff); }
+.mt-rules-menu__items > :deep(*) { margin: 0; padding: .55rem .8rem; border: 0; background: none; color: inherit; font: inherit; text-align: start; }
+.mt-rules-menu__items > :deep(button) { cursor: pointer; }
+.mt-rules-menu__items > :deep(button:hover) { background: var(--ms-bg-page, #f5f6f8); }
 .mt-material-rules { color: var(--ms-color-text, #23272d); background: var(--ms-color-surface, #fff); }
-dialog.mt-material-rules { width: min(46rem, calc(100% - 2rem)); max-height: 85vh; overflow: auto; padding: 1.25rem; border: 1px solid #d7dce2; border-radius: .75rem; }
+dialog.mt-material-rules { margin: auto; width: min(46rem, calc(100% - 2rem)); max-height: 85vh; overflow: auto; padding: 1.25rem 1.25rem 0; border: 1px solid #d7dce2; border-radius: .75rem; }
 dialog.mt-material-rules::backdrop { background: rgb(28 35 44 / 35%); }
 .mt-material-rules header { display: flex; justify-content: space-between; align-items: start; gap: 1rem; margin-bottom: 1rem; }
+.mt-material-rules__close { flex: none; padding: 5px 12px; border: 1px solid var(--ms-border-light, #d7dce2); border-radius: 5px; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+.mt-material-rules__close:disabled { opacity: .55; cursor: default; }
+/* The action bar sticks to the dialog's bottom edge, so it carries the space that would otherwise show rows beneath it. */
+dialog.mt-material-rules :deep(.settings-actions) { padding-bottom: 1rem; }
+dialog.mt-material-rules:not(:has(.settings-actions)) { padding-bottom: 1.25rem; }
 .mt-material-rules h2 { margin: 0 0 .25rem; font-size: 1.2rem; }
 </style>

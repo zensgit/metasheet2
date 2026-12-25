@@ -56,6 +56,8 @@ const fields = [
   { id: 'owner', name: 'Owner', type: 'person' },
   { id: 'count', name: 'Count', type: 'number' },
 ]
+// These proposals carry result columns and a batch owner, so their workflows have a step that handles them.
+const handlerNode = (userId = 'user-ada') => ({ key: 'handle', name: 'Handle', type: 'handler', config: { assigneeSources: [{ kind: 'static_user', userIds: [userId] }] } })
 const publishedNodes = [{
   key: 'approve',
   name: 'Approve',
@@ -109,7 +111,7 @@ function publishedTemplate(definitionId: string, nodeName: string, userId: strin
   return {
     supportsOwners: true,
     definitionId,
-    template: { name: nodeName, approvalGraph: { nodes: [approvalNode(nodeName, userId)] } },
+    template: { name: nodeName, approvalGraph: { nodes: [approvalNode(nodeName, userId), handlerNode(userId)] } },
   }
 }
 async function chooseTemplate(value: string) {
@@ -155,7 +157,7 @@ function installApis() {
   vi.spyOn(multitableClient, 'getBatchWorkflowTemplate').mockResolvedValue({
     supportsOwners: true,
     definitionId: 'current-def',
-    template: { name: 'Current workflow', approvalGraph: { nodes: publishedNodes } },
+    template: { name: 'Current workflow', approvalGraph: { nodes: [...publishedNodes, handlerNode()] } },
   } as never)
 }
 
@@ -1073,7 +1075,7 @@ describe('pending batch proposal review', () => {
                 { kind: 'form_field_user', fieldId: BATCH_OWNER_FIELD },
               ],
             },
-          }],
+          }, { ...handlerNode(), config: { assigneeSources: [{ kind: 'direct_manager' }] } }],
         },
       },
     } as never)

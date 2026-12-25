@@ -63,6 +63,8 @@
       { "route": "projectTarget.pilotEnable", "leg": "steer-body", "callers": ["tenantless", "crossAdmin"], "why": "the pilot-enable body is closed ({ confirmProjectNo })" },
       { "route": "pullBatch.settingsSet", "leg": "steer-body", "callers": ["tenantless", "crossAdmin"], "why": "the tenant pull-batch settings body is closed ({ expectedVersion, <settings> })" },
       { "route": "projectTarget.materialChangeRulesSet", "leg": "steer-body", "callers": ["tenantless", "crossAdmin"], "why": "the project material change settings body is closed ({ expectedTargetId, expectedVersion, rules })" },
+      { "route": "projectTarget.materialRulePlansSave", "leg": "steer-body", "callers": ["tenantless", "crossAdmin"], "why": "the shared rule plan body is closed ({ planId, expectedVersion, status, plan })" },
+      { "route": "projectTarget.materialRulePlanApply", "leg": "steer-body", "callers": ["tenantless", "crossAdmin"], "why": "the apply-plan body is closed ({ expectedTargetId, expectedVersion, planId, expectedPlanVersion, replaceExisting })" },
       { "route": "projectTarget.pullBatchSettingsSet", "leg": "steer-body", "callers": ["tenantless", "crossAdmin"], "why": "the per-sheet pull-batch settings body is closed ({ confirmProjectNo, expectedVersion, <settings> })" },
       { "route": "projectTarget.pullBatchInstall", "leg": "steer-body", "callers": ["tenantless", "crossAdmin"], "why": "the pull-batch install body is closed ({ confirmProjectNo, mode })" },
       { "route": "pull.dry-run", "leg": "steer-body", "callers": ["tenantless"], "why": "the table-action body is closed; the tenantless admin passes the legacy access branch and stops at that parse (a tenant-holding caller is refused at the operator scope first)" },
