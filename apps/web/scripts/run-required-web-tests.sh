@@ -1984,6 +1984,7 @@ exec npx vitest run \
   managementRouteGuardFailClosed.spec.ts \
   materialChangeRules.spec.ts \
   materialDisposition.spec.ts \
+  materialRulePlans.spec.ts \
   materialRulesHistoryContract.spec.ts \
   meta-ai-bulk-labels \
   meta-api-error-labels \
