@@ -214,9 +214,11 @@ describe('IntegrationConnectorCatalogView', () => {
 
   it('shows when the connection was last tested on the clock of the person, not in UTC', async () => {
     const hours = vi.spyOn(Date.prototype, 'getHours').mockReturnValue(10)
+    const tested = new Date('2026-08-30T02:00:00.000Z')
     try {
       defaultFetch()
-      expect((await mount()).textContent).toContain('上次测试 2026-08-30 10:00')
+      expect((await mount()).textContent)
+        .toContain(`上次测试 2026-08-${tested.getDate()} 10:${String(tested.getMinutes()).padStart(2, '0')}`)
     } finally {
       hours.mockRestore()
     }

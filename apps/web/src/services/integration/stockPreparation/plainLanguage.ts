@@ -319,8 +319,8 @@ export const STOCK_PREP_BLOCKER_PLAIN: Record<string, StockPrepPlainEntry> = Obj
   STOCK_PREP_EXT_FIELD_MAPPING_NOT_CONFIGURED: Object.freeze({
     zh: '还没说明附加列的内容从源系统的哪个字段取',
     en: 'Nothing says which source fields fill the additional columns',
-    zhNext: '同样是部署机上的一份文件。没有它照样能拉取数据,只是附加列不会带出内容。',
-    enNext: 'Another file on the deployment machine. Data can be pulled without it; only the additional columns get no values.',
+    zhNext: '同样是部署机上的一份文件。没有它照样能拉取数据,只是要靠它取值的附加列会空着。',
+    enNext: 'Another file on the deployment machine. Data can be pulled without it; only the additional columns that take their value through it stay empty.',
   }),
   STOCK_PREP_SANDBOX_MODE_NOT_ENABLED: Object.freeze({
     zh: '试运行模式没打开',
@@ -334,7 +334,7 @@ export const STOCK_PREP_BLOCKER_PLAIN: Record<string, StockPrepPlainEntry> = Obj
     zhNext: '把这张表加进允许清单 —— 否则列装得上,数据写不进。',
     enNext: 'Add the table to the allowlist, or the columns install but no row can be written.',
   }),
-  // Neither is reported on a site with one table per project: nothing there uses the bound table.
+  // Neither is reported on a site with one table per project, as long as the binding names the table of the column list.
   STOCK_PREP_CARRY_TARGET_NOT_OWNED: Object.freeze({
     zh: '系统没法确认服务器上绑定的备料主表属于您的工厂',
     en: 'The system cannot confirm that the stock-preparation table bound on the server belongs to your factory',
@@ -344,8 +344,8 @@ export const STOCK_PREP_BLOCKER_PLAIN: Record<string, StockPrepPlainEntry> = Obj
   STOCK_PREP_CARRY_TARGET_HUMAN_FIELDS_UNBOUND: Object.freeze({
     zh: '有些人工填写的列,在服务器的配置里没有对应到备料主表',
     en: 'Some columns that people fill in are not matched to the stock-preparation table in the server configuration',
-    zhNext: '拉取不受影响,已有数据没有变化;但是把这些列里填好的内容结转到新的行时会被拒绝。请让部署人员在服务器的配置里补全这些列。',
-    enNext: 'Pulls are not affected and existing data has not changed, but carrying what was filled into these columns over to a new row is refused. Ask the people who run the server to add these columns to the configuration.',
+    zhNext: '拉取照常进行,已有数据没有变化;但是零件换了位置、变成新的一行时,这些列里填好的内容带不过去,结转也会被拒绝。请先让部署人员在服务器的配置里补全这些列。',
+    enNext: 'Pulls still run and existing data has not changed. But when a part moves and becomes a new row, what was filled into these columns does not come along, and carrying it over is refused. Ask the people who run the server to add these columns to the configuration first.',
   }),
 })
 

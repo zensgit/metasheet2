@@ -710,9 +710,12 @@ async function computeStockPreparationPreflight({
   const boundTarget = await resolveBoundActionTarget({ tableActions, tenantId, actionId })
   const carryBinding = await inspectCarryTargetBinding({ context, projectId, target: boundTarget })
   // With one sheet per project, carry, export and handoff all resolve the project's own sheet and
-  // never the bound one, so a fault in this binding refuses nothing. Without the registry the routes
-  // get no project resolver and still use the bound sheet, whatever the switch says.
+  // never the bound one, so a fault in this binding refuses nothing. That needs a binding that names
+  // an object of the column list: a new project sheet takes its columns and its write permission from
+  // there. Without the registry the routes get no project resolver and still use the bound sheet,
+  // whatever the switch says.
   const boundTargetUnused = stockPreparationProjectSheetsEnabled(env) && Boolean(projectTargetStore)
+    && targets.some((target) => target.objectId === (boundTarget && boundTarget.objectId))
   checks.carryTargetBinding = Object.freeze({
     configured: carryBinding.configured === true,
     fieldMapMode: carryBinding.fieldMapMode,

@@ -1249,11 +1249,11 @@ async function carryBindingReportsWhatTheWallWillDo() {
 async function carryBindingFaultsAreSilentWithProjectSheets() {
   const codes = [PREFLIGHT_BLOCKER_CODES.CARRY_TARGET_NOT_OWNED, PREFLIGHT_BLOCKER_CODES.CARRY_TARGET_HUMAN_FIELDS_UNBOUND]
   const reported = (res) => res.body.data.blockers.map((entry) => entry.code).filter((code) => codes.includes(code))
-  const faulty = (services) => mount({
+  const faulty = (services, objectId = DECLARED_SANDBOX_OBJECT_ID) => mount({
     packs: { [PACK_ID]: packDeclaring(DECLARED_SANDBOX_OBJECT_ID) },
     extFieldMapping: EXT_FIELD_MAPPING_CONFIG,
     objects: readyObjects(DECLARED_SANDBOX_OBJECT_ID),
-    config: tableActionConfig({ sheetId: 'sheet_bound_by_hand', without: [HUMAN_PRESERVED_FIELD_IDS[0]] }),
+    config: tableActionConfig({ objectId, sheetId: 'sheet_bound_by_hand', without: [HUMAN_PRESERVED_FIELD_IDS[0]] }),
     ownedSheetIds: [],
     services,
   })
@@ -1274,6 +1274,10 @@ async function carryBindingFaultsAreSilentWithProjectSheets() {
   assert.equal(on.body.data.ready, true)
   assert.equal(on.body.data.checks.carryTargetBinding.carryWouldRefuseWith, null)
   assert.equal(on.body.data.checks.carryTargetBinding.ownershipState, 'not_owned_by_this_project', 'the fact itself stays readable')
+
+  // New project sheets take their columns from the bound object, so naming another one is not harmless.
+  const elsewhere = await preflight(faulty({ stockPreparationProjectTargetStore: store }, EXISTING_SANDBOX_OBJECT_ID), { env: switchedOn })
+  assert.deepEqual(reported(elsewhere), codes, 'a binding to an object without the installed columns')
 
   const noRegistry = await preflight(faulty({}), { env: switchedOn })
   assert.deepEqual(reported(noRegistry), codes, 'no registry: the routes still use the bound sheet')

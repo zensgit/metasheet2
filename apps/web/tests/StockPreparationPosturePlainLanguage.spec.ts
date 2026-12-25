@@ -137,6 +137,13 @@ describe('stock-prep posture plain language', () => {
     expect(plain.enNext).not.toContain('no data arrives')
   })
 
+  it('says that a moved part loses what was filled into a column the binding does not name', () => {
+    const plain = STOCK_PREP_BLOCKER_PLAIN.STOCK_PREP_CARRY_TARGET_HUMAN_FIELDS_UNBOUND
+    expect(plain.zhNext).toContain('带不过去')
+    expect(plain.zhNext).not.toContain('拉取不受影响')
+    expect(plain.enNext).toContain('does not come along')
+  })
+
   // THE SAME GUARANTEE, ON THE SOURCE PREFLIGHT'S REGISTERS.
   //
   // These are the fourth site of a fact declared in the plugin, and they had no guardrail at all —

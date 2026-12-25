@@ -997,6 +997,10 @@ describe('IntegrationWorkbenchView', () => {
       }
       if (url === '/api/integration/external-systems' && init?.method === 'POST') {
         const body = JSON.parse(String(init.body || '{}')) as Record<string, unknown>
+        if (body.name === 'Taken') {
+          return new Response(JSON.stringify({ ok: false, error: { code: 'EXTERNAL_SYSTEM_NAME_CONFLICT', message: 'an external system with this name already exists in this scope' } }),
+            { status: body.createOnly === true ? 409 : 200, headers: { 'Content-Type': 'application/json' } })
+        }
         upsertBodies.push(body)
         if (holdSave) await holdSave
         return jsonResponse({ status: 'active', ...body, id: body.id || `sys_${upsertBodies.length}` })
@@ -1040,21 +1044,33 @@ describe('IntegrationWorkbenchView', () => {
     expect(element<HTMLInputElement>('connection-draft-name').value).toBe('Second')
     expect(container.textContent).toContain('还没保存的内容会保留')
 
+    // A new connection never changes a saved one that has the same name.
+    await fill('connection-draft-name', 'Taken')
+    await click('save-connection-draft')
+    expect(container.textContent).toContain('无法保存连接：已有同名连接，请换一个名称。')
+    await fill('connection-draft-name', 'Second')
+
     await click('save-connection-draft')
     expect(upsertBodies).toHaveLength(2)
-    expect(upsertBodies[1]).toMatchObject({ name: 'Second', config: {} })
+    expect(upsertBodies[1]).toMatchObject({ name: 'Second', config: {}, createOnly: true })
     expect(upsertBodies[1]).not.toHaveProperty('id')
 
-    // Emptying the form while a save runs would mix the saved id with empty settings.
+    // Other settings put into the form while a save runs would end up under the saved id.
     let finishSave = () => {}
     holdSave = new Promise((resolve) => { finishSave = resolve })
     await fill('connection-draft-config', '{"baseUrl":"https://second.example.test"}')
     await click('save-connection-draft')
-    await click('connect-new-system')
-    expect(container.textContent).toContain('正在保存表单里的连接')
+    for (const button of ['connect-new-system', 'reset-connection-draft', 'edit-connection-sys_1', 'copy-connection-sys_1']) {
+      await click(button)
+      expect(container.textContent, button).toContain('正在保存表单里的连接')
+      expect(element<HTMLTextAreaElement>('connection-draft-config').value, button).toContain('second.example.test')
+    }
     finishSave()
     await flushUi(8)
-    expect(element<HTMLTextAreaElement>('connection-draft-config').value).toContain('second.example.test')
+    expect(upsertBodies[2]).toMatchObject({ id: 'sys_2', name: 'Second' })
+    expect(upsertBodies[2]).not.toHaveProperty('createOnly')
+    await click('edit-connection-sys_1')
+    expect(element<HTMLTextAreaElement>('connection-draft-config').value).toContain('first.example.test')
   })
 
   it('explains source/target connector split and supports safe connection draft management', async () => {
