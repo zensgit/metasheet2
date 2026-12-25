@@ -37,9 +37,9 @@
                 <template v-else>{{ bi('无法读取', 'Unreadable') }}</template>
               </td>
               <td>
-                <span v-if="results.get(row.projectNo)" data-testid="stock-prep-rule-plan-apply-result">{{ resultText(results.get(row.projectNo)!) }}</span>
+                <span v-if="resultOf(row)" data-testid="stock-prep-rule-plan-apply-result">{{ resultText(resultOf(row)!) }}</span>
                 <span v-if="blockedReason(row)" class="muted">{{ blockedReason(row) }}</span>
-                <label v-else-if="results.get(row.projectNo)?.override" class="override">
+                <label v-else-if="resultOf(row)?.override" class="override">
                   <input
                     type="checkbox" data-testid="stock-prep-rule-plan-apply-override"
                     :checked="overwrites(row)" @change="setOverwrite(row, $event)">
@@ -60,7 +60,8 @@
       <p v-if="stopped" role="alert">{{ bi('已停止。', 'Stopped. ') }}{{ tr(stopped) }}</p>
       <p v-if="results.size" role="status" data-testid="stock-prep-rule-plan-apply-summary">
         {{ bi(`已应用 ${counts.applied} 张，未应用 ${counts.failed} 张，未知 ${counts.unknown} 张`,
-          `${counts.applied} applied, ${counts.failed} not applied, ${counts.unknown} unknown`) }}
+          `${counts.applied} applied, ${counts.failed} not applied, ${counts.unknown} unknown`) }}{{ counts.earlier
+          ? bi(`；另有 ${counts.earlier} 张是较早版本`, `; ${counts.earlier} more have an earlier version`) : '' }}
         <button v-if="unread" type="button" data-testid="stock-prep-rule-plan-apply-check" @click="recheck">{{ bi('重新核对未知结果', 'Check unknown results again') }}</button>
       </p>
     </template>
@@ -135,8 +136,8 @@ const nextButton = ref<HTMLButtonElement>()
 const search = ref('')
 const selected = ref<string[]>([])
 const results = reactive(new Map<string, Result>())
-/** The sheet version the user agreed to overwrite. A sheet changed since then needs a new decision. */
-const overwrite = reactive(new Map<string, number>())
+/** What the user agreed to overwrite, and with which plan version. A change to either needs a new decision. */
+const overwrite = reactive(new Map<string, string>())
 const confirming = shallowRef<{ name: string; jobs: Job[]; retry: boolean }>()
 const stopped = shallowRef<RulePlanText>()
 const running = ref(false)
@@ -153,19 +154,26 @@ function blockedReason(row: MaterialRulesUsageRow): string {
   return props.lockedReason(row)
     || (row.targetId === null || row.version === null ? bi('缺少登记信息，不能应用', 'Registration details are missing, so nothing can be applied') : '')
 }
+const consentKey = (row: MaterialRulesUsageRow) => JSON.stringify([row.targetId, row.version, props.plan.version])
 function overwrites(row: MaterialRulesUsageRow): boolean {
-  return row.version !== null && overwrite.get(row.projectNo) === row.version
+  return overwrite.get(row.projectNo) === consentKey(row)
 }
 function setOverwrite(row: MaterialRulesUsageRow, event: Event) {
-  if ((event.target as HTMLInputElement).checked && row.version !== null) overwrite.set(row.projectNo, row.version)
+  if ((event.target as HTMLInputElement).checked) overwrite.set(row.projectNo, consentKey(row))
   else overwrite.delete(row.projectNo)
 }
+/** A project deleted and registered again is another sheet: the earlier result says nothing about it. */
+function resultOf(row: MaterialRulesUsageRow): Result | undefined {
+  const result = results.get(row.projectNo)
+  return result && row.targetId !== null && result.job.targetId !== row.targetId ? undefined : result
+}
+const outdated = (result: Result) => result.job.planVersion !== props.plan.version
 /** May this sheet be sent now? A finished one, one whose outcome is open and one awaiting 覆盖 may not. */
 function ready(row: MaterialRulesUsageRow): boolean {
   if (blockedReason(row)) return false
-  const result = results.get(row.projectNo)
+  const result = resultOf(row)
   if (!result) return true
-  if (result.state === 'applied' || result.state === 'already') return result.job.planVersion !== props.plan.version
+  if (result.state === 'applied' || result.state === 'already') return outdated(result)
   if (result.state === 'unknown' || result.state === 'unclear' || result.state === 'sending') return false
   return !result.override || overwrites(row)
 }
@@ -173,15 +181,16 @@ const choosable = computed(() => visibleRows.value.filter(ready))
 const chosen = computed(() => props.rows.filter(row => ready(row) && selected.value.includes(row.projectNo)))
 const allChosen = computed(() => choosable.value.length > 0 && choosable.value.every(row => selected.value.includes(row.projectNo)))
 const retryable = computed(() => props.rows.filter(row => {
-  const state = results.get(row.projectNo)?.state
+  const state = resultOf(row)?.state
   return (state === 'refused' || state === 'unwritten' || state === 'unsent') && ready(row)
 }))
 const overwriting = computed(() => confirming.value?.jobs.filter(job => job.replace).map(job => job.projectNo) ?? [])
 const unread = computed(() => [...results.values()].some(result => result.state === 'unknown'))
 const counts = computed(() => {
-  const count = { applied: 0, failed: 0, unknown: 0 }
-  for (const { state } of results.values()) {
-    if (state === 'applied' || state === 'already') count.applied++
+  const count = { applied: 0, earlier: 0, failed: 0, unknown: 0 }
+  for (const result of results.values()) {
+    const { state } = result
+    if (state === 'applied' || state === 'already') count[outdated(result) ? 'earlier' : 'applied']++
     else if (state === 'unknown' || state === 'unclear') count.unknown++
     else count.failed++
   }
@@ -193,12 +202,14 @@ function chooseAll(event: Event) {
   selected.value = (event.target as HTMLInputElement).checked ? [...others, ...listed] : others
 }
 
-function resultText({ state, reason, checked }: Result): string {
+function resultText(result: Result): string {
+  const { state, reason, checked } = result
+  if ((state === 'applied' || state === 'already') && outdated(result)) return bi('已应用（较早版本）', 'Applied (an earlier version)')
   switch (state) {
     case 'sending': return bi('正在应用…', 'Applying…')
     case 'applied': return checked ? bi('已应用（已核对）', 'Applied (checked)') : bi('已应用', 'Applied')
     case 'already': return bi('已是该方案', 'Already has this plan')
-    case 'unwritten': return bi('未写入，可重试', 'Not written. You can try again')
+    case 'unwritten': return bi('核对时未写入，可重试', 'Not written when checked. You can try again')
     case 'unsent': return bi('未发送', 'Not sent')
     case 'unknown': return bi('结果未知', 'Result unknown')
     case 'unclear': return bi('结果未知：请打开该表核对', 'Result unknown: open the sheet to check')
@@ -218,7 +229,7 @@ function prepare(rows: readonly MaterialRulesUsageRow[], retry = false) {
   const { id, version } = props.plan
   const jobs = rows.flatMap(row => row.targetId === null || row.version === null ? [] : [{
     projectNo: row.projectNo, targetId: row.targetId, version: row.version, planId: id, planVersion: version,
-    replace: Boolean(results.get(row.projectNo)?.override) && overwrites(row),
+    replace: Boolean(resultOf(row)?.override) && overwrites(row),
   }])
   if (!jobs.length) return
   confirming.value = { name: name.value, jobs, retry }

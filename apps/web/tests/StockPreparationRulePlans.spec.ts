@@ -39,9 +39,9 @@ const refuse = (status: number, code: string) => Response.json({ ok: false, erro
 const lost = () => new TypeError('Failed to fetch')
 const listOf = (items: RulePlanItem[], set = true) => ok({ count: items.length, limit: 100, items, may: { set } })
 const usageOf = (rows: MaterialRulesUsageRow[]) => ok({ count: rows.length, items: rows.map(row => ({ ...row, readable: row.plan !== null })) })
-const appliedTo = (no: string, version: number, written = true) => ok({
+const appliedTo = (no: string, version: number, written = true, planVersion = 3) => ok({
   projectNo: no, targetId: 'target-' + no, sheetId: 'sheet-' + no, status: 'active', version, may: { set: true },
-  rules: { active: shared(), saved: [shared()] }, written, replaced: false, origin: origin(),
+  rules: { active: shared(), saved: [shared()] }, written, replaced: false, origin: origin({ planVersion }),
 })
 
 let calls: Array<{ method: string; path: string; body?: Record<string, unknown> }>
@@ -269,7 +269,7 @@ describe('公共方案库', () => {
 
   it.each([
     ['saved', [item({ version: 4, plan: edited })], '已保存公共方案「检修规则」'],
-    ['not saved', [item()], '关闭的那次修改没有保存'],
+    ['not saved', [item()], '还没有看到关闭的那次修改，服务器也可能仍在处理'],
     ['changed since', [item({ version: 5 })], '无法确认上次操作是否生效'],
   ])('still learns what became of a lost save after its editor is closed: %s', async (_outcome, items, message) => {
     on('POST', plansPath, lost)
@@ -320,13 +320,26 @@ describe('公共方案库', () => {
     await vi.waitFor(() => expect(notice()).toContain('保存结果未知'))
     expect(saveButton().disabled).toBe(true)
     await click(one('stock-prep-rule-plan-notice').querySelector('button')!)
-    await vi.waitFor(() => expect(notice()).toContain('还没有保存，可以重试'))
+    await vi.waitFor(() => expect(notice()).toContain('刚才核对时还没有保存，服务器也可能仍在处理'))
     expect(quantity().value).toBe('update')
     expect(posts()).toHaveLength(1)
     await click(saveButton())
     await vi.waitFor(() => expect(editors()).toHaveLength(0))
     expect(posts()).toHaveLength(2)
     expect(notice()).toContain('已保存公共方案「检修规则」')
+  })
+
+  it('says beforehand that a used name on the retry may be the lost create itself', async () => {
+    on('POST', plansPath, lost, () => refuse(409, 'STOCK_PREP_RULE_PLAN_NAME_TAKEN'))
+    on('GET', plansPath, () => listOf([item()]))
+    library()
+    await click(all('stock-prep-rule-plan-copy')[1])
+    await set(name(), '车间规则')
+    await click(saveButton())
+    await vi.waitFor(() => expect(notice()).toContain('如果提示同名或刚被改过，请先看清单，可能就是这次的修改'))
+    await click(saveButton())
+    await vi.waitFor(() => expect(notice()).toContain('已有同名的公共方案'))
+    expect(posts()).toHaveLength(2)
   })
 
   it('finds a plan whose create reply was lost, and treats another writer’s version as a conflict', async () => {
@@ -514,16 +527,47 @@ describe('应用到备料表', () => {
     expect(calls).toEqual([])
   })
 
-  it('drops the agreement to overwrite once the sheet has changed again', async () => {
+  it.each([
+    ['the sheet', { rows: [sheet('SYN-1', { version: 2 })] }],
+    ['the shared plan', { plan: item({ version: 4 }) }],
+  ])('drops the agreement to overwrite once %s has changed again', async (_what, change) => {
     on('POST', applyPath('SYN-1'), () => refuse(409, 'STOCK_PREP_RULE_PLAN_SHEET_CHANGED'))
     const { props } = panel([sheet('SYN-1')])
     await run('SYN-1')
     await click(override('SYN-1'))
     expect(all('stock-prep-rule-plan-apply-retry')).toHaveLength(1)
-    props.rows = [sheet('SYN-1', { version: 2 })]
+    Object.assign(props, change)
     await nextTick()
     expect(override('SYN-1').checked).toBe(false)
     expect(all('stock-prep-rule-plan-apply-retry')).toHaveLength(0)
+  })
+
+  it('carries neither a result nor an agreement over to a project registered again at the same version', async () => {
+    on('POST', applyPath('SYN-1'), () => refuse(409, 'STOCK_PREP_RULE_PLAN_SHEET_CHANGED'))
+    on('POST', applyPath('SYN-2'), () => appliedTo('SYN-2', 2))
+    const { props } = panel([sheet('SYN-1'), sheet('SYN-2')])
+    await run('SYN-1', 'SYN-2')
+    await click(override('SYN-1'))
+    props.rows = [sheet('SYN-1', { targetId: 'target-new-1' }), sheet('SYN-2', { targetId: 'target-new-2' })]
+    await nextTick()
+    expect([outcome('SYN-1'), outcome('SYN-2'), override('SYN-1')]).toEqual([undefined, undefined, undefined])
+    expect(all('stock-prep-rule-plan-apply-retry')).toHaveLength(0)
+    await run('SYN-1')
+    expect(posts().at(-1)!.body).toMatchObject({ expectedTargetId: 'target-new-1', replaceExisting: false })
+  })
+
+  it('counts sheets holding an earlier version of the plan apart', async () => {
+    on('POST', applyPath('SYN-1'), () => appliedTo('SYN-1', 2))
+    on('POST', applyPath('SYN-2'), () => appliedTo('SYN-2', 2, true, 4))
+    const { props } = panel([sheet('SYN-1'), sheet('SYN-2')])
+    await run('SYN-1')
+    props.plan = item({ version: 4 })
+    await nextTick()
+    expect(summary()).toBe('已应用 0 张，未应用 0 张，未知 0 张；另有 1 张是较早版本')
+    expect(outcome('SYN-1')).toBe('已应用（较早版本）')
+    expect(box('SYN-1').disabled).toBe(false)
+    await run('SYN-2')
+    expect(summary()).toBe('已应用 1 张，未应用 0 张，未知 0 张；另有 1 张是较早版本')
   })
 
   it.each([
@@ -562,7 +606,7 @@ describe('应用到备料表', () => {
     panel(nos.map(no => sheet(no)))
     await run(...nos)
     await vi.waitFor(() => expect(outcome('SYN-1')).toBe('已应用（已核对）'))
-    expect(nos.slice(1).map(outcome)).toEqual(['未写入，可重试', '结果未知：请打开该表核对', '结果未知：请打开该表核对'])
+    expect(nos.slice(1).map(outcome)).toEqual(['核对时未写入，可重试', '结果未知：请打开该表核对', '结果未知：请打开该表核对'])
     expect(summary()).toBe('已应用 1 张，未应用 1 张，未知 2 张')
     expect(posts()).toHaveLength(4)
     expect(countOf('GET', usagePath)).toBe(1)
@@ -710,6 +754,24 @@ describe('物料变更规则 page', () => {
     expect(exposed.value!.confirmRuleLeave()).toBe(true)
     await click(one('stock-prep-rule-plan-apply-close'))
     await vi.waitFor(() => expect(document.activeElement).toBe(one('stock-prep-material-rule-plans').querySelector('h3')))
+  })
+
+  it.each(['library', 'list'])('drops everything read earlier once the server refuses the reader (%s)', async refused => {
+    on('GET', plansPath, () => listOf([item()]), () => refused === 'library' ? refuse(403, 'FORBIDDEN') : listOf([item()]), () => listOf([item()]))
+    on('GET', usagePath, () => usageOf([sheet('SYN-1')]), () => refused === 'list' ? refuse(403, 'FORBIDDEN') : usageOf([sheet('SYN-1')]), () => usageOf([sheet('SYN-1')]))
+    on('POST', applyPath('SYN-1'), () => appliedTo('SYN-1', 2))
+    page()
+    await loaded()
+    await click(one('stock-prep-rule-plan-apply-open'))
+    await click(one('stock-prep-rule-plan-apply-all'))
+    await click(one('stock-prep-rule-plan-apply-next'))
+    await click(one('stock-prep-material-rule-plan-apply'))
+    await vi.waitFor(() => expect(text('stock-prep-material-rules-unavailable')).toContain('没有权限'))
+    expect(rows()).toHaveLength(0)
+    for (const key of ['material-rule-plans', 'rule-plan-apply-panel', 'material-rules-stale']) expect(all('stock-prep-' + key), key).toHaveLength(0)
+    await click(one('stock-prep-rule-plans-unavailable').querySelector('button')!)
+    await click(one('stock-prep-material-rules-unavailable').querySelector('button')!)
+    await loaded()
   })
 
   it('turns the apply panel read only, results kept, once the server says the user may not change plans', async () => {

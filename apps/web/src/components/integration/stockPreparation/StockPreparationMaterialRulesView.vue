@@ -131,6 +131,7 @@ import { useAuth } from '../../../composables/useAuth'
 import { useStockPrepSessionGuard } from '../../../composables/useStockPrepSessionGuard'
 import type { IntegrationScope } from '../../../services/integration/workbench'
 import { isStockPreparationDispatchLocatorHandle } from '../../../services/integration/stockPreparation/bomSnapshotDiff'
+import { StockPreparationConfirmApiError } from '../../../services/integration/stockPreparation/confirmApi'
 import { listMaterialRulesUsage, type MaterialRulesUsageRow } from '../../../services/integration/stockPreparation/materialChangeRules'
 import { listRulePlans, type RulePlanItem, type RulePlanList } from '../../../services/integration/stockPreparation/materialRulePlans'
 import { createStockPreparationProjectTargetApi } from '../../../services/integration/stockPreparation/projectTarget'
@@ -241,7 +242,21 @@ function showUsage(usage: MaterialRulesUsageRow[]) {
   if (!usage.some(row => row.plan?.name === planFilter.value)) planFilter.value = ''
 }
 
-/** Read the list again behind the page. A failure keeps the rows on screen and says so. */
+/** The server refused this reader, so nothing read earlier stays on screen. A gateway's own 403 page is not such an answer. */
+function accessLost(error: unknown): boolean {
+  if (!(error instanceof StockPreparationConfirmApiError) || error.status !== 403) return false
+  usageRun++
+  library.value = applying.value = undefined
+  libraryProblem.value = serverRefusalText(error)
+  // A full read of the list still under way brings its own answer.
+  if (!loading.value) {
+    rows.value = []
+    unavailable.value = tr(serverRefusalText(error)!)
+  }
+  return true
+}
+
+/** Read the list again behind the page. Any other failure keeps the rows on screen and says so. */
 async function refreshUsage() {
   // Nothing is listed yet, or a full read is already under way.
   if (loading.value || unavailable.value || props.projectNo) return
@@ -251,8 +266,8 @@ async function refreshUsage() {
   try {
     const usage = await listMaterialRulesUsage({ ...props.scope }, live)
     if (live()) showUsage(usage)
-  } catch {
-    if (live()) usageStale.value = true
+  } catch (error) {
+    if (live() && !accessLost(error)) usageStale.value = true
   }
 }
 
@@ -269,7 +284,7 @@ async function loadLibrary() {
     libraryProblem.value = undefined
     applying.value = list.items.find(item => item.id === applying.value?.id) ?? applying.value
   } catch (error) {
-    if (live()) libraryProblem.value = serverRefusalText(error) ?? ['公共方案暂时无法读取，请重试。', 'The shared plans cannot be read right now. Try again.']
+    if (live() && !accessLost(error)) libraryProblem.value = serverRefusalText(error) ?? ['公共方案暂时无法读取，请重试。', 'The shared plans cannot be read right now. Try again.']
   } finally {
     if (own === libraryRun) libraryLoading.value = false
   }
