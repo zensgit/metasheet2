@@ -371,6 +371,18 @@ const LIVE_SECURITY_PROOF = `c.status = 'issued' AND c.expires_at > clock_timest
  * a login grant, whose foreign key to the connection is counted, and every use of it reads the grant again.
  */
 export const DISCARD_SOFT_REFERENCES: Readonly<Record<string, Readonly<Record<string, DiscardSoftReference>>>> = Object.freeze({
+  directory_home_org_reviews: {
+    integration_id: {
+      holds: 'connection',
+      blocksWhile: null,
+      reason: 'the review rows of the sync (MO-A3a): the discard deletes them with the connection, so they never hold it',
+    },
+    last_run_id: {
+      holds: 'run',
+      blocksWhile: null,
+      reason: 'the run that last wrote a review row (MO-A3a): deleted by the discard together with that row',
+    },
+  },
   dingtalk_todo_mirrors: {
     integration_id: {
       holds: 'connection',
