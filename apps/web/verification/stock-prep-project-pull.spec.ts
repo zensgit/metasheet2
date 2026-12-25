@@ -212,8 +212,9 @@ for (const entry of ['首页', '项目内'] as const) {
     for (const width of [1440, 390]) {
       await page.setViewportSize({ width, height: 900 })
       await page.getByTestId(prompt + '-confirm').scrollIntoViewIfNeeded()
-      await expect(note).toBeInViewport({ ratio: 1 })
-      await expect(page.getByTestId(prompt + '-confirm')).toBeInViewport({ ratio: 1 })
+      // 0.99, not 1: scrolling can stop a fraction of a pixel short of the edge.
+      await expect(note).toBeInViewport({ ratio: 0.99 })
+      await expect(page.getByTestId(prompt + '-confirm')).toBeInViewport({ ratio: 0.99 })
       await page.screenshot({ path: testInfo.outputPath(`kept-duplicates-${width}.png`) })
     }
     await page.getByTestId(prompt + '-confirm').click()
