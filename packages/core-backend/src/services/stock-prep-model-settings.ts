@@ -2,6 +2,7 @@ import type { Request } from 'express'
 import { z } from 'zod'
 import { assistantSessionUser } from '../multitable/business-assistant-policy'
 import type { QueryFn } from '../multitable/permission-service'
+import { exactOrgId } from '../org/org-membership-at-home'
 
 const modelId = z.string().regex(/^[a-z][a-z0-9-]{0,39}$/)
 const tokenCap = z.number().int().min(1).max(2_147_483_647).nullable()
@@ -32,7 +33,7 @@ export async function isQianModelAdmin(req: Request, query: QueryFn): Promise<bo
   const { role, roles } = req.user ?? {}
   if (role === 'disabled') return false
   if (role !== 'admin' && !(Array.isArray(roles) && roles.includes('admin'))) return false
-  const org = req.authenticatedTenantId?.trim()
+  const org = exactOrgId(req.authenticatedTenantId)
   if (!org || (req.user?.tenantId && req.user.tenantId !== org)) return false
   const { rows } = await query(
     `SELECT 1 AS allowed FROM user_roles ur

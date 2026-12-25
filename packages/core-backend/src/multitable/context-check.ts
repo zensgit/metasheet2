@@ -7,6 +7,7 @@ import { isHiddenSystemSheet } from './system-sheet-predicate'
 import { isElearningProjectionSheetIdCandidate } from './elearning-projection-constants'
 import type { GuardLookups } from '../rbac/rbac'
 import { readStrictPrincipal } from '../rbac/strict-principal'
+import { exactOrgId } from '../org/org-membership-at-home'
 
 export type ResourceDecision = 'allow' | 'deny' | 'unknown'
 export type SheetContextResult = { visibility: ResourceDecision; context: ResourceDecision }
@@ -21,8 +22,8 @@ async function requestAccess(req: Request, lookups: GuardLookups): Promise<Resol
   const resolved = normalizePermissionCodes(user?.permissions)
   const isAdminRole = user?.role === 'admin' || roles.includes('admin')
   const direct = tokenPermissions.length ? tokenPermissions : resolved
-  const tenant = typeof req.authenticatedTenantId === 'string' && req.authenticatedTenantId.trim()
-    ? { authenticatedTenantId: req.authenticatedTenantId.trim() } : {}
+  const sessionTenant = exactOrgId(req.authenticatedTenantId)
+  const tenant = sessionTenant ? { authenticatedTenantId: sessionTenant } : {}
   if (!userId || isAdminRole || direct.length) return { userId, permissions: direct, isAdminRole, ...tenant }
   return { userId, permissions: await lookups.listPermissions(userId), isAdminRole: await lookups.isAdmin(userId), ...tenant }
 }

@@ -324,30 +324,20 @@ const HOME_ORG_GRANTS_PREDICATE = `CREATE FUNCTION mo.mo_user_holds_grants(p_use
         OR EXISTS (SELECT 1 FROM public.elearning_admin_scopes WHERE user_id = p_user AND revoked_at IS NULL)
     $$`
 
-const HOME_ORG_BRINGS_PREDICATE = `CREATE FUNCTION mo.mo_user_brings_grants(p_user text, p_org text) RETURNS boolean LANGUAGE sql STABLE AS $$
+const HOME_ORG_BRINGS_PREDICATE = `CREATE FUNCTION mo.mo_user_brings_grants(p_user text) RETURNS boolean LANGUAGE sql STABLE AS $$
     SELECT mo.mo_user_holds_grants(p_user)
-       AND NOT EXISTS (SELECT 1 FROM public.users u WHERE u.id = p_user AND (
-             u.created_at = transaction_timestamp()
-             OR ((u.activation_status = 'pending_activation' OR current_setting('mo.activating_user', true) = u.id)
-                 AND EXISTS (SELECT 1 FROM public.directory_account_links l
-                               JOIN public.directory_accounts a ON a.id = l.directory_account_id
-                               JOIN public.directory_integrations i ON i.id = a.integration_id
-                              WHERE l.local_user_id = u.id AND l.link_status = 'linked' AND i.org_id = p_org)
-                 AND NOT EXISTS (SELECT 1 FROM public.directory_account_links l
-                                   JOIN public.directory_accounts a ON a.id = l.directory_account_id
-                                   JOIN public.directory_integrations i ON i.id = a.integration_id
-                                  WHERE l.local_user_id = u.id AND l.link_status = 'linked' AND i.org_id <> p_org))))
+       AND NOT EXISTS (SELECT 1 FROM public.users u WHERE u.id = p_user AND u.created_at = transaction_timestamp())
     $$`
 
 /**
  * MO-A3a: whether anything is granted to a user, read from every per-user authorization input; a move or removal of a
  * home organization is refused while it is true, and so is a first one unless the user was created in the same
- * transaction, or awaits activation and is held only by that organization's connections (the second statement). `LANGUAGE sql STABLE`: PostgreSQL refuses a write inside.
+ * transaction (the second statement). `LANGUAGE sql STABLE`: PostgreSQL refuses a write inside.
  */
 export const HOME_ORG_GRANTS_PREDICATE_STATEMENT: PinnedStatementSet = Object.freeze({
   id: 'AIS-PIN-MO-A3A-HOLDS-GRANTS',
   file: 'packages/core-backend/src/db/migrations/zzzz20261223220000_org_home_organization.ts',
-  sha256: 'ecb808c2f64b45574c410426841de13a068be8f9d693337f1442103a13262f2c',
+  sha256: '7330b2f2766b2277b4f773274b8d58741c383dee1b1d2b0662a68faa7cc5764f',
   reason: 'The STABLE SQL predicate tells whether a user still holds any grant; the home organization guard calls it.',
   statements: Object.freeze([HOME_ORG_GRANTS_PREDICATE, HOME_ORG_BRINGS_PREDICATE].map((statement) => Object.freeze({
     kind: 'CREATE FUNCTION', detail: DEFINES_OVER_INPUT, at: 'text' as const,

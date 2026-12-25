@@ -270,8 +270,6 @@ export async function activatePendingUser(
       }
     }
 
-    // MO-A3a: the home organization is decided here, by the membership written below. The setting, local to this
-    // transaction, tells the database that what the account was given while pending arrives with it.
     const updated = await client.query(
       `UPDATE users
           SET activation_status = 'activated',
@@ -282,7 +280,7 @@ export async function activatePendingUser(
               updated_at = NOW()
         WHERE id = $1
           AND activation_status = 'pending_activation'
-        RETURNING id, set_config('mo.activating_user', id, true)`,
+        RETURNING id`,
       [userId, passwordHash, localPasswordSet, mustChangePassword],
     )
     if (!updated.rows[0]) {

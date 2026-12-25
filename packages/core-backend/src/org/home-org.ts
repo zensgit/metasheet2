@@ -51,35 +51,46 @@ export async function refusingOutsideHome<T>(write: Promise<T>): Promise<T> {
   }
 }
 
-// The home decides when there is one; without one, an active membership elsewhere does, and so do grants held from
-// an unknown organization when this would be a first membership (the trigger's refusals). The last branch is this
-// writer's own: a pending account that only another organization's connection holds is left alone, although its home
-// is not decided until it is activated.
-const ELSEWHERE_SQL = `SELECT true AS elsewhere
-  WHERE mo.mo_rule_mode('single_home') = 'enforcing'
-    AND CASE WHEN EXISTS (SELECT 1 FROM user_home_org WHERE user_id = $1::text)
-             THEN EXISTS (SELECT 1 FROM user_home_org WHERE user_id = $1::text AND org_id <> $2::text)
-             ELSE EXISTS (SELECT 1 FROM user_orgs WHERE user_id = $1::text AND is_active AND org_id <> $2::text)
-               OR (NOT EXISTS (SELECT 1 FROM user_orgs WHERE user_id = $1::text AND is_active AND org_id = $2::text)
-                   AND mo.mo_user_brings_grants($1::text, $2::text))
-               OR (EXISTS (SELECT 1 FROM users WHERE id = $1::text AND activation_status = 'pending_activation')
-                   AND EXISTS (SELECT 1 FROM directory_account_links l
-                                 JOIN directory_accounts a ON a.id = l.directory_account_id
-                                 JOIN directory_integrations i ON i.id = a.integration_id
-                                WHERE l.local_user_id = $1::text AND l.link_status = 'linked' AND i.org_id <> $2::text)
-                   AND NOT EXISTS (SELECT 1 FROM directory_account_links l
-                                     JOIN directory_accounts a ON a.id = l.directory_account_id
-                                     JOIN directory_integrations i ON i.id = a.integration_id
-                                    WHERE l.local_user_id = $1::text AND l.link_status = 'linked' AND i.org_id = $2::text))
-        END`
+/**
+ * Whether the person of `userSql` belongs elsewhere than the organization of `orgSql`, once the rule is enforced:
+ * the one condition of the sync's skip and of the departure policy, so the two cannot drift apart. The home decides
+ * when there is one; without one, an active membership elsewhere does, and so do grants held from an unknown
+ * organization when this would be a first membership (the trigger's refusals). The last branch is the directory's
+ * own: a pending account that only another organization's connection holds is left alone, although its home is not
+ * decided until it is activated.
+ */
+function belongsElsewhereSql(userSql: string, orgSql: string): string {
+  // Every alias is this condition's own: `userSql` may name a column of the caller's query.
+  const linked = (sameOrg: '=' | '<>') => `EXISTS (SELECT 1 FROM directory_account_links held_link
+      JOIN directory_accounts held_account ON held_account.id = held_link.directory_account_id
+      JOIN directory_integrations held_connection ON held_connection.id = held_account.integration_id
+     WHERE held_link.local_user_id = ${userSql} AND held_link.link_status = 'linked' AND held_connection.org_id ${sameOrg} ${orgSql})`
+  const member = (sameOrg: '=' | '<>') => `EXISTS (SELECT 1 FROM user_orgs held_member
+     WHERE held_member.user_id = ${userSql} AND held_member.is_active AND held_member.org_id ${sameOrg} ${orgSql})`
+  return `(mo.mo_rule_mode('single_home') = 'enforcing'
+    AND CASE WHEN EXISTS (SELECT 1 FROM user_home_org held_home WHERE held_home.user_id = ${userSql})
+             THEN EXISTS (SELECT 1 FROM user_home_org held_home WHERE held_home.user_id = ${userSql} AND held_home.org_id <> ${orgSql})
+             ELSE ${member('<>')}
+               OR (NOT ${member('=')} AND mo.mo_user_brings_grants(${userSql}))
+               OR (EXISTS (SELECT 1 FROM users held_user WHERE held_user.id = ${userSql} AND held_user.activation_status = 'pending_activation')
+                   AND ${linked('<>')} AND NOT ${linked('=')})
+        END)`
+}
+
+const ELSEWHERE_SQL = `SELECT true AS elsewhere WHERE ${belongsElsewhereSql('$1::text', '$2::text')}`
 
 /**
- * A row predicate: the user in `userColumn` has a home other than the organization in `orgParam`, and the rule is
- * enforced. For a writer that selects several people at once and must leave those of other organizations alone.
+ * The same condition as a row predicate, for a writer that selects several people at once and must leave those of
+ * other organizations alone.
  */
-export function homeElsewhereRowSql(userColumn: string, orgParam: string): string {
-  return `(mo.mo_rule_mode('single_home') = 'enforcing'
-    AND EXISTS (SELECT 1 FROM user_home_org home WHERE home.user_id = ${userColumn} AND home.org_id <> ${orgParam}))`
+export function belongsElsewhereRowSql(userColumn: string, orgParam: string): string {
+  return belongsElsewhereSql(userColumn, orgParam)
+}
+
+/** Whether `single_home` is enforced, read in the caller's transaction. */
+export async function isSingleHomeEnforced(client: Client): Promise<boolean> {
+  const result = await client.query(`SELECT true AS enforced WHERE mo.mo_rule_mode('single_home') = 'enforcing'`)
+  return result.rows[0]?.enforced === true
 }
 
 /**

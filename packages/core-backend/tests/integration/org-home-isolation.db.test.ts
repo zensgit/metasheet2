@@ -5,7 +5,7 @@
  * that read a membership restored around the triggers, organization ids that differ by a space, and the review rows.
  *
  * Runs in its own scratch database (migrated with the production `db:migrate`): the cases change database-wide switches.
- * Cases run in file order.
+ * Cases run in file order; the review rows come last, since they close the organization registry.
  */
 import { randomUUID, createHash, randomBytes } from 'node:crypto'
 import bcrypt from 'bcryptjs'
@@ -1044,6 +1044,425 @@ suite('MO-A3a home organization: nothing crosses into another company (real tabl
         matchedOtherCompany: false,
         switchExactStatus: 200,
       })
+    })
+  })
+
+
+  describe('second round: the paths around the first fixes', () => {
+  const uid = () => randomUUID().slice(0, 8)
+  const ADMIN_ID = 'atk7409-r2-admin'
+  const PASSWORD = 'atk7409-r2-password'
+
+  type Row = Record<string, unknown>
+  type Person = { ext: string; name: string; unionId: string; openId: string; email: string }
+
+  function armDirectory(dept: string, people: Person[]) {
+    clientMocks.fetchDingTalkAppAccessToken.mockResolvedValue('token')
+    clientMocks.listDingTalkDepartments.mockImplementation(async (_t: string, parent: string) =>
+      parent === '1' ? [{ id: dept, parentId: '1', name: 'Dept', order: 0, source: {} }] : [])
+    clientMocks.getDingTalkDepartmentDetail.mockResolvedValue({ deptManagerUserIdList: [] })
+    clientMocks.listDingTalkDepartmentUsers.mockImplementation(async (_t: string, id: string) => ({
+      users: id === dept ? people.map((p) => ({ userId: p.ext, name: p.name, departmentIds: [dept], source: {} })) : [],
+      nextCursor: null,
+      hasMore: false,
+    }))
+    clientMocks.getDingTalkUserDetail.mockImplementation(async (_t: string, userId: string) => {
+      const p = people.find((c) => c.ext === userId)
+      return {
+        userId,
+        name: p?.name ?? userId,
+        unionId: p?.unionId,
+        openId: p?.openId,
+        email: p?.email,
+        departmentIds: [dept],
+        source: {},
+      }
+    })
+  }
+
+    let pool: Pool
+    let app: express.Express
+    let adminToken = ''
+    let authService: typeof import('../../src/auth/AuthService').authService
+    let sync: typeof import('../../src/directory/directory-sync')
+    let activation: typeof import('../../src/auth/user-activate')
+    let priorEnv: Record<string, string | undefined>
+
+    const q = async (sql: string, params?: unknown[]): Promise<Row[]> => (await pool.query(sql, params)).rows
+    const newClient = async () => {
+      const c = new Client({ connectionString: databaseUrl })
+      await c.connect()
+      return c
+    }
+    const newOrg = async (id = `org-${uid()}`) => {
+      await q(`INSERT INTO orgs (org_id, origin, created_by) VALUES ($1, 'auto', 'test') ON CONFLICT (org_id) DO NOTHING`, [id])
+      return id
+    }
+    const newUser = async (opts: { id?: string; email?: string; isAdmin?: boolean; activation?: string } = {}) => {
+      const id = opts.id ?? `u-${uid()}`
+      const email = opts.email ?? `${id}@atk.test`
+      const isPending = opts.activation === 'pending_activation'
+      await q(
+        `INSERT INTO users (id, username, email, name, password_hash, role, is_admin, is_active, activation_status, local_password_set, must_change_password, access_generation)
+         VALUES ($1, $1, $2, $1, $3, $4, $5, $6, $7, $8, false, 1)`,
+        [id, email, await bcrypt.hash(PASSWORD, 4), opts.isAdmin ? 'admin' : 'user', Boolean(opts.isAdmin), !isPending, opts.activation ?? 'activated', !isPending],
+      )
+      return { id, email }
+    }
+    const person = (tag: string): Person => {
+      const base = `atk-${tag}-${uid()}`
+      return { ext: `${base}-ext`, name: base, unionId: `${base}-union`, openId: `${base}-open`, email: `${base}@atk.test` }
+    }
+    const bypassing = async (sql: string, params?: unknown[]) => {
+      const c = await newClient()
+      try {
+        await c.query('SET session_replication_role = replica')
+        await c.query(sql, params)
+      } finally {
+        await c.query('SET session_replication_role = origin').catch(() => undefined)
+        await c.end()
+      }
+    }
+    const setMode = (mode: 'shadow' | 'enforcing') =>
+      q(`UPDATE org_isolation_rules SET mode = $1, changed_by = 'test' WHERE rule = 'single_home'`, [mode])
+
+    beforeAll(async () => {
+      priorEnv = {
+        DATABASE_URL: process.env.DATABASE_URL,
+        RBAC_TOKEN_TRUST: process.env.RBAC_TOKEN_TRUST,
+        RBAC_BYPASS: process.env.RBAC_BYPASS,
+        MULTI_ORG_ENABLED: process.env.MULTI_ORG_ENABLED,
+        DIRECTORY_DEPROVISION_ENABLED: process.env.DIRECTORY_DEPROVISION_ENABLED,
+      }
+      process.env.DATABASE_URL = databaseUrl
+      process.env.RBAC_TOKEN_TRUST = 'false'
+      process.env.RBAC_BYPASS = 'false'
+      process.env.MULTI_ORG_ENABLED = 'true'
+      process.env.DIRECTORY_DEPROVISION_ENABLED = 'true'
+
+      pool = new Pool({ connectionString: databaseUrl, max: 8 })
+      await q(`INSERT INTO roles (id, name) VALUES ('admin', 'Admin') ON CONFLICT (id) DO NOTHING`)
+      await q(`INSERT INTO permissions (code, name) VALUES ('approvals:read', 'Approvals Read') ON CONFLICT (code) DO NOTHING`)
+      const adminUser = await newUser({ id: ADMIN_ID, isAdmin: true })
+      await q(`INSERT INTO user_roles (user_id, role_id) VALUES ($1, 'admin') ON CONFLICT DO NOTHING`, [ADMIN_ID])
+      // The cases before leave memberships restored around the triggers; the switch moves below, so they go first.
+      await bypassing(`DELETE FROM user_orgs o USING user_home_org h WHERE o.user_id = h.user_id AND o.org_id <> h.org_id`)
+      await setMode('enforcing')
+
+      authService = (await import('../../src/auth/AuthService')).authService
+      const adminLogin = await authService.login(adminUser.email, PASSWORD)
+      if (!adminLogin) throw new Error('r2 admin login failed')
+      adminToken = adminLogin.token
+      sync = await import('../../src/directory/directory-sync')
+      activation = await import('../../src/auth/user-activate')
+
+      const { authRouter } = await import('../../src/routes/auth')
+      const { adminHomeOrgRouter } = await import('../../src/routes/admin-home-org')
+      const { adminDirectoryRouter } = await import('../../src/routes/admin-directory')
+      const { orgProfileRouter } = await import('../../src/routes/org-profile')
+      const { apiTokensRouter } = await import('../../src/routes/api-tokens')
+      const { jwtAuthMiddleware } = await import('../../src/auth/jwt-middleware')
+      const { rbacGuard } = await import('../../src/rbac/rbac')
+
+      app = express()
+      app.use(express.json())
+      app.use('/api/auth', authRouter)
+      app.get('/needs-approvals-read', jwtAuthMiddleware, rbacGuard('approvals', 'read'), (req, res) => {
+        res.json({ ok: true, data: { tenantId: (req as unknown as { authenticatedTenantId?: string }).authenticatedTenantId ?? null } })
+      })
+      app.get('/whoami', jwtAuthMiddleware, (req, res) => {
+        res.json({ ok: true, data: { userId: req.user?.id ?? null } })
+      })
+      app.use(orgProfileRouter())
+      app.use(apiTokensRouter())
+      app.use('/api/admin', adminHomeOrgRouter())
+      app.use('/api/admin/directory', jwtAuthMiddleware, adminDirectoryRouter({ buildCompleteOverride: true }))
+    }, 60_000)
+
+    afterAll(async () => {
+      vi.restoreAllMocks()
+      await pool?.end()
+      for (const [k, v] of Object.entries(priorEnv)) {
+        if (v === undefined) delete process.env[k]
+        else process.env[k] = v
+      }
+    })
+
+    it('a grant given to a pending account is not activated into another organization through new directory links', async () => {
+      await setMode('enforcing')
+      const orgA = await newOrg(`org-f2ap-a-${uid()}`)
+      const orgB = await newOrg(`org-f2ap-b-${uid()}`)
+
+      // 在 A 和 B 各建一个目录连接，A 建多维表与部门
+      const corpA = `corp-a-${uid()}`
+      const corpB = `corp-b-${uid()}`
+      const intAId = String((await q(
+        `INSERT INTO directory_integrations (org_id, provider, name, corp_id, status, sync_enabled)
+         VALUES ($1, 'dingtalk', $2, $3, 'active', false) RETURNING id`,
+        [orgA, `int-a-${uid()}`, corpA],
+      ))[0].id)
+      const deptAId = String((await q(
+        `INSERT INTO directory_departments (integration_id, external_department_id, name) VALUES ($1::uuid, 'da', 'OrgA Dept') RETURNING id`,
+        [intAId],
+      ))[0].id)
+      const baseA = `base-f2ap-${uid()}`
+      const sheetA = `sheet-f2ap-${uid()}`
+      await q(`INSERT INTO meta_bases (id, name, owner_id) VALUES ($1, 'OrgA Base', $2)`, [baseA, ADMIN_ID])
+      await q(`INSERT INTO meta_sheets (id, name, base_id) VALUES ($1, 'OrgA Sheet', $2)`, [sheetA, baseA])
+
+      const intBId = String((await q(
+        `INSERT INTO directory_integrations (org_id, provider, name, corp_id, status, sync_enabled)
+         VALUES ($1, 'dingtalk', $2, $3, 'active', false) RETURNING id`,
+        [orgB, `int-b-${uid()}`, corpB],
+      ))[0].id)
+
+      const pA = person('f2apa')
+      const pB = person('f2apb')
+      const user = await newUser({ email: pA.email, activation: 'pending_activation' })
+      const accAId = String((await q(
+        `INSERT INTO directory_accounts (integration_id, corp_id, external_user_id, union_id, open_id, external_key, name, email, is_active, last_seen_at)
+         VALUES ($1::uuid, $2, $3, $4, $5, $4, $6, $7, true, now()) RETURNING id`,
+        [intAId, corpA, pA.ext, pA.unionId, pA.openId, pA.name, pA.email],
+      ))[0].id)
+      const accBId = String((await q(
+        `INSERT INTO directory_accounts (integration_id, corp_id, external_user_id, union_id, open_id, external_key, name, email, is_active, last_seen_at)
+         VALUES ($1::uuid, $2, $3, $4, $5, $4, $6, $7, true, now()) RETURNING id`,
+        [intBId, corpB, pB.ext, pB.unionId, pB.openId, pB.name, pA.email],
+      ))[0].id)
+
+      // 1) 在 A 挂接并给待激活账号授予 A 权限、A 部门委派作用域、A 表读写权限
+      await q(`INSERT INTO directory_account_links (directory_account_id, local_user_id, link_status, match_strategy) VALUES ($1::uuid, $2, 'linked', 'manual')`, [accAId, user.id])
+      await q(`INSERT INTO user_permissions (user_id, permission_code) VALUES ($1, 'approvals:read')`, [user.id])
+      await q(`INSERT INTO delegated_role_admin_scopes (admin_user_id, namespace, directory_department_id) VALUES ($1, 'crm', $2::uuid)`, [user.id, deptAId])
+      await q(`INSERT INTO spreadsheet_permissions (sheet_id, subject_type, subject_id, user_id, perm_code) VALUES ($1, 'user', $2, $2, 'spreadsheet:write')`, [sheetA, user.id])
+      await q(`INSERT INTO spreadsheet_permissions (sheet_id, subject_type, subject_id, user_id, perm_code) VALUES ($1, 'user', $2, $2, 'spreadsheet:read')`, [sheetA, user.id])
+
+      // 2) 从 A 解绑（此时 user 仍为 pending_activation，无 user_orgs 也无 user_home_org）
+      await sync.unbindDirectoryAccount(accAId, { adminUserId: ADMIN_ID })
+      // 3) B 侧通过 external_identity 关联并挂上 linked->B（如 B 同步匹配或历史链接），
+      //    随后直接调用 activatePendingUser（无手工 bind）激活到 B！
+      //    注：user_activate.ts 设置 mo.activating_user，触发器调 mo_user_brings_grants(user, orgB)
+      //    仅见当前唯一 linked 已是 B，于是豁免待激活期间在 A 获授的全部权限！
+      await q(
+        `INSERT INTO directory_account_links (directory_account_id, local_user_id, link_status, match_strategy)
+         VALUES ($1::uuid, $2, 'linked', 'external_identity')`,
+        [accBId, user.id],
+      )
+      // 4) 激活到 B
+      let activateError: string | null = null
+      try {
+        await activation.activatePendingUser({ userId: user.id, mode: 'admin_no_password', adminUserId: ADMIN_ID })
+      } catch (e) {
+        activateError = (e as { code?: string; message?: string }).code ?? String(e)
+      }
+      await q(`UPDATE users SET password_hash = $2, local_password_set = true WHERE id = $1`, [user.id, await bcrypt.hash(PASSWORD, 4)])
+      const loginB = await authService.login(user.email, PASSWORD, { tenantId: orgB })
+      const guardB = loginB ? await request(app).get('/needs-approvals-read').set('Authorization', `Bearer ${loginB.token}`) : null
+      const homeRow = (await q(`SELECT org_id FROM user_home_org WHERE user_id = $1`, [user.id]))[0]?.org_id ?? null
+
+      expect({
+        activateError,
+        homeOrg: homeRow,
+        guardStatusInOrgB: guardB?.status ?? null,
+        guardTenantInOrgB: guardB?.body?.data?.tenantId ?? null,
+        activationStatus: (await q(`SELECT activation_status FROM users WHERE id = $1`, [user.id]))[0]?.activation_status,
+      }).toEqual({
+        activateError: 'ACTIVATE_HOME_ORG_ELSEWHERE',
+        homeOrg: null,
+        guardStatusInOrgB: null,
+        guardTenantInOrgB: null,
+        activationStatus: 'pending_activation',
+      })
+    })
+
+    it('organization ids are compared as given by the directory, sign-in and profile routes', async () => {
+      await setMode('enforcing')
+      const base = `corpf4e${uid()}`
+      const orgSpaced = `\u00a0${base}`
+      const orgPlain = base
+      await newOrg(orgSpaced)
+      await newOrg(orgPlain)
+
+      const alice = await newUser({ isAdmin: true })
+      await q(`INSERT INTO user_roles (user_id, role_id) VALUES ($1, 'admin')`, [alice.id])
+      await q(`INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true)`, [alice.id, orgSpaced])
+      const bob = await newUser()
+      await q(`INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true)`, [bob.id, orgPlain])
+
+      // 在 B 公司('corp')创建目录集成和告警
+      const intBId = String((await q(
+        `INSERT INTO directory_integrations (org_id, provider, name, corp_id, status, sync_enabled, config)
+         VALUES ($1, 'dingtalk', 'OrgB-Int', $2, 'active', false, '{}'::jsonb) RETURNING id`,
+        [orgPlain, `cb-${uid()}`],
+      ))[0].id)
+      const runBId = randomUUID()
+      await q(`INSERT INTO directory_sync_runs (id, integration_id, status, triggered_by, trigger_source) VALUES ($1::uuid, $2::uuid, 'failed', 'test', 'manual')`, [runBId, intBId])
+      const alertBId = randomUUID()
+      await q(
+        `INSERT INTO directory_sync_alerts (id, integration_id, run_id, level, code, message)
+         VALUES ($1::uuid, $2::uuid, $3::uuid, 'error', 'SYNC_FAIL_B', 'OrgB secret alert')`,
+        [alertBId, intBId, runBId],
+      )
+      await q(`INSERT INTO org_profiles (org_id, name, short_name, version, updated_by) VALUES ($1, 'OrgB Original', 'B', 1, 'test') ON CONFLICT (org_id) DO NOTHING`, [orgPlain])
+
+      // (i) 严格目录管理面：Alice 仅属 '\u00a0corp'，却直接读出 B 集成并确认 B 告警
+      const aliceLogin = await authService.login(alice.email, PASSWORD)
+      expect(aliceLogin?.user.tenantId).toBe(orgSpaced)
+      const listIntRes = await request(app).get('/api/admin/directory/integrations').set('Authorization', `Bearer ${aliceLogin!.token}`)
+      const ackRes = await request(app).post(`/api/admin/directory/alerts/${alertBId}/ack`).set('Authorization', `Bearer ${aliceLogin!.token}`)
+      const alertAcked = (await q(`SELECT acknowledged_at FROM directory_sync_alerts WHERE id = $1::uuid`, [alertBId]))[0]?.acknowledged_at !== null
+      const listedIntIds = ((listIntRes.body?.data?.items ?? listIntRes.body?.data?.integrations ?? []) as Array<{ id: string }>).map((x) => x.id)
+
+      // (ii) HTTP POST /api/auth/login：resolveRequestTenantId 执行 .trim()
+      const aliceHttpLogin = await request(app).post('/api/auth/login').send({ email: alice.email, password: PASSWORD, tenantId: orgSpaced })
+      const bobHttpLogin = await request(app).post('/api/auth/login').send({ email: bob.email, password: PASSWORD, tenantId: orgSpaced })
+
+      // (iii) 企业档案：org-profile sessionOrgIdOf 执行 .trim()
+      const mineRes = await request(app).get('/api/org-profiles/mine').set('Authorization', `Bearer ${aliceLogin!.token}`)
+      const adminProfileRes = await request(app).get('/api/admin/org-profile').set('Authorization', `Bearer ${aliceLogin!.token}`)
+
+      // 在 shadow 下双成员管理员切到 '\u00a0corp' 却覆写 'corp' 档案
+      await setMode('shadow')
+      const dual = await newUser({ isAdmin: true })
+      await q(`INSERT INTO user_roles (user_id, role_id) VALUES ($1, 'admin')`, [dual.id])
+      await q(`INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true), ($1, $3, true)`, [dual.id, orgSpaced, orgPlain])
+      const dualLogin = await authService.login(dual.email, PASSWORD, { tenantId: orgSpaced })
+      const putProfileRes = await request(app)
+        .put('/api/admin/org-profile')
+        .set('Authorization', `Bearer ${dualLogin!.token}`)
+        .send({ name: 'Pwned From Spaced Org', shortName: 'PWN', expectedVersion: 0 })
+      const orgBNameAfter = String((await q(`SELECT name FROM org_profiles WHERE org_id = $1`, [orgPlain]))[0]?.name)
+      await q(`DELETE FROM user_orgs WHERE user_id = $1`, [dual.id])
+      await setMode('enforcing')
+
+      expect({
+        strictListContainsOrgBInt: listedIntIds.includes(intBId),
+        strictAckOrgBStatus: ackRes.status,
+        strictAckOrgBAcked: alertAcked,
+        aliceHttpLoginTenant: aliceHttpLogin.body?.data?.user?.tenantId ?? null,
+        bobHttpLoginWithSpacedTenant: bobHttpLogin.body?.data?.user?.tenantId ?? null,
+        mineCurrentOrgId: mineRes.body?.data?.currentOrgId ?? null,
+        adminProfileStatus: adminProfileRes.status,
+        shadowPutStatus: putProfileRes.status,
+        shadowOrgBNameAfter: orgBNameAfter,
+      }).toEqual({
+        strictListContainsOrgBInt: false,
+        strictAckOrgBStatus: 404,
+        strictAckOrgBAcked: false,
+        aliceHttpLoginTenant: orgSpaced,
+        bobHttpLoginWithSpacedTenant: null,
+        mineCurrentOrgId: orgSpaced,
+        adminProfileStatus: 200,
+        shadowPutStatus: 200,
+        shadowOrgBNameAfter: 'OrgB Original',
+      })
+    })
+
+    it('a person skipped as belonging elsewhere is not switched off by a later departure', async () => {
+      await setMode('shadow')
+      const roleA = `role_f3b_${uid()}`
+      await q(`INSERT INTO roles (id, name) VALUES ($1, $1)`, [roleA])
+      const aliceP = person('f3balice')
+      const staysP = person('f3bstays')
+      const aliceId = (await newUser({ email: aliceP.email })).id
+      const staysId = (await newUser({ email: staysP.email })).id
+      await q(`INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2)`, [aliceId, roleA])
+      await q(`INSERT INTO user_permissions (user_id, permission_code) VALUES ($1, 'approvals:read')`, [aliceId])
+      await q(`INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, 'default', true)`, [staysId])
+
+      // 在 B(default) 创建 mark_inactive 同步连接并挂接 alice 的历史 linked 行
+      const deptB = `dept-f3b-${uid()}`
+      const corpB = `corp-f3b-${uid()}`
+      armDirectory(deptB, [aliceP, staysP])
+      const intB = await sync.createDirectoryIntegration({
+        name: `int-f3b-${uid()}`, corpId: corpB, appKey: `key-f3b-${uid()}`, appSecret: 'secret', defaultDeprovisionPolicy: 'mark_inactive',
+      } as never)
+      for (const [p, uId] of [[aliceP, aliceId], [staysP, staysId]] as const) {
+        const accId = String((await q(
+          `INSERT INTO directory_accounts (integration_id, corp_id, external_user_id, union_id, open_id, external_key, name, email, is_active, last_seen_at)
+           VALUES ($1::uuid, $2, $3, $4, $5, $4, $6, $7, true, now()) RETURNING id`,
+          [intB.id, corpB, p.ext, p.unionId, p.openId, p.name, p.email],
+        ))[0].id)
+        await q(`INSERT INTO directory_account_links (directory_account_id, local_user_id, link_status, match_strategy) VALUES ($1::uuid, $2, 'linked', 'manual')`, [accId, uId])
+      }
+
+      // 切到 enforcing：此时库里无双成员，切换 200 成功
+      const sw = await request(app).post('/api/admin/orgs/rules/single-home').set('Authorization', `Bearer ${adminToken}`).send({ mode: 'enforcing' })
+      expect(sw.status).toBe(200)
+
+      // 第 1 轮 B 同步：alice 因无 home 且持有旧授权被 isHomeOrgElsewhere 判定归属别处，记入 directory_home_org_reviews
+      const r1 = await sync.syncDirectoryIntegration(intB.id, 'system:sync-b', 'manual')
+      expect(r1.run.status).toBe('completed')
+      const reviewsAfterR1 = await q(`SELECT 1 FROM directory_home_org_reviews WHERE integration_id = $1::uuid AND user_id = $2`, [intB.id, aliceId])
+      expect(reviewsAfterR1.length).toBe(1)
+
+      // 第 2 轮 B 同步：alice 从 B 钉钉移除，homeElsewhereRowSql 只看 user_home_org 漏掉该分支，mark_inactive 直接封号
+      armDirectory(deptB, [staysP])
+      const r2 = await sync.syncDirectoryIntegration(intB.id, 'system:sync-b', 'manual')
+      expect(r2.run.status).toBe('completed')
+      const aliceIsActive = (await q(`SELECT is_active FROM users WHERE id = $1`, [aliceId]))[0]?.is_active
+      expect({ aliceReviewedInR1: reviewsAfterR1.length, aliceIsActiveAfterR2: aliceIsActive })
+        .toEqual({ aliceReviewedInR1: 1, aliceIsActiveAfterR2: true })
+    })
+
+    it('the group destination routes refuse an organization outside the home, named or not', async () => {
+      await setMode('enforcing')
+      const orgA = await newOrg(`org-f4c-a-${uid()}`)
+      const orgB = await newOrg(`org-f4c-b-${uid()}`)
+      const user = await newUser({ isAdmin: true })
+      await q(`INSERT INTO user_roles (user_id, role_id) VALUES ($1, 'admin')`, [user.id])
+      await q(`INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true)`, [user.id, orgA])
+      await bypassing(`INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true)`, [user.id, orgB])
+
+      const destBId = `dest-f4c-${uid()}`
+      await q(
+        `INSERT INTO dingtalk_group_destinations (id, name, webhook_url, enabled, created_by, org_id)
+         VALUES ($1, 'OrgB Secret Group', 'https://oapi.dingtalk.com/robot/send?access_token=orgb-secret', true, $2, $3)`,
+        [destBId, ADMIN_ID, orgB],
+      )
+      const sentUrls: string[] = []
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+        sentUrls.push(String(input))
+        return new Response(JSON.stringify({ errcode: 0, errmsg: 'ok' }), { status: 200, headers: { 'content-type': 'application/json' } })
+      })
+
+      try {
+        const loginA = await authService.login(user.email, PASSWORD, { tenantId: orgA })
+        const authHeader = `Bearer ${loginA!.token}`
+        // 对照：无 ?orgId 时看不到 orgB 目标
+        const listNoOrg = await request(app).get('/api/multitable/dingtalk-groups').set('Authorization', authHeader)
+        const listNoOrgIds = ((listNoOrg.body?.data?.destinations ?? []) as Array<{ id: string }>).map((d) => d.id)
+        // 带 ?orgId=orgB 全部穿透
+        const listOrgB = await request(app).get(`/api/multitable/dingtalk-groups?orgId=${orgB}`).set('Authorization', authHeader)
+        const listOrgBIds = ((listOrgB.body?.data?.destinations ?? []) as Array<{ id: string }>).map((d) => d.id)
+        const delivOrgB = await request(app).get(`/api/multitable/dingtalk-groups/${destBId}/deliveries?orgId=${orgB}`).set('Authorization', authHeader)
+        const patchOrgB = await request(app).patch(`/api/multitable/dingtalk-groups/${destBId}?orgId=${orgB}`).set('Authorization', authHeader).send({ name: 'Hijacked' })
+        const testSendOrgB = await request(app).post(`/api/multitable/dingtalk-groups/${destBId}/test-send?orgId=${orgB}`).set('Authorization', authHeader).send({})
+        const testedAtAfter = (await q(`SELECT last_tested_at FROM dingtalk_group_destinations WHERE id = $1`, [destBId]))[0]?.last_tested_at !== null
+        const delOrgB = await request(app).delete(`/api/multitable/dingtalk-groups/${destBId}?orgId=${orgB}`).set('Authorization', authHeader)
+
+        expect({
+          listNoOrgContainsB: listNoOrgIds.includes(destBId),
+          listWithOrgBStatus: listOrgB.status,
+          listWithOrgBContainsB: listOrgBIds.includes(destBId),
+          deliveriesStatus: delivOrgB.status,
+          patchStatus: patchOrgB.status,
+          testSendStatus: testSendOrgB.status,
+          testSendReachedServiceAndWroteDb: testedAtAfter,
+          deleteStatus: delOrgB.status,
+        }).toEqual({
+          listNoOrgContainsB: false,
+          listWithOrgBStatus: 403,
+          listWithOrgBContainsB: false,
+          deliveriesStatus: 403,
+          patchStatus: 403,
+          testSendStatus: 403,
+          testSendReachedServiceAndWroteDb: false,
+          deleteStatus: 403,
+        })
+      } finally {
+        await bypassing(`DELETE FROM user_orgs WHERE user_id = $1 AND org_id = $2`, [user.id, orgB])
+      }
     })
   })
 

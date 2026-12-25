@@ -7,6 +7,7 @@ import {
 import type { DataSourceConfig, DbValue, QueryOptions, QueryResult, SchemaInfo, TableInfo } from './BaseAdapter'
 import { parseSqlServerEndpoint } from '@metasheet/mssql-readonly-utils'
 import { SCHEMA_DETAIL_BUDGET_DISABLED } from './schema-detail-budget'
+import { exactOrgId } from '../org/org-membership-at-home'
 
 /**
  * Narrow, READ-ONLY data-source surface handed to the integration plugin so the Data
@@ -598,7 +599,7 @@ export function createDataSourcePluginFacade(
     // The three refusals below are decided from caller input alone. They carry a reason, look
     // nothing up and do not resolve the manager — their cost cannot depend on the id.
     const principal = requirePrincipal(options?.principal, 'principal_missing')
-    const requestedTenant = typeof options?.tenantId === 'string' ? options.tenantId.trim() : ''
+    const requestedTenant = exactOrgId(options?.tenantId) ?? ''
     if (!requestedTenant) {
       throw unavailable(`Data source with id '${dataSourceId}' not found`, 'tenant_missing')
     }

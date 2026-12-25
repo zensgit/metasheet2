@@ -816,7 +816,7 @@ suite('MO-A3a home organization (real tables)', () => {
       expect([await homeOf(userId), await activeOrgs(userId)]).toEqual([org, [org]])
     })
 
-    it('1c a pending admission gets no home; activation decides it, and what the account was given comes with it', async () => {
+    it('1c once enforced, a pending admission is given nothing to carry; activation decides its home and the next run grants', async () => {
       const prior = process.env.DIRECTORY_PENDING_ACTIVATION_ENABLED
       process.env.DIRECTORY_PENDING_ACTIVATION_ENABLED = 'true'
       try {
@@ -838,13 +838,13 @@ suite('MO-A3a home organization (real tables)', () => {
         const run = async () => (await sync.syncDirectoryIntegration(integration.id, 'system:home', 'manual')).run.status
         expect(await run()).toBe('completed')
         const userId = String((await q(`SELECT id FROM users WHERE email = $1 AND activation_status = 'pending_activation'`, [p.email]))[0].id)
-        expect([await homeOf(userId), await activeOrgs(userId)]).toEqual([null, []])
-        expect(await given(userId)).toEqual([1, 1, 0])
-        // A later run of the same connection treats the account as its own.
+        expect([await homeOf(userId), await activeOrgs(userId), await given(userId)]).toEqual([null, [], [0, 0, 0]])
         expect(await run()).toBe('completed')
-        expect(await given(userId)).toEqual([1, 1, 0])
+        expect(await given(userId)).toEqual([0, 0, 0])
         await activation.activatePendingUser({ userId, mode: 'admin_no_password', adminUserId: ADMIN.id })
         expect([await homeOf(userId), await activeOrgs(userId)]).toEqual(['default', ['default']])
+        expect(await run()).toBe('completed')
+        expect(await given(userId)).toEqual([1, 1, 0])
       } finally {
         if (prior === undefined) delete process.env.DIRECTORY_PENDING_ACTIVATION_ENABLED
         else process.env.DIRECTORY_PENDING_ACTIVATION_ENABLED = prior
@@ -860,24 +860,19 @@ suite('MO-A3a home organization (real tables)', () => {
       return userId
     }
 
-    it('1d a pending account takes its grants into the organization of its connection, and into no other', async () => {
+    it('1d a pending account that already holds a grant is activated nowhere until it is revoked', async () => {
       const [own, other] = [await newOrg(), await newOrg()]
       const userId = await awaitingWithGrant(own)
-      expect((await moveHome(userId, other)).body.error?.code).toBe('HOME_ORG_GRANTS_REMAIN')
-      await refused(join(userId, other), 'uo_home_elsewhere')
+      for (const org of [own, other]) {
+        expect((await moveHome(userId, org)).body.error?.code).toBe('HOME_ORG_GRANTS_REMAIN')
+        await refused(join(userId, org), 'uo_home_elsewhere')
+      }
+      await expect(activation.activatePendingUser({ userId, mode: 'admin_no_password', adminUserId: ADMIN.id }))
+        .rejects.toMatchObject({ code: 'ACTIVATE_HOME_ORG_ELSEWHERE' })
+      expect([await homeOf(userId), await activeOrgs(userId)]).toEqual([null, []])
+      await q(`DELETE FROM user_permissions WHERE user_id = $1`, [userId])
       await activation.activatePendingUser({ userId, mode: 'admin_no_password', adminUserId: ADMIN.id })
       expect([await homeOf(userId), await activeOrgs(userId)]).toEqual([own, [own]])
-
-      // Held by two organizations, nothing says where the grant came from: activation waits for it to be revoked.
-      const shared = await awaitingWithGrant(own, other)
-      for (const orgId of [own, other]) {
-        await expect(activation.activatePendingUser({ userId: shared, orgId, mode: 'admin_no_password', adminUserId: ADMIN.id }))
-          .rejects.toMatchObject({ code: 'ACTIVATE_HOME_ORG_ELSEWHERE' })
-      }
-      expect([await homeOf(shared), await activeOrgs(shared)]).toEqual([null, []])
-      await q(`DELETE FROM user_permissions WHERE user_id = $1`, [shared])
-      await activation.activatePendingUser({ userId: shared, orgId: other, mode: 'admin_no_password', adminUserId: ADMIN.id })
-      expect([await homeOf(shared), await activeOrgs(shared)]).toEqual([other, [other]])
     })
 
     it('1e sync leaves alone a pending account that another organization holds, and one with grants from nowhere known', async () => {

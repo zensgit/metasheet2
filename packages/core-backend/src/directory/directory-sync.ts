@@ -2,7 +2,7 @@ import { DirectoryConnectionError, assertDirectoryConnectionEnabled, withDirecto
 import { assertDirectoryConnectionOrgOpen, directorySourceRefusalOf, resolveDirectorySourceRefusal } from './org-directory-sources'
 import { findOtherDirectoryAccountOwners } from './directory-account-owners'
 import { recordDirectoryAccountOwnerConflict } from './account-owner-review'
-import { homeElsewhereRowSql, isHomeOrgElsewhere, refusingOutsideHome } from '../org/home-org'
+import { belongsElsewhereRowSql, isHomeOrgElsewhere, isSingleHomeEnforced, refusingOutsideHome } from '../org/home-org'
 import { DirectoryUserPaginationError } from './directory-user-pagination'
 import { readDirectoryIdentityVerification, type DirectoryIdentityVerification } from './integration-identity'
 import * as bcrypt from 'bcryptjs'
@@ -1698,7 +1698,7 @@ export async function applyDirectoryDeprovisionPolicies(
         AND a.is_active = FALSE
         AND NOT ${orgVouchExists({ user: 'l.local_user_id', prospectiveParam: 3, orgParam: 2 })}
         -- MO-A3a: a person of another organization is not this connection's to switch off.
-        AND NOT ${homeElsewhereRowSql('l.local_user_id', '$2')}`,
+        AND NOT ${belongsElsewhereRowSql('l.local_user_id', '$2::text')}`,
     [options.deactivatedAccountIds, orgId, noProspectiveDeactivation()],
   )
 
@@ -4932,7 +4932,14 @@ export async function syncDirectoryIntegration(
         else unmatchedCount += 1
 
         if (linkStatus === 'linked' && localUserId && directoryUser && !belongsElsewhere) {
-          linkedUserIdByExternalUserId.set(account.external_user_id, localUserId)
+          // MO-A3a: once enforced, a pending account is given no projected group, role or admission. Its home is
+          // decided at activation, and what it already held could not be traced to an organization by then; it gets
+          // them from the first run after it is activated.
+          const awaitingActivation = (newlyAdmittedUserSnapshots.get(localUserId)
+            ?? syncAccess.lockedUsers.get(localUserId))?.activationStatus === 'pending_activation'
+          if (!awaitingActivation || !(await isSingleHomeEnforced(client))) {
+            linkedUserIdByExternalUserId.set(account.external_user_id, localUserId)
+          }
         }
 
         if (

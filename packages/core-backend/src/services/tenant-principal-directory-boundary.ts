@@ -59,6 +59,7 @@
  * FAIL-CLOSED. Any malformed input, and any error the query raises, yields `member: false` — never a
  * throw the plugin might catch into a permissive branch, and never a silent `true`.
  */
+import { exactOrgId } from '../org/org-membership-at-home'
 
 export type TenantPrincipalDirectoryQueryFn = (
   sql: string,
@@ -99,7 +100,7 @@ function normalizeMembershipQuery(input: unknown): TenantMembershipQueryV1 | nul
   if (!Object.prototype.hasOwnProperty.call(record, 'userId')) return null
   if (!Object.prototype.hasOwnProperty.call(record, 'tenantId')) return null
   const userId = typeof record.userId === 'string' ? record.userId.trim() : ''
-  const tenantId = typeof record.tenantId === 'string' ? record.tenantId.trim() : ''
+  const tenantId = exactOrgId(record.tenantId) ?? ''
   if (!userId || !tenantId) return null
   return Object.freeze({ userId, tenantId })
 }
