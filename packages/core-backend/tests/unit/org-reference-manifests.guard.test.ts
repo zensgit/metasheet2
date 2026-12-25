@@ -19,11 +19,11 @@ import { describe, expect, it } from 'vitest'
 import { checkPayloadWriters, createPayloadProgram, payloadTypeDigest, payloadWriterDigest, type PayloadBinding } from '../org-isolation/payload-digest'
 import { unboundJsonWriterSites } from '../org-isolation/json-writer-sites'
 import { OWNERSHIP_RESOLVERS, ownershipBasis, parentChain } from '../org-isolation/ownership'
-import { aoiAlignmentProblems, migrationRegistrationProblems, tablesCreatedIn, unboundReasonProblems } from '../org-isolation/manifest-checks'
+import { aoiAlignmentProblems, migrationRegistrationProblems, tablesCreatedIn, unboundAcceptanceProblems, unboundReasonProblems } from '../org-isolation/manifest-checks'
 import { PERSISTED_REFERENCES } from '../org-isolation/manifests/persisted-references'
 import { REFERENCE_COLUMNS } from '../org-isolation/manifests/reference-columns'
 import { RETIRED_TABLES } from '../org-isolation/manifests/retired-tables'
-import { UNBOUND_JSON_WRITERS, UNBOUND_REASONS } from '../org-isolation/manifests/unbound-json-writers'
+import { UNBOUND_JSON_WRITERS, UNBOUND_OWNER_ACCEPTANCE, UNBOUND_REASONS } from '../org-isolation/manifests/unbound-json-writers'
 import { TABLE_CLASSES } from '../org-isolation/manifests/table-classes'
 
 const backend = path.resolve(__dirname, '../..')
@@ -347,6 +347,16 @@ const normalize = (row: { id: string }) => ({ ...row${normalize} })`
 
   it('E11 closed world: every row left in the backlog says why, naming the functions, and no reason is left over', () => {
     expect(unboundReasonProblems(UNBOUND_JSON_WRITERS, UNBOUND_REASONS)).toEqual([])
+  })
+
+  it('E11 closed world: every owner slice of an unbound row has its acceptance on record', () => {
+    expect(unboundAcceptanceProblems(UNBOUND_JSON_WRITERS, PERSISTED_REFERENCES, UNBOUND_OWNER_ACCEPTANCE)).toEqual([])
+    const sites = ['alpha.data | src/a.ts | f | 1']
+    const json = { 'alpha.data': { refs: 'none' as const, owner: 'MO-H1' } }
+    expect(unboundAcceptanceProblems(sites, json, {})).toEqual(['MO-H1: rows left unbound without an acceptance record'])
+    expect(unboundAcceptanceProblems(sites, json, { 'MO-H1': 'yes', 'MO-H2': 'pending' }))
+      .toEqual(['MO-H1: "yes" is neither pending nor accepted: <who, when>', 'MO-H2: an acceptance record without a backlog row'])
+    expect(unboundAcceptanceProblems(sites, json, { 'MO-H1': 'accepted: MO-H1 2027-01-02' })).toEqual([])
   })
 
   it('E11 closed world: a backlog row without a reason, a reason without a row and an unnamed function are reported (negative case)', () => {

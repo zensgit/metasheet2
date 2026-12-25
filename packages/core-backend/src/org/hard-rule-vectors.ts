@@ -4,11 +4,15 @@
  * (`created_by` of a rule, a token, a webhook), a property of a set of rows (a template used by two organizations, a
  * person in two), and a class of rows no single reference shows (dependencies written with no target sheet).
  */
-import { CANCEL_ROUND_TEMPLATE_ID } from '../db/seeds/approval-cancel-round-published-definition'
+import { CANCEL_ROUND_TEMPLATE_ID, CANCEL_ROUND_TEMPLATE_KEY } from '../db/seeds/approval-cancel-round-published-definition'
 import type { ScanCheck } from './hard-rule-types'
 
 const counts = (select: { violations?: string; unresolved?: string; listed?: string }, from: string): string =>
   `SELECT ${select.violations ?? '0'} AS violations, 0 AS dangling, ${select.unresolved ?? '0'} AS unresolved, ${select.listed ?? '0'} AS listed FROM ${from}`
+
+/** The one approval template the platform itself ships: verified by its identity, not by a label on the row. */
+const builtInTemplate = (alias: string): string =>
+  `COALESCE(${alias}.id::text = '${CANCEL_ROUND_TEMPLATE_ID}' AND ${alias}.key = '${CANCEL_ROUND_TEMPLATE_KEY}', false)`
 
 /** Hand-written checks, beside the ones generated from the manifests. */
 export const HARD_RULE_EXTRA_CHECKS: ReadonlyArray<ScanCheck> = [
@@ -18,6 +22,34 @@ export const HARD_RULE_EXTRA_CHECKS: ReadonlyArray<ScanCheck> = [
     sql: counts({ unresolved: "count(*) FILTER (WHERE COALESCE(depends_on_sheet_id, '') = '')" }, 'public.formula_dependencies'),
   },
   { id: 'v:V-13.rule-owner', kind: 'p-live', table: 'automation_rules', column: 'created_by', owner: 'MO-H5', person: { kind: 'user' } },
+  // V-14 asks for more than one organization: a chart's view and fields, and a panel's chart and fields, belong to the
+  // very sheet of the chart or dashboard.
+  {
+    id: 'v:V-14.chart-view-of-another-sheet', kind: 'sql', owner: 'MO-H2',
+    needs: ['multitable_charts.sheet_id', 'multitable_charts.view_id', 'meta_views.sheet_id'],
+    sql: counts({ violations: 'count(*)' }, `public.multitable_charts c JOIN public.meta_views v ON v.id = c.view_id
+      WHERE v.sheet_id <> c.sheet_id`),
+  },
+  {
+    id: 'v:V-14.chart-field-of-another-sheet', kind: 'sql', owner: 'MO-H2',
+    needs: ['multitable_charts.sheet_id', 'multitable_charts.data_source', 'meta_fields.sheet_id'],
+    sql: counts({ violations: 'count(*)' }, `(SELECT DISTINCT c.id, f.id AS field FROM public.multitable_charts c
+      CROSS JOIN LATERAL jsonb_path_query(c.data_source::jsonb, 'lax $.keyvalue() ? (@.key like_regex "FieldId$").value', '{}'::jsonb, true) AS j
+      JOIN public.meta_fields f ON f.id = j #>> '{}' WHERE f.sheet_id <> c.sheet_id) x`),
+  },
+  {
+    id: 'v:V-14.panel-chart-or-field-of-another-sheet', kind: 'sql', owner: 'MO-H2',
+    needs: ['multitable_dashboards.sheet_id', 'multitable_dashboards.panels', 'multitable_charts.sheet_id', 'meta_fields.sheet_id'],
+    sql: counts({ violations: 'count(*)' }, `(
+      SELECT d.id, j #>> '{}' AS ref FROM public.multitable_dashboards d
+        CROSS JOIN LATERAL jsonb_path_query(d.panels::jsonb, 'lax $[*].chartId') AS j
+        JOIN public.multitable_charts c ON c.id = j #>> '{}' WHERE c.sheet_id <> d.sheet_id
+      UNION
+      SELECT d.id, f.id FROM public.multitable_dashboards d
+        CROSS JOIN LATERAL (SELECT jsonb_path_query(d.panels::jsonb, 'lax $[*].metricConfig.valueFieldId') AS v
+          UNION ALL SELECT jsonb_path_query(d.panels::jsonb, 'lax $[*].filterConfig.fieldId')) j
+        JOIN public.meta_fields f ON f.id = j.v #>> '{}' WHERE f.sheet_id <> d.sheet_id) x`),
+  },
   {
     id: 'v:V-18.plugin-table-on-shared-base', kind: 'sql', owner: 'MO-H10',
     needs: ['meta_sheets.base_id', 'meta_sheets.deleted_at', 'plugin_multitable_object_registry.project_id'],
@@ -30,13 +62,36 @@ export const HARD_RULE_EXTRA_CHECKS: ReadonlyArray<ScanCheck> = [
     retired: [{ column: 'revoked', is: 'true' }, { column: 'revoked_at', is: 'set' }, { column: 'expires_at', is: 'past' }],
   },
   { id: 'v:V-21.webhook-owner', kind: 'p-live', table: 'multitable_webhooks', column: 'created_by', owner: 'MO-H16', person: { kind: 'user' } },
+  // A token or a file that nothing refers to still needs an organization of its own.
+  {
+    id: 'v:V-20.token-without-organization', kind: 'sql', owner: 'MO-H3',
+    needs: ['multitable_api_tokens.org_id', 'multitable_api_tokens.revoked'],
+    sql: counts({ unresolved: "count(*) FILTER (WHERE COALESCE(org_id::text, '') = '' AND revoked IS NOT TRUE)" }, 'public.multitable_api_tokens'),
+  },
+  {
+    id: 'v:V-35.file-without-organization', kind: 'sql', owner: 'MO-H12', needs: ['files.org_id', 'files.blob_purged_at'],
+    sql: counts({ unresolved: "count(*) FILTER (WHERE COALESCE(org_id::text, '') = '' AND blob_purged_at IS NULL)" }, 'public.files'),
+  },
+  // MO-H7a attributes templates: what it could not attribute (legacy) blocks the switch, and only the built-in
+  // template may call itself a system row (ADR v5 B.3 shape 3, X.8 E5).
+  {
+    id: 'v:V-29.template-attributed-legacy', kind: 'sql', owner: 'MO-H7a', needs: ['approval_templates.org_attribution'],
+    sql: counts({ violations: "count(*) FILTER (WHERE t.org_attribution = 'legacy')" }, 'public.approval_templates t'),
+  },
+  {
+    id: 'v:V-29.system-template-not-built-in', kind: 'sql', owner: 'MO-H7a',
+    needs: ['approval_templates.org_attribution', 'approval_templates.key'],
+    sql: counts({ violations: `count(*) FILTER (WHERE t.org_attribution = 'system' AND NOT ${builtInTemplate('t')})` }, 'public.approval_templates t'),
+  },
   {
     id: 'v:V-29.template-used-by-several-organizations', kind: 'sql', owner: 'MO-H7a',
-    needs: ['approval_instances.template_id', 'approval_instances.org_id'],
-    // The seeded cancel-round template is a system row, shared by design (B.3 shape 3).
-    sql: counts({ violations: 'count(*)' }, `(SELECT template_id FROM public.approval_instances
-      WHERE template_id IS NOT NULL AND template_id <> '${CANCEL_ROUND_TEMPLATE_ID}' AND COALESCE(org_id, '') <> ''
-      GROUP BY template_id HAVING count(DISTINCT org_id) > 1) t`),
+    needs: ['approval_instances.template_id', 'approval_instances.org_id', 'approval_templates.key'],
+    // The built-in cancel-round template is shared by design (B.3 shape 3). A business template used by two
+    // organizations is not promoted to a system row: each gets its own copy (X.8 E5).
+    sql: counts({ violations: 'count(*)' }, `(SELECT i.template_id FROM public.approval_instances i
+      WHERE i.template_id IS NOT NULL AND COALESCE(i.org_id, '') <> ''
+        AND NOT EXISTS (SELECT 1 FROM public.approval_templates t WHERE t.id = i.template_id AND ${builtInTemplate('t')})
+      GROUP BY i.template_id HAVING count(DISTINCT i.org_id) > 1) x`),
   },
   {
     id: 'v:V-36.person-in-several-organizations', kind: 'sql', owner: 'MO-A3a', needs: ['user_orgs.is_active'],
@@ -89,13 +144,14 @@ export const HARD_RULE_VECTORS: Readonly<Record<string, HardRuleVector>> = {
   'V-11': of(actions, 'x:integration_pipelines.project_id'),
   'V-12': none('the data leaves the platform under the send switches; no reference crosses organizations'),
   'V-13': of('v:V-13.rule-owner'),
-  'V-14': of('x:multitable_charts.view_id', 'x:multitable_charts.sheet_id', 'json:multitable_charts.data_source', 'json:multitable_dashboards.panels'),
+  'V-14': of('x:multitable_charts.view_id', 'x:multitable_charts.sheet_id', 'json:multitable_charts.data_source', 'json:multitable_dashboards.panels',
+    'v:V-14.chart-view-of-another-sheet', 'v:V-14.chart-field-of-another-sheet', 'v:V-14.panel-chart-or-field-of-another-sheet'),
   'V-15': of('json:meta_views.config'),
   'V-16': of('x:meta_sheets.copied_from_sheet_id', fieldProperty),
   'V-17': of('x:meta_multitable_template_installs.base_id', 'org:meta_multitable_custom_templates.tenant_id'),
   'V-18': of('v:V-18.plugin-table-on-shared-base'),
   'V-19': of(fieldProperty),
-  'V-20': of('x:multitable_api_tokens.base_ids', 'x:multitable_api_tokens.sheet_ids', 'v:V-20.token-creator'),
+  'V-20': of('x:multitable_api_tokens.base_ids', 'x:multitable_api_tokens.sheet_ids', 'v:V-20.token-creator', 'v:V-20.token-without-organization'),
   'V-21': of('x:multitable_webhooks.sheet_id', 'v:V-21.webhook-owner'),
   'V-22': of('json:meta_comments.mentions'),
   'V-23': of(records, 'json:meta_records_trash.data'),
@@ -105,7 +161,8 @@ export const HARD_RULE_VECTORS: Readonly<Record<string, HardRuleVector>> = {
   'V-26': of('x:approval_record_projection.base_id'),
   'V-27': of('x:elearning_stats_multitable_sheets.base_id', 'org:elearning_stats_multitable_sheets.org_id'),
   'V-28': of('x:integration_stock_prep_project_target.sheet_id', 'x:integration_stock_prep_project_target.object_id'),
-  'V-29': of('v:V-29.template-used-by-several-organizations', 'x:approval_instances.template_id'),
+  'V-29': of('v:V-29.template-used-by-several-organizations', 'x:approval_instances.template_id', 'v:V-29.template-attributed-legacy',
+    'v:V-29.system-template-not-built-in'),
   'V-30': of('json:approval_published_definitions.runtime_graph', 'json:approval_template_versions.approval_graph',
     'json:approval_templates.visibility_scope', 'json:approval_template_versions.form_schema'),
   'V-31': of('x:approval_instances.template_id', 'org:approval_instances.org_id'),
@@ -113,7 +170,7 @@ export const HARD_RULE_VECTORS: Readonly<Record<string, HardRuleVector>> = {
     'json:approval_comments.mentions'),
   'V-33': of(groups, 'x:approval_template_group_links.template_id'),
   'V-34': of('json:approval_template_versions.form_schema'),
-  'V-35': of('x:approval_attachments.instance_id', 'x:multitable_attachments.storage_file_id'),
+  'V-35': of('x:approval_attachments.instance_id', 'x:multitable_attachments.storage_file_id', 'v:V-35.file-without-organization'),
   'V-36': of('v:V-36.person-in-several-organizations', 'v:V-36.active-person-without-organization'),
   'V-37': of('x:platform_member_group_members.group_id', 'p-live:platform_member_group_members.user_id', 'v:V-37.scope-template-spanning-organizations'),
   'V-38': of('p-live:directory_account_links.local_user_id', 'p-live:user_external_identities.local_user_id'),

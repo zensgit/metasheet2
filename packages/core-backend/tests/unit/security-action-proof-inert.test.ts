@@ -278,7 +278,11 @@ describe('production binding', () => {
 
 describe('module boundaries', () => {
   it('names the table only in the audited modules; the migration runner mentions it in its help text only', () => {
-    const files = listSourceFiles(SRC).filter((file) => readFileSync(file, 'utf8').includes(TABLE))
+    // MO-H0: the hard-rule readiness scan also names the table: it counts cross-organization references and only
+    // reads (org-hard-rule-spec.guard.test.ts refuses a write statement in the scan modules). Checked, then set aside.
+    const orgScan = path.join(SRC, 'org', 'hard-rule-spec-generated.ts')
+    expect(readFileSync(orgScan, 'utf8')).toContain(TABLE)
+    const files = listSourceFiles(SRC).filter((file) => readFileSync(file, 'utf8').includes(TABLE) && file !== orgScan)
     const runner = path.join(SRC, 'db', 'migrate.ts')
     // Service statements, the admin-grant storage writer, the creating migration, the proof-set
     // constraint migration, the scope migration, the runner help text, and the MO-A2a organization-id column list
@@ -287,10 +291,7 @@ describe('module boundaries', () => {
     const directorySources = path.join(SRC, 'directory', 'org-directory-sources.ts')
     const registryColumns = path.join(SRC, 'db', 'migrations', '_org-registry-columns.ts')
     expect(readFileSync(registryColumns, 'utf8').match(new RegExp(`'${TABLE}\\.[a-z_]+'`, 'g'))).toEqual([`'${TABLE}.org_id'`])
-    // MO-H0: the hard-rule readiness scan counts the challenge rows' cross-organization references (read-only;
-    // org-hard-rule-spec.guard.test.ts refuses a write statement in the scan modules).
-    const orgScan = path.join(SRC, 'org', 'hard-rule-spec-generated.ts')
-    expect(files.sort()).toEqual([SERVICE, PROOF_STORAGE, MIGRATION, PROOF_SET_MIGRATION, SCOPE_MIGRATION, runner, registryColumns, directorySources, orgScan].sort())
+    expect(files.sort()).toEqual([SERVICE, PROOF_STORAGE, MIGRATION, PROOF_SET_MIGRATION, SCOPE_MIGRATION, runner, registryColumns, directorySources].sort())
     const help = readFileSync(runner, 'utf8')
     expect(help).not.toMatch(new RegExp(`(?:FROM|INTO|UPDATE|TABLE|JOIN|regclass\\(')\\s*${TABLE}`))
     expect(help.split(TABLE)).toHaveLength(3)

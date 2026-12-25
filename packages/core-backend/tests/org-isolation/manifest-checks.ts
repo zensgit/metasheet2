@@ -76,6 +76,17 @@ export function unboundReasonProblems(sites: readonly string[], reasons: Readonl
   return problems
 }
 
+/** MO-H0 E11: each owner slice of a row left unbound has its acceptance on record ('pending' until it accepts). */
+export function unboundAcceptanceProblems(sites: readonly string[], json: Manifests['json'], acceptance: Readonly<Record<string, string>>): string[] {
+  const owners = new Set(sites.map(site => json[site.split(' | ')[0]]?.owner ?? '?'))
+  const problems = [...owners].filter(owner => !acceptance[owner]).map(owner => `${owner}: rows left unbound without an acceptance record`)
+  for (const [owner, state] of Object.entries(acceptance)) {
+    if (!owners.has(owner)) problems.push(`${owner}: an acceptance record without a backlog row`)
+    else if (state !== 'pending' && !/^accepted: \S/.test(state)) problems.push(`${owner}: "${state}" is neither pending nor accepted: <who, when>`)
+  }
+  return problems.sort()
+}
+
 /** Tables a migration creates with no table-class row and no retirement entry, and retirement entries gone stale. */
 export function migrationRegistrationProblems(created: Set<string>, classes: Manifests['classes'], retired: readonly string[]): { missing: string[]; staleRetired: string[] } {
   return {

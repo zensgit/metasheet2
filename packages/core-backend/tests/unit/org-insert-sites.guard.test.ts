@@ -110,7 +110,12 @@ function mutated(file: string, passage: string, replacement: string): Overrides 
 }
 
 const PLANT = `${SRC}/services/zz-planted-writer.ts`
-const planted = (...lines: string[]) => problems(censusWith({ [PLANT]: lines.join('\n') }))
+// A negative case asserts only what its own change adds: one unregistered insert in the real tree reds the case that
+// compares the whole tree, not every control as well.
+const BASELINE = new Set(problems(census.sites))
+const added = (sites: readonly InsertSite[], rows: Readonly<Record<string, InsertSiteRow>> = ROWS): string[] =>
+  problems(sites, rows).filter(problem => !BASELINE.has(problem))
+const planted = (...lines: string[]) => added(censusWith({ [PLANT]: lines.join('\n') }))
 
 describe('MO-H0 insert census', () => {
   it('reads the real trees', () => {
@@ -167,13 +172,13 @@ describe('MO-H0 insert census: negative controls', () => {
   it('turns red when a row is deleted', () => {
     const [id] = Object.keys(STATEMENT_INSERT_SITES)
     const { [id]: _deleted, ...rest } = ROWS
-    expect(problems(census.sites, rest)).toEqual([expect.stringContaining(id)])
-    expect(problems(census.sites, rest)[0]).toMatch(/^unregistered insert at /)
+    expect(added(census.sites, rest)).toEqual([expect.stringContaining(id)])
+    expect(added(census.sites, rest)[0]).toMatch(/^unregistered insert at /)
   })
 
   it('turns red when an insert is removed', () => {
     const file = `${SRC}/multitable/copy-sheet-service.ts`
-    expect(problems(censusWith(mutated(file, 'INSERT INTO record_permissions (', 'SELECT record_permissions ('))))
+    expect(added(censusWith(mutated(file, 'INSERT INTO record_permissions (', 'SELECT record_permissions ('))))
       .toEqual([expect.stringMatching(/^row without an insert \(removed or rewritten\): record_permissions \| /)])
   })
 
@@ -183,7 +188,7 @@ describe('MO-H0 insert census: negative controls', () => {
     ['the parent key of a SQL insert', `${SRC}/multitable/copy-sheet-service.ts`,
       'INSERT INTO record_permissions (sheet_id, ', 'INSERT INTO record_permissions (', 'record_permissions'],
   ])('turns red when %s goes away', (_what, file, passage, replacement, table) => {
-    expect(problems(censusWith(mutated(file, passage, replacement)))).toEqual([
+    expect(added(censusWith(mutated(file, passage, replacement)))).toEqual([
       expect.stringMatching(new RegExp(`^row without an insert \\(removed or rewritten\\): ${table} \\| `)),
       expect.stringMatching(new RegExp(`^unregistered insert at ${file}:\\d+: write a hand row for '${table} \\| `)),
     ])
@@ -191,21 +196,21 @@ describe('MO-H0 insert census: negative controls', () => {
 
   it('holds a hand row to the slice of the table and to what the statement says', () => {
     const [handId, hand] = Object.entries(HAND_WRITTEN_INSERT_SITES).find(([id]) => id.startsWith('approval_instances |'))!
-    expect(problems(census.sites, { ...ROWS, [handId]: { ...hand, owner: 'MO-H1' } }))
+    expect(added(census.sites, { ...ROWS, [handId]: { ...hand, owner: 'MO-H1' } }))
       .toEqual([`${handId}: table-classes gives this table to MO-H6a`])
-    expect(problems(census.sites, { ...ROWS, [handId]: 'column:org_id' }))
+    expect(added(census.sites, { ...ROWS, [handId]: 'column:org_id' }))
       .toEqual([`${handId}: the manifest says column:org_id, the statement says nothing, so write the row by hand`])
     const [readId] = Object.entries(STATEMENT_INSERT_SITES).find(([, row]) => row === 'column:org_id')!
-    expect(problems(census.sites, { ...ROWS, [readId]: { from: 'none', owner: 'MO-H6a', why: 'x' } }))
+    expect(added(census.sites, { ...ROWS, [readId]: { from: 'none', owner: 'MO-H6a', why: 'x' } }))
       .toContain(`${readId}: the statement says column:org_id itself, so the row is that string`)
   })
 
   it('does not let an unreadable target pass as anything but a followed helper or an outside table', () => {
     const [id, row] = Object.entries(HAND_WRITTEN_INSERT_SITES).find(([key]) => key.includes('| createDb.insertOne |'))!
-    expect(problems(census.sites, { ...ROWS, [id]: { ...row, from: 'input' } })).toEqual([`${id}: an unreadable target is a helper or an outside table`])
-    expect(problems(census.sites, { ...ROWS, [id]: { ...row, helper: 'insertMany' } }))
+    expect(added(census.sites, { ...ROWS, [id]: { ...row, from: 'input' } })).toEqual([`${id}: an unreadable target is a helper or an outside table`])
+    expect(added(census.sites, { ...ROWS, [id]: { ...row, helper: 'insertMany' } }))
       .toEqual([`${id}: a helper row sits inside a helper the census follows to its callers`])
-    expect(problems(census.sites, { ...ROWS, [id]: { ...row, from: 'external', owner: 'none' } }))
+    expect(added(census.sites, { ...ROWS, [id]: { ...row, from: 'external', owner: 'none' } }))
       .toEqual([`${id}: only the external data source adapters write outside the platform`])
   })
 
