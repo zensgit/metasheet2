@@ -94,7 +94,7 @@ import {
   parseDingTalkPersonRecipientIds,
   readDingTalkPersonRecipientStatuses,
 } from '../multitable/dingtalk-person-recipient-status'
-import { exactOrgId } from '../org/org-membership-at-home'
+import { namedOrgId } from '../org/org-membership-at-home'
 
 /**
  * DB 未就绪(缺表 42P01 / 缺列 42703)= transient → 503,而不是 500。
@@ -357,7 +357,7 @@ const runsMirrorFenceQuery: AttendanceMirrorQueryFn = (sql, params) => poolManag
 
 /** The organization the fence compares with: the verified tenant claim; never a header, the query or the body. */
 function runsSessionOrgId(req: Request): string {
-  return exactOrgId(req.authenticatedTenantId) ?? ''
+  return namedOrgId(req.authenticatedTenantId) ?? ''
 }
 
 /** May this session read a stored run of this sheet? No sheet (an older run) or not a mirror: yes. */
@@ -1146,7 +1146,7 @@ export function createAutomationRoutes(
     if (!authorized) return undefined
     const actorId = req.user?.id?.toString() ?? req.user?.sub?.toString() ?? req.user?.userId?.toString() ?? ''
     // The verified tenant claim only. A tenantless token cannot run the preview (fail closed).
-    const tenantId = exactOrgId(req.authenticatedTenantId) ?? ''
+    const tenantId = namedOrgId(req.authenticatedTenantId) ?? ''
     if (!actorId || !tenantId) return sendIntegrationPreviewRefusal(res, 'DENIED')
 
     // HTTP disconnect cancels the run through the same abort/drain lifecycle as cancel/timeout/shutdown.
@@ -1258,7 +1258,7 @@ export function createAutomationRoutes(
     if (!svc) return refuse('UNAVAILABLE')
     const actorId = req.user?.id?.toString() ?? req.user?.sub?.toString() ?? req.user?.userId?.toString() ?? ''
     // The verified tenant claim only, never a header or the body.
-    const tenantId = exactOrgId(req.authenticatedTenantId) ?? ''
+    const tenantId = namedOrgId(req.authenticatedTenantId) ?? ''
     if (!actorId || !tenantId) return refuse('DENIED')
 
     try {

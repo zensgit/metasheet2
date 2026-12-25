@@ -268,7 +268,7 @@ import {
 } from './approval-instance-org-derivation'
 import { Logger } from '../core/logger'
 import { eventBus } from '../integration/events/event-bus'
-import { exactOrgId } from '../org/org-membership-at-home'
+import { namedOrgId } from '../org/org-membership-at-home'
 
 const metricsLogger = new Logger('ApprovalMetricsHook')
 
@@ -9275,7 +9275,7 @@ export class ApprovalProductService {
             await bindAttachmentsOnSubmit(
               client,
               actor.userId,
-              exactOrgId(actor.tenantId) ?? 'default',
+              namedOrgId(actor.tenantId) ?? 'default',
               instanceId,
               attachmentIdsByField,
             )
@@ -12757,7 +12757,7 @@ export class ApprovalProductService {
               nodeKey: currentNodeKey,
               actionRecordId,
               actorId: actor.userId,
-              orgId: exactOrgId(actor.tenantId) ?? 'default',
+              orgId: namedOrgId(actor.tenantId) ?? 'default',
             })
           } catch (error) {
             const status = error instanceof ApprovalProcessAttachmentBindError ? error.httpStatus : 400

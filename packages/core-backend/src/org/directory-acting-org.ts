@@ -13,7 +13,7 @@
 import type { Request, Response } from 'express'
 import { jsonError } from '../util/response'
 import { isMultiOrgStrict, type MultiOrgModeOptions } from './multi-org-mode'
-import { exactOrgId } from './org-membership-at-home'
+import { namedOrgId } from './org-membership-at-home'
 
 /** The organization every directory surface uses in compatibility mode. */
 export const COMPAT_DIRECTORY_ORG_ID = 'default'
@@ -23,7 +23,7 @@ export type DirectoryActingOrg = { ok: true; orgId: string; strict: boolean } | 
 /** The acting organization, or `{ ok: false }` when strict mode finds no verified session organization. */
 export function directoryActingOrgOf(req: Request, options: MultiOrgModeOptions = {}): DirectoryActingOrg {
   if (!isMultiOrgStrict(process.env, options)) return { ok: true, orgId: COMPAT_DIRECTORY_ORG_ID, strict: false }
-  const orgId = exactOrgId(req.authenticatedTenantId) ?? ''
+  const orgId = namedOrgId(req.authenticatedTenantId) ?? ''
   return orgId ? { ok: true, orgId, strict: true } : { ok: false }
 }
 

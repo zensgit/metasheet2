@@ -651,7 +651,7 @@ import {
   type ParsedXlsxResult,
   type XlsxModule,
 } from '../multitable/xlsx-service'
-import { exactOrgId } from '../org/org-membership-at-home'
+import { namedOrgId } from '../org/org-membership-at-home'
 
 const multitableFormulaEngine = new MultitableFormulaEngine()
 
@@ -3959,7 +3959,7 @@ function attendanceMirrorReadingOrgIds(
 ): { sessionOrgId: string | undefined; hydrationOrgId: string | undefined } {
   const sessionOrgId = authorityAccess
     ? authorityAccess.authenticatedTenantId
-    : exactOrgId(req?.authenticatedTenantId)
+    : namedOrgId(req?.authenticatedTenantId)
   const hydrationOrgId = sessionOrgId === undefined && !authorityAccess && req
     ? attendanceMirrorHydrationOrgByWriterContext.get(req)
     : sessionOrgId

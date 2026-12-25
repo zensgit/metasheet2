@@ -10,7 +10,7 @@ import * as crypto from 'node:crypto'
 import type { query } from '../db/pg'
 import { poolManager } from '../integration/db/connection-pool'
 import { userAccessTransaction } from './user-access-transaction'
-import { exactOrgId, membershipAtHomeSql } from '../org/org-membership-at-home'
+import { isSessionOrgId, namedOrgId, membershipAtHomeSql } from '../org/org-membership-at-home'
 import { Logger } from '../core/logger'
 import { secretManager } from '../security/SecretManager'
 import { getBcryptSaltRounds, getProductionAuthSecurityIssues, resolveRuntimeJwtSecret } from '../security/auth-runtime-config'
@@ -248,7 +248,7 @@ export class AuthService {
       typeof payload.name === 'string' && payload.name.trim().length > 0
         ? payload.name.trim()
         : 'Trusted Token User'
-    const tenantId = exactOrgId(payload.tenantId)
+    const tenantId = namedOrgId(payload.tenantId)
 
     return {
       id: userId,
@@ -328,7 +328,7 @@ export class AuthService {
         }
       }
 
-      const tenantClaim = exactOrgId(payload.tenantId)
+      const tenantClaim = namedOrgId(payload.tenantId)
       const tenantId = tenantClaim
         ? await this.resolveSessionTenantId(user.id, tenantClaim)
         : undefined
@@ -374,7 +374,7 @@ export class AuthService {
       userId: user.id,
       email: user.email ?? '',
       role: user.role,
-      ...(exactOrgId(user.tenantId) ? { tenantId: exactOrgId(user.tenantId) } : {}),
+      ...(namedOrgId(user.tenantId) ? { tenantId: namedOrgId(user.tenantId) } : {}),
       ...(sid ? { sid } : {}),
       ...(options.issuedAt === undefined ? {} : { iat: options.issuedAt }),
       ...(externalAuth ? { xa: true as const } : {}),
@@ -460,7 +460,7 @@ export class AuthService {
    * cross-check at issuance.
    */
   async resolveSessionTenantId(userId: string, requestedTenantId?: string, client?: SessionClient): Promise<string | undefined> {
-    const requested = exactOrgId(requestedTenantId)
+    const requested = namedOrgId(requestedTenantId)
     try {
       const pool = client ?? poolManager.get()
       if (requested) {
@@ -476,7 +476,7 @@ export class AuthService {
            LIMIT 1${client ? ' FOR SHARE OF uo' : ''}`,
           [userId, requested],
         )
-        return result.rows[0]?.org_id === requested ? requested : undefined
+        return result.rows[0]?.org_id === requested && isSessionOrgId(requested) ? requested : undefined
       }
 
       const result = await pool.query(
@@ -491,7 +491,7 @@ export class AuthService {
          LIMIT 2${client ? ' FOR SHARE OF uo' : ''}`,
         [userId],
       )
-      return result.rows.length === 1 && typeof result.rows[0]?.org_id === 'string'
+      return result.rows.length === 1 && isSessionOrgId(result.rows[0]?.org_id)
         ? result.rows[0].org_id
         : undefined
     } catch (error) {
@@ -1152,7 +1152,7 @@ export class AuthService {
         [user.id, payload.iat, originalSid ?? null],
       )
       if (current.rows[0]?.eligible !== true) return { kind: 'changed' }
-      const tenantId = await this.resolveSessionTenantId(user.id, targetOrg ?? exactOrgId(payload.tenantId), client)
+      const tenantId = await this.resolveSessionTenantId(user.id, targetOrg ?? namedOrgId(payload.tenantId), client)
       if (targetOrg !== undefined && tenantId !== targetOrg) return { kind: 'not_member' }
       // Only refresh accepts a correctly signed but expired input. Recheck live org-switch input after lock waits.
       if (targetOrg !== undefined && typeof payload.exp === 'number' && payload.exp <= Date.now() / 1000) {

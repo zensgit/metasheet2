@@ -147,7 +147,7 @@ import {
   isApprovalAddSignAggregation,
   isApprovalAddSignMode,
 } from '../types/approval-product'
-import { exactOrgId } from '../org/org-membership-at-home'
+import { namedOrgId } from '../org/org-membership-at-home'
 
 const logger = new Logger('ApprovalsRouter')
 const MAX_APPROVAL_PAGE_SIZE = 200
@@ -2856,7 +2856,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
       // (`resolveApprovalListSourceOptions` is that mapping, shared with the tab badge counts.)
       const effectiveSource = resolveApprovalListSourceOptions(rawSourceSystem, tabProvided)
 
-      const attendanceOrgId = workflowKey === 'attendance.request' ? exactOrgId(req.authenticatedTenantId) : undefined
+      const attendanceOrgId = workflowKey === 'attendance.request' ? namedOrgId(req.authenticatedTenantId) : undefined
       if (workflowKey === 'attendance.request' && !attendanceOrgId) {
         res.status(403).json(approvalErrorResponse('SESSION_ORG_REQUIRED', 'Authenticated organization not found'))
         return
@@ -4283,7 +4283,7 @@ export function approvalsRouter(options?: ApprovalRouterOptions): Router {
     res.set('Cache-Control', 'no-store')
     const userId = resolveApprovalActorId(req)
     const token = req.get('authorization')?.match(/^Bearer (\S+)$/i)?.[1]
-    const orgId = exactOrgId(req.authenticatedTenantId)
+    const orgId = namedOrgId(req.authenticatedTenantId)
     if (!userId || !token || !orgId) return res.status(403).json({ error: { code: 'APPROVAL_FORBIDDEN' } })
     const id = req.params.id
     const session = { orgId, token }

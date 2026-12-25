@@ -4,7 +4,7 @@ import { extractTenantFromHeaders } from '../db/sharding/tenant-context'
 import { metrics } from '../metrics/metrics'
 import { apiPathEquals, isGateException } from './api-path-policy'
 import { authService } from './AuthService'
-import { exactOrgId } from '../org/org-membership-at-home'
+import { namedOrgId } from '../org/org-membership-at-home'
 import { pool } from '../db/pg'
 import { validateStrictSession } from '../rbac/strict-principal'
 import { strictSelectorMismatch, strictSessionOrgIdOf } from './strict-dingtalk-entry'
@@ -128,7 +128,7 @@ async function hydrateAuthenticatedUser(req: Request, token: string, readOnlyPer
       }
     }
 
-    const authenticatedTenantId = exactOrgId(user.tenantId) ?? ''
+    const authenticatedTenantId = namedOrgId(user.tenantId) ?? ''
     if (authenticatedTenantId) {
       req.authenticatedTenantId = authenticatedTenantId
     }

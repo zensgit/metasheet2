@@ -528,7 +528,7 @@ import { createYidaSourceBindingReauthorizer } from './integration/yida-source-r
 import { isYidaOwnerHttpObservationPath } from './integration/yida-owner-http-observation'
 import { createIntegrationYidaOwnerRouter, YIDA_OWNER_HTTP_PREFIX, yidaOwnerNoStoreMiddleware,
   yidaOwnerJsonOnlyMiddleware, yidaOwnerParseErrorHandler } from './routes/integration-yida-owner'
-import { exactOrgId } from './org/org-membership-at-home'
+import { namedOrgId } from './org/org-membership-at-home'
 type PluginRuntimeState = {
   status: 'active' | 'inactive' | 'failed'
   error?: string
@@ -2235,7 +2235,7 @@ export class MetaSheetServer {
     this.app.use(correlationContextEnrichmentMiddleware)
 
     this.app.use((req: Request, _res: Response, next: NextFunction) => {
-      const tenantId = exactOrgId(req.user?.tenantId)
+      const tenantId = namedOrgId(req.user?.tenantId)
       if (!tenantId) {
         return next()
       }
@@ -3009,7 +3009,7 @@ export class MetaSheetServer {
     const platformAppInstances = {
       upsertInstance: async (input: import('./types/plugin').PluginPlatformAppInstanceRegistryService extends { upsertInstance: infer T } ? T extends (input: infer I) => Promise<unknown> ? I : never : never) => {
         const tenantId =
-          (exactOrgId(input.tenantId) ?? '')
+          (namedOrgId(input.tenantId) ?? '')
           || (typeof input.workspaceId === 'string' && input.workspaceId.trim().length > 0 ? input.workspaceId.trim() : '')
           || tenantContext.getTenantId()
           || ''

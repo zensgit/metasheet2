@@ -7,7 +7,7 @@
  */
 
 import { AsyncLocalStorage } from 'async_hooks'
-import { exactOrgId } from '../org/org-membership-at-home'
+import { namedOrgId } from '../org/org-membership-at-home'
 
 export interface RequestContext {
   correlationId: string
@@ -35,8 +35,8 @@ export function enrichRequestContext(patch: Partial<Pick<RequestContext, 'userId
   if (typeof patch.userId === 'string' && patch.userId.trim().length > 0) {
     current.userId = patch.userId.trim()
   }
-  if (exactOrgId(patch.tenantId)) {
-    current.tenantId = exactOrgId(patch.tenantId)
+  if (namedOrgId(patch.tenantId)) {
+    current.tenantId = namedOrgId(patch.tenantId)
   }
   return current
 }

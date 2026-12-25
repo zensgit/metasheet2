@@ -3,7 +3,7 @@ import type { Request } from 'express'
 import { deriveCanManageFields } from './manage-schema-permission'
 import { deriveCanSubmitApproval } from './submit-approval-permission'
 import { isAdmin, listUserPermissions } from '../rbac/service'
-import { exactOrgId } from '../org/org-membership-at-home'
+import { namedOrgId } from '../org/org-membership-at-home'
 
 export type MultitableCapabilities = {
   canRead: boolean
@@ -80,7 +80,7 @@ export async function resolveRequestAccess(
   const role = typeof req.user?.role === 'string' ? req.user.role.trim() : ''
   const isAdminRole = role === 'admin' || tokenRoles.includes('admin')
   const directPermissions = tokenPerms.length > 0 ? tokenPerms : resolvedPermissions
-  const authenticatedTenantId = exactOrgId(req.authenticatedTenantId) ?? ''
+  const authenticatedTenantId = namedOrgId(req.authenticatedTenantId) ?? ''
   const tenant = authenticatedTenantId ? { authenticatedTenantId } : {}
   if (!userId) {
     return { userId, permissions: directPermissions, isAdminRole, ...tenant }

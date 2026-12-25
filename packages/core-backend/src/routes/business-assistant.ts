@@ -22,7 +22,7 @@ import { isQianModelAdmin, qianSettingsSchema } from '../services/stock-prep-mod
 import { acceptsQianSettings, describeQianModels, probeQianModel, qianChatPrompt, runQianModel, type QianRequest } from '../services/stock-prep-models'
 import { destination, loadQianCenter, referencesModel } from '../services/qian-tenant'
 import { editQianProfile, qianProfileInput, writeQianVault } from '../services/qian-model-vault'
-import { exactOrgId } from '../org/org-membership-at-home'
+import { namedOrgId } from '../org/org-membership-at-home'
 
 const path = '/sheets/:sheetId/business-assistant'
 const stockInterpretPath = '/sheets/:sheetId/business-assistant/stock-preparation-interpret'
@@ -190,11 +190,11 @@ export function createBusinessAssistantRoutes(): Router {
       return fail(res, 403, 'STOCK_PREP_BOARD_ASSISTANT_DISABLED')
     }
     if (!/^Bearer \S+$/.test(req.headers.authorization ?? '')) return fail(res, 401, 'SESSION_REQUIRED')
-    if (!exactOrgId(req.authenticatedTenantId)) return fail(res, 403, 'SESSION_ORG_REQUIRED')
+    if (!namedOrgId(req.authenticatedTenantId)) return fail(res, 403, 'SESSION_ORG_REQUIRED')
     if (Object.keys(req.query).length) return fail(res, 400, 'VALIDATION_ERROR')
     return requireSession(req, res, next)
   }
-  const modelActor = (req: Request) => ({ userId: assistantSessionUser(req)!, tenantId: exactOrgId(req.authenticatedTenantId) ?? '' })
+  const modelActor = (req: Request) => ({ userId: assistantSessionUser(req)!, tenantId: namedOrgId(req.authenticatedTenantId) ?? '' })
   router.get('/business-assistant/model-center', boardSession, async (req, res) => {
     try {
       const pool = poolManager.get()

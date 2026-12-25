@@ -53,7 +53,7 @@ import type { ResolvedRequestAccess } from '../multitable/access'
 // (which sends univer-meta's body) is deliberately not used here.
 import { resolvePeopleSheetReadBound } from '../multitable/people-sheet-read-bound'
 import { sendSheetNotLive } from '../multitable/sheet-refusals'
-import { exactOrgId } from '../org/org-membership-at-home'
+import { namedOrgId } from '../org/org-membership-at-home'
 
 const dashboardService = new DashboardService()
 const CHART_TYPES = new Set<ChartType>(['bar', 'line', 'pie', 'number', 'table', 'area', 'funnel', 'gauge', 'scatter'])
@@ -239,7 +239,7 @@ async function loadAllowedFieldIds(
   // only (`req.authenticatedTenantId`, trimmed). Switch off: the set above, no import and no statement.
   if (readAttendanceSessionOrgEnforceFlagV1()) {
     const { resolveAttendanceMirrorWithheldFieldIds } = await import('./univer-meta')
-    const sessionOrgId = exactOrgId(req.authenticatedTenantId)
+    const sessionOrgId = namedOrgId(req.authenticatedTenantId)
     for (const fieldId of await resolveAttendanceMirrorWithheldFieldIds(query, sheetId, fields, sessionOrgId)) allowed.delete(fieldId)
   }
   return allowed
