@@ -27,6 +27,7 @@ import {
   validateCallConnectionTrigger as triggerServer,
 } from '../../src/multitable/automation-call-connection'
 import { parseCronExpression } from '../../src/multitable/automation-scheduler'
+import { stepConditionField as stepConditionServer } from '../../src/multitable/automation-step-condition-values'
 import { isRunValueStoreError } from '../../src/multitable/automation-run-values'
 import type { ConnectionCallDescription } from '../../src/core/connection-call-port'
 // LIVE import of the web module across the package boundary (apps/web is not a dependency).
@@ -42,6 +43,7 @@ import {
   parseCallConnectionRequest as parseWeb,
   smallestCallConnectionCronGapMinutes,
   validateCallConnectionConditions as conditionsWeb,
+  stepConditionField as stepConditionWeb,
   validateCallConnectionPlacement as placementWeb,
   validateCallConnectionTrigger as triggerWeb,
 } from '../../../../apps/web/src/multitable/callConnectionAuthoring'
@@ -144,6 +146,9 @@ const PARSE_CASES: Array<[string, unknown, boolean]> = [
   ['exact count reference', stored({ inputs: { key: '{{steps.orders.output.count}}' } }), true],
   ['a picked row', stored({ rowInput: { columns: { item: 'fld_1' } }, inputs: { key: '{{row.item}}' } }), true],
   ['a picked row that is written back to', stored({ rowInput: { columns: { item: 'fld_1' }, writeBack: { fld_2: 'code' } } }), true],
+  ['a failure that lets the later reads run', stored({ onError: 'continue' }), true],
+  ['a failure that stops, spelled out', stored({ onError: 'stop' }), true],
+  ['an unknown failure rule', stored({ onError: 'ignore' }), false],
   ['a write-back to nothing', stored({ rowInput: { columns: { item: 'fld_1' }, writeBack: {} } }), false],
   ['a write-back of no column name', stored({ rowInput: { columns: { item: 'fld_1' }, writeBack: { fld_2: 'a b' } } }), false],
   ['a write-back as a list', stored({ rowInput: { columns: { item: 'fld_1' }, writeBack: ['fld_2'] } }), false],
@@ -298,6 +303,29 @@ describe('call_connection save checks — server/web byte parity', () => {
       expect(JSON.stringify(web)).not.toContain('contentKey')
       expect(JSON.stringify(web)).not.toContain('rowSource')
       expect(JSON.stringify(web)).not.toContain('ck_orders')
+    })
+  })
+
+  describe('a branch that asks about a step', () => {
+    const asks = (fieldId: string, value: unknown = 1) => {
+      const list = [{ type: 'call_connection', config: stored() }, { type: 'condition_branch', config: { branches: [{ key: 'a', actions: [], conditions: { conditions: [{ conditions: [{ fieldId, operator: 'equals', value }] }] } }] } }]
+      return { actionType: 'call_connection', actionConfig: list[0].config, actions: list }
+    }
+    it.each<[string, unknown, boolean]>([
+      ['steps.orders.output.count', 1, true],
+      ['steps.orders.output.first.orderNo', 'A', true],
+      ['steps.orders.output.first.constructor', 'A', false],
+      ['steps.constructor.output.count', 1, false],
+      ['steps.orders.count', 1, false],
+      [' steps.orders.output.count', 1, false],
+      ['fld_1', '{{steps.orders.output.count}}', false],
+      ['fld_1', 'x', true],
+    ])('%s against %j', (fieldId, value, expectAccept) => {
+      const server = placementServer(asks(fieldId, value))
+      expect(placementWeb(asks(fieldId, value))).toBe(server)
+      expect(server === null).toBe(expectAccept)
+      const known = stepConditionServer(fieldId)
+      expect(stepConditionWeb(fieldId)?.type).toBe(known?.type)
     })
   })
 

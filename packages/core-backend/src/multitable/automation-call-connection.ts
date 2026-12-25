@@ -8,20 +8,24 @@
  */
 import { CONNECTION_CALL_ID as ID, type ConnectionCallDescription } from '../core/connection-call-port'
 import { isValidIanaTimeZone } from './automation-timezone'
-import { TRANSFORM_RECORDS_ACTION_TYPE, type TransformRecordsConfig } from './automation-transform-records'
+import { isStepOnError, ON_ERROR_MESSAGE, TRANSFORM_RECORDS_ACTION_TYPE, type TransformRecordsConfig } from './automation-transform-records'
 import { parseCronExpression } from './automation-scheduler'
 import {
   deriveStepOutputPlan,
   isUsableBusinessKey,
   isUsableColumnName,
   parseStepOutputReference,
+  STEP_OUTPUT_REASON_CONTINUABLE,
   type StepOutputPlan,
+  type StepOutputReason,
   type StepOutputRuleStep,
 } from './automation-step-outputs'
+import { stepConditionField, stepConditionIds, stepConditionReferences, withoutStepConditions } from './automation-step-condition-values'
 
 export const CALL_CONNECTION_ACTION_TYPE = 'call_connection'
 /** The two types that share this file's rules: a transform only ever stands behind a read. */
 const STEP_TYPES: ReadonlySet<string> = new Set([CALL_CONNECTION_ACTION_TYPE, TRANSFORM_RECORDS_ACTION_TYPE])
+export const isReadStepType = (type: string): boolean => STEP_TYPES.has(type)
 
 export function isCallConnectionActionEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return env.INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED === 'true'
@@ -41,6 +45,20 @@ export function isRowWriteBackEnabled(env: NodeJS.ProcessEnv = process.env): boo
   return env.INTEGRATION_AUTOMATION_ROW_WRITEBACK_ENABLED === 'true'
 }
 
+/** Off: `onError: 'continue'` cannot be saved, and a stored one stops the rule like any other step. */
+export function isStepOnErrorEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.INTEGRATION_AUTOMATION_STEP_ON_ERROR_ENABLED === 'true'
+}
+
+/** Do the reads and conversions after this failed step still run? Nothing else ever does. */
+export function continuesAfterFailure(step: { type: string; config?: unknown }, reason: unknown): boolean {
+  return isReadStepType(step.type)
+    && isRecord(step.config) && step.config.onError === 'continue'
+    && typeof reason === 'string' && Object.prototype.hasOwnProperty.call(STEP_OUTPUT_REASON_CONTINUABLE, reason)
+    && STEP_OUTPUT_REASON_CONTINUABLE[reason as StepOutputReason]
+    && isStepOnErrorEnabled()
+}
+
 /** Registered, read by nothing: a write operation is refused at save whatever any switch says (ADR §7.8). */
 export const CALL_CONNECTION_FLAGS_NOT_READ = Object.freeze([
   'INTEGRATION_AUTOMATION_CALL_CONNECTION_WRITE_ENABLED',
@@ -51,7 +69,7 @@ export const CALL_CONNECTION_MAX_STEPS = 8
 export const CALL_CONNECTION_MIN_INTERVAL_MINUTES = 15
 const DAY_MINUTES = 24 * 60
 
-const CONFIG_KEYS: ReadonlySet<string> = new Set(['stepKey', 'operation', 'inputs', 'rowSource', 'connection', 'output', 'binding', 'rowInput'])
+const CONFIG_KEYS: ReadonlySet<string> = new Set(['stepKey', 'operation', 'inputs', 'rowSource', 'connection', 'output', 'binding', 'rowInput', 'onError'])
 const ROW_INPUT_KEYS: ReadonlySet<string> = new Set(['columns', 'writeBack'])
 const OPERATION_KEYS: ReadonlySet<string> = new Set(['kind', 'configId', 'workspaceId', 'contentKey'])
 const INPUT_KEYS: ReadonlySet<string> = new Set(['key', 'pageIndex'])
@@ -81,6 +99,8 @@ export interface CallConnectionRowInput {
 
 export interface CallConnectionConfig {
   stepKey?: string
+  /** `continue`: when this read fails, the reads and conversions after it still run. Absent: the rule stops. */
+  onError?: 'continue'
   /** Preview only (S4-d): columns of the row a person picks on the rule's sheet, name to field id. First read only. */
   rowInput?: CallConnectionRowInput
   operation: { kind: 'read_source_config'; configId: string; workspaceId: string | null; contentKey: string }
@@ -92,7 +112,7 @@ export interface CallConnectionConfig {
 }
 
 /** What the client chose, before the server's half is known. */
-export type CallConnectionRequest = Pick<CallConnectionConfig, 'stepKey' | 'inputs' | 'rowInput'> & {
+export type CallConnectionRequest = Pick<CallConnectionConfig, 'stepKey' | 'inputs' | 'rowInput' | 'onError'> & {
   operation: { kind: 'read_source_config'; configId: string; workspaceId: string | null }
 }
 
@@ -119,10 +139,12 @@ export function parseCallConnectionRequest(config: unknown, path: string): { req
   const refuse = (text: string) => ({ error: `${path}${text}` })
   if (!isRecord(config)) return refuse(' must be an object')
   const extra = unknownKey(config, CONFIG_KEYS)
-  if (extra !== undefined) return refuse(`.${extra} is not an accepted key (accepted: stepKey, operation, inputs, rowInput)`)
+  if (extra !== undefined) return refuse(`.${extra} is not an accepted key (accepted: stepKey, operation, inputs, rowInput, onError)`)
   if (config.stepKey !== undefined && (typeof config.stepKey !== 'string' || !STEP_KEY.test(config.stepKey))) {
     return refuse('.stepKey must start with a letter and use at most 32 letters, digits or underscores')
   }
+
+  if (config.onError !== undefined && !isStepOnError(config.onError)) return refuse(ON_ERROR_MESSAGE)
 
   const { rowInput } = config
   if (rowInput !== undefined) {
@@ -168,6 +190,7 @@ export function parseCallConnectionRequest(config: unknown, path: string): { req
   return {
     request: {
       ...(config.stepKey !== undefined ? { stepKey: config.stepKey as string } : {}),
+      ...(config.onError === 'continue' ? { onError: 'continue' as const } : {}),
       ...(rowInput !== undefined ? { rowInput: copyRowInput(rowInput as unknown as CallConnectionRowInput) } : {}),
       operation: { kind: 'read_source_config', configId: operation.configId, workspaceId: workspaceId as string | null },
       inputs: {
@@ -210,6 +233,7 @@ export function stampCallConnectionConfig(
   return {
     config: {
       ...(request.stepKey !== undefined ? { stepKey: request.stepKey } : {}),
+      ...(request.onError !== undefined ? { onError: request.onError } : {}),
       ...(request.rowInput !== undefined ? { rowInput: request.rowInput } : {}),
       operation: {
         kind: 'read_source_config',
@@ -319,8 +343,10 @@ export function validateCallConnectionPlacement(shape: CallConnectionRuleShape):
   if ([...steps, ...nested].some((action) => SUSPENDING_TYPES.has(String(action.type)))) {
     return 'call_connection cannot share a rule with start_approval or wait_for_callback'
   }
-  if (steps.some((step) => step.type !== CALL_CONNECTION_ACTION_TYPE && usesStepOutput(step.config))) {
-    return 'only call_connection inputs can use a steps.* value; remove it from the other actions of the rule'
+  const malformed = steps.flatMap(stepConditionIds).find((id) => stepConditionField(id) === null)
+  if (malformed !== undefined) return 'a condition_branch condition names a step the wrong way: use steps.<name>.output.count or steps.<name>.output.first.<column>'
+  if (steps.some((step) => step.type !== CALL_CONNECTION_ACTION_TYPE && usesStepOutput(withoutStepConditions(step)))) {
+    return 'only call_connection inputs and condition_branch conditions can use a steps.* value; remove it from the other actions of the rule'
   }
   if (steps.some((step) => step.type !== CALL_CONNECTION_ACTION_TYPE && holdsText(step.config, (text) => ROW_TEMPLATE.test(text)))) {
     return 'only call_connection inputs can use a row.* value; remove it from the other actions of the rule'
@@ -395,7 +421,12 @@ export function deriveCallConnectionPlan(steps: ReadonlyArray<{ type: string; co
       if (step.type !== CALL_CONNECTION_ACTION_TYPE) {
         // Only a producing step may be named; the plan refuses a stepKey on any other.
         const named = isRecord(step.config) && step.config.stepKey !== undefined
-        return { type: step.type, ...(named ? { stepKey: (step.config as { stepKey: string }).stepKey } : {}) }
+        const scalarRefs = stepConditionReferences(step)
+        return {
+          type: step.type,
+          ...(named ? { stepKey: (step.config as { stepKey: string }).stepKey } : {}),
+          ...(scalarRefs.length > 0 ? { scalarRefs } : {}),
+        }
       }
       const { stepKey, output, inputs } = step.config as CallConnectionConfig
       return {

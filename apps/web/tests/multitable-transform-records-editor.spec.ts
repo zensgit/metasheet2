@@ -39,6 +39,8 @@ import { epOptions, epSelectValue, epSetSelect } from './helpers/epControls'
 const listReads = vi.hoisted(() => vi.fn())
 const listSystems = vi.hoisted(() => vi.fn())
 const flagState = vi.hoisted(() => ({
+  integrationAutomationStepOnError: false,
+  integrationAutomationStepConditions: false,
   integrationAutomationRowWriteBack: false,
   integrationAutomationCallConnection: false as boolean,
   automationStepOutputs: false as boolean,
@@ -336,6 +338,8 @@ describe('transform_records rule editor', () => {
     flagState.integrationAutomationCallConnection = false
     flagState.automationStepOutputs = false
     flagState.integrationAutomationRowWriteBack = false
+    flagState.integrationAutomationStepOnError = false
+    flagState.integrationAutomationStepConditions = false
     listReads.mockReset()
     listSystems.mockReset()
     listReads.mockResolvedValue(READS)
@@ -723,6 +727,84 @@ describe('transform_records rule editor', () => {
       await flush()
       const sent = saved.mock.calls[0][0] as { actions: Array<{ config: { rowInput: unknown } }> }
       expect(sent.actions[0].config.rowInput).toEqual({ columns: { item: 'fld_name' }, writeBack: { fld_flag: 'qty' } })
+    })
+
+    it('a step can let the later reads run when it fails; off, only a loaded choice shows', async () => {
+      bothOn()
+      const boxes = (container: HTMLElement) => container.querySelectorAll('[data-field="continueOnError"] input[type="checkbox"]')
+      const off = mountEditor({ rule: byRow() })
+      await flush()
+      expect(boxes(off.container)).toHaveLength(0)
+      release(off)
+
+      flagState.integrationAutomationStepOnError = true
+      const saved = vi.fn()
+      const { container } = mountEditor({ rule: byRow(), onSave: saved })
+      await flush()
+      ;(boxes(container)[0] as HTMLInputElement).click()
+      await flush()
+      ;(container.querySelector('[data-action="save"]') as HTMLButtonElement).click()
+      await flush()
+      const sent = saved.mock.calls[0][0] as { actions: Array<{ config: Record<string, unknown> }> }
+      expect(sent.actions[0].config.onError).toBe('continue')
+      expect(sent.actions[0].config).not.toHaveProperty('continueOnError')
+    })
+
+    describe('a branch after a read', () => {
+      const COUNT = 'steps.orders.output.count'
+      const asking = (fieldId: string, operator = 'greater_than', value: unknown = 0) => rule({
+        executionMode: 'workflow_job_v1',
+        actions: [
+          { type: 'call_connection', config: storedCall() },
+          { type: 'condition_branch', config: { branches: [{ key: 'some', conditions: { conjunction: 'AND', conditions: [{ fieldId, operator, value }] }, actions: [{ type: 'send_notification', config: { userIds: ['u1'], message: 'm' } }] }] } },
+        ],
+      } as Partial<AutomationRule>)
+      const fieldSelect = (container: ParentNode) => row(container, 1).querySelector('[data-condition-field]')!
+      const hint = (container: ParentNode) => row(container, 1).querySelector('[data-branch-condition-field-missing]')?.textContent ?? null
+
+      it('can ask for the row count and for a column of the only row', async () => {
+        bothOn()
+        flagState.integrationAutomationStepConditions = true
+        const saved = vi.fn()
+        const { container } = mountEditor({ rule: asking('fld_name', 'equals', 'x'), onSave: saved })
+        await flush()
+        const offered = epOptions(fieldSelect(container)).map((opt) => opt.value).filter((value) => value.startsWith('steps.'))
+        expect(offered).toEqual([COUNT, 'steps.orders.output.first.orderNo', 'steps.orders.output.first.qty'])
+        epSetSelect(fieldSelect(container), COUNT)
+        await flush()
+        epSetSelect(row(container, 1).querySelector('[data-condition-operator]')!, 'greater_than')
+        await flush()
+        setControl(row(container, 1).querySelector('[data-branch-condition-index="0"] input[type="number"], [data-branch-condition-index="0"] .el-input-number input')!, '3')
+        await flush()
+        const sent = await save(container, saved)
+        const [branch] = sent.actions[1].config.branches as Array<{ conditions: { conditions: unknown[] } }>
+        expect(branch.conditions.conditions).toEqual([{ fieldId: COUNT, operator: 'greater_than', value: 3 }])
+      })
+
+      it('says so, and does not save, where it is off or the step is not there', async () => {
+        bothOn()
+        const off = mountEditor({ rule: asking(COUNT) })
+        await flush()
+        expect(epOptions(fieldSelect(off.container)).map((opt) => opt.value).filter((value) => value.startsWith('steps.'))).toEqual([COUNT])
+        expect(hint(off.container)).toContain('本部署没有开启')
+        expect((q(off.container, '[data-action="save"]') as HTMLButtonElement).disabled).toBe(true)
+        release(off)
+
+        flagState.integrationAutomationStepConditions = true
+        for (const fieldId of ['steps.gone.output.count', 'steps.orders.output.first.price', 'steps.orders.count']) {
+          const wrong = mountEditor({ rule: asking(fieldId) })
+          await flush()
+          expect(hint(wrong.container), fieldId).toContain('没有这一步')
+          release(wrong)
+        }
+        const right = mountEditor({ rule: asking(COUNT) })
+        await flush()
+        expect(hint(right.container)).toBeNull()
+        setInput(ccPanel(right.container), '[data-field="callConnectionStepKey"]', 'sales')
+        await flush()
+        expect(epSelectValue(fieldSelect(right.container)), 'follows a rename').toBe('steps.sales.output.count')
+        expect(hint(right.container)).toBeNull()
+      })
     })
 
     it('goes from the screen with the last picked-row column', async () => {

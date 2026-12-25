@@ -177,9 +177,11 @@ import {
 import { getConnectionCallPort } from '../core/connection-call-port'
 import {
   ruleCarriesCallConnection,
+  topLevelSteps,
   validateCallConnectionConditions,
   validateCallConnectionTrigger,
 } from './automation-call-connection'
+import { stepConditionField, stepConditionIds } from './automation-step-condition-values'
 import {
   gateCallConnectionActor,
   gateCallConnectionEnable,
@@ -6809,10 +6811,15 @@ export async function preflightAutomationConditionFields(
     [sheetId],
   )
   const fields = serializeAutomationConditionFieldRows(fieldRes.rows)
+  // Only the branches of a rule that reads something may name a step; the save gate checks that the step exists.
+  const shape = { actionType: actionsInput?.actionType ?? '', actionConfig: actionsInput?.actionConfig, actions: actionsInput?.actions }
+  const stepFields = branchGroups.length > 0 && ruleCarriesCallConnection(shape)
+    ? topLevelSteps(shape).flatMap(stepConditionIds).flatMap((id) => stepConditionField(id) ?? [])
+    : []
   try {
     validateConditionGroupAgainstFields(conditions, fields)
     for (const ref of branchGroups) {
-      validateConditionGroupAgainstFields(ref.group, fields, ref.path)
+      validateConditionGroupAgainstFields(ref.group, [...fields, ...stepFields], ref.path)
     }
   } catch (error) {
     if (error instanceof ConditionGroupValidationError) {

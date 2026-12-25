@@ -34,6 +34,7 @@ import type {
   AutomationActionType,
   AutomationCondition,
 } from '../types'
+import { stepConditionField } from '../callConnectionAuthoring'
 import { buildConditionLeafForSave, type ConditionFieldLike } from './automation-condition-values'
 
 // Mirror of backend automation-service.ts SAFE_BRANCH_KEY.
@@ -260,7 +261,7 @@ export function buildConditionBranchConfig(
 ): Record<string, unknown> {
   const fieldsById = options.fields ? new Map(options.fields.map((field) => [field.id, field])) : null
   const buildCondition = (condition: AutomationCondition): AutomationCondition =>
-    fieldsById ? buildConditionLeafForSave(condition, fieldsById.get(condition.fieldId)) : condition
+    fieldsById ? buildConditionLeafForSave(condition, fieldsById.get(condition.fieldId) ?? stepConditionField(condition.fieldId)) : condition
   const branches = draft.branches.map((b) => ({
     key: b.key.trim(),
     ...(b.label.trim() ? { label: b.label.trim() } : {}),

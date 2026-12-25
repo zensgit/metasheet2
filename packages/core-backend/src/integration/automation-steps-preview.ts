@@ -11,6 +11,7 @@
  */
 import { randomUUID } from 'node:crypto'
 import {
+  continuesAfterFailure,
   isAutomationStepOutputsEnabled,
   isCallConnectionActionEnabled,
   isRowWriteBackEnabled,
@@ -21,12 +22,15 @@ import {
 } from '../multitable/automation-call-connection'
 import {
   recheckCallConnectionStep,
+  resolveStepCondition,
   runCallConnectionStep,
   runTransformRecordsStep,
   withCallConnectionOutputs,
   type CallConnectionRunDeps,
   type DeliveredRows,
 } from '../multitable/automation-call-connection-run'
+import type { AutomationConditionField, ConditionGroup } from '../multitable/automation-conditions'
+import { CONDITION_BRANCH_ACTION_TYPE, matchBranch, StepConditionError, stepConditionIds } from '../multitable/automation-step-condition-values'
 import type { Queryable } from '../multitable/automation-durable-dispatcher'
 import { STEP_OUTPUT_REASON_OUTCOME, type StepOutput, type StepOutputReason } from '../multitable/automation-step-outputs'
 import { TRANSFORM_RECORDS_ACTION_TYPE, type TransformRecordFn } from '../multitable/automation-transform-records'
@@ -55,7 +59,9 @@ export interface StepsPreviewResult {
   outcome: StepOutput['outcome']
   reason: StepOutputReason
   steps: StepsPreviewStep[]
-  /** The last step's rows; absent unless every step completed. */
+  /** Which way each branch that asks about a step's result would go; null: none. Its actions never run here. */
+  branches?: Array<{ index: number; key: string | null }>
+  /** The last step's rows, when it completed; an earlier step may still have failed and been passed over. */
   columns?: string[]
   rows?: Array<Record<string, unknown>>
   /** Which rows and target columns a transform could not convert. */
@@ -154,7 +160,7 @@ export async function runStepsPreview(scope: StepsPreviewScope, body: unknown, d
   const { rows: [stored] } = await admit((trx) => trx.query('SELECT action_type, action_config, actions FROM automation_rules WHERE id = $1', [scope.ruleId]))
   const shape = { actionType: String(stored?.action_type), actionConfig: stored?.action_config as Record<string, unknown>, actions: stored?.actions as never }
   const all = topLevelSteps(shape)
-  const chosen = all.flatMap((step, index) => (step.type === CALL_CONNECTION_ACTION_TYPE || step.type === TRANSFORM_RECORDS_ACTION_TYPE ? [{ ...step, index }] : []))
+  const chosen = all.flatMap((step, index) => (step.type === CALL_CONNECTION_ACTION_TYPE || step.type === TRANSFORM_RECORDS_ACTION_TYPE || stepConditionIds(step).length > 0 ? [{ ...step, index }] : []))
   const reads = chosen.filter(({ type }) => type === CALL_CONNECTION_ACTION_TYPE).map(({ config, index }) => ({ index, config: parsePersistedCallConnectionConfig(config) }))
   if (reads.length === 0 || validateCallConnectionPlacement(shape) !== null) fail('NOT_PREVIEWABLE')
   // The rule reads for the tenant it was saved in; a session elsewhere may not see it.
@@ -168,6 +174,7 @@ export async function runStepsPreview(scope: StepsPreviewScope, body: unknown, d
   const steps: StepsPreviewStep[] = []
   let delivered: DeliveredRows | undefined
   let failed: StepsPreviewResult['failed']
+  const branches: NonNullable<StepsPreviewResult['branches']> = []
   let stopped: StepOutputReason | null = null
 
   const runDeps: CallConnectionRunDeps = {
@@ -178,8 +185,29 @@ export async function runStepsPreview(scope: StepsPreviewScope, body: unknown, d
     config: step.config, executionId, sheetId: scope.sheetId, ruleCreatedBy: scope.actorId, stepPath: String(step.index), origin: 'steps_preview' as const,
   })
   const pickRow = async () => (rowInput && recordId !== undefined ? untilStopped(() => deps.readRow(recordId, rowInput.columns)) : undefined)
+  /** As the schedule would decide it: on an empty record. */
+  const decide = async ({ config, index }: { config: unknown; index: number }): Promise<StepOutputReason | null> => {
+    const { rows } = await untilStopped(() => deps.query('SELECT id, type, property FROM meta_fields WHERE sheet_id = $1', [scope.sheetId]))
+    const { branches: list = [], defaultBranch } = config as { branches?: Array<{ key: string; conditions?: ConditionGroup }>; defaultBranch?: { key: string } | null }
+    try {
+      const taken = matchBranch({ branches: list }, {}, { fields: rows as AutomationConditionField[] }, (reference) => resolveStepCondition(executionId, index, reference))
+      branches.push({ index, key: (taken ?? defaultBranch)?.key ?? null })
+      return null
+    } catch (error) {
+      if (error instanceof StepConditionError) return error.reason
+      throw error
+    }
+  }
   const runSteps = async () => {
     for (const step of chosen) {
+      if (step.type === CONDITION_BRANCH_ACTION_TYPE) {
+        if (stopped) continue
+        const refused = await decide(step)
+        if (!refused) continue
+        stopped = refused
+        delivered = undefined
+        return
+      }
       let output: StepOutput
       if (step.type === CALL_CONNECTION_ACTION_TYPE) {
         await checkpoint()
@@ -187,20 +215,26 @@ export async function runStepsPreview(scope: StepsPreviewScope, body: unknown, d
       } else {
         const turned = await untilStopped(() => runTransformRecordsStep({ config: step.config, executionId, stepPath: String(step.index), deliver: runDeps.deliver }, deps.loadTransformRecord))
         output = turned.output
-        failed = turned.failed
+        failed ??= turned.failed
       }
       throwIfStopped()
       steps.push({ index: step.index, type: step.type, output })
-      if (output.outcome !== 'completed') { stopped = output.reason; return }
+      if (output.outcome !== 'completed') {
+        stopped ??= output.reason
+        delivered = undefined
+        if (!continuesAfterFailure(step, output.reason)) return
+      }
     }
+    if (stopped && !delivered) return
     // Once more before the rows are handed out: still the owner's rule, a row this person may still see (its values can
     // be among the results), and still reads they may make.
     await checkpoint()
-    if (await pickRow() === null) { stopped = 'row_unavailable'; return }
+    const withhold = (reason: StepOutputReason) => { stopped = reason; delivered = undefined }
+    if (await pickRow() === null) return withhold('row_unavailable')
     for (const step of chosen) {
       if (step.type !== CALL_CONNECTION_ACTION_TYPE) continue
-      stopped = await recheckCallConnectionStep(inputOf(step), runDeps)
-      if (stopped) return
+      const refused = await recheckCallConnectionStep(inputOf(step), runDeps)
+      if (refused) return withhold(refused)
     }
     throwIfStopped()
   }
@@ -231,7 +265,9 @@ export async function runStepsPreview(scope: StepsPreviewScope, body: unknown, d
     outcome: STEP_OUTPUT_REASON_OUTCOME[reason],
     reason,
     steps,
-    ...(reason === 'ok' && delivered ? { columns: [...delivered.columns], rows: delivered.rows.map((row) => ({ ...row })) } : {}),
+    // Which way it goes tells what was read, so it is withheld with the rows.
+    ...(delivered && branches.length > 0 ? { branches } : {}),
+    ...(delivered ? { columns: [...delivered.columns], rows: delivered.rows.map((row) => ({ ...row })) } : {}),
     ...(failed ? { failed } : {}),
     ...(reason === 'ok' && delivered && rowInput?.writeBack && isRowWriteBackEnabled() ? { writeBack: { ...rowInput.writeBack }, rowFields: Object.values(rowInput.columns) } : {}),
   }

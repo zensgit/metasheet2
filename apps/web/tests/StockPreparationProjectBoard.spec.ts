@@ -16,7 +16,7 @@ import { getAuthPrincipalKey, notifyAuthPrincipalChange, readAuthSessionSignatur
 //        filter was not built, and a query param the workbench ignores would be a link that lies.
 //   B-04 NO ROW VALUES, NO RAW CODES. The board's own fields are the only business strings on the
 //        page; a 404 renders #5445's three-way empty state rather than an error code; and 推送宜搭
-//        stays main's disabled placeholder for everyone the server's live YiDa gate would refuse —
+//        is one sentence naming the platform administrator for everyone the server's live YiDa gate would refuse —
 //        only a literal platform admin gets the two local preparation entries (R-11).
 
 const h = vi.hoisted(() => ({
@@ -88,6 +88,9 @@ import {
 import { StockPreparationProjectSyncCallError } from '../src/services/integration/stockPreparation/projectSync'
 import { StockPreparationProjectTargetCallError } from '../src/services/integration/stockPreparation/projectTarget'
 import { resetStockPreparationOperatorHomeDirectoryThrottle } from '../src/services/integration/stockPreparation/operatorHomeDirectory'
+import {
+  connection as yidaConnection, fields as yidaFields, initialized as yidaInitialized, list as yidaList, ok as yidaOk, setting as yidaSetting, token as yidaToken,
+} from './fixtures/yidaTargetSettings'
 import { defaultPlan } from '../src/services/integration/stockPreparation/materialDisposition'
 import { recordStockPrepProjectVisit } from '../src/services/integration/stockPreparation/operatorHomeMemory'
 import {
@@ -2285,22 +2288,328 @@ describe('项目备料页 — the operator project board', () => {
     h.permissions = ['stock-prep:read', 'stock-prep:operate', 'stock-prep:pull', 'integration:admin']
     h.roles = []
   }
+  const yidaAdminOnly = '[data-testid="stock-prep-project-yida-admin-only"]'
+  const yidaToggle = '[data-testid="stock-prep-project-yida-toggle"]'
 
-  it('B-04: an operate-tier user keeps main\'s disabled 推送宜搭 placeholder and gets no YiDa entry', async () => {
+  describe('宜搭 in 表设置', () => {
+    const yidaName = '[data-testid="sp-target-name"]'
+    const yidaState = '[data-testid="stock-prep-project-yida-state"]'
+    const draft = '合成草稿'
+    const readYidaConfiguration = vi.fn()
+    const yidaFetch = vi.fn()
+    let confirm: ReturnType<typeof vi.spyOn>
+    let status: Record<string, unknown>
+    let previousToken: string | null
+
+    beforeEach(() => {
+      previousToken = localStorage.getItem('auth_token')
+      localStorage.setItem('auth_token', yidaToken)
+      asYidaAdmin()
+      status = yidaInitialized
+      readYidaConfiguration.mockReset().mockImplementation(async (_no: string, bound: string | null) => (
+        { status: 'ready', sheetId: bound ?? SHEET_ID, viewId: VIEW_ID, fields: yidaFields, views: [] }))
+      yidaFetch.mockReset().mockImplementation(async (url: string) => {
+        if (url.includes('/initialization')) return yidaOk(status)
+        if (url.includes('/targets')) return yidaOk(yidaList([1]))
+        if (url.includes('/target-settings/list')) return yidaOk({ settings: [yidaSetting(1, { sheetId: SHEET_ID })] })
+        if (url.includes('/connections')) return yidaOk({ connections: [yidaConnection] })
+        return notFound('NOT_EXPECTED')
+      })
+      vi.stubGlobal('fetch', yidaFetch)
+      confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    })
+    afterEach(() => {
+      // Unmount while the stubs are still in place.
+      app?.unmount(); app = null
+      vi.unstubAllGlobals()
+      confirm.mockRestore()
+      if (previousToken === null) localStorage.removeItem('auth_token')
+      else localStorage.setItem('auth_token', previousToken)
+    })
+
+    async function press(root: HTMLElement, id: string): Promise<void> {
+      const button = root.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)
+      expect(button, id).not.toBeNull()
+      button!.click()
+      await flush()
+    }
+    async function editYida(root: HTMLElement): Promise<HTMLInputElement> {
+      await press(root, 'stock-prep-project-yida-toggle')
+      await press(root, 'sp-target-edit-1')
+      const name = root.querySelector<HTMLInputElement>(yidaName)!
+      name.value = draft
+      name.dispatchEvent(new Event('input', { bubbles: true }))
+      await flush()
+      return name
+    }
+    /** Mounted under a parent whose address the page can change, as in the shell. */
+    async function mountAddressed(targetApi: Record<string, unknown>, listeners: Record<string, unknown> = {}) {
+      const projectNo = ref(PROJECT_NO)
+      const scope = ref(SCOPE)
+      const select = vi.fn((no: string) => { projectNo.value = no })
+      const projectTargetApi = { readYidaConfiguration, ...targetApi }
+      app = createApp(() => createElement(StockPreparationProjectBoardView, {
+        scope: scope.value, projectNo: projectNo.value, projectTargetApi, onSelectProjectNo: select, ...listeners,
+      }))
+      app.mount(container!)
+      await flush()
+      return { root: container!, projectNo, scope, select }
+    }
+
+    it('reads nothing until it is opened, then the sheet the registry confirmed', async () => {
+      const { root } = await mountAddressed({ get: vi.fn().mockResolvedValue(todoTarget) })
+      expect(readYidaConfiguration).not.toHaveBeenCalled()
+      expect(yidaFetch).not.toHaveBeenCalled()
+      await press(root, 'stock-prep-project-yida-toggle')
+      expect(readYidaConfiguration).toHaveBeenCalledWith(PROJECT_NO, SHEET_ID, expect.any(Function))
+      expect(root.querySelector('[data-testid="sp-target-mapping-1"]')).not.toBeNull()
+      const live = readYidaConfiguration.mock.calls[0][2] as () => boolean
+      expect(live()).toBe(true)
+      h.permissions = ['stock-prep:read', 'stock-prep:operate']
+      expect(live()).toBe(false)
+    })
+
+    it('keeps the editor and its input while the board and the registration are read again and fail', async () => {
+      const get = vi.fn().mockResolvedValueOnce(todoTarget).mockRejectedValue(new TypeError('network error'))
+      let board: Response | (() => Response) = () => ok(boardPayload())
+      routeApi({ board: () => typeof board === 'function' ? board() : board })
+      const { root } = await mountAddressed({ get })
+      const name = await editYida(root)
+      board = () => notFound('SYN_REFUSED')
+      await press(root, 'stock-prep-project-board-open')
+      expect(get).toHaveBeenCalledTimes(2)
+      expect(root.querySelector('[data-testid="stock-prep-project-target-status"]')).toBeNull()
+      expect(root.querySelector(yidaName)).toBe(name)
+      expect(name.value).toBe(draft)
+      expect(confirm).not.toHaveBeenCalled()
+      // Without the board the page cannot open the sheet, so it does not offer a button that does nothing.
+      expect(root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-project-board-yida"]')!.disabled).toBe(true)
+    })
+
+    it('keeps the editor for an admin whose account cannot use the pull queue', async () => {
+      h.permissions = ['stock-prep:read', 'stock-prep:operate', 'integration:admin']
+      routeApi({ board: () => notFound('SYN_REFUSED') })
+      const { root } = await mountAddressed({ get: vi.fn().mockResolvedValue(todoTarget) })
+      expect(await editYida(root)).not.toBeNull()
+    })
+
+    it('asks once on every way out, and a refusal keeps the input', async () => {
+      const archivable = { ...todoTarget, may: { create: false, archive: true, restore: false } }
+      const archive = vi.fn().mockRejectedValue(new Error('synthetic'))
+      const { root, projectNo, select } = await mountAddressed({ get: vi.fn().mockResolvedValue(archivable), archive })
+      const name = await editYida(root)
+      await press(root, 'stock-prep-project-target-archive')
+      const typed = root.querySelector<HTMLInputElement>('[data-testid="stock-prep-project-target-lifecycle-input"]')!
+      typed.value = PROJECT_NO
+      typed.dispatchEvent(new Event('input'))
+      const other = root.querySelector<HTMLInputElement>('[data-testid="stock-prep-project-board-input"]')!
+      other.value = 'SYN-OTHER'
+      other.dispatchEvent(new Event('input'))
+      await flush()
+      const ways: Array<() => unknown> = [
+        () => press(root, 'stock-prep-project-yida-toggle'),
+        () => press(root, 'stock-prep-project-board-back-home'),
+        () => press(root, 'stock-prep-project-board-open'),
+        () => press(root, 'stock-prep-project-target-lifecycle-confirm'),
+        () => { projectNo.value = 'SYN-OTHER' },
+      ]
+      for (const [index, leave] of ways.entries()) {
+        await leave()
+        await flush()
+        expect(confirm, `way ${index}`).toHaveBeenCalledTimes(index + 1)
+        expect(root.querySelector(yidaName)).toBe(name)
+        expect(name.value).toBe(draft)
+      }
+      expect(confirm.mock.calls.every(([sentence]) => String(sentence).includes('宜搭配置还没有保存'))).toBe(true)
+      expect(archive).not.toHaveBeenCalled()
+      expect(projectNo.value).toBe(PROJECT_NO)
+      expect(select.mock.calls).toEqual([[PROJECT_NO]])
+      confirm.mockReturnValue(true)
+      await press(root, 'stock-prep-project-board-back-home')
+      expect(confirm).toHaveBeenCalledTimes(ways.length + 1)
+      expect(projectNo.value).toBe('')
+      expect(root.querySelector(yidaName)).toBeNull()
+    })
+
+    const rulesQuestion = '放弃未保存的规则修改？'
+    const yidaQuestion = '宜搭配置还没有保存，离开会丢失。确定离开吗？'
+    const wayOut = {
+      home: (root: HTMLElement) => press(root, 'stock-prep-project-board-back-home'),
+      address: async (_root: HTMLElement, projectNo: { value: string }) => { projectNo.value = 'SYN-OTHER'; await flush() },
+      archive: async (root: HTMLElement) => {
+        if (!root.querySelector('[data-testid="stock-prep-project-target-lifecycle-input"]')) await press(root, 'stock-prep-project-target-archive')
+        const typed = root.querySelector<HTMLInputElement>('[data-testid="stock-prep-project-target-lifecycle-input"]')!
+        typed.value = PROJECT_NO
+        typed.dispatchEvent(new Event('input'))
+        await nextTick()
+        await press(root, 'stock-prep-project-target-lifecycle-confirm')
+      },
+    }
+    const archivable = { ...todoTarget, may: { create: false, archive: true, restore: false } }
+
+    it.each([
+      ['home', 'rules'], ['home', 'YiDa'], ['address', 'rules'], ['address', 'YiDa'], ['archive', 'rules'], ['archive', 'YiDa'],
+    ] as const)('keeps the edits of both editors on the way %s when only the %s question is refused', async (way, refused) => {
+      routeRules()
+      const archive = vi.fn().mockRejectedValue(new Error('synthetic'))
+      const { root, projectNo } = await mountAddressed({ get: vi.fn().mockResolvedValue(archivable), archive })
+      const choice = await editRules(root)
+      const name = await editYida(root)
+      const refusedQuestion = refused === 'rules' ? rulesQuestion : yidaQuestion
+      confirm.mockImplementation((question?: string) => question !== refusedQuestion)
+      await wayOut[way](root, projectNo)
+      // Once the rules stay the page stays, so there is nothing left to ask.
+      expect(confirm.mock.calls).toEqual(refused === 'rules' ? [[rulesQuestion]] : [[rulesQuestion], [yidaQuestion]])
+      expect(projectNo.value).toBe(PROJECT_NO)
+      expect(archive).not.toHaveBeenCalled()
+      expect(root.querySelector(ruleChoice)).toBe(choice)
+      expect(choice.value).toBe('choose')
+      expect(root.querySelector(yidaName)).toBe(name)
+      expect(name.value).toBe(draft)
+
+      // Nothing was given up by the first answer: both are still unsaved, are asked for once more and then close.
+      confirm.mockReset().mockReturnValue(true)
+      await wayOut[way](root, projectNo)
+      expect(confirm.mock.calls).toEqual([[rulesQuestion], [yidaQuestion]])
+      expect(root.querySelector(rulesEditor)).toBeNull()
+      expect(root.querySelector(yidaName)).toBeNull()
+      if (way === 'archive') expect(archive).toHaveBeenCalledOnce()
+      else expect(projectNo.value).toBe(way === 'home' ? '' : 'SYN-OTHER')
+    })
+
+    it.each(['rules', 'YiDa'])('asks nothing while the %s part is saving, and keeps the other part’s edits', async saving => {
+      let answer!: (response: Response) => void
+      const write = () => new Promise<Response>(resolve => { answer = resolve })
+      routeRules(write)
+      const routed = yidaFetch.getMockImplementation()!
+      yidaFetch.mockImplementation(async (url: string) => url.includes('/target-settings/state') ? write() : routed(url))
+      confirm.mockReturnValue(true)
+      const { root, projectNo } = await mountAddressed({ get: vi.fn().mockResolvedValue(todoTarget) })
+      const choice = await editRules(root)
+      let name: HTMLInputElement | undefined
+      if (saving === 'rules') {
+        name = await editYida(root)
+        ;[...root.querySelectorAll<HTMLButtonElement>(`${rulesEditor} button`)].find(button => button.textContent?.trim() === '保存')!.click()
+      } else {
+        await press(root, 'stock-prep-project-yida-toggle')
+        await press(root, 'sp-target-toggle-1')
+      }
+      await vi.waitFor(() => expect(answer).toBeTypeOf('function'))
+      await flush()
+      await wayOut.home(root)
+      await wayOut.address(root, projectNo)
+      expect(confirm).not.toHaveBeenCalled()
+      expect(projectNo.value).toBe(PROJECT_NO)
+      expect(root.querySelector(ruleChoice)).toBe(choice)
+      expect(choice.value).toBe('choose')
+      if (name) {
+        expect(root.querySelector(yidaName)).toBe(name)
+        expect(name.value).toBe(draft)
+      }
+      expect(root.textContent).toContain('正在保存，完成后才能收起或离开')
+
+      answer(saving === 'rules' ? notFound('SYN_REFUSED') : yidaOk(yidaSetting(1, { sheetId: SHEET_ID, version: 2, enabled: false })))
+      await flush()
+      await wayOut.home(root)
+      expect(confirm.mock.calls).toContainEqual([saving === 'rules' ? yidaQuestion : rulesQuestion])
+      expect(projectNo.value).toBe('')
+    })
+
+    it.each(['token', 'permission', 'workspace', 'another sheet', 'archived'])('closes at once, without asking, on a change of %s', async change => {
+      const get = vi.fn().mockResolvedValueOnce(todoTarget)
+        .mockResolvedValue(change === 'archived' ? { ...todoTarget, status: 'archived' } : replacementTodo)
+      const { root, scope } = await mountAddressed({ get })
+      await editYida(root)
+      const requests = yidaFetch.mock.calls.length
+      if (change === 'token') {
+        localStorage.setItem('auth_token', 'sa04-actor-b')
+        notifyAuthPrincipalChange()
+      } else if (change === 'permission') {
+        h.permissions = ['stock-prep:read', 'stock-prep:operate']
+        localStorage.setItem('user_permissions', JSON.stringify(h.permissions))
+        window.dispatchEvent(new StorageEvent('storage', { key: 'user_permissions' }))
+      } else if (change === 'workspace') scope.value = { ...SCOPE, workspaceId: 'syn-other-workspace' }
+      else root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-project-board-open"]')!.click()
+      await flush()
+      localStorage.removeItem('user_permissions')
+      expect(root.querySelector(yidaName)).toBeNull()
+      expect(root.querySelector('[data-testid="stock-prep-project-yida-body"]')).toBeNull()
+      expect(confirm).not.toHaveBeenCalled()
+      expect(yidaFetch).toHaveBeenCalledTimes(requests)
+    })
+
+    it('leads an unfinished setup to its place under 「高级」 on this page', async () => {
+      status = { ...yidaInitialized, status: 'ready', draft: null }
+      const stages = vi.fn()
+      const { root } = await mountAddressed({ get: vi.fn().mockResolvedValue(todoTarget) }, { onNavigateStage: stages })
+      await press(root, 'stock-prep-project-yida-toggle')
+      expect(root.querySelector<HTMLElement>(yidaState)!.dataset.state).toBe('setup-required')
+      await press(root, 'stock-prep-project-yida-setup')
+      expect(root.querySelector<HTMLDetailsElement>('[data-testid="stock-prep-project-advanced"]')!.open).toBe(true)
+      expect(root.querySelector('[data-testid="stock-prep-yida-preview-panel"]')).not.toBeNull()
+      expect((document.activeElement as HTMLElement).dataset.testid).toBe('stock-prep-project-board-yida-preview-toggle')
+      expect(stages).not.toHaveBeenCalled()
+      expect(confirm).not.toHaveBeenCalled()
+    })
+
+    it.each(['setup link', 'focus'])('a session changed without a notice closes the part on the next %s', async trigger => {
+      status = { ...yidaInitialized, status: 'ready', draft: null }
+      // The focus case has no confirmed sheet, so only the new session itself can close the part.
+      const get = trigger === 'focus' ? vi.fn().mockRejectedValue(new TypeError('network error')) : vi.fn().mockResolvedValue(todoTarget)
+      const { root } = await mountAddressed({ get })
+      await press(root, 'stock-prep-project-yida-toggle')
+      expect(root.querySelector(yidaState)).not.toBeNull()
+      localStorage.setItem('auth_token', 'sa04-actor-b')
+      if (trigger === 'focus') { window.dispatchEvent(new Event('focus')); await flush() } else await press(root, 'stock-prep-project-yida-setup')
+      expect(root.querySelector(yidaState)).toBeNull()
+      expect(root.querySelector('[data-testid="stock-prep-yida-preview-panel"]')).toBeNull()
+    })
+
+    it('does not stay on reading when the page loses an archived registration behind an open part', async () => {
+      // The list of decisions disagrees with the board, so the board re-reads itself and the registration.
+      routeApiWithConfirmPanel({ boardPending: 2, byStatus: { confirmed: 1, pending: 1 } })
+      let lost = false
+      const get = vi.fn(async () => {
+        if (lost) throw new TypeError('network error')
+        return { ...todoTarget, status: 'archived' }
+      })
+      const { root } = await mountAddressed({ get })
+      await press(root, 'stock-prep-project-yida-toggle')
+      const body = root.querySelector('[data-testid="stock-prep-project-yida-body"]')
+      expect(root.querySelector<HTMLElement>(yidaState)!.dataset.state).toBe('archived')
+      expect(readYidaConfiguration).not.toHaveBeenCalled()
+      lost = true
+      toggleConfirmPanel(root)
+      await flush()
+      expect(root.querySelector('[data-testid="stock-prep-project-yida-body"]')).toBe(body)
+      expect(root.querySelector<HTMLElement>(yidaState)!.dataset.state).toBe('changed')
+      expect(root.querySelector('[data-testid="stock-prep-project-yida-recheck"]')).not.toBeNull()
+      expect(readYidaConfiguration).toHaveBeenCalledOnce()
+      expect(yidaFetch).not.toHaveBeenCalled()
+    })
+
+    it('checks the registration again from here when the sheet was not confirmed', async () => {
+      const get = vi.fn().mockRejectedValueOnce(new TypeError('network error')).mockResolvedValue(todoTarget)
+      const { root } = await mountAddressed({ get })
+      await press(root, 'stock-prep-project-yida-toggle')
+      expect(readYidaConfiguration).toHaveBeenCalledWith(PROJECT_NO, null, expect.any(Function))
+      expect(root.querySelector<HTMLElement>(yidaState)!.dataset.state).toBe('changed')
+      expect(yidaFetch).not.toHaveBeenCalled()
+      await press(root, 'stock-prep-project-yida-recheck')
+      expect(get).toHaveBeenCalledTimes(2)
+      await press(root, 'stock-prep-project-yida-toggle')
+      expect(root.querySelector<HTMLElement>(yidaState)!.dataset.state).toBe('ready')
+    })
+  })
+
+  it('B-04: an operate-tier user is told whom to ask and gets no YiDa entry', async () => {
     const root = await mountBoard()
-    const yida = root.querySelector('[data-testid="stock-prep-project-board-yida"]') as HTMLButtonElement
-    expect(yida).not.toBeNull()
-    expect(yida.disabled).toBe(true)
-    expect(yida.classList.contains('sp-board__button--placeholder')).toBe(true)
-    expect(yida.textContent?.trim()).toBe('宜搭推送（需管理员权限）')
-    expect(yida.getAttribute('title')).toBe('请联系平台管理员核对宜搭推送权限')
+    expect(root.querySelector(yidaAdminOnly)?.textContent?.trim()).toBe('宜搭推送目标由平台管理员配置，请联系平台管理员。')
+    expect(root.querySelector('[data-testid="stock-prep-project-yida"]')!.querySelectorAll('button')).toHaveLength(0)
     expect(root.querySelector('[data-testid="stock-prep-project-board-yida-preview-toggle"]')).toBeNull()
     expect(root.textContent).not.toContain('宜搭准备')
     expect(root.textContent).not.toContain('单行确认')
-    const callsBefore = h.apiFetch.mock.calls.length
-    yida.click(); await flush()
     expect(root.querySelector('[data-testid="stock-prep-yida-preview-panel"]')).toBeNull()
-    expect(h.apiFetch.mock.calls).toHaveLength(callsBefore)
   })
 
   it('B-04: YiDa entries render exactly for the literal platform admin, never for an expanding grant', async () => {
@@ -2319,12 +2628,13 @@ describe('项目备料页 — the operator project board', () => {
       h.permissions = permissions
       h.roles = roles
       const root = await mountBoard()
-      const yida = root.querySelector('[data-testid="stock-prep-project-board-yida"]') as HTMLButtonElement
+      const yida = root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-project-board-yida"]')
       const toggle = root.querySelector('[data-testid="stock-prep-project-board-yida-preview-toggle"]')
       expect(canOpenStockPrepYidaEntries({ permissions, roles }), `${name} predicate`).toBe(expected)
       expect(toggle !== null, `${name} toggle`).toBe(expected)
-      expect(yida.disabled, `${name} entry disabled`).toBe(!expected)
-      expect(yida.textContent?.includes('宜搭推送（需管理员权限）'), `${name} placeholder`).toBe(!expected)
+      expect(yida !== null && !yida.disabled, `${name} entry`).toBe(expected)
+      expect(root.querySelector(yidaToggle) !== null, `${name} configuration`).toBe(expected)
+      expect(root.querySelector(yidaAdminOnly) !== null, `${name} sentence`).toBe(!expected)
       remount()
     }
   })
@@ -2335,7 +2645,7 @@ describe('项目备料页 — the operator project board', () => {
     const readVerifiedYidaSheet = vi.fn().mockResolvedValue(granted ? { sheetId: 'syn-sheet', viewId: 'syn-grid' } : null)
     const root = await mountBoard({ projectTargetApi: { get: vi.fn().mockResolvedValue(null), readVerifiedYidaSheet }, onOpenMultitable: open })
     const yida = root.querySelector('[data-testid="stock-prep-project-board-yida"]') as HTMLButtonElement
-    expect(yida.textContent?.trim()).toBe('宜搭推送与配置')
+    expect(yida.textContent?.trim()).toBe('到多维表推送')
     expect(root.textContent).not.toContain('宜搭表单配置（不发送）')
     yida.click()
     await flush()
@@ -2533,10 +2843,8 @@ describe('项目备料页 — the operator project board', () => {
       await flush()
       expect(root.querySelector('[data-testid="stock-prep-yida-preview-panel"]')).toBeNull()
       expect(root.querySelector('[data-testid="stock-prep-project-board-yida-preview-toggle"]')).toBeNull()
-      const yida = root.querySelector('[data-testid="stock-prep-project-board-yida"]') as HTMLButtonElement
-      expect(yida.disabled).toBe(true)
-      expect(yida.classList.contains('sp-board__button--placeholder')).toBe(true)
-      expect(yida.textContent?.trim()).toBe('宜搭推送（需管理员权限）')
+      expect(root.querySelector('[data-testid="stock-prep-project-board-yida"]')).toBeNull()
+      expect(root.querySelector(yidaAdminOnly)).not.toBeNull()
     })
 
     it('unmounts when focus discovers a changed permission snapshot', async () => {
@@ -3654,7 +3962,7 @@ describe('项目备料页 — the operator project board', () => {
     expect(root.querySelector('[data-testid="stock-prep-project-board-confirm-progress"]')).toBeNull()
   })
 
-  it('P1-2 (§4.2 rule 4): confirming the last row IN PLACE re-reads the board — one screen, one number, and 再同步一次 finally fires', async () => {
+  it('P1-2 (§4.2 rule 4): confirming the last row IN PLACE re-reads the board — one screen, one number, and rule 4 finally fires', async () => {
     const state: ConfirmPanelState = { boardPending: 2, byStatus: { confirmed: 0, pending: 2 } }
     routeApiWithConfirmPanel(state)
     const root = await mountBoard()
@@ -3680,11 +3988,13 @@ describe('项目备料页 — the operator project board', () => {
       'and so is the status card sentence about things waiting',
     ).toBeNull()
     expect(root.querySelector('[data-testid="stock-prep-project-board-confirm-progress"]')?.textContent).toContain('已处理 2 / 共 2')
-    // §4.2 rule 4 — 「都确认完了。再同步一次,数据才会写进多维表。」 The design calls this the step lost
-    // most often, and on the in-place path it could never fire at all before this.
+    // §4.2 rule 4 — what follows the last decision. The design calls this the step lost most often, and
+    // on the in-place path it could never fire at all before this. It offers no button: after none of
+    // the three choices does a plain sync write (confirmationOutcomeCopy.ts).
     const bar = root.querySelector('[data-testid="stock-prep-project-board-next-step"]') as HTMLElement
     expect(bar.getAttribute('data-next-step')).toBe('resync')
-    expect(root.querySelector('[data-testid="stock-prep-project-board-next-step-action"]')?.textContent).toContain('再同步一次')
+    expect(bar.textContent).toContain('选了「几条都留着」的,目前再同步也写不进去,请联系管理员')
+    expect(root.querySelector('[data-testid="stock-prep-project-board-next-step-action"]')).toBeNull()
   })
 
   it('P1-2 (线框 D ④): 回到上面再同步一次 scrolls up AND runs the sync — it never navigates away', async () => {

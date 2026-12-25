@@ -115,6 +115,104 @@ describe('a preview', () => {
     expect(recorded[0].error).toBe('failed(transform_failed)')
   })
 
+  describe('of a rule that keeps reading after a failure', () => {
+    const failFirst = () => { answer = () => (reads.length === 1 ? rows([], { outcome: 'failed', reason: 'source_error', complete: false, data: undefined }) : rows([{ code: 'SECOND', qty: 1 }])) }
+    beforeEach(() => { vi.stubEnv('INTEGRATION_AUTOMATION_STEP_ON_ERROR_ENABLED', 'true') })
+
+    it('shows the last step\'s rows beside the failure', async () => {
+      actions = [call({ onError: 'continue' }), click, call()]
+      failFirst()
+      const result = await preview()
+      expect(result).toMatchObject({ outcome: 'failed', reason: 'source_error', rows: [{ code: 'SECOND', qty: 1 }] })
+      expect(result.steps.map(({ output }) => output.reason)).toEqual(['source_error', 'ok'])
+      expect(recorded[0].error).toBe('failed(source_error)')
+    })
+
+    it('reports the failure that came first', async () => {
+      actions = [call({ onError: 'continue' }), call({ onError: 'continue' }), call()]
+      answer = () => (reads.length === 3 ? rows([]) : rows([], { outcome: 'failed', reason: reads.length === 1 ? 'source_error' : 'timeout', complete: false, data: undefined }))
+      expect((await preview()).reason).toBe('source_error')
+    })
+
+    it('never offers a write after a failure', async () => {
+      vi.stubEnv('INTEGRATION_AUTOMATION_ROW_WRITEBACK_ENABLED', 'true')
+      actions = [byRow({ onError: 'continue', rowInput: { columns: { item: 'fld_item' }, writeBack: { fld_note: 'code' } } }), call()]
+      failFirst()
+      const result = await preview({ recordId: 'rec_1' })
+      expect(result.rows).toHaveLength(1)
+      expect(result).not.toHaveProperty('writeBack')
+    })
+
+    it('shows no rows of an earlier step when the last one fails', async () => {
+      actions = [call(), call({ onError: 'continue' })]
+      answer = () => (reads.length === 2 ? rows([], { outcome: 'failed', reason: 'source_error', complete: false, data: undefined }) : rows([{ code: 'FIRST', qty: 1 }]))
+      const result = await preview()
+      expect(result.reason).toBe('source_error')
+      expect(JSON.stringify(result)).not.toContain('FIRST')
+    })
+
+    it('withholds the rows when a read is withdrawn before they are handed out', async () => {
+      actions = [call({ onError: 'continue' }), call()]
+      failFirst()
+      const open = describe_
+      describe_ = () => (reads.length === 2 ? { ok: false, reason: 'operation_not_approved' } : open())
+      const result = await preview()
+      expect(result.reason).toBe('operation_not_approved')
+      expect(result).not.toHaveProperty('rows')
+    })
+
+    it('with the switch off, stops at the first failure', async () => {
+      vi.stubEnv('INTEGRATION_AUTOMATION_STEP_ON_ERROR_ENABLED', 'false')
+      actions = [call({ onError: 'continue' }), call()]
+      failFirst()
+      expect((await preview()).steps).toHaveLength(1)
+      expect(reads).toHaveLength(1)
+    })
+  })
+
+  describe('of a rule whose branch asks what a step read', () => {
+    const branch = (fieldId = 'steps.found.output.count') => ({ type: 'condition_branch', config: { branches: [{ key: 'some', conditions: { conjunction: 'AND', conditions: [{ fieldId, operator: 'greater_than', value: 0 }] }, actions: [click] }], defaultBranch: { key: 'none', actions: [click] } } })
+    beforeEach(() => {
+      vi.stubEnv('INTEGRATION_AUTOMATION_STEP_CONDITIONS_ENABLED', 'true')
+      actions = [call({ stepKey: 'found' }), branch() as never]
+    })
+
+    it('says which way it would go, and runs nothing in it', async () => {
+      const result = await preview()
+      expect(result).toMatchObject({ reason: 'ok', branches: [{ index: 1, key: 'some' }], rows: [{ code: 'SENTINEL-READ', qty: 2 }] })
+      expect(result.steps.map(({ index }) => index)).toEqual([0])
+      answer = () => rows([])
+      expect((await preview()).branches).toEqual([{ index: 1, key: 'none' }])
+    })
+
+    it('stops where the value is not there, and says nothing of the way', async () => {
+      actions = [call({ stepKey: 'found' }), branch('steps.found.output.first.qty') as never, call()]
+      answer = () => rows([])
+      const result = await preview()
+      expect(result).toMatchObject({ outcome: 'not_started', reason: 'input_unresolved' })
+      expect(result).not.toHaveProperty('branches')
+      expect(result).not.toHaveProperty('rows')
+      expect(reads).toHaveLength(1)
+    })
+
+    it('withholds the way together with the rows', async () => {
+      const open = describe_
+      describe_ = () => (reads.length === 1 ? { ok: false, reason: 'operation_not_approved' } : open())
+      const result = await preview()
+      expect(result.reason).toBe('operation_not_approved')
+      expect(result).not.toHaveProperty('branches')
+    })
+
+    it('does not decide after a failure, like a scheduled run', async () => {
+      vi.stubEnv('INTEGRATION_AUTOMATION_STEP_ON_ERROR_ENABLED', 'true')
+      actions = [call({ stepKey: 'found' }), call({ onError: 'continue' }), branch() as never]
+      answer = () => (reads.length === 2 ? rows([], { outcome: 'failed', reason: 'source_error', complete: false, data: undefined }) : rows([{ code: 'A', qty: 1 }]))
+      const result = await preview()
+      expect(result.reason).toBe('source_error')
+      expect(result).not.toHaveProperty('branches')
+    })
+  })
+
   it('a row that cannot be used sends nothing', async () => {
     const result = await preview({ recordId: 'rec_1' }, { readRow: async () => null })
     expect(result).toEqual({ outcome: 'not_started', reason: 'row_unavailable', steps: [] })

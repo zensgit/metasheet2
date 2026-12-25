@@ -29,7 +29,9 @@ import {
   startJobLeaseHeartbeat,
   type JobLeaseHeartbeatOptions,
 } from './automation-job-lease'
-import { runCallConnectionStep, runTransformRecordsStep, withCallConnectionOutputs } from './automation-call-connection-run'
+import { continuesAfterFailure, isReadStepType } from './automation-call-connection'
+import { resolveStepCondition, runCallConnectionStep, runTransformRecordsStep, withCallConnectionOutputs } from './automation-call-connection-run'
+import { matchBranch } from './automation-step-condition-values'
 import type { StepOutput } from './automation-step-outputs'
 import type { TransformRecordFn } from './automation-transform-records'
 import { loadTransformRecord } from '../integration/transform-engine-loader'
@@ -2487,9 +2489,16 @@ export class AutomationExecutor {
     startIndex = 0,
   ): Promise<{ suspended: boolean }> {
     let nextTopLevelUpstreamJobId: string | null | undefined
+    // After a failure nothing but reads and conversions runs, however the steps are configured.
+    let readsOnly = false
 
     for (let index = startIndex; index < actions.length; index++) {
       const action = actions[index]
+      if (readsOnly && !isReadStepType(action.type)) {
+        if (jobLifecycle) await jobLifecycle.onSkipped(index, action)
+        results.push({ actionType: action.type, status: 'skipped', durationMs: 0 })
+        continue
+      }
       const topLevelMeta = nextTopLevelUpstreamJobId !== undefined
         ? { upstreamJobId: nextTopLevelUpstreamJobId }
         : undefined
@@ -2659,6 +2668,11 @@ export class AutomationExecutor {
       // ran by here, so this is the "must not pretend the action didn't run" case.
       if (jobLifecycle) await jobLifecycle.onSettled(index, action, result)
 
+      if (result.status === 'failed' && continuesAfterFailure(action, (result.output as { reason?: unknown } | undefined)?.reason)) {
+        readsOnly = true
+        continue
+      }
+
       // Stop on failure
       if (result.status === 'failed') {
         // Mark remaining actions as skipped
@@ -2817,13 +2831,8 @@ export class AutomationExecutor {
     try {
       // #4b: branch conditions compare by field type exactly like the rule's top-level conditions.
       const conditionOptions = await this.conditionEvaluationOptions(context)
-      for (const branch of branches) {
-        if (branch.conditions && evaluateConditions(branch.conditions, context.recordData, conditionOptions)) {
-          selected = branch
-          matched = true
-          break
-        }
-      }
+      selected = matchBranch({ branches }, context.recordData, conditionOptions, (reference) => resolveStepCondition(context.executionId, stepIndex, reference))
+      matched = selected !== null
     } catch (error) {
       return {
         lastJobId: parentJobId,
