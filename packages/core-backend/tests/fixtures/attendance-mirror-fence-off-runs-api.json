@@ -162,10 +162,11 @@
         "params": [
           "button",
           "integration_preview",
+          "steps_preview",
           "sht_aoi13_none",
           50
         ],
-        "sql": "select * from \"multitable_automation_executions\" where \"triggered_by\" not in ($1, $2) and \"sheet_id\" = $3 order by \"created_at\" desc limit $4"
+        "sql": "select * from \"multitable_automation_executions\" where \"triggered_by\" not in ($1, $2, $3) and \"sheet_id\" = $4 order by \"created_at\" desc limit $5"
       }
     ],
     "status": 200
@@ -179,10 +180,11 @@
         "params": [
           "button",
           "integration_preview",
+          "steps_preview",
           "sht_aoi13_none",
           50
         ],
-        "sql": "select * from \"multitable_automation_executions\" where \"triggered_by\" not in ($1, $2) and \"sheet_id\" = $3 order by \"created_at\" desc limit $4"
+        "sql": "select * from \"multitable_automation_executions\" where \"triggered_by\" not in ($1, $2, $3) and \"sheet_id\" = $4 order by \"created_at\" desc limit $5"
       }
     ],
     "status": 200
@@ -220,10 +222,11 @@
         "params": [
           "button",
           "integration_preview",
+          "steps_preview",
           "sheet_0123456789abcdef01234567",
           2
         ],
-        "sql": "select * from \"multitable_automation_executions\" where \"triggered_by\" not in ($1, $2) and \"sheet_id\" = $3 order by \"created_at\" desc limit $4"
+        "sql": "select * from \"multitable_automation_executions\" where \"triggered_by\" not in ($1, $2, $3) and \"sheet_id\" = $4 order by \"created_at\" desc limit $5"
       },
       {
         "channel": "kysely",
@@ -251,10 +254,11 @@
         "params": [
           "button",
           "integration_preview",
+          "steps_preview",
           "sheet_0123456789abcdef01234567",
           2
         ],
-        "sql": "select * from \"multitable_automation_executions\" where \"triggered_by\" not in ($1, $2) and \"sheet_id\" = $3 order by \"created_at\" desc limit $4"
+        "sql": "select * from \"multitable_automation_executions\" where \"triggered_by\" not in ($1, $2, $3) and \"sheet_id\" = $4 order by \"created_at\" desc limit $5"
       },
       {
         "channel": "kysely",
@@ -282,9 +286,10 @@
         "params": [
           "button",
           "integration_preview",
+          "steps_preview",
           50
         ],
-        "sql": "select * from \"multitable_automation_executions\" where \"triggered_by\" not in ($1, $2) order by \"created_at\" desc limit $3"
+        "sql": "select * from \"multitable_automation_executions\" where \"triggered_by\" not in ($1, $2, $3) order by \"created_at\" desc limit $4"
       },
       {
         "channel": "kysely",
@@ -313,9 +318,10 @@
         "params": [
           "button",
           "integration_preview",
+          "steps_preview",
           50
         ],
-        "sql": "select * from \"multitable_automation_executions\" where \"triggered_by\" not in ($1, $2) order by \"created_at\" desc limit $3"
+        "sql": "select * from \"multitable_automation_executions\" where \"triggered_by\" not in ($1, $2, $3) order by \"created_at\" desc limit $4"
       },
       {
         "channel": "kysely",
@@ -344,11 +350,12 @@
         "params": [
           "button",
           "integration_preview",
+          "steps_preview",
           "atr_aoi13_runs",
           "failed",
           50
         ],
-        "sql": "select * from \"multitable_automation_executions\" where \"triggered_by\" not in ($1, $2) and \"rule_id\" = $3 and \"status\" = $4 order by \"created_at\" desc limit $5"
+        "sql": "select * from \"multitable_automation_executions\" where \"triggered_by\" not in ($1, $2, $3) and \"rule_id\" = $4 and \"status\" = $5 order by \"created_at\" desc limit $6"
       },
       {
         "channel": "kysely",
@@ -376,11 +383,12 @@
         "params": [
           "button",
           "integration_preview",
+          "steps_preview",
           "atr_aoi13_runs",
           "failed",
           50
         ],
-        "sql": "select * from \"multitable_automation_executions\" where \"triggered_by\" not in ($1, $2) and \"rule_id\" = $3 and \"status\" = $4 order by \"created_at\" desc limit $5"
+        "sql": "select * from \"multitable_automation_executions\" where \"triggered_by\" not in ($1, $2, $3) and \"rule_id\" = $4 and \"status\" = $5 order by \"created_at\" desc limit $6"
       },
       {
         "channel": "kysely",

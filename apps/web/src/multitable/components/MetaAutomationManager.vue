@@ -890,6 +890,7 @@
           </div>
         </div>
       </div>
+    <MetaAutomationStepsPreview :visible="visible" :sheet-id="sheetId" :rules="rules" :fields="fields" :client="client" @records-changed="emit('records-changed')" />
     <MetaAutomationIntegrationPreview :visible="visible" :sheet-id="sheetId" :rules="rules" :client="client" />
     <MetaAutomationRuleEditor
       :visible="showRuleEditor"
@@ -974,6 +975,7 @@ import MetaAutomationFlowView from './MetaAutomationFlowView.vue'
 import MetaAutomationGroupDeliveryViewer from './MetaAutomationGroupDeliveryViewer.vue'
 import MetaAutomationPersonDeliveryViewer from './MetaAutomationPersonDeliveryViewer.vue'
 import MetaAutomationIntegrationPreview from './MetaAutomationIntegrationPreview.vue'
+import MetaAutomationStepsPreview from './MetaAutomationStepsPreview.vue'
 import { applyDingTalkNotificationPreset, type DingTalkNotificationPreset } from '../utils/dingtalkNotificationPresets'
 import {
   appendTemplateToken,
@@ -1064,6 +1066,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: 'close'): void
   (e: 'updated'): void
+  (e: 'records-changed'): void
   (e: 'open-dingtalk-groups'): void
 }>()
 

@@ -19721,7 +19721,14 @@ function normalizeAttendanceComprehensiveHoursCapMinutes(input = {}) {
   for (const value of hourCandidates) {
     const hours = Number(value)
     if (Number.isFinite(hours) && hours > 0) {
-      return { ok: true, capMinutes: Math.floor(hours * 60) }
+      // 4.1 * 60 is 245.99999999999997, so take the nearest minute when
+      // hours * 60 is within 1e-6 of an integer and floor otherwise.
+      const rawMinutes = hours * 60
+      const nearestMinutes = Math.round(rawMinutes)
+      const capMinutes = Math.abs(rawMinutes - nearestMinutes) <= 1e-6
+        ? nearestMinutes
+        : Math.floor(rawMinutes)
+      return { ok: true, capMinutes }
     }
   }
   return buildAttendanceComprehensiveHoursError(

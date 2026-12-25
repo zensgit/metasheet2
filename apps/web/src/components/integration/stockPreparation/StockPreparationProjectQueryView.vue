@@ -392,6 +392,8 @@ const search = ref<string>(stockPrepProjectQuerySearchFromQuery(route.query?.q))
 const status = ref<StockPrepProjectQueryStatusKey>(stockPrepProjectQueryStatusFromQuery(route.query?.status))
 const source = ref<StockPrepProjectQuerySourceKey>(stockPrepProjectQuerySourceFromQuery(route.query?.source))
 const selection = ref<string>(stockPrepProjectQuerySelectionFromQuery(route.query?.sel))
+// The shell needs the live selection even before the query string has caught up.
+defineExpose({ selection })
 
 /**
  * Mirror the four bits back — `replace`, never `push`.
@@ -639,8 +641,8 @@ const LIST_EMPTY_TEXT: Record<string, { title: [string, string]; hint: [string, 
   directory_unavailable: {
     title: ['项目清单暂时读不到', 'The project list could not be read right now'],
     hint: [
-      '这不是「没有项目」,是这一次没读到。可以稍后再试,或者直接用项目号在「项目备料」里打开。',
-      'That is not the same as "there are no projects" — this read simply did not come back. Try again shortly, or open a project by its number on 项目备料.',
+      '这不是「没有项目」,是这一次没读到。可以稍后再试,或者到「项目列表」里直接用项目号打开。',
+      'That is not the same as "there are no projects" — this read simply did not come back. Try again shortly, or open a project by its number from Projects.',
     ],
   },
   no_projects: {

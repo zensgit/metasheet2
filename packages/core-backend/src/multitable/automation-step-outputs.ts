@@ -1,12 +1,9 @@
 /**
  * iPaaS S-line S2-a — step outputs as a LIBRARY (ADR adr-ipaas-steps-s1-s4-20261116 §5.1–§5.3, §5.6, §4.8).
  *
- * Nothing in src imports this module yet: the executor wiring, the save gate, any switch read and every
- * persisted surface belong to later slices (S3-a1 / S3-a2). What is here:
- *
- *  1. `deriveStepOutputPlan` — validates an already-parsed rule-step description (top-level order, type,
+ *  1. `deriveStepOutputPlan` — validates an already-parsed rule-step description (structural order, scope, type,
  *     optional `stepKey`, stamped `output.columns`, references to earlier outputs) and derives the plan:
- *     producers in top-level order, their declared columns, and each producer's consumer allowlist = the
+ *     producers in structural order, their declared columns, and each producer's consumer allowlist = the
  *     steps of the static reference graph that reference it. Second layer behind the save-time 400.
  *  2. `createRunValueStoreFromRule` — an ADDED construction path for the per-run value store. It builds a
  *     store with `createRunValueStore` (automation-run-values.ts) from the derived plan and adds the §5.6
@@ -66,6 +63,11 @@ function fail(code: RunValueStoreErrorCode): never {
 
 function isStepKey(value: unknown): value is string {
   return typeof value === 'string' && STEP_KEY_SHAPE.test(value) && !RESERVED_NAMES.has(value)
+}
+
+/** A flat, non-reserved column name: the only kind an output may have. */
+export function isUsableColumnName(value: unknown): value is string {
+  return isColumnName(value)
 }
 
 function isColumnName(value: unknown): value is string {
@@ -132,9 +134,11 @@ function parseRowSetReference(value: unknown): StepRowSetReference {
 }
 
 // ── Plan derivation ───────────────────────────────────────────────────────────────────────────────────
-/** One top-level step of an already-parsed rule, as the save gate hands it over. */
+/** One step of an already-parsed rule, in structural order. */
 export type StepOutputRuleStep = Readonly<{
   type: string
+  /** Absent at the top level. Only a step in this same branch may use a local output. */
+  scope?: string
   stepKey?: string
   output?: Readonly<{ columns: readonly string[] }>
   /** Whole-value scalar bindings this step makes (e.g. `call_connection.inputs.key`). */
@@ -146,15 +150,15 @@ export type StepOutputRuleDescription = Readonly<{ steps: readonly StepOutputRul
 
 export type StepOutputProducer = Readonly<{
   stepKey: string
-  /** Top-level position of the producing step. */
+  /** Ordinal of the producing step, including branch actions. */
   position: number
   columns: readonly string[]
-  /** Top-level positions of the steps that reference this output (the consumer allowlist). */
+  /** Ordinals of the steps that reference this output (the consumer allowlist). */
   consumers: readonly number[]
 }>
 export type StepOutputPlan = Readonly<{ stepCount: number; producers: readonly StepOutputProducer[] }>
 
-const STEP_DESCRIPTION_KEYS = Object.freeze(['type', 'stepKey', 'output', 'scalarRefs', 'rowRefs'])
+const STEP_DESCRIPTION_KEYS = Object.freeze(['type', 'scope', 'stepKey', 'output', 'scalarRefs', 'rowRefs'])
 const derivedPlans = new WeakSet<object>()
 
 function parseColumns(value: unknown): readonly string[] {
@@ -176,10 +180,11 @@ export function deriveStepOutputPlan(rule: StepOutputRuleDescription): StepOutpu
   const steps = plainArray(top.steps)
   if (!steps) fail('RUN_VALUE_INPUT')
 
-  type Parsed = { position: number; stepKey: string | null; columns: readonly string[] | null; scalarRefs: unknown; rowRefs: unknown }
+  type Parsed = { position: number; scope?: string; stepKey: string | null; columns: readonly string[] | null; scalarRefs: unknown; rowRefs: unknown }
   const parsed: Parsed[] = steps.map((raw, position) => {
     const step = plainRecord(raw, STEP_DESCRIPTION_KEYS)
     if (!step || typeof step.type !== 'string' || !ACTION_TYPE_SHAPE.test(step.type)) fail('RUN_VALUE_INPUT')
+    if (step.scope !== undefined && (typeof step.scope !== 'string' || !/^\d+\.branch\.[A-Za-z0-9_:.-]+$/.test(step.scope))) fail('RUN_VALUE_INPUT')
     const producerType = (STEP_OUTPUT_PRODUCER_TYPES as readonly string[]).includes(step.type)
     let stepKey: string | null = null
     if (has(step, 'stepKey')) {
@@ -192,7 +197,7 @@ export function deriveStepOutputPlan(rule: StepOutputRuleDescription): StepOutpu
       columns = parseColumns(step.output)
     }
     if (stepKey !== null && columns === null) fail('RUN_VALUE_COLUMN_INVALID')
-    return { position, stepKey, columns, scalarRefs: step.scalarRefs, rowRefs: step.rowRefs }
+    return { position, scope: step.scope as string | undefined, stepKey, columns, scalarRefs: step.scalarRefs, rowRefs: step.rowRefs }
   })
 
   const keyed = parsed.filter((step) => step.stepKey !== null)
@@ -206,6 +211,8 @@ export function deriveStepOutputPlan(rule: StepOutputRuleDescription): StepOutpu
   const link = (consumer: number, stepKey: string, column: string | null) => {
     const producer = byKey.get(stepKey)
     if (!producer) fail('RUN_VALUE_REF_UNKNOWN')
+    const scope = parsed[producer.position].scope
+    if (scope !== undefined && scope !== parsed[consumer].scope) fail('RUN_VALUE_REF_UNKNOWN')
     if (producer.position === consumer) fail('RUN_VALUE_REF_SELF')
     if (producer.position > consumer) fail('RUN_VALUE_FORWARD_REF')
     if (column !== null && !producer.columns.includes(column)) fail('RUN_VALUE_REF_UNKNOWN')
@@ -247,7 +254,7 @@ export type RunValueScalar = string | number | boolean | null
 export interface RuleRunValueStore {
   /** Publish a successful producer's rows. Over a §5.6 cap: RUN_VALUE_OUTPUT_TOO_LARGE, nothing stored. */
   publish(stepKey: string, rows: unknown): RunValueRef
-  /** Resolve a whole-value scalar reference for the step at top-level position `consumerPosition`. */
+  /** Resolve a whole-value scalar reference for the step at plan position `consumerPosition`. */
   resolveScalar(handle: unknown, reference: unknown, consumerPosition: number, scope: RunValueScope): RunValueScalar
   /** Resolve a `{ fromStep }` row-set reference: all declared columns, deep-frozen. */
   resolveRows(handle: unknown, reference: unknown, consumerPosition: number, scope: RunValueScope): FrozenRunValueRows
@@ -282,6 +289,28 @@ function measureCanonicalBytes(
     }
   }
   return bytes
+}
+
+/** §5.6 for one output, named or not: its byte count, or RUN_VALUE_OUTPUT_TOO_LARGE. */
+export function measureStepOutput(rows: unknown, columns: readonly string[]): number {
+  return measureCanonicalBytes(canonicalRows(rows, columns), columns, STEP_OUTPUT_MAX_BYTES)
+}
+
+/** Projected by the store's own rule, keys in declared column order. */
+function canonicalRows(rows: unknown, columns: readonly string[]): Array<Record<string, RunValueScalar>> {
+  const list = plainArray(rows)
+  if (!list) fail('RUN_VALUE_INPUT')
+  if (list.length > STEP_OUTPUT_MAX_ROWS) fail('RUN_VALUE_OUTPUT_TOO_LARGE')
+  return list.map((row) => {
+    // One cell past the whole limit is a size refusal; the projection below would call it a malformed cell.
+    for (const cell of row && typeof row === 'object' ? Object.values(row) : []) {
+      if (typeof cell === 'string' && cell.length > STEP_OUTPUT_MAX_BYTES) fail('RUN_VALUE_OUTPUT_TOO_LARGE')
+    }
+    const projected = projectRow(row, columns)
+    const ordered: Record<string, RunValueScalar> = Object.create(null)
+    for (const column of columns) ordered[column] = projected[column]
+    return ordered
+  })
 }
 
 /** Positional ids can never collide with a stepKey (a stepKey must start with a letter). */
@@ -321,16 +350,7 @@ export function createRunValueStoreFromRule(scope: RunValueScope, plan: StepOutp
       if (inner.disposed) fail('RUN_VALUE_DISPOSED')
       const producer = typeof stepKey === 'string' ? producers.get(stepKey) : undefined
       if (!producer) fail('RUN_VALUE_UNDECLARED')
-      const list = plainArray(rows)
-      if (!list) fail('RUN_VALUE_INPUT')
-      if (list.length > STEP_OUTPUT_MAX_ROWS) fail('RUN_VALUE_OUTPUT_TOO_LARGE')
-      // Canonical copy: projected by the store's own rule, keys in declared column order.
-      const canonical = list.map((row) => {
-        const projected = projectRow(row, producer.columns)
-        const ordered: Record<string, RunValueScalar> = Object.create(null)
-        for (const column of producer.columns) ordered[column] = projected[column]
-        return ordered
-      })
+      const canonical = canonicalRows(rows, producer.columns)
       const bytes = measureCanonicalBytes(canonical, producer.columns,
         Math.min(STEP_OUTPUT_MAX_BYTES, EXECUTION_STEP_OUTPUTS_MAX_BYTES - totalBytes))
       const handle = inner.publish(positionId(producer.position), OUTPUT_NAME, canonical)
@@ -460,6 +480,7 @@ export type StepOutputOutcome = (typeof STEP_OUTPUT_OUTCOMES)[number]
 export const STEP_OUTPUT_REASON_OUTCOME = Object.freeze({
   ok: 'completed',
   action_disabled: 'skipped',
+  schedule_disabled: 'skipped',
   rule_sheet_unregistered: 'skipped',
   principal_unauthorized: 'skipped',
   operation_not_found: 'skipped',
@@ -497,6 +518,51 @@ export const STEP_OUTPUT_REASON_OUTCOME = Object.freeze({
 } as const satisfies Record<string, StepOutputOutcome>)
 export type StepOutputReason = keyof typeof STEP_OUTPUT_REASON_OUTCOME
 
+/**
+ * May a step that says `onError: 'continue'` leave the reads after it to run? Only for what went wrong with the data
+ * or the source. A switch, a right, a stale approval, a refused request or a shutdown stops the rule whatever a step
+ * says. Every reason is listed, so that a new one has to be decided here.
+ */
+export const STEP_OUTPUT_REASON_CONTINUABLE = Object.freeze({
+  ok: false,
+  action_disabled: false,
+  schedule_disabled: false,
+  rule_sheet_unregistered: false,
+  principal_unauthorized: false,
+  operation_not_found: false,
+  operation_not_approved: false,
+  operation_changed: false,
+  kind_not_admitted: false,
+  system_inactive: false,
+  mode_not_admitted: false,
+  page_not_admitted: false,
+  columns_not_admitted: false,
+  system_unavailable: false,
+  system_overrides_request: false,
+  read_authorization_required: false,
+  write_gate_refused: false,
+  adapter_refused: false,
+  busy: false,
+  config_invalid: false,
+  port_inactive: false,
+  authority_unavailable: false,
+  input_unresolved: true,
+  row_unavailable: false,
+  timeout: true,
+  shutdown: false,
+  redirect_refused: false,
+  origin_refused: false,
+  request_not_allowed: false,
+  source_error: true,
+  row_cap_reached: true,
+  source_incomplete: true,
+  output_not_scalar: true,
+  output_too_large: true,
+  transform_failed: true,
+  yida_plan_rejected: false,
+  draft_refused: false,
+} as const satisfies Record<StepOutputReason, boolean>)
+
 /** `operation.kind` closed set of ADR §4.1. */
 export const STEP_OUTPUT_OPERATION_KINDS = Object.freeze(['read_source_config', 'write_target_config'] as const)
 export type StepOutputOperationKind = (typeof STEP_OUTPUT_OPERATION_KINDS)[number]
@@ -504,7 +570,8 @@ export type StepOutputOperationKind = (typeof STEP_OUTPUT_OPERATION_KINDS)[numbe
 export type StepOutput = Readonly<{
   outcome: StepOutputOutcome
   reason: StepOutputReason
-  operation: Readonly<{ kind: StepOutputOperationKind; configId: string }>
+  /** Absent on a transform: it calls nothing. */
+  operation?: Readonly<{ kind: StepOutputOperationKind; configId: string }>
   counts: Readonly<{ rows: number; columns: number; bytes: number }>
   capReached: boolean
   complete: boolean
@@ -536,7 +603,7 @@ export type RunValueErrorReasonMap = ReasonMap<{
 }>
 
 const STEP_OUTPUT_KEYS = Object.freeze(['outcome', 'reason', 'operation', 'counts', 'capReached', 'complete', 'durationMs', 'errorClass'])
-const STEP_OUTPUT_REQUIRED = Object.freeze(['outcome', 'reason', 'operation', 'counts', 'capReached', 'complete', 'durationMs'])
+const STEP_OUTPUT_REQUIRED = Object.freeze(['outcome', 'reason', 'counts', 'capReached', 'complete', 'durationMs'])
 const CONFIG_ID_SHAPE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/
 const ERROR_CLASS_SHAPE = /^[A-Z][A-Z0-9_]{0,63}$/
 
@@ -547,13 +614,21 @@ function isCount(value: unknown): value is number {
 export type StepOutputInput = Readonly<{
   outcome: StepOutputOutcome
   reason: StepOutputReason
-  operation: Readonly<{ kind: StepOutputOperationKind; configId: string }>
+  operation?: Readonly<{ kind: StepOutputOperationKind; configId: string }>
   counts: Readonly<{ rows: number; columns: number; bytes: number }>
   capReached: boolean
   complete: boolean
   durationMs: number
   errorClass?: string
 }>
+
+function parseOperation(value: unknown): NonNullable<StepOutput['operation']> {
+  const operation = plainRecord(value, ['kind', 'configId'])
+  if (!operation || !has(operation, 'kind') || !has(operation, 'configId')) fail('RUN_VALUE_INPUT')
+  if (typeof operation.kind !== 'string' || !(STEP_OUTPUT_OPERATION_KINDS as readonly string[]).includes(operation.kind)) fail('RUN_VALUE_INPUT')
+  if (typeof operation.configId !== 'string' || !CONFIG_ID_SHAPE.test(operation.configId)) fail('RUN_VALUE_INPUT')
+  return Object.freeze({ kind: operation.kind as StepOutputOperationKind, configId: operation.configId })
+}
 
 /**
  * The only constructor of `step.output`. Every field is named, checked and copied; one extra key anywhere
@@ -568,10 +643,7 @@ export function buildStepOutput(input: StepOutputInput): StepOutput {
   if (typeof outcome !== 'string' || !(STEP_OUTPUT_OUTCOMES as readonly string[]).includes(outcome)) fail('RUN_VALUE_INPUT')
   if (STEP_OUTPUT_REASON_OUTCOME[reason as StepOutputReason] !== outcome) fail('RUN_VALUE_INPUT')
 
-  const operation = plainRecord(top.operation, ['kind', 'configId'])
-  if (!operation || !has(operation, 'kind') || !has(operation, 'configId')) fail('RUN_VALUE_INPUT')
-  if (typeof operation.kind !== 'string' || !(STEP_OUTPUT_OPERATION_KINDS as readonly string[]).includes(operation.kind)) fail('RUN_VALUE_INPUT')
-  if (typeof operation.configId !== 'string' || !CONFIG_ID_SHAPE.test(operation.configId)) fail('RUN_VALUE_INPUT')
+  const operation = has(top, 'operation') ? parseOperation(top.operation) : null
 
   const counts = plainRecord(top.counts, ['rows', 'columns', 'bytes'])
   if (!counts || !isCount(counts.rows) || !isCount(counts.columns) || !isCount(counts.bytes)) fail('RUN_VALUE_INPUT')
@@ -582,7 +654,7 @@ export function buildStepOutput(input: StepOutputInput): StepOutput {
   } = {
     outcome: outcome as StepOutputOutcome,
     reason: reason as StepOutputReason,
-    operation: Object.freeze({ kind: operation.kind as StepOutputOperationKind, configId: operation.configId }),
+    ...(operation ? { operation } : {}),
     counts: Object.freeze({ rows: counts.rows, columns: counts.columns, bytes: counts.bytes }),
     capReached: top.capReached,
     complete: top.complete,

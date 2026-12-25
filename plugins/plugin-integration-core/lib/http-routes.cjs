@@ -1,4 +1,6 @@
 'use strict'
+const { parseRulesAtReceipt } = require('./stock-preparation-material-change-rules.cjs')
+const { RULE_PLAN_LIMIT } = require('./stock-preparation-material-rule-plans.cjs')
 
 const crypto = require('node:crypto')
 
@@ -25,6 +27,8 @@ const ROUTES = [
   ['POST', '/api/integration/external-systems', 'externalSystemsUpsert'],
   ['GET', '/api/integration/external-systems/:id', 'externalSystemsGet'],
   ['DELETE', '/api/integration/external-systems/:id', 'externalSystemsDelete'],
+  ['POST', '/api/integration/external-systems/:id/share', 'externalSystemsShare'],
+  ['DELETE', '/api/integration/external-systems/:id/share', 'externalSystemsUnshare'],
   ['POST', '/api/integration/external-systems/:id/test', 'externalSystemsTest'],
   ['POST', '/api/integration/external-systems/:id/read-smoke', 'externalSystemReadSmoke'],
   ['POST', '/api/integration/external-systems/:id/read-source-probe', 'externalSystemReadSourceProbe'],
@@ -233,7 +237,7 @@ const ROUTES = [
   //   POST target  — CREATE the project's sheet from the frozen template and register it; PULL tier.
   //                  This is the named exception to R-11 「stock-prep 档不开 provisioning」 (R-35):
   //                  only from this entry, only the frozen template, objectId and sheet id derived
-  //                  server-side, an EMPTY closed request body, at most 200 rows per tenant, audited.
+  //                  server-side, only the optional pull selector, at most 200 rows per tenant, audited.
   //                  201 created / 200 already registered; the G1 role grant follows the create.
   //   GET  project-targets — the tenant's registry rows (handles and enums only); OPERATE.
   //   POST target/archive  — S4: 归档代替删除 (Q2). active → archived on the REGISTRY ROW ONLY: the
@@ -287,6 +291,13 @@ const ROUTES = [
   // Project-scoped preview settings only. Neither route changes the underlying BOM or its review holds.
   ['GET', '/api/integration/stock-preparation/projects/:projectNo/target/material-change-rules', 'stockPreparationProjectMaterialChangeRulesGet'],
   ['POST', '/api/integration/stock-preparation/projects/:projectNo/target/material-change-rules', 'stockPreparationProjectMaterialChangeRulesSet'],
+  // Which plan each registered sheet uses, for the settings list. Plan names only, no rule contents.
+  ['GET', '/api/integration/stock-preparation/material-change-rules/usage', 'stockPreparationMaterialChangeRulesUsage'],
+  // The tenant's shared rule plans: list (PULL); create, edit, retire or restore one (ADMIN); copy one into one
+  // project's sheet (ADMIN). A sheet keeps its own copy, so a save changes no sheet. The plans are never deleted.
+  ['GET', '/api/integration/stock-preparation/material-change-rules/plans', 'stockPreparationMaterialRulePlansList'],
+  ['POST', '/api/integration/stock-preparation/material-change-rules/plans', 'stockPreparationMaterialRulePlanSave'],
+  ['POST', '/api/integration/stock-preparation/projects/:projectNo/target/material-change-rules/apply-plan', 'stockPreparationProjectMaterialRulePlanApply'],
   // 批次标识 BI-1b (design §8.7; register R-65) — THE PULL-BATCH STATUS of one project sheet: whether the two columns
   // 首次批次 / 本次拉取 are present (db mode), locked and visible in the fill / to-fill views, the ledger state and the
   // values-free row classes. stock-prep:admin; 404 DISABLED after the gate while the project-sheets switch is off. Reads
@@ -639,6 +650,7 @@ const {
   createStockPreparationTableActionRegistry,
   createTargetScopedRecordsApi,
   dryRunStockPreparationAction,
+  checkStockPreparationProjectSource,
   largeBomBackgroundExpansionCaps,
   prepareStockPreparationConfirmationDecisions,
   prepareStockPreparationMvpSnapshot,
@@ -2214,8 +2226,9 @@ const {
   isAdmittedKind: isAutomationCallableKind,
   isCallConnectionEnabled,
 } = require('./connection-call-admission.cjs')
+const { connectionOwnerIdFor, resolveReadPrincipal } = require('./connection-read-principal.cjs')
 const CONFIGURED_READ_SLOTS = Symbol.for('metasheet.integration-core.configured-read-slots')
-const GOVERNED_CONFIGURED_READ_OPTION_KEYS = Object.freeze(['signal', 'checkpoint', 'readPurpose', 'readRun', 'rowCap'])
+const GOVERNED_CONFIGURED_READ_OPTION_KEYS = Object.freeze(['signal', 'checkpoint', 'readPurpose', 'readRun', 'rowCap', 'grantId'])
 const GOVERNED_CONFIGURED_READ_REQUEST_KEYS = Object.freeze(['configId', 'workspaceId', 'inputs', 'rowSource'])
 
 /**
@@ -2246,9 +2259,12 @@ function normalizeGovernedConfiguredReadOptions(options) {
  * a person is waiting for it, and `rowCap` accepts one value only. The first two come together or not at all.
  */
 function normalizeAutomationReadOptions(options) {
-  const { readPurpose, readRun, rowCap } = options || {}
+  const { readPurpose, readRun, rowCap, grantId } = options || {}
   if (rowCap !== undefined && rowCap !== CONFIGURED_READ_AUTOMATION_ROW_CAP) {
     throw new TypeError('configured read rowCap accepts only the automation row cap')
+  }
+  if (grantId !== undefined && (!readRun || !rowCap || typeof grantId !== 'string' || !grantId.trim())) {
+    throw new TypeError('configured read grantId requires a capped automation read')
   }
   if (readPurpose === undefined && readRun === undefined) {
     return rowCap === undefined ? null : Object.freeze({ rowCap })
@@ -2263,7 +2279,7 @@ function normalizeAutomationReadOptions(options) {
   ) {
     throw new TypeError('configured read readRun is invalid')
   }
-  return Object.freeze({ rowCap, readRun })
+  return Object.freeze({ rowCap, readRun, grantId })
 }
 
 const MAX_LIST_LIMIT = 500
@@ -2385,6 +2401,7 @@ const VALID_TABLE_ACTION_LARGE_BOM_START_BODY_KEYS = new Set(['parameters'])
 const VALID_TABLE_ACTION_LARGE_BOM_PLAN_BODY_KEYS = new Set(['conflictPolicyReview'])
 const VALID_TABLE_ACTION_LARGE_BOM_APPLY_START_BODY_KEYS = new Set(['confirm'])
 const VALID_EMPTY_REQUEST_KEYS = new Set()
+const PROJECT_TARGET_CREATE_KEYS = new Set(['purpose'])
 // S5b (R-39): the members routes' closed body allowlists (stock-preparation-members.cjs owns the lists).
 const VALID_STOCK_PREP_MEMBERS_CUSTOM_ROLE_CREATE_KEYS = new Set(STOCK_PREP_MEMBERS_CUSTOM_ROLE_CREATE_KEYS)
 const VALID_STOCK_PREP_MEMBERS_CUSTOM_ROLE_UPDATE_KEYS = new Set(STOCK_PREP_MEMBERS_CUSTOM_ROLE_UPDATE_KEYS)
@@ -2735,6 +2752,10 @@ const STOCK_PREPARATION_VALUES_FREE_HANDLERS = new Set([
   'stockPreparationProjectManualRowsSet',
   'stockPreparationProjectMaterialChangeRulesGet',
   'stockPreparationProjectMaterialChangeRulesSet',
+  'stockPreparationMaterialChangeRulesUsage',
+  'stockPreparationMaterialRulePlansList',
+  'stockPreparationMaterialRulePlanSave',
+  'stockPreparationProjectMaterialRulePlanApply',
   // 批次标识 BI-1b (R-65): the pull-batch status — modes, booleans, closed reason tokens, counts, a batch number and label.
   'stockPreparationProjectPullBatchGet',
   // 批次标识 BI-7 (R-65): the pull-batch settings — closed tokens, booleans, versions, ISO times, sheet handles and the
@@ -2819,6 +2840,8 @@ const INTEGRATION_ADMIN_VALUES_FREE_PENDING = Object.freeze([
   'externalSystemsUpsert',
   'externalSystemsGet',
   'externalSystemsDelete',
+  'externalSystemsShare',
+  'externalSystemsUnshare',
   'externalSystemsTest',
   'externalSystemReadSmoke',
   'externalSystemReadSourceProbe',
@@ -2959,6 +2982,26 @@ function materialChangeRulesRequest(req, write) {
     throw new HttpRouteError(400, 'STOCK_PREP_MATERIAL_CHANGE_RULES_INVALID', 'invalid project material change settings request')
   }
   return { projectNo: stockPreparationProjectFieldsProjectNo(req), query, body }
+}
+
+// The shared-plan routes take a closed query and exactly the named body keys. As above, a refusal echoes nothing.
+function materialRulePlanRequest(req, keys) {
+  const query = requestQuery(req)
+  const body = requestBody(req)
+  if (!isPlainObject(query) || Object.entries(query).some(([key, value]) =>
+    !VALID_STOCK_PREPARATION_PROJECT_TARGET_QUERY_KEYS.has(key) || typeof value !== 'string' || !value.trim())
+    || !isPlainObject(body) || Object.keys(body).length !== keys.length || !keys.every(key => Object.hasOwn(body, key))) {
+    throw new HttpRouteError(400, 'STOCK_PREP_RULE_PLAN_REQUEST_INVALID', 'invalid shared plan request')
+  }
+  return { query, body }
+}
+
+function materialRulePlansUnavailable() {
+  return new HttpRouteError(501, 'STOCK_PREP_RULE_PLAN_UNAVAILABLE', 'shared plans are unavailable on this server')
+}
+
+function materialRulePlanAuditMismatch() {
+  return new HttpRouteError(500, 'STOCK_PREP_RULE_PLAN_AUDIT_MISMATCH', 'could not verify the shared plan audit')
 }
 
 function materialChangeRulesResponse(state, callerMaySet) {
@@ -4648,6 +4691,8 @@ const TEST_CONNECTION_RESULT_KEYS = new Set([
 // scrubber (payload-redaction.cjs `scrubSecretStringValue`). See redactSecretText below.
 const DEFAULT_ADAPTER_SUPPORTS = ['testConnection', 'listObjects', 'getSchema', 'read', 'upsert']
 const DEFAULT_ADAPTER_ROLES = ['source', 'target', 'bidirectional']
+// Only panels the catalog can open. Any other metadata value is dropped so a typo cannot advertise one.
+const READ_SETUP_VALUES = new Set(['sql_table', 'http_path'])
 const DANGEROUS_JSON_KEYS = new Set(['__proto__', 'prototype', 'constructor'])
 
 // Route-level secret-text redaction delegates to the shared scrubber
@@ -4666,6 +4711,7 @@ function cloneJson(value) {
 
 function describeAdapterKind(kind, adapterMetadata) {
   const metadata = adapterMetadata || {}
+  const readSetup = READ_SETUP_VALUES.has(metadata.readSetup) ? metadata.readSetup : undefined
   return {
     kind,
     label: metadata.label || kind,
@@ -4674,6 +4720,7 @@ function describeAdapterKind(kind, adapterMetadata) {
     advanced: metadata.advanced === true,
     // True only where a rule can really use this kind today: the action's switch is on and the kind is admitted.
     automationCallable: isCallConnectionEnabled() && isAutomationCallableKind(kind),
+    ...(readSetup ? { readSetup } : {}),
     ...(metadata.guardrails ? { guardrails: cloneJson(metadata.guardrails) } : {}),
   }
 }
@@ -5309,6 +5356,7 @@ function createHandlers(services, options = {}) {
   // Requiring it here makes the omission unrepresentable at mount time instead of invisible at
   // request time. Registration is the right place: it runs once, before any route can be called.
   const externalSystems = requireService('externalSystemRegistry', ['upsertExternalSystem', 'getExternalSystem', 'getExternalSystemForAdapter', 'deleteExternalSystem', 'listExternalSystems'])
+  const connectionShares = services.connectionShareStore
   // W5b (#3890): the stock-prep audit store is OPTIONAL at registration (environments without the
   // SQL db can still register read routes), but every W5b human-decision write fails closed without
   // it — an unaudited confirm/generation/resolve is refused, not silently allowed. System-sync
@@ -6478,6 +6526,13 @@ function requireStockPreparationAudit() {
       throw new HttpRouteError(501, 'STOCK_PREPARATION_PROJECT_TARGET_STORE_UNAVAILABLE', 'the project-sheet registry is not available; project sheets cannot be created or resolved here')
     }
     return stockPreparationProjectTargets
+  }
+  // The shared rule plans are optional at registration too. Their two routes answer 501 without them, and the
+  // sheets' own rules keep working.
+  const stockPreparationMaterialRulePlans = services.stockPreparationMaterialRulePlanStore || null
+  function requireStockPreparationMaterialRulePlans(method) {
+    if (typeof stockPreparationMaterialRulePlans?.[method] !== 'function') throw materialRulePlansUnavailable()
+    return stockPreparationMaterialRulePlans
   }
   // S4: the two lifecycle routes need the store's archive / restore on top of the S1 surface. Kept
   // apart from the S1 check so an older store binding still serves the S1 routes; the lifecycle
@@ -8327,6 +8382,7 @@ function requireStockPreparationAudit() {
     if (!system || system.kind !== preparedRead.plan.requiredKind) {
       throw new HttpRouteError(409, 'STOCK_PREPARATION_SOURCE_KIND_MISMATCH', 'approved source-run system kind does not match its config')
     }
+    assertReadSourceSystemEnabled(system)
     return {
       preparedRead,
       system,
@@ -8776,7 +8832,10 @@ function requireStockPreparationAudit() {
       Object.prototype.hasOwnProperty.call(options, 'principal') ? options.principal : null,
     )
     const system = await loadSystem(scopedAdapterInput(req, sourceScope, principal))
-    if (options.requireActive === true && (!system || system.status !== 'active')) {
+    // `inactive` is somebody's decision and refuses. `error` only records that the last connection test
+    // failed — the read below finds out for itself whether the source answers, and the dry-run and
+    // apply that precede an archive never looked at it. Any other or missing status still refuses.
+    if (options.requireActive === true && (!system || !['active', 'error'].includes(system.status))) {
       throw new HttpRouteError(409, 'TABLE_ACTION_SOURCE_NOT_ACTIVE', 'configured table action source is not active')
     }
     if (!system || system.kind !== action.source.kind) {
@@ -9057,6 +9116,54 @@ function requireStockPreparationAudit() {
     })
   }
 
+  // An absent target cannot be dry-run yet. Check the tenant's bound source before the first
+  // provision, without granting a target or accepting any source settings or evidence from the client.
+  async function requirePullableProject(req, res, tenantId, projectNo) {
+    const parameters = { projectNo }
+    // The check's time budget counts from here: authorization and the adapter load come out of it too.
+    const startedAtMs = Date.now()
+    let verdict
+    try {
+      const action = await tableActions.getTableAction({
+        actionId: PLM_STOCK_PREPARATION_ACTION_ID, tenantId, workspaceId: resolveWorkspaceId(req, {}),
+        targetPurpose: 'source',
+      })
+      const runId = b2aRunId('project-source-check')
+      const { authorization, sourceObjects } = await assertB2aStockPreparationReadAuthorized(action, parameters, {
+        req, tenantScope: tenantId, purpose: B2A_PURPOSE_STOCK_PREPARATION_TABLE_ACTION, runId,
+      })
+      const sourceAdapter = await loadTableActionSourceAdapter(req, action, { tenantId, b2aAuthorization: authorization })
+      verdict = await checkStockPreparationProjectSource({
+        action, parameters, tenantId, sourceAdapter, extFieldMapping: stockPreparationExtFieldMapping,
+        b2aTrialRegistry, b2aClaimStore: context.storage, b2aOperationClaim,
+        b2aRunId: runId, b2aSourceObjects: sourceObjects, startedAtMs,
+      })
+    } catch (error) {
+      // Preserve authorization refusals. Adapter messages may contain connection or source details.
+      if (error instanceof B2aReadAuthorizationError) throw error
+      if (error?.status === 401 || error?.status === 403) {
+        throw new HttpRouteError(error.status, 'STOCK_PREPARATION_PLM_PROJECT_CHECK_DENIED', 'PLM source access refused')
+      }
+      verdict = 'failed'
+    }
+    if (verdict === 'not_found') {
+      throw new HttpRouteError(404, 'STOCK_PREPARATION_PLM_PROJECT_NOT_FOUND', 'PLM project not found')
+    }
+    if (verdict === 'empty') {
+      throw new HttpRouteError(422, 'STOCK_PREPARATION_PLM_PROJECT_EMPTY', 'PLM project has no material rows')
+    }
+    if (verdict === 'incomplete') {
+      throw new HttpRouteError(422, 'STOCK_PREPARATION_PLM_PROJECT_INCOMPLETE', 'PLM project has an active BOM without component rows')
+    }
+    // The check ran out of time before it found any material; nothing else is known to be wrong.
+    if (verdict === 'slow') {
+      throw new HttpRouteError(503, 'STOCK_PREPARATION_PLM_PROJECT_CHECK_SLOW', 'PLM project check ran out of time')
+    }
+    if (verdict !== 'ready' || res.destroyed) {
+      throw new HttpRouteError(503, 'STOCK_PREPARATION_PLM_PROJECT_CHECK_FAILED', 'PLM project check did not complete')
+    }
+  }
+
   async function runAuthorizedStockPrepPull(req, actionId, governedEntry, body, dryRunTenantId, includeMissingComponents) {
     // S1: the project number rides into the lookup so the registry overlay can resolve THIS
     // project's sheet (switch on) — a pure read of the same body field `normalizeActionParameters`
@@ -9296,12 +9403,11 @@ function requireStockPreparationAudit() {
    * THE SECOND ARGUMENT `{ configId, workspaceId?, inputs, rowSource }` is closed: `configId` is the route's
    * `:id`, `inputs` / `rowSource` are the route's two body keys, and `workspaceId` is an optional LOOKUP HINT —
    * it goes in the input position of `scopedInput`, which `resolveWorkspaceId` reads first, and the config row
-   * and the external system are looked up with the same value. `runAs: 'user'` is still stamped inside
-   * (`scopedAdapterInput`); a caller cannot set it.
+   * and the external system are looked up with the same value. Only a rechecked automation grant changes
+   * the adapter identity. The caller cannot set the principal or runAs.
    *
-   * THE THIRD ARGUMENT is optional and its key set is CLOSED to `signal` and `checkpoint` (S1-a; S1-b adds
-   * `readPurpose` and `rowCap` as explicit widenings, each with its own refusal tests). Any other key —
-   * `transport`, `readPurpose`, `rowCap` included — is a TypeError before any store read. Given, a checkpoint
+   * THE THIRD ARGUMENT is optional and closed to checkpoints and automation options. A grant id is only
+   * accepted with an automation purpose, run and cap. Given, a checkpoint
    * runs before the credential load (`load`) and before the outbound read (`read`); neither given => no
    * checkpoint, not one extra await. The `read` checkpoint runs in front of `executeConfiguredRead` rather than
    * inside the adapter: the executor turns an adapter failure into a read-level outcome and races its own
@@ -9366,23 +9472,38 @@ function requireStockPreparationAudit() {
         : null
       // Backend credential context via the stored systemId reference — resolution stays dynamic (lock 5).
       const loadSystem = externalSystems.getExternalSystemForAdapter.bind(externalSystems)
-      const system = await loadSystem(scopedAdapterInput(req, { id: row.systemId, ...workspaceHint }))
+      const scope = { id: row.systemId, ...workspaceHint }
+      const shared = automation?.grantId
+        ? await sharedAdapterInput(req, scope, prepared.plan.requiredKind, automation.grantId)
+        : null
+      const adapterInput = shared ? shared.input : scopedAdapterInput(req, scope)
+      if (shared && governedEntry?.signal) await passGovernedCheckpoint({ signal: governedEntry.signal }, 'load')
+      const system = await loadSystem(adapterInput)
       if (!system || system.kind !== prepared.plan.requiredKind) {
         throw new HttpRouteError(409, 'READ_SOURCE_READ_KIND_MISMATCH', 'external system kind does not match the approved config')
       }
       assertReadSourceSystemEnabled(system)
+      if (shared && (connectionOwnerIdFor(system.kind, system.config) !== adapterInput.principal
+        || system.connectionId !== shared.connectionId
+        || system.config.lookupProjection != null)) throw shareUnavailable()
       if (governedEntry) await passGovernedCheckpoint(governedEntry, 'read')
+      // Both the credential load and the caller's checkpoint can wait across a revocation.
+      if (shared) {
+        const current = await sharedAdapterInput(req, scope, system.kind, automation.grantId)
+        if (current.input.principal !== adapterInput.principal) throw shareUnavailable()
+        if (governedEntry?.signal) await passGovernedCheckpoint({ signal: governedEntry.signal }, 'read')
+      }
       try {
         return await executeConfiguredRead(
           prepared,
           {
             system,
             createAdapter: (adapterSystem) => {
-              if (!trackAdapter) return adapterRegistry.createAdapter(adapterSystem, { principal: requestPrincipal(req) })
+              if (!trackAdapter) return adapterRegistry.createAdapter(adapterSystem, { principal: adapterInput.principal })
               let adapter
               try {
                 adapter = adapterRegistry.createAdapter(adapterSystem, {
-                  principal: requestPrincipal(req),
+                  principal: adapterInput.principal,
                   ...(b2aAuthorization ? { b2aAuthorization } : {}),
                 })
               } catch {
@@ -9474,11 +9595,46 @@ function requireStockPreparationAudit() {
     })
   }
 
+  function shareUnavailable() {
+    return new HttpRouteError(409, 'CONFIGURED_READ_SHARE_UNAVAILABLE', 'connection sharing unavailable')
+  }
+
+  async function sharedAdapterInput(req, input, requiredKind, grantId) {
+    const scope = scopedInput(req, input)
+    const stored = await externalSystems.getExternalSystemAdapterConfig(scope)
+    if (!stored || stored.kind !== requiredKind || stored.config?.lookupProjection != null) throw shareUnavailable()
+    const grant = await automationGrant(req, scope.tenantId, stored)
+    const principal = resolveReadPrincipal({
+      kind: stored.kind, systemConfig: stored.config, requesterId: requestPrincipal(req), grant,
+    })
+    if (!principal.ok || principal.runAs !== 'owner') throw shareUnavailable()
+    if (principal.grantId !== grantId) {
+      throw new HttpRouteError(409, 'CONFIGURED_READ_GRANT_CHANGED', 'connection sharing changed')
+    }
+    return { input: { ...scope, principal: principal.principalId, runAs: principal.runAs }, connectionId: stored.connectionId }
+  }
+
+  async function automationGrant(req, tenantId, system) {
+    if (!connectionShares?.enabled() || !system || !isAutomationCallableKind(system.kind)) return null
+    const ownerId = connectionOwnerIdFor(system.kind, system.config)
+    if (!ownerId || ownerId === requestPrincipal(req)) return null
+    if (resolveVerifiedClaimTenantId(req) !== tenantId) return null
+    const permissions = listUserPermissions(getUser(req))
+    if (!['role:admin', 'workflow:all', 'workflow:write', 'workflow:create', 'workflow:execute'].some(code => permissions.includes(code))) {
+      throw new HttpRouteError(403, 'FORBIDDEN', 'automation permission required')
+    }
+    try {
+      return await connectionShares.getActive(tenantId, system)
+    } catch {
+      throw shareUnavailable()
+    }
+  }
+
   /**
    * iPaaS S1-b: the first half of the configured read plus the automation-only admission, with no outbound call
    * and no credential load. Save, enable, retry and every trigger run it. Store refusals throw as they do above.
    */
-  async function describeGovernedConfiguredRead(principalContext, { configId, workspaceId, pageIndex }) {
+  async function describeGovernedConfiguredRead(principalContext, { configId, workspaceId, pageIndex, acceptShared }) {
     const req = principalContext
     requireAccess(req, 'read')
     let row
@@ -9496,7 +9652,57 @@ function requireStockPreparationAudit() {
       systemConfig: stored && stored.config,
       principalId: requestPrincipal(req),
       pageIndex,
+      grant: acceptShared === true ? await automationGrant(req, scope.tenantId, stored) : null,
     })
+  }
+
+  async function setConnectionSharing(req, res, shared) {
+    // Taking a grant back needs less than giving one: an owner who lost the write permission can still revoke.
+    const user = requireAccess(req, shared ? 'write' : 'read')
+    if (shared && !connectionShares?.enabled()) {
+      throw new HttpRouteError(403, 'CONNECTION_SHARING_DISABLED', 'connection sharing is disabled')
+    }
+    // A claimless token can acquire user.tenantId from a request header.
+    const input = {
+      tenantId: resolveVerifiedClaimTenantId(req),
+      workspaceId: resolveWorkspaceId(req, requestBody(req)),
+      id: requestParams(req).id,
+      requesterId: requestPrincipal(req),
+      admin: isAdmin(user),
+    }
+    // The web client retries a lost DELETE as a POST with an override header. If a proxy drops that header, the
+    // retry lands here without a body and must not share what its sender asked to stop sharing.
+    if (shared && requestBody(req).shared !== true) {
+      throw new HttpRouteError(400, 'CONNECTION_SHARING_NOT_CONFIRMED', 'the body must say shared: true')
+    }
+    let allowed
+    try {
+      allowed = shared ? await connectionShares.open(input) : await connectionShares.revoke(input)
+    } catch {
+      throw new HttpRouteError(503, 'CONNECTION_SHARING_UNAVAILABLE', 'connection sharing unavailable')
+    }
+    if (!allowed) throw new HttpRouteError(403, 'FORBIDDEN', 'cannot change connection sharing')
+    return sendOk(res, { shared })
+  }
+
+  async function withSharingStatus(req, systems) {
+    const tenantId = req.authenticatedTenantId
+    if (!tenantId || !connectionShares?.enabled()) return systems
+    const admin = isAdmin(getUser(req))
+    const viewerId = requestPrincipal(req)
+    const visible = systems.filter(system => system?.tenantId === tenantId
+      && (admin || (viewerId && connectionOwnerIdFor(system.kind, system.config) === viewerId)))
+    if (!visible.length) return systems
+    try {
+      const shared = await connectionShares.sharedSystemIds(tenantId, visible, admin ? null : viewerId)
+      const offered = new Map(visible.flatMap((system) => {
+        if (shared.has(system.id)) return [[system, true]]
+        return connectionShares.canShare(system, viewerId) ? [[system, false]] : []
+      }))
+      return systems.map(system => offered.has(system) ? { ...system, shared: offered.get(system) } : system)
+    } catch {
+      throw new HttpRouteError(503, 'CONNECTION_SHARING_UNAVAILABLE', 'connection sharing unavailable')
+    }
   }
 
   const VALID_TABLE_ACTION_DRY_RUN_JOB_QUERY_KEYS = new Set(['tenantId', 'workspaceId', 'projectNo', 'includeMissingComponents'])
@@ -9640,12 +9846,19 @@ function requireStockPreparationAudit() {
     async externalSystemsList(req, res) {
       requireAccess(req, 'read')
       const query = requestQuery(req)
-      return sendOk(res, await externalSystems.listExternalSystems(scopedInput(req, {
+      // The catalog cards need this one boolean, not the stored config and failure text of every connection.
+      const sharingOnly = query.view === 'sharing'
+      if (sharingOnly && !connectionShares?.enabled()) return sendOk(res, [])
+      const systems = await externalSystems.listExternalSystems(scopedInput(req, {
         kind: query.kind,
         status: query.status,
-        limit: asListLimit(query.limit),
+        limit: sharingOnly ? HUB_OVERVIEW_SYSTEM_LIMIT : asListLimit(query.limit),
         offset: asListOffset(query.offset),
-      })))
+      }))
+      const listed = await withSharingStatus(req, systems)
+      return sendOk(res, sharingOnly
+        ? listed.flatMap(({ id, shared }) => (typeof shared === 'boolean' ? [{ id, shared }] : []))
+        : listed)
     },
 
     async externalSystemsUpsert(req, res) {
@@ -9670,7 +9883,16 @@ function requireStockPreparationAudit() {
 
     async externalSystemsGet(req, res) {
       requireAccess(req, 'read')
-      return sendOk(res, await externalSystems.getExternalSystem(scopedInput(req, { id: requestParams(req).id })))
+      const system = await externalSystems.getExternalSystem(scopedInput(req, { id: requestParams(req).id }))
+      return sendOk(res, (await withSharingStatus(req, [system]))[0])
+    },
+
+    async externalSystemsShare(req, res) {
+      return setConnectionSharing(req, res, true)
+    },
+
+    async externalSystemsUnshare(req, res) {
+      return setConnectionSharing(req, res, false)
     },
 
     async externalSystemsDelete(req, res) {
@@ -13477,7 +13699,7 @@ function requireStockPreparationAudit() {
     },
 
     // CREATE + REGISTER + GRANT. R-35's named exception to R-11: a PULLER provisions ONE sheet, from
-    // the frozen template, with every identifier derived server-side and an EMPTY request body.
+    // the frozen template, with every identifier derived server-side. The only option is a PLM-checked pull.
     // Ordering: switch → gate → body/number shape → scope → audit vocabulary probe (migration 088)
     // → registry read, then ONE of two legs:
     //   create — customer-pack PLAN + PRE-FLIGHT + tenant-claim door (S2, reads only; every refusal
@@ -13501,7 +13723,11 @@ function requireStockPreparationAudit() {
       const user = requireAccess(req, STOCK_PREP_PULL)
       requireProjectSheetsEnabled()
       const audit = requireStockPreparationAudit()
-      normalizeStockPreparationConfirmBody(requestBody(req), VALID_EMPTY_REQUEST_KEYS, 'STOCK_PREPARATION_PROJECT_TARGET_REQUEST_INVALID')
+      const code = 'STOCK_PREPARATION_PROJECT_TARGET_REQUEST_INVALID'
+      const input = normalizeStockPreparationConfirmBody(requestBody(req), PROJECT_TARGET_CREATE_KEYS, code)
+      if ('purpose' in input && input.purpose !== 'pull') {
+        throw new HttpRouteError(400, code, 'unsupported project target operation', { field: 'purpose' })
+      }
       const projectNo = firstString(requestParams(req).projectNo)
       if (!projectNo || !isValidStockPrepProjectNo(projectNo)) {
         throw new HttpRouteError(400, 'STOCK_PREPARATION_PROJECT_TARGET_REQUEST_INVALID', 'projectNo is required and must be a plain project number', { field: 'projectNo' })
@@ -13553,7 +13779,7 @@ function requireStockPreparationAudit() {
       // keys the install ledger, its declared `extensionFieldIds` is the band the packs must cover.
       // A deployment without the pull action configured has no band and no env object, so there is
       // nothing to carry over; any OTHER lookup failure propagates before anything is provisioned.
-      // Server config only — the request body is the empty allowlist above.
+      // Server config only. The pull selector cannot supply a binding, mapping or template.
       const planPacks = async () => {
         let deploymentAction = null
         try {
@@ -13634,6 +13860,9 @@ function requireStockPreparationAudit() {
         if (registeredCount >= MAX_PROJECT_TARGETS_PER_TENANT) {
           throw new HttpRouteError(409, 'STOCK_PREPARATION_PROJECT_TARGET_LIMIT', `this tenant already has ${MAX_PROJECT_TARGETS_PER_TENANT} registered stock-preparation project sheets (archived included)`, { limit: MAX_PROJECT_TARGETS_PER_TENANT })
         }
+        // Pull requests check PLM here, after access and capacity checks and before any host write.
+        // An explicit provision/repair request keeps the independent, source-free administrative path.
+        if (input.purpose === 'pull') await requirePullableProject(req, res, tenantId, projectNo)
         // Ensure-if-absent by the DERIVED objectId: a retry after a mid-install failure reuses this
         // one table, so a project number can never own two.
         provisioned = await provisionProjectSheet({
@@ -14650,6 +14879,35 @@ function requireStockPreparationAudit() {
       return sendOk(res, materialChangeRulesResponse(state, hasPermission(getUser(req), STOCK_PREP_ADMIN)))
     },
 
+    // One read for the whole list. A project number and its plan names are private to the tenant, so this
+    // takes the PULL tier and the host-verified tenant of the single-project read, not the project list's gate.
+    async stockPreparationMaterialChangeRulesUsage(req, res) {
+      const user = requireAccess(req, STOCK_PREP_PULL)
+      res.setHeader?.('Cache-Control', 'private, no-store')
+      requireProjectSheetsEnabled()
+      const query = requestQuery(req)
+      const body = requestBody(req)
+      if (!isPlainObject(query) || Object.entries(query).some(([key, value]) =>
+        !VALID_STOCK_PREPARATION_PROJECT_TARGET_QUERY_KEYS.has(key) || typeof value !== 'string' || !value.trim())
+        || !isPlainObject(body) || Object.keys(body).length) {
+        throw new HttpRouteError(400, 'STOCK_PREP_MATERIAL_CHANGE_RULES_INVALID', 'invalid material change settings list request')
+      }
+      const scope = await resolveOperatorValueScope({
+        user,
+        authenticatedTenantId: req.authenticatedTenantId,
+        explicitTenantIds: collectExplicitTenantIds(req, query),
+        tenantPrincipalDirectory,
+        requiredTier: STOCK_PREP_PULL,
+      })
+      const store = requireStockPreparationProjectTargets()
+      if (typeof store.listMaterialChangeRulesUsage !== 'function') {
+        throw new HttpRouteError(501, 'STOCK_PREP_MATERIAL_CHANGE_RULES_UNAVAILABLE', 'project material change rules are unavailable')
+      }
+      const items = await store.listMaterialChangeRulesUsage({ tenantId: scope.tenantId })
+      await recheckOperatorAccess(req, scope)
+      return sendOk(res, { count: items.length, items })
+    },
+
     // The store validates the rules, locks the current registration, checks both echoes and calls the
     // audit hook on the same transaction only when something changed.
     async stockPreparationProjectMaterialChangeRulesSet(req, res) {
@@ -14706,6 +14964,137 @@ function requireStockPreparationAudit() {
       }
       requireLockedAccess()
       return sendOk(res, { ...materialChangeRulesResponse(state, true), written: state.written })
+    },
+
+    // The tenant's shared rule plans, retired ones included. Plan content is private to the tenant, so this keeps
+    // the tier, the proven tenant and the check after the read of the list of sheets above.
+    async stockPreparationMaterialRulePlansList(req, res) {
+      const user = requireAccess(req, STOCK_PREP_PULL)
+      res.setHeader?.('Cache-Control', 'private, no-store')
+      requireProjectSheetsEnabled()
+      const { query } = materialRulePlanRequest(req, [])
+      const scope = await resolveOperatorValueScope({
+        user,
+        authenticatedTenantId: req.authenticatedTenantId,
+        explicitTenantIds: collectExplicitTenantIds(req, query),
+        tenantPrincipalDirectory,
+        requiredTier: STOCK_PREP_PULL,
+      })
+      const plans = requireStockPreparationMaterialRulePlans('list')
+      const items = await plans.list({ tenantId: scope.tenantId })
+      await recheckOperatorAccess(req, scope)
+      return sendOk(res, {
+        count: items.length,
+        limit: RULE_PLAN_LIMIT,
+        items,
+        may: { set: hasPermission(getUser(req), STOCK_PREP_ADMIN) },
+      })
+    },
+
+    // Create, edit, retire or restore one shared plan. No sheet changes. The store checks the request, the
+    // caller's access and the version under the library's lock, and audits only what it wrote.
+    async stockPreparationMaterialRulePlanSave(req, res) {
+      const user = requireAccess(req, STOCK_PREP_ADMIN)
+      res.setHeader?.('Cache-Control', 'private, no-store')
+      requireProjectSheetsEnabled()
+      const { query, body } = materialRulePlanRequest(req, ['planId', 'expectedVersion', 'status', 'plan'])
+      const scope = await resolveOperatorValueScope({
+        user,
+        authenticatedTenantId: req.authenticatedTenantId,
+        explicitTenantIds: collectExplicitTenantIds(req, query),
+        tenantPrincipalDirectory,
+        requiredTier: STOCK_PREP_ADMIN,
+      })
+      const plans = requireStockPreparationMaterialRulePlans('save')
+      const audit = requireStockPreparationAuditWithin()
+      const tenantId = scope.tenantId
+      const action = STOCK_PREPARATION_PROJECT_FIELDS_UPDATE_AUDIT_ACTION
+      await requireStockPreparationAuditVocabulary(audit, action, '088', tenantId)
+      let audited = false
+      let accessVerified = false
+      // As for a sheet's own rules: without the check under the lock, nothing is audited and nothing is shown.
+      const requireLockedAccess = () => {
+        if (!accessVerified) throw materialRulePlansUnavailable()
+      }
+      const { item, written } = await plans.save({
+        tenantId, planId: body.planId, expectedVersion: body.expectedVersion, status: body.status, plan: body.plan, actorId: scope.actorId,
+        recheckAccess: async () => {
+          accessVerified = await recheckOperatorAccess(req, scope)
+          return accessVerified
+        },
+        onSaved: async (trx, event) => {
+          requireLockedAccess()
+          // A shared plan belongs to no project, so the row names none.
+          await audit.appendWithin(trx, {
+            tenantId,
+            subjectId: event.planId,
+            actor: scope.actorId,
+            action,
+            mode: event.mode,
+            detail: { version: event.version, tenantClaimVerified: scope.tenantClaimVerified === true },
+          })
+          audited = true
+        },
+      })
+      if (written !== audited) throw materialRulePlanAuditMismatch()
+      requireLockedAccess()
+      return sendOk(res, { item, written })
+    },
+
+    // Copy one shared plan into one sheet's rules. The body names the plan and the versions the caller saw. The
+    // content comes from the locked library row, never from the request.
+    async stockPreparationProjectMaterialRulePlanApply(req, res) {
+      const user = requireAccess(req, STOCK_PREP_ADMIN)
+      res.setHeader?.('Cache-Control', 'private, no-store')
+      requireProjectSheetsEnabled()
+      const { query, body } = materialRulePlanRequest(req, ['expectedTargetId', 'expectedVersion', 'planId', 'expectedPlanVersion', 'replaceExisting'])
+      const projectNo = stockPreparationProjectFieldsProjectNo(req)
+      const scope = await resolveOperatorValueScope({
+        user,
+        authenticatedTenantId: req.authenticatedTenantId,
+        explicitTenantIds: collectExplicitTenantIds(req, query),
+        tenantPrincipalDirectory,
+        requiredTier: STOCK_PREP_ADMIN,
+      })
+      const store = requireStockPreparationProjectTargets()
+      if (typeof store.applyMaterialRulePlan !== 'function') throw materialRulePlansUnavailable()
+      const audit = requireStockPreparationAuditWithin()
+      const tenantId = scope.tenantId
+      const action = STOCK_PREPARATION_PROJECT_FIELDS_UPDATE_AUDIT_ACTION
+      await requireStockPreparationAuditVocabulary(audit, action, '088', tenantId)
+      let audited = false
+      let accessVerified = false
+      const requireLockedAccess = () => {
+        if (!accessVerified) throw materialRulePlansUnavailable()
+      }
+      const state = await store.applyMaterialRulePlan({
+        tenantId, projectNo, expectedTargetId: body.expectedTargetId, expectedVersion: body.expectedVersion,
+        planId: body.planId, expectedPlanVersion: body.expectedPlanVersion, replaceExisting: body.replaceExisting,
+        recheckAccess: async () => {
+          accessVerified = await recheckOperatorAccess(req, scope)
+          return accessVerified
+        },
+        onUpdated: async (trx, event) => {
+          requireLockedAccess()
+          await audit.appendWithin(trx, {
+            tenantId,
+            projectId: projectNo,
+            subjectId: event.sheetId,
+            actor: scope.actorId,
+            action,
+            mode: 'material_rule_plan_applied',
+            detail: {
+              targetId: event.targetId, version: event.version, planId: event.planId, planVersion: event.planVersion,
+              replaced: event.replaced, tenantClaimVerified: scope.tenantClaimVerified === true,
+            },
+          })
+          audited = true
+        },
+      })
+      if (state.written !== audited) throw materialRulePlanAuditMismatch()
+      requireLockedAccess()
+      const { written, replaced, origin } = state
+      return sendOk(res, { ...materialChangeRulesResponse(state, true), written, replaced, origin })
     },
 
     async stockPreparationProjectTargetList(req, res) {
@@ -15118,6 +15507,7 @@ function requireStockPreparationAudit() {
       const effectiveSourceProblem = effective
         ? sourceBindingRefusalReason(effectiveSystem, {
             requiredKind,
+            alreadyBound: true,
             dataSourceAccessible: dataSourceAccessibility
               ? dataSourceAccessibility.get(effective.externalSystemId)
               : undefined,
@@ -16948,6 +17338,19 @@ function requireStockPreparationAudit() {
         // the read. Preserve every manual review field and receipt, but withdraw stale advice.
         if (current && current.targetId === pinned.targetId && current.sheetId === pinned.sheetId
           && current.status === pinned.status && current.version === pinned.version) {
+          let materialRulesAtReceipt = null
+          if (pinned.targetId === ctx.registrationId && selectedDispatchArchiveAvailable(ctx)
+            && typeof selectedDispatch.readReceiptRules === 'function' && page.proposal.blocked === null
+            && !page.current.confirmed && !page.current.written) {
+            try {
+              materialRulesAtReceipt = parseRulesAtReceipt(await selectedDispatch.readReceiptRules(ctx, page))
+            } catch {
+              // A missing or unreadable historical receipt leaves the proposal available for manual review.
+            }
+            await recheckDeferredAccess(req, ctx)
+            assertCurrentChangeDecisionPrincipal(req, ctx)
+            if (!selectedDispatchArchiveAvailable(ctx)) materialRulesAtReceipt = null
+          }
           if (pinned.status === 'active' && ctx.registrationId && page.proposal.blocked === null
             && typeof selectedDispatch?.execute === 'function' && typeof selectedDispatch.describe === 'function') {
             let offer
@@ -16958,6 +17361,8 @@ function requireStockPreparationAudit() {
               // Missing evidence disables dispatch without taking down the manual review.
             }
             await recheckDeferredAccess(req, ctx)
+            assertCurrentChangeDecisionPrincipal(req, ctx)
+            if (!selectedDispatchArchiveAvailable(ctx)) materialRulesAtReceipt = null
             const linked = offer?.linkedHoldIds === undefined ? [] : offer.linkedHoldIds
             const reviews = page.proposal.recordPage.index === 0 && !page.current.confirmed && !page.current.written
               && !page.proposal.structureHoldOpen && !page.proposal.runbookHoldOpen
@@ -16970,11 +17375,11 @@ function requireStockPreparationAudit() {
               if (new Set(ids).size === ids.length && ids.every(id => visible.has(id) && allowed.has(id))) {
                 const selectedDispatch = { holds: offer.holds, ...(linked.length ? { linkedHoldIds: linked } : {}),
                   ...(reviews.length ? { restoredQuantityReviews: reviews } : {}) }
-                return sendOk(res, { ...page, materialRulesBinding: pinned, selectedDispatch })
+                return sendOk(res, { ...page, materialRulesBinding: pinned, materialRulesAtReceipt, selectedDispatch })
               }
             }
           }
-          return sendOk(res, { ...page, materialRulesBinding: pinned })
+          return sendOk(res, { ...page, materialRulesBinding: pinned, materialRulesAtReceipt })
         }
         const records = page.proposal.records.map(record => ({ ...record, dispositionCheck: 'manual' }))
         return sendOk(res, { ...page, proposal: { ...page.proposal, records } })
@@ -17902,6 +18307,8 @@ module.exports = {
     asPositiveInt,
     redactSecretText,
     sanitizeTestConnectionResult,
+    // Kind listing fields. Exported so readSetup filtering can be asserted without mounting every route.
+    describeAdapterKind,
     stockPreparationExportFilename,
     stockPreparationExportSheetName,
     stockPreparationExportSafeToken,

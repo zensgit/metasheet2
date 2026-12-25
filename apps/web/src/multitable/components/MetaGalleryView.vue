@@ -3,21 +3,21 @@
     <div v-if="fields.length" class="meta-gallery__toolbar">
       <label class="meta-gallery__toolbar-field">
         <span>{{ viewRenderLabel('gallery.title', isZh) }}</span>
-        <select class="meta-gallery__toolbar-select" :value="galleryDraft.titleFieldId ?? ''" @change="onTitleFieldChange">
+        <select class="meta-gallery__toolbar-select" :disabled="settingsLocked" :title="settingsLockedTitle" :value="galleryDraft.titleFieldId ?? ''" @change="onTitleFieldChange">
           <option value="">{{ viewRenderLabel('common.auto', isZh) }}</option>
           <option v-for="field in titleFieldCandidates" :key="field.id" :value="field.id">{{ field.name }}</option>
         </select>
       </label>
       <label class="meta-gallery__toolbar-field">
         <span>{{ viewRenderLabel('gallery.cover', isZh) }}</span>
-        <select class="meta-gallery__toolbar-select" :value="galleryDraft.coverFieldId ?? ''" @change="onCoverFieldChange">
+        <select class="meta-gallery__toolbar-select" :disabled="settingsLocked" :title="settingsLockedTitle" :value="galleryDraft.coverFieldId ?? ''" @change="onCoverFieldChange">
           <option value="">{{ viewRenderLabel('common.none', isZh) }}</option>
           <option v-for="field in attachmentFields" :key="field.id" :value="field.id">{{ field.name }}</option>
         </select>
       </label>
       <label class="meta-gallery__toolbar-field">
         <span>{{ viewRenderLabel('gallery.columns', isZh) }}</span>
-        <select class="meta-gallery__toolbar-select" :value="galleryDraft.columns" @change="onColumnsChange">
+        <select class="meta-gallery__toolbar-select" :disabled="settingsLocked" :title="settingsLockedTitle" :value="galleryDraft.columns" @change="onColumnsChange">
           <option :value="1">1</option>
           <option :value="2">2</option>
           <option :value="3">3</option>
@@ -26,7 +26,7 @@
       </label>
       <label class="meta-gallery__toolbar-field">
         <span>{{ viewRenderLabel('gallery.cardSize', isZh) }}</span>
-        <select class="meta-gallery__toolbar-select" :value="galleryDraft.cardSize" @change="onCardSizeChange">
+        <select class="meta-gallery__toolbar-select" :disabled="settingsLocked" :title="settingsLockedTitle" :value="galleryDraft.cardSize" @change="onCardSizeChange">
           <option value="small">{{ viewSizeLabel('small', isZh) }}</option>
           <option value="medium">{{ viewSizeLabel('medium', isZh) }}</option>
           <option value="large">{{ viewSizeLabel('large', isZh) }}</option>
@@ -39,6 +39,7 @@
             <input
               type="checkbox"
               :checked="galleryDraft.fieldIds.includes(field.id)"
+              :disabled="settingsLocked" :title="settingsLockedTitle"
               @change="toggleFieldSelection(field.id)"
             />
             <span>{{ field.name }}</span>
@@ -132,6 +133,7 @@ import type { LinkedRecordSummary, MetaAttachment, MetaField, MetaGalleryViewCon
 import { resolveGalleryViewConfig } from '../utils/view-config'
 import { formatFieldDisplay } from '../utils/field-display'
 import { useLocale } from '../../composables/useLocale'
+import { useViewConfigDraftGuard } from '../composables/useViewConfigDraftGuard'
 import MetaAttachmentList from './MetaAttachmentList.vue'
 import MetaCommentActionChip from './MetaCommentActionChip.vue'
 import MetaCommentAffordance from './MetaCommentAffordance.vue'
@@ -165,6 +167,11 @@ const props = defineProps<{
   personSummaries?: Record<string, Record<string, PersonSummary[]>>
   attachmentSummaries?: Record<string, Record<string, MetaAttachment[]>>
   commentPresence?: Record<string, MultitableCommentPresenceSummary | undefined>
+  // The active view's id, the count of its settings writes that were refused or failed, and (non-empty) the reason this
+  // member may not change its shared settings — see useViewConfigDraftGuard.
+  viewId?: string | null
+  viewConfigRefusals?: number
+  viewSettingsLockedHint?: string | null
 }>()
 
 const emit = defineEmits<{
@@ -207,15 +214,15 @@ watch(
     const normalized = normalizeGalleryConfig(config)
     const configKey = JSON.stringify(normalized)
     if (pendingConfigKey.value && pendingConfigKey.value !== configKey) return
-    galleryDraft.titleFieldId = normalized.titleFieldId
-    galleryDraft.coverFieldId = normalized.coverFieldId
-    galleryDraft.fieldIds = normalized.fieldIds
-    galleryDraft.columns = normalized.columns
-    galleryDraft.cardSize = normalized.cardSize
+    Object.assign(galleryDraft, normalized)
     if (pendingConfigKey.value === configKey) pendingConfigKey.value = null
   },
   { immediate: true },
 )
+const { settingsLocked, settingsLockedTitle } = useViewConfigDraftGuard(props, () => {
+  pendingConfigKey.value = null
+  Object.assign(galleryDraft, normalizeGalleryConfig(galleryConfig.value))
+})
 
 const titleFieldCandidates = computed(() =>
   props.fields.filter((field) => ['string', 'formula', 'lookup'].includes(field.type)),
@@ -356,6 +363,7 @@ function onFieldCommentKeydown(event: KeyboardEvent, recordId: string, fieldId: 
 }
 
 function emitConfigUpdate(next: Partial<Required<MetaGalleryViewConfig>>) {
+  if (settingsLocked.value) return
   const normalized = normalizeGalleryConfig({
     titleFieldId: galleryDraft.titleFieldId,
     coverFieldId: galleryDraft.coverFieldId,

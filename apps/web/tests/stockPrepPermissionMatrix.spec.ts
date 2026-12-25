@@ -291,12 +291,12 @@ describe('O2 / R-11 — /stock-prep permission matrix (front end)', () => {
 const CONTROLS_NOT_ON_THE_QUEUE_VIEW: readonly string[] = Object.freeze([
   'stock-prep-operator-project-board',
   // 一个项目一张备料表 (S2, R-36). The three project-sheet controls live on 项目备料页 (the sheet-state
-  // line), on the pull panel (the 「新建备料表并拉取」 confirmation) and on 今天要处理 (the
+  // line), on the pull panel (the pull button) and on 今天要处理 (the
   // 「每个项目一张备料表」 line) — never on this view — and each renders only once the server has
   // answered with the default-OFF switch on. Their alignment, both directions, per actor, is asserted
   // on those surfaces in apps/web/tests/StockPreparationProjectTarget.spec.ts (PT-ALIGN).
   'stock-prep-project-target-status',
-  'stock-prep-project-target-create',
+  'stock-prep-project-sync-run',
   // Both shared recreation controls appear on the pull panel after a deleted-number response.
   'stock-prep-shared-recreation-status',
   'stock-prep-shared-recreate',
@@ -322,6 +322,15 @@ const CONTROLS_NOT_ON_THE_QUEUE_VIEW: readonly string[] = Object.freeze([
   // the server-returned may.set grants the save button for an active order.
   'stock-prep-project-material-change-rules-status',
   'stock-prep-project-material-change-rules-set',
+  // The list of sheets and their plans lives on 物料变更规则 (StockPreparationMaterialRulesView.vue), PULL tier. Who
+  // sees it, and that a reader without the pull tier never requests it, is asserted in StockPreparationWorkspace.spec.ts.
+  'stock-prep-material-change-rules-usage',
+  // The shared plan library lives on 物料变更规则, not on the queue view. Its list, PULL tier.
+  'stock-prep-material-rule-plans',
+  // Creating, editing, retiring and restoring a shared plan, ADMIN tier, in that library.
+  'stock-prep-material-rule-plan-save',
+  // Copying a shared plan into chosen sheets, ADMIN tier, opened from that library.
+  'stock-prep-material-rule-plan-apply',
   // 批次标识 BI-7 (R-65): the pull-batch settings panel's status root, its 「保存默认值」 and the per-sheet edit live on
   // 数据来源与体检 (StockPreparationPullBatchSettingsPanel.vue), ADMIN tier, rendered only once the server's settings read
   // answered 200 (404 while a switch is off, ruling C6). Their alignment, both directions, per actor, is asserted there in
@@ -801,7 +810,10 @@ const CONTROLS_NOT_ON_THE_QUEUE_VIEW: readonly string[] = Object.freeze([
     // 15 -> 16 是 S5b(R-39)的 成员与权限,【部署与接入】的最后一项;它另外受服务端开关约束(见 SMW-SHELL)。
     // 16 -> 17 是 备料分批拉取第一期 step 4 PR-7(R-62 ①)的 拉取待确认,【工作】的最后一项,PULL 档(`pull` 闸)。
     // 17 -> 14:旧 仪表盘 / 异常队列 / 备料行 下线(owner 2026-10-27 不用就去掉),深度工具 7 -> 4。
-    expect(keys.length).toBe(14)
+    // 物料变更规则 keeps the pull gate when moved from the board into 部署与接入.
+    expect(keys.length).toBe(15)
+    expect(STOCK_PREP_RAIL_GROUPS.find(group => group.group === 'deploy')?.items)
+      .toContainEqual({ key: 'material-rules', gate: 'pull' })
     expect(new Set(keys).size).toBe(keys.length)
     for (const key of keys) {
       expect(workspace, `${key} must be a view key in the shell`).toContain(`key: '${key}',`)
@@ -1045,9 +1057,13 @@ const CONTROLS_NOT_ON_THE_QUEUE_VIEW: readonly string[] = Object.freeze([
     }
   })
 
-  it('F-11: the board gates both 宜搭 entries on that predicate, keeps main\'s placeholder, and CREATE waits for the server switch (source pin)', () => {
+  it('F-11: the board gates both 宜搭 entries on that predicate, tells everyone else whom to ask, and CREATE waits for the server switch (source pin)', () => {
     const board = readFileSync(
       resolve(REPO_ROOT, 'apps/web/src/components/integration/stockPreparation/StockPreparationProjectBoardView.vue'),
+      'utf8',
+    )
+    const project = readFileSync(
+      resolve(REPO_ROOT, 'apps/web/src/components/integration/stockPreparation/StockPreparationYidaProjectSettings.vue'),
       'utf8',
     )
     const preview = readFileSync(
@@ -1055,12 +1071,16 @@ const CONTROLS_NOT_ON_THE_QUEUE_VIEW: readonly string[] = Object.freeze([
       'utf8',
     )
     expect(board).toContain('canOpenStockPrepYidaEntries(auth.getAccessSnapshot())')
-    expect(board).toContain('<template v-if="yidaEntriesVisible">')
+    expect(board).toContain(':allowed="yidaEntriesVisible"')
+    expect(project).toContain('<template v-if="allowed">')
+    expect(project).toContain('<div v-if="allowed && open"')
     expect(board).toContain('<StockPreparationYidaPreviewPanel v-if="yidaPreviewOpen && yidaEntriesVisible" />')
-    expect(board).toContain("{{ bi('推送宜搭(暂未接入)', 'Push to Yida (not connected yet)') }}")
+    expect(project).toContain('宜搭推送目标由平台管理员配置，请联系平台管理员。')
     expect(board).not.toContain('hasPermission')
     // The board label promises no single-row send; only the preview's server-switch-gated entry does.
     expect(board).not.toContain('单行确认')
+    expect(project).not.toContain('hasPermission')
+    expect(project).not.toContain('单行确认')
     // 四步配置 (T-13): the entry shows only on an owner-authorized status reply that reports the send switch ON.
     expect(preview).toContain(`v-if="state?.status === 'initialized' && (state.sendEnabled || ownerSendOpen)"`)
     expect(preview).toContain('v-if="!ownerSendOpen" type="button" data-testid="sp-yida-owner-open"')

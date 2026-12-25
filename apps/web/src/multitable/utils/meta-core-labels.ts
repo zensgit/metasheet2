@@ -34,6 +34,7 @@ export type MetaCoreLabelKey =
   | 'toolbar.addCondition' | 'toolbar.addGroup' | 'toolbar.removeGroup' | 'toolbar.groupBadge'
   | 'toolbar.applyFilterChanges' | 'toolbar.applyFilters' | 'toolbar.stagedHint'
   | 'toolbar.group' | 'toolbar.none'
+  | 'view.settingsLocked' | 'view.settingsLockedPersonal'
   // Nested / multi-level grouping picker (ordered 1-3 levels)
   | 'toolbar.groupThenBy' | 'toolbar.groupAddLevel' | 'toolbar.groupRemoveLevel'
   | 'toolbar.undo' | 'toolbar.undoTitle'          // F3: aria vs shortcut-bearing title
@@ -89,6 +90,7 @@ export type MetaCoreLabelKey =
   | 'grid.errorContextRequired'
   | 'grid.copyUnconfirmed' | 'grid.errorCreateRecord' | 'grid.errorDeleteRecord' | 'grid.errorDuplicateRecord'
   | 'grid.errorCellUpdatedElsewhere' | 'grid.errorPatchCell' | 'grid.errorSessionChanged'
+  | 'grid.errorReplayChangedElsewhere' | 'grid.errorReplayNotDone'
   | 'grid.errorRecordVersionUnavailable' | 'grid.errorPatchFailed'
   // --- MetaCellEditor static (T3A2) ---
   | 'cell.editing'
@@ -155,6 +157,15 @@ const META_CORE_LABELS: Record<MetaCoreLabelKey, { en: string; zh: string }> = {
   'toolbar.stagedHint': {
     en: 'Filter changes are staged until applied.',
     zh: '筛选更改将在应用后生效。',
+  },
+  // Owner decision 2026-12-24: a member with a read grant on a view does not change its shared settings.
+  'view.settingsLocked': {
+    en: 'Only people with edit rights on this view can change its settings.',
+    zh: '此视图的设置只能由对它有编辑权限的人修改。',
+  },
+  'view.settingsLockedPersonal': {
+    en: 'Only people with edit rights on this view can change its settings. To filter, sort, group or hide columns for yourself, turn on "My view".',
+    zh: '此视图的设置只能由对它有编辑权限的人修改。只想自己筛选、排序、分组或隐藏列，请开启「个人视图」。',
   },
   'toolbar.group': { en: 'Group', zh: '分组' },
   'toolbar.none': { en: 'None', zh: '无' },
@@ -311,6 +322,15 @@ const META_CORE_LABELS: Record<MetaCoreLabelKey, { en: string; zh: string }> = {
   },
   'grid.errorPatchCell': { en: 'Failed to patch cell', zh: '更新单元格失败' },
   'grid.errorSessionChanged': { en: 'You switched accounts, so this change was not saved. Refresh the page and try again.', zh: '账号已切换，这次修改没有保存。请刷新页面后再改。' },
+  // An undo or redo that was not applied (the grid's `onHistoryReplayFailed`).
+  'grid.errorReplayChangedElsewhere': {
+    en: 'This record changed after your edit. To avoid overwriting newer data, this step was not applied and was removed from the undo history.',
+    zh: '这条记录在您编辑之后又有改动。为避免覆盖较新的内容，这一步没有执行，并已从撤销记录中移除。',
+  },
+  'grid.errorReplayNotDone': {
+    en: 'This step could not be completed and was removed from the undo history.',
+    zh: '这一步未能执行，并已从撤销记录中移除。',
+  },
   'grid.errorRecordVersionUnavailable': {
     en: 'The latest record version is not available on this page anymore.',
     zh: '此页面已无法获取该记录的最新版本。',

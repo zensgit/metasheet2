@@ -632,6 +632,27 @@ describe('auth login routes', () => {
     expect((response.body as Record<string, any>).data.features.integrationAutomationRunAction).toBe(expected)
   })
 
+  // iPaaS S3-a1: the switches of the call_connection save gate, each surfaced on its own.
+  it.each([
+    ['INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED', 'integrationAutomationCallConnection', 'automationStepOutputs'],
+    ['AUTOMATION_STEP_OUTPUTS_ENABLED', 'automationStepOutputs', 'integrationAutomationCallConnection'],
+    ['INTEGRATION_AUTOMATION_CALL_CONNECTION_SCHEDULE_ENABLED', 'integrationAutomationCallConnectionSchedule', 'integrationAutomationCallConnection'],
+    ['INTEGRATION_AUTOMATION_ROW_WRITEBACK_ENABLED', 'integrationAutomationRowWriteBack', 'integrationAutomationCallConnection'],
+    ['INTEGRATION_AUTOMATION_STEP_ON_ERROR_ENABLED', 'integrationAutomationStepOnError', 'integrationAutomationCallConnection'],
+    ['INTEGRATION_AUTOMATION_STEP_CONDITIONS_ENABLED', 'integrationAutomationStepConditions', 'integrationAutomationStepOnError'],
+    ['INTEGRATION_AUTOMATION_BRANCH_STEPS_ENABLED', 'integrationAutomationBranchSteps', 'integrationAutomationStepConditions'],
+  ])('%s turns on features.%s, only as the exact literal, and not features.%s', async (flag, feature, other) => {
+    for (const [, value, expected] of RUN_ACTION_FLAG_CASES) {
+      vi.stubEnv(flag, value)
+      try {
+        const features = ((await loginAdminForElearningPayload()).body as Record<string, any>).data.features
+        expect([features[feature], features[other]], String(value)).toEqual([expected, false])
+      } finally {
+        vi.unstubAllEnvs()
+      }
+    }
+  })
+
   // R-69 1c: the rule editor offers integration.run_finished only when the session says
   // integrationAutomationRunEvent=true, which must be exactly when INTEGRATION_AUTOMATION_RUN_EVENT_ENABLED is the
   // literal 'true' (the same predicate as publish, receipt and dispatch). Login and /me; independent of the action key.

@@ -310,7 +310,7 @@ export const STOCK_PREP_WORKBENCH_CAPABILITIES: readonly StockPrepCapability[] =
     code: STOCK_PREP_PULL,
     method: 'POST',
     path: '/api/integration/stock-preparation/projects/:projectNo/target',
-    control: 'stock-prep-project-target-create',
+    control: 'stock-prep-project-sync-run',
   }),
   Object.freeze({
     capability: 'projectTarget.sharedRecreationStatus',
@@ -436,6 +436,36 @@ export const STOCK_PREP_WORKBENCH_CAPABILITIES: readonly StockPrepCapability[] =
     method: 'POST',
     path: '/api/integration/stock-preparation/projects/:projectNo/target/material-change-rules',
     control: 'stock-prep-project-material-change-rules-set',
+  }),
+  // The list of sheets and the plan each one uses: the same readers as one project's settings.
+  Object.freeze({
+    capability: 'projectTarget.materialChangeRulesUsage',
+    code: STOCK_PREP_PULL,
+    method: 'GET',
+    path: '/api/integration/stock-preparation/material-change-rules/usage',
+    control: 'stock-prep-material-change-rules-usage',
+  }),
+  // The shared plan library: the same readers see it; only the administrator writes it or copies a plan into a sheet.
+  Object.freeze({
+    capability: 'projectTarget.materialRulePlansRead',
+    code: STOCK_PREP_PULL,
+    method: 'GET',
+    path: '/api/integration/stock-preparation/material-change-rules/plans',
+    control: 'stock-prep-material-rule-plans',
+  }),
+  Object.freeze({
+    capability: 'projectTarget.materialRulePlansSave',
+    code: STOCK_PREP_ADMIN,
+    method: 'POST',
+    path: '/api/integration/stock-preparation/material-change-rules/plans',
+    control: 'stock-prep-material-rule-plan-save',
+  }),
+  Object.freeze({
+    capability: 'projectTarget.materialRulePlanApply',
+    code: STOCK_PREP_ADMIN,
+    method: 'POST',
+    path: '/api/integration/stock-preparation/projects/:projectNo/target/material-change-rules/apply-plan',
+    control: 'stock-prep-material-rule-plan-apply',
   }),
   // 批次标识 BI-1b (R-65) — byte-equal to the plugin manifest's pull-batch status row. `control: null`: no control renders
   // this ADMIN read yet (BI-3 / BI-7 give it one), so F-04 does not pair it.
@@ -889,8 +919,8 @@ export function canUseLegacyMvpTabs(snapshot: StockPrepAccessSnapshot): boolean 
  * (initialization, drafts, preview, approval, sending) runs the core live gate
  * (`automation-live-authority.ts`: the admin role, `role:admin`, or the literal `integration:admin`
  * code — wildcards and `users:write` never qualify), so they render only for that same literal
- * platform admin. Everyone else keeps main's disabled 「推送宜搭(暂未接入)」 placeholder: a
- * stock-prep operator's page is unchanged. The client cannot see the server's namespace admission,
+ * platform admin. Other users see a disabled placeholder explaining the required access.
+ * The client cannot see the server's namespace admission,
  * tenant membership or anchor, so this mirror is WIDER than the server: it also shows the entries to a
  * bare `integration:admin` holder without the admission, to an admin without active membership in the
  * token tenant and to any admin who is not the anchored owner (they get the server's refusal code). It
@@ -1062,7 +1092,7 @@ export function landsOnStockPrepProjectBoard(snapshot: StockPrepAccessSnapshot):
 export const STOCK_PREP_RAIL_GATE_ROUTE = 'route'
 /** The operator VALUE tier (`stock-prep:operate` ∧ `stock-prep:read`) — 今天要处理 / 项目备料. */
 export const STOCK_PREP_RAIL_GATE_OPERATOR_BOARD = 'operator-board'
-/** The workbench-scoped ceiling (`stock-prep:admin` and above) — the whole 【部署与接入】 group. */
+/** The workbench-scoped ceiling for deployment and membership administration. */
 export const STOCK_PREP_RAIL_GATE_WORKBENCH_ADMIN = 'workbench-admin'
 /** Platform admin — the legacy MVP tabs, folded into 深度工具 but NOT re-tiered. */
 export const STOCK_PREP_RAIL_GATE_PLATFORM_ADMIN = 'platform-admin'
@@ -1123,6 +1153,7 @@ export const STOCK_PREP_RAIL_GROUPS: readonly StockPrepRailGroup[] = Object.free
       Object.freeze({ key: 'getting-started', gate: STOCK_PREP_RAIL_GATE_WORKBENCH_ADMIN }),
       Object.freeze({ key: 'install', gate: STOCK_PREP_RAIL_GATE_WORKBENCH_ADMIN }),
       Object.freeze({ key: 'ops', gate: STOCK_PREP_RAIL_GATE_WORKBENCH_ADMIN }),
+      Object.freeze({ key: 'material-rules', gate: STOCK_PREP_RAIL_GATE_PULL }),
       // 成员与权限 (S5b, R-39). Permission half only — the shell also requires the members read to
       // have answered (switch on, caller admitted), so with the switch off the item never renders.
       Object.freeze({ key: 'members', gate: STOCK_PREP_RAIL_GATE_WORKBENCH_ADMIN }),
@@ -1167,7 +1198,7 @@ export function canOpenStockPrepProjectQuery(snapshot: StockPrepAccessSnapshot):
   return canOpenStockPrepProjectBoard(snapshot)
 }
 
-/** 开始使用 — the wizard. The whole 【部署与接入】 group rides `canOpenStockPrepInstallView`. */
+/** 开始使用 — the wizard. */
 export function canOpenStockPrepGettingStarted(snapshot: StockPrepAccessSnapshot): boolean {
   return canOpenStockPrepInstallView(snapshot)
 }
@@ -1182,8 +1213,7 @@ export function canOpenStockPrepOpsPanel(snapshot: StockPrepAccessSnapshot): boo
 }
 
 /**
- * 成员与权限 (S5b, R-39) — the PERMISSION half of the rail item: the workbench ceiling, like the rest
- * of 【部署与接入】. It is necessary, not sufficient: the shell renders the item only after
+ * 成员与权限 (S5b, R-39) — the PERMISSION half of the rail item. The shell renders it only after
  * GET …/members answered (the default-OFF switch on, and the host port admitting this caller as a
  * platform admin or the stock-prep delegated admin), so a switch-off deployment never shows it.
  */

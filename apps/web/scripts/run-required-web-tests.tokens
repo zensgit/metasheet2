@@ -245,9 +245,11 @@ categoryCandidateInput
 clipboard-no-bare-navigator-clipboard
 comment-affordance-color-consistency
 conditional-formatting-dialog-i18n
+connectorWizard.test.ts
 data-sources-api-preview
 data-sources-ui
 dataSourcesLoadFailedReseal
+dataSourcesRouteRedirect
 deferredSummary.spec.ts
 dingtalk-auth-callback
 dingtalk-internal-view-link-warnings
@@ -268,11 +270,15 @@ formViewValidation
 fwb-rule-authoring
 fwb-rule-authoring-helpers
 guardPolicy.managementScope.spec.ts
+IntegrationConnectorCatalogView
+IntegrationConnectorWizard
 integrationErrorCodeLabels
 IntegrationK3WiseSetupView
 IntegrationPipelineRunSection
 IntegrationRunDetail
+IntegrationSqlReadConfigPanel.spec.ts
 IntegrationStockPrepPanel
+integrationWorkbenchSectionLanding
 IntegrationWorkbenchView
 lineDerivation
 localePreference.spec.ts
@@ -280,6 +286,7 @@ LoginView.spec.ts
 managementRouteGuardFailClosed.spec.ts
 materialChangeRules.spec.ts
 materialDisposition.spec.ts
+materialRulePlans.spec.ts
 materialRulesHistoryContract.spec.ts
 meta-ai-bulk-labels
 meta-api-error-labels
@@ -334,6 +341,7 @@ multitable-automation-interval-minutes
 multitable-automation-manager
 multitable-automation-manager-roundtrip
 multitable-automation-rule-editor
+multitable-automation-steps-preview.spec.ts
 multitable-automation-trigger-time
 multitable-b4-field-always-readonly
 multitable-barcode-field
@@ -349,6 +357,8 @@ multitable-button-field-config
 multitable-button-run-client
 multitable-calendar-drag-reschedule
 multitable-calendar-view
+multitable-call-connection-editor.spec.ts
+multitable-call-connection-step-view.spec.ts
 multitable-capabilities
 multitable-cell-button
 multitable-cell-renderer-person-inactive
@@ -501,6 +511,7 @@ multitable-template-center-view
 multitable-template-detail-view
 multitable-template-save-as
 multitable-timeline-view
+multitable-transform-records-editor.spec.ts
 multitable-trash-fe
 multitable-ui
 multitable-view-display-prefs-util
@@ -630,6 +641,7 @@ StockPreparationRefreshRecovery
 StockPreparationRefreshState
 StockPreparationReviewOriginContract.spec.ts
 StockPreparationRouteFailedPlain
+StockPreparationRuleMatrix
 StockPreparationScenarioBAcceptance
 StockPreparationSnapshotDiffView
 StockPreparationSourceBinding
@@ -639,10 +651,15 @@ StockPreparationStageStepper
 StockPreparationUnconfirmableHold
 StockPreparationUnitConfirmView
 StockPreparationWorkspace
+StockPreparationYidaConnectionReuse
+StockPreparationYidaFieldValue
+StockPreparationYidaOptions
 StockPreparationYidaOwnerSend
 StockPreparationYidaPreview
+StockPreparationYidaProjectSettings
 StockPreparationYidaPushHistory
 StockPreparationYidaTargets
+StockPreparationYidaTargetSettings
 stockPrepDecisionSession.spec.ts
 StockPrepExecutionCheck.spec.ts
 stockPrepFollowup.spec.ts

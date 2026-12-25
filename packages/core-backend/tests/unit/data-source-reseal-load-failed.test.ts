@@ -320,6 +320,7 @@ function makeFakeDb(initial: Row[] = []) {
   const db = {
     ...executor('db', rows),
     transaction: () => ({
+      setIsolationLevel() { return this },
       execute: async <T>(cb: (trx: ReturnType<typeof executor>) => Promise<T>): Promise<T> => {
         const staged = new Map<string, Row>([...rows].map(([k, v]) => [k, clone(v)]))
         const result = await cb(executor('trx', staged))

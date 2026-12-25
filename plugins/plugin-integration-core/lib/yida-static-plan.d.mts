@@ -21,24 +21,29 @@ export interface YidaStaticBaseConfig {
 export type YidaStaticV1Config =
   | (YidaStaticBaseConfig & { intent: 'create'; instanceIdField?: never })
   | (YidaStaticBaseConfig & { intent: 'update'; instanceIdField: string })
-export type YidaProtocolControl = 'text' | 'number' | 'select' | 'radio'
-export type YidaProtocolCatalogEntry =
-  | { id: string; control: 'text' | 'number'; required: boolean; options?: never }
-  | { id: string; control: 'select' | 'radio'; required: boolean; options: string[] }
-export interface YidaProtocolBaseConfig {
+export type YidaProtocolControl = 'text' | 'number' | 'select' | 'radio' | 'multiSelect' | 'checkbox'
+export type YidaSelection =
+  | { mode: 'fixed'; values: string[] }
+  | { mode: 'map'; entries: { from: string; values: string[] }[] }
+type YidaScalarCatalogEntry = { id: string; control: 'text' | 'number'; required: boolean; options?: never; selection?: never }
+type YidaLegacyCatalogEntry = YidaScalarCatalogEntry
+  | { id: string; control: 'select' | 'radio'; required: boolean; options: string[]; selection?: never }
+export type YidaProtocolCatalogEntry = YidaScalarCatalogEntry
+  | { id: string; control: 'select' | 'radio' | 'multiSelect' | 'checkbox'; required: boolean; options: string[]; selection?: YidaSelection }
+export interface YidaProtocolBaseConfig<CatalogEntry = YidaProtocolCatalogEntry> {
   version: 2
   kind: 'yida-form-protocol-static'
   target: YidaStaticTarget
   businessKey: string[]
   emptyKeyFields: string[]
   fieldMap: YidaStaticFieldMapEntry[]
-  fieldCatalog: YidaProtocolCatalogEntry[]
+  fieldCatalog: CatalogEntry[]
 }
 /** D2 (R-88), a material-code-v1 preset option: 'uuid-36' (default): WLBH- + hyphenated UUIDv5, 41 characters; 'uuid-32': the UUID's hyphens removed, 37. */
 export type YidaMaterialCodeForm = 'uuid-36' | 'uuid-32'
 export type YidaProtocolConfig =
   | (YidaProtocolBaseConfig & { intent: 'create'; instanceIdField?: never })
-  | (YidaProtocolBaseConfig & { intent: 'update'; instanceIdField: string })
+  | (YidaProtocolBaseConfig<YidaLegacyCatalogEntry> & { intent: 'update'; instanceIdField: string })
 /** One part of a generated template (closed kinds, exact keys). */
 export type YidaGeneratedTemplatePart =
   | { literal: string }
@@ -80,7 +85,7 @@ export interface YidaTransformBaseConfig {
   /** Subset of businessKey (target ids) whose blank values share one identity. */
   emptyKeyFields: string[]
   fieldMap: YidaTransformFieldMapEntry[]
-  fieldCatalog: YidaProtocolCatalogEntry[]
+  fieldCatalog: YidaLegacyCatalogEntry[]
 }
 export type YidaTransformConfig =
   | (YidaTransformBaseConfig & { intent: 'create'; instanceIdField?: never })
@@ -144,7 +149,7 @@ export interface YidaStaticPlanRow {
   status: 'planned_create' | 'planned_update' | 'invalid'
   remoteState: 'unverified'
   localBusinessKey?: string
-  payload?: Record<string, string | number | boolean>
+  payload?: Record<string, string | number | boolean | string[]>
   instanceId?: string
   protocolPreview?: {
     contract: 'dingtalk-yida-1.0-data-only'
@@ -209,6 +214,9 @@ export interface YidaGeneratedLayout {
 export function yidaGeneratedLayout(config: unknown): YidaGeneratedLayout | null
 /** Explicit configs require unique decoded JSON keys and raw decimal fidelity; v1 keeps its finite Number domain. Omitted config retains legacy parsing. */
 export function parseYidaStaticRows(text: string, config?: YidaStaticConfig): YidaStaticRow[]
+export function resolveYidaSelection(field: YidaProtocolCatalogEntry, value: unknown): string | string[] | undefined
+/** A validated v2 config with a selection (fixed / map) or a multi-choice field: its payload values are not its row values. */
+export function yidaUsesSelectionMapping(config: YidaStaticConfig): boolean
 export function buildYidaStaticPlan(input: { config: unknown; rows: unknown }): YidaStaticPlan
 /** A validated v2 create config with idempotencyKey reserved for the server-side identity only. */
 export const YIDA_SOURCE_IDENTITY_ALGORITHM: 'yida-source-identity-v1'

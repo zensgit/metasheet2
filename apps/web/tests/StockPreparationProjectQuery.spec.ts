@@ -521,6 +521,9 @@ describe('项目查询 · 四个空态各有各的话(Q-05)', () => {
     // 「读不到」明确不是「没有」。
     expect(unavailableText).toContain('读不到')
     expect(unavailableText).not.toBe(noProjects)
+    // 指路指向始终在菜单里的「项目列表」;「项目备料」没打开项目时不在菜单里。
+    expect(unavailableText).toContain('「项目列表」')
+    expect(unavailableText).not.toContain('「项目备料」')
   })
 
   it('第一次目录读还没落地时没有任何空态(G4:没查过就不下结论)', () => {
@@ -784,7 +787,7 @@ describe('项目查询 · 空的时候不许替后端说话(Q-11 / Q-12)', () =>
     const all = testid(root, 'stock-prep-project-query-status-all')!
     const ready = testid(root, 'stock-prep-project-query-status-ready')!
     expect(all.textContent?.replace(/\s+/g, '')).toContain('全部1')
-    expect(ready.textContent?.replace(/\s+/g, '')).toContain('可以导出1')
+    expect(ready.textContent?.replace(/\s+/g, '')).toContain('可导出1')
 
     // 而且那句提示说的是「清单这次没读到」——「后端未提供来源」在这里是一句没人说过的话。
     const hint = testid(root, 'stock-prep-project-query-source-unavailable')!
@@ -810,11 +813,11 @@ describe('项目查询 · chip 上的数是一个承诺(Q-13)', () => {
     return (testid(root, `stock-prep-project-query-status-${key}`)!.textContent ?? '').replace(/\s+/g, '')
   }
 
-  it('搜索之后 chip 的数跟着收窄 —— 不会「等您拿主意 3」压着一行清单', async () => {
+  it('搜索之后 chip 的数跟着收窄 —— 不会「待确认 3」压着一行清单', async () => {
     routeApi({ directory: dir() })
     const root = await mount()
     expect(chipCount(root, 'all')).toContain('全部3')
-    expect(chipCount(root, 'pending_decision')).toContain('等您拿主意3')
+    expect(chipCount(root, 'pending_decision')).toContain('待确认3')
 
     const input = testid(root, 'stock-prep-project-query-search') as HTMLInputElement
     input.value = '甲'
@@ -823,13 +826,13 @@ describe('项目查询 · chip 上的数是一个承诺(Q-13)', () => {
 
     expect(rowNumbers(root)).toEqual([PROJECT_A])
     expect(chipCount(root, 'all'), 'chip 的数必须是按下去会看到的行数').toContain('全部1')
-    expect(chipCount(root, 'pending_decision')).toContain('等您拿主意1')
+    expect(chipCount(root, 'pending_decision')).toContain('待确认1')
 
     // 反面:一个搜不到的词让每个 chip 都归零,同时左栏是 filter_empty —— 不许一边说 3 一边说没有。
     input.value = '这个词一个项目都对不上'
     input.dispatchEvent(new Event('input'))
     await flushUi()
-    expect(chipCount(root, 'pending_decision')).toContain('等您拿主意0')
+    expect(chipCount(root, 'pending_decision')).toContain('待确认0')
     expect(testid(root, 'stock-prep-project-query-empty')!.getAttribute('data-empty-state')).toBe('filter_empty')
   })
 
@@ -843,7 +846,7 @@ describe('项目查询 · chip 上的数是一个承诺(Q-13)', () => {
 
     expect(rowNumbers(root)).toEqual([PROJECT_B])
     expect(chipCount(root, 'all')).toContain('全部1')
-    expect(chipCount(root, 'pending_decision')).toContain('等您拿主意1')
+    expect(chipCount(root, 'pending_decision')).toContain('待确认1')
   })
 
   it('纯函数层的同一条:计数就是过滤结果的长度', () => {

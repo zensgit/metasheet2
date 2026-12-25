@@ -18,7 +18,9 @@
  * PROVENANCE. The fixture was captured with `AOI17_CAPTURE_BASELINE=<path>` on a packages/core-backend/src without AOI-17
  * (a captured case calls nothing AOI-17 adds), in batches, each captured twice, the two captures byte-identical; later
  * batches were appended, the earlier cases unchanged. The sha256 of the fixture as committed (417 cases) is
- * 70fcd01cfb5b2fe0ef4d0ee80c768901f98b3c15dab120e9401bf61436ec750e.
+ * 89652b874582e2c7139a1e23b5583d413759fefa04b03b41fec7ce8cc22b12eb, re-recorded when the sheet's field list got its
+ * tie-breaker (`id ASC`) and a field delete or un-create began to take the sheet's field rows first (lockSheetFieldRows);
+ * nothing else in it changed.
  *
  *   E1  enforcement switch off, in every spelling that is not the exact literal: equal to the capture.
  *   E2  switch on, worlds whose X is not a mirror (an ordinary sheet, an unregistered derived-shape sheet): every result
@@ -484,8 +486,7 @@ function answer(sql: string, params: unknown[]): unknown[] {
   }
   if (sql === 'SELECT id, name FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL') return sheetKnown ? [{ id: p0, name: `synthetic ${String(p0).slice(-12)}` }] : []
   if (sql === 'SELECT owner_id FROM meta_bases WHERE id = $1 AND deleted_at IS NULL') return p0 === BASE_ID ? [{ owner_id: null }] : []
-  if (sql === 'SELECT id, name, type, property, "order" FROM meta_fields WHERE sheet_id = $1 ORDER BY "order" ASC, id ASC'
-    || sql === 'SELECT id, name, type, property, "order" FROM meta_fields WHERE sheet_id = $1 ORDER BY "order" ASC') {
+  if (sql === 'SELECT id, name, type, property, "order" FROM meta_fields WHERE sheet_id = $1 ORDER BY "order" ASC, id ASC') {
     return world.fields.filter((f) => f.sheet_id === p0)
       .map((f) => ({ id: f.id, name: f.name, type: f.type, property: JSON.parse(JSON.stringify(f.property)), order: f.order }))
   }
@@ -1544,11 +1545,16 @@ describe('AOI-17 mirror fence — values through another sheet where the fence d
     // hands-on: a property that hands it to another file under a name this census follows (HANDED_ON).
     type Kind = 'withheld' | 'prompt' | 'ids' | 'writes' | 'plain' | 'raw' | 'run-context' | 'name' | 'hands-on'
     const CONSUMERS: Record<string, Kind> = {
+      'integration/automation-row-writeback.ts::function parseConfirmation#1': 'name', // the dependency's type: two names on one line
+      'integration/automation-row-writeback.ts::function parseConfirmation#2': 'name',
+      'integration/automation-row-writeback.ts::function writeContext#1': 'writes', // present values come from readPickedRow: plain field types only
       'multitable/batch-config-capture.ts::function captureIncludedBatchWorkflow#1': 'name', // the input's type
       'multitable/batch-config-capture.ts::function captureIncludedBatchWorkflow#2': 'name',
       'multitable/batch-config-capture.ts::function captureIncludedBatchWorkflow#3': 'ids', // readable field ids
       'multitable/batch-config-capture.ts::function captureIncludedBatchWorkflow#4': 'ids', // field structure; its query refuses meta_records
       'multitable/webhook-delivery-authority.ts::function loadReadableFieldIds#1': 'withheld',
+      'routes/automation.ts::function answerWithStepsPreview#1': 'name', // the import
+      'routes/automation.ts::function answerWithStepsPreview#2': 'hands-on', // buildPatchContext (the row write-back)
       'routes/multitable-ai.ts::(top)#1': 'name',
       'routes/multitable-ai.ts::post /sheets/:sheetId/ai/shortcut/preview#1': 'prompt',
       'routes/multitable-ai.ts::post /sheets/:sheetId/ai/shortcut/run#1': 'prompt',
@@ -1586,12 +1592,14 @@ describe('AOI-17 mirror fence — values through another sheet where the fence d
       'routes/univer-meta.ts::patch /records/:recordId#1': 'writes',
       'routes/univer-meta.ts::patch /records/:recordId/manual-fields#1': 'writes',
       'routes/univer-meta.ts::patch /records/:recordId/manual-fields#2': 'writes',
+      'routes/univer-meta.ts::delete /attachments/:attachmentId#1': 'ids', // the field write gate: permissions only
       'routes/univer-meta.ts::post /crossbase/mirror-link#1': 'writes',
       'routes/univer-meta.ts::post /patch#1': 'writes',
     }
     /** The names the chokepoint is handed on under, by the file that calls it through them (a call, a property access or
      *  a destructuring of the name counts there). */
     const HANDED_ON: Record<string, RegExp> = {
+      'integration/automation-row-writeback.ts': /\bbuildPatchContext\b/,
       'routes/stock-preparation-row-handoffs.ts': /\bcontext\s*\(|\.context\b|[{,]\s*context\s*[,}:]/,
       'multitable/batch-config-capture.ts': /\b(loadReadableFieldIds|buildPatchContext)\b/,
     }
