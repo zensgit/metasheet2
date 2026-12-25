@@ -215,6 +215,64 @@ describe('one step', () => {
     expect(reads).toHaveLength(1)
   })
 
+  describe('while another read of the connection is running', () => {
+    beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] }) })
+    afterEach(() => { vi.useRealTimers() })
+    const busyFor = (times: number) => { readAnswer = () => (reads.length <= times ? refused('busy') : answer(ONE)) }
+
+    it('a scheduled step asks again every second, from the start, and reads once it is free', async () => {
+      busyFor(2)
+      const result = step()
+      await vi.advanceTimersByTimeAsync(1_999)
+      expect(reads).toHaveLength(2)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(await result).toMatchObject({ reason: 'ok', counts: { rows: 1 } })
+      expect([reads.length, descriptions]).toEqual([3, 3])
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(reads).toHaveLength(3)
+    })
+
+    it('gives up as busy after 20 seconds, before the step runs out of time', async () => {
+      busyFor(Infinity)
+      const result = step()
+      await vi.advanceTimersByTimeAsync(20_000)
+      expect(await result).toMatchObject({ reason: 'busy' })
+      expect(reads).toHaveLength(21)
+    })
+
+    it.each([
+      ['the creator lost the right', () => { authority = { ok: false, reason: 'principal_unauthorized' } }, 'principal_unauthorized'],
+      ['the sheet is no longer registered', () => { registryRow = null }, 'rule_sheet_unregistered'],
+      ['the approval was withdrawn', () => { describeAnswer = () => refused('operation_not_approved') }, 'operation_not_approved'],
+      ['the switch was turned off', () => { vi.stubEnv(SCHEDULE_FLAG, '') }, 'schedule_disabled'],
+    ] as const)('reads nothing once %s meanwhile', async (_name, meanwhile, reason) => {
+      busyFor(1)
+      const result = step()
+      await vi.advanceTimersByTimeAsync(500)
+      meanwhile()
+      await vi.advanceTimersByTimeAsync(500)
+      expect(await result).toMatchObject({ reason })
+      expect(reads).toHaveLength(1)
+    })
+
+    it.each(['steps_preview', 'steps_draft'])('a person is told at once (%s)', async (origin) => {
+      busyFor(1)
+      expect(await step(undefined, {}, { origin })).toMatchObject({ reason: 'busy' })
+      expect(reads).toHaveLength(1)
+    })
+
+    it('a shutdown ends the wait', async () => {
+      busyFor(Infinity)
+      const stopped = new AbortController()
+      const result = step(undefined, { shutdownSignal: stopped.signal })
+      await vi.advanceTimersByTimeAsync(500)
+      stopped.abort()
+      expect(await result).toMatchObject({ reason: 'shutdown' })
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(reads).toHaveLength(1)
+    })
+  })
+
   it('leaves nothing attached to the service\'s shutdown signal', async () => {
     const { signal } = new AbortController()
     const [added, removed] = [vi.spyOn(signal, 'addEventListener'), vi.spyOn(signal, 'removeEventListener')]

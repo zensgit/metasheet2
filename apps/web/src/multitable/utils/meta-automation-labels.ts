@@ -212,6 +212,12 @@ export type AutomationLabelKey =
   | 'callConnection.rowPreviewOnly'
   | 'callConnection.scheduleOff'
   | 'callConnection.rowInputOff'
+  | 'callConnection.writeBackSection'
+  | 'callConnection.writeBackNote'
+  | 'callConnection.writeBackColumn'
+  | 'callConnection.writeBackField'
+  | 'callConnection.writeBackAdd'
+  | 'callConnection.writeBackOff'
   | 'reshape.disabledCall'
   | 'reshape.disabledStepOutputs'
   | 'reshape.fromLabel'
@@ -798,6 +804,12 @@ export const AUTOMATION_LABEL_KEYS: readonly AutomationLabelKey[] = [
   'callConnection.rowPreviewOnly',
   'callConnection.scheduleOff',
   'callConnection.rowInputOff',
+  'callConnection.writeBackSection',
+  'callConnection.writeBackNote',
+  'callConnection.writeBackColumn',
+  'callConnection.writeBackField',
+  'callConnection.writeBackAdd',
+  'callConnection.writeBackOff',
   'reshape.disabledCall',
   'reshape.disabledStepOutputs',
   'reshape.fromLabel',
@@ -1402,6 +1414,12 @@ const LABELS: Record<AutomationLabelKey, { en: string; zh: string }> = {
   'callConnection.scheduleOff': { en: 'Scheduled reads are turned off on this deployment. The rule is saved switched off; use the preview to read.', zh: '本部署没有开启定时读取。规则会存为停用，请用预览来读取。' },
   'callConnection.rowPreviewOnly': { en: 'A rule like this can only be previewed. It cannot be switched on.', zh: '这样的规则只能预览，不能启用。' },
   'callConnection.rowInputOff': { en: 'The picked row stays as it was. Both switches have to be on before it can be edited, and the rule cannot be saved while they are off.', zh: '点选行先原样留着。两个开关都打开才能改，没打开时不能保存。' },
+  'callConnection.writeBackSection': { en: 'After a preview, write the result to that row', zh: '预览后，把结果写回这一行' },
+  'callConnection.writeBackNote': { en: 'Nothing is written until someone looks at the preview and confirms.', zh: '看过预览并点确认后才会写入。' },
+  'callConnection.writeBackColumn': { en: 'Result column', zh: '结果列' },
+  'callConnection.writeBackField': { en: 'Write to field', zh: '写到本表字段' },
+  'callConnection.writeBackAdd': { en: 'Add a field to write', zh: '加一个要写的字段' },
+  'callConnection.writeBackOff': { en: 'Writing back is turned off on this deployment. Remove these fields to save the rule.', zh: '本部署没有开启写回。去掉这些字段才能保存规则。' },
   'reshape.disabledCall': { en: 'This deployment has not enabled reading an external connection. This step stays as it was, and the rule cannot be saved.', zh: '本部署没有开启「读取外部连接」。这一步会原样显示，但不能保存。' },
   'reshape.disabledStepOutputs': { en: 'Step results are off on this deployment. This step stays as it was, and the rule cannot be saved.', zh: '本部署没有开步骤结果。这一步会原样显示，但不能保存。' },
   'reshape.fromLabel': { en: 'Which step the rows come from', zh: '数据来自哪一步' },

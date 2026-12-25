@@ -36,6 +36,11 @@ export function isCallConnectionScheduleEnabled(env: NodeJS.ProcessEnv = process
   return env.INTEGRATION_AUTOMATION_CALL_CONNECTION_SCHEDULE_ENABLED === 'true'
 }
 
+/** Off: `rowInput.writeBack` cannot be saved, a preview offers no write, and the write itself is refused. */
+export function isRowWriteBackEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.INTEGRATION_AUTOMATION_ROW_WRITEBACK_ENABLED === 'true'
+}
+
 /** Registered, read by nothing: a write operation is refused at save whatever any switch says (ADR §7.8). */
 export const CALL_CONNECTION_FLAGS_NOT_READ = Object.freeze([
   'INTEGRATION_AUTOMATION_CALL_CONNECTION_WRITE_ENABLED',
@@ -47,6 +52,7 @@ export const CALL_CONNECTION_MIN_INTERVAL_MINUTES = 15
 const DAY_MINUTES = 24 * 60
 
 const CONFIG_KEYS: ReadonlySet<string> = new Set(['stepKey', 'operation', 'inputs', 'rowSource', 'connection', 'output', 'binding', 'rowInput'])
+const ROW_INPUT_KEYS: ReadonlySet<string> = new Set(['columns', 'writeBack'])
 const OPERATION_KEYS: ReadonlySet<string> = new Set(['kind', 'configId', 'workspaceId', 'contentKey'])
 const INPUT_KEYS: ReadonlySet<string> = new Set(['key', 'pageIndex'])
 const STEP_KEY = /^[A-Za-z][A-Za-z0-9_]{0,31}$/
@@ -67,10 +73,16 @@ export interface CallConnectionBinding {
   tenantId: string
 }
 
+export interface CallConnectionRowInput {
+  columns: Record<string, string>
+  /** Field id of the picked row to the column of the LAST read or convert step it takes, once a person confirms. */
+  writeBack?: Record<string, string>
+}
+
 export interface CallConnectionConfig {
   stepKey?: string
   /** Preview only (S4-d): columns of the row a person picks on the rule's sheet, name to field id. First read only. */
-  rowInput?: { columns: Record<string, string> }
+  rowInput?: CallConnectionRowInput
   operation: { kind: 'read_source_config'; configId: string; workspaceId: string | null; contentKey: string }
   inputs: { key?: string; pageIndex?: number }
   rowSource: 'raw_containers' | 'adapter_records'
@@ -98,6 +110,10 @@ function unknownKey(value: Record<string, unknown>, allowed: ReadonlySet<string>
   return Object.keys(value).find((key) => !allowed.has(key))
 }
 
+function copyRowInput({ columns, writeBack }: CallConnectionRowInput): CallConnectionRowInput {
+  return { columns: { ...columns }, ...(writeBack !== undefined ? { writeBack: { ...writeBack } } : {}) }
+}
+
 /** Returns the client's half of the config, or the refusal the save answers. */
 export function parseCallConnectionRequest(config: unknown, path: string): { request: CallConnectionRequest } | { error: string } {
   const refuse = (text: string) => ({ error: `${path}${text}` })
@@ -110,11 +126,16 @@ export function parseCallConnectionRequest(config: unknown, path: string): { req
 
   const { rowInput } = config
   if (rowInput !== undefined) {
-    if (!isRecord(rowInput) || Object.keys(rowInput).join() !== 'columns' || !isRecord(rowInput.columns)) return refuse('.rowInput must be { columns: { <name>: <field id> } }')
+    if (!isRecord(rowInput) || unknownKey(rowInput, ROW_INPUT_KEYS) !== undefined || !isRecord(rowInput.columns)) return refuse('.rowInput must be { columns: { <name>: <field id> }, writeBack?: { <field id>: <column> } }')
     const columns = Object.entries(rowInput.columns)
     if (columns.length === 0 || columns.length > ROW_INPUT_MAX_COLUMNS) return refuse(`.rowInput.columns must have 1 to ${ROW_INPUT_MAX_COLUMNS} entries`)
     if (columns.some(([name, fieldId]) => !isUsableColumnName(name) || typeof fieldId !== 'string' || !ID.test(fieldId))) {
       return refuse('.rowInput.columns must map names of letters, digits or underscores to field ids')
+    }
+    if (rowInput.writeBack !== undefined) {
+      const targets = isRecord(rowInput.writeBack) ? Object.entries(rowInput.writeBack) : []
+      if (targets.length === 0 || targets.length > ROW_INPUT_MAX_COLUMNS) return refuse(`.rowInput.writeBack must have 1 to ${ROW_INPUT_MAX_COLUMNS} entries`)
+      if (targets.some(([fieldId, column]) => !ID.test(fieldId) || !isUsableColumnName(column))) return refuse('.rowInput.writeBack must map field ids to result columns')
     }
   }
 
@@ -147,7 +168,7 @@ export function parseCallConnectionRequest(config: unknown, path: string): { req
   return {
     request: {
       ...(config.stepKey !== undefined ? { stepKey: config.stepKey as string } : {}),
-      ...(rowInput !== undefined ? { rowInput: { columns: { ...(rowInput as { columns: Record<string, string> }).columns } } } : {}),
+      ...(rowInput !== undefined ? { rowInput: copyRowInput(rowInput as unknown as CallConnectionRowInput) } : {}),
       operation: { kind: 'read_source_config', configId: operation.configId, workspaceId: workspaceId as string | null },
       inputs: {
         ...(key !== undefined ? { key: key as string } : {}),

@@ -441,6 +441,37 @@ describe('a rule that reads from a picked row', () => {
     expect(await refusal(h, h.create(body(actions as Action[], off)))).toContain(needle)
   })
 
+  describe('and is written back to', () => {
+    const back = (writeBack: Record<string, string>) => byRow({ rowInput: { ...rowInput, writeBack } })
+    beforeEach(() => { vi.stubEnv('INTEGRATION_AUTOMATION_ROW_WRITEBACK_ENABLED', 'true') })
+
+    it('keeps which column goes to which field; the columns are the last step\'s', async () => {
+      const h = makeService()
+      const rule = await h.create(body([back({ fld_item: 'out' }), shape({ fromStep: 'found' }, 'name')], off))
+      expect(h.rules.get(rule.id)).toMatchObject({ enabled: false, action_config: { rowInput: { ...rowInput, writeBack: { fld_item: 'out' } } } })
+    })
+
+    it('is still never switched on', async () => {
+      const h = makeService()
+      expect(await refusal(h, h.create(body([back({ fld_item: 'name' })])))).toMatch(/^ROW_INPUT_PREVIEW_ONLY: /)
+    })
+
+    it.each([
+      ['a column only the first step has', [back({ fld_item: 'name' }), shape({ fromStep: 'found' }, 'name')], 'names a column the last'],
+      ['a field of another sheet', [back({ fld_other: 'name' })], 'field of this sheet'],
+      ['a field of the wrong kind', [back({ fld_files: 'name' })], 'field of this sheet'],
+    ])('refuses %s', async (_label, actions, needle) => {
+      const h = makeService()
+      expect(await refusal(h, h.create(body(actions as Action[], off)))).toContain(needle)
+    })
+
+    it.each(['', 'TRUE', '1'])('is refused while its switch is %j', async (value) => {
+      vi.stubEnv('INTEGRATION_AUTOMATION_ROW_WRITEBACK_ENABLED', value)
+      const h = makeService()
+      expect(await refusal(h, h.create(body([back({ fld_item: 'name' })], off)))).toMatch(/^ROW_WRITEBACK_DISABLED: /)
+    })
+  })
+
   it('needs the step-output switch', async () => {
     vi.stubEnv(OUTPUTS_FLAG, 'false')
     const h = makeService()
