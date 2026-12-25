@@ -1,0 +1,50 @@
+/** MO-S2a: the manifest's rows with their family's attributes filled in. */
+import { ENTRIES, FAMILIES, type EntryAuth, type EntryOrg, type EntryStatus, type EntryTarget } from '../manifests/entry-points'
+
+/** `route` is a registration of the running server; the next three are other ways into one. */
+export type EntryKind = 'route' | 'override' | 'token' | 'form' | 'non-http'
+
+export interface EntryRow {
+  readonly key: string
+  readonly family: string
+  readonly kind: EntryKind
+  /** For HTTP kinds: the method the handler is registered with, and the mounted path. */
+  readonly method?: string
+  readonly path?: string
+  readonly status: EntryStatus
+  readonly target: EntryTarget
+  readonly owner: string
+  readonly auth: EntryAuth
+  readonly org: EntryOrg
+  readonly aliasOf?: string
+  /** The name the row's case runs under. */
+  readonly caseId: string
+}
+
+/** Slices whose work is in this branch's base: their rows are born sealed (ADR C.0, Codex v4 item 24). */
+export const MERGED_SLICES: readonly string[] = ['MO-A1a', 'MO-A1b', 'MO-A2a', 'MO-A2b', 'MO-S1']
+
+const HTTP_KEY = /^(?:(OVERRIDE|TOKEN|FORM) )?(GET|POST|PUT|PATCH|DELETE|_ALL) (\/\S*)(?: #\d+)?$/
+
+export function parseKey(key: string): { kind: EntryKind; method?: string; path?: string } {
+  const match = key.match(HTTP_KEY)
+  if (!match) return { kind: 'non-http' }
+  const kind: EntryKind = match[1] === 'OVERRIDE' ? 'override' : match[1] === 'TOKEN' ? 'token' : match[1] === 'FORM' ? 'form' : 'route'
+  return { kind, method: match[2], path: match[3] }
+}
+
+let cached: EntryRow[] | undefined
+
+export function entryRows(): EntryRow[] {
+  if (cached) return cached
+  cached = Object.entries(ENTRIES).flatMap(([family, rows]) => rows.map((data): EntryRow => {
+    const [key, override] = typeof data === 'string' ? [data, {}] : data
+    const base = FAMILIES[family]
+    if (!base) throw new Error(`entry family not declared: ${family}`)
+    const { title: _title, ...defaults } = base
+    return { key, family, caseId: `${family} ${key}`, ...parseKey(key), ...defaults, ...override }
+  }))
+  return cached
+}
+
+export const httpRows = (): EntryRow[] => entryRows().filter(row => row.kind !== 'non-http')
