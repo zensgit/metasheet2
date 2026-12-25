@@ -68,18 +68,48 @@ function Refused([string]$why, [string]$line) {
   if (!$said.Count) { Write-Host $out; throw "refused without a reason: $why" }
   Write-Host "OK refused, nothing changed ($why): $($said[0])"
 }
+$login = 'owner@example.com'; $secret = 'Aa1-' + (Hex)
+# The packaged script for the first administrator, against the backend itself: this machine has no reverse proxy.
+function New-Administrator {
+  Push-Location $root
+  powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$root\scripts\ops\multitable-onprem-bootstrap-admin.ps1" -RootDir $root -EnvFile $envFile -ApiBase "http://127.0.0.1:$port/api" -PsqlPath "$bin\psql.exe" -AdminEmail $login -AdminPassword $secret -AdminName 'Site Owner' | Out-Host
+  Native 'bootstrap-admin'; Pop-Location
+}
+function Owner-Page {
+  $body = @{ email = $login; password = $secret } | ConvertTo-Json -Compress
+  $token = (Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:$port/api/auth/login" -ContentType 'application/json' -Body $body -TimeoutSec 30).data.token
+  try { return (Invoke-RestMethod -Uri "http://127.0.0.1:$port/api/integration/yida-owner-send/initialization" -Headers @{ Authorization = "Bearer $token" } -TimeoutSec 30).data.status }
+  catch { return "HTTP $([int]$_.Exception.Response.StatusCode)" }
+}
+function Anchors { return [int](Sql 'select count(*) from integration_yida_initialization_anchor') }
+# The line of the instructions first, then the line that the script shows.
+function Register([string]$line) {
+  Step 'register the YiDa owner'
+  $before = Owner-Page; Write-Host "page before: $before"; if ($before -ne 'HTTP 503') { throw 'unexpected answer before the registration' }
+  $wrong = $line.Replace($login, 'nobody@example.com'); Refused 'an unknown account' $wrong
+  Write-Host "`nPS> $line"; $shown = Invoke-Expression $line | ForEach-Object { Write-Host $_; $_ }; if ($LASTEXITCODE) { throw 'the look failed' }
+  if ((Anchors) -ne 0) { throw 'the look wrote something' }
+  $next = @($shown | Where-Object { $_ -match '^powershell\.exe .*Register-YidaOwner\.ps1 .* -Code [0-9a-f]{12}$' })
+  if ($next.Count -ne 1) { throw 'the script did not show one next command' }
+  Typed $next[0]
+  if ((Anchors) -ne 1) { throw 'nothing was registered' }
+  Typed $line; Typed $next[0]
+  Refused 'another account' $wrong
+  $after = Owner-Page; Write-Host "page after, without a restart: $after"; if ($after -ne 'ready') { throw 'the owner cannot use the page' }
+  Write-Host 'OK the YiDa owner is registered'
+}
 if ($case -ne 'fresh') {
   $off = $case -eq 'r891-off'; $was = if ($off) { 'true' } else { 'false' }; if ($off) { $want = 'false' }
   Step "install the old version, YiDa switches $was"
   $extra = @(); if (!$off) { $extra = @('-NoYidaPush') }
   Install 'C:\old' $extra | Out-Null
   if ((Count) -ne $expect[$case]) { throw 'unexpected old migration count' }
-  Healthy; Switches $was
+  Healthy; Switches $was; New-Administrator
   Sql "create table rehearsal_rows as select table_name, (xpath('/row/c/text()', query_to_xml('select count(*) as c from public.' || quote_ident(table_name), false, true, '')))[1]::text::bigint as n from information_schema.tables where table_schema='public' and table_type='BASE TABLE'" | Out-Null
 
   Step 'START-HERE.txt, line by line'
   $cmd = @(Get-Content 'C:\R91\START-HERE.txt' -Encoding UTF8 | Where-Object { $_ -match '^(\(Get-FileHash|cd |powershell\.exe )' })
-  if ($cmd.Count -ne 6) { throw "expected 6 commands in START-HERE.txt, found $($cmd.Count)" }
+  if ($cmd.Count -ne 7) { throw "expected 7 commands in START-HERE.txt, found $($cmd.Count)" }
   Set-Location 'C:\outer'; Write-Host "PS> $($cmd[0])"; $same = Invoke-Expression $cmd[0]; if ($same -isnot [bool] -or !$same) { throw 'the hash line does not say True' }; Write-Host 'True'
   Typed $cmd[1]; if ((Get-Location).Path -ne 'C:\R91') { throw 'not in the kit directory' }
   $planLine = if ($off) { "$($cmd[2]) -NoYidaPush" } else { $cmd[2] }
@@ -116,6 +146,7 @@ if ($case -ne 'fresh') {
   $id = @(Get-ChildItem "$root\output\yida-backup" -Directory | Sort-Object LastWriteTime)[-1].Name
   Typed ($cmd[5] -replace '<ID>', $id)
   if ($case -eq 'r891') { Refused 'another upgrade from the same folder' $planLine }
+  if (!$off) { Register $cmd[6] }
 } else {
   Step 'R89-Windows.zh-CN.md, as written, for a new site'
   New-Item -ItemType Directory -Force 'C:\R89' | Out-Null
@@ -123,6 +154,10 @@ if ($case -ne 'fresh') {
   $id = @(Get-ChildItem "$root\output\yida-backup" -Directory | Sort-Object LastWriteTime)[-1].Name
   $line = [IO.File]::ReadAllText("$repo\r91\guide-rollback.ps1").Replace($rollbackText, $id); if (!$line.Contains($id)) { throw 'the rollback block has changed' }
   Invoke-Expression $line
+  New-Administrator
+  $line = @(Get-Content "$repo\r91\R89-Windows.zh-CN.md" -Encoding UTF8 | Where-Object { $_ -match 'Register-YidaOwner\.ps1 -RootDir' })
+  if ($line.Count -ne 1) { throw 'the guide does not show one registration command' }
+  Register $line[0].Trim()
 }
 Step 'independent checks'
 $have = [int](Sql 'select count(*) from kysely_migration'); if ($have -ne 560) { throw "unexpected R91 migration count $have" }; Write-Host 'OK 560 migrations'
