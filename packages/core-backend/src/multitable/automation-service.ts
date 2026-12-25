@@ -176,16 +176,18 @@ import {
 // iPaaS S3-a1 — call_connection: the save gate, the acting-user check and the port they ask.
 import { getConnectionCallPort } from '../core/connection-call-port'
 import {
+  carriesBranchSteps,
   ruleCarriesCallConnection,
-  ruleTakesPickedRow,
+  topLevelSteps,
   validateCallConnectionConditions,
   validateCallConnectionTrigger,
 } from './automation-call-connection'
+import { stepConditionField, stepConditionIds } from './automation-step-condition-values'
 import {
   gateCallConnectionActor,
   gateCallConnectionEnable,
   gateCallConnectionSave,
-  ROW_INPUT_PREVIEW_ONLY,
+  unattendedRunRefusal,
   type CallConnectionReadDeps,
   type CallConnectionRefusalCode,
   type StampedCallConnectionShape,
@@ -2007,7 +2009,7 @@ export class AutomationService {
       this.assertCallConnectionNextState(input.triggerType, input.triggerConfig ?? null, input.conditions ?? null)
       actionConfig = callConnectionSave.actionConfig
       actions = callConnectionSave.actions
-      this.assertPickedRowRuleIsOff(input.enabled ?? true, { actionType: input.actionType, actionConfig, actions })
+      this.assertMayRunUnattended(input.enabled ?? true, { actionType: input.actionType, actionConfig, actions })
     }
     // S3 fix round 2 (F2): a result write-back may not target the read-only stock-preparation overview.
     const overviewWritebackError = await validateStockPrepOverviewResultWritebackTargets(
@@ -2818,13 +2820,14 @@ export class AutomationService {
     // iPaaS S3-a1: likewise for call_connection — whatever this PATCH touches, an ENABLED rule is left behind only by
     // a user who may use its connection operations themself. An edit of the actions asks that of a disabled rule too:
     // it was just described with the CREATOR's access, and the answer goes back to this user.
-    if (nextActionShapeForConditions || (input.enabled !== undefined ? input.enabled : boundRule.enabled !== false)) {
-      this.assertPickedRowRuleIsOff(input.enabled !== undefined ? input.enabled : boundRule.enabled !== false, resultingShape)
-      const refusal = await gateCallConnectionActor(authoringActorId, resultingShape, this.callConnectionReadDeps('save'))
+    const enabledAfterWrite = input.enabled ?? (boundRule.enabled !== false)
+    if (nextActionShapeForConditions || enabledAfterWrite) {
+      const refusal = await gateCallConnectionActor(authoringActorId, resultingShape, this.callConnectionReadDeps('save'), boundRule.created_by)
         ?? (input.enabled === true && !nextActionShapeForConditions
           ? await gateCallConnectionEnable({ sheetId: boundRule.sheet_id, shape: resultingShape }, this.queryFn)
           : null)
       if (refusal) throw new AutomationRuleValidationError(refusal.message, refusal.code)
+      this.assertMayRunUnattended(enabledAfterWrite, resultingShape)
     }
 
     // F1: the row version moves strictly forward with every write, in the statement that writes it (see updateRule).
@@ -3684,9 +3687,10 @@ export class AutomationService {
     return result
   }
 
-  /** iPaaS S4-d: a rule that reads from a picked row is previewed, never run. */
-  private assertPickedRowRuleIsOff(enabledAfterWrite: boolean, shape: Parameters<typeof ruleTakesPickedRow>[0]): void {
-    if (enabledAfterWrite && ruleTakesPickedRow(shape)) throw new AutomationRuleValidationError(ROW_INPUT_PREVIEW_ONLY.message, ROW_INPUT_PREVIEW_ONLY.code)
+  /** An enabled rule runs on its schedule: refused for one that needs a picked row, and for any connection read while scheduled reads are off. */
+  private assertMayRunUnattended(enabledAfterWrite: boolean, shape: Parameters<typeof unattendedRunRefusal>[0]): void {
+    const refusal = enabledAfterWrite ? unattendedRunRefusal(shape) : null
+    if (refusal) throw new AutomationRuleValidationError(refusal.message, refusal.code)
   }
 
   /** The trigger and the conditions as they will be STORED beside a call_connection. */
@@ -4900,16 +4904,30 @@ export class AutomationService {
     if (jobRetryVerdict === 'unavailable') {
       return { status: 409, code: 'RUN_INTEGRATION_JOB_RETRY_UNAUTHORIZED', message: RUN_INTEGRATION_JOB_RETRY_AUTHORITY_UNAVAILABLE_MESSAGE }
     }
-    const callConnectionRefusal = await gateCallConnectionActor(initiatedBy, {
+    const callConnectionShape = {
       actionType: rule.action_type,
       actionConfig: (rule.action_config ?? null) as Record<string, unknown> | null,
       actions: rule.actions ?? null,
-    }, this.callConnectionReadDeps('retry'))
+    }
+    const branchSteps = carriesBranchSteps(callConnectionShape)
+    const callConnectionRefusal = await gateCallConnectionActor(initiatedBy, callConnectionShape, this.callConnectionReadDeps('retry'), rule.created_by)
+      ?? (branchSteps ? await gateCallConnectionEnable({ sheetId: rule.sheet_id, shape: callConnectionShape }, this.queryFn) : null)
     if (callConnectionRefusal?.code === 'CALL_CONNECTION_DISABLED') {
       return { status: 409, code: 'CALL_CONNECTION_DISABLED', message: callConnectionRefusal.message }
     }
-    if (callConnectionRefusal) {
+    if (callConnectionRefusal?.code === 'CALL_CONNECTION_USER_UNAUTHORIZED') {
       return { status: 409, code: 'CALL_CONNECTION_USER_UNAUTHORIZED', message: callConnectionRefusal.message }
+    }
+    // A step option that is switched off, or a sheet that no longer qualifies: the message says which.
+    if (callConnectionRefusal) {
+      return { status: 409, code: 'CALL_CONNECTION_RULE_NOT_RUNNABLE', message: callConnectionRefusal.message }
+    }
+    const unattendedRefusal = unattendedRunRefusal(callConnectionShape)
+    if (unattendedRefusal?.code === 'CALL_CONNECTION_SCHEDULE_DISABLED') {
+      return { status: 409, code: 'CALL_CONNECTION_SCHEDULE_DISABLED', message: unattendedRefusal.message }
+    }
+    if (branchSteps && unattendedRefusal) {
+      return { status: 409, code: 'CALL_CONNECTION_RULE_NOT_RUNNABLE', message: unattendedRefusal.message }
     }
     const firstRetryAttempt = await claimFirstAutomationRetryAttempt(this.queryFn, rootExecutionId)
     const isGenuinelyFirstRetry = firstRetryAttempt && original.rerunOfExecutionId == null
@@ -6804,10 +6822,15 @@ export async function preflightAutomationConditionFields(
     [sheetId],
   )
   const fields = serializeAutomationConditionFieldRows(fieldRes.rows)
+  // Only the branches of a rule that reads something may name a step; the save gate checks that the step exists.
+  const shape = { actionType: actionsInput?.actionType ?? '', actionConfig: actionsInput?.actionConfig, actions: actionsInput?.actions }
+  const stepFields = branchGroups.length > 0 && ruleCarriesCallConnection(shape)
+    ? topLevelSteps(shape).flatMap(stepConditionIds).flatMap((id) => stepConditionField(id) ?? [])
+    : []
   try {
     validateConditionGroupAgainstFields(conditions, fields)
     for (const ref of branchGroups) {
-      validateConditionGroupAgainstFields(ref.group, fields, ref.path)
+      validateConditionGroupAgainstFields(ref.group, [...fields, ...stepFields], ref.path)
     }
   } catch (error) {
     if (error instanceof ConditionGroupValidationError) {

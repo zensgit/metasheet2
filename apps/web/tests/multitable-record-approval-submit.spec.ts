@@ -45,7 +45,7 @@
  *     when the served version IS the active one.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createApp, h, nextTick, ref, type App } from 'vue'
+import { createApp, h, nextTick, reactive, ref, type App } from 'vue'
 import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 import MetaRecordInspector from '../src/multitable/components/MetaRecordInspector.vue'
 import MetaRecordDrawer from '../src/multitable/components/MetaRecordDrawer.vue'
@@ -322,6 +322,171 @@ describe('batch workflow recipient preview', () => {
     document.querySelector<HTMLButtonElement>('[data-testid="record-approval-submit"]')!.click(); await flushUi(6)
     expect(submitBatch).toHaveBeenCalledWith({ templateId: 'tpl_leave', formData: { reason: 'Changed request', urgent: false } })
     expect(client.submitRecordApproval).not.toHaveBeenCalled()
+  })
+})
+
+describe('batch workflow auto preview', () => {
+  const route = (name: string) => ({ route: [{ nodeKey: 'handle', nodeLabel: 'Handle', assignees: [{ id: 'handler', name, assignmentType: 'user' }] }], truncated: false })
+  const pass = async (ms = 400) => { await vi.advanceTimersByTimeAsync(ms); await flushUi(6) }
+  const text = (id: string) => document.querySelector(`[data-testid="${id}"]`)?.textContent
+  const box = (id: string) => document.querySelector<HTMLInputElement>(`[data-testid="record-approval-field-${id}"]`)!
+  async function open(extra: Record<string, unknown> = {}, client = fakeApiClient()) {
+    vi.useFakeTimers()
+    const props = reactive<Record<string, unknown>>({ visible: true, sheetId: 'sheet', recordId: '', client, initialTemplateId: 'tpl_leave',
+      autoPreview: true, submitBatch: vi.fn().mockResolvedValue(undefined), previewBatch: vi.fn().mockResolvedValue(route('Alex')), ...extra })
+    const app = createApp({ render: () => h(MetaRecordApprovalSubmitDialog, { ...props } as never) })
+    const host = document.createElement('div'); document.body.append(host); app.mount(host); mountedApps.push(app)
+    await flushUi(8)
+    return { props, client, preview: props.previewBatch as ReturnType<typeof vi.fn>, submit: props.submitBatch as ReturnType<typeof vi.fn> }
+  }
+  afterEach(() => { vi.useRealTimers() })
+
+  it('computes the recipients once the required fields are filled, and sends only on a click', async () => {
+    const { preview, submit } = await open()
+    expect(submitBtn()!.textContent).toContain('Confirm push')
+    await pass()
+    expect(submitBtn()!.disabled).toBe(true)
+    expect(preview).not.toHaveBeenCalled()
+    setFieldValue('reason', 'Ba'); await pass(200)
+    setFieldValue('reason', 'Batch'); await pass(200)
+    submitBtn()!.click(); await flushUi(6)
+    expect(preview).not.toHaveBeenCalled()
+    expect(submitBtn()!.textContent).toContain('Confirm push')
+    expect(text('batch-route-pending')).toContain('Finding the recipients')
+    await pass(200)
+    expect(preview.mock.calls).toEqual([[{ templateId: 'tpl_leave', formData: { reason: 'Batch', urgent: false } }]])
+    expect(text('batch-route-preview')).toContain('Alex')
+    expect(submitBtn()!.disabled).toBe(false)
+    await pass(5000)
+    expect(submit).not.toHaveBeenCalled()
+    submitBtn()!.click(); await flushUi(6)
+    expect(submit.mock.calls).toEqual([[{ templateId: 'tpl_leave', formData: { reason: 'Batch', urgent: false } }]])
+  })
+
+  it('discards a preview of older content, then computes again, never two at a time', async () => {
+    let finish!: (value: unknown) => void
+    const { preview, submit } = await open()
+    preview.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    setFieldValue('reason', 'Old'); await pass()
+    expect(preview).toHaveBeenCalledTimes(1)
+    setFieldValue('reason', 'New'); await pass(2000)
+    expect(preview).toHaveBeenCalledTimes(1)
+    finish(route('Old handler')); await flushUi(6)
+    expect(text('batch-route-preview')).toBeUndefined()
+    expect(submitBtn()!.disabled).toBe(true)
+    await pass()
+    expect(preview).toHaveBeenCalledTimes(2)
+    expect(text('batch-route-preview')).toContain('Alex')
+    setFieldValue('reason', 'Newer')
+    // Before the page has even redrawn.
+    submitBtn()!.click(); await flushUi(6)
+    expect(submit).not.toHaveBeenCalled()
+    expect(submitBtn()!.disabled).toBe(true)
+  })
+
+  it('keeps an accepted preview when an edit was undone while it was running', async () => {
+    let finish!: (value: unknown) => void
+    const { preview, submit } = await open()
+    preview.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    preview.mockRejectedValue(new Error('A second calculation'))
+    setFieldValue('reason', 'x'); await pass()
+    setFieldValue('reason', 'xy'); await pass(100)
+    setFieldValue('reason', 'x'); await pass(100)
+    finish(route('Alex')); await flushUi(6)
+    expect(submitBtn()!.disabled).toBe(false)
+    await pass(2000)
+    expect(preview).toHaveBeenCalledTimes(1)
+    expect(text('record-approval-submit-error')).toBeUndefined()
+    submitBtn()!.click(); await flushUi(6)
+    expect(submit.mock.calls).toEqual([[{ templateId: 'tpl_leave', formData: { reason: 'x', urgent: false } }]])
+  })
+
+  it.each(['answers', 'fails'])('computes again when the workflow was switched and switched back before the first preview %s', async outcome => {
+    let settle!: () => void
+    const linkedTemplates = ['tpl_a', 'tpl_b'].map(id => ({ id, name: id, status: 'published' }))
+    const { preview } = await open({ linkedTemplates, initialTemplateId: undefined },
+      fakeApiClient({ getApprovalTemplate: vi.fn(async (id: string) => ({ ...SIMPLE_FORM, id, formFields: [] })) }))
+    preview.mockImplementationOnce(() => new Promise((resolve, reject) => {
+      settle = () => outcome === 'fails' ? reject(new Error('Reopen and review')) : resolve(route('Dropped by the caller'))
+    }))
+    const pick = async (id: string) => {
+      const select = document.querySelector<HTMLSelectElement>('[data-testid="record-approval-template-select"]')!
+      select.value = id; select.dispatchEvent(new Event('change')); await flushUi(6)
+    }
+    await pick('tpl_a'); await pass()
+    expect(preview).toHaveBeenCalledTimes(1)
+    await pick('tpl_b'); await pick('tpl_a'); await pass()
+    settle(); await flushUi(6)
+    expect(text('record-approval-submit-error')).toBeUndefined()
+    expect(text('batch-route-preview')).toBeUndefined()
+    expect(text('batch-route-pending')).toContain('Finding the recipients')
+    expect(submitBtn()!.disabled).toBe(true)
+    await pass()
+    expect(preview.mock.calls.map(([body]) => body.templateId)).toEqual(['tpl_a', 'tpl_a'])
+    expect(text('batch-route-preview')).toContain('Alex')
+    expect(submitBtn()!.disabled).toBe(false)
+  })
+
+  it('cannot be confirmed after a failure or without a human step, and says why', async () => {
+    const { preview, submit } = await open()
+    preview.mockRejectedValueOnce(new Error('Owner changed'))
+    preview.mockResolvedValueOnce({ route: [], truncated: true })
+    setFieldValue('reason', 'Batch'); await pass()
+    expect(text('record-approval-submit-error')).toBe('Owner changed')
+    expect(submitBtn()!.disabled).toBe(true)
+    await pass(5000)
+    expect(preview).toHaveBeenCalledTimes(1)
+    document.querySelector<HTMLButtonElement>('[data-testid="batch-route-retry"]')!.click(); await flushUi(6)
+    expect(preview).toHaveBeenCalledTimes(2)
+    expect(text('record-approval-submit-error')).toBeUndefined()
+    expect(text('batch-route-empty')).toContain('No human steps')
+    expect(submitBtn()!.disabled).toBe(true)
+    submitBtn()!.click(); await flushUi(6)
+    expect(submit).not.toHaveBeenCalled()
+  })
+
+  it('stops computing when the dialog closes', async () => {
+    const { props, preview } = await open()
+    setFieldValue('reason', 'Batch'); await flushUi()
+    props.visible = false; await pass(5000)
+    expect(preview).not.toHaveBeenCalled()
+  })
+
+  it('leaves the two-click batch preview and the single-record submit alone', async () => {
+    const batch = await open({ autoPreview: undefined })
+    setFieldValue('reason', 'Batch'); await pass(5000)
+    expect(batch.preview).not.toHaveBeenCalled()
+    expect(submitBtn()!.textContent).toContain('Preview recipients')
+    mountedApps.pop()!.unmount()
+    const single = await open({ autoPreview: undefined, submitBatch: undefined, previewBatch: undefined, recordId: 'rec_1' })
+    setFieldValue('reason', 'One'); await flushUi()
+    submitBtn()!.click(); await flushUi(6)
+    expect(single.client.submitRecordApproval).toHaveBeenCalledWith('sheet', 'rec_1', { templateId: 'tpl_leave', formData: { reason: 'One', urgent: false } })
+  })
+
+  const projectForm = (...fields: Array<Record<string, unknown>>) => fakeApiClient({ getApprovalTemplate: vi.fn().mockResolvedValue({ ...SIMPLE_FORM, formFields: fields }) })
+  it('fills in the project number, follows the records until it is edited and sends what is in the box', async () => {
+    const { props, submit } = await open({ projectNo: { value: 'P-1', mixed: false } }, projectForm({ id: 'number', type: 'text', label: '项目号', required: true }, { id: 'name', type: 'text', label: '项目名称' }))
+    expect(box('number').value).toBe('P-1'); expect(box('name').value).toBe('')
+    props.projectNo = { value: 'P-2', mixed: false }; await flushUi()
+    expect(box('number').value).toBe('P-2')
+    setFieldValue('number', 'typed'); await flushUi()
+    props.projectNo = { value: 'P-3', mixed: false }; await flushUi()
+    expect(box('number').value).toBe('typed')
+    await pass(); submitBtn()!.click(); await flushUi(6)
+    expect(submit).toHaveBeenCalledWith({ templateId: 'tpl_leave', formData: { number: 'typed' } })
+  })
+
+  it('leaves the project number empty for several projects, a second field of that name or a field that is not text', async () => {
+    await open({ projectNo: { value: '', mixed: true } }, projectForm({ id: 'number', type: 'text', label: '项目号' }))
+    expect(box('number').value).toBe('')
+    expect(text('record-approval-project-mixed')).toContain('several projects')
+    mountedApps.pop()!.unmount()
+    for (const fields of [[{ id: 'number', type: 'text', label: '项目号' }, { id: 'again', type: 'text', label: '项目号' }], [{ id: 'number', type: 'number', label: '项目号' }]]) {
+      await open({ projectNo: { value: '1', mixed: false } }, projectForm(...fields))
+      expect(box('number').value).toBe('')
+      mountedApps.pop()!.unmount()
+    }
   })
 })
 

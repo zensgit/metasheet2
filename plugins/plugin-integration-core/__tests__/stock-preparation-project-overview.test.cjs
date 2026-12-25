@@ -1259,6 +1259,11 @@ test('O-19 (R10) the store never throws over a pull code\'s shape: UNKNOWN for a
   assert.equal(await store.recordPullOutcome({ tenantId: TENANT, projectNo: PROJECT, outcome: 'refused', code: 'TARGET_SCHEMA_INCOMPLETE' }), true)
   assert.equal(db.rowsOf('integration_stock_prep_project_target')[0].last_pull_code, 'TARGET_SCHEMA_INCOMPLETE')
   assert.equal(await store.recordPullOutcome({ tenantId: TENANT, projectNo: PROJECT, outcome: 'exploded' }), false)
+  // The refusal of a second copy of an apply that already ran: the outcome of the copy that ran stays.
+  assert.equal(await store.recordPullOutcome({ tenantId: TENANT, projectNo: PROJECT, outcome: 'applied' }), true)
+  const applied = { ...db.rowsOf('integration_stock_prep_project_target')[0] }
+  assert.equal(await store.recordPullOutcome({ tenantId: TENANT, projectNo: PROJECT, outcome: 'refused', code: 'TABLE_ACTION_DRY_RUN_TOKEN_INVALID' }), false)
+  assert.deepEqual(db.rowsOf('integration_stock_prep_project_target')[0], applied)
   assert.deepEqual(normalizeProjectPullCode(undefined), { code: null, mapped: false })
   assert.deepEqual(normalizeProjectPullCode('  '), { code: null, mapped: false })
   assert.deepEqual(normalizeProjectPullCode('weird code'), { code: 'UNKNOWN', mapped: true })

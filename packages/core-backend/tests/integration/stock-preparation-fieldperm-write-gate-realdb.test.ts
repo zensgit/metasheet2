@@ -1758,6 +1758,18 @@ describeIfDatabase('备料 option B — PLM columns of a project sheet: read-onl
     expect(cleared.body.data.field.property.humanWriteLock).toBe('plm_system')
     const stored = (await q('SELECT property FROM meta_fields WHERE id = $1', [fieldId])).rows[0] as { property: Record<string, unknown> }
     expect(stored.property.humanWriteLock).toBe('plm_system')
+    // The plugin's column stanza survives the same edit (stock-preparation-ownership-marker.ts).
+    expect(stored.property.stockPreparation).toMatchObject({ ownership: 'plm_system' })
+    // The rehearsal case: an administrator adds options to a human select through the field manager.
+    const statusId = phys(a, 'stockPreparationStatus')
+    const readStatus = async () => (await q('SELECT property FROM meta_fields WHERE id = $1', [statusId])).rows[0] as { property: Record<string, unknown> }
+    const statusBefore = (await readStatus()).property.stockPreparation
+    expect(statusBefore).toMatchObject({ ownership: 'human_preserved', preserveOnRefresh: true })
+    const optioned = await request(pbApp).patch(`/api/multitable/fields/${statusId}`).send({ property: { options: [{ value: 'SYN-doing' }] } })
+    expect(optioned.status, JSON.stringify(optioned.body)).toBe(200)
+    const statusAfter = (await readStatus()).property
+    expect(statusAfter.options).toEqual([{ value: 'SYN-doing' }])
+    expect(statusAfter.stockPreparation).toEqual(statusBefore)
     // ...and the column is still refused to people after that edit.
     asUser(PB_FRONTLINE)
     const stillRefused = await request(pbApp).patch(`/api/multitable/records/${rowIds[1]}`).send({ sheetId: a.sheetId, data: { [fieldId]: 'HACK' } })

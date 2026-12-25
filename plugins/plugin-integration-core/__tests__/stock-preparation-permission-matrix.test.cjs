@@ -393,9 +393,19 @@ const REQUEST_BY_CAPABILITY = Object.freeze({
   'projectTarget.manualRowsRead': () => ({ params: { projectNo: PROJECT_NO }, query: {} }),
   'projectTarget.manualRowsSet': () => ({ params: { projectNo: PROJECT_NO }, body: { confirmProjectNo: PROJECT_NO, policy: 'disabled' } }),
   'projectTarget.materialChangeRulesRead': () => ({ params: { projectNo: PROJECT_NO }, query: {} }),
+  'projectTarget.materialChangeRulesUsage': () => ({ params: {}, query: {} }),
   'projectTarget.materialChangeRulesSet': () => ({ params: { projectNo: PROJECT_NO }, body: {
     expectedTargetId: `seed-${TENANT_ID}-${PROJECT_NO}`, expectedVersion: 0,
     rules: { active: { preset: 'custom', name: '非标设备', overrides: {} }, saved: [] },
+  } }),
+  // The shared rule plans: the list (PULL), a create and a copy into one sheet (both ADMIN).
+  'projectTarget.materialRulePlansRead': () => ({ params: {}, query: {} }),
+  'projectTarget.materialRulePlansSave': () => ({ params: {}, body: {
+    planId: null, expectedVersion: 0, status: 'active', plan: { preset: 'custom', name: 'Synthetic shared plan', overrides: {} },
+  } }),
+  'projectTarget.materialRulePlanApply': () => ({ params: { projectNo: PROJECT_NO }, body: {
+    expectedTargetId: `seed-${TENANT_ID}-${PROJECT_NO}`, expectedVersion: 0,
+    planId: 'srp_00000000-0000-4000-8000-000000000001', expectedPlanVersion: 1, replaceExisting: false,
   } }),
   // 批次标识 BI-1b (R-65): the pull-batch status read.
   'projectTarget.pullBatchRead': () => ({ params: { projectNo: PROJECT_NO }, query: {} }),
@@ -516,7 +526,11 @@ const MATRIX = Object.freeze({
     'projectTarget.manualRowsRead': 'gate',
     'projectTarget.manualRowsSet': 'gate',
     'projectTarget.materialChangeRulesRead': 'gate',
+    'projectTarget.materialChangeRulesUsage': 'gate',
     'projectTarget.materialChangeRulesSet': 'gate',
+    'projectTarget.materialRulePlansRead': 'gate',
+    'projectTarget.materialRulePlansSave': 'gate',
+    'projectTarget.materialRulePlanApply': 'gate',
     'projectTarget.pullBatchRead': 'gate',
     'pullBatch.settingsRead': 'gate',
     'pullBatch.settingsSet': 'gate',
@@ -587,7 +601,11 @@ const MATRIX = Object.freeze({
     'projectTarget.manualRowsRead': 'gate',
     'projectTarget.manualRowsSet': 'gate',
     'projectTarget.materialChangeRulesRead': 'gate',
+    'projectTarget.materialChangeRulesUsage': 'gate',
     'projectTarget.materialChangeRulesSet': 'gate',
+    'projectTarget.materialRulePlansRead': 'gate',
+    'projectTarget.materialRulePlansSave': 'gate',
+    'projectTarget.materialRulePlanApply': 'gate',
     'projectTarget.pullBatchRead': 'gate',
     'pullBatch.settingsRead': 'gate',
     'pullBatch.settingsSet': 'gate',
@@ -658,7 +676,11 @@ const MATRIX = Object.freeze({
     'projectTarget.manualRowsRead': 'gate',
     'projectTarget.manualRowsSet': 'gate',
     'projectTarget.materialChangeRulesRead': 'gate',
+    'projectTarget.materialChangeRulesUsage': 'gate',
     'projectTarget.materialChangeRulesSet': 'gate',
+    'projectTarget.materialRulePlansRead': 'gate',
+    'projectTarget.materialRulePlansSave': 'gate',
+    'projectTarget.materialRulePlanApply': 'gate',
     'projectTarget.pullBatchRead': 'gate',
     'pullBatch.settingsRead': 'gate',
     'pullBatch.settingsSet': 'gate',
@@ -729,7 +751,11 @@ const MATRIX = Object.freeze({
     'projectTarget.manualRowsRead': 'gate',
     'projectTarget.manualRowsSet': 'gate',
     'projectTarget.materialChangeRulesRead': 'gate',
+    'projectTarget.materialChangeRulesUsage': 'gate',
     'projectTarget.materialChangeRulesSet': 'gate',
+    'projectTarget.materialRulePlansRead': 'gate',
+    'projectTarget.materialRulePlansSave': 'gate',
+    'projectTarget.materialRulePlanApply': 'gate',
     'projectTarget.pullBatchRead': 'gate',
     'pullBatch.settingsRead': 'gate',
     'pullBatch.settingsSet': 'gate',
@@ -800,7 +826,11 @@ const MATRIX = Object.freeze({
     'projectTarget.manualRowsRead': 'gate',
     'projectTarget.manualRowsSet': 'gate',
     'projectTarget.materialChangeRulesRead': 'gate',
+    'projectTarget.materialChangeRulesUsage': 'gate',
     'projectTarget.materialChangeRulesSet': 'gate',
+    'projectTarget.materialRulePlansRead': 'gate',
+    'projectTarget.materialRulePlansSave': 'gate',
+    'projectTarget.materialRulePlanApply': 'gate',
     'projectTarget.pullBatchRead': 'gate',
     'pullBatch.settingsRead': 'gate',
     'pullBatch.settingsSet': 'gate',
@@ -871,7 +901,11 @@ const MATRIX = Object.freeze({
     'projectTarget.manualRowsRead': 'gate',
     'projectTarget.manualRowsSet': 'gate',
     'projectTarget.materialChangeRulesRead': 'gate',
+    'projectTarget.materialChangeRulesUsage': 'gate',
     'projectTarget.materialChangeRulesSet': 'gate',
+    'projectTarget.materialRulePlansRead': 'gate',
+    'projectTarget.materialRulePlansSave': 'gate',
+    'projectTarget.materialRulePlanApply': 'gate',
     'projectTarget.pullBatchRead': 'gate',
     'pullBatch.settingsRead': 'gate',
     'pullBatch.settingsSet': 'gate',
@@ -942,7 +976,11 @@ const MATRIX = Object.freeze({
     'projectTarget.manualRowsRead': 'pass',
     'projectTarget.manualRowsSet': 'pass',
     'projectTarget.materialChangeRulesRead': 'pass',
+    'projectTarget.materialChangeRulesUsage': 'pass',
     'projectTarget.materialChangeRulesSet': 'pass',
+    'projectTarget.materialRulePlansRead': 'pass',
+    'projectTarget.materialRulePlansSave': 'pass',
+    'projectTarget.materialRulePlanApply': 'pass',
     'projectTarget.pullBatchRead': 'pass',
     'pullBatch.settingsRead': 'pass',
     'pullBatch.settingsSet': 'pass',
@@ -1013,7 +1051,11 @@ const MATRIX = Object.freeze({
     'projectTarget.manualRowsRead': 'pass',
     'projectTarget.manualRowsSet': 'pass',
     'projectTarget.materialChangeRulesRead': 'pass',
+    'projectTarget.materialChangeRulesUsage': 'pass',
     'projectTarget.materialChangeRulesSet': 'pass',
+    'projectTarget.materialRulePlansRead': 'pass',
+    'projectTarget.materialRulePlansSave': 'pass',
+    'projectTarget.materialRulePlanApply': 'pass',
     'projectTarget.pullBatchRead': 'pass',
     'pullBatch.settingsRead': 'pass',
     'pullBatch.settingsSet': 'pass',
@@ -1088,7 +1130,11 @@ const MATRIX = Object.freeze({
     'projectTarget.manualRowsRead': 'pass',
     'projectTarget.manualRowsSet': 'gate',
     'projectTarget.materialChangeRulesRead': 'pass',
+    'projectTarget.materialChangeRulesUsage': 'pass',
     'projectTarget.materialChangeRulesSet': 'gate',
+    'projectTarget.materialRulePlansRead': 'pass',
+    'projectTarget.materialRulePlansSave': 'gate',
+    'projectTarget.materialRulePlanApply': 'gate',
     'projectTarget.pullBatchRead': 'gate',
     'pullBatch.settingsRead': 'gate',
     'pullBatch.settingsSet': 'gate',
@@ -1159,7 +1205,11 @@ const MATRIX = Object.freeze({
     'projectTarget.manualRowsRead': 'gate',
     'projectTarget.manualRowsSet': 'gate',
     'projectTarget.materialChangeRulesRead': 'gate',
+    'projectTarget.materialChangeRulesUsage': 'gate',
     'projectTarget.materialChangeRulesSet': 'gate',
+    'projectTarget.materialRulePlansRead': 'gate',
+    'projectTarget.materialRulePlansSave': 'gate',
+    'projectTarget.materialRulePlanApply': 'gate',
     'projectTarget.pullBatchRead': 'gate',
     'pullBatch.settingsRead': 'gate',
     'pullBatch.settingsSet': 'gate',
@@ -1690,12 +1740,14 @@ async function orphanOperateGrantConfersNothing() {
       // 人工补充行 B4 fix round 1 (OQ4): the puller reads the switch and the last pull's reminder (the SET stays ADMIN).
       'projectTarget.manualRowsRead',
       'projectTarget.materialChangeRulesRead',
+      'projectTarget.materialChangeRulesUsage',
+      'projectTarget.materialRulePlansRead',
     ].sort(),
     'M-05: the pull code adds exactly the listed project and refresh capabilities, including the execution confirmation read',
   )
   // …and the floor operator holds none of the six (archive / restore are the 拉取人员's, Q2; the reminder is for the
   // people who pull, OQ4).
-  for (const pullOnly of ['projectOverview.ensure', 'projectTarget.archive', 'projectTarget.create', 'projectTarget.restore', 'projectTarget.manualRowsRead', 'projectTarget.materialChangeRulesRead']) {
+  for (const pullOnly of ['projectOverview.ensure', 'projectTarget.archive', 'projectTarget.create', 'projectTarget.restore', 'projectTarget.manualRowsRead', 'projectTarget.materialChangeRulesRead', 'projectTarget.materialChangeRulesUsage', 'projectTarget.materialRulePlansRead']) {
     assert.ok(
       !grantedStockPrepCapabilities([STOCK_PREP_OPERATE, STOCK_PREP_READ]).includes(pullOnly),
       `M-05: the floor operator (read + operate) is not granted ${pullOnly}`,
@@ -1819,6 +1871,9 @@ function vocabularyIsFrozenAndRoutesAreRegistered() {
     )).sort(),
     [
       'stockPreparationManagedTableRelabel',
+      // SAVING a shared rule plan (create, edit, retire, restore) — manifest member projectTarget.materialRulePlansSave.
+      // Its list is the PULL tier (below).
+      'stockPreparationMaterialRulePlanSave',
       'stockPreparationMembersCustomRoleCreate',
       'stockPreparationMembersCustomRoleProjectTargets',
       'stockPreparationMembersCustomRoleUpdate',
@@ -1832,6 +1887,8 @@ function vocabularyIsFrozenAndRoutesAreRegistered() {
       // control on the project sync panel. Its READ is the PULL tier (below).
       'stockPreparationProjectManualRowsSet',
       'stockPreparationProjectMaterialChangeRulesSet',
+      // COPYING a shared rule plan into one sheet changes that sheet's rules, so it takes the same tier as the SET above.
+      'stockPreparationProjectMaterialRulePlanApply',
       'stockPreparationProjectPilotEnable',
       'stockPreparationProjectPilotGet',
       // 批次标识 BI-1b (R-65): READING one project sheet's pull-batch status (columns, ledger, row classes) — manifest
@@ -1870,7 +1927,7 @@ function vocabularyIsFrozenAndRoutesAreRegistered() {
       // projectTarget.census (control: null; no web page in S6-5). Its three project siblings are listed above.
       'stockPreparationSheetCensusList',
     ],
-    'M-08: STOCK_PREP_ADMIN gates exactly the managed-table relabel handler, the four members handlers, the manual-rows and material change rules SET handlers, the two pilot handlers, the pull-batch status read, the pull-batch install, the three pull-batch settings handlers, the three sheet-repair handlers, close-unverified, the two census reads and the remnant acknowledgement / revoke',
+    'M-08: STOCK_PREP_ADMIN gates exactly the managed-table relabel handler, the four members handlers, the manual-rows and material change rules SET handlers, the shared rule plan save and apply handlers, the two pilot handlers, the pull-batch status read, the pull-batch install, the three pull-batch settings handlers, the three sheet-repair handlers, close-unverified, the two census reads and the remnant acknowledgement / revoke',
   )
   // STOCK_PREP_PULL joined the set with the S1 project-sheet CREATE, the named R-11 exception (R-35),
   // and S4 (R-38) added exactly two more — ARCHIVE and RESTORE, which the owner gave to the 拉取人员
@@ -1884,6 +1941,10 @@ function vocabularyIsFrozenAndRoutesAreRegistered() {
       /requireAccess\(req,\s*STOCK_PREP_PULL\)/.test(handlerBodyInSource(HTTP_ROUTES_SOURCE, handler))
     )).sort(),
     [
+      // The list of sheets and the plan each one uses: the same readers as one project's settings.
+      'stockPreparationMaterialChangeRulesUsage',
+      // The tenant's shared rule plans: read by the same people. Its `may.set` still needs the ADMIN tier.
+      'stockPreparationMaterialRulePlansList',
       // 人工补充行 B4 fix round 1 (OQ4; R-68): READING the per-sheet switch and the last pull's reminder — the reminder is
       // on the project sync panel for the people who pull (manifest member projectTarget.manualRowsRead); its `may.set`
       // still needs the ADMIN tier the SET's gate admits.
@@ -2356,7 +2417,11 @@ const TENANT_CLAIM_DOOR_LEAVES_ALONE = Object.freeze([
   'projectTarget.manualRowsRead',
   'projectTarget.manualRowsSet',
   'projectTarget.materialChangeRulesRead',
+  'projectTarget.materialChangeRulesUsage',
   'projectTarget.materialChangeRulesSet',
+  'projectTarget.materialRulePlansRead',
+  'projectTarget.materialRulePlansSave',
+  'projectTarget.materialRulePlanApply',
   // 批次标识 BI-1b (R-65): the pull-batch status read resolves the host-vouched operator scope too.
   'projectTarget.pullBatchRead',
   // 批次标识 BI-7 (R-65): the three pull-batch settings routes resolve the host-vouched operator scope too.
@@ -2743,8 +2808,14 @@ async function projectTargetRoutesServeEveryPermittedActorWithTheSwitchOn() {
     // host can read and write, so its "served" leg is proven in stock-preparation-manual-rows-switch-routes.test.cjs.
     'projectTarget.manualRowsRead': { method: 'GET', path: '/api/integration/stock-preparation/projects/:projectNo/target/manual-rows', params: { projectNo: PROJECT_NO }, okStatuses: [200] },
     'projectTarget.materialChangeRulesRead': { method: 'GET', path: '/api/integration/stock-preparation/projects/:projectNo/target/material-change-rules', params: { projectNo: PROJECT_NO }, seed: 'active', okStatuses: [200] },
+    'projectTarget.materialChangeRulesUsage': { method: 'GET', path: '/api/integration/stock-preparation/material-change-rules/usage', params: {}, seed: 'active', okStatuses: [200] },
     'projectTarget.materialChangeRulesSet': { method: 'POST', path: '/api/integration/stock-preparation/projects/:projectNo/target/material-change-rules', params: { projectNo: PROJECT_NO }, seed: 'active', okStatuses: [200],
       body: REQUEST_BY_CAPABILITY['projectTarget.materialChangeRulesSet']().body },
+    // The shared rule plans: the list over an empty library and a create. The APPLY needs a saved plan first, so its
+    // "served" leg is proven in stock-preparation-material-rule-plans-routes.test.cjs.
+    'projectTarget.materialRulePlansRead': { method: 'GET', path: '/api/integration/stock-preparation/material-change-rules/plans', params: {}, seed: 'active', okStatuses: [200] },
+    'projectTarget.materialRulePlansSave': { method: 'POST', path: '/api/integration/stock-preparation/material-change-rules/plans', params: {}, seed: 'active', okStatuses: [200],
+      body: REQUEST_BY_CAPABILITY['projectTarget.materialRulePlansSave']().body },
   }
   let served = 0
   for (const [actorName, expectations] of Object.entries(MATRIX)) {
@@ -2788,8 +2859,9 @@ async function projectTargetRoutesServeEveryPermittedActorWithTheSwitchOn() {
       }
     }
   }
-  // Puller gets eleven routes, both admins also get pilot read and settings write, and the operator gets five.
-  assert.equal(served, 11 + 13 + 13 + 5, 'M-12: every pass cell is served with the project switch on')
+  // Puller gets thirteen routes, both admins also get pilot read, settings write and shared plan save, and the operator
+  // gets five.
+  assert.equal(served, 13 + 16 + 16 + 5, 'M-12: every pass cell is served with the project switch on')
 }
 
 async function main() {

@@ -2353,6 +2353,10 @@ function executionFinishFailedError(error, { attemptedWrites, written }) {
   })
 }
 
+function dryRunTokenGoneError() {
+  return new StockPreparationTableActionError(409, 'TABLE_ACTION_DRY_RUN_TOKEN_INVALID', 'dryRunToken is missing, expired, or already used')
+}
+
 async function consumeDryRunToken(tokenStore, token, expected) {
   const store = requireConsumableTokenStore(tokenStore)
   const dryRunToken = optionalString(token)
@@ -2363,12 +2367,12 @@ async function consumeDryRunToken(tokenStore, token, expected) {
   // ATOMIC CLAIM: read-and-remove in one store operation. Validation runs AFTER the claim, so a token
   // refused below (expired / mismatched) stays burned — the same single-use semantics as before.
   const stored = await store.consume(key)
-  if (!isPlainObject(stored)) {
-    throw new StockPreparationTableActionError(409, 'TABLE_ACTION_DRY_RUN_TOKEN_INVALID', 'dryRunToken is missing, expired, or already used')
-  }
+  if (!isPlainObject(stored)) throw dryRunTokenGoneError()
   const expiresAt = Date.parse(stored.expiresAt)
   if (!Number.isNaN(expiresAt) && expiresAt < Date.now()) {
-    throw new StockPreparationTableActionError(409, 'TABLE_ACTION_DRY_RUN_TOKEN_INVALID', 'dryRunToken is expired')
+    // The record was still there, so nobody had used this token: the page may say that nothing was written. A missing
+    // record (above) carries no reason, because an earlier copy of the same request may have used it and written.
+    throw new StockPreparationTableActionError(409, 'TABLE_ACTION_DRY_RUN_TOKEN_INVALID', 'dryRunToken is expired', { reason: 'expired' })
   }
   if (stored.actionId !== expected.actionId || stored.parametersHash !== expected.parametersHash || (expected.revision && stored.revision !== expected.revision)) {
     throw new StockPreparationTableActionError(409, 'TABLE_ACTION_DRY_RUN_TOKEN_MISMATCH', 'dryRunToken does not match the current dry-run revision')
@@ -3858,6 +3862,11 @@ async function applyStockPreparationAction(input = {}) {
   // P1-a: every record write of this run is host-fenced. A records host that cannot honour the fence
   // refuses here (501), before the token is claimed; the writer re-checks on the scoped api it is handed.
   assertHostFencedWriteSupported(input.recordsApi, projectWriteGuard)
+  // A token that is already gone: a browser sends the same apply again when its connection drops, and the first copy may
+  // have written. Say so before the checks below, which can fail BECAUSE of what it wrote (too many rows now) and would
+  // then read as "refused, nothing written". Only a look: a live token goes through every check and the atomic claim.
+  const suppliedToken = optionalString(input.dryRunToken)
+  if (suppliedToken && !(await hasIssuedDryRunToken(input.tokenStore, suppliedToken))) throw dryRunTokenGoneError()
   // B2a: BEFORE the token is consumed and long before the re-expansion. Ahead of the token consume
   // on purpose — a refusal must not burn a single-use dry-run token, or an operator who is simply
   // outside their registered scope would also lose the artifact that proves what they planned.
