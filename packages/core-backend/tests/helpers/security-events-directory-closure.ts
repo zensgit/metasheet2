@@ -107,7 +107,7 @@ export function eventImportViolations(edges: string[][]): string[][] {
 /** MO-H0: the hard-rule readiness scan counts cross-organization references in every table, the event tables among
  *  them. Its specification names them; the scanner only reads (org-hard-rule-spec.guard.test.ts refuses a write
  *  statement in the scan modules) and records no event. */
-const ORG_SCAN_SPECIFICATION = 'packages/core-backend/src/org/hard-rule-spec.generated.ts'
+const ORG_SCAN_SPECIFICATION = 'packages/core-backend/src/org/hard-rule-spec-generated.ts'
 
 export function eventSqlViolations(sources: Sources): string[] {
   const violations: string[] = []

@@ -1,4 +1,4 @@
-// MO-H0: derive the hard-rule scan specification (src/org/hard-rule-spec.generated.ts) from the MO-S2b manifests.
+// MO-H0: derive the hard-rule scan specification (src/org/hard-rule-spec-generated.ts) from the MO-S2b manifests.
 //
 //   pnpm --filter @metasheet/core-backend exec tsx tests/org-isolation/generate-hard-rule-spec.ts
 //
@@ -218,7 +218,7 @@ ${entries(spec.nothingToCompare)}
 }
 
 const here = path.dirname(fileURLToPath(import.meta.url))
-export const SPEC_FILE = path.resolve(here, '../../src/org/hard-rule-spec.generated.ts')
+export const SPEC_FILE = path.resolve(here, '../../src/org/hard-rule-spec-generated.ts')
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const spec = buildHardRuleSpec()
