@@ -64,7 +64,7 @@
           @enable="setSystemStatus(system, 'active')"
           @delete="deleteSystem(system)"
           @rename="(name: string) => onRename(system, name)"
-          @configure-read="readSetupId = system.id"
+          @configure-read="openReadSetup(system.id)"
           @share="setSystemSharing(system, true)"
           @unshare="setSystemSharing(system, false)"
         />
@@ -73,6 +73,7 @@
       <IntegrationSqlReadConfigPanel
         v-if="readSetupSystem"
         :key="readSetupSystem.id"
+        ref="readSetupForm"
         :system-id="readSetupSystem.id"
         :system-name="connectorName(readSetupSystem)"
         :workspace-id="scope.workspaceId"
@@ -82,6 +83,7 @@
       />
 
       <IntegrationConnectorWizard
+        ref="wizardForm"
         :open="wizardOpen"
         :initial-kind="wizardKind"
         @close="closeWizard"
@@ -93,7 +95,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch, type ComponentPublicInstance, type Ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import PageShell from '../components/layout/PageShell.vue'
 import PageHeader from '../components/layout/PageHeader.vue'
@@ -154,6 +156,8 @@ const loading = ref(false)
 const loadError = ref('')
 const wizardOpen = ref(false)
 const wizardKind = ref<ConnectorWizardKind | null>(null)
+const readSetupForm = ref<ComponentPublicInstance | null>(null)
+const wizardForm = ref<ComponentPublicInstance | null>(null)
 const testingId = ref<string | null>(null)
 const actingId = ref<string | null>(null)
 const testMessages = ref<Record<string, string>>({})
@@ -181,9 +185,23 @@ function parseConnectKind(value: unknown): ConnectorWizardKind | null {
   return (CONNECT_KINDS as readonly string[]).includes(raw) ? raw as ConnectorWizardKind : null
 }
 
+/** Both forms open below the cards, which can be out of sight. */
+async function showForm(form: Ref<ComponentPublicInstance | null>): Promise<void> {
+  await nextTick()
+  const element: HTMLElement | undefined = form.value?.$el
+  element?.scrollIntoView?.({ block: 'start' })
+  element?.querySelector?.<HTMLElement>('button')?.focus({ preventScroll: true })
+}
+
+function openReadSetup(systemId: string): void {
+  readSetupId.value = systemId
+  void showForm(readSetupForm)
+}
+
 function openWizard(kind: ConnectorWizardKind | null): void {
   wizardKind.value = kind
   wizardOpen.value = true
+  void showForm(wizardForm)
 }
 
 function closeWizard(): void {
@@ -277,8 +295,13 @@ function systemWorkspace(system: IntegrationHubSystem): string | null {
   return typeof value === 'string' ? value : null
 }
 
+/** The rule is the shared one; its own text speaks of a workspace box that this page does not have. */
 function writeBlockReason(system: IntegrationHubSystem): string {
-  return externalSystemScopeWriteBlock({ workspaceId: systemWorkspace(system) }, scope.value)
+  const workspaceId = systemWorkspace(system)
+  if (!externalSystemScopeWriteBlock({ workspaceId }, scope.value)) return ''
+  return workspaceId === null
+    ? bi('这条连接属于整个组织，在这里不能改名、停用或删除。要改的话，请打开「实施设置」，把工作区清空后再操作。', 'This connection belongs to the whole organization and cannot be renamed, disabled or deleted here. To change it, open Implementer settings and clear the workspace first.')
+    : bi('这条连接属于另一个工作区，在这里不能改名、停用或删除。', 'This connection belongs to another workspace and cannot be renamed, disabled or deleted here.')
 }
 
 function connectorRole(system: IntegrationHubSystem): 'source' | 'target' | 'bidirectional' {
@@ -306,10 +329,12 @@ function approvedReadLabel(row: ReadSourceConfigRow): string {
 
 function disableConfirmCopy(system: IntegrationHubSystem): { zh: string; en: string } {
   const name = connectorName(system)
+  const effectZh = '停用后，已批准的读取会被拒绝；备料的拉取仍会读它。'
+  const effectEn = 'After you disable it, approved reads will be rejected; stock preparation pulls still read from it.'
   if (approvedConfigsState.value !== 'ready') {
     return {
-      zh: `停用「${name}」？没能查到使用情况。停用后，已批准的读取会被拒绝。`,
-      en: `Disable "${name}"? Could not check what is using it. Approved reads will be rejected after you disable it.`,
+      zh: `停用「${name}」？没能查到使用情况。${effectZh}`,
+      en: `Disable "${name}"? Could not check what is using it. ${effectEn}`,
     }
   }
   const labels = (operationsBySystemId.value[system.id] ?? []).map(approvedReadLabel)
@@ -324,8 +349,8 @@ function disableConfirmCopy(system: IntegrationHubSystem): { zh: string; en: str
     ? 'No approved reads use it right now.'
     : `Approved reads using it: ${shown.join(', ')}${moreEn}.`
   return {
-    zh: `停用「${name}」？${usageZh}停用后，经它的读取会被拒绝。`,
-    en: `Disable "${name}"? ${usageEn} Reads through it will be rejected after you disable it.`,
+    zh: `停用「${name}」？${usageZh}${effectZh}`,
+    en: `Disable "${name}"? ${usageEn} ${effectEn}`,
   }
 }
 
@@ -428,8 +453,8 @@ function confirmSharing(system: IntegrationHubSystem, shared: boolean): boolean 
   const name = connectorName(system)
   return window.confirm(shared
     ? bi(
-      `开启共享「${name}」？本租户内有集成读权限的成员只能在自动化规则里使用已批准的读取；读取数据时使用你的数据库账号，不能直接查询你的数据库。`,
-      `Share "${name}"? Members of this tenant with integration read permission can only use approved reads in automation rules. Reads use your database account; they cannot query your database directly.`,
+      `开启共享「${name}」？本租户内有集成读权限、又能编辑自动化规则的成员，只能在规则里使用由你批准的读取；读取数据时使用你的数据库账号，但不能直接查询你的数据库。`,
+      `Share "${name}"? Members of this tenant who have integration read permission and can edit automation rules can use only the reads you approved, and only in rules. Reads use your database account; those members cannot query your database directly.`,
     )
     : bi(
       `取消共享「${name}」？其他成员用到这个连接的规则会停止。重新共享后，那些规则也要各自重新保存一次才能继续。`,
@@ -505,10 +530,12 @@ async function testConnection(systemId: string): Promise<void> {
       [systemId]: bi('连接可用', 'Connection succeeded'),
     }
     await refresh()
-  } catch {
+  } catch (error) {
     testMessages.value = {
       ...testMessages.value,
-      [systemId]: bi('连接测试未通过', 'Connection test failed'),
+      [systemId]: integrationApiErrorCode(error) === 'CONNECTION_TEST_OWNER_ONLY'
+        ? bi('只有连接的所有者能测试这个连接', 'Only the owner of this connection can test it')
+        : bi('连接测试未通过', 'Connection test failed'),
     }
   } finally {
     testingId.value = null
@@ -523,9 +550,13 @@ async function onWizardSaved(): Promise<void> {
   closeWizard()
 }
 
-onMounted(() => {
+onMounted(async () => {
   applyConnectQuery()
-  void refresh()
+  await refresh()
+  await nextTick()
+  // The cards appear above a wizard that is already open and push it down. Somebody who has moved on is left alone.
+  const form: HTMLElement | undefined = wizardForm.value?.$el
+  if (wizardOpen.value && form?.contains(document.activeElement)) form.scrollIntoView?.({ block: 'start' })
 })
 
 watch(() => route.query.connect, () => {

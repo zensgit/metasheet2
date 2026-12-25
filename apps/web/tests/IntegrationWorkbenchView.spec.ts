@@ -3934,6 +3934,49 @@ describe('IntegrationWorkbenchView', () => {
     expect(statusText).not.toContain('ds-403-gone')
   })
 
+  it('C4-4: says that a listing was cut short instead of counting the rest as one more dataset', async () => {
+    apiFetchMock.mockImplementation(async (url: string) => {
+      if (url === '/api/integration/adapters') {
+        return jsonResponse([
+          { kind: 'data-source:sql-readonly', label: 'Read-only SQL data source', roles: ['source'], supports: ['testConnection', 'listObjects', 'getSchema', 'read'], advanced: false, guardrails: { write: { supported: false } } },
+        ])
+      }
+      if (url === '/api/integration/external-systems?tenantId=default') {
+        return jsonResponse([
+          { id: 'ds_bridge_1', tenantId: 'default', workspaceId: null, name: 'Warehouse bridge', kind: 'data-source:sql-readonly', role: 'source', status: 'active', config: { dataSourceId: 'ds-1' } },
+        ])
+      }
+      if (url === '/api/integration/staging/descriptors') return jsonResponse([])
+      if (url.startsWith('/api/integration/external-systems/ds_bridge_1/objects')) {
+        return jsonResponse([{ name: 'dbo.items', label: 'dbo.items' }, { name: 'dbo.orders', label: 'dbo.orders' }, '[201 more items truncated]'])
+      }
+      if (url.startsWith('/api/integration/external-systems/ds_bridge_1/schema')) {
+        return jsonResponse({ object: 'dbo.items', fields: [{ name: 'code', type: 'text' }] })
+      }
+      throw new Error(`unexpected URL ${url}`)
+    })
+
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    app = createApp(View as Component)
+    app.component('ElCard', ElCard)
+    // eslint-disable-next-line vue/one-component-per-file
+    app.component('RouterLink', { props: { to: { type: [String, Object], required: false, default: '' } }, setup(_props, { slots }) { return () => h('a', slots.default?.()) } })
+    app.mount(container)
+    await flushUi()
+
+    const sourceSystemSelect = container.querySelector('[data-testid="source-system"]') as HTMLSelectElement
+    sourceSystemSelect.value = 'ds_bridge_1'
+    sourceSystemSelect.dispatchEvent(new Event('change', { bubbles: true }))
+    await flushUi()
+    ;(container.querySelector('[data-testid="load-source-objects"]') as HTMLButtonElement).click()
+    await flushUi(8)
+
+    const sourceObjectSelect = container.querySelector('[data-testid="source-object"]') as HTMLSelectElement
+    expect([...sourceObjectSelect.options].map((option) => option.value)).toEqual(['', 'dbo.items', 'dbo.orders'])
+    expect(container.textContent).toContain('来源数据集太多，只列出了前 2 个')
+  })
+
   it('C4-4: does not echo unknown SQL bridge connection errors into the workbench status', async () => {
     apiGetMock.mockReset()
     apiGetMock.mockImplementation(async (url: string) => {

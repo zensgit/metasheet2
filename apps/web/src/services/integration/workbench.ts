@@ -1201,11 +1201,12 @@ export async function deleteWorkbenchExternalSystem(
 
 export type AutomationConnectionAccess = 'own' | 'shared' | 'none' | 'inactive' | 'unsupported'
 
-export async function listAutomationConnections(scope: IntegrationScope = {}): Promise<{ id: string; access: AutomationConnectionAccess }[]> {
+/** `name` comes with the person's own and shared connections only. */
+export async function listAutomationConnections(scope: IntegrationScope = {}): Promise<{ id: string; access: AutomationConnectionAccess; name?: string }[]> {
   return fetchEveryIntegrationPage(async (page) => {
     const suffix = buildQuerySuffix({ tenantId: scope.tenantId, workspaceId: scope.workspaceId, view: 'automation', ...page })
     const response = await apiFetch(`/api/integration/external-systems${suffix}`)
-    const data = await parseIntegrationResponse<{ id: string; access: AutomationConnectionAccess }[]>(response)
+    const data = await parseIntegrationResponse<{ id: string; access: AutomationConnectionAccess; name?: string }[]>(response)
     return Array.isArray(data) ? data : []
   })
 }

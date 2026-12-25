@@ -168,10 +168,10 @@ describe('integration workbench service', () => {
   })
 
   it('requests only the automation connection view with the current scope', async () => {
-    apiFetchMock.mockResolvedValue(jsonResponse([{ id: 'sys_shared', access: 'shared' }]))
+    apiFetchMock.mockResolvedValue(jsonResponse([{ id: 'sys_shared', access: 'shared', name: 'ERP' }]))
     const result = await listAutomationConnections({ tenantId: 'default', workspaceId: 'ws_1' })
     expect({ result, calls: apiFetchMock.mock.calls }).toEqual({
-      result: [{ id: 'sys_shared', access: 'shared' }],
+      result: [{ id: 'sys_shared', access: 'shared', name: 'ERP' }],
       calls: [['/api/integration/external-systems?tenantId=default&workspaceId=ws_1&view=automation&limit=500']],
     })
   })

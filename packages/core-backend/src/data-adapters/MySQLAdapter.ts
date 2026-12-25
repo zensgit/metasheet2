@@ -12,7 +12,7 @@ interface MySQLConnection {
 
 interface MySQLPool {
   getConnection(): Promise<MySQLConnection>
-  execute(sql: string, params?: unknown[]): Promise<[unknown[], unknown[]]>
+  execute(sql: string | { sql: string }, params?: unknown[]): Promise<[unknown[], unknown[]]>
   end(): Promise<void>
 }
 
@@ -59,6 +59,7 @@ import {
 } from './BaseAdapter'
 import { startSchemaDetailBudget } from './schema-detail-budget'
 import { bindCalendarDates, calendarDateToUtc } from './calendar-date'
+import { mysqlOptionsAsShown } from './shown-cells'
 
 interface MySQLTypeCastField {
   type: string
@@ -294,13 +295,13 @@ export class MySQLAdapter extends BaseDataAdapter {
     }
   }
 
-  async query<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<QueryResult<T>> {
+  async query<T = Record<string, unknown>>(sql: string, params?: unknown[], options?: typeof mysqlOptionsAsShown): Promise<QueryResult<T>> {
     if (!this.pool) {
       throw new Error('Not connected to database')
     }
 
     try {
-      const [rows, fields] = await this.pool.execute(sql, bindCalendarDates(params)) as [unknown[], MySQLFieldPacket[]]
+      const [rows, fields] = await this.pool.execute(options ? { sql, ...options } : sql, bindCalendarDates(params)) as [unknown[], MySQLFieldPacket[]]
 
       return {
         data: rows as T[],
@@ -366,7 +367,7 @@ export class MySQLAdapter extends BaseDataAdapter {
       }
     }
 
-    return this.query<T>(sql, params)
+    return this.query<T>(sql, params, options.cellsAsShown ? mysqlOptionsAsShown : undefined)
   }
 
   async insert<T = Record<string, unknown>>(table: string, data: Record<string, unknown> | Record<string, unknown>[]): Promise<QueryResult<T>> {
@@ -479,21 +480,23 @@ export class MySQLAdapter extends BaseDataAdapter {
       this.query<{ table_name: string; table_schema: string }>(tablesQuery, [database]),
       this.query<{ view_name: string; view_schema: string; view_definition: string }>(viewsQuery, [database])
     ])
+    const tableRows = this.listed(tablesResult)
+    const viewRows = this.listed(viewsResult)
 
     const tables: TableInfo[] = []
     if (includeColumns) {
-      for (const row of tablesResult.data) {
-        budget?.assertWithinBudget(tables.length, tablesResult.data.length)
+      for (const row of tableRows) {
+        budget?.assertWithinBudget(tables.length, tableRows.length)
         const tableInfo = await this.getTableInfo(row.table_name, row.table_schema)
         tables.push(tableInfo)
       }
     } else {
-      for (const row of tablesResult.data) {
+      for (const row of tableRows) {
         tables.push({ name: row.table_name, schema: row.table_schema, columns: [], columnsLoaded: false })
       }
     }
 
-    const views = viewsResult.data.map(row => ({
+    const views = viewRows.map(row => ({
       name: row.view_name,
       schema: row.view_schema,
       definition: row.view_definition,
@@ -614,7 +617,7 @@ export class MySQLAdapter extends BaseDataAdapter {
       extra_info: string
     }>(query, [database, table])
 
-    return result.data.map(row => ({
+    return this.listed(result).map(row => ({
       name: row.column_name,
       type: this.formatColumnType(row),
       nullable: row.is_nullable === 'YES',

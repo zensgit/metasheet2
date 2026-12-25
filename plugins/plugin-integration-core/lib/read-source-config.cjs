@@ -151,22 +151,25 @@ function isSafeRelativeReadPath(value) {
 // (same dotted-identifier shape as containerPaths — so `FNumber`, `Data.FQty`, never a value like `MAT-001`
 // or a traversal like `../../x`), and `target` names a bounded cleansing-zone column id. Validating the shape
 // here keeps values (and value-shaped injection) out of a config that is only supposed to describe structure.
-function isValidFieldMapEntry(entry) {
+function isFieldMapEntryShape(entry) {
   if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return false
-  if (!Object.keys(entry).every((k) => k === 'source' || k === 'target')) return false
-  return isValidContainerPath(entry.source) && isBoundedIdentifier(entry.target)
+  return Object.keys(entry).every((k) => k === 'source' || k === 'target')
+}
+
+function isValidFieldMapEntry(entry) {
+  return isFieldMapEntryShape(entry) && isValidContainerPath(entry.source) && isBoundedIdentifier(entry.target)
 }
 
 function isSqlName(value, pattern) {
   return typeof value === 'string' && pattern.test(value.trim()) && !FORBIDDEN_PROPERTY_NAMES.has(value.trim())
 }
 
-// A table or view, optionally schema-qualified (what listObjects emits): the module's bounded identifier,
-// narrowed to the segments the SQL adapters can address.
+// A table or view, optionally schema-qualified (what listObjects emits): as long as the module's bounded
+// identifier, made of segments the SQL adapters can address.
 function isSqlObjectName(value) {
-  if (!isBoundedIdentifier(value)) return false
+  if (typeof value !== 'string' || value.trim().length > 64) return false
   const segments = value.trim().split('.')
-  return segments.length <= 2 && segments.every((segment) => isSqlName(segment, SQL_COLUMN_PATTERN))
+  return segments.length <= 2 && segments.every((segment) => segment === segment.trim() && isSqlName(segment, SQL_COLUMN_PATTERN))
 }
 
 // The mode/column half of the SQL shape; the caller has already run the checks every kind shares.
@@ -176,16 +179,12 @@ function validateSqlShape(config, push) {
       push('READ_SOURCE_SQL_KEY_NOT_ALLOWED', key, 'not_allowed_for_sql')
     }
   }
-  // Skipped when the shared check already reported the object, so one bad name is one error.
-  if (isBoundedIdentifier(config.object) && !isSqlObjectName(config.object)) {
-    push('READ_SOURCE_OBJECT_INVALID', 'object', 'invalid_object')
-  }
   const modeOk = SQL_READ_MODES.includes(config.mode)
   if (!modeOk) push('READ_SOURCE_MODE_NOT_ALLOWED', 'mode', 'not_allowlisted')
 
   if (config.keyField === undefined) {
     if (config.mode === 'single_record') push('READ_SOURCE_MODE_FIELD_REQUIRED', 'keyField', 'required_for_single_record')
-  } else if (!isBoundedIdentifier(config.keyField) || !isSqlName(config.keyField, SQL_COLUMN_PATTERN)) {
+  } else if (!isSqlName(config.keyField, SQL_COLUMN_PATTERN)) {
     push('READ_SOURCE_KEY_FIELD_INVALID', 'keyField', 'invalid_identifier')
   }
 
@@ -195,7 +194,7 @@ function validateSqlShape(config, push) {
     if (modeOk) push('READ_SOURCE_MODE_FIELD_REQUIRED', 'fieldMap', `required_for_${config.mode}`)
   } else if (
     !Array.isArray(fieldMap) || fieldMap.length === 0
-    || !fieldMap.every((entry) => isValidFieldMapEntry(entry)
+    || !fieldMap.every((entry) => isFieldMapEntryShape(entry)
       && isSqlName(entry.source, SQL_COLUMN_PATTERN) && isSqlName(entry.target, SQL_TARGET_PATTERN))
   ) {
     push('READ_SOURCE_FIELD_MAP_INVALID', 'fieldMap', 'invalid_field_map')
@@ -261,9 +260,12 @@ function validateReadSourceConfig(config, { authoring = false } = {}) {
   // systemId — the reference to the registered external system (which holds baseUrl + credential).
   if (!isBoundedIdentifier(config.systemId)) push('READ_SOURCE_SYSTEM_REF_INVALID', 'systemId', 'invalid_reference')
   if (!isNonEmptyString(config.requiredKind)) push('READ_SOURCE_KIND_REQUIRED', 'requiredKind', 'required')
-  if (!isBoundedIdentifier(config.object)) push('READ_SOURCE_OBJECT_INVALID', 'object', 'invalid_object')
+  const sqlShape = usesSqlShape(config, { authoring })
+  if (!(sqlShape ? isSqlObjectName(config.object) : isBoundedIdentifier(config.object))) {
+    push('READ_SOURCE_OBJECT_INVALID', 'object', 'invalid_object')
+  }
 
-  if (usesSqlShape(config, { authoring })) {
+  if (sqlShape) {
     validateSqlShape(config, push)
     if (errors.length > 0) return { valid: false, errors }
     return { valid: true, normalized: normalizeReadSourceConfig(config) }

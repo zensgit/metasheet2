@@ -45,6 +45,12 @@ export function isFieldHumanWriteLocked(field: Pick<MetaField, 'property'> | nul
   return property?.[FIELD_HUMAN_WRITE_LOCK_PROPERTY_KEY] === FIELD_HUMAN_WRITE_LOCK_PLM_SYSTEM
 }
 
+/** Refused when a person writes it, whoever they are. Mirror of `isFieldReadOnlyForPeople` in permission-derivation.ts. */
+export function isFieldReadOnlyForPeople(field: { type: string; property?: Record<string, unknown> }): boolean {
+  const known = field as Pick<MetaField, 'type' | 'property'>
+  return isFieldAlwaysReadOnly(known) || isFieldHumanWriteLocked(known)
+}
+
 export function filterPropertyVisibleFields<T extends Pick<MetaField, 'property'>>(fields: T[]): T[] {
   return fields.filter((field) => !isPropertyHiddenField(field))
 }

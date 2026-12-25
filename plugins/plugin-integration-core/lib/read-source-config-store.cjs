@@ -7,7 +7,7 @@
 // REFERENCE only — never a resolved base URL, never credential material, never a probe response, and
 // never a value-carrying error message. It runs no probe, calls no network, creates no adapter,
 // exposes no route, and touches no write path. Status lifecycle is fail-closed:
-// draft → approved → retired, nothing else.
+// draft → approved → retired, or a draft straight to retired; nothing else.
 //
 // Idempotency (lock 6): a version is content-keyed on the normalized-config structure — a stable
 // sorted-key stringify hashed with sha256 (systemId included; credential material cannot appear, the
@@ -24,8 +24,8 @@ const AUDIT_TABLE = 'integration_read_source_config_audit'
 const VALID_STATUSES = Object.freeze(['draft', 'approved', 'retired'])
 // The ONLY legal transitions. Fail-closed: anything not listed here conflicts.
 const STATUS_TRANSITIONS = Object.freeze({
-  approve: Object.freeze({ from: 'draft', to: 'approved' }),
-  retire: Object.freeze({ from: 'approved', to: 'retired' }),
+  approve: Object.freeze({ from: ['draft'], to: 'approved' }),
+  retire: Object.freeze({ from: ['draft', 'approved'], to: 'retired' }),
 })
 
 class ReadSourceConfigValidationError extends Error {
@@ -390,9 +390,12 @@ function createReadSourceConfigStore({ db, idGenerator = crypto.randomUUID } = {
   async function transition(kind, input = {}) {
     const spec = STATUS_TRANSITIONS[kind]
     const actor = optionalString(input.actor, 'actor')
+    // The status the caller saw: agreeing to discard a draft must not stop a read approved in the meantime.
+    const seen = optionalString(input.from, 'from')
+    const from = spec.from.filter((status) => !seen || status === seen)
     const { row, tenantId, workspaceId } = await loadRow(input)
-    if (row.status !== spec.from) {
-      throw new ReadSourceConfigConflictError(`read-source config must be ${spec.from} to ${kind}`, {
+    if (!from.includes(row.status)) {
+      throw new ReadSourceConfigConflictError(`read-source config must be ${from.join(' or ')} to ${kind}`, {
         id: row.id,
         status: row.status,
         requested: spec.to,
@@ -404,11 +407,11 @@ function createReadSourceConfigStore({ db, idGenerator = crypto.randomUUID } = {
       const updated = firstRow(await trx.updateRow(
         CONFIG_TABLE,
         { status: spec.to, updated_by: actor },
-        { ...scopeWhere({ tenantId, workspaceId }), id: row.id, status: spec.from },
+        { ...scopeWhere({ tenantId, workspaceId }), id: row.id, status: row.status },
       ))
       if (!updated) {
         // Row changed between load and update (fail-closed on the optimistic status guard).
-        throw new ReadSourceConfigConflictError(`read-source config must be ${spec.from} to ${kind}`, {
+        throw new ReadSourceConfigConflictError(`read-source config must still be ${row.status} to ${kind}`, {
           id: row.id,
           requested: spec.to,
         })
@@ -419,7 +422,7 @@ function createReadSourceConfigStore({ db, idGenerator = crypto.randomUUID } = {
         configId: row.id,
         action: 'status_change',
         actor,
-        detail: { from: spec.from, to: spec.to },
+        detail: { from: row.status, to: spec.to },
       })
       return rowToPublicReadSourceConfig(updated)
     })
