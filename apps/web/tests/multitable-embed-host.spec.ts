@@ -271,6 +271,40 @@ describe('multitable embed host guards', () => {
     expect(shown().getAttribute('data-workbench-batch-rows')).toBe('')
   })
 
+  it.each([
+    ['#other&recordId=expanded', '#other'],
+    ['#recordId=expanded', ''],
+    ['#recordId=expanded', '#recordId=current'],
+  ])('ends a linked batch after an owner change without replaying the old drawer (%s → %s)', async (initialHash, currentHash) => {
+    const { href } = window.location
+    const initial = window.history.state
+    const previous = localStorage.getItem('auth_token')
+    window.history.replaceState(null, '', '/app/')
+    const history = createWebHistory('/app/')
+    try {
+      const token = (userId: string) => `e30.${btoa(JSON.stringify({ userId, tenantId: 'one' }))}.test`
+      localStorage.setItem('auth_token', token('a'))
+      const path = '/multitable/sheet_orders/view_grid?baseId=base_ops&batchRows=instance-1&keepme=1'
+      const { router } = await mountRouteHost(path + initialHash, history)
+      expect(window.location.hash).toBe(initialHash)
+      localStorage.setItem('auth_token', token('b'))
+      notifyAuthPrincipalChange()
+      await nextTick()
+      expect(window.location.hash).toBe(initialHash.includes('other') ? '#other' : '')
+      if (currentHash === '#recordId=current') window.history.replaceState(window.history.state, '', path + currentHash)
+
+      endBatchRows!()
+      await vi.waitFor(() => expect(router.currentRoute.value.query.batchRows).toBeUndefined())
+      expect(router.currentRoute.value.fullPath).toBe('/multitable/sheet_orders/view_grid?baseId=base_ops&keepme=1' + currentHash)
+      expect(window.location.hash).toBe(currentHash)
+    } finally {
+      history.destroy()
+      window.history.replaceState(initial, '', href)
+      if (previous === null) localStorage.removeItem('auth_token')
+      else localStorage.setItem('auth_token', previous)
+    }
+  })
+
   it.each(['storage', 'focus', 'same tab', 'tenant', 'sign out'])(
     'replaces the notification drawer and row cache only on a new owner (%s)',
     async (change) => {

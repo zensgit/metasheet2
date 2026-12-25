@@ -531,7 +531,10 @@ function onWorkbenchReady(payload: { baseId: string; sheetId: string; viewId: st
 function onBatchRowsEnd() {
   if (route.name !== AppRouteNames.MULTITABLE || route.query.batchRows === undefined) return
   const { batchRows: _ended, ...query } = route.query
-  void router.replace({ query, hash: route.hash })
+  // syncOwner clears the drawer in browser history before remounting. The router may still
+  // have the previous owner's hash, or miss a record opened by the new owner.
+  const hash = ownerRevision.value ? router.resolve(window.location.hash).hash : route.hash
+  void router.replace({ query, hash })
 }
 
 // Register before the child's storage listener so an outgoing instance cannot start a refresh.
