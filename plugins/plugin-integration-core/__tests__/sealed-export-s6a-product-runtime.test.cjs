@@ -2,6 +2,7 @@
 
 const assert = require('node:assert/strict')
 const crypto = require('node:crypto')
+const net = require('node:net')
 const os = require('node:os')
 const path = require('node:path')
 
@@ -19,7 +20,72 @@ const {
   createStockPreparationRuntimePersist,
 } = require('../lib/sealed-export/stock-preparation-runtime-persist.cjs')
 
+/** Just enough of a PostgreSQL server to log in and to answer a plain statement, so a test can cut a connection. */
+async function startPostgresStandIn() {
+  const message = (type, body) => {
+    const head = Buffer.alloc(5)
+    head.write(type)
+    head.writeInt32BE(body.length + 4, 1)
+    return Buffer.concat([head, body])
+  }
+  const ready = message('Z', Buffer.from('I'))
+  const sockets = []
+  const server = net.createServer((socket) => {
+    sockets.push(socket)
+    socket.on('error', () => {})
+    socket.once('data', () => {
+      socket.write(Buffer.concat([message('R', Buffer.alloc(4)), ready]))
+      socket.on('data', (chunk) => {
+        if (chunk.toString('latin1', 0, 1) !== 'Q') return
+        socket.write(Buffer.concat([message('C', Buffer.from('SELECT 0\0')), ready]))
+      })
+    })
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  return { port: server.address().port, server, sockets }
+}
+
+/** Without a listener on the connections and on the pool, one of the two cuts ends this process, as it would the server. */
+async function losingTheDatabaseFailsOnlyTheRun() {
+  const { port, server, sockets } = await startPostgresStandIn()
+  const runtimeDatabase = createStockPreparationRuntimeDatabase({
+    connectionString: `postgresql://runtime@127.0.0.1:${port}/runtime`,
+    expectedRole: 's6a-runtime',
+  })
+  const { db } = runtimeDatabase
+  try {
+    // In the middle of a run: the statement under way fails, and the run with it.
+    await assert.rejects(
+      db.transaction(async (trx) => {
+        sockets[0].destroy()
+        await trx.select('integration_external_systems')
+      }),
+      { reason: 'SEALED_EXPORT_INTERNAL_ERROR' },
+    )
+    // Between two runs: the next one gets another connection.
+    await db.transaction(async () => {})
+    assert.equal(sockets.length, 2)
+    sockets[1].destroy()
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    // On a busy machine the loss may not have been noticed yet, and one more run fails.
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        await db.transaction(async () => {})
+        break
+      } catch (error) {
+        if (attempt === 5) throw error
+      }
+    }
+    assert.equal(sockets.length, 3)
+  } finally {
+    await runtimeDatabase.close()
+    server.close()
+  }
+}
+
 async function main() {
+  await losingTheDatabaseFailsOnlyTheRun()
+
   const { privateKey, publicKey } = crypto.generateKeyPairSync('ed25519')
   const signerKeyId = crypto
     .createHash('sha256')
