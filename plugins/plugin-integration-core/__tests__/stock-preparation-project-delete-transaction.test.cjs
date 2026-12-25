@@ -262,3 +262,24 @@ test('activity holds shared project/tenant fallback keys across work and refuses
   const unavailable = { withConnection: work => work({ query: async () => [{ locked: false }] }) }
   await reject(withProjectDeleteActivity(unavailable, scope, () => assert.fail('busy operation ran')), codes.busy)
 })
+
+test('an operation begun before the latest deletion is stale, even after the project is recreated', async () => {
+  const { wasProjectDeletedSince } = require('../lib/stock-preparation-project-delete.cjs')
+  const at = '2026-01-02T03:04:05.000Z'
+  const database = ({ installed = true, deletion = { id: 'receipt', recreated: true, created_at: new Date(at) } } = {}) => ({
+    transaction: work => work({ query: async sql => {
+      if (sql.startsWith('SET ')) return []
+      if (sql.includes('AS installed')) return [{ installed }]
+      assert.ok(sql.startsWith('SELECT d.id, EXISTS'))
+      return deletion ? [deletion] : []
+    } }),
+  })
+  const since = (value, options) => wasProjectDeletedSince(database(options), { ...scope, since: value })
+  assert.equal(await since('2026-01-02T03:04:04.999Z'), true)
+  assert.equal(await since(at), true)
+  assert.equal(await since('2026-01-02T03:04:05.001Z'), false)
+  assert.equal(await since(at, { deletion: null }), false)
+  assert.equal(await since(at, { installed: false }), false)
+  for (const invalid of [undefined, null, 'not a date']) await assert.rejects(since(invalid), { status: 422 })
+  await assert.rejects(since(at, { deletion: { id: 'receipt' } }), { code: codes.failed })
+})

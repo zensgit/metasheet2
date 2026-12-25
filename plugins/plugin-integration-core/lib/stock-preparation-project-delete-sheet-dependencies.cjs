@@ -136,6 +136,7 @@ function attachmentIds(value) {
 
 // An ordinary delete snapshots the attachment cells before the attachment FK sets record_id
 // to NULL. Keep their references as a refusal signal only: a file may still belong to a sibling.
+// A record that survives only in history has no other snapshot naming its files.
 async function referencedFiles(tx, params) {
   const [dedicatedId, sheetIds] = params
   const referencedSheets = []
@@ -145,6 +146,11 @@ async function referencedFiles(tx, params) {
       SELECT r.sheet_id, r.data FROM affected a JOIN meta_records r ON (r.sheet_id, r.id) = (a.sheet_id, a.record_id)
       UNION ALL
       SELECT r.sheet_id, r.data FROM affected a JOIN meta_records_trash r USING (sheet_id, record_id)
+      UNION ALL
+      SELECT r.sheet_id, CASE WHEN jsonb_typeof(r.snapshot) = 'object' THEN r.snapshot ELSE r.patch END
+        FROM affected a JOIN meta_record_revisions r USING (sheet_id, record_id)
+       WHERE NOT EXISTS (SELECT 1 FROM meta_records m WHERE (m.sheet_id, m.id) = (a.sheet_id, a.record_id))
+         AND NOT EXISTS (SELECT 1 FROM meta_records_trash t WHERE (t.sheet_id, t.record_id) = (a.sheet_id, a.record_id))
     )
     SELECT DISTINCT s.sheet_id, cell.value FROM snapshots s
       CROSS JOIN LATERAL jsonb_each(s.data) cell
