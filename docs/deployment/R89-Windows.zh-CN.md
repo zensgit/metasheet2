@@ -44,7 +44,7 @@ if ($LASTEXITCODE) { throw '离线缓存准备失败，请停止' }
 
 **新装**只新建空目标目录及其 `docker` 子目录。从参考目录中应用包顶层的 `docker\app.env.multitable-onprem.template` 复制一份到目标的 `docker\app.env`，只复制此文件。按模板完整配置测试库、端口、加密材料及其他必需项，勿留下占位值或重复键。新装用空库。配置文件用 UTF-8。
 
-**已有站点升级**保持目标后端在线并暂停业务写入，核实数据库、安装目录、依赖、配置和 PM2 启动信息均有可恢复的备份。后端离线应先恢复原服务。不要移走入口文件绕过预检。全量升级涉及运行实例与数据库连接核验，不能把生成计划当作升级完成。
+**已有站点升级**使用带 `Upgrade-Offline.ps1` 的离线套件时，按套件里的 `START-HERE.txt` 执行，脚本会识别原版、核对迁移记录，并在任一步失败时停止。没有该脚本的套件按本节操作。保持目标后端在线并暂停业务写入，核实数据库、安装目录、依赖、配置和 PM2 启动信息均有可恢复的备份。后端离线应先恢复原服务。不要移走入口文件绕过预检。全量升级涉及运行实例与数据库连接核验，不能把生成计划当作升级完成。
 
 把下列示例改成实际绝对路径和后端端口。配置也可位于目标之外。若有两份配置，必须选实际启动使用的那一份。计划放在安装目录外，父目录必须已存在，文件名必须未使用。两次命令使用相同的 ZIP、目标、配置、端口和计划。要显式关闭七项时，在下面两条引导命令末尾均加 `-NoYidaPush`。以下命令直接检查本机后端，无需另设反向代理。
 
@@ -87,10 +87,10 @@ if ($LASTEXITCODE) { throw '宜搭预演失败' }
 
 ## 四、回退及再预检
 
-**全量安装的七项开关**使用安装日志中的备份 ID。核对回退预演后，获批再去掉 `-DryRun`。此路径恢复选定配置并重启后端。预演需要原实例在线并且仍绑定该配置。
+**全量安装的七项开关**使用安装日志中的备份 ID。先把下面第一行引号里的文字换成该 ID。核对回退预演后，获批再去掉 `-DryRun`。此路径恢复选定配置并重启后端。预演需要原实例在线并且仍绑定该配置。
 
 ```powershell
-$id = Read-Host '本次全量安装的 YiDa rollback ID'
+$id = '安装日志中的 YiDa rollback ID'
 $start = Join-Path $root 'scripts\ops\attendance-onprem-start-pm2.ps1'
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File $start -RootDir $root -EnvFile $envFile -RollbackYidaPush $id -DryRun
 if ($LASTEXITCODE) { throw '全量安装开关回退预演失败' }

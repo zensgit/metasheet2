@@ -15,6 +15,8 @@ on:
       - 'scripts/ops/multitable-onprem-package-build.sh'
       - 'scripts/ops/Prepare-Offline.ps1'
       - 'scripts/ops/__tests__/Prepare-Offline.tests.ps1'
+      - 'scripts/ops/Upgrade-Offline.ps1'
+      - 'scripts/ops/__tests__/Upgrade-Offline.tests.ps1'
       - 'scripts/ops/multitable-onprem-yida*.mjs'
       - 'scripts/ops/multitable-onprem-apply-package.ps1'
       - 'scripts/ops/multitable-onprem-deploy-launcher.ps1'
@@ -32,6 +34,8 @@ on:
       - 'scripts/ops/multitable-onprem-package-build.sh'
       - 'scripts/ops/Prepare-Offline.ps1'
       - 'scripts/ops/__tests__/Prepare-Offline.tests.ps1'
+      - 'scripts/ops/Upgrade-Offline.ps1'
+      - 'scripts/ops/__tests__/Upgrade-Offline.tests.ps1'
       - 'scripts/ops/multitable-onprem-yida*.mjs'
       - 'scripts/ops/multitable-onprem-apply-package.ps1'
       - 'scripts/ops/multitable-onprem-deploy-launcher.ps1'
@@ -69,6 +73,14 @@ jobs:
         shell: pwsh
         run: |
           & '${{ matrix.shell }}' -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/ops/__tests__/Prepare-Offline.tests.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Run the offline upgrade steps against a synthetic kit
+        shell: pwsh
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+        run: |
+          & '${{ matrix.shell }}' -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/ops/__tests__/Upgrade-Offline.tests.ps1
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Run native PM2 startup regression
         shell: pwsh
