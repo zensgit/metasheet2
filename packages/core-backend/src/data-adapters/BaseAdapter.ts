@@ -1,4 +1,5 @@
 import { EventEmitter } from 'eventemitter3'
+import { messageWithoutSecrets } from './connection-secrets'
 
 // Type for connection pool (varies by adapter implementation)
 export type ConnectionPool = unknown
@@ -516,25 +517,7 @@ export abstract class BaseDataAdapter extends EventEmitter {
   // A3: scrub configured secret values + common secret patterns out of a message before it can be
   // returned to a client or logged. Defense-in-depth: a connection error must never carry a password.
   protected redactSecrets(message: string): string {
-    let out = message
-    const creds = this.config.credentials ?? {}
-    const conn = this.config.connection ?? {}
-    const secretValues = [creds.password, creds.token, creds.apiKey, creds.secret, conn.password]
-      .filter((v): v is string => typeof v === 'string' && v.length > 0)
-    for (const secret of secretValues) {
-      out = out.split(secret).join('***')
-    }
-    // key=value / key: value with a single-token value.
-    out = out.replace(
-      /(\b(?:password|pwd|pass|token|api[_-]?key|secret)\b\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s;,)]+)/gi,
-      '$1***'
-    )
-    // Authorization carries a scheme + token (e.g. "Bearer xyz"); consume the whole credential so the
-    // token after the scheme is not left behind (a single-token rule would leave "Bearer ***  xyz").
-    return out.replace(
-      /(\bauthorization\b\s*[=:]\s*)(?:bearer|basic|digest|negotiate)?\s*[^\s;,)]+/gi,
-      '$1***'
-    )
+    return messageWithoutSecrets(message, this.config)
   }
 
   // Lifecycle hooks

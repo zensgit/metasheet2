@@ -67,6 +67,19 @@ interface MySQLTypeCastField {
 }
 
 /**
+ * Options that mysql2 does not get. It knows none of this product's and prints a complaint about each one for every
+ * pool. `debug` is its own: it would print every packet to the log, and with them the password.
+ */
+const NOT_FOR_DRIVER = new Set([
+  'autoConnect', 'timeout', 'retryAttempts', 'readOnly', 'c6WriteTarget', 'genericQueryDisabled', 'k3Destination',
+  'apiMode', 'tenantId', 'orgId', 'itemType', 'debug',
+])
+
+function driverSettings<T extends object>(settings: T): T {
+  return Object.fromEntries(Object.entries(settings).filter(([name]) => !NOT_FOR_DRIVER.has(name))) as T
+}
+
+/**
  * Whether the source's own options leave DATE to the driver's default reading. `dateStrings` (true, or a
  * list of types) already gives the day as text, and `typeCast` other than true is the source's own.
  */
@@ -227,7 +240,7 @@ export class MySQLAdapter extends BaseDataAdapter {
     }
 
     try {
-      this.pool = mysql.createPool({
+      this.pool = mysql.createPool(driverSettings({
         host: this.config.connection.host,
         port: this.config.connection.port || 3306,
         database: this.config.connection.database,
@@ -241,7 +254,7 @@ export class MySQLAdapter extends BaseDataAdapter {
         keepAliveInitialDelay: 10_000,
         ...this.config.options,
         ...(readsDateByDefault(this.config.options) ? { typeCast: castMySQLCalendarDate } : {})
-      })
+      }))
 
       // Test connection
       const connection = await this.pool.getConnection()
