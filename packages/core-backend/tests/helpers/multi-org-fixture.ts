@@ -111,7 +111,7 @@ export async function createMultiOrgFixture(baseUrl: string): Promise<MultiOrgFi
   }
 
   try {
-    const env = { ...process.env, DATABASE_URL: url }
+    const env: NodeJS.ProcessEnv = { ...process.env, DATABASE_URL: url }
     delete env.MIGRATION_EXCLUDE
     const migrate = spawnSync('pnpm', ['run', '--silent', 'db:migrate'], { cwd: BACKEND_DIR, env, encoding: 'utf8', timeout: 300_000 })
     if (migrate.status !== 0) throw new Error(`scratch migration failed: ${migrate.stderr.slice(-2000)}`)
