@@ -4,12 +4,15 @@
  * here is a hand-written list of mounts, so a router mounted tomorrow is in the walk without anyone adding it.
  *
  * No database: the server starts without one (the latch reads `no_database`, so nothing is fenced) and no request is
- * made. Run it in a process of its own (a vitest file of its own): it patches express's Router to remember where each
- * registration was written and what prefix it was mounted under.
+ * made. The pool takes its connection string when first imported, so the environment is cleared before anything under
+ * `src` is loaded, and nothing is started if the pool turns out to hold a caller's string already. Run it in a process
+ * of its own (a vitest file of its own): it patches express's Router to remember where each registration was written and
+ * what prefix it was mounted under.
  */
 import { createRequire } from 'node:module'
 import { readdirSync, statSync } from 'node:fs'
 import path from 'node:path'
+import { loadGateClass, type GateClass } from './gate'
 
 export const BACKEND_DIR = path.resolve(__dirname, '../../..')
 export const REPO_DIR = path.resolve(BACKEND_DIR, '../..')
@@ -64,6 +67,8 @@ export interface RuntimeRoute {
   frames: string[]
   /** Position in the walk; the lower one of two equal method+path registrations answers first. */
   order: number
+  /** What the global session gate does with this path. */
+  gate: GateClass
 }
 
 export interface RuntimeLayer {
@@ -176,7 +181,7 @@ function walk(stack: Layer[], prefixes: string[], inventory: RuntimeInventory, c
           for (const method of Object.keys(layer.route.methods)) {
             inventory.routes.push({
               method: method.toUpperCase(), path: full, site: site.file, siteLine: site.line,
-              frames: frameIds(layer.route.__frames), order: counter.order++,
+              frames: frameIds(layer.route.__frames), order: counter.order++, gate: 'session',
             })
           }
         }
@@ -209,6 +214,20 @@ type ServerClass = new (options: Record<string, unknown>) => {
   getAddress(): unknown
 }
 
+/**
+ * The pool is built when its module is first loaded, from the connection string present then. Loaded here, after the
+ * environment was cleared, it has none. If it has one, something imported a database consumer earlier: stop before a
+ * server is built on it, with nothing yet read from or written to that database.
+ */
+async function refuseCapturedDatabase(): Promise<void> {
+  const { poolManager } = await import('../../../src/integration/db/connection-pool')
+  const pool = poolManager.get().getInternalPool() as unknown as { options: { connectionString?: string } }
+  if (pool.options.connectionString) {
+    throw new Error('MO-S2a inventory: the database pool already holds a connection string, so something imported a '
+      + 'database consumer before the environment was cleared; refusing to start a server against that database')
+  }
+}
+
 export interface CollectOptions {
   /** Called while the server is up and listening, with its port; used to ask it things without credentials. */
   whileRunning?: (port: number) => Promise<void>
@@ -226,6 +245,7 @@ export async function collectRuntimeInventory(options: CollectOptions = {}): Pro
     routes: [], layers: [], mountFrames: [], pluginApis: {}, attendanceJobs: [], workdayProviders: [], hostServiceKeys: [], coreApiKeys: [], plugins: {},
   }
   try {
+    await refuseCapturedDatabase()
     const { MetaSheetServer } = await import('../../../src/index')
     const prototype = (MetaSheetServer as unknown as { prototype: Record<string, (...args: any[]) => unknown> }).prototype
     const jobOriginal = prototype.registerPluginAttendanceSchedulerJob
@@ -259,6 +279,8 @@ export async function collectRuntimeInventory(options: CollectOptions = {}): Pro
           pluginStatus: Map<string, { status: string }>
         }
         walk(internals.app._router.stack, [''], inventory, { order: 0 })
+        const gateClass = await loadGateClass()
+        for (const route of inventory.routes) route.gate = gateClass(route.method, route.path)
         for (const [namespace, api] of internals.pluginApis) inventory.pluginApis[namespace] = Object.keys(api).sort()
         for (const [name, state] of internals.pluginStatus) inventory.plugins[name] = state.status
         inventory.hostServiceKeys = [...serviceKeys].sort()

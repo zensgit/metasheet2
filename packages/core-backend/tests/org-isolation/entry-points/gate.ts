@@ -1,10 +1,11 @@
 /**
  * MO-S2a: what the global session gate does with a path, asked of the same predicates `index.ts` asks
  * (jwt gate: api path, declared exceptions, the `mst_` method-bound allowlist, the public-form bypass).
+ *
+ * Nothing from `src` is imported when this module loads: those predicates reach the database pool, which takes its
+ * connection string the moment it is first imported. `loadGateClass` is for a caller that has already cleared the
+ * environment (collect-runtime.ts).
  */
-import { isApiPath, isGateException } from '../../../src/auth/api-path-policy'
-import { isPublicFormAuthBypass } from '../../../src/auth/jwt-middleware'
-import { isOapiAllowlistRequest } from '../../../src/multitable/oapi-read-allowlist'
 
 /** `oapi` and `form` are behind the gate for a session and have a second way in. */
 export type GateClass = 'non-api' | 'exception' | 'oapi' | 'form' | 'session'
@@ -18,12 +19,17 @@ export function concretePath(pattern: string, param: (name: string) => string = 
   }).replace(/\*/g, 'x')
 }
 
-export function gateClass(method: string, pattern: string): GateClass {
-  const path = concretePath(pattern)
-  if (!isApiPath(path)) return 'non-api'
-  if (isGateException(path)) return 'exception'
-  if (isOapiAllowlistRequest(method, path, 'Bearer mst_probe')) return 'oapi'
-  const publicForm = { method, path, query: { publicToken: 'probe' }, body: { publicToken: 'probe' }, headers: {} }
-  if (isPublicFormAuthBypass(publicForm)) return 'form'
-  return 'session'
+export async function loadGateClass(): Promise<(method: string, pattern: string) => GateClass> {
+  const { isApiPath, isGateException } = await import('../../../src/auth/api-path-policy')
+  const { isPublicFormAuthBypass } = await import('../../../src/auth/jwt-middleware')
+  const { isOapiAllowlistRequest } = await import('../../../src/multitable/oapi-read-allowlist')
+  return (method, pattern) => {
+    const path = concretePath(pattern)
+    if (!isApiPath(path)) return 'non-api'
+    if (isGateException(path)) return 'exception'
+    if (isOapiAllowlistRequest(method, path, 'Bearer mst_probe')) return 'oapi'
+    const publicForm = { method, path, query: { publicToken: 'probe' }, body: { publicToken: 'probe' }, headers: {} }
+    if (isPublicFormAuthBypass(publicForm)) return 'form'
+    return 'session'
+  }
 }

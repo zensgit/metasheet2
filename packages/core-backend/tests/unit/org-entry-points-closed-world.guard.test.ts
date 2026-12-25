@@ -6,19 +6,35 @@
  * admin-mounts-write-gate-guard.test.ts: an entry that is not in the manifest reds, and a row with no entry reds.
  * The `auth` column is not taken on trust: every HTTP row is asked without credentials.
  *
- * No database: nothing here needs one, so this runs in the unit lanes. Behaviour per organization is
+ * No database: nothing here needs one, so this runs in the unit lanes, and it must not reach one the caller happens to
+ * have configured. It therefore always runs as if one were configured (see below). Behaviour per organization is
  * tests/integration/org-entry-points-matrix.db.test.ts.
  */
 import http from 'node:http'
-import { beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { collectRuntimeInventory, type RuntimeInventory } from '../org-isolation/entry-points/collect-runtime'
-import { concretePath, gateClass } from '../org-isolation/entry-points/gate'
+import { concretePath } from '../org-isolation/entry-points/gate'
 import { CROSSINGS, OPEN_WRITE_PROBES } from '../org-isolation/entry-points/probes'
 import { entryRows, httpRows, MERGED_SLICES, type EntryRow } from '../org-isolation/entry-points/rows'
 import { nonHttpEntryIds, runtimeSourceFiles, scanSource, scanText, type SourceSite, type StaticScan } from '../org-isolation/entry-points/scan-static'
 import { FAMILIES, MIDDLEWARE_LAYERS } from '../org-isolation/manifests/entry-points'
 import { OPEN_WRITE_CASES, READ_CASES, SEALED_WRITE_CASES } from '../org-isolation/manifests/matrix-expectations'
 import { PENDING_OBJECT_CASES } from '../org-isolation/manifests/pending-object-cases'
+
+/**
+ * A developer's shell or a lane with a database has `DATABASE_URL` set. Set before the imports below run, so that any
+ * of them reaching the database pool captures this string and the collector refuses to start (collect-runtime.ts).
+ */
+const caller = vi.hoisted(() => {
+  const previous = process.env.DATABASE_URL
+  process.env.DATABASE_URL = 'postgresql://caller@caller-database.invalid:5432/must-not-be-reached'
+  return { previous }
+})
+
+afterAll(() => {
+  if (caller.previous === undefined) delete process.env.DATABASE_URL
+  else process.env.DATABASE_URL = caller.previous
+})
 
 /**
  * Registration sites the walk cannot reach, each with why. A site that becomes reachable (or disappears) reds, so
@@ -110,7 +126,7 @@ function runtimeHttpKeys(inventory: RuntimeInventory): string[] {
     const count = (seen.get(pair) ?? 0) + 1
     seen.set(pair, count)
     const key = count === 1 ? pair : `${pair} #${count}`
-    const gate = gateClass(route.method, route.path)
+    const gate = route.gate
     const keys = [key]
     // Rewritten only once a session has set req.user, and only for what the override middleware sits above.
     if (route.method === 'DELETE' && (gate === 'session' || gate === 'oapi') && route.order > override.order) keys.push(`OVERRIDE ${key}`)
