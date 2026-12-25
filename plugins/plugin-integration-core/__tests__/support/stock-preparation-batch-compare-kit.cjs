@@ -302,8 +302,13 @@ async function checkCompareCase(seed) {
       fewer += Math.max(0, -difference)
       more += Math.max(0, difference)
       if (bom.redrawn(part)) continue
-      if (times(was, entry => direct(entry) && rowOf(entry)) > Math.max(0, -difference)) problem('false removal', subject)
-      if (times(is, entry => direct(entry) && has(entry, 'added')) > Math.max(0, difference)) problem('false addition', subject)
+      // A line that is listed below a listed assembly went or came along with it. The others have to explain the rest.
+      const [removals, additions] = [was.filter(entry => direct(entry) && rowOf(entry)), is.filter(entry => direct(entry) && has(entry, 'added'))]
+      const wentAlong = times(removals, ({ above }) => before.places.has(above) && rowOf(before.places.get(above)))
+      const cameAlong = times(additions, ({ above }) => after.places.has(above) && has(after.places.get(above), 'added'))
+      const rest = difference + wentAlong - cameAlong
+      if (removals.length - wentAlong > Math.max(0, -rest)) problem('false removal', subject)
+      if (additions.length - cameAlong > Math.max(0, rest)) problem('false addition', subject)
     }
     if (fewer > removed + moved + held[0] || more > added + moved + held[1]) problem('hidden use', subject)
 

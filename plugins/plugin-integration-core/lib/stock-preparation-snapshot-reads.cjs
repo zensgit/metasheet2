@@ -961,7 +961,9 @@ function openSnapshotLines(trees) {
     isUsed,
     // Whether a part left at least as many places as the other parts with its content have got.
     gaveWay: ({ part, content }, side) => lost(part, side) >= Math.max(1, lostByAll(content, 1 - side)),
-    // Take out a paired line. Returns the lines that may have lost their last competitor.
+    // Whether no open line of the other batch can be this one. It then certainly came or went.
+    isAlone: ({ part, code, side }) => code !== null && group('code', code)[1 - side].size + group('part', part)[1 - side].size === 0,
+    // Take out a paired or settled line. Returns the lines that may have lost their last competitor.
     remove(node, side) {
       const touched = groupsOf(node).filter(own => own[side].delete(node) && (size(own) <= 2 || own[side].size === 0))
       if (isVague(node) && size(group('vague', node.code)) === 0) touched.push(group('code', node.code))
@@ -980,7 +982,7 @@ function openSnapshotLines(trees) {
       return node.content && isPair(group('content', node.content)) && lines().every(alone)
         && (isPair(group('code', node.code)) || size(group('vague', node.code)) === 0) ? lines() : null
     },
-    // A line without a number is listed with the only number that the archive has for its PLM part.
+    // A line without a number is listed with the only number that the archive has for its PLM part. A settled line stands alone.
     parts() {
       const numbers = new Map()
       for (const { part, code } of trees.flatMap(({ nodes }) => nodes)) {
@@ -988,9 +990,10 @@ function openSnapshotLines(trees) {
       }
       const byNumber = new Map(codes.map(code => [code, [[], []]]))
       for (const [side, { nodes }] of trees.entries()) {
-        for (const node of nodes) if (!node.twin) byNumber.get(node.code ?? numbers.get(node.part) ?? null)[side].push(node)
+        for (const node of nodes) if (!node.twin && !node.settled) byNumber.get(node.code ?? numbers.get(node.part) ?? null)[side].push(node)
       }
-      return [...byNumber.values()].flatMap(splitSnapshotParts)
+      const settled = trees.flatMap(({ nodes }) => nodes.filter(node => node.settled)).map(node => node.side ? [[], [node]] : [[node], []])
+      return [...[...byNumber.values()].flatMap(splitSnapshotParts), ...settled]
     },
   }
 }
@@ -1002,6 +1005,8 @@ function openSnapshotLines(trees) {
 // specification, or its number when it was issued again. A declared relationship tells several uses apart.
 // So a re-issued drawing keeps the lines below it. A line that is still open can only have moved, and is a
 // pair with the only open line of its PLM part, or else with the only open line that can be the same part.
+// That is not so below an assembly that has the part in both batches: such a line came or went with one more or
+// one less use of the assembly. It is added or removed where the assembly certainly is, and otherwise stays open.
 function pairSnapshotLines(base, batch) {
   const trees = [base, batch].map(snapshotLineTree)
   const nodes = trees.flatMap(tree => tree.nodes)
@@ -1013,6 +1018,7 @@ function pairSnapshotLines(base, batch) {
   })
   for (const [side, tree] of trees.entries()) {
     for (const node of tree.nodes) {
+      node.side = side
       node.repeated = node.position !== null && positions.some(counts => counts.get(node.position) > 1)
       // The other batch has this part or this content as well, so it is neither gone nor new.
       const isKnown = value => Boolean(value) && stored[1 - side].has(value)
@@ -1028,14 +1034,43 @@ function pairSnapshotLines(base, batch) {
     }
   }
   const pairs = []
+  // Uses that are in both batches as well, because the assembly or the part in it was only issued again.
+  const kept = [new Set(), new Set()]
+  const isCarried = ({ carried, use, side }) => carried || kept[side].has(use)
   let open
-  const queues = [nodes.slice(), nodes.slice(), []]
-  const pairable = node => !node.twin && node.position !== null && !node.repeated
+  const queues = [nodes.slice(), nodes.slice(), [], nodes.slice(), nodes.slice()]
+  const pairable = node => !node.twin && !node.settled && node.position !== null && !node.repeated
+  const reopen = lines => { for (const line of lines) for (const queue of queues) queue.push(line) }
   function pair(before, after) {
     before.twin = after
     after.twin = before
     pairs.push([before, after])
-    if (open) for (const line of [...open.remove(before, 0), ...open.remove(after, 1)]) for (const queue of queues) queue.push(line)
+    if (before.parent?.twin && before.parent.twin === after.parent) for (const node of [before, after]) kept[node.side].add(node.use)
+    if (open) reopen([...open.remove(before, 0), ...open.remove(after, 1)])
+  }
+  // An assembly that certainly came or went brings or takes the parts that it has in both batches.
+  function settleBelow(assembly) {
+    const found = [assembly]
+    for (const { children } of found) {
+      for (const node of children) {
+        if (!pairable(node) || node.code === null || !isCarried(node)) continue
+        node.settled = true
+        found.push(node)
+        reopen(open.remove(node, node.side))
+      }
+    }
+  }
+  // A step that pairs lines.
+  const pairFound = find => lines => {
+    // Find every pair of a step before making one, so that the order of the lines does not matter.
+    for (const [before, after] of lines.map(find).filter(Boolean)) if (pairable(before) && pairable(after)) pair(before, after)
+  }
+  // A line that came or went with its assembly is no half of a move. Whether a pair is a move can be unknown until
+  // everything above it is settled.
+  const unlessCarried = (find, isLast = false) => node => {
+    const found = find(node)
+    const moved = found?.some(isCarried) && snapshotLineMoved(...found)
+    return moved || (moved === null && !isLast) ? null : found
   }
   // The lines of a pair whose part is also open at another place of the other batch.
   const openElsewhere = ([before, after]) => [[before, 0], [after, 1]].filter(([{ part }, side]) => open.isUsed(part, 1 - side))
@@ -1044,12 +1079,12 @@ function pairSnapshotLines(base, batch) {
   function isReplaced(...pair) {
     if (!openElsewhere(pair).length) return true
     for (const node of pair) node.rivals = pair
-    queues.at(-1).push(pair[0])
+    queues[2].push(pair[0])
     return false
   }
   // Then it was replaced here only when every new place of it still has an old one that it can come from. When both
   // are open elsewhere, the two may have swapped.
-  function isSettled(pair) {
+  function isReplacedHere(pair) {
     const moved = openElsewhere(pair)
     return moved.length < 2 && moved.every(([node, side]) => open.gaveWay(node, side))
   }
@@ -1073,10 +1108,12 @@ function pairSnapshotLines(base, batch) {
   pair(trees[0].top, trees[1].top)
   pairUnique(trees.map(tree => tree.nodes), ['position'])
   open = openSnapshotLines(trees)
-  // What can pair lines anywhere in the BOM, from the best evidence to the weakest.
-  const finders = [open.onlyPart, open.onlyContent, ({ rivals }) => rivals && isSettled(rivals) ? rivals : null]
+  // What can pair or settle lines anywhere in the BOM, from the best evidence to the weakest.
+  const steps = [pairFound(unlessCarried(open.onlyPart)), pairFound(unlessCarried(open.onlyContent)),
+    pairFound(({ rivals }) => rivals && isReplacedHere(rivals) ? rivals : null),
+    lines => lines.filter(open.isAlone).forEach(settleBelow), pairFound(unlessCarried(open.onlyPart, true))]
   let [next, step] = [0, 0]
-  while (step < finders.length) {
+  while (step < steps.length) {
     for (; next < pairs.length; next++) {
       const children = pairs[next].map(node => node.children)
       for (const [key, isSame] of [['part'], ['content', isReplaced], ['title'], ['number', isReissued]]) {
@@ -1084,10 +1121,8 @@ function pairSnapshotLines(base, batch) {
         pairUnique(children, [key], isSame)
       }
     }
-    // Find every pair of a step before making one, so that the order of the lines does not matter.
-    const found = queues[step].splice(0).filter(pairable).map(finders[step]).filter(Boolean)
-    for (const [before, after] of found) if (pairable(before) && pairable(after)) pair(before, after)
-    step = next < pairs.length ? 0 : step + 1
+    steps[step](queues[step].splice(0).filter(pairable))
+    step = next < pairs.length || queues.slice(0, step + 1).some(queue => queue.length) ? 0 : step + 1
   }
   return { pairs: pairs.slice(1), open: open.parts() }
 }
@@ -1223,7 +1258,9 @@ function collectSnapshotChangeDetails(batch, base) {
       const reason = nodes.some(node => node.code === null) ? 'code_missing'
         : nodes.some(node => node.position === null) ? 'position_missing'
           : nodes.some(node => node.repeated) ? 'position_duplicate'
-            : !together ? null : nodes.length === 2 ? 'part_unclear' : 'position_ambiguous'
+            : !together ? null : nodes.length > 2 ? 'position_ambiguous'
+              // One PLM part is certainly one part. Only its place is unclear.
+              : left[0].part && left[0].part === right[0].part ? 'parent_unclear' : 'part_unclear'
       if (reason) hold(reason, left, right)
       else add(left[0], right[0], [left.length ? 'removed' : 'added'])
     }

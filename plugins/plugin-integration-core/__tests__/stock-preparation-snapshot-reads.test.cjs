@@ -781,10 +781,11 @@ async function main() {
     const inside = ['s3', 'v1', 1]
     assert.deepEqual(await told([inside, ['s0', 'v1', 4]], [inside, ['s0', 'v2', 4], ['s0', 's3', 2]]),
       [new Set([upgraded(4, 4), came(2), ['J2601-23', null, 2, ['added']]]), []])
-    // The old version has as many new places as it left, so nothing shows that it was replaced in the box.
+    // The old version has as many new places as it left, so nothing shows that it was replaced in the box. The new
+    // version came to the third place with one more use of the box that holds it.
     const boxes = [['s1', 'box1', 1], ['box1', 'v2', 1]]
     assert.deepEqual(await told([...boxes, ['s0', 'box2', 1], ['box2', 'v1', 1], ['s4', 'v1', 1]], [...boxes, ['s0', 'box1', 1], ['s2', 'box1', 1], ['s3', 'v1', 1], ['s5', 'v1', 1]]),
-      [new Set([['J2601-05', 1, 1, ['versionChanged']], ['J2601-05', null, 1, ['added']]]), [unsettled('position_ambiguous', 2, 4)]])
+      [new Set([['J2601-05', 1, 1, ['versionChanged']], ['J2601-05', null, 1, ['added']], came(1)]), [unsettled('position_ambiguous', 2, 3)]])
     // The old version at a third place is in a box that was issued again, which is clear only after the first look.
     const all = places.slice(0, 3)
     assert.deepEqual(await told([...all.map(place => [place, 'v1', 1]), ['s4', 'box1', 1], ['s5', 'box1', 1], ['box1', 'v1', 1]],
@@ -855,6 +856,88 @@ async function main() {
       assert.deepEqual(new Set(details.reviewItems.map(item => [item.componentCode, item.reason])), new Set([['J2601-05', 'position_ambiguous'], ['J2601-07', 'parent_unclear']]))
     }
   })
+  await run('a part that comes or goes with one more or one less use of its assembly did not move', async () => {
+    const parts = { ...bom, v1: shim('V1'), v2: shim('V2'), arm: ['J2601-06', '臂', 'Q235'], three: ['J2601-08', '侧板', 'Q235'],
+      box1: ['J2601-05', '箱体', 'Q235', 'V1'], box2: ['J2601-05', '箱体', 'Q235', 'V2'] }
+    // Both directions, each also with the lines of both batches the other way round.
+    const told = async (before, after, relations) => {
+      const answers = []
+      for (const [from, to] of [[before, after], [after, before]]) {
+        const batches = [await receivedBom(2, 'main', parts, to, relations), await receivedBom(1, 'main', parts, from, relations)]
+        const details = detailOf(...batches)
+        assert.deepEqual(detailOf(...batches.map(batch => ({ ...batch, lines: new Map([...batch.lines].reverse()) }))), details)
+        answers.push([new Set(brief(details)), held(details)])
+      }
+      return answers
+    }
+    const turned = rows => rows.map(([code, was, is, kinds]) => [code, is, was, kinds.map(kind => ({ added: 'removed', removed: 'added' }[kind] ?? kind))])
+    const both = rows => [[new Set(rows), []], [new Set(turned(rows)), []]]
+    const [one, two] = [quantity => ['J2601-01', null, quantity, ['added']], quantity => ['J2601-02', null, quantity, ['added']]]
+    // The base holds the shim in both batches. It is used once more, inside a new bracket.
+    const inside = [['main', 'two', 1], ['two', 'v1', 17]]
+    const more = [...inside, ['main', 'one', 1], ['one', 'two', 3]]
+    assert.deepEqual(await told([...inside, ['main', 'v1', 5]], more), both([went(5), came(51), one(1), two(3)]))
+    // The same for a part that is an assembly itself, with everything below it.
+    const arms = ['v1', 'arm', 2]
+    assert.deepEqual(await told([...inside, arms, ['main', 'v1', 5]], [...more, arms]),
+      both([went(5), ['J2601-06', 10, null, ['removed']], came(51), ['J2601-06', null, 102, ['added']], one(1), two(3)]))
+    // Two levels down as well, where the part and the arm in it both left the main drawing.
+    assert.deepEqual(await told([...inside, arms, ['main', 'v1', 5], ['main', 'arm', 4]], [...more, arms]),
+      both([went(5), ['J2601-06', 10, null, ['removed']], ['J2601-06', 4, null, ['removed']], came(51), ['J2601-06', null, 102, ['added']], one(1), two(3)]))
+    // One assembly is used once less and the other once more.
+    const swap = [['main', 'one', 1], ['main', 'two', 1], ['main', 'three', 1], ['one', 'v1', 2], ['two', 'v1', 3]]
+    assert.deepEqual(await told([...swap, ['three', 'one', 4]], [...swap, ['three', 'two', 5]]),
+      both([['J2601-01', 4, null, ['removed']], went(8), two(5), came(15)]))
+    // The assembly or the shim in it was issued again as well.
+    for (const [box, version] of [['box2', 'v1'], ['box1', 'v2']]) {
+      const [[rows, items]] = await told([['main', 'box1', 1], ['box1', 'v1', 2], ['main', 'v1', 5]], [['main', box, 1], ['main', 'one', 1], ['one', box, 3], [box, version, 2]])
+      const changed = [box === 'box2' ? ['J2601-05', 1, 1, ['versionChanged']] : null, ['J2601-09', 2, 2, [box === 'box2' ? 'parentChanged' : 'versionChanged']]].filter(Boolean)
+      assert.deepEqual([rows, items], [new Set([...changed, went(5), came(6), one(1), ['J2601-05', null, 3, ['added']]]), []])
+    }
+    // Nobody can tell whether the box on the main drawing went or was issued again for the bracket. So the shim in it stays open too.
+    const box = [['main', 'one', 1], ['one', 'box1', 2], ['box1', 'v1', 3]]
+    const open = [['J2601-05', '箱体', null, 'part_unclear', 1, 1], unsettled('parent_unclear', 1, 1)]
+    assert.deepEqual(await told([...box, ['main', 'box1', 1]], [...box, ['one', 'box2', 1], ['one', 'v1', 3]]), Array(2).fill([new Set(), open]))
+    // A parent that did not hold the shim before got it from the main drawing, also when the base is used once more.
+    assert.deepEqual(await told([['main', 'one', 1], ['main', 'v1', 5]], [['main', 'one', 1], ['one', 'v1', 5]]), both([stayed(5)]))
+    assert.deepEqual(await told([...inside, ['main', 'v1', 5]], [...more, ['one', 'v1', 5]]), both([stayed(5), came(51), one(1), two(3)]))
+    // A second mounting in the base is new there, so it can have come from the main drawing.
+    const mounted = [['main', 'two', 1, 'c1'], ['two', 'v1', 17, 'c2']]
+    assert.deepEqual(await told([...mounted, ['main', 'v1', 5, 'c3']], [...mounted, ['two', 'v1', 5, 'c4']], true),
+      both([['J2601-09', 5, 5, ['positionChanged', 'contentChanged']]]))
+  })
+  await run('no pair of small nested BOMs claims a move into or out of an assembly that holds the part in both batches', () => {
+    // One bolt and the assemblies A and B, where B can be below A as well. A world is a set of these uses.
+    const uses = [['M', 'A', 2], ['M', 'B', 3], ['A', 'B', 5], ['M', 'V', 7], ['A', 'V', 11], ['B', 'V', 13]]
+    const worlds = Array.from({ length: 64 }, (_, world) => uses.filter((_, i) => world >> i & 1))
+      .filter(world => world.every(([parent]) => parent === 'M' || world.some(([, child]) => child === parent)))
+    const received = (version, world, turned) => {
+      const lines = []
+      const place = (part, path, total, quantity, parent) => {
+        lines.push([part, total, { designQty: quantity, bomLevel: path.length, childName: part, parentDrawingNo: parent, pathKey: JSON.stringify([...path, part]) }])
+        for (const [own, child, count] of world) if (own === part) place(child, [...path, part], total * count, count, part)
+      }
+      place('M', [], 1, 1, null)
+      return changeBatch(version, turned ? lines.reverse() : lines)
+    }
+    const told = ({ rows, reviewItems }) => JSON.stringify([rows.map(row => JSON.stringify([row.componentCode, row.changes, row.beforeQuantity, row.afterQuantity])).sort(), reviewItems])
+    const holds = world => world.filter(([, child]) => child === 'V').map(([parent]) => parent)
+    const wrong = []
+    let moves = 0
+    for (const was of worlds) {
+      for (const is of worlds) {
+        const details = detailOf(received(2, is), received(1, was))
+        if (told(detailOf(received(2, is, true), received(1, was, true))) !== told(details)) wrong.push([was, is, 'order'])
+        for (const { componentCode, changes, fields } of details.rows) {
+          const parent = fields.find(({ field }) => field === 'parentCode')
+          if (componentCode !== 'V' || !changes.includes('positionChanged')) continue
+          moves++
+          if (holds(is).includes(parent.before) || holds(was).includes(parent.after)) wrong.push([was, is, 'move'])
+        }
+      }
+    }
+    assert.deepEqual([wrong.slice(0, 3), wrong.length, moves > 0], [[], 0, true])
+  })
   await run('two assemblies with nothing but one drawing number are never one assembly with another quantity', async () => {
     const parts = { ...bom, old: ['J2601-05', null, null], new: ['J2601-05', null, null], hard: ['J2601-05', null, 'Q345', 'B'], mild: ['J2601-05', null, 'Q235'],
       arm: ['J2601-06', '臂', 'Q235'], pin: ['J2601-07', '销', '45'] }
@@ -877,6 +960,8 @@ async function main() {
     const after = [...frame, ['one', 'new', 1], ['two', 'old', 1], ...below]
     for (const [from, to] of [[before, after], [after, before]]) {
       const details = await compareBom('main', parts, from, 'main', parts, to)
+      // What is certain about the only bolt that is left is a row, although its position is unclear.
+      assert.deepEqual(brief(details).filter(([code]) => code === 'GB-5782'), [['GB-5782', 4, 4, ['parentChanged']]])
       assert.equal(details.rows.some(row => row.changes.includes('positionChanged')), false)
       assert.deepEqual(held(details), [['GB-5782', '螺栓', 'M8x30', 'parent_unclear', 1, 1]])
     }
