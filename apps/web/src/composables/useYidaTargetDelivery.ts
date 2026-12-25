@@ -305,8 +305,9 @@ export function useYidaTargetDelivery(props: DeliveryProps, setBusy: (value: boo
       individualList = true
     })
   }
-  async function submit(item: YidaDelivery, again: boolean) {
-    if (signal.aborted || !item.grant || (again ? !item.retryChecked || !retryable(item) : !sendable(item))) return
+  /** False when the row was handed over and no success came back. A refusal that concerns only this row is not that. */
+  async function submit(item: YidaDelivery, again: boolean): Promise<boolean> {
+    if (signal.aborted || !item.grant || (again ? !item.retryChecked || !retryable(item) : !sendable(item))) return true
     item.error = ''; item.retryChecked = false
     item.submitted = true; item.uncertain = true
     if (again) item.retryNeedsObservation = true
@@ -315,10 +316,11 @@ export function useYidaTargetDelivery(props: DeliveryProps, setBusy: (value: boo
       const input = { grantId: item.grant.grantId, submissionId: again ? item.retrySubmissionId! : randomUuid() }
       const result = again ? await props.client.retry({ ...input, acknowledgeOnce: true }, signal) : await props.client.submit(input, signal)
       accept(item, result)
+      return result.delivery?.status === 'acknowledged'
     } catch (error) {
-      if (failure(item, error)) {
-        item.error = '提交结果未确认，请按授权号核对记录，勿重新创建。'
-      }
+      if (!failure(item, error)) return true
+      item.error = '提交结果未确认，请按授权号核对记录，勿重新创建。'
+      return false
     }
   }
   function sendApproved(single?: YidaDelivery) {
@@ -326,15 +328,23 @@ export function useYidaTargetDelivery(props: DeliveryProps, setBusy: (value: boo
     const frozen = single ? [single] : approved.value.filter(sendable)
     if (!frozen.length) { tick(); return }
     return process(async generation => {
-      for (const [index, item] of frozen.entries()) {
+      // A row that was handed over keeps its place at the target for good. When YiDa cannot be reached or refuses the
+      // form, every further row of that target would lose its place the same way, so they wait for another click.
+      const stopped = new Set<string>()
+      const handled: YidaDelivery[] = []
+      for (const item of frozen) {
         if (generation !== round.value || signal.aborted) return
-        progress.value = `正在发送 ${index + 1}/${frozen.length}`
-        await submit(item, false)
+        if (stopped.has(item.setting.targetRef)) continue
+        handled.push(item)
+        progress.value = `正在发送 ${handled.length}/${frozen.length}`
+        if (!await submit(item, false)) stopped.add(item.setting.targetRef)
       }
       if (generation !== round.value || signal.aborted) return
-      const acknowledged = frozen.filter(i => i.observed?.delivery?.status === 'acknowledged').length
-      const failed = frozen.filter(i => i.observed?.retryAvailable === true).length
-      progress.value = `收到应答 ${acknowledged} 项 · 明确失败 ${failed} 项 · 其余待核对 ${frozen.length - acknowledged - failed} 项`
+      const acknowledged = handled.filter(i => i.observed?.delivery?.status === 'acknowledged').length
+      const failed = handled.filter(i => i.observed?.retryAvailable === true).length
+      const waiting = frozen.length - handled.length
+      progress.value = `收到应答 ${acknowledged} 项 · 明确失败 ${failed} 项 · 其余待核对 ${handled.length - acknowledged - failed} 项`
+        + (waiting ? ` · 未发送 ${waiting} 项。有一项没有得到成功应答，同一目标后面的项先不发送，授权仍有效。请先处理那一项，再点“发送已授权项”。` : '')
     })
   }
   function retry(item: YidaDelivery) {

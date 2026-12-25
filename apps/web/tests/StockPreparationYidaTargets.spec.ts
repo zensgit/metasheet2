@@ -986,10 +986,12 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
       expect(q('sp-batch-send-list').querySelectorAll('li')).toHaveLength(3)
       expect(sent('/submissions')).toEqual([])
       fetchSpy.mockResolvedValueOnce(ok(a1.result('acknowledged'))).mockResolvedValueOnce(ok(b1.result('prepared', true)))
-        .mockResolvedValueOnce(ok(b2.result('outcome_unknown')))
+      await click('sp-target-send-approved')
+      expect(sent('/submissions').map(i => i.grantId)).toEqual([a1, b1].map(i => i.grant().grantId))
+      expect(q('sp-batch-progress').textContent).toContain('收到应答 1 项 · 明确失败 1 项 · 其余待核对 0 项 · 未发送 1 项')
+      fetchSpy.mockResolvedValueOnce(ok(b2.result('outcome_unknown')))
       await click('sp-target-send-approved')
       expect(sent('/submissions').map(i => i.grantId)).toEqual([a1, b1, b2].map(i => i.grant().grantId))
-      expect(q('sp-batch-progress').textContent).toContain('收到应答 1 项 · 明确失败 1 项')
       expect(b2.card().textContent).toContain('禁止重发')
       expect(document.querySelectorAll('[data-testid=sp-retry]')).toHaveLength(1)
       await click('sp-retry-check', b1.card())
@@ -997,6 +999,58 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
       await click('sp-retry', b1.card())
       expect(sent('/submissions/retry').map(i => i.grantId)).toEqual([b1.grant().grantId])
       expect(find('sp-retry')).toBeNull()
+    })
+
+    it.each([
+      ['could not reach YiDa', () => ok(a1.result('prepared', true)), '明确失败'],
+      ['has no known result', () => ok(a1.result('outcome_unknown')), '禁止重发'],
+      ['is still being sent', () => ok(a1.result('dispatching')), '发送中'],
+      ['lost the answer', () => null, '提交结果未确认'],
+      ['met a server that cannot answer', () => denied('YIDA_OWNER_RUNTIME_UNAVAILABLE', 503), '提交结果未确认'],
+    ] as const)('holds the other rows of a target back once one of them %s, and still sends the next target', async (_why, answer, said) => {
+      await arrange()
+      await click('sp-batch-all'); await confirm(grid)
+      const first = answer()
+      if (first) fetchSpy.mockResolvedValueOnce(first); else fetchSpy.mockRejectedValueOnce(new Error('no-echo'))
+      fetchSpy.mockResolvedValueOnce(ok(b1.result('acknowledged'))).mockResolvedValueOnce(ok(b2.result('acknowledged')))
+      await click('sp-target-send-approved')
+      expect(sent('/submissions').map(i => i.grantId)).toEqual([a1, b1, b2].map(i => i.grant().grantId))
+      expect(a1.card().textContent).toContain(said)
+      expect(q('sp-batch-progress').textContent).toContain('收到应答 2 项')
+      expect(q('sp-batch-progress').textContent).toContain('未发送 1 项')
+      expect(a2.card().textContent).toContain('已授权，待发送')
+      expect(q('sp-batch-send-list').querySelectorAll('li')).toHaveLength(1)
+      // The row that waited has not lost anything: another click sends it, and only it.
+      fetchSpy.mockResolvedValueOnce(ok(a2.result('acknowledged')))
+      await click('sp-target-send-approved')
+      expect(sent('/submissions').map(i => i.grantId)).toEqual([a1, b1, b2, a2].map(i => i.grant().grantId))
+      expect(q('sp-batch-progress').textContent).toContain('收到应答 1 项 · 明确失败 0 项 · 其余待核对 0 项')
+      expect(q('sp-batch-progress').textContent).not.toContain('未发送')
+    })
+
+    it('goes on with the next row of the same target after a refusal that concerns one row only', async () => {
+      await arrange()
+      await click('sp-batch-all'); await confirm(grid)
+      fetchSpy.mockResolvedValueOnce(denied('YIDA_SEND_APPROVAL_CONFLICT'))
+      for (const item of [a2, b1, b2]) fetchSpy.mockResolvedValueOnce(ok(item.result('acknowledged')))
+      await click('sp-target-send-approved')
+      expect(sent('/submissions').map(i => i.grantId)).toEqual(grid.map(i => i.grant().grantId))
+      expect(q('sp-batch-progress').textContent).toContain('收到应答 3 项')
+      expect(q('sp-batch-progress').textContent).not.toContain('未发送')
+    })
+
+    it('says beside a row that never left that it can be retried once, and only until its approval ends', async () => {
+      vi.useFakeTimers()
+      try {
+        await open(); await prepare([1]); await approve(1)
+        expect(find('sp-retry-note')).toBeNull()
+        fetchSpy.mockResolvedValueOnce(ok(a1.result('prepared', true)))
+        await click('sp-target-send-approved')
+        expect(q('sp-retry-note', a1.card()).textContent).toContain('到期后，这一行不能再推送到此目标')
+        await vi.advanceTimersByTimeAsync(900001); await flush()
+        expect(find('sp-retry-note')).toBeNull()
+        expect(find('sp-retry')).toBeNull()
+      } finally { vi.useRealTimers() }
     })
 
     it('keeps a prior live grant visible for revocation but never adds it to a later send list', async () => {

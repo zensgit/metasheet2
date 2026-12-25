@@ -78,6 +78,7 @@
             </details>
             <p v-else>当前无法确认来源读取权限，已隐藏字段内容。</p>
             <p v-if="item.grant">授权号 <code>{{ item.grant.grantId }}</code> · 有效至 {{ new Date(item.grant.expiresAt).toLocaleString() }}</p>
+            <p v-if="retryable(item)" data-testid="sp-retry-note">这一项没有发送到宜搭。请先确认能连上宜搭，再在授权到期前重试，只能重试一次。到期后，这一行不能再推送到此目标。</p>
             <div class="yida-delivery__actions">
               <template v-if="eligible(item) || (item.approvalUnknown && current(item))">
                 <label>
