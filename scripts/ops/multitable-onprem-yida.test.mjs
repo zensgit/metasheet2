@@ -42,6 +42,7 @@ else if (cmd === 'start' || cmd === 'restart') {
   for (const [key, value] of Object.entries(process.env)) {
     if (/^(INTEGRATION_YIDA_|DATABASE_URL$|METASHEET_ONPREM_ENV_FILE$|KEEP$|EXTRA$|PM2_HOME$|PATH$|SYSTEMROOT$|COMSPEC$)/i.test(key)) env[key] = value
   }
+  env.PM2_USAGE = 'CLI' // the real command sets it for itself, and it is merged with the rest
   if (cmd === 'start') env.unique_id = require('node:crypto').randomUUID()
   if (fs.existsSync(state + '.mutate')) env.KEEP = 'drift'
   const pid = (apps[0]?.pid ?? 100) + 1
@@ -125,7 +126,7 @@ else {
   const writeback = 'INTEGRATION_YIDA_ISSUE_CONFIRM_WRITEBACK_ENABLED'
   const reconcile = 'INTEGRATION_YIDA_RECONCILE_READ_ENABLED'
   const otherSettings = () => Object.fromEntries(Object.entries(runtime()).filter(([key]) =>
-    key !== 'unique_id' && !YIDA_PUSH_FLAGS.includes(key)))
+    key !== 'unique_id' && key !== 'PM2_USAGE' && !YIDA_PUSH_FLAGS.includes(key)))
   const verify = value => {
     const config = parseEnvText(fs.readFileSync(file, 'utf8'))
     const running = runtime()
@@ -226,14 +227,18 @@ else {
   assert.deepEqual(otherSettings(), baseline)
   verify('true')
   // A previously enabled independent switch must also survive an explicit off.
+  // This time the backend was started by a scheduled task: pm2-runtime does not set the mark of the pm2 command.
   const active = JSON.parse(fs.readFileSync(state))
-  active[0].pm2_env[reconcile] = 'true'
-  active[0].pm2_env.env[reconcile] = 'true'
+  for (const view of [active[0].pm2_env, active[0].pm2_env.env]) {
+    view[reconcile] = 'true'
+    delete view.PM2_USAGE
+  }
   fs.writeFileSync(state, JSON.stringify(active))
   env[reconcile] = 'false'
   const beforeOff = otherSettings()
   await deploy('third', '-PlanMigrations', '-NoYidaPush')
   await deploy('third', '-NoYidaPush')
+  assert.equal(runtime().PM2_USAGE, 'CLI')
   assert.deepEqual(otherSettings(), beforeOff)
   verify('false')
   // PM2 ignoring or altering a non-switch setting must not be saved as a success.
