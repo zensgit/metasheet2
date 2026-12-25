@@ -218,8 +218,9 @@ test.describe('设计稿 §6.1 —— P0 验收', () => {
 
   test('P0-06 env 类 blocker 没有「立即修复」只有复制;http 类旁边有「重复点是安全的」', async ({ page }) => {
     const log = await openStockPrepHarness(page, { actor: 'platform', scenario: 'fresh' })
-    // 部署预检是手动读(D6 的同款纪律:不随页面自动跑),所以先按「只检查,先不装」。
-    await page.locator('[data-testid="stock-prep-getting-started-check-preflight"]').click()
+    // 部署检查只看本系统,打开页面会自动跑一次,所以这里不按任何按钮;读客户库的源检查不会自动跑。
+    await expect(page.locator('[data-testid="stock-prep-getting-started-check-preflight"]')).toHaveText('重新检查')
+    expect(log.calls.filter((call) => call.path.endsWith('/source-preflight'))).toEqual([])
 
     const blockers = page.locator('[data-testid="stock-prep-getting-started-blocker"]')
     await expect(blockers).toHaveCount(2)
@@ -262,7 +263,9 @@ test.describe('设计稿 §6.1 —— P0 验收', () => {
     await page.locator('[data-testid="stock-prep-getting-started-run-source-preflight"]').click()
     await expect(page.locator('[data-testid="stock-prep-getting-started-step"][data-step="source-verify"]'))
       .toHaveAttribute('data-badge', 'blocked')
-    const goBoard = page.locator('[data-testid="stock-prep-getting-started-go-project-board"]')
+    const trialRow = page.locator('[data-testid="stock-prep-getting-started-step"][data-step="first-project-run"]')
+    await trialRow.locator('summary').click()
+    const goBoard = trialRow.locator('[data-testid="stock-prep-getting-started-go-project-board"]')
     await expect(goBoard).toBeVisible()
     await expect(goBoard).toBeEnabled()
 

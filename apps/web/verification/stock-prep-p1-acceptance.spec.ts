@@ -764,6 +764,8 @@ test.describe('形态回归(jsdom 能写,只是没人写)', () => {
 test.describe('jsdom 盲区回归(只有真层叠能答)', () => {
   test('R-02 安装页的折叠分节样式真的生效(不是 UA 默认的 <details>)', async ({ page }) => {
     const log = await openStockPrepHarness(page, { actor: 'platform', scenario: 'ready', tab: 'install' })
+    // 五段清单收在「会装哪些东西」里。
+    await page.locator('[data-testid="stock-prep-install-defaults-drawer"] > summary').click()
     const fold = page.locator('[data-testid="stock-prep-install-fold"]').first()
     await expect(fold).toBeVisible()
 
