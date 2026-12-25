@@ -58,6 +58,8 @@ export interface MultiOrgFixture {
   targets: Targets
   /** Ends the mover's membership of `a`, gives them `b`, and signs them in again. Irreversible; call it once. */
   moveMover(): Promise<void>
+  /** A second session of the actor's, for a request that spends the token it is given; `call` keeps using the first. */
+  freshSession(actor: ActorKey): Promise<string>
   call(actor: ActorKey | null, method: string, route: string, options?: { body?: unknown; headers?: Record<string, string> }): Promise<Reply>
   close(): Promise<void>
 }
@@ -162,10 +164,13 @@ export async function createMultiOrgFixture(baseUrl: string): Promise<MultiOrgFi
       try { data = text ? JSON.parse(text) : undefined } catch { data = undefined }
       return { status: response.status, code: data?.error?.code ?? data?.code, text, data }
     }
-    const signIn = async (actor: ActorKey): Promise<void> => {
+    const freshSession = async (actor: ActorKey): Promise<string> => {
       const reply = await send('/api/auth/login', 'POST', {}, { email: `${users[actor]}@s2a.test`, password: PASSWORD })
       if (reply.status !== 200) throw new Error(`${actor} could not sign in: ${reply.status} ${reply.text}`)
-      tokens.set(actor, reply.data.data.token as string)
+      return reply.data.data.token as string
+    }
+    const signIn = async (actor: ActorKey): Promise<void> => {
+      tokens.set(actor, await freshSession(actor))
     }
     const call: MultiOrgFixture['call'] = (actor, method, route, options = {}) => {
       const token = actor ? tokens.get(actor) : undefined
@@ -190,7 +195,7 @@ export async function createMultiOrgFixture(baseUrl: string): Promise<MultiOrgFi
       await signIn('moved')
     }
     const targets = await seedTargets(db, orgs, users.delegate, objects.a.ids.integration!, suffix)
-    return { db, orgs, users, objects, targets, moveMover, call, close }
+    return { db, orgs, users, objects, targets, moveMover, freshSession, call, close }
   } catch (error) {
     await close()
     throw error

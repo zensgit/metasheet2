@@ -4,7 +4,9 @@
  * The server is built the way production builds it (every mounting switch on, every bundled plugin loaded), its router
  * stack and plugin registries are walked, and the files it can load are scanned. Both directions are asserted, as in
  * admin-mounts-write-gate-guard.test.ts: an entry that is not in the manifest reds, and a row with no entry reds.
- * The `auth` column is not taken on trust: every HTTP row is asked without credentials.
+ * The `auth` column is not taken on trust: every HTTP row is asked without credentials, a signed-ticket row has to refuse
+ * for want of its ticket, and the rows that claim to need nothing are a list of their own. What a genuine credential
+ * gets is asked by the matrix, which has a database.
  *
  * No database: nothing here needs one, so this runs in the unit lanes, and it must not reach one the caller happens to
  * have configured. It therefore always runs as if one were configured (see below). Behaviour per organization is
@@ -89,7 +91,7 @@ const siteKey = (site: SourceSite): string => `${site.file} ${site.within} ${sit
 let runtime: RuntimeInventory
 let scan: StaticScan
 let loadedFiles: string[]
-const unauthenticated = new Map<string, number>()
+const unauthenticated = new Map<string, { status: number; text: string }>()
 
 /**
  * Not asked without credentials: the development token route writes a session before it answers, and without a database
@@ -97,21 +99,62 @@ const unauthenticated = new Map<string, number>()
  */
 const NOT_ASKED: readonly string[] = ['GET /api/auth/dev-token']
 
+/** What each signed-ticket entry answers a caller who brings no ticket: its status, and the reason it gives. */
+const NO_TICKET: Readonly<Record<string, readonly [status: number, reason: string]>> = {
+  'POST /api/auth/dingtalk/callback': [400, 'Missing required parameter: code'],
+  // Container login is off unless a deployment turns it on; no ticket is even looked for.
+  'POST /api/auth/login/dingtalk/container': [404, 'container_login_disabled'],
+  'POST /api/auth/invite/accept': [400, 'Invite token and password are required'],
+  'GET /api/auth/invite/preview': [400, 'Invite token is required'],
+  'POST /api/auth/refresh-token': [400, 'Token is required'],
+  'GET /api/elearning/media/playback': [400, 'invalid_input'],
+  'GET /api/plm-embed/bom-review/context': [401, 'EMBED_TOKEN_REQUIRED'],
+  'GET /api/plm-embed/discussion/threads': [401, 'EMBED_TOKEN_REQUIRED'],
+  'POST /api/plm-embed/discussion/threads': [401, 'EMBED_TOKEN_REQUIRED'],
+  'GET /api/plm-embed/discussion/threads/:threadId': [401, 'EMBED_TOKEN_REQUIRED'],
+  'POST /api/plm-embed/discussion/threads/:threadId/comments': [401, 'EMBED_TOKEN_REQUIRED'],
+  'DELETE /api/plm-embed/discussion/threads/:threadId/comments/:commentId': [401, 'EMBED_TOKEN_REQUIRED'],
+  'PATCH /api/plm-embed/discussion/threads/:threadId/comments/:commentId': [401, 'EMBED_TOKEN_REQUIRED'],
+  'POST /api/plm-embed/discussion/threads/:threadId/reopen': [401, 'EMBED_TOKEN_REQUIRED'],
+  'POST /api/plm-embed/discussion/threads/:threadId/resolve': [401, 'EMBED_TOKEN_REQUIRED'],
+}
+
+/**
+ * The entries that take no credential at all. A route that answers 400 or 404 without one looks, from outside, the same
+ * as one that needs none, so the claim is spelled out here and not left to the answer.
+ */
+const NO_CREDENTIAL: readonly string[] = [
+  'GET /api/auth/dev-token', 'GET /api/auth/dingtalk/launch', 'POST /api/auth/login', 'POST /api/auth/register',
+  'GET /api/permissions/health', 'GET /api/plm-embed/config', 'GET /api/cache-test/metrics', 'POST /api/cache-test/simulate',
+  'POST /api/cache-test/warm', 'GET /api/health', 'GET /api/plugins', 'GET /api/v2/hello', 'GET /api/v2/rpc-test',
+  'GET /health', 'GET /internal/cache', 'GET /internal/config', 'GET /internal/metrics', 'POST /internal/test/fallback',
+  'POST /internal/test/fallback #2', 'GET /metrics', 'GET /metrics/prom', 'GET /api/v2/hello #2', 'GET /api/v2/rpc-test #2',
+]
+
 /** One request per registration; a second registration of the same method and path cannot be reached. */
 const askedRows = (): EntryRow[] => httpRows()
   .filter(row => row.kind === 'route' && !/ #\d+$/.test(row.key) && !NOT_ASKED.includes(row.key))
 
-function ask(port: number, method: string, path: string): Promise<number> {
+function ask(port: number, method: string, path: string, readReason: boolean): Promise<{ status: number; text: string }> {
   return new Promise((resolve) => {
     // A JSON body on writes: one surface refuses any other content type before it looks at the credentials.
     const body = method === 'GET' || method === 'HEAD' ? undefined : '{}'
     const headers = body ? { 'content-type': 'application/json', 'content-length': String(body.length) } : {}
     const request = http.request({ host: '127.0.0.1', port, method, path, headers, timeout: 8_000 }, (response) => {
-      response.resume()
-      resolve(response.statusCode ?? 0)
+      const status = response.statusCode ?? 0
+      // Only a refusal that has to say why is read: some answers are streams that never end.
+      if (!readReason) {
+        response.resume()
+        resolve({ status, text: '' })
+        return
+      }
+      let text = ''
+      response.setEncoding('utf8')
+      response.on('data', (chunk: string) => { text += chunk })
+      response.on('close', () => resolve({ status, text }))
     })
     request.on('timeout', () => request.destroy())
-    request.on('error', () => resolve(0))
+    request.on('error', () => resolve({ status: 0, text: '' }))
     request.end(body)
   })
 }
@@ -147,7 +190,8 @@ beforeAll(async () => {
       const rows = askedRows()
       for (let index = 0; index < rows.length; index += 25) {
         await Promise.all(rows.slice(index, index + 25).map(async (row) => {
-          unauthenticated.set(row.key, await ask(port, row.method === '_ALL' ? 'GET' : row.method!, concretePath(row.path!)))
+          const method = row.method === '_ALL' ? 'GET' : row.method!
+          unauthenticated.set(row.key, await ask(port, method, concretePath(row.path!), row.auth === 'signed-ticket'))
         }))
       }
     },
@@ -275,8 +319,9 @@ describe('the rows are consistent', () => {
 })
 
 describe('the auth column is what the server does without credentials', () => {
-  const answered = (row: EntryRow): number => unauthenticated.get(row.key) ?? -1
+  const answered = (row: EntryRow): number => unauthenticated.get(row.key)?.status ?? -1
   const routes = askedRows
+  const keysWith = (auth: EntryRow['auth']): string[] => httpRows().filter(row => row.auth === auth).map(row => row.key).sort()
 
   it('asked every HTTP registration', () => {
     expect(routes().filter(row => answered(row) <= 0).map(row => row.key)).toEqual([])
@@ -288,6 +333,24 @@ describe('the auth column is what the server does without credentials', () => {
 
   it('a row that claims no authentication really answers an anonymous caller', () => {
     expect(routes().filter(row => row.auth === 'none' && answered(row) === 401).map(row => row.key)).toEqual([])
+  })
+
+  it('the rows that claim no authentication are the listed ones', () => {
+    expect(keysWith('none')).toEqual([...NO_CREDENTIAL].sort())
+  })
+
+  it('a signed-ticket row refuses a caller without a ticket, and says it is the ticket', () => {
+    expect(keysWith('signed-ticket')).toEqual(Object.keys(NO_TICKET).sort())
+    const wrong = Object.entries(NO_TICKET).flatMap(([key, [status, reason]]) => {
+      const got = unauthenticated.get(key)
+      return got?.status === status && got.text.includes(reason) ? [] : [`${key} -> ${got?.status} ${got?.text.slice(0, 120)}`]
+    })
+    expect(wrong).toEqual([])
+  })
+
+  it('an API token and a public form are other ways into a session route: the matrix asks them with their credential', () => {
+    expect(httpRows().filter(row => (row.auth === 'api-token') !== (row.kind === 'token')).map(row => row.key)).toEqual([])
+    expect(httpRows().filter(row => (row.auth === 'public-form') !== (row.kind === 'form')).map(row => row.key)).toEqual([])
   })
 })
 

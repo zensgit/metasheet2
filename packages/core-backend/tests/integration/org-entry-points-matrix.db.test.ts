@@ -8,6 +8,7 @@
  *   platform administrator of another organization, ⑦ someone who moved away. A sealed row lets nobody through; a gap
  *   row lets through exactly who matrix-expectations.ts says, so the leak is seen and not assumed.
  *
+ * A row entered with a token or a ticket is asked with a forged and with a genuine one (entry-points/credentials.ts).
  * A read is preceded by the same request from the object's owner: a probe that cannot see the object proves nothing and
  * reds. A write is judged by the database, not by its status: see entry-points/sealed-writes.ts for what a refusal and
  * its control have to show. That the manifest names every entry is tests/unit/org-entry-points-closed-world.guard.test.ts.
@@ -16,6 +17,7 @@ import { randomUUID } from 'node:crypto'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { STRICT_SESSION_ORG_EXEMPT_ENDPOINTS, STRICT_SESSION_ORG_EXEMPT_PREFIXES } from '../../src/routes/strict-session-org-middleware'
 import { createMultiOrgFixture, type ActorKey, type MultiOrgFixture, type ObjectSet, type Reply } from '../helpers/multi-org-fixture'
+import { CREDENTIAL_CASES, EMBED_ENV } from '../org-isolation/entry-points/credentials'
 import { concretePath } from '../org-isolation/entry-points/gate'
 import { ACTOR_TARGET, CROSSINGS, OPEN_WRITE_PROBES, OWNERS, injectOrg, probeUrl, writeRequest, type Leak } from '../org-isolation/entry-points/probes'
 import { httpRows, type EntryRow } from '../org-isolation/entry-points/rows'
@@ -113,7 +115,13 @@ suite('MO-S2a entry matrix: two organizations, strict mode', () => {
     return false
   }
 
+  const embedBefore: Record<string, string | undefined> = {}
+
   beforeAll(async () => {
+    // The embed routes read their key per request; the fixture leaves these alone.
+    for (const key of [...Object.keys(EMBED_ENV), 'PLM_EMBED_DATA_SOURCE_ID']) embedBefore[key] = process.env[key]
+    Object.assign(process.env, EMBED_ENV)
+    delete process.env.PLM_EMBED_DATA_SOURCE_ID
     fx = await createMultiOrgFixture(baseUrl!)
     for (const key of Object.keys(READ_CASES)) moverSaw.set(key, await sees('moved', rowOf(key), 'mover'))
     await fx.moveMover()
@@ -121,6 +129,10 @@ suite('MO-S2a entry matrix: two organizations, strict mode', () => {
 
   afterAll(async () => {
     await fx?.close()
+    for (const [key, value] of Object.entries(embedBefore)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
   }, 120_000)
 
   describe('⑧ and no organization: every session row is refused at the gate', () => {
@@ -236,6 +248,23 @@ suite('MO-S2a entry matrix: two organizations, strict mode', () => {
       }
       expect([asked.join(' '), through.join(' ')], 'who was asked, who got through').toEqual(READ_CASES[key])
       expect(row.status === 'sealed', 'a sealed row lets nobody through; a gap row does').toBe(through.length === 0)
+    })
+  })
+
+  // Before the writes: the genuine requests work on `b`'s objects while they are all still there.
+  describe('tokens and tickets: a forged one is refused for that reason, a genuine one is taken', () => {
+    it('every row entered with a credential has its case', () => {
+      const credential = rows.filter(row => ['api-token', 'public-form', 'signed-ticket'].includes(row.auth) && reachable(row))
+      expect(Object.keys(CREDENTIAL_CASES).sort()).toEqual(credential.map(row => row.key).sort())
+    })
+
+    it.each(Object.entries(CREDENTIAL_CASES).map(([key, probe]) => [rowOf(key).caseId, probe] as const))('%s', async (_name, probe) => {
+      const forged = await probe.forged(fx)
+      const [status, reason] = probe.refused
+      expect([forged.status, forged.text.includes(reason)], `forged: ${describeReply(forged)}`).toEqual([status, true])
+      if ('none' in probe.genuine) return
+      const { reply, taken } = await probe.genuine(fx)
+      expect(taken, `genuine: ${describeReply(reply)}`).toBe(true)
     })
   })
 
