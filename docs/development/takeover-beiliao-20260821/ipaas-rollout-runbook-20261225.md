@@ -173,56 +173,89 @@ Select-String -LiteralPath $envFile -Pattern '^\s*ENABLE_SCHEDULER_LEADER_LOCK\s
 
    ```powershell
    New-Item -ItemType Directory -Force $backup | Out-Null
-   & "$pgbin\pg_dump.exe" -Fc -f "$backup\metasheet.dump" -d $env:DATABASE_URL; "返回码：$LASTEXITCODE"
-   & "$pgbin\pg_restore.exe" -l "$backup\metasheet.dump" | Select-Object -First 12
+   & "$pgbin\pg_dump.exe" --version; & "$pgbin\psql.exe" -X -At -d $env:DATABASE_URL -c 'SHOW server_version'
+   & "$pgbin\pg_dump.exe" -Fc -f "$backup\metasheet.dump" -d $env:DATABASE_URL; if ($?) { '备份做完了' } else { '备份没有做成' }
+   & "$pgbin\pg_restore.exe" -f NUL "$backup\metasheet.dump"; if ($?) { '备份从头到尾都能读' } else { '备份是坏的' }
    ```
 
-   应该看到返回码 `0`，和十来行以 `;` 开头的说明。提示 `server version mismatch`，就把 `$pgbin` 换成和数据库同一版本的目录。
+   先是两个版本号，小数点前面的数要一样，例如都是 17。不一样，就把 `$pgbin` 换成和数据库同一版本的目录，重新做。然后应该看到 `备份做完了` 和 `备份从头到尾都能读`。少一句，这份备份就不能用。
 2. 安装目录（连同依赖）、附件、配置文件和 PM2 启动信息，要在同一时刻一起备份。给整台服务器做快照最省事。附件目录看配置文件里的 `ATTACHMENT_PATH`，它可能不在安装目录里。
 
 ### 3.6 把备份试着恢复一次
 
-用提前做的那一份，恢复到一个**新的空数据库**里。**没有试成功，不要升级。** 现在的数据库不会动，但硬盘上要有再放一份数据库的空间。
+用提前做的那一份，恢复到一个**新的数据库**里。**没有试成功，不要升级。** 现在的数据库不会动。恢复时服务器会忙一些，挑用的人少的时候做。
 
-在检查窗口里一条一条运行，问密码时输入 `postgres` 的密码。数据库不在这台机器上，或者端口不是 5432，先运行 `$env:PGHOST = '地址'; $env:PGPORT = '端口'`。
+1. 在检查窗口里粘贴这几行，然后输入 `postgres` 的密码：
 
-```powershell
-$new = 'metasheet_restore_test'
-$owner = & "$pgbin\psql.exe" -X -At -d $env:DATABASE_URL -c 'SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = current_database()'
-& "$pgbin\createdb.exe" -U postgres -O $owner -T template0 -E UTF8 $new; "返回码：$LASTEXITCODE"
-& "$pgbin\pg_restore.exe" -U postgres -d $new --exit-on-error --section=pre-data "$backup\metasheet.dump"; "返回码：$LASTEXITCODE"
-@'
-DO $$ BEGIN IF EXISTS (SELECT 1 FROM public.kysely_migration) THEN RAISE EXCEPTION 'this database is already in use'; END IF; END $$;
-ALTER DATABASE :"DBNAME" SET session_replication_role = 'replica';
-CREATE TABLE public.restore_functions AS
-  SELECT p.oid::regprocedure::text AS f FROM pg_proc p JOIN pg_language l ON l.oid = p.prolang
-  WHERE p.pronamespace = 'public'::regnamespace AND p.prokind = 'f' AND l.lanname IN ('sql', 'plpgsql')
-    AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid AND d.deptype = 'e')
-    AND NOT EXISTS (SELECT 1 FROM unnest(p.proconfig) c WHERE c LIKE 'search_path=%');
-SELECT format('ALTER FUNCTION %s SET search_path = pg_catalog, public', f) FROM public.restore_functions \gexec
-'@ | & "$pgbin\psql.exe" -X -q -U postgres -d $new -v ON_ERROR_STOP=1; "返回码：$LASTEXITCODE"
-& "$pgbin\pg_restore.exe" -U postgres -d $new --exit-on-error --section=data --section=post-data "$backup\metasheet.dump"; "返回码：$LASTEXITCODE"
-@'
-SELECT format('ALTER FUNCTION %s RESET search_path', f) FROM public.restore_functions \gexec
-DROP TABLE public.restore_functions;
-ALTER DATABASE :"DBNAME" RESET session_replication_role;
-'@ | & "$pgbin\psql.exe" -X -q -U postgres -d $new -v ON_ERROR_STOP=1; "返回码：$LASTEXITCODE"
-$rows = "SELECT table_name || ' ' || (xpath('/row/c/text()', query_to_xml('SELECT count(*) AS c FROM public.' || quote_ident(table_name), false, true, '')))[1] FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE' ORDER BY 1"
-Compare-Object (& "$pgbin\psql.exe" -X -At -d $env:DATABASE_URL -c $rows) (& "$pgbin\psql.exe" -X -At -U postgres -d $new -c $rows)
-```
+   ```powershell
+   $new = 'metasheet_restore_test'
+   $env:PGHOST, $env:PGPORT, $live = (& "$pgbin\psql.exe" -X -d $env:DATABASE_URL -c '\echo :HOST :PORT :DBNAME') -split ' ', 3
+   $env:PGPASSWORD = [Net.NetworkCredential]::new('', (Read-Host 'postgres 的密码' -AsSecureString)).Password
+   ```
 
-应该看到五个 `返回码：0`，最后一条命令没有输出。
-
-- 有一个不是 `0` 就停下，不要往下贴，找开发人员。要重来，先用下面的命令删掉这个试验库。
-- 看到 `this database is already in use`，是第一行的名字写成了正在用的数据库。它没有改动任何东西，换一个名字重来。
-- 最后一条列出了表名和行数：`<=` 是现在的，`=>` 是恢复出来的。备份之后有人用过系统，个别表差几行是正常的。差得多，或者恢复出来是 0，就停下。
-- 不要用一条 `pg_restore` 直接恢复。有几张考勤的表会报错，整张表的数据都没有了。
-
-试完删掉它：
+2. 把下面整段一次粘贴进去。它先核对名字、版本和硬盘空间，再开始恢复。哪一步不对就停在那一步，后面的不会再做。
 
 ```powershell
-& "$pgbin\dropdb.exe" -U postgres $new
+& {
+  function Step($what, $do) {
+    $global:LASTEXITCODE = 99
+    & $do
+    if ($LASTEXITCODE -ne 0) { throw "停在「$what」，没有恢复成功" }
+    "做完了：$what"
+  }
+  if (!$live) { throw '第 1 步没有成功：连不上现在的数据库。什么都没有改动' }
+  $about = "SELECT pg_get_userbyid(datdba), pg_encoding_to_char(encoding), datcollate, datctype, current_setting('server_version_num')::int / 10000, pg_database_size(oid), current_setting('data_directory') FROM pg_database WHERE datname = current_database()"
+  $owner, $encoding, $collate, $ctype, $major, $size, $data = (& "$pgbin\psql.exe" -X -At -U postgres -d $live -c $about) -split '\|'
+  $tool = & "$pgbin\pg_restore.exe" --version
+  if (!$data) { throw '用 postgres 连不上，多半是密码不对。什么都没有改动，从第 1 步重来' }
+  if ($new -cnotmatch '^[a-z][a-z0-9_]*$' -or $new -eq $live) { throw "不能用「$new」这个名字。什么都没有改动" }
+  if ($tool -notmatch "\) $major\.") { throw "`$pgbin 要换成 PostgreSQL $major 的目录。什么都没有改动" }
+  if ($env:PGHOST -in 'localhost', '127.0.0.1', '::1' -and (Get-PSDrive $data[0]).Free -lt 3 * [long]$size) { throw "$($data[0]) 盘的空间不够，至少要空出 $([math]::Ceiling(3 * $size / 1GB)) GB。什么都没有改动" }
+
+  # 考勤的几个检查函数会按名字去找别的函数。恢复期间要告诉它们去哪里找，恢复完再还原。
+  $pin = @'
+SELECT format('ALTER FUNCTION %s SET search_path = pg_catalog, public, restore_shim', p.oid::regprocedure)
+FROM pg_proc p JOIN pg_language l ON l.oid = p.prolang
+WHERE p.pronamespace NOT IN ('pg_catalog'::regnamespace, 'information_schema'::regnamespace)
+  AND p.prokind = 'f' AND l.lanname IN ('sql', 'plpgsql')
+  AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid AND d.deptype = 'e')
+  AND NOT EXISTS (SELECT 1 FROM unnest(p.proconfig) c WHERE c LIKE 'search_path=%') \gexec
+'@
+  $unpin = @'
+SELECT format('ALTER FUNCTION %s RESET search_path', p.oid::regprocedure)
+FROM pg_proc p WHERE EXISTS (SELECT 1 FROM unnest(p.proconfig) c WHERE c LIKE 'search_path=%restore_shim') \gexec
+'@
+
+  Step '新建数据库' { & "$pgbin\createdb.exe" -U postgres -O $owner -T template0 -E $encoding "--lc-collate=$collate" "--lc-ctype=$ctype" $new }
+  Step '恢复表结构' { & "$pgbin\pg_restore.exe" -U postgres -d $new --exit-on-error --section=pre-data "$backup\metasheet.dump" }
+  Step '准备函数' { $pin | & "$pgbin\psql.exe" -X -q -U postgres -d $new -v ON_ERROR_STOP=1 }
+  Step '恢复数据和索引' { & "$pgbin\pg_restore.exe" -U postgres -d $new --exit-on-error --section=data --section=post-data "$backup\metasheet.dump" }
+  Step '还原函数' { $unpin | & "$pgbin\psql.exe" -X -q -U postgres -d $new -v ON_ERROR_STOP=1 }
+  "恢复完成：$new"
+}
 ```
+
+最后一行应该是 `恢复完成：metasheet_restore_test`。记下用了多久，真要退回时也要等这么久。没有这一行就是没有成功，把红字告诉开发人员。要重来，先做第 4 步删掉它，再从第 1 步开始。
+
+3. 比较两个数据库，应该什么都不显示：
+
+   ```powershell
+   $rows = "SELECT format('%I.%I ', table_schema, table_name) || (xpath('/row/c/text()', query_to_xml(format('SELECT count(*) AS c FROM %I.%I', table_schema, table_name), false, true, '')))[1] FROM information_schema.tables WHERE table_type = 'BASE TABLE' AND table_schema NOT IN ('pg_catalog', 'information_schema') UNION ALL SELECT 'database ' || concat_ws(' ', pg_encoding_to_char(encoding), datcollate, datctype, to_jsonb(d) ->> 'datlocprovider', coalesce(datacl, acldefault('d', datdba))) FROM pg_database d WHERE datname = current_database() UNION ALL SELECT 'setting ' || setrole::regrole || ' ' || c FROM pg_db_role_setting, unnest(setconfig) c WHERE setdatabase = (SELECT oid FROM pg_database WHERE datname = current_database()) ORDER BY 1"
+   Compare-Object (& "$pgbin\psql.exe" -X -At -U postgres -d $live -c $rows) (& "$pgbin\psql.exe" -X -At -U postgres -d $new -c $rows) | ForEach-Object { "$($_.SideIndicator) $($_.InputObject)" }
+   ```
+
+   显示出来的，`<=` 是现在的，`=>` 是恢复出来的：
+
+   - 表名和行数：备份之后有人用过系统，个别表差几行是正常的。差得多，或者恢复出来是 0，就停下。
+   - `database` 或 `setting` 开头：有人给现在的数据库单独做过设置，备份里不带这些。告诉开发人员，真要退回时得在新数据库上补。
+
+4. 试完删掉它，只删这个试验用的：
+
+   ```powershell
+   & "$pgbin\dropdb.exe" -U postgres metasheet_restore_test
+   ```
+
+不要用一条 `pg_restore` 直接恢复。有几张考勤的表会报错，整张表的数据都没有了。
 
 ## 4. 升级
 
@@ -533,8 +566,8 @@ SELECT id, name, sheet_id, enabled
 
 1. 告诉业务的人：升级之后录入的数据不在旧备份里，退回后就看不到了。
 2. 停用第 11 节查出来的所有规则，把开关 1 改成 `false`，运行启动脚本。
-3. 暂停业务写入，按第 3.5 节把现在的样子也备份一份，换一个目录。然后停掉后端。
-4. 把升级前的备份恢复到一个新的空数据库里：照第 3.6 节做，第一行换一个名字，例如 `metasheet_old`，`$backup` 换成那份备份的目录。最后的比较不用做，恢复完也不要删。
+3. 停掉后端，再按第 3.5 节把现在的样子也备份一份，换一个目录。先停再备份，后台自己做的改动才不会漏。
+4. 把升级前的备份恢复到一个新的数据库里：`$backup` 换成那份备份的目录，照第 3.6 节做第 1、2 步，`$new` 换成一个没有用过的名字，例如 `metasheet_old`。看到 `恢复完成` 才能往下做。第 3 步不用比较，第 4 步的删除不要做。中途停下了，就再换一个名字重来，没做完的那个先留着。
 5. 把同一时刻的安装目录、依赖、附件和配置文件一起放回去，配置文件里的数据库地址改成新建的那个。
 6. 用旧版本自己的启动脚本启动，按第 5 节第 1、3 步检查。
 
