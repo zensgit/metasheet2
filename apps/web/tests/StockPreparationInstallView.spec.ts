@@ -1687,6 +1687,28 @@ describe('BOM备料 install page (§14 defaults for confirmation)', () => {
       expect(fold.open).toBe(true)
     })
 
+    it.each([[undefined], [500]])('wizard: a check of the previous source does not count for a new one (%s)', async (sourcePreflightStatus) => {
+      h.permissions = PLATFORM
+      const first = (boundSource().eligibleSources as Array<Record<string, unknown>>)[0]
+      const eligibleSources = [first, { ...first, externalSystemId: 'plm-2', name: '另一个合成源' }]
+      installRoutes({ sourceBinding: boundSource({ eligibleSources }), sourcePreflight: true, sourcePreflightStatus })
+      const root = await mountView('wizard')
+      const verify = () => wizardStep(root, 'source-verify')
+      const before = verify().textContent
+      await press(root, 'stock-prep-getting-started-run-source-preflight')
+      expect(verify().textContent).not.toBe(before)
+
+      const select = wizardStep(root, 'source-bind').querySelector('select') as HTMLSelectElement
+      select.value = 'plm-2'
+      select.dispatchEvent(new Event('change'))
+      await nextTick()
+      await press(root, 'stock-prep-source-save')
+      installRoutes({ sourceBinding: boundSource({ eligibleSources, effectiveExternalSystemId: 'plm-2' }) })
+      await press(root, 'stock-prep-source-confirm-save')
+      expect(strip(root).source?.text ?? wizardStep(root, 'source-bind').textContent).toContain('另一个合成源')
+      expect(verify().textContent).toBe(before)
+    })
+
     it('wizard: 「下一步」 waits for the source panel to answer', async () => {
       h.permissions = PLATFORM
       installRoutes({ sourceBinding: boundSource() })

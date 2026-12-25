@@ -93,7 +93,7 @@ const selection = ref<string[]>([])
 const batches = computed(() => options.value?.pullBatches ?? [])
 const batch = computed(() => source.value === 'selection' ? undefined : batches.value[Number(source.value)])
 const recordIds = computed(() => source.value === 'selection' ? selection.value : batch.value?.recordIds ?? [])
-// Taken on opening, so a grid refresh behind the dialog does not change the form.
+// Taken on opening, so a grid refresh behind the dialog does not change the form. A preview brings its rows up to date.
 const loadedSheet = shallowRef<{ fields: MetaField[]; rows: Map<string, Record<string, unknown>> }>({ fields: [], rows: new Map() })
 const projectNo = computed(() => projectNoPrefill(loadedSheet.value.fields, recordIds.value.map(id => loadedSheet.value.rows.get(id))))
 const templates = computed(() => (options.value?.links ?? []).filter(link => !link.unavailable).map(link => ({
@@ -210,6 +210,12 @@ async function preview(body: BatchPushForm) {
     if (!group.hasRequest) drafts.delete(key)
     throw changed()
   }
+  // The form's project number must come from the records under review. A new one starts a new preview.
+  const { fields, rows } = loadedSheet.value
+  loadedSheet.value = { fields, rows: new Map([...rows].map(([id, old]) => {
+    const data = group.records.find(record => record.id === id)?.data
+    return [id, data ? { ...old, ...Object.fromEntries(plan.fields.map(field => [field.id, data[field.id]])) } : old]
+  })) }
   const previews = await props.client.previewBatchRoute(plan.id, [group.id], request)
   if (own !== generation || scope(body).fingerprint !== fingerprint ||
       previews.length !== 1 || previews[0].groupId !== group.id) throw changed()

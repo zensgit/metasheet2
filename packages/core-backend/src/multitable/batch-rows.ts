@@ -12,7 +12,7 @@ import { hasPermission, type ResolvedRequestAccess } from './access'
 import { BatchPushError, type BatchQuery } from './batch-push'
 import type { BatchHandlerResults, BatchPost } from './batch-results'
 import { linkedProject } from './batch-workflow-selection'
-import { loadDeniedRecordIds, loadRowLevelReadDenyEnabled, resolveSheetCapabilitiesForAccess } from './permission-service'
+import { loadDeniedRecordIds, loadRowLevelReadDenyEnabledStrict, resolveSheetCapabilitiesForAccess } from './permission-service'
 import { loadDatabaseFreshRecoveryAccess } from './recovery-authorization-stability'
 
 export const BATCH_ROWS_QUERY_PARAM = 'batchRows' as const
@@ -93,7 +93,8 @@ export async function loadBatchRowIds(
     }
   }
   const ids = group.records.map(record => record.id)
-  const hidden = !access.isAdminRole && await loadRowLevelReadDenyEnabled(query, sheetId)
+  // Strict: a failed read of the rule must refuse the batch, not count its hidden records.
+  const hidden = !access.isAdminRole && await loadRowLevelReadDenyEnabledStrict(query, sheetId)
     ? await loadDeniedRecordIds(query, sheetId, access.userId, ids) : new Set<string>()
   if (hidden.size && !posts.length) return null
   const readable = ids.filter(id => !hidden.has(id))

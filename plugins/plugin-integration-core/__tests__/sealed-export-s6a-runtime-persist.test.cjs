@@ -169,11 +169,12 @@ async function main() {
 // when the run began, so a deletion committed since then makes them stale. Nothing is written.
 async function resumedCaptureCannotOutliveADeletion() {
   const startedAt = '2026-01-02T03:04:05.000Z'
-  const run = async (projectDeletedSince) => {
+  const run = async (projectDeletedSince, sourceProjectNo) => {
     const calls = []
     const persist = createStockPreparationRuntimePersist({ context: contextFixture(calls), projectDeletedSince })
     const decoded = decodedFixture()
     decoded.intake.runRecord.startedAt = startedAt
+    if (sourceProjectNo) decoded.request.sourceProjectNo = sourceProjectNo
     const outcome = await persist({ decoded, scope: { tenantId: 'tenant-1', workspaceId: null } })
       .catch((error) => error)
     return { calls, outcome }
@@ -182,6 +183,12 @@ async function resumedCaptureCannotOutliveADeletion() {
   const current = await run(async (input) => { asked.push(input); return false })
   assert.equal(current.outcome.persisted, true)
   assert.deepEqual(asked, [{ tenantId: 'tenant-1', projectNo: 'source-project-1', since: startedAt }])
+  // A source column can pad the number. The rows are written, and a deletion is recorded, without the padding.
+  for (const padded of [' source-project-1', 'source-project-1  ', '\u3000source-project-1']) {
+    const { calls, outcome } = await run(async ({ projectNo }) => projectNo === 'source-project-1', padded)
+    assert.deepEqual([outcome.status, outcome.code], [409, 'STOCK_PREPARATION_PROJECT_DELETE_STALE'], JSON.stringify(padded))
+    assert.deepEqual(calls, [])
+  }
 
   for (const [answer, status, code] of [
     [async () => true, 409, 'STOCK_PREPARATION_PROJECT_DELETE_STALE'],

@@ -399,6 +399,32 @@ describe('start a linked workflow', () => {
     await click('record-approval-submit')
     expect(client.sendBatchPushGroup).toHaveBeenCalledWith('plan', 'group', { templateId: 'a', definitionId: 'v1', formData: { number: 'typed' } }, 'reviewed')
   })
+  it.each([['', 'P-2'], ['typed', 'typed']])('takes the project number from the reviewed records, unless one was typed (%s)', async (typed, sent) => {
+    fetchApi.mockResolvedValue(ok({ version: 7, links: [templates[0]], pullBatches }))
+    const client = start(['one'], {
+      fields: [{ id: 'project', name: '项目号', type: 'string' }], rows: [{ id: 'one', version: 1, data: { project: 'P-1' } }],
+    })
+    client.getBatchWorkflowForm.mockResolvedValue({ definitionId: 'v1', independentNodeKeys: [],
+      template: { id: 'a', status: 'published', formFields: [{ id: 'number', type: 'text', label: '项目号', required: false }] } })
+    // Someone corrected the row after the grid was read.
+    client.previewBatchPush.mockImplementation(async (_sheet, input) => {
+      const now = plan(input)
+      now.fields.push({ id: 'project', type: 'string' })
+      Object.assign(now.groups[0].records[0].data, { project: 'P-2' })
+      return now
+    })
+    await click('linked-workflow-start')
+    await flush()
+    expect(get<HTMLInputElement>('record-approval-field-number').value).toBe('P-1')
+    if (typed) await change('record-approval-field-number', typed)
+    await vi.waitFor(() => {
+      expect(get<HTMLInputElement>('record-approval-field-number').value).toBe(sent)
+      expect(get('record-approval-submit').disabled).toBe(false)
+    }, { timeout: 3000 })
+    await click('record-approval-submit')
+    expect(client.sendBatchPushGroup).toHaveBeenCalledWith('plan', 'group', { templateId: 'a', definitionId: 'v1', formData: { number: sent } }, 'reviewed')
+    expect(client.previewBatchPush).toHaveBeenCalledTimes(typed ? 1 : 2)
+  })
 })
 
 describe('workflow links and fixed handler bindings', () => {
