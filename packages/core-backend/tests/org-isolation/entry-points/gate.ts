@@ -11,7 +11,11 @@ export type GateClass = 'non-api' | 'exception' | 'oapi' | 'form' | 'session'
 
 /** A concrete path for a mounted pattern: every parameter gets the given value. */
 export function concretePath(pattern: string, param: (name: string) => string = () => '00000000-0000-4000-8000-000000000000'): string {
-  return pattern.replace(/:(\w+)(\([^)]*\))?\??/g, (_all, name: string) => param(name)).replace(/\*/g, 'x')
+  return pattern.replace(/:(\w+)(\([^)]*\))?\??/g, (_all, name: string, constraint: string | undefined) => {
+    // `:action(assign|unassign)` accepts only those words; any other constraint takes the given value.
+    const words = constraint?.match(/^\(([a-z-]+)(\|[a-z-]+)+\)$/)
+    return words ? words[1]! : param(name)
+  }).replace(/\*/g, 'x')
 }
 
 export function gateClass(method: string, pattern: string): GateClass {

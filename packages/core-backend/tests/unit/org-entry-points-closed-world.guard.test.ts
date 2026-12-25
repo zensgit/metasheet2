@@ -13,9 +13,11 @@ import http from 'node:http'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { collectRuntimeInventory, type RuntimeInventory } from '../org-isolation/entry-points/collect-runtime'
 import { concretePath, gateClass } from '../org-isolation/entry-points/gate'
+import { OPEN_WRITE_PROBES } from '../org-isolation/entry-points/probes'
 import { entryRows, httpRows, MERGED_SLICES, type EntryRow } from '../org-isolation/entry-points/rows'
 import { nonHttpEntryIds, runtimeSourceFiles, scanSource, type SourceSite, type StaticScan } from '../org-isolation/entry-points/scan-static'
 import { FAMILIES, MIDDLEWARE_LAYERS } from '../org-isolation/manifests/entry-points'
+import { OPEN_WRITE_CASES, READ_CASES, SEALED_WRITE_CASES } from '../org-isolation/manifests/matrix-expectations'
 
 /**
  * Registration sites the walk cannot reach, each with why. A site that becomes reachable (or disappears) reds, so
@@ -68,6 +70,20 @@ const UNMOUNTED_ROUTE_FILES = [
 /** One request per registration; a second registration of the same method and path cannot be reached. */
 const askedRows = (): EntryRow[] => httpRows()
   .filter(row => row.kind === 'route' && !/ #\d+$/.test(row.key) && !NOT_ASKED.includes(row.key))
+
+/**
+ * Data rows that have no object-level case yet, per family (attendance rows are the AOI ADR's to prove and are not
+ * counted here). Every session row already has its gate case; these still owe the object assertions.
+ */
+const PENDING_OBJECT_CASES: Readonly<Record<string, number>> = {
+  'MX-01': 21, 'MX-02': 1, 'MX-03': 28, 'MX-04': 13, 'MX-05': 7, 'MX-06': 7, 'MX-08': 1, 'MX-10': 6,
+  'MX-11': 3, 'MX-12': 18, 'MX-13': 45, 'MX-14': 7, 'MX-15': 2, 'MX-16': 32, 'MX-17': 7, 'MX-18': 201,
+  'MX-19': 6, 'MX-20': 18, 'MX-21': 96, 'MX-22': 15, 'MX-23': 19, 'MX-24': 7, 'MX-25': 10, 'MX-26': 30,
+  'MX-27': 2, 'MX-28': 97, 'MX-29': 9, 'MX-30': 9, 'MX-31': 17, 'MX-32': 35, 'MX-33': 68, 'MX-34': 7,
+  'MX-37': 8, 'MX-38': 2, 'MX-39': 9, 'MX-40': 214, 'MX-42': 70, 'MX-43': 8, 'MX-44': 9, 'MX-50': 6,
+  'MX-51': 9, 'MX-52': 18, 'MX-53': 12, 'MX-54': 1, 'MX-55': 7, 'MX-56': 2, 'MX-60': 2, 'MX-61': 11,
+  'MX-62': 10, 'MX-63': 1, 'MX-65': 5, 'MX-66': 4, 'MX-68': 3,
+}
 
 const siteKey = (site: SourceSite): string => `${site.file} ${site.within} ${site.callee}(${site.arg})`
 
@@ -227,7 +243,9 @@ describe('the rows are consistent', () => {
   })
 
   it('platform and empty rows say so in both columns', () => {
-    expect(rows.filter(row => (row.status === 'platform') !== (row.target === 'platform')).map(row => row.caseId)).toEqual([])
+    // A platform surface that lets a non-platform caller through is a gap; its target is still `platform`.
+    expect(rows.filter(row => row.status === 'platform' && row.target !== 'platform').map(row => row.caseId)).toEqual([])
+    expect(rows.filter(row => row.target === 'platform' && row.status !== 'platform' && row.status !== 'gap').map(row => row.caseId)).toEqual([])
     expect(rows.filter(row => (row.status === 'empty') !== (row.target === 'empty')).map(row => row.caseId)).toEqual([])
   })
 
@@ -254,5 +272,39 @@ describe('the auth column is what the server does without credentials', () => {
 
   it('a row that claims no authentication really answers an anonymous caller', () => {
     expect(routes().filter(row => row.auth === 'none' && answered(row) === 401).map(row => row.key)).toEqual([])
+  })
+})
+
+describe('object-level cases: what is proven, and what is still owed', () => {
+  const byKey = new Map(entryRows().map(row => [row.key, row]))
+  const cases = { ...READ_CASES, ...OPEN_WRITE_CASES, ...SEALED_WRITE_CASES }
+
+  it('every case names a row, and agrees with its status', () => {
+    expect(Object.keys(cases).filter(key => !byKey.has(key))).toEqual([])
+    const wrong = Object.entries(cases).filter(([key, [asked, through]]) => {
+      const row = byKey.get(key)!
+      return asked === '' || (row.status === 'sealed' ? through !== '' : row.status !== 'gap' || through === '')
+    })
+    expect(wrong.map(([key]) => key), 'a sealed row lets nobody through; a gap row with a case shows somebody getting through').toEqual([])
+  })
+
+  it('reads are GETs, writes are not, and every open write has a probe', () => {
+    expect(Object.keys(READ_CASES).filter(key => byKey.get(key)?.method !== 'GET')).toEqual([])
+    expect([...Object.keys(OPEN_WRITE_CASES), ...Object.keys(SEALED_WRITE_CASES)].filter(key => byKey.get(key)?.method === 'GET')).toEqual([])
+    expect(Object.keys(OPEN_WRITE_CASES).filter(key => !OPEN_WRITE_PROBES.some(probe => probe.row === key))).toEqual([])
+  })
+
+  /**
+   * A new data row reds here until it gets a case in matrix-expectations.ts or is counted; the slice that seals a family
+   * writes its cases and lowers its number. MO-S3 needs every number gone together with every gap.
+   */
+  it('pending object cases, family by family', () => {
+    const pending: Record<string, number> = {}
+    for (const row of entryRows()) {
+      // Attendance rows are only registered here: their cases come with the AOI slices.
+      if ((row.status !== 'gap' && row.status !== 'sealed') || row.owner === 'AOI' || row.key in cases) continue
+      pending[row.family] = (pending[row.family] ?? 0) + 1
+    }
+    expect(pending).toEqual(PENDING_OBJECT_CASES)
   })
 })
