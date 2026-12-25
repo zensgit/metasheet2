@@ -44,6 +44,7 @@ describe('registered stock preparation contracts', () => {
     expect(details.properties.reviewItems.description).toContain('A row and a review item may refer to the same line')
     expect(details.properties.reviewItems.description).toContain('Lines with position_ambiguous, part_unclear or parent_unclear are matched to none, so no row compares their quantity or position')
     expect(details.properties.reviewItems.description).toContain('Such a row has null quantities and units, and says nothing about them')
+    expect(details.properties.reviewItems.description).toContain('several such rows can belong to one item')
     expect(details.properties.reviewItems.description).toContain('With code_missing no row says positionChanged')
     expect(details.properties.rows.items.properties.changes.description).toContain('levelChanged is only for a line without a drawing number')
     const { required, properties } = details.properties.reviewItems.items
