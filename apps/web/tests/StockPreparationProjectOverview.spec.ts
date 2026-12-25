@@ -643,6 +643,10 @@ describe('PO-MIRROR — the web posture and the plugin\'s `projectOverviewPostur
     expect(word('failed', 'STOCK_PREP_LARGE_WRITE_UNFINISHED', 0)).toBe('上次没有写完')
     expect(word('failed', 'SELECT_OPTION_NOT_FOUND')).toBe('有些行没有写进去')
     expect(word('previewed', 'STOCK_PREP_PULL_HELD')).toBe('上次拉取未写入')
+    // A first pull that reached nothing is not 「还没拉过」.
+    expect(word('previewed', 'STOCK_PREP_PULL_HELD', 0)).toBe('上次拉取未写入')
+    expect(word('failed', 'SELECT_OPTION_NOT_FOUND', 0)).toBe('有些行没有写进去')
+    expect(word('previewed', null, 0)).toBe('还没拉过')
     // A preview the person did not write, a finished pull, and a project from before the codes existed.
     expect(word('previewed', null)).toBe('可以导出')
     expect(word('applied', null)).toBe('可以导出')

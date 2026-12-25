@@ -264,8 +264,21 @@ describe('operatorNextStep — 设计稿 §4.2 七条规则(优先级从上到�
     expect(result.zh).not.toContain('都在多维表里')
     expect(operatorNextStep({ ...base, pullGap: 'held', canPull: false }).action).toBeNull()
     expect(operatorNextStep({ ...base, pullGap: 'held', justConfirmed: true }).key).toBe('resync')
+    // What a pull shows about held rows depends on the project's size; both ways it says why and what to do.
+    expect(result.zh).toContain('再拉取一次,结果里会写明原因和下一步。')
     // No gap: the rules read as before.
     expect(operatorNextStep({ ...base, hasExported: false, pullGap: null }).key).toBe('fill')
+  })
+
+  it.each([{ boardFound: false }, { pulledRowCount: 0 }])('a first pull that was stopped is not 「还没有数据,先拉进来」 (%o)', (empty) => {
+    const held = operatorNextStep({ ...base, hasExported: false, ...empty, pullGap: 'held' })
+    expect(held.key).toBe('pull-gap')
+    expect(held.zh).toBe('上次拉取有几行要先确认,所以没有写入,表里还没有数据。再拉取一次,结果里会写明原因和下一步。')
+    expect(operatorNextStep({ ...base, ...empty, pullGap: 'held', canPull: false }).zh).toBe('上次拉取有几行要先确认,所以没有写入,表里还没有数据。请联系拉取人员处理。')
+    for (const pullGap of ['unfinished', 'partial'] as const) expect(operatorNextStep({ ...base, ...empty, pullGap }).key).toBe('pull-gap')
+    expect(operatorNextStep({ ...base, ...empty, pullGap: null }).key).toBe('pull')
+    // A table that could not be read is neither empty nor full of earlier data.
+    expect(operatorNextStep({ ...base, ...empty, rowsUnread: true, pullGap: 'held' }).zh).toBe('上次拉取有几行要先确认,所以没有写入。再拉取一次,结果里会写明原因和下一步。')
   })
 
   it('5. 已写入且未导出 → 到多维表填写这个项目', () => {
@@ -728,6 +741,19 @@ describe('三处徽标同词一致 (P0-6) — home card / workspace title / sync
         expect(root.querySelector('[data-testid="stock-prep-operator-home-card-action"]')).toBeNull()
       } finally { unmount() }
     }
+  })
+
+  it.each([[0, '所以没有写入,表里还没有数据'], [null, '所以没有写入。再拉取一次']])('a first pull that was stopped: the list says so instead of 「还没拉过」, and speaks of no earlier data (rows: %s)', (pulledRowCount, note) => {
+    const { root, unmount } = mountIsolated(StockPreparationOperatorHome as Component, {
+      scope: SCOPE, canPull: true, directoryLoaded: true,
+      directory: directoryWith({ archived: false, pulledRowCount, lastPullOutcome: 'previewed', lastPullCode: 'STOCK_PREP_PULL_HELD' }),
+    })
+    try {
+      expect(root.querySelector('[data-testid="stock-prep-operator-home-card-badge"]')?.textContent?.trim()).toBe('上次拉取未写入')
+      const text = root.querySelector('[data-testid="stock-prep-operator-home-pull-gap"]')?.textContent ?? ''
+      expect(text).toContain(note)
+      expect(text).not.toContain('之前拉取的数据')
+    } finally { unmount() }
   })
 
   it.each([

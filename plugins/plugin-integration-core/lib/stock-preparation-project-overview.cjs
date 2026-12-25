@@ -219,16 +219,14 @@ const PULL_INCOMPLETE_POSTURE = Object.freeze({
   held: Object.freeze({ key: PULL_INCOMPLETE_POSTURE_KEY, zh: '上次拉取未写入', en: 'Last pull not written', tone: 'warning' }),
 })
 
-function pullIncompletePosture(input, pulled) {
+// Said without looking at the row count: an empty table whose first pull was stopped is not 「还没拉过」 either.
+function pullIncompletePosture(input) {
   const governed = input.refreshStatus !== undefined && input.refreshStatus !== null && input.refreshStatus !== 'not_governed'
   if (governed) return null
   if (input.lastPullOutcome === 'failed') {
-    // Said without looking at the row count: a write that broke off may not have been counted yet.
-    if (input.lastPullCode === PROJECT_TARGET_PULL_CODE_WRITE_UNFINISHED) return PULL_INCOMPLETE_POSTURE.unfinished
-    return pulled > 0 ? PULL_INCOMPLETE_POSTURE.partial : null
+    return input.lastPullCode === PROJECT_TARGET_PULL_CODE_WRITE_UNFINISHED ? PULL_INCOMPLETE_POSTURE.unfinished : PULL_INCOMPLETE_POSTURE.partial
   }
-  const held = input.lastPullOutcome === 'previewed' && input.lastPullCode === PROJECT_TARGET_PULL_CODE_HELD
-  return held && pulled > 0 ? PULL_INCOMPLETE_POSTURE.held : null
+  return input.lastPullOutcome === 'previewed' && input.lastPullCode === PROJECT_TARGET_PULL_CODE_HELD ? PULL_INCOMPLETE_POSTURE.held : null
 }
 
 function projectOverviewPosture(input = {}) {
@@ -243,10 +241,9 @@ function projectOverviewPosture(input = {}) {
   }
   const blockedPull = refreshBlockedPosture(input)
   if (blockedPull) return blockedPull
-  const pulled = nonNegativeInt(input.pulledRowCount)
-  const incomplete = pullIncompletePosture(input, pulled)
+  const incomplete = pullIncompletePosture(input)
   if (incomplete) return incomplete
-  if (pulled > 0) return POSTURE_READY
+  if (nonNegativeInt(input.pulledRowCount) > 0) return POSTURE_READY
   return POSTURE_NOT_PULLED
 }
 

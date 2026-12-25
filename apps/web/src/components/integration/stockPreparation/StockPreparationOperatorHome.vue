@@ -1469,9 +1469,10 @@ function workNote(card: StockPrepHomeCard): string {
 
 function pullGapNote(card: StockPrepHomeCard): string {
   if (card.posture.key !== 'pull_incomplete' || card.postureFromMemory) return ''
-  const gap = stockPrepPullGap(directoryRows.value.get(card.projectNo) ?? {})
+  const row = directoryRows.value.get(card.projectNo)
+  const gap = stockPrepPullGap(row ?? {})
   if (!gap) return ''
-  const step = stockPrepPullGapStep(gap, props.canPull)
+  const step = stockPrepPullGapStep(gap, props.canPull, row?.pulledRowCount ?? null)
   return bi(step.zh, step.en)
 }
 

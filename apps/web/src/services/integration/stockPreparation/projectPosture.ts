@@ -227,11 +227,10 @@ export function stockPrepPosture(input: StockPrepPostureInput): StockPrepPosture
   // that IS known says more than "this screen cannot see the pull").
   const blockedPull = refreshBlockedPosture(input)
   if (blockedPull) return blockedPull
-  const pulled = input.pulledRowCount ?? 0
+  // Also for an empty table: a first pull that was stopped is not 「还没拉过」.
   const gap = stockPrepPullGap(input)
-  // Only a known empty table rules out earlier rows. An unfinished write matters even then.
-  if (gap && (gap === 'unfinished' || input.pulledRowCount === null || pulled > 0)) return PULL_INCOMPLETE[gap]
+  if (gap) return PULL_INCOMPLETE[gap]
   if (input.progressUnknown) return UNKNOWN
-  if (pulled > 0) return READY
+  if ((input.pulledRowCount ?? 0) > 0) return READY
   return NOT_PULLED
 }

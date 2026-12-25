@@ -151,7 +151,7 @@ function normalizeAuditCreatedAt(createdAt) {
 
 /**
  * The last time ONE project's materials workbook left the system, from the values-free audit trail.
- * 项目备料页's reader — one project, one row, exact.
+ * 项目备料页's reader — one project, exact.
  *
  * DEGRADES, never fails: an audit store without `list` (or one that throws) yields `null` and the
  * board still answers. The timestamp is a convenience on a status bar — a page that 500s because a
@@ -178,12 +178,12 @@ async function lastExportAtFor(audit, { tenantId, projectNo }) {
       tenantId,
       projectId: projectNo,
       action: PREP_LINE_EXPORT_AUDIT_ACTION,
-      limit: 1,
+      limit: EXPORT_AUDIT_WINDOW,
     })
     const entries = result && Array.isArray(result.entries) ? result.entries : []
-    const first = entries[0]
-    if (!first || !first.createdAt) return null
-    return normalizeAuditCreatedAt(first.createdAt)
+    // A refused export delivered nothing, as in the directory's reader below.
+    const delivered = entries.find((entry) => entry && entry.mode !== PREP_LINE_EXPORT_REFUSED_MODE)
+    return delivered && delivered.createdAt ? normalizeAuditCreatedAt(delivered.createdAt) : null
   } catch {
     return null
   }

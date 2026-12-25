@@ -1524,8 +1524,16 @@ const canRunPull = computed<boolean>(() => canRunStockPrepProjectSync(auth.getAc
  * is how the helper is told "there is something to show, render no empty state at all".
  */
 const emptyPlain = computed<StockPrepPlainEntry | null>(() => {
-  if (board.value) return null
+  // Nothing is known about the table while the page is still reading.
+  if (board.value || busy.value) return null
   if (openedProjectNo.value === '') return null
+  // The first pull was stopped or broke off. The next-step bar says what to do.
+  if (pullGap.value) {
+    const gap = PULL_INCOMPLETE[pullGap.value]
+    return rowsUnread.value
+      ? { zh: `${gap.zh}。`, en: `${gap.en}.` }
+      : { zh: `${gap.zh},表里还没有数据。`, en: `${gap.en}; the table is still empty.` }
+  }
 
   // THE ANSWER IS RIGHT BELOW THIS SENTENCE, so say so.
   //
@@ -1635,12 +1643,15 @@ const pullStateText = computed<string>(() => {
   // platform-admin — so on an operator's own successful pull it stays null, and reading it here was
   // what made the bar say 「还没从 PLM 拉过这个项目」 over a table full of rows they had just
   // imported. If there are rows for this project, it has been pulled. That is not an inference.
+  // Not from the badge: open decisions come first there, and the write is still unfinished behind them.
+  const gap = pullGap.value && PULL_INCOMPLETE[pullGap.value]
+  if (gap) {
+    if (!current.pullTargetReady) return bi(gap.zh, gap.en)
+    return current.pulledRowCount > 0
+      ? bi(`${gap.zh},表里现在有 ${current.activePulledRowCount} 行可以用`, `${gap.en}; ${current.activePulledRowCount} usable row(s) in the table now`)
+      : bi(`${gap.zh},表里还没有数据`, `${gap.en}; the table is still empty`)
+  }
   if (current.pulledRowCount > 0) {
-    // Not from the badge: open decisions come first there, and the write is still unfinished behind them.
-    const gap = pullGap.value && PULL_INCOMPLETE[pullGap.value]
-    if (gap) {
-      return bi(`${gap.zh},表里现在有 ${current.activePulledRowCount} 行可以用`, `${gap.en}; ${current.activePulledRowCount} usable row(s) in the table now`)
-    }
     if (current.activePulledRowCount < current.pulledRowCount) {
       return bi(
         `已拉进来,${current.activePulledRowCount} 行可以用(另有 ${current.pulledRowCount - current.activePulledRowCount} 行已失效)`,
@@ -1845,6 +1856,8 @@ const pullGap = computed<StockPrepPullGap | null>(() => stockPrepPullGap({
   lastPullCode: projectTarget.value?.lastPullCode,
   refreshStatus: refreshStanza.value?.status,
 }))
+/** Not known whether the table holds rows. The board answers 404 for an unreadable table too, so then the sheet's own count decides. */
+const rowsUnread = computed<boolean>(() => (board.value ? !board.value.pullTargetReady : projectTarget.value?.rowCount !== 0))
 /** The project whose sheet state was read since the last pull on this page. */
 let progressReadFor = ''
 watch(() => syncBusy.value || largeBomRunning.value, () => { progressReadFor = '' }, { flush: 'sync' })
@@ -1911,12 +1924,13 @@ function openRefreshQueue(): void {
  * 500 would wrongly say "never pulled").
  */
 const nextStep = computed<OperatorNextStepResult | null>(() => {
-  if (!openedProjectNo.value || visibleErrorCode.value) return null
+  if (!openedProjectNo.value || visibleErrorCode.value || (busy.value && !board.value)) return null
   if (posture.value.key === 'unknown' || (progressUnknown.value && syncBusy.value && !largeBomRunning.value)) return null
   const stanza = refreshStanza.value
   const step = operatorNextStep({
     boardFound: board.value !== null,
     pulledRowCount: board.value?.pulledRowCount ?? 0,
+    rowsUnread: rowsUnread.value,
     missingComponentsCount: missingComponentsCount.value,
     // PR-7: rule 3 reads the LEDGER part only; the holds go to rule 3b below.
     pendingDecisionCount: ledgerPending.value,

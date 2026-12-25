@@ -1560,6 +1560,54 @@ describe('PT-BOARD — 项目备料页 says which sheet is the project\'s own', 
     }
   })
 
+  it.each([
+    ['no board yet, so no badge', undefined, () => routeBoardApi()],
+    ['a board without rows', '上次拉取未写入', () => routeBoardWithRows({ pulledRowCount: 0, activePulledRowCount: 0 })],
+  ])('a first pull that was stopped says so, not 「还没有数据,先拉进来」 (%s)', async (_name, badge, route) => {
+    route()
+    const target = targetState({ rowCount: 0, activeRowCount: 0, lastPullOutcome: 'previewed', lastPullCode: 'STOCK_PREP_PULL_HELD' })
+    const root = mount(StockPreparationProjectBoardView as Component, { scope: SCOPE, projectNo: PROJECT, projectTargetApi: targetDouble([], [target]) })
+    await flush()
+    expect(testid(root, 'stock-prep-project-board-posture')?.textContent).toBe(badge)
+    expect(testid(root, 'stock-prep-project-board-next-step')?.dataset.nextStep).toBe('pull-gap')
+    expect(root.textContent).toContain('上次拉取未写入,表里还没有数据')
+    for (const wrong of ['这个项目号在您这里还没有数据', '还没从 PLM 拉过这个项目', '之前拉取的数据']) expect(root.textContent).not.toContain(wrong)
+  })
+
+  it('does not call the table empty, or full of earlier data, before it was read or when it could not be read', async () => {
+    const target = targetState({ lastPullOutcome: 'previewed', lastPullCode: 'STOCK_PREP_PULL_HELD' })
+    const open = () => mount(StockPreparationProjectBoardView as Component, { scope: SCOPE, projectNo: PROJECT, projectTargetApi: targetDouble([], [target]) })
+    let answer: (response: Response) => void = () => {}
+    h.apiFetch.mockImplementation((path: string) => (path.includes('/board')
+      ? new Promise<Response>((resolve) => { answer = resolve }) : Promise.resolve(refused(404, 'NOT_ROUTED_IN_THIS_SUITE'))))
+    const root = open()
+    await flush()
+    for (const wrong of ['还没有数据', '之前拉取的数据']) expect(root.textContent).not.toContain(wrong)
+    for (const early of ['empty', 'next-step']) expect(testid(root, `stock-prep-project-board-${early}`), early).toBeNull()
+    answer(refused(500, 'INTERNAL'))
+    await flush()
+    expect(testid(root, 'stock-prep-project-board-error')).not.toBeNull()
+    expect(testid(root, 'stock-prep-project-board-empty')?.textContent?.trim()).toBe('上次拉取未写入。')
+    unmountAll()
+
+    // The board's 404 also stands for a table it could not read; the sheet's own count is unknown then.
+    h.apiFetch.mockImplementation(() => Promise.resolve(refused(404, 'STOCK_PREPARATION_PROJECT_BOARD_NOT_FOUND')))
+    target.rowCount = target.activeRowCount = null
+    const missing = open()
+    await flush()
+    expect(testid(missing, 'stock-prep-project-board-empty')?.textContent?.trim()).toBe('上次拉取未写入。')
+    expect(testid(missing, 'stock-prep-project-board-next-step')?.textContent).toContain('先确认')
+    for (const wrong of ['还没有数据', '之前拉取的数据']) expect(missing.textContent).not.toContain(wrong)
+    unmountAll()
+
+    // The board came, but its table could not be read: the zero is only a placeholder.
+    routeBoardWithRows({ pullTargetReady: false, pulledRowCount: 0, activePulledRowCount: 0 })
+    const unread = open()
+    await flush()
+    expect(testid(unread, 'stock-prep-project-board-pull-state')?.textContent).toContain('上次拉取未写入')
+    for (const wrong of ['表里还没有数据', '之前拉取的数据']) expect(unread.textContent).not.toContain(wrong)
+  })
+
   it('shows the board before the sheet answers, without guessing progress or the next step', async () => {
     routeBoardWithRows()
     let answer: (state: StockPrepProjectTargetState) => void = () => {}
