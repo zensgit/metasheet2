@@ -15,6 +15,12 @@ import { recordElearningOpenCompletion } from '../../src/services/elearning-open
 import type { readAssignmentResultsAnalysis } from '../../src/services/elearning-assignment-results-analysis'
 import type { ElearningExportableAssignmentCohortPage } from '../../src/services/elearning-assignment-results-cohorts'
 import type { saveResultSnapshot } from '../../src/services/elearning-assignment-results-snapshot'
+import { createElearningOnboardingRouter } from '../../src/routes/elearning-onboarding'
+import { listElearningLearnerCourses } from '../../src/services/elearning-learner-courses'
+import { runDueElearningOnboarding } from '../../src/services/elearning-onboarding'
+import { startElearningWatch, recordElearningHeartbeat } from '../../src/services/elearning-watch-progress'
+import { startElearningExam, submitElearningExam } from '../../src/services/elearning-exam'
+import { collectElearningNotificationEvents } from '../../src/services/elearning-notification-events'
 import { usePinnedServer } from '../utils/pinned-server'
 
 const DATABASE_URL = process.env.DATABASE_URL
@@ -68,6 +74,10 @@ const app = express().use('/api/elearning', authenticate)
 const router = createElearningAssignmentResultsRouter({ db, env })
 if (!router) throw new Error('assignment result test flags did not enable the router')
 app.use(router)
+const trainingEnv = { ...env, ELEARNING_ONBOARDING_ENABLED: 'true', ELEARNING_MEDIA_ENABLED: 'true' }
+const training = createElearningOnboardingRouter({ db, env: trainingEnv })
+if (!training) throw new Error('onboarding test flags did not enable the router')
+app.use(training)
 const pinned = usePinnedServer()
 pinned.setApp(app)
 
@@ -205,6 +215,22 @@ afterAll(async () => {
   }
 })
 
+async function videoExamCourse() {
+  const mediaId = randomUUID()
+  await client.query(
+    `INSERT INTO elearning_media(id,org_id,storage_key,mime_type,magic_mime_type,size_bytes,sha256,duration_ms,status,created_by)
+     VALUES ($1,$2,$3,'video/mp4','video/mp4',1024,$4,10000,'ready',$5)`,
+    [mediaId, org, randomUUID(), 'b'.repeat(64), admin],
+  )
+  return publishElearningCourse(db, {
+    orgId: org, actorId: admin, requestId: randomUUID(), title: 'Exam roster', mediaId,
+    passScore: 6, maxAttempts: 1, questions: [{
+      questionType: 'single_choice', prompt: 'Pick one',
+      options: [{ id: 'a', text: 'A' }, { id: 'b', text: 'B' }], correctOptionIds: ['a'], points: 10,
+    }],
+  })
+}
+
 describe('assignment result HTTP with ordinary JWT sessions and native PG records', () => {
   it('selects, confirms and refreshes an entire roster without changing existing record identities', async () => {
     const listed = await list(learningAdmin)
@@ -286,19 +312,7 @@ describe('assignment result HTTP with ordinary JWT sessions and native PG record
   })
 
   it('requires grade management for exam rosters even before an attempt and rechecks saved bookmarks', async () => {
-    const mediaId = randomUUID()
-    await client.query(
-      `INSERT INTO elearning_media(id,org_id,storage_key,mime_type,magic_mime_type,size_bytes,sha256,duration_ms,status,created_by)
-       VALUES ($1,$2,$3,'video/mp4','video/mp4',1024,$4,60000,'ready',$5)`,
-      [mediaId, org, randomUUID(), 'b'.repeat(64), admin],
-    )
-    const exam = await publishElearningCourse(db, {
-      orgId: org, actorId: admin, requestId: randomUUID(), title: 'Exam roster', mediaId,
-      passScore: 6, maxAttempts: 1, questions: [{
-        questionType: 'single_choice', prompt: 'Pick one',
-        options: [{ id: 'a', text: 'A' }, { id: 'b', text: 'B' }], correctOptionIds: ['a'], points: 10,
-      }],
-    })
+    const exam = await videoExamCourse()
     assignmentId = randomUUID()
     await client.query(
       `INSERT INTO elearning_assignments(id,org_id,course_version_id,assigned_by,source_key,request_hash,request_hash_version)
@@ -335,5 +349,162 @@ describe('assignment result HTTP with ordinary JWT sessions and native PG record
     await replaceElearningAdminScopes(db, { orgId: org, actorId: admin, targetUserId: manager, reason: 'fixture', scopes: [] })
     expect(await open(tokens.get(manager)!, saved.sheetId, 403)).toEqual({ error: 'scope_required' })
     expect(await post(manager, 2, 403)).toEqual({ error: 'scope_required' })
+  })
+})
+
+describe('new hire training with the real administrator session and rollback-only roster', () => {
+  const root = '/api/elearning/onboarding'
+  const get = <T>(suffix = '', status = 200) => request<T>(root + suffix, tokens.get(learningAdmin)!, status)
+  const send = (suffix: string, body: object, status = 200) =>
+    request(root + suffix, tokens.get(learningAdmin)!, status, { body })
+
+  async function setup() {
+    await client.query(`INSERT INTO platform_app_instances
+      (tenant_id,workspace_id,app_id,plugin_id,project_id,status,config_json)
+      VALUES ($1,$1,'elearning','plugin-elearning','Synthetic','active','{"notificationsEnabled":false}'::jsonb)`, [org])
+    const published = await videoExamCourse()
+    const { today, courses } = await get<{ today: string; courses: unknown[] }>()
+    expect(courses).toEqual([{ courseVersionId: published.courseVersionId, title: 'Exam roster' }])
+    const input = { courseVersionId: published.courseVersionId, hireFrom: today, dueDays: 7 }
+    await client.query('UPDATE users SET hire_date = $1 WHERE id = $2', [today, a])
+    await client.query('UPDATE users SET hire_date = $1::date + 1 WHERE id = $2', [today, b])
+    await client.query('UPDATE users SET hire_date = $1::date - 1 WHERE id = $2', [today, manager])
+    // Admin belongs to two active organizations. One account date is ambiguous.
+    await client.query('UPDATE users SET hire_date = $1 WHERE id = $2', [today, admin])
+    return { input, published, path: '/' + published.courseVersionId }
+  }
+
+  it('previews, assigns once, requires video progress, grades and reports only the onboarding batches', async () => {
+    const { input, published, path } = await setup()
+    await client.query(`UPDATE platform_app_instances SET config_json='{"notificationsEnabled":true}'::jsonb
+      WHERE tenant_id=$1 AND app_id='elearning'`, [org])
+    expect(await send('/preview', input)).toEqual({ eligibleCount: 1, missingHireDateCount: 1 })
+    expect(await send('', input)).toEqual({ ok: true })
+    expect(await send('', input, 409)).toEqual({ error: 'conflict' })
+    expect(await get()).toMatchObject({
+      courses: [], rules: [{ ...input, assignedCount: 0, enabled: true }], notifications: { inbox: true, dingTalk: false },
+    })
+    await runDueElearningOnboarding(db, trainingEnv)
+    expect(await get()).toMatchObject({ rules: [{ assignedCount: 1, lastError: null }] })
+    expect(await send(path + '/run', {})).toEqual({ assignedCount: 0 })
+    const records = () => get<{ rows: { deadline: string; assignedAt: string }[] }>(path + '/records?offset=0')
+    const report = await records()
+    expect(report).toMatchObject({ hasMore: false, rows: [{ learnerName: a, courseProgress: 'not_started', score: null }] })
+    expect(Date.parse(report.rows[0].deadline) - Date.parse(report.rows[0].assignedAt)).toBe(7 * 86400000)
+    expect((await client.query(`SELECT user_id FROM meta_record_subscription_notifications
+      WHERE user_id = ANY($1::text[]) AND event_type = 'notification.sent'`, [users])).rows).toEqual([{ user_id: a }])
+    const learner = { orgId: org, userId: a }
+    expect(await listElearningLearnerCourses(db, learner)).toContainEqual(expect.objectContaining({
+      courseVersionId: input.courseVersionId, access: expect.objectContaining({ kind: 'assignment' }), completed: false,
+    }))
+    const start = () => startElearningExam(db, { ...learner, itemId: published.examItemId })
+    await expect(start()).rejects.toMatchObject({ code: 'prerequisite_incomplete' })
+    const watch = await startElearningWatch(db, { ...learner, itemId: published.videoItemId })
+    await client.query(`UPDATE elearning_learning_sessions SET last_event_at = clock_timestamp() - interval '20 seconds'
+      WHERE org_id = $1 AND id = $2`, [org, watch.sessionId])
+    const watched = await recordElearningHeartbeat(db, {
+      ...learner, sessionId: watch.sessionId!, sequence: 1, positionMs: 10000, playing: true,
+    })
+    expect(watched.status).toBe('completed')
+    expect(await records()).toMatchObject({ rows: [{ courseProgress: 'in_progress', score: null }] })
+    const attempt = await start()
+    const submitted = await submitElearningExam(db, {
+      ...learner, attemptId: attempt.attemptId, answers: { [attempt.paper.questions[0].questionRevisionId]: ['a'] },
+    })
+    expect(submitted).toMatchObject({ status: 'graded', passed: true })
+    expect(await records()).toMatchObject({ rows: [{ learnerName: a, courseProgress: 'completed',
+      examStatus: 'passed', score: 10, maxScore: 10, completedAt: expect.any(String) }] })
+    expect(await listElearningLearnerCourses(db, learner)).toContainEqual(expect.objectContaining({
+      courseVersionId: input.courseVersionId, completed: true,
+    }))
+    // Collect into the local outbox only. No delivery adapter is started.
+    await collectElearningNotificationEvents(db, { since: report.rows[0].assignedAt, assignments: true, results: true })
+    const events = await client.query(`SELECT kind FROM elearning_notification_deliveries
+      WHERE org_id = $1 AND recipient_user_id = $2 ORDER BY kind`, [org, a])
+    expect(events.rows).toEqual([{ kind: 'result_published' }, { kind: 'training_available' }])
+  })
+
+  it('reconciles late HR entries after resume and respects revocations, inactive accounts and paused rules', async () => {
+    const { path, input } = await setup()
+    await send('', input)
+    await send(path + '/state', { enabled: false })
+    await runDueElearningOnboarding(db, trainingEnv)
+    expect(await send(path + '/run', {}, 409)).toEqual({ error: 'conflict' })
+    await client.query('UPDATE users SET hire_date=$1, is_active=false WHERE id=$2', [input.hireFrom, b])
+    await send(path + '/state', { enabled: true })
+    expect(await send(path + '/run', {})).toEqual({ assignedCount: 1 })
+    await client.query(`UPDATE elearning_assignment_members SET revoked_at=now(), revoked_by=$3, revocation_reason='fixture'
+      WHERE org_id=$1 AND course_version_id=$2`, [org, input.courseVersionId, admin])
+    await client.query('UPDATE users SET is_active=true WHERE id=$1', [b])
+    expect(await send(path + '/run', {})).toEqual({ assignedCount: 1 })
+    expect(await send(path + '/run', {})).toEqual({ assignedCount: 0 })
+    expect(await get(path + '/records')).toMatchObject({
+      rows: [{ learnerName: a, assignmentStatus: 'revoked' }, { learnerName: b, assignmentStatus: 'assigned' }],
+    })
+    expect(await get(path + '/records?offset=1')).toMatchObject({ rows: [{ learnerName: b }] })
+    expect((await client.query('SELECT id FROM meta_record_subscription_notifications WHERE user_id=ANY($1::text[])', [users])).rows).toHaveLength(0)
+  })
+
+  it('rolls back the assignment and batch link if the inbox write fails, then recovers once', async () => {
+    const { input, path } = await setup()
+    await send('', input)
+    await client.query(`UPDATE platform_app_instances SET config_json='{"notificationsEnabled":true}'::jsonb
+      WHERE tenant_id=$1 AND app_id='elearning'`, [org])
+    const failure: ElearningAdminAccessDb = {
+      ...db,
+      transaction: fn => db.transaction(tx => fn({
+        query: async (sql, values) => {
+          if (sql.includes('INSERT INTO meta_record_subscription_notifications')) throw new Error('synthetic inbox failure')
+          return tx.query(sql, values)
+        },
+      })),
+    }
+    await runDueElearningOnboarding(failure, trainingEnv)
+    expect(await get()).toMatchObject({ rules: [{ assignedCount: 0, lastError: 'unavailable' }] })
+    expect(await send(path + '/run', {})).toEqual({ assignedCount: 1 })
+    expect(await send(path + '/run', {})).toEqual({ assignedCount: 0 })
+    expect(await get()).toMatchObject({ rules: [{ assignedCount: 1, lastError: null }] })
+  })
+
+  it('skips disabled installations, bounds each assignment, and keeps distinct pages across batches', async () => {
+    const { input, path } = await setup()
+    const newUsers = Array.from({ length: 50 }, () => randomUUID())
+    await client.query(`INSERT INTO users(id, name, password_hash, role, is_active, activation_status, hire_date)
+      SELECT id, id, 'fixture', 'user', true, 'activated', $2::date FROM unnest($1::text[]) id`, [newUsers, input.hireFrom])
+    await client.query(`INSERT INTO user_orgs(user_id, org_id, is_active)
+      SELECT id, $2, true FROM unnest($1::text[]) id`, [newUsers, org])
+    await send('', input)
+    await client.query("UPDATE platform_app_instances SET status='inactive' WHERE tenant_id=$1", [org])
+    await runDueElearningOnboarding(db, trainingEnv)
+    expect(await get()).toMatchObject({ rules: [{ assignedCount: 0, lastRunAt: null }] })
+    await client.query("UPDATE platform_app_instances SET status='active' WHERE tenant_id=$1", [org])
+    await runDueElearningOnboarding(db, trainingEnv)
+    expect(await get()).toMatchObject({ rules: [{ assignedCount: 50, lastError: null }] })
+    expect(await send(path + '/run', {})).toEqual({ assignedCount: 1 })
+    type Page = { rows: { learnerName: string }[]; hasMore: boolean }
+    const page = await get<Page>(path + '/records')
+    const next = await get<Page>(path + '/records?offset=50')
+    expect([page.hasMore, page.rows.length, next.hasMore, next.rows.length]).toEqual([true, 50, false, 1])
+    expect([...page.rows, ...next.rows].map(row => row.learnerName).sort()).toEqual([a, ...newUsers].sort())
+  })
+
+  it('requires the current organization and admin rights and rejects untrusted selectors or dates', async () => {
+    const { input, path } = await setup()
+    expect(createElearningOnboardingRouter({ db, env })).toBeNull()
+    for (const id of [a, manager]) {
+      expect(await request(root, tokens.get(id)!, 403)).toEqual({ error: 'forbidden' })
+    }
+    expect(await request(root, sidlessToken, 401)).toEqual({ error: 'unauthenticated' })
+    expect(await request(root, otherOrgToken, 200, { headers: { 'X-Tenant-Id': org } })).toMatchObject({ courses: [], rules: [] })
+    expect(await request(root, otherOrgToken, 409, { body: input })).toEqual({ error: 'course_unavailable' })
+    for (const bad of [{ orgId: otherOrg }, { userIds: [a] }, { dueDays: 0 }, { dueDays: 366 },
+      { hireFrom: '2025-02-29' }, { hireFrom: '2001-01-01' }, { hireFrom: '9999-12-31' }]) {
+      expect(await send('/preview', { ...input, ...bad }, 400)).toEqual({ error: 'invalid_input' })
+    }
+    await send('', input)
+    await client.query('DELETE FROM user_roles WHERE user_id=$1', [learningAdmin])
+    await runDueElearningOnboarding(db, trainingEnv)
+    expect(await request(root, tokens.get(admin)!)).toMatchObject({ rules: [{ assignedCount: 0, lastError: 'owner_unavailable' }] })
+    expect(await get(path + '/records', 403)).toEqual({ error: 'forbidden' })
   })
 })

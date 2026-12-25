@@ -79,7 +79,7 @@ const l = (key: MetaRecordLabelKey) => recordLabel(key, isZh.value)
 const { notifications, unreadCount, loading, error, hasUnread, eventLabel, loadInbox, refreshUnreadCount, markRead, markAllRead } =
   useNotificationInbox(props.apiClient)
 
-// 催办站内通知点了跳审批详情；没有路由（如独立挂载）时只标已读。
+// 没有路由（如独立挂载）时只标已读。
 const router = inject(routerKey, null)
 
 const open = ref(false)
@@ -87,8 +87,18 @@ const alignLeft = ref(false)
 const btnRef = ref<HTMLButtonElement | null>(null)
 const PANEL_WIDTH = 320
 
+function inboxLink(n: MetaRecordSubscriptionNotification) {
+  // Only the fixed learner route can be opened. Never derive tenant or course access from inbox text.
+  const suffix = '\n/learn'
+  if (n.eventType === 'notification.sent' && !n.sheetId && n.message?.endsWith(suffix)
+    && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(n.recordId)) {
+    return { text: n.message.slice(0, -suffix.length).trim(), path: '/learn' }
+  }
+  return parseApprovalNotificationLink(n)
+}
+
 function displayMessage(n: MetaRecordSubscriptionNotification): string {
-  return parseApprovalNotificationLink(n)?.text ?? n.message ?? ''
+  return inboxLink(n)?.text ?? n.message ?? ''
 }
 
 // 客户反馈 2026-09-24 #4c follow-up: the business timezone, fixed 24-hour format — not the browser's zone / locale.
@@ -122,9 +132,8 @@ async function onItemClick(n: MetaRecordSubscriptionNotification): Promise<void>
   if (n.sheetId && n.sheetId.trim() && n.recordId && n.recordId.trim()) {
     emit('navigate', { sheetId: n.sheetId, recordId: n.recordId })
   } else {
-    // 催办站内通知（不挂表、不挂记录，正文末行是审批详情路径）：跳到审批详情。
-    const approvalLink = parseApprovalNotificationLink(n)
-    if (approvalLink && router) void router.push(approvalLink.path).catch(() => undefined)
+    const link = inboxLink(n)
+    if (link && router) void router.push(link.path).catch(() => undefined)
   }
   open.value = false
 }

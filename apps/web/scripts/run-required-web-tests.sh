@@ -611,6 +611,7 @@ npx vitest run \
   tests/elearning-manual-grading-view.spec.ts \
   tests/elearning-learning-profile-client.spec.ts \
   tests/elearning-learning-profile-section.spec.ts \
+  tests/elearning-onboarding.spec.ts \
   tests/elearning-portal-admin.spec.ts \
   tests/elearning-portal-client.spec.ts \
   tests/elearning-portal-learner.spec.ts \

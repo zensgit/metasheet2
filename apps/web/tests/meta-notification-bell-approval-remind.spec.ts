@@ -14,6 +14,7 @@ import { MultitableApiClient } from '../src/multitable/api/client'
 import type { MetaRecordSubscriptionNotification } from '../src/multitable/types'
 import { parseApprovalNotificationLink } from '../src/multitable/utils/approval-notification-link'
 
+const ASSIGNMENT_ID = 'd5372dc2-21b7-4f09-b934-77cf48e9c7de'
 const REMIND_TEXT = '【催办】发起人甲 提醒你处理审批「采购申请」（编号 AP-0001）'
 
 function remindRow(overrides: Partial<MetaRecordSubscriptionNotification> = {}): MetaRecordSubscriptionNotification {
@@ -97,9 +98,43 @@ describe('parseApprovalNotificationLink', () => {
   })
 })
 
-describe('MetaNotificationBell — 催办站内通知', () => {
+describe('MetaNotificationBell — 无数据表的站内通知', () => {
   let mounted: { container: HTMLElement; app: App } | null = null
   afterEach(() => { if (mounted) { mounted.app.unmount(); mounted.container.remove(); mounted = null } })
+
+  it('marks a learning notice read and opens the learner page, never a sheet', async () => {
+    const push = vi.fn(async () => undefined)
+    const onNavigate = vi.fn()
+    const text = '你有新的学习任务，请前往学习中心查看。'
+    const m = mount([remindRow({ id: 'n_learn', recordId: ASSIGNMENT_ID, actorId: null, message: text + '\n/learn' })], { router: { push }, onNavigate })
+    mounted = m
+    await openPanel(m.container)
+    expect(m.container.querySelector('[data-test="notification-message"]')?.textContent).toBe(text)
+    m.container.querySelector<HTMLElement>('[data-test="notification-item"]')!.click()
+    await flush()
+    expect(m.apiClient.markRecordSubscriptionNotificationsRead).toHaveBeenCalledWith(['n_learn'])
+    expect(push).toHaveBeenCalledWith('/learn')
+    expect(onNavigate).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { message: '学习任务\n/learn?courseId=123' },
+    { message: '学习任务\n//learn' },
+    { message: '学习任务\n/learn', sheetId: 'sheet' },
+    { message: '学习任务\n/learn', recordId: 'record' },
+    { message: '学习任务\n/learn', eventType: 'record.updated' as const },
+  ])('does not interpret a non-learner link or a sheet event as learning: %j', async (row) => {
+    const push = vi.fn(async () => undefined)
+    const m = mount([remindRow({ recordId: ASSIGNMENT_ID, ...row })], { router: { push } })
+    mounted = m
+    await openPanel(m.container)
+    const message = m.container.querySelector('[data-test="notification-message"]')
+    if ('eventType' in row) expect(message).toBeNull()
+    else expect(message?.textContent).toBe(row.message)
+    m.container.querySelector<HTMLElement>('[data-test="notification-item"]')!.click()
+    await flush()
+    expect(push).not.toHaveBeenCalled()
+  })
 
   it('opens the exact batch from an assignment notice without entering the full sheet', async () => {
     const path = '/multitable/project%3Asheet/batch?batchInstance=apv_1'

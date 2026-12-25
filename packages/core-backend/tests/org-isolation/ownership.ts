@@ -16,6 +16,11 @@ import { TABLE_CLASSES } from './manifests/table-classes'
 export interface OwnershipBasis { table: string; kind: 'parent' | 'variant' | 'org-column'; name?: string; target: string; id: string | null }
 
 const resolvers: Record<string, (row: Record<string, unknown>) => string | null> = {
+  'learning-assignment-in-record': row => {
+    const id = String(row.record_id ?? '')
+    return String(row.message ?? '').endsWith('\n/learn')
+      && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id) ? id : null
+  },
   // Reminders and receipts use the approval detail path. A pending assignment ends in batchPostPath.
   'approval-path-in-message': row => {
     const last = String(row.message ?? '').split('\n').pop() ?? ''

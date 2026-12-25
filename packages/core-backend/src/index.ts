@@ -400,6 +400,8 @@ import {
   isElearningWatchSurfaceEnabled,
   resolveElearningCatalogFeature,
 } from './elearning/feature-flags'
+import { isElearningOnboardingEnabled } from './elearning/onboarding-flag'
+import { runDueElearningOnboarding } from './services/elearning-onboarding'
 import { createElearningMediaPlaybackRouter } from './routes/elearning-media-playback'
 import { isElearningCreditSurfaceEnabled } from './services/elearning-credit-ledger'
 import { getBootedElearningMediaRangeStore } from './services/elearning-media-runtime'
@@ -3193,6 +3195,16 @@ export class MetaSheetServer {
                     throw new ElearningExamError('unavailable')
                   }
                   return settleExpiredElearningExamAttempt(poolManager.get(), input)
+                },
+              }
+            : undefined,
+        // Tenants and candidates are resolved by core, never by plugin input.
+        elearningOnboarding:
+          manifest.name === 'plugin-elearning' && isElearningOnboardingEnabled()
+            ? {
+                runDue: async () => {
+                  if (!isElearningOnboardingEnabled()) return
+                  await runDueElearningOnboarding(poolManager.get())
                 },
               }
             : undefined,

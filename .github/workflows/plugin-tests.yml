@@ -1293,6 +1293,7 @@ jobs:
             tests/unit/elearning-media-s3.test.ts \
             tests/unit/elearning-media-storage.test.ts \
             tests/unit/elearning-media-validation.test.ts \
+            tests/unit/elearning-onboarding-inbox.test.ts \
             tests/unit/elearning-pilot-routes.test.ts \
             tests/unit/elearning-pilot-runtime.test.ts \
             tests/unit/elearning-app-installation.test.ts \

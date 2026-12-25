@@ -424,6 +424,11 @@ function assertParallelWorkflow(doc) {
         assert.equal(step.run.split(addition).length - 1, 1, 'Gradebook routes must run exactly once')
         assert.ok(step.run.includes(predecessor + addition), 'Keep gradebook routes in the required elearning unit step')
         step.run = step.run.replace(addition, '')
+        const onboarding = '  tests/unit/elearning-onboarding-inbox.test.ts \\\n'
+        const afterMedia = '  tests/unit/elearning-media-validation.test.ts \\\n'
+        assert.equal(step.run.split(onboarding).length - 1, 1, 'Onboarding inbox must run exactly once')
+        assert.ok(step.run.includes(afterMedia + onboarding), 'Keep onboarding inbox in the required elearning unit step')
+        step.run = step.run.replace(onboarding, '')
       }
       if (suite === 'unit' && step.name === 'Run attendance work-date resolver W2 unit') {
         const addition = '  tests/unit/attendance-overnight-preview.test.ts \\\n'
@@ -1159,6 +1164,10 @@ test('removed/filtered/reordered steps, disabled suites and a weakened aggregate
     doc => {
       const step = doc.jobs.unit.steps.find(step => step.name === 'Run elearning V0.1 unit canaries')
       step.run = step.run.replace('  tests/unit/elearning-gradebook-routes.test.ts \\\n', '')
+    },
+    doc => {
+      const step = doc.jobs.unit.steps.find(s => s.name === 'Run elearning V0.1 unit canaries')
+      step.run = step.run.replace('  tests/unit/elearning-onboarding-inbox.test.ts \\\n', '')
     },
     doc => { doc.jobs['attendance-db'].steps.find(step => step.id === 'attendance-real-db-integration').if = false },
     doc => { doc.jobs['multitable-db'].steps.find(step => step.id === 'multitable-real-db-integration').run = 'echo skipped' },

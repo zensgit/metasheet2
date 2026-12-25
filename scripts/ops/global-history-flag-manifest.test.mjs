@@ -39,6 +39,19 @@ test('watch-challenge manifest provenance names the canonical exported flag', ()
   )
 })
 
+test('onboarding requires the assignment and exam flags and explicit opt-in', () => {
+  const spec = GLOBAL_HISTORY_FLAG_BY_KEY.ELEARNING_ONBOARDING_ENABLED
+  assert.equal(spec.source, 'packages/core-backend/src/elearning/onboarding-flag.ts#isElearningOnboardingEnabled')
+  assert.equal(spec.activationValue, 'true')
+  assert.deepEqual(spec.dependsOn, [
+    'ELEARNING_ENABLED',
+    'ELEARNING_CONTENT_ENABLED',
+    'ELEARNING_ASSIGNMENT_ENABLED',
+    'ELEARNING_ASSESSMENT_ENABLED',
+    'ELEARNING_MEDIA_ENABLED',
+  ])
+})
+
 test('online-enrollment manifest provenance names the canonical exported flag', () => {
   const key = 'ELEARNING_ENROLLMENT_ENABLED'
   const spec = GLOBAL_HISTORY_FLAG_BY_KEY[key]

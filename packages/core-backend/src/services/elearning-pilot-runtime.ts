@@ -19,6 +19,7 @@ import {
 import { authenticate } from '../middleware/auth'
 import { rbacGuard, rbacGuardAny } from '../rbac/rbac'
 import { createElearningAnalyticsRouter } from '../routes/elearning-analytics'
+import { createElearningOnboardingRouter } from '../routes/elearning-onboarding'
 import { createElearningAssignmentResultsRouter } from '../routes/elearning-assignment-results'
 import { createElearningCreditRouter } from '../routes/elearning-credit'
 import { createElearningContentRouter } from '../routes/elearning-content'
@@ -532,6 +533,7 @@ export function createElearningPilotRuntime(
     getElearningDepartmentStats:
       opts.getElearningDepartmentStats ?? getElearningDepartmentStats,
   }) : null
+  const onboarding = createElearningOnboardingRouter({ db: { transaction: userAccessTransaction }, env })
   const results = createElearningAssignmentResultsRouter({ db: { transaction: userAccessTransaction }, env })
   if (!portal && !practice && !enrollment && !inner && !credit && !profile && !analytics && !results) return null
 
@@ -545,6 +547,7 @@ export function createElearningPilotRuntime(
   if (credit) router.use(credit)
   if (profile) router.use(profile)
   if (analytics) router.use(analytics)
+  if (onboarding) router.use(onboarding)
   if (results) router.use(results)
   return { router }
 }

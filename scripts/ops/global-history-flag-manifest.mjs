@@ -799,6 +799,22 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     source: 'packages/core-backend/src/elearning/feature-flags.ts:21-26',
   },
   {
+    key: 'ELEARNING_ONBOARDING_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [
+      'ELEARNING_ENABLED',
+      'ELEARNING_CONTENT_ENABLED',
+      'ELEARNING_ASSIGNMENT_ENABLED',
+      'ELEARNING_ASSESSMENT_ENABLED',
+      'ELEARNING_MEDIA_ENABLED',
+    ],
+    conflictsWith: [],
+    danger: 'medium',
+    purpose: 'Default OFF. Enables scheduled onboarding training assignments for eligible new hires in configured organizations.',
+    source: 'packages/core-backend/src/elearning/onboarding-flag.ts#isElearningOnboardingEnabled',
+  },
+  {
     key: 'ELEARNING_ASSIGNMENT_RESULTS_EXPORT_ENABLED',
     type: 'boolean',
     activationValue: 'true',
