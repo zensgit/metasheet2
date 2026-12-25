@@ -47,7 +47,7 @@ describe('a connection failure never repeats a stored credential', () => {
     ['text cut off in the middle', `rejected {"Authorization":"Bearer ${TOKEN}`, 'rejected'],
     ['an escaped quote in the value', `rejected {"Authorization":"Digest a=\\"b\\", response=\\"${TOKEN}\\"","x-tenant-id":"tenant-a"}`, 'x-tenant-id'],
     ['a quoted key', `rejected {"password":"${TOKEN}","host":"db"}`, 'host'],
-    ['a longer key', `rejected access_token=${TOKEN} client_secret: ${TOKEN} host=db`, 'host=db'],
+    ['a longer key', `rejected access_token=${TOKEN} client_secret: ${TOKEN} password2=${TOKEN} host=db`, 'host=db'],
     ['a URL', `cannot parse http://reader:${TOKEN}@db:80/x`, 'db:80/x'],
   ])('that nobody configured, written as %s', (_form, message, kept) => {
     const shown = redact(message)
@@ -61,7 +61,12 @@ describe('a connection failure never repeats a stored credential', () => {
     ['a header with a name of its own', { connection: { headers: { 'X-Site-Pass': TOKEN } } }],
     ['headers kept as text', { connection: { headers: JSON.stringify({ 'X-Site-Pass': TOKEN }) } }],
     ['a token beside the address', { connection: { accessToken: TOKEN } }],
+    ['a private key', { connection: { privateKey: TOKEN } }],
+    ['a setting inside a setting', { connection: { ssl: { key: TOKEN } } }],
+    ['settings kept as text', { connection: { ssl: JSON.stringify({ pfx: TOKEN }) } }],
     ['the bearer token', { credentials: { bearerToken: TOKEN } }],
+    ['an option', { options: { password2: TOKEN } }],
+    ['a header of one endpoint', { options: { endpoints: [{ url: '/items', headers: { Authorization: `Bearer ${TOKEN}` } }] } }],
   ])('that is stored as %s', (_where, config) => {
     expect(redact(`the server said no to ${TOKEN}`, config)).toBe('the server said no to ***')
   })
@@ -72,11 +77,18 @@ describe('a connection failure never repeats a stored credential', () => {
   })
 
   it('and leaves the rest of the message alone', () => {
-    const message = 'connect ECONNREFUSED 10.0.0.1:1433 (tenant-a, attempt 1 of 3)'
+    const message = 'connect ECONNREFUSED 10.0.0.1:1433 for erp.example.test (tenant-a, attempt 1 of 3)'
     expect(redact(message, {
-      connection: { host: '10.0.0.1', headers: { 'x-tenant-id': 'tenant-a', 'X-Attempt': '1' } },
+      connection: { host: '10.0.0.1', headers: { Host: 'erp.example.test', 'x-tenant-id': 'tenant-a', 'X-Attempt': '1' } },
       credentials: { username: 'reader', password: PASSWORD },
     })).toBe(message)
+  })
+
+  it('and does not take long over a long message', () => {
+    for (const part of ['a', 'a-', 'a.', 'a://', 'token="', 'authorization ']) {
+      const message = part.repeat(200_000 / part.length)
+      expect(redact(message).length).toBeGreaterThan(1000)
+    }
   })
 
   it('neither in the log nor in the refusal, when a PLM source has its headers as text', async () => {
@@ -110,13 +122,25 @@ describe('the routes never give back, or audit, a credential that sits in the co
   }
   const stored = (id: string) => getDataSourceManager().getDataSource(id).getConfig().connection
   const add = (id: string, over: Record<string, unknown> = {}) => getDataSourceManager().addDataSource({
-    id, name: id, type: 'plm', connection: { ...connection, ...over }, options: { autoConnect: false, token: TOKEN },
-  } as DataSourceConfig, { ownerId: 'alice', persist: false })
+    id, name: id, type: 'plm', connection: { ...connection, ...over }, options: { autoConnect: false, token: TOKEN, endpoints: [{ url: '/items', headers: { Authorization: TOKEN } }] },
+  } as unknown as DataSourceConfig, { ownerId: 'alice', persist: false })
 
   it('on read, update, credential change and delete', async () => {
     pinned.setApp(app)
     await add('conn-secret')
     const url = '/api/data-sources/conn-secret'
+    const adapter = getDataSourceManager().getDataSource('conn-secret') as unknown as {
+      connect(): Promise<void>
+      onError(error: Error): Promise<void>
+    }
+    vi.spyOn(adapter, 'connect').mockImplementation(async () => {
+      const error = new Error(`the server said no to ${TOKEN}`)
+      await adapter.onError(error)
+      throw error
+    })
+    const tested = await request(pinned.url()).get(`${url}/test`)
+    expect(tested.body.data.error.message).toBe('the server said no to ***')
+
     const answers = [
       await request(pinned.url()).get(url),
       await request(pinned.url()).put(url).send({ name: 'renamed' }),
@@ -128,15 +152,28 @@ describe('the routes never give back, or audit, a credential that sits in the co
       expect(answer.body.data.connection).toEqual({
         url: 'http://127.0.0.1:9', headers: { 'x-tenant-id': 'tenant-a', authorization: '***' },
       })
-      expect(answer.body.data.options).toEqual({ autoConnect: false })
+      expect(answer.body.data.options).toEqual({ autoConnect: false, endpoints: [{ url: '/items', headers: { Authorization: '***' } }] })
     }
     expect(stored('conn-secret')).toEqual(connection)
-    expect((await request(pinned.url()).delete(url)).status).toBe(200)
+    const deleted = await request(pinned.url()).delete(url)
+    expect(deleted.body).toEqual({ ok: true, data: { id: 'conn-secret', removed: true } })
 
     const audited = vi.mocked(auditLog).mock.calls.map(([entry]) => entry)
     expect(audited.map((entry) => entry.action)).toEqual(['update', 'update_credentials', 'delete'])
     expect(JSON.stringify(audited)).not.toContain(TOKEN)
     expect(JSON.stringify(audited)).not.toContain(PASSWORD)
+  })
+
+  it.each([
+    ['auth', `Bearer ${TOKEN}`], ['privateKey', TOKEN], ['clientSecret', TOKEN], ['refresh_token', TOKEN], ['pwd', TOKEN],
+    ['ssl', JSON.stringify({ pfx: TOKEN })],
+  ])('whatever it is called: %s', async (name, value) => {
+    pinned.setApp(app)
+    await add(`conn-${name}`, { [name]: value, encrypt: true, note: '{ not settings' })
+    const shown = (await request(pinned.url()).get(`/api/data-sources/conn-${name}`)).body.data.connection
+    expect(shown).toEqual({
+      url: 'http://127.0.0.1:9', headers: { 'x-tenant-id': 'tenant-a', authorization: '***' }, encrypt: true, note: '{ not settings',
+    })
   })
 
   it('and a form that sends back what it was shown changes nothing', async () => {
