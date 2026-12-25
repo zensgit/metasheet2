@@ -26,6 +26,7 @@ import {
 const props = defineProps<{
   config: Record<string, unknown>
   readOnly: boolean
+  branchDisabled?: boolean
   stepOutputsOn: boolean
   scheduledReadsOn: boolean
   /** Names the other steps of the rule have now. */
@@ -263,14 +264,14 @@ const referenceSentence = computed(() => {
 })
 
 onMounted(() => {
-  void load()
+  if (!props.branchDisabled) void load()
 })
 </script>
 
 <template>
   <div class="ms-cc" data-action-config="call_connection">
     <div v-if="readOnly" class="ms-cc__note" role="status" data-field="callConnectionDisabled">
-      {{ automationLabel('callConnection.disabled', isZh) }}
+      {{ automationLabel(branchDisabled ? 'conditionBranch.stepsOff' : 'callConnection.disabled', isZh) }}
     </div>
     <div
       v-if="!stepOutputsOn && (cfg.ccStepKey !== '' || cfg.ccKeyMode === 'reference' || cfg.ccKeyMode === 'row' || rowColumns.length > 0)"

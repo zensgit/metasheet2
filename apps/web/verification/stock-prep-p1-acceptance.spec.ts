@@ -517,7 +517,7 @@ test.describe('设计稿 §6.2 —— P1 验收', () => {
     expect(pluginSource).toContain('STOCK_PREP_RAIL_GROUPS')
   })
 
-  test('P1-03 就地确认之后,不切 tab 就能看到「回到上面再同步一次」', async ({ page }) => {
+  test('P1-03 就地确认之后,不切 tab 就能看到接下来会怎样', async ({ page }) => {
     const log = await openStockPrepHarness(page, {
       actor: 'operator',
       scenario: 'ready',
@@ -547,17 +547,33 @@ test.describe('设计稿 §6.2 —— P1 验收', () => {
       .poll(() => log.count('POST', '/confirmation-decisions/confirm'), { message: '就地确认必须发出且只发出一次写' })
       .toBe(1)
 
-    // 确认完队列真的清空了,于是空态换成 nothing_pending —— 闭环按钮就挂在这个空态上。
-    const empty = embeddedQueue.locator('[data-testid="stock-prep-confirmation-empty"]')
-    await expect(empty).toBeVisible()
-    await expect(empty).toHaveAttribute('data-empty-state', 'nothing_pending')
-    const resync = embeddedQueue.locator('[data-testid="stock-prep-confirmation-empty-resync"]')
-    await expect(resync).toBeVisible()
-    // 线框 D ④ 的原话,而且是 embedded 专用那一版 —— 它真的会回到本页上面那块同步面板。
-    await expect(resync).toContainText('回到上面再同步一次')
+    // 定过的行留在队列里。这个账号不能拉取,所以说清由拉取人员再同步并确认,不给按钮。
+    await expect(embeddedQueue.locator('[data-testid="stock-prep-confirmation-row"]')).toHaveCount(1)
+    await expect(embeddedQueue.locator('[data-testid="stock-prep-confirmation-settled"]'))
+      .toContainText('选了「几条都留着」的，由拉取人员再同步一次，看过要写几行并确认后写进项目表')
+    await expect(embeddedQueue.locator('[data-testid="stock-prep-confirmation-empty-resync"]')).toHaveCount(0)
+    // 页面顶部的「下一步」说的是同一件事,也不给按钮。
+    const nextStep = page.locator('[data-testid="stock-prep-project-board-next-step"]')
+    await expect(nextStep).toHaveAttribute('data-next-step', 'resync')
+    await expect(nextStep).toContainText('请联系拉取人员再同步一次,由对方确认后写入')
+    await expect(page.locator('[data-testid="stock-prep-project-board-next-step-action"]')).toHaveCount(0)
 
     // 「不切 tab」不是形容词:整个过程结束时,壳渲染的还是同一个面板。
     await expect(page.locator('[data-testid="stock-prep-panel"]')).toHaveAttribute('data-active', 'project-board')
+    expectNoUnmockedRoutes(log)
+  })
+
+  test('P1-03b 从没有要定的行时,拉取人员仍能在面板里「回到上面再同步一次」', async ({ page }) => {
+    const log = await openStockPrepHarness(page, { actor: 'puller', scenario: 'ready', projectNo: SYN_PROJECT_A })
+    await page.route(url => url.pathname.startsWith('/api/integration/stock-preparation/confirmation-decisions'), route => route.fulfill({
+      contentType: 'application/json',
+      body: JSON.stringify({ ok: true, data: { rowCount: 0, byStatus: {}, byResolutionAction: {}, parkedCount: 0, rows: [] } }),
+    }))
+    await page.locator('[data-testid="stock-prep-project-board-confirm-toggle"]').click()
+    const empty = page.locator('[data-testid="stock-prep-confirmation-empty"]')
+    await expect(empty).toHaveAttribute('data-empty-state', 'nothing_pending')
+    // 线框 D ④ 的原话,而且是 embedded 专用那一版 —— 它真的会回到本页上面那块同步面板。
+    await expect(empty.locator('[data-testid="stock-prep-confirmation-empty-resync"]')).toContainText('回到上面再同步一次')
     expectNoUnmockedRoutes(log)
   })
 

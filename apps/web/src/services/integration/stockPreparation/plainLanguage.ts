@@ -31,6 +31,7 @@
 //
 // VALUES-FREE. This module is a static table of constants. It holds no customer value, reads no
 // response, and cannot introduce one: every string below is authored here and committed.
+import { STOCK_PREP_KEPT_ROWS_COPY } from './confirmationOutcomeCopy'
 
 /** One bilingual string. The views' own `bi(zh, en)` picks the side; this module never reads locale. */
 export interface StockPrepPlainText {
@@ -2400,8 +2401,8 @@ export const STOCK_PREP_REFRESH_RENDERING_PLAIN: Record<string, StockPrepPlainEn
   no_project: Object.freeze({
     zh: '还没有打开项目。',
     en: 'No project is open yet.',
-    zhNext: '先在「项目备料」里打开一个项目。',
-    enNext: 'Open a project in “Project prep” first.',
+    zhNext: '先在「项目列表」里打开一个项目。',
+    enNext: 'Open a project from Projects first.',
   }),
 })
 
@@ -3271,7 +3272,7 @@ export const STOCK_PREP_MISSING_COMPONENTS_RESYNC_HINT: StockPrepPlainText = Obj
  * puller or operator ever sees this panel) the page's own fill area further down already explains the
  * missing link next to its own 「打开多维表首页」 button — that explanation names the administrator and
  * 「数据来源与体检」 — so the panel points DOWN at it rather than sending the reader to the page they are
- * on. On 项目工作台 (platform-admin) it points at 项目备料. Neither tail promises that pulling again
+ * on. On 项目工作台 (platform-admin) it points at 项目列表. Neither tail promises that pulling again
  * creates a link, and the first half says "the system or an administrator" because on a deployment
  * without per-project sheets it is an administrator who builds the sheet.
  */
@@ -3288,8 +3289,8 @@ const STOCK_PREP_NO_SHEET_LINK_HINT_TAIL: Readonly<Record<StockPrepNoSheetLinkHi
     en: 'Why there is no link yet is explained next to the other “Open the multitable home” button further down this page.',
   }),
   workspace: Object.freeze({
-    zh: '请在「项目备料」页打开这个项目:能跳就直接跳到备料表,不能会写明原因。',
-    en: 'Open this project on the Project Board page: it jumps straight to the sheet when it can, and says why when it cannot.',
+    zh: '请到「项目列表」打开这个项目:能跳就直接跳到备料表,不能会写明原因。',
+    en: 'Open this project from Projects: it jumps straight to the sheet when it can, and says why when it cannot.',
   }),
 })
 
@@ -3566,14 +3567,14 @@ export const STOCK_PREP_DECISION_ACTION_PLAIN: Record<string, StockPrepPlainEntr
   accept_current: Object.freeze({
     zh: '按现在这条算',
     en: 'Go with the current one',
-    zhNext: '先用当前这条,源头的数据要另外去改。',
-    enNext: 'Use the current row for now; the source data still needs fixing separately.',
+    zhNext: '这次的新数据不采用,要去源系统里改。',
+    enNext: 'The new data is not used; fix it in the source system.',
   }),
   manual_hold: Object.freeze({
     zh: '先挂起,回头再说',
     en: 'Park it for now',
-    zhNext: '现在定不了,挂起来不影响别人继续。',
-    enNext: 'Not decidable right now; parking it does not block anyone else.',
+    zhNext: '现在定不了,先放着。',
+    enNext: 'Not decidable right now, so it is left as it is.',
   }),
 })
 
@@ -4042,9 +4043,9 @@ export const STOCK_PREP_SYNC_REASON_PLAIN: Record<string, StockPrepPlainEntry> =
     enNext: 'Syncing the same data again writes nothing twice; that is the expected result.',
   }),
   /**
-   * THE PROMISE IN THE SECOND LINE IS CONDITIONAL, and the condition is the step before it.
+   * THE SECOND LINE IS CONDITIONAL, and the condition is the step before it.
    *
-   * 「处理完再同步就会写进去」 is true only if those rows actually REACHED the queue, which is what
+   * 「到确认队列定下来」 helps only if those rows actually REACHED the queue, which is what
    * reconcile does. When reconcile is refused they did not, and telling the operator to go and
    * clear a queue that is empty of their work is the middle sentence of a closed loop. So this now
    * names the precondition instead of assuming it; the run report shows the reconcile step
@@ -4053,8 +4054,8 @@ export const STOCK_PREP_SYNC_REASON_PLAIN: Record<string, StockPrepPlainEntry> =
   WRITE_HELD_FOR_CONFIRMATION: Object.freeze({
     zh: '先不写入 —— 等您把拿不准的那几行定下来',
     en: 'Not written yet — waiting for you to decide the uncertain rows',
-    zhNext: '这些行进了「确认队列」的话,处理完再点一次同步就会写进去;如果上面那步「拿不准的交给人」没有跑成,它们还没进队列,得先让它跑起来。',
-    enNext: 'If those rows reached the confirmation queue, clear them there and sync again and it will write. If the step above (the one that queues them) did not run, they are not in the queue yet — that step has to run first.',
+    zhNext: STOCK_PREP_KEPT_ROWS_COPY.held.zh,
+    enNext: STOCK_PREP_KEPT_ROWS_COPY.held.en,
   }),
   WRITE_NO_PLAN: Object.freeze({
     zh: '没有可以执行的计划,所以没有写入',
@@ -4078,8 +4079,8 @@ export const STOCK_PREP_SYNC_REASON_PLAIN: Record<string, StockPrepPlainEntry> =
   WRITE_FAILED: Object.freeze({
     zh: '这一步没有写成,数据没有变化',
     en: 'That did not write; no data was changed',
-    zhNext: '可以再点一次同步;重复同步不会弄乱数据。',
-    enNext: 'You can sync again — re-syncing cannot scramble your data.',
+    zhNext: STOCK_PREP_KEPT_ROWS_COPY.writeFailed.zh,
+    enNext: STOCK_PREP_KEPT_ROWS_COPY.writeFailed.en,
   }),
   /** Batch-refresh phase 0 step 1 — the write refused or stopped by the project write lock. */
   // The run that is writing can be an earlier copy of this very write (the browser sends it again when the connection
@@ -4156,6 +4157,31 @@ export const STOCK_PREP_SYNC_REASON_PLAIN: Record<string, StockPrepPlainEntry> =
     en: 'You chose not to write after the preview, so nothing was written',
     zhNext: '备料表已经建好;需要时再按「从PLM拉取数据」,不会再建第二张表。不要的空表由拉取人员归档。',
     enNext: 'The sheet exists. Press 从PLM拉取数据 whenever you are ready — no second sheet is created. A pull operator archives an empty sheet nobody needs.',
+  }),
+  // Kept duplicates (「几条都留着」): written only on the operator's yes to a prompt that names the groups and rows.
+  WRITE_KEPT_DUPLICATES_DECLINED: Object.freeze({
+    zh: '看完「几条都留着」的说明后您选择了先不写,这次什么都没写入',
+    en: 'You read what “keep them all” would write and chose not to, so nothing was written',
+    zhNext: '需要时再同步一次,看过说明后点「确认写入」就会写进备料表。',
+    enNext: 'Sync again when you are ready, read the note, then press “Write it”.',
+  }),
+  WRITE_KEPT_DUPLICATES_NOT_SHOWN: Object.freeze({
+    zh: '有物料要按「几条都留着」写入,但页面没有把这段说明给您看,所以没有写入,数据没有变化',
+    en: 'Some materials are set to “keep them all”, but this page did not show you the note about them, so nothing was written and nothing changed',
+    zhNext: '请刷新页面后再同步一次;还是这样,请把这一页截图发给平台管理员。',
+    enNext: 'Refresh the page and sync again; if it stays like this, send a screenshot of this page to a platform administrator.',
+  }),
+  WRITE_KEPT_DUPLICATES_UNREADABLE: Object.freeze({
+    zh: '有物料要按「几条都留着」写入,但系统没能算清是几组、几行,所以没有写入,数据没有变化',
+    en: 'Some materials are set to “keep them all”, but the system could not tell how many groups and rows that is, so nothing was written and nothing changed',
+    zhNext: '可以再同步一次重新试算;还是这样,请把这一页截图发给平台管理员,不用反复点。',
+    enNext: 'Sync once more for a fresh preview; if it stays like this, send a screenshot of this page to a platform administrator instead of pressing again.',
+  }),
+  WRITE_KEPT_DUPLICATES_REVIEW_REQUIRED: Object.freeze({
+    zh: '有物料要按「几条都留着」写入,但这次没有先请您确认,系统没有写入,数据没有变化',
+    en: 'Some materials are set to “keep them all”, but you were not asked to confirm them this time, so the system wrote nothing and nothing changed',
+    zhNext: '请重新同步一次:重新试算后会先列出有几组、几行,您看过并点「确认写入」才会写。如果没有出现这段说明又停在这里,请把这一页截图发给平台管理员。',
+    enNext: 'Sync again: after a fresh preview you are shown how many groups and rows there are, and they are written only when you press “Write it”. If that note does not appear and it stops here again, send a screenshot of this page to a platform administrator.',
   }),
   // PR-7 — the apply's batch-refresh refusals (plugin stock-preparation-refresh-lanes.cjs).
   WRITE_PULL_SUSPENDED: Object.freeze({
@@ -4350,6 +4376,13 @@ export const STOCK_PREP_SYNC_REASON_PLAIN: Record<string, StockPrepPlainEntry> =
     zhNext: '写入时还读得到,说明这期间数据来源那边有变化。稍后再同步一次;如果第①步也说找不到这个项目号,就是来源里已经没有它了。一直这样请把错误码交给平台管理员核对数据来源。',
     enNext: 'The write could still read it, so something changed in the data source in between. Sync again a little later; if step 1 also says the project number is not found, the source no longer has it. If it keeps happening, give the error code to a platform administrator to check the data source.',
   }),
+  /** Only on a run whose plan held kept duplicates: the write stands, and syncing again would not archive it. */
+  BATCH_ARCHIVE_KEPT_DUPLICATES: Object.freeze({
+    zh: '数据已经写进去了,只是这次没有存档:「几条都留着」的物料,存档现在还存不下',
+    en: 'The data is in; only the archive copy is missing, because it cannot yet hold materials that were kept as several rows',
+    zhNext: '不用为这个再同步,备料表里的数据不受影响。只是「批次与差异」里不会有这一次;需要留底请告诉平台管理员。',
+    enNext: 'There is no need to sync again for this; the sheet’s data is not affected. This sync just will not appear under batches and differences; tell a platform administrator if you need a copy kept.',
+  }),
   BATCH_ARCHIVE_PLAN_NOT_READY: Object.freeze({
     zh: '数据已经写进去了;存档时重新算出的这批物料里还有没解决的冲突行,快照存不下,这次没有存档',
     en: 'The data is in; when the archive recomputed this batch it still had unresolved conflict rows, which a snapshot cannot hold, so nothing was kept',
@@ -4429,6 +4462,14 @@ export const STOCK_PREP_PROTECTED_SPEC_REOPENED: StockPrepPlainEntry = Object.fr
   en: 'The previous confirmation is no longer valid. The specification stays on the original row.',
   zhNext: '本批已回到待确认，可重新核对或暂缓。',
   enNext: 'This batch is pending again. Review the changes or defer the items.',
+})
+
+/** The `not_written` headline when what was declined is a plan with kept duplicates (the sheet may hold rows already). */
+export const STOCK_PREP_KEPT_DUPLICATES_DECLINED: StockPrepPlainEntry = Object.freeze({
+  zh: '这次没有写入:您看过「几条都留着」的说明后选择了先不写,表里什么都没有改动。',
+  en: 'Nothing was written: you read the “keep them all” note and chose not to, and nothing in the table changed.',
+  zhNext: '需要时再同步一次,看过说明后点「确认写入」。',
+  enNext: 'Sync again when you are ready, read the note, then press “Write it”.',
 })
 
 /**
@@ -4721,6 +4762,15 @@ export const STOCK_PREP_AUDIT_ACTION_MODE_PLAIN: Record<string, Record<string, S
     material_change_rules: Object.freeze({
       zh: '更改了这张备料表的物料变更预览规则',
       en: 'Changed the material change preview rules for this preparation sheet',
+    }),
+    // 公共方案库: the library's four writes (no project) and the copy of one plan into a sheet.
+    material_rule_plan_created: Object.freeze({ zh: '新建了一个公共规则方案', en: 'Created a shared rule plan' }),
+    material_rule_plan_updated: Object.freeze({ zh: '修改了一个公共规则方案', en: 'Edited a shared rule plan' }),
+    material_rule_plan_retired: Object.freeze({ zh: '停用了一个公共规则方案', en: 'Retired a shared rule plan' }),
+    material_rule_plan_restored: Object.freeze({ zh: '恢复了一个公共规则方案', en: 'Restored a shared rule plan' }),
+    material_rule_plan_applied: Object.freeze({
+      zh: '把一个公共规则方案应用到了这张备料表',
+      en: 'Applied a shared rule plan to this preparation sheet',
     }),
     manual_unnumbered_parents: Object.freeze({
       zh: '更改了这张备料表的无图号父组件设置',
@@ -5174,6 +5224,21 @@ export function stockPrepProjectTargetWritePreviewText(planned: {
   return {
     zh: `预览:这次将写入 ${writes} 行(新增 ${planned.add}、更新 ${planned.update}、标成无效 ${planned.inactive}),${planned.skip} 行已经是最新的。确认后才会写入。`,
     en: `Preview: this will write ${writes} rows (${planned.add} added, ${planned.update} updated, ${planned.inactive} marked inactive); ${planned.skip} rows are already current. Nothing is written until you confirm.`,
+  }
+}
+
+/**
+ * The write prompt's note about materials written under 「几条都留着」: how many groups, how many rows, and which
+ * project's sheet. The answer that lets them be written is given only while this note is on screen.
+ */
+export function stockPrepKeptDuplicatesPromptText(
+  kept: { groupCount: number; rowCount: number }, projectNo: string,
+): StockPrepPlainEntry {
+  return {
+    zh: `有 ${kept.groupCount} 组物料是按「几条都留着」写入的,共 ${kept.rowCount} 行,会写进项目 ${projectNo} 的备料表。`,
+    en: `${kept.groupCount} group(s) of materials are written under “keep them all”: ${kept.rowCount} rows in total, into project ${projectNo}’s preparation sheet.`,
+    zhNext: '这些行会一行一行分开写,数量各算各的,不会合并;表里已经有的不会重复写。请确认它们都要备料;拿不准就点「先不写」,这次什么都不会写入。',
+    enNext: 'Each row is written on its own with its own quantity; nothing is merged, and rows already in the sheet are not written twice. Make sure all of them are needed. If you are not sure, press “Not now” and nothing is written this time.',
   }
 }
 

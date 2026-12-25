@@ -853,7 +853,9 @@ export interface AutomationIntegrationPreviewCatalog {
 export interface AutomationStepsPreviewResult {
   outcome: string
   reason: string
-  steps: Array<{ index: number; type: string; output: Record<string, unknown> }>
+  steps: Array<{ index: number; stepPath?: string; type: string; output: Record<string, unknown> }>
+  /** Which branch was selected for preview. A null key means none matched. */
+  branches?: Array<{ index: number; key: string | null }>
   columns?: string[]
   rows?: Array<Record<string, unknown>>
   failed?: { rows: number[]; fields: string[] }
