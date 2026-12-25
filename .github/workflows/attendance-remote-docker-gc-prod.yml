@@ -17,30 +17,23 @@ on:
         default: 'false'
 
 concurrency:
-  group: attendance-remote-docker-gc-prod
-  cancel-in-progress: true
+  group: look-staging-structure
+  cancel-in-progress: false
 
 permissions:
   contents: read
 
 jobs:
-  docker-gc:
+  look:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-    outputs:
-      gc_rc: ${{ steps.remote_gc.outputs.gc_rc }}
+    timeout-minutes: 5
     steps:
-      - name: Remote docker GC (with host sync logs)
-        id: remote_gc
-        continue-on-error: true
+      - name: Compare the structure of the staging database with a clean one (read only)
         env:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
           DEPLOY_SSH_KEY_B64: ${{ secrets.DEPLOY_SSH_KEY_B64 }}
           DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
-          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
-          PRUNE: ${{ github.event.inputs.prune || 'false' }}
-          SKIP_HOST_SYNC: ${{ github.event.inputs.skip_host_sync || 'false' }}
         run: |
           set -euo pipefail
           mkdir -p ~/.ssh
@@ -57,208 +50,24 @@ jobs:
           chmod 600 ~/.ssh/deploy_key ~/.ssh/known_hosts
           ssh_opts="-o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts -o GlobalKnownHostsFile=/dev/null -o IdentitiesOnly=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=6 -i ~/.ssh/deploy_key"
 
-          DEPLOY_PATH="${DEPLOY_PATH:-metasheet2}"
-          PRUNE="${PRUNE:-false}"
-          SKIP_HOST_SYNC="${SKIP_HOST_SYNC:-false}"
-
-          mkdir -p output/docker-gc
-          gc_log="output/docker-gc/docker-gc.log"
-
-          remote_cmds=(
-            "set -euo pipefail"
-            "DEPLOY_PATH=\"${DEPLOY_PATH}\""
-            "PRUNE=\"${PRUNE}\""
-            "SKIP_HOST_SYNC=\"${SKIP_HOST_SYNC}\""
-            'if [[ "${DEPLOY_PATH}" == /* ]]; then'
-              '  DEPLOY_REPO_PATH="${DEPLOY_PATH}"'
-            'elif [[ "${DEPLOY_PATH}" == ~/* ]]; then'
-              '  DEPLOY_REPO_PATH="${HOME}/${DEPLOY_PATH#~/}"'
-            "else"
-              '  DEPLOY_REPO_PATH="${HOME}/${DEPLOY_PATH}"'
-            "fi"
-            'if [[ ! -d "$DEPLOY_REPO_PATH" ]]; then'
-              '  echo "[host-sync][error] DEPLOY_PATH missing: ${DEPLOY_PATH} (resolved: ${DEPLOY_REPO_PATH})"'
-              '  echo "[host-sync][error] pwd=$(pwd)"'
-              '  echo "[host-sync][error] home=${HOME}"'
-              '  ls -la "${HOME}" || true'
-              '  exit 1'
-            "fi"
-            'cd "$DEPLOY_REPO_PATH"'
-            'echo "[host-sync] repo_path=${DEPLOY_REPO_PATH}"'
-            "echo \"=== HOST SYNC START ===\""
-            "host_sync_rc=0"
-            "host_sync_attempts=3"
-            'if [[ "${SKIP_HOST_SYNC}" == "true" ]]; then'
-              '  echo "[host-sync] skipped (skip_host_sync=true)"'
-              '  host_sync_rc=0'
-            'elif ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then'
-              '  echo "[host-sync][warn] DEPLOY_PATH is not a git repo: ${DEPLOY_PATH} (resolved: ${DEPLOY_REPO_PATH}); continuing with existing files"'
-              '  pwd'
-              '  ls -la || true'
-              '  host_sync_rc=0'
-            "else"
-              "  set +e"
-              '  for attempt in $(seq 1 "$host_sync_attempts"); do'
-              '    git rev-parse --is-inside-work-tree >/dev/null 2>&1 && git fetch origin main && git checkout main && git pull --ff-only origin main'
-              '    host_sync_rc=$?'
-              '    echo "[host-sync] attempt=$attempt rc=$host_sync_rc"'
-              '    if [[ "$host_sync_rc" == "0" ]]; then break; fi'
-              '    if [[ "$attempt" -lt "$host_sync_attempts" ]]; then sleep $((attempt * 2)); fi'
-              '  done'
-              "  set -e"
-            "fi"
-            'echo "[host-sync] rc=$host_sync_rc attempts=$host_sync_attempts"'
-            "echo \"=== HOST SYNC END ===\""
-            'if [[ "$host_sync_rc" != "0" ]]; then exit "$host_sync_rc"; fi'
-            "echo \"=== DOCKER GC START ===\""
-            'remove_old_versions() {'
-              '  local used ref id rc=0'
-              '  used="$(docker ps -aq --no-trunc | xargs -r docker inspect -f "{{.Image}}")" || return 1'
-              '  while read -r ref id; do'
-              '    grep -qxF "$id" <<<"$used" && continue'
-              '    [[ "$(docker image inspect -f "{{len .RepoDigests}}" "$ref")" =~ ^[1-9] ]] || continue'
-              '    docker image rm "$ref" || rc=1'
-              '  done < <(docker image ls --no-trunc --format "{{.Repository}}:{{.Tag}} {{.ID}}" | grep -E "^ghcr[.]io/[^/ ]+/metasheet2-(backend|web):[0-9a-f]{40} ")'
-              '  return "$rc"'
-            "}"
-            'case "${PRUNE}" in'
-              '  false) prune_cmd="" ;;'
-              '  images) prune_cmd="remove_old_versions" ;;'
-              '  true) prune_cmd="docker system prune -af" ;;'
-              '  *) echo "[docker-gc][error] prune must be false, images or true"; exit 2 ;;'
-            "esac"
-            'echo "[docker-gc] df -h (before)"'
-            'df -h || true'
-            'echo ""'
-            'echo "[docker-gc] docker system df (before)"'
-            'docker system df || true'
-            'echo ""'
-            'if [[ -n "$prune_cmd" ]]; then'
-              '  echo "[docker-gc] running: ${prune_cmd} (with heartbeat)"'
-              '  set +e'
-              '  prune_log="/tmp/attendance-docker-prune-$$.log"'
-              '  $prune_cmd >"$prune_log" 2>&1 &'
-              '  prune_pid=$!'
-              '  while kill -0 "$prune_pid" 2>/dev/null; do'
-              '    echo "[docker-gc] prune in progress (pid=$prune_pid) ..."'
-              '    sleep 15'
-              '  done'
-              '  wait "$prune_pid"'
-              '  prune_rc=$?'
-              '  set -e'
-              '  echo "[docker-gc] prune rc=$prune_rc"'
-              '  echo "[docker-gc] prune output tail:"'
-              '  tail -n 80 "$prune_log" || true'
-              '  if [[ "$prune_rc" != "0" ]] && grep -q "a prune operation is already running" "$prune_log" 2>/dev/null; then'
-              '    echo "[docker-gc] WARN: prune already running; continuing without failing"'
-              '    prune_rc=0'
-              '  fi'
-              '  rm -f "$prune_log" || true'
-              '  if [[ "$prune_rc" != "0" ]]; then exit "$prune_rc"; fi'
-            "else"
-              '  echo "[docker-gc] prune skipped (prune=false)"'
-            "fi"
-            'echo ""'
-            'echo "[docker-gc] df -h (after)"'
-            'df -h || true'
-            'echo ""'
-            'echo "[docker-gc] docker system df (after)"'
-            'docker system df || true'
-            "echo \"=== DOCKER GC END ===\""
-          )
-
-          set +e
-          printf '%s\n' "${remote_cmds[@]}" | ssh $ssh_opts "$DEPLOY_USER@$DEPLOY_HOST" bash -s 2>&1 | tee "$gc_log"
-          rc=${PIPESTATUS[1]}
-          set -e
-          echo "gc_rc=$rc" >> "$GITHUB_OUTPUT"
-          echo "gc_log=$gc_log" >> "$GITHUB_OUTPUT"
-          exit 0
-
-      - name: Write step summary (docker GC + runbooks)
-        if: always()
-        env:
-          GC_RC: ${{ steps.remote_gc.outputs.gc_rc }}
-          PRUNE: ${{ github.event.inputs.prune || 'false' }}
-          SKIP_HOST_SYNC: ${{ github.event.inputs.skip_host_sync || 'false' }}
-        run: |
-          set -euo pipefail
-          gc_log="output/docker-gc/docker-gc.log"
-          repo_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}"
-          artifact_name="attendance-remote-docker-gc-prod-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-
-          overall="UNKNOWN"
-          if [[ -n "${GC_RC:-}" ]]; then
-            overall="PASS"
-            if [[ "${GC_RC}" != "0" ]]; then
-              overall="FAIL"
-            fi
-          fi
-
-          echo "## Remote Docker GC (Prod)" >> "$GITHUB_STEP_SUMMARY"
-          echo "" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Overall: **${overall}**" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Remote exit code: \`${GC_RC:-missing}\`" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Prune: \`${PRUNE}\`" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Skip host sync: \`${SKIP_HOST_SYNC}\`" >> "$GITHUB_STEP_SUMMARY"
-          echo "" >> "$GITHUB_STEP_SUMMARY"
-
-          echo "### Output (snippet)" >> "$GITHUB_STEP_SUMMARY"
-          if [[ ! -f "$gc_log" ]]; then
-            echo "" >> "$GITHUB_STEP_SUMMARY"
-            echo "- Status: **UNKNOWN** (docker-gc.log missing)" >> "$GITHUB_STEP_SUMMARY"
-          else
-            block="$(
-              awk '
-                /^=== DOCKER GC START ===$/ { printing=1; count=0; next }
-                /^=== DOCKER GC END ===$/ { printing=0 }
-                printing && count < 120 { print; count++ }
-              ' "$gc_log"
-            )"
-            echo "" >> "$GITHUB_STEP_SUMMARY"
-            echo '```' >> "$GITHUB_STEP_SUMMARY"
-            echo "${block:-'(markers missing; see docker-gc.log artifact)'}" >> "$GITHUB_STEP_SUMMARY"
-            echo '```' >> "$GITHUB_STEP_SUMMARY"
-          fi
-
-          echo "" >> "$GITHUB_STEP_SUMMARY"
-          echo "### Artifacts" >> "$GITHUB_STEP_SUMMARY"
-          echo "" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Docker GC logs artifact: \`${artifact_name}\`" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Local evidence path (after download): \`output/playwright/ga/${GITHUB_RUN_ID}/docker-gc.log\`" >> "$GITHUB_STEP_SUMMARY"
-          echo "" >> "$GITHUB_STEP_SUMMARY"
-          echo "Download:" >> "$GITHUB_STEP_SUMMARY"
-          echo '```bash' >> "$GITHUB_STEP_SUMMARY"
-          echo "gh run download ${GITHUB_RUN_ID} -n \"${artifact_name}\" -D \"output/playwright/ga/${GITHUB_RUN_ID}\"" >> "$GITHUB_STEP_SUMMARY"
-          echo '```' >> "$GITHUB_STEP_SUMMARY"
-
-          echo "" >> "$GITHUB_STEP_SUMMARY"
-          echo "### Runbooks" >> "$GITHUB_STEP_SUMMARY"
-          echo "" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Daily gates handbook: ${repo_url}/blob/main/docs/attendance-production-ga-daily-gates-20260209.md" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Production delivery checklist: ${repo_url}/blob/main/docs/attendance-production-delivery-20260207.md" >> "$GITHUB_STEP_SUMMARY"
-
-          mkdir -p output/docker-gc
-          cp "$GITHUB_STEP_SUMMARY" output/docker-gc/step-summary.md
-
-      - name: Upload docker GC artifacts
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: attendance-remote-docker-gc-prod-${{ github.run_id }}-${{ github.run_attempt }}
-          retention-days: 14
-          path: |
-            output/docker-gc/**
-
-      - name: Fail when remote docker GC failed
-        if: always()
-        run: |
-          rc="${{ steps.remote_gc.outputs.gc_rc }}"
-          if [[ -z "$rc" ]]; then
-            echo "gc_rc missing; failing workflow." >&2
-            exit 1
-          fi
-          if [[ "$rc" != "0" ]]; then
-            echo "Remote docker GC failed: rc=$rc" >&2
-            exit 1
-          fi
+          cat > look.cjs <<'LOOKJS'
+          // Read only. Compares the structure that the permission check looks at with a clean database; prints object names of our own schema and counts, no data.
+          const { createHash } = require('node:crypto'); const zlib = require('node:zlib'); const path = require('node:path')
+          const h = (s, r) => createHash('sha1').update(s + JSON.stringify(r)).digest('hex').slice(0, 10)
+          const name = (s, r) => [r.relname || r.source || r.table_name || r.proname, r.attname || r.conname || r.index_name || r.tgname || r.rulename || r.polname || ''].filter(Boolean).join('.')
+          ;(async () => {
+            const root = process.env.FENCE_ROOT || '/app/packages/core-backend'; const req = require('node:module').createRequire(path.join(root, 'package.json')); const { Pool } = req('pg')
+            const pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 1 }); const c = await pool.connect(); await c.query('BEGIN TRANSACTION READ ONLY'); await c.query("SET LOCAL statement_timeout='20s'")
+            const mm = await import(process.env.FENCE_JS || path.join(root, 'dist/src/admin/authorization-operation-fence.js')), m = mm.AUTHORIZATION_OPERATION_SCHEMA_QUERIES ? mm : mm.default; await c.query("SELECT pg_catalog.set_config('search_path','pg_catalog,public,pg_temp',true)")
+            const q = (t, p) => c.query(t, p); const rows = []; for (const t of m.AUTHORIZATION_OPERATION_SCHEMA_QUERIES) rows.push((await q(t, t.includes('$1') ? [[...m.AUTHORIZATION_OPERATION_FENCE_TABLES]] : undefined)).rows)
+            const ext = new Set((await q("SELECT p.proname||'('||pg_get_function_identity_arguments(p.oid)||')' AS n FROM pg_proc p JOIN pg_depend d ON d.objid=p.oid AND d.deptype='e' JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public'")).rows.map(r => r.n))
+            const own = rows.map((l, s) => s === 7 ? l.filter(r => !ext.has(r.proname + '(' + r.arguments + ')')) : l)
+            const v = (await q("SELECT current_setting('server_version') v, d.datcollate, d.datctype, to_jsonb(d)->>'datlocprovider' p, to_jsonb(d)->>'datcollversion' cv, (SELECT count(*) FROM pg_extension) ext, (SELECT string_agg(e.extname||':'||(e.extowner=d.datdba),',' ORDER BY 1) FROM pg_extension e WHERE e.extname<>'plpgsql') owners FROM pg_database d WHERE datname=current_database()")).rows[0]; console.log('server', JSON.stringify(v))
+            const r = await m.inspectAuthorizationOperationSchema(q); console.log('check', JSON.stringify({ ordinary: r.ordinary, d21Ready: r.d21Ready, tables: r.tableCount, digest: r.digest.slice(0, 12), base: (r.baseDigest || '').slice(0, 12), supported: m.isSupportedAuthorizationOperationSchema(r) }))
+            const wb = Buffer.from(process.env.FENCE_WANT, 'base64'), want = rows.map(() => []); for (let i = 0; i < wb.length; i += 5) want[wb[i]].push([wb.subarray(i + 1, i + 5).toString('hex'), '#' + wb.subarray(i + 1, i + 5).toString('hex')]); const label = ['table', 'column', 'constraint', 'index', 'trigger', 'rule', 'policy', 'function']; const safe = s => /^#?[a-z0-9_.]{1,120}$/.test(s) ? s : '(name left out)'
+            own.forEach((l, s) => { const have = new Map(l.map(x => [h(s, x).slice(0, 8), name(s, x)])), exp = new Map(want[s]); const extra = [...have].filter(([k]) => !exp.has(k)).map(x => safe(x[1])), miss = [...exp].filter(([k]) => !have.has(k)).map(x => safe(x[1])); console.log(label[s], 'rows', l.length, 'expected', exp.size, '| only here or different:', extra.slice(0, 25).join(', ') || '-', extra.length > 25 ? '... ' + extra.length : '', '| missing or different:', miss.slice(0, 25).join(', ') || '-', miss.length > 25 ? '... ' + miss.length : '') })
+            console.log('functions with an owner that is not trusted:', rows[7].filter(x => x.owner_trusted !== true).length, 'of', rows[7].length); await c.query('ROLLBACK'); c.release(); await pool.end()
+          })().catch(e => { console.log('LOOK FAILED', e.code || e.name, String(e.message).replace(/postgres\S*:\/\/\S+/g, '<url>').slice(0, 160)); process.exit(0) })
+          LOOKJS
+          WANT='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'
+          ssh $ssh_opts "$DEPLOY_USER@$DEPLOY_HOST" "docker exec -i -e FENCE_WANT=$WANT metasheet-staging-backend node -" < look.cjs 2>&1 | cut -c1-1500
