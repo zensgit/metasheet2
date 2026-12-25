@@ -635,6 +635,45 @@ describe('MetaAutomationManager', () => {
     }
   })
 
+  it.each([['succeeds', false], ['fails', true]])('a save that %s after its editor was left does not touch the next rule', async (_name, fails) => {
+    useLocale().setLocale('zh-CN')
+    vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as never)
+    let releaseCreate!: () => void
+    const createGate = new Promise<void>((resolve) => { releaseCreate = resolve })
+    const { client, fetchFn } = mockClient([], { createGate, failCreateOnce: fails })
+    const { container, app } = mount({ visible: true, sheetId: 'sheet_1', fields, views, client })
+    await flushPromises()
+    const button = (selector: string) => container.querySelector(selector) as HTMLButtonElement
+    const nameOf = () => container.querySelector('[data-field="name"]') as HTMLInputElement
+    const writeNewRule = async (name: string) => {
+      button('[data-automation-new-rule="advanced"]').click()
+      await flushPromises()
+      nameOf().value = name
+      nameOf().dispatchEvent(new Event('input'))
+      await flushPromises()
+    }
+    await writeNewRule('第一条')
+    button('[data-action="save"]').click()
+    await flushPromises()
+    const leave = [...container.querySelectorAll('.meta-rule-editor button')].find((entry) => entry.textContent?.trim() === '取消') as HTMLButtonElement
+    leave.click()
+    await flushPromises()
+    await writeNewRule('第二条')
+    expect(button('[data-action="save"]').disabled).toBe(false)
+    releaseCreate()
+    await flushPromises()
+    expect(nameOf().value).toBe('第二条')
+    expect(container.querySelector('[data-field="saveError"]')).toBeNull()
+    button('[data-action="save"]').click()
+    await flushPromises()
+    expect(container.querySelector('.meta-rule-editor')).toBeNull()
+    const names = fetchFn.mock.calls.filter((call) => (call[1] as RequestInit | undefined)?.method === 'POST' && String(call[0]).endsWith('/automations'))
+      .map((call) => (JSON.parse(String((call[1] as RequestInit).body)) as { name: string }).name)
+    expect(names).toEqual(['第一条', '第二条'])
+    app.unmount()
+    container.remove()
+  })
+
   it('ignores a second save while the first is still saving, and can save again after a failure', async () => {
     useLocale().setLocale('zh-CN')
     let releaseCreate!: () => void

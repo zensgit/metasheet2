@@ -43,7 +43,7 @@ export const CALL_CONNECTION_REASON_LABELS: Readonly<Record<string, Label>> = Ob
   authority_unavailable: { zh: '暂时无法核实权限', en: 'authorization could not be checked' },
   input_unresolved: { zh: '前面的步骤没有给出可用的编号', en: 'an earlier step did not give a usable ID' },
   row_unavailable: { zh: '选中的那一行不可用', en: 'the selected row is not available' },
-  timeout: { zh: '外部系统没有及时答复，已停止等待', en: 'the source did not answer in time, so the read stopped waiting' },
+  timeout: { zh: '没有在时限内读完，已停止等待', en: 'the read did not finish in time and was stopped' },
   shutdown: { zh: '服务正在关闭', en: 'the server was shutting down' },
   redirect_refused: { zh: '对方要求跳转，已停止', en: 'the source asked for a redirect, so the read stopped' },
   origin_refused: { zh: '目标地址与登记的连接不符，已停止', en: 'the target is not the registered connection, so the read stopped' },

@@ -519,7 +519,8 @@ describe('AutomationExecutionsView — run_integration_job steps render values-f
           status: 'failed',
           upstreamJobId: null,
           error: 'failed(source_error)',
-          result: { matched: true, selectedBranchKey: 'few', selectedBranchLabel: '少量' },
+          // Its own step is named here, but no row of it came along.
+          result: { matched: true, selectedBranchKey: 'few', selectedBranchLabel: '少量', branchSteps: [{ actionType: 'call_connection', status: 'failed', output: { outcome: 'failed', reason: 'source_error' } }] },
         },
       ],
     }

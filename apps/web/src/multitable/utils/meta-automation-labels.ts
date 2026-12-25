@@ -1454,7 +1454,7 @@ const LABELS: Record<AutomationLabelKey, { en: string; zh: string }> = {
   'callConnection.rowRemove': { en: 'Remove', zh: '去掉' },
   'callConnection.rowFieldUnavailable': { en: 'Unavailable field', zh: '不可用的字段' },
   'callConnection.scheduleOff': { en: 'Scheduled reads are turned off on this deployment. The rule is saved switched off; use the preview to read.', zh: '本部署没有开启定时读取。规则会存为停用，请用预览来读取。' },
-  'callConnection.scheduleAndPreviewOff': { en: 'Step results are off on this deployment, so this rule can neither run on a schedule nor be previewed for now. Ask an administrator.', zh: '本部署没有开启步骤结果，这条规则暂时既不能定时运行，也不能预览。请联系管理员。' },
+  'callConnection.scheduleAndPreviewOff': { en: 'Scheduled reads are off on this deployment, and so are step results, which a preview needs. For now this rule can neither run nor be previewed. Ask an administrator.', zh: '本部署没有开启定时读取，也没有开启预览要用的步骤结果。这条规则暂时既不能定时运行，也不能预览。请联系管理员。' },
   'callConnection.writeBackFieldLocked': { en: 'This field cannot be written', zh: '这个字段不能写' },
   'callConnection.rowPreviewOnly': { en: 'A rule like this can only be previewed. It cannot be switched on.', zh: '这样的规则只能预览，不能启用。' },
   'callConnection.rowInputOff': { en: 'The picked row stays as it was. Both switches have to be on before it can be edited, and the rule cannot be saved while they are off.', zh: '点选行先原样留着。两个开关都打开才能改，没打开时不能保存。' },

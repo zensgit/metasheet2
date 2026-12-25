@@ -1459,7 +1459,7 @@ describe('transform_records rule editor', () => {
       })
       await flush()
       const note = ccPanel(off.container).querySelector('[data-field="callConnectionScheduleOff"]')
-      expect(note?.textContent).toContain('本部署没有开启步骤结果，这条规则暂时既不能定时运行，也不能预览。请联系管理员。')
+      expect(note?.textContent).toContain('本部署没有开启定时读取，也没有开启预览要用的步骤结果。这条规则暂时既不能定时运行，也不能预览。请联系管理员。')
       expect(note?.textContent).not.toContain('请用预览来读取')
     } finally {
       flagState.integrationAutomationCallConnectionSchedule = true

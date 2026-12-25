@@ -295,7 +295,8 @@ function stepErrorText(step: AutomationRunStepView): string {
   // R-69 1b-iii: the executor's error line repeats the outcome/reason codes in English; the sentence says it.
   if (rijStepView(step) || (isCallConnectionStep(step) && callConnectionStepText(step.result, isZh.value))) return ''
   if (isConditionBranchStep(step)) {
-    const text = conditionBranchStepErrorText(step.error, step.result, isZh.value)
+    // Its steps are rows of their own here, and only when their records can be read, so the reason stays on this one too.
+    const text = conditionBranchStepErrorText(step.error, null, isZh.value)
     if (text !== null) return summarizeStepError(text)
   }
   return summarizeStepError(automationStepErrorText(step.error, step.result, isZh.value))

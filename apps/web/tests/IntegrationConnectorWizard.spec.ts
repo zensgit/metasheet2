@@ -501,7 +501,7 @@ describe('IntegrationConnectorWizard', () => {
 
   it.each([
     [403, '你没有新建数据库连接的权限，尚未保存。请联系管理员。', 'admin-only secret'],
-    [503, '服务暂时没有响应，尚未保存。请稍后再试。', 'internal stack trace'],
+    [503, '服务没能完成测试，尚未保存。请稍后再试。', 'internal stack trace'],
   ])('keeps a SQL draft unsent and explains HTTP %s without the server text', async (status, sentence, leaked) => {
     apiFetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
       const method = init?.method ?? 'GET'
@@ -543,7 +543,7 @@ describe('IntegrationConnectorWizard', () => {
     await flushUi(16)
 
     const error = document.querySelector('[data-testid="connector-wizard-error"]')
-    expect(error?.textContent).toContain('服务暂时没有响应，尚未保存。请稍后再试。')
+    expect(error?.textContent).toContain('服务没能完成测试，尚未保存。请稍后再试。')
     expect(error?.textContent).not.toContain('Failed to fetch')
     expect(postedBodies('/api/data-sources')).toHaveLength(0)
   })

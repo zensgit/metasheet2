@@ -903,7 +903,7 @@
       :test-run-state="activeRuleTestRunState"
       :can-open-ding-talk-group-settings="props.canOpenDingTalkGroupSettings === true"
       :save-error="ruleEditorSaveError"
-      :save-pending="ruleEditorSaving"
+      :save-pending="ruleEditorSaving === ruleEditorOpening"
       @close="closeRuleEditor"
       @save="onRuleEditorSave"
       @test="onTestRule"
@@ -1941,7 +1941,9 @@ const showRuleEditor = ref(false)
 const editingRule = ref<AutomationRule | null>(null)
 // The editor drawer covers this panel's own error line, so a refused save is handed to the editor to show.
 const ruleEditorSaveError = ref<string | null>(null)
-const ruleEditorSaving = ref(false)
+// Counts the openings of the editor. A save that ends after its editor was left must not touch the next one.
+const ruleEditorOpening = ref(0)
+const ruleEditorSaving = ref<number | null>(null)
 const showLogViewer = ref(false)
 const logViewerRuleId = ref('')
 const showGroupDeliveryViewer = ref(false)
@@ -1967,6 +1969,7 @@ function openRuleEditor(rule?: AutomationRule) {
   editingRuleId.value = rule?.id ?? null
   ruleEditorSeed.value = null
   ruleEditorSaveError.value = null
+  ruleEditorOpening.value += 1
   showRuleEditor.value = true
   showForm.value = false
 }
@@ -1995,6 +1998,7 @@ function openRuleEditorFromTemplate(offer: AutomationRuleTemplateOffer) {
   editingRuleId.value = null
   ruleEditorSeed.value = buildAutomationTemplateSeed(offer.template, isZh.value)
   ruleEditorSaveError.value = null
+  ruleEditorOpening.value += 1
   showTemplates.value = false
   showForm.value = false
   showRuleEditor.value = true
@@ -2038,8 +2042,9 @@ function openPersonDeliveryViewerFromLog(ruleId: string) {
 }
 
 async function onRuleEditorSave(payload: Partial<AutomationRule>, meta?: { dingtalkRecipientNotice?: string }) {
-  if (ruleEditorSaving.value) return
-  ruleEditorSaving.value = true
+  const opening = ruleEditorOpening.value
+  if (ruleEditorSaving.value === opening) return
+  ruleEditorSaving.value = opening
   ruleEditorSaveError.value = null
   try {
     if (editingRule.value?.id) {
@@ -2051,15 +2056,17 @@ async function onRuleEditorSave(payload: Partial<AutomationRule>, meta?: { dingt
     if (meta?.dingtalkRecipientNotice) {
       ElMessage({ type: 'warning', message: meta.dingtalkRecipientNotice, duration: 8000, showClose: true })
     }
-    showRuleEditor.value = false
-    editingRule.value = null
-    ruleEditorSeed.value = null
+    if (ruleEditorOpening.value === opening) {
+      showRuleEditor.value = false
+      editingRule.value = null
+      ruleEditorSeed.value = null
+    }
     emit('updated')
   } catch {
     // error ref is set by composable (readable copy for a refused webhook target included)
-    ruleEditorSaveError.value = error.value
+    if (ruleEditorOpening.value === opening) ruleEditorSaveError.value = error.value
   } finally {
-    ruleEditorSaving.value = false
+    if (ruleEditorSaving.value === opening) ruleEditorSaving.value = null
   }
 }
 
