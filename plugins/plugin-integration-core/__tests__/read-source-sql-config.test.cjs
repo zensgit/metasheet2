@@ -114,6 +114,11 @@ function testAcceptedShape() {
   }
   assert.equal(validateReadSourceConfig(listConfig({ keyField: 'order_no' }), authoring).valid, true)
   assert.equal(validateReadSourceConfig(sqlConfig({ object: 'orders' }), authoring).valid, true)
+  // Names a database allows and the other kinds' identifiers do not: a leading underscore, a long key column.
+  for (const name of ['_id', `k${'x'.repeat(127)}`]) {
+    const config = sqlConfig({ object: '_old.orders', keyField: name, fieldMap: [{ source: name, target: '_id' }] })
+    assert.deepEqual(validateReadSourceConfig(config, authoring), { valid: true, normalized: config }, name)
+  }
 }
 
 function testRefusedKeysAndNames() {
@@ -137,10 +142,10 @@ function testRefusedKeysAndNames() {
   for (const mode of ['detail_with_lines', 'resolver_lookup', undefined]) {
     assert.deepEqual(triples(sqlConfig({ mode })), ['READ_SOURCE_MODE_NOT_ALLOWED/mode/not_allowlisted'])
   }
-  for (const object of ['a.b.c', 'orders;drop', 'orders where 1=1', 'or-ders', 'dbo:orders', '1orders', 'dbo.__proto__', 'constructor', '', undefined]) {
+  for (const object of ['a.b.c', `dbo.${'x'.repeat(61)}`, 'orders;drop', 'orders where 1=1', 'or-ders', 'dbo:orders', '1orders', 'dbo.__proto__', 'constructor', '', undefined]) {
     assert.deepEqual(triples(sqlConfig({ object })), ['READ_SOURCE_OBJECT_INVALID/object/invalid_object'], String(object))
   }
-  for (const keyField of ['dbo.order_no', 'order-no', 'order_no desc', 'constructor', '__proto__', '', null]) {
+  for (const keyField of ['dbo.order_no', 'order-no', 'order_no desc', 'constructor', '__proto__', 'x'.repeat(129), '', null]) {
     assert.deepEqual(triples(sqlConfig({ keyField })), ['READ_SOURCE_KEY_FIELD_INVALID/keyField/invalid_identifier'], String(keyField))
   }
   assert.deepEqual(triples(sqlConfig({ keyField: undefined })), ['READ_SOURCE_MODE_FIELD_REQUIRED/keyField/required_for_single_record'])
@@ -156,6 +161,7 @@ function testRefusedKeysAndNames() {
     assert.deepEqual(mapError([{ source, target: 'qty' }]), invalidMap, source)
   }
   assert.deepEqual(mapError([]), invalidMap)
+  assert.deepEqual(mapError([{ source: 'a', target: 'x', note: 'y' }]), invalidMap)
   assert.deepEqual(mapError([{ source: 'a', target: 'x' }, { source: 'b', target: ' x ' }]), ['READ_SOURCE_FIELD_MAP_INVALID/fieldMap/duplicate_target'])
   assert.deepEqual(mapError(wideMap(51)), ['READ_SOURCE_FIELD_MAP_INVALID/fieldMap/too_many_entries'])
 }
@@ -424,6 +430,19 @@ async function testWidestFieldMapStaysReadable() {
   assert.equal(Object.keys(res.data.data.containers.primary.records[0]).length, 50)
 }
 
+// A table wider than the payload default: every column can be picked, as a value or as the key.
+async function testEveryColumnOfAWideTableIsListed() {
+  const { call, context, system } = mount()
+  context.api.dataSources.getTableInfo = async () => ({ columns: Array.from({ length: 60 }, (_, i) => ({ name: `c${i}`, type: 'int', nullable: true })) })
+  const columns = () => call('GET /api/integration/external-systems/:id/schema', { params: { id: SYSTEM_ID }, query: { object: 'dbo.wide' }, permission: 'integration:read' })
+  const { fields } = (await columns()).data
+  assert.deepEqual([fields.length, fields.at(-1).name], [60, 'c59'])
+  // Another kind of connection keeps the default.
+  system.kind = 'http'
+  const other = (await columns()).data.fields
+  assert.deepEqual([other.length, other.at(-1)], [51, '[10 more items truncated]'])
+}
+
 async function main() {
   testExistingKindsAreUnchanged()
   testAcceptedShape()
@@ -433,6 +452,7 @@ async function main() {
   await testPageIndexAndRowSourceRefusals()
   await testAuthoringEndToEnd()
   await testWidestFieldMapStaysReadable()
+  await testEveryColumnOfAWideTableIsListed()
   console.log('read-source-sql-config tests OK')
 }
 

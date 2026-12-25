@@ -332,6 +332,27 @@ describe('IntegrationConnectorCatalogView', () => {
     expect(link?.getAttribute('href')).toBe('/integrations/workbench/advanced')
   })
 
+  it('leaves a wizard that was opened by hand alone when ?connect=sql had to wait for the cards', async () => {
+    defaultFetch()
+    const baseFetch = apiFetchMock.getMockImplementation()
+    let finish!: () => void
+    apiFetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (String(url).startsWith('/api/integration/hub/overview')) await new Promise<void>((resolve) => { finish = resolve })
+      return baseFetch?.(url, init)
+    })
+    const root = await mount('/integrations/workbench?connect=sql')
+    const wizard = () => root.querySelector('[data-testid="connector-wizard-stub"]')
+    expect(wizard()).toBeNull()
+    ;(root.querySelector('[data-testid="connector-catalog-add"]') as HTMLElement).click()
+    await flushUi()
+    expect(wizard()?.getAttribute('data-kind')).toBe('')
+    finish()
+    await flushUi()
+    expect(root.querySelector('[data-testid="connector-card-sys_1"]')).not.toBeNull()
+    // The wizard empties itself whenever it is given another kind.
+    expect(wizard()?.getAttribute('data-kind')).toBe('')
+  })
+
   it('opens the wizard when ?connect=sql is present', async () => {
     defaultFetch({ systems: [], configs: [] })
     const root = await mount('/integrations/workbench?connect=sql')
@@ -984,6 +1005,35 @@ describe('IntegrationConnectorCatalogView', () => {
     expect(get('connector-card-ops-state-sys_1').textContent).toContain('有可用操作（1）')
     await click('sql-close')
     expect(get('sql-read-panel')).toBeNull()
+  })
+
+  it.each([
+    ['the read set-up', '', 'connector-card-read-setup-sys_1', 'sql-read-panel'],
+    ['the wizard', '', 'connector-catalog-add', 'connector-wizard-stub'],
+    ['the wizard opened by a link', '?connect=sql', null, 'connector-wizard-stub'],
+  ])('scrolls to %s below the cards and moves the focus into it', async (_label, query, opener, form) => {
+    const scrolled: { form: Element; cardsShown: boolean }[] = []
+    // jsdom has no scrollIntoView.
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', {
+      configurable: true,
+      value(this: HTMLElement) {
+        scrolled.push({ form: this, cardsShown: document.querySelector('[data-testid="connector-card-sys_1"]') !== null })
+      },
+    })
+    try {
+      defaultFetch()
+      const root = await mount(`/integrations/workbench${query}`)
+      if (opener) (root.querySelector(`[data-testid="${opener}"]`) as HTMLElement).click()
+      await flushUi()
+      const opened = root.querySelector(`[data-testid="${form}"]`)
+      expect(opened).not.toBeNull()
+      expect(scrolled).toHaveLength(1)
+      expect(scrolled[0].form).toBe(opened)
+      expect(scrolled[0].cardsShown).toBe(true)
+      expect(opened?.contains(document.activeElement)).toBe(true)
+    } finally {
+      delete (HTMLElement.prototype as { scrollIntoView?: unknown }).scrollIntoView
+    }
   })
 
   it('a reader can look at tables but not test, save or approve', async () => {

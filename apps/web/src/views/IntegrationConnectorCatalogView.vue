@@ -64,7 +64,7 @@
           @enable="setSystemStatus(system, 'active')"
           @delete="deleteSystem(system)"
           @rename="(name: string) => onRename(system, name)"
-          @configure-read="readSetupId = system.id"
+          @configure-read="openReadSetup(system.id)"
           @share="setSystemSharing(system, true)"
           @unshare="setSystemSharing(system, false)"
         />
@@ -73,6 +73,7 @@
       <IntegrationSqlReadConfigPanel
         v-if="readSetupSystem"
         :key="readSetupSystem.id"
+        ref="readSetupForm"
         :system-id="readSetupSystem.id"
         :system-name="connectorName(readSetupSystem)"
         :workspace-id="scope.workspaceId"
@@ -82,6 +83,7 @@
       />
 
       <IntegrationConnectorWizard
+        ref="wizardForm"
         :open="wizardOpen"
         :initial-kind="wizardKind"
         @close="closeWizard"
@@ -93,7 +95,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch, type ComponentPublicInstance, type Ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import PageShell from '../components/layout/PageShell.vue'
 import PageHeader from '../components/layout/PageHeader.vue'
@@ -154,6 +156,8 @@ const loading = ref(false)
 const loadError = ref('')
 const wizardOpen = ref(false)
 const wizardKind = ref<ConnectorWizardKind | null>(null)
+const readSetupForm = ref<ComponentPublicInstance | null>(null)
+const wizardForm = ref<ComponentPublicInstance | null>(null)
 const testingId = ref<string | null>(null)
 const actingId = ref<string | null>(null)
 const testMessages = ref<Record<string, string>>({})
@@ -181,9 +185,23 @@ function parseConnectKind(value: unknown): ConnectorWizardKind | null {
   return (CONNECT_KINDS as readonly string[]).includes(raw) ? raw as ConnectorWizardKind : null
 }
 
+/** Both forms open below the cards, which can be out of sight. */
+async function showForm(form: Ref<ComponentPublicInstance | null>): Promise<void> {
+  await nextTick()
+  const element: HTMLElement | undefined = form.value?.$el
+  element?.scrollIntoView?.({ block: 'start' })
+  element?.querySelector?.<HTMLElement>('button')?.focus({ preventScroll: true })
+}
+
+function openReadSetup(systemId: string): void {
+  readSetupId.value = systemId
+  void showForm(readSetupForm)
+}
+
 function openWizard(kind: ConnectorWizardKind | null): void {
   wizardKind.value = kind
   wizardOpen.value = true
+  void showForm(wizardForm)
 }
 
 function closeWizard(): void {
@@ -530,9 +548,11 @@ async function onWizardSaved(): Promise<void> {
   closeWizard()
 }
 
-onMounted(() => {
-  applyConnectQuery()
-  void refresh()
+onMounted(async () => {
+  // The cards first: loading above a form that is already in view, they would push it out again.
+  await refresh()
+  // A wizard opened by hand meanwhile stays as it is: opening it again would empty it.
+  if (!wizardOpen.value) applyConnectQuery()
 })
 
 watch(() => route.query.connect, () => {

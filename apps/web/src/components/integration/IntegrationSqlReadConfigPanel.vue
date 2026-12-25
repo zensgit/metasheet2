@@ -16,26 +16,32 @@
     <section class="sql-read-panel__section">
       <h3>{{ bi('1. 选择表或视图', '1. Choose a table or view') }}</h3>
       <label class="sql-read-panel__field">
-        <span>{{ bi('搜索表', 'Search tables') }}</span>
+        <span>{{ bi('搜索表，或输入完整的表名，再从下面选用', 'Search tables, or type a full table name, then choose it below') }}</span>
         <input v-model="objectSearch" data-testid="sql-object-search" type="search" />
       </label>
       <p v-if="loadingObjects" data-testid="sql-objects-loading">{{ bi('正在读取表清单…', 'Loading tables…') }}</p>
       <div v-if="objectsFailed" class="sql-read-panel__error" data-testid="sql-objects-error">
-        <p>{{ bi('暂时没有拿到表清单。请检查连接是否可用，然后重试。', 'The table list could not be loaded. Check the connection, then try again.') }}</p>
+        <p>{{ bi('暂时没有拿到表清单。请检查连接是否可用，然后重试；也可以在上面输入表名，再从下面选用。', 'The table list could not be loaded. Check the connection, then try again. You can also type the table name above and choose it below.') }}</p>
         <small>{{ objectsErrorCode }}</small>
         <button type="button" data-testid="sql-objects-retry" @click="loadObjects">{{ bi('重试', 'Try again') }}</button>
       </div>
+      <p v-if="objectsTruncated" class="sql-read-panel__notice" data-testid="sql-objects-truncated">
+        {{ bi(`表和视图太多，这里只列出了前 ${objects.length} 个。没看到要找的，请在上面输入它的完整名称，再从下面选用。`, `There are too many tables and views to list; these are the first ${objects.length}. If yours is missing, type its full name above and choose it below.`) }}
+      </p>
       <label class="sql-read-panel__field">
         <span>{{ bi('表或视图', 'Table or view') }}</span>
-        <select v-model="selectedObject" data-testid="sql-object" :disabled="loadingObjects" @change="onObjectChange">
+        <select v-model="selectedObject" data-testid="sql-object" @change="onObjectChange">
           <option value="">{{ bi('请选择', 'Choose one') }}</option>
+          <option v-for="name in unlistedObjects" :key="name" :value="name" :disabled="!isSupportedSqlObjectName(name)">
+            {{ bi(`按输入的名称使用：${name}`, `Use the typed name: ${name}`) }}{{ unsupportedNameNote(name) }}
+          </option>
           <option
             v-for="object in filteredObjects"
             :key="object.name"
             :value="object.name"
             :disabled="!isSupportedSqlObjectName(object.name)"
           >
-            {{ object.label || object.name }}（{{ object.name }}）<template v-if="!isSupportedSqlObjectName(object.name)"> — {{ bi('表名含特殊字符，暂不支持', 'Special characters in this table name are not supported yet') }}</template>
+            {{ object.label && object.label !== object.name ? `${object.label}（${object.name}）` : object.name }}{{ unsupportedNameNote(object.name) }}
           </option>
         </select>
       </label>
@@ -45,11 +51,12 @@
       <h3>{{ bi('2. 选择要读的列', '2. Choose columns to read') }}</h3>
       <p v-if="loadingFields" data-testid="sql-fields-loading">{{ bi('正在读取列…', 'Loading columns…') }}</p>
       <div v-if="fieldsFailed" class="sql-read-panel__error" data-testid="sql-fields-error">
-        <p>{{ bi('暂时没有拿到列清单。请重新选择这张表；如果仍然失败，请检查连接。', 'The columns could not be loaded. Choose the table again; if that fails, check the connection.') }}</p>
+        <p>{{ bi('暂时没有拿到列清单。请重试；如果仍然失败，请检查连接。', 'The columns could not be loaded. Try again; if that fails, check the connection.') }}</p>
         <small>{{ fieldsErrorCode }}</small>
+        <button type="button" data-testid="sql-fields-retry" @click="loadFields(selectedObject)">{{ bi('重试', 'Try again') }}</button>
       </div>
       <p v-if="schemaTruncated" class="sql-read-panel__notice" data-testid="sql-schema-truncated">
-        {{ bi('这张表的列较多，只能从前 50 列里选', 'This table has many columns. You can choose from the first 50 only.') }}
+        {{ bi(`这张表的列太多，只能从前 ${fields.length} 列里选。`, `This table has too many columns to list. You can choose from the first ${fields.length} only.`) }}
       </p>
       <ul v-if="!loadingFields" class="sql-read-panel__field-list" data-testid="sql-field-list">
         <li v-for="field in fields" :key="field.name">
@@ -65,11 +72,11 @@
             <small v-if="field.type">{{ field.type }}</small>
           </label>
           <small v-if="!isSupportedSqlSourceName(field.name)" class="sql-read-panel__notice">
-            {{ bi('列名含特殊字符，暂不支持', 'Special characters in this column name are not supported yet') }}
+            {{ bi('列名以数字开头，或含中文、空格等特殊字符，暂不支持', 'Column names that start with a digit, or have Chinese characters, spaces or other special characters, are not supported yet') }}
           </small>
         </li>
       </ul>
-      <p v-if="!loadingFields && fields.length === 0" data-testid="sql-fields-empty">{{ bi('这张表没有可显示的列，请换一张表。', 'No columns are available for this table. Choose another table.') }}</p>
+      <p v-if="!loadingFields && !fieldsFailed && fields.length === 0" data-testid="sql-fields-empty">{{ bi('没有找到这张表的列。请检查表名，或换一张表。', 'No columns were found for this table. Check its name, or choose another table.') }}</p>
 
       <div v-if="selectedSources.length > 0" class="sql-read-panel__targets">
         <div v-for="(source, index) in selectedSources" :key="source" class="sql-read-panel__target-row">
@@ -138,7 +145,7 @@
         </p>
         <template v-else-if="probeResult.ok">
           <p v-if="probeResult.recordCount === 0" data-testid="sql-probe-empty">{{ bi('能连上，但没有读到数据', 'The connection works, but no data was read.') }}</p>
-          <p v-else-if="probeResult.capReached" data-testid="sql-probe-capped">{{ bi(`试读成功，至少有 ${probeResult.recordCount} 条，一次最多读 ${probeResult.recordCount} 条`, `Test succeeded. At least ${probeResult.recordCount} records; each read returns at most ${probeResult.recordCount}.`) }}</p>
+          <p v-else-if="probeResult.capReached" data-testid="sql-probe-capped">{{ bi(`试读成功。试读只读前 ${probeResult.recordCount} 条，数据可能更多。流程里一次最多读 ${SQL_READ_MAX_ROWS} 条，超过就会停下；数据更多时，请改成按编号查一条，或换一个更小的视图。`, `Test succeeded. A test reads the first ${probeResult.recordCount} records only; there may be more. A workflow reads at most ${SQL_READ_MAX_ROWS} at a time and stops above that. If you have more, find one record by ID, or use a smaller view.`) }}</p>
           <p v-else data-testid="sql-probe-count">{{ bi(`试读成功，读到 ${probeResult.recordCount} 条`, `Test succeeded. ${probeResult.recordCount} record(s) read.`) }}</p>
         </template>
         <template v-else>
@@ -186,7 +193,9 @@ import {
   loadSqlReadObjects,
   probeSqlReadConfig,
   saveSqlReadConfig,
+  SQL_READ_MAX_ROWS,
   sqlReadErrorCode,
+  sqlReadErrorReason,
   validateSqlReadConfig,
   type SqlReadConfigRow,
   type SqlReadField,
@@ -217,6 +226,7 @@ function bi(zh: string, en: string): string {
 
 const scope = computed(() => ({ workspaceId: props.workspaceId ?? null }))
 const objects = ref<SqlReadObject[]>([])
+const objectsTruncated = ref(false)
 const objectSearch = ref('')
 const selectedObject = ref('')
 const fields = ref<SqlReadField[]>([])
@@ -244,10 +254,19 @@ let revision = 0
 let objectsRequest = 0
 let fieldsRequest = 0
 
-const filteredObjects = computed(() => {
+const matchingObjects = computed(() => {
   const query = objectSearch.value.trim().toLocaleLowerCase()
-  if (!query) return objects.value
   return objects.value.filter((object) => `${object.name} ${object.label ?? ''}`.toLocaleLowerCase().includes(query))
+})
+const filteredObjects = computed(() => objects.value.filter((object) => (
+  object.name === selectedObject.value || matchingObjects.value.includes(object)
+)))
+// A table can also be named by hand: the list covers one schema, can be cut short, and can fail to load.
+const unlistedObjects = computed(() => {
+  const typed = matchingObjects.value.length === 0 || objectsTruncated.value ? objectSearch.value.trim() : ''
+  return [...new Set([typed, selectedObject.value])].filter((name) => (
+    name && !objects.value.some((object) => object.name === name)
+  ))
 })
 const validKeyFields = computed(() => fields.value.filter((field) => isSupportedSqlSourceName(field.name)))
 const currentConfig = computed(() => buildSqlReadConfig({
@@ -300,6 +319,11 @@ function problemText(problem: SqlReadValidationCode): string {
   return bi(text.zh, text.en)
 }
 
+function unsupportedNameNote(name: string): string {
+  if (isSupportedSqlObjectName(name)) return ''
+  return bi(' — 表名太长、以数字开头，或含中文、空格等特殊字符，暂不支持', ' — table names that are too long, start with a digit, or have Chinese characters, spaces or other special characters are not supported yet')
+}
+
 function clearActionError(): void {
   actionError.value = ''
   actionErrorCode.value = ''
@@ -320,7 +344,8 @@ async function loadObjects(): Promise<void> {
   try {
     const result = await loadSqlReadObjects(props.systemId, scope.value)
     if (!alive || request !== objectsRequest) return
-    objects.value = result
+    objects.value = result.objects
+    objectsTruncated.value = result.truncated
   } catch (error) {
     if (!alive || request !== objectsRequest) return
     objectsFailed.value = true
@@ -420,7 +445,9 @@ async function saveConfig(): Promise<void> {
     emit('saved', result)
   } catch (error) {
     if (!alive || ticket !== revision) return
-    actionError.value = bi('配置还没有保存。请检查所选列和流程名称后再试；如果仍然失败，请联系管理员。', 'The configuration was not saved. Check the columns and workflow names, then try again. Contact an administrator if it still fails.')
+    actionError.value = sqlReadErrorReason(error) === 'content_retired'
+      ? bi('同样内容的读取以前停用过，不能再用。请改动一处（例如换一列或改列名）后再保存。', 'A read with the same content was retired before and cannot be used again. Change one thing (for example, choose another column or rename one), then save again.')
+      : bi('配置还没有保存。请检查所选列和流程名称后再试；如果仍然失败，请联系管理员。', 'The configuration was not saved. Check the columns and workflow names, then try again. Contact an administrator if it still fails.')
     actionErrorCode.value = sqlReadErrorCode(error)
   } finally {
     if (alive) saving.value = false
@@ -458,6 +485,7 @@ watch(() => [props.systemId, props.workspaceId ?? null], () => {
   fieldsRequest += 1
   loadingFields.value = false
   objects.value = []
+  objectsTruncated.value = false
   selectedObject.value = ''
   fields.value = []
   selectedSources.value = []
