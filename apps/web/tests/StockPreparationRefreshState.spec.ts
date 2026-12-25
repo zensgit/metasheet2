@@ -241,9 +241,9 @@ describe('RS — the board stanza on the web (refreshState.ts)', () => {
     expect(stockPrepRefreshBanner(stanza('complete'))?.key).toBe('unsettled')
     expect(stockPrepRefreshBanner(stanza('complete'))?.zh).toContain('待核对')
     // S6-3 (step-6 design §5.4, R-91): 「上次写入未完成,等待拉取人员核对;正式导出已暂停」 — re-pinned from 执行失败待恢复;
-    // the second line names the card (拉取待确认) and keeps the runbook for an unprovable check (平台管理员).
+    // the second line names the card (物料变更确认) and keeps the runbook for an unprovable check (平台管理员).
     expect(stockPrepRefreshBanner(stanza('failed_pending_recovery'))?.zh).toBe('本项目上次写入未完成,等待拉取人员核对;正式导出已暂停。')
-    expect(stockPrepRefreshBanner(stanza('failed_pending_recovery'))?.zhNext).toContain('拉取待确认')
+    expect(stockPrepRefreshBanner(stanza('failed_pending_recovery'))?.zhNext).toContain('物料变更确认')
     expect(stockPrepRefreshBanner(stanza('failed_pending_recovery'))?.zhNext).toContain('平台管理员按手册')
     expect(stockPrepRefreshBanner(stanza('failed_pending_recovery'), { canOpenQueue: true })?.link).toBe(true)
     expect(stockPrepRefreshBanner(stanza('failed_pending_recovery'), { canOpenQueue: false })?.link).toBe(false)
@@ -258,17 +258,17 @@ describe('RS — the board stanza on the web (refreshState.ts)', () => {
     expect(stockPrepRefreshRailCount(stanza('pending_confirmation', { counts: { pendingConfirm: 0 } }))).toBeNull()
   })
 
-  // PR-9 (R-77 ⑥): the banner links a PULLER to 「拉取待确认」 for a written change awaiting review too (the review is a
+  // PR-9 (R-77 ⑥): the banner links a PULLER to 「物料变更确认」 for a written change awaiting review too (the review is a
   // section of that page); the floor still gets no link (R-11). The link set 1 → 2 statuses is that decision.
   it('RS-BANNER (PR-9): change_pending_review links for a puller, never for the floor; its second line names 核对', () => {
     const review = parseStockPrepRefreshStanza({ readable: true, status: 'change_pending_review', governed: 'pilot', settled: false, counts: { pendingConfirm: 0, pendingReviews: 1 } })
     expect(stockPrepRefreshBanner(review, { canOpenQueue: true })?.link).toBe(true)
     expect(stockPrepRefreshBanner(review, { canOpenQueue: false })?.link).toBe(false)
     expect(stockPrepRefreshBanner(review)?.link).toBe(false)
-    expect(stockPrepRefreshBanner(review)?.zhNext).toContain('拉取待确认')
+    expect(stockPrepRefreshBanner(review)?.zhNext).toContain('物料变更确认')
     expect(stockPrepRefreshBanner(review)?.zhNext).toContain('核对')
     // Review fix (R-77 ⑨): after the review a 核对 is only MAYBE still needed — when the board shows 「已执行待核对」.
-    // The banner's second line and the 「拉取待确认」 review_pending rendering line both say so conditionally.
+    // The banner's second line and the 「物料变更确认」 review_pending rendering line both say so conditionally.
     for (const [name, entry] of [['banner', stockPrepRefreshBanner(review)], ['rendering', STOCK_PREP_REFRESH_RENDERING_PLAIN.review_pending]] as const) {
       expect(entry?.zhNext, name).toContain('已执行待核对')
       expect(entry?.zhNext, name).not.toMatch(/复核后还要核对一次|再点一次「核对」/)
@@ -361,7 +361,7 @@ describe('RS-COPY — every step-4 code has its own copy (the cross-side tripwir
       expect(plain.zh, `${code}: no raw token inside the sentence`).not.toMatch(/[A-Z]{3,}_[A-Z_]+/)
     }
     // The archive refused for a suspended pull reads by its reason.
-    expect(stockPrepErrorPlain('STOCK_PREPARATION_MVP_SOURCE_EXPANSION_NOT_READY', 'refresh_suspended').zhNext).toContain('拉取待确认')
+    expect(stockPrepErrorPlain('STOCK_PREPARATION_MVP_SOURCE_EXPANSION_NOT_READY', 'refresh_suspended').zhNext).toContain('物料变更确认')
   })
 
   it('RS-COPY: each code resolves to its OWN entry (not the generic) with both lines', () => {
@@ -416,7 +416,7 @@ describe('RS-COPY — every step-4 code has its own copy (the cross-side tripwir
 })
 
 // PR-7b (PR-7 review N2 / N8; plan W7) — RS-WORDS: every token of the plugin's LIVE closed vocabularies that the
-// 「拉取待确认」 page shows has words of its own, so a new server token without words reds here (the RS-COPY pattern).
+// 「物料变更确认」 page shows has words of its own, so a new server token without words reds here (the RS-COPY pattern).
 describe('RS-WORDS — every hold-page token has words (the cross-side tripwire)', () => {
   const pairing = nodeRequire(`${PLUGIN_LIB}stock-preparation-continuation-pairing.cjs`) as {
     HOLD_KINDS: readonly string[]
@@ -853,9 +853,9 @@ describe('NS — rule 3b: an unfinished batch refresh, puller vs floor', () => {
       ['executed_pending_settlement', 'check'],
       ['confirmed_pending_execution', 'resync'],
       ['executing', null],
-      // S6-3 (R-91): null → 'go-refresh-queue' — the recovery card is a section of 「拉取待确认」 (NS-6).
+      // S6-3 (R-91): null → 'go-refresh-queue' — the recovery card is a section of 「物料变更确认」 (NS-6).
       ['failed_pending_recovery', 'go-refresh-queue'],
-      // PR-9 (R-77 ⑥): null → 'go-refresh-queue' — the review is a section of 「拉取待确认」 (NS-5).
+      // PR-9 (R-77 ⑥): null → 'go-refresh-queue' — the review is a section of 「物料变更确认」 (NS-5).
       ['change_pending_review', 'go-refresh-queue'],
       ['unreadable', null],
     ]
@@ -908,7 +908,7 @@ describe('NS — rule 3b: an unfinished batch refresh, puller vs floor', () => {
   it('NS-6 (S6-3): failed_pending_recovery — a puller is sent to the recovery card; the floor gets the sentence and no action', () => {
     const puller = operatorNextStep(nextStepInput({ refreshStatus: 'failed_pending_recovery', refreshSettled: false, refreshPendingConfirmCount: 0, canOpenRefreshQueue: true }))
     expect(puller).toMatchObject({ key: 'refresh', action: 'go-refresh-queue', actionZh: '去核对' })
-    expect(puller.zh).toContain('拉取待确认')
+    expect(puller.zh).toContain('物料变更确认')
     expect(puller.zh).toContain('结束这次执行')
     expect(puller.zh).not.toContain('平台管理员')
     const floor = operatorNextStep(nextStepInput({ refreshStatus: 'failed_pending_recovery', refreshSettled: false, canOpenRefreshQueue: false, canPull: false }))

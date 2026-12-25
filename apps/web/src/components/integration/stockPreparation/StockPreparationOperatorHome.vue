@@ -118,7 +118,7 @@
           :class="{ 'sp-home__filter--active': pullOnly }" :aria-pressed="pullOnly"
           data-testid="stock-prep-operator-home-pull-filter" @click="togglePullFilter"
         >
-          {{ bi('只看拉取待确认', 'Pull confirmations only') }} {{ matchingPullCount }}
+          {{ bi('只看物料变更确认', 'Material changes only') }} {{ matchingPullCount }}
         </button>
         <button
           v-if="searchTerm || pullOnly || activeFilter !== 'all'" type="button" class="sp-home__link"
@@ -786,8 +786,8 @@ const guidance = computed<string | null>(() => {
     const work = pendingWork.value.get(card.projectNo)
     return work && work.kind !== 'regular'
   })) {
-    return bi('待办按项目号汇总，打开后以当前表为准。拉取待确认和普通确认分开处理。',
-      'Counts cover the whole project. Open it to see the current sheet. Pull and regular confirmations have separate queues.')
+    return bi('待办按项目号汇总，打开后以当前表为准。物料变更确认和普通确认分开处理。',
+      'Counts cover the whole project. Open it to see the current sheet. Material changes and regular confirmations are handled separately.')
   }
   const n = actionable.value.live
   if (n <= 0) return null
@@ -1226,7 +1226,7 @@ function offersPull(card: StockPrepHomeCard): boolean {
 function pullLabel(card: StockPrepHomeCard): string {
   const work = pendingWork.value.get(card.projectNo)
   if (work?.kind === 'review') return bi('查看变更待复核', 'Review changes')
-  return work?.holds ? bi(`拉取待确认 ${work.holds} 项`, `Pull confirmations (${work.holds})`) : bi('查看拉取待确认', 'View pull confirmations')
+  return work?.holds ? bi(`物料变更确认 ${work.holds} 项`, `Material changes (${work.holds})`) : bi('查看物料变更确认', 'View material changes')
 }
 
 function workNote(card: StockPrepHomeCard): string {
@@ -1235,7 +1235,7 @@ function workNote(card: StockPrepHomeCard): string {
   if (work.kind === 'check') return bi('请在项目页上方核对拉取状态和待办', 'Check the pull status and pending items at the top of the project page')
   if (offersPull(card)) return ''
   return work.kind === 'review' ? bi('变更待复核，请联系拉取人员。', 'Ask a pull operator to review the changes.')
-    : bi(`拉取待确认${work.holds ? ' ' + work.holds + ' 项' : ''}，请联系拉取人员。`, 'Contact a pull operator about the pending pull.')
+    : bi(`有${work.holds ? ' ' + work.holds + ' 项' : ''}物料变更等着确认，请联系拉取人员。`, 'Ask a pull operator to confirm the material changes.')
 }
 
 function openPull(card: StockPrepHomeCard): void {

@@ -647,7 +647,7 @@ END $$;
 **处置顺序**（全部在启用**之前**做）：
 
 1. 在大 BOM 面板把这张表上每个 `queued` / `paused` / `failed` 的作业**续跑到结束**（反复「运行下一块」直到 `succeeded` 或 `partial`）。`failed` 的从断点续跑。**存的状态是 `running` 的作业不要续跑**：分块执行函数 `runLargeBomCheckpointApplyJobChunk` 对存为 `running` 的作业一律拒 409 `LARGE_BOM_APPLY_RUN_IN_PROGRESS`，进程没了之后永远续不上——直接走第 2 步里 owner 批准的 `cancelled` 改状态（模板的状态条件已含 `running`），不必先跑新作业。
-2. 续跑被拒 409 `PLAN_SUPERSEDED`（`newer_plan` / `job_unbound`）的旧作业已经不能再跑：先对同一项目**重新展开 → 规划 → 批准 → 跑完**一个新作业（旧作业已落的行按幂等键重新规划为更新 / 跳过，不会重复新增）。之后旧作业仍是未结束状态，就绪依然不过——这一步只能由 **owner 批准一次手册数据库操作**，把那一个旧作业的状态改为 `cancelled`：
+2. 续跑被拒 409 `PLAN_SUPERSEDED`（`newer_plan` / `job_unbound`），或被拒 409 `TABLE_ACTION_DUPLICATE_RESOLUTION_REVIEW_REQUIRED`（`job_unacknowledged`：计划里有按「几条都留着」等已存选择写入的行，而这个作业批准时没有记下对这些行的确认）的旧作业已经不能再跑：先对同一项目**重新展开 → 规划 → 批准 → 跑完**一个新作业（旧作业已落的行按幂等键重新规划为更新 / 跳过，不会重复新增；新计划里还有这类行时，批准前先看清几组几行，再确认）。之后旧作业仍是未结束状态，就绪依然不过——这一步只能由 **owner 批准一次手册数据库操作**，把那一个旧作业的状态改为 `cancelled`：
    - 先只读找出作业（确认没有在途租约：GET 的 `write_lock_free` 为真）：
      ```sql
      SELECT key, value->>'status' AS status

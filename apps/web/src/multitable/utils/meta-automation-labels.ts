@@ -190,6 +190,9 @@ export type AutomationLabelKey =
   | 'callConnection.listError'
   | 'callConnection.retry'
   | 'callConnection.selectedKept'
+  | 'callConnection.groupOwn'
+  | 'callConnection.groupShared'
+  | 'callConnection.sharedReadNote'
   | 'callConnection.keyLabel'
   | 'callConnection.keyModeLiteral'
   | 'callConnection.keyModeReference'
@@ -354,6 +357,8 @@ export type AutomationLabelKey =
   | 'actionConfig.waitForCallbackHint'
   | 'conditionBranch.readOnly'
   | 'conditionBranch.hint'
+  | 'conditionBranch.hintRead'
+  | 'conditionBranch.hintReadAndTransform'
   | 'conditionBranch.key'
   | 'conditionBranch.label'
   | 'conditionBranch.value'
@@ -449,6 +454,7 @@ export type AutomationLabelKey =
   | 'manager.testRunning'
   | 'manager.testRunningDingTalkWarning'
   | 'manager.testRunAtLeastOneActionFailed'
+  | 'manager.testRunBranchNeedsRead'
   | 'manager.testRunDingTalkSimulatedNote'
   // #5817 follow-up: test-run button refusals, keyed by the route's error code
   // (MetaAutomationManager.vue TEST_RUN_ERROR_LABELS). The server's English message is never shown.
@@ -791,6 +797,9 @@ export const AUTOMATION_LABEL_KEYS: readonly AutomationLabelKey[] = [
   'callConnection.listError',
   'callConnection.retry',
   'callConnection.selectedKept',
+  'callConnection.groupOwn',
+  'callConnection.groupShared',
+  'callConnection.sharedReadNote',
   'callConnection.keyLabel',
   'callConnection.keyModeLiteral',
   'callConnection.keyModeReference',
@@ -950,6 +959,8 @@ export const AUTOMATION_LABEL_KEYS: readonly AutomationLabelKey[] = [
   'actionConfig.waitForCallbackHint',
   'conditionBranch.readOnly',
   'conditionBranch.hint',
+  'conditionBranch.hintRead',
+  'conditionBranch.hintReadAndTransform',
   'conditionBranch.key',
   'conditionBranch.label',
   'conditionBranch.value',
@@ -1044,6 +1055,7 @@ export const AUTOMATION_LABEL_KEYS: readonly AutomationLabelKey[] = [
   'manager.testRunning',
   'manager.testRunningDingTalkWarning',
   'manager.testRunAtLeastOneActionFailed',
+  'manager.testRunBranchNeedsRead',
   'manager.testRunDingTalkSimulatedNote',
   'manager.testRunError.forbidden',
   'manager.testRunError.unauthenticated',
@@ -1410,6 +1422,12 @@ const LABELS: Record<AutomationLabelKey, { en: string; zh: string }> = {
   'callConnection.listError': { en: 'The list of reads did not load. Try again.', zh: '读取列表暂时没取到，可以再试一次。' },
   'callConnection.retry': { en: 'Try again', zh: '再试一次' },
   'callConnection.selectedKept': { en: 'The selected read', zh: '已选择的读取' },
+  'callConnection.groupOwn': { en: 'My connections', zh: '我的连接' },
+  'callConnection.groupShared': { en: 'Shared by others', zh: '他人共享' },
+  'callConnection.sharedReadNote': {
+    en: 'Reads use the connection owner\'s database account. If the rule was created by someone else, it stops when the owner stops sharing the connection.',
+    zh: '读取时使用连接所有者的数据库账号。规则的创建人不是连接所有者时，对方取消共享后这条规则会停止。',
+  },
   'callConnection.keyLabel': { en: 'Number', zh: '编号' },
   'callConnection.keyModeLiteral': { en: 'Type it in', zh: '直接填写' },
   'callConnection.keyModeReference': { en: 'Use an earlier step\'s result', zh: '用前面步骤的结果' },
@@ -1439,11 +1457,11 @@ const LABELS: Record<AutomationLabelKey, { en: string; zh: string }> = {
   'callConnection.writeBackAdd': { en: 'Add a field to write', zh: '加一个要写的字段' },
   'callConnection.writeBackOff': { en: 'Writing back is turned off on this deployment. Remove these fields to save the rule.', zh: '本部署没有开启写回。去掉这些字段才能保存规则。' },
   'callConnection.continueOnError': { en: 'If this step fails, keep reading', zh: '这一步失败后，继续后面的读取' },
-  'callConnection.continueOnErrorNote': { en: 'Only the reads and conversions after it still run. Nothing is written or sent after a failure, and the run counts as failed. Steps that use this step\'s result fail too.', zh: '只继续后面的读取和转换。失败之后不会再写入或发送，这次运行仍算失败；用到这一步结果的步骤也会失败。' },
+  'callConnection.continueOnErrorNote': { en: 'Only the reads and conversions after it still run. Nothing is written or sent after a failure, and the run counts as failed. Steps that use this step\'s result fail too. The rule still stops when a connection is disabled, unshared or busy.', zh: '只继续后面的读取和转换。失败之后不会再写入或发送，这次运行仍算失败；用到这一步结果的步骤也会失败。连接被停用、取消共享或正忙时，规则仍会停下。' },
   'callConnection.continueOnErrorOff': { en: 'Turned off on this deployment. Clear the box to save the rule.', zh: '本部署没有开启。取消勾选才能保存规则。' },
   'conditionBranch.stepRowCount': { en: 'number of rows', zh: '行数' },
   'conditionBranch.stepOff': { en: "Conditions on a step's result are turned off on this deployment. Choose another field to save the rule.", zh: '本部署没有开启「按步骤结果判断」。换一个字段才能保存规则。' },
-  'conditionBranch.continueNote': { en: 'Only later reads and conversions in this branch will run. The rule still fails.', zh: '只继续本分支后面的读取和转换。规则仍算失败。' },
+  'conditionBranch.continueNote': { en: 'Only later reads and conversions in this branch will run. The rule still fails. The rule still stops when a connection is disabled, unshared or busy.', zh: '只继续本分支后面的读取和转换。规则仍算失败。连接被停用、取消共享或正忙时，规则仍会停下。' },
   'conditionBranch.stepsOff': { en: 'Reads and conversions in branches are off. Remove those steps to save.', zh: '本部署没有开启分支内的读取和转换。请先移除这些步骤。' },
   'conditionBranch.stepMissing': { en: 'This step, or its column, is not among the steps before this branch.', zh: '这个分支前面没有这一步，或者这一步没有这一列。' },
   'reshape.disabledCall': { en: 'This deployment has not enabled reading an external connection. This step stays as it was, and the rule cannot be saved.', zh: '本部署没有开启「读取外部连接」。这一步会原样显示，但不能保存。' },
@@ -1598,8 +1616,16 @@ const LABELS: Record<AutomationLabelKey, { en: string; zh: string }> = {
     zh: '该分支规则包含本版本不可编辑的结构 —— 只读（已禁用保存以避免压扁丢失）。',
   },
   'conditionBranch.hint': {
-    en: 'Run different action chains by condition: exactly one matching branch (or the default) runs. Branch actions are limited to update-record / send-notification in v1.',
-    zh: '按条件走不同动作链：仅命中其一分支（或默认分支）执行。v1 分支内动作限更新记录 / 发送通知。',
+    en: 'Run different action chains by condition: exactly one matching branch (or the default) runs. Branches support updating records, sending notifications and other actions.',
+    zh: '按条件走不同动作链：仅命中其一分支（或默认分支）执行。分支支持更新记录、发送通知等动作。',
+  },
+  'conditionBranch.hintRead': {
+    en: 'Run different action chains by condition: exactly one matching branch (or the default) runs. Branches support updating records, sending notifications and other actions. They can also read an external connection; enable step results to convert data.',
+    zh: '按条件走不同动作链：仅命中其一分支（或默认分支）执行。分支支持更新记录、发送通知等动作，当前还可读取外部连接；开启「步骤结果」后可转换数据。',
+  },
+  'conditionBranch.hintReadAndTransform': {
+    en: 'Run different action chains by condition: exactly one matching branch (or the default) runs. Branches support updating records, sending notifications and other actions. They can also read an external connection and convert data.',
+    zh: '按条件走不同动作链：仅命中其一分支（或默认分支）执行。分支支持更新记录、发送通知等动作，当前还可读取外部连接和转换数据。',
   },
   'conditionBranch.key': { en: 'Branch key', zh: '分支 key' },
   'conditionBranch.label': { en: 'Label (optional)', zh: '标签（可选）' },
@@ -1787,6 +1813,10 @@ const LABELS: Record<AutomationLabelKey, { en: string; zh: string }> = {
   'manager.cardOpenInternalView': { en: 'Open internal view', zh: '打开内部处理视图' },
   'manager.testRunning': { en: 'Running test.', zh: '正在运行测试。' },
   'manager.testRunningDingTalkWarning': { en: 'Running a simulated test. No DingTalk messages are sent.', zh: '正在模拟运行测试，不会发送钉钉消息。' },
+  'manager.testRunBranchNeedsRead': {
+    en: 'The test run stopped at the condition branch: it decides by what a read returns, and a test run reads no external data. The steps after it were not tried.',
+    zh: '测试运行停在条件分支：它按读取结果判断，而测试运行不会真正读取外部数据，所以不知道走哪一支。后面的步骤没有试到。',
+  },
   'manager.testRunAtLeastOneActionFailed': { en: 'At least one action failed.', zh: '至少一个动作失败。' },
   // 客户反馈 2026-10-21 (a): a simulated test run never resolves DingTalk recipients (the dry run reads no data).
   'manager.testRunDingTalkSimulatedNote': {
@@ -2009,7 +2039,7 @@ const LABELS: Record<AutomationLabelKey, { en: string; zh: string }> = {
   'runs.rerunError.callConnectionDisabled': { en: 'Calling a connection from an automation is turned off on this deployment, so this execution cannot be re-run.', zh: '本部署未开启自动化调用连接，无法重新执行此执行。' },
   'runs.rerunError.callConnectionScheduleDisabled': { en: 'Scheduled reads are turned off on this deployment, so this execution cannot be re-run. Use the manual preview.', zh: '本部署没有开启定时读取，无法重新执行此执行。请用手动预览。' },
   'runs.rerunError.callConnectionUserUnauthorized': { en: "Re-running this execution needs your own access to the rule's connection operations, or it could not be checked.", zh: '重新执行此执行需要你本人有权使用该规则调用的连接操作，或者暂时无法核实。' },
-  'runs.rerunError.callConnectionRuleNotRunnable': { en: 'This rule uses a step option that is turned off on this deployment, or its sheet no longer qualifies, so this execution cannot be re-run.', zh: '该规则用到的某项步骤功能在本部署未开启，或所在表格已不符合条件，无法重新执行此执行。' },
+  'runs.rerunError.callConnectionRuleNotRunnable': { en: 'This rule uses a step option that is turned off on this deployment, its sheet no longer qualifies, or a connection it reads changed after the rule was saved, so this execution cannot be re-run. In the last case, saving the rule again helps its next runs, not this one.', zh: '该规则用到的某项步骤功能在本部署未开启，所在表格已不符合条件，或规则保存后用到的连接有变化，无法重新执行此执行。如果是连接有变化，重新保存规则后，以后的运行会恢复，这一次仍不能重新执行。' },
   'runs.rerunError.adminRequired': { en: 'Re-running an execution requires admin privileges.', zh: '重新执行需要管理员权限。' },
   'runs.rerunError.generic': { en: 'Re-run failed.', zh: '重新执行失败。' },
   'resultWriteback.title': { en: 'Approval-result writeback (optional)', zh: '审批结果写回（可选）' },
@@ -2176,8 +2206,20 @@ export function automationStepOutputView(output: unknown, isZh: boolean): Automa
 
 export function callConnectionUnlistedText(count: number, isZh: boolean): string {
   return isZh
-    ? `有 ${count} 条已批准的读取对不上系统种类，没有列出来。`
-    : `${count} approved reads did not match a system kind and are not listed.`
+    ? `有 ${count} 条已批准的读取找不到对应连接，没有列出来。`
+    : `${count} approved reads did not match a connection and are not listed.`
+}
+
+export function callConnectionInactiveText(count: number, isZh: boolean): string {
+  return isZh
+    ? `有 ${count} 条读取的连接已停用，没有列出来。`
+    : `${count} reads use a connection that is switched off and are not listed.`
+}
+
+export function callConnectionUnsharedText(count: number, isZh: boolean): string {
+  return isZh
+    ? `有 ${count} 条读取用的是他人的连接，目前没有可用的共享，没有列出来。`
+    : `${count} reads use another person's connection that is not shared at present and are not listed.`
 }
 
 export function callConnectionReferenceChoiceLabel(stepName: string, column: string | null, isZh: boolean): string {
@@ -3097,8 +3139,12 @@ export function automationTestRunSkipped(duration: string, isZh: boolean): strin
   return isZh ? `测试运行已跳过${duration}。` : `Test run skipped${duration}.`
 }
 
-export function automationTestRunSucceeded(duration: string, isZh: boolean): string {
-  return isZh ? `测试运行成功${duration}。` : `Test run succeeded${duration}.`
+export function automationTestRunSucceeded(duration: string, isZh: boolean, simulatedReads = false): string {
+  const succeeded = isZh ? `测试运行成功${duration}。` : `Test run succeeded${duration}.`
+  if (!simulatedReads) return succeeded
+  return isZh
+    ? `${succeeded}其中的读取外部连接和转换步骤只是模拟，没有真正读取外部数据。`
+    : `${succeeded} External-connection reads and conversions were simulated; no external data was read.`
 }
 
 /** The backend's values-free "nobody reachable" code (automation-executor.ts DINGTALK_RECIPIENTS_UNREACHABLE_REASON). */

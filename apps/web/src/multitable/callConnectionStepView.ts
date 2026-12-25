@@ -26,13 +26,13 @@ export const CALL_CONNECTION_REASON_LABELS: Readonly<Record<string, Label>> = Ob
   principal_unauthorized: { zh: '规则创建者没有权限', en: 'the rule creator is not authorized' },
   operation_not_found: { zh: '找不到这个读取配置', en: 'the read configuration was not found' },
   operation_not_approved: { zh: '这个读取配置已不再是批准状态', en: 'the read configuration is no longer approved' },
-  operation_changed: { zh: '读取配置在规则保存后变了，请重新保存规则', en: 'the read configuration changed after the rule was saved; save the rule again' },
+  operation_changed: { zh: '读取配置或连接的共享在规则保存后变了，请打开规则重新保存', en: 'the read configuration or the sharing of its connection changed after the rule was saved; open the rule and save it again' },
   kind_not_admitted: { zh: '这类连接不能在流程中使用', en: 'this kind of connection cannot be used in a flow' },
   system_inactive: { zh: '连接已停用', en: 'the connection is disabled' },
   mode_not_admitted: { zh: '这种读取方式不能在流程中使用', en: 'this read mode cannot be used in a flow' },
   page_not_admitted: { zh: '这类连接只能读第一页', en: 'this kind of connection can only read its first page' },
   columns_not_admitted: { zh: '有列名不能在流程中使用', en: 'a column name cannot be used in a flow' },
-  system_unavailable: { zh: '连接不可用', en: 'the connection is not available' },
+  system_unavailable: { zh: '连接不可用，可能已删除，或所有者取消了共享', en: 'the connection is not available; it may have been deleted, or its owner may have stopped sharing it' },
   system_overrides_request: { zh: '连接自身的设置会改写这次读取', en: 'the connection has settings that would change this read' },
   read_authorization_required: { zh: '这次读取需要先登记授权', en: 'this read needs a registered authorization first' },
   write_gate_refused: { zh: '被外部写入保护拦下', en: 'stopped by the external write guard' },
@@ -57,6 +57,33 @@ export const CALL_CONNECTION_REASON_LABELS: Readonly<Record<string, Label>> = Ob
   yida_plan_rejected: { zh: '宜搭草稿规则没有接受这批数据', en: 'the Yida draft rules did not accept these rows' },
   draft_refused: { zh: '草稿没有存下', en: 'the draft was not saved' },
 })
+
+/** Why a rule with connection steps was not saved or switched on: every code of the server's save gate but its generic VALIDATION_ERROR. */
+export const CALL_CONNECTION_SAVE_REFUSAL_LABELS: Readonly<Record<string, Label>> = Object.freeze({
+  CALL_CONNECTION_DISABLED: { zh: '本部署没有开启「读取外部连接」，规则没有保存。', en: 'Reading external connections is turned off on this deployment. The rule was not saved.' },
+  CALL_CONNECTION_SCHEDULE_DISABLED: { zh: '本部署没有开启定时读取。这条规则只能存为停用，并用预览来读取。', en: 'Scheduled reads are turned off on this deployment. This rule can only be saved switched off and previewed.' },
+  CALL_CONNECTION_OPERATION_UNAVAILABLE: { zh: '规则没有保存：规则创建人用不了其中一个读取', en: 'The rule was not saved: its creator cannot use one of its reads' },
+  CALL_CONNECTION_USER_UNAUTHORIZED: { zh: '你自己用不了这条规则里的某个读取，或暂时无法核实，所以没有保存。', en: 'You cannot use one of the reads in this rule yourself, or that could not be checked. Nothing was saved.' },
+  CALL_CONNECTION_RULE_OUTDATED: { zh: '规则保存之后，用到的连接或读取有变化（例如重新共享过）。请打开规则重新保存一次。', en: 'A connection or read in this rule changed after the rule was saved, for example it was shared again. Open the rule and save it again.' },
+  ROW_INPUT_PREVIEW_ONLY: { zh: '使用点选行的规则只能预览，请存为停用。', en: 'A rule that uses a picked row can only be previewed. Save it switched off.' },
+  ROW_WRITEBACK_DISABLED: { zh: '本部署没有开启「写回点选的行」，规则没有保存。', en: 'Writing back to the picked row is turned off on this deployment. The rule was not saved.' },
+  STEP_OUTPUTS_DISABLED: { zh: '本部署没有开启步骤结果。请去掉步骤名和用到前面步骤的设置。', en: 'Step results are turned off on this deployment. Remove step names and everything that uses an earlier step.' },
+  STEP_ON_ERROR_DISABLED: { zh: '本部署没有开启「失败后继续」，请先去掉这个设置。', en: 'Continuing after a failed step is turned off on this deployment. Remove that setting first.' },
+  STEP_CONDITIONS_DISABLED: { zh: '本部署没有开启「按步骤结果判断」，请先去掉这类条件。', en: 'Conditions on a step\'s result are turned off on this deployment. Remove them first.' },
+  BRANCH_STEPS_DISABLED: { zh: '本部署没有开启分支里的读取和转换，请先把它们移出分支。', en: 'Reads and conversions in branches are turned off on this deployment. Move them out of the branches first.' },
+})
+
+/** The save gate's refusal as a sentence, or null for any other error. The server's own text names settings and paths. */
+export function callConnectionSaveRefusalText(error: unknown, isZh: boolean): string | null {
+  const { code, message } = isRecord(error) || error instanceof Error ? error as { code?: unknown; message?: unknown } : {}
+  if (!has(CALL_CONNECTION_SAVE_REFUSAL_LABELS, code)) return null
+  const lang = isZh ? 'zh' : 'en'
+  const text = CALL_CONNECTION_SAVE_REFUSAL_LABELS[code][lang]
+  if (code !== 'CALL_CONNECTION_OPERATION_UNAVAILABLE') return text
+  const reason = typeof message === 'string' ? /\(([a-z_]+)\)/.exec(message)?.[1] : undefined
+  const why = has(CALL_CONNECTION_REASON_LABELS, reason) ? CALL_CONNECTION_REASON_LABELS[reason][lang] : null
+  return `${text}${why ? (isZh ? `（${why}）` : ` (${why})`) : ''}${isZh ? '。' : '.'}`
+}
 
 const ERROR_CLASS = /^[A-Z][A-Z0-9_]{0,63}$/
 const has = (record: object, key: unknown): key is string => typeof key === 'string' && Object.prototype.hasOwnProperty.call(record, key)

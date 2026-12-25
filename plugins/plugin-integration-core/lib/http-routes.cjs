@@ -9621,13 +9621,17 @@ function requireStockPreparationAudit() {
     return { input: { ...scope, principal: principal.principalId, runAs: principal.runAs }, connectionId: stored.connectionId }
   }
 
+  function mayAutomate(req) {
+    const permissions = listUserPermissions(getUser(req))
+    return ['role:admin', 'workflow:all', 'workflow:write', 'workflow:create', 'workflow:execute'].some(code => permissions.includes(code))
+  }
+
   async function automationGrant(req, tenantId, system) {
     if (!connectionShares?.enabled() || !system || !isAutomationCallableKind(system.kind)) return null
     const ownerId = connectionOwnerIdFor(system.kind, system.config)
     if (!ownerId || ownerId === requestPrincipal(req)) return null
     if (resolveVerifiedClaimTenantId(req) !== tenantId) return null
-    const permissions = listUserPermissions(getUser(req))
-    if (!['role:admin', 'workflow:all', 'workflow:write', 'workflow:create', 'workflow:execute'].some(code => permissions.includes(code))) {
+    if (!mayAutomate(req)) {
       throw new HttpRouteError(403, 'FORBIDDEN', 'automation permission required')
     }
     try {
@@ -9710,6 +9714,34 @@ function requireStockPreparationAudit() {
     } catch {
       throw new HttpRouteError(503, 'CONNECTION_SHARING_UNAVAILABLE', 'connection sharing unavailable')
     }
+  }
+
+  /**
+   * Whose connection a rule of this person would read through. Only labels a choice: saving and every run check
+   * again. One entry for each system of the page, so that a caller can tell a short page from a filtered one.
+   */
+  async function automationAccess(req, systems) {
+    // Without a verified tenant nothing is shared; the person's own connections stay.
+    const tenantId = req.authenticatedTenantId
+    const viewerId = requestPrincipal(req)
+    const readable = systems.filter(system => isAutomationCallableKind(system.kind) && system.status !== 'inactive')
+    let shared = new Set()
+    if (tenantId && connectionShares && mayAutomate(req)) {
+      try {
+        shared = await connectionShares.sharedSystemIds(tenantId, readable.filter(system => system.tenantId === tenantId))
+      } catch {
+        throw new HttpRouteError(503, 'CONNECTION_SHARING_UNAVAILABLE', 'connection sharing unavailable')
+      }
+    }
+    return systems.map((system) => {
+      const access = () => {
+        if (!isAutomationCallableKind(system.kind)) return 'unsupported'
+        if (system.status === 'inactive') return 'inactive'
+        if (viewerId && connectionOwnerIdFor(system.kind, system.config) === viewerId) return 'own'
+        return shared.has(system.id) ? 'shared' : 'none'
+      }
+      return { id: system.id, access: access() }
+    })
   }
 
   const VALID_TABLE_ACTION_DRY_RUN_JOB_QUERY_KEYS = new Set(['tenantId', 'workspaceId', 'projectNo', 'includeMissingComponents'])
@@ -9855,6 +9887,7 @@ function requireStockPreparationAudit() {
       const query = requestQuery(req)
       // The catalog cards need this one boolean, not the stored config and failure text of every connection.
       const sharingOnly = query.view === 'sharing'
+      const forAutomation = query.view === 'automation'
       if (sharingOnly && !connectionShares?.enabled()) return sendOk(res, [])
       const systems = await externalSystems.listExternalSystems(scopedInput(req, {
         kind: query.kind,
@@ -9862,6 +9895,7 @@ function requireStockPreparationAudit() {
         limit: sharingOnly ? HUB_OVERVIEW_SYSTEM_LIMIT : asListLimit(query.limit),
         offset: asListOffset(query.offset),
       }))
+      if (forAutomation) return sendOk(res, await automationAccess(req, systems))
       const listed = await withSharingStatus(req, systems)
       return sendOk(res, sharingOnly
         ? listed.flatMap(({ id, shared }) => (typeof shared === 'boolean' ? [{ id, shared }] : []))
@@ -11777,6 +11811,7 @@ function requireStockPreparationAudit() {
         principal: requestPrincipal(req),
         permission: applyPermissionForUser(user),
         acceptManualConfirmHold: confirm.acceptManualConfirmHold === true,
+        acceptDuplicateResolution: confirm.acceptDuplicateResolution === true,
         installedFieldProperties: await resolveInstalledFieldProperties(req, snapshotAction),
         // P1-b: the bump is CONDITIONAL on what the expansion observed and the plan re-checked (token AND
         // fencing epoch, pinned in the CAS): stale -> 409 PLAN_SUPERSEDED `expansion_stale`, no job.

@@ -149,7 +149,7 @@ const ACTORS: RailActor[] = [
     name: 'stock-prep:admin',
     permissions: ['stock-prep:read', 'stock-prep:admin'],
     roles: [],
-    // PR-7 (R-62 ①): 拉取待确认 is PULL tier, which `stock-prep:admin` satisfies on the server's ladder.
+    // PR-7 (R-62 ①): 物料变更确认 is PULL tier, which `stock-prep:admin` satisfies on the server's ladder.
     keys: ['home', 'project-query', 'confirmation-queue', 'refresh-queue', 'getting-started', 'install', 'ops', 'material-rules', 'help'],
   },
   {
@@ -412,7 +412,7 @@ describe('StockPreparationRail — 顶栏导航(工作 / 部署与接入 / 帮�
     }
   })
 
-  it('R-02: 通配持有者只剩确认队列 —— 侧栏不再画一整排会 403 的项', async () => {
+  it('R-02: 通配持有者只剩数据冲突确认 —— 侧栏不再画一整排会 403 的项', async () => {
     // 不吃通配 (PR #5555), AT THE DOM LEVEL. `stock-prep:*` / `*:*` / `stock-prep:write` are all
     // expanded by `useAuth().hasPermission` and refused by the server, so while the workbench decided
     // on that probe these principals were shown 【工作】 and 【部署与接入】 in full and every control
@@ -420,7 +420,7 @@ describe('StockPreparationRail — 顶栏导航(工作 / 部署与接入 / 帮�
     // collapses to the ONE item the shell renders ungated.
     //
     // NOT AN `ACTORS` ROW, and the reason is the expected value itself: R-02's manifest-vs-DOM loop
-    // asserts 「rendered == what the manifest's gates admit」, and 确认队列 is exactly where those two
+    // asserts 「rendered == what the manifest's gates admit」, and 数据冲突确认 is exactly where those two
     // part company — its `views[]` entry carries no gate flag, so the shell renders it for anyone who
     // got through the route guard. That is stated here with its value rather than hidden by leaving
     // the principal out. Nothing behind it opens: `stockPrepPermissionMatrix.spec.ts` F-10 asserts
@@ -429,10 +429,10 @@ describe('StockPreparationRail — 顶栏导航(工作 / 部署与接入 / 帮�
       h.permissions = [...permissions]
       h.roles = []
       const root = await mountShell()
-      expect([...tabKeys(root)].sort(), `${permissions[0]}: 只剩确认队列`).toEqual(['confirmation-queue'])
+      expect([...tabKeys(root)].sort(), `${permissions[0]}: 只剩数据冲突确认`).toEqual(['confirmation-queue'])
       expect(root.querySelector('[data-testid="stock-prep-rail-group-deploy"]'), `${permissions[0]}: 没有【部署与接入】`).toBeNull()
       expect(root.querySelector('[data-testid="stock-prep-rail-advanced-toggle"]'), `${permissions[0]}: 没有深度工具`).toBeNull()
-      expect(await waitForActive(root), `${permissions[0]}: 落确认队列`).toBe('confirmation-queue')
+      expect(await waitForActive(root), `${permissions[0]}: 落数据冲突确认`).toBe('confirmation-queue')
       app!.unmount()
       app = null
       container!.innerHTML = ''
@@ -567,7 +567,7 @@ describe('StockPreparationRail — 顶栏导航(工作 / 部署与接入 / 帮�
   })
 
   it('R-05: ArrowDown/ArrowUp move focus among the VISIBLE tabs and select NOTHING (manual activation)', async () => {
-    // 项目查询 ⇄ 确认队列, not 今天要处理 ⇄ 项目备料: the latter pair is D3's fold subject (see below)
+    // 项目查询 ⇄ 数据冲突确认, not 今天要处理 ⇄ 项目备料: the latter pair is D3's fold subject (see below)
     // and would make the panel's key move for a reason unrelated to this test.
     h.permissions = ['stock-prep:read', 'stock-prep:operate']
     h.roles = []
@@ -701,8 +701,8 @@ describe('StockPreparationRail — 顶栏导航(工作 / 部署与接入 / 帮�
     ;(root.querySelector('[data-testid="stock-prep-tab-confirmation-queue"]') as HTMLButtonElement).click()
     await flushUi()
     expect(board()?.getAttribute('aria-selected')).toBe('false')
-    expect(trigger.textContent?.trim()).toBe('确认队列')
-    expect(trigger.getAttribute('aria-label'), 'the accessible name carries the visible one').toContain('确认队列')
+    expect(trigger.textContent?.trim()).toBe('数据冲突确认')
+    expect(trigger.getAttribute('aria-label'), 'the accessible name carries the visible one').toContain('数据冲突确认')
 
     ;(root.querySelector('[data-testid="stock-prep-tab-home"]') as HTMLButtonElement).click()
     await flushUi()
@@ -909,7 +909,7 @@ describe('StockPreparationRail — 顶栏导航(工作 / 部署与接入 / 帮�
     ;(root.querySelector('[data-testid="stock-prep-rail-advanced-toggle"]') as HTMLButtonElement).click()
     await flushUi()
     const tabs = [...root.querySelectorAll('[role="tab"]')] as HTMLElement[]
-    // PR-7: 8 -> 9 常驻 (拉取待确认, 【工作】 last). 7 -> 4 折叠: 旧「仪表盘」/旧「备料行」/旧「异常队列」 retired (owner 2026-10-27).
+    // PR-7: 8 -> 9 常驻 (物料变更确认, 【工作】 last). 7 -> 4 折叠: 旧「仪表盘」/旧「备料行」/旧「异常队列」 retired (owner 2026-10-27).
     // 没打开项目,所以没有「项目备料」。
     expect(tabs.length, '9 常驻（含物料变更规则）+ 4 折叠').toBe(13)
     for (const tab of tabs) {
@@ -1032,7 +1032,7 @@ describe('StockPreparationRail — 顶栏导航(工作 / 部署与接入 / 帮�
     expect(preflightReads).toEqual([])
   })
 
-  it('D2=A: 纯 read 的落地一个字没改 —— 仍是确认队列', async () => {
+  it('D2=A: 纯 read 的落地一个字没改 —— 仍是数据冲突确认', async () => {
     h.permissions = ['stock-prep:read']
     h.roles = []
     const root = await mountShell()
@@ -1086,7 +1086,7 @@ describe('StockPreparationRail — 顶栏导航(工作 / 部署与接入 / 帮�
     expect(Object.prototype.hasOwnProperty.call(lastReplace!.query ?? {}, 'projectNo')).toBe(false)
   })
 
-  it('§2.3: 纯 read 带着 `?projectNo=` 仍落确认队列 —— 深链不能开一扇本来关着的门', async () => {
+  it('§2.3: 纯 read 带着 `?projectNo=` 仍落数据冲突确认 —— 深链不能开一扇本来关着的门', async () => {
     // Folded through `visibleViews` like every other landing branch: 项目备料 is not this tier's, so
     // a link naming a project cannot conjure it.
     h.permissions = ['stock-prep:read']

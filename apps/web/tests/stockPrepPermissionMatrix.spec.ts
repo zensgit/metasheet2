@@ -357,7 +357,7 @@ const CONTROLS_NOT_ON_THE_QUEUE_VIEW: readonly string[] = Object.freeze([
   'stock-prep-members-custom-role-save',
   'stock-prep-members-custom-role-add-tables',
   // 备料分批拉取第一期 step 4 PR-7 (R-62): the six refresh controls (PR-4's rows, `control: null` until now) live
-  // on 「拉取待确认」 — StockPreparationRefreshQueueView.vue, its own PULL-tier rail item — never on this view.
+  // on 「物料变更确认」 — StockPreparationRefreshQueueView.vue, its own PULL-tier rail item — never on this view.
   // Their alignment, both directions, per actor, through the real shell, is asserted where they live:
   // apps/web/tests/StockPreparationRefreshQueue.spec.ts (RQ-ALIGN).
   'stock-prep-refresh-holds',
@@ -368,7 +368,7 @@ const CONTROLS_NOT_ON_THE_QUEUE_VIEW: readonly string[] = Object.freeze([
   'stock-prep-refresh-continuation',
   'stock-prep-refresh-end',
   // 备料分批拉取第一期 step 5 PR-9 (R-77 ⑩): the change-plan read, the change-plan confirm and the review complete live
-  // on the 「变更计划」 / 「变更复核」 sections of 「拉取待确认」 (StockPreparationRefreshChangePlan.vue) — never on this
+  // on the 「变更计划」 / 「变更复核」 sections of 「物料变更确认」 (StockPreparationRefreshChangePlan.vue) — never on this
   // view. Their alignment, both directions, per actor, through the real shell, is asserted where they live:
   // apps/web/tests/StockPreparationRefreshChangePlan.spec.ts (CP-ALIGN).
   'stock-prep-refresh-change-plan',
@@ -387,13 +387,13 @@ const CONTROLS_NOT_ON_THE_QUEUE_VIEW: readonly string[] = Object.freeze([
   'stock-prep-dispatch-history-load',
   'stock-prep-received-lines-load',
   // 备料分批拉取第一期 step 6a-3 (S6-3, R-91): the executions read, the verify-and-close and the admin's runbook close live on
-  // the recovery card of 「拉取待确认」 (StockPreparationRefreshRecoveryCard.vue), rendered only while the project is
+  // the recovery card of 「物料变更确认」 (StockPreparationRefreshRecoveryCard.vue), rendered only while the project is
   // 失败待恢复 — never on this view. Their alignment, both directions, per actor, through the real shell, is asserted where
   // they live: apps/web/tests/StockPreparationRefreshRecovery.spec.ts (RC-ALIGN).
   'stock-prep-refresh-executions',
   'stock-prep-refresh-recover',
   'stock-prep-refresh-close-unverified',
-  // The audited value read opens from execution history on 拉取待确认.
+  // The audited value read opens from execution history on 物料变更确认.
   'stock-prep-execution-confirmation-open',
 ])
 
@@ -808,7 +808,7 @@ const CONTROLS_NOT_ON_THE_QUEUE_VIEW: readonly string[] = Object.freeze([
     // adding a rail item without a view — or a view without a rail item — has to be deliberate.
     // 14 -> 15 是 P2-1 的 项目查询(设计稿 §6.3 第一行),【工作】里排在 项目备料 之后。
     // 15 -> 16 是 S5b(R-39)的 成员与权限,【部署与接入】的最后一项;它另外受服务端开关约束(见 SMW-SHELL)。
-    // 16 -> 17 是 备料分批拉取第一期 step 4 PR-7(R-62 ①)的 拉取待确认,【工作】的最后一项,PULL 档(`pull` 闸)。
+    // 16 -> 17 是 备料分批拉取第一期 step 4 PR-7(R-62 ①)的 物料变更确认,【工作】的最后一项,PULL 档(`pull` 闸)。
     // 17 -> 14:旧 仪表盘 / 异常队列 / 备料行 下线(owner 2026-10-27 不用就去掉),深度工具 7 -> 4。
     // 物料变更规则 keeps the pull gate when moved from the board into 部署与接入.
     expect(keys.length).toBe(15)
@@ -877,7 +877,7 @@ const CONTROLS_NOT_ON_THE_QUEUE_VIEW: readonly string[] = Object.freeze([
         .toBe(backendAccess.satisfiesStockPrepRailGate(flattened(), 'route'))
       expect(canUseLegacyMvpTabs(principal()), `${actor.name} 深度工具`)
         .toBe(backendAccess.satisfiesStockPrepRailGate(flattened(), 'platform-admin'))
-      // PR-7 (R-62 ①): 拉取待确认 rides the PULL tier exactly — the server's `pull` gate, which is the six refresh
+      // PR-7 (R-62 ①): 物料变更确认 rides the PULL tier exactly — the server's `pull` gate, which is the six refresh
       // routes' own `requireAccess(req, STOCK_PREP_PULL)`. An `integration:write` holder is NOT admitted (the
       // server never grants a stock-prep code to it), and that actor is a row of ACTORS.
       expect(canOpenStockPrepRefreshQueue(principal()), `${actor.name} refresh-queue`)
@@ -928,7 +928,7 @@ const CONTROLS_NOT_ON_THE_QUEUE_VIEW: readonly string[] = Object.freeze([
     }
   })
 
-  it('F-09: 确认队列 —— the manifest gate and the shell fallback for a BARE operate grant, stated', () => {
+  it('F-09: 数据冲突确认 —— the manifest gate and the shell fallback for a BARE operate grant, stated', () => {
     // THE ONE PLACE THE MANIFEST AND THE SHELL DO NOT SAY THE SAME THING, written down with its
     // expected values rather than left to be rediscovered.
     //
