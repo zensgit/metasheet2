@@ -1,12 +1,12 @@
 name: R91 Windows rehearsal (temporary)
 on:
   push:
-    branches: ['ci/r91-windows-rehearsal-20261225']
+    branches: ['ci/r91-windows-rehearsal-20261225', 'ci/r91-windows-rehearsal-b-20261225']
 permissions:
   contents: read
   actions: read
 concurrency:
-  group: r91-windows-rehearsal
+  group: r91-windows-rehearsal-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   tests:

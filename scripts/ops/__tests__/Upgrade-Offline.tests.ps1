@@ -10,6 +10,7 @@ $stem = 'metasheet-multitable-onprem-v0-test-' + $commit.Substring(0, 10)
 $old = 'a' * 40
 $port = 18900 + (Get-Random -Maximum 500)
 $server = $null
+$path = $env:PATH
 
 function Write-Text([string]$File, [string]$Text) { [IO.File]::WriteAllText($File, $Text, (New-Object Text.UTF8Encoding($true))) }
 function Write-Checksum([string]$File) {
@@ -42,13 +43,18 @@ function Expect-Success([string]$Name, [string[]]$Arguments) {
 }
 function Get-State { Get-Content -LiteralPath (Join-Path $kit 'upgrade-state.json') -Raw -Encoding UTF8 | ConvertFrom-Json }
 function Get-Apply { return @('-Step', 'Apply', '-PlanId', (Get-State).id) }
+# What PM2 lists: the process that answers on the port, started from the given site.
+function Set-Pm2([string]$Root) {
+  $script = (Join-Path $Root 'packages\index.js').Replace('\', '\\')
+  [IO.File]::WriteAllText((Join-Path $fixture 'bin\jlist.json'), "[{`"pid`":$($server.Id),`"pm2_env`":{`"status`":`"online`",`"pm_exec_path`":`"$script`"}}]")
+}
 function New-Kit {
   if (Test-Path -LiteralPath $kit) { Remove-Item -LiteralPath $kit -Recurse -Force }
   Copy-Item -LiteralPath (Join-Path $fixture 'unpacked') -Destination $kit -Recurse
 }
 
 try {
-  foreach ($dir in (Join-Path $kit 'R0-YiDa'), $site, (Split-Path $config)) { [void][IO.Directory]::CreateDirectory($dir) }
+  foreach ($dir in (Join-Path $kit 'R0-YiDa'), $site, (Split-Path $config), (Join-Path $fixture 'bin')) { [void][IO.Directory]::CreateDirectory($dir) }
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../Upgrade-Offline.ps1') -Destination $kit
   Write-Text $config "TEST=1`nREDIS_PORT=6379`nPORT=$port`n"
   Write-Text (Join-Path $kit 'Prepare-Offline.ps1') "param([string]`$RootDir) if (`$env:npm_config_offline -ne 'true') { exit 3 }"
@@ -87,6 +93,10 @@ console.log(JSON.stringify({ frozenCommit: '$commit', packagedIndex: 'x', curren
   $server = Start-Process node -ArgumentList ('"' + (Join-Path $fixture 'server.cjs') + '"') -PassThru -WindowStyle Hidden
   $plan = @('-Step', 'Plan', '-RootDir', $site, '-EnvFile', $config)
   $exit = Join-Path $fixture 'installer-exit'
+  [IO.File]::WriteAllText((Join-Path $fixture 'bin\pm2.cmd'), "@type `"%~dp0jlist.json`"`r`n")
+  $env:PATH = (Join-Path $fixture 'bin') + ';' + $path
+  Set-Pm2 $site
+  foreach ($i in 1..50) { if (@(Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue).Count) { break }; Start-Sleep -Milliseconds 200 }
 
   Reset-Site $old @('m1')
   Expect-Refusal 'apply before a plan' @('-Step', 'Apply', '-PlanId', 'dddddddd')
@@ -102,6 +112,9 @@ console.log(JSON.stringify({ frozenCommit: '$commit', packagedIndex: 'x', curren
   [IO.File]::WriteAllText($config, $keep.Replace("`nPORT=", "`nOTHER="))
   Expect-Refusal 'a configuration without its port' $plan
   [IO.File]::WriteAllText($config, $keep)
+  Set-Pm2 (Join-Path $fixture 'other-site')
+  Expect-Refusal 'a port on which another site answers' $plan
+  Set-Pm2 $site
 
   $text = Expect-Success 'plan' $plan
   $first = Get-Apply
@@ -123,6 +136,10 @@ console.log(JSON.stringify({ frozenCommit: '$commit', packagedIndex: 'x', curren
   Expect-Refusal 'a plan with a damaged package' $plan
   Write-Checksum $package
   Expect-Refusal 'apply after a later plan was refused' $first
+  [void](Expect-Success 'plan before a wrong command' $plan)
+  $first = Get-Apply
+  Expect-Refusal 'a plan with an id' ($plan + @('-PlanId', $first[3]))
+  Expect-Refusal 'apply after that command' $first
 
   [void](Expect-Success 'plan with the YiDa switches on' $plan)
   $first = Get-Apply
@@ -138,6 +155,9 @@ console.log(JSON.stringify({ frozenCommit: '$commit', packagedIndex: 'x', curren
   [void](Expect-Success 'plan from a fresh folder' $plan)
   [void](Expect-Success 'apply' (Get-Apply))
   [void](Expect-Success 'verify' @('-Step', 'Verify'))
+  Set-Pm2 (Join-Path $fixture 'other-site')
+  Expect-Refusal 'verify when another site answers' @('-Step', 'Verify')
+  Set-Pm2 $site
   $env:TEST_ONE_SWITCH_DIFFERS = '1'
   Expect-Refusal 'verify with one switch that differs' @('-Step', 'Verify')
   Remove-Item Env:TEST_ONE_SWITCH_DIFFERS
@@ -158,11 +178,15 @@ console.log(JSON.stringify({ frozenCommit: '$commit', packagedIndex: 'x', curren
   $before = (Get-Calls).Count
   $line = @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $kit 'Upgrade-Offline.ps1')) + (Get-Apply)
   $two = @(1..2 | ForEach-Object { Start-Process powershell.exe -ArgumentList $line -PassThru -WindowStyle Hidden })
-  $codes = @($two | ForEach-Object { [void]$_.Handle; $_.WaitForExit(); $_.ExitCode } | Sort-Object)
+  foreach ($one in $two) { [void]$one.Handle }
+  foreach ($i in 1..150) { if ((Get-Calls).Count -gt $before) { break }; Start-Sleep -Milliseconds 200 }
+  Expect-Refusal 'a plan while an apply is running' $plan
+  $codes = @($two | ForEach-Object { $_.WaitForExit(); $_.ExitCode } | Sort-Object)
   if (((Get-Calls).Count - $before) -ne 1 -or $codes[0] -ne 0 -or $codes[1] -eq 0) { throw "two applies: $((Get-Calls).Count - $before) installer runs, exit codes $($codes -join ',')" }
   Write-Host 'ok - of two applies started together only one runs the installer'
   Write-Host 'Offline upgrade checks passed'
 } finally {
+  $env:PATH = $path
   if ($server) { Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue }
   if (Test-Path -LiteralPath $fixture) { Remove-Item -LiteralPath $fixture -Recurse -Force -ErrorAction SilentlyContinue }
 }

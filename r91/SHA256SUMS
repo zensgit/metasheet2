@@ -2,5 +2,5 @@
 9da811e31f8ac227dc77a5b77b769a7983dd68320fd6c9f58081262684990ad9  metasheet-multitable-onprem-v2.5.0-r91-20261225-d5f1ef8cac-deploy-bootstrap.ps1
 0a206b01411b2e84dbd88206743f95ff361f9c392e5277f9823bb06a74236d09  metasheet-multitable-onprem-v2.5.0-r91-20261225-d5f1ef8cac-deploy-bootstrap.bat
 ba0be8b6b79fca74c8075f5cb333434ae35c74c94b03530a769b58468daf64c7  R91-migrations.json
-7f8e40857996052e1472ced323f22818dfb5e3efb7f93800721f1076b6cb034f  Upgrade-Offline.ps1
+f9ef779e3db21cbdc6951403bca14525a2b0cccd73e0bef7925fed709f4352fb  Upgrade-Offline.ps1
 858549666ab0a980bdacbc45fe02ed6d8332e1c3610840215d0ae31ae730e8cc  Prepare-Offline.ps1
