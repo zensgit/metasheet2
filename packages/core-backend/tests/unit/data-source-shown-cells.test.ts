@@ -132,9 +132,9 @@ describe('numbers', () => {
     expect(read('476751016.37', 28, 10)).toBe(476751016.36999995)
     const cases: Array<[string, number, number]> = [
       ['476751016.37', 28, 10], ['-476751016.37', 28, 10], ['5177341444.73', 28, 10], ['48363312284.62', 38, 10], ['8156500989909.24', 28, 10], ['12.0000000001', 28, 10],
-      ['0.00', 9, 2], ['12.50', 9, 2], ['1000000.00', 19, 2],
-      // Digits the source really holds: none of these may be tidied away.
-      ['1234567890123456.5', 17, 1], ['3906493865835561.5', 17, 1], ['3906493865835550.5', 17, 1], ['1.0000000000000002', 17, 16], ['9007199254740991', 16, 0], ['12345678.12345678', 19, 8],
+      ['0.00', 9, 2], ['12.50', 9, 2], ['1000000.00', 19, 2], ['4000000000000000.00000000', 24, 8], ['3906493865835550.0', 17, 1],
+      // More digits than 15, as the source really holds them: these are not tidied away.
+      ['1234567890123456.5', 17, 1], ['3906493865835561.5', 17, 1], ['1.0000000000000002', 17, 16], ['9007199254740991', 16, 0], ['12345678.12345678', 19, 8],
     ]
     for (const [text, precision, scale] of cases) expect(decimalAsShown(read(text, precision, scale), scale), text).toBe(Number(text))
     for (const kept of [1 / 3, NaN, Infinity]) expect(decimalAsShown(kept, 4)).toBe(kept)
@@ -148,13 +148,15 @@ describe('numbers', () => {
       const precision = 10 + random(29)
       const scale = random(Math.min(precision, 13))
       const length = 1 + random(precision)
-      const digits = String(1 + random(9)) + Array.from({ length: length - 1 }, () => random(10)).join('')
+      // Every other one ends in zeros, as whole amounts do.
+      const kept = round % 2 === 0 ? length : 1 + random(15)
+      const digits = String(1 + random(9)) + Array.from({ length: length - 1 }, (_, index) => (index + 1 < kept ? random(10) : 0)).join('')
       const padded = digits.padStart(scale + 1, '0')
       const text = scale === 0 ? padded : `${padded.slice(0, -scale)}.${padded.slice(-scale)}`
       const cell = read(text, precision, scale)
       const shown = decimalAsShown(cell, scale) as number
       // Fifteen digits always survive, and what is shown reads back as the cell that came.
-      if (digits.length <= 15) expect(shown, text).toBe(Number(text))
+      if (digits.replace(/0+$/, '').length <= 15) expect(shown, text).toBe(Number(text))
       else expect(Math.abs(shown - cell), text).toBeLessThanOrEqual(Math.abs(cell) * 2 ** -50)
     }
   })

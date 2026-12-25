@@ -25,13 +25,12 @@ function asDriverReads(units: bigint, scale: number): number {
 
 /**
  * Past 2^53 units that arithmetic can miss a bit: 476751016.37 in a decimal(28,10) arrives as 476751016.36999995. Shown
- * is the decimal of up to 15 digits that the driver reads as this very number. Without one the number stays as it came,
- * and so it does when that is itself exactly a decimal of the column: 3906493865835550.5 in a decimal(17,1).
+ * is the decimal of up to 15 digits that the driver reads as this very number, and without one the number as it came.
+ * So up to 15 digits are always right. Longer ones cannot be told from their neighbours: the driver makes the same
+ * number of 3906493865835550 and 3906493865835550.5 in a decimal(17,1).
  */
 export const decimalAsShown: Cast = (cell, scale) => {
   if (typeof cell !== 'number' || !Number.isFinite(cell) || scale === undefined) return cell
-  const decimals = String(cell).split('.')[1]?.length ?? 0
-  if (decimals <= scale && Number.isInteger(cell * 2 ** decimals)) return cell
   const [mantissa, exponent] = Math.abs(cell).toExponential(14).split('e')
   const digits = BigInt(mantissa.replace('.', ''))
   const zeros = scale + Number(exponent) - 14

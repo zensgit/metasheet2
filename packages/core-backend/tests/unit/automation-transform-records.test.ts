@@ -74,6 +74,11 @@ describe('the functions, through the real engine', () => {
     expect(transformRows([{ a: '9007199254740991' }, { a: '9007199254740993' }], config, engine)).toEqual({ ok: false, failedRows: [2], failedFields: ['n'] })
   })
 
+  it('fails a default that is too long to keep every digit', () => {
+    const config = parse([{ sourceField: 'a', targetField: 'n', defaultValue: 2 ** 53 }, { sourceField: 'a', targetField: 'kept' }])
+    expect(transformRows([{ a: '1' }, { a: null }], config, engine)).toEqual({ ok: false, failedRows: [2], failedFields: ['n'] })
+  })
+
   it('turns a negative zero into zero, which a later step can use', () => {
     expect(transformRows([{ a: '-0.00' }], parse([{ sourceField: 'a', targetField: 'b', transform: [{ fn: 'toNumber' }] }]), engine)).toStrictEqual({ ok: true, rows: [{ b: 0 }] })
   })
@@ -155,6 +160,8 @@ describe.each(['UTC', 'Asia/Shanghai', 'America/Los_Angeles'])('a date, on a ser
     ['产品 12'], ['2026-02-30'], ['20261301'], [20260230], [1766620800000.5],
     // Days since 1900, seconds since 1970, and no clock time.
     [46016], [1766620800], [0], ['20261301163005'], [99999999999999],
+    // A clock time that is none is not taken for a day of 1976 either.
+    ['202602301630'], [202612252530],
     ['12/25/2026'], ['2026'], ['0000-00-00'], [true],
     ['2026-12-25 25:00'], ['2026-12-25 10:00:00+25:00'], ['9999-12-31T23:59:59.999Z'], [9e15],
   ])('%j is no date', (value) => {

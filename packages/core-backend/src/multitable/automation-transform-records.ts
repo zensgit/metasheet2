@@ -241,11 +241,11 @@ export function readDate(value: unknown, format: unknown, zone: string): string 
   const given = dateText(value)
   const text = given
     .replace(/^(\d{8})(\d{2})(\d{2})(\d{2})$/, '$1 $2:$3:$4')
-    // Twelve digits can be milliseconds too, but with such a beginning only of 1976.
+    // Twelve digits can be milliseconds too, but with such a beginning only of 1976. They are never taken for those.
     .replace(/^((?:19|20)\d{6})(\d{2})(\d{2})$/, '$1 $2:$3')
     .replace(/^(\d{4})(\d{2})(\d{2})(?=$|[ T]\d)/, '$1-$2-$3')
   let read = parseDateTimeText(text, 'UTC')
-  if (read.kind !== 'instant' && /^-?\d{12,13}$/.test(given)) read = { kind: 'instant', ms: Number(given), hasZone: true }
+  if (read.kind !== 'instant' && /^(?!(?:19|20)\d{10}$)-?\d{12,13}$/.test(given)) read = { kind: 'instant', ms: Number(given), hasZone: true }
   else if (read.kind !== 'instant' || !isValidDateOnlyInput(text, 'UTC')) throw new Error('not a date')
   let shown: string
   if (read.hasZone) {
@@ -264,9 +264,12 @@ export function readDate(value: unknown, format: unknown, zone: string): string 
   return format === 'date' ? shown.slice(0, 10) : shown
 }
 
-/** Text made into a whole number past 2^53 has lost its last digits, and the next function would go on with them. */
+/** A whole number past 2^53 has lost its last digits. */
+const isInexact = (value: unknown) => Number.isInteger(value) && !Number.isSafeInteger(value)
+
+/** Asked as soon as text becomes a number: the next function would go on with the wrong one. */
 function exactNumber(value: unknown): unknown {
-  if (Number.isInteger(value) && !Number.isSafeInteger(value)) throw new Error('not exact')
+  if (isInexact(value)) throw new Error('not exact')
   return value
 }
 
@@ -284,9 +287,11 @@ export function transformRows(
   const converted = rows.map((row, index) => {
     // No prototype: a column name can never reach an inherited member through the engine's path reader.
     const { ok, value, errors } = transformRecord(Object.assign(Object.create(null) as Record<string, unknown>, row), fieldMappings, { toDate, toNumber: exactNumber })
-    if (!ok) {
+    // A number that the mapping itself gives, as a default or out of a table, is asked here.
+    const tooLong = config.output.columns.filter((column) => isInexact(value[column]))
+    if (!ok || tooLong.length > 0) {
       failedRows.push(index + 1)
-      for (const { field } of errors) if (typeof field === 'string' && config.output.columns.includes(field)) failedFields.add(field)
+      for (const field of [...errors.map((error) => error.field), ...tooLong]) if (typeof field === 'string' && config.output.columns.includes(field)) failedFields.add(field)
     }
     return Object.fromEntries(config.output.columns.map((column) => [column, Object.is(value[column], -0) ? 0 : value[column] ?? null]))
   })
