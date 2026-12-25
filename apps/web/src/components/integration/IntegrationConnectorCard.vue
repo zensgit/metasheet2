@@ -184,6 +184,7 @@ import type {
   IntegrationHubConsumer,
   IntegrationHubSystem,
 } from '../../services/integration/workbench'
+import { formatLocalTimestamp } from '../../utils/networkErrors'
 
 const props = withDefaults(defineProps<{
   system: IntegrationHubSystem
@@ -261,7 +262,7 @@ const operationsStateText = computed(() => {
 function formatTimestamp(value: string): string {
   const parsed = new Date(value)
   if (Number.isNaN(parsed.getTime())) return value
-  return parsed.toISOString().slice(0, 16).replace('T', ' ')
+  return formatLocalTimestamp(parsed).slice(0, 16)
 }
 
 const testedAtText = computed(() => {
@@ -310,9 +311,17 @@ const isYidaKind = computed(() => kindToken.value.includes('yida'))
 // Whether a read can be set up is `readSetup`, not this.
 const isSqlKind = computed(() => kindToken.value.includes('sql'))
 
+/** The words of the rule editor, where these reads are chosen. */
+const READ_MODES: Record<string, IntegrationHubBilingualLabel> = {
+  single_record: { zh: '单条', en: 'one record' },
+  list_page: { zh: '列表', en: 'list' },
+  detail_with_lines: { zh: '主从明细', en: 'header with lines' },
+  resolver_lookup: { zh: '解析定位', en: 'resolver lookup' },
+}
+
 function operationLabel(op: ReadSourceConfigRow): string {
   const objectName = op.object || bi('未命名对象', 'Unnamed object')
-  const modeName = op.mode || bi('未知模式', 'unknown mode')
+  const modeName = label(READ_MODES[op.mode]) || op.mode || bi('未知模式', 'unknown mode')
   return bi(`读取 ${objectName}（${modeName}）`, `Read ${objectName} (${modeName})`)
 }
 </script>

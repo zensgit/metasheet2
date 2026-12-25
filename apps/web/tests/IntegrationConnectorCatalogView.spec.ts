@@ -211,6 +211,16 @@ describe('IntegrationConnectorCatalogView', () => {
     expect(root.querySelector('[data-testid="connector-card-connection-sys_1"]')?.textContent).toContain('连得上')
   })
 
+  it('shows when the connection was last tested on the clock of the person, not in UTC', async () => {
+    const hours = vi.spyOn(Date.prototype, 'getHours').mockReturnValue(10)
+    try {
+      defaultFetch()
+      expect((await mount()).textContent).toContain('上次测试 2026-08-30 10:00')
+    } finally {
+      hours.mockRestore()
+    }
+  })
+
   it('renders the empty state when no systems are connected', async () => {
     defaultFetch({ systems: [], configs: [] })
     const root = await mount()
@@ -313,13 +323,15 @@ describe('IntegrationConnectorCatalogView', () => {
     defaultFetch({
       configs: [
         approvedConfig(),
+        approvedConfig({ id: 'cfg_one', object: 'dbo.items', mode: 'single_record' }),
         approvedConfig({ id: 'cfg_draft', object: '草稿对象', status: 'draft', mode: 'list_page' }),
       ],
     })
     const root = await mount()
     const ops = root.querySelector('[data-testid="connector-card-ops-sys_1"]')?.textContent ?? ''
     expect(ops).toContain('读取 物料（snapshot）')
-    expect(root.querySelector('[data-testid="connector-card-ops-state-sys_1"]')?.textContent?.trim()).toBe('有可用操作（1）')
+    expect(ops).toContain('读取 dbo.items（单条）')
+    expect(root.querySelector('[data-testid="connector-card-ops-state-sys_1"]')?.textContent?.trim()).toBe('有可用操作（2）')
     expect(ops).not.toContain('草稿对象')
     expect(ops).not.toContain('secret-content-key')
     expect(ops).not.toContain('sys_1')
