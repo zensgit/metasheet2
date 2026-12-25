@@ -76,39 +76,40 @@ export function createElearningOnboardingRouter(
       else res.status(503).json({ error: 'unavailable' })
     }
   }
+  const configure = (mode: 'preview' | 'create') => run((tx, actor, req) => {
+    checkBody(req, ['courseVersionId', 'hireFrom', 'dueDays'], [
+      'planTitle', 'additionalCourseVersionIds', 'department', 'position', 'workType',
+      'reminderDays', 'extraAttempts', 'certificateKey',
+    ])
+    const additional = req.body.additionalCourseVersionIds
+    if (additional !== undefined && (!Array.isArray(additional) || additional.length > 9)) {
+      throw new OnboardingError('invalid_input')
+    }
+    return configureOnboarding(tx, actor, {
+      ...req.body, courseVersionId: version(req.body.courseVersionId),
+      additionalCourseVersionIds: additional?.map(version),
+    }, mode, env)
+  })
+
   router.get(ROOT, run((tx, actor) => onboardingOverview(tx, actor, env)))
-  for (const mode of ['preview', 'create'] as const) {
-    router.post(mode === 'preview' ? ROOT + '/preview' : ROOT, run((tx, actor, req) => {
-      checkBody(req, ['courseVersionId', 'hireFrom', 'dueDays'], [
-        'planTitle', 'additionalCourseVersionIds', 'department', 'position', 'workType',
-        'reminderDays', 'extraAttempts', 'certificateKey',
-      ])
-      const additional = req.body.additionalCourseVersionIds
-      if (additional !== undefined && (!Array.isArray(additional) || additional.length > 9)) {
-        throw new OnboardingError('invalid_input')
-      }
-      return configureOnboarding(tx, actor, {
-        ...req.body, courseVersionId: version(req.body.courseVersionId),
-        additionalCourseVersionIds: additional?.map(version),
-      }, mode, env)
-    }))
-  }
-  router.post(ROOT + '/:version/state', run((tx, actor, req) => {
+  router.post('/api/elearning/onboarding/preview', configure('preview'))
+  router.post(ROOT, configure('create'))
+  router.post('/api/elearning/onboarding/:version/state', run((tx, actor, req) => {
     checkBody(req, ['enabled'])
     if (typeof req.body.enabled !== 'boolean') throw new OnboardingError('invalid_input')
     return changeOnboardingState(tx, actor, version(req.params.version), req.body.enabled)
   }))
-  router.post(ROOT + '/:version/run', run((tx, _actor, _req, plan) => {
+  router.post('/api/elearning/onboarding/:version/run', run((tx, _actor, _req, plan) => {
     if (!plan) throw new OnboardingError('conflict')
     return runOnboardingBatch(tx, plan)
   }, 'batch'))
-  router.post(ROOT + '/work-type', run((tx, actor, req) =>
+  router.post('/api/elearning/onboarding/work-type', run((tx, actor, req) =>
     setOnboardingWorkType(tx, actor, req.body.userId, req.body.workType), 'profile'))
-  router.get(ROOT + '/:version/summary', run((tx, actor, req) => {
+  router.get('/api/elearning/onboarding/:version/summary', run((tx, actor, req) => {
     if (Object.keys(req.query).length) throw new OnboardingError('invalid_input')
     return onboardingSummary(tx, actor.orgId, version(req.params.version))
   }))
-  router.get(ROOT + '/:version/records', run((tx, actor, req) => {
+  router.get('/api/elearning/onboarding/:version/records', run((tx, actor, req) => {
     const { offset = '0' } = req.query
     if (Object.keys(req.query).some(key => key !== 'offset') || typeof offset !== 'string' || !/^\d{1,8}$/.test(offset)) {
       throw new OnboardingError('invalid_input')
