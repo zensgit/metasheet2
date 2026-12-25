@@ -639,7 +639,7 @@ function testKeptRowsAreNotGoneWhileTheirGroupIsHeldAgain() {
   assert.equal(corrected.counts.inactive, 2, 'once PLM has one row again, the two kept ones are gone')
 }
 
-// While a group is held, exactly those of its rows go that would go if it were kept apart once more.
+// While a group is held, the rows that PLM still has stay and only the one that left goes.
 function testARowThatLeftAHeldGroupIsGone() {
   const cases = [
     ['PART-DUP', {}],
@@ -686,7 +686,18 @@ function testARowThatLeftAHeldGroupIsGone() {
   const written = byDecision(plan([10, 20, 30].map((sortLine) => ({ ...base, sortLine })), [],
     duplicatePolicyReviewFor(base.idempotencyKey, 'keep_multiple_rows', 'run_only')), DECISIONS.ADD).map((entry) => entry.record)
   assert.equal(written.length, 3)
-  assert.equal(plan([base, base], written).counts.inactive, 0)
+  const inactive = (sortLines) => plan(sortLines.map((sortLine) => ({ ...base, ...(sortLine ? { sortLine } : {}) })), written).counts.inactive
+  assert.equal(inactive([null, null]), 0, 'no line numbers')
+  assert.equal(inactive([10, null]), 0, 'one without a line number')
+  assert.equal(inactive([10, 10]), 0, 'the same line number twice')
+  assert.equal(inactive([10, 20]), 1)
+  assert.equal(inactive([10, 20, 30, 40]), 0, 'a new line takes nothing away')
+
+  // Told apart by the line number then; after one is gone the source's own numbers would do as well. The two left stay.
+  const byDetail = [['A', 10], ['A', 20], ['B', 30]].map(([sourceDetailId, sortLine]) => ({ ...base, sourceDetailId, sortLine }))
+  const first = byDecision(plan(byDetail, [], duplicatePolicyReviewFor(base.idempotencyKey, 'keep_multiple_rows', 'run_only')), DECISIONS.ADD).map((entry) => entry.record)
+  assert.deepEqual(first.map((entry) => entry.idempotencyKey.includes('::duplicate:sortLine:')), [true, true, true])
+  assert.equal(plan([byDetail[0], byDetail[2]], first).counts.inactive, 1)
 }
 
 function testKeepMultipleRowsWithoutStableDiscriminatorHolds() {

@@ -984,6 +984,22 @@ test('F-15c rows kept apart at the old root stay part of the suspended candidate
   for (const row of sheet) assert.ok(skipped.has(row.idempotencyKey), 'every old row is named as part of the candidate')
 })
 
+test('F-15d rows kept apart at the new position of a suspended candidate are named as part of it while their group is held again', async () => {
+  const doubled = await F.expand(F.secondPullSource({ boms: { 'S-001': [{ part: 'PART-A', usage: 2 }, { part: 'PART-B', usage: 3 }, { part: 'PART-B', usage: 9 }] } }))
+  const partB = doubled.rows.find((row) => row.componentSourceId === 'PART-B')
+  const continuation = F.continuationInput({ demandEvidence: doubled.demandEvidence })
+  const kept = F.plan(doubled, await F.firstPullSheet(), {
+    duplicatePolicyReview: { selectedPolicies: [{ fingerprint: stableFingerprint(partB.idempotencyKey), policy: 'keep_multiple_rows', scope: 'run_only' }] }, continuation,
+  })
+  const keys = kept.decisions.map((decision) => decision.idempotencyKey).filter((key) => key.startsWith(`${partB.idempotencyKey}::duplicate:`))
+  assert.equal(keys.length, 2)
+  const sheet = (await F.firstPullSheet()).concat(keys.map((idempotencyKey, index) => F.withRecordRef({ ...partB, idempotencyKey, active: true }, `rec_kept_${index}`, 1)))
+  const held = F.plan(doubled, sheet, { continuation })
+  assert.equal(held.counts.manual_confirm, 1, 'the group is asked about again')
+  assert.deepEqual(held.decisions.filter((decision) => keys.includes(decision.idempotencyKey)).map((decision) => `${decision.decision}:${decision.conflictSummary.type}`),
+    ['skip:suspended_continuation_candidate', 'skip:suspended_continuation_candidate'])
+})
+
 test('F-15b (PR-4) verification of a relationship whose stored old-root key carries the suffix is structure_changed (the parser refuses it, by design — not reconfirmable, old rows still protected)', async () => {
   const { sheet, expansion, header, members } = await confirmedStory()
   const suffix = '::duplicate:sortLine:sha16:00000000000000bb'

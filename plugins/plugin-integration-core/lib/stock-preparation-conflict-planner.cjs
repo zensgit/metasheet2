@@ -921,19 +921,31 @@ function duplicateResolvedKey(baseKey, groupFingerprint, discriminatorKind, disc
 }
 
 /**
- * Was this row written for a group that somebody kept apart (「几条都留着」), is that group held again, and does PLM
- * still have the row? The end of its key says how it was told apart then, so today's rows are read in the same way.
- * Where they no longer say it, nobody can tell which one left, and the row stays until the group is decided.
+ * Rows written for a group that somebody kept apart (「几条都留着」), while that group is held again: does PLM still
+ * have this one? The end of its key says how it was told apart then, so today's rows are read in the same way. Where
+ * that no longer tells them apart, nobody can say which one left, and all of them stay until the group is decided.
  */
-function heldGroupStillHasRow(key, heldKeys, expandedKeyed) {
-  const at = typeof key === 'string' ? key.lastIndexOf(DUPLICATE_RESOLVED_KEY_SEPARATOR) : -1
-  const baseKey = at === -1 ? null : key.slice(0, at)
-  if (!heldKeys.has(baseKey)) return false
-  const kind = key.slice(at + DUPLICATE_RESOLVED_KEY_SEPARATOR.length).split(':', 1)[0]
-  const valueForRow = DUPLICATE_DISCRIMINATOR_VALUES.get(kind)
-  const rows = expandedKeyed.get(baseKey) || []
-  if (!valueForRow || !allValuesPresent(rows, valueForRow)) return true
-  return rows.some((row) => duplicateResolvedKey(baseKey, stableFingerprint(baseKey), kind, valueForRow(row)) === key)
+function heldGroupRowLookup(heldKeys, expandedKeyed) {
+  const keysOfToday = new Map()
+  const keysToday = (baseKey, kind) => {
+    const id = `${kind}\0${baseKey}`
+    if (!keysOfToday.has(id)) {
+      const rows = expandedKeyed.get(baseKey) || []
+      const valueForRow = DUPLICATE_DISCRIMINATOR_VALUES.get(kind)
+      const keys = valueForRow && allValuesPresent(rows, valueForRow)
+        ? new Set(rows.map((row) => duplicateResolvedKey(baseKey, stableFingerprint(baseKey), kind, valueForRow(row))))
+        : null
+      keysOfToday.set(id, keys && keys.size === rows.length ? keys : null)
+    }
+    return keysOfToday.get(id)
+  }
+  return (key) => {
+    const at = typeof key === 'string' ? key.lastIndexOf(DUPLICATE_RESOLVED_KEY_SEPARATOR) : -1
+    const baseKey = at === -1 ? null : key.slice(0, at)
+    if (!heldKeys.has(baseKey)) return false
+    const keys = keysToday(baseKey, key.slice(at + DUPLICATE_RESOLVED_KEY_SEPARATOR.length).split(':', 1)[0])
+    return keys === null || keys.has(key)
+  }
 }
 
 function emptyDuplicateResolutionSummary() {
@@ -1784,6 +1796,8 @@ function planOnce(input, continuationInput, changePlanAuthorization) {
       })
     : null
 
+  const heldGroupStillHasRow = heldGroupRowLookup(duplicateExpandedKeys, expanded.keyed)
+
   // W4 carry: the pool of carry SOURCES is exactly the prior-batch rows this
   // plan's missing-from-PLM sweep treats as inactive — the already-inactive ones
   // (SKIP already_inactive below) as they stand, and the ones the sweep is ABOUT
@@ -1805,7 +1819,7 @@ function planOnce(input, continuationInput, changePlanAuthorization) {
       // Step 4: a row a continuation protects (or a suspended candidate's old row) is NOT swept, so it
       // is not a predecessor either (design §6.2, third consumer).
       if (governed && (governed.continuedRefFor(key) || governed.candidateProtectHoldFor(key))) continue
-      if (heldGroupStillHasRow(key, duplicateExpandedKeys, expanded.keyed)) continue
+      if (heldGroupStillHasRow(key)) continue
       const existingRow = rows[0]
       carrySources.push(existingRow.active === false ? existingRow : { ...existingRow, active: false })
     }
@@ -1975,7 +1989,13 @@ function planOnce(input, continuationInput, changePlanAuthorization) {
         continue
       }
     }
-    if (heldGroupStillHasRow(key, duplicateExpandedKeys, expanded.keyed)) continue
+    if (heldGroupStillHasRow(key)) {
+      const candidateHold = governed && governed.candidatePositionHoldFor(key)
+      if (candidateHold) {
+        addDecision(decisions, counts, makeContinuationSkipDecision(key, 'suspended_continuation_candidate', { holdFingerprint: candidateHold }))
+      }
+      continue
+    }
     const existingRow = rows[0]
     if (existingRow.active === false) {
       addDecision(decisions, counts, {
