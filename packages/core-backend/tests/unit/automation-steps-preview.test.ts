@@ -115,6 +115,214 @@ describe('a preview', () => {
     expect(recorded[0].error).toBe('failed(transform_failed)')
   })
 
+  describe('of a rule that keeps reading after a failure', () => {
+    const failFirst = () => { answer = () => (reads.length === 1 ? rows([], { outcome: 'failed', reason: 'source_error', complete: false, data: undefined }) : rows([{ code: 'SECOND', qty: 1 }])) }
+    beforeEach(() => { vi.stubEnv('INTEGRATION_AUTOMATION_STEP_ON_ERROR_ENABLED', 'true') })
+
+    it('shows the last step\'s rows beside the failure', async () => {
+      actions = [call({ onError: 'continue' }), click, call()]
+      failFirst()
+      const result = await preview()
+      expect(result).toMatchObject({ outcome: 'failed', reason: 'source_error', rows: [{ code: 'SECOND', qty: 1 }] })
+      expect(result.steps.map(({ output }) => output.reason)).toEqual(['source_error', 'ok'])
+      expect(recorded[0].error).toBe('failed(source_error)')
+    })
+
+    it('reports the failure that came first', async () => {
+      actions = [call({ onError: 'continue' }), call({ onError: 'continue' }), call()]
+      answer = () => (reads.length === 3 ? rows([]) : rows([], { outcome: 'failed', reason: reads.length === 1 ? 'source_error' : 'timeout', complete: false, data: undefined }))
+      expect((await preview()).reason).toBe('source_error')
+    })
+
+    it('never offers a write after a failure', async () => {
+      vi.stubEnv('INTEGRATION_AUTOMATION_ROW_WRITEBACK_ENABLED', 'true')
+      actions = [byRow({ onError: 'continue', rowInput: { columns: { item: 'fld_item' }, writeBack: { fld_note: 'code' } } }), call()]
+      failFirst()
+      const result = await preview({ recordId: 'rec_1' })
+      expect(result.rows).toHaveLength(1)
+      expect(result).not.toHaveProperty('writeBack')
+    })
+
+    it('shows no rows of an earlier step when the last one fails', async () => {
+      actions = [call(), call({ onError: 'continue' })]
+      answer = () => (reads.length === 2 ? rows([], { outcome: 'failed', reason: 'source_error', complete: false, data: undefined }) : rows([{ code: 'FIRST', qty: 1 }]))
+      const result = await preview()
+      expect(result.reason).toBe('source_error')
+      expect(JSON.stringify(result)).not.toContain('FIRST')
+    })
+
+    it('withholds the rows when a read is withdrawn before they are handed out', async () => {
+      actions = [call({ onError: 'continue' }), call()]
+      failFirst()
+      const open = describe_
+      describe_ = () => (reads.length === 2 ? { ok: false, reason: 'operation_not_approved' } : open())
+      const result = await preview()
+      expect(result.reason).toBe('operation_not_approved')
+      expect(result).not.toHaveProperty('rows')
+    })
+
+    it('with the switch off, stops at the first failure', async () => {
+      vi.stubEnv('INTEGRATION_AUTOMATION_STEP_ON_ERROR_ENABLED', 'false')
+      actions = [call({ onError: 'continue' }), call()]
+      failFirst()
+      expect((await preview()).steps).toHaveLength(1)
+      expect(reads).toHaveLength(1)
+    })
+  })
+
+  describe('of a rule whose branch asks what a step read', () => {
+    const branch = (fieldId = 'steps.found.output.count') => ({ type: 'condition_branch', config: { branches: [{ key: 'some', conditions: { conjunction: 'AND', conditions: [{ fieldId, operator: 'greater_than', value: 0 }] }, actions: [click] }], defaultBranch: { key: 'none', actions: [click] } } })
+    beforeEach(() => {
+      vi.stubEnv('INTEGRATION_AUTOMATION_STEP_CONDITIONS_ENABLED', 'true')
+      actions = [call({ stepKey: 'found' }), branch() as never]
+    })
+
+    it('says which way it would go, and runs nothing in it', async () => {
+      const result = await preview()
+      expect(result).toMatchObject({ reason: 'ok', branches: [{ index: 1, key: 'some' }], rows: [{ code: 'SENTINEL-READ', qty: 2 }] })
+      expect(result.steps.map(({ index }) => index)).toEqual([0])
+      answer = () => rows([])
+      expect((await preview()).branches).toEqual([{ index: 1, key: 'none' }])
+    })
+
+    it('stops where the value is not there, and says nothing of the way', async () => {
+      actions = [call({ stepKey: 'found' }), branch('steps.found.output.first.qty') as never, call()]
+      answer = () => rows([])
+      const result = await preview()
+      expect(result).toMatchObject({ outcome: 'not_started', reason: 'input_unresolved' })
+      expect(result).not.toHaveProperty('branches')
+      expect(result).not.toHaveProperty('rows')
+      expect(reads).toHaveLength(1)
+    })
+
+    it('withholds the way together with the rows', async () => {
+      const open = describe_
+      describe_ = () => (reads.length === 1 ? { ok: false, reason: 'operation_not_approved' } : open())
+      const result = await preview()
+      expect(result.reason).toBe('operation_not_approved')
+      expect(result).not.toHaveProperty('branches')
+    })
+
+    it('does not decide after a failure, like a scheduled run', async () => {
+      vi.stubEnv('INTEGRATION_AUTOMATION_STEP_ON_ERROR_ENABLED', 'true')
+      actions = [call({ stepKey: 'found' }), call({ onError: 'continue' }), branch() as never]
+      answer = () => (reads.length === 2 ? rows([], { outcome: 'failed', reason: 'source_error', complete: false, data: undefined }) : rows([{ code: 'A', qty: 1 }]))
+      const result = await preview()
+      expect(result.reason).toBe('source_error')
+      expect(result).not.toHaveProperty('branches')
+    })
+  })
+
+  describe('with reads inside a condition branch', () => {
+    const branch = (some: typeof actions, none: typeof actions = [click], fieldId = 'steps.found.output.count') => ({
+      type: 'condition_branch',
+      config: {
+        branches: [{ key: 'some', conditions: { conditions: [{ fieldId, operator: 'greater_than', value: 0 }] }, actions: some }],
+        defaultBranch: { key: 'none', actions: none },
+      },
+    })
+    const found = call({ stepKey: 'found' })
+    const lookup = call({ stepKey: 'local', operation: { ...found.config.operation, configId: 'local_read' }, inputs: { key: '{{steps.found.output.first.code}}' } })
+    const convert = shape([{ sourceField: 'qty', targetField: 'amount' }], { fromStep: 'local' })
+
+    beforeEach(() => {
+      vi.stubEnv('INTEGRATION_AUTOMATION_STEP_CONDITIONS_ENABLED', 'true')
+      vi.stubEnv('INTEGRATION_AUTOMATION_BRANCH_STEPS_ENABLED', 'true')
+    })
+
+    it('uses the earlier top-level and local rows, skips other actions, and only rechecks reads it made', async () => {
+      actions = [found, branch([click, lookup, click, convert], [call()])]
+      answer = (input) => rows([{ code: 'SENTINEL', qty: input.inputs.key === 'SENTINEL' ? 42 : 1 }])
+      const describeRead = vi.fn(port.describeRead)
+      const result = await preview(undefined, { port: () => ({ ...port, describeRead }) })
+      expect(result).toMatchObject({ reason: 'ok', branches: [{ index: 1, key: 'some' }], columns: ['amount'], rows: [{ amount: 42 }] })
+      expect(result.steps.map((step) => step.stepPath ?? step.index)).toEqual([0, '1.branch.some.1', '1.branch.some.3'])
+      expect(reads.map((read) => read.automation.stepPath)).toEqual(['0', '1.branch.some.1'])
+      expect(describeRead.mock.calls.map(([input]) => input.operation.configId)).toEqual(['cfg', 'local_read', 'cfg', 'local_read'])
+      expect(JSON.stringify(recorded)).not.toContain('SENTINEL')
+    })
+
+    it('previews a rule with only branch reads and no step condition, including its default branch', async () => {
+      vi.stubEnv('INTEGRATION_AUTOMATION_STEP_CONDITIONS_ENABLED', 'false')
+      actions = [branch([call()], [click, call({ stepKey: 'local' }), convert], 'fld_number')]
+      const result = await preview()
+      expect(result).toMatchObject({ reason: 'ok', branches: [{ index: 0, key: 'none' }], rows: [{ amount: 2 }] })
+      expect(reads.map((read) => read.automation.stepPath)).toEqual(['0.branch.none.1'])
+    })
+
+    it('reports the selected branch even if all the reads are on the other side', async () => {
+      actions = [branch([call()], [click], 'fld_number')]
+      expect(await preview()).toEqual({ outcome: 'completed', reason: 'ok', branches: [{ index: 0, key: 'none' }], steps: [] })
+      expect(reads).toHaveLength(0)
+    })
+
+    it.each([3, 4])('withholds the rows, decision and step paths when authority is lost at recheck %i', async (at) => {
+      actions = [found, branch([lookup, convert], [call()])]
+      let checks = 0
+      const { readAuthority } = deps()
+      const result = await preview(undefined, {
+        readAuthority: async (binding) => ++checks === at ? { ok: false, reason: 'principal_unauthorized' } : readAuthority(binding),
+      })
+      expect(reads).toHaveLength(2)
+      expect(result).toEqual({ outcome: 'skipped', reason: 'principal_unauthorized', steps: [] })
+      expect(JSON.stringify(recorded)).not.toContain('SENTINEL')
+    })
+
+    it.each(['authority', 'the branch switch'])('says nothing of a conversion that failed in the branch once %s is gone', async (what) => {
+      actions = [found, branch([lookup, shape([{ sourceField: 'code', targetField: 'n', transform: [{ fn: 'toNumber' }] }], { fromStep: 'local' })])]
+      expect(await preview()).toMatchObject({ reason: 'transform_failed', steps: { length: 3 } })
+      reads = []
+      let checks = 0
+      const { readAuthority } = deps()
+      const result = await preview(undefined, {
+        readAuthority: async (binding) => {
+          if (++checks < 3) return readAuthority(binding)
+          if (what === 'authority') return { ok: false, reason: 'principal_unauthorized' }
+          vi.stubEnv('INTEGRATION_AUTOMATION_BRANCH_STEPS_ENABLED', 'false')
+          return readAuthority(binding)
+        },
+      })
+      expect(reads).toHaveLength(2)
+      expect(result.steps).toEqual([])
+      expect(result).not.toHaveProperty('failed')
+      expect(result).not.toHaveProperty('branches')
+    })
+
+    it('never sends a read with the branch switch off, including earlier top-level reads', async () => {
+      vi.stubEnv('INTEGRATION_AUTOMATION_BRANCH_STEPS_ENABLED', 'TRUE')
+      actions = [found, branch([lookup])]
+      expect(await preview()).toEqual({ outcome: 'skipped', reason: 'action_disabled', steps: [] })
+      expect(reads).toHaveLength(0)
+    })
+
+    it('rejects even an unchosen read bound to another tenant', async () => {
+      actions = [found, branch([lookup], [call({ binding: { principalId: 'u_owner', tenantId: 'tenant_2' } })])]
+      expect(await refusal(preview())).toBe('STEPS_PREVIEW_DENIED')
+      expect(reads).toHaveLength(0)
+    })
+
+    it.each([false, true])('a branch failure stops the outer sequence (continue: %s)', async (keepGoing) => {
+      vi.stubEnv('INTEGRATION_AUTOMATION_STEP_ON_ERROR_ENABLED', 'true')
+      actions = [found, branch([call(keepGoing ? { onError: 'continue' } : {}), click, lookup, convert]), call()]
+      answer = () => reads.length === 2
+        ? rows([], { outcome: 'failed', reason: 'source_error', complete: false, data: undefined })
+        : rows([{ code: 'A', qty: 9 }])
+      const result = await preview()
+      expect(result.reason).toBe('source_error')
+      expect(result.rows).toEqual(keepGoing ? [{ amount: 9 }] : undefined)
+      expect(reads.map((read) => read.automation.stepPath)).toEqual(keepGoing ? ['0', '1.branch.some.0', '1.branch.some.2'] : ['0', '1.branch.some.0'])
+      expect(recorded[0].error).toBe('failed(source_error)')
+    })
+
+    it('uses the last top-level read for write-back after the selected branch', async () => {
+      vi.stubEnv('INTEGRATION_AUTOMATION_ROW_WRITEBACK_ENABLED', 'true')
+      const writeBack = { fld_note: 'code' }
+      actions = [byRow({ rowInput: { columns: { item: 'fld_item' }, writeBack } }), branch([lookup, convert]), call()]
+      expect(await preview({ recordId: 'rec_1' })).toMatchObject({ reason: 'ok', columns: ['code', 'qty'], writeBack })
+      expect(reads.map((read) => read.automation.stepPath)).toEqual(['0', '1.branch.some.0', '2'])
+    })
+  })
+
   it('a row that cannot be used sends nothing', async () => {
     const result = await preview({ recordId: 'rec_1' }, { readRow: async () => null })
     expect(result).toEqual({ outcome: 'not_started', reason: 'row_unavailable', steps: [] })
@@ -144,7 +352,7 @@ describe('what is refused before anything is read', () => {
     expect(await refusal(preview({ recordId: 'rec_1' }))).toBe('STEPS_PREVIEW_INPUT')
   })
 
-  it('a rule without a read, or with one in a branch', async () => {
+  it('a rule without a read, or with a read in a branch missing its key', async () => {
     actions = [click]
     expect(await refusal(preview())).toBe('STEPS_PREVIEW_NOT_PREVIEWABLE')
     actions = [call(), { type: 'condition_branch', config: { branches: [{ actions: [call()] }] } }]

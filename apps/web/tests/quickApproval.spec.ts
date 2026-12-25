@@ -136,6 +136,49 @@ describe('inbox decisions', () => {
     expect(request).not.toHaveBeenCalled()
   })
 
+  it('sends a batch approval straight to its details page', async () => {
+    read.mockResolvedValue({ items: [{ ...item, detailsOnly: true }], sources: { approval: 'ok' } })
+    await mount()
+    expect(button('open')).toBeNull()
+    expect(button('review').getAttribute('href')).toBe('/approvals/a')
+    expect(button('review').textContent).toBe('查看并审批')
+    expect(request).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    [{ actionable: false }], [{ workflowKey: 'approval.cancel-round' }], [{ href: '/approvals/b' }],
+  ])('offers no review entry on a batch approval the viewer cannot decide: %j', async delta => {
+    read.mockResolvedValue({ items: [{ ...item, detailsOnly: true, ...delta }], sources: { approval: 'ok' } })
+    await mount()
+    expect(button('open')).toBeNull()
+    expect(button('review')).toBeNull()
+  })
+
+  it('links to the details when a quick approval is refused, and only then', async () => {
+    request.mockResolvedValueOnce(reply({}, 404))
+    await mount()
+    button('open').click()
+    await flushUi()
+    expect(button('details').getAttribute('href')).toBe('/approvals/a')
+    button('cancel').click()
+    await flushUi()
+    button('open').click()
+    await flushUi()
+    expect(root.textContent).toContain(preview.title)
+    expect(button('details')).toBeNull()
+  })
+
+  it.each([[409, true], [503, true], [200, false]] as const)('after a submit answered %s, details link shown: %s', async (status, shown) => {
+    const { button, fill } = await mountApproval('never')
+    transport = async () => reply({ ok: true }, status)
+    button('approve').click()
+    await fill('')
+    button('submit').click()
+    await flushUi()
+    expect(button('notice')).not.toBeNull()
+    expect(!!button('details')).toBe(shown)
+  })
+
   it.each([
     reply({}, 404), reply({ ...preview, commentRequired: 'sometimes' }),
     reply({ ...preview, expected: { ...expected, entryEpoch: 0 } }),

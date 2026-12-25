@@ -6451,6 +6451,18 @@ components:
           type: array
           items:
             type: string
+        batchRows:
+          type: object
+          description: Present only on a `batchRows` read.
+          properties:
+            total:
+              type: integer
+              minimum: 0
+              description: >-
+                Number of records of the batch this reader can read. Hidden
+                records are not counted.
+          required:
+            - total
         capabilityOrigin:
           $ref: '#/components/schemas/MultitableCapabilityOrigin'
         permissions:
@@ -8524,6 +8536,32 @@ components:
           format: uuid
         sheetId:
           type: string
+        viewId:
+          type: string
+          description: >-
+            View the source table opens in. Absent when the caller has no view
+            of it to open.
+        hiddenFieldIds:
+          type: array
+          items:
+            type: string
+          description: >-
+            Returned columns that the stock preparation fill view hides. Absent
+            when there are none.
+        groupFieldIds:
+          type: array
+          items:
+            type: string
+          description: >-
+            Returned columns the batch was grouped by. Absent when there are
+            none.
+        approvalStep:
+          type: boolean
+          enum:
+            - true
+          description: >-
+            Present while a single approval step is current. Nothing can be
+            filled in there.
         fields:
           type: array
           items:
@@ -15214,6 +15252,11 @@ components:
         workflowKey:
           type: string
           nullable: true
+        detailsOnly:
+          type: boolean
+          description: >-
+            True when the item can only be handled on its details page. Absent
+            otherwise.
     TodoSources:
       type: object
       additionalProperties:
@@ -17391,6 +17434,213 @@ components:
               type: boolean
         written:
           type: boolean
+    StockPrepRulePlanOrigin:
+      type: object
+      additionalProperties: false
+      description: >-
+        Where a sheet stands against the shared plan last copied into it. Copies
+        are never live-linked.
+      required:
+        - planId
+        - planVersion
+        - sheetChanged
+        - planState
+      properties:
+        planId:
+          type: string
+          minLength: 1
+        planVersion:
+          type: integer
+          minimum: 1
+        sheetChanged:
+          type: boolean
+          description: The plan in use on the sheet no longer matches the copy.
+        planState:
+          type: string
+          enum:
+            - same
+            - updated
+            - retired
+            - unreadable
+          description: What happened to the shared plan since the copy.
+    StockPrepRulePlan:
+      type: object
+      additionalProperties: false
+      required:
+        - id
+        - version
+        - status
+        - plan
+        - updatedAt
+      properties:
+        id:
+          type: string
+          minLength: 1
+        version:
+          type: integer
+          minimum: 1
+        status:
+          type: string
+          enum:
+            - active
+            - retired
+        plan:
+          type: object
+          nullable: true
+          description: Null when the stored plan cannot be read.
+          allOf:
+            - $ref: '#/components/schemas/StockPrepMaterialDispositionPlan'
+        updatedAt:
+          type: string
+          format: date-time
+          nullable: true
+    StockPrepRulePlanList:
+      type: object
+      additionalProperties: false
+      required:
+        - count
+        - limit
+        - items
+        - may
+      properties:
+        count:
+          type: integer
+          minimum: 0
+        limit:
+          type: integer
+          enum:
+            - 100
+        items:
+          type: array
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/StockPrepRulePlan'
+        may:
+          type: object
+          additionalProperties: false
+          required:
+            - set
+          properties:
+            set:
+              type: boolean
+    StockPrepRulePlanSaveRequest:
+      type: object
+      additionalProperties: false
+      description: >-
+        Create: planId null, expectedVersion 0, status active and a plan. Edit:
+        planId, its version, status active and a plan. Retire: status retired
+        and plan null. Restore: status active and plan null.
+      required:
+        - planId
+        - expectedVersion
+        - status
+        - plan
+      properties:
+        planId:
+          type: string
+          nullable: true
+          pattern: ^srp_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
+        expectedVersion:
+          type: integer
+          minimum: 0
+        status:
+          type: string
+          enum:
+            - active
+            - retired
+        plan:
+          type: object
+          nullable: true
+          description: The name must not be a reserved preset name.
+          allOf:
+            - $ref: '#/components/schemas/StockPrepMaterialDispositionPlan'
+    StockPrepRulePlanSaved:
+      type: object
+      additionalProperties: false
+      required:
+        - item
+        - written
+      properties:
+        item:
+          $ref: '#/components/schemas/StockPrepRulePlan'
+        written:
+          type: boolean
+    StockPrepRulePlanApplyRequest:
+      type: object
+      additionalProperties: false
+      required:
+        - expectedTargetId
+        - expectedVersion
+        - planId
+        - expectedPlanVersion
+        - replaceExisting
+      properties:
+        expectedTargetId:
+          type: string
+          minLength: 1
+        expectedVersion:
+          type: integer
+          minimum: 0
+        planId:
+          type: string
+          pattern: ^srp_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
+        expectedPlanVersion:
+          type: integer
+          minimum: 1
+        replaceExisting:
+          type: boolean
+          description: Permit replacing this sheet's own changes or a same-named copy.
+    StockPrepRulePlanApplied:
+      type: object
+      additionalProperties: false
+      required:
+        - projectNo
+        - targetId
+        - sheetId
+        - status
+        - version
+        - rules
+        - may
+        - written
+        - replaced
+        - origin
+      properties:
+        projectNo:
+          type: string
+          minLength: 1
+        targetId:
+          type: string
+          minLength: 1
+        sheetId:
+          type: string
+          minLength: 1
+        status:
+          type: string
+          enum:
+            - active
+            - archived
+        version:
+          type: integer
+          minimum: 0
+        rules:
+          $ref: '#/components/schemas/StockPrepMaterialChangeRules'
+        may:
+          type: object
+          additionalProperties: false
+          required:
+            - set
+          properties:
+            set:
+              type: boolean
+        written:
+          type: boolean
+        replaced:
+          type: boolean
+        origin:
+          type: object
+          nullable: true
+          allOf:
+            - $ref: '#/components/schemas/StockPrepRulePlanOrigin'
     StockPrepMaterialChangeRulesHistory:
       type: object
       additionalProperties: false
@@ -37274,6 +37524,404 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
+  /api/integration/stock-preparation/material-change-rules/usage:
+    get:
+      operationId: listStockPreparationMaterialChangeRulesUsage
+      summary: >-
+        List the registered project sheets and the material change plan each one
+        uses
+      description: >-
+        Requires the pull role. Returns plan names and whether each plan was
+        adjusted, never the rules themselves. A row whose rules cannot be read
+        has readable=false and does not fail the list.
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: query
+          name: tenantId
+          schema:
+            type: string
+            minLength: 1
+        - in: query
+          name: workspaceId
+          schema:
+            type: string
+            minLength: 1
+      responses:
+        '200':
+          description: Successful result for the current tenant
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                  - private, no-store
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - ok
+                  - data
+                properties:
+                  ok:
+                    type: boolean
+                    enum:
+                      - true
+                  data:
+                    type: object
+                    additionalProperties: false
+                    required:
+                      - count
+                      - items
+                    properties:
+                      count:
+                        type: integer
+                        minimum: 0
+                      items:
+                        type: array
+                        items:
+                          type: object
+                          additionalProperties: false
+                          required:
+                            - projectNo
+                            - targetId
+                            - sheetId
+                            - status
+                            - shared
+                            - readable
+                            - version
+                            - plan
+                            - copies
+                            - origin
+                          properties:
+                            projectNo:
+                              type: string
+                              minLength: 1
+                            targetId:
+                              type: string
+                              nullable: true
+                              description: The registration, needed to apply a shared plan.
+                            sheetId:
+                              type: string
+                              nullable: true
+                            status:
+                              type: string
+                              nullable: true
+                              enum:
+                                - active
+                                - archived
+                                - null
+                            shared:
+                              type: boolean
+                              description: >-
+                                More than one registered project names this
+                                sheet, so its rules cannot be edited by project.
+                            readable:
+                              type: boolean
+                            version:
+                              type: integer
+                              minimum: 0
+                              nullable: true
+                              description: >-
+                                0 means the rules were never set and the default
+                                plan applies. Null when the row is not readable.
+                            plan:
+                              type: object
+                              nullable: true
+                              additionalProperties: false
+                              required:
+                                - name
+                                - preset
+                                - adjusted
+                              properties:
+                                name:
+                                  type: string
+                                  minLength: 1
+                                  maxLength: 32
+                                preset:
+                                  type: string
+                                  enum:
+                                    - std
+                                    - custom
+                                    - spare
+                                adjusted:
+                                  type: boolean
+                                  description: >-
+                                    The plan acts differently from the built-in
+                                    it is based on. The differences themselves
+                                    are not listed.
+                            copies:
+                              type: array
+                              maxItems: 20
+                              description: >-
+                                Names of the plans saved as copies with this
+                                sheet. The plan in use can be one of them.
+                              items:
+                                type: string
+                                minLength: 1
+                                maxLength: 32
+                            origin:
+                              type: object
+                              nullable: true
+                              description: >-
+                                Null when the plan on the sheet is its own, or
+                                the row is not readable.
+                              allOf:
+                                - $ref: '#/components/schemas/StockPrepRulePlanOrigin'
+        '400':
+          description: Invalid request or selector
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '501':
+          description: Required backend service is unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/integration/stock-preparation/material-change-rules/plans:
+    get:
+      operationId: listStockPreparationMaterialRulePlans
+      summary: List the shared material change rule plans
+      description: Requires the pull role. Retired plans are included.
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: query
+          name: tenantId
+          schema:
+            type: string
+            minLength: 1
+        - in: query
+          name: workspaceId
+          schema:
+            type: string
+            minLength: 1
+      responses:
+        '200':
+          description: Successful result for the current tenant
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                  - private, no-store
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - ok
+                  - data
+                properties:
+                  ok:
+                    type: boolean
+                    enum:
+                      - true
+                  data:
+                    $ref: '#/components/schemas/StockPrepRulePlanList'
+        '400':
+          description: Invalid request or selector
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '501':
+          description: Required backend service is unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    post:
+      operationId: saveStockPreparationMaterialRulePlan
+      summary: Create, edit, retire or restore a shared material change rule plan
+      description: >-
+        Requires the stock preparation administrator role. No sheet changes. A
+        save that changes nothing returns written=false.
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: query
+          name: tenantId
+          schema:
+            type: string
+            minLength: 1
+        - in: query
+          name: workspaceId
+          schema:
+            type: string
+            minLength: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StockPrepRulePlanSaveRequest'
+      responses:
+        '200':
+          description: Successful result for the current tenant
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                  - private, no-store
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - ok
+                  - data
+                properties:
+                  ok:
+                    type: boolean
+                    enum:
+                      - true
+                  data:
+                    $ref: '#/components/schemas/StockPrepRulePlanSaved'
+        '400':
+          description: Invalid request or selector
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '501':
+          description: Required backend service is unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /api/integration/stock-preparation/projects/{projectNo}/target/material-change-rules/apply-plan:
+    post:
+      operationId: applyStockPreparationMaterialRulePlan
+      summary: Copy a shared plan into one project sheet
+      description: >-
+        Requires the stock preparation administrator role. Supply the expected
+        registration, sheet version and plan version. The server reads the plan
+        content itself. Accepted batches keep the rules recorded at receipt.
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: projectNo
+          required: true
+          schema:
+            type: string
+            minLength: 1
+        - in: query
+          name: tenantId
+          schema:
+            type: string
+            minLength: 1
+        - in: query
+          name: workspaceId
+          schema:
+            type: string
+            minLength: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StockPrepRulePlanApplyRequest'
+      responses:
+        '200':
+          description: Successful result for the current tenant
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                enum:
+                  - private, no-store
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - ok
+                  - data
+                properties:
+                  ok:
+                    type: boolean
+                    enum:
+                      - true
+                  data:
+                    $ref: '#/components/schemas/StockPrepRulePlanApplied'
+        '400':
+          description: Invalid request or selector
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '501':
+          description: Required backend service is unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
   /api/integration/stock-preparation/projects/{projectNo}/refresh/deferred-summary:
     get:
       operationId: readStockPreparationDeferredSummary
@@ -41869,6 +42517,13 @@ paths:
                   additionalProperties: true
                 order:
                   type: integer
+                takePlaceOf:
+                  type: string
+                  description: >-
+                    Id of another field of the same sheet. Moves this field to
+                    where that one stands: after it when moving down, before it
+                    when moving up. The fields of the sheet are renumbered from
+                    0 in the order they are shown. Not together with order.
       responses:
         '200':
           description: OK
@@ -42179,6 +42834,16 @@ paths:
           description: >-
             Restrict the authorized view to stock preparation manual
             supplementary rows before pagination.
+        - in: query
+          name: batchRows
+          schema:
+            type: string
+            pattern: ^[a-zA-Z0-9_-]{1,128}$
+          description: >-
+            Approval instance id of a pushed batch. Narrows the authorized view
+            to that batch's records before pagination; the view's own filter
+            still applies. Session requests only. Every refusal is the same 404
+            with code `BATCH_ROWS_UNAVAILABLE`.
         - in: query
           name: search
           schema:

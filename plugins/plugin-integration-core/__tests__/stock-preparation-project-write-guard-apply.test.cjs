@@ -163,17 +163,39 @@ test('T1 the existing refusals keep their codes, and a refused token stays burne
   )
   await assert.rejects(
     () => tableActionInternals.consumeDryRunToken(storage, mismatched, { actionId: 'swl-action', parametersHash: 'swl-parameters-hash' }),
-    (error) => error.status === 409 && error.code === 'TABLE_ACTION_DRY_RUN_TOKEN_INVALID',
-    'a mismatched claim burns the token (single-use semantics unchanged)',
+    (error) => error.status === 409 && error.code === 'TABLE_ACTION_DRY_RUN_TOKEN_INVALID' && error.details.reason === undefined,
+    'a mismatched claim burns the token (single-use semantics unchanged); a missing token does not claim nobody used it',
   )
   const expired = await mintToken(storage)
   const key = Array.from(storage.map.keys()).find((k) => k.endsWith(expired))
   storage.map.set(key, { ...storage.map.get(key), expiresAt: '2000-01-01T00:00:00.000Z' })
   await assert.rejects(
     () => tableActionInternals.consumeDryRunToken(storage, expired, { actionId: 'swl-action', parametersHash: 'swl-parameters-hash' }),
-    (error) => error.status === 409 && error.code === 'TABLE_ACTION_DRY_RUN_TOKEN_INVALID',
+    (error) => error.status === 409 && error.code === 'TABLE_ACTION_DRY_RUN_TOKEN_INVALID' && error.details.reason === 'expired',
+    'an expired token that was still there was never used, and the page may say so',
   )
   assert.equal(storage.map.size, 0)
+})
+
+test('T1 a second copy of an apply that ran is told its token is gone, even when the rows it wrote now fail a check; a live token still meets that check and survives it', async () => {
+  const harness = kit.createLibWriteLockHarness()
+  const s = scenario({ harness })
+  const { dryRunToken: used } = await s.dryRun()
+  assert.equal((await s.apply(used)).status, 'succeeded')
+  const { dryRunToken: live } = await s.dryRun()
+  // From here on every page of the sheet is full, so the bounded row check refuses.
+  const page = Array(1000).fill(s.records.rows[0])
+  let reads = 0
+  const full = { recordsApi: { ...s.records.recordsApi, queryRecords: async () => { reads += 1; return page } } }
+  await assert.rejects(() => s.apply(used, full), (error) => {
+    assert.equal(error.code, 'TABLE_ACTION_DRY_RUN_TOKEN_INVALID')
+    assert.equal(error.status, 409)
+    assert.equal(error.details.reason, undefined, 'it does not claim that nobody used the token')
+    return true
+  })
+  assert.equal(reads, 0, 'answered before the sheet is read')
+  await assert.rejects(() => s.apply(live, full), expectCode('TABLE_ACTION_EXISTING_ROWS_TOO_LARGE', 422))
+  assert.equal((await s.apply(live)).status, 'succeeded', 'the refused check did not use up the live token')
 })
 
 // ── G: byte identity against the clean-tree literals ────────────────────────────────────────────────
