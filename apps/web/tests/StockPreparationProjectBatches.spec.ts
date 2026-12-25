@@ -1719,10 +1719,50 @@ describe('registered project batch picker', () => {
     expect(el('batch-changes-review')?.textContent).toContain('不足以判断是不是同一种零件')
   })
 
+  it('shows a level that changed where the move is unclear', async () => {
+    await showChanges({ counts: { levelChanged: 1 }, reviewCount: 1, notCompared: {},
+      reviewItems: [{ componentCode: 'SYN-PIN', componentName: '销', reason: 'parent_unclear', beforeLines: 1, afterLines: 1 }],
+      rows: [{ snapshotLineId: 'a', componentCode: 'SYN-PIN', componentName: '销', beforeQuantity: 4, afterQuantity: 4, designUnit: '件', beforeUnit: '件',
+        afterUnit: '件', beforeSpecification: null, afterSpecification: null, changes: ['levelChanged'], fields: [{ field: 'bomLevel', before: 2, after: 3 }] }] })
+    expect(el('batch-changes-counts')?.textContent).toContain('BOM 层级变更 1')
+    const row = root.querySelector('[data-testid="stock-prep-batch-changes"] tbody tr')?.textContent
+    expect(row).toMatch(/BOM 层级变更.*BOM 层级：2 → 3/s)
+    expect(row).not.toContain('位置')
+  })
+
+  it('shows totals and differences without the rounding of the multiplication, and every digit that is real', async () => {
+    const row = { componentName: null, designUnit: '米', beforeUnit: '米', afterUnit: '米', beforeSpecification: null, afterSpecification: null, fields: [] }
+    await showChanges({ counts: { positionChanged: 1, increased: 4, unitChanged: 1 }, notCompared: {}, reviewItems: [], rows: [
+      { ...row, snapshotLineId: 'a', componentCode: 'A', beforeQuantity: 3 * 0.1, afterQuantity: 0.3, changes: ['positionChanged'],
+        fields: [{ field: 'perLevelQuantity', before: 0.1, after: 3 * 0.1 }] },
+      { ...row, snapshotLineId: 'b', componentCode: 'B', beforeQuantity: 3 * 0.1, afterQuantity: 0.7, changes: ['increased'] },
+      { ...row, snapshotLineId: 'c', componentCode: 'C', beforeQuantity: 1000000, afterQuantity: 1000000.1, changes: ['increased'] },
+      { ...row, snapshotLineId: 'd', componentCode: 'D', beforeQuantity: 1000000000, afterQuantity: 1000000000.001, changes: ['increased'] },
+      { ...row, snapshotLineId: 'e', componentCode: 'E', beforeQuantity: 0, afterQuantity: 12345.678901, changes: ['increased'] },
+      { ...row, snapshotLineId: 'f', componentCode: 'F', beforeQuantity: 3 * 0.1, afterQuantity: 7 * 0.1, afterUnit: '件', changes: ['unitChanged'] },
+    ] })
+    const cells = [...root.querySelectorAll('[data-testid="stock-prep-batch-changes"] tbody tr')]
+      .map(tr => tr.querySelectorAll('td')[2]?.textContent?.replace(/\s+/g, ' ').trim())
+    expect(cells).toEqual(['0.3 米', '0.3 → 0.7 米 +0.4', '1000000 → 1000000.1 米 +0.1', '1000000000 → 1000000000.001 米 +0.001',
+      '0 → 12345.678901 米 +12,345.678901', '0.3 米 → 0.7 件'])
+    expect(root.querySelector('[data-testid="stock-prep-batch-changes"] tbody tr')?.textContent).toContain('单层用量：0.1 → 0.3')
+  })
+
+  it('gives a name that it does not know a general label, also when objects have a property of that name', async () => {
+    await showChanges({ counts: { statusChanged: 1 }, reviewCount: 1, notCompared: { constructor: 1, quantity: 2 },
+      reviewItems: [{ componentCode: 'SYN', componentName: null, reason: 'toString', beforeLines: 1, afterLines: 1 }],
+      rows: [{ snapshotLineId: 'a', componentCode: 'SYN', componentName: null, beforeQuantity: 4, afterQuantity: 4, designUnit: '件', beforeUnit: '件', afterUnit: '件',
+        beforeSpecification: null, afterSpecification: null, changes: ['statusChanged'],
+        fields: [{ field: 'lineStatus', before: 'active', after: 'valueOf' }, { field: 'hasOwnProperty', before: 'x', after: 'y' }] }] })
+    expect(el('batch-changes-not-compared')?.textContent).toContain('其他内容 1 行、数量 2 行')
+    expect(el('batch-changes-review')?.textContent).toContain('系统无法自动判断')
+    expect(root.querySelector('[data-testid="stock-prep-batch-changes"] tbody tr')?.textContent).toMatch(/状态：有效 → valueOf.*其他内容：x → y/s)
+  })
+
   it.each([
     ['everything compared', { notCompared: {}, reviewItems: [] }, /^按两批都有记录的内容比较，本批未发现变化。$/, null],
     ['some content not recorded', { notCompared: { quantity: 2 }, reviewItems: [] }, /^其余两批都有记录的内容未发现变化。$/, '数量 2 行'],
-    ['an older server', {}, /版本、材料等其他内容这次没有比较/, null],
+    ['an older server', {}, /^本批未发现新增或移除，两批都有记录的数量和规格也没有变化。只在一批里有记录的规格，以及版本、材料等其他内容这次没有比较。$/, null],
     ['only review items', { reviewCount: 1, notCompared: {}, reviewItems: [{ componentCode: 'SYN', componentName: null, reason: 'new', beforeLines: 1, afterLines: 0 }] }, null, null],
   ])('says nothing changed only as far as it was compared (%s)', async (_name, result, none, missing) => {
     await showChanges(result)

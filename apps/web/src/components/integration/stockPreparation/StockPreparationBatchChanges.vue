@@ -151,8 +151,9 @@ const hasOtherContent = computed(() => changes.value?.rows.some(row => otherCont
 const unchanged = computed(() => {
   const result = changes.value
   if (!result || result.baseSnapshotVersion === null || visibleKinds.value.length || result.reviewCount) return ''
-  if (!result.reviewItems) return bi('本批未发现新增、移除、数量或规格变化。版本、材料等其他内容这次没有比较。',
-    'No additions, removals, quantity changes or specification changes in this batch. Other content such as versions and material grades was not compared.')
+  // An older server compares a quantity or specification only where both batches recorded one.
+  if (!result.reviewItems) return bi('本批未发现新增或移除，两批都有记录的数量和规格也没有变化。只在一批里有记录的规格，以及版本、材料等其他内容这次没有比较。',
+    'No additions or removals in this batch, and no change in the quantities and specifications recorded in both batches. A specification recorded in only one batch, and other content such as versions and material grades, was not compared.')
   return notCompared.value
     ? bi('其余两批都有记录的内容未发现变化。', 'No changes were found in the rest of the content recorded in both batches.')
     : bi('按两批都有记录的内容比较，本批未发现变化。', 'No changes were found in the content recorded in both batches.')
@@ -166,8 +167,13 @@ function label(kind: StockPreparationBatchChangeKind): string {
   return bi(...labels[kind])
 }
 
+// A name that the server sent may also be that of an inherited property.
+function known(texts: Record<string, [string, string]>, name: string): [string, string] | undefined {
+  return Object.hasOwn(texts, name) ? texts[name] : undefined
+}
+
 function fieldLabel(field: string): string {
-  return bi(...(fieldLabels[field] ?? ['其他内容', 'Other content']))
+  return bi(...(known(fieldLabels, field) ?? ['其他内容', 'Other content']))
 }
 
 // What follows the bold code or name. The template drops leading spaces, so they belong to the text.
@@ -176,17 +182,36 @@ function reviewMaterial(item: StockPreparationBatchReviewItem): string {
 }
 
 function reviewReason(reason: string): string {
-  return bi(...(reviewReasons[reason] ?? ['系统无法自动判断', 'Could not be compared for certain']))
+  return bi(...(known(reviewReasons, reason) ?? ['系统无法自动判断', 'Could not be compared for certain']))
+}
+
+// A total is a product of decimal quantities, so its last binary digits can be off. The server compares
+// with this tolerance. Show the shortest decimal within it.
+function sameQuantity(left: number, right: number): boolean {
+  return Math.abs(left - right) <= 64 * Number.EPSILON * Math.max(Math.abs(left), Math.abs(right))
+}
+
+function shortest(value: number, fits: (short: number) => boolean): number {
+  for (let digits = 1; digits < 17; digits++) {
+    const short = Number(value.toPrecision(digits))
+    if (fits(short)) return short
+  }
+  return value
+}
+
+function plain(quantity: number | null): number | null {
+  return quantity === null ? null : shortest(quantity, short => sameQuantity(short, quantity))
 }
 
 function amount(quantity: number | null, unit: string | null | undefined): string {
-  return `${quantity ?? '—'} ${unit ?? bi('（未记录单位）', '(no unit recorded)')}`
+  return `${plain(quantity) ?? '—'} ${unit ?? bi('（未记录单位）', '(no unit recorded)')}`
 }
 
 function quantities(row: StockPreparationSnapshotChanges['rows'][number]): string {
-  return row.changes.includes('unitChanged')
-    ? `${amount(row.beforeQuantity, row.beforeUnit)} → ${amount(row.afterQuantity, row.afterUnit)}`
-    : `${compare(row.beforeQuantity, row.afterQuantity)} ${row.designUnit ?? ''}`
+  const { beforeQuantity: before, afterQuantity: after } = row
+  if (row.changes.includes('unitChanged')) return `${amount(before, row.beforeUnit)} → ${amount(after, row.afterUnit)}`
+  const same = before !== null && after !== null && sameQuantity(before, after)
+  return `${compare(plain(same ? after : before), plain(after))} ${row.designUnit ?? ''}`
 }
 
 function notRecorded(): string {
@@ -194,8 +219,12 @@ function notRecorded(): string {
 }
 
 function otherContent(row: StockPreparationSnapshotChanges['rows'][number]): string[] {
-  const shown = (field: string, value: string | number | null) => value === null ? notRecorded()
-    : field === 'lineStatus' && statusLabels[value] ? bi(...statusLabels[value]) : String(value)
+  const shown = (field: string, value: string | number | null) => {
+    if (value === null) return notRecorded()
+    if (typeof value === 'number') return String(plain(value))
+    const status = field === 'lineStatus' ? known(statusLabels, value) : undefined
+    return status ? bi(...status) : value
+  }
   // An added or removed line exists in one batch only, so it has one value and no before and after.
   const single = row.changes.includes('added') || row.changes.includes('removed')
   const lines = (row.fields ?? []).map(({ field, before, after }) => fieldLabel(field) + bi('：', ': ')
@@ -235,7 +264,7 @@ function explainFailure(error: unknown): { reason: string; text: string } {
     not_found: bi('找不到可核对的批次归档或接收登记。请收起批次后重新打开「按批次查看」再选；仍不行请联系管理员。',
       'No batch archive or receipt could be verified. Hide the batches, reopen View by batch and select again. If that fails, ask an administrator.'),
   }
-  if (Object.prototype.hasOwnProperty.call(texts, reason)) return { reason, text: texts[reason] }
+  if (Object.hasOwn(texts, reason)) return { reason, text: texts[reason] }
   return { reason: 'read_failed', text: bi('暂时无法核对本批变更：读取没有成功，不代表没有变化。请稍后重试。',
     'Changes for this batch are unavailable. The read did not succeed, which does not mean nothing changed. Try again later.') }
 }
@@ -245,8 +274,10 @@ function compare(before: string | number | null, after: string | number | null, 
   return `${before ?? blank} → ${after ?? blank}`
 }
 
+// The shortest decimal that leads from one quantity to the other.
 function delta(before: number | null, after: number | null): string {
-  return before === null || after === null ? '' : formatDelta.value.format(after - before)
+  if (before === null || after === null || sameQuantity(before, after)) return ''
+  return formatDelta.value.format(shortest(after - before, short => sameQuantity(before + short, after)))
 }
 
 function close(): void {
