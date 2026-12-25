@@ -2403,7 +2403,7 @@ describe('Material change dispositions within the governed plan', () => {
     const state = serverState()
     const root = await mountView(state)
     await click(control(root, 'stock-prep-refresh-keep'))
-    expect(q(root, 'stock-prep-refresh-notice')?.textContent).toContain('其他符合条件的物料可在「变更计划」单独下发')
+    expect(q(root, 'stock-prep-refresh-notice')?.textContent).toContain('「变更计划」里能打开「下发本行」的其他物料可单独下发')
     const reads = holdReads(state).length
     // The second session confirmed this plan. Only its new hold set is relevant here.
     state.holds = []

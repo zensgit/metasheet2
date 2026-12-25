@@ -1398,6 +1398,61 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     source: 'plugins/plugin-integration-core/lib/connection-call-admission.cjs#isCallConnectionEnabled',
   },
   {
+    key: 'INTEGRATION_AUTOMATION_CALL_CONNECTION_SCHEDULE_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      "iPaaS — a rule carrying a call_connection action may be left enabled, retried and run by its schedule (packages/core-backend/src/multitable/automation-call-connection.ts). Default OFF; exact literal 'true' only (no trim, no case folding; '1', 'TRUE', ' true' stay OFF). READ whenever a rule is saved or switched on (OFF: 403 CALL_CONNECTION_SCHEDULE_DISABLED for a rule left enabled; saving it switched off is allowed), at a retry (409), and before every read that is not a manual preview (OFF: skipped(schedule_disabled), nothing is sent, the rule stops). A manual steps preview does not read it. Without INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED it opens nothing. danger=high: ON lets a rule read a bound external system unattended, as often as every 15 minutes.",
+    source: 'packages/core-backend/src/multitable/automation-call-connection.ts#isCallConnectionScheduleEnabled',
+  },
+  {
+    key: 'INTEGRATION_AUTOMATION_ROW_WRITEBACK_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      "iPaaS R-115 ② — a person may confirm that the one row a steps preview read is written to the picked row (packages/core-backend/src/integration/automation-row-writeback.ts). Default OFF; exact literal 'true' only (no trim, no case folding; '1', 'TRUE', ' true' stay OFF). READ at rule save (OFF: 403 ROW_WRITEBACK_DISABLED for a rule carrying rowInput.writeBack), at every preview (OFF: no write is offered) and at the confirmation (OFF: 404, nothing is read or written). The write is the person's own edit, with their field and record rights; no schedule or automation run reaches it. Without INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED and AUTOMATION_STEP_OUTPUTS_ENABLED it opens nothing. danger=high: ON lets data read from an external system be written to business rows.",
+    source: 'packages/core-backend/src/multitable/automation-call-connection.ts#isRowWriteBackEnabled',
+  },
+  {
+    key: 'INTEGRATION_AUTOMATION_STEP_ON_ERROR_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'medium',
+    purpose:
+      "iPaaS step 7 (a) — a read or convert step that says onError 'continue' lets the reads and conversions after it run when it fails for a listed data or source reason (packages/core-backend/src/multitable/automation-step-outputs.ts#STEP_OUTPUT_REASON_CONTINUABLE). Default OFF; exact literal 'true' only (no trim, no case folding; '1', 'TRUE', ' true' stay OFF). READ at rule save (OFF: 403 STEP_ON_ERROR_DISABLED) and at every failed step (OFF: the rule stops, as without onError). After a failure no write, notification or send of the rule runs, whatever this switch says, and the run still counts as failed. Without INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED it opens nothing.",
+    source: 'packages/core-backend/src/multitable/automation-call-connection.ts#isStepOnErrorEnabled',
+  },
+  {
+    key: 'INTEGRATION_AUTOMATION_STEP_CONDITIONS_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'medium',
+    purpose:
+      "iPaaS step 7 (b) — a condition_branch condition may name an earlier read or convert step's row count or the column of its only row, so what an external system answers decides which branch's actions run (packages/core-backend/src/multitable/automation-step-condition-values.ts#matchBranch). Default OFF; exact literal 'true' only (no trim, no case folding; '1', 'TRUE', ' true' stay OFF). READ at rule save (OFF: 403 STEP_CONDITIONS_DISABLED) and when the branch is decided, live and in a preview (OFF: the step fails and none of its actions run). A value that is not there fails the step too, before any condition is judged. Without INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED and AUTOMATION_STEP_OUTPUTS_ENABLED it opens nothing.",
+    source: 'packages/core-backend/src/multitable/automation-step-condition-values.ts#isStepConditionsEnabled',
+  },
+  {
+    key: 'INTEGRATION_AUTOMATION_BRANCH_STEPS_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'medium',
+    purpose:
+      "iPaaS E3 — the selected condition branch, including the default branch, can read and convert rows. Outputs stay in that branch. Previews run only reads and conversions. Default OFF, exact literal 'true' only. OFF refuses save and enable with 403 BRANCH_STEPS_DISABLED and fails a stored branch step with action_disabled before any request. The call_connection and step output checks still apply.",
+    source: 'packages/core-backend/src/multitable/automation-call-connection.ts#isBranchStepsEnabled',
+  },
+  {
     key: 'INTEGRATION_CONNECTION_SHARING_ENABLED',
     type: 'boolean',
     activationValue: 'true',

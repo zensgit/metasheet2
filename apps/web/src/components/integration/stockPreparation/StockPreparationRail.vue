@@ -12,11 +12,11 @@
       data-testid="stock-prep-navigation-toggle"
       aria-controls="stock-prep-navigation"
       :aria-expanded="open"
-      :aria-label="bi('项目备料导航', 'Project preparation navigation')"
+      :aria-label="bi(`${currentLabel}，备料工作台导航`, `${currentLabel}, stock preparation navigation`)"
       @click="open ? closeNavigation(true) : openNavigation()"
       @keydown.down.prevent="openNavigation"
     >
-      {{ bi('项目备料', 'Project preparation') }}
+      {{ currentLabel }}
       <svg class="sp-rail__icon" aria-hidden="true" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6" /></svg>
     </button>
     <div
@@ -193,6 +193,13 @@ function bi(zh: string, en: string): string {
 function groupHeadingId(group: string): string {
   return `stock-prep-rail-group-title-${group}`
 }
+
+/** The open page's own name. While no page is decided yet, the workbench's name. */
+const currentLabel = computed<string>(() => {
+  const item = props.groups.flatMap((group) => [...group.items, ...group.advanced])
+    .find((entry) => entry.key === props.activeKey)
+  return item ? bi(item.zh, item.en) : bi('备料工作台', 'Stock preparation')
+})
 
 /** 默认收起 (设计稿 §2.2). Per-mount state: a fold is a view preference, not shared shell state. */
 const advancedOpen = ref(false)

@@ -13,7 +13,9 @@ import { bomRelationsLabel } from '../src/multitable/utils/bom-relations'
 //         drawer; 查看所有使用位置 uses componentSourceId and keeps the drawer open; neither calls the view-config writers
 //         (client.updateView / putPersonalViewConfig) nor the toolbar's applySortFilter;
 //   WB-04 the banner shows the label 「…（只对你生效）」 and the 全部记录 note while a viewer filter is up, and its 清除 calls
-//         clearViewerFilter; no banner without one.
+//         clearViewerFilter; no banner without one;
+//   WB-05 opened from a batch link: both buttons end the batch scope before the filter is set, so they answer for the
+//         whole view. A drawer the user keeps open leaves the batch as it is.
 //
 // Collected by the required web gate through the existing `multitable-workbench-permission-wiring` token.
 
@@ -42,9 +44,10 @@ function capturingStub(name: string) {
 
 let workbenchMock: any
 let gridMock: any
+let gridOptions: { batchRows: { value: string | undefined } } | null = null
 
 vi.mock('../src/multitable/composables/useMultitableWorkbench', () => ({ useMultitableWorkbench: () => workbenchMock }))
-vi.mock('../src/multitable/composables/useMultitableGrid', () => ({ useMultitableGrid: () => gridMock }))
+vi.mock('../src/multitable/composables/useMultitableGrid', () => ({ useMultitableGrid: (options: any) => { gridOptions = options; return gridMock } }))
 vi.mock('../src/multitable/composables/useMultitableComments', () => ({
   useMultitableComments: () => ({
     comments: ref([]), loading: ref(false), submitting: ref(false), resolvingIds: ref<string[]>([]),
@@ -171,6 +174,7 @@ function createGridMock() {
     undo: vi.fn(), redo: vi.fn(), setGroupField: vi.fn(), setGroupFields: vi.fn(), goToPage: vi.fn(), patchCell: vi.fn().mockResolvedValue(null),
     createRecord: vi.fn().mockResolvedValue(undefined), duplicateRecord: vi.fn().mockResolvedValue(null),
     deleteRecord: vi.fn(), resolveRowActions: vi.fn(() => null),
+    captureWriteIdentity: vi.fn(() => ({})), isRowsIdentity: vi.fn(() => true), isWriteIdentityCurrent: vi.fn(() => true),
     loadViewData: vi.fn().mockResolvedValue(true), reloadCurrentPage: vi.fn(), dismissConflict: vi.fn(),
     retryConflict: vi.fn(), setColumnWidth: vi.fn(), setSearchQuery: vi.fn(),
   }
@@ -179,9 +183,9 @@ function createGridMock() {
 let app: VueApp<Element> | null = null
 let container: HTMLDivElement | null = null
 
-async function mount(capabilities: Record<string, unknown>, capabilitiesSheetId?: string): Promise<void> {
+async function mount(capabilities: Record<string, unknown>, capabilitiesSheetId?: string, props: Record<string, unknown> = {}): Promise<void> {
   workbenchMock = createWorkbenchMock(capabilities, capabilitiesSheetId)
-  const Host = defineComponent({ setup() { return () => h(MultitableWorkbench as Component) } })
+  const Host = defineComponent({ setup() { return () => h(MultitableWorkbench as Component, props) } })
   app = createApp(Host)
   app.mount(container!)
   await flushUi()
@@ -305,5 +309,76 @@ describe('WB-04 the banner', () => {
     expect(gridMock.clearViewerFilter).toHaveBeenCalledTimes(1)
     expect(banner()).toBeNull()
     noViewConfigWrites()
+  })
+})
+
+describe('WB-05 opened from a batch link', () => {
+  const ended = vi.fn()
+  const openBatch = async () => {
+    ended.mockClear()
+    showErrorSpy.mockClear()
+    await mount({ ...READER_CAPS, stockPreparationBomRelations: BLOCK }, undefined,
+      { sheetId: 'sheet_wbb', viewId: 'view_wbb', batchRows: 'instance-1', onBatchRowsEnd: ended })
+    await select('rec_wbb_s01')
+    const row = gridMock.rows.value.find((item: { id: string }) => item.id === 'rec_wbb_s01')
+    workbenchMock.client.getRecord.mockResolvedValue({ record: { ...row } })
+    expect(gridOptions!.batchRows.value).toBe('instance-1')
+  }
+
+  it.each(['children', 'whereUsed'] as const)('%s leaves the batch first and then filters the whole view', async (kind) => {
+    await openBatch()
+    const batchAtFilter: unknown[] = []
+    gridMock.setViewerFilter.mockImplementation(async (state: { label: string; conditions: unknown[] }) => {
+      batchAtFilter.push(gridOptions!.batchRows.value)
+      gridMock.viewerFilter.value = state
+    })
+    await press(kind)
+    expect(batchAtFilter).toEqual([undefined])
+    expect(ended).toHaveBeenCalledOnce()
+    expect(container!.querySelector('[data-testid="batch-rows-banner"]')).toBeNull()
+    expect(banner()).not.toBeNull()
+    noViewConfigWrites()
+  })
+
+  it('whereUsed keeps the open record when leaving the batch empties the grid', async () => {
+    await openBatch()
+    const row = gridMock.rows.value.find((item: { id: string }) => item.id === 'rec_wbb_s01')
+    workbenchMock.client.getRecord.mockResolvedValue({ record: { ...row }, linkSummaries: {} })
+    const seen: unknown[] = []
+    gridMock.setViewerFilter.mockImplementation(async () => {
+      gridMock.rows.value = []
+      await flushUi()
+      seen.push((captured.MetaRecordInspector!.record as { id: string } | null)?.id)
+    })
+    await press('whereUsed')
+    expect(seen).toEqual(['rec_wbb_s01'])
+  })
+
+  it('whereUsed leaves the batch as it is when the record cannot be read again', async () => {
+    await openBatch()
+    workbenchMock.client.getRecord.mockRejectedValue(new Error('offline'))
+    await press('whereUsed')
+    expect(gridOptions!.batchRows.value).toBe('instance-1')
+    expect(gridMock.setViewerFilter).not.toHaveBeenCalled()
+    expect(showErrorSpy).toHaveBeenCalled()
+  })
+
+  it('a drawer the user keeps for a comment draft leaves the batch as it is', async () => {
+    await openBatch()
+    ;(captured.MetaRecordInspector!['onUpdate:commentDraft'] as (text: string) => void)('unsent')
+    await flushUi()
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    await press('children')
+    expect(confirm).toHaveBeenCalledOnce()
+    expect(gridMock.setViewerFilter).not.toHaveBeenCalled()
+    expect(gridOptions!.batchRows.value).toBe('instance-1')
+  })
+
+  it('a row without a PLM id does nothing, and the batch stays', async () => {
+    await openBatch()
+    await select('rec_wbb_nosrc')
+    await press('whereUsed')
+    expect(gridOptions!.batchRows.value).toBe('instance-1')
+    expect(ended).not.toHaveBeenCalled()
   })
 })
