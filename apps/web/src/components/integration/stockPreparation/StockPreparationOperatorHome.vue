@@ -152,7 +152,7 @@
 
     <StockPreparationProjectSummary
       v-if="selection" ref="summaryEl" :scope="scope" :project-no="selection"
-      :project-name="selectedCard?.projectName" :outside-list="selectionOutsideList"
+      :listed="!!selectedCard" :can-pull="canPull" :project-name="selectedCard?.projectName" :outside-list="selectionOutsideList"
       @close="closeSummary"
       @open-board="emit('open-project', selection)"
       @open-queue="emit('navigate-stage', 'confirmation-queue', selection)"
@@ -339,7 +339,7 @@
                   {{ bi('从列表移除', 'Remove from list') }}
                 </button>
                 <small>{{ isRemoved(card)
-                  ? bi('已从列表移除，点上方「全部恢复」可重新显示。', 'Removed from this list. Restore all, above, shows it again.')
+                  ? bi('已标记为从列表移除，点上方「全部恢复」可取消标记。', 'Marked as removed. Select “Restore all” above to undo this.')
                   : canRemoveCard(card)
                   ? bi('只隐藏本机入口，项目数据会保留。', 'Only hides this shortcut on this device.')
                   : bi('还有待办，暂时不能移除。', 'Finish pending work before removal.') }}</small>
@@ -646,6 +646,7 @@ import { stockPrepPullGap } from '../../../services/integration/stockPreparation
 import {
   resolveStockPrepPullBanner,
   STOCK_PREP_SOURCE_MVP_LABEL,
+  stockPrepAccountRefusalPlain,
   stockPrepErrorPlain,
   stockPrepExportRefreshGatePlain,
   stockPrepExportTenantWallPlain,
@@ -692,6 +693,8 @@ const props = withDefaults(
     /** False only while the parent's very first directory read is still in flight. True once it has
      *  settled either way — the two are different facts and this page says different things for them. */
     directoryLoaded?: boolean
+    /** Why that read failed, when the server said so. */
+    directoryErrorCode?: string | null
     /** This browser's memory of projects it opened before, read ONCE by the parent (D1=A's local half). */
     memory?: readonly StockPrepRecentProjectEntry[]
     /**
@@ -736,6 +739,7 @@ const props = withDefaults(
     scope: () => ({}),
     directory: null,
     directoryLoaded: false,
+    directoryErrorCode: null,
     memory: () => [],
     canPull: true,
     pullingProjectNo: '',
@@ -925,6 +929,9 @@ const emptyStateText = computed(() => {
   const state = emptyState.value
   const entry = state ? EMPTY_STATE_TEXT[state] : null
   if (!entry) return { title: '', hint: '' }
+  // The account is refused everywhere, so 「可以用项目号直接打开」 would be untrue.
+  const refused = state === 'directory_unavailable' ? stockPrepAccountRefusalPlain(props.directoryErrorCode) : null
+  if (refused) return { title: bi(refused.zh, refused.en), hint: bi(refused.zhNext ?? '', refused.enNext ?? '') }
   // R-33: a viewer who cannot pull is told who does, not 「可以自己拉」.
   if (state === 'no_projects' && !props.canPull) {
     return {
@@ -1655,6 +1662,10 @@ const removalNoticeText = computed<readonly [string, string] | null>(() => {
       `The hidden list is full (limit ${HIDDEN_MAX_ENTRIES}) — project ${notice.projectNo} was not removed this time.`,
     ]
   }
+  if (includeRemoved.value) return [
+    '已标记为从列表移除；因为勾选了一起显示，它仍在下面。',
+    'Marked as removed. It still appears below because you chose to show removed projects.',
+  ]
   return [
     `已从这台电脑的列表里移除项目 ${notice.projectNo}。数据没有删除。点击「全部恢复」可重新显示。`,
     `Removed project ${notice.projectNo} from this computer's list. No data was deleted. Select Restore all to show it again.`,

@@ -181,7 +181,7 @@
           </div>
           <div v-else class="actions">
             <span class="muted">{{ copyCount >= maxSaved ? bi('本订单已有 20 个副本。', 'This order has 20 saved copies.')
-              : bi('保存后，本订单的后续批次使用此方案。', 'This plan applies to future batches of this order.') }}</span>
+              : bi('保存后，本订单以后分批拉取时按此方案核对；系统核实不了规则的批次，仍需人工核对。', 'This plan is used when this order is pulled in batches from now on. Batches whose rules cannot be verified are still reviewed by hand.') }}</span>
             <button type="button" :disabled="saving || blocked" @click="cancelEditing">{{ bi('取消', 'Cancel') }}</button>
             <button
               ref="copyButton" type="button" data-testid="stock-prep-rule-save-as"

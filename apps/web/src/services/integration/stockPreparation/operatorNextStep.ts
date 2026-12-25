@@ -270,7 +270,7 @@ export function operatorNextStep(input: OperatorNextStepInput): OperatorNextStep
   // 1. 看板 404 / 从没拉过 (a pull that was stopped or broke off has its own words below)
   const emptyTable = !input.boardFound || input.pulledRowCount <= 0
   const rowCount = input.rowsUnread ? null : emptyTable ? 0 : input.pulledRowCount
-  if (emptyTable && !input.pullGap) {
+  if (emptyTable && !input.pullGap && input.pendingDecisionCount <= 0) {
     if (!canPull) {
       return {
         key: 'pull',

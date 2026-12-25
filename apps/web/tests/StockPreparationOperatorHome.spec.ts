@@ -298,17 +298,18 @@ describe('operatorNextStep — 设计稿 §4.2 七条规则(优先级从上到�
     expect(result.actionEn).toBe('')
   })
 
-  it('priority: 拉取 beats every other condition even when they are also true', () => {
+  it('priority: an empty board with open decisions goes to confirmation before pulling', () => {
     const result = operatorNextStep({
       ...base,
-      boardFound: false,
+      boardFound: true,
       pulledRowCount: 0,
-      missingComponentsCount: 5,
+      missingComponentsCount: 0,
       pendingDecisionCount: 5,
       justConfirmed: true,
       isCurrentHandler: true,
     })
-    expect(result.action).toBe('pull')
+    expect(result.action).toBe('go-confirm')
+    expect(result.zh).toContain('有 5 件')
   })
 
   it('priority: 缺件 beats pendingDecisionCount/justConfirmed/isCurrentHandler', () => {

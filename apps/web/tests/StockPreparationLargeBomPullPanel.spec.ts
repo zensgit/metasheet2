@@ -68,7 +68,7 @@ function doneApi(overrides: Partial<StockPreparationLargeBomJobApi> = {}): Stock
     startApply: vi.fn().mockResolvedValue(applyJob()),
     runApplyChunk: vi.fn().mockResolvedValue(applyJob({
       status: 'succeeded',
-      counts: { created: 90, updated: 10, inactive: 0, skipped: 0, held: 0, failed: 0 },
+      counts: { created: 90, updated: 10, inactive: 25, skipped: 0, held: 0, failed: 0 },
     })),
     ...overrides,
   } as StockPreparationLargeBomJobApi
@@ -125,7 +125,7 @@ describe('StockPreparationLargeBomPullPanel', () => {
 
     const counts = root.querySelector('[data-testid="stock-prep-large-bom-apply-counts"]') as HTMLElement
     expect(counts).not.toBeNull()
-    expect(counts.textContent).toContain('90')
+    expect(counts.textContent).toContain('更新 10 行、标成无效 25 行')
   })
 
   // ---- D-02 --------------------------------------------------------------------------------

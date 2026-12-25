@@ -207,7 +207,7 @@ const emit = defineEmits<{
   disable: []
   enable: []
   delete: []
-  rename: [name: string]
+  rename: [name: string, saved: () => void]
   configureRead: []
   share: []
   unshare: []
@@ -246,7 +246,7 @@ const connectionKey = computed(() => {
 
 const connectionText = computed(() => {
   if (connectionKey.value === 'disabled') return bi('已停用', 'Disabled')
-  if (connectionKey.value === 'untested') return bi('未测试', 'Not tested')
+  if (connectionKey.value === 'untested') return bi('未在这里测试过', 'Not tested here')
   if (connectionKey.value === 'failed') return bi('连不上', 'Does not connect')
   return bi('连得上', 'Connects')
 })
@@ -283,7 +283,7 @@ function submitRename(): void {
   if (writeBlocked.value) return
   const next = renameDraft.value.trim()
   if (!next) return
-  emit('rename', next)
+  emit('rename', next, () => { renameOpen.value = false })
 }
 
 function consumerText(consumer: IntegrationHubConsumer): string {

@@ -185,6 +185,7 @@
         <p class="sp-sync__target-line" data-testid="stock-prep-project-sync-target-prompt-preview">
           <strong data-testid="stock-prep-project-sync-target-prompt-project-no">{{ submittedProjectNo }}</strong>
           {{ promptPreviewText }}
+          <span v-if="largeReadTime">{{ bi(`数据读取于 ${largeReadTime}`, `Data read at ${largeReadTime}`) }}</span>
         </p>
         <!-- 批次标识 BI-3 (P-4): whether the create path's write will be recorded as a pull batch. Absent while the switch
              is off (no preview), when nothing is added, and for a sheet without the band (not_installed). -->
@@ -227,6 +228,10 @@
       </template>
     </div>
 
+    <!-- The button beside the box pulls the number typed there, which need not be the project on this page. -->
+    <p v-if="!runMatchesSeededProject && (report || targetNotice || largeBomShown)" class="sp-sync__target-notice" data-testid="stock-prep-project-sync-other-project">
+      {{ bi(`这次操作的是项目 ${submittedProjectNo}，当前打开的是 ${projectNoShown}。`, `This was about project ${submittedProjectNo}. Project ${projectNoShown} is open.`) }}
+    </p>
     <!-- S2: how a project-sheet run ended when it did NOT reach the four steps — declined, no sheet
          and no pull right, archived, or the create refused. Each says who acts next. -->
     <p
@@ -245,12 +250,12 @@
       <!-- S2 fix round 1: a state read that failed for any reason but switch-off stops the run; the
            operator reads again from here instead of being pulled on a guess. -->
       <button
-        v-if="targetNotice.kind === 'probe_failed'"
+        v-if="targetNotice.kind === 'probe_failed' && !stockPrepAccountRefusalPlain(targetNotice.code)"
         type="button"
         class="sp-sync__link"
         data-testid="stock-prep-project-sync-target-retry"
         :disabled="busy"
-        @click="onRun"
+        @click="retryRun"
       >{{ bi(targetPlain('retry_action').zh, targetPlain('retry_action').en) }}</button>
       <!-- S4 (ADR §4 archived row / §6, register R-38): 「恢复并重新拉取」 — only for a caller with the
            pull right on a sheet the server says may be restored. It asks for the project number to be
@@ -339,7 +344,7 @@
       </strong>
       <span v-if="verdictNext" class="sp-sync__verdict-next">{{ verdictNext }}</span>
       <span class="sp-sync__token">
-        OK {{ report.okCount }} · SKIP {{ report.skipCount }} · FAIL {{ report.failCount - (writeUnconfirmed ? 1 : 0) }}{{
+        {{ bi('成功', 'OK') }} {{ report.okCount }} · {{ bi('跳过', 'SKIP') }} {{ report.skipCount }} · {{ bi('失败', 'FAIL') }} {{ report.failCount - (writeUnconfirmed ? 1 : 0) }}{{
           writeUnconfirmed ? ` · ${statusLabel('unconfirmed')} 1` : '' }}
       </span>
     </p>
@@ -382,7 +387,7 @@
     <!-- P0-6: the SAME `stockPrepPosture` word the home card and the workspace title use, fed from
          this run's own report — the third of the "三处同词一致" call sites. -->
     <p
-      v-if="report && !report.restoredQuantityReviewContext && !showsLargeBomPull"
+      v-if="report && !report.restoredQuantityReviewContext && !showsLargeBomPull && (runMatchesSeededProject || posture.key !== 'unknown')"
       class="sp-sync__posture"
       :class="`sp-sync__posture--${posture.tone}`"
       data-testid="stock-prep-project-sync-posture"
@@ -567,7 +572,7 @@
         type="button"
         class="sp-sync__link"
         data-testid="stock-prep-project-sync-open-refresh-queue"
-        @click="emit('navigate-stage', 'refresh-queue')"
+        @click="emit('navigate-stage', 'refresh-queue', submittedProjectNo)"
       >
         {{ bi('去「物料变更确认」处理', 'Go to Material Changes') }}<template v-if="suspendedHoldCount !== null && suspendedHoldCount > 0"> ({{ suspendedHoldCount }})</template>
       </button>
@@ -577,7 +582,7 @@
         type="button"
         class="sp-sync__link"
         data-testid="stock-prep-project-sync-open-refresh-review"
-        @click="emit('navigate-stage', 'refresh-queue')"
+        @click="emit('navigate-stage', 'refresh-queue', submittedProjectNo)"
       >
         {{ bi('去「物料变更确认」复核', 'Review it on “Material Changes”') }}<template v-if="reviewPendingCount !== null && reviewPendingCount > 0"> ({{ reviewPendingCount }})</template>
       </button>
@@ -588,7 +593,7 @@
         type="button"
         class="sp-sync__link"
         data-testid="stock-prep-project-sync-open-queue"
-        @click="emit('navigate-stage', 'confirmation-queue')"
+        @click="emit('navigate-stage', 'confirmation-queue', submittedProjectNo)"
       >
         {{ bi('去「数据冲突确认」处理', 'Go to Data Conflicts') }}
         ({{ report.queuedDecisionCount > 0 ? report.queuedDecisionCount : report.pendingConfirmCount }})
@@ -665,7 +670,7 @@
          (see `largeBomChannel`). -->
     <StockPreparationLargeBomPullPanel
       v-if="largeBomChannel"
-      v-show="largeBomChannel.context === runContextKey"
+      v-show="largeBomShown"
       ref="largeBomPanelEl"
       :key="largeBomChannel.projectNo"
       :project-no="largeBomChannel.projectNo"
@@ -676,6 +681,7 @@
       :api="largeBomApi"
       :wait="largeBomPollWait"
       :fill-target="fillTarget"
+      :other-project="!runMatchesSeededProject"
       :no-link-hint-context="noLinkHintContext"
       @open-multitable="emit('open-multitable')"
       @synced="onLargeBomSynced"
@@ -770,6 +776,7 @@ import {
   STOCK_PREP_PROTECTED_SPEC_REOPENED,
   STOCK_PREP_REFRESH_TOKEN_UNKNOWN,
   STOCK_PREP_TOOLTIP_MISSING_COMPONENTS,
+  stockPrepAccountRefusalPlain,
   stockPrepErrorPlain,
   stockPrepIdentityChangesPromptText,
   stockPrepIdentityChangesWaitText,
@@ -925,7 +932,7 @@ const noSheetLinkHint = computed(() => stockPrepNoSheetLinkHint(props.noLinkHint
 
 const emit = defineEmits<{
   /** Reuses the shell's ONE tab-nav surface (the same event the dashboard's stepper emits). */
-  (e: 'navigate-stage', viewKey: string): void
+  (e: 'navigate-stage', viewKey: string, projectNo: string): void
   /** "Open the multitable" — the parent owns routing; this panel composes no route. */
   (e: 'open-multitable'): void
   (e: 'open-project-batches'): void
@@ -1153,6 +1160,7 @@ const submittedProjectNo = ref('')
 const runMatchesSeededProject = computed(() => (
   !props.projectNo.trim() || stockPrepProjectNumbersMatch(props.projectNo, submittedProjectNo.value)
 ))
+const projectNoShown = computed(() => props.projectNo.trim())
 const canOpenRunProjectBatches = computed(() => props.canOpenProjectBatches && runMatchesSeededProject.value)
 
 function openArchive(): void {
@@ -1309,7 +1317,7 @@ const promptPreviewText = computed<string>(() => {
 const keptDuplicatesPrompt = computed<StockPrepPlainEntry | null>(() => {
   const request = targetPrompt.value?.request
   if (!request || request.kind !== 'write' || !request.keptDuplicates) return null
-  return stockPrepKeptDuplicatesPromptText(request.keptDuplicates, submittedProjectNo.value)
+  return stockPrepKeptDuplicatesPromptText(request.keptDuplicates, submittedProjectNo.value, request.planned)
 })
 /** Parts renamed in PLM in this write: the note's two sentences, or null when the plan holds none. */
 const identityChangesPrompt = computed<StockPrepPlainEntry | null>(() => {
@@ -1341,7 +1349,8 @@ const targetNoticeText = computed<StockPrepPlainEntry>(() => {
     const next = targetPlain(notice.mayRestore ? 'restore_pending' : 'contact_puller_restore')
     return { zh: status.zh, en: status.en, zhNext: next.zh, enNext: next.en }
   }
-  if (notice.kind === 'probe_failed' || notice.kind === 'create_unconfirmed') return targetPlain(notice.kind)
+  if (notice.kind === 'probe_failed') return stockPrepAccountRefusalPlain(notice.code) ?? targetPlain('probe_failed')
+  if (notice.kind === 'create_unconfirmed') return targetPlain('create_unconfirmed')
   return stockPrepErrorPlain(notice.code ?? '')
 })
 
@@ -1572,7 +1581,12 @@ const largeBomChannel = ref<{
   confirmIdentityChanges: StockPreparationLargeBomPullOptions['confirmIdentityChanges']
 } | null>(null)
 
+/** A background pull outlives the report of its run: it is shown again when the page is back where it started. */
+const largeBomShown = computed(() => largeBomChannel.value?.context === runContextKey.value)
+
 const largeBomPanelEl = ref<InstanceType<typeof StockPreparationLargeBomPullPanel> | null>(null)
+const largeReadTime = computed(() => largeBomChannel.value?.context === runContextKey.value && largeBomPanelEl.value?.running
+  ? largeBomPanelEl.value.readTime : '')
 /** The project this page is still writing in the background, on screen or not. Another run here would cut that write off. */
 const writingProjectNo = computed<string>(() => (largeBomPanelEl.value?.running === true ? largeBomChannel.value?.projectNo ?? '' : ''))
 const writingText = computed<string>(() => {
@@ -1695,6 +1709,12 @@ const afterRowsText = computed<string>(() => {
   const text = stockPrepProjectTargetRowCountText(state)
   return text ? `${bi(text.zh, text.en)}${bi('。', '.')}` : ''
 })
+
+/** Reads again for the project that the notice is about, whatever was typed since. */
+function retryRun(): void {
+  projectNo.value = submittedProjectNo.value
+  void onRun()
+}
 
 async function onRun() {
   if (!canSubmit.value) return
@@ -2064,7 +2084,7 @@ function reasonText(result: StockPreparationProjectSyncStepResult): string {
   // 批次标识 BI-3 (critic C-5): a pull-batch refusal / run stop reads its own code first (`null` for every other step).
   const pullBatch = stockPrepPullBatchStepPlain(result)
   if (pullBatch) return bi(pullBatch.zh, pullBatch.en)
-  const plain = stockPrepSyncReasonPlain(result.reason)
+  const plain = stockPrepSyncReasonPlain(result.reason, result.detail.code)
   // Fails soft, like every other lookup in plainLanguage.ts: a reason added later renders as its own
   // code rather than blanking the line.
   return plain ? bi(plain.zh, plain.en) : result.reason
@@ -2082,7 +2102,7 @@ function reasonNext(result: StockPreparationProjectSyncStepResult): string {
   if (sharedRecreated.value && result.reason === 'WRITE_NOT_CONFIRMED') return ''
   const pullBatch = stockPrepPullBatchStepPlain(result)
   if (pullBatch) return bi(pullBatch.zhNext ?? '', pullBatch.enNext ?? '')
-  const plain = stockPrepSyncReasonPlain(result.reason)
+  const plain = stockPrepSyncReasonPlain(result.reason, result.detail.code)
   if (!plain) return ''
   const next = bi(plain.zhNext ?? '', plain.enNext ?? '')
   const { identityRows } = result.detail
@@ -2129,13 +2149,12 @@ const verdictCount = computed<string>(() => {
 })
 
 /**
- * Whether "open the multitable" renders. The test is ROWS ARE IN THE SHEET, not "the run was tidy":
- * a partial write put rows there, and `already_up_to_date` means the rows were there all along.
+ * ROWS ARE IN THE SHEET, not "the run was tidy": a partial write put rows there, and
+ * `already_up_to_date` means the rows were there all along.
  */
-const showsSheetLink = computed<boolean>(() => {
-  const verdict = report.value?.verdict
-  return verdict === 'imported' || verdict === 'already_up_to_date' || verdict === 'partial'
-})
+const rowsInSheet = computed<boolean>(() => ['imported', 'already_up_to_date', 'partial'].includes(report.value?.verdict ?? ''))
+/** Whether "open the multitable" renders. It opens the sheet of the project on this page, not of another one that was pulled. */
+const showsSheetLink = computed<boolean>(() => rowsInSheet.value && runMatchesSeededProject.value)
 
 /**
  * P0-6: this run's own posture, fed to the SAME `stockPrepPosture` the home card and the workspace
@@ -2168,11 +2187,16 @@ const posture = computed<StockPrepPosture>(() => {
     progressUnknown: ['write_counts_unavailable', 'write_unconfirmed', 'interrupted'].includes(value.verdict)
       // These stops also happen on a sheet that already holds rows.
       || value.steps.some(isWriteNotesStop)
-      || (!showsSheetLink.value && (afterState.value?.rowCount ?? 0) > 0),
+      || (!rowsInSheet.value && (afterState.value?.rowCount ?? 0) > 0)
+      // Whether the changes of another project are still to be reviewed is not known on this page.
+      || !runMatchesSeededProject.value,
     pendingDecisionCount,
+    // The page's refresh state is about the project that is open on it.
+    refreshStatus: runMatchesSeededProject.value ? props.refreshStatus ?? undefined : undefined,
+    refreshSettled: runMatchesSeededProject.value ? props.refreshSettled : undefined,
     missingComponentsCount,
     lastPullOutcome: value.verdict === 'partial' ? 'failed' : null,
-    pulledRowCount: showsSheetLink.value ? 1 : 0,
+    pulledRowCount: rowsInSheet.value ? 1 : 0,
   })
 })
 
@@ -2264,7 +2288,9 @@ function effectiveDistinctCount(list: StockPreparationMissingComponentList): num
  *  first-time reader. */
 const missingComponentsTooltip = STOCK_PREP_TOOLTIP_MISSING_COMPONENTS
 /** I-4 / 线框 D ③: the card's own bottom closure line. */
-const missingComponentsResyncHint = STOCK_PREP_MISSING_COMPONENTS_RESYNC_HINT
+const missingComponentsResyncHint = computed(() => props.runVariant === 'pull'
+  ? STOCK_PREP_MISSING_COMPONENTS_RESYNC_HINT
+  : { zh: '补好之后，点上面的「同步这个项目」，系统会自动检查。', en: 'Once fixed, select “Sync this project” above to check again.' })
 
 const missingComponentsSummary = computed<string>(() => {
   const list = report.value?.missingComponents

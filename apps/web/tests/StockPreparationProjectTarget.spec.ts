@@ -1273,6 +1273,16 @@ describe('PT-PANEL — the pull panel', () => {
     let apply = applyDouble()
     beforeEach(() => { apply = applyDouble() })
 
+    it('still asks about kept rows already in the sheet without promising a write', async () => {
+      const log: string[] = []
+      const plan = { ...keptPlan, counts: { ...keptPlan.counts, add: 0, skip: 2 } }
+      const { root } = mountPanel(log, [disabledError()], { sync: kept(log, plan) })
+      await typeAndRun(root)
+      expect(testid(root, prompt)?.textContent).toContain('这次没有要写入的行')
+      expect(testid(root, note)?.textContent).toContain(`共 2 行，已在项目 ${PROJECT} 的备料表里`)
+      expect(apply).not.toHaveBeenCalled()
+    })
+
     /** Each entry walks the panel to its write question. */
     const ENTRIES: Array<[string, (log: string[]) => Promise<HTMLElement>]> = [
       ['a new project', async (log) => {
@@ -1503,9 +1513,24 @@ describe('PT-PANEL — the pull panel', () => {
     const en = mountPanel(enLog, [new StockPreparationProjectTargetCallError(503, 'GET', { code: 'UPSTREAM_DOWN' }), disabledError()])
     await typeAndRun(en.root)
     expect(testid(en.root, 'stock-prep-project-sync-target-notice')?.textContent).toContain(STOCK_PREP_PROJECT_TARGET_PLAIN.probe_failed.en)
+    // The notice is about the project that was pulled, whatever stands in the box by now.
+    const box = testid(en.root, 'stock-prep-project-sync-project-no') as HTMLInputElement
+    box.value = 'SYN-TYPED-LATER'
+    box.dispatchEvent(new Event('input'))
+    await nextTick()
     await press(en.root, 'stock-prep-project-sync-target-retry')
     expect(enLog).toEqual(['target.get', 'target.get', 'dryRun', 'apply', 'archive'])
     expect(testid(en.root, 'stock-prep-project-sync-verdict')?.dataset.verdict).toBe('imported')
+    expect(box.value).toBe(PROJECT)
+  })
+
+  it('an account without a factory is told so, and is not offered to read again', async () => {
+    const log: string[] = []
+    const { root } = mountPanel(log, [new StockPreparationProjectTargetCallError(403, 'GET', { code: 'TENANT_CONTEXT_REQUIRED' })])
+    await typeAndRun(root)
+    expect(log).toEqual(['target.get'])
+    expect(testid(root, 'stock-prep-project-sync-target-notice')?.textContent).toContain('这次登录没有确定是哪家工厂')
+    expect(testid(root, 'stock-prep-project-sync-target-retry')).toBeNull()
   })
 
   it('missing ext columns on a PROJECT sheet: project-sheet wording + 「修复项目表（重装客户包）」 → replay POST → the pull runs again', async () => {

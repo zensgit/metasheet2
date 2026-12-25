@@ -5380,7 +5380,7 @@ function createHandlers(services, options = {}) {
     }
     try {
       const { version, deleted } = await deletion.deletionSnapshot({ tenantId, projectNos, boundTarget })
-      return { cache: { resolve: (key, run) => pullTargetScanCache.resolve(JSON.stringify([tenantId, version, key]), run) }, deleted }
+      return { cache: { resolve: (key, run, sheetId) => pullTargetScanCache.resolve(JSON.stringify([tenantId, version, key]), run, sheetId) }, deleted }
     } catch {
       // An unreadable audit or ambiguous project must neither erase local history nor serve a stale scan.
       return { cache: null, deleted: [] }
@@ -7082,6 +7082,9 @@ function requireStockPreparationAudit() {
         begun = true
       },
       async end(job) {
+        if (begun && job.counts && ['created', 'updated', 'inactive'].some(key => job.counts[key] > 0)) {
+          pullTargetScanCache.forgetSheet(pendingJob.target.sheetId)
+        }
         ended = job.status !== 'paused'
         if (begun && ended) {
           await stampProjectPullOutcome(action, tenantId, {
@@ -11509,7 +11512,9 @@ function requireStockPreparationAudit() {
               // 批次标识 BI-1b: band + switch + ledger + THIS lease's holder assert (built inside the lease callback).
               pullBatch: pullBatchContextFor(applyTenantId, action.target, { guard: projectWriteGuard }),
             })
+            if (applyResult.apply.written > 0) pullTargetScanCache.forgetSheet(action.target.sheetId)
           } catch (error) {
+            if (error.details?.partial === true) pullTargetScanCache.forgetSheet(action.target.sheetId)
             applyFailure = error
           }
         })
@@ -15679,6 +15684,7 @@ function requireStockPreparationAudit() {
         effectiveExternalSystemId: effective ? effective.externalSystemId : null,
         effectiveSourceKind: effective ? effective.kind : null,
         origin: binding ? 'persisted' : (effective ? 'deploy_default' : 'unconfigured'),
+        projectSheetsEnabled: stockPreparationProjectSheetsEnabled(process.env),
         persistedBinding: binding,
         // `null` when the current source is readable; otherwise the closed reason token saying why it
         // is not, so the screen can name the problem instead of leaving the admin to discover it on
