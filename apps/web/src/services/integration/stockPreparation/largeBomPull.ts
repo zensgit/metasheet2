@@ -75,12 +75,14 @@ const EXPANSION_TERMINAL = new Set(['completed', 'failed', 'cancelled', 'expired
 const APPLY_NON_TERMINAL = new Set(['queued', 'running', 'paused'])
 const APPLY_LANDED = new Set(['succeeded', 'partial'])
 
-/** The seven-state progression the panel renders. Every state maps to ONE plainLanguage.ts entry. */
+/** The progression the panel renders. Every state maps to ONE plainLanguage.ts entry. */
 export type StockPreparationLargeBomPullPhase =
   | 'queued'
   | 'expanding'
   | 'planning'
   | 'confirm_required'
+  /** The plan is ready and the panel's write question is open: the run waits for the person. */
+  | 'awaiting_answer'
   | 'write_declined'
   | 'applying'
   | 'done'
@@ -355,7 +357,10 @@ export async function runStockPreparationLargeBomPull(
     const { confirmKeptDuplicates } = options
     const stop = await keptDuplicatesStop(
       keptPlan.state === 'kept' && !countsMissing ? { groupCount: keptPlan.groupCount, rowCount: keptPlan.rowCount } : null,
-      confirmKeptDuplicates && ((kept) => confirmKeptDuplicates(plannedCountsOf(counts), kept)),
+      confirmKeptDuplicates && ((kept) => {
+        emit({ phase: 'awaiting_answer' })
+        return confirmKeptDuplicates(plannedCountsOf(counts), kept)
+      }),
     )
     if (isCancelled()) return state
     if (stop === 'WRITE_KEPT_DUPLICATES_DECLINED') return emit({ phase: 'write_declined' })
@@ -363,6 +368,7 @@ export async function runStockPreparationLargeBomPull(
   } else if (options.confirmWrite) {
     if (countsMissing) return fail(new Error('Large BOM plan counts missing'))
     if (isCancelled()) return state
+    emit({ phase: 'awaiting_answer' })
     const confirmed = await options.confirmWrite(plannedCountsOf(counts))
     if (isCancelled()) return state
     if (!confirmed) return emit({ phase: 'write_declined' })

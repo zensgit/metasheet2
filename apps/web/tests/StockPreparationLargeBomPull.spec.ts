@@ -294,11 +294,13 @@ describe('大 BOM 后台通道 — 「几条都留着」 is written only when th
   it('asks with the groups, the rows and the plan before anything starts; the yes carries the acknowledgement', async () => {
     const api = planWith(KEPT)
     const confirmWrite = vi.fn().mockResolvedValue(true)
+    const seen: string[] = []
     const confirmKeptDuplicates = vi.fn(async () => {
       expect(api.startApply).not.toHaveBeenCalled()
+      expect(seen.at(-1), 'while the question is open the line says it waits for the person').toBe('awaiting_answer')
       return YES
     })
-    const state = await runStockPreparationLargeBomPull(api, PROJECT_NO, { wait: instantWait(), confirmWrite, confirmKeptDuplicates })
+    const state = await runStockPreparationLargeBomPull(api, PROJECT_NO, { wait: instantWait(), confirmWrite, confirmKeptDuplicates, onUpdate: (next) => seen.push(next.phase) })
     expect(confirmKeptDuplicates.mock.calls).toEqual([[{ add: 5, update: 0, skip: 0, inactive: 0, manualConfirm: 0 }, { groupCount: 2, rowCount: 5 }]])
     expect(confirmWrite, 'one question, not two').not.toHaveBeenCalled()
     expect(vi.mocked(api.startApply).mock.calls).toEqual([['large-bom-expansion-1', { acceptDuplicateResolution: true }]])
@@ -347,7 +349,7 @@ describe('大 BOM 后台通道 — 「几条都留着」 is written only when th
     const state = await runStockPreparationLargeBomPull(api, PROJECT_NO, {
       wait: instantWait(), isCancelled: () => cancelled, confirmKeptDuplicates: async () => { cancelled = true; return YES },
     })
-    expect(state.phase).toBe('planning')
+    expect(state.phase).toBe('awaiting_answer')
     expect(api.startApply).not.toHaveBeenCalled()
   })
 
@@ -357,8 +359,10 @@ describe('大 BOM 后台通道 — 「几条都留着」 is written only when th
   ])('with %s: no new question, and the one-argument start it always was', async (_label, resolution) => {
     const api = planWith(resolution)
     const confirmKeptDuplicates = vi.fn()
-    const state = await runStockPreparationLargeBomPull(api, PROJECT_NO, { wait: instantWait(), confirmKeptDuplicates })
+    const seen: string[] = []
+    const state = await runStockPreparationLargeBomPull(api, PROJECT_NO, { wait: instantWait(), confirmKeptDuplicates, onUpdate: (next) => seen.push(next.phase) })
     expect(state.phase).toBe('done')
+    expect(seen).not.toContain('awaiting_answer')
     expect(confirmKeptDuplicates).not.toHaveBeenCalled()
     expect(vi.mocked(api.startApply).mock.calls).toEqual([['large-bom-expansion-1']])
   })

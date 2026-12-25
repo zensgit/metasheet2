@@ -173,7 +173,8 @@ test('KR-4 a job approved before the rule existed is refused at its next chunk a
       }
       const old = { ...plain(job), status, checkpoint: { nextDecisionIndex: landed, completedChunks: landed }, counts: { ...plain(job.counts), created: landed } }
       delete old.approval.acceptDuplicateResolution
-      await w.storage.set(key, old)
+      // A copy: this storage hands back the very object it was given, so `old` itself would follow any change to the job.
+      await w.storage.set(key, plain(old))
 
       assertReviewRequired(await w.chunk(jobId, applyJobId), { reason: 'job_unacknowledged', partial: false }, status)
       assert.equal(w.writes(), landed, `${status}: this chunk wrote nothing`)

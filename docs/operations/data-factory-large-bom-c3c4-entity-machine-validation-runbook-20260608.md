@@ -164,7 +164,7 @@ body: {
 
 Use `acceptManualConfirmHold=true` only when held rows are explicitly expected to remain held and the owner has approved that posture. It does not make held rows writeable.
 
-If the plan answered `evidence.plan.duplicateExpandedKeyResolution.resolvedGroupCount>0`, a saved or run-only policy (such as "keep multiple rows") decided those duplicate groups. Review the group and row counts first, then add `"acceptDuplicateResolution": true` to `confirm`. Without it the call answers 409 `TABLE_ACTION_DUPLICATE_RESOLUTION_REVIEW_REQUIRED` and creates no apply job. An apply job approved before this check existed is refused at its next chunk with the same code; rows it already wrote stay, and a new expansion is needed.
+If the plan answered `evidence.plan.duplicateExpandedKeyResolution.resolvedGroupCount>0`, a saved or run-only policy (such as "keep multiple rows") decided those duplicate groups. Review the group and row counts first, then add `"acceptDuplicateResolution": true` to `confirm`. Without it the call answers 409 `TABLE_ACTION_DUPLICATE_RESOLUTION_REVIEW_REQUIRED` and creates no apply job. An apply job approved before this check existed is refused at its next chunk with the same code (`details.reason=job_unacknowledged`); rows it already wrote stay, and a new expansion is needed. The refused job itself stays open, even after the new one succeeds: it keeps failing the pilot readiness check `no_open_large_job` and keeps project deletion answering `STOCK_PREPARATION_PROJECT_DELETE_BUSY` until it is disposed of as in Appendix B.2 step 2 of `docs/development/takeover-beiliao-20260821/runbook-stock-prep-project-sheets-switch-on-20261014.md`.
 
 Expected values-free response:
 

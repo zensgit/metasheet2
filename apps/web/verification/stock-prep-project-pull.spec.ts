@@ -227,7 +227,9 @@ for (const entry of ['首页', '项目内'] as const) {
     await page.route('**/table-actions/*/dry-run-jobs*', route => route.request().method() === 'GET' && steps.includes('preview')
       ? route.fulfill({ json: { ok: true, data: { status: 'succeeded', result: { status: 'large_bom_bounded', canApply: false, dryRunToken: null, counts: {} } } } })
       : route.fallback())
-    await page.route('**/large-bom/expansion-jobs**', route => {
+    let releasePlan = () => {}
+    let planHeld = Promise.resolve()
+    await page.route('**/large-bom/expansion-jobs**', async route => {
       const [, tail = ''] = new URL(route.request().url()).pathname.split('/expansion-jobs')
       const job = { jobId: 'syn-large', status: 'completed', authoritative: true }
       const answers: Record<string, [string, unknown, unknown]> = {
@@ -241,6 +243,7 @@ for (const entry of ['首页', '项目内'] as const) {
       const [step, body, data] = answers[tail]
       expect(route.request().postDataJSON()).toEqual(body)
       steps.push(step)
+      if (step === 'plan') await planHeld
       return route.fulfill({ json: { ok: true, data } })
     })
     const home = entry === '首页'
@@ -248,20 +251,27 @@ for (const entry of ['首页', '项目内'] as const) {
     const note = page.getByTestId(prompt + '-kept-duplicates')
     const asked = ['preview', 'expand', 'expanded', 'plan']
     async function openWritePrompt() {
+      planHeld = new Promise<void>(resolve => { releasePlan = resolve })
       await page.goto(`${STOCK_PREP_HARNESS}?actor=puller&scenario=ready&${home ? 'tab=home' : 'projectNo=' + projectNo}`)
       await (home ? page.getByTestId('stock-prep-operator-home-card').filter({ hasText: projectNo })
         .getByTestId('stock-prep-home-pull-project') : page.getByTestId(sync + 'run')).click()
       await expect(page.getByTestId(prompt)).toHaveAttribute('data-prompt', 'repull')
       await page.getByTestId(prompt + '-confirm').click()
+      // The person scrolls down to watch the progress line, as the page tells them to; the question comes after that.
+      await expect(channel).toHaveAttribute('data-phase', 'planning')
+      await channel.evaluate(element => element.scrollIntoView({ block: 'center' }))
+      await expect(channel).toBeInViewport({ ratio: 0.99 })
+      releasePlan()
       await expect(page.getByTestId(prompt)).toHaveAttribute('data-prompt', 'write')
+      await expect(note).toBeInViewport({ ratio: 0.99 })
+      await expect(page.getByTestId(prompt + '-confirm')).toBeInViewport({ ratio: 0.99 })
+      await expect(page.getByTestId(prompt)).toBeFocused()
+      await expect(channel).toContainText('正在等您确认')
       await expect(note).toContainText(`有 2 组物料是按「几条都留着」写入的,共 5 行,会写进项目 ${projectNo} 的备料表`)
     }
 
-    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.setViewportSize({ width: 1366, height: 768 })
     await openWritePrompt()
-    // Nobody scrolls first: the question comes minutes into the run and must be in sight where the person is.
-    await expect(note).toBeInViewport({ ratio: 0.99 })
-    await expect(page.getByTestId(prompt + '-confirm')).toBeInViewport({ ratio: 0.99 })
     await page.screenshot({ path: testInfo.outputPath('large-kept-duplicates.png') })
     await page.getByTestId(prompt + '-cancel').click()
     await expect(channel).toHaveAttribute('data-phase', 'write_declined')
@@ -269,6 +279,7 @@ for (const entry of ['首页', '项目内'] as const) {
     noOtherWrites()
 
     steps.length = 0
+    await page.setViewportSize({ width: 390, height: 844 })
     await openWritePrompt()
     expect(steps).toEqual(asked)
     await page.getByTestId(prompt + '-confirm').click()

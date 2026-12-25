@@ -4580,12 +4580,12 @@ export function stockPrepSyncVerdictPlain(verdict: string): StockPrepPlainEntry 
 }
 
 // ---------------------------------------------------------------------------
-// 大 BOM 后台通道 — the seven phases of largeBomPull.ts's run
+// 大 BOM 后台通道 — the phases of largeBomPull.ts's run
 // ---------------------------------------------------------------------------
 
 /**
  * `PLAN_LARGE_BOM_BOUNDED` above says the ONE sentence that fires the moment the SKIP lands; these
- * six cover every NON-FAILURE phase of the background channel after that, one entry per
+ * cover every NON-FAILURE phase of the background channel after that, one entry per
  * non-`failed` `StockPreparationLargeBomPullPhase`. There is deliberately NO `failed` entry here: a
  * failure renders through `stockPrepErrorPlain` below instead — the SAME lookup every other failure
  * on this workbench uses (`FORBIDDEN`, a confirm-request failure, …) — rather than a second, bespoke
@@ -4610,6 +4610,12 @@ export const STOCK_PREP_LARGE_BOM_PHASE_PLAIN: Record<string, StockPrepPlainEntr
     en: 'Some rows need a person to confirm',
     zhNext: '这条 BOM 太大,现在还不能在这个面板里帮您确认这些行;请联系我们安排处理。到目前为止什么都没有写入。',
     enNext: 'This BOM is too large for this panel to walk you through those rows yet — ask us to arrange it. Nothing has been written so far.',
+  }),
+  awaiting_answer: Object.freeze({
+    zh: '已经核对好了,正在等您确认',
+    en: 'The check is done — waiting for your answer',
+    zhNext: '请在上面的确认框里选「确认写入」或「先不写」;您确认之前不会写入备料数据。',
+    enNext: 'Choose “Write it” or “Not now” in the box above. No preparation rows are written until you confirm.',
   }),
   applying: Object.freeze({
     zh: '正在把展开出来的数据写进多维表…',

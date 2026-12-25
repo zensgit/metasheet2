@@ -1239,7 +1239,9 @@ function askOperator(request: StockPrepProjectTargetConfirmRequest, ticket: Stoc
   if (request.kind === 'recreate_shared') results.value = []
   return new Promise<StockPreparationWriteAnswer>((resolve) => {
     targetPrompt.value = { request, resolve, ticket }
-    if (props.homePull) void nextTick(() => {
+    // The background channel asks minutes after the press, when the person has likely scrolled away: bring them to the
+    // question, as the home page does. Focus lands on the box, never on a button, so a stray Enter answers nothing.
+    if (props.homePull || largeBomChannel.value) void nextTick(() => {
       if (targetPrompt.value?.resolve !== resolve || !runGuard.isCurrent(ticket)) return
       confirmationEl.value?.focus()
       confirmationEl.value?.scrollIntoView?.({ block: 'center' })

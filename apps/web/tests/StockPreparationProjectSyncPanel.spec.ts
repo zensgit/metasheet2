@@ -1109,8 +1109,11 @@ describe('StockPreparationProjectSyncPanel', () => {
     const root = mountPanel({ api: double, targetApi, largeBomApi, largeBomPollWait: async () => {} })
     const button = (id: string) => root.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)!
     await runSync(root)
+    expect(document.activeElement, 'a question asked right after the press leaves the page where it is').not.toBe(button('stock-prep-project-sync-target-prompt'))
     button('stock-prep-shared-recreate').click()
     await vi.waitFor(() => expect(button('stock-prep-project-sync-target-prompt-preview')?.textContent).toContain('50 行'))
+    await vi.waitFor(() => expect(document.activeElement).toBe(button('stock-prep-project-sync-target-prompt')))
+    expect(button('stock-prep-large-bom-status').textContent).toContain('正在等您确认')
     expect(largeBomApi.startApply).not.toHaveBeenCalled()
     button(write ? 'stock-prep-project-sync-target-prompt-confirm' : 'stock-prep-project-sync-target-prompt-cancel').click()
     await vi.waitFor(() => expect(root.querySelector('[data-testid="stock-prep-large-bom-pull"]')?.getAttribute('data-phase')).toBe(write ? 'done' : 'write_declined'))
@@ -1152,6 +1155,13 @@ describe('StockPreparationProjectSyncPanel', () => {
         const jobApi = keptJobs()
         const root = await walk(targetApi, jobApi)
         expect(q(root, prompt)?.dataset.prompt).toBe('write')
+        // It comes minutes into the run: the page brings the person to the box (not to a button), and the line below says
+        // that it waits for them, in the words of the two buttons.
+        expect(document.activeElement).toBe(q(root, prompt))
+        expect(phase(root)).toBe('awaiting_answer')
+        const line = q(root, 'stock-prep-large-bom-status')?.textContent
+        expect(line).toContain(`「${q(root, prompt + '-confirm')?.textContent}」或「${q(root, prompt + '-cancel')?.textContent}」`)
+        expect(line).not.toContain('正在核对')
         expect(q(root, prompt + '-kept-duplicates')?.textContent).toContain(`有 2 组物料是按「几条都留着」写入的,共 5 行,会写进项目 ${PROJECT_NO} 的备料表。`)
         expect(jobApi.startApply).not.toHaveBeenCalled()
         q(root, prompt + (write ? '-confirm' : '-cancel'))!.click()

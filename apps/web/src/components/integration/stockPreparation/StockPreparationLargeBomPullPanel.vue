@@ -175,7 +175,7 @@ let cancelled = false
 // workbench uses (`stockPrepErrorPlain`, which fails soft to the generic "did not save" sentence for a
 // null or unmapped code), except for the few codes the large lane reads differently (PR #6501: a
 // superseded plan means 「重新展开」 here) — never the raw code itself. Every other phase renders through
-// the six-entry table above.
+// STOCK_PREP_LARGE_BOM_PHASE_PLAIN.
 const statusText = computed<string>(() => {
   if (state.phase === 'failed') {
     // PR #6501 (P1-b): the large lane's own reading first (a superseded plan means 「重新展开」 here); round 6
