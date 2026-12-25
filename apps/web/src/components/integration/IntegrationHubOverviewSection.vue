@@ -131,6 +131,7 @@ import {
   type IntegrationHubSystem,
   type IntegrationScope,
 } from '../../services/integration/workbench'
+import { formatLocalTimestamp } from '../../utils/networkErrors'
 
 const props = defineProps<{ scope: IntegrationScope }>()
 const emit = defineEmits<{
@@ -199,7 +200,7 @@ function statusText(system: IntegrationHubSystem): string {
 function formatTimestamp(value: string): string {
   const parsed = new Date(value)
   if (Number.isNaN(parsed.getTime())) return value
-  return parsed.toISOString().slice(0, 16).replace('T', ' ')
+  return formatLocalTimestamp(parsed).slice(0, 16)
 }
 
 function connectionText(system: IntegrationHubSystem): string {
