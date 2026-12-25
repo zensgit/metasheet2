@@ -175,7 +175,8 @@ const resourceStep = {
     + '  tests/unit/multitable-recovery-archive-remote-object-store.test.ts \\\n'
     + '  tests/unit/multitable-recovery-remote-composition.test.ts \\\n'
     + '  tests/unit/multitable-recovery-resource-config.test.ts \\\n'
-    + '  tests/unit/multitable-recovery-resource-launchers.test.ts\n'
+    + '  tests/unit/multitable-recovery-resource-launchers.test.ts \\\n'
+    + '  tests/unit/multitable-recovery-archive-object-wire-contract.test.ts\n'
     + 'pnpm --filter @metasheet/core-backend exec tsc --noEmit -p scripts/tsconfig.recovery-resources.json\n'
     + 'pnpm --filter @metasheet/core-backend exec tsc --noEmit -p scripts/tsconfig.recovery-resource-transport.json\n',
 }
@@ -1196,6 +1197,8 @@ test('removed/filtered/reordered steps, disabled suites and a weakened aggregate
     doc => { const step = doc.jobs['approval-db'].steps.find(step => step.id === 'approval-real-db-integration'); const line = '  tests/integration/directory-pull-source-gate.db.test.ts \\\n'; assert.ok(step.run.includes(line)); step.run = step.run.replace(line, line + line) },
     doc => { delete doc.jobs['multitable-db'].steps.find(step => step.id === 'multitable-real-db-integration').env.TEST_DATABASE_URL },
     doc => { const step = doc.jobs['multitable-db'].steps.find(step => step.id === 'multitable-real-db-integration'); step.run = step.run.replace('archive-owned-cleanup-realdb', 'archive-owned-claim-realdb') },
+    doc => { const steps = doc.jobs.unit.steps; steps.splice(steps.findIndex(step => step.name === resourceStep.name), 1) },
+    doc => { const steps = doc.jobs.unit.steps; steps.push(...steps.splice(steps.findIndex(step => step.name === resourceStep.name), 1)) },
     doc => { doc.jobs.unit.steps.find(step => step.name === resourceStep.name).if = false },
     doc => { doc.jobs.unit.steps.find(step => step.name === resourceStep.name).run += ' || true' },
     doc => { doc.jobs.unit.steps.push(structuredClone(resourceStep)) },
