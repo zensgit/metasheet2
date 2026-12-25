@@ -22,6 +22,7 @@
 import { apiFetch } from '../../../utils/api'
 import { buildQueryString, type IntegrationApiEnvelope, type IntegrationScope } from '../workbench'
 import { clampErrorCode } from './projectSync'
+import { readStockPrepProjectSyncRunSession } from './projectSyncRunGuard'
 import { stockPrepProjectNumbersMatch } from './projectTarget'
 
 // ---------------------------------------------------------------------------
@@ -368,6 +369,25 @@ export function createStockPreparationPullBatchSettingsApi(scope: IntegrationSco
 // ---------------------------------------------------------------------------
 // the flows
 // ---------------------------------------------------------------------------
+
+/** The scope and session a save was started under. Compared by value: another tab replacing the session notifies nobody. */
+export interface StockPrepPullBatchWriteContext {
+  readonly tenantId: string | null
+  readonly workspaceId: string | null
+  readonly session: string
+}
+
+export function readPullBatchWriteContext(scope: IntegrationScope): StockPrepPullBatchWriteContext {
+  return { tenantId: scope.tenantId ?? null, workspaceId: scope.workspaceId ?? null, session: readStockPrepProjectSyncRunSession() }
+}
+
+export function pullBatchWriteContextIsCurrent(context: StockPrepPullBatchWriteContext, scope: IntegrationScope): boolean {
+  const now = readPullBatchWriteContext(scope)
+  return context.session !== 'invalid'
+    && context.tenantId === now.tenantId
+    && context.workspaceId === now.workspaceId
+    && context.session === now.session
+}
 
 export type StockPrepPullBatchSettingsLoad =
   /** Any 404 (a switch off, or a host without the route): the panel renders NOTHING (C6). */

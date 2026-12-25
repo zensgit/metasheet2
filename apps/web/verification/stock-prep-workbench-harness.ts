@@ -40,7 +40,7 @@ const ACTORS = {
   stockadmin: { roles: [] as string[], permissions: ['stock-prep:admin'] },
   // 平台管理员:role:admin。
   platform: { roles: ['admin'], permissions: [] as string[] },
-  // 拉取人员(R-33):pull ∧ operate ∧ read —— 备料分批拉取第一期 step 4 PR-7 的「拉取待确认」只对这一档及以上开放。
+  // 拉取人员(R-33):pull ∧ operate ∧ read —— 备料分批拉取第一期 step 4 PR-7 的「物料变更确认」只对这一档及以上开放。
   puller: { roles: [] as string[], permissions: ['stock-prep:read', 'stock-prep:operate', 'stock-prep:pull'] },
 } as const
 
@@ -78,9 +78,19 @@ const stockPrepHarnessMultitableProbe = defineComponent({
   },
 })
 
+const harnessParams = new URLSearchParams(window.location.search)
+// The toolbar's 「表设置」, mounted as MultitableWorkbench.vue mounts it: one per sheet.
+const sheetSettingsToolbar = defineAsyncComponent(async () => {
+  const { default: SheetSettings } = await import('../src/multitable/components/MetaMaterialChangeRules.vue')
+  return defineComponent({
+    props: { sheetId: { type: String, default: '' } },
+    setup: props => () => h(SheetSettings, { key: props.sheetId, sheetId: props.sheetId, isZh: true }),
+  })
+})
+
 // The document's scoped import map supplies this component only to the real embed host.
 // Resolve production modules after priming the synthetic identity, as for the workspace below.
-export default new URLSearchParams(window.location.search).get('harnessExecutionGrid') === 'true'
+export default harnessParams.get('harnessSheetSettings') === 'true' ? sheetSettingsToolbar : harnessParams.get('harnessExecutionGrid') === 'true'
   ? defineAsyncComponent(async () => {
     const grids = import.meta.glob<{ default: Component }>([
       '../src/multitable/components/MetaGridTable.vue',

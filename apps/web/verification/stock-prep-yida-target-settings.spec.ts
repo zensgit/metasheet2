@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test'
 import {
-  catalog, commandId, connection, draft, fields, id, initialized, list, preview, setting, token,
+  catalog, commandId, connection, draft, fields, id, initialized, list, preview, setting, settingsList, token,
 } from '../tests/fixtures/yidaTargetSettings'
 
 const owner = '/api/integration/yida-owner-send'
@@ -31,7 +31,7 @@ async function openTargets(page: Page, baseURL: string | undefined, form = catal
   const responses = new Map<string, unknown>([
     ['GET /initialization', initialized],
     ['GET /targets', list([1, 2])],
-    ['POST /target-settings/list', { settings: [setting(1, { name: '产品资料表' })] }],
+    ['POST /target-settings/list', settingsList([setting(1, { name: '产品资料表' })])],
     ['GET /connections', { connections: [connection] }],
     ['POST /connections', { ...connection, name: '合成新连接', connectionId: id(91) }],
     ['POST /initialization/connection-test', {

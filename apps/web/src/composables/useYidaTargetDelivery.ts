@@ -5,6 +5,8 @@ import { YidaOwnerClientError, type YidaOwnerApproval, type YidaOwnerApprovalInp
 import type { YidaTargetSetting } from '../services/integration/yidaTargetSettings'
 
 type Exclusion = 'filtered' | 'duplicate' | 'denied' | 'review'
+/** Which of the rows after a sent one could run into the same trouble. */
+type Reach = 'none' | 'target' | 'all'
 export interface YidaDelivery {
   readonly key: string
   readonly setting: YidaTargetSetting
@@ -180,7 +182,8 @@ export function useYidaTargetDelivery(props: DeliveryProps, setBusy: (value: boo
     if (state === 'outcome_unknown') return '结果未知，请核对宜搭，禁止重发'
     if (state === 'dispatching') return '发送中，请稍后核对'
     if (state === 'not_sent') return '未发送'
-    if (state === 'prepared') return item.observed?.retryAvailable ? '明确失败' : '已受理，结果待核实'
+    if (state === 'prepared' && item.observed?.retryAvailable) return item.retryNeedsObservation ? '可能已重试，请先核对记录' : '明确失败'
+    if (state === 'prepared') return '已受理，结果待核实'
     if (item.submitted && revocable(item)) return '记录中未见投递，请先撤销原授权再预览'
     if (item.submitted && !item.observed) return '已提交，结果待核实'
     if (item.grant?.revoked || item.grant?.status === 'revoked') return '已撤销'
@@ -305,8 +308,8 @@ export function useYidaTargetDelivery(props: DeliveryProps, setBusy: (value: boo
       individualList = true
     })
   }
-  async function submit(item: YidaDelivery, again: boolean) {
-    if (signal.aborted || !item.grant || (again ? !item.retryChecked || !retryable(item) : !sendable(item))) return
+  async function submit(item: YidaDelivery, again: boolean): Promise<Reach> {
+    if (signal.aborted || !item.grant || (again ? !item.retryChecked || !retryable(item) : !sendable(item))) return 'none'
     item.error = ''; item.retryChecked = false
     item.submitted = true; item.uncertain = true
     if (again) item.retryNeedsObservation = true
@@ -315,10 +318,14 @@ export function useYidaTargetDelivery(props: DeliveryProps, setBusy: (value: boo
       const input = { grantId: item.grant.grantId, submissionId: again ? item.retrySubmissionId! : randomUuid() }
       const result = again ? await props.client.retry({ ...input, acknowledgeOnce: true }, signal) : await props.client.submit(input, signal)
       accept(item, result)
+      if (['acknowledged', 'not_sent'].includes(result.delivery?.status ?? '')) return 'none'
+      // Once the form was asked, the trouble can lie with that form. Before that, it is the way to YiDa, for every target.
+      return result.externalWriteAttempted ? 'target' : 'all'
     } catch (error) {
-      if (failure(item, error)) {
-        item.error = '提交结果未确认，请按授权号核对记录，勿重新创建。'
-      }
+      const unknown = failure(item, error)
+      if (unknown) item.error = '提交结果未确认，请按授权号核对记录，勿重新创建。'
+      // A clear refusal is about this row alone, unless sending as a whole is switched off or not running.
+      return unknown || (error instanceof YidaOwnerClientError && error.code.startsWith('YIDA_OWNER_RUNTIME_')) ? 'all' : 'none'
     }
   }
   function sendApproved(single?: YidaDelivery) {
@@ -326,16 +333,33 @@ export function useYidaTargetDelivery(props: DeliveryProps, setBusy: (value: boo
     const frozen = single ? [single] : approved.value.filter(sendable)
     if (!frozen.length) { tick(); return }
     return process(async generation => {
-      for (const [index, item] of frozen.entries()) {
+      // A row that was handed over keeps its place at the target for good, also when nothing reached YiDa. So after a row
+      // without a success, those that could end the same way are not handed over: they keep their approval for another click.
+      const held = new Set<string>()
+      const handled: YidaDelivery[] = []
+      for (const item of frozen) {
         if (generation !== round.value || signal.aborted) return
-        progress.value = `正在发送 ${index + 1}/${frozen.length}`
-        await submit(item, false)
+        if (held.has(item.setting.targetRef) || !sendable(item)) continue
+        handled.push(item)
+        progress.value = `正在发送 ${handled.length}/${frozen.length}`
+        const reach = await submit(item, false)
+        if (reach === 'all') break
+        if (reach === 'target') held.add(item.setting.targetRef)
       }
       if (generation !== round.value || signal.aborted) return
-      const acknowledged = frozen.filter(i => i.observed?.delivery?.status === 'acknowledged').length
-      const failed = frozen.filter(i => i.observed?.retryAvailable === true).length
-      progress.value = `收到应答 ${acknowledged} 项 · 明确失败 ${failed} 项 · 其余待核对 ${frozen.length - acknowledged - failed} 项`
+      const acknowledged = handled.filter(i => i.observed?.delivery?.status === 'acknowledged').length
+      const failed = handled.filter(i => i.observed?.retryAvailable === true).length
+      const waiting = frozen.filter(i => !handled.includes(i) && sendable(i)).length
+      const expired = frozen.length - handled.length - waiting
+      progress.value = `收到应答 ${acknowledged} 项 · 明确失败 ${failed} 项 · 其余待核对 ${handled.length - acknowledged - failed} 项`
+        + (waiting ? ` · 未发送 ${waiting} 项。有一项没有得到成功应答，后面的项可能遇到同样的问题，先不发送。请先处理那一项，再点“发送已授权项”。` : '')
+        // A new preview gives up the approvals of the rows that wait, so it comes last.
+        + (expired ? ` · 授权已失效 ${expired} 项，${waiting ? '其他项发送完后' : '请'}重新预览。` : '')
     })
+  }
+  /** The history panel can retry the same rows. What this list knows about them is then out of date. */
+  function recheckRetries() {
+    for (const item of [...active.value, ...history.value]) if (item.observed?.retryAvailable) item.retryNeedsObservation = true
   }
   function retry(item: YidaDelivery) {
     return process(async () => { progress.value = ''; await submit(item, true) })
@@ -363,5 +387,5 @@ export function useYidaTargetDelivery(props: DeliveryProps, setBusy: (value: boo
     })
   }
   return { active, approved, busy, eligibleItems, groups, progress, review, rows, selected, authorize, beginReview, confirmReview,
-    current, eligible, observe, preview, retry, retryable, revocable, revoke, sendApproved, sendable, status, summary }
+    current, eligible, observe, preview, recheckRetries, retry, retryable, revocable, revoke, sendApproved, sendable, status, summary }
 }
