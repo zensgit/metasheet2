@@ -1672,10 +1672,23 @@ describe('registered project batch picker', () => {
     expect(text[0]).toContain('版本：A → B')
     expect(text[1]).toContain('4 千克 → 4 （未记录单位）')
     expect(text[2]).toContain('上级图号：未记录 → TOP')
-    expect(text[3]).toContain('归档没有记录是哪一项')
+    expect(text[3]).toContain('这里不能说明是哪一项')
     expect(el('batch-changes-counts')?.textContent).toContain('单位变更 1')
     expect(el('batch-changes-review')?.textContent).toMatch(/SYN-TWICE.*分不清.*第 2 批 2 行，第 3 批 1 行/s)
     expect(el('batch-changes-none')).toBeNull()
+  })
+
+  it('names both parts that share a drawing number by specification, and says why a move is unclear', async () => {
+    const item = { componentCode: 'SYN-5782', reason: 'position_ambiguous', beforeLines: 2, afterLines: 2 }
+    await showChanges({ reviewCount: 4, notCompared: {}, reviewItems: [
+      { ...item, componentName: '螺栓', specification: 'M8x30' }, { ...item, componentName: '螺母', specification: 'M8' },
+      { ...item, componentName: '垫圈', reason: 'parent_unclear' }, { ...item, componentCode: null, componentName: '垫片', specification: '2x20', reason: 'code_missing' },
+    ] })
+    const text = [...el('batch-changes-review')!.querySelectorAll('li')].map(li => li.textContent?.replace(/\s+/g, ' ').trim())
+    expect(text[0]).toMatch(/^SYN-5782 螺栓 M8x30 · /)
+    expect(text[1]).toMatch(/^SYN-5782 螺母 M8 · /)
+    expect(text[2]).toMatch(/^SYN-5782 垫圈 · 分不清它的上级在两批里是不是同一个/)
+    expect(text[3]).toMatch(/^垫片 2x20 · 有的行没有图号/)
   })
 
   it('shows a value that was filled in or cleared, and one value for a line that exists in one batch', async () => {

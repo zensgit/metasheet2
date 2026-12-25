@@ -56,6 +56,8 @@ export interface StockPreparationBatchChangeField {
 export interface StockPreparationBatchReviewItem {
   componentCode: string | null
   componentName: string | null
+  /** Tells parts with one drawing number apart. Null too when the server is older and does not send it. */
+  specification?: string | null
   reason: string
   beforeLines: number
   afterLines: number
@@ -324,10 +326,10 @@ export async function getStockPreparationSnapshotChanges(
     || !notCompared || typeof notCompared !== 'object' || Array.isArray(notCompared)
     || Object.values(notCompared).some(count => asNonNegInt(count) === null)
     || reviewItems.some(item => !item || typeof item.reason !== 'string' || !nullableText(item.componentCode)
-      || !nullableText(item.componentName) || asNonNegInt(item.beforeLines) === null || asNonNegInt(item.afterLines) === null)) throw invalid()
+      || !nullableText(item.componentName) || !nullableText(item.specification ?? null) || asNonNegInt(item.beforeLines) === null || asNonNegInt(item.afterLines) === null)) throw invalid()
   return { ...checkedChanges, notCompared: { ...notCompared },
-    reviewItems: reviewItems.map(({ componentCode, componentName, reason, beforeLines, afterLines }) =>
-      ({ componentCode, componentName, reason, beforeLines, afterLines })) }
+    reviewItems: reviewItems.map(({ componentCode, componentName, specification = null, reason, beforeLines, afterLines }) =>
+      ({ componentCode, componentName, specification, reason, beforeLines, afterLines })) }
 }
 
 

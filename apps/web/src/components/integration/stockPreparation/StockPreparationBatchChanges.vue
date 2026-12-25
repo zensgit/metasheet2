@@ -54,8 +54,7 @@
         <p>{{ bi('以下物料系统无法自动判断，请到 PLM 核对：', 'These materials could not be compared for certain. Check them in PLM:') }}</p>
         <ul class="batch-changes__review" data-testid="stock-prep-batch-changes-review">
           <li v-for="(item, index) in changes.reviewItems" :key="index">
-            <strong>{{ item.componentCode ?? item.componentName ?? bi('没有图号和名称的物料', 'Material with no code or name') }}</strong>
-            <template v-if="item.componentCode && item.componentName"> {{ item.componentName }}</template>
+            <strong>{{ item.componentCode ?? item.componentName ?? bi('没有图号和名称的物料', 'Material with no code or name') }}</strong>{{ reviewMaterial(item) }}
             · {{ reviewReason(item.reason) }}
             <small>{{ bi(`第 ${changes.baseSnapshotVersion} 批 ${item.beforeLines} 行，第 ${changes.snapshotVersion} 批 ${item.afterLines} 行`,
                          `Batch ${changes.baseSnapshotVersion}: ${item.beforeLines} line(s), batch ${changes.snapshotVersion}: ${item.afterLines} line(s)`) }}</small>
@@ -86,7 +85,7 @@ import { useLocale } from '../../../composables/useLocale'
 import type { IntegrationApiErrorFields } from '../../../services/integration/workbench'
 import {
   getStockPreparationSnapshotChanges, STOCK_PREPARATION_BATCH_DETAIL_KINDS,
-  type StockPreparationBatchChangeKind, type StockPreparationProjectBatch, type StockPreparationSnapshotChanges,
+  type StockPreparationBatchChangeKind, type StockPreparationBatchReviewItem, type StockPreparationProjectBatch, type StockPreparationSnapshotChanges,
 } from '../../../services/integration/stockPreparation/bomSnapshotDiff'
 
 const props = defineProps<{ batch: StockPreparationProjectBatch; isCurrent: () => boolean }>()
@@ -132,6 +131,7 @@ const reviewReasons: Record<string, [string, string]> = {
   position_missing: ['有的行没有记录 BOM 位置', 'A line has no recorded BOM position'],
   code_missing: ['有的行没有图号', 'A line has no drawing number'],
   part_unclear: ['图号相同、位置不同，归档的内容不足以判断是不是同一种零件', 'Same drawing number at different positions. The archive does not show whether they are the same part'],
+  parent_unclear: ['分不清它的上级在两批里是不是同一个，所以不能确定它有没有换位置', 'It is unclear whether its parent is the same in both batches, so a move cannot be confirmed or ruled out'],
   quantity_unreadable: ['有一批的数量缺失或为负数', 'The quantity is missing or negative in one of the batches'],
   unit_missing: ['数量不同，但两批都没有记录单位', 'The quantities differ but neither batch recorded a unit'],
 }
@@ -168,6 +168,11 @@ function fieldLabel(field: string): string {
   return bi(...(fieldLabels[field] ?? ['其他内容', 'Other content']))
 }
 
+// What follows the bold code or name. The template drops leading spaces, so they belong to the text.
+function reviewMaterial(item: StockPreparationBatchReviewItem): string {
+  return [item.componentCode ? item.componentName : null, item.specification].filter(Boolean).map(text => ` ${text}`).join('')
+}
+
 function reviewReason(reason: string): string {
   return bi(...(reviewReasons[reason] ?? ['系统无法自动判断', 'Could not be compared for certain']))
 }
@@ -197,7 +202,7 @@ function otherContent(row: StockPreparationSnapshotChanges['rows'][number]): str
     lines.push(bi('BOM 路径不同，归档里没有可显示的上级或层级差别', 'The BOM path differs. The archive shows no difference in parent or level'))
   }
   if (row.changes.includes('contentChanged')) {
-    lines.push(bi('PLM 来源内容有变化，归档没有记录是哪一项，请到 PLM 核对', 'The PLM source content changed. The archive does not record which part, so check it in PLM'))
+    lines.push(bi('PLM 来源内容有变化，这里不能说明是哪一项，请到 PLM 核对', 'The PLM source content changed. This page cannot say which part, so check it in PLM'))
   }
   return lines
 }

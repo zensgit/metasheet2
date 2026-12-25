@@ -36,6 +36,12 @@ describe('registered stock preparation contracts', () => {
     expect(kinds).toHaveLength(14)
     expect(details.properties.counts.required).toEqual(kinds)
     expect(Object.keys(details.properties.counts.properties)).toEqual(kinds)
+    // Rows and review items can name the same line, and parts with one drawing number stay apart by specification.
+    expect(details.properties.reviewItems.description).toContain('A row and a review item may refer to the same line')
+    const { required, properties } = details.properties.reviewItems.items
+    expect(required).not.toContain('specification')
+    expect(properties.specification).toMatchObject({ type: 'string', nullable: true })
+    expect(properties.reason.enum).toContain('parent_unclear')
     const { responses } = spec.paths[batch + 'changes'].get
     for (const status of ['404', '409']) {
       expect(responses[status].content['application/json'].schema.$ref).toContain('StockPrepSnapshotChangeRefusal')

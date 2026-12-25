@@ -29293,7 +29293,7 @@ export interface components {
                     afterQuantity: number | null;
                     beforeSpecification: string | null;
                     afterSpecification: string | null;
-                    /** @description contentChanged means that the PLM source content differs and the archive does not record which part. */
+                    /** @description positionChanged means that the line is below another parent line than before. Lines that stay below a moved parent are not listed for it. contentChanged means that the PLM source content or the declared relationship setting of the line differs. The response does not say which. */
                     changes: ("added" | "removed" | "increased" | "decreased" | "specChanged" | "unitChanged" | "positionChanged" | "parentChanged" | "versionChanged" | "materialChanged" | "nameChanged" | "perLevelChanged" | "statusChanged" | "contentChanged")[];
                     /** @description Changed fields with their archived values. For an added or removed line, the identifying fields of its one side. */
                     fields: {
@@ -29303,12 +29303,14 @@ export interface components {
                         after: (string | null) | number;
                     }[];
                 }[];
-                /** @description Materials whose lines cannot be compared for certain. The reason is a code, never a value. */
+                /** @description Materials whose lines cannot be compared for certain, by drawing number, name and specification. The reason is a code, never a value. A row and a review item may refer to the same line: with quantity_unreadable or unit_missing only the quantity is unclear, and other changes of that line are still listed in rows. Do not add the two counts together as a number of lines. */
                 reviewItems: {
                     componentCode: string | null;
                     componentName: string | null;
+                    /** @description The stored specification. An older server omits it. */
+                    specification?: string | null;
                     /** @enum {string} */
-                    reason: "position_ambiguous" | "position_duplicate" | "position_missing" | "part_unclear" | "code_missing" | "quantity_unreadable" | "unit_missing";
+                    reason: "position_ambiguous" | "position_duplicate" | "position_missing" | "part_unclear" | "parent_unclear" | "code_missing" | "quantity_unreadable" | "unit_missing";
                     beforeLines: number;
                     afterLines: number;
                 }[];

@@ -303,7 +303,7 @@ describe('snapshot GET response binding', () => {
     const none = { added: 0, removed: 0, increased: 0, decreased: 0, specChanged: 0 }
     const counts = { ...none, unitChanged: 1, positionChanged: 0, parentChanged: 0, versionChanged: 101, materialChanged: 0,
       nameChanged: 0, perLevelChanged: 0, statusChanged: 0, contentChanged: 0 }
-    const item = { componentCode: 'SYN-B', componentName: null, reason: 'position_ambiguous', beforeLines: 2, afterLines: 1 }
+    const item = { componentCode: 'SYN-B', componentName: null, specification: 'M8', reason: 'position_ambiguous', beforeLines: 2, afterLines: 1 }
     const details = { counts, reviewCount: 101, notCompared: { material: 2 }, rows: [row], reviewItems: [item],
       page: { index: 1, count: 2, next: null } }
     const top = { ...batch, baseSnapshotVersion: 2, counts: none, reviewCount: 1, page: { index: 1, count: 1, next: null }, rows: [] }
@@ -311,8 +311,12 @@ describe('snapshot GET response binding', () => {
     await expect(getStockPreparationSnapshotChanges(batch, 1)).resolves.toEqual({
       ...batch, baseSnapshotVersion: 2, ...details, rows: [{ ...row, designUnit: 'Mg' }],
     })
+    const { specification: _specification, ...olderItem } = item
+    reply({ ...top, details: { ...details, reviewItems: [olderItem] } })
+    expect((await getStockPreparationSnapshotChanges(batch, 1)).reviewItems).toEqual([{ ...item, specification: null }])
     for (const malformed of [
       { ...details, counts: none },
+      { ...details, reviewItems: [{ ...item, specification: 8 }] },
       { ...details, rows: [{ ...row, changes: ['unknown'] }] },
       { ...details, rows: [{ ...row, fields: [{ field: 'material', before: {}, after: null }] }] },
       { ...details, reviewItems: undefined },
