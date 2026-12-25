@@ -1,6 +1,6 @@
 <template>
   <div class="meta-flow-edit" data-automation-flow-edit="true">
-    <p class="meta-flow-edit__hint">{{ automationLabel('editor.flowHint', isZh) }}</p>
+    <p class="meta-flow-edit__hint"><slot name="hint">{{ automationLabel('editor.flowHint', isZh) }}</slot></p>
 
     <div class="meta-flow-edit__flow">
       <button
@@ -39,7 +39,7 @@
             <span class="meta-flow-edit__card-label" data-flow-step-label="true">{{ step.label }}</span>
             <span class="meta-flow-edit__btns">
               <button
-                v-if="idx > 0"
+                v-if="!fixedSteps && idx > 0"
                 type="button"
                 class="meta-flow-edit__icon-btn"
                 data-flow-step-action="up"
@@ -47,7 +47,7 @@
                 @click="$emit('move', idx, -1)"
               >&#x2191;</button>
               <button
-                v-if="idx < steps.length - 1"
+                v-if="!fixedSteps && idx < steps.length - 1"
                 type="button"
                 class="meta-flow-edit__icon-btn"
                 data-flow-step-action="down"
@@ -55,6 +55,7 @@
                 @click="$emit('move', idx, 1)"
               >&#x2193;</button>
               <button
+                v-if="!fixedSteps"
                 type="button"
                 class="meta-flow-edit__icon-btn"
                 data-flow-step-action="remove"
@@ -73,16 +74,18 @@
         </div>
       </template>
 
-      <div class="meta-flow-edit__wire" />
-      <button
-        type="button"
-        class="meta-flow-edit__add"
-        data-flow-add-step="true"
-        :disabled="addBlockedReason !== ''"
-        :title="addBlockedReason || undefined"
-        @click="$emit('add')"
-      >{{ automationLabel('editor.flowAddStep', isZh) }}</button>
-      <div v-if="addBlockedReason" class="meta-flow-edit__blocked" data-flow-add-blocked="true">{{ addBlockedReason }}</div>
+      <template v-if="!fixedSteps">
+        <div class="meta-flow-edit__wire" />
+        <button
+          type="button"
+          class="meta-flow-edit__add"
+          data-flow-add-step="true"
+          :disabled="addBlockedReason !== ''"
+          :title="addBlockedReason || undefined"
+          @click="$emit('add')"
+        >{{ automationLabel('editor.flowAddStep', isZh) }}</button>
+        <div v-if="addBlockedReason" class="meta-flow-edit__blocked" data-flow-add-blocked="true">{{ addBlockedReason }}</div>
+      </template>
     </div>
   </div>
 </template>
@@ -100,6 +103,8 @@ defineProps<{
   trigger: FlowTriggerCard
   hasRuleConditions: boolean
   steps: FlowEditStep[]
+  /** Fixed templates keep the supplied steps and expose configuration only. */
+  fixedSteps?: boolean
   /** '' when a step can be added; otherwise why the editor's addAction() would refuse. */
   addBlockedReason: string
 }>()

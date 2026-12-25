@@ -121,6 +121,8 @@ export const MO_A2A_ORGANIZATION_ID_TABLES: readonly string[] = Object.freeze(
  */
 export const MO_A2A_COLUMNS_CREATED_AFTER_BACKFILL: Readonly<Record<string, string>> = Object.freeze({
   'elearning_onboarding_batches.org_id': 'zzzz20261225160000_elearning_onboarding.ts',
+  'elearning_onboarding_followups.org_id': 'zzzz20261226120000_elearning_onboarding_programs.ts',
+  'elearning_onboarding_profiles.org_id': 'zzzz20261226120000_elearning_onboarding_programs.ts',
   'elearning_onboarding_rules.org_id': 'zzzz20261225160000_elearning_onboarding.ts',
   'integration_stock_prep_rule_plan.tenant_id': 'zzzz20261224100000_stock_prep_rule_plans.ts',
 })

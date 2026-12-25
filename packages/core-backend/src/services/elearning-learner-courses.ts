@@ -2,6 +2,8 @@
  * Read-only learner course list for assignments and visible self-study.
  * One row per course version. Public values and errors are values-free.
  */
+import { isElearningOnboardingEnabled } from '../elearning/onboarding-flag'
+import { onboardingRetakeSql } from './elearning-onboarding-retake'
 import { ELEARNING_MEDIA_MIME } from './elearning-media-validation'
 import {
   ELEARNING_COURSE_PROGRESS_POLICY_VERSION,
@@ -61,6 +63,7 @@ export interface ElearningLearnerCoursesDb extends ElearningLearnerCoursesQuerya
 
 export interface ListElearningLearnerCoursesInput {
   includeGradedScore?: boolean
+  includeAttemptsRemaining?: boolean
   orgId: string
   userId: string
 }
@@ -105,6 +108,7 @@ export interface ElearningLearnerExamAttempt {
 export interface ElearningLearnerExam {
   itemId: string
   latestAttempt: ElearningLearnerExamAttempt | null
+  attemptsRemaining?: number
 }
 
 export interface ElearningLearnerAssessmentCourse {
@@ -142,7 +146,7 @@ export type ElearningLearnerCourse =
   | ElearningLearnerAssessmentCourse
   | ElearningLearnerContentCourse
 
-function assessmentDetailsSql(includeGradedScore: boolean): string {
+function assessmentDetailsSql(includeGradedScore: boolean, remaining: boolean, onboarding: boolean): string {
   return `/* elearning-learner-courses:details */
 WITH access_input AS (
   SELECT
@@ -169,6 +173,12 @@ SELECT
   progress.max_position_ms AS video_max_position_ms,
   progress.completed_at AS video_completed_at,
   exam.item_id AS exam_item_id,
+  ${remaining ? `CASE
+    WHEN coalesce(attempt.used, 0) < exam.max_attempts THEN exam.max_attempts - coalesce(attempt.used, 0)
+    WHEN attempt.status = 'graded' AND attempt.passed IS FALSE AND attempt.graded_at IS NOT NULL
+      AND NOT attempt.any_pass AND NOT attempt.pending
+    THEN greatest(0, exam.max_attempts - attempt.used + ${onboarding ? `coalesce((${onboardingRetakeSql('list')}), 0)` : '0'})
+    ELSE 0 END AS attempts_remaining,` : ''}
   attempt.id AS attempt_id,
   attempt.attempt_no AS attempt_no,
   attempt.status AS attempt_status,
@@ -218,7 +228,7 @@ JOIN LATERAL (
    LIMIT 1
 ) video ON TRUE
 JOIN LATERAL (
-  SELECT i.id AS item_id, i.exam_id AS exam_id
+  SELECT i.id AS item_id, i.exam_id AS exam_id, e.max_attempts
     FROM elearning_course_version_items i
     JOIN elearning_exams e
       ON e.org_id = i.org_id AND e.id = i.exam_id
@@ -236,6 +246,9 @@ LEFT JOIN elearning_progress progress
 LEFT JOIN LATERAL (
   SELECT
     att.id AS id,
+    ${remaining ? `count(*) OVER ()::int AS used,
+      bool_or(att.passed IS TRUE) OVER () AS any_pass,
+      bool_or(att.status IN ('submitted', 'awaiting_manual')) OVER () AS pending,` : ''}
     att.attempt_no AS attempt_no,
     att.status AS status,
     att.auto_score AS auto_score,
@@ -677,6 +690,7 @@ function mapCourse(
     exam: {
       itemId: requireUuid(row.exam_item_id),
       latestAttempt,
+      ...(row.attempts_remaining == null ? {} : { attemptsRemaining: requireNonNegInt(row.attempts_remaining) }),
     },
     // Monotonic: any historic graded pass keeps the exam item completed.
     completed: courseProgress.status === 'completed',
@@ -779,6 +793,7 @@ function mapContentCourses(
 export async function listElearningLearnerCourses(
   db: ElearningLearnerCoursesDb,
   input: ListElearningLearnerCoursesInput,
+  env: NodeJS.ProcessEnv = process.env,
 ): Promise<ElearningLearnerCourse[]> {
   const orgId = requireActor(input.orgId)
   const userId = requireActor(input.userId)
@@ -819,7 +834,9 @@ export async function listElearningLearnerCourses(
         scopeRevisionRuleIds,
       ]
       const contentResult = await tx.query(CONTENT_DETAILS_SQL, queryParams)
-      const result = await tx.query(assessmentDetailsSql(includeGradedScore), queryParams)
+      const result = await tx.query(assessmentDetailsSql(
+        includeGradedScore, input.includeAttemptsRemaining === true, isElearningOnboardingEnabled(env),
+      ), queryParams)
       if (!Array.isArray(result.rows) || !Array.isArray(contentResult.rows)) {
         fail('unavailable')
       }

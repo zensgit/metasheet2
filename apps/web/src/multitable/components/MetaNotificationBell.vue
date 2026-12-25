@@ -88,11 +88,13 @@ const btnRef = ref<HTMLButtonElement | null>(null)
 const PANEL_WIDTH = 320
 
 function inboxLink(n: MetaRecordSubscriptionNotification) {
-  // Only the fixed learner route can be opened. Never derive tenant or course access from inbox text.
-  const suffix = '\n/learn'
-  if (n.eventType === 'notification.sent' && !n.sheetId && n.message?.endsWith(suffix)
+  // The regular route guard rechecks course or admin access in the current organisation.
+  if (n.eventType === 'notification.sent' && !n.sheetId && n.message
     && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(n.recordId)) {
-    return { text: n.message.slice(0, -suffix.length).trim(), path: '/learn' }
+    for (const path of ['/learn', '/admin/elearning']) {
+      const suffix = '\n' + path
+      if (n.message.endsWith(suffix)) return { text: n.message.slice(0, -suffix.length).trim(), path }
+    }
   }
   return parseApprovalNotificationLink(n)
 }

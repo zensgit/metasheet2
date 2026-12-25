@@ -17,6 +17,9 @@ import type { ElearningExportableAssignmentCohortPage } from '../../src/services
 import type { saveResultSnapshot } from '../../src/services/elearning-assignment-results-snapshot'
 import { createElearningOnboardingRouter } from '../../src/routes/elearning-onboarding'
 import { listElearningLearnerCourses } from '../../src/services/elearning-learner-courses'
+import { assignElearningDirect } from '../../src/services/elearning-direct-assignment'
+import { listMyElearningCertificates, publishElearningCertificateTemplate } from '../../src/services/elearning-certificate-surface'
+import { getElearningLearningProfile } from '../../src/services/elearning-learning-profile'
 import { runDueElearningOnboarding } from '../../src/services/elearning-onboarding'
 import { startElearningWatch, recordElearningHeartbeat } from '../../src/services/elearning-watch-progress'
 import { startElearningExam, submitElearningExam } from '../../src/services/elearning-exam'
@@ -74,7 +77,7 @@ const app = express().use('/api/elearning', authenticate)
 const router = createElearningAssignmentResultsRouter({ db, env })
 if (!router) throw new Error('assignment result test flags did not enable the router')
 app.use(router)
-const trainingEnv = { ...env, ELEARNING_ONBOARDING_ENABLED: 'true', ELEARNING_MEDIA_ENABLED: 'true' }
+const trainingEnv = { ...env, ELEARNING_ONBOARDING_ENABLED: 'true', ELEARNING_INCENTIVE_ENABLED: 'true', ELEARNING_MEDIA_ENABLED: 'true' }
 const training = createElearningOnboardingRouter({ db, env: trainingEnv })
 if (!training) throw new Error('onboarding test flags did not enable the router')
 app.use(training)
@@ -373,6 +376,140 @@ describe('new hire training with the real administrator session and rollback-onl
     await client.query('UPDATE users SET hire_date = $1 WHERE id = $2', [today, admin])
     return { input, published, path: '/' + published.courseVersionId }
   }
+
+  const learner = { orgId: org, userId: a }
+  type Course = Awaited<ReturnType<typeof videoExamCourse>>
+  async function watchVideo(published: Course) {
+    const watch = await startElearningWatch(db, { ...learner, itemId: published.videoItemId })
+    await client.query(`UPDATE elearning_learning_sessions SET last_event_at = clock_timestamp() - interval '20 seconds'
+      WHERE org_id = $1 AND id = $2`, [org, watch.sessionId])
+    expect(await recordElearningHeartbeat(db, {
+      ...learner, sessionId: watch.sessionId!, sequence: 1, positionMs: 10000, playing: true,
+    })).toMatchObject({ status: 'completed' })
+  }
+  const sit = (published: Course, flags: NodeJS.ProcessEnv = trainingEnv) =>
+    startElearningExam(db, { ...learner, itemId: published.examItemId }, flags)
+  async function answer(published: Course, option: string) {
+    const attempt = await sit(published)
+    return submitElearningExam(db, {
+      ...learner, attemptId: attempt.attemptId, answers: { [attempt.paper.questions[0].questionRevisionId]: [option] },
+    })
+  }
+  async function tick() {
+    await client.query('UPDATE elearning_onboarding_rules SET last_run_at = NULL WHERE org_id = $1', [org])
+    await runDueElearningOnboarding(db, trainingEnv)
+  }
+
+  it('matches all three exact fields again at run time and isolates work type changes', async () => {
+    const { input, path } = await setup()
+    await client.query(`UPDATE users SET department='制造部', position=' 技师 ', hire_date = $2
+      WHERE id = ANY($1::text[])`, [[a, b], input.hireFrom])
+    const criteria = { ...input, department: '制造部', position: '技师', workType: '焊工' }
+    const profile = { userId: a, workType: '焊工' }
+    expect(await request(root + '/work-type', tokens.get(manager)!, 403, { body: profile })).toEqual({ error: 'forbidden' })
+    expect(await request(root + '/work-type', otherOrgToken, 404, { body: profile })).toEqual({ error: 'not_found' })
+    expect(await send('/work-type', profile)).toEqual({ ok: true })
+    expect(await get()).toMatchObject({ options: { departments: ['制造部'], positions: ['技师'], workTypes: ['焊工'] } })
+    for (const mismatch of [{ position: '技' }, { department: '销售部' }, { workType: '车工' }]) {
+      expect(await send('/preview', { ...criteria, ...mismatch })).toMatchObject({ eligibleCount: 0 })
+    }
+    expect(await send('/preview', criteria)).toMatchObject({ eligibleCount: 1 })
+    await send('', criteria)
+    await send('/work-type', { ...profile, workType: '' })
+    expect(await send(path + '/run', {})).toEqual({ assignedCount: 0 })
+    await send('/work-type', { ...profile, userId: b })
+    await tick()
+    expect(await get(path + '/records')).toMatchObject({ rows: [{ learnerName: b }] })
+    expect(await get(path + '/summary')).toMatchObject({ departments: [{ department: '制造部', assigned: 1 }] })
+  })
+
+  it('validates the entire plan, rejects duplicate versions, and rolls back partial inserts on conflict', async () => {
+    const { input } = await setup()
+    const second = await videoExamCourse()
+    for (const bad of [{ extraAttempts: -1 }, { extraAttempts: 4 }, { reminderDays: 31 }, { reminderDays: 0 },
+      { position: null }, { workType: ' ' }, { department: 'x'.repeat(81) }, { certificateKey: 'unpublished' },
+      { additionalCourseVersionIds: [second.courseVersionId] }, { planTitle: 'Safety', additionalCourseVersionIds: [input.courseVersionId] }]) {
+      expect(await send('/preview', { ...input, ...bad }, 400)).toEqual({ error: 'invalid_input' })
+    }
+    await send('', input)
+    await send('', { ...input, planTitle: 'Safety', additionalCourseVersionIds: [second.courseVersionId] }, 409)
+    expect(await get()).toMatchObject({ rules: [{ courseVersionId: input.courseVersionId }],
+      courses: [{ courseVersionId: second.courseVersionId }] })
+  })
+
+  it('grants a bounded retake after grading without changing the exam, auto-starting or bypassing pause', async () => {
+    const { input, path, published } = await setup()
+    await send('', { ...input, extraAttempts: 1, reminderDays: 2 })
+    await tick()
+    await watchVideo(published)
+    expect(await answer(published, 'b')).toMatchObject({ status: 'graded', passed: false })
+    await tick()
+    expect(await get(path + '/summary')).toMatchObject({ total: { assigned: 1, attempted: 1, passed: 0, completed: 0 } })
+    const available = () => listElearningLearnerCourses(db, { ...learner, includeAttemptsRemaining: true }, trainingEnv)
+    expect(await available()).toContainEqual(expect.objectContaining({ courseVersionId: input.courseVersionId,
+      exam: expect.objectContaining({ attemptsRemaining: 1 }) }))
+    await expect(sit(published, env)).rejects.toMatchObject({ code: 'max_attempts' })
+    await send(path + '/state', { enabled: false })
+    await expect(sit(published)).rejects.toMatchObject({ code: 'max_attempts' })
+    await send(path + '/state', { enabled: true })
+    const retry = await sit(published)
+    expect(retry).toMatchObject({ attemptNo: 2, duplicate: false })
+    expect(await sit(published)).toMatchObject({ attemptId: retry.attemptId, duplicate: true })
+    expect(await answer(published, 'b')).toMatchObject({ status: 'graded', passed: false })
+    await expect(sit(published)).rejects.toMatchObject({ code: 'max_attempts' })
+    expect(await available()).toContainEqual(expect.objectContaining({ courseVersionId: input.courseVersionId,
+      exam: expect.objectContaining({ attemptsRemaining: 0 }) }))
+    expect((await client.query('SELECT max_attempts FROM elearning_exams WHERE org_id=$1 AND id=$2',
+      [org, published.examId])).rows).toEqual([{ max_attempts: 1 }])
+  })
+
+  it.each([false, true])('only certifies full plans once, including a prior manual assignment = %s', async (manual) => {
+    const { input, path, published } = await setup()
+    const second = await videoExamCourse()
+    if (manual) {
+      await assignElearningDirect(db, { orgId: org, actorId: admin, courseVersionId: input.courseVersionId,
+        sourceKey: randomUUID(), targetUserId: a })
+    }
+    const certificateKey = 'safety'
+    await publishElearningCertificateTemplate(db, {
+      orgId: org, actorId: learningAdmin, requestId: randomUUID(), certificateId: certificateKey,
+      name: '安全培训合格证', templateText: '#姓名# 已于 #完成日期# 完成 #计划#', backgroundImageUrl: null,
+    })
+    const plan = { ...input, additionalCourseVersionIds: [second.courseVersionId], planTitle: '岗前安全', certificateKey }
+    expect(await send('/preview', plan)).toMatchObject({ eligibleCount: 1 })
+    expect(await send('', plan)).toEqual({ ok: true })
+    await tick()
+    const overview = await get<{ rules: { planKey: string }[] }>()
+    expect(overview.rules).toHaveLength(2)
+    expect(new Set(overview.rules.map(r => r.planKey)).size).toBe(1)
+    expect(overview).toMatchObject({ certificates: [{ key: 'safety', name: '安全培训合格证' }] })
+    await watchVideo(published)
+    expect(await answer(published, 'a')).toMatchObject({ passed: true })
+    await expect(sit(published)).rejects.toMatchObject({ code: 'max_attempts' })
+    await tick()
+    expect(await listMyElearningCertificates(db, org, a)).toEqual([])
+    expect(await get(path + '/summary')).toMatchObject({ total: { assigned: 2, completed: 1, attempted: 1, passed: 1 } })
+    await watchVideo(second)
+    expect(await answer(second, 'b')).toMatchObject({ passed: false })
+    expect(await answer(second, 'a')).toMatchObject({ passed: true })
+    await send(path + '/state', { enabled: false })
+    await tick()
+    expect(await listMyElearningCertificates(db, org, a)).toEqual([])
+    await send(path + '/state', { enabled: true })
+    await client.query('SAVEPOINT revoke_before_issue')
+    await client.query(`UPDATE elearning_assignment_members SET revoked_at=now(), revoked_by=$3, revocation_reason='fixture'
+      WHERE org_id=$1 AND course_version_id=$2`, [org, input.courseVersionId, admin])
+    await tick()
+    expect(await listMyElearningCertificates(db, org, a)).toEqual([])
+    await client.query('ROLLBACK TO SAVEPOINT revoke_before_issue')
+    await tick()
+    await tick()
+    expect(await get(path + '/summary')).toMatchObject({ total: { assigned: 2, completed: 2, attempted: 2, passed: 2 } })
+    expect(await listMyElearningCertificates(db, org, a)).toMatchObject([{ certificateId: certificateKey,
+      parameters: { 姓名: a, 计划: '岗前安全', 完成日期: input.hireFrom } }])
+    expect(await listMyElearningCertificates(db, org, b)).toEqual([])
+    expect(await getElearningLearningProfile(db, learner)).toMatchObject({ summary: { assessmentCourses: 2 } })
+  })
 
   it('previews, assigns once, requires video progress, grades and reports only the onboarding batches', async () => {
     const { input, published, path } = await setup()

@@ -102,23 +102,25 @@ describe('MetaNotificationBell — 无数据表的站内通知', () => {
   let mounted: { container: HTMLElement; app: App } | null = null
   afterEach(() => { if (mounted) { mounted.app.unmount(); mounted.container.remove(); mounted = null } })
 
-  it('marks a learning notice read and opens the learner page, never a sheet', async () => {
+  it.each(['/learn', '/admin/elearning'])('opens the fixed learning destination %s, never a sheet', async path => {
     const push = vi.fn(async () => undefined)
     const onNavigate = vi.fn()
     const text = '你有新的学习任务，请前往学习中心查看。'
-    const m = mount([remindRow({ id: 'n_learn', recordId: ASSIGNMENT_ID, actorId: null, message: text + '\n/learn' })], { router: { push }, onNavigate })
+    const m = mount([remindRow({ id: 'n_learn', recordId: ASSIGNMENT_ID, actorId: null, message: text + '\n' + path })], { router: { push }, onNavigate })
     mounted = m
     await openPanel(m.container)
     expect(m.container.querySelector('[data-test="notification-message"]')?.textContent).toBe(text)
     m.container.querySelector<HTMLElement>('[data-test="notification-item"]')!.click()
     await flush()
     expect(m.apiClient.markRecordSubscriptionNotificationsRead).toHaveBeenCalledWith(['n_learn'])
-    expect(push).toHaveBeenCalledWith('/learn')
+    expect(push).toHaveBeenCalledWith(path)
     expect(onNavigate).not.toHaveBeenCalled()
   })
 
   it.each([
     { message: '学习任务\n/learn?courseId=123' },
+    { message: '培训记录\n/admin/elearning?user=1' },
+    { message: '培训记录\n/admin/elearning', sheetId: 'sheet' },
     { message: '学习任务\n//learn' },
     { message: '学习任务\n/learn', sheetId: 'sheet' },
     { message: '学习任务\n/learn', recordId: 'record' },

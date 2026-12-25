@@ -9,13 +9,54 @@ export interface OnboardingCourse {
   title: string
 }
 
-export interface OnboardingInput {
-  courseVersionId: string
+interface OnboardingTiming {
   hireFrom: string
   dueDays: number
 }
 
-export interface OnboardingRule extends OnboardingInput, OnboardingCourse {
+export interface OnboardingSettings {
+  planTitle: string
+  certificateKey: string
+  additionalCourseVersionIds: string[]
+  department: string
+  position: string
+  workType: string
+  reminderDays: number
+  extraAttempts: number
+}
+
+export interface OnboardingInput extends OnboardingTiming, Partial<OnboardingSettings> {
+  courseVersionId: string
+}
+
+export interface OnboardingOptions {
+  departments: string[]
+  positions: string[]
+  workTypes: string[]
+}
+
+export interface OnboardingMetrics {
+  department: string | null
+  assigned: number
+  completed: number
+  attempted: number
+  passed: number
+}
+
+export interface OnboardingSummary {
+  total: OnboardingMetrics
+  departments: OnboardingMetrics[]
+}
+
+export interface OnboardingRule extends OnboardingTiming, OnboardingCourse {
+  planKey?: string
+  planTitle?: string | null
+  certificateKey?: string | null
+  department?: string | null
+  position?: string | null
+  workType?: string | null
+  reminderDays?: number
+  extraAttempts?: number
   enabled: boolean
   lastRunAt: string | null
   lastError: string | null
@@ -26,6 +67,8 @@ export interface OnboardingOverview {
   today: string
   courses: OnboardingCourse[]
   rules: OnboardingRule[]
+  options?: OnboardingOptions
+  certificates?: { key: string, name: string }[]
   notifications?: { inbox: boolean, dingTalk: boolean }
 }
 
@@ -79,6 +122,10 @@ function rule(value: unknown): value is OnboardingRule {
   return object(value) && course(value) && day(value.hireFrom)
     && count(value.dueDays) && value.dueDays >= 1 && value.dueDays <= 365
     && typeof value.enabled === 'boolean' && count(value.assignedCount)
+    && (value.planKey === undefined || text(value.planKey))
+    && [value.planTitle, value.certificateKey, value.department, value.position, value.workType].every(item => item == null || text(item))
+    && (value.reminderDays === undefined || (count(value.reminderDays) && value.reminderDays > 0 && value.reminderDays <= 30))
+    && (value.extraAttempts === undefined || (count(value.extraAttempts) && value.extraAttempts <= 3))
     && (value.lastRunAt === null || date(value.lastRunAt))
     && (value.lastError === null || text(value.lastError))
 }
@@ -113,12 +160,26 @@ async function request(send: typeof apiFetch, path: string, body?: object) {
 }
 
 export async function getOnboardingOverview(send: typeof apiFetch): Promise<OnboardingOverview> {
-  const { today, courses, rules, notifications } = await request(send, BASE)
+  const { today, courses, rules, notifications, options, certificates } = await request(send, BASE)
   if (!day(today) || !Array.isArray(courses) || !courses.every(course)
     || !Array.isArray(rules) || !rules.every(rule)) invalid()
-  if (notifications === undefined) return { today, courses, rules }
-  if (!object(notifications) || typeof notifications.inbox !== 'boolean' || typeof notifications.dingTalk !== 'boolean') invalid()
-  return { today, courses, rules, notifications: { inbox: notifications.inbox, dingTalk: notifications.dingTalk } }
+  const result: OnboardingOverview = { today, courses, rules }
+  if (certificates !== undefined) {
+    if (!Array.isArray(certificates) || !certificates.every(item => object(item) && text(item.key) && text(item.name))) invalid()
+    result.certificates = certificates
+  }
+  if (options !== undefined) {
+    if (!object(options)) invalid()
+    const { departments, positions, workTypes } = options
+    if (!Array.isArray(departments) || !departments.every(text) || !Array.isArray(positions)
+      || !positions.every(text) || !Array.isArray(workTypes) || !workTypes.every(text)) invalid()
+    result.options = { departments, positions, workTypes }
+  }
+  if (notifications !== undefined) {
+    if (!object(notifications) || typeof notifications.inbox !== 'boolean' || typeof notifications.dingTalk !== 'boolean') invalid()
+    result.notifications = { inbox: notifications.inbox, dingTalk: notifications.dingTalk }
+  }
+  return result
 }
 
 export async function previewOnboarding(input: OnboardingInput, send: typeof apiFetch): Promise<OnboardingPreview> {
@@ -146,4 +207,21 @@ export async function getOnboardingRecords(id: string, offset: number, send: typ
   if (!Array.isArray(rows) || !rows.every(record) || typeof hasMore !== 'boolean'
     || (hasMore && rows.length === 0)) invalid()
   return { rows, hasMore }
+}
+
+function metrics(value: unknown): value is OnboardingMetrics {
+  return object(value) && (value.department === null || text(value.department))
+    && count(value.assigned) && count(value.completed) && value.completed <= value.assigned
+    && count(value.attempted) && value.attempted <= value.assigned
+    && count(value.passed) && value.passed <= value.attempted
+}
+
+export async function getOnboardingSummary(id: string, send: typeof apiFetch): Promise<OnboardingSummary> {
+  const { total, departments } = await request(send, versionPath(id) + '/summary')
+  if (!metrics(total) || !Array.isArray(departments) || !departments.every(metrics)) invalid()
+  return { total, departments }
+}
+
+export async function setOnboardingWorkType(userId: string, workType: string, send: typeof apiFetch): Promise<void> {
+  if ((await request(send, BASE + '/work-type', { userId, workType })).ok !== true) invalid()
 }

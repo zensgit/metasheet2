@@ -1,7 +1,12 @@
 <template>
   <section class="certificate-wallet" aria-labelledby="certificate-wallet-title">
     <header>
-      <h2 id="certificate-wallet-title">{{ text('My certificates', '我的证书') }}</h2>
+      <div class="archive-header">
+        <h2 id="certificate-wallet-title">{{ text('My certificates', '我的证书') }}</h2>
+        <button type="button" data-testid="elearning-certificate-wallet-refresh" :disabled="loading" @click="void load()">
+          {{ text('Refresh certificates', '刷新证书') }}
+        </button>
+      </div>
     </header>
     <p v-if="error" class="certificate-wallet__error" data-testid="elearning-certificate-wallet-error" role="status">{{ error }}</p>
     <p v-if="loading" data-testid="elearning-certificate-wallet-loading">{{ text('Loading certificates...', '正在加载证书…') }}</p>
@@ -65,9 +70,10 @@ function errorText(value: unknown): string {
 }
 
 async function load(): Promise<void> {
-  if (loading.value) return
+  if (loading.value || !draftSession.isCurrent()) return
   loading.value = true
   error.value = ''
+  items.value = []
   try {
     const certificates = await listMyElearningCertificates(draftSession.fetch)
     if (!draftSession.isCurrent()) return
@@ -86,12 +92,23 @@ onMounted(() => {
 </script>
 
 <style scoped>
+.archive-header { display: flex; align-items: center; justify-content: space-between; gap: var(--ms-space-2); flex-wrap: wrap; }
+.archive-header button {
+  padding: var(--ms-space-2) var(--ms-space-3);
+  border: 1px solid var(--ms-border-light);
+  border-radius: var(--ms-radius-sm);
+  background: var(--ms-bg-card);
+  color: var(--ms-color-primary);
+  cursor: pointer;
+}
+.archive-header button:disabled { opacity: .6; cursor: default; }
 .certificate-wallet { display: grid; gap: 10px; padding: 14px 16px; border: 1px solid #d7cfe8; border-radius: 10px; background: #fbf9ff; }
 .certificate-wallet h2,
 .certificate-wallet p { margin: 0; }
 .certificate-wallet ul { display: grid; gap: 12px; margin: 0; padding: 0; list-style: none; }
 .certificate-wallet li { display: grid; grid-template-columns: minmax(0, 120px) 1fr; gap: 12px; }
-.certificate-wallet li > div { display: grid; gap: 4px; }
+.certificate-wallet li > div { display: grid; gap: 4px; overflow-wrap: anywhere; }
+.certificate-wallet li > div:only-child { grid-column: 1 / -1; }
 .certificate-wallet img { width: 100%; max-height: 84px; object-fit: cover; border-radius: 6px; }
 .certificate-wallet dl { display: grid; grid-template-columns: max-content 1fr; gap: 2px 8px; margin: 4px 0 0; }
 .certificate-wallet dl div { display: contents; }

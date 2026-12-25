@@ -2677,6 +2677,11 @@ paths:
           required: false
           description: Include final earnedScore on the current learner's latest attempt when grading is complete.
           schema: { type: boolean, default: false }
+        - name: includeAttemptsRemaining
+          in: query
+          required: false
+          description: Include attemptsRemaining on each assessment course's exam when available.
+          schema: { type: boolean, default: false }
       responses:
         '200':
           description: Accessible closed assessment/content course union. No answer keys or raw revision authority fields.

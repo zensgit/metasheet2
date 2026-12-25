@@ -1,7 +1,8 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { declareUserAccess } from '../auth/user-access-lock'
 import { isElearningOnboardingEnabled } from '../elearning/onboarding-flag'
-import { strictGuardLookups } from '../rbac/strict-guard-lookups'
+import { runOnboardingFollowups, verifyOnboardingOwner } from './elearning-onboarding-followup'
+import { listOnboardingCertificates, issueOnboardingCertificates } from './elearning-onboarding-certificates'
 import { isActiveElearningMember } from './elearning-active-member'
 import { assignElearningBatch, type ElearningBatchAssignmentDb, type ElearningBatchAssignmentQueryable as Tx } from './elearning-batch-assignment'
 import { readElearningAppInstallation } from './elearning-app-installation'
@@ -11,7 +12,19 @@ import { notifyElearningOnboarding } from './elearning-onboarding-inbox'
 
 type Actor = { orgId: string; actorId: string }
 type RuleKey = { orgId: string; courseVersionId: string }
-type RuleInput = { courseVersionId: string; hireFrom: string; dueDays: number }
+type RuleInput = {
+  courseVersionId: string
+  hireFrom: string
+  dueDays: number
+  additionalCourseVersionIds?: string[]
+  planTitle?: string
+  department?: string
+  position?: string
+  workType?: string
+  reminderDays?: number
+  extraAttempts?: number
+  certificateKey?: string
+}
 export class OnboardingError extends Error {
   constructor(readonly code: 'invalid_input' | 'not_found' | 'conflict' | 'course_unavailable' | 'owner_unavailable' | 'unavailable') {
     super(code)
@@ -36,14 +49,21 @@ const COURSES = `FROM elearning_course_publish_requests p
 
 // hire_date belongs to the account. A second active organization makes that
 // date ambiguous. Never infer hire from account creation or directory sync.
-const CANDIDATES = `FROM users u JOIN user_orgs m ON m.user_id = u.id AND m.org_id = $1
+const PEOPLE = `FROM users u JOIN user_orgs m ON m.user_id = u.id AND m.org_id = $1
+  LEFT JOIN elearning_onboarding_profiles profile ON profile.org_id = m.org_id AND profile.user_id = u.id
   WHERE m.is_active AND u.is_active AND u.activation_status = 'activated'
     AND u.deleted_at IS NULL AND u.purged_at IS NULL AND u.role <> 'disabled'
     AND btrim(u.id) = u.id AND u.id <> ''
     AND NOT EXISTS (SELECT 1 FROM user_orgs other WHERE other.user_id = u.id
-                    AND other.is_active AND other.org_id <> m.org_id)
-    AND NOT EXISTS (SELECT 1 FROM elearning_assignment_members prior
-                    WHERE prior.org_id = m.org_id AND prior.course_version_id = $2 AND prior.user_id = u.id)`
+                    AND other.is_active AND other.org_id <> m.org_id)`
+// EXISTS counts a person once even when several courses remain to be assigned.
+const CANDIDATES = `${PEOPLE}
+    AND ($4::text IS NULL OR btrim(u.department) = $4)
+    AND ($5::text IS NULL OR btrim(u.position) = $5)
+    AND ($6::text IS NULL OR profile.work_type = $6)
+    AND EXISTS (SELECT 1 FROM unnest($2::uuid[]) AS wanted(version)
+      WHERE NOT EXISTS (SELECT 1 FROM elearning_assignment_members prior
+        WHERE prior.org_id = m.org_id AND prior.course_version_id = wanted.version AND prior.user_id = u.id))`
 const HIRED = `u.hire_date BETWEEN $3::date AND ${TODAY}`
 const ACTIVE_APP = `FROM platform_app_instances app
   WHERE app.tenant_id = app.workspace_id AND app.app_id = 'elearning' AND app.plugin_id = 'plugin-elearning'
@@ -72,6 +92,9 @@ export async function onboardingOverview(tx: Tx, { orgId }: Actor, env: NodeJS.P
     AND NOT EXISTS (SELECT 1 FROM elearning_onboarding_rules r WHERE r.org_id = p.org_id AND r.course_version_id = v.id)
     ORDER BY v.created_at DESC, v.id`, [orgId])
   const rules = await tx.query(`SELECT v.id AS "courseVersionId", v.title, r.enabled,
+       r.plan_key AS "planKey", r.plan_title AS "planTitle", r.department, r.position,
+       r.work_type AS "workType", r.reminder_days AS "reminderDays", r.extra_attempts AS "extraAttempts",
+       r.certificate_key AS "certificateKey",
        to_char(r.hire_from, 'YYYY-MM-DD') AS "hireFrom", r.due_days AS "dueDays",
        r.last_run_at AS "lastRunAt", r.last_error AS "lastError",
        (SELECT count(*)::int FROM elearning_onboarding_batches b
@@ -80,12 +103,52 @@ export async function onboardingOverview(tx: Tx, { orgId }: Actor, env: NodeJS.P
     FROM elearning_onboarding_rules r
     JOIN elearning_course_versions v ON v.org_id = r.org_id AND v.id = r.course_version_id
     WHERE r.org_id = $1 ORDER BY r.created_at DESC, v.id`, [orgId])
-  return { today: clock.rows[0].today, courses: courses.rows, rules: rules.rows, notifications: { inbox, dingTalk } }
+  const choices = await tx.query(`SELECT
+      ARRAY(SELECT DISTINCT btrim(u.department) ${PEOPLE} AND btrim(u.department) <> '' ORDER BY 1 LIMIT 500) AS departments,
+      ARRAY(SELECT DISTINCT btrim(u.position) ${PEOPLE} AND btrim(u.position) <> '' ORDER BY 1 LIMIT 500) AS positions,
+      ARRAY(SELECT DISTINCT profile.work_type ${PEOPLE} AND profile.work_type IS NOT NULL ORDER BY 1 LIMIT 500) AS "workTypes"`,
+  [orgId])
+  const certificates = await listOnboardingCertificates(tx, orgId, env)
+  return { today: clock.rows[0].today, courses: courses.rows, rules: rules.rows, options: choices.rows[0],
+    certificates, notifications: { inbox, dingTalk } }
 }
 
-export async function configureOnboarding(tx: Tx, actor: Actor, input: RuleInput, mode: 'preview' | 'create') {
+function label(value: unknown, limit = 80) {
+  if (typeof value !== 'string' || !value.trim() || value.trim().length > limit || /\p{Cc}/u.test(value)) {
+    throw new OnboardingError('invalid_input')
+  }
+  return value.trim()
+}
+
+export async function setOnboardingWorkType(tx: Tx, { orgId }: Actor, userId: string, value: unknown) {
+  const workType = value === '' ? null : label(value)
+  if (!await isActiveElearningMember(tx, orgId, userId)) throw new OnboardingError('not_found')
+  if (workType === null) {
+    await tx.query('DELETE FROM elearning_onboarding_profiles WHERE org_id = $1 AND user_id = $2', [orgId, userId])
+  } else {
+    await tx.query(`INSERT INTO elearning_onboarding_profiles(org_id, user_id, work_type)
+      VALUES ($1,$2,$3) ON CONFLICT (org_id, user_id) DO UPDATE SET work_type = excluded.work_type`, [orgId, userId, workType])
+  }
+  return { ok: true }
+}
+
+export async function configureOnboarding(
+  tx: Tx, actor: Actor, input: RuleInput, mode: 'preview' | 'create', env: NodeJS.ProcessEnv,
+) {
   const { orgId, actorId } = actor
-  const { courseVersionId, hireFrom, dueDays } = input
+  const { courseVersionId, hireFrom, dueDays, reminderDays = 1, extraAttempts = 1 } = input
+  const versions = [courseVersionId, ...(input.additionalCourseVersionIds ?? [])].sort()
+  const title = input.planTitle === undefined ? null : label(input.planTitle)
+  const filters = [input.department, input.position, input.workType].map(v => v === undefined ? null : label(v))
+  if (versions.length > 10 || new Set(versions).size !== versions.length || (versions.length > 1 && !title)
+      || !Number.isInteger(reminderDays) || reminderDays < 1 || reminderDays > 30
+      || !Number.isInteger(extraAttempts) || extraAttempts < 0 || extraAttempts > 3) {
+    throw new OnboardingError('invalid_input')
+  }
+  const certificateKey = input.certificateKey === undefined ? null : label(input.certificateKey, 512)
+  if (certificateKey && !(await listOnboardingCertificates(tx, orgId, env)).some(c => c.key === certificateKey)) {
+    throw new OnboardingError('invalid_input')
+  }
   if (typeof hireFrom !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(hireFrom)
       || !Number.isFinite(Date.parse(hireFrom)) || new Date(hireFrom).toISOString().slice(0, 10) !== hireFrom
       || hireFrom.startsWith('0000') || !Number.isInteger(dueDays) || dueDays < 1 || dueDays > 365) {
@@ -93,17 +156,20 @@ export async function configureOnboarding(tx: Tx, actor: Actor, input: RuleInput
   }
   const date = await tx.query(`SELECT $1::date BETWEEN ${TODAY} - 90 AND ${TODAY} AS valid`, [hireFrom])
   if (date.rows[0]?.valid !== true) throw new OnboardingError('invalid_input')
-  await checkCourse(tx, { orgId, courseVersionId })
+  for (const id of versions) await checkCourse(tx, { orgId, courseVersionId: id })
   if (mode === 'preview') {
     const counts = await tx.query(`SELECT count(*) FILTER (WHERE ${HIRED})::int AS "eligibleCount",
         count(*) FILTER (WHERE u.hire_date IS NULL)::int AS "missingHireDateCount"
-      ${CANDIDATES}`, [orgId, courseVersionId, hireFrom])
+      ${CANDIDATES}`, [orgId, versions, hireFrom, ...filters])
     return counts.rows[0]
   }
   const created = await tx.query(`INSERT INTO elearning_onboarding_rules
-    (org_id, course_version_id, owner_id, hire_from, due_days, enabled)
-    VALUES ($1,$2,$3,$4,$5,true) ON CONFLICT DO NOTHING`, [orgId, courseVersionId, actorId, hireFrom, dueDays])
-  if (created.rowCount !== 1) throw new OnboardingError('conflict')
+    (org_id, course_version_id, owner_id, hire_from, due_days, enabled, plan_key, plan_title,
+     department, position, work_type, reminder_days, extra_attempts, certificate_key)
+    SELECT $1, version, $3, $4, $5, true, $6, $7, $8, $9, $10, $11, $12, $13
+      FROM unnest($2::uuid[]) AS wanted(version) ORDER BY version ON CONFLICT DO NOTHING`,
+  [orgId, versions, actorId, hireFrom, dueDays, randomUUID(), title, ...filters, reminderDays, extraAttempts, certificateKey])
+  if (created.rowCount !== versions.length) throw new OnboardingError('conflict')
   return { ok: true }
 }
 
@@ -119,25 +185,17 @@ export async function changeOnboardingState(tx: Tx, actor: Actor, courseVersionI
   return { ok: true }
 }
 
-async function verifyOwner(tx: Tx, orgId: string, actorId: string) {
-  if (!await isActiveElearningMember(tx, orgId, actorId)) throw new OnboardingError('owner_unavailable')
-  const account = await tx.query('SELECT role FROM users WHERE id = $1', [actorId])
-  const access = strictGuardLookups(tx.query.bind(tx))
-  if (account.rows[0]?.role !== 'admin' && !await access.isAdmin(actorId)
-      && !await access.hasPermission(actorId, 'elearning:admin')) throw new OnboardingError('owner_unavailable')
-}
-
 export type OnboardingPlan = RuleKey & { ownerId: string; userIds: string[] }
 
 // Plan without row locks. The HTTP session reader declares these people
 // alongside the caller, in one ordered set. Recheck the subset after locking.
 export async function planOnboardingBatch(tx: Tx, key: RuleKey): Promise<OnboardingPlan | null> {
   const params = [key.orgId, key.courseVersionId]
-  const rule = (await tx.query(`SELECT owner_id, to_char(hire_from, 'YYYY-MM-DD') AS hire_from
+  const rule = (await tx.query(`SELECT owner_id, department, position, work_type, to_char(hire_from, 'YYYY-MM-DD') AS hire_from
     FROM elearning_onboarding_rules WHERE org_id = $1 AND course_version_id = $2 AND enabled`, params)).rows[0]
   if (!rule) return null
   const candidates = await tx.query(`SELECT u.id ${CANDIDATES} AND ${HIRED}
-    ORDER BY u.hire_date, u.id LIMIT 50`, [...params, rule.hire_from])
+    ORDER BY u.hire_date, u.id LIMIT 50`, [key.orgId, [key.courseVersionId], rule.hire_from, rule.department, rule.position, rule.work_type])
   return { ...key, ownerId: String(rule.owner_id), userIds: candidates.rows.map(row => String(row.id)) }
 }
 
@@ -146,12 +204,12 @@ export async function planOnboardingBatch(tx: Tx, key: RuleKey): Promise<Onboard
 export async function runOnboardingBatch(tx: Tx, key: OnboardingPlan, scheduled = false) {
   const { orgId, courseVersionId } = key
   const params = [orgId, courseVersionId]
-  await verifyOwner(tx, orgId, key.ownerId)
+  if (!await verifyOnboardingOwner(tx, orgId, key.ownerId)) throw new OnboardingError('owner_unavailable')
   // Background work does not pass through the HTTP installation guard. Hold
   // the active installation through commit so a disable cannot race a send.
   const app = await tx.query(`SELECT 1 ${ACTIVE_APP} AND app.tenant_id = $1 FOR SHARE OF app`, [orgId])
   if (app.rows.length !== 1) throw new OnboardingError('unavailable')
-  const rule = (await tx.query(`SELECT owner_id, to_char(hire_from, 'YYYY-MM-DD') AS hire_from,
+  const rule = (await tx.query(`SELECT owner_id, department, position, work_type, to_char(hire_from, 'YYYY-MM-DD') AS hire_from,
       now() + due_days * interval '24 hours' AS deadline
     FROM elearning_onboarding_rules WHERE org_id = $1 AND course_version_id = $2
       AND ${scheduled ? DUE : 'enabled'} FOR UPDATE${scheduled ? ' SKIP LOCKED' : ''}`, params)).rows[0]
@@ -161,8 +219,13 @@ export async function runOnboardingBatch(tx: Tx, key: OnboardingPlan, scheduled 
   }
   const actorId = key.ownerId
   await checkCourse(tx, key)
+  if (rule.work_type) {
+    await tx.query(`SELECT user_id FROM elearning_onboarding_profiles
+      WHERE org_id = $1 AND user_id = ANY($2::text[]) ORDER BY user_id FOR SHARE`, [orgId, key.userIds])
+  }
   const candidates = await tx.query(`SELECT u.id ${CANDIDATES} AND ${HIRED}
-    AND u.id = ANY($4::text[]) ORDER BY u.id FOR SHARE OF u, m`, [...params, rule.hire_from, key.userIds])
+    AND u.id = ANY($7::text[]) ORDER BY u.id FOR SHARE OF u, m`,
+  [orgId, [courseVersionId], rule.hire_from, rule.department, rule.position, rule.work_type, key.userIds])
   const userIds = candidates.rows.map(row => String(row.id))
   if (userIds.length) {
     const digest = createHash('sha256').update(JSON.stringify([orgId, courseVersionId, [...userIds].sort()])).digest('hex')
@@ -186,7 +249,7 @@ export async function runOnboardingBatch(tx: Tx, key: OnboardingPlan, scheduled 
 
 export async function runDueElearningOnboarding(db: ElearningBatchAssignmentDb, env = process.env): Promise<void> {
   if (!isElearningOnboardingEnabled(env)) return
-  const due = await db.query(`SELECT org_id, course_version_id, owner_id, updated_at::text AS revision
+  const due = await db.query(`SELECT org_id, course_version_id, owner_id, certificate_key, updated_at::text AS revision
     FROM elearning_onboarding_rules r WHERE ${DUE}
       AND EXISTS (SELECT 1 ${ACTIVE_APP} AND app.tenant_id = r.org_id)
     ORDER BY last_run_at NULLS FIRST, org_id, course_version_id LIMIT 100`)
@@ -208,5 +271,17 @@ export async function runDueElearningOnboarding(db: ElearningBatchAssignmentDb, 
         WHERE org_id = $1 AND course_version_id = $2 AND updated_at = $4::timestamptz AND ${DUE}`,
       [key.orgId, key.courseVersionId, code, row.revision])
     }
+    // Separate commits keep a transient receipt/notification failure from
+    // undoing a real assignment. Failed work remains eligible next tick.
+    if (!isElearningOnboardingEnabled(env)) return
+    const markFailure = async () => {
+      await db.query(`UPDATE elearning_onboarding_rules SET last_error = 'unavailable'
+        WHERE org_id = $1 AND course_version_id = $2 AND updated_at = $3::timestamptz
+          AND enabled AND last_error IS NULL`, [key.orgId, key.courseVersionId, row.revision])
+    }
+    if (row.certificate_key) {
+      try { await issueOnboardingCertificates(db, key, env) } catch { await markFailure() }
+    }
+    try { await runOnboardingFollowups(db, key) } catch { await markFailure() }
   }
 }

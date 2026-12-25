@@ -28123,6 +28123,8 @@ export interface components {
         ElearningLearnerExam: {
             itemId: components["schemas"]["ElearningUuid"];
             latestAttempt: components["schemas"]["ElearningLearnerExamAttempt"] | null;
+            /** @description Number of new attempts available to this learner, including unlocked retakes. Returned only when includeAttemptsRemaining is true. An attempt in progress can still be resumed when this count is zero. */
+            attemptsRemaining?: number;
         };
         ElearningLearnerAssessmentCourse: {
             courseId: components["schemas"]["ElearningUuid"];
@@ -33819,6 +33821,8 @@ export interface operations {
             query?: {
                 /** @description Include final earnedScore on the current learner's latest attempt when grading is complete. */
                 includeGradedScore?: boolean;
+                /** @description Include attemptsRemaining on each assessment course's exam when available. */
+                includeAttemptsRemaining?: boolean;
             };
             header?: never;
             path?: never;

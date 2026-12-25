@@ -425,6 +425,8 @@ export type AutomationLabelKey =
   | 'manager.viewLogs'
   | 'manager.viewFlow'
   | 'manager.templatesOpen'
+  | 'manager.trainingTitle'
+  | 'manager.trainingDescription'
   | 'manager.templatesTitle'
   | 'manager.templatesHint'
   | 'manager.templateLockedBadge'
@@ -1026,6 +1028,8 @@ export const AUTOMATION_LABEL_KEYS: readonly AutomationLabelKey[] = [
   'manager.viewLogs',
   'manager.viewFlow',
   'manager.templatesOpen',
+  'manager.trainingTitle',
+  'manager.trainingDescription',
   'manager.templatesTitle',
   'manager.templatesHint',
   'manager.templateLockedBadge',
@@ -1785,6 +1789,8 @@ const LABELS: Record<AutomationLabelKey, { en: string; zh: string }> = {
   'manager.viewLogs': { en: 'View Logs', zh: '查看日志' },
   'manager.viewFlow': { en: 'Flow view', zh: '流程视图' },
   'manager.templatesOpen': { en: 'From a template', zh: '从模板新建' },
+  'manager.trainingTitle': { en: 'New hire training', zh: '新人培训' },
+  'manager.trainingDescription': { en: 'Learning admins can assign courses, schedule reminders and allow exam retakes for new hires across the organization.', zh: '学习管理员可为本组织新人自动指派课程，设置催办和补考。' },
   'manager.templatesTitle': { en: 'Templates', zh: '模板' },
   'manager.templatesHint': { en: 'A template only fills a new draft in the editor. Nothing is saved or enabled until you save it yourself.', zh: '模板只在编辑器里生成一份新草稿；你自己保存之前，什么都不会保存或启用。' },
   'manager.templateLockedBadge': { en: 'Locked', zh: '未开放' },

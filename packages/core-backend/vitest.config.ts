@@ -2159,6 +2159,7 @@ export default defineConfig({
       'tests/integration/elearning-assignment-results-source.db.test.ts',
       'tests/integration/elearning-assignment-results-snapshot.db.test.ts',
       'tests/integration/elearning-assignment-results-http.db.test.ts',
+      'tests/integration/elearning-onboarding-followup.db.test.ts',
       // E-learning L3.5 objective practice authority requires real PostgreSQL
       // for immutable sessions/answers, request replay, and wrong-book projection.
       // Excluded from no-DB collection and wired whole-file post-migrate.

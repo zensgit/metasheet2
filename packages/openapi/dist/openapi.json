@@ -17346,6 +17346,11 @@
               }
             ],
             "nullable": true
+          },
+          "attemptsRemaining": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Number of new attempts available to this learner, including unlocked retakes. Returned only when includeAttemptsRemaining is true. An attempt in progress can still be resumed when this count is zero."
           }
         }
       },
@@ -46647,6 +46652,16 @@
             "in": "query",
             "required": false,
             "description": "Include final earnedScore on the current learner's latest attempt when grading is complete.",
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
+          },
+          {
+            "name": "includeAttemptsRemaining",
+            "in": "query",
+            "required": false,
+            "description": "Include attemptsRemaining on each assessment course's exam when available.",
             "schema": {
               "type": "boolean",
               "default": false

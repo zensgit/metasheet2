@@ -9550,6 +9550,10 @@ components:
           allOf:
             - $ref: '#/components/schemas/ElearningLearnerExamAttempt'
           nullable: true
+        attemptsRemaining:
+          type: integer
+          minimum: 0
+          description: Number of new attempts available to this learner, including unlocked retakes. Returned only when includeAttemptsRemaining is true. An attempt in progress can still be resumed when this count is zero.
     ElearningLearnerAssessmentCourse:
       type: object
       additionalProperties: false

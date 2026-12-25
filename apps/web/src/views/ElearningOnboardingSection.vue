@@ -4,7 +4,8 @@
     class="onboarding" data-testid="onboarding" aria-labelledby="onboarding-title" :aria-busy="busy"
   >
     <h2 id="onboarding-title">
-      <button type="button" data-testid="onboarding-toggle" :aria-expanded="open" @click="open = !open">
+      <span v-if="embedded" class="embedded-title">{{ tr('New hire training', '新人培训') }}</span>
+      <button v-else type="button" data-testid="onboarding-toggle" :aria-expanded="open" @click="open = !open">
         <span>{{ tr('New hire training', '新人培训') }}</span>
         <span class="summary">
           {{ tr(`${active} active`, `已启用 ${active} 项`) }}
@@ -31,7 +32,34 @@
             ? tr('Delivery depends on each learner’s linked account.', '实际送达取决于个人绑定。')
             : tr('Learners can still find assignments in the Learning Center.', '学员仍可在学习中心查看培训任务。') }}</span>
         </div>
+        <details v-if="overview.options" class="trade">
+          <summary>{{ tr('Manage an employee’s trade', '维护员工工种') }}</summary>
+          <form class="trade-fields" @submit.prevent="saveTrade(false)">
+            <ElearningAssigneePicker
+              v-model="tradeUser" :key="tradeRevision" :is-zh="isZh" :label="tr('Employee', '员工')" :disabled="locked"
+              test-id-prefix="onboarding-employee" paste-test-id="onboarding-employee-id" show-selected-id
+            />
+            <label>
+              {{ tr('Trade', '工种') }}
+              <input
+                v-model="tradeValue" :list="tradeList" type="text" maxlength="80" data-testid="onboarding-trade"
+                :placeholder="tr('Select or enter a trade', '选择或输入工种')" :disabled="locked">
+              <datalist :id="tradeList">
+                <option v-for="item in overview.options.workTypes" :key="item" :value="item" />
+              </datalist>
+            </label>
+            <div class="actions">
+              <button type="submit" data-testid="onboarding-save-trade" :disabled="locked || !tradeUser.trim() || !tradeValue.trim()">
+                {{ tr('Save trade', '保存工种') }}
+              </button>
+              <button type="button" data-testid="onboarding-clear-trade" :disabled="locked || !tradeUser.trim()" @click="saveTrade(true)">
+                {{ clearing ? tr('Confirm removal', '确认清空') : tr('Remove trade', '清空工种') }}
+              </button>
+            </div>
+          </form>
+        </details>
         <form v-if="available.length" @submit.prevent="preview">
+          <slot name="flow" :input="input()" :courses="available" :certificates="overview.certificates ?? []" :edit-trigger="editTrigger" :configure="configure" />
           <div class="fields">
             <label>
               {{ tr('Published video course and exam', '已发布的视频课与考试') }}
@@ -45,7 +73,7 @@
             <label>
               {{ tr('Hired on or after', '入职起始日（含）') }}
               <input
-                v-model="hireFrom" type="date" data-testid="onboarding-from" required
+                v-model="hireFrom" ref="startDate" type="date" data-testid="onboarding-from" required
                 :min="earliest" :max="overview.today" :disabled="locked">
             </label>
             <label>
@@ -63,12 +91,18 @@
             {{ tr('Only active accounts working in this organization alone qualify. Grant learning access first.',
               '仅纳入已激活且只在本组织在职的账号。请提前授予学习权限。') }}
           </p>
+          <ElearningOnboardingPlanFields
+            v-if="overview.options" ref="planFields" v-model="settings" :is-zh="isZh"
+            :options="overview.options" :certificates="overview.certificates ?? []" :disabled="locked"
+            :courses="available" :primary-id="courseVersionId" :label="courseTitle"
+          />
           <button type="submit" data-testid="onboarding-preview" :disabled="locked || !valid">
             {{ tr('Preview audience', '预览指派范围') }}
           </button>
           <div v-if="previewed" class="preview" data-testid="onboarding-summary">
             <div role="status">
               <strong>{{ tr(`${previewed.eligibleCount} eligible now`, `当前可指派 ${previewed.eligibleCount} 人`) }}</strong>
+              <span v-if="settings.additionalCourseVersionIds.length">{{ tr('Unique learners across all selected courses', '已按所选课程合并去重') }}</span>
               <span>{{ tr(`${previewed.missingHireDateCount} missing a hire date`, `${previewed.missingHireDateCount} 人缺少入职日期`) }}</span>
             </div>
             <p>{{ tr('The roster updates at each run. Prior assignments of the same course version, even revoked ones, are skipped.',
@@ -79,104 +113,171 @@
           </div>
         </form>
         <p v-else class="hint">
-          {{ tr('To add training, publish a video and exam below and choose “New hire training”.',
-            '要新增培训，请在下方发布视频课与考试，参加方式选择「新人培训」。') }}
+          {{ embedded ? tr('Publish a video course and exam in classroom administration, then refresh.',
+            '请先在课堂管理发布视频课与考试，再刷新此处。')
+            : tr('To add training, publish a video and exam below and choose “New hire training”.',
+              '要新增培训，请在下方发布视频课与考试，参加方式选择「新人培训」。') }}
         </p>
         <p class="hint">{{ tr('The system scans every 5 minutes, assigning up to 50 learners per rule per run. Pausing keeps existing assignments.',
           '系统每 5 分钟扫描一次，每条规则每次最多指派 50 人。暂停后保留已有指派。') }}</p>
       </template>
       <p v-if="error" role="alert">{{ error }}</p>
       <p v-else-if="busy || notice" role="status" class="notice">{{ busy ? tr('Working…', '处理中…') : notice }}</p>
-      <article v-for="rule in overview?.rules" :key="rule.courseVersionId">
-        <div class="row">
-          <h3>{{ courseTitle(rule) }}</h3>
-          <span class="pill" :class="{ active: rule.enabled }">
-            {{ rule.enabled ? tr('Active', '已启用') : tr('Paused', '已暂停') }}
-          </span>
-        </div>
-        <div class="details">
-          <span>{{ tr(`Hired since ${rule.hireFrom}`, `${rule.hireFrom} 起入职`) }}</span>
-          <span>{{ tr(`Due in ${rule.dueDays} days`, `指派后 ${rule.dueDays} 天内`) }}</span>
-          <span>{{ tr(`${rule.assignedCount} assigned`, `累计指派 ${rule.assignedCount} 人`) }}</span>
-          <span>{{ rule.lastRunAt ? tr('Last run ', '上次执行 ') + time(rule.lastRunAt) : tr('Awaiting first run', '待首次执行') }}</span>
-        </div>
-        <p v-if="rule.lastError" role="alert">{{ problem(rule.lastError) }}</p>
-        <div class="actions">
-          <button
-            type="button" :disabled="locked" data-testid="onboarding-records"
-            :aria-expanded="records?.id === rule.courseVersionId" @click="toggleRecords(rule)">
-            {{ records?.id === rule.courseVersionId ? tr('Hide records', '收起记录') : tr('Training records', '培训记录') }}
-          </button>
-          <button type="button" v-if="rule.enabled" :disabled="locked" data-testid="onboarding-run" @click="run(rule)">
-            {{ tr('Assign one batch now', '立即指派一批') }}
-          </button>
-          <button type="button" :disabled="locked" data-testid="onboarding-state" @click="toggleState(rule)">
-            {{ rule.enabled ? tr('Pause', '暂停规则') : tr('Resume', '恢复规则') }}
-          </button>
-        </div>
-        <template v-if="records && records.id === rule.courseVersionId">
-          <p v-if="!records.rows.length">{{ tr('No assignments yet.', '暂无指派记录。') }}</p>
-          <template v-else>
-            <p class="hint scroll-hint">{{ tr('Swipe for dates and deadlines.', '左右滑动查看指派、截止和完成时间。') }}</p>
-            <div class="scroll" tabindex="0">
-              <table>
-                <caption>{{ tr('Training records · Shanghai time', '培训记录 · 上海时间') }}</caption>
-                <thead>
-                  <tr>
-                    <th scope="col">{{ tr('Learner', '学员') }}</th>
-                    <th scope="col">{{ tr('Progress', '课程进度') }}</th>
-                    <th scope="col">{{ tr('Exam', '考试') }}</th>
-                    <th scope="col">{{ tr('Score', '成绩') }}</th>
-                    <th scope="col">{{ tr('Assigned', '指派时间') }}</th>
-                    <th scope="col">{{ tr('Due', '截止时间') }}</th>
-                    <th scope="col">{{ tr('Completed', '完成时间') }}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr v-for="(row, index) in records.rows" :key="index">
-                    <th scope="row">
-                      {{ row.learnerName }}
-                      <span v-if="row.assignmentStatus === 'revoked'">{{ tr('Revoked', '已撤销') }}</span>
-                    </th>
-                    <td>{{ progressLabels[row.courseProgress] }}</td>
-                    <td>{{ row.examStatus ? examLabels[row.examStatus] : '—' }}</td>
-                    <td>{{ score(row) }}</td>
-                    <td>{{ time(row.assignedAt) }}</td>
-                    <td>{{ time(row.deadline) }}</td>
-                    <td>{{ row.completedAt ? time(row.completedAt) : '—' }}</td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-            <button v-if="records.hasMore" type="button" :disabled="locked" data-testid="onboarding-more" @click="loadRecords(rule, records.rows)">
-              {{ tr('Load more records', '加载更多记录') }}
+      <section v-for="plan in plans" :key="plan.key" class="plan" data-testid="onboarding-plan">
+        <template v-if="overview?.options">
+          <div class="row">
+            <h3>{{ plan.head.planTitle || tr('Single course', '单课培训') }} · {{ tr(`${plan.rules.length} course(s)`, `${plan.rules.length} 门课`) }}</h3>
+            <button
+              type="button" :disabled="locked" data-testid="onboarding-summary-toggle"
+              :aria-expanded="metrics?.key === plan.key" @click="toggleSummary(plan.key, plan.head.courseVersionId)">
+              {{ metrics?.key === plan.key ? tr('Hide dashboard', '收起看板') : tr('Progress dashboard', '进度看板') }}
             </button>
-          </template>
+          </div>
+          <div class="details">
+            <span>{{ audience(plan.head) }}</span>
+            <span v-if="plan.head.reminderDays">{{ tr(`Remind every ${plan.head.reminderDays} days`, `每 ${plan.head.reminderDays} 天催办`) }}</span>
+            <span v-if="plan.head.extraAttempts != null">{{ tr(`${plan.head.extraAttempts} extra retakes`, `额外补考 ${plan.head.extraAttempts} 次`) }}</span>
+            <span v-if="plan.head.certificateKey">{{ tr('Certificate', '结业证书') }} · {{ certificateName(plan.head.certificateKey) }}</span>
+          </div>
+          <p v-if="plan.head.certificateKey && plan.rules.some(rule => !rule.enabled)" class="hint">
+            {{ tr('Certificates resume when every course rule in this plan is active.', '恢复计划内所有课程规则后，系统将继续发放证书。') }}
+          </p>
+          <ElearningOnboardingMetrics v-if="metrics?.key === plan.key" :summary="metrics.summary" :is-zh="isZh" />
         </template>
-      </article>
+        <article v-for="rule in plan.rules" :key="rule.courseVersionId">
+          <div class="row">
+            <h3>{{ courseTitle(rule) }}</h3>
+            <span class="pill" :class="{ active: rule.enabled }">
+              {{ rule.enabled ? tr('Active', '已启用') : tr('Paused', '已暂停') }}
+            </span>
+          </div>
+          <div class="details">
+            <span>{{ tr(`Hired since ${rule.hireFrom}`, `${rule.hireFrom} 起入职`) }}</span>
+            <span>{{ tr(`Due in ${rule.dueDays} days`, `指派后 ${rule.dueDays} 天内`) }}</span>
+            <span>{{ tr(`${rule.assignedCount} assigned`, `累计指派 ${rule.assignedCount} 人`) }}</span>
+            <span>{{ rule.lastRunAt ? tr('Last run ', '上次执行 ') + time(rule.lastRunAt) : tr('Awaiting first run', '待首次执行') }}</span>
+          </div>
+          <p v-if="rule.lastError" role="alert">{{ problem(rule.lastError) }}</p>
+          <div class="actions">
+            <button
+              type="button" :disabled="locked" data-testid="onboarding-records"
+              :aria-expanded="records?.id === rule.courseVersionId" @click="toggleRecords(rule)">
+              {{ records?.id === rule.courseVersionId ? tr('Hide records', '收起记录') : tr('Training records', '培训记录') }}
+            </button>
+            <button type="button" v-if="rule.enabled" :disabled="locked" data-testid="onboarding-run" @click="run(rule)">
+              {{ tr('Assign one batch now', '立即指派一批') }}
+            </button>
+            <button type="button" :disabled="locked" data-testid="onboarding-state" @click="toggleState(rule)">
+              {{ rule.enabled ? tr('Pause', '暂停规则') : tr('Resume', '恢复规则') }}
+            </button>
+          </div>
+          <template v-if="records && records.id === rule.courseVersionId">
+            <p v-if="!records.rows.length">{{ tr('No assignments yet.', '暂无指派记录。') }}</p>
+            <template v-else>
+              <p class="hint scroll-hint">{{ tr('Swipe for dates and deadlines.', '左右滑动查看指派、截止和完成时间。') }}</p>
+              <div class="scroll" tabindex="0">
+                <table>
+                  <caption>{{ tr('Training records · Shanghai time', '培训记录 · 上海时间') }}</caption>
+                  <thead>
+                    <tr>
+                      <th scope="col">{{ tr('Learner', '学员') }}</th>
+                      <th scope="col">{{ tr('Progress', '课程进度') }}</th>
+                      <th scope="col">{{ tr('Exam', '考试') }}</th>
+                      <th scope="col">{{ tr('Score', '成绩') }}</th>
+                      <th scope="col">{{ tr('Assigned', '指派时间') }}</th>
+                      <th scope="col">{{ tr('Due', '截止时间') }}</th>
+                      <th scope="col">{{ tr('Completed', '完成时间') }}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr v-for="(row, index) in records.rows" :key="index">
+                      <th scope="row">
+                        {{ row.learnerName }}
+                        <span v-if="row.assignmentStatus === 'revoked'">{{ tr('Revoked', '已撤销') }}</span>
+                      </th>
+                      <td>{{ progressLabels[row.courseProgress] }}</td>
+                      <td>{{ row.examStatus ? examLabels[row.examStatus] : '—' }}</td>
+                      <td>{{ score(row) }}</td>
+                      <td>{{ time(row.assignedAt) }}</td>
+                      <td>{{ time(row.deadline) }}</td>
+                      <td>{{ row.completedAt ? time(row.completedAt) : '—' }}</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+              <button v-if="records.hasMore" type="button" :disabled="locked" data-testid="onboarding-more" @click="loadRecords(rule, records.rows)">
+                {{ tr('Load more records', '加载更多记录') }}
+              </button>
+            </template>
+          </template>
+        </article>
+      </section>
     </div>
   </section>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, shallowRef, useId, watch } from 'vue'
 import { useElearningDraft } from '../composables/useElearningDraft'
+import ElearningAssigneePicker from './ElearningAssigneePicker.vue'
+import ElearningOnboardingPlanFields from './ElearningOnboardingPlanFields.vue'
+import ElearningOnboardingMetrics from './ElearningOnboardingMetrics.vue'
 import { ElearningApiError } from '../services/elearning'
 import {
-  createOnboardingRule, getOnboardingOverview, getOnboardingRecords,
+  createOnboardingRule, getOnboardingOverview, getOnboardingRecords, getOnboardingSummary, setOnboardingWorkType,
+  type OnboardingInput, type OnboardingSettings, type OnboardingSummary,
   previewOnboarding, runOnboardingRule, setOnboardingRuleState,
   type OnboardingCourse, type OnboardingOverview, type OnboardingPreview, type OnboardingRecord, type OnboardingRule,
 } from '../services/elearningOnboarding'
 
-const props = defineProps<{ isZh: boolean, publishedCourse: OnboardingCourse | null, disabled: boolean }>()
+const props = defineProps<{ isZh: boolean, publishedCourse: OnboardingCourse | null, disabled: boolean, embedded?: boolean }>()
 const emit = defineEmits<{ available: [value: boolean], busy: [value: boolean], enabled: [versionId: string] }>()
 const tr = (en: string, zh: string) => props.isZh ? zh : en
 const draft = useElearningDraft()
-const open = ref(false)
+const open = ref(!!props.embedded)
 const busy = ref(false)
 const locked = computed(() => busy.value || props.disabled)
 const overview = shallowRef<OnboardingOverview>()
 const chooser = ref<HTMLSelectElement>()
+const startDate = ref<HTMLInputElement>()
+const planFields = ref<InstanceType<typeof ElearningOnboardingPlanFields>>()
+const editTrigger = () => startDate.value?.focus()
+function configure(stepIndex = 0) {
+  if (stepIndex && planFields.value) planFields.value.focus(stepIndex)
+  else chooser.value?.focus()
+}
+const tradeList = useId()
+const tradeUser = ref('')
+const tradeValue = ref('')
+const tradeRevision = ref(0)
+const clearing = ref(false)
+const defaults = (): OnboardingSettings => ({
+  planTitle: '', department: '', position: '', workType: '', certificateKey: '',
+  additionalCourseVersionIds: [], reminderDays: 1, extraAttempts: 1,
+})
+const settings = ref(defaults())
+const metrics = shallowRef<{ key: string, summary: OnboardingSummary }>()
+const plans = computed(() => {
+  const groups = new Map<string, { key: string, head: OnboardingRule, rules: OnboardingRule[] }>()
+  for (const rule of overview.value?.rules ?? []) {
+    const key = rule.planKey ?? rule.courseVersionId
+    const group = groups.get(key)
+    if (group) group.rules.push(rule)
+    else groups.set(key, { key, head: rule, rules: [rule] })
+  }
+  return [...groups.values()]
+})
+function audience(rule: OnboardingRule): string {
+  const selected = [
+    rule.department && tr('Department ', '部门 ') + rule.department,
+    rule.position && tr('Position ', '岗位 ') + rule.position,
+    rule.workType && tr('Trade ', '工种 ') + rule.workType,
+  ].filter(Boolean)
+  return selected.join(' · ') || tr('All eligible new hires', '所有符合条件的新人')
+}
+function certificateName(key: string): string {
+  return overview.value?.certificates?.find(item => item.key === key)?.name ?? key
+}
 const courseVersionId = ref('')
 const hireFrom = ref('')
 const dueDays = ref(7)
@@ -194,7 +295,15 @@ const available = computed(() => {
   if (fresh && !used.has(fresh.courseVersionId) && !courses.some(c => c.courseVersionId === fresh.courseVersionId)) courses.unshift(fresh)
   return courses
 })
-const valid = computed(() => available.value.some(course => course.courseVersionId === courseVersionId.value)
+const validPlan = computed(() => {
+  const { planTitle, additionalCourseVersionIds: ids, reminderDays, extraAttempts, certificateKey } = settings.value
+  return (!ids.length || !!planTitle.trim()) && ids.length <= 9
+    && ids.every(id => available.value.some(course => course.courseVersionId === id))
+    && Number.isInteger(reminderDays) && reminderDays >= 1 && reminderDays <= 30
+    && Number.isInteger(extraAttempts) && extraAttempts >= 0 && extraAttempts <= 3
+    && (!certificateKey || overview.value?.certificates?.some(item => item.key === certificateKey))
+})
+const valid = computed(() => validPlan.value && available.value.some(course => course.courseVersionId === courseVersionId.value)
   && !!overview.value && hireFrom.value >= earliest.value && hireFrom.value <= overview.value.today
   && Number.isInteger(dueDays.value) && dueDays.value >= 1 && dueDays.value <= 365)
 
@@ -220,9 +329,15 @@ const clock = new Intl.DateTimeFormat('sv-SE', {
 })
 const time = (value: string) => clock.format(new Date(value))
 
-watch([courseVersionId, hireFrom, dueDays], () => { previewed.value = undefined }, { flush: 'sync' })
+watch([tradeUser, tradeValue], () => { clearing.value = false }, { flush: 'sync' })
+watch(courseVersionId, id => {
+  const previous = settings.value.additionalCourseVersionIds
+  if (previous.includes(id)) settings.value.additionalCourseVersionIds = previous.filter(value => value !== id)
+}, { flush: 'sync' })
+watch([courseVersionId, hireFrom, dueDays, settings], () => { previewed.value = undefined }, { flush: 'sync', deep: true })
 watch(() => props.publishedCourse, async course => {
   if (!course || !draft.isCurrent()) return
+  settings.value = defaults()
   courseVersionId.value = course.courseVersionId
   hireFrom.value = overview.value?.today ?? ''
   open.value = true
@@ -250,13 +365,13 @@ async function perform(task: () => Promise<void>, initial = false) {
     const status = cause instanceof ElearningApiError ? cause.status : 0
     const code = cause instanceof ElearningApiError ? cause.code : 'unavailable'
     if (status === 403 || (status === 404 && !overview.value)) {
-      overview.value = records.value = previewed.value = undefined
+      overview.value = metrics.value = records.value = previewed.value = undefined
       emit('available', false)
       return
     }
     open.value = true
     if (code === 'conflict') error.value = tr('This rule changed. Refresh before continuing.', '规则已变化，请刷新后再操作。')
-    else if (status === 400) error.value = tr('Check the hire date and deadline.', '请检查入职起始日和完成期限。')
+    else if (status === 400) error.value = tr('Check your entries and refresh the available options.', '请检查填写内容，刷新后核对可用选项。')
     else error.value = problem(code)
   } finally {
     busy.value = false
@@ -268,6 +383,13 @@ async function reload() {
   const data = await getOnboardingOverview(draft.fetch)
   if (!draft.isCurrent()) return
   overview.value = data
+  metrics.value = previewed.value = undefined
+  if (!data.options) settings.value = defaults()
+  if (settings.value.certificateKey && !data.certificates?.some(item => item.key === settings.value.certificateKey)) {
+    settings.value.certificateKey = ''
+    notice.value = tr('Selected certificate unavailable. Check the certificate setting before previewing again.',
+      '原证书模板已不可用，请核对结业证书后重新预览。')
+  }
   if (!hireFrom.value || hireFrom.value < earliest.value) hireFrom.value = data.today
   if (!available.value.some(course => course.courseVersionId === courseVersionId.value)) courseVersionId.value = ''
   emit('available', true)
@@ -280,7 +402,50 @@ function refresh(initial = false) {
   }, initial)
 }
 
-const input = () => ({ courseVersionId: courseVersionId.value, hireFrom: hireFrom.value, dueDays: dueDays.value })
+function input(): OnboardingInput {
+  const base = { courseVersionId: courseVersionId.value, hireFrom: hireFrom.value, dueDays: dueDays.value }
+  if (!overview.value?.options) return base
+  const { planTitle, department, position, workType, reminderDays, extraAttempts, certificateKey,
+    additionalCourseVersionIds } = settings.value
+  return {
+    ...base, reminderDays, extraAttempts,
+    ...(planTitle.trim() && { planTitle: planTitle.trim() }),
+    ...(department.trim() && { department: department.trim() }),
+    ...(position.trim() && { position: position.trim() }),
+    ...(workType.trim() && { workType: workType.trim() }),
+    ...(certificateKey && { certificateKey }),
+    ...(additionalCourseVersionIds.length && { additionalCourseVersionIds: [...additionalCourseVersionIds] }),
+  }
+}
+
+function saveTrade(clear: boolean) {
+  if (locked.value || !tradeUser.value.trim() || (!clear && !tradeValue.value.trim())) return
+  if (clear && !clearing.value) {
+    clearing.value = true
+    return
+  }
+  return perform(async () => {
+    previewed.value = undefined
+    await setOnboardingWorkType(tradeUser.value.trim(), clear ? '' : tradeValue.value.trim(), draft.fetch)
+    if (!draft.isCurrent()) return
+    tradeUser.value = tradeValue.value = ''
+    tradeRevision.value++
+    notice.value = clear ? tr('Trade removed.', '已清空工种。') : tr('Trade updated.', '工种已保存。')
+    await reload()
+  })
+}
+
+function toggleSummary(key: string, id: string) {
+  if (metrics.value?.key === key) {
+    metrics.value = undefined
+    return
+  }
+  return perform(async () => {
+    metrics.value = undefined
+    const summary = await getOnboardingSummary(id, draft.fetch)
+    if (draft.isCurrent()) metrics.value = { key, summary }
+  })
+}
 
 function preview() {
   if (!valid.value) return
@@ -288,8 +453,7 @@ function preview() {
     previewed.value = undefined
     const query = input()
     const result = await previewOnboarding(query, draft.fetch)
-    if (draft.isCurrent() && query.courseVersionId === courseVersionId.value
-      && query.hireFrom === hireFrom.value && query.dueDays === dueDays.value) previewed.value = result
+    if (draft.isCurrent() && JSON.stringify(query) === JSON.stringify(input())) previewed.value = result
   })
 }
 
@@ -297,9 +461,11 @@ function enable() {
   if (!previewed.value || !valid.value) return
   return perform(async () => {
     previewed.value = undefined
-    await createOnboardingRule(input(), draft.fetch)
+    const query = input()
+    await createOnboardingRule(query, draft.fetch)
     if (!draft.isCurrent()) return
-    emit('enabled', courseVersionId.value)
+    for (const id of [query.courseVersionId, ...(query.additionalCourseVersionIds ?? [])]) emit('enabled', id)
+    settings.value = defaults()
     notice.value = tr('Automatic assignment enabled.', '已启用自动指派。')
     await reload()
   })
@@ -408,6 +574,18 @@ h3 { font-size: 1rem; overflow-wrap: anywhere; }
   border-radius: 50%;
 }
 .channels > span.configured::before { background: var(--ms-color-success); }
+.embedded-title { display: block; padding: var(--ms-space-4); font-size: var(--ms-font-size-section-title); }
+.trade { font-size: .94rem; }
+.trade summary { cursor: pointer; color: var(--accent); }
+.trade-fields { margin-top: var(--ms-space-2); align-items: start; }
+.plan { display: grid; gap: var(--ms-space-3); grid-template-columns: minmax(0, 1fr); }
+.plan > .row { border-top: 1px solid var(--line); padding-top: var(--ms-space-4); }
+.plan > .row h3 { font-size: var(--ms-font-size-section-title); }
+.plan > .row button { color: var(--accent); }
+@media (min-width: 740px) {
+  .trade-fields { grid-template-columns: repeat(2, minmax(0, 1fr)) auto; }
+  .trade-fields .actions { margin-top: var(--ms-space-5); }
+}
 .scroll { overflow: auto; }
 .scroll-hint { display: none; }
 table { width: 100%; border-collapse: collapse; font-size: .91rem; text-align: left; white-space: nowrap; }

@@ -1082,6 +1082,30 @@ describe('ElearningLearnerView', () => {
     expect(h.submitExam).not.toHaveBeenCalled()
   })
 
+  it.each([0, 1])('respects %s starts remaining after a failed grade while keeping the result accessible', async (attemptsRemaining) => {
+    const failed = gradedCourse({ autoScore: 2, earnedScore: 2, totalScore: 10, passed: false })
+    h.list.mockResolvedValue({ courses: [{ ...failed, exam: { ...failed.exam, attemptsRemaining } }] })
+    const root = mountView()
+    await flushUi()
+    const card = courseEl(root, COURSE)
+    const button = card.querySelector('[data-testid="elearning-start-exam"]')
+    if (attemptsRemaining) expect(button?.textContent).toContain('参加补考')
+    else expect(button).toBeNull()
+    expect(courseQuery(root, COURSE, 'elearning-attempts-remaining').textContent)
+      .toContain(attemptsRemaining ? '1' : '考试次数已用完')
+    expect(card.querySelector('[data-testid="elearning-view-result"]')).not.toBeNull()
+    expect(h.startExam).not.toHaveBeenCalled()
+  })
+
+  it('allows a final in-progress attempt to resume even when there are no new starts left', async () => {
+    const active = gradedCourse({ status: 'started', passed: null })
+    h.list.mockResolvedValue({ courses: [{ ...active, exam: { ...active.exam, attemptsRemaining: 0 } }] })
+    const root = mountView()
+    await flushUi()
+    expect(courseQuery(root, COURSE, 'elearning-start-exam').textContent).toContain('继续考试')
+    expect(courseEl(root, COURSE).textContent).not.toContain('考试次数已用完')
+  })
+
   it('recovers the result link on a stale device when the last attempt was used elsewhere', async () => {
     h.list.mockResolvedValueOnce({ courses: [completedVideoCourse()] })
       .mockResolvedValue({ courses: [gradedCourse({ autoScore: 10, totalScore: 10 })] })
@@ -1685,6 +1709,7 @@ describe('ElearningLearnerView', () => {
     const root = mountView()
     await flushUi()
     expect(courseQuery(root, COURSE, 'elearning-latest-attempt').textContent).toBe(label)
+    if (!attempt.passed) expect(courseQuery(root, COURSE, 'elearning-start-exam').textContent).toContain('参加补考')
   })
 
   it('keeps awaiting-manual visible and disables retakes after refresh', async () => {

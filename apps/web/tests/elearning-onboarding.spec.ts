@@ -228,3 +228,166 @@ describe('new hire training in classroom administration', () => {
     expect(api).toHaveBeenCalledTimes(2)
   })
 })
+
+describe('new hire training plans', () => {
+  const second = { courseVersionId: '22222222-2222-4222-8222-222222222222', title: '安全操作' }
+  const program = {
+    ...overview,
+    options: { departments: ['生产部'], positions: ['技术员'], workTypes: ['电工'] },
+    certificates: [{ key: 'safety', name: '上岗证' }],
+    courses: [course, second],
+  }
+  const saved = {
+    ...rule, planTitle: '入职培训', planKey: 'saved-plan', department: '生产部', position: '技术员', workType: '电工',
+    extraAttempts: 2, reminderDays: 3, certificateKey: 'safety',
+  }
+  const combined = { ...program, rules: [saved, { ...saved, ...second }] }
+
+  it('previews and confirms exactly the configured courses, filters, follow-ups and certificate', async () => {
+    api.mockReturnValueOnce(json(program))
+    await mount()
+    await click('toggle')
+    await change('course', id)
+    await change('add-course', second.courseVersionId)
+    expect(find('preview')!.disabled).toBe(true)
+    await change('plan-title', ' 入职培训 ')
+    await change('department', '生产部')
+    await change('position', '技术员')
+    await change('workType', ' 电工 ')
+    await change('reminder', '3')
+    await change('attempts', '2')
+    api.mockReturnValueOnce(json(counts))
+    await click('preview')
+    expect(find('summary')!.textContent).toContain('合并去重')
+    await change('certificate', 'safety')
+    expect(find('enable')).toBeNull()
+    api.mockReturnValueOnce(json(counts))
+    await click('preview')
+    const input = {
+      courseVersionId: id, hireFrom: today, dueDays: 7, reminderDays: 3, extraAttempts: 2,
+      planTitle: '入职培训', department: '生产部', position: '技术员', workType: '电工',
+      certificateKey: 'safety', additionalCourseVersionIds: [second.courseVersionId],
+    }
+    lastPost(base + '/preview', input)
+    api.mockReturnValueOnce(json({ ok: true })).mockReturnValueOnce(json(combined))
+    await click('enable')
+    expect(api).toHaveBeenNthCalledWith(4, base, expect.objectContaining({ body: JSON.stringify(input) }))
+    expect(root.querySelectorAll('[data-testid=onboarding-plan]')).toHaveLength(1)
+    expect(find('plan')!.querySelectorAll('article')).toHaveLength(2)
+    expect(find('plan')!.textContent).toContain('入职培训 · 2 门课')
+    expect(find('plan')!.textContent).toContain('每 3 天催办')
+    expect(find('plan')!.textContent).toContain('额外补考 2 次')
+    expect(find('plan')!.textContent).toContain('上岗证')
+  })
+
+  it('guards timing bounds and preserves a zero retake limit without exposing unsupported certificate options', async () => {
+    api.mockReturnValueOnce(json({ ...program, certificates: [] }))
+    await mount()
+    await click('toggle')
+    await change('course', id)
+    expect(find('certificate')!.disabled).toBe(true)
+    await change('reminder', '31')
+    expect(find('preview')!.disabled).toBe(true)
+    await change('reminder', '30')
+    await change('attempts', '4')
+    expect(find('preview')!.disabled).toBe(true)
+    await change('attempts', '0')
+    api.mockReturnValueOnce(json(counts))
+    await click('preview')
+    lastPost(base + '/preview', { courseVersionId: id, hireFrom: today, dueDays: 7, reminderDays: 30, extraAttempts: 0 })
+    await change('department', '研发部')
+    expect(find('enable')).toBeNull()
+  })
+
+  it('clears an unavailable certificate and its preview so the plan can be corrected', async () => {
+    api.mockReturnValueOnce(json(program)).mockReturnValueOnce(json(counts))
+      .mockReturnValueOnce(json({ ...program, certificates: [] }))
+    await mount()
+    await click('toggle')
+    await change('course', id)
+    await change('certificate', 'safety')
+    await click('preview')
+    expect(find('enable')).not.toBeNull()
+    await click('refresh')
+    expect(find('enable')).toBeNull()
+    expect(find('certificate')!.value).toBe('')
+    expect(find('certificate')!.disabled).toBe(true)
+    expect(find('preview')!.disabled).toBe(false)
+    expect(root.textContent).toContain('原证书模板已不可用')
+  })
+
+  it('counts only distinct courses, capped at ten, even after replacing the first course', async () => {
+    const additional = Array.from({ length: 10 }, (_, i) => ({
+      courseVersionId: `cccccccc-cccc-4ccc-8ccc-ccccccccccc${i}`, title: `课程 ${i}`,
+    }))
+    api.mockReturnValueOnce(json({ ...program, courses: [course, ...additional] }))
+    await mount()
+    await click('toggle')
+    await change('course', id)
+    await change('plan-title', '全套课程')
+    for (const item of additional.slice(0, 9)) await change('add-course', item.courseVersionId)
+    expect(find('add-course')!.disabled).toBe(true)
+    await change('course', additional[0].courseVersionId)
+    expect(find('add-course')!.disabled).toBe(false)
+    api.mockReturnValueOnce(json(counts))
+    await click('preview')
+    const submitted = JSON.parse(api.mock.calls[1][1].body)
+    expect(submitted.additionalCourseVersionIds).toEqual(additional.slice(1, 9).map(item => item.courseVersionId))
+  })
+
+  it('reads a plan dashboard with distinct completion and pass denominators and no divide-by-zero result', async () => {
+    const total = { department: null, assigned: 10, completed: 4, attempted: 5, passed: 4 }
+    api.mockReturnValueOnce(json(combined)).mockReturnValueOnce(json({
+      total,
+      departments: [
+        { ...total, department: '生产部', assigned: 8 },
+        { department: null, assigned: 2, completed: 0, attempted: 0, passed: 0 },
+      ],
+    }))
+    await mount()
+    await click('toggle')
+    await click('summary-toggle')
+    expect(api).toHaveBeenLastCalledWith(base + '/' + id + '/summary', expect.objectContaining({ assertSession: expect.any(Function) }))
+    const dashboard = find('metrics')!
+    expect(dashboard.textContent).toContain('已通过 / 已公布成绩')
+    expect(dashboard.textContent).toContain('40%')
+    expect(dashboard.textContent).toContain('80%')
+    expect(dashboard.textContent).toContain('50%')
+    expect(dashboard.textContent).toContain('未填写部门')
+    expect(dashboard.textContent).toContain('—')
+    await click('summary-toggle')
+    expect(find('metrics')).toBeNull()
+    api.mockReturnValueOnce(json({ total: { ...total, passed: 7 }, departments: [] }))
+    await click('summary-toggle')
+    expect(find('metrics')).toBeNull()
+    expect(root.textContent).toContain('新人培训暂不可用')
+  })
+
+  it('edits one employee’s trade, invalidates an earlier preview, and explicitly confirms removal', async () => {
+    api.mockReturnValueOnce(json(program)).mockReturnValueOnce(json(counts))
+    await mount()
+    await click('toggle')
+    await change('course', id)
+    await click('preview')
+    await change('employee-id', 'worker-a')
+    await change('trade', ' 电工 ')
+    api.mockReturnValueOnce(json({ ok: true })).mockReturnValueOnce(json(program))
+    await click('save-trade')
+    expect(api).toHaveBeenNthCalledWith(3, base + '/work-type', expect.objectContaining({
+      body: JSON.stringify({ userId: 'worker-a', workType: '电工' }),
+    }))
+    expect(find('enable')).toBeNull()
+    expect(find('employee-id')!.value).toBe('')
+    await change('employee-id', 'worker-a')
+    await click('clear-trade')
+    expect(api).toHaveBeenCalledTimes(4)
+    await change('employee-id', 'worker-b')
+    await click('clear-trade')
+    expect(api).toHaveBeenCalledTimes(4)
+    api.mockReturnValueOnce(json({ ok: true })).mockReturnValueOnce(json(program))
+    await click('clear-trade')
+    expect(api).toHaveBeenNthCalledWith(5, base + '/work-type', expect.objectContaining({
+      body: JSON.stringify({ userId: 'worker-b', workType: '' }),
+    }))
+  })
+})

@@ -1406,7 +1406,7 @@ export function createElearningPilotRouter(
           orgId: ctx.orgId,
           userId: ctx.actorId,
           itemId,
-        })
+        }, envOf(deps))
         res.status(200).json(result)
       } catch (error) {
         if (error instanceof ElearningExamError) {
@@ -1557,14 +1557,17 @@ export function createElearningPilotRouter(
     asyncHandler(async (req: Request, res: Response) => {
       const ctx = recheck(req, res, 'content')
       if (!ctx) return
+      const remaining = readQueryValue(req.query, 'includeAttemptsRemaining')
+      if (remaining !== undefined && remaining !== 'true' && remaining !== 'false') return invalid(res)
       const gradedScore = readQueryValue(req.query, 'includeGradedScore')
       if (gradedScore !== undefined && gradedScore !== 'true' && gradedScore !== 'false') return invalid(res)
       try {
         const result = await listLearnerCourses(deps.db, {
           orgId: ctx.orgId,
           userId: ctx.actorId,
+          ...(remaining === 'true' ? { includeAttemptsRemaining: true } : {}),
           ...(gradedScore === 'true' ? { includeGradedScore: true } : {}),
-        })
+        }, envOf(deps))
         res.status(200).json({ courses: result })
       } catch (error) {
         if (error instanceof ElearningLearnerCoursesError) {

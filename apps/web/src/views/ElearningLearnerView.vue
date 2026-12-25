@@ -102,8 +102,8 @@
     <ElearningPortalHero v-if="contentEnabled" />
 
     <ElearningCreditWalletSection v-if="incentiveEnabled" />
-    <ElearningCertificateWalletSection v-if="incentiveEnabled" />
-    <ElearningLearningProfileSection v-if="incentiveEnabled" />
+    <ElearningCertificateWalletSection v-if="incentiveEnabled" :key="`certificates-${completedRevision}`" />
+    <ElearningLearningProfileSection v-if="incentiveEnabled" :key="`archive-${completedRevision}`" />
 
     <ElearningPracticeLearnerSection v-if="practiceEnabled" />
 
@@ -155,6 +155,16 @@
           <dt>{{ elearningLabel('learner.courseCompletion', isZh) }}</dt>
           <dd>{{ course.completed ? elearningLabel('status.completed', isZh) : elearningLabel('status.incomplete', isZh) }}</dd>
         </div>
+        <div
+          v-if="isElearningAssessmentCourse(course) && canUseCourse(course)
+            && course.exam.attemptsRemaining !== undefined && course.video.status === 'completed'
+            && !canResumeExam(course) && !course.completed && resultFor(course)?.status !== 'awaiting_manual'"
+        >
+          <dt>{{ sessionOrgText('Attempts remaining', '剩余考试次数') }}</dt>
+          <dd data-testid="elearning-attempts-remaining">
+            {{ noAttemptsLeft(course) ? sessionOrgText('No attempts left', '考试次数已用完') : course.exam.attemptsRemaining }}
+          </dd>
+        </div>
         <div v-if="enrollmentEnabled && course.access.kind === 'visibility'">
           <dt>{{ elearningLabel('learner.enrollment', isZh) }}</dt>
           <dd data-testid="elearning-enrollment-status">{{ course.enrollment
@@ -194,7 +204,7 @@
         </button>
         <button
           type="button"
-          v-if="!exhausted.has(course.courseVersionId)"
+          v-if="!noAttemptsLeft(course)"
           class="elearning-btn"
           :class="course.video.status === 'completed' ? 'elearning-btn--primary' : 'elearning-btn--secondary'"
           data-testid="elearning-start-exam"
@@ -208,9 +218,11 @@
           {{ starting === course.courseVersionId ? sessionOrgText('Opening exam…', '正在进入考试…')
             : resultFor(course)?.status === 'awaiting_manual'
             ? elearningLabel('learner.awaitingManual', isZh)
-            : course.exam.latestAttempt?.status === 'started' || (paper && !examLocked && examCourseVersionId === course.courseVersionId)
+            : canResumeExam(course)
               ? elearningLabel('learner.continueExam', isZh)
-              : elearningLabel('learner.startExam', isZh) }}
+              : resultFor(course)?.passed === false || course.exam.latestAttempt?.status === 'expired'
+                ? sessionOrgText('Retake exam', '参加补考')
+                : elearningLabel('learner.startExam', isZh) }}
         </button>
         <button
           v-if="resultFor(course)"
@@ -355,6 +367,7 @@ const assessmentReady = ref(false)
 const contentEnabled = ref(false)
 const enrollmentEnabled = ref(false)
 const incentiveEnabled = ref(false)
+const completedRevision = ref(0)
 const practiceEnabled = ref(false)
 // F11: null until GET /api/elearning/capabilities answers, then the deployment's MEDIA
 // capability under the master flag. Only a known-off answer swaps the subtitle.
@@ -388,6 +401,17 @@ function resultFor(course: ElearningLearnerAssessmentCourse) {
   if (examCourseVersionId.value === course.courseVersionId && examResult.value
     && (!latest || latest.attemptNo <= examResult.value.attemptNo)) return examResult.value
   return latest?.status === 'graded' || latest?.status === 'awaiting_manual' ? latest : null
+}
+
+function canResumeExam(course: ElearningLearnerAssessmentCourse): boolean {
+  return course.exam.latestAttempt?.status === 'started'
+    || (!!paper.value && !examLocked.value && examCourseVersionId.value === course.courseVersionId)
+}
+
+// The count covers new starts only. The final attempt can still be resumed or await grading.
+function noAttemptsLeft(course: ElearningLearnerAssessmentCourse): boolean {
+  if (canResumeExam(course) || resultFor(course)?.status === 'awaiting_manual') return false
+  return exhausted.value.has(course.courseVersionId) || course.exam.attemptsRemaining === 0
 }
 
 const examCountdownLabel = computed(() => (
@@ -945,10 +969,17 @@ async function refreshCourses(): Promise<void> {
   for (const course of result.courses) {
     if (!isElearningAssessmentCourse(course)) continue
     const latest = course.exam.latestAttempt
+    if (course.exam.attemptsRemaining) exhausted.value.delete(course.courseVersionId)
     if (latest?.status === 'graded' && latest.attemptId === examResult.value?.attemptId
       && (examResult.value.status === 'awaiting_manual' || latest.earnedScore !== undefined)) {
       examResult.value = null
     }
+  }
+  // Results and courses share the same page. Refresh the archive and wallet
+  // after a newly completed course without resetting their pagination on every read.
+  if (incentiveEnabled.value && courses.value.length) {
+    const pending = new Set(courses.value.filter(course => !course.completed).map(course => course.courseVersionId))
+    if (result.courses.some(course => course.completed && pending.has(course.courseVersionId))) completedRevision.value++
   }
   courses.value = assessmentReady.value
     ? result.courses
@@ -1399,6 +1430,7 @@ async function startExam(course: ElearningLearnerAssessmentCourse): Promise<void
     busy.value
     || !ready.value
     || course.video.status !== 'completed'
+    || noAttemptsLeft(course)
     || resultFor(course)?.status === 'awaiting_manual'
   ) return
   const epochBeforeDraftDrain = examEpoch

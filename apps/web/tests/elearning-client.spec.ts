@@ -438,12 +438,24 @@ describe('elearning client transport', () => {
   it('requests final grades and accepts legacy learner course responses', async () => {
     apiFetchMock.mockResolvedValueOnce(jsonResponse(200, { courses: [learnerCourse()] }))
     const result = await listMyElearningCourses()
-    expect(lastCall().path).toBe('/api/elearning/me/courses?includeGradedScore=true')
+    expect(lastCall().path).toBe('/api/elearning/me/courses?includeGradedScore=true&includeAttemptsRemaining=true')
     expect(lastCall().options.method).toBe('GET')
     expect(lastCall().options.body).toBeUndefined()
     expect(result.courses).toHaveLength(1)
     expect(result.courses[0]?.courseId).toBe(COURSE)
     expect(JSON.stringify(result)).not.toMatch(/answerKey|explanation|storageKey|storage_key|"correct"/)
+  })
+
+  it.each([0, 1, 4])('accepts a remaining attempt count of %s', async (attemptsRemaining) => {
+    const exam = { itemId: EXAM_ITEM, latestAttempt: null, attemptsRemaining }
+    apiFetchMock.mockResolvedValueOnce(jsonResponse(200, { courses: [learnerCourse({ exam })] }))
+    await expect(listMyElearningCourses()).resolves.toMatchObject({ courses: [{ exam }] })
+  })
+
+  it.each([null, '1', -1, 0.5])('rejects an invalid remaining attempt count %j', async (attemptsRemaining) => {
+    const exam = { itemId: EXAM_ITEM, latestAttempt: null, attemptsRemaining }
+    apiFetchMock.mockResolvedValueOnce(jsonResponse(200, { courses: [learnerCourse({ exam })] }))
+    await expect(listMyElearningCourses()).rejects.toMatchObject({ code: 'invalid_response', status: 200 })
   })
 
   it.each([0, 5.5, 10])('parses a final earned score of %s on a graded attempt', async (earnedScore) => {

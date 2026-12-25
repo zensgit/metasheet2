@@ -35,6 +35,7 @@ const ASSIGNMENT_RESULTS_DB_FILES = [
   'tests/integration/elearning-assignment-results-source.db.test.ts',
   'tests/integration/elearning-assignment-results-snapshot.db.test.ts',
   'tests/integration/elearning-assignment-results-http.db.test.ts',
+  'tests/integration/elearning-onboarding-followup.db.test.ts',
 ]
 const VITEST_CFG = join(repoRoot, 'packages/core-backend/vitest.config.ts')
 const WORKFLOW = join(repoRoot, '.github/workflows/plugin-tests.yml')
