@@ -2,8 +2,8 @@
 // The profile checks source and result digests before publishing these edits.
 export const installerEdits = {
   'attendance-onprem-start-pm2.ps1': {
-    source: '97de89ce50f8bc44cb582838e2ecc91ee3fb8f6b2bdd6c530ceeb08520bf5def',
-    result: 'b052a9ec7277b5c655be55aeb3a0197f60a897fff9d067b3f313de41a5b2d84b',
+    source: '6d3ee97d78efd34f17f720c463f276dedfafdb64820c033d0edd23bbdb02b7e9',
+    result: '70e33ba55703cf97f6f8c4921c39fb3cb17e89e6229fa44c07421368c9652d49',
     edits: [
       [`# Override inherited/configured values only after resolving the actual startup file.
 `, `# R90: leave read-only verification above unchanged. All real starts, including recovery, force off.

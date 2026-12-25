@@ -30,11 +30,18 @@ $YidaSwitchKeys = @(
   'INTEGRATION_YIDA_SETUP_DRAFTS_ENABLED'
 )
 
+# An upgrade passes on the values of the running backend, not these from the file.
+# A difference must stop the upgrade, or the operator's edit is lost silently.
+$SignInSettingKeys = @(
+  'AUTH_SELF_REGISTRATION_ENABLED',
+  'AUTH_TRUSTED_PROXY_COUNT'
+)
+
 $UpgradeConfigKeys = @(
   'DATABASE_URL',
   'SECRET_PROVIDER',
   'PGHOST', 'PGPORT', 'PGDATABASE', 'PGUSER', 'PGOPTIONS'
-) + $YidaSwitchKeys
+) + $SignInSettingKeys + $YidaSwitchKeys
 
 function Resolve-RootDirPath {
   param([string]$Candidate)
@@ -609,7 +616,12 @@ function Assert-Pm2UpgradeConfiguration {
     if ((!$values.Count -and $null -ne $fileValue) -or @($values | Where-Object {
       ($isSwitch -and $_.Value -isnot [string]) -or $_.Value -cne $fileValue
     }).Count) {
-      throw "PACKAGE_PM2_CONFIG_MISMATCH: $key differs between the selected file and the backend"
+      $nextStep = ''
+      if ($SignInSettingKeys -contains $key) {
+        # PM2 keeps a value whose line was removed, so the file must state one.
+        $nextStep = "; make sure the selected file states the wanted $key, restart the backend with attendance-onprem-start-pm2.ps1 and the same -RootDir and -EnvFile so that it takes the file, then run the upgrade again"
+      }
+      throw "PACKAGE_PM2_CONFIG_MISMATCH: $key differs between the selected file and the backend$nextStep"
     }
   }
   # An older backend may have no binding yet. Every verified new start must publish it.
