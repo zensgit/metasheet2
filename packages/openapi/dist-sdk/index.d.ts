@@ -29348,7 +29348,7 @@ export interface components {
                         after: (string | null) | number;
                     }[];
                 }[];
-                /** @description Materials whose lines cannot be compared for certain, by drawing number, name and specification. The reason is a code, never a value. A row and a review item may refer to the same line: the reason names what is unclear, and the certain changes of a line that was matched in both batches are still listed in rows. Lines with position_ambiguous, part_unclear or parent_unclear are matched to none, so no row compares them. With code_missing such a row never says positionChanged. Do not add the two counts together as a number of lines. */
+                /** @description Materials whose lines cannot be compared for certain, by drawing number, name and specification. The reason is a code, never a value. A row and a review item may refer to the same line: the reason names what is unclear, and the certain changes of a line that was matched in both batches are still listed in rows. Lines with position_ambiguous, part_unclear or parent_unclear are matched to none, so no row compares their quantity or position. Where an item stands for one line of each batch and both are one PLM part, a row lists the changes of the part itself: its version, material, name and specification. Such a row has null quantities and units, and says nothing about them. With code_missing no row says positionChanged. Do not add the two counts together as a number of lines. */
                 reviewItems: {
                     componentCode: string | null;
                     componentName: string | null;

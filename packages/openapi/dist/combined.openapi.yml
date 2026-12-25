@@ -17244,9 +17244,13 @@ components:
                 reason names what is unclear, and the certain changes of a line
                 that was matched in both batches are still listed in rows. Lines
                 with position_ambiguous, part_unclear or parent_unclear are
-                matched to none, so no row compares them. With code_missing such
-                a row never says positionChanged. Do not add the two counts
-                together as a number of lines.
+                matched to none, so no row compares their quantity or position.
+                Where an item stands for one line of each batch and both are one
+                PLM part, a row lists the changes of the part itself: its
+                version, material, name and specification. Such a row has null
+                quantities and units, and says nothing about them. With
+                code_missing no row says positionChanged. Do not add the two
+                counts together as a number of lines.
               items:
                 type: object
                 additionalProperties: false
