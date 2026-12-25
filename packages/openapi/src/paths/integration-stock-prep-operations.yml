@@ -165,7 +165,7 @@ paths:
     get:
       operationId: readStockPreparationSnapshotChanges
       summary: 'Read changes against the preceding received batch'
-      description: 'Requires the pull role. The server resolves the preceding receipt in the same registration. Each page contains up to 100 changed lines.'
+      description: 'Requires the pull role. The server resolves the preceding receipt in the same registration. Each page contains up to 100 changed lines. The details object compares every archived field and has its own page, with up to 100 changed lines and 100 review items for the same page number. A page number is valid while either page has it.'
       security:
         - {bearerAuth: []}
       parameters:
@@ -197,8 +197,16 @@ paths:
               schema: {$ref: '#/components/schemas/ErrorResponse'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
-        '404': {$ref: '#/components/responses/NotFound'}
-        '409': {$ref: '#/components/responses/Conflict'}
+        '404':
+          description: 'The requested batch or its receipt cannot be verified. The reason receipt_missing means that only the preceding batch has no receipt in the current registration.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/StockPrepSnapshotChangeRefusal'}
+        '409':
+          description: 'The registration changed, or the two batches cannot be compared. In the second case the details carry a reason code.'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/StockPrepSnapshotChangeRefusal'}
         '500':
           description: 'Internal server error'
           content:
