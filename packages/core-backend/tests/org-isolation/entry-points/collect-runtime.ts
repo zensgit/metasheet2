@@ -47,6 +47,8 @@ export const INVENTORY_ENV: Readonly<Record<string, string>> = Object.freeze({
   ENABLE_CANARY_ROUTING: 'true',
   // Without a signing secret the media playback router is not built at all.
   ELEARNING_MEDIA_PLAYBACK_SIGNING_SECRET: 'mo-s2a-inventory-playback-secret-0123456789abcdef',
+  // Off, the container sign-in answers 404 before it looks at any code, and nothing could be said about its ticket.
+  DINGTALK_CONTAINER_LOGIN_ENABLED: 'true',
   // With DATABASE_URL unset the driver falls back to its own defaults: port 1 refuses at once, so the walk can never
   // read or change a database that happens to be listening on this machine.
   PGHOST: '127.0.0.1',

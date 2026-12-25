@@ -3,11 +3,13 @@
  * tickets. Each row is asked twice: with a credential nobody issued, which has to be refused for that reason, and with a
  * genuine one, which has to be taken. A refusal proves nothing about a credential the route never looks at.
  *
- * `taken` is as far as the suite can carry the genuine request. Tokens and forms finish it. A playback ticket and an
- * embed ticket are accepted and then stop for want of course content or a PLM server, which is said next to each.
+ * `taken` is as far as the suite can carry the genuine request. Tokens, forms, invites, sessions and both DingTalk
+ * sign-ins (against a stand-in DingTalk) finish it. A playback ticket and an embed ticket are accepted and then stop for
+ * want of course content or a PLM server, which is said next to each.
  */
 import crypto from 'node:crypto'
 import type { MultiOrgFixture, Reply } from '../../helpers/multi-org-fixture'
+import { DINGTALK_LOGIN } from './directory-names'
 import { concretePath } from './gate'
 import { probeUrl } from './probes'
 
@@ -21,9 +23,16 @@ export interface CredentialCase {
   /** What the credential nobody issued is answered: the status, and the reason the body gives. */
   refused: readonly [status: number, reason: string]
   forged: (fx: MultiOrgFixture) => Promise<Reply>
-  /** The same request with a genuine credential, or why the suite cannot hold one. */
-  genuine: ((fx: MultiOrgFixture) => Promise<Asked>) | { none: string }
+  /** The same request with a genuine credential. */
+  genuine: (fx: MultiOrgFixture) => Promise<Asked>
 }
+
+/** The application the DingTalk sign-ins are configured with: no directory connection of the fixture uses its key. */
+export const DINGTALK_ENV: Readonly<Record<string, string>> = Object.freeze({
+  DINGTALK_CLIENT_ID: 's2a-login-app',
+  DINGTALK_CLIENT_SECRET: 's2a-login-secret',
+  DINGTALK_REDIRECT_URI: 'https://s2a.example.test/login/dingtalk/callback',
+})
 
 export const EMBED_ORIGIN = 'https://plm.s2a.example.test'
 const EMBED_KEY_ID = 'embed-1'
@@ -49,6 +58,41 @@ function embedTicket(): string {
 const ok = (reply: Reply): boolean => reply.status >= 200 && reply.status < 300
 const done = (reply: Reply): Asked => ({ reply, taken: ok(reply) })
 
+/** What a genuine write leaves behind: one more, or one fewer, of the rows that carry what it asked for. */
+interface Effect {
+  rows: (fx: MultiOrgFixture, url: string) => readonly [sql: string, params: unknown[]]
+  change: 1 | -1
+}
+
+/** `done`, and the database says so too: a 2xx that wrote nothing is not a credential doing its work. */
+async function written(fx: MultiOrgFixture, url: string, effect: Effect, ask: () => Promise<Reply>): Promise<Asked> {
+  const count = async (): Promise<number> => {
+    const [sql, params] = effect.rows(fx, url)
+    return (await fx.db.query(sql, params)).rowCount ?? 0
+  }
+  const before = await count()
+  const reply = await ask()
+  return { reply, taken: ok(reply) && await count() - before === effect.change }
+}
+
+/** Records of `b`'s sheet, or its one fixture record, holding this value. */
+const sheetHolds = (value: string): Effect => ({
+  rows: fx => ['SELECT 1 FROM meta_records WHERE sheet_id = $1 AND data->>$2 = $3', [fx.objects.b.ids.sheet, fx.objects.b.ids.field, value]],
+  change: 1,
+})
+const recordHolds = (value: string): Effect => ({
+  rows: fx => ['SELECT 1 FROM meta_records WHERE id = $1 AND data->>$2 = $3', [fx.objects.b.ids.record, fx.objects.b.ids.field, value]],
+  change: 1,
+})
+const commented: Effect = {
+  rows: fx => ['SELECT 1 FROM meta_comments WHERE spreadsheet_id = $1 AND content = $2', [fx.objects.b.ids.sheet, 'left-by-token']],
+  change: 1,
+}
+const deletedRecord: Effect = {
+  rows: (_fx, url) => [`SELECT 1 FROM meta_records r WHERE r.id = $1 AND to_jsonb(r)->>'deleted_at' IS NULL`, [url.split('/').pop()!.split('?')[0]]],
+  change: -1,
+}
+
 // ── API tokens: B's token, on B's objects ────────────────────────────────────────────────────────────
 
 const FORGED_API_TOKEN = `mst_${'0'.repeat(48)}`
@@ -56,17 +100,25 @@ const FORGED_API_TOKEN = `mst_${'0'.repeat(48)}`
 function apiToken(
   method: string,
   path: string,
-  body?: (fx: MultiOrgFixture) => unknown,
-  /** The object the genuine request spends, when it has to be one nothing else needs. */
-  spend?: (fx: MultiOrgFixture) => Promise<string>,
+  write: {
+    body?: (fx: MultiOrgFixture) => unknown
+    effect?: Effect
+    /** The object the genuine request spends, when it has to be one nothing else needs. */
+    spend?: (fx: MultiOrgFixture) => Promise<string>
+  } = {},
 ): CredentialCase {
+  const { body, effect, spend } = write
   const ask = (fx: MultiOrgFixture, token: string, url: string): Promise<Reply> =>
     fx.call(null, method, url, { headers: { authorization: `Bearer ${token}` }, body: body?.(fx) })
   const url = (fx: MultiOrgFixture): string => probeUrl(path, fx.objects.b)!.url
   return {
     refused: [401, 'INVALID_API_TOKEN'],
     forged: fx => ask(fx, FORGED_API_TOKEN, url(fx)),
-    genuine: async fx => done(await ask(fx, fx.objects.b.ids.apiTokenSecret!, spend ? await spend(fx) : url(fx))),
+    genuine: async (fx) => {
+      const target = spend ? await spend(fx) : url(fx)
+      const genuine = (): Promise<Reply> => ask(fx, fx.objects.b.ids.apiTokenSecret!, target)
+      return effect ? written(fx, target, effect, genuine) : done(await genuine())
+    },
   }
 }
 
@@ -83,20 +135,23 @@ async function spareRecord(fx: MultiOrgFixture): Promise<string> {
 
 const TOKEN_CASES: Readonly<Record<string, CredentialCase>> = {
   'TOKEN GET /api/comments': apiToken('GET', '/api/comments'),
-  'TOKEN POST /api/comments': apiToken('POST', '/api/comments', commentBody),
+  'TOKEN POST /api/comments': apiToken('POST', '/api/comments', { body: commentBody, effect: commented }),
   'TOKEN GET /api/comments/summary': apiToken('GET', '/api/comments/summary'),
   'TOKEN GET /api/multitable/:spreadsheetId/comments/presence': apiToken('GET', '/api/multitable/:spreadsheetId/comments/presence'),
   'TOKEN GET /api/multitable/fields': apiToken('GET', '/api/multitable/fields'),
-  'TOKEN POST /api/multitable/patch': apiToken('POST', '/api/multitable/patch', fx => ({
-    sheetId: fx.objects.b.ids.sheet,
-    changes: [{ recordId: fx.objects.b.ids.record, fieldId: fx.objects.b.ids.field, value: 'patched-by-token' }],
-  })),
+  'TOKEN POST /api/multitable/patch': apiToken('POST', '/api/multitable/patch', {
+    body: fx => ({
+      sheetId: fx.objects.b.ids.sheet,
+      changes: [{ recordId: fx.objects.b.ids.record, fieldId: fx.objects.b.ids.field, value: 'patched-by-token' }],
+    }),
+    effect: recordHolds('patched-by-token'),
+  }),
   'TOKEN GET /api/multitable/records': apiToken('GET', '/api/multitable/records'),
-  'TOKEN POST /api/multitable/records': apiToken('POST', '/api/multitable/records', recordBody),
+  'TOKEN POST /api/multitable/records': apiToken('POST', '/api/multitable/records', { body: recordBody, effect: sheetHolds('written-by-token') }),
   'TOKEN GET /api/multitable/records-summary': apiToken('GET', '/api/multitable/records-summary'),
-  'TOKEN DELETE /api/multitable/records/:recordId': apiToken('DELETE', '/api/multitable/records/:recordId', undefined, spareRecord),
+  'TOKEN DELETE /api/multitable/records/:recordId': apiToken('DELETE', '/api/multitable/records/:recordId', { effect: deletedRecord, spend: spareRecord }),
   'TOKEN GET /api/multitable/records/:recordId': apiToken('GET', '/api/multitable/records/:recordId'),
-  'TOKEN PATCH /api/multitable/records/:recordId': apiToken('PATCH', '/api/multitable/records/:recordId', recordBody),
+  'TOKEN PATCH /api/multitable/records/:recordId': apiToken('PATCH', '/api/multitable/records/:recordId', { body: recordBody, effect: recordHolds('written-by-token') }),
   'TOKEN GET /api/multitable/sheets/:sheetId/view-aggregate': apiToken('GET', '/api/multitable/sheets/:sheetId/view-aggregate'),
   'TOKEN GET /api/multitable/view': apiToken('GET', '/api/multitable/view'),
 }
@@ -115,7 +170,12 @@ async function formToken(fx: MultiOrgFixture): Promise<string> {
   return token
 }
 
-function publicForm(method: string, path: (fx: MultiOrgFixture, token: string) => string, body?: (fx: MultiOrgFixture) => unknown): CredentialCase {
+function publicForm(
+  method: string,
+  path: (fx: MultiOrgFixture, token: string) => string,
+  write: { body?: (fx: MultiOrgFixture) => unknown; effect?: Effect } = {},
+): CredentialCase {
+  const { body, effect } = write
   const ask = (fx: MultiOrgFixture, token: string): Promise<Reply> => fx.call(null, method, path(fx, token), { body: body?.(fx) })
   return {
     refused: [401, 'Authentication required'],
@@ -123,7 +183,11 @@ function publicForm(method: string, path: (fx: MultiOrgFixture, token: string) =
       await formToken(fx)
       return ask(fx, 'never-issued')
     },
-    genuine: async fx => done(await ask(fx, await formToken(fx))),
+    genuine: async (fx) => {
+      const token = await formToken(fx)
+      const genuine = (): Promise<Reply> => ask(fx, token)
+      return effect ? written(fx, path(fx, token), effect, genuine) : done(await genuine())
+    },
   }
 }
 
@@ -132,7 +196,7 @@ const FORM_CASES: Readonly<Record<string, CredentialCase>> = {
     (fx, token) => `/api/multitable/form-context?viewId=${fx.objects.b.ids.view}&publicToken=${token}`),
   'FORM POST /api/multitable/views/:viewId/submit': publicForm('POST',
     (fx, token) => `/api/multitable/views/${fx.objects.b.ids.view}/submit?publicToken=${token}`,
-    fx => ({ data: { [fx.objects.b.ids.field!]: 'sent-by-the-public' } })),
+    { body: fx => ({ data: { [fx.objects.b.ids.field!]: 'sent-by-the-public' } }), effect: sheetHolds('sent-by-the-public') }),
 }
 
 // ── Signed tickets ───────────────────────────────────────────────────────────────────────────────────
@@ -168,6 +232,31 @@ async function playbackTicket(fx: MultiOrgFixture): Promise<string> {
     v: 1, typ: 'elearning.media.playback', org: fx.orgs.b, sub: fx.users.bMember,
     item: crypto.randomUUID(), media: crypto.randomUUID(), jti: crypto.randomUUID(), iat: now, exp: now + 120,
   }, process.env.ELEARNING_MEDIA_PLAYBACK_SIGNING_SECRET, process.env.JWT_SECRET)
+}
+
+/** An account of `b` that the stand-in DingTalk's one identity is already linked to. */
+const linked = new WeakMap<MultiOrgFixture, Promise<string>>()
+function linkedAccount(fx: MultiOrgFixture): Promise<string> {
+  let pending = linked.get(fx)
+  if (pending) return pending
+  pending = (async () => {
+    const id = `s2a_dingtalk_${crypto.randomUUID().slice(0, 8)}`
+    await fx.db.query(`INSERT INTO users (id, username, email, name, password_hash, role, is_admin, is_active, activation_status)
+      VALUES ($1, $1, $2, $1, 'x', 'user', false, true, 'activated')`, [id, `${id}@s2a.test`])
+    await fx.db.query('INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true)', [id, fx.orgs.b])
+    await fx.db.query(`INSERT INTO user_external_identities (provider, external_key, provider_union_id, provider_open_id, local_user_id)
+      VALUES ('dingtalk', $1, $1, $2, $3)`, [DINGTALK_LOGIN.unionId, DINGTALK_LOGIN.openId, id])
+    return id
+  })()
+  linked.set(fx, pending)
+  return pending
+}
+
+/** A DingTalk sign-in that was taken answers with a session of the linked account. */
+async function signedIn(fx: MultiOrgFixture, ask: () => Promise<Reply>): Promise<Asked> {
+  const account = await linkedAccount(fx)
+  const reply = await ask()
+  return { reply, taken: ok(reply) && reply.data?.data?.user?.id === account && typeof reply.data?.data?.token === 'string' }
 }
 
 /** A ticket that verifies gets as far as looking for the PLM data source, and this server has none. */
@@ -228,13 +317,17 @@ const TICKET_CASES: Readonly<Record<string, CredentialCase>> = {
   },
   'POST /api/auth/dingtalk/callback': {
     refused: [400, 'Invalid or unknown state parameter'],
-    forged: fx => fx.call(null, 'POST', '/api/auth/dingtalk/callback', { body: { code: 'never-issued', state: 'never-issued' } }),
-    genuine: { none: 'the code is issued by DingTalk; MO-H8c owns this row' },
+    forged: fx => fx.call(null, 'POST', '/api/auth/dingtalk/callback', { body: { code: DINGTALK_LOGIN.code, state: 'never-issued' } }),
+    // The state is the server's own, from the launch; the code is the one the stand-in DingTalk issued.
+    genuine: fx => signedIn(fx, async () => {
+      const launch = await fx.call(null, 'GET', '/api/auth/dingtalk/launch')
+      return fx.call(null, 'POST', '/api/auth/dingtalk/callback', { body: { code: DINGTALK_LOGIN.code, state: launch.data?.data?.state } })
+    }),
   },
   'POST /api/auth/login/dingtalk/container': {
-    refused: [404, 'container_login_disabled'],
+    refused: [401, 'invalid_auth_code'],
     forged: fx => fx.call(null, 'POST', '/api/auth/login/dingtalk/container', { body: { authCode: 'never-issued' } }),
-    genuine: { none: 'off unless a deployment turns it on, and the code is issued by DingTalk; MO-H8c owns this row' },
+    genuine: fx => signedIn(fx, () => fx.call(null, 'POST', '/api/auth/login/dingtalk/container', { body: { authCode: DINGTALK_LOGIN.authCode } })),
   },
   ...Object.fromEntries(EMBED_ROWS.map(([method, path]) => [`${method} ${path}`, embed(method, path)])),
 }

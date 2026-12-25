@@ -1,9 +1,10 @@
 /**
- * MO-S2a: the DingTalk directory the matrix's connections read. Without it a connection's sync, preview and intake
- * cannot succeed for anyone, so a refusal of another organization would prove nothing. Each application key of the
- * fixture (`<marker>-app`) sees three members of its own, whose names carry the marker.
+ * MO-S2a: the DingTalk the matrix talks to. Without it a connection's sync, preview and intake cannot succeed for
+ * anyone, so a refusal of another organization would prove nothing; and neither DingTalk sign-in could be shown to take
+ * a genuine code. Each application key of the fixture (`<marker>-app`) sees three members of its own, whose names carry
+ * the marker. Sign-in knows one identity and one code per route, and rejects every other code as DingTalk does.
  */
-import { directoryMemberIds, FIXTURE_APP_SUFFIX } from './directory-names'
+import { DINGTALK_LOGIN, directoryMemberIds, FIXTURE_APP_SUFFIX } from './directory-names'
 
 const markerOf = (accessToken: string): string | null => {
   const appKey = accessToken.replace(/^token:/, '')
@@ -19,8 +20,17 @@ const member = (userId: string) => ({
   source: { active: true },
 })
 
-/** Replaces the client's network calls; everything else of the module stays real. */
-export const fakeDingTalkClient = {
+/** Replaces the client's network calls; everything else of the module stays real. `rejected` is DingTalk's refusal. */
+export const fakeDingTalkClient = (rejected: () => Error) => ({
+  exchangeCodeForUserAccessToken: async (code: string) => {
+    if (code !== DINGTALK_LOGIN.code) throw rejected()
+    return { accessToken: 's2a-user-token', refreshToken: 's2a-refresh-token', expireIn: 600 }
+  },
+  fetchDingTalkCurrentUser: async () => ({ openId: DINGTALK_LOGIN.openId, unionId: DINGTALK_LOGIN.unionId, nick: 's2a dingtalk' }),
+  getDingTalkUserInfoByAuthCode: async (_accessToken: string, authCode: string) => {
+    if (authCode !== DINGTALK_LOGIN.authCode) throw rejected()
+    return { userId: DINGTALK_LOGIN.staffId, unionId: DINGTALK_LOGIN.unionId }
+  },
   fetchDingTalkAppAccessToken: async (config: { appKey: string }) => `token:${config.appKey}`,
   listDingTalkDepartments: async () => [],
   getDingTalkDepartmentDetail: async () => ({ deptManagerUserIdList: [] }),
@@ -29,4 +39,4 @@ export const fakeDingTalkClient = {
     return { users: marker ? Object.values(directoryMemberIds(marker)).map(member) : [], nextCursor: null, hasMore: false }
   },
   getDingTalkUserDetail: async (_accessToken: string, userId: string) => member(userId),
-}
+})

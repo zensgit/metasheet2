@@ -2,12 +2,16 @@
  * MO-S2a: the writes against sealed rows (ADR v5 C.1, assertions ③ ⑥ ⑦). A refusal counts only when the organization
  * made it: the caller's request is one the owner gets done, the caller holds every right on the object short of
  * belonging to its organization, the answer is the organization check's 404, and nothing in the database moved. The
- * same request from the owner then has to change what it says it changes.
+ * same request from the owner then has to put the value it asked for into the rows; a status, or a row that merely moved
+ * (a version, a timestamp), is not that.
  */
 import type { ActorKey, MultiOrgFixture, ObjectSet, Reply } from '../../helpers/multi-org-fixture'
 import { directoryAppBinding, directoryMemberIds } from './directory-names'
 import { OWNERS, type Leak } from './probes'
 import { rowsOf, together, type StateQuery } from './state'
+
+/** A database row as JSON. */
+export type Row = Record<string, any>
 
 export interface SealedWrite {
   /** The rows the write changes. */
@@ -24,6 +28,11 @@ export interface SealedWrite {
   body?: (fx: MultiOrgFixture, set: ObjectSet) => unknown
   /** Gives the caller every right on the object but the organization, for one refused request; returns the undo. */
   seat?: (fx: MultiOrgFixture, actor: ActorKey, set: ObjectSet, body: unknown) => Promise<() => Promise<void>>
+  /**
+   * Whether the rows carry what this request (`sent`, its body) asked for. The control holds only if they do not before
+   * the owner's request and do after it. Every write has this or `answers`.
+   */
+  shows?: (rows: Row[], sent: any, fx: MultiOrgFixture) => boolean
   /** For a write that stores nothing (a preview): text the owner's answer carries and no refusal may. */
   answers?: (marker: string) => string
   /** What a 2xx must also say for the control to count. */
@@ -98,44 +107,66 @@ const task = (write: Pick<SealedWrite, 'state'> & Partial<SealedWrite>): SealedW
 
 const taskRow = rowsOf('tasks', 'id', 'task')
 const assignees = rowsOf('task_assignees', 'task_id', 'task')
+const assigneeIs = (rows: Row[], fx: MultiOrgFixture, done: boolean): boolean =>
+  rows.some(row => row.user_id === fx.users.aMember && (row.completed_at !== null) === done)
+const deleted = (rows: Row[]): boolean => rows.length === 1 && rows[0]!.deleted_at !== null
 
 const TASK_WRITES: Readonly<Record<string, SealedWrite>> = {
   'PATCH /api/tasks/:id': task({
     state: taskRow,
+    shows: (rows, sent) => rows.some(row => row.title === sent.title),
     body: async (fx, set) => ({
       expectedVersion: Number(await column(fx, 'SELECT version FROM tasks WHERE id = $1', [idOf(fx, set, 'task')])),
       title: 'retitled-by-owner',
     }),
   }),
-  'POST /api/tasks/:id/assignees': task({ state: assignees, body: (fx, set) => ({ userId: colleagueOf(fx, set) }) }),
-  'POST /api/tasks/:id/comments': task({ state: rowsOf('task_comments', 'task_id', 'task'), body: () => ({ body: 'said-by-owner' }) }),
+  'POST /api/tasks/:id/assignees': task({
+    state: assignees,
+    body: (fx, set) => ({ userId: colleagueOf(fx, set) }),
+    shows: (rows, sent) => rows.some(row => row.user_id === sent.userId),
+  }),
+  'POST /api/tasks/:id/comments': task({
+    state: rowsOf('task_comments', 'task_id', 'task'),
+    body: () => ({ body: 'said-by-owner' }),
+    shows: (rows, sent) => rows.some(row => row.body === sent.body),
+  }),
   'POST /api/tasks/:id/complete': task({
     state: together(taskRow, assignees),
     prepare: (fx, set) => assignment(fx, set, false),
+    // The owner is one of several assignees, so it is their own completion that the request asks for.
+    shows: (rows, _sent, fx) => assigneeIs(rows, fx, true),
   }),
   'PATCH /api/tasks/:id/completion-mode': task({
     state: taskRow,
     body: async (fx, set) => ({
       completionMode: await column(fx, 'SELECT completion_mode FROM tasks WHERE id = $1', [idOf(fx, set, 'task')]) === 'all' ? 'any' : 'all',
     }),
+    shows: (rows, sent) => rows.some(row => row.completion_mode === sent.completionMode),
   }),
-  'POST /api/tasks/:id/followers': task({ state: rowsOf('task_followers', 'task_id', 'task'), body: (fx, set) => ({ userId: colleagueOf(fx, set) }) }),
+  'POST /api/tasks/:id/followers': task({
+    state: rowsOf('task_followers', 'task_id', 'task'),
+    body: (fx, set) => ({ userId: colleagueOf(fx, set) }),
+    shows: (rows, sent) => rows.some(row => row.user_id === sent.userId),
+  }),
   'PATCH /api/tasks/:id/parent': task({
     state: taskRow,
     prepare: (fx, set) => spareTask(fx, 'parent', set),
     body: (fx, set) => ({ parentId: spare(fx, 'parent', set) }),
+    shows: (rows, sent) => rows.some(row => row.parent_id === sent.parentId),
   }),
   'POST /api/tasks/:id/reopen': task({
     state: together(taskRow, assignees),
     prepare: (fx, set) => assignment(fx, set, true),
+    shows: (rows, _sent, fx) => assigneeIs(rows, fx, false) && rows.some(row => row.status === 'open'),
   }),
   // The twin deletes first and the task is put back, so the route has something left to delete as its own control.
   'OVERRIDE DELETE /api/tasks/:id': task({
     state: taskRow,
+    shows: deleted,
     rank: 1,
     restore: async fx => { await fx.db.query('UPDATE tasks SET deleted_at = NULL WHERE id = $1', [idOf(fx, 'a', 'task')]) },
   }),
-  'DELETE /api/tasks/:id': task({ state: taskRow, rank: 2 }),
+  'DELETE /api/tasks/:id': task({ state: taskRow, shows: deleted, rank: 2 }),
 }
 
 // ── Task lists ───────────────────────────────────────────────────────────────────────────────────────
@@ -172,10 +203,26 @@ const archived = async (fx: MultiOrgFixture, set: ObjectSet, value: 'now()' | 'N
 }
 
 const LIST_WRITES: Readonly<Record<string, SealedWrite>> = {
-  'PATCH /api/task-lists/:id': list({ state: listRow, body: () => ({ name: 'renamed-by-owner' }) }),
-  'POST /api/task-lists/:id/archive': list({ state: listRow, restore: fx => archived(fx, 'a', 'NULL') }),
-  'POST /api/task-lists/:id/unarchive': list({ state: listRow, prepare: (fx, set) => archived(fx, set, 'now()') }),
-  'POST /api/task-lists/:id/groups': list({ state: listGroups, body: () => ({ name: 'group-by-owner' }) }),
+  'PATCH /api/task-lists/:id': list({
+    state: listRow,
+    body: () => ({ name: 'renamed-by-owner' }),
+    shows: (rows, sent) => rows.some(row => row.name === sent.name),
+  }),
+  'POST /api/task-lists/:id/archive': list({
+    state: listRow,
+    shows: rows => rows.some(row => row.archived_at !== null),
+    restore: fx => archived(fx, 'a', 'NULL'),
+  }),
+  'POST /api/task-lists/:id/unarchive': list({
+    state: listRow,
+    prepare: (fx, set) => archived(fx, set, 'now()'),
+    shows: rows => rows.some(row => row.archived_at === null),
+  }),
+  'POST /api/task-lists/:id/groups': list({
+    state: listGroups,
+    body: () => ({ name: 'group-by-owner' }),
+    shows: (rows, sent) => rows.some(row => row.name === sent.name),
+  }),
   'PUT /api/task-lists/:id/groups/order': list({
     state: listGroups,
     // Only the control needs two groups to swap: a refusal comes before the order is read.
@@ -187,13 +234,19 @@ const LIST_WRITES: Readonly<Record<string, SealedWrite>> = {
       const ids = (found.rows as Array<{ id: string }>).map(row => row.id)
       return { expectedOrder: ids, order: [...ids].reverse() }
     },
+    shows: (rows, sent) => [...rows].sort((x, y) => x.position - y.position).map(row => row.id).join() === sent.order.join(),
   }),
   'POST /api/task-lists/:id/items': list({
     state: rowsOf('task_list_items', 'list_id', 'taskList'),
     prepare: (fx, set) => spareTask(fx, 'item', set),
     body: (fx, set) => ({ taskId: spare(fx, 'item', set) }),
+    shows: (rows, sent) => rows.some(row => row.task_id === sent.taskId),
   }),
-  'POST /api/task-lists/:id/members': list({ state: listMembers, body: (fx, set) => ({ userId: colleagueOf(fx, set), role: 'read' }) }),
+  'POST /api/task-lists/:id/members': list({
+    state: listMembers,
+    body: (fx, set) => ({ userId: colleagueOf(fx, set), role: 'read' }),
+    shows: (rows, sent) => rows.some(row => row.user_id === sent.userId && row.role === sent.role),
+  }),
   'POST /api/task-lists/:id/transfer-owner': list({
     state: listMembers,
     prepare: async (fx, set) => {
@@ -201,6 +254,8 @@ const LIST_WRITES: Readonly<Record<string, SealedWrite>> = {
         [idOf(fx, set, 'taskList'), colleagueOf(fx, set)])
     },
     body: (fx, set) => ({ userId: colleagueOf(fx, set) }),
+    shows: (rows, sent, fx) => rows.some(row => row.user_id === sent.userId && row.role === 'owner')
+      && rows.some(row => row.user_id === fx.users.aMember && row.role === 'edit'),
     restore: async (fx) => {
       const id = idOf(fx, 'a', 'taskList')
       await fx.db.query(`UPDATE task_list_members SET role = 'edit' WHERE list_id = $1 AND user_id = $2`, [id, fx.users.aAdmin])
@@ -253,6 +308,7 @@ const DIRECTORY_WRITES: Readonly<Record<string, SealedWrite>> = {
           FROM directory_integrations WHERE id = $1`, [idOf(fx, set, 'integration')])
     },
     body: () => ({ expectedRevision: 1, capabilities: { notification: false } }),
+    shows: (rows, sent) => rows.some(row => row.notification_enabled === false && Number(row.revision) === sent.expectedRevision + 1),
   }),
   [`PUT ${DIRECTORY}`]: directory({
     state: connectionRow,
@@ -260,33 +316,54 @@ const DIRECTORY_WRITES: Readonly<Record<string, SealedWrite>> = {
       const { corpId, appKey } = bindingOf(fx, set)
       return { name: `${fx.objects[set].marker}-renamed-by-owner`, corpId, appKey }
     },
+    shows: (rows, sent) => rows.some(row => row.name === sent.name),
   }),
-  [`PUT ${DIRECTORY}/approval-card-config`]: directory({ state: connectionRow, body: () => ({ publicAppUrl: 'https://s2a.example.test' }) }),
-  [`POST ${DIRECTORY}/approval-card-config/secret/generate`]: directory({ state: connectionRow }),
+  [`PUT ${DIRECTORY}/approval-card-config`]: directory({
+    state: connectionRow,
+    body: () => ({ publicAppUrl: 'https://s2a.example.test' }),
+    shows: (rows, sent) => rows.some(row => row.config?.approvalCardPublicAppUrl === sent.publicAppUrl),
+  }),
+  [`POST ${DIRECTORY}/approval-card-config/secret/generate`]: directory({
+    state: connectionRow,
+    shows: rows => rows.some(row => Boolean(row.config?.approvalCardLinkSecret)),
+  }),
   [`PUT ${DIRECTORY}/identity`]: directory({
     state: connectionRow,
     body: (fx, set) => {
       const { corpId, appKey, corpName, appName } = bindingOf(fx, set)
       return { corpId, appKey, corpName, appName: `${appName}-confirmed-again`, confirm: true, appCorpId: corpId, appCorpName: corpName }
     },
+    shows: (rows, sent) => rows.some(row => row.config?.appName === sent.appName && row.config?.identityVerification?.appName === sent.appName),
   }),
   [`POST ${DIRECTORY}/member-batch`]: directory({
     state: directoryAccounts,
     body: batchSelection,
+    shows: (rows, sent) => rows.some(row => row.external_user_id === sent.members[0].externalUserId),
     accepted: reply => reply.data?.data?.items?.[0]?.status === 'changed',
   }),
   [`POST ${DIRECTORY}/single-member-intake`]: directory({
     state: directoryAccounts,
     body: (fx, set) => ({ externalUserId: directoryMemberIds(fx.objects[set].marker).intake }),
+    shows: (rows, sent) => rows.some(row => row.external_user_id === sent.externalUserId),
     accepted: reply => reply.data?.data?.status === 'claimed',
   }),
-  [`POST ${DIRECTORY}/sync`]: directory({ state: together(directoryAccounts, rowsOf('directory_sync_runs', 'integration_id', 'integration')) }),
+  [`POST ${DIRECTORY}/sync`]: directory({
+    state: together(directoryAccounts, rowsOf('directory_sync_runs', 'integration_id', 'integration')),
+    // Nothing else takes this member in, so only a run that pulled the directory puts them there.
+    shows: (rows, _sent, fx) => rows.some(row => row.external_user_id === directoryMemberIds(fx.objects.a.marker).extra),
+  }),
   [`PUT ${DIRECTORY}/web-login`]: directory({
     state: rowsOf('directory_web_login', 'integration_id', 'integration'),
     body: () => ({ redirectUri: 'https://s2a.example.test/login/dingtalk/callback' }),
+    shows: (rows, sent) => rows.some(row => row.redirect_uri === sent.redirectUri),
   }),
   // Disabling the connection ends every other write on it.
-  [`POST ${DIRECTORY}/disable`]: directory({ state: connectionRow, body: () => ({ scope: 'integration' }), rank: 3 }),
+  [`POST ${DIRECTORY}/disable`]: directory({
+    state: connectionRow,
+    body: () => ({ scope: 'integration' }),
+    shows: rows => rows.some(row => row.config?.connectionDisabled === true),
+    rank: 3,
+  }),
 }
 
 export const SEALED_WRITES: Readonly<Record<string, SealedWrite>> = {
@@ -296,6 +373,7 @@ export const SEALED_WRITES: Readonly<Record<string, SealedWrite>> = {
     refusal: 'GROUP_NOT_FOUND',
     owner: 'aMember',
     body: () => ({ name: 'renamed-by-owner' }),
+    shows: (rows, sent) => rows.some(row => row.name === sent.name),
   },
   ...TASK_WRITES,
   ...LIST_WRITES,

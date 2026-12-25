@@ -102,8 +102,7 @@ const NOT_ASKED: readonly string[] = ['GET /api/auth/dev-token']
 /** What each signed-ticket entry answers a caller who brings no ticket: its status, and the reason it gives. */
 const NO_TICKET: Readonly<Record<string, readonly [status: number, reason: string]>> = {
   'POST /api/auth/dingtalk/callback': [400, 'Missing required parameter: code'],
-  // Container login is off unless a deployment turns it on; no ticket is even looked for.
-  'POST /api/auth/login/dingtalk/container': [404, 'container_login_disabled'],
+  'POST /api/auth/login/dingtalk/container': [400, 'Missing required parameter: authCode'],
   'POST /api/auth/invite/accept': [400, 'Invite token and password are required'],
   'GET /api/auth/invite/preview': [400, 'Invite token is required'],
   'POST /api/auth/refresh-token': [400, 'Token is required'],
