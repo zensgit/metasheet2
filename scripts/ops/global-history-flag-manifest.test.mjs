@@ -1058,6 +1058,8 @@ test('MULTI_ORG_ENABLED rules (MO-S1): needs its three prerequisites, excludes u
   assert.ok(ids({ ...good, DINGTALK_AUTH_AUTO_LINK_EMAIL: 'yes' }).includes(unscoped))
   assert.ok(ids({ ...good, DINGTALK_AUTH_AUTO_PROVISION: 'on' }).includes(unscoped))
   assert.ok(ids({ ...good, RBAC_BYPASS: 'true' }).includes(unscoped))
+  assert.ok(ids({ ...good, ENABLE_METRICS_STREAM: 'true' }).includes(unscoped))
+  assert.ok(!ids({ ...good, ENABLE_METRICS_STREAM: 'TRUE' }).includes(unscoped), 'the metrics stream takes the exact literal only')
   assert.ok(ids({ ...good, ENABLE_PLM: undefined }).includes(unscoped), 'PLM is on when unset')
   assert.ok(!ids({ ...good, MULTI_ORG_ENABLED: 'false', ENABLE_PLM: undefined }).includes(unscoped))
   // The attendance product mode turns PLM off whatever ENABLE_PLM says (N1): no conflict there, only there.
@@ -2552,7 +2554,7 @@ test('MULTI_ORG_ENABLED: exact true (no case folding), danger high, its prerequi
     'DINGTALK_INTEGRATION_SCOPED_CREDENTIALS_ENABLED',
     'EXTERNAL_LOGIN_REALTIME_REVALIDATION_ENABLED',
   ])
-  assert.deepEqual(spec.conflictsWith, ['DINGTALK_AUTH_AUTO_LINK_EMAIL', 'DINGTALK_AUTH_AUTO_PROVISION', 'RBAC_BYPASS', 'ENABLE_PLM'])
+  assert.deepEqual(spec.conflictsWith, ['DINGTALK_AUTH_AUTO_LINK_EMAIL', 'DINGTALK_AUTH_AUTO_PROVISION', 'RBAC_BYPASS', 'ENABLE_PLM', 'ENABLE_METRICS_STREAM'])
   assert.equal(spec.source, 'packages/core-backend/src/org/multi-org-mode.ts#isMultiOrgEnabled')
   const module = readRepoSource(spec.source.split('#')[0])
   assert.match(module, /export function isMultiOrgEnabled\(env: NodeJS\.ProcessEnv = process\.env\): boolean \{\n  return env\.MULTI_ORG_ENABLED === 'true'\n\}/)

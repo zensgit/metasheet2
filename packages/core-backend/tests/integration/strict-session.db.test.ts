@@ -40,7 +40,7 @@ suite('MO-S1 strict sessions: one verified, active organization per session requ
   const people = {
     platform: `ss_platform_${uid()}`, rbacAdmin: `ss_rbac_admin_${uid()}`, wildcard: `ss_wildcard_${uid()}`,
     roleWildcard: `ss_role_wildcard_${uid()}`, legacyWildcard: `ss_legacy_wildcard_${uid()}`, flagOnly: `ss_flag_only_${uid()}`, memberB: `ss_member_b_${uid()}`, twoOrgs: `ss_two_${uid()}`,
-    leaver: `ss_leaver_${uid()}`, memberC: `ss_member_c_${uid()}`, halfSuspended: `ss_half_${uid()}`,
+    leaver: `ss_leaver_${uid()}`, memberC: `ss_member_c_${uid()}`, halfSuspended: `ss_half_${uid()}`, adminB: `ss_admin_b_${uid()}`,
   }
   const GROUPS = '/api/approval-template-groups'
   /** A data route with no organization check of its own: whatever refuses a session here is the strict gate. */
@@ -115,6 +115,7 @@ suite('MO-S1 strict sessions: one verified, active organization per session requ
       leaver: { orgs: [orgB], permissions: ['approvals:read'] },
       memberC: { orgs: [orgC], permissions: ['approvals:read'] },
       halfSuspended: { orgs: [orgA, orgD], permissions: ['approvals:read'] },
+      adminB: { orgs: [orgB], role: 'admin', isAdmin: true, rbacRole: 'admin', permissions: [] },
     }
     for (const [who, id] of Object.entries(people) as Array<[keyof typeof people, string]>) {
       const account = accounts[who]
@@ -345,6 +346,157 @@ suite('MO-S1 strict sessions: one verified, active organization per session requ
       const both = await loginSource()
       expect(both).toEqual({ webSelection: unresolved, environment: unresolved, met: false })
       expect(JSON.stringify(both)).not.toContain(corp)
+    } finally {
+      delete process.env.DINGTALK_APP_KEY
+    }
+  })
+
+  /** Runs `work` with the organization suspended, then puts it back. */
+  async function whileSuspended(org: string, work: () => Promise<void>): Promise<void> {
+    const before = String((await db.query('SELECT status FROM orgs WHERE org_id = $1', [org])).rows[0].status)
+    await db.query(`UPDATE orgs SET status = 'suspended' WHERE org_id = $1`, [org])
+    try { await work() } finally { await db.query('UPDATE orgs SET status = $2 WHERE org_id = $1', [org, before]) }
+  }
+
+  /** A DingTalk binding, which signed-in public forms ask for. */
+  async function bind(userId: string): Promise<void> {
+    const key = uid()
+    await db.query(`INSERT INTO user_external_identities (provider, external_key, local_user_id, corp_id, provider_open_id)
+      VALUES ('dingtalk', $1, $2, $3, $4)`, [`ss-ext-${key}`, userId, `ss-corp-${key}`, `ss-open-${key}`])
+  }
+
+  it('a public-form request with a wrong token gets nothing through a session that has no usable organization', async () => {
+    // A platform administrator may do anything on a sheet: only the gate stands between this session and the data.
+    const platform = await signIn(people.platform)
+    const record = (await db.query('SELECT id, data FROM meta_records WHERE sheet_id = $1 AND data ->> $2 = $3',
+      [sheet.id, sheet.field, SEEDED])).rows[0] as { id: string; data: unknown }
+    const wrong = `/api/multitable/form-context?sheetId=${sheet.id}&viewId=${sheet.view}&publicToken=not-the-token`
+    const submit = `/api/multitable/views/${sheet.view}/submit`
+    // Compatibility mode falls back to the session's own permissions here, which is what the strict server must not do.
+    expect((await call(compat, 'GET', `${wrong}&recordId=${record.id}`, platform)).status).toBe(200)
+
+    const read = await call(strict, 'GET', `${wrong}&recordId=${record.id}`, platform)
+    const created = await call(strict, 'POST', submit, platform, { publicToken: 'not-the-token', data: { [sheet.field]: 'taken-create' } })
+    const updated = await call(strict, 'POST', submit, platform,
+      { publicToken: 'not-the-token', recordId: record.id, data: { [sheet.field]: 'taken-update' } })
+    for (const [label, reply] of [['read', read], ['create', created], ['update', updated]] as const) {
+      expect([label, reply.status, reply.code]).toEqual([label, 403, 'SESSION_ORG_REQUIRED'])
+    }
+    expect((await db.query('SELECT data FROM meta_records WHERE id = $1', [record.id])).rows[0].data).toEqual(record.data)
+    expect((await db.query(`SELECT 1 FROM meta_records WHERE sheet_id = $1 AND data ->> $2 LIKE 'taken-%'`, [sheet.id, sheet.field])).rows)
+      .toHaveLength(0)
+
+    const member = await signIn(people.memberC)
+    await whileSuspended(orgC, async () => {
+      const reply = await call(strict, 'GET', wrong, member)
+      expect([reply.status, reply.code]).toEqual([403, 'ORG_NOT_ACTIVE'])
+    })
+  })
+
+  it('a signed-in public form is not open to a session that has no usable organization', async () => {
+    const view = `ss-dt-view-${uid()}`, token = `ss-dt-${uid()}`
+    await db.query(`INSERT INTO meta_views (id, sheet_id, name, type, config) VALUES ($1, $2, 'Signed-in form', 'form', $3::jsonb)`,
+      [view, sheet.id, JSON.stringify({ publicForm: { enabled: true, publicToken: token, accessMode: 'dingtalk' } })])
+    await bind(people.platform)
+    await bind(people.memberB)
+    const context = `/api/multitable/form-context?sheetId=${sheet.id}&viewId=${view}&publicToken=${token}`
+    const platform = await signIn(people.platform)
+    expect((await call(compat, 'GET', context, platform)).status).toBe(200)
+    expect((await call(strict, 'GET', context, await signIn(people.memberB))).status).toBe(200)
+
+    const read = await call(strict, 'GET', context, platform)
+    expect([read.status, read.code]).toEqual([403, 'SESSION_ORG_REQUIRED'])
+    const submitted = await call(strict, 'POST', `/api/multitable/views/${view}/submit`, platform,
+      { publicToken: token, data: { [sheet.field]: 'signed-in-without-org' } })
+    expect([submitted.status, submitted.code]).toEqual([403, 'SESSION_ORG_REQUIRED'])
+    expect((await db.query('SELECT 1 FROM meta_records WHERE sheet_id = $1 AND data ->> $2 = $3',
+      [sheet.id, sheet.field, 'signed-in-without-org'])).rows).toHaveLength(0)
+  })
+
+  it('the directory administration routes of a strict server act in the session organization', async () => {
+    const own = await connect(orgB, 'directory-own', `corp-do-${uid()}`, `do-${uid()}`)
+    const other = await connect(orgA, 'directory-other', `corp-dx-${uid()}`, `dx-${uid()}`)
+    const token = await signIn(people.adminB)
+    const list = await call(strict, 'GET', '/api/admin/directory/integrations', token)
+    expect(list.status, JSON.stringify(list.data)).toBe(200)
+    const items = list.data.data.items as Array<{ id: string; orgId: string }>
+    expect([...new Set(items.map(item => item.orgId))]).toEqual([orgB])
+    expect(items.map(item => item.id)).toContain(own)
+
+    const overwrite = await call(strict, 'PUT', '/api/admin/directory/dingtalk/work-notification', token,
+      { integrationId: other, agentId: '99999999' })
+    expect([overwrite.status, overwrite.code]).toEqual([404, 'DIRECTORY_INTEGRATION_NOT_FOUND'])
+  })
+
+  it('a suspended organization shows nothing of itself: not its profile, not its claim to the plugin host', async () => {
+    await whileSuspended(orgD, async () => {
+      await db.query(`INSERT INTO org_profiles (org_id, name, version, updated_by) VALUES ($1, 'Suspended company', 1, $2)`,
+        [orgD, people.platform])
+      const token = await signIn(people.halfSuspended)
+      const mine = await call(strict, 'GET', '/api/org-profiles/mine', token)
+      expect(mine.status, JSON.stringify(mine.data)).toBe(200)
+      expect((mine.data.data.items as Array<{ orgId: string }>).map(item => item.orgId)).toEqual([orgA])
+      expect(JSON.stringify(mine.data)).not.toContain('Suspended company')
+      const before = await call(compat, 'GET', '/api/org-profiles/mine', token)
+      expect((before.data.data.items as Array<{ orgId: string }>).map(item => item.orgId)).toEqual([orgA, orgD].sort())
+    })
+
+    const member = await signIn(people.memberC)
+    type Host = { createCoreAPI(): { auth: { verifyToken(token: string): Promise<{ tenantId?: string } | null> } } }
+    const seenBy = (server: ServerLike) => (server as unknown as Host).createCoreAPI().auth.verifyToken(member)
+    await whileSuspended(orgC, async () => {
+      expect((await seenBy(compat))?.tenantId).toBe(orgC)
+      const hosted = await seenBy(strict)
+      expect(hosted).not.toBeNull()
+      expect(hosted?.tenantId).toBeUndefined()
+    })
+  })
+
+  it('a profile write is refused when its organization is suspended while it waits for the account row', async () => {
+    const token = await signIn(people.adminB)
+    const holder = await db.connect()
+    const status = String((await db.query('SELECT status FROM orgs WHERE org_id = $1', [orgB])).rows[0].status)
+    try {
+      await holder.query('BEGIN')
+      await holder.query('SELECT 1 FROM users WHERE id = $1 FOR UPDATE', [people.adminB])
+      const write = call(strict, 'PUT', '/api/admin/org-profile', token, { name: 'Written while suspended', shortName: null, expectedVersion: 0 })
+      // The write is past the gate once it waits for the row held above.
+      await vi.waitFor(async () => {
+        const waiting = await db.query(`SELECT 1 FROM pg_stat_activity
+          WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%FROM users WHERE id = $1 FOR SHARE%'`)
+        expect(waiting.rows).toHaveLength(1)
+      }, { timeout: 10_000, interval: 50 })
+      await db.query(`UPDATE orgs SET status = 'suspended' WHERE org_id = $1`, [orgB])
+      await holder.query('COMMIT')
+      const reply = await write
+      expect([reply.status, reply.code]).toEqual([403, 'SESSION_ORG_NOT_MEMBER'])
+      expect((await db.query('SELECT 1 FROM org_profiles WHERE org_id = $1', [orgB])).rows).toHaveLength(0)
+    } finally {
+      await holder.query('ROLLBACK').catch(() => undefined)
+      holder.release()
+      await db.query('UPDATE orgs SET status = $2 WHERE org_id = $1', [orgB, status])
+    }
+  })
+
+  it('readiness does not count a suspended organization: neither its administrators as placed nor its source as usable', async () => {
+    const corp = `corp-sus-${uid()}`, appKey = `sus-app-${uid()}`
+    await connect(orgB, 'suspended-source', corp, appKey)
+    await db.query('DELETE FROM directory_web_login')
+    const token = await signIn(people.platform)
+    const readiness = async () => {
+      const report = await call(strict, 'GET', '/api/admin/directory/sources/readiness', token)
+      expect(report.status, JSON.stringify(report.data)).toBe(200)
+      return report.data.data.strictMode as { platformAdministratorsWithoutOrganization: number; loginSource: unknown }
+    }
+    process.env.DINGTALK_APP_KEY = appKey
+    try {
+      const active = await readiness()
+      expect(active.loginSource).toEqual({ webSelection: none, environment: resolved, met: true })
+      await whileSuspended(orgB, async () => {
+        const suspended = await readiness()
+        expect(suspended.loginSource).toEqual({ webSelection: none, environment: unresolved, met: false })
+        expect(suspended.platformAdministratorsWithoutOrganization).toBe(active.platformAdministratorsWithoutOrganization + 1)
+      })
     } finally {
       delete process.env.DINGTALK_APP_KEY
     }

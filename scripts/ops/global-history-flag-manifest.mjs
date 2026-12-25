@@ -1549,7 +1549,7 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
       'DINGTALK_INTEGRATION_SCOPED_CREDENTIALS_ENABLED',
       'EXTERNAL_LOGIN_REALTIME_REVALIDATION_ENABLED',
     ],
-    conflictsWith: ['DINGTALK_AUTH_AUTO_LINK_EMAIL', 'DINGTALK_AUTH_AUTO_PROVISION', 'RBAC_BYPASS', 'ENABLE_PLM'],
+    conflictsWith: ['DINGTALK_AUTH_AUTO_LINK_EMAIL', 'DINGTALK_AUTH_AUTO_PROVISION', 'RBAC_BYPASS', 'ENABLE_PLM', 'ENABLE_METRICS_STREAM'],
     danger: 'high',
     purpose:
       "MO-A2b (multi-organization ADR v5 A.2, C.0). Default OFF; only the byte-exact literal 'true' turns it on (no trim, no case folding). Strict multi-organization mode needs it AND the build seal MULTI_ORG_ISOLATION_BUILD_COMPLETE, which stays false until MO-S3, so on builds before MO-S3 it never makes a process strict. On: the platform administrator may close the organization registry (POST /api/admin/orgs/registry/close, one way); off, that command answers 409 MULTI_ORG_DISABLED before any read. It never relaxes the database and never reopens a fenced process: once the persisted multi_org_data latch is down, a process that is not strict serves only health, session and platform-organization endpoints and starts no consumer, whatever this variable says. Strict (MO-S1): a session request acts in the organization of its verified claim only (no x-tenant-id backfill), a request without an active organization is refused, and suspended or closed organizations are not issued. ENABLE_PLM is on when unset, except under PRODUCT_MODE=attendance, where PLM is off whatever it says. Every process must carry the same value. Turning it on, and closing the registry, are separate owner decisions.",
@@ -1565,7 +1565,7 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
         kind: 'conflicts',
         id: 'multi-org-with-unscoped-login-or-bypass',
         description:
-          'MULTI_ORG_ENABLED is on together with DingTalk e-mail auto-link, auto-provision, RBAC_BYPASS or PLM: each admits or authorizes people without regard to organization.',
+          'MULTI_ORG_ENABLED is on together with DingTalk e-mail auto-link, auto-provision, RBAC_BYPASS, PLM or the metrics stream: each admits or authorizes people, or serves data, without regard to organization.',
       },
     ],
   },

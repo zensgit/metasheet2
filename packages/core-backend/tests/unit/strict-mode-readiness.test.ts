@@ -34,12 +34,15 @@ afterEach(() => {
 })
 
 type Row = Record<string, unknown>
-/** `connections`: what the sign-in selection returns, by application key. `saved`: the web selection row. */
-function reads(options: { connections?: Record<string, Row[]>; bound?: boolean; admins?: string; saved?: Row } = {}) {
+/** `connections`: what the sign-in selection returns, by application key. `saved`: the web selection row.
+ *  `movedToStrict`: connection ids moved to strict DingTalk login. */
+function reads(options: { connections?: Record<string, Row[]>; bound?: boolean; admins?: string; saved?: Row; movedToStrict?: string[] } = {}) {
   return vi.fn(async (sql: string, params?: unknown[]) => {
     if (/FROM directory_web_login/.test(sql)) return { rows: options.saved ? [options.saved] : [] }
     if (/FROM directory_integrations/.test(sql)) return { rows: options.connections?.[String(params?.[0])] ?? [] }
     if (/FROM org_directory_sources/.test(sql)) return { rows: options.bound ? [{ found: 1 }] : [] }
+    if (/to_regclass\('directory_connection_login_scope'\)/.test(sql)) return { rows: [{ present: options.movedToStrict !== undefined }] }
+    if (/FROM directory_connection_login_scope/.test(sql)) return { rows: options.movedToStrict?.includes(String(params?.[0])) ? [{ found: 1 }] : [] }
     if (/FROM users u/.test(sql)) return { rows: [{ count: options.admins ?? '0' }] }
     throw new Error(`unexpected statement: ${sql}`)
   })
@@ -215,6 +218,51 @@ describe('MO-S1 readiness: sign-in applications and platform administrators', ()
     const bound = query.mock.calls.find(([sql]) => /FROM org_directory_sources/.test(sql))!
     expect(bound[0]).toContain('tenant_key = lower($2)')
     expect(bound[1]).toEqual(['org-a', 'Corp-A'])
+  })
+
+  it('does not resolve an application whose enterprise the allowlist refuses', async () => {
+    satisfy()
+    process.env.DINGTALK_APP_KEY = 'env-app'
+    process.env.DINGTALK_ALLOWED_CORP_IDS = 'corp-other'
+    const report = await readStrictModeReadiness(reads({ connections: { 'env-app': [connection] }, bound: true }))
+    expect(report.loginSource).toEqual({ webSelection: none, environment: unresolved, met: false })
+  })
+
+  it('does not resolve a connection moved to strict DingTalk login, which this build does not sign in', async () => {
+    satisfy()
+    process.env.DINGTALK_APP_KEY = 'env-app'
+    const moved = await readStrictModeReadiness(reads({ saved, connections: { 'env-app': [connection], 'web-app': [connection] }, bound: true, movedToStrict: ['c1'] }))
+    expect(moved.loginSource).toEqual({ webSelection: unresolved, environment: unresolved, met: false })
+    const other = await readStrictModeReadiness(reads({ saved, connections: { 'env-app': [connection], 'web-app': [connection] }, bound: true, movedToStrict: ['c2'] }))
+    expect(other.loginSource).toEqual({ webSelection: resolved, environment: resolved, met: true })
+  })
+
+  it('does not resolve a saved web application whose secret cannot be read', async () => {
+    satisfy()
+    const report = await readStrictModeReadiness(reads({ saved: { ...saved, secret: 'enc:not-decryptable' }, connections: { 'web-app': [connection] }, bound: true }))
+    expect(report.loginSource).toEqual({ webSelection: unresolved, environment: none, met: false })
+  })
+
+  it('does not resolve when the two names of the application disagree', async () => {
+    satisfy()
+    process.env.DINGTALK_CLIENT_ID = 'env-app'
+    const connections = { 'env-app': [connection], 'other-app': [connection] }
+    process.env.DINGTALK_APP_KEY = 'env-app'
+    expect((await readStrictModeReadiness(reads({ connections, bound: true }))).loginSource.environment).toEqual(resolved)
+    process.env.DINGTALK_APP_KEY = 'other-app'
+    expect((await readStrictModeReadiness(reads({ connections, bound: true }))).loginSource.environment).toEqual(unresolved)
+  })
+
+  it('asks for an active organization only where there is an organization registry', async () => {
+    process.env.DINGTALK_APP_KEY = 'env-app'
+    const statements = async (registry: boolean) => {
+      const query = reads({ connections: { 'env-app': [connection] }, bound: true })
+      await readStrictModeReadiness(query, registry)
+      const texts = query.mock.calls.map(([sql]) => sql)
+      return [texts.find(sql => /FROM org_directory_sources/.test(sql))!, texts.find(sql => /FROM users u/.test(sql))!]
+    }
+    for (const sql of await statements(true)) expect(sql).toMatch(/\borgs o\b[\s\S]*o\.status = 'active'/)
+    for (const sql of await statements(false)) expect(sql).not.toMatch(/\borgs\b/)
   })
 
   it('counts platform administrators without an organization without blocking on them', async () => {

@@ -36,6 +36,7 @@ import { assignUserRoles } from '../rbac/role-assignment'
 import { lockNamespaceAdmissionWrites } from '../rbac/namespace-admission'
 import { evaluateUserAuthenticationGate } from './user-activation'
 import { isMultiOrgStrict } from '../org/multi-org-mode'
+import { readSessionOrgState } from '../org/org-membership'
 import { isRecoveryAuthorityBusyError } from '../multitable/recovery-authorization-stability'
 import { isSessionRenewalBusyError, lockUserAccessShared } from './user-access-lock'
 
@@ -280,11 +281,23 @@ export class AuthService {
         return null
       }
       if (sessionClass === 'strict') {
+        const strict = options?.multiOrgStrict ?? isMultiOrgStrict()
         return await userAccessTransaction(async (client) => {
           await client.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
-          return verifyPersistedStrictSession({
+          const principal = await verifyPersistedStrictSession({
             query: (sql, params) => client.query(sql, params),
           }, payload)
+          if (!principal || !strict) return principal
+          // MO-S1: as for an ordinary session, a strict server keeps the organization on the caller only while they
+          // can act in it. The session itself stays good for the session endpoints.
+          const state = await readSessionOrgState(
+            async (sql, params) => ({ rows: (await client.query(sql, params)).rows ?? [] }),
+            principal.id,
+            principal.tenantId,
+          )
+          if (state === 'active') return principal
+          const { tenantId: _tenantId, ...withoutOrg } = principal
+          return withoutOrg
         })
       }
       const userId = this.resolveTokenUserId(payload)

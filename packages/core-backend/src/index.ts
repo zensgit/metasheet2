@@ -922,6 +922,12 @@ export class MetaSheetServer {
     this.registerInternalPluginApis()
   }
 
+  /** MO-S1: this server's mode for a token check made outside a request, added only when strict. */
+  private strictTokenOptions(): [options?: { multiOrgStrict: boolean }] {
+    // Optional: the plugin SDK factory is also exercised on a bare prototype, which has no fence and is not strict.
+    return this.multiOrgFence?.isStrict() ? [{ multiOrgStrict: true }] : []
+  }
+
   /**
    * 创建核心API
    */
@@ -1638,7 +1644,7 @@ export class MetaSheetServer {
         verifyToken: async (token: string) => {
           const sessionClass = classifyVerifiedSessionPayload(authService.readTokenPayload(token))
           if (sessionClass === 'strict' || sessionClass === 'conflict') return null
-          return await authService.verifyToken(token)
+          return await authService.verifyToken(token, ...this.strictTokenOptions())
         },
         checkPermission: (user: UserInfo, resource: string, action: string) => {
           // Convert UserInfo to User for authService
@@ -5364,7 +5370,7 @@ export class MetaSheetServer {
     try {
       const collabService = this.injector.get(ICollabService)
       collabService.setTokenVerifier(async (token: string) => {
-        const user = await authService.verifyToken(token)
+        const user = await authService.verifyToken(token, ...this.strictTokenOptions())
         return user?.id?.toString() ?? null
       })
       collabService.setSheetRoomAuthChecker(async ({ sheetId, userId }) => {
@@ -5506,7 +5512,7 @@ export class MetaSheetServer {
         // JWT token verifier: verify token, extract trusted userId
         yjsWsAdapter.setTokenVerifier(async (token: string) => {
           try {
-            const user = await authService.verifyToken(token)
+            const user = await authService.verifyToken(token, ...this.strictTokenOptions())
             return user?.id?.toString() ?? null
           } catch {
             return null
