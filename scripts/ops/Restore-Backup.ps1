@@ -93,7 +93,7 @@ try {
   # From here on as postgres on the same server. A password is only asked for when the server wants one.
   Clear-Settings
   foreach ($name in $settings.Keys) { if ($name -like 'PGSSL*') { [Environment]::SetEnvironmentVariable($name, $settings[$name]) } }
-  $env:PGCLIENTENCODING = 'UTF8'; $env:PGHOST = $server; $env:PGPORT = $port; $env:PGOPTIONS = '-c search_path=public -c statement_timeout=0'
+  $env:PGCLIENTENCODING = 'UTF8'; $env:PGHOST = $server; $env:PGPORT = $port; $env:PGOPTIONS = '-c search_path=public -c statement_timeout=0 -c lc_messages=C'
   & { $ErrorActionPreference = 'Continue'; $global:LASTEXITCODE = 99; & $tool.psql -X -w -U postgres -d $live -c 'SELECT 1' 2>$null | Out-Null }
   if ($LASTEXITCODE) { $env:PGPASSWORD = [Net.NetworkCredential]::new('', (Read-Host '请输入 postgres 的密码' -AsSecureString)).Password }
   $owner, $encoding, $collate, $ctype, $major, $size, $shown, $here, $data = "$(Psql $live "SELECT pg_get_userbyid(datdba), pg_encoding_to_char(encoding), datcollate, datctype, current_setting('server_version_num')::int / 10000, pg_database_size(oid), pg_size_pretty(pg_database_size(oid)), coalesce(inet_client_addr() = inet_server_addr(), true), current_setting('data_directory') FROM pg_database WHERE datname = current_database();")" -split "`t"
