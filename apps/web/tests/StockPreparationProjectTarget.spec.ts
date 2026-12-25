@@ -368,6 +368,173 @@ describe('opening the registered project preparation table from the project list
   })
 })
 
+describe('PT-YIDA — read what the project page needs to configure Yida targets', () => {
+  const OTHER_VIEW = 'view_syn_other_yida'
+  const DENIED_VIEW = 'view_syn_denied_yida'
+  const target = { ...targetState(), projectNo: PROJECT }
+  const fill = {
+    id: FILL_VIEW, sheetId: SHEET, name: 'Synthetic fill', type: 'grid', hiddenFieldIds: ['fld_hidden_in_view'],
+    config: { stockPreparation: { fillView: { logicalId: 'prep-fill' } } },
+  }
+  const other = { id: OTHER_VIEW, sheetId: SHEET, name: 'Synthetic other', type: 'grid' }
+  const denied = { id: DENIED_VIEW, sheetId: SHEET, name: 'Synthetic denied', type: 'grid' }
+  const field = (id: string, property?: Record<string, unknown>) => ({ id, name: `Synthetic ${id}`, type: 'string', ...(property ? { property } : {}) })
+  const shown = field('fld_shown')
+  const fields = [
+    shown, field('fld_property_hidden', { hidden: true }), field('fld_property_invisible', { visible: false }),
+    field('fld_hidden_in_view'), field('fld_truthy'), field('fld_without_entry'),
+  ]
+  const context = {
+    sheet: { id: SHEET }, capabilities: { canRead: true, canExport: true }, views: [fill, other, denied, { ...denied, id: 'view_syn_no_entry' }],
+    viewPermissions: { [FILL_VIEW]: { canAccess: true }, [OTHER_VIEW]: { canAccess: true }, [DENIED_VIEW]: { canAccess: false } },
+    fieldPermissions: {
+      fld_shown: { visible: true, readOnly: true }, fld_property_hidden: { visible: true }, fld_property_invisible: { visible: true },
+      fld_hidden_in_view: { visible: false }, fld_truthy: { visible: 'true' },
+    },
+  }
+  const targetPath = `/api/integration/stock-preparation/projects/${PROJECT}/target?tenantId=tenant-syn&workspaceId=workspace-syn`
+  const contextPath = `/api/multitable/context?sheetId=${SHEET}&viewId=${FILL_VIEW}`
+  const fieldsPath = `/api/multitable/fields?sheetId=${SHEET}`
+  const paths = () => h.apiFetch.mock.calls.map(([path]) => path)
+  const read = (binding: string | null = SHEET, current = () => true, scope = { ...SCOPE }) =>
+    createStockPreparationProjectTargetApi(scope).readYidaConfiguration!(PROJECT, binding, current)
+  const answers = (...responses: Response[]) => { for (const response of responses) h.apiFetch.mockResolvedValueOnce(response) }
+
+  afterEach(() => { localStorage.removeItem('auth_token') })
+
+  it.each([SHEET, null])('returns only visible fields and accessible views from three private reads (binding %s)', async binding => {
+    answers(ok(target), ok(context), ok({ fields }))
+    expect(await read(binding)).toEqual({ status: 'ready', sheetId: SHEET, viewId: FILL_VIEW, fields: [shown], views: [fill, other] })
+    // GET /multitable/views may insert a default view, so the exact list of requests is the contract.
+    expect(h.apiFetch.mock.calls.map(([path, init]) => [path, init.method ?? 'GET', init.cache, init.body])).toEqual(
+      [targetPath, contextPath, fieldsPath].map(path => [path, 'GET', 'no-store', undefined]))
+  })
+
+  it.each([undefined, null, [], 'all'])('offers no field when the host sent no permission map (%j)', async fieldPermissions => {
+    answers(ok(target), ok({ ...context, fieldPermissions }), ok({ fields }))
+    expect(await read()).toMatchObject({ status: 'ready', fields: [] })
+  })
+
+  it.each([
+    ['absent', ok({ ...target, status: 'absent', sheetId: null, viewId: null }), 'absent'],
+    ['archived', ok({ ...target, status: 'archived' }), 'archived'],
+    ['project sheets off', refused(404, 'STOCK_PREPARATION_PROJECT_SHEETS_DISABLED'), 'sheets-disabled'],
+    ['another 404', refused(404, 'NOT_FOUND'), 'unavailable'],
+    ['the switch code on another status', refused(503, 'STOCK_PREPARATION_PROJECT_SHEETS_DISABLED'), 'unavailable'],
+    ['signed out', refused(401, 'UNAUTHORIZED'), 'unreadable'],
+    ['refused', refused(403, 'FORBIDDEN'), 'unreadable'],
+    ['another sheet', ok({ ...target, sheetId: 'sheet_syn_other' }), 'changed'],
+    ['another project', ok({ ...target, projectNo: 'PRJ-SYN-OTHER' }), 'unavailable'],
+    ['no sheet handle', ok({ ...target, sheetId: null }), 'unavailable'],
+    ['no fill view', ok({ ...target, viewId: null }), 'unavailable'],
+    ['the sheet id as its view', ok({ ...target, viewId: SHEET }), 'unavailable'],
+    ['the to-do view as its fill view', ok({ ...target, viewId: TODO_VIEW }), 'unavailable'],
+  ] as const)('stops at the registry: %s', async (_label, answer, status) => {
+    answers(answer)
+    expect(await read()).toEqual({ status })
+    expect(paths()).toEqual([targetPath])
+  })
+
+  const pilot = { reason: 'stock_prep_pilot' }
+  it.each([
+    ['cannot read', { capabilities: { canRead: false, canExport: true } }, 'unreadable'],
+    ['cannot open the fill view', { viewPermissions: { ...context.viewPermissions, [FILL_VIEW]: { canAccess: false } } }, 'unreadable'],
+    ['no entry for the fill view', { viewPermissions: {} }, 'unreadable'],
+    ['cannot read a pilot sheet', { capabilities: { canRead: false, canExport: false, gridExportClosure: pilot } }, 'unreadable'],
+    ['no export permission', { capabilities: { canRead: true, canExport: false } }, 'no-export'],
+    ['export not stated', { capabilities: { canRead: true } }, 'no-export'],
+    ['a marker that is not one', { capabilities: { canRead: true, canExport: false, gridExportClosure: true } }, 'no-export'],
+    ['closed for the pilot', { capabilities: { canRead: true, canExport: false, gridExportClosure: pilot } }, 'export-closed'],
+    ['another sheet', { sheet: { id: 'sheet_syn_other' } }, 'unavailable'],
+    ['a refusal about another sheet', { sheet: { id: 'sheet_syn_other' }, capabilities: { canRead: false } }, 'unavailable'],
+    ['no capabilities', { capabilities: undefined }, 'unavailable'],
+    ['no view permissions', { viewPermissions: undefined }, 'unavailable'],
+    ['no views', { views: undefined }, 'unavailable'],
+    ['fill view missing', { views: [other] }, 'unavailable'],
+    ['fill view missing everywhere', { views: [other], viewPermissions: { [OTHER_VIEW]: { canAccess: true } } }, 'unavailable'],
+    ['fill view twice', { views: [fill, fill] }, 'unavailable'],
+    ['fill view without its marker', { views: [{ ...fill, config: {} }] }, 'unavailable'],
+    ['an accessible view of another sheet', { views: [fill, { ...other, sheetId: 'sheet_syn_other' }] }, 'unavailable'],
+    ['an accessible view without a name', { views: [fill, { ...other, name: undefined }] }, 'unavailable'],
+    ['an accessible view without a type', { views: [fill, { ...other, type: undefined }] }, 'unavailable'],
+    ['a view with a broken hidden list', { views: [fill, { ...other, hiddenFieldIds: 'fld_shown' }] }, 'unavailable'],
+  ] as const)('stops at the host context: %s', async (_label, patch, status) => {
+    answers(ok(target), ok({ ...context, ...patch }))
+    expect(await read()).toEqual({ status })
+    expect(paths()).toEqual([targetPath, contextPath])
+  })
+
+  it.each([
+    [401, 'unreadable'], [403, 'unreadable'], [404, 'unavailable'], [503, 'unavailable'],
+  ] as const)('names a refusal %i of the context or the fields as %s', async (code, status) => {
+    answers(ok(target), refused(code, 'SYNTHETIC_REFUSAL'))
+    expect(await read()).toEqual({ status })
+    expect(paths()).toEqual([targetPath, contextPath])
+    answers(ok(target), ok(context), refused(code, 'SYNTHETIC_REFUSAL'))
+    expect(await read()).toEqual({ status })
+  })
+
+  it.each([{}, { fields: null }, { fields: [null] }, { fields: [{ name: 'Synthetic', type: 'string' }] },
+    { fields: [{ id: 'fld_shown', type: 'string' }] }, { fields: [{ id: 'fld_shown', name: 'Synthetic' }] },
+  ])('does not offer a partial field list for %j', async data => {
+    answers(ok(target), ok(context), ok(data))
+    expect(await read()).toEqual({ status: 'unavailable' })
+  })
+
+  it.each([1, 2, 3])('reports a network failure at read %i as unavailable', async step => {
+    answers(...[ok(target), ok(context)].slice(0, step - 1))
+    h.apiFetch.mockRejectedValueOnce(new TypeError('synthetic offline'))
+    expect(await read()).toEqual({ status: 'unavailable' })
+    expect(h.apiFetch).toHaveBeenCalledTimes(step)
+  })
+
+  describe.each([1, 2, 3])('when read %i outlives its owner', step => {
+    it.each(['selection', 'account', 'browser scope', 'tenant', 'workspace'])('drops the answer after a change of %s', async reason => {
+      const scope = { ...SCOPE }
+      let current = true
+      const late = ok([target, context, { fields }][step - 1])
+      const body = vi.spyOn(late, 'json')
+      answers(...[ok(target), ok(context)].slice(0, step - 1))
+      h.apiFetch.mockImplementationOnce(async () => {
+        if (reason === 'selection') current = false
+        if (reason === 'account') localStorage.setItem('auth_token', 'synthetic-other-session')
+        if (reason === 'browser scope') localStorage.setItem('tenantId', 'tenant-other')
+        if (reason === 'tenant') scope.tenantId = 'tenant-other'
+        if (reason === 'workspace') scope.workspaceId = 'workspace-other'
+        return late
+      })
+      try {
+        expect(await read(SHEET, () => current, scope)).toEqual({ status: 'changed' })
+      } finally { localStorage.removeItem('tenantId') }
+      expect(body, 'a late answer is not even opened').not.toHaveBeenCalled()
+      expect(h.apiFetch).toHaveBeenCalledTimes(step)
+    })
+
+    it('does not blame permissions for a refusal that arrives late', async () => {
+      let current = true
+      answers(...[ok(target), ok(context)].slice(0, step - 1))
+      h.apiFetch.mockImplementationOnce(async () => { current = false; return refused(403, 'FORBIDDEN') })
+      expect(await read(SHEET, () => current)).toEqual({ status: 'changed' })
+      expect(h.apiFetch).toHaveBeenCalledTimes(step)
+    })
+
+    it('returns nothing private if the session is replaced without a visible difference', async () => {
+      answers(...[ok(target), ok(context)].slice(0, step - 1))
+      h.apiFetch.mockImplementationOnce(async () => { notifyAuthPrincipalChange(); return ok([target, context, { fields }][step - 1]) })
+      expect(await read()).toEqual({ status: 'unavailable' })
+      expect(h.apiFetch).toHaveBeenCalledTimes(step)
+    })
+  })
+
+  it('sends nothing for a stale owner or an unusable locator', async () => {
+    expect(await read(SHEET, () => false)).toEqual({ status: 'changed' })
+    expect(await read('')).toEqual({ status: 'unavailable' })
+    expect(await read('..')).toEqual({ status: 'unavailable' })
+    expect(await createStockPreparationProjectTargetApi(SCOPE).readYidaConfiguration!('..', SHEET, () => true)).toEqual({ status: 'unavailable' })
+    expect(h.apiFetch).not.toHaveBeenCalled()
+  })
+})
+
 describe('PT-TODO — verify the registered project’s pending view for an operator', () => {
   const target = { ...targetState({ may: { create: false, archive: false, restore: false } }), projectNo: PROJECT }
   const todo = { id: TODO_VIEW, sheetId: SHEET, type: 'grid', config: { stockPreparation: { todoView: { logicalId: 'prep-todo' } } } }

@@ -1051,9 +1051,13 @@ const CONTROLS_NOT_ON_THE_QUEUE_VIEW: readonly string[] = Object.freeze([
     }
   })
 
-  it('F-11: the board gates both 宜搭 entries on that predicate, keeps main\'s placeholder, and CREATE waits for the server switch (source pin)', () => {
+  it('F-11: the board gates both 宜搭 entries on that predicate, tells everyone else whom to ask, and CREATE waits for the server switch (source pin)', () => {
     const board = readFileSync(
       resolve(REPO_ROOT, 'apps/web/src/components/integration/stockPreparation/StockPreparationProjectBoardView.vue'),
+      'utf8',
+    )
+    const project = readFileSync(
+      resolve(REPO_ROOT, 'apps/web/src/components/integration/stockPreparation/StockPreparationYidaProjectSettings.vue'),
       'utf8',
     )
     const preview = readFileSync(
@@ -1061,12 +1065,16 @@ const CONTROLS_NOT_ON_THE_QUEUE_VIEW: readonly string[] = Object.freeze([
       'utf8',
     )
     expect(board).toContain('canOpenStockPrepYidaEntries(auth.getAccessSnapshot())')
-    expect(board).toContain('<template v-if="yidaEntriesVisible">')
+    expect(board).toContain(':allowed="yidaEntriesVisible"')
+    expect(project).toContain('<template v-if="allowed">')
+    expect(project).toContain('<div v-if="allowed && open"')
     expect(board).toContain('<StockPreparationYidaPreviewPanel v-if="yidaPreviewOpen && yidaEntriesVisible" />')
-    expect(board).toContain("{{ bi('宜搭推送（需管理员权限）', 'Yida push (admin access required)') }}")
+    expect(project).toContain('宜搭推送目标由平台管理员配置，请联系平台管理员。')
     expect(board).not.toContain('hasPermission')
     // The board label promises no single-row send; only the preview's server-switch-gated entry does.
     expect(board).not.toContain('单行确认')
+    expect(project).not.toContain('hasPermission')
+    expect(project).not.toContain('单行确认')
     // 四步配置 (T-13): the entry shows only on an owner-authorized status reply that reports the send switch ON.
     expect(preview).toContain(`v-if="state?.status === 'initialized' && (state.sendEnabled || ownerSendOpen)"`)
     expect(preview).toContain('v-if="!ownerSendOpen" type="button" data-testid="sp-yida-owner-open"')
