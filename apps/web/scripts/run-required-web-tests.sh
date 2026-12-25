@@ -2322,6 +2322,7 @@ exec npx vitest run \
   StockPreparationProjectBatches.spec.ts \
   StockPreparationProjectBoard \
   StockPreparationProjectDelete \
+  StockPreparationProjectListUrl \
   StockPreparationProjectOverview \
   StockPreparationProjectQuery \
   StockPreparationProjectSync.spec.ts \

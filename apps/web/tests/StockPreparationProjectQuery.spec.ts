@@ -18,7 +18,7 @@ import { createApp, h as render, nextTick, ref, type App as VueApp } from 'vue'
 //   Q-17 projects removed from the list can still be found.
 //   Q-18 an old link's status says how many projects this list groups elsewhere.
 //   Q-19 a filtered link says nothing about matches while the list is being read, and after a failed
-//        read speaks only for the projects this computer remembers.
+//        read speaks only for the projects this computer remembers. Neither state gives a count or a total.
 // The URL half (which keys are written, the old `?tab=`) is in StockPreparationWorkspace.spec.ts.
 
 const h = vi.hoisted(() => ({ locale: 'zh-CN' as string, apiFetch: vi.fn() }))
@@ -324,6 +324,26 @@ describe('a filtered link before the list is read, or when it cannot be (Q-19)',
     home<HTMLButtonElement>('clear-search')!.click()
     await flush()
     expect(listed()).toEqual([A])
+  })
+
+  it.each([
+    ['being read', false, {}], ['being read', false, { q: '甲项目' }],
+    ['unreadable', true, {}], ['unreadable', true, { q: '甲项目' }],
+  ] as const)('gives no total and no chip count while the list is %s (loaded: %s, link %o)', async (_state, loaded, query) => {
+    await mount({ directory: null, loaded, memory, query })
+    const filtered = 'q' in query
+    expect(listed()).toEqual(filtered ? [] : [A])
+    const chips = [...home('filters')!.querySelectorAll('button')].map((button) => button.textContent!.trim())
+    expect(chips.slice(0, 2)).toEqual(['全部', '待确认'])
+    expect(chips.join('')).not.toMatch(/\d/)
+    expect(get('stock-prep-home-project-total')).toBeNull()
+    const footer = get('stock-prep-home-footer')!
+    expect(footer.textContent).not.toMatch(/共 \d+ 个项目/)
+    expect(footer.textContent!.includes('已筛选')).toBe(filtered)
+
+    await mount({ memory, query })
+    expect(chip('all')).toBe(filtered ? '全部1' : '全部3')
+    expect(get('stock-prep-home-project-total')!.textContent).toBe(filtered ? '共 1 个项目' : '共 3 个项目')
   })
 })
 

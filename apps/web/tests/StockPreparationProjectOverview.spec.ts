@@ -1010,12 +1010,18 @@ describe('PO-QUERY — an old 项目查询 link on 项目列表: archived projec
     expect((testid(plain, 'stock-prep-operator-home-archived') as HTMLDetailsElement).open).toBe(false)
   })
 
-  it('an old link with a status keeps the section folded: that page listed archived projects under 「全部」 only', async () => {
-    const root = mount(StockPreparationOperatorHome as Component, { scope: SCOPE, directory: registryDirectory(), directoryLoaded: true, listQuery: query('project-query', { status: 'ready' }) })
+  it.each([{}, { q: PROJECT_ARCHIVED }])('an old link with a status keeps the section folded: that page listed archived projects under 「全部」 only (%o)', async (search) => {
+    const root = mount(StockPreparationOperatorHome as Component, { scope: SCOPE, directory: registryDirectory(), directoryLoaded: true, listQuery: query('project-query', { status: 'ready', ...search }) })
     await flush()
     const section = testid(root, 'stock-prep-operator-home-archived') as HTMLDetailsElement
     expect(section.open).toBe(false)
     expect(archivedNos(root), 'still one click away').toEqual([PROJECT_ARCHIVED])
+  })
+
+  it.each([['project-query', {}], ['home', { status: 'ready' }]])('a search still opens the section: ?tab=%s %o', async (tab, extra) => {
+    const root = mount(StockPreparationOperatorHome as Component, { scope: SCOPE, directory: registryDirectory(), directoryLoaded: true, listQuery: query(tab, { q: PROJECT_ARCHIVED, ...extra }) })
+    await flush()
+    expect((testid(root, 'stock-prep-operator-home-archived') as HTMLDetailsElement).open).toBe(true)
   })
 
   it('search and source apply to archived projects, and the empty list says where the match is', async () => {

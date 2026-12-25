@@ -169,7 +169,7 @@
             :title="filter.key === 'ready' ? bi(readyTooltip.zh, readyTooltip.en) : undefined"
             @click="toggleFilter(filter.key)"
           >
-            {{ filter.label }} <span>{{ filter.count }}</span>
+            {{ filter.label }} <span v-if="countsKnown">{{ filter.count }}</span>
           </button>
         </div>
         <button
@@ -381,7 +381,7 @@
       class="sp-home__archived"
       data-testid="stock-prep-operator-home-archived"
       :data-archived-count="archivedCards.length"
-      :open="(fromQueryPage && activeFilter === 'all') || !!searchTerm"
+      :open="activeFilter === 'all' ? fromQueryPage || !!searchTerm : !!searchTerm && !listQuery?.fromQueryPage"
     >
       <summary class="sp-home__archived-summary" data-testid="stock-prep-operator-home-archived-summary">
         {{ bi(archivedHeading.zh, archivedHeading.en) }}
@@ -437,8 +437,8 @@
     </details>
 
     <footer class="sp-home__footer" data-testid="stock-prep-home-footer">
-      <div v-if="cards.length" class="sp-home__total" role="status" aria-atomic="true">
-        <span data-testid="stock-prep-home-project-total">{{ bi(`共 ${visibleCards.length} 个项目`, `${visibleCards.length} projects`) }}</span>
+      <div v-if="cards.length && (countsKnown || isFiltered)" class="sp-home__total" role="status" aria-atomic="true">
+        <span v-if="countsKnown" data-testid="stock-prep-home-project-total">{{ bi(`共 ${visibleCards.length} 个项目`, `${visibleCards.length} projects`) }}</span>
         <span v-if="isFiltered">{{ bi('已筛选', 'Filtered') }}</span>
       </div>
       <div class="sp-home__tools" :class="{ 'sp-home__tools--expanded': toolsExpanded }">
@@ -703,7 +703,7 @@ const props = withDefaults(
     canEnsureOverview?: boolean
     /** Test seam ONLY (S3) — the project-target client for the refresh. Null in production: built from `scope`. */
     targetApi?: StockPreparationProjectTargetApi | null
-    /** The filters the URL asks for. Read once, at setup; later changes go out as `list-query-change`. */
+    /** What the list shows, kept by the shell: set by the URL, and by this component's own `list-query-change`. */
     listQuery?: StockPrepListQuery | null
   }>(),
   {
@@ -837,6 +837,8 @@ const actionable = computed(() => countActionableOperatorHomeCards(cards.value))
 
 const directorySettled = computed(() => props.directoryLoaded === true)
 const directoryAvailable = computed(() => props.directory !== null)
+/** Until the list was read, the rows are only what this computer remembers, so no count is the total. */
+const countsKnown = computed(() => directorySettled.value && directoryAvailable.value)
 
 const emptyState = computed(() => resolveOperatorHomeEmptyState({
   directorySettled: directorySettled.value,
@@ -1228,7 +1230,7 @@ const visibleCards = computed(() => {
 
 const moreFiltersId = useId()
 /** The link came from the former 项目查询 page, which listed archived projects under 「全部」 only. */
-const fromQueryPage = props.listQuery?.fromQueryPage === true
+const fromQueryPage = ref(props.listQuery?.fromQueryPage === true)
 const source = ref<StockPrepProjectQuerySourceKey>(props.listQuery?.source ?? 'all')
 const showDetails = ref(props.listQuery?.showDetails ?? false)
 const moreOpen = ref(source.value !== 'all' || showDetails.value || includeRemoved.value)
@@ -1315,8 +1317,9 @@ async function closeSummary(): Promise<void> {
   ;(summaryOpener?.isConnected ? summaryOpener : searchInput.value)?.focus()
 }
 
+let ownQuery: StockPrepListQuery | null = null
 watch([keyword, activeFilter, pullOnly, source, selection, showDetails, includeRemoved], () => {
-  emit('list-query-change', {
+  ownQuery = {
     search: keyword.value,
     status: activeFilter.value,
     source: source.value,
@@ -1325,7 +1328,24 @@ watch([keyword, activeFilter, pullOnly, source, selection, showDetails, includeR
     showDetails: showDetails.value,
     includeRemoved: includeRemoved.value,
     fromQueryPage: false,
-  })
+  }
+  emit('list-query-change', ownQuery)
+})
+// Back, Forward or a link changed the URL. The list's own change comes back as the same object.
+watch(() => props.listQuery, (query) => {
+  if (!query || query === ownQuery) return
+  keyword.value = query.search
+  activeFilter.value = query.status
+  // As when the list has just been read: without material changes this filter has no button to turn it off.
+  pullOnly.value = query.pullOnly && (!countsKnown.value || pullProjects.value.length > 0)
+  source.value = query.source
+  selection.value = query.selection
+  showDetails.value = query.showDetails
+  includeRemoved.value = query.includeRemoved
+  fromQueryPage.value = query.fromQueryPage
+  if (query.source !== 'all' || query.showDetails || query.includeRemoved) moreOpen.value = true
+  // Refused above, so nothing here changed and the watcher above stays silent: take it out of the URL as well.
+  if (query.pullOnly && !pullOnly.value) emit('list-query-change', { ...query, pullOnly: false })
 })
 
 // An empty table has a view too. Resolve it only on demand and never guess a destination
