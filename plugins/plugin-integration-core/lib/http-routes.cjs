@@ -1,5 +1,6 @@
 'use strict'
 const { parseRulesAtReceipt } = require('./stock-preparation-material-change-rules.cjs')
+const { RULE_PLAN_LIMIT } = require('./stock-preparation-material-rule-plans.cjs')
 
 const crypto = require('node:crypto')
 
@@ -292,6 +293,11 @@ const ROUTES = [
   ['POST', '/api/integration/stock-preparation/projects/:projectNo/target/material-change-rules', 'stockPreparationProjectMaterialChangeRulesSet'],
   // Which plan each registered sheet uses, for the settings list. Plan names only, no rule contents.
   ['GET', '/api/integration/stock-preparation/material-change-rules/usage', 'stockPreparationMaterialChangeRulesUsage'],
+  // The tenant's shared rule plans: list (PULL); create, edit, retire or restore one (ADMIN); copy one into one
+  // project's sheet (ADMIN). A sheet keeps its own copy, so a save changes no sheet. The plans are never deleted.
+  ['GET', '/api/integration/stock-preparation/material-change-rules/plans', 'stockPreparationMaterialRulePlansList'],
+  ['POST', '/api/integration/stock-preparation/material-change-rules/plans', 'stockPreparationMaterialRulePlanSave'],
+  ['POST', '/api/integration/stock-preparation/projects/:projectNo/target/material-change-rules/apply-plan', 'stockPreparationProjectMaterialRulePlanApply'],
   // 批次标识 BI-1b (design §8.7; register R-65) — THE PULL-BATCH STATUS of one project sheet: whether the two columns
   // 首次批次 / 本次拉取 are present (db mode), locked and visible in the fill / to-fill views, the ledger state and the
   // values-free row classes. stock-prep:admin; 404 DISABLED after the gate while the project-sheets switch is off. Reads
@@ -2747,6 +2753,9 @@ const STOCK_PREPARATION_VALUES_FREE_HANDLERS = new Set([
   'stockPreparationProjectMaterialChangeRulesGet',
   'stockPreparationProjectMaterialChangeRulesSet',
   'stockPreparationMaterialChangeRulesUsage',
+  'stockPreparationMaterialRulePlansList',
+  'stockPreparationMaterialRulePlanSave',
+  'stockPreparationProjectMaterialRulePlanApply',
   // 批次标识 BI-1b (R-65): the pull-batch status — modes, booleans, closed reason tokens, counts, a batch number and label.
   'stockPreparationProjectPullBatchGet',
   // 批次标识 BI-7 (R-65): the pull-batch settings — closed tokens, booleans, versions, ISO times, sheet handles and the
@@ -2973,6 +2982,26 @@ function materialChangeRulesRequest(req, write) {
     throw new HttpRouteError(400, 'STOCK_PREP_MATERIAL_CHANGE_RULES_INVALID', 'invalid project material change settings request')
   }
   return { projectNo: stockPreparationProjectFieldsProjectNo(req), query, body }
+}
+
+// The shared-plan routes take a closed query and exactly the named body keys. As above, a refusal echoes nothing.
+function materialRulePlanRequest(req, keys) {
+  const query = requestQuery(req)
+  const body = requestBody(req)
+  if (!isPlainObject(query) || Object.entries(query).some(([key, value]) =>
+    !VALID_STOCK_PREPARATION_PROJECT_TARGET_QUERY_KEYS.has(key) || typeof value !== 'string' || !value.trim())
+    || !isPlainObject(body) || Object.keys(body).length !== keys.length || !keys.every(key => Object.hasOwn(body, key))) {
+    throw new HttpRouteError(400, 'STOCK_PREP_RULE_PLAN_REQUEST_INVALID', 'invalid shared plan request')
+  }
+  return { query, body }
+}
+
+function materialRulePlansUnavailable() {
+  return new HttpRouteError(501, 'STOCK_PREP_RULE_PLAN_UNAVAILABLE', 'shared plans are unavailable on this server')
+}
+
+function materialRulePlanAuditMismatch() {
+  return new HttpRouteError(500, 'STOCK_PREP_RULE_PLAN_AUDIT_MISMATCH', 'could not verify the shared plan audit')
 }
 
 function materialChangeRulesResponse(state, callerMaySet) {
@@ -6497,6 +6526,13 @@ function requireStockPreparationAudit() {
       throw new HttpRouteError(501, 'STOCK_PREPARATION_PROJECT_TARGET_STORE_UNAVAILABLE', 'the project-sheet registry is not available; project sheets cannot be created or resolved here')
     }
     return stockPreparationProjectTargets
+  }
+  // The shared rule plans are optional at registration too. Their two routes answer 501 without them, and the
+  // sheets' own rules keep working.
+  const stockPreparationMaterialRulePlans = services.stockPreparationMaterialRulePlanStore || null
+  function requireStockPreparationMaterialRulePlans(method) {
+    if (typeof stockPreparationMaterialRulePlans?.[method] !== 'function') throw materialRulePlansUnavailable()
+    return stockPreparationMaterialRulePlans
   }
   // S4: the two lifecycle routes need the store's archive / restore on top of the S1 surface. Kept
   // apart from the S1 check so an older store binding still serves the S1 routes; the lifecycle
@@ -14929,6 +14965,137 @@ function requireStockPreparationAudit() {
       }
       requireLockedAccess()
       return sendOk(res, { ...materialChangeRulesResponse(state, true), written: state.written })
+    },
+
+    // The tenant's shared rule plans, retired ones included. Plan content is private to the tenant, so this keeps
+    // the tier, the proven tenant and the check after the read of the list of sheets above.
+    async stockPreparationMaterialRulePlansList(req, res) {
+      const user = requireAccess(req, STOCK_PREP_PULL)
+      res.setHeader?.('Cache-Control', 'private, no-store')
+      requireProjectSheetsEnabled()
+      const { query } = materialRulePlanRequest(req, [])
+      const scope = await resolveOperatorValueScope({
+        user,
+        authenticatedTenantId: req.authenticatedTenantId,
+        explicitTenantIds: collectExplicitTenantIds(req, query),
+        tenantPrincipalDirectory,
+        requiredTier: STOCK_PREP_PULL,
+      })
+      const plans = requireStockPreparationMaterialRulePlans('list')
+      const items = await plans.list({ tenantId: scope.tenantId })
+      await recheckOperatorAccess(req, scope)
+      return sendOk(res, {
+        count: items.length,
+        limit: RULE_PLAN_LIMIT,
+        items,
+        may: { set: hasPermission(getUser(req), STOCK_PREP_ADMIN) },
+      })
+    },
+
+    // Create, edit, retire or restore one shared plan. No sheet changes. The store checks the request, the
+    // caller's access and the version under the library's lock, and audits only what it wrote.
+    async stockPreparationMaterialRulePlanSave(req, res) {
+      const user = requireAccess(req, STOCK_PREP_ADMIN)
+      res.setHeader?.('Cache-Control', 'private, no-store')
+      requireProjectSheetsEnabled()
+      const { query, body } = materialRulePlanRequest(req, ['planId', 'expectedVersion', 'status', 'plan'])
+      const scope = await resolveOperatorValueScope({
+        user,
+        authenticatedTenantId: req.authenticatedTenantId,
+        explicitTenantIds: collectExplicitTenantIds(req, query),
+        tenantPrincipalDirectory,
+        requiredTier: STOCK_PREP_ADMIN,
+      })
+      const plans = requireStockPreparationMaterialRulePlans('save')
+      const audit = requireStockPreparationAuditWithin()
+      const tenantId = scope.tenantId
+      const action = STOCK_PREPARATION_PROJECT_FIELDS_UPDATE_AUDIT_ACTION
+      await requireStockPreparationAuditVocabulary(audit, action, '088', tenantId)
+      let audited = false
+      let accessVerified = false
+      // As for a sheet's own rules: without the check under the lock, nothing is audited and nothing is shown.
+      const requireLockedAccess = () => {
+        if (!accessVerified) throw materialRulePlansUnavailable()
+      }
+      const { item, written } = await plans.save({
+        tenantId, planId: body.planId, expectedVersion: body.expectedVersion, status: body.status, plan: body.plan, actorId: scope.actorId,
+        recheckAccess: async () => {
+          accessVerified = await recheckOperatorAccess(req, scope)
+          return accessVerified
+        },
+        onSaved: async (trx, event) => {
+          requireLockedAccess()
+          // A shared plan belongs to no project, so the row names none.
+          await audit.appendWithin(trx, {
+            tenantId,
+            subjectId: event.planId,
+            actor: scope.actorId,
+            action,
+            mode: event.mode,
+            detail: { version: event.version, tenantClaimVerified: scope.tenantClaimVerified === true },
+          })
+          audited = true
+        },
+      })
+      if (written !== audited) throw materialRulePlanAuditMismatch()
+      requireLockedAccess()
+      return sendOk(res, { item, written })
+    },
+
+    // Copy one shared plan into one sheet's rules. The body names the plan and the versions the caller saw. The
+    // content comes from the locked library row, never from the request.
+    async stockPreparationProjectMaterialRulePlanApply(req, res) {
+      const user = requireAccess(req, STOCK_PREP_ADMIN)
+      res.setHeader?.('Cache-Control', 'private, no-store')
+      requireProjectSheetsEnabled()
+      const { query, body } = materialRulePlanRequest(req, ['expectedTargetId', 'expectedVersion', 'planId', 'expectedPlanVersion', 'replaceExisting'])
+      const projectNo = stockPreparationProjectFieldsProjectNo(req)
+      const scope = await resolveOperatorValueScope({
+        user,
+        authenticatedTenantId: req.authenticatedTenantId,
+        explicitTenantIds: collectExplicitTenantIds(req, query),
+        tenantPrincipalDirectory,
+        requiredTier: STOCK_PREP_ADMIN,
+      })
+      const store = requireStockPreparationProjectTargets()
+      if (typeof store.applyMaterialRulePlan !== 'function') throw materialRulePlansUnavailable()
+      const audit = requireStockPreparationAuditWithin()
+      const tenantId = scope.tenantId
+      const action = STOCK_PREPARATION_PROJECT_FIELDS_UPDATE_AUDIT_ACTION
+      await requireStockPreparationAuditVocabulary(audit, action, '088', tenantId)
+      let audited = false
+      let accessVerified = false
+      const requireLockedAccess = () => {
+        if (!accessVerified) throw materialRulePlansUnavailable()
+      }
+      const state = await store.applyMaterialRulePlan({
+        tenantId, projectNo, expectedTargetId: body.expectedTargetId, expectedVersion: body.expectedVersion,
+        planId: body.planId, expectedPlanVersion: body.expectedPlanVersion, replaceExisting: body.replaceExisting,
+        recheckAccess: async () => {
+          accessVerified = await recheckOperatorAccess(req, scope)
+          return accessVerified
+        },
+        onUpdated: async (trx, event) => {
+          requireLockedAccess()
+          await audit.appendWithin(trx, {
+            tenantId,
+            projectId: projectNo,
+            subjectId: event.sheetId,
+            actor: scope.actorId,
+            action,
+            mode: 'material_rule_plan_applied',
+            detail: {
+              targetId: event.targetId, version: event.version, planId: event.planId, planVersion: event.planVersion,
+              replaced: event.replaced, tenantClaimVerified: scope.tenantClaimVerified === true,
+            },
+          })
+          audited = true
+        },
+      })
+      if (state.written !== audited) throw materialRulePlanAuditMismatch()
+      requireLockedAccess()
+      const { written, replaced, origin } = state
+      return sendOk(res, { ...materialChangeRulesResponse(state, true), written, replaced, origin })
     },
 
     async stockPreparationProjectTargetList(req, res) {

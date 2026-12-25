@@ -658,7 +658,7 @@ function globalHistoryFlagsInSource() {
   // where automation-run-integration-job.ts declares them, so the registration is deliberate, not phantom.
   const integrationAutomationRun = grepFlagTokens('INTEGRATION_AUTOMATION_RUN_[A-Z_0-9]+_ENABLED')
   // iPaaS S1-b (ADR §7.8): read in the plugin's lib, which the default scan does not cover.
-  const integrationAutomationCall = [grepPluginFlagTokens, grepFlagTokens].flatMap((grep) => grep('INTEGRATION_AUTOMATION_(CALL|ROW|STEP)_[A-Z_0-9]+_ENABLED'))
+  const integrationAutomationCall = [grepPluginFlagTokens, grepFlagTokens].flatMap((grep) => grep('INTEGRATION_AUTOMATION_(CALL|ROW|STEP|BRANCH)_[A-Z_0-9]+_ENABLED'))
   const integrationConnection = grepPluginFlagTokens('INTEGRATION_CONNECTION_[A-Z_0-9]+_ENABLED')
   // The leave cancel-round launch flag (AGENTS.md: every new env flag; reviewer finding F3, 2026-10-08) is
   // read by the attendance PLUGIN, not under packages/core-backend/src. Only this one family is scanned
@@ -1866,6 +1866,33 @@ test('row write-back: one exact-literal reader, read at save, at the preview and
   assert.ok(readRepoSource('packages/core-backend/src/multitable/automation-call-connection-save.ts').includes('!isRowWriteBackEnabled()'))
   assert.ok(readRepoSource('packages/core-backend/src/integration/automation-steps-preview.ts').includes('isRowWriteBackEnabled()'))
   assert.ok(readRepoSource('packages/core-backend/src/routes/automation.ts').includes('!isRowWriteBackEnabled()'))
+  assert.match(readRepoSource('.env.example'), new RegExp(`\\n# ${key}=false\\n`))
+})
+
+test('branch conditions on a step result: one exact-literal reader, read at save and when the branch is decided', () => {
+  const key = 'INTEGRATION_AUTOMATION_STEP_CONDITIONS_ENABLED'
+  const home = 'packages/core-backend/src/multitable/automation-step-condition-values.ts'
+  const flag = GLOBAL_HISTORY_FLAG_BY_KEY[key]
+  assert.equal(flag.source, `${home}#isStepConditionsEnabled`)
+  for (const value of ['TRUE', ' true', '1', '', undefined]) assert.equal(isActivated(flag, value), false, String(value))
+  const module = readRepoSource(home)
+  assert.ok(module.includes(`return env.${key} === 'true'`))
+  assert.ok(module.includes('if (!isStepConditionsEnabled()) throw'))
+  assert.ok(readRepoSource('packages/core-backend/src/multitable/automation-call-connection-save.ts').includes('!isStepConditionsEnabled()'))
+  assert.match(readRepoSource('.env.example'), new RegExp(`\\n# ${key}=false\\n`))
+})
+
+test('reads and conversions in condition branches require the exact literal at save and at run time', () => {
+  const key = 'INTEGRATION_AUTOMATION_BRANCH_STEPS_ENABLED'
+  const flag = GLOBAL_HISTORY_FLAG_BY_KEY[key]
+  assert.equal(flag.source, `${CALL_CONNECTION_MODULE}#isBranchStepsEnabled`)
+  for (const value of ['TRUE', ' true', 'true ', '1', '', undefined]) assert.equal(isActivated(flag, value), false, String(value))
+  assert.equal(isActivated(flag, 'true'), true)
+  assert.ok(readRepoSource(CALL_CONNECTION_MODULE).includes(`return env.${key} === 'true'`))
+  for (const phase of ['save', 'run']) {
+    assert.ok(readRepoSource(`packages/core-backend/src/multitable/automation-call-connection-${phase}.ts`).includes('!isBranchStepsEnabled()'))
+  }
+  assert.ok(readRepoSource('packages/core-backend/src/integration/automation-steps-preview.ts').includes('!isBranchStepsEnabled()'))
   assert.match(readRepoSource('.env.example'), new RegExp(`\\n# ${key}=false\\n`))
 })
 

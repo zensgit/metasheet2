@@ -4781,6 +4781,15 @@ export const STOCK_PREP_AUDIT_ACTION_MODE_PLAIN: Record<string, Record<string, S
       zh: '更改了这张备料表的物料变更预览规则',
       en: 'Changed the material change preview rules for this preparation sheet',
     }),
+    // 公共方案库: the library's four writes (no project) and the copy of one plan into a sheet.
+    material_rule_plan_created: Object.freeze({ zh: '新建了一个公共规则方案', en: 'Created a shared rule plan' }),
+    material_rule_plan_updated: Object.freeze({ zh: '修改了一个公共规则方案', en: 'Edited a shared rule plan' }),
+    material_rule_plan_retired: Object.freeze({ zh: '停用了一个公共规则方案', en: 'Retired a shared rule plan' }),
+    material_rule_plan_restored: Object.freeze({ zh: '恢复了一个公共规则方案', en: 'Restored a shared rule plan' }),
+    material_rule_plan_applied: Object.freeze({
+      zh: '把一个公共规则方案应用到了这张备料表',
+      en: 'Applied a shared rule plan to this preparation sheet',
+    }),
     manual_unnumbered_parents: Object.freeze({
       zh: '更改了这张备料表的无图号父组件设置',
       en: 'Changed the setting for parent components without drawing numbers on this preparation sheet',

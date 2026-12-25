@@ -1988,6 +1988,7 @@ exec npx vitest run \
   managementRouteGuardFailClosed.spec.ts \
   materialChangeRules.spec.ts \
   materialDisposition.spec.ts \
+  materialRulePlans.spec.ts \
   materialRulesHistoryContract.spec.ts \
   meta-ai-bulk-labels \
   meta-api-error-labels \
@@ -2347,8 +2348,10 @@ exec npx vitest run \
   StockPreparationYidaOptions \
   StockPreparationYidaOwnerSend \
   StockPreparationYidaPreview \
+  StockPreparationYidaProjectSettings \
   StockPreparationYidaPushHistory \
   StockPreparationYidaTargets \
+  StockPreparationYidaTargetSettings \
   stockPrepDecisionSession.spec.ts \
   StockPrepExecutionCheck.spec.ts \
   stockPrepFollowup.spec.ts \
