@@ -72,6 +72,15 @@ export function offsetFreeWallClockMs(value: unknown): number | null {
   return Number.isNaN(ms) ? null : ms
 }
 
+export function dateRangeElapsedMs(dateType: unknown, start: string, end: string): number {
+  const wallClock = dateType === 'date_half_day' || dateType === 'date_minute'
+  const startWall = wallClock ? offsetFreeWallClockMs(start) : null
+  const endWall = wallClock ? offsetFreeWallClockMs(end) : null
+  const startMs = startWall !== null && endWall !== null ? startWall : Date.parse(start)
+  const endMs = startWall !== null && endWall !== null ? endWall : Date.parse(end)
+  return endMs - startMs
+}
+
 /**
  * OD-L8-8: the derived, display-only duration text between two valid endpoints — `null` when
  * either endpoint is missing/invalid/out of order (B-1 rejects `start > end` at submit; this
@@ -98,13 +107,9 @@ export function computeDateRangeDurationText(
     const days = Math.round((Date.parse(endStr) - Date.parse(startStr)) / 86400000)
     return isZh ? `${days} 天` : `${days} ${days === 1 ? 'day' : 'days'}`
   }
-  const wallClock = dateType === 'date_half_day' || dateType === 'date_minute'
-  const startWall = wallClock ? offsetFreeWallClockMs(startStr) : null
-  const endWall = wallClock ? offsetFreeWallClockMs(endStr) : null
-  const startMs = startWall !== null && endWall !== null ? startWall : Date.parse(startStr)
-  const endMs = startWall !== null && endWall !== null ? endWall : Date.parse(endStr)
-  if (endMs < startMs) return null
-  const totalMinutes = Math.round((endMs - startMs) / 60000)
+  const elapsedMs = dateRangeElapsedMs(dateType, startStr, endStr)
+  if (elapsedMs < 0) return null
+  const totalMinutes = Math.round(elapsedMs / 60000)
   const hours = Math.floor(totalMinutes / 60)
   const minutes = totalMinutes % 60
   if (hours === 0) return isZh ? `${minutes} 分钟` : `${minutes} min`

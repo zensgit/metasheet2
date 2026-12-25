@@ -16,6 +16,7 @@ import { resolve } from 'node:path'
 import ElementPlus from 'element-plus'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, defineComponent, h, nextTick, ref, type App as VueApp } from 'vue'
+import { loadFormDraftServer } from '../src/approvals/serverFormDraft'
 import { useLocale } from '../src/composables/useLocale'
 import type { FormField, FormSchema } from '../src/types/approval'
 import { mockPendingApproval, mockPublishedTemplate } from './helpers/approval-test-fixtures'
@@ -213,6 +214,8 @@ describe('ApprovalNewView — real date/datetime pickers (test report 2026-10-08
     routeParams.templateId = 'tpl_dates'
     vi.useRealTimers()
     vi.clearAllMocks()
+    vi.mocked(loadFormDraftServer).mockReset()
+    vi.mocked(loadFormDraftServer).mockResolvedValue(null)
     saveFormDraftServerSpy.mockReset()
     saveFormDraftServerSpy.mockResolvedValue(undefined)
   })
@@ -882,5 +885,84 @@ describe('ApprovalNewView — real date/datetime pickers (test report 2026-10-08
     const frozen = savedDraft(1).fld_dt as Date
     expect([frozen.getHours(), frozen.getMinutes(), frozen.getSeconds()]).toEqual([11, 0, 0])
     expect([(viewFormData().fld_dt as Date).getHours(), (viewFormData().fld_dt as Date).getMinutes()]).toEqual([16, 40])
+  })
+
+  // The API preserves restored strings. Only a pair without offsets uses wall-clock order.
+  const localStart = '2026-10-15T10:00'
+  const oneHourLater = new Date(Date.parse(localStart) + 3600000).toISOString()
+  const restoredRanges = [
+    ['09:00', '10:30', '1 小时 30 分钟'],
+    ['09:00:00', '09:00', '0 分钟'],
+    ['09:00', '09:00:00', '0 分钟'],
+    ['18:00:00+08:00', '12:00:00Z', '2 小时'],
+    ['09:00:00Z', '16:00:00+08:00', null],
+  ] as const
+  const cases = restoredRanges.map(([start, end, duration]) => ({
+    start: `2026-10-15T${start}`, end: `2026-10-15T${end}`, duration,
+  }))
+  for (const dateType of ['date_half_day', 'date_minute']) {
+    for (const source of ['defaultValue', 'draft']) {
+      it.each([
+        ...cases,
+        { start: localStart, end: oneHourLater, duration: '1 小时' },
+        { start: oneHourLater, end: localStart, duration: null },
+      ])(`${dateType} from ${source} preserves the stored range and checks order %#`, async ({ start, end, duration }) => {
+        const trip = { start, end }
+        const schema = rangeSchema(dateType)
+        if (source === 'defaultValue') schema.fields[0].defaultValue = trip
+        else vi.mocked(loadFormDraftServer).mockResolvedValueOnce({ trip })
+        await mountView(schema)
+        if (source === 'draft') {
+          const apply = container!.querySelector<HTMLButtonElement>('[data-testid="approval-draft-restore-apply"]')
+          expect(apply).toBeTruthy()
+          apply!.click()
+          await flushUi()
+        }
+        const error = container!.querySelector('.approval-range-input__error')
+        const preview = container!.querySelector<HTMLButtonElement>('[data-testid="approval-route-preview-btn"]')
+        preview!.click()
+        await flushUi()
+        if (duration === null) {
+          expect(error?.textContent).toContain('结束时间不得早于开始时间')
+          expect(previewApprovalRouteSpy).not.toHaveBeenCalled()
+          await clickSubmit()
+          expect(submitApprovalSpy).not.toHaveBeenCalled()
+          return
+        }
+        expect(error).toBeNull()
+        expect(container!.querySelector('[data-testid="approval-date-range-duration-value"]')?.textContent).toBe(duration)
+        expect(previewApprovalRouteSpy.mock.calls).toStrictEqual([[{ templateId: 'tpl_dates', formData: { trip: { start, end } } }]])
+        expect(await submit()).toStrictEqual({ trip: { start, end } })
+      })
+    }
+  }
+
+  it.each(['2026-02-30T09:00Z', '2026-10-15T24:00', '2026-10-15T09:00+24:00', '2026-10-15T09:00.1'])(
+    'blocks a malformed restored endpoint %s',
+    async (start) => {
+      const schema = rangeSchema('date_minute')
+      schema.fields[0].defaultValue = { start, end: '2026-10-18T12:00Z' }
+      await mountView(schema)
+      expect(container!.querySelector('.approval-range-input__error')?.textContent).toContain('请输入有效的起止日期')
+      await clickSubmit()
+      expect(submitApprovalSpy).not.toHaveBeenCalled()
+    },
+  )
+
+  it('preserves a restored time suffix on date edits and the offset on intentional time edits', async () => {
+    const schema = rangeSchema('date_minute')
+    const end = '2026-10-18T12:00:00Z'
+    schema.fields[0].defaultValue = { start: '2026-10-15T09:10:31.125+08:00', end }
+    await mountView(schema)
+    expect(container!.querySelector('[data-testid="approval-date-range-start-offset"]')?.textContent).toBe('+08:00')
+    expect(container!.querySelector('[data-testid="approval-date-range-end-offset"]')?.textContent).toBe('Z')
+    await pickRangeEndpoint('approval-date-range-start', '2026-10-16')
+    container!.querySelector<HTMLButtonElement>('[data-testid="approval-route-preview-btn"]')!.click()
+    await flushUi()
+    expect(previewApprovalRouteSpy.mock.calls).toStrictEqual([[{
+      templateId: 'tpl_dates', formData: { trip: { start: '2026-10-16T09:10:31.125+08:00', end } },
+    }]])
+    await typeRangeTime('approval-date-range-start-time', '11:23')
+    expect(await submit()).toStrictEqual({ trip: { start: '2026-10-16T11:23:00+08:00', end } })
   })
 })

@@ -3,7 +3,7 @@ import { computed, ref, useId, watch } from 'vue'
 import { useLocale } from '../../composables/useLocale'
 import MsDateRangePicker from '../../shared/date/MsDateRangePicker.vue'
 import MsDateTimePicker from '../../shared/date/MsDateTimePicker.vue'
-import { isDateRangeEndpointValid } from '../dateRangeField'
+import { dateRangeElapsedMs, isDateRangeEndpointValid, offsetFreeWallClockMs } from '../dateRangeField'
 
 const props = defineProps<{
   modelValue: unknown
@@ -52,30 +52,36 @@ watch(() => props.modelValue, (value) => {
   end.value = endpoint(value, 'end')
 }, { deep: true })
 
-function splitDateTime(value: string): { date: string; time: string } {
-  const match = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}(?::\d{2})?)$/.exec(value)
-  if (match) return { date: match[1], time: match[2] }
-  return { date: value, time: '' }
+// The shared clock displays through seconds. Keep the remaining precision and offset on the model.
+const TIMED_ENDPOINT = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}(?::\d{2})?)(\.\d+)?(Z|[+-](?:[01]\d|2[0-3]):?[0-5]\d)?$/
+
+function splitDateTime(value: string) {
+  const match = TIMED_ENDPOINT.exec(value)
+  if (match) {
+    const [, date, time, fraction = '', offset = ''] = match
+    if (offsetFreeWallClockMs(`${date}T${time}${fraction}`) !== null) {
+      return { date, time, fraction, offset }
+    }
+  }
+  return { date: value, time: '', fraction: '', offset: '' }
 }
 
 const startDateTime = computed(() => splitDateTime(start.value))
 const endDateTime = computed(() => splitDateTime(end.value))
 
-function validEndpoint(value: string): boolean {
+function validEndpoint(value: string, time: string): boolean {
   if (!value) return true
-  if (wholeDay.value) return isDateRangeEndpointValid('date', value)
-  const match = /^(\d{4}-\d{2}-\d{2})T([01]\d|2[0-3]):([0-5]\d):([0-5]\d)$/.exec(value)
-  return Boolean(match && isDateRangeEndpointValid('date', match[1]))
+  return (wholeDay.value || Boolean(time)) && isDateRangeEndpointValid(props.dateType, value)
 }
 
 const malformedEndpoints = computed(() => supportedDateType.value
-  && (!validEndpoint(start.value) || !validEndpoint(end.value)))
+  && (!validEndpoint(start.value, startDateTime.value.time) || !validEndpoint(end.value, endDateTime.value.time)))
 const incomplete = computed(() => Boolean(start.value) !== Boolean(end.value))
 const reversedDateTime = computed(() => !wholeDay.value
   && supportedDateType.value
-  && isDateRangeEndpointValid(props.dateType, start.value)
-  && isDateRangeEndpointValid(props.dateType, end.value)
-  && end.value < start.value)
+  && Boolean(start.value && end.value)
+  && !malformedEndpoints.value
+  && dateRangeElapsedMs(props.dateType, start.value, end.value) < 0)
 
 const rangeError = computed(() => {
   if (!supportedDateType.value || malformedModel.value || malformedEndpoints.value) {
@@ -151,7 +157,8 @@ function updateDateTime(key: 'start' | 'end', part: 'date' | 'time', value: stri
     updateEndpoint(key, date)
     return
   }
-  updateEndpoint(key, `${date}T${time.length === 5 ? `${time}:00` : time}`)
+  const clock = part === 'date' ? time + current.fraction : time.length === 5 ? `${time}:00` : time
+  updateEndpoint(key, `${date}T${clock}${current.offset}`)
 }
 
 watch(invalid, value => emit('invalid', value), { immediate: true })
@@ -180,6 +187,11 @@ watch(invalid, value => emit('invalid', value), { immediate: true })
         @update:time="updateDateTime('start', 'time', $event)"
         @invalid="startDateTimeInvalid = $event"
       />
+      <span
+        v-if="startDateTime.offset"
+        class="approval-range-input__offset"
+        data-testid="approval-date-range-start-offset"
+      >{{ startDateTime.offset }}</span>
       <span class="approval-range-input__separator" aria-hidden="true">–</span>
       <MsDateTimePicker
         :date="endDateTime.date"
@@ -191,6 +203,11 @@ watch(invalid, value => emit('invalid', value), { immediate: true })
         @update:time="updateDateTime('end', 'time', $event)"
         @invalid="endDateTimeInvalid = $event"
       />
+      <span
+        v-if="endDateTime.offset"
+        class="approval-range-input__offset"
+        data-testid="approval-date-range-end-offset"
+      >{{ endDateTime.offset }}</span>
     </div>
     <p v-if="rangeError" :id="errorId" class="approval-range-input__error" role="alert">
       {{ rangeError }}
@@ -208,7 +225,8 @@ watch(invalid, value => emit('invalid', value), { immediate: true })
   min-width: 0;
 }
 
-.approval-range-input__separator {
+.approval-range-input__separator,
+.approval-range-input__offset {
   padding-top: 6px;
   color: var(--ms-text-3, #667085);
 }
