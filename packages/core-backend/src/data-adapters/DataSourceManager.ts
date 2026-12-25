@@ -220,7 +220,7 @@ const consoleLogger: ILogger = {
 // insert/update/delete, copyData, federated query, the plugin facade), so translating here covers
 // all of them at once. The client gets a fixed sentence + a coded 503; the cause stays in the server
 // log. The single place an operator still learns WHY is `POST /:id/test` (testConnection), which
-// calls adapter.connect() directly — deliberately NOT routed through here — and returns the
+// shares the attempt (connectOnce) — deliberately NOT routed through here — and returns the
 // redactSecrets'd `adapter.connectionError`.
 export const DATA_SOURCE_UNAVAILABLE_CODE = 'SOURCE_UNAVAILABLE'
 export const DATA_SOURCE_UNAVAILABLE_MESSAGE =
@@ -1752,32 +1752,31 @@ export class DataSourceManager extends EventEmitter {
     return adapter
   }
 
+  /**
+   * The one attempt that is running for this source, or a new one. A second attempt on the same adapter would replace its
+   * pool, and the one that failed would then close the pool of the one that succeeded.
+   */
+  private connectOnce(id: string, adapter: BaseDataAdapter): Promise<void> {
+    const running = this.connectionPool.get(id)
+    if (running) return running
+    const attempt = adapter.connect()
+    this.connectionPool.set(id, attempt)
+    // An edited source has a new adapter, which may already have an attempt of its own under this id.
+    const forget = () => { if (this.connectionPool.get(id) === attempt) this.connectionPool.delete(id) }
+    attempt.then(forget, forget)
+    return attempt
+  }
+
   async connectDataSource(id: string): Promise<void> {
     const adapter = this.getDataSource(id)
-
-    // Reuse existing connection promise if connecting
-    let connectionPromise = this.connectionPool.get(id)
-    if (connectionPromise) {
-      // A piggy-backing caller shares the in-flight connect, so it must receive the SAME values-free
-      // refusal as the originator — otherwise a /schema landing while /select connects would still
-      // surface the raw driver text this translation exists to suppress.
-      return connectionPromise.catch((error: unknown) => {
-        throw sourceUnavailableError(id, error, adapter)
-      })
-    }
-
-    connectionPromise = adapter.connect()
-    this.connectionPool.set(id, connectionPromise)
-
     try {
-      await connectionPromise
+      await this.connectOnce(id, adapter)
     } catch (error) {
       // VALUES-FREE REFUSAL (#2). See sourceUnavailableError above: a fixed 503 SOURCE_UNAVAILABLE
       // for the client, the cause to the log only. The callers that used to forward `error.message`
-      // verbatim (routes /schema, /tables/:table, /:id/connect) now forward this fixed sentence.
+      // verbatim (routes /schema, /tables/:table, /:id/connect) now forward this fixed sentence, and
+      // so does everyone who shares the attempt.
       throw sourceUnavailableError(id, error, adapter)
-    } finally {
-      this.connectionPool.delete(id)
     }
   }
 
@@ -1793,7 +1792,7 @@ export class DataSourceManager extends EventEmitter {
     const adapter = this.getDataSource(id)
     try {
       if (!adapter.isConnected()) {
-        await adapter.connect() // throws on failure; onError has recorded the redacted cause
+        await this.connectOnce(id, adapter) // throws on failure; onError has recorded the redacted cause
       }
     } catch {
       return { success: false, error: adapter.connectionError ?? undefined }

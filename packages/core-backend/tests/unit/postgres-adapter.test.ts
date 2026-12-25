@@ -1,6 +1,7 @@
 import { createServer, type AddressInfo, type Socket } from 'node:net'
 import { describe, expect, it, vi } from 'vitest'
 
+import { DataSourceManager } from '../../src/data-adapters/DataSourceManager'
 import { PostgresAdapter } from '../../src/data-adapters/PostgresAdapter'
 import type { DataSourceConfig, DbValue } from '../../src/data-adapters/BaseAdapter'
 
@@ -243,9 +244,9 @@ describe('PostgresAdapter - schema helpers', () => {
 
 /**
  * Just enough of a PostgreSQL server to log in and to answer any statement with no rows, so that a test can close a
- * connection nobody is using, as a restart, a failover or a firewall does.
+ * connection nobody is using, as a restart, a failover or a firewall does. `dropFirst` lets the first login fail late.
  */
-async function startIdlePostgres(): Promise<{ port: number; sockets: Socket[]; close: () => void }> {
+async function startIdlePostgres(dropFirst = false): Promise<{ port: number; sockets: Socket[]; close: () => void }> {
   const message = (type: string, body: Buffer) => {
     const head = Buffer.alloc(5)
     head.write(type)
@@ -257,6 +258,10 @@ async function startIdlePostgres(): Promise<{ port: number; sockets: Socket[]; c
   const server = createServer((socket) => {
     sockets.push(socket)
     socket.once('data', () => {
+      if (dropFirst && socket === sockets[0]) {
+        setTimeout(() => socket.destroy(), 100)
+        return
+      }
       socket.write(Buffer.concat([message('R', Buffer.alloc(4)), ready]))
       socket.on('data', (chunk) => {
         if (chunk.toString('latin1', 0, 1) === 'Q') socket.write(Buffer.concat([message('C', Buffer.from('SELECT 0\0')), ready]))
@@ -270,7 +275,7 @@ async function startIdlePostgres(): Promise<{ port: number; sockets: Socket[]; c
 describe('a connection the database closes while nobody uses it', () => {
   it('a data source outlives it and reads over a new one', async () => {
     const server = await startIdlePostgres()
-    const adapter = new PostgresAdapter({ ...cfg(), connection: { host: '127.0.0.1', port: server.port, database: 'ERP' } })
+    const adapter = new PostgresAdapter({ ...cfg(), connection: { host: '127.0.0.1', port: server.port, database: 'ERP', ssl: false } })
     try {
       await adapter.connect()
       const { pool } = adapter as unknown as { pool: { idleCount: number; totalCount: number; options: object } }
@@ -283,6 +288,23 @@ describe('a connection the database closes while nobody uses it', () => {
       expect(server.sockets).toHaveLength(2)
     } finally {
       await adapter.disconnect()
+      server.close()
+    }
+  })
+
+  it('a test that fails while the data source is being connected does not leave it unusable', async () => {
+    const server = await startIdlePostgres(true)
+    const manager = new DataSourceManager()
+    try {
+      const connection = { host: '127.0.0.1', port: server.port, database: 'ERP', ssl: false }
+      await manager.addDataSource({ ...cfg(), connection }, { ownerId: 'u', persist: false })
+      const [tested, used] = await Promise.allSettled([manager.testConnection('pg'), manager.connectDataSource('pg')])
+      expect(tested).toMatchObject({ value: { success: false, error: expect.any(String) } })
+      expect(used).toMatchObject({ reason: { code: 'SOURCE_UNAVAILABLE' } })
+      expect(server.sockets).toHaveLength(1)
+      expect((await manager.query('pg', 'SELECT 1')).error).toBeUndefined()
+    } finally {
+      await manager.dispose()
       server.close()
     }
   })
