@@ -69,7 +69,7 @@ function isStockPreparationRuntimePersistFailure(value) {
   return runtimePersistFailures.has(value)
 }
 
-function createStockPreparationRuntimePersist({ context } = {}) {
+function createStockPreparationRuntimePersist({ context, projectDeletedSince = null } = {}) {
   const records =
     context
     && context.api
@@ -89,6 +89,7 @@ function createStockPreparationRuntimePersist({ context } = {}) {
     || !provisioning
     || typeof provisioning.findObjectSheet !== 'function'
     || typeof provisioning.resolveFieldIds !== 'function'
+    || (projectDeletedSince !== null && typeof projectDeletedSince !== 'function')
   ) {
     failSealedExport('SEALED_EXPORT_INTERNAL_ERROR')
   }
@@ -114,6 +115,26 @@ function createStockPreparationRuntimePersist({ context } = {}) {
       intake: decoded.intake,
       request: decoded.request,
     })
+    // A resumed operation replays rows it captured in an earlier request. The caller holds the
+    // tenant activity lock, so a deletion is either visible here or cannot commit until we finish.
+    if (projectDeletedSince) {
+      let deleted
+      try {
+        deleted = await projectDeletedSince({
+          tenantId: scope.tenantId,
+          projectNo: decoded.request.sourceProjectNo,
+          since: decoded.intake.runRecord && decoded.intake.runRecord.startedAt,
+        })
+      } catch (error) {
+        return Promise.reject(remintPersistFailure(error))
+      }
+      if (deleted !== false) {
+        return Promise.reject(new StockPreparationRuntimePersistFailure(
+          409,
+          'STOCK_PREPARATION_PROJECT_DELETE_STALE',
+        ))
+      }
+    }
     let result
     try {
       result = await persistStockPreparationSyncRun({

@@ -18,7 +18,9 @@
  * PROVENANCE. The fixture was captured with `AOI17_CAPTURE_BASELINE=<path>` on a packages/core-backend/src without AOI-17
  * (a captured case calls nothing AOI-17 adds), in batches, each captured twice, the two captures byte-identical; later
  * batches were appended, the earlier cases unchanged. The sha256 of the fixture as committed (417 cases) is
- * 70fcd01cfb5b2fe0ef4d0ee80c768901f98b3c15dab120e9401bf61436ec750e.
+ * 89652b874582e2c7139a1e23b5583d413759fefa04b03b41fec7ce8cc22b12eb, re-recorded when the sheet's field list got its
+ * tie-breaker (`id ASC`) and a field delete or un-create began to take the sheet's field rows first (lockSheetFieldRows);
+ * nothing else in it changed.
  *
  *   E1  enforcement switch off, in every spelling that is not the exact literal: equal to the capture.
  *   E2  switch on, worlds whose X is not a mirror (an ordinary sheet, an unregistered derived-shape sheet): every result
@@ -484,8 +486,7 @@ function answer(sql: string, params: unknown[]): unknown[] {
   }
   if (sql === 'SELECT id, name FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL') return sheetKnown ? [{ id: p0, name: `synthetic ${String(p0).slice(-12)}` }] : []
   if (sql === 'SELECT owner_id FROM meta_bases WHERE id = $1 AND deleted_at IS NULL') return p0 === BASE_ID ? [{ owner_id: null }] : []
-  if (sql === 'SELECT id, name, type, property, "order" FROM meta_fields WHERE sheet_id = $1 ORDER BY "order" ASC, id ASC'
-    || sql === 'SELECT id, name, type, property, "order" FROM meta_fields WHERE sheet_id = $1 ORDER BY "order" ASC') {
+  if (sql === 'SELECT id, name, type, property, "order" FROM meta_fields WHERE sheet_id = $1 ORDER BY "order" ASC, id ASC') {
     return world.fields.filter((f) => f.sheet_id === p0)
       .map((f) => ({ id: f.id, name: f.name, type: f.type, property: JSON.parse(JSON.stringify(f.property)), order: f.order }))
   }
