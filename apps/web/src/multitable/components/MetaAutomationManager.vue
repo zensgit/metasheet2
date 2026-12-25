@@ -890,7 +890,7 @@
           </div>
         </div>
       </div>
-    <MetaAutomationStepsPreview :visible="visible" :sheet-id="sheetId" :rules="rules" :client="client" />
+    <MetaAutomationStepsPreview :visible="visible" :sheet-id="sheetId" :rules="rules" :fields="fields" :client="client" @records-changed="emit('records-changed')" />
     <MetaAutomationIntegrationPreview :visible="visible" :sheet-id="sheetId" :rules="rules" :client="client" />
     <MetaAutomationRuleEditor
       :visible="showRuleEditor"
@@ -1042,6 +1042,8 @@ import {
 } from '../automationRecipes'
 import { useFeatureFlags } from '../../stores/featureFlags'
 import { storedRuleHasDeletedTriggerSelfMutation } from '../automationSaveBlockReasons'
+import { callConnectionErrorText } from '../callConnectionStepView'
+import { CALL_CONNECTION_ACTION_TYPE, TRANSFORM_RECORDS_ACTION_TYPE } from '../callConnectionAuthoring'
 
 const props = defineProps<{
   visible: boolean
@@ -1066,6 +1068,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: 'close'): void
   (e: 'updated'): void
+  (e: 'records-changed'): void
   (e: 'open-dingtalk-groups'): void
 }>()
 
@@ -1962,6 +1965,8 @@ function openRuleEditor(rule?: AutomationRule) {
 
 function closeRuleEditor() {
   showRuleEditor.value = false
+  // The refusal was about the draft that is now gone; the list behind it has nothing wrong.
+  if (ruleEditorSaveError.value !== null) error.value = null
   ruleEditorSeed.value = null
 }
 
@@ -2144,14 +2149,31 @@ function isDingTalkActionType(actionType: AutomationActionType): boolean {
   return actionType === 'send_dingtalk_group_message' || actionType === 'send_dingtalk_person_message'
 }
 
+/** By what the run did, not by what the rule holds: a branch that was not taken simulated nothing. */
+function simulatedReads(execution: AutomationExecution): boolean {
+  const ran = (step: unknown) => {
+    const { actionType, status } = (step ?? {}) as { actionType?: unknown; status?: unknown }
+    return status === 'success' && (actionType === CALL_CONNECTION_ACTION_TYPE || actionType === TRANSFORM_RECORDS_ACTION_TYPE)
+  }
+  return (execution.steps ?? []).some((step) => {
+    const nested = step.actionType === 'condition_branch' ? (step.output as { branchSteps?: unknown } | null | undefined)?.branchSteps : null
+    return ran(step) || (Array.isArray(nested) && nested.some(ran))
+  })
+}
+
 function describeTestRunExecution(execution: AutomationExecution): AutomationTestRunState {
   const failedStep = execution.steps?.find((step) => step.status === 'failed')
   const durationMs = typeof execution.duration === 'number' ? execution.duration : undefined
   const duration = typeof durationMs === 'number' ? ` (${Math.round(durationMs)} ms)` : ''
   if (execution.status === 'failed' || failedStep) {
+    const raw = execution.error || failedStep?.error || ''
+    // The branch asks for the result of a read, and a test run reads nothing: that says nothing about the rule.
+    if (raw === 'not_started(input_unresolved)' && failedStep?.actionType === 'condition_branch' && simulatedReads(execution)) {
+      return { status: 'warning', message: l('manager.testRunBranchNeedsRead') }
+    }
     return {
       status: 'failed',
-      message: automationTestRunFailed(execution.error || failedStep?.error || '', isZh.value),
+      message: automationTestRunFailed(callConnectionErrorText(raw, isZh.value) ?? raw, isZh.value),
     }
   }
   // 客户反馈 2026-10-21 (a): a DingTalk person message that skipped recipients is never reported as a plain
@@ -2180,7 +2202,7 @@ function describeTestRunExecution(execution: AutomationExecution): AutomationTes
   const simulatedPersonMessage = (execution.steps ?? []).some(
     (step) => step.actionType === 'send_dingtalk_person_message' && step.simulated === true,
   )
-  const succeeded = automationTestRunSucceeded(duration, isZh.value)
+  const succeeded = automationTestRunSucceeded(duration, isZh.value, simulatedReads(execution))
   return {
     status: 'success',
     message: simulatedPersonMessage
@@ -2548,6 +2570,8 @@ function describeTrigger(rule: AutomationRule): string {
     case 'approval.completed':
     case 'approval.task_created':
     case 'integration.run_finished':
+    case 'schedule.cron':
+    case 'schedule.interval':
       return automationTriggerTypeLabel(rule.triggerType, isZh.value)
     default:
       return String(rule.triggerType)
@@ -2586,6 +2610,10 @@ function describeActionType(actionType: AutomationActionType, actionConfig: Reco
     case 'send_dingtalk_group_message':
     case 'send_dingtalk_person_message':
       return `${automationCardActionSummary(actionType, '', isZh.value)}${describeDingTalkActionLinks(actionConfig)}`
+    case 'call_connection':
+    case 'transform_records':
+    case 'condition_branch':
+      return automationActionTypeLabel(actionType, isZh.value)
     default:
       return String(actionType)
   }

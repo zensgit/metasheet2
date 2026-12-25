@@ -29,8 +29,10 @@ import {
   startJobLeaseHeartbeat,
   type JobLeaseHeartbeatOptions,
 } from './automation-job-lease'
-import { runCallConnectionStep, runTransformRecordsStep, withCallConnectionOutputs } from './automation-call-connection-run'
-import type { StepOutput } from './automation-step-outputs'
+import { continuesAfterFailure, isReadStepType, scopedSteps } from './automation-call-connection'
+import { resolveStepCondition, runCallConnectionStep, runTransformRecordsStep, withCallConnectionOutputs } from './automation-call-connection-run'
+import { matchBranch } from './automation-step-condition-values'
+import { buildStepOutput, type StepOutput } from './automation-step-outputs'
 import type { TransformRecordFn } from './automation-transform-records'
 import { loadTransformRecord } from '../integration/transform-engine-loader'
 import type { ConnectionCallPort } from '../core/connection-call-port'
@@ -2487,9 +2489,18 @@ export class AutomationExecutor {
     startIndex = 0,
   ): Promise<{ suspended: boolean }> {
     let nextTopLevelUpstreamJobId: string | null | undefined
+    // After a failure nothing but reads and conversions runs, however the steps are configured.
+    let readsOnly = false
+    // Neither kind of resume can reconstruct the inputs of a branch plan, even for its top-level tail.
+    const lostInputs = startIndex > 0 && scopedSteps(actions).some((step) => step.scope)
 
     for (let index = startIndex; index < actions.length; index++) {
       const action = actions[index]
+      if (readsOnly && !isReadStepType(action.type)) {
+        if (jobLifecycle) await jobLifecycle.onSkipped(index, action)
+        results.push({ actionType: action.type, status: 'skipped', durationMs: 0 })
+        continue
+      }
       const topLevelMeta = nextTopLevelUpstreamJobId !== undefined
         ? { upstreamJobId: nextTopLevelUpstreamJobId }
         : undefined
@@ -2645,11 +2656,16 @@ export class AutomationExecutor {
       // to execute()'s outer catch (execution fails) — and the action's side effect never runs.
       if (jobLifecycle) await jobLifecycle.onStart(index, action, topLevelMeta)
       // #4196 Class-A identity — the SAME canonical top-level step-key the job/fingerprint plane uses.
-      const result = await this.executeSingleAction(action, context, {
-        structuralPath: topLevelStepKey(index),
-        rootExecutionId: context.rootExecutionId ?? context.executionId,
-        kind: context.ledgerKind,
-      })
+      const result = lostInputs && (action.type === 'call_connection' || action.type === 'transform_records')
+        ? connectionStepResult(action.type, buildStepOutput({
+            outcome: 'not_started', reason: 'input_unresolved', counts: { rows: 0, columns: 0, bytes: 0 },
+            capReached: false, complete: false, durationMs: 0,
+          }))
+        : await this.executeSingleAction(action, context, {
+            structuralPath: topLevelStepKey(index),
+            rootExecutionId: context.rootExecutionId ?? context.executionId,
+            kind: context.ledgerKind,
+          })
 
       results.push(result)
 
@@ -2658,6 +2674,11 @@ export class AutomationExecutor {
       // fails) rather than being swallowed into a failed step. The action's side effect already
       // ran by here, so this is the "must not pretend the action didn't run" case.
       if (jobLifecycle) await jobLifecycle.onSettled(index, action, result)
+
+      if (result.status === 'failed' && !lostInputs && continuesAfterFailure(action, (result.output as { reason?: unknown } | undefined)?.reason)) {
+        readsOnly = true
+        continue
+      }
 
       // Stop on failure
       if (result.status === 'failed') {
@@ -2785,7 +2806,7 @@ export class AutomationExecutor {
     stepIndex: number,
     action: AutomationAction,
     context: ExecutionContext,
-    jobLifecycle: ActionJobLifecycle,
+    lifecycle: ActionJobLifecycle,
   ): Promise<{
     // A6-3-3: `suspended` is set when a branch-local `wait_for_callback` suspended the
     // execution mid-branch; `cursor` then carries the resume position. Otherwise `result`
@@ -2817,13 +2838,8 @@ export class AutomationExecutor {
     try {
       // #4b: branch conditions compare by field type exactly like the rule's top-level conditions.
       const conditionOptions = await this.conditionEvaluationOptions(context)
-      for (const branch of branches) {
-        if (branch.conditions && evaluateConditions(branch.conditions, context.recordData, conditionOptions)) {
-          selected = branch
-          matched = true
-          break
-        }
-      }
+      selected = matchBranch({ branches }, context.recordData, conditionOptions, (reference) => resolveStepCondition(context.executionId, stepIndex, reference))
+      matched = selected !== null
     } catch (error) {
       return {
         lastJobId: parentJobId,
@@ -2848,6 +2864,26 @@ export class AutomationExecutor {
       matched,
     }
     if (selectedBranchLabel) output.selectedBranchLabel = selectedBranchLabel
+    // The run log shows a branch as one step. A branch that reads also says how each of its steps ended; what a read or
+    // conversion puts out is values-free (a reason and counts), and no other step's output is copied here.
+    const branchSteps: Array<{ actionType: string; status: AutomationStepResult['status']; output?: unknown }> = []
+    const reads = branchActions.some(({ type }) => isReadStepType(type))
+    if (reads) output.branchSteps = branchSteps
+    const jobLifecycle: ActionJobLifecycle = !reads ? lifecycle : {
+      ...lifecycle,
+      onSettled: (index, branchAction, result, meta) => {
+        branchSteps.push({
+          actionType: branchAction.type,
+          status: result.status,
+          ...(isReadStepType(branchAction.type) && result.output !== undefined ? { output: result.output } : {}),
+        })
+        return lifecycle.onSettled(index, branchAction, result, meta)
+      },
+      onSkipped: (index, branchAction, meta) => {
+        branchSteps.push({ actionType: branchAction.type, status: 'skipped' })
+        return lifecycle.onSkipped(index, branchAction, meta)
+      },
+    }
 
     if (!selected || branchActions.length === 0) {
       return {
@@ -2876,12 +2912,19 @@ export class AutomationExecutor {
 
     let upstreamJobId: string | null = parentJobId
     let lastJobId = parentJobId
+    let continuedError: string | undefined
     for (let actionIndex = 0; actionIndex < branchActions.length; actionIndex++) {
       const branchAction = branchActions[actionIndex]
       const stepKey = `${stepIndex}.branch.${selectedBranchKey}.${actionIndex}`
       const jobId = `${context.executionId}:job:${stepIndex}:branch:${selectedBranchKey}:${actionIndex}`
       const meta = { stepKey, jobId, upstreamJobId }
 
+      if (continuedError !== undefined && !isReadStepType(branchAction.type)) {
+        await jobLifecycle.onSkipped(stepIndex, branchAction, meta)
+        upstreamJobId = jobId
+        lastJobId = jobId
+        continue
+      }
       if (context.dispatchMode === 'simulate' && simulationDisposition(branchAction.type) === 'simulate') {
         await jobLifecycle.onStart(stepIndex, branchAction, meta)
         const branchActionResult = simulatedStep(branchAction, context)
@@ -2969,6 +3012,10 @@ export class AutomationExecutor {
       upstreamJobId = jobId
 
       if (branchActionResult.status === 'failed') {
+        if (continuesAfterFailure(branchAction, (branchActionResult.output as { reason?: unknown } | undefined)?.reason)) {
+          continuedError ??= branchActionResult.error ?? `Branch action ${actionIndex} failed`
+          continue
+        }
         for (let skippedIndex = actionIndex + 1; skippedIndex < branchActions.length; skippedIndex++) {
           const skippedAction = branchActions[skippedIndex]
           const skippedStepKey = `${stepIndex}.branch.${selectedBranchKey}.${skippedIndex}`
@@ -2998,7 +3045,8 @@ export class AutomationExecutor {
       lastJobId,
       result: {
         actionType: 'condition_branch',
-        status: 'success',
+        status: continuedError === undefined ? 'success' : 'failed',
+        ...(continuedError !== undefined ? { error: continuedError } : {}),
         output,
         durationMs: Date.now() - startMs,
       },

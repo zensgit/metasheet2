@@ -52,10 +52,10 @@ v-model="row.yidaRequired" type="checkbox" :aria-label="label(row) + ' 宜搭必
 v-if="!row.yidaRequired" type="button" class="ym__remove" :disabled="disabled"
             :aria-label="'移除与' + label(row) + '的对应'" :data-testid="'sp-target-remove-' + row.target" @click="remove(row)">×</button>
         </div>
-        <p v-if="!row.fieldId && !choices(row).length" class="ym__warning">没有可用的{{ row.control === 'number' ? '数字' : '文本' }}列，请核对推送范围和列类型。</p>
+        <p v-if="!row.fieldId && !choices(row).length" class="ym__warning">没有可用的{{ row.control === 'number' ? '数字' : '文本' }}列，请核对列的类型，以及当前账号能否查看。</p>
         <StockPreparationYidaOptions
           v-if="row.fieldId && isYidaChoice(row.control)"
-          :row="row" :disabled="disabled" :source-label="sourceLabel(row)" @change="Object.assign(row, $event)"
+          :row="row" :disabled="disabled" :source-label="sourceLabel(row)" :identity="identity(row)" @change="Object.assign(row, $event)"
         />
         <label v-if="primary && row.fieldId && (advanced || !row.source || conflicting(row))" class="ym__options">
           这一列表示
@@ -85,7 +85,7 @@ v-if="primary" type="button" :aria-expanded="advanced" data-testid="sp-target-ad
     </div>
     <p class="ym__help">必填项按宜搭表单标记，漏标时可手动勾选。示例值均为模拟数据。</p>
     <p v-if="unsupported" class="ym__help">另有 {{ unsupported }} 个子表或不支持的组件未列出。</p>
-    <p v-if="primary && missing.length" class="ym__warning">产品资料表还需对应{{ missing.join('、') }}。如缺少列，请检查当前视图是否隐藏了相关字段。</p>
+    <p v-if="primary && missing.length" class="ym__warning">产品资料表还需对应{{ missing.join('、') }}。如缺少列，请核对本表是否有这一列、当前账号能否查看。</p>
     <p v-if="issue && !(missing.length && issue.startsWith('还没有映射'))" role="status" class="ym__warning">
       {{ issue === '请选择备料字段。' ? '有字段含义不明确，请在「这一列表示」中选择。' : issue.replaceAll('来源列', '备料表字段') }}
     </p>
@@ -110,7 +110,7 @@ type="button" class="ym__preview" data-testid="sp-target-preview-example"
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import type { MetaField } from '../../../multitable/types'
-import { STOCK_PREP_YIDA_SOURCE_FIELDS } from '../../../services/integration/yidaSetupMapping'
+import { STOCK_PREP_YIDA_SOURCE_FIELDS, stockPrepYidaSourceField } from '../../../services/integration/yidaSetupMapping'
 import StockPreparationYidaOptions from './StockPreparationYidaOptions.vue'
 import { autoMatchYidaRows, inferYidaSource, isYidaChoice, sourceColumnType, yidaChoiceIssue, type YidaSheetMapping } from '../../../services/integration/yidaTargetSettings'
 
@@ -118,6 +118,7 @@ const props = defineProps<{
   fields: readonly MetaField[]
   primary: boolean
   saved: boolean
+  reread?: boolean
   disabled: boolean
   issue: string
   unsupported: number
@@ -141,7 +142,7 @@ watch(rows, list => {
   expanded.value = new Set(list.filter(row => row.fieldId || row.yidaRequired || (props.primary && row.source)).map(row => row.target))
   adding.value = false
   advanced.value = false
-  message.value = props.saved ? '已加载上次保存的对应关系。' : matchedMessage(mapped.value.length)
+  message.value = props.reread ? '' : props.saved ? '已加载上次保存的对应关系。' : matchedMessage(mapped.value.length)
 }, { immediate: true })
 watch([rows, () => props.fields], () => { preview.value = false }, { deep: true })
 
@@ -167,6 +168,8 @@ function fieldLabel(field: MetaField) {
 function sourceLabel(row: YidaSheetMapping) {
   return props.fields.find(field => field.id === row.fieldId)?.name || '来源列'
 }
+// The rule that refuses the mapping when it is saved (buildTargetMapping).
+function identity(row: YidaSheetMapping) { return props.primary && stockPrepYidaSourceField(row.source)?.identity === true }
 function numeric(row: YidaSheetMapping) { return row.control === 'number' }
 const textFields = computed(() => props.fields.filter(field => sourceColumnType(field) === 'string'))
 const numberFields = computed(() => props.fields.filter(field => sourceColumnType(field) === 'number'))
@@ -228,7 +231,7 @@ const samples: Record<string, string> = {
 function example(row: YidaSheetMapping) {
   if (!row.fieldId || !available(row)) return '—'
   if (isYidaChoice(row.control)) {
-    if (yidaChoiceIssue(row)) return '待核对选项'
+    if (yidaChoiceIssue(row, identity(row))) return '待核对选项'
     if (row.selection?.mode === 'fixed') return row.selection.values.join('、')
     if (row.selection?.mode === 'map') return '已配置 ' + row.selection.entries.length + ' 条对应'
     return '按' + sourceLabel(row) + '原值匹配'

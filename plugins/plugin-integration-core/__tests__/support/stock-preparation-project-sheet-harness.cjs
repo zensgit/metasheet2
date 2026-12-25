@@ -25,6 +25,8 @@ const httpRoutes = require(path.join(LIB, 'http-routes.cjs'))
 const { REFRESH_DECISION_AUDIT } = require(path.join(LIB, 'stock-preparation-refresh-decisions.cjs'))
 const { STOCK_PREP_AUDIT_ACTIONS, __internals: auditInternals } = require(path.join(LIB, 'stock-preparation-audit-store.cjs'))
 const { createStockPreparationProjectTargetStore } = require(path.join(LIB, 'stock-preparation-project-target-store.cjs'))
+const { createStockPreparationMaterialRulePlanStore } = require(path.join(LIB, 'stock-preparation-material-rule-plan-store.cjs'))
+const { RULE_PLAN_TABLE } = require(path.join(LIB, 'stock-preparation-material-rule-plans.cjs'))
 const { createStockPreparationPackInstallStore } = require(path.join(LIB, 'stock-preparation-pack-install-store.cjs'))
 const {
   PROJECT_SHEETS_ENABLED_ENV,
@@ -58,6 +60,15 @@ function makeMemoryDb() {
     return tables.get(table)
   }
   const matches = (row, where) => Object.entries(where || {}).every(([c, v]) => (row[c] === undefined ? null : row[c]) === (v === undefined ? null : v))
+  const duplicate = (constraint) => Object.assign(new Error('dup'), { code: '23505', constraint })
+  // The shared rule plans' primary key and partial unique index, checked for the row an insert or update would store.
+  const requireUniquePlan = (next, current = null) => {
+    const others = rowsOf(RULE_PLAN_TABLE).filter((r) => r !== current)
+    if (others.some((r) => r.id === next.id)) throw duplicate('integration_stock_prep_rule_plan_pkey')
+    if (next.status === 'active' && others.some((r) => r.status === 'active' && r.tenant_id === next.tenant_id && r.name_key === next.name_key)) {
+      throw duplicate('stock_prep_rule_plan_active_name')
+    }
+  }
   const api = {
     tables,
     calls,
@@ -103,9 +114,10 @@ function makeMemoryDb() {
     async insertOne(table, row) {
       calls.push(`insertOne:${table}`)
       const rows = rowsOf(table)
-      if (rows.some((r) => r.tenant_id === row.tenant_id && r.project_no === row.project_no)) {
-        throw Object.assign(new Error('dup'), { code: '23505', constraint: 'uniq_integration_stock_prep_project_target_scope' })
+      if (table === PROJECT_TARGET_TABLE && rows.some((r) => r.tenant_id === row.tenant_id && r.project_no === row.project_no)) {
+        throw duplicate('uniq_integration_stock_prep_project_target_scope')
       }
+      if (table === RULE_PLAN_TABLE) requireUniquePlan(row)
       const stored = { archived_at: null, created_at: new Date('2026-10-09T00:00:00Z'), ...row }
       rows.push(stored)
       return [stored]
@@ -116,6 +128,7 @@ function makeMemoryDb() {
     async updateRow(table, set, where) {
       calls.push(`updateRow:${table}`)
       const hit = rowsOf(table).filter((r) => matches(r, where))
+      if (table === RULE_PLAN_TABLE) for (const row of hit) requireUniquePlan({ ...row, ...set }, row)
       for (const row of hit) Object.assign(row, set)
       return hit.map((row) => ({ ...row }))
     },
@@ -568,6 +581,12 @@ function mountProjectSheetRoutes({
   let n = 0
   services.stockPreparationProjectTargetStore = createStockPreparationProjectTargetStore({ db, idGenerator: () => `pt-${(n += 1)}` })
   services.stockPreparationPackInstallStore = createStockPreparationPackInstallStore({ db, idGenerator: () => `pi-${(n += 1)}` })
+  // A suite that sets `stockPreparationMaterialRulePlanStore` in `serviceExtras` (null: not wired) keeps its own.
+  if (!Object.prototype.hasOwnProperty.call(serviceExtras, 'stockPreparationMaterialRulePlanStore')) {
+    services.stockPreparationMaterialRulePlanStore = createStockPreparationMaterialRulePlanStore({
+      db, idGenerator: () => `00000000-0000-4000-8000-${String((n += 1)).padStart(12, '0')}`,
+    })
+  }
   // S3 fix round 2 (F6): the operator-scope's tenant-membership lookup is IO too — recorded, so a suite can pin
   // "switch off = not even the scope lookup".
   const tenantDirectoryCalls = []

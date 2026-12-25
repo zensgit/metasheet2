@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createApp, nextTick, ref, type App as VueApp, type Component } from 'vue'
+import { createApp, createVNode, nextTick, ref, type App as VueApp, type Component } from 'vue'
 
 // 一个项目一张备料表 — S2 (ADR adr-stock-prep-project-sheets-20261008 §4 / §5 / §7; register R-36).
 //
@@ -19,7 +19,7 @@ import { createApp, nextTick, ref, type App as VueApp, type Component } from 'vu
 //              project's OWN handle, 「请联系拉取人员」 for a caller without the pull right.
 //   PT-HOME    今天要处理: the 「每个项目一张备料表」 line and per-card row counts from the registry;
 //              Q8 「平台登记」 wording with the switch off.
-//   PT-QUERY   项目查询: the `mvp` source reads 「平台登记」, never 「归档过」 (Q8).
+//   PT-QUERY   the list's 来源 filter: the `mvp` source reads 「平台登记」, never 「归档过」 (Q8).
 //   PT-ALIGN   the three new manifest controls render for EXACTLY the actors the SERVER grants (the
 //              plugin module, imported live), on the surfaces they live on; the client rows for them
 //              are byte-equal to the plugin's (the web matrix suite defers to this block).
@@ -368,6 +368,163 @@ describe('opening the registered project preparation table from the project list
   })
 })
 
+describe('PT-YIDA — read what the project page needs to configure Yida targets', () => {
+  const OTHER_VIEW = 'view_syn_other_yida'
+  const DENIED_VIEW = 'view_syn_denied_yida'
+  const target = { ...targetState(), projectNo: PROJECT }
+  const fill = {
+    id: FILL_VIEW, sheetId: SHEET, name: 'Synthetic fill', type: 'grid', hiddenFieldIds: ['fld_hidden_in_view'],
+    config: { stockPreparation: { fillView: { logicalId: 'prep-fill' } } },
+  }
+  const other = { id: OTHER_VIEW, sheetId: SHEET, name: 'Synthetic other', type: 'grid' }
+  const denied = { id: DENIED_VIEW, sheetId: SHEET, name: 'Synthetic denied', type: 'grid' }
+  const field = (id: string, property?: Record<string, unknown>) => ({ id, name: `Synthetic ${id}`, type: 'string', ...(property ? { property } : {}) })
+  const shown = field('fld_shown')
+  const fields = [shown, field('fld_property_hidden', { hidden: true }), field('fld_hidden_in_view')]
+  const context = {
+    sheet: { id: SHEET }, capabilities: { canRead: true, canExport: true }, views: [fill, other, denied, { ...denied, id: 'view_syn_no_entry' }],
+    viewPermissions: { [FILL_VIEW]: { canAccess: true }, [OTHER_VIEW]: { canAccess: true }, [DENIED_VIEW]: { canAccess: false } },
+    fieldPermissions: { fld_shown: { visible: true, readOnly: true }, fld_hidden_in_view: { visible: false } },
+  }
+  const targetPath = `/api/integration/stock-preparation/projects/${PROJECT}/target?tenantId=tenant-syn&workspaceId=workspace-syn`
+  const contextPath = `/api/multitable/context?sheetId=${SHEET}&viewId=${FILL_VIEW}`
+  const fieldsPath = `/api/multitable/fields?sheetId=${SHEET}`
+  const paths = () => h.apiFetch.mock.calls.map(([path]) => path)
+  const read = (binding: string | null = SHEET, current = () => true, scope = { ...SCOPE }) =>
+    createStockPreparationProjectTargetApi(scope).readYidaConfiguration!(PROJECT, binding, current)
+  const answers = (...responses: Response[]) => { for (const response of responses) h.apiFetch.mockResolvedValueOnce(response) }
+
+  afterEach(() => { localStorage.removeItem('auth_token') })
+
+  // What the fill view hides may still be needed by a form. The settings list says which columns the account may use.
+  it.each([SHEET, null])('returns every column and only accessible views from three private reads (binding %s)', async binding => {
+    answers(ok(target), ok(context), ok({ fields }))
+    expect(await read(binding)).toEqual({ status: 'ready', sheetId: SHEET, viewId: FILL_VIEW, fields, views: [fill, other] })
+    // GET /multitable/views may insert a default view, so the exact list of requests is the contract.
+    expect(h.apiFetch.mock.calls.map(([path, init]) => [path, init.method ?? 'GET', init.cache, init.body])).toEqual(
+      [targetPath, contextPath, fieldsPath].map(path => [path, 'GET', 'no-store', undefined]))
+  })
+
+  it.each([
+    ['absent', ok({ ...target, status: 'absent', sheetId: null, viewId: null }), 'absent'],
+    ['archived', ok({ ...target, status: 'archived' }), 'archived'],
+    ['project sheets off', refused(404, 'STOCK_PREPARATION_PROJECT_SHEETS_DISABLED'), 'sheets-disabled'],
+    ['another 404', refused(404, 'NOT_FOUND'), 'unavailable'],
+    ['the switch code on another status', refused(503, 'STOCK_PREPARATION_PROJECT_SHEETS_DISABLED'), 'unavailable'],
+    ['signed out', refused(401, 'UNAUTHORIZED'), 'unreadable'],
+    ['refused', refused(403, 'FORBIDDEN'), 'unreadable'],
+    ['another sheet', ok({ ...target, sheetId: 'sheet_syn_other' }), 'changed'],
+    ['another project', ok({ ...target, projectNo: 'PRJ-SYN-OTHER' }), 'unavailable'],
+    ['no sheet handle', ok({ ...target, sheetId: null }), 'unavailable'],
+    ['no fill view', ok({ ...target, viewId: null }), 'unavailable'],
+    ['the sheet id as its view', ok({ ...target, viewId: SHEET }), 'unavailable'],
+    ['the to-do view as its fill view', ok({ ...target, viewId: TODO_VIEW }), 'unavailable'],
+  ] as const)('stops at the registry: %s', async (_label, answer, status) => {
+    answers(answer)
+    expect(await read()).toEqual({ status })
+    expect(paths()).toEqual([targetPath])
+  })
+
+  const pilot = { reason: 'stock_prep_pilot' }
+  it.each([
+    ['cannot read', { capabilities: { canRead: false, canExport: true } }, 'unreadable'],
+    ['cannot open the fill view', { viewPermissions: { ...context.viewPermissions, [FILL_VIEW]: { canAccess: false } } }, 'unreadable'],
+    ['no entry for the fill view', { viewPermissions: {} }, 'unreadable'],
+    ['cannot read a pilot sheet', { capabilities: { canRead: false, canExport: false, gridExportClosure: pilot } }, 'unreadable'],
+    ['no export permission', { capabilities: { canRead: true, canExport: false } }, 'no-export'],
+    ['export not stated', { capabilities: { canRead: true } }, 'no-export'],
+    ['a marker that is not one', { capabilities: { canRead: true, canExport: false, gridExportClosure: true } }, 'no-export'],
+    ['closed for the pilot', { capabilities: { canRead: true, canExport: false, gridExportClosure: pilot } }, 'export-closed'],
+    ['another sheet', { sheet: { id: 'sheet_syn_other' } }, 'unavailable'],
+    ['a refusal about another sheet', { sheet: { id: 'sheet_syn_other' }, capabilities: { canRead: false } }, 'unavailable'],
+    ['no capabilities', { capabilities: undefined }, 'unavailable'],
+    ['no view permissions', { viewPermissions: undefined }, 'unavailable'],
+    ['no views', { views: undefined }, 'unavailable'],
+    ['fill view missing', { views: [other] }, 'unavailable'],
+    ['fill view missing everywhere', { views: [other], viewPermissions: { [OTHER_VIEW]: { canAccess: true } } }, 'unavailable'],
+    ['fill view twice', { views: [fill, fill] }, 'unavailable'],
+    ['fill view without its marker', { views: [{ ...fill, config: {} }] }, 'unavailable'],
+    ['an accessible view of another sheet', { views: [fill, { ...other, sheetId: 'sheet_syn_other' }] }, 'unavailable'],
+    ['an accessible view without a name', { views: [fill, { ...other, name: undefined }] }, 'unavailable'],
+    ['an accessible view without a type', { views: [fill, { ...other, type: undefined }] }, 'unavailable'],
+    ['a view with a broken hidden list', { views: [fill, { ...other, hiddenFieldIds: 'fld_shown' }] }, 'unavailable'],
+  ] as const)('stops at the host context: %s', async (_label, patch, status) => {
+    answers(ok(target), ok({ ...context, ...patch }))
+    expect(await read()).toEqual({ status })
+    expect(paths()).toEqual([targetPath, contextPath])
+  })
+
+  it.each([
+    [401, 'unreadable'], [403, 'unreadable'], [404, 'unavailable'], [503, 'unavailable'],
+  ] as const)('names a refusal %i of the context or the fields as %s', async (code, status) => {
+    answers(ok(target), refused(code, 'SYNTHETIC_REFUSAL'))
+    expect(await read()).toEqual({ status })
+    expect(paths()).toEqual([targetPath, contextPath])
+    answers(ok(target), ok(context), refused(code, 'SYNTHETIC_REFUSAL'))
+    expect(await read()).toEqual({ status })
+  })
+
+  it.each([{}, { fields: null }, { fields: [null] }, { fields: [{ name: 'Synthetic', type: 'string' }] },
+    { fields: [{ id: 'fld_shown', type: 'string' }] }, { fields: [{ id: 'fld_shown', name: 'Synthetic' }] },
+  ])('does not offer a partial field list for %j', async data => {
+    answers(ok(target), ok(context), ok(data))
+    expect(await read()).toEqual({ status: 'unavailable' })
+  })
+
+  it.each([1, 2, 3])('reports a network failure at read %i as unavailable', async step => {
+    answers(...[ok(target), ok(context)].slice(0, step - 1))
+    h.apiFetch.mockRejectedValueOnce(new TypeError('synthetic offline'))
+    expect(await read()).toEqual({ status: 'unavailable' })
+    expect(h.apiFetch).toHaveBeenCalledTimes(step)
+  })
+
+  describe.each([1, 2, 3])('when read %i outlives its owner', step => {
+    it.each(['selection', 'account', 'browser scope', 'tenant', 'workspace'])('drops the answer after a change of %s', async reason => {
+      const scope = { ...SCOPE }
+      let current = true
+      const late = ok([target, context, { fields }][step - 1])
+      const body = vi.spyOn(late, 'json')
+      answers(...[ok(target), ok(context)].slice(0, step - 1))
+      h.apiFetch.mockImplementationOnce(async () => {
+        if (reason === 'selection') current = false
+        if (reason === 'account') localStorage.setItem('auth_token', 'synthetic-other-session')
+        if (reason === 'browser scope') localStorage.setItem('tenantId', 'tenant-other')
+        if (reason === 'tenant') scope.tenantId = 'tenant-other'
+        if (reason === 'workspace') scope.workspaceId = 'workspace-other'
+        return late
+      })
+      try {
+        expect(await read(SHEET, () => current, scope)).toEqual({ status: 'changed' })
+      } finally { localStorage.removeItem('tenantId') }
+      expect(body, 'a late answer is not even opened').not.toHaveBeenCalled()
+      expect(h.apiFetch).toHaveBeenCalledTimes(step)
+    })
+
+    it('does not blame permissions for a refusal that arrives late', async () => {
+      let current = true
+      answers(...[ok(target), ok(context)].slice(0, step - 1))
+      h.apiFetch.mockImplementationOnce(async () => { current = false; return refused(403, 'FORBIDDEN') })
+      expect(await read(SHEET, () => current)).toEqual({ status: 'changed' })
+      expect(h.apiFetch).toHaveBeenCalledTimes(step)
+    })
+
+    it('returns nothing private if the session is replaced without a visible difference', async () => {
+      answers(...[ok(target), ok(context)].slice(0, step - 1))
+      h.apiFetch.mockImplementationOnce(async () => { notifyAuthPrincipalChange(); return ok([target, context, { fields }][step - 1]) })
+      expect(await read()).toEqual({ status: 'unavailable' })
+      expect(h.apiFetch).toHaveBeenCalledTimes(step)
+    })
+  })
+
+  it('sends nothing for a stale owner or an unusable locator', async () => {
+    expect(await read(SHEET, () => false)).toEqual({ status: 'changed' })
+    expect(await read('')).toEqual({ status: 'unavailable' })
+    expect(await read('..')).toEqual({ status: 'unavailable' })
+    expect(await createStockPreparationProjectTargetApi(SCOPE).readYidaConfiguration!('..', SHEET, () => true)).toEqual({ status: 'unavailable' })
+    expect(h.apiFetch).not.toHaveBeenCalled()
+  })
+})
+
 describe('PT-TODO — verify the registered project’s pending view for an operator', () => {
   const target = { ...targetState({ may: { create: false, archive: false, restore: false } }), projectNo: PROJECT }
   const todo = { id: TODO_VIEW, sheetId: SHEET, type: 'grid', config: { stockPreparation: { todoView: { logicalId: 'prep-todo' } } } }
@@ -674,14 +831,55 @@ describe('PT-FLOW — runStockPreparationProjectPull', () => {
     const raceLog: string[] = []
     const race = deps(raceLog, [ABSENT(), targetState()], {}, true, async () => { throw new StockPreparationProjectTargetCallError(409, 'POST', { code: 'STOCK_PREPARATION_PROJECT_TARGET_EXISTS' }) })
     const raced = await runStockPreparationProjectPull(race.deps, PROJECT)
-    expect(raced.kind).toBe('synced')
-    expect(raceLog).toContain('dryRun')
+    expect(raced).toMatchObject({ kind: 'synced', createdSheet: false })
+    expect(raceLog.slice(0, 4)).toEqual(['target.get', 'target.create', 'target.get', 'dryRun'])
 
     const offLog: string[] = []
     const off = deps(offLog, [ABSENT()], {}, true, async () => { throw disabledError() })
     const fellBack = await runStockPreparationProjectPull(off.deps, PROJECT)
     expect(fellBack.kind === 'synced' && fellBack.mode).toBe('legacy')
     expect(offLog).not.toContain('confirm:write')
+  })
+
+  const LOST_CREATES: Array<[string, Error]> = [
+    ['no answer at all', new TypeError('synthetic connection reset')],
+    ['a gateway timeout', new StockPreparationProjectTargetCallError(504, 'POST')],
+    ['an answer that cannot be read', new StockPreparationProjectTargetCallError(201, 'POST', { malformed: true })],
+    ['a 409 whose code did not arrive', new StockPreparationProjectTargetCallError(409, 'POST')],
+  ]
+  const EXISTS = new StockPreparationProjectTargetCallError(409, 'POST', { code: 'STOCK_PREPARATION_PROJECT_TARGET_EXISTS' })
+  it.each(LOST_CREATES)('a create whose answer was lost (%s): looks once and carries on with the sheet it finds, asking before the write', async (_name, error) => {
+    const log: string[] = []
+    const { deps: d } = deps(log, [ABSENT(), targetState()], { write: false }, true, async () => { throw error })
+    const outcome = await runStockPreparationProjectPull({ ...d, onSourceChecked: () => log.push('checked') }, PROJECT)
+    expect(log).toEqual(['target.get', 'target.create', 'target.get', 'checked', 'dryRun', 'confirm:write', 'target.get'])
+    expect(outcome).toMatchObject({ kind: 'synced', mode: 'created', createdSheet: false })
+  })
+
+  it.each([
+    ...LOST_CREATES.map(([name, error]) => [name, error, ABSENT()] as const),
+    ['a gateway timeout, then no answer to the look either', LOST_CREATES[1][1], new TypeError('synthetic connection reset')] as const,
+    ['EXISTS while the create that won is still at work', EXISTS, ABSENT()] as const,
+  ])('a create whose answer was lost (%s) and no sheet found: the outcome is unknown, nothing is created or planned again', async (_name, error, second) => {
+    const log: string[] = []
+    const { deps: d } = deps(log, [ABSENT(), second], {}, true, async () => { throw error })
+    expect(await runStockPreparationProjectPull(d, PROJECT)).toEqual({ kind: 'create_unconfirmed' })
+    expect(log).toEqual(['target.get', 'target.create', 'target.get'])
+  })
+
+  it('EXISTS, and the sheet is already archived: stops as for any archived sheet', async () => {
+    const log: string[] = []
+    const archived = targetState({ status: 'archived', may: { create: false, archive: false, restore: true } })
+    const { deps: d } = deps(log, [ABSENT(), archived], {}, true, async () => { throw EXISTS })
+    expect(await runStockPreparationProjectPull(d, PROJECT)).toEqual({ kind: 'archived', mayRestore: true, state: archived, foundAfterCreate: true })
+    expect(log).toEqual(['target.get', 'target.create', 'target.get'])
+  })
+
+  it('a refusal without a code (a 4xx) is still a refusal: no second look', async () => {
+    const log: string[] = []
+    const { deps: d } = deps(log, [ABSENT()], {}, true, async () => { throw new StockPreparationProjectTargetCallError(403, 'POST') })
+    expect(await runStockPreparationProjectPull(d, PROJECT)).toEqual({ kind: 'create_refused', status: 403, code: null })
+    expect(log).toEqual(['target.get', 'target.create'])
   })
 
   it('ACTIVE: one 「重新拉取」 question carrying the bounded counts, then the unchanged run (no preview question)', async () => {
@@ -925,6 +1123,43 @@ describe('PT-PANEL — the pull panel', () => {
     expect(refusal?.textContent).toContain(STOCK_PREP_ERROR_PLAIN.STOCK_PREPARATION_PROJECT_TARGET_LIMIT.zh)
     expect(refusal?.textContent).toContain('STOCK_PREPARATION_PROJECT_TARGET_LIMIT')
     expect(limitLog).not.toContain('dryRun')
+    // Archived sheets count toward the limit, so archiving one is no way out.
+    const limitPlain = STOCK_PREP_ERROR_PLAIN.STOCK_PREPARATION_PROJECT_TARGET_LIMIT
+    expect(limitPlain.zhNext).toContain('归档不会腾出位置')
+    expect(limitPlain.enNext).toContain('Archiving a sheet does not free a place')
+  })
+
+  it.each([
+    { locale: 'zh-CN', never: '拉过', rows: '表里现在共 12 行' },
+    { locale: 'en', never: 'pulled yet', rows: 'The sheet now has 12 rows' },
+  ])('the preview declined on a sheet a colleague already filled: nowhere that it was never pulled, beside its row count ($locale)', async ({ locale, never, rows }) => {
+    h.locale = locale
+    const { root } = mountPanel([], [ABSENT(), targetState()], {
+      create: async () => { throw new StockPreparationProjectTargetCallError(409, 'POST', { code: 'STOCK_PREPARATION_PROJECT_TARGET_EXISTS' }) } })
+    await typeAndRun(root)
+    await press(root, 'stock-prep-project-sync-target-prompt-cancel')
+    expect(testid(root, 'stock-prep-project-sync-verdict')?.dataset.verdict).toBe('not_written')
+    expect(testid(root, 'stock-prep-project-sync-target-rows')?.textContent).toContain(rows)
+    expect(root.textContent).not.toContain(never)
+  })
+
+  it('EXISTS on a sheet that is archived by now: says so, and the board is handed the archived sheet', async () => {
+    const archived = targetState({ status: 'archived', may: { create: false, archive: false, restore: false } })
+    const { root, onTarget } = mountPanel([], [ABSENT(), archived], {
+      create: async () => { throw new StockPreparationProjectTargetCallError(409, 'POST', { code: 'STOCK_PREPARATION_PROJECT_TARGET_EXISTS' }) } })
+    await typeAndRun(root)
+    expect(testid(root, 'stock-prep-project-sync-target-notice')?.dataset.notice).toBe('archived')
+    expect(onTarget.mock.calls).toEqual([[archived]])
+  })
+
+  it('a create whose answer was lost says the sheet may exist, never that nothing changed', async () => {
+    const { root } = mountPanel([], [ABSENT()], { create: async () => { throw new StockPreparationProjectTargetCallError(504, 'POST') } })
+    await typeAndRun(root)
+    const notice = testid(root, 'stock-prep-project-sync-target-notice')
+    expect(notice?.dataset.notice).toBe('create_unconfirmed')
+    expect(notice?.textContent).toContain('备料表可能已经建好')
+    expect(notice?.textContent).toContain('请过几分钟再拉取一次')
+    expect(notice?.textContent).not.toContain('没有变化')
   })
 
   it('switch OFF: no question, no create — the run is the pre-S2 run', async () => {
@@ -936,6 +1171,136 @@ describe('PT-PANEL — the pull panel', () => {
     expect(testid(root, 'stock-prep-project-sync-target-rows')).toBeNull()
     expect(log).toEqual(['target.get', 'dryRun', 'apply', 'archive'])
     expect(testid(root, 'stock-prep-project-sync-verdict')?.dataset.verdict).toBe('imported')
+  })
+
+  // KEPT DUPLICATES 「几条都留着」 — every way this panel reaches the write asks, says the numbers, and writes only on a yes.
+  describe('kept duplicates', () => {
+    const note = 'stock-prep-project-sync-target-prompt-kept-duplicates'
+    const prompt = 'stock-prep-project-sync-target-prompt'
+    const keptPlan = { status: 'ready', canApply: true, dryRunToken: 'tok_syn', counts: { add: 2, update: 0, skip: 0, inactive: 0, manual_confirm: 0 },
+      evidence: { plan: { duplicateExpandedKeyResolution: { resolvedGroupCount: 1, resolvedRowCount: 2 } } } }
+    const kept = (log: string[], thePlan: unknown = keptPlan) => ({ dryRun: vi.fn(async () => { log.push('dryRun'); return thePlan }) as never, apply: apply as never })
+    /** The run's own API, logging the apply call's exact arguments. */
+    const applyDouble = () => vi.fn(async () => ({ status: 'succeeded', apply: { counts: { created: 2, updated: 0, inactive: 0, skipped: 0, held: 0, failed: 0 } } }))
+    let apply = applyDouble()
+    beforeEach(() => { apply = applyDouble() })
+
+    /** Each entry walks the panel to its write question. */
+    const ENTRIES: Array<[string, (log: string[]) => Promise<HTMLElement>]> = [
+      ['a new project', async (log) => {
+        const { root } = mountPanel(log, [ABSENT(), targetState()], { sync: kept(log) })
+        await typeAndRun(root)
+        return root
+      }],
+      ['a project pulled again', async (log) => {
+        const { root } = mountPanel(log, [targetState()], { sync: kept(log) })
+        await typeAndRun(root)
+        expect(testid(root, prompt)?.dataset.prompt).toBe('repull')
+        await press(root, prompt + '-confirm')
+        return root
+      }],
+      ['the shared sheet', async (log) => {
+        const { root } = mountPanel(log, [disabledError()], { sync: kept(log) })
+        await typeAndRun(root)
+        return root
+      }],
+      ['a recreated shared project', async (log) => {
+        const deletionId = 'e6b82fd3-f0be-4132-9049-cb86d384f21c'
+        const dryRun = vi.fn()
+          .mockRejectedValueOnce(new StockPreparationProjectSyncCallError(409, 'dry-run', { code: 'STOCK_PREPARATION_PROJECT_ABSENT' }))
+          .mockResolvedValue(keptPlan)
+        const root = mount(StockPreparationProjectSyncPanel as Component, {
+          scope: SCOPE,
+          api: syncDouble(log, { dryRun, apply: apply as never }),
+          targetApi: { ...targetDouble(log, [disabledError()]), sharedRecreation: vi.fn(async (_no: string, id?: string | null) => ({ status: id ? 'ready' : 'deleted', deletionId })) },
+        })
+        await typeAndRun(root)
+        await press(root, 'stock-prep-shared-recreate')
+        return root
+      }],
+      ['a repaired sheet', async (log) => {
+        const dryRun = vi.fn()
+          .mockRejectedValueOnce(new StockPreparationProjectSyncCallError(422, 'dry-run', { code: 'TARGET_SCHEMA_INCOMPLETE' }))
+          .mockResolvedValue(keptPlan)
+        const { root } = mountPanel(log, [targetState()], { sync: { dryRun, apply: apply as never } })
+        await typeAndRun(root)
+        await press(root, prompt + '-confirm')
+        await press(root, 'stock-prep-project-sync-repair-action')
+        return root
+      }],
+    ]
+
+    it.each(ENTRIES)('%s: the note says groups, rows and project before anything is written; the yes carries the acknowledgement', async (_label, walk) => {
+      const log: string[] = []
+      const root = await walk(log)
+      expect(testid(root, prompt)?.dataset.prompt).toBe('write')
+      const text = testid(root, note)?.textContent ?? ''
+      expect(text).toContain(`有 1 组物料是按「几条都留着」写入的,共 2 行,会写进项目 ${PROJECT} 的备料表。`)
+      expect(text).toContain('拿不准就点「先不写」')
+      expect(apply).not.toHaveBeenCalled()
+      await press(root, prompt + '-confirm')
+      expect(apply.mock.calls).toEqual([[PROJECT, 'tok_syn', { acceptDuplicateResolution: true }]])
+      expect(testid(root, 'stock-prep-project-sync-verdict')?.dataset.verdict).toBe('imported')
+    })
+
+    it.each(ENTRIES)('%s: 「先不写」 writes nothing and never claims the sheet is new', async (_label, walk) => {
+      const log: string[] = []
+      const root = await walk(log)
+      await press(root, prompt + '-cancel')
+      expect(apply).not.toHaveBeenCalled()
+      expect(log).not.toContain('archive')
+      const verdict = testid(root, 'stock-prep-project-sync-verdict')
+      expect(verdict?.dataset.verdict).toBe('not_written')
+      expect(verdict?.textContent).toContain('您看过「几条都留着」的说明后选择了先不写')
+      expect(root.textContent).not.toContain('还没拉过')
+    })
+
+    it('a yes given while the note is not on screen writes nothing', async () => {
+      const { root } = mountPanel([], [disabledError()], { sync: kept([]) })
+      await typeAndRun(root)
+      testid(root, note)!.remove()
+      await press(root, prompt + '-confirm')
+      expect(apply).not.toHaveBeenCalled()
+      expect(testid(root, 'stock-prep-project-sync-verdict')?.dataset.verdict).toBe('blocked')
+      expect(root.textContent).toContain(STOCK_PREP_SYNC_REASON_PLAIN.WRITE_KEPT_DUPLICATES_NOT_SHOWN.zh)
+    })
+
+    it('a plan without kept duplicates asks nothing new and sends the two-argument write', async () => {
+      const { root } = mountPanel([], [disabledError()], { sync: kept([], { ...keptPlan, evidence: {} }) })
+      await typeAndRun(root)
+      expect(testid(root, prompt)).toBeNull()
+      expect(apply.mock.calls).toEqual([[PROJECT, 'tok_syn']])
+    })
+
+    it.each([true, false])('from the home page: the same note; a stop brings its next step along (readable=%s)', async (readable) => {
+      const panel = ref<{ runFromHome: () => Promise<{ open: boolean; message?: string }> } | null>(null)
+      const plan = readable ? keptPlan : { ...keptPlan, evidence: { plan: { duplicateExpandedKeyResolution: {} } } }
+      const root = mount({ render: () => createVNode(StockPreparationProjectSyncPanel, { ref: panel, scope: SCOPE, homePull: true, projectNo: PROJECT,
+        api: syncDouble([], kept([], plan)), targetApi: targetDouble([], [disabledError()]) }) } as Component, {})
+      const run = panel.value!.runFromHome()
+      await flush()
+      if (readable) {
+        expect(testid(root, note)?.textContent).toContain('共 2 行')
+        expect(apply).not.toHaveBeenCalled()
+        await press(root, prompt + '-confirm')
+        expect(await run).toMatchObject({ open: true })
+        expect(apply.mock.calls).toEqual([[PROJECT, 'tok_syn', { acceptDuplicateResolution: true }]])
+      } else {
+        const plain = STOCK_PREP_SYNC_REASON_PLAIN.WRITE_KEPT_DUPLICATES_UNREADABLE
+        expect(await run).toEqual({ open: false, cancelled: false, listChanged: false, message: `${plain.zh}。${plain.zhNext}` })
+        expect(apply).not.toHaveBeenCalled()
+      }
+    })
+
+    it('numbers that do not add up: no question, no write, and it says why and what next', async () => {
+      const { root } = mountPanel([], [disabledError()], { sync: kept([], { ...keptPlan, evidence: { plan: { duplicateExpandedKeyResolution: { resolvedGroupCount: 1 } } } }) })
+      await typeAndRun(root)
+      expect(testid(root, prompt)).toBeNull()
+      expect(apply).not.toHaveBeenCalled()
+      expect(testid(root, 'stock-prep-project-sync-verdict')?.dataset.verdict).toBe('blocked')
+      expect(root.textContent).toContain(STOCK_PREP_SYNC_REASON_PLAIN.WRITE_KEPT_DUPLICATES_UNREADABLE.zh)
+      expect(root.textContent).toContain(STOCK_PREP_SYNC_REASON_PLAIN.WRITE_KEPT_DUPLICATES_UNREADABLE.zhNext)
+    })
   })
 
   describe('shared project recreation', () => {
@@ -1172,7 +1537,7 @@ describe('PT-BOARD — 项目备料页 says which sheet is the project\'s own', 
   })
 })
 
-describe('PT-HOME / PT-QUERY — 今天要处理 and 项目查询', () => {
+describe('PT-HOME / PT-QUERY — 项目列表', () => {
   function directory(): Record<string, unknown> {
     return {
       tenantId: SCOPE.tenantId, directoryReady: true, ledgerReady: true, projectCount: 1, pendingProjectCount: 0,
@@ -1206,9 +1571,9 @@ describe('PT-HOME / PT-QUERY — 今天要处理 and 项目查询', () => {
     expect(hint).not.toContain('归档过')
   })
 
-  it('项目查询\'s `mvp` source label is 「平台登记」 (code key unchanged)', async () => {
+  it('the 来源 filter\'s `mvp` label is 「平台登记」 (code key unchanged)', async () => {
     expect(STOCK_PREP_SOURCE_MVP_LABEL).toEqual({ zh: '平台登记', en: 'Platform-registered' })
-    const source = await import('../src/components/integration/stockPreparation/StockPreparationProjectQueryView.vue?raw')
+    const source = await import('../src/components/integration/stockPreparation/StockPreparationOperatorHome.vue?raw')
     const text = String((source as { default: string }).default)
     expect(text).not.toMatch(/['"]归档过/)
     expect(text).toContain('mvp: [STOCK_PREP_SOURCE_MVP_LABEL.zh, STOCK_PREP_SOURCE_MVP_LABEL.en]')

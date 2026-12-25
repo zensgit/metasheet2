@@ -39,8 +39,13 @@ import { epOptions, epSelectValue, epSetSelect } from './helpers/epControls'
 const listReads = vi.hoisted(() => vi.fn())
 const listSystems = vi.hoisted(() => vi.fn())
 const flagState = vi.hoisted(() => ({
+  integrationAutomationStepOnError: false,
+  integrationAutomationStepConditions: false,
+  integrationAutomationBranchSteps: false,
+  integrationAutomationRowWriteBack: false,
   integrationAutomationCallConnection: false as boolean,
   automationStepOutputs: false as boolean,
+  integrationAutomationCallConnectionSchedule: true as boolean,
 }))
 
 vi.mock('../src/stores/featureFlags', () => ({
@@ -63,7 +68,7 @@ vi.mock('../src/services/integration/workbench', async () => {
   const actual = await vi.importActual<typeof import('../src/services/integration/workbench')>(
     '../src/services/integration/workbench',
   )
-  return { ...actual, listWorkbenchExternalSystems: listSystems }
+  return { ...actual, listAutomationConnections: listSystems }
 })
 
 const BANNED = /config|mapping|transform|fn|stepKey|payload/i
@@ -93,7 +98,7 @@ const ORDERS = {
   },
 }
 
-const SYSTEMS = [{ id: 'sys_sql', kind: 'data-source:sql-readonly' }]
+const SYSTEMS = [{ id: 'sys_sql', access: 'own' }]
 const READS = [ORDERS]
 
 function client() {
@@ -333,6 +338,10 @@ describe('transform_records rule editor', () => {
   beforeEach(() => {
     flagState.integrationAutomationCallConnection = false
     flagState.automationStepOutputs = false
+    flagState.integrationAutomationRowWriteBack = false
+    flagState.integrationAutomationStepOnError = false
+    flagState.integrationAutomationStepConditions = false
+    flagState.integrationAutomationBranchSteps = false
     listReads.mockReset()
     listSystems.mockReset()
     listReads.mockResolvedValue(READS)
@@ -418,7 +427,7 @@ describe('transform_records rule editor', () => {
     expect(blockText(onlyCall.container, 'reshape:disabled')).toContain('没有开步骤结果')
   }, 20000)
 
-  it('req 2: it can be picked only after a named read or reshape, never first, and never inside a branch', async () => {
+  it('req 2: it can be picked only after a named read or reshape, never first or inside a parallel branch', async () => {
     bothOn()
     const named = mountEditor({ rule: rule({ actions: [{ type: 'call_connection', config: storedCall() }] }) })
     await flush()
@@ -446,9 +455,9 @@ describe('transform_records rule editor', () => {
     const reason = q(notify.container, '[data-library-entry="transform_records"] [data-library-reason-text="true"]')?.textContent ?? ''
     expect(reason).toContain('不能是第一个')
     expect(reason).toContain('起了名')
-    expect(reason).toContain('不能放进分支')
+    expect(reason).toContain('不能放进并行分支')
     expect(BRANCH_AUTHORABLE_ACTION_TYPES as readonly string[]).not.toContain('transform_records')
-    expect(CONDITION_BRANCH_AUTHORABLE_ACTION_TYPES as readonly string[]).not.toContain('transform_records')
+    expect(CONDITION_BRANCH_AUTHORABLE_ACTION_TYPES).toContain('transform_records')
 
     const first = mountEditor({
       rule: rule({ actions: [{ type: 'transform_records', config: storedTransform() }] }),
@@ -686,6 +695,303 @@ describe('transform_records rule editor', () => {
     expect(blockText(shifted.container, 'reshape:ref:forward:0')).toContain('后面')
   }, 20000)
 
+  describe('reads and conversions in condition branches', () => {
+    const outerRead = { type: 'call_connection' as const, config: storedCall() }
+    const branchRead = { type: 'call_connection' as const, config: storedCall({ stepKey: 'local', inputs: { key: '{{steps.orders.output.count}}' } }) }
+    const branchTransform = { type: 'transform_records' as const, config: storedTransform({ source: { fromStep: 'local' } }) }
+    const alt = { type: 'transform_records' as const, config: storedTransform({ stepKey: 'alt' }) }
+    const branchStep = {
+      type: 'condition_branch' as const,
+      config: {
+        branches: [{ key: 'first', conditions: { conjunction: 'AND', conditions: [] }, actions: [branchRead, branchTransform] }],
+        defaultBranch: { key: 'other', actions: [alt] },
+      },
+    }
+    const options = (select: Element | null) => epOptions(select).map(({ value }) => value)
+    const branchRow = (container: ParentNode, index: number) => q(container, `[data-branch-action-index="${index}"]`)!
+    const fallback = (container: ParentNode) => q(container, '[data-default-branch-action-index="0"]')!
+    const from = (root: ParentNode) => q(root, '[data-field="reshapeFrom"]')
+    const hint = (container: ParentNode) => q(container, '[data-action-config="condition_branch"] .meta-rule-editor__hint').textContent ?? ''
+    const updateOnly = {
+      type: 'condition_branch' as const,
+      config: { branches: [{ key: 'a', conditions: { conjunction: 'AND', conditions: [] }, actions: [{ type: 'update_record' as const, config: { fields: {} } }] }] },
+    }
+
+    it('claims branch reads and conversions only when their switches allow them', async () => {
+      const off = mountEditor({ rule: rule({ actions: [updateOnly] }) })
+      await flush()
+      expect(hint(off.container)).toContain('按条件走不同动作链')
+      expect(hint(off.container)).not.toContain('当前还可读取')
+      release(off)
+
+      flagState.integrationAutomationBranchSteps = true
+      flagState.integrationAutomationCallConnection = true
+      const readOnly = mountEditor({ rule: rule({ actions: [updateOnly] }) })
+      await flush()
+      expect(hint(readOnly.container)).toContain('当前还可读取外部连接')
+      expect(hint(readOnly.container)).toContain('开启「步骤结果」后可转换数据')
+      release(readOnly)
+
+      flagState.automationStepOutputs = true
+      const both = mountEditor({ rule: rule({ actions: [updateOnly] }) })
+      await flush()
+      expect(hint(both.container)).toContain('当前还可读取外部连接和转换数据')
+      release(both)
+
+      const waiting = mountEditor({ rule: rule({ actions: [updateOnly, { type: 'wait_for_callback', config: {} }] }) })
+      await flush()
+      expect(hint(waiting.container)).not.toContain('当前还可读取')
+      release(waiting)
+
+      const recordTrigger = mountEditor({ rule: rule({ triggerType: 'record.created', triggerConfig: {}, actions: [updateOnly] }) })
+      await flush()
+      expect(hint(recordTrigger.container)).not.toContain('当前还可读取')
+    })
+
+    it('edits both scopes, follows visible renames, and sends the client half of the config', async () => {
+      bothOn()
+      flagState.integrationAutomationBranchSteps = true
+      flagState.integrationAutomationStepOnError = true
+      const saved = vi.fn()
+      const last = { type: 'transform_records' as const, config: storedTransform({ stepKey: 'tail' }) }
+      const { container } = mountEditor({ rule: rule({ actions: [outerRead, branchStep, last] }), onSave: saved })
+      await flush()
+      expect(options(from(branchRow(container, 1)))).toEqual(['orders', 'local'])
+      expect(options(from(fallback(container)))).toEqual(['orders'])
+      expect(options(from(row(container, 2)))).toEqual(['orders'])
+      expect(q(branchRow(container, 0), '[data-field="callConnectionRowInput"]')).toBeNull()
+      setInput(ccPanel(container), '[data-field="callConnectionStepKey"]', 'sales')
+      await flush()
+      setInput(branchRow(container, 0), '[data-field="callConnectionStepKey"]', 'detail')
+      await flush()
+      expect(epSelectValue(from(branchRow(container, 1)))).toBe('detail')
+      expect(epSelectValue(from(fallback(container)))).toBe('sales')
+      expect(epSelectValue(from(row(container, 2)))).toBe('sales')
+      clickBox(branchRow(container, 1), '[data-field="continueOnError"]')
+      await flush()
+      const sent = await save(container, saved)
+      const config = sent.actions[1].config as { branches: Array<{ actions: Array<{ config: Record<string, unknown> }> }>; defaultBranch: { actions: Array<{ config: Record<string, unknown> }> } }
+      const [read, convert] = config.branches[0].actions
+      expect(read.config).toEqual({ stepKey: 'detail', operation: branchRead.config.operation, inputs: { key: '{{steps.sales.output.count}}' } })
+      expect(convert.config).toEqual({ stepKey: 'tidy', source: { fromStep: 'detail' }, mapping: branchTransform.config.mapping, onError: 'continue' })
+      expect(config.defaultBranch.actions[0].config.source).toEqual({ fromStep: 'sales' })
+    })
+
+    it('offers a branch-only read and a conversion only after a named step, never in a sibling', async () => {
+      bothOn()
+      flagState.integrationAutomationBranchSteps = true
+      const update = { type: 'update_record', config: { fields: {} } }
+      const config = { branches: [{ key: 'a', actions: [update, update] }], defaultBranch: { key: 'b', actions: [update] } }
+      const { container } = mountEditor({ rule: rule({ actions: [{ type: 'condition_branch', config }] }) })
+      await flush()
+      const select = (root: ParentNode) => q(root, '.el-select')
+      expect(options(select(branchRow(container, 0)))).toContain('call_connection')
+      expect(options(select(branchRow(container, 0)))).not.toContain('transform_records')
+      epSetSelect(select(branchRow(container, 0)), 'call_connection')
+      await flush()
+      setInput(branchRow(container, 0), '[data-field="callConnectionStepKey"]', 'first')
+      await flush()
+      expect(options(select(branchRow(container, 1)))).toContain('transform_records')
+      expect(options(select(fallback(container)))).not.toContain('transform_records')
+      expect(options(select(fallback(container)))).not.toContain('wait_for_callback')
+      epSetSelect(select(branchRow(container, 1)), 'transform_records')
+      await flush()
+      expect(options(from(branchRow(container, 1)))).toEqual(['first'])
+      expect(blockText(container, 'callConnection:choose_read:1')).toContain('请选择')
+    })
+
+    it('saves a new rule that reads only in a branch switched off while scheduled reads are off, and clears its conditions', async () => {
+      bothOn()
+      flagState.integrationAutomationBranchSteps = true
+      flagState.integrationAutomationCallConnectionSchedule = false
+      const saved = vi.fn()
+      const only = { type: 'condition_branch' as const, config: { branches: [{ key: 'a', conditions: { conjunction: 'AND', conditions: [] }, actions: [{ type: 'call_connection', config: storedCall() }] }] } }
+      try {
+        const { container } = mountEditor({ rule: { ...rule({ actions: [only] }), id: undefined } as never, onSave: saved })
+        await flush()
+        expect(await save(container, saved)).toMatchObject({ enabled: false, conditions: null })
+      } finally {
+        flagState.integrationAutomationCallConnectionSchedule = true
+      }
+    })
+
+    it('blocks deletion or a cross-branch reference without changing the stored reference', async () => {
+      bothOn()
+      flagState.integrationAutomationBranchSteps = true
+      const loaded = mountEditor({ rule: rule({ actions: [outerRead, branchStep] }) })
+      await flush()
+      q(branchRow(loaded.container, 0), '[data-action="remove-branch-action"]')!.click()
+      await flush()
+      expect(epSelectValue(from(branchRow(loaded.container, 0)))).toBe('local')
+      expect(blockText(loaded.container, 'reshape:ref:ref_unknown:2')).toContain('local')
+      release(loaded)
+      const cross = { ...branchStep, config: { ...branchStep.config, defaultBranch: { key: 'b', actions: [{ ...alt, config: storedTransform({ stepKey: 'alt', source: { fromStep: 'local' } }) }] } } }
+      const sibling = mountEditor({ rule: rule({ actions: [outerRead, cross] }) })
+      await flush()
+      expect(blockText(sibling.container, 'reshape:ref:ref_unknown:4')).toContain('local')
+      setInput(branchRow(sibling.container, 0), '[data-field="callConnectionStepKey"]', 'detail')
+      await flush()
+      expect(epSelectValue(from(fallback(sibling.container)))).toBe('local')
+    })
+
+    it('keeps loaded steps visible with the switch off and refuses ambiguous write-back', async () => {
+      bothOn()
+      const off = mountEditor({ rule: rule({ actions: [outerRead, branchStep] }) })
+      await flush()
+      expect(fieldInput(branchRow(off.container, 0), 'callConnectionStepKey').disabled).toBe(true)
+      expect(blockText(off.container, 'callConnection:branch_off')).toContain('本部署没有开启')
+      expect(listReads, 'only the top-level panel asks for the read list').toHaveBeenCalledTimes(1)
+      expect(options(q(fallback(off.container), '.el-select'))).not.toContain('call_connection')
+      release(off)
+      flagState.integrationAutomationBranchSteps = true
+      flagState.integrationAutomationRowWriteBack = true
+      const rowInput = { columns: { value: 'fld_name' }, writeBack: { fld_flag: 'qty' } }
+      const first = { ...outerRead, config: storedCall({ rowInput }) }
+      const ambiguous = mountEditor({ rule: rule({ actions: [first, branchStep] }) })
+      await flush()
+      expect(blockText(ambiguous.container, 'callConnection:placement:ambiguous_write_back')).toContain('写回结果取决于分支')
+    })
+  })
+
+  describe('writing the result back to the picked row', () => {
+    const byRow = (writeBack?: Record<string, string>) => rule({
+      enabled: false,
+      actions: [{ type: 'call_connection', config: storedCall({ rowInput: { columns: { item: 'fld_name' }, ...(writeBack ? { writeBack } : {}) }, inputs: { key: '{{row.item}}' } }) }],
+    })
+    const section = (root: ParentNode) => ccPanel(root).querySelector('[data-field="callConnectionWriteBack"]')
+
+    it('is offered only where the deployment has it on, and saves field to result column', async () => {
+      bothOn()
+      const without = mountEditor({ rule: byRow() })
+      await flush()
+      expect(section(without.container)).toBeNull()
+      release(without)
+
+      flagState.integrationAutomationRowWriteBack = true
+      const saved = vi.fn()
+      const { container } = mountEditor({ rule: byRow(), onSave: saved })
+      await flush()
+      ;(section(container)!.querySelector('[data-field="callConnectionWriteBackAdd"]') as HTMLButtonElement).click()
+      await flush()
+      expect(epOptions(section(container)!.querySelector('[data-field="callConnectionWriteBackColumn"]')).map((opt) => opt.value)).toEqual(['orderNo', 'qty'])
+      epSetSelect(section(container)!.querySelector('[data-field="callConnectionWriteBackColumn"]'), 'qty')
+      epSetSelect(section(container)!.querySelector('[data-field="callConnectionWriteBackField"]'), 'fld_flag')
+      await flush()
+      ;(section(container)!.querySelector('[data-field="callConnectionWriteBackAdd"]') as HTMLButtonElement).click()
+      await flush()
+      const second = section(container)!.querySelectorAll('[data-field="callConnectionWriteBackField"]')[1]
+      expect(epOptions(second).map((opt) => opt.value), 'a field takes one column').not.toContain('fld_flag')
+      ;(section(container)!.querySelectorAll('[data-field="callConnectionWriteBackRemove"]')[1] as HTMLButtonElement).click()
+      await flush()
+      ;(container.querySelector('[data-action="save"]') as HTMLButtonElement).click()
+      await flush()
+      const sent = saved.mock.calls[0][0] as { actions: Array<{ config: { rowInput: unknown } }> }
+      expect(sent.actions[0].config.rowInput).toEqual({ columns: { item: 'fld_name' }, writeBack: { fld_flag: 'qty' } })
+    })
+
+    it('a step can let the later reads run when it fails; off, only a loaded choice shows', async () => {
+      bothOn()
+      const boxes = (container: HTMLElement) => container.querySelectorAll('[data-field="continueOnError"] input[type="checkbox"]')
+      const off = mountEditor({ rule: byRow() })
+      await flush()
+      expect(boxes(off.container)).toHaveLength(0)
+      release(off)
+
+      flagState.integrationAutomationStepOnError = true
+      const saved = vi.fn()
+      const { container } = mountEditor({ rule: byRow(), onSave: saved })
+      await flush()
+      ;(boxes(container)[0] as HTMLInputElement).click()
+      await flush()
+      ;(container.querySelector('[data-action="save"]') as HTMLButtonElement).click()
+      await flush()
+      const sent = saved.mock.calls[0][0] as { actions: Array<{ config: Record<string, unknown> }> }
+      expect(sent.actions[0].config.onError).toBe('continue')
+      expect(sent.actions[0].config).not.toHaveProperty('continueOnError')
+    })
+
+    describe('a branch after a read', () => {
+      const COUNT = 'steps.orders.output.count'
+      const asking = (fieldId: string, operator = 'greater_than', value: unknown = 0) => rule({
+        executionMode: 'workflow_job_v1',
+        actions: [
+          { type: 'call_connection', config: storedCall() },
+          { type: 'condition_branch', config: { branches: [{ key: 'some', conditions: { conjunction: 'AND', conditions: [{ fieldId, operator, value }] }, actions: [{ type: 'send_notification', config: { userIds: ['u1'], message: 'm' } }] }] } },
+        ],
+      } as Partial<AutomationRule>)
+      const fieldSelect = (container: ParentNode) => row(container, 1).querySelector('[data-condition-field]')!
+      const hint = (container: ParentNode) => row(container, 1).querySelector('[data-branch-condition-field-missing]')?.textContent ?? null
+
+      it('can ask for the row count and for a column of the only row', async () => {
+        bothOn()
+        flagState.integrationAutomationStepConditions = true
+        const saved = vi.fn()
+        const { container } = mountEditor({ rule: asking('fld_name', 'equals', 'x'), onSave: saved })
+        await flush()
+        const offered = epOptions(fieldSelect(container)).map((opt) => opt.value).filter((value) => value.startsWith('steps.'))
+        expect(offered).toEqual([COUNT, 'steps.orders.output.first.orderNo', 'steps.orders.output.first.qty'])
+        epSetSelect(fieldSelect(container), COUNT)
+        await flush()
+        epSetSelect(row(container, 1).querySelector('[data-condition-operator]')!, 'greater_than')
+        await flush()
+        setControl(row(container, 1).querySelector('[data-branch-condition-index="0"] input[type="number"], [data-branch-condition-index="0"] .el-input-number input')!, '3')
+        await flush()
+        const sent = await save(container, saved)
+        const [branch] = sent.actions[1].config.branches as Array<{ conditions: { conditions: unknown[] } }>
+        expect(branch.conditions.conditions).toEqual([{ fieldId: COUNT, operator: 'greater_than', value: 3 }])
+      })
+
+      it('says so, and does not save, where it is off or the step is not there', async () => {
+        bothOn()
+        const off = mountEditor({ rule: asking(COUNT) })
+        await flush()
+        expect(epOptions(fieldSelect(off.container)).map((opt) => opt.value).filter((value) => value.startsWith('steps.'))).toEqual([COUNT])
+        expect(hint(off.container)).toContain('本部署没有开启')
+        expect((q(off.container, '[data-action="save"]') as HTMLButtonElement).disabled).toBe(true)
+        release(off)
+
+        flagState.integrationAutomationStepConditions = true
+        for (const fieldId of ['steps.gone.output.count', 'steps.orders.output.first.price', 'steps.orders.count']) {
+          const wrong = mountEditor({ rule: asking(fieldId) })
+          await flush()
+          expect(hint(wrong.container), fieldId).toContain('没有这一步')
+          release(wrong)
+        }
+        const right = mountEditor({ rule: asking(COUNT) })
+        await flush()
+        expect(hint(right.container)).toBeNull()
+        setInput(ccPanel(right.container), '[data-field="callConnectionStepKey"]', 'sales')
+        await flush()
+        expect(epSelectValue(fieldSelect(right.container)), 'follows a rename').toBe('steps.sales.output.count')
+        expect(hint(right.container)).toBeNull()
+      })
+    })
+
+    it('goes from the screen with the last picked-row column', async () => {
+      bothOn()
+      flagState.integrationAutomationRowWriteBack = true
+      const { container } = mountEditor({ rule: byRow({ fld_flag: 'qty' }) })
+      await flush()
+      ;(ccPanel(container).querySelector('[data-field="callConnectionRowRemove"]') as HTMLButtonElement).click()
+      await flush()
+      expect(section(container)).toBeNull()
+    })
+
+    it('a loaded one is kept, and can be removed, while the deployment has it off', async () => {
+      bothOn()
+      const saved = vi.fn()
+      const { container } = mountEditor({ rule: byRow({ fld_flag: 'qty' }), onSave: saved })
+      await flush()
+      expect(section(container)!.textContent).toContain('没有开启写回')
+      expect(section(container)!.querySelector('[data-field="callConnectionWriteBackAdd"]')).toBeNull()
+      ;(section(container)!.querySelector('[data-field="callConnectionWriteBackRemove"]') as HTMLButtonElement).click()
+      await flush()
+      ;(container.querySelector('[data-action="save"]') as HTMLButtonElement).click()
+      await flush()
+      expect((saved.mock.calls[0][0] as { actions: Array<{ config: { rowInput: unknown } }> }).actions[0].config.rowInput).toEqual({ columns: { item: 'fld_name' } })
+    })
+  })
+
   it('req 7: the first read names a picked row by field name, the number can use it, and a rename follows', async () => {
     bothOn()
     const { container } = mountEditor({
@@ -920,6 +1226,16 @@ describe('transform_records rule editor', () => {
     const second = mountEditor({ rule: null, seedRule: seed(storedCall({ inputs: { key: 'SO-1' } })), onSave: plain })
     await flush()
     expect(await save(second.container, plain)).not.toHaveProperty('enabled')
+    release(second)
+    flagState.integrationAutomationCallConnectionSchedule = false
+    try {
+      const off = vi.fn()
+      const third = mountEditor({ rule: null, seedRule: seed(storedCall({ inputs: { key: 'SO-1' } })), onSave: off })
+      await flush()
+      expect((await save(third.container, off)).enabled, 'scheduled reads are off').toBe(false)
+    } finally {
+      flagState.integrationAutomationCallConnectionSchedule = true
+    }
   }, 20000)
 
   it('one value listed twice in a table blocks the save instead of losing a line', async () => {
@@ -937,6 +1253,31 @@ describe('transform_records rule editor', () => {
     setControl([...trPanel(container, 1).querySelectorAll('[data-field="reshapeDictFrom"]')][1], '1')
     await flush()
     expect(blockText(container, 'reshape:dict_duplicate:1')).toContain('「1」')
+  }, 20000)
+
+  it('while scheduled reads are off, a rule that reads is preview only: a new one is saved switched off, an enabled one is not saved', async () => {
+    bothOn()
+    const actions = [{ type: 'call_connection', config: storedCall({ inputs: { key: 'SO-1' } }) }]
+    const note = (container: Element) => ccPanel(container).querySelector('[data-field="callConnectionScheduleOff"]')
+    const on = mountEditor({ rule: rule({ enabled: true, actions }) })
+    await flush()
+    expect(note(on.container)).toBeNull()
+    expect(q(on.container, '[data-reason-key="callConnection:schedule_off"]')).toBeNull()
+
+    flagState.integrationAutomationCallConnectionSchedule = false
+    try {
+      const off = mountEditor({ rule: rule({ enabled: true, actions }) })
+      await flush()
+      expect(note(off.container)?.textContent).toContain('本部署没有开启定时读取')
+      expect(blockText(off.container, 'callConnection:schedule_off')).toContain('请先停用再保存')
+      expect((q(off.container, '[data-action="save"]') as HTMLButtonElement).disabled).toBe(true)
+
+      const stored = mountEditor({ rule: rule({ enabled: false, actions }) })
+      await flush()
+      expect(q(stored.container, '[data-reason-key="callConnection:schedule_off"]')).toBeNull()
+    } finally {
+      flagState.integrationAutomationCallConnectionSchedule = true
+    }
   }, 20000)
 
   it('req 8: a rule that uses a picked row says it can only be previewed, and an enabled rule cannot be saved', async () => {

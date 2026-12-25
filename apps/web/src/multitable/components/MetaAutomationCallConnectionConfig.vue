@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { ReadSourceApiError, listReadSourceConfigs } from '../../services/integration/readSourceConfigs'
-import { getDefaultIntegrationScope, listWorkbenchExternalSystems } from '../../services/integration/workbench'
+import { getDefaultIntegrationScope, listAutomationConnections } from '../../services/integration/workbench'
 import {
   describeCallConnectionReference,
   columnsOfListedRead,
@@ -20,13 +20,17 @@ import {
 import {
   automationLabel,
   callConnectionReferenceChoiceLabel,
+  callConnectionInactiveText,
   callConnectionUnlistedText,
+  callConnectionUnsharedText,
 } from '../utils/meta-automation-labels'
 
 const props = defineProps<{
   config: Record<string, unknown>
   readOnly: boolean
+  branchDisabled?: boolean
   stepOutputsOn: boolean
+  scheduledReadsOn: boolean
   /** Names the other steps of the rule have now. */
   takenNames: readonly string[]
   earlierSteps: ReadonlyArray<{ stepKey: string; columns: readonly string[] }>
@@ -35,6 +39,10 @@ const props = defineProps<{
   /** Both switches on: the picked-row editor can be changed. */
   rowInputOn: boolean
   isFirstRead: boolean
+  /** The deployment lets a confirmed preview be written to the picked row. */
+  writeBackOn: boolean
+  /** Columns of the rule's last read or convert step: what a preview shows. */
+  resultColumns: readonly string[]
   /** Columns of the steps some later step reads together with the picked row. */
   mergedColumns: readonly string[]
   /** The columns the first read declares: any read of the rule may use one as its number. */
@@ -54,8 +62,15 @@ const appliedRowNames: string[] = cfg.ccRowColumns.map((row) => (isUsableColumnN
 type ListState = 'loading' | 'ready' | 'forbidden' | 'error'
 
 const listState = ref<ListState>('loading')
-const listed = ref<CallConnectionReadRow[]>([])
+const own = ref<CallConnectionReadRow[]>([])
+const shared = ref<CallConnectionReadRow[]>([])
+const unshared = ref(0)
 const unmatched = ref(0)
+const inactive = ref(0)
+/** Kept to name the chosen read when it can no longer be offered. */
+const approvedReads = ref<CallConnectionReadRow[]>([])
+const listed = computed(() => [...own.value, ...shared.value])
+const selectedShared = computed(() => shared.value.some((row) => row.id === cfg.ccConfigId))
 let loadTicket = 0
 
 const showStepName = computed(() => props.stepOutputsOn || cfg.ccStepKey !== '' || props.readOnly)
@@ -121,6 +136,16 @@ function rowFieldOptions(currentId: string): Array<{ id: string; label: string }
   return options
 }
 
+const writeBack = computed(() => (Array.isArray(cfg.ccWriteBack) ? cfg.ccWriteBack : []))
+const showWriteBack = computed(() => props.isFirstRead && (writeBack.value.length > 0 || (props.writeBackOn && rowColumns.value.length > 0)))
+const writeBackDisabled = computed(() => rowControlsDisabled.value || !props.writeBackOn)
+const writeBackColumns = (current: string) => (!current || props.resultColumns.includes(current) ? props.resultColumns : [current, ...props.resultColumns])
+/** A field can take one column only, so one that is already chosen on another line is left out. */
+const writeBackFields = (current: string) => rowFieldOptions(current).filter(({ id }) => id === current || !writeBack.value.some(({ fieldId }) => fieldId === id))
+function addWriteBack(): void {
+  cfg.ccWriteBack = [...writeBack.value, { fieldId: '', column: '' }]
+}
+
 function addRowColumn(): void {
   if (!Array.isArray(cfg.ccRowColumns)) cfg.ccRowColumns = []
   if (cfg.ccRowColumns.length >= ROW_INPUT_MAX_COLUMNS) return
@@ -131,6 +156,8 @@ function addRowColumn(): void {
 function removeRowColumn(index: number): void {
   cfg.ccRowColumns?.splice(index, 1)
   appliedRowNames.splice(index, 1)
+  // Without a picked row there is nothing to write back to: gone from the screen as it will be from the rule.
+  if (rowColumns.value.length === 0) cfg.ccWriteBack = []
 }
 
 /** Runs when the author has finished the name (left the box or pressed Enter), never on what is typed on the way. */
@@ -148,7 +175,7 @@ function onRowNameDone(index: number): void {
 }
 
 const selectedOptionLabel = computed(() => {
-  const row = listed.value.find((entry) => entry.id === cfg.ccConfigId)
+  const row = approvedReads.value.find((entry) => entry.id === cfg.ccConfigId)
   if (row) return optionLabel(row)
   if (cfg.ccObjectLabel) return cfg.ccObjectLabel
   if (cfg.ccConfigId) return automationLabel('callConnection.selectedKept', props.isZh)
@@ -186,7 +213,7 @@ async function load(): Promise<void> {
   const { workspaceId } = getDefaultIntegrationScope()
   const [readsResult, systemsResult] = await Promise.allSettled([
     listReadSourceConfigs({ workspaceId }, { status: 'approved', all: true }),
-    listWorkbenchExternalSystems({ workspaceId }, { all: true }),
+    listAutomationConnections({ workspaceId }),
   ])
   if (ticket !== loadTicket) return
   if (readsResult.status === 'rejected') {
@@ -198,8 +225,12 @@ async function load(): Promise<void> {
     return
   }
   const partitioned = partitionCallConnectionReads(readsResult.value, systemsResult.value)
-  listed.value = partitioned.listed
+  approvedReads.value = readsResult.value
+  own.value = partitioned.own
+  shared.value = partitioned.shared
+  unshared.value = partitioned.unshared
   unmatched.value = partitioned.unmatched
+  inactive.value = partitioned.inactive
   listState.value = 'ready'
   // Also one that can no longer be offered: it is still approved, so what it is called and needs is known.
   const selected = readsResult.value.find((row) => row.id === cfg.ccConfigId)
@@ -246,14 +277,14 @@ const referenceSentence = computed(() => {
 })
 
 onMounted(() => {
-  void load()
+  if (!props.branchDisabled) void load()
 })
 </script>
 
 <template>
   <div class="ms-cc" data-action-config="call_connection">
     <div v-if="readOnly" class="ms-cc__note" role="status" data-field="callConnectionDisabled">
-      {{ automationLabel('callConnection.disabled', isZh) }}
+      {{ automationLabel(branchDisabled ? 'conditionBranch.stepsOff' : 'callConnection.disabled', isZh) }}
     </div>
     <div
       v-if="!stepOutputsOn && (cfg.ccStepKey !== '' || cfg.ccKeyMode === 'reference' || cfg.ccKeyMode === 'row' || rowColumns.length > 0)"
@@ -279,14 +310,36 @@ onMounted(() => {
         :data-value="cfg.ccConfigId"
         :label="selectedOptionLabel"
       />
-      <el-option
-        v-for="row in listed"
-        :key="row.id"
-        :value="row.id"
-        :data-value="row.id"
-        :label="optionLabel(row)"
-      />
+      <el-option-group
+        v-if="listed.length > 0"
+        :label="automationLabel('callConnection.groupOwn', isZh)"
+        data-access-group="own"
+      >
+        <el-option
+          v-for="row in own"
+          :key="row.id"
+          :value="row.id"
+          :data-value="row.id"
+          :label="optionLabel(row)"
+        />
+      </el-option-group>
+      <el-option-group
+        v-if="listed.length > 0"
+        :label="automationLabel('callConnection.groupShared', isZh)"
+        data-access-group="shared"
+      >
+        <el-option
+          v-for="row in shared"
+          :key="row.id"
+          :value="row.id"
+          :data-value="row.id"
+          :label="optionLabel(row)"
+        />
+      </el-option-group>
     </el-select>
+    <div v-if="selectedShared" class="ms-cc__note" role="status" data-field="callConnectionSharedReadNote">
+      {{ automationLabel('callConnection.sharedReadNote', isZh) }}
+    </div>
     <div v-if="listState === 'forbidden'" class="ms-cc__note" role="status" data-field="callConnectionListForbidden">
       {{ automationLabel('callConnection.forbidden', isZh) }}
     </div>
@@ -296,11 +349,17 @@ onMounted(() => {
         {{ automationLabel('callConnection.retry', isZh) }}
       </button>
     </div>
-    <div v-else-if="listState === 'ready' && unmatched > 0" class="ms-cc__note" role="status" data-field="callConnectionUnlisted">
-      {{ callConnectionUnlistedText(unmatched, isZh) }}
-    </div>
-    <div v-else-if="listState === 'ready' && listed.length === 0" class="ms-cc__note" role="status" data-field="callConnectionListEmpty">
+    <div v-else-if="listState === 'ready' && listed.length === 0 && unmatched === 0 && unshared === 0 && inactive === 0" class="ms-cc__note" role="status" data-field="callConnectionListEmpty">
       {{ automationLabel('callConnection.listEmpty', isZh) }}
+    </div>
+    <div v-if="listState === 'ready' && unshared > 0" class="ms-cc__note" role="status" data-field="callConnectionUnshared">
+      {{ callConnectionUnsharedText(unshared, isZh) }}
+    </div>
+    <div v-if="listState === 'ready' && inactive > 0" class="ms-cc__note" role="status" data-field="callConnectionInactive">
+      {{ callConnectionInactiveText(inactive, isZh) }}
+    </div>
+    <div v-if="listState === 'ready' && unmatched > 0" class="ms-cc__note" role="status" data-field="callConnectionUnlisted">
+      {{ callConnectionUnlistedText(unmatched, isZh) }}
     </div>
 
     <template v-if="showKey">
@@ -394,6 +453,10 @@ onMounted(() => {
       </button>
     </template>
 
+    <div v-if="isFirstRead && !readOnly && !scheduledReadsOn && !showRowPreview" class="ms-cc__note" role="status" data-field="callConnectionScheduleOff">
+      {{ automationLabel('callConnection.scheduleOff', isZh) }}
+    </div>
+
     <section v-if="showRowSection" class="ms-cc__rows" data-field="callConnectionRowInput">
       <div class="ms-cc__label">{{ automationLabel('callConnection.rowSection', isZh) }}</div>
       <div v-if="showRowPreview" class="ms-cc__note" role="status" data-field="callConnectionRowPreviewOnly">
@@ -440,6 +503,36 @@ onMounted(() => {
         @click="addRowColumn"
       >
         {{ automationLabel('callConnection.rowAdd', isZh) }}
+      </button>
+    </section>
+
+    <section v-if="showWriteBack" class="ms-cc__rows" data-field="callConnectionWriteBack">
+      <div class="ms-cc__label">{{ automationLabel('callConnection.writeBackSection', isZh) }}</div>
+      <div class="ms-cc__note" role="status" data-field="callConnectionWriteBackNote">
+        {{ automationLabel(writeBackOn ? 'callConnection.writeBackNote' : 'callConnection.writeBackOff', isZh) }}
+      </div>
+      <div v-for="(entry, index) in writeBack" :key="index" class="ms-cc__row" :data-write-back="index">
+        <label class="ms-cc__label">{{ automationLabel('callConnection.writeBackColumn', isZh) }}</label>
+        <el-select v-model="entry.column" class="ms-cc__control" :disabled="writeBackDisabled" data-field="callConnectionWriteBackColumn">
+          <el-option v-for="column in writeBackColumns(entry.column)" :key="column" :value="column" :data-value="column" :label="column" />
+        </el-select>
+        <label class="ms-cc__label">{{ automationLabel('callConnection.writeBackField', isZh) }}</label>
+        <el-select v-model="entry.fieldId" class="ms-cc__control" :disabled="writeBackDisabled" data-field="callConnectionWriteBackField">
+          <el-option v-for="field in writeBackFields(entry.fieldId)" :key="field.id" :value="field.id" :data-value="field.id" :label="field.label" />
+        </el-select>
+        <button type="button" class="ms-cc__retry" data-field="callConnectionWriteBackRemove" :disabled="controlsDisabled" @click="cfg.ccWriteBack?.splice(index, 1)">
+          {{ automationLabel('callConnection.rowRemove', isZh) }}
+        </button>
+      </div>
+      <button
+        v-if="writeBackOn"
+        type="button"
+        class="ms-cc__retry"
+        data-field="callConnectionWriteBackAdd"
+        :disabled="writeBackDisabled || writeBack.length >= ROW_INPUT_MAX_COLUMNS || resultColumns.length === 0"
+        @click="addWriteBack"
+      >
+        {{ automationLabel('callConnection.writeBackAdd', isZh) }}
       </button>
     </section>
   </div>

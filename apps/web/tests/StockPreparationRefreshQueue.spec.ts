@@ -6,7 +6,7 @@ import { createRequire } from 'node:module'
 
 // 备料分批拉取第一期 step 4 PR-7 — the COMPONENT half (design §13, §17 PR-7 row; plan §8, §9.5 U03-U04).
 //
-//   RQ-RENDER  「拉取待确认」's renderings: 未选项目 / 未启用 / 读取失败 / 无待处理 / holds / refused.
+//   RQ-RENDER  「物料变更确认」's renderings: 未选项目 / 未启用 / 读取失败 / 无待处理 / holds / refused.
 //   RQ-PAGE    the read receipt id rides every later read (更多, 下一页对照); confirm is disabled until EVERY pair page
 //              of the hold was served, plus the history acknowledgement and the typed project number.
 //   RQ-BODY    each body is EXACTLY within the server's closed allow-list (parsed out of the plugin source, so a server
@@ -205,6 +205,8 @@ interface ServerState {
   evidence?: (holdId: string) => Response | Promise<Response>
   confirmation?: () => Response | Promise<Response>
   requests: Array<{ url: string; method: string; body: Record<string, unknown> | null }>
+  /** The id the next page of holds starts at; none by default. */
+  nextPage?: string
   /** PR-7b (N4): the id the relationship detail route answers (default: the id asked for). */
   detailId?: string
 }
@@ -272,7 +274,7 @@ function refreshRouter(state: ServerState) {
           refresh: { readable: state.readable, status: state.status, governed: state.governed, counts: { pendingConfirm: state.holds.length, confirmable: 2, openExecutions: 0, pendingReviews: 0, continuations: 1 }, pilot: state.governed === 'pilot' },
           holdSetFingerprint: '9'.repeat(64),
           decisionVersion: 3,
-          page: { holds, next: null, limit: 20, pairLimit: 200 },
+          page: { holds, next: state.nextPage ?? null, limit: 20, pairLimit: 200 },
           readReceipt: state.status === 'not_governed' ? null : receiptOf(state),
         },
       })
@@ -655,13 +657,18 @@ describe('pull execution history on the authorized refresh queue', () => {
   })
 })
 
-describe('「拉取待确认」 — StockPreparationRefreshQueueView (RQ)', () => {
+describe('「物料变更确认」 — StockPreparationRefreshQueueView (RQ)', () => {
   beforeEach(setup)
   afterEach(teardown)
 
   it('RQ-RENDER: 未选项目 / 未启用 / 读取失败 / 无待处理 / holds / refused are distinct', async () => {
     let root = await mountView(serverState(), '')
     expect(root.querySelector('[data-testid="stock-prep-refresh-queue"]')?.getAttribute('data-refresh-rendering')).toBe('no_project')
+    // 没打开项目时菜单里没有「项目备料」,所以指路指向「项目列表」。
+    const noProject = root.querySelector('[data-testid="stock-prep-refresh-state"]')?.textContent ?? ''
+    expect(noProject).toContain('还没有打开项目')
+    expect(noProject).toContain('先在「项目列表」里打开一个项目')
+    expect(noProject).not.toContain('「项目备料」')
     expect(h.apiFetch).not.toHaveBeenCalled()
     teardown(); setup()
 
@@ -1109,7 +1116,7 @@ describe('「拉取待确认」 — StockPreparationRefreshQueueView (RQ)', () =
     expect(post.url).toMatch(/\/holds\/hold_syn_cand\/keep$/)
     expect(post.body).toEqual({ tenantId: SCOPE.tenantId, confirmProjectNo: PROJECT, holdFingerprint: 'a'.repeat(64) })
     expect(root.querySelector('[data-testid="stock-prep-refresh-notice"]')?.textContent?.trim())
-      .toBe('本项已列入暂缓清单，稍后可继续核对。其他符合条件的物料可在「变更计划」单独下发。')
+      .toBe('本项已列入暂缓清单，稍后可继续核对。「变更计划」里能打开「下发本行」的其他物料可单独下发。')
     const toggle = control(root, 'stock-prep-refresh-deferred-toggle')
     expect(toggle.getAttribute('aria-expanded')).toBe('false')
     expect(toggle.textContent).toContain('已加载 1 项')
@@ -1852,6 +1859,78 @@ const ALIGN_ACTORS: Array<{ name: string; roles: string[]; permissions: string[]
   { name: 'stock-prep:* wildcard', roles: [], permissions: ['stock-prep:*'] },
 ]
 
+describe('物料变更确认 says what it is for, what happens otherwise, and where the other queue is', () => {
+  beforeEach(setup)
+  afterEach(teardown)
+
+  const text = (root: HTMLElement, id: string): string =>
+    root.querySelector(`[data-testid="${id}"]`)?.textContent?.replace(/\s+/g, ' ').trim() ?? ''
+
+  it('opens with one title and the consequence, in both languages and in every state', async () => {
+    for (const [state, project] of [[serverState(), ''], [serverState({ status: 'complete', holds: [] }), PROJECT], [serverState(), PROJECT]] as const) {
+      const root = await mountView(state, project)
+      expect([...root.querySelectorAll('h2')].map(node => node.textContent)).toEqual(['物料变更确认'])
+      expect(text(root, 'stock-prep-refresh-lead')).toBe('开启了分批拉取的项目，物料和上次对不上时，整次拉取会停住，在这里处理。没处理完之前，拉取不会写入新数据。')
+      teardown(); setup()
+    }
+    h.locale = 'en-US'
+    const root = await mountView(serverState(), '')
+    expect(text(root, 'stock-prep-refresh-lead')).toContain('the pull writes nothing new')
+    expect(text(root, 'stock-prep-refresh-lead')).not.toMatch(/[\u4e00-\u9fff]/)
+  })
+
+  it('gives its old name in the notes, for people with the old manual', async () => {
+    const root = await mountView(serverState(), '')
+    expect(control(root, 'stock-prep-refresh-notes-old-name').closest('details')).not.toBeNull()
+    expect(text(root, 'stock-prep-refresh-notes-old-name')).toBe('这一页原来叫「拉取待确认」。')
+  })
+
+  it('without a project, offers the project list and says how to see only the waiting ones', async () => {
+    const root = await mountView(serverState(), '')
+    expect(text(root, 'stock-prep-refresh-state')).toContain('只看物料变更确认')
+    await click(control(root, 'stock-prep-refresh-go-projects'))
+    expect(emitted).toEqual([{ event: 'navigate-stage', args: ['home'] }])
+  })
+
+  it('points to 数据冲突确认, keeping the open project', async () => {
+    let root = await mountView(serverState())
+    emitted.length = 0
+    expect(text(root, 'stock-prep-refresh-other-page')).toContain('先处理完这一页。再同步后')
+    await click(control(root, 'stock-prep-refresh-go-confirmation'))
+    expect(emitted).toEqual([{ event: 'navigate-stage', args: ['confirmation-queue', PROJECT] }])
+    teardown(); setup()
+    root = await mountView(serverState(), '')
+    await click(control(root, 'stock-prep-refresh-go-confirmation'))
+    expect(emitted).toEqual([{ event: 'navigate-stage', args: ['confirmation-queue'] }])
+  })
+
+  it('counts what is waiting, and puts past records after the work', async () => {
+    let root = await mountView(serverState())
+    expect(text(root, 'stock-prep-refresh-count')).toBe('还有 2 项没解决')
+    const hold = root.querySelector('[data-testid="stock-prep-refresh-hold"]')!
+    const history = root.querySelector('[data-testid="stock-prep-execution-history-toggle"]')!
+    expect(hold.compareDocumentPosition(history) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    teardown(); setup()
+    root = await mountView(serverState({ status: 'complete', holds: [] }))
+    expect(root.querySelector('[data-testid="stock-prep-refresh-count"]')).toBeNull()
+  })
+
+  it('never states a total while another page of holds is unread', async () => {
+    const root = await mountView(serverState({ nextPage: 'hold_syn_rel' }))
+    expect(text(root, 'stock-prep-refresh-count')).toBe('已读出 2 项，还有更多')
+    expect(control(root, 'stock-prep-refresh-more')).toBeTruthy()
+  })
+
+  it('the longer notes stay on the page, closed', async () => {
+    const root = await mountView(serverState())
+    const notes = root.querySelector('[data-testid="stock-prep-refresh-notes"]') as HTMLDetailsElement
+    expect(notes.open).toBe(false)
+    expect(notes.textContent).toContain('确认后要重新试算并写入。变更写入后，再回来完成变更复核。')
+    expect(notes.textContent).toContain('「变更计划」里能打开「下发本行」的物料，可以单独下发')
+    expect(notes.textContent).toContain('不会写到 ERP/K3')
+  })
+})
+
 describe('RQ-ALIGN — the six refresh controls render for exactly the actors the manifest grants', () => {
   beforeEach(setup)
   afterEach(teardown)
@@ -2057,9 +2136,9 @@ describe('PB-RS — 项目备料页 and the refresh stanza', () => {
     expect(root.querySelector('[data-testid="stock-prep-project-board-error"]')?.textContent).toContain('另一张备料表')
   })
 
-  // PR-9 (R-77 ⑥): a written change awaiting review sends a PULLER to 「拉取待确认」 (banner link + 「去复核」); the floor
+  // PR-9 (R-77 ⑥): a written change awaiting review sends a PULLER to 「物料变更确认」 (banner link + 「去复核」); the floor
   // gets the banner and the sentence, no link and no action (R-11).
-  it('PB-RS-11 (PR-9): change_pending_review — the banner links a puller to 拉取待确认 and the next step says 去复核; the floor gets neither', async () => {
+  it('PB-RS-11 (PR-9): change_pending_review — the banner links a puller to 物料变更确认 and the next step says 去复核; the floor gets neither', async () => {
     const review = stanza('change_pending_review', { counts: { pendingConfirm: 0, confirmable: 0, openExecutions: 0, pendingReviews: 1, continuations: 0 } })
     let root = await mountBoard({ board: boardWith(review) })
     expect(root.querySelector('[data-testid="stock-prep-project-board-refresh-banner"]')?.getAttribute('data-refresh-status')).toBe('change_pending_review')
@@ -2128,7 +2207,7 @@ describe('SP — the sync panel learns the batch refresh', () => {
   beforeEach(setup)
   afterEach(teardown)
 
-  it('SP-SUS-1: a suspended run says so with its count; the 拉取待确认 link is PULL-only; never the ledger queue link', async () => {
+  it('SP-SUS-1: a suspended run says so with its count; the 物料变更确认 link is PULL-only; never the ledger queue link', async () => {
     const suspended = panelApi({ dryRun: vi.fn().mockResolvedValue({ status: 'suspended', canApply: false, dryRunToken: null, counts: { add: 0, update: 0, skip: 2, inactive: 0, manual_confirm: 2 }, refreshHold: { held: true, holdCount: 2, confirmableCount: 1, kinds: {} } }) })
     let root = mountPanel({ api: suspended, canOpenRefreshQueue: true })
     await flush(2)

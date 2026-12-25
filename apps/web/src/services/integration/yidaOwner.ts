@@ -1,7 +1,7 @@
 import { onAuthPrincipalChange, readAuthSessionSignature, readStoredToken, TOKEN_KEYS } from '../../composables/authPrincipal'
 import { EXPLICIT_SESSION_ORG_KEY } from '../../utils/explicitSessionOrg'
-import { registrationRows, targetConfig, type YidaTargetConfig, type YidaTargetDraftInput, type YidaTargetSave,
-  type YidaTargetSetting, type YidaTargetState } from './yidaTargetSettings'
+import { registrationRows, targetConfig, yidaSettingReason, type YidaSettingReason, type YidaTargetConfig,
+  type YidaTargetDraftInput, type YidaTargetSave, type YidaTargetSetting, type YidaTargetState } from './yidaTargetSettings'
 import { YIDA_SEND_REQUEST_MAX_BYTES } from './yidaSendBudget'
 
 export interface YidaOwnerDraftInput {
@@ -170,7 +170,7 @@ const errorStatuses: Readonly<Record<string, readonly number[]>> = Object.freeze
   // Source validation (slice YE, 2026-11-08): the draft is refused for good as it stands (fixed, not retryable); no draft saved.
   YIDA_SEND_APPROVAL_SOURCE_UNBOUND: [422], YIDA_SEND_APPROVAL_SOURCE_PROJECT_MISMATCH: [422],
   YIDA_SEND_APPROVAL_SOURCE_KEY_MISMATCH: [422], YIDA_SEND_APPROVAL_SOURCE_KEY_FIELD_MISMATCH: [422],
-  YIDA_SEND_APPROVAL_SOURCE_OPTION_UNMAPPED: [422],
+  YIDA_SEND_APPROVAL_SOURCE_OPTION_UNMAPPED: [422], YIDA_SEND_APPROVAL_SOURCE_REQUIRED_EMPTY: [422],
   // Y2 target list and sheet/view source.
   YIDA_INITIALIZATION_INPUT: [400], YIDA_INITIALIZATION_DENIED: [403], YIDA_INITIALIZATION_DISABLED: [403],
   YIDA_INITIALIZATION_CONFLICT: [409], YIDA_INITIALIZATION_CANCELLED: [409], YIDA_INITIALIZATION_INACTIVE: [503],
@@ -182,7 +182,12 @@ const errorStatuses: Readonly<Record<string, readonly number[]>> = Object.freeze
 })
 export class YidaOwnerClientError extends Error {
   readonly code: string
-  constructor(code: string) { super(code); this.name = 'YidaOwnerClientError'; this.code = code }
+  /** The named cause of a refused target setting, when the server gave one. */
+  readonly reason?: YidaSettingReason
+  constructor(code: string, reason?: YidaSettingReason) {
+    super(code); this.name = 'YidaOwnerClientError'; this.code = code
+    if (reason) this.reason = reason
+  }
 }
 type Row = Record<string, unknown>
 function invalid(): never { throw new YidaOwnerClientError('YIDA_OWNER_RESPONSE_INVALID') }
@@ -473,7 +478,7 @@ export function createYidaOwnerClient(options: { onInvalidated?: (code?: string)
         const error = object(envelope.error, ['code'])
         if (typeof error.code !== 'string' || !Object.prototype.hasOwnProperty.call(errorStatuses, error.code) || !errorStatuses[error.code].includes(response.status)) invalid()
         if (error.code === 'YIDA_OWNER_HTTP_DENIED' || error.code === 'YIDA_INITIALIZATION_DENIED') invalidate(error.code)
-        throw new YidaOwnerClientError(error.code)
+        throw new YidaOwnerClientError(error.code, yidaSettingReason(error.code, response.headers))
       }
       if (response.status !== status) invalid()
       const result = parse(envelope.data)
@@ -525,14 +530,15 @@ export function createYidaOwnerClient(options: { onInvalidated?: (code?: string)
         return { targets, target }
       }, body, signal)
     },
-    listSettings(sheetId: string, signal?: AbortSignal): Promise<readonly YidaTargetSetting[]> {
-      const body = checkedInput(() => ({ sheetId: canonical(sheetId) }))
+    /** `columnIds`: every column a mapping of this sheet may use, by the rule the server also applies when saving. */
+    listSettings(sheetId: string, signal?: AbortSignal): Promise<{ settings: readonly YidaTargetSetting[]; columnIds: ReadonlySet<string> }> {
+      const body = checkedInput(() => ({ sheetId: canonical(sheetId), withColumns: true }))
       return request('/target-settings/list', 'POST', 200, value => {
-        const { settings } = object(value, ['settings'])
-        if (!Array.isArray(settings) || settings.length > 16) invalid()
+        const { settings, columnIds } = object(value, ['settings', 'columnIds'])
+        if (!Array.isArray(settings) || settings.length > 16 || !Array.isArray(columnIds)) invalid()
         const rows = settings.map(item => targetSetting(item, body.sheetId))
         if (new Set(rows.map(item => item.targetRef)).size !== rows.length) invalid()
-        return Object.freeze(rows)
+        return Object.freeze({ settings: Object.freeze(rows), columnIds: new Set(columnIds.map(canonical)) })
       }, body, signal)
     },
     saveSetting(input: YidaTargetSave, signal?: AbortSignal): Promise<YidaTargetSetting> {

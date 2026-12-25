@@ -581,6 +581,15 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
     }
     expect(logs.length).toBeGreaterThan(0)
     expect(inspect(logs, { depth: null, colors: false, getters: false }).includes('SYN-F9')).toBe(false)
+    // An empty cell (cleared in the grid, null or never filled) in the required field: also a fixed 422, the same when
+    // another column is empty too. The answer names no column, row or value.
+    for (const change of [`data || '{"memo":""}'`, `data || '{"memo":null}'`, `data - 'memo'`, `data || '{"memo":"SYN-F9","source3":""}'`]) {
+      await admin.query(`UPDATE meta_records SET data=${change} WHERE id='second'`)
+      const refused = await prepare('second')
+      denied(refused, 422, 'YIDA_SEND_APPROVAL_SOURCE_REQUIRED_EMPTY')
+      expect(JSON.stringify(refused.body)).not.toMatch(/memo|source3|second|SYN-F9/u)
+    }
+    await admin.query(`UPDATE meta_records SET data=data || '{"source3":"spec"}' WHERE id='second'`)
     expect(await counts()).toEqual(before)
     expect(delivered).toHaveLength(1)
     // Corrected in the sheet, the same row is drafted.
@@ -863,6 +872,20 @@ realdb('YiDa connection test — anchor owner, live ACL, one synthetic token exc
     denied(await http('POST', '/preview', selection), 409, 'YIDA_SEND_APPROVAL_IDENTITY_RESERVED')
   }, 30000)
 
+  // The connection panel tells the administrator this before a revoke: it ends reading and saving, not a registered target.
+  it('#7066: a revoked connection can no longer save a configuration, but a registered target still sends with its own sealed material', async () => {
+    const { targetRef, post, save } = await managedTarget()
+    data(await post('save', save), 200)
+    expect(data(await http('POST', `/connections/${save.connectionId}/revoke`, { expectedVersion: 1 }), 200))
+      .toEqual({ connectionId: save.connectionId, revoked: true })
+    denied(await post('save', { ...save, expectedVersion: 1 }), 409, 'YIDA_INITIALIZATION_CONNECTION_REVOKED')
+    const { command } = await reviewedItem(targetRef, 'shown')
+    const grant = data(await http('POST', '/approvals', command), 201)
+    expect(delivered).toEqual([])
+    expect(data(await http('POST', '/submissions', { grantId: grant.grantId, submissionId: randomUUID() }), 200))
+      .toMatchObject({ status: 'acknowledged' })
+    expect(delivered.map(item => item.form)).toEqual([secondForm])
+  }, 30000)
   it('#7279: a live grant reserves this target and business key across operations until revoked or expired', async () => {
     const { targetRef, post, save } = await managedTarget()
     data(await post('save', save), 200)

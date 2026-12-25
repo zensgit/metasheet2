@@ -8,6 +8,7 @@ import { loadDeniedRecordIds, loadRuleDeniedTrashRecordIds, resolveSheetCapabili
 import { deriveRecordPermissions, deriveViewPermissions, isFieldWriteForbidden } from '../multitable/permission-derivation'
 import { loadReadableRecordFieldIdsForAccess, buildRecordPatchContext, createManualRecordWriter } from './univer-meta'
 import { batchPostSummaries, currentPostWriteVersion, postSource, postSourceActive } from '../multitable/batch-posts'
+import { isBatchOrgMember, readsAsPostHandler } from '../multitable/batch-rows'
 import { BATCH_RESULT_TYPES, postFor, allBatchResultFields, completedBatchResults, effectiveBatchResultFields, personalBatchResults, type BatchHandlerResults, type BatchResultField } from '../multitable/batch-results'
 import { batchResultChanges, prepareBatchResultReceipt, resultSaveSchema } from '../multitable/batch-result-receipts'
 import { ensureRecordNotLocked, type LockGuardRow } from '../multitable/record-lock'
@@ -96,14 +97,16 @@ export async function loadBatchSources(query: BatchQuery, requestAccess: Awaited
 }
 
 /** The grid a reader opens to see the source table: the stock-preparation fill view when there is one,
- * else the oldest grid view. Only views this reader may open count; null means there is nothing to link to. */
-async function sourceViewId(query: BatchQuery, sheetId: string, access: Awaited<ReturnType<typeof loadBatchSources>>['access']): Promise<string | null> {
+ * else the oldest grid view. Only views this reader may open count; null means there is nothing to link to.
+ * hiddenFieldIds are the fill view's hidden columns (system columns), none for an ordinary view. */
+async function sourceView(query: BatchQuery, sheetId: string, access: Awaited<ReturnType<typeof loadBatchSources>>['access']): Promise<{ id: string; hiddenFieldIds: string[] } | null> {
   const { capabilities } = await resolveSheetCapabilitiesForAccess(query, sheetId, access)
-  const views = (await query(`SELECT id, config #> '{stockPreparation,fillView}' IS NOT NULL AS fill
-    FROM meta_views WHERE sheet_id=$1 AND type='grid' ORDER BY created_at, id`, [sheetId])).rows as Array<{ id: string; fill: boolean }>
+  const views = (await query(`SELECT id, hidden_field_ids AS hidden, config #> '{stockPreparation,fillView}' IS NOT NULL AS fill
+    FROM meta_views WHERE sheet_id=$1 AND type='grid' ORDER BY created_at, id`, [sheetId])).rows as Array<{ id: string; hidden: unknown; fill: boolean }>
   const allowed = deriveViewPermissions(views, capabilities, await loadViewPermissionScopeMap(query, views.map(view => view.id), access.userId!))
   const open = views.filter(view => allowed[view.id]?.canAccess)
-  return (open.find(view => view.fill) ?? open[0])?.id ?? null
+  const view = open.find(item => item.fill) ?? open[0]
+  return view ? { id: view.id, hiddenFieldIds: view.fill && Array.isArray(view.hidden) ? view.hidden.map(String) : [] } : null
 }
 
 function failure(res: Response, error: unknown) {
@@ -159,7 +162,7 @@ export function createMultitableBatchPushRoutes(): Router {
     const current = await workflowTemplate(query, request.templateId, userId)
     if (current.definitionId !== request.definitionId) throw new BatchPushError(409, 'BATCH_WORKFLOW_VERSION_CHANGED', '流程已重新发布，请重新读取流程并预览后下推')
   }
-  type ResultGroup = { id: string; sheet_id: string; actor_id: string; records: Array<{ id: string; version: number }>; result_fields: BatchResultField[]; handler_results?: BatchHandlerResults | null }
+  type ResultGroup = { id: string; sheet_id: string; actor_id: string; push_id: string; records: Array<{ id: string; version: number }>; result_fields: BatchResultField[]; handler_results?: BatchHandlerResults | null }
   type StoredConfig = { fields: BatchResultField[]; version: number; workflow: BatchWorkflowConfig; handler_results: BatchHandlerResults | null }
   function checkHandlerConfiguration(config: Pick<StoredConfig, 'handler_results'> | undefined, template: Awaited<ReturnType<typeof workflowTemplate>> | null) {
     if (!config?.handler_results) return
@@ -169,10 +172,7 @@ export function createMultitableBatchPushRoutes(): Router {
   const resultGroup = async (query: BatchQuery, instanceId: string) => (await query(`SELECT g.*,p.sheet_id,p.actor_id FROM multitable_batch_push_groups g
     JOIN multitable_batch_pushes p ON p.id=g.push_id WHERE g.instance_id=$1`, [instanceId])).rows[0] as ResultGroup | undefined
   async function verifyPostTenant(query: BatchQuery, instanceId: string, access: Awaited<ReturnType<typeof actor>>) {
-    const member = await query(`SELECT 1 FROM approval_instances i JOIN user_orgs o ON i.org_id=o.org_id
-      WHERE i.id=$1 AND o.user_id=$2 AND o.is_active AND ($3::text IS NULL OR i.org_id=$3)`,
-    [instanceId, access.userId, access.authenticatedTenantId ?? null])
-    if (!member.rows.length) denied()
+    if (!(await isBatchOrgMember(query, instanceId, access))) denied()
   }
   async function activeResultRound(query: BatchQuery, instanceId: string, actorId: string) {
     try { return await product.batchResultHandler(query, instanceId, actorId) }
@@ -274,6 +274,9 @@ export function createMultitableBatchPushRoutes(): Router {
         if (workflow.ownerFieldId && (!source.fields.some(field => field.id === workflow.ownerFieldId && field.type === 'person') || !groups.includes(workflow.ownerFieldId) || !template?.supportsOwners)) throw new BatchPushError(400, 'BATCH_OWNER_CONFIG_INVALID', '请选择负责人列，并使用支持“来自批次负责人”的流程；默认分组需包含负责人列')
         const handlerResults: BatchHandlerResults | null = scoped ? { definitionId: scoped.definitionId, byNode: Object.fromEntries(Object.entries(scoped.byNode).map(([key, selected]) => [key, normalizeFields(selected)])) } : null
         checkHandlerConfiguration({ handler_results: handlerResults }, template)
+        // Same refusal as at launch, while the manager can still correct it. Without a default workflow only the launch can tell.
+        if (template && allBatchResultFields({ result_fields: fields, handler_results: handlerResults }).length
+          && !template.template.approvalGraph.nodes?.some(node => node.type === 'handler')) throw new BatchPushError(400, 'BATCH_HANDLER_REQUIRED', '已配置结果列，请选择包含办理环节的流程')
         // Check membership only after native authorization and field validation so inaccessible
         // and missing fields keep the same refusal. Never acquire a new field lock behind config.
         assertBindingsCoveredByLockedFields(lockedFields, [
@@ -844,8 +847,21 @@ export function createMultitableBatchPushRoutes(): Router {
         const independentResults = viewPost ? [] : await completedBatchResults(query, req.params.instanceId, visible, readable)
         const scope = viewPost ? postSource(viewPost, posts, readable, source.rows) : source
         // A post handler fills the batch from their own page, so they get no link to the whole table.
-        const viewId = viewPost ? null : await sourceViewId(query, group.sheet_id, source.access)
-        return { groupId: group.id, sheetId: group.sheet_id, ...(viewId ? { viewId } : {}), fields: scope.fields, rows: scope.rows, handling,
+        const view = viewPost ? null : await sourceView(query, group.sheet_id, source.access)
+        // Also at a later ordinary step: the link would be refused. The hidden columns still apply to this page.
+        const linkedView = view && !(await readsAsPostHandler(query, req.params.instanceId, access.userId!, group.actor_id, posts)) ? view : null
+        const shown = (ids: string[]) => ids.filter(id => scope.fields.some(field => field.id === id))
+        const hiddenFieldIds = shown(view?.hiddenFieldIds ?? [])
+        const grouping = (await query('SELECT group_field_ids AS ids FROM multitable_batch_pushes WHERE id=$1', [group.push_id])).rows[0] as { ids: string[] } | undefined
+        const groupFieldIds = shown(grouping?.ids ?? [])
+        // Nothing can be filled at an approval step, whoever is looking. Parallel branches have no single current step.
+        const approvalStep = (await query(`SELECT 1 FROM approval_instances i JOIN approval_published_definitions d ON d.id=i.published_definition_id
+          WHERE i.id=$1 AND i.status='pending'
+            AND d.runtime_graph->'nodes' @> jsonb_build_array(jsonb_build_object('key',i.current_node_key,'type','approval'))`, [req.params.instanceId])).rows.length > 0
+        return { groupId: group.id, sheetId: group.sheet_id, ...(linkedView ? { viewId: linkedView.id } : {}),
+          ...(hiddenFieldIds.length ? { hiddenFieldIds } : {}), ...(groupFieldIds.length ? { groupFieldIds } : {}),
+          ...(approvalStep ? { approvalStep } : {}),
+          fields: scope.fields, rows: scope.rows, handling,
           ...(progress ? { postProgress: progress.postProgress } : {}),
           ...(independentResults.length ? { independentResults } : {}),
           changedRecordIds: source.rows.filter(row => group.records.find(record => record.id === row.id)?.version !== row.version).map(row => row.id) }
