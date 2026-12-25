@@ -922,15 +922,15 @@ export class MetaSheetServer {
     this.registerInternalPluginApis()
   }
 
-  /**
-   * 创建核心API
-   */
-
   /** MO-S1: this server's mode for a token check made outside a request, added only when strict. */
   private strictTokenOptions(): [options?: { multiOrgStrict: boolean }] {
     // Optional: the plugin SDK factory is also exercised on a bare prototype, which has no fence and is not strict.
     return this.multiOrgFence?.isStrict() ? [{ multiOrgStrict: true }] : []
   }
+
+  /**
+   * 创建核心API
+   */
 
   private createCoreAPI(): CoreAPI {
     const routes = new Map<string, RequestHandler>()
