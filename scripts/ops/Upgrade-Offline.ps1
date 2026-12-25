@@ -51,15 +51,16 @@ console.log("Ledger OK: " + (all.length - pending.length) + " -> " + all.length 
   if ($LASTEXITCODE) { throw '数据库的迁移记录与本套件支持的原版不符。没有执行升级，请核实原版和数据库。' }
 }
 
-# Whatever listens on the port must be a backend that PM2 runs from this site. The configuration may name another port
+# Whatever listens on the port must be the backend that PM2 runs from this site. The configuration may name another port
 # than the running backend uses, and a health check there would be answered by somebody else.
 function Confirm-Port($State) {
   $js = @'
 const { execSync } = require("node:child_process"), path = require("node:path");
 const text = execSync("pm2 jlist", { encoding: "utf8", maxBuffer: 1 << 26, stdio: ["ignore", "pipe", "ignore"] });
-const inside = file => { const rest = path.relative(process.argv[2], file); return rest && !rest.startsWith("..") && !path.isAbsolute(rest); };
+const entry = path.join("packages", "core-backend", "dist", "src", "index.js");
 for (const app of JSON.parse(text.slice(Math.max(0, text.indexOf("[{"))))) {
-  if (app.pm2_env.status === "online" && inside(String(app.pm2_env.pm_exec_path))) console.log(app.pid);
+  const script = path.relative(process.argv[2], String(app.pm2_env.pm_exec_path)).toLowerCase();
+  if (app.name === "metasheet-backend" && app.pm2_env.status === "online" && script === entry) console.log(app.pid);
 }
 '@
   $own = @($js | node - $State.root)

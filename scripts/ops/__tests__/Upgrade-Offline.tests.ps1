@@ -44,9 +44,9 @@ function Expect-Success([string]$Name, [string[]]$Arguments) {
 function Get-State { Get-Content -LiteralPath (Join-Path $kit 'upgrade-state.json') -Raw -Encoding UTF8 | ConvertFrom-Json }
 function Get-Apply { return @('-Step', 'Apply', '-PlanId', (Get-State).id) }
 # What PM2 lists: the process that answers on the port, started from the given site.
-function Set-Pm2([string]$Root) {
-  $script = (Join-Path $Root 'packages\index.js').Replace('\', '\\')
-  [IO.File]::WriteAllText((Join-Path $fixture 'bin\jlist.json'), "[{`"pid`":$($server.Id),`"pm2_env`":{`"status`":`"online`",`"pm_exec_path`":`"$script`"}}]")
+function Set-Pm2([string]$Root, [string]$Entry = 'packages\core-backend\dist\src\index.js') {
+  $script = (Join-Path $Root $Entry).Replace('\', '\\')
+  [IO.File]::WriteAllText((Join-Path $fixture 'bin\jlist.json'), "[{`"pid`":$($server.Id),`"name`":`"metasheet-backend`",`"pm2_env`":{`"status`":`"online`",`"pm_exec_path`":`"$script`"}}]")
 }
 function New-Kit {
   if (Test-Path -LiteralPath $kit) { Remove-Item -LiteralPath $kit -Recurse -Force }
@@ -114,6 +114,8 @@ console.log(JSON.stringify({ frozenCommit: '$commit', packagedIndex: 'x', curren
   [IO.File]::WriteAllText($config, $keep)
   Set-Pm2 (Join-Path $fixture 'other-site')
   Expect-Refusal 'a port on which another site answers' $plan
+  Set-Pm2 $site 'tools\other.js'
+  Expect-Refusal 'a port on which another program of this site answers' $plan
   Set-Pm2 $site
 
   $text = Expect-Success 'plan' $plan
