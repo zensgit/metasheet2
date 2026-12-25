@@ -298,3 +298,82 @@ test('仅操作权限无法从规则深链读取订单配置', async ({ page }) 
   expect(changes).toEqual([])
   expectNoUnmockedRoutes(log)
 })
+
+test('从多维表「表设置」打开批次标识：模态、焦点归还，核对期间离开本表不提交', async ({ page }) => {
+  const log = await installStockPrepRoutes(page, 'archivedReceipts')
+  const settingsPath = '/api/integration/stock-preparation/pull-batch/settings'
+  const posts: string[] = []
+  page.on('request', request => { if (request.method() === 'POST') posts.push(new URL(request.url()).pathname) })
+  const captured = { firstPullBatchRule: 'material', labelFormat: 'ordinal_date', landing: null, placement: 'left' }
+  const builtIn = { ...captured, landing: 'promote_prep_fill' }
+  const help = (value: string) => ({ 'zh-CN': `合成说明 ${value}`, en: `Synthetic help ${value}` })
+  let reads = 0
+  let holdRead = false
+  let releaseRead = () => {}
+  await page.route('**/api/integration/stock-preparation/pull-batch/settings*', async route => {
+    reads += 1
+    const held = holdRead
+    holdRead = false
+    if (held) await new Promise<void>(resolve => { releaseRead = resolve })
+    await route.fulfill({ json: { ok: true, data: {
+      vocabulary: {
+        firstPullBatchRule: ['material', 'predecessor_suffix'], labelFormat: ['ordinal_date', 'ordinal'],
+        landing: ['promote_prep_fill', 'keep_current'], placement: ['left', 'right'],
+      },
+      builtIn, tenant: { settings: builtIn, source: 'built_in', version: 0 },
+      fixedFacts: { pullBatchMeaning: 'created', formalExport: 'excluded', trashedRowsAreEvidence: false, firstPullBatchColumn: 'shown' },
+      locks: { firstPullBatchRule: 'hasStamped', labelFormat: 'hasStamped', landing: 'landingApplied', placement: 'placementApplied' },
+      sheetKeys: ['firstPullBatchRule', 'labelFormat'],
+      help: { firstPullBatchRule: { material: help('material'), predecessor_suffix: help('predecessor_suffix') } },
+      sheets: [{
+        projectNo: SYN_PROJECT_A, sheetId: target.sheetId, registryStatus: 'active', captured, labelLocale: 'zh-CN', historyStatus: 'born_empty',
+        locks: { firstPullBatchRule: false, labelFormat: false, landing: false, placement: true }, lockedAt: null, version: 2, may: { set: true },
+      }],
+      unregisteredLedgerRowCount: 0,
+    } } })
+  })
+  await page.goto(STOCK_PREP_HARNESS + '?' + new URLSearchParams({
+    actor: 'stockadmin', scenario: 'archivedReceipts', harnessBrowserHistory: 'true', harnessSheetSettings: 'true',
+  }))
+  await expect(page.locator('#stock-prep-panel')).toBeVisible()
+  reads = 0
+  await page.evaluate(sheetId => { window.location.hash = `#/multitable/${sheetId}/syn-view-a` }, target.sheetId)
+  const trigger = page.locator('summary', { hasText: '表设置' })
+  const dialog = page.getByTestId('pull-batch-sheet-settings')
+  const openSettings = async () => {
+    await trigger.click()
+    await page.getByTestId('pull-batch-sheet-open').click()
+    await expect(dialog).toBeVisible()
+  }
+  await openSettings()
+  expect(reads).toBe(1)
+  await expect(dialog).toContainText('项目 ' + SYN_PROJECT_A)
+  expect(await dialog.evaluate(element => element.matches(':modal'))).toBe(true)
+  await page.getByTestId('pull-batch-sheet-close').click()
+  await expect(dialog).toHaveCount(0)
+  await expect(trigger).toBeFocused()
+
+  await openSettings()
+  await page.keyboard.press('Escape')
+  await expect(dialog).toHaveCount(0)
+  await expect(trigger).toBeFocused()
+
+  await openSettings()
+  await dialog.getByTestId('stock-prep-project-pull-batch-settings-set').click()
+  await dialog.locator('[data-testid="stock-prep-pull-batch-settings-sheet-option"][data-value="predecessor_suffix"] input').check()
+  await dialog.getByTestId('stock-prep-pull-batch-settings-sheet-input').fill(SYN_PROJECT_A)
+  holdRead = true
+  const before = reads
+  posts.length = 0
+  await dialog.getByTestId('stock-prep-pull-batch-settings-sheet-save').click()
+  await expect.poll(() => reads).toBe(before + 1)
+  await page.goBack()
+  await expect(page.locator('#stock-prep-panel')).toBeVisible()
+  await expect(dialog).toHaveCount(0)
+  const answered = page.waitForResponse(response => new URL(response.url()).pathname === settingsPath)
+  releaseRead()
+  await (await answered).finished()
+  await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 200)))
+  expect(posts.filter(path => path.endsWith('/target/pull-batch/settings'))).toEqual([])
+  expectNoUnmockedRoutes(log)
+})
