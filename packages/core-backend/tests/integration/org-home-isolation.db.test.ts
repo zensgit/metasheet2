@@ -1423,6 +1423,30 @@ suite('MO-A3a home organization: nothing crosses into another company (real tabl
       await setMode('enforcing')
     })
 
+    it('activation writes the membership into the connection organization exactly, not into a trimmed one', async () => {
+      await setMode('enforcing')
+      const base = `corpact${uid()}`
+      const orgSpaced = `\u00a0${base}`
+      await newOrg(orgSpaced)
+      await newOrg(base)
+      const user = await newUser({ activation: 'pending_activation' })
+      const corp = `corp-act-${uid()}`
+      const integration = String((await q(
+        `INSERT INTO directory_integrations (org_id, provider, name, corp_id, status, sync_enabled)
+         VALUES ($1, 'dingtalk', $2, $2, 'active', false) RETURNING id`,
+        [orgSpaced, corp],
+      ))[0].id)
+      const account = String((await q(
+        `INSERT INTO directory_accounts (integration_id, corp_id, external_user_id, external_key, name, is_active)
+         VALUES ($1::uuid, $2, $3, $3, 'held', true) RETURNING id`,
+        [integration, corp, `held-${uid()}`],
+      ))[0].id)
+      await q(`INSERT INTO directory_account_links (directory_account_id, local_user_id, link_status, match_strategy)
+        VALUES ($1::uuid, $2, 'linked', 'manual')`, [account, user.id])
+      await activation.activatePendingUser({ userId: user.id, mode: 'admin_no_password', adminUserId: ADMIN_ID })
+      expect((await q(`SELECT org_id FROM user_orgs WHERE user_id = $1`, [user.id])).map((row) => row.org_id)).toEqual([orgSpaced])
+    })
+
     it('the group destination routes refuse an organization outside the home, named or not', async () => {
       await setMode('enforcing')
       const orgA = await newOrg(`org-f4c-a-${uid()}`)
