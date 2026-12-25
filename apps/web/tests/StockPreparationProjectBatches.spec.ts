@@ -1721,6 +1721,17 @@ describe('registered project batch picker', () => {
       + 'Their quantity, position or other content may not have been compared, so check them in PLM. Changes that could be confirmed are in the change table.')
   })
 
+  it('does not point to the change table where there is none', async () => {
+    await showChanges({ reviewCount: 1, notCompared: {},
+      reviewItems: [{ componentCode: 'SYN-7', componentName: '侧板', reason: 'position_ambiguous', beforeLines: 2, afterLines: 2 }] })
+    const text = () => el('batch-changes-review')?.previousElementSibling?.textContent
+    expect(root.querySelector('[data-testid="stock-prep-batch-changes"]')).toBeNull()
+    expect(text()).toBe('以下物料没有比较完整：数量、位置或其他内容可能没有比较，请到 PLM 核对。')
+    locale.value = 'en'
+    await nextTick()
+    expect(text()).toBe('These materials were not fully compared. Their quantity, position or other content may not have been compared, so check them in PLM.')
+  })
+
   it('says why lines cannot be told apart without calling their positions different, and what a move leaves unchanged', async () => {
     locale.value = 'en'
     await showChanges({ counts: { positionChanged: 1 }, reviewCount: 1, notCompared: {},

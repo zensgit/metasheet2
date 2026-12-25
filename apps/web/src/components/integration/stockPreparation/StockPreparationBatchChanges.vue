@@ -49,8 +49,9 @@
         </table>
       </div>
       <template v-if="changes.reviewItems?.length">
-        <p>{{ bi('以下物料没有比较完整：数量、位置或其他内容可能没有比较，请到 PLM 核对。系统能确定的变化列在变更表里。',
-                 'These materials were not fully compared. Their quantity, position or other content may not have been compared, so check them in PLM. Changes that could be confirmed are in the change table.') }}</p>
+        <p>{{ bi('以下物料没有比较完整：数量、位置或其他内容可能没有比较，请到 PLM 核对。',
+                 'These materials were not fully compared. Their quantity, position or other content may not have been compared, so check them in PLM.')
+          + (changes.rows.length ? bi('系统能确定的变化列在变更表里。', ' Changes that could be confirmed are in the change table.') : '') }}</p>
         <ul class="batch-changes__review" data-testid="stock-prep-batch-changes-review">
           <li v-for="(item, index) in changes.reviewItems" :key="index">
             <strong>{{ item.componentCode ?? item.componentName ?? bi('没有图号和名称的物料', 'Material with no code or name') }}</strong>{{ reviewMaterial(item) }}
