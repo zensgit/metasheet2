@@ -502,6 +502,21 @@ databaseSuite('SA05 internal owner send port — actual authority and synthetic-
     return { f, primary, retry, ledgerId: result.delivery!.id }
   }
 
+  it('#7251: a sign-in without any answer leaves the row its one retry, like a refused one', async () => {
+    const f = await fixture(), primary = await multiSession(), silent = http(), working = http()
+    silent.fetch = (_url, init) => new Promise((_resolve, reject) => {
+      silent.token++
+      init.signal!.addEventListener('abort', () => reject(new Error('SYNTHETIC_ABORT')), { once: true })
+    })
+    expect(await primary.port(silent, undefined, 2000).submit(f.request)).toMatchObject({ status: 'prepared', retryAvailable: true,
+      externalWriteAttempted: false, durable: true, approval: { status: 'admitted', remainingAttempts: 0 } })
+    expect([silent.token, silent.form]).toEqual([1, 0])
+    expect((await tableRows(RETRY_EVENTS)).map(row => row.event)).toEqual(['token_failed'])
+    expect(await primary.port(working).submit({ grantId: f.grant.grantId, submissionId: 'synthetic-retry', retryConfirmed: true }))
+      .toMatchObject({ status: 'acknowledged', reused: false, externalWriteAttempted: true })
+    expect([working.token, working.form]).toEqual([1, 1])
+  })
+
   it('#7251: the retry is a separate confirmation on the same admission and ledger, consumed once across two PIDs', async () => {
     const { f, primary, retry, ledgerId } = await failedExchange(), peer = await multiSession()
     const one = http(), two = http()
