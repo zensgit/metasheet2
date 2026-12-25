@@ -36,12 +36,12 @@ function Read-Facts([string]$Database, [string]$Sql) {
 # one at a time is locked.
 $contentFacts = @'
 SELECT format('SELECT %L, count(*) FROM %I.%I', format('%I.%I', schemaname, tablename), schemaname, tablename) FROM pg_tables WHERE schemaname !~ '^pg_' AND schemaname <> 'information_schema' \gexec
-SELECT 'extension ' || extname, concat_ws(' ', extversion, pg_get_userbyid(extowner)) FROM pg_extension;
 SELECT 'function ' || p.oid::regprocedure, concat_ws(' ', pg_get_userbyid(proowner), md5(pg_get_functiondef(p.oid))) FROM pg_proc p JOIN pg_namespace n ON n.oid = pronamespace WHERE prokind IN ('f', 'p') AND nspname !~ '^pg_' AND nspname <> 'information_schema';
 '@
-# What belongs to the database itself. No backup carries it.
+# What belongs to the database itself: pg_restore leaves it out, or gives it to postgres.
 $databaseFacts = @'
-SELECT 'database', concat_ws(' ', pg_encoding_to_char(encoding), datcollate, datctype, to_jsonb(d) ->> 'datlocprovider', coalesce(datacl, acldefault('d', datdba))) FROM pg_database d WHERE datname = current_database();
+SELECT 'database', concat_ws(' ', pg_encoding_to_char(encoding), datcollate, datctype, j ->> 'datlocprovider', j ->> 'daticulocale', j ->> 'datlocale', j ->> 'datcollversion', nullif(datconnlimit, -1), coalesce(datacl, acldefault('d', datdba))) FROM pg_database d, to_jsonb(d) j WHERE datname = current_database();
+SELECT 'extension ' || extname, concat_ws(' ', extversion, pg_get_userbyid(extowner)) FROM pg_extension;
 SELECT concat_ws(' ', 'setting', nullif(setrole, 0)::regrole, split_part(c, '=', 1)), substr(c, strpos(c, '=') + 1) FROM pg_db_role_setting, unnest(setconfig) c WHERE setdatabase = (SELECT oid FROM pg_database WHERE datname = current_database());
 '@
 $migrations = @'
@@ -128,6 +128,8 @@ try {
   Step '更新统计信息' { 'ANALYZE;' | & $tool.psql -X -w -q -v ON_ERROR_STOP=1 -U postgres -d $new }
   Step '把函数的查找路径改回去' { $unpin | & $tool.psql -X -w -q -v ON_ERROR_STOP=1 -U postgres -d $new }
   if (Psql $new "SELECT 1 FROM pg_proc, unnest(proconfig) c WHERE c LIKE '%restore_backup%';") { throw '有函数的查找路径没有改回去。' }
+  $upgrades = Psql $new $migrations
+  if (![int]$upgrades) { throw '恢复出来的数据库里没有数据库升级的记录，这份备份不完整，或者不是这个程序的。' }
   $took = '{0} 分 {1} 秒' -f [math]::Floor($watch.Elapsed.TotalMinutes), $watch.Elapsed.Seconds
 
   $compared = if ($trial) { "$contentFacts`n$databaseFacts" } else { $databaseFacts }
@@ -136,12 +138,12 @@ try {
   foreach ($name in $differ) { Write-Host ("  {0}：现在 {1}，恢复出来 {2}" -f $name, $(if ($now.ContainsKey($name)) { $now[$name] } else { '没有' }), $(if ($then.ContainsKey($name)) { $then[$name] } else { '没有' })) }
   $code = [int]($differ.Count -gt 0)
   if (!$trial) {
-    if ($code) { Write-Host '上面这些是数据库自己的设置，备份里不带。请开发人员在新的数据库上补好。' -ForegroundColor Yellow }
+    if ($code) { Write-Host '上面这些要请开发人员在新的数据库上补好，再换过去用。' -ForegroundColor Yellow }
     Write-Host "恢复完成：$new，用了 $took。" -ForegroundColor Green
-    Write-Host "它有 $(Psql $new $migrations) 项数据库升级，现在的 $live 有 $(Psql $live $migrations) 项。"
+    Write-Host "它有 $upgrades 项数据库升级，现在的 $live 有 $(Psql $live $migrations) 项。"
   }
   elseif ($code) { Write-Host "试恢复做完了，用了 $took。上面 $($differ.Count) 项和现在的数据库不一样。" -ForegroundColor Yellow }
-  else { Write-Host "试恢复成功，用了 $took。和现在的数据库没有差别。" -ForegroundColor Green }
+  else { Write-Host "试恢复成功，用了 $took。每张表的行数、函数、扩展和数据库的设置都和现在一样。" -ForegroundColor Green }
 } catch {
   $code = 2
   Write-Host "没有做成：$($_.Exception.Message)" -ForegroundColor Red

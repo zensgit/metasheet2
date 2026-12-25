@@ -185,13 +185,17 @@ test('what a trial that was cut off has left is replaced, and a stranger with th
 
 test('what differs from the live database is named, and a limit set on the database does not stop the script', { skip }, () => {
   query('site', "INSERT INTO children VALUES (3, 1); INSERT INTO kysely_migration VALUES ('three')")
+  query('site', 'CREATE OR REPLACE FUNCTION fixed_path() RETURNS int LANGUAGE sql SET search_path = pg_catalog AS $$ SELECT 2 $$')
   query('postgres', 'ALTER DATABASE site SET statement_timeout = 1')
+  query('postgres', 'ALTER DATABASE site CONNECTION LIMIT 77')
   try {
     const run = restore({})
     assert.equal(run.code, 1, run.text)
     assert.match(run.text, /public\.children：现在 3，恢复出来 2/)
+    assert.match(run.text, /function fixed_path\(\)：现在/)
     assert.match(run.text, /setting statement_timeout：现在 1，恢复出来 没有/)
-    assert.match(run.text, /上面 3 项和现在的数据库不一样/)
+    assert.match(run.text, /database：现在 .* 77 /)
+    assert.match(run.text, /上面 5 项和现在的数据库不一样/)
     assert.ok(!databases().includes(TRIAL))
     const named = restore({ '-NewDatabase': 'site_before' })
     assert.equal(named.code, 1, named.text)
@@ -201,9 +205,39 @@ test('what differs from the live database is named, and a limit set on the datab
     assert.match(named.text, /它有 2 项数据库升级，现在的 site 有 3 项/)
   } finally {
     query('postgres', 'ALTER DATABASE site RESET statement_timeout')
+    query('postgres', 'ALTER DATABASE site CONNECTION LIMIT -1')
+    query('site', 'CREATE OR REPLACE FUNCTION fixed_path() RETURNS int LANGUAGE sql SET search_path = pg_catalog AS $$ SELECT 1 $$')
     query('site', "DELETE FROM children WHERE id = 3; DELETE FROM kysely_migration WHERE name = 'three'")
     without('site_before')
   }
+})
+
+test('an extension that its owner cannot create again is named, also under a name of its own', { skip }, () => {
+  const dump = path.join(work, 'helper.dump')
+  query('postgres', 'CREATE ROLE helper; GRANT CREATE ON DATABASE site TO helper')
+  query('site', 'GRANT CREATE ON SCHEMA public TO helper; SET ROLE helper; CREATE EXTENSION citext SCHEMA public')
+  try {
+    pg('pg_dump', ['-U', 'postgres', '-Fc', '-f', dump, '-d', 'site'])
+    for (const name of [undefined, 'site_helper']) {
+      const run = restore({ '-Backup': dump, ...(name && { '-NewDatabase': name }) })
+      assert.equal(run.code, 1, run.text)
+      assert.match(run.text, /extension citext：现在 \S+ helper，恢复出来 \S+ postgres/)
+    }
+  } finally {
+    without('site_helper')
+    query('site', 'DROP EXTENSION citext; REVOKE CREATE ON SCHEMA public FROM helper')
+    query('postgres', 'REVOKE CREATE ON DATABASE site FROM helper; DROP ROLE helper')
+  }
+})
+
+test('a backup without data is never called restored', { skip }, () => {
+  const dump = path.join(work, 'empty.dump')
+  pg('pg_dump', ['-U', 'postgres', '-Fc', '--schema-only', '-f', dump, '-d', 'site'])
+  const run = restore({ '-Backup': dump, '-NewDatabase': 'site_empty' })
+  assert.equal(run.code, 2, run.text)
+  assert.match(run.text, /没有数据库升级的记录/)
+  assert.doesNotMatch(run.text, /恢复完成/)
+  without('site_empty')
 })
 
 test('a disk without enough space is refused', { skip: skip || (!WINDOWS && 'the script only looks at Windows disks') }, () => {
