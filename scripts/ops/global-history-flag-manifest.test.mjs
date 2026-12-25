@@ -1885,6 +1885,7 @@ test('call_connection: core reads switches 1 and 3 as exact literals at save and
   const module = readRepoSource(CALL_CONNECTION_MODULE)
   const readers = {
     INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED: 'isCallConnectionActionEnabled',
+    INTEGRATION_AUTOMATION_CALL_CONNECTION_SCHEDULE_ENABLED: 'isCallConnectionScheduleEnabled',
     AUTOMATION_STEP_OUTPUTS_ENABLED: 'isAutomationStepOutputsEnabled',
   }
   const gate = readRepoSource('packages/core-backend/src/multitable/automation-call-connection-save.ts')
@@ -1897,6 +1898,10 @@ test('call_connection: core reads switches 1 and 3 as exact literals at save and
     assert.ok(run.includes(`!${name}()`), `every run reads ${name}`)
     assert.match(readRepoSource('.env.example'), new RegExp(`\\n# ${key}=false\\n`))
   }
+  const schedule = GLOBAL_HISTORY_FLAG_BY_KEY.INTEGRATION_AUTOMATION_CALL_CONNECTION_SCHEDULE_ENABLED
+  assert.equal(schedule.danger, 'high')
+  assert.equal(schedule.source, `${CALL_CONNECTION_MODULE}#isCallConnectionScheduleEnabled`)
+  for (const value of ['TRUE', ' true', '1', '', undefined]) assert.equal(isActivated(schedule, value), false, String(value))
   const outputs = GLOBAL_HISTORY_FLAG_BY_KEY.AUTOMATION_STEP_OUTPUTS_ENABLED
   assert.equal(outputs.danger, 'medium')
   assert.equal(outputs.source, `${CALL_CONNECTION_MODULE}#isAutomationStepOutputsEnabled`)

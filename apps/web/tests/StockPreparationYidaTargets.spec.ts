@@ -68,10 +68,10 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
     await click('sp-push-open')
     await click('sp-push-settings')
   }
-  async function readForm(slot: number) {
+  async function readForm(slot: number, formFields = catalog(slot).fields) {
     fetchSpy.mockResolvedValueOnce(ok({ commandId, mode: 'saved', outcome: 'ok', tokenIssued: true,
       tokenRetained: false, externalWriteAttempted: false, canSend: false,
-      formRead: { outcome: 'ok', fields: catalog(slot).fields } }))
+      formRead: { outcome: 'ok', fields: formFields } }))
     await click('sp-yida-reuse-read')
   }
   async function prepare(slots: number[]) {
@@ -272,6 +272,40 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
       expect(find('sp-push-history-panel')).toBeNull()
       expect(sent('/submissions')).toEqual([])
     })
+    it('retries a failed delivery from the records only while sending is on, and holds the dialog until it settles', async () => {
+      availableRows.value = [visibleRows[0]]
+      const scope = { sheetId: 'sheet1', targetRef: id(1), version: 1 }, grantId = id(51), ledgerId = id(41)
+      const failed = { recordId: 'record1', sourceKind: 'plm', status: 'prepared', ledgerId, updatedAt: '2026-12-24T08:00:00.000Z',
+        settingVersion: 1, comparison: 'none', changes: [], reviewToken: null, reviewedAt: null, grantId }
+      const expiresAt = Date.now() + 600000
+      const observed = { retryAvailable: true, delivery: { id: ledgerId, status: 'prepared', durable: true },
+        approval: { grantId, operationId: id(52), rowKey: id(53), targetRef: id(1), approvedAt: expiresAt - 900000, expiresAt,
+          maxAttempts: 1, remainingAttempts: 0, status: 'admitted', revoked: false, admissionId: id(54), ledgerId,
+          canSend: false, externalWriteAttempted: false } }
+      await mount({ sendEnabled: false })
+      await menu([setting(1)])
+      fetchSpy.mockResolvedValueOnce(ok({ ...scope, items: [failed] }))
+      await click('sp-push-history')
+      expect(q('sp-push-history-panel').textContent).toContain('发送开关未开启，不能重试')
+      expect(find('sp-history-retry-check')).toBeNull()
+      app.unmount()
+      await mount()
+      await menu([setting(1)])
+      fetchSpy.mockResolvedValueOnce(ok({ ...scope, items: [failed] }))
+      await click('sp-push-history')
+      fetchSpy.mockResolvedValueOnce(ok(observed))
+      await click('sp-history-retry-check')
+      await click('sp-history-retry-confirm')
+      let lose!: (reason: Error) => void
+      fetchSpy.mockImplementationOnce(() => new Promise((_, reject) => { lose = reject }))
+        .mockRejectedValueOnce(new TypeError('offline'))
+      await click('sp-history-retry')
+      expect(q('sp-target-close').disabled).toBe(true)
+      lose(new TypeError('offline'))
+      await flush()
+      expect(q('sp-target-close').disabled).toBe(false)
+      expect(sent('/submissions/retry')).toHaveLength(1)
+    })
     it('hides retained labels and payloads after denied history, without losing revocation or retrying the read', async () => {
       availableRows.value = visibleRows
       await open([1]); await prepare([1]); await approve(1)
@@ -437,6 +471,29 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
     expect(sent('/target-settings/draft')).toEqual([])
     expect(sent('/approvals')).toEqual([])
     expect(sent('/submissions')).toEqual([])
+  })
+
+  it.each([1, 2])('shows the refusal of an option rule on an identity field beside that field, on the product form only (target %i)', async slot => {
+    const reason = '身份字段必须原样发送，不能改成其他选项，也不能用多选。', identity = slot === 1
+    await open([1, 2], [])
+    fetchSpy.mockResolvedValueOnce(ok({ connections: [connection] }))
+    await click('sp-target-edit-' + slot)
+    const form = catalog(slot).fields
+    form[0].componentName = 'SelectField'
+    await readForm(slot, form)
+    await type('sp-choice-options-component0', 'SYN-P1\nSYN-P2')
+    await type('sp-choice-mode-component0', 'map')
+    await type('sp-choice-from-component0-0', 'SYN-P1')
+    await type('sp-choice-value-component0-0', 'SYN-P2')
+    await type('sp-choice-sample-component0', 'SYN-P1')
+    const box = q('sp-choice-component0'), result = q('sp-choice-result-component0')
+    expect(box.textContent?.includes(reason)).toBe(identity)
+    expect(result.textContent).toBe(identity ? '请先补全选项配置，再试算。' : '匹配结果：SYN-P2')
+    expect(box.parentElement!.textContent?.includes('待核对选项')).toBe(identity)
+    // Sent as it is, the value is accepted on both.
+    await type('sp-choice-value-component0-0', 'SYN-P1')
+    expect(box.textContent).not.toContain(reason)
+    expect(result.textContent).toBe('匹配结果：SYN-P1')
   })
 
   it('requires a manual meaning for conflicting primary fields and never overwrites the chosen column', async () => {
@@ -711,6 +768,22 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
     expect(commands[1]).toEqual(commands[0])
     expect(find('sp-retry')).toBeNull()
   })
+  it('hides the name of a row to correct when a retry from the history is refused', async () => {
+    await open(); await prepare([2]); await approve(2)
+    fetchSpy.mockResolvedValueOnce(ok(submitted(2, 'prepared', true)))
+    await click('sp-send', row(2))
+    await click('sp-target-pick-1')
+    const refusal = (code: string, status: number) => new Response(JSON.stringify({ ok: false, error: { code } }),
+      { status, headers: { 'Content-Type': 'application/json' } })
+    fetchSpy.mockResolvedValueOnce(refusal('YIDA_SEND_APPROVAL_SOURCE_REQUIRED_EMPTY', 422))
+    await click('sp-target-preview')
+    expect(row(1).textContent).toContain('齿轮')
+    await click('sp-retry-check', row(2))
+    fetchSpy.mockResolvedValueOnce(refusal('YIDA_SEND_APPROVAL_CONFLICT', 409))
+    await click('sp-retry', row(2))
+    expect(row(1).textContent).toContain('有必填的字段在备料表中是空的')
+    expect(row(1).textContent).not.toContain('齿轮')
+  })
   describe('#7279 reviewed row and target batches', () => {
     function pair(slot: number, record: number) {
       const code = slot + (record - 1) * 4
@@ -771,6 +844,8 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
         const entry = list.querySelectorAll('li')[index]
         expect(entry.textContent).toContain(item.response.target.formUuid)
         expect(entry.textContent).toContain(item.response.payload.component0)
+        // The owner approves this list, so each value names its source column, not only the component id.
+        expect(entry.querySelector('dt')!.textContent).toMatch(/\S → component0$/u)
       })
       for (const item of items) fetchSpy.mockResolvedValueOnce(ok(item.grant(), 201))
       const button = q('sp-batch-confirm')
@@ -841,22 +916,61 @@ describe('#7251 per-sheet YiDa workbench (synthetic HTTP)', () => {
       await send([a1])
     })
 
-    it('names a sheet value without a matching YiDa option as something to correct, not as an unfinished operation', async () => {
+    it.each([
+      ['YIDA_SEND_APPROVAL_SOURCE_OPTION_UNMAPPED', '来源值没有对应的宜搭选项，请在目标设置中补充对应关系，或修改备料表中的值后重新预览。'],
+      ['YIDA_SEND_APPROVAL_SOURCE_REQUIRED_EMPTY', '有必填的字段在备料表中是空的，请填写后重新预览。'],
+    ])('names the row to correct after %s, not an unfinished operation; every other refusal still hides the name', async (code, text) => {
       selectedIds.value = ['record1', 'record2']
       await open()
       for (const slot of [1, 2]) await click('sp-target-pick-' + slot)
       matched(a1)
-      fetchSpy.mockResolvedValueOnce(denied('YIDA_SEND_APPROVAL_SOURCE_OPTION_UNMAPPED', 422))
-      matched(b1)
-      fetchSpy.mockResolvedValueOnce(denied('YIDA_SEND_APPROVAL_UNAVAILABLE', 503))
+      fetchSpy.mockResolvedValueOnce(denied(code, 422)).mockResolvedValueOnce(denied('YIDA_SEND_APPROVAL_UNAVAILABLE', 503))
+      matched(b2)
       await click('sp-target-preview')
       expect(sent('/target-settings/draft')).toHaveLength(4)
-      expect(a2.card().textContent).toContain('来源值没有对应的宜搭选项，请在目标设置中补充对应关系，或修改备料表中的值后重新预览。')
+      expect(a2.card().textContent).toContain(text)
+      expect(a2.card().textContent).toContain('底座')
       expect(a2.card().textContent).not.toContain('YIDA_')
       expect(a2.card().querySelector('dl')).toBeNull()
       // Every other refusal keeps its text.
-      expect(b2.card().textContent).toContain('操作未完成（YIDA_SEND_APPROVAL_UNAVAILABLE），请核对后重新预览。')
+      expect(b1.card().textContent).toContain('操作未完成（YIDA_SEND_APPROVAL_UNAVAILABLE），请核对后重新预览。')
+      expect(b1.card().textContent).not.toContain('齿轮')
       expect(q('sp-batch-counts').textContent).toContain('可授权 2 · 已过滤 0 · 重复 0 · 无权 0 · 待核对 2')
+    })
+
+    it('keeps the name of a row to correct in the row list and in the next preview, until a read of it is refused', async () => {
+      availableRows.value = visibleRows
+      await open([1]); await click('sp-target-pick-1')
+      const listed = () => q('sp-source-row-record1').closest('label')?.textContent
+      fetchSpy.mockResolvedValueOnce(denied('YIDA_SEND_APPROVAL_SOURCE_REQUIRED_EMPTY', 422))
+      await click('sp-target-preview')
+      expect(a1.card().textContent).toContain('物料甲')
+      expect(listed()).toContain('物料甲')
+      matched(a1)
+      await click('sp-target-preview')
+      expect(a1.card().textContent).toContain('可授权')
+      expect(a1.card().textContent).toContain('物料甲')
+      fetchSpy.mockResolvedValueOnce(denied('YIDA_SHEET_SOURCE_DENIED', 403))
+      await click('sp-target-preview')
+      expect(a1.card().textContent).not.toContain('物料甲')
+      expect(listed()).not.toContain('物料甲')
+      // Hidden once, it stays hidden, also when the next answer is about the row's data.
+      fetchSpy.mockResolvedValueOnce(denied('YIDA_SEND_APPROVAL_SOURCE_REQUIRED_EMPTY', 422))
+      await click('sp-target-preview')
+      expect(a1.card().textContent).not.toContain('物料甲')
+    })
+
+    it.each([
+      ['before', ['YIDA_SHEET_SOURCE_DENIED', 403], ['YIDA_SEND_APPROVAL_SOURCE_REQUIRED_EMPTY', 422]],
+      ['after', ['YIDA_SEND_APPROVAL_SOURCE_OPTION_UNMAPPED', 422], ['YIDA_SHEET_SOURCE_DENIED', 403]],
+    ] as const)('hides the name on every target when a read of the row is refused %s the data problem', async (_when, first, second) => {
+      await open()
+      for (const slot of [1, 2]) await click('sp-target-pick-' + slot)
+      fetchSpy.mockResolvedValueOnce(denied(...first)).mockResolvedValueOnce(denied(...second))
+      await click('sp-target-preview')
+      expect(sent('/target-settings/draft')).toHaveLength(2)
+      expect(a1.card().textContent).toContain('record1')
+      for (const item of [a1, b1]) expect(item.card().textContent).not.toContain('齿轮')
     })
 
     it('continues independent grants after drift, shows only successes and never retries successful or unknown submissions', async () => {

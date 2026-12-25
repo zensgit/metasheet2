@@ -90,7 +90,7 @@ const statuses: Readonly<Record<string, number>> = Object.freeze({
   // 503 that would read as "retry"). Values-free: no field, row, project or key value.
   YIDA_SEND_APPROVAL_SOURCE_UNBOUND: 422, YIDA_SEND_APPROVAL_SOURCE_PROJECT_MISMATCH: 422,
   YIDA_SEND_APPROVAL_SOURCE_KEY_MISMATCH: 422, YIDA_SEND_APPROVAL_SOURCE_KEY_FIELD_MISMATCH: 422,
-  YIDA_SEND_APPROVAL_SOURCE_OPTION_UNMAPPED: 422,
+  YIDA_SEND_APPROVAL_SOURCE_OPTION_UNMAPPED: 422, YIDA_SEND_APPROVAL_SOURCE_REQUIRED_EMPTY: 422,
   YIDA_CONNECTION_TEST_INPUT: 400, YIDA_CONNECTION_TEST_DISABLED: 403, YIDA_CONNECTION_TEST_DENIED: 403,
   YIDA_CONNECTION_TEST_CONFLICT: 409, YIDA_CONNECTION_TEST_CANCELLED: 409, YIDA_CONNECTION_TEST_THROTTLED: 429,
   YIDA_CONNECTION_TEST_INACTIVE: 503, YIDA_CONNECTION_TEST_UNAVAILABLE: 503,
@@ -803,7 +803,8 @@ export function createIntegrationYidaOwnerRouter(port: YidaOwnerHttpPort, initia
         if (!Array.isArray(body.recordIds) || !body.recordIds.length || body.recordIds.length > 20) fail()
         const recordIds = body.recordIds.map(literalId)
         if (new Set(recordIds).size !== recordIds.length) fail()
-        return perform({ kind, ...scope, recordIds })
+        // An older page parses this reply with a closed key set, so only a page that asks gets the retry locator.
+        return perform({ kind, ...scope, recordIds, locateRetry: req.headers['x-metasheet-yida-history-version'] === '2' })
       }
       if (kind === 'draft') {
         const body = record(req.body, ['sheetId', 'targetRef', 'version', 'recordId'])

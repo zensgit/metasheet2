@@ -81,7 +81,7 @@
             <StockPreparationPushHistory
               v-if="visible && panel === 'history' && loaded" :key="sourceVersion"
               :client="client" :sheet-id="sheetId" :available-rows="sourceRows" :settings="settings" :fields="fields"
-              @hide-label="hideHistory"
+              :send-enabled="!!state.sendEnabled" @busy="delivering = $event" @hide-label="hideHistory"
             />
             <div v-show="!editing && panel !== 'history'" class="sp-yida-targets__content">
               <template v-if="visible && loaded && panel !== 'history'">
