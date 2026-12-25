@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: ['postgres:15-alpine', 'postgres:16-alpine', 'postgres:17-alpine', 'postgres:15', 'postgres:16', 'postgres:17']
+        image: ['postgres:15-alpine']
     services:
       postgres:
         image: ${{ matrix.image }}
@@ -39,13 +39,25 @@ jobs:
           cd packages/core-backend
           cat > measure.ts <<'TS'
           import { Pool } from 'pg'
-          import { inspectAuthorizationOperationSchema, isSupportedAuthorizationOperationSchema } from './src/admin/authorization-operation-fence'
+          import { createHash } from 'node:crypto'
+          import { AUTHORIZATION_OPERATION_FENCE_TABLES, AUTHORIZATION_OPERATION_SCHEMA_QUERIES, inspectAuthorizationOperationSchema, isSupportedAuthorizationOperationSchema } from './src/admin/authorization-operation-fence'
           async function main() {
             const pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 1 }), c = await pool.connect()
             const v = (await c.query("SELECT current_setting('server_version') v, d.datcollate, d.datctype, to_jsonb(d)->>'datlocprovider' p, to_jsonb(d)->>'datcollversion' cv FROM pg_database d WHERE datname=current_database()")).rows[0]
             await c.query("SELECT pg_catalog.set_config('search_path','pg_catalog,public,pg_temp',false)")
             const r = await inspectAuthorizationOperationSchema((sql, params) => c.query(sql, params as unknown[]))
             console.log('MEASURED', JSON.stringify({ ...v, ordinary: r.ordinary, d21Ready: r.d21Ready, base: r.baseDigest, supported: isSupportedAuthorizationOperationSchema(r) }))
+            const ext = new Set((await c.query("SELECT p.proname||'('||pg_get_function_identity_arguments(p.oid)||')' AS n FROM pg_proc p JOIN pg_depend d ON d.objid=p.oid AND d.deptype='e' JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public'")).rows.map(x => x.n))
+            const out: Buffer[] = []; let n = 0
+            for (const [s, t] of AUTHORIZATION_OPERATION_SCHEMA_QUERIES.entries()) {
+              const rows = (await c.query(t, t.includes('$1') ? [[...AUTHORIZATION_OPERATION_FENCE_TABLES]] : undefined)).rows
+              for (const row of rows) {
+                if (s === 7 && ext.has(row.proname + '(' + row.arguments + ')')) continue
+                out.push(Buffer.from([s]), Buffer.from(createHash('sha1').update(s + JSON.stringify(row)).digest('hex').slice(0, 8), 'hex')); n++
+                if (/_recovery_authority_lock/.test(String(row.tgname))) console.log('TRIGGER', JSON.stringify(row).slice(0, 700))
+              }
+            }
+            console.log('WANT', n, Buffer.concat(out).toString('base64'))
             c.release(); await pool.end()
           }
           void main()
