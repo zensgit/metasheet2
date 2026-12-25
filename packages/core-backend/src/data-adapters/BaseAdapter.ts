@@ -76,6 +76,8 @@ export interface QueryOptions {
   // an offset>0 read to be refused without an orderBy for THIS one call — regardless of what the
   // connection itself is configured with — sets this; every other adapter ignores it.
   strictOffsetOrdering?: boolean
+  /** Cells as the source itself shows them instead of the driver's own values; see shown-cells.ts. SQL adapters only. */
+  cellsAsShown?: boolean
 }
 
 /**

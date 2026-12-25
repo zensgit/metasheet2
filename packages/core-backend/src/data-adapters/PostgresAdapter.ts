@@ -22,6 +22,7 @@ import {
 import type { Transaction } from './BaseAdapter'
 import { startSchemaDetailBudget } from './schema-detail-budget'
 import { bindCalendarDates, calendarDateToUtc } from './calendar-date'
+import { withoutPadding } from './shown-cells'
 
 // Dynamic pg import
 let pg: typeof import('pg') | null = null
@@ -32,7 +33,9 @@ try {
   // pg not installed
 }
 
+const PG_BPCHAR_OID = 1042
 const PG_DATE_OID = 1082
+const PG_TIMESTAMP_OID = 1114
 const PG_DATE_ARRAY_OID = 1182
 
 /**
@@ -58,6 +61,17 @@ export const externalPgTypes = {
       return (value: string) => convert(parseTextArray(value))
     }
     return fallback
+  }
+}
+
+/** For one read that wants cells as the source shows them (shown-cells.ts): no zone is guessed, no padding is kept. */
+export const pgTypesAsShown: typeof externalPgTypes = {
+  getTypeParser(oid, format) {
+    if (format !== 'binary') {
+      if (oid === PG_BPCHAR_OID) return withoutPadding
+      if (oid === PG_DATE_OID || oid === PG_TIMESTAMP_OID) return (value: string) => value
+    }
+    return externalPgTypes.getTypeParser(oid, format)
   }
 }
 
@@ -171,13 +185,14 @@ export class PostgresAdapter extends BaseDataAdapter {
     }
   }
 
-  async query<T = Record<string, DbValue>>(sql: string, params?: DbValue[]): Promise<QueryResult<T>> {
+  async query<T = Record<string, DbValue>>(sql: string, params?: DbValue[], types?: typeof externalPgTypes): Promise<QueryResult<T>> {
     if (!this.pool) {
       throw new Error('Not connected to database')
     }
 
     try {
-      const result = await this.pool.query(sql, bindCalendarDates(params))
+      const values = bindCalendarDates(params)
+      const result = await (types ? this.pool.query({ text: sql, values, types }) : this.pool.query(sql, values))
 
       return {
         data: result.rows as T[],
@@ -237,7 +252,7 @@ export class PostgresAdapter extends BaseDataAdapter {
       sql += ` OFFSET ${options.offset}`
     }
 
-    return this.query<T>(sql, params)
+    return this.query<T>(sql, params, options.cellsAsShown ? pgTypesAsShown : undefined)
   }
 
   async insert<T = Record<string, DbValue>>(table: string, data: Record<string, DbValue> | Record<string, DbValue>[]): Promise<QueryResult<T>> {

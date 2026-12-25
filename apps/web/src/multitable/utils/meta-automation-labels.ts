@@ -255,6 +255,7 @@ export type AutomationLabelKey =
   | 'reshape.dateFormat'
   | 'reshape.date'
   | 'reshape.dateTime'
+  | 'reshape.dateHint'
   | 'reshape.dictFrom'
   | 'reshape.dictTo'
   | 'reshape.dictAdd'
@@ -862,6 +863,7 @@ export const AUTOMATION_LABEL_KEYS: readonly AutomationLabelKey[] = [
   'reshape.dateFormat',
   'reshape.date',
   'reshape.dateTime',
+  'reshape.dateHint',
   'reshape.dictFrom',
   'reshape.dictTo',
   'reshape.dictAdd',
@@ -1490,6 +1492,7 @@ const LABELS: Record<AutomationLabelKey, { en: string; zh: string }> = {
   'reshape.dateFormat': { en: 'Date kind', zh: '日期样式' },
   'reshape.date': { en: 'Date', zh: '日期' },
   'reshape.dateTime': { en: 'Date and time', zh: '日期时间' },
+  'reshape.dateHint': { en: 'Reads 2026-12-25, 2026/12/25, 2026年12月25日 and 20261225, with or without a time. Anything else fails the step.', zh: '认得 2026-12-25、2026/12/25、2026年12月25日、20261225，可以带时间；认不出的会让这一步失败。' },
   'reshape.dictFrom': { en: 'Original value', zh: '原值' },
   'reshape.dictTo': { en: 'New value', zh: '新值' },
   'reshape.dictAdd': { en: 'Add a pair', zh: '加一对' },

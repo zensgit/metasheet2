@@ -12,7 +12,7 @@ interface MySQLConnection {
 
 interface MySQLPool {
   getConnection(): Promise<MySQLConnection>
-  execute(sql: string, params?: unknown[]): Promise<[unknown[], unknown[]]>
+  execute(sql: string | { sql: string }, params?: unknown[]): Promise<[unknown[], unknown[]]>
   end(): Promise<void>
 }
 
@@ -59,6 +59,7 @@ import {
 } from './BaseAdapter'
 import { startSchemaDetailBudget } from './schema-detail-budget'
 import { bindCalendarDates, calendarDateToUtc } from './calendar-date'
+import { mysqlOptionsAsShown } from './shown-cells'
 
 interface MySQLTypeCastField {
   type: string
@@ -294,13 +295,13 @@ export class MySQLAdapter extends BaseDataAdapter {
     }
   }
 
-  async query<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<QueryResult<T>> {
+  async query<T = Record<string, unknown>>(sql: string, params?: unknown[], options?: typeof mysqlOptionsAsShown): Promise<QueryResult<T>> {
     if (!this.pool) {
       throw new Error('Not connected to database')
     }
 
     try {
-      const [rows, fields] = await this.pool.execute(sql, bindCalendarDates(params)) as [unknown[], MySQLFieldPacket[]]
+      const [rows, fields] = await this.pool.execute(options ? { sql, ...options } : sql, bindCalendarDates(params)) as [unknown[], MySQLFieldPacket[]]
 
       return {
         data: rows as T[],
@@ -366,7 +367,7 @@ export class MySQLAdapter extends BaseDataAdapter {
       }
     }
 
-    return this.query<T>(sql, params)
+    return this.query<T>(sql, params, options.cellsAsShown ? mysqlOptionsAsShown : undefined)
   }
 
   async insert<T = Record<string, unknown>>(table: string, data: Record<string, unknown> | Record<string, unknown>[]): Promise<QueryResult<T>> {

@@ -58,6 +58,12 @@ export const CALL_CONNECTION_REASON_LABELS: Readonly<Record<string, Label>> = Ob
   draft_refused: { zh: '草稿没有存下', en: 'the draft was not saved' },
 })
 
+/** What exactly went wrong, where the reason alone does not say what to do. Any other class shows as its code. */
+export const CALL_CONNECTION_ERROR_CLASS_LABELS: Readonly<Record<string, Label>> = Object.freeze({
+  CONNECTION_CALL_COLUMN_MISSING: { zh: '来源里找不到选用的列，可能改过名，请重新设置这个读取', en: 'a chosen column is no longer in the source; it may have been renamed, so set the read up again' },
+  CONNECTION_CALL_NUMBER_TOO_LONG: { zh: '有一列的整数太长，读出来会错掉末几位，请让来源以文字给出这一列', en: 'a whole number is too long and would lose its last digits; let the source give that column as text' },
+})
+
 /** Why a rule with connection steps was not saved or switched on: every code of the server's save gate but its generic VALIDATION_ERROR. */
 export const CALL_CONNECTION_SAVE_REFUSAL_LABELS: Readonly<Record<string, Label>> = Object.freeze({
   CALL_CONNECTION_DISABLED: { zh: '本部署没有开启「读取外部连接」，规则没有保存。', en: 'Reading external connections is turned off on this deployment. The rule was not saved.' },
@@ -92,6 +98,7 @@ const count = (value: unknown): number | null => (typeof value === 'number' && N
 
 function sentence(outcome: string, reason: unknown, errorClass: unknown, isZh: boolean): string {
   const lang = isZh ? 'zh' : 'en'
+  if (has(CALL_CONNECTION_ERROR_CLASS_LABELS, errorClass)) return `${OUTCOME_LABELS[outcome][lang]}${isZh ? '：' : ': '}${CALL_CONNECTION_ERROR_CLASS_LABELS[errorClass][lang]}`
   const why = has(CALL_CONNECTION_REASON_LABELS, reason) ? CALL_CONNECTION_REASON_LABELS[reason][lang] : (isZh ? '原因不明' : 'unknown reason')
   const code = typeof errorClass === 'string' && ERROR_CLASS.test(errorClass) ? (isZh ? `（${errorClass}）` : ` (${errorClass})`) : ''
   return `${OUTCOME_LABELS[outcome][lang]}${isZh ? '：' : ': '}${why}${code}`

@@ -30,6 +30,7 @@ import type {
 import { BaseDataAdapter, getStringConfig, getNumberConfig } from './BaseAdapter'
 import { assertSqlWriteAllowed } from './sql-write-arm-binding'
 import { startSchemaDetailBudget } from './schema-detail-budget'
+import { mssqlRowsAsShown } from './shown-cells'
 
 // Minimal structural typing for the optional `mssql` driver (avoid `any` and a
 // hard build-time dependency on @types/mssql).
@@ -415,7 +416,8 @@ export class MSSQLAdapter extends BaseDataAdapter {
       sql += ` ORDER BY ${orderBy}`
     }
 
-    return this.query<T>(sql, params)
+    const result = await this.query<T>(sql, params)
+    return options.cellsAsShown ? { ...result, data: mssqlRowsAsShown(result.data) } : result
   }
 
   async insert<T = Record<string, DbValue>>(

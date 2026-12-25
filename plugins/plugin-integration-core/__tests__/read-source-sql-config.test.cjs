@@ -231,6 +231,11 @@ async function testProbeRunsTheRecordPlane() {
   assert.deepEqual(list.selects[0].options, { limit: 10, offset: 0 })
   assert.deepEqual((await read(list, listConfig())).evidence, listed)
 
+  // The cells as the source shows them: only for the caller that asks, and only a database is asked.
+  await read(list, listConfig(), undefined, { rowCap: 5, cellsAsShown: true })
+  await read(list, listConfig(), undefined, { rowCap: 5 })
+  assert.deepEqual(list.selects.slice(-2).map(({ options }) => options), [{ limit: 5, offset: 0, cellsAsShown: true }, { limit: 5, offset: 0 }])
+
   // A list with a key column is filtered by it, and says so by requiring the key.
   assert.equal((await read(list, listConfig({ keyField: 'order_no' }), { key: 'SO-3' })).data.recordCount, 1)
   assert.throws(() => prepareConfiguredRead({ config: listConfig({ keyField: 'order_no' }) }), reason('key_required'))

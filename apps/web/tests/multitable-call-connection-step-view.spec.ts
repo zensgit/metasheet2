@@ -53,6 +53,7 @@ describe('the sentence', () => {
     [{ ...done, counts: { rows: SENTINEL } }, '读取完成', 'Read finished'],
     [stopped, '执行失败：数据来源返回错误（READ_SOURCE_PROBE_FAILED）', 'Failed: the source returned an error (READ_SOURCE_PROBE_FAILED)'],
     [{ ...stopped, errorClass: `x ${SENTINEL}` }, '执行失败：数据来源返回错误', 'Failed: the source returned an error'],
+    [{ ...stopped, errorClass: 'CONNECTION_CALL_COLUMN_MISSING' }, '执行失败：来源里找不到选用的列，可能改过名，请重新设置这个读取', 'Failed: a chosen column is no longer in the source; it may have been renamed, so set the read up again'],
     [{ outcome: 'skipped', reason: SENTINEL }, '没有执行：原因不明', 'Not run: unknown reason'],
     [{ outcome: 'skipped', reason: 'constructor' }, '没有执行：原因不明', 'Not run: unknown reason'],
     [{ dryRun: true, dispatched: false, plan: {} }, '试运行：不会真正读取', 'Trial run: nothing is read'],

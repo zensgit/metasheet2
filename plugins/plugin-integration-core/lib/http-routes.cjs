@@ -9514,7 +9514,7 @@ function requireStockPreparationAudit() {
           },
           rowSource === undefined && !(automation && automation.rowCap) ? undefined : {
             ...(rowSource === undefined ? {} : { rowSource }),
-            ...(automation && automation.rowCap ? { rowCap: automation.rowCap } : {}),
+            ...(automation && automation.rowCap ? { rowCap: automation.rowCap, cellsAsShown: true } : {}),
           },
         )
       } catch (error) {

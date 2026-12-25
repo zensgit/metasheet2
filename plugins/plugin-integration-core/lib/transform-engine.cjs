@@ -138,7 +138,7 @@ function normalizeTransformStep(step) {
   }
 }
 
-function applyTransform(value, step, sourceRecord) {
+function applyTransform(value, step, sourceRecord, toDate) {
   const { fn, args } = normalizeTransformStep(step)
   if (!SUPPORTED_TRANSFORMS.has(fn)) {
     throw new TransformError(`unsupported transform: ${fn}`, { fn })
@@ -159,6 +159,7 @@ function applyTransform(value, step, sourceRecord) {
       if (isBlank(value)) return value
       const normalized = typeof value === 'string' ? value.trim() : value
       if (normalized === '') return ''
+      if (toDate) return toDate(normalized, args.format)
       const date = value instanceof Date ? value : new Date(normalized)
       if (Number.isNaN(date.getTime())) {
         throw new TransformError('toDate failed', { value })
@@ -203,14 +204,15 @@ function applyTransform(value, step, sourceRecord) {
   }
 }
 
-function transformValue(value, transform, sourceRecord = {}) {
+function transformValue(value, transform, sourceRecord = {}, toDate = undefined) {
   return normalizeTransformList(transform).reduce(
-    (current, step) => applyTransform(current, step, sourceRecord),
+    (current, step) => applyTransform(current, step, sourceRecord, toDate),
     value,
   )
 }
 
-function transformRecord(sourceRecord, fieldMappings = []) {
+/** `toDate(value, format)`: a caller's own reading of a day, throwing for what is none. Pipelines pass none. */
+function transformRecord(sourceRecord, fieldMappings = [], { toDate } = {}) {
   if (!isPlainObject(sourceRecord)) {
     throw new TransformError('sourceRecord must be an object')
   }
@@ -234,7 +236,7 @@ function transformRecord(sourceRecord, fieldMappings = []) {
         fieldValue = mapping.defaultValue
       }
 
-      setPath(value, targetField, transformValue(fieldValue, mapping.transform, sourceRecord))
+      setPath(value, targetField, transformValue(fieldValue, mapping.transform, sourceRecord, toDate))
     } catch (error) {
       errors.push({
         field: targetField || null,

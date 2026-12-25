@@ -4,7 +4,7 @@
  */
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
-import { beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { loadTransformRecord } from '../../src/integration/transform-engine-loader'
 import {
   parsePersistedTransformRecordsConfig,
@@ -89,6 +89,48 @@ describe('the functions, through the real engine', () => {
     const seen: unknown[] = []
     transformRows([{ a: 1 }], parse([{ sourceField: 'a', targetField: 'b' }]), (row) => { seen.push(Object.getPrototypeOf(row)); return { ok: true, value: {}, errors: [] } })
     expect(seen).toEqual([null])
+  })
+})
+
+// The engine alone would read text without a zone in the server's own, and CI runs in UTC, where that does not show.
+describe.each(['UTC', 'Asia/Shanghai', 'America/Los_Angeles'])('a date, on a server in %s', (tz) => {
+  const original = process.env.TZ
+  beforeEach(() => { process.env.TZ = tz })
+  afterAll(() => {
+    if (original === undefined) delete process.env.TZ
+    else process.env.TZ = original
+    vi.unstubAllEnvs()
+  })
+  const date = (value: unknown, format?: string) => {
+    const result = transformRows([{ a: value }], parse([{ sourceField: 'a', targetField: 'b', transform: [{ fn: 'toDate', ...(format ? { args: { format } } : {}) }] }]), engine)
+    return result.ok ? result.rows[0].b : 'refused'
+  }
+
+  it.each<[unknown, unknown, unknown]>([
+    ['2026-12-25', '2026-12-25', '2026-12-25 00:00:00'],
+    ['2026/12/5', '2026-12-05', '2026-12-05 00:00:00'],
+    ['2026.12.25', '2026-12-25', '2026-12-25 00:00:00'],
+    ['2026年12月25日 9:30', '2026-12-25', '2026-12-25 09:30:00'],
+    ['2026-12-25 23:30:05', '2026-12-25', '2026-12-25 23:30:05'],
+    ['2026-12-25T23:30:05.123', '2026-12-25', '2026-12-25 23:30:05'],
+    [' 20261225 ', '2026-12-25', '2026-12-25 00:00:00'],
+    [20261225, '2026-12-25', '2026-12-25 00:00:00'],
+    // A moment is the day it is in the business timezone, wherever the server stands.
+    ['2026-12-25T16:30:05.000Z', '2026-12-26', '2026-12-26 00:30:05'],
+    ['2026-12-25 23:30:05+08:00', '2026-12-25', '2026-12-25 23:30:05'],
+    [null, null, null], ['', '', ''], ['  ', '', ''],
+  ])('%j', (value, day, moment) => {
+    expect([date(value, 'date'), date(value, 'datetime'), date(value)]).toEqual([day, moment, moment])
+  })
+
+  it.each([['产品 12'], ['2026-02-30'], ['20261301'], [20260230], [46016], [1766620800000], ['12/25/2026'], ['2026'], ['0000-00-00'], [true], ['2026-12-25 25:00']])('%j is no date', (value) => {
+    expect([date(value, 'date'), date(value, 'datetime')]).toEqual(['refused', 'refused'])
+  })
+
+  it('follows the deployment\'s own business timezone', () => {
+    vi.stubEnv('MULTITABLE_BUSINESS_TIMEZONE', 'America/New_York')
+    expect([date('2026-12-25T01:00:00.000Z', 'date'), date('2026-12-25 23:30', 'date')]).toEqual(['2026-12-24', '2026-12-25'])
+    vi.unstubAllEnvs()
   })
 })
 

@@ -133,7 +133,7 @@ export interface DataSourceReadOnlyFacade {
   select(
     dataSourceId: string,
     table: string,
-    options: Pick<QueryOptions, 'limit' | 'offset' | 'where' | 'orderBy'>,
+    options: Pick<QueryOptions, 'limit' | 'offset' | 'where' | 'orderBy' | 'cellsAsShown'>,
     principal: string | undefined,
     // W-5: OMITTED (or false) is byte-identical to this parameter never having existed — every
     // caller that predates it, and every caller that never passes it, behaves exactly as before.
@@ -779,6 +779,7 @@ export function createDataSourcePluginFacade(
       if (orderBy) {
         queryOptions.orderBy = orderBy
       }
+      if (options.cellsAsShown === true) queryOptions.cellsAsShown = true
       // W-5 floor 2, `strict` only: forces MSSQLAdapter's own (#5243) strict-offset-ordering check
       // on for this one call, regardless of what connection.strictOffsetOrdering is configured to.
       // A no-op for every other dialect (nothing else reads this field) and a no-op whenever orderBy

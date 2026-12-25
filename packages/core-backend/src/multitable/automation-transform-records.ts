@@ -1,11 +1,13 @@
 /**
  * iPaaS S4-a — `transform_records`: turns the rows an earlier step read into named columns (ADR
- * adr-ipaas-steps-s1-s4-20261116 §6.1, §6.2). The work is done by the pipelines' own `transformRecord`, injected and
- * unchanged; this module narrows what may be asked of it. No I/O, no expression, no nested path.
+ * adr-ipaas-steps-s1-s4-20261116 §6.1, §6.2). The work is done by the pipelines' own `transformRecord`, injected; this
+ * module narrows what may be asked of it and reads dates as the grid does. No I/O, no expression, no nested path.
  *
  * The only dialect of the first release is `field_mappings_v1`.
  */
 import { isUsableColumnName } from './automation-step-outputs'
+import { resolveMultitableBusinessTimezone } from './business-timezone'
+import { formatDateOnlyValue, formatDateTimeWallClock, isValidDateOnlyInput, parseDateTimeText } from './date-time-wall-clock'
 
 export const TRANSFORM_RECORDS_ACTION_TYPE = 'transform_records'
 export const TRANSFORM_RECORDS_DIALECT = 'field_mappings_v1'
@@ -39,7 +41,11 @@ export interface TransformRecordsConfig {
 }
 
 /** The engine's one function this step uses. */
-export type TransformRecordFn = (row: Record<string, unknown>, mappings: readonly TransformFieldMapping[]) => {
+export type TransformRecordFn = (
+  row: Record<string, unknown>,
+  mappings: readonly TransformFieldMapping[],
+  options?: { toDate: (value: unknown, format: unknown) => string },
+) => {
   ok: boolean
   value: Record<string, unknown>
   errors: ReadonlyArray<{ field?: unknown }>
@@ -208,6 +214,19 @@ export function transformTooLarge(rows: ReadonlyArray<Readonly<Record<string, un
   return false
 }
 
+/**
+ * A day, or a day and its clock time, by the grid's own date rules in its business timezone, plus the eight digits an
+ * ERP often keeps a day in. The engine would read text in the server's own zone, and make a date of almost anything.
+ */
+function readDate(value: unknown, format: unknown): string {
+  const zone = resolveMultitableBusinessTimezone()
+  const text = String(value).replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3')
+  const day = isValidDateOnlyInput(text, zone) ? formatDateOnlyValue(text, zone) : null
+  const moment = parseDateTimeText(text, zone)
+  if (day === null || moment.kind !== 'instant') throw new Error('not a date')
+  return format === 'date' ? day : `${formatDateTimeWallClock(moment.ms, zone)}:${new Date(moment.ms).toISOString().slice(17, 19)}`
+}
+
 /** All or nothing: one row that cannot be converted fails them all. */
 export function transformRows(
   rows: ReadonlyArray<Readonly<Record<string, unknown>>>,
@@ -219,7 +238,7 @@ export function transformRows(
   const failedFields = new Set<string>()
   const converted = rows.map((row, index) => {
     // No prototype: a column name can never reach an inherited member through the engine's path reader.
-    const { ok, value, errors } = transformRecord(Object.assign(Object.create(null) as Record<string, unknown>, row), fieldMappings)
+    const { ok, value, errors } = transformRecord(Object.assign(Object.create(null) as Record<string, unknown>, row), fieldMappings, { toDate: readDate })
     if (!ok) {
       failedRows.push(index + 1)
       for (const { field } of errors) if (typeof field === 'string' && config.output.columns.includes(field)) failedFields.add(field)

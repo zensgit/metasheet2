@@ -323,9 +323,12 @@ const tests = [
     assert.equal(incompleteReason({ capReached: true }, { ...page, done: false }), 'row_cap_reached', 'the lowest-numbered signal wins')
   }],
 
-  ['P-08 dates leave as the text the HTTP route shows', () => withMount({
+  ['P-08 a database is asked for its cells as it shows them; what still is a moment leaves as ISO text', () => withMount({
     select: () => ({ data: [{ code: new Date('2026-01-02T03:04:05.000Z'), qty: 1 }] }),
-  }, async (m) => assert.equal((await m.call('list')).data.rows[0].itemCode, '2026-01-02T03:04:05.000Z'))],
+  }, async (m) => {
+    assert.equal((await m.call('list')).data.rows[0].itemCode, '2026-01-02T03:04:05.000Z')
+    assert.equal(m.log.selects[0].options.cellsAsShown, true)
+  })],
 
   ['P-09 a reference that changed since it was pinned is refused before the credential load', () => withMount({}, async (m) => {
     assert.equal((await m.call('list', { operation: { contentKey: 'older' } })).reason, 'operation_changed')

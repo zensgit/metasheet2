@@ -174,10 +174,15 @@ describe('the parts', () => {
   it.each<[string, unknown, unknown]>([
     ['number', 12.5, 12.5], ['number', '12.5', undefined], ['currency', '0012.50', undefined], ['currency', 12.5, 12.5],
     ['boolean', false, false], ['boolean', 'false', undefined], ['boolean', 0, undefined],
-    ['string', 7, '7'], ['string', true, undefined], ['select', 'A', 'A'], ['date', 'soon', undefined], ['date', '2026-12-23', '2026-12-23'],
-    ['email', 'not an address', undefined], ['number', null, null], ['boolean', null, null],
+    ['string', 7, '7'], ['string', true, undefined], ['email', 'not an address', undefined], ['number', null, null], ['boolean', null, null],
+    // A day as the grid keeps it, whatever clock time or spelling came with it.
+    ['date', '2026-12-23', '2026-12-23'], ['date', '2026/12/3', '2026-12-03'], ['date', '2026-12-23 23:30:05', '2026-12-23'],
+    ['date', '2026-12-23T16:00:00.000Z', '2026-12-24'], ['date', 'soon', undefined], ['date', '2026-02-30', undefined], ['date', 20261223, undefined],
+    ['date', '', null], ['date', null, null],
+    // One of the field's own choices; the empty choice is the empty text.
+    ['select', 'A', 'A'], ['select', 1, '1'], ['select', 'B', undefined], ['select', 'A ', undefined], ['select', '', ''], ['select', null, ''],
   ])('%s takes %j as %j', (type, value, stored) => {
-    expect(storedValue({ id: 'f', type, property: {} }, value as never)).toBe(stored)
+    expect(storedValue({ id: 'f', type, property: { options: [{ value: 'A' }, { value: 1 }] } }, value as never)).toBe(stored)
   })
 
   it('the digest does not depend on the order the rule lists its fields in', () => {
