@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
@@ -587,6 +588,84 @@ test('mutation (harness P3): reverting the readiness gate to pg_isready reds the
     false,
     'a pg_isready readiness gate (no target-db SELECT 1) must red the structural check — that is the P3 race',
   )
+})
+
+// ---------------------------------------------------------------------------
+// Self-registration switched off (the server's default): the SHIPPED script runs
+// against a local stand-in for the auth routes and a `docker` that runs the
+// container-side node program here and only records psql.
+// ---------------------------------------------------------------------------
+
+async function runWithRegistrationOff({ accountPassword, code = 'SELF_REGISTRATION_DISABLED' }) {
+  const dir = mkdtempSync(join(tmpdir(), 'l1admin-off-'))
+  const requests = []
+  const server = createServer((req, res) => {
+    let body = ''
+    req.on('data', (c) => { body += c })
+    req.on('end', () => {
+      requests.push(req.url)
+      const authenticated = req.url === '/api/auth/login' && JSON.parse(body).password === accountPassword
+      res.writeHead(authenticated ? 200 : req.url === '/api/auth/login' ? 401 : 403, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify(authenticated
+        ? { success: true, data: { user: { id: 'verified-id' } } }
+        : { success: false, ...(req.url === '/api/auth/register' ? { code } : {}) }))
+    })
+  })
+  try {
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+    writeFileSync(join(dir, 'docker'), [
+      '#!/usr/bin/env bash',
+      'case "$*" in',
+      '  inspect*) echo true ;;',
+      '  *" printenv "*) echo ms ;;',
+      '  *" psql "*) cat > /dev/null; echo "$*" >> "$PSQL_LOG" ;;',
+      '  "exec -i backend node "*) shift 3; exec "$@" ;;',
+      '  *) exit 99 ;;',
+      'esac',
+      '',
+    ].join('\n'))
+    chmodSync(join(dir, 'docker'), 0o755)
+    writeFileSync(join(dir, 'pw'), 'intended-password')
+    const psqlLog = join(dir, 'psql.log')
+    const child = spawn('bash', [scriptPath, join(dir, 'pw')], {
+      env: {
+        PATH: `${dir}:${dirname(process.execPath)}:${process.env.PATH}`,
+        PORT: String(server.address().port),
+        PSQL_LOG: psqlLog,
+        BACKEND_CONTAINER: 'backend',
+        POSTGRES_CONTAINER: 'pg',
+      },
+    })
+    let output = ''
+    child.stdout.on('data', (c) => { output += c })
+    child.stderr.on('data', (c) => { output += c })
+    const status = await new Promise((resolve) => child.on('close', resolve))
+    return { status, output, requests, promotion: existsSync(psqlLog) ? readFileSync(psqlLog, 'utf8') : '' }
+  } finally {
+    server.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+test('registration off: an existing account goes on to the verified login and is promoted by that id', async () => {
+  const run = await runWithRegistrationOff({ accountPassword: 'intended-password' })
+  assert.equal(run.status, 0, run.output)
+  assert.deepEqual(run.requests, ['/api/auth/register', '/api/auth/login'])
+  assert.match(run.promotion, /-v uid=verified-id /)
+})
+
+test('registration off: an account whose password we do not have, or that does not exist, gets no right and a clear message', async () => {
+  const run = await runWithRegistrationOff({ accountPassword: 'somebody-elses-password' })
+  assert.notEqual(run.status, 0, run.output)
+  assert.equal(run.promotion, '')
+  assert.match(run.output, /does not exist yet: self-registration is off[^\n]*AUTH_SELF_REGISTRATION_ENABLED=true/)
+})
+
+test('any other 403 from the register step still stops the script', async () => {
+  const run = await runWithRegistrationOff({ accountPassword: 'intended-password', code: 'FORBIDDEN' })
+  assert.notEqual(run.status, 0, run.output)
+  assert.deepEqual(run.requests, ['/api/auth/register'])
+  assert.equal(run.promotion, '')
 })
 
 // ---------------------------------------------------------------------------

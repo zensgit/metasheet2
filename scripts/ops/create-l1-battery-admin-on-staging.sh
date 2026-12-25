@@ -34,7 +34,9 @@
 #   The order is now register → LOGIN → promote:
 #     1. Register is a mere precondition (409 already-exists is fine ONLY as a
 #        precondition — it NEVER triggers a grant; it proves nothing about whose
-#        password controls the account).
+#        password controls the account). The same holds when the server has
+#        self-registration off (403 SELF_REGISTRATION_DISABLED): an account that
+#        exists already goes on to the login, a new one cannot be created.
 #     2. LOGIN with the INTENDED password. It must return success:true; we capture
 #        the SERVER-AUTHORITATIVE data.user.id. If login fails (wrong password ⇒
 #        the email is pre-empted by someone whose password we do not control, or
@@ -210,7 +212,8 @@ fi
 # The container-side program. It reads the base64 password on STDIN, decodes it
 # in-process, and drives the real auth endpoint. Only the NON-secret mode and
 # email arrive as argv; the password is never a command-line argument, never a
-# container file. Idempotent register: 2xx = created, 409 "already exists" = OK.
+# container file. Idempotent register: 2xx = created, 409 "already exists" = OK,
+# registration switched off = exit 3 (the caller goes on to the login).
 NODE_PROG="$(cat <<'NODEJS'
 const http = require("http");
 let buf = "";
@@ -238,10 +241,10 @@ process.stdin.on("end", () => {
         if (isReg) {
           const created = r.statusCode >= 200 && r.statusCode < 300;
           const dup = r.statusCode === 409 && /already exists/i.test(d);
-          const ok = created || dup;
+          const off = r.statusCode === 403 && /"SELF_REGISTRATION_DISABLED"/.test(d);
           console.log("register: status=" + r.statusCode +
-            (created ? " CREATED" : dup ? " ALREADY_EXISTS(idempotent)" : " FAILED"));
-          process.exit(ok ? 0 : 1);
+            (created ? " CREATED" : dup ? " ALREADY_EXISTS(idempotent)" : off ? " REGISTRATION_OFF" : " FAILED"));
+          process.exit(created || dup ? 0 : off ? 3 : 1);
         } else {
           // Login-FIRST identity verification. We must (a) authenticate with the
           // INTENDED password and (b) capture the server-authoritative user id so
@@ -283,8 +286,12 @@ NODEJS
 # controls the account, so it MUST NOT gate the promotion. Identity is verified
 # by the login step below, never here.
 echo "[create-l1-admin] step 1/3: register via /api/auth/register (stdin credential)"
-if ! printf '%s' "$PW_B64" | docker exec -i "$BACKEND" node -e "$NODE_PROG" register "$EMAIL"; then
-  echo "ERROR: register step failed — see status above (403: set AUTH_SELF_REGISTRATION_ENABLED=true on staging for this step, then remove it)" >&2
+REGISTER_RC=0
+printf '%s' "$PW_B64" | docker exec -i "$BACKEND" node -e "$NODE_PROG" register "$EMAIL" || REGISTER_RC=$?
+if [[ "$REGISTER_RC" == 3 ]]; then
+  echo "[create-l1-admin] self-registration is off; continuing with the existing account"
+elif [[ "$REGISTER_RC" != 0 ]]; then
+  echo "ERROR: register step failed — see status above" >&2
   exit 1
 fi
 
@@ -305,6 +312,9 @@ fi
 echo "[create-l1-admin] step 2/3: login-first identity verification via /api/auth/login (stdin credential)"
 if ! LOGIN_OUT="$(printf '%s' "$PW_B64" | docker exec -i "$BACKEND" node -e "$NODE_PROG" login "$EMAIL")"; then
   echo "ERROR: login verification failed — the intended password does not authenticate '${EMAIL}'; refusing to promote (no privilege writes; a plain user row from register may remain, safe to re-run)" >&2
+  if [[ "$REGISTER_RC" == 3 ]]; then
+    echo "       If '${EMAIL}' does not exist yet: self-registration is off, so it could not be created. Set AUTH_SELF_REGISTRATION_ENABLED=true on staging, run this script again, then remove it." >&2
+  fi
   exit 1
 fi
 # Extract the server-verified user id (the ONLY thing the login step writes to
