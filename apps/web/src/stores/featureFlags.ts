@@ -98,6 +98,10 @@ export interface ProductFeatures {
   automationStepOutputs: boolean
   /** A rule that reads a connection may be switched on only when true; otherwise it is preview only. Default OFF. */
   integrationAutomationCallConnectionSchedule: boolean
+  /** A person may confirm that a preview's result is written to the picked row. Default OFF. */
+  integrationAutomationRowWriteBack: boolean
+  /** The editor offers "keep reading when this step fails" only when true. Default OFF. */
+  integrationAutomationStepOnError: boolean
   mode: ProductMode
 }
 
@@ -144,6 +148,8 @@ const DEFAULT_FEATURES: ProductFeatures = {
   integrationAutomationCallConnection: false,
   automationStepOutputs: false,
   integrationAutomationCallConnectionSchedule: false,
+  integrationAutomationRowWriteBack: false,
+  integrationAutomationStepOnError: false,
   mode: 'platform',
 }
 
@@ -348,6 +354,10 @@ export function extractFeaturesFromPayload(payload: any): Partial<ProductFeature
       typeof featuresNode.automationStepOutputs === 'boolean' ? featuresNode.automationStepOutputs : undefined,
     integrationAutomationCallConnectionSchedule:
       typeof featuresNode.integrationAutomationCallConnectionSchedule === 'boolean' ? featuresNode.integrationAutomationCallConnectionSchedule : undefined,
+    integrationAutomationRowWriteBack:
+      typeof featuresNode.integrationAutomationRowWriteBack === 'boolean' ? featuresNode.integrationAutomationRowWriteBack : undefined,
+    integrationAutomationStepOnError:
+      typeof featuresNode.integrationAutomationStepOnError === 'boolean' ? featuresNode.integrationAutomationStepOnError : undefined,
     mode: normalizeMode(
       featuresNode.mode ??
       featuresNode.productMode ??
@@ -523,6 +533,14 @@ function resolveFeatures(
     override.integrationAutomationCallConnectionSchedule,
     backend.integrationAutomationCallConnectionSchedule,
   )
+  const integrationAutomationRowWriteBack = boolOrDefault(
+    override.integrationAutomationRowWriteBack,
+    backend.integrationAutomationRowWriteBack,
+  )
+  const integrationAutomationStepOnError = boolOrDefault(
+    override.integrationAutomationStepOnError,
+    backend.integrationAutomationStepOnError,
+  )
 
   return {
     attendance,
@@ -546,6 +564,8 @@ function resolveFeatures(
     integrationAutomationCallConnection,
     automationStepOutputs,
     integrationAutomationCallConnectionSchedule,
+    integrationAutomationRowWriteBack,
+    integrationAutomationStepOnError,
     mode,
   }
 }

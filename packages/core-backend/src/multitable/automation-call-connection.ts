@@ -8,20 +8,23 @@
  */
 import { CONNECTION_CALL_ID as ID, type ConnectionCallDescription } from '../core/connection-call-port'
 import { isValidIanaTimeZone } from './automation-timezone'
-import { TRANSFORM_RECORDS_ACTION_TYPE, type TransformRecordsConfig } from './automation-transform-records'
+import { isStepOnError, ON_ERROR_MESSAGE, TRANSFORM_RECORDS_ACTION_TYPE, type TransformRecordsConfig } from './automation-transform-records'
 import { parseCronExpression } from './automation-scheduler'
 import {
   deriveStepOutputPlan,
   isUsableBusinessKey,
   isUsableColumnName,
   parseStepOutputReference,
+  STEP_OUTPUT_REASON_CONTINUABLE,
   type StepOutputPlan,
+  type StepOutputReason,
   type StepOutputRuleStep,
 } from './automation-step-outputs'
 
 export const CALL_CONNECTION_ACTION_TYPE = 'call_connection'
 /** The two types that share this file's rules: a transform only ever stands behind a read. */
 const STEP_TYPES: ReadonlySet<string> = new Set([CALL_CONNECTION_ACTION_TYPE, TRANSFORM_RECORDS_ACTION_TYPE])
+export const isReadStepType = (type: string): boolean => STEP_TYPES.has(type)
 
 export function isCallConnectionActionEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return env.INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED === 'true'
@@ -36,6 +39,25 @@ export function isCallConnectionScheduleEnabled(env: NodeJS.ProcessEnv = process
   return env.INTEGRATION_AUTOMATION_CALL_CONNECTION_SCHEDULE_ENABLED === 'true'
 }
 
+/** Off: `rowInput.writeBack` cannot be saved, a preview offers no write, and the write itself is refused. */
+export function isRowWriteBackEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.INTEGRATION_AUTOMATION_ROW_WRITEBACK_ENABLED === 'true'
+}
+
+/** Off: `onError: 'continue'` cannot be saved, and a stored one stops the rule like any other step. */
+export function isStepOnErrorEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.INTEGRATION_AUTOMATION_STEP_ON_ERROR_ENABLED === 'true'
+}
+
+/** Do the reads and conversions after this failed step still run? Nothing else ever does. */
+export function continuesAfterFailure(step: { type: string; config?: unknown }, reason: unknown): boolean {
+  return isReadStepType(step.type)
+    && isRecord(step.config) && step.config.onError === 'continue'
+    && typeof reason === 'string' && Object.prototype.hasOwnProperty.call(STEP_OUTPUT_REASON_CONTINUABLE, reason)
+    && STEP_OUTPUT_REASON_CONTINUABLE[reason as StepOutputReason]
+    && isStepOnErrorEnabled()
+}
+
 /** Registered, read by nothing: a write operation is refused at save whatever any switch says (ADR §7.8). */
 export const CALL_CONNECTION_FLAGS_NOT_READ = Object.freeze([
   'INTEGRATION_AUTOMATION_CALL_CONNECTION_WRITE_ENABLED',
@@ -46,7 +68,8 @@ export const CALL_CONNECTION_MAX_STEPS = 8
 export const CALL_CONNECTION_MIN_INTERVAL_MINUTES = 15
 const DAY_MINUTES = 24 * 60
 
-const CONFIG_KEYS: ReadonlySet<string> = new Set(['stepKey', 'operation', 'inputs', 'rowSource', 'connection', 'output', 'binding', 'rowInput'])
+const CONFIG_KEYS: ReadonlySet<string> = new Set(['stepKey', 'operation', 'inputs', 'rowSource', 'connection', 'output', 'binding', 'rowInput', 'onError'])
+const ROW_INPUT_KEYS: ReadonlySet<string> = new Set(['columns', 'writeBack'])
 const OPERATION_KEYS: ReadonlySet<string> = new Set(['kind', 'configId', 'workspaceId', 'contentKey'])
 const INPUT_KEYS: ReadonlySet<string> = new Set(['key', 'pageIndex'])
 const STEP_KEY = /^[A-Za-z][A-Za-z0-9_]{0,31}$/
@@ -67,10 +90,18 @@ export interface CallConnectionBinding {
   tenantId: string
 }
 
+export interface CallConnectionRowInput {
+  columns: Record<string, string>
+  /** Field id of the picked row to the column of the LAST read or convert step it takes, once a person confirms. */
+  writeBack?: Record<string, string>
+}
+
 export interface CallConnectionConfig {
   stepKey?: string
+  /** `continue`: when this read fails, the reads and conversions after it still run. Absent: the rule stops. */
+  onError?: 'continue'
   /** Preview only (S4-d): columns of the row a person picks on the rule's sheet, name to field id. First read only. */
-  rowInput?: { columns: Record<string, string> }
+  rowInput?: CallConnectionRowInput
   operation: { kind: 'read_source_config'; configId: string; workspaceId: string | null; contentKey: string }
   inputs: { key?: string; pageIndex?: number }
   rowSource: 'raw_containers' | 'adapter_records'
@@ -80,7 +111,7 @@ export interface CallConnectionConfig {
 }
 
 /** What the client chose, before the server's half is known. */
-export type CallConnectionRequest = Pick<CallConnectionConfig, 'stepKey' | 'inputs' | 'rowInput'> & {
+export type CallConnectionRequest = Pick<CallConnectionConfig, 'stepKey' | 'inputs' | 'rowInput' | 'onError'> & {
   operation: { kind: 'read_source_config'; configId: string; workspaceId: string | null }
 }
 
@@ -98,23 +129,34 @@ function unknownKey(value: Record<string, unknown>, allowed: ReadonlySet<string>
   return Object.keys(value).find((key) => !allowed.has(key))
 }
 
+function copyRowInput({ columns, writeBack }: CallConnectionRowInput): CallConnectionRowInput {
+  return { columns: { ...columns }, ...(writeBack !== undefined ? { writeBack: { ...writeBack } } : {}) }
+}
+
 /** Returns the client's half of the config, or the refusal the save answers. */
 export function parseCallConnectionRequest(config: unknown, path: string): { request: CallConnectionRequest } | { error: string } {
   const refuse = (text: string) => ({ error: `${path}${text}` })
   if (!isRecord(config)) return refuse(' must be an object')
   const extra = unknownKey(config, CONFIG_KEYS)
-  if (extra !== undefined) return refuse(`.${extra} is not an accepted key (accepted: stepKey, operation, inputs, rowInput)`)
+  if (extra !== undefined) return refuse(`.${extra} is not an accepted key (accepted: stepKey, operation, inputs, rowInput, onError)`)
   if (config.stepKey !== undefined && (typeof config.stepKey !== 'string' || !STEP_KEY.test(config.stepKey))) {
     return refuse('.stepKey must start with a letter and use at most 32 letters, digits or underscores')
   }
 
+  if (config.onError !== undefined && !isStepOnError(config.onError)) return refuse(ON_ERROR_MESSAGE)
+
   const { rowInput } = config
   if (rowInput !== undefined) {
-    if (!isRecord(rowInput) || Object.keys(rowInput).join() !== 'columns' || !isRecord(rowInput.columns)) return refuse('.rowInput must be { columns: { <name>: <field id> } }')
+    if (!isRecord(rowInput) || unknownKey(rowInput, ROW_INPUT_KEYS) !== undefined || !isRecord(rowInput.columns)) return refuse('.rowInput must be { columns: { <name>: <field id> }, writeBack?: { <field id>: <column> } }')
     const columns = Object.entries(rowInput.columns)
     if (columns.length === 0 || columns.length > ROW_INPUT_MAX_COLUMNS) return refuse(`.rowInput.columns must have 1 to ${ROW_INPUT_MAX_COLUMNS} entries`)
     if (columns.some(([name, fieldId]) => !isUsableColumnName(name) || typeof fieldId !== 'string' || !ID.test(fieldId))) {
       return refuse('.rowInput.columns must map names of letters, digits or underscores to field ids')
+    }
+    if (rowInput.writeBack !== undefined) {
+      const targets = isRecord(rowInput.writeBack) ? Object.entries(rowInput.writeBack) : []
+      if (targets.length === 0 || targets.length > ROW_INPUT_MAX_COLUMNS) return refuse(`.rowInput.writeBack must have 1 to ${ROW_INPUT_MAX_COLUMNS} entries`)
+      if (targets.some(([fieldId, column]) => !ID.test(fieldId) || !isUsableColumnName(column))) return refuse('.rowInput.writeBack must map field ids to result columns')
     }
   }
 
@@ -147,7 +189,8 @@ export function parseCallConnectionRequest(config: unknown, path: string): { req
   return {
     request: {
       ...(config.stepKey !== undefined ? { stepKey: config.stepKey as string } : {}),
-      ...(rowInput !== undefined ? { rowInput: { columns: { ...(rowInput as { columns: Record<string, string> }).columns } } } : {}),
+      ...(config.onError === 'continue' ? { onError: 'continue' as const } : {}),
+      ...(rowInput !== undefined ? { rowInput: copyRowInput(rowInput as unknown as CallConnectionRowInput) } : {}),
       operation: { kind: 'read_source_config', configId: operation.configId, workspaceId: workspaceId as string | null },
       inputs: {
         ...(key !== undefined ? { key: key as string } : {}),
@@ -189,6 +232,7 @@ export function stampCallConnectionConfig(
   return {
     config: {
       ...(request.stepKey !== undefined ? { stepKey: request.stepKey } : {}),
+      ...(request.onError !== undefined ? { onError: request.onError } : {}),
       ...(request.rowInput !== undefined ? { rowInput: request.rowInput } : {}),
       operation: {
         kind: 'read_source_config',

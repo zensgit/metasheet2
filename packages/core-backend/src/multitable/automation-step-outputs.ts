@@ -516,6 +516,51 @@ export const STEP_OUTPUT_REASON_OUTCOME = Object.freeze({
 } as const satisfies Record<string, StepOutputOutcome>)
 export type StepOutputReason = keyof typeof STEP_OUTPUT_REASON_OUTCOME
 
+/**
+ * May a step that says `onError: 'continue'` leave the reads after it to run? Only for what went wrong with the data
+ * or the source. A switch, a right, a stale approval, a refused request or a shutdown stops the rule whatever a step
+ * says. Every reason is listed, so that a new one has to be decided here.
+ */
+export const STEP_OUTPUT_REASON_CONTINUABLE = Object.freeze({
+  ok: false,
+  action_disabled: false,
+  schedule_disabled: false,
+  rule_sheet_unregistered: false,
+  principal_unauthorized: false,
+  operation_not_found: false,
+  operation_not_approved: false,
+  operation_changed: false,
+  kind_not_admitted: false,
+  system_inactive: false,
+  mode_not_admitted: false,
+  page_not_admitted: false,
+  columns_not_admitted: false,
+  system_unavailable: false,
+  system_overrides_request: false,
+  read_authorization_required: false,
+  write_gate_refused: false,
+  adapter_refused: false,
+  busy: false,
+  config_invalid: false,
+  port_inactive: false,
+  authority_unavailable: false,
+  input_unresolved: true,
+  row_unavailable: false,
+  timeout: true,
+  shutdown: false,
+  redirect_refused: false,
+  origin_refused: false,
+  request_not_allowed: false,
+  source_error: true,
+  row_cap_reached: true,
+  source_incomplete: true,
+  output_not_scalar: true,
+  output_too_large: true,
+  transform_failed: true,
+  yida_plan_rejected: false,
+  draft_refused: false,
+} as const satisfies Record<StepOutputReason, boolean>)
+
 /** `operation.kind` closed set of ADR §4.1. */
 export const STEP_OUTPUT_OPERATION_KINDS = Object.freeze(['read_source_config', 'write_target_config'] as const)
 export type StepOutputOperationKind = (typeof STEP_OUTPUT_OPERATION_KINDS)[number]
