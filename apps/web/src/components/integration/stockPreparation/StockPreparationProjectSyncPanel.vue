@@ -571,15 +571,14 @@
       </button>
       <button
         v-if="showRestoredRunArchive
-          || report.steps.some((step) => step.id === 'archive' && step.status === 'ok')"
+          || (canOpenRunProjectBatches && report.steps.some((step) => step.id === 'archive' && step.status === 'ok'))"
         type="button"
         class="sp-sync__link"
-        :data-testid="canOpenRunProjectBatches || showRestoredRunArchive ? 'stock-prep-project-sync-open-project-batches' : 'stock-prep-project-sync-open-diff'"
+        data-testid="stock-prep-project-sync-open-project-batches"
         :disabled="showRestoredRunArchive && busy"
         @click="openArchive"
       >
-        {{ canOpenRunProjectBatches || showRestoredRunArchive
-          ? bi('按批次查看', 'View by batch') : bi('看这次和上一次的差异', 'See what changed since last time') }}
+        {{ bi('按批次查看', 'View by batch') }}
       </button>
     </div>
 
@@ -1130,7 +1129,6 @@ function openArchive(): void {
     return
   }
   if (canOpenRunProjectBatches.value) emit('open-project-batches')
-  else emit('navigate-stage', 'bom-snapshot-diff')
 }
 
 /**

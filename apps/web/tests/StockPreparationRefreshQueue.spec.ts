@@ -662,6 +662,11 @@ describe('「拉取待确认」 — StockPreparationRefreshQueueView (RQ)', () =
   it('RQ-RENDER: 未选项目 / 未启用 / 读取失败 / 无待处理 / holds / refused are distinct', async () => {
     let root = await mountView(serverState(), '')
     expect(root.querySelector('[data-testid="stock-prep-refresh-queue"]')?.getAttribute('data-refresh-rendering')).toBe('no_project')
+    // 没打开项目时菜单里没有「项目备料」,所以指路指向「项目列表」。
+    const noProject = root.querySelector('[data-testid="stock-prep-refresh-state"]')?.textContent ?? ''
+    expect(noProject).toContain('还没有打开项目')
+    expect(noProject).toContain('先在「项目列表」里打开一个项目')
+    expect(noProject).not.toContain('「项目备料」')
     expect(h.apiFetch).not.toHaveBeenCalled()
     teardown(); setup()
 
