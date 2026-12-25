@@ -7,6 +7,7 @@ import {
 } from './automation-log-redact'
 import { automationStepErrorText } from './meta-automation-labels'
 import { callConnectionErrorText, callConnectionStepText, isConnectionStepType } from '../callConnectionStepView'
+import { conditionBranchStepView } from '../conditionBranchStepView'
 import { RUN_INTEGRATION_JOB_ACTION_TYPE, runIntegrationJobStepView } from '../runIntegrationJobAuthoring'
 
 /** English, values-free: the step sentence plus one "project: outcome (reason)" part per unit. */
@@ -21,6 +22,11 @@ function stepSummaryLine(actionType: string, output: unknown): string {
   // Both name the tenant or an internal id in their output, so the packet gets the run log's sentence instead.
   if (actionType === RUN_INTEGRATION_JOB_ACTION_TYPE) return runIntegrationJobStepSummaryLine(output)
   if (isConnectionStepType(actionType)) return callConnectionStepText(output, false) ?? ''
+  if (actionType === 'condition_branch') {
+    // A branch that reads carries the outputs of its reads: the same sentences for those.
+    const { summary, steps } = conditionBranchStepView(output, false)
+    if (steps.length > 0) return [summary, ...steps.map((step) => `${step.actionType}: ${step.status}${step.detail ? ` (${step.detail})` : ''}`)].join(' | ')
+  }
   return summarizeStepOutput(output)
 }
 

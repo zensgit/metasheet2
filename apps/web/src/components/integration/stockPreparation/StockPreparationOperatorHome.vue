@@ -12,6 +12,11 @@
         >
       </label>
       <button
+        v-if="allCards.length" type="button" class="sp-home__link sp-home__more-toggle"
+        data-testid="stock-prep-operator-home-more-toggle"
+        :aria-expanded="moreOpen" :aria-controls="moreFiltersId" @click="moreOpen = !moreOpen"
+      >{{ bi('更多筛选', 'More filters') }}{{ moreCount ? bi(`（${moreCount}）`, ` (${moreCount})`) : '' }}</button>
+      <button
         class="sp-home__quick" type="button"
         data-testid="stock-prep-home-quick-open" :disabled="!!pullingProjectNo"
         @click="submitSearch"
@@ -23,6 +28,34 @@
         {{ pullingProjectNo ? pullButtonLabel : canPull ? bi('拉取项目', 'Pull project') : bi('按项目号打开', 'Open by number') }}
       </button>
     </header>
+    <div
+      v-if="allCards.length" v-show="moreOpen" :id="moreFiltersId" class="sp-home__more-filters"
+      data-testid="stock-prep-operator-home-more-filters"
+    >
+      <label>
+        {{ bi('来源', 'Source') }}
+        <select v-model="source" data-testid="stock-prep-operator-home-source" :disabled="!sourceAvailable">
+          <option v-for="key in STOCK_PREP_PROJECT_QUERY_SOURCE_KEYS" :key="key" :value="key">{{ bi(...SOURCE_LABELS[key]) }}</option>
+        </select>
+      </label>
+      <label>
+        <input v-model="showDetails" type="checkbox" data-testid="stock-prep-operator-home-show-details">
+        {{ bi('每行显示来源和最近导出', 'Show source and last export on each row') }}
+      </label>
+      <label v-if="removedCount > 0">
+        <input v-model="includeRemoved" type="checkbox" data-testid="stock-prep-operator-home-include-removed">
+        {{ bi(`一起显示已从列表移除的 ${removedCount} 个项目`, `Also show the ${removedCount} project(s) removed from this list`) }}
+      </label>
+      <p v-if="sourceHint" data-testid="stock-prep-operator-home-source-hint" :data-source-hint="sourceHint.key">
+        {{ bi(sourceHint.zh, sourceHint.en) }}
+      </p>
+      <p v-if="memoryOnlyStatuses" data-testid="stock-prep-operator-home-status-note">
+        {{ bi(
+          '「受阻」「可导出」「未拉取」只统计这台电脑打开过的项目；项目清单本身只提供「待确认」的数量。',
+          'Blocked, Ready to export and Not pulled only count projects this computer has opened. The project list itself reports only Pending.',
+        ) }}
+      </p>
+    </div>
     <p
       v-if="searchHint || (pullError && !dismissedFeedback)" ref="pullFeedback" tabindex="-1" class="sp-home__pull-error" role="alert"
       data-testid="stock-prep-home-pull-error">{{ searchHint || pullError }}</p>
@@ -84,6 +117,13 @@
       >
         {{ bi('全部恢复', 'Restore all') }}
       </button>
+      <template v-if="removedMatchCount > 0">
+        {{ bi(` · 其中 ${removedMatchCount} 个符合搜索 `, ` · ${removedMatchCount} match your search `) }}
+        <button
+          type="button" class="sp-home__link" data-testid="stock-prep-operator-home-show-removed"
+          @click="includeRemoved = true"
+        >{{ bi('一起显示', 'Show them') }}</button>
+      </template>
     </p>
 
     <p
@@ -94,6 +134,25 @@
       role="status"
     >
       {{ bi(removalNoticeText[0], removalNoticeText[1]) }}
+    </p>
+
+    <p v-if="oldLinkExtra > 0" class="sp-home__hidden-banner" data-testid="stock-prep-operator-home-old-link-note">
+      {{ bi(
+        `您打开的是原「项目查询」的链接。按那一页的分类，还有 ${oldLinkExtra} 个项目也算「${stockPrepHomeStatusLabel(oldLinkStatus)[0]}」，在这里归在「待填写」或「待确认」。`,
+        `This link was made on the former Project Query page. It also counted ${oldLinkExtra} more project(s) as ${stockPrepHomeStatusLabel(oldLinkStatus)[1]}; here they are under To fill or Pending.`,
+      ) }}
+    </p>
+
+    <StockPreparationProjectSummary
+      v-if="selection" ref="summaryEl" :scope="scope" :project-no="selection"
+      :project-name="selectedCard?.projectName" :outside-list="selectionOutsideList"
+      @close="closeSummary"
+      @open-board="emit('open-project', selection)"
+      @open-queue="emit('navigate-stage', 'confirmation-queue', selection)"
+    />
+
+    <p v-if="!cards.length && allArchivedCards.length && !archivedCards.length" class="sp-home__hidden-banner" data-testid="stock-prep-operator-home-archived-empty">
+      {{ bi('没有符合条件的项目。请改一下搜索内容或「更多筛选」里的来源。', 'No matching projects. Change the search or the source under More filters.') }}
     </p>
 
     <section v-if="cards.length" class="sp-home__list" :aria-label="bi('项目列表', 'Projects')">
@@ -118,10 +177,10 @@
           :class="{ 'sp-home__filter--active': pullOnly }" :aria-pressed="pullOnly"
           data-testid="stock-prep-operator-home-pull-filter" @click="togglePullFilter"
         >
-          {{ bi('只看拉取待确认', 'Pull confirmations only') }} {{ matchingPullCount }}
+          {{ bi('只看物料变更确认', 'Material changes only') }} {{ matchingPullCount }}
         </button>
         <button
-          v-if="searchTerm || pullOnly || activeFilter !== 'all'" type="button" class="sp-home__link"
+          v-if="isFiltered" type="button" class="sp-home__link"
           data-testid="stock-prep-operator-home-clear-search" @click="clearSearch"
         >{{ bi('清除筛选', 'Clear filters') }}</button>
       </div>
@@ -135,15 +194,20 @@
           <span>{{ bi('最近更新', 'Last update') }}</span>
           <span>{{ bi('操作', 'Actions') }}</span>
         </div>
+        <!-- Nothing is said about matches until the list has been read: a link can start the page filtered. -->
         <p
-          v-if="visibleCards.length === 0"
+          v-if="directorySettled && visibleCards.length === 0"
           class="sp-home__filter-empty"
           data-testid="stock-prep-operator-home-filter-empty"
           data-empty-state="filter_empty"
         >
-          {{ searchTerm && !searchMatches.length && canPull
+          {{ !directoryAvailable
+            ? bi('完整的项目清单这次没有读到，列表里只有这台电脑记得的项目，其中没有符合条件的。清除筛选后可以查看这些项目。', 'The full project list could not be read. This list only has projects this computer remembers, and none of them match. Clear filters to see them.')
+            : searchTerm && !searchMatches.length && archivedCards.length
+            ? bi(`未归档的项目里没有匹配的，下面「已归档」里有 ${archivedCards.length} 个。清除筛选后可以查看全部项目。`, `No match among projects that are not archived. ${archivedCards.length} under Archived below. Clear filters to see all projects.`)
+            : searchTerm && !searchMatches.length && canPull
             ? bi('当前列表没有匹配的项目。输入完整项目号后点「＋ 拉取项目」查询 PLM，或清除筛选查看全部项目。', 'No matching project. Enter the full number and select Pull project to check PLM, or clear filters to see all projects.')
-            : searchTerm || pullOnly
+            : searchTerm || pullOnly || effectiveSource !== 'all'
             ? bi('当前列表中没有匹配的项目。清除筛选后可以查看全部项目。', 'No matches in this list. Clear filters to see all projects.')
             : bi('这一类现在一个项目都没有。选择「全部」查看其他项目。', 'Nothing is in this group right now. Select All to see other projects.') }}
         </p>
@@ -190,6 +254,9 @@
               v-if="workNote(card)" class="sp-home__card-note"
               data-testid="stock-prep-operator-home-work-note"
             >{{ workNote(card) }}</p>
+            <p v-if="isRemoved(card)" class="sp-home__card-note" data-testid="stock-prep-operator-home-removed-tag">
+              {{ bi('已从列表移除', 'Removed from list') }}
+            </p>
           </div>
           <div class="sp-home__quantity" :data-label="bi('有效明细 · ', 'Active rows · ')">
             <span v-if="activeCount(card.projectNo) !== null" data-testid="stock-prep-operator-home-card-rows" :title="rowCounts.get(card.projectNo)">
@@ -239,6 +306,11 @@
               </summary>
               <div class="sp-home__menu">
                 <button
+                  type="button" class="sp-home__card-open" data-testid="stock-prep-operator-home-card-summary"
+                  @click="openSummary($event, card.projectNo)"
+                >{{ bi('项目摘要', 'Project summary') }}</button>
+                <button
+                  v-if="!isRemoved(card)"
                   type="button"
                   class="sp-home__card-remove"
                   data-testid="stock-prep-operator-home-card-remove"
@@ -248,12 +320,15 @@
                 >
                   {{ bi('从列表移除', 'Remove from list') }}
                 </button>
-                <small>{{ canRemoveCard(card)
+                <small>{{ isRemoved(card)
+                  ? bi('已从列表移除，点上方「全部恢复」可重新显示。', 'Removed from this list. Restore all, above, shows it again.')
+                  : canRemoveCard(card)
                   ? bi('只隐藏本机入口，项目数据会保留。', 'Only hides this shortcut on this device.')
                   : bi('还有待办，暂时不能移除。', 'Finish pending work before removal.') }}</small>
               </div>
             </details>
           </div>
+          <p v-if="showDetails" class="sp-home__card-notice" data-testid="stock-prep-operator-home-card-details">{{ detailsText(card.projectNo) }}</p>
           <p
             v-if="missingSheet === card.projectNo" class="sp-home__card-notice sp-home__card-notice--error"
             data-testid="stock-prep-home-sheet-unavailable" role="alert"
@@ -306,6 +381,7 @@
       class="sp-home__archived"
       data-testid="stock-prep-operator-home-archived"
       :data-archived-count="archivedCards.length"
+      :open="(fromQueryPage && activeFilter === 'all') || !!searchTerm"
     >
       <summary class="sp-home__archived-summary" data-testid="stock-prep-operator-home-archived-summary">
         {{ bi(archivedHeading.zh, archivedHeading.en) }}
@@ -346,6 +422,12 @@
           >
             {{ bi('表设置', 'Sheet settings') }}
           </button>
+          <button
+            type="button" class="sp-home__card-open" data-testid="stock-prep-operator-home-card-summary"
+            @click="openSummary($event, card.projectNo)"
+          >{{ bi('项目摘要', 'Project summary') }}</button>
+          <span v-if="isRemoved(card)" data-testid="stock-prep-operator-home-removed-tag">{{ bi('已从列表移除', 'Removed from list') }}</span>
+          <p v-if="showDetails" class="sp-home__card-notice" data-testid="stock-prep-operator-home-card-details">{{ detailsText(card.projectNo) }}</p>
           <p
             v-if="missingSheet === card.projectNo" class="sp-home__card-notice sp-home__card-notice--error"
             data-testid="stock-prep-home-sheet-unavailable" role="alert"
@@ -357,7 +439,7 @@
     <footer class="sp-home__footer" data-testid="stock-prep-home-footer">
       <div v-if="cards.length" class="sp-home__total" role="status" aria-atomic="true">
         <span data-testid="stock-prep-home-project-total">{{ bi(`共 ${visibleCards.length} 个项目`, `${visibleCards.length} projects`) }}</span>
-        <span v-if="searchTerm || pullOnly || activeFilter !== 'all'">{{ bi('已筛选', 'Filtered') }}</span>
+        <span v-if="isFiltered">{{ bi('已筛选', 'Filtered') }}</span>
       </div>
       <div class="sp-home__tools" :class="{ 'sp-home__tools--expanded': toolsExpanded }">
         <div class="sp-home__tools-heading">
@@ -462,6 +544,7 @@
       <details class="sp-home__quick-open" data-testid="stock-prep-operator-home-quick-open">
         <summary>{{ bi('列表说明', 'About this list') }}</summary>
         <p>{{ bi('点击项目名称、项目号或「打开表格」进入备料表。通过「表设置」查看和修改本项目的配置，项目进度在项目页上方。', 'Select a project name, number or Open table to view its sheet. Use Sheet settings for project options; progress is at the top of the project page.') }}</p>
+        <p>{{ bi('原来的「项目查询」已并入这里：来源和最近导出在「更多筛选」里，项目摘要在每行的更多操作里。', 'The former Project Query page is part of this list: source and last export are under More filters, and the project summary is in each row’s More actions menu.') }}</p>
         <h3 class="sp-home__quick-open-title">{{ canPull ? bi('拉一个新项目', 'Pull a new project in') : bi('打开一个项目', 'Open a project') }}</h3>
         <p class="sp-home__quick-open-hint" data-testid="stock-prep-operator-home-quick-open-hint">
           <template v-if="projectTargets">{{ bi(oneSheetPerProject.zhNext ?? '', oneSheetPerProject.enNext ?? '') }}</template>
@@ -514,6 +597,7 @@ import { useAuth } from '../../../composables/useAuth'
 import { useLocale } from '../../../composables/useLocale'
 import { useStockPrepSessionGuard } from '../../../composables/useStockPrepSessionGuard'
 import EmptyState from '../../status/EmptyState.vue'
+import StockPreparationProjectSummary from './StockPreparationProjectSummary.vue'
 import type { IntegrationScope } from '../../../services/integration/workbench'
 import type { StockPreparationOperatorDirectory } from '../../../services/integration/stockPreparation/confirmationQueue'
 import { homePendingWork } from '../../../services/integration/stockPreparation/operatorHomePending'
@@ -535,10 +619,10 @@ import {
   sortOperatorHomeCards,
   stockPrepHomeStatusLabel,
   type StockPrepHomeCard,
-  type StockPrepHomeFilterKey,
 } from '../../../services/integration/stockPreparation/operatorHomeCards'
 import {
   resolveStockPrepPullBanner,
+  STOCK_PREP_SOURCE_MVP_LABEL,
   stockPrepErrorPlain,
   stockPrepExportRefreshGatePlain,
   stockPrepExportTenantWallPlain,
@@ -563,6 +647,18 @@ import {
   type StockPrepProjectTargetList,
   type StockPreparationProjectTargetApi,
 } from '../../../services/integration/stockPreparation/projectTarget'
+
+import {
+  matchesStockPrepProjectSource,
+  stockPrepLastExportDisplay,
+  stockPrepProjectQueryArchiveKnown,
+  stockPrepProjectQuerySourceAvailable,
+  stockPrepProjectSources,
+  STOCK_PREP_PROJECT_QUERY_SOURCE_KEYS,
+  type StockPrepListQuery,
+  type StockPrepListStatusKey,
+  type StockPrepProjectQuerySourceKey,
+} from '../../../services/integration/stockPreparation/projectQuery'
 
 const props = withDefaults(
   defineProps<{
@@ -607,6 +703,8 @@ const props = withDefaults(
     canEnsureOverview?: boolean
     /** Test seam ONLY (S3) — the project-target client for the refresh. Null in production: built from `scope`. */
     targetApi?: StockPreparationProjectTargetApi | null
+    /** The filters the URL asks for. Read once, at setup; later changes go out as `list-query-change`. */
+    listQuery?: StockPrepListQuery | null
   }>(),
   {
     scope: () => ({}),
@@ -623,6 +721,7 @@ const props = withDefaults(
     canRefreshOverview: false,
     canEnsureOverview: false,
     targetApi: null,
+    listQuery: null,
   },
 )
 
@@ -653,6 +752,10 @@ const emit = defineEmits<{
    * changes nothing about what already happened.
    */
   (e: 'remove-recent-project', projectNo: string): void
+  /** The filters, options or open summary changed. The shell mirrors them into the URL. */
+  (e: 'list-query-change', query: StockPrepListQuery): void
+  /** The shell's own navigation, for the summary's 「去数据冲突确认」. */
+  (e: 'navigate-stage', viewKey: string, projectNo: string): void
 }>()
 
 const { locale } = useLocale()
@@ -712,13 +815,22 @@ const hiddenCount = computed(() => effectiveHidden.value.size)
  * explainer — is over the main list; only the empty-state decision also counts the archived half, so
  * a tenant whose every project is archived is never told 「这里还没有您的项目」.
  */
-const partitionedCards = computed(() => partitionOperatorHomeCards(sortOperatorHomeCards(
-  buildOperatorHomeCards(directoryProjects.value, props.memory ?? [], effectiveHidden.value),
-)))
+const partitionedCards = computed(() => partitionOperatorHomeCards(allCards.value
+  .filter(card => includeRemoved.value || !isRemoved(card))))
+/** Every project this page knows, including the ones this computer removed from the list. */
+const allCards = computed(() => sortOperatorHomeCards(buildOperatorHomeCards(directoryProjects.value, props.memory ?? [])))
+const includeRemoved = ref(props.listQuery?.includeRemoved ?? false)
+function isRemoved(card: StockPrepHomeCard): boolean {
+  // The same exception the card builder makes: a project with live pending work is never hidden.
+  return effectiveHidden.value.has(card.projectNo) && (card.pendingDecisionCount ?? 0) <= 0
+}
+const removedCount = computed(() => allCards.value.filter(isRemoved).length)
 
 const cards = computed<StockPrepHomeCard[]>(() => partitionedCards.value.active)
 const pullProjects = computed(() => cards.value.filter(card => pendingWork.value.get(card.projectNo)?.kind === 'pull'))
-const archivedCards = computed<StockPrepHomeCard[]>(() => partitionedCards.value.archived)
+const allArchivedCards = computed<StockPrepHomeCard[]>(() => partitionedCards.value.archived)
+/** Search and source apply to archived projects too, so a search finds every project. */
+const archivedCards = computed(() => allArchivedCards.value.filter(card => matchesSearch(card) && matchesSource(card)))
 const archivedHeading = computed(() => stockPrepHomeArchivedHeading(archivedCards.value.length))
 
 const actionable = computed(() => countActionableOperatorHomeCards(cards.value))
@@ -729,7 +841,7 @@ const directoryAvailable = computed(() => props.directory !== null)
 const emptyState = computed(() => resolveOperatorHomeEmptyState({
   directorySettled: directorySettled.value,
   directoryAvailable: directoryAvailable.value,
-  cardCount: cards.value.length + archivedCards.value.length,
+  cardCount: cards.value.length + allArchivedCards.value.length,
   actionableCount: actionable.value.any || cards.value.filter(card => pendingWork.value.has(card.projectNo)).length,
   hiddenCount: hiddenCount.value,
 }))
@@ -786,8 +898,8 @@ const guidance = computed<string | null>(() => {
     const work = pendingWork.value.get(card.projectNo)
     return work && work.kind !== 'regular'
   })) {
-    return bi('待办按项目号汇总，打开后以当前表为准。拉取待确认和普通确认分开处理。',
-      'Counts cover the whole project. Open it to see the current sheet. Pull and regular confirmations have separate queues.')
+    return bi('待办按项目号汇总，打开后以当前表为准。物料变更确认和普通确认分开处理。',
+      'Counts cover the whole project. Open it to see the current sheet. Material changes and regular confirmations are handled separately.')
   }
   const n = actionable.value.live
   if (n <= 0) return null
@@ -966,7 +1078,7 @@ const overviewNoticeText = computed<StockPrepPlainEntry>(() => {
 })
 
 /**
- * U2 契约 (P0 补项 5)'s three-sentence priority chain — shared with 项目查询 (hardening wave, see
+ * U2 契约 (P0 补项 5)'s three-sentence priority chain (see
  * `resolveStockPrepPullBanner`'s own comment in plainLanguage.ts for the priority order and why every
  * check is `=== true` / `=== false` rather than a truthiness test, never restated here).
  */
@@ -974,7 +1086,7 @@ const pullBanner = computed(() => resolveStockPrepPullBanner(props.directory))
 
 const toolbar = ref<HTMLElement>()
 const searchInput = ref<HTMLInputElement>()
-const keyword = ref('')
+const keyword = ref(props.listQuery?.search ?? '')
 const searchHint = ref('')
 const dismissedFeedback = ref(false)
 const pullFeedback = ref<HTMLElement>()
@@ -1019,13 +1131,18 @@ function submitSearch() {
   else void openSheet(target, true)
 }
 const searchTerm = computed(() => keyword.value.trim().toLowerCase())
-const pullOnly = ref(false)
-const searchMatches = computed(() => cards.value.filter(card =>
-  !searchTerm.value || card.projectNo.toLowerCase().includes(searchTerm.value)
-  || (typeof card.projectName === 'string' && card.projectName.toLowerCase().includes(searchTerm.value))))
-const matchingPulls = computed(() => searchMatches.value.filter(card => pendingWork.value.get(card.projectNo)?.kind === 'pull'))
+const pullOnly = ref(props.listQuery?.pullOnly ?? false)
+function matchesSearch(card: StockPrepHomeCard): boolean {
+  return !searchTerm.value || card.projectNo.toLowerCase().includes(searchTerm.value)
+    || (typeof card.projectName === 'string' && card.projectName.toLowerCase().includes(searchTerm.value))
+}
+const searchMatches = computed(() => cards.value.filter(matchesSearch))
+const sourceMatches = computed(() => searchMatches.value.filter(matchesSource))
+const removedMatchCount = computed(() => !searchTerm.value || includeRemoved.value ? 0
+  : allCards.value.filter(card => isRemoved(card) && matchesSearch(card) && matchesSource(card)).length)
+const matchingPulls = computed(() => sourceMatches.value.filter(card => pendingWork.value.get(card.projectNo)?.kind === 'pull'))
 const matchingPullCount = computed(() => matchingPulls.value.length)
-const filteredProjects = computed(() => pullOnly.value ? matchingPulls.value : searchMatches.value)
+const filteredProjects = computed(() => pullOnly.value ? matchingPulls.value : sourceMatches.value)
 // Use the newest complete directory and registry snapshot. Never issue one request per project.
 const targetRows = computed(() => {
   const indexed = new Map<string, StockPrepProjectTargetList['items'][number] | null>()
@@ -1058,21 +1175,20 @@ function needsFill(card: StockPrepHomeCard): boolean {
     ((row.procurementOpenCount ?? 0) > 0 || (row.warehouseOpenCount ?? 0) > 0)
 }
 
-type ListFilter = StockPrepHomeFilterKey | 'fill'
 function listStatus(card: StockPrepHomeCard) {
   if (needsFill(card)) return 'fill'
   const work = pendingWork.value.get(card.projectNo)
   if (work && (work.kind === 'review' || work.kind === 'pull')) return 'pending_decision'
   return card.posture.key
 }
-const activeFilter = ref<ListFilter>('all')
+const activeFilter = ref<StockPrepListStatusKey>(props.listQuery?.status ?? 'all')
 const filters = computed(() => {
   const counts = new Map<string, number>()
   for (const card of filteredProjects.value) {
     const key = listStatus(card)
     counts.set(key, (counts.get(key) ?? 0) + 1)
   }
-  const order: ListFilter[] = ['all', 'pending_decision', 'fill', 'ready', 'blocked', 'not_pulled']
+  const order: StockPrepListStatusKey[] = ['all', 'pending_decision', 'fill', 'ready', 'blocked', 'not_pulled']
   return order.map(key => ({
     key,
     label: key === 'fill' ? bi('待填写', 'To fill') : bi(...stockPrepHomeStatusLabel(key)),
@@ -1080,7 +1196,7 @@ const filters = computed(() => {
   })).filter(({ key, count }) => (key !== 'not_pulled' && key !== 'blocked') || count || activeFilter.value === key)
 })
 
-function toggleFilter(key: ListFilter): void {
+function toggleFilter(key: StockPrepListStatusKey): void {
   activeFilter.value = activeFilter.value === key ? 'all' : key
 }
 
@@ -1093,15 +1209,123 @@ function clearSearch(): void {
   keyword.value = ''
   pullOnly.value = false
   activeFilter.value = 'all'
+  source.value = 'all'
 }
 
-watch([() => props.scope.tenantId, () => props.scope.workspaceId], clearSearch)
+watch([() => props.scope.tenantId, () => props.scope.workspaceId], () => {
+  clearSearch()
+  selection.value = ''
+})
 watch(pullProjects, projects => { if (!projects.length) pullOnly.value = false })
 const visibleCards = computed(() => {
   if (activeFilter.value !== 'all') return filteredProjects.value.filter(card => listStatus(card) === activeFilter.value)
   // Keep the original priority of blockers. Within ready projects, show outstanding work first.
   return [...filteredProjects.value].sort((a, b) => a.posture.key === 'ready' && b.posture.key === 'ready'
     ? Number(needsFill(b)) - Number(needsFill(a)) : 0)
+})
+
+// ── 更多筛选 and 项目摘要: what the former 项目查询 page added ───────────────────────────────────────
+
+const moreFiltersId = useId()
+/** The link came from the former 项目查询 page, which listed archived projects under 「全部」 only. */
+const fromQueryPage = props.listQuery?.fromQueryPage === true
+const source = ref<StockPrepProjectQuerySourceKey>(props.listQuery?.source ?? 'all')
+const showDetails = ref(props.listQuery?.showDetails ?? false)
+const moreOpen = ref(source.value !== 'all' || showDetails.value || includeRemoved.value)
+
+const SOURCE_LABELS: Record<StockPrepProjectQuerySourceKey, [string, string]> = {
+  all: ['全部', 'All'],
+  mvp: [STOCK_PREP_SOURCE_MVP_LABEL.zh, STOCK_PREP_SOURCE_MVP_LABEL.en],
+  pull_target: ['自助拉取', 'Pulled in-house'],
+  both: ['两者都有', 'Both'],
+}
+const sourceAvailable = computed(() => stockPrepProjectQuerySourceAvailable(props.directory))
+/** 「全部」 whenever the control is disabled, so a link's `source=` cannot empty a list nobody can un-filter. */
+const effectiveSource = computed(() => (sourceAvailable.value ? source.value : 'all'))
+function matchesSource(card: StockPrepHomeCard): boolean {
+  return matchesStockPrepProjectSource(stockPrepProjectSources(directoryRows.value.get(card.projectNo)), effectiveSource.value)
+}
+
+const isFiltered = computed(() => !!searchTerm.value || pullOnly.value || activeFilter.value !== 'all' || effectiveSource.value !== 'all')
+const moreCount = computed(() => Number(effectiveSource.value !== 'all') + Number(showDetails.value)
+  + Number(includeRemoved.value && removedCount.value > 0))
+
+/** Why 来源 is greyed out: a list that could not be read is not the same as a server that sent no source. */
+const sourceHint = computed(() => {
+  if (sourceAvailable.value || !directorySettled.value) return null
+  const ignored = source.value !== 'all'
+  const ignoredZh = ignored ? '链接里带的来源筛选这次没有生效。' : ''
+  const ignoredEn = ignored ? ' The source filter in the link did not take effect.' : ''
+  return props.directory === null
+    ? { key: 'directory_unavailable',
+      zh: `项目清单这次没读到，所以不能按来源筛选；列表里是这台电脑记得的项目。${ignoredZh}`,
+      en: `The project list could not be read, so filtering by source is unavailable. The list shows projects this computer remembers.${ignoredEn}` }
+    : { key: 'not_reported',
+      zh: `系统没有提供项目来源，这一项筛选用不了；列表不受影响。${ignoredZh}`,
+      en: `The system did not report project sources, so this filter is unavailable. The list is unaffected.${ignoredEn}` }
+})
+
+/** A 0 on these statuses is not 「没有」 when only this computer's memory can report them. */
+const memoryOnlyStatuses = computed(() => directorySettled.value && !stockPrepProjectQueryArchiveKnown(props.directory)
+  && !allCards.value.some(card => card.postureFromMemory))
+
+function detailsText(no: string): string {
+  const row = directoryRows.value.get(no)
+  const sources = stockPrepProjectSources(row)
+  const origin = sources === null ? bi('看不到', 'Not visible')
+    : (['mvp', 'pull_target'] as const).filter(key => sources.includes(key)).map(key => bi(...SOURCE_LABELS[key])).join(' + ') || '—'
+  const at = row?.lastExportAt ?? null
+  // 「从未导出过」 only when the server said it had read the whole export history.
+  const display = row ? stockPrepLastExportDisplay(at, props.directory?.lastExportAtMayBeIncomplete) : 'unknown'
+  const date = display === 'timestamp' ? new Date(at as string) : null
+  const exported = display === 'never' ? bi('从未导出过', 'Never exported')
+    : date && !Number.isNaN(date.getTime()) ? date.toLocaleString(locale.value) : '—'
+  return bi(`来源：${origin} · 最近导出：${exported}`, `Source: ${origin} · Last export: ${exported}`)
+}
+
+/**
+ * 项目查询 grouped by the project's posture alone. This list moves some of those projects to 待填写 or
+ * 待确认, so an old link's status can show fewer of them; the line above the list says how many.
+ */
+const oldLinkStatus = computed(() => props.listQuery?.fromQueryPage && activeFilter.value === props.listQuery.status
+  && activeFilter.value !== 'fill' ? activeFilter.value : 'all')
+const oldLinkExtra = computed(() => oldLinkStatus.value === 'all' ? 0
+  : filteredProjects.value.filter(card => card.posture.key === oldLinkStatus.value && listStatus(card) !== oldLinkStatus.value).length)
+
+const selection = ref(props.listQuery?.selection ?? '')
+const summaryEl = ref<InstanceType<typeof StockPreparationProjectSummary>>()
+const selectedCard = computed(() => allCards.value.find(card => card.projectNo === selection.value))
+const selectionOutsideList = computed(() => directorySettled.value && !!selectedCard.value
+  && ![...visibleCards.value, ...archivedCards.value].some(card => card.projectNo === selection.value))
+let summaryOpener: HTMLElement | null = null
+
+async function openSummary(event: MouseEvent, no: string): Promise<void> {
+  if (!deferredSession.current()) return
+  const button = event.currentTarget as HTMLElement
+  summaryOpener = button.closest('details.sp-home__more')?.querySelector('summary') ?? button
+  if (summaryOpener !== button) closeActions(event)
+  selection.value = no
+  await nextTick()
+  summaryEl.value?.focusTitle()
+}
+
+async function closeSummary(): Promise<void> {
+  selection.value = ''
+  await nextTick()
+  ;(summaryOpener?.isConnected ? summaryOpener : searchInput.value)?.focus()
+}
+
+watch([keyword, activeFilter, pullOnly, source, selection, showDetails, includeRemoved], () => {
+  emit('list-query-change', {
+    search: keyword.value,
+    status: activeFilter.value,
+    source: source.value,
+    selection: selection.value,
+    pullOnly: pullOnly.value,
+    showDetails: showDetails.value,
+    includeRemoved: includeRemoved.value,
+    fromQueryPage: false,
+  })
 })
 
 // An empty table has a view too. Resolve it only on demand and never guess a destination
@@ -1226,7 +1450,7 @@ function offersPull(card: StockPrepHomeCard): boolean {
 function pullLabel(card: StockPrepHomeCard): string {
   const work = pendingWork.value.get(card.projectNo)
   if (work?.kind === 'review') return bi('查看变更待复核', 'Review changes')
-  return work?.holds ? bi(`拉取待确认 ${work.holds} 项`, `Pull confirmations (${work.holds})`) : bi('查看拉取待确认', 'View pull confirmations')
+  return work?.holds ? bi(`物料变更确认 ${work.holds} 项`, `Material changes (${work.holds})`) : bi('查看物料变更确认', 'View material changes')
 }
 
 function workNote(card: StockPrepHomeCard): string {
@@ -1235,7 +1459,7 @@ function workNote(card: StockPrepHomeCard): string {
   if (work.kind === 'check') return bi('请在项目页上方核对拉取状态和待办', 'Check the pull status and pending items at the top of the project page')
   if (offersPull(card)) return ''
   return work.kind === 'review' ? bi('变更待复核，请联系拉取人员。', 'Ask a pull operator to review the changes.')
-    : bi(`拉取待确认${work.holds ? ' ' + work.holds + ' 项' : ''}，请联系拉取人员。`, 'Contact a pull operator about the pending pull.')
+    : bi(`有${work.holds ? ' ' + work.holds + ' 项' : ''}物料变更等着确认，请联系拉取人员。`, 'Ask a pull operator to confirm the material changes.')
 }
 
 function openPull(card: StockPrepHomeCard): void {
@@ -1557,6 +1781,27 @@ async function exportCard(projectNo: string): Promise<void> {
 .sp-home__pull-error { padding: 9px 13px; border-radius: 8px; background: color-mix(in srgb, #e36c37 9%, var(--paper)); color: light-dark(#9f361a, #ffb196); }
 .sp-home .sp-home__card-pull { font-weight: 600; }
 .sp-home .sp-home__quick:disabled, .sp-home .sp-home__card-pull:disabled { opacity: .65; cursor: wait; }
+.sp-home__more-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 22px;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--sub);
+}
+.sp-home__more-filters label { display: inline-flex; align-items: center; gap: 7px; }
+.sp-home__more-filters select {
+  min-height: 32px;
+  padding: 3px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--paper);
+  color: var(--ink);
+  font: inherit;
+}
+.sp-home__more-filters p { flex-basis: 100%; font-size: 13px; }
 .sp-home__loading, .sp-home__guidance, .sp-home__destinations, .sp-home__hidden-banner,
 .sp-home__removed-notice, .sp-home__pull-banner { color: var(--sub); font-size: 13px; }
 .sp-home__guidance, .sp-home__pull-banner, .sp-home__hidden-banner, .sp-home__removed-notice {
@@ -1769,6 +2014,7 @@ async function exportCard(projectNo: string): Promise<void> {
   border-radius: 10px;
   box-shadow: 0 6px 20px #182c4a1a;
 }
+.sp-home__menu button { display: block; }
 .sp-home__menu small { display: block; margin-top: 5px; color: var(--sub); font-size: 12px; }
 .sp-home__deferred-status, .sp-home__card-notice { grid-column: 1/-1; color: var(--sub); font-size: 13px; }
 .sp-home__card-notice--error { color: var(--ms-color-danger); }
@@ -1813,6 +2059,7 @@ async function exportCard(projectNo: string): Promise<void> {
   .sp-home .sp-home__heading { font-size: 21px; }
   .sp-home .sp-home__quick { padding: 6px 10px; min-height: 40px; font-size: 14px; }
   .sp-home__toolbar { gap: 10px; }
+  .sp-home__more-toggle { order: 2; }
   .sp-home__filterbar { padding-inline: 10px; }
   .sp-home__filters {
     min-width: 0;

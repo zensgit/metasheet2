@@ -78,6 +78,7 @@
             </details>
             <p v-else>当前无法确认来源读取权限，已隐藏字段内容。</p>
             <p v-if="item.grant">授权号 <code>{{ item.grant.grantId }}</code> · 有效至 {{ new Date(item.grant.expiresAt).toLocaleString() }}</p>
+            <p v-if="retryable(item)" data-testid="sp-retry-note">这一项没有发送到宜搭。请先确认能连上宜搭，再在授权到期前重试，只能重试一次；重试前不要修改这一行。到期后，这一行不能再推送到此目标。</p>
             <div class="yida-delivery__actions">
               <template v-if="eligible(item) || (item.approvalUnknown && current(item))">
                 <label>
@@ -123,7 +124,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ busy: [busy: boolean]; hideLabel: [recordId: string] }>()
 const { active, approved, busy, eligibleItems, groups, progress, review, rows, selected, authorize, beginReview, confirmReview,
-  current, eligible, observe, preview, retry, retryable, revocable, revoke, sendApproved, sendable, status, summary } =
+  current, eligible, observe, preview, recheckRetries, retry, retryable, revocable, revoke, sendApproved, sendable, status, summary } =
   useYidaTargetDelivery(props, value => emit('busy', value), id => emit('hideLabel', id))
 
 // A denied history read invalidates prior previews of the same row, even if
@@ -134,7 +135,7 @@ function hideHistory(recordId: string) {
     for (const item of group.entries) if (item.recordId === recordId) item.hideContent = true
   }
 }
-defineExpose({ preview, hideHistory })
+defineExpose({ preview, hideHistory, recheckRetries })
 
 function allSelected(items: YidaDelivery[]) { return !!items.length && items.every(item => item.selected) }
 function partial(items: YidaDelivery[]) { return items.some(item => item.selected) && !allSelected(items) }

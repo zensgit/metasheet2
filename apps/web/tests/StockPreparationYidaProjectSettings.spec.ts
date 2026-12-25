@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick, reactive, ref, type App } from 'vue'
 import StockPreparationYidaProjectSettings from '../src/components/integration/stockPreparation/StockPreparationYidaProjectSettings.vue'
 import { useLocale } from '../src/composables/useLocale'
-import { catalog, commandId, connection, fields, initialized, list, ok, setting, token } from './fixtures/yidaTargetSettings'
+import { catalog, commandId, connection, fields, initialized, list, ok, setting, settingsList, token } from './fixtures/yidaTargetSettings'
 
 const fetchSpy = vi.fn()
 const refuse = (code: string, status: number) => new Response(JSON.stringify({ ok: false, error: { code } }),
@@ -44,12 +44,11 @@ async function mount(changes: Record<string, unknown> = {}) {
   app.mount(root)
   await flush()
 }
-const lists = (...settings: unknown[]) => [ok(list([1, 2])), ok({ settings })]
-async function mountOpen(observed = {}, settings: unknown[] = [setting(1)]) {
+const lists = (...settings: unknown[]) => [ok(list([1, 2])), ok(settingsList(settings))]
+async function mountOpen(observed = {}, settings: unknown[] = [setting(1)], columnIds?: string[]) {
   await mount()
-  reply(ok({ ...initialized, ...observed }), ...lists(...settings))
+  reply(ok({ ...initialized, ...observed }), ok(list([1, 2])), ok(settingsList(settings, columnIds)))
   await click(part + '-toggle')
-  expect(shown()).toBe('ready')
 }
 async function openEditor() {
   reply(ok({ connections: [connection] }))
@@ -282,10 +281,37 @@ describe('StockPreparationYidaProjectSettings', () => {
     expect(find('sp-target-add')).toBeNull()
     expect(find('sp-target-toggle-1')).not.toBeNull()
   })
-  it('warns when a saved mapping uses a column this account cannot see here', async () => {
-    readYidaConfiguration.mockResolvedValue({ ...readable, fields: fields.slice(1) })
-    await mountOpen()
-    expect(q(part + '-unseen').textContent).toContain('先到多维表核对')
+  it.each(['not readable', 'deleted'])('warns when a saved mapping uses a column that is %s', async cause => {
+    if (cause === 'deleted') readYidaConfiguration.mockResolvedValue({ ...readable, fields: fields.slice(1) })
+    await mountOpen({}, [setting(1)], cause === 'deleted' ? undefined : fields.slice(1).map(field => field.id))
+    expect(shown()).toBe('ready')
+    expect(q(part + '-unseen').textContent).toContain('这里没有列出的列')
+  })
+  it('says so when this account can read no column at all, and reads again on request', async () => {
+    await mountOpen({}, [], [])
+    expect(shown()).toBe('no-fields')
+    expect(find('sp-target-reload')).toBeNull()
+    reply(ok(initialized), ...lists())
+    await click(part + '-retry')
+    expect(shown()).toBe('ready')
+  })
+  it('saves the product form although the fill view hides one of its required columns', async () => {
+    const views = [{ id: 'view1', sheetId: 'sheet1', name: '备料填写', type: 'grid', hiddenFieldIds: ['column5'] }]
+    readYidaConfiguration.mockResolvedValue({ ...readable, views })
+    await mountOpen({}, [])
+    await openEditor()
+    reply(ok({ commandId, mode: 'saved', outcome: 'ok', tokenIssued: true, tokenRetained: false, externalWriteAttempted: false,
+      canSend: false, formRead: { outcome: 'ok', fields: catalog(1).fields } }))
+    await click('sp-yida-reuse-read')
+    expect(q('sp-target-column-component5').value).toBe('column5')
+    // The range limits which records may be pushed, not which columns.
+    q('sp-target-view').value = 'view1'
+    q('sp-target-view').dispatchEvent(new Event('change', { bubbles: true })); await flush()
+    await click('sp-target-confirm')
+    reply(ok(setting(1, { viewId: 'view1' })))
+    await click('sp-target-save')
+    const [, saved] = fetchSpy.mock.calls.find(([url]) => String(url).endsWith('/target-settings/save'))!
+    expect(JSON.parse(saved.body)).toMatchObject({ viewId: 'view1', columns: setting(1).columns })
   })
 
   it('asks before unsaved input is collapsed, once, and guards the tab only while there is some', async () => {

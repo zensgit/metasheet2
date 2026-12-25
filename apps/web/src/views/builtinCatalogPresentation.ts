@@ -146,10 +146,10 @@ const PERMISSIONS = new Map<string, PermissionPresentation>([
     describe('Global e-learning administration', '在线学习的全局管理'),
   ])],
   ['stock-prep:read', permission('备料读取', ['Stock Prep Read'], [
-    describe('Read the values-free stock-preparation confirmation queue', '读取不含业务取值的备料确认队列'),
+    describe('Read the values-free stock-preparation confirmation queue', '查看备料「数据冲突确认」页（不含业务取值）'),
   ])],
   ['stock-prep:operate', permission('备料操作', ['Stock Prep Operate'], [
-    describe('Confirm stock-preparation queue decisions and read back own value entry', '确认备料队列决定并回读自己的取值'),
+    describe('Confirm stock-preparation queue decisions and read back own value entry', '在备料「数据冲突确认」页做决定，并回读自己的取值'),
   ])],
   ['stock-prep:admin', permission('备料管理', ['Stock Prep Admin'], [
     describe(
