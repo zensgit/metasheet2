@@ -186,6 +186,7 @@ export type AutomationLabelKey =
   | 'callConnection.stepOutputsOff'
   | 'callConnection.readLabel'
   | 'callConnection.readPlaceholder'
+  | 'callConnection.choose'
   | 'callConnection.forbidden'
   | 'callConnection.listEmpty'
   | 'callConnection.listError'
@@ -797,6 +798,7 @@ export const AUTOMATION_LABEL_KEYS: readonly AutomationLabelKey[] = [
   'callConnection.stepOutputsOff',
   'callConnection.readLabel',
   'callConnection.readPlaceholder',
+  'callConnection.choose',
   'callConnection.forbidden',
   'callConnection.listEmpty',
   'callConnection.listError',
@@ -1423,6 +1425,7 @@ const LABELS: Record<AutomationLabelKey, { en: string; zh: string }> = {
   'callConnection.stepOutputsOff': { en: 'Step results are off on this deployment. The step name and any number taken from an earlier step stay as they are, and the rule cannot be saved.', zh: '本部署没有开步骤结果。步骤名和用前面步骤填的编号都先留着，但不能保存。' },
   'callConnection.readLabel': { en: 'Approved read', zh: '已批准的读取' },
   'callConnection.readPlaceholder': { en: 'Choose an approved read', zh: '请选择一个已批准的读取' },
+  'callConnection.choose': { en: 'Choose', zh: '请选择' },
   'callConnection.forbidden': { en: 'You cannot see read configurations. Ask an integration administrator.', zh: '你看不到读取配置，请联系集成管理员。' },
   'callConnection.listEmpty': {
     en: 'This workspace has no approved read of a database yet. Add one in the data workbench and approve it first.',

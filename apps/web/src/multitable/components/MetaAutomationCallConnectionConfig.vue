@@ -421,6 +421,7 @@ onMounted(() => {
         :model-value="cfg.ccKey"
         class="ms-cc__control"
         :disabled="controlsDisabled || !rowInputOn"
+        :placeholder="automationLabel('callConnection.choose', isZh)"
         data-field="callConnectionKeyRow"
         @update:model-value="cfg.ccKey = String($event ?? '')"
       >
@@ -437,6 +438,7 @@ onMounted(() => {
         :model-value="cfg.ccKey"
         class="ms-cc__control"
         :disabled="controlsDisabled || !stepOutputsOn"
+        :placeholder="automationLabel('callConnection.choose', isZh)"
         data-field="callConnectionKeyRef"
         @update:model-value="cfg.ccKey = String($event ?? '')"
       >
@@ -502,6 +504,7 @@ onMounted(() => {
           :model-value="column.fieldId"
           class="ms-cc__control"
           :disabled="rowControlsDisabled"
+          :placeholder="automationLabel('callConnection.choose', isZh)"
           data-field="callConnectionRowField"
           @update:model-value="(column as CallConnectionRowColumn).fieldId = String($event ?? '')"
         >
@@ -535,11 +538,11 @@ onMounted(() => {
       </div>
       <div v-for="(entry, index) in writeBack" :key="index" class="ms-cc__row" :data-write-back="index">
         <label class="ms-cc__label">{{ automationLabel('callConnection.writeBackColumn', isZh) }}</label>
-        <el-select v-model="entry.column" class="ms-cc__control" :disabled="writeBackDisabled" data-field="callConnectionWriteBackColumn">
+        <el-select v-model="entry.column" class="ms-cc__control" :disabled="writeBackDisabled" :placeholder="automationLabel('callConnection.choose', isZh)" data-field="callConnectionWriteBackColumn">
           <el-option v-for="column in writeBackColumns(entry.column)" :key="column" :value="column" :data-value="column" :label="column" />
         </el-select>
         <label class="ms-cc__label">{{ automationLabel('callConnection.writeBackField', isZh) }}</label>
-        <el-select v-model="entry.fieldId" class="ms-cc__control" :disabled="writeBackDisabled" data-field="callConnectionWriteBackField">
+        <el-select v-model="entry.fieldId" class="ms-cc__control" :disabled="writeBackDisabled" :placeholder="automationLabel('callConnection.choose', isZh)" data-field="callConnectionWriteBackField">
           <el-option v-for="field in writeBackFields(entry.fieldId)" :key="field.id" :value="field.id" :data-value="field.id" :label="field.label" />
         </el-select>
         <button type="button" class="ms-cc__retry" data-field="callConnectionWriteBackRemove" :disabled="controlsDisabled" @click="cfg.ccWriteBack?.splice(index, 1)">

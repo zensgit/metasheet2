@@ -935,6 +935,9 @@ describe('transform_records rule editor', () => {
       await flush()
       ;(section(container)!.querySelector('[data-field="callConnectionWriteBackAdd"]') as HTMLButtonElement).click()
       await flush()
+      for (const name of ['callConnectionWriteBackColumn', 'callConnectionWriteBackField']) {
+        expect(section(container)!.querySelector(`[data-field="${name}"] .el-select__placeholder`)?.textContent, name).toBe('请选择')
+      }
       expect(epOptions(section(container)!.querySelector('[data-field="callConnectionWriteBackColumn"]')).map((opt) => opt.value)).toEqual(['orderNo', 'qty'])
       epSetSelect(section(container)!.querySelector('[data-field="callConnectionWriteBackColumn"]'), 'qty')
       epSetSelect(section(container)!.querySelector('[data-field="callConnectionWriteBackField"]'), 'fld_flag')
@@ -1179,6 +1182,7 @@ describe('transform_records rule editor', () => {
     expect(panel.querySelector('[data-field="callConnectionRowInput"]')?.textContent).toContain('预览时用点选的那一行')
     ;(panel.querySelector('[data-field="callConnectionRowAdd"]') as HTMLButtonElement).click()
     await flush()
+    expect(panel.querySelector('[data-field="callConnectionRowField"] .el-select__placeholder')?.textContent).toBe('请选择')
     setInput(panel, '[data-field="callConnectionRowName"]', 'urgent')
     epSetSelect(panel.querySelector('[data-field="callConnectionRowField"]'), 'fld_flag')
     await flush()
