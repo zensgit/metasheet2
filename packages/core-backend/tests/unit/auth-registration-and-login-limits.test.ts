@@ -1,14 +1,24 @@
-/** Real HTTP through the auth router; only the account service is replaced. */
+/** Real HTTP through the auth router; only the account service and the calls to DingTalk are replaced. */
 import express from 'express'
 import request from 'supertest'
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const service = vi.hoisted(() => ({ login: vi.fn(), register: vi.fn() }))
 vi.mock('../../src/auth/AuthService', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   authService: service,
 }))
+const dingtalk = vi.hoisted(() => ({ exchange: vi.fn() }))
+vi.mock('../../src/auth/dingtalk-oauth', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  exchangeEnterpriseAuthCodeForUser: dingtalk.exchange,
+}))
+vi.mock('../../src/auth/dingtalk-login-source', async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  resolveDingTalkLoginSource: async () => ({ strict: false }),
+}))
 
+import { DingTalkLoginPolicyError } from '../../src/auth/dingtalk-oauth'
 import { authRouter } from '../../src/routes/auth'
 import { usePinnedServer } from '../utils/pinned-server'
 
@@ -53,5 +63,36 @@ describe('login limit', () => {
   it('does not lock the same account for another address', async () => {
     service.login.mockResolvedValue(null)
     expect((await attempt('victim', '203.0.113.10')).status).toBe(401)
+  })
+})
+
+describe('DingTalk sign-in limit behind a TLS proxy and nginx', () => {
+  // The TLS proxy adds the caller, nginx adds the TLS proxy.
+  const attempts = async (caller: string, tlsProxy: string, count: number) => {
+    const statuses: number[] = []
+    for (let i = 0; i < count; i += 1) {
+      const response = await request(pinned.url()).post('/api/auth/login/dingtalk/container')
+        .set('X-Forwarded-For', `${caller}, ${tlsProxy}`).send({ authCode: 'code' })
+      statuses.push(response.status)
+    }
+    return statuses
+  }
+  const refused = [403, 403, 403, 403, 403]
+
+  beforeEach(() => {
+    vi.stubEnv('DINGTALK_CONTAINER_LOGIN_ENABLED', 'true')
+    dingtalk.exchange.mockRejectedValue(new DingTalkLoginPolicyError('no', { statusCode: 403, code: 'grant_required' }))
+  })
+
+  it('is counted per caller when both proxies are configured', async () => {
+    vi.stubEnv('AUTH_TRUSTED_PROXY_COUNT', '2')
+    expect(await attempts('203.0.113.21', '10.0.0.2', 6)).toEqual([...refused, 429])
+    expect(await attempts('203.0.113.22', '10.0.0.2', 1)).toEqual([403])
+  })
+
+  // Why the setting matters: with the default of one, everybody is the TLS proxy.
+  it('is shared by all callers when the setting is left at one', async () => {
+    expect(await attempts('203.0.113.31', '10.0.0.3', 5)).toEqual(refused)
+    expect(await attempts('203.0.113.32', '10.0.0.3', 1)).toEqual([429])
   })
 })

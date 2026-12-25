@@ -62,7 +62,11 @@
 3. 在普通浏览器中刷新登录页，检查提示是否消失。只读
    `GET /api/auth/dingtalk/launch?probe=1` 返回的 `configured`、`available`、
    `unavailableReason`、`missingEnv` 可用于排查；记录这四个字段即可，不要复制整个响应中的企业信息。
-4. `available=true` 仅说明服务端配置和当前静态白名单检查通过，不能替代真实 OAuth
+4. HTTPS 由 nginx 前面的另一层代理提供时（员工 → TLS 代理 → 随包 nginx → 后端），在同一环境文件中设置
+   `AUTH_TRUSTED_PROXY_COUNT=2`；只有随包 nginx 时保持默认值 `1`。两层代理仍用 `1` 时，后端看到的都是
+   外层代理的地址，全体员工共用一份钉钉免登次数限制，一个人反复失败就会让其他人也暂时无法登录。
+   填写的数值不要大于实际层数，否则来访者可以伪造地址绕过次数限制。
+5. `available=true` 仅说明服务端配置和当前静态白名单检查通过，不能替代真实 OAuth
    登录、用户授权或回调验收。真实 UAT 仍需另行安排。
 
 ## 已有部署：升级前未设 `DINGTALK_CORP_ID` 时登录过的成员（现场第 3 项）

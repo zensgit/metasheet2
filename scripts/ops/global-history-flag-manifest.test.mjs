@@ -2398,6 +2398,16 @@ test('APPROVAL_ROUTING_REQUIRE_POLICY_ENABLED: exact true (no case folding), dan
   assert.equal(isMisconfiguredTruthy(spec, undefined), false)
 })
 
+test('AUTH_SELF_REGISTRATION_ENABLED and AUTH_TRUSTED_PROXY_COUNT: every environment template states the default and how to count proxies', () => {
+  for (const template of ['.env.example', 'docker/app.env.example', 'docker/app.staging.env.example',
+    'docker/app.env.multitable-onprem.template', 'docker/app.env.attendance-onprem.template', 'docker/app.env.attendance-onprem.ready.env']) {
+    const text = readRepoSource(template)
+    const lines = text.split('\n').filter((line) => /AUTH_(SELF_REGISTRATION_ENABLED|TRUSTED_PROXY_COUNT)=/.test(line))
+    assert.deepEqual(lines, ['AUTH_SELF_REGISTRATION_ENABLED=false', 'AUTH_TRUSTED_PROXY_COUNT=1'], template)
+    assert.match(text, /nginx only = 1, TLS proxy \+ nginx = 2/, template)
+  }
+})
+
 test('APPROVAL_ROUTING_REQUIRE_POLICY_ENABLED: both environment templates list it as a commented sample that is OFF', () => {
   for (const template of ['docker/app.env.example', 'docker/app.staging.env.example']) {
     const text = readRepoSource(template)
