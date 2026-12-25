@@ -378,6 +378,22 @@ describe('Lock-8 L8-B submit-time value validation (MS-3, ApprovalGraphExecutor)
     expect(errors.join(' ')).not.toContain('2026-08-01')
   })
 
+  it.each(['date_half_day', 'date_minute'] as const)('orders %s wall times through a spring gap and honors explicit offsets', dateType => {
+    const schema: FormSchema = {
+      fields: [{ id: 'r', type: 'date_range', label: 'R', props: { dateType, startLabel: 'S', endLabel: 'E' } }],
+    }
+    const validate = (start: string, end: string) => validateApprovalFormData(schema, { r: { start, end } })
+    const reversed = ['r start must not be after end']
+    const earlier = '2026-03-08T02:30:00'
+    const later = '2026-03-08T03:15:00'
+    expect(validate(earlier, later)).toEqual([])
+    expect(validate(later, earlier)).toEqual(reversed)
+    expect(validate(earlier + '.0', '2026-03-08T02:30')).toEqual([])
+    expect(validate(earlier + '.001', earlier)).toEqual(reversed)
+    expect(validate(earlier + '-05:00', later + '-04:00')).toEqual(reversed)
+    expect(validate(later + '-04:00', earlier + '-05:00')).toEqual([])
+  })
+
   it('positive control: start === end succeeds (comparison-selected, not vacuous)', () => {
     const schema: FormSchema = {
       fields: [{ id: 'r', type: 'date_range', label: 'R', props: { dateType: 'date', startLabel: 'S', endLabel: 'E' } }],
