@@ -7,6 +7,9 @@
  *   subscriptions, background starts, ports): these cannot be enumerated from a running server without a database, so
  *   the call sites themselves are the entries. A site is identified by file, enclosing function and call text, never by
  *   line number.
+ * - Background jobs, by name: several jobs share one scheduler start and one timer, so a job added to a scheduler adds no
+ *   call site of the kinds above. A job is what the schedulers take — an object or class with a `name` and a `run` —
+ *   and each one is its own entry, identified by file and name.
  *
  * What it does not see: a loop written as `while (…) { await sleep() }`, and a registration reached only through a
  * computed method name on a receiver that is not a router.
@@ -37,7 +40,18 @@ export interface StaticScan {
   /** `x.use(…)` on an app or a router */
   useSites: SourceSite[]
   nonHttp: Array<SourceSite & { kind: NonHttpKind }>
+  jobs: JobSite[]
 }
+
+/** A background job; `name` is `(dynamic …)` when the source does not spell it, which no row should settle for. */
+export interface JobSite {
+  file: string
+  line: number
+  name: string
+}
+
+/** Functions that build a job from a name passed in: function name to the position of that parameter. */
+export type JobFactories = Map<string, number>
 
 const CODE_FILE = /\.(ts|js|cjs|mjs)$/
 
@@ -149,16 +163,75 @@ function onlyWaits(node: ts.CallExpression, source: ts.SourceFile): boolean {
   return /\b(resolve|reject|abort)\(/.test(node.arguments[0]?.getText(source) ?? '')
 }
 
+type JobShape = ts.ObjectLiteralExpression | ts.ClassLikeDeclaration
+
+/** The `name` of an object or class that also has a runnable `run`: what a scheduler takes as a job. */
+function jobNameOf(node: ts.Node, source: ts.SourceFile): ts.Expression | undefined {
+  if (!ts.isObjectLiteralExpression(node) && !ts.isClassDeclaration(node) && !ts.isClassExpression(node)) return undefined
+  const members: ts.NodeArray<ts.ObjectLiteralElementLike | ts.ClassElement> = ts.isObjectLiteralExpression(node as JobShape)
+    ? (node as ts.ObjectLiteralExpression).properties
+    : (node as ts.ClassLikeDeclaration).members
+  const member = (wanted: string) => members.find(entry => entry.name?.getText(source) === wanted)
+  const run = member('run')
+  const name = member('name')
+  if (!run || !name) return undefined
+  if (ts.isPropertyAssignment(run) || ts.isPropertyDeclaration(run)) {
+    const value = run.initializer
+    // `run: \`A=${b}\`` is a command line someone is shown, not something a scheduler calls.
+    if (!value || ts.isStringLiteralLike(value) || ts.isTemplateExpression(value)) return undefined
+  }
+  if (ts.isShorthandPropertyAssignment(name)) return name.name
+  if (ts.isPropertyAssignment(name) || ts.isPropertyDeclaration(name)) return name.initializer
+  return undefined
+}
+
+function createSource(file: string, text: string): ts.SourceFile {
+  return ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, file.endsWith('.ts') ? ts.ScriptKind.TS : ts.ScriptKind.JS)
+}
+
+/** The parameter of an enclosing function that `name` is, if it is one: then the callers spell the job's name. */
+function factoryParameter(node: ts.Node, name: ts.Expression, source: ts.SourceFile): [string, number] | undefined {
+  if (!ts.isIdentifier(name)) return undefined
+  for (let parent: ts.Node | undefined = node.parent; parent; parent = parent.parent) {
+    if (!ts.isFunctionLike(parent)) continue
+    const index = parent.parameters.findIndex(parameter => parameter.name.getText(source) === name.text)
+    if (index === -1) continue
+    const factory = nameOfScope(parent, source)
+    return factory ? [factory, index] : undefined
+  }
+  return undefined
+}
+
+function jobFactories(source: ts.SourceFile, into: JobFactories): JobFactories {
+  const visit = (node: ts.Node): void => {
+    const name = jobNameOf(node, source)
+    const factory = name && factoryParameter(node, name, source)
+    if (factory) into.set(...factory)
+    ts.forEachChild(node, visit)
+  }
+  visit(source)
+  return into
+}
+
 export function scanSource(files: string[] = runtimeSourceFiles()): StaticScan {
-  const result: StaticScan = { routeSites: [], useSites: [], nonHttp: [] }
-  for (const file of files) scanText(file, readFileSync(path.join(REPO_DIR, file), 'utf8'), result)
+  const result: StaticScan = { routeSites: [], useSites: [], nonHttp: [], jobs: [] }
+  const texts = files.map(file => [file, readFileSync(path.join(REPO_DIR, file), 'utf8')] as const)
+  // First every job factory, wherever it is defined: a call to it from another file names a job too.
+  const factories: JobFactories = new Map()
+  for (const [file, text] of texts) if (/\brun\b/.test(text)) jobFactories(createSource(file, text), factories)
+  for (const [file, text] of texts) scanText(file, text, result, factories)
   return result
 }
 
 /** One file's sites, from its text; the guard's self-test hands it snippets. */
-export function scanText(file: string, text: string, result: StaticScan = { routeSites: [], useSites: [], nonHttp: [] }): StaticScan {
-  const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true,
-    file.endsWith('.ts') ? ts.ScriptKind.TS : ts.ScriptKind.JS)
+export function scanText(
+  file: string,
+  text: string,
+  result: StaticScan = { routeSites: [], useSites: [], nonHttp: [], jobs: [] },
+  factories?: JobFactories,
+): StaticScan {
+  const source = createSource(file, text)
+  const jobMakers = factories ?? jobFactories(source, new Map())
   const usesSockets = /socket\.io|from 'ws'|require\('ws'\)|WebSocketServer/.test(text)
   const routers = routerNames(source)
   const isRouter = (receiver: string): boolean => routers.has(receiver) || ROUTER_RECEIVER.test(receiver)
@@ -172,14 +245,26 @@ export function scanText(file: string, text: string, result: StaticScan = { rout
     arg: argText(first, source),
   })
 
+  const job = (node: ts.Node, name: ts.Expression | undefined): void => {
+    result.jobs.push({
+      file,
+      line: source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1,
+      name: name && ts.isStringLiteralLike(name) ? name.text : `(dynamic ${name ? textOf(name, source) : 'missing'})`,
+    })
+  }
+
   const visit = (node: ts.Node): void => {
     const scopeName = nameOfScope(node, source)
     if (scopeName) scope.push(scopeName)
+    const jobName = jobNameOf(node, source)
+    if (jobName && !factoryParameter(node, jobName, source)) job(node, jobName)
     if (ts.isCallExpression(node)) {
       const target = node.expression
       const [first] = node.arguments
       if (ts.isIdentifier(target)) {
         const name = target.text
+        const position = jobMakers.get(name)
+        if (position !== undefined) job(node, node.arguments[position])
         if (name === 'setInterval') result.nonHttp.push({ kind: 'timer', ...site(target, name, first) })
         else if (name === 'setTimeout') { if (!onlyWaits(node, source)) result.nonHttp.push({ kind: 'delay', ...site(target, name, first) }) }
         else if (name === 'addRoute') result.routeSites.push(site(target, name, first))
@@ -234,10 +319,22 @@ export function siteIds(sites: Array<SourceSite & { kind: NonHttpKind }>): strin
   })
 }
 
+/** One entry id per job: its file and name, numbered when one file spells the same name twice. */
+export function jobIds(jobs: JobSite[]): string[] {
+  const seen = new Map<string, number>()
+  return jobs.map((entry) => {
+    const base = `job-name ${entry.file.replace(/^packages\/core-backend\//, '')} ${entry.name}`
+    const count = (seen.get(base) ?? 0) + 1
+    seen.set(base, count)
+    return count === 1 ? base : `${base} #${count}`
+  })
+}
+
 /** The entries a server has that are not HTTP, as the manifest names them. */
 export function nonHttpEntryIds(scan: StaticScan, runtime: RuntimeInventory): string[] {
   return [
     ...siteIds(scan.nonHttp),
+    ...jobIds(scan.jobs),
     ...Object.entries(runtime.pluginApis).flatMap(([namespace, methods]) => methods.map(method => `plugin-api ${namespace}.${method}`)),
     ...[...new Set(runtime.attendanceJobs)].map(job => `attendance-job ${job}`),
     ...[...new Set(runtime.workdayProviders)].map(plugin => `workday-provider ${plugin}`),

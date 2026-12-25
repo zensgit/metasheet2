@@ -227,6 +227,19 @@ describe('everything that is not HTTP: timers, socket events, subscriptions, sta
   it('no row outlives its entry', () => {
     expect(difference(declared(), nonHttpEntryIds(scan, runtime))).toEqual([])
   })
+
+  it('every job the schedulers are built with is among the names read from the source', () => {
+    // One from each builder, so that an empty capture cannot pass.
+    expect(runtime.scheduledJobs).toEqual(expect.arrayContaining(['task-reminder-scan', 'attendance-notification-delivery']))
+    expect(runtime.attendanceJobs.length).toBeGreaterThan(0)
+    const listed = new Set(scan.jobs.map(job => job.name))
+    const built = [...runtime.scheduledJobs, ...runtime.attendanceJobs.map(job => job.slice(job.indexOf(':') + 1))]
+    expect(built.filter(name => !listed.has(name))).toEqual([])
+  })
+
+  it('every job spells its name, so it can be listed', () => {
+    expect(scan.jobs.filter(job => job.name.startsWith('(dynamic')).map(job => `${job.file}:${job.line} ${job.name}`)).toEqual([])
+  })
 })
 
 describe('the rows are consistent', () => {
@@ -335,11 +348,19 @@ describe('the static scan sees each shape it is meant to see', () => {
       messageBus.subscribePattern('orders.*', onOrder)
       eventBus.subscribe('record.created', onRecord)
     }
+    function sweepJob(name: string) { return { name, run: () => sweep() } }
+    const built = [sweepJob('from-a-factory'), { name: 'written-out', run: async () => {} }]
+    const shown = { name: 'NOT_A_JOB', run: \`A=\${b}\` }
+    class Sweeper { name = 'a-class'; run() {} }
   `)
 
   it('routes on a router whatever it is called', () => {
     expect(found.routeSites.map(site => `${site.callee} ${site.arg}`)).toEqual(['reporting.get /behind-a-switch', 'api.post /typed-parameter'])
     expect(found.useSites.map(site => site.callee)).toEqual(['reporting.use'])
+  })
+
+  it('jobs by name: written out, built by a factory, or a class; not a command shown to someone', () => {
+    expect(found.jobs.map(job => job.name)).toEqual(['from-a-factory', 'written-out', 'a-class'])
   })
 
   it('timers, deferred calls, queues, schedules and subscriptions; not a sleep inside a promise', () => {

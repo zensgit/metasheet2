@@ -1302,6 +1302,10 @@ export const PENDING_OBJECT_CASES: readonly string[] = [
   'start src/index.ts MetaSheetServer.startOnce this.dingtalkInteractiveCardStreamWorker.initialize()',
   // MX-65
   'delay src/services/task-notification-delivery-worker.ts set setTimeout(callback)',
+  'job-name src/services/AttendanceScheduler.ts attendance-notification-delivery',
+  'job-name src/services/task-scheduler.ts task-daily-digest-scan',
+  'job-name src/services/task-scheduler.ts task-notification-delivery',
+  'job-name src/services/task-scheduler.ts task-reminder-scan',
   'start src/index.ts MetaSheetServer.startOnce startTaskScheduler()',
   'start src/index.ts MetaSheetServer.startOnce subscribeDingTalkTodoMirrorBus(eventBus)',
   'subscription src/services/dingtalk-todo-mirror-service.ts subscribeDingTalkTodoMirrorBus eventBus.subscribe(eventType)',

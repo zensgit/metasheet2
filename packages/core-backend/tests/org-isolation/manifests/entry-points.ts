@@ -17,7 +17,7 @@
  * Row keys: `METHOD /path` (`#2` for a second registration of the same pair), `OVERRIDE DELETE /path` (the POST +
  * X-HTTP-Method-Override twin), `TOKEN METHOD /path` (the `mst_` API-token way into the same handler), `FORM METHOD
  * /path` (the anonymous public-form way), and for everything that is not HTTP the kind, file, enclosing function and
- * call. Families past MX-69 (retention, infrastructure, in-process bus) group entries the ADR's matrix did not list.
+ * call — except a background job, which shares its scheduler's timer and so is `job-name <file> <name>`. Families past MX-69 (retention, infrastructure, in-process bus) group entries the ADR's matrix did not list.
  */
 export type EntryStatus = 'gap' | 'sealed' | 'platform' | 'empty'
 export type EntryTarget = 'isolate' | 'close' | 'platform' | 'empty'
@@ -1938,6 +1938,14 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
     ['attendance-job plugin-attendance:attendance-report-digest', { auth: 'server', org: 'object' }],
     ['attendance-job plugin-attendance:attendance-report-sync-scheduled', { auth: 'server', org: 'object' }],
     ['delay plugins/plugin-attendance/lib/attendance-session-org-shadow.cjs AttendanceSessionOrgShadowRecorderV1.startSample setTimeout((function))', { auth: 'server', org: 'object' }],
+    ['job-name plugins/plugin-attendance/index.cjs attendance-annual-leave-accrual', { auth: 'server', org: 'object' }],
+    ['job-name plugins/plugin-attendance/index.cjs attendance-auto-shift-auto-write', { auth: 'server', org: 'object' }],
+    ['job-name plugins/plugin-attendance/index.cjs attendance-report-digest', { auth: 'server', org: 'object' }],
+    ['job-name plugins/plugin-attendance/index.cjs attendance-report-sync-scheduled', { auth: 'server', org: 'object' }],
+    ['job-name plugins/plugin-attendance/index.cjs attendance-w4-result-outbox-drain', { auth: 'server', org: 'object' }],
+    ['job-name plugins/plugin-attendance/index.cjs attendance-w4-scheduled-run-sweep', { auth: 'server', org: 'object' }],
+    ['job-name src/services/AttendanceScheduler.ts comp-time-expiry-reminder', { auth: 'server', org: 'object' }],
+    ['job-name src/services/AttendanceScheduler.ts unscheduled-reminder', { auth: 'server', org: 'object' }],
     ['job plugins/plugin-attendance/index.cjs activate context.services?.attendanceScheduler.registerJob(createAttendanceScheduledOrgJob( \'attendance-auto-shift-auto-write\', runAtten...)', { auth: 'server', org: 'object' }],
     ['job plugins/plugin-attendance/index.cjs activate context.services?.attendanceScheduler.registerJob(createAttendanceScheduledOrgJob( \'attendance-report-digest\', runAttendanceRep...)', { auth: 'server', org: 'object' }],
     ['job plugins/plugin-attendance/index.cjs activate context.services?.attendanceScheduler.registerJob({ name: \'attendance-annual-leave-accrual\', run: () => runAnnualLeaveAccrualSc...)', { auth: 'server', org: 'object' }],
@@ -2179,6 +2187,10 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
   // MX-65 任务提醒、待办镜像、考勤通知投递
   'MX-65': [
     'delay src/services/task-notification-delivery-worker.ts set setTimeout(callback)',
+    'job-name src/services/AttendanceScheduler.ts attendance-notification-delivery',
+    'job-name src/services/task-scheduler.ts task-daily-digest-scan',
+    'job-name src/services/task-scheduler.ts task-notification-delivery',
+    'job-name src/services/task-scheduler.ts task-reminder-scan',
     'start src/index.ts MetaSheetServer.startOnce startTaskScheduler()',
     'start src/index.ts MetaSheetServer.startOnce subscribeDingTalkTodoMirrorBus(eventBus)',
     'subscription src/services/dingtalk-todo-mirror-service.ts subscribeDingTalkTodoMirrorBus eventBus.subscribe(TODO_MIRROR_TASK_CREATED_EVENT_TYPE)',

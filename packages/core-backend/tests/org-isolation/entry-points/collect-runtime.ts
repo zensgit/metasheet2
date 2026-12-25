@@ -3,8 +3,9 @@
  * every switch that adds a route turned on and every bundled plugin loaded, and its router stack is walked. Nothing
  * here is a hand-written list of mounts, so a router mounted tomorrow is in the walk without anyone adding it.
  *
- * No database: the server starts without one (the latch reads `no_database`, so nothing is fenced) and no request is
- * made. The pool takes its connection string when first imported, so the environment is cleared before anything under
+ * No database: the server starts without one (the latch reads `no_database`, so nothing is fenced). This module asks the
+ * server nothing itself; a caller may, through `whileRunning` (the guard asks every route without credentials). The pool
+ * takes its connection string when first imported, so the environment is cleared before anything under
  * `src` is loaded, and nothing is started if the pool turns out to hold a caller's string already. Run it in a process
  * of its own (a vitest file of its own): it patches express's Router to remember where each registration was written and
  * what prefix it was mounted under.
@@ -52,8 +53,27 @@ export const INVENTORY_ENV: Readonly<Record<string, string>> = Object.freeze({
   PGPORT: '1',
 })
 
+/**
+ * Switches that only decide which background jobs get built. Apart from INVENTORY_ENV on purpose: the database fixture
+ * starts its server from that one and must not run schedulers. Nothing built here ticks (their `start` is stubbed).
+ */
+const JOB_ENV: Readonly<Record<string, string>> = Object.freeze({
+  ATTENDANCE_SCHEDULER_ENABLED: 'true',
+  ATTENDANCE_UNSCHEDULED_REMINDER_ENABLED: 'true',
+  ATTENDANCE_COMP_TIME_EXPIRY_REMINDER_ENABLED: 'true',
+  ATTENDANCE_NOTIFICATION_DELIVERY_WORKER_ENABLED: 'true',
+})
+
+const TASK_JOB_ENV: Readonly<Record<string, string>> = Object.freeze({
+  TASKS_ENABLED: 'true',
+  TASKS_SCHEDULER_ENABLED: 'true',
+  TASKS_NOTIFICATION_DELIVERY_WORKER_ENABLED: 'true',
+})
+
 /** Never inherited from the caller: each would make the walk depend on the machine it runs on. */
-const UNSET_ENV = ['DATABASE_URL', 'MULTI_ORG_ENABLED', 'REDIS_URL'] as const
+const UNSET_ENV = [
+  'DATABASE_URL', 'MULTI_ORG_ENABLED', 'REDIS_URL', 'TASKS_SCHEDULER_ENABLED', 'ENABLE_ATTENDANCE_SCHEDULER_LEADER_LOCK',
+] as const
 
 export interface RuntimeRoute {
   /** Upper case; `_ALL` for router.all. */
@@ -90,6 +110,8 @@ export interface RuntimeInventory {
   /** Plugin-to-plugin namespaces and their method names (server.pluginApis). */
   pluginApis: Record<string, string[]>
   attendanceJobs: string[]
+  /** Job names of the two shared schedulers, as their production builders hand them over. */
+  scheduledJobs: string[]
   workdayProviders: string[]
   /** Keys of the `services` object handed to a plugin, and of the core API surface. */
   hostServiceKeys: string[]
@@ -215,6 +237,26 @@ type ServerClass = new (options: Record<string, unknown>) => {
 }
 
 /**
+ * The names of the jobs the task scheduler is built with, by the function production calls. It needs a pool to build at
+ * all; this one refuses, and `start` is stubbed, so nothing runs.
+ */
+async function taskJobNames(): Promise<string[]> {
+  const scheduler = await import('../../../src/services/task-scheduler')
+  const start = scheduler.TaskScheduler.prototype.start
+  scheduler.TaskScheduler.prototype.start = () => {}
+  try {
+    const built = scheduler.startTaskScheduler({
+      env: { ...TASK_JOB_ENV },
+      pool: { connect: () => Promise.reject(new Error('MO-S2a inventory: no database')) },
+    }) as unknown as { scanJobs: Array<{ name: string }>; deliveryJob: { name: string } | null }
+    return [...built.scanJobs, ...(built.deliveryJob ? [built.deliveryJob] : [])].map(job => job.name)
+  } finally {
+    await scheduler.stopTaskScheduler()
+    scheduler.TaskScheduler.prototype.start = start
+  }
+}
+
+/**
  * The pool is built when its module is first loaded, from the connection string present then. Loaded here, after the
  * environment was cleared, it has none. If it has one, something imported a database consumer earlier: stop before a
  * server is built on it, with nothing yet read from or written to that database.
@@ -235,18 +277,22 @@ export interface CollectOptions {
 
 export async function collectRuntimeInventory(options: CollectOptions = {}): Promise<RuntimeInventory> {
   const saved: Record<string, string | undefined> = {}
-  for (const key of [...Object.keys(INVENTORY_ENV), ...UNSET_ENV]) saved[key] = process.env[key]
+  for (const key of [...Object.keys(INVENTORY_ENV), ...Object.keys(JOB_ENV), ...UNSET_ENV]) saved[key] = process.env[key]
   for (const key of UNSET_ENV) delete process.env[key]
-  Object.assign(process.env, INVENTORY_ENV)
+  Object.assign(process.env, INVENTORY_ENV, JOB_ENV)
   process.env.JWT_SECRET ??= 'mo-s2a-inventory-secret-0123456789abcdef'
 
   const restore = recordRegistrations()
   const inventory: RuntimeInventory = {
-    routes: [], layers: [], mountFrames: [], pluginApis: {}, attendanceJobs: [], workdayProviders: [], hostServiceKeys: [], coreApiKeys: [], plugins: {},
+    routes: [], layers: [], mountFrames: [], pluginApis: {}, attendanceJobs: [], scheduledJobs: [], workdayProviders: [],
+    hostServiceKeys: [], coreApiKeys: [], plugins: {},
   }
   try {
     await refuseCapturedDatabase()
     const { MetaSheetServer } = await import('../../../src/index')
+    const { AttendanceScheduler } = await import('../../../src/services/AttendanceScheduler')
+    const startAttendance = AttendanceScheduler.prototype.start
+    const attendanceSchedulers: unknown[] = []
     const prototype = (MetaSheetServer as unknown as { prototype: Record<string, (...args: any[]) => unknown> }).prototype
     const jobOriginal = prototype.registerPluginAttendanceSchedulerJob
     const providerOriginal = prototype.registerPluginWorkdayCalendarProvider
@@ -267,6 +313,9 @@ export async function collectRuntimeInventory(options: CollectOptions = {}): Pro
       for (const key of Object.keys(context.api ?? {})) apiKeys.add(key)
       return context
     }
+    AttendanceScheduler.prototype.start = function (this: unknown) {
+      attendanceSchedulers.push(this)
+    }
     try {
       const server = new (MetaSheetServer as unknown as ServerClass)({
         port: 0, host: '127.0.0.1', pluginDirs: pluginDirectories(), manageProcessSignals: false,
@@ -285,6 +334,10 @@ export async function collectRuntimeInventory(options: CollectOptions = {}): Pro
         for (const [name, state] of internals.pluginStatus) inventory.plugins[name] = state.status
         inventory.hostServiceKeys = [...serviceKeys].sort()
         inventory.coreApiKeys = [...apiKeys].sort()
+        inventory.scheduledJobs = [
+          ...attendanceSchedulers.flatMap(built => (built as { jobs: Array<{ name: string }> }).jobs.map(job => job.name)),
+          ...await taskJobNames(),
+        ]
         await options.whileRunning?.((server.getAddress() as { port: number }).port)
       } finally {
         await server.stop('MO_S2A_INVENTORY')
@@ -293,6 +346,7 @@ export async function collectRuntimeInventory(options: CollectOptions = {}): Pro
       prototype.registerPluginAttendanceSchedulerJob = jobOriginal
       prototype.registerPluginWorkdayCalendarProvider = providerOriginal
       prototype.createPluginContext = contextOriginal
+      AttendanceScheduler.prototype.start = startAttendance
     }
   } finally {
     restore()
