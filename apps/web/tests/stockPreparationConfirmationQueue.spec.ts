@@ -188,7 +188,7 @@ describe('P0-8 — 对账(reconcile)成功后队列自动重读,失败不重读'
   })
 
   /**
-   * Mount the shell and put 确认队列 on screen.
+   * Mount the shell and put 数据冲突确认 on screen.
    *
    * THE TAB CLICK IS NOT DECORATION. This block's actor holds `integration:admin`, and since PR #5555
    * the workbench counts that as a platform admin exactly as the server always has — so D2 lands them
@@ -202,7 +202,7 @@ describe('P0-8 — 对账(reconcile)成功后队列自动重读,失败不重读'
     app.mount(container!)
     await flush()
     const tab = container!.querySelector('[data-testid="stock-prep-tab-confirmation-queue"]') as HTMLButtonElement | null
-    expect(tab, '确认队列 must still be a tab this actor can open').not.toBeNull()
+    expect(tab, '数据冲突确认 must still be a tab this actor can open').not.toBeNull()
     tab!.click()
     await flush()
   }
@@ -602,7 +602,7 @@ describe('P1-2 — the `embedded` prop (composed by StockPreparationProjectBoard
 })
 
 // ---------------------------------------------------------------------------
-// 2026-09-10 field report (a): 确认队列点「导出物料清单(Excel)」→ the export route answers 404
+// 2026-09-10 field report (a): 数据冲突确认点「导出物料清单(Excel)」→ the export route answers 404
 // PREP_LINE_EXPORT_PROJECT_NOT_FOUND when the project table has never had a stock-preparation row
 // written to it (e.g. all 1137 rows still sitting in the confirmation queue). The export client
 // already forwards `error.code` from the response body (confirmationQueue.ts's
@@ -929,12 +929,12 @@ describe('2026-09-10: export failure names the actual reason, not the generic wr
     // THE SENTENCE THE OPERATOR ACTUALLY SAW ON 222 — it must be gone.
     expect(errorNode!.textContent, 'retrying cannot fix either reading of this 404').not.toContain('稍后再点一次')
     // Both readings are named, neither is asserted as fact.
-    expect(errorNode!.textContent).toContain('确认队列')
+    expect(errorNode!.textContent).toContain('数据冲突确认')
     expect(errorNode!.textContent).toContain('管理员')
   })
 })
 
-describe('确认队列 says what it is for, what happens otherwise, and where the other queue is', () => {
+describe('数据冲突确认 says what it is for, what happens otherwise, and where the other queue is', () => {
   let app: VueApp | null = null
   let container: HTMLDivElement | null = null
   const PROJECT_NO = '200000006'
@@ -1030,7 +1030,7 @@ describe('确认队列 says what it is for, what happens otherwise, and where th
   it('opens with one title and the consequence, in both languages', async () => {
     await mount(OPERATOR)
     expect(container!.querySelectorAll('h2')).toHaveLength(1)
-    expect(container!.querySelector('h2')!.textContent).toBe('确认队列')
+    expect(container!.querySelector('h2')!.textContent).toBe('数据冲突确认')
     expect(text('stock-prep-confirmation-lead')).toBe('同步时系统拿不准的行，会列在这里等您来定。没定完之前，同步不会写入这个项目的新数据。')
     expect(q('stock-prep-confirmation-readonly')).toBeNull()
     app!.unmount()
@@ -1038,6 +1038,12 @@ describe('确认队列 says what it is for, what happens otherwise, and where th
     await mount(OPERATOR)
     expect(text('stock-prep-confirmation-lead')).toContain('syncing does not write this project\'s new data')
     expect(text('stock-prep-confirmation-lead')).not.toMatch(/[\u4e00-\u9fff]/)
+  })
+
+  it('gives its old name in the notes, for people with the old manual', async () => {
+    await mount(OPERATOR)
+    expect(q('stock-prep-confirmation-notes-old-name')!.closest('details')).not.toBeNull()
+    expect(text('stock-prep-confirmation-notes-old-name')).toBe('这一页原来叫「确认队列」。')
   })
 
   it('tells a read-only account that it can only look', async () => {
@@ -1058,7 +1064,7 @@ describe('确认队列 says what it is for, what happens otherwise, and where th
     expect(answers[2]).toContain('请到源系统')
   })
 
-  it('links to 拉取待确认 only for an account that can open it, and carries the known project', async () => {
+  it('links to 物料变更确认 only for an account that can open it, and carries the known project', async () => {
     const onNavigateStage = vi.fn()
     await mount(PULLER, { onNavigateStage })
     ;(q('stock-prep-confirmation-go-refresh') as HTMLButtonElement).click()
@@ -1072,7 +1078,7 @@ describe('确认队列 says what it is for, what happens otherwise, and where th
       app!.unmount()
       await mount(permissions)
       expect(q('stock-prep-confirmation-other-page')!.querySelector('button, a')).toBeNull()
-      expect(text('stock-prep-confirmation-other-page')).toContain('由拉取人员在「拉取待确认」处理')
+      expect(text('stock-prep-confirmation-other-page')).toContain('由拉取人员在「物料变更确认」处理')
     }
   })
 
@@ -1272,7 +1278,7 @@ describe('确认队列 says what it is for, what happens otherwise, and where th
     serve([], { pendingDecisionCount: 5, openRefreshHoldCount: 3 })
     await mount(OPERATOR)
     expect(text('stock-prep-operator-project-pick')).toContain('等您处理: 2')
-    expect(text('stock-prep-operator-project-pull-holds')).toBe('另有 3 项在「拉取待确认」')
+    expect(text('stock-prep-operator-project-pull-holds')).toBe('另有 3 项在「物料变更确认」')
   })
 
   it('lists projects by the work this page has for them, and keeps the hold-only ones apart', async () => {

@@ -261,7 +261,7 @@
             </div>
           </dl>
 
-          <!-- G1:整页唯一的 --ms-color-primary 填充按钮就是这一个。「去确认队列」是次操作,
+          <!-- G1:整页唯一的 --ms-color-primary 填充按钮就是这一个。「去数据冲突确认」是次操作,
                所以它是描边的 —— 一排两个填充主按钮就是本次重设计要去掉的那种「卡片堆」。 -->
           <div class="sp-pq__actions">
             <button
@@ -278,7 +278,7 @@
               data-testid="stock-prep-project-query-open-queue"
               @click="emit('navigate-stage', 'confirmation-queue', selection)"
             >
-              {{ bi('去确认队列', 'Go to the confirmation queue') }}
+              {{ bi('去「数据冲突确认」', 'Go to Data Conflicts') }}
             </button>
           </div>
         </template>
@@ -318,7 +318,7 @@
 // parameter, the board read takes only a project number).
 //
 // G1 ON THIS SCREEN. Exactly one `--ms-color-primary`-filled button exists: 打开项目备料, in the
-// detail pane. 去确认队列 sits beside it as an outlined secondary, the chips are pills, and the rows
+// detail pane. 去数据冲突确认 sits beside it as an outlined secondary, the chips are pills, and the rows
 // are plain buttons — so §1.2's falsifiable criterion (「任一屏截图里 --ms-color-primary 填充的按钮
 // ≤ 1」) holds literally. It is counted TWICE, and the two counts prove different things: the jsdom
 // suite counts the `.sp-pq__primary` CLASS (cheap, and it catches a second button being given the

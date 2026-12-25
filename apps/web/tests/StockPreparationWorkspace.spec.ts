@@ -948,7 +948,7 @@ describe('StockPreparationWorkspace shell', () => {
   })
 
   /**
-   * Mount the shell and put 确认队列 on screen.
+   * Mount the shell and put 数据冲突确认 on screen.
    *
    * THE CLICK IS NOT DECORATION. Since PR #5555 this file's default actor (`integration:admin` +
    * `stock-prep:read`) is a PLATFORM ADMIN on the workbench, exactly as it always was on the server:
@@ -961,7 +961,7 @@ describe('StockPreparationWorkspace shell', () => {
   async function mountShellOnTheQueue(): Promise<HTMLDivElement> {
     const root = await mountShell()
     const tab = root.querySelector('[data-testid="stock-prep-tab-confirmation-queue"]') as HTMLButtonElement | null
-    expect(tab, '确认队列 must still be a tab this actor can open').not.toBeNull()
+    expect(tab, '数据冲突确认 must still be a tab this actor can open').not.toBeNull()
     tab!.click()
     await flushUi()
     return root
@@ -982,7 +982,7 @@ describe('StockPreparationWorkspace shell', () => {
     // `workbenchAccess.ts` now uses the server's own literal ladder over the auth SNAPSHOT, so this
     // principal is a platform admin here too and sees the whole rail. 14 -> 15 IS a new tab: P2-1's
     // 项目查询, in 【工作】 after 项目备料 — 4 【工作】 + 3 【部署与接入】 + 7 深度工具 (folded, still
-    // rendered) + 1 【帮助】. 15 -> 16 is 备料分批拉取第一期 step 4 PR-7's 拉取待确认 (R-62 ①), the last item of
+    // rendered) + 1 【帮助】. 15 -> 16 is 备料分批拉取第一期 step 4 PR-7's 物料变更确认 (R-62 ①), the last item of
     // 【工作】: PULL tier, which a platform admin satisfies through the ladder. 16 -> 13 is the owner's
     // 2026-10-27 ruling 「不用就去掉」: 旧「仪表盘」, 旧「备料行」 and 旧「异常队列」 left 深度工具.
     // 14 -> 13: 项目备料 is listed only while a project is open.
@@ -1009,7 +1009,7 @@ describe('StockPreparationWorkspace shell', () => {
     //
     // D2=A LEAVES THIS ONE ALONE, and that is the ruling working rather than an omission: this actor
     // is below the workbench-admin ceiling (so no 开始使用 / 记录与排查 landing) and below the
-    // operator tier (so no 今天要处理). 确认队列 is what is left, which is where they landed before.
+    // operator tier (so no 今天要处理). 数据冲突确认 is what is left, which is where they landed before.
     const panel = root.querySelector('[data-testid="stock-prep-panel"]') as HTMLElement
     expect(panel.getAttribute('data-active')).toBe('confirmation-queue')
     expect(root.querySelector('[data-testid="stock-prep-confirmation-queue"]')).not.toBeNull()
@@ -1034,14 +1034,14 @@ describe('StockPreparationWorkspace shell', () => {
     // P1-1: 2 -> 5 -> 7. The workbench-admin code opens the WHOLE 【部署与接入】 group, not just the
     // install page: 开始使用 (the wizard, promoted off the install page's first screen) and
     // 记录与排查 (the ops panel, which shipped mounted-but-unreachable) ride exactly the same
-    // `canOpenStockPrepInstallView` gate the install tab always did. Plus 确认队列 and 【帮助】.
+    // `canOpenStockPrepInstallView` gate the install tab always did. Plus 数据冲突确认 and 【帮助】.
     // 5 -> 7 is PR #5555: `stock-prep:admin` satisfies read AND operate on the server's ladder, and
     // the workbench now uses that ladder rather than this file's exact-code double — so 今天要处理
     // and 项目备料 come with the code, which is what StockPreparationRail.spec.ts's own
     // `stock-prep:admin` actor (already on the real ladder) always expected.
     // The seven legacy MVP tabs stay platform-admin and did NOT come along with this code.
     // 7 -> 8 is P2-1's 项目查询: same operate tier as 今天要处理 / 项目备料, which this code satisfies.
-    // 8 -> 9 is PR-7's 拉取待确认 (R-62 ①): PULL tier, which `stock-prep:admin` satisfies on the server's ladder.
+    // 8 -> 9 is PR-7's 物料变更确认 (R-62 ①): PULL tier, which `stock-prep:admin` satisfies on the server's ladder.
     // 10 -> 9: 项目备料 is listed only while a project is open.
     expect(adminRoot.querySelectorAll('[data-testid^="stock-prep-tab-"]').length).toBe(9)
     for (const key of ['home', 'project-query', 'refresh-queue', 'getting-started', 'install', 'ops', 'material-rules', 'confirmation-queue', 'help']) {
@@ -1154,7 +1154,7 @@ describe('StockPreparationWorkspace shell', () => {
     // 12 -> 14 (PR #5555): this actor holds `stock-prep:admin` AND a bare `integration:admin`, and
     // both satisfy operate on the server's ladder — the ladder the workbench now uses — so 今天要处理
     // and 项目备料 join the twelve. 14 -> 15 (P2-1): 项目查询 rides that same operate tier.
-    // 15 -> 16 (PR-7, R-62 ①): 拉取待确认 rides the PULL tier, which both codes satisfy on the server's ladder.
+    // 15 -> 16 (PR-7, R-62 ①): 物料变更确认 rides the PULL tier, which both codes satisfy on the server's ladder.
     // 16 -> 13 (owner 2026-10-27, 「不用就去掉」): 旧「仪表盘」, 旧「备料行」 and 旧「异常队列」 were retired from 深度工具.
     // 14 -> 13: 项目备料 is listed only while a project is open.
     expect(root.querySelectorAll('[data-testid^="stock-prep-tab-"]').length).toBe(13)
@@ -2021,7 +2021,7 @@ describe('StockPreparationWorkspace shell', () => {
   })
 
   // -------------------------------------------------------------------------
-  // 确认队列's two PLATFORM-ADMIN buttons — the wiring, and what it may say
+  // 数据冲突确认's two PLATFORM-ADMIN buttons — the wiring, and what it may say
   // -------------------------------------------------------------------------
   //
   // THE BUG THESE PIN. `StockPreparationConfirmationQueueView` rendered 建立确认账本 and
@@ -2147,7 +2147,7 @@ describe('StockPreparationWorkspace shell', () => {
   // cases above all passed while this was broken.
 
   // D2 lands this actor on 开始使用 (see the landing case above), so the queue is opened explicitly —
-  // the claim is about the CHAIN under a real tab, and 确认队列 is the tab whose branch lost its
+  // the claim is about the CHAIN under a real tab, and 数据冲突确认 is the tab whose branch lost its
   // `v-else` when this broke.
   it('the container placeholder never renders under a real tab (the notice must not split the chain)', async () => {
     answerQueueReads()

@@ -513,7 +513,7 @@ export const STOCK_PREP_WORKBENCH_CAPABILITIES: readonly StockPrepCapability[] =
   }),
   // 备料分批拉取第一期 step 4 PR-4 (R-59) — byte-equal to the plugin manifest's six refresh rows: the puller's
   // private hold page, the evidence behind a hold, a relationship's detail, confirm / 「暂不处理」 / end. All
-  // PULL tier. PR-7 (R-62) assigned their control ids: they live on 「拉取待确认」
+  // PULL tier. PR-7 (R-62) assigned their control ids: they live on 「物料变更确认」
   // (StockPreparationRefreshQueueView.vue), never on the confirmation-queue view, so the matrix lists them in
   // CONTROLS_NOT_ON_THE_QUEUE_VIEW and StockPreparationRefreshQueue.spec.ts (RQ-ALIGN) asserts their alignment.
   Object.freeze({
@@ -567,7 +567,7 @@ export const STOCK_PREP_WORKBENCH_CAPABILITIES: readonly StockPrepCapability[] =
     control: 'stock-prep-refresh-end',
   }),
   // 备料分批拉取第一期 step 5 PR-8 (register R-63): the change plan (page / confirm / review), PULL tier; the controls
-  // land with the 「变更计划」 / 「变更复核」 sections of 「拉取待确认」 in PR-9 (R-77 ⑩) — byte-equal to the plugin
+  // land with the 「变更计划」 / 「变更复核」 sections of 「物料变更确认」 in PR-9 (R-77 ⑩) — byte-equal to the plugin
   // manifest (F-01).
   Object.freeze({
     capability: 'refresh.changePlan',
@@ -670,7 +670,7 @@ export const STOCK_PREP_WORKBENCH_CAPABILITIES: readonly StockPrepCapability[] =
   // 备料分批拉取第一期 step 6a-2 (S6-2; step-6 design §3.5, §3.8, §5.1; register R-91) — THE RECOVERY of an unfinished
   // execution: the values-free executions list and the verify-and-close (PULL tier: the puller recovers with their own
   // account, G1), and the runbook escape close-unverified (ADMIN tier, owner runbook). Step 6a-3 (S6-3) assigned the
-  // control ids: they live on 「拉取待确认」's recovery card (StockPreparationRefreshRecoveryCard.vue).
+  // control ids: they live on 「物料变更确认」's recovery card (StockPreparationRefreshRecoveryCard.vue).
   Object.freeze({
     capability: 'refresh.executions',
     code: STOCK_PREP_PULL,
@@ -1075,7 +1075,7 @@ export const STOCK_PREP_RAIL_GATE_WORKBENCH_ADMIN = 'workbench-admin'
 /** Platform admin — the legacy MVP tabs, folded into 深度工具 but NOT re-tiered. */
 export const STOCK_PREP_RAIL_GATE_PLATFORM_ADMIN = 'platform-admin'
 /**
- * 备料分批拉取第一期 step 4 PR-7 (R-62 ①): the PULL tier exactly — 「拉取待确认」, whose six routes gate on
+ * 备料分批拉取第一期 step 4 PR-7 (R-62 ①): the PULL tier exactly — 「物料变更确认」, whose six routes gate on
  * `stock-prep:pull`. Resolved by `canOpenStockPrepRefreshQueue`; mirrored by the plugin's `STOCK_PREP_RAIL_GATE_PULL`.
  */
 export const STOCK_PREP_RAIL_GATE_PULL = 'pull'
@@ -1120,7 +1120,7 @@ export const STOCK_PREP_RAIL_GROUPS: readonly StockPrepRailGroup[] = Object.free
       // may not would be handed a panel of project numbers their tier is not entitled to.
       Object.freeze({ key: 'project-query', gate: STOCK_PREP_RAIL_GATE_OPERATOR_BOARD }),
       Object.freeze({ key: 'confirmation-queue', gate: STOCK_PREP_RAIL_GATE_ROUTE }),
-      // 拉取待确认 (PR-7, R-62 ①): the puller's holds of a governed project — PULL tier only, appended LAST so the
+      // 物料变更确认 (PR-7, R-62 ①): the puller's holds of a governed project — PULL tier only, appended LAST so the
       // existing items keep their order (the P1-08 keyboard lane walks home → … → confirmation-queue unchanged).
       Object.freeze({ key: 'refresh-queue', gate: STOCK_PREP_RAIL_GATE_PULL }),
     ]),
@@ -1242,7 +1242,7 @@ export function canReachStockPrepWorkbench(snapshot: StockPrepAccessSnapshot): b
 }
 
 /**
- * 拉取待确认 (备料分批拉取第一期 step 4 PR-7, R-62 ①) — who may OPEN the puller's holds page.
+ * 物料变更确认 (备料分批拉取第一期 step 4 PR-7, R-62 ①) — who may OPEN the puller's holds page.
  *
  * EXACTLY the tier its six routes gate on: `requireAccess(req, STOCK_PREP_PULL)` (plugin http-routes.cjs), so
  * `satisfiesStockPrepAccess(·, STOCK_PREP_PULL)` — the puller (pull ∧ operate ∧ read), `stock-prep:admin` and a

@@ -548,7 +548,7 @@
       >
         {{ bi(noSheetLinkHint.zh, noSheetLinkHint.en) }}
       </p>
-      <!-- PR-7: a SUSPENDED run's work is the puller's holds — the link goes to 「拉取待确认」, PULL tier only. -->
+      <!-- PR-7: a SUSPENDED run's work is the puller's holds — the link goes to 「物料变更确认」, PULL tier only. -->
       <button
         v-if="report.verdict === 'suspended' && !report.restoredQuantityReviewContext && canOpenRefreshQueue"
         type="button"
@@ -556,9 +556,9 @@
         data-testid="stock-prep-project-sync-open-refresh-queue"
         @click="emit('navigate-stage', 'refresh-queue')"
       >
-        {{ bi('去「拉取待确认」处理', 'Go to “Pull holds”') }}<template v-if="suspendedHoldCount !== null && suspendedHoldCount > 0"> ({{ suspendedHoldCount }})</template>
+        {{ bi('去「物料变更确认」处理', 'Go to Material Changes') }}<template v-if="suspendedHoldCount !== null && suspendedHoldCount > 0"> ({{ suspendedHoldCount }})</template>
       </button>
-      <!-- PR-9 (R-77 ⑦): a run that met a written change awaiting review — the review is on 「拉取待确认」, PULL only. -->
+      <!-- PR-9 (R-77 ⑦): a run that met a written change awaiting review — the review is on 「物料变更确认」, PULL only. -->
       <button
         v-if="report.verdict === 'review_pending' && canOpenRefreshQueue"
         type="button"
@@ -566,7 +566,7 @@
         data-testid="stock-prep-project-sync-open-refresh-review"
         @click="emit('navigate-stage', 'refresh-queue')"
       >
-        {{ bi('去「拉取待确认」复核', 'Review it on “Pull holds”') }}<template v-if="reviewPendingCount !== null && reviewPendingCount > 0"> ({{ reviewPendingCount }})</template>
+        {{ bi('去「物料变更确认」复核', 'Review it on “Material Changes”') }}<template v-if="reviewPendingCount !== null && reviewPendingCount > 0"> ({{ reviewPendingCount }})</template>
       </button>
       <!-- …and never the ledger queue: on a suspended (or review-pending) run `pendingConfirmCount` is the plan's
            manual_confirm tally, not anything queued (the reconcile was deferred). -->
@@ -577,7 +577,7 @@
         data-testid="stock-prep-project-sync-open-queue"
         @click="emit('navigate-stage', 'confirmation-queue')"
       >
-        {{ bi('去「确认队列」处理', 'Go to the confirmation queue') }}
+        {{ bi('去「数据冲突确认」处理', 'Go to Data Conflicts') }}
         ({{ report.queuedDecisionCount > 0 ? report.queuedDecisionCount : report.pendingConfirmCount }})
       </button>
       <button
@@ -876,7 +876,7 @@ const props = withDefaults(
      */
     refreshStatus?: string | null
     refreshSettled?: boolean
-    /** Whether the viewer may open 「拉取待确认」 (PULL tier exactly) — the suspended run's link renders only then. */
+    /** Whether the viewer may open 「物料变更确认」 (PULL tier exactly) — the suspended run's link renders only then. */
     canOpenRefreshQueue?: boolean
     /** Whether the board can open the batch list for its current project. */
     canOpenProjectBatches?: boolean
@@ -981,7 +981,7 @@ const restoredTrialPlain: StockPrepPlainEntry = {
 }
 const restoredTrialStepReasons = new Map<StockPreparationProjectSyncStepResult['reason'], [string, string]>([
   ['PLAN_SUSPENDED', ['本次试算已完成。', 'The trial is complete.']],
-  ['RECONCILE_DEFERRED_SUSPENDED', ['本次没有待确认项，无需核对确认队列。', 'This trial has no confirmation items.']],
+  ['RECONCILE_DEFERRED_SUSPENDED', ['本次没有待确认项，无需去「数据冲突确认」。', 'This trial has no confirmation items.']],
   ['WRITE_PULL_SUSPENDED', ['本次未写入备料记录。', 'No preparation records were written.']],
   ['BATCH_ARCHIVE_NOT_ATTEMPTED', ['已跳过写入后的批次存档。', 'The post-write batch archive was skipped.']],
 ])
@@ -1887,7 +1887,7 @@ const checkLine = computed<{ text: string; next: string } | null>(() => {
         '核对已提交。本项目还有变更等待复核。复核不代替核对，两项都完成后才能正式导出。',
         'Check submitted. A change still awaits review. Both the check and the review must be complete before formal export.',
       ),
-      next: bi('拉取人员在「拉取待确认」里完成变更复核;之后以项目备料页为准,显示「已执行待核对」时再点「核对」。', 'The puller completes the change review on “Pull holds”; after that the project page decides — when it shows “written, awaiting check”, press “Check”.'),
+      next: bi('拉取人员在「物料变更确认」里完成变更复核;之后以项目备料页为准,显示「已执行待核对」时再点「核对」。', 'The puller completes the change review on “Material Changes”; after that the project page decides — when it shows “written, awaiting check”, press “Check”.'),
     }
   }
   const plain = stockPrepSyncReasonPlain(result.reason)
@@ -2071,7 +2071,7 @@ const showsSheetLink = computed<boolean>(() => {
  * P0-6: this run's own posture, fed to the SAME `stockPrepPosture` the home card and the workspace
  * title read. `pendingDecisionCount` prefers `queuedDecisionCount` (reconcile's real ledger count)
  * over `pendingConfirmCount` (the plan's own manualConfirm tally) — the identical precedence the
- * 「去确认队列」 link's own label already uses just below, so the two never disagree about which
+ * 「去数据冲突确认」 link's own label already uses just below, so the two never disagree about which
  * number is the true one.
  */
 const posture = computed<StockPrepPosture>(() => {
