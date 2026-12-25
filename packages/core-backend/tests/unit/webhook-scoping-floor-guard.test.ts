@@ -41,7 +41,10 @@ function readSources(files: string[]): Record<string, string> {
 
 const SERVICE = 'multitable/webhook-service.ts'
 const RULES = 'multitable/webhook-delivery-authority.ts'
-const TABLE_FILES_ALLOWED = new Set([SERVICE, RULES, 'db/types.ts'])
+// MO-H0: the hard-rule readiness scan counts rows of every table that holds a reference, these two among them. It
+// only reads (org-hard-rule-spec.guard.test.ts refuses a write statement in these files) and delivers nothing.
+const SCAN_FILES = ['org/hard-rule-kinds.ts', 'org/hard-rule-scanner.ts', 'org/hard-rule-spec.generated.ts', 'org/hard-rule-vectors.ts']
+const TABLE_FILES_ALLOWED = new Set([SERVICE, RULES, 'db/types.ts', ...SCAN_FILES])
 
 /** Body of the `async name(...) {` definition (balanced braces from its opening `{`). */
 function bodyOf(src: string, name: string): string | null {

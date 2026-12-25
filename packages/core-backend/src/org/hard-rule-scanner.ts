@@ -16,12 +16,17 @@
  * Running it against production reads customer rows and is an owner step (O-1): the readiness route runs it only when
  * asked to.
  */
-import { HARD_RULE_SPEC } from './hard-rule-spec.generated'
+import { HARD_RULE_SPEC as GENERATED_SPEC } from './hard-rule-spec.generated'
+import { KIND_TABLES, OBJECT_TABLES } from './hard-rule-kinds'
 import type { ScanCheck, ScanSpec, ScanTableOrg, ScanTarget } from './hard-rule-types'
+import { HARD_RULE_EXTRA_CHECKS, vectorsOfCheck } from './hard-rule-vectors'
 import type { IsolationRulesQuery } from './isolation-rules'
 
+export { KIND_TABLES, OBJECT_TABLES }
+
 export interface HardRuleCounts { violations: number; dangling: number; unresolved: number; listed: number }
-export interface HardRuleFinding extends HardRuleCounts { id: string; owner: string }
+/** `vectors`: the ADR v5 A.3 vectors the check counts for (empty for a reference outside the 54). */
+export interface HardRuleFinding extends HardRuleCounts { id: string; owner: string; vectors: string[] }
 export interface HardRuleReport extends HardRuleCounts {
   /** Checks in the specification. */
   checks: number
@@ -37,34 +42,8 @@ export interface HardRuleReport extends HardRuleCounts {
   findings: HardRuleFinding[]
 }
 
-/** The table each typed JSON value identifies. */
-export const KIND_TABLES: Readonly<Record<string, string>> = {
-  sheet: 'meta_sheets', base: 'meta_bases', record: 'meta_records', field: 'meta_fields', view: 'meta_views',
-  group: 'platform_member_groups', department: 'directory_departments', destination: 'dingtalk_group_destinations',
-  template: 'approval_templates', templateVersion: 'approval_template_versions',
-  publishedDefinition: 'approval_published_definitions', instance: 'approval_instances',
-  integration: 'directory_integrations', account: 'directory_accounts', pipeline: 'integration_pipelines',
-  externalSystem: 'integration_external_systems', dataSource: 'data_sources',
-  readSourceConfig: 'integration_read_source_configs', yidaConnection: 'integration_yida_saved_connections',
-  job: 'multitable_automation_jobs', transfer: 'provider_org_transfers', task: 'tasks', taskList: 'task_lists',
-  taskGroup: 'task_groups', exportJob: 'elearning_export_jobs', exam: 'elearning_exams', question: 'elearning_questions',
-  questionRevision: 'elearning_question_revisions', changePlan: 'integration_stock_prep_change_plan',
-  refreshHold: 'integration_stock_prep_refresh_hold', continuation: 'integration_stock_prep_continuation',
-  scopeTemplate: 'delegated_role_scope_templates', loginGrant: 'user_external_identity_login_grants',
-  identity: 'user_external_identities', evidence: 'user_external_identity_evidence', attachment: 'approval_attachments',
-  file: 'files', comment: 'meta_comments', approvalComment: 'approval_comments', chart: 'multitable_charts',
-  historyGrant: 'meta_history_audit_grants',
-}
-
-/** Where an id of unknown kind is looked up (form values, open payloads). Persons are looked up separately. */
-export const OBJECT_TABLES: readonly string[] = [
-  'meta_bases', 'meta_sheets', 'meta_fields', 'meta_records', 'meta_views', 'approval_templates',
-  'approval_template_versions', 'approval_published_definitions', 'approval_instances', 'platform_member_groups',
-  'directory_departments', 'directory_integrations', 'directory_accounts', 'dingtalk_group_destinations',
-  'data_sources', 'integration_external_systems', 'integration_pipelines', 'files', 'multitable_attachments',
-  'approval_attachments', 'multitable_dashboards', 'multitable_charts', 'automation_rules', 'multitable_webhooks',
-  'tasks', 'task_lists',
-]
+/** The checks generated from the manifests and the hand-written ones. */
+export const HARD_RULE_SPEC: ScanSpec = { ...GENERATED_SPEC, checks: [...GENERATED_SPEC.checks, ...HARD_RULE_EXTRA_CHECKS] }
 
 /** Keys of tables whose identifying column is neither `id` nor the referring column's name. */
 const TARGET_KEYS: Readonly<Record<string, string>> = {
@@ -273,8 +252,9 @@ class Builder {
   /** The organizations named by the other `x` references of a row of a deployment-global table. */
   private siblings(table: string, alias: string): string | null {
     const others: string[] = []
+    const own = 'column' in this.check ? this.check.column : null
     for (const other of this.spec.checks) {
-      if (other.kind !== 'x' || other.table !== table || other.column === this.check.id.slice(this.check.id.indexOf('.') + 1)) continue
+      if (other.kind !== 'x' || other.table !== table || other.column === own) continue
       if (other.target.kind !== 'table') continue
       try {
         const found = this.tableLookup(table, alias, other.target)
@@ -514,7 +494,10 @@ class Builder {
   build(): Built {
     const check = this.check
     let sql: string
-    if (check.kind === 'org') sql = this.orgCheck(check)
+    if (check.kind === 'sql') {
+      for (const need of check.needs) this.type(need.slice(0, need.indexOf('.')), need.slice(need.indexOf('.') + 1))
+      sql = check.sql
+    } else if (check.kind === 'org') sql = this.orgCheck(check)
     else if (check.kind === 'p-live') sql = this.personCheck(check)
     else if (check.kind === 'json') sql = this.jsonCheck(check)
     else {
@@ -581,7 +564,9 @@ export async function readHardRuleScan(query: IsolationRulesQuery, spec: ScanSpe
     report.dangling += dangling
     report.unresolved += unresolved
     report.listed += listed
-    if (violations || dangling || unresolved || listed) report.findings.push({ id: check.id, owner: check.owner, violations, dangling, unresolved, listed })
+    if (violations || dangling || unresolved || listed) {
+      report.findings.push({ id: check.id, owner: check.owner, vectors: vectorsOfCheck(check.id), violations, dangling, unresolved, listed })
+    }
   }
   report.clean = report.ran === report.checks && report.partial === 0
     && report.violations === 0 && report.dangling === 0 && report.unresolved === 0

@@ -7,6 +7,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { KIND_TABLES, OBJECT_TABLES } from '../../src/org/hard-rule-kinds'
 import type { ScanCheck, ScanSpec, ScanTableOrg, ScanTarget } from '../../src/org/hard-rule-types'
 import { PERSISTED_REFERENCES } from './manifests/persisted-references'
 import { REFERENCE_COLUMNS } from './manifests/reference-columns'
@@ -26,6 +27,9 @@ export interface SpecInputs {
 export const SPEC_INPUTS: SpecInputs = {
   classes: TABLE_CLASSES, columns: REFERENCE_COLUMNS, json: PERSISTED_REFERENCES, jsonPaths: SCAN_JSON_PATHS, targets: SCAN_TARGETS,
 }
+
+/** Tables the hand-written checks of hard-rule-vectors.ts read through the scanner's organization chains. */
+const HAND_WRITTEN_TABLES = ['automation_rules', 'multitable_api_tokens', 'multitable_webhooks']
 
 const FOREIGN_KEY = /^[^:]+: \(([^)]*)\) -> ([a-z0-9_]+)\(([^)]*)\)$/
 const names = (list: string): string[] => list.split(',').map(name => name.trim())
@@ -164,13 +168,29 @@ export function buildHardRuleSpec(inputs: SpecInputs = SPEC_INPUTS): ScanSpec {
   const uncovered = uncoveredRefs(inputs)
   if (uncovered.length) throw new Error(`refs paths no scan path reads:\n${uncovered.join('\n')}`)
 
-  const tables: Record<string, ScanTableOrg> = {}
-  for (const table of Object.keys(inputs.classes).sort()) {
-    if (inputs.classes[table].class === 'AOI') continue
-    tables[table] = tableOrg(inputs, table)
+  // Only the tables a check can reach: its own, its targets', the kinds JSON values name, and their parent chains.
+  const reached = new Set<string>([...Object.values(KIND_TABLES), ...OBJECT_TABLES, ...HAND_WRITTEN_TABLES])
+  const reach = (target: ScanTarget): void => {
+    if (target.kind === 'table') reached.add(target.table)
+    else if (target.kind === 'polymorphic') for (const one of Object.values(target.cases)) if (one && one.kind !== 'person') reach(one)
   }
+  for (const check of checks) {
+    if (check.kind !== 'sql') reached.add(check.table)
+    if (check.kind === 'x') reach(check.target)
+    if (check.kind === 'p-live' && check.person.kind === 'row') reached.add(check.person.table)
+  }
+  const tables: Record<string, ScanTableOrg> = {}
+  const pending = [...reached]
+  while (pending.length) {
+    const table = pending.pop()!
+    if (tables[table] || !inputs.classes[table] || inputs.classes[table].class === 'AOI') continue
+    const org = tableOrg(inputs, table)
+    tables[table] = org
+    if (org.via === 'parent') pending.push(org.parent)
+  }
+  const sorted = Object.fromEntries(Object.keys(tables).sort().map(table => [table, tables[table]]))
   checks.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
-  return { tables, anchors: SCAN_ANCHORS, checks, nothingToCompare }
+  return { tables: sorted, anchors: SCAN_ANCHORS, checks, nothingToCompare }
 }
 
 const line = (value: unknown): string => JSON.stringify(value)

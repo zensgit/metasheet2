@@ -55,6 +55,8 @@ const automationConfig = (root: string): ReadonlyArray<readonly [string, JsonKin
   [`${root}.sheetId`, 'sheet'], [`${root}.userIds[*]`, 'user'], [`${root}.memberGroupIds[*]`, 'group'],
   [`${root}.destinationId`, 'destination'], [`${root}.destinationIds[*]`, 'destination'],
   [`${root}.templateId`, 'template'], [`${root}.recordLinkFieldId`, 'field'],
+  // RunIntegrationJobConfig's pipeline job (automation-actions.ts); the row's `refs` do not name it yet.
+  [`${root}.job.pipelineId`, 'pipeline'],
   [`${root}.sourceTemplateVersionId`, 'templateVersion'], [`${root}.binding.principalId`, 'user'],
   [`${root}.binding.tenantId`, 'org'], [`${root}.operation.configId`, 'readSourceConfig'],
   [`${root}.connection.systemId`, 'externalSystem'],
