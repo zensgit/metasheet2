@@ -3050,6 +3050,13 @@ export function automationDeleteRuleConfirmMessage(
   return `${title}\n${statsLine}${tail}`
 }
 
+/** A save refused after its editor was left. Another rule is on screen by then, so the message says which rule it was. */
+export function automationLeftSaveFailedMessage(name: string | undefined, reason: string | null, isZh: boolean): string {
+  const rule = name?.trim()
+  const lead = isZh ? `规则${rule ? `「${rule}」` : ''}没有存下来。` : `The rule${rule ? ` "${rule}"` : ''} was not saved. `
+  return `${lead}${reason ?? ''}`.trim()
+}
+
 export function automationDingTalkPresetLabel(preset: AutomationDingTalkPreset | UnknownAutomationString, isZh: boolean): string {
   switch (preset) {
     case 'form_request':

@@ -5240,7 +5240,10 @@ const callConnectionSaveBlockReasons = computed<SaveBlockReason[]>(() => {
   for (const entry of built) {
     const parsed = checkCallConnectionRequest(entry.config, `actions[${entry.idx}].config`)
     if (!('request' in parsed)) {
-      if (parsed.code === 'row_input') {
+      if (parsed.code === 'row_input' && entry.idx !== firstRead) {
+        // The names and the write-back lines show only on the first read, so this is the one thing to put right here.
+        push(`callConnection:row_late:${entry.idx}`, 'row_late', entry.idx)
+      } else if (parsed.code === 'row_input') {
         const rows = writeBackRowsOf(actions[entry.idx])
         const incomplete = writeBackRowsIncomplete(rows)
         const names = checkCallConnectionRequest(configWithoutWriteBack(entry.config), `actions[${entry.idx}].config`)
@@ -5303,9 +5306,8 @@ const callConnectionSaveBlockReasons = computed<SaveBlockReason[]>(() => {
       }
     }
   }
-  for (const idx of indexes) {
-    const rows = writeBackRowsOf(actions[idx])
-    if (writeBackRowsIncomplete(rows)) push(`callConnection:write_back_incomplete:${idx}`, 'write_back_incomplete', idx)
+  if (firstRead !== undefined && writeBackRowsIncomplete(writeBackRowsOf(actions[firstRead]))) {
+    push(`callConnection:write_back_incomplete:${firstRead}`, 'write_back_incomplete', firstRead)
   }
   if (firstRead !== undefined && writeBackColumnMissing(writeBackRowsOf(actions[firstRead]), knownLastProducerColumns(actions))) {
     push(`callConnection:write_back_column:${firstRead}`, 'write_back_column', firstRead)

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick } from 'vue'
-import { ElMessageBox } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 
 const routerPushMock = vi.hoisted(() => vi.fn())
 
@@ -664,12 +664,72 @@ describe('MetaAutomationManager', () => {
     await flushPromises()
     expect(nameOf().value).toBe('第二条')
     expect(container.querySelector('[data-field="saveError"]')).toBeNull()
+    // The panel's own error line is behind the editor, so a message says which rule was not saved.
+    const messages = [...document.querySelectorAll('.el-message')].map((entry) => entry.textContent ?? '')
+    if (fails) expect(messages.join(' ')).toMatch(/规则「第一条」没有存下来。.+/)
+    else expect(messages).toEqual([])
+    ElMessage.closeAll()
     button('[data-action="save"]').click()
     await flushPromises()
     expect(container.querySelector('.meta-rule-editor')).toBeNull()
     const names = fetchFn.mock.calls.filter((call) => (call[1] as RequestInit | undefined)?.method === 'POST' && String(call[0]).endsWith('/automations'))
       .map((call) => (JSON.parse(String((call[1] as RequestInit).body)) as { name: string }).name)
     expect(names).toEqual(['第一条', '第二条'])
+    app.unmount()
+    container.remove()
+  })
+
+  it.each([['succeeds', false], ['fails', true]])('a rule opened again while its save is on its way waits for it: the save %s', async (_name, fails) => {
+    useLocale().setLocale('zh-CN')
+    vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as never)
+    let releasePatch!: () => void
+    const patchGate = new Promise<void>((resolve) => { releasePatch = resolve })
+    const { client, fetchFn } = mockClient(
+      [['rule_1', '旧名'], ['rule_2', '另一条']].map(([id, name]) => fakeRule({ id, name, actionType: 'lock_record', actionConfig: { locked: true } })),
+      { patchGate, ...(fails ? { patchError: { status: 500, code: 'INTERNAL_ERROR', message: 'save failed' } } : {}) },
+    )
+    const { container, app } = mount({ visible: true, sheetId: 'sheet_1', fields, views, client })
+    await flushPromises()
+    const save = () => container.querySelector('[data-action="save"]') as HTMLButtonElement
+    const nameOf = () => container.querySelector('[data-field="name"]') as HTMLInputElement
+    const open = async (id: string) => {
+      ;(container.querySelector(`[data-automation-rule="${id}"] [data-automation-edit="true"]`) as HTMLButtonElement).click()
+      await flushPromises()
+    }
+    const leave = async () => {
+      ;([...container.querySelectorAll('.meta-rule-editor button')].find((entry) => entry.textContent?.trim() === '取消') as HTMLButtonElement).click()
+      await flushPromises()
+    }
+    await open('rule_1')
+    nameOf().value = '新名'
+    nameOf().dispatchEvent(new Event('input'))
+    await flushPromises()
+    expect(save().disabled).toBe(false)
+    save().click()
+    await flushPromises()
+    await leave()
+    await open('rule_2')
+    expect(save().textContent, 'another rule is not held up').not.toContain('正在保存')
+    await leave()
+    await open('rule_1')
+    expect(nameOf().value).toBe('旧名')
+    expect(save().disabled).toBe(true)
+    expect(save().textContent).toContain('正在保存')
+    save().click()
+    releasePatch()
+    await flushPromises()
+    const names = fetchFn.mock.calls.filter((call) => (call[1] as RequestInit | undefined)?.method === 'PATCH')
+      .map((call) => (JSON.parse(String((call[1] as RequestInit).body)) as { name: string }).name)
+    expect(names, 'the version from before the save is never sent').toEqual(['新名'])
+    if (fails) {
+      expect(container.querySelector('[data-field="saveError"]')?.textContent).toContain('save failed')
+      expect(save().disabled).toBe(false)
+    } else {
+      expect(container.querySelector('.meta-rule-editor')).toBeNull()
+      await open('rule_1')
+      expect(nameOf().value).toBe('新名')
+    }
+    expect(document.querySelector('.el-message')).toBeNull()
     app.unmount()
     container.remove()
   })

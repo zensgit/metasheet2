@@ -903,7 +903,7 @@
       :test-run-state="activeRuleTestRunState"
       :can-open-ding-talk-group-settings="props.canOpenDingTalkGroupSettings === true"
       :save-error="ruleEditorSaveError"
-      :save-pending="ruleEditorSaving === ruleEditorOpening"
+      :save-pending="ruleEditorSaves.some((save) => save.opening === ruleEditorOpening)"
       @close="closeRuleEditor"
       @save="onRuleEditorSave"
       @test="onTestRule"
@@ -1018,6 +1018,7 @@ import {
   automationDingTalkPersonSubjectLabel,
   automationDingTalkPresetLabel,
   automationLabel,
+  automationLeftSaveFailedMessage,
   automationLastRunChip,
   automationDingTalkRecipientOutcomeText,
   automationDingTalkSaveNotice,
@@ -1941,9 +1942,11 @@ const showRuleEditor = ref(false)
 const editingRule = ref<AutomationRule | null>(null)
 // The editor drawer covers this panel's own error line, so a refused save is handed to the editor to show.
 const ruleEditorSaveError = ref<string | null>(null)
-// Counts the openings of the editor. A save that ends after its editor was left must not touch the next one.
+// Which opening of the editor is on screen. A save that ends after its editor was left must not touch the next one.
 const ruleEditorOpening = ref(0)
-const ruleEditorSaving = ref<number | null>(null)
+let ruleEditorOpenings = 0
+// The saves still on their way: the opening each came from, and its rule (null: a new one).
+const ruleEditorSaves = ref<Array<{ opening: number; ruleId: string | null }>>([])
 const showLogViewer = ref(false)
 const logViewerRuleId = ref('')
 const showGroupDeliveryViewer = ref(false)
@@ -1969,7 +1972,10 @@ function openRuleEditor(rule?: AutomationRule) {
   editingRuleId.value = rule?.id ?? null
   ruleEditorSeed.value = null
   ruleEditorSaveError.value = null
-  ruleEditorOpening.value += 1
+  // A rule opened again while it is still being saved goes back to the opening that waits for that save. What the
+  // editor has now is the version from before it, and saving that would undo the change.
+  const pending = rule ? ruleEditorSaves.value.find((save) => save.ruleId === rule.id) : undefined
+  ruleEditorOpening.value = pending?.opening ?? ++ruleEditorOpenings
   showRuleEditor.value = true
   showForm.value = false
 }
@@ -1998,7 +2004,7 @@ function openRuleEditorFromTemplate(offer: AutomationRuleTemplateOffer) {
   editingRuleId.value = null
   ruleEditorSeed.value = buildAutomationTemplateSeed(offer.template, isZh.value)
   ruleEditorSaveError.value = null
-  ruleEditorOpening.value += 1
+  ruleEditorOpening.value = ++ruleEditorOpenings
   showTemplates.value = false
   showForm.value = false
   showRuleEditor.value = true
@@ -2043,8 +2049,8 @@ function openPersonDeliveryViewerFromLog(ruleId: string) {
 
 async function onRuleEditorSave(payload: Partial<AutomationRule>, meta?: { dingtalkRecipientNotice?: string }) {
   const opening = ruleEditorOpening.value
-  if (ruleEditorSaving.value === opening) return
-  ruleEditorSaving.value = opening
+  if (ruleEditorSaves.value.some((save) => save.opening === opening)) return
+  ruleEditorSaves.value.push({ opening, ruleId: editingRule.value?.id ?? null })
   ruleEditorSaveError.value = null
   try {
     if (editingRule.value?.id) {
@@ -2065,8 +2071,10 @@ async function onRuleEditorSave(payload: Partial<AutomationRule>, meta?: { dingt
   } catch {
     // error ref is set by composable (readable copy for a refused webhook target included)
     if (ruleEditorOpening.value === opening) ruleEditorSaveError.value = error.value
+    // Another rule's editor is on screen: it covers this panel's error line, and its own save clears that line.
+    else ElMessage({ type: 'error', message: automationLeftSaveFailedMessage(payload.name, error.value, isZh.value), duration: 8000, showClose: true })
   } finally {
-    if (ruleEditorSaving.value === opening) ruleEditorSaving.value = null
+    ruleEditorSaves.value = ruleEditorSaves.value.filter((save) => save.opening !== opening)
   }
 }
 

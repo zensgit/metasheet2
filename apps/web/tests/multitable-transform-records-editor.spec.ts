@@ -1033,7 +1033,12 @@ describe('transform_records rule editor', () => {
       })
       await flush()
       expect(blockText(later.container, 'callConnection:write_back_incomplete:0')).toBe('')
-      expect(blockText(later.container, 'callConnection:write_back_incomplete:1')).toContain('有一行写回还没填完')
+      expect(blockText(later.container, 'callConnection:write_back_incomplete:1'), 'the second read shows no write-back lines to complete').toBe('')
+      expect(blockText(later.container, 'callConnection:row_input:1')).toBe('')
+      expect(blockText(later.container, 'callConnection:row_late:1')).toContain('点选行只能设在第一个「读取外部连接」上')
+      ;(ccPanel(later.container, 1).querySelector('[data-field="callConnectionRowRemove"]') as HTMLButtonElement).click()
+      await flush()
+      expect(blockText(later.container, 'callConnection:row_late:1')).toBe('')
     })
 
     it('leaves a field a person cannot write out of the write-back list, and keeps one already stored', async () => {
