@@ -777,7 +777,7 @@ describe('BOM备料 接入向导「开始使用」(P0-4)', () => {
     expect(card).not.toBeNull()
     const text = card.textContent ?? ''
     expect(text).not.toContain('真的跑通了一次')
-    expect(text).not.toContain('确认队列')
+    expect(text).not.toContain('数据冲突确认')
     expect(card.querySelector('[data-testid="stock-prep-getting-started-complete-verdict"]')?.textContent).toContain('没有失败')
     expect(text).toContain('5 步要人来做')
     expect(text).toContain('由随版本发布的脚本判定')
@@ -1201,7 +1201,7 @@ describe('BOM备料 接入向导「开始使用」(P0-4)', () => {
     const payload = h.copied[0]
     expectValuesFree(payload)
     expect(payload).toContain('/stock-prep')
-    expect(payload).not.toContain('确认队列')
+    expect(payload).not.toContain('数据冲突确认')
     expect(payload).not.toContain('装好了')
   })
 

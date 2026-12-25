@@ -3,7 +3,7 @@
 <template>
   <StockPreparationYidaTargetEditor
     v-if="c.editing && c.state && c.client" ref="editor" :state="c.state" :client="c.client" :session-client="c.sessionClient"
-    :sheet-id="sheetId" :views="views" :fields="fields" :targets="c.targets" :existing="c.editing.target" :previous="c.editing.setting"
+    :sheet-id="sheetId" :views="views" :fields="c.columns" :targets="c.targets" :existing="c.editing.target" :previous="c.editing.setting"
     @registered="c.targets = $event" @busy="c.busy = $event" @close="c.editing = null" @saved="c.saved"
   />
   <div v-else-if="manage" class="sp-target-settings__tools">
@@ -64,13 +64,12 @@ import { useLocale } from '../../../composables/useLocale'
 import type { YidaTargetSettingsController } from '../../../composables/useYidaTargetSettings'
 import type { YidaOwnerTarget } from '../../../services/integration/yidaOwner'
 import type { YidaTargetSetting } from '../../../services/integration/yidaTargetSettings'
-import type { MetaField, MetaView } from '../../../multitable/types'
+import type { MetaView } from '../../../multitable/types'
 import StockPreparationYidaTargetEditor from './StockPreparationYidaTargetEditor.vue'
 
 const props = withDefaults(defineProps<{
   controller: YidaTargetSettingsController
   sheetId: string
-  fields: readonly MetaField[]
   views: readonly MetaView[]
   /** False shows the messages only, while the sheet dialog is choosing records to push. */
   manage?: boolean
@@ -86,7 +85,7 @@ const editor = ref<InstanceType<typeof StockPreparationYidaTargetEditor>>()
 
 function columnName(setting: YidaTargetSetting, source: string) {
   const column = setting.columns.find(item => item.source === source)
-  return props.fields.find(field => field.id === column?.fieldId)?.name ?? '列不可用'
+  return c.value.columns.find(field => field.id === column?.fieldId)?.name ?? '列不可用'
 }
 /** Only asks. The host closes, and once it has disposed the controller this does not ask again. */
 function mayLeave(): boolean {

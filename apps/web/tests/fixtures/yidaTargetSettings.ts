@@ -21,6 +21,8 @@ export function setting(slot: number, override: Partial<YidaTargetSetting> = {})
   return { sheetId: 'sheet1', targetRef: id(slot), connectionId: connection.connectionId, name: '目标' + slot,
     enabled: true, version: 1, ...buildTargetMapping(dir, rows, fields, slot === 1), ...override }
 }
+/** One sheet's settings as the server lists them, with the columns this account may use. */
+export const settingsList = (settings: unknown[], columnIds: unknown = fields.map(field => field.id)) => ({ settings, columnIds })
 export const draft = (slot: number) => ({ targetRef: id(10 + slot), operationId: id(20 + slot), status: 'unverified',
   identityKind: 'local-unverified', canSend: false, canApply: false, tokenIssued: false, externalWriteAttempted: false,
   rowCount: 1, rows: [{ index: 0, rowKey: id(30 + slot) }], reused: false })
