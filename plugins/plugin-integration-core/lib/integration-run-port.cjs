@@ -31,7 +31,7 @@
  */
 
 // R-69 1c (I5 ruling N4): `review_pending` (a written change awaits its review, #6791) is held, as the scheduled pull
-// logs it skipped_review_pending — human work on the 拉取待确认 page, never applicable (the dry run mints no token).
+// logs it skipped_review_pending — human work on the 物料变更确认 page, never applicable (the dry run mints no token).
 const HELD_DRY_RUN_STATUSES = new Set(['manual_confirm_required', 'suspended', 'large_bom_bounded', 'review_pending'])
 const HELD_REFUSAL_CODES = new Map([
   ['STOCK_PREPARATION_PROJECT_ABSENT', 'project_absent'],

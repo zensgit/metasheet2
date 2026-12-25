@@ -133,7 +133,7 @@ export function inferYidaSource(row: YidaSheetMapping, fields: readonly MetaFiel
   return standard?.type === rowType(row) ? standard.source : ''
 }
 
-/** Only the current view's readable fields are passed in. Never replace a saved or manual choice. */
+/** Only columns this account can read are passed in. Never replace a saved or manual choice. */
 export function autoMatchYidaRows(rows: YidaSheetMapping[], fields: readonly MetaField[], primary: boolean): number {
   const used = new Set(rows.map(row => row.fieldId).filter(Boolean))
   const reserved = new Set(rows.map(row => row.source).filter(Boolean))

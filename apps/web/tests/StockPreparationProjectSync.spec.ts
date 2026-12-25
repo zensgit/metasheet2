@@ -391,7 +391,7 @@ describe('項目接入 — the four-step import run', () => {
     expect(plainOf('BATCH_ARCHIVE_PREVIOUS_INCOMPLETE').enNext).toContain('repair procedure')
     expect(plainOf('BATCH_ARCHIVE_SOURCE_BINDING_SPLIT').zhNext).toContain('数据从哪里来')
     expect(plainOf('BATCH_ARCHIVE_SOURCE_BINDING_SPLIT').enNext).toContain('Where the data comes from')
-    expect(plainOf('BATCH_ARCHIVE_PLAN_NOT_READY').zhNext).toContain('确认队列')
+    expect(plainOf('BATCH_ARCHIVE_PLAN_NOT_READY').zhNext).toContain('数据冲突确认')
   })
 
   // ---- review round 1, blockers 6-8: the ledger refusals are not "a copy was kept" --------------
