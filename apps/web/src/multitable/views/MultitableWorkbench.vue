@@ -2579,8 +2579,8 @@ function consumeYidaSettingsEntry(opened: boolean) {
   const { path, query, hash } = router.currentRoute.value
   void router.replace({ path, query: { ...query, stockPrepYida: undefined }, hash })
   if (!opened) showError(isZh.value
-    ? '暂时无法打开宜搭推送与配置，请到备料工作台「数据来源与体检」里的「宜搭首次接入」核对首次接入和权限。'
-    : 'Yida settings unavailable. Check first-time setup and permissions in “First-time Yida setup”, under “Sources & Health Check” in the stock preparation workbench.')
+    ? '暂时无法打开宜搭推送与配置，请到备料工作台「数据来源与体检」里的「宜搭首次接入」核对首次接入和权限。只有首次接入时登记的负责人账号可以配置。'
+    : 'Yida settings unavailable. Check first-time setup and permissions in “First-time Yida setup”, under “Sources & Health Check” in the stock preparation workbench. Only the owner account registered there can configure Yida.')
 }
 const canOpenYidaTargets = computed(() => activeViewType.value === 'grid' && caps.canExport.value
   && workbench.capabilities.value?.canRead === true && workbench.capabilities.value.canExport === true
