@@ -118,6 +118,7 @@ const props = defineProps<{
   fields: readonly MetaField[]
   primary: boolean
   saved: boolean
+  reread?: boolean
   disabled: boolean
   issue: string
   unsupported: number
@@ -141,7 +142,7 @@ watch(rows, list => {
   expanded.value = new Set(list.filter(row => row.fieldId || row.yidaRequired || (props.primary && row.source)).map(row => row.target))
   adding.value = false
   advanced.value = false
-  message.value = props.saved ? '已加载上次保存的对应关系。' : matchedMessage(mapped.value.length)
+  message.value = props.reread ? '' : props.saved ? '已加载上次保存的对应关系。' : matchedMessage(mapped.value.length)
 }, { immediate: true })
 watch([rows, () => props.fields], () => { preview.value = false }, { deep: true })
 

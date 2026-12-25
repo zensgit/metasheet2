@@ -622,6 +622,77 @@ describe('StockPreparationDispositionPanel', () => {
   })
 })
 
+describe('built-in plans in the settings editor', () => {
+  type Stored = Configuration & { builtinOverrides?: Partial<Record<DispositionPlan['preset'], DispositionPlan>> }
+  const renamed: DispositionPlan = { ...defaultPlan('std'), name: 'Workshop', overrides: { version_changed: 'must' } }
+  async function mountSettings(configuration: Stored, canSave = true) {
+    const onSave = vi.fn((_value: Stored) => undefined)
+    mountRoot(() => h(StockPreparationDispositionPanel, {
+      rows: [], settingsOnly: true, scopeKey: 'scope', isZh: true, configuration, canSave, onSave,
+    }))
+    await nextTick()
+    return onSave
+  }
+  const name = () => host.querySelector<HTMLInputElement>('[data-testid="stock-prep-rule-name"]')!
+  const changed = () => host.querySelector('[data-testid="stock-prep-rule-builtin"]')
+  const plans = () => Array.from(host.querySelectorAll('.choices button')).map(el => el.textContent?.trim())
+
+  it('fixes the name of a built-in plan and leaves a saved copy renamable', async () => {
+    const saved = [{ ...defaultPlan('spare'), name: 'Copy' }]
+    const onSave = await mountSettings({ active: defaultPlan('std'), saved })
+    expect(name().readOnly).toBe(true)
+    expect(host.textContent).toContain('内置方案不能直接改名')
+    expect(changed()).toBeNull()
+    await click('Copy')
+    expect(name().readOnly).toBe(false)
+    expect(host.textContent).not.toContain('内置方案不能直接改名')
+    name().value = 'Renamed copy'
+    name().dispatchEvent(new Event('input'))
+    await click('保存')
+    const copy = { ...saved[0], name: 'Renamed copy' }
+    expect(onSave.mock.calls).toEqual([[{ active: copy, saved: [copy] }]])
+  })
+
+  it.each([
+    ['its own slot', { active: renamed, saved: [], builtinOverrides: { std: renamed } }],
+    ['the active plan only', { active: renamed, saved: [] }],
+  ])('shows a built-in renamed earlier, stored in %s, and saves it unchanged', async (_label, stored) => {
+    const onSave = await mountSettings(stored)
+    expect(plans()).toEqual(['Workshop', '非标设备', '售后备件'])
+    expect(host.querySelector('[data-testid="stock-prep-rule-renamed-builtin"]')?.textContent).toContain('「Workshop」基于标准设备')
+    expect(changed()?.textContent).toContain('基于标准设备')
+    expect(name().value).toBe('Workshop')
+    expect(name().readOnly).toBe(true)
+    await click('保存')
+    expect(onSave.mock.calls).toEqual([[{ active: renamed, saved: [], builtinOverrides: { std: renamed } }]])
+  })
+
+  it('restores the built-in only when it is saved, and keeps the other changed plans and copies', async () => {
+    const custom: DispositionPlan = { ...defaultPlan('custom'), overrides: { version_changed: 'warn' } }
+    const saved = [{ ...defaultPlan('std'), name: 'Copy' }]
+    const onSave = await mountSettings({ active: renamed, saved, builtinOverrides: { std: renamed, custom } })
+    await click('恢复默认')
+    expect(onSave).not.toHaveBeenCalled()
+    expect(name().value).toBe('标准设备')
+    expect(changed()).toBeNull()
+    expect(host.textContent).toContain('点「保存」后生效')
+    await click('取消')
+    expect(name().value).toBe('Workshop')
+    await click('恢复默认')
+    await click('保存')
+    expect(onSave.mock.calls).toEqual([[{ active: defaultPlan('std'), saved, builtinOverrides: { custom } }]])
+    // A built-in changed under its own name offers the same way back.
+    await click('非标设备（已调整）')
+    expect(changed()?.textContent).toContain('基于非标设备')
+  })
+
+  it('tells a reader which built-in was changed without offering to restore it', async () => {
+    await mountSettings({ active: renamed, saved: [] }, false)
+    expect(changed()?.textContent).toContain('基于标准设备')
+    expect(host.querySelector('[data-testid="stock-prep-rule-restore"]')).toBeNull()
+  })
+})
+
 describe('Order disposition level filters', () => {
   it('keeps human-owned columns fixed when editing a registered order', async () => {
     const { api } = await mountOrder(undefined, true)

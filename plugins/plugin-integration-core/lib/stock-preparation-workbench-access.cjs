@@ -390,6 +390,14 @@ const STOCK_PREP_WORKBENCH_CAPABILITIES = Object.freeze([
     path: '/api/integration/stock-preparation/projects/:projectNo/target/material-change-rules',
     control: 'stock-prep-project-material-change-rules-set',
   }),
+  // The list of sheets and the plan each one uses: the same readers as one project's settings.
+  Object.freeze({
+    capability: 'projectTarget.materialChangeRulesUsage',
+    code: STOCK_PREP_PULL,
+    method: 'GET',
+    path: '/api/integration/stock-preparation/material-change-rules/usage',
+    control: 'stock-prep-material-change-rules-usage',
+  }),
   Object.freeze({
     // 批次标识 BI-1b (design §8.7; register R-65): the pull-batch STATUS read of one project sheet — whether its two batch
     // columns are present / locked / visible, its ledger state and its values-free row classes. ADMIN (the install it

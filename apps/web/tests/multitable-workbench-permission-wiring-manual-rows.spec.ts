@@ -242,7 +242,7 @@ const withBlock = (block: Record<string, unknown> = BLOCK, caps: Record<string, 
 let app: VueApp<Element> | null = null
 let container: HTMLDivElement | null = null
 const workbenchRef = ref<InstanceType<typeof MultitableWorkbench> | null>(null)
-const routeProps = ref<{ baseId?: string; sheetId?: string; viewId?: string; recordId?: string }>({})
+const routeProps = ref<{ baseId?: string; sheetId?: string; viewId?: string; batchRows?: string; recordId?: string }>({})
 
 async function mount(viewType: string, capabilities: Record<string, unknown>, prepared = createWorkbenchMock(viewType, capabilities)): Promise<void> {
   workbenchMock = prepared
@@ -3591,6 +3591,35 @@ describe('Workbench manual rows filter', () => {
     expect(gridMock.setManualRowsOnly).toHaveBeenLastCalledWith(false)
     expect(captured.MetaGridTable!['manual-row-filter-available']).toBe(false)
     expect(workbenchMock.client.aggregateView).toHaveBeenLastCalledWith(expect.objectContaining({ manualRowsOnly: undefined }))
+  })
+})
+
+describe('Workbench batch rows', () => {
+  const banner = () => container!.querySelector('[data-testid="batch-rows-banner"]')
+  it('scopes the grid, the footer totals and the banner to the linked batch until the whole table is asked for', async () => {
+    useLocale().setLocale('zh-CN')
+    routeProps.value = { sheetId: 'sheet_wb', viewId: 'view_wb', batchRows: 'instance-1' }
+    Object.assign(gridMock, { batchRowsTotal: ref(3), loadError: ref(null) })
+    await mount('grid', WRITER_CAPS)
+    workbenchMock.views.value[0].config = { aggregations: { [F.total]: 'sum' } }
+    await flushUi()
+    const scope = (capturedGridOptions as unknown as { batchRows: { value: string | undefined } }).batchRows
+    expect(scope.value).toBe('instance-1')
+    expect(banner()?.textContent).toContain('本批 3 条，当前显示 2 条')
+    expect(banner()?.textContent).toContain('其余 1 条')
+    expect(workbenchMock.client.aggregateView).toHaveBeenLastCalledWith(expect.objectContaining({ batchRows: 'instance-1' }))
+
+    ;(gridMock as unknown as { loadError: { value: unknown } }).loadError.value = { kind: 'failed', batchRows: true }
+    await flushUi()
+    expect(banner()?.getAttribute('role')).toBe('alert')
+    expect(banner()?.textContent).toContain('无法只显示本批记录')
+    expect(container!.querySelector('[data-testid="workbench-view-load-error"]')).toBeNull()
+
+    container!.querySelector<HTMLButtonElement>('[data-testid="batch-rows-show-all"]')!.click()
+    await flushUi()
+    expect(scope.value).toBeUndefined()
+    expect(banner()).toBeNull()
+    expect(workbenchMock.client.aggregateView).toHaveBeenLastCalledWith(expect.objectContaining({ batchRows: undefined }))
   })
 })
 

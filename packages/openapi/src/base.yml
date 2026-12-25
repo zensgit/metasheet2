@@ -4671,6 +4671,15 @@ components:
           type: array
           items:
             type: string
+        batchRows:
+          type: object
+          description: Present only on a `batchRows` read.
+          properties:
+            total:
+              type: integer
+              minimum: 0
+              description: Number of records of the batch this reader can read. Hidden records are not counted.
+          required: [total]
         capabilityOrigin:
           $ref: '#/components/schemas/MultitableCapabilityOrigin'
         permissions:
@@ -6021,6 +6030,15 @@ components:
         groupId: { type: string, format: uuid }
         sheetId: { type: string }
         viewId: { type: string, description: View the source table opens in. Absent when the caller has no view of it to open. }
+        hiddenFieldIds:
+          type: array
+          items: { type: string }
+          description: Returned columns that the stock preparation fill view hides. Absent when there are none.
+        groupFieldIds:
+          type: array
+          items: { type: string }
+          description: Returned columns the batch was grouped by. Absent when there are none.
+        approvalStep: { type: boolean, enum: [true], description: Present while a single approval step is current. Nothing can be filled in there. }
         fields:
           type: array
           items: { $ref: '#/components/schemas/MultitableBatchField' }
