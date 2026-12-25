@@ -1405,6 +1405,23 @@ suite('MO-A3a home organization: nothing crosses into another company (real tabl
         .toEqual({ aliceReviewedInR1: 1, aliceIsActiveAfterR2: true })
     })
 
+    it('an id padded with ordinary spaces is issued no session, so trimming it cannot name another organization', async () => {
+      await setMode('shadow')
+      const base = `corppad${uid()}`
+      await newOrg(` ${base}`)
+      await newOrg(base)
+      const user = await newUser()
+      await q(`INSERT INTO user_orgs (user_id, org_id, is_active) VALUES ($1, $2, true)`, [user.id, ` ${base}`])
+      const bare = await authService.login(user.email, PASSWORD)
+      const hinted = await authService.login(user.email, PASSWORD, { tenantId: ` ${base}` })
+      expect([bare?.user.tenantId ?? null, hinted?.user.tenantId ?? null]).toEqual([null, null])
+      // A malformed id left in the registry would keep a later case from closing it.
+      await q(`DELETE FROM user_orgs WHERE user_id = $1`, [user.id])
+      await q(`DELETE FROM user_home_org WHERE user_id = $1`, [user.id])
+      await q(`DELETE FROM orgs WHERE org_id IN ($1, $2)`, [` ${base}`, base])
+      await setMode('enforcing')
+    })
+
     it('the group destination routes refuse an organization outside the home, named or not', async () => {
       await setMode('enforcing')
       const orgA = await newOrg(`org-f4c-a-${uid()}`)
