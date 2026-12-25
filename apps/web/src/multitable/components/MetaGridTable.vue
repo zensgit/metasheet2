@@ -65,7 +65,7 @@
               @click="emit('select-record', item.row.id)"
             >
               <td v-if="enableMultiSelect" class="meta-grid__check-col" @click.stop @contextmenu="onRowContext($event, item.row.id)">
-                <input type="checkbox" :checked="selectedIds.has(item.row.id)" :disabled="!rowAllowsAnyBulkAction(item.row.id)" @change="toggleSelectRow(item.row.id)" />
+                <input type="checkbox" :checked="selectedIds.has(item.row.id)" :disabled="!rowAllowsAnyBulkAction(item.row.id)" @auxclick.prevent @change="toggleSelectRow(item.row.id)" />
               </td>
               <td
                 class="meta-grid__row-num"
@@ -230,7 +230,7 @@
               @click="emit('select-record', row.id)"
             >
               <td v-if="enableMultiSelect" class="meta-grid__check-col" :style="isFrozenRow(ri) ? { position: 'sticky', top: `${frozenRowTop(ri)}px`, zIndex: '3' } : undefined" @click.stop @contextmenu="onRowContext($event, row.id)">
-                <input type="checkbox" :checked="selectedIds.has(row.id)" :disabled="!rowAllowsAnyBulkAction(row.id)" @change="toggleSelectRow(row.id)" />
+                <input type="checkbox" :checked="selectedIds.has(row.id)" :disabled="!rowAllowsAnyBulkAction(row.id)" @auxclick.prevent @change="toggleSelectRow(row.id)" />
               </td>
               <td
                 class="meta-grid__row-num"
