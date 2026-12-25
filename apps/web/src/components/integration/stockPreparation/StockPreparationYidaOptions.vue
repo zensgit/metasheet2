@@ -19,6 +19,7 @@
     </div>
     <p v-if="projectCode">请填写宜搭表单中实际可选的编号，每行一个，不要填写「设备编号」或「项目号」这样的字段名。</p>
     <p v-else>请填写宜搭表单里可选的文字，不要填写字段名。</p>
+    <p>系统不会与宜搭核对这些选项，请从宜搭表单的选项设置中原样复制。</p>
     <p v-if="mode === 'original'">按「{{ sourceLabel }}」的值匹配宜搭选项。</p>
     <p v-else-if="mode === 'fixed'">「{{ sourceLabel }}」有值时，统一选用下列选项。</p>
     <p v-else>为「{{ sourceLabel }}」中的每个来源值选择对应的宜搭选项。未配置对应的值将阻断推送。</p>
@@ -70,7 +71,7 @@ import { computed, ref, watch } from 'vue'
 import { resolveYidaSelection } from '../../../../../../plugins/plugin-integration-core/lib/yida-static-plan.mjs'
 import { isYidaChoice, yidaChoiceIssue, yidaTargetOptions, type YidaSheetMapping } from '../../../services/integration/yidaTargetSettings'
 
-const props = defineProps<{ row: YidaSheetMapping; disabled: boolean; sourceLabel: string }>()
+const props = defineProps<{ row: YidaSheetMapping; disabled: boolean; sourceLabel: string; identity?: boolean }>()
 const emit = defineEmits<{
   change: [patch: Partial<Pick<YidaSheetMapping, 'optionsText' | 'selection'>>]
 }>()
@@ -96,7 +97,7 @@ const options = computed(() => yidaTargetOptions(props.row.optionsText))
 const choices = computed(() => [...new Set(options.value)])
 const projectCode = computed(() => /项目号|项目编号|设备编号/u.test(props.sourceLabel) || /设备编号/u.test(props.row.label))
 const missingOptions = (values: string[]) => [...new Set(values.filter(value => !choices.value.includes(value)))]
-const issue = computed(() => yidaChoiceIssue(props.row))
+const issue = computed(() => yidaChoiceIssue(props.row, props.identity))
 const multiple = computed(() => props.row.control === 'checkbox' || props.row.control === 'multiSelect')
 const groups = computed(() => {
   const selection = props.row.selection

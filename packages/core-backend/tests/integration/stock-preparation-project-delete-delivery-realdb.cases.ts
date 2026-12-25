@@ -131,6 +131,75 @@ export async function mountProjectPullHttp(pinned: PinnedServer, fixture: Projec
     tableAction: '/api/integration/table-actions/' + actionId, dropConfirmResponse: (drop: boolean) => { loseConfirmResponse = drop } }
 }
 
+/**
+ * Two first pulls of one project at once: both look before the sheet exists, the second ensures after the first is done
+ * (and, with `archive`, after its sheet was archived). The second leaves everything about that sheet as it is.
+ */
+export async function exerciseTwoFirstCreates(pinned: PinnedServer, fixture: ProjectDeleteTestStack, scope: Scope,
+  { archive, facts }: { archive: boolean; facts: (sheetId: string) => Promise<unknown> }) {
+  await fixture.admitAdmins(scope.tenantId)
+  const multitable = fixture.context.api.multitable!
+  const objectId = load('stock-preparation-project-targets').deriveProjectSheetObjectId(scope.tenantId, scope.projectNo)
+  let arrived = 0
+  let bothArrived!: () => void
+  let firstDone!: () => void
+  const both = new Promise<void>(resolve => { bothArrived = resolve })
+  const first = new Promise<void>(resolve => { firstDone = resolve })
+  let before: unknown
+  const provisioning = { ...multitable.provisioning, async ensureObject(input: Parameters<typeof multitable.provisioning.ensureObject>[0]) {
+    if (input.descriptor.id !== objectId) return multitable.provisioning.ensureObject(input)
+    arrived += 1
+    if (arrived === 2) {
+      bothArrived()
+      await first
+      if (archive) await fixture.registry.archive({ ...scope, actorId: scope.actor })
+      before = await facts((await fixture.registry.get(scope)).sheetId)
+    } else await both
+    return multitable.provisioning.ensureObject(input)
+  } }
+  const context = { ...fixture.context, api: { ...fixture.context.api, multitable: { ...multitable, provisioning } } }
+  const { post, prefix } = await mountProjectPullHttp(pinned, { ...fixture, context }, scope)
+  const old = process.env.MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED
+  process.env.MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED = 'true'
+  try {
+    const answers = await Promise.all([1, 2].map(() => post(prefix + '/target').send({}).then(answer => { firstDone(); return answer })))
+    expect(arrived).toBe(2)
+    const [created, refused] = answers.sort((a, b) => a.status - b.status)
+    expect([created.status, refused.status, refused.body.error?.code]).toEqual([201, 409, 'STOCK_PREPARATION_PROJECT_TARGET_EXISTS'])
+    const rows = await fixture.registry.list({ tenantId: scope.tenantId })
+    expect(rows.map((row: { projectNo: string; sheetId: string; status: string }) => [row.projectNo, row.sheetId, row.status]))
+      .toEqual([[scope.projectNo, created.body.data.sheetId, archive ? 'archived' : 'active']])
+    expect(before).toBeDefined()
+    expect(await facts(created.body.data.sheetId)).toEqual(before)
+  } finally {
+    if (old === undefined) delete process.env.MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED
+    else process.env.MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED = old
+  }
+}
+
+/** The browser sends an apply again when its connection drops: the second copy is refused and the first one's outcome stays. */
+export async function exerciseSameApplyTwice(pinned: PinnedServer, fixture: ProjectDeleteTestStack, scope: Scope) {
+  const target = await fixture.dedicated(scope, false)
+  const { post, tableAction } = await mountProjectPullHttp(pinned, fixture, scope)
+  const old = process.env.MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED
+  process.env.MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED = 'true'
+  try {
+    const parameters = { projectNo: scope.projectNo }
+    const dry = await post(tableAction + '/dry-run').send({ parameters }).expect(200)
+    const body = { parameters, confirm: { dryRunToken: dry.body.data.dryRunToken, dryRunRevision: dry.body.data.revision } }
+    await post(tableAction + '/apply').send(body).expect(200)
+    const applied = await fixture.registry.get(scope)
+    expect(applied).toMatchObject({ lastPullOutcome: 'applied', lastPullCode: null })
+    const second = await post(tableAction + '/apply').send(body).expect(409)
+    expect(second.body.error.code).toBe('TABLE_ACTION_DRY_RUN_TOKEN_INVALID')
+    expect(await fixture.registry.get(scope)).toMatchObject({ lastPullOutcome: 'applied', lastPullCode: null, lastPullAt: applied.lastPullAt })
+    expect(await fixture.records.queryRecords({ sheetId: target.sheetId })).toHaveLength(1)
+  } finally {
+    if (old === undefined) delete process.env.MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED
+    else process.env.MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED = old
+  }
+}
+
 export async function exerciseProjectDeleteDelivery(pinned: PinnedServer, fixture: ProjectDeleteTestStack, scope: Scope) {
   const { records, registry, auditStore } = fixture
   const collision = { ...scope, projectNo: 'create-delete-race' }

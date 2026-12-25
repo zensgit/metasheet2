@@ -287,6 +287,7 @@ LoginView.spec.ts
 managementRouteGuardFailClosed.spec.ts
 materialChangeRules.spec.ts
 materialDisposition.spec.ts
+materialRulePlans.spec.ts
 materialRulesHistoryContract.spec.ts
 meta-ai-bulk-labels
 meta-api-error-labels
@@ -403,6 +404,7 @@ multitable-external-context-sync
 multitable-field-config-i18n
 multitable-field-config-panel
 multitable-field-display-i18n
+multitable-field-header-resize
 multitable-field-manager
 multitable-field-validation-panel
 multitable-field-visibility
@@ -511,6 +513,7 @@ multitable-template-center-view
 multitable-template-detail-view
 multitable-template-save-as
 multitable-timeline-view
+multitable-transform-records-editor.spec.ts
 multitable-trash-fe
 multitable-ui
 multitable-view-display-prefs-util
@@ -655,8 +658,10 @@ StockPreparationYidaFieldValue
 StockPreparationYidaOptions
 StockPreparationYidaOwnerSend
 StockPreparationYidaPreview
+StockPreparationYidaProjectSettings
 StockPreparationYidaPushHistory
 StockPreparationYidaTargets
+StockPreparationYidaTargetSettings
 stockPrepDecisionSession.spec.ts
 StockPrepExecutionCheck.spec.ts
 stockPrepFollowup.spec.ts

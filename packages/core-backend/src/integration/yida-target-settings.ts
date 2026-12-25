@@ -6,7 +6,7 @@ import type { Queryable } from '../multitable/automation-durable-dispatcher'
 import { assertAutomationIntegrationActor } from './automation-live-authority'
 import {
   lockYidaInitializationSlot, YidaInitializationError, type YidaInitializationDatabase,
-  type YidaInitializationCode,
+  type YidaInitializationCode, yidaInitializationErrorCode,
 } from './yida-initialization-bootstrap'
 import type { YidaInitializationActor as Actor, YidaInitializationInput, YidaTargetSummary } from './yida-initialization-runtime'
 import type { YidaSavedConnectionResolver } from './yida-saved-connection-runtime'
@@ -26,6 +26,20 @@ type Dependencies = HistoryDependencies & {
 }
 const productKey = ['projectNo', 'componentCode', 'componentName', 'specification', 'material', 'version', 'parentCode']
 function fail(code: YidaInitializationCode = 'INPUT'): never { throw new YidaInitializationError(code) }
+// Why a settings write conflicted, for the causes an owner resolves differently. The refusal itself stays the
+// generic CONFLICT: a page loaded before these reasons rejects an unknown code or a second key in the error body.
+export const YIDA_SETTING_REASON_HEADER = 'X-Yida-Setting-Reason'
+export type YidaSettingReason = 'YIDA_SETTING_CHANGED' | 'YIDA_SETTING_EXISTS' | 'YIDA_SETTING_TARGET_MISMATCH'
+  | 'YIDA_SETTING_CONNECTION_CHANGED'
+const reasons = new WeakMap<object, YidaSettingReason>()
+function conflict(reason: YidaSettingReason): never {
+  const error = new YidaInitializationError('CONFLICT')
+  reasons.set(error, reason)
+  throw error
+}
+export function yidaSettingConflictReason(error: unknown): YidaSettingReason | undefined {
+  return reasons.get(error as object)
+}
 function object(raw: unknown, keys: string[], optional: string[] = []): Row {
   if (!raw || typeof raw !== 'object' || types.isProxy(raw) || Array.isArray(raw)
     || ![Object.prototype, null].includes(Object.getPrototypeOf(raw)) || keys.some(key => !Object.hasOwn(raw, key))) fail()
@@ -211,7 +225,12 @@ export function createYidaTargetSettings(deps: Dependencies) {
       // replacement between this check and the settings transaction must not silently redirect the form read.
       const verified = next ? await deps.verifyTargetConnection(actor, {
         targetRef: target!.targetRef, connectionId: next.connectionId, config: next.config,
-      }, { signal }) : null
+      }, { signal }).catch((error: unknown) => {
+        // The caller's own target list was read just before, so a conflict here is the sealed comparison: another
+        // credential, executor, organization or key mapping than at registration. Which one stays undisclosed.
+        if (yidaInitializationErrorCode(error) === 'YIDA_INITIALIZATION_CONFLICT') conflict('YIDA_SETTING_TARGET_MISMATCH')
+        throw error
+      }) : null
       const scope = [actor.tenantId, actor.actorId, sheetId]
       const rows = await transaction(actor, signal, async (trx, command) => {
         const prior = await trx.query(`SELECT target_ref,version,enabled,definition FROM public.integration_yida_target_settings
@@ -227,12 +246,15 @@ export function createYidaTargetSettings(deps: Dependencies) {
           if (!existing?.enabled || existing.version !== action.version) fail('CONFLICT')
           return [existing]
         }
-        if ((existing?.version ?? 0) !== action.expectedVersion || !existing && !next) fail('CONFLICT')
+        if (existing && existing.version !== action.expectedVersion) {
+          conflict(action.expectedVersion === 0 ? 'YIDA_SETTING_EXISTS' : 'YIDA_SETTING_CHANGED')
+        }
+        if (!existing && (!next || action.expectedVersion !== 0)) fail('CONFLICT')
         if (next) {
           const connection = await deps.resolveSavedConnection(trx, actor.tenantId, next.connectionId)
           if (!connection) fail('CONNECTION_REVOKED')
           if (connection.appType !== target!.appType) fail('APP_MISMATCH')
-          if (connection.version !== verified?.connectionVersion) fail('CONFLICT')
+          if (connection.version !== verified?.connectionVersion) conflict('YIDA_SETTING_CONNECTION_CHANGED')
           if (!deps.hasVerifiedFormRead(actor, { commandId: command, material: connection.material,
             draft: { config: next.config }, attestation: {} })) fail('FORM_READ_REQUIRED')
         }

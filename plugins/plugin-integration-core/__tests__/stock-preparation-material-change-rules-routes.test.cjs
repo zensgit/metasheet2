@@ -8,6 +8,7 @@ const { STOCK_PREP_ADMIN, STOCK_PREP_PULL, STOCK_PREP_OPERATE, STOCK_PREP_READ }
 const tenantId = 'tenant-rules'
 const projectNo = 'PRJ-RULES-1'
 const path = '/api/integration/stock-preparation/projects/:projectNo/target/material-change-rules'
+const usagePath = '/api/integration/stock-preparation/material-change-rules/usage'
 const admin = { id: 'admin-rules', tenantId, permissions: [STOCK_PREP_ADMIN] }
 const puller = { id: 'pull-rules', tenantId, permissions: [STOCK_PREP_READ, STOCK_PREP_OPERATE, STOCK_PREP_PULL] }
 const defaultRules = { active: { preset: 'std', name: '标准设备', overrides: {} }, saved: [] }
@@ -417,6 +418,121 @@ test('an older schema or an unwired store never reports successful persistence',
   for (const request of [get, set]) refusal(await request(), 501, unavailable)
   assert.deepEqual(h.auditAppends, [])
 })
+
+function listUsage(h, extra) {
+  return call(h.routes, 'GET', usagePath, { user: puller, params: {}, body: {}, ...extra })
+}
+
+test('the usage list names each sheet’s plan in one query and never carries rule contents or another tenant', async ({ h, row, sheetId }) => {
+  Object.assign(row, { material_change_rules: rules, material_change_rules_version: 3, note: 'planted-secret' })
+  const seed = (no, patch, options) => {
+    const seeded = h.seedRegistryRow(no, options)
+    return Object.assign(h.registryRows().at(-1), {
+      material_change_rules: null, material_change_rules_version: 0, material_change_rules_history: [], ...patch,
+    }) && seeded.sheetId
+  }
+  const archivedSheet = seed('PRJ-RULES-2', {}, { archived: true })
+  // Two registrations of one sheet: neither project can edit its rules, even though one is archived.
+  seed('PRJ-RULES-3', { sheet_id: archivedSheet })
+  seed('PRJ-ELSEWHERE', { material_change_rules: { ...rules, active: { ...rules.active, name: 'Other tenant plan' } },
+    material_change_rules_version: 1, sheet_id: sheetId }, { tenant: 'tenant-elsewhere' })
+  h.db.calls.length = 0
+  const result = await listUsage(h, { query: { tenantId, workspaceId: 'synthetic-workspace' } })
+  assert.equal(result.statusCode, 200, JSON.stringify(result.body))
+  assert.equal(result.headers['Cache-Control'], 'private, no-store')
+  const standard = { readable: true, version: 0, plan: { name: '标准设备', preset: 'std', adjusted: false }, copies: [], origin: null }
+  const [, second, third] = h.registryRows()
+  assert.deepEqual(result.body.data, { count: 3, items: [
+    { projectNo, targetId: row.id, sheetId, status: 'active', shared: false, readable: true, version: 3,
+      plan: { name: 'Synthetic active', preset: 'custom', adjusted: true }, copies: ['Synthetic spare'], origin: null },
+    { projectNo: 'PRJ-RULES-2', targetId: second.id, sheetId: archivedSheet, status: 'archived', shared: true, ...standard },
+    { projectNo: 'PRJ-RULES-3', targetId: third.id, sheetId: archivedSheet, status: 'active', shared: true, ...standard },
+  ] })
+  assert.doesNotMatch(JSON.stringify(result.body), /version_changed|parent_changed|overrides|planted-secret|Other tenant plan/)
+  assert.equal(h.db.calls.length, 1, 'one query serves the whole list')
+  assert.deepEqual(h.auditAppends, [])
+})
+
+test('the usage list says whether a plan was adjusted, not merely saved, without listing the change', async ({ h, row }) => {
+  const adjusted = async (preset, choices) => {
+    Object.assign(row, { material_change_rules_version: 2,
+      material_change_rules: { active: { preset, name: 'Synthetic plan', overrides: {}, ...choices }, saved: [] } })
+    const { body } = await listUsage(h)
+    assert.deepEqual(Object.keys(body.data.items[0].plan), ['name', 'preset', 'adjusted'])
+    return body.data.items[0].plan.adjusted
+  }
+  // A choice put back to the default stays written in the document.
+  for (const [preset, same, changed] of [
+    ['std', {}, { overrides: { version_changed: 'must' } }],
+    ['std', { overrides: { version_changed: 'warn', removed: 'must' } }, { actions: { quantity_increase: 'choose' } }],
+    ['spare', { actions: { quantity_increase: 'independent', spec_changed: 'choose' } }, { actions: { quantity_increase: 'supplement' } }],
+    ['custom', { manual: { arrival_date: 'reconfirm', owner: 'keep' } }, { manual: { owner: 'reassign' } }],
+  ]) {
+    assert.equal(await adjusted(preset, same), false, JSON.stringify(same))
+    assert.equal(await adjusted(preset, changed), true, JSON.stringify(changed))
+  }
+})
+
+test('one damaged document marks its own row and leaves the rest of the usage list readable', async ({ h, row }) => {
+  h.seedRegistryRow('PRJ-RULES-2')
+  Object.assign(h.registryRows()[1], { material_change_rules: { ...rules, extra: 'planted-secret' }, material_change_rules_version: 2 })
+  const { statusCode, body } = await listUsage(h)
+  assert.equal(statusCode, 200)
+  assert.deepEqual(body.data.items.map(item => [item.projectNo, item.readable, item.version, item.plan, item.copies]), [
+    [projectNo, true, 0, { name: '标准设备', preset: 'std', adjusted: false }, []],
+    ['PRJ-RULES-2', false, null, null, []],
+  ])
+  assert.doesNotMatch(JSON.stringify(body), /planted-secret|Synthetic/)
+  // A database without the settings columns is an outage for every sheet, not a list of damaged ones.
+  delete row.material_change_rules_version
+  refusal(await listUsage(h), 501, unavailable)
+  h.projectTargetStore.listMaterialChangeRulesUsage = async () => { throw new Error('planted-secret') }
+  refusal(await listUsage(h), 500, 'STOCK_PREPARATION_ROUTE_FAILED')
+  h.projectTargetStore.listMaterialChangeRulesUsage = undefined
+  refusal(await listUsage(h), 501, unavailable)
+})
+
+test('the usage list keeps the gate, tenant and membership checks of the single-project read', async ({ h }) => {
+  refusal(await listUsage(h, { user: undefined }), 401)
+  refusal(await listUsage(h, { user: { ...puller, permissions: [STOCK_PREP_READ, STOCK_PREP_OPERATE] } }), 403, 'FORBIDDEN')
+  for (const query of [{ history: 'previous' }, { projectNo }, { sheetId: 'other' }, { tenantId: [tenantId] }, { tenantId: ' ' }]) {
+    refusal(await listUsage(h, { query }), 400, invalid)
+  }
+  refusal(await listUsage(h, { body: { tenantId } }), 400, invalid)
+  refusal(await listUsage(h, { query: { tenantId: 'tenant-elsewhere' } }), 403, 'OPERATOR_SCOPE_TENANT_MISMATCH')
+  refusal(await listUsage(h, { authenticatedTenantId: 'tenant-elsewhere' }), 403, 'OPERATOR_SCOPE_TENANT_CONTRADICTED')
+  refusal(await listUsage(h, { user: { ...admin, tenantId: null } }), 403, 'OPERATOR_SCOPE_TENANT_REQUIRED')
+  const directory = h.services.tenantPrincipalDirectory
+  directory.verifyTenantMembership = async () => ({ member: false })
+  refusal(await listUsage(h, { authenticatedTenantId: tenantId }), 403, 'OPERATOR_SCOPE_TENANT_MEMBERSHIP_DENIED')
+  assert.deepEqual(h.db.calls, [], 'every refusal precedes the registry')
+  // Membership that ends while the list is being read withholds the list.
+  let member = true
+  directory.verifyTenantMembership = async () => ({ member })
+  const read = h.projectTargetStore.listMaterialChangeRulesUsage
+  h.projectTargetStore.listMaterialChangeRulesUsage = async input => {
+    const items = await read(input)
+    member = false
+    return items
+  }
+  refusal(await listUsage(h, { authenticatedTenantId: tenantId }), 403, 'OPERATOR_SCOPE_TENANT_MEMBERSHIP_DENIED')
+  // So does losing the pull tier, even while the person stays in the tenant.
+  const caller = { ...puller }
+  member = true
+  h.projectTargetStore.listMaterialChangeRulesUsage = async input => {
+    const items = await read(input)
+    caller.permissions = [STOCK_PREP_READ, STOCK_PREP_OPERATE]
+    return items
+  }
+  refusal(await listUsage(h, { user: caller }), 403)
+})
+
+async function verifyUsageListOff({ h }) {
+  refusal(await listUsage(h), 404, 'STOCK_PREPARATION_PROJECT_SHEETS_DISABLED')
+  assert.deepEqual(h.db.calls, [])
+  assert.deepEqual(h.tenantDirectoryCalls, [])
+}
+test('the usage list is off with the project-sheets switch, before any I/O', verifyUsageListOff, { switchOn: false })
 
 test('missing audit support or vocabulary blocks writes before updating the registry', async ({ h, set, row }) => {
   const audit = h.services.stockPreparationAuditStore

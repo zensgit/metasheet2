@@ -365,6 +365,11 @@ async function main() {
     assert.equal(sourceBindingRefusalReason(activeSystem({ role: 'target' })), 'role_ineligible')
     assert.equal(sourceBindingRefusalReason(activeSystem({ status: 'inactive' })), 'not_active')
     assert.equal(sourceBindingRefusalReason(activeSystem({ status: 'error' })), 'not_active')
+    // The source an action already reads: a failed last test does not stop those reads.
+    assert.equal(sourceBindingRefusalReason(activeSystem({ status: 'error' }), { alreadyBound: true }), null)
+    for (const status of ['inactive', undefined]) {
+      assert.equal(sourceBindingRefusalReason(activeSystem({ status }), { alreadyBound: true }), 'not_active')
+    }
     assert.equal(sourceBindingRefusalReason(activeSystem(), { dataSourceAccessible: false }), 'data_source_not_accessible')
     // Undecided (no descriptor seam on this host, or a self-contained kind) must NOT disqualify —
     // a host without the seam would otherwise silently empty the picker.

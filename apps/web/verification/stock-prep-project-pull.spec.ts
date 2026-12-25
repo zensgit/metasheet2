@@ -18,7 +18,8 @@ function expectNoUnmockedRoutes(log: StockPrepRouteLog) {
 
 // The server owns the PLM read and conditional creation in a single request. This browser
 // contract catches a client falling back to an ordinary create or writing after a refused check.
-async function installProjectPull(page: Page, existing: boolean) {
+// `kept`: the plan holds one material group the operator chose to keep as several rows (「几条都留着」).
+async function installProjectPull(page: Page, existing: boolean, kept = false) {
   const log = await installStockPrepRoutes(page, 'ready')
   const project = '/api/integration/stock-preparation/projects/' + projectNo
   const steps: string[] = []
@@ -82,10 +83,15 @@ async function installProjectPull(page: Page, existing: boolean) {
     expect(new URL(request.url()).searchParams.get('projectNo')).toBe(projectNo)
     return route.fulfill({ json: { ok: true, data: { status: 'succeeded', result: {
       status: 'ready', canApply: true, dryRunToken: 'syn-project-plan', counts: { add: 3, manual_confirm: 0 },
+      ...(kept ? { evidence: { plan: { duplicateExpandedKeyResolution: {
+        resolvedGroupCount: 1, resolvedRowCount: 2, heldGroupCount: 0, heldRowCount: 0,
+      } } } } : {}),
     } } } })
   })
   await page.route('**/table-actions/*/apply*', route => {
-    expect(route.request().postDataJSON()).toEqual({ parameters: { projectNo }, confirm: { dryRunToken: 'syn-project-plan' } })
+    expect(route.request().postDataJSON()).toEqual({ parameters: { projectNo }, confirm: {
+      dryRunToken: 'syn-project-plan', ...(kept ? { acceptDuplicateResolution: true } : {}),
+    } })
     steps.push('apply')
     rowCount = 3
     return route.fulfill({ json: { ok: true, data: { status: 'succeeded', apply: { counts: { created: 3 } } } } })
@@ -174,5 +180,45 @@ for (const entry of ['首页', '项目内'] as const) {
     await expect(run).toBeEnabled()
     expect(steps).toEqual([])
     noOtherWrites()
+  })
+
+  test(`${entry}已有项目含「几条都留着」的物料：看到几组几行才能写，取消不写，确认后写入请求带标记`, async ({ page }, testInfo) => {
+    const { steps, noOtherWrites } = await installProjectPull(page, true, true)
+    const home = entry === '首页'
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.goto(`${STOCK_PREP_HARNESS}?actor=puller&scenario=ready&${home ? 'tab=home' : 'projectNo=' + projectNo}`)
+    const run = home ? page.getByTestId('stock-prep-operator-home-card').filter({ hasText: projectNo })
+      .getByTestId('stock-prep-home-pull-project') : page.getByTestId(sync + 'run')
+    const note = page.getByTestId(prompt + '-kept-duplicates')
+    async function openWritePrompt() {
+      await run.click()
+      await expect(page.getByTestId(prompt)).toHaveAttribute('data-prompt', 'repull')
+      await expect(note).toHaveCount(0)
+      await page.getByTestId(prompt + '-confirm').click()
+      await expect(page.getByTestId(prompt)).toHaveAttribute('data-prompt', 'write')
+      await expect(note).toBeVisible()
+      await expect(note).toContainText(`有 1 组物料是按「几条都留着」写入的,共 2 行,会写进项目 ${projectNo} 的备料表`)
+    }
+
+    await openWritePrompt()
+    await page.getByTestId(prompt + '-cancel').click()
+    await expect(page.getByTestId(prompt)).toHaveCount(0)
+    await expect(run).toBeEnabled()
+    expect(steps).toEqual(['preview'])
+    noOtherWrites()
+
+    await openWritePrompt()
+    expect(steps).toEqual(['preview', 'preview'])
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ width, height: 900 })
+      await page.getByTestId(prompt + '-confirm').scrollIntoViewIfNeeded()
+      // 0.99, not 1: scrolling can stop a fraction of a pixel short of the edge.
+      await expect(note).toBeInViewport({ ratio: 0.99 })
+      await expect(page.getByTestId(prompt + '-confirm')).toBeInViewport({ ratio: 0.99 })
+      await page.screenshot({ path: testInfo.outputPath(`kept-duplicates-${width}.png`) })
+    }
+    await page.getByTestId(prompt + '-confirm').click()
+    await expect(page.getByTestId(sync + 'verdict')).toHaveAttribute('data-verdict', 'imported')
+    expect(steps).toEqual(['preview', 'preview', 'apply'])
   })
 }
