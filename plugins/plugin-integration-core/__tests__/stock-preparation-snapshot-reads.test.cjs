@@ -625,6 +625,20 @@ async function main() {
       assert.deepEqual(held(details), [['GB-5782', '螺栓', 'M8x30', 'parent_unclear', 1, 1]], parent)
     }
   })
+  await run('two assemblies that differ only in material and are both still in the BOM moved, and neither changed material', async () => {
+    const parts = { ...bom, mild: ['J2601-05', '箱体', 'Q235'], hard: ['J2601-05', '箱体', 'Q345'], next: ['J2601-05', '箱体', 'Q345'] }
+    const below = [['mild', 'm8', 4], ['hard', 'm10', 6]]
+    const swapped = await compareBom('main', parts, [...frame, ['one', 'mild', 2], ['two', 'hard', 3], ...below],
+      'main', parts, [...frame, ['one', 'hard', 3], ['two', 'mild', 2], ...below])
+    assert.deepEqual(brief(swapped).sort(), [['J2601-05', 2, 2, ['positionChanged']], ['J2601-05', 3, 3, ['positionChanged']]])
+    assert.deepEqual(swapped.reviewItems, [])
+    // The old one moved, and a new one took its place.
+    const replaced = await compareBom('main', parts, [...frame, ['one', 'mild', 1], ['mild', 'm8', 4]],
+      'main', parts, [...frame, ['one', 'next', 5], ['two', 'mild', 1], ['mild', 'm8', 4], ['next', 'm10', 6]])
+    assert.deepEqual(new Set(brief(replaced)), new Set([['J2601-05', 1, 1, ['positionChanged']], ['J2601-05', null, 5, ['added']],
+      ['GB-5782', null, 30, ['added']]]))
+    assert.deepEqual(replaced.reviewItems, [])
+  })
   await run('an assembly that is edited and issued again is one changed row, and nothing below it moved', async () => {
     const parts = { ...bom, box: ['J2601-05', '箱体', 'Q235'], arm: ['J2601-06', '臂', 'Q235'], pin: ['J2601-07', '销', '45'],
       box2: ['J2601-05', '箱体', 'Q345', 'B'], arm2: ['J2601-06', '臂', 'Q345', 'B'], main2: ['J2601-00', '总图 改', 'Q235', 'B'] }

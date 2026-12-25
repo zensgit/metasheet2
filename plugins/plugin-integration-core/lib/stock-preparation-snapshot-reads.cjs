@@ -953,10 +953,10 @@ function openSnapshotLines(trees) {
 
 // Find the line of the previous batch for each line, from the top of the BOM down. Lines at one position
 // are a pair, and so are the two tops. Below a pair, two children are a pair when they alone share, from
-// the best evidence to the weakest, a PLM part, all stored content, the number, name and specification of an
-// assembly, or the number of an assembly that was issued again. A declared relationship tells several uses
-// apart. So a re-issued drawing keeps the lines below it. A line that is still open can only have moved,
-// and is a pair with the only open line that can be the same part.
+// the best evidence to the weakest, a PLM part, all stored content, or, for an assembly that is gone on one
+// side and new on the other, its number, name and specification, or its number when it was issued again.
+// A declared relationship tells several uses apart. So a re-issued drawing keeps the lines below it. A line
+// that is still open can only have moved, and is a pair with the only open line that can be the same part.
 function pairSnapshotLines(base, batch) {
   const trees = [base, batch].map(snapshotLineTree)
   const nodes = trees.flatMap(tree => tree.nodes)
@@ -971,9 +971,10 @@ function pairSnapshotLines(base, batch) {
       node.repeated = node.position !== null && positions.some(counts => counts.get(node.position) > 1)
       // The other batch has this part or this content as well, so it is neither gone nor new.
       node.known = [node.part, node.content].some(value => value && stored[1 - side].has(value))
-      if (!node.children.length || !node.code) continue
+      // Its number or title may then be that of another part, so neither can make it a pair.
+      if (node.known || !node.children.length || !node.code) continue
       node.title = JSON.stringify([node.code, node.name, node.spec])
-      if (!node.known) node.number = node.code
+      node.number = node.code
     }
   }
   const pairs = []
