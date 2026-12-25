@@ -14,6 +14,7 @@ import { AutomationExecutor, type AutomationDeps, type AutomationRule } from '..
 import { activeStepOutputExecutionCount, STEP_OUTPUT_REASON_CONTINUABLE, STEP_OUTPUT_REASON_OUTCOME } from '../../src/multitable/automation-step-outputs'
 import { STOCK_PREP_PROJECT_SHEETS_ENABLED_ENV } from '../../src/multitable/stock-preparation-manual-rows-gate'
 
+const BRANCH_FLAG = 'INTEGRATION_AUTOMATION_BRANCH_STEPS_ENABLED'
 const CALL_FLAG = 'INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED'
 const SCHEDULE_FLAG = 'INTEGRATION_AUTOMATION_CALL_CONNECTION_SCHEDULE_ENABLED'
 const OUTPUTS_FLAG = 'AUTOMATION_STEP_OUTPUTS_ENABLED'
@@ -134,7 +135,8 @@ describe('one step', () => {
     ['scheduled reads are off', 'skipped(schedule_disabled)', () => { vi.stubEnv(SCHEDULE_FLAG, 'TRUE') }],
     ['the step-output switch is off and the step names its output', 'skipped(action_disabled)', () => { vi.stubEnv(OUTPUTS_FLAG, ''); return { config: stamped({ stepKey: 'list' }) } }],
     ['the stored config lost its stamp', 'not_started(config_invalid)', () => ({ config: stamped({ binding: undefined }) })],
-    ['the step sits in a branch', 'not_started(config_invalid)', () => ({ input: { stepPath: '0.branch.a.0' } })],
+    ['branch steps are disabled', 'skipped(action_disabled)', () => { vi.stubEnv(BRANCH_FLAG, 'TRUE'); return { input: { stepPath: '0.branch.a.0' } } }],
+    ['the step sits in a parallel branch', 'not_started(config_invalid)', () => ({ input: { stepPath: '0.parallel.a.0' } })],
     ['the step has no identity', 'not_started(config_invalid)', () => ({ input: { stepPath: undefined } })],
     ['a named output has nowhere to go', 'not_started(config_invalid)', () => ({ config: stamped({ stepKey: 'list' }) })],
     ['the binding names someone else than the creator', 'skipped(principal_unauthorized)', () => ({ input: { ruleCreatedBy: 'u_other' } })],
@@ -522,6 +524,138 @@ describe('a rule', () => {
     })
   })
 
+  describe('reads and conversions in a workflow branch', () => {
+    const branch = (actions: unknown[], fallback: unknown[] = []) => ({
+      type: 'condition_branch', config: {
+        branches: [{ key: 'yes', conditions: { conjunction: 'AND', conditions: [{ fieldId: 'fld_1', operator: 'is_empty' }] }, actions }],
+        defaultBranch: { key: 'other', actions: fallback },
+      },
+    })
+    const turn = (extra: Config = {}) => ({
+      type: 'transform_records', config: {
+        stepKey: 'clean', source: { fromStep: 'local' }, output: { columns: ['n'] },
+        mapping: { dialect: 'field_mappings_v1', fieldMappings: [{ sourceField: 'code', targetField: 'n' }] },
+        ...extra,
+      },
+    })
+    const workflow = (actions: unknown[]) => ({
+      id: 'atr_1', sheetId: SHEET, createdBy: CREATOR, name: 'r', enabled: true, executionMode: 'workflow_job_v1',
+      trigger: { type: 'schedule.cron', config: {} }, actions,
+    } as AutomationRule)
+    const run = async (actions: unknown[], extra: Partial<AutomationDeps> = {}) => {
+      const jobs: string[] = []
+      const results: unknown[] = []
+      const lifecycle = {
+        onStart: async () => {},
+        onSettled: async (index: number, _action: unknown, result: { status: string }, meta?: { stepKey?: string }) => {
+          jobs.push(`${meta?.stepKey ?? index} ${result.status}`)
+          results.push(result)
+        },
+        onSkipped: async (index: number, _action: unknown, meta?: { stepKey?: string }) => { jobs.push(`${meta?.stepKey ?? index} skipped`) },
+      }
+      const execution = await executor(extra).execute(workflow(actions), { _triggeredBy: 'schedule' }, (() => lifecycle) as never)
+      return { execution, jobs, results }
+    }
+    beforeEach(() => {
+      vi.stubEnv(BRANCH_FLAG, 'true')
+      vi.stubEnv('INTEGRATION_AUTOMATION_STEP_ON_ERROR_ENABLED', 'true')
+    })
+
+    it('uses distinct paths, skips the alternative, and scopes both kinds of inputs without logging values', async () => {
+      readAnswer = () => answer([{ code: 'SENTINEL-E3', qty: 17 }])
+      const inner = [lookup('{{steps.list.output.first.code}}', { stepKey: 'local' }), turn(), lookup('{{steps.clean.output.first.n}}')]
+      const result = await run([list(), branch(inner, [action(stamped())]), lookup('{{steps.list.output.count}}')])
+      expect(result.execution.status).toBe('success')
+      expect(result.jobs).toEqual(['0 success', '1.branch.yes.0 success', '1.branch.yes.1 success', '1.branch.yes.2 success', '1 success', '2 success'])
+      expect(reads.map(({ automation, inputs }) => [automation.stepPath, inputs.key])).toEqual([
+        ['0', undefined], ['1.branch.yes.0', 'SENTINEL-E3'], ['1.branch.yes.2', 'SENTINEL-E3'], ['2', 1],
+      ])
+      expect(descriptions).toBe(4)
+      expect(JSON.stringify(result)).not.toContain('SENTINEL')
+      expect([activeStepOutputExecutionCount(), runningConnectionRunCount()]).toEqual([0, 0])
+    })
+
+    it('maps the ordinal of a subsequent branch condition and runs just the default branch', async () => {
+      vi.stubEnv('INTEGRATION_AUTOMATION_STEP_CONDITIONS_ENABLED', 'true')
+      const second = branch([action(stamped())], [lookup('{{steps.list.output.count}}')])
+      second.config.branches[0].conditions.conditions = [{ fieldId: 'steps.list.output.count', operator: 'is_empty' }]
+      const result = await run([branch([action(stamped())]), list(), second])
+      expect(result.execution.status).toBe('success')
+      expect(reads.map(({ automation }) => automation.stepPath)).toEqual(['0.branch.yes.0', '1', '2.branch.other.0'])
+    })
+
+    it.each([undefined, 'TRUE', ' true', 'false'])('no request with the branch switch %s', async (value) => {
+      vi.stubEnv(BRANCH_FLAG, value)
+      for (const actions of [[branch([action(stamped())])], [list(), branch([turn({ source: { fromStep: 'list' } })])]]) {
+        const { execution } = await run(actions)
+        expect(execution.error).toBe('skipped(action_disabled)')
+      }
+      expect([descriptions, reads.length]).toEqual([0, 0])
+    })
+
+    it('does not start a mixed-tenant or invisible-source plan even when the first read is unnamed', async () => {
+      const other = action(stamped({ binding: { principalId: CREATOR, tenantId: 'tenant_other' } }))
+      for (const actions of [[action(stamped()), branch([other])], [branch([list()], [lookup('{{steps.list.output.count}}')])]]) {
+        expect((await run(actions)).execution.status).toBe('failed')
+        expect([descriptions, reads.length]).toEqual([0, 0])
+      }
+    })
+
+    it.each([
+      ['source_error', undefined, false],
+      ['source_error', 'continue', true],
+      ['principal_unauthorized', 'continue', false],
+      ['redirect_refused', 'continue', false],
+    ] as Array<[string, string | undefined, boolean]>)('after %s with %s only permitted local reads continue', async (reason, onError, goesOn) => {
+      readAnswer = () => reads.length === 1 ? refused(reason) : answer(ONE)
+      const send = { type: 'send_webhook', config: {} }
+      const result = await run([branch([action(stamped({ onError })), send, action(stamped()), click]), action(stamped()), click])
+      expect(result.execution.status).toBe('failed')
+      expect(result.jobs).toEqual([
+        '0.branch.yes.0 failed', '0.branch.yes.1 skipped', `0.branch.yes.2 ${goesOn ? 'success' : 'skipped'}`, '0.branch.yes.3 skipped',
+        '0 failed', '1 skipped', '2 skipped',
+      ])
+      expect(reads).toHaveLength(goesOn ? 2 : 1)
+    })
+
+    it('continues past a failed conversion and an unpublished input, never sends or exposes the engine error', async () => {
+      const keep = { onError: 'continue' }
+      const result = await run([
+        branch([list({ stepKey: 'local' }), turn(keep), lookup('{{steps.clean.output.count}}', keep), click, action(stamped())]), click,
+      ], { loadTransformRecord: async () => { throw new Error('SENTINEL-BAD-ROW') } })
+      expect(result.execution.error).toBe('failed(transform_failed)')
+      expect(result.jobs).toEqual(['0.branch.yes.0 success', '0.branch.yes.1 failed', '0.branch.yes.2 failed', '0.branch.yes.3 skipped', '0.branch.yes.4 success', '0 failed', '1 skipped'])
+      expect(reads.map(({ automation }) => automation.stepPath)).toEqual(['0.branch.yes.0', '0.branch.yes.4'])
+      expect(JSON.stringify(result)).not.toContain('SENTINEL')
+    })
+
+    it('on top-level resume even an independent read ahead of the branch cannot send', async () => {
+      const rule = workflow([{ type: 'wait_for_callback', config: {} }, action(stamped({ onError: 'continue' })), branch([list()])])
+      const execution = await executor().continueExecution(
+        { id: 'axe_1', steps: [] } as never, rule, { executionId: 'axe_1', sheetId: SHEET, ruleCreatedBy: CREATOR } as never, 0,
+      )
+      expect(execution.steps).toMatchObject([{ status: 'success' }, { status: 'failed', error: 'not_started(input_unresolved)' }, { status: 'skipped' }])
+      expect([descriptions, reads.length]).toEqual([0, 0])
+    })
+
+    it.each(['call_connection', 'transform_records', 'unnamed', 'outer tail'])('on branch resume a %s cannot rebuild the lost input by reading again', async (type) => {
+      const child = type === 'transform_records' ? turn() : type === 'unnamed' ? action(stamped()) : lookup('{{steps.local.output.count}}')
+      const tail = type === 'outer tail' ? [] : [child, action(stamped())]
+      const rule = workflow([branch([list({ stepKey: 'local' }), { type: 'wait_for_callback', config: {} }, ...tail]), action(stamped()), click])
+      const execution = await executor().continueBranchExecution(
+        { id: 'axe_1', steps: [] } as never, rule,
+        { executionId: 'axe_1', sheetId: SHEET, ruleCreatedBy: CREATOR, dispatchMode: 'live' } as never,
+        { parentStepIndex: 0, branchKey: 'yes', branchActionIndex: 1, stepKey: '0.branch.yes.1', branchJobId: 'wait', parentJobId: 'parent' } as never,
+        { onStart: async () => {}, onSettled: async () => {}, onSkipped: async () => {} } as never,
+      )
+      const failed = { status: 'failed', error: 'not_started(input_unresolved)' }
+      expect(execution.steps).toMatchObject(type === 'outer tail'
+        ? [{ status: 'success' }, failed, { status: 'skipped' }]
+        : [failed, { status: 'skipped' }, { status: 'skipped' }])
+      expect([descriptions, reads.length]).toEqual([0, 0])
+    })
+  })
+
   describe('with a branch that asks what a step read', () => {
     const CONDITIONS = 'INTEGRATION_AUTOMATION_STEP_CONDITIONS_ENABLED'
     const COUNT = 'steps.list.output.count'
@@ -604,9 +738,17 @@ describe('a rule', () => {
       }
     })
 
-    it.each(['', 'TRUE', '1'])('fails while its switch is %j', async (value) => {
+    it.each(['', 'TRUE', '1'])('fails while its switch is %j, before anything is read', async (value) => {
       vi.stubEnv(CONDITIONS, value)
       const result = await decide([list(), branch([when('x', COUNT, 'greater_than', 0)])])
+      // The rule could not finish, so the read in front of the branch is not made on every fire either.
+      expect(result.execution.steps.map(({ status, error }) => error ?? status)).toEqual(['skipped(action_disabled)', 'skipped'])
+      expect([result.execution.status, result.key, result.inBranch, reads]).toEqual(['failed', undefined, [], []])
+    })
+
+    it('with the switch off a branch in a rule that reads nothing still fails by itself', async () => {
+      vi.stubEnv(CONDITIONS, '')
+      const result = await decide([branch([when('x', COUNT, 'greater_than', 0)])])
       expect([result.error, result.inBranch]).toEqual(['skipped(action_disabled)', []])
     })
 

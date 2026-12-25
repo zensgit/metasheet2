@@ -39,7 +39,7 @@
 
     <div v-if="result" data-steps-preview-result="true">
       <ol class="meta-steps-preview__steps">
-        <li v-for="step in result.steps" :key="step.index" data-steps-preview-step="true">{{ callConnectionStepText(step.output, isZh) }}</li>
+        <li v-for="step in result.steps" :key="step.stepPath ?? step.index" data-steps-preview-step="true">{{ callConnectionStepText(step.output, isZh) }}</li>
       </ol>
       <p v-for="branch in result.branches" :key="branch.index" data-steps-preview-branch="true">{{ branchText(branch) }}</p>
       <p v-if="stoppedText" class="meta-steps-preview__error" role="alert" data-steps-preview-stopped="true">{{ stoppedText }}</p>
@@ -85,7 +85,8 @@ import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { useLocale } from '../../composables/useLocale'
 import { useFeatureFlags } from '../../stores/featureFlags'
 import type { AutomationStepsPreviewResult, MultitableApiClient } from '../api/client'
-import { CALL_CONNECTION_ACTION_TYPE, callConnectionErrorText, callConnectionStepText } from '../callConnectionStepView'
+import { branchActions, CALL_CONNECTION_ACTION_TYPE, TRANSFORM_RECORDS_ACTION_TYPE } from '../callConnectionAuthoring'
+import { callConnectionErrorText, callConnectionStepText } from '../callConnectionStepView'
 import type { AutomationRule } from '../types'
 import { MtButton } from '../ui'
 
@@ -128,6 +129,9 @@ const LABELS = {
 const t = (key: keyof typeof LABELS) => LABELS[key][isZh.value ? 0 : 1]
 const branchText = ({ index, key }: { index: number; key: string | null }) => {
   if (key === null) return isZh.value ? `第 ${index + 1} 步：没有分支符合条件。` : `Step ${index + 1}: no branch applies.`
+  if (result.value?.steps.some((step) => step.index === index && step.stepPath)) {
+    return isZh.value ? `第 ${index + 1} 步走分支「${key}」。预览只执行读取和转换。` : `Step ${index + 1} took branch "${key}". Only reads and conversions ran.`
+  }
   return isZh.value ? `第 ${index + 1} 步：会走分支「${key}」。预览不执行分支里的动作。` : `Step ${index + 1}: would take branch "${key}". A preview does not run its actions.`
 }
 
@@ -157,7 +161,12 @@ const firstRead = (rule: AutomationRule) => actionsOf(rule).find(({ type }) => t
 
 const previewable = computed(() => (
   props.visible && flags.hasFeature('integrationAutomationCallConnection') && flags.hasFeature('automationStepOutputs')
-    ? props.rules.filter((rule) => firstRead(rule) !== undefined)
+    ? props.rules.filter((rule) => {
+        const nested = actionsOf(rule).flatMap(({ type, config }) => type === 'condition_branch' ? branchActions(config) : [])
+        if (nested.some(({ type }) => type === CALL_CONNECTION_ACTION_TYPE || type === TRANSFORM_RECORDS_ACTION_TYPE)
+          && !flags.hasFeature('integrationAutomationBranchSteps')) return false
+        return !!firstRead(rule) || nested.some(({ type }) => type === CALL_CONNECTION_ACTION_TYPE)
+      })
     : []
 ))
 const ruleId = ref('')

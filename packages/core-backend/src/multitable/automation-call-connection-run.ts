@@ -7,7 +7,7 @@
  * returned here, and therefore logged, is a closed outcome, a reason and counts.
  */
 import type { StepOutput, StepOutputReason, RuleRunValueStore, RunValueErrorReasonMap } from './automation-step-outputs'
-import { StepConditionError } from './automation-step-condition-values'
+import { isStepConditionsEnabled, stepConditionField, stepConditionIds, StepConditionError } from './automation-step-condition-values'
 import {
   buildStepOutput,
   measureStepOutput,
@@ -18,7 +18,7 @@ import {
   stepOutputsForExecution,
 } from './automation-step-outputs'
 import type { RunValueRef } from './automation-run-values'
-import { isRunValueStoreError } from './automation-run-values'
+import { isRunValueStoreError, RunValueStoreError } from './automation-run-values'
 import {
   sanitizeConnectionCallDescription,
   sanitizeConnectionCallResult,
@@ -30,7 +30,10 @@ import { buildIntegrationRunPrincipalContext } from '../integration/automation-r
 import type { CallConnectionReadDeps } from './automation-call-connection-save'
 import {
   CALL_CONNECTION_ACTION_TYPE,
-  deriveCallConnectionPlan,
+  deriveScopedPlan,
+  isBranchStepsEnabled,
+  scopedSteps,
+  validateCallConnectionPlacement,
   isAutomationStepOutputsEnabled,
   isCallConnectionActionEnabled,
   isCallConnectionScheduleEnabled,
@@ -90,7 +93,13 @@ class Stop extends Error {
 /** The handles of what this execution's steps published. Keyed by the store, so they go when it goes. */
 const handles = new WeakMap<RuleRunValueStore, Map<string, RunValueRef>>()
 /** Per running execution: the tenant it reads for (a transform has no binding to take it from), each step's columns, and the picked row. */
-const running = new Map<string, Readonly<{ tenantId: string; columns: ReadonlyMap<string, readonly string[]>; row?: PickedRow }>>()
+const running = new Map<string, Readonly<{
+  tenantId: string
+  columns: ReadonlyMap<string, readonly string[]>
+  positions?: ReadonlyMap<string, number>
+  row?: PickedRow
+  refusal?: StepOutputReason
+}>>()
 export const runningConnectionRunCount = (): number => running.size
 
 /**
@@ -103,21 +112,44 @@ export async function withCallConnectionOutputs<T>(
   run: () => Promise<T>,
   row?: PickedRow,
 ): Promise<T> {
-  const configs = steps.map((step) => (step.type === CALL_CONNECTION_ACTION_TYPE ? parsePersistedCallConnectionConfig(step.config) : undefined))
+  if (running.has(executionId)) throw new RunValueStoreError('RUN_VALUE_INPUT')
+  const flat = scopedSteps(steps)
+  const branched = flat.some((step) => step.scope)
+  const refused = async (refusal: StepOutputReason) => {
+    running.set(executionId, { tenantId: '', columns: new Map(), refusal })
+    try {
+      return await run()
+    } finally {
+      running.delete(executionId)
+    }
+  }
+  // Even an unnamed, independent read must not escape a rejected branch plan.
+  const withoutPlan = async (refusal: StepOutputReason = 'config_invalid') => (branched ? refused(refusal) : run())
+  // The branch could not be judged, so the rule cannot finish: the reads before it would be made for nothing, on every fire.
+  if (!isStepConditionsEnabled() && flat.some((step) => step.type === CALL_CONNECTION_ACTION_TYPE)
+    && flat.some((step) => stepConditionIds(step).some((id) => stepConditionField(id) !== null))) return refused('action_disabled')
+  if (branched) {
+    if (!isBranchStepsEnabled()) return withoutPlan('action_disabled')
+    if (validateCallConnectionPlacement({ actionType: steps[0].type, actionConfig: steps[0].config as Record<string, unknown>, actions: steps })) return withoutPlan()
+  }
+  const configs = flat.map((step) => (step.type === CALL_CONNECTION_ACTION_TYPE ? parsePersistedCallConnectionConfig(step.config) : undefined))
   const tenants = new Set(configs.flatMap((config) => (config ? [config.binding.tenantId] : [])))
   const [tenantId] = tenants
-  const transforms = steps.map((step) => (step.type === TRANSFORM_RECORDS_ACTION_TYPE ? parsePersistedTransformRecordsConfig(step.config) : undefined))
-  if (tenants.size !== 1 || configs.includes(null) || transforms.includes(null) || !configs.some((config) => config && usesStepOutputs(config))) return run()
+  const transforms = flat.map((step) => (step.type === TRANSFORM_RECORDS_ACTION_TYPE ? parsePersistedTransformRecordsConfig(step.config) : undefined))
+  if (tenants.size !== 1 || configs.includes(null) || transforms.includes(null)) return withoutPlan()
+  if (!branched && !configs.some((config) => config && usesStepOutputs(config))) return run()
+  if (branched && !row && configs.some((config) => config?.rowInput)) return withoutPlan('input_unresolved')
   let plan
   try {
-    plan = deriveCallConnectionPlan(steps.map((step, index) => ({ type: step.type, config: configs[index] ?? transforms[index] ?? step.config })))
+    plan = deriveScopedPlan(flat.map((step, index) => ({ ...step, config: configs[index] ?? transforms[index] ?? step.config })))
   } catch (error) {
     if (!isRunValueStoreError(error)) throw error
-    return run()
+    return withoutPlan('input_unresolved')
   }
+  const positions = branched ? new Map(flat.map(({ stepPath }, ordinal) => [stepPath, ordinal])) : undefined
   return runWithStepOutputs({ runId: executionId, tenantId }, plan, async (store) => {
     handles.set(store, new Map())
-    running.set(executionId, { tenantId, columns: new Map(plan.producers.map(({ stepKey, columns }) => [stepKey, columns])), ...(row ? { row } : {}) })
+    running.set(executionId, { tenantId, positions, columns: new Map(plan.producers.map(({ stepKey, columns }) => [stepKey, columns])), ...(row ? { row } : {}) })
     try {
       return await run()
     } finally {
@@ -211,13 +243,26 @@ async function withinTimeLimit<T>(deps: CallConnectionRunDeps, run: (limit: Time
   }
 }
 
+/** Never infer a branch ordinal from its child index. A resumed job has lost the whole in-memory plan. */
+function stepPosition({ executionId, stepPath }: Pick<CallConnectionRunInput, 'executionId' | 'stepPath'>): number {
+  const own = running.get(executionId)
+  if (own?.refusal) throw new Stop(own.refusal)
+  if (!stepPath) throw new Stop('config_invalid')
+  const branch = /^\d+\.branch\.[A-Za-z0-9_:.-]+\.\d+$/.test(stepPath)
+  if ((branch || own?.positions) && !isBranchStepsEnabled()) throw new Stop('action_disabled')
+  if (branch && !own?.positions) throw new Stop('input_unresolved')
+  const position = own?.positions ? own.positions.get(stepPath) : /^\d+$/.test(stepPath) ? Number(stepPath) : undefined
+  if (position === undefined) throw new Stop('config_invalid')
+  return position
+}
+
 /** Everything a read must pass before it is sent; asks the port to describe the read, never to make it. */
 async function admitRead(input: CallConnectionRunInput, deps: CallConnectionRunDeps, { untilStopped }: TimeLimit) {
   if (!isCallConnectionActionEnabled()) throw new Stop('action_disabled')
   if (input.origin !== 'steps_preview' && !isCallConnectionScheduleEnabled()) throw new Stop('schedule_disabled')
   const config = parsePersistedCallConnectionConfig(input.config)
-  const position = input.stepPath !== undefined && /^\d+$/.test(input.stepPath) ? Number(input.stepPath) : null
-  if (!config || position === null) throw new Stop('config_invalid')
+  const position = stepPosition(input)
+  if (!config) throw new Stop('config_invalid')
   if (usesStepOutputs(config) && !isAutomationStepOutputsEnabled()) throw new Stop('action_disabled')
   if (config.binding.principalId !== input.ruleCreatedBy) throw new Stop('principal_unauthorized')
 
@@ -333,12 +378,18 @@ export async function runTransformRecordsStep(
     outcome: STEP_OUTPUT_REASON_OUTCOME[reason], reason, counts, capReached: false, complete: reason === 'ok', durationMs: Math.round(performance.now() - startedAt),
   })
   if (!isCallConnectionActionEnabled() || !isAutomationStepOutputsEnabled()) return { output: settle('action_disabled') }
+  let position
+  try {
+    position = stepPosition(input)
+  } catch (error) {
+    return { output: settle(error instanceof Stop ? error.reason : 'config_invalid') }
+  }
   const config = parsePersistedTransformRecordsConfig(input.config)
   const own = running.get(input.executionId)
   const scope = { runId: input.executionId, tenantId: own?.tenantId ?? '' }
   const store = scope.tenantId ? stepOutputsForExecution(scope) : undefined
   const published = store && handles.get(store)
-  if (!config || !own || !store || !published || input.stepPath === undefined || !/^\d+$/.test(input.stepPath)) return { output: settle('config_invalid') }
+  if (!config || !own || !store || !published) return { output: settle('config_invalid') }
   // The save gate checked this too; a rule stored another way must not read a hole as "empty". Judged by the declared
   // columns, not by a row: a read that found nothing has none.
   const sourceColumns = own.columns.get(config.source.fromStep) ?? []
@@ -351,7 +402,7 @@ export async function runTransformRecordsStep(
   ) return { output: settle('config_invalid') }
   let rows
   try {
-    rows = store.resolveRows(published.get(config.source.fromStep), { fromStep: config.source.fromStep }, Number(input.stepPath), scope)
+    rows = store.resolveRows(published.get(config.source.fromStep), { fromStep: config.source.fromStep }, position, scope)
   } catch (error) {
     if (isRunValueStoreError(error)) return { output: settle('input_unresolved') }
     throw error
@@ -406,12 +457,16 @@ function resolveInputs(
 
 /** What a branch condition of the step at `position` names. */
 export function resolveStepCondition(executionId: string, position: number, reference: string): unknown {
-  const tenantId = running.get(executionId)?.tenantId
+  const own = running.get(executionId)
+  if (own?.refusal === 'action_disabled') throw new StepConditionError('action_disabled')
+  const tenantId = own?.tenantId
   const scope = { runId: executionId, tenantId: tenantId ?? '' }
   const store = tenantId ? stepOutputsForExecution(scope) : undefined
   if (!store || !isAutomationStepOutputsEnabled()) throw new StepConditionError('input_unresolved')
   try {
-    return store.resolveScalar(handles.get(store)?.get(parseStepOutputReference(reference).stepKey), reference, position, scope)
+    const ordinal = own?.positions ? own.positions.get(String(position)) : position
+    if (ordinal === undefined) throw new StepConditionError('input_unresolved')
+    return store.resolveScalar(handles.get(store)?.get(parseStepOutputReference(reference).stepKey), reference, ordinal, scope)
   } catch (error) {
     if (isRunValueStoreError(error)) throw new StepConditionError('input_unresolved')
     throw error
