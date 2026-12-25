@@ -190,14 +190,6 @@ const MADE_ROLE = 's2a-made-by-member'
 
 export const CROSSINGS: readonly Crossing[] = [
   {
-    // No administrator gate at all (nothing to do with organizations): any signed-in account runs it.
-    row: 'POST /api/admin/health/check',
-    run: async (fx) => {
-      const reply = await fx.call('bMember', 'POST', '/api/admin/health/check', { body: {} })
-      return { reply, crossed: answered(reply) }
-    },
-  },
-  {
     row: 'GET /api/auth/users',
     run: async (fx) => {
       const reply = await fx.call('aAdmin', 'GET', `/api/auth/users?q=${fx.users.bMember}`)

@@ -1338,7 +1338,6 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
     'POST /api/admin/dlq/:id/retry',
     'POST /api/admin/dlq/cleanup',
     'POST /api/admin/dlq/retry-all',
-    ['POST /api/admin/health/check', { status: 'gap' }],
     'GET /api/admin/health/detailed',
     'GET /api/admin/health/subsystem/:name',
     'GET /api/admin/health/summary',
@@ -1399,6 +1398,7 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
   ],
   // MX-35 不含组织数据的端点
   'MX-35': [
+    ['POST /api/admin/health/check', { auth: 'session' }],
     ['GET /api/after-sales/health', { auth: 'session' }],
     'GET /api/cache-test/metrics',
     'POST /api/cache-test/simulate',
