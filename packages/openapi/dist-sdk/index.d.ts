@@ -29338,7 +29338,7 @@ export interface components {
                     afterQuantity: number | null;
                     beforeSpecification: string | null;
                     afterSpecification: string | null;
-                    /** @description positionChanged means that the line is below another parent line than before. Lines that stay below a moved parent are not listed for it. levelChanged means that the line is at another BOM level, while it is unclear whether its parent is the same. With positionChanged the level is one of its fields. contentChanged means that the PLM source content or the declared relationship setting of the line differs, also when the line moved. The response does not say which. A total quantity is the exact decimal product of the archived quantities on the BOM path, so increased and decreased hold to the last digit. Where such a quantity is not archived, two totals that differ only by the binary rounding of a multiplication are one quantity. */
+                    /** @description positionChanged means that the line is below another parent line than before. Lines that stay below a moved parent are not listed for it. With it, a changed parent or level is among its fields. levelChanged is only for a line without a drawing number that is below another parent line at another BOM level. contentChanged means that the PLM source content or the declared relationship setting of the line differs, also when the line moved. The response does not say which. A total quantity is the exact decimal product of the archived quantities on the BOM path, so increased and decreased hold to the last digit. Where such a quantity is not archived, two totals that differ only by the binary rounding of a multiplication are one quantity. */
                     changes: ("added" | "removed" | "increased" | "decreased" | "specChanged" | "unitChanged" | "positionChanged" | "levelChanged" | "parentChanged" | "versionChanged" | "materialChanged" | "nameChanged" | "perLevelChanged" | "statusChanged" | "contentChanged")[];
                     /** @description Changed fields with their archived values. For an added or removed line, the identifying fields of its one side. */
                     fields: {
@@ -29348,7 +29348,7 @@ export interface components {
                         after: (string | null) | number;
                     }[];
                 }[];
-                /** @description Materials whose lines cannot be compared for certain, by drawing number, name and specification. The reason is a code, never a value. A row and a review item may refer to the same line: the reason names what is unclear, and the certain changes of a line that was matched in both batches are still listed in rows. With parent_unclear and code_missing such a row never says positionChanged. Do not add the two counts together as a number of lines. */
+                /** @description Materials whose lines cannot be compared for certain, by drawing number, name and specification. The reason is a code, never a value. A row and a review item may refer to the same line: the reason names what is unclear, and the certain changes of a line that was matched in both batches are still listed in rows. Lines with position_ambiguous, part_unclear or parent_unclear are matched to none, so no row compares them. With code_missing such a row never says positionChanged. Do not add the two counts together as a number of lines. */
                 reviewItems: {
                     componentCode: string | null;
                     componentName: string | null;
