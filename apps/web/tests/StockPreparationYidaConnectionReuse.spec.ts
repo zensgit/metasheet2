@@ -1,7 +1,7 @@
 import { createApp, h, nextTick, ref, type App } from 'vue'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import ConnectionReuse from '../src/components/integration/stockPreparation/StockPreparationYidaConnectionReuse.vue'
-import type { createYidaInitializationClient, YidaInitializationState } from '../src/services/integration/yidaInitialization'
+import { YidaInitializationClientError, type createYidaInitializationClient, type YidaInitializationState } from '../src/services/integration/yidaInitialization'
 import { commandId, connection, initialized } from './fixtures/yidaTargetSettings'
 
 const preset = { appType: connection.appType, formUuid: 'FORM-SYN' }
@@ -24,6 +24,7 @@ async function mount(options: Partial<YidaInitializationState> = {}, bound = tru
   const client = {
     listConnections: vi.fn().mockResolvedValue([]), assertCurrentSession: vi.fn(),
     testConnection: vi.fn().mockResolvedValue(passed), saveConnection: vi.fn().mockResolvedValue(connection),
+    revokeConnection: vi.fn().mockResolvedValue(connection.connectionId),
   }
   const state = { ...initialized, ...options } as YidaInitializationState
   const catalog = vi.fn()
@@ -140,5 +141,82 @@ describe('新增宜搭连接', () => {
     const { get, client } = await mount({ [gate]: false })
     expect(get('new-open').disabled).toBe(true)
     expect(client.testConnection).not.toHaveBeenCalled()
+  })
+})
+
+describe('首张表启用后撤销已保存的连接', () => {
+  const other = { ...connection, connectionId: '44444444-4444-4444-8444-444444444444', name: '另一条连接', version: 5 }
+  async function listed(bound = true) {
+    const view = await mount({}, bound)
+    view.client.listConnections.mockResolvedValue([connection, other])
+    view.get('reuse-reload').click(); await flush()
+    const select = view.get('reuse-select')
+    select.value = connection.connectionId; select.dispatchEvent(new Event('change', { bubbles: true })); await nextTick()
+    return { ...view, has: (id: string) => !!view.root.querySelector(`[data-testid="sp-yida-${id}"]`) }
+  }
+
+  it('先说明后果，确认后只按屏幕上的版本撤销选中的一条', async () => {
+    const { get, has, client, root } = await listed()
+    get('reuse-revoke').click(); await nextTick()
+    expect(client.revokeConnection).not.toHaveBeenCalled()
+    const panel = get('reuse-revoke-panel').textContent
+    expect(panel).toContain(connection.name)
+    expect(panel).toContain('撤销后仍可继续发送')
+    expect(panel).toContain('不能恢复')
+    get('reuse-revoke-confirm').click(); get('reuse-revoke-confirm').click(); await flush()
+    expect(client.revokeConnection).toHaveBeenCalledOnce()
+    expect(client.revokeConnection).toHaveBeenCalledWith(connection.connectionId, connection.version, expect.any(AbortSignal))
+    expect([...root.querySelectorAll('[data-testid="sp-yida-reuse-select"] option')].map(item => (item as HTMLOptionElement).value))
+      .toEqual(['', other.connectionId])
+    expect(get('reuse-select').value).toBe('')
+    expect(get('reuse-notice').textContent).toContain('已撤销连接')
+    expect(has('reuse-revoke-panel')).toBe(false)
+  })
+
+  it('取消或改选另一条连接后，之前的确认失效', async () => {
+    const { get, has, client } = await listed()
+    get('reuse-revoke').click(); await nextTick()
+    get('reuse-revoke-cancel').click(); await nextTick()
+    expect(has('reuse-revoke-panel')).toBe(false)
+    get('reuse-revoke').click(); await nextTick()
+    const select = get('reuse-select')
+    select.value = other.connectionId; select.dispatchEvent(new Event('change', { bubbles: true })); await nextTick()
+    expect(has('reuse-revoke-panel')).toBe(false)
+    expect(client.revokeConnection).not.toHaveBeenCalled()
+  })
+
+  it('撤销后通知编辑器清空字段目录，不能再用这条连接保存配置', async () => {
+    const { get, catalog } = await listed()
+    get('reuse-read').click(); await flush()
+    expect(catalog).toHaveBeenLastCalledWith(expect.objectContaining({ connectionId: connection.connectionId }))
+    get('reuse-revoke').click(); await nextTick()
+    expect(get('reuse-revoke-panel').textContent).toContain('未保存的字段对应也会清空')
+    expect(catalog).toHaveBeenLastCalledWith(expect.objectContaining({ connectionId: connection.connectionId }))
+    get('reuse-revoke-confirm').click(); await flush()
+    expect(catalog).toHaveBeenLastCalledWith(null)
+  })
+
+  it.each([
+    ['YIDA_SAVED_CONNECTION_CONFLICT', '未撤销'],
+    ['YIDA_INITIALIZATION_UNAVAILABLE', '撤销结果未确认'],
+  ])('%s 时不说已撤销，也不从列表移除', async (code, message) => {
+    const { get, has, client, root } = await listed()
+    client.revokeConnection.mockRejectedValue(new YidaInitializationClientError(code))
+    get('reuse-revoke').click(); await nextTick()
+    get('reuse-revoke-confirm').click(); await flush()
+    expect(get('reuse-error').textContent).toContain(message)
+    expect(has('reuse-notice')).toBe(false)
+    expect(root.querySelectorAll('[data-testid="sp-yida-reuse-select"] option')).toHaveLength(3)
+  })
+
+  it('填写新连接凭据时不提供撤销', async () => {
+    const { get, has } = await listed()
+    get('reuse-revoke').click(); await nextTick()
+    get('new-open').click(); await nextTick()
+    expect(has('reuse-revoke')).toBe(false)
+    expect(has('reuse-revoke-panel')).toBe(false)
+    get('new-cancel').click(); await nextTick()
+    expect(has('reuse-revoke')).toBe(true)
+    expect(has('reuse-revoke-panel')).toBe(false)
   })
 })

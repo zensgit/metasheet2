@@ -290,6 +290,8 @@ const ROUTES = [
   // Project-scoped preview settings only. Neither route changes the underlying BOM or its review holds.
   ['GET', '/api/integration/stock-preparation/projects/:projectNo/target/material-change-rules', 'stockPreparationProjectMaterialChangeRulesGet'],
   ['POST', '/api/integration/stock-preparation/projects/:projectNo/target/material-change-rules', 'stockPreparationProjectMaterialChangeRulesSet'],
+  // Which plan each registered sheet uses, for the settings list. Plan names only, no rule contents.
+  ['GET', '/api/integration/stock-preparation/material-change-rules/usage', 'stockPreparationMaterialChangeRulesUsage'],
   // 批次标识 BI-1b (design §8.7; register R-65) — THE PULL-BATCH STATUS of one project sheet: whether the two columns
   // 首次批次 / 本次拉取 are present (db mode), locked and visible in the fill / to-fill views, the ledger state and the
   // values-free row classes. stock-prep:admin; 404 DISABLED after the gate while the project-sheets switch is off. Reads
@@ -2744,6 +2746,7 @@ const STOCK_PREPARATION_VALUES_FREE_HANDLERS = new Set([
   'stockPreparationProjectManualRowsSet',
   'stockPreparationProjectMaterialChangeRulesGet',
   'stockPreparationProjectMaterialChangeRulesSet',
+  'stockPreparationMaterialChangeRulesUsage',
   // 批次标识 BI-1b (R-65): the pull-batch status — modes, booleans, closed reason tokens, counts, a batch number and label.
   'stockPreparationProjectPullBatchGet',
   // 批次标识 BI-7 (R-65): the pull-batch settings — closed tokens, booleans, versions, ISO times, sheet handles and the
@@ -14838,6 +14841,35 @@ function requireStockPreparationAudit() {
         return sendOk(res, { projectNo, targetId, sheetId, status, version, history })
       }
       return sendOk(res, materialChangeRulesResponse(state, hasPermission(getUser(req), STOCK_PREP_ADMIN)))
+    },
+
+    // One read for the whole list. A project number and its plan names are private to the tenant, so this
+    // takes the PULL tier and the host-verified tenant of the single-project read, not the project list's gate.
+    async stockPreparationMaterialChangeRulesUsage(req, res) {
+      const user = requireAccess(req, STOCK_PREP_PULL)
+      res.setHeader?.('Cache-Control', 'private, no-store')
+      requireProjectSheetsEnabled()
+      const query = requestQuery(req)
+      const body = requestBody(req)
+      if (!isPlainObject(query) || Object.entries(query).some(([key, value]) =>
+        !VALID_STOCK_PREPARATION_PROJECT_TARGET_QUERY_KEYS.has(key) || typeof value !== 'string' || !value.trim())
+        || !isPlainObject(body) || Object.keys(body).length) {
+        throw new HttpRouteError(400, 'STOCK_PREP_MATERIAL_CHANGE_RULES_INVALID', 'invalid material change settings list request')
+      }
+      const scope = await resolveOperatorValueScope({
+        user,
+        authenticatedTenantId: req.authenticatedTenantId,
+        explicitTenantIds: collectExplicitTenantIds(req, query),
+        tenantPrincipalDirectory,
+        requiredTier: STOCK_PREP_PULL,
+      })
+      const store = requireStockPreparationProjectTargets()
+      if (typeof store.listMaterialChangeRulesUsage !== 'function') {
+        throw new HttpRouteError(501, 'STOCK_PREP_MATERIAL_CHANGE_RULES_UNAVAILABLE', 'project material change rules are unavailable')
+      }
+      const items = await store.listMaterialChangeRulesUsage({ tenantId: scope.tenantId })
+      await recheckOperatorAccess(req, scope)
+      return sendOk(res, { count: items.length, items })
     },
 
     // The store validates the rules, locks the current registration, checks both echoes and calls the

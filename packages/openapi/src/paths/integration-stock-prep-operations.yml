@@ -324,6 +324,93 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorResponse'}
         '503': {$ref: '#/components/responses/ServiceUnavailable'}
+  /api/integration/stock-preparation/material-change-rules/usage:
+    get:
+      operationId: listStockPreparationMaterialChangeRulesUsage
+      summary: 'List the registered project sheets and the material change plan each one uses'
+      description: 'Requires the pull role. Returns plan names and whether each plan was adjusted, never the rules themselves. A row whose rules cannot be read has readable=false and does not fail the list.'
+      security:
+        - {bearerAuth: []}
+      parameters:
+        - in: query
+          name: tenantId
+          schema: {type: string, minLength: 1}
+        - in: query
+          name: workspaceId
+          schema: {type: string, minLength: 1}
+      responses:
+        '200':
+          description: 'Successful result for the current tenant'
+          headers:
+            Cache-Control:
+              schema: {type: string, enum: ['private, no-store']}
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: {type: boolean, enum: [true]}
+                  data:
+                    type: object
+                    additionalProperties: false
+                    required: [count, items]
+                    properties:
+                      count: {type: integer, minimum: 0}
+                      items:
+                        type: array
+                        items:
+                          type: object
+                          additionalProperties: false
+                          required: [projectNo, sheetId, status, shared, readable, version, plan, copies]
+                          properties:
+                            projectNo: {type: string, minLength: 1}
+                            sheetId: {type: string, nullable: true}
+                            status: {type: string, nullable: true, enum: [active, archived, null]}
+                            shared:
+                              type: boolean
+                              description: 'More than one registered project names this sheet, so its rules cannot be edited by project.'
+                            readable: {type: boolean}
+                            version:
+                              type: integer
+                              minimum: 0
+                              nullable: true
+                              description: '0 means the rules were never set and the default plan applies. Null when the row is not readable.'
+                            plan:
+                              type: object
+                              nullable: true
+                              additionalProperties: false
+                              required: [name, preset, adjusted]
+                              properties:
+                                name: {type: string, minLength: 1, maxLength: 32}
+                                preset: {type: string, enum: [std, custom, spare]}
+                                adjusted:
+                                  type: boolean
+                                  description: 'The plan acts differently from the built-in it is based on. The differences themselves are not listed.'
+                            copies:
+                              type: array
+                              maxItems: 20
+                              description: 'Names of the plans saved as copies with this sheet. The plan in use can be one of them.'
+                              items: {type: string, minLength: 1, maxLength: 32}
+        '400':
+          description: 'Invalid request or selector'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorResponse'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500':
+          description: 'Internal server error'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorResponse'}
+        '501':
+          description: 'Required backend service is unavailable'
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ErrorResponse'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
   /api/integration/stock-preparation/projects/{projectNo}/refresh/deferred-summary:
     get:
       operationId: readStockPreparationDeferredSummary

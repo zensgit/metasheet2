@@ -13149,6 +13149,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/integration/stock-preparation/material-change-rules/usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the registered project sheets and the material change plan each one uses
+         * @description Requires the pull role. Returns plan names and whether each plan was adjusted, never the rules themselves. A row whose rules cannot be read has readable=false and does not fail the list.
+         */
+        get: operations["listStockPreparationMaterialChangeRulesUsage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/integration/stock-preparation/projects/{projectNo}/refresh/deferred-summary": {
         parameters: {
             query?: never;
@@ -16383,6 +16403,8 @@ export interface paths {
                             [key: string]: unknown;
                         };
                         order?: number;
+                        /** @description Id of another field of the same sheet. Moves this field to where that one stands: after it when moving down, before it when moving up. The fields of the sheet are renumbered from 0 in the order they are shown. Not together with order. */
+                        takePlaceOf?: string;
                     };
                 };
             };
@@ -16635,6 +16657,8 @@ export interface paths {
                     includeLinkSummaries?: boolean;
                     /** @description Restrict the authorized view to stock preparation manual supplementary rows before pagination. */
                     manualRowsOnly?: boolean;
+                    /** @description Approval instance id of a pushed batch. Narrows the authorized view to that batch's records before pagination; the view's own filter still applies. Session requests only. Every refusal is the same 404 with code `BATCH_ROWS_UNAVAILABLE`. */
+                    batchRows?: string;
                     /** @description Case-insensitive partial match across text/number fields */
                     search?: string;
                 };
@@ -25613,6 +25637,11 @@ export interface components {
             computedFilterSort?: boolean;
             ignoredSortFieldIds?: string[];
             ignoredFilterFieldIds?: string[];
+            /** @description Present only on a `batchRows` read. */
+            batchRows?: {
+                /** @description Number of records of the batch this reader can read. Hidden records are not counted. */
+                total: number;
+            };
             capabilityOrigin?: components["schemas"]["MultitableCapabilityOrigin"];
             permissions?: components["schemas"]["MultitableScopedPermissions"];
         };
@@ -26382,6 +26411,15 @@ export interface components {
             sheetId: string;
             /** @description View the source table opens in. Absent when the caller has no view of it to open. */
             viewId?: string;
+            /** @description Returned columns that the stock preparation fill view hides. Absent when there are none. */
+            hiddenFieldIds?: string[];
+            /** @description Returned columns the batch was grouped by. Absent when there are none. */
+            groupFieldIds?: string[];
+            /**
+             * @description Present while a single approval step is current. Nothing can be filled in there.
+             * @enum {boolean}
+             */
+            approvalStep?: true;
             fields: components["schemas"]["MultitableBatchField"][];
             rows: {
                 id: string;
@@ -35030,6 +35068,87 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+            /** @description Internal server error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Required backend service is unavailable */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    listStockPreparationMaterialChangeRulesUsage: {
+        parameters: {
+            query?: {
+                tenantId?: string;
+                workspaceId?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful result for the current tenant */
+            200: {
+                headers: {
+                    "Cache-Control"?: "private, no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {boolean} */
+                        ok: true;
+                        data: {
+                            count: number;
+                            items: {
+                                projectNo: string;
+                                sheetId: string | null;
+                                /** @enum {string|null} */
+                                status: "active" | "archived" | null;
+                                /** @description More than one registered project names this sheet, so its rules cannot be edited by project. */
+                                shared: boolean;
+                                readable: boolean;
+                                /** @description 0 means the rules were never set and the default plan applies. Null when the row is not readable. */
+                                version: number | null;
+                                plan: {
+                                    name: string;
+                                    /** @enum {string} */
+                                    preset: "std" | "custom" | "spare";
+                                    /** @description The plan acts differently from the built-in it is based on. The differences themselves are not listed. */
+                                    adjusted: boolean;
+                                } | null;
+                                /** @description Names of the plans saved as copies with this sheet. The plan in use can be one of them. */
+                                copies: string[];
+                            }[];
+                        };
+                    };
+                };
+            };
+            /** @description Invalid request or selector */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
             /** @description Internal server error */
             500: {
                 headers: {
