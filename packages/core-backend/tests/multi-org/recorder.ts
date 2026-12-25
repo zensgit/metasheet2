@@ -28,9 +28,12 @@ export const ORG_COLUMN_TABLES: ReadonlyArray<readonly [table: string, column: s
     ? [[table, entry.orgColumn.replace(/ \(to add\)$/, '')] as const]
     : []))
 
-/** Database names this may be run against without an explicit opt-in. */
+/**
+ * The database names this may be run against; there is no override. A suite that insists on a name of its own gets the
+ * `_mo_multiorg` suffix after it (tests/multi-org/lanes.ts).
+ */
 export function isDisposableDatabase(name: string): boolean {
-  return /^(ms2t_|ms2_|mo_multiorg_)/.test(name)
+  return /^(ms2t_|ms2_|mo_multiorg_)|_mo_multiorg$/.test(name)
 }
 
 /**
@@ -247,4 +250,47 @@ export function reportOfDatabase(database: string, counts: Readonly<Record<strin
     tables: Object.keys(counts).length, ...reconcileWrites(counts, writers),
     otherDatabases: recorded.length - own.length, counts, writers,
   }
+}
+
+export type Report = ReturnType<typeof reportOfDatabase>
+
+/** The reports of several databases as one: counts and writes added up; a table overcounted in any stays listed. */
+export function mergeReports(reports: readonly Report[]) {
+  const counts: Record<string, number> = {}
+  for (const report of reports) for (const [table, n] of Object.entries(report.counts)) counts[table] = (counts[table] ?? 0) + n
+  const writers = summarizeWrites(reports.flatMap(report => report.writers)
+    .flatMap(({ count, ...writer }) => Array.from({ length: count }, () => JSON.stringify(writer))))
+  const whole = reconcileWrites(counts, writers)
+  return {
+    tables: Object.keys(counts).length, ...whole,
+    overcounted: [...new Set([...whole.overcounted, ...reports.flatMap(report => report.overcounted)])].sort(),
+    otherDatabases: reports.reduce((n, report) => n + report.otherDatabases, 0), counts, writers,
+  }
+}
+
+interface VitestResults {
+  testResults: ReadonlyArray<{
+    name: string
+    status: string
+    message?: string
+    assertionResults: ReadonlyArray<{ status: string; failureMessages?: readonly string[] | null }>
+  }>
+}
+
+/** Vitest's JSON report as counts of files, and each failing file with the first thing it said. */
+export function testFileResults(report: VitestResults, root: string) {
+  const failures: Array<{ file: string; message: string }> = []
+  let passed = 0
+  let skipped = 0
+  for (const result of report.testResults) {
+    const failed = result.assertionResults.find(one => one.status === 'failed')
+    if (result.status === 'failed' || failed) {
+      const message = result.message || failed?.failureMessages?.[0] || ''
+      // A hook of an inner suite leaves neither a failed test nor a file message.
+      failures.push({ file: path.relative(root, result.name), message: message.split('\n')[0].slice(0, 160) || 'failed outside a test (a hook): see the log' })
+    } else if (result.assertionResults.some(one => one.status === 'passed')) passed += 1
+    else skipped += 1
+  }
+  failures.sort((a, b) => a.file.localeCompare(b.file))
+  return { files: report.testResults.length, passed, failed: failures.length, skipped, failures }
 }

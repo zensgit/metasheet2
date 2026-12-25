@@ -1,8 +1,9 @@
 name: MO multi-organization suite
 
-# MO-H0: the whole integration suite on a throwaway database with a second organization and isolation enforced,
-# reporting the inserts that brought no organization and who issued them (tests/multi-org/). It counts, it does not
-# gate: a failing test file does not fail the job, a run that produces no report does. MO-S3 needs the count at zero.
+# MO-H0: the whole integration suite on throwaway databases with a second organization and isolation enforced,
+# reporting the inserts that brought no organization and who issued them. Each file gets the flags and the database
+# its CI lane gives it (packages/core-backend/tests/multi-org/lanes.ts). It counts, it does not gate: a failing test
+# file does not fail the job, a lane that leaves no report does. MO-S3 needs the count at zero.
 on:
   workflow_dispatch:
   pull_request:
@@ -10,6 +11,7 @@ on:
       - '.github/workflows/mo-multi-org-suite.yml'
       - 'packages/core-backend/tests/multi-org/**'
       - 'packages/core-backend/vitest.multi-org.config.ts'
+      - 'packages/core-backend/vitest.multi-org-admin.config.ts'
 
 permissions:
   contents: read
@@ -25,9 +27,11 @@ jobs:
   multi-org-suite:
     name: multi-organization suite (report only)
     runs-on: ubuntu-22.04
-    timeout-minutes: 180
+    timeout-minutes: 240
     env:
       DATABASE_URL: postgresql://postgres@localhost:5432/mo_multiorg_ci
+      # The same exclusion list as the plugin tests' databases (plugin-tests.yml).
+      MIGRATION_EXCLUDE: 008_plugin_infrastructure.sql,048_create_event_bus_tables.sql,049_create_bpmn_workflow_tables.sql,042a_core_model_views.sql,20250924140000_create_gantt_tables.ts,20250925_create_view_tables.sql
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -57,43 +61,49 @@ jobs:
           postgres-version: 14
           user: postgres
 
-      - name: Create the throwaway database
-        run: createdb -U postgres mo_multiorg_ci
+      # What the browser suites serve and drive, as in the attendance lane of plugin-tests.yml.
+      - name: Build web app
+        run: pnpm --filter @metasheet/web build
 
-      # The same exclusion list as the plugin tests' databases (plugin-tests.yml).
-      - name: Run DB migrations
-        env:
-          MIGRATION_EXCLUDE: 008_plugin_infrastructure.sql,048_create_event_bus_tables.sql,049_create_bpmn_workflow_tables.sql,042a_core_model_views.sql,20250924140000_create_gantt_tables.ts,20250925_create_view_tables.sql
-        run: pnpm --filter @metasheet/core-backend db:migrate
+      - name: Install Chromium
+        run: pnpm exec playwright install --with-deps chromium
 
-      - name: Run the integration suite with a second organization
+      - name: Run the integration suite with a second organization, lane by lane
         run: |
           set -o pipefail
-          pnpm --filter @metasheet/core-backend exec vitest run --config vitest.multi-org.config.ts --reporter=dot 2>&1 | tee multi-org.log || echo "some test files failed; the count stands"
+          pnpm --filter @metasheet/core-backend exec tsx tests/multi-org/run-lanes.ts 2>&1 | tee multi-org.log
 
       - name: Summarize the report
+        if: always()
         run: |
           status=0
           node -e '
             const report = require("./packages/core-backend/artifacts/multi-org/missing-org.json")
             const { tables, inserts, attributed, unattributed, otherDatabases, overcounted, byOrigin, byTable } = report
+            const { lanes, sandboxed, problems } = report
             const rows = Object.entries(byTable).map(([table, t]) => {
               const by = {}
               for (const w of report.writers) if (w.table === table) by[w.origin] = (by[w.origin] || 0) + w.count
               return `| ${table} | ${t.inserts} | ${t.attributed} | ${t.unattributed} | ${by.business || 0} | ${by.fixture || 0} | ${by.mixed || 0} | ${by.unknown || 0} |`
             })
+            const dash = value => value === undefined ? "-" : value
             console.log([
               `tables ${tables}, inserts ${inserts}, attributed ${attributed}, unattributed ${unattributed}, by origin ${JSON.stringify(byOrigin)}`,
               `lines of other databases, left out: ${otherDatabases}`,
               "", "| table | inserts | attributed | unattributed | business | fixture | mixed | unknown |",
               "|---|---|---|---|---|---|---|---|", ...rows,
+              "", "| lane | files given | passed | failed | skipped | inserts |", "|---|---|---|---|---|---|",
+              ...lanes.map(l => `| ${l.name} | ${l.given} | ${dash(l.passed)} | ${dash(l.failed)} | ${dash(l.skipped)} | ${l.counted ? dash(l.inserts) : "not counted"} |`),
+              "", `not run here (sandbox only): ${sandboxed.join(", ")}`,
+              "", "Failing files:",
+              ...lanes.flatMap(l => (l.failures || []).map(f => `- ${l.name} · ${f.file}: ${f.message}`)),
             ].join("\n"))
+            if (problems.length) { console.error(`lanes without a result: ${problems.join("; ")}`); process.exitCode = 1 }
             // More attributed than counted means the report mixes in writes that are not of these counts.
             if (overcounted.length) { console.error(`overcounted tables: ${overcounted.join(", ")}`); process.exitCode = 1 }
           ' > multi-org-summary.md || status=$?
           cat multi-org-summary.md
           cat multi-org-summary.md >> "$GITHUB_STEP_SUMMARY"
-          grep -E "Test Files|Tests  |Duration" multi-org.log | tail -3 >> "$GITHUB_STEP_SUMMARY" || true
           exit "$status"
 
       - name: Upload the report
@@ -103,6 +113,7 @@ jobs:
           name: mo-multi-org-report
           path: |
             packages/core-backend/artifacts/multi-org/missing-org.json
+            packages/core-backend/artifacts/multi-org/lanes/*.json
             multi-org-summary.md
             multi-org.log
           if-no-files-found: ignore
