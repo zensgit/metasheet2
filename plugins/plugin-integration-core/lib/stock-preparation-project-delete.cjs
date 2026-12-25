@@ -117,7 +117,7 @@ async function latestDeletion(tx, { tenantId, projectNo }) {
       SELECT 1 FROM integration_stock_prep_audit c
       WHERE c.tenant_id = d.tenant_id AND c.project_id = d.project_id
         AND c.action = 'project_target_create' AND c.mode = 'shared_recreated' AND c.subject_id = d.id
-    ) AS recreated FROM integration_stock_prep_audit d
+    ) AS recreated, d.created_at FROM integration_stock_prep_audit d
     WHERE d.tenant_id = $1 AND d.project_id = $2 AND d.action = 'project_delete' AND d.mode = 'confirmed'
     ORDER BY d.created_at DESC, d.id DESC LIMIT 1`, [tenantId, projectNo])
   return deletion
@@ -335,6 +335,19 @@ async function isProjectDeleted(database, scope) {
   return withDeletionMarker(database, scope, async (tx, deletion) => (await sharedStatus(tx, scope, deletion)).status === 'deleted')
 }
 
+// The activity lock covers one request. A job that checkpoints its source read can be resumed by
+// a later request, so it must also prove that no deletion committed since it began. A recreated
+// project is a new incarnation and does not make the older read valid again.
+async function wasProjectDeletedSince(database, { tenantId, projectNo, since }) {
+  const start = new Date(since ?? NaN).getTime()
+  if (!Number.isFinite(start)) throw refusal('invalid')
+  return withDeletionMarker(database, { tenantId, projectNo }, async (_tx, deletion) => {
+    const deletedAt = new Date(deletion.created_at ?? NaN).getTime()
+    if (!Number.isFinite(deletedAt)) throw refusal('failed')
+    return deletedAt >= start
+  })
+}
+
 async function withDeletionMarker(database, { tenantId, projectNo }, whenPresent) {
   try {
     return await database.transaction(async client => {
@@ -359,4 +372,4 @@ async function withDeletionMarker(database, { tenantId, projectNo }, whenPresent
   } catch (error) { throw mapError(error) }
 }
 
-module.exports = { createStockPreparationProjectDelete, isProjectDeleted }
+module.exports = { createStockPreparationProjectDelete, isProjectDeleted, wasProjectDeletedSince }

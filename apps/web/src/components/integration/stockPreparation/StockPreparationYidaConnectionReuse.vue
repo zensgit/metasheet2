@@ -74,6 +74,22 @@
         </button>
       </div>
       <p v-if="formUuid && !formValid">表单 ID 只能包含英文字母、数字、下划线或短横线。</p>
+      <button
+        v-if="!adding && !confirmingRevoke" type="button" class="yida-reuse__revoke" data-testid="sp-yida-reuse-revoke"
+        :disabled="!!pending" @click="confirmingRevoke = true">撤销此连接</button>
+      <section v-else-if="!adding" class="yida-reuse__new yida-reuse__danger" aria-label="撤销连接" data-testid="sp-yida-reuse-revoke-panel">
+        <strong>撤销连接「{{ selected.name }}」？</strong>
+        <p>服务器会删除这条连接保存的凭据，不能恢复。同一组织内的人员都不能再用它读取表单或保存推送配置。</p>
+        <p>已登记的目标另存有发送凭据，撤销后仍可继续发送。如果凭据已泄露，还需要到钉钉和宜搭更换密钥。</p>
+        <p>由第一张表单创建的连接，撤销后不能再从第一张表单创建，只能重新填写凭据新增。</p>
+        <p v-if="fields">当前读取的表单字段和未保存的字段对应也会清空。</p>
+        <div class="yida-reuse__row">
+          <button type="button" data-testid="sp-yida-reuse-revoke-confirm" :disabled="!mayRevoke" @click="revoke">
+            {{ pending === 'revoke' ? '正在撤销…' : '确认撤销' }}
+          </button>
+          <button type="button" data-testid="sp-yida-reuse-revoke-cancel" :disabled="!!pending" @click="confirmingRevoke = false">取消</button>
+        </div>
+      </section>
     </template>
     <p v-if="error" role="alert" data-testid="sp-yida-reuse-error">{{ error }}</p>
     <section v-if="fields && !forTarget" data-testid="sp-yida-reuse-catalog">
@@ -124,12 +140,14 @@ const duplicate = computed(() => connections.value.some(item => item.name === na
 const nameValid = computed(() => validYidaConnectionName(name.value.trim()) && !duplicate.value)
 const formValid = computed(() => /^[A-Za-z0-9_-]{1,128}$/u.test(formUuid.value))
 const notice = ref(''), error = ref('')
-const pending = ref<'list' | 'save' | 'read' | null>(null)
-const changing = computed(() => pending.value === 'save' || pending.value === 'list')
+const pending = ref<'list' | 'save' | 'read' | 'revoke' | null>(null)
+const changing = computed(() => pending.value === 'save' || pending.value === 'list' || pending.value === 'revoke')
 const available = computed(() => enabled.value && !props.locked && !pending.value)
 const adding = ref(false), newName = ref(''), newApp = ref(''), newForm = ref(''), newOrg = ref('')
 const maySave = computed(() => !adding.value && available.value && listed.value && nameValid.value && confirmed.value)
 const mayRead = computed(() => !adding.value && available.value && canRead.value && selected.value && formValid.value)
+const confirmingRevoke = ref(false)
+const mayRevoke = computed(() => confirmingRevoke.value && !adding.value && available.value && !!selected.value)
 const materialInputs = ref<HTMLElement>()
 const materialComplete = ref(false)
 const savingCandidate = ref(false)
@@ -169,6 +187,7 @@ function cancelNew() {
 function beginNew() {
   if (!props.forTarget || !available.value || !listed.value || !canRead.value) return
   clearCatalog()
+  confirmingRevoke.value = false
   newApp.value = props.preset?.appType ?? ''
   newForm.value = props.preset?.formUuid ?? ''
   adding.value = true
@@ -230,7 +249,7 @@ function resetSelection() {
   notice.value = ''; error.value = ''; clearCatalog()
 }
 watch(name, () => { confirmed.value = false }, { flush: 'sync' })
-watch(selectedId, () => { formUuid.value = props.preset?.formUuid ?? ''; confirmed.value = false; notice.value = '' }, { flush: 'sync' })
+watch(selectedId, () => { formUuid.value = props.preset?.formUuid ?? ''; confirmed.value = false; confirmingRevoke.value = false; notice.value = '' }, { flush: 'sync' })
 watch([() => props.preset?.appType, () => props.preset?.formUuid, () => props.preset?.connectionId, () => props.forTarget, () => props.locked], cancelNew, { flush: 'sync' })
 watch([selectedId, formUuid], () => { clearCatalog(); error.value = '' }, { flush: 'sync' })
 watch(() => props.state, () => {
@@ -262,7 +281,7 @@ async function perform<T>(kind: NonNullable<typeof pending.value>, request: (sig
       resetSelection(); connections.value = []; listed.value = false
       error.value = '当前账号无权操作或登录状态已变化，请重新登录。'
     } else if (code === 'YIDA_INITIALIZATION_CONFLICT' || code === 'YIDA_SAVED_CONNECTION_CONFLICT') {
-      error.value = '连接或表单状态已变化，请刷新列表核对是否已有同名连接。'
+      error.value = kind === 'revoke' ? '此连接已被更改，未撤销。请刷新连接列表后重新核对。' : '连接或表单状态已变化，请刷新列表核对是否已有同名连接。'
     } else if (code.endsWith('_APP_MISMATCH')) {
       error.value = '应用不匹配，请选择新表单所属应用的连接。'
     } else if (code.endsWith('_CONNECTION_REVOKED') || code === 'YIDA_SAVED_CONNECTION_NOT_FOUND') {
@@ -274,6 +293,7 @@ async function perform<T>(kind: NonNullable<typeof pending.value>, request: (sig
     } else {
       error.value = adding.value && kind === 'save' && !savingCandidate.value ? '未能完成连接测试，请核对凭据和表单后重试。'
         : kind === 'save' ? '创建结果未确认，请先刷新列表核对。重试时使用原名称。'
+        : kind === 'revoke' ? '撤销结果未确认，请刷新连接列表核对。列表中仍有此连接，表示尚未撤销。'
         : kind === 'list' ? '未能读取连接，请刷新连接列表。' : '未能读取字段，请核对连接与表单 ID 后重试。'
     }
   } finally {
@@ -302,6 +322,17 @@ async function save() {
     selectedId.value = item.connectionId; formUuid.value = props.preset?.formUuid ?? ''
     notice.value = props.preset ? `已选择连接「${item.name}」。` : `已选择连接「${item.name}」，可填写新表单 ID。`
   })
+}
+// Sends the version on screen: a connection replaced meanwhile is refused, not revoked unseen.
+async function revoke() {
+  const connection = selected.value
+  if (!connection || !mayRevoke.value) return
+  await perform('revoke', signal => props.sessionClient().revokeConnection(connection.connectionId, connection.version, signal), () => {
+    connections.value = connections.value.filter(item => item.connectionId !== connection.connectionId)
+    selectedId.value = ''
+    notice.value = `已撤销连接「${connection.name}」，服务器不再保留这条连接的凭据。`
+  })
+  confirmingRevoke.value = false
 }
 async function readForm() {
   const connection = selected.value
@@ -338,5 +369,7 @@ async function readForm() {
 .yida-reuse__confirm { display: flex; align-items: center; gap: 6px; }
 .yida-reuse table { display: block; overflow-x: auto; border-collapse: collapse; }
 .yida-reuse th, .yida-reuse td { padding: 5px 8px; text-align: left; border: 1px solid var(--ms-border-light); }
+.yida-reuse__revoke { justify-self: start; }
+.yida-reuse__danger { padding: 10px 12px; border-color: var(--ms-color-danger); }
 .yida-reuse [role="alert"] { color: var(--ms-color-danger); }
 </style>

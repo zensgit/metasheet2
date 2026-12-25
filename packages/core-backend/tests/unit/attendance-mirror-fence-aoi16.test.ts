@@ -23,6 +23,10 @@
  * in (B1c). The auto-number cases were added later and captured on the src of main before AOI-16; the cases captured
  * before stayed byte-identical.
  *
+ * RE-RECORDED, both fixtures, when the sheet's field list got its tie-breaker (`id ASC`) and every writer that renumbers
+ * fields began to take the sheet's field rows first (lockSheetFieldRows). Nothing else changed, except that this file's
+ * world now answers the page's field list too, so `field-patch:rel-expression` runs its recompute to the end.
+ *
  * Mock query, no database.
  */
 import { createHash } from 'node:crypto'
@@ -658,8 +662,11 @@ describe('AOI-16 mirror fence — chart data, the test-run sample and field sche
       : testCase.kind === 'edit' || testCase.kind === 'drop' ? [fence, fields]
         : testCase.kind === 'undelete' ? [fence, fields, { sql: FIELD_REVISIONS_SQL, params: [sheetId] }]
           : []
+    const registryRead = { sql: ATTENDANCE_MIRROR_REGISTRY_SQL, params: [[DERIVED], MIRROR_PLUGIN] }
+    // An expression edit recomputes the records after its commit: the read check and the value lookup of that recompute
+    // each ask about the sheet they read as well.
     const registry = testCase.foreign === 'derived' && testCase.kind !== 'rename'
-      ? [{ sql: ATTENDANCE_MIRROR_REGISTRY_SQL, params: [[DERIVED], MIRROR_PLUGIN] }]
+      ? [registryRead, ...(testCase.key.startsWith('field-patch:rel-expression:') ? [registryRead, registryRead] : [])]
       : []
     // AOI-17: the source walk reads the field list of the foreign sheet the source's fields read (none for a rename),
     // and for a re-point also of the sheet the new target is on.
@@ -731,7 +738,7 @@ describe('AOI-16 mirror fence — chart data, the test-run sample and field sche
     expect(seen).toEqual(expected)
   }, 240_000)
 
-  it.skipIf(Boolean(CAPTURE_TARGET))('B3 switch on, a derived-shape foreign sheet nobody registered: every result equals the capture; exactly one registry read more than B2 (none for a rename)', async () => {
+  it.skipIf(Boolean(CAPTURE_TARGET))('B3 switch on, a derived-shape foreign sheet nobody registered: every result equals the capture; exactly one registry read more than B2 (none for a rename, three for an expression edit, whose recompute asks twice)', async () => {
     const seen: Record<string, unknown> = {}
     const expected: Record<string, unknown> = {}
     for (const testCase of CASES.filter((c) => c.foreign === 'derived')) {
