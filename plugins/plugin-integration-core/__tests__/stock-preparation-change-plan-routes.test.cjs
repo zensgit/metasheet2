@@ -475,6 +475,10 @@ function registeredSnapshotFixture(st) {
   return { request: options => read('changes', options), history: options => read('dispatch-history', options),
     received: options => read('received-lines', options), receipts, dispatches, checked, reads,
     makeDecisionHistoryUnavailable(type) { unavailableHistory = type },
+    dropBatch(id) {
+      const sheet = provisioning.sheetIdOf(staging, BATCH_OBJECT_ID)
+      physical.set(sheet, physical.get(sheet).filter(row => !Object.values(row.data).includes(id)))
+    },
   }
 }
 
@@ -608,6 +612,8 @@ test('PULL compares two registered intakes with zero dispatches and audits only 
     assert.equal(data.reviewCount, 0)
     assert.equal(st.audits()[0].detail.operation, 'selected_snapshot_changes_read')
     assert.equal(st.audits()[0].detail.recordCount, 1)
+    assert.deepEqual(data.details.rows[0].changes, ['increased', 'specChanged'])
+    assert.deepEqual([data.details.reviewItems, data.details.notCompared], [[], {}])
     assert.doesNotMatch(JSON.stringify(st.audits()), /private-position|SYN-PART|line-2|M1|M2/)
     const first = dataOf(await request({ params: { snapshotBatchId: 'batch-1' } }))
     assert.equal(first.baseSnapshotVersion, null)
@@ -638,6 +644,22 @@ test('change reads reject caller-defined scope, prior batch, malformed pages and
   } finally { st.restore() }
 })
 
+test('an impossible comparison says why with codes only, after the requested receipt is proven', async () => {
+  const st = mount()
+  try {
+    const { request, receipts, dropBatch } = registeredSnapshotFixture(st)
+    dropBatch('batch-1')
+    const res = await request()
+    expectRefusal(res, { status: 409, code: 'STOCK_PREPARATION_SNAPSHOT_CHANGES_UNAVAILABLE' })
+    assert.deepEqual({ ...res.body.error.details }, { reason: 'base_missing', target: 'base' })
+    assert.deepEqual(st.audits(), [])
+    receipts[1].registration_id = 'replaced'
+    const unproven = await request()
+    expectRefusal(unproven, { status: 404, code: 'STOCK_PREPARATION_SNAPSHOT_CHANGES_NOT_FOUND' })
+    assert.deepEqual({ ...unproven.body.error.details }, {})
+  } finally { st.restore() }
+})
+
 test('change reads withhold both archives after registration drift, lost membership or either unproven receipt', async () => {
   for (const reason of ['prior', 'current', 'registration', 'membership']) {
     const st = mount()
@@ -654,6 +676,8 @@ test('change reads withhold both archives after registration drift, lost members
       }
       const res = await request()
       assert.equal(res.statusCode, reason === 'membership' ? 403 : reason === 'registration' ? 409 : 404, JSON.stringify(res.body))
+      if (reason === 'prior') assert.deepEqual({ ...res.body.error.details }, { reason: 'receipt_missing', target: 'base' })
+      if (reason === 'current') assert.deepEqual({ ...res.body.error.details }, {})
       assert.equal(res.body.data, undefined)
       assert.equal(st.env.db.statements().at(-1)[0], 'rollback')
       assert.doesNotMatch(JSON.stringify(res.body), /SYN-PART|private-position|line-2/)

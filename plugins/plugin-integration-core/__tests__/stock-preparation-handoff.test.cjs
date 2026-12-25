@@ -3254,12 +3254,13 @@ async function g9TheCommittedProseMatchesTheCodeItDescribes() {
   assertRouteSteps('stockPreparationSnapshotReceivedLines', ["return readRegisteredSnapshot(req, res, 'received')", ...receivedChecks], snapshotRead)
   const changesChecks = [...snapshotChecks]
   changesChecks.splice(changesChecks.indexOf('await lockDecisionRegistration(trx, scope, registrationId)'), 0,
-    'const comparison = changes ? await readSnapshotChangeBase(archive, batch) : null')
+    'const comparison = changes ? await readSnapshotChangeComparison(archive, batch) : null')
   changesChecks.splice(changesChecks.indexOf('await audit.appendWithin(trx, {'), 0,
     'for (const source of [batch, comparison?.base].filter(Boolean))',
     "const retained = await trx.countRows('integration_stock_prep_selected_source', {",
     'source_batch_id: snapshotBatchId, source_version: snapshotVersion,',
     'if (retained !== 1)',
+    'if (comparison?.refusal) throw new HttpRouteError(409,',
     'projectSnapshotChanges(batch, comparison.base, page)')
   assertRouteSteps('stockPreparationSnapshotChanges', ["return readRegisteredSnapshot(req, res, 'changes')", ...changesChecks], snapshotRead)
   assertRouteSteps('stockPreparationProjectSnapshotBatches', [

@@ -415,12 +415,12 @@ async function resolveDiffBaseIdentity(batchSheet, { currentSnapshotBatchId, pro
   return null
 }
 
-function diffBatchIncomplete(target) {
+function diffBatchIncomplete(target, reason = 'incomplete') {
   throw new StockPreparationTargetProvisioningError(
     409,
     'SNAPSHOT_DIFF_BATCH_INCOMPLETE',
     'snapshot diff refuses an incomplete snapshot batch',
-    { target, reason: 'incomplete' },
+    { target, reason },
   )
 }
 
@@ -493,15 +493,16 @@ async function readDiffPair({ api, prov, stagingProjectId, batchSheet, lineSheet
 // way: no row -> no verifiable run link -> incomplete. An absent RUN sheet likewise leaves runPresent
 // false (exactly the list path's semantics).
 // The details shape is CLOSED and values-free: ONLY { target: 'current'|'base', reason: 'incomplete'|'ambiguous' }
-// — no counts, no ids; the message is a fixed values-free string.
-function diffBatchAmbiguous(target) {
+// — no counts, no ids; the message is a fixed values-free string. The registered /changes read alone
+// narrows the reason to 'incomplete_lines' / 'ambiguous_lines' when the lines, not the batch, are at fault.
+function diffBatchAmbiguous(target, reason = 'ambiguous') {
   // Round-3: duplicate business identities (no substrate unique index; concurrent writers can
   // produce them — P4 lock §0.3) mean "pick rows[0]" would silently answer from an arbitrary twin.
   throw new StockPreparationTargetProvisioningError(
     409,
     'SNAPSHOT_DIFF_BATCH_INCOMPLETE',
     'snapshot diff refuses an ambiguous snapshot batch identity',
-    { target, reason: 'ambiguous' },
+    { target, reason },
   )
 }
 
@@ -763,36 +764,45 @@ async function readDispatchHistoryBatch({
 // Compare consecutive physical versions only. The project may contain batches that belong to
 // an older registration, so the caller must prove BOTH receipts before projecting either side.
 // Missing evidence is distinct from a proven version-one baseline.
-async function readSnapshotChangeBase(archive, batch) {
+// A refusal carries a reason code and which side it concerns, never an id or a stored value.
+async function readSnapshotChangeComparison(archive, batch) {
   assertAdminPermission(archive.permission)
+  const refuse = (reason, target) => ({ refusal: { reason, ...(target ? { target } : {}) } })
   if (!optionalString(archive.tenantId) || archive.targetProjectId !== `${archive.tenantId}:integration-core`
-    || archive.snapshotBatchId !== batch.snapshotBatchId) return null
+    || archive.snapshotBatchId !== batch.snapshotBatchId) return refuse('archive_unavailable')
   const sheet = await findMvpSheet(ensureReadOnlyRecordsApi(archive.recordsApi),
     ensureProvisioningApi(archive.provisioning), archive.targetProjectId, BATCH_OBJECT_ID)
-  if (!sheet) return null
+  if (!sheet) return refuse('archive_unavailable')
   const rows = await queryAllRecords(sheet, { projectId: batch.projectId })
   let current
   let previous
   for (const record of rows) {
     const row = recordData(record)
     const version = parseStrictVersion(row.snapshotVersion)
-    if (!version || row.projectId !== batch.projectId) return null
+    if (!version || row.projectId !== batch.projectId) return refuse('version_unclear')
     if (version === batch.snapshotVersion) {
-      if (current || row.snapshotBatchId !== batch.snapshotBatchId) return null
+      if (current || row.snapshotBatchId !== batch.snapshotBatchId) return refuse('ambiguous', 'current')
       current = row
     } else if (version === batch.snapshotVersion - 1) {
-      if (previous || !optionalString(row.snapshotBatchId)) return null
+      if (previous) return refuse('ambiguous', 'base')
+      if (!optionalString(row.snapshotBatchId)) return refuse('incomplete', 'base')
       previous = row
     }
   }
-  if (!current) return null
+  if (!current) return refuse('incomplete', 'current')
   if (batch.snapshotVersion === 1) return { base: null }
-  if (!previous || previous.syncRunId === current.syncRunId) return null
+  if (!previous) return refuse('base_missing', 'base')
+  if (previous.syncRunId === current.syncRunId) return refuse('ambiguous', 'base')
   const base = await readDispatchHistoryBatch({
     ...archive, businessProjectId: batch.projectId, snapshotBatchId: previous.snapshotBatchId,
   })
   return base && base.projectNo === batch.projectNo && base.snapshotVersion === batch.snapshotVersion - 1
-    ? { base } : null
+    ? { base } : refuse('incomplete', 'base')
+}
+
+async function readSnapshotChangeBase(archive, batch) {
+  const comparison = await readSnapshotChangeComparison(archive, batch)
+  return comparison.refusal ? null : comparison
 }
 
 const BUSINESS_SNAPSHOT_PAGE_SIZE = 100
@@ -825,8 +835,172 @@ function projectReceivedSnapshot(batch, pageIndex = 0) {
   }
 }
 
+const SNAPSHOT_CHANGE_DETAIL_KINDS = Object.freeze(['added', 'removed', 'increased', 'decreased', 'specChanged',
+  'unitChanged', 'positionChanged', 'parentChanged', 'versionChanged', 'materialChanged', 'nameChanged',
+  'perLevelChanged', 'statusChanged', 'contentChanged'])
+
+// Every archived business field, compared line by line. Lines pair at one unique position with the
+// same drawing, or as the ONLY unresolved occurrence of a drawing on each side (a move). Anything
+// else stays a review item that names the material and never says which occurrence moved.
+// Position keys and fingerprints are compared here but never projected.
+function collectSnapshotChangeDetails(batch, base) {
+  const counts = Object.fromEntries(SNAPSHOT_CHANGE_DETAIL_KINDS.map(kind => [kind, 0]))
+  const notCompared = {}
+  const rows = []
+  const seen = new Set()
+  const review = new Map()
+  const position = line => optionalString(line.pathKey)
+  const drawing = line => optionalString(line.childDrawingNo)
+  const skip = field => { notCompared[field] = (notCompared[field] ?? 0) + 1 }
+  function add(before, after, changes, fields = []) {
+    const line = after ?? before
+    if (seen.has(line.snapshotLineId)) diffBatchAmbiguous('current', 'ambiguous_lines')
+    seen.add(line.snapshotLineId)
+    for (const change of changes) counts[change]++
+    rows.push({
+      snapshotLineId: line.snapshotLineId, componentCode: drawing(line), componentName: optionalString(line.childName),
+      beforeUnit: optionalString(before?.designUnit), afterUnit: optionalString(after?.designUnit),
+      beforeQuantity: toNumber(before?.totalQuantity), afterQuantity: toNumber(after?.totalQuantity),
+      beforeSpecification: optionalString(before?.spec), afterSpecification: optionalString(after?.spec),
+      changes, fields,
+    })
+  }
+  function hold(reason, before, after) {
+    const line = [...after, ...before].find(drawing) ?? after[0] ?? before[0]
+    const componentCode = drawing(line)
+    const componentName = optionalString(line.childName)
+    const key = JSON.stringify([reason, componentCode, componentCode ? null : componentName])
+    const item = review.get(key) ?? { componentCode, componentName, reason, beforeLines: 0, afterLines: 0 }
+    item.beforeLines += before.length
+    item.afterLines += after.length
+    review.set(key, item)
+  }
+  function compare(before, after, moved) {
+    const changes = new Set()
+    const fields = []
+    const note = (kind, field, left, right) => {
+      changes.add(kind)
+      fields.push({ field, before: left, after: right })
+    }
+    const prior = toNumber(before.totalQuantity)
+    const current = toNumber(after.totalQuantity)
+    const units = [optionalString(before.designUnit), optionalString(after.designUnit)]
+    if (units[0] !== units[1]) changes.add('unitChanged')
+    if (prior === null && current === null) skip('quantity')
+    else if (prior !== current) {
+      if (prior === null || current === null || prior < 0 || current < 0) hold('quantity_unreadable', [before], [after])
+      // Amounts in two different units have no direction. The row shows each with its own unit.
+      else if (units[0] === units[1]) {
+        if (units[0] === null) hold('unit_missing', [before], [after])
+        else changes.add(current > prior ? 'increased' : 'decreased')
+      }
+    }
+    // These columns are as old as the archive, so an empty one means the source gave no value.
+    for (const [kind, field, key] of [['versionChanged', 'sourceVersion', 'childVersion'],
+      ['parentChanged', 'parentCode', 'parentDrawingNo'], ['parentChanged', 'parentVersion', 'parentVersion']]) {
+      const [left, right] = [optionalString(before[key]), optionalString(after[key])]
+      if (left !== right) note(moved && kind === 'parentChanged' ? 'positionChanged' : kind, field, left, right)
+    }
+    const marks = [optionalString(before.sourceFingerprint), optionalString(after.sourceFingerprint)]
+    const sameSource = marks[0] !== null && marks[0] === marks[1]
+    // Older archives lack some of these columns. A value on one side only is not proof of a change.
+    for (const [kind, field, key, read] of [['specChanged', 'specification', 'spec', optionalString],
+      ['nameChanged', 'componentName', 'childName', optionalString], ['materialChanged', 'material', 'material', optionalString],
+      ['parentChanged', 'parentName', 'parentName', optionalString], ['positionChanged', 'bomLevel', 'bomLevel', toNumber],
+      ['perLevelChanged', 'perLevelQuantity', 'designQty', toNumber], ['statusChanged', 'lineStatus', 'lineStatus', optionalString]]) {
+      const [left, right] = [read(before[key]), read(after[key])]
+      if (left === right) continue
+      if (left === null || right === null) {
+        // The source fingerprint covers the material, so an equal one settles it.
+        if (field !== 'material' || !sameSource) skip(field)
+      } else if (field === 'specification') changes.add(kind)
+      // With no separate per-level quantity this column repeats the total already compared above.
+      else if (field !== 'perLevelQuantity' || left !== prior || right !== current) {
+        note(moved && kind === 'parentChanged' ? 'positionChanged' : kind, field, left, right)
+      }
+    }
+    if (moved) changes.add('positionChanged')
+    // A named change the fingerprint covers explains a different one. Otherwise only the
+    // fact that the source content differs is known, not which part of it.
+    if ((marks[0] === null) !== (marks[1] === null)) skip('sourceContent')
+    else if (marks[0] !== marks[1] && prior === current
+      && !['versionChanged', 'materialChanged', 'positionChanged', 'perLevelChanged'].some(kind => changes.has(kind))) {
+      changes.add('contentChanged')
+    }
+    if (changes.size) add(before, after, SNAPSHOT_CHANGE_DETAIL_KINDS.filter(kind => changes.has(kind)), fields)
+  }
+
+  const positions = [base, batch].map(source => {
+    const lines = new Map()
+    for (const line of source.lines.values()) {
+      const at = position(line)
+      if (at) lines.set(at, [...(lines.get(at) ?? []), line])
+    }
+    return lines
+  })
+  const unresolved = new Map()
+  for (const [side, source] of [base, batch].entries()) {
+    for (const line of source.lines.values()) {
+      const at = position(line)
+      const own = positions[side].get(at) ?? []
+      const other = positions[1 - side].get(at) ?? []
+      const match = own.length === 1 && other.length === 1 ? other[0] : null
+      const code = drawing(line)
+      if (match && (!code || !drawing(match))) {
+        if (side === 0) hold('code_missing', [line], [match])
+      } else if (match && code === drawing(match)) {
+        if (side === 0) compare(line, match, false)
+      } else if (!code) {
+        hold('code_missing', side === 0 ? [line] : [], side === 1 ? [line] : [])
+      } else {
+        const sides = unresolved.get(code) ?? [[], []]
+        sides[side].push(line)
+        unresolved.set(code, sides)
+      }
+    }
+  }
+  for (const [before, after] of unresolved.values()) {
+    const repeated = (line, side) => (positions[side].get(position(line)) ?? []).length > 1
+    const reason = [...before, ...after].some(line => !position(line)) ? 'position_missing'
+      : before.some(line => repeated(line, 0)) || after.some(line => repeated(line, 1)) ? 'position_duplicate' : null
+    if (before.length && after.length) {
+      if (!reason && before.length === 1 && after.length === 1) compare(before[0], after[0], true)
+      else hold(reason ?? 'position_ambiguous', before, after)
+      continue
+    }
+    for (const [side, lines] of [before, after].entries()) {
+      for (const line of lines) {
+        const held = !position(line) ? 'position_missing'
+          : repeated(line, side) || repeated(line, 1 - side) ? 'position_duplicate' : null
+        if (held) hold(held, side === 0 ? [line] : [], side === 1 ? [line] : [])
+        else if (side === 0) add(line, null, ['removed'])
+        else add(null, line, ['added'])
+      }
+    }
+  }
+  return { counts, notCompared, rows, reviewItems: [...review.values()] }
+}
+
+function projectSnapshotChangeDetails(batch, base, pageIndex) {
+  const { counts, notCompared, rows, reviewItems } = collectSnapshotChangeDetails(base ? batch : { lines: new Map() }, base ?? { lines: new Map() })
+  const byCode = (a, b) => (a.componentCode ?? '').localeCompare(b.componentCode ?? '')
+  rows.sort((a, b) => byCode(a, b) || a.snapshotLineId.localeCompare(b.snapshotLineId))
+  reviewItems.sort((a, b) => byCode(a, b) || a.reason.localeCompare(b.reason)
+    || (a.componentName ?? '').localeCompare(b.componentName ?? ''))
+  const count = Math.max(1, Math.ceil(Math.max(rows.length, reviewItems.length) / BUSINESS_SNAPSHOT_PAGE_SIZE))
+  const start = pageIndex * BUSINESS_SNAPSHOT_PAGE_SIZE
+  return {
+    counts, reviewCount: reviewItems.length, notCompared,
+    page: { index: pageIndex, count, next: pageIndex + 1 < count ? pageIndex + 1 : null },
+    rows: rows.slice(start, start + BUSINESS_SNAPSHOT_PAGE_SIZE),
+    reviewItems: reviewItems.slice(start, start + BUSINESS_SNAPSHOT_PAGE_SIZE),
+  }
+}
+
 // Quantities are the archived rollups, never a dispatch recommendation or a sent amount.
 // Reuse the review planner for occurrence matching and its two-sided specification evidence.
+// `counts`, `reviewCount`, `page` and `rows` keep the shape and meaning a page one version older
+// validates strictly. Everything newer is in `details`, which such a page ignores.
 function projectSnapshotChanges(batch, base, pageIndex = 0) {
   if (!Number.isSafeInteger(pageIndex) || pageIndex < 0) return null
   if (base ? base.snapshotVersion !== batch.snapshotVersion - 1 || base.projectId !== batch.projectId
@@ -838,7 +1012,7 @@ function projectSnapshotChanges(batch, base, pageIndex = 0) {
   const knownText = value => typeof value === 'string' && value.trim().length > 0
   function add(before, after, changes) {
     const line = after ?? before
-    if (seen.has(line.snapshotLineId)) diffBatchAmbiguous('current')
+    if (seen.has(line.snapshotLineId)) diffBatchAmbiguous('current', 'ambiguous_lines')
     seen.add(line.snapshotLineId)
     for (const change of changes) counts[change]++
     rows.push({
@@ -858,7 +1032,7 @@ function projectSnapshotChanges(batch, base, pageIndex = 0) {
       for (const line of source.lines.values()) {
         // A synthetic incomplete-child marker cannot prove that a component was added or removed.
         if (line.missingChildBom === true || line.lineStatus === 'incomplete'
-          || !knownText(line.snapshotLineId) || line.snapshotLineId.trim() !== line.snapshotLineId) diffBatchIncomplete(target)
+          || !knownText(line.snapshotLineId) || line.snapshotLineId.trim() !== line.snapshotLineId) diffBatchIncomplete(target, 'incomplete_lines')
         const path = optionalString(line.pathKey)
         paths.set(path, (paths.get(path) ?? 0) + 1)
       }
@@ -925,7 +1099,8 @@ function projectSnapshotChanges(batch, base, pageIndex = 0) {
     }
   }
   const count = Math.max(1, Math.ceil(rows.length / BUSINESS_SNAPSHOT_PAGE_SIZE))
-  if (pageIndex >= count) return null
+  const details = projectSnapshotChangeDetails(batch, base, pageIndex)
+  if (pageIndex >= Math.max(count, details.page.count)) return null
   rows.sort((a, b) => (a.componentCode ?? '').localeCompare(b.componentCode ?? '')
     || a.snapshotLineId.localeCompare(b.snapshotLineId))
   const start = pageIndex * BUSINESS_SNAPSHOT_PAGE_SIZE
@@ -934,6 +1109,7 @@ function projectSnapshotChanges(batch, base, pageIndex = 0) {
     baseSnapshotVersion: base?.snapshotVersion ?? null, counts, reviewCount,
     page: { index: pageIndex, count, next: pageIndex + 1 < count ? pageIndex + 1 : null },
     rows: rows.slice(start, start + BUSINESS_SNAPSHOT_PAGE_SIZE),
+    details,
   }
 }
 
@@ -1031,6 +1207,7 @@ module.exports = {
   readSelectedDispatchSnapshotSource,
   readDispatchHistoryBatch,
   readSnapshotChangeBase,
+  readSnapshotChangeComparison,
   projectSnapshotChanges,
   projectDispatchHistory,
   projectReceivedSnapshot,

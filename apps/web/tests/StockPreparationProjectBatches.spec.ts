@@ -1648,4 +1648,67 @@ describe('registered project batch picker', () => {
     expect(el('batch-changes-counts')?.textContent).toContain('待核对 1')
     expect(calls.history).not.toHaveBeenCalled()
   })
+
+  const showChanges = async (result: Record<string, unknown>) => {
+    calls.changes.mockResolvedValue({ ...batch, baseSnapshotVersion: 2, counts: {}, reviewCount: 0,
+      page: { index: 0, count: 1, next: null }, rows: [], ...result })
+    await press('project-batches-open')
+    await select()
+    await press('batch-changes-load')
+  }
+
+  it('names each changed field with its stored values and lists the materials a person must check', async () => {
+    const row = { componentName: null, beforeQuantity: 4, afterQuantity: 4, designUnit: '件', beforeUnit: '件', afterUnit: '件',
+      beforeSpecification: 'M1', afterSpecification: 'M1', fields: [] }
+    await showChanges({ counts: { versionChanged: 1, unitChanged: 1, positionChanged: 1, contentChanged: 1 }, reviewCount: 1,
+      notCompared: {}, reviewItems: [{ componentCode: 'SYN-TWICE', componentName: null, reason: 'position_ambiguous', beforeLines: 2, afterLines: 1 }],
+      rows: [
+        { ...row, snapshotLineId: 'a', componentCode: 'SYN-VER', changes: ['versionChanged'], fields: [{ field: 'sourceVersion', before: 'A', after: 'B' }] },
+        { ...row, snapshotLineId: 'b', componentCode: 'SYN-UNIT', changes: ['unitChanged'], beforeUnit: '千克', afterUnit: null },
+        { ...row, snapshotLineId: 'c', componentCode: 'SYN-MOVE', changes: ['positionChanged'], fields: [{ field: 'parentCode', before: null, after: 'TOP' }] },
+        { ...row, snapshotLineId: 'd', componentCode: 'SYN-MARK', changes: ['contentChanged'] },
+      ] })
+    const text = [...root.querySelectorAll('[data-testid="stock-prep-batch-changes"] tbody tr')].map(tr => tr.textContent?.replace(/\s+/g, ' '))
+    expect(text[0]).toContain('版本：A → B')
+    expect(text[1]).toContain('4 千克 → 4 （未记录单位）')
+    expect(text[2]).toContain('上级图号：未记录 → TOP')
+    expect(text[3]).toContain('归档没有记录是哪一项')
+    expect(el('batch-changes-counts')?.textContent).toContain('单位变更 1')
+    expect(el('batch-changes-review')?.textContent).toMatch(/SYN-TWICE.*分不清.*第 2 批 2 行，第 3 批 1 行/s)
+    expect(el('batch-changes-none')).toBeNull()
+  })
+
+  it.each([
+    ['everything compared', { notCompared: {}, reviewItems: [] }, /^按两批都有记录的内容比较，本批未发现变化。$/, null],
+    ['some content not recorded', { notCompared: { material: 2 }, reviewItems: [] }, /^其余两批都有记录的内容未发现变化。$/, '材料 2 行'],
+    ['an older server', {}, /版本、材料等其他内容这次没有比较/, null],
+    ['only review items', { reviewCount: 1, notCompared: {}, reviewItems: [{ componentCode: 'SYN', componentName: null, reason: 'new', beforeLines: 1, afterLines: 0 }] }, null, null],
+  ])('says nothing changed only as far as it was compared (%s)', async (_name, result, none, missing) => {
+    await showChanges(result)
+    if (none) expect(el('batch-changes-none')?.textContent?.trim()).toMatch(none)
+    else expect(el('batch-changes-none')).toBeNull()
+    expect(el('batch-changes-not-compared')?.textContent ?? '').toContain(missing ?? '')
+    expect(el('batch-changes-not-compared') === null).toBe(missing === null)
+  })
+
+  it.each([
+    [{ status: 409, details: { reason: 'base_missing', target: 'base' } }, 'base_missing', '找不到第 2 批的归档'],
+    [{ status: 409, details: { reason: 'incomplete', target: 'current' } }, 'incomplete', '第 3 批的归档不完整'],
+    [{ status: 409, details: { reason: 'incomplete_lines', target: 'base' } }, 'incomplete_lines', '第 2 批里有没读全的 BOM 行'],
+    [{ status: 409, details: { reason: 'ambiguous_lines', target: 'current' } }, 'ambiguous_lines', '编号重复的明细行'],
+    [{ status: 404, details: { reason: 'receipt_missing', target: 'base' } }, 'receipt_missing', '第 2 批没有当前项目表的接收登记'],
+    [{ status: 409, code: 'STOCK_PREPARATION_SNAPSHOT_CHANGES_UNAVAILABLE' }, 'unverified', '无法核实上一批'],
+    [{ status: 404 }, 'not_found', '重新打开「按批次查看」'],
+    [{ status: 409, details: { reason: 'toString' } }, 'read_failed', '不代表没有变化'],
+    [{ status: 503 }, 'read_failed', '不代表没有变化'],
+  ])('explains an impossible comparison apart from a failed read (%o)', async (error, reason, text) => {
+    calls.changes.mockRejectedValueOnce({ message: 'SYNTHETIC-PRIVATE', ...error })
+    await press('project-batches-open')
+    await select()
+    await press('batch-changes-load')
+    expect(el('batch-changes-failure')?.dataset.reason).toBe(reason)
+    expect(el('batch-changes-failure')?.textContent).toContain(text)
+    expect(root.textContent).not.toMatch(/SYNTHETIC-PRIVATE|未发现/)
+    expect(el('batch-changes-load')?.disabled).toBe(false)
+  })
 })

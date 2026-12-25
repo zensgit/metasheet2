@@ -5,7 +5,7 @@
       v-if="!changes" type="button" class="batch-changes__button" :disabled="loading"
       data-testid="stock-prep-batch-changes-load" @click="load(page)"
     >{{ loading ? bi('正在读取…', 'Loading…') : bi('查看本批变更', 'View batch changes') }}</button>
-    <p v-if="failed" role="status">{{ bi('暂时无法核对本批变更。', 'Changes for this batch are unavailable.') }}</p>
+    <p v-if="failure" role="status" data-testid="stock-prep-batch-changes-failure" :data-reason="failure.reason">{{ failure.text }}</p>
     <template v-if="changes">
       <p role="status" data-testid="stock-prep-batch-changes-baseline">
         {{ changes.baseSnapshotVersion === null ? bi('首批接收，作为后续比较基准', 'First receipt, used as the baseline for later batches')
@@ -15,7 +15,11 @@
         <li v-for="kind in visibleKinds" :key="kind">{{ label(kind) }} {{ changes.counts[kind] }}</li>
         <li v-if="changes.reviewCount">{{ bi('待核对', 'Needs review') }} {{ changes.reviewCount }}</li>
       </ul>
-      <p v-else-if="changes.baseSnapshotVersion !== null">{{ bi('本批未发现新增、移除、数量或规格变化。', 'No additions, removals, quantity changes or specification changes in this batch.') }}</p>
+      <p v-if="notCompared" role="status" data-testid="stock-prep-batch-changes-not-compared">
+        {{ bi(`有些内容缺少记录，无法判断是否变化：${notCompared}。请到 PLM 核对。`,
+              `Some content was not recorded, so it cannot be compared: ${notCompared}. Check it in PLM.`) }}
+      </p>
+      <p v-if="unchanged" data-testid="stock-prep-batch-changes-none">{{ unchanged }}</p>
       <div v-if="changes.rows.length" class="batch-changes__scroll" role="region" tabindex="0" aria-labelledby="stock-prep-batch-changes-heading">
         <table data-testid="stock-prep-batch-changes">
           <thead>
@@ -24,6 +28,7 @@
               <th scope="col">{{ bi('变更', 'Change') }}</th>
               <th scope="col">{{ bi('PLM 数量', 'PLM quantity') }}</th>
               <th scope="col">{{ bi('规格型号', 'Specification') }}</th>
+              <th v-if="hasOtherContent" scope="col">{{ bi('其他内容', 'Other content') }}</th>
             </tr>
           </thead>
           <tbody>
@@ -34,16 +39,29 @@
               </td>
               <td>{{ row.changes.map(label).join(bi('、', ', ')) }}</td>
               <td>
-                {{ compare(row.beforeQuantity, row.afterQuantity) }} {{ row.designUnit }}
+                {{ quantities(row) }}
                 <small v-if="row.changes.includes('increased') || row.changes.includes('decreased')">
                   {{ delta(row.beforeQuantity, row.afterQuantity) }}
                 </small>
               </td>
               <td>{{ compare(row.beforeSpecification, row.afterSpecification) }}</td>
+              <td v-if="hasOtherContent"><div v-for="line in otherContent(row)" :key="line">{{ line }}</div></td>
             </tr>
           </tbody>
         </table>
       </div>
+      <template v-if="changes.reviewItems?.length">
+        <p>{{ bi('以下物料系统无法自动判断，请到 PLM 核对：', 'These materials could not be compared for certain. Check them in PLM:') }}</p>
+        <ul class="batch-changes__review" data-testid="stock-prep-batch-changes-review">
+          <li v-for="(item, index) in changes.reviewItems" :key="index">
+            <strong>{{ item.componentCode ?? item.componentName ?? bi('没有图号和名称的物料', 'Material with no code or name') }}</strong>
+            <template v-if="item.componentCode && item.componentName"> {{ item.componentName }}</template>
+            · {{ reviewReason(item.reason) }}
+            <small>{{ bi(`第 ${changes.baseSnapshotVersion} 批 ${item.beforeLines} 行，第 ${changes.snapshotVersion} 批 ${item.afterLines} 行`,
+                         `Batch ${changes.baseSnapshotVersion}: ${item.beforeLines} line(s), batch ${changes.snapshotVersion}: ${item.afterLines} line(s)`) }}</small>
+          </li>
+        </ul>
+      </template>
       <div class="batch-changes__actions">
         <template v-if="changes.page.count > 1">
           <button
@@ -67,7 +85,7 @@ import { computed, onBeforeUnmount, ref } from 'vue'
 import { useLocale } from '../../../composables/useLocale'
 import type { IntegrationApiErrorFields } from '../../../services/integration/workbench'
 import {
-  getStockPreparationSnapshotChanges, STOCK_PREPARATION_BATCH_CHANGE_KINDS,
+  getStockPreparationSnapshotChanges, STOCK_PREPARATION_BATCH_DETAIL_KINDS,
   type StockPreparationBatchChangeKind, type StockPreparationProjectBatch, type StockPreparationSnapshotChanges,
 } from '../../../services/integration/stockPreparation/bomSnapshotDiff'
 
@@ -81,14 +99,61 @@ const labels: Record<StockPreparationBatchChangeKind, [string, string]> = {
   increased: ['数量增加', 'Quantity increased'],
   decreased: ['数量减少', 'Quantity decreased'],
   specChanged: ['规格变更', 'Specification changed'],
+  unitChanged: ['单位变更', 'Unit changed'],
+  positionChanged: ['BOM 位置变更', 'BOM position changed'],
+  parentChanged: ['上级变更', 'Parent changed'],
+  versionChanged: ['版本变更', 'Version changed'],
+  materialChanged: ['材料变更', 'Material grade changed'],
+  nameChanged: ['名称变更', 'Name changed'],
+  perLevelChanged: ['单层用量变更', 'Per-level quantity changed'],
+  statusChanged: ['状态变更', 'Status changed'],
+  contentChanged: ['来源内容变更', 'Source content changed'],
+}
+const fieldLabels: Record<string, [string, string]> = {
+  sourceVersion: ['版本', 'Version'],
+  material: ['材料', 'Material grade'],
+  componentName: ['名称', 'Name'],
+  specification: ['规格', 'Specification'],
+  quantity: ['数量', 'Quantity'],
+  parentCode: ['上级图号', 'Parent code'],
+  parentVersion: ['上级版本', 'Parent version'],
+  parentName: ['上级名称', 'Parent name'],
+  bomLevel: ['BOM 层级', 'BOM level'],
+  perLevelQuantity: ['单层用量', 'Per-level quantity'],
+  lineStatus: ['状态', 'Status'],
+  sourceContent: ['来源内容', 'Source content'],
+}
+const statusLabels: Record<string, [string, string]> = {
+  active: ['有效', 'Active'], inactive: ['失效', 'Inactive'],
+}
+const reviewReasons: Record<string, [string, string]> = {
+  position_ambiguous: ['有多行位置不同，分不清哪一行对应哪一行', 'Several lines are at different positions, so they cannot be matched one to one'],
+  position_duplicate: ['同一 BOM 位置有重复行', 'More than one line is at the same BOM position'],
+  position_missing: ['有的行没有记录 BOM 位置', 'A line has no recorded BOM position'],
+  code_missing: ['有的行没有图号', 'A line has no drawing number'],
+  quantity_unreadable: ['有一批的数量缺失或为负数', 'The quantity is missing or negative in one of the batches'],
+  unit_missing: ['数量不同，但两批都没有记录单位', 'The quantities differ but neither batch recorded a unit'],
 }
 
 const changes = ref<StockPreparationSnapshotChanges | null>(null)
 const page = ref(0)
 const loading = ref(false)
-const failed = ref(false)
+const failure = ref<{ reason: string; text: string } | null>(null)
 const canLoadDetails = computed(() => !changes.value && !loading.value)
-const visibleKinds = computed(() => STOCK_PREPARATION_BATCH_CHANGE_KINDS.filter(kind => (changes.value?.counts[kind] ?? 0) > 0))
+const visibleKinds = computed(() => STOCK_PREPARATION_BATCH_DETAIL_KINDS.filter(kind => (changes.value?.counts[kind] ?? 0) > 0))
+const notCompared = computed(() => Object.entries(changes.value?.notCompared ?? {}).filter(([, count]) => count > 0)
+  .map(([field, count]) => bi(`${fieldLabel(field)} ${count} 行`, `${fieldLabel(field)} (${count} lines)`)).join(bi('、', ', ')))
+const hasOtherContent = computed(() => changes.value?.rows.some(row => otherContent(row).length > 0) ?? false)
+// Say "nothing changed" only about what was really compared.
+const unchanged = computed(() => {
+  const result = changes.value
+  if (!result || result.baseSnapshotVersion === null || visibleKinds.value.length || result.reviewCount) return ''
+  if (!result.reviewItems) return bi('本批未发现新增、移除、数量或规格变化。版本、材料等其他内容这次没有比较。',
+    'No additions, removals, quantity changes or specification changes in this batch. Other content such as versions and material grades was not compared.')
+  return notCompared.value
+    ? bi('其余两批都有记录的内容未发现变化。', 'No changes were found in the rest of the content recorded in both batches.')
+    : bi('按两批都有记录的内容比较，本批未发现变化。', 'No changes were found in the content recorded in both batches.')
+})
 const formatDelta = computed(() => new Intl.NumberFormat(locale.value, {
   signDisplay: 'exceptZero', maximumSignificantDigits: 15,
 }))
@@ -96,6 +161,68 @@ let sequence = 0
 
 function label(kind: StockPreparationBatchChangeKind): string {
   return bi(...labels[kind])
+}
+
+function fieldLabel(field: string): string {
+  return bi(...(fieldLabels[field] ?? ['其他内容', 'Other content']))
+}
+
+function reviewReason(reason: string): string {
+  return bi(...(reviewReasons[reason] ?? ['系统无法自动判断', 'Could not be compared for certain']))
+}
+
+function amount(quantity: number | null, unit: string | null | undefined): string {
+  return `${quantity ?? '—'} ${unit ?? bi('（未记录单位）', '(no unit recorded)')}`
+}
+
+function quantities(row: StockPreparationSnapshotChanges['rows'][number]): string {
+  return row.changes.includes('unitChanged')
+    ? `${amount(row.beforeQuantity, row.beforeUnit)} → ${amount(row.afterQuantity, row.afterUnit)}`
+    : `${compare(row.beforeQuantity, row.afterQuantity)} ${row.designUnit ?? ''}`
+}
+
+function otherContent(row: StockPreparationSnapshotChanges['rows'][number]): string[] {
+  const shown = (field: string, value: string | number | null) => value === null ? bi('未记录', 'not recorded')
+    : field === 'lineStatus' && statusLabels[value] ? bi(...statusLabels[value]) : String(value)
+  const lines = (row.fields ?? []).map(({ field, before, after }) =>
+    `${fieldLabel(field)}${bi('：', ': ')}${shown(field, before)} → ${shown(field, after)}`)
+  if (row.changes.includes('positionChanged') && !row.fields?.some(({ field }) => field.startsWith('parent') || field === 'bomLevel')) {
+    lines.push(bi('BOM 路径不同，归档里没有可显示的上级或层级差别', 'The BOM path differs. The archive shows no difference in parent or level'))
+  }
+  if (row.changes.includes('contentChanged')) {
+    lines.push(bi('PLM 来源内容有变化，归档没有记录是哪一项，请到 PLM 核对', 'The PLM source content changed. The archive does not record which part, so check it in PLM'))
+  }
+  return lines
+}
+
+// Refusals carry a reason code. Anything without one is an ordinary read failure, never "no change".
+function explainFailure(error: unknown): { reason: string; text: string } {
+  const { status, code, details } = (error ?? {}) as IntegrationApiErrorFields
+  const own = props.batch.snapshotVersion
+  const version = details?.target === 'base' ? own - 1 : own
+  const reason = code === 'SNAPSHOT_READS_RESULT_TOO_LARGE' ? 'too_large'
+    : typeof details?.reason === 'string' ? details.reason
+      : code === 'STOCK_PREPARATION_SNAPSHOT_CHANGES_UNAVAILABLE' ? 'unverified'
+        : status === 404 ? 'not_found' : ''
+  const admin = bi('请联系管理员检查批次归档。', 'Ask an administrator to check the batch archive.')
+  const texts: Record<string, string> = {
+    base_missing: bi(`找不到第 ${version} 批的归档，没有上一批可以比较。`, `The archive for batch ${version} was not found, so there is nothing to compare with. `) + admin,
+    incomplete: bi(`第 ${version} 批的归档不完整或没有通过核对，不能用来比较。`, `The archive for batch ${version} is incomplete or could not be verified, so it cannot be compared. `) + admin,
+    incomplete_lines: bi(`第 ${version} 批里有没读全的 BOM 行，比较结果不可靠，所以没有比较。请到 PLM 核对下级 BOM，并查看原始接收明细。`,
+      `Batch ${version} has BOM lines that were not read completely, so it was not compared. Check the child BOMs in PLM and view the received lines.`),
+    ambiguous: bi(`第 ${version} 批的归档记录有重复或冲突，无法确定用哪一份比较。`, `The archive records for batch ${version} are duplicated or conflicting, so it is unclear which to compare. `) + admin,
+    ambiguous_lines: bi('两批里有编号重复的明细行，无法分清，所以没有比较。', 'Some lines share an identifier and cannot be told apart, so the batches were not compared. ') + admin,
+    version_unclear: bi('这个项目有批次的版本号或归属无法识别，无法确定上一批。', 'A batch in this project has an unreadable version or owner, so the previous batch cannot be determined. ') + admin,
+    receipt_missing: bi(`第 ${version} 批没有当前项目表的接收登记，不能用来比较。`, `Batch ${version} has no receipt for the current project sheet, so it cannot be compared. `) + admin,
+    archive_unavailable: bi('批次归档目前不可用，无法比较。', 'The batch archive is unavailable, so nothing can be compared. ') + admin,
+    too_large: bi('批次数据超过一次能比较的上限，没有比较。', 'The batch data is over the limit for one comparison, so it was not compared. ') + admin,
+    unverified: bi('系统无法核实上一批，所以没有比较。', 'The previous batch could not be verified, so nothing was compared. ') + admin,
+    not_found: bi('找不到可核对的批次归档或接收登记。请收起批次后重新打开「按批次查看」再选；仍不行请联系管理员。',
+      'No batch archive or receipt could be verified. Hide the batches, reopen View by batch and select again. If that fails, ask an administrator.'),
+  }
+  if (Object.prototype.hasOwnProperty.call(texts, reason)) return { reason, text: texts[reason] }
+  return { reason: 'read_failed', text: bi('暂时无法核对本批变更：读取没有成功，不代表没有变化。请稍后重试。',
+    'Changes for this batch are unavailable. The read did not succeed, which does not mean nothing changed. Try again later.') }
 }
 
 function compare(before: string | number | null, after: string | number | null): string {
@@ -111,7 +238,7 @@ function close(): void {
   sequence += 1
   page.value = 0
   changes.value = null
-  failed.value = false
+  failure.value = null
   loading.value = false
 }
 
@@ -122,7 +249,7 @@ async function load(index: number | null): Promise<void> {
   const request = ++sequence
   page.value = index
   changes.value = null
-  failed.value = false
+  failure.value = null
   loading.value = true
   try {
     const result = await getStockPreparationSnapshotChanges(props.batch, index)
@@ -131,7 +258,7 @@ async function load(index: number | null): Promise<void> {
     if (request !== sequence || !props.isCurrent()) return
     const status = (error as IntegrationApiErrorFields | null)?.status
     if (status === 401 || status === 403) emit('access-lost')
-    else failed.value = true
+    else failure.value = explainFailure(error)
   } finally {
     if (request === sequence) loading.value = false
   }
@@ -168,6 +295,7 @@ defineExpose({ canLoadDetails, loadMissingDetails })
   border-radius: 5px;
   background: var(--ms-bg-page);
 }
+.batch-changes__review { margin: 0; padding-left: 20px; }
 .batch-changes__button {
   background: var(--ms-bg-card);
   border: 1px solid var(--ms-border-light);

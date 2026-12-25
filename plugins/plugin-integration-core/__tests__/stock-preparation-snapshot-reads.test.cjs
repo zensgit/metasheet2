@@ -24,6 +24,7 @@ const {
   readSelectedDispatchSnapshotSource,
   readDispatchHistoryBatch,
   readSnapshotChangeBase,
+  readSnapshotChangeComparison,
   projectSnapshotChanges,
   projectDispatchHistory,
   projectReceivedSnapshot,
@@ -286,14 +287,21 @@ async function main() {
 
   await run('registered change history proves a unique first archive or the exact complete physical predecessor', async () => {
     const { args, tables } = archivedFixture(true)
+    let refusal
     const read = async (id = 'b') => {
       const archive = { ...args, snapshotBatchId: id, tenantId: args.scope.tenantId, recordsApi: makeRecordsApi(tables) }
       const batch = await readDispatchHistoryBatch(archive)
       const comparison = await readSnapshotChangeBase(archive, batch)
       assert.ok(archive.recordsApi.calls.every(([method]) => method === 'queryRecords'))
-      return comparison && projectSnapshotChanges(batch, comparison.base)
+      refusal = (await readSnapshotChangeComparison(archive, batch)).refusal
+      assert.equal(comparison === null, refusal !== undefined)
+      if (!comparison) return null
+      const { details, ...legacy } = projectSnapshotChanges(batch, comparison.base)
+      assert.deepEqual([details.rows.length, details.reviewItems], [legacy.rows.length, []])
+      return legacy
     }
     assert.equal(await read(), null, 'v2 alone is never a baseline')
+    assert.deepEqual(refusal, { reason: 'base_missing', target: 'base' })
     tables.sheet_batch.push({ ...tables.sheet_batch[0], snapshotBatchId: 'first', snapshotVersion: 1, syncRunId: 'run-first' })
     tables.sheet_run.push({ ...tables.sheet_run[0], runId: 'run-first' })
     tables.sheet_line.push(...tables.sheet_line.map(row => ({
@@ -318,17 +326,21 @@ async function main() {
     for (const version of [1, 2, 'broken']) {
       tables.sheet_batch.push({ ...tables.sheet_batch[0], snapshotBatchId: 'extra', snapshotVersion: version })
       assert.equal(await read(), null)
+      assert.deepEqual(refusal, version === 'broken' ? { reason: 'version_unclear' }
+        : { reason: 'ambiguous', target: version === 1 ? 'base' : 'current' })
       if (version === 1) assert.equal(await read('first'), null)
       tables.sheet_batch.pop()
     }
     tables.sheet_batch[0].snapshotVersion = 3
     assert.equal(await read(), null, 'never skip a missing intermediate version')
+    assert.deepEqual(refusal, { reason: 'base_missing', target: 'base' })
     tables.sheet_batch[0].snapshotVersion = 2
     tables.sheet_batch[1].projectId = OTHER_PROJECT
     assert.equal(await read(), null)
     tables.sheet_batch[1].projectId = BUSINESS_PROJECT
     tables.sheet_line.pop()
     assert.equal(await read(), null, 'the run count must match the prior physical archive')
+    assert.deepEqual(refusal, { reason: 'incomplete', target: 'base' })
   })
 
   const changeBatch = (version, lines) => ({
@@ -381,7 +393,8 @@ async function main() {
     }
     for (const after of [changeBatch(2, [['A', 2, { missingChildBom: true }]]),
       changeBatch(2, [['A', 2, { lineStatus: 'incomplete' }]])]) {
-      assert.throws(() => projectSnapshotChanges(after, before), { code: 'SNAPSHOT_DIFF_BATCH_INCOMPLETE' })
+      assert.throws(() => projectSnapshotChanges(after, before),
+        { code: 'SNAPSHOT_DIFF_BATCH_INCOMPLETE', details: { target: 'current', reason: 'incomplete_lines' } })
     }
     assert.equal(projectSnapshotChanges(changeBatch(2, [['A', 2, { designUnit: null }]]),
       changeBatch(1, [['A', 1, { designUnit: null }]])).reviewCount, 1)
@@ -402,6 +415,79 @@ async function main() {
     assert.deepEqual(second.rows.map(row => row.componentCode), ['P100'])
     assert.equal(projectSnapshotChanges(after, before, 2), null)
     assert.equal(projectSnapshotChanges(after, before, -1), null)
+  })
+
+  const detailOf = (after, before, page) => projectSnapshotChanges(after, before, page).details
+  const kindsOf = details => details.rows.map(row => [row.componentCode, row.changes])
+  await run('details name version, material and other archived content that changed at an unchanged position', () => {
+    const stored = { childVersion: 'A', material: 'Q235', childName: 'Guide', parentDrawingNo: 'TOP', parentVersion: '1',
+      parentName: 'Frame', bomLevel: 1, lineStatus: 'active', sourceFingerprint: 'sha16:one' }
+    const before = changeBatch(1, ['V', 'M', 'N', 'P', 'Q', 'S', 'X', 'Z'].map(code => [code, 4, stored]))
+    const next = { ...stored, sourceFingerprint: 'sha16:two' }
+    const after = changeBatch(2, [['V', 4, { ...next, childVersion: 'a' }], ['M', 4, { ...next, material: 'Q345' }],
+      ['N', 4, { ...stored, childName: 'Rail' }], ['P', 4, { ...stored, parentVersion: '2' }], ['Q', 4, { ...next, designQty: 2 }],
+      ['S', 4, { ...stored, lineStatus: 'inactive' }], ['X', 4, next], ['Z', 4, stored]])
+    const result = projectSnapshotChanges(after, before)
+    assert.deepEqual([result.rows, result.reviewCount], [[], 0], 'the older shape keeps its older meaning')
+    assert.deepEqual(result.details.rows.map(row => [row.componentCode, row.changes, row.fields]), [
+      ['M', ['materialChanged'], [{ field: 'material', before: 'Q235', after: 'Q345' }]],
+      ['N', ['nameChanged'], [{ field: 'componentName', before: 'Guide', after: 'Rail' }]],
+      ['P', ['parentChanged'], [{ field: 'parentVersion', before: '1', after: '2' }]],
+      ['Q', ['perLevelChanged'], [{ field: 'perLevelQuantity', before: 1, after: 2 }]],
+      ['S', ['statusChanged'], [{ field: 'lineStatus', before: 'active', after: 'inactive' }]],
+      ['V', ['versionChanged'], [{ field: 'sourceVersion', before: 'A', after: 'a' }]],
+      ['X', ['contentChanged'], []],
+    ])
+    assert.equal(result.details.counts.contentChanged, 1, 'a named change explains its own fingerprint')
+    assert.deepEqual([result.details.reviewCount, result.details.notCompared], [0, {}])
+    assert.doesNotMatch(JSON.stringify(result), /private\/|pathKey|sourceFingerprint|sha16/)
+  })
+  await run('details name a unit change and a provable move, and keep the older review count for older pages', () => {
+    const before = changeBatch(1, [['U', 4, { designUnit: 'mg' }], ['B', 3, { parentDrawingNo: 'X', bomLevel: 1, childVersion: '1' }],
+      ['L', 2]])
+    const after = changeBatch(2, [['U', 8, { designUnit: 'Mg', spec: 'model2' }],
+      ['B', 4, { pathKey: 'private/moved', parentDrawingNo: 'Y', bomLevel: 2, childVersion: '2' }], ['L', 2, { designUnit: null }]])
+    const result = projectSnapshotChanges(after, before)
+    assert.deepEqual([result.reviewCount, result.rows], [4, []])
+    const [moved, blank, unit] = result.details.rows
+    assert.deepEqual([moved.changes, moved.fields], [['increased', 'positionChanged', 'versionChanged'], [
+      { field: 'sourceVersion', before: '1', after: '2' }, { field: 'parentCode', before: 'X', after: 'Y' },
+      { field: 'bomLevel', before: 1, after: 2 }]])
+    assert.deepEqual([blank.changes, blank.beforeUnit, blank.afterUnit], [['unitChanged'], 'pc', null])
+    assert.deepEqual([unit.changes, unit.beforeUnit, unit.afterUnit, unit.beforeQuantity, unit.afterQuantity],
+      [['specChanged', 'unitChanged'], 'mg', 'Mg', 4, 8], 'amounts in two units have no direction')
+    assert.deepEqual([result.details.reviewCount, result.details.reviewItems], [0, []])
+  })
+  await run('details list the material of every ambiguous occurrence without choosing one', () => {
+    const before = changeBatch(1, [['A', 1], ['B', 1], ['B', 2, { pathKey: 'old-2' }], ['C', 1], ['D', 1], ['E', 1], ['G', 1], ['H', 1, { designUnit: null }]])
+    const after = changeBatch(2, [['A', 3], ['B', 4, { pathKey: 'new-1' }], ['B', 5, { pathKey: 'new-2' }], ['C', 1], ['C', 2],
+      ['D', 1, { pathKey: null }], ['E', null], ['G', 1, { childDrawingNo: null }], [null, 1, { pathKey: 'new-3', childName: 'Pin' }], ['H', 2, { designUnit: null }]])
+    const details = detailOf(after, before)
+    assert.deepEqual(kindsOf(details), [['A', ['increased']]])
+    assert.deepEqual(details.reviewItems.map(item => [item.componentCode, item.componentName, item.reason, item.beforeLines, item.afterLines]), [
+      [null, 'Pin', 'code_missing', 0, 1], ['B', null, 'position_ambiguous', 2, 2], ['C', null, 'position_duplicate', 1, 2],
+      ['D', null, 'position_missing', 1, 1], ['E', null, 'quantity_unreadable', 1, 1], ['G', null, 'code_missing', 1, 1],
+      ['H', null, 'unit_missing', 1, 1],
+    ])
+    assert.equal(details.reviewCount, 7)
+  })
+  await run('a value stored on one side only is reported as not compared, never as a change', () => {
+    const before = changeBatch(1, [['A', 1, { spec: null, sourceFingerprint: 'same' }], ['B', 1, { sourceFingerprint: 'one' }], ['C', null]])
+    const after = changeBatch(2, [['A', 1, { material: 'M', sourceFingerprint: 'same' }], ['B', 1, { material: 'M', sourceFingerprint: 'two' }], ['C', null]])
+    const details = detailOf(after, before)
+    assert.deepEqual(details.notCompared, { specification: 1, material: 1, quantity: 1 }, 'an equal fingerprint settles the material')
+    assert.deepEqual(kindsOf(details), [['B', ['contentChanged']]])
+  })
+  await run('details page on their own count while the older page keeps its own', () => {
+    const codes = Array.from({ length: 101 }, (_, i) => 'P' + String(i).padStart(3, '0'))
+    const before = changeBatch(1, codes.map(code => [code, 1, { childVersion: 'A' }]))
+    const after = changeBatch(2, codes.map(code => [code, 1, { childVersion: 'B' }]))
+    const second = projectSnapshotChanges(after, before, 1)
+    assert.deepEqual(projectSnapshotChanges(after, before).page, { index: 0, count: 1, next: null })
+    assert.deepEqual([second.rows, second.page], [[], { index: 1, count: 1, next: null }])
+    assert.deepEqual(second.details.page, { index: 1, count: 2, next: null })
+    assert.deepEqual([second.details.counts.versionChanged, kindsOf(second.details)], [101, [['P100', ['versionChanged']]]])
+    assert.equal(projectSnapshotChanges(after, before, 2), null)
   })
 
   await run('private dispatch replay binds the full occurrence and line, independent of physical order', async () => {
