@@ -284,11 +284,13 @@ gh workflow run attendance-remote-storage-prod.yml \
 
 Remediation (when `df_used_pct` is high):
 
-- Run remote docker garbage collection (removes unused images/caches; does **not** remove named volumes):
+- Run remote docker garbage collection. Neither mode removes volumes:
   - Workflow: `.github/workflows/attendance-remote-docker-gc-prod.yml`
+  - `prune=images` removes images that no container uses. Containers stay, also stopped ones. Start with this one.
+  - `prune=true` also removes stopped containers, unused networks and the build cache.
 
 ```bash
-gh workflow run attendance-remote-docker-gc-prod.yml -f prune=true
+gh workflow run attendance-remote-docker-gc-prod.yml -f prune=images
 ```
 
 - Download artifacts:

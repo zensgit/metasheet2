@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       prune:
-        description: 'Run docker GC (docker system prune -af). true/false'
+        description: 'false: only show disk use. images: remove images that no container uses, also stopped ones (docker image prune -af). true: docker system prune -af, which also removes stopped containers'
         required: false
         default: 'false'
       skip_host_sync:
@@ -111,17 +111,23 @@ jobs:
             "echo \"=== HOST SYNC END ===\""
             'if [[ "$host_sync_rc" != "0" ]]; then exit "$host_sync_rc"; fi'
             "echo \"=== DOCKER GC START ===\""
+            'case "${PRUNE}" in'
+              '  false) prune_cmd="" ;;'
+              '  images) prune_cmd="docker image prune -af" ;;'
+              '  true) prune_cmd="docker system prune -af" ;;'
+              '  *) echo "[docker-gc][error] prune must be false, images or true"; exit 2 ;;'
+            "esac"
             'echo "[docker-gc] df -h (before)"'
             'df -h || true'
             'echo ""'
             'echo "[docker-gc] docker system df (before)"'
             'docker system df || true'
             'echo ""'
-            'if [[ "${PRUNE}" == "true" ]]; then'
-              '  echo "[docker-gc] running: docker system prune -af (with heartbeat)"'
+            'if [[ -n "$prune_cmd" ]]; then'
+              '  echo "[docker-gc] running: ${prune_cmd} (with heartbeat)"'
               '  set +e'
               '  prune_log="/tmp/attendance-docker-prune-$$.log"'
-              '  docker system prune -af >"$prune_log" 2>&1 &'
+              '  $prune_cmd >"$prune_log" 2>&1 &'
               '  prune_pid=$!'
               '  while kill -0 "$prune_pid" 2>/dev/null; do'
               '    echo "[docker-gc] prune in progress (pid=$prune_pid) ..."'
