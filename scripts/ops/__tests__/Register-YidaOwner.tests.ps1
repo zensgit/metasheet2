@@ -1,12 +1,13 @@
-# Runs Register-YidaOwner.ps1 against a made-up site. The database driver, the server's rule and the tool are stand-ins.
+﻿# Runs Register-YidaOwner.ps1 against a made-up site. The database driver, the server's rules and the tool are stand-ins.
 $ErrorActionPreference = 'Stop'
 $fixture = Join-Path ([IO.Path]::GetTempPath()) ('register test-' + [guid]::NewGuid().ToString('N'))
 $site = Join-Path $fixture 'site'
 $core = Join-Path $site 'packages\core-backend'
-$config = Join-Path $fixture 'own config\app.env'
+$config = Join-Path $fixture "own config\it's app.env"
 $data = Join-Path $fixture 'db.json'
 $calls = Join-Path $fixture 'calls.log'
 $script = Join-Path $PSScriptRoot '../Register-YidaOwner.ps1'
+$encoding = [Console]::OutputEncoding
 
 function Write-Text([string]$File, [string]$Text) {
   [void][IO.Directory]::CreateDirectory((Split-Path $File))
@@ -15,104 +16,130 @@ function Write-Text([string]$File, [string]$Text) {
 function Set-Database([string]$Registered, [string]$Orgs = '["o1"]', [string]$Refusal = '') {
   Write-Text $data "{`"registered`":[$Registered],`"orgs`":$Orgs,`"refusal`":`"$Refusal`",`"accounts`":[$ada,$bob]}"
 }
-function Get-Calls { if (Test-Path -LiteralPath $calls) { @(Get-Content -LiteralPath $calls) } else { @() } }
-# The shell that a site uses, whatever shell runs this test. Chinese text may arrive as '?', so only ASCII is compared.
+# What was committed: 'commit' for a transaction of the script itself, the account id for a run of the tool.
+function Get-Writes { if (Test-Path -LiteralPath $calls) { @(Get-Content -LiteralPath $calls) -join ',' } else { '' } }
+# The shell that a site uses, whatever shell runs this test.
 function Invoke-Script([string[]]$Arguments) {
   $ErrorActionPreference = 'Continue'
-  $text = @(powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $script @Arguments 2>&1 | ForEach-Object { "$_" }) -join "`n"
-  return [pscustomobject]@{ Code = $LASTEXITCODE; Text = $text; Wrote = (Get-Calls).Count }
+  $lines = @(powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $script @Arguments 2>&1 | ForEach-Object { "$_" })
+  # Windows PowerShell breaks a long error message into lines.
+  return [pscustomobject]@{ Code = $LASTEXITCODE; Lines = $lines; Text = ($lines -join '') -replace '\s', '' }
 }
-function Expect([string]$Name, [int]$Code, [int]$Writes, [string[]]$Arguments, [string]$Shows = '') {
+function Expect([string]$Name, [int]$Code, [string]$Says, [string[]]$Arguments, [string]$Writes = '') {
   $result = Invoke-Script $Arguments
-  if ([Math]::Min($result.Code, 1) -ne $Code -or $result.Wrote -ne $Writes -or !$result.Text.Contains($Shows)) {
-    throw "$Name`: exit $($result.Code), $($result.Wrote) writes in total`n$($result.Text)"
+  if ($result.Code -ne $Code -or !$result.Text.Contains(($Says -replace '\s', '')) -or (Get-Writes) -ne $Writes) {
+    throw "${Name}: exit $($result.Code), writes '$(Get-Writes)'`n$($result.Lines -join "`n")"
   }
   Write-Host "ok - $Name"
-  return $result.Text
+  return $result
 }
 
 try {
-  $ada = '{"id":"u-1","name":"Ada \u5f20","login":"ada@example.test"}'
-  $bob = '{"id":"u-2","name":"Bob","login":"bob@example.test"}'
-  Write-Text $config "DATABASE_URL=postgres://old`r`n# DATABASE_URL=postgres://comment`r`nDATABASE_URL = `"postgres://site/ms?a=b`"`r`nPORT=8900`r`n"
+  [Console]::OutputEncoding = New-Object Text.UTF8Encoding($false)
+  $ada = '{"id":"u-1","tenant_id":"o1","name":"Ada \u5f20","login":"ada@example.test"}'
+  $bob = '{"id":"u-2","tenant_id":"o1","name":"Bob","login":"bob@example.test"}'
+  Write-Text $config "DATABASE_URL=postgres://old`r`n# DATABASE_URL=postgres://comment`r`nDATABASE_URL = `"postgres://site/ms?a=b`"`r`nPGOPTIONS=-c search_path=site`r`nPORT=8900`r`n"
   Write-Text (Join-Path $core 'node_modules\pg\index.js') @"
-const read = () => JSON.parse(require('node:fs').readFileSync(process.env.TEST_DB, 'utf8'))
+const fs = require('node:fs')
 exports.Client = class {
   constructor(options) { this.url = options.connectionString; this.host = 'localhost'; this.port = 5432; this.database = 'ms' }
-  async connect() { if (this.url !== 'postgres://site/ms?a=b') throw Object.assign(new Error('secret'), { code: 'ECONNREFUSED' }) }
+  async connect() {
+    const { DATABASE_URL, PGOPTIONS, PGHOST } = process.env
+    if (this.url !== 'postgres://site/ms?a=b' || DATABASE_URL !== this.url || PGOPTIONS !== '-c search_path=site' || PGHOST) throw Object.assign(new Error('secret'), { code: 'ECONNREFUSED' })
+  }
   async query(text, values) {
-    const db = read()
+    const db = JSON.parse(fs.readFileSync(process.env.TEST_DB, 'utf8'))
+    if (text.startsWith('BEGIN')) this.open = true
+    if (text === 'ROLLBACK') this.open = false
+    if (text === 'COMMIT') fs.appendFileSync(process.env.TEST_CALLS, 'commit\n')
+    if (text === 'STEP' && !this.open) throw new Error('not in a transaction')
+    if (text === 'STEP' && db.refusal) throw Object.assign(new Error('refused'), { code: db.refusal })
     if (text.includes('initialization_anchor')) return { rows: db.registered }
     if (text.includes('FROM users')) return { rows: db.accounts.filter(account => account.login === values[0]) }
     if (text.includes('FROM user_orgs')) return { rows: db.orgs.map(org_id => ({ org_id })) }
-    this.log = [...(this.log || []), text]
     return { rows: [] }
   }
 }
 "@
   Write-Text (Join-Path $core 'dist\src\integration\yida-initialization-bootstrap.js') @"
-exports.yidaInitializationErrorCode = error => error.own
-exports.provisionYidaInitializationAnchor = ({ database }, { ownerId, tenantId }) => database.transaction(async db => {
-  if (!ownerId || tenantId !== 'o1' || !/^BEGIN/.test(db.log.join())) throw new Error('unexpected rehearsal')
-  const { refusal } = JSON.parse(require('node:fs').readFileSync(process.env.TEST_DB, 'utf8'))
-  if (refusal) throw { own: refusal }
-})
+exports.provisionYidaInitializationAnchor = ({ database }, { ownerId, tenantId }) => database.transaction(db =>
+  ownerId && tenantId === 'o1' ? db.query('STEP') : Promise.reject(new Error('unexpected account')))
+"@
+  Write-Text (Join-Path $core 'dist\src\integration\automation-live-authority.js') @"
+exports.assertAutomationIntegrationActor = (db, { actorId, tenantId, workspaceId }) =>
+  actorId === 'u-1' && tenantId === 'o1' && workspaceId === null ? db.query('STEP') : Promise.reject(new Error('unexpected account'))
 "@
   Write-Text (Join-Path $core 'dist\scripts\bootstrap-yida-initialization-owner.js') @"
 const fs = require('node:fs'), [flag, file, apply] = process.argv.slice(2), db = JSON.parse(fs.readFileSync(process.env.TEST_DB, 'utf8'))
-const { ownerId, tenantId, ...rest } = JSON.parse(fs.readFileSync(file, 'utf8'))
-if (flag !== '--input' || apply !== '--apply' || tenantId !== 'o1' || Object.keys(rest).length || !/^postgres:..site/.test(process.env.DATABASE_URL)) process.exit(9)
+const manifest = fs.readFileSync(file, 'utf8'), { ownerId } = JSON.parse(manifest)
 fs.appendFileSync(process.env.TEST_CALLS, ownerId + '\n')
+if (flag !== '--input' || apply !== '--apply' || !['{"ownerId":"u-1","tenantId":"o1"}', '{"tenantId":"o1","ownerId":"u-1"}'].includes(manifest)
+  || process.env.DATABASE_URL !== 'postgres://site/ms?a=b' || process.env.PGOPTIONS !== '-c search_path=site') { console.log('wrong input'); process.exit(9) }
 if (process.env.TEST_TOOL_FAILS) { console.log('{"ok":false,"status":"unconfirmed"}'); process.exit(1) }
-fs.writeFileSync(process.env.TEST_DB, JSON.stringify({ ...db, registered: db.accounts.filter(account => account.id === ownerId) }))
+db.registered = db.accounts.filter(account => account.id === ownerId)
+if (process.env.TEST_CONNECTION_LOST_LATER) fs.rmSync(process.env.TEST_DB)
+else fs.writeFileSync(process.env.TEST_DB, JSON.stringify(db))
 console.log('{"ok":true,"status":"provisioned"}')
 "@
   $env:TEST_DB = $data
   $env:TEST_CALLS = $calls
+  $env:PGHOST = 'console-host'
   $at = @('-RootDir', $site, '-EnvFile', $config)
   $me = $at + @('-Login', 'ADA@example.test')
+  $go = $me + @('-ConfirmId', 'u-1')
 
   Set-Database ''
-  [void](Expect 'a call without the site' 1 0 @('-Login', 'ada@example.test'))
-  [void](Expect 'a folder that is not the site' 1 0 @('-RootDir', $fixture, '-EnvFile', $config))
-  [void](Expect 'nobody is registered' 0 0 $at '-Login')
-  [void](Expect 'a registration without an account' 1 0 ($at + '-Apply'))
-  [void](Expect 'an unknown account' 1 0 ($at + @('-Login', 'nobody@example.test', '-Apply')) 'nobody@example.test')
+  [void](Expect 'a call without the site' 1 '需要 -RootDir 和 -EnvFile' @('-Login', 'ada@example.test'))
+  [void](Expect 'a folder that is not the site' 1 '安装目录里没有登记工具' @('-RootDir', $fixture, '-EnvFile', $config))
+  [void](Expect 'nobody is registered' 0 '还没有登记宜搭负责人' $at)
+  [void](Expect 'a registration without an account' 1 '登记需要用 -Login 指定账号' ($at + @('-ConfirmId', 'u-1')))
+  [void](Expect 'an unknown account' 1 '登录名 nobody@example.test 对应 0 个账号' ($at + @('-Login', 'nobody@example.test', '-ConfirmId', 'u-1')))
   Set-Database '' '[]'
-  [void](Expect 'an account without an organization' 1 0 ($me + '-Apply'))
+  [void](Expect 'an account without an organization' 1 '加入了 0 个组织' $go)
   Set-Database '' '["o1","o2"]'
-  [void](Expect 'an account in two organizations' 1 0 ($me + '-Apply'))
+  [void](Expect 'an account in two organizations' 1 '加入了 2 个组织' $go)
   Set-Database '' '["o1"]' 'YIDA_INITIALIZATION_DENIED'
-  [void](Expect 'an account without the right' 1 0 ($me + '-Apply'))
+  [void](Expect 'an account without the right' 1 '它必须已启用，并且是平台管理员或集成管理员' $go)
   Set-Database '' '["o1"]' 'YIDA_INITIALIZATION_CONFLICT'
-  [void](Expect 'another refusal of the server' 1 0 ($me + '-Apply') 'YIDA_INITIALIZATION_CONFLICT')
+  [void](Expect 'another refusal of the server' 1 '预演没有通过，没有写入：YIDA_INITIALIZATION_CONFLICT' $go)
 
   Set-Database ''
   $keep = [IO.File]::ReadAllText($config)
   Write-Text $config 'PORT=8900'
-  [void](Expect 'a configuration without a database' 1 0 $me)
+  [void](Expect 'a configuration without a database' 1 '配置文件里没有 DATABASE_URL' $me)
   Write-Text $config 'DATABASE_URL=postgres://elsewhere'
-  $text = Expect 'a database that does not answer' 1 0 $me 'ECONNREFUSED'
-  if ($text -match 'elsewhere|secret') { throw 'the connection was shown' }
+  $result = Expect 'a database that does not answer' 1 '读取数据库失败' $me
+  if ($result.Text -notmatch 'ECONNREFUSED' -or $result.Text -match 'elsewhere|secret') { throw "not the expected reason:`n$($result.Lines -join "`n")" }
   Write-Text $config $keep
 
-  $text = Expect 'a look at the account' 0 0 $me 'u-1'
-  $next = @($text -split "`r?`n" | Where-Object { $_ -match '^powershell\.exe .* -Apply$' })
-  $want = "-RootDir '$site' -EnvFile '$config' -Login 'ada@example.test' -Apply"
-  if ($next.Count -ne 1 -or !$next[0].EndsWith($want)) { throw "the next command is not the expected one:`n$text" }
+  $result = Expect 'a look at the account' 0 '姓名 Ada 张' $me
+  $next = @($result.Lines | Where-Object { $_ -match '^powershell\.exe ' })
+  $want = "-RootDir '$site' -EnvFile '$($config.Replace("'", "''"))' -Login 'ada@example.test' -ConfirmId 'u-1'"
+  if ($next.Count -ne 1 -or !$next[0].EndsWith($want)) { throw "the next command is not the expected one:`n$($result.Lines -join "`n")" }
+  [void](Expect 'an account that is not the one that was shown' 1 '不是刚才查看的账号' ($me + @('-ConfirmId', 'u-2')))
   $env:TEST_TOOL_FAILS = '1'
-  [void](Expect 'a registration that did not work' 1 1 ($me + '-Apply') 'unconfirmed')
+  [void](Expect 'a registration that did not work' 1 '没有查到登记结果' $go 'u-1')
   $env:TEST_TOOL_FAILS = ''
+  $env:TEST_CONNECTION_LOST_LATER = '1'
+  $result = Expect 'a database that is gone after the registration' 1 '查看登记情况' $go 'u-1,u-1'
+  if ($result.Text.Contains('没有写入')) { throw 'said that nothing was written, although that is not known' }
+  $env:TEST_CONNECTION_LOST_LATER = ''
+
+  Set-Database ''
   # The command exactly as it was shown, typed in the folder of the script.
   Push-Location (Split-Path $script)
   try { $done = @(Invoke-Expression $next[0]) -join "`n" } finally { Pop-Location }
-  if ($LASTEXITCODE -or (Get-Calls).Count -ne 2 -or (Get-Calls)[-1] -ne 'u-1' -or !$done.Contains('u-1')) { throw "the registration failed:`n$done" }
+  if ($LASTEXITCODE -or (Get-Writes) -ne 'u-1,u-1,u-1' -or !$done.Contains('已登记的宜搭负责人：Ada 张')) { throw "the registration failed:`n$done" }
   Write-Host 'ok - the command that was shown registers the account'
-  [void](Expect 'the same registration again' 0 2 ($me + '-Apply') 'u-1')
-  [void](Expect 'a look without an account' 0 2 $at 'u-1')
-  [void](Expect 'a second account' 1 2 ($at + @('-Login', 'bob@example.test', '-Apply')) 'u-1')
-  Write-Host 'All checks passed.'
+  $writes = Get-Writes
+  [void](Expect 'the same registration again' 0 '已登记的宜搭负责人：Ada 张（ada@example.test，账号 ID u-1）' $go $writes)
+  [void](Expect 'a look without an account' 0 '已登记的宜搭负责人：Ada 张' $at $writes)
+  [void](Expect 'a second account' 1 '已经登记了另一个账号，不能更换：Ada 张' ($at + @('-Login', 'bob@example.test', '-ConfirmId', 'u-2')) $writes)
+  Set-Database $ada '["o1"]' 'AUTOMATION_ACTOR_AUTHORITY_DENIED'
+  [void](Expect 'a registered account that lost its right' 1 '现在不能使用宜搭：Ada 张' $me $writes)
+  Write-Host 'YiDa owner registration checks passed'
 } finally {
-  foreach ($name in 'TEST_DB', 'TEST_CALLS', 'TEST_TOOL_FAILS') { Remove-Item "Env:$name" -ErrorAction SilentlyContinue }
+  [Console]::OutputEncoding = $encoding
+  foreach ($name in 'TEST_DB', 'TEST_CALLS', 'TEST_TOOL_FAILS', 'TEST_CONNECTION_LOST_LATER', 'PGHOST') { Remove-Item "Env:$name" -ErrorAction SilentlyContinue }
   if (Test-Path -LiteralPath $fixture) { Remove-Item -LiteralPath $fixture -Recurse -Force }
 }
