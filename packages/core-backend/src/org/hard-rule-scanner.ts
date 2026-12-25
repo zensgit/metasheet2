@@ -272,6 +272,19 @@ class Builder {
       WHERE ${where}`
   }
 
+  /**
+   * Every organization shares a built-in row, so whatever it points at must be built-in as well: a built-in template
+   * whose active version is a business template's version would hand one organization's content to all of them.
+   */
+  private countBuiltInPointers(source: string, where: string, lookup: string): string {
+    const ref = this.next('o')
+    return `SELECT count(*) FILTER (WHERE ${ref}.found AND NOT ${ref}.shared) AS violations,
+      count(*) FILTER (WHERE NOT ${ref}.found) AS dangling, 0 AS unresolved, 0 AS listed
+      FROM ${source}
+      CROSS JOIN LATERAL (SELECT count(*) > 0 AS found, COALESCE(bool_and(l.shared), false) AS shared FROM (${lookup}) l) ${ref}
+      WHERE ${where}`
+  }
+
   /** The organizations named by the other `x` references of a row of a deployment-global table. */
   private siblings(table: string, alias: string): string | null {
     const others: string[] = []
@@ -321,9 +334,13 @@ class Builder {
         return this.countObjects(source + many.from, rowOrg, `(${many.value})::text <> ''`, lookup, siblings)
       }
       const found = this.tableLookup(table, alias, target)
-      // The references a built-in row holds among its own kind have nothing to compare.
       const builtIn = rowOrg === null ? null : this.shared(table, alias)
-      return this.countObjects(source, rowOrg, builtIn ? `${found.present} AND NOT ${builtIn}` : found.present, found.lookup, siblings)
+      if (!builtIn) return this.countObjects(source, rowOrg, found.present, found.lookup, siblings)
+      // A built-in row has no organization to compare; it is judged by what it points at instead.
+      return sum([
+        this.countObjects(source, rowOrg, `${found.present} AND NOT ${builtIn}`, found.lookup, siblings),
+        this.countBuiltInPointers(source, `${found.present} AND ${builtIn}`, found.lookup),
+      ])
     }
     const many = this.values(table, column, alias)
     const present = `${many.value} IS NOT NULL AND (${many.value})::text <> ''`

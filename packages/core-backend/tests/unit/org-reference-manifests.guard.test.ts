@@ -285,15 +285,71 @@ const normalize = (row: { id: string }) => ({ ...row${normalize} })`
     expect(known).toEqual([...known].sort())
   }, 300_000)
 
-  it('E11 closed world: the rows of attack round 4 have every writer bound (approval snapshots completely, meta_records.data its record write services)', () => {
-    const closed = ['approval_instances.policy_snapshot', 'approval_instances.metadata']
-    expect(UNBOUND_JSON_WRITERS.filter(site => closed.includes(site.split(' | ')[0]))).toEqual([])
-    const records = UNBOUND_JSON_WRITERS.filter(site => site.startsWith('meta_records.data | '))
-    expect(records.length).toBeGreaterThan(0)
-    for (const service of ['RecordService.createRecord', 'RecordService.patchRecord', 'RecordService.restoreRecord', 'RecordWriteService.patchRecords']) {
-      expect(records.some(site => site.split(' | ')[2] === service), service).toBe(false)
-    }
+  it('E11 closed world: no write of a bound column is left outside a binding', () => {
+    // The closed-world case above compares the backlog with what it finds; MO-H0 bound what was left of it.
+    expect(UNBOUND_JSON_WRITERS).toEqual([])
+    expect(UNBOUND_OWNER_ACCEPTANCE).toEqual({})
   })
+
+  it('E11 write binding: it follows what flows into the bound column of one write, and nothing else of the handler', () => {
+    const scratch = scratchBackend()
+    try {
+      const probe = 'packages/core-backend/src/services/e11-probe-slice.ts'
+      const sql = "    await query('UPDATE approval_instances SET policy_snapshot = $2::jsonb, updated_by = $3 WHERE id = $1', ['apv', JSON.stringify(payload), actor])"
+      const kysely = "    await db.updateTable('approval_instances').set({ policy_snapshot: JSON.stringify(payload), updated_by: actor }).execute()"
+      const handler = (write: string, over: { built?: string; changed?: string; actor?: string; after?: string } = {}) => [
+        'type Query = (sql: string, params: unknown[]) => Promise<unknown>',
+        `function probePayload(userId: string): Record<string, unknown> { return ${over.built ?? '{ userId }'} }`,
+        `function probeActor(): string { return ${over.actor ?? "'a'"} }`,
+        'export const probeRoutes = (query: Query, db: any, on: (handler: (body: { userId: string }) => Promise<void>) => void) => {',
+        '  on(async (body) => {',
+        '    const actor = probeActor()',
+        '    const payload = probePayload(body.userId)',
+        `    if (body.userId) ${over.changed ?? 'payload.seen = true'}`,
+        write,
+        over.after ?? '',
+        '  })',
+        '}',
+        '',
+      ].join('\n')
+      const key = 'approval_instances.policy_snapshot'
+      const rows = { [key]: PERSISTED_REFERENCES[key] }
+      for (const write of [sql, kysely]) {
+        const save = (source: string) => fs.writeFileSync(path.join(scratch, probe), source)
+        save(handler(write))
+        // One program over the whole scratch backend serves the three checks of this source.
+        const program = programOf(scratch, rows)
+        const found = unboundJsonWriterSites(scratch, rows, program)
+        expect(found).toHaveLength(1)
+        const [, file, symbol, id] = found[0].split(' | ')
+        expect([file, symbol]).toEqual([probe, 'probeRoutes'])
+        const binding: PayloadBinding = { kind: 'write', file, symbol, write: id, column: 'policy_snapshot' }
+        const bound = { [key]: { ...rows[key], writer: [...bindingsOf(rows), binding] } }
+        expect(unboundJsonWriterSites(scratch, bound, program)).toEqual([])
+        // A binding of another column of the same write holds nothing of this one.
+        const other = { [key]: { ...rows[key], writer: [...bindingsOf(rows), { ...binding, column: 'metadata' }] } }
+        expect(unboundJsonWriterSites(scratch, other, program)).toHaveLength(1)
+
+        const digest = () => payloadWriterDigest(scratch, binding)
+        const first = digest()
+        expect(first).toMatch(/^[0-9a-f]{64}$/)
+        // A field added by the helper that builds the value, or by a later change of the local, is seen.
+        save(handler(write, { built: '{ userId, reviewerUserId: userId }' }))
+        expect(digest()).not.toBe(first)
+        save(handler(write, { changed: 'payload.reviewerUserId = body.userId' }))
+        expect(digest()).not.toBe(first)
+        // What another column takes is not part of this one.
+        save(handler(write, { actor: "'b'" }))
+        expect(digest()).toBe(first)
+        // A second identical write is held by the same binding, and moves the digest.
+        save(handler(write, { after: write }))
+        expect(digest()).not.toBe(first)
+        // A write whose own text changed is another write: the binding no longer finds it.
+        save(handler(write.replace('WHERE id = $1', 'WHERE id = $1 AND true').replace('updated_by: actor }', 'updated_by: actor, note: null }')))
+        expect(digest()).toBeNull()
+      }
+    } finally { fs.rmSync(scratch, { recursive: true, force: true }) }
+  }, 300_000)
 
   it('E11 closed world: a new writer of a bound column outside its binding is reported in every shape, and binding it clears it (negative case)', () => {
     const scratch = scratchBackend()

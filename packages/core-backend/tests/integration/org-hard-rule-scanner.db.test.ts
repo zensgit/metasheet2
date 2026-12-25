@@ -15,7 +15,7 @@ import path from 'node:path'
 import express from 'express'
 import { Client, Pool } from 'pg'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
-import { CANCEL_ROUND_TEMPLATE_ID } from '../../src/db/seeds/approval-cancel-round-published-definition'
+import { CANCEL_ROUND_TEMPLATE_ID, CANCEL_ROUND_TEMPLATE_VERSION_ID } from '../../src/db/seeds/approval-cancel-round-published-definition'
 import {
   HARD_RULE_SCAN_LOCK,
   HardRuleScanBusyError,
@@ -39,7 +39,7 @@ import { HARD_RULE_EXTRA_CHECKS, HARD_RULE_VECTORS, vectorsOfCheck } from '../..
 import { readReadiness } from '../../src/org/readiness'
 import { assertSafeScratchDatabaseName, dropScratchDatabase, formatScratchDropOutcome } from '../helpers/scratch-database'
 import { installMultiOrgRecorder, isDisposableDatabase, readMissingOrgCounts, SECOND_ORG, watchClients, type RecordedWrite } from '../multi-org/recorder'
-import { censusScope, functionInsertTargets } from '../org-isolation/insert-sites'
+import { censusScope, functionInsertSites } from '../org-isolation/insert-sites'
 import { FUNCTION_INSERT_SITES } from '../org-isolation/manifests/insert-sites'
 import { TABLE_CLASSES } from '../org-isolation/manifests/table-classes'
 
@@ -274,13 +274,11 @@ suite('MO-H0 hard-rule scan', () => {
       const functions = await client.query(`SELECT n.nspname || '.' || p.proname AS name, p.prosrc FROM pg_proc p
         JOIN pg_namespace n ON n.oid = p.pronamespace
         WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') AND p.prosrc ~* 'insert\\s+into'`)
-      const scope = censusScope(TABLE_CLASSES)
-      return functions.rows.flatMap(row => functionInsertTargets(row.prosrc)
-        .filter(table => table === '?' || scope.has(table))
-        .map(table => `${row.name} | ${table}`)).sort()
+      return functionInsertSites(functions.rows.map(row => ({ name: row.name, body: row.prosrc })), censusScope(TABLE_CLASSES))
     }
+    const unregistered = async (): Promise<string[]> => (await functionSites()).filter(site => !(site in FUNCTION_INSERT_SITES))
 
-    it('lists every function that inserts into an organization-owned table with where the organization comes from', async () => {
+    it('lists every insert of a function into an organization-owned table with where the organization comes from', async () => {
       expect(await functionSites()).toEqual(Object.keys(FUNCTION_INSERT_SITES).sort())
       for (const [site, row] of Object.entries(FUNCTION_INSERT_SITES)) expect(row.owner, site).toBe(TABLE_CLASSES[site.split(' | ')[1]].owner)
     })
@@ -293,8 +291,23 @@ suite('MO-H0 hard-rule scan', () => {
             INSERT INTO "public"."meta_sheets" (id) VALUES ('x');
             EXECUTE format('INSERT INTO %I (id) VALUES (1)', 'x');
           END $$`)
-        const added = (await functionSites()).filter(site => !(site in FUNCTION_INSERT_SITES))
-        expect(added).toEqual(['public.h0_planted | ?', 'public.h0_planted | meta_sheets'])
+        expect((await unregistered()).map(site => site.replace(/ \| [0-9a-f]{8}$/, '')))
+          .toEqual(['public.h0_planted | ?', 'public.h0_planted | meta_sheets'])
+      } finally {
+        await client.query('ROLLBACK')
+      }
+    })
+
+    it('turns red for a second insert into a table a registered function already inserts into', async () => {
+      await client.query('BEGIN')
+      try {
+        const found = await client.query(`SELECT pg_get_functiondef(p.oid) AS definition, p.prosrc FROM pg_proc p
+          JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'mo' AND p.proname = 'mo_ods_note'`)
+        const { definition, prosrc } = found.rows[0]
+        // The same statement twice: one site per statement, so the copy is a new one.
+        await client.query(definition.replace(prosrc, () => `${prosrc};${prosrc}`))
+        expect(await unregistered()).toEqual([expect.stringMatching(
+          /^mo\.mo_ods_note \| org_directory_source_shadow_log \| [0-9a-f]{8}~2$/)])
       } finally {
         await client.query('ROLLBACK')
       }
@@ -680,21 +693,28 @@ suite('MO-H0 hard-rule scan', () => {
         good: async () => { await panel('h0-sheet-one') },
         expected: { violations: 2 },
       },
+      // A revoked token and a purged file need an organization as much as a live one does.
       'v:V-20.token-without-organization': {
-        bad: async () => { await seeder.insert('multitable_api_tokens', { revoked: false }) },
-        good: async () => {
-          await seeder.insert('multitable_api_tokens', { org_id: A, revoked: false })
+        bad: async () => {
+          await seeder.insert('multitable_api_tokens', { revoked: false })
           await seeder.insert('multitable_api_tokens', { revoked: true })
         },
-        expected: { unresolved: 1 },
+        good: async () => {
+          await seeder.insert('multitable_api_tokens', { org_id: A, revoked: false })
+          await seeder.insert('multitable_api_tokens', { org_id: A, revoked: true })
+        },
+        expected: { unresolved: 2 },
       },
       'v:V-35.file-without-organization': {
-        bad: async () => { await seeder.insert('files', {}) },
-        good: async () => {
-          await seeder.insert('files', { org_id: A })
+        bad: async () => {
+          await seeder.insert('files', {})
           await seeder.insert('files', { blob_purged_at: new Date().toISOString() })
         },
-        expected: { unresolved: 1 },
+        good: async () => {
+          await seeder.insert('files', { org_id: A })
+          await seeder.insert('files', { org_id: A, blob_purged_at: new Date().toISOString() })
+        },
+        expected: { unresolved: 2 },
       },
       'v:V-29.template-attributed-legacy': {
         bad: async () => { await seeder.insert('approval_templates', { org_attribution: 'legacy' }) },
@@ -821,6 +841,36 @@ suite('MO-H0 hard-rule scan', () => {
       }
       expect((await planted(checkOf('v:V-29.template-used-by-several-organizations'), renamed)).violations).toBe(1)
       expect((await planted(checkOf('x:approval_instances.template_id'), renamed)).unresolved).toBe(2)
+    })
+
+    it.each([
+      ['x:approval_templates.active_version_id', 'active_version_id'],
+      ['x:approval_templates.latest_version_id', 'latest_version_id'],
+    ])('%s: the built-in template may point only at a version of its own', async (id, column) => {
+      const point = async (version: string): Promise<void> => {
+        await client.query(`UPDATE approval_templates SET "${column}" = $1 WHERE id = $2`, [version, CANCEL_ROUND_TEMPLATE_ID])
+      }
+      expect(await planted(checkOf(id), () => point(CANCEL_ROUND_TEMPLATE_VERSION_ID))).toEqual(NOTHING)
+      // A version of organization A's template, pointed at by the template every organization shares.
+      const business = await planted(checkOf(id), async () => {
+        const template = await object('approval_templates', A)
+        const version = randomUUID()
+        await seeder.insert('approval_template_versions', { id: version, template_id: template })
+        await point(version)
+      })
+      // The shipped pointer was right (nothing counted); the wrong one is the one violation.
+      expect(business).toEqual({ ...NOTHING, violations: 1 })
+    })
+
+    it('counts a built-in published definition that points at a business template version', async () => {
+      const found = await planted(checkOf('x:approval_published_definitions.template_version_id'), async () => {
+        const template = await object('approval_templates', A)
+        const version = randomUUID()
+        await seeder.insert('approval_template_versions', { id: version, template_id: template })
+        // Inactive: the shipped definition is the template's one active definition.
+        await seeder.insert('approval_published_definitions', { template_id: CANCEL_ROUND_TEMPLATE_ID, template_version_id: version, is_active: false })
+      })
+      expect(found).toEqual({ ...NOTHING, violations: 1 })
     })
 
     it('reads people and attachments held in form arrays and detail rows', async () => {
@@ -1004,7 +1054,10 @@ suite('MO-H0 hard-rule scan', () => {
         restore()
         await watched.end()
       }
-      expect(seen).toEqual([{ table: 'dingtalk_group_destinations', statement: 'INSERT INTO dingtalk_group_destinations (id, org_id) VALUES ($?, $?)' }])
+      expect(seen).toEqual([{
+        table: 'dingtalk_group_destinations', statement: 'INSERT INTO dingtalk_group_destinations (id, org_id) VALUES ($?, $?)',
+        origin: 'fixture',
+      }])
     })
   })
 })

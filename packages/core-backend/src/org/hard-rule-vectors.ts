@@ -62,15 +62,16 @@ export const HARD_RULE_EXTRA_CHECKS: ReadonlyArray<ScanCheck> = [
     retired: [{ column: 'revoked', is: 'true' }, { column: 'revoked_at', is: 'set' }, { column: 'expires_at', is: 'past' }],
   },
   { id: 'v:V-21.webhook-owner', kind: 'p-live', table: 'multitable_webhooks', column: 'created_by', owner: 'MO-H16', person: { kind: 'user' } },
-  // A token or a file that nothing refers to still needs an organization of its own.
+  // A token or a file that nothing refers to still needs an organization of its own. A revoked token and a purged
+  // file are rows like any other here: ADR v5 A.3 V-20 and V-35 exempt no state from attribution.
   {
     id: 'v:V-20.token-without-organization', kind: 'sql', owner: 'MO-H3',
-    needs: ['multitable_api_tokens.org_id', 'multitable_api_tokens.revoked'],
-    sql: counts({ unresolved: "count(*) FILTER (WHERE COALESCE(org_id::text, '') = '' AND revoked IS NOT TRUE)" }, 'public.multitable_api_tokens'),
+    needs: ['multitable_api_tokens.org_id'],
+    sql: counts({ unresolved: "count(*) FILTER (WHERE COALESCE(org_id::text, '') = '')" }, 'public.multitable_api_tokens'),
   },
   {
-    id: 'v:V-35.file-without-organization', kind: 'sql', owner: 'MO-H12', needs: ['files.org_id', 'files.blob_purged_at'],
-    sql: counts({ unresolved: "count(*) FILTER (WHERE COALESCE(org_id::text, '') = '' AND blob_purged_at IS NULL)" }, 'public.files'),
+    id: 'v:V-35.file-without-organization', kind: 'sql', owner: 'MO-H12', needs: ['files.org_id'],
+    sql: counts({ unresolved: "count(*) FILTER (WHERE COALESCE(org_id::text, '') = '')" }, 'public.files'),
   },
   // MO-H7a attributes templates: what it could not attribute (legacy) blocks the switch, and only the built-in
   // template may call itself a system row (ADR v5 B.3 shape 3, X.8 E5).

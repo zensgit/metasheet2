@@ -49,7 +49,7 @@ const fieldProperty: ReadonlyArray<readonly [string, JsonKind]> = [
   ['$.targetFieldId', 'field'], ['$.lookupFieldId', 'field'], ['$.mirrorFieldId', 'field'], ['$.filters[*].fieldId', 'field'],
   ['$.conditions[*].fieldId', 'field'], ['$.filterConditions[*].fieldId', 'field'], ['$.visibilityRule.fieldId', 'field'],
   ['$.requiredWhen.fieldId', 'field'], ['$.aiShortcut.sourceFieldIds[*]', 'field'],
-  ['$.restrictToMemberGroupIds[*]', 'group'], ['$.actionConfig.userIds[*]', 'user'],
+  ['$.restrictToMemberGroupIds[*]', 'group'], ['$.actionConfig.userIds[*]', 'user'], ['$.assistantAuthoringViewId', 'view'],
 ]
 
 const automationConfig = (root: string): ReadonlyArray<readonly [string, JsonKind]> => [
@@ -88,7 +88,8 @@ export const SCAN_JSON_PATHS: Readonly<Record<string, JsonScanDecl>> = {
   'admin_login_grant_command_receipts.result': { paths: [['$.grants[*].grantId', 'loginGrant'], ['$.grants[*].userId', 'actor']] },
   'approval_assignments.metadata': { paths: [
     ['$.resolvedFrom.groupId', 'group'], ['$.delegatedFrom', 'actor'], ['$.samePersonTransfer.from', 'actor'], ['$.addedBy', 'actor'],
-    ['$.reassignedFrom', 'actor'],
+    ['$.reassignedFrom', 'actor'], ['$.handlerCancelledBy', 'actor'], ['$.aggregateCancelledBy', 'actor'],
+    ['$.parallelCancelledBy', 'actor'],
   ], skip: {
     '$.resolvedFrom.fieldId': 'a field of the instance\'s own form, not an object',
     '$.previousAssignmentId': 'an assignment of the same instance',
@@ -127,6 +128,7 @@ export const SCAN_JSON_PATHS: Readonly<Record<string, JsonScanDecl>> = {
     ['$.oldAssignees[*].assigneeId', 'actor'], ['$.newAssignees[*].assigneeId', 'actor'],
     ['$.handlerCancelledAssignees[*]', 'actor'], ['$.attachmentIds[*]', 'attachment'], ['$.commentId', 'approvalComment'],
     ['$.instanceId', 'instance'], ['$.cancelRoundDocumentId', 'instance'], ['$.actorId', 'actor'], ['$.targetId', 'anyHistory'],
+    ['$.remindedBy', 'actor'], ['$.aggregateCancelledBy', 'actor'], ['$.parallelCancelledBy', 'actor'], ['$.cancelledAssignees[*]', 'actor'],
   ], skip: {
     '$.previousAssignmentId': 'an assignment of the same instance',
     '$.changedFieldIds[*]': 'fields of the instance\'s own form, not objects',
@@ -141,7 +143,8 @@ export const SCAN_JSON_PATHS: Readonly<Record<string, JsonScanDecl>> = {
   'audit_logs.action_details': { open: 'anyHistory' },
   'audit_logs_archive.action_details': { open: 'anyHistory' },
   'authorization_operation_audit.impact': { paths: [['$.scopeCleanup[*].id', 'any'], ['$.sourceChanges[*].id', 'any']] },
-  'authorization_operation_receipts.action': { paths: [['$.templateId', 'scopeTemplate']], skip: { '$.roleId': roleCatalog } },
+  'authorization_operation_receipts.action': { paths: [['$.targetUserId', 'actor'], ['$.action.templateId', 'scopeTemplate']],
+    skip: { '$.action.roleId': roleCatalog } },
   'authorization_operation_receipts.receipt': { paths: [
     ['$.targetUserId', 'actor'], ['$.action.templateId', 'scopeTemplate'], ['$.impact.scopeCleanup[*].id', 'any'],
   ] },
@@ -289,8 +292,12 @@ export const SCAN_JSON_PATHS: Readonly<Record<string, JsonScanDecl>> = {
     ['$.*', 'any'], ['$.*[*]', 'any'], ['$.frozenLeftColumnIds[*]', 'field'], ['$.columnWidths.keyvalue().key', 'field'],
     ['$.aggregations.keyvalue().key', 'field'], ['$.conditionalFormattingRules[*].fieldId', 'field'],
     ['$.publicForm.allowedUserIds[*]', 'user'], ['$.publicForm.allowedMemberGroupIds[*]', 'group'],
+    ['$.formLayout.pages[*].fieldIds[*]', 'field'], ['$.formLayout.prefill.prefillableFieldIds[*]', 'field'],
+    // The write routes take any object as a view's config: ids can sit at any depth.
+    ['$.**', 'any'],
   ] },
-  'meta_views.filter_info': { paths: [['$.conditions[*].fieldId', 'field'], ['$.conditions[*].conditions[*].fieldId', 'field']] },
+  'meta_views.filter_info': { paths: [['$.conditions[*].fieldId', 'field'], ['$.conditions[*].conditions[*].fieldId', 'field'],
+    ['$.**.value', 'any'], ['$.**.value[*]', 'any']] },
   'meta_views.group_info': { paths: [['$.fieldId', 'field'], ['$.fieldIds[*]', 'field']] },
   'meta_views.hidden_field_ids': { paths: [['$[*]', 'field']] },
   'meta_views.sort_info': { paths: [['$.rules[*].fieldId', 'field']] },
@@ -374,6 +381,9 @@ export const SCAN_JSON_PATHS: Readonly<Record<string, JsonScanDecl>> = {
     paths: [['$.taskId', 'task'], ['$.listId', 'taskList'], ['$.actorId', 'actor']],
     skip: { '$.eventId': 'the event of the same task or list' },
   },
+  // The identity row is deployment-global and the profile names one connection: the row holds nothing to disagree with.
+  // Whether an identity must stay inside that connection's organization is MO-H8c's rule.
+  'user_external_identities.profile': { none: 'one directory connection per deployment-global identity row' },
   'user_sessions.external_auth_context': { paths: [
     ['$.connectionId', 'integration'], ['$.identityId', 'identity'], ['$.grantId', 'loginGrant'], ['$.evidenceId', 'evidence'], ['$.orgId', 'org'],
   ] },
