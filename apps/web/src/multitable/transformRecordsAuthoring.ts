@@ -33,6 +33,7 @@ export interface TransformFieldMapping {
 }
 export interface TransformRecordsConfig {
   stepKey: string
+  onError?: 'continue'
   source: { fromStep: string; withRow?: true }
   mapping: { dialect: typeof TRANSFORM_RECORDS_DIALECT; fieldMappings: TransformFieldMapping[] }
   output: { columns: string[] }
@@ -123,9 +124,10 @@ function mappingError(mapping: unknown): string | null {
 export function parseTransformRecordsConfig(config: unknown, path: string): { config: TransformRecordsConfig } | { error: string } {
   const refuse = (text: string) => ({ error: `${path}${text}` })
   if (!isRecord(config)) return refuse(' must be an object')
-  const extra = onlyKeys(config, ['stepKey', 'source', 'mapping', 'output'])
-  if (extra !== undefined) return refuse(`.${extra} is not an accepted key (accepted: stepKey, source, mapping)`)
+  const extra = onlyKeys(config, ['stepKey', 'source', 'mapping', 'output', 'onError'])
+  if (extra !== undefined) return refuse(`.${extra} is not an accepted key (accepted: stepKey, source, mapping, onError)`)
   if (typeof config.stepKey !== 'string' || !STEP_KEY.test(config.stepKey)) return refuse('.stepKey must start with a letter and use at most 32 letters, digits or underscores')
+  if (config.onError !== undefined && config.onError !== 'stop' && config.onError !== 'continue') return refuse('.onError must be stop or continue')
   const { source, mapping } = config
   if (!isRecord(source) || onlyKeys(source, ['fromStep', 'withRow']) !== undefined || (source.withRow !== undefined && source.withRow !== true) || typeof source.fromStep !== 'string' || !STEP_KEY.test(source.fromStep)) {
     return refuse('.source must be { fromStep: <name of an earlier step> }')
@@ -148,6 +150,7 @@ export function parseTransformRecordsConfig(config: unknown, path: string): { co
   return {
     config: {
       stepKey: config.stepKey,
+      ...(config.onError === 'continue' ? { onError: 'continue' as const } : {}),
       source: { fromStep: source.fromStep, ...(source.withRow === true ? { withRow: true as const } : {}) },
       mapping: { dialect: TRANSFORM_RECORDS_DIALECT, fieldMappings: mappings },
       output: { columns },
@@ -288,6 +291,8 @@ export interface TransformRecordsDraft {
   trStepKeyApplied: string
   trFromStep: string
   trWithRow: boolean
+  /** When this step fails, the reads and conversions after it still run. */
+  continueOnError?: boolean
   trMappings: TransformMappingDraft[]
 }
 
@@ -392,6 +397,7 @@ export function transformRecordsDraftFromConfig(config: Record<string, unknown>)
     trStepKeyApplied: isTransformStepKey(stepKey) ? stepKey : '',
     trFromStep: typeof source.fromStep === 'string' ? source.fromStep : '',
     trWithRow: source.withRow === true,
+    ...(config.onError === 'continue' ? { continueOnError: true } : {}),
     trMappings: rawMappings.length > 0 ? rawMappings.map((entry) => mappingFromStored(entry)) : [blankMapping()],
   }
 }
@@ -443,6 +449,7 @@ export function buildTransformRecordsConfig(draft: Partial<TransformRecordsDraft
   const mappings = Array.isArray(draft.trMappings) ? draft.trMappings as TransformMappingDraft[] : []
   return {
     stepKey,
+    ...(draft.continueOnError === true ? { onError: 'continue' } : {}),
     source: {
       fromStep,
       ...(draft.trWithRow === true ? { withRow: true } : {}),

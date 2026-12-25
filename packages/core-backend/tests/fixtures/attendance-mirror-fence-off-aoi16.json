@@ -5142,6 +5142,13 @@
       },
       {
         "params": [
+          "sht_aoi16_source_derived"
+        ],
+        "sql": "SELECT id, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY id FOR NO KEY UPDATE",
+        "tx": true
+      },
+      {
+        "params": [
           "fld_aoi16_chained"
         ],
         "sql": "DELETE FROM meta_fields WHERE id = $1",
@@ -5252,6 +5259,13 @@
           "fld_aoi16_chained"
         ],
         "sql": "SELECT id, sheet_id, name, type, property, \"order\" FROM meta_fields WHERE id = $1",
+        "tx": true
+      },
+      {
+        "params": [
+          "sht_aoi16_source_plain"
+        ],
+        "sql": "SELECT id, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY id FOR NO KEY UPDATE",
         "tx": true
       },
       {
@@ -5370,6 +5384,13 @@
       },
       {
         "params": [
+          "sht_aoi16_source_derived"
+        ],
+        "sql": "SELECT id, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY id FOR NO KEY UPDATE",
+        "tx": true
+      },
+      {
+        "params": [
           "fld_aoi16_formula"
         ],
         "sql": "DELETE FROM meta_fields WHERE id = $1",
@@ -5480,6 +5501,13 @@
           "fld_aoi16_formula"
         ],
         "sql": "SELECT id, sheet_id, name, type, property, \"order\" FROM meta_fields WHERE id = $1",
+        "tx": true
+      },
+      {
+        "params": [
+          "sht_aoi16_source_plain"
+        ],
+        "sql": "SELECT id, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY id FOR NO KEY UPDATE",
         "tx": true
       },
       {
@@ -5598,6 +5626,13 @@
       },
       {
         "params": [
+          "sht_aoi16_source_derived"
+        ],
+        "sql": "SELECT id, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY id FOR NO KEY UPDATE",
+        "tx": true
+      },
+      {
+        "params": [
           "fld_aoi16_link"
         ],
         "sql": "DELETE FROM meta_fields WHERE id = $1",
@@ -5708,6 +5743,13 @@
           "fld_aoi16_link"
         ],
         "sql": "SELECT id, sheet_id, name, type, property, \"order\" FROM meta_fields WHERE id = $1",
+        "tx": true
+      },
+      {
+        "params": [
+          "sht_aoi16_source_plain"
+        ],
+        "sql": "SELECT id, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY id FOR NO KEY UPDATE",
         "tx": true
       },
       {
@@ -5826,6 +5868,13 @@
       },
       {
         "params": [
+          "sht_aoi16_source_derived"
+        ],
+        "sql": "SELECT id, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY id FOR NO KEY UPDATE",
+        "tx": true
+      },
+      {
+        "params": [
           "fld_aoi16_lookup"
         ],
         "sql": "DELETE FROM meta_fields WHERE id = $1",
@@ -5936,6 +5985,13 @@
           "fld_aoi16_lookup"
         ],
         "sql": "SELECT id, sheet_id, name, type, property, \"order\" FROM meta_fields WHERE id = $1",
+        "tx": true
+      },
+      {
+        "params": [
+          "sht_aoi16_source_plain"
+        ],
+        "sql": "SELECT id, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY id FOR NO KEY UPDATE",
         "tx": true
       },
       {
@@ -6054,6 +6110,13 @@
       },
       {
         "params": [
+          "sht_aoi16_source_derived"
+        ],
+        "sql": "SELECT id, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY id FOR NO KEY UPDATE",
+        "tx": true
+      },
+      {
+        "params": [
           "fld_aoi16_rel"
         ],
         "sql": "DELETE FROM meta_fields WHERE id = $1",
@@ -6164,6 +6227,13 @@
           "fld_aoi16_rel"
         ],
         "sql": "SELECT id, sheet_id, name, type, property, \"order\" FROM meta_fields WHERE id = $1",
+        "tx": true
+      },
+      {
+        "params": [
+          "sht_aoi16_source_plain"
+        ],
+        "sql": "SELECT id, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY id FOR NO KEY UPDATE",
         "tx": true
       },
       {
@@ -6282,6 +6352,13 @@
       },
       {
         "params": [
+          "sht_aoi16_source_derived"
+        ],
+        "sql": "SELECT id, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY id FOR NO KEY UPDATE",
+        "tx": true
+      },
+      {
+        "params": [
           "fld_aoi16_rollup"
         ],
         "sql": "DELETE FROM meta_fields WHERE id = $1",
@@ -6392,6 +6469,13 @@
           "fld_aoi16_rollup"
         ],
         "sql": "SELECT id, sheet_id, name, type, property, \"order\" FROM meta_fields WHERE id = $1",
+        "tx": true
+      },
+      {
+        "params": [
+          "sht_aoi16_source_plain"
+        ],
+        "sql": "SELECT id, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY id FOR NO KEY UPDATE",
         "tx": true
       },
       {
@@ -7465,7 +7549,85 @@
         "params": [
           "sht_aoi16_source_derived"
         ],
-        "sql": "SELECT id, name, type, property, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY \"order\" ASC",
+        "sql": "SELECT id, name, type, property, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY \"order\" ASC, id ASC",
+        "tx": false
+      },
+      {
+        "params": [
+          "sht_aoi16_source_derived"
+        ],
+        "sql": "SELECT id, name, type, property, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY \"order\" ASC, id ASC",
+        "tx": false
+      },
+      {
+        "params": [
+          "sht_aoi16_source_derived"
+        ],
+        "sql": "SELECT field_id, depends_on_field_id FROM formula_dependencies WHERE sheet_id = $1 AND (depends_on_sheet_id IS NULL OR depends_on_sheet_id = $1)",
+        "tx": false
+      },
+      {
+        "params": [
+          "sht_aoi16_source_derived"
+        ],
+        "sql": "SELECT id, base_id, name, description FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL",
+        "tx": false
+      },
+      {
+        "params": [
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "SELECT id, base_id, name, description FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL",
+        "tx": false
+      },
+      {
+        "params": [
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "SELECT id, name, type, property, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY \"order\" ASC, id ASC",
+        "tx": false
+      },
+      {
+        "params": [
+          "u_aoi16_admin",
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "SELECT fp.field_id, fp.visible, fp.read_only FROM field_permissions fp WHERE fp.sheet_id = $2 AND ( (fp.subject_type = 'user' AND fp.subject_id = $1) OR ( fp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = fp.subject_id ) ) OR ( fp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = fp.subject_id ) ) )",
+        "tx": false
+      },
+      {
+        "params": [
+          "sheet_0123456789abcdef01234567"
+        ],
+        "sql": "SELECT deleted_at FROM meta_sheets WHERE id = $1",
+        "tx": false
+      },
+      {
+        "params": [
+          "u_aoi16_admin",
+          [
+            "sheet_0123456789abcdef01234567"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )",
+        "tx": false
+      },
+      {
+        "params": [
+          [
+            "sheet_0123456789abcdef01234567"
+          ],
+          "stock_prep_overview"
+        ],
+        "sql": "SELECT id, ((to_jsonb(meta_sheets) ->> 'system_kind') = $2) AS stock_prep_overview, ((to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL) AS grid_export_closed FROM meta_sheets WHERE id = ANY($1::text[]) AND ((to_jsonb(meta_sheets) ->> 'system_kind') = $2 OR (to_jsonb(meta_sheets) ->> 'grid_export_closure') IS NOT NULL)",
+        "tx": false
+      },
+      {
+        "params": [
+          "rec_aoi16_identity",
+          "sht_aoi16_source_derived"
+        ],
+        "sql": "SELECT id, data FROM meta_records WHERE id = $1 AND sheet_id = $2",
         "tx": false
       }
     ]
@@ -7584,7 +7746,75 @@
         "params": [
           "sht_aoi16_source_plain"
         ],
-        "sql": "SELECT id, name, type, property, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY \"order\" ASC",
+        "sql": "SELECT id, name, type, property, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY \"order\" ASC, id ASC",
+        "tx": false
+      },
+      {
+        "params": [
+          "sht_aoi16_source_plain"
+        ],
+        "sql": "SELECT id, name, type, property, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY \"order\" ASC, id ASC",
+        "tx": false
+      },
+      {
+        "params": [
+          "sht_aoi16_source_plain"
+        ],
+        "sql": "SELECT field_id, depends_on_field_id FROM formula_dependencies WHERE sheet_id = $1 AND (depends_on_sheet_id IS NULL OR depends_on_sheet_id = $1)",
+        "tx": false
+      },
+      {
+        "params": [
+          "sht_aoi16_source_plain"
+        ],
+        "sql": "SELECT id, base_id, name, description FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL",
+        "tx": false
+      },
+      {
+        "params": [
+          "sht_aoi16_identity_plain"
+        ],
+        "sql": "SELECT id, base_id, name, description FROM meta_sheets WHERE id = $1 AND deleted_at IS NULL",
+        "tx": false
+      },
+      {
+        "params": [
+          "sht_aoi16_identity_plain"
+        ],
+        "sql": "SELECT id, name, type, property, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY \"order\" ASC, id ASC",
+        "tx": false
+      },
+      {
+        "params": [
+          "u_aoi16_admin",
+          "sht_aoi16_identity_plain"
+        ],
+        "sql": "SELECT fp.field_id, fp.visible, fp.read_only FROM field_permissions fp WHERE fp.sheet_id = $2 AND ( (fp.subject_type = 'user' AND fp.subject_id = $1) OR ( fp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = fp.subject_id ) ) OR ( fp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = fp.subject_id ) ) )",
+        "tx": false
+      },
+      {
+        "params": [
+          "sht_aoi16_identity_plain"
+        ],
+        "sql": "SELECT deleted_at FROM meta_sheets WHERE id = $1",
+        "tx": false
+      },
+      {
+        "params": [
+          "u_aoi16_admin",
+          [
+            "sht_aoi16_identity_plain"
+          ]
+        ],
+        "sql": "SELECT sp.sheet_id, sp.perm_code, sp.subject_type FROM spreadsheet_permissions sp WHERE sp.sheet_id = ANY($2::text[]) AND ( (sp.subject_type = 'user' AND sp.subject_id = $1) OR ( sp.subject_type = 'member-group' AND EXISTS ( SELECT 1 FROM platform_member_group_members pgm WHERE pgm.user_id = $1 AND pgm.group_id::text = sp.subject_id ) ) OR ( sp.subject_type = 'role' AND EXISTS ( SELECT 1 FROM user_roles ur WHERE ur.user_id = $1 AND ur.role_id = sp.subject_id ) ) )",
+        "tx": false
+      },
+      {
+        "params": [
+          "rec_aoi16_identity",
+          "sht_aoi16_source_plain"
+        ],
+        "sql": "SELECT id, data FROM meta_records WHERE id = $1 AND sheet_id = $2",
         "tx": false
       }
     ]
@@ -8361,6 +8591,13 @@
       },
       {
         "params": [
+          "sht_aoi16_source_derived"
+        ],
+        "sql": "SELECT id, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY id FOR NO KEY UPDATE",
+        "tx": true
+      },
+      {
+        "params": [
           "fld_aoi16_lookup"
         ],
         "sql": "SELECT id, sheet_id, name, type, property, \"order\" FROM meta_fields WHERE id = $1 FOR UPDATE",
@@ -8394,6 +8631,13 @@
           "fld_aoi16_lookup"
         ],
         "sql": "SELECT 1 FROM meta_records WHERE sheet_id = $1 AND data->>$2 IS NOT NULL LIMIT 1",
+        "tx": true
+      },
+      {
+        "params": [
+          "sht_aoi16_source_derived"
+        ],
+        "sql": "SELECT id, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY id FOR NO KEY UPDATE",
         "tx": true
       },
       {
@@ -8561,6 +8805,13 @@
       },
       {
         "params": [
+          "sht_aoi16_source_plain"
+        ],
+        "sql": "SELECT id, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY id FOR NO KEY UPDATE",
+        "tx": true
+      },
+      {
+        "params": [
           "fld_aoi16_lookup"
         ],
         "sql": "SELECT id, sheet_id, name, type, property, \"order\" FROM meta_fields WHERE id = $1 FOR UPDATE",
@@ -8594,6 +8845,13 @@
           "fld_aoi16_lookup"
         ],
         "sql": "SELECT 1 FROM meta_records WHERE sheet_id = $1 AND data->>$2 IS NOT NULL LIMIT 1",
+        "tx": true
+      },
+      {
+        "params": [
+          "sht_aoi16_source_plain"
+        ],
+        "sql": "SELECT id, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY id FOR NO KEY UPDATE",
         "tx": true
       },
       {
@@ -8783,6 +9041,13 @@
       },
       {
         "params": [
+          "sht_aoi16_source_derived"
+        ],
+        "sql": "SELECT id, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY id FOR NO KEY UPDATE",
+        "tx": true
+      },
+      {
+        "params": [
           "sht_aoi16_source_derived",
           3
         ],
@@ -8957,6 +9222,13 @@
           3
         ],
         "sql": "SELECT id FROM meta_fields WHERE sheet_id = $1 AND \"order\" >= $2",
+        "tx": true
+      },
+      {
+        "params": [
+          "sht_aoi16_source_plain"
+        ],
+        "sql": "SELECT id, \"order\" FROM meta_fields WHERE sheet_id = $1 ORDER BY id FOR NO KEY UPDATE",
         "tx": true
       },
       {

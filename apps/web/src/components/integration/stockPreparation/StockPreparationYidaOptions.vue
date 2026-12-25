@@ -71,7 +71,7 @@ import { computed, ref, watch } from 'vue'
 import { resolveYidaSelection } from '../../../../../../plugins/plugin-integration-core/lib/yida-static-plan.mjs'
 import { isYidaChoice, yidaChoiceIssue, yidaTargetOptions, type YidaSheetMapping } from '../../../services/integration/yidaTargetSettings'
 
-const props = defineProps<{ row: YidaSheetMapping; disabled: boolean; sourceLabel: string }>()
+const props = defineProps<{ row: YidaSheetMapping; disabled: boolean; sourceLabel: string; identity?: boolean }>()
 const emit = defineEmits<{
   change: [patch: Partial<Pick<YidaSheetMapping, 'optionsText' | 'selection'>>]
 }>()
@@ -97,7 +97,7 @@ const options = computed(() => yidaTargetOptions(props.row.optionsText))
 const choices = computed(() => [...new Set(options.value)])
 const projectCode = computed(() => /项目号|项目编号|设备编号/u.test(props.sourceLabel) || /设备编号/u.test(props.row.label))
 const missingOptions = (values: string[]) => [...new Set(values.filter(value => !choices.value.includes(value)))]
-const issue = computed(() => yidaChoiceIssue(props.row))
+const issue = computed(() => yidaChoiceIssue(props.row, props.identity))
 const multiple = computed(() => props.row.control === 'checkbox' || props.row.control === 'multiSelect')
 const groups = computed(() => {
   const selection = props.row.selection

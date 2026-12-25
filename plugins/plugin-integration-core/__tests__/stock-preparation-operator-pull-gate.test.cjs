@@ -1329,6 +1329,8 @@ async function theFloorOperatorNoLongerPullsAndThePullerDoes() {
       // SET stays ADMIN, OQ6).
       'projectTarget.manualRowsRead',
       'projectTarget.materialChangeRulesRead',
+      'projectTarget.materialChangeRulesUsage',
+      'projectTarget.materialRulePlansRead',
     ].sort(),
     'P-14: the PULL-tier manifest includes shared recreation alongside its existing project and refresh controls',
   )

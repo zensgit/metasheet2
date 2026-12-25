@@ -198,13 +198,16 @@ describe('operatorNextStep — 设计稿 §4.2 七条规则(优先级从上到�
     expect(resync.key).toBe('resync')
     expect(resync.action).toBeNull()
     expect(resync.zh).toContain('请联系拉取人员')
-    // Rule 3 keeps its action (deciding is the floor's own step) but its trailing sync clause follows
-    // the flag too.
+    expect(resync.zh).toContain('要请管理员处理')
+    // Rule 3 keeps its action (deciding is the floor's own step) but who to tell follows the flag too.
     const pending = operatorNextStep({ ...base, pendingDecisionCount: 2, canPull: false })
     expect(pending.action).toBe('go-confirm')
-    expect(pending.zh).toContain('告知拉取人员再同步一次')
-    expect(pending.zh).not.toContain('回来再同步一次')
-    expect(operatorNextStep({ ...base, pendingDecisionCount: 2 }).zh).toContain('回来再同步一次')
+    expect(pending.zh).toContain('没定完之前,新数据不会写进项目表。定完请告知拉取人员。')
+    const pullerPending = operatorNextStep({ ...base, pendingDecisionCount: 2 })
+    expect(pullerPending.zh).toContain('没定完之前,新数据不会写进项目表。')
+    expect(pullerPending.zh).not.toContain('拉取人员')
+    // Neither promises that a sync then writes: that depends on what was chosen.
+    for (const step of [pending, pullerPending]) expect(step.zh).not.toContain('再同步一次')
     // The other rules are untouched by the flag.
     expect(operatorNextStep({ ...base, missingComponentsCount: 3, canPull: false }).action).toBe('view-missing')
     // Absent reads as true — callers without a principal keep today's words.
@@ -223,9 +226,12 @@ describe('operatorNextStep — 设计稿 §4.2 七条规则(优先级从上到�
     expect(result.actionZh).toContain('2')
   })
 
-  it('4. 刚确认完(justConfirmed)→ 再同步一次', () => {
+  it('4. 刚确认完(justConfirmed)→ 说清三种选择各要等什么,不拿「再同步一次」当主按钮', () => {
     const result = operatorNextStep({ ...base, justConfirmed: true })
-    expect(result.action).toBe('resync')
+    expect(result.key).toBe('resync')
+    expect(result.action).toBeNull()
+    expect(result.zh).toContain('选了「几条都留着」的,目前再同步也写不进去,请联系管理员')
+    expect(result.zh).toContain('要等源系统的数据改了再同步')
   })
 
   it('5. 已写入且未导出 → 到多维表填写这个项目', () => {
@@ -734,7 +740,7 @@ describe('三处徽标同词一致 (P0-6) — home card / workspace title / sync
 
   // ---- §4.2 rule 4 across the unmount that is the ONLY way to reach it ---------------------------
 
-  it('rule 4: 确认完回来 still says 再同步一次 after the tab unmounted and remounted', async () => {
+  it('rule 4: 确认完回来 still says what the decisions lead to after the tab unmounted and remounted', async () => {
     h.apiFetch.mockImplementation(async (path: string) => {
       if (path.includes('/operator/projects')) return ok(emptyDirectory())
       if (path.includes('/board')) return ok(boardPayload({ pendingDecisionCount: 0, pulledRowCount: 12 }))
@@ -751,8 +757,8 @@ describe('三处徽标同词一致 (P0-6) — home card / workspace title / sync
     const bar = root.querySelector('[data-testid="stock-prep-project-board-next-step"]') as HTMLElement
     expect(bar).not.toBeNull()
     expect(bar.getAttribute('data-next-step')).toBe('resync')
-    expect(root.querySelector('[data-testid="stock-prep-project-board-next-step-action"]')?.textContent)
-      .toContain('再同步一次')
+    expect(bar.textContent).toContain('选了「几条都留着」的,目前再同步也写不进去,请联系管理员')
+    expect(root.querySelector('[data-testid="stock-prep-project-board-next-step-action"]')).toBeNull()
   })
 
   it('rule 4 does NOT latch: a project this browser never saw held falls through to the later rules', async () => {
@@ -803,11 +809,12 @@ describe('首页项目的表格入口和设置', () => {
     const readVerifiedTodo = vi.fn()
     const onOpenMultitable = vi.fn()
     const onOpenProject = vi.fn()
+    const onOpenProjectSettings = vi.fn()
     const { root, unmount } = mountIsolated(StockPreparationOperatorHome, {
       scope: SCOPE, canPull: false, directoryLoaded: true,
       directory: directoryWith({ projectName, archived, pendingDecisionCount: pending, pulledRowCount: count }),
       projectTargets: targetList(count, unfilled, archived ? 'archived' : 'active'),
-      targetApi: { readVerifiedSheet, readVerifiedTodo }, onOpenMultitable, onOpenProject,
+      targetApi: { readVerifiedSheet, readVerifiedTodo }, onOpenMultitable, onOpenProject, onOpenProjectSettings,
     })
     try {
       expect(find(root, primary)?.textContent?.trim()).toBe('打开表格')
@@ -829,8 +836,10 @@ describe('首页项目的表格入口和设置', () => {
       expect(onOpenMultitable.mock.calls).toEqual([[handle], [handle]])
       expect(onOpenProject).not.toHaveBeenCalled()
       expect(readVerifiedTodo).not.toHaveBeenCalled()
+      expect(onOpenProjectSettings).not.toHaveBeenCalled()
       await click(root, settingsId)
-      expect(onOpenProject.mock.calls).toEqual([[PROJECT_NO]])
+      expect(onOpenProjectSettings.mock.calls).toEqual([[PROJECT_NO]])
+      expect(onOpenProject).not.toHaveBeenCalled()
       expect(onOpenMultitable).toHaveBeenCalledTimes(2)
     } finally { unmount() }
   })

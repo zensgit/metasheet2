@@ -67,7 +67,7 @@ export type WorkbenchLabelKey =
   | 'toast.viewCreateFailed' | 'toast.viewUpdateFailed' | 'toast.viewDeleteFailed'
   // #6075 round 3 (S2): the toolbar's sort/filter write was rejected (403 without canManageViews, 400 hidden-filter
   // mismatch, network) — values-free on purpose: no rules, no field names, no server prose.
-  | 'toast.sortFilterSaveFailed' | 'toast.viewSettingSaveFailed'
+  | 'toast.sortFilterSaveFailed' | 'toast.viewSettingSaveFailed' | 'toast.fieldOrderSaveFailed' | 'toast.fieldOrderUnconfirmed'
   | 'toast.sheetAccessRefreshFailed'
   | 'toast.sheetCreateBlocked' | 'toast.sheetRefreshFailed' | 'toast.sheetCreateFailed'
   | 'toast.baseLoadFailed' | 'toast.contextSyncFailed'
@@ -302,6 +302,8 @@ const WORKBENCH_LABELS: Record<WorkbenchLabelKey, { en: string; zh: string }> = 
   'toast.viewDeleteFailed': { en: 'Failed to delete view', zh: '删除视图失败' },
   'toast.sortFilterSaveFailed': { en: 'Sort/filter could not be saved to the view', zh: '排序/筛选未能保存到视图' },
   'toast.viewSettingSaveFailed': { en: 'The change could not be saved to the view', zh: '更改未能保存到视图' },
+  'toast.fieldOrderSaveFailed': { en: 'The column order could not be saved', zh: '列顺序未能保存' },
+  'toast.fieldOrderUnconfirmed': { en: 'Could not confirm that the column order was saved', zh: '未能确认列顺序是否已保存' },
   'toast.sheetAccessRefreshFailed': { en: 'Failed to refresh sheet access', zh: '刷新数据表权限失败' },
   'toast.sheetCreateBlocked': {
     en: 'Sheet creation requires multitable write access.',
