@@ -55,6 +55,7 @@ import {
   keptDuplicatesOf,
   plannedCountsOf,
   plannedWithIdentityUpdates,
+  waitingIdentityRowsOf,
   writeNotesStop,
   type StockPreparationIdentityChanges,
   type StockPreparationKeptDuplicates,
@@ -126,6 +127,8 @@ export interface StockPreparationLargeBomPullState {
   applyCounts: StockPreparationLargeBomApplyCounts | null
   /** > 0 only once the post-expansion plan is known; what routes the run to `confirm_required`. */
   manualConfirmCount: number
+  /** With `confirm_required`: how many of those rows are parts renamed in PLM, which this pull asks about once nothing else is held. */
+  identityRows: number
   /** Clamped server error code, for `stockPrepErrorPlain` — never a raw message. */
   errorCode: string | null
   /**
@@ -153,6 +156,7 @@ function initialState(): StockPreparationLargeBomPullState {
     percent: null,
     applyCounts: null,
     manualConfirmCount: 0,
+    identityRows: 0,
     errorCode: null,
     errorReason: null,
     imported: false,
@@ -355,17 +359,17 @@ export async function runStockPreparationLargeBomPull(
   } catch (error) {
     return fail(error)
   }
-  const manualConfirmCount = intOf(planned.evidence?.plan?.counts?.manual_confirm)
-  const identityChanges: StockPreparationIdentityChanges | null = identityChangesOf({ counts: planned.evidence?.plan?.counts, evidence: planned.evidence })
+  const counts = planned.evidence?.plan?.counts
+  const manualConfirmCount = intOf(counts?.manual_confirm)
+  const identityChanges: StockPreparationIdentityChanges | null = identityChangesOf({ counts, evidence: planned.evidence })
   if (manualConfirmCount > 0 && !identityChanges) {
     // Deliberately NOT calling startApply. See the module header: this module never sends
     // acceptManualConfirmHold, and there is today no in-panel queue a large-BOM hold reaches.
-    return emit({ phase: 'confirm_required', manualConfirmCount })
+    return emit({ phase: 'confirm_required', manualConfirmCount, identityRows: waitingIdentityRowsOf({ counts, evidence: planned.evidence }) })
   }
   if (isCancelled()) return state
 
   // ---- apply: write the expanded rows, one chunk at a time -------------------------------------
-  const counts = planned.evidence?.plan?.counts
   const countsMissing = !counts || typeof counts !== 'object' || Array.isArray(counts)
   const keptPlan = keptDuplicatesOf(planned)
   if (keptPlan.state !== 'none' || identityChanges) {

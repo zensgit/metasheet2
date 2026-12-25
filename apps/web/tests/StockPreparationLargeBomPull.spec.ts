@@ -440,7 +440,7 @@ describe('大 BOM 后台通道 — parts renamed in PLM are written only on a ye
     const api = planWith({ identityChanges: { ...CHANGES, rowCount: 1, changedFieldCounts: { componentName: 1 }, onlyHolds: false } })
     const confirmIdentityChanges = vi.fn()
     const state = await runStockPreparationLargeBomPull(api, PROJECT_NO, { wait: instantWait(), confirmIdentityChanges })
-    expect(state).toMatchObject({ phase: 'confirm_required', manualConfirmCount: 2 })
+    expect(state).toMatchObject({ phase: 'confirm_required', manualConfirmCount: 2, identityRows: 1 })
     expect(confirmIdentityChanges).not.toHaveBeenCalled()
     expect(api.startApply).not.toHaveBeenCalled()
   })

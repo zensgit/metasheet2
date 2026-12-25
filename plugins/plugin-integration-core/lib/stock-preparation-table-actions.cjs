@@ -113,6 +113,7 @@ const {
   reconcileComputation,
   recoverySettlementFor,
   selfSettlementFor,
+  specSlotDeclaredFor,
 } = require('./stock-preparation-refresh-lanes.cjs')
 // Batch-refresh step 6a-1 (S6-1; R-91): the execution intent journal, built from the in-lease recompute.
 const { buildExecutionIntent } = require('./stock-preparation-execution-intent.cjs')
@@ -2635,6 +2636,7 @@ function planRefreshConflicts({ action, parameters, expansion, existingRows, run
     preserveReparentedPrepFields: complete,
     ...(reopenProtectedSpecification ? { reopenProtectedSpecification: true } : {}),
     ...(acceptIdentityUpdates === true ? { acceptIdentityUpdates: true } : {}),
+    specificationFromName: !specSlotDeclaredFor(action),
     ...(refresh?.governed ? { continuation: continuationInputFor(refresh, { action, expansion, sourceContentDigest }) } : {}),
   })
 }
@@ -3924,7 +3926,7 @@ async function applyStockPreparationAction(input = {}) {
   const tableScopeReview = input.policyStore
     ? await loadTableScopeConflictPolicies({ action, policyStore: input.policyStore })
     : null
-  let dryRun = await computeDryRun({
+  const dryRun = await computeDryRun({
     action,
     parameters,
     sourceAdapter: input.sourceAdapter,
@@ -3999,7 +4001,7 @@ async function applyStockPreparationAction(input = {}) {
   // The yes to parts that were renamed in PLM (name, code, material, version). Only here, behind the token check: the
   // same source and the same sheet as shown. Any other held row, and every governed project, keeps the held plan.
   if (input.acceptIdentityUpdates === true && heldIdentityChangesOf(dryRun.plan)?.onlyHolds) {
-    dryRun = { ...dryRun, plan: dryRun.planWithIdentityUpdates() }
+    dryRun.plan = dryRun.planWithIdentityUpdates()
   }
   if (dryRun.plan.counts[DECISIONS.MANUAL_CONFIRM] > 0 && input.acceptManualConfirmHold !== true) {
     throw new StockPreparationTableActionError(409, 'TABLE_ACTION_MANUAL_CONFIRM_REQUIRED', 'manual-confirm rows require acceptManualConfirmHold=true')

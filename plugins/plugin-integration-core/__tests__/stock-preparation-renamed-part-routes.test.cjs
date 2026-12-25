@@ -213,7 +213,7 @@ test('RP-4 no caller of the planner or the writer can accept a rename without a 
   assert.deepEqual(linesOf('http-routes.cjs', 'acceptIdentityUpdates'), Array(2).fill('acceptIdentityUpdates: confirm.acceptIdentityUpdates === true,'))
   assert.deepEqual(linesOf('stock-preparation-table-actions.cjs', 'planWithIdentityUpdates'), [
     'planWithIdentityUpdates: () => planWithReview(conflictPolicyReview, true),',
-    'dryRun = { ...dryRun, plan: dryRun.planWithIdentityUpdates() }',
+    'dryRun.plan = dryRun.planWithIdentityUpdates()',
   ])
   assert.deepEqual(linesOf('stock-preparation-table-actions.cjs', 'input.acceptIdentityUpdates'), [
     'if (input.acceptIdentityUpdates === true && heldIdentityChangesOf(dryRun.plan)?.onlyHolds) {',

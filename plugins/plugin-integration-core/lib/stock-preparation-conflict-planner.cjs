@@ -1385,15 +1385,17 @@ function makeAddDecision(row, runId, plannedAt, plmFields, humanFields) {
   }
 }
 
-// Without a specification column of its own, a deployment gets 规格 from what follows the first space of PLM's 名称及规格.
-// A new name with nothing after it then means that the part has no specification any more, and the old one next to the new
-// name would be a part that PLM never had. Cleared only where the sheet's own 名称及规格 shows that the old value came
-// from there; a value from anywhere else stays, as in every update.
-function withoutFormerNameTail(row, existingRow) {
-  const fullName = existingRow.ext_nameAndSpec
-  const cut = typeof fullName === 'string' ? fullName.indexOf(' ') : -1
-  if (row.componentSpec !== undefined || cut < 0 || fullName.slice(cut + 1) === '') return row
-  return fullName.slice(cut + 1) === existingRow.componentSpec ? { ...row, componentSpec: null } : row
+// A deployment whose read plan declares no specification column (`specificationFromName`) gets 规格 from what follows the
+// first space of PLM's 名称及规格. A new name with nothing after it then means that the part has no specification any
+// more, and the old one next to the new name would be a part that PLM never had. True only when PLM did send another name
+// and the sheet's own 名称及规格 shows that the old value came from there; a value from anywhere else stays, as in every
+// update.
+function specificationLeftWithName(row, existingRow, specificationFromName) {
+  const before = existingRow.ext_nameAndSpec
+  const now = firstPresentValue(row, EXPANSION_NAME_AND_SPEC_KEYS)
+  if (specificationFromName !== true || row.componentSpec !== undefined || typeof before !== 'string') return false
+  const cut = before.indexOf(' ')
+  return now !== undefined && now !== before && cut >= 0 && before.length > cut + 1 && before.slice(cut + 1) === existingRow.componentSpec
 }
 
 function makeUpdateDecision(row, existing, runId, plannedAt, plmFields, humanFields, changed, type = 'plm_system_refresh') {
@@ -1905,11 +1907,12 @@ function planOnce(input, continuationInput, changePlanAuthorization) {
         addDecision(decisions, counts, makeChangePlanUpdateDecision(existingRow.idempotencyKey, authorized, runId, plannedAt, humanFields, governed.authorization.changePlanId))
         continue
       }
+      const clearsSpecification = !governed && specificationLeftWithName(row, existingRow, input.specificationFromName)
       // The person who pulls said yes to these rows: the UPDATE an ordinary refresh of the row writes, also where
       // `refreshPlmSystemFields` is off. They were told the row gets the new PLM content; a new name next to the old
       // quantity would be a row that PLM never had. A governed project has its own review and never comes here.
       if (!governed && input.acceptIdentityUpdates === true) {
-        const renamed = withoutFormerNameTail(row, existingRow)
+        const renamed = clearsSpecification ? { ...row, componentSpec: null } : row
         const changed = changedFields(renamed, existingRow, plmFields, templateFields)
         addDecision(decisions, counts, makeUpdateDecision(renamed, existingRow, runId, plannedAt, plmFields, humanFields, changed, CONFIRMED_IDENTITY_UPDATE_TYPE))
         continue
@@ -1919,7 +1922,7 @@ function planOnce(input, continuationInput, changePlanAuthorization) {
         type: IDENTITY_CONFLICT_TYPE,
         source: 'existing_row',
         changedFields: identityChanges,
-        details: { changedFieldCount: identityChanges.length },
+        details: { changedFieldCount: identityChanges.length, ...(clearsSpecification ? { clearsSpecification } : {}) },
       })
       // Step 4, D-4: governed => a step-4 content hold (identity fields are content triggers; a changed
       // part id would be structure, and never reaches here — the key carries it).
@@ -2058,8 +2061,9 @@ function planOnce(input, continuationInput, changePlanAuthorization) {
   }
 }
 
-// The held rows a person can answer in the pull itself: how many, which of the four fields changed (rows per field id)
-// and whether nothing else is held. Null without such a row, and for a governed plan, whose review decides them.
+// The held rows a person can answer in the pull itself: how many, which of the four fields changed (rows per field id),
+// in how many of them a yes also empties 规格, and whether nothing else is held. Null without such a row, and for a
+// governed plan, whose review decides them.
 function heldIdentityChangesOf(plan) {
   if (!isPlainObject(plan) || !Array.isArray(plan.decisions) || plan.continuation) return null
   const held = plan.decisions.filter((decision) => decision.decision === DECISIONS.MANUAL_CONFIRM)
@@ -2070,7 +2074,8 @@ function heldIdentityChangesOf(plan) {
     const count = rows.filter((decision) => decision.changedFields.includes(fieldId)).length
     if (count > 0) changedFieldCounts[fieldId] = count
   }
-  return { rowCount: rows.length, changedFieldCounts, onlyHolds: rows.length === held.length }
+  const clearedSpecCount = rows.filter((decision) => decision.conflictSummary.clearsSpecification === true).length
+  return { rowCount: rows.length, changedFieldCounts, ...(clearedSpecCount > 0 ? { clearedSpecCount } : {}), onlyHolds: rows.length === held.length }
 }
 
 function acceptedIdentityUpdateCount(plan) {

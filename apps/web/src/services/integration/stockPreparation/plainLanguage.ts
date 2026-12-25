@@ -4084,8 +4084,8 @@ export const STOCK_PREP_SYNC_REASON_PLAIN: Record<string, StockPrepPlainEntry> =
   }),
   // The two ways a plan stays held with nothing left to answer on 「数据冲突确认」 (projectSync.ts).
   WRITE_HELD_ALREADY_DECIDED: Object.freeze({
-    zh: '没有写入 —— 拿不准的行都已经定过了,但按定好的办法还不能写',
-    en: 'Not written — the uncertain rows are all decided, but what was decided does not let them be written yet',
+    zh: '没有写入 ——「数据冲突确认」里的行都已经定过了,但按定好的办法还不能写',
+    en: 'Not written — the rows in “Data Conflicts” are all decided, but what was decided does not let them be written yet',
     zhNext: '只要有一条选了「按现在这条算」或「先挂起」,整个项目就都先不写;选过的不能改,要等源系统的数据改了再同步。如果全部选的是「几条都留着」,请联系管理员。',
     enNext: 'If any row was set to “Go with the current one” or “Park it for now”, nothing in the project is written. A saved choice cannot be changed; sync again after the source data changes. If every row was set to “Keep them all”, contact an administrator.',
   }),
@@ -4530,8 +4530,8 @@ const STOCK_PREP_SYNC_WRITE_VERDICT_PLAIN: Record<string, StockPrepPlainEntry> =
     enNext: 'Sync again when you are ready, read the note, then press “Write it”.',
   }),
   WRITE_HELD_ALREADY_DECIDED: Object.freeze({
-    zh: '这次什么都没有写入:拿不准的行都已经定过了,不用再定,但按定好的办法还不能写。',
-    en: 'Nothing was written: the uncertain rows are all decided and need no further answer, but what was decided does not let them be written yet.',
+    zh: '这次什么都没有写入:「数据冲突确认」里的行都已经定过了,不用再定,但按定好的办法还不能写。',
+    en: 'Nothing was written: the rows in “Data Conflicts” are all decided and need no further answer, but what was decided does not let them be written yet.',
     zhNext: '这不是出错。原因和下一步,看下面第③步的说明。',
     enNext: 'This is not an error. Step 3 below says why and what to do next.',
   }),
@@ -5329,9 +5329,9 @@ export function stockPrepIdentityChangesWaitText(rowCount: number): StockPrepPla
 
 /** The write prompt's note about parts that kept their place but were renamed in PLM. Rows and columns only. */
 export function stockPrepIdentityChangesPromptText(
-  changes: { rowCount: number; fields: readonly { fieldId: string; rowCount: number }[] },
+  changes: { rowCount: number; fields: readonly { fieldId: string; rowCount: number }[]; clearedSpecCount?: number },
 ): StockPrepPlainEntry {
-  const { rowCount, fields } = changes
+  const { rowCount, fields, clearedSpecCount = 0 } = changes
   const label = (fieldId: string): StockPrepPlainText => lookup(STOCK_PREP_REFRESH_FIELD_PLAIN, fieldId) ?? { zh: fieldId, en: fieldId }
   // With several rows and columns, not every row changed in every column, so each column gets its own count.
   const everyRow = fields.every((field) => field.rowCount === rowCount)
@@ -5342,8 +5342,10 @@ export function stockPrepIdentityChangesPromptText(
     en: everyRow
       ? `${rowCount} row(s) changed in PLM: ${fields.map((field) => label(field.fieldId).en).join(', ')}.`
       : `${rowCount} rows changed in PLM: ${fields.map((field) => `${label(field.fieldId).en} in ${field.rowCount}`).join(', ')} (one row can change in several columns).`,
-    zhNext: `确认后按 PLM 的新内容更新这 ${rowCount} 行,表里人填的内容保留。拿不准就点「先不写」,这次什么都不会写入。`,
-    enNext: `If you confirm, these ${rowCount} row(s) are updated with the new PLM content and what people filled in is kept. If you are not sure, press “Not now” and nothing is written this time.`,
+    zhNext: `确认后按 PLM 的新内容更新这 ${rowCount} 行,表里人填的内容保留。${clearedSpecCount > 0
+      ? `其中 ${clearedSpecCount} 行的「${label('componentSpec').zh}」会清空,因为新名称里没有规格了。` : ''}拿不准就点「先不写」,这次什么都不会写入。`,
+    enNext: `If you confirm, these ${rowCount} row(s) are updated with the new PLM content and what people filled in is kept. ${clearedSpecCount > 0
+      ? `In ${clearedSpecCount} of them “${label('componentSpec').en}” is emptied, because the new name no longer contains one. ` : ''}If you are not sure, press “Not now” and nothing is written this time.`,
   }
 }
 

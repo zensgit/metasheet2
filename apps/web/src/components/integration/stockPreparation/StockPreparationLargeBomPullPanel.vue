@@ -93,6 +93,7 @@ import type { IntegrationScope } from '../../../services/integration/workbench'
 import { stockPrepPullBatchOutcomeLine } from '../../../services/integration/stockPreparation/pullBatch'
 import type { StockPreparationFillTarget } from '../../../services/integration/stockPreparation/projectBoard'
 import {
+  stockPrepIdentityChangesWaitText,
   stockPrepLargeBomErrorPlain,
   stockPrepLargeBomPhasePlain,
   stockPrepNoSheetLinkHint,
@@ -164,6 +165,7 @@ const state = reactive<StockPreparationLargeBomPullState>({
   percent: null,
   applyCounts: null,
   manualConfirmCount: 0,
+  identityRows: 0,
   errorCode: null,
   errorReason: null,
   imported: false,
@@ -204,7 +206,10 @@ const statusNext = computed<string>(() => {
     return bi(plain.zhNext ?? '', plain.enNext ?? '')
   }
   const plain = stockPrepLargeBomPhasePlain(state.phase)
-  return plain ? bi(plain.zhNext ?? '', plain.enNext ?? '') : ''
+  const next = plain ? bi(plain.zhNext ?? '', plain.enNext ?? '') : ''
+  if (state.phase !== 'confirm_required' || state.identityRows === 0) return next
+  const renamed = stockPrepIdentityChangesWaitText(state.identityRows)
+  return `${next}${bi(renamed.zh, ` ${renamed.en}`)}`
 })
 
 const largePullBatchText = computed<string>(() => {

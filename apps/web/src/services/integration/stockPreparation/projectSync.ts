@@ -1268,10 +1268,14 @@ export function keptDuplicatesOf(
 /** The four columns PLM names a part by (server stock-preparation-conflict-planner.cjs `IDENTITY_FIELD_IDS`). */
 const STOCK_PREP_IDENTITY_FIELD_IDS = ['componentName', 'componentCode', 'material', 'sourceVersion'] as const
 
-/** Rows whose part kept its place but changed in one of the four columns, and how many rows changed in each. */
+/**
+ * Rows whose part kept its place but changed in one of the four columns, how many rows changed in each, and in how many
+ * of them a yes also empties the specification (absent: none).
+ */
 export interface StockPreparationIdentityChanges {
   rowCount: number
   fields: readonly { fieldId: typeof STOCK_PREP_IDENTITY_FIELD_IDS[number]; rowCount: number }[]
+  clearedSpecCount?: number
 }
 
 /**
@@ -1284,16 +1288,25 @@ export function identityChangesOf(
 ): StockPreparationIdentityChanges | null {
   const raw = plan?.evidence?.plan?.identityChanges
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
-  const stanza = raw as { rowCount?: unknown; changedFieldCounts?: unknown; onlyHolds?: unknown }
+  const stanza = raw as { rowCount?: unknown; changedFieldCounts?: unknown; clearedSpecCount?: unknown; onlyHolds?: unknown }
   const rowCount = nonNegativeIntegerOrNull(stanza.rowCount)
   if (stanza.onlyHolds !== true || !rowCount || rowCount !== plan?.counts?.manual_confirm) return null
+  const clearedSpecCount = stanza.clearedSpecCount === undefined ? 0 : nonNegativeIntegerOrNull(stanza.clearedSpecCount)
+  if (clearedSpecCount === null || clearedSpecCount > rowCount) return null
   const counts = stanza.changedFieldCounts
   if (!counts || typeof counts !== 'object' || Array.isArray(counts)) return null
   const entries = counts as Record<string, unknown>
   const fields = STOCK_PREP_IDENTITY_FIELD_IDS.filter((fieldId) => entries[fieldId] !== undefined)
     .map((fieldId) => ({ fieldId, rowCount: nonNegativeIntegerOrNull(entries[fieldId]) ?? 0 }))
   if (fields.length === 0 || fields.length !== Object.keys(entries).length) return null
-  return fields.every((field) => field.rowCount > 0 && field.rowCount <= rowCount) ? { rowCount, fields } : null
+  if (!fields.every((field) => field.rowCount > 0 && field.rowCount <= rowCount)) return null
+  return { rowCount, fields, ...(clearedSpecCount > 0 ? { clearedSpecCount } : {}) }
+}
+
+/** Renamed parts that wait behind other held rows: for a sentence on the page, never for a yes. */
+export function waitingIdentityRowsOf(plan: Pick<StockPreparationProjectSyncPlan, 'counts' | 'evidence'> | null | undefined): number {
+  const raw = plan?.evidence?.plan?.identityChanges as { rowCount?: unknown } | null | undefined
+  return Math.min(intOf(raw?.rowCount), intOf(plan?.counts?.manual_confirm))
 }
 
 /** The preview's two hold counts and an explicit reopen reason, or null when absent. */
@@ -1744,7 +1757,7 @@ export type StockPreparationWriteAnswer = boolean | ({ confirmed: true } & Stock
 
 /** Is this the same note: the same rows, changed in the same columns? */
 function sameIdentityChanges(named: StockPreparationIdentityChanges | undefined, shown: StockPreparationIdentityChanges): boolean {
-  return named?.rowCount === shown.rowCount && named.fields.length === shown.fields.length
+  return named?.rowCount === shown.rowCount && named.clearedSpecCount === shown.clearedSpecCount && named.fields.length === shown.fields.length
     && named.fields.every((field, index) => field.fieldId === shown.fields[index].fieldId && field.rowCount === shown.fields[index].rowCount)
 }
 

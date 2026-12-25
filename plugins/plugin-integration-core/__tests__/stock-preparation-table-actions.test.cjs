@@ -1868,6 +1868,7 @@ async function main() {
   // 反驳 r2 blocker B2 —— 生产闸 cleanRowCount = add + update 的触发量,前后钉死。
   await testX6ProductionCleanRowBoundCountsOnlyRowsTheIntakeReallyChanged()
   await testARenamedPartIsWrittenOnlyAfterAYes()
+  await testARenameThatDropsTheSpecificationSaysSo()
   await testTheYesToARenameIsBoundToWhatWasShown()
   await testARenameNextToAnotherHeldRowStaysHeld()
   await testAcceptedRenamesCountTowardsTheProductionBound()
@@ -3618,10 +3619,10 @@ function renamedPlmData({ orders = [], parts = [], name = 'AssemblyNEW' } = {}) 
   }
 }
 
-async function renamedPull({ source = renamedPlmData(), target, conflictPolicyReview } = {}) {
+async function renamedPull({ source = renamedPlmData(), target, readPlan, conflictPolicyReview } = {}) {
   const records = createRecordsApi({ existing: x4ExistingRecords() })
   const storage = createMemoryStorage()
-  const action = baseAction(target ? { target } : {})
+  const action = baseAction({ ...(target ? { target } : {}), ...(readPlan ? { source: { ...baseAction().source, readPlan } } : {}) })
   const base = { action, parameters: { projectNo: 'P-001' }, recordsApi: records.recordsApi, tokenStore: storage }
   const dryRun = async (data = source) => {
     const read = createSourceAdapter(data)
@@ -3676,6 +3677,21 @@ async function testARenamedPartIsWrittenOnlyAfterAYes() {
 
   const next = await pull.dryRun()
   assert.deepEqual([next.status, next.counts.skip, next.counts.manual_confirm], ['ready', 3, 0], 'the next pull is clean')
+}
+
+async function testARenameThatDropsTheSpecificationSaysSo() {
+  // The sheet has "Assembly M8", split into the name and M8. The new name has nothing after a space.
+  const declared = clone(PLM_STOCK_PREPARATION_BOM_READ_PLAN)
+  declared.part.specField = 'Spec'
+  for (const [readPlan, clearedSpecCount, spec] of [[undefined, 1, null], [declared, undefined, 'M8']]) {
+    const pull = await renamedPull({ readPlan })
+    Object.assign(pull.records.rows[0].data, { componentSpec: 'M8', ext_nameAndSpec: 'Assembly M8' })
+    const preview = await pull.dryRun()
+    assert.equal(preview.evidence.plan.identityChanges.clearedSpecCount, clearedSpecCount)
+    assert.equal((await pull.apply(preview, { acceptIdentityUpdates: true })).status, 'succeeded')
+    const [{ data }] = pull.records.rows
+    assert.deepEqual([data.componentName, data.componentSpec], ['AssemblyNEW', spec])
+  }
 }
 
 async function testTheYesToARenameIsBoundToWhatWasShown() {

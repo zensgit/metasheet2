@@ -228,19 +228,29 @@ function testConfirmedIdentityUpdates() {
   }
 
   // 规格 that came with the old name goes with it. One that came from anywhere else, or that cannot be told, stays.
-  const nut = row({ componentSourceId: 'PART-NUT', pathTokens: ['PART-NUT'], componentName: 'Nut' })
+  const nut = row({ componentSourceId: 'PART-NUT', pathTokens: ['PART-NUT'], componentName: 'Nut', nameAndSpec: 'Nut' })
   const bolt = { ...nut, componentName: 'Bolt', componentSpec: 'M8 x 20', ext_nameAndSpec: 'Bolt M8 x 20' }
-  const updateOf = (existing, next = nut) => byDecision(planStockPreparationConflicts({
-    ...input, expandedRows: [next], existingRows: [existing], acceptIdentityUpdates: true,
-  }), DECISIONS.UPDATE)[0]
-  assert.equal(updateOf(bolt).patch.componentSpec, null)
-  assert.deepEqual(updateOf(bolt).changedFields.slice().sort(), ['componentName', 'componentSpec'])
-  for (const existing of [{ ...bolt, componentSpec: 'typed by a person' }, { ...bolt, ext_nameAndSpec: undefined }, { ...bolt, ext_nameAndSpec: 'Bolt' }]) {
-    assert.equal('componentSpec' in updateOf(existing).patch, false)
+  const planOf = (existing, next, extra) => planStockPreparationConflicts({ ...input, expandedRows: [next], existingRows: [existing], specificationFromName: true, ...extra })
+  const clearedOf = (existing, next = nut, extra = {}) => {
+    const { identityChanges } = summarizeConflictPlanForEvidence(planOf(existing, next, extra))
+    const [update] = byDecision(planOf(existing, next, { ...extra, acceptIdentityUpdates: true }), DECISIONS.UPDATE)
+    const cleared = update.patch.componentSpec === null
+    assert.equal(identityChanges.clearedSpecCount, cleared ? 1 : undefined, 'the question says exactly what a yes does')
+    return { cleared, changed: update.changedFields.slice().sort(), spec: update.patch.componentSpec }
   }
-  assert.equal(updateOf(bolt, { ...nut, spec: 'M10' }).patch.componentSpec, 'M10')
+  assert.deepEqual(clearedOf(bolt), { cleared: true, changed: ['componentName', 'componentSpec'], spec: null })
+  for (const [why, existing, next, extra] of [
+    ['typed by a person', { ...bolt, componentSpec: 'typed by a person' }],
+    ['no full name on the sheet', { ...bolt, ext_nameAndSpec: undefined }],
+    ['the old full name had no such tail', { ...bolt, ext_nameAndSpec: 'Bolt' }],
+    ['the deployment has a specification column of its own', bolt, nut, { specificationFromName: false }],
+    ['nobody said where the specification comes from', bolt, nut, { specificationFromName: undefined }],
+    ['another version under the same full name', bolt, { ...nut, componentName: 'Bolt', nameAndSpec: 'Bolt M8 x 20', sourceVersion: 'V9' }],
+    ['another version, and PLM sent no name', bolt, { ...nut, componentName: undefined, nameAndSpec: undefined, sourceVersion: 'V9' }],
+  ]) assert.deepEqual([clearedOf(existing, next, extra).cleared, clearedOf(existing, next, extra).spec], [false, undefined], why)
+  assert.equal(clearedOf(bolt, { ...nut, nameAndSpec: 'Nut M10', spec: 'M10' }).spec, 'M10')
   // An update nobody was asked about never empties the column.
-  const unasked = byDecision(planStockPreparationConflicts({ ...input, expandedRows: [{ ...nut, totalQuantity: 9 }], existingRows: [{ ...bolt, componentName: 'Nut' }] }), DECISIONS.UPDATE)[0]
+  const [unasked] = byDecision(planOf({ ...bolt, componentName: 'Nut' }, { ...nut, totalQuantity: 9 }), DECISIONS.UPDATE)
   assert.equal('componentSpec' in unasked.patch, false)
 
   // Next to any other held row the page must not ask, and that other row stays held whatever the flag says.

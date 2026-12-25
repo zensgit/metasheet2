@@ -42,6 +42,7 @@ const {
 } = require('./stock-preparation-project-write-lock.cjs')
 // 批次标识 BI-1b (design §6.4; register R-65): the stored pull-batch plan's shape and the job's values-free run summary.
 const { mergeLargePullBatchRun, normalizeStoredPullBatchPlan } = require('./stock-preparation-pull-batch-lanes.cjs')
+const { specSlotDeclaredFor } = require('./stock-preparation-refresh-lanes.cjs')
 
 const WRITE_BINDING_KEYS = Object.freeze(['writeScope', 'writeGeneration', 'writeGenerationToken'])
 
@@ -1767,6 +1768,7 @@ async function planLargeBomBackgroundExpansionJob(input = {}) {
     runId: input.runId || `large-bom:${job.jobId}`,
     plannedAt,
     acceptIdentityUpdates,
+    specificationFromName: !specSlotDeclaredFor(job.actionSnapshot),
     duplicatePolicyReview: conflictPolicyReview,
     // OPTIONAL pack-aware ownership projection, threaded (never fetched — this module
     // does no field I/O). Omitted => the frozen-template bands, i.e. today's behaviour.

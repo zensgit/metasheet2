@@ -1234,11 +1234,14 @@ describe('PT-PANEL — the pull panel', () => {
       expect(root.textContent).not.toContain('拿个主意')
     })
 
-    it('several rows and columns: each column gets its own count', async () => {
-      const changes = { rowCount: 3, changedFieldCounts: { componentCode: 1, componentName: 2, sourceVersion: 3 }, onlyHolds: true }
+    it.each([[1, true], [undefined, false]])('several rows and columns: each column gets its own count, and an emptied specification is said (%s)', async (clearedSpecCount, said) => {
+      const changes = { rowCount: 3, changedFieldCounts: { componentCode: 1, componentName: 2, sourceVersion: 3 }, clearedSpecCount, onlyHolds: true }
       const { root } = mountPanel([], [disabledError()], { sync: sync([], renamedPlan(changes, 3)) })
       await typeAndRun(root)
-      expect(testid(root, note)?.textContent).toContain('有 3 行在 PLM 里改了内容:名称 2 行、图号 1 行、源版本 3 行(同一行可能改了几处)。')
+      const text = testid(root, note)?.textContent ?? ''
+      expect(text).toContain('有 3 行在 PLM 里改了内容:名称 2 行、图号 1 行、源版本 3 行(同一行可能改了几处)。')
+      expect(text.includes('其中 1 行的「组件规格」会清空,因为新名称里没有规格了。')).toBe(said)
+      expect(text.includes('会清空')).toBe(said)
     })
 
     it('a yes given while the note is not on screen writes nothing', async () => {

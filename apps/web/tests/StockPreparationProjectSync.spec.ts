@@ -2037,6 +2037,20 @@ describe('RENAMED IN PLM — asked in the pull, written only on a yes', () => {
     expect(report).toMatchObject({ verdict: 'imported', pendingConfirmCount: 0, queuedDecisionCount: 0 })
   })
 
+  it('N-1: rows whose specification a yes also empties are part of the note, and of the yes', async () => {
+    const clearing = heldPlan({ identityChanges: { ...CHANGES, clearedSpecCount: 2 } })
+    const note = { ...NOTE, clearedSpecCount: 2 }
+    const confirmWrite = vi.fn().mockResolvedValue({ confirmed: true, identityChanges: note })
+    const first = wired(clearing)
+    await runStockPreparationProjectSync(first.api, 'P-001', undefined, { confirmWrite })
+    expect(confirmWrite.mock.calls.map((call) => call[1])).toEqual([{ pullBatch: null, identityChanges: note }])
+    expect(first.bodies).toHaveLength(1)
+    // A yes that was given without that sentence is a yes to something else.
+    const second = wired(clearing)
+    const report = await runStockPreparationProjectSync(second.api, 'P-001', undefined, { confirmWrite: () => seen })
+    expectNothingSent(report, second.bodies, 'fail', 'WRITE_IDENTITY_CHANGES_NOT_SHOWN')
+  })
+
   it.each([false, undefined, null])('N-2: a no (%s) sends nothing', async (answer) => {
     const { api, bodies } = wired(heldPlan())
     const report = await runStockPreparationProjectSync(api, 'P-001', undefined, { confirmWrite: () => answer as never })
@@ -2073,6 +2087,8 @@ describe('RENAMED IN PLM — asked in the pull, written only on a yes', () => {
     ['more changed than held', { ...CHANGES, changedFieldCounts: { componentName: 4 } }],
     ['a zero', { ...CHANGES, changedFieldCounts: { componentName: 0 } }],
     ['a text', { ...CHANGES, changedFieldCounts: { componentName: '2' } }],
+    ['more emptied than held', { ...CHANGES, clearedSpecCount: 4 }],
+    ['an emptied count that is no number', { ...CHANGES, clearedSpecCount: '1' }],
     ['an array', [CHANGES]],
   ])('N-4: %s: nobody is asked and nothing is sent', async (_label, identityChanges) => {
     const confirmWrite = vi.fn().mockResolvedValue(seen)
