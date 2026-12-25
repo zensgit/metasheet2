@@ -7,7 +7,7 @@ import { loadDatabaseFreshRecoveryAccess } from '../multitable/recovery-authoriz
 import { loadDeniedRecordIds, loadRuleDeniedTrashRecordIds, resolveSheetCapabilitiesForAccess, loadRecordPermissionScopeMap, loadViewPermissionScopeMap, loadRowLevelReadDenyEnabled, ensureRecordWriteAllowed } from '../multitable/permission-service'
 import { deriveRecordPermissions, deriveViewPermissions, isFieldWriteForbidden } from '../multitable/permission-derivation'
 import { loadReadableRecordFieldIdsForAccess, buildRecordPatchContext, createManualRecordWriter } from './univer-meta'
-import { batchPostSummaries, currentPostWriteVersion, postSource, postSourceActive } from '../multitable/batch-posts'
+import { batchLabelFields, batchPostSummaries, currentPostWriteVersion, postSource, postSourceActive } from '../multitable/batch-posts'
 import { isBatchOrgMember, readsAsPostHandler } from '../multitable/batch-rows'
 import { BATCH_RESULT_TYPES, postFor, allBatchResultFields, completedBatchResults, effectiveBatchResultFields, personalBatchResults, type BatchHandlerResults, type BatchResultField } from '../multitable/batch-results'
 import { batchResultChanges, prepareBatchResultReceipt, resultSaveSchema } from '../multitable/batch-result-receipts'
@@ -15,19 +15,18 @@ import { ensureRecordNotLocked, type LockGuardRow } from '../multitable/record-l
 import { assertFrozenWorkflowPosts, batchTemplateLinkSchema, linkChanged, presentWorkflowLinks, readWorkflowLinks, resolveWorkflowLink, saveWorkflowLinks, workflowLinksSchema } from '../multitable/batch-workflow-links'
 import { linkedProject, workflowSelection } from '../multitable/batch-workflow-selection'
 import { BATCH_OWNER_FIELD, type BatchTemplateLink, batchOwnerIds, type BatchWorkflowConfig } from '../multitable/batch-workflow'
-import { loadBatchWorkflowTemplate as workflowTemplate } from '../multitable/batch-workflow-template'
+import { assertWorkflowReadable, loadBatchWorkflowTemplate as workflowTemplate } from '../multitable/batch-workflow-template'
 import { deletePendingBatchConfigProposal, InvalidStoredBatchConfigProposalError, readPendingBatchWorkflowProposal } from '../multitable/batch-config-proposals'
 import { assertBindingsCoveredByLockedFields, batchConfigTemplateId, lockSharedBatchConfig } from '../multitable/batch-config-capture'
 import { batchWorkflowReferencesUnreadableField } from '../multitable/template-batch-workflow'
 import { createPersonMemberResolver, personRestrictGroupIds } from '../multitable/person-field-restriction'
 import { VersionConflictError, RecordValidationError, RecordFieldForbiddenError } from '../multitable/record-write-service'
 import { loadAuthorizedApprovalActor } from '../multitable/automation-approval-bridge-service'
-import { canReadApprovalTemplateForAutomation } from '../multitable/automation-approval-template-access'
 import { canReadApprovalInstance } from '../services/approval-instance-readability'
 import { lockRecordLinkMultiTargetAuthorityPhasedOnQuery, lockRecordLinkMultiTargetCreatePathOnQuery } from '../services/approval-record-link-txn-auth'
 import { acquireRecordLinkRowAuthLockOnQuery } from '../services/approval-record-link-row-auth-lock'
 import { ApprovalProductService } from '../services/ApprovalProductService'
-import { BATCH_GROUP_TYPES, BatchPushError, BatchStaleError, batchGroupRevision, createBatchPlan, isSavedBatchPlan, planBatchGroups, readBatchGroups, submitBatchGroup, type BatchQuery, type BatchField, type BatchSource, type BatchGroup, type BatchRequest } from '../multitable/batch-push'
+import { BATCH_GROUP_TYPES, BatchPushError, BatchStaleError, batchGroupRevision, createBatchPlan, isSavedBatchPlan, pendingBatchOverlaps, planBatchGroups, readBatchGroups, submitBatchGroup, type BatchQuery, type BatchField, type BatchSource, type BatchGroup, type BatchRequest } from '../multitable/batch-push'
 
 const id = z.string().min(1).max(200)
 const planSchema = z.object({ operationId: z.string().uuid(), recordIds: z.array(id).min(1).max(500), groupFieldIds: z.array(id).max(3).default([]), templateLink: batchTemplateLinkSchema.optional() }).strict()
@@ -459,13 +458,17 @@ export function createMultitableBatchPushRoutes(): Router {
       const input = parsed.data
       const access = await actor(req)
       const pool = poolManager.get(); const query = pool.query.bind(pool)
-      const storedGroup = await resultGroup(query, req.params.instanceId)
-      if (!storedGroup) return missing()
-      const post = postFor(storedGroup, input.nodeKey, access.userId!)
-      if (storedGroup.handler_results?.posts?.some(item => item.nodeKey === input.nodeKey) && !post) denied()
-      if (post) await verifyPostTenant(query, req.params.instanceId, access)
-      const group = { ...storedGroup, result_fields: post?.fields ?? effectiveBatchResultFields(storedGroup, input.nodeKey) }
-      await loadBatchSources(query, access, group.sheet_id, (post ? input.rows : group.records).map(row => row.id), false)
+      const { group, post } = await pool.transaction(async ({ query }) => {
+        await query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+        const storedGroup = await resultGroup(query, req.params.instanceId)
+        if (!storedGroup) return missing()
+        const post = postFor(storedGroup, input.nodeKey, access.userId!)
+        if (storedGroup.handler_results?.posts?.some(item => item.nodeKey === input.nodeKey) && !post) denied()
+        if (post) await verifyPostTenant(query, req.params.instanceId, access)
+        const group = { ...storedGroup, result_fields: post?.fields ?? effectiveBatchResultFields(storedGroup, input.nodeKey) }
+        await loadBatchSources(query, access, group.sheet_id, (post ? input.rows : group.records).map(row => row.id), false, true)
+        return { group, post }
+      })
       if (input.rows.some(row => !group.records.some(member => member.id === row.id))) throw new BatchPushError(400, 'BATCH_RESULT_SCOPE', '请选择本批记录和已配置的结果列')
       // Choose a write path from the frozen graph only. The transaction checks the seat and mode again.
       const active = await activeResultRound(query, req.params.instanceId, access.userId!)
@@ -671,24 +674,35 @@ export function createMultitableBatchPushRoutes(): Router {
       const input = sendSchema.extend({ groupIds: z.array(z.string().uuid()).min(1).max(100) }).safeParse(req.body)
       if (!input.success) throw new BatchPushError(400, 'VALIDATION_ERROR', '请选择需要下推的组')
       const access = await actor(req)
-      const query = poolManager.get().query.bind(poolManager.get())
-      const loaded = await loadPlan(query, req.params.pushId, access)
-      const groups = input.data.groupIds.map(id => loaded.groups.find(group => group.id === id && !group.instance_id))
-      if (groups.some(group => !group)) return missing()
-      for (const group of groups as BatchGroup[]) checkDeleted(group, loaded.source)
-      if (!await canReadApprovalTemplateForAutomation(query, input.data.templateId, access.userId!)) denied()
+      const pool = poolManager.get()
+      const { loaded, groups, overlaps } = await pool.transaction(async ({ query }) => {
+        await query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+        const loaded = await loadPlan(query, req.params.pushId, access)
+        const groups = input.data.groupIds.map(id => {
+          const group = loaded.groups.find(item => item.id === id && !item.instance_id)
+          if (!group) return missing()
+          checkDeleted(group, loaded.source)
+          return group
+        })
+        await assertWorkflowReadable(query, input.data.templateId, access.userId!)
+        const overlaps = await pendingBatchOverlaps(query, loaded.plan.sheet_id, input.data.groupIds)
+        return { loaded, groups, overlaps }
+      })
+      const query = pool.query.bind(pool)
       const requester = await loadAuthorizedApprovalActor(access.userId!)
       const link = loaded.plan.workflow_config.templateLink
-      await resolveWorkflowLink(query, loaded.plan.sheet_id, access.userId!, loaded.source.fields, link)
+      const bindings = await resolveWorkflowLink(query, loaded.plan.sheet_id, access.userId!, loaded.source.fields, link)
+      const labelFieldIds = bindings && batchLabelFields(loaded.source.fields, bindings.posts).map(field => field.id)
       if (link) await workflowSelection(query, loaded.plan.sheet_id, loaded.source, link)
       await checkWorkflowVersion(query, loaded.plan.workflow_config, access.userId!)
       const data = []
-      for (const group of groups as BatchGroup[]) {
+      for (const group of groups) {
         await checkOwners(query, loaded.plan.sheet_id, loaded.plan.workflow_config, group, loaded.source)
         const request = effectiveRequest(loaded.plan.workflow_config, group, { templateId: input.data.templateId, definitionId: input.data.definitionId, formData: input.data.formData })!
         await checkRequestDefinition(query, request, access.userId!)
         const preview = await product.previewApprovalRoute(request, requester)
-        data.push({ groupId: group.id, position: group.position, preview })
+        data.push({ groupId: group.id, position: group.position, preview, pendingOverlap: overlaps.get(group.id),
+          ...(labelFieldIds ? { labelFieldIds } : {}) })
       }
       await checkWorkflowVersion(query, loaded.plan.workflow_config, access.userId!)
       await checkRequestDefinition(query, { templateId: input.data.templateId, definitionId: input.data.definitionId, formData: input.data.formData }, access.userId!)
@@ -726,7 +740,7 @@ export function createMultitableBatchPushRoutes(): Router {
       const effective = effectiveRequest(loaded.plan.workflow_config, group, request)
       const chosen = effective ?? group.request
       if (!chosen) throw new BatchPushError(400, 'BATCH_REQUEST_REQUIRED', '请选择流程')
-      if (!(await canReadApprovalTemplateForAutomation(query, chosen.templateId, access.userId!))) denied()
+      await assertWorkflowReadable(query, chosen.templateId, access.userId!)
       const requester = await loadAuthorizedApprovalActor(access.userId!)
       await submitBatchGroup(query, group, effective, {
         createApproval: (body, binding) => product.createApproval(body, requester, binding),
@@ -812,7 +826,9 @@ export function createMultitableBatchPushRoutes(): Router {
         const ids = group.records.map(record => record.id)
         const invisible = hasPosts && !access.isAdminRole && await loadRowLevelReadDenyEnabled(query, group.sheet_id)
           ? await loadDeniedRecordIds(query, group.sheet_id, access.userId, ids) : new Set<string>()
-        const source = await loadBatchSources(query, requestAccess, group.sheet_id, ids.filter(id => !invisible.has(id)), false)
+        const readableIds = ids.filter(id => !invisible.has(id))
+        const source = await loadBatchSources(query, requestAccess, group.sheet_id, readableIds, false, true)
+        const deletedCount = readableIds.length - source.rows.length
         const visible = { ...group, records: source.rows }
         const round = access.isAdminRole || hasPermission(access.permissions, 'approvals:act')
           ? await activeResultRound(query, req.params.instanceId, access.userId!) : null
@@ -838,10 +854,12 @@ export function createMultitableBatchPushRoutes(): Router {
             ? await personalBatchResults(query, visible, readable, round.nodeKey, round.entryEpoch, access.userId!)
             : { savedRecordIds: source.rows.map(row => row.id).filter(id => savedIds.has(id)) }
           const fields = authority.ctx.readableEchoFields.filter(field => scoped.result_fields.some(result => result.id === field.id && result.type === field.type))
+          const writeDenied = (source.rows.length > 0 && !authority.editable.length)
+            || (post && (!sourceActive || invisible.size || authority.editable.length !== source.rows.length))
           handling = { fields,
             requiredFieldIds: scoped.result_fields.filter(field => field.required && fields.some(current => current.id === field.id)).map(field => field.id),
             round: round ? { nodeKey: round.nodeKey, entryEpoch: round.entryEpoch } : null, editableRecordIds: round ? authority.editable : [], ...progress,
-            blockedReason: round && !authority.fieldsWritable ? 'result_fields_unavailable' : round && (!authority.editable.length || (post && (!sourceActive || invisible.size || authority.editable.length !== group.records.length))) ? 'source_write_denied' : null }
+            blockedReason: round && !authority.fieldsWritable ? 'result_fields_unavailable' : round && writeDenied ? 'source_write_denied' : null }
         }
         const progress = hasPosts ? (await batchPostSummaries(query, [req.params.instanceId], access.userId)).get(req.params.instanceId) : undefined
         const independentResults = viewPost ? [] : await completedBatchResults(query, req.params.instanceId, visible, readable)
@@ -849,7 +867,7 @@ export function createMultitableBatchPushRoutes(): Router {
         // A post handler fills the batch from their own page, so they get no link to the whole table.
         const view = viewPost ? null : await sourceView(query, group.sheet_id, source.access)
         // Also at a later ordinary step: the link would be refused. The hidden columns still apply to this page.
-        const linkedView = view && !(await readsAsPostHandler(query, req.params.instanceId, access.userId!, group.actor_id, posts)) ? view : null
+        const linkedView = view && !deletedCount && !(await readsAsPostHandler(query, req.params.instanceId, access.userId!, group.actor_id, posts)) ? view : null
         const shown = (ids: string[]) => ids.filter(id => scope.fields.some(field => field.id === id))
         const hiddenFieldIds = shown(view?.hiddenFieldIds ?? [])
         const grouping = (await query('SELECT group_field_ids AS ids FROM multitable_batch_pushes WHERE id=$1', [group.push_id])).rows[0] as { ids: string[] } | undefined
@@ -859,6 +877,8 @@ export function createMultitableBatchPushRoutes(): Router {
           WHERE i.id=$1 AND i.status='pending'
             AND d.runtime_graph->'nodes' @> jsonb_build_array(jsonb_build_object('key',i.current_node_key,'type','approval'))`, [req.params.instanceId])).rows.length > 0
         return { groupId: group.id, sheetId: group.sheet_id, ...(linkedView ? { viewId: linkedView.id } : {}),
+          ...(deletedCount ? { deletedCount } : {}),
+          ...(hasPosts && !viewPost ? { labelFieldIds: batchLabelFields(scope.fields, posts).map(field => field.id) } : {}),
           ...(hiddenFieldIds.length ? { hiddenFieldIds } : {}), ...(groupFieldIds.length ? { groupFieldIds } : {}),
           ...(approvalStep ? { approvalStep } : {}),
           fields: scope.fields, rows: scope.rows, handling,

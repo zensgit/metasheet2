@@ -5,6 +5,7 @@ import { useLocale } from '../src/composables/useLocale'
 import { notifyAuthPrincipalChange } from '../src/composables/authPrincipal'
 import * as directory from '../src/approvals/api'
 import type { BatchPushContext, BatchResultConfig } from '../src/multitable/api/batch-push'
+import { batchRecordLabel } from '../src/multitable/utils/batch-record-label'
 import BatchResultEditor from '../src/views/approval/BatchResultEditor.vue'
 import MetaBatchResultConfig from '../src/multitable/components/MetaBatchResultConfig.vue'
 import BatchPushContext from '../src/views/approval/BatchPushContext.vue'
@@ -142,6 +143,35 @@ function trial() { return document.querySelector<HTMLButtonElement>('[data-testi
 
 beforeEach(() => { useLocale().setLocale('en-US') })
 afterEach(() => { app?.unmount(); app = undefined; document.body.innerHTML = ''; vi.restoreAllMocks() })
+
+describe('batch record labels', () => {
+  const fields = ['项目号', '技术键', '物料编码', '名称', '图号', 'Drawing number', 'Part number'].map(name => ({ id: name, name, type: 'string' }))
+  it('keeps up to four distinct parts and skips blank values, objects and JSON keys', () => {
+    const label = (data: Record<string, unknown>) => batchRecordLabel({ fields }, data, '记录 3', true)
+    expect(label({ 项目号: ' P2 ', 技术键: 'key', 物料编码: 'P2', 名称: '轴', 图号: 0, 'Drawing number': 'D4', 'Part number': 'extra' }))
+      .toBe('P2 · 轴 · 0 · D4')
+    expect(label({ 项目号: '  {"key":1}', 物料编码: '  ', 名称: { id: 1 }, 图号: '{"id":2}' })).toBe('记录 3')
+    expect(label({ 项目号: '{plain text}', 名称: '轴' })).toBe('{plain text} · 轴')
+  })
+  it('distinguishes rows of one project and keeps post results out of ordinary handler labels', async () => {
+    const data = context()
+    data.fields = fields
+    data.labelFieldIds = ['项目号', '技术键', '物料编码', '图号']
+    for (const row of data.rows) Object.assign(row.data, { 项目号: 'P2', 技术键: '{"id":1}', 物料编码: 'M-' + row.id, 名称: 'Post result', 图号: 'D4' })
+    mountEditor(data)
+    await flush()
+    expect([...document.querySelectorAll('[data-result-row] td:first-child label')].map(node => node.textContent))
+      .toEqual(['P2 · M-a · D4', 'P2 · M-b · D4'])
+  })
+  it('uses the source value even when a personal draft replaces it in the editor', async () => {
+    const data = independentContext({ personalResults: { a: { result: 'Draft' } } })
+    data.fields.reverse()
+    mountEditor(data)
+    await flush()
+    expect(resultInput('a').value).toBe('Draft')
+    expect(document.querySelector('[data-result-row="a"] td:first-child label')?.textContent).toBe('Ready · a')
+  })
+})
 
 describe('batch result handling', () => {
   it('saves explicit per-row values including zero and false; retries only failures with the same operation', async () => {

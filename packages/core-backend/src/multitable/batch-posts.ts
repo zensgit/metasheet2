@@ -77,13 +77,17 @@ export async function attachBatchPostSummaries(
   }
 }
 
+// A result column can itself be named "Name" or be the first column.
+export function batchLabelFields(readable: BatchField[], posts: BatchPost[], includeFirst = true) {
+  const bindings = new Set(posts.flatMap(item => item.fields.map(field => field.id)))
+  return readable.filter((field, index) => !bindings.has(field.id) && ((includeFirst && index === 0)
+    || /^(?:名称|图号|物料(?:名称|编码|编号|图号|号)?|零件(?:名称|号)?|品名|名称规格|材料名称|组件名称|component (?:code|name)|material(?: name| code)?|part (?:name|number)|name|drawing number)$/i.test(field.name.trim())))
+}
+
 /** Keep other posts and unrelated columns out of the task payload, including the record data.
  * Only recognised, readable material identifiers may accompany the assignee's own fields. */
 export function postSource(post: BatchPost, posts: BatchPost[], readable: BatchField[], rows: BatchSource[]) {
-  const bindings = new Set(posts.flatMap(item => item.fields.map(field => field.id)))
-  const identifiers = readable.filter(field => !bindings.has(field.id) && ['string', 'longText'].includes(field.type)
-    && /^(?:名称|图号|物料(?:名称|编码|编号|图号|号)?|零件(?:名称|号)?|品名|名称规格|材料名称|组件名称|component (?:code|name)|material(?: name| code)?|part (?:name|number)|name|drawing number)$/i.test(field.name.trim()))
-    .slice(0, 3)
+  const identifiers = batchLabelFields(readable, posts, false).filter(field => ['string', 'longText'].includes(field.type)).slice(0, 3)
   const fields = [...identifiers, ...readable.filter(field => post.fields.some(item => item.id === field.id && item.type === field.type))]
   const allowed = new Set(fields.map(field => field.id))
   return { fields, rows: rows.map(row => ({
@@ -138,9 +142,8 @@ export async function postIsComplete(query: BatchQuery, instanceId: string, grou
   const ids = records.map(row => row.id)
   const rows = (await query(`SELECT id, data, locked, locked_by, created_by FROM meta_records
     WHERE sheet_id=$1 AND id=ANY($2::text[]) ORDER BY id FOR SHARE`, [sheet, ids])).rows as Array<Row & LockGuardRow>
-  if (rows.length !== ids.length) return false
   try {
-    if (!await postSourceActive(query, sheet, actor, ids)) return false
+    if (!await postSourceActive(query, sheet, actor, rows.map(row => row.id))) return false
   } catch (error) {
     // The actions endpoint uses the approval error contract, not the sheet route's HTTP errors.
     if (error instanceof BatchPushError && (error.status === 403 || error.status === 409)) return false

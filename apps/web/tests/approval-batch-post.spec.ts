@@ -8,6 +8,7 @@ import type { MetaRecordRevision } from '../src/multitable/types'
 import { useLocale } from '../src/composables/useLocale'
 import * as actions from '../src/approvals/api'
 import { notifyAuthPrincipalChange } from '../src/composables/authPrincipal'
+import BatchContextView from '../src/views/approval/BatchPushContext.vue'
 import BatchRoleFillPanel from '../src/views/approval/BatchRoleFillPanel.vue'
 import ApprovalMobileList from '../src/views/approval/ApprovalMobileList.vue'
 import {
@@ -141,6 +142,64 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 describe('on-sheet batch handling by position', () => {
+  it('shows the deletion count and keeps the remaining ordinary row editable', async () => {
+    const data = batch()
+    data.rows = data.rows.slice(0, 1)
+    data.deletedCount = 1
+    data.postProgress = undefined
+    data.handling = {
+      round: { nodeKey: 'step', entryEpoch: 4 },
+      fields: [data.handling!.fields[0]],
+      requiredFieldIds: ['reply'],
+      editableRecordIds: ['a'],
+      savedRecordIds: [],
+    }
+    vi.spyOn(multitableClient, 'getBatchPushContext').mockResolvedValue(data)
+    const props = reactive({ instanceId: 'instance', isZh: true })
+    app = renderApp(() => h(BatchContextView, props))
+    app.mount(host())
+    await flush()
+    expect(text()).toContain('本批共 2 条记录。')
+    expect(text()).toContain('本批有 1 条记录已从表中删除，不用办理。')
+    expect(document.querySelector('[data-result-row="a"] textarea:enabled')).toBeTruthy()
+    props.isZh = false
+    await flush()
+    expect(text()).toContain('1 record in this batch was deleted from the table. It needs no action.')
+  })
+
+  it('allows submission when all rows were deleted and still requires the handling comment', async () => {
+    const data = batch([])
+    data.rows = []
+    data.deletedCount = 2
+    data.handling = { ...data.handling!, editableRecordIds: [], savedRecordIds: [], personalResults: {}, personalOperationIds: {} }
+    const { props, dispatch, save } = await mount(data, detail({ handlerOpinionRequired: true }))
+    expect(text()).toContain('本批有 2 条记录已从表中删除，不用办理。')
+    expect(document.querySelector('[data-testid="batch-result-editor"]')).toBeNull()
+    submit().click()
+    await flush()
+    expect(text()).toContain('请补全流程必填项和必填办理意见。')
+    expect(dispatch).not.toHaveBeenCalled()
+    props.isZh = false
+    await flush()
+    expect(text()).toContain('2 records in this batch were deleted from the table. They need no action.')
+    await change(document.querySelector<HTMLInputElement>('.post-panel input')!, 'Checked')
+    submit().click()
+    await flush()
+    expect(dispatch).toHaveBeenCalledWith('instance', { action: 'handle', expectedVersion: 5, comment: 'Checked' })
+    expect(save).not.toHaveBeenCalled()
+  })
+
+  it('keeps the refusal when a post has hidden rows as well as deleted rows', async () => {
+    const data = batch([])
+    data.rows = []
+    data.deletedCount = 1
+    data.handling = { ...data.handling!, editableRecordIds: [], savedRecordIds: [], blockedReason: 'source_write_denied' }
+    await mount(data)
+    expect(text()).toContain('本批有 1 条记录已从表中删除，不用办理。')
+    expect(text()).toContain('没有来源表写入权限')
+    expect(submit()).toBeNull()
+  })
+
   it('does not expose the source or other positions’ form answers after submitting', () => {
     const row = detail({
       requester: { id: 'owner' },
