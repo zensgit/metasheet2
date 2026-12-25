@@ -334,6 +334,13 @@ const readTests = {
     await refusal(adapter.read({ object: 'standard_materials', limit: 10 }))
     assert.deepEqual(calls, [])
   },
+  async 'a hidden column the config names: the refusal says that and what to do, but not to an operator who may not read the sheet'() {
+    const answer = { readableFieldIds: ['fld_code'], hiddenFieldIds: ['fld_name'] }
+    const named = await refusal(readWorld({ port: sheetReadPort(answer) }).read())
+    assert.match(named.message, /configuration names a column .*remove it from the source's fields.* show it again/)
+    const denied = await refusal(readWorld({ port: sheetReadPort(null) }).read())
+    assert.match(denied.message, /needs read access to all of it$/)
+  },
   async 'a hidden column the config does not name: left out, the read goes on'() {
     const rows = [{ id: 'r1', sheetId: 'sheet_materials', version: 1, data: { fld_code: 'MAT-001', fld_other: 'not for this reader' } }]
     const page = await readWorld({ rows, port: sheetReadPort({ ...READABLE, hiddenFieldIds: ['fld_other'] }) }).read()

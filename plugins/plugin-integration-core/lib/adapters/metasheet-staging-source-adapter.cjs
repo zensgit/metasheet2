@@ -208,6 +208,14 @@ function parseOffsetCursor(cursor) {
   return numeric
 }
 
+/** For an operator who may read the sheet: more rights would not help, the source's configuration has to change. */
+function namedColumnRefusal() {
+  const error = new AdapterValidationError("permission denied: this source's configuration names a column that no pipeline may read; remove it from the source's fields or, if the column is hidden, show it again")
+  error.status = 403
+  error.code = 'FORBIDDEN'
+  return error
+}
+
 /** The columns of a stored row that the operator may read. */
 function readableData(data, columns) {
   return Object.fromEntries(Object.entries(isPlainObject(data) ? data : {}).filter(([field]) => columns.readable.has(field)))
@@ -302,7 +310,7 @@ function createMetaSheetStagingSourceAdapter({ system, context, operatorId } = {
       if (Object.keys(request.filters).some((field) => !columns.readable.has(field))) throw sheetReadRefusal()
       // Decided on the column list, before the rows: a row does not tell that it lacks a hidden column.
       const { aliases, named } = await fieldNamesForObject(objectConfig)
-      if ([...named].some((field) => columns.hidden.has(field))) throw sheetReadRefusal()
+      if ([...named].some((field) => columns.hidden.has(field))) throw namedColumnRefusal()
       const rows = await recordsApi.queryRecords({
         sheetId: objectConfig.sheetId,
         filters: request.filters,
