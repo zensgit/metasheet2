@@ -4624,16 +4624,22 @@ export class MultitableApiClient implements CommentsApiClient {
     return normalizeAutomationRulePayload(data)
   }
 
-  async updateAutomationRule(sheetId: string, ruleId: string, updates: Partial<AutomationRule>): Promise<void> {
+  async updateAutomationRule(
+    sheetId: string,
+    ruleId: string,
+    updates: Partial<AutomationRule>,
+    expectedUpdatedAt?: string,
+  ): Promise<AutomationRule | undefined> {
     const res = await this.fetch(
       `/api/multitable/sheets/${encodeURIComponent(sheetId)}/automations/${encodeURIComponent(ruleId)}`,
       {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(updates),
+        body: JSON.stringify({ ...updates, expectedUpdatedAt }),
       },
     )
-    await this.parseJson(res)
+    const data = await this.parseJson<unknown>(res)
+    return data ? normalizeAutomationRulePayload(data) : undefined
   }
 
   async deleteAutomationRule(sheetId: string, ruleId: string): Promise<void> {
