@@ -100,8 +100,8 @@ export const attendanceGuideTopics: GuideTopic[] = [
         detail: ['Set the switch, the run time, and the lookback days, then save. Saving stores the values. It does not itself scan punches. The run time is one 24-hour field, such as 09:00. A small read-only 上午 or 下午 hint follows the value. The stored time is still HH:mm.', '填写开关、执行时间和回溯天数后保存。保存只写入这些值，不会当场去扫打卡。执行时间是一个 24 小时字段，例如 09:00，旁边只读显示上午或下午。保存的仍是 HH:mm。'],
       },
       {
-        path: ['Makeup punch policy → Policy timezone', '补卡策略 → 规则时区'],
-        detail: ['The cycle is a calendar month; v1 does not offer another cycle. In the timezone field, type a city, an IANA id, or an offset such as +8, then pick a suggestion. The chosen zone stays in that same field. The saved value is an IANA id. An unknown zone is refused before save.', '周期只有自然月，v1 没有第二种。在时区框里输入城市、IANA 标识，或 +8 这类偏移，再点选一条建议。选中的时区就显示在这一个框里。保存的是 IANA 标识。无法识别的时区会在保存前被拦住。'],
+        path: ['Makeup punch policy → Company timezone', '补卡策略 → 公司时区'],
+        detail: ['The cycle is a calendar month; v1 does not offer another cycle. The company timezone is read-only here: “today” and the submit window follow it. Change it under Default rule → Timezone. If no timezone was chosen there, the form says so and the system’s business timezone applies.', '周期只有自然月，v1 没有第二种。公司时区在这里只读显示，「今天」和提交时限都按它计算。要修改，请到「默认规则 → 时区」。默认规则还没有选时区时，表单会写明，并按系统的业务时区计算。'],
       },
       {
         path: ['Settings → Punch and geofence → Min punch interval', '设置 → 打卡与围栏 → 最小打卡间隔（分钟）'],
@@ -145,8 +145,8 @@ export const attendanceGuideTopics: GuideTopic[] = [
       },
     ],
     callout: [
-      'Saving settings does not send the report digest. The digest section stores timezone, channel, and send times; a message goes out only when that scheduled job actually runs.',
-      '保存设置不会发出统计通知。统计通知订阅单独保存时区、渠道和发送时间；只有定时任务真正跑起来才会发。',
+      'Saving settings does not send the report digest. The digest section stores the channel and the send times, which follow the company timezone; a message goes out only when that scheduled job actually runs. If you move the default rule’s timezone east, for example from New York to London, a digest still to come that day can be left out once. To avoid this, change it after the day’s digest has gone out.',
+      '保存设置不会发出统计通知。统计通知订阅单独保存渠道和发送时间，发送时间按公司时区；只有定时任务真正跑起来才会发。把默认规则的时区往东改（例如从纽约改到伦敦），当天还没发出的统计通知可能漏发一次；等当天的通知发出后再改，就不会漏。',
     ],
     faqs: [{
       q: ['What does Shift compliance do?', '排班合规做什么？'],
@@ -752,8 +752,8 @@ export const attendanceGuideTopics: GuideTopic[] = [
       'Request types are fixed: missed check-in, missed check-out, and time correction. Makeup punch policy is off until an administrator enables enforcement. While it is off, a request can still be submitted and approved. The server does not check quota, window, anomaly type, reason, or attachment.',
       '申请类型固定三项：漏打上班卡、漏打下班卡、时间更正。补卡策略在管理员打开强约束之前不生效。关闭时仍可提交并审批。服务器不检查次数、时限、异常类型、原因或附件。',
     ], [
-      'When enforcement is on, the cycle is a calendar month, the quota principal is the self-service user, and the window unit is a calendar day. Those three are fixed on the form. Defaults are timezone Asia/Shanghai, 3 requests per cycle, counting pending and approved, and a 30-calendar-day submit window. Quota is 1–99. The window is 0–180 days. A future work date is rejected. A whole-day absence is not a makeup-eligible anomaly. The same person, work date, and request type cannot have another pending or approved row.',
-      '打开强约束后才按补卡额度检查。周期是自然月，额度主体是自助申请人，窗口单位是自然日。这三项在表单上是固定说明。默认时区 Asia/Shanghai，每周期 3 次，计入待审批和已通过，提交时限 30 个自然日。次数范围是 1–99。时限范围是 0–180 天。未来的工作日期会被拒绝。整日旷工不是可补异常。同一人、同一工作日、同一申请类型不能再有一条待审批或已通过的记录。',
+      'When enforcement is on, the cycle is a calendar month, the quota principal is the self-service user, and the window unit is a calendar day. Those three are fixed on the form. Defaults are 3 requests per cycle, counting pending and approved, and a 30-calendar-day submit window. “Today” is the date in the company timezone, which is the timezone of the default rule. Quota is 1–99. The window is 0–180 days. A future work date is rejected. A whole-day absence is not a makeup-eligible anomaly. The same person, work date, and request type cannot have another pending or approved row.',
+      '打开强约束后才按补卡额度检查。周期是自然月，额度主体是自助申请人，窗口单位是自然日。这三项在表单上是固定说明。默认每周期 3 次，计入待审批和已通过，提交时限 30 个自然日。「今天」按公司时区的日期算，公司时区就是默认规则里的时区。次数范围是 1–99。时限范围是 0–180 天。未来的工作日期会被拒绝。整日旷工不是可补异常。同一人、同一工作日、同一申请类型不能再有一条待审批或已通过的记录。',
     ]],
     scenarios: [[
       'An employee missed a punch or needs a time correction, and an administrator sets how many times and how far back that is allowed.',
@@ -762,7 +762,7 @@ export const attendanceGuideTopics: GuideTopic[] = [
     steps: [
       {
         path: ['Admin → Makeup punch policy → Save makeup-punch policy', '管理 → 补卡策略 → 保存补卡规则'],
-        detail: ['Turn on Enable makeup-punch enforcement to apply the checks. Set the policy timezone, cycle start day, requests per cycle, which statuses count, submit window, allowed anomaly types, Require reason, and Require attachment URL. Allowed anomalies include missing in, missing out, late, severe late, absence-level late, and early leave.', '要执行这些检查，打开「启用补卡强约束」。然后设置规则时区、周期起始日、每周期补卡次数、计入额度的状态、提交时限、可补异常类型、要求填写原因、要求附件链接。可补异常包括缺上班卡、缺下班卡、迟到、严重迟到、旷工迟到和早退。'],
+        detail: ['Turn on Enable makeup-punch enforcement to apply the checks. Set the cycle start day, requests per cycle, which statuses count, submit window, allowed anomaly types, Require reason, and Require attachment URL. Allowed anomalies include missing in, missing out, late, severe late, absence-level late, and early leave.', '要执行这些检查，打开「启用补卡强约束」。然后设置周期起始日、每周期补卡次数、计入额度的状态、提交时限、可补异常类型、要求填写原因、要求附件链接。可补异常包括缺上班卡、缺下班卡、迟到、严重迟到、旷工迟到和早退。'],
       },
       {
         path: ['Overview → Common → Makeup punch', '总览 → 常用 → 补卡'],
@@ -770,11 +770,11 @@ export const attendanceGuideTopics: GuideTopic[] = [
       },
       {
         path: ['Who can submit', '前提条件/权限'],
-        detail: ['The employee needs attendance:write. Enforcement is off until an administrator turns on Enable makeup-punch enforcement and clicks Save makeup-punch policy. The quota cycle is counted by the work date’s period in the policy timezone, not by the submit date’s month. A makeup for an old workday does not reset just because it is submitted in the next month.', '员工需要 attendance:write。管理员打开「启用补卡强约束」并点「保存补卡规则」之后，强约束才生效。额度周期按规则时区里的工作日期所在周期计算，不按提交日期的月份。为旧工作日补卡时，不会因为提交时间到了下个月而换到新周期或恢复额度。'],
+        detail: ['The employee needs attendance:write. Enforcement is off until an administrator turns on Enable makeup-punch enforcement and clicks Save makeup-punch policy. The quota cycle is counted by the work date’s period, not by the submit date’s month. A makeup for an old workday does not reset just because it is submitted in the next month.', '员工需要 attendance:write。管理员打开「启用补卡强约束」并点「保存补卡规则」之后，强约束才生效。额度周期按工作日期所在的周期计算，不按提交日期的月份。为旧工作日补卡时，不会因为提交时间到了下个月而换到新周期或恢复额度。'],
       },
       {
         path: ['Example: 3 per calendar month, start day 1', '示例：每自然月 3 次，起始日 1'],
-        detail: ['Timezone Asia/Shanghai, start day 1, 3 requests, counting pending and approved. Work dates 2026-03-02, 2026-03-18, and 2026-03-31 share the cycle 2026-03-01 through 2026-03-31. The fourth makeup in that cycle returns MAKEUP_PUNCH_QUOTA_EXCEEDED, even if it is submitted in April for a March work date: that request still counts in the March cycle and does not get a new quota. A rejected or cancelled row stays out when those statuses are not checked. Start day 26 puts 2026-03-10 in 2026-02-26 through 2026-03-25, and 2026-03-26 in 2026-03-26 through 2026-04-25. Submit window 30 means a work date more than 30 calendar days before today in that timezone is refused. Window 0 allows today only.', '时区 Asia/Shanghai，起始日 1，次数 3，计入待审批和已通过。工作日期 2026-03-02、2026-03-18、2026-03-31 同属 2026-03-01 至 2026-03-31。这个周期里的第 4 次补卡返回 MAKEUP_PUNCH_QUOTA_EXCEEDED。即使在 4 月再为 3 月的工作日提交，仍计入 3 月这个周期，不会因提交月份而恢复额度。未勾选的已驳回和已取消不计入。起始日 26 时，2026-03-10 落在 2026-02-26 至 2026-03-25，2026-03-26 落在 2026-03-26 至 2026-04-25。提交时限 30 表示，规则时区里比今天早超过 30 个自然日的工作日期会被拒绝。时限 0 只允许今天。'],
+        detail: ['Start day 1, 3 requests, counting pending and approved. Work dates 2026-03-02, 2026-03-18, and 2026-03-31 share the cycle 2026-03-01 through 2026-03-31. The fourth makeup in that cycle returns MAKEUP_PUNCH_QUOTA_EXCEEDED, even if it is submitted in April for a March work date: that request still counts in the March cycle and does not get a new quota. A rejected or cancelled row stays out when those statuses are not checked. Start day 26 puts 2026-03-10 in 2026-02-26 through 2026-03-25, and 2026-03-26 in 2026-03-26 through 2026-04-25. Submit window 30 means a work date more than 30 calendar days before today in the company timezone is refused. Window 0 allows today only.', '起始日 1，次数 3，计入待审批和已通过。工作日期 2026-03-02、2026-03-18、2026-03-31 同属 2026-03-01 至 2026-03-31。这个周期里的第 4 次补卡返回 MAKEUP_PUNCH_QUOTA_EXCEEDED。即使在 4 月再为 3 月的工作日提交，仍计入 3 月这个周期，不会因提交月份而恢复额度。未勾选的已驳回和已取消不计入。起始日 26 时，2026-03-10 落在 2026-02-26 至 2026-03-25，2026-03-26 落在 2026-03-26 至 2026-04-25。提交时限 30 表示，比公司时区的今天早超过 30 个自然日的工作日期会被拒绝。时限 0 只允许今天。'],
       },
       {
         path: ['Watch-outs', '注意事项'],
@@ -1328,7 +1328,7 @@ export const attendanceGuideTopics: GuideTopic[] = [
       },
       {
         path: ['Makeup punch', '补卡'],
-        detail: ['Three fixed types: 漏打上班卡, 漏打下班卡, 时间更正. Enforcement is off until 启用补卡强约束. The cycle is a calendar month in the policy timezone. See 补卡.', '三种固定类型：漏打上班卡、漏打下班卡、时间更正。打开「启用补卡强约束」之前不做次数检查。周期是规则时区里的自然月。见「补卡」。'],
+        detail: ['Three fixed types: 漏打上班卡, 漏打下班卡, 时间更正. Enforcement is off until 启用补卡强约束. The cycle is a calendar month, decided by the work date. See 补卡.', '三种固定类型：漏打上班卡、漏打下班卡、时间更正。打开「启用补卡强约束」之前不做次数检查。周期是自然月，按工作日期归属。见「补卡」。'],
       },
       {
         path: ['Leave type', '请假类型'],

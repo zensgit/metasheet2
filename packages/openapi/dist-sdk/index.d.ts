@@ -25312,6 +25312,64 @@ export interface components {
                 /** @enum {string} */
                 swap?: "clock-plus" | "calendar" | "moon" | "swap" | "plus" | "user" | "briefcase" | "pin";
             };
+            attendanceReportDigestPolicy?: {
+                enabled?: boolean;
+                /**
+                 * @deprecated
+                 * @description Deprecated and ignored. A valid IANA id is still accepted so that old clients keep saving, but it is neither stored nor returned. Send times and day, week and month boundaries use the company timezone: the timezone of the organization's own default attendance rule, or the deployment's business timezone when that rule names none.
+                 */
+                timezone?: string;
+                /** @enum {string} */
+                channel?: "work_notification" | "email_smtp";
+                cadences?: {
+                    daily?: {
+                        enabled?: boolean;
+                        sendAt?: string;
+                        recipients?: ("self" | "owner" | "sub_owner")[];
+                    };
+                    weekly?: {
+                        enabled?: boolean;
+                        /** @description 1 is Monday. */
+                        weekday?: number;
+                        sendAt?: string;
+                        recipients?: ("self" | "owner" | "sub_owner")[];
+                    };
+                    monthly?: {
+                        enabled?: boolean;
+                        dayOfMonth?: number;
+                        sendAt?: string;
+                        recipients?: ("self" | "owner" | "sub_owner")[];
+                    };
+                };
+            };
+            makeupPunchPolicy?: {
+                enabled?: boolean;
+                /**
+                 * @deprecated
+                 * @description Deprecated and ignored. A valid IANA id is still accepted so that old clients keep saving, but it is neither stored nor returned. "Today", the submit window and the future-date check use the company timezone: the timezone of the organization's own default attendance rule, or the deployment's business timezone when that rule names none.
+                 */
+                timezone?: string;
+                cycle?: {
+                    /** @enum {string} */
+                    type?: "calendar_month";
+                    startDay?: number;
+                };
+                quota?: {
+                    maxRequestsPerCycle?: number;
+                    countStatuses?: ("pending" | "approved")[];
+                    /** @enum {string} */
+                    principal?: "self_service_user";
+                };
+                submitWindow?: {
+                    /** @enum {string} */
+                    unit?: "calendar_day";
+                    days?: number;
+                };
+                allowedAnomalyTypes?: ("missing_check_in" | "missing_check_out" | "late" | "severe_late" | "absence_late" | "early_leave" | "normal")[];
+                allowedRequestTypes?: ("missed_check_in" | "missed_check_out" | "time_correction")[];
+                requireReason?: boolean;
+                requireAttachment?: boolean;
+            };
         };
         /** @description Read-only report of the server-side run switches that the two scheduled attendance features need in addition to their saved org-side settings. Present only as a sibling of `data` on GET /api/attendance/settings (omitted by older servers); never part of the persisted settings document and never on the PUT response. It carries symbolic gate ids and booleans only, no environment variable names or values. An open gate means "not blocked by these switches", not that the feature is running. The report is the switch snapshot of the one process that answered this request; another instance may be configured differently, so it is never a cluster-wide state. */
         AttendanceRuntimeGates: {

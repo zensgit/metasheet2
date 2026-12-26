@@ -2609,15 +2609,11 @@
                     data-report-digest="enabled"
                   />
                 </label>
-                <label class="attendance__field" for="attendance-report-digest-timezone">
-                  <span>{{ tr('Timezone', '时区') }}</span>
-                  <AttendanceTimezoneSelect
-                    id="attendance-report-digest-timezone"
-                    v-model="reportDigestPolicyForm.timezone"
-                    :options="reportDigestTimezoneOptions"
-                    data-report-digest="timezone"
-                  />
-                </label>
+                <div class="attendance__field" data-report-digest="company-timezone">
+                  <span>{{ tr('Company timezone', '公司时区') }}</span>
+                  <strong v-if="policyCompanyZone.label">{{ policyCompanyZone.label }}</strong>
+                  <small class="attendance__field-hint">{{ policyCompanyZone.hint }}</small>
+                </div>
                 <label class="attendance__field" for="attendance-report-digest-channel">
                   <span>{{ tr('Channel', '通知渠道') }}</span>
                   <select
@@ -2753,15 +2749,11 @@
                     data-makeup-punch="enabled"
                   />
                 </label>
-                <label class="attendance__field" for="attendance-makeup-punch-timezone">
-                  <span>{{ tr('Policy timezone', '规则时区') }}</span>
-                  <AttendanceTimezoneSelect
-                    id="attendance-makeup-punch-timezone"
-                    v-model="makeupPunchPolicyForm.timezone"
-                    :options="makeupPunchTimezoneOptions"
-                    data-makeup-punch="timezone"
-                  />
-                </label>
+                <div class="attendance__field" data-makeup-punch="company-timezone">
+                  <span>{{ tr('Company timezone', '公司时区') }}</span>
+                  <strong v-if="policyCompanyZone.label">{{ policyCompanyZone.label }}</strong>
+                  <small class="attendance__field-hint">{{ policyCompanyZone.hint }}</small>
+                </div>
                 <!-- A9 (A-class batch 2, 2026-08-22): this used to be a disabled <select> offering
                      exactly one option — the backend schema genuinely only accepts one value here
                      (`cycle.type: z.enum(['calendar_month'])`, `index.cjs:26318`) and the save
@@ -10973,6 +10965,7 @@ import {
   companyZoneFromCurrentContext,
   companyZoneCountHint,
   companyZonePageHint,
+  companyZoneSetting,
   companyZoneStatusHint,
   deviceLocalLine,
   displayTimezonesFromRulesMe,
@@ -11598,7 +11591,6 @@ interface AttendanceSettings {
   }
   makeupPunchPolicy?: {
     enabled?: boolean
-    timezone?: string
     cycle?: { type?: 'calendar_month'; startDay?: number }
     quota?: {
       maxRequestsPerCycle?: number
@@ -11613,7 +11605,6 @@ interface AttendanceSettings {
   }
   attendanceReportDigestPolicy?: {
     enabled?: boolean
-    timezone?: string
     channel?: 'work_notification' | 'email_smtp'
     cadences?: {
       daily?: { enabled?: boolean; sendAt?: string; recipients?: string[] }
@@ -12955,8 +12946,6 @@ function attendanceTimezoneOptions(savedValue?: string | null) {
     }))
 }
 const setupTemplateTimezoneOptions = computed(() => attendanceTimezoneOptions(setupTemplateDialog.value?.timezoneChoice))
-const reportDigestTimezoneOptions = computed(() => attendanceTimezoneOptions(reportDigestPolicyForm.timezone))
-const makeupPunchTimezoneOptions = computed(() => attendanceTimezoneOptions(makeupPunchPolicyForm.timezone))
 const holidaySyncTimezoneOptions = computed(() => attendanceTimezoneOptions(settingsForm.holidaySyncAutoTimezone))
 const ruleBuilderTimezoneOptions = computed(() => attendanceTimezoneOptions(ruleBuilderTimezone.value))
 const importTimezoneOptions = computed(() => attendanceTimezoneOptions(importForm.timezone))
@@ -13080,6 +13069,9 @@ const ruleTimezoneStatus = computed(() => attendanceDefaultRuleTimezoneStatus(
   tr,
   rulePrefillTimezone.value,
 ))
+// Makeup-punch and report-digest forms: both policies calculate in the company timezone and have no zone of their own.
+const policyCompanyZone = computed(() =>
+  companyZoneSetting(ruleSavedState.value, ruleLoadFailed.value, new Date(), isZh.value))
 const attendanceGroupTimezoneLabel = computed(() => displayTimezone(attendanceGroupForm.timezone))
 const importTimezoneLabel = computed(() => displayTimezone(importForm.timezone))
 const importGroupTimezoneLabel = computed(() =>
@@ -17386,7 +17378,6 @@ const MAKEUP_PUNCH_COUNT_STATUS_OPTIONS: Array<{ value: MakeupPunchQuotaStatus; 
 // backend MP-1 bounded config shape. `normal` is available but not selected by default (§3: normal correction off).
 const makeupPunchPolicyForm = reactive({
   enabled: false,
-  timezone: 'Asia/Shanghai',
   cycleStartDay: 1,
   maxRequestsPerCycle: 3,
   countStatuses: [...MAKEUP_PUNCH_DEFAULT_COUNT_STATUSES] as MakeupPunchQuotaStatus[],
@@ -17409,12 +17400,10 @@ type AttendanceReportDigestCadenceForm = {
 
 const reportDigestPolicyForm = reactive<{
   enabled: boolean
-  timezone: string
   channel: AttendanceReportDigestChannel
   cadences: Record<AttendanceReportDigestCadenceKey, AttendanceReportDigestCadenceForm>
 }>({
   enabled: false,
-  timezone: 'Asia/Shanghai',
   channel: 'work_notification',
   cadences: {
     daily: { enabled: false, sendAt: '18:30', recipients: ['self'] },
@@ -25260,9 +25249,6 @@ function boundedInteger(value: unknown, fallback: number, min: number, max: numb
 function applyMakeupPunchPolicyToForm(settings: AttendanceSettings) {
   const p = settings.makeupPunchPolicy || {}
   makeupPunchPolicyForm.enabled = p.enabled === true
-  makeupPunchPolicyForm.timezone = typeof p.timezone === 'string' && p.timezone.trim()
-    ? p.timezone.trim()
-    : 'Asia/Shanghai'
   makeupPunchPolicyForm.cycleStartDay = boundedInteger(p.cycle?.startDay, 1, 1, 31)
   makeupPunchPolicyForm.maxRequestsPerCycle = boundedInteger(p.quota?.maxRequestsPerCycle, 3, 1, 99)
   makeupPunchPolicyForm.countStatuses = normalizeMakeupPunchCountStatuses(p.quota?.countStatuses)
@@ -25272,24 +25258,7 @@ function applyMakeupPunchPolicyToForm(settings: AttendanceSettings) {
   makeupPunchPolicyForm.requireAttachment = p.requireAttachment === true
 }
 
-function isValidIanaTimezone(value: string): boolean {
-  try {
-    // Constructing the formatter is enough to trigger RangeError for invalid IANA names.
-    new Intl.DateTimeFormat('en-US', { timeZone: value })
-    return true
-  } catch {
-    return false
-  }
-}
-
 function makeupPunchPolicyError(): string | null {
-  const timezone = makeupPunchPolicyForm.timezone.trim()
-  if (!timezone) {
-    return tr('Makeup-punch policy timezone is required', '补卡规则时区不能为空')
-  }
-  if (!isValidIanaTimezone(timezone)) {
-    return tr('Makeup-punch policy timezone must be a valid IANA timezone', '补卡规则时区必须是有效的 IANA 时区')
-  }
   const cycleStartDay = Number(makeupPunchPolicyForm.cycleStartDay)
   if (!Number.isInteger(cycleStartDay) || cycleStartDay < 1 || cycleStartDay > 31) {
     return tr('Cycle start day must be 1-31', '周期起始日必须为 1-31')
@@ -25351,7 +25320,6 @@ function applyReportDigestCadenceToForm(
 function applyReportDigestPolicyToForm(settings: AttendanceSettings) {
   const p = settings.attendanceReportDigestPolicy || {}
   reportDigestPolicyForm.enabled = p.enabled === true
-  reportDigestPolicyForm.timezone = p.timezone || 'Asia/Shanghai'
   reportDigestPolicyForm.channel = p.channel === 'email_smtp' ? 'email_smtp' : 'work_notification'
   applyReportDigestCadenceToForm(reportDigestPolicyForm.cadences.daily, p.cadences?.daily, { enabled: false, sendAt: '18:30', recipients: ['self'] })
   applyReportDigestCadenceToForm(reportDigestPolicyForm.cadences.weekly, p.cadences?.weekly, { enabled: false, weekday: 1, sendAt: '09:00', recipients: ['self'] })
@@ -25360,9 +25328,6 @@ function applyReportDigestPolicyToForm(settings: AttendanceSettings) {
 
 function reportDigestPolicyError(): string | null {
   const sendAtRe = /^([01]\d|2[0-3]):[0-5]\d$/
-  if (reportDigestPolicyForm.enabled && !reportDigestPolicyForm.timezone.trim()) {
-    return tr('Timezone is required when report digests are enabled', '启用统计通知时必须填写时区')
-  }
   for (const cadence of Object.values(reportDigestPolicyForm.cadences)) {
     if (!sendAtRe.test(cadence.sendAt.trim())) return tr('Send time must use HH:mm', '发送时间必须使用 HH:mm')
     if (cadence.recipients.length === 0) return tr('Each cadence needs at least one recipient', '每个周期至少需要一个收件人')
@@ -25393,7 +25358,6 @@ async function saveReportDigestPolicy(): Promise<void> {
     const payload: AttendanceSettings = {
       attendanceReportDigestPolicy: {
         enabled: reportDigestPolicyForm.enabled,
-        timezone: reportDigestPolicyForm.timezone.trim(),
         channel: reportDigestPolicyForm.channel,
         cadences: {
           daily: reportDigestCadencePayload(reportDigestPolicyForm.cadences.daily),
@@ -26007,7 +25971,6 @@ async function saveMakeupPunchPolicy() {
     const payload = {
       makeupPunchPolicy: {
         enabled: makeupPunchPolicyForm.enabled === true,
-        timezone: makeupPunchPolicyForm.timezone.trim(),
         cycle: {
           type: 'calendar_month',
           startDay: Number(makeupPunchPolicyForm.cycleStartDay),

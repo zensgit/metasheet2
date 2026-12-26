@@ -22,7 +22,7 @@ async function register({ fanout, enforce, settingsEnabled = true, runtimeEnable
   for (const flag of runtimeFlags) vi.stubEnv(flag, String(runtimeEnabled))
   const settings = {
     autoShiftMatching: { enabled: settingsEnabled, mode: 'auto', autoWrite: { enabled: true } },
-    attendanceReportDigestPolicy: { enabled: settingsEnabled, timezone: 'UTC', channel: 'email_smtp',
+    attendanceReportDigestPolicy: { enabled: settingsEnabled, channel: 'email_smtp',
       cadences: { daily: { enabled: true, sendAt: '00:00', recipients: ['self'] } } },
   }
   const state: { orgs: string[]; failOrg: string; failList: boolean; onList?: () => void } = {
