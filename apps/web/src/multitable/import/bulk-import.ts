@@ -209,6 +209,7 @@ export async function bulkImportRecords(params: {
   sheetId?: string
   viewId?: string
   records: Array<Record<string, unknown>>
+  onRowSucceeded?: (index: number) => void
   concurrency?: number
   maxRetryAttempts?: number
   retryBaseDelayMs?: number
@@ -252,6 +253,10 @@ export async function bulkImportRecords(params: {
         isZh,
       })),
     )
+    // Cancellation can interrupt a chunk after some of its creates have already been confirmed.
+    chunkSettled.forEach((item, index) => {
+      if (item.status === 'fulfilled') params.onRowSucceeded?.(offset + index)
+    })
     if (signal?.aborted || chunkSettled.some((item) => item.status === 'rejected' && isAbortError(item.reason))) {
       throw createAbortError(isZh)
     }

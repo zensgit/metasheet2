@@ -319,3 +319,19 @@ export function duplicateRowSkipped(primaryFieldName: string, rawValue: unknown,
     ? `已跳过重复行，因为 ${primaryFieldName} 已存在：${normalizedRaw}`
     : `Skipped duplicate row because ${primaryFieldName} already exists: ${normalizedRaw}`
 }
+
+export function alreadyImported(isZh: boolean): string {
+  return isZh ? '已导入' : 'Already imported'
+}
+
+export function importProgress(total: number, isZh: boolean, attempt?: string): string {
+  const cumulative = isZh ? `累计已导入 ${total} 行。` : `${total} imported in total.`
+  if (!attempt) return cumulative
+  return isZh ? `本次 ${attempt}。${cumulative}` : `${attempt} this time. ${cumulative}`
+}
+
+export function newSourceWarning(isZh: boolean): string {
+  return isZh
+    ? '编辑或重新粘贴文本、选择新文件会开始一次新导入，已导入的行也会再次提交。'
+    : 'Editing or pasting text or choosing a file starts a new import. Previously imported rows will be submitted again.'
+}

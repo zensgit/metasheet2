@@ -2364,6 +2364,8 @@ type ImportFailure = ImportBuildFailure & { rowIndex: number; retryable?: boolea
 type ImportResult = {
   attempted: number
   succeeded: number
+  succeededRowIndexes: number[]
+  cancelled?: boolean
   failed: number
   skipped: number
   firstError: string | null
@@ -7428,8 +7430,18 @@ async function publishCreatedImportFields(
   }
 }
 
+async function refreshAfterImport() {
+  try {
+    await grid.loadViewData(grid.page.value.offset)
+  } catch {
+    // A failed refresh must never turn confirmed creates into retryable failures.
+    showError(wb('toast.contextSyncFailed', isZh.value))
+  }
+}
+
 async function onBulkImport(payload: ImportSubmitPayload) {
   const controller = new AbortController()
+  const succeededRowIndexes: number[] = []
   importAbortController.value = controller
   importSubmitting.value = true
   importResult.value = null
@@ -7449,6 +7461,7 @@ async function onBulkImport(payload: ImportSubmitPayload) {
         sheetId: workbench.activeSheetId.value || undefined,
         viewId: workbench.activeViewId.value || undefined,
         records: recordsToImport,
+        onRowSucceeded: (index) => succeededRowIndexes.push(rowIndexesToImport[index]),
         signal: controller.signal,
         isZh: isZh.value,
       })
@@ -7467,6 +7480,7 @@ async function onBulkImport(payload: ImportSubmitPayload) {
     const result = {
       attempted: payload.records.length + payload.failures.length,
       succeeded: importRowsResult.succeeded,
+      succeededRowIndexes,
       failed: actualFailures.length,
       skipped: skippedRows.length,
       firstError: actualFailures[0]?.message ?? importRowsResult.firstError,
@@ -7474,9 +7488,7 @@ async function onBulkImport(payload: ImportSubmitPayload) {
     }
 
     importResult.value = result
-    if (result.succeeded > 0) {
-      await grid.loadViewData(grid.page.value.offset)
-    }
+    if (result.succeeded > 0) await refreshAfterImport()
     if (result.failed === 0 && result.skipped === 0) {
       closeImportModal()
       showSuccess(fmtRecordsImported(result.succeeded, isZh.value))
@@ -7500,12 +7512,22 @@ async function onBulkImport(payload: ImportSubmitPayload) {
     showError(result.firstError ?? wb('toast.importFailed', isZh.value))
   } catch (e: any) {
     if (e?.name === 'AbortError') {
-      closeImportModal()
-      await grid.loadViewData(grid.page.value.offset)
+      importResult.value = {
+        cancelled: true,
+        attempted: payload.records.length + payload.failures.length,
+        succeeded: succeededRowIndexes.length,
+        succeededRowIndexes,
+        failed: 0,
+        skipped: 0,
+        firstError: null,
+        failures: [],
+      }
+      await refreshAfterImport()
       showError(wb('toast.importCancelled', isZh.value))
       return
     }
     const fallbackMessage = e?.message ?? wb('toast.importFailed', isZh.value)
+    const succeeded = new Set(succeededRowIndexes)
     const failures = [
       ...payload.failures.map((failure) => ({ ...failure, retryable: false })),
       ...payload.rowIndexes.map((rowIndex, index) => ({
@@ -7513,12 +7535,13 @@ async function onBulkImport(payload: ImportSubmitPayload) {
         rowIndex,
         message: fallbackMessage,
         retryable: true,
-      })),
+      })).filter(({ rowIndex }) => !succeeded.has(rowIndex)),
     ].sort((a, b) => a.rowIndex - b.rowIndex)
 
     importResult.value = {
       attempted: payload.records.length + payload.failures.length,
-      succeeded: 0,
+      succeeded: succeededRowIndexes.length,
+      succeededRowIndexes,
       failed: failures.length,
       skipped: 0,
       firstError: fallbackMessage,

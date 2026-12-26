@@ -11,6 +11,7 @@
           <div v-if="restoredDraft" class="meta-import__warning">
             <span>{{ l('import.recoveredDraft') }}</span>
           </div>
+          <div v-if="importedRowIndexes.size" class="meta-import__warning">{{ newSourceWarning(isZh) }}</div>
           <p class="meta-import__hint">{{ l('import.pasteHint') }}</p>
           <label class="meta-import__file-drop" @dragover.prevent @drop.prevent="onFileDrop">
             <input
@@ -26,7 +27,7 @@
             class="meta-import__textarea"
             :placeholder="l('import.textareaPlaceholder')"
             :value="rawText"
-            @input="rawText = ($event.target as HTMLTextAreaElement).value"
+            @input="setSourceText(($event.target as HTMLTextAreaElement).value)"
           ></textarea>
           <div v-if="parseError" class="meta-import__error">{{ parseError }}</div>
           <div class="meta-import__actions">
@@ -45,10 +46,11 @@
           <div v-if="parseWarning" class="meta-import__warning">
             <span>{{ parseWarning }}</span>
           </div>
-          <div v-if="buildCancelled" class="meta-import__warning meta-import__build-cancelled">
+          <div v-if="importWasCancelled" class="meta-import__warning meta-import__build-cancelled">
             <span>{{ importCancelled(isZh) }}</span>
           </div>
           <p class="meta-import__hint">{{ detectedRows(parsedRows.length, isZh) }}</p>
+          <p v-if="importedRowIndexes.size" class="meta-import__hint">{{ importProgress(importedRowIndexes.size, isZh) }}</p>
           <div v-if="hasImportDraftIssues" class="meta-import__warning">
             <span>{{ importDraftIssueText }}</span>
             <button class="meta-import__btn-inline" @click="reconcileImportDraft">{{ l('import.reconcileDraft') }}</button>
@@ -79,7 +81,10 @@
               <thead><tr><th v-for="(h, i) in parsedHeaders" :key="i">{{ h }}</th></tr></thead>
               <tbody>
                 <tr v-for="(row, ri) in parsedRows.slice(0, 5)" :key="ri">
-                  <td v-for="(cell, ci) in row" :key="ci">{{ cell }}</td>
+                  <td v-for="(cell, ci) in row" :key="ci">
+                    <strong v-if="ci === 0 && importedRowIndexes.has(ri)" class="meta-import__imported">{{ alreadyImported(isZh) }}</strong>
+                    {{ cell }}
+                  </td>
                 </tr>
                 <tr v-if="parsedRows.length > 5"><td :colspan="parsedHeaders.length" class="meta-import__more">{{ moreRows(parsedRows.length - 5, isZh) }}</td></tr>
               </tbody>
@@ -88,7 +93,7 @@
           <div class="meta-import__actions">
             <button class="meta-import__btn" :disabled="isImporting" @click="goBackToPaste">{{ l('import.back') }}</button>
             <button class="meta-import__btn meta-import__btn--primary" :disabled="!canImportPreview" @click="doImport">
-              {{ importRecords(parsedRows.length, isZh) }}
+              {{ importRecords(remainingRowCount, isZh) }}
             </button>
           </div>
         </div>
@@ -204,6 +209,7 @@ import {
 } from '../import/create-fields'
 import { isLinkField, isPersonField, linkActionLabel } from '../utils/link-fields'
 import {
+  alreadyImported,
   columnLabel,
   columnsSkippedExistingField,
   columnsSkippedNoField,
@@ -216,6 +222,7 @@ import {
   importCancelled,
   importComplete,
   importLabel,
+  importProgress,
   importRecords,
   importResultSummary,
   importingRecords,
@@ -224,6 +231,7 @@ import {
   moreDraftIssues,
   moreFailedRows,
   moreRows,
+  newSourceWarning,
   rowLabel,
   selectedRepairInvalid,
   xlsxTruncated,
@@ -239,6 +247,8 @@ type ImportResultFailure = ImportBuildFailure & {
 type ImportResult = {
   attempted: number
   succeeded: number
+  succeededRowIndexes?: number[]
+  cancelled?: boolean
   failed: number
   skipped?: number
   firstError: string | null
@@ -250,6 +260,7 @@ type ImportDraftSnapshot = {
   rawText: string
   parsedHeaders: string[]
   parsedRows: string[][]
+  importedRowIndexes?: number[]
   fieldMapping: Record<number, string>
   manualFieldOverrides: ImportFieldOverrides
   manualOverrideSummaries: Record<string, LinkedRecordSummary[]>
@@ -304,6 +315,8 @@ const step = ref<'paste' | 'preview' | 'importing' | 'result'>('paste')
 const rawText = ref('')
 const parsedHeaders = ref<string[]>([])
 const parsedRows = ref<string[][]>([])
+const importedRowIndexes = ref(new Set<number>())
+const remainingRowCount = computed(() => parsedRows.value.length - importedRowIndexes.value.size)
 const fieldMapping = ref<Record<number, string>>({})
 const pendingRecordCount = ref(0)
 const lastAttemptRecords = ref<Array<Record<string, unknown>>>([])
@@ -321,7 +334,7 @@ const createFieldsDropped = ref(false)
 // workbench's own AbortController does not exist yet. This one covers that window: "Cancel import",
 // closing the modal and unmounting all abort it, and an aborted build never emits `import`.
 let buildController: AbortController | null = null
-const buildCancelled = ref(false)
+const importWasCancelled = ref(false)
 
 const canCreateFields = computed(() => props.canCreateFields === true)
 const createFieldsErrorText = computed(() => props.createFieldsError ?? '')
@@ -467,7 +480,8 @@ const manualFixRows = computed(() => (props.result?.failures ?? [])
 const resultSummaryText = computed(() => {
   if (!props.result) return importComplete(isZh.value)
   const skipped = props.result.skipped ?? 0
-  return importResultSummary(props.result.succeeded, skipped, props.result.failed, isZh.value)
+  const attempt = importResultSummary(props.result.succeeded, skipped, props.result.failed, isZh.value)
+  return importProgress(importedRowIndexes.value.size, isZh.value, attempt)
 })
 const failedPreviewRows = computed(() => (props.result?.failures ?? []).slice(0, 5).map((failure) => ({
   ...failure,
@@ -550,7 +564,7 @@ const importDraftIssueText = computed(() => {
   const [first, ...rest] = importDraftIssues.value
   return moreDraftIssues(first.message, rest.length, isZh.value)
 })
-const canImportPreview = computed(() => hasMappedFields.value && props.importing !== true && !hasImportDraftIssues.value)
+const canImportPreview = computed(() => remainingRowCount.value > 0 && hasMappedFields.value && props.importing !== true && !hasImportDraftIssues.value)
 const canRetryFailedRows = computed(() => !props.importing && !hasImportDraftIssues.value && failedPreviewRows.value.length > 0)
 const canApplyFixes = computed(() => !props.importing && !hasImportDraftIssues.value)
 const importDraftDirty = computed(() => props.visible && (
@@ -588,6 +602,7 @@ function buildImportDraftSnapshot(): ImportDraftSnapshot {
     rawText: rawText.value,
     parsedHeaders: [...parsedHeaders.value],
     parsedRows: parsedRows.value.map((row) => [...row]),
+    importedRowIndexes: [...importedRowIndexes.value],
     fieldMapping: { ...fieldMapping.value },
     manualFieldOverrides: JSON.parse(JSON.stringify(manualFieldOverrides.value)) as ImportFieldOverrides,
     manualOverrideSummaries: JSON.parse(JSON.stringify(manualOverrideSummaries.value)) as Record<string, LinkedRecordSummary[]>,
@@ -621,6 +636,9 @@ function restoreImportDraft() {
     parsedRows.value = Array.isArray(snapshot.parsedRows)
       ? snapshot.parsedRows.map((row) => Array.isArray(row) ? row.map((cell) => typeof cell === 'string' ? cell : '') : [])
       : []
+    importedRowIndexes.value = new Set(Array.isArray(snapshot.importedRowIndexes)
+      ? snapshot.importedRowIndexes.filter((index) => Number.isInteger(index) && index >= 0 && index < parsedRows.value.length)
+      : [])
     // Drafts persist the create-field sentinel, but permissions can change between sessions: when the
     // caller no longer holds manage-fields the sentinel DEGRADES to skip (never to a silent create),
     // and the modal says so.
@@ -697,7 +715,16 @@ watch(
 )
 
 watch(() => props.result, (result) => {
-  if (result && result.failed === 0 && (result.skipped ?? 0) === 0) {
+  if (!result) return
+  let succeeded = result.succeededRowIndexes
+  // Older callers only report failures. Their complement is valid only for a finished attempt.
+  if (!succeeded && !result.cancelled && result.succeeded > 0) {
+    const failed = new Set(result.failures.map((failure) => failure.rowIndex))
+    const confirmed = lastAttemptRowIndexes.value.filter((index) => !failed.has(index))
+    if (confirmed.length === result.succeeded) succeeded = confirmed
+  }
+  for (const index of succeeded ?? []) importedRowIndexes.value.add(index)
+  if (!result.cancelled && result.failed === 0 && (result.skipped ?? 0) === 0) {
     clearImportDraft()
   }
 })
@@ -736,8 +763,19 @@ watch(() => props.createdFieldColumns, (created) => {
   if (changed) fieldMapping.value = next
 }, { deep: true })
 
+function setSourceText(text: string) {
+  // A new paste or file starts a new session even if its contents are identical.
+  if (parsedRows.value.length) resetState()
+  rawText.value = text
+}
+
 function parseAndPreview() {
   parseError.value = ''
+  if (importedRowIndexes.value.size) {
+    // Returning through the paste step without changing the source keeps manual repairs, too.
+    step.value = 'preview'
+    return
+  }
   const parsed = parseDelimitedText(rawText.value)
   const lines = parsed.rows
   if (lines.length < 2) {
@@ -781,7 +819,7 @@ function buildDefaultFieldMapping(headers: string[]): Record<number, string> {
 async function readAndSetText(file: File) {
   parseError.value = ''
   try {
-    rawText.value = await file.text()
+    setSourceText(await file.text())
   } catch (error: any) {
     parseError.value = error.message ?? l('import.errorReadFile')
   }
@@ -812,7 +850,7 @@ async function readAndSetXlsx(file: File) {
       parseError.value = l('import.errorSpreadsheetEmpty')
       return
     }
-    rawText.value = ''
+    setSourceText('')
     parsedHeaders.value = result.headers
     parsedRows.value = result.rows
     fieldMapping.value = buildDefaultFieldMapping(result.headers)
@@ -845,6 +883,15 @@ watch([() => props.importing, () => props.result, () => props.visible], ([import
     step.value = 'importing'
     return
   }
+  if (result?.cancelled) {
+    if (!importedRowIndexes.value.size) {
+      emit('close')
+      return
+    }
+    step.value = 'preview'
+    importWasCancelled.value = true
+    return
+  }
   if (result) step.value = 'result'
 }, { immediate: true })
 
@@ -866,16 +913,29 @@ function effectiveFieldMapping(): Record<number, string> {
   return mapping
 }
 
-async function buildRecords(signal?: AbortSignal): Promise<ImportBuildResult> {
-  return buildImportedRecords({
-    parsedRows: parsedRows.value,
+async function buildRecords(rowIndexes: number[], signal?: AbortSignal): Promise<ImportBuildResult> {
+  // The builder numbers its input from zero. Keep overrides and both kinds of result in sync
+  // with the original preview, even for non-contiguous subsets.
+  const subsetOverrides: ImportFieldOverrides = {}
+  const rows = rowIndexes.map((originalIndex, index) => {
+    const overrides = manualFieldOverrides.value[originalIndex]
+    if (overrides) subsetOverrides[index] = { ...overrides }
+    return parsedRows.value[originalIndex] ?? []
+  })
+  const built = await buildImportedRecords({
+    parsedRows: rows,
     fieldMapping: effectiveFieldMapping(),
     fields: props.fields,
     fieldResolvers: props.fieldResolvers,
-    fieldOverrides: manualFieldOverrides.value,
+    fieldOverrides: subsetOverrides,
     isZh: isZh.value,
     signal,
   })
+  return {
+    records: built.records,
+    rowIndexes: built.rowIndexes.map((index) => rowIndexes[index]),
+    failures: built.failures.map((failure) => ({ ...failure, rowIndex: rowIndexes[failure.rowIndex] })),
+  }
 }
 
 function abortBuild() {
@@ -883,23 +943,25 @@ function abortBuild() {
 }
 
 async function doImport() {
+  const rowIndexes = parsedRows.value.map((_, index) => index).filter((index) => !importedRowIndexes.value.has(index))
+  if (!rowIndexes.length) return
   const controller = new AbortController()
   buildController = controller
-  buildCancelled.value = false
+  importWasCancelled.value = false
   step.value = 'importing'
-  pendingRecordCount.value = parsedRows.value.length
+  pendingRecordCount.value = rowIndexes.length
   let result: ImportBuildResult
   try {
     // An aborted build always rejects (buildImportedRecords checks the signal before every row and
     // once more before returning), so a result here is never a cancelled one.
-    result = await buildRecords(controller.signal)
+    result = await buildRecords(rowIndexes, controller.signal)
   } catch (error) {
     // Anything that is not the cancel stays the error it was.
     if (!controller.signal.aborted) throw error
     // Cancelled while building: no record was written. Back to the mapping. (If the modal was closed
     // meanwhile, reopening it runs resetState, which clears both again.)
     step.value = 'preview'
-    buildCancelled.value = true
+    importWasCancelled.value = true
     return
   } finally {
     if (buildController === controller) buildController = null
@@ -1020,18 +1082,7 @@ async function applyFixesAndRetry() {
 
   const manualFailures = result.failures.filter((failure) => !failure.skipped && failure.retryable === false)
   const manualRowIndexes = [...new Set(manualFailures.map((failure) => failure.rowIndex))].sort((a, b) => a - b)
-  const subsetOverrides = manualRowIndexes.reduce<ImportFieldOverrides>((acc, originalRowIndex, subsetRowIndex) => {
-    if (manualFieldOverrides.value[originalRowIndex]) acc[subsetRowIndex] = { ...manualFieldOverrides.value[originalRowIndex] }
-    return acc
-  }, {})
-  const rebuilt = await buildImportedRecords({
-    parsedRows: manualRowIndexes.map((rowIndex) => [...(parsedRows.value[rowIndex] ?? [])]),
-    fieldMapping: effectiveFieldMapping(),
-    fields: props.fields,
-    fieldResolvers: props.fieldResolvers,
-    fieldOverrides: subsetOverrides,
-    isZh: isZh.value,
-  })
+  const rebuilt = await buildRecords(manualRowIndexes)
 
   const retryableFailures = result.failures.filter((failure) => !failure.skipped && failure.retryable !== false)
   const nextRetryableRecords = retryableFailures
@@ -1043,11 +1094,8 @@ async function applyFixesAndRetry() {
 
   emitImport({
     records: [...nextRetryableRecords, ...rebuilt.records],
-    rowIndexes: [...nextRetryableRowIndexes, ...rebuilt.rowIndexes.map((rowIndex) => manualRowIndexes[rowIndex] ?? rowIndex)],
-    failures: rebuilt.failures.map((failure) => ({
-      ...failure,
-      rowIndex: manualRowIndexes[failure.rowIndex] ?? failure.rowIndex,
-    })),
+    rowIndexes: [...nextRetryableRowIndexes, ...rebuilt.rowIndexes],
+    failures: rebuilt.failures,
   })
 }
 
@@ -1111,11 +1159,12 @@ function emitImport(payload: ImportBuildResult) {
 
 function resetState() {
   abortBuild()
-  buildCancelled.value = false
+  importWasCancelled.value = false
   step.value = 'paste'
   rawText.value = ''
   parsedHeaders.value = []
   parsedRows.value = []
+  importedRowIndexes.value.clear()
   fieldMapping.value = {}
   pendingRecordCount.value = 0
   lastAttemptRecords.value = []
@@ -1167,6 +1216,7 @@ onBeforeUnmount(() => {
 .meta-import__preview-table table { width: 100%; border-collapse: collapse; font-size: 12px; }
 .meta-import__preview-table th { background: #f9fafb; padding: 4px 8px; border-bottom: 1px solid #eee; text-align: left; font-weight: 600; color: #666; }
 .meta-import__preview-table td { padding: 4px 8px; border-bottom: 1px solid #f5f5f5; }
+.meta-import__imported { margin-inline-end: 6px; color: #2f7d32; white-space: nowrap; }
 .meta-import__more { text-align: center; color: #999; font-style: italic; }
 .meta-import__importing { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 40px 20px; }
 .meta-import__result { padding: 12px; border-radius: 8px; margin-bottom: 12px; }
