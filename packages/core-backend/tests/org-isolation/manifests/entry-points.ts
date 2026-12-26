@@ -112,7 +112,7 @@ export const ENTRIES: Readonly<Record<string, readonly RowData[]>> = {
     ['POST /api/auth/login', { auth: 'none', org: 'none' }],
     ['POST /api/auth/login/dingtalk/container', { status: 'gap', owner: 'MO-H8c', auth: 'signed-ticket', org: 'none' }],
     'POST /api/auth/logout',
-    'GET /api/auth/me',
+    ['GET /api/auth/me', { org: 'none' }],
     'POST /api/auth/password/change',
     ['POST /api/auth/refresh-token', { auth: 'signed-ticket', org: 'none' }],
     ['POST /api/auth/register', { auth: 'none', org: 'none' }],
