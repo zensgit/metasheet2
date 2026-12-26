@@ -4,6 +4,7 @@ import { isRowDerivationActive } from './lineDerivation'
 import { formatRecordLinkDisplay } from './recordLinkField'
 import { unknownUserLabel } from './components/approvalPickerLabels'
 import { formatApprovalInstant } from './instantDisplay'
+import { offsetFreeWallClockMs } from './dateRangeField'
 
 /**
  * Pure (Element-Plus-free) helpers for the `detail` / sub-form (明细/子表单) field type.
@@ -479,6 +480,12 @@ function formatCivilDate(value: unknown, isZh: boolean): string | null {
   return calendarDay.toLocaleDateString(displayLocale(isZh), { timeZone: 'UTC' })
 }
 
+function formatOffsetFreeWallClock(value: unknown, isZh: boolean): string | null {
+  const ms = offsetFreeWallClockMs(value)
+  if (ms === null) return null
+  return new Date(ms).toLocaleString(displayLocale(isZh), { timeZone: 'UTC' })
+}
+
 /** O-8 / F8-1: the list separator used when several display values share one cell. */
 function displayListSeparator(isZh: boolean): string {
   return isZh ? '、' : ', '
@@ -655,8 +662,14 @@ function formatDisplayValue(
         const { start, end } = value as { start?: unknown; end?: unknown }
         if (start !== undefined && end !== undefined) {
           // T4a-E2: a `dateType: 'date'` range stores civil `YYYY-MM-DD` endpoints — same rendering
-          // as a `date` field. The time-of-day granularities keep the instant path.
-          const civil = field.props?.dateType === 'date'
+          // as a `date` field. An offset-free pair keeps its wall times even across a DST gap.
+          const dateType = field.props?.dateType
+          if (dateType === 'date_half_day' || dateType === 'date_minute') {
+            const startWall = formatOffsetFreeWallClock(start, isZh)
+            const endWall = formatOffsetFreeWallClock(end, isZh)
+            if (startWall !== null && endWall !== null) return `${startWall} ~ ${endWall}`
+          }
+          const civil = dateType === 'date'
           const endpoint = (raw: unknown) => (civil ? formatCivilDate(raw, isZh) : null) ?? formatDisplayDate(raw, isZh)
           return `${endpoint(start)} ~ ${endpoint(end)}`
         }

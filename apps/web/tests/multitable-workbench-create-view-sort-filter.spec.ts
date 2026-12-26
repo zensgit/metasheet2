@@ -116,7 +116,7 @@ vi.mock('../src/multitable/components/MetaSheetViewRail.vue', () => ({ default: 
 // reorder-field and the header / footer events that write view settings.
 const gridTableProbe = vi.hoisted(() => ({
   emitReorder: null as null | ((fromId: string, toId: string) => void),
-  emit: null as null | ((event: 'toggle-sort' | 'set-frozen' | 'set-frozen-rows' | 'set-aggregation' | 'resize-column' | 'toggle-group', ...args: unknown[]) => void),
+  emit: null as null | ((event: 'toggle-sort' | 'set-frozen' | 'set-frozen-rows' | 'set-aggregation' | 'resize-column' | 'toggle-group' | 'set-page-size', ...args: unknown[]) => void),
 }))
 vi.mock('../src/multitable/components/MetaGridTable.vue', () => ({
   default: defineComponent({
@@ -130,7 +130,7 @@ vi.mock('../src/multitable/components/MetaGridTable.vue', () => ({
       columnWidths: { type: Object, default: () => ({}) },
       visibleFields: { type: Array, default: () => [] },
     },
-    emits: ['reorder-field', 'toggle-sort', 'set-frozen', 'set-frozen-rows', 'set-aggregation', 'resize-column', 'toggle-group'],
+    emits: ['reorder-field', 'toggle-sort', 'set-frozen', 'set-frozen-rows', 'set-aggregation', 'resize-column', 'toggle-group', 'set-page-size'],
     setup(props, { emit }) {
       gridTableProbe.emitReorder = (fromId: string, toId: string) => emit('reorder-field', fromId, toId)
       gridTableProbe.emit = (event, ...args) => emit(event, ...args)
@@ -267,6 +267,7 @@ type ViewPermission = { canAccess: boolean; canConfigure: boolean; canDelete: bo
 function setup(opts: {
   personal?: boolean; extraView?: boolean; readOnlyViews?: string[]; galleries?: boolean
   viewPermissions?: Record<string, ViewPermission>; loadedViewPermissions?: Record<string, ViewPermission>
+  fields?: typeof FIELDS
 } = {}) {
   // In-memory view store behind the grid's client (POST /views stores `{}` facets for a blank create).
   const store: Record<string, StoredView> = opts.personal || opts.extraView
@@ -302,7 +303,7 @@ function setup(opts: {
     if (held && held.viewId === vid) await held.gate
     const view = store[vid]
     return {
-      fields: FIELDS,
+      fields: opts.fields ?? FIELDS,
       rows: [],
       view: view ? JSON.parse(JSON.stringify(view)) : undefined,
       page: { offset: 0, limit: 50, total: 0, hasMore: false },
@@ -391,7 +392,7 @@ function setup(opts: {
       createField: vi.fn(),
       preparePersonField: vi.fn(),
       updateField: vi.fn(),
-      listFields: vi.fn(async () => ({ fields: FIELDS })),
+      listFields: vi.fn(async () => ({ fields: opts.fields ?? FIELDS })),
       deleteField: vi.fn(),
       createView,
       deleteView,
@@ -399,7 +400,7 @@ function setup(opts: {
       submitForm: vi.fn(),
     },
     sheets: ref([{ id: 'sheet_orders', baseId: 'base_ops', name: 'Orders', description: null }]),
-    fields: ref(FIELDS),
+    fields: ref(opts.fields ?? FIELDS),
     views,
     activeBaseId: ref('base_ops'),
     activeSheetId,
@@ -1268,10 +1269,10 @@ describe('MultitableWorkbench: a view whose shared settings this member may not 
   })
 
   // The grant is lowered while the view is open: the page still offers the settings, the server refuses them.
-  async function mountThenLowerGrant(viewId = 'view_grid') {
+  async function mountThenLowerGrant(viewId = 'view_grid', fields = FIELDS) {
     const FULL = { canAccess: true, canConfigure: true, canDelete: true }
     const loadedViewPermissions = { view_grid: FULL, view_gal_a: FULL }
-    const env = await mountWorkbench({ galleries: true, loadedViewPermissions })
+    const env = await mountWorkbench({ galleries: true, fields, loadedViewPermissions })
     env.activeViewId.value = viewId
     await flushUi()
     expect(gridStub(container!)?.dataset.viewLockedHint ?? '').toBe('')
@@ -1379,6 +1380,74 @@ describe('MultitableWorkbench: a view whose shared settings this member may not 
     await flushUi()
     expect(env.workbenchUpdateView).toHaveBeenCalledTimes(2)
     expect(showErrorSpy.mock.calls).toEqual([['更改未能保存到视图'], ['更改未能保存到视图']])
+  })
+
+  it('allows page size changes after the shared view locks without applying an invalid date', async () => {
+    const invalidCopy = 'Correct the invalid date or time before applying filters.'
+    const existingKeys = new Set(Object.keys(localStorage))
+    try {
+      const env = await mountThenLowerGrant('view_grid', [...FIELDS, { id: 'fld_due', name: 'Due', type: 'date' }])
+      filterTrigger(container!).click()
+      await flushUi()
+      const fieldSelect = document.querySelector('.meta-toolbar__filter-panel select[aria-label="Filter field"]') as HTMLSelectElement
+      fieldSelect.value = 'fld_due'
+      fieldSelect.dispatchEvent(new Event('change'))
+      await flushUi()
+      const typed = document.querySelector('.meta-toolbar__filter-panel [data-ms-date] input') as HTMLInputElement
+      typed.value = '2027-02-29'
+      typed.dispatchEvent(new Event('input', { bubbles: true }))
+      await flushUi()
+      expect(typed.getAttribute('aria-invalid')).toBe('true')
+      expect(document.querySelector('.meta-toolbar__filter-invalid')?.textContent?.trim()).toBe(invalidCopy)
+      filterTrigger(container!).click()
+      await flushUi()
+      expect(document.querySelector('.meta-toolbar__filter-panel')).toBeNull()
+
+      const readsWhileEditable = env.loadView.mock.calls.length
+      gridTableProbe.emit!('set-page-size', 100)
+      await flushUi()
+      expect(env.loadView).toHaveBeenCalledTimes(readsWhileEditable)
+      expect(env.updateView).not.toHaveBeenCalled()
+      expect(env.workbenchUpdateView).not.toHaveBeenCalled()
+
+      await resizeTitle(280)
+      expect(showErrorSpy.mock.calls).toEqual([[HINT_EN]])
+      expect(gridStub(container!).dataset).toMatchObject({ sortLocked: 'true', viewLockedHint: HINT_EN })
+      expect(env.loadView.mock.calls.at(-1)?.[0]).toMatchObject({ viewId: 'view_grid', sheetId: 'sheet_orders' })
+      expect(env.updateView).not.toHaveBeenCalled()
+      expect(env.workbenchUpdateView).toHaveBeenCalledTimes(1)
+      expect(env.store.view_grid.filterInfo).toEqual(allRecords().filterInfo)
+
+      filterTrigger(container!).click()
+      await flushUi()
+      const panel = document.querySelector('.meta-toolbar__filter-panel') as HTMLFieldSetElement | null
+      const kept = panel?.querySelector('[data-ms-date] input') as HTMLInputElement | null
+      expect(panel?.tagName).toBe('FIELDSET')
+      expect(panel?.disabled).toBe(true)
+      expect(toolbarHint()).toBe(HINT_EN)
+      expect(kept?.value).toBe('2027-02-29')
+      expect(kept?.getAttribute('aria-invalid')).toBe('true')
+      expect(panel?.querySelector('.meta-toolbar__filter-invalid')?.textContent?.trim()).toBe(invalidCopy)
+
+      const readsWhileLocked = env.loadView.mock.calls.length
+      gridTableProbe.emit!('set-page-size', 200)
+      await flushUi()
+      expect(env.loadView).toHaveBeenCalledTimes(readsWhileLocked + 1)
+      expect(env.loadView.mock.calls.at(-1)?.[0]).toMatchObject({
+        sheetId: 'sheet_orders', viewId: 'view_grid', offset: 0, limit: 200,
+      })
+      expect(env.updateView).not.toHaveBeenCalled()
+      expect(env.workbenchUpdateView).toHaveBeenCalledTimes(1)
+      expect(env.store.view_grid.filterInfo).toEqual(allRecords().filterInfo)
+      expect(kept?.isConnected).toBe(true)
+      expect(kept?.value).toBe('2027-02-29')
+      expect(kept?.getAttribute('aria-invalid')).toBe('true')
+      expect(panel?.querySelector('.meta-toolbar__filter-invalid')?.textContent?.trim()).toBe(invalidCopy)
+    } finally {
+      for (const key of Object.keys(localStorage)) {
+        if (!existingKeys.has(key) && key.startsWith('metasheet:multitable:grid-page-size:') && key.endsWith(':sheet_orders')) localStorage.removeItem(key)
+      }
+    }
   })
 })
 
