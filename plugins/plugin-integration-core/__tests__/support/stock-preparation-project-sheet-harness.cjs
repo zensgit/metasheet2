@@ -1,6 +1,7 @@
 'use strict'
 
-const freshProjectWriteLock = () => require('./stock-preparation-project-write-lock-kit.cjs').createInMemoryProjectWriteLock({ timers: 'real' }).lock
+const freshProjectWriteLock = () => require('./stock-preparation-project-write-lock-kit.cjs').createInMemoryProjectWriteLock({ timers: 'real' })
+const { PROJECT_WRITE_LOCK_TABLE } = require('../../lib/stock-preparation-project-write-lock.cjs')
 
 const { consumableMap } = require('./consumable-storage.cjs')
 
@@ -45,7 +46,7 @@ function clone(value) {
 }
 
 /** One in-memory db for BOTH stores, table by table. */
-function makeMemoryDb() {
+function makeMemoryDb(lockDb) {
   const tables = new Map()
   const calls = []
   // S4 fix round 1: the advisory lock is a REAL per-key FIFO mutex here, released when the
@@ -78,6 +79,10 @@ function makeMemoryDb() {
       const releases = []
       const trx = {
         ...api,
+        async setLocalLockTimeout(ms) {
+          assert.ok(Number.isInteger(ms) && ms > 0)
+          calls.push('setLocalLockTimeout')
+        },
         async setTransactionIsolationLevel(level) {
           calls.push('isolation:' + level)
         },
@@ -124,7 +129,12 @@ function makeMemoryDb() {
     },
     async countRows(table, where) { calls.push(`countRows:${table}`); return rowsOf(table).filter((r) => matches(r, where)).length },
     // S4: the lifecycle transitions read the row FOR UPDATE and write with a compare-and-set where.
-    async selectOneForUpdate(table, where) { calls.push(`selectOneForUpdate:${table}`); return rowsOf(table).find((r) => matches(r, where)) || null },
+    async selectOneForUpdate(table, where) {
+      calls.push(`selectOneForUpdate:${table}`)
+      // Lifecycle transactions pin the actual lease row owned by the write-lock kit.
+      if (table === PROJECT_WRITE_LOCK_TABLE && lockDb) return lockDb.selectOne(table, where)
+      return rowsOf(table).find((r) => matches(r, where)) || null
+    },
     async updateRow(table, set, where) {
       calls.push(`updateRow:${table}`)
       const hit = rowsOf(table).filter((r) => matches(r, where))
@@ -457,7 +467,7 @@ function inertService(methods) {
   return service
 }
 
-function baseServices(sourceAdapter) {
+function baseServices(sourceAdapter, lock = freshProjectWriteLock().lock) {
   const system = (input = {}) => ({
     id: input.id,
     tenantId: input.tenantId,
@@ -469,7 +479,7 @@ function baseServices(sourceAdapter) {
   })
   return {
     // Batch-refresh phase 0 step 1: apply holds the project write lease (fails closed 501 without the lock).
-    stockPreparationProjectWriteLock: freshProjectWriteLock(),
+    stockPreparationProjectWriteLock: lock,
     externalSystemRegistry: {
       ...inertService(['upsertExternalSystem', 'deleteExternalSystem', 'listExternalSystems']),
       async getExternalSystem(input = {}) { return system(input) },
@@ -536,7 +546,8 @@ function mountProjectSheetRoutes({
   if (envObjectId) seedObject(provisioning, staging, envObjectId, envExtFieldIds)
   const records = makeRecordsApi({ provisioning })
   const source = makeSourceAdapter(projectNo)
-  const db = makeMemoryDb()
+  const { db: lockDb, lock } = freshProjectWriteLock()
+  const db = makeMemoryDb(lockDb)
   const context = {
     services: { stockPreparationProjectWriterActivity: writerActivity },
     api: {
@@ -557,7 +568,7 @@ function mountProjectSheetRoutes({
       ...configExtras,
     },
   }
-  const services = Object.assign(baseServices(source.adapter), serviceExtras)
+  const services = Object.assign(baseServices(source.adapter, lock), serviceExtras)
   services.stockPreparationAuditStore = {
     async append(entry) {
       auditInternals.assertValuesFreeDetail(entry.detail)
@@ -634,7 +645,7 @@ function mountProjectSheetRoutes({
   }
   httpRoutes.registerIntegrationRoutes({ context, services, logger })
   return {
-    routes, auditAppends, provisioning, records, source, db, context, staging, tenantDirectoryCalls,
+    routes, auditAppends, provisioning, records, source, db, lockDb, context, staging, tenantDirectoryCalls,
     // PR-3a: the governance environment the routes consult (null when the suite opted out).
     refresh,
     // PR B: the service objects the routes captured at mount, so a suite can patch one in place (a registry

@@ -539,8 +539,14 @@ test('A-08 the §6 route table on one archived project: every write row refuses 
 
     // RESTORE → the same lane is open again (positive control for every 409 above).
     assert.equal((await restore(h, PULLER)).statusCode, 200)
-    const planned = await projectSheet.call(h.routes, 'POST', PLAN_PATH, { user: PLATFORM_ADMIN, params: jobParams('job-s4-plan'), body: {}, query: { tenantId: TENANT } })
-    assert.equal(planned.statusCode, 200, `the plan runs again after restore: ${JSON.stringify(planned.body)}`)
+    // Both lifecycle leases advanced the epoch. A fresh expansion can plan, the old one is stale.
+    const plan = jobId => projectSheet.call(h.routes, 'POST', PLAN_PATH, { user: PLATFORM_ADMIN, params: jobParams(jobId), body: {}, query: { tenantId: TENANT } })
+    const stale = await plan('job-s4-plan')
+    assert.equal(stale.statusCode, 409)
+    assert.equal(stale.body.error.code, 'STOCK_PREP_PROJECT_PLAN_SUPERSEDED')
+    assert.equal(stale.body.error.details.reason, 'expansion_stale')
+    await seedPlannedExpansionJob(h, { jobId: 'job-s4-restored', target: projectTarget })
+    assert.equal((await plan('job-s4-restored')).statusCode, 200)
     assert.equal((await dryRun(h)).statusCode, 200)
   } finally {
     h.restore()
@@ -607,6 +613,147 @@ test('A-10 (fix round 1) the create-replay race: an archive after the unlocked r
     assert.equal(archived.statusCode, 200, `the archive then goes through: ${JSON.stringify(archived.body)}`)
     assert.equal(h.registryRows()[0].status, 'archived')
     assert.deepEqual(h.auditAppends.map((entry) => entry.action), ['project_target_grant', 'project_target_archive'], 'the heal finished (and was audited) before the archive')
+  } finally { h.restore() }
+})
+
+const expireLease = (h, scopeKey, time = 0) => h.lockDb.updateRow(swlLockLib.PROJECT_WRITE_LOCK_TABLE,
+  { lease_expires_at: new Date(time).toISOString() }, { scope_key: scopeKey })
+
+test('A-11 archive and restore refuse a live or grace-period writer, then take over an abandoned lease', async () => {
+  for (const run of [archive, restore]) {
+    const h = mount()
+    try {
+      const { sheetId } = h.seedRegistryRow(PROJECT, { archived: run === restore })
+      const key = h.projectWriteLock.scopeKeyFor(sheetId)
+      await h.projectWriteLock.acquire(key, { purpose: 'large_apply_chunk', tenantId: TENANT })
+      for (const inGrace of [false, true]) {
+        if (inGrace) await expireLease(h, key, Date.now() - 1000)
+        const res = await run(h, PULLER)
+        assert.equal(res.statusCode, 409)
+        assert.equal(res.body.error.code, 'STOCK_PREP_PROJECT_WRITE_LOCKED')
+        assert.ok(![PROJECT, TENANT, sheetId].some(value => JSON.stringify(res.body).includes(value)))
+        assert.equal(h.registryRows()[0].status, run === restore ? 'archived' : 'active')
+        assert.equal(h.auditAppends.length, 0)
+      }
+      await expireLease(h, key)
+      assert.equal((await run(h, PULLER)).statusCode, 200)
+      const state = await h.projectWriteLock.readState(key)
+      assert.equal(state.lastInterruptedPurpose, 'large_apply_chunk')
+      assert.equal(state.leaseHeld, false)
+      assert.equal(h.auditAppends.length, 1)
+    } finally { h.restore() }
+  }
+})
+
+test('A-12 archive and restore fail closed without the write lock service', async () => {
+  const h = mount({ serviceExtras: { stockPreparationProjectWriteLock: null } })
+  try {
+    h.seedRegistryRow(PROJECT)
+    h.seedRegistryRow(OTHER_PROJECT, { archived: true })
+    for (const [run, no] of [[archive, PROJECT], [restore, OTHER_PROJECT]]) {
+      const res = await run(h, PULLER, no)
+      assert.equal(res.statusCode, 501)
+      assert.equal(res.body.error.code, 'STOCK_PREP_PROJECT_WRITE_LOCK_UNAVAILABLE')
+    }
+    assert.deepEqual(h.registryRows().map(row => row.status), ['active', 'archived'])
+    assert.equal(h.auditAppends.length, 0)
+  } finally { h.restore() }
+})
+
+test('A-13 a lifecycle lease taken over while waiting for the tenant lock cannot change the registry', async () => {
+  const h = mount()
+  try {
+    const { sheetId } = h.seedRegistryRow(PROJECT)
+    const key = h.projectWriteLock.scopeKeyFor(sheetId)
+    const transaction = h.db.transaction
+    h.db.transaction = fn => transaction(async trx => {
+      const take = trx.advisoryXactLock
+      trx.advisoryXactLock = async name => {
+        await expireLease(h, key)
+        await h.projectWriteLock.acquire(key, { purpose: 'small_apply', tenantId: TENANT })
+        await take(name)
+      }
+      return fn(trx)
+    })
+    const res = await archive(h, PULLER)
+    assert.equal(res.statusCode, 409)
+    assert.equal(res.body.error.code, 'STOCK_PREP_PROJECT_WRITE_LEASE_LOST')
+    assert.equal(h.registryRows()[0].status, 'active')
+    assert.equal(h.auditAppends.length, 0)
+    assert.equal((await h.projectWriteLock.readState(key)).leasePurpose, 'small_apply')
+  } finally { h.restore() }
+})
+
+test('A-14 carry rechecks the project after acquiring the lease, before reading or patching records', async () => {
+  const h = mount()
+  try {
+    const { sheetId, objectId } = h.seedRegistryRow(PROJECT)
+    const componentSourceId = 'component'
+    const key = step => JSON.stringify({ projectNo: PROJECT, componentSourceId, parentSourceId: null, path: [step, componentSourceId] })
+    const decision = {
+      decision: 'carry_via_confirm', idempotencyKey: key('new'), sourceIdempotencyKey: key('old'),
+      componentSourceId, carryKey: 'component_source_id', manualRowReattach: 'propose_confirm',
+      carryFields: ['notes'], writeVia: 'k2_confirm', requiresConfirm: true, carry: true,
+    }
+    for (const [step, active] of [['old', false], ['new', true]]) {
+      const row = { projectNo: PROJECT, componentSourceId, active, idempotencyKey: key(step) }
+      if (!active) row.notes = 'synthetic'
+      const data = Object.fromEntries(Object.entries(row).map(([field, value]) => [h.provisioning.getFieldId(h.staging, objectId, field), value]))
+      await h.records.createRecord({ sheetId, data })
+    }
+    h.records.calls.length = 0
+    h.lockDb.pauses.selectOne = async () => {
+      delete h.lockDb.pauses.selectOne
+      assert.equal((await archive(h, PULLER)).statusCode, 200)
+    }
+    const carry = () => projectSheet.call(h.routes, 'POST', CARRY_PATH, { user: PLATFORM_ADMIN, body: { decision } })
+    const res = await carry()
+    assert.equal(h.registryRows()[0].status, 'archived')
+    assert.equal(res.statusCode, 409)
+    assert.equal(res.body.error.code, 'STOCK_PREPARATION_PROJECT_ARCHIVED')
+    assert.equal(h.records.calls.length, 0)
+    assert.equal((await h.projectWriteLock.readState(h.projectWriteLock.scopeKeyFor(sheetId))).leaseHeld, false)
+    assert.equal((await restore(h, PULLER)).statusCode, 200)
+    assert.equal((await carry()).statusCode, 200)
+    assert.equal(h.records.calls.filter(([op]) => op === 'patchRecord').length, 1)
+  } finally { h.restore() }
+})
+
+test('A-15 manual writer blocks the registration after the lease row is pinned; timeout is busy and releases the lease', async () => {
+  const h = mount()
+  try {
+    const { sheetId } = h.seedRegistryRow(PROJECT)
+    const readLocked = h.db.selectOneForUpdate
+    const order = []
+    h.db.selectOneForUpdate = async (table, where) => {
+      order.push(table)
+      if (table === projectSheet.PROJECT_TARGET_TABLE) throw Object.assign(new Error('synthetic timeout'), { code: '55P03' })
+      return readLocked(table, where)
+    }
+    const res = await archive(h, PULLER)
+    assert.deepEqual(order, [swlLockLib.PROJECT_WRITE_LOCK_TABLE, projectSheet.PROJECT_TARGET_TABLE])
+    assert.equal(res.statusCode, 409)
+    assert.equal(res.body.error.code, 'STOCK_PREP_PROJECT_WRITE_LOCKED')
+    assert.equal(h.registryRows()[0].status, 'active')
+    assert.equal(h.auditAppends.length, 0)
+    assert.equal((await h.projectWriteLock.readState(h.projectWriteLock.scopeKeyFor(sheetId))).leaseHeld, false)
+  } finally { h.restore() }
+})
+
+test('A-16 selected dispatch excludes only its own project sheet', async () => {
+  const h = mount()
+  try {
+    const { sheetId } = h.seedRegistryRow(PROJECT)
+    h.seedRegistryRow(OTHER_PROJECT)
+    const { withSelectedDispatchWriteFence } = require('../lib/stock-preparation-selected-dispatch-service.cjs')
+    const dispatch = withSelectedDispatchWriteFence(h.projectWriteLock, fence => fence)
+    await dispatch({ ctx: { scope: { tenantId: TENANT, sheetId } }, operationId: 'synthetic' }, async () => {
+      const busy = await archive(h, PULLER)
+      assert.equal(busy.statusCode, 409)
+      assert.equal(busy.body.error.code, 'STOCK_PREP_PROJECT_WRITE_LOCKED')
+      assert.equal((await archive(h, PULLER, OTHER_PROJECT)).statusCode, 200)
+    })
+    assert.deepEqual(h.registryRows().map(row => row.status), ['active', 'archived'])
   } finally { h.restore() }
 })
 

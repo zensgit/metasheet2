@@ -18,6 +18,8 @@
 //   LP-14..15  resuming old checkpoints across skips
 //   LP-16  the notice about held rows stays until a complete preview or a write says otherwise, in both lanes
 //   LP-17  a batch of held rows only is not an unfinished write
+//   LP-18..20  archive and a writer race in either order, on both lanes
+//   LP-21  an unreadable registration fails closed before the token is spent
 //
 // Synthetic values only.
 
@@ -85,6 +87,7 @@ async function world({ lines, handoff }, run) {
     mark: (at = new Date(0)) => w.store.recordPullOutcome({ tenantId: TENANT, projectNo: PROJECT, outcome: UNFINISHED[0], code: UNFINISHED[1], at }),
     stored: ({ applyJobId }) => [...h.context.storage.values()].find((job) => job.jobId === applyJobId),
     apply: ({ dryRunToken }) => call('POST', '/api/integration/table-actions/:actionId/apply', { body: { parameters: { projectNo: PROJECT }, confirm: { dryRunToken } } }),
+    archive: () => call('POST', '/api/integration/stock-preparation/projects/:projectNo/target/archive', { user: COLLEAGUE, body: { confirmProjectNo: PROJECT } }),
     async dryRun(user) { return ok(await call('POST', '/api/integration/table-actions/:actionId/dry-run', { user, body: { parameters: { projectNo: PROJECT } } })) },
     async plan(user) {
       const { jobId } = ok(await call('POST', JOBS_PATH, { user, body: { parameters: { projectNo: PROJECT } } }), 202)
@@ -568,6 +571,89 @@ test('LP-17 a batch of held rows only does not mark the write as unfinished', as
     assert.equal((await w.batch(job, PULLER)).body.data.status, 'paused')
     assert.equal(w.creates(), 0)
     assert.deepEqual(w.lastPull(), HELD)
+  })
+})
+
+test('LP-18 archive during the apply source re-read is busy before the first row lands', async () => {
+  await world({ lines: numbered(2) }, async (w) => {
+    const preview = await w.dryRun()
+    const adapter = w.h.services.adapterRegistry.createAdapter()
+    const read = adapter.read
+    let duringRead
+    adapter.read = async (input) => {
+      adapter.read = read
+      const response = await w.archive()
+      duringRead = [response.statusCode, response.body.error?.code, w.row().status, w.creates()]
+      return read(input)
+    }
+    const applied = await w.apply(preview)
+    assert.deepEqual(duringRead, [409, 'STOCK_PREP_PROJECT_WRITE_LOCKED', 'active', 0])
+    assert.equal(applied.body.data.apply.status, 'succeeded')
+    assert.equal(w.creates(), 2)
+    assert.equal((await w.archive()).statusCode, 200)
+    assert.equal((await w.apply(preview)).body.error.code, 'STOCK_PREPARATION_PROJECT_ARCHIVED')
+    assert.equal(w.creates(), 2)
+  })
+})
+
+test('LP-19 archive is busy during a chunk, succeeds between chunks and stops the next one', async () => {
+  await world({ lines: numbered(101) }, async (w) => {
+    const job = await w.approve(PULLER)
+    let busy
+    w.onCreate = async () => {
+      w.onCreate = null
+      busy = await w.archive()
+    }
+    const first = await w.batch(job, PULLER)
+    assert.equal(busy.statusCode, 409)
+    assert.equal(busy.body.error.code, 'STOCK_PREP_PROJECT_WRITE_LOCKED')
+    assert.equal(first.body.data.status, 'paused')
+    assert.equal((await w.archive()).statusCode, 200)
+    assert.equal((await w.batch(job, PULLER)).body.error.code, 'STOCK_PREPARATION_PROJECT_ARCHIVED')
+    assert.equal(w.creates(), 100)
+    assert.equal(w.stored(job).checkpoint.completedChunks, 1)
+  })
+})
+
+for (const large of [false, true]) {
+  test(`LP-20 ${large ? 'chunk' : 'apply'} rechecks an archive committed between resolution and lease acquisition`, async () => {
+    await world({ lines: numbered(2) }, async (w) => {
+      const plan = large ? await w.approve(PULLER) : await w.dryRun()
+      const get = w.store.get
+      let archived
+      w.store.get = async (scope) => {
+        w.store.get = get
+        const snapshot = await get(scope)
+        archived = await w.archive()
+        return snapshot
+      }
+      const result = large ? await w.batch(plan, PULLER) : await w.apply(plan)
+      assert.equal(archived.statusCode, 200)
+      assert.equal(result.statusCode, 409)
+      assert.equal(result.body.error.code, 'STOCK_PREPARATION_PROJECT_ARCHIVED')
+      assert.equal(w.creates(), 0)
+      if (large) assert.equal(w.stored(plan).checkpoint.completedChunks, 0)
+    })
+  })
+}
+
+test('LP-21 a failed in-lease registration read exposes no host error and leaves the preview usable', async () => {
+  await world({ lines: numbered(2) }, async (w) => {
+    const preview = await w.dryRun()
+    const get = w.store.get
+    const lock = w.h.projectWriteLock
+    const key = lock.scopeKeyFor(w.row().sheet_id)
+    w.store.get = async (scope) => {
+      if ((await lock.readState(key)).leaseHeld) throw Object.assign(new Error('synthetic internal failure'), { status: 503 })
+      return get(scope)
+    }
+    const refused = await w.apply(preview)
+    assert.equal(refused.statusCode, 503)
+    assert.equal(refused.body.error.code, 'STOCK_PREPARATION_PROJECT_TARGET_STORE_UNAVAILABLE')
+    assert.ok(!JSON.stringify(refused.body).includes('synthetic internal failure'))
+    assert.equal(w.creates(), 0)
+    w.store.get = get
+    assert.equal((await w.apply(preview)).body.data.apply.status, 'succeeded')
   })
 })
 

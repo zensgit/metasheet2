@@ -43,6 +43,7 @@ import {
 import {
   MANUAL_ROW_PARENT_LOCK_MISSING_MESSAGE,
   MANUAL_ROW_PARENT_REFUSAL_MESSAGES,
+  MANUAL_ROWS_PROJECT_TARGET_SQL,
   MANUAL_ROWS_REFUSAL_MESSAGES,
   STOCK_PREP_MANUAL_PARENT_INVALID_CODE,
   STOCK_PREP_MANUAL_FIELDS_NOT_FILLABLE_MESSAGE,
@@ -680,6 +681,26 @@ describe('G-06 the create: the pair check, and the transaction\'s re-check of th
 describe('G-07 the edit transaction\'s re-check — P5 on the locked, merged row', () => {
   const manualRecord = (sheet: FakeSheet, id: string, cells: Record<string, unknown>) =>
     fake.addRecord(sheet, id, { projectNo: MR_PROJECT_NO, idempotencyKey: `${MANUAL_ROW_KEY_V1_PREFIX}${id}`, active: true, componentName: 'SYN', totalQuantity: 1, ...cells }, 'u_mrp1_writer')
+
+  it.each(['create', 'copy', 'edit'] as const)('manual %s refuses immediately when archive or restore holds the registration', async (operation) => {
+    const sheet = await sheetOf(S.PREG)
+    const row = manualRecord(S.PREG, 'rec_manual_lifecycle', {})
+    const source = operation === 'copy' ? { recordId: row.id, version: row.version } : undefined
+    // A plain read still sees the active version while the transition has the row FOR UPDATE.
+    const duringTransition = async (sql: string, params?: unknown[]) => {
+      if (sql === `${MANUAL_ROWS_PROJECT_TARGET_SQL} FOR KEY SHARE NOWAIT`) {
+        throw Object.assign(new Error('synthetic lock conflict'), { code: '55P03' })
+      }
+      return fake.pool.query(sql, params)
+    }
+    const check = operation === 'edit'
+      ? assertManualRowEditInTransaction(duringTransition, sheet, row.id)
+      : assertManualRowCreateInTransaction(duringTransition, mintManualRowCreateExtension(sheet, operation, undefined, source), S.PREG.fields)
+    await expect(check).rejects.toMatchObject({
+      status: 503, reason: 'registry_unreadable', message: MANUAL_ROWS_REFUSAL_MESSAGES.registry_unreadable,
+    })
+  })
+
   const recheck = async (sheetKey: string, recordId: string, changes?: Record<string, unknown>) => {
     const sheet = await sheetOf(S[sheetKey])
     try {
