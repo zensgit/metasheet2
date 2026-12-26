@@ -15866,6 +15866,7 @@ function requireStockPreparationAudit() {
           roleId,
           ...(Object.prototype.hasOwnProperty.call(body, 'name') ? { name: body.name } : {}),
           ...(Object.prototype.hasOwnProperty.call(body, 'permissionCodes') ? { permissionCodes: body.permissionCodes } : {}),
+          ...(Object.prototype.hasOwnProperty.call(body, 'expectedPermissionCodes') ? { expectedPermissionCodes: body.expectedPermissionCodes } : {}),
         })
         return sendOk(res, updated)
       })

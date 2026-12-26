@@ -207,6 +207,7 @@ import {
   setStockPrepMemberAdmission,
   stockPrepMembersErrorPlain,
   updateStockPrepCustomRole,
+  type StockPrepCustomRolePatch,
   type StockPrepMembersAuditEntry,
   type StockPrepMembersReadOutcome,
   type StockPrepMembersRole,
@@ -248,7 +249,7 @@ function syncEdits(): void {
   for (const role of view.value?.customRoles ?? []) {
     const codes = role.permissionCodes.filter((code) => editableCodes.value.includes(code))
     edits[role.id] = { name: role.name ?? '', codes: [...codes] }
-    baselines[role.id] = { name: (role.name ?? '').trim(), codes: [...codes] }
+    baselines[role.id] = { name: (role.name ?? '').trim(), codes: [...role.permissionCodes] }
     tableTicks[role.id] = []
   }
 }
@@ -331,10 +332,15 @@ function saveRole(roleId: string): void {
   const baseline = baselines[roleId] ?? { name: '', codes: [] }
   const name = edit.name.trim()
   const codes = edit.codes.filter((code) => editableCodes.value.includes(code))
-  const patch: { name?: string; permissionCodes?: string[] } = {}
+  const patch: StockPrepCustomRolePatch = {}
   if (name !== baseline.name) patch.name = name
-  const sameCodes = codes.length === baseline.codes.length && codes.every((code) => baseline.codes.includes(code))
-  if (!sameCodes) patch.permissionCodes = codes
+  // Compare only the checkboxes this grantor can edit, but guard the entire set read from the server.
+  const original = baseline.codes.filter((code) => editableCodes.value.includes(code))
+  const sameCodes = codes.length === original.length && codes.every((code) => original.includes(code))
+  if (!sameCodes) {
+    patch.permissionCodes = codes
+    patch.expectedPermissionCodes = baseline.codes
+  }
   if (patch.name === undefined && patch.permissionCodes === undefined) {
     failure.value = null
     notice.value = { zh: '没有需要保存的修改。', en: 'Nothing to save.' }
