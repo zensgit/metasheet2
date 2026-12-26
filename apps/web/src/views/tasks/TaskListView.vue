@@ -823,8 +823,9 @@ async function reloadBoardAutomatically(isCurrent: () => boolean): Promise<void>
 
 async function focusAfterBoardRefresh(): Promise<void> {
   await nextTick()
-  // The items error has no retry button once the board is gone.
-  if (itemsResult.value.kind === 'unavailable' && document.activeElement === document.body) {
+  // Switching accounts or lists also unmounts the board while the new list loads.
+  const listFailed = listResult.value.kind !== 'ok' && listResult.value.kind !== 'loading'
+  if ((listFailed || itemsResult.value.kind === 'unavailable') && document.activeElement === document.body) {
     titleRef.value?.focus()
   }
 }

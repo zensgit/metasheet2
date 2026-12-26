@@ -4091,6 +4091,40 @@ describe('/tasks — the due filter, the order and the board', () => {
     }
   })
 
+  it.each(['board', 'unavailable', 'moved'] as const)('restores focus after a no-due-date retry removes the top refresh (%s)', async (outcome) => {
+    const el = await mountAt('/tasks')
+    await choose(el, 'tasks-due-filter', 'none')
+    h_.tasksReply.mockResolvedValueOnce(jsonResponse(503, {}))
+    const refresh = must(board(el)!, 'tasks-groups-refresh')
+    refresh.focus()
+    refresh.click()
+    await flush()
+    const retry = must(el, 'tasks-list-refresh')
+    expect(document.activeElement).toBe(retry)
+
+    const groups = deferred<Response>()
+    h_.userGroupsReply.mockReturnValueOnce(groups.promise)
+    expect(retry.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))).toBe(true)
+    retry.click()
+    await flush()
+    expect(retry.isConnected).toBe(false)
+    expect(board(el)).toBeNull()
+    if (outcome === 'moved') {
+      const search = must(el, 'tasks-search-input')
+      search.focus()
+      search.blur()
+    }
+    groups.resolve(outcome === 'unavailable' ? jsonResponse(503, {}) : page(userGroups, ''))
+    await flush()
+    if (outcome === 'unavailable') {
+      must(el, 'tasks-groups-unavailable')
+      expect(document.activeElement).toBe(must(el, 'tasks-status-switch-all'))
+    } else {
+      const restored = must(board(el)!, 'tasks-groups-refresh')
+      expect(document.activeElement).toBe(outcome === 'moved' ? document.body : restored)
+    }
+  })
+
   it.each([
     ['zh', 'first'], ['en', 'first'], ['zh', 'more'], ['en', 'refresh'],
   ] as const)('explains a wider searchIn for title search alone (%s, %s)', async (locale, read) => {

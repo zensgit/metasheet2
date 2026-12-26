@@ -404,6 +404,7 @@ const emit = defineEmits<{
   'update:pending': [value: boolean]
   'org-missing': []
   'refresh-unmount': []
+  'board-ready': [refresh: HTMLButtonElement | null]
 }>()
 
 // [fe-33] each row's content is the host's: the flat list and the board render the same slot.
@@ -458,6 +459,11 @@ const tailIds = computed<string[]>(() => (model.value?.tail ?? []).filter(isLoad
 const showUnavailable = computed(
   () => props.unavailable || (props.groups !== null && props.placements !== null && baseModel.value === null),
 )
+
+// The rows can arrive before the group reads decide which toolbar to show.
+watch(refreshRef, (button) => {
+  if (button && !props.pending) emit('board-ready', model.value ? button : null)
+})
 
 const rowsById = computed(() => new Map(props.items.map((item) => [item.id, item])))
 

@@ -1900,6 +1900,77 @@ describe('TasksView detail — comment delivery', () => {
     expect(recoveryField(el, inputId).value).toBe('')
   })
 
+  it.each(['edit', 'delete'])('settles A when posting B restores the thread, before %s', async (action) => {
+    const next = comment({ id: 'next', body: 'B' })
+    const changed = comment(action === 'edit' ? { id: 'posted', body: 'edited' } : { id: 'posted', deleted: true, body: null })
+    h_.listComments.mockResolvedValueOnce(thread()).mockResolvedValueOnce({ kind: 'not_found' })
+      .mockResolvedValueOnce(thread(posted, next)).mockResolvedValueOnce(thread(changed, next))
+    h_.createComment.mockResolvedValueOnce(failed).mockResolvedValueOnce({ kind: 'ok', comment: next }).mockResolvedValueOnce(failed)
+    const el = await mountAt('/tasks/t1')
+    await post(el)
+    expect(recoveryField(el).value).toBe('hello')
+    await post(el, 'B')
+    expect(shownAll(el, 'tasks-detail-comment-body').map((node) => node.textContent)).toEqual(['hello', 'B'])
+    expect(shown(el, originalId)).toBeNull()
+    expect(h_.notifyTasksChanged).toHaveBeenCalledTimes(2)
+
+    if (action === 'edit') {
+      h_.editComment.mockResolvedValueOnce({ kind: 'ok', comment: changed })
+      clickOn(el, 'tasks-detail-comment-edit')
+      await flush()
+      typeInto(el, 'tasks-detail-comment-edit-input', 'edited')
+      clickOn(el, 'tasks-detail-comment-edit-save')
+    } else {
+      h_.deleteComment.mockResolvedValueOnce({ kind: 'ok', comment: changed })
+      clickOn(el, 'tasks-detail-comment-delete')
+      await flush()
+      clickOn(el, 'tasks-detail-comment-delete-confirm-yes')
+    }
+    await flush()
+    expect(shown(el, 'tasks-detail-comment-body')?.textContent).toBe(action === 'edit' ? 'edited' : '已删除')
+    await post(el, 'C')
+    expect(shownAll(el, originalId).map((field) => (field as HTMLTextAreaElement).value)).toEqual(['C'])
+    expect(shownAll(el, missingId)).toHaveLength(1)
+  })
+
+  it('checks earlier rows when merging a receipt after the viewer becomes known', async () => {
+    const viewer = deferred<string>()
+    h_.getCurrentUserId.mockReturnValueOnce(viewer.promise)
+    h_.listComments.mockResolvedValueOnce(thread()).mockResolvedValueOnce(thread(posted))
+    h_.createComment.mockResolvedValueOnce(failed).mockResolvedValueOnce({ kind: 'ok', comment: comment({ id: 'next', body: 'B' }) })
+    const el = await mountAt('/tasks/t1')
+    await post(el)
+    expect(recoveryField(el).value).toBe('hello')
+    viewer.resolve('u1')
+    await flush()
+    await post(el, 'B')
+    expect(h_.listComments).toHaveBeenCalledTimes(2)
+    expect(shown(el, originalId)).toBeNull()
+    expect(h_.notifyTasksChanged).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([
+    ['收到', 'receipt'], ['收到\n', 'receipt'], ['收到', 'reread'], ['收到\n', 'reread'],
+  ])('settles only the exact retry of two missing originals (%j, %s)', async (retry, source) => {
+    const originals = ['收到\n', '收到']
+    const receipt = comment({ id: 'retry', body: '收到' })
+    h_.createComment.mockResolvedValue(failed)
+    const el = await mountAt('/tasks/t1')
+    for (const body of originals) await post(el, body)
+    expect(shownAll(el, missingId)).toHaveLength(2)
+    if (source === 'receipt') h_.createComment.mockResolvedValueOnce({ kind: 'ok', comment: receipt })
+    else h_.listComments.mockResolvedValueOnce(thread(receipt))
+    await post(el, retry)
+    expect(shownAll(el, originalId)).toHaveLength(1)
+    expect(recoveryField(el).value).toBe(originals.find((body) => body !== retry))
+    expect(shown(el, missingId)).toBeTruthy()
+    h_.listComments.mockResolvedValueOnce(thread(receipt))
+    await post(el, 'other')
+    expect(shownAll(el, originalId).map((field) => (field as HTMLTextAreaElement).value))
+      .toEqual([...originals.filter((body) => body !== retry), 'other'])
+    expect(h_.notifyTasksChanged).toHaveBeenCalledTimes(1)
+  })
+
   it('keeps only the missing original when the second post is confirmed by a full read', async () => {
     const el = await postWithFailedReread()
     h_.createComment.mockResolvedValueOnce({ kind: 'error', status: 503 })
@@ -2153,6 +2224,50 @@ describe('TasksView detail — comment delivery', () => {
     expect(shown(el, formId)).toBeNull()
     expect(recoveryField(el).value).toBe('hello')
     expect(recoveryField(el, 'tasks-detail-comment-draft').value).toBe('next')
+  })
+
+  it.each([
+    [failed, 'error'], [{ kind: 'not_found' }, 'not-found'], [{ kind: 'forbidden' }, 'forbidden'],
+  ] as const)('keeps both texts selectable through detail failure and recovery (%s)', async (failure, state) => {
+    const el = await postWithFailedReread()
+    typeInto(el, inputId, 'next\n')
+    h_.completeTask.mockResolvedValueOnce({ kind: 'ok', done: true })
+    h_.getTask.mockResolvedValueOnce(failure).mockResolvedValueOnce({ kind: 'ok', task: taskDetail({ status: 'done' }) })
+    clickOn(el, 'tasks-detail-complete-button')
+    await flush()
+    expect(shown(el, `tasks-detail-${state}`)).toBeTruthy()
+    expect(shown(el, formId)).toBeNull()
+    for (const [id, value] of [[originalId, 'hello'], ['tasks-detail-comment-draft', 'next\n']]) {
+      const field = recoveryField(el, id)
+      expect(field.readOnly).toBe(true)
+      expect(field.disabled).toBe(false)
+      expect(field.value).toBe(value)
+      field.select()
+      expect([field.selectionStart, field.selectionEnd]).toEqual([0, value.length])
+    }
+    clickOn(el, 'tasks-detail-retry')
+    await flush()
+    expect(shown(el, 'tasks-detail-comment-draft')).toBeNull()
+    expect(recoveryField(el, inputId).value).toBe('next\n')
+    expect(recoveryField(el).value).toBe('hello')
+    expect(shown(el, staleId)).toBeTruthy()
+    expect(h_.completeTask).toHaveBeenCalledTimes(1)
+    expect(h_.createComment).toHaveBeenCalledTimes(1)
+    expect(h_.listComments).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(['receipt', 'reread'])('keeps a newline added while waiting for a %s', async (source) => {
+    const pending = deferred<unknown>()
+    h_.createComment.mockReturnValueOnce(pending.promise)
+    const el = await mountAt('/tasks/t1')
+    await post(el)
+    typeInto(el, inputId, 'hello\n')
+    h_.listComments.mockResolvedValueOnce(thread(posted))
+    pending.resolve(source === 'receipt' ? { kind: 'ok', comment: posted } : failed)
+    await flush()
+    expect(shown(el, originalId)).toBeNull()
+    expect(h_.notifyTasksChanged).toHaveBeenCalledTimes(1)
+    expect(recoveryField(el, inputId).value).toBe('hello\n')
   })
 
   it('keeps the original if a refusal arrives during composition', async () => {

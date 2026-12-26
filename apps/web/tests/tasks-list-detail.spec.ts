@@ -514,6 +514,34 @@ describe('list page — context and page states', () => {
 // ---------------------------------------------------------------------------------------------
 
 describe('list page — items', () => {
+  it.each([
+    [503, 'error', 'stay'], [403, 'forbidden', 'stay'], [404, 'not-found', 'stay'],
+    [503, 'error', 'back link'], [403, 'forbidden', 'removed row'], [404, 'not-found', 'unfocused'],
+  ] as const)('focuses the title only if focus stayed on refresh when the list read fails (%s, %s, %s)', async (status, state, move) => {
+    const el = await mountAt('/task-lists/tl_1')
+    const list = deferred<Response>()
+    h_.listReply.mockReturnValueOnce(list.promise)
+    items.tl_1 = [item('new', 'New row')]
+    const refresh = must(el, 'tasks-groups-refresh')
+    const back = must(el, 'tasks-list-detail-back-link')
+    if (move !== 'unfocused') refresh.focus()
+    refresh.click()
+    await flush()
+    expect(itemRows(el)).toEqual([['new', 'New row']])
+    expect(disabled(el, 'tasks-groups-refresh')).toBe(true)
+    refresh.blur()
+    if (move === 'back link') back.focus()
+    if (move === 'removed row') must(el, 'tasks-list-detail-item-link').focus()
+
+    list.resolve(jsonResponse(status, {}))
+    await flush()
+    must(el, `tasks-list-detail-${state}`)
+    expect(refresh.isConnected).toBe(false)
+    expect(document.activeElement).toBe(
+      move === 'stay' ? must(el, 'tasks-list-detail-title') : move === 'back link' ? back : document.body,
+    )
+  })
+
   it.each(['stay', 'back link', 'removed row', 'unfocused'] as const)(
     'focuses the title after a 503 removes the board only if focus stayed on refresh (%s)',
     async (move) => {
