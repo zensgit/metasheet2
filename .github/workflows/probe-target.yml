@@ -2,7 +2,7 @@ name: 探针目标
 on:
   push:
     branches:
-      - probe/7503-count-flip
+      - probe/7503-count-flip2
 permissions:
   contents: read
 jobs:
@@ -45,4 +45,4 @@ jobs:
 
       - name: Run target
         run: |
-          DATABASE_URL=postgresql://postgres@localhost:5432/postgres EXPECT_DB=1 pnpm --filter @metasheet/core-backend exec vitest run tests/integration/org-hard-rule-scanner.db.test.ts -t 'reads.the.connection.a.branch.step' --reporter=verbose --testTimeout=180000
+          DATABASE_URL=postgresql://postgres@localhost:5432/postgres EXPECT_DB=1 pnpm --filter @metasheet/core-backend exec vitest run --config vitest.probe.config.ts -t 'reads.the.connection.a.branch.step' --reporter=verbose
