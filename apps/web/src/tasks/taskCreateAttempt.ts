@@ -16,6 +16,7 @@ function fingerprint(input: CreateTaskInput): string {
     startTime: optional(input.startTime),
     timeZone: optional(input.timeZone),
     remindAt: optional(input.remindAt),
+    listId: optional(input.listId),
     source: optional(input.source),
     dispatchKey: optional(input.dispatchKey),
   })

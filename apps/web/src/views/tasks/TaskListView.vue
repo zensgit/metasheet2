@@ -269,6 +269,7 @@
               :pending="pending"
               :run-write="runListTaskCreation"
               @add-failed="showCreateRetryBanner"
+              @reload-list="retryItems"
               @retry-cancelled="clearCreateRetryBanner"
               @org-missing="orgMissing = true"
             />

@@ -24,6 +24,7 @@ import {
   replaceAssignee,
 } from '../src/tasks/tasksApi'
 import { listTaskActivity } from '../src/tasks/taskActivityApi'
+import { createTaskAttempt } from '../src/tasks/taskCreateAttempt'
 
 function jsonResponse(status: number, body: unknown): Response {
   return {
@@ -448,6 +449,48 @@ describe('createTask', () => {
     await expect(createTask({ title: 'x', createKey: 'ordinary-key' })).resolves.toEqual({ kind: 'error', status: 409 })
   })
 
+  it('sends listId with createKey and reads listed on both create and replay', async () => {
+    const input = { title: 'x', listId: 'tlst_1', createKey: 'list-key' }
+    for (const response of [{ listed: true }, { listed: true, reused: true }, {}]) {
+      h.apiFetch.mockResolvedValueOnce(jsonResponse(200, { id: 't1', version: 1, ...response }))
+      await expect(createTask(input)).resolves.toStrictEqual({
+        kind: 'ok', id: 't1', version: 1, ...('listed' in response ? { listed: true } : {}),
+      })
+      expect(JSON.parse(lastCall()[1]?.body as string)).toStrictEqual(input)
+    }
+  })
+
+  it('keeps malformed list confirmations unconfirmed', async () => {
+    for (const listed of [false, 'true', 1, null]) {
+      h.apiFetch.mockResolvedValueOnce(jsonResponse(200, { id: 't1', version: 1, listed }))
+      await expect(createTask({ title: 'x', listId: 'tlst_1', createKey: 'list-key' }))
+        .resolves.toEqual({ kind: 'error', status: 200 })
+    }
+  })
+
+  it('recognizes a missing or invalid list on create', async () => {
+    const input = { title: 'x', listId: 'tlst_1', createKey: 'list-key' }
+    h.apiFetch.mockResolvedValueOnce(jsonResponse(404, null))
+    await expect(createTask(input)).resolves.toEqual({ kind: 'not_found' })
+    h.apiFetch.mockResolvedValueOnce(jsonResponse(422, { error: { code: 'INVALID_LIST' } }))
+    await expect(createTask(input)).resolves.toEqual({ kind: 'validation', code: 'INVALID_LIST' })
+  })
+
+  it('keeps ordinary and record creates independent of list fields', async () => {
+    for (const input of [
+      { title: 'x', createKey: 'ordinary-key' },
+      { title: 'x', source: { sheetId: 's1', recordId: 'r1' }, dispatchKey: 'dispatch-key' },
+    ]) {
+      h.apiFetch.mockResolvedValueOnce(jsonResponse(200, { id: 't1', version: 1, listed: true, sourceLinked: true }))
+      await expect(createTask(input)).resolves.toStrictEqual({
+        kind: 'ok', id: 't1', version: 1, ...(input.source ? { sourceLinked: true } : {}),
+      })
+      expect(JSON.parse(lastCall()[1]?.body as string)).toStrictEqual(input)
+      h.apiFetch.mockResolvedValueOnce(jsonResponse(422, { error: { code: 'INVALID_LIST' } }))
+      await expect(createTask(input)).resolves.toEqual({ kind: 'error', status: 422 })
+    }
+  })
+
   it('C3 rejects malformed keyed success bodies and preserves normal keyed and keyless success', async () => {
     for (const body of [
       { id: ' \t ', version: 1 },
@@ -785,5 +828,19 @@ describe('paged list names', () => {
     const body = { id: 'tlst_1', members: [{ userId: 'u1', role: 'owner' }, { userId: 'u2', role: 'edit' }] }
     h.apiFetch.mockResolvedValue(jsonResponse(200, body))
     await expect(addTaskListMember('tlst_1', 'u2', 'edit')).resolves.toEqual({ kind: 'ok', ...body })
+  })
+})
+
+describe('createTaskAttempt', () => {
+  it('reuses a pending key only for the same draft and list', () => {
+    let next = 0
+    const attempt = createTaskAttempt(() => String(++next))
+    const draft = { title: 'Plan', listId: 'tl_1' }
+    const first = attempt.keyFor(draft)
+    attempt.settle(first, { kind: 'error', status: 503 })
+    const second = attempt.keyFor({ ...draft, listId: 'tl_2' })
+    expect(second).not.toBe(first)
+    expect([first, second]).not.toContain(attempt.keyFor({ title: draft.title }))
+    expect(attempt.keyFor({ ...draft })).toBe(first)
   })
 })

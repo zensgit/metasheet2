@@ -3296,7 +3296,7 @@ describe('creating a task in the current list', () => {
   const titleInput = (el: HTMLElement) => must(el, 'list-create-title') as HTMLInputElement
   const writeBodies = () => writes().map(([path, init]) => [path, JSON.parse(init?.body ?? '{}')])
   const CREATE_KEY = /^[0-9a-f-]{36}$/
-  const createWrite = ['/api/tasks', { title: 'Plan', createKey: expect.stringMatching(CREATE_KEY) }]
+  const createWrite = ['/api/tasks', { title: 'Plan', listId: 'tl_1', createKey: expect.stringMatching(CREATE_KEY) }]
   const addWrite = ['/api/task-lists/tl_1/items', { taskId: 'fresh-task' }]
   const createdNotAdded = '任务已创建，但没有加入这个清单。'
   const retryHowToContinue = '操作失败，请稍后重试'
@@ -3350,7 +3350,7 @@ describe('creating a task in the current list', () => {
     await click(el, toggle)
     await start(el)
     expect(writeBodies()).toEqual([['/api/tasks', {
-      title: 'Plan', createKey: expect.stringMatching(CREATE_KEY), assignees: ['u1', 'u3'],
+      title: 'Plan', listId: 'tl_1', createKey: expect.stringMatching(CREATE_KEY), assignees: ['u1', 'u3'],
     }], addWrite])
     expect(titleInput(el).value).toBe('')
     await click(el, toggle)
@@ -3572,6 +3572,90 @@ describe('creating a task in the current list', () => {
     expect(shown(el, 'tasks-list-detail-banner')).toBeNull()
   }
 
+  it('refreshes once without a separate add when creation confirms listed', async () => {
+    h_.createReply.mockResolvedValueOnce(jsonResponse(200, { id: 'fresh-task', version: 1, listed: true }))
+    const el = await mountAt('/task-lists/tl_2')
+    const rows = deferred<Response>()
+    h_.itemsReply.mockReturnValueOnce(rows.promise)
+    await start(el)
+    expect(writeBodies()).toEqual([['/api/tasks', { title: 'Plan', listId: 'tl_2', createKey: expect.stringMatching(CREATE_KEY) }]])
+    expect(h_.notifyTasksChanged).toHaveBeenCalledTimes(1)
+    expect(disabled(el, 'list-create-submit')).toBe(true)
+    expect(must(el, 'tasks-list-detail').getAttribute('aria-busy')).toBe('true')
+    rows.resolve(page([...items.tl_2, item('fresh-task', 'Plan')], 'offset=0'))
+    await flush()
+    expect(itemReads('tl_2')).toBe(2)
+    expect(fetchCalls().filter(([path]) => path.startsWith('/api/task-lists/tl_2/group-items?'))).toHaveLength(2)
+    expect(itemRows(el)).toEqual([['t3', 'Task Three'], ['fresh-task', 'Plan']])
+    expect(titleInput(el).value).toBe('')
+    expect(titleInput(el).disabled).toBe(false)
+    expect(shown(el, 'list-create-message')).toBeNull()
+  })
+
+  it('replays an unconfirmed list create with the same key and shows the task once', async () => {
+    h_.createReply
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockResolvedValueOnce(jsonResponse(503, {}))
+      .mockResolvedValueOnce(jsonResponse(200, { id: 'fresh-task', listed: true }))
+      .mockResolvedValueOnce(jsonResponse(200, { id: 'fresh-task', version: 1, listed: true }))
+    const el = await mountAt('/task-lists/tl_1')
+    await start(el)
+    const [first] = writeBodies()
+    expect(first).toEqual(createWrite)
+    items.tl_1.push(item('fresh-task', 'Plan'))
+    for (let count = 1; count <= 3; count++) {
+      expect(text(el, 'list-create-message')).toBe(TASKS_ZH.createUnconfirmed)
+      expect(titleInput(el).value).toBe('  Plan  ')
+      expect(itemReads()).toBe(1)
+      expect(h_.notifyTasksChanged).not.toHaveBeenCalled()
+      await click(el, 'list-create-submit')
+    }
+    expect(writeBodies()).toEqual([first, first, first, first])
+    expect(h_.notifyTasksChanged).toHaveBeenCalledTimes(1)
+    expect(itemReads()).toBe(2)
+    expect(itemRows(el)).toEqual([['t1', 'Task One'], ['t2', 'Task Two'], ['fresh-task', 'Plan']])
+    expect(shown(el, 'list-create-message')).toBeNull()
+    expect(titleInput(el).value).toBe('')
+  })
+
+  it.each([
+    [404, { error: { code: 'NOT_FOUND' } }],
+    [422, { error: { code: 'INVALID_LIST' } }],
+  ] as const)('offers a reload without losing the draft when list creation fails (%s)', async (status, body) => {
+    h_.createReply.mockResolvedValueOnce(jsonResponse(status, body))
+    const el = await mountAt('/task-lists/tl_1')
+    await pick(el, 'u2')
+    await click(el, self)
+    await start(el)
+    const message = must(el, 'list-create-message')
+    expect(message.textContent?.trim()).toBe('清单不可用，任务未创建。')
+    expect(message.getAttribute('role')).toBe('alert')
+    expect(titleInput(el).getAttribute('aria-describedby')).toBe(message.id)
+    expect(titleInput(el).readOnly).toBe(false)
+    expect(shown(el, 'list-create-task-link')).toBeNull()
+    expect(text(el, 'list-create-submit')).toBe('创建并加入清单')
+    const reload = must(el, 'list-create-reload')
+    expect(reload.getAttribute('type')).toBe('button')
+    expect(reload.getAttribute('aria-describedby')).toBe(message.id)
+    expect(reload.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true, cancelable: true }))).toBe(false)
+    expect(listReads()).toBe(1)
+    expect(itemReads()).toBe(1)
+    await click(el, 'list-create-reload')
+    expect(listReads()).toBe(2)
+    expect(itemReads()).toBe(2)
+    expect(document.activeElement).toBe(must(el, 'tasks-list-detail-title'))
+    expect(titleInput(el).value).toBe('  Plan  ')
+    expect((must(el, self) as HTMLInputElement).checked).toBe(false)
+    expect(must(el, chip).dataset.personId).toBe('u2')
+    expect(writeBodies()).toEqual([['/api/tasks', {
+      title: 'Plan', listId: 'tl_1', createKey: expect.stringMatching(CREATE_KEY), assignees: ['u2'],
+    }]])
+    expect(h_.notifyTasksChanged).not.toHaveBeenCalled()
+    await typeInto(el, 'list-create-title', 'Revised')
+    expect(shown(el, 'list-create-reload')).toBeNull()
+    expect(shown(el, 'list-create-message')).toBeNull()
+  })
+
   it('waits for creation, adds the returned task once, and keeps write controls busy until the refreshed rows arrive', async () => {
     lists.tl_1.myRole = 'edit'
     const create = deferred<Response>()
@@ -3710,7 +3794,7 @@ describe('creating a task in the current list', () => {
     await typeInto(el, 'list-create-title', 'Revised')
     expect(shown(el, 'list-create-message')).toBeNull()
     await click(el, 'list-create-submit')
-    expect(writeBodies()).toEqual([createWrite, ['/api/tasks', { title: 'Revised', createKey: expect.stringMatching(CREATE_KEY) }], addWrite])
+    expect(writeBodies()).toEqual([createWrite, ['/api/tasks', { title: 'Revised', listId: 'tl_1', createKey: expect.stringMatching(CREATE_KEY) }], addWrite])
   })
 
   it.each([
@@ -3798,7 +3882,7 @@ describe('creating a task in the current list', () => {
     expect(writeBodies()).toEqual([
       createWrite,
       addWrite,
-      ['/api/tasks', { title: 'Next', createKey: expect.stringMatching(CREATE_KEY) }],
+      ['/api/tasks', { title: 'Next', listId: 'tl_1', createKey: expect.stringMatching(CREATE_KEY) }],
       ['/api/task-lists/tl_1/items', { taskId: 'next-task' }],
     ])
     expect(writes().filter(([, init]) => init?.method === 'DELETE')).toEqual([])
@@ -3824,7 +3908,7 @@ describe('creating a task in the current list', () => {
     await typeInto(el, 'list-create-title', '  Alpha Beta  ')
     await submit(el, 'list-create-form')
     expect(writeBodies()).toEqual([
-      ['/api/tasks', { title: 'Alpha Beta', createKey: expect.stringMatching(CREATE_KEY) }],
+      ['/api/tasks', { title: 'Alpha Beta', listId: 'tl_1', createKey: expect.stringMatching(CREATE_KEY) }],
       ['/api/task-lists/tl_1/items', { taskId: 'task_kept' }],
     ])
     expect(titleInput(el).value).toBe('  Alpha Beta  ')
@@ -3957,6 +4041,7 @@ describe('creating a task in the current list', () => {
     await start(el)
     const creates = requests('POST', '/api/tasks')
     expect(creates).toHaveLength(2)
+    expect(JSON.parse(creates[1][1]?.body ?? '{}').listId).toBe('tl_2')
     expect(JSON.parse(creates[1][1]?.body ?? '{}').createKey).not.toBe(firstKey)
     expect(requests('POST', '/api/task-lists/tl_1/items')).toHaveLength(0)
     expect(requests('POST', '/api/task-lists/tl_2/items')).toHaveLength(1)
@@ -3967,6 +4052,30 @@ describe('creating a task in the current list', () => {
 
     beforeEach(() => { signIn('viewer') })
     afterEach(() => { localStorage.removeItem('auth_token') })
+
+    it.each(['list switch', 'account switch', 'page exit'])('ignores a late listed response after a %s', async (change) => {
+      const create = deferred<Response>()
+      h_.createReply.mockReturnValueOnce(create.promise)
+      const el = await mountAt('/task-lists/tl_1')
+      await start(el)
+      if (change === 'account switch') {
+        signIn('other')
+        notifyAuthPrincipalChange()
+        await flush()
+      } else {
+        await go(change === 'list switch' ? '/task-lists/tl_2' : '/tasks')
+      }
+      if (change !== 'page exit') await typeInto(el, 'list-create-title', 'Other draft')
+      const reads = fetchCalls().length
+      create.resolve(jsonResponse(200, { id: 'fresh-task', version: 1, listed: true }))
+      await flush()
+      expect(fetchCalls()).toHaveLength(reads)
+      expect(writeBodies()).toEqual([createWrite])
+      expect(h_.notifyTasksChanged).toHaveBeenCalledTimes(1)
+      expect(shown(el, 'list-create-message')).toBeNull()
+      if (change === 'page exit') must(el, 'other-page')
+      else expect(titleInput(el).value).toBe('Other draft')
+    })
 
     it('discards a late quiet rename read before applying the old role and reloads every board resource for the new reader', async () => {
       const el = await mountAt('/task-lists/tl_1')

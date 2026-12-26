@@ -75,6 +75,14 @@
       </template>
       <template v-else>{{ createFailureText }}</template>
     </p>
+    <button
+      v-if="listUnavailable"
+      type="button"
+      data-testid="list-create-reload"
+      aria-describedby="list-create-message"
+      :disabled="pending"
+      @click="$event.detail < 2 && emit('reload-list')"
+    >{{ t.listReload }}</button>
     <p v-if="retryHint" data-testid="list-create-retry-reason">{{ t.actionFailed }}</p>
   </form>
   <TaskPeoplePicker
@@ -109,6 +117,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   'org-missing': []
   'add-failed': [kind: 'org_missing' | 'forbidden' | 'not_found']
+  'reload-list': []
   'retry-cancelled': []
 }>()
 const { isZh } = useLocale()
@@ -125,8 +134,13 @@ const retryTaskId = ref<string | null>(null)
 const retryHint = ref(false)
 const ordinaryCreateAttempt = createTaskAttempt()
 const createFailure = ref<Exclude<CreateTaskResult, { kind: 'ok' }> | null>(null)
+const listUnavailable = computed(() => {
+  const failure = createFailure.value
+  return failure?.kind === 'not_found' || (failure?.kind === 'validation' && failure.code === 'INVALID_LIST')
+})
 const createFailureText = computed(() => {
   const failure = createFailure.value
+  if (listUnavailable.value) return t.value.listCreateUnavailable
   if (failure?.kind === 'invalid_title') return t.value.createInvalidTitle
   if (failure?.kind === 'validation') return codeMessage(failure.code, t.value)
   if (failure?.kind === 'error') {
@@ -194,7 +208,7 @@ async function submit(): Promise<void> {
       const assignees = assignSelf.value
         ? others.length === 0 ? undefined : [props.currentUserId!, ...others]
         : others
-      const input = { title: trimmedTitle, ...(assignees === undefined ? {} : { assignees }) }
+      const input = { title: trimmedTitle, listId, ...(assignees === undefined ? {} : { assignees }) }
       const createKey = ordinaryCreateAttempt.keyFor(input)
       const created = await createTask({ ...input, createKey })
       ordinaryCreateAttempt.settle(createKey, created)
@@ -207,6 +221,11 @@ async function submit(): Promise<void> {
         if (created.kind === 'error' && created.status === 409) ordinaryCreateAttempt.release(createKey)
         return null
       }
+      if (created.listed === true) {
+        clearForm()
+        return created.id
+      }
+      // Older servers ignore listId and leave the task out of the list.
       taskId = created.id
     }
     const added = await addTaskToList(listId, taskId)

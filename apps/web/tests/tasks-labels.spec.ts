@@ -3019,6 +3019,21 @@ describe('ZH locale — the task pickers render CJK (positive control)', () => {
 })
 
 describe('creating a task in a list — locale changes', () => {
+  it('translates the unavailable list message and reload action without claiming creation', async () => {
+    setLocale('en')
+    h_.createTask.mockResolvedValueOnce({ kind: 'not_found' })
+    const el = await mountListPage()
+    typeInto(el, 'list-create-title', 'One')
+    await submitForm(el, 'list-create-form')
+    expect(must(el, 'list-create-message').textContent?.trim()).toBe('The list was unavailable. The task was not created.')
+    expect(must(el, 'list-create-reload').textContent?.trim()).toBe('Reload list')
+    setLocale('zh-CN')
+    await flush()
+    expect(must(el, 'list-create-message').textContent?.trim()).toBe('清单不可用，任务未创建。')
+    expect(must(el, 'list-create-reload').textContent?.trim()).toBe('重新读取清单')
+    expect(h_.addTaskToList).not.toHaveBeenCalled()
+  })
+
   it('shows the title, action and partial-success recovery in the current language', async () => {
     setLocale('en')
     h_.addTaskToList.mockResolvedValueOnce({ kind: 'not_found' })

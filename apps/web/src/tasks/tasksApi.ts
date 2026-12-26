@@ -205,6 +205,7 @@ export interface CreateTaskInput {
   dispatchKey?: string
   /** C3: one ordinary create attempt's retry key. Never combined with source or dispatchKey. */
   createKey?: string
+  listId?: string
 }
 
 /** The record a dispatched task comes from. `viewId` is sent only when given. */
@@ -214,9 +215,7 @@ export interface CreateTaskSource {
   viewId?: string
 }
 
-/** The 422 codes `createTask` reports as `validation` (design §3.2, an allowlist). Any other 422
- *  code stays `{ kind: 'error', status: 422 }`, the M2 reading (tasks-api.spec.ts pins
- *  `VALIDATION_FAILED` that way). */
+/** The 422 validation codes shared by all create requests. Only list creates also accept INVALID_LIST. */
 export const CREATE_TASK_VALIDATION_CODES = [
   'INVALID_DATE',
   'INVALID_TIME_ZONE',
@@ -234,21 +233,16 @@ export const CREATE_TASK_VALIDATION_CODES = [
   'SOURCE_NOT_READABLE',
   'INVALID_CREATE_KEY',
 ] as const
-export type CreateTaskValidationCode = (typeof CREATE_TASK_VALIDATION_CODES)[number]
+export type CreateTaskValidationCode = (typeof CREATE_TASK_VALIDATION_CODES)[number] | 'INVALID_LIST'
 
-/** The backend's `POST /api/tasks` 200 body is contracted to carry only `{ id: string }` — it does
- *  NOT echo back the full row (no `status`/`completion_mode`/`created_by`/`due_at`). Typing the ok
- *  result as a full `TaskListItem` (as this used to) let `createTask` blindly cast whatever the 200
- *  body happened to be, so a malformed or partial body would silently masquerade as a real task
- *  row instead of failing. Every caller only needs the new id (to keep it or ignore it) — the
- *  fresh row itself always comes from the subsequent `loadList()`. */
+/** Create returns an id and confirmations such as `listed`. The full task comes from the next read. */
 export type CreateTaskResult =
   /** `version` (M4, PR-3a S4) is present when the body carries it as a positive integer. For a create
    *  sent with `source` (package 2): `reused` is present (and true) when the service answered with the
    *  task an earlier request under the same retry key made, and `sourceLinked` says whether the body
    *  confirmed the source link (`sourceLinked: true`); a service that does not store the link answers
    *  without it. A create without `source` carries neither key. */
-  | { kind: 'ok'; id: string; version?: number; reused?: true; sourceLinked?: boolean; reminderMissed?: true }
+  | { kind: 'ok'; id: string; version?: number; reused?: true; sourceLinked?: boolean; reminderMissed?: true; listed?: true }
   | { kind: 'invalid_title' }
   | { kind: 'validation'; code: CreateTaskValidationCode }
   | { kind: BaseResultKind; status?: number }
@@ -594,6 +588,7 @@ export async function createTask(input: CreateTaskInput): Promise<CreateTaskResu
   }
   if (input.dispatchKey !== undefined) body.dispatchKey = input.dispatchKey
   if (input.createKey !== undefined) body.createKey = input.createKey
+  if (input.listId !== undefined) body.listId = input.listId
 
   let response: Response
   try {
@@ -614,6 +609,7 @@ export async function createTask(input: CreateTaskInput): Promise<CreateTaskResu
     if (code === 'ORG_MISSING') return { kind: 'org_missing' }
     // Deterministic: retrying the same title fails the same way, so the caller says so.
     if (code === 'INVALID_TITLE') return { kind: 'invalid_title' }
+    if (code === 'INVALID_LIST' && input.listId !== undefined) return { kind: 'validation', code }
     if (code !== null && (CREATE_TASK_VALIDATION_CODES as readonly string[]).includes(code)) {
       return { kind: 'validation', code: code as CreateTaskValidationCode }
     }
@@ -623,7 +619,7 @@ export async function createTask(input: CreateTaskInput): Promise<CreateTaskResu
 
   const okBody = await safeJson(response)
   if (okBody && typeof okBody === 'object' && typeof (okBody as Record<string, unknown>).id === 'string') {
-    const { id, version, reused, sourceLinked, reminderMissed } = okBody as Record<string, unknown>
+    const { id, version, reused, sourceLinked, reminderMissed, listed } = okBody as Record<string, unknown>
     if (input.createKey !== undefined && ((id as string).trim() === '' || !isPositiveInteger(version))) {
       return { kind: 'error', status: response.status }
     }
@@ -631,6 +627,11 @@ export async function createTask(input: CreateTaskInput): Promise<CreateTaskResu
     const result: Extract<CreateTaskResult, { kind: 'ok' }> = { kind: 'ok', id: id as string }
     if (version !== undefined) result.version = version as number
     if (reminderMissed === true) result.reminderMissed = true
+    if (input.listId !== undefined && listed !== undefined) {
+      // Older servers omit this field. An unreadable confirmation is unsafe to act on.
+      if (listed !== true) return { kind: 'error', status: response.status }
+      result.listed = true
+    }
     if (input.source !== undefined) {
       if (reused === true) result.reused = true
       result.sourceLinked = sourceLinked === true
