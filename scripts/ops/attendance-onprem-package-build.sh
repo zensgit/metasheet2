@@ -2,6 +2,8 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+# shellcheck source=onprem-package-content.sh
+source "${ROOT_DIR}/scripts/ops/onprem-package-content.sh"
 OUTPUT_DIR="${OUTPUT_DIR:-${ROOT_DIR}/output/releases/attendance-onprem}"
 INSTALL_DEPS="${INSTALL_DEPS:-0}"
 BUILD_WEB="${BUILD_WEB:-1}"
@@ -14,6 +16,8 @@ BUILD_ROOT="${OUTPUT_DIR}/.build/${PACKAGE_NAME}"
 PACKAGE_ROOT="${BUILD_ROOT}/${PACKAGE_NAME}"
 ARCHIVE_TGZ_PATH="${OUTPUT_DIR}/${PACKAGE_NAME}.tgz"
 ARCHIVE_ZIP_PATH="${OUTPUT_DIR}/${PACKAGE_NAME}.zip"
+ARCHIVE_TGZ_TMP_PATH="${BUILD_ROOT}/${PACKAGE_NAME}.tgz"
+ARCHIVE_ZIP_TMP_PATH="${BUILD_ROOT}/${PACKAGE_NAME}.zip"
 CHECKSUM_FILE="${OUTPUT_DIR}/SHA256SUMS"
 PACKAGE_RUN_LABEL="${PACKAGE_TAG%%-*}"
 
@@ -186,58 +190,6 @@ for rel in "${REQUIRED_PATHS[@]}"; do
   copy_path "$rel"
 done
 
-function prune_non_runtime_artifacts() {
-  local root="$1"
-  [[ -d "$root" ]] || return 0
-  while IFS= read -r -d '' nm_path; do
-    rm -rf "$nm_path"
-  done < <(find "$root" -name node_modules -prune -print0)
-  if [[ -d "${root}/plugins" ]]; then
-    find "${root}/plugins" -type d -name '__tests__' -prune -exec rm -rf {} +
-    find "${root}/plugins" -type f \( \
-      -name '*.test.js' -o -name '*.test.cjs' -o -name '*.test.mjs' -o -name '*.test.ts' \
-      -o -name '*.spec.js' -o -name '*.spec.cjs' -o -name '*.spec.mjs' -o -name '*.spec.ts' \
-      -o -name 'SPIKE_NOTES.md' -o -name 'test-chain.txt' \
-    \) -delete
-  fi
-  for sub in apps packages plugins; do
-    if [[ -d "${root}/${sub}" ]]; then
-      find "${root}/${sub}" -type f \( \
-        -name '*.js.map' -o -name '*.mjs.map' -o -name '*.cjs.map' \
-        -o -name '*.css.map' -o -name '*.d.ts.map' \
-      \) -delete
-    fi
-  done
-}
-
-function assert_no_non_runtime_or_sourcemap_entries() {
-  local archive="$1"
-  local archive_type="$2"
-  local label="$3"
-  local leak_re='(^|/)(plugins/[^/]+/(__tests__(/|$)|SPIKE_NOTES\.md$|test-chain\.txt$|[^/]+\.(test|spec)\.(js|cjs|mjs|ts)$)|(apps|packages|plugins)/.*\.(js|mjs|cjs|css|d\.ts)\.map$)'
-  local matches
-  case "$archive_type" in
-    tgz)
-      matches="$(tar -tzf "$archive" | LC_ALL=C grep -E "$leak_re" | head -20 || true)"
-      ;;
-    zip)
-      if command -v zipinfo >/dev/null 2>&1; then
-        matches="$(zipinfo -1 "$archive" | LC_ALL=C grep -E "$leak_re" | head -20 || true)"
-      elif command -v unzip >/dev/null 2>&1; then
-        matches="$(unzip -Z -1 "$archive" | LC_ALL=C grep -E "$leak_re" | head -20 || true)"
-      else
-        die "zipinfo or unzip is required to inspect zip package entries"
-      fi
-      ;;
-    *)
-      die "Unknown archive type for non-runtime check: ${archive_type}"
-      ;;
-  esac
-  if [[ -n "$matches" ]]; then
-    die "${label} must not contain plugin test suites, internal spike notes, or sourcemap files. First entries: ${matches//$'\n'/, }"
-  fi
-}
-
 prune_non_runtime_artifacts "$PACKAGE_ROOT"
 write_onprem_workspace_manifest
 write_windows_entrypoints
@@ -254,10 +206,14 @@ Package layout guide:
   docs/deployment/attendance-onprem-package-layout-20260306.md
 EOF
 
-run tar -czf "$ARCHIVE_TGZ_PATH" -C "$BUILD_ROOT" "$PACKAGE_NAME"
-run bash -lc "cd \"$BUILD_ROOT\" && zip -qr \"$ARCHIVE_ZIP_PATH\" \"$PACKAGE_NAME\""
-assert_no_non_runtime_or_sourcemap_entries "$ARCHIVE_TGZ_PATH" tgz "tgz package"
-assert_no_non_runtime_or_sourcemap_entries "$ARCHIVE_ZIP_PATH" zip "zip package"
+# Always create fresh archives in the clean build directory. Updating an old
+# ZIP in place would retain files that were removed from a later build.
+run tar -czf "$ARCHIVE_TGZ_TMP_PATH" -C "$BUILD_ROOT" "$PACKAGE_NAME"
+(cd "$BUILD_ROOT" && run zip -X -qr "$PACKAGE_NAME.zip" "$PACKAGE_NAME")
+assert_no_non_runtime_or_sourcemap_entries "$ARCHIVE_TGZ_TMP_PATH" tgz "tgz package"
+assert_no_non_runtime_or_sourcemap_entries "$ARCHIVE_ZIP_TMP_PATH" zip "zip package"
+run mv "$ARCHIVE_TGZ_TMP_PATH" "$ARCHIVE_TGZ_PATH"
+run mv "$ARCHIVE_ZIP_TMP_PATH" "$ARCHIVE_ZIP_PATH"
 write_sha_file "$ARCHIVE_TGZ_PATH"
 write_sha_file "$ARCHIVE_ZIP_PATH"
 

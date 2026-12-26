@@ -4,6 +4,8 @@ set -euo pipefail
 export COPYFILE_DISABLE=1
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+# shellcheck source=onprem-package-content.sh
+source "${ROOT_DIR}/scripts/ops/onprem-package-content.sh"
 OUTPUT_DIR="${OUTPUT_DIR:-${ROOT_DIR}/output/releases/multitable-onprem}"
 INSTALL_DEPS="${INSTALL_DEPS:-0}"
 BUILD_WEB="${BUILD_WEB:-0}"
@@ -95,7 +97,14 @@ REQUIRED_PATHS=(
   "packages/core-backend/package.json"
   "packages/core-backend/scripts/smoke-sqlserver.ts"
   "packages/mssql-readonly-utils"
-  "packages/openapi/dist-sdk"
+  # Ship the SDK's published JS and type declarations, not its TS implementation
+  # or build/test tooling. Keep the workspace manifest for frozen installs.
+  "packages/openapi/dist-sdk/package.json"
+  "packages/openapi/dist-sdk/index.js"
+  "packages/openapi/dist-sdk/index.d.ts"
+  "packages/openapi/dist-sdk/client.js"
+  "packages/openapi/dist-sdk/client.d.ts"
+  "packages/openapi/dist-sdk/README.md"
   # The compiled runner also loads live SQL from src/db/migrations. Preserve
   # those names for existing Kysely migration histories, not only fresh installs.
   "packages/core-backend/src/db/migrations"
@@ -358,58 +367,6 @@ function assert_no_macos_metadata_entries() {
   esac
   if [[ -n "$matches" ]]; then
     die "${label} must not contain macOS AppleDouble/resource-fork metadata entries. First entries: ${matches//$'\n'/, }"
-  fi
-}
-
-function prune_non_runtime_artifacts() {
-  local root="$1"
-  [[ -d "$root" ]] || return 0
-  # Strip internal plugin test suites, spike notes, and source maps so customer
-  # on-prem archives contain runtime deliverables only (preserving runtime
-  # fixtures such as yida-rule-templates and verified migration directories).
-  if [[ -d "${root}/plugins" ]]; then
-    find "${root}/plugins" -type d -name '__tests__' -prune -exec rm -rf {} +
-    find "${root}/plugins" -type f \( \
-      -name '*.test.js' -o -name '*.test.cjs' -o -name '*.test.mjs' -o -name '*.test.ts' \
-      -o -name '*.spec.js' -o -name '*.spec.cjs' -o -name '*.spec.mjs' -o -name '*.spec.ts' \
-      -o -name 'SPIKE_NOTES.md' -o -name 'test-chain.txt' \
-    \) -delete
-  fi
-  for sub in apps packages plugins; do
-    if [[ -d "${root}/${sub}" ]]; then
-      find "${root}/${sub}" -type f \( \
-        -name '*.js.map' -o -name '*.mjs.map' -o -name '*.cjs.map' \
-        -o -name '*.css.map' -o -name '*.d.ts.map' \
-      \) -delete
-    fi
-  done
-}
-
-function assert_no_non_runtime_or_sourcemap_entries() {
-  local archive="$1"
-  local archive_type="$2"
-  local label="$3"
-  local leak_re='(^|/)(plugins/[^/]+/(__tests__(/|$)|SPIKE_NOTES\.md$|test-chain\.txt$|[^/]+\.(test|spec)\.(js|cjs|mjs|ts)$)|(apps|packages|plugins)/.*\.(js|mjs|cjs|css|d\.ts)\.map$)'
-  local matches
-  case "$archive_type" in
-    tgz)
-      matches="$(tar -tzf "$archive" | LC_ALL=C grep -E "$leak_re" | head -20 || true)"
-      ;;
-    zip)
-      if command -v zipinfo >/dev/null 2>&1; then
-        matches="$(zipinfo -1 "$archive" | LC_ALL=C grep -E "$leak_re" | head -20 || true)"
-      elif command -v unzip >/dev/null 2>&1; then
-        matches="$(unzip -Z -1 "$archive" | LC_ALL=C grep -E "$leak_re" | head -20 || true)"
-      else
-        die "zipinfo or unzip is required to inspect zip package entries"
-      fi
-      ;;
-    *)
-      die "Unknown archive type for non-runtime check: ${archive_type}"
-      ;;
-  esac
-  if [[ -n "$matches" ]]; then
-    die "${label} must not contain plugin test suites, internal spike notes, or sourcemap files. First entries: ${matches//$'\n'/, }"
   fi
 }
 
