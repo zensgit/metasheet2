@@ -57,6 +57,8 @@ export const TASKS_ZH = {
   statusFilterDone: '已完成',
   statusFilterAll: '全部',
   createTitlePlaceholder: '新建任务标题',
+  createFromTask: '以此新建',
+  keepCreateDraft: '保留当前内容',
   createAssigneesLabel: '负责人',
   createAssignSelf: '我',
   createPeopleUnavailable: '暂时无法确认当前用户，不能选择其他负责人。请刷新后重试。',
@@ -554,6 +556,8 @@ export const TASKS_EN: Record<keyof typeof TASKS_ZH, string> = {
   statusFilterDone: 'Completed',
   statusFilterAll: 'All',
   createTitlePlaceholder: 'New task title',
+  createFromTask: 'Create from this task',
+  keepCreateDraft: 'Keep current draft',
   createAssigneesLabel: 'Assignees',
   createAssignSelf: 'Me',
   createPeopleUnavailable: 'Could not identify the current user to choose other assignees. Please refresh and try again.',
@@ -947,6 +951,7 @@ export const TASKS_EN: Record<keyof typeof TASKS_ZH, string> = {
 // Sentences with an interpolated value. The badge's `aria-label` for the 'ready' state
 // (`${label}${count}`) is not here: it is a prop and a number with no copy of its own.
 export const TASKS_FMT_ZH = {
+  replaceCreateDraft: (title: string): string => `用「${title}」替换当前内容`,
   subtaskProgress: (done: number, total: number): string => `子任务已完成 ${done}/${total}`,
   childToggleNamed: (title: string, done: boolean, position?: number): string =>
     `${done ? '重启' : '完成'}子任务「${title}」${position === undefined ? '' : `（第 ${position} 项）`}`,
@@ -1022,6 +1027,7 @@ function membersOnList(count: number): string {
 }
 
 export const TASKS_FMT_EN: { [K in keyof TasksFmt]: (...args: Parameters<TasksFmt[K]>) => string } = {
+  replaceCreateDraft: (title) => `Replace current draft with "${title}"`,
   subtaskProgress: (done, total) => `Subtasks completed ${done}/${total}`,
   childToggleNamed: (title, done, position) =>
     `${done ? 'Reopen' : 'Complete'} subtask "${title}"${position === undefined ? '' : ` (item ${position})`}`,

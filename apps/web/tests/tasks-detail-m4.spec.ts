@@ -434,6 +434,250 @@ afterEach(() => {
   expect(unexpected, 'requests the fake backend has no route for').toEqual([])
 })
 
+describe('Create from task', () => {
+  const title = (el: HTMLElement) => must(el, 'tasks-create-title') as HTMLInputElement
+  const mode = (el: HTMLElement) => must(el, 'tasks-create-completion-mode') as HTMLSelectElement
+  const bodies = () => requests('POST', '/api/tasks').map(([, init]) => JSON.parse(init!.body!) as Record<string, unknown>)
+
+  async function start(el: HTMLElement): Promise<void> {
+    must(el, 'tasks-detail-create-from').click()
+    await flush(30)
+  }
+
+  function checkEnter(button: HTMLElement): void {
+    for (const repeat of [false, true]) {
+      const event = new KeyboardEvent('keydown', { key: 'Enter', repeat, bubbles: true, cancelable: true })
+      button.dispatchEvent(event)
+      expect(event.defaultPrevented).toBe(repeat)
+    }
+  }
+
+  function expectSelected(el: HTMLElement, value: string): void {
+    const input = title(el)
+    expect(input.value).toBe(value)
+    expect(document.activeElement).toBe(input)
+    expect([input.selectionStart, input.selectionEnd]).toEqual([0, value.length])
+  }
+
+  it('opens once for a read-only completed task and submits only the two fields on request', async () => {
+    const name = '每周复盘 #3 & 4'
+    h_.getCurrentUserId.mockResolvedValue(null)
+    h_.detailReply.mockReturnValueOnce(jsonResponse(200, detailBody({
+      title: name, completionMode: 'any', status: 'done', canEdit: false, canDelete: false,
+      canComplete: false, canReopen: false, canManageMembers: false, canComment: false,
+      followers: ['u2'], description: 'Private', startDate: '2031-03-14', parentId: 'p1', depth: 1,
+      children: [{ id: 'c1', title: 'Part', status: 'done', completionMode: 'all', depth: 2 }],
+      source: { kind: 'multitable_record', sheetId: 's', recordId: 'r', viewId: 'v', baseId: null },
+    })))
+    const el = await mountAt('/tasks/t1')
+    const button = must(el, 'tasks-detail-create-from')
+    expect(button.textContent).toBe('以此新建')
+    expect(button.getAttribute('type')).toBe('button')
+    checkEnter(button)
+    const push = vi.spyOn(router!, 'push')
+    button.dispatchEvent(new MouseEvent('click', { detail: 2 }))
+    expect(push).not.toHaveBeenCalled()
+    button.click()
+    button.click()
+    await flush(30)
+    expect(push).toHaveBeenCalledTimes(1)
+    push.mockRestore()
+    expect(router!.currentRoute.value.fullPath).toBe('/tasks')
+    expect(shown(el, 'tasks-create-replace')).toBeNull()
+    expectSelected(el, name)
+    checkEnter(title(el))
+    expect(mode(el).value).toBe('any')
+    expect((must(el, 'tasks-create-assign-self') as HTMLInputElement).checked).toBe(true)
+    expect(bodies()).toEqual([])
+    await click(el, 'tasks-create-submit')
+    expect(bodies()).toEqual([{ title: name, completionMode: 'any', createKey: expect.stringMatching(/^[0-9a-f-]{36}$/) }])
+  })
+
+  it('waits for the leave guard and uses the saved title only after discard', async () => {
+    const el = await mountAt('/tasks/t1')
+    await typeInto(el, 'title', 'Unsaved')
+    const button = must(el, 'tasks-detail-create-from')
+    button.focus()
+    await start(el)
+    expect(document.activeElement).toBe(must(el, 'tasks-description-continue'))
+    await click(el, 'tasks-description-continue')
+    await flush(30)
+    expect(document.activeElement).toBe(button)
+    expect(router!.currentRoute.value.path).toBe('/tasks/t1')
+    expect(control(el, 'title').value).toBe('Unsaved')
+    await start(el)
+    await click(el, 'tasks-description-discard')
+    await flush(30)
+    expectSelected(el, 'Plan')
+    expect(shown(el, 'tasks-create-replace')).toBeNull()
+    expect(patchBodies()).toEqual([])
+    expect(bodies()).toEqual([])
+  })
+
+  it('treats the mode retained after a successful create as an empty form', async () => {
+    h_.detailReply.mockReturnValueOnce(jsonResponse(200, detailBody({ completionMode: 'any' })))
+    const el = await mountAt('/tasks/t1')
+    await start(el)
+    await click(el, 'tasks-create-submit')
+    expect(title(el).value).toBe('')
+    expect(mode(el).value).toBe('any')
+    await go('/tasks/t2')
+    await start(el)
+    expect(shown(el, 'tasks-create-replace')).toBeNull()
+    expectSelected(el, 'Title-t2')
+    expect(mode(el).value).toBe('all')
+  })
+
+  it('forgets a cancelled request on an ordinary return to the list', async () => {
+    const el = await mountAt('/tasks/t1')
+    await typeInto(el, 'description', 'Mine')
+    await start(el)
+    await click(el, 'tasks-description-continue')
+    await discardAndGo(el, '/tasks')
+    expect(title(el).value).toBe('')
+    expect(shown(el, 'tasks-create-replace')).toBeNull()
+  })
+
+  it.each(['title', 'completion-mode', 'assign-self', 'due-date'])('protects a draft with only %s changed', async (field) => {
+    const el = await mountAt('/tasks')
+    const id = `tasks-create-${field}`
+    const input = must(el, id) as HTMLInputElement
+    if (field === 'assign-self') input.click()
+    else {
+      input.value = field === 'title' ? 'Mine' : field === 'due-date' ? '2031-03-04' : 'any'
+      input.dispatchEvent(new Event(field === 'completion-mode' ? 'change' : 'input'))
+    }
+    const read = () => {
+      const current = must(el, id) as HTMLInputElement
+      return field === 'assign-self' ? current.checked : current.value
+    }
+    const original = read()
+    await go('/tasks/t1')
+    await start(el)
+    const replace = must(el, 'tasks-create-replace')
+    expect(document.activeElement).toBe(replace)
+    expect(must(el, 'tasks-create-form').contains(replace)).toBe(true)
+    expect(text(el, 'tasks-create-replace')).toBe('用「Plan」替换当前内容')
+    expect(text(el, 'tasks-create-keep')).toBe('保留当前内容')
+    checkEnter(replace)
+    checkEnter(must(el, 'tasks-create-keep'))
+    replace.dispatchEvent(new MouseEvent('click', { detail: 2 }))
+    await flush()
+    expect(read()).toBe(original)
+    await click(el, 'tasks-create-keep')
+    expect(read()).toBe(original)
+    expect(document.activeElement).toBe(title(el))
+    expect(shown(el, 'tasks-create-replace')).toBeNull()
+    await go('/tasks/t1')
+    await start(el)
+    await click(el, 'tasks-create-replace')
+    expectSelected(el, 'Plan')
+    expect(mode(el).value).toBe('all')
+    expect(shown(el, 'tasks-create-keep')).toBeNull()
+    expect(bodies()).toEqual([])
+    await click(el, 'tasks-create-submit')
+    expect(bodies()).toEqual([{ title: 'Plan', completionMode: 'all', createKey: expect.any(String) }])
+  })
+
+  it('never replays a prefill or a pending choice on Back, Forward, re-entry or remount', async () => {
+    h_.detailReply.mockReturnValueOnce(jsonResponse(200, detailBody({ completionMode: 'any' })))
+    const el = await mountAt('/tasks/t1')
+    await start(el)
+    expectSelected(el, 'Plan')
+    router!.back()
+    await flush(30)
+    expect(router!.currentRoute.value.path).toBe('/tasks/t1')
+    router!.forward()
+    await flush(30)
+    expect(title(el).value).toBe('')
+    expect(mode(el).value).toBe('all')
+    await go('/tasks/t1')
+    await start(el)
+    title(el).value = 'My edits'
+    title(el).dispatchEvent(new Event('input'))
+    await go('/tasks/t1')
+    await start(el)
+    must(el, 'tasks-create-replace')
+    await go('/tasks/t1')
+    await go('/tasks')
+    expect(shown(el, 'tasks-create-replace')).toBeNull()
+    expect(title(el).value).toBe('My edits')
+    app!.unmount()
+    el.remove()
+    const fresh = await mountAt('/tasks')
+    expect(title(fresh).value).toBe('')
+    expect(shown(fresh, 'tasks-create-replace')).toBeNull()
+  })
+
+  it('reuses a pending key by content and changes it for a different mode', async () => {
+    h_.createReply.mockImplementation(() => jsonResponse(503, {}))
+    const el = await mountAt('/tasks')
+    title(el).value = 'Plan'
+    title(el).dispatchEvent(new Event('input'))
+    await flush()
+    await click(el, 'tasks-create-submit')
+    for (const completionMode of ['all', 'any']) {
+      h_.detailReply.mockReturnValueOnce(jsonResponse(200, detailBody({ completionMode })))
+      await go('/tasks/t1')
+      await start(el)
+      await click(el, 'tasks-create-replace')
+      expect(shown(el, 'tasks-create-error')).toBeNull()
+      await click(el, 'tasks-create-submit')
+    }
+    const [first, same, changed] = bodies()
+    expect(same).toEqual(first)
+    expect(changed.completionMode).toBe('any')
+    expect(changed.createKey).not.toBe(first.createKey)
+  })
+
+  it('keeps a replacement when an identical earlier request succeeds late', async () => {
+    const pending = deferred<Response>()
+    h_.createReply.mockReturnValueOnce(pending.promise)
+    const el = await mountAt('/tasks/t1')
+    await start(el)
+    await click(el, 'tasks-create-submit')
+    await go('/tasks/t1')
+    await start(el)
+    const replace = must(el, 'tasks-create-replace')
+    replace.click()
+    replace.click()
+    await flush()
+    pending.resolve(jsonResponse(200, { id: 't9', version: 1 }))
+    await flush()
+    expectSelected(el, 'Plan')
+    expect(bodies()).toHaveLength(1)
+  })
+
+  it.each(['long', 'unstorable'])('keeps the %s title intact and shows the usual rejection', async (kind) => {
+    const name = kind === 'long' ? 'a'.repeat(4096) : 'a\u0000b'
+    h_.detailReply.mockReturnValueOnce(jsonResponse(200, detailBody({ title: name })))
+    h_.createReply.mockReturnValueOnce(jsonResponse(422, { error: { code: 'INVALID_TITLE' } }))
+    const el = await mountAt('/tasks/t1')
+    await start(el)
+    expectSelected(el, name)
+    await click(el, 'tasks-create-submit')
+    expect(bodies()[0].title).toBe(name)
+    expect(text(el, 'tasks-create-error')).toBe('标题为空或包含无法保存的字符')
+  })
+
+  it('wraps the English choices for an unbroken title on narrow screens', async () => {
+    h_.zh = false
+    const name = 'X'.repeat(400)
+    h_.detailReply.mockReturnValueOnce(jsonResponse(200, detailBody({ title: name })))
+    const el = await mountAt('/tasks')
+    await click(el, 'tasks-create-assign-self')
+    await go('/tasks/t1')
+    expect(text(el, 'tasks-detail-create-from')).toBe('Create from this task')
+    await start(el)
+    expect(text(el, 'tasks-create-keep')).toBe('Keep current draft')
+    expect(text(el, 'tasks-create-replace')).toBe(`Replace current draft with "${name}"`)
+    expect(must(el, 'tasks-create-replace').closest('.tasks-view__prefill')).toBeTruthy()
+    const source = (await import('../src/views/tasks/TasksView.vue?raw')).default
+    expect(source).toMatch(/\.tasks-view__prefill\s*\{[^}]*flex-wrap:\s*wrap;/)
+    expect(source).toMatch(/\.tasks-view__prefill button\s*\{[^}]*max-width:\s*100%;[^}]*overflow-wrap:\s*anywhere;/)
+  })
+})
+
 // ---------------------------------------------------------------------------------------------
 // Rendering
 // ---------------------------------------------------------------------------------------------
@@ -4200,6 +4444,73 @@ describe('package 1b — account switches on the detail page', () => {
 
   afterEach(() => {
     localStorage.removeItem('auth_token')
+  })
+
+  it('Create from task protects picked assignees and clears them only on replacement', async () => {
+    const el = await mountAt('/tasks')
+    await click(el, 'tasks-create-pick-assignees')
+    await searchFor(el, '赵')
+    await click(el, 'task-people-picker-check')
+    await click(el, 'task-people-picker-confirm')
+    await go('/tasks/t1')
+    await click(el, 'tasks-detail-create-from')
+    await flush(30)
+    expect(text(el, 'tasks-create-assignee')).toContain('赵六')
+    await click(el, 'tasks-create-replace')
+    expect(shown(el, 'tasks-create-assignee')).toBeNull()
+  })
+
+  it.each(['account', 'organization'])('Create from task clears the offer and the filled form on %s switch', async (kind) => {
+    const change = () => kind === 'account' ? signInHere(TOKEN_B) : signInElsewhereWithEvent(fakeToken({ sub: 'u1', tenantId: 'other' }))
+    const el = await mountAt('/tasks')
+    await click(el, 'tasks-create-assign-self')
+    await go('/tasks/t1')
+    await click(el, 'tasks-detail-create-from')
+    await flush(30)
+    must(el, 'tasks-create-replace')
+    change()
+    await flush()
+    expect(shown(el, 'tasks-create-replace')).toBeNull()
+    signInElsewhereWithEvent(TOKEN_A)
+    await flush()
+    await go('/tasks/t1')
+    await click(el, 'tasks-detail-create-from')
+    await flush(30)
+    expect((must(el, 'tasks-create-title') as HTMLInputElement).value).toBe('Plan')
+    change()
+    await flush()
+    expect((must(el, 'tasks-create-title') as HTMLInputElement).value).toBe('')
+  })
+
+  it('Create from task drops a navigation spanning an account switch and back', async () => {
+    const el = await mountAt('/tasks/t1')
+    const guard = deferred<boolean>()
+    router!.beforeEach(() => guard.promise)
+    await click(el, 'tasks-detail-create-from')
+    signInElsewhereWithEvent(TOKEN_B)
+    await flush()
+    signInElsewhereWithEvent(TOKEN_A)
+    await flush()
+    guard.resolve(true)
+    await flush(30)
+    expect((must(el, 'tasks-create-title') as HTMLInputElement).value).toBe('')
+    expect(shown(el, 'tasks-create-replace')).toBeNull()
+  })
+
+  it('Create from task lets the new account start while the previous navigation is pending', async () => {
+    const el = await mountAt('/tasks/t1')
+    const guard = deferred<boolean>()
+    const stop = router!.beforeEach(() => guard.promise)
+    await click(el, 'tasks-detail-create-from')
+    stop()
+    h_.detailReply.mockReturnValueOnce(jsonResponse(200, detailBody({ title: 'New account' })))
+    signInElsewhereWithEvent(TOKEN_B)
+    await flush()
+    await click(el, 'tasks-detail-create-from')
+    await flush(30)
+    guard.resolve(true)
+    await flush(30)
+    expect((must(el, 'tasks-create-title') as HTMLInputElement).value).toBe('New account')
   })
 
   it('clears the copyable conflict draft on account switch', async () => {

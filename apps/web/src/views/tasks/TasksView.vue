@@ -85,6 +85,13 @@
             <p class="tasks-view__detail-completion-mode" data-testid="tasks-detail-completion-mode">
               {{ detailResult.task.completionMode === 'all' ? t.modeAll : t.modeAny }}
             </p>
+            <button
+              type="button"
+              class="tasks-view__create-from"
+              data-testid="tasks-detail-create-from"
+              @keydown.enter="ignoreHeldKey"
+              @click="$event.detail < 2 && createFromTask()"
+            >{{ t.createFromTask }}</button>
             <p class="tasks-view__detail-due" data-testid="tasks-detail-due">
               {{ formatDueDisplay(detailResult.task, t, viewerLocale) }}
             </p>
@@ -846,8 +853,18 @@
             </div>
 
             <form class="tasks-view__create" data-testid="tasks-create-form" @submit.prevent="onCreate">
+              <div v-if="pendingPrefill" class="tasks-view__prefill" @keydown.enter="ignoreHeldKey">
+                <button type="button" data-testid="tasks-create-replace" @click="$event.detail < 2 && resolvePrefill(true)">
+                  {{ fmt.replaceCreateDraft(pendingPrefill.title) }}
+                </button>
+                <button type="button" data-testid="tasks-create-keep" @click="$event.detail < 2 && resolvePrefill(false)">
+                  {{ t.keepCreateDraft }}
+                </button>
+              </div>
               <input
+                ref="createTitleRef"
                 v-model="newTitle"
+                @keydown.enter="ignoreHeldKey"
                 @compositionstart="titleComposing = true"
                 @compositionend="titleComposing = false"
                 @change="titleComposing = false"
@@ -1397,9 +1414,15 @@ const detailSourceLink = computed<string | null>(() => {
 
 const orgMissingFromAction = ref(false)
 
+const createTitleRef = ref<HTMLInputElement | null>(null)
+const pendingPrefill = shallowRef<Pick<TaskDetail, 'title' | 'completionMode'> | null>(null)
+let openingCreatePage: number | undefined
+let untouchedPrefill = false
 const newTitle = ref('')
 const titleComposing = ref(false)
 const newCompletionMode = ref<CompletionMode>('all')
+// A successful create leaves its mode selected on the empty form.
+let emptyCreateMode = newCompletionMode.value
 const newCreatorAssigned = ref(true)
 const newAssignees = ref(new Map<string, string>())
 const newAssigneesByName = computed(() => peopleByName(newAssignees.value))
@@ -1602,6 +1625,7 @@ function peopleIdentityHolds(): boolean {
   rowActionPending.value = new Set()
   clearCreateForm()
   newCompletionMode.value = 'all'
+  emptyCreateMode = 'all'
   currentUserId.value = null
   currentUserStatus.value = 'pending'
   currentUserFetchStarted = false
@@ -2249,7 +2273,53 @@ function onCreatePeoplePicked(picked: TaskPeoplePicked): void {
   createPeoplePickerOpen.value = false
 }
 
-/** Clear an unchanged draft after creation, keeping the completion mode. */
+// Once edited or submitted, the form is an ordinary draft that survives a trip to detail.
+watch([newTitle, newCompletionMode, newCreatorAssigned, () => newAssignees.value.size, newDueDate, newDueTime], () => {
+  untouchedPrefill = false
+}, { flush: 'sync' })
+
+async function createFromTask(): Promise<void> {
+  const page = listPageToken
+  if (openingCreatePage === page || !currentActionTask() || detailResult.value.kind !== 'ok') return
+  const { title, completionMode } = detailResult.value.task
+  const reader = peopleIdentitySwitches
+  openingCreatePage = page
+  try {
+    // Only this navigation may offer the saved values, after the editor's leave guard agrees.
+    const failure = await router.push('/tasks')
+    if (failure || !peopleIdentityHolds() || reader !== peopleIdentitySwitches
+      || route.fullPath !== '/tasks' || !createTitleRef.value) return
+    pendingPrefill.value = { title, completionMode }
+    if (newTitle.value || newCompletionMode.value !== emptyCreateMode || !newCreatorAssigned.value
+      || newAssignees.value.size || newDueDate.value || newDueTime.value) {
+      await focusAfterSwap(() => listMainRef.value, 'tasks-create-replace')
+    } else {
+      await resolvePrefill(true)
+    }
+  } finally {
+    if (openingCreatePage === page) openingCreatePage = undefined
+  }
+}
+
+async function resolvePrefill(replace: boolean): Promise<void> {
+  const prefill = pendingPrefill.value
+  if (!prefill || !peopleIdentityHolds()) return
+  pendingPrefill.value = null
+  if (replace) {
+    // A late success for an identical submission must not clear this new draft.
+    createSubmission += 1
+    clearCreateForm()
+    resetCreatePeople()
+    newTitle.value = prefill.title
+    newCompletionMode.value = prefill.completionMode
+    untouchedPrefill = true
+  }
+  await nextTick()
+  createTitleRef.value?.focus()
+  if (replace) createTitleRef.value?.select()
+}
+
+/** Clear the draft while keeping the completion mode. */
 function clearCreateForm(): void {
   createErrorVisible.value = false
   createErrorInvalidTitle.value = false
@@ -2263,6 +2333,8 @@ function clearCreateForm(): void {
 async function onCreate(): Promise<void> {
   const title = newTitle.value.trim()
   if (!title || creating.value || createDueInvalid.value) return
+  untouchedPrefill = false
+  pendingPrefill.value = null
   createdHidden.value = null
   createErrorVisible.value = false
   createErrorInvalidTitle.value = false
@@ -2324,6 +2396,7 @@ async function onCreate(): Promise<void> {
         && !createDueInvalid.value
         && newCompletionMode.value === completionMode
         && peopleMatch) {
+        emptyCreateMode = completionMode
         clearCreateForm()
         resetCreatePeople()
       }
@@ -4103,6 +4176,11 @@ async function onRemoveTaskFromList(listId: string): Promise<void> {
 function resetPageState(): void {
   settleDescriptionLeave(false)
   cancelledListId.value = null
+  pendingPrefill.value = null
+  if (untouchedPrefill) {
+    newTitle.value = ''
+    newCompletionMode.value = emptyCreateMode
+  }
   cancelPickerFocus()
   createPeoplePickerOpen.value = false
   resetCreateDueControls()
@@ -4380,6 +4458,24 @@ onMounted(loadPageForReader)
   flex-wrap: wrap;
   gap: 8px;
   margin-bottom: 16px;
+}
+
+.tasks-view__create-from {
+  align-self: flex-start;
+}
+
+.tasks-view__prefill {
+  display: flex;
+  flex-wrap: wrap;
+  flex-basis: 100%;
+  min-width: 0;
+  gap: 8px;
+}
+
+.tasks-view__prefill button {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .tasks-view__create-assignees {

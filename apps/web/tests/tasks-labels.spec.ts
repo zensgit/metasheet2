@@ -507,6 +507,7 @@ describe('labels — key parity between the ZH and EN tables', () => {
 // One fixed argument list per format function. The runtime check that this table covers every
 // FMT key keeps a new function from slipping past the three checks below.
 const FMT_ARGS: Record<keyof typeof TASKS_FMT_ZH, unknown[]> = {
+  replaceCreateDraft: ['Task One'],
   completedAt: ['2026-10-01 17:30'],
   membersRoleKept: [1],
   assigneeRemoveNamed: ['u2'],
