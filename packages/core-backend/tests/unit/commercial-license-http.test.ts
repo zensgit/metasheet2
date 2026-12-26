@@ -1,8 +1,14 @@
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import express from 'express'
 import request from 'supertest'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { poolManager } from '../../src/integration/db/connection-pool'
 import { commercialLicenseRouter } from '../../src/middleware/commercial-license'
+import { adminCommercialLicenseRouter } from '../../src/routes/admin-commercial-license'
 import { createElearningMediaPlaybackRouter } from '../../src/routes/elearning-media-playback'
 import {
   COMMERCIAL_LICENSE_SCHEMA_VERSION,
@@ -45,7 +51,7 @@ function issue(editions: CommercialLicenseEdition[], expired = false) {
 beforeEach(() => {
   vi.stubEnv('COMMERCIAL_LICENSE_ENFORCEMENT_ENABLED', 'true')
   vi.stubEnv('COMMERCIAL_LICENSE_PUBLIC_KEYS_JSON', JSON.stringify({ 'http-test': keys.publicKeyPem }))
-  for (const name of ['PUBLIC_KEY_ID', 'TOKEN', 'FILE', 'DEPLOYMENT_ID', 'HOST_FINGERPRINT_SHA256']) {
+  for (const name of ['PUBLIC_KEY_ID', 'PUBLIC_KEY_PEM', 'PUBLIC_KEY_FILE', 'TOKEN', 'FILE', 'DEPLOYMENT_ID', 'HOST_FINGERPRINT_SHA256']) {
     vi.stubEnv('COMMERCIAL_LICENSE_' + name, '')
   }
   auth.verifyToken.mockResolvedValue(admin)
@@ -111,6 +117,52 @@ describe('commercial editions on HTTP routes', () => {
     expect((await call()).body).toEqual({ error: 'permission_required' })
     expect(permissionCheck).toHaveBeenCalledTimes(2)
   })
+
+  it('uses files from the operator CLI and picks up a replacement without restarting HTTP', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'license-http-'))
+    const cli = fileURLToPath(new URL('../../../../scripts/ops/commercial-license-tool.mjs', import.meta.url))
+    const run = (...args: string[]) => execFileSync(process.execPath, [cli, ...args], { stdio: 'pipe' })
+    const claims = join(dir, 'claims.json')
+    const token = join(dir, 'demo.lic')
+    const publicKey = join(dir, 'demo.public.pem')
+    try {
+      run('keygen', '--out-dir', dir, '--key-id', 'demo')
+      vi.stubEnv('COMMERCIAL_LICENSE_PUBLIC_KEYS_JSON', '')
+      vi.stubEnv('COMMERCIAL_LICENSE_PUBLIC_KEY_ID', 'demo')
+      vi.stubEnv('COMMERCIAL_LICENSE_PUBLIC_KEY_FILE', publicKey)
+      vi.stubEnv('COMMERCIAL_LICENSE_FILE', token)
+      vi.stubEnv('COMMERCIAL_LICENSE_DEPLOYMENT_ID', 'demo-site')
+      const app = express()
+      app.use(commercialLicenseRouter())
+      app.use('/api/admin/license', adminCommercialLicenseRouter({ ensureAdmin: async () => 'admin-1' }))
+      app.use((_req, res) => { res.sendStatus(204) })
+      pinned.setApp(app)
+      const get = (path: string) => request(pinned.url()).get(path)
+      expect((await get('/api/attendance/groups')).status).toBe(403)
+      for (const edition of ['attendance', 'workflow']) {
+        writeFileSync(claims, JSON.stringify({
+          keyId: 'demo', customerId: 'demo', customerName: '示例单位',
+          expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+          editions: [edition], limits: { maxTenants: 1, maxSeats: 5 },
+          deploymentBinding: { deploymentId: 'demo-site' },
+        }))
+        run('issue', '--private-key', join(dir, 'demo.private.pem'), '--claims', claims, '--out', token + '.next')
+        run('verify', '--public-key', publicKey, '--key-id', 'demo', '--token-file', token + '.next',
+          '--deployment-id', 'demo-site', '--require-edition', edition)
+        renameSync(token + '.next', token)
+        const status = await get('/api/admin/license/status')
+        expect(status.body.data).toMatchObject({ status: 'valid', deploymentBound: true, entitledEditions: [edition] })
+        expect(status.text).not.toMatch(/mslic_v1|BEGIN PUBLIC KEY|demo\.lic|\.pem/)
+        expect((await get('/api/attendance/groups')).status).toBe(edition === 'attendance' ? 204 : 403)
+        expect((await get('/api/workflow')).status).toBe(edition === 'workflow' ? 204 : 403)
+      }
+      vi.stubEnv('COMMERCIAL_LICENSE_DEPLOYMENT_ID', 'different-site')
+      expect((await get('/api/workflow')).body).toEqual(denied)
+      expect((await get('/api/admin/license/status')).body.data.status).toBe('invalid')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }, 30_000)
 
   it('enforces the same entitlements as the session in the real server, including pre-JWT learning routes', async () => {
     vi.stubEnv('ELEARNING_ENABLED', 'true')
