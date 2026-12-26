@@ -694,6 +694,15 @@ describe('codeMessage', () => {
     })
   })
 
+  it('shares bilingual create assignee controls and inactive member messages', () => {
+    expect([TASKS_ZH, TASKS_EN].map(labels => [
+      labels.createAssigneesLabel, labels.createAssignSelf, labels.pickAssignee, codeMessage('INACTIVE_ORG_MEMBER', labels),
+    ])).toEqual([
+      ['负责人', '我', '选择负责人', '该用户不在当前组织或已停用'],
+      ['Assignees', 'Me', 'Choose assignees', 'This user is not in the current organization or has been deactivated'],
+    ])
+  })
+
   it('ASSIGNEE_TASK_ACCESS_REQUIRED renders its own copy in both languages', () => {
     expect(TASKS_CODE_KEYS.ASSIGNEE_TASK_ACCESS_REQUIRED).toBe('codeAssigneeTaskAccessRequired')
     expect(codeMessage('ASSIGNEE_TASK_ACCESS_REQUIRED', TASKS_ZH)).toBe('对方还不能使用任务功能，请管理员先为其开通任务权限。')
@@ -2887,6 +2896,9 @@ describe('creating a task in a list — locale changes', () => {
     h_.addTaskToList.mockResolvedValueOnce({ kind: 'not_found' })
     const el = await mountListPage()
     const form = must(el, 'list-create-form')
+    expect(must(el, 'list-create-assignees-toggle').textContent).toBe('Assignees')
+    await click(el, 'list-create-assignees-toggle')
+    expect(must(el, 'list-create-pick-assignees').textContent).toBe('Choose assignees')
     expect(form.querySelector('label')?.textContent).toBe('New task title')
     expect(must(el, 'list-create-submit').textContent?.trim()).toBe('Create and add to list')
     typeInto(el, 'list-create-title', 'One')
@@ -2898,6 +2910,8 @@ describe('creating a task in a list — locale changes', () => {
     setLocale('zh-CN')
     await flush()
     expect(form.querySelector('label')?.textContent).toBe('新建任务标题')
+    expect(must(el, 'list-create-assignees-toggle').textContent).toBe('负责人')
+    expect(must(el, 'list-create-pick-assignees').textContent).toBe('选择负责人')
     expect(must(el, 'list-create-message').textContent?.trim()).toBe('任务已创建，但没有加入这个清单。 One')
     expect(must(el, 'list-create-task-link').getAttribute('href')).toBe('/tasks/t2')
     expect(must(el, 'list-create-submit').textContent?.trim()).toBe('重试加入')

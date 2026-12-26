@@ -1,5 +1,10 @@
 <template>
-  <form class="list-create-task" data-testid="list-create-form" @submit.prevent="submit">
+  <form
+    class="list-create-task"
+    data-testid="list-create-form"
+    @submit.prevent="submit"
+    @keydown.enter="$event.repeat && $event.preventDefault()"
+  >
     <label for="list-create-title">{{ t.createTitlePlaceholder }}</label>
     <input
       id="list-create-title"
@@ -9,10 +14,48 @@
       type="text"
       :readonly="retryTaskId !== null"
       :disabled="pending"
-      :aria-describedby="retryTaskId !== null || createFailure ? 'list-create-message' : undefined"
+      :aria-describedby="overLimit || retryTaskId !== null || createFailure ? 'list-create-message' : undefined"
       @input="createFailure = null"
     />
-    <button type="submit" data-testid="list-create-submit" :disabled="pending || !title.trim()">
+    <button
+      type="button"
+      data-testid="list-create-assignees-toggle"
+      :aria-expanded="expanded"
+      :disabled="pending"
+      @click="expanded = !expanded"
+    >{{ t.createAssigneesLabel }}</button>
+    <fieldset v-if="expanded" :disabled="pending || retryTaskId !== null" @change="createFailure = null">
+      <legend>{{ t.createAssigneesLabel }}</legend>
+      <label>
+        <input v-model="assignSelf" type="checkbox" data-testid="list-create-assign-self" />
+        {{ t.createAssignSelf }}
+      </label>
+      <ul v-if="people.size">
+        <li v-for="[id, name] in people" :key="id" data-testid="list-create-assignee" :data-person-id="id">
+          <span>{{ personLabel(id, name, byName) }}</span>
+          <button
+            type="button"
+            data-testid="list-create-assignee-remove"
+            :aria-label="`${t.remove} ${personLabel(id, name, byName)}`"
+            @click="people.delete(id); createFailure = null"
+          >{{ t.remove }}</button>
+        </li>
+      </ul>
+      <button
+        type="button"
+        data-testid="list-create-pick-assignees"
+        :disabled="currentUserStatus !== 'known' || pending || retryTaskId !== null"
+        @click="openPicker"
+      >{{ t.pickAssignee }}</button>
+      <div v-if="currentUserStatus === 'pending'" role="status">{{ t.loading }}</div>
+      <div v-else-if="currentUserStatus === 'unavailable'" role="status">{{ t.createPeopleUnavailable }}</div>
+    </fieldset>
+    <button
+      type="submit"
+      data-testid="list-create-submit"
+      :disabled="pending || !title.trim() || overLimit"
+      @click="$event.detail > 1 && $event.preventDefault()"
+    >
       {{ retryTaskId === null ? t.listCreateAndAdd : t.listRetryAdd }}
     </button>
     <button
@@ -22,8 +65,9 @@
       :disabled="pending"
       @click="cancelRetry"
     >{{ t.cancel }}</button>
-    <p v-if="retryTaskId !== null || createFailure" id="list-create-message" data-testid="list-create-message" role="alert">
-      <template v-if="retryTaskId !== null">
+    <p v-if="overLimit || retryTaskId !== null || createFailure" id="list-create-message" data-testid="list-create-message" role="alert">
+      <template v-if="overLimit">{{ t.codeLimit }}</template>
+      <template v-else-if="retryTaskId !== null">
         {{ t.listCreatedAddFailed }}
         <router-link data-testid="list-create-task-link" :to="`/tasks/${encodeURIComponent(retryTaskId)}`">{{
           title.trim()
@@ -33,6 +77,15 @@
     </p>
     <p v-if="retryHint" data-testid="list-create-retry-reason">{{ t.actionFailed }}</p>
   </form>
+  <TaskPeoplePicker
+    v-if="pickerOpen"
+    :visible="pickerOpen"
+    mode="assignee"
+    :before-request="canPick"
+    @identity-change="identityHolds"
+    @confirm="pickPeople"
+    @close="pickerOpen = false"
+  />
 </template>
 
 <script setup lang="ts">
@@ -41,9 +94,15 @@ import { useLocale } from '../../composables/useLocale'
 import { codeMessage, TASKS_EN, TASKS_ZH } from '../../tasks/labels'
 import { notifyTasksChanged } from '../../tasks/tasksBadgeBus'
 import { createTaskAttempt } from '../../tasks/taskCreateAttempt'
+import TaskPeoplePicker, { type TaskPeoplePicked } from '../../tasks/TaskPeoplePicker.vue'
+import { peopleByName, personLabel } from '../../tasks/taskPersonLabels'
+import { DISPATCH_ASSIGNEE_LIMIT } from '../../tasks/recordTaskDispatch'
 import { addTaskToList, createTask, type CreateTaskResult } from '../../tasks/tasksApi'
 
 const props = defineProps<{
+  currentUserId: string | null
+  currentUserStatus: 'pending' | 'known' | 'unavailable'
+  identityHolds: () => boolean
   pending: boolean
   runWrite: (action: (listId: string, isCurrent: () => boolean) => Promise<string | null>) => Promise<void>
 }>()
@@ -56,6 +115,12 @@ const { isZh } = useLocale()
 const t = computed(() => isZh.value ? TASKS_ZH : TASKS_EN)
 const titleField = ref<HTMLInputElement | null>(null)
 const title = ref('')
+const expanded = ref(false)
+const pickerOpen = ref(false)
+const assignSelf = ref(true)
+const people = ref(new Map<string, string>())
+const byName = computed(() => peopleByName(people.value))
+const overLimit = computed(() => people.value.size + Number(assignSelf.value) > DISPATCH_ASSIGNEE_LIMIT)
 const retryTaskId = ref<string | null>(null)
 const retryHint = ref(false)
 const ordinaryCreateAttempt = createTaskAttempt()
@@ -67,8 +132,32 @@ const createFailureText = computed(() => {
   return t.value.createFailed
 })
 
+function canPick(): boolean {
+  return props.identityHolds() && !props.pending && retryTaskId.value === null && props.currentUserStatus === 'known'
+}
+
+function openPicker(event: MouseEvent): void {
+  if (!canPick()) return
+  if (event.currentTarget instanceof HTMLElement) event.currentTarget.focus()
+  pickerOpen.value = true
+}
+
+function pickPeople(picked: TaskPeoplePicked): void {
+  if (!canPick()) return
+  for (const id of picked.ids) {
+    if (id === props.currentUserId) assignSelf.value = true
+    else people.value.set(id, picked.names[id] || '')
+  }
+  createFailure.value = null
+  pickerOpen.value = false
+}
+
 function reset(): void {
   ordinaryCreateAttempt.reset()
+  expanded.value = false
+  pickerOpen.value = false
+  assignSelf.value = true
+  people.value.clear()
   title.value = ''
   retryTaskId.value = null
   retryHint.value = false
@@ -84,13 +173,17 @@ function cancelRetry(): void {
 
 async function submit(): Promise<void> {
   const trimmedTitle = title.value.trim()
-  if (!trimmedTitle || props.pending) return
+  if (!trimmedTitle || props.pending || pickerOpen.value || overLimit.value) return
   await props.runWrite(async (listId, isCurrent) => {
     createFailure.value = null
     retryHint.value = false
     let taskId = retryTaskId.value
     if (taskId === null) {
-      const input = { title: trimmedTitle }
+      const others = [...people.value.keys()]
+      const assignees = assignSelf.value
+        ? others.length === 0 ? undefined : [props.currentUserId!, ...others]
+        : others
+      const input = { title: trimmedTitle, ...(assignees === undefined ? {} : { assignees }) }
       const createKey = ordinaryCreateAttempt.keyFor(input)
       const created = await createTask({ ...input, createKey })
       ordinaryCreateAttempt.settle(createKey, created)
@@ -133,7 +226,19 @@ defineExpose({ reset })
   margin-block: 12px;
 }
 
-.list-create-task input {
+.list-create-task fieldset {
+  flex-basis: 100%;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.list-create-task fieldset label {
+  margin-inline-end: 8px;
+}
+
+.list-create-task input,
+.list-create-task fieldset,
+.list-create-task button {
   min-width: 0;
   max-width: 100%;
   box-sizing: border-box;
@@ -141,6 +246,7 @@ defineExpose({ reset })
 
 .list-create-task p {
   flex-basis: 100%;
+  overflow-wrap: anywhere;
   margin: 0;
   color: var(--el-color-danger);
 }

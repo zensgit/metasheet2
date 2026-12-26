@@ -3105,6 +3105,173 @@ describe('creating a task in the current list', () => {
   const createdNotAdded = '任务已创建，但没有加入这个清单。'
   const retryHowToContinue = '操作失败，请稍后重试'
 
+  const toggle = 'list-create-assignees-toggle'
+  const picker = 'list-create-pick-assignees'
+  const self = 'list-create-assign-self'
+  const chip = 'list-create-assignee'
+
+  async function pick(el: HTMLElement, ...ids: string[]): Promise<void> {
+    if (!shown(el, picker)) await click(el, toggle)
+    await click(el, picker)
+    const searchId = 'task-people-picker-search'
+    expect(document.activeElement).toBe(must(el, searchId))
+    h_.peopleReply.mockResolvedValueOnce(jsonResponse(200, {
+      items: ids.map(id => ({ id, name: 'Ann', detail: '', canUseTasks: true })),
+      hasMore: false, requiresQuery: false,
+    }))
+    vi.useFakeTimers()
+    try {
+      await typeInto(el, searchId, 'Ann')
+      await vi.advanceTimersByTimeAsync(300)
+    } finally {
+      vi.useRealTimers()
+    }
+    const checks = el.querySelectorAll<HTMLInputElement>('[data-testid="task-people-picker-check"]')
+    expect(checks).toHaveLength(ids.length)
+    checks.forEach(check => check.click())
+    await flush()
+    await click(el, 'task-people-picker-confirm')
+    expect(document.activeElement).toBe(must(el, picker))
+  }
+
+  it('picks names, disambiguates duplicates and restores focus on cancel and confirm', async () => {
+    const el = await mountAt('/task-lists/tl_1')
+    expect(text(el, toggle)).toBe('负责人')
+    expect(shown(el, picker)).toBeNull()
+    await click(el, toggle)
+    await click(el, picker)
+    await click(el, 'task-people-picker-cancel')
+    expect(document.activeElement).toBe(must(el, picker))
+    await click(el, self)
+    await pick(el, 'u1', 'u2', 'u3')
+    await pick(el, 'u2')
+    expect((must(el, self) as HTMLInputElement).checked).toBe(true)
+    expect(el.querySelectorAll('[data-testid="list-create-assignee"]')).toHaveLength(2)
+    expect(text(el, chip)).toContain('Ann · u2')
+    expect(el.textContent).toContain('Ann · u3')
+    await click(el, 'list-create-assignee-remove')
+    expect(must(el, chip).querySelector('span')?.textContent).toBe('Ann')
+    await click(el, toggle)
+    await start(el)
+    expect(writeBodies()).toEqual([['/api/tasks', {
+      title: 'Plan', createKey: expect.stringMatching(CREATE_KEY), assignees: ['u1', 'u3'],
+    }], addWrite])
+    expect(titleInput(el).value).toBe('')
+    await click(el, toggle)
+    expect(shown(el, chip)).toBeNull()
+  })
+
+  it('sends explicit empty assignees and restores self after success', async () => {
+    h_.getCurrentUserId.mockResolvedValue(null)
+    const el = await mountAt('/task-lists/tl_1')
+    await click(el, toggle)
+    expect(disabled(el, picker)).toBe(true)
+    await click(el, self)
+    await start(el)
+    expect(writeBodies()[0][1].assignees).toEqual([])
+    expect(shown(el, self)).toBeNull()
+    await click(el, toggle)
+    expect((must(el, self) as HTMLInputElement).checked).toBe(true)
+  })
+
+  it('counts self towards the 50 person limit across searches', async () => {
+    const el = await mountAt('/task-lists/tl_1')
+    const ids = Array.from({ length: 50 }, (_, index) => `p${index}`)
+    await pick(el, ...ids.slice(0, 25))
+    await pick(el, ...ids.slice(25))
+    await start(el)
+    expect(writes()).toEqual([])
+    expect(text(el, 'list-create-message')).toBe('人数已达上限')
+    await click(el, self)
+    await click(el, 'list-create-submit')
+    expect(writeBodies()[0][1].assignees).toEqual(ids)
+  })
+
+  it.each([
+    ['ASSIGNEE_TASK_ACCESS_REQUIRED', '对方还不能使用任务功能，请管理员先为其开通任务权限。'],
+    ['INACTIVE_ORG_MEMBER', '该用户不在当前组织或已停用'],
+  ])('preserves selected people and title on %s', async (code, message) => {
+    h_.createReply.mockResolvedValueOnce(jsonResponse(422, { error: { code } }))
+    const el = await mountAt('/task-lists/tl_1')
+    await pick(el, 'u2')
+    await start(el)
+    expect(text(el, 'list-create-message')).toBe(message)
+    expect(titleInput(el).value).toBe('  Plan  ')
+    expect(text(el, chip)).toContain('Ann')
+    expect(writes()).toHaveLength(1)
+  })
+
+  it('keys uncertain creates by people and retries only the add after creation', async () => {
+    h_.createReply.mockResolvedValueOnce(jsonResponse(503, {})).mockResolvedValueOnce(jsonResponse(503, {}))
+    h_.addItemReply.mockResolvedValueOnce(jsonResponse(503, {}))
+    const el = await mountAt('/task-lists/tl_1')
+    await pick(el, 'u2')
+    await start(el)
+    await click(el, self)
+    await click(el, 'list-create-submit')
+    await click(el, self)
+    await click(el, 'list-create-submit')
+    const [first, changed, retry] = writeBodies()
+    expect(first[1].assignees).toEqual(['u1', 'u2'])
+    expect(changed[1].assignees).toEqual(['u2'])
+    expect(changed[1].createKey).not.toBe(first[1].createKey)
+    expect(retry).toEqual(first)
+    expectRetryOffer(el)
+    expect(text(el, chip)).toContain('Ann')
+    expect(disabled(el, picker)).toBe(true)
+    await click(el, self)
+    await click(el, 'list-create-submit')
+    expect(writeBodies()).toEqual([first, changed, retry, addWrite, addWrite])
+  })
+
+  it('blocks repeated Enter and double clicks even after a fast failure', async () => {
+    h_.createReply.mockResolvedValueOnce(jsonResponse(503, {}))
+    const el = await mountAt('/task-lists/tl_1')
+    await start(el)
+    const enter = new KeyboardEvent('keydown', { key: 'Enter', repeat: true, bubbles: true, cancelable: true })
+    expect(titleInput(el).dispatchEvent(enter)).toBe(false)
+    const second = new MouseEvent('click', { detail: 2, bubbles: true, cancelable: true })
+    expect(must(el, 'list-create-submit').dispatchEvent(second)).toBe(false)
+    await flush()
+    expect(writeBodies()).toEqual([createWrite])
+  })
+
+  it.each(['list', 'account'])('locks selection and protects the new draft across a %s switch', async (change) => {
+    const previous = localStorage.getItem('auth_token')
+    try {
+      const create = deferred<Response>()
+      h_.createReply.mockReturnValueOnce(create.promise)
+      const el = await mountAt('/task-lists/tl_1')
+      await pick(el, 'u2')
+      await click(el, self)
+      await start(el)
+      expect(disabled(el, toggle)).toBe(true)
+      expect(disabled(el, picker)).toBe(true)
+      expect(must(el, self).matches(':disabled')).toBe(true)
+      if (change === 'list') await go('/task-lists/tl_2')
+      else {
+        localStorage.setItem('auth_token', 'another-list-reader')
+        window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+        await flush()
+      }
+      expect(titleInput(el).value).toBe('')
+      expect(shown(el, picker)).toBeNull()
+      await click(el, toggle)
+      expect(shown(el, chip)).toBeNull()
+      expect((must(el, self) as HTMLInputElement).checked).toBe(true)
+      await pick(el, 'u3')
+      await typeInto(el, 'list-create-title', 'New draft')
+      create.resolve(jsonResponse(200, { id: 'old', version: 1 }))
+      await flush()
+      expect(writes()).toHaveLength(1)
+      expect(titleInput(el).value).toBe('New draft')
+      expect(must(el, chip).dataset.personId).toBe('u3')
+    } finally {
+      if (previous === null) localStorage.removeItem('auth_token')
+      else localStorage.setItem('auth_token', previous)
+    }
+  })
+
   async function start(el: HTMLElement): Promise<void> {
     await typeInto(el, 'list-create-title', '  Plan  ')
     await submit(el, 'list-create-form')
