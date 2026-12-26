@@ -1023,6 +1023,20 @@ test('R-10 the wall: a registered sheet the registry does not attribute to the c
   } finally { h.restore() }
 })
 
+test('R-10b the wall: an ownership check that throws never lends the host error its status, code or text', async () => {
+  const provisioning = makeProvisioning({ owned: () => {
+    throw Object.assign(new Error('synthetic host detail'), { status: 418, code: 'SYNTHETIC_HOST_CODE', details: { note: 'synthetic host note' } })
+  } })
+  const h = mount({ env: { [PROJECT_SHEETS_ENABLED_ENV]: 'true' }, provisioning })
+  try {
+    registerActive(h)
+    const res = await dryRun(h.routes, PULLER)
+    assert.equal(res.statusCode, 500, JSON.stringify(res.body))
+    assert.doesNotMatch(JSON.stringify(res.body), /synthetic|SYNTHETIC/)
+    assert.deepEqual(h.records.queries, [], 'no records IO')
+  } finally { h.restore() }
+})
+
 test('R-11 a G1 refusal after registration surfaces with its status; the replay re-attempts the grant', async () => {
   let attempts = 0
   const provisioning = makeProvisioning({

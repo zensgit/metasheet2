@@ -399,8 +399,14 @@ function mountCarryRoute({ boundSheet = SANDBOX_SHEET, configured = true, target
     stockPreparationAuditStore: auditStore,
     tenantPrincipalDirectory: env.tenantPrincipalDirectory,
   }
-  httpRoutes.registerIntegrationRoutes({ context, services: withRefreshGovernance(services), logger: { info() {}, warn() {}, error() {} } })
-  return { routes, auditDb, env, context }
+  const warnings = []
+  const logger = {
+    info() {}, error() {},
+    warn(...args) { warnings.push(args) },
+    logWithoutRequestContext(level, ...args) { if (level === 'warn') warnings.push(args) },
+  }
+  httpRoutes.registerIntegrationRoutes({ context, services: withRefreshGovernance(services), logger })
+  return { routes, auditDb, env, context, warnings }
 }
 
 const ADMIN = Object.freeze({ id: OPERATOR, roles: ['admin'], tenantId: TENANT_ID })
@@ -1126,6 +1132,34 @@ async function main() {
     assert.deepEqual(res.body.error.details.requiredMethods, ['isSheetOwnedByProject'])
     assert.equal(env.records.patchCalls.length, 0)
   })
+
+  for (const [method, reason] of [['isSheetOwnedByProject', 'registry_failed'], ['getObjectSheetId', 'derivation_failed']]) {
+    await run(`T9-m: ${method} throwing gives one fixed refusal and one values-free diagnostic`, async () => {
+      const { routes, auditDb, env, warnings } = mountCarryRoute()
+      env.sheetOwner.clear()
+      env.provisioning[method] = () => {
+        throw Object.assign(new Error(HUMAN_NOTE), { status: 409, code: 'HOST_CONFLICT', details: { note: DECOY_NOTE } })
+      }
+      const res = await call(routes, 'POST', CARRY_ROUTE, {
+        user: ADMIN, authenticatedTenantId: TENANT_ID, body: { decision: decisionFixture() },
+      })
+      assert.equal(res.statusCode, 503)
+      assert.deepEqual(JSON.parse(JSON.stringify(res.body)), {
+        ok: false,
+        error: {
+          code: 'STOCK_PREPARATION_TARGET_OWNERSHIP_UNAVAILABLE',
+          message: 'target sheet ownership could not be verified',
+          details: {},
+        },
+      })
+      assert.deepEqual(warnings, [[
+        '[plugin-integration-core] stock-preparation target ownership check failed',
+        { operation: 'carry', reason },
+      ]])
+      assert.equal(env.records.patchCalls.length, 0)
+      assert.equal(auditDb.rows.length, 0)
+    })
+  }
 
   await run('T8e: the route still audits values-free, and the audit rides the same exception_resolve vocabulary', async () => {
     const { routes, auditDb } = mountCarryRoute({ boundSheet: SANDBOX_SHEET })

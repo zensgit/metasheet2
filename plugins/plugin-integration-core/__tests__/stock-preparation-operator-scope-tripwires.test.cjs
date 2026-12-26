@@ -950,6 +950,23 @@ async function main() {
     assert.equal(unclaimed, null, 'no registry claim and no hash match ⇒ still nothing')
   })
 
+  await run('S-08d raw tenant carriers are checked even for callers outside the HTTP collector', async () => {
+    const { resolveProvenOwnTenant } = require(path.join(LIB, 'stock-preparation-operator-scope.cjs'))
+    let calls = 0
+    const tenantPrincipalDirectory = { async verifyTenantMembership() { calls += 1; return { member: true } } }
+    for (const value of [[TENANT_A], {}, 0, false]) {
+      await assert.rejects(resolveProvenOwnTenant({
+        user: OPERATOR_A, explicitTenantIds: [TENANT_A, value], tenantPrincipalDirectory,
+      }), { status: 403, code: 'OPERATOR_SCOPE_TENANT_MISMATCH' })
+    }
+    assert.equal(calls, 0)
+    const scope = await resolveProvenOwnTenant({
+      user: OPERATOR_A, explicitTenantIds: [undefined, null, TENANT_A], tenantPrincipalDirectory,
+    })
+    assert.equal(scope.tenantId, TENANT_A)
+    assert.equal(calls, 1)
+  })
+
   // S-09 — THE SPLIT. `resolveProvenOwnTenant` is the tenant half of `resolveOperatorValueScope`,
   // exported on its own for the one route outside the stock-prep namespace (the source preflight).
   // For a principal that holds the tier, the two must agree on EVERY input: the same refusal
