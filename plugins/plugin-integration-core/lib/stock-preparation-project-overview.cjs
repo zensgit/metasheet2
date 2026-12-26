@@ -65,6 +65,7 @@ const {
   pickTemplateLabel,
   resolveTemplateLabelLocale,
 } = require('./stock-preparation-templates.cjs')
+const { normalizeCompletionFlag } = require('./stock-preparation-common.cjs')
 const { resolveStockPreparationOwnBase } = require('./stock-preparation-own-base.cjs')
 const { STOCK_PREPARATION_TODO_VIEW_LOGICAL_ID } = require('./stock-preparation-target-provisioning.cjs')
 const {
@@ -74,6 +75,10 @@ const {
 const { createTargetScopedRecordsApi } = require('./stock-preparation-table-actions.cjs')
 const { pendingDecisionCountsByProjectNo } = require('./stock-preparation-operator-project-directory.cjs')
 const { readProjectRefreshState } = require('./stock-preparation-refresh-state.cjs')
+const {
+  PROJECT_TARGET_PULL_CODE_WRITE_UNFINISHED,
+  PROJECT_TARGET_PULL_CODE_HELD,
+} = require('./stock-preparation-project-target-store.cjs')
 const { PULL_TARGET_PAGE_LIMIT, PULL_TARGET_MAX_PAGES } = require('./stock-preparation-pull-target-scan.cjs')
 
 const TEMPLATE = STOCK_PREPARATION_PROJECT_OVERVIEW_TABLE_TEMPLATE
@@ -206,6 +211,25 @@ function refreshBlockedPosture(input) {
   return { key: REFRESH_POSTURE_KEY, zh: text.zh(n), en: text.en(n), tone: text.tone }
 }
 
+// The table does not hold what the last pull should have written. Three words under ONE key; the web's projectPosture.ts
+// has the same. A governed project is not asked: its refresh state above already covers its writes.
+const PULL_INCOMPLETE_POSTURE_KEY = 'pull_incomplete'
+const PULL_INCOMPLETE_POSTURE = Object.freeze({
+  unfinished: Object.freeze({ key: PULL_INCOMPLETE_POSTURE_KEY, zh: '上次没有写完', en: 'Last write did not finish', tone: 'danger' }),
+  partial: Object.freeze({ key: PULL_INCOMPLETE_POSTURE_KEY, zh: '有些行没有写进去', en: 'Some rows were not written', tone: 'warning' }),
+  held: Object.freeze({ key: PULL_INCOMPLETE_POSTURE_KEY, zh: '上次拉取未写入', en: 'Last pull not written', tone: 'warning' }),
+})
+
+// Said without looking at the row count: an empty table whose first pull was stopped is not 「还没拉过」 either.
+function pullIncompletePosture(input) {
+  const governed = input.refreshStatus !== undefined && input.refreshStatus !== null && input.refreshStatus !== 'not_governed'
+  if (governed) return null
+  if (input.lastPullOutcome === 'failed') {
+    return input.lastPullCode === PROJECT_TARGET_PULL_CODE_WRITE_UNFINISHED ? PULL_INCOMPLETE_POSTURE.unfinished : PULL_INCOMPLETE_POSTURE.partial
+  }
+  return input.lastPullOutcome === 'previewed' && input.lastPullCode === PROJECT_TARGET_PULL_CODE_HELD ? PULL_INCOMPLETE_POSTURE.held : null
+}
+
 function projectOverviewPosture(input = {}) {
   if (input.archived === true) return POSTURE_ARCHIVED
   const pending = nonNegativeInt(input.pendingDecisionCount)
@@ -218,8 +242,9 @@ function projectOverviewPosture(input = {}) {
   }
   const blockedPull = refreshBlockedPosture(input)
   if (blockedPull) return blockedPull
-  const pulled = nonNegativeInt(input.pulledRowCount)
-  if (pulled > 0) return POSTURE_READY
+  const incomplete = pullIncompletePosture(input)
+  if (incomplete) return incomplete
+  if (nonNegativeInt(input.pulledRowCount) > 0) return POSTURE_READY
   return POSTURE_NOT_PULLED
 }
 
@@ -544,8 +569,8 @@ function cellData(row) {
 /**
  * Rows / active rows / 采购未完成 / 仓库未完成 of ONE project's sheet, narrowed to that project's own
  * number through the binding the pull resolves. "Active" is the pull-target scan's rule
- * (`active !== false`, the fill view's reading); 未完成 is an ACTIVE row whose 完成 flag is not
- * strictly true. Pages are bounded exactly like the directory's scan; past the bound the counts are
+ * (`active !== false`). Only true and the legacy text 'true' count as done.
+ * Pages are bounded exactly like the directory's scan; past the bound the counts are
  * a floor and `bounded` is true. DEGRADES, never throws: a sheet the host cannot read answers
  * `ready: false` and the overview row keeps the registry's last counts.
  */
@@ -583,8 +608,8 @@ async function countProjectSheetRows({ recordsApi, provisioning, projectId, row 
         const active = data[bindings.active] !== false
         if (!active) continue
         activeRowCount += 1
-        if (data[bindings.procurementDone] !== true) procurementOpenCount += 1
-        if (data[bindings.warehouseDone] !== true) warehouseOpenCount += 1
+        if (normalizeCompletionFlag(data[bindings.procurementDone]) !== true) procurementOpenCount += 1
+        if (normalizeCompletionFlag(data[bindings.warehouseDone]) !== true) warehouseOpenCount += 1
       }
       if (pageRows.length < PULL_TARGET_PAGE_LIMIT) {
         bounded = false
@@ -595,6 +620,63 @@ async function countProjectSheetRows({ recordsApi, provisioning, projectId, row 
     return { ready: false }
   }
   return { ready: true, bounded, rowCount, activeRowCount, procurementOpenCount, warehouseOpenCount }
+}
+
+// A change this shortly before a count may have been missed by it: `updated_at` is the START of the write's
+// transaction, which can commit after the count, and the host's and the database's clocks differ a little.
+const RECOUNT_SAFETY_MS = 60 * 1000
+
+/** Were this project's rows changed after (or too shortly before) its registry counts were taken? */
+function projectCountsAreOld(target, changedAt) {
+  if (!changedAt) return false
+  const countedMs = target.countsAt ? Date.parse(target.countsAt) : NaN
+  return !Number.isFinite(countedMs) || Date.parse(changedAt) > countedMs - RECOUNT_SAFETY_MS
+}
+
+/**
+ * Recount the projects whose sheets were edited since their registry counts were taken, latest edit first. The
+ * project list calls this when it opens, because people fill the sheets in without a pull. Judged only from the
+ * database (the host's change times against `counts_at`), so it does not matter how a row was edited, by which
+ * process, or whether this one was restarted; only a restore from the recycle bin is not noticed. A project that
+ * could not be counted keeps its old `counts_at` and is tried again next time.
+ * `countsAt` is taken BEFORE the count and stamped even when no number changed, or the same edit would be counted
+ * again forever. Left out: archived projects, and sheets past the page bound (their counts are only a floor).
+ */
+async function recountChangedProjectSheets({ provisioning, recordsApi, store, tenantId, projectId, now = () => new Date() } = {}) {
+  const result = { changedProjectNos: [], lastError: null }
+  if (!recordsApi || typeof recordsApi.readSheetChangeTimes !== 'function') return result
+  const targets = (await store.list({ tenantId })).filter((row) => row.status === 'active' && row.sheetId && row.countsBounded !== true)
+  if (targets.length === 0) return result
+  const times = await recordsApi.readSheetChangeTimes({ projectId, sheetIds: targets.map((row) => row.sheetId) })
+  const changedAtBySheetId = new Map(times.map((entry) => [entry.sheetId, entry.changedAt]))
+  const old = targets
+    .filter((row) => projectCountsAreOld(row, changedAtBySheetId.get(row.sheetId)))
+    .sort((a, b) => Date.parse(changedAtBySheetId.get(b.sheetId)) - Date.parse(changedAtBySheetId.get(a.sheetId)))
+  for (const target of old) {
+    try {
+      const countsAt = now()
+      const counts = await countProjectSheetRows({ recordsApi, provisioning, projectId, row: target })
+      if (!counts.ready) {
+        result.lastError = Object.assign(new Error('the rows of a project sheet could not be read'), { code: 'STOCK_PREP_PROJECT_ROWS_UNREADABLE' })
+        continue
+      }
+      const written = await store.recordCounts({
+        tenantId,
+        projectNo: target.projectNo,
+        onlyIfStill: target,
+        rowCount: counts.rowCount,
+        activeRowCount: counts.activeRowCount,
+        countsBounded: counts.bounded === true,
+        procurementOpenCount: counts.procurementOpenCount,
+        warehouseOpenCount: counts.warehouseOpenCount,
+        countsAt,
+      })
+      if (written && countsDifferFromRegistry(target, counts)) result.changedProjectNos.push(target.projectNo)
+    } catch (error) {
+      result.lastError = error
+    }
+  }
+  return result
 }
 
 /** Do freshly measured counts differ from what the registry row holds? (R7: only then is anything stamped.) */
@@ -627,7 +709,7 @@ function buildProjectOverviewRow({ target, fields, counts, pendingDecisionCount,
   const pending = nonNegativeInt(pendingDecisionCount)
   const missing = nonNegativeInt(target.missingComponentsCount)
   // PR-5: the derived refresh state (or its absence = unreadable) decides before 「可以导出」 can be said.
-  const posture = projectOverviewPosture({ archived, pendingDecisionCount: pending, missingComponentsCount: missing, pulledRowCount: nonNegativeInt(rowCount), ...refreshPostureInputOf(refreshState) })
+  const posture = projectOverviewPosture({ archived, pendingDecisionCount: pending, missingComponentsCount: missing, pulledRowCount: nonNegativeInt(rowCount), lastPullOutcome: target.lastPullOutcome, lastPullCode: target.lastPullCode, ...refreshPostureInputOf(refreshState) })
   const resolvedLocale = locale === undefined ? resolveTemplateLabelLocale() : locale
   const zh = String(resolvedLocale).toLowerCase().startsWith('zh')
   const measuredAt = countsAt instanceof Date ? countsAt.toISOString() : (countsAt ? String(countsAt) : null)
@@ -738,6 +820,8 @@ async function deleteOverviewRow(writer, overviewSheetId, record) {
  */
 async function writeProjectRow({ api, recordsApi, writer, scoped, store, tenant, projectId, overviewSheetId, target, fields, pendingDecisionCount, refreshState, existingRecords, recount, locale, now, summary }) {
   let counts = { ready: false }
+  // Like the list's own recount, a count is as old as its begin: an edit it missed is later, so the list counts again.
+  const beganAt = now()
   if (recount) {
     counts = await countProjectSheetRows({ recordsApi, provisioning: api, projectId, row: target })
     if (counts.ready) {
@@ -750,7 +834,7 @@ async function writeProjectRow({ api, recordsApi, writer, scoped, store, tenant,
   const changed = countsDifferFromRegistry(target, counts)
   let measuredAt = target.countsAt
   if (changed) {
-    measuredAt = now()
+    measuredAt = beganAt
     await store.recordCounts({
       tenantId: tenant,
       projectNo: target.projectNo,
@@ -1325,6 +1409,7 @@ module.exports = {
   ensureProjectOverviewSheet,
   grantProjectOverviewRoles,
   countProjectSheetRows,
+  recountChangedProjectSheets,
   buildProjectOverviewRow,
   refreshProjectOverview,
   updateProjectOverviewRow,

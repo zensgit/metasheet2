@@ -150,6 +150,12 @@ REQUIRED_PATHS=(
   # YiDa L4 preflight: the read-only, values-free pre-start server checks an operator
   # runs from the deploy root before the one-time YiDa local initialization (L4).
   "scripts/ops/integration-yida-l4-preflight.mjs"
+  # Read-only checks an operator runs against the platform database before an upgrade. The first takes pg from
+  # packages/core-backend, the second needs psql.
+  "scripts/ops/data-source-upgrade-precheck.mjs"
+  "scripts/ops/ipaas-predeploy-checks.sql"
+  # Restores a backup into a new database: tried before an upgrade, needed to go back to the version before it.
+  "scripts/ops/Restore-Backup.ps1"
   "scripts/ops/integration-k3wise-live-poc-preflight.mjs"
   "scripts/ops/integration-k3wise-live-poc-evidence.mjs"
   "scripts/ops/integration-k3wise-delivery-readiness.mjs"

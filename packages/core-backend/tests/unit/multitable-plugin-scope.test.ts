@@ -13,6 +13,7 @@ import {
   createPluginScopedMultitableApi,
   getPluginProjectNamespaces,
   isSheetOwnedByProject,
+  readSheetChangeTimes,
 } from '../../src/multitable/plugin-scope'
 import {
   REQUEST_METADATA_SCOPE_MAX_AGE_MS,
@@ -91,6 +92,35 @@ describe('multitable plugin scope helper', () => {
   // load-bearing rather than tidy. Until these cases existed, deleting the wrapper's guard AND
   // deleting the whole wrapper both stayed green.
   // ---------------------------------------------------------------------------
+
+  it('readSheetChangeTimes answers only for the project\'s own registered sheets and is namespace-checked', async () => {
+    const query = vi.fn(async (_sql: string, _params?: unknown[]) => ({
+      rows: [
+        { sheet_id: 'sheet_a', changed_at: new Date('2026-12-25T01:02:03.004Z') },
+        { sheet_id: 'sheet_empty', changed_at: null },
+      ],
+    }))
+    const input = { projectId: 'tenant_42:after-sales', sheetIds: ['sheet_a', 'sheet_empty', 'sheet_theirs'] }
+    await expect(readSheetChangeTimes(query, input)).resolves.toEqual([
+      { sheetId: 'sheet_a', changedAt: '2026-12-25T01:02:03.004Z' },
+      { sheetId: 'sheet_empty', changedAt: null },
+    ])
+    expect(query.mock.calls[0][0]).toContain('r.project_id = $1 AND r.sheet_id = ANY($2::text[])')
+    expect(query.mock.calls[0][1]).toEqual([input.projectId, input.sheetIds])
+    await expect(readSheetChangeTimes(query, { ...input, sheetIds: [] })).resolves.toEqual([])
+    expect(query).toHaveBeenCalledTimes(1)
+
+    const delegate = vi.fn(async () => [])
+    const host = { provisioning: {}, records: { readSheetChangeTimes: delegate } }
+    const scoped = createPluginScopedMultitableApi(host as any, 'plugin-after-sales')
+    await scoped.records.readSheetChangeTimes!(input)
+    expect(delegate).toHaveBeenCalledWith(input)
+    await expect(scoped.records.readSheetChangeTimes!({ ...input, projectId: 'tenant_42:attendance' }))
+      .rejects.toThrow(MultitableProjectNamespaceError)
+    expect(delegate).toHaveBeenCalledTimes(1)
+    expect(createPluginScopedMultitableApi({ provisioning: {}, records: {} } as any, 'plugin-after-sales').records.readSheetChangeTimes)
+      .toBeUndefined()
+  })
 
   it('isSheetOwnedByProject asks the registry for the (sheet, project) PAIR, never for the owner', async () => {
     const rows: Array<{ sheet_id: string; project_id: string }> = [

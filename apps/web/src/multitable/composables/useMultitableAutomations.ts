@@ -44,16 +44,27 @@ export function useMultitableAutomations(client?: MultitableApiClient) {
     }
   }
 
-  async function updateRule(sheetId: string, ruleId: string, updates: Partial<AutomationRule>): Promise<void> {
+  async function updateRule(
+    sheetId: string,
+    ruleId: string,
+    updates: Partial<AutomationRule>,
+    expectedUpdatedAt?: string,
+  ): Promise<void> {
     error.value = null
     try {
-      await api.updateAutomationRule(sheetId, ruleId, updates)
+      const saved = await api.updateAutomationRule(sheetId, ruleId, updates, expectedUpdatedAt)
       const idx = rules.value.findIndex((r) => r.id === ruleId)
       if (idx >= 0) {
-        rules.value[idx] = { ...rules.value[idx], ...updates }
+        rules.value[idx] = saved ?? { ...rules.value[idx], ...updates }
       }
-    } catch (e: any) {
-      error.value = errorMessage(e, 'error.updateRule')
+    } catch (e) {
+      const err = e as { status?: number; code?: string }
+      if (err?.status === 409 && err.code === 'AUTOMATION_RULE_CHANGED') {
+        error.value = automationLabel('error.ruleChanged', isZh.value)
+        await resyncRulesAfterFailedWrite(sheetId)
+      } else {
+        error.value = errorMessage(e, 'error.updateRule')
+      }
       throw e
     }
   }

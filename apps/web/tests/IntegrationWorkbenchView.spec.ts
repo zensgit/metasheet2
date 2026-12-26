@@ -986,6 +986,96 @@ describe('IntegrationWorkbenchView', () => {
     expect(container.textContent).toContain('SQL source 需要部署 allowlist queryExecutor 后才能读取')
   })
 
+  it('opens an empty form for a new connection after a save, and keeps a draft that was not saved', async () => {
+    const upsertBodies: Array<Record<string, unknown>> = []
+    let holdSave: Promise<void> | null = null
+    apiFetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === '/api/integration/adapters') {
+        return jsonResponse([
+          { kind: 'http', label: 'HTTP API', roles: ['source', 'target', 'bidirectional'], supports: ['read', 'upsert'], advanced: false },
+        ])
+      }
+      if (url === '/api/integration/external-systems' && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body || '{}')) as Record<string, unknown>
+        if (body.name === 'Taken') {
+          return new Response(JSON.stringify({ ok: false, error: { code: 'EXTERNAL_SYSTEM_NAME_CONFLICT', message: 'an external system with this name already exists in this scope' } }),
+            { status: body.createOnly === true ? 409 : 200, headers: { 'Content-Type': 'application/json' } })
+        }
+        upsertBodies.push(body)
+        if (holdSave) await holdSave
+        return jsonResponse({ status: 'active', ...body, id: body.id || `sys_${upsertBodies.length}` })
+      }
+      return jsonResponse([])
+    })
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    app = createApp(View as Component)
+    app.component('ElCard', ElCard)
+    app.component('RouterLink', { setup: (_props, { slots }) => () => h('a', slots.default?.()) })
+    app.mount(container)
+    await flushUi(8)
+
+    const element = <T extends HTMLElement>(id: string) => container!.querySelector(`[data-testid="${id}"]`) as T
+    const fill = async (id: string, value: string, event = 'input') => {
+      const field = element<HTMLInputElement>(id)
+      field.value = value
+      field.dispatchEvent(new Event(event, { bubbles: true }))
+      await flushUi()
+    }
+    const click = async (id: string) => {
+      element(id).click()
+      await flushUi(8)
+    }
+
+    await fill('connection-draft-name', 'First')
+    await fill('connection-draft-kind', 'http', 'change')
+    await fill('connection-draft-config', '{"baseUrl":"https://first.example.test"}')
+    await click('save-connection-draft')
+    expect(container.textContent).toContain('连接已保存：First')
+
+    await click('connect-new-system')
+    expect(element<HTMLInputElement>('connection-draft-name').value).toBe('')
+    expect(element<HTMLTextAreaElement>('connection-draft-config').value).toBe('{}')
+    expect(container.textContent).toContain('已打开空白表单')
+    expect(container.textContent).not.toContain('后续版本')
+
+    await fill('connection-draft-name', 'Second')
+    await click('connect-new-system')
+    expect(element<HTMLInputElement>('connection-draft-name').value).toBe('Second')
+    expect(container.textContent).toContain('还没保存的内容会保留')
+
+    // A new connection never changes a saved one that has the same name.
+    await fill('connection-draft-name', 'Taken')
+    await click('save-connection-draft')
+    expect(container.textContent).toContain('无法保存连接：已有同名连接，请换一个名称。')
+    await fill('connection-draft-name', 'Second')
+
+    await click('save-connection-draft')
+    expect(upsertBodies).toHaveLength(2)
+    expect(upsertBodies[1]).toMatchObject({ name: 'Second', config: {}, createOnly: true })
+    expect(upsertBodies[1]).not.toHaveProperty('id')
+
+    // Other settings put into the form while a save runs would end up under the saved id.
+    let finishSave = () => {}
+    holdSave = new Promise((resolve) => { finishSave = resolve })
+    await fill('connection-draft-config', '{"baseUrl":"https://second.example.test"}')
+    await click('save-connection-draft')
+    for (const button of ['connect-new-system', 'reset-connection-draft', 'edit-connection-sys_1', 'copy-connection-sys_1']) {
+      await click(button)
+      expect(container.textContent, button).toContain('正在保存表单里的连接')
+      expect(element<HTMLTextAreaElement>('connection-draft-config').value, button).toContain('second.example.test')
+    }
+    // Nor can anything be typed meanwhile: the answer is written back into the fields.
+    expect(element<HTMLInputElement>('connection-draft-name').matches(':disabled')).toBe(true)
+    finishSave()
+    await flushUi(8)
+    expect(element<HTMLInputElement>('connection-draft-name').matches(':disabled')).toBe(false)
+    expect(upsertBodies[2]).toMatchObject({ id: 'sys_2', name: 'Second' })
+    expect(upsertBodies[2]).not.toHaveProperty('createOnly')
+    await click('edit-connection-sys_1')
+    expect(element<HTMLTextAreaElement>('connection-draft-config').value).toContain('first.example.test')
+  })
+
   it('explains source/target connector split and supports safe connection draft management', async () => {
     const upsertBodies: Array<Record<string, unknown>> = []
     let disabledMeanwhile = 'inactive'
@@ -1275,12 +1365,12 @@ describe('IntegrationWorkbenchView', () => {
     const deactivate = container.querySelector('[data-testid="deactivate-connection-sys_tenant_wide"]') as HTMLButtonElement
     const remove = container.querySelector('[data-testid="delete-connection-sys_tenant_wide"]') as HTMLButtonElement
     const notice = container.querySelector('[data-testid="connection-scope-write-block-sys_tenant_wide"]')?.textContent || ''
-    expect(notice).toContain('租户级')
+    expect(notice).toContain('All workspaces share this connection')
     // 文案列出的就是被拦的那四个,而且必须说清测试连接不在内 —— 否则就是在屏幕上撒谎。
-    for (const action of ['编辑', '停用', '启用', '删除']) {
+    for (const action of ['edit', 'disable', 'enable', 'delete']) {
       expect(notice).toContain(action)
     }
-    expect(notice).toContain('测试连接')
+    expect(notice).toContain('Test connection')
     expect(notice).not.toContain('只读')
     expect(deactivate.disabled).toBe(true)
     expect(remove.disabled).toBe(true)
@@ -1436,8 +1526,8 @@ describe('IntegrationWorkbenchView', () => {
     expect(externalSystemBodies).toEqual([])
     expect(container.textContent).toContain('无法把 staging 多维表设为 Dry-run 来源')
     expect(container.textContent).toContain('固定 id「metasheet_staging_project_1」')
-    expect(container.textContent).toContain('租户级')
-    expect(container.textContent).toContain('请清空上方的工作区')
+    expect(container.textContent).toContain('All workspaces share this connection')
+    expect(container.textContent).toContain('Ask an implementer to change it')
     // 服务端那句英文原文不许落到屏幕上(这里根本没发请求;发了也会被下面那条兜底翻成中文)。
     expect(container.textContent).not.toContain('belongs to the tenant-wide scope')
 
@@ -1564,9 +1654,9 @@ describe('IntegrationWorkbenchView', () => {
     })
     expect(container.textContent).toContain('无法把 staging 多维表设为 Dry-run 来源')
     // 文案与预检那条同源（externalSystemScopeWriteBlock），不另起第二套口径。
-    expect(container.textContent).toContain('租户级')
-    expect(container.textContent).toContain('请清空上方的工作区')
-    expect(container.textContent).toContain('测试连接')
+    expect(container.textContent).toContain('All workspaces share this connection')
+    expect(container.textContent).toContain('Ask an implementer to change it')
+    expect(container.textContent).toContain('Test connection')
     expect(container.textContent).not.toContain('belongs to the tenant-wide scope')
 
     // 目标那一侧同理。
@@ -1599,7 +1689,7 @@ describe('IntegrationWorkbenchView', () => {
     ))
 
     expect(container.textContent).toContain('adapter kind metasheet:staging is not registered')
-    expect(container.textContent).not.toContain('请清空上方的工作区')
+    expect(container.textContent).not.toContain('Ask an implementer to change it')
   })
 
   it('does not mark error-state source or target systems as dry-run ready', async () => {
@@ -3932,6 +4022,49 @@ describe('IntegrationWorkbenchView', () => {
     expect(apiFetchMock.mock.calls.some(([url]) => String(url).startsWith('/api/integration/external-systems/ds_bridge_1/objects'))).toBe(true)
     expect(statusText).not.toContain('当前账号无权')
     expect(statusText).not.toContain('ds-403-gone')
+  })
+
+  it('C4-4: says that a listing was cut short instead of counting the rest as one more dataset', async () => {
+    apiFetchMock.mockImplementation(async (url: string) => {
+      if (url === '/api/integration/adapters') {
+        return jsonResponse([
+          { kind: 'data-source:sql-readonly', label: 'Read-only SQL data source', roles: ['source'], supports: ['testConnection', 'listObjects', 'getSchema', 'read'], advanced: false, guardrails: { write: { supported: false } } },
+        ])
+      }
+      if (url === '/api/integration/external-systems?tenantId=default') {
+        return jsonResponse([
+          { id: 'ds_bridge_1', tenantId: 'default', workspaceId: null, name: 'Warehouse bridge', kind: 'data-source:sql-readonly', role: 'source', status: 'active', config: { dataSourceId: 'ds-1' } },
+        ])
+      }
+      if (url === '/api/integration/staging/descriptors') return jsonResponse([])
+      if (url.startsWith('/api/integration/external-systems/ds_bridge_1/objects')) {
+        return jsonResponse([{ name: 'dbo.items', label: 'dbo.items' }, { name: 'dbo.orders', label: 'dbo.orders' }, '[201 more items truncated]'])
+      }
+      if (url.startsWith('/api/integration/external-systems/ds_bridge_1/schema')) {
+        return jsonResponse({ object: 'dbo.items', fields: [{ name: 'code', type: 'text' }] })
+      }
+      throw new Error(`unexpected URL ${url}`)
+    })
+
+    container = document.createElement('div')
+    document.body.appendChild(container)
+    app = createApp(View as Component)
+    app.component('ElCard', ElCard)
+    // eslint-disable-next-line vue/one-component-per-file
+    app.component('RouterLink', { props: { to: { type: [String, Object], required: false, default: '' } }, setup(_props, { slots }) { return () => h('a', slots.default?.()) } })
+    app.mount(container)
+    await flushUi()
+
+    const sourceSystemSelect = container.querySelector('[data-testid="source-system"]') as HTMLSelectElement
+    sourceSystemSelect.value = 'ds_bridge_1'
+    sourceSystemSelect.dispatchEvent(new Event('change', { bubbles: true }))
+    await flushUi()
+    ;(container.querySelector('[data-testid="load-source-objects"]') as HTMLButtonElement).click()
+    await flushUi(8)
+
+    const sourceObjectSelect = container.querySelector('[data-testid="source-object"]') as HTMLSelectElement
+    expect([...sourceObjectSelect.options].map((option) => option.value)).toEqual(['', 'dbo.items', 'dbo.orders'])
+    expect(container.textContent).toContain('来源数据集太多，只列出了前 2 个')
   })
 
   it('C4-4: does not echo unknown SQL bridge connection errors into the workbench status', async () => {

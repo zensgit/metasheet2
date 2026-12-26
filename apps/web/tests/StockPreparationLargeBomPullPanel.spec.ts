@@ -68,7 +68,7 @@ function doneApi(overrides: Partial<StockPreparationLargeBomJobApi> = {}): Stock
     startApply: vi.fn().mockResolvedValue(applyJob()),
     runApplyChunk: vi.fn().mockResolvedValue(applyJob({
       status: 'succeeded',
-      counts: { created: 90, updated: 10, inactive: 0, skipped: 0, held: 0, failed: 0 },
+      counts: { created: 90, updated: 10, inactive: 25, skipped: 0, held: 0, failed: 0 },
     })),
     ...overrides,
   } as StockPreparationLargeBomJobApi
@@ -125,7 +125,7 @@ describe('StockPreparationLargeBomPullPanel', () => {
 
     const counts = root.querySelector('[data-testid="stock-prep-large-bom-apply-counts"]') as HTMLElement
     expect(counts).not.toBeNull()
-    expect(counts.textContent).toContain('90')
+    expect(counts.textContent).toContain('更新 10 行、标成无效 25 行')
   })
 
   // ---- D-02 --------------------------------------------------------------------------------
@@ -226,6 +226,33 @@ describe('StockPreparationLargeBomPullPanel', () => {
     expect(onSynced).not.toHaveBeenCalled()
   })
 
+  it('says that the page has to stay open while it writes, and nowhere after the write', async () => {
+    const stay = '写完之前请不要关闭、刷新或离开这一页'
+    let finish: (job: unknown) => void = () => {}
+    const root = mountPanel({ api: doneApi({ runApplyChunk: vi.fn(() => new Promise((resolve) => { finish = resolve })) as never }) })
+    await flushUi(12)
+    expect(phaseOf(root)).toBe('applying')
+    expect(root.textContent).toContain(stay)
+    finish({ jobId: 'job-apply-1', status: 'succeeded', counts: { created: 90 } })
+    await flushUi(12)
+    expect(phaseOf(root)).toBe('done')
+    expect(root.textContent).not.toContain(stay)
+  })
+
+  it.each([
+    ['a write that broke off', { runApplyChunk: vi.fn().mockRejectedValue(new StockPreparationProjectSyncCallError(500, 'run', { code: 'INTERNAL_ERROR' })) }, 'failed', 1],
+    ['a plan with held rows', { planExpansion: vi.fn().mockResolvedValue({ jobId: 'job-1', status: 'completed', authoritative: true, evidence: { plan: { counts: { add: 1, manual_confirm: 3 } } } }) }, 'confirm_required', 1],
+    ['a plan without an answer', { planExpansion: vi.fn().mockRejectedValue(new StockPreparationProjectSyncCallError(500, 'plan', { code: 'INTERNAL_ERROR' })) }, 'failed', 1],
+    ['a write that was declined', {}, 'write_declined', 1, { confirmWrite: async () => false }],
+    ['a finished write', {}, 'done', 0],
+  ] as Array<[string, Record<string, unknown>, string, number, Record<string, unknown>?]>)('tells the page to read the project again after %s', async (_label, overrides, phase, times, props) => {
+    const onStopped = vi.fn()
+    const root = mountPanel({ api: doneApi(overrides as never), onStopped, ...props })
+    await flushUi(12)
+    expect(phaseOf(root)).toBe(phase)
+    expect(onStopped).toHaveBeenCalledTimes(times)
+  })
+
   it('「几条都留着」: a refusal over them says why and what to do next, and never that nothing was written once rows landed', async () => {
     const code = 'TABLE_ACTION_DUPLICATE_RESOLUTION_REVIEW_REQUIRED'
     const api = doneApi({
@@ -314,12 +341,15 @@ describe('StockPreparationLargeBomPullPanel', () => {
   })
 
   // ---- D-04 --------------------------------------------------------------------------------
-  it('D-04: a plan holding rows for a person renders confirm_required, honestly, with no deep link', async () => {
+  it.each([
+    ['', undefined],
+    [', and says how many of them are parts renamed in PLM', { rowCount: 2, changedFieldCounts: { componentName: 2 }, onlyHolds: false }],
+  ])('D-04: a plan holding rows for a person renders confirm_required, honestly, with no deep link%s', async (_label, identityChanges) => {
     const api = doneApi({
       planExpansion: vi.fn().mockResolvedValue(expansionJob({
         status: 'completed',
         authoritative: true,
-        evidence: { plan: { counts: { add: 1, update: 0, skip: 0, inactive: 0, manual_confirm: 3 } } },
+        evidence: { plan: { counts: { add: 1, update: 0, skip: 0, inactive: 0, manual_confirm: 3 }, ...(identityChanges ? { identityChanges } : {}) } },
       })),
     })
     const root = mountPanel({ api })
@@ -328,6 +358,7 @@ describe('StockPreparationLargeBomPullPanel', () => {
     expect(phaseOf(root)).toBe('confirm_required')
     const status = root.querySelector('[data-testid="stock-prep-large-bom-status"]') as HTMLElement
     expect(status.textContent).toContain('需要人工确认')
+    expect(status.textContent?.includes('另外还有 2 行在 PLM 里改了内容')).toBe(identityChanges !== undefined)
     expect(root.querySelector('[data-testid="stock-prep-large-bom-open-multitable"]')).toBeNull()
     expect(api.startApply).not.toHaveBeenCalled()
   })

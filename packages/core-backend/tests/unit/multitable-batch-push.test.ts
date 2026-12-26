@@ -1,8 +1,39 @@
-import { describe, expect, it } from 'vitest'
-import { batchGroupRevision, planBatchGroups } from '../../src/multitable/batch-push'
+import { describe, expect, it, vi } from 'vitest'
+import { batchGroupRevision, pendingBatchOverlaps, planBatchGroups } from '../../src/multitable/batch-push'
+import { loadBatchWorkflowTemplate } from '../../src/multitable/batch-workflow-template'
+import { batchLabelFields, postSource } from '../../src/multitable/batch-posts'
 import { BATCH_OWNER_FIELD, batchOwnerIds, supportsBatchOwners } from '../../src/multitable/batch-workflow'
 
 const fields = [{ id: 'project', name: 'Project', type: 'string' }, { id: 'owner', name: 'Owner', type: 'person' }]
+describe('batch workflow preview', () => {
+  it('explains the missing workflow permission without blaming the records', async () => {
+    const query = vi.fn(async () => ({ rows: [{ permission_code: 'multitable:submit-approval' }] }))
+    await expect(loadBatchWorkflowTemplate(query, 'flow', 'reader')).rejects.toMatchObject({
+      status: 403, code: 'FORBIDDEN', message: '当前账号没有查看审批流程的权限，请联系管理员开通。',
+    })
+    expect(query).toHaveBeenCalledTimes(1)
+  })
+
+  it('looks up all groups together and returns only the distinct count and latest pending send time', async () => {
+    const latestSentAt = '2026-12-25T13:39:00.000Z'
+    const query = vi.fn(async () => ({ rows: [{ group_id: 'b', count: 2, latest_sent_at: new Date(latestSentAt), actor_id: 'other' }] }))
+    const overlaps = await pendingBatchOverlaps(query, 'sheet', ['a', 'b'])
+    expect([...overlaps]).toEqual([['b', { count: 2, latestSentAt }]])
+    expect(query).toHaveBeenCalledTimes(1)
+    expect(query).toHaveBeenCalledWith(expect.stringContaining('p.sheet_id=$1'), ['sheet', ['a', 'b']])
+    for (const part of ["i.status='pending'", 's.group_id<>g.id', 'count(DISTINCT s.record_id)', 'max(i.created_at)']) {
+      expect(query).toHaveBeenCalledWith(expect.stringContaining(part), expect.anything())
+    }
+  })
+
+  it('excludes post answers even in the first column or a column named like a material', () => {
+    const columns = ['Name', 'Project', 'Material code', '图号'].map(name => ({ id: name, name, type: 'string' }))
+    const posts = ['Name', '图号'].map(id => ({ userId: id, nodeKey: 'check', label: id, fields: [{ id, type: 'string', required: true }] }))
+    expect(batchLabelFields(columns, posts)).toEqual([columns[2]])
+    expect(postSource(posts[0], posts, columns, []).fields).toEqual([columns[2], columns[0]])
+  })
+})
+
 describe('batch owner routing contract', () => {
   it('canonicalizes joint owners but never unions different row owners', () => {
     expect(batchOwnerIds([['b', 'a'], ['a', 'b', 'a']])).toEqual(['a', 'b'])

@@ -1620,6 +1620,11 @@ npx vitest run attendance-punch-outcome --reporter=dot || exit $?
 # finds none (`adminAccess.spec.ts` carries its suffix and does not match the new file; `roleMembers` matches
 # roleMembersAtomicAuthorization.spec.ts, not this one). Neither is mirrored into admin-users-web-guard.yml, whose run
 # line names three files. The manifest was regenerated with the same command.
+# Home organization line (MO-A3a, 2026-12-24): ONE token added, `userManagementHomeOrg` — the new spec of the line on
+# the user detail that names the user's home organization (apps/web/tests/userManagementHomeOrg.spec.ts). Inserted
+# between `userManagementAtomicAuthorization` and `userManagementRoleMembership`; it matches exactly that file. Not
+# mirrored into admin-users-web-guard.yml, whose run line names three files. The manifest was regenerated with the same
+# command.
 # Outdated page notice (2026-11-24): ONE token added, `yjs-client-outdated-notice.spec.ts` — the new spec of the notice
 # that realtime record editing was refused because the page is older than the server: said once per page load, kept
 # for the first listener, and shown by the workbench through its error toast. Inserted at its case-insensitive position
@@ -1758,7 +1763,13 @@ npx vitest run attendance-punch-outcome --reporter=dot || exit $?
 # `attendanceEmployeeLeaveRequestCard`. It is a full file name at its case-insensitive position, matches exactly one
 # file under apps/web/tests, and a substring check in BOTH directions over every manifest token finds none. The
 # manifest was regenerated with `node scripts/ops/required-web-lane-token-manifest.mjs --write`.
+# Invitation page (2026-12-26): ONE token added, `AcceptInviteView.spec.ts`, the new spec of
+# src/views/AcceptInviteView.vue, which no CI entry ran before. Inserted at its case-insensitive position, before
+# `accountAvatar.spec.ts`. It matches exactly one file under apps/web/tests, and a substring check in BOTH directions
+# over every manifest token finds none. The manifest was regenerated with
+# `node scripts/ops/required-web-lane-token-manifest.mjs --write`.
 exec npx vitest run \
+  AcceptInviteView.spec.ts \
   accountAvatar.spec.ts \
   accountCenterRead.spec.ts \
   adminAccess.spec.ts \
@@ -2352,6 +2363,7 @@ exec npx vitest run \
   StockPreparationYidaPreview \
   StockPreparationYidaProjectSettings \
   StockPreparationYidaPushHistory \
+  StockPreparationYidaSetupEntry \
   StockPreparationYidaTargets \
   StockPreparationYidaTargetSettings \
   stockPrepDecisionSession.spec.ts \
@@ -2442,6 +2454,7 @@ exec npx vitest run \
   useDingTalkPersonRecipientStatus \
   usePlmExportActions \
   userManagementAtomicAuthorization \
+  userManagementHomeOrg \
   userManagementRoleMembership \
   userManagementView \
   uuid-no-bare-randomuuid \

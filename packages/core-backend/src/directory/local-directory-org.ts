@@ -42,6 +42,7 @@ import {
   upsertActiveUserOrgMembership,
   deactivateUserOrgMembershipIfNoOtherActiveBinding,
 } from './directory-sync'
+import { refusingOutsideHome } from '../org/home-org'
 import {
   declareUsersForAccessGraphWrite,
   lockUsersForAccessGraphWrite,
@@ -689,7 +690,8 @@ export async function createLocalAccount(input: CreateLocalAccountInput): Promis
       // membership in the SAME transaction. Imported from directory-sync.ts rather than
       // reimplemented (this file's own header: "directory-sync.ts is edited nowhere by this
       // file" — same convention the anchor helpers already follow).
-      await upsertActiveUserOrgMembership(client, { userId: localUserId, orgId: input.orgId })
+      // MO-A3a: outside the person's home the whole creation is refused and rolled back.
+      await refusingOutsideHome(upsertActiveUserOrgMembership(client, { userId: localUserId, orgId: input.orgId }))
       await supersedeDeprovisionEvidenceForAccessGraphWrite(client, {
         userIds: [localUserId],
         actorId,

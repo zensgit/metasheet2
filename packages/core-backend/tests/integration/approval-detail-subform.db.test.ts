@@ -172,4 +172,109 @@ describeIfDatabase('detail / sub-form (明细) submit→freeze→read — real-D
     const detail = schema?.fields.find((field) => field.id === 'items')
     expect(detail?.columns?.map((column) => column.id)).toEqual(['product', 'qty', 'memo'])
   })
+
+  it('preserves civil days, instants and local range endpoints, rejecting bad edits without inserting', async () => {
+    const key = `det-dates-${TS}`
+    const created = await req(base, '/api/approval-templates', reqTok, {
+      method: 'POST',
+      body: {
+        key, name: key,
+        formSchema: { fields: [
+          { id: 'day', type: 'date', label: '日期', required: true },
+          { id: 'at', type: 'datetime', label: '时刻', required: true },
+          { id: 'days', type: 'date_range', label: '整日', required: true,
+            props: { dateType: 'date', startLabel: '开始', endLabel: '结束' } },
+          { id: 'half', type: 'date_range', label: '半天', required: true,
+            props: { dateType: 'date_half_day', startLabel: '开始', endLabel: '结束' } },
+          { id: 'span', type: 'date_range', label: '分钟', required: true,
+            props: { dateType: 'date_minute', startLabel: '开始', endLabel: '结束' } },
+          { id: 'rows', type: 'detail', label: '明细', required: true, minRows: 1, columns: [
+            { id: 'due', type: 'date', label: '到期日', required: true },
+            { id: 'arrival', type: 'datetime', label: '到达', required: true },
+          ] },
+        ] },
+        approvalGraph: {
+          nodes: [
+            { key: 'start', type: 'start', name: 's', config: {} },
+            { key: 'review', type: 'approval', name: 'a', config: {
+              assigneeSources: [{ kind: 'static_user', userIds: [REQ] }], approvalMode: 'single', emptyAssigneePolicy: 'error',
+            } },
+            { key: 'end', type: 'end', name: 'e', config: {} },
+          ],
+          edges: [{ key: 'e1', source: 'start', target: 'review' }, { key: 'e2', source: 'review', target: 'end' }],
+        },
+      },
+    })
+    expect(created.status).toBe(201)
+    const { id: templateId } = await created.json() as { id: string }
+    const formData = {
+      day: '2028-02-29', at: '2028-03-01T04:37:00.000Z',
+      days: { start: '2028-02-29', end: '2028-03-01' },
+      half: { start: '2028-02-29T09:00:00', end: '2028-02-29T13:00:00' },
+      span: { start: '2028-02-29T23:58:00', end: '2028-03-01T00:01:00' },
+      rows: [{ due: '2028-03-01', arrival: '2028-03-01T15:30:00.000Z' }],
+    }
+    const snapshots = async () => (await poolManager.get().query(
+      'SELECT id, form_snapshot FROM approval_instances WHERE template_id = $1', [templateId],
+    )).rows
+    const preview = await req(base, `/api/approval-templates/${templateId}/route-preview`, reqTok, {
+      method: 'POST', body: { sampleFormData: formData },
+    })
+    expect(preview.status).toBe(200)
+    expect(await preview.json()).toMatchObject({ route: [{ nodeKey: 'review' }], truncated: false })
+    expect(await snapshots()).toEqual([])
+
+    const published = await req(base, `/api/approval-templates/${templateId}/publish`, reqTok, {
+      method: 'POST', body: { policy: { allowRevoke: true } },
+    })
+    expect(published.status).toBe(200)
+
+    const submit = (data: typeof formData) => req(base, '/api/approvals', reqTok, {
+      method: 'POST', body: { templateId, formData: data },
+    })
+    const started = await submit(formData)
+    expect(started.status).toBe(201)
+    const { id } = await started.json() as { id: string }
+    const read = await req(base, `/api/approvals/${id}`, reqTok)
+    expect(read.status).toBe(200)
+    const { formSnapshot } = await read.json() as { formSnapshot: unknown }
+    expect(formSnapshot).toEqual(formData)
+    const expected = [{ id, form_snapshot: formData }]
+    expect(await snapshots()).toEqual(expected)
+    const invalid: Array<[Partial<typeof formData>, string]> = [
+      [{ day: '2027-02-29' }, 'day must be a date value'],
+      [{ at: 'invalid' }, 'at must be a date value'],
+      [{ rows: [{ ...formData.rows[0], due: '2028-02-30' }] }, 'rows[0].due must be a date value'],
+      [{ days: { ...formData.days, end: '2028-02-30' } }, 'days start and end must be valid dates for the declared date type'],
+      [{ half: { ...formData.half, end: '2028-02-29T08:59:00' } }, 'half start must not be after end'],
+      [{ span: { ...formData.span, end: '2028-02-29T23:57:00' } }, 'span start must not be after end'],
+    ]
+    for (const [edit, error] of invalid) {
+      const rejected = await submit({ ...formData, ...edit })
+      expect(rejected.status).toBe(400)
+      expect(await rejected.json()).toMatchObject({
+        error: { code: 'VALIDATION_ERROR', details: { errors: [error] } },
+      })
+      expect(await snapshots()).toEqual(expected)
+    }
+
+    const interval = { start: '2026-03-08T02:30:00', end: '2026-03-08T03:15:00' }
+    const reversed = { start: interval.end, end: interval.start }
+    for (const field of ['half', 'span'] as const) {
+      const rejected = await submit({ ...formData, [field]: reversed })
+      expect(rejected.status).toBe(400)
+      expect(await rejected.json()).toMatchObject({
+        error: { code: 'VALIDATION_ERROR', details: { errors: [`${field} start must not be after end`] } },
+      })
+      expect(await snapshots()).toEqual(expected)
+    }
+    const spring = { ...formData, half: interval, span: interval }
+    const accepted = await submit(spring)
+    expect(accepted.status).toBe(201)
+    const { id: springId } = await accepted.json() as { id: string }
+    const rows = await snapshots()
+    expect(rows).toHaveLength(2)
+    expect(rows).toContainEqual(expected[0])
+    expect(rows).toContainEqual({ id: springId, form_snapshot: spring })
+  })
 })

@@ -236,6 +236,9 @@ const grantDbFiles = [
   'tests/integration/directory-acting-org.db.test.ts',
   'tests/integration/directory-compat-responses.db.test.ts',
   'tests/integration/multi-org-latch-fallback.db.test.ts',
+  // MO-A3a home organization (own scratch database, all migrations).
+  'tests/integration/org-home.db.test.ts',
+  'tests/integration/org-home-isolation.db.test.ts',
 ]
 
 // Two of the original jobs were later split again for speed. Each new leg is checked exactly and then joined

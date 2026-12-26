@@ -216,8 +216,7 @@ describe('BOM备料 数据来源 (工作台里选源)', () => {
     // ORIGIN in plain words: nothing chosen yet, so the deploy-time default is in use. This is the
     // sentence that tells an admin the screen is theirs to act on.
     const origin = text(root, 'stock-prep-source-origin')
-    expect(origin).toContain('尚未选择')
-    expect(origin).toContain('默认源')
+    expect(origin).toContain('正在使用安装时设置的默认数据来源，可在这里选择其他连接。')
 
     // ...and once a source IS bound, the origin line says so instead.
     if (app) app.unmount()
@@ -262,7 +261,7 @@ describe('BOM备料 数据来源 (工作台里选源)', () => {
     installRoutes({ get: () => envelope(bindingPayload({ eligibleSources: [] })) })
     const empty = await mountPanel()
     expect(node(empty, 'stock-prep-source-empty')).not.toBeNull()
-    expect(text(empty, 'stock-prep-source-empty')).toContain('先在「对接」里登记')
+    expect(text(empty, 'stock-prep-source-empty')).toContain('先在「数据工厂」里新增')
     expect(empty.querySelectorAll('[data-testid="stock-prep-source-option"]').length).toBe(0)
   })
 

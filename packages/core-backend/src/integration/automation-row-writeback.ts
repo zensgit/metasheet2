@@ -14,8 +14,10 @@ import type { Request } from 'express'
 import type { RunValueScalar } from '../multitable/automation-step-outputs'
 import type { QueryFn } from '../multitable/permission-service'
 import { canonicalizeConfig } from '../multitable/automation-action-idempotency'
+import { readDate } from '../multitable/automation-transform-records'
+import { resolveMultitableBusinessTimezone } from '../multitable/business-timezone'
 import { cellInputError } from '../multitable/cell-input'
-import { BATCH1_FIELD_TYPES, coerceBatch1Value } from '../multitable/field-codecs'
+import { BATCH1_FIELD_TYPES, classifySelectCellValue, coerceBatch1Value, extractSelectOptions } from '../multitable/field-codecs'
 import { listHumanWriteLockedFieldIds } from '../multitable/human-write-lock'
 import { isFieldWriteForbidden } from '../multitable/permission-derivation'
 import { ensureRecordNotLocked } from '../multitable/record-lock'
@@ -60,15 +62,27 @@ const NUMBER_TYPES: ReadonlySet<string> = new Set(['number', 'currency', 'percen
 
 /**
  * The value as the record write will store it, so that what is shown is what lands; undefined when the field would
- * have to guess (text for a number or a checkbox). A rule turns such text into a number in a convert step.
+ * have to guess (text for a number or a checkbox) or has no such choice. A rule puts that right in a convert step.
  */
 export function storedValue(field: { id: string; type: string; property?: unknown }, value: RunValueScalar): RunValueScalar | undefined {
-  if (value === null) return null
+  // An empty choice is the empty text; the record write takes nothing else for it.
+  if (value === null) return field.type === 'select' ? '' : null
   if (field.type === 'boolean' || NUMBER_TYPES.has(field.type)) {
     if (typeof value !== (field.type === 'boolean' ? 'boolean' : 'number')) return undefined
   } else if (typeof value === 'boolean') return undefined
   const kept = field.type === 'boolean' || NUMBER_TYPES.has(field.type) ? value : String(value)
   if (cellInputError(field.type, kept)) return undefined
+  if (field.type === 'date') {
+    try {
+      return String(kept).trim() === '' ? null : readDate(kept, 'date', resolveMultitableBusinessTimezone())
+    } catch {
+      return undefined
+    }
+  }
+  if (field.type === 'select') {
+    const options = extractSelectOptions(field.property)?.map((option) => option.value) ?? []
+    return classifySelectCellValue(kept, options) === 'ok' ? kept : undefined
+  }
   if (!BATCH1_FIELD_TYPES.has(field.type)) return kept
   try {
     return coerceBatch1Value(field.type, field.property as Record<string, unknown> | undefined, field.id, kept) as RunValueScalar

@@ -43,6 +43,7 @@ const EXTERNAL = `ext_e2e_${RUN}`
 const SOURCE = `ds_e2e_${RUN}`
 const FIELD_ITEM = `fld_e2e_item_${RUN}`
 const FIELD_NOTE = `fld_e2e_note_${RUN}`
+const FIELD_DAY = `fld_e2e_day_${RUN}`
 const RECORD = `rec_e2e_${RUN}`
 // What the external tables hold. None of it may be found anywhere else afterwards.
 const CODE = `code${RUN}`
@@ -184,16 +185,21 @@ describeIfDatabase.sequential('iPaaS chain: shared connection, rule, preview, sc
     // The external system: two tables another team owns.
     await q(`CREATE SCHEMA ${EXTERNAL}`)
     await q(`CREATE TABLE ${EXTERNAL}.items (code text PRIMARY KEY, name text NOT NULL, qty integer NOT NULL)`)
-    await q(`CREATE TABLE ${EXTERNAL}.details (code text PRIMARY KEY, note text NOT NULL, weight integer NOT NULL)`)
+    // Two tables, and two columns, that differ only in case: PostgreSQL reads a bare name in lower case.
+    await q(`CREATE TABLE ${EXTERNAL}.details ("Code" text, code text, note text, weight integer)`)
+    await q(`CREATE TABLE ${EXTERNAL}."Details" (
+      "Code" text PRIMARY KEY, code text, note text NOT NULL, weight integer NOT NULL,
+      made_on date DEFAULT '2026-12-25', made_at timestamp DEFAULT '2026-12-25 23:30:05', kind char(8) DEFAULT 'A-1', ratio real DEFAULT 2.3
+    )`)
     await q(`INSERT INTO ${EXTERNAL}.items VALUES ($1, $2, 3)`, [`  ${CODE}  `, NAME])
-    await q(`INSERT INTO ${EXTERNAL}.details VALUES ($1, $2, 7), ($3, $4, 1)`, [CODE, NOTE, WB_KEY, WB_NOTE])
+    await q(`INSERT INTO ${EXTERNAL}."Details" VALUES ($1, 'other', $2, 7), ($3, 'other', $4, 1)`, [CODE, NOTE, WB_KEY, WB_NOTE])
 
     await q(
       `INSERT INTO integration_stock_prep_project_target (id, tenant_id, project_no, sheet_id, object_id, status, created_by) VALUES ($1, $2, $3, $4, $5, 'active', 'syn')`,
       [`pt_${SHEET}`, TENANT, `P-${RUN}`, SHEET, `obj_${SHEET}`],
     )
     await q(`INSERT INTO meta_sheets (id, name) VALUES ($1, $1)`, [SHEET])
-    await q(`INSERT INTO meta_fields (id, sheet_id, name, type, "order") VALUES ($1, $3, 'Item', 'string', 1), ($2, $3, 'Note', 'string', 2)`, [FIELD_ITEM, FIELD_NOTE, SHEET])
+    await q(`INSERT INTO meta_fields (id, sheet_id, name, type, "order") VALUES ($1, $4, 'Item', 'string', 1), ($2, $4, 'Note', 'string', 2), ($3, $4, 'Day', 'date', 3)`, [FIELD_ITEM, FIELD_NOTE, FIELD_DAY, SHEET])
     await q(`INSERT INTO meta_records (id, sheet_id, data) VALUES ($1, $2, $3::jsonb)`, [RECORD, SHEET, JSON.stringify({ [FIELD_ITEM]: WB_KEY, [FIELD_NOTE]: 'before' })])
 
     const codes = ['workflow:write', 'integration:read', 'integration:write', 'multitable:read', 'multitable:write', 'data_sources:read', 'data_sources:write']
@@ -295,7 +301,7 @@ describeIfDatabase.sequential('iPaaS chain: shared connection, rule, preview, sc
     expect(tested.body, JSON.stringify(tested.body)).toMatchObject({ ok: true, data: { ok: true, connected: true, system: { status: 'active' } } })
 
     listConfig = await approvedRead({ object: `${EXTERNAL}.items`, mode: 'list_page', fieldMap: [{ source: 'code', target: 'code' }, { source: 'name', target: 'name' }] })
-    keyedConfig = await approvedRead({ object: `${EXTERNAL}.details`, mode: 'single_record', keyField: 'code', fieldMap: [{ source: 'code', target: 'code' }, { source: 'note', target: 'note' }] })
+    keyedConfig = await approvedRead({ object: `${EXTERNAL}.Details`, mode: 'single_record', keyField: 'Code', fieldMap: ['Code', 'note', 'made_on', 'made_at', 'kind', 'ratio'].map((column) => ({ source: column, target: column.toLowerCase() })) })
   })
 
   it('before it is shared the colleague cannot save a rule on it', async () => {
@@ -322,12 +328,14 @@ describeIfDatabase.sequential('iPaaS chain: shared connection, rule, preview, sc
     const answer = await preview()
     expect(answer.status, JSON.stringify(answer.body)).toBe(200)
     expect(answer.body.preview).toMatchObject({
-      reason: 'ok', branches: [{ index: 2, key: 'found' }], columns: ['code', 'note'], rows: [{ code: CODE, note: NOTE }],
+      reason: 'ok', branches: [{ index: 2, key: 'found' }], columns: ['code', 'note', 'made_on', 'made_at', 'kind', 'ratio'],
+      // As the database itself shows them: no zone guessed, no padding, no stray digits.
+      rows: [{ code: CODE, note: NOTE, made_on: '2026-12-25', made_at: '2026-12-25 23:30:05', kind: 'A-1', ratio: 2.3 }],
     })
     // The key is the list's first code after the convert step trimmed it.
     expect(selects.mock.calls.slice(before).map(([, table, options]) => [table, (options as { where?: unknown }).where])).toEqual([
       [`${EXTERNAL}.items`, undefined],
-      [`${EXTERNAL}.details`, { code: CODE }],
+      [`${EXTERNAL}.Details`, { Code: CODE }],
     ])
     expect(said(await preview(OWNER)).status, 'the owner of the connection is not the owner of the rule').toBe(403)
   })
@@ -428,7 +436,7 @@ describeIfDatabase.sequential('iPaaS chain: shared connection, rule, preview, sc
     ['conditions', 'skipped(action_disabled)', 'action_disabled', 'STEP_CONDITIONS_DISABLED'],
     ['branches', 'skipped(action_disabled)', 'action_disabled', 'BRANCH_STEPS_DISABLED'],
     ['sharing', 'skipped(system_unavailable)', 'system_unavailable', 'CALL_CONNECTION_OPERATION_UNAVAILABLE'],
-    ['projectSheets', 'skipped(rule_sheet_unregistered)', 'rule_sheet_unregistered', 'VALIDATION_ERROR'],
+    ['projectSheets', 'skipped(rule_sheet_unregistered)', 'rule_sheet_unregistered', 'PROJECT_SHEETS_DISABLED'],
   ] as const)('switch %s off: refused, and nothing is read', async (name, verdict, previewed, saveCode) => {
     const before = selects.mock.calls.length
     process.env[SWITCHES[name]] = 'false'
@@ -451,7 +459,7 @@ describeIfDatabase.sequential('iPaaS chain: shared connection, rule, preview, sc
 
   describe('a result written back to the picked row', () => {
     let rowRule = ''
-    const picked = () => [call(keyedConfig, { stepKey: 'detail', rowInput: { columns: { item: FIELD_ITEM }, writeBack: { [FIELD_NOTE]: 'note' } }, inputs: { key: '{{row.item}}' } })]
+    const picked = () => [call(keyedConfig, { stepKey: 'detail', rowInput: { columns: { item: FIELD_ITEM }, writeBack: { [FIELD_NOTE]: 'note', [FIELD_DAY]: 'made_at' } }, inputs: { key: '{{row.item}}' } })]
     const savePicked = () => service.updateRule(rowRule, SHEET, parseUpdateRuleInput({ actions: picked(), actionType: 'call_connection', actionConfig: picked()[0].config })!, COLLEAGUE)
     const offer = async () => (await preview(COLLEAGUE, rowRule, { recordId: RECORD })).body.preview as { reason: string; writeBack?: { ready: boolean; recordVersion: number; digest: string } }
     const confirm = ({ recordVersion, digest }: { recordVersion: number; digest: string }) => supertest(app)
@@ -468,7 +476,7 @@ describeIfDatabase.sequential('iPaaS chain: shared connection, rule, preview, sc
 
     it('the preview offers the write and writes nothing; a share revoked or re-opened in between refuses the confirmation', async () => {
       const first = await offer()
-      expect(first.writeBack).toMatchObject({ ready: true, changes: [{ fieldId: FIELD_NOTE, column: 'note', current: 'before', value: WB_NOTE }] })
+      expect(first.writeBack).toMatchObject({ ready: true, changes: [{ fieldId: FIELD_DAY, column: 'made_at', current: null, value: '2026-12-25' }, { fieldId: FIELD_NOTE, column: 'note', current: 'before', value: WB_NOTE }] })
       expect((await row()).data[FIELD_NOTE]).toBe('before')
 
       await revoke()
@@ -496,8 +504,8 @@ describeIfDatabase.sequential('iPaaS chain: shared connection, rule, preview, sc
       })()
       const [one, two] = await Promise.all([confirm(live.writeBack!), confirm(live.writeBack!)])
       expect([one.status, two.status].sort(), JSON.stringify([one.body, two.body])).toEqual([200, 409])
-      expect(await row()).toMatchObject({ version: 2, data: { [FIELD_ITEM]: WB_KEY, [FIELD_NOTE]: WB_NOTE } })
-      expect((await q(`SELECT actor_id, changed_field_ids FROM meta_record_revisions WHERE record_id = $1`, [RECORD])).rows).toEqual([{ actor_id: COLLEAGUE, changed_field_ids: [FIELD_NOTE] }])
+      expect(await row()).toMatchObject({ version: 2, data: { [FIELD_ITEM]: WB_KEY, [FIELD_NOTE]: WB_NOTE, [FIELD_DAY]: '2026-12-25' } })
+      expect((await q(`SELECT actor_id, changed_field_ids FROM meta_record_revisions WHERE record_id = $1`, [RECORD])).rows).toEqual([{ actor_id: COLLEAGUE, changed_field_ids: [FIELD_DAY, FIELD_NOTE] }])
     })
   })
 
@@ -520,7 +528,7 @@ describeIfDatabase.sequential('iPaaS chain: shared connection, rule, preview, sc
       await q(tables.map(({ name }) => `SELECT '${name}' AS name WHERE EXISTS (SELECT 1 FROM ${name} t WHERE t::text LIKE '%' || $1 || '%')`).join(' UNION ALL '), [text])
     ).rows.map((found) => (found as { name: string }).name).sort()
     for (const value of values) expect(await holding(value), value).toEqual([])
-    expect(await holding(CODE, everywhere), 'the search finds what is there').toEqual([`${EXTERNAL}.details`, `${EXTERNAL}.items`])
+    expect(await holding(CODE, everywhere), 'the search finds what is there').toEqual([`${EXTERNAL}."Details"`, `${EXTERNAL}.items`])
     expect(await holding(execution.id)).toContain('public.multitable_automation_executions')
     // The one value a person confirmed is in the row it was written to and in that edit's history.
     expect(await holding(WB_NOTE)).toEqual(['public.meta_record_revisions', 'public.meta_records'])
