@@ -723,6 +723,35 @@ describe('C3 ordinary create retry identity', () => {
     expect(second.createKey).not.toBe(first.createKey)
   })
 
+  it('keeps the key after a view switch hides a 409 until the retry shows the warning', async () => {
+    const conflict = { kind: 'error' as const, status: 409 }
+    const retry = deferred<typeof conflict>()
+    mocks.createTask
+      .mockResolvedValueOnce({ kind: 'error', status: 0 })
+      .mockReturnValueOnce(retry.promise)
+      .mockResolvedValueOnce(conflict)
+    await mount()
+    await submit()
+    const first = mocks.createTask.mock.calls[0][0]
+    expect(first.createKey).toMatch(CREATE_KEY)
+    await submit()
+    control('tasks-view-switch-created').click()
+    await flush()
+    retry.resolve(conflict)
+    await flush()
+    expect(query('tasks-create-error')).toBeNull()
+
+    await submit()
+    expect(mocks.createTask.mock.calls).toEqual([[first], [first], [first]])
+    expect(control('tasks-create-error').textContent).toContain('请先核对')
+    await submit()
+    const fresh = mocks.createTask.mock.calls[3][0]
+    expect(fresh).toEqual({ ...first, createKey: expect.stringMatching(CREATE_KEY) })
+    expect(fresh.createKey).not.toBe(first.createKey)
+    expect(query('tasks-create-error')).toBeNull()
+    expect(control<HTMLInputElement>('tasks-create-title').value).toBe('')
+  })
+
   it('keeps one key through lost responses, revocation and transient errors until confirmed success', async () => {
     mocks.createTask
       .mockResolvedValueOnce({ kind: 'error', status: 0 })

@@ -277,11 +277,12 @@ describe('tasks M3 comments and deletion real db', () => {
         const task = await createTask({ orgId, creatorId: userA, title: '任务', assignees: [userA, userB] })
         const send = () => addComment({ orgId, actorId: userB, taskId: task.id, body: { body: '评论', createKey: KEY } })
         await send()
+        const own = () => addComment({ orgId, actorId: userA, taskId: task.id, body: { body: '评论', createKey: KEY } })
+        await own()
         await removeAssignee({ orgId, actorId: userA, taskId: task.id, userId: userB })
         await expect(send()).rejects.toMatchObject({ status: 404, code: 'NOT_FOUND' })
         await deleteTaskById({ orgId, actorId: userA, taskId: task.id })
-        await expect(addComment({ orgId, actorId: userA, taskId: task.id, body: { body: '评论', createKey: KEY } }))
-          .rejects.toMatchObject({ status: 404, code: 'NOT_FOUND' })
+        await expect(own()).rejects.toMatchObject({ status: 404, code: 'NOT_FOUND' })
       })
 
       it('eight sends at once make one comment and one event', async () => {
@@ -313,7 +314,8 @@ describe('tasks M3 comments and deletion real db', () => {
           const answered = await within(resend, 5000, 'resend')
           if (end === 'commit') expect(answered.id).toBe(held)
           else expect(answered.id).not.toBe(held)
-          expect((await written(task.id)).comments).toBe(1)
+          // The held insert wrote no event, so a replay leaves none and a first send leaves one.
+          expect(await written(task.id)).toEqual({ comments: 1, events: end === 'commit' ? 0 : 1 })
         } finally {
           await holder.query('ROLLBACK').catch(() => undefined)
           holder.release()
