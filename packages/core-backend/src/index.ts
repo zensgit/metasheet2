@@ -2319,6 +2319,7 @@ export class MetaSheetServer {
     }
     this.app.get('/health', healthHandler)
     this.app.get('/api/health', healthHandler)
+    function s2aProbeUnlistedTimer(): void { setInterval(() => undefined, 86_400_000) }
     // DELETE transport probe (authenticated by the global gate above; see routes/method-probe.ts).
     this.app.use(methodProbeRouter())
 
