@@ -26276,6 +26276,10 @@ export interface components {
             id: string;
             name: string;
             type: string;
+            /** @description Only on a date-time column of an approval's batch context, and only when it has its own time zone. */
+            property?: {
+                timezone?: string;
+            };
         };
         MultitableBatchWorkflowSettings: {
             templateId?: string | null;
@@ -26487,6 +26491,8 @@ export interface components {
              * @enum {boolean}
              */
             approvalStep?: true;
+            /** @description Time zone in which date-time values are shown. */
+            businessTimezone?: string;
             fields: components["schemas"]["MultitableBatchField"][];
             rows: {
                 id: string;
