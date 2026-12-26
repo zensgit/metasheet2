@@ -12434,6 +12434,47 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/employee-directory/phone-settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read phone visibility settings in the session organization
+         * @description Requires EMPLOYEE_DIRECTORY_PHONE_ENABLED to equal true. Returns no phone number. Without memberId the response has published false and rule null.
+         */
+        get: operations["getDirectoryPhoneSettings"];
+        /**
+         * Apply a previewed change in the session organization
+         * @description Send the exact preview request with its proof. A conflict requires a new preview.
+         */
+        put: operations["saveDirectoryPhoneSettings"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/employee-directory/phone-settings/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Preview visibility changes without publishing or returning a phone number */
+        post: operations["previewDirectoryPhoneSettings"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/integration/external-systems": {
         parameters: {
             query?: never;
@@ -34984,6 +35025,11 @@ export interface operations {
                         data: {
                             departments: string[];
                             canPublish: boolean;
+                            /**
+                             * @description Present only for an active platform administrator when directory phones are enabled
+                             * @enum {boolean}
+                             */
+                            canManagePhone?: true;
                             page: number;
                             /** @enum {integer} */
                             pageSize: 30;
@@ -34995,6 +35041,16 @@ export interface operations {
                                 position: string | null;
                                 /** @description Address published for this organization */
                                 workEmail: string | null;
+                                /** @description Omitted for hidden or unpublished numbers and when disabled. Administrative access does not override visibility. */
+                                phone?: {
+                                    /** @enum {string} */
+                                    level: "masked";
+                                    value: string;
+                                } | {
+                                    /** @enum {string} */
+                                    level: "full";
+                                    value: string;
+                                };
                             }[];
                         };
                     };
@@ -35091,6 +35147,292 @@ export interface operations {
                 content?: never;
             };
             /** @description Session organization missing or contact changed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Directory unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    getDirectoryPhoneSettings: {
+        parameters: {
+            query?: {
+                memberId?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current organization version and visibility settings */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {boolean} */
+                        ok: true;
+                        data: {
+                            version: number;
+                            /** @enum {string} */
+                            defaultLevel: "hidden" | "masked" | "full";
+                            published: boolean;
+                            /**
+                             * @description Only present when the saved personal list is nonempty and none of its viewers are active members of this organization.
+                             * @enum {boolean}
+                             */
+                            allViewersUnavailable?: true;
+                            /** @description Null inherits the organization default. An individual rule overrides that default for all viewers. */
+                            rule: {
+                                /** @enum {string} */
+                                other: "hidden" | "masked" | "full";
+                                /** @description Each viewer ID must be unique and active in this organization when saved. */
+                                viewers: {
+                                    id: string;
+                                    /** @enum {string} */
+                                    level: "hidden" | "masked" | "full";
+                                }[];
+                            } | null;
+                        };
+                    };
+                };
+            };
+            /** @description Invalid query */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Active platform administrator in the session organization required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Feature disabled or member unavailable in the session organization */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Session organization required */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Directory unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    saveDirectoryPhoneSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    version: number;
+                    /** @enum {string} */
+                    defaultLevel: "hidden" | "masked" | "full";
+                    proof: string;
+                } | {
+                    version: number;
+                    memberId: string;
+                    /** @description Null inherits the organization default. An individual rule overrides that default for all viewers. */
+                    rule: {
+                        /** @enum {string} */
+                        other: "hidden" | "masked" | "full";
+                        /** @description Each viewer ID must be unique and active in this organization when saved. */
+                        viewers: {
+                            id: string;
+                            /** @enum {string} */
+                            level: "hidden" | "masked" | "full";
+                        }[];
+                    } | null;
+                    /** @description Omit to keep the published number, use null to withdraw it or supply a number to publish it. */
+                    phone?: string | null;
+                    viewerId?: string;
+                    proof: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Change saved with the new organization version */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {boolean} */
+                        ok: true;
+                        data: {
+                            /** @enum {boolean} */
+                            saved: true;
+                            version: number;
+                        };
+                    };
+                };
+            };
+            /** @description Invalid settings or proof format */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Active platform administrator in the session organization required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Feature disabled or member unavailable in the session organization */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Missing session organization, stale version or mismatched preview proof */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Directory unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    previewDirectoryPhoneSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    version: number;
+                    /** @enum {string} */
+                    defaultLevel: "hidden" | "masked" | "full";
+                } | {
+                    version: number;
+                    memberId: string;
+                    /** @description Null inherits the organization default. An individual rule overrides that default for all viewers. */
+                    rule: {
+                        /** @enum {string} */
+                        other: "hidden" | "masked" | "full";
+                        /** @description Each viewer ID must be unique and active in this organization when saved. */
+                        viewers: {
+                            id: string;
+                            /** @enum {string} */
+                            level: "hidden" | "masked" | "full";
+                        }[];
+                    } | null;
+                    /** @description Omit to keep the published number, use null to withdraw it or supply a number to publish it. */
+                    phone?: string | null;
+                    viewerId?: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Counts of affected member and viewer pairs. A member preview counts an absent or withdrawn number as hidden. Provide viewerId for that viewer's result. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {boolean} */
+                        ok: true;
+                        data: {
+                            proof: string;
+                            expanded: number;
+                            reduced: number;
+                            full: number;
+                            masked: number;
+                            hidden: number;
+                            /** @enum {string} */
+                            viewerLevel?: "hidden" | "masked" | "full";
+                        };
+                    };
+                };
+            };
+            /** @description Invalid settings */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Active platform administrator in the session organization required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Feature disabled or member unavailable in the session organization */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Missing session organization or stale version */
             409: {
                 headers: {
                     [name: string]: unknown;

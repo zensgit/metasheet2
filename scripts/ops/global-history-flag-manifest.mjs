@@ -204,6 +204,16 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     }],
   },
   {
+    key: 'EMPLOYEE_DIRECTORY_PHONE_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose: 'Default OFF. Enables separate organization phone publication, visibility rules and viewer-specific directory responses.',
+    source: 'packages/core-backend/src/employee-directory/phone-policy.ts#directoryPhoneEnabled',
+  },
+  {
     key: 'ACCOUNT_CENTER_READ_ENABLED',
     type: 'boolean',
     activationValue: 'true',

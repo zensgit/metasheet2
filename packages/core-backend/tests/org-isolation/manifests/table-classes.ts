@@ -177,6 +177,8 @@ export const TABLE_CLASSES: Readonly<Record<string, TableClassEntry>> = {
   "directory_integration_capability_history": {"class":"O-parent","owner":"MO-A2b","parent":"integration_id -> directory_integrations","note":"child of directory integration chain"},
   "directory_integrations": {"class":"O-direct","owner":"MO-A2b","orgColumn":"org_id","note":"organization root of directory family; org_id exists"},
   "directory_member_contacts": {"class":"O-direct","owner":"existing","orgColumn":"org_id","note":"published contact details for an organization membership"},
+  "directory_phone_changes": {"class":"O-direct","owner":"existing","orgColumn":"org_id","note":"history of phone policy changes by organization and version"},
+  "directory_phone_policies": {"class":"O-direct","owner":"existing","orgColumn":"org_id","note":"organization phone visibility policy"},
   "directory_sync_alerts": {"class":"O-parent","owner":"MO-A2b","parent":"integration_id -> directory_integrations","note":"child of directory integration chain"},
   "directory_sync_runs": {"class":"O-parent","owner":"MO-A2b","parent":"integration_id -> directory_integrations","note":"child of directory integration chain"},
   "directory_template_center_versions": {"class":"O-parent","owner":"MO-A2b","parent":"integration_id -> directory_integrations","note":"child of directory integration chain"},
