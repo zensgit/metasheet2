@@ -17005,6 +17005,336 @@ components:
                 minItems: 1
                 uniqueItems: true
           maxItems: 100
+        details:
+          type: object
+          description: >-
+            The full comparison of every archived field, with its own counts and
+            page. An older server omits it. The older fields beside it keep
+            their five kinds.
+          additionalProperties: false
+          required:
+            - counts
+            - reviewCount
+            - notCompared
+            - page
+            - rows
+            - reviewItems
+          properties:
+            counts:
+              type: object
+              additionalProperties: false
+              required:
+                - added
+                - removed
+                - increased
+                - decreased
+                - specChanged
+                - unitChanged
+                - positionChanged
+                - levelChanged
+                - parentChanged
+                - versionChanged
+                - materialChanged
+                - nameChanged
+                - perLevelChanged
+                - statusChanged
+                - contentChanged
+              properties:
+                added:
+                  type: integer
+                  minimum: 0
+                removed:
+                  type: integer
+                  minimum: 0
+                increased:
+                  type: integer
+                  minimum: 0
+                decreased:
+                  type: integer
+                  minimum: 0
+                specChanged:
+                  type: integer
+                  minimum: 0
+                unitChanged:
+                  type: integer
+                  minimum: 0
+                positionChanged:
+                  type: integer
+                  minimum: 0
+                levelChanged:
+                  type: integer
+                  minimum: 0
+                parentChanged:
+                  type: integer
+                  minimum: 0
+                versionChanged:
+                  type: integer
+                  minimum: 0
+                materialChanged:
+                  type: integer
+                  minimum: 0
+                nameChanged:
+                  type: integer
+                  minimum: 0
+                perLevelChanged:
+                  type: integer
+                  minimum: 0
+                statusChanged:
+                  type: integer
+                  minimum: 0
+                contentChanged:
+                  type: integer
+                  minimum: 0
+            reviewCount:
+              type: integer
+              minimum: 0
+              description: All review items, on every page.
+            notCompared:
+              type: object
+              description: >-
+                Matched lines per field that could not be compared because the
+                archived evidence is missing.
+              additionalProperties:
+                type: integer
+                minimum: 1
+            page:
+              type: object
+              description: >-
+                Covers rows and reviewItems together, and can have more pages
+                than the older page beside it.
+              additionalProperties: false
+              required:
+                - index
+                - count
+                - next
+              properties:
+                index:
+                  type: integer
+                  minimum: 0
+                count:
+                  type: integer
+                  minimum: 1
+                next:
+                  type: integer
+                  minimum: 1
+                  nullable: true
+            rows:
+              type: array
+              items:
+                type: object
+                additionalProperties: false
+                required:
+                  - snapshotLineId
+                  - componentCode
+                  - componentName
+                  - beforeUnit
+                  - afterUnit
+                  - beforeQuantity
+                  - afterQuantity
+                  - beforeSpecification
+                  - afterSpecification
+                  - changes
+                  - fields
+                properties:
+                  snapshotLineId:
+                    type: string
+                    minLength: 1
+                  componentCode:
+                    type: string
+                    nullable: true
+                  componentName:
+                    type: string
+                    nullable: true
+                  beforeUnit:
+                    type: string
+                    nullable: true
+                  afterUnit:
+                    type: string
+                    nullable: true
+                  beforeQuantity:
+                    type: number
+                    nullable: true
+                  afterQuantity:
+                    type: number
+                    nullable: true
+                  beforeSpecification:
+                    type: string
+                    nullable: true
+                  afterSpecification:
+                    type: string
+                    nullable: true
+                  changes:
+                    type: array
+                    description: >-
+                      positionChanged means that the line is below another
+                      parent line than before. Lines that stay below a moved
+                      parent are not listed for it. With it, a changed parent or
+                      level is among its fields. levelChanged is only for a line
+                      without a drawing number that is below another parent line
+                      at another BOM level. contentChanged means that the PLM
+                      source content or the declared relationship setting of the
+                      line differs, also when the line moved. The response does
+                      not say which. A total quantity is the exact decimal
+                      product of the archived quantities on the BOM path, so
+                      increased and decreased hold to the last digit. Where such
+                      a quantity is not archived, two totals that differ only by
+                      the binary rounding of a multiplication are one quantity.
+                    items:
+                      type: string
+                      enum:
+                        - added
+                        - removed
+                        - increased
+                        - decreased
+                        - specChanged
+                        - unitChanged
+                        - positionChanged
+                        - levelChanged
+                        - parentChanged
+                        - versionChanged
+                        - materialChanged
+                        - nameChanged
+                        - perLevelChanged
+                        - statusChanged
+                        - contentChanged
+                    minItems: 1
+                    uniqueItems: true
+                  fields:
+                    type: array
+                    description: >-
+                      Changed fields with their archived values. For an added or
+                      removed line, the identifying fields of its one side.
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required:
+                        - field
+                        - before
+                        - after
+                      properties:
+                        field:
+                          type: string
+                          enum:
+                            - sourceVersion
+                            - material
+                            - componentName
+                            - parentCode
+                            - parentVersion
+                            - parentName
+                            - bomLevel
+                            - perLevelQuantity
+                            - lineStatus
+                        before:
+                          oneOf:
+                            - type: string
+                              nullable: true
+                            - type: number
+                        after:
+                          oneOf:
+                            - type: string
+                              nullable: true
+                            - type: number
+              maxItems: 100
+            reviewItems:
+              type: array
+              description: >-
+                Materials whose lines cannot be compared for certain, by drawing
+                number, name and specification. The reason is a code, never a
+                value. A row and a review item may refer to the same line: the
+                reason names what is unclear, and the certain changes of a line
+                that was matched in both batches are still listed in rows. Lines
+                with position_ambiguous, part_unclear or parent_unclear are
+                matched to none, so no row compares their quantity or position.
+                Where one PLM part has such lines in both batches, one row lists
+                the changes of the part itself, which are its version, material,
+                name and specification. It stands for all lines of that part
+                that are held together, and its snapshotLineId names one of
+                them. An item adds up all lines with one reason, drawing number,
+                name and specification, so several such rows can belong to one
+                item. Such a row has null quantities and units, and says nothing
+                about them. With code_missing no row says positionChanged. Do
+                not add the two counts together as a number of lines.
+              items:
+                type: object
+                additionalProperties: false
+                required:
+                  - componentCode
+                  - componentName
+                  - reason
+                  - beforeLines
+                  - afterLines
+                properties:
+                  componentCode:
+                    type: string
+                    nullable: true
+                  componentName:
+                    type: string
+                    nullable: true
+                  specification:
+                    type: string
+                    nullable: true
+                    description: The stored specification. An older server omits it.
+                  reason:
+                    type: string
+                    enum:
+                      - position_ambiguous
+                      - position_duplicate
+                      - position_missing
+                      - part_unclear
+                      - parent_unclear
+                      - code_missing
+                      - quantity_unreadable
+                      - unit_missing
+                  beforeLines:
+                    type: integer
+                    minimum: 0
+                  afterLines:
+                    type: integer
+                    minimum: 0
+              maxItems: 100
+    StockPrepSnapshotChangeRefusal:
+      type: object
+      required:
+        - ok
+        - error
+      properties:
+        ok:
+          type: boolean
+          enum:
+            - false
+        error:
+          type: object
+          required:
+            - code
+            - message
+          properties:
+            code:
+              type: string
+            message:
+              type: string
+            details:
+              type: object
+              description: >-
+                Why the two batches cannot be compared. Codes only. Other
+                refusals omit the reason.
+              properties:
+                reason:
+                  type: string
+                  enum:
+                    - archive_unavailable
+                    - version_unclear
+                    - ambiguous
+                    - incomplete
+                    - base_missing
+                    - incomplete_lines
+                    - ambiguous_lines
+                    - receipt_missing
+                target:
+                  type: string
+                  enum:
+                    - base
+                    - current
+                  description: The previous batch or the requested batch.
     StockPrepSnapshotDispatchHistory:
       type: object
       additionalProperties: false
@@ -36687,7 +37017,10 @@ paths:
       summary: Read changes against the preceding received batch
       description: >-
         Requires the pull role. The server resolves the preceding receipt in the
-        same registration. Each page contains up to 100 changed lines.
+        same registration. Each page contains up to 100 changed lines. The
+        details object compares every archived field and has its own page, with
+        up to 100 changed lines and 100 review items for the same page number. A
+        page number is valid while either page has it.
       security:
         - bearerAuth: []
       parameters:
@@ -36737,9 +37070,22 @@ paths:
         '403':
           $ref: '#/components/responses/Forbidden'
         '404':
-          $ref: '#/components/responses/NotFound'
+          description: >-
+            The requested batch or its receipt cannot be verified. The reason
+            receipt_missing means that only the preceding batch has no receipt
+            in the current registration.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StockPrepSnapshotChangeRefusal'
         '409':
-          $ref: '#/components/responses/Conflict'
+          description: >-
+            The registration changed, or the two batches cannot be compared. In
+            the second case the details carry a reason code.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StockPrepSnapshotChangeRefusal'
         '500':
           description: Internal server error
           content:

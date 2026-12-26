@@ -306,13 +306,15 @@ function parseExportRowCount(header: string | null): number {
  */
 export async function exportStockPreparationPrepLines(
   scope: IntegrationScope & { projectNo: string },
+  assertSession?: () => void,
 ): Promise<StockPreparationExportResult> {
   const query = buildQuerySuffix({
     tenantId: scope.tenantId,
     workspaceId: scope.workspaceId,
     projectNo: scope.projectNo,
   })
-  const response = await apiFetch(`/api/integration/stock-preparation/prep-lines/export${query}`)
+  const path = `/api/integration/stock-preparation/prep-lines/export${query}`
+  const response = await (assertSession ? apiFetch(path, { assertSession }) : apiFetch(path))
   if (!response.ok) {
     let payload: IntegrationApiEnvelope<unknown> | null = null
     try {
