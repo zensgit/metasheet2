@@ -715,7 +715,7 @@ describe('W2 PUT /api/admin/org-profile: who and which organization', () => {
     expect(txClients).toHaveLength(1)
     const [account, membership, ...rest] = txClients[0].statements
     expect(account).toEqual({ sql: 'SELECT is_active FROM users WHERE id = $1 FOR SHARE', params: [ADMIN] })
-    expect(membership.sql).toMatch(/FROM user_orgs uo JOIN users u ON u\.id = uo\.user_id .* AND uo\.is_active = true AND u\.is_active = true LIMIT 1 FOR SHARE OF uo$/)
+    expect(membership.sql).toMatch(/FROM user_orgs uo JOIN users u ON u\.id = uo\.user_id .* AND uo\.is_active = true AND u\.is_active = true AND NOT EXISTS \(SELECT 1 FROM org_isolation_rules home_rule .*user_home_org home .*\) LIMIT 1 FOR SHARE OF uo$/)
     expect(membership.params).toEqual([ADMIN, 'org-alpha'])
     expect(rest).toEqual([])
     expect(membershipPool.query).not.toHaveBeenCalled()

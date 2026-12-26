@@ -898,6 +898,7 @@
             <p v-if="profileSummaryFields.length" class="user-admin__hint user-admin__profile-summary">
               <span v-for="field in profileSummaryFields" :key="field">{{ field }}</span>
             </p>
+            <UserHomeOrgLine :user-id="access.user.id" />
             <p class="user-admin__hint">姓名和手机号用于目录推荐绑定与钉钉匹配。</p>
             <div class="user-admin__create-grid">
               <label>
@@ -1498,6 +1499,7 @@
 import MemberAdmissionListFilter from '../components/MemberAdmissionListFilter.vue'
 import MemberDetailNav from '../components/admin/MemberDetailNav.vue'
 import LocalMemberProfile from '../components/admin/LocalMemberProfile.vue'
+import UserHomeOrgLine from '../components/UserHomeOrgLine.vue'
 import {
   buildImportTemplateCsv,
   buildUpdateExportCsv,
