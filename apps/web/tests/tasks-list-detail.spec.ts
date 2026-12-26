@@ -84,6 +84,7 @@ import TaskListView from '../src/views/tasks/TaskListView.vue'
 import { onListsChanged } from '../src/tasks/tasksListsBus'
 import { formatViewerInstant } from '../src/tasks/tasksDateDisplay'
 import { notifyAuthPrincipalChange } from '../src/composables/authPrincipal'
+import { TASKS_ZH } from '../src/tasks/labels'
 
 // ---------------------------------------------------------------------------------------------
 // Fixtures and the fake backend
@@ -3224,6 +3225,34 @@ describe('creating a task in the current list', () => {
     expect(writeBodies()).toEqual([first, changed, retry, addWrite, addWrite])
   })
 
+  it('keeps the key of an unconfirmed draft while another one is created', async () => {
+    h_.createReply.mockResolvedValueOnce(jsonResponse(503, {}))
+    const el = await mountAt('/task-lists/tl_1')
+    await start(el)
+    await typeInto(el, 'list-create-title', 'Another')
+    await click(el, 'list-create-submit')
+    expect(titleInput(el).value).toBe('')
+    await start(el)
+    const creates = writeBodies().filter(([path]) => path === '/api/tasks').map(([, body]) => body)
+    expect(creates).toHaveLength(3)
+    expect(creates[2]).toEqual(creates[0])
+    expect(creates[1].createKey).not.toBe(creates[0].createKey)
+  })
+
+  it('asks for a check after a key conflict, then creates the same draft with a new key', async () => {
+    h_.createReply.mockResolvedValueOnce(jsonResponse(503, {}))
+      .mockResolvedValueOnce(jsonResponse(409, { error: { code: 'CREATE_KEY_CONFLICT' } }))
+    const el = await mountAt('/task-lists/tl_1')
+    await start(el)
+    await click(el, 'list-create-submit')
+    expect(text(el, 'list-create-message')).toBe(TASKS_ZH.createKeyConflict)
+    await click(el, 'list-create-submit')
+    const [first, second, third] = writeBodies()
+    expect(second).toEqual(first)
+    expect(third[1]).toEqual({ ...first[1], createKey: expect.stringMatching(CREATE_KEY) })
+    expect(third[1].createKey).not.toBe(first[1].createKey)
+  })
+
   it('blocks repeated Enter and double clicks even after a fast failure', async () => {
     h_.createReply.mockResolvedValueOnce(jsonResponse(503, {}))
     const el = await mountAt('/task-lists/tl_1')
@@ -3425,7 +3454,8 @@ describe('creating a task in the current list', () => {
 
   it.each([
     [422, { error: { code: 'INVALID_TITLE' } }, '标题为空或包含无法保存的字符'],
-    [503, {}, '创建任务失败，请稍后重试'],
+    [503, {}, TASKS_ZH.createUnconfirmed],
+    [429, {}, '创建任务失败，请稍后重试'],
   ] as const)('keeps the editable title after an unsuccessful creation (%s) and sends no add', async (status, body, copy) => {
     h_.createReply.mockResolvedValueOnce(jsonResponse(status, body))
     const el = await mountAt('/task-lists/tl_1')

@@ -129,6 +129,12 @@ const createFailureText = computed(() => {
   const failure = createFailure.value
   if (failure?.kind === 'invalid_title') return t.value.createInvalidTitle
   if (failure?.kind === 'validation') return codeMessage(failure.code, t.value)
+  if (failure?.kind === 'error') {
+    const status = failure.status ?? 0
+    if (status === 409) return t.value.createKeyConflict
+    // No usable answer: the task may be there, and the kept key makes sending it again safe.
+    if (status < 400 || status === 408 || status >= 500) return t.value.createUnconfirmed
+  }
   return t.value.createFailed
 })
 
@@ -152,8 +158,8 @@ function pickPeople(picked: TaskPeoplePicked): void {
   pickerOpen.value = false
 }
 
-function reset(): void {
-  ordinaryCreateAttempt.reset()
+/** Another draft may still be unconfirmed, so its create key outlives this one. */
+function clearForm(): void {
   expanded.value = false
   pickerOpen.value = false
   assignSelf.value = true
@@ -164,9 +170,14 @@ function reset(): void {
   createFailure.value = null
 }
 
+function reset(): void {
+  ordinaryCreateAttempt.reset()
+  clearForm()
+}
+
 function cancelRetry(): void {
   if (props.pending) return
-  reset()
+  clearForm()
   emit('retry-cancelled')
   void nextTick(() => titleField.value?.focus())
 }
@@ -192,6 +203,8 @@ async function submit(): Promise<void> {
       if (created.kind !== 'ok') {
         if (created.kind === 'org_missing') emit('org-missing')
         else createFailure.value = created
+        // The message asks for a check first; submitting again after it is a new task.
+        if (created.kind === 'error' && created.status === 409) ordinaryCreateAttempt.release(createKey)
         return null
       }
       taskId = created.id
@@ -207,7 +220,7 @@ async function submit(): Promise<void> {
       }
       return null
     }
-    reset()
+    clearForm()
     return taskId
   })
 }
