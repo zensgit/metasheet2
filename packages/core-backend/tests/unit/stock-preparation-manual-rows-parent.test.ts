@@ -23,7 +23,7 @@
  *   G-08 who may be given P5's answer: the stored cell the patch is compared with must be readable for the actor
  *        (the pair → the row's own 图号; the 图号 → 父组件图号), else the patch's own columns are refused;
  *   S-01 the picker's query-string parser;
- *   S-02 the two statements are FIXED text: every column id, the deny set and the search text are parameters; the
+ *   S-02 the statements are FIXED text: every column id, the deny set and the search text are parameters; the
  *        search text is folded by the statement's own LOWER (never by the application); one entry per parent 图号;
  *   S-03 their parameter lists; S-04 the row mappers;
  *   F-01 / F-02 what the fake's evaluation of the two statements implements (the route suite runs on it).
@@ -72,6 +72,7 @@ import {
   MANUAL_ROW_PARENT_OPTIONS_MAX_LIMIT,
   MANUAL_ROW_PARENT_OPTIONS_SQL,
   MANUAL_ROW_PARENT_SQL_TRIM_CHARS,
+  STABLE_MANUAL_ROW_PARENT_DEPENDENTS_SQL,
   manualRowParentDependentsCountOf,
   manualRowParentDependentsParams,
   manualRowParentOptionOf,
@@ -874,12 +875,17 @@ describe('S-01 the query-string parser', () => {
   })
 })
 
-describe('S-02 the two statements are fixed text', () => {
-  const statements = { options: MANUAL_ROW_PARENT_OPTIONS_SQL, dependents: MANUAL_ROW_PARENT_DEPENDENTS_SQL }
+describe('S-02 the parent statements are fixed text', () => {
+  const statements = {
+    options: MANUAL_ROW_PARENT_OPTIONS_SQL,
+    dependents: MANUAL_ROW_PARENT_DEPENDENTS_SQL,
+    stableDependents: STABLE_MANUAL_ROW_PARENT_DEPENDENTS_SQL,
+  }
   it('each uses exactly its parameters, 1…n, with no gap', () => {
     const numbers = (sql: string) => [...new Set([...sql.matchAll(/\$(\d+)/g)].map((m) => Number(m[1])))].sort((a, b) => a - b)
     expect(numbers(statements.options)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
     expect(numbers(statements.dependents)).toEqual([1, 2, 3, 4, 5, 6, 7, 8])
+    expect(numbers(statements.stableDependents)).toEqual([1, 2, 3, 4, 5, 6, 7, 8])
   })
   it.each(Object.entries(statements))('%s: every JSON key it reads is a `$n::text` parameter — no column id is part of the text', (_name, sql) => {
     const keyReads = [...sql.matchAll(/\bdata\s*->>?\s*([^\s,)]+)/g)]
@@ -944,18 +950,28 @@ describe('S-02 the two statements are fixed text', () => {
   it('options: the order is fixed and locale-independent — parents first, then 图号, then 名称', () => {
     expect(MANUAL_ROW_PARENT_OPTIONS_SQL).toContain('ORDER BY CASE WHEN kind = \'parent\' THEN 0 ELSE 1 END, code COLLATE "C", name COLLATE "C" NULLS FIRST')
   })
-  it('dependents: one number over OTHER manual rows of the sheet the actor may read', () => {
-    const sql = MANUAL_ROW_PARENT_DEPENDENTS_SQL
-    expect(sql.startsWith('SELECT COUNT(*)::int AS dependents')).toBe(true)
+  it.each(['dependents', 'stableDependents'] as const)('%s: only other manual rows the actor may read', name => {
+    const sql = statements[name]
     for (const clause of [
       'WHERE sheet_id = $1',
       'AND id <> $2',
-      'AND BTRIM(data ->> $3::text, $7::text) = BTRIM($4::text, $7::text)',
       'AND data ->> $5::text = $6::text || id',
       'AND created_by IS NOT NULL',
       "AND BTRIM(created_by, $7::text) <> ''",
       'AND NOT (id = ANY($8::text[]))',
     ]) expect(sql, clause).toContain(clause)
+  })
+  it('legacy dependents: count only matching text', () => {
+    expect(statements.dependents.startsWith('SELECT COUNT(*)::int AS dependents')).toBe(true)
+    expect(statements.dependents).toContain('AND BTRIM(data ->> $3::text, $7::text) = BTRIM($4::text, $7::text)')
+  })
+  it('stable dependents: scope both counts to the same readable manual rows and bind by component identity', () => {
+    const sql = STABLE_MANUAL_ROW_PARENT_DEPENDENTS_SQL
+    expect(sql).toContain('JOIN stock_prep_manual_parent_links l ON l.sheet_id = p.sheet_id AND l.parent_id = p.id')
+    expect(sql).toContain('WHERE p.sheet_id = $1 AND p.component_record_id = $2')
+    expect(sql).toContain('COUNT(*)::int AS dependents, COUNT(bound.record_id)::int AS bound_count')
+    expect(sql).toContain('LEFT JOIN bound ON bound.record_id = id')
+    expect(sql).toContain('AND (bound.record_id IS NOT NULL OR BTRIM(data ->> $3::text, $7::text) = BTRIM($4::text, $7::text))')
   })
 })
 

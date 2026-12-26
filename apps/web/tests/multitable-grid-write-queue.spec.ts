@@ -201,6 +201,25 @@ describe('useMultitableGrid.patchCell — a record\'s writes go out one at a tim
     useLocale().setLocale('en')
   })
 
+  it('merges a manual parent edit for each linked child unless a newer child version is already visible', async () => {
+    const parent = { id: 'r1', version: 1, data: { f3: 'old code' } }
+    const child = (id: string) => ({ id, version: 1, data: { f1: 'old name', f2: 'old code', f3: 'child' } })
+    const { grid, server, manualCells } = await setupHistory([parent, child('linked'), child('newer'), child('text')])
+    manualCells.value = ['r1:f3']
+    const saving = grid.patchCell('r1', 'f3', 'new code', 1)
+    const latest = { id: 'newer', version: 3, data: { f1: 'latest name', f2: 'latest code', f3: 'child' } }
+    grid.mergeRemoteRecord(latest)
+    const pair = { f1: 'parent name', f2: 'new code' }
+    await server.answer(json({ ok: true, data: {
+      updated: ['r1', 'linked', 'newer'].map(recordId => ({ recordId, version: 2 })),
+      records: ['linked', 'newer'].map(recordId => ({ recordId, data: pair })),
+    } }))
+    expect(await saving).toBeNull()
+    expect(row(grid, 'linked')).toMatchObject({ version: 2, data: { ...pair, f3: 'child' } })
+    expect(row(grid, 'text')).toEqual(child('text'))
+    expect(row(grid, 'newer')).toEqual(latest)
+  })
+
   it('two fields of one record left in a row: the second goes once the first is answered, with the version it returned; both are stored', async () => {
     const { grid, server } = await setup([r1()])
     const first = grid.patchCell('r1', 'f1', 'b', 1)

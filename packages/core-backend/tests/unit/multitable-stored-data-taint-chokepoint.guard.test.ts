@@ -144,6 +144,10 @@ const ALLOWLIST: Record<string, Record<string, { disposition: 'CHOKEPOINT' | 'SA
       disposition: 'CHOKEPOINT',
       reason: 'Manual row copy preview uses data from buildManualRowCopyData via prepareManualRowCopy. That data contains only copy-whitelisted values admitted by maskStoredRecordFieldIds and the create-write permission check. The dialog IDs narrow the already masked data.',
     },
+    'childParentFields|patchContext.readableEchoFieldIds': {
+      disposition: 'CHOKEPOINT',
+      reason: 'Manual parent edits echo the two committed parent fields using the mask from buildRecordPatchContext. The transaction rechecks the read mask and row access for all linked children.',
+    },
   },
   'multitable/webhook-delivery-authority.ts': {
     'valueMap|readableFieldIds': {

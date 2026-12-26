@@ -4380,8 +4380,8 @@ export class MultitableApiClient implements CommentsApiClient {
     return this.parseJson(res)
   }
 
-  // ADR §12.7 ①: how many OTHER manual rows name this manual row's own 图号 as their 父组件图号 (a number, never a row).
-  async countManualRowParentDependents(recordId: string): Promise<{ count: number }> {
+  // Only readable dependents. Stable parent sheets split the count into links and text-only matches.
+  async countManualRowParentDependents(recordId: string): Promise<{ count: number; boundCount?: number; textOnlyCount?: number }> {
     const res = await this.fetch(`/api/multitable/records/${encodeURIComponent(recordId)}/manual-parent-dependents`)
     return this.parseJson(res)
   }

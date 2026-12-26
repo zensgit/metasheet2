@@ -1,8 +1,4 @@
-// 人工补充行的父组件 — the §12.7 ① warning (ADR adr-stock-prep-manual-rows-20261030, slice P2). A manual row's 图号 can
-// be changed (grid cell, drawer) and the row can be deleted; other manual rows that name it as their 父组件 keep the old
-// text (rule P6: the parent is a display attribute of each child, never a reference). Before either, the web asks the
-// host how many there are (GET /records/:recordId/manual-parent-dependents — a number only) and, when there are any,
-// asks the person 「有 N 行人工补充行以它为父组件，修改/删除后它们不会跟着变」. Nothing is rewritten.
+// A manual parent's linked children follow its code changes. Matching text alone never creates a link.
 //
 // A HINT, NOT A GATE: a count that cannot be read (an older host, a refusal, the network) does not stop the change or
 // the deletion — the write routes keep their own checks. Only an explicit 「取消」 aborts.
@@ -12,7 +8,9 @@ import { manualRowParentDependentsConfirmText } from './manual-row-labels'
 export type ManualRowParentDependentsCheck = {
   /** The manual rows about to change 图号 or be deleted. */
   recordIds: readonly string[]
-  count: (recordId: string) => Promise<{ count?: unknown } | null | undefined>
+  action: 'edit' | 'delete'
+  stableParentOptions?: boolean
+  count: (recordId: string) => Promise<{ count?: unknown; boundCount?: unknown; textOnlyCount?: unknown } | null | undefined>
   confirm: (message: string) => boolean
   isZh: boolean
 }
@@ -21,12 +19,23 @@ export type ManualRowParentDependentsCheck = {
 export async function confirmManualRowParentDependents(check: ManualRowParentDependentsCheck): Promise<boolean> {
   if (check.recordIds.length === 0) return true
   const answers = await Promise.allSettled(check.recordIds.map((recordId) => check.count(recordId)))
-  let total = 0
+  const counts = { bound: 0, textOnly: 0, unclassified: 0 }
   for (const answer of answers) {
-    if (answer.status !== 'fulfilled') continue
-    const count = answer.value?.count
-    if (typeof count === 'number' && Number.isFinite(count) && count > 0) total += Math.trunc(count)
+    if (answer.status !== 'fulfilled' || !answer.value) continue
+    const { count, boundCount, textOnlyCount } = answer.value
+    if (typeof count !== 'number' || !Number.isSafeInteger(count) || count <= 0) continue
+    if (typeof boundCount === 'number' && Number.isSafeInteger(boundCount) && boundCount >= 0
+      && typeof textOnlyCount === 'number' && Number.isSafeInteger(textOnlyCount) && textOnlyCount >= 0
+      && boundCount + textOnlyCount === count) {
+      counts.bound += boundCount
+      counts.textOnly += textOnlyCount
+    } else if (check.stableParentOptions) {
+      // An older host counted code matches without reporting which of them were linked.
+      counts.unclassified += count
+    } else {
+      counts.textOnly += count
+    }
   }
-  if (total === 0) return true
-  return check.confirm(manualRowParentDependentsConfirmText(total, check.isZh))
+  if (counts.bound + counts.textOnly + counts.unclassified === 0) return true
+  return check.confirm(manualRowParentDependentsConfirmText(counts, check.action, check.isZh))
 }

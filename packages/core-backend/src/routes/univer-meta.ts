@@ -233,6 +233,7 @@ import { readStockPreparationChildParent } from '../multitable/stock-preparation
 import {
   MANUAL_ROW_PARENT_DEPENDENTS_SQL,
   MANUAL_ROW_PARENT_OPTIONS_SQL,
+  STABLE_MANUAL_ROW_PARENT_DEPENDENTS_SQL,
   STABLE_MANUAL_ROW_PARENT_OPTIONS_SQL,
   manualRowParentDependentsCountOf,
   manualRowParentDependentsParams,
@@ -23954,12 +23955,13 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       }
       const code = numberParentId ? changes[pair.code] : (submittedFieldIds.includes(componentCode) ? changes[componentCode] : family?.code)
       const name = numberParentId ? family?.name : (submittedFieldIds.includes(componentName) ? changes[componentName] : family?.name)
+      const childParentFields = { [pair.code]: code || null, [pair.name]: name }
       const familyChanges = new Map<string, Record<string, unknown>>([[recordId, changes]])
       if (family) {
         if (!(typeof name === 'string' && name.trim()) || !(code == null || typeof code === 'string')) {
           throw new ManualParentIdentityError(422, '请填写有效的父组件名称和图号。')
         }
-        for (const childId of family.children) familyChanges.set(childId, { ...familyChanges.get(childId), [pair.code]: code || null, [pair.name]: name })
+        for (const childId of family.children) familyChanges.set(childId, { ...familyChanges.get(childId), ...childParentFields })
         if (numberParentId && family.component_record_id) familyChanges.set(family.component_record_id, { [componentCode]: code })
         const required = new Set([...familyChanges.values()].flatMap(row => Object.keys(row)))
         if (!patchContext.readableEchoFieldIds.has(componentCode)) throw new ManualParentIdentityError(403, '无权读取关联物料图号。')
@@ -24055,11 +24057,21 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         access,
         preWriteGuard: manualRowRecheck,
       })
+      // The grid ignores its own realtime events. Echo the same pair written under the
+      // family read checks, only for acknowledged children and alongside computed fields.
+      let records = result.records
+      if (family?.children.length) {
+        const updatedIds = new Set(result.updated.map(update => update.recordId))
+        const data = filterRecordDataByFieldIds(childParentFields, patchContext.readableEchoFieldIds)
+        records = mergeComputedRecords(records, family.children
+          .filter(id => updatedIds.has(id))
+          .map(recordId => ({ recordId, data })))
+      }
       return res.json({
         ok: true,
         data: {
           updated: result.updated,
-          ...(result.records ? { records: result.records } : {}),
+          ...(records ? { records } : {}),
           ...(result.batchId ? { batchId: result.batchId } : {}),
         },
       })
@@ -24072,17 +24084,13 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
   })
 
   // 人工补充行 — 「被当作父组件的行数」 (ADR §12.7 ①, §12.8). Session requests only; a READ.
-  //   GET …/records/:recordId/manual-parent-dependents  →  200 { ok, data: { count } }
-  // `count` = how many OTHER manual rows on the sheet, readable for this actor, name THIS manual row's own stored 图号 as
-  // their 父组件图号 (surrounding whitespace ignored, the P5 comparison). The web asks before it changes a manual row's 图号
-  // or deletes the row and shows 「有 N 行人工补充行以它为父组件，修改/删除后它们不会跟着变」; nothing is rewritten (rule
-  // P6). A number only — never a row, an id or a value.
+  // The hint counts other readable manual rows only. Stable sheets also report how many follow edits
+  // through a link to this record and how many match its stored 图号 only (the P5 comparison).
   // SHAPE: addressed by the RECORD, not by a 图号 in the query string. The server reads the row's own stored 图号, so no
   // business value travels in a URL and the count cannot be pointed at an arbitrary text.
   // Gates, in order: the record is readable (canRead 403, sheet live 404, record 404, row policy 403 — the shared
   // record gate) → canEditRecord or canDeleteRecord, the two actions the hint serves (403) → the edit gate (409 / 503) →
-  // the row satisfies M (409 not_manual_row). The count is 0 when the row has no 图号, or when the actor may not read
-  // 图号 or 父组件图号 (a count over a column the actor cannot read would be an oracle for it).
+  // the row satisfies M (409 not_manual_row). Neither count is available without read access to both code fields.
   router.get('/records/:recordId/manual-parent-dependents', async (req: Request, res: Response) => {
     const recordId = typeof req.params.recordId === 'string' ? req.params.recordId.trim() : ''
     if (!recordId) {
@@ -24120,19 +24128,25 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       }
       const { readableFieldIds, deniedRecordIds } = await loadManualRowParentReadScope(req, query, sheetId, fields, access, capabilities)
       const ownCode = comparableManualRowCode(recordData[sheet.derived.componentCode])
-      const countable = ownCode !== null
+      const countable = (ownCode !== null || sheet.stableParentOptions)
         && readableFieldIds.has(sheet.derived.componentCode)
         && readableFieldIds.has(sheet.derived.parent.code)
-      const count = countable
-        ? manualRowParentDependentsCountOf((await query(MANUAL_ROW_PARENT_DEPENDENTS_SQL, manualRowParentDependentsParams({
+      const statement = sheet.stableParentOptions ? STABLE_MANUAL_ROW_PARENT_DEPENDENTS_SQL : MANUAL_ROW_PARENT_DEPENDENTS_SQL
+      const counts = countable
+        ? (await query(statement, manualRowParentDependentsParams({
           sheetId,
           recordId,
           parentCodeFieldId: sheet.derived.parent.code,
           ownCode,
           keyFieldId: sheet.derived.key,
           deniedRecordIds,
-        }))).rows as Array<{ dependents?: unknown }>)
-        : 0
+        }))).rows as Array<{ dependents?: unknown; bound_count?: unknown }>
+        : []
+      const count = manualRowParentDependentsCountOf(counts)
+      if (sheet.stableParentOptions) {
+        const boundCount = manualRowParentDependentsCountOf(counts, 'bound_count')
+        return res.json({ ok: true, data: { count, boundCount, textOnlyCount: count - boundCount } })
+      }
       return res.json({ ok: true, data: { count } })
     } catch (err) {
       const refusal = sendManualRowWriteError(res, err)

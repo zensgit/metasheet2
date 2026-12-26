@@ -2196,10 +2196,7 @@ export function useMultitableGrid(opts: {
       if (sheetId !== (opts.sheetId.value || undefined)) return null
       const live = rows.value.find((r) => r.id === recordId)
       const liveVersion = live?.version
-      // A row loaded since from a version past this write shows what was stored after it: the answer, which is older,
-      // leaves the row, its values and its link summaries alone.
-      applyPatchResult(typeof committedVersion === 'number' && typeof liveVersion === 'number' && liveVersion > committedVersion
-        ? withoutRecord(result, recordId) : result)
+      applyPatchResult(result)
       if (typeof committedVersion === 'number' && live && typeof liveVersion === 'number' && liveVersion !== expectedVersion) {
         // The row takes this write's version (above) only when it shows the version this write was sent at, or an older
         // one that only this record's own accepted writes moved on from: it then shows their values too, as the
@@ -2703,31 +2700,25 @@ export function useMultitableGrid(opts: {
     }
   }
 
-  // An answer without what it says of one record: the row shown was loaded from a newer version than the answer's.
-  function withoutRecord(result: PatchResult, recordId: string): PatchResult {
-    const others = <T>(byRecord?: Record<string, T>) => byRecord
-      && Object.fromEntries(Object.entries(byRecord).filter(([id]) => id !== recordId))
-    return {
-      ...result,
-      updated: (result.updated ?? []).filter((update) => update.recordId !== recordId),
-      records: (result.records ?? []).filter((record) => record.recordId !== recordId),
-      linkSummaries: others(result.linkSummaries),
-      attachmentSummaries: others(result.attachmentSummaries),
-    }
-  }
-
   function applyPatchResult(result?: PatchResult) {
     if (!result) return
+    // One manual parent edit may also update children. Each row can have advanced
+    // independently while the response was in flight.
+    const superseded = new Set<string>()
     for (const update of result.updated ?? []) {
       const row = rows.value.find((record) => record.id === update.recordId)
-      if (row) row.version = update.version
+      if (!row) continue
+      if (row.version > update.version) superseded.add(update.recordId)
+      else row.version = update.version
     }
     for (const record of result.records ?? []) {
+      if (superseded.has(record.recordId)) continue
       const row = rows.value.find((item) => item.id === record.recordId)
       if (row) row.data = { ...row.data, ...record.data }
     }
     if (result.linkSummaries) {
       for (const [recordId, fieldMap] of Object.entries(result.linkSummaries)) {
+        if (superseded.has(recordId)) continue
         for (const [fieldId, summaries] of Object.entries(fieldMap)) {
           setLinkSummaries(recordId, fieldId, summaries)
         }
@@ -2735,6 +2726,7 @@ export function useMultitableGrid(opts: {
     }
     if (result.attachmentSummaries) {
       for (const [recordId, fieldMap] of Object.entries(result.attachmentSummaries)) {
+        if (superseded.has(recordId)) continue
         for (const [fieldId, summaries] of Object.entries(fieldMap)) {
           setAttachmentSummaries(recordId, fieldId, summaries)
         }
