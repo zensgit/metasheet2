@@ -2488,6 +2488,20 @@ describe('members dialog — adding by name', () => {
     expect(shown(el, 'tasks-list-member-transfer-confirm-yes')).toBeNull()
   })
 
+  it('moves focus from a result to the search box when a new search replaces the results', async () => {
+    const el = await openDialog()
+    await searchMembers(el)
+    await typeInto(el, 'task-people-picker-search', '陈八')
+    personBox(el, 'u8').focus()
+    await vi.advanceTimersByTimeAsync(300)
+    await flush()
+    expect(document.activeElement).toBe(must(el, 'task-people-picker-search'))
+    keydown(document.activeElement!, 'Escape')
+    await flush()
+    expect(shown(el, 'task-people-picker')).toBeNull()
+    expect(must(el, 'tasks-list-members-dialog')).toBeTruthy()
+  })
+
   it('merges picks without writing, distinguishes namesakes and focuses the next removal or the opener', async () => {
     h_.searchReply.mockImplementation(() => searchAnswer([['u1', '陈一'], ['u7', '陈明'], ['u8', '陈明'], ['u9', '']]))
     const el = await openDialog()

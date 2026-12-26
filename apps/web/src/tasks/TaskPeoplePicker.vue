@@ -270,6 +270,8 @@ async function runSearch(query: string): Promise<void> {
   if (props.beforeRequest && !props.beforeRequest()) return
   if (identityChanged()) return
   const mine = ++generation
+  // The rows go away while the search runs. Focus on one of them would fall out of the picker.
+  if (document.activeElement?.closest('.task-people-picker__body')) inputRef.value?.focus()
   state.value = { kind: 'loading' }
   let result: SearchPeopleResult
   try {
