@@ -24338,6 +24338,10 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         recordId,
         actorId: getRequestActorId(req),
         access,
+        readManualParentScope: async (query, sid, fields) => {
+          const { capabilities } = await resolveSheetCapabilities(req, query, sid)
+          return loadManualRowParentReadScope(req, query, sid, fields, access, capabilities)
+        },
         resolveSheetAccess: async (sid) => {
           const { capabilities, sheetScope, sheetLiveness } = await resolveSheetCapabilities(req, pool.query.bind(pool), sid)
           // Inside a SERVICE CALLBACK: throw instead of writing a response (see above). `=== 'deleted'`

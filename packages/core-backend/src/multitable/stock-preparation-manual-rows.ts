@@ -41,6 +41,9 @@
  */
 import { isStockPreparationProjectSheetObjectId } from './stock-preparation-project-sheet-grant-contract'
 
+/** Private boolean on a restored row whose former parent could not be re-established. */
+export const MANUAL_PARENT_REVIEW = '__stockPrepParentReview'
+
 /** The reserved namespace (byte-equal to the plugin's MANUAL_ROW_KEY_PREFIX; pinned by the contract test). */
 export const MANUAL_ROW_KEY_PREFIX = 'manual:'
 /** The manual-row key of THIS version: `manual:v1:<record id>` (byte-equal to the plugin's MANUAL_ROW_KEY_V1_PREFIX). */
