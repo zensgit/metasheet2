@@ -12,11 +12,8 @@
  * math — it degrades to the documented default. Backward-compat: an ABSENT config key yields the
  * current pre-arc default ({} widths / 'normal' density / no collapse).
  *
- * The backend PATCH /views/:viewId does a WHOLE-REPLACE of config, so every WRITE must spread the
- * full existing config. The merge builders below take the authoritative LOCAL pref value and the
- * (possibly stale) existing config and produce the next config with ONLY that one key replaced — so
- * a burst of same-pref writes (resize drag / collapse spree) is immune to a stale `activeView.config`
- * read between writes, and sibling keys (frozen/aggregations/conditional-formatting) are preserved.
+ * Writes go out as PATCH /views/:viewId `configPatch` with only the changed setting. `config` would replace
+ * every sibling key with this page's possibly stale copy.
  */
 import type { RowDensity } from '../types'
 
@@ -129,28 +126,4 @@ function arraysEqual(a: readonly string[], b: readonly string[]): boolean {
   if (a.length !== b.length) return false
   for (let i = 0; i < a.length; i += 1) if (a[i] !== b[i]) return false
   return true
-}
-
-/** Merge `columnWidths` into existing config, preserving every sibling key (whole-replace-safe). */
-export function mergeColumnWidths(
-  existing: Record<string, unknown> | null | undefined,
-  columnWidths: Record<string, number>,
-): Record<string, unknown> {
-  return { ...(existing ?? {}), columnWidths }
-}
-
-/** Merge `rowDensity` into existing config, preserving every sibling key. */
-export function mergeRowDensity(
-  existing: Record<string, unknown> | null | undefined,
-  rowDensity: RowDensity,
-): Record<string, unknown> {
-  return { ...(existing ?? {}), rowDensity }
-}
-
-/** Merge scoped `groupCollapse` into existing config, preserving every sibling key. */
-export function mergeGroupCollapse(
-  existing: Record<string, unknown> | null | undefined,
-  groupCollapse: GroupCollapseConfig,
-): Record<string, unknown> {
-  return { ...(existing ?? {}), groupCollapse }
 }

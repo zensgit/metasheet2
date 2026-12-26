@@ -5,9 +5,6 @@ import {
   parseGroupCollapse,
   resolveActiveCollapsedKeys,
   resolveActiveCollapsedKeysForFields,
-  mergeColumnWidths,
-  mergeRowDensity,
-  mergeGroupCollapse,
   DEFAULT_ROW_DENSITY,
 } from '../src/multitable/utils/view-display-prefs'
 
@@ -84,32 +81,6 @@ describe('resolveActiveCollapsedKeys (stale-key guard)', () => {
   })
 })
 
-describe('merge builders (whole-replace-safe: preserve every sibling key)', () => {
-  const existing = {
-    frozenLeftColumnIds: ['f1'],
-    aggregations: { fld_qty: 'sum' },
-    conditionalFormattingRules: [{ id: 'r1' }],
-  }
-  it('mergeColumnWidths replaces ONLY columnWidths, keeps siblings', () => {
-    const next = mergeColumnWidths(existing, { f1: 120 })
-    expect(next).toEqual({ ...existing, columnWidths: { f1: 120 } })
-    expect(next.frozenLeftColumnIds).toEqual(['f1'])
-    expect(next.aggregations).toEqual({ fld_qty: 'sum' })
-  })
-  it('mergeRowDensity replaces ONLY rowDensity, keeps siblings', () => {
-    const next = mergeRowDensity(existing, 'compact')
-    expect(next).toEqual({ ...existing, rowDensity: 'compact' })
-  })
-  it('mergeGroupCollapse replaces ONLY groupCollapse, keeps siblings', () => {
-    const next = mergeGroupCollapse(existing, { fieldId: 'fA', collapsedKeys: ['x'] })
-    expect(next).toEqual({ ...existing, groupCollapse: { fieldId: 'fA', collapsedKeys: ['x'] } })
-  })
-  it('merge builders tolerate null/undefined existing config', () => {
-    expect(mergeColumnWidths(null, { f1: 1 })).toEqual({ columnWidths: { f1: 1 } })
-    expect(mergeRowDensity(undefined, 'expanded')).toEqual({ rowDensity: 'expanded' })
-  })
-})
-
 describe('parseGroupCollapse (nested: fieldIds[])', () => {
   it('carries a non-empty string[] fieldIds', () => {
     expect(parseGroupCollapse({ groupCollapse: { fieldId: 'fA', fieldIds: ['fA', 'fB'], collapsedKeys: [`x${SEP}y`] } }))
@@ -154,19 +125,5 @@ describe('composite collapse keys are jsonb-storable (regression: NUL would brea
   it('the U+001F separator is NOT U+0000', () => {
     expect(SEP).not.toBe('\u0000')
     expect(SEP).toBe('\u001f')
-  })
-  it('a merged config with a composite key contains NO U+0000 and round-trips through JSON', () => {
-    const compositeKey = `todo${SEP}east` // a real 2-level path
-    const merged = mergeGroupCollapse({ frozenLeftColumnIds: ['f1'] }, {
-      fieldId: 'fld_status',
-      fieldIds: ['fld_status', 'fld_region'],
-      collapsedKeys: [compositeKey],
-    })
-    const serialized = JSON.stringify(merged)
-    expect(serialized).not.toContain('\u0000') // would make Postgres jsonb throw
-    // parse-back fidelity: the composite key survives the wire intact
-    const round = JSON.parse(serialized)
-    expect(round.groupCollapse.collapsedKeys[0]).toBe(compositeKey)
-    expect(round.frozenLeftColumnIds).toEqual(['f1']) // siblings preserved
   })
 })

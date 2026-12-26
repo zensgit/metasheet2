@@ -1060,7 +1060,7 @@ describe('MultitableWorkbench: a view whose shared settings this member may not 
     expect(env.updateView).toHaveBeenCalledTimes(1)
     gridTableProbe.emit!('set-frozen', ['fld_title'])
     await flushUi()
-    expect(env.workbenchUpdateView.mock.calls).toEqual([['view_grid', { config: { frozenLeftColumnIds: ['fld_title'] } }]])
+    expect(env.workbenchUpdateView.mock.calls).toEqual([['view_grid', { configPatch: { frozenLeftColumnIds: ['fld_title'] } }]])
     expect(showErrorSpy).not.toHaveBeenCalled()
   })
 
@@ -1199,7 +1199,7 @@ describe('MultitableWorkbench: a view whose shared settings this member may not 
     expect(gridStub(container!).dataset.sortLocked).toBe('false')
     gridTableProbe.emit!('set-frozen', ['fld_title'])
     await flushUi()
-    expect(env.workbenchUpdateView.mock.calls).toEqual([['view_grid', { config: { frozenLeftColumnIds: ['fld_title'] } }]])
+    expect(env.workbenchUpdateView.mock.calls).toEqual([['view_grid', { configPatch: { frozenLeftColumnIds: ['fld_title'] } }]])
     expect(showErrorSpy).not.toHaveBeenCalled()
     release()
     await flushUi()

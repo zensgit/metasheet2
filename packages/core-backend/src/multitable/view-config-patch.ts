@@ -1,0 +1,26 @@
+const PER_COLUMN_KEYS = new Set(['columnWidths', 'aggregations'])
+
+type Config = Record<string, unknown>
+
+function isObject(value: unknown): value is Config {
+  return !!value && typeof value === 'object' && !Array.isArray(value)
+}
+
+function merge(current: Config, patch: Config, perColumn: boolean): Config {
+  const next = new Map(Object.entries(current))
+  for (const [key, value] of Object.entries(patch)) {
+    const stored = next.get(key)
+    if (value === null) next.delete(key)
+    else if (perColumn && PER_COLUMN_KEYS.has(key) && isObject(value)) next.set(key, merge(isObject(stored) ? stored : {}, value, false))
+    else next.set(key, value)
+  }
+  return Object.fromEntries(next)
+}
+
+/**
+ * Applies only the settings a client changed to the stored view config. null removes a setting.
+ * Column widths and totals are merged one column at a time; every other setting is replaced as a whole.
+ */
+export function mergeViewConfigPatch(current: Config, patch: Config): Config {
+  return merge(current, patch, true)
+}

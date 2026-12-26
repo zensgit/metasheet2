@@ -42519,6 +42519,16 @@ paths:
                 config:
                   type: object
                   additionalProperties: true
+                  description: >-
+                    Replaces the whole stored config. Cannot be sent with
+                    configPatch.
+                configPatch:
+                  type: object
+                  additionalProperties: true
+                  description: >-
+                    Changes only the listed settings and keeps the rest.
+                    columnWidths and aggregations are merged per column. null
+                    removes a setting or a column's entry.
       responses:
         '200':
           description: OK

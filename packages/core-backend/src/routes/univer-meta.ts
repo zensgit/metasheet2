@@ -40,6 +40,7 @@ import { withFormLayout, projectPublicFormLayout, sanitizeFormRedirectUrl } from
 import { projectFormContextView } from '../multitable/form-context-view-projection'
 import { resolveDateTimeFieldTimeZone, resolveMultitableBusinessTimezone } from '../multitable/business-timezone'
 import { dateTimeMinuteKey, formatDateOnlyValue, formatDateTimeValue } from '../multitable/date-time-wall-clock'
+import { mergeViewConfigPatch } from '../multitable/view-config-patch'
 import { rbacGuard } from '../rbac/rbac'
 import {
   deriveCapabilities,
@@ -17896,7 +17897,8 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       groupInfo: z.record(z.unknown()).optional(),
       hiddenFieldIds: z.array(z.string().min(1)).optional(),
       config: z.record(z.unknown()).optional(),
-    })
+      configPatch: z.record(z.unknown()).optional(),
+    }).refine(body => body.config === undefined || body.configPatch === undefined, { message: 'Send either config or configPatch, not both' })
 
     const parsed = schema.safeParse(req.body)
     if (!parsed.success) {
@@ -17953,7 +17955,9 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         const nextHiddenFieldIds = parsed.data.hiddenFieldIds ?? normalizeJsonArray(row.hidden_field_ids)
         const nextConfig = normalizeHierarchyViewConfig(
           nextType,
-          parsed.data.config ?? normalizeJson(row.config),
+          parsed.data.configPatch
+            ? mergeViewConfigPatch(normalizeJson(row.config), parsed.data.configPatch)
+            : parsed.data.config ?? normalizeJson(row.config),
         )
         const incomingRules = (nextConfig as Record<string, unknown>).conditionalFormattingRules
         if (Array.isArray(incomingRules) && incomingRules.length > CONDITIONAL_FORMATTING_RULE_LIMIT) {
@@ -17963,7 +17967,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
           (nextConfig as Record<string, unknown>).conditionalFormattingRules =
             sanitizeConditionalFormattingRules(incomingRules)
         }
-        if (parsed.data.config !== undefined || parsed.data.type !== undefined) {
+        if (parsed.data.config !== undefined || parsed.data.configPatch !== undefined || parsed.data.type !== undefined) {
           const ganttConfigError = await validateGanttDependencyConfig(
             query,
             sheetId,
