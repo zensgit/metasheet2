@@ -67,6 +67,7 @@
               <option value="tomorrow">{{ isZh ? '明天' : 'Tomorrow' }}</option>
               <option value="week">{{ isZh ? '本周' : 'This week' }}</option>
               <option value="overdue">{{ isZh ? '已逾期' : 'Overdue' }}</option>
+              <option value="due_now">{{ isZh ? '逾期与今天到期' : 'Overdue or due today' }}</option>
               <option value="date">{{ isZh ? '指定日期' : 'Specific date' }}</option>
             </select>
           </label>
@@ -317,7 +318,7 @@
 //     message itself no longer needs to repeat which internal bucket failed. Same discriminability
 //     contract as before (lock §5 判据 B): still its own paragraph, own `data-testid`, never the
 //     same shape as the zero-items empty state.
-import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
+import { computed, getCurrentInstance, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { rememberTodoPosition, takeTodoPosition, type TodoPosition } from '../todoReturn'
 import { compareTodoItems } from '../todoSort'
 import { civilIso, localTodayIso } from '../../shared/date/calendarDate'
@@ -714,6 +715,21 @@ function onDueFilterChange(): void {
   nowMs.value = Date.now()
   goToPage(1)
 }
+
+// `/todo?due=…` from the Work Center reminder: show exactly the tasks it counts. The query is dropped
+// once applied, so a reload or the way back does not override what the viewer chose afterwards.
+const props = defineProps<{ dueLink?: string }>()
+const router = getCurrentInstance()?.appContext.config.globalProperties.$router
+watch(() => props.dueLink, (link) => {
+  if (link !== 'overdue' && link !== 'due_now') return
+  restore = null
+  source.value = 'task'
+  query.value = ''
+  dueDate.value = ''
+  due.value = link
+  onDueFilterChange()
+  void router?.replace('/todo')
+}, { immediate: true })
 
 function onDueInvalid(invalid: boolean): void {
   dueInvalid.value = invalid

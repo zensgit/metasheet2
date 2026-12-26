@@ -1508,6 +1508,43 @@ describe('todo center view', () => {
       await flushUi()
     }
 
+    it.each([
+      ['due_now', ['late', 'earlier', 'tonight', 'allday']],
+      ['overdue', ['late', 'earlier']],
+      ['nonsense', ['late', 'earlier', 'tonight', 'allday', 'later', 'undated', 'approval']],
+    ])('opens the tasks a reminder link counts (%s) and lets the viewer change them', async (link, want) => {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      vi.setSystemTime(new Date('2026-12-16T12:00:00.000'))
+      const at = (time: string) => ({ dueAt: new Date(time).toISOString(), dueDate: time.slice(0, 10), dueTime: time.slice(11, 16) })
+      getTodoItemsSpy.mockResolvedValue({
+        items: [
+          dueItem('late', { dueDate: '2026-12-15', dueTime: null }),
+          dueItem('earlier', at('2026-12-16T09:00')),
+          dueItem('tonight', at('2026-12-16T23:59')),
+          dueItem('allday', { dueDate: '2026-12-16', dueTime: null }),
+          dueItem('later', at('2026-12-17T00:00')),
+          dueItem('undated'),
+          { ...rows('approval', 1)[0], id: 'approval', title: 'approval', href: '/approvals/approval', dueAt: new Date('2026-12-16T08:00').toISOString() },
+        ],
+        sources: { approval: 'ok', task: 'ok' },
+      })
+      const { default: View } = await import('../src/todo/views/TodoCenterView.vue')
+      const replace = vi.fn()
+      const dueLink = ref<string | undefined>(link)
+      container = document.createElement('div')
+      document.body.appendChild(container)
+      app = createApp(defineComponent({ render: () => h(View as Component, { dueLink: dueLink.value }) }))
+      app.component('RouterLink', defineComponent({ props: ['to'], render() { return h('a', { href: this.to }, this.$slots.default?.()) } }))
+      app.config.globalProperties.$router = { replace } as never
+      app.mount(container)
+      await flushUi()
+      expect(ids(container).sort()).toEqual([...want].sort())
+      expect(replace.mock.calls).toEqual(link === 'nonsense' ? [] : [['/todo']])
+      dueLink.value = undefined
+      await chooseDue(container, 'all')
+      expect(ids(container)).toContain('undated')
+    })
+
     it('offers every mode and never reuses an old custom day for an empty or invalid draft', async () => {
       vi.useFakeTimers({ toFake: ['Date'] })
       vi.setSystemTime(new Date('2026-12-16T12:00:00.000'))
@@ -1521,7 +1558,7 @@ describe('todo center view', () => {
       })
       const root = await mountView()
       const select = root.querySelector<HTMLSelectElement>('[data-testid="todo-due-filter"]')!
-      expect(Array.from(select.options, option => option.value)).toEqual(['all', 'today', 'tomorrow', 'week', 'overdue', 'date'])
+      expect(Array.from(select.options, option => option.value)).toEqual(['all', 'today', 'tomorrow', 'week', 'overdue', 'due_now', 'date'])
       expect(root.querySelector('[data-testid="todo-due-date"]')).toBeNull()
       expect(ids(root)).toEqual(['undated', 'selected', 'other'])
 
