@@ -126,6 +126,17 @@ function fullPack(overrides = {}) {
   })
 }
 
+function optionPack() {
+  return fullPack({
+    optionSets: [
+      { fieldId: 'materialType', options: [{ value: 'A' }] },
+      { fieldId: EXT_GRADE, options: [{ value: 'First' }, { value: 'Second' }] },
+    ],
+    roleViews: [],
+    fieldWritePolicies: [],
+  })
+}
+
 function mount(options = {}) {
   return mountProjectSheetRoutes({
     tenantId: TENANT,
@@ -327,6 +338,61 @@ test('PK-05 a genuine mid-install failure leaves NO registered row; repeated fai
   } finally { h.restore() }
 })
 
+for (const [name, repair, cleared] of [
+  ['PK-05a first install resumes after creating a select but before writing its options', false, false],
+  ['PK-05b interrupted repair resumes despite the previous live ledger row', true, false],
+  ['PK-05c an explicit clear after the interruption wins even without sync provenance', true, true],
+  ['PK-05d first-install retry leaves explicitly cleared options alone before ledger commit', false, true],
+]) {
+  test(name, async () => {
+    const pack = optionPack()
+    const h = mount({ packs: { [PACK_ID]: pack } })
+    try {
+      const objectId = h.projectObjectId()
+      if (repair) {
+        assert.equal((await createTarget(h)).statusCode, 201)
+        h.provisioning.objects.get(`${STAGING}/${objectId}`).fields.delete(EXT_GRADE)
+      }
+      const patch = h.provisioning.patchObjectFieldProperty
+      h.provisioning.patchObjectFieldProperty = async (input) => {
+        if (input.fieldId === EXT_GRADE && input.propertyPatch.options) throw new Error('synthetic interruption')
+        return patch(input)
+      }
+      const failed = await createTarget(h)
+      assert.equal(failed.body.error.details.installCode, 'CUSTOMER_PACK_OPTION_SYNC_FAILED')
+      assert.equal(h.ledgerRowsOn(objectId).length, repair ? 1 : 0)
+      const fields = h.provisioning.objects.get(`${STAGING}/${objectId}`).fields
+      assert.equal(fields.get(EXT_GRADE).property.options, undefined)
+      assert.deepEqual(fields.get('materialType').property.options, pack.optionSets[0].options)
+      if (cleared) {
+        fields.get(EXT_GRADE).property.options = []
+        fields.get('materialType').property.options = []
+      }
+      h.provisioning.patchObjectFieldProperty = patch
+      const retried = await createTarget(h)
+      assert.equal(retried.statusCode, repair ? 200 : 201)
+      assert.deepEqual(fields.get(EXT_GRADE).property.options, cleared ? [] : pack.optionSets[1].options)
+      assert.deepEqual(fields.get('materialType').property.options, cleared ? [] : pack.optionSets[0].options)
+      assert.equal((await createTarget(h)).body.data.customerPacks.alreadyInstalled, 1)
+    } finally { h.restore() }
+  })
+}
+
+test('PK-05e the first install can verify a template select individually if its batch read fails', async () => {
+  const pack = optionPack()
+  const h = mount({ packs: { [PACK_ID]: pack }, fieldReads: true })
+  try {
+    const read = h.provisioning.readObjectFieldsContent
+    h.provisioning.readObjectFieldsContent = async (input) => {
+      if (input.fieldIds.includes('materialType')) throw new Error('synthetic read failure')
+      return read(input)
+    }
+    assert.equal((await createTarget(h)).statusCode, 201)
+    const fields = h.provisioning.objects.get(`${STAGING}/${h.projectObjectId()}`).fields
+    assert.deepEqual(fields.get('materialType').property.options, pack.optionSets[0].options)
+  } finally { h.restore() }
+})
+
 test('PK-06 a declared band no pack covers is refused 409 PACK_INCOMPLETE before anything is provisioned', async () => {
   for (const [label, options] of [
     ['no ledger row on the env object', { ledger: [] }],
@@ -458,11 +524,74 @@ test('PK-12 heal on column loss: ledger current but an ext column deleted → th
   } finally { h.restore() }
 })
 
+test('PK-12a repairing an unrelated column leaves both template and extension dictionaries untouched', async () => {
+  const h = mount({ packs: { [PACK_ID]: optionPack() } })
+  try {
+    assert.equal((await createTarget(h)).statusCode, 201)
+    const fields = h.provisioning.objects.get(`${STAGING}/${h.projectObjectId()}`).fields
+    assert.deepEqual(fields.get('materialType').property.options, [{ value: 'A' }])
+    fields.get('materialType').property.options.push({ value: 'LOCAL' })
+    fields.get(EXT_GRADE).property.options = [
+      { value: 'Second', color: '#123456', disabled: true },
+      { value: 'First', label: 'Renamed' },
+    ]
+    const before = clone(fields.get(EXT_GRADE).property.options)
+    assert.equal((await createTarget(h)).body.data.customerPacks.alreadyInstalled, 1)
+    fields.delete(EXT_NOTE)
+    const missing = await dryRun(h)
+    assert.equal(missing.statusCode, 422)
+    assert.equal(missing.body.error.code, 'TARGET_SCHEMA_INCOMPLETE')
+    const healed = await createTarget(h)
+    assert.equal(healed.statusCode, 200)
+    assert.equal(healed.body.data.customerPacks.reinstalled, 1)
+    assert.ok(fields.has(EXT_NOTE))
+    assert.deepEqual(fields.get('materialType').property.options, [{ value: 'A' }, { value: 'LOCAL' }])
+    assert.deepEqual(fields.get(EXT_GRADE).property.options, before)
+    assert.equal(h.ledgerRowsOn(h.projectObjectId())[0].summary_json.optionFields, 0)
+  } finally { h.restore() }
+})
+
+test('PK-12b same-version repair initializes only the newly created select, preserving an explicit clear', async () => {
+  const pack = optionPack()
+  const h = mount({ packs: { [PACK_ID]: pack } })
+  try {
+    assert.equal((await createTarget(h)).statusCode, 201)
+    const fields = h.provisioning.objects.get(`${STAGING}/${h.projectObjectId()}`).fields
+    fields.get('materialType').property.options = []
+    fields.delete(EXT_GRADE)
+    const healed = await createTarget(h)
+    assert.equal(healed.statusCode, 200)
+    assert.equal(healed.body.data.customerPacks.reinstalled, 1)
+    assert.deepEqual(fields.get(EXT_GRADE).property.options, pack.optionSets[1].options)
+    assert.deepEqual(fields.get('materialType').property.options, [])
+    assert.equal(h.ledgerRowsOn(h.projectObjectId())[0].summary_json.optionFields, 1)
+    assert.equal((await createTarget(h)).body.data.customerPacks.alreadyInstalled, 1)
+  } finally { h.restore() }
+})
+
+test('PK-12c missing options alone or an unreadable option probe cannot trigger a reinstall', async () => {
+  const h = mount({ packs: { [PACK_ID]: optionPack() } })
+  try {
+    assert.equal((await createTarget(h)).statusCode, 201)
+    const fields = h.provisioning.objects.get(`${STAGING}/${h.projectObjectId()}`).fields
+    delete fields.get(EXT_GRADE).property.options
+    h.provisioning.calls.length = 0
+    assert.equal((await createTarget(h)).body.data.customerPacks.alreadyInstalled, 1)
+    h.provisioning.readObjectFieldsContent = async () => { throw new Error('synthetic read failure') }
+    assert.equal((await createTarget(h)).body.data.customerPacks.alreadyInstalled, 1)
+    assert.deepEqual(hostWrites(h), [])
+  } finally { h.restore() }
+})
+
 test('PK-13 heal on an older version: the replay reinstalls (ledger mode reinstall, new version) and audits once', async () => {
-  const h = mount()
+  const pack = bandPack({ optionSets: [{ fieldId: 'materialType', options: [{ value: 'A' }] }] })
+  const h = mount({ packs: { [PACK_ID]: pack } })
   try {
     // The columns ARE on the sheet, so only the VERSION can make this replay reinstall.
     registerWithoutPack(h, [EXT_NOTE, EXT_FLAG])
+    const material = h.provisioning.objects.get(`${STAGING}/${h.projectObjectId()}`).fields.get('materialType')
+    material.type = 'select'
+    material.property.options = [{ value: 'LOCAL' }]
     h.db.rowsOf('integration_stock_prep_pack_installs').push({
       id: 'seed-old', tenant_id: TENANT, workspace_id: null, project_id: STAGING, object_id: h.projectObjectId(),
       pack_id: PACK_ID, pack_version: String(PACK_VERSION - 1), mode: 'install', status: 'installed',
@@ -475,6 +604,7 @@ test('PK-13 heal on an older version: the replay reinstalls (ledger mode reinsta
     assert.equal(ledger.length, 1)
     assert.equal(ledger[0].pack_version, String(PACK_VERSION))
     assert.equal(ledger[0].mode, 'reinstall')
+    assert.deepEqual(material.property.options, [{ value: 'A' }], 'a version change still replaces the dictionary')
     assert.equal(h.auditAppends.filter((e) => e.mode === 'customer_pack_installed').length, 1)
     const again = await createTarget(h)
     assert.equal(again.body.data.customerPacks.alreadyInstalled, 1)
