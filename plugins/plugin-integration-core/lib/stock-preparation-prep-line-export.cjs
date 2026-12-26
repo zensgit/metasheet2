@@ -55,7 +55,7 @@
 //     export: headers only, never a 500. The two must not be conflated: a PLM refresh marking every
 //     component of a real project inactive is a legitimate state, not an unknown project.
 
-const { optionalString, isPlainObject } = require('./stock-preparation-common.cjs')
+const { optionalString, isPlainObject, normalizeCompletionFlag } = require('./stock-preparation-common.cjs')
 // 人工补充行 B1 (ADR adr-stock-prep-manual-rows-20261030 §6): the `manual:` namespace and the 来源 classification.
 // Pure (no IO, no records verb), so the read-only contract above is unchanged.
 const {
@@ -385,13 +385,12 @@ function exportCellValue(value) {
 // uses in this workbook, rather than a native TRUE/FALSE cell. A blank cell (undefined/null — an
 // unbound column, or a row that predates #5447 and never got a value) stays blank, exactly like
 // every other column; it must never render as 否, which would assert "not done" about a row nobody
-// has touched. Any non-boolean stray value falls through to the default formatting rather than
-// being coerced, since the field's declared type already guarantees booleans in practice.
+// has touched. Older pastes stored the literal strings 'true' and 'false'.
 function formatCellForColumn(column, value) {
   if (column.type === 'boolean') {
-    if (value === undefined || value === null) return null
-    if (value === true) return '是'
-    if (value === false) return '否'
+    const done = normalizeCompletionFlag(value)
+    if (done === true) return '是'
+    if (done === false) return '否'
   }
   return exportCellValue(value)
 }

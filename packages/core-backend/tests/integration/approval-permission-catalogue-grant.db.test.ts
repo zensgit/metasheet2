@@ -57,7 +57,7 @@ import * as writeActManageMigration from '../../src/db/migrations/zzzz2026101012
  * that override 429s starting at the 4th registration, and the failure surfaces as an unrelated
  * `expect(response.status).toBe(201)` mismatch with no hint that rate limiting is the real cause. Set
  * `AUTH_REGISTER_MAX_PER_IP` to something well above the registration count in this file before
- * running it directly.
+ * running it directly. Self-registration itself is off by default; the suite turns it on for its own run.
  */
 const describeIfDatabase = process.env.DATABASE_URL ? describe : describe.skip
 
@@ -147,8 +147,10 @@ describeIfDatabase('approval-product permission catalogue registration — grant
   const pool = () => poolManager.get()
   const createdUserIds: string[] = []
   const createdInstanceIds: string[] = []
+  const selfRegistration = process.env.AUTH_SELF_REGISTRATION_ENABLED
 
   beforeAll(async () => {
+    process.env.AUTH_SELF_REGISTRATION_ENABLED = 'true'
     expect(await canListenOnEphemeralPort()).toBe(true)
     server = new MetaSheetServer({ port: 0, host: '127.0.0.1', pluginDirs: [] })
     await server.start()
@@ -177,6 +179,8 @@ describeIfDatabase('approval-product permission catalogue registration — grant
         await pool().query(`DELETE FROM users WHERE id = ANY($1::text[])`, [createdUserIds])
       }
     } finally {
+      if (selfRegistration === undefined) delete process.env.AUTH_SELF_REGISTRATION_ENABLED
+      else process.env.AUTH_SELF_REGISTRATION_ENABLED = selfRegistration
       await server?.stop()
     }
   })

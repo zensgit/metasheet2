@@ -67,6 +67,7 @@ vi.mock('../src/utils/api', async () => {
 })
 
 import StockPreparationConfirmationQueueView from '../src/components/integration/stockPreparation/StockPreparationConfirmationQueueView.vue'
+import { resetStockPreparationOperatorHomeDirectoryThrottle } from '../src/services/integration/stockPreparation/operatorHomeDirectory'
 import {
   STOCK_PREP_OPERATE,
   STOCK_PREP_PULL,
@@ -113,6 +114,8 @@ function directoryPayload(overrides: Record<string, unknown> = {}) {
     ledgerReady: true,
     projectCount: projects.length,
     pendingProjectCount: 1,
+    pullTargetReady: true,
+    directoryMayBeIncomplete: false,
     projects,
     ...overrides,
   }
@@ -214,6 +217,7 @@ describe('一线看得见自己工厂的项目 — the operator project director
     // mirror computes it the same way, so both are held.
     h.permissions = [STOCK_PREP_READ, STOCK_PREP_OPERATE]
     h.roles = []
+    resetStockPreparationOperatorHomeDirectoryThrottle()
     routeFetch()
     container = document.createElement('div')
     document.body.appendChild(container)
@@ -631,7 +635,8 @@ describe('一线看得见自己工厂的项目 — the operator project director
     await flush()
     expect(q(root, 'stock-prep-confirmation-project-input'), 'the page is still alive').not.toBeNull()
     const empty = q(root, 'stock-prep-confirmation-empty')!
-    expect(empty.getAttribute('data-empty-state')).toBe('nothing_synced')
+    // It does not say that it read every project, so the page does not say that there are none.
+    expect(empty.getAttribute('data-empty-state')).toBe('directory_unavailable')
     expect(empty.textContent).not.toContain('都清了')
   })
 

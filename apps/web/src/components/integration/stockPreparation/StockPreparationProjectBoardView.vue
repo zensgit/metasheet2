@@ -888,16 +888,6 @@
           </StockPrepTechnicalDetails>
         </template>
       </div>
-      <!-- Deployment-wide first-time setup and the older single-row push share this one panel. -->
-      <div v-if="yidaSectionVisible && yidaEntriesVisible" class="sp-board__integration-tools">
-        <span>{{ bi('接入工具', 'Setup tools') }}</span>
-        <button
-          ref="yidaSetupToggleEl" type="button" class="sp-board__button sp-board__button--quiet"
-          data-testid="stock-prep-project-board-yida-preview-toggle"
-          :aria-expanded="yidaPreviewOpen" @click="toggleYidaPreview"
-        >{{ bi('宜搭首次接入与维护', 'Yida first-time setup and maintenance') }}</button>
-        <StockPreparationYidaPreviewPanel v-if="yidaPreviewOpen && yidaEntriesVisible" />
-      </div>
     </details>
 
     <footer v-if="!showHome" class="sp-board__secondary">
@@ -960,7 +950,6 @@ import StockPrepTechnicalDetails from './StockPrepTechnicalDetails.vue'
 import StockPreparationProjectDelete from './StockPreparationProjectDelete.vue'
 import StockPreparationProjectRules from './StockPreparationProjectRules.vue'
 import StockPreparationConfirmationQueueView from './StockPreparationConfirmationQueueView.vue'
-import StockPreparationYidaPreviewPanel from './StockPreparationYidaPreviewPanel.vue'
 import StockPreparationYidaProjectSettings from './StockPreparationYidaProjectSettings.vue'
 import {
   advanceStockPreparationHandoff,
@@ -1035,6 +1024,7 @@ import {
   canRunStockPrepProjectSync,
   grantedStockPrepCapabilities,
 } from '../../../services/integration/stockPreparation/workbenchAccess'
+import { requestYidaSetupOpen, takeYidaSetupOpen } from '../../../services/integration/stockPreparation/yidaSetupArrival'
 import {
   parseStockPrepRefreshStanza,
   stockPrepPendingSplit,
@@ -1186,7 +1176,6 @@ const directoryLoaded = ref(false)
  * and every tab switch back to 项目备料.
  */
 const openedProjectNo = ref<string>((props.projectNo ?? '').trim())
-const yidaPreviewOpen = ref(false)
 const openingYida = ref(false)
 const yidaEntryError = ref(false)
 let yidaAttempt = 0
@@ -1194,7 +1183,6 @@ function resetYidaEntry() {
   yidaAttempt++
   openingYida.value = false
   yidaEntryError.value = false
-  yidaPreviewOpen.value = false
 }
 
 watch([openedProjectNo, () => props.projectNo, () => props.scope.tenantId, () => props.scope.workspaceId], () => {
@@ -1231,27 +1219,18 @@ function checkBoardSession(): boolean {
   return true
 }
 
-function toggleYidaPreview(): void {
-  // A missed cross-tab event must first unmount the old editor. Reopening in this same
-  // tick could let Vue batch false -> true and retain the previous account's inputs.
-  if (checkBoardSession() || !yidaEntriesVisible.value) return
-  yidaPreviewOpen.value = !yidaPreviewOpen.value
-}
-
-const yidaSetupToggleEl = ref<HTMLElement | null>(null)
-/** The project's YiDa settings point here while the first-time setup still lives under 「高级」. */
+/** First-time setup is one per deployment and lives under 「数据来源与体检」. */
 async function openYidaSetup(): Promise<void> {
   if (checkBoardSession() || !yidaEntriesVisible.value) return
-  advancedOpen.value = true
-  yidaPreviewOpen.value = true
+  requestYidaSetupOpen()
+  emit('navigate-stage', 'install')
+  // The page over there took the request while it mounted. If the way out was refused, nobody may take it later.
   await nextTick()
-  yidaSetupToggleEl.value?.scrollIntoView?.({ block: 'start' })
-  yidaSetupToggleEl.value?.focus({ preventScroll: true })
+  takeYidaSetupOpen()
 }
 
 function onAdvancedToggle(event: Event) {
   advancedOpen.value = (event.target as HTMLDetailsElement).open
-  if (!advancedOpen.value) yidaPreviewOpen.value = false
 }
 
 async function openYidaSettings() {
@@ -1969,7 +1948,8 @@ watch(openedProjectNo, () => {
 
 watch(syncReport, (report) => {
   if (!report) return
-  wasHeldPending.value = report.verdict === 'held'
+  // A hold with nothing waiting on 「数据冲突确认」 is not something the operator can finish there.
+  wasHeldPending.value = report.verdict === 'held' && report.pendingConfirmCount > 0
   justConfirmedFlag.value = false
   rememberedHeld.value = false
 })
@@ -2054,8 +2034,7 @@ async function loadDirectory(): Promise<void> {
   const mine = ++directoryGeneration
   try {
     if (checkBoardSession()) return
-    // See operatorHomeDirectory.ts for why the home call (and only it) opts in and throttles: the
-    // confirmation queue's own directory read stays the plain, un-opted-in, un-throttled call too.
+    // See operatorHomeDirectory.ts for why the home call opts in and throttles and this page does not.
     if (home) void loadProjectTargetList()
     const next = home
       ? await readStockPreparationOperatorHomeDirectory(props.scope)
@@ -3046,7 +3025,7 @@ const pilotNoticeText = computed<StockPrepPlainEntry>(() => {
 const advancedOpen = ref(false)
 const advancedPending = computed(() => Boolean(lifecyclePrompt.value || lifecycleNotice.value || pilotPrompt.value || pilotNotice.value))
 const advancedVisible = computed(() => openedProjectNo.value !== '' && (canArchiveTarget.value || canRestoreTarget.value
-  || projectPilot.value !== null || advancedPending.value || (yidaSectionVisible.value && yidaEntriesVisible.value)))
+  || projectPilot.value !== null || advancedPending.value))
 watch([openedProjectNo, homeGeneration], () => {
   closePilotPrompt()
   pilotNotice.value = null
@@ -3340,8 +3319,7 @@ onMounted(async () => {
   cursor: pointer;
 }
 
-.sp-board__quiet,
-.sp-board__button--quiet {
+.sp-board__quiet {
   padding: 6px 10px;
   border: 1px solid transparent;
   border-radius: var(--ms-radius-sm);
@@ -3696,5 +3674,4 @@ onMounted(async () => {
   .sp-board__next-step-button { max-width: 100%; }
   .sp-board__posture { margin-left: 0; }
 }
-.sp-board__integration-tools > span { color: var(--ms-text-2); }
 </style>

@@ -178,6 +178,26 @@ describe('DataSourceManager.connectDataSource — coded, values-free refusal (#2
     }
   })
 
+  it('an attempt from before an edit does not end the sharing of the one after it', async () => {
+    const m = new DataSourceManager()
+    await m.addDataSource(sqlServerConfig('mssql-edited'), { ownerId: 'alice' })
+    let endOld = () => {}
+    let endNew = () => {}
+    vi.spyOn(m.getDataSource('mssql-edited'), 'connect').mockReturnValue(new Promise((resolve) => { endOld = resolve }))
+    const old = m.connectDataSource('mssql-edited')
+    await m.updateDataSource('mssql-edited', sqlServerConfig('mssql-edited'))
+    const connect = vi.spyOn(m.getDataSource('mssql-edited'), 'connect')
+      .mockReturnValue(new Promise((resolve) => { endNew = resolve }))
+    const first = m.connectDataSource('mssql-edited')
+    endOld()
+    await old
+    const second = m.connectDataSource('mssql-edited')
+    endNew()
+    await Promise.all([first, second])
+
+    expect(connect).toHaveBeenCalledTimes(1)
+  })
+
   it('never downgrades a deliberate coded gate refusal (403 stays 403)', async () => {
     const m = new DataSourceManager()
     await m.addDataSource(sqlServerConfig('mssql-coded'), { ownerId: 'alice' })

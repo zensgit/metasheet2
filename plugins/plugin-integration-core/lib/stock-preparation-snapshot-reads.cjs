@@ -415,12 +415,12 @@ async function resolveDiffBaseIdentity(batchSheet, { currentSnapshotBatchId, pro
   return null
 }
 
-function diffBatchIncomplete(target) {
+function diffBatchIncomplete(target, reason = 'incomplete') {
   throw new StockPreparationTargetProvisioningError(
     409,
     'SNAPSHOT_DIFF_BATCH_INCOMPLETE',
     'snapshot diff refuses an incomplete snapshot batch',
-    { target, reason: 'incomplete' },
+    { target, reason },
   )
 }
 
@@ -493,15 +493,16 @@ async function readDiffPair({ api, prov, stagingProjectId, batchSheet, lineSheet
 // way: no row -> no verifiable run link -> incomplete. An absent RUN sheet likewise leaves runPresent
 // false (exactly the list path's semantics).
 // The details shape is CLOSED and values-free: ONLY { target: 'current'|'base', reason: 'incomplete'|'ambiguous' }
-// — no counts, no ids; the message is a fixed values-free string.
-function diffBatchAmbiguous(target) {
+// — no counts, no ids; the message is a fixed values-free string. The registered /changes read alone
+// narrows the reason to 'incomplete_lines' / 'ambiguous_lines' when the lines, not the batch, are at fault.
+function diffBatchAmbiguous(target, reason = 'ambiguous') {
   // Round-3: duplicate business identities (no substrate unique index; concurrent writers can
   // produce them — P4 lock §0.3) mean "pick rows[0]" would silently answer from an arbitrary twin.
   throw new StockPreparationTargetProvisioningError(
     409,
     'SNAPSHOT_DIFF_BATCH_INCOMPLETE',
     'snapshot diff refuses an ambiguous snapshot batch identity',
-    { target, reason: 'ambiguous' },
+    { target, reason },
   )
 }
 
@@ -763,36 +764,45 @@ async function readDispatchHistoryBatch({
 // Compare consecutive physical versions only. The project may contain batches that belong to
 // an older registration, so the caller must prove BOTH receipts before projecting either side.
 // Missing evidence is distinct from a proven version-one baseline.
-async function readSnapshotChangeBase(archive, batch) {
+// A refusal carries a reason code and which side it concerns, never an id or a stored value.
+async function readSnapshotChangeComparison(archive, batch) {
   assertAdminPermission(archive.permission)
+  const refuse = (reason, target) => ({ refusal: { reason, ...(target ? { target } : {}) } })
   if (!optionalString(archive.tenantId) || archive.targetProjectId !== `${archive.tenantId}:integration-core`
-    || archive.snapshotBatchId !== batch.snapshotBatchId) return null
+    || archive.snapshotBatchId !== batch.snapshotBatchId) return refuse('archive_unavailable')
   const sheet = await findMvpSheet(ensureReadOnlyRecordsApi(archive.recordsApi),
     ensureProvisioningApi(archive.provisioning), archive.targetProjectId, BATCH_OBJECT_ID)
-  if (!sheet) return null
+  if (!sheet) return refuse('archive_unavailable')
   const rows = await queryAllRecords(sheet, { projectId: batch.projectId })
   let current
   let previous
   for (const record of rows) {
     const row = recordData(record)
     const version = parseStrictVersion(row.snapshotVersion)
-    if (!version || row.projectId !== batch.projectId) return null
+    if (!version || row.projectId !== batch.projectId) return refuse('version_unclear')
     if (version === batch.snapshotVersion) {
-      if (current || row.snapshotBatchId !== batch.snapshotBatchId) return null
+      if (current || row.snapshotBatchId !== batch.snapshotBatchId) return refuse('ambiguous', 'current')
       current = row
     } else if (version === batch.snapshotVersion - 1) {
-      if (previous || !optionalString(row.snapshotBatchId)) return null
+      if (previous) return refuse('ambiguous', 'base')
+      if (!optionalString(row.snapshotBatchId)) return refuse('incomplete', 'base')
       previous = row
     }
   }
-  if (!current) return null
+  if (!current) return refuse('incomplete', 'current')
   if (batch.snapshotVersion === 1) return { base: null }
-  if (!previous || previous.syncRunId === current.syncRunId) return null
+  if (!previous) return refuse('base_missing', 'base')
+  if (previous.syncRunId === current.syncRunId) return refuse('ambiguous', 'base')
   const base = await readDispatchHistoryBatch({
     ...archive, businessProjectId: batch.projectId, snapshotBatchId: previous.snapshotBatchId,
   })
   return base && base.projectNo === batch.projectNo && base.snapshotVersion === batch.snapshotVersion - 1
-    ? { base } : null
+    ? { base } : refuse('incomplete', 'base')
+}
+
+async function readSnapshotChangeBase(archive, batch) {
+  const comparison = await readSnapshotChangeComparison(archive, batch)
+  return comparison.refusal ? null : comparison
 }
 
 const BUSINESS_SNAPSHOT_PAGE_SIZE = 100
@@ -825,12 +835,552 @@ function projectReceivedSnapshot(batch, pageIndex = 0) {
   }
 }
 
+const SNAPSHOT_CHANGE_DETAIL_KINDS = Object.freeze(['added', 'removed', 'increased', 'decreased', 'specChanged',
+  'unitChanged', 'positionChanged', 'levelChanged', 'parentChanged', 'versionChanged', 'materialChanged', 'nameChanged',
+  'perLevelChanged', 'statusChanged', 'contentChanged'])
+
+// A recorded number as a count of its last decimal place, so that a product of them has no rounding.
+function toDecimal(number) {
+  const [digits, exponent = '0'] = String(number).split('e')
+  const [whole, fraction = ''] = digits.split('.')
+  return { units: BigInt(whole + fraction), places: fraction.length - Number(exponent) }
+}
+
+// Whether two amounts differ by no more than the binary rounding of a product over 30 BOM levels.
+const isRounding = (left, right) => Math.abs(left - right) <= 64 * Number.EPSILON * Math.max(Math.abs(left), Math.abs(right))
+
+// A stored total is a binary product of the per-level quantities on the BOM path. Where all of them are archived and
+// give that total, their decimal product replaces it. Otherwise its last digits can be rounding, and are left out.
+// Without an archived parent, only a line whose own quantity is the total has no factor that is unknown.
+function readTotals(top, nodes) {
+  top.product = toDecimal(1)
+  // From the top down, so that each line only multiplies the product of the line above it.
+  const lines = nodes.filter(({ parent }) => !parent || parent === top)
+  for (const node of lines) {
+    const [quantity, stored] = [node.line.designQty, node.line.totalQuantity].map(toNumber)
+    const above = (node.parent ?? top).product
+    node.total = stored === null ? null : Number(stored.toPrecision(15))
+    if (above && quantity !== null && stored !== null) {
+      const own = toDecimal(quantity)
+      const product = { units: above.units * own.units, places: above.places + own.places }
+      const total = Number(`${product.units}e${-product.places}`)
+      if (isRounding(total, stored)) Object.assign(node, { product, total })
+    }
+    for (const child of node.children) lines.push(child)
+  }
+}
+
+// The totals of a line in the two batches. They are one amount where rounding may explain the difference.
+function totalsOf(before, after) {
+  const totals = [before, after].map(node => node?.total ?? null)
+  const isExact = Boolean(before?.product && after?.product)
+  return totals.includes(null) || isExact || !isRounding(...totals) ? totals : totals.fill((before.product ? before : after).total)
+}
+
+// What a position key says about a line: its path of PLM parts, its own part, the declared relationship that tells
+// two uses of one part apart, the use of that part in the PLM part above it, and the place of the line above it.
+// Null when the key is not a PLM part path.
+const TOP_PLACE = JSON.stringify([[], []])
+function bomOccurrence(line) {
+  let key
+  try { key = JSON.parse(line.pathKey) } catch { return null }
+  const tokens = pathTokensOf({ path: isPlainObject(key) ? key.path : key })
+  if (!tokens) return null
+  const relations = isPlainObject(key) && Array.isArray(key.relationshipConfigs) ? key.relationshipConfigs : []
+  return {
+    path: JSON.stringify(tokens), part: tokens.at(-1), relation: relations.at(-1),
+    use: JSON.stringify([tokens.at(-2), relations.at(-1), tokens.at(-1)]),
+    place: JSON.stringify([tokens, relations]), parentPlace: JSON.stringify([tokens.slice(0, -1), relations.slice(0, -1)]),
+  }
+}
+
+// The archived lines of one batch as a tree below one shared top.
+function snapshotLineTree(batch, side) {
+  const top = { side, children: [], groups: [] }
+  const nodes = [...batch.lines.values()].map(line => {
+    const [code, name, spec, material] = [line.childDrawingNo, line.childName, line.spec, line.material].map(optionalString)
+    return {
+      line, side, code, name, spec, material, position: optionalString(line.pathKey), ...bomOccurrence(line), children: [], groups: [],
+      // Standard parts share a drawing number, so a number with nothing else stored identifies no part.
+      content: code && (name || spec || material) ? JSON.stringify([code, name, spec, material]) : null,
+    }
+  })
+  const places = new Map([[TOP_PLACE, top]])
+  // Of two lines at one place, nobody can tell which is the parent of the lines below.
+  for (const node of nodes) if (node.part) places.set(node.place, places.has(node.place) ? null : node)
+  for (const node of nodes) {
+    node.parent = places.get(node.parentPlace)
+    node.parent?.children.push(node)
+  }
+  readTotals(top, nodes)
+  return { top, nodes }
+}
+
+// Two PLM parts that are both in both batches are two parts, whatever they share. Any other two with one number can be
+// one part that was issued again. As keys: lines of two batches that can be one part have a key in common.
+const partKeys = ({ part, known, side }, value) => [known ? ['part', part] : ['like', value, 1 - side], ['like', value, side]]
+const canBeOnePart = (left, right) => left.part === right.part
+  || (!(left.known && right.known) && (!left.code || !right.code || left.code === right.code))
+
+const isBelowPair = (before, after) => Boolean(before.parent?.twin) && before.parent.twin === after.parent
+// Whether two lines are certainly below different parents. A parent that is not in the archive can be any part.
+const isMoved = ([{ parent: from }, { parent: to }]) => Boolean(from && to) && from.twin !== to
+  && Boolean(from.twin || to.twin || !canBeOnePart(from, to))
+// Whether the other batch has a line, at the same mounting or place, that can be another version of this one.
+const hasRival = (node, kind) => node.groups.some(own => own.kind === kind && own.group[1 - node.side].size > 0)
+
+// Whether an assembly that is gone and a new one with its drawing number are one part, edited and issued
+// again. Two different parts can share a number, so it takes a new version that keeps a sub-assembly, which
+// has lines below it in both batches. Shared fasteners show nothing, because every assembly has them.
+function isReissued(nodes) {
+  const [prior, current] = nodes.map(({ line }) => optionalString(line.childVersion))
+  const [left, right] = nodes.map(({ children }) => new Set(children.filter(child => child.children.length).map(child => child.part)))
+  return prior !== null && current !== null && prior !== current && [...left].some(part => right.has(part))
+}
+
+// Find the line of the previous batch for each line. Lines at one position are a pair. Then, in this order:
+// - Below a pair, the only two lines of one PLM part are a pair. A declared mounting tells several uses apart. The part
+//   only changed its mounting where no other line at the two mountings can replace it or be replaced by it.
+// - A line that no open line of the other batch can be certainly came or went.
+// - The only two open lines of one PLM part are a pair where their parents are certainly two. The part moved, unless another
+//   version was at the new place before, and another one is at the old place now. Then both may have got the next version,
+//   also along a row of such places. Parts that only changed places with one another moved.
+// - Below a pair, one part replaced another with the same content, unless both are in both batches, or one is still open
+//   in the other batch, because it may only have moved. An assembly that is gone, and a new one, need only the same
+//   title, or the number where it was issued again and no other part has open lines with that number.
+// All other lines stay open. An assembly has its parts wherever it is. So a line that its assembly has in both batches
+// only comes or goes with the assembly. It can only be a line below the same assembly, and it never moved.
+// A step finds everything before it changes anything, and starts when those before it find no more. So no order matters.
+function pairSnapshotLines(trees) {
+  const nodes = trees.flatMap(tree => tree.nodes)
+  const valuesOf = read => trees.map(tree => new Set(tree.nodes.map(read).filter(Boolean)))
+  const [parts, contents, uses] = [node => node.part, node => node.content, node => node.use].map(valuesOf)
+  const positions = trees.map(tree => {
+    const lines = new Map()
+    for (const node of tree.nodes) lines.set(node.position, lines.has(node.position) ? null : node)
+    return lines
+  })
+  // A line without a number may be one with the only number that the archive has for its PLM part.
+  const numbers = new Map()
+  for (const { part, code } of nodes) if (part && code) numbers.set(part, [code, undefined].includes(numbers.get(part)) ? code : null)
+  // The uses that the other batch has as well. An assembly that is issued again adds the uses that it kept.
+  const shared = [new Set(uses[1]), new Set(uses[0])]
+  const byUse = new Map(nodes.map(node => [node.use, []]))
+  for (const node of nodes) {
+    node.known = parts[1 - node.side].has(node.part)
+    node.number = node.code ?? numbers.get(node.part) ?? null
+    node.repeated = positions.some(lines => lines.get(node.position) === null)
+    byUse.get(node.use).push(node)
+  }
+  const isOpen = node => !node.twin && !node.gone
+  const isStaying = node => Boolean(node.twin) && isBelowPair(node, node.twin)
+  const isCarried = node => Boolean(node.parent) && shared[node.side].has(node.use)
+  // Where a line of the other batch must be to be this one: below the pair of its parent or a parent that can be the
+  // same, and anywhere for a line that its assembly does not have in both batches.
+  const parentKeys = ({ parent }) => !parent || parent.gone ? [] : parent.twin ? [parent.index] : partKeys(parent, parent.number)
+  const placesOf = node => isCarried(node) ? parentKeys(node) : [...parentKeys(node), null]
+
+  // The open lines of both batches that share a key, and the lines that each step has to look at.
+  const groups = new Map()
+  const queues = Array.from({ length: 5 }, () => new Set())
+  const look = node => { for (const queue of queues) queue.add(node) }
+  function join(node, ...key) {
+    const id = JSON.stringify(key)
+    if (!groups.has(id)) groups.set(id, [new Set(), new Set()])
+    groups.get(id)[node.side].add(node)
+    node.groups.push({ id, kind: key[0], group: groups.get(id) })
+  }
+  // Look again at a group that has no more line of one batch, or only two lines.
+  function leave(node) {
+    for (const { group } of node.groups.splice(0)) {
+      group[node.side].delete(node)
+      if (group[node.side].size === 0 || group[0].size + group[1].size === 2) for (const lines of group) lines.forEach(look)
+    }
+  }
+  function place(node) {
+    leave(node)
+    if (isStaying(node)) return
+    const { parent, part, code, number, name, spec, material, content, relation, known, side } = node
+    // Another version may have taken the place of a line, or had it before, also where that line certainly went, came or
+    // moved. So such a line keeps these keys. A new version can have another material, and at one place another title.
+    for (const own of parentKeys(node)) {
+      join(node, 'place', code ?? [name, spec], own)
+      join(node, 'same', part, own)
+    }
+    if (parent?.twin && relation !== undefined) {
+      for (const value of [[code, name, spec], ...(code && node.children.length ? [code] : [])]) join(node, 'mounting', value, parent.index, relation)
+    }
+    if (!isOpen(node)) return
+    look(node)
+    join(node, 'anywhere', part)
+    for (const own of placesOf(node)) for (const key of partKeys(node, number)) join(node, ...key, own)
+    if (!parent?.twin) return
+    for (const own of relation === undefined ? [[]] : [[], [relation]]) {
+      join(node, 'below', part, parent.index, own)
+      if (content) join(node, 'content', content, parent.index, own)
+      // Another part can have the title or number of an assembly whose part or content is in both batches.
+      if (!code || !node.children.length || known || contents[1 - side].has(content)) continue
+      if (name || spec) join(node, 'content', [code, name, spec], parent.index, own)
+      join(node, 'number', code, parent.index, own)
+    }
+  }
+
+  const pairs = []
+  function match(before, after) {
+    Object.assign(before, { twin: after, index: pairs.length })
+    Object.assign(after, { twin: before, index: pairs.length })
+    pairs.push([before, after])
+  }
+  // The open lines of each number, by PLM part.
+  const openParts = new Map()
+  // The lines of each PLM part in both batches, without those that stayed below their parent.
+  const changedPlaces = new Map()
+  // A line that got its pair, or is gone. When its number has only two open parts left, an assembly may be issued again.
+  function close(node) {
+    place(node)
+    if (isStaying(node)) changedPlaces.get(node.part)[node.side].delete(node)
+    const parts = openParts.get(node.code)
+    const lines = parts.get(node.part)
+    lines.delete(node)
+    if (lines.size === 0) {
+      parts.delete(node.part)
+      if (parts.size === 2) for (const others of parts.values()) others.forEach(look)
+    }
+    node.children.forEach(place)
+  }
+  function pair(before, after) {
+    match(before, after)
+    for (const node of [before, after]) {
+      close(node)
+      // An assembly that is in both batches has the same uses in both. The lines of a shared use are in their places.
+      if (!isBelowPair(before, after) || shared[node.side].has(node.use) || (node.parent.known && before.parent.part !== after.parent.part)) continue
+      shared[node.side].add(node.use)
+      byUse.get(node.use).forEach(place)
+    }
+  }
+  // The parts that may have got the next version where they seem to have moved, and all parts that share a place with this
+  // one, directly or through others. A line that only came or went shows it for the parts at its place. Such a part shows it
+  // for the next ones, when all its lines of one batch are next to such a line. Parts that changed places have no such line.
+  function findContested(part) {
+    const sharedPlaces = node => node.groups.filter(({ kind, group }) => kind === 'place' && group.every(({ size }) => size > 0)).map(({ group }) => group)
+    // A line that may have stayed says nothing. Its parent may only not have a pair yet.
+    const sidesOf = own => changedPlaces.get(own).map(lines => [...lines].filter(node => !hasRival(node, 'same')))
+    const parts = new Set([part])
+    const places = new Set()
+    for (const own of parts) for (const group of sidesOf(own).flat().flatMap(sharedPlaces)) {
+      if (places.has(group)) continue
+      places.add(group)
+      for (const lines of group) for (const node of lines) parts.add(node.part)
+    }
+    const contested = new Set()
+    const shown = new Set()
+    const isShown = own => {
+      const sides = sidesOf(own).map((lines, side) => lines.map(node => sharedPlaces(node).map(group => group[1 - side])).filter(({ length }) => length))
+      return sides.every(({ length }) => length) && sides.some(lines => lines.every(rivals => rivals.some(others => shown.has(others))))
+    }
+    let nodes = [...parts].map(sidesOf).flatMap(sides => sides.every(({ length }) => length) ? sides.flat().filter(node => node.gone) : sides.flat())
+    while (nodes.length) {
+      const next = new Set()
+      for (const { side, group } of nodes.flatMap(node => sharedPlaces(node).map(group => ({ side: node.side, group })))) {
+        if (shown.has(group[side])) continue
+        shown.add(group[side])
+        for (const other of group[1 - side]) next.add(other.part)
+      }
+      const found = [...next].filter(own => !contested.has(own) && isShown(own))
+      for (const own of found) contested.add(own)
+      nodes = found.flatMap(sidesOf).flat()
+    }
+    return { parts, contested }
+  }
+  // `looked` keeps the answer for every part that was found, until lines get a pair or are gone.
+  function isContested(nodes, looked) {
+    if (!isMoved(nodes)) return false
+    const [{ part }] = nodes
+    if (!looked.has(part)) {
+      const { parts, contested } = findContested(part)
+      for (const own of parts) looked.set(own, contested.has(own))
+    }
+    return looked.get(part)
+  }
+  const isPairable = node => isOpen(node) && !node.repeated && node.position !== null
+  // Whether no open line of the other batch, apart from one, shares such a key with this line.
+  const isAlone = (node, isKind, except) => node.groups.every(({ kind, group }) => {
+    const others = group[1 - node.side]
+    return !isKind(kind) || others.size === (others.has(except) ? 1 : 0)
+  })
+  // A line at either of two mountings can be the other half of an exchange.
+  const isPlaced = (nodes, looked) => isBelowPair(...nodes)
+    ? nodes[0].relation === nodes[1].relation || !nodes.some(node => hasRival(node, 'mounting')) : !isContested(nodes, looked)
+  const pairFound = (kind, isPair = () => true) => lines => {
+    const looked = new Map()
+    const found = lines.flatMap(node => node.groups).filter(own => own.kind === kind && own.group.every(({ size }) => size === 1))
+      .map(({ group }) => group.map(([node]) => node)).filter(nodes => nodes.every(isPairable) && isPlaced(nodes, looked) && isPair(nodes))
+    for (const [before, after] of found) if (!before.twin) pair(before, after)
+  }
+  function findGone(lines) {
+    // From the top down, because an assembly that may still get a pair says nothing about the lines below it.
+    const isSettled = ({ parent }) => !parent || parent.twin || parent.gone
+    for (const node of lines.filter(node => node.code && isPairable(node) && isSettled(node) && isAlone(node, kind => !['anywhere', 'place', 'mounting'].includes(kind)))) {
+      node.gone = true
+      close(node)
+    }
+  }
+
+  match(trees[0].top, trees[1].top)
+  for (const node of trees[0].nodes) {
+    const twin = positions[1].get(node.position)
+    if (twin && isPairable(node)) match(node, twin)
+  }
+  for (const node of nodes.filter(isOpen)) {
+    if (!openParts.has(node.code)) openParts.set(node.code, new Map())
+    const parts = openParts.get(node.code)
+    if (!parts.has(node.part)) parts.set(node.part, new Set())
+    parts.get(node.part).add(node)
+    if (!changedPlaces.has(node.part)) changedPlaces.set(node.part, [new Set(), new Set()])
+    changedPlaces.get(node.part)[node.side].add(node)
+  }
+  // A line without a readable part may be any part with its number.
+  const unreadable = new Set(nodes.filter(node => isOpen(node) && !node.part).map(node => node.code))
+  const isOnlyPart = ([before, after]) => !unreadable.has(before.code) && !unreadable.has(after.code)
+    && isAlone(before, kind => kind === 'part', after) && isAlone(after, kind => kind === 'part', before)
+  const steps = [pairFound('below'), findGone, pairFound('part', nodes => isMoved(nodes) && isOnlyPart(nodes)),
+    pairFound('content', nodes => !nodes.every(({ known }) => known) && nodes.every(node => isAlone(node, kind => kind === 'anywhere'))),
+    pairFound('number', nodes => openParts.get(nodes[0].code).size === 2 && isReissued(nodes))]
+  nodes.forEach(place)
+  for (let step = 0; step < steps.length; step = queues[0].size ? 0 : step + 1) {
+    const lines = [...queues[step]]
+    queues[step].clear()
+    steps[step](lines)
+  }
+  return { pairs: pairs.slice(1), open: groupOpenLines(nodes.filter(node => !node.twin), placesOf, isContested) }
+}
+
+// The lines without a pair, in groups that each hold the lines that can be one line. A line that certainly came or
+// went is alone.
+function groupOpenLines(open, placesOf, isContested) {
+  // Two parts with one number are two where their content differs, unless a line has none or no PLM part. A part that is open
+  // in both batches may have been exchanged at its mounting, or at its place in both. There the title is enough, or the number
+  // of an assembly, because the next version can have another material.
+  const looked = new Map()
+  const isExchanged = node => node.groups.some(({ kind, group }) => kind === 'anywhere'
+    && (hasRival(node, 'mounting') ? group.every(({ size }) => size) : group.every(({ size }) => size === 1) && isContested(group.map(([line]) => line), looked)))
+  const exchanged = new Set(open.filter(isExchanged).flatMap(node => node.groups).filter(({ kind }) => ['place', 'mounting'].includes(kind)).map(({ id }) => id))
+  const vague = new Set(open.filter(node => !node.gone && (!node.part || (node.code && !node.content))).map(node => node.number))
+  const groups = new Map()
+  for (const node of open) {
+    const { number, name, spec, material } = node
+    const content = vague.has(number) ? null : [name, spec, material]
+    node.keys = [...placesOf(node).flatMap(own => partKeys(node, content).map(key => [number, own, key])),
+      ...node.groups.filter(({ id }) => exchanged.has(id)).flatMap(({ id }) => [[name, spec], ...(node.children.length ? [null] : [])]
+        .flatMap(title => partKeys(node, title)).map(key => [id, key]))].map(key => JSON.stringify(key))
+    for (const key of node.keys) {
+      if (!groups.has(key)) groups.set(key, [[], []])
+      groups.get(key)[node.side].push(node)
+    }
+  }
+  const seen = new Set()
+  return open.flatMap(first => {
+    if (seen.has(first)) return []
+    const found = new Set([first])
+    for (const node of found) {
+      seen.add(node)
+      for (const key of node.keys) {
+        const lines = groups.get(key) ?? []
+        if (lines.every(({ length }) => length)) for (const other of lines.flat()) found.add(other)
+        groups.delete(key)
+      }
+    }
+    return [[0, 1].map(side => [...found].filter(node => node.side === side))]
+  })
+}
+
+// The archived fields: kind of change, name in the answer, and column. Those of the part itself are the same wherever it is.
+const LINE_FIELDS = [['versionChanged', 'sourceVersion', 'childVersion'],
+  ['parentChanged', 'parentCode', 'parentDrawingNo'], ['parentChanged', 'parentVersion', 'parentVersion'],
+  ['specChanged', 'specification', 'spec'], ['nameChanged', 'componentName', 'childName'], ['materialChanged', 'material', 'material'],
+  ['parentChanged', 'parentName', 'parentName'], ['levelChanged', 'bomLevel', 'bomLevel', toNumber],
+  ['perLevelChanged', 'perLevelQuantity', 'designQty', toNumber], ['statusChanged', 'lineStatus', 'lineStatus']]
+const PART_FIELDS = LINE_FIELDS.filter(([kind]) => ['versionChanged', 'specChanged', 'nameChanged', 'materialChanged'].includes(kind))
+
+// Every archived business field, compared line by line. Anything unclear stays a review item that names the material and
+// never says which line is which. Position keys, PLM part ids and fingerprints are compared here but never projected.
+function collectSnapshotChangeDetails(trees) {
+  const counts = Object.fromEntries(SNAPSHOT_CHANGE_DETAIL_KINDS.map(kind => [kind, 0]))
+  const notCompared = {}
+  const rows = []
+  const seen = new Set()
+  const review = new Map()
+  const skip = field => { notCompared[field] = (notCompared[field] ?? 0) + 1 }
+  function add(before, after, changes, fields = [], isHeld = false) {
+    const { line, code, name } = after ?? before
+    const [prior, current] = [before?.line, after?.line]
+    const [beforeQuantity, afterQuantity] = isHeld ? [null, null] : totalsOf(before, after)
+    const [beforeUnit, afterUnit] = [prior, current].map(own => isHeld ? null : optionalString(own?.designUnit))
+    if (seen.has(line.snapshotLineId)) diffBatchAmbiguous('current', 'ambiguous_lines')
+    seen.add(line.snapshotLineId)
+    // A whole line has no other side. Its stored content tells it apart from parts with the same number.
+    if (!before || !after) {
+      fields = [['sourceVersion', 'childVersion'], ['material', 'material'], ['parentCode', 'parentDrawingNo']]
+        .map(([field, key]) => ({ field, before: optionalString(prior?.[key]), after: optionalString(current?.[key]) }))
+        .filter(field => field.before !== null || field.after !== null)
+    }
+    for (const change of changes) counts[change]++
+    rows.push({
+      snapshotLineId: line.snapshotLineId, componentCode: code, componentName: name,
+      beforeUnit, afterUnit, beforeQuantity, afterQuantity,
+      beforeSpecification: optionalString(prior?.spec), afterSpecification: optionalString(current?.spec),
+      changes, fields,
+    })
+  }
+  // Lines that may be one part share an item. Several names on one side are several materials.
+  function hold(reason, before, after) {
+    const lines = [...after, ...before]
+    // One archived line with a number, with the newest name and its specification. A mix of lines may be another material.
+    const numbered = lines.some(node => node.code) ? lines.filter(node => node.code) : lines
+    const named = numbered.find(node => node.name || node.spec) ?? numbered[0]
+    const shown = numbered.find(node => node.name === named.name && node.spec) ?? named
+    const several = [before, after].some(nodes => new Set(nodes.map(({ name, spec }) => JSON.stringify([name, spec]))).size > 1)
+    for (const [count, nodes] of [['beforeLines', before], ['afterLines', after]]) {
+      for (const node of nodes) {
+        const { code, name, spec } = several ? node : shown
+        const key = JSON.stringify([reason, code, name, spec])
+        const item = review.get(key) ?? { componentCode: code, componentName: name, specification: spec, reason, beforeLines: 0, afterLines: 0 }
+        item[count]++
+        review.set(key, item)
+      }
+    }
+  }
+  // One PLM part has one record in each batch. So the changes in it are certain where the quantity and the place are not.
+  // Such a row has no quantity and no unit, and says nothing about them. It stands for all lines of the part that are held
+  // together, unless a damaged archive has several values for them.
+  function compareHeld(lines) {
+    const values = lines.map(nodes => new Set(nodes.map(({ line }) => JSON.stringify(PART_FIELDS.map(([, , key]) => optionalString(line[key]))))))
+    if (values.some(({ size }) => size !== 1)) return
+    const [before, after] = lines.map(nodes => nodes.reduce((first, node) => node.line.snapshotLineId < first.line.snapshotLineId ? node : first))
+    const own = PART_FIELDS
+      .map(([kind, field, key]) => ({ kind, field, before: optionalString(before.line[key]), after: optionalString(after.line[key]) }))
+      .filter(change => change.before !== change.after)
+    const fields = own.filter(({ field }) => field !== 'specification').map(({ kind, ...change }) => change)
+    if (own.length) add(before, after, SNAPSHOT_CHANGE_DETAIL_KINDS.filter(kind => own.some(change => change.kind === kind)), fields, true)
+  }
+  // `moved` is null for a line without a number that is certainly below another parent. A person confirms such a move.
+  function compare(before, after, moved) {
+    const changes = new Set()
+    const fields = []
+    const note = (kind, field, left, right) => {
+      changes.add(kind)
+      fields.push({ field, before: left, after: right })
+    }
+    const [prior, current] = totalsOf(before, after)
+    const stored = [before, after].map(({ line }) => toNumber(line.totalQuantity))
+    const units = [before, after].map(({ line }) => optionalString(line.designUnit))
+    if (units[0] !== units[1]) changes.add('unitChanged')
+    if (prior === null && current === null) skip('quantity')
+    else if (prior !== current) {
+      if (prior === null || current === null || prior < 0 || current < 0) hold('quantity_unreadable', [before], [after])
+      // Amounts in two different units have no direction. The row shows each with its own unit.
+      else if (units[0] === units[1]) {
+        if (units[0] === null) hold('unit_missing', [before], [after])
+        else changes.add(current > prior ? 'increased' : 'decreased')
+      }
+    }
+    const samePosition = before.position === after.position
+    // Both receipts prove that every archived line equals what was mapped from PLM at intake, and these
+    // columns are older than receipts. An empty one means that PLM gave no value.
+    for (const [kind, field, key, read = optionalString] of LINE_FIELDS) {
+      const [left, right] = [read(before.line[key]), read(after.line[key])]
+      if (left === right) continue
+      if (field === 'specification') changes.add(kind)
+      // With no separate per-level quantity this column repeats the total already compared above.
+      else if (field === 'perLevelQuantity' && left === stored[0] && right === stored[1]) continue
+      // The level of a line that stayed under its parent follows the parent, whose own row shows it.
+      else if (field === 'bomLevel' && moved === false && !samePosition) continue
+      // Both belong to a move. A line without a number lists each on its own.
+      else note(moved && ['parentChanged', 'levelChanged'].includes(kind) ? 'positionChanged' : kind, field, left, right)
+    }
+    if (moved) changes.add('positionChanged')
+    const named = kinds => kinds.some(kind => changes.has(kind))
+    // Only the fact that the source content differs is known here. The declared relationship is compared wherever the line
+    // is now. The fingerprint covers the parts on the path and every binary digit of the total, so it says something only
+    // where they are the same. Otherwise the line's own PLM record does. Named changes and a first number explain it.
+    if (before.relation && after.relation && before.relation !== after.relation) changes.add('contentChanged')
+    if (samePosition || (before.path && before.path === after.path)) {
+      const marks = [before, after].map(({ line }) => optionalString(line.sourceFingerprint))
+      if ((marks[0] === null) !== (marks[1] === null)) skip('sourceContent')
+      else if (marks[0] !== marks[1] && stored[0] === stored[1] && before.code === after.code
+        && !named(['versionChanged', 'materialChanged', 'levelChanged', 'perLevelChanged'])) changes.add('contentChanged')
+    } else if (before.part && after.part && before.part !== after.part && !named(['versionChanged', 'materialChanged'])) {
+      changes.add('contentChanged')
+    }
+    if (changes.size) add(before, after, SNAPSHOT_CHANGE_DETAIL_KINDS.filter(kind => changes.has(kind)), fields)
+  }
+
+  const { pairs, open } = pairSnapshotLines(trees)
+  for (const [before, after] of open) {
+    const isOnePart = before.length === 1 && after.length === 1 && Boolean(before[0].part) && before[0].part === after[0].part
+    // Lines on both sides of one drawing number cannot be told apart. All others stand alone.
+    const together = isOnePart || (before.length > 0 && after.length > 0 && [...before, ...after].some(node => node.code !== null))
+    for (const [left, right] of together ? [[before, after]] : [...before.map(node => [[node], []]), ...after.map(node => [[], [node]])]) {
+      const nodes = [...left, ...right]
+      // One PLM part is certainly one part. Only its mounting, its move or its parent is unclear.
+      const reason = nodes.some(node => node.code === null) ? 'code_missing'
+        : nodes.some(node => node.position === null) ? 'position_missing'
+          : nodes.some(node => node.repeated) ? 'position_duplicate'
+            : !together ? null : nodes.length > 2 ? 'position_ambiguous'
+              : !left[0].part || left[0].part !== right[0].part ? 'part_unclear' : isBelowPair(...nodes) || isMoved(nodes) ? 'position_ambiguous' : 'parent_unclear'
+      if (reason) hold(reason, left, right)
+      else add(left[0], right[0], [left.length ? 'removed' : 'added'])
+    }
+    const parts = new Map()
+    for (const node of [...before, ...after].filter(({ part }) => part)) {
+      if (!parts.has(node.part)) parts.set(node.part, [[], []])
+      parts.get(node.part)[node.side].push(node)
+    }
+    for (const lines of parts.values()) compareHeld(lines)
+  }
+  for (const [before, after] of pairs) {
+    // Another drawing number is another material. Both sides are shown whole.
+    if (before.code !== after.code && before.code && after.code) {
+      add(before, null, ['removed'])
+      add(null, after, ['added'])
+      continue
+    }
+    // A line at its old position, or below the pair of its parent, did not move. The row of a moved parent covers it.
+    const moved = before.position !== after.position && !isBelowPair(before, after)
+    const unnumbered = before.code !== after.code || (!before.code && moved)
+    if (unnumbered) hold('code_missing', [before], [after])
+    compare(before, after, unnumbered && moved ? null : moved)
+  }
+  return { counts, notCompared, rows, reviewItems: [...review.values()] }
+}
+
+function projectSnapshotChangeDetails(trees, pageIndex) {
+  const { counts, notCompared, rows, reviewItems } = collectSnapshotChangeDetails(trees)
+  const byCode = (a, b) => (a.componentCode ?? '').localeCompare(b.componentCode ?? '')
+  rows.sort((a, b) => byCode(a, b) || a.snapshotLineId.localeCompare(b.snapshotLineId))
+  reviewItems.sort((a, b) => byCode(a, b) || a.reason.localeCompare(b.reason)
+    || (a.componentName ?? '').localeCompare(b.componentName ?? '')
+    || (a.specification ?? '').localeCompare(b.specification ?? ''))
+  const count = Math.max(1, Math.ceil(Math.max(rows.length, reviewItems.length) / BUSINESS_SNAPSHOT_PAGE_SIZE))
+  const start = pageIndex * BUSINESS_SNAPSHOT_PAGE_SIZE
+  return {
+    counts, reviewCount: reviewItems.length, notCompared,
+    page: { index: pageIndex, count, next: pageIndex + 1 < count ? pageIndex + 1 : null },
+    rows: rows.slice(start, start + BUSINESS_SNAPSHOT_PAGE_SIZE),
+    reviewItems: reviewItems.slice(start, start + BUSINESS_SNAPSHOT_PAGE_SIZE),
+  }
+}
+
 // Quantities are the archived rollups, never a dispatch recommendation or a sent amount.
 // Reuse the review planner for occurrence matching and its two-sided specification evidence.
+// `counts`, `reviewCount`, `page` and `rows` keep the shape and meaning a page one version older
+// validates strictly. Everything newer is in `details`, which such a page ignores.
 function projectSnapshotChanges(batch, base, pageIndex = 0) {
   if (!Number.isSafeInteger(pageIndex) || pageIndex < 0) return null
   if (base ? base.snapshotVersion !== batch.snapshotVersion - 1 || base.projectId !== batch.projectId
     || base.projectNo !== batch.projectNo : batch.snapshotVersion !== 1) diffBatchIncomplete('base')
+  const trees = [base, base && batch].map((source, side) => snapshotLineTree(source ?? { lines: new Map() }, side))
+  const nodeOf = new Map(trees.flatMap(({ nodes }) => nodes.map(node => [node.line, node])))
   const counts = { added: 0, removed: 0, increased: 0, decreased: 0, specChanged: 0 }
   let reviewCount = 0
   const rows = []
@@ -838,13 +1388,13 @@ function projectSnapshotChanges(batch, base, pageIndex = 0) {
   const knownText = value => typeof value === 'string' && value.trim().length > 0
   function add(before, after, changes) {
     const line = after ?? before
-    if (seen.has(line.snapshotLineId)) diffBatchAmbiguous('current')
+    if (seen.has(line.snapshotLineId)) diffBatchAmbiguous('current', 'ambiguous_lines')
     seen.add(line.snapshotLineId)
     for (const change of changes) counts[change]++
+    const [beforeQuantity, afterQuantity] = totalsOf(nodeOf.get(before), nodeOf.get(after))
     rows.push({
       snapshotLineId: line.snapshotLineId, componentCode: optionalString(line.childDrawingNo),
-      componentName: optionalString(line.childName), designUnit: optionalString(line.designUnit),
-      beforeQuantity: toNumber(before?.totalQuantity), afterQuantity: toNumber(after?.totalQuantity),
+      componentName: optionalString(line.childName), designUnit: optionalString(line.designUnit), beforeQuantity, afterQuantity,
       beforeSpecification: optionalString(before?.spec), afterSpecification: optionalString(after?.spec),
       changes,
     })
@@ -858,7 +1408,7 @@ function projectSnapshotChanges(batch, base, pageIndex = 0) {
       for (const line of source.lines.values()) {
         // A synthetic incomplete-child marker cannot prove that a component was added or removed.
         if (line.missingChildBom === true || line.lineStatus === 'incomplete'
-          || !knownText(line.snapshotLineId) || line.snapshotLineId.trim() !== line.snapshotLineId) diffBatchIncomplete(target)
+          || !knownText(line.snapshotLineId) || line.snapshotLineId.trim() !== line.snapshotLineId) diffBatchIncomplete(target, 'incomplete_lines')
         const path = optionalString(line.pathKey)
         paths.set(path, (paths.get(path) ?? 0) + 1)
       }
@@ -912,20 +1462,21 @@ function projectSnapshotChanges(batch, base, pageIndex = 0) {
         continue
       }
       const changes = []
-      const prior = toNumber(before.totalQuantity)
-      const current = toNumber(after.totalQuantity)
-      if (before.designUnit !== after.designUnit || (prior !== current && (!knownText(after.designUnit)
+      const [prior, current] = totalsOf(nodeOf.get(before), nodeOf.get(after))
+      const same = prior === current
+      if (before.designUnit !== after.designUnit || (!same && (!knownText(after.designUnit)
         || prior === null || current === null || prior < 0 || current < 0))) {
         reviewCount++
         continue
       }
-      if (prior !== current) changes.push(current > prior ? 'increased' : 'decreased')
+      if (!same) changes.push(current > prior ? 'increased' : 'decreased')
       if (diff.changeTypes.includes(CHANGE_TYPES.SPEC_CHANGED)) changes.push('specChanged')
       if (changes.length) add(before, after, changes)
     }
   }
   const count = Math.max(1, Math.ceil(rows.length / BUSINESS_SNAPSHOT_PAGE_SIZE))
-  if (pageIndex >= count) return null
+  const details = projectSnapshotChangeDetails(trees, pageIndex)
+  if (pageIndex >= Math.max(count, details.page.count)) return null
   rows.sort((a, b) => (a.componentCode ?? '').localeCompare(b.componentCode ?? '')
     || a.snapshotLineId.localeCompare(b.snapshotLineId))
   const start = pageIndex * BUSINESS_SNAPSHOT_PAGE_SIZE
@@ -934,6 +1485,7 @@ function projectSnapshotChanges(batch, base, pageIndex = 0) {
     baseSnapshotVersion: base?.snapshotVersion ?? null, counts, reviewCount,
     page: { index: pageIndex, count, next: pageIndex + 1 < count ? pageIndex + 1 : null },
     rows: rows.slice(start, start + BUSINESS_SNAPSHOT_PAGE_SIZE),
+    details,
   }
 }
 
@@ -1031,6 +1583,7 @@ module.exports = {
   readSelectedDispatchSnapshotSource,
   readDispatchHistoryBatch,
   readSnapshotChangeBase,
+  readSnapshotChangeComparison,
   projectSnapshotChanges,
   projectDispatchHistory,
   projectReceivedSnapshot,

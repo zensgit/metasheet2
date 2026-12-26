@@ -413,6 +413,25 @@ export class AuthService {
     return user.permissions.includes(requiredPermission) || user.permissions.includes(`${resource}:*`)
   }
 
+  /** The account checks of a password sign-in, shared with the acceptance of an invite. Null when the account may not sign in. */
+  async checkPasswordLogin(identifier: string, password: string): Promise<User | null> {
+    const user = await this.getUserByIdentifier(identifier)
+    if (!user) {
+      return null
+    }
+
+    // Password usability gate before bcrypt (pending / SSO-only accounts).
+    const gate = evaluateUserAuthenticationGate(user, { requireLocalPassword: true })
+    if (gate) {
+      return null
+    }
+
+    // 验证密码
+    const isValid = await bcrypt.compare(password, user.password_hash)
+    // 返回用户信息（不包含密码hash）
+    return isValid ? this.sanitizeUser(user) : null
+  }
+
   /**
    * 用户登录
    */
@@ -422,20 +441,8 @@ export class AuthService {
     options: { ipAddress?: string | null; userAgent?: string | null; tenantId?: string | null; multiOrgStrict?: boolean } = {},
   ): Promise<{ user: User; token: string } | null> {
     try {
-      const user = await this.getUserByIdentifier(identifier)
+      const user = await this.checkPasswordLogin(identifier, password)
       if (!user) {
-        return null
-      }
-
-      // Password usability gate before bcrypt (pending / SSO-only accounts).
-      const gate = evaluateUserAuthenticationGate(user, { requireLocalPassword: true })
-      if (gate) {
-        return null
-      }
-
-      // 验证密码
-      const isValid = await bcrypt.compare(password, user.password_hash)
-      if (!isValid) {
         return null
       }
 
@@ -455,9 +462,7 @@ export class AuthService {
       // 更新最后登录时间
       await this.updateLastLogin(user.id)
 
-      // 返回用户信息（不包含密码hash）
-      const safeUser = this.sanitizeUser(tenantId ? { ...user, tenantId } : user)
-      return { user: safeUser, token }
+      return { user: tenantId ? { ...user, tenantId } : user, token }
     } catch (error) {
       // Surface alias cutover misconfiguration to operators (do not swallow as null login).
       if ((error as { code?: string } | null)?.code === 'ALIAS_CUTOVER_BLOCKED') {

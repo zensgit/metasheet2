@@ -78,8 +78,7 @@ import MetaRecordHistoryPanel from '../../multitable/components/MetaRecordHistor
 import { isEmptyValue } from '../../approvals/fieldVisibility'
 import { MtButton } from '../../multitable/ui'
 import { randomUuid } from '../../utils/uuid'
-import { formatUserFieldValue, userFieldValueIds } from '../../approvals/detailField'
-import { ensureUserNamesResolved, getResolvedUserName } from '../../approvals/directoryResolve'
+import { batchRecordLabel, isBatchIdentityField, isJsonObjectText, resolveBatchLabelPeople } from '../../multitable/utils/batch-record-label'
 const props = defineProps<{
   instanceId: string
   context: BatchPushContext
@@ -174,25 +173,19 @@ function selectAll() {
 }
 // Only identity columns may accompany a position's own fields. Avoid using arbitrary
 // neighbouring columns (including another post's notes) as fallback labels.
-const identityFields = computed(() => props.context.fields.filter(field =>
-  /^(?:名称|图号|物料(?:名称|编码|编号|图号|号)?|零件(?:名称|号)?|品名|名称规格|材料名称|组件名称|component (?:code|name)|material(?: name| code)?|part (?:name|number)|name|drawing number)$/i.test(field.name.trim())
-    && !handling.value?.fields.some(item => item.id === field.id)))
+const identityFields = computed(() => props.context.fields.filter(field => isBatchIdentityField(field)
+  && !handling.value?.fields.some(item => item.id === field.id)))
 function recordLabel(row: MetaRecord, index: number): string {
   if (post.value) {
-    const values = identityFields.value.map(field => row.data[field.id]).filter(value => (typeof value === 'string' && value.trim()) || typeof value === 'number')
+    const values = identityFields.value.map(field => row.data[field.id])
+      .filter(value => (typeof value === 'string' && value.trim() && !isJsonObjectText(value)) || typeof value === 'number')
     const position = rows.value.findIndex(item => item.id === row.id) + 1
     return [...new Set(values)].slice(0, 3).join(' · ') || tr(`记录 ${position}`, `Record ${position}`)
   }
-  const field = props.context.fields[0]
   const source = handling.value?.independent ? props.context.rows[index] : row
-  const value = source?.data[field?.id]
-  if (field && ['person', 'user', 'createdBy', 'modifiedBy'].includes(field.type)) return formatUserFieldValue(value, getResolvedUserName, props.isZh)
-  return typeof value === 'string' && value ? value : tr(`记录 ${index + 1}`, `Record ${index + 1}`)
+  return batchRecordLabel(props.context, source?.data ?? {}, tr(`记录 ${index + 1}`, `Record ${index + 1}`), props.isZh)
 }
-watch(() => props.context, context => {
-  const field = context.fields[0]
-  if (field && ['person', 'user', 'createdBy', 'modifiedBy'].includes(field.type)) ensureUserNamesResolved(context.rows.flatMap(row => userFieldValueIds(row.data[field.id])))
-}, { immediate: true })
+watch(() => props.context, resolveBatchLabelPeople, { immediate: true })
 function labelById(id: string) { const index = rows.value.findIndex(row => row.id === id); return index >= 0 ? recordLabel(rows.value[index], index) : tr('记录', 'Record') }
 function editBoolean(recordId: string, fieldId: string, event: Event) {
   const value = (event.target as HTMLSelectElement).value
