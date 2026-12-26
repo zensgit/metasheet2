@@ -1001,8 +1001,10 @@ describe('task rows grouped by due date', () => {
       vi.setSystemTime(new Date('2026-12-23T04:00:00Z'))
       const [a, b] = [allDay('a', '2026-12-24'), allDay('b', '2026-12-24')]
       const { source, groups } = start([a, b])
+      const first = groups.value
       source.value = [b, a]
       await nextTick()
+      expect(groups.value).not.toBe(first)
       expect(byKey(groups.value)).toEqual({ tomorrow: ['b', 'a'] })
     })
 
