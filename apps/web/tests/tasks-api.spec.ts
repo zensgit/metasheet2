@@ -119,6 +119,49 @@ describe('listTasks', () => {
     })
   })
 
+  it('done_week sends the viewer zone and keeps status, search, order and cursor', async () => {
+    const query = { due: 'done_week', sort: 'due_asc' } as const
+    const zone = vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions')
+      .mockReturnValue({ timeZone: 'Asia/Taipei' } as Intl.ResolvedDateTimeFormatOptions)
+    try {
+      h.apiFetch.mockResolvedValue(jsonResponse(200, { items: [], total: 0, nextCursor: null, applied: query }))
+      await expect(listTasks('created', { cursor: 'a/b' }, 'all', 'part', query))
+        .resolves.toEqual({ kind: 'ok', items: [], total: 0, nextCursor: null })
+      expect(lastCall()).toEqual([
+        '/api/tasks?view=created&status=all&q=part&due=done_week&sort=due_asc&limit=100&cursor=a%2Fb',
+        { headers: { 'x-viewer-time-zone': 'Asia/Taipei' }, assertSession: expect.any(Function) },
+      ])
+    } finally {
+      zone.mockRestore()
+    }
+  })
+
+  it('done_week is unsupported when refused, ignored or replaced with week', async () => {
+    const query = { due: 'done_week', sort: null } as const
+    for (const reply of [
+      jsonResponse(422, { error: { code: 'INVALID_DUE' } }),
+      jsonResponse(200, { items: [] }),
+      jsonResponse(200, { items: [], total: 0, nextCursor: null, applied: { due: 'week', sort: null } }),
+    ]) {
+      h.apiFetch.mockResolvedValueOnce(reply)
+      await expect(listTasks('assigned', undefined, 'done', '', query)).resolves.toEqual({ kind: 'unsupported' })
+    }
+  })
+
+  it('completed_at keeps old rows and valid instants alongside malformed fields', async () => {
+    const old = { id: 'old', title: 'Task', status: 'done', completion_mode: 'all', created_by: 'u1', due_at: null }
+    const valid = { ...old, id: 'new', completed_at: '2026-12-25T01:23:45.000Z' }
+    const missing = { ...old, id: 'missing', completed_at: null }
+    const bad = { ...old, id: 'bad' }
+    const items = [old, valid, missing, { ...bad, completed_at: [valid.completed_at] }]
+    h.apiFetch.mockResolvedValue(jsonResponse(200, { items, total: 5, nextCursor: 'next' }))
+    await expect(listTasks('assigned')).resolves.toStrictEqual({
+      kind: 'ok', items: [old, valid, missing, bad], total: 5, nextCursor: 'next',
+    })
+    h.apiFetch.mockResolvedValueOnce(jsonResponse(200, { items: [{ ...bad, completed_at: 'invalid' }, valid] }))
+    await expect(listTasks('assigned')).resolves.toMatchObject({ kind: 'ok', items: [bad, valid] })
+  })
+
   it('createTask passes on a missed reminder only when the server says true', async () => {
     for (const reminderMissed of [true, 'true', undefined]) {
       h.apiFetch.mockResolvedValueOnce(jsonResponse(200, { id: 't1', version: 1, reminderMissed }))

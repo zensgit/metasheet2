@@ -40,9 +40,14 @@ export const TASKS_ZH = {
   dueGroupLater: '以后',
   dueGroupEarlier: '更早',
   dueFilterLabel: '截止日期',
+  dueFilterLabelWithCompletion: '截止或完成日期',
   dueFilterAny: '不限',
+  dueFilterToday: '今天截止',
+  dueFilterTomorrow: '明天截止',
   // the whole week from Monday, unlike the group above, which holds only what is left of it
-  dueFilterWeek: '本周',
+  dueFilterWeek: '本周截止',
+  dueFilterDoneWeek: '本周完成',
+  dueFilterDoneWeekNote: '按实际完成时间筛选，本周从周一算起。',
   dueFilterOverdueNote: '「已逾期」以本次查询的时间为准。',
   sortLabel: '排序方式',
   sortDefault: '默认',
@@ -51,6 +56,7 @@ export const TASKS_ZH = {
   sortDue: '截止最早',
   sortDueNote: '按截止时刻排序，全天任务算到当天结束。',
   listQueryUnsupported: '服务器暂不支持所选的截止日期筛选或排序方式，请更改选择。',
+  doneWeekUnsupported: '服务器暂不支持「本周完成」筛选或所选的排序方式，请更改选择。',
   // G2-core: the status switch beside the view switcher (default 未完成).
   statusFilterLabel: '任务状态',
   statusFilterOpen: '未完成',
@@ -77,6 +83,7 @@ export const TASKS_ZH = {
   // the same, when the new task's title does not hold the search text
   createdHiddenBySearch: '任务已创建。当前搜索条件下，列表中不显示它。',
   createdHiddenByDue: '任务已创建。当前截止日期筛选下，列表中不显示它。',
+  createdHiddenByDoneWeek: '任务已创建。新任务尚未完成，当前筛选为「本周完成」，所以列表中不显示它。',
   // the list page's title search
   searchLabel: '按标题搜索任务',
   searchPlaceholder: '搜索任务标题',
@@ -551,8 +558,13 @@ export const TASKS_EN: Record<keyof typeof TASKS_ZH, string> = {
   dueGroupLater: 'Later',
   dueGroupEarlier: 'Earlier',
   dueFilterLabel: 'Due date',
+  dueFilterLabelWithCompletion: 'Due or completion date',
   dueFilterAny: 'Any',
-  dueFilterWeek: 'This week',
+  dueFilterToday: 'Due today',
+  dueFilterTomorrow: 'Due tomorrow',
+  dueFilterWeek: 'Due this week',
+  dueFilterDoneWeek: 'This week\'s completed',
+  dueFilterDoneWeekNote: 'Uses the actual completion time. The week starts on Monday.',
   dueFilterOverdueNote: '"Overdue" is judged by the time of the last read.',
   sortLabel: 'Order',
   sortDefault: 'Default',
@@ -561,6 +573,7 @@ export const TASKS_EN: Record<keyof typeof TASKS_ZH, string> = {
   sortDue: 'Earliest due',
   sortDueNote: 'Ordered by the moment a task is due. An all-day task is due at the end of its day.',
   listQueryUnsupported: 'The server does not support this due date filter or order yet. Please change your choice.',
+  doneWeekUnsupported: 'The server does not support the "This week\'s completed" filter or the selected order yet. Please change your choice.',
   statusFilterLabel: 'Task status',
   statusFilterOpen: 'Not completed',
   statusFilterDone: 'Completed',
@@ -583,6 +596,7 @@ export const TASKS_EN: Record<keyof typeof TASKS_ZH, string> = {
   createdHiddenOpenTask: 'Open the new task',
   createdHiddenBySearch: 'Task created. The current search does not show it.',
   createdHiddenByDue: 'Task created. The current due date filter does not show it.',
+  createdHiddenByDoneWeek: 'Task created. The new task is incomplete, so it is hidden by the "This week\'s completed" filter.',
   searchLabel: 'Search tasks by title',
   searchPlaceholder: 'Search task titles',
   searchInvalid: 'This search cannot be used. Please change it and try again.',
@@ -978,7 +992,7 @@ export const TASKS_FMT_ZH = {
   assigneeProgressLabel: (done: number, total: number): string => `${total} 位负责人中 ${done} 位已完成`,
   childToggleNamed: (title: string, done: boolean, position?: number): string =>
     `${done ? '重启' : '完成'}子任务「${title}」${position === undefined ? '' : `（第 ${position} 项）`}`,
-  /** Detail page assignee row — `when` is the already-formatted viewer-local instant. */
+  /** `when` is the already-formatted viewer-local instant. */
   completedAt: (when: string): string => `已完成于 ${when}`,
   /** Accessible name of the assignee remove button using the displayed person label. */
   assigneeRemoveNamed: (name: string): string => `移除负责人「${name}」`,
