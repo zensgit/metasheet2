@@ -1084,6 +1084,36 @@ describe('/tasks — the assigned view\'s states (design §2.4)', () => {
     }
   })
 
+  it.each(['stay', 'left during load'] as const)('hands board refresh to the flat button after a failed group read (%s)', async (move) => {
+    const el = await mountAt('/tasks')
+    const refresh = must(board(el)!, 'tasks-groups-refresh')
+    const rows = deferred<Response>()
+    h_.tasksReply.mockReturnValueOnce(rows.promise)
+    h_.userGroupsReply.mockResolvedValueOnce(jsonResponse(500, {}))
+    refresh.focus()
+    refresh.click()
+    await nextTick()
+    expect(disabled(refresh)).toBe(true)
+    refresh.blur()
+    await flush()
+    expect(board(el)).toBeNull()
+    const retry = must(el, 'tasks-groups-refresh')
+    expect(disabled(retry)).toBe(true)
+    expect(retry.textContent).toBe('刷新')
+    if (move === 'left during load') {
+      const search = must(el, 'tasks-search-input')
+      search.focus()
+      search.blur()
+    }
+    rows.resolve(page(assigned, ''))
+    await flush()
+    expect(disabled(retry)).toBe(false)
+    expect(document.activeElement).toBe(move === 'stay' ? retry : document.body)
+    const enter = (repeat: boolean) => new KeyboardEvent('keydown', { key: 'Enter', repeat, bubbles: true, cancelable: true })
+    expect(retry.dispatchEvent(enter(true))).toBe(false)
+    expect(retry.dispatchEvent(enter(false))).toBe(true)
+  })
+
   it('no groups and no placements: every row in the default group\'s unsorted tail, in the list\'s order', async () => {
     const el = await mountAt('/tasks')
     expect(layout(el)).toEqual([['', [], ['t1', 't2', 't3', 't4']]])
@@ -2233,6 +2263,27 @@ describe('C8 — automatic board refresh safety', () => {
     expect(reads(ASSIGNED)).toBe(2)
     await click(el, 'tasks-groups-refresh')
     expect(reads(ASSIGNED)).toBe(3)
+  })
+
+  it.each(['stay', 'search', 'left during load'] as const)('hands flat refresh to the board after automatic recovery (%s)', async (move) => {
+    h_.isZh = false
+    h_.userGroupsReply.mockResolvedValueOnce(jsonResponse(500, {}))
+    const el = await mountAt('/tasks')
+    const retry = must(el, 'tasks-groups-refresh')
+    const groups = deferred<Response>()
+    h_.userGroupsReply.mockReturnValueOnce(groups.promise)
+    retry.focus()
+    window.dispatchEvent(new Event('focus'))
+    await flush()
+    expect(document.activeElement).toBe(retry)
+    const search = must(el, 'tasks-search-input')
+    if (move !== 'stay') search.focus()
+    if (move === 'left during load') search.blur()
+    groups.resolve(page(userGroups, ''))
+    await flush()
+    const refresh = must(board(el)!, 'tasks-groups-refresh')
+    expect(refresh.textContent).toBe('Refresh')
+    expect(document.activeElement).toBe(move === 'stay' ? refresh : move === 'search' ? search : document.body)
   })
 
   it('applies items-404 then list-404 as one revoke: stale title, rename, activity, manager controls, picker and board all retire', async () => {
@@ -3718,6 +3769,58 @@ describe('/tasks — group loaded rows by due date', () => {
     await flush()
     expect(last.isConnected).toBe(false)
     expect(document.activeElement).toBe(survives ? rowOf(el, 'c') : document.body)
+  })
+
+  it.each([
+    ['a', 'serial'], ['a', 'older read first'], ['a', 'newer read first'],
+    ['b', 'serial'], ['b', 'older read first'], ['b', 'newer read first'],
+    ['b', 'moved away'],
+  ] as const)('keeps the last keyboard action’s neighbour when %s completes first (%s)', async (first, order) => {
+    const ids = order === 'newer read first' ? ['a', 'before', 'b', 'c'] : ['a', 'b', 'c']
+    assigned = ids.map((id) => row(id, { completion_mode: 'any' }))
+    const el = await mountAt('/tasks')
+    const writesById = { a: deferred<Response>(), b: deferred<Response>() }
+    const older = deferred<Response>()
+    const newer = deferred<Response>()
+    h_.tasksReply.mockReturnValueOnce(older.promise).mockReturnValueOnce(newer.promise)
+    for (const id of ['a', 'b'] as const) {
+      h_.completeReply.mockReturnValueOnce(writesById[id].promise)
+      const action = inRow(el, id, 'tasks-complete-button')
+      action.focus()
+      action.click()
+      await flush()
+    }
+    expect(writes()).toEqual(['POST /api/tasks/a/complete', 'POST /api/tasks/b/complete'])
+    writesById[first].resolve(jsonResponse(200, { done: true }))
+    await flush()
+    const partial = page(assigned.filter((item) => item.id !== first), '')
+    if (order === 'serial') {
+      older.resolve(partial)
+      await flush()
+      expect(document.activeElement).toBe(rowOf(el, first === 'a' ? 'b' : 'c'))
+    }
+    writesById[first === 'a' ? 'b' : 'a'].resolve(jsonResponse(200, { done: true }))
+    await flush()
+    expect(reads(ASSIGNED)).toBe(3)
+    if (order === 'moved away') {
+      const search = must(el, 'tasks-search-input')
+      search.focus()
+      search.blur()
+    }
+    if (order === 'older read first' || order === 'moved away') {
+      older.resolve(partial)
+      await flush()
+      must(el, 'tasks-list-loading')
+      expect(document.activeElement).toBe(document.body)
+    }
+    newer.resolve(page(assigned.filter((item) => item.id !== 'a' && item.id !== 'b'), ''))
+    await flush()
+    expect(document.activeElement).toBe(order === 'moved away' ? document.body : rowOf(el, 'c'))
+    if (order === 'newer read first') {
+      older.resolve(partial)
+      await flush()
+      expect(document.activeElement).toBe(rowOf(el, 'c'))
+    }
   })
 
   it.each(['zh', 'en'] as const)('names the focused flat and board rows by title and keeps the action names (%s)', async (locale) => {

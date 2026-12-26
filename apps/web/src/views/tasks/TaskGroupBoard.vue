@@ -20,6 +20,7 @@
     </p>
     <div class="tasks-group-board__toolbar">
       <button
+        ref="refreshRef"
         type="button"
         data-testid="tasks-groups-refresh"
         :disabled="pending"
@@ -260,7 +261,14 @@
       {{ t.groupsUnavailable }}
     </p>
     <div v-if="showUnavailable" class="tasks-group-board__toolbar">
-      <button type="button" data-testid="tasks-groups-refresh" :disabled="pending" @click="onRefresh">{{ t.groupsRefresh }}</button>
+      <button
+        ref="refreshRef"
+        type="button"
+        data-testid="tasks-groups-refresh"
+        :disabled="pending"
+        @keydown.enter="$event.repeat && $event.preventDefault()"
+        @click="onRefresh"
+      >{{ t.groupsRefresh }}</button>
     </div>
     <ul v-if="items.length > 0" class="tasks-group-board__flat" :data-testid="flatTestid">
       <li v-for="item in items" :key="item.id" class="tasks-group-board__row" :data-testid="rowTestid" :data-task-id="item.id" :aria-label="item.title">
@@ -399,6 +407,7 @@ type MoveControl = 'up' | 'down' | 'join' | 'group'
 type Banner = { kind: 'not_found' } | { kind: 'forbidden' } | { kind: 'error' } | { kind: 'code'; code: string }
 
 const rootRef = ref<HTMLElement | null>(null)
+const refreshRef = ref<HTMLButtonElement | null>(null)
 /** A move's order, shown from the click until the re-read it waits for is back. */
 const override = ref<BoardModel | null>(null)
 const banner = ref<Banner | null>(null)
@@ -626,10 +635,16 @@ async function restoreFocus(taskId: string, control: MoveControl): Promise<void>
   target?.focus()
 }
 
-/** Keep the task, or the first position if none of the old tasks survived the reload. */
 watch(() => model.value !== null, async (shown) => {
-  if (!shown) return
   const active = document.activeElement
+  // An automatic refresh can replace the focused button without a click.
+  if (active && active === refreshRef.value && !props.pending) {
+    await nextTick()
+    if (document.activeElement === document.body) refreshRef.value?.focus()
+    return
+  }
+  if (!shown) return
+  // Keep the task, or the first position if none of the old tasks survived the reload.
   const taskId = active?.closest<HTMLElement>('[data-task-id]')?.dataset.taskId
   if (taskId === undefined) return
   const first = active?.hasAttribute('data-focus-first')
@@ -900,7 +915,7 @@ function cancelRefreshFocus(): void {
 async function onRefresh(event: MouseEvent): Promise<void> {
   const token = beginWrite()
   if (token === null) return
-  if (!model.value && event.currentTarget === document.activeElement) {
+  if (event.currentTarget === document.activeElement) {
     restoreRefresh = true
     document.addEventListener('focusin', cancelRefreshFocus)
   }
@@ -908,10 +923,10 @@ async function onRefresh(event: MouseEvent): Promise<void> {
     await props.reload({ items: true })
   } finally {
     endWrite(token)
-    // The board may appear while its refresh button is still disabled.
+    // The new button may still be disabled while the rows load.
     await nextTick()
     if (restoreRefresh && document.activeElement === document.body) {
-      rootRef.value?.querySelector<HTMLButtonElement>('[data-testid="tasks-groups-refresh"]')?.focus()
+      refreshRef.value?.focus()
     }
     cancelRefreshFocus()
   }
