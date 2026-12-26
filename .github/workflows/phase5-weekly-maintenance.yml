@@ -8,48 +8,57 @@ on:
 jobs:
   maintenance:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Retention cleanup (45d)
+      - name: Collect suggestions from the last 30 UTC days
+        id: plan
+        shell: bash
         run: |
-          bash scripts/phase5-retention-cleanup.sh results/nightly 45 || true
+          mkdir -p results/nightly claudedocs
+          bash scripts/phase5-slo-tighten-suggestions.sh results/nightly claudedocs/PHASE5_SLO_SUGGESTIONS.json 30
+          echo "recent=$(jq '.file_count > 0' claudedocs/PHASE5_SLO_SUGGESTIONS.json)" >> "$GITHUB_OUTPUT"
+          echo "date=$(date -u '+%Y%m%d')" >> "$GITHUB_OUTPUT"
 
-      - name: Generate weekly trend (7d)
+      - name: Preview the threshold patch
+        shell: bash
         run: |
-          mkdir -p claudedocs
-          bash scripts/phase5-weekly-trend.sh results/nightly claudedocs/PHASE5_WEEKLY_TREND.md 7 || true
+          bash scripts/phase5-slo-threshold-pr.sh claudedocs/PHASE5_SLO_SUGGESTIONS.json scripts/phase5-thresholds.json "$RUNNER_TEMP/threshold.patch"
 
-      - name: Generate SLO tighten suggestions (30d)
+      - name: Clean up reports and refresh the weekly trend
+        if: steps.plan.outputs.recent == 'true'
+        shell: bash
         run: |
-          bash scripts/phase5-slo-tighten-suggestions.sh results/nightly claudedocs/PHASE5_SLO_SUGGESTIONS.json 30 || true
+          bash scripts/phase5-retention-cleanup.sh results/nightly 45
+          bash scripts/phase5-weekly-trend.sh results/nightly claudedocs/PHASE5_WEEKLY_TREND.md 7
+          git add -f -- claudedocs/PHASE5_SLO_SUGGESTIONS.json
 
-      - name: Threshold patch (dry-run)
-        run: |
-          bash scripts/phase5-slo-threshold-pr.sh claudedocs/PHASE5_SLO_SUGGESTIONS.json scripts/phase5-thresholds.json /tmp/threshold.patch || true
-          echo '--- patch start'; cat /tmp/threshold.patch || echo 'no patch'; echo '--- patch end'
-
-      - name: Create PR (if suggestions exist)
-        if: success()
+      - name: Create weekly maintenance PR
+        if: steps.plan.outputs.recent == 'true'
         uses: peter-evans/create-pull-request@v5
         with:
           commit-message: "chore(phase5): weekly maintenance artifacts"
           title: "Phase5 Weekly Maintenance"
           body: |
-            Weekly maintenance:
-            - Retention cleanup (45d)
-            - Weekly trend markdown
-            - SLO tightening suggestions (30d)
-            - Threshold patch (dry-run shown in logs)
-          branch: chore/phase5-weekly-maint-$(date -u '+%Y%m%d')
+            Refresh the weekly trend and 30-day SLO suggestions.
+            Remove dated reports older than 45 days. Threshold changes are previewed only.
+          branch: chore/phase5-weekly-maint-${{ steps.plan.outputs.date }}
+          draft: true
+          add-paths: |
+            results/nightly/phase5-*.json
+            claudedocs/PHASE5_WEEKLY_TREND.md
+            claudedocs/PHASE5_SLO_SUGGESTIONS.json
 
       - name: Slack notify (optional)
-        if: success()
+        if: success() && steps.plan.outputs.recent == 'true'
         env:
           SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
         run: |
           if [ -n "$SLACK_WEBHOOK_URL" ]; then
-            MSG="Phase5 Weekly Maintenance complete: trend + suggestions generated." 
+            MSG="Phase5 Weekly Maintenance complete: trend + suggestions generated."
             curl -s -X POST -H 'Content-type: application/json' --data "{\"text\":\"$MSG\"}" "$SLACK_WEBHOOK_URL" || true
           fi

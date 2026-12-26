@@ -124,28 +124,30 @@ Verify presence of:
 
 ---
 ## Weekly Trend & SLO Suggestions
-Populate nightly JSONs under `results/nightly/phase5-YYYYMMDD.json`.
-Weekly trend (7 days):
+Each nightly report has one UTC date and one JSON document in `results/nightly/phase5-YYYYMMDD.json`.
+The weekly trend reads the seven most recent reports by date. Checkout timestamps have no bearing on the ordering.
 ```bash
 bash scripts/phase5-weekly-trend.sh results/nightly claudedocs/PHASE5_WEEKLY_TREND.md 7
 ```
-SLO suggestions (30 days):
+For SLO suggestions, each P95 metric needs at least five days of positive observations in the last 30 UTC days. An explicit zero sample count disqualifies the observation.
 ```bash
 bash scripts/phase5-slo-tighten-suggestions.sh results/nightly claudedocs/PHASE5_SLO_SUGGESTIONS.json 30
 ```
-Incorporate into nightly PR (workflow already does this if artifacts present).
+When the window is empty the maintenance workflow skips cleanup, PR creation and notification.
+With recent reports it retains the last 45 days, updates the trend and prepares a draft with the maintenance artifacts.
 
 ---
-## Threshold Automation (Planned)
-1. Parse `claudedocs/PHASE5_SLO_SUGGESTIONS.json`.
-2. Compare with current thresholds file (e.g. `scripts/phase5-thresholds.json`).
-3. Propose new threshold values (e.g. median p95 * 1.15) and create patch.
-4. Dry-run mode prints diff table without applying changes.
+## Threshold preview and review
+The generator reads each configured P95 latency ceiling from `scripts/phase5-thresholds.json`.
+It multiplies the median by 1.15 once and rounds to two decimal places. Only a positive, strictly lower ceiling is eligible.
+Both preview and apply use the same `suggestions[]` document. A stale ceiling, duplicate metric or invalid proposal rejects the whole batch.
+The cache hit rate floor stays at 80%. Missing cache requests still block validation.
 
-Suggested CLI pseudo-flow:
+Scheduled threshold updates regenerate suggestions, then upload the preview. A manual dispatch with `apply` selected can prepare a draft for review if proposals exist. The draft includes only the threshold file.
+For an offline preview and the regression tests, run
 ```bash
 scripts/phase5-update-thresholds.sh claudedocs/PHASE5_SLO_SUGGESTIONS.json scripts/phase5-thresholds.json --dry-run
-scripts/phase5-update-thresholds.sh claudedocs/PHASE5_SLO_SUGGESTIONS.json scripts/phase5-thresholds.json --apply
+node --test scripts/ops/phase5-maintenance-contract.test.mjs scripts/ops/phase5-suggestions-contract.test.mjs
 ```
 
 ---

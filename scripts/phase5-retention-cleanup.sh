@@ -1,19 +1,20 @@
 #!/usr/bin/env bash
 set -euo pipefail
-# Cleanup old nightly JSON artifacts beyond retention window.
-# Usage: scripts/phase5-retention-cleanup.sh <nightly_dir> <retain_days=45>
 
-DIR="${1:-results/nightly}"; RETAIN_DAYS="${2:-45}"
-[[ -d "$DIR" ]] || { echo "Nightly dir not found: $DIR" >&2; exit 0; }
-
-cutoff_epoch=$(date -u +%s)
-cutoff_epoch=$(( cutoff_epoch - RETAIN_DAYS*24*3600 ))
+# Only canonical, calendar-valid report names carry a retention date.
+dir=${1:-results/nightly}
+days=${2:-45}
+[[ "$days" =~ ^[1-9][0-9]*$ ]] || { echo 'Invalid retention window' >&2; exit 2; }
+[[ ! -L "${dir%/}" ]] || { echo 'Refusing a linked retention directory' >&2; exit 2; }
+[[ -d "$dir" ]] || exit 0
+cutoff=$(date -u -d "$days days ago" +%Y%m%d)
 removed=0
-while IFS= read -r f; do
-  ts=$(stat -f %m "$f" 2>/dev/null || echo 0)
-  if (( ts < cutoff_epoch )); then
-    rm -f "$f" && ((removed++))
-  fi
-done < <(find "$DIR" -maxdepth 1 -name 'phase5-*.json' -type f)
-
-echo "[retention] Removed $removed files older than $RETAIN_DAYS days from $DIR"
+for file in "$dir"/phase5-????????.json; do
+  [[ -f "$file" && ! -L "$file" && ${file##*/} =~ ^phase5-([0-9]{8})\.json$ ]] || continue
+  day=${BASH_REMATCH[1]}
+  [[ "$day" < "$cutoff" ]] || continue
+  [[ $(date -u -d "$day" +%Y%m%d 2>/dev/null) == "$day" ]] || continue
+  rm -- "$file"
+  removed=$((removed + 1))
+done
+echo "[retention] Removed $removed expired reports"
