@@ -116,7 +116,7 @@ try {
   $taken = "$(Psql $live "SELECT coalesce(shobj_description(oid, 'pg_database'), 'no mark') FROM pg_database WHERE datname = '$new';")"
   if ($taken -and !($trial -and $taken -eq $mark)) { throw "已经有一个叫 $new 的数据库，没有动它。$(if ($trial) { '它不是这个脚本建的，请开发人员看一下。' } else { '请换一个名字。' })" }
   if ($taken) { Psql $live "DROP DATABASE $new;" | Out-Null; Write-Host '上一次的试验没有做完，留下的数据库已经删掉。' }
-  $need = [math]::Max(1GB, 3 * [long]$size)
+  $need = [math]::Max([long]1GB, 3 * [long]$size) # without the first cast it is the Max for 32 bits
   if ($here -ne 't') { if (!$DiskChecked) { throw "数据库不在这台机器上，看不到它的硬盘。请先确认那边 $data 所在的盘至少空着 $([math]::Ceiling($need / 1GB)) GB，再在命令末尾加上 -DiskChecked 运行。" } }
   elseif ($data -match '^([A-Za-z]):') {
     $free = (Get-PSDrive -Name $Matches[1]).Free
