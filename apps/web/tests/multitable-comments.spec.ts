@@ -260,6 +260,28 @@ describe('useMultitableComments', () => {
     expect(state.comments.value[0].resolved).toBe(true)
   })
 
+  it('skips a second save only for the comment already being updated', async () => {
+    const item = { id: 'c1', containerId: 's1', targetId: 'r1', mentions: [], authorId: 'u1', content: 'first', resolved: false, createdAt: '2026-01-01' }
+    let finish!: () => void
+    const pending = new Promise<void>(resolve => { finish = resolve })
+    const update = vi.spyOn(client, 'updateComment')
+      .mockReturnValueOnce(pending.then(() => ({ comment: item })))
+      .mockImplementation(async (id, { content }) => ({ comment: { ...item, id, content } }))
+    const state = useMultitableComments(client)
+    const first = state.updateComment(item.id, { content: 'first' })
+    await state.updateComment(item.id, { content: 'second' })
+    expect(update).toHaveBeenCalledTimes(1)
+    expect(state.submitting.value).toBe(false)
+    await state.updateComment('c2', { content: 'other' })
+    expect(state.updatingIds.value).toEqual([item.id])
+    finish()
+    await first
+    expect(state.updatingIds.value).toEqual([])
+    await state.updateComment(item.id, { content: 'second' })
+    expect(update).toHaveBeenCalledTimes(3)
+    expect(state.comments.value.map(c => c.content)).toEqual(['second', 'other'])
+  })
+
   it('updates comments in-place', async () => {
     const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({
       ok: true,
