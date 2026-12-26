@@ -441,7 +441,6 @@ import { adminDirectoryRouter } from './routes/admin-directory'
 import { adminOrgsRouter } from './routes/admin-orgs'
 import { MULTI_ORG_LATCHED_EXIT_CODE, MultiOrgFence } from './org/multi-org-fence'
 import { multiOrgFenceMiddleware } from './routes/multi-org-fence-middleware'
-import { strictSessionOrgMiddleware } from './routes/strict-session-org-middleware'
 import { actingOrgOf } from './org/acting-org'
 import { isMultiOrgStrict, isRequestStrict, readMultiOrgLatch, type MultiOrgLatch } from './org/multi-org-mode'
 import { secretManager } from './security/SecretManager'
@@ -2279,11 +2278,6 @@ export class MetaSheetServer {
     // tenant ALS wrapper keys on `req.user.tenantId` (both asserted in the spec). Any future
     // method-keyed guard must be mounted ABOVE this line.
     this.app.use(methodOverrideMiddleware)
-
-    // MO-S1 (I-06): strict mode only — a session request acts in one organization, which is active, or is refused.
-    // Below the override on purpose: its exceptions are by method and path, and it must judge the verb the router
-    // will dispatch, so a rewritten request can only lose an exception. No route sits between the gate and here.
-    this.app.use(strictSessionOrgMiddleware())
 
     // 健康检查
     const healthHandler = (req: Request, res: Response) => {
