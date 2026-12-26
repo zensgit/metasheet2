@@ -2197,7 +2197,7 @@ function rememberFocus(event: FocusEvent): void {
   noticeFocus = undefined
   if (rowActionPending.value.size) focusedRowId = rowIdAt(event.target)
 }
-onMounted(() => document.addEventListener('focusin', rememberFocus))
+document.addEventListener('focusin', rememberFocus)
 onBeforeUnmount(() => document.removeEventListener('focusin', rememberFocus))
 
 function taskRows(): HTMLElement[] {
