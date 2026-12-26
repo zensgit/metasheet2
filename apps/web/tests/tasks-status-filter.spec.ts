@@ -1512,7 +1512,7 @@ describe('due filter and order beside the status switch', () => {
     })
   })
 
-  it('keeps the create key when only the due filter or the order changes, and not when the status does', async () => {
+  it('keeps the create key across due, order and status changes', async () => {
     const el = await mountReady()
     h.createTask.mockResolvedValue({ kind: 'error', status: 0 })
     const input = shown(el, 'tasks-create-title') as HTMLInputElement
@@ -1533,8 +1533,36 @@ describe('due filter and order beside the status switch', () => {
     await submit()
     const keys = h.createTask.mock.calls.map(([body]) => body.createKey)
     expect(keys).toHaveLength(4)
+    expect(keys[0]).toMatch(CREATE_KEY)
     expect([keys[1], keys[2]]).toEqual([keys[0], keys[0]])
-    expect(keys[3]).not.toBe(keys[0])
+    expect(keys[3]).toBe(keys[0])
+  })
+
+  it('keeps the create key on token refresh but changes it on an organization switch', async () => {
+    const setSession = (tenantId: string, revision: number) => {
+      const payload = btoa(JSON.stringify({ sub: 'same-reader', tenantId, revision }))
+      localStorage.setItem('auth_token', `h.${payload}.s`)
+      window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+    }
+    setSession('org-a', 1)
+    h.createTask.mockResolvedValue({ kind: 'error', status: 0 })
+    const el = await mountReady()
+    for (const [org, revision] of [['org-a', 1], ['org-a', 2], ['org-b', 3]] as const) {
+      setSession(org, revision)
+      await flush()
+      const input = shown(el, 'tasks-create-title') as HTMLInputElement
+      input.value = 'Same draft'
+      input.dispatchEvent(new Event('input'))
+      await flush()
+      ;(shown(el, 'tasks-create-form') as HTMLFormElement).dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+      await flush()
+    }
+    const keys = h.createTask.mock.calls.map(([body]) => body.createKey)
+    expect(keys).toHaveLength(3)
+    expect(keys[0]).toMatch(CREATE_KEY)
+    expect(keys[1]).toBe(keys[0])
+    expect(keys[2]).toMatch(CREATE_KEY)
+    expect(keys[2]).not.toBe(keys[0])
   })
 
   describe('a new task the due filter leaves out', () => {

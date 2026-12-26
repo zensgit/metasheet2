@@ -30,6 +30,7 @@ vi.mock('../src/tasks/tasksApi', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/tasks/tasksApi')>()),
   listTasks: mocks.listTasks,
   getTask: mocks.getTask,
+  getTaskPeople: vi.fn(),
   listComments: mocks.listComments,
   listAllTaskLists: mocks.listAllTaskLists,
   createTask: mocks.createTask,
@@ -37,6 +38,9 @@ vi.mock('../src/tasks/tasksApi', async (importOriginal) => ({
   searchPeople: mocks.searchPeople,
 }))
 vi.mock('../src/tasks/tasksBadgeBus', () => ({ notifyTasksChanged: mocks.notifyTasksChanged }))
+vi.mock('../src/tasks/taskActivityApi', () => ({
+  listTaskActivity: async () => ({ kind: 'ok', items: [], nextCursor: null }),
+}))
 vi.mock('../src/views/tasks/TaskListsSidebar.vue', () => ({ default: { render: () => null } }))
 vi.mock('../src/views/tasks/TaskPersonalGroups.vue', () => ({ default: { render: () => null } }))
 vi.mock('../src/composables/useLocale', () => ({
@@ -44,6 +48,7 @@ vi.mock('../src/composables/useLocale', () => ({
 }))
 
 import { TASKS_EN, TASKS_ZH } from '../src/tasks/labels'
+import { TASK_SEARCH_DEBOUNCE_MS } from '../src/tasks/tasksSearch'
 import { viewListsNewTask } from '../src/tasks/tasksStatusFilter'
 import TasksView from '../src/views/tasks/TasksView.vue'
 
@@ -592,6 +597,93 @@ describe('Choosing assignees when creating a task', () => {
 })
 
 describe('C3 ordinary create retry identity', () => {
+  it('keeps the key through Created by me, search and a detail round trip', async () => {
+    mocks.createTask.mockResolvedValue({ kind: 'error', status: 0 })
+    mocks.getTask.mockResolvedValueOnce({
+      kind: 'ok',
+      task: {
+        id: 't1', title: 'Existing task', status: 'open', completionMode: 'all', createdBy: 'creator',
+        assignees: [], dueAt: null, dueDate: null, dueTime: null, timeZone: null, canComplete: false, canReopen: false,
+      },
+    })
+    await mount()
+    await submit()
+    const first = mocks.createTask.mock.calls[0][0]
+    expect(first.createKey).toMatch(CREATE_KEY)
+    control('tasks-view-switch-created').click()
+    await flush()
+    await type('tasks-search-input', 'Review')
+    await vi.advanceTimersByTimeAsync(TASK_SEARCH_DEBOUNCE_MS)
+    expect(mocks.listTasks).toHaveBeenLastCalledWith('created', undefined, 'open', 'Review')
+    control('tasks-view-switch-assigned').click()
+    await flush()
+    await router.push('/tasks/t1')
+    await flush()
+    expect(mocks.getTask).toHaveBeenCalledWith('t1')
+    expect(control('tasks-detail-title').textContent).toBe('Existing task')
+    await router.push('/tasks')
+    await flush()
+    expect(control<HTMLInputElement>('tasks-create-title').value).toBe(first.title)
+    control<HTMLFormElement>('tasks-create-form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    await flush()
+    expect(mocks.createTask.mock.calls).toEqual([[first], [first]])
+  })
+
+  it('recovers each pending key after edits and retires only the successful one', async () => {
+    mocks.createTask
+      .mockResolvedValueOnce({ kind: 'error', status: 0 })
+      .mockResolvedValueOnce({ kind: 'error', status: 200 })
+      .mockResolvedValueOnce({ kind: 'ok', id: 'original' })
+      .mockResolvedValue({ kind: 'error', status: 0 })
+    await mount()
+    await submit()
+    await toggleSelf()
+    await submit()
+    await toggleSelf()
+    await submit()
+    await toggleSelf()
+    await submit()
+    await toggleSelf()
+    await submit()
+    const [original, edited, retryOriginal, retryEdited, fresh] = mocks.createTask.mock.calls.map(([body]) => body)
+    expect(original.createKey).toMatch(CREATE_KEY)
+    expect(edited.assignees).toEqual([])
+    expect(edited.createKey).toMatch(CREATE_KEY)
+    expect(edited.createKey).not.toBe(original.createKey)
+    expect(retryOriginal).toEqual(original)
+    expect(retryEdited).toEqual(edited)
+    expect(fresh.createKey).toMatch(CREATE_KEY)
+    expect(fresh.createKey).not.toBe(original.createKey)
+  })
+
+  it.each([0, 200, 408, 500, 503])('explains safe same-page retry for an unconfirmed create (%i)', async (status) => {
+    mocks.createTask.mockResolvedValueOnce({ kind: 'error', status })
+    await mount()
+    await submit()
+    expect(host!.textContent).toContain('任务可能已经建好')
+    expect(host!.textContent).toContain('直接再次提交不会重复创建')
+    isZh.value = false
+    await flush()
+    expect(host!.textContent).toContain('The task may already exist')
+    expect(host!.textContent).toContain('duplicate')
+    await submit()
+    expect(mocks.createTask.mock.calls[1][0]).toEqual(mocks.createTask.mock.calls[0][0])
+    expect(host!.textContent).not.toContain('The task may already exist')
+  })
+
+  it('asks for verification on 409 and keeps the key', async () => {
+    mocks.createTask.mockResolvedValueOnce({ kind: 'error', status: 409 })
+    await mount()
+    await submit()
+    expect(control('tasks-create-error').textContent).toContain('请先核对')
+    expect(host!.textContent).not.toContain('不会重复')
+    isZh.value = false
+    await flush()
+    expect(control('tasks-create-error').textContent).toContain('Check "Created by me" first')
+    await submit()
+    expect(mocks.createTask.mock.calls[1][0]).toEqual(mocks.createTask.mock.calls[0][0])
+  })
+
   it('keeps one key through lost responses, revocation, conflicts and transient errors until confirmed success', async () => {
     mocks.createTask
       .mockResolvedValueOnce({ kind: 'error', status: 0 })

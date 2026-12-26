@@ -63,6 +63,8 @@ export const TASKS_ZH = {
   create: '创建',
   createInvalidTitle: '标题为空或包含无法保存的字符',
   createFailed: '创建任务失败，请稍后重试',
+  createUnconfirmed: '任务可能已经建好。在本页保持上次提交的内容不变，直接再次提交不会重复创建。',
+  createKeyConflict: '本次提交与之前的记录冲突，请先核对「我创建的」中的任务。',
   // after a create while 已完成 is on: the new task is not completed, so this filter hides it
   createdHiddenByFilter: '任务已创建。新任务尚未完成，当前筛选为「已完成」，所以列表中不显示它。',
   // The chosen view and an active filter both leave the new task out.
@@ -557,6 +559,8 @@ export const TASKS_EN: Record<keyof typeof TASKS_ZH, string> = {
   create: 'Create',
   createInvalidTitle: 'The title is empty or contains characters that cannot be saved',
   createFailed: 'Could not create the task. Please try again later.',
+  createUnconfirmed: 'The task may already exist. Submitting the same details again on this page will not create a duplicate.',
+  createKeyConflict: 'This submission conflicts with an earlier one. Check "Created by me" first.',
   createdHiddenByFilter: 'Task created. It is not completed yet, so the current "Completed" filter does not show it.',
   createdHiddenByViewAndFilter: 'Task created. The current view and filter do not show it.',
   createdHiddenByView: 'Task created. The current view does not show it.',

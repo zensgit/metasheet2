@@ -28,20 +28,28 @@ export interface TaskCreateAttempt {
 }
 
 export function createTaskAttempt(mint: () => string = randomUuid): TaskCreateAttempt {
-  let current: { key: string; fingerprint: string } | null = null
+  // A different draft can succeed while an earlier submission is still unconfirmed.
+  const pending = new Map<string, string>()
   return {
     keyFor(input) {
-      const nextFingerprint = fingerprint(input)
-      if (current === null || current.fingerprint !== nextFingerprint) {
-        current = { key: mint(), fingerprint: nextFingerprint }
-      }
-      return current.key
+      const id = fingerprint(input)
+      const existing = pending.get(id)
+      if (existing !== undefined) return existing
+      const key = mint()
+      pending.set(id, key)
+      return key
     },
     settle(key, result) {
-      if (current?.key === key && result.kind === 'ok') current = null
+      if (result.kind !== 'ok') return
+      for (const [id, pendingKey] of pending) {
+        if (pendingKey === key) {
+          pending.delete(id)
+          return
+        }
+      }
     },
     reset() {
-      current = null
+      pending.clear()
     },
   }
 }
