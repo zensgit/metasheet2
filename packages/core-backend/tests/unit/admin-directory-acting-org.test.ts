@@ -1,8 +1,10 @@
 /**
  * MO-A2b: the directory administration surfaces work in the acting organization in strict mode, and exactly as before in
  * compatibility mode (src/org/directory-acting-org.ts).
- * - compatibility: `default`, the request is not read, no extra statement runs, the services are called as before;
- * - strict (reached only through a router factory's options): the verified session organization only — never a header
+ * - compatibility: `default`, nothing the client sent is read, no extra statement runs, the services are called as
+ *   before; with the switch off the request is not looked at at all;
+ * - strict (a router factory's options, or a strict server's record on the request): the verified session organization
+ *   only — never a header
  *   or `req.user.tenantId`; a session without one is 403 SESSION_ORG_REQUIRED; an integration (or a transfer) of another
  *   organization named by id is 404, like a missing one, and the service is never called — on every enterprise
  *   transfer route, each checked on its own (final review of 1d6223dd4, item 1: removing the check from scan, apply,
@@ -42,6 +44,7 @@ vi.mock('../../src/directory/org-transfer-service', async (importOriginal) => ({
 import { adminDirectoryRouter } from '../../src/routes/admin-directory'
 import { adminDirectoryOrgTransfersRouter } from '../../src/routes/admin-directory-org-transfers'
 import { directoryActingOrgOf, integrationInActingOrg } from '../../src/org/directory-acting-org'
+import { markRequestStrict } from '../../src/org/multi-org-mode'
 
 type Stub = { statusCode: number; body: unknown; status(code: number): Stub; json(body: unknown): Stub; setHeader(): Stub; headersSent: boolean }
 type Layer = { route?: { path: string; methods: Record<string, boolean>; stack: Array<{ handle: (req: Request, res: Response, next: (e?: unknown) => void) => unknown }> } }
@@ -88,9 +91,17 @@ describe('MO-A2b directory acting organization', () => {
   })
   afterEach(() => { vi.unstubAllEnvs() })
 
-  it('is default in compatibility mode without reading the request, and the verified session organization in strict mode', () => {
+  it('is default in compatibility mode without reading what the client sent, and the verified session organization in strict mode', () => {
     const untouchable = new Proxy({}, { get: () => { throw new Error('the request was read') } }) as Request
-    expect(directoryActingOrgOf(untouchable)).toEqual({ ok: true, orgId: 'default', strict: false })
+    // MO-S1: the routers are mounted without options, so a strict server's mode can only reach them as the record its
+    // fence puts on the request. With the switch on that one record may be read; everything else still may not be.
+    const serverModeOnly = new Proxy({}, {
+      get: (_target, key) => {
+        if (typeof key === 'symbol' && key.description === 'multiOrgStrict') return undefined
+        throw new Error('the request was read')
+      },
+    }) as Request
+    expect(directoryActingOrgOf(serverModeOnly)).toEqual({ ok: true, orgId: 'default', strict: false })
     vi.stubEnv('MULTI_ORG_ENABLED', 'false')
     expect(directoryActingOrgOf(untouchable, STRICT)).toEqual({ ok: true, orgId: 'default', strict: false })
     vi.stubEnv('MULTI_ORG_ENABLED', 'true')
@@ -98,6 +109,15 @@ describe('MO-A2b directory acting organization', () => {
     expect(directoryActingOrgOf(req(' org-a '), STRICT)).toEqual({ ok: true, orgId: 'org-a', strict: true })
     expect(directoryActingOrgOf(req(undefined), STRICT)).toEqual({ ok: false })
     expect(directoryActingOrgOf(req('  '), STRICT)).toEqual({ ok: false })
+    // A strict server's requests, on a router that was given no options.
+    const marked = (strict: boolean, authenticatedTenantId?: string) => {
+      const request = req(authenticatedTenantId)
+      markRequestStrict(request, strict)
+      return request
+    }
+    expect(directoryActingOrgOf(marked(true, 'org-a'))).toEqual({ ok: true, orgId: 'org-a', strict: true })
+    expect(directoryActingOrgOf(marked(true))).toEqual({ ok: false })
+    expect(directoryActingOrgOf(marked(false, 'org-a'))).toEqual({ ok: true, orgId: 'default', strict: false })
   })
 
   it('checks an integration\'s organization in strict mode only', async () => {

@@ -80,6 +80,11 @@ function noteSettlementCoordinationNestingOnConnect(pool: Pool, name: string): v
   }
 }
 
+function connectionErrorCode(error: unknown): string {
+  const code = (error as { code?: unknown } | null | undefined)?.code
+  return typeof code === 'string' && /^[A-Z0-9_]{1,40}$/.test(code) ? code : 'none'
+}
+
 export class ConnectionPool {
   private pool: Pool
   private slowMs: number
@@ -107,9 +112,30 @@ export class ConnectionPool {
     this.slowMs = opts.slowQueryMs || parseInt(process.env.DB_SLOW_MS || '500', 10)
     this.name = opts.name || 'main'
     this.logger = new Logger(`ConnectionPool:${this.name}`)
+    this.surviveLostIdleConnections()
 
     // Start metrics collection
     this.startMetricsCollection()
+  }
+
+  /**
+   * A database restart, `pg_terminate_backend` or a reset socket makes pg emit 'error', and an 'error'
+   * nobody listens for ends the whole process. pg-pool passes on that of an IDLE connection and discards
+   * the connection; reporting it is enough.
+   *
+   * A BORROWED connection gets no listener on purpose: losing it must still end the process. Some
+   * transactions hold a lock while the writes that it guards run on other connections, and PostgreSQL
+   * drops the lock with the connection: withActiveRowLocked and tryWithOverviewLock of the project sheets,
+   * the grants to stock-preparation members, the registration of an enterprise, the activity pool below.
+   *
+   * Only the pool name and the error code are logged: the message can carry the host and user, and the
+   * context is that of the request which once opened the connection.
+   */
+  private surviveLostIdleConnections(): void {
+    this.pool.on('error', (error) => {
+      coreMetrics.increment('db_pool_connection_lost_total')
+      this.logger.logWithoutRequestContext('warn', 'Database connection lost', { pool: this.name, code: connectionErrorCode(error) })
+    })
   }
 
   /**

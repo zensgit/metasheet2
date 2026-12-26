@@ -5,6 +5,7 @@ import { createBusinessAssistantRoutes } from './business-assistant'
 import { businessAssistantEmptyTableRouter } from './business-assistant-empty-table'
 import { ASSIGNMENT_RESULTS_STORAGE_ID_SQL_PATTERN, isAssignmentResultsStorageId } from '../multitable/assignment-results-identity-protection'
 import { legacyGrantAllowsPublicForm } from '../auth/dingtalk-legacy-resource-scope'
+import { setAsideSessionRefusal } from '../auth/session-request-mark'
 import type { Request, Response } from 'express'
 import { randomUUID, createHash } from 'crypto'
 import * as path from 'path'
@@ -20872,6 +20873,9 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const protectedPublicAccess = publicAccessAllowed
         ? await evaluateProtectedPublicFormAccess(pool.query.bind(pool), req, resolved.view)
         : null
+      // MO-S1: with its session set aside a request gets only what anyone may, a form open to the public.
+      const refuseSetAside = setAsideSessionRefusal(req)
+      if (refuseSetAside && protectedPublicAccess?.allowed !== true) return refuseSetAside(res)
       if (protectedPublicAccess?.allowed === false) {
         return res.status(protectedPublicAccess.statusCode).json({
           ok: false,
@@ -21096,6 +21100,9 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const protectedPublicAccess = publicAccessAllowed
         ? await evaluateProtectedPublicFormAccess(pool.query.bind(pool), req, view)
         : null
+      // MO-S1: with its session set aside a request gets only what anyone may, a form open to the public.
+      const refuseSetAside = setAsideSessionRefusal(req)
+      if (refuseSetAside && protectedPublicAccess?.allowed !== true) return refuseSetAside(res)
       if (protectedPublicAccess?.allowed === false) {
         return res.status(protectedPublicAccess.statusCode).json({
           ok: false,
@@ -25103,9 +25110,17 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         return res.status(503).json({ ok: false, error: { code: 'SERVICE_UNAVAILABLE', message: 'Automation service is not available' } })
       }
 
-      const parsed = parseUpdateRuleInput(req.body as Record<string, unknown> | undefined)
+      const body = req.body as Record<string, unknown> | undefined
+      const parsed = parseUpdateRuleInput(body)
       if (!parsed) {
         return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: 'No fields to update' } })
+      }
+      let expectedUpdatedAt: string | undefined
+      if (body?.expectedUpdatedAt !== undefined) {
+        if (typeof body.expectedUpdatedAt !== 'string' || !Number.isFinite(Date.parse(body.expectedUpdatedAt))) {
+          throw new AutomationRuleValidationError('expectedUpdatedAt must be a valid date string')
+        }
+        expectedUpdatedAt = body.expectedUpdatedAt
       }
       const preflight = await preflightAutomationRuleUpdate(
         pool.query.bind(pool),
@@ -25113,6 +25128,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         ruleId,
         parsed,
         automationService,
+        expectedUpdatedAt,
       )
       if (!preflight) {
         return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'Automation rule not found' } })
@@ -25137,7 +25153,9 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
         actionConfig: preflight.effectiveActionConfig ?? input.actionConfig,
       })
 
-      const updated = await automationService.updateRule(ruleId, sheetId, input, access.userId)
+      const updated = expectedUpdatedAt === undefined
+        ? await automationService.updateRule(ruleId, sheetId, input, access.userId)
+        : await automationService.updateRule(ruleId, sheetId, input, access.userId, expectedUpdatedAt)
       if (!updated) {
         return res.status(404).json({ ok: false, error: { code: 'NOT_FOUND', message: 'Automation rule not found' } })
       }
@@ -25145,8 +25163,9 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       return res.json({ ok: true, data: { rule: serializeAutomationRule(updated) } })
     } catch (err) {
       if (err instanceof AutomationRuleValidationError) {
-        // R-69 1b-ii (ADR §7), iPaaS S3-a1: a switch that is off is a 403; every other save refusal stays 400.
-        return res.status(err.code === 'RUN_ACTION_DISABLED' || CALL_CONNECTION_FORBIDDEN_CODES.has(err.code) ? 403 : 400).json({ ok: false, error: { code: err.code, message: err.message } })
+        const forbidden = err.code === 'RUN_ACTION_DISABLED' || CALL_CONNECTION_FORBIDDEN_CODES.has(err.code)
+        const status = err.code === 'AUTOMATION_RULE_CHANGED' ? 409 : forbidden ? 403 : 400
+        return res.status(status).json({ ok: false, error: { code: err.code, message: err.message } })
       }
       const hint = getDbNotReadyMessage(err)
       if (hint) return res.status(503).json({ ok: false, error: { code: 'DB_NOT_READY', message: hint } })

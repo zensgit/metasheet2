@@ -25,14 +25,8 @@
  * worker skip anyone it leaves out. Membership rows already written are never cleaned up
  * when a user leaves the org.
  */
+import { ACTIVE_ORG_MEMBERS } from '../org/org-membership'
 import { fail, type Db } from './task-records'
-
-const ACTIVE_ORG_MEMBERS = `FROM user_orgs uo
-     JOIN users u ON u.id = uo.user_id
-     WHERE uo.is_active = true AND u.is_active = true
-       AND (to_jsonb(u) ->> 'deleted_at') IS NULL AND (to_jsonb(u) ->> 'purged_at') IS NULL
-       AND u.activation_status = 'activated'
-       AND (u.role <> 'disabled' OR EXISTS (SELECT 1 FROM user_roles ur WHERE ur.user_id = u.id AND ur.role_id = 'admin'))`
 
 /** The display name for the person on a single list row in the requested organization. */
 export function listPersonNameSql(userColumn: 'task_list_members.user_id' | 'task_list_events.actor_id'): string {

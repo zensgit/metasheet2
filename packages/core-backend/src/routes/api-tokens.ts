@@ -22,7 +22,7 @@ import {
 } from '../multitable/api-token-issuance'
 import { ALL_API_TOKEN_SCOPES } from '../multitable/api-tokens'
 import { DingTalkGroupDestinationService } from '../multitable/dingtalk-group-destination-service'
-import { toDingTalkGroupDestinationResponse } from '../multitable/dingtalk-group-destination-response'
+import { toDingTalkGroupDeliveryListItem, toDingTalkGroupDestinationResponse } from '../multitable/dingtalk-group-destination-response'
 import { resolveSheetCapabilitiesForUser } from '../multitable/sheet-capabilities'
 import { loadSheetLiveness, type SheetLiveness } from '../multitable/sheet-liveness'
 import { sendSheetNotLive } from '../multitable/sheet-refusals'
@@ -88,6 +88,11 @@ const DingTalkGroupTestSendSchema = z.object({
 
 function getSheetId(value: unknown): string {
   return typeof value === 'string' ? value.trim() : ''
+}
+
+/** A whole number: the database refuses any other LIMIT. */
+function historyLimit(value: unknown): number {
+  return Math.min(Math.max(Math.trunc(Number(value)) || 50, 1), 200)
 }
 
 function getOrgId(value: unknown): string {
@@ -666,7 +671,7 @@ export function apiTokensRouter(): Router {
       }
       return
     }
-    const limit = Math.min(Math.max(Number(req.query.limit) || 50, 1), 200)
+    const limit = historyLimit(req.query.limit)
     const deliveries = await webhookService.listDeliveries(req.params.id, limit)
     res.json({ ok: true, data: { deliveries: deliveries.map(toDeliveryListItem) } })
   })
@@ -793,9 +798,11 @@ export function apiTokensRouter(): Router {
       res.status(403).json({ ok: false, error: { code: 'FORBIDDEN' } })
       return
     }
-    const limit = Math.min(Math.max(Number(req.query.limit) || 50, 1), 200)
+    const limit = historyLimit(req.query.limit)
     const deliveries = await dingTalkGroupDestinationService.listDeliveries(req.params.id, limit)
-    res.json({ ok: true, data: { deliveries } })
+    // A sheet's group was checked for automation rights above, a private one for its owner.
+    const managesGroup = !destination.orgId || isAdminRequest(req)
+    res.json({ ok: true, data: { deliveries: deliveries.map((delivery) => toDingTalkGroupDeliveryListItem(delivery, managesGroup)) } })
   })
 
   router.post('/api/multitable/dingtalk-groups/:id/test-send', async (req: Request, res: Response) => {

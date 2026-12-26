@@ -97,6 +97,7 @@ import type {
   WebhookDelivery,
   DingTalkGroupDestination,
   DingTalkGroupDelivery,
+  DingTalkGroupDeliveryListItem,
   DingTalkPersonDelivery,
   DingTalkGroupDestinationInput,
   MetaDeletedRecord,
@@ -4624,16 +4625,22 @@ export class MultitableApiClient implements CommentsApiClient {
     return normalizeAutomationRulePayload(data)
   }
 
-  async updateAutomationRule(sheetId: string, ruleId: string, updates: Partial<AutomationRule>): Promise<void> {
+  async updateAutomationRule(
+    sheetId: string,
+    ruleId: string,
+    updates: Partial<AutomationRule>,
+    expectedUpdatedAt?: string,
+  ): Promise<AutomationRule | undefined> {
     const res = await this.fetch(
       `/api/multitable/sheets/${encodeURIComponent(sheetId)}/automations/${encodeURIComponent(ruleId)}`,
       {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(updates),
+        body: JSON.stringify({ ...updates, expectedUpdatedAt }),
       },
     )
-    await this.parseJson(res)
+    const data = await this.parseJson<unknown>(res)
+    return data ? normalizeAutomationRulePayload(data) : undefined
   }
 
   async deleteAutomationRule(sheetId: string, ruleId: string): Promise<void> {
@@ -5015,9 +5022,9 @@ export class MultitableApiClient implements CommentsApiClient {
     return this.parseJson(res)
   }
 
-  async getDingTalkGroupDeliveries(id: string, sheetId?: string): Promise<DingTalkGroupDelivery[]> {
+  async getDingTalkGroupDeliveries(id: string, sheetId?: string): Promise<DingTalkGroupDeliveryListItem[]> {
     const res = await this.fetch(`/api/multitable/dingtalk-groups/${encodeURIComponent(id)}/deliveries${qs(sheetId ? { sheetId } : {})}`)
-    const data = await this.parseJson<{ deliveries: DingTalkGroupDelivery[] }>(res)
+    const data = await this.parseJson<{ deliveries: DingTalkGroupDeliveryListItem[] }>(res)
     return data.deliveries ?? []
   }
 

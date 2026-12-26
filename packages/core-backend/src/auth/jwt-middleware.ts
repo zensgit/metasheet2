@@ -8,6 +8,8 @@ import { isSessionOrgId, namedOrgId } from '../org/org-membership-at-home'
 import { pool } from '../db/pg'
 import { validateStrictSession } from '../rbac/strict-principal'
 import { strictSelectorMismatch, strictSessionOrgIdOf } from './strict-dingtalk-entry'
+import { markPublicFormSession, markSessionJwtRequest } from './session-request-mark'
+import { isRequestStrict } from '../org/multi-org-mode'
 
 const PASSWORD_CHANGE_WHITELIST = [
   '/api/auth/me',
@@ -73,8 +75,14 @@ async function hydrateAuthenticatedUser(req: Request, token: string, readOnlyPer
   | { ok: false; statusCode: number; body: { ok: false; error: { code: string; message: string } }; metricReason?: string }
 > {
   try {
-    const user = readOnlyPermissionCheck
-      ? await authService.verifyToken(token, { readOnlyPermissionCheck: true })
+    // MO-S1 (I-06): in strict mode the organization comes from the verified claim alone.
+    const strictMode = isRequestStrict(req)
+    const verifyOptions = {
+      ...(readOnlyPermissionCheck ? { readOnlyPermissionCheck: true } : {}),
+      ...(strictMode ? { multiOrgStrict: true } : {}),
+    }
+    const user = Object.keys(verifyOptions).length > 0
+      ? await authService.verifyToken(token, verifyOptions)
       : await authService.verifyToken(token)
     if (!user) {
       return {
@@ -135,7 +143,7 @@ async function hydrateAuthenticatedUser(req: Request, token: string, readOnlyPer
       req.authenticatedTenantId = authenticatedTenantId
     }
 
-    if (!strictOrgId) {
+    if (!strictOrgId && !strictMode) {
       const headerTenantId = extractTenantFromHeaders(req.headers as Record<string, unknown> | undefined)
       if (!user.tenantId && headerTenantId) {
         user.tenantId = headerTenantId
@@ -208,6 +216,7 @@ export async function optionalJwtAuthMiddleware(req: Request, res: Response, nex
     }
     return res.status(result.statusCode).json(result.body)
   }
+  markPublicFormSession(req)
   return next()
 }
 
@@ -228,6 +237,7 @@ export async function jwtAuthMiddleware(req: Request, res: Response, next: NextF
     }
     return sendJwtAuthRefusal(req, res, result.statusCode, result.body)
   }
+  markSessionJwtRequest(req)
   return next()
 }
 
@@ -271,6 +281,7 @@ export async function readOnlyAuthorizationJwtAuth(req: Request, res: Response, 
   } catch {
     return res.status(503).json({ ok: false, error: { code: 'AUTH_UNAVAILABLE', message: 'Authentication unavailable' } })
   }
+  markSessionJwtRequest(req)
   return next()
 }
 

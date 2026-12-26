@@ -14,6 +14,7 @@ import { Server as SocketServer } from 'socket.io'
 import type { Socket, Namespace } from 'socket.io'
 import { registry, metrics as metricsStreamSelfMetrics } from '../metrics/metrics'
 import { Logger } from '../core/logger'
+import { isMetricsStreamEnabled } from './metrics-stream-flag'
 
 // ---------------------------------------------------------------------------
 // Types
@@ -84,7 +85,7 @@ export class MetricsStreamService {
   private clients = new Map<string, ClientState>()
 
   constructor() {
-    this.enabled = process.env.ENABLE_METRICS_STREAM === 'true'
+    this.enabled = isMetricsStreamEnabled()
     this.intervalMs = parseInt(process.env.METRICS_STREAM_INTERVAL_MS ?? '5000', 10)
     if (Number.isNaN(this.intervalMs) || this.intervalMs < 500) {
       this.intervalMs = 5000
