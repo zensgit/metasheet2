@@ -92,12 +92,6 @@ export function strictSessionOrgMiddleware(
   return async (req: Request, res: Response, next: NextFunction) => {
     if (!isRequestStrict(req) || !isApiPath(req.path)) return next()
     if (isPublicFormSession(req)) {
-      const refuse = await sessionRefusal(req, query)
-      if (refuse) {
-        markSessionSetAside(req, refuse)
-        delete req.user
-        delete req.authenticatedTenantId
-      }
       return next()
     }
     if (!isSessionJwtRequest(req) || exempt(req.method, req.path)) return next()
