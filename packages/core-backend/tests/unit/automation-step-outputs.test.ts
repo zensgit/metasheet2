@@ -740,6 +740,7 @@ describe('8 step.output builder: closed key set, closed outcome/reason, no sprea
       operation_not_found: 'skipped', operation_not_approved: 'skipped', operation_changed: 'skipped',
       kind_not_admitted: 'skipped', system_inactive: 'skipped', mode_not_admitted: 'skipped', page_not_admitted: 'skipped', columns_not_admitted: 'skipped',
       system_unavailable: 'skipped', system_overrides_request: 'skipped', read_authorization_required: 'skipped',
+      operation_not_shared: 'skipped',
       write_gate_refused: 'skipped', adapter_refused: 'skipped', busy: 'skipped',
       config_invalid: 'not_started', port_inactive: 'not_started', authority_unavailable: 'not_started',
       input_unresolved: 'not_started', row_unavailable: 'not_started',
