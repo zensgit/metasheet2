@@ -128,6 +128,11 @@ async function testFullPageNeedsContinuationOrProof() {
   assert.equal(noEcho.errors[0]?.type, 'read_page_incomplete')
   const repeated = await expand(() => ({ ...full, nextCursor: '2', done: false }))
   assert.deepEqual(repeated.errors, [{ type: 'read_page_incomplete', object: 'DN_PDM_BomDetailsInfo', page: 1 }])
+  // A short page can still claim more. Repeating its cursor must not turn the read into a complete one.
+  const looping = await expand(() => ({ ...full, records: [detail], nextCursor: 'more', done: false }))
+  assert.notEqual(looping.status, 'expanded')
+  assert.equal(looping.errors.length, 1)
+  assert.equal(looping.errors[0].type, 'read_page_limit_exceeded')
   const paged = await expand(({ cursor }) => cursor
     ? { records: [], done: true, metadata: { limit: 2 } }
     : { ...full, nextCursor: '2', done: false })
