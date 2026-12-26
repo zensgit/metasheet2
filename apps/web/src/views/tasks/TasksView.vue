@@ -936,7 +936,10 @@
               {{ createDueError === 'ZONE_UNAVAILABLE' ? t.createDueZoneUnavailable : codeMessage(createDueError, t) }}
             </p>
             <p v-if="createErrorVisible" class="tasks-view__message" data-testid="tasks-create-error" role="alert">
-              {{ createErrorInvalidTitle ? t.createInvalidTitle : createErrorCode ? codeMessage(createErrorCode, t) : t.createFailed }}
+              {{ createErrorMessage }}
+            </p>
+            <p v-if="createErrorVisible && createErrorStatus !== undefined && createErrorStatus >= 500" class="tasks-view__note" role="status">
+              {{ t.createUnconfirmed }}
             </p>
             <!-- Explain why the new task is outside the current list without changing the viewer's
                  choices. Always offer its page. Offer 未完成 only when the submitted assignees make
@@ -1450,6 +1453,15 @@ const createErrorVisible = ref(false)
 const createErrorInvalidTitle = ref(false)
 // Creation errors follow the current locale, including errors about the chosen people.
 const createErrorCode = ref<string | null>(null)
+const createErrorStatus = ref<number>()
+const createErrorMessage = computed(() => {
+  if (createErrorInvalidTitle.value) return t.value.createInvalidTitle
+  if (createErrorCode.value) return codeMessage(createErrorCode.value, t.value)
+  const status = createErrorStatus.value
+  if (status === 409) return t.value.createKeyConflict
+  if (status !== undefined && (status < 400 || status === 408)) return t.value.createUnconfirmed
+  return t.value.createFailed
+})
 // The task the last create made when its view or a filter leaves it out of the list, shown
 // as an inline notice; `null` otherwise. `viewLists` is
 // whether the view it was made under lists it at all (`viewListsNewTask`), fixed at create time:
@@ -2140,7 +2152,6 @@ async function enterDetail(id: string): Promise<void> {
 function switchView(view: TaskView): void {
   if (view === currentView.value) return
   listPageToken += 1
-  ordinaryCreateAttempt.reset()
   createdHidden.value = null
   currentView.value = view
   void loadList()
@@ -2151,7 +2162,6 @@ function switchView(view: TaskView): void {
 function switchStatus(status: TaskStatusFilter): void {
   if (status === currentStatus.value) return
   listPageToken += 1
-  ordinaryCreateAttempt.reset()
   createdHidden.value = null
   currentStatus.value = status
   if (status === 'done' && currentDue.value === 'overdue') currentDue.value = 'any'
@@ -2258,6 +2268,7 @@ async function onCreate(): Promise<void> {
   createErrorVisible.value = false
   createErrorInvalidTitle.value = false
   createErrorCode.value = null
+  createErrorStatus.value = undefined
   createDueError.value = null
   if (!peopleIdentityHolds()) {
     createErrorVisible.value = true
@@ -2293,6 +2304,8 @@ async function onCreate(): Promise<void> {
     const createKey = ordinaryCreateAttempt.keyFor(input)
     const result = await createTask({ ...input, createKey })
     ordinaryCreateAttempt.settle(createKey, result)
+    // The message asks for a check first; submitting again after it is a new task.
+    if (result.kind === 'error' && result.status === 409) ordinaryCreateAttempt.release(createKey)
     // Same page-moved-on guard as `onComplete`/`onReopen` below — a late org_missing here would
     // otherwise flip `orgMissingFromAction`, which the detail-page template checks FIRST (before
     // its own states). A late success still notifies the badge bus because the task was created.
@@ -2338,6 +2351,7 @@ async function onCreate(): Promise<void> {
     } else {
       createErrorInvalidTitle.value = result.kind === 'invalid_title'
       if (result.kind === 'validation') createErrorCode.value = result.code
+      if (result.kind === 'error') createErrorStatus.value = result.status ?? 0
       createErrorVisible.value = true
     }
   } finally {
@@ -4093,7 +4107,6 @@ function resetPageState(): void {
   settleDescriptionLeave(false)
   cancelledListId.value = null
   cancelPickerFocus()
-  ordinaryCreateAttempt.reset()
   createPeoplePickerOpen.value = false
   resetCreateDueControls()
   actionErrorKind.value = null
