@@ -14,6 +14,29 @@
           </router-link>
         </header>
 
+        <div
+          v-if="descriptionLeave"
+          class="tasks-view__batch"
+          data-testid="tasks-description-leave"
+          role="group"
+          aria-labelledby="tasks-description-prompt"
+          @keydown.enter="ignoreHeldKey"
+          @keydown.esc="continueDescription($event)"
+        >
+          <div id="tasks-description-prompt">{{ t.descriptionLeavePrompt }}</div>
+          <button
+            type="button"
+            data-testid="tasks-description-continue"
+            aria-describedby="tasks-description-prompt"
+            @click="continueDescription()"
+          >{{ t.descriptionContinue }}</button>
+          <button
+            type="button"
+            data-testid="tasks-description-discard"
+            @click="settleDescriptionLeave(true)"
+          >{{ t.descriptionDiscard }}</button>
+        </div>
+
         <div v-if="batchReport" id="tasks-detail-batch" class="tasks-view__batch" data-testid="tasks-detail-batch" role="alert">
           <strong>{{ batchReport.kind === 'assignee' ? t.addAssignee : t.addFollower }}</strong>
           <div v-if="batchReport.added" data-testid="tasks-detail-batch-added">{{ t.batchAdded }}{{ batchReport.added }}</div>
@@ -1113,6 +1136,7 @@ import {
   setParent,
   type Comment,
   type CompletionMode,
+  type ListTasksResult,
   type ReopenScope,
   type TaskChild,
   type TaskDetail,
@@ -1187,13 +1211,14 @@ import TaskSubtaskProgress from './TaskSubtaskProgress.vue'
 import MsDatePicker from '../../shared/date/MsDatePicker.vue'
 import MsTimePicker from '../../shared/date/MsTimePicker.vue'
 import { cameFromTodo } from '../../todo/todoReturn'
-import { todoSessionGuard } from '../../todo/session'
+import { onTodoSessionChange, todoSessionGuard } from '../../todo/session'
 
 const route = useRoute()
 const router = useRouter()
+const cancelledListId = ref<string | null>(null)
 const backPath = computed(() => {
   if (cameFromTodo(route?.fullPath)) return '/todo'
-  const listId = taskListOrigin(route?.fullPath)
+  const listId = taskListOrigin(route?.fullPath) ?? cancelledListId.value
   return listId ? `/task-lists/${encodeURIComponent(listId)}` : '/tasks'
 })
 
@@ -1311,7 +1336,9 @@ const listEntries = computed<ListEntry[]>(() => {
 })
 
 const loadingMore = ref(false)
-const loadedMore = ref(false)
+// Bound the requests triggered by a single action, even after a long browsing session.
+const MAX_RELOAD_PAGES = 10
+let loadedPages = 1
 const loadMoreError = ref<'listLoadMoreFailed' | UnsupportedListLabel | null>(null)
 const refreshingList = ref(false)
 
@@ -1510,6 +1537,7 @@ function peopleIdentityHolds(): boolean {
   if (current === peopleIdentity) return true
   peopleIdentity = current
   peopleIdentitySwitches += 1
+  loadedPages = 1
   memberPeople.identityHolds()
   contextState.value = null
   resetPageState()
@@ -1775,73 +1803,87 @@ watch(currentDue, (due, _previous, onCleanup) => {
   })
 })
 
-async function loadList(): Promise<void> {
-  if (!peopleIdentityHolds()) return
+type LoadedList = Extract<ListRenderState, { kind: 'ok' }>
+
+function mergeListPage(result: Extract<ListTasksResult, { kind: 'ok' }>, previous?: LoadedList): LoadedList {
+  const itemsById = new Map(previous?.items.map((item) => [item.id, item]))
+  for (const item of result.items) {
+    // In a chosen order the newer page knows where the row belongs now.
+    if (currentSort.value !== 'default') itemsById.delete(item.id)
+    itemsById.set(item.id, item)
+  }
+  const items = [...itemsById.values()]
+  const total = result.total ?? previous?.total ?? null
+  return {
+    kind: 'ok',
+    items,
+    total,
+    truncated: result.nextCursor !== undefined ? result.nextCursor !== null : total !== null && items.length < total,
+    nextOffset: (previous?.nextOffset ?? 0) + result.items.length,
+    nextCursor: result.nextCursor,
+  }
+}
+
+function reloadListQuietly(isCurrent?: () => boolean): Promise<void> {
+  return loadList(loadedPages, { isCurrent })
+}
+
+async function loadList(pages = 1, quiet?: { isCurrent?: () => boolean }): Promise<void> {
+  const automatic = quiet?.isCurrent
+  // Older servers only offer offsets. Keep their expanded rows until an explicit refresh.
+  const expandedOffsets = loadedPages > 1 && listResult.value.kind === 'ok' && listResult.value.nextCursor === undefined
+  if (automatic && (loadingMore.value || expandedOffsets || refreshingList.value)) return
+  if (!peopleIdentityHolds() || automatic?.() === false) return
   const mine = ++listGeneration
-  loadingMore.value = false
-  loadedMore.value = false
-  loadMoreError.value = null
-  refreshingList.value = false
-  listResult.value = { kind: 'loading' }
+  const current = () => mine === listGeneration && peopleIdentityHolds() && automatic?.() !== false
+  if (!automatic) {
+    if (quiet && listMainRef.value?.querySelector('[data-testid="tasks-groups-refresh"]') === document.activeElement) {
+      boardRefreshFocus = mine
+    }
+    loadedPages = pages
+    loadingMore.value = false
+    loadMoreError.value = null
+    refreshingList.value = !!quiet
+    if (!quiet) listResult.value = { kind: 'loading' }
+  }
   const day = viewerDay()
   const result = await readList()
-  if (mine !== listGeneration || !peopleIdentityHolds()) return
-  listDay = day
+  if (!current() || (automatic && result.kind === 'error')) return
 
-  if (result.kind === 'ok') {
-    listResult.value =
-      result.items.length === 0
-        ? { kind: 'empty' }
-        : { kind: 'ok', items: result.items, truncated: result.nextCursor !== undefined ? result.nextCursor !== null : result.total !== undefined && result.items.length < result.total, total: result.total ?? null, nextOffset: result.items.length, nextCursor: result.nextCursor }
+  // Publish the pages together so a quiet refresh never removes a focused row between reads.
+  let rows = result.kind === 'ok' && result.items.length ? mergeListPage(result) : null
+  let count = 1
+  let error: typeof loadMoreError.value = null
+  while (rows && typeof rows.nextCursor === 'string' && count < Math.min(pages, MAX_RELOAD_PAGES)) {
+    const more = await readList({ cursor: rows.nextCursor }).catch((): ListTasksResult => ({ kind: 'error' }))
+    if (!current()) return
+    if (more.kind === 'org_missing' || (listQuery.value && more.kind === 'forbidden')) {
+      refreshingList.value = false
+      if (more.kind === 'org_missing') orgMissingFromAction.value = true
+      else listResult.value = failedListState(more)
+      return
+    }
+    if (more.kind !== 'ok' || more.nextCursor === undefined || (!more.items.length && more.nextCursor !== null)) {
+      error = more.kind === 'unsupported' ? unsupportedListLabel() : 'listLoadMoreFailed'
+      break
+    }
+    rows = mergeListPage(more, rows)
+    count += 1
+  }
+  refreshingList.value = false
+  loadedPages = count
+  loadMoreError.value = error
+  // After a failed quiet read the day stays open, so the day check reads again.
+  if (!quiet || result.kind !== 'error') listDay = day
+  if (rows) {
+    listResult.value = rows
     return
   }
   if (result.kind === 'org_missing') {
     orgMissingFromAction.value = true
     return
   }
-  // 'predicate_error' | 'forbidden' | 'not_found' | 'error': all render as the same discriminable
-  // failure state (distinct from 'empty' — an empty 200 and a failed load must never look the
-  // same), but 'predicate_error' specifically must NOT set `orgMissingFromAction`.
-  listResult.value = failedListState(result)
-}
-
-/** M4 (design §4.6, `[fe-40]`): the list re-read in place for the assigned view's grouping board
- *  (its refresh button, and after a write the server answered 404) — the rows stay on screen until
- *  the answer lands, so the board keeps its state. The answer reads like `loadList`'s, under the
- *  Automatic transient failures retain that state, and automatic reads leave Load More alone. */
-async function reloadListQuietly(isCurrent?: () => boolean): Promise<void> {
-  const automatic = isCurrent !== undefined
-  if (automatic && (loadingMore.value || loadedMore.value || refreshingList.value)) return
-  if (!peopleIdentityHolds() || isCurrent?.() === false) return
-  const mine = ++listGeneration
-  if (!automatic) {
-    if (listMainRef.value?.querySelector('[data-testid="tasks-groups-refresh"]') === document.activeElement) {
-      boardRefreshFocus = mine
-    }
-    loadingMore.value = false
-    loadedMore.value = false
-    loadMoreError.value = null
-    refreshingList.value = true
-  }
-  const day = viewerDay()
-  const result = await readList()
-  if (mine !== listGeneration || !peopleIdentityHolds()) return
-  if (!automatic) refreshingList.value = false
-  if (isCurrent?.() === false || (automatic && result.kind === 'error')) return
-  // After a failed read the day stays open, so the day check reads again.
-  if (result.kind !== 'error') listDay = day
-  if (result.kind === 'ok') {
-    listResult.value =
-      result.items.length === 0
-        ? { kind: 'empty' }
-        : { kind: 'ok', items: result.items, truncated: result.nextCursor !== undefined ? result.nextCursor !== null : result.total !== undefined && result.items.length < result.total, total: result.total ?? null, nextOffset: result.items.length, nextCursor: result.nextCursor }
-    if (result.items.length) return
-  } else if (result.kind === 'org_missing') {
-    orgMissingFromAction.value = true
-    return
-  } else {
-    listResult.value = failedListState(result)
-  }
+  listResult.value = result.kind === 'ok' ? { kind: 'empty' } : failedListState(result)
   // An empty or failed read unmounts the board before it can restore focus.
   if (boardRefreshFocus !== mine) return
   await nextTick()
@@ -1886,28 +1928,13 @@ async function loadMoreTasks(): Promise<void> {
       await loadList()
       return
     }
-    const itemsById = new Map(state.items.map((item) => [item.id, item]))
-    for (const item of result.items) {
-      // In a chosen order the newer page knows where the row belongs now.
-      if (currentSort.value !== 'default') itemsById.delete(item.id)
-      itemsById.set(item.id, item)
-    }
-    const items = [...itemsById.values()]
-    const total = result.total ?? state.total
-    const truncated = result.nextCursor !== undefined ? result.nextCursor !== null : total !== null && items.length < total
-    if (result.items.length === 0 && truncated) {
+    const rows = mergeListPage(result, state)
+    if (result.items.length === 0 && rows.truncated) {
       await loadList()
       return
     }
-    loadedMore.value = true
-    listResult.value = {
-      kind: 'ok',
-      items,
-      truncated,
-      total,
-      nextOffset: state.nextOffset + result.items.length,
-      nextCursor: result.nextCursor,
-    }
+    loadedPages += 1
+    listResult.value = rows
   } catch {
     if (mine !== listGeneration || !peopleIdentityHolds()) return
     loadMoreError.value = 'listLoadMoreFailed'
@@ -2392,7 +2419,7 @@ async function onComplete(id: string): Promise<void> {
       if (result.kind === 'ok') notifyTasksChanged()
       return
     }
-    if (applyActionOutcome(result.kind) === 'ok') await loadList()
+    if (applyActionOutcome(result.kind) === 'ok') await loadList(loadedPages)
   } finally {
     releaseRow(id, reader)
     await restoreFocus()
@@ -2413,7 +2440,7 @@ async function onReopen(id: string): Promise<void> {
       if (result.kind === 'ok') notifyTasksChanged()
       return
     }
-    if (applyActionOutcome(result.kind) === 'ok') await loadList()
+    if (applyActionOutcome(result.kind) === 'ok') await loadList(loadedPages)
   } finally {
     releaseRow(id, reader)
     await restoreFocus()
@@ -3525,6 +3552,58 @@ function createDetailEditorState(): DetailEditorState {
 
 const detailEditor = ref<InstanceType<typeof TaskDetailEditor> | null>(null)
 const editorState = ref<DetailEditorState>(createDetailEditorState())
+const descriptionChanged = computed(() => editorState.value.draft?.description !== editorState.value.base?.description)
+const descriptionLeave = shallowRef<{ resolve: (leave: boolean) => void; origin: HTMLElement | null } | null>(null)
+
+function settleDescriptionLeave(leave: boolean): void {
+  const pending = descriptionLeave.value
+  descriptionLeave.value = null
+  pending?.resolve(leave)
+}
+
+function continueDescription(event?: KeyboardEvent): void {
+  if (event && isInputMethodKey(event)) return
+  event?.preventDefault()
+  event?.stopPropagation()
+  if (!descriptionLeave.value || !peopleIdentityHolds()) return
+  const { origin } = descriptionLeave.value
+  // The list return hook consumes its link even on a cancelled navigation.
+  cancelledListId.value ??= taskListOrigin(route.fullPath)
+  settleDescriptionLeave(false)
+  if (origin?.isConnected && origin !== document.body) origin.focus()
+  else detailHeadingRef.value?.focus()
+}
+
+function warnBeforeUnload(event: BeforeUnloadEvent): void {
+  // A 401 clears the session immediately before redirecting the browser.
+  if (readDispatchIdentity() !== peopleIdentity) return
+  event.preventDefault()
+  event.returnValue = true
+}
+
+watch(descriptionChanged, (changed, _previous, onCleanup) => {
+  if (!changed) {
+    settleDescriptionLeave(true)
+    return
+  }
+  // Run after the app's session check, including when the same view opens another task.
+  const stop = router.beforeResolve((to, from) => {
+    const origin = descriptionLeave.value?.origin ?? document.activeElement
+    settleDescriptionLeave(false)
+    if (!descriptionChanged.value || !peopleIdentityHolds()) return
+    if (to.path === '/login' || to.path === '/force-password-change' || to.meta.requiresGuest) return
+    if (to.matched[to.matched.length - 1] === from.matched[from.matched.length - 1] && to.params.id === from.params.id) return
+    return new Promise<boolean>((resolve) => {
+      descriptionLeave.value = { resolve, origin: origin instanceof HTMLElement ? origin : null }
+      void focusAfterSwap(() => viewRef.value, 'tasks-description-continue')
+    })
+  })
+  window.addEventListener('beforeunload', warnBeforeUnload)
+  onCleanup(() => {
+    stop()
+    window.removeEventListener('beforeunload', warnBeforeUnload)
+  })
+}, { flush: 'sync' })
 
 // The editor needs a backend with `PATCH /api/tasks/:id`. That route and the detail's four S4 keys
 // come from the same PR-3a slice, so the S4 group (read through `description`, as the read-only
@@ -3745,11 +3824,14 @@ const unsubscribeLists = onListsChanged(() => {
 // The names' identity (see `peopleIdentityHolds`): checked on a session switch in this tab and on a
 // storage change from another tab, which this tab is not otherwise told about.
 const stopPeopleSessionSwitch = onAuthSessionSwitch(() => { peopleIdentityHolds() })
+const stopListReturn = onTodoSessionChange(() => { cancelledListId.value = null })
 const onPeopleStorage = () => { peopleIdentityHolds() }
 if (typeof window !== 'undefined') window.addEventListener('storage', onPeopleStorage)
 
 onBeforeUnmount(() => {
   disposed = true
+  settleDescriptionLeave(false)
+  stopListReturn()
   cancelPickerFocus()
   ordinaryCreateAttempt.reset()
   listGeneration += 1
@@ -3838,6 +3920,8 @@ async function onRemoveTaskFromList(listId: string): Promise<void> {
 // reloads the list. Also clears any action-error state left over from whatever the viewer was
 // looking at before — it belongs to that stale id, not the one now showing.
 function resetPageState(): void {
+  settleDescriptionLeave(false)
+  cancelledListId.value = null
   cancelPickerFocus()
   ordinaryCreateAttempt.reset()
   createPeoplePickerOpen.value = false
@@ -3861,7 +3945,9 @@ function resetPageState(): void {
   // Text still waiting on the debounce is taken as typed: no read now (the viewer left the list), and
   // the list this route edge or the way back loads reads under what the box shows.
   clearSearchTimer()
-  activeSearch.value = taskSearchTerm(searchInput.value)
+  const search = taskSearchTerm(searchInput.value)
+  if (search !== activeSearch.value) loadedPages = 1
+  activeSearch.value = search
   // A list READ still in flight from before this navigation is stale too: bump the generation so
   // its late result (including a late org_missing) cannot paint over the page now showing.
   listGeneration += 1
@@ -3920,7 +4006,7 @@ watch(taskId, (id) => {
   if (id) {
     void enterDetail(id)
   } else {
-    void loadList()
+    void loadList(loadedPages)
   }
 })
 

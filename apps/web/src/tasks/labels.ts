@@ -294,6 +294,9 @@ export const TASKS_ZH = {
   editorReminderKeptNone: '保存后仍不提醒。',
   editorReminderReloaded: '已保存的提醒已有变化，现显示最新设置。如需保留这一设置，请点「保留原提醒」。',
   editorDiscard: '放弃我的修改',
+  descriptionLeavePrompt: '任务描述尚未保存，离开会丢失修改。',
+  descriptionContinue: '继续编辑',
+  descriptionDiscard: '放弃修改',
   editorServerUpdated: '服务端已更新；你未保存的修改仍保留',
   // `VERSION_CONFLICT` without a usable `currentVersion` in the 409 body; with one, the
   // `versionConflict` format entry renders instead.
@@ -752,6 +755,9 @@ export const TASKS_EN: Record<keyof typeof TASKS_ZH, string> = {
   editorReminderKeptNone: 'No reminder will be set when you save.',
   editorReminderReloaded: 'The saved reminder has changed. The latest setting is shown. To keep this setting, select Keep original reminder.',
   editorDiscard: 'Discard my changes',
+  descriptionLeavePrompt: 'You have unsaved changes to the task description. Leaving will discard them.',
+  descriptionContinue: 'Continue editing',
+  descriptionDiscard: 'Discard changes',
   editorServerUpdated: 'The task was updated on the server; your unsaved changes are kept',
   versionConflictUnknown: 'This task was changed by someone else. The latest content has been loaded; please review it before saving.',
 
