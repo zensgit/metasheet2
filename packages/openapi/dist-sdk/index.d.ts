@@ -39861,7 +39861,7 @@ export interface operations {
                 limit?: number;
                 offset?: number;
                 cursor?: string;
-                /** @description Due-date filter in the viewer's time zone. With due or sort the answer is a TaskQueryPage, whose cursor continues only the same due, sort and time zone. */
+                /** @description Due-date filter in the viewer's time zone. With due or sort the answer is a TaskQueryPage, whose cursor continues only the same due and sort and, for overdue, today, tomorrow and week, the same time zone. */
                 due?: "any" | "overdue" | "today" | "tomorrow" | "week" | "none";
                 /** @description Order of the rows. Without it they are ordered as updated_desc. */
                 sort?: "updated_desc" | "created_desc" | "due_asc";

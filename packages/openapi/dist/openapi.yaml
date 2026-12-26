@@ -50096,8 +50096,9 @@ paths:
           in: query
           description: >-
             Due-date filter in the viewer's time zone. With due or sort the
-            answer is a TaskQueryPage, whose cursor continues only the same due,
-            sort and time zone.
+            answer is a TaskQueryPage, whose cursor continues only the same due
+            and sort and, for overdue, today, tomorrow and week, the same time
+            zone.
           schema:
             type: string
             enum:
