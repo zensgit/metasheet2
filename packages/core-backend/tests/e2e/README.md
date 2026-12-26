@@ -46,6 +46,7 @@ to ports 18893 and 18943. It rejects remote targets. If the backend is down, it 
 database and starts a development backend with trusted development tokens and local attachment
 storage. It also starts Vite if needed. It stops only the processes it started. Any servers
 already listening must be dedicated to this test database and configured to use each other.
+A backend that is already running also needs `AUTH_SELF_REGISTRATION_ENABLED=true`.
 CI starts both services itself.
 The script obtains `AUTH_TOKEN` at runtime. Optionally provide `SECOND_AUTH_TOKEN` for another
 local identity. Otherwise the switch tests request a distinct development token.

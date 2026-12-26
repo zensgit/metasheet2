@@ -35,9 +35,9 @@
       </div>
     </template>
     <template #preview-summary>
-      <details open class="linked-start" data-testid="linked-workflow-review">
-        <summary>{{ tr('核对本批记录', 'Review records') }} ({{ previewRows.length }})</summary>
-        <ol><li v-for="(row, i) in previewRows" :key="row.id">{{ row.label || tr(`第 ${i + 1} 行`, `Row ${i + 1}`) }}</li></ol>
+      <details v-if="review" open class="linked-start" data-testid="linked-workflow-review">
+        <summary>{{ tr('核对本批记录', 'Review records') }} ({{ review.rows.length }})</summary>
+        <ol><li v-for="(row, i) in review.rows" :key="row.id">{{ batchRecordLabel(review, row.data, tr(`第 ${i + 1} 行`, `Row ${i + 1}`), isZh) }}</li></ol>
       </details>
     </template>
   </MetaRecordApprovalSubmitDialog>
@@ -69,11 +69,12 @@ import { computed, onBeforeUnmount, ref, shallowRef } from 'vue'
 import { useLocale } from '../../composables/useLocale'
 import { randomUuid } from '../../utils/uuid'
 import type { MultitableApiClient } from '../api/client'
-import type { BatchPushForm, BatchPushPlan } from '../api/batch-push'
+import type { BatchPushField, BatchPushForm, BatchPushGroup, BatchPushPlan } from '../api/batch-push'
 import { getWorkflowOptions, type TemplateLinkRef, type WorkflowOptions } from '../api/batch-workflow-links'
 import { MtButton } from '../ui'
 import type { MetaField, MetaRecord } from '../types'
 import { projectNoPrefill } from '../utils/project-no-prefill'
+import { batchRecordLabel, resolveBatchLabelPeople } from '../utils/batch-record-label'
 import MetaRecordApprovalSubmitDialog from './MetaRecordApprovalSubmitDialog.vue'
 
 const props = defineProps<{
@@ -99,7 +100,7 @@ const projectNo = computed(() => projectNoPrefill(loadedSheet.value.fields, reco
 const templates = computed(() => (options.value?.links ?? []).filter(link => !link.unavailable).map(link => ({
   id: link.templateId, name: link.name, status: 'published',
 })))
-const previewRows = ref<Array<{ id: string; label: string }>>([])
+const review = shallowRef<{ fields: BatchPushField[]; labelFieldIds?: string[]; rows: BatchPushGroup['records'] }>()
 let generation = 0
 let loaded: { templateId: string; definitionId: string; independentNodeKeys?: string[] } | undefined
 let prepared: { planId: string; groupId: string; revision?: string; fingerprint: string } | undefined
@@ -146,7 +147,7 @@ function close() {
   options.value = undefined
   loaded = undefined
   prepared = undefined
-  previewRows.value = []
+  review.value = undefined
 }
 
 async function loadTemplate(templateId: string) {
@@ -213,15 +214,11 @@ async function preview(body: BatchPushForm) {
   const previews = await props.client.previewBatchRoute(plan.id, [group.id], request)
   if (own !== generation || scope(body).fingerprint !== fingerprint ||
       previews.length !== 1 || previews[0].groupId !== group.id) throw changed()
-  // A scalar person field can hold a raw directory id. Only use readable text columns here.
-  const titles = plan.fields.filter(field => field.type === 'string' || field.type === 'longText')
-  previewRows.value = group.records.map(({ id, data }) => ({
-    id, label: titles.map(field => data[field.id]).filter((text): text is string =>
-      typeof text === 'string' && !!text.trim()).slice(0, 2).join(' · '),
-  }))
+  review.value = { fields: plan.fields, labelFieldIds: previews[0].labelFieldIds, rows: group.records }
+  resolveBatchLabelPeople(review.value)
   prepared = { planId: plan.id, groupId: group.id, revision: group.revision, fingerprint }
   const { preview } = previews[0]
-  return { ...preview, route: preview.route.map(node => loaded?.independentNodeKeys?.includes(node.nodeKey)
+  return { ...preview, batchGroups: previews, route: preview.route.map(node => loaded?.independentNodeKeys?.includes(node.nodeKey)
     ? { ...node, nodeLabel: node.nodeLabel + tr(' · 独立并行', ' · Independent parallel') } : node) }
 }
 
