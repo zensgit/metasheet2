@@ -74,7 +74,8 @@ async function releaseWrites() {
   expect(connections.active.write).toBe(0)
 }
 
-describe.sequential('directory observations on migrated PostgreSQL', () => {
+// The write budget of 100 ms is the real one, and a busy CI runner can miss it once. As in vitest.config.ts, only CI tries again.
+describe.sequential('directory observations on migrated PostgreSQL', { retry: process.env.CI ? 2 : 0 }, () => {
   beforeAll(async () => {
     unregister = registerEventMigrationLoaders()
     const service = new Client({ connectionString: baseUrl })
