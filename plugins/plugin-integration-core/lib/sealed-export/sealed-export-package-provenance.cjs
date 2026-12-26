@@ -294,6 +294,10 @@ const PINNED_EVIDENCE_FILES = Object.freeze([
     relativePath:
       'scripts/ops/multitable-onprem-package-build.sh',
   }),
+  Object.freeze({
+    id: 'onpremPackageContent',
+    relativePath: 'scripts/ops/onprem-package-content.sh',
+  }),
   // The EXECUTOR of `s6aAcceptancePs51Test` (the Windows PowerShell 5.1 job), pinned as a whole
   // file. It used to be pinned as the whole of `.github/workflows/plugin-tests.yml`, whose only
   // evidence role was hosting this one job; every unrelated run-list edit there moved the pin, so
