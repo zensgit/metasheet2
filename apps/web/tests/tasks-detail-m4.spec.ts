@@ -1548,6 +1548,31 @@ describe('FE-4 editor — 409 VERSION_CONFLICT', () => {
     expect(patchBodies()).toEqual(['{"expectedVersion":3,"description":"Mine"}', '{"expectedVersion":5,"description":"Mine"}'])
   })
 
+  it.each([
+    ['my open part', 'u1', [{ userId: 'u1', completedAt: null }, { userId: 'u2', completedAt: null }], { pending: { version: 3, completionMode: 'all' } }],
+    ['a creator without a part', 'u7', [{ userId: 'u2', completedAt: null }], null],
+    ['an unknown viewer', null, [{ userId: 'u1', completedAt: null }], null],
+  ])('completing states what was on screen only for %s', async (_name, viewer, assignees, sent) => {
+    h_.getCurrentUserId.mockResolvedValue(viewer)
+    h_.detailReply.mockImplementation((id: string) => jsonResponse(200, detailBody({ id, createdBy: 'u7', assignees, completionMode: viewer === 'u7' ? 'any' : 'all' })))
+    const el = await mountAt('/tasks/t1')
+    await click(el, 'tasks-detail-complete-button')
+    const [[, init]] = requests('POST', '/api/tasks/t1/complete')
+    expect(init?.body === undefined ? null : JSON.parse(init.body)).toEqual(sent)
+  })
+
+  it('a completion refused because the task changed reads it again and says it was not completed', async () => {
+    h_.completeReply.mockImplementationOnce(() => jsonResponse(409, { error: { code: 'PENDING_CHANGED' } }))
+    const el = await mountAt('/tasks/t1')
+    h_.detailReply.mockImplementation((id: string) => jsonResponse(200, detailBody({ id, completionMode: 'any' })))
+    await click(el, 'tasks-detail-complete-button')
+    expect(text(el, 'tasks-action-error')).toBe('任务刚刚有变化，还没有完成。请核对最新内容后再操作')
+    expect(detailReads()).toBe(2)
+    await click(el, 'tasks-detail-complete-button')
+    expect(JSON.parse(requests('POST', '/api/tasks/t1/complete')[1][1]!.body!)).toEqual({ pending: { version: 3, completionMode: 'any' } })
+    expect(shown(el, 'tasks-action-error')).toBeNull()
+  })
+
   it('a 409 body without a usable currentVersion shows the message without a version', async () => {
     conflictOnce('4')
     const el = await mountAt('/tasks/t1')

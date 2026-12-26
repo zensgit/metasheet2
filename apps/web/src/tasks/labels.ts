@@ -126,6 +126,7 @@ export const TASKS_ZH = {
   // action banner (list row actions and every detail action share it)
   actionForbidden: '您没有权限修改此任务',
   actionFailed: '操作失败，请稍后重试',
+  completeChanged: '任务刚刚有变化，还没有完成。请核对最新内容后再操作',
 
   // /tasks/:id — detail page chrome
   detailTitle: '任务详情',
@@ -613,6 +614,7 @@ export const TASKS_EN: Record<keyof typeof TASKS_ZH, string> = {
 
   actionForbidden: 'You do not have permission to change this task',
   actionFailed: 'The action failed. Please try again later.',
+  completeChanged: 'The task has just changed and was not completed. Check the latest details, then try again.',
 
   detailTitle: 'Task details',
   backToList: 'Back to task list',

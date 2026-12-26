@@ -1821,13 +1821,14 @@ const deleteError = ref<string | null>(null)
  *  handled separately — 'ok' refreshes the list, 'org_missing' switches to the guidance block).
  *  'not_found' and 'error' share one generic message: neither is actionable differently by the
  *  viewer, unlike 'forbidden', which names the real cause. */
-const actionErrorKind = ref<'forbidden' | 'not_found' | 'error' | 'invalid_version' | null>(null)
+const actionErrorKind = ref<'forbidden' | 'not_found' | 'error' | 'invalid_version' | 'changed' | null>(null)
 
 const actionErrorMessage = computed(() => {
   if (actionErrorKind.value === 'forbidden') return t.value.actionForbidden
   // M4 (design §4.3): a PATCH answered 422 `INVALID_VERSION` — not something the viewer can fix
   // on the form, so it takes the page banner, with its own copy.
   if (actionErrorKind.value === 'invalid_version') return t.value.codeInvalidVersion
+  if (actionErrorKind.value === 'changed') return t.value.completeChanged
   if (actionErrorKind.value) return t.value.actionFailed
   return null
 })
@@ -2798,7 +2799,15 @@ async function onDetailComplete(): Promise<void> {
   const token = ++detailActionToken
   detailActionPending.value = true
   try {
-    const result = await completeTask(id)
+    // Completing my part must not end the whole task because someone changed the mode meanwhile.
+    // The server's check needs an open part of the caller's own, so anyone else sends no condition.
+    const task = detailResult.value.kind === 'ok' ? detailResult.value.task : null
+    const viewer = completionViewerId.value
+    const pending = task?.status === 'open' && task.version !== undefined && viewer !== null
+      && task.assignees.some((row) => row.userId === viewer && row.completedAt === null)
+      ? { version: task.version, completionMode: task.completionMode }
+      : undefined
+    const result = pending ? await completeTask(id, { pending, assertSession: todoSessionGuard() }) : await completeTask(id)
     // Guard against a navigation (to a different id, OR back to the list) that happened WHILE the
     // request was in flight. Checked BEFORE `applyActionOutcome` — not just before the reload:
     // a late 403/error/org_missing result must not paint its banner/guidance over whatever the
@@ -2809,6 +2818,11 @@ async function onDetailComplete(): Promise<void> {
     // still needs to hear about it.
     if (!detailActionHolds(token)) {
       if (result.kind === 'ok') notifyTasksChanged()
+      return
+    }
+    if (pending && result.kind === 'error' && result.status === 409) {
+      actionErrorKind.value = 'changed'
+      await loadDetail(id)
       return
     }
     if (applyActionOutcome(result.kind) === 'ok') await loadDetail(id)
