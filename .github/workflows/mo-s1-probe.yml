@@ -1,0 +1,38 @@
+name: MO-S1 probe
+on:
+  push:
+    branches: ['claude/mo-s1-red-**']
+concurrency:
+  group: mo-s1-probe-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  target:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            /*
+            !/packages/core-backend/.env
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20.x
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.16.1
+          run_install: false
+      - run: pnpm install --frozen-lockfile
+      - name: Writer digests
+        run: pnpm --filter @metasheet/core-backend exec tsx "$GITHUB_WORKSPACE/ci-precheck/verify.ts" "$GITHUB_WORKSPACE"
+      - name: Closed-world guards and the tests around the merge
+        if: always()
+        run: |
+          pnpm --filter @metasheet/core-backend exec vitest run --reporter=dot \
+            security-events-directory-closure integration-capability-runtime-closure user-access-sites user-row-lock-callers \
+            org-registry-columns multi-org-mode admin-directory session-token-sites auth-login-routes invite strict- \
+            org-session-org-id method-override express-async
+      - name: Type check
+        if: always()
+        run: pnpm --filter @metasheet/core-backend type-check
