@@ -1,0 +1,193 @@
+name: SafetyGuard E2E
+
+on:
+  workflow_dispatch:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    branches:
+      - main
+      - 'feat/**'
+    paths:
+      - 'packages/core-backend/src/guards/**'
+      - 'packages/core-backend/src/routes/admin-routes.ts'
+      - 'scripts/test-safety-guard-e2e.sh'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - '.github/workflows/safety-guard-e2e.yml'
+  push:
+    branches:
+      - main
+    paths:
+      - 'packages/core-backend/src/guards/**'
+      - 'packages/core-backend/src/routes/admin-routes.ts'
+      - 'scripts/test-safety-guard-e2e.sh'
+      - 'package.json'
+      - 'pnpm-lock.yaml'
+      - '.github/workflows/safety-guard-e2e.yml'
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: quay.io/enterprisedb/postgresql:15
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_USER: postgres
+          POSTGRES_DB: metasheet
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432:5432
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Enable corepack / setup pnpm
+        run: |
+          corepack enable
+          corepack prepare pnpm@10.16.1 --activate
+          pnpm -v
+      - name: Use empty npmrc for pnpm
+        run: |
+          echo "" > /tmp/empty-npmrc
+          echo "NPM_CONFIG_USERCONFIG=/tmp/empty-npmrc" >> $GITHUB_ENV
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run DB migrations
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/metasheet
+          # T8 (migration-exclusion docs+guard hardening) note: this MIGRATION_EXCLUDE is the
+          # CI per-PR gate's list, a DIFFERENT mechanism from migration-replay.yml's own subset
+          # (narrower job: run db:migrate twice, assert idempotency) and from
+          # SUPERSEDED_LEGACY_SQL_MIGRATIONS in packages/core-backend/src/db/migration-provider.ts
+          # (no-ops a migration's body but keeps its name; this drops name+body entirely). See
+          # packages/core-backend/MIGRATION_EXCLUDE_TRACKING.md and
+          # docs/development/superseded-legacy-migrations-gap-audit-20260710.md for the full
+          # cross-list picture. #4162 follow-up (2026-07-13): the views/view_states migration
+          # and the three snapshot-cluster migrations are re-enabled below (in all five
+          # workflow lists at once), so their up() bodies now DO get per-PR green CI runs.
+          # Remaining asymmetry: production/on-prem db:migrate runs with no exclude at all,
+          # so the STILL-excluded items (008/048/049, 042a, gantt, 20250925) keep that gap.
+          # Exclude problematic migrations (see migration-replay.yml for the per-item detail
+          # this workflow shares):
+          # 008_plugin_infrastructure.sql - has idempotency issue with scope column
+          # 048/049 (event bus / BPMN) - Phase 2 migrations with complex SQL syntax issues
+          # 042a_core_model_views.sql - References non-existent last_accessed column
+          # Re-enabled per #4162 (2026-07-13): 20250924120000_create_views_view_states.ts and the three
+          # snapshot-cluster migrations (20251117000001_add_snapshot_labels, 20251117000002_create_protection_rules,
+          # 20251201000001_create_change_management_tables) now RUN here. Their old per-item exclusion reasons were
+          # re-tested and are stale (same class as the 20250925 one #3627 fixed): fresh-DB migrate, second-pass
+          # replay, and the snapshot-protection E2E (21/21) all pass with them applied.
+          # 20250924140000_create_gantt_tables.ts - FK points at pre-fix text view ids
+          # 20250925_create_view_tables.sql - legacy owner_id FK assumes pre-text user ids during replay.
+          #   NOTE: this exact bug was fixed by #3627, and migration-replay.yml already dropped
+          #   this exclusion in #3632 (verified passing there); this workflow was never
+          #   re-verified/updated to match, so this exclusion may now be stale rather than still
+          #   required — needs re-verification before removal, not a piecemeal drop (see #4162).
+          # zzzz20260114110000_create_user_orgs_table.ts - replay paths hit legacy user_orgs is_active reference incompatibility.
+          #   NOTE: plugin-tests.yml intentionally does NOT exclude this one — attendance
+          #   auto-absence depends on the user_orgs table in that job (see b1fc1e19d1).
+          MIGRATION_EXCLUDE: 008_plugin_infrastructure.sql,048_create_event_bus_tables.sql,049_create_bpmn_workflow_tables.sql,042a_core_model_views.sql,20250924140000_create_gantt_tables.ts,20250925_create_view_tables.sql,zzzz20260114110000_create_user_orgs_table.ts
+        run: |
+          pnpm -F @metasheet/core-backend db:list || true
+          pnpm -F @metasheet/core-backend db:migrate
+
+      - name: Seed RBAC for test user
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/metasheet
+          SEED_USER_ID: test-admin
+        run: |
+          cd packages/core-backend
+          npx tsx src/seeds/seed-rbac.ts
+          cd ../..
+
+      - name: Start backend
+        env:
+          HOST: 127.0.0.1
+          PORT: 8900
+          JWT_SECRET: 'e2e-test-secret'
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/metasheet
+          SAFETY_GUARD_ENABLED: 'true'
+          IDEMPOTENCY_ENABLED: 'true'
+          RATE_LIMIT_ENABLED: 'true'
+        run: |
+          nohup pnpm -F @metasheet/core-backend dev >/tmp/server.log 2>&1 &
+          echo $! > /tmp/server.pid
+
+      - name: Wait for health (with retries)
+        env:
+          API: http://127.0.0.1:8900
+        run: |
+          for i in {1..90}; do
+            if curl -fsS "$API/health" >/dev/null; then
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "::error::Health never ready"; tail -n 100 /tmp/server.log; exit 1
+
+      - name: Run SafetyGuard E2E tests
+        env:
+          BASE_URL: http://127.0.0.1:8900
+          JWT_SECRET: 'e2e-test-secret'
+        run: |
+          echo "Running SafetyGuard E2E test suite..."
+          bash scripts/test-safety-guard-e2e.sh
+
+      - name: Verify SafetyGuard metrics
+        env:
+          API: http://127.0.0.1:8900
+        run: |
+          curl -fsS "$API/metrics/prom" | tee /tmp/metrics.txt
+          echo '--- SafetyGuard Metrics ---'
+          grep -E 'metasheet_(dangerous_operations|confirmation_requests|blocked_operations|idempotency|rate_limit)' /tmp/metrics.txt || echo 'SafetyGuard metrics check'
+          echo '----------------------------'
+
+          # Assert that SafetyGuard metrics were recorded
+          if ! grep -q 'metasheet_dangerous_operations_total' /tmp/metrics.txt; then
+            echo "::error::SafetyGuard dangerous operations metric not found"
+            exit 1
+          fi
+
+          if ! grep -q 'metasheet_confirmation_requests_total' /tmp/metrics.txt; then
+            echo "::error::SafetyGuard confirmation requests metric not found"
+            exit 1
+          fi
+
+          if ! grep -q 'metasheet_idempotency_hits_total' /tmp/metrics.txt; then
+            echo "::error::Idempotency hits metric not found"
+            exit 1
+          fi
+
+          echo "✓ All SafetyGuard metrics present"
+
+      - name: Collect diagnostics snapshot
+        if: always()
+        run: |
+          echo "=== Health Snapshot ===" > /tmp/diagnostics.txt
+          curl -fsS http://127.0.0.1:8900/health >> /tmp/diagnostics.txt 2>&1 || echo "Health check failed" >> /tmp/diagnostics.txt
+          echo "" >> /tmp/diagnostics.txt
+          echo "=== SafetyGuard Status ===" >> /tmp/diagnostics.txt
+          curl -fsS http://127.0.0.1:8900/api/admin/safety/status >> /tmp/diagnostics.txt 2>&1 || echo "Status check failed" >> /tmp/diagnostics.txt
+          echo "" >> /tmp/diagnostics.txt
+          echo "=== Last 200 Server Logs ===" >> /tmp/diagnostics.txt
+          tail -200 /tmp/server.log >> /tmp/diagnostics.txt 2>&1 || echo "No server logs" >> /tmp/diagnostics.txt
+
+      - name: Upload SafetyGuard artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: safety-guard-e2e-artifacts
+          path: |
+            /tmp/server.log
+            /tmp/metrics.txt
+            /tmp/diagnostics.txt
+          retention-days: 7
