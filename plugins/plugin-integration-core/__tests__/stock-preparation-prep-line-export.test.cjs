@@ -15,8 +15,7 @@
 //   R12 the workbook carries all SEVENTEEN columns, in the agreed order, for a seeded project
 //   R13 procurementDone/warehouseDone render 是/否 text, never a native boolean, and an unset flag
 //       is a blank cell rather than 否
-//   R14 procurementReplyDate/actualArrivalDate pass through unchanged, exactly like the pre-existing
-//       demandDate column
+//   R14 already canonical YYYY-MM-DD dates pass through unchanged
 //   R15 a sheet whose target predates #5447 (no bindings for the five columns) still exports the
 //       original twelve, with the five reported in unresolvedColumns — never a 500
 //
@@ -538,8 +537,8 @@ function tableActionConfigFor(target) {
   }
 }
 
-function mount({ boundSheet = SANDBOX_SHEET, realAuditStore = false } = {}) {
-  const { records, target } = moduleSubstrate({ boundSheet })
+function mount({ boundSheet = SANDBOX_SHEET, realAuditStore = false, seedOrder } = {}) {
+  const { records, target } = moduleSubstrate({ boundSheet, seedOrder })
   const routes = new Map()
   const auditAppends = []
   const xlsxExport = fakeXlsxExport()
@@ -648,6 +647,50 @@ const INTEGRATION_WRITER = Object.freeze({ id: 'u_writer', tenantId: TENANT_ID, 
 function decodedBody(res) {
   assert.ok(Buffer.isBuffer(res.sentBuffer), 'a workbook buffer was sent')
   return JSON.parse(res.sentBuffer.toString('utf8'))
+}
+
+async function routeExportsGridDates() {
+  const instant = '2026-12-24T16:30:00Z'
+  const { routes, xlsxExport } = mount({ seedOrder: () => [
+    mainRow(PROJECT_A, {
+      componentCode: 'child', path: bomPath('parent', 'child'), demandDate: null, leadTimeDays: 2,
+      actualArrivalDate: instant, procurementReplyDate: instant, ext_stockPrepDate: instant,
+    }, 'child'),
+    mainRow(PROJECT_A, { componentCode: 'parent', path: bomPath('parent'), demandDate: '2026-12-25' }, 'parent'),
+    mainRow(PROJECT_A, { componentCode: 'orphan', demandDate: null, notes: '保留备注', actualArrivalDate: '旧文本' }, 'orphan'),
+    mainRow(PROJECT_A, { active: false }, 'inactive'),
+    mainRow(PROJECT_B, {}, 'other'),
+  ] })
+  const requests = []
+  // The host owns the grid's calculation, field permissions and business timezone.
+  xlsxExport.datesFor = (req, scope) => ({
+    formatDateOnly: value => value === instant ? '2026-12-25' : null,
+    async readDemandDates(ids) {
+      requests.push(req.user === OPERATOR && scope.tenantId === TENANT_ID && scope.projectNo === PROJECT_A
+        && scope.sheetId === SANDBOX_SHEET && ids.slice().sort().join() === 'child,orphan,parent')
+      return {
+        available: true, manualDateFieldId: targetFor(SANDBOX_SHEET).fieldIdMap.demandDate,
+        dates: [
+          { recordId: 'orphan', status: 'needs_review', valid: false, effectiveDemandDate: null },
+          { recordId: 'child', status: 'calculated', valid: true, effectiveDemandDate: '2026-12-23' },
+          { recordId: 'parent', status: 'manual', valid: true, effectiveDemandDate: '2026-12-25' },
+        ],
+      }
+    },
+  })
+  const download = async user => call(routes, 'GET', EXPORT_PATH, { user, query: { projectNo: PROJECT_A } })
+  assert.equal((await download(READ_ONLY)).statusCode, 403)
+  assert.equal(requests.length, 0)
+  const built = decodedBody(await download(OPERATOR))
+  assert.deepEqual(built.headers, EXPORT_COLUMNS.map(c => c.label))
+  const row = code => built.rows.find(cells => cells[columnIndex('componentCode')] === code)
+  assert.deepEqual(['demandDate', 'actualArrivalDate', 'procurementReplyDate', 'ext_stockPrepDate']
+    .map(key => row('child')[columnIndex(key)]), ['2026-12-23', '2026-12-25', '2026-12-25', '2026-12-25'])
+  assert.equal(row('parent')[columnIndex('demandDate')], '2026-12-25')
+  assert.equal(row('orphan')[columnIndex('demandDate')], '待核对')
+  assert.equal(row('orphan')[columnIndex('notes')], '保留备注')
+  assert.equal(row('orphan')[columnIndex('actualArrivalDate')], '旧文本')
+  assert.deepEqual(requests, [true])
 }
 
 async function routeReturnsExactColumnsForSeededProject() {
@@ -1113,8 +1156,7 @@ async function routeGateRefusesBeforeAnyHostIo() {
 //     itself, so a bug in the projection's own definition cannot pass by circularity.
 // R13 procurementDone/warehouseDone render 是/否 text (never a native boolean); a flag nobody has
 //     set yet is a blank cell, never 否.
-// R14 procurementReplyDate/actualArrivalDate pass through unchanged — exactly like the pre-existing
-//     demandDate column, which gets no special formatting either.
+// R14 dates already stored as YYYY-MM-DD pass through unchanged.
 // R15 a target that predates #5447 (no bindings for the five new logical ids — the shape of a
 //     deployment provisioned before this change) still exports the original twelve columns, with
 //     the five reported in unresolvedColumns. Never a 500.
@@ -1194,9 +1236,45 @@ async function moduleDateCompletionColumnsPassThroughLikeDemandDate() {
   const row = result.rows.find((cells) => cells[columnIndex('componentCode')] === 'DWG-A1')
   assert.equal(row[columnIndex('procurementReplyDate')], '2026-09-05', 'R14: 采购回复日期 passes through unchanged')
   assert.equal(row[columnIndex('actualArrivalDate')], '2026-09-12', 'R14: 实际到货日期 passes through unchanged')
-  // Same formatting rule as the pre-existing demandDate column: a stored string comes out untouched.
+  // A calendar day as written stays on that day.
   assert.equal(row[columnIndex('demandDate')], '2026-09-10', 'R14: demandDate — the existing convention these two new date columns follow')
   assert.equal(row[columnIndex('makeOrBuy')], '外购', 'the select column (自制/外购) also passes through as its stored string')
+}
+
+async function moduleDateFallbacksKeepUsableRows() {
+  const { records, target } = moduleSubstrate({ seedOrder: () => [
+    mainRow(PROJECT_A, { componentCode: 'one', demandDate: null, procurementReplyDate: '旧文本' }, 'one'),
+    mainRow(PROJECT_A, { componentCode: 'two', demandDate: '2026-12-25' }, 'two'),
+  ] })
+  const run = (readDemandDates, bound = target) => exportStockPreparationPrepLines({
+    recordsApi: records, target: bound, projectNo: PROJECT_A, permission: 'admin',
+    dates: {
+      readDemandDates,
+      formatDateOnly(value) {
+        if (value === '旧文本') throw new Error('synthetic formatter failure')
+        return null
+      },
+    },
+  })
+  const demandCells = result => result.rows.map(row => row[columnIndex('demandDate')])
+  const failed = await run(async () => { throw new Error('synthetic projection failure') })
+  assert.deepEqual(demandCells(failed), ['待核对', '2026-12-25'])
+  assert.equal(failed.rows[0][columnIndex('procurementReplyDate')], '旧文本')
+  assert.equal(JSON.stringify(failed).includes('synthetic'), false)
+  // A sheet without the grid projection keeps its original cells. A different
+  // physical field cannot supply a date, even for the same record id.
+  for (const available of [false, true]) {
+    const result = await run(async () => ({
+      available, manualDateFieldId: 'other',
+      dates: [{ recordId: 'one', valid: true, status: 'manual', effectiveDemandDate: '2026-10-01' }],
+    }))
+    assert.deepEqual(demandCells(result), [null, '2026-12-25'])
+  }
+  let reads = 0
+  const legacy = await run(async () => { reads++ }, targetWithout(target, ['demandDate']))
+  assert.equal(reads, 0)
+  assert.ok(legacy.unresolvedColumns.includes('demandDate'))
+  assert.deepEqual(demandCells(legacy), [null, null])
 }
 
 async function moduleTargetPredatingPR5447StillExportsAndReportsTheFive() {
@@ -2320,6 +2398,7 @@ async function main() {
   await moduleCompletionFlagsRenderYesNoTextAndBlankWhenUnset()
   await moduleLegacyCompletionText()
   await moduleDateCompletionColumnsPassThroughLikeDemandDate()
+  await moduleDateFallbacksKeepUsableRows()
   await moduleTargetPredatingPR5447StillExportsAndReportsTheFive()
 
   await moduleExportOrderIsTheAgreedHierarchyOrder()
@@ -2329,6 +2408,7 @@ async function main() {
   await moduleExportWithoutAnyParentBindingDegradesToDrawingOrder()
 
   await routeReturnsExactColumnsForSeededProject()
+  await routeExportsGridDates()
   await routeScopingProofOtherProjectRowsNeverAppear()
   await routeRefusesUnderPrivilegedPrincipals()
   await routeZeroActiveRowsYieldsHeadersOnlyNotAnError()

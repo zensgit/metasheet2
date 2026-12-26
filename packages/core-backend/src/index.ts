@@ -471,7 +471,7 @@ import plmEmbedDiscussionWriteRouter from './routes/plm-embed-discussion'
 import plmEmbedDiscussionReadRouter from './routes/plm-embed-discussion-read'
 import { createHostPluginStorage } from './plugins/plugin-durable-storage'
 import { univerMockRouter } from './routes/univer-mock'
-import { invalidateSheetDisplayNameCaches, univerMetaRouter } from './routes/univer-meta'
+import { invalidateSheetDisplayNameCaches, stockPreparationExportDates, univerMetaRouter } from './routes/univer-meta'
 import {
   createRecoveryArchiveApplication,
   type RecoveryArchiveApplication,
@@ -3890,7 +3890,7 @@ export class MetaSheetServer {
         // new prep-lines/export route calls `stockPreparationXlsxExport.buildWorkbookBuffer(...)`;
         // absent for every other plugin.
         stockPreparationXlsxExport: manifest.name === 'plugin-integration-core'
-          ? { buildWorkbookBuffer: buildStockPreparationExportWorkbookBuffer }
+          ? { buildWorkbookBuffer: buildStockPreparationExportWorkbookBuffer, datesFor: stockPreparationExportDates }
           : undefined,
         stockPreparationProjectWriterActivity: manifest.name === 'plugin-integration-core'
           ? createStockPreparationProjectWriterActivity(() => poolManager.getStockPreparationActivityPool().getInternalPool())

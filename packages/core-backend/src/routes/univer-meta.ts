@@ -10,7 +10,7 @@ import { randomUUID, createHash } from 'crypto'
 import * as path from 'path'
 import { Router } from 'express'
 import { z } from 'zod'
-import { stockPreparationRowHandoffsRouter } from './stock-preparation-row-handoffs'
+import { createStockPreparationExportDates, stockPreparationRowHandoffsRouter, type StockPreparationReadDependencies } from './stock-preparation-row-handoffs'
 import { poolManager } from '../integration/db/connection-pool'
 import { eventBus } from '../integration/events/event-bus'
 import {
@@ -10231,6 +10231,15 @@ export function createManualRecordWriter(req: Request): RecordWriteService {
   return service
 }
 
+function stockPreparationReadDependencies(): StockPreparationReadDependencies {
+  return {
+    context: buildRecordPatchContext,
+    withhold: (req, query, sheetId, ids, fields) => withholdAttendanceMirrorFieldIds(req, query, sheetId, ids, { fields }),
+  }
+}
+
+export const stockPreparationExportDates = createStockPreparationExportDates(stockPreparationReadDependencies())
+
 export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router {
   const router = Router()
   for (const id of ['baseId', 'sheetId', 'viewId', 'fieldId', 'recordId', 'sourceSheetId']) {
@@ -10240,8 +10249,7 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
     })
   }
   router.use(stockPreparationRowHandoffsRouter({
-    context: buildRecordPatchContext,
-    withhold: (req, query, sheetId, ids, fields) => withholdAttendanceMirrorFieldIds(req, query, sheetId, ids, { fields }),
+    ...stockPreparationReadDependencies(),
     writeError: sendManualRowWriteError,
     writer: createManualRecordWriter,
   }))
