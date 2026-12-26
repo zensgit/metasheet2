@@ -17,7 +17,7 @@ export type JsonKind =
   | 'taskList' | 'taskGroup' | 'exportJob' | 'exam' | 'question' | 'questionRevision' | 'changePlan'
   | 'refreshHold' | 'continuation' | 'scopeTemplate' | 'loginGrant' | 'identity' | 'evidence' | 'attachment'
   | 'file' | 'comment' | 'approvalComment' | 'chart' | 'historyGrant' | 'projectHandle'
-  | 'assignment' | 'assignmentMember' | 'courseVersion' | 'learningSession' | 'adminScope'
+  | 'assignment' | 'assignmentMember' | 'courseVersion' | 'learningSession' | 'adminScope' | 'connectionShare'
 
 /** `[path, kind]`; `none` and `open` are whole-row declarations. `skip` names a `refs` path (in normalized form) that
  *  is deliberately not compared, and why. */
@@ -61,7 +61,9 @@ const automationConfig = (root: string): ReadonlyArray<readonly [string, JsonKin
   [`${root}.job.pipelineId`, 'pipeline'], [`${root}.mappings[*].targetFieldId`, 'field'],
   [`${root}.sourceTemplateVersionId`, 'templateVersion'], [`${root}.binding.principalId`, 'user'],
   [`${root}.binding.tenantId`, 'org'], [`${root}.operation.configId`, 'readSourceConfig'],
-  [`${root}.connection.systemId`, 'externalSystem'],
+  [`${root}.connection.systemId`, 'externalSystem'], [`${root}.connection.grantId`, 'connectionShare'],
+  // A call-connection step maps input names to field ids, and field ids to the result columns written back.
+  [`${root}.rowInput.columns.*`, 'field'], [`${root}.rowInput.writeBack.keyvalue().key`, 'field'],
 ]
 
 const triggerEvent: ReadonlyArray<readonly [string, JsonKind]> = [
@@ -157,6 +159,9 @@ export const SCAN_JSON_PATHS: Readonly<Record<string, JsonScanDecl>> = {
     ['$[*].config.resultWriteback.targetBaseId', 'base'], ['$[*].config.resultWriteback.targetSheetId', 'sheet'],
     ['$[*].config.resultWriteback.targetRecordId', 'record'], ['$[*].config.publicFormViewId', 'view'],
     ['$[*].config.internalViewId', 'view'], ['$[*].config.branches[*].actions[*].config.**', 'any'],
+    // Inside a branch: a grant is not among the objects an `any` value is looked up in, and a key is no value.
+    ['$[*].config.branches[*].actions[*].config.connection.grantId', 'connectionShare'],
+    ['$[*].config.branches[*].actions[*].config.rowInput.writeBack.keyvalue().key', 'field'],
   ], skip: { '$[*].config.operation.workspaceId': workspaceHandle, '$[*].config.recordLinkFieldId': formField } },
   'automation_rules.conditions': { paths: [['$[*].value', 'any'], ['$.**.value', 'any'], ['$.**.value[*]', 'any']] },
   'automation_rules.trigger_config': { paths: [
