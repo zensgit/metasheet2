@@ -345,6 +345,8 @@ databaseSuite('SA05 internal owner send port — actual authority and synthetic-
       CREATE TABLE role_permissions (role_id varchar(255),permission_code varchar(255),PRIMARY KEY(role_id,permission_code));
       CREATE TABLE user_permissions (user_id varchar(255),permission_code varchar(255),PRIMARY KEY(user_id,permission_code));
       CREATE TABLE user_orgs (user_id text,org_id text,is_active boolean NOT NULL,PRIMARY KEY(user_id,org_id));
+      CREATE TABLE org_isolation_rules (rule text PRIMARY KEY, mode text);
+      CREATE TABLE user_home_org (user_id text PRIMARY KEY, org_id text);
       CREATE TABLE user_namespace_admissions (user_id text,namespace text,enabled boolean NOT NULL DEFAULT false,UNIQUE(user_id,namespace));
       -- D21 (slice Y5): the subject authorization version row approve/admit hold first (zzzz20261106110500 shape; this
       -- file sends pasted, unbound rows only, so no trigger, sheet row or record lock is consulted here).

@@ -16,6 +16,8 @@ import { createApp, h, nextTick, ref, type App, type VNodeChild } from 'vue'
 import MetaRecordFieldsPanel from '../src/multitable/components/MetaRecordFieldsPanel.vue'
 import type { AiShortcutState } from '../src/multitable/composables/useAiShortcut'
 import type { MetaAttachment, MetaField, MetaFieldPermission, MetaRecord, MetaRowActions } from '../src/multitable/types'
+import { useLocale } from '../src/composables/useLocale'
+import { metaCoreLabel } from '../src/multitable/utils/meta-core-labels'
 
 async function flushUi(cycles = 4) {
   for (let i = 0; i < cycles; i += 1) {
@@ -777,6 +779,35 @@ describe('MetaRecordFieldsPanel — a control reused for the next record shows t
     expect(onPatch).toHaveBeenCalledTimes(1)
   })
 
+  it('a half-filled date-time panel on A does not confirm onto B when both values are empty', async () => {
+    const onPatch = vi.fn()
+    const { container, set } = mountBoundPanel({ fields: [F_AT], record: sameRecord('rec_A'), onPatch })
+    await flushUi()
+    ;(container.querySelector('[data-meta-datetime-picker-trigger]') as HTMLButtonElement).click()
+    await flushUi()
+    const panel = document.body.querySelector('[data-meta-datetime-picker-panel]') as HTMLElement
+    ;(panel.querySelector('[data-date]') as HTMLButtonElement).click()
+    const time = panel.querySelector('input') as HTMLInputElement
+    time.value = '09:00'
+    time.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushUi()
+    expect((panel.querySelector('[data-meta-datetime-picker-confirm]') as HTMLButtonElement).disabled).toBe(false)
+    expect(onPatch).not.toHaveBeenCalled()
+    set({ record: sameRecord('rec_B') })
+    await flushUi()
+    expect(onPatch).not.toHaveBeenCalled()
+    expect(document.body.querySelector('[data-meta-datetime-picker-panel]')).toBeNull()
+    ;(container.querySelector('[data-meta-datetime-picker-trigger]') as HTMLButtonElement).click()
+    await flushUi()
+    const next = document.body.querySelector('[data-meta-datetime-picker-panel]') as HTMLElement
+    expect((next.querySelector('input') as HTMLInputElement).value).toBe('')
+    const confirm = next.querySelector('[data-meta-datetime-picker-confirm]') as HTMLButtonElement
+    expect(confirm.disabled).toBe(true)
+    confirm.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    await flushUi()
+    expect(onPatch).not.toHaveBeenCalled()
+  })
+
   it('the date-time box: a draft typed on A is dropped when B (same, empty value) is shown', async () => {
     const { container, set } = mountBoundPanel({ fields: [F_AT], record: sameRecord('rec_A'), onPatch: vi.fn() })
     await flushUi()
@@ -787,6 +818,68 @@ describe('MetaRecordFieldsPanel — a control reused for the next record shows t
     set({ record: sameRecord('rec_B') })
     await flushUi()
     expect(input.value).toBe('')
+  })
+
+  it('a blurred invalid date-time does not keep its local error across read-only or the next record, and a server error still shows', async () => {
+    const serverError = 'Server rejected this time'
+    const { isZh } = useLocale()
+    const localError = metaCoreLabel('cell.dateTimeInvalid', isZh.value)
+    const onPatch = vi.fn()
+    const { container, set } = mountBoundPanel({
+      fields: [F_AT],
+      record: sameRecord('rec_A'),
+      fieldErrors: { fld_at: serverError },
+      onPatch,
+    })
+    await flushUi()
+    const box = () => container.querySelector<HTMLInputElement>('input#drawer_field_fld_at[data-meta-datetime-input]')
+    const alert = () => container.querySelector<HTMLElement>('[data-test="drawer-field-error"][data-field-id="fld_at"]')
+    expect(alert()?.textContent).toBe(serverError)
+
+    const input = box()!
+    input.value = 'not-a-time'
+    input.dispatchEvent(new Event('input'))
+    await flushUi()
+    expect(alert()?.textContent).toBe(serverError)
+    expect(onPatch).not.toHaveBeenCalled()
+    input.dispatchEvent(new FocusEvent('blur'))
+    await flushUi()
+    expect(onPatch).not.toHaveBeenCalled()
+    expect(input.value).toBe('not-a-time')
+    expect(alert()?.textContent).toBe(localError)
+    expect(input.getAttribute('aria-invalid')).toBe('true')
+
+    set({ fieldPermissions: { fld_at: { visible: true, readOnly: true } } })
+    await flushUi()
+    expect(box()).toBeNull()
+    expect(alert()?.textContent).toBe(serverError)
+
+    set({ record: sameRecord('rec_B') })
+    await flushUi()
+    expect(box()).toBeNull()
+    expect(alert()?.textContent).toBe(serverError)
+
+    set({
+      record: sameRecord('rec_C'),
+      fieldPermissions: { fld_at: { visible: true, readOnly: false } },
+    })
+    await flushUi()
+    const mounted = box()!
+    expect(mounted.value).toBe('')
+    expect(alert()?.textContent).toBe(serverError)
+    mounted.value = 'not-a-time'
+    mounted.dispatchEvent(new Event('input'))
+    mounted.dispatchEvent(new FocusEvent('blur'))
+    await flushUi()
+    expect(alert()?.textContent).toBe(localError)
+    mounted.focus()
+    set({ record: sameRecord('rec_D') })
+    await flushUi()
+    expect(box()).toBe(mounted)
+    expect(document.activeElement).toBe(mounted)
+    expect(mounted.value).toBe('')
+    expect(alert()?.textContent).toBe(serverError)
+    expect(onPatch).not.toHaveBeenCalled()
   })
 })
 
@@ -812,7 +905,6 @@ describe('MetaRecordFieldsPanel — a text box keeps its typing across its own c
     ['a QR code box', { id: 'fld_qr', name: 'QR', type: 'qrcode' }, 'n2', 'n2XQQ', 'n2X', 'n2XQQ'],
     ['a location box', { id: 'fld_loc', name: 'Place', type: 'location' }, 'n2', 'n2XQQ', 'n2X', { address: 'n2XQQ' }],
     ['a number box', F_NUM, 12, '123', 1, 123],
-    ['a date box', { id: 'fld_day', name: 'Day', type: 'date' }, '2031-01-02', '2031-01-09', '2031-01-05', '2031-01-09'],
   ] as const
   const boxRecord = (field: { id: string; type: string }, id: string, stored: unknown, version = 1) =>
     ({ id, version, data: { [field.id]: field.type === 'location' ? { address: stored } : stored } }) as unknown as MetaRecord
@@ -876,33 +968,27 @@ describe('MetaRecordFieldsPanel — a text box keeps its typing across its own c
     expect(box.value).toBe('n2')
   })
 
-  it('a draft the box cannot read (a half-typed date, a number box\'s "-") is typing: a value that lands, or the redraw after its own commit, does not clear it', async () => {
+  it('an invalid date stays visible, shows an error, and does not patch the previous day or an empty one', async () => {
     const F_DAY = { id: 'fld_day', name: 'Day', type: 'date' } as unknown as MetaField
     const dayRecord = (day: string | null, version: number) => ({ id: 'rec_A', version, data: { fld_day: day } }) as unknown as MetaRecord
     const onPatch = vi.fn()
     const { container, set } = mountBoundPanel({ fields: [F_DAY], record: dayRecord('2031-01-02', 1), onPatch })
     await flushUi()
     const box = container.querySelector<HTMLInputElement>('#drawer_field_fld_day')!
-    const validity = { badInput: false }
-    Object.defineProperty(box, 'validity', { get: () => validity, configurable: true })
-    box.focus()
-    // the day half-typed: the box reads "" and fires its change (the drawer saves "", as before)
-    validity.badInput = true
-    box.value = ''
-    box.dispatchEvent(new Event('change'))
-    expect(onPatch.mock.calls).toEqual([['fld_day', '']])
-    const writes = countWrites(box)
-    // the server's answer (the date it took), then a value from elsewhere
-    set({ record: dayRecord(null, 2) })
+    expect(box.id).toBe('drawer_field_fld_day')
+    box.value = '2027-02-29'
+    box.dispatchEvent(new Event('input', { bubbles: true }))
+    box.dispatchEvent(new Event('change', { bubbles: true }))
     await flushUi()
-    set({ record: dayRecord('2031-03-04', 3) })
+    expect(onPatch).not.toHaveBeenCalled()
+    expect(box.value).toBe('2027-02-29')
+    box.dispatchEvent(new FocusEvent('focusout', { bubbles: true }))
     await flushUi()
-    expect(writes()).toBe(0)
-    // typed in full: committed
-    validity.badInput = false
-    box.value = '2031-01-09'
-    box.dispatchEvent(new Event('change'))
-    expect(onPatch.mock.calls).toEqual([['fld_day', ''], ['fld_day', '2031-01-09']])
+    expect(container.querySelector('[data-ms-date-error]')?.textContent).toMatch(/Date is not valid|日期无效/)
+    set({ record: dayRecord('2031-01-02', 2) })
+    await flushUi()
+    expect(container.querySelector<HTMLInputElement>('#drawer_field_fld_day')!.value).toBe('2027-02-29')
+    expect(onPatch).not.toHaveBeenCalled()
   })
 
   it('a box left holding a draft it cannot read is written on the next redraw, also when the stored value is empty (the draft goes, the stored value shows)', async () => {
@@ -936,6 +1022,165 @@ describe('MetaRecordFieldsPanel — a text box keeps its typing across its own c
     box.value = ''
     box.dispatchEvent(new Event('change'))
     expect(onPatch.mock.calls).toEqual([['fld_day', '']])
+  })
+
+  it('a typed day and a picked day each patch once, and turning the month does not', async () => {
+    const onPatch = vi.fn()
+    const F_DAY = { id: 'fld_day', name: 'Day', type: 'date' } as unknown as MetaField
+    const { container } = mountBoundPanel({ fields: [F_DAY], record: { id: 'rec_A', version: 1, data: { fld_day: '2031-01-02' } } as unknown as MetaRecord, onPatch })
+    await flushUi()
+    const box = container.querySelector<HTMLInputElement>('#drawer_field_fld_day')!
+    box.value = '20261225'
+    box.dispatchEvent(new Event('input', { bubbles: true }))
+    box.dispatchEvent(new Event('change', { bubbles: true }))
+    await flushUi()
+    expect(onPatch.mock.calls).toEqual([['fld_day', '2026-12-25']])
+    expect(box.value).toBe('2026-12-25')
+    ;(container.querySelector('[data-ms-date-button]') as HTMLButtonElement).click()
+    await flushUi()
+    ;(container.querySelector('.ms-cal__nav button:last-child') as HTMLButtonElement).click()
+    await flushUi()
+    expect(onPatch).toHaveBeenCalledTimes(1)
+    ;(container.querySelector('[data-date="2027-01-02"]') as HTMLButtonElement).click()
+    await flushUi()
+    expect(onPatch.mock.calls).toEqual([['fld_day', '2026-12-25'], ['fld_day', '2027-01-02']])
+    ;(container.querySelector('[data-ms-date-button]') as HTMLButtonElement).click()
+    await flushUi()
+    ;(container.querySelector('[data-date="2027-01-02"]') as HTMLButtonElement).click()
+    await flushUi()
+    expect(onPatch).toHaveBeenCalledTimes(2)
+  })
+
+  it('switching record or field drops the date draft and does not patch it onto the next value', async () => {
+    const onPatch = vi.fn()
+    const F_DAY = { id: 'fld_day', name: 'Day', type: 'date' } as unknown as MetaField
+    const F_OTHER = { id: 'fld_other', name: 'Other', type: 'date' } as unknown as MetaField
+    const { container, set } = mountBoundPanel({
+      fields: [F_DAY, F_OTHER],
+      record: { id: 'rec_A', version: 1, data: { fld_day: '2031-01-02', fld_other: '2031-02-02' } } as unknown as MetaRecord,
+      onPatch,
+    })
+    await flushUi()
+    const day = () => container.querySelector<HTMLInputElement>('#drawer_field_fld_day')!
+    const other = () => container.querySelector<HTMLInputElement>('#drawer_field_fld_other')!
+    day().value = '2027-02-29'
+    day().dispatchEvent(new Event('input', { bubbles: true }))
+    await flushUi()
+    expect(other().value).toBe('2031-02-02')
+    expect(onPatch).not.toHaveBeenCalled()
+    set({ record: { id: 'rec_B', version: 1, data: { fld_day: '2031-01-02', fld_other: '2031-04-04' } } as unknown as MetaRecord })
+    await flushUi()
+    expect(day().value).toBe('2031-01-02')
+    expect(other().value).toBe('2031-04-04')
+    expect(onPatch).not.toHaveBeenCalled()
+  })
+
+  it('cancels a keyboard date edit without closing the drawer or losing focus', async () => {
+    const onPatch = vi.fn()
+    const { container } = mountBoundPanel({
+      fields: [{ id: 'fld_day', name: 'Day', type: 'date' } as MetaField],
+      record: { id: 'rec_A', version: 1, data: { fld_day: '2031-01-02' } } as MetaRecord,
+      onPatch,
+    })
+    await flushUi()
+    const input = () => container.querySelector<HTMLInputElement>('#drawer_field_fld_day')!
+    const close = vi.fn()
+    container.addEventListener('keydown', close)
+    input().focus()
+    input().value = '20261225'
+    input().dispatchEvent(new Event('input', { bubbles: true }))
+    await flushUi()
+    const escape = () => input().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    escape()
+    await flushUi()
+    expect(onPatch).not.toHaveBeenCalled()
+    expect(close).not.toHaveBeenCalled()
+    expect(input().value).toBe('2031-01-02')
+    expect(document.activeElement).toBe(input())
+    escape()
+    expect(close).toHaveBeenCalledOnce()
+  })
+
+  it('confirms a second clear after blurring an invalid replacement', async () => {
+    const onPatch = vi.fn()
+    const { container } = mountBoundPanel({
+      fields: [{ id: 'fld_day', name: 'Day', type: 'date' } as MetaField],
+      record: { id: 'rec_A', version: 1, data: { fld_day: '2031-01-02' } } as MetaRecord,
+      onPatch,
+    })
+    await flushUi()
+    const input = container.querySelector<HTMLInputElement>('#drawer_field_fld_day')!
+    for (const [index, value] of ['', '2027-02-29', ''].entries()) {
+      expect(onPatch).not.toHaveBeenCalled()
+      input.value = value
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      if (index > 0) input.dispatchEvent(new Event('change', { bubbles: true }))
+      await flushUi()
+    }
+    expect(onPatch.mock.calls).toEqual([['fld_day', '']])
+  })
+
+  it('clearing a stored day and typing does not patch until the new day is confirmed', async () => {
+    const onPatch = vi.fn()
+    const F_DAY = { id: 'fld_day', name: 'Day', type: 'date' } as unknown as MetaField
+    const { container } = mountBoundPanel({
+      fields: [F_DAY],
+      record: { id: 'rec_A', version: 1, data: { fld_day: '2031-01-02' } } as unknown as MetaRecord,
+      onPatch,
+    })
+    await flushUi()
+    const box = container.querySelector<HTMLInputElement>('#drawer_field_fld_day')!
+    box.value = ''
+    box.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushUi()
+    expect(onPatch).not.toHaveBeenCalled()
+    box.value = '2027-02-29'
+    box.dispatchEvent(new Event('input', { bubbles: true }))
+    box.dispatchEvent(new Event('change', { bubbles: true }))
+    await flushUi()
+    expect(onPatch).not.toHaveBeenCalled()
+    expect(box.value).toBe('2027-02-29')
+    box.value = '20261228'
+    box.dispatchEvent(new Event('input', { bubbles: true }))
+    await flushUi()
+    expect(onPatch).not.toHaveBeenCalled()
+    // Vue ignores an event stamped during the same millisecond as listener registration.
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 1)
+    try {
+      box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    } finally {
+      clock.mockRestore()
+    }
+    await flushUi()
+    expect(onPatch.mock.calls).toEqual([['fld_day', '2026-12-28']])
+  })
+
+  it('Escape on an open date-time trigger closes the panel and does not leave the drawer', async () => {
+    const onPatch = vi.fn()
+    const F_AT = { id: 'fld_at', name: 'When', type: 'dateTime' } as unknown as MetaField
+    const { container } = mountBoundPanel({
+      fields: [F_AT],
+      record: { id: 'rec_A', version: 1, data: { fld_at: '2026-01-15T00:00:00.000Z' } } as unknown as MetaRecord,
+      onPatch,
+    })
+    await flushUi()
+    const seen: KeyboardEvent[] = []
+    container.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') seen.push(event)
+    })
+    const trigger = container.querySelector('[data-meta-datetime-picker-trigger]') as HTMLButtonElement
+    trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    trigger.click()
+    await flushUi()
+    expect(document.body.querySelector('[data-meta-datetime-picker-panel]')).not.toBeNull()
+    trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    await flushUi()
+    expect(seen).toHaveLength(0)
+    expect(document.body.querySelector('[data-meta-datetime-picker-panel]')).toBeNull()
+    expect(onPatch).not.toHaveBeenCalled()
+    trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    expect(seen).toHaveLength(1)
+    expect(seen[0]?.defaultPrevented).toBe(false)
   })
 
   it('a value that landed while the box held typing is dropped once another value is written (typing undone, then a newer one lands)', async () => {

@@ -49,6 +49,28 @@
 /** @type {FlagSpec[]} */
 export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
   {
+    key: 'AUTH_SELF_REGISTRATION_ENABLED',
+    type: 'boolean',
+    activationValue: 'true',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'high',
+    purpose:
+      "Lets anyone who can reach the server create an account through POST /api/auth/register and be signed in at once. Default OFF; exact literal 'true' only, read per request. OFF: 403 SELF_REGISTRATION_DISABLED before the rate limit and before any database access. Accounts made by an administrator, an invitation or directory sync do not depend on it.",
+    source: 'packages/core-backend/src/routes/auth.ts#requireSelfRegistrationEnabled',
+  },
+  {
+    key: 'AUTH_TRUSTED_PROXY_COUNT',
+    type: 'numeric',
+    activationValue: 'numeric (default 1; 0 to 5, else the default)',
+    dependsOn: [],
+    conflictsWith: [],
+    danger: 'medium',
+    purpose:
+      "How many of our own proxies are in front of the backend: the sign-in rate limits and session records take the caller's address that many entries from the right of X-Forwarded-For. Too low behind a second proxy makes every user share one address (a shared DingTalk container login limit); too high lets a caller choose the address. 0 ignores the header.",
+    source: 'packages/core-backend/src/auth/client-address.ts#resolveTrustedProxyCount',
+  },
+  {
     key: 'ATTENDANCE_APPROVAL_CENTER_ENABLED',
     type: 'boolean',
     activationValue: 'true',
@@ -1610,7 +1632,7 @@ export const GLOBAL_HISTORY_FLAG_MANIFEST = Object.freeze([
     conflictsWith: [],
     danger: 'high',
     purpose:
-      "MO-A2b (multi-organization ADR v5 A.2, C.0). Default OFF; only the byte-exact literal 'true' turns it on (no trim, no case folding). Strict multi-organization mode needs it AND the build seal MULTI_ORG_ISOLATION_BUILD_COMPLETE, which stays false until MO-S3, so on builds before MO-S3 it never makes a process strict. On: the platform administrator may close the organization registry (POST /api/admin/orgs/registry/close, one way); off, that command answers 409 MULTI_ORG_DISABLED before any read. It never relaxes the database and never reopens a fenced process: once the persisted multi_org_data latch is down, a process that is not strict serves only health, session and platform-organization endpoints and starts no consumer, whatever this variable says. Every process must carry the same value. Turning it on, and closing the registry, are separate owner decisions.",
+      "MO-A2b (multi-organization ADR v5 A.2, C.0). Default OFF; only the byte-exact literal 'true' turns it on (no trim, no case folding). Strict multi-organization mode needs it AND the build seal MULTI_ORG_ISOLATION_BUILD_COMPLETE, which stays false until MO-S3, so on builds before MO-S3 it never makes a process strict. On: the platform administrator may close the organization registry (POST /api/admin/orgs/registry/close, one way); off, that command answers 409 MULTI_ORG_DISABLED before any read. It never relaxes the database and never reopens a fenced process: once the persisted multi_org_data latch is down, a process that is not strict serves only health, session and platform-organization endpoints and starts no consumer, whatever this variable says. Every process must carry the same value. Turning it on, and closing the registry, are separate owner decisions. MO-A3a: it also gates POST /api/admin/orgs/rules/single-home (the persisted `single_home` rule between shadow and enforcing); off, that route answers 409 MULTI_ORG_DISABLED.",
     source: 'packages/core-backend/src/org/multi-org-mode.ts#isMultiOrgEnabled',
   },
 ])

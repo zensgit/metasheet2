@@ -7,10 +7,14 @@ import { BatchPushError, type BatchQuery } from './batch-push'
 import { canReadApprovalTemplateForAutomation } from './automation-approval-template-access'
 import { supportsBatchOwners } from './batch-workflow'
 
-export async function loadBatchWorkflowTemplate(query: BatchQuery, templateId: string, userId: string) {
+export async function assertWorkflowReadable(query: BatchQuery, templateId: string, userId: string) {
   if (!await canReadApprovalTemplateForAutomation(query, templateId, userId)) {
-    throw new BatchPushError(403, 'FORBIDDEN', '没有操作这些记录的权限')
+    throw new BatchPushError(403, 'FORBIDDEN', '当前账号没有查看审批流程的权限，请联系管理员开通。')
   }
+}
+
+export async function loadBatchWorkflowTemplate(query: BatchQuery, templateId: string, userId: string) {
+  await assertWorkflowReadable(query, templateId, userId)
   const template = (await query(`SELECT d.id,t.name,t.active_version_id,t.latest_version_id,v.form_schema,d.runtime_graph FROM approval_templates t
     JOIN approval_template_versions v ON v.id=t.active_version_id
     JOIN approval_published_definitions d ON d.template_version_id=v.id

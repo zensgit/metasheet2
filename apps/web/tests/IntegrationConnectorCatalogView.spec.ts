@@ -212,6 +212,18 @@ describe('IntegrationConnectorCatalogView', () => {
     expect(root.querySelector('[data-testid="connector-card-connection-sys_1"]')?.textContent).toContain('连得上')
   })
 
+  it('shows when the connection was last tested on the clock of the person, not in UTC', async () => {
+    const hours = vi.spyOn(Date.prototype, 'getHours').mockReturnValue(10)
+    const tested = new Date('2026-08-30T02:00:00.000Z')
+    try {
+      defaultFetch()
+      expect((await mount()).textContent)
+        .toContain(`上次测试 2026-08-${tested.getDate()} 10:${String(tested.getMinutes()).padStart(2, '0')}`)
+    } finally {
+      hours.mockRestore()
+    }
+  })
+
   it('renders the empty state when no systems are connected', async () => {
     defaultFetch({ systems: [], configs: [] })
     const root = await mount()
@@ -262,6 +274,26 @@ describe('IntegrationConnectorCatalogView', () => {
     expect(root.textContent).not.toContain('10.0.0.8')
   })
 
+  it.each([
+    ['zh-CN', 403, 'CONNECTION_TEST_OWNER_ONLY', '只有连接的所有者能测试这个连接'],
+    ['en', 403, 'CONNECTION_TEST_OWNER_ONLY', 'Only the owner of this connection can test it'],
+    ['zh-CN', 500, 'INTERNAL_ERROR', '连接测试未通过'],
+  ])('says in %s what a refused test (%i %s) means', async (locale, status, code, expected) => {
+    useLocale().setLocale(locale)
+    defaultFetch()
+    const baseFetch = apiFetchMock.getMockImplementation()
+    apiFetchMock.mockImplementation(async (url: string, init?: RequestInit) => (
+      String(url).includes('/api/integration/external-systems/sys_1/test')
+        ? errorResponse(status, code, 'raw server message')
+        : baseFetch?.(url, init)
+    ))
+    const root = await mount()
+    ;(root.querySelector('[data-testid="connector-card-test-sys_1"]') as HTMLElement).click()
+    await flushUi()
+    expect(root.querySelector('[data-testid="connector-card-sys_1"]')?.textContent).toContain(expected)
+    expect(root.textContent).not.toContain('raw server message')
+  })
+
   it('reloads connected systems when the wizard reports a saved system or closes', async () => {
     let overviewCalls = 0
     apiFetchMock.mockImplementation(async (url: string) => {
@@ -294,13 +326,15 @@ describe('IntegrationConnectorCatalogView', () => {
     defaultFetch({
       configs: [
         approvedConfig(),
+        approvedConfig({ id: 'cfg_one', object: 'dbo.items', mode: 'single_record' }),
         approvedConfig({ id: 'cfg_draft', object: '草稿对象', status: 'draft', mode: 'list_page' }),
       ],
     })
     const root = await mount()
     const ops = root.querySelector('[data-testid="connector-card-ops-sys_1"]')?.textContent ?? ''
     expect(ops).toContain('读取 物料（snapshot）')
-    expect(root.querySelector('[data-testid="connector-card-ops-state-sys_1"]')?.textContent?.trim()).toBe('有可用操作（1）')
+    expect(ops).toContain('读取 dbo.items（单条）')
+    expect(root.querySelector('[data-testid="connector-card-ops-state-sys_1"]')?.textContent?.trim()).toBe('有可用操作（2）')
     expect(ops).not.toContain('草稿对象')
     expect(ops).not.toContain('secret-content-key')
     expect(ops).not.toContain('sys_1')
@@ -311,6 +345,36 @@ describe('IntegrationConnectorCatalogView', () => {
     const root = await mount()
     const link = root.querySelector('[data-testid="connector-catalog-advanced"]') as HTMLAnchorElement | null
     expect(link?.getAttribute('href')).toBe('/integrations/workbench/advanced')
+  })
+
+  it.each([
+    ['follows a linked wizard that the cards push down', false, 2],
+    ['leaves somebody alone who has moved on from a linked wizard', true, 1],
+  ])('%s', async (_label, movedOn, scrolls) => {
+    let scrolled = 0
+    // jsdom has no scrollIntoView.
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: () => { scrolled += 1 } })
+    try {
+      defaultFetch()
+      const baseFetch = apiFetchMock.getMockImplementation()
+      let finish!: () => void
+      apiFetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+        if (String(url).startsWith('/api/integration/hub/overview')) await new Promise<void>((resolve) => { finish = resolve })
+        return baseFetch?.(url, init)
+      })
+      const root = await mount('/integrations/workbench?connect=sql')
+      expect(root.querySelector('[data-testid="connector-wizard-stub"]')?.getAttribute('data-kind')).toBe('sql')
+      expect(root.querySelector('[data-testid="connector-card-sys_1"]')).toBeNull()
+      if (movedOn) (document.activeElement as HTMLElement).blur()
+      const focused = document.activeElement
+      finish()
+      await flushUi()
+      expect(root.querySelector('[data-testid="connector-card-sys_1"]')).not.toBeNull()
+      expect(scrolled).toBe(scrolls)
+      expect(document.activeElement).toBe(focused)
+    } finally {
+      delete (HTMLElement.prototype as { scrollIntoView?: unknown }).scrollIntoView
+    }
   })
 
   it('opens the wizard when ?connect=sql is present', async () => {
@@ -378,7 +442,7 @@ describe('IntegrationConnectorCatalogView', () => {
     ;(root.querySelector('[data-testid="connector-card-disable-sys_1"]') as HTMLElement).click()
     await flushUi()
     expect(String(confirmSpy.mock.calls[0]?.[0])).toContain('物料')
-    expect(String(confirmSpy.mock.calls[0]?.[0])).toContain('会被拒绝')
+    expect(String(confirmSpy.mock.calls[0]?.[0])).toContain('已批准的读取会被拒绝；备料的拉取仍会读它')
     expect(root.textContent).toContain('已停用')
     confirmSpy.mockRestore()
     expect(root.querySelector('[data-testid="connector-card-enable-sys_1"]')).toBeTruthy()
@@ -405,10 +469,13 @@ describe('IntegrationConnectorCatalogView', () => {
       throw new Error(`unexpected URL ${url}`)
     })
     const root = await mount()
-    expect(root.querySelector('[data-testid="connector-card-disabled-sys_1"]')?.textContent).toContain('已停用')
+    // hubSystem() passed its last test, which must not hide that it is switched off.
+    const connection = () => root.querySelector('[data-testid="connector-card-connection-sys_1"]')
+    expect(connection()?.textContent?.trim()).toBe('已停用')
+    expect(connection()?.getAttribute('data-connection')).toBe('disabled')
     ;(root.querySelector('[data-testid="connector-card-enable-sys_1"]') as HTMLElement).click()
     await flushUi()
-    expect(root.querySelector('[data-testid="connector-card-disabled-sys_1"]')).toBeNull()
+    expect(connection()?.textContent?.trim()).toBe('连得上')
     expect(root.querySelector('[data-testid="connector-card-disable-sys_1"]')).toBeTruthy()
   })
 
@@ -657,7 +724,7 @@ describe('IntegrationConnectorCatalogView', () => {
     const root = await mount()
     const connection = root.querySelector('[data-testid="connector-card-connection-sys_1"]')
     const ops = root.querySelector('[data-testid="connector-card-ops-state-sys_1"]')
-    expect(connection?.textContent?.trim()).toBe('未测试')
+    expect(connection?.textContent?.trim()).toBe('未在这里测试过')
     expect(connection?.getAttribute('data-connection')).toBe('untested')
     expect(ops?.textContent?.trim()).toBe('有可用操作（2）')
     expect(connection).not.toBe(ops)
@@ -728,7 +795,7 @@ describe('IntegrationConnectorCatalogView', () => {
     await flushUi()
     const text = String(confirmSpy.mock.calls[0]?.[0])
     expect(text).toContain('没能查到使用情况')
-    expect(text).toContain('会被拒绝')
+    expect(text).toContain('已批准的读取会被拒绝；备料的拉取仍会读它')
     expect(text).not.toContain('当前没有')
     expect(text).not.toContain('没有人')
     expect(text).not.toContain('暂无')
@@ -757,7 +824,8 @@ describe('IntegrationConnectorCatalogView', () => {
       { workspaceId: null },
       { tenantId: 'default', workspaceId: 'ws-current' },
     )
-    expect(reason.length).toBeGreaterThan(0)
+    expect(reason).toContain('所有工作区共用这条连接')
+    expect(reason).toContain('「测试连接」仍可用')
     const blockedTechnical = {
       ...hubSystem().technical,
       systemId: 'sys_blocked',
@@ -848,6 +916,8 @@ describe('IntegrationConnectorCatalogView', () => {
     input.dispatchEvent(new Event('input'))
     ;(root.querySelector('[data-testid="connector-card-rename-save-sys_1"]') as HTMLElement).click()
     await flushUi()
+    expect(root.querySelector('[data-testid="connector-card-rename-input-sys_1"]')).toBeNull()
+    expect(root.querySelector('[data-testid="connector-card-action-sys_1"]')?.textContent).toContain('已改名')
     expect(posts).toEqual([{
       tenantId: 'default',
       workspaceId: null,
@@ -856,6 +926,21 @@ describe('IntegrationConnectorCatalogView', () => {
       kind: 'data-source:sql-readonly',
       role: 'source',
     }])
+  })
+
+  it('keeps the form open and refuses a visible duplicate before saving', async () => {
+    defaultFetch({ systems: [hubSystem(), hubSystem({ id: 'sys_2', name: 'Other' })] })
+    const root = await mount()
+    root.querySelector<HTMLButtonElement>('[data-testid="connector-card-rename-sys_1"]')!.click()
+    await flushUi()
+    const input = root.querySelector<HTMLInputElement>('[data-testid="connector-card-rename-input-sys_1"]')!
+    input.value = ' Other '
+    input.dispatchEvent(new Event('input'))
+    root.querySelector<HTMLButtonElement>('[data-testid="connector-card-rename-save-sys_1"]')!.click()
+    await flushUi()
+    expect(root.textContent).toContain('已有同名连接，请换一个名称。')
+    expect(input.isConnected).toBe(true)
+    expect(apiFetchMock.mock.calls.some(([, init]) => (init as RequestInit | undefined)?.method === 'POST')).toBe(false)
   })
 
   it('shows the shared name-conflict sentence when a rename hits that code', async () => {
@@ -971,6 +1056,35 @@ describe('IntegrationConnectorCatalogView', () => {
     expect(get('sql-read-panel')).toBeNull()
   })
 
+  it.each([
+    ['the read set-up', '', 'connector-card-read-setup-sys_1', 'sql-read-panel'],
+    ['the wizard', '', 'connector-catalog-add', 'connector-wizard-stub'],
+    ['the wizard opened by a link', '?connect=sql', null, 'connector-wizard-stub'],
+  ])('scrolls to %s below the cards and moves the focus into it', async (_label, query, opener, form) => {
+    const scrolled: { form: Element; cardsShown: boolean }[] = []
+    // jsdom has no scrollIntoView.
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', {
+      configurable: true,
+      value(this: HTMLElement) {
+        scrolled.push({ form: this, cardsShown: document.querySelector('[data-testid="connector-card-sys_1"]') !== null })
+      },
+    })
+    try {
+      defaultFetch()
+      const root = await mount(`/integrations/workbench${query}`)
+      if (opener) (root.querySelector(`[data-testid="${opener}"]`) as HTMLElement).click()
+      await flushUi()
+      const opened = root.querySelector(`[data-testid="${form}"]`)
+      expect(opened).not.toBeNull()
+      const last = scrolled[scrolled.length - 1]
+      expect(last.form).toBe(opened)
+      expect(last.cardsShown).toBe(true)
+      expect(opened?.contains(document.activeElement)).toBe(true)
+    } finally {
+      delete (HTMLElement.prototype as { scrollIntoView?: unknown }).scrollIntoView
+    }
+  })
+
   it('a reader can look at tables but not test, save or approve', async () => {
     defaultFetch()
     const root = await mount()
@@ -1009,7 +1123,7 @@ describe('IntegrationConnectorCatalogView', () => {
       unsharedBlock: true,
       shareWithoutWrite: false,
       unshareWithoutWrite: true,
-      sharedStatus: '已共享给本租户内有集成读权限的成员',
+      sharedStatus: '已共享：本租户内有集成读权限、又能编辑自动化规则的成员，可以在规则里使用所有者批准的读取',
     })
   })
 
@@ -1139,7 +1253,7 @@ describe('IntegrationConnectorCatalogView', () => {
     confirmSpy.mockRestore()
     expect({ prompts, requestCount, forbiddenScopeCopy }).toEqual({
       prompts: [
-        '开启共享「PLM 只读桥」？本租户内有集成读权限的成员只能在自动化规则里使用已批准的读取；读取数据时使用你的数据库账号，不能直接查询你的数据库。',
+        '开启共享「PLM 只读桥」？本租户内有集成读权限、又能编辑自动化规则的成员，只能在规则里使用由你批准的读取；读取数据时使用你的数据库账号，但不能直接查询你的数据库。',
         '取消共享「PLM 只读桥」？其他成员用到这个连接的规则会停止。重新共享后，那些规则也要各自重新保存一次才能继续。',
       ],
       requestCount: 0,
@@ -1243,12 +1357,12 @@ describe('IntegrationConnectorCatalogView', () => {
       shared: false,
       button: 'Share',
       status: null,
-      prompt: 'Share "PLM 只读桥"? Members of this tenant with integration read permission can only use approved reads in automation rules. Reads use your database account; they cannot query your database directly.',
+      prompt: 'Share "PLM 只读桥"? Members of this tenant who have integration read permission and can edit automation rules can use only the reads you approved, and only in rules. Reads use your database account; those members cannot query your database directly.',
     },
     {
       shared: true,
       button: 'Stop sharing',
-      status: 'Shared with members of this tenant who have integration read permission',
+      status: 'Shared: members of this tenant with integration read permission who can edit automation rules may use the reads its owner approved',
       prompt: 'Stop sharing "PLM 只读桥"? Rules owned by other members that use this connection will stop. After you share it again, each of those rules must be saved again before it can continue.',
     },
   ])('uses English sharing controls and confirmation when shared=$shared', async (entry) => {
@@ -1350,7 +1464,7 @@ describe('IntegrationConnectorCatalogView', () => {
       adapters: [],
     })
     const root = await mount()
-    expect(root.querySelector('[data-testid="connector-card-connection-sys_1"]')?.textContent?.trim()).toBe('Not tested')
+    expect(root.querySelector('[data-testid="connector-card-connection-sys_1"]')?.textContent?.trim()).toBe('Not tested here')
     expect(root.querySelector('[data-testid="connector-card-flow-sys_1"]')?.textContent?.trim()).toBe('Cannot be used in a flow yet')
     expect(root.querySelector('[data-testid="connector-card-sql-note-sys_1"]')?.textContent?.trim())
       .toBe('To change the database, create a new connection.')

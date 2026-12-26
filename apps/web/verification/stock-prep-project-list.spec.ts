@@ -328,7 +328,7 @@ test('桌面项目列表按名称与状态筛选、清空，再由表设置进�
   await expect(page.getByTestId('stock-prep-project-board-status')).toBeVisible()
   await expect(page.getByTestId('stock-prep-project-yida-admin-only')).toContainText('请联系平台管理员')
   await expect(page.getByTestId('stock-prep-project-board-yida')).toHaveCount(0)
-  await expect(page.getByTestId('stock-prep-project-board-yida-preview-toggle')).toHaveCount(0)
+  await expect(page.getByTestId('stock-prep-project-yida-toggle')).toHaveCount(0)
   await page.screenshot({ path: testInfo.outputPath('single-project-board.png') })
   const switchButton = page.getByTestId('stock-prep-project-board-switch')
   await switchButton.focus()

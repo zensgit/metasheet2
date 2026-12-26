@@ -8,12 +8,14 @@ import { authService } from '../../src/auth/AuthService'
 import { resolveRuntimeJwtSecret } from '../../src/security/auth-runtime-config'
 import { secretManager } from '../../src/security/SecretManager'
 
+import { assertAuthorizationOperationReadReady } from '../../src/admin/authorization-operation-fence'
 import { HARD_DELETE_CONFIRM_TEXT } from '../../src/admin/user-batch-plan'
 import { countLivePlatformAdmins, isLastSignInPlatformAdmin, lockPlatformAdminInvariant } from '../../src/admin/user-recycle'
 import { PENDING_ACTIVATE_BYPASS_FORBIDDEN_CODE } from '../../src/auth/user-activation'
 import { query } from '../../src/db/pg'
 import { bumpSubjectAuthorizationVersions } from '../../src/multitable/authz-version-protocol'
 import { authenticate } from '../../src/middleware/auth'
+import { AUTHORIZATION_INPUT_STATEMENTS } from '../../src/rbac/authorization-input-lock'
 import { lockNamespaceAdmissionWrites } from '../../src/rbac/namespace-admission'
 import { isAdmin } from '../../src/rbac/service'
 import { adminUsersRouter } from '../../src/routes/admin-users'
@@ -109,6 +111,17 @@ function update(actorId: string, items: Array<Record<string, unknown>>) {
 }
 
 describe('batch review regressions against migrated synthetic PostgreSQL', () => {
+  // This lane runs on postgres:15-alpine, the image of our compose files. If a migration or the image changes what the
+  // check reads, every role and permission change on such an installation would answer 503.
+  it('accepts this database for role and permission changes', async () => {
+    const client = new Client({ connectionString: process.env.DATABASE_URL })
+    await client.connect()
+    try {
+      await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY')
+      expect(await assertAuthorizationOperationReadReady((sql, params) => client.query(sql, params), AUTHORIZATION_INPUT_STATEMENTS.worldSharedTry)).toBe(true)
+    } finally { await client.end() }
+  })
+
   it.each(['create', 'update', 'disable', 'delete'])('rejects a non-administrator at the production batch %s gate', async (operation) => {
     const actorId = await seedUser()
     const targetId = await seedUser()

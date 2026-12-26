@@ -83,6 +83,14 @@ describe('what the plugin returns is re-checked', () => {
     }
   })
 
+  it('callRead: a whole number that lost its last digits fails the read and says why', () => {
+    const read = (cell: unknown) => sanitizeConnectionCallResult({ ...good, data: { columns: ['a'], rows: [{ a: 1 }, { a: cell }] } })
+    expect(read(123456789012345678)).toEqual({
+      outcome: 'failed', reason: 'output_not_scalar', errorClass: 'CONNECTION_CALL_NUMBER_TOO_LONG', capReached: false, complete: false, durationMs: 3,
+    })
+    for (const cell of [Number.MAX_SAFE_INTEGER, -Number.MAX_SAFE_INTEGER, '123456789012345678', 1234567.891, null]) expect(read(cell).outcome).toBe('completed')
+  })
+
   it('a refusal keeps a code-shaped error class and never free text or data', () => {
     const base = { ...good, reason: 'source_error' }
     expect(sanitizeConnectionCallResult({ ...base, errorClass: 'READ_SOURCE_PROBE_TIMEOUT' })).toEqual({

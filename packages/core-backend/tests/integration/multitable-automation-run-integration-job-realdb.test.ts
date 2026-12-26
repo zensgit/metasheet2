@@ -1222,6 +1222,32 @@ describeIfDatabase('R-69 I6d fix round 2 (F1): a PATCH whose stored row changed 
     }
   }, 30_000)
 
+  test('a save made with the version that the rule was read with: taken while it is the stored one, else refused and nothing is written', async () => {
+    const name = `f1_version_${RUN}`
+    const created = await seedPlainCronRule(name)
+    const refused = { ok: false, error: { code: 'AUTOMATION_RULE_CHANGED' } }
+    const save = (backend: typeof A, suffix: string, version?: string) =>
+      settle(backend.service.updateRule(created.id, sheet, { name: `${name}_${suffix}` }, principalId, version))
+    const stored = async () => (await B.service.getRule(created.id))!
+    try {
+      // The page keeps what creating the rule answered and edits from there.
+      expect(await stored()).toMatchObject({ created_at: created.created_at, updated_at: created.updated_at })
+      expect(await save(B, 'first', created.updated_at)).toMatchObject({ ok: true })
+      expect(await save(A, 'late', created.updated_at)).toMatchObject(refused)
+      expect((await stored()).name).toBe(`${name}_first`)
+
+      const hold = A.holdNext()
+      const held = save(A, 'held', (await stored()).updated_at)
+      await hold.reached
+      expect(await save(B, 'between')).toMatchObject({ ok: true })
+      hold.release()
+      expect(await held).toMatchObject(refused)
+      expect((await stored()).name).toBe(`${name}_between`)
+    } finally {
+      await dropRule(created.id)
+    }
+  }, 30_000)
+
   test('the row version is strictly increasing: two saves stamped in the SAME millisecond (the app clock frozen) are two versions, so a write held across the second one is not written as it was', async () => {
     const rule = await seedPlainCronRule(`f1_same_ms_${RUN}`)
     // Only `Date` is faked (timers stay real): every `new Date()` in this process answers the same instant, one hour
