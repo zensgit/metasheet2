@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
@@ -144,6 +144,20 @@ test('a trial restores everything, compares it, and leaves nothing behind', { sk
   assert.match(run.text, /试恢复成功/)
   assert.match(run.text, /试验用的数据库已经删掉/)
   assert.deepEqual({ names: databases(), digest: query('site', DIGEST) }, was)
+})
+
+test('a live database of more than 700 MB is no problem', { skip }, () => {
+  // Only looks large: the size of a database is the size of the files in its directory.
+  const file = path.join(work, 'data', 'base', query('site', 'SELECT oid FROM pg_database WHERE datname = current_database()'), '999999999')
+  writeFileSync(file, '')
+  truncateSync(file, 800 * 1024 ** 2)
+  try {
+    const run = restore({})
+    assert.match(run.text, /现在的数据库：site（.*，8\d\d MB）/)
+    assert.equal(run.code, 0, run.text)
+  } finally {
+    rmSync(file)
+  }
 })
 
 test('a restore under a name of its own is the same as the original', { skip }, () => {
