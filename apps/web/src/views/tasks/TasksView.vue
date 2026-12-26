@@ -421,8 +421,8 @@
                 class="tasks-view__message"
                 data-testid="tasks-detail-comments-truncated"
               >{{ t.commentsTruncated }}</p>
-              <ul v-if="commentsResult.kind === 'ok'" data-testid="tasks-detail-comments-list">
-                <li v-for="comment in commentsResult.items" :key="comment.id" data-testid="tasks-detail-comment">
+              <ul v-if="commentsResult.kind === 'ok'" ref="commentsListRef" data-testid="tasks-detail-comments-list">
+                <li v-for="comment in commentsResult.items" :key="comment.id" :data-comment-id="comment.id" data-testid="tasks-detail-comment">
                   <template v-if="editingCommentId === comment.id">
                     <textarea v-model="editingCommentBody" data-testid="tasks-detail-comment-edit-input" :aria-label="t.commentEditLabel"></textarea>
                     <button
@@ -450,20 +450,38 @@
                     >{{ t.memberInactiveMark }}</span>
                     <time data-testid="tasks-detail-comment-time" :datetime="comment.createdAt">{{ formatViewerInstant(comment.createdAt, undefined, viewerLocale) }}</time>
                     <template v-if="canEditOwnComment(comment)">
-                      <button
-                        type="button"
-                        data-testid="tasks-detail-comment-edit"
-                        :aria-label="fmt.commentEditNamed(personName(comment.authorId))"
-                        :disabled="detailActionPending"
-                        @click="onStartEditComment(comment)"
-                      >{{ t.edit }}</button>
-                      <button
-                        type="button"
-                        data-testid="tasks-detail-comment-delete"
-                        :aria-label="fmt.commentDeleteNamed(personName(comment.authorId))"
-                        :disabled="detailActionPending"
-                        @click="onDeleteComment(comment.id)"
-                      >{{ t.delete }}</button>
+                      <template v-if="confirmingCommentDeleteId === comment.id">
+                        <span id="tasks-detail-comment-delete-prompt" data-testid="tasks-detail-comment-delete-prompt">{{ t.commentDeleteConfirmPrompt }}</span>
+                        <button
+                          type="button"
+                          data-testid="tasks-detail-comment-delete-confirm-yes"
+                          aria-describedby="tasks-detail-comment-delete-prompt"
+                          :disabled="detailActionPending"
+                          @click="onDeleteComment(comment.id)"
+                        >{{ t.deleteConfirm }}</button>
+                        <button
+                          type="button"
+                          data-testid="tasks-detail-comment-delete-confirm-cancel"
+                          :disabled="detailActionPending"
+                          @click="cancelCommentDeleteConfirm(comment.id)"
+                        >{{ t.cancel }}</button>
+                      </template>
+                      <template v-else>
+                        <button
+                          type="button"
+                          data-testid="tasks-detail-comment-edit"
+                          :aria-label="fmt.commentEditNamed(personName(comment.authorId))"
+                          :disabled="detailActionPending"
+                          @click="onStartEditComment(comment)"
+                        >{{ t.edit }}</button>
+                        <button
+                          type="button"
+                          data-testid="tasks-detail-comment-delete"
+                          :aria-label="fmt.commentDeleteNamed(personName(comment.authorId))"
+                          :disabled="detailActionPending"
+                          @click="openCommentDeleteConfirm(comment.id)"
+                        >{{ t.delete }}</button>
+                      </template>
                     </template>
                   </template>
                 </li>
@@ -1282,6 +1300,7 @@ type CommentsRenderState =
   | { kind: 'ok'; items: Comment[] }
   | { kind: 'error' }
 const commentsResult = ref<CommentsRenderState>({ kind: 'loading' })
+const commentsListRef = ref<HTMLElement | null>(null)
 // `true` when the last load stopped at the client's page bound with more comments on the server —
 // the list is then the OLDEST part of the thread and the template says so.
 const commentsTruncated = ref(false)
@@ -1289,6 +1308,7 @@ let commentsGeneration = 0
 const newCommentBody = ref('')
 const commentError = ref<string | null>(null)
 const editingCommentId = ref<string | null>(null)
+const confirmingCommentDeleteId = ref<string | null>(null)
 const editingCommentBody = ref('')
 const editCommentError = ref<string | null>(null)
 
@@ -2336,6 +2356,7 @@ async function onCreateComment(): Promise<void> {
 }
 
 function onStartEditComment(comment: Comment): void {
+  confirmingCommentDeleteId.value = null
   editingCommentId.value = comment.id
   editingCommentBody.value = comment.body ?? ''
   editCommentError.value = null
@@ -2400,6 +2421,7 @@ async function onDeleteComment(commentId: string): Promise<void> {
     }
     if (result.kind === 'ok') {
       orgMissingFromAction.value = false
+      confirmingCommentDeleteId.value = null
       if (commentsResult.value.kind === 'ok') {
         commentsResult.value = {
           kind: 'ok',
@@ -2413,6 +2435,16 @@ async function onDeleteComment(commentId: string): Promise<void> {
   } finally {
     if (token === detailActionToken) detailActionPending.value = false
   }
+}
+
+function openCommentDeleteConfirm(commentId: string): void {
+  confirmingCommentDeleteId.value = commentId
+  void focusAfterSwap(() => commentsListRef.value, 'tasks-detail-comment-delete-confirm-yes', { attr: 'data-comment-id', value: commentId })
+}
+
+function cancelCommentDeleteConfirm(commentId: string): void {
+  confirmingCommentDeleteId.value = null
+  void focusAfterSwap(() => commentsListRef.value, 'tasks-detail-comment-delete', { attr: 'data-comment-id', value: commentId })
 }
 
 function onDeleteClick(): void {
@@ -2848,6 +2880,7 @@ function resetPageState(): void {
   editingCommentId.value = null
   editingCommentBody.value = ''
   editCommentError.value = null
+  confirmingCommentDeleteId.value = null
   commentsResult.value = { kind: 'loading' }
   commentsTruncated.value = false
   deleteConfirmVisible.value = false
