@@ -21100,9 +21100,6 @@ export function univerMetaRouter(options: UniverMetaRouterOptions = {}): Router 
       const protectedPublicAccess = publicAccessAllowed
         ? await evaluateProtectedPublicFormAccess(pool.query.bind(pool), req, view)
         : null
-      // MO-S1: with its session set aside a request gets only what anyone may, a form open to the public.
-      const refuseSetAside = setAsideSessionRefusal(req)
-      if (refuseSetAside && protectedPublicAccess?.allowed !== true) return refuseSetAside(res)
       if (protectedPublicAccess?.allowed === false) {
         return res.status(protectedPublicAccess.statusCode).json({
           ok: false,
