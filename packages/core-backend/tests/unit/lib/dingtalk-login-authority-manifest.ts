@@ -418,7 +418,7 @@ export const loginAuthorityManifest: Record<string, string[]> = {
     "post /dingtalk/callback > registerDingTalkSession",
     "2 × post /dingtalk/callback > resolveDingTalkLoginSource",
     "post /dingtalk/callback > signInWeb",
-    "post /invite/accept > member login",
+    "post /invite/accept > issueAuthSessionToken",
     "post /login > member login",
     "post /login/dingtalk/container > exchangeEnterpriseAuthCodeForUser",
     "post /login/dingtalk/container > issueAuthSessionToken",

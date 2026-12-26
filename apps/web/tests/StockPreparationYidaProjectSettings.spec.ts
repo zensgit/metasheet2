@@ -131,8 +131,8 @@ describe('StockPreparationYidaProjectSettings', () => {
     ['changed', { status: 'changed' }, '没有核对上', '-recheck'],
     ['changed', { ...readable, sheetId: 'sheet2' }, '没有核对上', '-recheck'],
     ['no-fields', { ...readable, fields: [] }, '列权限', '-retry'],
-    ['unavailable', { status: 'unavailable' }, '暂时读不到', '-retry'],
-    ['unavailable', new Error('synthetic'), '暂时读不到', '-retry'],
+    ['sheet-unavailable', { status: 'unavailable' }, '暂时读不到本项目的备料表', '-retry'],
+    ['sheet-unavailable', new Error('synthetic'), '暂时读不到本项目的备料表', '-retry'],
   ])('a problem with the sheet (%s) is explained and never reaches the YiDa routes', async (state, answer, sentence, action) => {
     if (answer instanceof Error) readYidaConfiguration.mockRejectedValue(answer)
     else readYidaConfiguration.mockResolvedValue(answer)
@@ -147,7 +147,7 @@ describe('StockPreparationYidaProjectSettings', () => {
   it('reads as unavailable on a client that cannot answer the question', async () => {
     await mount({ api: {} })
     await click(part + '-toggle')
-    expect(shown()).toBe('unavailable')
+    expect(shown()).toBe('sheet-unavailable')
   })
   it('never edits a sheet the registry has not confirmed to the page, even when the read finds one', async () => {
     await mount({ sheetId: '', sheetStatus: null })
@@ -213,8 +213,8 @@ describe('StockPreparationYidaProjectSettings', () => {
     ['multi-target-off', [ok({ ...initialized, multiTargetEnabled: false })], '没有开启多目标配置', ['-setup']],
     ['not-owner', [refuse('YIDA_INITIALIZATION_DENIED', 403)], '负责人账号', []],
     ['sheet-denied', listRefused('YIDA_INITIALIZATION_DENIED', 403), '服务器拒绝了本表', ['-retry']],
-    ['unavailable', [refuse('YIDA_INITIALIZATION_UNAVAILABLE', 503)], '没有登记接入负责人', ['-retry']],
-    ['unavailable', listRefused('YIDA_OWNER_HTTP_UNAVAILABLE', 503), '网络问题', ['-retry']],
+    ['unavailable', [refuse('YIDA_INITIALIZATION_UNAVAILABLE', 503)], '还没有开启宜搭', []],
+    ['list-unavailable', listRefused('YIDA_OWNER_HTTP_UNAVAILABLE', 503), '首次接入已完成', ['-retry']],
     ['session-changed', [refuse('UNAUTHORIZED', 401)], '请重新打开', ['-retry']],
   ])('explains %s and offers only what helps', async (state, answers, sentence, actions) => {
     await mount()
@@ -227,6 +227,24 @@ describe('StockPreparationYidaProjectSettings', () => {
       await click(part + '-setup')
       expect(events.onOpenSetup).toHaveBeenCalledOnce()
     }
+  })
+  it.each([
+    ['zh-CN', ['还没有开启宜搭', '没有登记接入负责人', '网络不通', '实施人员']],
+    ['en', ['not turned on', 'no setup owner', 'network is down', 'implementation team']],
+  ] as const)('names every reason the Yida settings cannot be read, most common first (%s)', async (language, causes) => {
+    useLocale().setLocale(language)
+    await mount()
+    reply(refuse('YIDA_INITIALIZATION_UNAVAILABLE', 503))
+    await click(part + '-toggle')
+    const sentence = q(part + '-state').textContent ?? ''
+    let from = -1
+    for (const cause of causes) {
+      const at = sentence.indexOf(cause)
+      expect(at, cause).toBeGreaterThan(from)
+      from = at
+    }
+    expect(q(part + '-body').querySelectorAll('button')).toHaveLength(0)
+    useLocale().setLocale('zh-CN')
   })
   it.each([
     ['zh-CN', ['读取和导出权限', '所用的列是否已被删除或当前账号不能读取', '已归档', '分批拉取试点']],

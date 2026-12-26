@@ -3,6 +3,8 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { createApp, nextTick, ref, type App, type Ref } from 'vue'
+import { createMemoryHistory, createRouter } from 'vue-router'
+import AcceptInviteView from '../src/views/AcceptInviteView.vue'
 import UserManagementView from '../src/views/UserManagementView.vue'
 import { orgOptionLabelsKey } from '../src/composables/useOrgOptionLabel'
 import { useLocale } from '../src/composables/useLocale'
@@ -991,6 +993,50 @@ function createApiImplementation(
     throw new Error(`Unhandled apiFetch call: ${rawUrl}`)
   }
 }
+
+describe('AcceptInviteView', () => {
+  it('replaces the form with the sign-in link only when the password was set', async () => {
+    const loginUrl = '/login?redirect=%2Fattendance'
+    const error = 'Invite accepted but automatic login failed'
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(Response.json({
+        success: true,
+        data: { user: { email: 'invitee@example.test' }, onboarding: { loginUrl, checklist: [] } },
+      }))
+      .mockResolvedValueOnce(Response.json({ success: false, error: 'Internal server error' }, { status: 500 }))
+      .mockResolvedValueOnce(Response.json({ success: false, error, code: 'INVITE_ACCEPTED_LOGIN_REQUIRED' }, { status: 500 }))
+    vi.stubGlobal('fetch', fetch)
+    onTestFinished(() => vi.unstubAllGlobals())
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/accept-invite', component: AcceptInviteView }],
+    })
+    await router.push('/accept-invite?token=invite-token')
+    const page = document.createElement('div')
+    const app = createApp(AcceptInviteView).use(router)
+    app.mount(page)
+    onTestFinished(() => app.unmount())
+    await flushUi()
+
+    for (const field of page.querySelectorAll<HTMLInputElement>('input[type="password"]')) {
+      field.value = 'WelcomePass9A'
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+    }
+    const submit = () => page.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }))
+    submit()
+    await flushUi()
+    expect(page.textContent).toContain('Internal server error')
+    submit()
+    await flushUi()
+
+    expect(fetch).toHaveBeenLastCalledWith(expect.stringContaining('/api/auth/invite/accept'), expect.objectContaining({ method: 'POST' }))
+    expect(page.textContent).toContain('密码已设置')
+    expect(page.textContent).toContain('新密码登录')
+    expect(page.textContent).not.toContain(error)
+    expect(page.querySelector('form')).toBeNull()
+    expect(page.querySelector('a')?.getAttribute('href')).toBe(loginUrl)
+  })
+})
 
 describe('UserManagementView', () => {
   let app: App<Element> | null = null

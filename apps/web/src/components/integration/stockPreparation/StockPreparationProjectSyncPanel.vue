@@ -199,6 +199,16 @@
           <strong>{{ bi(keptDuplicatesPrompt.zh, keptDuplicatesPrompt.en) }}</strong>
           <span>{{ bi(keptDuplicatesPrompt.zhNext ?? '', keptDuplicatesPrompt.enNext ?? '') }}</span>
         </div>
+        <!-- Parts renamed in PLM: the same rule. The rest of the write is in the preview line above. -->
+        <div
+          v-if="identityChangesPrompt"
+          ref="identityChangesEl"
+          class="sp-sync__kept"
+          data-testid="stock-prep-project-sync-target-prompt-identity-changes"
+        >
+          <strong>{{ bi(identityChangesPrompt.zh, identityChangesPrompt.en) }}</strong>
+          <span>{{ bi(identityChangesPrompt.zhNext ?? '', identityChangesPrompt.enNext ?? '') }}</span>
+        </div>
         <div class="sp-sync__target-actions">
           <button
             type="button"
@@ -317,7 +327,9 @@
       {{ bi('同号项目已重建，后续拉取沿用现有定时策略。', 'The project number was recreated. Future pulls follow its existing schedule.') }}
     </p>
     <!-- 「导进去了吗?」 — one sentence, before any step is read. -->
-    <p v-if="report" class="sp-sync__verdict" data-testid="stock-prep-project-sync-verdict" :data-verdict="report.verdict">
+    <!-- Not for a pull that went to the background: that preview was cut short, so its verdict, posture and counts say
+         nothing about the project. The large-BOM panel below tells how it goes. -->
+    <p v-if="report && !showsLargeBomPull" class="sp-sync__verdict" data-testid="stock-prep-project-sync-verdict" :data-verdict="report.verdict">
       <strong>{{ verdictText }}</strong>
       <!-- The count that makes a partial write actionable: HOW MANY are still missing. It lives here
            rather than inside the plain-language table because only the component has the number. -->
@@ -369,7 +381,7 @@
     <!-- P0-6: the SAME `stockPrepPosture` word the home card and the workspace title use, fed from
          this run's own report — the third of the "三处同词一致" call sites. -->
     <p
-      v-if="report && !report.restoredQuantityReviewContext"
+      v-if="report && !report.restoredQuantityReviewContext && !showsLargeBomPull"
       class="sp-sync__posture"
       :class="`sp-sync__posture--${posture.tone}`"
       data-testid="stock-prep-project-sync-posture"
@@ -378,12 +390,12 @@
     </p>
 
     <!-- What the plan found, as a sentence rather than five chips. -->
-    <p v-if="report && report.planned" class="sp-sync__counts" data-testid="stock-prep-project-sync-counts">
+    <p v-if="report && report.planned && !showsLargeBomPull" class="sp-sync__counts" data-testid="stock-prep-project-sync-counts">
       {{ countsSentence }}
     </p>
     <!-- ADR §7 (S2): after a project-sheet run, how many rows the sheet holds NOW — re-read from the
          server, bounded, values-free. Absent on the old (switch-off) path and when it could not count. -->
-    <p v-if="report && afterRowsText" class="sp-sync__counts" data-testid="stock-prep-project-sync-target-rows">
+    <p v-if="report && afterRowsText && !showsLargeBomPull" class="sp-sync__counts" data-testid="stock-prep-project-sync-target-rows">
       {{ afterRowsText }}
     </p>
     <!-- 批次标识 BI-3 (§4.3): how this run's write was recorded (记为 / 并入 / 没有新增 / 未标记：原因), from the apply's own
@@ -657,6 +669,7 @@
       :project-no="largeBomChannel.projectNo"
       :confirm-write="largeBomChannel.confirmWrite"
       :confirm-kept-duplicates="largeBomChannel.confirmKeptDuplicates"
+      :confirm-identity-changes="largeBomChannel.confirmIdentityChanges"
       :scope="scope"
       :api="largeBomApi"
       :wait="largeBomPollWait"
@@ -750,12 +763,13 @@ import {
 import type { StockPreparationLargeBomJobApi, StockPreparationLargeBomPullOptions } from '../../../services/integration/stockPreparation/largeBomPull'
 import { canOpenStockPrepRefreshQueue, canRunStockPrepProjectSync } from '../../../services/integration/stockPreparation/workbenchAccess'
 import {
-  STOCK_PREP_KEPT_DUPLICATES_DECLINED,
   STOCK_PREP_MISSING_COMPONENTS_RESYNC_HINT,
   STOCK_PREP_PROTECTED_SPEC_REOPENED,
   STOCK_PREP_REFRESH_TOKEN_UNKNOWN,
   STOCK_PREP_TOOLTIP_MISSING_COMPONENTS,
   stockPrepErrorPlain,
+  stockPrepIdentityChangesPromptText,
+  stockPrepIdentityChangesWaitText,
   stockPrepKeptDuplicatesPromptText,
   stockPrepNoSheetLinkHint,
   stockPrepProjectTargetPlain,
@@ -1255,12 +1269,18 @@ function answerTargetPrompt(answer: StockPreparationWriteAnswer): void {
   prompt?.resolve(canRun.value && runGuard.isCurrent(prompt.ticket) ? answer : false)
 }
 
-/** 「确认写入」. With kept duplicates the yes names the numbers of the note, and only while the note is on screen. */
+/** 「确认写入」. The yes names the numbers of each note (kept duplicates, renamed parts), and only while it is on screen. */
 const keptDuplicatesEl = ref<HTMLElement | null>(null)
+const identityChangesEl = ref<HTMLElement | null>(null)
 function answerWritePrompt(): void {
   const request = targetPrompt.value?.request
   const kept = request?.kind === 'write' && keptDuplicatesEl.value?.isConnected ? request.keptDuplicates : undefined
-  answerTargetPrompt(kept ? { confirmed: true, keptDuplicates: { ...kept } } : true)
+  const renamed = request?.kind === 'write' && identityChangesEl.value?.isConnected ? request.identityChanges : undefined
+  answerTargetPrompt(kept || renamed ? {
+    confirmed: true,
+    ...(kept ? { keptDuplicates: { ...kept } } : {}),
+    ...(renamed ? { identityChanges: { ...renamed } } : {}),
+  } : true)
 }
 
 // #3365「卸载即作废」: a question nobody can answer any more is a no, never a hang.
@@ -1286,6 +1306,12 @@ const keptDuplicatesPrompt = computed<StockPrepPlainEntry | null>(() => {
   const request = targetPrompt.value?.request
   if (!request || request.kind !== 'write' || !request.keptDuplicates) return null
   return stockPrepKeptDuplicatesPromptText(request.keptDuplicates, submittedProjectNo.value)
+})
+/** Parts renamed in PLM in this write: the note's two sentences, or null when the plan holds none. */
+const identityChangesPrompt = computed<StockPrepPlainEntry | null>(() => {
+  const request = targetPrompt.value?.request
+  if (!request || request.kind !== 'write' || !request.identityChanges) return null
+  return stockPrepIdentityChangesPromptText(request.identityChanges)
 })
 /** 批次标识 BI-3 (§4.4, P-4): the create path's write prompt says whether the write will be recorded as a pull batch. */
 const pullBatchPromptText = computed<string>(() => {
@@ -1434,8 +1460,9 @@ function syncRunner(api: StockPreparationProjectSyncApi, target: string, ticket:
     results.value = [...results.value, step]
   }, { ...hooks,
     // A run that asks nothing before writing (a re-pull, a repair, the shared sheet) still asks when the plan holds
-    // 「几条都留着」 groups: they are written only on the operator's yes. Every other plan writes as before.
-    confirmWrite: hooks?.confirmWrite ?? ((planned, ctx) => (confirmHomeWrite || ctx?.keptDuplicates
+    // 「几条都留着」 groups or parts renamed in PLM: they are written only on the operator's yes. Every other plan
+    // writes as before.
+    confirmWrite: hooks?.confirmWrite ?? ((planned, ctx) => (confirmHomeWrite || ctx?.keptDuplicates || ctx?.identityChanges
       ? askOperator({ kind: 'write', planned, ...ctx }, ticket) : true)),
     dryRun: dryRunOptions(() => runGuard.isCurrent(ticket)) })
 }
@@ -1456,6 +1483,7 @@ function applyPullOutcome(outcome: StockPrepProjectPullOutcome, ticket: StockPre
       confirmWrite: outcome.mode === 'created' || outcome.mode === 'shared_recreated' || props.homePull ? async (planned) => await askOperator({ kind: 'write', planned }, ticket) === true : undefined,
       // As in `syncRunner`: a pull that asks nothing before writing still asks when the plan holds 「几条都留着」 groups.
       confirmKeptDuplicates: (planned, keptDuplicates) => askOperator({ kind: 'write', planned, keptDuplicates }, ticket),
+      confirmIdentityChanges: (planned, notes) => askOperator({ kind: 'write', planned, ...notes }, ticket),
     }
   }
   afterState.value = outcome.after
@@ -1537,6 +1565,7 @@ const runContextKey = computed<string>(() => JSON.stringify([props.projectNo ?? 
 const largeBomChannel = ref<{
   projectNo: string; context: string; confirmWrite?: StockPreparationLargeBomPullOptions['confirmWrite']
   confirmKeptDuplicates: StockPreparationLargeBomPullOptions['confirmKeptDuplicates']
+  confirmIdentityChanges: StockPreparationLargeBomPullOptions['confirmIdentityChanges']
 } | null>(null)
 
 function onLargeBomSynced(): void {
@@ -2024,11 +2053,16 @@ function reasonNext(result: StockPreparationProjectSyncStepResult): string {
   if (pullBatch) return bi(pullBatch.zhNext ?? '', pullBatch.enNext ?? '')
   const plain = stockPrepSyncReasonPlain(result.reason)
   if (!plain) return ''
-  return bi(plain.zhNext ?? '', plain.enNext ?? '')
+  const next = bi(plain.zhNext ?? '', plain.enNext ?? '')
+  const { identityRows } = result.detail
+  if (!result.reason.startsWith('WRITE_HELD_') || typeof identityRows !== 'number') return next
+  const renamed = stockPrepIdentityChangesWaitText(identityRows)
+  return `${next}${bi(renamed.zh, ` ${renamed.en}`)}`
 }
 
-function isKeptDuplicatesStop(step: StockPreparationProjectSyncStepResult): boolean {
-  return step.reason.startsWith('WRITE_KEPT_DUPLICATES_')
+/** The write stopped at a question about rows of this plan, or holds rows that wait for nobody. */
+function isWriteNotesStop(step: StockPreparationProjectSyncStepResult): boolean {
+  return /^WRITE_(KEPT_DUPLICATES|IDENTITY_CHANGES|HELD)_/.test(step.reason)
 }
 
 const verdictPlain = computed(() => {
@@ -2038,8 +2072,7 @@ const verdictPlain = computed(() => {
   const preview = run.steps.find(step => step.id === 'dry-run')
   if (run.verdict === 'suspended' && preview?.reason === 'PLAN_SUSPENDED'
     && preview.detail.reopenedReason === STOCK_PREP_PROTECTED_SPEC_CHANGE_REASON) return STOCK_PREP_PROTECTED_SPEC_REOPENED
-  if (run.steps.some(step => step.reason === 'WRITE_KEPT_DUPLICATES_DECLINED')) return STOCK_PREP_KEPT_DUPLICATES_DECLINED
-  return stockPrepSyncVerdictPlain(run.verdict)
+  return stockPrepSyncVerdictPlain(run.verdict, run.steps.find(step => step.id === 'apply')?.reason)
 })
 
 const verdictText = computed(() => verdictPlain.value ? bi(verdictPlain.value.zh, verdictPlain.value.en) : '')
@@ -2102,8 +2135,8 @@ const posture = computed<StockPrepPosture>(() => {
     busy: busy.value,
     // Rows counted on a sheet this run did not write came from an earlier pull: not 「还没拉过」.
     progressUnknown: ['write_counts_unavailable', 'write_unconfirmed', 'interrupted'].includes(value.verdict)
-      // A kept-duplicates stop also happens on a sheet that already holds rows.
-      || value.steps.some(isKeptDuplicatesStop)
+      // These stops also happen on a sheet that already holds rows.
+      || value.steps.some(isWriteNotesStop)
       || (!showsSheetLink.value && (afterState.value?.rowCount ?? 0) > 0),
     pendingDecisionCount,
     missingComponentsCount,
@@ -2135,7 +2168,9 @@ const countsSentence = computed<string>(() => {
   if (detail?.skip !== undefined && planned.skip > 0) parts.push(bi(`${planned.skip} 行已经是最新的`, `${planned.skip} rows already current`))
   if (detail?.inactive !== undefined && planned.inactive > 0) parts.push(bi(`${planned.inactive} 行在源头没有了`, `${planned.inactive} rows gone from the source`))
   if (detail?.manualConfirm !== undefined && planned.manualConfirm > 0) {
-    parts.push(bi(`${planned.manualConfirm} 行需要人工确认`, `${planned.manualConfirm} rows need a person to confirm`))
+    parts.push(report.value?.pendingConfirmCount === 0
+      ? bi(`${planned.manualConfirm} 行系统拿不准`, `${planned.manualConfirm} rows the system is unsure about`)
+      : bi(`${planned.manualConfirm} 行需要人工确认`, `${planned.manualConfirm} rows need a person to confirm`))
   }
   if (parts.length === 0) {
     if (!detail || ['add', 'update', 'inactive', 'manualConfirm'].some(key => detail[key] === undefined)) {

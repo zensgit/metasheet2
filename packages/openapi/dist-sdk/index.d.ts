@@ -9183,6 +9183,13 @@ export interface paths {
                     };
                 };
                 400: components["responses"]["ValidationError"];
+                /** @description Self-registration is disabled */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
                 /** @description Conflict */
                 409: {
                     headers: {
@@ -14533,6 +14540,18 @@ export interface paths {
                                 /** Format: uuid */
                                 groupId: string;
                                 position: number;
+                                /** @description Present only for rows also in other pending approvals on this sheet. Does not prevent submission. */
+                                pendingOverlap?: {
+                                    /** @description Number of distinct overlapping records in this group. */
+                                    count: number;
+                                    /**
+                                     * Format: date-time
+                                     * @description Start time of the most recent overlapping pending approval.
+                                     */
+                                    latestSentAt: string;
+                                };
+                                /** @description When present, only these readable columns may contribute to row labels. Excludes fixed post results. */
+                                labelFieldIds?: string[];
                                 preview: components["schemas"]["MultitableBatchRoutePreview"];
                             }[];
                         };
@@ -26528,6 +26547,10 @@ export interface components {
             /** Format: uuid */
             groupId: string;
             sheetId: string;
+            /** @description Number of readable records deleted from this sheet. They are omitted from rows and require no result. Absent when zero. */
+            deletedCount?: number;
+            /** @description When present, only these readable columns may contribute to row labels. Excludes fixed post results. */
+            labelFieldIds?: string[];
             /** @description View the source table opens in. Absent when the caller has no view of it to open. */
             viewId?: string;
             /** @description Returned columns that the stock preparation fill view hides. Absent when there are none. */

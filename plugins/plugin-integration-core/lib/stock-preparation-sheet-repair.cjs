@@ -73,7 +73,7 @@ const {
   relativePath,
   __internals: { canonicalJson, isActiveRow, isRootRow },
 } = require('./stock-preparation-continuation-pairing.cjs')
-const { CHANGE_PLAN_UPDATE_TYPE, DECISIONS, derivePackAwarePlmWritableFields } = require('./stock-preparation-conflict-planner.cjs')
+const { CHANGE_PLAN_UPDATE_TYPE, CONFIRMED_IDENTITY_UPDATE_TYPE, DECISIONS, derivePackAwarePlmWritableFields } = require('./stock-preparation-conflict-planner.cjs')
 const { HUMAN_PRESERVED_FIELD_IDS, MACHINE_WRITEBACK_FIELD_IDS, STOCK_PREPARATION_MAIN_TABLE_TEMPLATE } = require('./stock-preparation-templates.cjs')
 const { TENANT_EXTENSION_FIELD_ID_PREFIX, __internals: { SUFFIX_SHAPE_PATTERN: EXTENSION_SUFFIX_SHAPE_PATTERN } } = require('./stock-preparation-extension-namespace.cjs')
 const { __internals: { componentHandle: censusComponentHandle, isBlankCell } } = require('./stock-preparation-sheet-census.cjs')
@@ -235,6 +235,8 @@ const RECORD_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/
 //               { type: 'change_plan_update', changePlanId, changedFields }      a confirmed change plan's UPDATE
 //               { type: 'missing_from_plm' }                                     an INACTIVE
 //               { type: 'sheet_repair_retire' }                                  a retire of this file
+//               { type: 'confirmed_identity_update', changedFields }             an UPDATE the puller said yes to: a
+//                 renamed part (newer than migration 108, whose header names the four above; no column checks the type)
 //             where `changedFields` lists field ids of the frozen main template or of the reserved `ext_` extension
 //             namespace, and `changePlanId` is the continuation store's `chp_` + 32 hex.
 // The two lanes' grammars and the two planner literals are SPELLED here (this file requires neither lane); the suite
@@ -248,6 +250,7 @@ const STAMP_SUMMARY_KEYS_BY_TYPE = Object.freeze({
   [CHANGE_PLAN_UPDATE_TYPE]: Object.freeze(['type', 'changePlanId', 'changedFields']),
   missing_from_plm: Object.freeze(['type']),
   [SHEET_REPAIR_RETIRE_SUMMARY_TYPE]: Object.freeze(['type']),
+  [CONFIRMED_IDENTITY_UPDATE_TYPE]: Object.freeze(['type', 'changedFields']),
 })
 const STAMP_TEMPLATE_FIELD_IDS = new Set(STOCK_PREPARATION_MAIN_TABLE_TEMPLATE.fields.map((field) => field.id))
 const STAMP_SUMMARY_MAX_LENGTH = 4000

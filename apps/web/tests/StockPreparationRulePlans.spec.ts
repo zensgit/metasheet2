@@ -603,9 +603,9 @@ describe('应用到备料表', () => {
 
 describe('物料变更规则 page', () => {
   const select = vi.fn()
-  function page() {
+  function page(isZh = true) {
     select.mockReset()
-    return mount(StockPreparationMaterialRulesView, { scope, projectNo: '', isZh: true, onSelectProjectNo: select })
+    return mount(StockPreparationMaterialRulesView, { scope, projectNo: '', isZh, onSelectProjectNo: select })
   }
   const rows = () => all('stock-prep-material-rules-row')
   const loaded = () => vi.waitFor(() => { one('stock-prep-material-rule-plans'); expect(rows().length).toBeGreaterThan(0) })
@@ -613,6 +613,18 @@ describe('物料变更规则 page', () => {
     await click(one('stock-prep-rule-plan-edit'))
     await set(one<HTMLInputElement>('stock-prep-rule-plan-name'), '改过的名称')
   }
+
+  it('says the rules apply only where batched pulls are on', async () => {
+    on('GET', plansPath, () => listOf([]))
+    on('GET', usagePath, () => usageOf([]))
+    page()
+    expect(text('stock-prep-material-rules-batch-note')).toBe(
+      '这些规则只在开启了分批拉取的项目里使用。没开启的项目也可以先保存规则，但拉取后不会按规则逐项核对。')
+    app?.unmount()
+    page(false)
+    expect(text('stock-prep-material-rules-batch-note')).toBe(
+      'These rules are used only on projects with batched pulls turned on. You can already save rules for the others, but their pulls are not checked item by item against them.')
+  })
 
   it('says where each sheet stands against its shared plan', async () => {
     const states: Array<[MaterialRulesOrigin | null, string]> = [

@@ -3090,7 +3090,11 @@ async function submitAction() {
     // toast (see `actionDialogError` above); non-dialog actions further down keep their toasts.
     // Round 3 (B10): symmetric with the success branch — a failure for an instance the reader has
     // left is not announced on the instance they are now on, in any grammar.
-    if (stillActingOn(id)) actionDialogError.value = dialogErrorMessage(error, t.value.actionFailed)
+    if (stillActingOn(id)) {
+      actionDialogError.value = dialogErrorMessage(error, t.value.actionFailed)
+      // A concurrent refresh may already have put a different error in the banner.
+      if (error instanceof Error && store.error === error.message) store.error = actionDialogError.value
+    }
     await refreshAfterStaleMobileAction(id, error)
   } finally {
     inFlightAction.value = null
