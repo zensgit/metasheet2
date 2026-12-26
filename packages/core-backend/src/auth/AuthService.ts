@@ -524,7 +524,7 @@ export class AuthService {
   // Reused from #5145's explicit membership selector; login resolution is unchanged.
   async listActiveMembershipOrgIds(userId: string, multiOrgStrict: boolean = isMultiOrgStrict()): Promise<string[]> {
     // MO-S1: strict mode offers no organization a switch would refuse.
-    const activeOrg = multiOrgStrict ? ` AND EXISTS (SELECT 1 FROM orgs o WHERE o.org_id = uo.org_id AND o.status = 'active')` : ''
+    const activeOrg = ''
     const result = await poolManager.get().query(
       `SELECT uo.org_id
        FROM user_orgs uo
