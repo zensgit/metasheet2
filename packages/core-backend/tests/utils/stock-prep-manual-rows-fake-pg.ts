@@ -26,7 +26,11 @@ import { createRequire } from 'node:module'
 import { vi } from 'vitest'
 
 import { getObjectFieldId, getObjectSheetId } from '../../src/multitable/provisioning'
-import { MANUAL_ROW_PARENT_DEPENDENTS_SQL, MANUAL_ROW_PARENT_OPTIONS_SQL } from '../../src/multitable/stock-preparation-manual-row-parent-options'
+import {
+  MANUAL_ROW_PARENT_DEPENDENTS_SQL,
+  MANUAL_ROW_PARENT_OPTIONS_SQL,
+  STABLE_MANUAL_ROW_PARENT_DEPENDENTS_SQL,
+} from '../../src/multitable/stock-preparation-manual-row-parent-options'
 
 const requireCjs = createRequire(import.meta.url)
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -150,6 +154,7 @@ const asIds = (value: unknown): string[] => (Array.isArray(value) ? value.map(St
 
 const PARENT_OPTIONS_STATEMENT = collapse(MANUAL_ROW_PARENT_OPTIONS_SQL)
 const PARENT_DEPENDENTS_STATEMENT = collapse(MANUAL_ROW_PARENT_DEPENDENTS_SQL)
+const STABLE_PARENT_DEPENDENTS_STATEMENT = collapse(STABLE_MANUAL_ROW_PARENT_DEPENDENTS_SQL)
 
 /** BTRIM(text, chars): strips any of `chars` from both ends. */
 function sqlBtrim(value: string, chars: string): string {
@@ -255,22 +260,33 @@ export function evaluateParentDependentsStatement(
   records: Iterable<Pick<FakeRecord, 'id' | 'sheet_id' | 'data' | 'created_by'>>,
   params: unknown[],
 ): number {
+  return countParentDependents(records, params, []).dependents
+}
+
+function countParentDependents(
+  records: Iterable<Pick<FakeRecord, 'id' | 'sheet_id' | 'data' | 'created_by'>>,
+  params: unknown[],
+  children: string[],
+) {
   const [sheetId, recordId, parentCodeId, ownCode, keyId, keyPrefix, trimChars, denied] = params
   const deniedIds = new Set(asIds(denied))
+  const bound = new Set(children)
   const chars = String(trimChars)
-  const wanted = sqlBtrim(String(ownCode), chars)
-  return [...records].filter((record) => {
+  const wanted = ownCode == null ? null : sqlBtrim(String(ownCode), chars)
+  const matching = [...records].filter((record) => {
     if (record.sheet_id !== sheetId || record.id === recordId || deniedIds.has(record.id)) return false
     const parentCode = jsonTextCell(record.data, parentCodeId)
-    if (parentCode === null || sqlBtrim(parentCode, chars) !== wanted) return false
+    if (!bound.has(record.id) && (parentCode === null || sqlBtrim(parentCode, chars) !== wanted)) return false
     if (jsonTextCell(record.data, keyId) !== `${String(keyPrefix)}${record.id}`) return false
     return typeof record.created_by === 'string' && sqlBtrim(record.created_by, chars) !== ''
-  }).length
+  })
+  return { dependents: matching.length, bound_count: matching.filter(record => bound.has(record.id)).length }
 }
 
 export function createManualRowsFakePool() {
   const sheets = new Map<string, FakeSheet>()
   const records = new Map<string, FakeRecord>()
+  const manualChildren = new Map<string, string[]>()
   const trash = new Map<string, FakeTrash>()
   const fieldPermissions: Array<{ sheetId: string; fieldId: string; userId: string; visible: boolean; readOnly: boolean }> = []
   /** `record_permissions` rows with access_level 'none' (a read deny, live only where the sheet's flag is on). */
@@ -305,6 +321,11 @@ export function createManualRowsFakePool() {
 
   function phys(sheet: FakeSheet, logical: string): string {
     return physicalOf(sheet, logical)
+  }
+
+  function linkManualChildren(sheet: FakeSheet, parent: FakeRecord, children: FakeRecord[]) {
+    sheet.fields.find(field => field.id === phys(sheet, 'idempotencyKey'))!.property.stockPreparationUnnumberedParents = true
+    manualChildren.set(parent.id, children.map(child => child.id))
   }
 
   function addRecord(sheet: FakeSheet, id: string, logicalData: Record<string, unknown>, createdBy: string | null, physicalData: Record<string, unknown> = {}): FakeRecord {
@@ -364,6 +385,25 @@ export function createManualRowsFakePool() {
       return rows(evaluateParentOptionsStatement(records.values(), params, databaseCtype))
     }
     if (q === PARENT_DEPENDENTS_STATEMENT) return rows([{ dependents: evaluateParentDependentsStatement(records.values(), params) }])
+    if (q === STABLE_PARENT_DEPENDENTS_STATEMENT) return rows([countParentDependents(records.values(), params, manualChildren.get(p(1)) ?? [])])
+    if (q.startsWith('SELECT p.*, ARRAY(SELECT l.record_id FROM stock_prep_manual_parent_links') && q.includes('p.component_record_id=$2')) {
+      const sheet = sheets.get(p(0))
+      const parent = records.get(p(1))
+      const children = manualChildren.get(p(1))
+      if (!sheet || !parent || parent.sheet_id !== sheet.sheetId || !children) return rows([])
+      return rows([{
+        id: '00000000-0000-4000-8000-000000000001',
+        component_record_id: parent.id,
+        created_by: parent.created_by,
+        code: parent.data[phys(sheet, 'componentCode')] ?? null,
+        name: parent.data[phys(sheet, 'componentName')],
+        children,
+      }])
+    }
+    if (q.startsWith('SELECT id,created_by,locked,locked_by FROM meta_records WHERE sheet_id=$1 AND id=ANY(')) {
+      const ids = asIds(params[1])
+      return rows([...records.values()].filter(record => record.sheet_id === p(0) && ids.includes(record.id)).map(recordRow))
+    }
 
     // ── the row policy: the sheet's read-deny flag and the actor's 'none' record_permissions ──
     if (q.startsWith('SELECT row_level_read_permissions_enabled AS enabled, base_id FROM meta_sheets WHERE id = $1')) {
@@ -551,6 +591,7 @@ export function createManualRowsFakePool() {
     failures,
     addSheet,
     addRecord,
+    linkManualChildren,
     phys,
     setOnTransactionFieldRead(hook: ((sheet: FakeSheet) => void) | null) { onTransactionFieldRead = hook },
     setOnRecordLockForUpdate(hook: ((record: FakeRecord) => void) | null) { onRecordLockForUpdate = hook },
@@ -560,6 +601,7 @@ export function createManualRowsFakePool() {
     reset() {
       sheets.clear()
       records.clear()
+      manualChildren.clear()
       trash.clear()
       fieldPermissions.length = 0
       recordDenies.length = 0
