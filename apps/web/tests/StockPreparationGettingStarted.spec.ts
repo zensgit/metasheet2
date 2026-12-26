@@ -675,6 +675,26 @@ describe('BOM备料 接入向导「开始使用」(P0-4)', () => {
     expect(root.querySelectorAll('[data-testid="stock-prep-getting-started-run-install"]').length).toBe(1)
   })
 
+  it('a table binding this page cannot repair gets the Chinese sentence and no 「开始安装」 promise', async () => {
+    const what = 'the bound table action target cannot be attributed'
+    const root = await mount({
+      preflight: preflight({
+        blockers: [{
+          code: 'STOCK_PREP_CARRY_TARGET_NOT_OWNED',
+          what,
+          fix: { kind: 'http', method: 'POST', path: '/api/integration/stock-preparation/sandbox-target/ensure', run: 'POST .../ensure {}' },
+        }],
+      }),
+      canRunInstall: true,
+    })
+    const row = root.querySelector('[data-testid="stock-prep-getting-started-blocker"]') as HTMLElement
+    expect(row.textContent).toContain('系统没法确认服务器上绑定的备料主表属于您的工厂')
+    expect(row.textContent).not.toContain(what)
+    expect(row.textContent).not.toContain('重复点是安全的')
+    expect(row.querySelector('[data-testid="stock-prep-getting-started-blocker-copy"]')).not.toBeNull()
+    expect(badgeOf(root, 'install-tables')).toBe('blocked')
+  })
+
   it('the http reassurance is suppressed for a reader who cannot see the button it refers to', async () => {
     const root = await mount({ preflight: preflight({ blockers: [httpBlocker()] }), canRunInstall: false })
     expect(root.querySelector('[data-testid="stock-prep-getting-started-blocker-safe-note"]')).toBeNull()

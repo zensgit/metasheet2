@@ -24,6 +24,7 @@ const {
   summarizeLargeBomBackgroundExpansionJobForEvidence,
   summarizeLargeBomCheckpointApplyJobForEvidence,
 } = require(path.join(__dirname, '..', 'lib', 'stock-preparation-large-bom-jobs.cjs'))
+const { PLM_STOCK_PREPARATION_BOM_READ_PLAN } = require(path.join(__dirname, '..', 'lib', 'stock-preparation-bom-expansion.cjs'))
 // Batch-refresh phase 0 step 1: an approval binds the job to the plan generation and every chunk runs inside the
 // project write lease. These checks predate that, so they drive the lib through the REAL lock module (in memory,
 // support/stock-preparation-project-write-lock-kit.cjs) exactly the way the routes do.
@@ -1727,14 +1728,14 @@ async function testSuccessfulRunHasNoReadFailureKeys() {
 // `extensionFieldIds` (optional) lands on the job's stored `actionSnapshot` exactly as the deploy-time
 // action config does (`cloneJson(action)` at enqueue) — the seam the background planner reads its
 // DECLARED extension band from. Omitted => the action is byte-identical to the pre-F1c one.
-async function completedJobWithArtifact({ storage = createStorage(), jobId = 'job-plan-1', extensionFieldIds } = {}) {
+async function completedJobWithArtifact({ storage = createStorage(), jobId = 'job-plan-1', extensionFieldIds, readPlan } = {}) {
   const source = createSourceAdapter(plmData())
   await createLargeBomBackgroundExpansionJob({
     storage,
     ...TEST_SCOPE,
     action: {
       actionId: 'plm.stock-preparation.pull-bom.v1',
-      source: { kind: 'data-source:sql-readonly', externalSystemId: 'SOURCE_BINDING_SHOULD_NOT_APPEAR' },
+      source: { kind: 'data-source:sql-readonly', externalSystemId: 'SOURCE_BINDING_SHOULD_NOT_APPEAR', ...(readPlan ? { readPlan } : {}) },
       target: { sheetId: 'TARGET_RECORD_VALUE_SHOULD_NOT_APPEAR' },
       ...(extensionFieldIds === undefined ? {} : { extensionFieldIds }),
     },
@@ -2325,6 +2326,35 @@ async function testPlanBandReachesThePlannerThroughTheJobLayer() {
   assert.deepEqual(planned.planEvidence.packAwareOwnership.packHumanPreservedFieldIds, [EXT_HUMAN_FIELD])
   assert.deepEqual(planned.planEvidence.packAwareOwnership.unclassifiedPackFieldIds, [])
   assertValuesFree(publicBackgroundExpansionJob(planned))
+}
+
+// A part renamed in PLM whose new name has no specification: the plan says that a yes also empties the column, and only
+// where the job's read plan declares no specification column of its own.
+async function testPlanSaysThatARenameEmptiesTheSpecification() {
+  const declared = JSON.parse(JSON.stringify(PLM_STOCK_PREPARATION_BOM_READ_PLAN))
+  declared.part.specField = 'Spec'
+  for (const [readPlan, clearedSpecCount, spec, column] of [
+    [undefined, 1, null, { ext_nameAndSpec: 'Former M8' }], [undefined, 1, null, {}],
+    [declared, undefined, undefined, { ext_nameAndSpec: 'Former M8' }], [declared, undefined, undefined, {}],
+  ]) {
+    const { storage, jobId } = await completedJobWithArtifact({ readPlan })
+    const scope = { storage, ...TEST_SCOPE, actionId: 'plm.stock-preparation.pull-bom.v1', jobId }
+    const { artifact } = await loadLargeBomBackgroundExpansionJob(scope)
+    const existingRows = artifact.rows.map((row, index) => (index ? row : { ...row, componentName: 'Former', componentSpec: 'M8', ...column }))
+    const planned = await planLargeBomBackgroundExpansionJob({ ...scope, existingRows })
+    assert.equal(planned.planEvidence.identityChanges.rowCount, 1)
+    assert.equal(planned.planEvidence.identityChanges.clearedSpecCount, clearedSpecCount)
+    const [update] = planned.planArtifact.planWithIdentityUpdates.decisions.filter((entry) => entry.decision === 'update')
+    assert.equal(update.patch.componentSpec, spec)
+    const approve = (count) => createLargeBomCheckpointApplyJob({
+      ...scope, principal: 'user-1', permission: 'write', acceptIdentityUpdates: true, clearedSpecCount: count, createApplyJobId: () => 'apply-job-renamed',
+    })
+    for (const other of [undefined, 1, 2, '1'].filter((count) => count !== clearedSpecCount)) {
+      await assert.rejects(() => approve(other), (error) => error.code === 'LARGE_BOM_APPLY_MANUAL_CONFIRM_ACK_REQUIRED')
+    }
+    const { plan, approval } = await approve(clearedSpecCount)
+    assert.deepEqual([plan.counts.manual_confirm, approval.acceptIdentityUpdates], [0, true])
+  }
 }
 
 async function testApplyBandIsFrozenAtApprovalAndEveryChunkReadsTheSnapshot() {
@@ -3101,6 +3131,7 @@ async function main() {
   await testCheckpointApplyRejectsConcurrentRunningChunk()
   await testPlanBandOmittedUndefinedAndNullAreOneBehaviour()
   await testPlanBandReachesThePlannerThroughTheJobLayer()
+  await testPlanSaysThatARenameEmptiesTheSpecification()
   await testApplyBandIsFrozenAtApprovalAndEveryChunkReadsTheSnapshot()
   await testApplyJobWithoutABandIsShapedExactlyAsBefore()
 }
