@@ -29,6 +29,15 @@ describe('formatFieldDisplay i18n fallbacks', () => {
     expect(formatFieldDisplay({ field, value: false, isZh: true })).toBe('否')
   })
 
+  it('labels stored checkbox text like the corresponding boolean in both languages', () => {
+    const field: MetaField = { id: 'done', name: 'Done', type: 'boolean' }
+    for (const isZh of [true, false]) {
+      for (const value of [true, false]) {
+        expect(formatFieldDisplay({ field, value: String(value), isZh })).toBe(formatFieldDisplay({ field, value, isZh }))
+      }
+    }
+  })
+
   it('localizes link count summaries without translating linked record display names', () => {
     const personField: MetaField = {
       id: 'owner',

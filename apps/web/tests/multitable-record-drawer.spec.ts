@@ -26,6 +26,24 @@ async function openKebabMenu(root: HTMLElement) {
 }
 
 describe('MetaRecordDrawer', () => {
+  it('reads a tick box stored as text by an older paste like the real value', async () => {
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const data = { yes: true, no: false, oldYes: 'true', oldNo: 'false' }
+    const app = createApp({
+      render: () => h(MetaRecordDrawer, {
+        visible: true, record: { id: 'rec_1', version: 1, data }, canEdit: true, canComment: false, canDelete: false,
+        fields: Object.keys(data).map((id) => ({ id, name: id, type: 'boolean' })),
+      }),
+    })
+    app.mount(container)
+    await flushUi()
+    const boxes = [...container.querySelectorAll<HTMLInputElement>('.meta-record-drawer__check input')]
+    expect(boxes.map((box) => box.checked)).toEqual([true, false, true, false])
+    app.unmount()
+    container.remove()
+  })
+
   it('edits longText values with a textarea in the drawer', async () => {
     const patchSpy = vi.fn()
     const container = document.createElement('div')
