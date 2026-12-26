@@ -377,6 +377,7 @@ describeIfDatabase('Approval Lock-1 K6 sequential mode', () => {
     await new Promise((resolve) => setTimeout(resolve, 500)) // metric writes are not awaited by the request
     expect(await timeout()).toEqual(before)
 
+    await poolManager.get().query("UPDATE approval_metrics SET current_node_deadline_at = now() - interval '1 minute' WHERE instance_id = $1", [instanceId])
     expect(await new ApprovalProductService().applyNodeTimeoutEffect(instanceId, 'transfer')).toBe('applied')
     expect((await sequentialRows(instanceId)).filter((row) => row.is_active).map((row) => row.assignee_id)).toEqual([target])
     expect((await act(instanceId, target, { action: 'approve' })).status).toBe(200)

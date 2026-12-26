@@ -265,6 +265,7 @@ function commonApprovalClientMockResult(statement: string): { rows: unknown[]; r
     return { rows: [{ id: 'approval-1', workflow_key: null }], rowCount: 1 }
   }
 
+  if (statement.startsWith('DELETE FROM approval_reads')) return { rows: [], rowCount: 0 }
   // nodeEntryEpoch (2026-07-03): use a stable activation sequence and keep legacy mock instances
   // on the NULL cutoff fallback so pre-existing round-scoping assertions stay unchanged.
   if (statement.startsWith('UPDATE approval_instances SET node_activation_seq = node_activation_seq + 1')) {
