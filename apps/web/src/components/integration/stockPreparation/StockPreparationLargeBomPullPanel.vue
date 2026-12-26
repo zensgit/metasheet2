@@ -53,7 +53,7 @@
           <ul>
             <li><code>{{ bi('展开任务', 'expansion job') }}</code> <code data-testid="stock-prep-large-bom-tech-job-id">{{ state.jobId ?? '—' }}</code> <code>{{ state.expansionStatus ?? '—' }}</code></li>
             <li><code>{{ bi('写入任务', 'apply job') }}</code> <code data-testid="stock-prep-large-bom-tech-apply-job-id">{{ state.applyJobId ?? '—' }}</code> <code>{{ state.applyStatus ?? '—' }}</code></li>
-            <li v-if="state.errorCode"><code>{{ bi('错误码', 'error code') }}</code> <code data-testid="stock-prep-large-bom-tech-error-code">{{ state.errorCode }}</code></li>
+            <li v-if="state.errorCode"><code>{{ bi('错误码', 'error code') }}</code> <code data-testid="stock-prep-large-bom-tech-error-code">{{ state.rowErrorCode ?? state.errorCode }}</code></li>
           </ul>
         </dd>
       </dl>
@@ -147,9 +147,7 @@ const emit = defineEmits<{
    * button, no row count, an empty state still telling the operator to ask an administrator to sync
    * a project they had just synced themselves.
    *
-   * Emitted once, when the channel reaches 'done' — the phase a landed apply produces, which
-   * includes a PARTIAL write (`runStockPreparationLargeBomPull` folds 'succeeded' and 'partial' into
-   * it), because a partial write still put rows in the sheet.
+   * Emitted once for 'done', including a partial write that put rows in the sheet.
    */
   (e: 'synced'): void
   /** The run ended without landing. The server may have recorded something about the project meanwhile: re-read it. */
@@ -173,6 +171,7 @@ const state = reactive<StockPreparationLargeBomPullState>({
   manualConfirmCount: 0,
   identityRows: 0,
   errorCode: null,
+  rowErrorCode: null,
   errorReason: null,
   imported: false,
   pullBatch: null,
@@ -198,6 +197,8 @@ const statusText = computed<string>(() => {
 
 /** The failures that say what to do next. */
 const FAILURES_WITH_NEXT_STEP: readonly string[] = [
+  'LARGE_BOM_APPLY_ALL_FAILED',
+  'LARGE_BOM_APPLY_COUNTS_UNREADABLE',
   STOCK_PREP_SELECTED_APPEND_REVIEW_REQUIRED_CODE,
   STOCK_PREP_KEPT_DUPLICATES_REVIEW_REQUIRED_CODE,
   'WRITE_KEPT_DUPLICATES_NOT_SHOWN',
@@ -259,10 +260,7 @@ onMounted(async () => {
       // ROWS ARE IN THE SHEET -> tell the parent, so the board re-reads. Guarded by `cancelled` for
       // the same reason the poll loop is: a component that is gone must not drive its parent.
       if (cancelled || announcedCompletion) return
-      // 'done' IS the landing phase for a partial write too: `runStockPreparationLargeBomPull` folds
-      // both 'succeeded' and 'partial' apply statuses into it (APPLY_LANDED), because a partial write
-      // still put rows in the sheet — the same test the parent panel's own sheet link uses. There is
-      // no separate 'partial' phase to check for, and checking for one was a type error CI caught.
+      // The run has already checked whether a partial job actually wrote rows.
       if (state.phase === 'done') {
         announcedCompletion = true
         emit('synced')

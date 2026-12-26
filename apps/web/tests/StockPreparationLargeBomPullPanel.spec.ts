@@ -205,6 +205,35 @@ describe('StockPreparationLargeBomPullPanel', () => {
     expect(errorCode.textContent).toBe('LARGE_BOM_APPLY_TARGET_REQUIRED')
   })
 
+  it.each([
+    ['zh-CN', '一行也没有写进多维表', '处理后再从 PLM 拉取', '125 行没有写成'],
+    ['en', 'No BOM rows were written', 'pull from PLM again', '125 rows did not write'],
+  ])('refreshes without announcing an import when every write failed (%s)', async (locale, headline, next, failed) => {
+    h.locale = locale
+    const onStopped = vi.fn()
+    const onSynced = vi.fn()
+    const api = doneApi({
+      runApplyChunk: async () => applyJob({
+        status: 'partial',
+        counts: { created: 0, updated: 0, inactive: 0, skipped: 0, held: 0, failed: 125 },
+        evidence: { errorCodes: ['target_record_validation_failed'] },
+      }),
+    })
+    const root = mountPanel({ api, onStopped, onSynced })
+    await flushUi()
+
+    expect(phaseOf(root)).toBe('failed')
+    const status = root.querySelector('[data-testid="stock-prep-large-bom-status"]')?.textContent
+    expect(status).toContain(headline)
+    expect(status).toContain(next)
+    expect(status).not.toContain('TARGET_RECORD_VALIDATION_FAILED')
+    expect(root.querySelector('[data-testid="stock-prep-large-bom-apply-counts"]')?.textContent).toContain(failed)
+    expect(root.querySelector('[data-testid="stock-prep-large-bom-tech-error-code"]')?.textContent).toBe('TARGET_RECORD_VALIDATION_FAILED')
+    expect(root.querySelector('[data-testid="stock-prep-large-bom-open-multitable"]')).toBeNull()
+    expect(onStopped).toHaveBeenCalledTimes(1)
+    expect(onSynced).not.toHaveBeenCalled()
+  })
+
   it('keeps completed chunk counts and explains the review when a later chunk finds batch splits', async () => {
     const code = 'STOCK_PREP_SELECTED_APPEND_REVIEW_REQUIRED'
     const api = doneApi({

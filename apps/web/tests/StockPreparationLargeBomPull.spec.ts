@@ -1,4 +1,6 @@
+import { createRequire } from 'node:module'
 import { describe, expect, it, vi } from 'vitest'
+import { STOCK_PREPARATION_PULL_BOM_ACTION_ID } from '../src/services/integration/stockPreparation/projectSync'
 
 // 大 BOM 后台通道 — the RUN. Mirrors StockPreparationProjectSync.spec.ts's shape: an injected API
 // double, no fetch, no DOM. This is the fix for the audit's second dead-end — a `large_bom_bounded`
@@ -150,6 +152,92 @@ describe('大 BOM 后台通道 — the pull run', () => {
     expect(state.phase).toBe('done')
     expect(state.imported).toBe(true)
     expect(state.applyCounts).toMatchObject({ created: 300, failed: 20 })
+  })
+
+  it('L-1: all 125 rows refused by the real checkpoint routes leave the pull and registry failed', async () => {
+    const require = createRequire(import.meta.url)
+    const support = '../../../plugins/plugin-integration-core/__tests__/support/'
+    const { mountProjectSheetRoutes, call } = require(support + 'stock-preparation-project-sheet-harness.cjs')
+    const { ADMIN, PROJECT, TENANT, JOBS_PATH } = require(support + 'stock-preparation-large-lane-golden-harness.cjs')
+    const { project, part } = require(support + 'stock-preparation-continuation-fixtures.cjs')
+    const { createSourceAdapter } = require(support + 'stock-preparation-demand-evidence-golden-harness.cjs')
+    const host = mountProjectSheetRoutes({ tenantId: TENANT, projectNo: PROJECT })
+    try {
+      host.seedRegistryRow()
+      const ids = Array.from({ length: 125 }, (_, index) => `synthetic-${index}`)
+      host.source.adapter.read = createSourceAdapter(project({
+        projectNo: PROJECT,
+        orders: ids.map(id => ({ part: id, qty: 1 })),
+        parts: ids.map(id => part(id, id, 'Synthetic part')),
+      })).read
+      host.records.createRecord = async () => {
+        throw Object.assign(new Error('refused'), { code: 'VALIDATION_ERROR', details: { fieldErrors: {} } })
+      }
+      const post = async (suffix: string, params = {}, body = {}) => {
+        const response = await call(host.routes, 'POST', JOBS_PATH + suffix, {
+          user: ADMIN, params: { actionId: STOCK_PREPARATION_PULL_BOM_ACTION_ID, ...params }, body,
+        })
+        return response.body.data
+      }
+      const chunks: string[] = []
+      const state = await runStockPreparationLargeBomPull({
+        startExpansion: projectNo => post('', {}, { parameters: { projectNo } }),
+        runExpansion: jobId => post('/:jobId/run', { jobId }),
+        planExpansion: jobId => post('/:jobId/plan', { jobId }),
+        startApply: jobId => post('/:jobId/apply-jobs', { jobId }),
+        async runApplyChunk(jobId, applyJobId) {
+          const job = await post('/:jobId/apply-jobs/:applyJobId/run', { jobId, applyJobId })
+          chunks.push(job.status)
+          return job
+        },
+      }, PROJECT, { wait: instantWait() })
+
+      expect(chunks).toEqual(['paused', 'partial'])
+      const [row] = host.registryRows()
+      expect(row.last_pull_outcome).toBe('failed')
+      expect(row.last_pull_code).toBe('TARGET_RECORD_VALIDATION_FAILED')
+      expect(state.applyCounts).toMatchObject({ created: 0, updated: 0, inactive: 0, failed: 125 })
+      expect(state.phase).toBe('failed')
+      expect(state.imported).toBe(false)
+      expect(state.applyStatus).toBe('partial')
+      expect(state.errorCode).toBe('LARGE_BOM_APPLY_ALL_FAILED')
+      expect(state.rowErrorCode).toBe(row.last_pull_code)
+    } finally {
+      host.restore()
+    }
+  })
+
+  it.each(['updated', 'inactive'])('L-1: a partial write with only %s rows still lands', async (key) => {
+    const counts = { created: 0, updated: 0, inactive: 0, failed: 1, [key]: 1 }
+    const api = makeApi({ runApplyChunk: async () => applyJob({ status: 'partial', counts }) })
+    const state = await runStockPreparationLargeBomPull(api, PROJECT_NO)
+    expect(state).toMatchObject({ phase: 'done', imported: true })
+  })
+
+  it('L-1: invalid row evidence is discarded and skipped or held rows do not count as writes', async () => {
+    const api = makeApi({
+      startApply: async () => applyJob({
+        status: 'partial',
+        counts: { created: 0, updated: 0, inactive: 0, skipped: 3, held: 2, failed: 1 },
+        evidence: { errorCodes: ['not an error code'] },
+      }),
+    })
+    const state = await runStockPreparationLargeBomPull(api, PROJECT_NO)
+    expect(state).toMatchObject({ phase: 'failed', imported: false, rowErrorCode: null, errorCode: 'LARGE_BOM_APPLY_ALL_FAILED' })
+  })
+
+  it.each([
+    undefined,
+    { created: 1, updated: 0, inactive: 0 },
+    { created: 1, updated: 0, inactive: 0, failed: '0' },
+    { created: 1, updated: 0, inactive: 0, failed: -1 },
+    { created: 0, updated: 0, inactive: 0, failed: 0.5 },
+    { created: 0, updated: 0, failed: 1 },
+    { created: NaN, updated: 0, inactive: 0, failed: 1 },
+  ])('L-1: unreadable partial counts fail closed (%#)', async (counts) => {
+    const api = makeApi({ runApplyChunk: vi.fn().mockResolvedValue({ status: 'partial', counts }) })
+    const state = await runStockPreparationLargeBomPull(api, PROJECT_NO)
+    expect(state).toMatchObject({ phase: 'failed', imported: false, applyCounts: null, errorCode: 'LARGE_BOM_APPLY_COUNTS_UNREADABLE' })
   })
 
   // ---- L-2 -------------------------------------------------------------------------------------
