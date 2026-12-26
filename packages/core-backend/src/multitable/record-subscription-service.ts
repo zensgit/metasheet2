@@ -297,11 +297,23 @@ export async function notifyRecordSubscribersWithKysely<DB>(
   return { inserted: userIds.length, userIds }
 }
 
+/**
+ * The approval a notice is about: the last line of its message is the path of the approval or of its batch task.
+ * The only character of an approval id that a path escapes is the colon after the prefix of its source.
+ */
+export const approvalOfNoticeSql = (message: string): string => `replace(substring(${message}
+     from '\\n/(?:approvals/|multitable/[^/[:space:]]+/batch[?]batchInstance=)([^/[:space:]]+)$'), '%3A', ':')`
+
+/** A notice belongs to the organization of its sheet. One that names no sheet and no record belongs to that of its approval. */
 function notificationSheetFilter(params: unknown[], access: OrgBoundAccess = {}): string {
   const orgId = fenceOrgOf(access)
   if (orgId === undefined) return ''
   params.push(orgId)
-  return ` AND sheet_id IN (SELECT s.id ${ACTIVE_SHEETS} WHERE b.org_id = $${params.length})`
+  const org = `$${params.length}`
+  return ` AND (sheet_id IN (SELECT s.id ${ACTIVE_SHEETS} WHERE b.org_id = ${org})
+     OR (sheet_id = '' AND record_id = '' AND event_type = 'notification.sent' AND EXISTS (
+       SELECT 1 FROM approval_instances a JOIN orgs o ON o.org_id = a.org_id AND o.status = 'active'
+        WHERE a.id = ${approvalOfNoticeSql('message')} AND a.org_id = ${org})))`
 }
 
 export async function listRecordSubscriptionNotifications(
