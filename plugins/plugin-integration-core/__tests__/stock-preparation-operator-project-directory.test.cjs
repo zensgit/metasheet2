@@ -1597,6 +1597,19 @@ async function main() {
     assert.equal(runs, 4, 'and released when the window closes')
   })
 
+  await run('a write releases all scans of that sheet only', async () => {
+    const cache = createPullTargetScanCache()
+    const before = async () => ({ rowCount: 0 })
+    const after = async () => ({ rowCount: 1 })
+    await cache.resolve('project', before, 'one')
+    await cache.resolve('list', before, 'one')
+    await cache.resolve('other', before, 'two')
+    cache.forgetSheet('one')
+    assert.equal(cache.size(), 1)
+    assert.equal((await cache.resolve('project', after, 'one')).rowCount, 1)
+    assert.equal((await cache.resolve('other', after, 'two')).rowCount, 0)
+  })
+
   await run('N1-p the window is BOUNDED — a deployment cannot grow one entry per sheet forever', async () => {
     let clock = 1_000
     const cache = createPullTargetScanCache({ ttlMs: 60_000, maxEntries: 4, now: () => clock })

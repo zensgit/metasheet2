@@ -123,6 +123,7 @@
 //     IntegrationHubOverview — so there is nothing here to leak. `hasLastError` is a boolean and
 //     renders as a coarse "上次测试失败" phrase, never as the driver's message.
 import { onMounted, ref, watch } from 'vue'
+import { formatLocalTimestamp } from '../../utils/networkErrors'
 import { useLocale } from '../../composables/useLocale'
 import {
   fetchIntegrationHubOverview,
@@ -199,7 +200,7 @@ function statusText(system: IntegrationHubSystem): string {
 function formatTimestamp(value: string): string {
   const parsed = new Date(value)
   if (Number.isNaN(parsed.getTime())) return value
-  return parsed.toISOString().slice(0, 16).replace('T', ' ')
+  return formatLocalTimestamp(parsed).slice(0, 16)
 }
 
 function connectionText(system: IntegrationHubSystem): string {

@@ -139,8 +139,8 @@ export const STOCK_PREPARATION_INSTALL_STEPS: readonly StockPreparationInstallSt
       'POST /api/integration/external-systems/:id/test',
     ]),
     driven: false,
-    heldZh: '这一步不在本页做,也不是安装失败:连接信息(地址、账号)要经过「填草案 → 有人审核 → 落到服务器文件」这条路,不会从浏览器里过。请到「数据源」页把源接好,再回来。',
-    heldEn: 'Not done here, and not a failed install: connection details (address, account) go through draft → review → a file on the server, never through the browser. Connect the source on the data-source page, then come back.',
+    heldZh: '这一步不在本页做,也不是安装失败。请到「数据工厂」→「实施设置」→「连接管理」把源接好,再回来;打不开这几页,就请管理员来做。',
+    heldEn: 'Not done here, and not a failed install. Connect the source under Data Factory → Implementer settings → Connections, then come back; if you cannot open these pages, ask an administrator.',
   }),
   Object.freeze({
     id: 'confirmation-queue' as const,
