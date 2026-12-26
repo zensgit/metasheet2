@@ -4141,6 +4141,62 @@ describe('项目备料页 — the operator project board', () => {
     expect(word()).toBe('上次没有写完')
   })
 
+  it('a handoff read that began before the handoff does not put the old step back', async () => {
+    const state: ConfirmPanelState = { boardPending: 2, byStatus: { confirmed: 0, pending: 2 } }
+    routeApiWithConfirmPanel(state)
+    const base = h.apiFetch.getMockImplementation()!
+    const steps = ['prep_entry', 'process', 'planning'].map((key, order) => ({ key, order, handlerCount: 1 }))
+    const before = () => ok({
+      configured: true, projectNo: PROJECT_NO, steps, stepCount: 3, stepIndex: 1, currentStepKey: 'process',
+      terminal: false, completed: false, isCurrentHandler: true, notifiedStepIndex: 0,
+      notificationsConfigured: true, resendableStepKey: null, lostStepKeys: [],
+    })
+    let finishAdvance!: () => void
+    // The confirmation panel reads the handoff too, so the reads are told apart by when they are made.
+    let stage: 'before' | 'pressed' | 'after' = 'before'
+    const earlierReads: Array<() => void> = []
+    h.apiFetch.mockImplementation(async (path: string, ...rest: unknown[]) => {
+      if (path.includes('/handoff/advance')) {
+        return new Promise<Response>(resolve => { finishAdvance = () => resolve(ok({
+          projectNo: PROJECT_NO, fromStepKey: 'process', currentStepKey: 'planning', stepIndex: 2, stepCount: 3,
+          changed: true, terminal: true, notified: true, notifyOutcome: 'sent', resumed: false,
+        })) })
+      }
+      if (path.includes('/handoff')) {
+        if (stage === 'before') return before()
+        if (stage === 'pressed') return new Promise<Response>(resolve => { earlierReads.push(() => resolve(before())) })
+        return new Promise<Response>(() => {})
+      }
+      return base(path, ...rest)
+    })
+    const root = await mountBoard()
+    toggleConfirmPanel(root)
+    await flush()
+    const notify = () => root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-project-board-notify-next"]')!
+    const turn = () => root.querySelector('[data-testid="stock-prep-project-board-turn"]')?.textContent
+    expect(notify().disabled).toBe(false)
+    stage = 'pressed'
+    notify().click()
+    await flush()
+    // A colleague confirmed one row, so the panel's re-read makes the page read its board again.
+    Object.assign(state, { boardPending: 1, byStatus: { confirmed: 1, pending: 1 } })
+    const boards = () => h.apiFetch.mock.calls.filter(([path]) => String(path).includes('/board')).length
+    const boardsBefore = boards()
+    ;(root.querySelector('[data-testid="stock-prep-confirmation-queue-refresh"]') as HTMLButtonElement).click()
+    await flush()
+    expect(boards()).toBeGreaterThan(boardsBefore)
+    expect(earlierReads.length, 'the refresh reads the handoff while the press is still out').toBeGreaterThan(0)
+
+    stage = 'after'
+    finishAdvance()
+    await flush()
+    expect(turn()).toContain('计划')
+    earlierReads.forEach(answer => answer())
+    await flush()
+    expect(turn(), 'the earlier answer is dropped').toContain('计划')
+    expect(notify().disabled).toBe(true)
+  })
+
   it('leaving during a refresh does not lock the buttons of the next project', async () => {
     const state: ConfirmPanelState = { boardPending: 2, byStatus: { confirmed: 0, pending: 2 } }
     routeApiWithConfirmPanel(state)
