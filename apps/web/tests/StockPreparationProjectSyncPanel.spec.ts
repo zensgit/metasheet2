@@ -980,6 +980,89 @@ describe('StockPreparationProjectSyncPanel', () => {
   // The OLD, always-the-same sentence — asserted absent for the two classes it used to wrongly cover.
   const OLD_GENERIC_PLAN_READ_FAILED_ZH = '没能连上取数,试算没有跑起来'
 
+  it.each([
+    ['zh-CN', '无法确认物料清单是否完整', '没有写入', '管理员'],
+    ['en', 'verify the full BOM', 'No data was written', 'administrator'],
+  ])('explains an incomplete page in %s on preview and stops before any write', async (locale, problem, outcome, next) => {
+    h.locale = locale
+    const double = api({
+      dryRun: vi.fn().mockResolvedValue({
+        status: 'failed', canApply: false, dryRunToken: null,
+        counts: { add: 1, manual_confirm: 1 },
+        evidence: { expansion: { errorTypes: ['missing_component', 'read_page_incomplete'], message: PLANTED_SECRET } },
+      }),
+    })
+    const root = mountPanel({ api: double })
+    await runSync(root)
+    const step = root.querySelector('[data-step="dry-run"]')
+    expect(step?.getAttribute('data-status')).toBe('fail')
+    for (const text of [problem, outcome, next]) expect(step?.textContent).toContain(text)
+    expect(root.querySelector('[data-testid="stock-prep-project-sync-plan-counts"]')).toBeNull()
+    expect(root.querySelector('[data-testid="stock-prep-project-sync-counts"]')).toBeNull()
+    expect(root.textContent).not.toContain(PLANTED_SECRET)
+    expect(double.reconcile).not.toHaveBeenCalled()
+    expect(double.apply).not.toHaveBeenCalled()
+  })
+
+  it('explains an incomplete page on a guarded preview', async () => {
+    const double = api({
+      dryRun: vi.fn().mockRejectedValue(new StockPreparationProjectSyncCallError(409, '/dry-run', {
+        code: 'C6_FULL_BATCH_INCOMPLETE', detailReason: 'source_read_page_incomplete',
+      })),
+    })
+    const root = mountPanel({ api: double })
+    await runSync(root)
+    expect(root.querySelector('[data-step="dry-run"]')?.textContent).toContain('无法确认物料清单是否完整')
+    expect(double.apply).not.toHaveBeenCalled()
+  })
+
+  it('stops on an incomplete page while refreshing the confirmation queue', async () => {
+    const double = api({
+      dryRun: vi.fn().mockResolvedValue({
+        status: 'manual_confirm_required', canApply: true, dryRunToken: 'tok_held', counts: { manual_confirm: 1 },
+      }),
+      reconcile: vi.fn().mockRejectedValue(new StockPreparationProjectSyncCallError(409, '/reconcile', {
+        code: 'STOCK_PREP_READ_PAGE_INCOMPLETE', detailPartial: false,
+      })),
+    })
+    const root = mountPanel({ api: double })
+    await runSync(root)
+    expect(root.querySelector('[data-step="confirm-queue"]')?.textContent).toContain('无法确认物料清单是否完整')
+    expect(double.apply).not.toHaveBeenCalled()
+    expect(double.archive).not.toHaveBeenCalled()
+  })
+
+  it('explains an incomplete page first detected when rechecking the write', async () => {
+    const double = api({
+      apply: vi.fn().mockRejectedValue(new StockPreparationProjectSyncCallError(409, '/apply', {
+        code: 'STOCK_PREP_READ_PAGE_INCOMPLETE', detailPartial: false,
+      })),
+    })
+    const root = mountPanel({ api: double })
+    await runSync(root)
+    expect(root.querySelector('[data-step="apply"]')?.textContent).toContain('无法确认物料清单是否完整')
+    expect(double.archive).not.toHaveBeenCalled()
+  })
+
+  it('explains an incomplete page ahead of row errors in the background and never plans or applies', async () => {
+    const double = api({
+      dryRun: vi.fn().mockResolvedValue({ status: 'large_bom_bounded', canApply: false, dryRunToken: null }),
+    })
+    const jobApi = largeBomJobApi({
+      runExpansion: vi.fn().mockResolvedValue({
+        status: 'failed', authoritative: false, evidence: { errorTypes: ['missing_component', 'read_page_incomplete'] },
+      }),
+    })
+    const root = mountPanel({ api: double, largeBomApi: jobApi })
+    await runSync(root)
+    await flushUi()
+    const status = root.querySelector('[data-testid="stock-prep-large-bom-status"]')
+    expect(status?.textContent).toContain('无法确认物料清单是否完整')
+    expect(status?.textContent).toContain('管理员')
+    expect(jobApi.planExpansion).not.toHaveBeenCalled()
+    expect(jobApi.startApply).not.toHaveBeenCalled()
+  })
+
   it('P-07: a CONNECTION_* dry-run refusal names the broken connection, not the generic retry line', async () => {
     const double = api({
       dryRun: vi.fn().mockRejectedValue(
@@ -1859,6 +1942,7 @@ describe('StockPreparationProjectSyncPanel', () => {
       [404, 'STOCK_PREPARATION_PLM_PROJECT_NOT_FOUND', 'PLM 中未找到该项目'],
       [422, 'STOCK_PREPARATION_PLM_PROJECT_EMPTY', '没有可拉取的物料'],
       [422, 'STOCK_PREPARATION_PLM_PROJECT_INCOMPLETE', '有一份启用的物料清单还没有下级物料明细'],
+      [409, 'STOCK_PREP_READ_PAGE_INCOMPLETE', '无法确认物料清单是否完整'],
       [503, 'STOCK_PREPARATION_PLM_PROJECT_CHECK_FAILED', '暂时无法查询 PLM'],
       [503, 'STOCK_PREPARATION_PLM_PROJECT_CHECK_SLOW', '核对这个项目的物料超时了'],
     ] as const)('explains the PLM source check result (%i) before presenting a write', async (status, code, text) => {

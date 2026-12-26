@@ -1207,7 +1207,7 @@ async function R05_theCauseClassRostersAreClosedAndRestated() {
   assert.deepEqual([...B2A_PAGE_LIMIT_CAUSE_CLASSES], [
     'read_page_limit_exceeded', 'max_rows_exceeded', 'read_count_exceeded', 'SOURCE_RUN_RESULT_TOO_LARGE',
   ])
-  assert.deepEqual([...B2A_INCOMPLETE_BATCH_CAUSE_CLASSES], ['read_cursor_broken'])
+  assert.deepEqual([...B2A_INCOMPLETE_BATCH_CAUSE_CLASSES], ['read_cursor_broken', 'read_page_incomplete'])
   // Every expander bound the stock-preparation path can produce is on exactly one roster. A bound
   // that fell off every roster would surface as an unclassified failure, which is the defect this
   // machinery exists to remove.
@@ -1295,6 +1295,10 @@ async function E3_02_theResultSideClassifiesTheExpandersOwnBounds() {
   const brokenCursor = refusal([{ type: 'read_cursor_broken', page: 2 }])
   assert.equal(brokenCursor.code, C6_FULL_BATCH_INCOMPLETE)
   assert.equal(brokenCursor.details.reason, 'source_read_cursor_broken')
+  const fullPage = refusal([{ type: 'read_page_incomplete', page: 0 }])
+  assert.equal(fullPage.code, C6_FULL_BATCH_INCOMPLETE)
+  assert.equal(fullPage.details.reason, 'source_read_page_incomplete')
+  assert.equal(fullPage.details.causeClass, 'read_page_incomplete')
 
   // An UNCLASSIFIABLE failure still refuses — any global error means the batch is not the full
   // batch — but it names the property rather than inventing a cause, and echoes no class at all.

@@ -1618,6 +1618,12 @@ export const STOCK_PREP_ERROR_PLAIN: Record<string, StockPrepPlainEntry> = Objec
     zhNext: '未创建备料表。请在 PLM 中补全这份物料清单后再拉取，直接重试不会有变化。',
     enNext: 'No sheet was created. Complete that BOM in PLM, then pull again. Retrying alone will not help.',
   }),
+  STOCK_PREP_READ_PAGE_INCOMPLETE: Object.freeze({
+    zh: '本次读取可能已达 PLM 的单次上限，无法确认物料清单是否完整。没有写入数据。',
+    en: 'We could not verify the full BOM. PLM may have reached its read limit. No data was written.',
+    zhNext: '请联系管理员检查数据源的分页设置或调高读取上限，然后重新拉取。',
+    enNext: 'Ask an administrator to check paging or raise the read limit, then pull again.',
+  }),
   STOCK_PREPARATION_PLM_PROJECT_CHECK_DENIED: Object.freeze({
     zh: '没有查询该 PLM 项目的权限。',
     en: 'You do not have permission to check this PLM project.',
@@ -3824,6 +3830,7 @@ export function stockPrepEnumPlain(
  */
 export const STOCK_PREP_SYNC_REASON_PLAIN: Record<string, StockPrepPlainEntry> = Object.freeze({
   SPLIT_BATCH_REVIEW_REQUIRED: STOCK_PREP_ERROR_PLAIN.STOCK_PREP_SELECTED_APPEND_REVIEW_REQUIRED,
+  READ_PAGE_INCOMPLETE: STOCK_PREP_ERROR_PLAIN.STOCK_PREP_READ_PAGE_INCOMPLETE,
   // 1. 试算
   PLAN_READY: Object.freeze({
     zh: '算好了,没有需要人拿主意的地方',

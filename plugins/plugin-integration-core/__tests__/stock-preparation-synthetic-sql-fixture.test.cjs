@@ -373,6 +373,7 @@ function createAdapter(state) {
         done: consumed >= matches.length,
         metadata: {
           source: 'data-source:sql-readonly',
+          hasMore: consumed < matches.length,
           filtersApplied: true,
           filterFields: Object.keys(input.filters).sort(),
         },

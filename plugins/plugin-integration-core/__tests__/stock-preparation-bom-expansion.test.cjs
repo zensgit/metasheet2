@@ -65,6 +65,8 @@ function createAdapter(data) {
         done: offset + records.length >= matches.length,
         metadata: {
           source: 'bridge:legacy-sql-readonly',
+          limit,
+          hasMore: offset + records.length < matches.length,
           filtersApplied: true,
           filterFields: Object.keys(input.filters || {}).sort(),
         },
@@ -88,6 +90,49 @@ function baseData(overrides = {}) {
     DN_PDM_BomDetailsInfo: [{ bom_pid: 'BOM-A', part_id: 'PART-B', Bom_ExAttr1: '3', sort_id: 1 }],
     ...overrides,
   }
+}
+
+async function testFullPageNeedsContinuationOrProof() {
+  const data = baseData()
+  const adapter = createAdapter(data).adapter
+  const detail = data.DN_PDM_BomDetailsInfo[0]
+  async function expand(page, options = {}) {
+    return expandPlmProjectBom({
+      projectNo: 'P-001',
+      sourceAdapter: {
+        async read(input) {
+          if (input.object !== 'DN_PDM_BomDetailsInfo') return adapter.read(input)
+          return page(input)
+        },
+      },
+      ...options,
+    })
+  }
+  // A source can lower the bound. Count the entire answer before local filtering.
+  const full = {
+    records: [detail, { ...detail, bom_pid: 'OTHER' }],
+    metadata: { source: 'data-source:sql-readonly', limit: 2, filtersApplied: false },
+  }
+  for (const fields of [
+    {}, { done: true }, { done: false }, { nextCursor: '  ' },
+    { done: true, metadata: { ...full.metadata, hasMore: 'false' } },
+    { done: true, metadata: { ...full.metadata, hasMore: true } },
+    { done: true, metadata: { ...full.metadata, limit: 1, hasMore: false } },
+  ]) {
+    const result = await expand(() => ({ ...full, ...fields }))
+    assert.equal(result.status, 'failed')
+    assert.deepEqual(result.errors, [{ type: 'read_page_incomplete', object: 'DN_PDM_BomDetailsInfo', page: 0 }])
+    assert.equal(summarizeBomExpansionForEvidence(result).largeBom, false)
+  }
+  const noEcho = await expand(() => ({ records: [detail, detail], done: true }), { pageLimit: 2 })
+  assert.equal(noEcho.errors[0]?.type, 'read_page_incomplete')
+  const repeated = await expand(() => ({ ...full, nextCursor: '2', done: false }))
+  assert.deepEqual(repeated.errors, [{ type: 'read_page_incomplete', object: 'DN_PDM_BomDetailsInfo', page: 1 }])
+  const paged = await expand(({ cursor }) => cursor
+    ? { records: [], done: true, metadata: { limit: 2 } }
+    : { ...full, nextCursor: '2', done: false })
+  assert.equal(paged.status, 'expanded')
+  assert.equal(paged.rows.length, 2)
 }
 
 async function testSuccessfulExpansion() {
@@ -2178,6 +2223,7 @@ async function main() {
   await testSpecAndCreateTimeAreDeclaredNotGuessed()
   await testDeclaredNativeSpecColumnReachesTheMainTableRow()
   await testSuccessfulExpansion()
+  await testFullPageNeedsContinuationOrProof()
   await testReadFailureDiagnosticsAreValuesFree()
   await testNoHit()
   await testSourceRowsResolveCaseVariantFieldKeys()

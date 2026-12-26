@@ -626,7 +626,11 @@ async function main() {
     const adapter = {
       async read(input) {
         const [[field, value]] = Object.entries(input.filters)
-        return { records: (index(input.object, field).get(value) || []).map(clone), done: true }
+        const rows = index(input.object, field).get(value) || []
+        const start = Number(input.cursor || 0)
+        const records = rows.slice(start, start + input.limit).map(clone)
+        const full = records.length === input.limit
+        return { records, done: !full, nextCursor: full ? String(start + records.length) : null }
       },
     }
     const result = await expandPlmProjectBom({ sourceAdapter: adapter, projectNo: 'SDE-CAP-3', demandEvidence: true, maxRows: 20000, rootSelection: { enabled: false } })

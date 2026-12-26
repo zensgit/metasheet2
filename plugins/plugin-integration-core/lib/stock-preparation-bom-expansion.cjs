@@ -7,6 +7,7 @@
 // write, external DB write, raw SQL, stored procedure, or K3 path.
 
 const { scrubSecretStringValue } = require('./payload-redaction.cjs')
+const { MAX_READ_LIMIT } = require('./contracts.cjs')
 const {
   applyExtFieldMapping,
   isNormalizedExtFieldMapping,
@@ -37,9 +38,11 @@ const LARGE_BOM_BOUNDED_ERROR_TYPES = Object.freeze([
 // for the interactive path, take the background job", and routing a broken cursor there would tell
 // an operator to retry a read that will truncate again. It is a failed read, and it says so.
 const READ_CURSOR_BROKEN_ERROR_TYPE = 'read_cursor_broken'
+const READ_PAGE_INCOMPLETE_ERROR_TYPE = 'read_page_incomplete'
 const INCOMPLETE_READ_ERROR_TYPES = Object.freeze([
   ...LARGE_BOM_BOUNDED_ERROR_TYPES,
   READ_CURSOR_BROKEN_ERROR_TYPE,
+  READ_PAGE_INCOMPLETE_ERROR_TYPE,
 ])
 // A READ THAT ANSWERED SOMETHING ELSE (R67 ③ fix rounds 1–2). Every read this module issues is an
 // equality read, and a source that applied — or did not say it skipped — its filter must not return a
@@ -740,6 +743,7 @@ async function readAll(adapter, object, filters, options, readStats) {
 // are budget-checked when the walk claims them, in walk order, by the same `assertReadBudget`).
 async function readPages(adapter, object, normalizedFilters, options, stats, beforePage) {
   const rows = []
+  const cursors = new Set()
   let cursor
   for (let page = 0; ; page += 1) {
     if (page >= options.maxPages) {
@@ -776,6 +780,27 @@ async function readPages(adapter, object, normalizedFilters, options, stats, bef
     }
     const records = isPlainObject(result) && Array.isArray(result.records) ? result.records : []
     stat.count = records.length
+    // SQL honours the normalized read limit and gives a cursor on every full page. Bridge
+    // clamps again and must report its applied limit. Count BEFORE local filtering or dedupe.
+    const metadata = result?.metadata
+    const bridge = options.sourceKind === 'bridge:legacy-sql-readonly' || stat.source === 'bridge:legacy-sql-readonly'
+    const limit = metadata?.limit === undefined && !bridge ? Math.min(input.limit, MAX_READ_LIMIT) : metadata?.limit
+    const next = result?.nextCursor
+    const canContinue = result?.done !== true && typeof next === 'string' && next.trim() !== '' && !cursors.has(next)
+    // A legacy done:true proves nothing at the bound. Only an explicit negative lookahead
+    // can finish a full page without a continuation. A larger job cannot repair this read.
+    const invalidBound = !Number.isInteger(limit) || limit < 1 || limit > input.limit || records.length > limit
+    const provenEnd = metadata?.hasMore === false && result.done !== false
+    const needsNextPage = metadata?.hasMore === true || (records.length === limit && !provenEnd)
+    if (invalidBound || (needsNextPage && !canContinue)) {
+      stat.status = 'failed'
+      stat.errorCode = READ_PAGE_INCOMPLETE_ERROR_TYPE
+      throw new StockPreparationBomExpansionError('Cannot confirm that all BOM rows were read', {
+        code: READ_PAGE_INCOMPLETE_ERROR_TYPE,
+        object,
+        page,
+      })
+    }
     // ROW SELF-VALIDATION (see READ_ROW_MISMATCH_ERROR_TYPE), for EVERY read kind, by `sameFilterValue`:
     //   * the source DECLARED it did not apply the filter (`filtersApplied === false` — a legal
     //     whole-table answer; `bridge:legacy-sql-readonly` is the only adapter that says so): its
@@ -798,21 +823,17 @@ async function readPages(adapter, object, normalizedFilters, options, stats, bef
         })
       }
     }
-    // COMPLETE-BATCH CHECK, opt-in. `done === false` with no `nextCursor` is the source saying the
-    // batch is unfinished and refusing to say where to resume — §9.1's 断游标. Gated on
-    // `requireCompleteBatch` so an unarmed deployment keeps the exact loop it had: the common fixture
-    // shape `{ records: [...] }` leaves `done` UNDEFINED and must keep terminating normally, which is
-    // why the test is `=== false` and not falsy.
-    if (options.requireCompleteBatch === true
-      && isPlainObject(result) && result.done === false && !result.nextCursor) {
+    // The stricter source check also refuses an explicitly unfinished SHORT page.
+    if (options.requireCompleteBatch === true && result?.done === false && !canContinue) {
       throw new StockPreparationBomExpansionError('PLM read stopped on a broken cursor', {
         code: READ_CURSOR_BROKEN_ERROR_TYPE,
         object,
         page,
       })
     }
-    if (!isPlainObject(result) || result.done === true || !result.nextCursor) break
-    cursor = result.nextCursor
+    if (!canContinue) break
+    cursors.add(next)
+    cursor = next
   }
   return rows
 }
@@ -2169,6 +2190,7 @@ async function walkPlmProjectBom(input, run) {
   // (`enabled: false` => 订单行全部当根,即 F1c 之前的行为)。
   const rootSelection = normalizeRootSelection(input.rootSelection)
   const options = {
+    sourceKind: plan.sourceKind,
     pageLimit: positiveInteger(input.pageLimit, 'pageLimit', DEFAULT_PAGE_LIMIT),
     maxPages: positiveInteger(input.maxPages, 'maxPages', DEFAULT_MAX_PAGES),
     maxDepth: nonNegativeInteger(input.maxDepth, 'maxDepth', DEFAULT_MAX_DEPTH),
@@ -2182,8 +2204,7 @@ async function walkPlmProjectBom(input, run) {
     maxElapsedMs: optionalPositiveInteger(input.maxElapsedMs, 'maxElapsedMs'),
     startedAtMs: Number.isFinite(input.startedAtMs) ? Number(input.startedAtMs) : Date.now(),
     now: typeof input.now === 'function' ? input.now : Date.now,
-    // Opt-in, and only the B2a seam opts in. Default `false` keeps every existing caller — every
-    // fixture, every demo, every dormant deployment — on the loop it already had.
+    // B2a and the first-pull source check additionally reject broken short pages.
     requireCompleteBatch: input.requireCompleteBatch === true,
     // D-C. Configuration may move this within reach of the ceiling and no further — see
     // ROW_ERROR_LIMIT's header. The enforcement lives HERE, in the only place that reads the cap, so
@@ -3389,6 +3410,7 @@ module.exports = {
   ROW_ERROR_LIMIT,
   ROW_ERROR_LIMIT_CEILING,
   READ_CURSOR_BROKEN_ERROR_TYPE,
+  READ_PAGE_INCOMPLETE_ERROR_TYPE,
   READ_ROW_MISMATCH_ERROR_TYPE,
   SUBTREE_CYCLE_DETECTED_ERROR_TYPE,
   SUBTREE_NODE_LIMIT_EXCEEDED_ERROR_TYPE,
