@@ -3,6 +3,8 @@ import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { poolManager } from '../integration/db/connection-pool'
 import { resolveRequestAccess, hasPermission } from '../multitable/access'
+import { resolveMultitableBusinessTimezone } from '../multitable/business-timezone'
+import { mapFieldType } from '../multitable/field-codecs'
 import { loadDatabaseFreshRecoveryAccess } from '../multitable/recovery-authorization-stability'
 import { loadDeniedRecordIds, resolveSheetCapabilitiesForAccess, loadRecordPermissionScopeMap, loadViewPermissionScopeMap, loadRowLevelReadDenyEnabled, ensureRecordWriteAllowed } from '../multitable/permission-service'
 import { deriveRecordPermissions, deriveViewPermissions, isFieldWriteForbidden } from '../multitable/permission-derivation'
@@ -102,6 +104,19 @@ async function sourceView(query: BatchQuery, sheetId: string, access: Awaited<Re
   const open = views.filter(view => allowed[view.id]?.canAccess)
   const view = open.find(item => item.fill) ?? open[0]
   return view ? { id: view.id, hiddenFieldIds: view.fill && Array.isArray(view.hidden) ? view.hidden.map(String) : [] } : null
+}
+
+/** What a page outside the table needs to show these columns: the current type name, and a date-time column's own zone. */
+async function presentBatchFields(query: BatchQuery, sheetId: string, fields: BatchField[]) {
+  const shown = fields.map(field => {
+    const type = mapFieldType(field.type)
+    // 'string' is also its answer for a type it does not know.
+    return type === 'string' ? field : { ...field, type }
+  })
+  const timed = shown.filter(field => field.type === 'dateTime').map(field => field.id)
+  if (!timed.length) return shown
+  const zones = new Map(((await query("SELECT id, property->>'timezone' AS timezone FROM meta_fields WHERE sheet_id=$1 AND id=ANY($2::text[])", [sheetId, timed])).rows as Array<{ id: string; timezone: string | null }>).map(row => [row.id, row.timezone]))
+  return shown.map(field => zones.get(field.id) ? { ...field, property: { timezone: zones.get(field.id)! } } : field)
 }
 
 function failure(res: Response, error: unknown) {
@@ -881,7 +896,8 @@ export function createMultitableBatchPushRoutes(): Router {
           ...(hasPosts && !viewPost ? { labelFieldIds: batchLabelFields(scope.fields, posts).map(field => field.id) } : {}),
           ...(hiddenFieldIds.length ? { hiddenFieldIds } : {}), ...(groupFieldIds.length ? { groupFieldIds } : {}),
           ...(approvalStep ? { approvalStep } : {}),
-          fields: scope.fields, rows: scope.rows, handling,
+          businessTimezone: resolveMultitableBusinessTimezone(),
+          fields: await presentBatchFields(query, group.sheet_id, scope.fields), rows: scope.rows, handling,
           ...(progress ? { postProgress: progress.postProgress } : {}),
           ...(independentResults.length ? { independentResults } : {}),
           changedRecordIds: source.rows.filter(row => group.records.find(record => record.id === row.id)?.version !== row.version).map(row => row.id) }

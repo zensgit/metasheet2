@@ -7991,6 +7991,14 @@ components:
           type: string
         type:
           type: string
+        property:
+          type: object
+          description: >-
+            Only on a date-time column of an approval's batch context, and only
+            when it has its own time zone.
+          properties:
+            timezone:
+              type: string
     MultitableBatchWorkflowSettings:
       type: object
       properties:
@@ -8575,6 +8583,9 @@ components:
           description: >-
             Present while a single approval step is current. Nothing can be
             filled in there.
+        businessTimezone:
+          type: string
+          description: Time zone in which date-time values are shown.
         fields:
           type: array
           items:

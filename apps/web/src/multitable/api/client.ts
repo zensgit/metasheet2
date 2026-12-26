@@ -2664,7 +2664,10 @@ export class MultitableApiClient implements CommentsApiClient {
   }
 
   async getBatchPushContext(instanceId: string): Promise<import('./batch-push').BatchPushContext | null> {
-    return this.parseJson(await this.fetch(`/api/multitable/batch-push-context/${encodeURIComponent(instanceId)}`))
+    const context = await this.parseJson<import('./batch-push').BatchPushContext | null>(await this.fetch(`/api/multitable/batch-push-context/${encodeURIComponent(instanceId)}`))
+    // An approval page never loads the table, so this is where it learns the business time zone.
+    setBusinessTimezone(context?.businessTimezone)
+    return context
   }
 
   async getBatchResultConfig(sheetId: string): Promise<import('./batch-push').BatchResultConfig> {

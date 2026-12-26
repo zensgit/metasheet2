@@ -112,6 +112,7 @@ describe('batch context and source table reads', () => {
   let reader: Record<string, unknown>
   let denied: string[]
   let deleted: string[]
+  let dated: boolean
   let conditional: boolean
   let recycled: string[]
   let posts: Array<{ nodeKey: string; userId: string }>
@@ -121,6 +122,7 @@ describe('batch context and source table reads', () => {
     reader = {}
     denied = []
     deleted = []
+    dated = false
     conditional = false
     recycled = []
     posts = []
@@ -147,7 +149,9 @@ describe('batch context and source table reads', () => {
         // The fences ask whether the sheet is in the approval or course projection base. It is an ordinary sheet.
         if (/FROM meta_sheets/.test(text) && /base_id = \$2/.test(text)) return []
         if (/FROM meta_sheets/.test(text)) return [{ id: 'sheet', base_id: 'base', name: 'Sheet', description: null, system_kind: null, deleted_at: null }]
-        if (/FROM meta_fields/.test(text)) return [{ id: 'title', sheet_id: 'sheet', name: 'Title', type: 'string', order: 0, property: {} }]
+        if (/property->>'timezone'/.test(text)) return [{ id: 'due', timezone: 'Asia/Tokyo' }]
+        if (/FROM meta_fields/.test(text)) return [{ id: 'title', sheet_id: 'sheet', name: 'Title', type: 'string', order: 0, property: {} },
+          ...(dated ? [{ id: 'due', sheet_id: 'sheet', name: 'Due', type: 'date_time', order: 1, property: { timezone: 'Asia/Tokyo', note: 'x' } }] : [])]
         if (!/FROM meta_records/.test(text)) return []
         const only = /\bid\s*=\s*ANY\(\$(\d+)/.exec(text)
         const page = /LIMIT \$(\d+) OFFSET \$(\d+)/.exec(text)
@@ -156,7 +160,8 @@ describe('batch context and source table reads', () => {
         const [limit, offset] = page ? [Number(params[Number(page[1]) - 1]), Number(params[Number(page[2]) - 1])] : [found.length, 0]
         return found.slice(offset, offset + limit).map(id => ({ id, version: 1, data: { title: id }, created_at: '2026-01-01T00:00:00.000Z', total: found.length }))
       }
-      const rows = answer()
+      const found = answer()
+      const rows = text.startsWith('SELECT id,name,type FROM meta_fields') ? found.map(({ id, name, type }) => ({ id, name, type })) : found
       return { rows, rowCount: rows.length }
     })
     const transaction = (work: (client: { query: typeof query }) => Promise<unknown>) => work({ query })
@@ -187,6 +192,16 @@ describe('batch context and source table reads', () => {
     denied = []
     deleted = batch
     expect((await context()).body.data).toMatchObject({ rows: [], deletedCount: 3 })
+  })
+
+  it('sends what a page outside the table needs to show a date-time, and no other field setting', async () => {
+    dated = true
+    const { data } = (await request(pinned.url()).get('/api/multitable/batch-push-context/instance')).body
+    expect(data.businessTimezone).toBe('Asia/Shanghai')
+    expect(data.fields).toEqual([
+      { id: 'title', name: 'Title', type: 'string' },
+      { id: 'due', name: 'Due', type: 'dateTime', property: { timezone: 'Asia/Tokyo' } },
+    ])
   })
 
   it.each(['none', 'conditional', 'purged'])('omits an unreadable deletion (%s) from the batch and its source view', async mode => {
