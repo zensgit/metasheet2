@@ -19,6 +19,7 @@
     "packages/core-backend/src/routes/admin-directory.ts",
     "packages/core-backend/src/routes/admin-failure-envelope.ts",
     "packages/core-backend/src/routes/admin-grant-proofs.ts",
+    "packages/core-backend/src/routes/admin-home-org.ts",
     "packages/core-backend/src/routes/admin-notification-verifications.ts",
     "packages/core-backend/src/routes/admin-orgs.ts",
     "packages/core-backend/src/routes/admin-realtime-diagnostics.ts",

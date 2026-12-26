@@ -724,6 +724,7 @@ async function readEnvelope<T>(
 
 const TARGET_BASE = '/api/integration/stock-preparation'
 const PROJECT_NO_PATH = /^[A-Za-z0-9][A-Za-z0-9._\-/]{0,79}$/
+export const isStockPrepProjectNo = (value: string): boolean => PROJECT_NO_PATH.test(value)
 
 // The registry derives a handle even if provisioning skipped the view. Require the
 // host's own permission and the specific provisioned grid, never a default view.

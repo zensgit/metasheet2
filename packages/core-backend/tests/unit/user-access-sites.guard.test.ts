@@ -85,6 +85,7 @@ describe('user access site ledger', () => {
       ['directory/local-directory-org.ts', 1],
       ['directory/member-comparison.ts', 1],
       ['rbac/authorization-input-lock.ts', 1],
+      ['org/home-org.ts', 1],
       ['routes/admin-user-batch.ts', 2],
       ['routes/admin-users.ts', 6],
       ['routes/attendance-roster.ts', 1],
@@ -481,7 +482,7 @@ describe('a declaration is the first lock of its transaction', () => {
       return { file, declarations: found.length, registered: entry.sites.declaration, late: found.filter((one) => !one.opened || one.earlier !== null) }
     })
     expect(seen.filter((one) => one.declarations !== one.registered || one.late.length > 0)).toEqual([])
-    expect(seen.reduce((sum, one) => sum + one.declarations, 0)).toBe(42)
+    expect(seen.reduce((sum, one) => sum + one.declarations, 0)).toBe(43)
   })
 
   it('POSITIVE CONTROL — a declaration after a row lock, a lock helper, a table lock, an advisory lock or a write is found; after settings it is not', () => {

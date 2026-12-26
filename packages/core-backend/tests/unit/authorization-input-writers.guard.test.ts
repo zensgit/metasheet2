@@ -85,6 +85,7 @@ import {
   scanSource,
   SCANNED_DYNAMIC_FORMS,
   SCANNED_TABLES,
+  SCOPE_INPUT_TABLES,
   SOURCE_EXTENSIONS,
   tally,
 } from '../helpers/authorization-input-scan'
@@ -149,10 +150,11 @@ describe('domain floor', () => {
     expect(productionFiles.some(isTestPath)).toBe(false)
   })
 
-  it('the scanned table set is the classifier\'s table constant plus the four cascade parents', () => {
+  it('the scanned table set is the classifier\'s table constant, the scope inputs and the four cascade parents', () => {
     expect([...INPUT_TABLES]).toEqual([...PRIVILEGE_GRANT_SOURCE_TABLES])
+    expect([...SCOPE_INPUT_TABLES]).toEqual(['user_home_org'])
     expect([...CASCADE_PARENT_TABLES].sort()).toEqual(['directory_departments', 'permissions', 'platform_member_groups', 'roles'])
-    expect(SCANNED_TABLES.size).toBe(12)
+    expect(SCANNED_TABLES.size).toBe(13)
   })
 })
 
@@ -828,7 +830,8 @@ function frozenListProblems(frozen: readonly string[], writing: ReadonlySet<stri
 }
 
 describe('migrations', () => {
-  const writing = new Set(migrations.writes.map((write) => write.file))
+  // Writers of the classifier's inputs and their cascade parents (a scope input is registered for production only).
+  const writing = new Set(migrations.writes.filter((write) => !(SCOPE_INPUT_TABLES as readonly string[]).includes(write.table)).map((write) => write.file))
 
   it('the frozen list is pinned (length, timestamp ceiling), every frozen path exists and writes an input or a cascade parent', () => {
     expect(frozenListProblems(AUTHORIZATION_INPUT_FROZEN_MIGRATIONS, writing)).toEqual([])

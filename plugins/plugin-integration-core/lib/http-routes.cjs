@@ -1058,7 +1058,7 @@ const { persistStockPreparationErpMaterialSync } = require('./stock-preparation-
 const {
   listSnapshotBatches,
   readDispatchHistoryBatch,
-  readSnapshotChangeBase,
+  readSnapshotChangeComparison,
   projectSnapshotChanges,
   projectDispatchHistory,
   projectReceivedSnapshot,
@@ -5700,7 +5700,7 @@ function requireStockPreparationAudit() {
     const registrationId = await activeRefreshRegistration(tenantId, projectNo, action)
     // The physical archives are immutable. Resolve both before entering the host transaction,
     // then verify the exact version receipts under the live project and sheet locks.
-    const comparison = changes ? await readSnapshotChangeBase(archive, batch) : null
+    const comparison = changes ? await readSnapshotChangeComparison(archive, batch) : null
     const actorId = operator.actorId
     const result = await history.transaction(async trx => {
       await lockDecisionRegistration(trx, scope, registrationId)
@@ -5719,10 +5719,14 @@ function requireStockPreparationAudit() {
           })
           if (verifyTarget) {
             if (retained === 1) registeredTarget = { projectNo, sheetId: scope.sheetId, registrationId }
-          } else if (retained !== 1) throw new HttpRouteError(404, prefix + '_NOT_FOUND', 'the snapshot is unavailable')
+          } else if (retained !== 1) {
+            // Only the prior side is explained, and only once the requested batch itself is proven.
+            throw new HttpRouteError(404, prefix + '_NOT_FOUND', 'the snapshot is unavailable',
+              source === batch ? {} : { reason: 'receipt_missing', target: 'base' })
+          }
         }
       }
-      if (changes && !comparison) throw new HttpRouteError(409, 'STOCK_PREPARATION_SNAPSHOT_CHANGES_UNAVAILABLE', 'a complete consecutive snapshot pair cannot be verified')
+      if (comparison?.refusal) throw new HttpRouteError(409, 'STOCK_PREPARATION_SNAPSHOT_CHANGES_UNAVAILABLE', 'a complete consecutive snapshot pair cannot be verified', comparison.refusal)
       const data = changes ? projectSnapshotChanges(batch, comparison.base, page)
         : received ? projectReceivedSnapshot(batch, page) : projectDispatchHistory(batch, receipts)
       if ((received || changes) && !data) throw new HttpRouteError(400, code, 'page is outside the snapshot', { field: 'page' })
@@ -5752,12 +5756,15 @@ function requireStockPreparationAudit() {
           throw new HttpRouteError(503, error.code, 'the snapshot confirmation history is unavailable')
         }
       }
+      const recordCount = changes
+        ? new Set([...data.rows, ...data.details.rows].map(row => row.snapshotLineId)).size + data.details.reviewItems.length
+        : received ? data.rows.length : data.dispatchedCount
       const operation = changes ? 'selected_snapshot_changes_read'
         : received ? 'selected_snapshot_received_read' : 'selected_dispatch_history_read'
       await audit.appendWithin(trx, {
         tenantId, action: readAction, actor: actorId, subjectId: snapshotBatchId, mode: operation,
         detail: { operation,
-          recordCount: received || changes ? data.rows.length : data.dispatchedCount,
+          recordCount,
           ...(protectedSpecReviews.length ? { protectedSpecReviewCount: protectedSpecReviews.length } : {}),
           ...(appliedSpecChanges.length ? { appliedSpecChangeCount: appliedSpecChanges.length } : {}),
           ...(appliedNameChanges.length ? { appliedNameChangeCount: appliedNameChanges.length } : {}),

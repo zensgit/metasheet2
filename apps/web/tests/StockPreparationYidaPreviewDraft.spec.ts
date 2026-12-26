@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, nextTick, type App as VueApp } from 'vue'
 import StockPreparationYidaPreviewPanel from '../src/components/integration/stockPreparation/StockPreparationYidaPreviewPanel.vue'
+import { useLocale } from '../src/composables/useLocale'
 import { defaultMappingRows } from '../src/services/integration/yidaSetupMapping'
 
 // Issue #7066 「填写过程中刷新后继续」. Mocked HTTP/jsdom only: synthetic identifiers and credentials, no real JWT, anchor,
@@ -52,6 +53,7 @@ describe('宜搭表单配置 — refresh and continue (issue #7066)', () => {
   let root: HTMLDivElement | null = null
   const fetchSpy = vi.fn()
   beforeEach(() => {
+    useLocale().setLocale('zh-CN')
     localStorage.clear(); sessionStorage.clear(); localStorage.setItem('auth_token', token)
     fetchSpy.mockReset(); vi.stubGlobal('fetch', fetchSpy)
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
@@ -121,8 +123,25 @@ describe('宜搭表单配置 — refresh and continue (issue #7066)', () => {
     // Restoring sent nothing: no test, no initialization, no draft write.
     vi.advanceTimersByTime(5000); await flush()
     expect(calls()).toEqual(['GET ', 'GET /draft'])
+    // A restored draft starts at step 1, whose test must run again, and is announced above every step.
+    expect(q('form-info').style.display).toBe('')
+    expect(q('save').style.display).toBe('none')
+    for (const step of [2, 3, 4]) {
+      await click(`step-open-${step}`)
+      for (const id of ['draft-restored', 'draft-status']) expect(q(id).closest('fieldset, [style*="none"]')).toBeNull()
+    }
     await click('draft-continue')
     expect(absent('draft-restored')).toBe(true)
+  })
+
+  it('3 · a draft that could not be discarded says so on whichever step shows', async () => {
+    await mount(json(ready()), json(stored()))
+    await click('step-open-3')
+    fetchSpy.mockResolvedValueOnce(failure('YIDA_SETUP_DRAFT_UNAVAILABLE', 503))
+    await click('draft-discard')
+    expect(q('connection-error').textContent).toBe('YIDA_SETUP_DRAFT_UNAVAILABLE')
+    expect(q('connection-error').closest('fieldset, [style*="none"]')).toBeNull()
+    expect(q<HTMLInputElement>('form-uuid').value).toBe('FORM-SYN-02')
   })
 
   it('4 · credentials and tokens never reach the draft, browser storage or the URL', async () => {
@@ -180,7 +199,7 @@ describe('宜搭表单配置 — refresh and continue (issue #7066)', () => {
     vi.advanceTimersByTime(5000); await flush()
     expect(calls()).toHaveLength(5)
     expect(absent('draft-status')).toBe(true)
-    expect(q('initialized').textContent).toContain('已保存启用')
+    expect(q('initialized').textContent).toContain('首次接入已完成')
   })
 
   it('4 · a draft naming a saved connection selects it again; a revoked one is dropped and the page asks for credentials', async () => {

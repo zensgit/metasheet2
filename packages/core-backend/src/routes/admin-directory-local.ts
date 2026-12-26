@@ -37,6 +37,7 @@ import {
   updateLocalDepartment,
 } from '../directory/local-directory-org'
 import { setLocalMembershipManager } from '../directory/directory-sync'
+import { HomeOrgElsewhereError } from '../org/home-org'
 import { jsonError, jsonOk } from '../util/response'
 import { isUserAccessBusyError, USER_ACCESS_BUSY_HTTP_CODE, USER_ACCESS_BUSY_MESSAGE } from '../auth/user-access-lock'
 
@@ -89,6 +90,10 @@ function handleLocalDirectoryError(res: Response, error: unknown, fallbackMessag
   // The wait for the account ran out before the request wrote anything: it may be made again as it is.
   if (isUserAccessBusyError(error)) {
     jsonError(res, 409, USER_ACCESS_BUSY_HTTP_CODE, USER_ACCESS_BUSY_MESSAGE, { retryable: true })
+    return
+  }
+  if (error instanceof HomeOrgElsewhereError) {
+    jsonError(res, 409, error.code, error.message)
     return
   }
   if (error instanceof LocalDirectoryMembershipHistoryError) {
