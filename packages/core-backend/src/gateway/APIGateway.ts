@@ -13,6 +13,7 @@ import {
 import { getRedisClient } from '../db/redis'
 import { authService, type User } from '../auth/AuthService'
 import { classifyVerifiedSessionPayload } from '../auth/strict-dingtalk-entry'
+import { isRequestStrict } from '../org/multi-org-mode'
 import { Logger } from '../core/logger'
 
 /**
@@ -45,6 +46,11 @@ export interface APIEndpoint {
   version?: string
   deprecated?: boolean
   description?: string
+}
+
+/** MO-S1: a strict server's mode, added only when strict. */
+function strictOptions(req: Request): [options?: { multiOrgStrict: boolean }] {
+  return isRequestStrict(req) ? [{ multiOrgStrict: true }] : []
 }
 
 export type AuthenticationType = 'jwt' | 'api-key' | 'oauth' | 'basic' | 'none'
@@ -465,7 +471,7 @@ export class APIGateway extends EventEmitter {
               return res.status(403).json({ error: 'STRICT_SESSION_NOT_PERMITTED' })
             }
 
-            const user = await authService.verifyToken(token)
+            const user = await authService.verifyToken(token, ...strictOptions(req))
             if (!user) {
               return res.status(401).json({ error: 'Invalid or expired token' })
             }
@@ -517,7 +523,7 @@ export class APIGateway extends EventEmitter {
               }
 
               // 使用AuthService验证基础认证
-              const loginResult = await authService.login(email, password)
+              const loginResult = await authService.login(email, password, ...strictOptions(req))
               if (!loginResult) {
                 return res.status(401).json({ error: 'Invalid credentials' })
               }
