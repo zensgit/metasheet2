@@ -105,7 +105,7 @@ const SWITCHES: readonly SwitchSpec[] = [
 function readSwitch(spec: SwitchSpec): SwitchReadiness {
   const raw = process.env[spec.key]
   const enabled = spec.enabled()
-  const reading: SwitchReading = !enabled ? 'off' : raw === 'true' ? 'exact-true' : raw === undefined || raw.trim() === '' ? 'default-on' : 'loose-true'
+  const reading: SwitchReading = !enabled ? 'off' : raw === 'true' ? 'loose-true' : raw === undefined || raw.trim() === '' ? 'default-on' : 'loose-true'
   const met = spec.requirement === 'on' ? enabled
     : spec.requirement === 'off' ? !enabled
     : spec.requirement === 'unset' ? raw === undefined || raw === ''
