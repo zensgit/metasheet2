@@ -41,6 +41,7 @@ export const STRICT_SESSION_ORG_EXEMPT_ENDPOINTS: ReadonlyArray<readonly [method
   ['GET', '/api/auth/session-orgs'],
   ['POST', '/api/auth/session-org'],
   ['POST', '/api/auth/password/change'],
+  ['GET', '/api/auth/dingtalk/access'],
 ] as const)
 
 export const ORG_NOT_ACTIVE_CODE = 'ORG_NOT_ACTIVE'
