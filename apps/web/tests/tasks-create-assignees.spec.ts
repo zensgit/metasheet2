@@ -381,7 +381,7 @@ describe('Choosing assignees when creating a task', () => {
   })
 
   it.each(['creator unchecked', 'another assignee'] as const)(
-    'clears the old successful draft when only A had %s and B left people at their defaults', async (selection) => {
+    'resets A’s draft with %s when a late success reveals the switch to B', async (selection) => {
       const created = deferred<{ kind: 'ok'; id: string }>()
       mocks.createTask.mockReturnValueOnce(created.promise)
       await mount()
@@ -403,7 +403,7 @@ describe('Choosing assignees when creating a task', () => {
   )
 
   it.each(['creator unchecked', 'another assignee'] as const)(
-    'preserves B’s people edit matching A’s %s after A succeeds', async (selection) => {
+    'keeps B’s retyped title and matching selection (%s) when A succeeds', async (selection) => {
       const created = deferred<{ kind: 'ok'; id: string }>()
       mocks.createTask.mockReturnValueOnce(created.promise)
       await mount()
@@ -414,6 +414,11 @@ describe('Choosing assignees when creating a task', () => {
       mocks.getCurrentUserId.mockResolvedValue('creator-b')
       window.dispatchEvent(new Event('storage'))
       await flush()
+      expect(control<HTMLInputElement>('tasks-create-title').value).toBe('')
+      expect(control<HTMLInputElement>('tasks-create-assign-self').checked).toBe(true)
+      expect(query('tasks-create-assignee')).toBeNull()
+      expect(control<HTMLButtonElement>('tasks-create-submit').disabled).toBe(true)
+      await type('tasks-create-title', 'Review drawings')
       if (selection === 'creator unchecked') await toggleSelf()
       else await pick('person-a')
       created.resolve({ kind: 'ok', id: 'old-task' })
@@ -424,10 +429,11 @@ describe('Choosing assignees when creating a task', () => {
         .toEqual(selection === 'creator unchecked' ? [] : ['张三移除'])
       expect(control<HTMLButtonElement>('tasks-create-submit').disabled).toBe(false)
       expect(mocks.createTask).toHaveBeenCalledTimes(1)
+      expect(mocks.notifyTasksChanged).toHaveBeenCalledTimes(1)
     },
   )
 
-  it('keeps the current reader’s open picker and its selection when an earlier create clears the submitted title', async () => {
+  it('keeps B’s open picker and selection when A’s create succeeds', async () => {
     const created = deferred<{ kind: 'ok'; id: string }>()
     mocks.createTask.mockReturnValueOnce(created.promise)
     await mount()
@@ -436,6 +442,7 @@ describe('Choosing assignees when creating a task', () => {
     mocks.getCurrentUserId.mockResolvedValue('creator-b')
     window.dispatchEvent(new Event('storage'))
     await flush()
+    expect(control<HTMLInputElement>('tasks-create-title').value).toBe('')
     await openPicker()
     personCheck('person-b').click()
     await flush()
@@ -448,6 +455,30 @@ describe('Choosing assignees when creating a task', () => {
     await flush()
     expect(control('tasks-create-assignee').getAttribute('data-person-id')).toBe('person-b')
     expect(mocks.listTasks).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps B’s draft and validation error when A’s create fails late', async () => {
+    const pending = deferred<{ kind: 'invalid_title' }>()
+    mocks.createTask.mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce({ kind: 'validation', code: 'INACTIVE_ORG_MEMBER' })
+    await mount()
+    await submit()
+    mocks.identity = 'viewer-b'
+    mocks.getCurrentUserId.mockResolvedValue('creator-b')
+    window.dispatchEvent(new Event('storage'))
+    await flush()
+    expect(control<HTMLInputElement>('tasks-create-title').value).toBe('')
+    await pick('person-b')
+    await submit()
+    expect(control('tasks-create-error').textContent).toBe(TASKS_ZH.codeInactiveOrgMember)
+    pending.resolve({ kind: 'invalid_title' })
+    await flush()
+    expect(control('tasks-create-error').textContent).toBe(TASKS_ZH.codeInactiveOrgMember)
+    expect(control<HTMLInputElement>('tasks-create-title').value).toBe('Review drawings')
+    expect(control('tasks-create-assignee').getAttribute('data-person-id')).toBe('person-b')
+    expect(control<HTMLButtonElement>('tasks-create-submit').disabled).toBe(false)
+    expect(mocks.createTask).toHaveBeenCalledTimes(2)
+    expect(mocks.notifyTasksChanged).not.toHaveBeenCalled()
   })
 
   it.each(['detail page', 'pending context', 'failed create'] as const)(
@@ -498,22 +529,28 @@ describe('Choosing assignees when creating a task', () => {
   it.each([
     { kind: 'invalid_title' },
     { kind: 'validation', code: 'INACTIVE_ORG_MEMBER' },
-  ])('shows the create error after a silent account change following $kind', async (failure) => {
+  ])('clears A’s draft and replaces $kind with the blocked submit error on a silent switch', async (failure) => {
     mocks.createTask.mockResolvedValueOnce(failure)
     await mount()
     await pick('person-a')
     await submit()
     expect(query('tasks-create-error')).not.toBeNull()
+    expect(control('tasks-create-error').textContent).toBe(
+      failure.kind === 'invalid_title' ? TASKS_ZH.createInvalidTitle : TASKS_ZH.codeInactiveOrgMember,
+    )
+    expect(control<HTMLInputElement>('tasks-create-title').value).toBe('Review drawings')
     mocks.identity = 'viewer-b'
     mocks.getCurrentUserId.mockResolvedValue('creator-b')
     await submit()
     expect(mocks.createTask).toHaveBeenCalledTimes(1)
     expect(control('tasks-create-error').textContent).toBe(TASKS_ZH.createFailed)
-    expect(control<HTMLInputElement>('tasks-create-title').value).toBe('Review drawings')
+    expect(control<HTMLInputElement>('tasks-create-title').value).toBe('')
+    expect(control<HTMLButtonElement>('tasks-create-submit').disabled).toBe(true)
     expect(query('tasks-create-assignee')).toBeNull()
     await pick('person-b')
     await submit()
     expect(mocks.createTask).toHaveBeenCalledTimes(2)
+    expect(mocks.createTask.mock.calls[1][0].title).toBe('Review drawings')
     expect(mocks.createTask.mock.calls[1][0].assignees).toEqual(['creator-b', 'person-b'])
     expect(query('tasks-create-error')).toBeNull()
   })

@@ -1268,6 +1268,22 @@ describe('TasksView create form — optional due date', () => {
     }
   }
 
+  async function fillSharedDraft(el: HTMLElement): Promise<void> {
+    await fillTitle(el, 'Shared title')
+    await setControl(el, 'tasks-create-due-date', '2031-03-04')
+    await setControl(el, 'tasks-create-due-time', '09:30')
+  }
+
+  function expectResetForm(el: HTMLElement): void {
+    expect(createDraftValues(el)).toEqual({ title: '', date: '', time: '', mode: 'all' })
+    expect((shown(el, 'tasks-create-assign-self') as HTMLInputElement).checked).toBe(true)
+    expect(shown(el, 'tasks-create-assignee')).toBeNull()
+    expect(shown(el, 'tasks-create-error')).toBeNull()
+    expect(shown(el, 'tasks-create-due-error')).toBeNull()
+    expect((shown(el, 'tasks-create-due-time') as HTMLInputElement).disabled).toBe(true)
+    expect((shown(el, 'tasks-create-submit') as HTMLButtonElement).disabled).toBe(true)
+  }
+
   describe.each(['the original list view', 'a different list view'] as const)('create succeeds on %s', (view) => {
     it.each([
       ['title', 'tasks-create-title', 'Revised title'],
@@ -1305,7 +1321,51 @@ describe('TasksView create form — optional due date', () => {
     })
   })
 
-  it('keeps a newer reader’s identical draft and failure when the earlier create succeeds', async () => {
+  it.each([
+    { action: 'clears', change: 'an organization switch', org: 'org-b', iat: 1 },
+    { action: 'keeps', change: 'a token refresh', org: 'org-a', iat: 2 },
+  ])('$action the same user’s draft and error after $change', async ({ org, iat }) => {
+    const previous = localStorage.getItem('auth_token')
+    const token = (tenantId: string, issued: number) => `h.${btoa(JSON.stringify({ sub: 'creator-a', tenantId, iat: issued }))}.s`
+    localStorage.setItem('auth_token', token('org-a', 1))
+    try {
+      h.getCurrentUserId.mockResolvedValue('creator-a')
+      h.loadTasksContext.mockResolvedValue({ state: 'ready', orgId: 'org-a' })
+      h.listTasks.mockResolvedValue({ kind: 'ok', items: [] })
+      h.createTask.mockResolvedValue({ kind: 'invalid_title' })
+      const el = await mountReady()
+      await fillSharedDraft(el)
+      await setControl(el, 'tasks-create-completion-mode', 'any')
+      shown(el, 'tasks-create-assign-self')!.click()
+      await flush()
+      await submit(el)
+      const draft = { title: 'Shared title', date: '2031-03-04', time: '09:30', mode: 'any' }
+      expect(createDraftValues(el)).toEqual(draft)
+      expect((shown(el, 'tasks-create-assign-self') as HTMLInputElement).checked).toBe(false)
+      expect(shown(el, 'tasks-create-error')?.textContent).toBe(TASKS_ZH.createInvalidTitle)
+
+      h.loadTasksContext.mockResolvedValue({ state: 'ready', orgId: org })
+      localStorage.setItem('auth_token', token(org, iat))
+      window.dispatchEvent(new StorageEvent('storage', { key: 'auth_token' }))
+      await flush(16)
+      if (org === 'org-a') {
+        expect(createDraftValues(el)).toEqual(draft)
+        expect((shown(el, 'tasks-create-assign-self') as HTMLInputElement).checked).toBe(false)
+        expect(shown(el, 'tasks-create-error')?.textContent).toBe(TASKS_ZH.createInvalidTitle)
+        expect((shown(el, 'tasks-create-submit') as HTMLButtonElement).disabled).toBe(false)
+        expect(h.loadTasksContext).toHaveBeenCalledTimes(1)
+      } else {
+        expectResetForm(el)
+        expect(h.loadTasksContext).toHaveBeenCalledTimes(2)
+      }
+      expect(h.createTask).toHaveBeenCalledTimes(1)
+    } finally {
+      if (previous === null) localStorage.removeItem('auth_token')
+      else localStorage.setItem('auth_token', previous)
+    }
+  })
+
+  it('keeps B’s re-entered identical draft and title error when A succeeds', async () => {
     const previous = localStorage.getItem('auth_token')
     localStorage.setItem('auth_token', 'creator-a')
     try {
@@ -1314,9 +1374,7 @@ describe('TasksView create form — optional due date', () => {
       const first = deferred<{ kind: 'ok'; id: string }>()
       h.createTask.mockReturnValueOnce(first.promise).mockResolvedValueOnce({ kind: 'invalid_title' })
       const el = await mountReady()
-      await fillTitle(el, 'Shared title')
-      await setControl(el, 'tasks-create-due-date', '2031-03-04')
-      await setControl(el, 'tasks-create-due-time', '09:30')
+      await fillSharedDraft(el)
       await setControl(el, 'tasks-create-completion-mode', 'any')
       await submit(el)
 
@@ -1324,6 +1382,9 @@ describe('TasksView create form — optional due date', () => {
       h.getCurrentUserId.mockResolvedValue('creator-b')
       window.dispatchEvent(new Event('storage'))
       await flush(16)
+      expectResetForm(el)
+      await fillSharedDraft(el)
+      await setControl(el, 'tasks-create-completion-mode', 'any')
       await submit(el)
       const body = {
         title: 'Shared title', dueDate: '2031-03-04', dueTime: '09:30', timeZone: 'UTC', completionMode: 'any',
@@ -1372,7 +1433,7 @@ describe('TasksView create form — optional due date', () => {
     }
   })
 
-  it('refreshes the personal rows when the submitting reader returns before creation finishes', async () => {
+  it('refreshes A’s rows but keeps the retyped title after A switches to B and back', async () => {
     const previous = localStorage.getItem('auth_token')
     localStorage.setItem('auth_token', 'creator-a')
     try {
@@ -1386,12 +1447,17 @@ describe('TasksView create form — optional due date', () => {
         localStorage.setItem('auth_token', reader)
         window.dispatchEvent(new Event('storage'))
         await flush(16)
+        expectResetForm(el)
+        await fillTitle(el, reader === 'creator-b' ? 'B draft' : 'Submitted row')
       }
       expect(h.listTasks).toHaveBeenCalledTimes(3)
       h.listTasks.mockResolvedValue({ kind: 'ok', items: [taskItem({ id: 'created-row', title: 'Submitted row' })] })
       created.resolve({ kind: 'ok', id: 'created-row' })
       await flush(16)
       expect(shown(el, 'tasks-list-item-link')?.textContent).toBe('Submitted row')
+      expect((shown(el, 'tasks-create-title') as HTMLInputElement).value).toBe('Submitted row')
+      expect((shown(el, 'tasks-create-submit') as HTMLButtonElement).disabled).toBe(false)
+      expect(h.notifyTasksChanged).toHaveBeenCalledTimes(1)
       expect(h.listTasks).toHaveBeenCalledTimes(4)
       expect(h.createTask).toHaveBeenCalledTimes(1)
     } finally {
@@ -1400,7 +1466,7 @@ describe('TasksView create form — optional due date', () => {
     }
   })
 
-  it('clears the form after a successful old create so submitting it again under the new account sends nothing', async () => {
+  it('blocks resubmission when a late success reveals a silent account switch', async () => {
     const previous = localStorage.getItem('auth_token')
     localStorage.setItem('auth_token', 'creator-a')
     try {
@@ -1423,17 +1489,23 @@ describe('TasksView create form — optional due date', () => {
     }
   })
 
-  it('keeps the new reader’s edited due date with the same title when the prior create succeeds after a silent switch', async () => {
+  it('keeps B’s retyped title and added date after a lookup detects a silent switch and A succeeds', async () => {
     const previous = localStorage.getItem('auth_token')
     localStorage.setItem('auth_token', 'creator-a')
     try {
       h.listTasks.mockResolvedValue({ kind: 'ok', items: [] })
+      const lookup = deferred<string>()
+      h.getCurrentUserId.mockReturnValueOnce(lookup.promise).mockResolvedValue('creator-b')
       const created = deferred<{ kind: 'ok'; id: string }>()
       h.createTask.mockReturnValueOnce(created.promise)
       const el = await mountReady()
       await fillTitle(el, 'Submitted by A')
       await submit(el)
       localStorage.setItem('auth_token', 'creator-b')
+      lookup.resolve('creator-a')
+      await flush(16)
+      expectResetForm(el)
+      await fillTitle(el, 'Submitted by A')
       await setControl(el, 'tasks-create-due-date', '2031-03-04')
       created.resolve({ kind: 'ok', id: 'old-task' })
       await flush(16)
@@ -1454,7 +1526,7 @@ describe('TasksView create form — optional due date', () => {
     ['time', 'tasks-create-due-time', '10:30'],
     ['completion mode', 'tasks-create-completion-mode', 'any'],
     ['creator assignment', 'tasks-create-assign-self', 'false'],
-  ])('preserves a new reader draft changed only in %s after the prior create succeeds', async (_field, testid, value) => {
+  ])('keeps B’s re-entered draft differing only in %s when A succeeds', async (_field, testid, value) => {
     const previous = localStorage.getItem('auth_token')
     localStorage.setItem('auth_token', 'creator-a')
     try {
@@ -1462,13 +1534,13 @@ describe('TasksView create form — optional due date', () => {
       const created = deferred<{ kind: 'ok'; id: string }>()
       h.createTask.mockReturnValueOnce(created.promise)
       const el = await mountReady()
-      await fillTitle(el, 'Shared title')
-      await setControl(el, 'tasks-create-due-date', '2031-03-04')
-      await setControl(el, 'tasks-create-due-time', '09:30')
+      await fillSharedDraft(el)
       await submit(el)
       localStorage.setItem('auth_token', 'creator-b')
       window.dispatchEvent(new Event('storage'))
       await flush(16)
+      expectResetForm(el)
+      await fillSharedDraft(el)
       if (testid === 'tasks-create-assign-self') {
         ;(shown(el, testid) as HTMLInputElement).click()
         await flush()
@@ -1496,7 +1568,7 @@ describe('TasksView create form — optional due date', () => {
     }
   })
 
-  it('preserves an identical new reader draft and its disabled submit while that create is pending', async () => {
+  it('keeps B’s identical resubmission disabled and intact when A succeeds first', async () => {
     const previous = localStorage.getItem('auth_token')
     localStorage.setItem('auth_token', 'creator-a')
     try {
@@ -1505,15 +1577,18 @@ describe('TasksView create form — optional due date', () => {
       const second = deferred<{ kind: 'ok'; id: string }>()
       h.createTask.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
       const el = await mountReady()
-      await fillTitle(el, 'Shared title')
-      await setControl(el, 'tasks-create-due-date', '2031-03-04')
-      await setControl(el, 'tasks-create-due-time', '09:30')
+      await fillSharedDraft(el)
       await submit(el)
+      expect((shown(el, 'tasks-create-submit') as HTMLButtonElement).disabled).toBe(true)
       localStorage.setItem('auth_token', 'creator-b')
       window.dispatchEvent(new Event('storage'))
       await flush(16)
+      expectResetForm(el)
+      await fillSharedDraft(el)
+      expect((shown(el, 'tasks-create-submit') as HTMLButtonElement).disabled).toBe(false)
       await submit(el)
       expect(h.createTask).toHaveBeenCalledTimes(2)
+      expect((shown(el, 'tasks-create-submit') as HTMLButtonElement).disabled).toBe(true)
       const body = {
         title: 'Shared title', dueDate: '2031-03-04', dueTime: '09:30', timeZone: 'UTC', completionMode: 'all',
         createKey: expect.stringMatching(CREATE_KEY),
@@ -1521,6 +1596,7 @@ describe('TasksView create form — optional due date', () => {
       expect(h.createTask.mock.calls).toEqual([[body], [body]])
       first.resolve({ kind: 'ok', id: 'old-task' })
       await flush(16)
+      expect(h.notifyTasksChanged).toHaveBeenCalledTimes(1)
       expect((shown(el, 'tasks-create-title') as HTMLInputElement).value).toBe('Shared title')
       expect((shown(el, 'tasks-create-due-date') as HTMLInputElement).value).toBe('2031-03-04')
       expect((shown(el, 'tasks-create-due-time') as HTMLInputElement).value).toBe('09:30')
@@ -1531,6 +1607,7 @@ describe('TasksView create form — optional due date', () => {
       expect(h.createTask).toHaveBeenCalledTimes(2)
       second.resolve({ kind: 'ok', id: 'new-task' })
       await flush(16)
+      expect(h.notifyTasksChanged).toHaveBeenCalledTimes(2)
       expect((shown(el, 'tasks-create-title') as HTMLInputElement).value).toBe('')
       await fillTitle(el, 'Next draft')
       expect((shown(el, 'tasks-create-submit') as HTMLButtonElement).disabled).toBe(false)
@@ -1582,13 +1659,13 @@ describe('TasksView create form — optional due date', () => {
     expect(h.createTask).toHaveBeenCalledTimes(1)
   })
 
-  it('clears an unchanged draft after the create form unmounts during composition', async () => {
+  it('ends A’s composition on switch and clears B’s retyped title only on B’s success', async () => {
     const previous = localStorage.getItem('auth_token')
     localStorage.setItem('auth_token', 'creator-a')
     try {
       h.listTasks.mockResolvedValue({ kind: 'ok', items: [] })
       const created = deferred<{ kind: 'ok'; id: string }>()
-      h.createTask.mockReturnValueOnce(created.promise)
+      h.createTask.mockReturnValueOnce(created.promise).mockResolvedValueOnce({ kind: 'ok', id: 'new-task' })
       const el = await mountReady()
       await fillTitle(el, 'Shared title')
       const firstTitle = shown(el, 'tasks-create-title') as HTMLInputElement
@@ -1601,19 +1678,24 @@ describe('TasksView create form — optional due date', () => {
       const remountedTitle = shown(el, 'tasks-create-title') as HTMLInputElement
       expect(firstTitle.isConnected).toBe(false)
       expect(remountedTitle).not.toBe(firstTitle)
+      expectResetForm(el)
+      await fillTitle(el, 'Shared title')
       expect(remountedTitle.value).toBe('Shared title')
 
       created.resolve({ kind: 'ok', id: 'old-task' })
       await flush(16)
-      expect(remountedTitle.value).toBe('')
+      expect(remountedTitle.value).toBe('Shared title')
       expect(h.createTask).toHaveBeenCalledTimes(1)
+      await submit(el)
+      expect(remountedTitle.value).toBe('')
+      expect(h.createTask).toHaveBeenCalledTimes(2)
     } finally {
       if (previous === null) localStorage.removeItem('auth_token')
       else localStorage.setItem('auth_token', previous)
     }
   })
 
-  it('clears the dated draft and the zone preflight when the new reader’s submit never reaches create', async () => {
+  it('keeps B’s re-entered draft and time zone error when A succeeds after B’s preflight fails', async () => {
     const previous = localStorage.getItem('auth_token')
     localStorage.setItem('auth_token', 'creator-a')
     try {
@@ -1621,14 +1703,14 @@ describe('TasksView create form — optional due date', () => {
       const first = deferred<{ kind: 'ok'; id: string }>()
       h.createTask.mockReturnValueOnce(first.promise)
       const el = await mountReady()
-      await fillTitle(el, 'Shared title')
-      await setControl(el, 'tasks-create-due-date', '2031-03-04')
-      await setControl(el, 'tasks-create-due-time', '09:30')
+      await fillSharedDraft(el)
       await submit(el)
 
       localStorage.setItem('auth_token', 'creator-b')
       window.dispatchEvent(new Event('storage'))
       await flush(16)
+      expectResetForm(el)
+      await fillSharedDraft(el)
       h.resolveViewerTimeZone.mockReturnValue('')
       await submit(el)
       const body = {
@@ -1643,8 +1725,15 @@ describe('TasksView create form — optional due date', () => {
 
       first.resolve({ kind: 'ok', id: 'old-task' })
       await flush(16)
-      expect(createDraftValues(el)).toEqual({ title: '', date: '', time: '', mode: 'all' })
-      expect(shown(el, 'tasks-create-due-error')).toBeNull()
+      expect(createDraftValues(el)).toEqual({
+        title: 'Shared title', date: '2031-03-04', time: '09:30', mode: 'all',
+      })
+      expect(shown(el, 'tasks-create-due-error')?.textContent?.trim()).toBe(TASKS_ZH.createDueZoneUnavailable)
+      expect(h.notifyTasksChanged).toHaveBeenCalledTimes(1)
+      localStorage.setItem('auth_token', 'creator-c')
+      window.dispatchEvent(new Event('storage'))
+      await flush(16)
+      expectResetForm(el)
       expect(h.createTask.mock.calls).toEqual([[body]])
     } finally {
       if (previous === null) localStorage.removeItem('auth_token')
@@ -1652,7 +1741,7 @@ describe('TasksView create form — optional due date', () => {
     }
   })
 
-  it('clears an unchanged dated draft and the generic failure when a later attempt stops on the identity check', async () => {
+  it('clears B’s draft on a blocked submit and keeps C’s retyped draft and error when A succeeds', async () => {
     const previous = localStorage.getItem('auth_token')
     localStorage.setItem('auth_token', 'creator-a')
     try {
@@ -1660,14 +1749,14 @@ describe('TasksView create form — optional due date', () => {
       const first = deferred<{ kind: 'ok'; id: string }>()
       h.createTask.mockReturnValueOnce(first.promise)
       const el = await mountReady()
-      await fillTitle(el, 'Shared title')
-      await setControl(el, 'tasks-create-due-date', '2031-03-04')
-      await setControl(el, 'tasks-create-due-time', '09:30')
+      await fillSharedDraft(el)
       await submit(el)
 
       localStorage.setItem('auth_token', 'creator-b')
       window.dispatchEvent(new Event('storage'))
       await flush(16)
+      expectResetForm(el)
+      await fillSharedDraft(el)
       localStorage.setItem('auth_token', 'creator-c')
       await submit(el)
       const body = {
@@ -1676,14 +1765,24 @@ describe('TasksView create form — optional due date', () => {
       }
       expect(h.createTask.mock.calls).toEqual([[body]])
       expect(shown(el, 'tasks-create-error')?.textContent?.trim()).toBe(TASKS_ZH.createFailed)
+      expect(createDraftValues(el)).toEqual({ title: '', date: '', time: '', mode: 'all' })
+      expect((shown(el, 'tasks-create-submit') as HTMLButtonElement).disabled).toBe(true)
+      await fillSharedDraft(el)
       expect(createDraftValues(el)).toEqual({
         title: 'Shared title', date: '2031-03-04', time: '09:30', mode: 'all',
       })
 
       first.resolve({ kind: 'ok', id: 'old-task' })
       await flush(16)
-      expect(createDraftValues(el)).toEqual({ title: '', date: '', time: '', mode: 'all' })
-      expect(shown(el, 'tasks-create-error')).toBeNull()
+      expect(createDraftValues(el)).toEqual({
+        title: 'Shared title', date: '2031-03-04', time: '09:30', mode: 'all',
+      })
+      expect(shown(el, 'tasks-create-error')?.textContent?.trim()).toBe(TASKS_ZH.createFailed)
+      expect(h.notifyTasksChanged).toHaveBeenCalledTimes(1)
+      localStorage.setItem('auth_token', 'creator-a')
+      window.dispatchEvent(new Event('storage'))
+      await flush(16)
+      expectResetForm(el)
       expect(h.createTask.mock.calls).toEqual([[body]])
     } finally {
       if (previous === null) localStorage.removeItem('auth_token')
@@ -1966,7 +2065,7 @@ describe('TasksView create form — optional due date', () => {
     expect(Object.keys(sentBody()).sort()).toEqual(['completionMode', 'createKey', 'title'])
   })
 
-  it('drops an invalid child draft and open popup on an account switch without losing accepted create values', async () => {
+  it.each(['2031-02-30', '2031-02'])('clears accepted values, the date draft %s and its popup on account switch', async (draft) => {
     const previous = localStorage.getItem('auth_token')
     localStorage.setItem('auth_token', 'date-creator-a')
     try {
@@ -1975,10 +2074,13 @@ describe('TasksView create form — optional due date', () => {
       await fillTitle(el, 'Shared dated draft')
       await setControl(el, 'tasks-create-due-date', '2031-03-04')
       await setControl(el, 'tasks-create-due-time', '09:30')
-      await setControl(el, 'tasks-create-due-date', '2031-02-30')
+      await setControl(el, 'tasks-create-due-date', draft)
       const oldDate = shown(el, 'tasks-create-due-date') as HTMLInputElement
       oldDate.click()
       await flush()
+      expect(oldDate.value).toBe(draft)
+      expect(oldDate.getAttribute('aria-invalid')).toBe('true')
+      expect((shown(el, 'tasks-create-submit') as HTMLButtonElement).disabled).toBe(true)
       expect(el.querySelector('[data-ms-date-popup]')).not.toBeNull()
 
       localStorage.setItem('auth_token', 'date-creator-b')
@@ -1986,12 +2088,17 @@ describe('TasksView create form — optional due date', () => {
       await flush(16)
       const date = shown(el, 'tasks-create-due-date') as HTMLInputElement
       expect(date).not.toBe(oldDate)
-      expect(date.value).toBe('2031-03-04')
+      expectResetForm(el)
       expect(date.getAttribute('aria-invalid')).not.toBe('true')
-      expect((shown(el, 'tasks-create-due-time') as HTMLInputElement).value).toBe('09:30')
-      expect((shown(el, 'tasks-create-title') as HTMLInputElement).value).toBe('Shared dated draft')
       expect(el.querySelector('[data-ms-date-popup]')).toBeNull()
       expect(el.querySelector('[data-ms-date-error]')).toBeNull()
+      await fillTitle(el, 'Shared dated draft')
+      expect((shown(el, 'tasks-create-submit') as HTMLButtonElement).disabled).toBe(false)
+      await setControl(el, 'tasks-create-due-date', '2031-03-04')
+      await setControl(el, 'tasks-create-due-time', '09:30')
+      expect(date.value).toBe('2031-03-04')
+      expect((shown(el, 'tasks-create-due-time') as HTMLInputElement).value).toBe('09:30')
+      expect((shown(el, 'tasks-create-title') as HTMLInputElement).value).toBe('Shared dated draft')
     } finally {
       if (previous === null) localStorage.removeItem('auth_token')
       else localStorage.setItem('auth_token', previous)
