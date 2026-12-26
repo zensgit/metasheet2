@@ -295,12 +295,12 @@ afterEach(() => {
 })
 
 describe('最近: where it is', () => {
-  it('is the first menu after the empty assistant slot, immediately before the account menu', async () => {
+  it('places Recent after the empty assistant slot and before directory search and the account menu', async () => {
     const root = await mountShell()
     const actions = root.querySelector('.nav-actions') as HTMLElement
     const [slot, ...menus] = Array.from(actions.children)
     expect(slot?.matches('.nav-assistant-slot:empty')).toBe(true)
-    expect(menus.map((child) => child.getAttribute('data-shell-nav-menu'))).toEqual(['recent', 'account'])
+    expect(menus.map((child) => child.getAttribute('data-shell-nav-menu') ?? child.getAttribute('aria-label'))).toEqual(['recent', '通讯录', 'account'])
     expect(root.querySelector('.nav-links [data-shell-nav-menu="recent"]')).toBeNull()
     const trigger = recentTrigger(root)
     expect(trigger.getAttribute('aria-haspopup')).toBe('menu')

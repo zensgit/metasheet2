@@ -434,6 +434,7 @@ import {
 } from './services/elearning-analytics-export'
 import { viewsRouter } from './routes/views'
 import { initAdminRoutes } from './routes/admin-routes'
+import { employeeDirectoryRouter } from './routes/employee-directory'
 import { adminUsersRouter } from './routes/admin-users'
 import { adminHomeOrgRouter } from './routes/admin-home-org'
 import { adminRoleMembersRouter } from './routes/admin-role-members'
@@ -2524,6 +2525,7 @@ export class MetaSheetServer {
         socket: this.yjsSocketMetricsSource?.getMetrics() ?? null,
       }),
     }))
+    this.app.use(employeeDirectoryRouter())
     this.app.use(adminUsersRouter())
     // MO-A3a: home organization of a user and the single_home switch (platform administrators).
     this.app.use('/api/admin', adminHomeOrgRouter())

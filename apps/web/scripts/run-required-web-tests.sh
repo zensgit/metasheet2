@@ -1978,6 +1978,7 @@ exec npx vitest run \
   directoryManagementView \
   directoryMemberComparison \
   employeeCardOAuthFlow \
+  EmployeeDirectoryView.spec.ts \
   executionHistory.spec.ts \
   featureFlagsApprovalMobile \
   ForcePasswordChangeView.spec.ts \
