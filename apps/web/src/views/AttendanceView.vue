@@ -15,6 +15,20 @@
       <p class="attendance__empty" v-else>{{ tr('Enable the attendance plugin to use this page.', '启用考勤插件后可使用此页面。') }}</p>
     </div>
     <template v-else>
+      <!-- Overview already hosts the one switcher in its header. Reports and admin have none. -->
+      <AttendanceSessionOrgRequired
+        v-if="showAttendanceSessionOrgRequired"
+        class="attendance__card"
+        :tr="tr"
+        :orgs="sessionOrgIds"
+        :loaded="sessionOrgsLoaded"
+        :loading="sessionOrgLoading"
+        :switching="sessionOrgSwitching"
+        :current-org-id="sessionOrgId"
+        :error-message="sessionOrgError"
+        @change="switchSessionOrg"
+        @retry="loadSessionOrgs"
+      />
       <header class="attendance__header" v-if="showOverview || showReports" data-attendance-overview-header>
         <div class="attendance__header-copy">
           <h2 class="attendance__title">
@@ -408,14 +422,14 @@
       -->
       <section v-if="showReports" class="attendance__reports-brief" data-reports-layout="table-first">
         <div
-          v-if="reportsUnavailable"
+          v-if="reportsUnavailable && !showAttendanceSessionOrgRequired"
           class="attendance__empty"
           data-reports-state="unavailable"
         >
           {{ tr('Report data is unavailable for the current filters.', '当前筛选条件下报表数据不可用。') }}
         </div>
         <p
-          v-else-if="reportsDataStale"
+          v-else-if="reportsDataStale && !showAttendanceSessionOrgRequired"
           class="attendance__field-hint attendance__field-hint--strong"
           data-reports-state="stale"
         >
@@ -1797,8 +1811,8 @@
               {{ statusActionBusy ? tr('Working...', '处理中...') : statusActionLabel }}
             </button>
           </div>
-          <div v-if="adminSurfaceBlocked" class="attendance__empty">{{ tr('Admin permissions required to manage attendance settings.', '需要管理员权限才能管理考勤设置。') }}</div>
-          <template v-else>
+          <div v-if="adminSurfaceBlocked && !showAttendanceSessionOrgRequired" class="attendance__empty">{{ tr('Admin permissions required to manage attendance settings.', '需要管理员权限才能管理考勤设置。') }}</div>
+          <template v-if="!adminSurfaceBlocked">
             <div
               v-show="adminTaskHomeOpen"
               class="attendance__admin-home-context"
@@ -10874,6 +10888,7 @@ import {
 import { useLocale } from '../composables/useLocale'
 import { useAuth } from '../composables/useAuth'
 import { useSessionOrg } from '../composables/useSessionOrg'
+import AttendanceSessionOrgRequired from './attendance/AttendanceSessionOrgRequired.vue'
 import AttendanceSessionOrgSwitcher from './attendance/AttendanceSessionOrgSwitcher.vue'
 import AttendanceLocaleTimeInput from './attendance/AttendanceLocaleTimeInput.vue'
 import AttendanceLocaleDateInput from './attendance/AttendanceLocaleDateInput.vue'
@@ -12857,8 +12872,15 @@ const payrollCycleGenerateResult = ref<{ created: number; skipped: number } | nu
 const importLoading = ref(false)
 const adminForbidden = ref(false)
 const attendanceGroupCatalogScope = ref<AttendanceGroupCatalogScope>('unknown')
+// adminForbidden follows the last answer, and a read that needs no organization (settings) can answer
+// last. While an organization is missing, one refused page read is enough to keep the workspace out.
+const adminReadRefused = ref(false)
+watch(adminForbidden, (forbidden) => {
+  if (forbidden) adminReadRefused.value = true
+}, { flush: 'sync' })
 const adminSurfaceBlocked = computed(() =>
-  adminForbidden.value && attendanceGroupCatalogScope.value !== 'managed',
+  (adminForbidden.value || (attendanceSessionGuard.sessionOrgRequired.value && adminReadRefused.value))
+  && attendanceGroupCatalogScope.value !== 'managed',
 )
 const attendanceGroupEmptyCopy = computed(() =>
   attendanceGroupEmptyListCopy(attendanceGroupCatalogScope.value, tr),
@@ -15923,6 +15945,13 @@ const pluginErrorMessage = computed(() => pluginsError.value)
 const showAdmin = computed(() => props.mode === 'admin')
 const showOverview = computed(() => props.mode === 'overview')
 const showReports = computed(() => props.mode === 'reports')
+// The header switcher is the only one on overview. Elsewhere the guard's refusal is the cue to ask.
+const showAttendanceSessionOrgRequired = computed(() =>
+  attendanceSessionGuard.sessionOrgRequired.value && !showOverview.value,
+)
+watch(showAttendanceSessionOrgRequired, (shown) => {
+  if (shown && !sessionOrgsLoaded.value && !sessionOrgLoading.value) void loadSessionOrgs()
+})
 const overviewSectionElements = new Map<string, HTMLElement>()
 
 function isKnownOverviewSectionId(id: string | null | undefined): id is AttendanceOverviewSectionId {
@@ -22381,6 +22410,7 @@ function localizeRuntimeErrorMessage(rawMessage: string, fallbackMessage: string
 
   const mappings: Array<[RegExp, string]> = [
     [/^admin permissions required\b/i, '需要管理员权限'],
+    [/^an authenticated session organization is required\b/i, '请先选择组织'],
     [/^failed to load anomalies\b/i, '加载异常失败'],
     [/^failed to load requests\b/i, '加载申请失败'],
     [/^failed to load request report\b/i, '加载申请报表失败'],
@@ -22568,6 +22598,9 @@ function classifyStatusError(
       : rawMessage
     meta.hint = tr('Minimum punch interval is enforced by policy. Retry after the interval.', '系统已启用最小打卡间隔，请稍后重试。')
     meta.action = 'refresh-overview'
+  } else if (code === 'SESSION_ORG_REQUIRED') {
+    // Another account or a reload does not help here. The switcher on the page does.
+    message = rawMessage
   } else if (status === 401 || code === 'UNAUTHORIZED' || code === 'INVALID_TOKEN' || code === 'TOKEN_EXPIRED') {
     message = tr('Session expired or token is invalid.', '登录已过期或令牌无效。')
     meta.hint = tr('Sign in again, then retry the action.', '请重新登录后再重试。')

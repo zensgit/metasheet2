@@ -1763,6 +1763,13 @@ npx vitest run attendance-punch-outcome --reporter=dot || exit $?
 # `attendanceEmployeeLeaveRequestCard`. It is a full file name at its case-insensitive position, matches exactly one
 # file under apps/web/tests, and a substring check in BOTH directions over every manifest token finds none. The
 # manifest was regenerated with `node scripts/ops/required-web-lane-token-manifest.mjs --write`.
+# Organization needed (2026-12-23): ONE token added, a new spec that no CI entry ran before.
+# `attendance-session-org-required.spec.ts` mounts the attendance page and checks the organization switcher shown
+# on reports and admin when a request needs a session organization (one switcher, one organization read, no
+# misleading panel, no request sent again after a switch). It goes between `attendance-server-clock.spec.ts` and
+# `attendanceAdminEndpointCompatibility`. It is the full file name at its case-insensitive position, it matches
+# exactly one file under apps/web/tests, and a substring check in BOTH directions over every manifest token finds
+# none. The manifest was regenerated with `node scripts/ops/required-web-lane-token-manifest.mjs --write`.
 # Invitation page (2026-12-26): ONE token added, `AcceptInviteView.spec.ts`, the new spec of
 # src/views/AcceptInviteView.vue, which no CI entry ran before. Inserted at its case-insensitive position, before
 # `accountAvatar.spec.ts`. It matches exactly one file under apps/web/tests, and a substring check in BOTH directions
@@ -1890,6 +1897,7 @@ exec npx vitest run \
   attendance-selfservice-dashboard \
   attendance-server-clock-view.spec.ts \
   attendance-server-clock.spec.ts \
+  attendance-session-org-required.spec.ts \
   attendanceAdminEndpointCompatibility \
   attendanceAdminGuide.spec.ts \
   attendanceApprovalRequestDetails \

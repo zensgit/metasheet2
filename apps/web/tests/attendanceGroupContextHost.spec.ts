@@ -1,9 +1,11 @@
+import 'fake-indexeddb/auto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, defineComponent, h, nextTick, ref, type App } from 'vue'
 import type { AttendanceGroupRouteContext } from '../src/router/attendanceGroupContextRoute'
 import AttendanceGroupContextHost from '../src/views/attendance/AttendanceGroupContextHost.vue'
 import { apiFetch } from '../src/utils/api'
 import { useAuth } from '../src/composables/useAuth'
+import { useLocale } from '../src/composables/useLocale'
 
 vi.mock('../src/utils/api', () => ({ apiFetch: vi.fn() }))
 
@@ -128,6 +130,73 @@ describe('AttendanceGroupContextHost', () => {
     mount(context(GROUP_B))
     await flushUi()
     expect(container!.querySelector('[data-attendance-group-context="unavailable"]')).toBeTruthy()
+  })
+
+  function refusal(code: string): Response {
+    const body = { ok: false, error: { code, message: 'synthetic refusal' } }
+    return { ok: false, status: 403, json: async () => body, clone: () => refusal(code) } as unknown as Response
+  }
+
+  it('offers the organization switcher when the probe needs a session organization', async () => {
+    localStorage.setItem('metasheet_locale', 'en')
+    useLocale().setLocale('en')
+    localStorage.setItem('auth_token', 'synthetic-session')
+    vi.mocked(apiFetch).mockImplementation(async (path) => (path === '/api/auth/session-orgs'
+      ? { ok: true, status: 200, json: async () => ({ success: true, data: { orgs: ['org-a', 'org-b'], currentOrgId: null } }) } as Response
+      : refusal('SESSION_ORG_REQUIRED')))
+    mount(context(GROUP_A))
+    await flushUi(16)
+
+    const blocks = container!.querySelectorAll('[data-testid="attendance-session-org-required"]')
+    expect(blocks).toHaveLength(1)
+    expect(blocks[0].querySelector('[role="status"]')?.textContent).toContain('Choose an organization to continue.')
+    expect(Array.from(blocks[0].querySelectorAll('option')).map(option => option.value)).toEqual(['', 'org-a', 'org-b'])
+    expect(container!.textContent).not.toContain('This attendance group is unavailable.')
+    expect(container!.querySelector('[data-attendance-group-context="unavailable"] > button')?.textContent).toBe('Return')
+    expect(vi.mocked(apiFetch).mock.calls.map(([path]) => path)).toEqual([
+      `/api/attendance/groups/${GROUP_A}`,
+      '/api/auth/session-orgs',
+    ])
+  })
+
+  it('sends the chosen organization and loads a failed list again', async () => {
+    useLocale().setLocale('en')
+    localStorage.setItem('auth_token', 'synthetic-session')
+    let listFails = true
+    vi.mocked(apiFetch).mockImplementation(async (path) => {
+      if (path === '/api/auth/session-org') return refusal('FORBIDDEN')
+      if (path !== '/api/auth/session-orgs') return refusal('SESSION_ORG_REQUIRED')
+      return listFails
+        ? response(503)
+        : { ok: true, status: 200, json: async () => ({ success: true, data: { orgs: ['org-a', 'org-b'], currentOrgId: null } }) } as Response
+    })
+    mount(context(GROUP_A))
+    await flushUi(16)
+
+    listFails = false
+    container!.querySelector<HTMLButtonElement>('[data-session-orgs-retry]')!.click()
+    await flushUi(16)
+    const select = container!.querySelector('select')!
+    expect(Array.from(select.options).map(option => option.value)).toEqual(['', 'org-a', 'org-b'])
+
+    select.value = 'org-b'
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+    await vi.waitFor(() => expect(container!.textContent).toContain('SESSION_ORG_SWITCH_REFUSED'))
+    const switches = vi.mocked(apiFetch).mock.calls.filter(([path]) => path === '/api/auth/session-org')
+    expect(switches).toHaveLength(1)
+    expect(switches[0][1]).toMatchObject({ method: 'POST', body: JSON.stringify({ orgId: 'org-b' }) })
+  })
+
+  it('keeps the unavailable text for any other refusal and does not read organizations', async () => {
+    useLocale().setLocale('en')
+    localStorage.setItem('auth_token', 'synthetic-session')
+    vi.mocked(apiFetch).mockResolvedValue(refusal('FORBIDDEN'))
+    mount(context(GROUP_A))
+    await flushUi(16)
+
+    expect(container!.querySelector('[data-testid="attendance-session-org-required"]')).toBeNull()
+    expect(container!.textContent).toContain('This attendance group is unavailable.')
+    expect(apiFetch).toHaveBeenCalledTimes(1)
   })
 
   it('retries unexpected failures without changing the route context', async () => {

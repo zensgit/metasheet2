@@ -8,7 +8,20 @@
     <p>{{ tr('Loading attendance group...', '正在加载考勤组...') }}</p>
   </section>
   <section v-else-if="state.kind === 'unavailable'" class="attendance-group-context" data-attendance-group-context="unavailable">
-    <p>{{ tr('This attendance group is unavailable.', '该考勤组不可用。') }}</p>
+    <!-- The attendance page draws this itself, but it mounts only once the group is ready. -->
+    <AttendanceSessionOrgRequired
+      v-if="sessionGuard.sessionOrgRequired.value"
+      :tr="tr"
+      :orgs="orgs"
+      :loaded="orgsLoaded"
+      :loading="orgsLoading"
+      :switching="orgSwitching"
+      :current-org-id="currentOrgId"
+      :error-message="orgError"
+      @change="switchSessionOrg"
+      @retry="loadSessionOrgs"
+    />
+    <p v-else>{{ tr('This attendance group is unavailable.', '该考勤组不可用。') }}</p>
     <button type="button" @click="emit('return')">{{ tr('Return', '返回') }}</button>
   </section>
   <section v-else-if="state.kind === 'error'" class="attendance-group-context" data-attendance-group-context="error">
@@ -38,15 +51,17 @@
 </template>
 
 <script setup lang="ts">
-import { computed, toRef } from 'vue'
+import { computed, toRef, watch } from 'vue'
 import type { AttendanceGroupRouteContext } from '../../router/attendanceGroupContextRoute'
 import { useLocale } from '../../composables/useLocale'
 import { useAuth } from '../../composables/useAuth'
 import { provideAttendanceSessionGuard } from '../../composables/useAttendanceSessionGuard'
+import { useSessionOrg } from '../../composables/useSessionOrg'
 import { apiFetch } from '../../utils/api'
 import { useFeatureFlags } from '../../stores/featureFlags'
 import { useAttendanceGroupRouteContext } from './useAttendanceGroupRouteContext'
 import AttendanceGroupEffectivePolicyPanel from './AttendanceGroupEffectivePolicyPanel.vue'
+import AttendanceSessionOrgRequired from './AttendanceSessionOrgRequired.vue'
 
 const props = defineProps<{
   context: AttendanceGroupRouteContext | null
@@ -64,6 +79,13 @@ const { state, retry } = useAttendanceGroupRouteContext({
   enabled: computed(() => true),
   apiFetch: sessionGuard.wrapFetch(apiFetch),
   isSessionCurrent: sessionGuard.isCurrent,
+})
+const {
+  loading: orgsLoading, switching: orgSwitching, errorMessage: orgError,
+  orgs, orgsLoaded, currentOrgId, loadSessionOrgs, switchSessionOrg,
+} = useSessionOrg()
+watch(() => sessionGuard.sessionOrgRequired.value && state.value.kind === 'unavailable', (shown) => {
+  if (shown && !orgsLoaded.value && !orgsLoading.value) void loadSessionOrgs()
 })
 const { isZh } = useLocale()
 const tr = (en: string, zh: string): string => (isZh.value ? zh : en)
