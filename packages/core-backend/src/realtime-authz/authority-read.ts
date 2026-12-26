@@ -15,6 +15,7 @@
  * is verified once per distinct session of the batch. Nothing is cached between reads.
  */
 import { bindingKey, type RealtimeSessionBinding } from './session-binding'
+import { membershipAtHomeSql } from '../org/org-membership-at-home'
 
 export type AuthorityDeniedReason =
   | 'user-missing'
@@ -68,6 +69,7 @@ SELECT w.ord::int AS ord,
        (w.org_id IS NULL OR EXISTS (
           SELECT 1 FROM user_orgs uo
            WHERE uo.user_id = w.user_id AND uo.org_id = w.org_id AND uo.is_active = true
+             AND ${membershipAtHomeSql('uo.user_id', 'uo.org_id')}
        )) AS membership_ok
   FROM unnest($1::text[], $2::text[]) WITH ORDINALITY AS w(user_id, org_id, ord)
   LEFT JOIN users u ON u.id = w.user_id

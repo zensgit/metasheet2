@@ -1,4 +1,5 @@
 import express from 'express'
+import { membershipAtHomeSql } from '../../src/org/org-membership-at-home'
 import request from 'supertest'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -286,6 +287,7 @@ describe('DingTalk group destination routes', () => {
      FROM user_orgs uo
      JOIN users u ON u.id = uo.user_id
      WHERE uo.user_id = $1 AND uo.org_id = $2 AND uo.is_active = true AND u.is_active = true
+       AND ${membershipAtHomeSql('uo.user_id', 'uo.org_id')}
      LIMIT 1`,
       ['user_1', 'org_1'],
     )
@@ -410,6 +412,7 @@ describe('DingTalk group destination routes', () => {
      FROM user_orgs uo
      JOIN users u ON u.id = uo.user_id
      WHERE uo.user_id = $1 AND uo.org_id = $2 AND uo.is_active = true AND u.is_active = true
+       AND ${membershipAtHomeSql('uo.user_id', 'uo.org_id')}
      LIMIT 1`,
       ['user_1', 'org_1'],
     )

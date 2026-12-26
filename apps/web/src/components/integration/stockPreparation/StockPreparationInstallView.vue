@@ -617,6 +617,8 @@
 
     </section>
 
+    <StockPreparationYidaSetupEntry v-if="props.mode === 'review'" class="stock-prep-install__card" />
+
     <!-- §14: the defaults are shown for the customer to confirm, straight from the served manifest and
          with no control among them. Folded, because they are read once. -->
     <details v-if="defaults" class="stock-prep-install__drawer" data-testid="stock-prep-install-defaults-drawer">
@@ -932,6 +934,7 @@ import StockPreparationGettingStarted from './StockPreparationGettingStarted.vue
 import SchemaMappingCopilotPanel from './SchemaMappingCopilotPanel.vue'
 import StockPreparationManagedTableRelabelPanel from './StockPreparationManagedTableRelabelPanel.vue'
 import StockPreparationPullBatchSettingsPanel from './StockPreparationPullBatchSettingsPanel.vue'
+import StockPreparationYidaSetupEntry from './StockPreparationYidaSetupEntry.vue'
 import type { SchemaMappingColumnInput, SchemaMappingSignalsInput } from '../../../services/integration/stockPreparation/schemaMappingCopilot'
 import {
   buildStockPreparationInstallDefaults,
