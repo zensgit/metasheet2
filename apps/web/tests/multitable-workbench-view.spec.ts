@@ -582,6 +582,10 @@ vi.mock('../src/multitable/components/MetaGridTable.vue', () => ({
           },
           'bulk-edit',
         ),
+        h('button', {
+          'data-clear-selection': 'true',
+          onClick: () => this.$emit('bulk-edit', { mode: 'clear', recordIds: gridMock.rows.value.map((row: { id: string }) => row.id) }),
+        }, 'clear-selection'),
         h('button', { 'data-bulk-fill': 'true', onClick: () => this.$emit('bulk-edit', { mode: 'set', recordIds: ['rec_1', 'rec_2'] }) }, 'bulk-fill'),
         h(
           'button',
@@ -3115,10 +3119,10 @@ describe('MultitableWorkbench view wiring', () => {
     })
   })
 
-  // G-10 follow-up: bulk-edit failure samples (dialog error + toast, normal-user surfaces) lead with
-  // the record's display name resolved from the already-loaded rows ('rec_1' → its Title value
-  // 'Alpha'), never the bare record id. The reason string stays raw.
-  it('bulk-edit failure samples lead with the record display name, not the raw record id', async () => {
+  // The first visible field may be the same project number on every row. Identify the failed
+  // row by its displayed position at open, without putting cell values or ids into errors.
+  it('bulk-edit failure samples identify the row in both the dialog and toast without exposing values', async () => {
+    gridMock.page.value.offset = 50
     gridMock.bulkPatch.mockResolvedValue({
       updated: [],
       failed: [{ recordId: 'rec_1', reason: 'locked' }],
@@ -3137,11 +3141,113 @@ describe('MultitableWorkbench view wiring', () => {
     document.body.querySelector<HTMLButtonElement>('.meta-bulk-edit__btn--primary')!.click()
     await flushUi()
 
-    expect(gridMock.bulkPatch).toHaveBeenCalledWith({ fieldId: 'fld_title', value: null, recordIds: ['rec_1'] })
+    expect(gridMock.bulkPatch).toHaveBeenCalledWith({
+      fieldId: 'fld_title', value: null, recordIds: ['rec_1'], expectedVersions: new Map([['rec_1', 1]]),
+    })
     const errorEl = document.body.querySelector('.meta-bulk-edit__error')
-    expect(errorEl?.textContent).toContain('Alpha: locked')
-    expect(errorEl?.textContent).not.toContain('rec_1')
-    expect(showErrorSpy).toHaveBeenCalledWith(expect.stringContaining('Alpha: locked'))
+    expect(errorEl?.textContent).toContain('Row 51 at open: locked')
+    expect(errorEl?.textContent).not.toMatch(/rec_1|Alpha/)
+    expect(showErrorSpy).toHaveBeenCalledWith(expect.stringContaining('Row 51 at open: locked'))
+    expect(showErrorSpy.mock.calls[0][0]).not.toMatch(/rec_1|Alpha/)
+  })
+
+  async function openClearSelection() {
+    mountWorkbench()
+    await flushUi()
+    container!.querySelector<HTMLButtonElement>('[data-clear-selection]')!.click()
+    await flushUi()
+    const field = document.body.querySelector<HTMLSelectElement>('.meta-bulk-edit__select')!
+    field.value = 'fld_title'
+    field.dispatchEvent(new Event('change'))
+    await flushUi()
+    return document.body.querySelector<HTMLButtonElement>('.meta-bulk-edit__btn--primary')!
+  }
+
+  it('bulk clear keeps the opening versions through realtime replacement and retries only failures', async () => {
+    // Exercise the real writer and realtime merge. Like /patch, the server echoes only computed cells.
+    const { useMultitableGrid } = await vi.importActual<typeof import('../src/multitable/composables/useMultitableGrid')>(
+      '../src/multitable/composables/useMultitableGrid',
+    )
+    const stored = new Map<string, { version: number; title: unknown }>([
+      ['rec_1', { version: 3, title: 'Alpha' }], ['rec_2', { version: 1, title: 'Beta' }],
+    ])
+    const client = new MultitableApiClient({ fetchFn: vi.fn() })
+    vi.spyOn(client, 'loadView').mockResolvedValue({
+      id: 'view_grid',
+      fields: gridMock.fields.value,
+      rows: [...stored].map(([id, row]) => ({ id, version: row.version, data: { fld_title: row.title } })),
+    })
+    const send = vi.spyOn(client, 'patchRecords').mockImplementation(async ({ changes }) => {
+      const updated = [], failed = []
+      for (const change of changes) {
+        const row = stored.get(change.recordId)!
+        if (change.expectedVersion !== row.version) {
+          failed.push({ recordId: change.recordId, code: 'VERSION_CONFLICT', message: 'private server detail', serverVersion: row.version })
+        } else {
+          row.title = change.value
+          updated.push({ recordId: change.recordId, version: ++row.version })
+        }
+      }
+      return { updated, failed, records: updated.map(({ recordId }) => ({ recordId, data: { calculated: 0 } })) }
+    })
+    const grid = useMultitableGrid({ sheetId: workbenchMock.activeSheetId, viewId: workbenchMock.activeViewId, client })
+    await flushUi()
+    Object.assign(gridMock, { rows: grid.rows, bulkPatch: grid.bulkPatch, patchBulkChanges: grid.patchBulkChanges })
+    const clear = await openClearSelection()
+    stored.set('rec_1', { version: 4, title: 'New reply' })
+    grid.mergeRemoteRecord({ id: 'rec_1', version: 4, data: { fld_title: 'New reply' } })
+    await flushUi()
+    clear.click()
+    await flushUi()
+
+    const original = { recordId: 'rec_1', fieldId: 'fld_title', value: null, expectedVersion: 3 }
+    expect(send.mock.calls[0][0]).toMatchObject({ partialSuccess: true, changes: [
+      original, { recordId: 'rec_2', fieldId: 'fld_title', value: null, expectedVersion: 1 },
+    ] })
+    expect(stored.get('rec_1')).toEqual({ version: 4, title: 'New reply' })
+    expect(stored.get('rec_2')).toEqual({ version: 2, title: null })
+    expect(grid.rows.value).toEqual([
+      { id: 'rec_1', version: 4, data: { fld_title: 'New reply' } },
+      { id: 'rec_2', version: 2, data: { fld_title: null, calculated: 0 } },
+    ])
+    const error = document.body.querySelector('.meta-bulk-edit__error')?.textContent
+    expect(error).toMatch(/Row 1 at open: .*changed/i)
+    expect(error).not.toMatch(/private server detail|rec_1|Alpha|New reply/)
+    expect(document.body.querySelector('.meta-bulk-edit__success')?.textContent).toContain('1 of 2 records cleared')
+    expect(showErrorSpy).toHaveBeenCalledTimes(1)
+    expect(showSuccessSpy).not.toHaveBeenCalled()
+    clear.click()
+    await flushUi()
+    expect(send.mock.calls[1][0].changes).toEqual([original])
+    expect(stored.get('rec_1')).toEqual({ version: 4, title: 'New reply' })
+  })
+
+  it('lists every failed bulk clear row in the dialog and keeps the toast short', async () => {
+    gridMock.rows.value = Array.from({ length: 4 }, (_, index) => ({ id: String(index), version: 2, data: {} }))
+    gridMock.bulkPatch.mockResolvedValue({
+      updated: [], failed: gridMock.rows.value.map(({ id }: { id: string }) => ({ recordId: id, reason: 'locked' })),
+    })
+    const clear = await openClearSelection()
+    clear.click()
+    await flushUi()
+    const error = document.body.querySelector('.meta-bulk-edit__error')?.textContent
+    for (const n of [1, 2, 3, 4]) expect(error).toContain(`Row ${n} at open: locked`)
+    expect(showErrorSpy.mock.calls[0][0]).not.toContain('Row 4')
+    expect(showSuccessSpy).not.toHaveBeenCalled()
+  })
+
+  it('ignores a late bulk clear error after switching views', async () => {
+    let reject!: (error: Error) => void
+    gridMock.bulkPatch.mockReturnValue(new Promise((_resolve, fail) => { reject = fail }))
+    const clear = await openClearSelection()
+    clear.click()
+    workbenchMock.activeViewId.value = 'another-view'
+    await flushUi()
+    reject(new Error('private server detail'))
+    await flushUi()
+    expect(document.body.querySelector('.meta-bulk-edit-modal')).toBeNull()
+    expect(showErrorSpy).not.toHaveBeenCalled()
+    expect(showSuccessSpy).not.toHaveBeenCalled()
   })
 
   it('opens the multi-column fill dialog and retains its original selection and versions', async () => {

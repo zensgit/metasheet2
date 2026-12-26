@@ -1,7 +1,7 @@
 // Bulk-edit dialog chrome string table (T3E-3).
 //
 // Scope: MetaBulkEditDialog.vue and Workbench-owned bulk edit result fallbacks.
-// Field names, record ids, backend/runtime errors, and failure reasons stay raw.
+// Known codes get their own wording; a refused value keeps the server's reason, or the user cannot tell what to fix.
 
 export type BulkEditMode = 'set' | 'clear'
 
@@ -42,6 +42,27 @@ const LABELS: Record<MetaBulkEditLabelKey, { en: string; zh: string }> = {
 export function bulkEditLabel(key: MetaBulkEditLabelKey, isZh: boolean): string {
   const entry = LABELS[key]
   return isZh ? entry.zh : entry.en
+}
+
+export function bulkFailureReason(code: unknown, isZh: boolean, message?: string): string {
+  switch (code) {
+    case 'VERSION_CONFLICT':
+      return isZh ? '记录版本已变化，请刷新并核对最新内容后重新打开对话框。' : 'Record changed. Refresh and review the latest values before reopening the dialog.'
+    case 'RANGE_BUSY':
+      return isZh ? '正在保存其他修改，请稍后重试。' : 'Still saving other edits. Retry shortly.'
+    case 'NOT_FOUND':
+      return isZh ? '记录已不存在或不可见。' : 'Record no longer available.'
+    case 'FORBIDDEN':
+    case 'FIELD_READONLY':
+    case 'FIELD_READONLY_PLM_SYSTEM':
+      return isZh ? '记录已锁定或无编辑权限。' : 'Record locked or editing not allowed.'
+    case 'VALIDATION_ERROR':
+      return message || (isZh ? '修改未通过校验。' : 'Change failed validation.')
+    case 'CONFLICT':
+      return isZh ? '修改与现有数据冲突。' : 'Change conflicts with existing data.'
+    default:
+      return message || bulkEditLabel('bulk.errorFailed', isZh)
+  }
 }
 
 function recordWord(count: number): string {
@@ -88,11 +109,7 @@ export function bulkFailure(failed: number, requested: number, sampleFailures: s
     : `${failed} of ${requested} ${recordWord(requested)} failed${detail}`
 }
 
-// G-10 follow-up (owner ruling 2026-07-15): the bulk-edit failure sample is a normal-user
-// dialog/toast surface, so each sampled failure leads with the record's display NAME. The caller
-// supplies the resolver over rows it ALREADY has loaded (zero new data paths, HI-1) — that
-// resolver's own fallback keeps the raw record id only when the row is no longer in scope.
-// Failure `reason` strings stay raw per this module's scope note above.
+// Only the toast samples failures. The dialog lists every affected row.
 export function bulkFailureSamples(
   failures: ReadonlyArray<{ recordId: string; reason: string }>,
   recordLabelOf: (recordId: string) => string,
