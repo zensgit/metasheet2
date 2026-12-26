@@ -182,6 +182,7 @@ import { isFieldReadOnlyForPeople, deriveFieldPermissions, isFieldWriteForbidden
 import { AutomationService, setAutomationServiceInstance } from './multitable/automation-service'
 import { tenantContext } from './db/sharding/tenant-context'
 import { attendanceAuditMiddleware, attendanceSecurityMiddleware } from './middleware/attendance-production'
+import { commercialLicenseRouter } from './middleware/commercial-license'
 // W4C-2 (#4556): the single strict IANA validator behind the plugin-attendance
 // `attendanceW4SegmentCalculation` service port (lock 12.2 last sentence).
 import { validateAttendanceIanaTimezoneV1, resolveAttendanceLocalWallTimeV1 } from './attendance/w4c1-strict-time'
@@ -2277,6 +2278,9 @@ export class MetaSheetServer {
     // tenant ALS wrapper keys on `req.user.tenantId` (both asserted in the spec). Any future
     // method-keyed guard must be mounted ABOVE this line.
     this.app.use(methodOverrideMiddleware)
+
+    // Covers both core and plugin routes, including the PLM federation aliases.
+    this.app.use(commercialLicenseRouter())
 
     // 健康检查
     const healthHandler = (req: Request, res: Response) => {
