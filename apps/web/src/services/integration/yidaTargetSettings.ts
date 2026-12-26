@@ -1,5 +1,5 @@
 import { validateYidaStaticConfig, type YidaSelection, type YidaProtocolCatalogEntry, type YidaProtocolConfig } from '../../../../../plugins/plugin-integration-core/lib/yida-static-plan.mjs'
-import { buildYidaSetupConfig, mappableYidaFields, STOCK_PREP_YIDA_SOURCE_FIELDS, stockPrepYidaSourceField, yidaControlOf,
+import { altersYidaIdentity, buildYidaSetupConfig, mappableYidaFields, STOCK_PREP_YIDA_SOURCE_FIELDS, stockPrepYidaSourceField, yidaControlOf,
   type YidaSetupControl, type YidaSetupMappingRow } from './yidaSetupMapping'
 import type { YidaFormFieldDefinition } from './yidaInitialization'
 import type { MetaField } from '../../multitable/types'
@@ -26,7 +26,6 @@ export interface YidaSheetMapping extends YidaSetupMappingRow {
   label: string
   fieldId: string
   requiredByForm: boolean
-  selection?: YidaSelection
 }
 
 // The server keeps the generic conflict code and names the cause in a header, so older pages still understand it.
@@ -55,8 +54,7 @@ export function yidaChoiceIssue(row: YidaSheetMapping, identity = false): string
   if (new Set(options).size !== options.length) return '宜搭选项不能重复。'
   const selection = row.selection
   const multiple = row.control === 'multiSelect' || row.control === 'checkbox'
-  if (identity && (multiple || selection?.mode === 'fixed'
-    || (selection?.mode === 'map' && selection.entries.some(entry => entry.values[0] !== entry.from)))) {
+  if (identity && altersYidaIdentity(row.control, selection)) {
     return '身份字段必须原样发送，不能改成其他选项，也不能用多选。'
   }
   if (!selection) return ''

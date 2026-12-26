@@ -308,6 +308,62 @@ describe('宜搭表单配置 — four operator steps', () => {
     expect(q('map-issues').textContent).toContain('优先级')
   })
 
+  it.each(['MultiSelectField', 'CheckboxField'])('blocks a %s identity field on first read and re-read', async componentName => {
+    const fields = yidaFields.map(field => field.fieldId === 'textField_mat' ? { ...field, componentName } : field)
+    await mount(); await fillStep1(); await testOk(fields); await click('map-remove-8')
+    const material = q<HTMLSelectElement>('map-target-4')
+    expect(material.value).toBe('')
+    expect([...material.options].some(option => option.value === 'textField_mat' && !option.disabled)).toBe(false)
+    for (const word of ['材质', '多选', '文本']) expect(q('map-issues').textContent).toContain(word)
+    expect(q<HTMLButtonElement>('run').disabled).toBe(true)
+
+    await testOk(); await click('run')
+    expect(q('summary').textContent).toContain('无效 0')
+    await testOk(fields)
+    if (!absent('map-options-4')) await type('map-options-4', 'MAT-1')
+    expect(absent('result')).toBe(true)
+    expect(q<HTMLButtonElement>('run').disabled).toBe(true)
+    expect(q<HTMLButtonElement>('save-submit').disabled).toBe(true)
+  })
+
+  it('locks the required parent on match and reselection, rejects a blank parent and prevents dropping the required field', async () => {
+    const fields = yidaFields.map(field => field.fieldId === 'textField_parent' ? { ...field, required: true } : field)
+    await mount(); await fillStep1(); await testOk([...fields,
+      { fieldId: 'other', label: '备注', componentName: 'TextField', parentId: null }])
+    await click('map-remove-8')
+    const required = q<HTMLInputElement>('map-required-6')
+    expect(required.checked).toBe(true)
+    expect(required.disabled).toBe(true)
+    await click('run')
+    expect(q('result-row-0').textContent).toContain('父组件图号')
+    expect(q('preview-blocked').textContent).toContain('无效')
+
+    await choose('map-target-6', 'other')
+    expect(required.disabled).toBe(false)
+    if (required.checked) await click('map-required-6')
+    expect(q('map-issues').textContent).toContain('必填')
+    expect(q<HTMLButtonElement>('run').disabled).toBe(true)
+    await choose('map-target-6', 'textField_parent')
+    expect(required.checked).toBe(true)
+    expect(required.disabled).toBe(true)
+    expect(q<HTMLButtonElement>('run').disabled).toBe(false)
+  })
+
+  it.each([
+    ['YIDA_INITIALIZATION_IDENTITY_ALTERED', 400, '4', '材质', '单选'],
+    ['YIDA_INITIALIZATION_REQUIRED_FIELD', 409, '6', '父组件图号', '必填'],
+  ] as const)('explains %s using the local field after the status refresh', async (code, status, index, label, fix) => {
+    await mount(); await fillStep1(); await testOk(); await click('map-remove-8')
+    await click('run'); await type('review', 'SYN-REVIEW')
+    const refusal = failure(code, status)
+    refusal.headers.set('X-Yida-Field-Index', index)
+    fetchSpy.mockResolvedValueOnce(refusal).mockResolvedValueOnce(json(ready()))
+    await click('save-submit'); await flush()
+    expect(q('error').textContent).toBe(code)
+    expect(q('error-hint').textContent).toContain(label)
+    expect(q('error-hint').textContent).toContain(fix)
+  })
+
   it('a successful read without mappable fields cannot fall back to manual field IDs', async () => {
     await mount(); await fillStep1(); await testOk([])
     expect(q('form-read-result').textContent).toContain('可映射字段为 0 个')

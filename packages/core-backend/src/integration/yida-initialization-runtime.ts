@@ -5,14 +5,16 @@ import { Logger, runWithLogContext, runWithRootTraceContext } from '../core/logg
 import { DEFAULT_ENCRYPTION_KEY, DEFAULT_ENCRYPTION_SALT, getEncryptionMaterialIssues } from '../security/encrypted-secrets'
 import { assertAutomationIntegrationActor, AutomationActorAuthorityError } from './automation-live-authority'
 import {
-  YidaInitializationError, closeYidaInitializationError, lockYidaInitializationSlot,
+  YidaInitializationError, YidaInitializationMappingError, closeYidaInitializationError, lockYidaInitializationSlot,
   type YidaInitializationDatabase, yidaInitializationErrorCode,
 } from './yida-initialization-bootstrap'
 
 import type { YidaInitializedConnectionWriter, YidaSavedConnectionMaterial, YidaSavedConnectionResolver,
   YidaSavedConnectionSummary } from './yida-saved-connection-runtime'
 
-export { YidaInitializationError, yidaInitializationErrorCode } from './yida-initialization-bootstrap'
+export { YidaInitializationError, yidaInitializationErrorCode, yidaInitializationFieldIndex } from './yida-initialization-bootstrap'
+export const YIDA_FIELD_INDEX_HEADER = 'X-Yida-Field-Index'
+export const YIDA_PRODUCT_KEY = Object.freeze(['projectNo', 'componentCode', 'componentName', 'specification', 'material', 'version', 'parentCode'])
 export type YidaInitializationActor = Readonly<{ actorId: string; tenantId: string; workspaceId: null }>
 export type YidaInitializationInput = Readonly<{ commandId: string; material: unknown; draft: unknown; attestation: unknown }>
 /** Issue #7066: the same request naming a saved connection instead of carrying material. The attestation keeps
@@ -60,7 +62,7 @@ export type YidaInitializationRuntimeDependencies = {
   // multi-target entries below; status/initialize never read it.
   readMultiTargetEnablement?: () => unknown
   readFormFieldsEnablement?: () => unknown
-  hasVerifiedFormRead?: (actor: YidaInitializationActor, input: YidaInitializationInput) => boolean
+  hasVerifiedFormRead?: (actor: YidaInitializationActor, input: YidaInitializationInput, onMissingRequired: (index: number) => void) => boolean
   // Issues #7066 and #7250: exact 'true' gates both use and creation from an initialized target.
   readSavedConnectionsEnablement?: () => unknown
   resolveSavedConnection?: YidaSavedConnectionResolver
@@ -176,6 +178,29 @@ function namesConnection(value: unknown): boolean {
 }
 function draftAppType(draft: unknown): unknown {
   try { return ((draft as { config?: { target?: { appType?: unknown } } }).config?.target?.appType) } catch { return undefined }
+}
+// Slot 1 identifies an existing record by its original scalar values. Check the entire mapping
+// on new writes only, never when loading a stored definition. The compiler validates the full shape.
+export function alteredYidaIdentityIndex(input: unknown): number {
+  const config = input as {
+    businessKey?: string[]
+    fieldMap?: { source: string; target: string }[]
+    fieldCatalog?: { id: string; control: string; selection?: { mode: string; entries?: { from: string; values: string[] }[] } }[]
+  }
+  if (!Array.isArray(config?.fieldMap) || !Array.isArray(config.fieldCatalog)) return -1
+  const identities = new Set<string>(YIDA_PRODUCT_KEY)
+  if (Array.isArray(config.businessKey)) {
+    for (const key of config.businessKey) identities.add(key)
+  }
+  const catalog = new Map(config.fieldCatalog.map(field => [field?.id, field] as const))
+  return config.fieldMap.findIndex(mapping => {
+    if (!mapping || !identities.has(mapping.source)) return false
+    const field = catalog.get(mapping.target)
+    const selection = field?.selection
+    return field?.control === 'multiSelect' || field?.control === 'checkbox' || selection?.mode === 'fixed'
+      || (selection?.mode === 'map' && (!Array.isArray(selection.entries)
+        || selection.entries.some(entry => entry?.values?.length !== 1 || entry.values[0] !== entry.from)))
+  })
 }
 function captureInput(value: unknown): YidaInitializationInput {
   const row = record(value, ['commandId', 'material', 'draft', 'attestation'])
@@ -539,9 +564,17 @@ export function createYidaInitializationRuntime(dependencies: YidaInitialization
               return view(commandId, draft)
             }
             if (!input) return view(commandId, null)
+            const altered = alteredYidaIdentityIndex((input.draft as Row).config)
+            if (altered >= 0) throw new YidaInitializationMappingError('IDENTITY_ALTERED', altered)
             // Only slot 1 has a pre-initialization probe. With field reading enabled, require
             // its result for the exact material and draft target before invoking any writer.
-            if (readFormFields() === 'true' && hasVerifiedFormRead?.(actor, input) !== true) fail('FORM_READ_REQUIRED')
+            if (readFormFields() === 'true') {
+              let missing: number | undefined
+              if (hasVerifiedFormRead?.(actor, input, index => { missing = index }) !== true) {
+                if (missing !== undefined) throw new YidaInitializationMappingError('REQUIRED_FIELD', missing)
+                fail('FORM_READ_REQUIRED')
+              }
+            }
             // L4 seals the materials, target and draft for good (generation 1, no rotation). Outside
             // NODE_ENV=production resolveEncryptionMaterial falls back to the PUBLIC built-in defaults,
             // so refuse unless the material passes the production checks, in EVERY NODE_ENV. Only the
