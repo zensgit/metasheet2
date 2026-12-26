@@ -251,6 +251,9 @@
     <p v-if="showUnavailable" class="tasks-group-board__message" data-testid="tasks-groups-unavailable" role="status">
       {{ t.groupsUnavailable }}
     </p>
+    <div v-if="showUnavailable" class="tasks-group-board__toolbar">
+      <button type="button" data-testid="tasks-groups-refresh" :disabled="pending" @click="onRefresh">{{ t.groupsRefresh }}</button>
+    </div>
     <ul v-if="items.length > 0" class="tasks-group-board__flat" :data-testid="flatTestid">
       <li v-for="item in items" :key="item.id" class="tasks-group-board__row" :data-testid="rowTestid" :data-task-id="item.id">
         <slot name="row" :item="item" />
@@ -421,7 +424,7 @@ const baseModel = computed<BoardModel | null>(() =>
 )
 const model = computed<BoardModel | null>(() => override.value ?? baseModel.value)
 const boardGroups = computed<TaskGroup[]>(() => model.value?.groups ?? [])
-const tailIds = computed<string[]>(() => model.value?.tail ?? [])
+const tailIds = computed<string[]>(() => (model.value?.tail ?? []).filter(isLoaded))
 
 // [fe-37] groups that cannot hold a board read as unavailable.
 const showUnavailable = computed(
@@ -429,6 +432,11 @@ const showUnavailable = computed(
 )
 
 const rowsById = computed(() => new Map(props.items.map((item) => [item.id, item])))
+
+/** A move in flight shows the order it started from, and the rows may be read again meanwhile. */
+function isLoaded(taskId: string): boolean {
+  return rowsById.value.has(taskId)
+}
 
 function rowOf(taskId: string): TaskListItem {
   return rowsById.value.get(taskId) as TaskListItem
@@ -440,7 +448,7 @@ function titleOf(taskId: string): string {
 
 /** The group's placed rows as shown: its order without the hidden entries. */
 function orderedIds(group: TaskGroup): string[] {
-  return model.value === null ? [] : shownIds(model.value, groupKey(group))
+  return model.value === null ? [] : shownIds(model.value, groupKey(group)).filter(isLoaded)
 }
 
 /** Placements kept in the index space but not shown, because the rows are status-filtered. */

@@ -367,8 +367,10 @@ export async function listTasks(
   if (!Array.isArray(record.items) || !record.items.every(isTaskListItem)) return { kind: 'error', status: response.status }
   const items = record.items
   if (query !== undefined) {
-    const applied = record.applied as Partial<TaskListQuery> | null | undefined
+    const applied = record.applied as (Partial<TaskListQuery> & { searchIn?: unknown }) | null | undefined
     if (applied?.due !== query.due || applied.sort !== query.sort) return { kind: 'unsupported' }
+    // This page searches titles only; an answer that says it searched more is not what was asked for.
+    if (applied.searchIn !== undefined && applied.searchIn !== 'title') return { kind: 'unsupported' }
     // Only the older answers may leave these out and be paged by offset.
     if (record.total === undefined || record.nextCursor === undefined) return { kind: 'error', status: response.status }
   }

@@ -3655,6 +3655,88 @@ describe('/tasks — the due filter, the order and the board', () => {
     expect(writes()).toEqual([])
   })
 
+  it('Load more and the quiet refresh carry both choices and the viewer zone', async () => {
+    vi.useFakeTimers()
+    const zone = vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions')
+      .mockReturnValue({ timeZone: 'Asia/Taipei' } as Intl.ResolvedDateTimeFormatOptions)
+    try {
+      const el = await mountAt('/tasks')
+      await choose(el, 'tasks-due-filter', 'none')
+      await choose(el, 'tasks-sort', 'due_asc')
+      h_.tasksReply.mockImplementation((_view, _status, params: URLSearchParams) => jsonResponse(200, {
+        items: [assigned[params.has('cursor') ? 1 : 0]], total: 2, nextCursor: params.has('cursor') ? null : 'next',
+        applied: { sort: 'due_asc', due: 'none' },
+      }))
+      h_.apiFetch.mockClear()
+      await click(el, 'tasks-list-refresh')
+      await click(el, 'tasks-list-load-more')
+      const extended = { headers: { 'x-viewer-time-zone': 'Asia/Taipei' }, assertSession: expect.any(Function) }
+      expect(taskReads().map(([path, options]) => [Object.fromEntries(new URLSearchParams(path.split('?')[1])), options])).toEqual([
+        [{ view: 'assigned', status: 'all', due: 'none', sort: 'due_asc' }, extended],
+        [{ view: 'assigned', status: 'all', due: 'none', sort: 'due_asc', cursor: 'next', limit: '100' }, extended],
+      ])
+    } finally {
+      zone.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
+  it('a failed quiet read on the new day leaves the day open, so the next check reads again', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(2026, 11, 23, 23, 59, 45))
+    try {
+      const el = await mountAt('/tasks')
+      await choose(el, 'tasks-due-filter', 'today')
+      h_.tasksReply.mockImplementationOnce(() => jsonResponse(500, {}))
+      // The board's own refresh fails after midnight and keeps the old rows.
+      await vi.advanceTimersByTimeAsync(30_000)
+      await flush()
+      must(el, 'tasks-list')
+      const before = taskReads().length
+      await choose(el, 'tasks-group-by', 'due')
+      expect(taskReads().length).toBe(before)
+      await vi.advanceTimersByTimeAsync(60_000)
+      await flush()
+      expect(taskReads().length).toBe(before + 1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('rows read again during a move leave the board standing', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(2026, 11, 23, 23, 59, 45))
+    const errors = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      const el = await mountAt('/tasks')
+      await choose(el, 'tasks-due-filter', 'today')
+      const answer = deferred<Response>()
+      h_.userPlaceReply.mockReturnValueOnce(answer.promise)
+      await clickIn(el, 't6', 'tasks-group-move-up')
+      assigned = [row('new')]
+      await vi.advanceTimersByTimeAsync(60_000)
+      await flush()
+      must(el, 'tasks-group')
+      expect(errors.mock.calls.filter(([message]) => String(message).includes('Unhandled error'))).toEqual([])
+      answer.resolve(jsonResponse(500, {}))
+      await flush()
+      expect(shownAll(el, 'tasks-list-item-link').map((link) => link.textContent?.trim())).toEqual(['Title-new'])
+    } finally {
+      errors.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
+  it('offers a refresh of the rows and the groups when the groups could not be read', async () => {
+    h_.userGroupsReply.mockImplementationOnce(() => jsonResponse(500, {}))
+    const el = await mountAt('/tasks')
+    must(el, 'tasks-groups-unavailable')
+    const before = taskReads().length
+    await click(el, 'tasks-groups-refresh')
+    expect(taskReads().length).toBe(before + 1)
+    expect(layout(el)).toEqual(GROUPED_LAYOUT)
+  })
+
   it.each(['older, by offset', 'older, by cursor'] as const)('shows nothing of the wider answer of a server that is %s', async (kind) => {
     server = kind
     const el = await mountAt('/tasks')
