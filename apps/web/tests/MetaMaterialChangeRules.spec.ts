@@ -234,6 +234,18 @@ describe('material change rules in sheet settings', () => {
       })])
     })
 
+    it('still protects the newer copy when a save that was not sent is tried again', async () => {
+      await chooseFirst(later)
+      request.mockImplementationOnce(async () => Response.json({ ok: false }, { status: 502 }))
+      await click('保存')
+      await vi.waitFor(() => expect(host.textContent).toContain('还没有保存'))
+      expect(host.textContent).toContain('保存后会新增一份副本「A (2)」')
+      await click('保存')
+      await vi.waitFor(() => expect(host.textContent).toContain('订单方案 v5'))
+      const restored = { ...first, name: 'A (2)' }
+      expect(writes).toEqual([expect.objectContaining({ rules: { active: restored, saved: [renamed, later, restored] } })])
+    })
+
     it('reuses an equivalent copy as stored even at the limit', async () => {
       const same: DispositionPlan = { ...first, name: 'a', manual: { owner: 'keep' } }
       await chooseFirst(same, otherCopies)
