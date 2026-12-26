@@ -2314,6 +2314,18 @@ export const STOCK_PREP_LARGE_BOM_ERROR_PLAIN: Record<string, StockPrepPlainEntr
     zhNext: '请保留旧行的填写内容，联系平台管理员核对系统容量并调整普通拉取上限。调整后，重新从 PLM 完整拉取，再到「备料填写视图」核对新行的填写内容。',
     enNext: 'Keep the entries on the original rows. Ask a platform administrator to check system capacity and adjust the regular pull limit. Then run a full pull from PLM again and check the new rows in Stock Preparation Fill.',
   }),
+  LARGE_BOM_APPLY_ALL_FAILED: Object.freeze({
+    zh: '这次拉取的 BOM 一行也没有写进多维表',
+    en: 'No BOM rows were written to the multitable',
+    zhNext: '请把「技术详情」里的错误码交给平台管理员，处理后再从 PLM 拉取。',
+    enNext: 'Give the error code in “Technical details” to the platform admin. Once the issue is fixed, pull from PLM again.',
+  }),
+  LARGE_BOM_APPLY_COUNTS_UNREADABLE: Object.freeze({
+    zh: '写入行数有误，暂时无法确认写入结果',
+    en: 'The row counts are missing or invalid, so the write result is unclear',
+    zhNext: '请先在项目看板核对备料表，再决定是否重新拉取。',
+    enNext: 'Check the stock-preparation table on the project board before deciding whether to pull again.',
+  }),
   STOCK_PREP_PROJECT_PLAN_SUPERSEDED: Object.freeze({
     zh: 'BOM 已有更新的试算或写入，请重新展开后再规划。',
     en: 'This BOM has a newer preview or write; expand it again before planning.',

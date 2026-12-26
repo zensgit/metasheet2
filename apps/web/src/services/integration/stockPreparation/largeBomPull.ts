@@ -84,7 +84,6 @@ export const STOCK_PREPARATION_LARGE_BOM_APPLY_STATUSES: readonly string[] = Obj
 
 const EXPANSION_TERMINAL = new Set(['completed', 'failed', 'cancelled', 'expired'])
 const APPLY_NON_TERMINAL = new Set(['queued', 'running', 'paused'])
-const APPLY_LANDED = new Set(['succeeded', 'partial'])
 
 /** The progression the panel renders. Every state maps to ONE plainLanguage.ts entry. */
 export type StockPreparationLargeBomPullPhase =
@@ -132,15 +131,17 @@ export interface StockPreparationLargeBomPullState {
   manualConfirmCount: number
   /** With `confirm_required`: how many of those rows are parts renamed in PLM, which this pull asks about once nothing else is held. */
   identityRows: number
-  /** Clamped server error code, for `stockPrepErrorPlain` — never a raw message. */
+  /** Clamped server code or local failure code for `stockPrepLargeBomErrorPlain`. */
   errorCode: string | null
+  /** First row error from a rejected write, as recorded on the project. Technical details only. */
+  rowErrorCode: string | null
   /**
    * The server's clamped `details.reason` beside the code (PR #6501 round 6, N1): the large lane reads a
    * few codes differently per reason (a superseded plan that is a STALE expansion vs. one left over from
    * an OLD version). `null` when the refusal carried none.
    */
   errorReason: string | null
-  /** True once the checkpoint apply reaches `succeeded` or `partial` — rows are in the sheet. */
+  /** A partial job can finish with every write refused, in which case this stays false. */
   imported: boolean
   /**
    * 批次标识 BI-3 (P-6): the LAST chunk answer's `pullBatch` (the job's running total), clamped; `null` while none was
@@ -161,6 +162,7 @@ function initialState(): StockPreparationLargeBomPullState {
     manualConfirmCount: 0,
     identityRows: 0,
     errorCode: null,
+    rowErrorCode: null,
     errorReason: null,
     imported: false,
     pullBatch: null,
@@ -222,8 +224,19 @@ export interface StockPreparationLargeBomApplyJob {
   jobId?: string
   status?: string
   counts?: Record<string, number>
+  evidence?: { errorCodes?: string[] }
   /** 批次标识 BI-3: a chunk run's `largeChunkAnswerOf` (ON only). Untyped at the boundary: `parseStockPrepPullBatchOutcome`. */
   pullBatch?: unknown
+}
+
+function reportedApplyCounts({ status, counts }: StockPreparationLargeBomApplyJob): StockPreparationLargeBomApplyCounts | null {
+  // For partial jobs the outcome depends on these four totals. Check them before the display helper fills gaps with 0.
+  if (status === 'partial') {
+    if (!counts || typeof counts !== 'object' || Array.isArray(counts)) return null
+    const totals = [counts.created, counts.updated, counts.inactive, counts.failed]
+    if (!totals.every(n => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0)) return null
+  }
+  return largeBomApplyCountsOf(counts)
 }
 
 export interface StockPreparationLargeBomJobApi {
@@ -416,7 +429,7 @@ export async function runStockPreparationLargeBomPull(
   emit({
     applyJobId,
     applyStatus: clampToken(applyJob.status, STOCK_PREPARATION_LARGE_BOM_APPLY_STATUSES),
-    applyCounts: largeBomApplyCountsOf(applyJob.counts),
+    applyCounts: reportedApplyCounts(applyJob),
   })
 
   let applyTicks = 0
@@ -434,7 +447,7 @@ export async function runStockPreparationLargeBomPull(
     const nextStatus = clampToken(applyJob.status, STOCK_PREPARATION_LARGE_BOM_APPLY_STATUSES)
     emit({
       applyStatus: nextStatus,
-      applyCounts: largeBomApplyCountsOf(applyJob.counts),
+      applyCounts: reportedApplyCounts(applyJob),
       pullBatch: parseStockPrepPullBatchOutcome(applyJob.pullBatch) ?? state.pullBatch,
     })
     if (!APPLY_NON_TERMINAL.has(nextStatus)) break
@@ -443,10 +456,22 @@ export async function runStockPreparationLargeBomPull(
   }
 
   const finalApplyStatus = clampToken(applyJob.status, STOCK_PREPARATION_LARGE_BOM_APPLY_STATUSES)
-  if (APPLY_LANDED.has(finalApplyStatus)) {
-    return emit({ phase: 'done', imported: true })
+  if (finalApplyStatus !== 'succeeded' && finalApplyStatus !== 'partial') {
+    return fail(new StockPreparationProjectSyncCallError(0, 'large-bom/.../apply-jobs/:applyJobId/run', { code: 'LARGE_BOM_APPLY_DID_NOT_LAND' }))
   }
-  return fail(new StockPreparationProjectSyncCallError(0, 'large-bom/.../apply-jobs/:applyJobId/run', { code: 'LARGE_BOM_APPLY_DID_NOT_LAND' }))
+  const totals = state.applyCounts
+  // The checkpoint job also ends "partial" when every write failed. Skipped and held rows are not writes.
+  const allFailed = totals && totals.failed > 0 && totals.created === 0 && totals.updated === 0 && totals.inactive === 0
+  if (finalApplyStatus === 'partial' && (!totals || allFailed)) {
+    const codes = applyJob.evidence?.errorCodes
+    const first = Array.isArray(codes) ? codes[0] : undefined
+    return emit({
+      phase: 'failed',
+      errorCode: totals ? 'LARGE_BOM_APPLY_ALL_FAILED' : 'LARGE_BOM_APPLY_COUNTS_UNREADABLE',
+      rowErrorCode: clampErrorCode(typeof first === 'string' ? first.toUpperCase() : undefined),
+    })
+  }
+  return emit({ phase: 'done', imported: true })
 }
 
 // ---------------------------------------------------------------------------
