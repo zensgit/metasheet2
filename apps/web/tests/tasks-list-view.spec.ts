@@ -96,7 +96,7 @@ vi.mock('../src/composables/useLocale', () => ({
 }))
 
 import TasksView from '../src/views/tasks/TasksView.vue'
-import { TASKS_ZH } from '../src/tasks/labels'
+import { TASKS_FMT_ZH, TASKS_ZH } from '../src/tasks/labels'
 import { formatViewerInstant } from '../src/tasks/tasksDateDisplay'
 
 let app: App | null = null
@@ -720,6 +720,157 @@ describe('TasksView create / complete / reopen mutations', () => {
     expect(h.listTasks).toHaveBeenCalledTimes(2)
     expect(h.notifyTasksChanged).toHaveBeenCalledTimes(1)
     expect(shown(el, 'tasks-action-error')).toBeNull()
+  })
+
+  describe.each([
+    { action: 'complete', status: 'open', request: h.completeTask, success: { kind: 'ok', done: true } },
+    { action: 'reopen', status: 'done', request: h.reopenTask, success: { kind: 'ok' } },
+  ] as const)('$action row action', ({ action, status, request, success }) => {
+    const row = taskItem({ status, completion_mode: 'any' })
+    const page = { kind: 'ok', items: [row] }
+    const button = (el: HTMLElement, index = 0) =>
+      el.querySelectorAll<HTMLButtonElement>(`[data-testid="tasks-${action}-button"]`)[index]
+
+    it('blocks a second click on the same row while another row can still send', async () => {
+      const other = { ...row, id: 't2', title: 'Task Two' }
+      h.listTasks.mockResolvedValue({ kind: 'ok', items: [row, other] })
+      const first = deferred<typeof success>()
+      const second = deferred<{ kind: 'forbidden' }>()
+      request.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+      const el = await mountReady()
+
+      // Both clicks reach the handler before Vue can render the disabled attribute.
+      button(el).click()
+      button(el).click()
+      await flush()
+      expect(request).toHaveBeenCalledTimes(1)
+      expect(button(el).disabled).toBe(true)
+      expect(button(el, 1).disabled).toBe(false)
+
+      button(el, 1).click()
+      await flush()
+      expect(request.mock.calls.map(([id]) => id)).toEqual([row.id, other.id])
+      expect(button(el).disabled).toBe(true)
+      expect(button(el, 1).disabled).toBe(true)
+
+      second.resolve({ kind: 'forbidden' })
+      await flush()
+      expect(button(el).disabled).toBe(true)
+      expect(button(el, 1).disabled).toBe(false)
+      first.resolve(success)
+      await flush()
+      expect(h.listTasks).toHaveBeenCalledTimes(2)
+      expect(button(el).disabled).toBe(false)
+    })
+
+    it('ignores the second click of a double click but not a key press', async () => {
+      h.listTasks.mockResolvedValue(page)
+      request.mockResolvedValue(success)
+      const el = await mountReady()
+      const click = async (detail: number) => {
+        button(el).dispatchEvent(new MouseEvent('click', { bubbles: true, detail }))
+        await flush()
+      }
+      await click(1)
+      await click(2)
+      expect(request).toHaveBeenCalledTimes(1)
+      await click(0)
+      expect(request).toHaveBeenCalledTimes(2)
+    })
+
+    it('keeps the row disabled until the success reload settles', async () => {
+      const reload = deferred<typeof page>()
+      h.listTasks.mockResolvedValue(page)
+      request.mockResolvedValue(success)
+      const el = await mountReady()
+      h.listTasks.mockReturnValueOnce(reload.promise)
+      button(el).click()
+      await flush()
+      expect(shown(el, 'tasks-list-loading')).not.toBeNull()
+
+      // Loading unmounts the rows. Show the same task in another view while the reload is pending.
+      shown(el, 'tasks-view-switch-following')!.click()
+      await flush()
+      expect(button(el).disabled).toBe(true)
+      reload.resolve(page)
+      await flush()
+      expect(button(el).disabled).toBe(false)
+    })
+
+    it.each([{ kind: 'forbidden' }, { kind: 'error', status: 500 }])('allows a retry after $kind', async (result) => {
+      h.listTasks.mockResolvedValue(page)
+      request.mockResolvedValue(result)
+      const el = await mountReady()
+      button(el).click()
+      await flush()
+      expect(button(el).disabled).toBe(false)
+      button(el).click()
+      await flush()
+      expect(request).toHaveBeenCalledTimes(2)
+    })
+
+    it('releases the row when the request settles after a view switch', async () => {
+      const pending = deferred<typeof success>()
+      h.listTasks.mockResolvedValue(page)
+      request.mockReturnValue(pending.promise)
+      const el = await mountReady()
+      button(el).click()
+      await flush()
+      shown(el, 'tasks-view-switch-following')!.click()
+      await flush()
+      expect(button(el).disabled).toBe(true)
+      pending.resolve(success)
+      await flush()
+      expect(button(el).disabled).toBe(false)
+      expect(h.listTasks).toHaveBeenCalledTimes(2)
+    })
+
+    it('gives a new reader free rows, which an answer to the earlier reader does not release', async () => {
+      const previous = localStorage.getItem('auth_token')
+      localStorage.setItem('auth_token', 'reader-a')
+      try {
+        const earlier = deferred<typeof success>()
+        const own = deferred<typeof success>()
+        h.listTasks.mockResolvedValue(page)
+        request.mockReturnValueOnce(earlier.promise).mockReturnValueOnce(own.promise)
+        const el = await mountReady()
+        button(el).click()
+        await flush()
+        expect(button(el).disabled).toBe(true)
+
+        localStorage.setItem('auth_token', 'reader-b')
+        window.dispatchEvent(new Event('storage'))
+        await flush(16)
+        expect(button(el).disabled).toBe(false)
+        button(el).click()
+        await flush()
+        expect(request).toHaveBeenCalledTimes(2)
+        earlier.resolve(success)
+        await flush()
+        expect(button(el).disabled).toBe(true)
+        own.resolve(success)
+        await flush()
+        expect(button(el).disabled).toBe(false)
+      } finally {
+        if (previous === null) localStorage.removeItem('auth_token')
+        else localStorage.setItem('auth_token', previous)
+      }
+    })
+  })
+
+  it.each(['assigned', 'following'] as const)('names the complete and reopen buttons by task title in %s', async (view) => {
+    const open = taskItem({ title: 'Review order', completion_mode: 'any' })
+    const done = taskItem({ id: 't2', title: 'Pack order', status: 'done', completion_mode: 'any' })
+    h.listTasks.mockResolvedValue({ kind: 'ok', items: [open, done] })
+    const el = await mountReady()
+    if (view === 'following') shown(el, 'tasks-view-switch-following')!.click()
+    await flush()
+    const complete = shown(el, 'tasks-complete-button')?.getAttribute('aria-label')
+    const reopen = shown(el, 'tasks-reopen-button')?.getAttribute('aria-label')
+    expect(complete).toBe(TASKS_FMT_ZH.rowCompleteNamed(open.title))
+    expect(complete).toContain(open.title)
+    expect(reopen).toBe(TASKS_FMT_ZH.rowReopenNamed(done.title))
+    expect(reopen).toContain(done.title)
   })
 
   // P2-a: `completeTask`/`reopenTask` reporting `org_missing` (the same 422 ORG_MISSING trigger

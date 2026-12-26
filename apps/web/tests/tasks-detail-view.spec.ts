@@ -503,6 +503,31 @@ describe('TasksView detail — complete/reopen actions', () => {
     expect(h_.notifyTasksChanged).toHaveBeenCalledTimes(1)
   })
 
+  it.each([
+    { from: 'open', first: 'complete', second: 'reopen' },
+    { from: 'done', first: 'reopen', second: 'complete' },
+  ] as const)('the second click of a double click on $first does not $second', async ({ from, first, second }) => {
+    const both = { canComplete: true, canReopen: true, assignees: [{ userId: 'u1', completedAt: from === 'done' ? '2026-12-01T00:00:00Z' : null }] }
+    h_.completeTask.mockResolvedValue({ kind: 'ok', done: true })
+    h_.reopenTask.mockResolvedValue({ kind: 'ok' })
+    h_.getTask.mockResolvedValue({ kind: 'ok', task: taskDetail({ ...both, completionMode: 'any', status: from }) })
+    const el = await mountAt('/tasks/t1')
+    h_.getTask.mockResolvedValue({ kind: 'ok', task: taskDetail({ ...both, completionMode: 'any', status: from === 'open' ? 'done' : 'open' }) })
+    const click = async (action: string, detail: number) => {
+      const button = shown(el, `tasks-detail-${action}-button`) as HTMLButtonElement
+      expect(button.disabled).toBe(false)
+      button.dispatchEvent(new MouseEvent('click', { bubbles: true, detail }))
+      await flush()
+    }
+    const sent = () => [h_.completeTask.mock.calls.length, h_.reopenTask.mock.calls.length]
+    await click(first, 1)
+    const once = sent()
+    await click(second, 2)
+    expect(sent()).toEqual(once)
+    await click(second, 0)
+    expect(sent()).toEqual([1, 1])
+  })
+
   it('a forbidden action result shows tasks-action-error with the permission message and does NOT reload', async () => {
     h_.getTask.mockResolvedValue({ kind: 'ok', task: taskDetail({ status: 'open', canComplete: true }) })
     h_.completeTask.mockResolvedValue({ kind: 'forbidden' })

@@ -18,11 +18,12 @@ import { createMemoryHistory, createRouter, RouterView, type Router } from 'vue-
  * the first write that needs it, a placements read renumbers each group densely — so the REAL
  * tasksApi client builds every request and parses every answer, and request bodies are asserted as
  * serialized. Also mocked: `loadTasksContext`, the badge bus, `useAuth` (the viewer's own id) and
- * `useLocale` (ZH). The router is real: `/tasks` and `/tasks/:id` on TasksView, `/task-lists/:id` on
+ * `useLocale` (ZH by default). The router is real: `/tasks` and `/tasks/:id` on TasksView, `/task-lists/:id` on
  * TaskListView.
  */
 
 const h_ = vi.hoisted(() => ({
+  isZh: true,
   apiFetch: vi.fn(),
   loadTasksContext: vi.fn(),
   notifyTasksChanged: vi.fn(),
@@ -91,8 +92,8 @@ vi.mock('../src/composables/useAuth', () => ({
 
 vi.mock('../src/composables/useLocale', () => ({
   useLocale: () => ({
-    locale: ref('zh-CN'),
-    isZh: ref(true),
+    locale: ref(h_.isZh ? 'zh-CN' : 'en-US'),
+    isZh: ref(h_.isZh),
     setLocale: vi.fn(),
   }),
 }))
@@ -308,7 +309,7 @@ async function fakeFetch(path: string, init?: FetchInit): Promise<Response> {
   let match: RegExpExecArray | null
   if (method === 'GET' && pathname === '/api/tasks') {
     const params = new URLSearchParams(query)
-    return h_.tasksReply(params.get('view'), params.get('status'))
+    return h_.tasksReply(params.get('view'), params.get('status'), params)
   }
   if (method === 'GET' && (match = /^\/api\/tasks\/([^/]+)$/.exec(pathname))) return jsonResponse(200, detailBody(decodeURIComponent(match[1])))
   if (method === 'GET' && /^\/api\/tasks\/[^/]+\/comments$/.test(pathname)) return jsonResponse(200, { items: [], total: 0 })
@@ -638,6 +639,7 @@ const GROUPED_LAYOUT: Array<[string, string[], string[]]> = [
 ]
 
 beforeEach(() => {
+  h_.isZh = true
   unexpected = []
   createdSeq = 0
   seedPlain()
@@ -1040,6 +1042,46 @@ describe('/tasks — the assigned view\'s states (design §2.4)', () => {
     expect(root.getAttribute('data-scope')).toBe('user')
     expect(shownAll(el, 'tasks-list')).toEqual([root])
     for (const id of VIEW_STATE_IDS) expect(shown(el, id), id).toBeNull()
+  })
+
+  it.each(['stay', 'search', 'removed row', 'unfocused'] as const)('hands the failed read refresh to the enabled board button only if focus stayed (%s)', async (move) => {
+    h_.userGroupsReply.mockResolvedValueOnce(jsonResponse(500, {}))
+    const el = await mountAt('/tasks')
+    const retry = must(el, 'tasks-groups-refresh')
+    const groups = deferred<Response>()
+    const rows = deferred<Response>()
+    h_.userGroupsReply.mockReturnValueOnce(groups.promise)
+    h_.tasksReply.mockReturnValueOnce(rows.promise)
+    if (move !== 'unfocused') retry.focus()
+    retry.click()
+    await flush()
+    expect(disabled(retry)).toBe(true)
+    // jsdom keeps focus on a disabled button until it is blurred.
+    retry.blur()
+    if (move === 'search') must(el, 'tasks-search-input').focus()
+    if (move === 'removed row') {
+      inRow(el, 't3', 'tasks-list-item-link').focus()
+      assigned = assigned.filter((item) => item.id !== 't3')
+      rows.resolve(page(assigned, ''))
+      await flush()
+      expect(document.activeElement).toBe(document.body)
+    }
+    groups.resolve(page(userGroups, ''))
+    await flush()
+    expect(retry.isConnected).toBe(false)
+    const refresh = must(board(el)!, 'tasks-groups-refresh')
+    if (move !== 'removed row') {
+      expect(disabled(refresh)).toBe(true)
+      rows.resolve(page(assigned, ''))
+      await flush()
+    }
+    expect(disabled(refresh)).toBe(false)
+    expect(document.activeElement).toBe(move === 'stay' ? refresh : move === 'search' ? must(el, 'tasks-search-input') : document.body)
+    if (move === 'stay') {
+      const enter = (repeat: boolean) => new KeyboardEvent('keydown', { key: 'Enter', repeat, bubbles: true, cancelable: true })
+      expect(refresh.dispatchEvent(enter(true))).toBe(false)
+      expect(refresh.dispatchEvent(enter(false))).toBe(true)
+    }
   })
 
   it('no groups and no placements: every row in the default group\'s unsorted tail, in the list\'s order', async () => {
@@ -3220,6 +3262,39 @@ describe('/tasks — the status filter and the board (G2-core)', () => {
   beforeEach(clearStorage)
   afterEach(clearStorage)
 
+  it.each(['link', 'show open', 'search', 'outside', 'left during load'] as const)('moves focus to the new row only from inside the disappearing notice (%s)', async (focus) => {
+    window.localStorage.setItem('metasheet.tasks.statusFilter', 'done')
+    const el = await mountAt('/tasks')
+    await typeInto(must(el, 'tasks-create-title'), 'Fresh')
+    h_.apiFetch.mockResolvedValueOnce(jsonResponse(200, { id: 'fresh', version: 1 }))
+    await submit(must(el, 'tasks-create-form'))
+    const notice = must(el, 'tasks-create-hidden-notice')
+    const pending = deferred<Response>()
+    h_.tasksReply.mockReturnValueOnce(pending.promise)
+    const showOpen = focus === 'show open' || focus === 'left during load'
+    if (showOpen) {
+      const button = must(notice, 'tasks-create-hidden-show-open')
+      button.focus()
+      button.click()
+    } else {
+      if (focus !== 'outside') must(notice, 'tasks-create-hidden-open-task').focus()
+      must(el, 'tasks-groups-refresh').click()
+    }
+    await flush()
+    if (focus === 'search') must(el, 'tasks-search-input').focus()
+    if (focus === 'left during load') {
+      const search = must(el, 'tasks-search-input')
+      search.focus()
+      search.blur()
+    }
+    pending.resolve(page([row('other'), row('fresh', { title: 'Fresh', status: showOpen ? 'open' : 'done' })], ''))
+    await flush()
+    expect(notice.isConnected).toBe(false)
+    const expected = focus === 'link' || focus === 'show open' ? rowOf(el, 'fresh')
+      : focus === 'search' ? must(el, 'tasks-search-input') : document.body
+    expect(document.activeElement).toBe(expected)
+  })
+
   it('g2core|board|under the default 未完成 a placed completed task is a hidden entry: moves stay on, a status line names it', async () => {
     seedWithPlacedDone()
     const el = await mountAt('/tasks')
@@ -3362,5 +3437,591 @@ describe('/tasks — the status filter and the board (G2-core)', () => {
     expect(layout(el)).toEqual(GROUPED_LAYOUT)
     await clickIn(el, 't2', 'tasks-group-move-up')
     expect(writes()).toEqual(['PUT /api/task-groups/items/t2 {"groupId":null,"position":0}'])
+  })
+})
+
+describe('/tasks — group loaded rows by due date', () => {
+  const wednesday = 23
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(2026, 11, wednesday, 12))
+  })
+
+  function dated(id: string, days: number, over: Partial<Row> = {}): Row {
+    return row(id, { due_date: `2026-12-${wednesday + days}`, due_time: null, time_zone: 'UTC', ...over })
+  }
+
+  async function choose(el: HTMLElement, value: 'default' | 'due'): Promise<void> {
+    const select = must(el, 'tasks-group-by') as HTMLSelectElement
+    select.value = value
+    select.dispatchEvent(new Event('change'))
+    await flush()
+  }
+
+  function entries(el: HTMLElement) {
+    const list = must(el, 'tasks-list')
+    expect(shownAll(el, 'tasks-list')).toEqual([list])
+    expect(list.tagName).toBe('UL')
+    return Array.from(list.children, (item) => {
+      expect(item.tagName).toBe('LI')
+      if (item.getAttribute('data-testid') === 'tasks-list-group') {
+        return [item.getAttribute('data-group'), item.querySelector('h2')?.textContent, text(item, 'tasks-list-group-count')]
+      }
+      expect(item.getAttribute('data-testid')).toBe('tasks-list-item')
+      return text(item, 'tasks-list-item-link')
+    })
+  }
+
+  it('starts at Default and keeps the plain list and its four-element dated rows intact', async () => {
+    assigned = [dated('b', 1), dated('a', 0), dated('c', 1)]
+    const el = await mountAt('/tasks')
+    const select = must(el, 'tasks-group-by') as HTMLSelectElement
+    expect(select.value).toBe('default')
+    expect(select.labels?.[0]?.textContent).toBe('分组方式')
+    expect(Array.from(select.options, (option) => [option.value, option.text])).toEqual([
+      ['default', '默认'], ['due', '按截止日期'],
+    ])
+    expect(board(el)).not.toBeNull()
+    await click(el, 'tasks-view-switch-following')
+    expect(entries(el)).toEqual(['Title-b', 'Title-a', 'Title-c'])
+    const list = must(el, 'tasks-list')
+    expect(Array.from(list.childNodes).some((node) => node.nodeType === Node.COMMENT_NODE)).toBe(false)
+    const original = list.innerHTML
+    await choose(el, 'due')
+    expect(entries(el)).toEqual([['today', '今天', '1 项'], 'Title-a', ['tomorrow', '明天', '2 项'], 'Title-b', 'Title-c'])
+    for (const item of shownAll(el, 'tasks-list-item')) expect(item.children).toHaveLength(4)
+    await choose(el, 'default')
+    expect(must(el, 'tasks-list').innerHTML).toBe(original)
+  })
+
+  it('orders the seven headings and counts, preserving list order and row markup without a read', async () => {
+    assigned = [
+      row('none'), dated('week-b', 4), dated('tomorrow', 1), dated('earlier', -1, { status: 'done' }),
+      dated('later', 5), dated('today', 0), dated('overdue', -1), dated('week-a', 2),
+    ]
+    const el = await mountAt('/tasks')
+    await click(el, 'tasks-view-switch-following')
+    const markup = () => new Map(shownAll(el, 'tasks-list-item').map((item) => [text(item, 'tasks-list-item-link'), item.outerHTML]))
+    const plain = markup()
+    const before = calls().length
+    await choose(el, 'due')
+    expect(calls()).toHaveLength(before)
+    expect(entries(el)).toEqual([
+      ['overdue', '已逾期', '1 项'], 'Title-overdue',
+      ['today', '今天', '1 项'], 'Title-today',
+      ['tomorrow', '明天', '1 项'], 'Title-tomorrow',
+      ['week', '本周内', '2 项'], 'Title-week-b', 'Title-week-a',
+      ['later', '以后', '1 项'], 'Title-later',
+      ['earlier', '更早', '1 项'], 'Title-earlier',
+      ['none', '无截止日期', '1 项'], 'Title-none',
+    ])
+    expect(markup()).toEqual(plain)
+  })
+
+  it('unmounts the assigned board and stops both personal reads until Default returns', async () => {
+    seedGrouped()
+    const el = await mountAt('/tasks')
+    expect(layout(el)).toEqual(GROUPED_LAYOUT)
+    const before = calls().length
+    await choose(el, 'due')
+    expect(board(el)).toBeNull()
+    expect(entries(el)).toEqual([['none', '无截止日期', '6 项'], ...assigned.map((item) => item.title)])
+    expect(calls()).toHaveLength(before)
+    window.dispatchEvent(new Event('focus'))
+    await flush()
+    expect(reads(USER_GROUPS)).toBe(1)
+    expect(reads(USER_PLACEMENTS)).toBe(1)
+    await choose(el, 'default')
+    expect(layout(el)).toEqual(GROUPED_LAYOUT)
+    expect(reads(USER_GROUPS)).toBe(2)
+    expect(reads(USER_PLACEMENTS)).toBe(2)
+    expect(reads(ASSIGNED)).toBe(1)
+  })
+
+  it('keeps the choice across all views and detail, and resets it on a fresh page', async () => {
+    assigned = [dated('t1', 0)]
+    const el = await mountAt('/tasks')
+    await choose(el, 'due')
+    for (const view of ['following', 'created', 'delegated', 'any_role', 'assigned']) {
+      await click(el, `tasks-view-switch-${view}`)
+      expect((must(el, 'tasks-group-by') as HTMLSelectElement).value).toBe('due')
+      expect(entries(el)).toEqual([['today', '今天', '1 项'], 'Title-t1'])
+    }
+    await go('/tasks/t1')
+    await go('/tasks')
+    expect((must(el, 'tasks-group-by') as HTMLSelectElement).value).toBe('due')
+    expect(entries(el)).toEqual([['today', '今天', '1 项'], 'Title-t1'])
+    expect(reads(USER_GROUPS)).toBe(1)
+    expect(reads(USER_PLACEMENTS)).toBe(1)
+    await go('/task-lists/tl_1')
+    expect(shown(el, 'tasks-group-by')).toBeNull()
+    await go('/tasks')
+    expect((must(el, 'tasks-group-by') as HTMLSelectElement).value).toBe('default')
+    expect(board(el)).not.toBeNull()
+  })
+
+  it('keeps the choice when the status or the title search changes', async () => {
+    assigned = [dated('t1', 0)]
+    const el = await mountAt('/tasks')
+    await choose(el, 'due')
+    await click(el, 'tasks-status-switch-all')
+    expect((must(el, 'tasks-group-by') as HTMLSelectElement).value).toBe('due')
+    expect(entries(el)).toEqual([['today', '今天', '1 项'], 'Title-t1'])
+    const input = must(el, 'tasks-search-input') as HTMLInputElement
+    input.value = 'Title'
+    input.dispatchEvent(new Event('input'))
+    await flush()
+    vi.advanceTimersByTime(TASK_SEARCH_DEBOUNCE_MS)
+    await flush()
+    expect(calls().filter(([path]) => path.includes('q=Title'))).toHaveLength(1)
+    expect((must(el, 'tasks-group-by') as HTMLSelectElement).value).toBe('due')
+    expect(entries(el)).toEqual([['today', '今天', '1 项'], 'Title-t1'])
+  })
+
+  it('keeps focus on a row action when its row moves to another group', async () => {
+    const now = new Date(2026, 11, wednesday, 12).getTime()
+    const timed = (id: string, minutes: number) => row(id, {
+      due_date: '2026-12-23', due_time: '12:00:00', time_zone: 'UTC', due_at: new Date(now + minutes * 60_000).toISOString(),
+    })
+    assigned = [timed('first', 1), timed('second', 3), timed('third', 60)]
+    const el = await mountAt('/tasks')
+    await choose(el, 'due')
+    const action = (id: string) => shownAll(el, 'tasks-list-item')
+      .find((item) => text(item, 'tasks-list-item-link') === `Title-${id}`)!.querySelector<HTMLElement>('button, [data-testid="tasks-row-detail-action"]')!
+    const first = action('first')
+    first.focus()
+    expect(document.activeElement).toBe(first)
+    vi.advanceTimersByTime(61_000)
+    await flush()
+    expect(entries(el)).toEqual([['overdue', '已逾期', '1 项'], 'Title-first', ['today', '今天', '2 项'], 'Title-second', 'Title-third'])
+    expect(document.activeElement).toBe(first)
+  })
+
+  it('keeps the truncated notice and groups only loaded rows until Load more adds to them', async () => {
+    h_.tasksReply.mockResolvedValueOnce(jsonResponse(200, { items: [row('none'), dated('first', 1)], total: 4 }))
+      .mockResolvedValueOnce(jsonResponse(200, { items: [dated('second', 1), dated('today', 0)], total: 4 }))
+    const el = await mountAt('/tasks')
+    await choose(el, 'due')
+    expect(text(el, 'tasks-list-truncated')).toBe('共 4 条任务，已加载 2 条；可加载更多或按标题搜索')
+    expect(entries(el)).toEqual([['tomorrow', '明天', '1 项'], 'Title-first', ['none', '无截止日期', '1 项'], 'Title-none'])
+    expect(h_.tasksReply).toHaveBeenCalledTimes(1)
+    await click(el, 'tasks-list-load-more')
+    expect(h_.tasksReply).toHaveBeenCalledTimes(2)
+    expect(entries(el)).toEqual([
+      ['today', '今天', '1 项'], 'Title-today',
+      ['tomorrow', '明天', '2 项'], 'Title-first', 'Title-second',
+      ['none', '无截止日期', '1 项'], 'Title-none',
+    ])
+    expect(shown(el, 'tasks-list-truncated')).toBeNull()
+    expect(shown(el, 'tasks-list-load-more')).toBeNull()
+    expect(reads(USER_GROUPS)).toBe(1)
+    expect(reads(USER_PLACEMENTS)).toBe(1)
+  })
+
+  it.each([
+    { action: 'complete', status: 'open', next: 'done', button: 'reopen', request: 'POST /api/tasks/t1/complete' },
+    { action: 'reopen', status: 'done', next: 'open', button: 'complete', request: 'POST /api/tasks/t1/reopen {"scope":"self"}' },
+  ] as const)('guards $action per row and regroups the result after reload', async ({ action, status, next, button, request }) => {
+    assigned = ['t1', 't2'].map((id) => dated(id, -1, { status, completion_mode: 'any' }))
+    const el = await mountAt('/tasks')
+    await choose(el, 'due')
+    const [first, other] = shownAll(el, `tasks-${action}-button`)
+    const pending = deferred<Response>()
+    h_.apiFetch.mockReturnValueOnce(pending.promise)
+    first.click()
+    first.click()
+    await flush()
+    expect(writes()).toEqual([request])
+    expect(disabled(first)).toBe(true)
+    expect(disabled(other)).toBe(false)
+    assigned = [{ ...assigned[0], status: next }, assigned[1]]
+    pending.resolve(jsonResponse(200, { done: next === 'done' }))
+    await flush()
+    expect(reads(ASSIGNED)).toBe(2)
+    expect(disabled(must(el, `tasks-${button}-button`))).toBe(false)
+    expect(entries(el)).toEqual([
+      ['overdue', '已逾期', '1 项'], next === 'open' ? 'Title-t1' : 'Title-t2',
+      ['earlier', '更早', '1 项'], next === 'done' ? 'Title-t1' : 'Title-t2',
+    ])
+    // The second click of a double click lands on the button that took the place.
+    const taken = shownAll(el, 'tasks-list-item').find((item) => item.dataset.taskId === 't1')!
+    must(taken, `tasks-${button}-button`).dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 2 }))
+    await flush()
+    expect(writes()).toEqual([request])
+  })
+
+  it.each([
+    { action: 'complete', status: 'open', next: 'done' },
+    { action: 'reopen', status: 'done', next: 'open' },
+  ] as const)('focus follows the row that $action moved to another group, not its button', async ({ action, status, next }) => {
+    assigned = ['t1', 't2'].map((id) => dated(id, -1, { status, completion_mode: 'any' }))
+    const el = await mountAt('/tasks')
+    await choose(el, 'due')
+    const button = must(el, `tasks-${action}-button`)
+    button.focus()
+    h_.apiFetch.mockResolvedValueOnce(jsonResponse(200, { done: next === 'done' }))
+    button.click()
+    assigned = [{ ...assigned[0], status: next }, assigned[1]]
+    await flush()
+    expect(button.isConnected).toBe(false)
+    expect(document.activeElement).toBe(shownAll(el, 'tasks-list-item').find((item) => item.dataset.taskId === 't1'))
+  })
+
+  it.each(['default', 'due'] as const)('focus goes to the nearest row, then to the status choice, as completed rows leave a %s list', async (grouping) => {
+    window.localStorage.setItem('metasheet.tasks.statusFilter', 'open')
+    assigned = ['t1', 't2', 't3'].map((id) => dated(id, 0, { completion_mode: 'any' }))
+    h_.tasksReply.mockImplementation(() => {
+      const items = assigned.filter((item) => item.status === 'open')
+      return jsonResponse(200, { items, total: items.length })
+    })
+    const el = await mountAt('/tasks')
+    await choose(el, grouping)
+    const complete = async (id: string) => {
+      const row = Array.from(el.querySelectorAll<HTMLElement>('[data-task-id]')).find((item) => item.dataset.taskId === id)!
+      const button = must(row, 'tasks-complete-button')
+      button.focus()
+      button.click()
+      assigned = assigned.map((item) => (item.id === id ? { ...item, status: 'done' } : item))
+      await flush()
+    }
+    await complete('t2')
+    expect((document.activeElement as HTMLElement).dataset.taskId).toBe('t3')
+    await complete('t3')
+    expect((document.activeElement as HTMLElement).dataset.taskId).toBe('t1')
+    await complete('t1')
+    expect(document.activeElement).toBe(must(el, 'tasks-status-switch-open'))
+    window.localStorage.removeItem('metasheet.tasks.statusFilter')
+  })
+
+  it.each([
+    ['default', 'tasks-list-item-link', true],
+    ['due', 'tasks-complete-button', true],
+    ['default', 'tasks-complete-button', false],
+    ['due', 'tasks-list-item-link', false],
+  ] as const)('follows the last focused row through a %s reload from %s only if it survives (%s)', async (grouping, control, survives) => {
+    assigned = ['a', 'b', 'c'].map((id) => dated(id, 0, { completion_mode: 'any' }))
+    const el = await mountAt('/tasks')
+    await choose(el, grouping)
+    const pending = deferred<Response>()
+    h_.completeReply.mockReturnValueOnce(pending.promise)
+    const action = inRow(el, 'a', 'tasks-complete-button')
+    action.focus()
+    action.click()
+    await flush()
+    inRow(el, 'b', 'tasks-list-item-link').focus()
+    const last = inRow(el, 'c', control)
+    last.focus()
+    expect(document.activeElement).toBe(last)
+    assigned = assigned.filter((item) => survives || item.id !== 'c')
+    pending.resolve(jsonResponse(200, { done: true }))
+    await flush()
+    expect(last.isConnected).toBe(false)
+    expect(document.activeElement).toBe(survives ? rowOf(el, 'c') : document.body)
+  })
+
+  it.each(['zh', 'en'] as const)('names the focused flat and board rows by title and keeps the action names (%s)', async (locale) => {
+    h_.isZh = locale === 'zh'
+    seedGrouped()
+    assigned = assigned.map((item) => ({ ...item, completion_mode: 'any' }))
+    const el = await mountAt('/tasks')
+    const groups = deferred<Response>()
+    h_.userGroupsReply.mockReturnValueOnce(groups.promise)
+    const action = inRow(el, 't4', 'tasks-complete-button')
+    expect(action.getAttribute('aria-label')).toBe(h_.isZh ? '完成任务「Title-t4」' : 'Complete task "Title-t4"')
+    action.focus()
+    action.click()
+    assigned = assigned.map((item) => item.id === 't4' ? { ...item, status: 'done', title: '新标题 New title' } : item)
+    await flush()
+    const checkFocus = () => {
+      const target = rowOf(el, 't4')
+      expect(document.activeElement).toBe(target)
+      expect(target.getAttribute('tabindex')).toBe('-1')
+      expect(target.getAttribute('aria-label')).toBe('新标题 New title')
+      expect(target.hasAttribute('aria-labelledby')).toBe(false)
+      expect(target.hasAttribute('aria-describedby')).toBe(false)
+      expect(must(target, 'tasks-reopen-button').getAttribute('aria-label')).toBe(
+        h_.isZh ? '重启任务「新标题 New title」' : 'Reopen task "新标题 New title"',
+      )
+    }
+    expect(board(el)).toBeNull()
+    checkFocus()
+    groups.resolve(page(userGroups, ''))
+    await flush()
+    expect(board(el)).not.toBeNull()
+    checkFocus()
+    expect(rowOf(el, 't3').getAttribute('aria-label')).toBe('Title-t3')
+    expect(writes()).toEqual(['POST /api/tasks/t4/complete'])
+  })
+
+  it.each(['forward', 'backward'] as const)('uses the displayed due order across pages to look %s after reloading page one', async (direction) => {
+    const first = [dated('later', 2), dated('earlier', -1), dated('after', 1), dated('before', -1)]
+    const second = [dated('acted', 0, { completion_mode: 'any' }), dated('gone', 0)]
+    h_.tasksReply.mockResolvedValueOnce(jsonResponse(200, { items: first, total: 6 }))
+      .mockResolvedValueOnce(jsonResponse(200, { items: second, total: 6 }))
+    const el = await mountAt('/tasks')
+    await choose(el, 'due')
+    await click(el, 'tasks-list-load-more')
+    expect(rowOrder(el, 'tasks-list-item')).toEqual(['earlier', 'before', 'acted', 'gone', 'after', 'later'])
+    const items = direction === 'forward' ? first : first.filter((item) => item.id === 'earlier' || item.id === 'before')
+    h_.tasksReply.mockResolvedValueOnce(jsonResponse(200, { items, total: items.length + 1 }))
+    const button = inRow(el, 'acted', 'tasks-complete-button')
+    button.focus()
+    await clickIn(el, 'acted', 'tasks-complete-button')
+    must(el, 'tasks-list-load-more')
+    const target = rowOf(el, direction === 'forward' ? 'after' : 'before')
+    expect(document.activeElement).toBe(target)
+    expect(target.getAttribute('aria-label')).toBe(text(target, 'tasks-list-item-link'))
+  })
+
+  it('follows the old board order even when the surviving rows change places', async () => {
+    seedGrouped()
+    assigned = assigned.map((item) => ({ ...item, completion_mode: 'any' }))
+    const el = await mountAt('/tasks')
+    expect(rowOrder(el, 'tasks-list-item')).toEqual(['t5', 't2', 't6', 't3', 't4', 't1'])
+    const action = inRow(el, 't2', 'tasks-complete-button')
+    action.focus()
+    action.click()
+    assigned = assigned.filter((item) => item.id !== 't2')
+    userPlacements = []
+    await flush()
+    expect(rowOrder(el, 'tasks-list-item')).toEqual(['t1', 't3', 't4', 't5', 't6'])
+    expect(document.activeElement).toBe(rowOf(el, 't6'))
+  })
+
+  it.each(['default', 'due'] as const)('uses the first displayed %s row when every old row is gone', async (grouping) => {
+    assigned = [row('a', { completion_mode: 'any' }), row('b')]
+    const el = await mountAt('/tasks')
+    await choose(el, grouping)
+    assigned = [row('server-first'), dated('shown-first', 0)]
+    userGroups = [userGroup('tg_def', '默认分组', 0, true)]
+    userPlacements = [at('tg_def', 'shown-first', 0)]
+    const button = inRow(el, 'a', 'tasks-complete-button')
+    button.focus()
+    button.click()
+    await flush()
+    expect(rowOrder(el, 'tasks-list-item')).toEqual(['shown-first', 'server-first'])
+    expect(document.activeElement).toBe(rowOf(el, 'shown-first'))
+  })
+
+  it('leaves focus alone when the viewer moved it during a row action or never had it there', async () => {
+    assigned = ['t1', 't2'].map((id) => dated(id, -1, { completion_mode: 'any' }))
+    const el = await mountAt('/tasks')
+    await choose(el, 'due')
+    const first = must(el, 'tasks-complete-button')
+    first.focus()
+    first.click()
+    must(el, 'tasks-search-input').focus()
+    await flush()
+    expect(document.activeElement).toBe(must(el, 'tasks-search-input'))
+    ;(document.activeElement as HTMLElement).blur()
+    must(el, 'tasks-complete-button').click()
+    await flush()
+    expect(document.activeElement).toBe(document.body)
+  })
+})
+
+describe('/tasks — the due filter, the order and the board', () => {
+  const STATUS_KEY = 'metasheet.tasks.statusFilter'
+  type Server = 'current' | 'older, by offset' | 'older, by cursor'
+  let server: Server = 'current'
+
+  // Only the due filter `none` is applied here; the other values and the orders are named back.
+  function reply(_view: string | null, _status: string | null, params: URLSearchParams): Response {
+    const due = params.get('due') ?? 'any'
+    const items = server === 'current' && due === 'none' ? assigned.filter((item) => !item.due_date) : assigned
+    return jsonResponse(200, {
+      items,
+      total: items.length,
+      ...(server === 'older, by offset' ? {} : { nextCursor: null }),
+      ...(server === 'current' && (params.has('due') || params.has('sort')) ? { applied: { sort: params.get('sort'), due } } : {}),
+    })
+  }
+
+  beforeEach(() => {
+    server = 'current'
+    window.localStorage.setItem(STATUS_KEY, 'all')
+    seedGrouped()
+    assigned = assigned.map((item) => (item.id === 't2' ? { ...item, due_date: '2031-01-01', due_time: null, time_zone: 'UTC' } : item))
+    h_.tasksReply.mockImplementation(reply)
+  })
+  afterEach(() => window.localStorage.removeItem(STATUS_KEY))
+
+  async function choose(el: HTMLElement, testid: string, value: string): Promise<void> {
+    const select = must(el, testid) as HTMLSelectElement
+    select.value = value
+    select.dispatchEvent(new Event('change'))
+    await flush()
+  }
+
+  const taskReads = () => calls().filter(([path]) => path.startsWith('/api/tasks?'))
+
+  it('sends each choice with the viewer zone, and the default without either', async () => {
+    const zone = vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions')
+      .mockReturnValue({ timeZone: 'Asia/Taipei' } as Intl.ResolvedDateTimeFormatOptions)
+    try {
+      const el = await mountAt('/tasks')
+      await choose(el, 'tasks-due-filter', 'none')
+      await choose(el, 'tasks-sort', 'due_asc')
+      await choose(el, 'tasks-due-filter', 'any')
+      await choose(el, 'tasks-sort', 'default')
+    } finally {
+      zone.mockRestore()
+    }
+    const plain = ['/api/tasks?view=assigned&status=all', { assertSession: expect.any(Function) }]
+    const extended = { headers: { 'x-viewer-time-zone': 'Asia/Taipei' }, assertSession: expect.any(Function) }
+    expect(taskReads()).toEqual([
+      plain,
+      ['/api/tasks?view=assigned&status=all&due=none', extended],
+      ['/api/tasks?view=assigned&status=all&due=none&sort=due_asc', extended],
+      ['/api/tasks?view=assigned&status=all&sort=due_asc', extended],
+      plain,
+    ])
+  })
+
+  it('a due filter keeps the board: the task it hides keeps its place, and the note does not blame the status', async () => {
+    const el = await mountAt('/tasks')
+    await choose(el, 'tasks-due-filter', 'none')
+    expect(layout(el)[0]).toEqual(['tg_def', ['t5', 't6'], ['t3']])
+    expect(shown(el, 'tasks-groups-reorder-off')).toBeNull()
+    expect(text(el, 'tasks-groups-hidden-by-filter')).toBe('另有 1 项已分组任务不在当前筛选结果中，未显示')
+    expect(shown(el, 'tasks-list-refresh')).toBeNull()
+    await clickIn(el, 't6', 'tasks-group-move-up')
+    expect(writes()).toEqual(['PUT /api/task-groups/items/t6 {"groupId":null,"position":0}'])
+    expect(userPlacements.filter((p) => p.groupId === 'tg_def').sort((a, b) => a.position - b.position).map((p) => p.taskId)).toEqual(['t6', 't5', 't2'])
+  })
+
+  it('a chosen order is one flat list that writes no positions; the default brings the board back', async () => {
+    const el = await mountAt('/tasks')
+    const before = layout(el)
+    await choose(el, 'tasks-sort', 'updated_desc')
+    expect(board(el)).toBeNull()
+    expect(shownAll(el, 'tasks-list-item-link').map((link) => link.textContent?.trim())).toEqual(assigned.map((item) => item.title))
+    expect(shown(el, 'tasks-group-drag-handle')).toBeNull()
+    must(el, 'tasks-list-refresh')
+    await choose(el, 'tasks-sort', 'default')
+    expect(layout(el)).toEqual(before)
+    expect(writes()).toEqual([])
+  })
+
+  it('Load more and the quiet refresh carry both choices and the viewer zone', async () => {
+    vi.useFakeTimers()
+    const zone = vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions')
+      .mockReturnValue({ timeZone: 'Asia/Taipei' } as Intl.ResolvedDateTimeFormatOptions)
+    try {
+      const el = await mountAt('/tasks')
+      await choose(el, 'tasks-due-filter', 'none')
+      await choose(el, 'tasks-sort', 'due_asc')
+      h_.tasksReply.mockImplementation((_view, _status, params: URLSearchParams) => jsonResponse(200, {
+        items: [assigned[params.has('cursor') ? 1 : 0]], total: 2, nextCursor: params.has('cursor') ? null : 'next',
+        applied: { sort: 'due_asc', due: 'none' },
+      }))
+      h_.apiFetch.mockClear()
+      await click(el, 'tasks-list-refresh')
+      await click(el, 'tasks-list-load-more')
+      const extended = { headers: { 'x-viewer-time-zone': 'Asia/Taipei' }, assertSession: expect.any(Function) }
+      expect(taskReads().map(([path, options]) => [Object.fromEntries(new URLSearchParams(path.split('?')[1])), options])).toEqual([
+        [{ view: 'assigned', status: 'all', due: 'none', sort: 'due_asc' }, extended],
+        [{ view: 'assigned', status: 'all', due: 'none', sort: 'due_asc', cursor: 'next', limit: '100' }, extended],
+      ])
+    } finally {
+      zone.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
+  it('a failed quiet read on the new day leaves the day open, so the next check reads again', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(2026, 11, 23, 23, 59, 45))
+    try {
+      const el = await mountAt('/tasks')
+      await choose(el, 'tasks-due-filter', 'today')
+      h_.tasksReply.mockImplementationOnce(() => jsonResponse(500, {}))
+      // The board's own refresh fails after midnight and keeps the old rows.
+      await vi.advanceTimersByTimeAsync(30_000)
+      await flush()
+      must(el, 'tasks-list')
+      const before = taskReads().length
+      await choose(el, 'tasks-group-by', 'due')
+      expect(taskReads().length).toBe(before)
+      await vi.advanceTimersByTimeAsync(60_000)
+      await flush()
+      expect(taskReads().length).toBe(before + 1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a failed day check itself is tried again until it succeeds', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(2026, 11, 23, 23, 59, 45))
+    try {
+      const el = await mountAt('/tasks')
+      await choose(el, 'tasks-due-filter', 'today')
+      await choose(el, 'tasks-group-by', 'due')
+      h_.tasksReply.mockImplementationOnce(() => jsonResponse(500, {}))
+      const before = taskReads().length
+      await vi.advanceTimersByTimeAsync(60_000)
+      await flush()
+      expect(taskReads().length).toBe(before + 1)
+      must(el, 'tasks-list-error')
+      await vi.advanceTimersByTimeAsync(180_000)
+      await flush()
+      expect(taskReads().length).toBe(before + 2)
+      expect(shown(el, 'tasks-list-error')).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('rows read again during a move leave the board standing', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(2026, 11, 23, 23, 59, 45))
+    const errors = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      const el = await mountAt('/tasks')
+      await choose(el, 'tasks-due-filter', 'today')
+      const answer = deferred<Response>()
+      h_.userPlaceReply.mockReturnValueOnce(answer.promise)
+      await clickIn(el, 't6', 'tasks-group-move-up')
+      assigned = [row('new')]
+      await vi.advanceTimersByTimeAsync(60_000)
+      await flush()
+      must(el, 'tasks-group')
+      expect(errors.mock.calls.filter(([message]) => String(message).includes('Unhandled error'))).toEqual([])
+      answer.resolve(jsonResponse(500, {}))
+      await flush()
+      expect(shownAll(el, 'tasks-list-item-link').map((link) => link.textContent?.trim())).toEqual(['Title-new'])
+    } finally {
+      errors.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
+  it('offers a refresh of the rows and the groups when the groups could not be read', async () => {
+    h_.userGroupsReply.mockImplementationOnce(() => jsonResponse(500, {}))
+    const el = await mountAt('/tasks')
+    must(el, 'tasks-groups-unavailable')
+    const before = taskReads().length
+    await click(el, 'tasks-groups-refresh')
+    expect(taskReads().length).toBe(before + 1)
+    expect(layout(el)).toEqual(GROUPED_LAYOUT)
+  })
+
+  it.each(['older, by offset', 'older, by cursor'] as const)('shows nothing of the wider answer of a server that is %s', async (kind) => {
+    server = kind
+    const el = await mountAt('/tasks')
+    expect(layout(el)).toEqual(GROUPED_LAYOUT)
+    await choose(el, 'tasks-due-filter', 'today')
+    expect(shownAll(el, 'tasks-list-item')).toEqual([])
+    expect(text(el, 'tasks-list-error')).toBe('服务器暂不支持所选的截止日期筛选或排序方式，请更改选择。')
+    expect((must(el, 'tasks-due-filter') as HTMLSelectElement).value).toBe('today')
+    assigned = []
+    await choose(el, 'tasks-due-filter', 'week')
+    must(el, 'tasks-list-error')
+    expect(shown(el, 'tasks-list-empty')).toBeNull()
+    seedGrouped()
+    await choose(el, 'tasks-due-filter', 'any')
+    expect(layout(el)).toEqual(GROUPED_LAYOUT)
   })
 })

@@ -13,10 +13,19 @@
       {{ t.groupsReorderOff }}
     </p>
     <p v-if="hiddenCount > 0 && !truncated" class="tasks-group-board__message" data-testid="tasks-groups-hidden-by-filter" role="status">
-      {{ rowsSearched === true ? fmt.groupsHiddenBySearch(hiddenCount) : fmt.groupsHiddenByFilter(hiddenCount) }}
+      {{
+        rowsDueFiltered === true ? fmt.groupsHiddenByDueFilter(hiddenCount)
+          : rowsSearched === true ? fmt.groupsHiddenBySearch(hiddenCount) : fmt.groupsHiddenByFilter(hiddenCount)
+      }}
     </p>
     <div class="tasks-group-board__toolbar">
-      <button type="button" data-testid="tasks-groups-refresh" :disabled="pending" @click="onRefresh">{{ t.groupsRefresh }}</button>
+      <button
+        type="button"
+        data-testid="tasks-groups-refresh"
+        :disabled="pending"
+        @keydown.enter="$event.repeat && $event.preventDefault()"
+        @click="onRefresh"
+      >{{ t.groupsRefresh }}</button>
     </div>
 
     <section
@@ -125,6 +134,7 @@
           class="tasks-group-board__row"
           :data-testid="rowTestid"
           :data-task-id="taskId"
+          :aria-label="titleOf(taskId)"
           @dragover="onDragOver"
           @drop.stop="onDropOnRow(groupKey(group), taskId, $event)"
         >
@@ -185,6 +195,7 @@
             class="tasks-group-board__row"
             :data-testid="rowTestid"
             :data-task-id="taskId"
+            :aria-label="titleOf(taskId)"
             @dragover="onDragOver"
             @drop.stop="onDropOnRow(DEFAULT_GROUP_KEY, taskId, $event)"
           >
@@ -248,8 +259,11 @@
     <p v-if="showUnavailable" class="tasks-group-board__message" data-testid="tasks-groups-unavailable" role="status">
       {{ t.groupsUnavailable }}
     </p>
+    <div v-if="showUnavailable" class="tasks-group-board__toolbar">
+      <button type="button" data-testid="tasks-groups-refresh" :disabled="pending" @click="onRefresh">{{ t.groupsRefresh }}</button>
+    </div>
     <ul v-if="items.length > 0" class="tasks-group-board__flat" :data-testid="flatTestid">
-      <li v-for="item in items" :key="item.id" class="tasks-group-board__row" :data-testid="rowTestid" :data-task-id="item.id">
+      <li v-for="item in items" :key="item.id" class="tasks-group-board__row" :data-testid="rowTestid" :data-task-id="item.id" :aria-label="item.title">
         <slot name="row" :item="item" />
       </li>
     </ul>
@@ -353,6 +367,9 @@ const props = defineProps<{
   /** The rows are also narrowed by the list page's title search, so the line about hidden entries
    *  names the search rather than the status filter. */
   rowsSearched?: boolean
+  /** The rows are also narrowed by the due filter: the line then names the filters as a whole, since
+   *  any of them may be what hides an entry. */
+  rowsDueFiltered?: boolean
   /** Group writes and moves are offered. */
   canManage: boolean
   /** Shared with the host through `v-model:pending`. */
@@ -415,7 +432,7 @@ const baseModel = computed<BoardModel | null>(() =>
 )
 const model = computed<BoardModel | null>(() => override.value ?? baseModel.value)
 const boardGroups = computed<TaskGroup[]>(() => model.value?.groups ?? [])
-const tailIds = computed<string[]>(() => model.value?.tail ?? [])
+const tailIds = computed<string[]>(() => (model.value?.tail ?? []).filter(isLoaded))
 
 // [fe-37] groups that cannot hold a board read as unavailable.
 const showUnavailable = computed(
@@ -423,6 +440,11 @@ const showUnavailable = computed(
 )
 
 const rowsById = computed(() => new Map(props.items.map((item) => [item.id, item])))
+
+/** A move in flight shows the order it started from, and the rows may be read again meanwhile. */
+function isLoaded(taskId: string): boolean {
+  return rowsById.value.has(taskId)
+}
 
 function rowOf(taskId: string): TaskListItem {
   return rowsById.value.get(taskId) as TaskListItem
@@ -434,7 +456,7 @@ function titleOf(taskId: string): string {
 
 /** The group's placed rows as shown: its order without the hidden entries. */
 function orderedIds(group: TaskGroup): string[] {
-  return model.value === null ? [] : shownIds(model.value, groupKey(group))
+  return model.value === null ? [] : shownIds(model.value, groupKey(group)).filter(isLoaded)
 }
 
 /** Placements kept in the index space but not shown, because the rows are status-filtered. */
@@ -603,6 +625,22 @@ async function restoreFocus(taskId: string, control: MoveControl): Promise<void>
   const target = preferred !== null && !preferred.disabled ? preferred : row.querySelector<HTMLSelectElement>('[data-move="group"]')
   target?.focus()
 }
+
+/** Keep the task, or the first position if none of the old tasks survived the reload. */
+watch(() => model.value !== null, async (shown) => {
+  if (!shown) return
+  const active = document.activeElement
+  const taskId = active?.closest<HTMLElement>('[data-task-id]')?.dataset.taskId
+  if (taskId === undefined) return
+  const first = active?.hasAttribute('data-focus-first')
+  await nextTick()
+  if (document.activeElement !== document.body) return
+  const rows = Array.from(rootRef.value?.querySelectorAll<HTMLElement>('[data-task-id]') ?? [])
+  const row = first ? rows[0] : rows.find((element) => element.dataset.taskId === taskId)
+  if (row === undefined) return
+  row.tabIndex = -1
+  row.focus()
+})
 
 async function restoreGroupFocus(groupId: string, step: -1 | 1): Promise<void> {
   await nextTick()
@@ -853,14 +891,29 @@ async function onDelete(group: TaskGroup): Promise<void> {
   }
 }
 
-// Manual refresh re-reads the rows, the groups and the placements under the shared write flag.
-async function onRefresh(): Promise<void> {
+let restoreRefresh = false
+function cancelRefreshFocus(): void {
+  restoreRefresh = false
+  document.removeEventListener('focusin', cancelRefreshFocus)
+}
+
+async function onRefresh(event: MouseEvent): Promise<void> {
   const token = beginWrite()
   if (token === null) return
+  if (!model.value && event.currentTarget === document.activeElement) {
+    restoreRefresh = true
+    document.addEventListener('focusin', cancelRefreshFocus)
+  }
   try {
     await props.reload({ items: true })
   } finally {
     endWrite(token)
+    // The board may appear while its refresh button is still disabled.
+    await nextTick()
+    if (restoreRefresh && document.activeElement === document.body) {
+      rootRef.value?.querySelector<HTMLButtonElement>('[data-testid="tasks-groups-refresh"]')?.focus()
+    }
+    cancelRefreshFocus()
   }
 }
 
@@ -874,6 +927,7 @@ useTaskGroupBoardRefresh({
 })
 
 onBeforeUnmount(() => {
+  cancelRefreshFocus()
   noteInteraction()
   writeToken += 1
   // A write still in flight hands the shared flag back here: its answer never reaches the host.

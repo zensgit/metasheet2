@@ -519,6 +519,8 @@ const FMT_ARGS: Record<keyof typeof TASKS_FMT_ZH, unknown[]> = {
   badgeOff: ['X'],
   versionConflict: [7],
   descriptionCount: [12, 20000],
+  rowCompleteNamed: ['Task One'],
+  rowReopenNamed: ['Task One'],
   listsRemoveFrom: ['List One'],
   listRemoveTaskNamed: ['Task One'],
   membersRoleFor: ['u2'],
@@ -544,6 +546,7 @@ const FMT_ARGS: Record<keyof typeof TASKS_FMT_ZH, unknown[]> = {
   groupsColumnMovedTo: ['Group A', 2],
   groupsHiddenByFilter: [2],
   groupsHiddenBySearch: [2],
+  groupsHiddenByDueFilter: [2],
   listTruncated: [100, 250],
 }
 
@@ -635,6 +638,10 @@ describe('labels — every value is in its own language', () => {
     expect(TASKS_FMT_EN.versionConflict(7)).toContain('7')
     expect(TASKS_FMT_ZH.subtaskProgress(2, 5)).toBe('子任务已完成 2/5')
     expect(TASKS_FMT_EN.subtaskProgress(2, 5)).toBe('Subtasks completed 2/5')
+    expect(TASKS_FMT_ZH.rowCompleteNamed('X')).toBe('完成任务「X」')
+    expect(TASKS_FMT_EN.rowCompleteNamed('X')).toBe('Complete task "X"')
+    expect(TASKS_FMT_ZH.rowReopenNamed('X')).toBe('重启任务「X」')
+    expect(TASKS_FMT_EN.rowReopenNamed('X')).toBe('Reopen task "X"')
   })
 })
 
@@ -762,6 +769,75 @@ describe('EN locale — TasksView list page renders no CJK', () => {
     expect(el.querySelectorAll('[data-testid="tasks-list-item"]').length).toBe(3)
     expect(must(el, 'tasks-view-switch-assigned').textContent).toBe('Assigned to me')
     expect(must(el, 'tasks-create-title').getAttribute('placeholder')).toBe('New task title')
+    expect(renderedTextAndAttributes(el)).not.toMatch(CJK)
+  })
+
+  it('the group selector, due headings and task counts', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(new Date('2026-12-23T12:00:00Z'))
+      h_.resolveViewerTimeZone.mockReturnValue('UTC')
+      const dated = (id: string, day: string) => ({ ...listItem({ id }), due_date: day, due_time: null, time_zone: 'UTC' })
+      h_.listTasks.mockResolvedValue({
+        kind: 'ok',
+        items: [
+          dated('past', '2026-12-22'), dated('today', '2026-12-23'), dated('tomorrow', '2026-12-24'),
+          dated('week', '2026-12-25'), dated('later', '2026-12-28'),
+          { ...dated('earlier', '2026-12-22'), status: 'done' },
+          listItem({ id: 'none-1' }), listItem({ id: 'none-2' }),
+        ],
+      })
+      const el = await mountViewAt('/tasks')
+      const select = must(el, 'tasks-group-by') as HTMLSelectElement
+      expect(select.labels?.[0]?.textContent).toBe('Group by')
+      expect(Array.from(select.options, (option) => option.text)).toEqual(['Default', 'Due date'])
+      select.value = 'due'
+      select.dispatchEvent(new Event('change'))
+      await flush()
+
+      const groups = Array.from(el.querySelectorAll<HTMLElement>('[data-testid="tasks-list-group"]'))
+      expect(groups.map((group) => group.querySelector('h2')?.textContent)).toEqual([
+        'Overdue', 'Today', 'Tomorrow', 'This week', 'Later', 'Earlier', 'No due date',
+      ])
+      expect(groups.map((group) => must(group, 'tasks-list-group-count').textContent))
+        .toEqual([1, 1, 1, 1, 1, 1, 2].map(TASKS_FMT_EN.groupsItemCount))
+      expect(renderedTextAndAttributes(el)).not.toMatch(CJK)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('the due filter and the order, their notes, the empty line, the created notice and the unsupported line', async () => {
+    h_.listTasks.mockResolvedValue({ kind: 'ok', items: [], total: 0, nextCursor: null })
+    h_.createTask.mockResolvedValue({ kind: 'ok', id: 'n1' })
+    const el = await mountViewAt('/tasks')
+    const choose = async (testid: string, value: string) => {
+      const select = must(el, testid) as HTMLSelectElement
+      select.value = value
+      select.dispatchEvent(new Event('change'))
+      await flush()
+    }
+    const due = must(el, 'tasks-due-filter') as HTMLSelectElement
+    const sort = must(el, 'tasks-sort') as HTMLSelectElement
+    expect([due, sort].map((select) => select.labels?.[0]?.textContent)).toEqual(['Due date', 'Order'])
+    expect(Array.from(due.options, (option) => option.text)).toEqual(['Any', 'Overdue', 'Today', 'Tomorrow', 'This week', 'No due date'])
+    expect(Array.from(sort.options, (option) => option.text)).toEqual(['Default', 'Latest update', 'Newest', 'Earliest due'])
+
+    await choose('tasks-due-filter', 'overdue')
+    await choose('tasks-sort', 'due_asc')
+    must(el, 'tasks-due-filter-note')
+    must(el, 'tasks-sort-note')
+    expect(must(el, 'tasks-list-empty').textContent?.trim()).toBe('No tasks match the current filters')
+    typeInto(el, 'tasks-create-title', 'New one')
+    await submitForm(el, 'tasks-create-form')
+    expect(must(el, 'tasks-create-hidden-text').textContent?.trim()).toBe('Task created. The current due date filter does not show it.')
+    expect(renderedTextAndAttributes(el)).not.toMatch(CJK)
+
+    h_.listTasks.mockResolvedValue({ kind: 'unsupported' })
+    await choose('tasks-due-filter', 'week')
+    expect(must(el, 'tasks-list-error').textContent?.trim()).toBe(
+      'The server does not support this due date filter or order yet. Please change your choice.',
+    )
     expect(renderedTextAndAttributes(el)).not.toMatch(CJK)
   })
 

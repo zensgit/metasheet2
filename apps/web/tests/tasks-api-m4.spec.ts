@@ -722,9 +722,11 @@ describe('listTasks — page and total', () => {
     expect(h.apiFetch).not.toHaveBeenCalled()
   })
 
-  it('search: a refused query keeps its status in the error result', async () => {
+  it('search: a refused query keeps its status and its code in the error result', async () => {
     h.apiFetch.mockResolvedValue(jsonResponse(422, { error: { code: 'INVALID_QUERY' } }))
-    await expect(listTasks('assigned', undefined, 'open', '\u200b')).resolves.toEqual({ kind: 'error', status: 422 })
+    await expect(listTasks('assigned', undefined, 'open', '\u200b')).resolves.toStrictEqual({ kind: 'error', status: 422, code: 'INVALID_QUERY' })
+    h.apiFetch.mockResolvedValue(jsonResponse(422, null))
+    await expect(listTasks('assigned', undefined, 'open', 'a')).resolves.toStrictEqual({ kind: 'error', status: 422 })
   })
 
   it('G2-core: an unknown status answered as predicate_error reads as predicate_error, not as an empty list', async () => {
@@ -749,6 +751,97 @@ describe('listTasks — page and total', () => {
   ])('resolves error for a 200 body whose total is present but not a non-negative integer: %s', async (_label, total) => {
     h.apiFetch.mockResolvedValue(jsonResponse(200, { items: [], total }))
     await expect(listTasks('assigned')).resolves.toEqual({ kind: 'error', status: 200 })
+  })
+})
+
+describe('listTasks — due filter and order', () => {
+  const answer = (applied: unknown, over: Record<string, unknown> = {}) =>
+    jsonResponse(200, { items: [itemBody], total: 1, nextCursor: null, applied, ...over })
+  const today = { due: 'today', sort: null } as const
+
+  function mockZone(zone: string) {
+    return vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions')
+      .mockReturnValue({ timeZone: zone } as Intl.ResolvedDateTimeFormatOptions)
+  }
+
+  it('without either, neither the request nor its options change', async () => {
+    h.apiFetch.mockResolvedValue(jsonResponse(200, { items: [] }))
+    await listTasks('assigned', undefined, 'open')
+    expect(lastCall()).toEqual(['/api/tasks?view=assigned&status=open', { assertSession: expect.any(Function) }])
+  })
+
+  it.each(['overdue', 'today', 'tomorrow', 'week', 'none'] as const)('sends due=%s alone, with the viewer zone', async (due) => {
+    const zone = mockZone('Asia/Taipei')
+    try {
+      h.apiFetch.mockResolvedValue(answer({ due, sort: null }))
+      await expect(listTasks('assigned', undefined, 'open', '', { due, sort: null }))
+        .resolves.toStrictEqual({ kind: 'ok', items: [itemBody], total: 1, nextCursor: null })
+      expect(lastCall()).toEqual([`/api/tasks?view=assigned&status=open&due=${due}`, {
+        headers: { 'x-viewer-time-zone': 'Asia/Taipei' }, assertSession: expect.any(Function),
+      }])
+    } finally {
+      zone.mockRestore()
+    }
+  })
+
+  it.each(['updated_desc', 'created_desc', 'due_asc'] as const)('sends sort=%s alone', async (sort) => {
+    h.apiFetch.mockResolvedValue(answer({ due: 'any', sort }))
+    await expect(listTasks('created', undefined, 'all', '', { due: 'any', sort })).resolves.toMatchObject({ kind: 'ok' })
+    expect(lastCall()[0]).toBe(`/api/tasks?view=created&status=all&sort=${sort}`)
+  })
+
+  it('sends both after the search and before the page, and no header when the zone is unknown', async () => {
+    const zone = mockZone('')
+    try {
+      h.apiFetch.mockResolvedValue(answer({ due: 'week', sort: 'due_asc' }))
+      await listTasks('assigned', { cursor: 'a/b' }, 'open', '缺料', { due: 'week', sort: 'due_asc' })
+      expect(lastCall()).toEqual([
+        `/api/tasks?view=assigned&status=open&q=${encodeURIComponent('缺料')}&due=week&sort=due_asc&limit=100&cursor=a%2Fb`,
+        { assertSession: expect.any(Function) },
+      ])
+    } finally {
+      zone.mockRestore()
+    }
+  })
+
+  it.each([
+    ['no applied', undefined],
+    ['null', null],
+    ['text', 'today'],
+    ['another due', { due: 'any', sort: null }],
+    ['another order', { due: 'today', sort: 'due_asc' }],
+    ['no order', { due: 'today' }],
+    ['a wider search', { due: 'today', sort: null, searchIn: 'text' }],
+  ])('refuses a full or an empty page whose answer names %s', async (_label, applied) => {
+    h.apiFetch.mockResolvedValue(answer(applied))
+    await expect(listTasks('assigned', undefined, 'open', '', today)).resolves.toEqual({ kind: 'unsupported' })
+    h.apiFetch.mockResolvedValue(answer(applied, { items: [], total: 0 }))
+    await expect(listTasks('assigned', { cursor: 'next' }, 'open', '', today)).resolves.toEqual({ kind: 'unsupported' })
+  })
+
+  it('refuses the page of an older server that pages by offset', async () => {
+    h.apiFetch.mockResolvedValue(jsonResponse(200, { items: [], total: 0 }))
+    await expect(listTasks('assigned', undefined, 'open', '', today)).resolves.toEqual({ kind: 'unsupported' })
+  })
+
+  it.each(['total', 'nextCursor'])('does not fall back to offset paging when %s is missing', async (key) => {
+    h.apiFetch.mockResolvedValue(answer(today, { [key]: undefined }))
+    await expect(listTasks('assigned', undefined, 'open', '', today)).resolves.toEqual({ kind: 'error', status: 200 })
+  })
+
+  it('reads a degraded answer before looking for applied', async () => {
+    h.apiFetch.mockResolvedValue(jsonResponse(200, { items: [], degraded: true, reason: 'org_missing' }))
+    await expect(listTasks('assigned', undefined, 'open', '', today)).resolves.toEqual({ kind: 'org_missing' })
+  })
+
+  it.each(['INVALID_DUE', 'INVALID_SORT', 'UNKNOWN_QUERY_PARAMETER', 'TASK_QUERY_UNSUPPORTED'])('reads 422 %s as unsupported', async (code) => {
+    h.apiFetch.mockResolvedValue(jsonResponse(422, { error: { code } }))
+    await expect(listTasks('assigned', undefined, 'open', '', today)).resolves.toEqual({ kind: 'unsupported' })
+  })
+
+  it.each(['INVALID_CURSOR', 'INVALID_QUERY'])('keeps the code of 422 %s', async (code) => {
+    h.apiFetch.mockResolvedValue(jsonResponse(422, { error: { code } }))
+    await expect(listTasks('assigned', { cursor: 'next' }, 'open', 'a', today)).resolves.toEqual({ kind: 'error', status: 422, code })
   })
 })
 

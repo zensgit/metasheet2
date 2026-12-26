@@ -166,7 +166,10 @@ export type ListTasksResult =
    *  `nextCursor` continues paging, null ends it, and absence means offset paging. */
   | { kind: 'ok'; items: TaskListItem[]; total?: number; nextCursor?: string | null }
   | { kind: 'predicate_error' }
-  | { kind: BaseResultKind; status?: number }
+  /** The server did not apply the due filter and order that were sent, or refused them. */
+  | { kind: 'unsupported' }
+  /** `code`: the refusal a 422 names. */
+  | { kind: BaseResultKind; status?: number; code?: string }
 
 export interface CreateTaskInput {
   title: string
@@ -291,6 +294,19 @@ export function resolveViewerTimeZone(): string {
 /** G2-core: the closed set of `GET /api/tasks?status=` (open | done | all). */
 export type TaskStatusFilter = 'open' | 'done' | 'all'
 
+/** The closed sets of `GET /api/tasks?due=` and `?sort=`. */
+export type TaskDueFilter = 'any' | 'overdue' | 'today' | 'tomorrow' | 'week' | 'none'
+export type TaskSort = 'updated_desc' | 'created_desc' | 'due_asc'
+
+/** `sort: null` is the default order. At least one of the two must be chosen. */
+export interface TaskListQuery {
+  due: TaskDueFilter
+  sort: TaskSort | null
+}
+
+/** The 422 codes of a server that does not know, or does not offer yet, the due filter or order sent. */
+const LIST_QUERY_REFUSALS = ['INVALID_DUE', 'INVALID_SORT', 'UNKNOWN_QUERY_PARAMETER', 'TASK_QUERY_UNSUPPORTED']
+
 export type TaskPage = { offset: number; cursor?: never } | { cursor: string; offset?: never }
 
 /** `GET /api/tasks?view=…`. Without `page` the request string is the M2 one; with it, the M4
@@ -300,20 +316,40 @@ export type TaskPage = { offset: number; cursor?: never } | { cursor: string; of
  *  The list page always passes it, `all` included, so its answer never depends on the server's
  *  default for an absent status. Title search: `q`, when given and not empty, is sent as `&q=` after
  *  the status (and before the page); without it the request string is unchanged. Encoding is inside
- *  the `try`: text that cannot be encoded (a lone surrogate) reads as a failed request, not a throw. */
-export async function listTasks(view: TaskView, page?: TaskPage, status?: TaskStatusFilter, q?: string): Promise<ListTasksResult> {
+ *  the `try`: text that cannot be encoded (a lone surrogate) reads as a failed request, not a throw.
+ *  Due filter and order: `query`, when given, sends its chosen parts after `q`, with the viewer's
+ *  zone. An older server ignores both and answers with every row, so the answer is used only when
+ *  its `applied` names what was sent; anything else is `unsupported`. */
+export async function listTasks(
+  view: TaskView,
+  page?: TaskPage,
+  status?: TaskStatusFilter,
+  q?: string,
+  query?: TaskListQuery,
+): Promise<ListTasksResult> {
   const statusQuery = status === undefined ? '' : `&status=${encodeURIComponent(status)}`
   let response: Response
   try {
-    const query = page === undefined ? '' : `&${taskPageQuery(page)}`
+    const pageQuery = page === undefined ? '' : `&${taskPageQuery(page)}`
     const searchQuery = q === undefined || q === '' ? '' : `&q=${encodeURIComponent(q)}`
-    response = await apiFetch(`/api/tasks?view=${encodeURIComponent(view)}${statusQuery}${searchQuery}${query}`, { assertSession: todoSessionGuard() })
+    const dueQuery = query === undefined || query.due === 'any' ? '' : `&due=${query.due}`
+    const sortQuery = query === undefined || query.sort === null ? '' : `&sort=${query.sort}`
+    const timeZone = query === undefined ? '' : resolveViewerTimeZone()
+    response = await apiFetch(`/api/tasks?view=${encodeURIComponent(view)}${statusQuery}${searchQuery}${dueQuery}${sortQuery}${pageQuery}`, {
+      ...(timeZone ? { headers: { 'x-viewer-time-zone': timeZone } } : {}),
+      assertSession: todoSessionGuard(),
+    })
   } catch {
     return { kind: 'error', status: 0 }
   }
 
   if (response.status === 403) return { kind: 'forbidden' }
   if (response.status === 404) return { kind: 'not_found' }
+  if (response.status === 422) {
+    const code = extractErrorCode(await safeJson(response))
+    if (query !== undefined && code !== null && LIST_QUERY_REFUSALS.includes(code)) return { kind: 'unsupported' }
+    return { kind: 'error', status: 422, ...(code === null ? {} : { code }) }
+  }
   if (response.status !== 200) return { kind: 'error', status: response.status }
 
   const body = await safeJson(response)
@@ -330,6 +366,14 @@ export async function listTasks(view: TaskView, page?: TaskPage, status?: TaskSt
 
   if (!Array.isArray(record.items) || !record.items.every(isTaskListItem)) return { kind: 'error', status: response.status }
   const items = record.items
+  if (query !== undefined) {
+    const applied = record.applied as (Partial<TaskListQuery> & { searchIn?: unknown }) | null | undefined
+    if (applied?.due !== query.due || applied.sort !== query.sort) return { kind: 'unsupported' }
+    // This page searches titles only; an answer that says it searched more is not what was asked for.
+    if (applied.searchIn !== undefined && applied.searchIn !== 'title') return { kind: 'unsupported' }
+    // Only the older answers may leave these out and be paged by offset.
+    if (record.total === undefined || record.nextCursor === undefined) return { kind: 'error', status: response.status }
+  }
   if (record.nextCursor !== undefined && (!isNullableString(record.nextCursor) || record.nextCursor === '')) return { kind: 'error', status: response.status }
   const cursor = record.nextCursor === undefined ? {} : { nextCursor: record.nextCursor }
   if (record.total === undefined) return { kind: 'ok', items, ...cursor }
