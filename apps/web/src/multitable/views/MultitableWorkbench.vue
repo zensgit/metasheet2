@@ -4715,6 +4715,7 @@ const manualParentDialog = ref<{
   submitting: boolean
   error: string | null
   recordId: string | null
+  expectedVersion?: number
   current: { code: string | null; name: string | null }
   ownCode: unknown
 }>({ visible: false, submitting: false, error: null, recordId: null, current: { code: null, name: null }, ownCode: null })
@@ -4726,7 +4727,7 @@ function openManualParentDialog(): void {
   const codeFieldId = manualRowCodeFieldId.value
   if (!codeFieldId) return
   manualParentDialog.value = {
-    visible: true, submitting: false, error: null, recordId: record.id, current,
+    visible: true, submitting: false, error: null, recordId: record.id, expectedVersion: record.version, current,
     ownCode: record.data[codeFieldId] ?? null,
   }
 }
@@ -4736,41 +4737,51 @@ function closeManualParentDialog(): void {
   manualParentDialog.value = { ...manualParentDialog.value, visible: false, error: null, recordId: null }
 }
 
-// Both columns through PATCH …/manual-fields with the row's version, after the drawer's own saves of the row (their
-// versions first); then the row is read again. Not in the grid's undo history (ADR §12.7 ④).
+// Only the drawer's own consecutive saves may advance the version seen at open. A realtime merge can replace the
+// row while those saves settle, so check both the version and the displayed pair after waiting.
 async function onManualParentDialogSubmit(values: { code: string | null; name: string | null }, parentRef?: MetaManualParentRef): Promise<void> {
   const writeIdentity = beginRowEdit()
   if (!writeIdentity) return
   const ids = manualRowParentFieldIds.value
-  const recordId = manualParentDialog.value.recordId
-  if (!ids || !recordId || manualParentDialog.value.submitting) return
-  manualParentDialog.value = { ...manualParentDialog.value, submitting: true, error: null }
+  const dialog = manualParentDialog.value
+  const { recordId, current } = dialog
+  if (!ids || !recordId || dialog.submitting) return
+  dialog.submitting = true
+  dialog.error = null
   try {
     await Promise.allSettled([manualDrawerWriteTails.get(recordId) ?? Promise.resolve(), ...drawerSavesOutOf(recordId)])
     if (!grid.isWriteIdentityCurrent(writeIdentity)) {
       showError(metaCoreLabel('grid.errorSessionChanged', isZh.value))
-      if (grid.isRowsIdentity(writeIdentity)) manualParentDialog.value.submitting = false
+      if (grid.isRowsIdentity(writeIdentity)) dialog.submitting = false
       return
     }
+    if (manualParentDialog.value !== dialog) return
     const record = drawerRecordById(recordId)
+    const { expectedVersion } = dialog
+    if (!record || !Number.isFinite(expectedVersion) || record.version !== expectedVersion
+      || manualRowParentCellText(record.data[ids.code]) !== current.code
+      || manualRowParentCellText(record.data[ids.name]) !== current.name) {
+      dialog.submitting = false
+      dialog.error = manualRowLabel('parent.edit.stale', isZh.value)
+      return
+    }
     await workbench.client.patchManualRowFields(recordId, {
       sheetId: workbench.activeSheetId.value || undefined,
-      ...(typeof record?.version === 'number' ? { expectedVersion: record.version } : {}),
+      expectedVersion,
       data: { [ids.code]: values.code, [ids.name]: values.name },
       ...(parentRef ? { parentRef } : {}),
     })
-    if (!grid.isRowsIdentity(writeIdentity)) return
-    manualParentDialog.value = { ...manualParentDialog.value, visible: false, submitting: false, error: null, recordId: null }
+    if (!grid.isRowsIdentity(writeIdentity) || manualParentDialog.value !== dialog) return
+    manualParentDialog.value = { ...dialog, visible: false, submitting: false, error: null, recordId: null }
     if (!grid.isWriteIdentityCurrent(writeIdentity)) return
     showSuccess(manualRowLabel('parent.edit.saved', isZh.value))
     await refreshRecordAfterManualParentSave(recordId)
   } catch (error: any) {
     if (!grid.isRowsIdentity(writeIdentity)) return
-    manualParentDialog.value = {
-      ...manualParentDialog.value,
-      submitting: false,
-      error: error?.message ?? manualRowLabel('parent.edit.failed', isZh.value),
-    }
+    dialog.submitting = false
+    dialog.error = error?.code === 'VERSION_CONFLICT'
+      ? manualRowLabel('parent.edit.stale', isZh.value)
+      : error?.message ?? manualRowLabel('parent.edit.failed', isZh.value)
   }
 }
 
@@ -5348,6 +5359,12 @@ async function commitDrawerPatch(record: MetaRecord, fieldId: string, value: unk
     deepLinkedRecord.value = { ...copy, version: committed.version, data: { ...copy.data, [fieldId]: value } }
   }
   if (!grid.isRowsIdentity(writeIdentity)) return
+  const dialog = manualParentDialog.value
+  const ids = manualRowParentFieldIds.value
+  if (dialog.recordId === record.id && ids && fieldId !== ids.code && fieldId !== ids.name
+    && dialog.expectedVersion !== undefined && committed.version === dialog.expectedVersion + 1) {
+    dialog.expectedVersion = committed.version
+  }
   showSuccess(wb('toast.recordUpdated', isZh.value), historyLinkAction(grid.lastBatchId.value))
 }
 

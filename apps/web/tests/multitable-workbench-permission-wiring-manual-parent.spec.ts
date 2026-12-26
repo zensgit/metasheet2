@@ -344,6 +344,22 @@ describe('MP-W1 the 新增 dialog gets the parent picker only with /context pare
 describe('MP-W2 the drawer\'s 「修改父组件」', () => {
   beforeEach(() => useLocale().setLocale('zh-CN'))
 
+  async function openRemoval() {
+    ;(captured.MetaRecordInspector!.onEditManualParent as () => void)()
+    await flushUi()
+    const modal = document.body.querySelector('[data-testid="manual-parent-dialog"]')!
+    expect(modal).not.toBeNull()
+    const remove = modal.querySelector<HTMLInputElement>('[data-manual-parent-mode="remove"]')!
+    remove.checked = true; remove.dispatchEvent(new Event('change'))
+    await flushUi()
+    return modal
+  }
+
+  async function submit(modal: Element) {
+    modal.querySelector<HTMLButtonElement>('[data-action="manual-parent-dialog-submit"]')!.click()
+    await flushUi()
+  }
+
   it('is offered for a manual row only, and only with parentFieldIds', async () => {
     await mountParent()
     await selectRow('rec_wb_manual')
@@ -385,22 +401,106 @@ describe('MP-W2 the drawer\'s 「修改父组件」', () => {
   it('saves BOTH columns through manual-fields with the row\'s version, then reloads the page', async () => {
     await mountParent()
     await selectRow('rec_wb_manual')
-    ;(captured.MetaRecordInspector!.onEditManualParent as () => void)()
-    await flushUi()
-    const modal = document.body.querySelector('[data-testid="manual-parent-dialog"]')!
-    expect(modal).not.toBeNull()
-    const remove = modal.querySelector<HTMLInputElement>('[data-manual-parent-mode="remove"]')!
-    remove.checked = true; remove.dispatchEvent(new Event('change'))
-    await flushUi()
+    const modal = await openRemoval()
     gridMock.loadViewData.mockClear()
-    modal.querySelector<HTMLButtonElement>('[data-action="manual-parent-dialog-submit"]')!.click()
-    await flushUi()
+    await submit(modal)
     expect(workbenchMock.client.patchManualRowFields).toHaveBeenCalledWith('rec_wb_manual', {
       sheetId: 'sheet_wb', expectedVersion: 3, data: { [PARENT.code]: null, [PARENT.name]: null },
     })
     expect(gridMock.loadViewData).toHaveBeenCalled()
     expect(showSuccessSpy.mock.calls[0]?.[0]).toBe('已修改父组件')
     expect(document.body.querySelector('[data-testid="manual-parent-dialog"]')).toBeNull()
+  })
+
+  it('requires reopening before removing a parent replaced by a realtime merge', async () => {
+    const { useMultitableGrid } = await vi.importActual<typeof import('../src/multitable/composables/useMultitableGrid')>('../src/multitable/composables/useMultitableGrid')
+    const grid = useMultitableGrid({ sheetId: ref(''), viewId: ref('') })
+    gridMock.rows = grid.rows
+    await mountParent()
+    const row = grid.rows.value[0]
+    await selectRow(row.id)
+    const modal = await openRemoval()
+    expect(grid.mergeRemoteRecord({ ...row, version: 4, data: { ...row.data, [PARENT.code]: 'SYN-P2' } })).toBe(true)
+    await flushUi()
+    expect(captured.MetaRecordInspector!['manual-parent']).toMatchObject({ code: 'SYN-P2' })
+    expect(modal.querySelector('[data-testid="manual-parent-dialog-current"]')?.textContent).toContain('SYN-P1')
+    await submit(modal)
+    expect(workbenchMock.client.patchManualRowFields).not.toHaveBeenCalled()
+    expect(modal.querySelector('[data-testid="manual-parent-dialog-error"]')?.textContent).toContain('重新打开')
+
+    modal.querySelector<HTMLButtonElement>('[data-action="manual-parent-dialog-cancel"]')!.click()
+    await flushUi()
+    const reopened = await openRemoval()
+    expect(reopened.querySelector('[data-testid="manual-parent-dialog-current"]')?.textContent).toContain('SYN-P2')
+    await submit(reopened)
+    expect(workbenchMock.client.patchManualRowFields).toHaveBeenCalledWith(row.id, expect.objectContaining({ expectedVersion: 4 }))
+  })
+
+  it.each(['version', 'parent name', 'missing row'])('blocks removal when the snapshot cannot be confirmed (%s)', async (change) => {
+    await mountParent()
+    await selectRow('rec_wb_manual')
+    const modal = await openRemoval()
+    const row = gridMock.rows.value[0]
+    if (change === 'version') row.version++
+    else if (change === 'parent name') row.data[PARENT.name] = 'Renamed parent'
+    else gridMock.rows.value = []
+    await submit(modal)
+    expect(workbenchMock.client.patchManualRowFields).not.toHaveBeenCalled()
+    expect(modal.querySelector('[data-testid="manual-parent-dialog-error"]')?.textContent).toContain('重新打开')
+  })
+
+  it('does not retry with the server version when a concurrent change has not reached the grid yet', async () => {
+    await mountParent()
+    await selectRow('rec_wb_manual')
+    workbenchMock.client.patchManualRowFields.mockRejectedValue({ code: 'VERSION_CONFLICT', serverVersion: 4 })
+    const modal = await openRemoval()
+    await submit(modal)
+    expect(workbenchMock.client.patchManualRowFields).toHaveBeenCalledTimes(1)
+    expect(workbenchMock.client.patchManualRowFields).toHaveBeenCalledWith('rec_wb_manual', expect.objectContaining({ expectedVersion: 3 }))
+    expect(modal.querySelector('[data-testid="manual-parent-dialog-error"]')?.textContent).toContain('重新打开')
+  })
+
+  it.each([false, true])('waits for consecutive drawer saves and uses their confirmed version (off page=%s)', async (offPage) => {
+    await mountParent()
+    const row = gridMock.rows.value[0]
+    if (offPage) {
+      gridMock.rows.value = []
+      workbenchMock.client.getRecord.mockResolvedValue({ record: row, rowActions: MANUAL_ACTIONS })
+      const navigate = captured.MetaNotificationBell!.onNavigate as (target: { sheetId: string; recordId: string }) => Promise<void>
+      await navigate({ sheetId: 'sheet_wb', recordId: row.id })
+      await flushUi()
+    } else await selectRow(row.id)
+    const finish: Array<() => void> = []
+    gridMock.patchCell.mockImplementation(() => new Promise<null>(resolve => finish.push(() => resolve(null))))
+    const patch = captured.MetaRecordInspector!.onPatch as (fieldId: string, value: unknown) => Promise<void>
+    const saves = [patch(F.notes, 'Edited'), patch(F.total, 6)]
+    const modal = await openRemoval()
+    await submit(modal)
+    for (const [index, save] of saves.entries()) {
+      expect(workbenchMock.client.patchManualRowFields).not.toHaveBeenCalled()
+      const version = 4 + index
+      if (!offPage) row.version = version
+      gridMock.patchCell.mock.calls[index][4].onCommitted(version)
+      finish[index]()
+      await save
+      await flushUi()
+    }
+    expect(workbenchMock.client.patchManualRowFields).toHaveBeenCalledWith(row.id, expect.objectContaining({ expectedVersion: 5 }))
+  })
+
+  it('does not adopt an intervening remote version through a later drawer save', async () => {
+    await mountParent()
+    await selectRow('rec_wb_manual')
+    const modal = await openRemoval()
+    const row = gridMock.rows.value[0]
+    row.version = 4
+    const save = (captured.MetaRecordInspector!.onPatch as (fieldId: string, value: unknown) => Promise<void>)(F.notes, 'Edited')
+    row.version = 5
+    gridMock.patchCell.mock.calls[0][4].onCommitted(5)
+    await save
+    await submit(modal)
+    expect(workbenchMock.client.patchManualRowFields).not.toHaveBeenCalled()
+    expect(modal.querySelector('[data-testid="manual-parent-dialog-error"]')?.textContent).toContain('重新打开')
   })
 
   it.each([true, false])('uses the parent refresh only if the view has stayed readable (denied=%s)', async (denied) => {
@@ -419,14 +519,7 @@ describe('MP-W2 the drawer\'s 「修改父组件」', () => {
     await navigate(target)
     await flushUi()
     expect(captured.MetaRecordInspector!.record).toEqual(row)
-    ;(captured.MetaRecordInspector!.onEditManualParent as () => void)()
-    await flushUi()
-    const modal = document.body.querySelector('[data-testid="manual-parent-dialog"]')!
-    const remove = modal.querySelector<HTMLInputElement>('[data-manual-parent-mode="remove"]')!
-    remove.checked = true; remove.dispatchEvent(new Event('change'))
-    await flushUi()
-    modal.querySelector<HTMLButtonElement>('[data-action="manual-parent-dialog-submit"]')!.click()
-    await flushUi()
+    await submit(await openRemoval())
     expect(workbenchMock.client.patchManualRowFields).toHaveBeenCalledWith(row.id, {
       sheetId: target.sheetId, expectedVersion: 3, data: { [PARENT.code]: null, [PARENT.name]: null },
     })

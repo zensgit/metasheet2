@@ -38,7 +38,7 @@ export type ManualRowLabelKey =
   | 'parent.problem.nameWithoutCode' | 'parent.problem.selfParent'
   | 'parent.edit.entry' | 'parent.edit.title' | 'parent.edit.current' | 'parent.edit.currentNone' | 'parent.edit.modePick'
   | 'parent.edit.modeNew' | 'parent.edit.modeRemove' | 'parent.edit.hint' | 'parent.edit.removeHint' | 'parent.edit.save'
-  | 'parent.edit.saving' | 'parent.edit.saved' | 'parent.edit.failed' | 'parent.edit.pickRequired'
+  | 'parent.edit.saving' | 'parent.edit.saved' | 'parent.edit.failed' | 'parent.edit.stale' | 'parent.edit.pickRequired'
 
 const MANUAL_ROW_LABELS: Record<ManualRowLabelKey, { en: string; zh: string }> = {
   'date.manual': { en: 'Manual override', zh: '人工指定' },
@@ -194,6 +194,10 @@ const MANUAL_ROW_LABELS: Record<ManualRowLabelKey, { en: string; zh: string }> =
   'parent.edit.saving': { en: 'Saving...', zh: '正在保存…' },
   'parent.edit.saved': { en: 'Parent changed', zh: '已修改父组件' },
   'parent.edit.failed': { en: 'Failed to change the parent', zh: '修改父组件失败' },
+  'parent.edit.stale': {
+    en: 'This row may have changed. Refresh the sheet and reopen “Change parent” to check the current parent.',
+    zh: '这一行可能已变化。请刷新后重新打开「修改父组件」，确认当前父组件。',
+  },
   'parent.edit.pickRequired': { en: 'Pick a parent.', zh: '请选一个父组件。' },
 }
 
