@@ -163,6 +163,7 @@ const EXPECTED_STORE_FIELDS = [
   `${YIDA_FIELDS[0][0]}.${YIDA_FIELDS[0][1]}`,
   'integration_yida_saved_connections.material_encrypted',
   'integration_yida_setup_drafts.payload_encrypted',
+  'integration_yida_target_edit_drafts.payload_encrypted',
   ...YIDA_FIELDS.slice(1).map(([store, field]) => `${store}.${field}`),
   'dingtalk_login_repairs.before_identity',
 ]
@@ -337,6 +338,8 @@ beforeAll(async () => {
   // #7066 setup drafts: same, seeded directly.
   fixture.rows['integration_yida_setup_drafts.payload_encrypted'] = [await p('yida-setup-draft'), M('yida-setup-draft-plain')]
   fixture.plaintexts.push(M('yida-setup-draft-plain'))
+  fixture.rows['integration_yida_target_edit_drafts.payload_encrypted'] = [await p('yida-target-edit-draft'), M('yida-target-edit-draft-plain')]
+  fixture.plaintexts.push(M('yida-target-edit-draft-plain'))
   fixture.plaintexts.push(M('ds-pw-plain'), M('robot-secret-plain'), M('ies-plain'))
 }, 60_000)
 
@@ -361,6 +364,7 @@ const EXPECTED_UNDER_A = [
   // #7066: no plugin writer seeds this one in the in-memory fixture; the pair is set directly in beforeAll.
   ['integration_yida_saved_connections.material_encrypted', 'ok', 2, 1, 0, 1, null],
   ['integration_yida_setup_drafts.payload_encrypted', 'ok', 2, 1, 0, 1, null],
+  ['integration_yida_target_edit_drafts.payload_encrypted', 'ok', 2, 1, 0, 1, null],
   ...YIDA_FIELDS.slice(1).map(([store, field]) => [`${store}.${field}`, 'ok', 2, 1, 0, 1, null]),
   ['dingtalk_login_repairs.before_identity', 'ok', 0, 0, 0, 0, null],
 ]
@@ -424,7 +428,7 @@ describe('probeEncryptedStores: trial decrypt with the current material', () => 
     expect(report.material).toEqual({ status: 'ok', issues: [] })
     expect(report.decryptChecked).toBe(true)
     expect(table(report)).toEqual(EXPECTED_UNDER_A)
-    expect(report.totals).toEqual({ encrypted: 19, undecryptable: 0, plaintext: 14, legacyNotChecked: 1, unreadable: 0, missing: 0 })
+    expect(report.totals).toEqual({ encrypted: 20, undecryptable: 0, plaintext: 15, legacyNotChecked: 1, unreadable: 0, missing: 0 })
   })
 
   it('material B (the key changed): every encrypted value is undecryptable; plaintext and legacy counts unchanged', async () => {
@@ -435,7 +439,7 @@ describe('probeEncryptedStores: trial decrypt with the current material', () => 
       copy[4] = row[3] // undecryptable = encrypted
       return copy
     }))
-    expect(report.totals).toMatchObject({ encrypted: 19, undecryptable: 19, plaintext: 14, legacyNotChecked: 1 })
+    expect(report.totals).toMatchObject({ encrypted: 20, undecryptable: 20, plaintext: 15, legacyNotChecked: 1 })
   })
 
   it('mixed material: only the values sealed under the OTHER material count as undecryptable', async () => {
@@ -605,7 +609,8 @@ describe('probeEncryptedStores: trial decrypt with the current material', () => 
   it('YiDa stores read at most maxRows (50; 20 for draft operations and send approvals): more rows are sampled with LIMIT maxRows + 1 and say `truncated`; other stores keep rowLimit', async () => {
     expect(ENCRYPTED_STORE_CATALOG.filter((e) => e.maxRows !== undefined).map((e) => `${e.store}.${e.field}`))
       .toEqual([`${YIDA_FIELDS[0][0]}.${YIDA_FIELDS[0][1]}`, 'integration_yida_saved_connections.material_encrypted',
-        'integration_yida_setup_drafts.payload_encrypted', ...YIDA_FIELDS.slice(1).map(([store, field]) => `${store}.${field}`), 'dingtalk_login_repairs.before_identity'])
+        'integration_yida_setup_drafts.payload_encrypted', 'integration_yida_target_edit_drafts.payload_encrypted',
+        ...YIDA_FIELDS.slice(1).map(([store, field]) => `${store}.${field}`), 'dingtalk_login_repairs.before_identity'])
     const many = (label: string) => Array.from({ length: 120 }, () => (fixture.rows[label] as string[])[0])
     const rows: FixtureRows = { 'data_sources.config.credentials.password': many('data_sources.config.credentials.password') }
     for (const [store, field] of YIDA_FIELDS) rows[`${store}.${field}`] = many(`${store}.${field}`)
@@ -872,7 +877,7 @@ describe('probeEncryptedStores: material and key derivation', () => {
       expect(pbkdf2).not.toHaveBeenCalled()
       expect(pbkdf2Sync).not.toHaveBeenCalled()
       expect(decipher).not.toHaveBeenCalled()
-      expect(report.totals).toMatchObject({ encrypted: 19, undecryptable: 0, plaintext: 14 })
+      expect(report.totals).toMatchObject({ encrypted: 20, undecryptable: 0, plaintext: 15 })
       vi.restoreAllMocks()
     }
   })
@@ -893,7 +898,7 @@ describe('probeEncryptedStores: material and key derivation', () => {
     expect(pbkdf2).toHaveBeenCalledTimes(1)
     expect(pbkdf2Sync).not.toHaveBeenCalled()
     expect(decipher).toHaveBeenCalledTimes(report.totals.encrypted)
-    expect(report.totals.encrypted).toBe(19)
+    expect(report.totals.encrypted).toBe(20)
   })
 
   it('the async derivation yields the byte-identical key the writers derive synchronously', async () => {
@@ -961,9 +966,9 @@ describe('runEncryptedStoreProbeAtStartup: one summary, one warning per broken s
   it('key changed: one info summary + one warn per store field with undecryptable values, each with the fixed re-enter hint', async () => {
     const logger = captureLogger()
     const report = await runEncryptedStoreProbeAtStartup({ resolvePool: () => fakeDatabase(fixture.rows), env: ENV_B, logger })
-    expect(report?.totals.undecryptable).toBe(19)
+    expect(report?.totals.undecryptable).toBe(20)
     expect(logger.info).toHaveBeenCalledTimes(1)
-    expect(logger.info.mock.calls[0][0]).toMatch(/^Encrypted store probe: 19 encrypted value\(s\) across 20 store field\(s\); 19 undecryptable/)
+    expect(logger.info.mock.calls[0][0]).toMatch(/^Encrypted store probe: 20 encrypted value\(s\) across 21 store field\(s\); 20 undecryptable/)
     const broken = EXPECTED_UNDER_A.filter((row) => (row[3] as number) > 0).map((row) => row[0])
     expect(logger.warn).toHaveBeenCalledTimes(broken.length)
     expect(logger.warn.mock.calls.map((call) => `${call[1].store}.${call[1].field}`)).toEqual(broken)

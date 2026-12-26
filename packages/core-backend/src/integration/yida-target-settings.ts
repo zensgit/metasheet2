@@ -169,7 +169,7 @@ async function readableColumns(actor: Actor, sheet: YidaSheetSourceDependencies,
   const fields = await sheet.loadFields(sheetId)
   return { fields, allowed: await sheet.readableFieldIds(sheetId, actor.actorId, fields, capabilities) }
 }
-async function access(req: Request, actor: Actor, sheet: YidaSheetSourceDependencies, sheetId: string, config?: Definition) {
+export async function assertYidaTargetSheetAccess(req: Request, actor: Actor, sheet: YidaSheetSourceDependencies, sheetId: string, config?: Definition) {
   const rights = await sheet.resolveAccess(req, sheetId)
   if (rights.userId !== actor.actorId || !rights.live || !rights.canRead || !rights.canExport || rights.bounded) fail('DENIED')
   if (!await sheet.resolveProjectSheet?.(req, sheetId)) fail('DENIED')
@@ -225,7 +225,7 @@ export function createYidaTargetSettings(deps: Dependencies) {
       if (action.kind !== 'list' && !target) fail('CONFLICT')
       const next = action.kind === 'save' ? definition(action.definition, sheetId, target!) : undefined
       if (next && target!.slot === 1 && identityAltered(next.config)) fail()
-      const { capabilities } = await access(req, actor, sheet, sheetId, next)
+      const { capabilities } = await assertYidaTargetSheetAccess(req, actor, sheet, sheetId, next)
       // Verify the immutable send identity, application, executor and sealed key definition. A concurrent
       // replacement between this check and the settings transaction must not silently redirect the form read.
       const verified = next ? await deps.verifyTargetConnection(actor, {

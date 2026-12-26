@@ -94,6 +94,7 @@ const CENSUS: Readonly<Record<string, CensusEntry>> = {
   ['packages/core-backend/src/integration/yida-saved-connection-runtime.ts :: encrypt']: { count: 1, stores: ['integration_yida_saved_connections'] },
   // #7066 refresh-and-continue: one setup draft seals its credential-free inputs once, in an `enc:` envelope bound to the row.
   ['packages/core-backend/src/integration/yida-setup-draft-runtime.ts :: encrypt']: { count: 1, stores: ['integration_yida_setup_drafts'] },
+  ['packages/core-backend/src/integration/yida-target-edit-draft-runtime.ts :: encrypt']: { count: 1, stores: ['integration_yida_target_edit_drafts'] },
   ['plugins/plugin-integration-core/lib/yida-draft-plan-store.mjs :: encrypt']: { count: 1, stores: ['integration_yida_draft_targets', 'integration_yida_draft_operations'] },
   ['plugins/plugin-integration-core/lib/yida-approved-target-store.mjs :: encrypt']: { count: 1, stores: ['integration_yida_approved_target'] },
   // attendance_integrations.config.appSecret — the plugin's own copy of the `enc:` format

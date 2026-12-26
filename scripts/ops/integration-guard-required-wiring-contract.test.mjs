@@ -1965,6 +1965,7 @@ test('YiDa setup specs are guarded on push and selected by the required web lane
   )
   assert.ok(specs.includes('yidaInitializationRouteContract.spec.ts'))
   assert.ok(specs.includes('StockPreparationYidaPreviewDraft.spec.ts'))
+  assert.ok(specs.includes('StockPreparationYidaTargetEditDrafts.spec.ts'))
   const tokens = readFileSync(join(repoRoot, 'apps/web/scripts/run-required-web-tests.tokens'), 'utf8')
     .split(/\r?\n/).filter((line) => line && !line.startsWith('#'))
   for (const name of specs) {

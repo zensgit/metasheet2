@@ -81,6 +81,7 @@ export default defineConfig({
       'tests/integration/stock-preparation-yida-draft-plans-realdb.test.ts',
       'tests/integration/stock-preparation-yida-approved-target-realdb.test.ts',
       'tests/integration/yida-initialization-runtime-realdb.test.ts',
+      'tests/integration/yida-target-edit-draft-realdb.test.ts',
       'tests/integration/stock-preparation-yida-send-approvals-realdb.test.ts',
       'tests/integration/stock-preparation-yida-owner-send-port-realdb.test.ts',
       'tests/integration/stock-preparation-yida-owner-http-realdb.test.ts',
