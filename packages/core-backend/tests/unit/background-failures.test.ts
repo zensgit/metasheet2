@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Logger } from '../../src/core/logger'
 import { EventBusService } from '../../src/core/EventBusService'
 import { EventBus } from '../../src/integration/events/event-bus'
-import { SchedulerServiceImpl } from '../../src/services/SchedulerService'
+import { JobScheduler, SchedulerServiceImpl } from '../../src/services/SchedulerService'
 
 const writes = vi.hoisted(() => ({ insert: vi.fn(), update: vi.fn() }))
 vi.mock('../../src/db/db', () => ({
@@ -55,22 +55,49 @@ describe('background failures', () => {
     }
   })
 
-  it.each(['cron', 'delayed'])('contains a throwing failure listener on the %s timer', async (kind) => {
+  it.each(['cron', 'delayed'])('finishes the %s timer despite throwing and rejecting listeners', async (kind) => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-01-01T00:00:00Z'))
     const log = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => {})
     const scheduler = new SchedulerServiceImpl()
     const handler = vi.fn().mockRejectedValueOnce(new Error('job detail')).mockResolvedValue(undefined)
-    scheduler.once('failed', () => { throw new TypeError('listener detail') })
+    const calls: string[] = []
+    scheduler.once('running', () => { calls.push('running'); throw new RangeError('listener detail') })
+    scheduler.once('failed', () => { calls.push('sync'); throw new TypeError('listener detail') })
+    scheduler.once('failed', async () => { calls.push('async'); throw new SyntaxError('listener detail') })
+    scheduler.onScheduleEvent('failed', () => { calls.push('last') })
     try {
-      if (kind === 'cron') await scheduler.schedule('test', '* * * * *', handler)
-      else await scheduler.delay('test', 100, handler)
+      const job = kind === 'cron'
+        ? await scheduler.schedule('test', '* * * * *', handler)
+        : await scheduler.delay('test', 100, handler)
       await vi.advanceTimersByTimeAsync(60_000)
-      const timer = kind === 'cron' ? 'Cron' : 'Delayed'
-      expect(log).toHaveBeenCalledWith(expect.stringContaining(`${timer} timer failed (TypeError)`))
-      await vi.advanceTimersByTimeAsync(60_000)
-      expect(handler).toHaveBeenCalledTimes(1)
-      expect(await scheduler.getJob('test')).not.toBeNull()
+      expect(handler).toHaveBeenCalledOnce()
+      expect(job.isRunning).toBe(false)
+      for (const name of ['RangeError', 'TypeError', 'SyntaxError']) {
+        expect(log).toHaveBeenCalledWith(expect.stringContaining(`Scheduler listener failed (${name})`))
+      }
+      if (kind === 'cron') {
+        await vi.advanceTimersByTimeAsync(60_000)
+        expect(handler).toHaveBeenCalledTimes(2)
+        expect(job.isRunning).toBe(false)
+      } else {
+        expect(await scheduler.getJob('test')).toBeNull()
+      }
+      expect(calls).toEqual(['running', 'sync', 'async', 'last'])
+    } finally {
+      scheduler.destroy()
+    }
+  })
+
+  it('reports a failure while registering a future cron job', async () => {
+    vi.useFakeTimers()
+    const log = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => {})
+    const scheduler = new SchedulerServiceImpl()
+    vi.spyOn(JobScheduler.prototype, 'addJob').mockImplementationOnce(() => { throw new TypeError('start detail') })
+    try {
+      await scheduler.schedule('test', '* * * * *', vi.fn(), { startDate: new Date(Date.now() + 100) })
+      await vi.advanceTimersByTimeAsync(100)
+      expect(log).toHaveBeenCalledWith(expect.stringContaining('Start timer failed (TypeError)'))
     } finally {
       scheduler.destroy()
     }

@@ -215,7 +215,11 @@ export default class GanttPlugin implements PluginLifecycle {
           socket.join(`gantt:${viewId}`)
           const ganttData = await this.getGanttData(viewId)
           socket.emit('gantt:data', ganttData)
-        } catch {
+        } catch (error) {
+          const safe = (part: unknown) => typeof part === 'string' && /^[\w$]{1,60}$/.test(part) ? part : ''
+          const name = error instanceof Error && safe(error.name)
+          const code = error instanceof Error && 'code' in error && safe(error.code)
+          this.context.logger.error(`Gantt subscribe failed (${name || 'unknown'}${code ? ` ${code}` : ''})`)
           socket.emit('gantt:error', { error: 'Failed to load Gantt data' })
         }
       })

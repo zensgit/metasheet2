@@ -3,7 +3,7 @@
  * 支持 Cron 表达式调度和延迟任务，提供插件隔离
  */
 
-import { EventEmitter } from 'eventemitter3'
+import { EventEmitter } from 'node:events'
 import type {
   SchedulerService,
   ScheduledJob,
@@ -249,6 +249,18 @@ class SimpleCronExpression implements CronExpression {
  */
 const MAX_SAFE_TIMEOUT_MS = 2 ** 31 - 1 - 1_000_000 // headroom under Node's ~24.86-day clamp point
 
+function emitScheduleEvent(emitter: EventEmitter, event: string, job: ScheduledJob, ...args: unknown[]): void {
+  // Keep once wrappers so they unsubscribe before the listener runs.
+  for (const listener of emitter.rawListeners(event)) {
+    try {
+      const pending: unknown = listener.call(emitter, job, ...args)
+      if (pending) void Promise.resolve(pending).catch(error => reportBackgroundFailure('Scheduler listener', error))
+    } catch (error) {
+      reportBackgroundFailure('Scheduler listener', error)
+    }
+  }
+}
+
 /**
  * 调度作业管理器
  */
@@ -310,7 +322,7 @@ class JobScheduler extends EventEmitter {
     const job = this.jobs.get(name)
     if (job) {
       job.isPaused = true
-      this.emit('job:paused', job)
+      emitScheduleEvent(this, 'job:paused', job)
     }
   }
 
@@ -318,7 +330,7 @@ class JobScheduler extends EventEmitter {
     const job = this.jobs.get(name)
     if (job) {
       job.isPaused = false
-      this.emit('job:resumed', job)
+      emitScheduleEvent(this, 'job:resumed', job)
 
       // 重新调度
       if (job.cronExpression) {
@@ -381,7 +393,7 @@ class JobScheduler extends EventEmitter {
       this.logger.debug(`Cron job ${jobName} scheduled for ${nextRun.toISOString()}`)
     } catch (error) {
       this.logger.error(`Failed to schedule cron job ${job.name}`, error as Error)
-      this.emit('job:error', job, error)
+      emitScheduleEvent(this, 'job:error', job, error)
     }
   }
 
@@ -404,14 +416,10 @@ class JobScheduler extends EventEmitter {
       return
     }
 
-    const timeout = setTimeout(async () => {
-      try {
-        await this.executeJob(job)
-        // 执行完成后重新调度下一次
-        this.scheduleCronJob(job)
-      } catch (error) {
-        reportBackgroundFailure('Cron timer', error)
-      }
+    const timeout = setTimeout(() => {
+      void this.executeJob(job)
+        .finally(() => this.scheduleCronJob(job))
+        .catch(error => reportBackgroundFailure('Cron timer', error))
     }, Math.max(remainingMs, 0))
 
     this.cronJobs.set(jobName, { expression, timeout })
@@ -421,13 +429,12 @@ class JobScheduler extends EventEmitter {
     if (!job.delay || job.isPaused) return
     const jobName = job.name || job.id || ''
 
-    const timeout = setTimeout(async () => {
-      try {
-        await this.executeJob(job)
-        if (this.jobs.get(jobName) === job) this.removeJob(jobName) // 延迟任务只执行一次
-      } catch (error) {
-        reportBackgroundFailure('Delayed timer', error)
-      }
+    const timeout = setTimeout(() => {
+      void this.executeJob(job)
+        .finally(() => {
+          if (this.jobs.get(jobName) === job) this.removeJob(jobName)
+        })
+        .catch(error => reportBackgroundFailure('Delayed timer', error))
     }, job.delay)
 
     this.timers.set(jobName, timeout)
@@ -445,19 +452,21 @@ class JobScheduler extends EventEmitter {
     job.lastRun = new Date()
     job.runCount++
 
-    this.emit('job:running', job)
-    this.logger.debug(`Executing job: ${jobName}`)
-
     try {
-      const result = await job.handler(job.options?.context)
+      let result: unknown
+      try {
+        emitScheduleEvent(this, 'job:running', job)
+        this.logger.debug(`Executing job: ${jobName}`)
+        result = await job.handler(job.options?.context)
+      } finally {
+        job.isRunning = false
+      }
 
-      job.isRunning = false
-      this.emit('job:completed', job, result)
+      emitScheduleEvent(this, 'job:completed', job, result)
       this.logger.debug(`Job completed: ${jobName}`)
 
     } catch (error) {
-      job.isRunning = false
-      this.emit('job:failed', job, error)
+      emitScheduleEvent(this, 'job:failed', job, error)
       this.logger.error(`Job failed: ${jobName}`, error as Error)
     }
   }
@@ -494,12 +503,12 @@ export class SchedulerServiceImpl extends EventEmitter implements SchedulerServi
     this.logger = new Logger('SchedulerService')
 
     // 转发调度器事件
-    this.scheduler.on('job:running', (job, result) => this.emit('running', job, result))
-    this.scheduler.on('job:completed', (job, result) => this.emit('completed', job, result))
-    this.scheduler.on('job:failed', (job, error) => this.emit('failed', job, error))
-    this.scheduler.on('job:paused', (job) => this.emit('paused', job))
-    this.scheduler.on('job:resumed', (job) => this.emit('resumed', job))
-    this.scheduler.on('job:error', (job, error) => this.emit('failed', job, error))
+    this.scheduler.on('job:running', (job, result) => emitScheduleEvent(this, 'running', job, result))
+    this.scheduler.on('job:completed', (job, result) => emitScheduleEvent(this, 'completed', job, result))
+    this.scheduler.on('job:failed', (job, error) => emitScheduleEvent(this, 'failed', job, error))
+    this.scheduler.on('job:paused', (job) => emitScheduleEvent(this, 'paused', job))
+    this.scheduler.on('job:resumed', (job) => emitScheduleEvent(this, 'resumed', job))
+    this.scheduler.on('job:error', (job, error) => emitScheduleEvent(this, 'failed', job, error))
   }
 
   async schedule(name: string, cronExpression: string, handler: ScheduleHandler, options: ScheduleOptions = {}): Promise<ScheduledJob> {
@@ -524,8 +533,12 @@ export class SchedulerServiceImpl extends EventEmitter implements SchedulerServi
       if (options.startDate && options.startDate > new Date()) {
         const delayMs = options.startDate.getTime() - Date.now()
         setTimeout(() => {
-          this.scheduler.addJob(job)
-          this.emit('scheduled', job)
+          try {
+            this.scheduler.addJob(job)
+            emitScheduleEvent(this, 'scheduled', job)
+          } catch (error) {
+            reportBackgroundFailure('Start timer', error)
+          }
         }, delayMs)
       } else if (options.runOnInit) {
         // 立即执行一次
@@ -537,10 +550,10 @@ export class SchedulerServiceImpl extends EventEmitter implements SchedulerServi
           }
         })
         this.scheduler.addJob(job)
-        this.emit('scheduled', job)
+        emitScheduleEvent(this, 'scheduled', job)
       } else {
         this.scheduler.addJob(job)
-        this.emit('scheduled', job)
+        emitScheduleEvent(this, 'scheduled', job)
       }
 
       return job
@@ -565,7 +578,7 @@ export class SchedulerServiceImpl extends EventEmitter implements SchedulerServi
         }
       }
 
-      this.emit('cancelled', { name } as ScheduledJob)
+      emitScheduleEvent(this, 'cancelled', { name } as ScheduledJob)
     } catch (error) {
       this.logger.error(`Failed to unschedule job ${name}`, error as Error)
       throw error
@@ -613,7 +626,7 @@ export class SchedulerServiceImpl extends EventEmitter implements SchedulerServi
       }
 
       this.scheduler.addJob(job)
-      this.emit('scheduled', job)
+      emitScheduleEvent(this, 'scheduled', job)
 
       return job
     } catch (error) {

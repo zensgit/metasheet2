@@ -80,7 +80,7 @@ it('contains a rejected Yjs presence handler without exposing details', async ()
   expect(log.mock.calls[0][0]).not.toContain('private detail')
 })
 
-it('contains both throwing and rejecting plugin connections and rejected sheet handlers', async () => {
+it.each(['baseline', 'protected'])('contains plugin and sheet handler failures in %s mode', async (mode) => {
   const log = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => {})
   const logger = { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() }
   const service = new CollabService(logger, new EventBus())
@@ -88,6 +88,12 @@ it('contains both throwing and rejecting plugin connections and rejected sheet h
   service.initialize(createServer())
   const io = service.getIO()!
   servers.push(io)
+  if (mode === 'protected') {
+    Object.assign(service, {
+      protection: { mode: () => mode, decision: () => ({ ordinaryHandshake: 'revalidate' }) },
+      connections: { register: vi.fn(), admit: async () => ({ userId: 'test' }) },
+    })
+  }
   const failure = new Error('sync detail')
   service.onConnection(() => { throw failure })
   service.onConnection(async () => { throw new TypeError('plugin detail') })
@@ -95,8 +101,9 @@ it('contains both throwing and rejecting plugin connections and rejected sheet h
   vi.spyOn(service as unknown as { handleJoinSheet(): Promise<void> }, 'handleJoinSheet').mockRejectedValue(new Error('join detail'))
   for (const listener of io.of('/').listeners('connection')) listener(socket)
   inbound.emit('join-sheet', 'test')
-  expect(logger.warn).toHaveBeenCalledWith('Plugin connection handler failed', failure)
   await vi.waitFor(() => expect(log).toHaveBeenCalledTimes(2))
+  expect(logger.warn).toHaveBeenCalledWith('Plugin connection handler failed', failure)
+  expect(logger.warn).not.toHaveBeenCalledWith('Plugin connection handler failed', expect.any(TypeError))
   expect(log).toHaveBeenCalledWith(expect.stringContaining('Socket operation failed (TypeError)'))
   expect(log).toHaveBeenCalledWith(expect.stringContaining('Socket operation failed (Error)'))
 })
@@ -125,10 +132,11 @@ it('ignores malformed Gantt requests and contains a failed initial query', async
   const join = vi.fn()
   socket.join = join
   const updateTask = vi.fn()
-  const getGanttData = vi.fn().mockRejectedValue(new Error('query detail'))
+  const getGanttData = vi.fn().mockRejectedValue(Object.assign(new TypeError('query detail'), { code: 'ERR_QUERY' }))
+  const logger = { info: vi.fn(), error: vi.fn() }
   const onConnection = (connect: (client: Socket) => void) => connect(socket)
   const plugin = Object.assign(new pluginModule.default(), {
-    context: { api: { websocket: { onConnection } }, logger: { info: vi.fn() } }, getGanttData, updateTask,
+    context: { api: { websocket: { onConnection } }, logger }, getGanttData, updateTask,
   })
   plugin.registerWebSocketEvents()
   for (const event of ['gantt:subscribe', 'gantt:unsubscribe', 'gantt:task:update']) {
@@ -143,5 +151,7 @@ it('ignores malformed Gantt requests and contains a failed initial query', async
   expect(getGanttData).not.toHaveBeenCalled()
   await inbound.listeners('gantt:subscribe')[0]({ viewId: 'test' })
   expect(getGanttData).toHaveBeenCalledWith('test')
+  expect(logger.error.mock.calls).toEqual([['Gantt subscribe failed (TypeError ERR_QUERY)']])
+  expect(logger.error.mock.invocationCallOrder[0]).toBeLessThan(send.mock.invocationCallOrder[0])
   expect(send.mock.calls).toEqual([['gantt:error', { error: 'Failed to load Gantt data' }]])
 })

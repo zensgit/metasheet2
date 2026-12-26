@@ -1682,8 +1682,8 @@ export class MetaSheetServer {
         once: (evt: string, handler: MessageHandler) => {
           const subscriptionId: { value: string } = { value: '' }
           const wrappedHandler = (data: unknown) => {
-            handler(data, evt)
             eventBus.unsubscribe(subscriptionId.value)
+            return handler(data, evt)
           }
           subscriptionId.value = eventBus.subscribe(evt, wrappedHandler)
           return subscriptionId.value

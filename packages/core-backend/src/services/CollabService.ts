@@ -956,7 +956,7 @@ export class CollabService {
           this.heldPluginHandlers.set(socket, [...(this.heldPluginHandlers.get(socket) ?? []), handler])
           return
         }
-        return handler(this.constrainedPluginSocket(socket, binding) as unknown as Socket)
+        observeSocketTask(handler(this.constrainedPluginSocket(socket, binding) as unknown as Socket))
       }).catch((error) => {
         this.logger.warn('Plugin connection handler failed', error instanceof Error ? error : undefined)
       })
