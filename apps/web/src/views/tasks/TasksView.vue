@@ -3278,7 +3278,7 @@ function finishCommentPost(body: string, commentId: string, post?: CommentPost):
   notifyTasksChanged()
 }
 
-function reconcileCommentPosts(id: string, source: 'read' | 'partial' | 'failed' | { body: string; comment: Comment }): void {
+function reconcileCommentPosts(id: string, source: 'read' | 'partial' | 'failed' | 'viewer' | { body: string; comment: Comment }): void {
   if (typeof source === 'object') {
     const { body, comment } = source
     const retry = matchedCommentIds.has(comment.id) ? undefined : commentRetry(body)
@@ -3317,6 +3317,11 @@ function reconcileCommentPosts(id: string, source: 'read' | 'partial' | 'failed'
     }
   }
 }
+
+// The thread can be on screen before the viewer is known. Match it then, before a row can be edited.
+watch(currentUserId, (viewer) => {
+  if (viewer && taskId.value) reconcileCommentPosts(taskId.value, 'viewer')
+})
 
 async function onReloadComments(): Promise<void> {
   const id = currentActionTask()

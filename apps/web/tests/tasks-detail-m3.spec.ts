@@ -2175,6 +2175,36 @@ describe('TasksView detail — comment delivery', () => {
     expect(shownAll(el, missingId)).toHaveLength(1)
   })
 
+  it('settles a displayed comment as soon as the viewer becomes known', async () => {
+    const viewer = deferred<string>()
+    h_.getCurrentUserId.mockReturnValueOnce(viewer.promise)
+    const next = comment({ id: 'next', body: 'B' })
+    h_.listComments.mockResolvedValueOnce(thread()).mockResolvedValueOnce({ kind: 'not_found' }).mockResolvedValueOnce(thread(posted, next))
+    h_.createComment.mockResolvedValueOnce(failed).mockResolvedValueOnce({ kind: 'ok', comment: next })
+    const el = await mountAt('/tasks/t1')
+    await post(el)
+    await post(el, 'B')
+    expect(recoveryField(el).value).toBe('hello')
+    viewer.resolve('u1')
+    await flush()
+    expect(shown(el, originalId)).toBeNull()
+    expect(shown(el, missingId)).toBeNull()
+    expect(h_.listComments).toHaveBeenCalledTimes(3)
+  })
+
+  it('does not call a post missing just because the viewer became known', async () => {
+    const viewer = deferred<string>()
+    h_.getCurrentUserId.mockReturnValueOnce(viewer.promise)
+    h_.listComments.mockResolvedValue(thread())
+    h_.createComment.mockResolvedValueOnce(failed)
+    const el = await mountAt('/tasks/t1')
+    await post(el)
+    viewer.resolve('u1')
+    await flush()
+    expect(recoveryField(el).value).toBe('hello')
+    expect(shown(el, missingId)).toBeNull()
+  })
+
   it('checks earlier rows when merging a receipt after the viewer becomes known', async () => {
     const viewer = deferred<string>()
     h_.getCurrentUserId.mockReturnValueOnce(viewer.promise)
