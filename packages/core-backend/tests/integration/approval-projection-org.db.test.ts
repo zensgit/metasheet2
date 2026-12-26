@@ -410,6 +410,20 @@ describe.skipIf(!url)('projected approvals of a deployment with one organization
     })
   })
 
+  it.each([true, false])('is migrated where isolation is enforced already, and not taken back there (with a base: %s)', async (exists) => {
+    await undone(async (trx) => {
+      await migration.down(trx)
+      if (exists) await sql`INSERT INTO meta_bases (id, name, org_id) VALUES (${DEFAULT_BASE}, 'Approval Records (system)', 'default')`.execute(trx)
+      await sql`UPDATE org_isolation_rules SET mode = 'closed', changed_by = 'test' WHERE rule = 'registry'`.execute(trx)
+      await sql`UPDATE org_isolation_rules SET mode = 'enforcing', changed_by = 'test' WHERE rule IN ('single_home', 'directory_sources')`.execute(trx)
+      await sql`UPDATE org_isolation_rules SET mode = 'enforcing', changed_by = 'test' WHERE rule = 'isolation'`.execute(trx)
+      await migration.up(trx)
+      expect((await sql`SELECT * FROM approval_projection_bases`.execute(trx)).rows)
+        .toEqual(exists ? [{ org_id: 'default', base_id: DEFAULT_BASE }] : [])
+      await expect(migration.down(trx)).rejects.toMatchObject({ code: '55000' })
+    })
+  })
+
   it('writes with the statements it had, in their order', async () => {
     const id = await storeInstance(db, 'default', { template, status: 'approved' })
     const statements: string[] = []

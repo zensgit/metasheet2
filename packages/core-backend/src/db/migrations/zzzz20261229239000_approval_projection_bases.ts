@@ -7,9 +7,11 @@ const DEFAULT_BASE = 'base_apr_projection'
 const UP: readonly string[] = [
   `SELECT mo.mo_rule_mode('isolation')`,
   // The system owns this base, so nothing else says whose it is once there are several organizations. It says so of a base
-  // that does not exist yet too: a server in single-organization mode makes it later, and names no organization.
+  // that does not exist yet too: a server in single-organization mode makes it later, and names no organization. Where
+  // isolation is enforced the ledger is closed, and every base has its organization.
   `INSERT INTO org_backfill_evidence (table_name, row_id, org_id, source, noted_by)
-   VALUES ('meta_bases', '${DEFAULT_BASE}', 'default', 'approval_projection', 'migration:approval-projection-bases')`,
+   SELECT 'meta_bases', '${DEFAULT_BASE}', 'default', 'approval_projection', 'migration:approval-projection-bases'
+    WHERE mo.mo_rule_mode('isolation') <> 'enforcing'`,
   `UPDATE meta_bases b SET org_id = v.org_id FROM org_backfill_verdict v
     WHERE b.id = '${DEFAULT_BASE}' AND v.table_name = 'meta_bases' AND v.row_id = b.id AND v.verdict = 'assigned'
       AND b.org_id IS DISTINCT FROM v.org_id`,
