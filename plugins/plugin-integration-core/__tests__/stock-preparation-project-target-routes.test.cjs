@@ -863,7 +863,7 @@ test('R-05 GET absent: status absent, may.create by tier, no handles, no IO beyo
     assert.equal(asPuller.statusCode, 200, JSON.stringify(asPuller.body))
     assert.deepEqual(asPuller.body.data, {
       projectNo: PROJECT, status: 'absent', sheetId: null, viewId: null, todoViewId: null,
-      rowCount: null, activeRowCount: null, rowCountBounded: null, lastPulledAt: null, lastPullOutcome: null, archivedAt: null,
+      rowCount: null, activeRowCount: null, rowCountBounded: null, lastPulledAt: null, lastPullOutcome: null, lastPullCode: null, archivedAt: null,
       may: { create: true, archive: false, restore: false },
     })
     const asFloor = await getTarget(h.routes, FLOOR)

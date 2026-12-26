@@ -142,6 +142,7 @@ import {
   assertPluginOwnsSheet,
   claimPluginObjectScope,
   isSheetOwnedByProject,
+  readSheetChangeTimes,
   createPluginScopedMultitableApi,
   MultitableObjectScopeError,
   MultitableSheetScopeError,
@@ -1514,6 +1515,10 @@ export class MetaSheetServer {
               offset,
             })
           },
+          readSheetChangeTimes: async ({ projectId, sheetIds }) => readSheetChangeTimes(
+            (sql, params) => poolManager.get().query(sql, params),
+            { projectId, sheetIds },
+          ),
           createRecord: async ({ sheetId, data, writeFence }) => {
             return poolManager.get().transaction(async ({ query }) => {
               const txQuery: MultitableRecordsQueryFn = async (sql, params) => {
@@ -2073,7 +2078,7 @@ export class MetaSheetServer {
     // "the server honoured my override" from "a hop stripped the header and a same-path POST twin
     // ran instead". Same-origin fetches could read it regardless; cross-origin ones cannot.
     this.app.use(cors({
-      exposedHeaders: ['X-Correlation-ID', 'X-Method-Overridden', 'Retry-After', 'X-Request-ID', 'X-Stock-Prep-Board-Assistant', YIDA_SETTING_REASON_HEADER],
+      exposedHeaders: ['X-Correlation-ID', 'X-Method-Overridden', 'Retry-After', 'X-Request-ID', 'X-Stock-Prep-Board-Assistant', YIDA_SETTING_REASON_HEADER, 'X-Stock-Prep-Export-Row-Count', 'Content-Disposition'],
     }))
 
     // Once the stop has begun, a request that arrives on a connection kept open is answered 503

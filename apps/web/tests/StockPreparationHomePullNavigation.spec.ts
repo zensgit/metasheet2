@@ -177,6 +177,59 @@ describe('operator home project-card navigation', () => {
     expect(requestedPaths()).toEqual(readsBeforeClick)
   })
 
+  it('draws no card before the list with its fill state has answered', async () => {
+    let answerTargets!: () => void
+    const counted = new Promise<void>((resolve) => { answerTargets = resolve })
+    const pulled = { ...directoryRow(pullOnly, 0), refreshBlocked: null, openRefreshHoldCount: 0 }
+    mocks.apiFetch.mockImplementation(async path => {
+      const endpoint = path.split('?')[0]
+      if (endpoint === prefix + '/operator/projects') return directory([pulled])
+      if (endpoint !== prefix + '/project-targets') return answerRequest(path)
+      await counted
+      return ok({
+        limit: 200,
+        items: [{ projectNo: pullOnly, status: 'active', sheetId: 'sheet_syn_1', rowCount: 8, activeRowCount: 8, countsBounded: false, procurementOpenCount: 8, warehouseOpenCount: 8 }],
+      })
+    })
+    await mount(StockPreparationProjectBoardView, { scope })
+    await vi.waitFor(() => expect(requestedPaths()).toContain(prefix + '/operator/projects'))
+    for (let turn = 0; turn < 8; turn += 1) { await new Promise(resolve => setTimeout(resolve, 0)); await nextTick() }
+    expect(root.querySelector('[data-testid="stock-prep-operator-home-card"]')).toBeNull()
+    expect(root.textContent).not.toContain('Ready to export')
+    answerTargets()
+    expect((await card(pullOnly)).textContent).toContain('To fill')
+  })
+
+  it('stops waiting for a list that takes too long, and calls no project ready before it has come', async () => {
+    let answerTargets!: () => void
+    const counted = new Promise<void>((resolve) => { answerTargets = resolve })
+    const pulled = { ...directoryRow(pullOnly, 0), refreshBlocked: null, openRefreshHoldCount: 0 }
+    const later = globalThis.setTimeout
+    const timers = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((run: () => void, ms?: number) => later(run, ms === 5000 ? 1 : ms)) as typeof setTimeout)
+    let waitingSince: boolean | null = null
+    mocks.apiFetch.mockImplementation(async path => {
+      const endpoint = path.split('?')[0]
+      if (endpoint === prefix + '/operator/projects') {
+        waitingSince ??= timers.mock.calls.some(([, ms]) => ms === 5000)
+        return directory([pulled])
+      }
+      if (endpoint !== prefix + '/project-targets') return answerRequest(path)
+      await counted
+      return ok({
+        limit: 200,
+        items: [{ projectNo: pullOnly, status: 'active', sheetId: 'sheet_syn_1', rowCount: 8, activeRowCount: 8, countsBounded: false, procurementOpenCount: 0, warehouseOpenCount: 0 }],
+      })
+    })
+    try {
+      await mount(StockPreparationProjectBoardView, { scope })
+      expect(waitingSince, 'the wait starts with the list, not after the directory').toBe(true)
+      expect((await card(pullOnly)).textContent).toContain('Progress not visible')
+      expect((await card(pullOnly)).textContent).not.toContain('Ready to export')
+      answerTargets()
+      await vi.waitFor(async () => expect((await card(pullOnly)).textContent).toContain('Ready to export'))
+    } finally { timers.mockRestore() }
+  })
+
   it('rechecks the current permission if a pull button was rendered before the grant changed', async () => {
     const navigate = vi.fn()
     const select = vi.fn()

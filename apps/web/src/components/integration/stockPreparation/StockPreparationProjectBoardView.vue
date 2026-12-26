@@ -92,6 +92,7 @@
       :scope="scope"
       :directory="directory"
       :directory-loaded="directoryLoaded"
+      :directory-error-code="directoryErrorCode"
       :memory="recentProjects"
       :can-pull="canRunPull"
       :pulling-project-no="pullingProjectNo"
@@ -100,6 +101,7 @@
       :pull-notice="pullNotice"
       :can-open-refresh-queue="canOpenRefreshQueue"
       :project-targets="projectTargetList"
+      :counts-unread="projectTargetList === null"
       :can-refresh-overview="canRefreshOverview"
       :can-ensure-overview="canEnsureOverview"
       :target-api="projectTargetApi"
@@ -146,7 +148,7 @@
 
     <!-- THREE-WAY EMPTY STATE, reused verbatim from #5445 rather than re-derived: it is the one
          place that can tell 「号码打错了」 from 「这台系统里还没有任何项目」 from 「表还没建好」. -->
-    <p v-if="emptyPlain" class="sp-board__empty" data-testid="stock-prep-project-board-empty">
+    <p v-if="emptyPlain && !ledgerPending" class="sp-board__empty" data-testid="stock-prep-project-board-empty">
       {{ bi(emptyPlain.zh, emptyPlain.en) }}
       <span v-if="emptyPlain.zhNext" class="sp-board__empty-next">
         {{ bi(emptyPlain.zhNext, emptyPlain.enNext ?? '') }}
@@ -329,7 +331,7 @@
         :can-open-refresh-queue="canOpenRefreshQueue"
         :can-open-project-batches="canOpenProjectBatches"
         :project-target="projectTarget"
-        @navigate-stage="(key: string) => emit('navigate-stage', key)"
+        @navigate-stage="(key: string, no?: string) => emit('navigate-stage', key, no)"
         @open-multitable="openFillTarget"
         @open-project-batches="openProjectBatches"
         @synced="onSyncReportChanged"
@@ -690,6 +692,7 @@
         :project-no="openedProjectNo"
         :sheet-id="rulesSheetId"
         :refresh="refreshStanza"
+        :no-data="!board && !largeBomRunning && projectTarget?.rowCount === 0"
         :registration-unread="projectTarget === null"
         @open-queue="openRefreshQueue"
         @recheck="requestTargetRecheck"
@@ -964,6 +967,7 @@ import {
   type StockPreparationOperatorDirectory,
   type StockPreparationOperatorProject,
 } from '../../../services/integration/stockPreparation/confirmationQueue'
+import { StockPreparationConfirmApiError } from '../../../services/integration/stockPreparation/confirmApi'
 import { invalidateStockPreparationOperatorHomeDirectory, readStockPreparationOperatorHomeDirectory } from '../../../services/integration/stockPreparation/operatorHomeDirectory'
 import { homePendingWork } from '../../../services/integration/stockPreparation/operatorHomePending'
 import { onStockPrepProjectDeleteCommitted } from '../../../services/integration/stockPreparation/projectDelete'
@@ -982,6 +986,7 @@ import {
   changeStockPreparationProjectTargetLifecycle,
   createStockPreparationProjectTargetApi,
   enableStockPreparationProjectPilot,
+  isStockPrepProjectSheetsDisabled,
   saveStockPreparationProjectFields,
   stockPrepProjectFieldsChangedPatch,
   stockPrepProjectFieldsDraft,
@@ -1004,6 +1009,7 @@ import {
   STOCK_PREP_CONFIRM_PANEL_NOTE,
   STOCK_PREP_TOOLTIP_ROWS_IN_TABLE,
   STOCK_PREP_TOOLTIP_TOOLBAR_ROWS_ARE_VIEW_ROWS,
+  stockPrepAccountRefusalPlain,
   stockPrepBoardErrorPlain,
   stockPrepProjectOverviewPlain,
   stockPrepPilotConditionPlain,
@@ -1045,7 +1051,7 @@ import {
   STOCK_PREP_NOTIFY_LAST_STEP_LABEL,
   type OperatorNextStepResult,
 } from '../../../services/integration/stockPreparation/operatorNextStep'
-import { stockPrepPosture, type StockPrepPosture } from '../../../services/integration/stockPreparation/projectPosture'
+import { PULL_INCOMPLETE, stockPrepPosture, stockPrepPullGap, type StockPrepPosture, type StockPrepPullGap } from '../../../services/integration/stockPreparation/projectPosture'
 import {
   readStockPrepRecentProjects,
   readStockPrepRememberedPosture,
@@ -1166,6 +1172,8 @@ let directoryGeneration = 0
 const homeGeneration = ref(0)
 /** True once the FIRST directory read has settled (success or failure) — see `directoryLoaded` below. */
 const directoryLoaded = ref(false)
+/** Why the last directory read failed; null when it did not, or when the server gave no reason. */
+const directoryErrorCode = ref<string | null>(null)
 /**
  * The number a load actually asked for — frozen at request time, decoupled from the live input.
  *
@@ -1307,6 +1315,9 @@ const processingHistoryRevision = ref(0)
 const receivedArchiveRevision = ref(0)
 const syncBusy = ref(false)
 const syncPanelEl = ref<InstanceType<typeof StockPreparationProjectSyncPanel> | null>(null)
+/** This project's sheet; null = no line (switch off, unreadable, or not loaded yet). */
+const projectTarget = ref<StockPrepProjectTargetState | null>(null)
+const progressUnknown = ref(true)
 const pullingProjectNo = ref('')
 const homePanelEl = ref<{ focusPullFeedback(): void } | null>(null)
 const pullError = ref('')
@@ -1493,14 +1504,42 @@ const directoryProjects = computed<StockPreparationOperatorProject[]>(() => {
  */
 const canRunPull = computed<boolean>(() => canRunStockPrepProjectSync(auth.getAccessSnapshot()))
 
+/** The project whose board read has ended, well or not. */
+const boardAnsweredFor = ref('')
+/** The board's 404 also stands for a table it could not read. This project's sheet is counted on its own. */
+const boardUnreadable = computed(() => !board.value && projectTarget.value?.status === 'active' && projectTarget.value.rowCount !== 0)
+
 /**
  * WHICH empty state, if any — decided by #5445's pure helper rather than inline, so the copy and the
  * condition it belongs to cannot drift apart. `pendingRowCount` is 1 when a board is in hand, which
  * is how the helper is told "there is something to show, render no empty state at all".
  */
 const emptyPlain = computed<StockPrepPlainEntry | null>(() => {
-  if (board.value) return null
+  // Nothing is known about the table while the page is still reading.
+  if (board.value || busy.value) return null
   if (openedProjectNo.value === '') return null
+  // The account was refused, which the line above says. That is no reason to pull anything.
+  if (stockPrepAccountRefusalPlain(errorCode.value)) return null
+  // The next-step bar and the pull panel say that this project is being written, and that leaving would stop it.
+  if (largeBomRunning.value) return null
+  // The first pull was stopped or broke off. The next-step bar says what to do.
+  if (pullGap.value) {
+    const gap = PULL_INCOMPLETE[pullGap.value]
+    return rowsUnread.value
+      ? { zh: `${gap.zh}。`, en: `${gap.en}.` }
+      : { zh: `${gap.zh},表里还没有数据。`, en: `${gap.en}; the table is still empty.` }
+  }
+  if (boardUnreadable.value) {
+    return {
+      zh: '暂时读不到这个项目的数据。读不到不等于没有。',
+      en: 'The data of this project cannot be read right now. That does not mean there is none.',
+      zhNext: '请过一会儿再看;一直这样,请联系管理员。',
+      enNext: 'Look again in a while. If it stays like this, contact an administrator.',
+    }
+  }
+  // Not known before the board has answered, nor after another failure than its own 404.
+  if (boardAnsweredFor.value !== openedProjectNo.value) return null
+  if (errorCode.value && errorCode.value !== 'STOCK_PREPARATION_PROJECT_BOARD_NOT_FOUND') return null
 
   // THE ANSWER IS RIGHT BELOW THIS SENTENCE, so say so.
   //
@@ -1578,7 +1617,7 @@ onBeforeUnmount(() => {
 const visibleErrorCode = computed<string | null>(() => {
   const code = errorCode.value
   if (!code) return null
-  if (emptyPlain.value && code === 'STOCK_PREPARATION_PROJECT_BOARD_NOT_FOUND') return null
+  if ((emptyPlain.value || largeBomRunning.value) && code === 'STOCK_PREPARATION_PROJECT_BOARD_NOT_FOUND') return null
   return code
 })
 
@@ -1610,6 +1649,14 @@ const pullStateText = computed<string>(() => {
   // platform-admin — so on an operator's own successful pull it stays null, and reading it here was
   // what made the bar say 「还没从 PLM 拉过这个项目」 over a table full of rows they had just
   // imported. If there are rows for this project, it has been pulled. That is not an inference.
+  // Not from the badge: open decisions come first there, and the write is still unfinished behind them.
+  const gap = pullGap.value && PULL_INCOMPLETE[pullGap.value]
+  if (gap) {
+    if (!current.pullTargetReady) return bi(gap.zh, gap.en)
+    return current.pulledRowCount > 0
+      ? bi(`${gap.zh},表里现在有 ${current.activePulledRowCount} 行可以用`, `${gap.en}; ${current.activePulledRowCount} usable row(s) in the table now`)
+      : bi(`${gap.zh},表里还没有数据`, `${gap.en}; the table is still empty`)
+  }
   if (current.pulledRowCount > 0) {
     if (current.activePulledRowCount < current.pulledRowCount) {
       return bi(
@@ -1637,8 +1684,8 @@ const archiveText = computed<StockPrepPlainEntry>(() => {
   const current = board.value
   if (!current || !current.archivedSnapshotPresent) {
     return {
-      zh: '管理员还没有为这个项目留存快照 —— 这不影响您上面的数据,只影响「差异对比」。',
-      en: 'An administrator has not archived a snapshot of this project — that does not affect your data above, only the diff view.',
+      zh: '管理员还没有为这个项目留存快照 —— 这不影响您上面的数据,只影响「BOM 快照批次与差异」。',
+      en: 'An administrator has not archived a snapshot of this project — that does not affect your data above, only “BOM Snapshot Batch & Diff”.',
     }
   }
   return {
@@ -1783,11 +1830,14 @@ const notifyLabel = computed<string>(() => {
 const posture = computed<StockPrepPosture>(() => {
   const stanza = refreshStanza.value
   return stockPrepPosture({
-    busy: syncBusy.value,
+    busy: syncBusy.value || largeBomRunning.value,
     // PR-7: the LEDGER part only — holds are a puller's work, said by the banner and the refresh posture below.
     pendingDecisionCount: ledgerPending.value,
     missingComponentsCount: missingComponentsCount.value,
     pulledRowCount: board.value?.pulledRowCount ?? 0,
+    progressUnknown: progressUnknown.value,
+    lastPullOutcome: progressUnknown.value ? null : projectTarget.value?.lastPullOutcome,
+    lastPullCode: projectTarget.value?.lastPullCode,
     // PR-7 (#6566 review N5): `settled`, NEVER `exportAllowed` — a complete-but-unsettled project is 「待核对」.
     // Absent stanza (older backend): no refresh input at all, so the posture is exactly the pre-PR-5 one.
     ...(stanza
@@ -1805,6 +1855,18 @@ const posture = computed<StockPrepPosture>(() => {
  * backend sends none (pre-PR-5: the page is exactly what it was), the `unreadable` stanza for anything malformed.
  */
 const refreshStanza = computed<StockPrepRefreshStanza | null>(() => parseStockPrepRefreshStanza(board.value?.refresh))
+const largeBomRunning = computed<boolean>(() => syncPanelEl.value?.largeBomRunning === true)
+/** Why the table does not hold what the last pull should have written; null while that is not known. */
+const pullGap = computed<StockPrepPullGap | null>(() => stockPrepPullGap({
+  lastPullOutcome: progressUnknown.value ? null : projectTarget.value?.lastPullOutcome,
+  lastPullCode: projectTarget.value?.lastPullCode,
+  refreshStatus: refreshStanza.value?.status,
+}))
+/** Not known whether the table holds rows. The board answers 404 for an unreadable table too, so then the sheet's own count decides. */
+const rowsUnread = computed<boolean>(() => (board.value ? !board.value.pullTargetReady : projectTarget.value?.rowCount !== 0))
+/** The project whose sheet state was read since the last pull on this page. */
+let progressReadFor = ''
+watch(() => syncBusy.value || largeBomRunning.value, () => { progressReadFor = '' }, { flush: 'sync' })
 /** 「物料变更确认」 is the PULL tier exactly — the six routes' own gate (R-62 ①). */
 const canOpenRefreshQueue = computed<boolean>(() => {
   // The access snapshot also comes from storage, outside Vue's dependency tracking.
@@ -1842,7 +1904,16 @@ watch([() => props.openBatchHistory, projectBatchesEl], ([requested, picker]) =>
  * unreadable stanza `ledger === board.pendingDecisionCount`, so every pre-PR-7 fixture renders unchanged.
  */
 const pendingSplit = computed(() => stockPrepPendingSplit(board.value, refreshStanza.value))
-const ledgerPending = computed<number>(() => pendingSplit.value.ledger)
+const ledgerPending = computed<number>(() => {
+  const report = syncReport.value
+  // A held pull can queue decisions before the board has any rows to report.
+  if (pendingSplit.value.ledger > 0) return pendingSplit.value.ledger
+  if (report?.verdict === 'held' && !justConfirmedFlag.value) return report.queuedDecisionCount
+  if (!board.value && !report && errorCode.value === 'STOCK_PREPARATION_PROJECT_BOARD_NOT_FOUND') {
+    return homePendingWork(directory.value, props.scope.tenantId).get(openedProjectNo.value)?.ledger ?? 0
+  }
+  return 0
+})
 /** The banner, for EVERYONE who can open the board; `null` (no element) for absent / not_governed / complete ∧ settled. */
 const refreshBanner = computed<StockPrepRefreshBanner | null>(() => stockPrepRefreshBanner(refreshStanza.value, { canOpenQueue: canOpenRefreshQueue.value }))
 /**
@@ -1868,11 +1939,14 @@ function openRefreshQueue(): void {
  * 500 would wrongly say "never pulled").
  */
 const nextStep = computed<OperatorNextStepResult | null>(() => {
-  if (!openedProjectNo.value || visibleErrorCode.value) return null
+  if (!openedProjectNo.value || visibleErrorCode.value || (busy.value && !board.value)) return null
+  if (boardUnreadable.value && !largeBomRunning.value && !pullGap.value && ledgerPending.value <= 0) return null
+  if (posture.value.key === 'unknown' || (progressUnknown.value && syncBusy.value && !largeBomRunning.value)) return null
   const stanza = refreshStanza.value
   const step = operatorNextStep({
     boardFound: board.value !== null,
     pulledRowCount: board.value?.pulledRowCount ?? 0,
+    rowsUnread: rowsUnread.value,
     missingComponentsCount: missingComponentsCount.value,
     // PR-7: rule 3 reads the LEDGER part only; the holds go to rule 3b below.
     pendingDecisionCount: ledgerPending.value,
@@ -1891,6 +1965,8 @@ const nextStep = computed<OperatorNextStepResult | null>(() => {
     // R-33: the SAME predicate as the pull button, so the two pull-driving sentences name the
     // 拉取人员 for a floor operator instead of telling them to press a button they do not have.
     canPull: canRunPull.value,
+    pullGap: pullGap.value,
+    backgroundPullRunning: largeBomRunning.value,
   })
   // R-11 again: a control the caller cannot exercise is ABSENT, not disabled and not silently inert.
   // Both sync-driving actions are gated by the same predicate the composed panel gates its own run
@@ -1898,6 +1974,10 @@ const nextStep = computed<OperatorNextStepResult | null>(() => {
   // still renders — knowing what the next step is remains useful to someone who has to ask a
   // colleague to press it, and the panel below says in words who that is.
   if ((step.action === 'pull' || step.action === 'resync' || step.action === 'check') && !canRunPull.value) {
+    return { ...step, action: null, actionZh: '', actionEn: '' }
+  }
+  // Another project is still being written from this page: the panel below says so, and no pull starts meanwhile.
+  if ((step.action === 'pull' || step.action === 'resync') && syncPanelEl.value?.writingProjectNo) {
     return { ...step, action: null, actionZh: '', actionEn: '' }
   }
   // PR-7: 「物料变更确认」 is the PULL tier exactly — absent, not disabled, for anyone else (R-11).
@@ -1954,7 +2034,7 @@ watch(syncReport, (report) => {
   rememberedHeld.value = false
 })
 
-watch(() => ledgerPending.value, (count) => {
+watch(() => pendingSplit.value.ledger, (count) => {
   if (wasHeldPending.value && count === 0) {
     justConfirmedFlag.value = true
     wasHeldPending.value = false
@@ -2000,6 +2080,9 @@ async function run(work: () => Promise<void>, shape: 'read' | 'write' = 'read'):
   }
 }
 
+/** How long the home page waits for the counts of its cards (`loadDirectory`). */
+const TARGET_LIST_WAIT_MS = 5000
+
 /**
  * The directory read. Loaded independently of any board read: an operator arriving with nothing typed
  * must still see their own projects in the type-ahead, and a directory failure must not stop a board
@@ -2035,17 +2118,27 @@ async function loadDirectory(): Promise<void> {
   try {
     if (checkBoardSession()) return
     // See operatorHomeDirectory.ts for why the home call opts in and throttles and this page does not.
-    if (home) void loadProjectTargetList()
+    const targetList = home
+      ? Promise.race([loadProjectTargetList(), new Promise((resolve) => setTimeout(resolve, TARGET_LIST_WAIT_MS))])
+      : null
     const next = home
       ? await readStockPreparationOperatorHomeDirectory(props.scope)
       : await readStockPreparationOperatorDirectory(props.scope)
+    // The cards take their fill state from this list, which can answer later when edited sheets are counted again.
+    // Drawn without it, a project with rows still to fill would read 「可以导出」 for that moment. It never rejects. The
+    // server answers within 2.5 seconds; a list that takes much longer must not hold the page, and is drawn when it comes.
+    if (targetList) await targetList
     if (mine === directoryGeneration && !checkBoardSession()) {
       if (home && props.scope.tenantId && next.tenantId !== props.scope.tenantId) throw new Error('Directory scope mismatch')
       directory.value = next
+      directoryErrorCode.value = null
       if (home && next.deletedRecentProjectNos?.length) recentProjects.value = readStockPrepRecentProjects(props.scope)
     }
-  } catch {
-    if (mine === directoryGeneration) directory.value = null
+  } catch (error) {
+    if (mine === directoryGeneration) {
+      directory.value = null
+      directoryErrorCode.value = error instanceof StockPreparationConfirmApiError ? error.code : null
+    }
   } finally {
     // P0-2: lets the home page tell "the read failed" (directory stays null AFTER this settles) apart
     // from "still loading" (directory is null BEFORE it settles) — see StockPreparationOperatorHome
@@ -2110,17 +2203,20 @@ async function loadBoard(projectNo: string, mode: 'open' | 'refresh' = 'open'): 
   openedProjectNo.value = target
   if (target) projectDeleteSucceeded.value = false
   if (!refresh) {
+    // A refresh that is still waiting for an answer belongs to the project just left, and will not end this itself.
+    refreshing.value = false
     board.value = null
     handoff.value = null
     handoffNotice.value = ''
     exportEmptyNotice.value = false
     projectTarget.value = null
+    progressReadFor = ''
     if (changesProject || !lifecycleBusy.value) resetLifecycle()
   }
   if (!target) return
   // S2: this project's sheet state — independent of the board read, silent on failure (switch off is
   // a 404 DISABLED and means "no line", not an error the operator should see).
-  void loadProjectTarget(target)
+  const sheetRead = loadProjectTarget(target)
   if (refresh) {
     refreshing.value = true
     errorCode.value = null
@@ -2129,6 +2225,8 @@ async function loadBoard(projectNo: string, mode: 'open' | 'refresh' = 'open'): 
       const next = await readStockPreparationProjectBoard({ ...props.scope, projectNo: target })
       if (stale()) return
       const nextHandoff = await readStockPreparationHandoff({ ...props.scope, projectNo: target })
+      // The badge reads both answers: a new board beside the earlier sheet state could call an unfinished project ready.
+      await sheetRead
       // STALE RESPONSES ARE DROPPED, not rendered. If a newer load started while this one was in
       // flight — the operator opened another project — this answer is about a project nobody is
       // looking at any more, and writing it would silently show them the wrong board.
@@ -2154,6 +2252,7 @@ async function loadBoard(projectNo: string, mode: 'open' | 'refresh' = 'open'): 
     board.value = next
     handoff.value = nextHandoff
   })
+  if (!stale()) boardAnsweredFor.value = target
 }
 
 /** The one place that actually opens a project — the search box below and the home page above both
@@ -2200,6 +2299,7 @@ function resetProjectDirectory(): void {
   directoryGeneration += 1
   directory.value = null
   directoryLoaded.value = false
+  directoryErrorCode.value = null
   projectTargetListGeneration += 1
   projectTargetList.value = null
 }
@@ -2403,6 +2503,10 @@ function onNextStepAction(): void {
     return
   }
   if (step.action === 'go-confirm') {
+    if (!board.value) {
+      emit('navigate-stage', 'confirmation-queue', openedProjectNo.value)
+      return
+    }
     // P1-2 (§5 流程 1's P1 column: 「主按钮就地展开面板 2」). It used to switch tabs. 面板 2 now composes
     // the SAME queue, for the SAME project, on this page — so sending the operator to another tab
     // would walk them past the control they were reaching for, and cost the return trip this wave
@@ -2597,8 +2701,6 @@ watch(() => props.projectNo, (next) => {
 
 // ── 一个项目一张备料表 (S2, R-36) — the project's own sheet, as the server's registry states it ──────
 
-/** This project's sheet; null = no line (switch off, unreadable, or not loaded yet). */
-const projectTarget = ref<StockPrepProjectTargetState | null>(null)
 // A project number can be reused across scopes. Only a target read for this board can offer pending entries.
 const projectTargetHomeGeneration = ref(-1)
 /** The tenant's registry rows, for 今天要处理; null = the switch is off or the list was unreadable. */
@@ -2614,6 +2716,8 @@ async function loadProjectTarget(
   projectNo: string, ownerCurrent?: () => boolean,
 ): Promise<StockPrepProjectTargetState | null | undefined> {
   const mine = ++projectTargetGeneration
+  // A plain refresh keeps the state on screen; after a pull, or for another project, the earlier one proves nothing.
+  if (progressReadFor !== projectNo) progressUnknown.value = true
   const current = () => mine === projectTargetGeneration && openedProjectNo.value === projectNo
     && (!ownerCurrent || ownerCurrent()) && !checkBoardSession()
   try {
@@ -2622,10 +2726,14 @@ async function loadProjectTarget(
     if (!current()) return
     projectTargetHomeGeneration.value = homeGeneration.value
     projectTarget.value = state
+    progressUnknown.value = false
+    progressReadFor = projectNo
     return state
-  } catch {
+  } catch (error) {
     if (!current()) return
     projectTarget.value = null
+    progressUnknown.value = !isStockPrepProjectSheetsDisabled(error)
+    progressReadFor = progressUnknown.value ? '' : projectNo
     return null
   }
 }
@@ -2646,6 +2754,8 @@ function onProjectTargetChanged(state: StockPrepProjectTargetState | null): void
     projectTargetGeneration += 1
     projectTargetHomeGeneration.value = homeGeneration.value
     projectTarget.value = state
+    progressUnknown.value = false
+    progressReadFor = openedProjectNo.value
   } else if (openedProjectNo.value) {
     void loadProjectTarget(openedProjectNo.value)
   }
@@ -2783,6 +2893,7 @@ async function recheckProjectTarget(): Promise<void> {
   todoNavigation.value = 'idle'
   // The registration may have changed even if all its public handles are reused.
   projectTarget.value = null
+  progressReadFor = ''
   projectFieldsGeneration += 1
   setProjectFields(null)
   fieldsNotice.value = null
