@@ -219,12 +219,14 @@ describe('备料「成员与权限」(S5b, R-39)', () => {
     h.apiFetch.mockImplementation(async () => ok({ roleId: CUSTOM }, 201))
     await createStockPrepCustomRole('采购只读', ['stock-prep:read'])
     await updateStockPrepCustomRole(CUSTOM, { permissionCodes: ['stock-prep:read', 'stock-prep:operate'] })
+    await updateStockPrepCustomRole(CUSTOM, { permissionCodes: ['stock-prep:read'], expectedPermissionCodes: [] })
     await updateStockPrepCustomRole(CUSTOM, { name: '改名' })
     await addStockPrepCustomRoleProjectTargets(CUSTOM, ['PRJ-SYN-A'])
     const calls = h.apiFetch.mock.calls.map(([url, init]) => [url, (init as RequestInit).method, JSON.parse(String((init as RequestInit).body))])
     expect(calls).toEqual([
       [`${MEMBERS_URL}/custom-roles`, 'POST', { name: '采购只读', permissionCodes: ['stock-prep:read'] }],
       [`${MEMBERS_URL}/custom-roles/${CUSTOM}`, 'PATCH', { permissionCodes: ['stock-prep:read', 'stock-prep:operate'] }],
+      [`${MEMBERS_URL}/custom-roles/${CUSTOM}`, 'PATCH', { permissionCodes: ['stock-prep:read'], expectedPermissionCodes: [] }],
       [`${MEMBERS_URL}/custom-roles/${CUSTOM}`, 'PATCH', { name: '改名' }],
       [`${MEMBERS_URL}/custom-roles/${CUSTOM}/project-targets`, 'POST', { projectNos: ['PRJ-SYN-A'] }],
     ])
@@ -248,7 +250,7 @@ describe('备料「成员与权限」(S5b, R-39)', () => {
     h.apiFetch.mockResolvedValueOnce(ok({})).mockResolvedValueOnce(refused(403, 'ROLE_DELEGATION_USER_OUT_OF_SCOPE'))
     expect(await appointStockPrepMember('u_x', 'stock-prep_puller')).toEqual({ admitted: false })
     // Every code this page can meet has its own plain sentence.
-    for (const code of ['STOCK_PREP_MEMBERS_FORBIDDEN', 'ROLE_DELEGATION_SCOPE_REQUIRED', 'STOCK_PREP_CUSTOM_ROLE_PLATFORM_CODE_FORBIDDEN', 'STOCK_PREP_CUSTOM_ROLE_EXCEEDS_GRANTOR', 'STOCK_PREP_CUSTOM_ROLE_SHEET_NOT_WRITABLE', 'STOCK_PREP_CUSTOM_ROLE_HAS_PLATFORM_CODES', 'STOCK_PREP_CUSTOM_ROLE_NAME_RESERVED', 'STOCK_PREP_MEMBERS_BUSY', 'STOCK_PREP_BUILTIN_ROLE_READ_ONLY', 'STOCK_PREP_CUSTOM_ROLE_MEMBERS_OUT_OF_SCOPE', 'STOCK_PREP_CUSTOM_ROLE_LIMIT']) {
+    for (const code of ['STOCK_PREP_MEMBERS_FORBIDDEN', 'ROLE_DELEGATION_SCOPE_REQUIRED', 'STOCK_PREP_CUSTOM_ROLE_PLATFORM_CODE_FORBIDDEN', 'STOCK_PREP_CUSTOM_ROLE_EXCEEDS_GRANTOR', 'STOCK_PREP_CUSTOM_ROLE_SHEET_NOT_WRITABLE', 'STOCK_PREP_CUSTOM_ROLE_HAS_PLATFORM_CODES', 'STOCK_PREP_CUSTOM_ROLE_NAME_RESERVED', 'STOCK_PREP_MEMBERS_BUSY', 'STOCK_PREP_BUILTIN_ROLE_READ_ONLY', 'STOCK_PREP_CUSTOM_ROLE_MEMBERS_OUT_OF_SCOPE', 'STOCK_PREP_CUSTOM_ROLE_LIMIT', 'STOCK_PREP_CUSTOM_ROLE_PERMISSIONS_CONFLICT']) {
       expect(STOCK_PREP_MEMBERS_ERROR_PLAIN[code], code).toBeTruthy()
     }
   })
@@ -464,13 +466,13 @@ describe('备料「成员与权限」(S5b, R-39)', () => {
       }, [{ name: '改名' }]],
       ['codes only', (root) => {
         (root.querySelector(`[data-testid="stock-prep-members-custom-role-code-${CUSTOM}-stock-prep:operate"]`) as HTMLInputElement).click()
-      }, [{ permissionCodes: ['stock-prep:read', 'stock-prep:operate'] }]],
+      }, [{ permissionCodes: ['stock-prep:read', 'stock-prep:operate'], expectedPermissionCodes: ['stock-prep:read'] }]],
       ['both', (root) => {
         const input = root.querySelector(`[data-testid="stock-prep-members-custom-role-name-${CUSTOM}"]`) as HTMLInputElement
         input.value = '改名'
         input.dispatchEvent(new Event('input'))
         ;(root.querySelector(`[data-testid="stock-prep-members-custom-role-code-${CUSTOM}-stock-prep:read"]`) as HTMLInputElement).click()
-      }, [{ name: '改名', permissionCodes: [] }]],
+      }, [{ name: '改名', permissionCodes: [], expectedPermissionCodes: ['stock-prep:read'] }]],
       ['nothing', () => {}, []],
     ]
     for (const [name, change, expected] of scenarios) {
@@ -487,6 +489,34 @@ describe('备料「成员与权限」(S5b, R-39)', () => {
       container!.innerHTML = ''
       h.apiFetch.mockReset()
     }
+  })
+
+  it('SMW-PAGE: checks the full original permission set and keeps the edit visible on a conflict', async () => {
+    const roleUrl = `${MEMBERS_URL}/custom-roles/${CUSTOM}`
+    const original = ['stock-prep:pull', 'stock-prep:read']
+    const payload = membersPayload({
+      grantableCodes: ['stock-prep:read', 'stock-prep:operate'],
+      customRoles: [role(CUSTOM, { permissionCodes: original })],
+    })
+    answer(() => ok(payload), (url, init) => url === roleUrl && init?.method === 'PATCH'
+      ? refused(409, 'STOCK_PREP_CUSTOM_ROLE_PERMISSIONS_CONFLICT') : null)
+    const root = await mountPage({ kind: 'ready', view: clampStockPrepMembersView(payload)! })
+    const operate = `[data-testid="stock-prep-members-custom-role-code-${CUSTOM}-stock-prep:operate"]`
+    expect(root.querySelector(`[data-testid="stock-prep-members-custom-role-code-${CUSTOM}-stock-prep:pull"]`)).toBeNull()
+    root.querySelector<HTMLInputElement>(operate)!.click()
+    await nextTick()
+    root.querySelector<HTMLButtonElement>('[data-testid="stock-prep-members-custom-role-save"]')!.click()
+    await flush()
+
+    const patch = h.apiFetch.mock.calls.find(([url]) => url === roleUrl)
+    expect(JSON.parse(String((patch![1] as RequestInit).body))).toEqual({
+      permissionCodes: ['stock-prep:read', 'stock-prep:operate'],
+      expectedPermissionCodes: original,
+    })
+    expect(root.querySelector('[data-testid="stock-prep-members-error"]')?.textContent).toContain('重新读取')
+    expect(root.querySelector('[data-testid="stock-prep-members-notice"]')).toBeNull()
+    expect(root.querySelector<HTMLInputElement>(operate)!.checked).toBe(true)
+    expect(membersCalls()).not.toContain(MEMBERS_URL)
   })
 
   it('SMW-PAGE: the add-tables control only exists when project sheets can be listed', async () => {

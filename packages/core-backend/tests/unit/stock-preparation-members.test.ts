@@ -656,6 +656,52 @@ describe('stock-prep members port (S5b, R-39)', () => {
     expect([empty.status, empty.code]).toEqual([400, 'STOCK_PREP_CUSTOM_ROLE_PATCH_EMPTY'])
   })
 
+  it('SM-09: a stale second admin cannot remove the first admin’s new pull grant or rename the role', async () => {
+    const h = harness()
+    const expectedPermissionCodes = ['stock-prep:read']
+    const first = [...expectedPermissionCodes, 'stock-prep:operate', 'stock-prep:pull']
+    const saved = await h.port.updateCustomRole({ actorId: PLATFORM_ADMIN, roleId: CUSTOM, permissionCodes: first, expectedPermissionCodes })
+    expect(saved).toEqual({ roleId: CUSTOM, name: h.world.roles.get(CUSTOM)?.name, permissionCodes: first, added: first.slice(1), removed: [] })
+    const start = h.txStatements.length
+    const error = await refusal(h.port.updateCustomRole({
+      actorId: DELEGATED, roleId: CUSTOM, name: '另一个名字', permissionCodes: ['stock-prep:read', 'stock-prep:operate'], expectedPermissionCodes,
+    }))
+    expect([error.status, error.code, error.details]).toEqual([409, 'STOCK_PREP_CUSTOM_ROLE_PERMISSIONS_CONFLICT', {}])
+    const statements = h.txStatements.slice(start)
+    const lock = statements.indexOf(norm(STOCK_PREP_MEMBERS_ROLE_ROW_LOCK_SQL))
+    expect(lock).toBeGreaterThanOrEqual(0)
+    expect(statements.indexOf(norm(STOCK_PREP_MEMBERS_CUSTOM_ROLE_STATE_SQL))).toBeGreaterThan(lock)
+    expect(statements.some((sql) => /^(INSERT|UPDATE|DELETE)/.test(sql))).toBe(false)
+    expect(h.world.rolePermissions.filter((row) => row.role_id === CUSTOM).map((row) => row.permission_code)).toEqual(first)
+    expect(h.world.roles.get(CUSTOM)?.name).toBe(saved.name)
+    expect(h.invalidated).toEqual([MEMBER_IN])
+    expect(h.audits).toHaveLength(1)
+  })
+
+  it('SM-09: compares permission sets regardless of order or duplicates and distinguishes [] from omission', async () => {
+    const h = harness()
+    const input = { actorId: PLATFORM_ADMIN, roleId: CUSTOM }
+    const read = 'stock-prep:read'
+    const pull = 'stock-prep:pull'
+    for (const expectedPermissionCodes of [[], [pull]]) {
+      const stale = await refusal(h.port.updateCustomRole({ ...input, permissionCodes: [], expectedPermissionCodes }))
+      expect([stale.status, stale.code]).toEqual([409, 'STOCK_PREP_CUSTOM_ROLE_PERMISSIONS_CONFLICT'])
+    }
+    // A role the page may not change keeps its own explanation, also when its codes are sent back as the baseline.
+    const admin = { role_id: CUSTOM, permission_code: 'stock-prep:admin' }
+    h.world.rolePermissions.push(admin)
+    const protectedRole = await refusal(h.port.updateCustomRole({ ...input, permissionCodes: [], expectedPermissionCodes: [read, 'stock-prep:admin'] }))
+    expect([protectedRole.status, protectedRole.code]).toEqual([409, 'STOCK_PREP_CUSTOM_ROLE_HAS_PLATFORM_CODES'])
+    h.world.rolePermissions.splice(h.world.rolePermissions.indexOf(admin), 1)
+    const malformed = await refusal(h.port.updateCustomRole({ ...input, permissionCodes: [], expectedPermissionCodes: null }))
+    expect([malformed.status, malformed.details]).toEqual([400, { field: 'expectedPermissionCodes' }])
+    await h.port.updateCustomRole({ ...input, permissionCodes: [read, pull] })
+    const cleared = await h.port.updateCustomRole({ ...input, permissionCodes: [], expectedPermissionCodes: [read, pull, read] })
+    expect(cleared.removed).toEqual([pull, read])
+    const restored = await h.port.updateCustomRole({ ...input, permissionCodes: [read], expectedPermissionCodes: [] })
+    expect(restored.added).toEqual([read])
+  })
+
   it('SM-10: grant — one G1 call per sheet, in order; an absent role is 404 before any target is resolved', async () => {
     const h = harness()
     const t = targets([SHEET_A, SHEET_B], [SHEET_A])

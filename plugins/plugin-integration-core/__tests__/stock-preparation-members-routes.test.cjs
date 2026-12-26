@@ -324,6 +324,10 @@ async function main() {
       const granted = await call(h.routes, 'POST', TARGETS_PATH, { user, params: { roleId: ROLE }, body: { projectNos: [PROJECT] } })
       assert.equal(granted.statusCode, 200, `MR-03: ${user.id} adds a project sheet, got ${JSON.stringify(granted.body)}`)
       assert.deepEqual(h.port.calls[3], ['grantCustomRoleProjectSheets', { actorId: user.id, roleId: ROLE }])
+      const patch = { permissionCodes: [STOCK_PREP_READ], expectedPermissionCodes: [] }
+      const checked = await call(h.routes, 'PATCH', UPDATE_PATH, { user, params: { roleId: ROLE }, body: patch })
+      assert.equal(checked.statusCode, 200)
+      assert.deepEqual(h.port.calls.at(-1), ['updateCustomRole', { actorId: user.id, roleId: ROLE, ...patch }])
     }
   })
 
@@ -333,6 +337,7 @@ async function main() {
       ['GET', READ_PATH, { query: { tenantId: TENANT } }],
       ['POST', CREATE_PATH, { body: { name: 'x', permissionCodes: [], id: 'stock-prep_admin' } }],
       ['POST', CREATE_PATH, { body: { name: 'x', permissionCodes: [], roleId: 'stock-prep_c_0a1b2c3d' } }],
+      ['POST', CREATE_PATH, { body: { name: 'x', permissionCodes: [], expectedPermissionCodes: [] } }],
       ['PATCH', UPDATE_PATH, { params: { roleId: ROLE }, body: { name: 'x', members: ['u_x'] } }],
       ['POST', TARGETS_PATH, { params: { roleId: ROLE }, body: { projectNos: [PROJECT], sheetIds: ['sheet_x'] } }],
       ['POST', TARGETS_PATH, { params: { roleId: ROLE }, body: { projectNos: [PROJECT], level: 'admin' } }],
@@ -353,6 +358,7 @@ async function main() {
       { status: 403, code: 'ROLE_DELEGATION_SCOPE_REQUIRED' },
       { status: 400, code: 'STOCK_PREP_CUSTOM_ROLE_PLATFORM_CODE_FORBIDDEN' },
       { status: 403, code: 'STOCK_PREP_BUILTIN_ROLE_READ_ONLY' },
+      { status: 409, code: 'STOCK_PREP_CUSTOM_ROLE_PERMISSIONS_CONFLICT' },
       { status: 404, code: 'STOCK_PREP_MEMBERS_PAGE_DISABLED' },
     ]
     for (const refuse of refusals) {

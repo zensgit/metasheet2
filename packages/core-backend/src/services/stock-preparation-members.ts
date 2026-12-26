@@ -377,6 +377,14 @@ export function normalizeStockPrepCustomRoleCodes(raw: unknown): string[] {
   return out
 }
 
+/** Comparison only, never written. An entry that is not a code simply does not match the stored set. */
+function normalizeExpectedRoleCodes(raw: unknown): Set<unknown> {
+  if (!Array.isArray(raw) || raw.length > STOCK_PREP_CUSTOM_ROLE_MAX_CODES) {
+    throw new StockPrepMembersError(400, 'STOCK_PREP_CUSTOM_ROLE_CODES_INVALID', 'expectedPermissionCodes must be a short array of permission codes', { field: 'expectedPermissionCodes' })
+  }
+  return new Set(raw)
+}
+
 /**
  * The comparison form of a role name: Unicode-compatibility folded (full-width brackets and letters
  * become their ASCII forms), every space / invisible format character removed, lower-cased, and a
@@ -553,7 +561,7 @@ export interface StockPrepMembersGrantTarget {
 export interface StockPrepMembersPort {
   describe(input: { actorId: unknown }): Promise<Record<string, unknown>>
   createCustomRole(input: { actorId: unknown; name: unknown; permissionCodes: unknown }): Promise<Record<string, unknown>>
-  updateCustomRole(input: { actorId: unknown; roleId: unknown; name?: unknown; permissionCodes?: unknown }): Promise<Record<string, unknown>>
+  updateCustomRole(input: { actorId: unknown; roleId: unknown; name?: unknown; permissionCodes?: unknown; expectedPermissionCodes?: unknown }): Promise<Record<string, unknown>>
   grantCustomRoleProjectSheets(input: {
     actorId: unknown
     roleId: unknown
@@ -1159,11 +1167,14 @@ export function createStockPrepMembersPort(deps: StockPrepMembersDeps): StockPre
       return { roleId, name: roleName, permissionCodes: codes }
     },
 
-    async updateCustomRole({ actorId, roleId, name, permissionCodes }) {
+    async updateCustomRole({ actorId, roleId, name, permissionCodes, expectedPermissionCodes }) {
       assertEnabled()
       const id = assertStockPrepCustomRoleIdWritable(roleId)
       const nextName = name === undefined ? undefined : normalizeStockPrepCustomRoleName(name)
       const nextCodes = permissionCodes === undefined ? undefined : normalizeStockPrepCustomRoleCodes(permissionCodes)
+      const expectedCodes = nextCodes === undefined || expectedPermissionCodes === undefined
+        ? undefined
+        : normalizeExpectedRoleCodes(expectedPermissionCodes)
       if (nextName === undefined && nextCodes === undefined) {
         throw new StockPrepMembersError(400, 'STOCK_PREP_CUSTOM_ROLE_PATCH_EMPTY', 'name or permissionCodes is required')
       }
@@ -1187,7 +1198,14 @@ export function createStockPrepMembersPort(deps: StockPrepMembersDeps): StockPre
           // ONLY `stock-prep:*` rows are this port's to change (a role with any other row was refused
           // by loadWritableCustomRole above; the filter stays as a second fence).
           const currentStockPrep = current.codes.filter((code) => code.startsWith(`${STOCK_PREP_MEMBERS_NAMESPACE}:`))
-          added = nextCodes.filter((code) => !currentStockPrep.includes(code))
+          const currentSet = new Set(currentStockPrep)
+          // Older clients omit the baseline. An explicit [] still requires an empty role.
+          if (expectedCodes !== undefined && (
+            expectedCodes.size !== currentSet.size || currentStockPrep.some((code) => !expectedCodes.has(code))
+          )) {
+            throw new StockPrepMembersError(409, 'STOCK_PREP_CUSTOM_ROLE_PERMISSIONS_CONFLICT', 'Role permissions changed. Reload before saving.')
+          }
+          added = nextCodes.filter((code) => !currentSet.has(code))
           removed = currentStockPrep.filter((code) => !nextCodes.includes(code))
           if (removed.length > 0) {
             await query('DELETE FROM role_permissions WHERE role_id = $1 AND permission_code = ANY($2::text[])', [id, removed])
