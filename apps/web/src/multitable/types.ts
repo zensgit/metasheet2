@@ -1285,7 +1285,10 @@ export interface UpdateViewInput {
   sortInfo?: Record<string, unknown>
   groupInfo?: Record<string, unknown>
   hiddenFieldIds?: string[]
+  /** Replaces the whole config. */
   config?: Record<string, unknown>
+  /** Only the settings that changed; null removes one. columnWidths and aggregations merge per column. */
+  configPatch?: Record<string, unknown>
 }
 
 export interface CreateRecordInput {

@@ -178,7 +178,7 @@ vi.mock('../src/multitable/components/MetaGalleryView.vue', () => ({
     },
     emits: ['update-view-config'],
     setup(props, { emit }) {
-      galleryProbe.emitConfig = (config) => emit('update-view-config', { config })
+      galleryProbe.emitConfig = (config) => emit('update-view-config', { configPatch: config })
       return () => h('div', {
         'data-stub-MetaGalleryView': 'true', 'data-view-id': props.viewId, 'data-view-config': JSON.stringify(props.viewConfig),
         'data-view-locked-hint': props.viewSettingsLockedHint ?? '', 'data-refusals': String(props.viewConfigRefusals),
@@ -320,6 +320,7 @@ function setup(opts: {
       if (body.groupInfo !== undefined) current.groupInfo = body.groupInfo
       if (body.hiddenFieldIds !== undefined) current.hiddenFieldIds = body.hiddenFieldIds
       if (body.config !== undefined) current.config = body.config
+      if (body.configPatch !== undefined) current.config = { ...current.config, ...body.configPatch }
     }
   }
   // The GRID's writes (toolbar / header click / hidden columns) go through the shared multitableClient…
@@ -1060,7 +1061,7 @@ describe('MultitableWorkbench: a view whose shared settings this member may not 
     expect(env.updateView).toHaveBeenCalledTimes(1)
     gridTableProbe.emit!('set-frozen', ['fld_title'])
     await flushUi()
-    expect(env.workbenchUpdateView.mock.calls).toEqual([['view_grid', { config: { frozenLeftColumnIds: ['fld_title'] } }]])
+    expect(env.workbenchUpdateView.mock.calls).toEqual([['view_grid', { configPatch: { frozenLeftColumnIds: ['fld_title'] } }]])
     expect(showErrorSpy).not.toHaveBeenCalled()
   })
 
@@ -1088,7 +1089,7 @@ describe('MultitableWorkbench: a view whose shared settings this member may not 
     expect(galleryStub(container!).dataset).toMatchObject({ viewId: 'view_gal_b', viewLockedHint: '', refusals: '1', viewConfig: '{"columns":4}' })
     galleryProbe.emitConfig!({ columns: 3 })
     await flushUi()
-    expect(env.workbenchUpdateView.mock.calls).toEqual([['view_gal_b', { config: { columns: 3 } }]])
+    expect(env.workbenchUpdateView.mock.calls).toEqual([['view_gal_b', { configPatch: { columns: 3 } }]])
     expect(galleryStub(container!).dataset).toMatchObject({ refusals: '1', viewConfig: '{"columns":3}' })
 
     // A write the server refuses for any other reason counts too.
@@ -1199,7 +1200,7 @@ describe('MultitableWorkbench: a view whose shared settings this member may not 
     expect(gridStub(container!).dataset.sortLocked).toBe('false')
     gridTableProbe.emit!('set-frozen', ['fld_title'])
     await flushUi()
-    expect(env.workbenchUpdateView.mock.calls).toEqual([['view_grid', { config: { frozenLeftColumnIds: ['fld_title'] } }]])
+    expect(env.workbenchUpdateView.mock.calls).toEqual([['view_grid', { configPatch: { frozenLeftColumnIds: ['fld_title'] } }]])
     expect(showErrorSpy).not.toHaveBeenCalled()
     release()
     await flushUi()

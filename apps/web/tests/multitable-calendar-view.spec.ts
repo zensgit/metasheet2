@@ -39,7 +39,7 @@ describe('calendar field defaults', () => {
     const app = createApp({
       render: () => h(MetaCalendarView, {
         fields, rows: [], loading: false, viewConfig: viewConfig.value,
-        onUpdateViewConfig: ({ config }: { config: Record<string, unknown> }) => { viewConfig.value = config },
+        onUpdateViewConfig: ({ configPatch }: { configPatch: Record<string, unknown> }) => { viewConfig.value = { ...viewConfig.value, ...configPatch } },
       }),
     })
     app.mount(container)
@@ -179,7 +179,7 @@ describe('MetaCalendarView', () => {
     await nextTick()
 
     expect(updateViewConfig).toHaveBeenCalledWith({
-      config: expect.objectContaining({
+      configPatch: expect.objectContaining({
         dateFieldId: 'fld_start',
         endDateFieldId: 'fld_end',
         titleFieldId: 'fld_title',
@@ -851,7 +851,7 @@ describe('MetaCalendarView: in-place settings belong to one view and to a write 
     expect(changeButton(view.container).disabled).toBe(false)
     expect(changeButton(view.container).hasAttribute('title')).toBe(false)
     await changeControl(modeSelect(view.container), 'week')
-    expect(view.emitted).toEqual([{ config: config('when', 'week') }])
+    expect(view.emitted).toEqual([{ configPatch: config('when', 'week') }])
     expect(modeOf(view.container)).toBe('week')
     view.state.viewConfigRefusals += 1
     await nextTick()
@@ -864,7 +864,7 @@ describe('MetaCalendarView: in-place settings belong to one view and to a write 
     expect(dateFieldOf(view.container)).toBe('Until')
     expect(modeOf(view.container)).toBe('day')
     await changeControl(modeSelect(view.container), 'month')
-    expect(view.emitted[2]).toEqual({ config: config('until', 'month') })
+    expect(view.emitted[2]).toEqual({ configPatch: config('until', 'month') })
     view.unmount()
   })
 })

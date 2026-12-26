@@ -139,7 +139,7 @@ const emit = defineEmits<{
   (e: 'select-record', recordId: string): void
   (e: 'open-comments', recordId: string): void
   (e: 'create-record', data: Record<string, unknown>): void
-  (e: 'update-view-config', input: { config: Record<string, unknown> }): void
+  (e: 'update-view-config', input: { configPatch: Record<string, unknown> }): void
   (e: 'reparent-record', payload: { recordId: string; version: number; parentFieldId: string; parentRecordId: string | null }): void
 }>()
 
@@ -238,7 +238,7 @@ function emitConfigUpdate(next: Partial<Required<MetaHierarchyViewConfig>>) {
   })
   Object.assign(hierarchyDraft, normalized)
   pendingConfigKey.value = JSON.stringify(normalized)
-  emit('update-view-config', { config: normalized })
+  emit('update-view-config', { configPatch: normalized })
 }
 
 function onPickParentField(event: Event) {

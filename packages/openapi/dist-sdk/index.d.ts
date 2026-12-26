@@ -16670,7 +16670,12 @@ export interface paths {
                             [key: string]: unknown;
                         };
                         hiddenFieldIds?: string[];
+                        /** @description Replaces the whole stored config. Cannot be sent with configPatch. */
                         config?: {
+                            [key: string]: unknown;
+                        };
+                        /** @description Changes only the listed settings and keeps the rest. columnWidths and aggregations are merged per column. null removes a column's entry; for any other setting null is stored. */
+                        configPatch?: {
                             [key: string]: unknown;
                         };
                     };

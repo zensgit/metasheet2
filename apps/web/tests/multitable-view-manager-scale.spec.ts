@@ -83,13 +83,10 @@ describe('MetaViewManager scale formatting', () => {
     expect(updateSpy).toHaveBeenCalledTimes(1)
     const [viewId, payload] = updateSpy.mock.calls[0]
     expect(viewId).toBe('view_grid')
-    const config = payload.config as Record<string, unknown>
-    expect(Array.isArray(config.conditionalFormattingScaleRules)).toBe(true)
-    expect((config.conditionalFormattingScaleRules as unknown[]).length).toBe(1)
-    // operator rules preserved by the {...target.config} spread
-    expect(config.conditionalFormattingRules).toEqual([
-      { id: 'cfr_1', order: 0, fieldId: 'fld_amount', operator: 'gt', value: 5, style: { backgroundColor: '#fce4e4' }, enabled: true },
-    ])
+    expect(Object.keys(payload)).toEqual(['configPatch'])
+    // Only its own rules: the server keeps the operator rules.
+    expect(Object.keys(payload.configPatch)).toEqual(['conditionalFormattingScaleRules'])
+    expect(payload.configPatch.conditionalFormattingScaleRules).toHaveLength(1)
     app.unmount()
   })
 
@@ -137,9 +134,9 @@ describe('MetaViewManager scale formatting', () => {
     expect(updateSpy).toHaveBeenCalledTimes(1)
     const [viewId, payload] = updateSpy.mock.calls[0]
     expect(viewId).toBe('view_gallery')
-    const config = payload.config as Record<string, unknown>
-    // the bug: this key was dropped. Assert it survives the gallery config save.
-    expect(config.conditionalFormattingScaleRules).toEqual([scaleRule()])
+    // The server keeps every setting that is not sent, the scale rules among them.
+    expect(payload.config).toBeUndefined()
+    expect(Object.keys(payload.configPatch).sort()).toEqual(['cardSize', 'columns', 'coverFieldId', 'fieldIds', 'titleFieldId'])
     app.unmount()
   })
 
@@ -174,9 +171,9 @@ describe('MetaViewManager scale formatting', () => {
     await nextTick()
 
     expect(updateSpy).toHaveBeenCalledTimes(1)
-    const config = updateSpy.mock.calls[0][1].config as Record<string, unknown>
-    expect(config.conditionalFormattingScaleRules).toEqual([scaleRule()])
-    expect(Array.isArray(config.conditionalFormattingRules)).toBe(true)
+    const payload = updateSpy.mock.calls[0][1]
+    expect(Object.keys(payload)).toEqual(['configPatch'])
+    expect(Object.keys(payload.configPatch)).toEqual(['conditionalFormattingRules'])
     app.unmount()
   })
 })

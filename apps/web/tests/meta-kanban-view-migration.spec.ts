@@ -68,7 +68,7 @@ describe('MetaKanbanView — MtButton migration (UI-P2-1c batch6)', () => {
     expect(onUpdateViewConfig).toHaveBeenCalledTimes(1)
     expect(onUpdateViewConfig).toHaveBeenCalledWith(
       expect.objectContaining({
-        config: expect.objectContaining({ groupFieldId: null }),
+        configPatch: expect.objectContaining({ groupFieldId: null }),
       }),
     )
   })

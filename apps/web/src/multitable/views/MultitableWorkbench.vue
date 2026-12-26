@@ -1320,9 +1320,7 @@ import {
   parseColumnWidths,
   parseRowDensity,
   resolveActiveCollapsedKeysForFields,
-  mergeColumnWidths,
-  mergeRowDensity,
-  mergeGroupCollapse,
+  type GroupCollapseConfig,
 } from '../utils/view-display-prefs'
 import { resolveAiAvailability, useAiShortcut, type AiAvailabilityState } from '../composables/useAiShortcut'
 import { useAiBulkFill } from '../composables/useAiBulkFill'
@@ -5756,7 +5754,7 @@ async function onCreateView(input: {
 
 async function onUpdateView(viewId: string, input: {
   name?: string
-  config?: Record<string, unknown>
+  configPatch?: Record<string, unknown>
   filterInfo?: Record<string, unknown>
   sortInfo?: Record<string, unknown>
   groupInfo?: Record<string, unknown>
@@ -5770,7 +5768,7 @@ async function onUpdateView(viewId: string, input: {
 }
 
 async function onPersistActiveViewConfig(input: {
-  config?: Record<string, unknown>
+  configPatch?: Record<string, unknown>
   filterInfo?: Record<string, unknown>
   sortInfo?: Record<string, unknown>
   groupInfo?: Record<string, unknown>
@@ -5799,11 +5797,13 @@ async function onPersistActiveViewConfig(input: {
 const viewConfigRefusals = ref(0)
 const viewConfigEdits = new Map<string, { newest: number; open: number; refused: boolean; accepted: number; read: number }>()
 
-// frozen columns (left-prefix) — read via narrow helper; persist merges into view.config
+// Every view sends only the settings it edits (`configPatch`). Another member may have saved the rest of this view's config
+// since this page read it, and realtime events do not refresh it.
+// frozen columns (left-prefix) — read via narrow helper
 const activeFrozenLeftColumnIds = computed(() => parseFrozenIds(workbench.activeView.value?.config))
 function onSetFrozen(frozenLeftColumnIds: string[]) {
   void onPersistActiveViewConfig({
-    config: { ...(workbench.activeView.value?.config ?? {}), frozenLeftColumnIds },
+    configPatch: { frozenLeftColumnIds },
   })
 }
 
@@ -5812,7 +5812,7 @@ function onSetFrozen(frozenLeftColumnIds: string[]) {
 const activeFrozenTopRowCount = computed(() => parseFrozenTopRowCount(workbench.activeView.value?.config))
 function onSetFrozenRows(frozenTopRowCount: number) {
   void onPersistActiveViewConfig({
-    config: { ...(workbench.activeView.value?.config ?? {}), frozenTopRowCount },
+    configPatch: { frozenTopRowCount },
   })
 }
 
@@ -5825,19 +5825,22 @@ function onSetFrozenRows(frozenTopRowCount: number) {
 // A member who has canManageViews is refused only when this view's grant was lowered while it was open: they are told,
 // the stored values come back, and both reads below fetch the grant again, so the view is locked from then on.
 const displayPrefRollbacks = new Map<string, number>()
-async function persistDisplayPref(config: Record<string, unknown>) {
+/** Whether the server took the write. */
+async function persistDisplayPref(configPatch: Record<string, unknown>): Promise<boolean> {
   const viewId = workbench.activeViewId.value
-  if (!viewId) return
+  if (!viewId) return false
   // A locked view (see isSharedViewSettingsLocked): width / density / collapse stay local, the PATCH is not sent.
-  if (isSharedViewSettingsLocked(viewId)) return
+  if (isSharedViewSettingsLocked(viewId)) return false
   const rollbacks = displayPrefRollbacks.get(viewId) ?? 0
+  let saved = false
   try {
-    await workbench.client.updateView(viewId, { config })
+    await workbench.client.updateView(viewId, { configPatch })
+    saved = true
     await workbench.loadSheetMeta(workbench.activeSheetId.value)
   } catch (e: any) {
-    if (e?.code !== 'FORBIDDEN' || !caps.canManageViews.value || viewId !== workbench.activeViewId.value) return
+    if (e?.code !== 'FORBIDDEN' || !caps.canManageViews.value || viewId !== workbench.activeViewId.value) return saved
     // Sent before a refusal that has already put the stored values back: what is on screen now is newer.
-    if ((displayPrefRollbacks.get(viewId) ?? 0) !== rollbacks) return
+    if ((displayPrefRollbacks.get(viewId) ?? 0) !== rollbacks) return saved
     displayPrefRollbacks.set(viewId, rollbacks + 1)
     // A form or a record opened earlier left its own copy of the grant, which would win over the one read below.
     for (const held of [standaloneFormViewPermissions, deepLinkedRecordViewPermissions]) {
@@ -5845,11 +5848,13 @@ async function persistDisplayPref(config: Record<string, unknown>) {
     }
     showError(metaCoreLabel('view.settingsLocked', isZh.value))
     columnWidthOverrides.value = {}
+    unsavedColumnWidths.clear()
     seededDisplayPrefs = null
     seedDisplayPrefs()
     await workbench.loadSheetMeta(workbench.activeSheetId.value)
     await grid.loadViewData(grid.page.value.offset)
   }
+  return saved
 }
 
 // Column widths: persisted set merged with the live in-drag overrides (overrides win so a column
@@ -5858,12 +5863,19 @@ const activeColumnWidths = computed<Record<string, number>>(() => ({
   ...parseColumnWidths(workbench.activeView.value?.config),
   ...columnWidthOverrides.value,
 }))
+// Widths this member set in this view that the server has not taken yet. A failed write goes out again with the next one.
+const unsavedColumnWidths = new Map<string, number>()
+async function persistColumnWidths() {
+  const sent = [...unsavedColumnWidths]
+  if (!sent.length || !await persistDisplayPref({ columnWidths: Object.fromEntries(sent) })) return
+  for (const [id, width] of sent) if (unsavedColumnWidths.get(id) === width) unsavedColumnWidths.delete(id)
+}
 let columnWidthPersistTimer: ReturnType<typeof setTimeout> | null = null
 function onSetColumnWidth(fieldId: string, width: number) {
   // Instant local feedback (fires per-mousemove during a drag — MetaFieldHeader has no resize-end).
   columnWidthOverrides.value = { ...columnWidthOverrides.value, [fieldId]: width }
-  // Debounced trailing persist: one drag = one server write. Build the merge from the AUTHORITATIVE
-  // local widths (persisted ∪ overrides) so rapid writes are immune to a stale activeView.config.
+  unsavedColumnWidths.set(fieldId, width)
+  // Debounced trailing persist: one drag = one server write.
   if (columnWidthPersistTimer) clearTimeout(columnWidthPersistTimer)
   // Capture the view the drag belongs to: if the user switches views before the debounce elapses,
   // the reseed watch has already cleared the overrides for the OLD view — firing now would both drop
@@ -5872,14 +5884,14 @@ function onSetColumnWidth(fieldId: string, width: number) {
   columnWidthPersistTimer = setTimeout(() => {
     columnWidthPersistTimer = null
     if (workbench.activeViewId.value !== viewIdAtArm) return
-    void persistDisplayPref(mergeColumnWidths(workbench.activeView.value?.config, activeColumnWidths.value))
+    void persistColumnWidths()
   }, COLUMN_WIDTH_PERSIST_DEBOUNCE_MS)
 }
 
 // Row density: optimistic local ref (set instantly), persist in the background.
 function onSetRowDensity(next: RowDensity) {
   rowDensity.value = next
-  void persistDisplayPref(mergeRowDensity(workbench.activeView.value?.config, next))
+  void persistDisplayPref({ rowDensity: next })
 }
 
 // Group collapse: collapsedGroupKeys is controlled child state; flipping a COMPOSITE path key persists
@@ -5894,13 +5906,12 @@ function onToggleGroup(key: string) {
   const nextKeys = [...set]
   collapsedGroupKeys.value = nextKeys
   const fieldIds = grid.groupFieldIds.value
-  void persistDisplayPref(
-    mergeGroupCollapse(workbench.activeView.value?.config, {
-      fieldId: fieldIds[0] ?? undefined,
-      fieldIds: fieldIds.length ? [...fieldIds] : undefined,
-      collapsedKeys: nextKeys,
-    }),
-  )
+  const groupCollapse: GroupCollapseConfig = {
+    fieldId: fieldIds[0] ?? undefined,
+    fieldIds: fieldIds.length ? [...fieldIds] : undefined,
+    collapsedKeys: nextKeys,
+  }
+  void persistDisplayPref({ groupCollapse })
 }
 
 // Seed + re-seed local display-pref state from the active view's config. Watches config (not just
@@ -5930,7 +5941,10 @@ watch(
 // Clear in-drag width overrides ONLY on a view switch (so view A's widths can't bleed into view B).
 // Deliberately NOT keyed on groupFieldId: a regroup mid-drag must not snap the column back — the
 // persisted widths still apply through `parseColumnWidths`, and the override stays live until release.
-watch(() => workbench.activeViewId.value, () => { columnWidthOverrides.value = {} })
+watch(() => workbench.activeViewId.value, () => {
+  columnWidthOverrides.value = {}
+  unsavedColumnWidths.clear()
+})
 
 // aggregation footer (#4-3b-1): SERVER-RESPONSE ONLY — never compute aggregates from local rows
 const aggregateValues = ref<Record<string, { fn: string; value: number }>>({})
@@ -6110,11 +6124,8 @@ async function onSetGroupFields(fieldIds: string[]) {
   await loadAggregates()
 }
 function onSetAggregation(payload: { fieldId: string; fn: string | null }) {
-  const next = { ...activeAggregationConfig.value }
-  if (payload.fn) next[payload.fieldId] = payload.fn
-  else delete next[payload.fieldId]
   void onPersistActiveViewConfig({
-    config: { ...(workbench.activeView.value?.config ?? {}), aggregations: next },
+    configPatch: { aggregations: { [payload.fieldId]: payload.fn || null } },
   })
   // the watch on activeAggregationConfig re-fires loadAggregates once the persisted view reloads
 }
@@ -6124,6 +6135,7 @@ async function updateViewInternal(
   input: {
     name?: string
     config?: Record<string, unknown>
+    configPatch?: Record<string, unknown>
     filterInfo?: Record<string, unknown>
     sortInfo?: Record<string, unknown>
     groupInfo?: Record<string, unknown>
@@ -7188,7 +7200,7 @@ async function onInstallTemplate(template: MetaTemplate) {
 function onPrint() { window.print() }
 
 // --- Column auto-fit ---
-// Auto-fit computes every visible column's width, then persists ONE merged config write (not N) —
+// Auto-fit computes every visible column's width, then persists ONE write (not N) —
 // so a single button press is one PATCH, not one-per-column. Overrides update instantly for feedback.
 function onAutoFitColumns() {
   const fields = grid.visibleFields.value
@@ -7205,7 +7217,8 @@ function onAutoFitColumns() {
   // Cancel any pending per-drag debounce: this batch supersedes it.
   if (columnWidthPersistTimer) { clearTimeout(columnWidthPersistTimer); columnWidthPersistTimer = null }
   columnWidthOverrides.value = { ...columnWidthOverrides.value, ...fitted }
-  void persistDisplayPref(mergeColumnWidths(workbench.activeView.value?.config, activeColumnWidths.value))
+  for (const [id, width] of Object.entries(fitted)) unsavedColumnWidths.set(id, width)
+  void persistColumnWidths()
 }
 
 // --- Field reorder ---

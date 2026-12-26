@@ -287,6 +287,60 @@ describe('Multitable view config API', () => {
     }))
   })
 
+  describe('configPatch changes only the settings it names', () => {
+    const stored = {
+      conditionalFormattingRules: [{ id: 'r1', fieldId: 'fld_status', operator: 'eq', value: 'done', style: { backgroundColor: '#ffffff' } }],
+      frozenLeftColumnIds: ['fld_title'], columnWidths: { fld_title: 100, fld_owner: 90 }, aggregations: { fld_title: 'count' }, rowDensity: 'compact',
+    }
+    async function patchView(body: Record<string, unknown>) {
+      let saved: Record<string, unknown> | undefined
+      const { app } = await createApp({
+        tokenPerms: ['multitable:write'],
+        queryHandler: async (sql, params) => {
+          if (sql.includes('SELECT sp.sheet_id, sp.perm_code, sp.subject_type')) return { rows: [] }
+          if (sql.includes('config FROM meta_views WHERE id = $1')) {
+            // Only the locked read sees what another member saved meanwhile.
+            const config = sql.includes('FOR NO KEY UPDATE') ? stored : { rowDensity: 'stale' }
+            return { rows: [{ id: 'view_grid', sheet_id: 'sheet_ops', name: 'Grid', type: 'grid', filter_info: {}, sort_info: {}, group_info: {}, hidden_field_ids: [], config }] }
+          }
+          const allowed = matchAllowedFieldQueries(sql, params, { sheet_ops: SHEET_OPS_FIELDS })
+          if (allowed) return allowed
+          if (sql.includes('UPDATE meta_views')) {
+            saved = JSON.parse(String(params?.[7]))
+            return { rows: [], rowCount: 1 }
+          }
+          if (/FROM meta_sheets WHERE id = ANY[\s\S]*base_id/i.test(sql)) return { rows: [] }
+          throw new Error(`Unhandled SQL in test: ${sql}`)
+        },
+      })
+      const response = await request(app).patch('/api/multitable/views/view_grid').send(body)
+      return { status: response.status, saved }
+    }
+
+    test('merges widths and totals per column and keeps what others saved', async () => {
+      const widths = await patchView({ configPatch: { columnWidths: { fld_owner: 200 } } })
+      expect(widths.status).toBe(200)
+      expect(widths.saved).toMatchObject({ ...stored, conditionalFormattingRules: [{ id: 'r1' }], columnWidths: { fld_title: 100, fld_owner: 200 } })
+      expect((await patchView({ configPatch: { aggregations: { fld_title: null, fld_owner: 'count' } } })).saved)
+        .toMatchObject({ columnWidths: stored.columnWidths, aggregations: { fld_owner: 'count' }, rowDensity: 'compact' })
+    })
+
+    test('replaces any other setting as a whole, and stores null', async () => {
+      const { saved } = await patchView({ configPatch: { frozenLeftColumnIds: [], groupFieldId: null } })
+      expect(saved).toMatchObject({ frozenLeftColumnIds: [], groupFieldId: null, rowDensity: 'compact', columnWidths: stored.columnWidths })
+    })
+
+    test('config still replaces everything, and the two cannot be sent together', async () => {
+      expect((await patchView({ config: { rowDensity: 'expanded' } })).saved).toEqual({ rowDensity: 'expanded' })
+      expect(await patchView({ config: {}, configPatch: {} })).toEqual({ status: 400, saved: undefined })
+    })
+
+    test('the merged result goes through the same checks', async () => {
+      const rules = Array.from({ length: 200 }, (_, index) => ({ id: `r${index}`, fieldId: 'fld_status', operator: 'eq', value: 'x' }))
+      expect(await patchView({ configPatch: { conditionalFormattingRules: rules } })).toEqual({ status: 400, saved: undefined })
+    })
+  })
+
   // #6084/#6110: these characterize the PRE-EXISTING backend contract for groupInfo that the web-only fix
   // (#6110) relies on — they do NOT pin the regression itself. `parsed.data.groupInfo ?? normalizeJson(row.
   // group_info)` already treats an explicit `{}` as present (it is not nullish) and clears the stored value;

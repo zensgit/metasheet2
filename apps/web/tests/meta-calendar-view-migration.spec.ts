@@ -92,7 +92,7 @@ describe('MetaCalendarView — MtButton/MtIconButton migration (UI-P2-1c batch6)
     btn.click()
     expect(onUpdateViewConfig).toHaveBeenCalledTimes(1)
     expect(onUpdateViewConfig).toHaveBeenCalledWith({
-      config: expect.objectContaining({ dateFieldId: null }),
+      configPatch: expect.objectContaining({ dateFieldId: null }),
     })
   })
 
