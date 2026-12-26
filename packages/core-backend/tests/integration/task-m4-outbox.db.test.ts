@@ -490,7 +490,10 @@ describe('M4-b: recipients (RULED(2026-10-07): [R05] [D13])', () => {
     })
     const first = await send()
     const rows = await outboxOf(f.taskId)
-    expect(rows.length).toBeGreaterThan(0)
+    const expected: Array<[string, string, string]> = [
+      [f.a, 'assignee', 'commented'], [f.b, 'assignee', 'commented'], [f.creator, 'creator', 'commented'],
+    ]
+    expect(await recipientsOf(f.taskId)).toEqual(expected.sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0)))
     for (const again of await Promise.all([send(), send()])) expect(again).toEqual(first)
     expect(await outboxOf(f.taskId)).toEqual(rows)
   })
