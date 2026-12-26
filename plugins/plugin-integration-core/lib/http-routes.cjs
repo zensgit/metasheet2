@@ -14343,9 +14343,8 @@ function requireStockPreparationAudit() {
       const store = requireStockPreparationProjectTargetLifecycle()
       await requireStockPreparationAuditVocabulary(audit, STOCK_PREPARATION_PROJECT_TARGET_ARCHIVE_AUDIT_ACTION, '088', tenantId)
       const actor = user.id || user.email
-      const archived = await store.archive({ tenantId, projectNo, expectedTargetId, actorId: actor })
       const archived = await withProjectLifecycleLease(store, tenantId, projectNo, (fence) =>
-        store.archive({ tenantId, projectNo, actorId: actor, fence }))
+        store.archive({ tenantId, projectNo, expectedTargetId, actorId: actor, fence }))
       await audit.append({
         tenantId,
         projectId: projectNo,
@@ -14378,9 +14377,8 @@ function requireStockPreparationAudit() {
       const store = requireStockPreparationProjectTargetLifecycle()
       await requireStockPreparationAuditVocabulary(audit, STOCK_PREPARATION_PROJECT_TARGET_RESTORE_AUDIT_ACTION, '088', tenantId)
       const actor = user.id || user.email
-      const restored = await store.restore({ tenantId, projectNo, expectedTargetId, actorId: actor })
       const restored = await withProjectLifecycleLease(store, tenantId, projectNo, (fence) =>
-        store.restore({ tenantId, projectNo, actorId: actor, fence }))
+        store.restore({ tenantId, projectNo, expectedTargetId, actorId: actor, fence }))
       await audit.append({
         tenantId,
         projectId: projectNo,
