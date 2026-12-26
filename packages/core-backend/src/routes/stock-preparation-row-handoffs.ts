@@ -1,8 +1,10 @@
+import { isDeepStrictEqual } from 'node:util'
 import { Router, type NextFunction, type Request, type Response } from 'express'
 import { z } from 'zod'
 import { poolManager } from '../integration/db/connection-pool'
 import type { QueryFn, RecordWriteService } from '../multitable/record-write-service'
 import { canEditWhileLocked, lockableFromRow, type LockGuardRow } from '../multitable/record-lock'
+import { readRecordVersionRange } from '../multitable/record-version-range'
 import { assertSheetLiveForUpdate, SheetNotLiveError } from '../multitable/sheet-liveness'
 import {
   ensureRecordWriteAllowed,
@@ -349,6 +351,45 @@ async function inspectRecords(q: QueryFn, s: Scope, ids: string[], lock: boolean
       ]
     }),
   )
+}
+
+// Called only for a stale, outcome-only submission while holding the record lock.
+// A plugin refresh can patch every PLM column, even those whose values did not change.
+async function sameHandoffMaterial(q: QueryFn, s: Scope, row: RecordRow, expected: number) {
+  const distance = row.version - expected
+  if (distance <= 0 || distance > 500) return false
+  const { revisions, markers } = await readRecordVersionRange(q, {
+    sheetId: s.sheet, recordId: row.id, afterVersion: expected, uptoVersion: row.version,
+  })
+  const events = [...revisions, ...markers].sort((a, b) => a.version - b.version)
+  if (events.length !== distance || events.some((event, i) => event.version !== expected + i + 1)
+    || markers.some(m => m.kind !== 'lock' && m.kind !== 'unlock')
+    || revisions.some(r => r.action !== 'update')) return false
+  if (!revisions.length) return true
+
+  // Keep unknown columns (including customer extensions) in the comparison. Only
+  // refresh bookkeeping, ordering and modification stamps are immaterial.
+  const ignored = new Set([
+    'lastPlmRefreshRunId', 'lastPlmRefreshAt', 'lastPlmRefreshDecision', 'lastPlmConflictSummary',
+    'firstPullBatch', 'pullBatch', 'ext_componentSortNo', 'ext_parentSortNo',
+  ].map(key => getObjectFieldId(s.projectId, s.objectId, key)))
+  const stamps = await q("SELECT id FROM meta_fields WHERE sheet_id=$1 AND type IN ('lastModifiedTime','lastModifiedBy')", [s.sheet])
+  for (const field of stamps.rows as { id: string }[]) ignored.add(field.id)
+  const prior = (await q(
+    'SELECT action, snapshot FROM meta_record_revisions WHERE sheet_id=$1 AND record_id=$2 AND version=$3 LIMIT 2',
+    [s.sheet, row.id, expected],
+  )).rows as { action: string; snapshot: Record<string, unknown> | null }[]
+  // A lock marker or a legacy row may have no snapshot at the opened version.
+  // In that case every intervening update must name only bookkeeping columns.
+  if (!prior.length) return revisions.every(r => r.changedFieldIds.length > 0 && r.changedFieldIds.every(id => ignored.has(id)))
+  if (prior.length !== 1 || !['create', 'update'].includes(prior[0].action)) return false
+  const before = prior[0].snapshot
+  if (!before || typeof before !== 'object' || Array.isArray(before)) return false
+  const keys = new Set([...Object.keys(before), ...Object.keys(row.data)])
+  for (const id of keys) {
+    if (!ignored.has(id) && !isDeepStrictEqual(before[id], row.data[id])) return false
+  }
+  return true
 }
 
 async function admitHandoffSelection(q: QueryFn, s: Scope, ids: string[]) {
@@ -805,9 +846,15 @@ export function stockPreparationRowHandoffsRouter(deps: Dependencies): Router {
           if (!selected) conflict('所选步骤尚未办理或不可更正')
           targetStep = selected
         }
+        // Legacy result-only clients have no record version. Field edits always
+        // require the exact version, including in the record writer below.
+        if ((input.action === 'save' || input.action === 'correct' || input.action === 'skip')
+          && input.recordVersion !== undefined && input.recordVersion !== r.row.version
+          && (input.data || !(await sameHandoffMaterial(tx, authorized, r.row, input.recordVersion)))) {
+          throw new HandoffRefusal(409, 'STOCK_PREP_HANDOFF_MATERIAL_CHANGED', '物料已变化，请核对最新内容后再提交')
+        }
         let prior: Record<string, unknown> | null = null
         if (input.data) {
-          if (input.recordVersion !== r.row.version) conflict('物料已被修改，请刷新后再操作')
           const ctx = await deps.context(
             req,
             tx,
