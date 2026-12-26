@@ -786,7 +786,8 @@ async function readPages(adapter, object, normalizedFilters, options, stats, bef
     const bridge = options.sourceKind === 'bridge:legacy-sql-readonly' || stat.source === 'bridge:legacy-sql-readonly'
     const limit = metadata?.limit === undefined && !bridge ? Math.min(input.limit, MAX_READ_LIMIT) : metadata?.limit
     const next = result?.nextCursor
-    const canContinue = result?.done !== true && typeof next === 'string' && next.trim() !== '' && !cursors.has(next)
+    const claimsMore = result?.done !== true && Boolean(next)
+    const canContinue = claimsMore && typeof next === 'string' && next.trim() !== '' && !cursors.has(next)
     // A legacy done:true proves nothing at the bound. Only an explicit negative lookahead
     // can finish a full page without a continuation. A larger job cannot repair this read.
     const invalidBound = !Number.isInteger(limit) || limit < 1 || limit > input.limit || records.length > limit
@@ -831,7 +832,8 @@ async function readPages(adapter, object, normalizedFilters, options, stats, bef
         page,
       })
     }
-    if (!canContinue) break
+    // A short page that repeats its cursor still claims more. Read on to the page bound, never call it complete.
+    if (!claimsMore) break
     cursors.add(next)
     cursor = next
   }
