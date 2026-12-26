@@ -3051,6 +3051,11 @@ onMounted(loadPageForReader)
   white-space: pre-wrap;
 }
 
+/* The template drops the line breaks between these elements, so without a margin they touch. */
+.tasks-view__comment-body ~ * {
+  margin-left: 8px;
+}
+
 .tasks-view__columns {
   display: grid;
   grid-template-columns: minmax(200px, 240px) minmax(0, 1fr);
