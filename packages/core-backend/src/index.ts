@@ -442,8 +442,7 @@ import { adminOrgsRouter } from './routes/admin-orgs'
 import { MULTI_ORG_LATCHED_EXIT_CODE, MultiOrgFence } from './org/multi-org-fence'
 import { multiOrgFenceMiddleware } from './routes/multi-org-fence-middleware'
 import { strictSessionOrgMiddleware } from './routes/strict-session-org-middleware'
-import { actingOrgOf } from './org/acting-org'
-import { isMultiOrgStrict, isRequestStrict, readMultiOrgLatch, type MultiOrgLatch } from './org/multi-org-mode'
+import { isMultiOrgStrict, readMultiOrgLatch, type MultiOrgLatch } from './org/multi-org-mode'
 import { secretManager } from './security/SecretManager'
 import { adminDirectoryLocalRouter } from './routes/admin-directory-local'
 import { adminDirectoryDepartmentBindingsRouter } from './routes/admin-directory-department-bindings'
@@ -2243,7 +2242,7 @@ export class MetaSheetServer {
 
     this.app.use((req: Request, _res: Response, next: NextFunction) => {
       // Strict mode seeds the tenant context from the verified claim alone (MO-S1).
-      const claim = isRequestStrict(req) ? actingOrgOf(req) : req.user?.tenantId
+      const claim = req.user?.tenantId
       const tenantId = typeof claim === 'string' && claim.trim().length > 0 ? claim.trim() : undefined
       if (!tenantId) {
         return next()
