@@ -1103,6 +1103,7 @@ const {
 // its own — which is how the platform/consultant side stays out of this surface.
 const {
   StockPreparationOperatorScopeError,
+  normalizeExplicitTenantId,
   resolveOperatorValueScope,
   resolveProvenOwnTenant,
   __internals: { ownTenantId, principalActorId },
@@ -1271,7 +1272,7 @@ function sendError(res, error) {
 // a fact about the sheet, so it runs this wall first (#6121). A second copy of the fact-gathering
 // would be a second place for "registry, then derived id" to drift; a change to how ownership is
 // established must land in every route at once or in none.
-async function assertStockPreparationTargetBelongsToTenant({ provisioning, targetProjectId, target, wall } = {}) {
+async function assertStockPreparationTargetBelongsToTenant({ provisioning, targetProjectId, target, wall, logger } = {}) {
   if (!wall || !wall.refusalCodes || !wall.portUnavailableCode) {
     // A programming error, never a request-shaped one: every caller passes a frozen wall below.
     throw new Error('assertStockPreparationTargetBelongsToTenant requires a tenant-wall vocabulary')
@@ -1281,21 +1282,35 @@ async function assertStockPreparationTargetBelongsToTenant({ provisioning, targe
   if (!boundSheetId || !objectId) {
     throw new HttpRouteError(409, wall.refusalCodes[CARRY_TARGET_OWNERSHIP_STATES.UNBOUND], CARRY_TARGET_OWNERSHIP_MESSAGES[CARRY_TARGET_OWNERSHIP_STATES.UNBOUND], { objectId: objectId || null })
   }
-  // REACHABLE, and deliberately so: the caller hands this the RAW host surface rather than a helper
-  // that has already refused on its own terms, so a host without the ownership port fails here, with
-  // the code that names what is missing, instead of behind a generic provisioning 503.
-  if (!provisioning || typeof provisioning.isSheetOwnedByProject !== 'function') {
+  // Only a completed registry miss permits the legacy derived-id fallback. A host exception
+  // can carry a status, code and private details that would otherwise look like a typed refusal.
+  let ownedByProject
+  let derivedSheetId = ''
+  let reason = 'registry_failed'
+  try {
+    if (typeof provisioning?.isSheetOwnedByProject === 'function') {
+      ownedByProject = await provisioning.isSheetOwnedByProject(boundSheetId, targetProjectId) === true
+      if (!ownedByProject) {
+        reason = 'derivation_failed'
+        if (typeof provisioning.getObjectSheetId === 'function') {
+          derivedSheetId = String(await provisioning.getObjectSheetId(targetProjectId, objectId) || '')
+        }
+      }
+    }
+  } catch {
+    // Table actions keep their generic 500 and route logging. Never pass a host error
+    // carrying its own status or details to the wrapper as a typed refusal.
+    if (wall === STOCK_PREPARATION_TARGET_TENANT_WALLS.tableAction) {
+      throw new Error(STOCK_PREPARATION_ROUTE_FAILED_MESSAGE)
+    }
+    writeStockPrepDiagnostic(logger, 'warn', '[plugin-integration-core] stock-preparation target ownership check failed',
+      () => ({ operation: wall.label, reason }))
+    throw new HttpRouteError(503, 'STOCK_PREPARATION_TARGET_OWNERSHIP_UNAVAILABLE', 'target sheet ownership could not be verified')
+  }
+  if (ownedByProject === undefined) {
     throw new HttpRouteError(501, wall.portUnavailableCode, `the ${wall.label} tenant check requires multitable.provisioning.isSheetOwnedByProject`, { requiredMethods: ['isSheetOwnedByProject'] })
   }
-  const ownedByProject = await provisioning.isSheetOwnedByProject(boundSheetId, targetProjectId) === true
-  // The derived id is the ONLY fallback evidence, and it is gathered only when ownership was not
-  // proven — a pure hash, no IO. THE VERDICT ITSELF IS NOT DECIDED HERE: it comes from
-  // `decideCarryTargetOwnership`, the same function the deploy-time preflight calls, so what an
-  // operator was warned about and what their click returns cannot drift apart.
-  const derive = !ownedByProject && typeof provisioning.getObjectSheetId === 'function'
-    ? provisioning.getObjectSheetId
-    : null
-  const derivedSheetId = derive ? String(derive.call(provisioning, targetProjectId, objectId) || '') : ''
+  // The deployment preflight shares this same verdict.
   const verdict = decideCarryTargetOwnership({ boundSheetId, objectId, ownedByProject, derivedSheetId })
   if (verdict.ok) return
   throw new HttpRouteError(409, wall.refusalCodes[verdict.state], CARRY_TARGET_OWNERSHIP_MESSAGES[verdict.state], { objectId })
@@ -1340,16 +1355,16 @@ function assertTableActionTargetBelongsToTenant({ provisioning, targetProjectId,
   return assertStockPreparationTargetBelongsToTenant({ provisioning, targetProjectId, target, wall: STOCK_PREPARATION_TARGET_TENANT_WALLS.tableAction })
 }
 
-function assertCarryTargetBelongsToTenant({ provisioning, targetProjectId, target } = {}) {
-  return assertStockPreparationTargetBelongsToTenant({ provisioning, targetProjectId, target, wall: STOCK_PREPARATION_TARGET_TENANT_WALLS.carry })
+function assertCarryTargetBelongsToTenant({ provisioning, targetProjectId, target, logger } = {}) {
+  return assertStockPreparationTargetBelongsToTenant({ provisioning, targetProjectId, target, logger, wall: STOCK_PREPARATION_TARGET_TENANT_WALLS.carry })
 }
 
-function assertPrepLineExportTargetBelongsToTenant({ provisioning, targetProjectId, target } = {}) {
-  return assertStockPreparationTargetBelongsToTenant({ provisioning, targetProjectId, target, wall: STOCK_PREPARATION_TARGET_TENANT_WALLS.prepLineExport })
+function assertPrepLineExportTargetBelongsToTenant({ provisioning, targetProjectId, target, logger } = {}) {
+  return assertStockPreparationTargetBelongsToTenant({ provisioning, targetProjectId, target, logger, wall: STOCK_PREPARATION_TARGET_TENANT_WALLS.prepLineExport })
 }
 
-function assertHandoffAdvanceTargetBelongsToTenant({ provisioning, targetProjectId, target } = {}) {
-  return assertStockPreparationTargetBelongsToTenant({ provisioning, targetProjectId, target, wall: STOCK_PREPARATION_TARGET_TENANT_WALLS.handoffAdvance })
+function assertHandoffAdvanceTargetBelongsToTenant({ provisioning, targetProjectId, target, logger } = {}) {
+  return assertStockPreparationTargetBelongsToTenant({ provisioning, targetProjectId, target, logger, wall: STOCK_PREPARATION_TARGET_TENANT_WALLS.handoffAdvance })
 }
 
 // One message per refusing state. Values-free: they name no sheet id and no project id.
@@ -1726,12 +1741,9 @@ function resolveAuthUserTenantId(req) {
 }
 
 function collectExplicitTenantIds(req, input = {}) {
-  const body = requestBody(req)
-  const query = requestQuery(req)
-  const params = requestParams(req)
-  return [input.tenantId, body && body.tenantId, query && query.tenantId, params && params.tenantId]
-    .filter((value) => typeof value === 'string' && value.trim().length > 0)
-    .map((value) => value.trim())
+  return [input.tenantId, requestBody(req).tenantId, requestQuery(req).tenantId, requestParams(req).tenantId]
+    .map(normalizeExplicitTenantId)
+    .filter(Boolean)
 }
 
 // Write-bearing C6 Apply and private adapter-config mutation derive tenant from the
@@ -13498,6 +13510,7 @@ function requireStockPreparationAudit() {
       // approval bookkeeping in the caller's project is never consulted for a write into another
       // tenant's sheet.
       await assertCarryTargetBelongsToTenant({
+        logger: routeLogger,
         // The RAW host surface, not `getMultitableProvisioning()`: that helper throws its own generic
         // 503 when provisioning is absent or lacks `findObjectSheet`, which would mask this check's
         // own typed 501 about the ownership port it actually needs.
@@ -16310,6 +16323,7 @@ function requireStockPreparationAudit() {
       // is refused 409 with ZERO records IO, no audit row and no workbook. The staging project is
       // derived from the RESOLVED scope and nothing in the request; one registry read, no records.
       await assertPrepLineExportTargetBelongsToTenant({
+        logger: routeLogger,
         // The RAW host surface, as on the carry route: `getMultitableProvisioning()` would throw its
         // own generic 503 for a host lacking `findObjectSheet`, masking this check's typed 501 about
         // the ownership port it actually needs.
@@ -16977,6 +16991,7 @@ function requireStockPreparationAudit() {
       // nothing in the request, exactly as the export derives it, so the claimless (demo-machine)
       // shape is walled on the directory-vouched tenant just as the claim-bearing one is.
       await assertHandoffAdvanceTargetBelongsToTenant({
+        logger: routeLogger,
         // The RAW host surface, as on the carry and the export: `getMultitableProvisioning()` would
         // throw its own generic 503 for a host lacking `findObjectSheet`, masking this check's typed
         // 501 about the ownership port it actually needs.

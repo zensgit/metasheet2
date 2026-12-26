@@ -423,6 +423,16 @@ class StockPreparationOperatorScopeError extends Error {
   }
 }
 
+// Some callers represent an omitted tenant with null. Reject other non-strings
+// before coercion, even if their string representation would match the principal.
+function normalizeExplicitTenantId(value) {
+  if (value === undefined || value === null) return ''
+  if (typeof value !== 'string') {
+    throw new StockPreparationOperatorScopeError(403, 'OPERATOR_SCOPE_TENANT_MISMATCH', 'tenant scope mismatch')
+  }
+  return value.trim()
+}
+
 /**
  * The caller's flattened permission list, in the SAME shape http-routes.cjs's `listUserPermissions`
  * produces (real codes plus synthesized `role:<x>` pseudo-codes). Kept here so this module can be
@@ -528,7 +538,7 @@ async function resolveProvenOwnTenant({
   }
 
   for (const explicit of explicitTenantIds) {
-    const candidate = optionalString(explicit)
+    const candidate = normalizeExplicitTenantId(explicit)
     if (candidate && candidate !== tenantId) {
       throw new StockPreparationOperatorScopeError(403, 'OPERATOR_SCOPE_TENANT_MISMATCH', 'tenant scope mismatch')
     }
@@ -642,6 +652,7 @@ async function resolveOperatorValueScope({
 module.exports = {
   OPERATOR_VALUE_TIER,
   StockPreparationOperatorScopeError,
+  normalizeExplicitTenantId,
   resolveOperatorValueScope,
   resolveProvenOwnTenant,
   __internals: {

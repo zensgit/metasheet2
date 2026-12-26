@@ -199,7 +199,10 @@ function mount({ boundSheet = HAND_BOUND_SHEET, objectId, registry = { [HAND_BOU
     if (port !== 'no-port') {
       provisioning.isSheetOwnedByProject = async (sheetId, projectId) => {
         registryCalls.push({ sheetId, projectId })
-        if (port === 'throws') throw new Error('ownership registry read failed (fixture)')
+        // A host error with a status looks typed to the generic route error mapper.
+        if (port === 'throws') throw Object.assign(new Error(A_MATERIAL), {
+          status: 502, code: 'HOST_FAILURE', details: { diagnostic: A_SPEC },
+        })
         return Object.prototype.hasOwnProperty.call(registry, sheetId) && registry[sheetId] === projectId
       }
     }
@@ -255,8 +258,14 @@ function mount({ boundSheet = HAND_BOUND_SHEET, objectId, registry = { [HAND_BOU
     },
   }
   services.stockPreparationProjectWriteLock = createInMemoryProjectWriteLock({ timers: 'real' }).lock
-  httpRoutes.registerIntegrationRoutes({ context, services: withRefreshGovernance(services), logger: { info() {}, warn() {}, error() {} } })
-  return { routes, recordsReads, registryCalls, deriveCalls, directoryCalls, auditAppends, xlsxCalls }
+  const warnings = []
+  const logger = {
+    info() {}, error() {},
+    warn(...args) { warnings.push(args) },
+    logWithoutRequestContext(level, ...args) { if (level === 'warn') warnings.push(args) },
+  }
+  httpRoutes.registerIntegrationRoutes({ context, services: withRefreshGovernance(services), logger })
+  return { routes, recordsReads, registryCalls, deriveCalls, directoryCalls, auditAppends, xlsxCalls, warnings }
 }
 
 function createResponse() {
@@ -516,7 +525,7 @@ async function main() {
     assert.deepEqual(harness.deriveCalls, [], 'registry-proven: the derived-id fallback is never consulted')
   })
 
-  await run('X-11 the ownership port REJECTING fails closed: non-2xx, zero records reads, no audit row (both operators)', async () => {
+  await run('X-11 the ownership port rejecting returns a fixed 503, zero records reads, no audit row (both operators)', async () => {
     // Both operators, because a fail-open means something different for each: for the owning tenant it
     // reads a sheet on no evidence at all; for the other tenant it serves tenant A's values.
     for (const [operator, stagingProjectId] of [[OPERATOR_A, STAGING_A], [OPERATOR_B, STAGING_B]]) {
@@ -524,7 +533,17 @@ async function main() {
       const harness = mount({ port: 'throws' })
       const res = await exportAs(harness, operator)
       assert.equal(everythingSent(res).includes(A_MATERIAL), false, `${label}: no material name in anything sent`)
-      assert.ok(res.statusCode < 200 || res.statusCode >= 300, `${label}: expected a non-2xx answer, got ${res.statusCode}`)
+      assert.equal(res.statusCode, 503)
+      assert.deepEqual(plain(res.body.error), {
+        code: 'STOCK_PREPARATION_TARGET_OWNERSHIP_UNAVAILABLE',
+        message: 'target sheet ownership could not be verified',
+        details: {},
+      })
+      assert.deepEqual(harness.warnings, [[
+        '[plugin-integration-core] stock-preparation target ownership check failed',
+        { operation: 'prep-line export', reason: 'registry_failed' },
+      ]])
+      assert.deepEqual(harness.deriveCalls, [])
       assert.equal(res.body && res.body.ok, false, `${label}: an error envelope, not a workbook`)
       assert.equal(res.sentBuffer, null, `${label}: no workbook bytes sent`)
       assert.deepEqual(harness.registryCalls, [{ sheetId: HAND_BOUND_SHEET, projectId: stagingProjectId }],
