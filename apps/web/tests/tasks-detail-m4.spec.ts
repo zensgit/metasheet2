@@ -1563,6 +1563,34 @@ describe('FE-4 editor — the draft across reloads and route edges', () => {
     expect(patchBodies()).toEqual([])
   })
 
+  it.each([false, true])('a subtask reload mentions a server update only when this task changed (%s)', async (changed) => {
+    const child = { id: 't2', title: 'Part', status: 'open', completionMode: 'all', depth: 1 }
+    h_.detailReply
+      .mockReturnValueOnce(jsonResponse(200, detailBody({ children: [child] })))
+      .mockReturnValueOnce(jsonResponse(200, detailBody({ ...child, parentId: 't1' })))
+      .mockReturnValueOnce(jsonResponse(200, detailBody({ children: [{ ...child, status: 'done' }], ...(changed ? { version: 4, description: 'Updated' } : {}) })))
+    const el = await mountAt('/tasks/t1')
+    await typeInto(el, 'title', 'Mine')
+    await click(el, 'tasks-detail-child-toggle')
+    expect(control(el, 'title').value).toBe('Mine')
+    expect(shown(el, 'tasks-detail-editor-server-updated') !== null).toBe(changed)
+  })
+
+  it('a chosen list that the reload shows as holding the task goes back to the placeholder', async () => {
+    const child = { id: 't2', title: 'Part', status: 'open', completionMode: 'all', depth: 1 }
+    h_.detailReply
+      .mockReturnValueOnce(jsonResponse(200, detailBody({ listIds: [], children: [child] })))
+      .mockReturnValueOnce(jsonResponse(200, detailBody({ ...child, parentId: 't1' })))
+      .mockReturnValueOnce(jsonResponse(200, detailBody({ listIds: ['tl_b'], children: [{ ...child, status: 'done' }] })))
+    const el = await mountAt('/tasks/t1')
+    const select = must(el, 'tasks-detail-lists-add-select') as HTMLSelectElement
+    select.value = 'tl_b'
+    select.dispatchEvent(new Event('change'))
+    await flush()
+    await click(el, 'tasks-detail-child-toggle')
+    expect((must(el, 'tasks-detail-lists-add-select') as HTMLSelectElement).selectedIndex).toBe(0)
+  })
+
   it.each([403, 404])('drops even an unfinished editor when a subtask refresh loses access (%s)', async (status) => {
     const child = { id: 't2', title: 'Part', status: 'open', completionMode: 'all', depth: 1 }
     h_.detailReply

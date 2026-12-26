@@ -252,7 +252,7 @@
               <p data-testid="tasks-detail-depth">{{ t.depthLabel }}{{ detailResult.task.depth ?? 0 }}</p>
               <p v-if="detailResult.task.parentId" data-testid="tasks-detail-parent">
                 {{ t.parentLabel }}
-                <TaskParentLink :parent-id="detailResult.task.parentId" :before-request="peopleIdentityHolds" />
+                <TaskParentLink :parent-id="detailResult.task.parentId" :refresh="detailResult.task" :before-request="peopleIdentityHolds" />
               </p>
               <ul data-testid="tasks-detail-children" @keydown.esc="cancelChildConfirm($event)">
                 <li
@@ -289,13 +289,13 @@
                       @click="cancelChildConfirm()"
                     >{{ t.cancel }}</button>
                   </span>
-                  <p v-if="childMessage?.id === child.id" class="tasks-view__note" data-testid="tasks-detail-child-message" :role="childMessage.role">
+                  <p v-if="childMessage?.id === child.id && !detailActionPending" class="tasks-view__note" data-testid="tasks-detail-child-message" :role="childMessage.role">
                     {{ t[childMessage.key] }}
                   </p>
                 </li>
               </ul>
               <p
-                v-if="childMessage && !childToggleNames.has(childMessage.id)"
+                v-if="childMessage && !detailActionPending && !childToggleNames.has(childMessage.id)"
                 data-testid="tasks-detail-child-message"
                 :role="childMessage.role"
               >{{ t[childMessage.key] }}</p>
@@ -1554,6 +1554,8 @@ async function loadMoreTasks(): Promise<void> {
 // superseded `getTask` response (an OLDER id's request resolving AFTER a NEWER id's already did)
 // must never overwrite the currently-displayed task.
 let detailGeneration = 0
+// True while `loadDetail` stores the answer of a subtask action's reload.
+let childReload = false
 
 async function loadDetail(id: string, childAction?: { token: number; assertSession: () => void }): Promise<boolean> {
   if (!peopleIdentityHolds()) return false
@@ -1574,7 +1576,9 @@ async function loadDetail(id: string, childAction?: { token: number; assertSessi
     // Hide unfinished text until the retry, but still drop it on lost access.
     if (result.kind === 'error' && detailResult.value.kind === 'ok') return false
   }
+  childReload = childAction !== undefined
   detailResult.value = result.kind === 'ok' ? { kind: 'ok', task: result.task } : { kind: result.kind }
+  childReload = false
   if (result.kind === 'ok' && result.task.followers !== undefined) followersState.value = result.task.followers
   if (result.kind === 'ok') void loadTaskPeople(id)
   return result.kind === 'ok'
@@ -1973,13 +1977,27 @@ function cancelChildConfirm(event?: KeyboardEvent): void {
   focusChild(id)
 }
 
+// Whether the viewer has gone to another control since the action started. Its box may be gone by
+// the end, and focus on the body then does not mean that it was lost here.
+let childFocusMoved = false
+function onChildFocusIn(event: FocusEvent): void {
+  const target = event.target as HTMLElement
+  if (!target.closest('.tasks-view__child')) childFocusMoved = true
+}
+function watchChildFocus(): void {
+  childFocusMoved = false
+  document.addEventListener('focusin', onChildFocusIn)
+}
+onBeforeUnmount(() => document.removeEventListener('focusin', onChildFocusIn))
+
 function finishChildAction(token: number, id: string, confirmation?: TaskChild): void {
   if (token !== detailActionToken) return
+  document.removeEventListener('focusin', onChildFocusIn)
   detailActionPending.value = false
   if (confirmation) childConfirm.value = confirmation
   // The checkbox may be disabled until this render, or replaced by the parent read.
   void nextTick(() => {
-    if (!detailActionHolds(token) || childRefreshFailed.value) return
+    if (!detailActionHolds(token) || childRefreshFailed.value || childFocusMoved) return
     // Someone typing elsewhere must not have the next space land on a control here.
     const active = document.activeElement
     if (active !== document.body && active !== childToggles.value.find((input) => input.value === id)) return
@@ -1991,12 +2009,15 @@ function finishChildAction(token: number, id: string, confirmation?: TaskChild):
   })
 }
 
-// A reopen of one's own part answers ok even when it had nothing to reopen.
-function dropStaleReopened(): void {
+// The row read after the action has the last word: a reopen answers ok even when it had nothing to
+// reopen, and the read may come much later, after a retry.
+function settleChildMessage(): void {
   const message = childMessage.value
-  if (message?.key !== 'childReopened' || childRefreshFailed.value || detailResult.value.kind !== 'ok') return
+  if (message?.role !== 'status' || childRefreshFailed.value || detailResult.value.kind !== 'ok') return
   const row = detailResult.value.task.children?.find((child) => child.id === message.id)
-  if (row?.status === 'done') childMessage.value = { ...message, key: 'childStillDone' }
+  if (row?.status === 'done' && message.key === 'childReopened') childMessage.value = { ...message, key: 'childStillDone' }
+  else if (row?.status === 'done') childMessage.value = { ...message, key: 'childCompleted' }
+  else if (row && message.key === 'childCompleted') childMessage.value = { ...message, key: 'childStillOpen' }
 }
 
 function parentGone(): boolean {
@@ -2013,6 +2034,7 @@ async function onChildToggle(child: TaskChild, confirmed = false): Promise<void>
   const token = ++detailActionToken
   const assertSession = todoSessionGuard()
   let confirmation: TaskChild | undefined
+  watchChildFocus()
   detailActionPending.value = true
   actionErrorKind.value = null
   childConfirm.value = null
@@ -2060,7 +2082,7 @@ async function onChildToggle(child: TaskChild, confirmed = false): Promise<void>
       childRefreshFailed.value = role === 'status' ? 'childAcceptedRefreshFailed'
         : key === 'childUnknown' ? 'childUnknownRefreshFailed' : key
     }
-    dropStaleReopened()
+    settleChildMessage()
   } finally {
     finishChildAction(token, id, confirmation)
   }
@@ -2071,12 +2093,13 @@ async function retryChildRefresh(): Promise<void> {
   if (!id || !childRefreshFailed.value || !childMessage.value || detailActionPending.value || !peopleIdentityHolds()) return
   const childId = childMessage.value.id
   const token = ++detailActionToken
+  watchChildFocus()
   detailActionPending.value = true
   try {
     const loaded = await loadDetail(id, { token, assertSession: todoSessionGuard() })
     if (!detailActionHolds(token)) return
     if (loaded || parentGone()) childRefreshFailed.value = null
-    dropStaleReopened()
+    settleChildMessage()
   } finally {
     finishChildAction(token, childId)
   }
@@ -2726,7 +2749,9 @@ watch(
       editorState.value = { ...state, draft, base: fresh, dirty, phase: 'conflict', serverUpdated: false, reminderReloaded }
       return
     }
-    editorState.value = { ...state, draft, base: fresh, dirty, serverUpdated: dirty, reminderReloaded }
+    // A subtask action does not write this task, so its reload is news only if something here changed.
+    const unchanged = childReload && JSON.stringify(state.base) === JSON.stringify(fresh)
+    editorState.value = { ...state, draft, base: fresh, dirty, serverUpdated: unchanged ? state.serverUpdated : dirty, reminderReloaded }
   },
   { flush: 'sync' },
 )

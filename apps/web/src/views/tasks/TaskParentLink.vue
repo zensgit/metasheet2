@@ -21,6 +21,8 @@ import { getTask, isPathSafeSegment } from '../../tasks/tasksApi'
 
 const props = defineProps<{
   parentId: string
+  /** Changes when the page has read the task again; the title is then read again too. */
+  refresh?: unknown
   beforeRequest?: () => boolean
 }>()
 
@@ -32,6 +34,7 @@ const failed = ref(false)
 const label = computed(() => title.value ?? props.parentId)
 let identity = readDispatchIdentity()
 let generation = 0
+let shownId: string | null = null
 let disposed = false
 
 function invalidate(): void {
@@ -53,7 +56,9 @@ async function loadParent(): Promise<void> {
   identityChanged()
   const id = props.parentId
   const mine = ++generation
-  title.value = null
+  // The title already shown for this task stays until the answer.
+  if (id !== shownId) title.value = null
+  shownId = id
   loading.value = false
   failed.value = false
   if (disposed || !isPathSafeSegment(id) || (props.beforeRequest && !props.beforeRequest())) return
@@ -73,8 +78,8 @@ async function loadParent(): Promise<void> {
   if (result?.kind === 'ok' && result.task.id === id && result.task.title.trim() !== '') {
     title.value = result.task.title
   } else {
-    title.value = null
     failed.value = result === undefined || result.kind === 'error'
+    if (!failed.value) title.value = null
   }
   if (mine === generation) loading.value = false
 }
@@ -83,7 +88,7 @@ function retry(): void {
   void loadParent()
 }
 
-watch(() => props.parentId, () => { void loadParent() }, { immediate: true })
+watch([() => props.parentId, () => props.refresh], () => { void loadParent() }, { immediate: true })
 const stopSessionSwitch = onAuthSessionSwitch(() => { identityChanged() })
 const onStorage = () => { identityChanged() }
 if (typeof window !== 'undefined') window.addEventListener('storage', onStorage)

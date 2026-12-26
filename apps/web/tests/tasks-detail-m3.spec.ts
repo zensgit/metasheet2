@@ -664,7 +664,7 @@ describe('TasksView detail — complete and reopen a subtask', () => {
     toggle(el).click()
     await flush()
     expect(h_.completeTask.mock.calls[0][1].pending).toBeUndefined()
-    expect(message(el).textContent).toContain('子任务仍在进行中')
+    expect(message(el).textContent).toContain('子任务已完成')
     expect(toggle(el).checked).toBe(true)
     expect(shown(el, 'task-subtask-progress')?.textContent).toContain('1/1')
   })
@@ -945,6 +945,83 @@ describe('TasksView detail — complete and reopen a subtask', () => {
     expect(shown(el, 'tasks-detail-child-confirm')).toBeTruthy()
     await reparent()
     expect(shown(el, 'tasks-detail-child-confirm')).toBeNull()
+  })
+
+  it('claims nothing about a reopen until the parent has been read again', async () => {
+    const child: TaskChildFixture = { ...row, status: 'done' }
+    const el = await mountChildren([child])
+    const reload = deferred<unknown>()
+    h_.getTask.mockResolvedValueOnce(detail({ ...child, assignees: [{ ...mine, completedAt }] })).mockReturnValueOnce(reload.promise)
+    h_.reopenTask.mockResolvedValue({ kind: 'ok' })
+    toggle(el).click()
+    await flush()
+    expect(h_.reopenTask).toHaveBeenCalledTimes(1)
+    expect(shown(el, 'tasks-detail-child-message')).toBeNull()
+    reload.resolve(parent([child]))
+    await flush()
+    expect(message(el).textContent).toContain('子任务仍是已完成状态')
+  })
+
+  it.each([
+    [false, 'done', '子任务已完成'], [false, 'open', '你的部分已完成'], [true, 'open', '子任务仍在进行中'], [true, 'done', '子任务已完成'],
+  ] as const)('after a late retry the message follows the row (completed: %s, row now %s)', async (done, status, copy) => {
+    const el = await mountChildren()
+    h_.getTask.mockResolvedValueOnce(detail({ assignees: [mine, other] })).mockResolvedValueOnce({ kind: 'error' })
+      .mockResolvedValueOnce(parent([{ ...row, status }]))
+    h_.completeTask.mockResolvedValue({ kind: 'ok', done })
+    toggle(el).click()
+    await flush()
+    clickOn(el, 'tasks-detail-child-retry')
+    await flush()
+    expect(toggle(el).checked).toBe(status === 'done')
+    expect(message(el).textContent).toContain(copy)
+  })
+
+  it('a reopen whose first refresh failed is still reported once the row reads open', async () => {
+    const child: TaskChildFixture = { ...row, status: 'done' }
+    const el = await mountChildren([child])
+    h_.getTask.mockResolvedValueOnce(detail({ ...child, assignees: [{ ...mine, completedAt }] })).mockResolvedValueOnce({ kind: 'error' })
+      .mockResolvedValueOnce(parent([row]))
+    h_.reopenTask.mockResolvedValue({ kind: 'ok' })
+    toggle(el).click()
+    await flush()
+    clickOn(el, 'tasks-detail-child-retry')
+    await flush()
+    expect(message(el).textContent).toContain('子任务已重启')
+  })
+
+  it('does not take focus when the box being typed in goes away with the reload', async () => {
+    const el = await mountChildren()
+    const reload = deferred<unknown>()
+    h_.getTask.mockResolvedValueOnce(detail()).mockReturnValueOnce(reload.promise)
+    h_.completeTask.mockResolvedValue({ kind: 'ok', done: true })
+    toggle(el).click()
+    await flush()
+    shown(el, 'tasks-detail-comment-input')!.focus()
+    const next = parent([{ ...row, status: 'done' }])
+    reload.resolve({ ...next, task: { ...next.task, canComment: false } })
+    await flush()
+    expect(shown(el, 'tasks-detail-comment-input')).toBeNull()
+    expect(document.activeElement).toBe(document.body)
+  })
+
+  it('reads the parent title again after a subtask action and keeps the old one meanwhile', async () => {
+    h_.getCurrentUserId.mockResolvedValue('u1')
+    const own = (over: Partial<TaskDetailFixture>) => ({ kind: 'ok', task: taskDetail({ parentId: 'p1', depth: 1, children: [row], ...over }) })
+    const above = (title: string) => ({ kind: 'ok', task: taskDetail({ id: 'p1', title }) })
+    const title = deferred<unknown>()
+    h_.getTask.mockResolvedValueOnce(own({})).mockResolvedValueOnce(above('Old name')).mockResolvedValueOnce(detail())
+      .mockResolvedValueOnce(own({ children: [{ ...row, status: 'done' }] })).mockReturnValueOnce(title.promise)
+    h_.completeTask.mockResolvedValue({ kind: 'ok', done: true })
+    const el = await mountAt('/tasks/t1')
+    expect(shown(el, 'tasks-detail-parent-link')?.textContent).toBe('Old name')
+    toggle(el).click()
+    await flush()
+    expect(reads()).toEqual(['t1', 'p1', 'c1', 't1', 'p1'])
+    expect(shown(el, 'tasks-detail-parent-link')?.textContent).toBe('Old name')
+    title.resolve(above('New name'))
+    await flush()
+    expect(shown(el, 'tasks-detail-parent-link')?.textContent).toBe('New name')
   })
 
   it('drops the retry when the parent is gone by then', async () => {

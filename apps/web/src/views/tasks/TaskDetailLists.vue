@@ -112,7 +112,7 @@ export type DetailListsError = { kind: 'add_not_found' } | { kind: 'code'; code:
  *     `canManageMembers`), so a viewer who edits the task only through a list sees no picker that
  *     could only answer 404.
  */
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useLocale } from '../../composables/useLocale'
 import { TASKS_EN, TASKS_FMT_EN, TASKS_FMT_ZH, TASKS_ZH, codeMessage, type TasksText } from '../../tasks/labels'
 import { focusAfterSwap } from '../../tasks/tasksFocus'
@@ -173,6 +173,14 @@ const candidates = computed<TaskList[]>(() => {
 })
 
 const candidateIds = computed(() => new Set(candidates.value.map((list) => list.id)))
+
+// The task may be read again while this section stays on the page.
+watch(candidateIds, (ids) => {
+  if (!ids.has(selectedListId.value)) selectedListId.value = ''
+})
+watch(() => props.listIds, (ids) => {
+  if (confirmingId.value !== null && !ids.includes(confirmingId.value)) confirmingId.value = null
+})
 
 const errorMessage = computed<string | null>(() => {
   const error = props.error
