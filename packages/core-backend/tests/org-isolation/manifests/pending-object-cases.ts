@@ -10,7 +10,6 @@ export const PENDING_OBJECT_CASES: readonly string[] = [
   'GET /api/auth/dingtalk/access',
   'GET /api/auth/dingtalk/launch',
   'GET /api/auth/invite/preview',
-  'GET /api/auth/me',
   'GET /api/auth/session-orgs',
   'GET /api/auth/sessions',
   'GET /api/auth/verify',
