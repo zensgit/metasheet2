@@ -180,7 +180,7 @@ async function readEnvironmentApplication(query: IsolationRulesQuery, registry: 
 async function readLoginSource(query: IsolationRulesQuery, registry: boolean): Promise<StrictModeReadiness['loginSource']> {
   const webSelection = await readWebSelection(query, registry)
   const environment = await readEnvironmentApplication(query, registry)
-  const met = [webSelection, environment].every(app => !app.configured || app.resolvesToOneBoundSource)
+  const met = [webSelection, environment].some(app => !app.configured || app.resolvesToOneBoundSource)
   return { webSelection, environment, met }
 }
 
