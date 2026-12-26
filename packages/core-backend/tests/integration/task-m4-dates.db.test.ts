@@ -1108,6 +1108,8 @@ describe('due filter at its boundaries', () => {
     /** The viewer's zone; without one the task's own decides the day. */
     viewer?: string
     done?: boolean
+    /** The row holds the date but no `due_at`. */
+    noInstant?: boolean
     base: string
     /** The filters that hold the task, besides `any`. */
     holds: string[]
@@ -1158,6 +1160,8 @@ describe('due filter at its boundaries', () => {
     { name: 'done, timed earlier today', due: at('2026-06-10', '09:00:00'), done: true, base: '2026-06-10T07:00:00.000000Z', holds: ['today', 'week'] },
     { name: 'done, all-day yesterday', due: allDay('2026-06-09'), done: true, base: '2026-06-10T07:00:00.000000Z', holds: ['week'] },
     { name: 'done, all-day last week', due: allDay('2026-06-05'), done: true, base: '2026-06-10T07:00:00.000000Z', holds: [] },
+    { name: 'all-day without a stored instant, on its day', due: allDay('2026-06-10'), noInstant: true, base: '2026-06-10T07:00:00.000000Z', holds: ['today', 'week'] },
+    { name: 'all-day without a stored instant, a day later', due: allDay('2026-06-10'), noInstant: true, base: '2026-06-11T07:00:00.000000Z', holds: ['overdue', 'week'] },
     { name: 'no due date', due: {}, base: '2026-06-10T07:00:00.000000Z', holds: ['none'] },
     { name: 'no due date, with a zone', due: { timeZone: SHANGHAI }, viewer: NEW_YORK, base: '2026-06-10T07:00:00.000000Z', holds: ['none'] },
   ]
@@ -1170,6 +1174,7 @@ describe('due filter at its boundaries', () => {
     for (const cell of CELLS) {
       const { id } = await createTask({ orgId, creatorId: me.userId, title: cell.name, assignees: [me.userId], completionMode: 'all', ...cell.due })
       if (cell.done) await completeTask({ orgId, actorId: me.userId, taskId: id })
+      if (cell.noInstant) await poolManager.get().query('UPDATE tasks SET due_at = NULL WHERE id = $1', [id])
       ids.set(cell, id)
     }
   }, 60000)
