@@ -2321,6 +2321,7 @@ async function onLeave(): Promise<void> {
 async function onCreateComment(): Promise<void> {
   const id = currentActionTask()
   if (!id || detailActionPending.value) return
+  failedCommentDelete = -1
   const body = newCommentBody.value
   const check = checkCommentBody(body)
   if (check !== 'ok') {
@@ -2435,6 +2436,7 @@ async function onDeleteComment(commentId: string): Promise<void> {
       return
     }
     applyDetailFailure(result, (code) => { commentError.value = code })
+    failedCommentDelete = token
     settled = true
   } finally {
     if (token === detailActionToken) detailActionPending.value = false
@@ -2458,19 +2460,31 @@ function ignoreHeldKey(event: KeyboardEvent): void {
   if (event.repeat) event.preventDefault()
 }
 
-// A confirmation must not come back by itself when a lost permission returns.
-watch(canCommentTask, (allowed) => {
-  if (!allowed) confirmingCommentDeleteId.value = null
+// A confirmation must not come back by itself when a lost permission returns. Only an answer that
+// says so counts: while the task is read again its permissions are unknown, not lost.
+watch(detailResult, (state) => {
+  if (state.kind === 'ok' && state.task.canComment === false) confirmingCommentDeleteId.value = null
 })
 
-function openCommentDeleteConfirm(commentId: string): void {
+/** The action whose answer refused a comment delete. The message it left is cleared only while no
+ *  later action, and no refused post, has replaced it. */
+let failedCommentDelete = -1
+
+function clearCommentDeleteFailure(): void {
+  if (failedCommentDelete !== detailActionToken) return
+  failedCommentDelete = -1
   commentError.value = null
+  actionErrorKind.value = null
+}
+
+function openCommentDeleteConfirm(commentId: string): void {
+  clearCommentDeleteFailure()
   confirmingCommentDeleteId.value = commentId
   void focusAfterSwap(() => commentsListRef.value, 'tasks-detail-comment-delete-confirm-yes', { attr: 'data-comment-id', value: commentId })
 }
 
 function cancelCommentDeleteConfirm(commentId: string): void {
-  commentError.value = null
+  clearCommentDeleteFailure()
   confirmingCommentDeleteId.value = null
   void focusAfterSwap(() => commentsListRef.value, 'tasks-detail-comment-delete', { attr: 'data-comment-id', value: commentId })
 }

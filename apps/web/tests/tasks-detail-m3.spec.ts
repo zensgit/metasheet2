@@ -146,6 +146,7 @@ interface TaskDetailFixture {
   assignees: { userId: string; completedAt: string | null }[]
   canComplete: boolean
   canReopen: boolean
+  canComment?: boolean
   parentId: string | null
   depth: number
   children: TaskChildFixture[]
@@ -1205,8 +1206,11 @@ describe('TasksView detail — comments', () => {
     await flush()
     clickOn(second, 'tasks-detail-comment-delete-confirm-yes')
     await flush()
-    // A browser drops focus when the button is disabled; jsdom does not.
-    ;(document.activeElement as HTMLElement).blur()
+    // A browser drops focus when the button is disabled; jsdom does not, and cannot blur it either.
+    const input = shown(el, 'tasks-detail-comment-input')!
+    input.focus()
+    input.blur()
+    expect(document.activeElement).toBe(document.body)
     pending.resolve(result)
     await flush()
 
@@ -1229,8 +1233,11 @@ describe('TasksView detail — comments', () => {
     expect(document.activeElement).toBe(input)
   })
 
-  it('an earlier refusal is cleared by Cancel and by asking about another comment', async () => {
-    h_.deleteComment.mockResolvedValue({ kind: 'validation', code: 'UNKNOWN' })
+  it.each([
+    { result: { kind: 'validation', code: 'UNKNOWN' }, errorId: 'tasks-detail-comment-error' },
+    { result: { kind: 'not_found' }, errorId: 'tasks-action-error' },
+  ])('an earlier refusal in $errorId is cleared by Cancel and by asking about another comment', async ({ result, errorId }) => {
+    h_.deleteComment.mockResolvedValue(result)
     const el = await mountOwnComments('c1', 'c2')
     const [first, second] = shownAll(el, 'tasks-detail-comment')
     const refuseFirst = async () => {
@@ -1238,16 +1245,39 @@ describe('TasksView detail — comments', () => {
       await flush()
       clickOn(first, 'tasks-detail-comment-delete-confirm-yes')
       await flush()
-      expect(shown(el, 'tasks-detail-comment-error')).toBeTruthy()
+      expect(shown(el, errorId)).toBeTruthy()
     }
     await refuseFirst()
     clickOn(first, 'tasks-detail-comment-delete-confirm-cancel')
     await flush()
-    expect(shown(el, 'tasks-detail-comment-error')).toBeNull()
+    expect(shown(el, errorId)).toBeNull()
     await refuseFirst()
     clickOn(second, 'tasks-detail-comment-delete')
     await flush()
-    expect(shown(el, 'tasks-detail-comment-error')).toBeNull()
+    expect(shown(el, errorId)).toBeNull()
+  })
+
+  it('asking to delete a comment and cancelling keep the error of a refused post', async () => {
+    h_.deleteComment.mockResolvedValue({ kind: 'validation', code: 'UNKNOWN' })
+    const el = await mountOwnComments('c1')
+    const postNothing = async () => {
+      shown(el, 'tasks-detail-comment-form')!.dispatchEvent(new Event('submit', { cancelable: true }))
+      await flush()
+    }
+    await postNothing()
+    const refused = shown(el, 'tasks-detail-comment-error')?.textContent
+    expect(refused).toBeTruthy()
+    clickOn(el, 'tasks-detail-comment-delete')
+    await flush()
+    expect(shown(el, 'tasks-detail-comment-error')?.textContent).toBe(refused)
+    // The refused post also replaces the message of a delete refused before it.
+    clickOn(el, 'tasks-detail-comment-delete-confirm-yes')
+    await flush()
+    expect(shown(el, 'tasks-detail-comment-error')?.textContent).not.toBe(refused)
+    await postNothing()
+    clickOn(el, 'tasks-detail-comment-delete-confirm-cancel')
+    await flush()
+    expect(shown(el, 'tasks-detail-comment-error')?.textContent).toBe(refused)
   })
 
   it('losing the permission closes the confirmation, and regaining it does not reopen it', async () => {
@@ -1264,6 +1294,8 @@ describe('TasksView detail — comments', () => {
       input.closest('form')!.dispatchEvent(new Event('submit', { cancelable: true }))
       await flush()
     }
+    await reload(true)
+    expect(shown(el, 'tasks-detail-comment-delete-prompt')).toBeTruthy()
     await reload(false)
     expect(shown(el, 'tasks-detail-comment-delete-prompt')).toBeNull()
     expect(shown(el, 'tasks-detail-comment-delete')).toBeNull()
