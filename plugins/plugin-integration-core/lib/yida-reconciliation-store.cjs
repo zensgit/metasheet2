@@ -1,9 +1,9 @@
 'use strict'
 
-// R-71 ⑦.5 cut-over reconciliation persistence (migration zzzz20261106110700). Internal only: the caller
+// R-71 ⑦.5 cut-over reconciliation persistence (migrations zzzz20261106110700, zzzz20261226090000). Internal only: the caller
 // (yida-reconciliation-port.mjs) owns authority. Every page is ONE transaction: the fence lookups, the
 // `reconciled_existing` ledger rows with their `reconcile(legacy_readback)` audit, the observation rows, the
-// page row and the cursor advance commit together or not at all. This module never UPDATEs or DELETEs a
+// count key digests, page row and cursor advance commit together or not at all. This module never UPDATEs or DELETEs a
 // delivery ledger row, never writes ack_* / claim_* and never writes an `acknowledgement` audit.
 const crypto = require('node:crypto')
 const { types: { isProxy } } = require('node:util')
@@ -13,6 +13,7 @@ const AUDIT = 'integration_yida_delivery_audit'
 const RUNS = 'integration_yida_reconciliation_runs'
 const PAGES = 'integration_yida_reconciliation_pages'
 const OBSERVATIONS = 'integration_yida_reconciliation_observations'
+const COUNT_DIGESTS = 'integration_yida_reconciliation_count_keys'
 const CREATE_FENCE = 'uniq_integration_yida_delivery_create_business'
 const RUNNING_INDEX = 'uniq_integration_yida_reconciliation_running'
 const COMMAND_UNIQUE = 'integration_yida_reconciliation_runs_command'
@@ -73,10 +74,27 @@ function countsOf(row) {
 }
 function countSet(counts) { return Object.fromEntries(COUNT_KEYS.map(key => [countColumn(key), counts[key]])) }
 
+// Old pages contain a response hash, not the individual keys. A run with no committed page is safe to start.
+function missingCountHistory(run) {
+  return run.mode === 'count' && run.pages_done > 0 && run.count_keys_page !== run.pages_done
+}
+
+// Return true for a key seen on a previous page. The caller holds the run lock and handles same-page repeats.
+async function checkAndRememberCountKey(trx, run, digest, terminal) {
+  const key = { run_id: run.id, business_key_digest: digest }
+  if (run.pages_done > 0 && await trx.selectOne(COUNT_DIGESTS, key)) return true
+  if (!terminal) {
+    const saved = first(await trx.insertOne(COUNT_DIGESTS, key))
+    if (!saved || saved.run_id !== run.id || saved.business_key_digest !== digest) fail('UNAVAILABLE')
+  }
+  return false
+}
+
 /** Values-free projection of a run row (project_no never leaves the store). */
 function projectRun(row) {
   if (!row || !UUID.test(row.id) || !['running', 'completed', 'failed'].includes(row.status)
     || !['count', 'register'].includes(row.mode)) fail('UNAVAILABLE')
+  if (row.status !== 'failed' && missingCountHistory(row)) fail('CONFLICT')
   return Object.freeze({
     runId: row.id, commandId: row.command_id, targetRef: row.target_ref, mode: row.mode, status: row.status,
     pageSize: row.page_size, nextPageNumber: row.next_page_number, pagesDone: row.pages_done,
@@ -121,6 +139,12 @@ function createYidaReconciliationStore(options = {}) {
     let row = await trx.selectOneForUpdate(RUNS, { tenant_id: tenantId, target_ref: targetRef, command_id: commandId })
     if (row) {
       if (Object.entries(fixed).some(([key, value]) => row[key] !== value) || row.workspace_id !== null) fail('CONFLICT')
+      // Don't mix pre-upgrade totals with newly tracked pages. Free the running slot, but never restart
+      // this command from an incomplete set. Completed rows are immutable and projectRun rejects their replay.
+      if (missingCountHistory(row)) {
+        if (row.status === 'running') return abortLockedRun(trx, row)
+        return row
+      }
       // TOTAL_CHANGED / BUDGET end a run for good: a new commandId reads the project again from page 1.
       if (row.status === 'failed' && !TERMINAL_FAILURES.has(row.last_error_code)) {
         try {
@@ -136,7 +160,8 @@ function createYidaReconciliationStore(options = {}) {
     }
     try {
       row = first(await trx.insertOne(RUNS, { id: crypto.randomUUID(), command_id: commandId, tenant_id: tenantId,
-        workspace_id: null, target_ref: targetRef, status: 'running', ...fixed }))
+        workspace_id: null, target_ref: targetRef, status: 'running', ...fixed,
+        ...(fixed.mode === 'count' ? { count_keys_page: 0 } : {}) }))
     } catch (error) {
       const constraint = uniqueConstraint(error)
       if (constraint === RUNNING_INDEX || constraint === COMMAND_UNIQUE) throw RUN_RACE
@@ -157,6 +182,10 @@ function createYidaReconciliationStore(options = {}) {
     const targetRef = opaque(input && input.targetRef)
     const run = await trx.selectOneForUpdate(RUNS, { tenant_id: tenantId, target_ref: targetRef, owner_id: ownerId, status: 'running' })
     if (!run) fail('NOT_FOUND')
+    return abortLockedRun(trx, run)
+  }
+
+  async function abortLockedRun(trx, run) {
     const updated = first(await trx.updateRow(RUNS, { status: 'failed', last_error_code: 'ABORTED' },
       { id: run.id, tenant_id: tenantId, owner_id: ownerId, status: 'running' }))
     if (!updated || updated.status !== 'failed' || updated.last_error_code !== 'ABORTED') fail('UNAVAILABLE')
@@ -194,7 +223,19 @@ function createYidaReconciliationStore(options = {}) {
         const run = await trx.selectOneForUpdate(RUNS, { id: runId, tenant_id: tenantId, owner_id: ownerId })
         if (!run) fail('NOT_FOUND')
         if (run.status !== 'running' || run.next_page_number !== pageNumber || run.target_ref !== targetRef) fail('STALE')
+        if (missingCountHistory(run)) fail('CONFLICT')
+        const cursor = { id: runId, tenant_id: tenantId, status: 'running', next_page_number: pageNumber }
+        const totalFirst = run.total_count_first ?? totalCount
+        const done = completion({ pageNumber, recordCount: entries.length, totalCount, totalCountFirst: totalFirst })
         const page = emptyCounts()
+        if (done.errorCode === 'TOTAL_CHANGED') {
+          // Keep the observed total for diagnostics, but reject the page before touching the ledger or cursor.
+          const updated = first(await trx.updateRow(RUNS, { status: 'failed', last_error_code: done.errorCode,
+            total_count_last: totalCount }, cursor))
+          if (!updated || updated.status !== 'failed' || updated.last_error_code !== done.errorCode) fail('UNAVAILABLE')
+          if (run.mode === 'count') await trx.deleteRows(COUNT_DIGESTS, { run_id: runId })
+          return Object.freeze({ run: projectRun(updated), page: Object.freeze(page) })
+        }
         const seen = new Set()
         const observations = []
         for (const entry of entries) {
@@ -212,12 +253,14 @@ function createYidaReconciliationStore(options = {}) {
             const holder = await trx.selectOneForUpdate(LEDGER, { tenant_id: tenantId, workspace_id: null,
               target_ref: targetRef, business_key_digest: digest, intent: 'create' })
             outcome = classify(holder, instanceId)
+            if (run.mode === 'count' && outcome === 'registered') fail('UNAVAILABLE')
+            // Remember all comparable keys as on one large page. An actual ledger holder takes precedence.
+            const repeated = seen.has(digest) || (run.mode === 'count' && await checkAndRememberCountKey(trx, run, digest, done.done))
             if (outcome === 'registered' || outcome === 'would_register') {
-              // The same remote instance already registered under another digest (its keys changed), or a
-              // second record with the same seven keys earlier on this page (count mode inserts nothing).
+              // The same remote instance already registered under another digest, or a repeated seven-key tuple.
               const registered = await trx.selectOne(LEDGER, { tenant_id: tenantId, workspace_id: null, target_ref: targetRef,
                 observed_instance_id: instanceId, status: 'reconciled_existing' })
-              if (registered || seen.has(digest)) outcome = 'duplicate_remote'
+              if (registered || repeated) outcome = 'duplicate_remote'
             }
             seen.add(digest)
           } else fail('INPUT')
@@ -259,16 +302,17 @@ function createYidaReconciliationStore(options = {}) {
         const pageRow = first(await trx.insertOne(PAGES, { id: crypto.randomUUID(), run_id: runId, page_number: pageNumber,
           record_count: entries.length, total_count: totalCount, response_digest: responseDigest, ...countSet(page) }))
         if (!pageRow || pageRow.page_number !== pageNumber) fail('UNAVAILABLE')
-        const totalFirst = run.total_count_first ?? totalCount
-        const done = completion({ pageNumber, recordCount: entries.length, totalCount, totalCountFirst: totalFirst })
         const previous = countsOf(run)
         const counts = Object.fromEntries(COUNT_KEYS.map(key => [key, previous[key] + page[key]]))
         const set = { next_page_number: pageNumber + 1, pages_done: run.pages_done + 1, total_count_first: totalFirst,
           total_count_last: totalCount, ...countSet(counts) }
+        if (run.mode === 'count') {
+          set.count_keys_page = pageNumber
+          if (done.done && pageNumber > 1) await trx.deleteRows(COUNT_DIGESTS, { run_id: runId })
+        }
         if (done.done && done.errorCode === null) Object.assign(set, { status: 'completed', finished_at: new Date().toISOString() })
         else if (done.done) Object.assign(set, { status: 'failed', last_error_code: done.errorCode })
-        const updated = first(await trx.updateRow(RUNS, set, { id: runId, tenant_id: tenantId, status: 'running',
-          next_page_number: pageNumber }))
+        const updated = first(await trx.updateRow(RUNS, set, cursor))
         if (!updated || updated.next_page_number !== pageNumber + 1) fail('UNAVAILABLE')
         return Object.freeze({ run: projectRun(updated), page: Object.freeze(page) })
       })
@@ -287,6 +331,7 @@ function createYidaReconciliationStore(options = {}) {
         const updated = first(await trx.updateRow(RUNS, { status: 'failed', last_error_code: code },
           { id: runId, tenant_id: tenantId, status: 'running' }))
         if (!updated) fail('UNAVAILABLE')
+        if (run.mode === 'count' && TERMINAL_FAILURES.has(code)) await trx.deleteRows(COUNT_DIGESTS, { run_id: runId })
         return projectRun(updated)
       })
     } catch (error) { closed(error) }

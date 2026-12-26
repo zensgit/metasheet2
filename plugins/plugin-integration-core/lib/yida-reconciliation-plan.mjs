@@ -178,15 +178,16 @@ export function classifyYidaReconcileRecord({ mode, holder, observedInstanceId }
 }
 
 /**
- * Completion of one page: a short page, or the last page by count, ends the run. A changed totalCount
- * at completion fails it (the remote changed while it was read); the page budget stops it.
+ * Check every page before committing it: a changed total can shift subsequent page offsets even if
+ * it returns to the original value later. With a stable total, a short or last page ends the run.
  */
 export function yidaReconcileCompletion({ pageNumber, pageSize, recordCount, totalCount, totalCountFirst }) {
   for (const value of [pageNumber, pageSize, recordCount, totalCount, totalCountFirst]) {
     if (!Number.isSafeInteger(value) || value < 0) fail('INPUT')
   }
+  if (totalCount !== totalCountFirst) return Object.freeze({ done: true, errorCode: 'TOTAL_CHANGED' })
   const last = recordCount < pageSize || pageNumber * pageSize >= totalCount
-  if (last) return Object.freeze(totalCount === totalCountFirst ? { done: true, errorCode: null } : { done: true, errorCode: 'TOTAL_CHANGED' })
+  if (last) return Object.freeze({ done: true, errorCode: null })
   if (pageNumber >= YIDA_RECONCILE_LIMITS.maxRunPages) return Object.freeze({ done: true, errorCode: 'BUDGET' })
   return Object.freeze({ done: false, errorCode: null })
 }
