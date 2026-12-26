@@ -35,6 +35,7 @@ import {
 } from '../multitable/stock-preparation-manual-rows-gate'
 import { readStockPreparationDateProjection } from '../multitable/stock-preparation-date-projection'
 import { resolveMultitableBusinessTimezone } from '../multitable/business-timezone'
+import { formatDateOnlyValue } from '../multitable/date-time-wall-clock'
 import { changeExecutionCheck, readExecutionChecks } from '../multitable/stock-preparation-execution-checks'
 import { currentExecutionAccess, currentExecutionTarget, currentSignersAllowed, executionActorAllowed, executionOwners } from '../multitable/stock-preparation-execution-scope'
 import { readStockPreparationSelectedReductionReceipts } from '../multitable/stock-preparation-selected-reduction-receipts'
@@ -125,8 +126,7 @@ const fillSelection = z.object({
   recordIds: z.array(z.string().trim().min(1).max(255).refine((id) => !id.includes('\0'))).min(1).max(200),
 }).strict()
 
-async function scope(req: Request, q: QueryFn, purpose: 'handoff' | 'dates' | 'fill' = 'handoff') {
-  const sheet = req.params.sheetId
+async function scope(req: Request, q: QueryFn, purpose: 'handoff' | 'dates' | 'fill' = 'handoff', sheet = req.params.sheetId) {
   const auth = await resolveSheetReadableCapabilities(req, q, sheet)
   if (!auth.access.userId) throw new HandoffRefusal(401, 'UNAUTHORIZED', '请先登录')
   if (!auth.capabilities.canRead) throw new HandoffRefusal(403, 'FORBIDDEN', '没有办理此交接的权限')
@@ -178,6 +178,38 @@ async function governedScope(sheet: string, q: QueryFn, auth: Awaited<ReturnType
   }
 }
 type Scope = NonNullable<Awaited<ReturnType<typeof scope>>>
+
+export type StockPreparationReadDependencies = Pick<Dependencies, 'context' | 'withhold'>
+type ExportScope = { sheetId: string; tenantId: string; projectNo: string }
+
+// Both surfaces read the same permission-filtered project tree. Only the grid HTTP
+// request is paginated. The workbook supplies its already verified target explicitly.
+async function readDemandDates(
+  req: Request, deps: StockPreparationReadDependencies, recordIds: readonly string[], target?: ExportScope,
+) {
+  return poolManager.get().transaction(async ({ query }) => {
+    await query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
+    const s = await scope(req, query, 'dates', target?.sheetId)
+    if (!s || (target && (s.tenant !== target.tenantId || s.project !== target.projectNo))) {
+      return { available: false, manualDateFieldId: null, dates: [] }
+    }
+    const ctx = await deps.context(req, query, s.sheet, s.auth.access, s.auth.capabilities)
+    const readable = new Set(ctx?.readableEchoFieldIds ?? [])
+    await deps.withhold(req, query, s.sheet, readable, ctx?.fields)
+    return readStockPreparationDateProjection(query, s, readable, recordIds)
+  })
+}
+
+export function createStockPreparationExportDates(deps: StockPreparationReadDependencies) {
+  return (req: Request, target: ExportScope) => {
+    const zone = resolveMultitableBusinessTimezone()
+    return {
+      formatDateOnly: (value: unknown) => formatDateOnlyValue(value, zone),
+      readDemandDates: (ids: readonly string[]) => readDemandDates(req, deps, ids, target),
+    }
+  }
+}
+
 function participant(s: Scope, b: HandoffBatch) {
   return s.admin || b.creator === s.actor || b.steps.some((step) => step.handlerUserIds.includes(s.actor))
 }
@@ -912,15 +944,7 @@ export function stockPreparationRowHandoffsRouter(deps: Dependencies): Router {
     const input = z.object({ recordIds: z.array(z.string().trim().min(1).max(255)).min(1).max(200) }).strict().safeParse(req.body)
     if (!input.success) return res.status(400).json({ ok: false, error: { code: 'VALIDATION_ERROR', message: '请提供当前页的物料明细' } })
     try {
-      const data = await poolManager.get().transaction(async ({ query }) => {
-        await query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
-        const s = await scope(req, query, 'dates')
-        if (!s) return { available: false, manualDateFieldId: null, dates: [] }
-        const ctx = await deps.context(req, query, s.sheet, s.auth.access, s.auth.capabilities)
-        const readable = new Set(ctx?.readableEchoFieldIds ?? [])
-        await deps.withhold(req, query, s.sheet, readable, ctx?.fields)
-        return readStockPreparationDateProjection(query, s, readable, input.data.recordIds)
-      })
+      const data = await readDemandDates(req, deps, input.data.recordIds)
       return res.json({ ok: true, data })
     } catch (err) { return failure(res, err) }
   })

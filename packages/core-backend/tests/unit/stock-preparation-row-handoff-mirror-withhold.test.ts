@@ -1,7 +1,7 @@
 import type { Request, Response } from 'express'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { QueryFn } from '../../src/multitable/record-write-service'
-import { stockPreparationRowHandoffsRouter } from '../../src/routes/stock-preparation-row-handoffs'
+import { createStockPreparationExportDates, stockPreparationRowHandoffsRouter } from '../../src/routes/stock-preparation-row-handoffs'
 import type { RecordPatchRouteContext } from '../../src/routes/univer-meta'
 
 // AOI-17: the row handoff routes that project stored values of managed columns (the detail's row label, the effective
@@ -60,7 +60,7 @@ type Computed = 'lookup' | 'rollup' | 'formula'
 
 /** A project sheet whose component name and demand date columns are now of type `type`, their stored values in the row;
  *  `withheld`: the injected withhold removes those two columns. */
-function world(type: Computed, withheld: boolean) {
+function world(type: Computed, withheld: boolean, dateRows?: Record<string, unknown>[]) {
   vi.stubEnv('MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED', 'true')
   const access = { userId: 'operator', permissions: ['approvals:read', 'stock-prep:read', 'stock-prep:operate'], isAdminRole: false, authenticatedTenantId: 'tenant' }
   ports.auth.mockResolvedValue({
@@ -75,6 +75,7 @@ function world(type: Computed, withheld: boolean) {
     { id: col('demandDate'), name: 'Demand date', type },
     { id: col('leadTimeDays'), name: 'Lead time', type: 'number' },
   ]
+  if (dateRows) fields.push({ id: col('path'), name: 'Path', type: 'string' })
   const ctx: RecordPatchRouteContext = {
     fields, readableEchoFields: [...fields], readableEchoFieldIds: new Set(fields.map((f) => f.id)),
     fieldById: new Map(fields.map((f) => [f.id, { type: f.type, readOnly: false, hidden: false }])),
@@ -89,6 +90,7 @@ function world(type: Computed, withheld: boolean) {
     if (sql.includes('FROM user_orgs')) return { rows: [{}] }
     if (sql.includes('row_level_read_permissions_enabled')) return { rows: [{ enabled: false }] }
     if (sql.includes('stock_prep_manual_parent_links')) {
+      if (dateRows) return { rows: dateRows }
       return { rows: [{ id: 'first', created_by: 'operator', identity: null, active: true, path: null, manual_date: DATE, lead: 0, code: null, name: VALUE, parent_code: null, parent_name: null, linked: false, parent_id: null }] }
     }
     if (sql.includes('FROM meta_records r')) return { rows: [{ id: 'first', version: 1, created_by: 'operator', data, approval: false }] }
@@ -104,9 +106,9 @@ function world(type: Computed, withheld: boolean) {
   const withhold = vi.fn(async (_req: Request, _query: QueryFn, _sheetId: string, ids: Set<string>) => {
     if (withheld) for (const id of computed) ids.delete(id)
   })
+  const reads = { context: async () => ctx, withhold }
   const router = stockPreparationRowHandoffsRouter({
-    context: async () => ctx,
-    withhold,
+    ...reads,
     writer: () => { throw new Error('Unexpected write') },
     writeError: (res, error) => res.status(500).json({ error: String(error) }),
   } as Parameters<typeof stockPreparationRowHandoffsRouter>[0])
@@ -136,8 +138,44 @@ function world(type: Computed, withheld: boolean) {
       asked: withhold.mock.calls.map((args) => ({ sheetId: args[2], fields: args[4] === ctx.fields })),
     }
   }
-  return { read }
+  return { read, reads }
 }
+
+describe('project workbook date reader', () => {
+  afterEach(() => { vi.unstubAllEnvs() })
+  const target = { tenantId: 'tenant', sheetId: 'sheet', projectNo: 'order' }
+  const instant = '2026-12-24T16:30:00Z'
+  const rows = [
+    { id: 'child', active: true, path: '["parent","child"]', lead: 2 },
+    { id: 'parent', active: true, path: '["parent"]', manual_date: '2026-12-25' },
+    { id: 'linked', active: true, linked: true, parent_id: 'parent', lead: 1 },
+    { id: 'orphan', active: true, linked: true, parent_id: null, lead: 1 },
+  ]
+
+  it('uses the grid tree beyond the requested rows, including linked and virtual parents', async () => {
+    vi.stubEnv('MULTITABLE_BUSINESS_TIMEZONE', 'Asia/Shanghai')
+    const datesFor = createStockPreparationExportDates(world('formula', false, rows).reads)
+    const dates = datesFor({} as Request, target)
+    expect(dates.formatDateOnly(instant)).toBe('2026-12-25')
+    const ids = [...Array.from({ length: 200 }, (_, i) => String(i)), 'child', 'linked', 'orphan']
+    const result = await dates.readDemandDates(ids)
+    expect(result.dates.map(d => [d.effectiveDemandDate, d.status])).toEqual([
+      ['2026-12-23', 'calculated'], ['2026-12-24', 'calculated'], [null, 'needs_review'],
+    ])
+    vi.stubEnv('MULTITABLE_BUSINESS_TIMEZONE', 'America/Los_Angeles')
+    const other = datesFor({} as Request, target)
+    expect(other.formatDateOnly(instant)).toBe('2026-12-24')
+    expect(other.formatDateOnly('2026-12-25')).toBe('2026-12-25')
+  })
+
+  it('never calculates through a withheld demand field or a different project or tenant', async () => {
+    for (const [withheld, scope] of [[true, target], [false, { ...target, projectNo: 'other' }],
+      [false, { ...target, tenantId: 'other' }]] as const) {
+      const dates = createStockPreparationExportDates(world('formula', withheld, rows).reads)({} as Request, scope)
+      expect(await dates.readDemandDates(['child'])).toMatchObject({ available: false, dates: [] })
+    }
+  })
+})
 
 describe('AOI-17 row handoffs: managed columns now of a computed type, withheld through the injected withhold', () => {
   const asked = [{ sheetId: 'sheet', fields: true }, { sheetId: 'sheet', fields: true }, { sheetId: 'sheet', fields: true }]
