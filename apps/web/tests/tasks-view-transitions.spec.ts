@@ -674,49 +674,81 @@ describe('TasksView return from a named task list', () => {
     expectBack()
   })
 
+  /** Holds each navigation at a guard, as the app's own guard does while it asks the server. */
+  function holdNavigations(nav: Router): Array<(result?: false | Error) => void> {
+    const held: Array<(result?: false | Error) => void> = []
+    nav.beforeEach(() => new Promise<void | false>((resolve, reject) => {
+      held.push((result) => { if (result instanceof Error) reject(result); else resolve(result) })
+    }))
+    return held
+  }
+
+  async function clickTask(nav: Router, held: unknown[], href: string) {
+    const count = held.length
+    rememberTaskListOrigin(href, 'tl_1')
+    const done = nav.push(href)
+    await vi.waitFor(() => expect(held).toHaveLength(count + 1))
+    return { done }
+  }
+
   it.each([
-    ['the same task twice', '/tasks/t1'],
-    ['another task first', '/tasks/t2'],
-  ])('keeps the list when a second click takes over a navigation still in progress: %s', async (_name, first) => {
+    ['the same task twice, first click settling first', '/tasks/t1', [0, 1]],
+    ['the same task twice, first click settling last', '/tasks/t1', [1, 0]],
+    ['another task first, first click settling first', '/tasks/t2', [0, 1]],
+    ['another task first, first click settling last', '/tasks/t2', [1, 0]],
+  ])('keeps the list when a second click takes over a navigation in progress: %s', async (_name, first, order) => {
     const nav = await mountNamed('/task-lists/tl_1')
-    let release!: () => void
-    const guard = new Promise<void>((resolve) => { release = resolve })
-    nav.beforeEach(() => guard)
-    rememberTaskListOrigin(first, 'tl_1')
-    const cancelled = nav.push(first)
-    await nextTick()
-    rememberTaskListOrigin('/tasks/t1', 'tl_1')
-    const latest = nav.push('/tasks/t1')
-    release()
-    expect(isNavigationFailure(await cancelled, NavigationFailureType.cancelled)).toBe(true)
-    expect(await latest).toBeUndefined()
+    const held = holdNavigations(nav)
+    const clicks = [await clickTask(nav, held, first), await clickTask(nav, held, '/tasks/t1')]
+    for (const index of order) {
+      held[index]()
+      await clicks[index].done
+    }
+    expect(isNavigationFailure(await clicks[0].done, NavigationFailureType.cancelled)).toBe(true)
+    expect(await clicks[1].done).toBeUndefined()
     await flush()
     expectBack('/task-lists/tl_1', '返回清单')
   })
 
-  it('drops the click when a navigation elsewhere takes over', async () => {
+  it('gives the click of a replaced navigation to no other navigation to the same task', async () => {
     const nav = await mountNamed('/task-lists/tl_1')
-    let release!: () => void
-    const guard = new Promise<void>((resolve) => { release = resolve })
-    const unblock = nav.beforeEach(() => guard)
-    rememberTaskListOrigin('/tasks/t1', 'tl_1')
-    const cancelled = nav.push('/tasks/t1')
-    await nextTick()
-    const latest = nav.push('/tasks')
-    release()
-    await Promise.all([cancelled, latest])
-    unblock()
-    await nav.push('/task-lists/tl_1')
-    await nav.push('/tasks/t1')
+    const held = holdNavigations(nav)
+    const { done } = await clickTask(nav, held, '/tasks/t1')
+    const other = nav.push('/tasks/t1')
+    await vi.waitFor(() => expect(held).toHaveLength(2))
+    held[0]()
+    await done
+    held[1]()
+    await other
     await flush()
     expectBack()
   })
 
-  it('is installed on the app router', () => {
-    const source = readFileSync(resolve(__dirname, '../src/main.ts'), 'utf8')
-    const created = source.indexOf('const router = createRouter(')
-    expect(created).toBeGreaterThan(-1)
-    expect(source.indexOf('\ninstallTaskListReturn(router)\n')).toBeGreaterThan(created)
+  it('forgets a click whose navigation throws', async () => {
+    const nav = await mountNamed('/task-lists/tl_1')
+    const stopErrors = nav.onError(() => {})
+    const held = holdNavigations(nav)
+    const { done } = await clickTask(nav, held, '/tasks/t1')
+    held[0](new Error('guard failed'))
+    await expect(done).rejects.toThrow('guard failed')
+    stopErrors()
+    const retry = nav.push('/tasks/t1')
+    await vi.waitFor(() => expect(held).toHaveLength(2))
+    held[1]()
+    await retry
+    await flush()
+    expectBack()
+  })
+
+  it('forgets a click when the session is reset while its navigation is in progress', async () => {
+    const nav = await mountNamed('/task-lists/tl_1')
+    const held = holdNavigations(nav)
+    const { done } = await clickTask(nav, held, '/tasks/t1')
+    notifyAuthPrincipalChange()
+    held[0]()
+    await done
+    await flush()
+    expectBack()
   })
 
   it('clears the current hop even when navigation away fails', async () => {
@@ -745,5 +777,13 @@ describe('TasksView return from a named task list', () => {
     await nav.push('/tasks/t1')
     await flush()
     expectBack('/todo', '返回我的待办')
+  })
+})
+
+describe('main.ts and the return to a named task list', () => {
+  it('installs the return hook once on the app router', () => {
+    const source = readFileSync(resolve(__dirname, '../src/main.ts'), 'utf8')
+    expect(source.match(/^installTaskListReturn\(router\)/gm)).toHaveLength(1)
+    expect(source.indexOf('installTaskListReturn(router)')).toBeGreaterThan(source.indexOf('const router = createRouter('))
   })
 })
