@@ -1406,6 +1406,7 @@ async function assertTargetSheetHoldsNoForeignActiveRows(recordsApi, target, pro
   const inverse = invertFieldIdMap(target.fieldIdMap || {})
   const physicalKey = target.fieldIdMap?.idempotencyKey
   const specs = specificationCheck(options.specRecords, target, projectNo)
+  let rowCount = 0
   let foreignActiveRowCount = 0
   let hasSelectedAppendMarker = false
   let scanTruncated = true
@@ -1420,6 +1421,7 @@ async function assertTargetSheetHoldsNoForeignActiveRows(recordsApi, target, pro
     if (!Array.isArray(pageRows)) {
       throw new StockPreparationTableActionError(500, 'TABLE_ACTION_RECORDS_API_INVALID', 'queryRecords must return an array')
     }
+    rowCount += pageRows.length
     for (const raw of pageRows) {
       const row = unmapRecordWithInverse(raw, inverse)
       specs?.observe(raw, row)
@@ -1467,7 +1469,19 @@ async function assertTargetSheetHoldsNoForeignActiveRows(recordsApi, target, pro
     })
   }
   if (hasSelectedAppendMarker) refuseSelectedReview()
-  return specs?.refusal()
+  return {
+    specRefusal: specs?.refusal(),
+    // The next full-sheet scan must still end on a SHORT page. Inactive and manual
+    // rows still occupy space, and retiring a row never offsets an ADD.
+    assertPlanFits(plan) {
+      const additions = plan.decisions.filter(d => d.decision === DECISIONS.ADD).length
+      if (rowCount + additions >= limit * maxPages) {
+        throw new StockPreparationTableActionError(422, 'TABLE_ACTION_CAPACITY_EXCEEDED',
+          '本次未写入。算上已停用的行，新增后备料表将达到或超过 10 万行，系统无法完整读取。请联系备料管理员，等表容量问题解决后再拉取。',
+          { partial: false })
+      }
+    },
+  }
 }
 
 // ── #4160: logical-key <-> physical fieldId translation, bound to the ONE records entry point ──────
@@ -3017,7 +3031,7 @@ async function computeDryRun({ action, parameters, sourceAdapter, recordsApi, pl
   // dry-run before its first write, BEFORE any write on the apply path. Sits after the project-scoped
   // read so the first records read stays the project read every caller and test already pins.
   const markers = typeof projectSelectedDispatchReview === 'function' ? new Map() : null
-  await assertTargetSheetHoldsNoForeignActiveRows(recordsApi, action.target, parameters.projectNo, {
+  const { assertPlanFits } = await assertTargetSheetHoldsNoForeignActiveRows(recordsApi, action.target, parameters.projectNo, {
     protectSelectedAppends: true, [SELECTED_REVIEW_SCAN]: markers,
   })
   const duplicateDiagnostics = duplicateExpandedKeyDiagnosticsForRows(expansion.rows)
@@ -3078,6 +3092,7 @@ async function computeDryRun({ action, parameters, sourceAdapter, recordsApi, pl
   return {
     expansion,
     existingRows,
+    assertPlanFits,
     plan,
     revision,
     // #6475 round 2: the content half only — see buildSourceContentRevision. NOT an input to
@@ -4015,6 +4030,7 @@ async function applyStockPreparationAction(input = {}) {
   // No-op on the sandbox path (mode!=='production'); rejects before any write on the production path.
   const cleanRowCount = (dryRun.plan.counts[DECISIONS.ADD] || 0) + (dryRun.plan.counts[DECISIONS.UPDATE] || 0)
   assertProductionCleanRowsWithinBound(applyGate, cleanRowCount)
+  dryRun.assertPlanFits(dryRun.plan)
   const governedApply = Boolean(dryRun.refresh && dryRun.refresh.governed)
   const intentExpectedRecords = governedApply ? expectedRecordsOf(dryRun) : null
   // A confirmation may predate opt-in. A governed project can also receive

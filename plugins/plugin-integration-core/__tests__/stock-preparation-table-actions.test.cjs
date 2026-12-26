@@ -1878,6 +1878,7 @@ async function main() {
   await testForeignRowsThatAreAllInactiveDoNotBlockThePull()
   await testSameProjectAndEmptySheetStayAllowed()
   await testForeignScanMirrorsTheExistingRowsTruncationPolicy()
+  await testApplyLeavesRoomForAShortFinalPage()
   await testForeignActiveReadsLikeTheFillViewAndProjectNoIsRawEquality()
 
   console.log('stock-preparation-table-actions.test.cjs OK')
@@ -4078,6 +4079,42 @@ async function testForeignScanMirrorsTheExistingRowsTruncationPolicy() {
   )
   // Complete scan of the same rows -> no throw.
   await guard(own.recordsApi, target, 'P-001')
+}
+
+async function testApplyLeavesRoomForAShortFinalPage() {
+  // Inactive history from another project appears only in the unfiltered read.
+  // It arrives after preview without changing the project revision.
+  async function prepare(total, existing) {
+    const records = createRecordsApi({ existing })
+    const request = {
+      action: baseAction(), parameters: { projectNo: 'P-001' }, sourceAdapter: createSourceAdapter().adapter,
+      recordsApi: records.recordsApi, tokenStore: createMemoryStorage(),
+    }
+    const preview = await dryRunStockPreparationAction(request)
+    assert.equal(preview.status, 'ready')
+    const history = Array(total - existing.length).fill({ data: { projectNo: 'P-777', active: false } })
+    const sheet = records.rows.concat(history)
+    const query = records.recordsApi.queryRecords
+    records.recordsApi.queryRecords = async input => Object.keys(input.filters || {}).length
+      ? query(input)
+      : sheet.slice(input.offset, input.offset + input.limit)
+    const apply = () => applyStockPreparationAction({
+      ...request, dryRunToken: preview.dryRunToken, permission: 'write', sandboxPolicy: SANDBOX_POLICY,
+    })
+    return { records, apply, counts: preview.counts }
+  }
+
+  const full = await prepare(99_999, x4ExistingRecords().slice(1, 2))
+  assert.equal(full.counts.add, 1)
+  assert.equal(full.counts.inactive, 1, 'retiring a row does not free space')
+  await assert.rejects(full.apply, { status: 422, code: 'TABLE_ACTION_CAPACITY_EXCEEDED', details: { partial: false } })
+  assertNoWrites(full.records, 'refuse before either the create or the retirement')
+
+  const fits = await prepare(99_998, [])
+  assert.equal((await fits.apply()).apply.counts.created, 1)
+  const update = await prepare(99_999, x4ExistingRecords({ 'PART-A': { totalQuantity: 1 } }).slice(0, 1))
+  assert.equal(update.counts.add, 0)
+  assert.equal((await update.apply()).apply.counts.updated, 1, 'an update needs no new row')
 }
 
 // S3 follow-ups 2 (item 5): the fail-closed runner (support/fail-closed-suite-runner.cjs) — `main` runs as one test

@@ -1015,6 +1015,24 @@ describe('StockPreparationProjectSyncPanel', () => {
     expect(tech.textContent).toContain('TARGET_SHEET_FOREIGN_PROJECT')
   })
 
+  it('explains a capacity refusal on interactive apply and skips the archive', async () => {
+    const code = 'TABLE_ACTION_CAPACITY_EXCEEDED'
+    const double = api({
+      apply: vi.fn().mockRejectedValue(new StockPreparationProjectSyncCallError(422, '/apply', { code, detailPartial: false })),
+    })
+    const root = mountPanel({ api: double })
+    await runSync(root)
+
+    const step = root.querySelector('[data-step="apply"]')
+    expect(step?.getAttribute('data-status')).toBe('fail')
+    expect(step?.textContent).toContain('停用')
+    expect(step?.textContent).toContain('无法完整读取')
+    expect(step?.textContent).toContain('联系备料管理员')
+    expect(step?.textContent).not.toContain(code)
+    expect(root.querySelector('[data-testid="stock-prep-project-sync-tech"]')?.textContent).toContain(code)
+    expect(double.archive).not.toHaveBeenCalled()
+  })
+
   it.each(['dry-run', 'apply'] as const)('explains existing batch splits when the %s step is blocked', async (blockedStep) => {
     const code = 'STOCK_PREP_SELECTED_APPEND_REVIEW_REQUIRED'
     const failure = new StockPreparationProjectSyncCallError(409, '/refresh', { code, detailPartial: false })

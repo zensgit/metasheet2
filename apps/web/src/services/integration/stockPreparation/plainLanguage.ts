@@ -1179,6 +1179,12 @@ export const STOCK_PREP_ERROR_PLAIN: Record<string, StockPrepPlainEntry> = Objec
     zhNext: '把复核页的每一页都看完后再完成复核。',
     enNext: 'Read every page of the review, then complete it.',
   }),
+  TABLE_ACTION_CAPACITY_EXCEEDED: Object.freeze({
+    zh: '本次未写入。算上已停用的行，新增后备料表将达到或超过 10 万行，系统无法完整读取。',
+    en: 'Nothing was written. Including inactive rows, the additions would bring the sheet to 100,000 rows or more, and the system could no longer read it in full.',
+    zhNext: '请联系备料管理员，等表容量问题解决后再拉取。',
+    enNext: 'Ask the stock preparation administrator to resolve the capacity issue before pulling again.',
+  }),
   STOCK_PREP_SELECTED_APPEND_REVIEW_REQUIRED: Object.freeze({
     zh: '备料表已有按批次拆分下发的物料，本次自动同步已暂停。',
     en: 'Automatic sync paused because the preparation sheet already contains materials dispatched in separate batches.',
@@ -4583,6 +4589,7 @@ export const STOCK_PREP_SYNC_REASON_PLAIN: Record<string, StockPrepPlainEntry> =
 })
 
 export function stockPrepSyncReasonPlain(reason: string, code?: string | number): StockPrepPlainEntry | null {
+  if (reason === 'WRITE_FAILED' && code === 'TABLE_ACTION_CAPACITY_EXCEEDED') return stockPrepErrorPlain(code)
   if (reason === 'WRITE_FAILED' && code === 'TABLE_ACTION_DRY_RUN_TOKEN_MISMATCH') return {
     zh: '预览后，PLM 或备料表里的数据有了变化。这次没有写入，请重新拉取。',
     en: 'The data in PLM or the sheet changed after the preview. Nothing was written. Pull again.',
