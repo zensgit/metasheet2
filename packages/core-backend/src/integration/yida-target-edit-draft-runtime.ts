@@ -1,3 +1,4 @@
+import { randomInt } from 'node:crypto'
 import { types } from 'node:util'
 import type { Request } from 'express'
 import type { Queryable } from '../multitable/automation-durable-dispatcher'
@@ -212,12 +213,14 @@ export function createYidaTargetEditDraftRuntime(deps: YidaSetupDraftRuntimeDepe
           const ref = task.targetRef || task.draft.registeredTargetRef
           if (ref && !targets.some(target => target.targetRef === ref)) fail('CONFLICT')
           if (task.expectedVersion === MAX_VERSION) fail('CONFLICT')
-          const next = task.expectedVersion + 1
+          // A discarded key can be recreated while an old window still holds its version.
+          // Avoid low legacy counters and leave at least 2^30 increments in the INTEGER column.
+          const next = task.expectedVersion === 0 ? randomInt(2 ** 20, 2 ** 30) : task.expectedVersion + 1
           const sealed = ciphertext(await security.encrypt(JSON.stringify({ purpose: PURPOSE, schemaVersion: 1,
             ...binding, targetRef: task.targetRef, version: next, content: task.draft })))
           const result = task.expectedVersion === 0
             ? await trx.query(`INSERT INTO integration_yida_target_edit_drafts (tenant_id,owner_id,sheet_id,target_ref,version,payload_encrypted)
-              VALUES ($1,$2,$3,$4,1,$5) ON CONFLICT DO NOTHING RETURNING version`, [...key, sealed])
+              VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING RETURNING version`, [...key, next, sealed])
             : await trx.query(`UPDATE integration_yida_target_edit_drafts SET version=version+1,payload_encrypted=$5,updated_at=NOW()
               WHERE tenant_id=$1 AND owner_id=$2 AND sheet_id=$3 AND target_ref=$4 AND version=$6
               RETURNING version`, [...key, sealed, task.expectedVersion])

@@ -22,6 +22,11 @@ const discard = { kind: 'discard', sheetId: 'sheet', targetRef: '', expectedVers
 const rejected = (promise: Promise<unknown>, code: string) =>
   expect(promise).rejects.toMatchObject({ code: 'YIDA_SETUP_DRAFT_' + code, message: 'YIDA_SETUP_DRAFT_' + code })
 
+function savedVersion(result: Awaited<ReturnType<YidaTargetEditDraftRuntime['execute']>>) {
+  if (!('version' in result) || typeof result.version !== 'number') throw new Error('Expected a saved draft')
+  return result.version
+}
+
 // A query model with synthetic authority rows, an adjustable clock and reversible synthetic encryption.
 function fixture() {
   const state = { flag: 'true' as unknown, admin: true, initialized: true, owner: actor.actorId, tenant: actor.tenantId,
@@ -55,8 +60,8 @@ function fixture() {
     } else if (sql.startsWith('INSERT INTO integration_yida_target_edit_drafts')) {
       if (!existing) {
         table.set(key, { tenant_id: params[0], owner_id: params[1], sheet_id: params[2], target_ref: params[3],
-          version: 1, payload_encrypted: params[4], updated_at: state.clock })
-        rows = [{ version: 1 }]
+          version: params[4], payload_encrypted: params[5], updated_at: state.clock })
+        rows = [{ version: params[4] }]
       }
     } else if (sql.startsWith('UPDATE integration_yida_target_edit_drafts')) {
       if (existing && existing.version === params[5]) {
@@ -87,30 +92,30 @@ describe('YiDa target edit drafts', () => {
     const f = fixture()
     const incomplete = { ...draft, formUuid: '', connectionId: '', rows: [] }
     const editing = { ...draft, baseVersion: 7, rows: [{ ...row, selection: { mode: 'fixed', values: [] } }] }
-    await f.run({ ...save, draft: incomplete })
-    await f.run({ ...save, targetRef })
-    await f.run({ ...save, sheetId: 'other', targetRef, draft: editing })
+    const initial = savedVersion(await f.run({ ...save, draft: incomplete }))
+    const linked = savedVersion(await f.run({ ...save, targetRef }))
+    const other = savedVersion(await f.run({ ...save, sheetId: 'other', targetRef, draft: editing }))
     expect(await f.run(list)).toEqual({ drafts: [
-      { targetRef: '', draft: incomplete, version: 1, connectionRevoked: false },
-      { targetRef, draft, version: 1, connectionRevoked: false },
+      { targetRef: '', draft: incomplete, version: initial, connectionRevoked: false },
+      { targetRef, draft, version: linked, connectionRevoked: false },
     ] })
     expect(await f.run({ ...list, sheetId: 'other' })).toEqual({ drafts: [
-      { targetRef, draft: editing, version: 1, connectionRevoked: false },
+      { targetRef, draft: editing, version: other, connectionRevoked: false },
     ] })
     const registered = { ...draft, registeredTargetRef: targetRef }
-    expect(await f.run({ ...save, expectedVersion: 1, draft: registered })).toEqual({ version: 2 })
+    expect(await f.run({ ...save, expectedVersion: initial, draft: registered })).toEqual({ version: initial + 1 })
     expect(await f.run(list)).toMatchObject({ drafts: [{ draft: registered }, { draft }] })
     expect(JSON.stringify([...f.table.values()])).not.toContain(draft.name)
   })
   it('rechecks admin, initialized owner, tenant, project and read/export access on each operation', async () => {
     const f = fixture()
-    await f.run(save)
+    const expectedVersion = savedVersion(await f.run(save))
     for (const condition of [{ admin: false }, { owner: 'other' }, { tenant: 'other' }, { initialized: false },
       { project: false }, { userId: 'other' }, { live: false }, { bounded: true }, { canRead: false }, { canExport: false }]) {
       const current = Object.keys(condition)[0] in f.state ? f.state : f.rights
       const original = { ...current }
       Object.assign(current, condition)
-      for (const action of [list, { ...save, expectedVersion: 1 }, discard]) await rejected(f.run(action), 'DENIED')
+      for (const action of [list, { ...save, expectedVersion }, { ...discard, expectedVersion }]) await rejected(f.run(action), 'DENIED')
       Object.assign(current, original)
     }
     expect(f.security.decrypt).not.toHaveBeenCalled()
@@ -154,19 +159,40 @@ describe('YiDa target edit drafts', () => {
     const f = fixture()
     const attempts = await Promise.allSettled([f.run(save), f.run(save)])
     expect(attempts.filter(r => r.status === 'fulfilled')).toHaveLength(1)
+    const winner = attempts.find(r => r.status === 'fulfilled')
+    if (winner?.status !== 'fulfilled') throw new Error('Missing winner')
+    const expectedVersion = savedVersion(winner.value)
+    expect(expectedVersion).toBeGreaterThan(1)
+    expect(expectedVersion).toBeLessThan(2 ** 30)
     await rejected(f.run(save), 'CONFLICT')
-    expect(await f.run({ ...save, expectedVersion: 1 })).toEqual({ version: 2 })
-    await rejected(f.run({ ...save, expectedVersion: 1 }), 'CONFLICT')
-    await rejected(f.run(discard), 'CONFLICT')
-    expect(await f.run({ ...discard, expectedVersion: 2 })).toEqual({ discarded: true })
+    expect(await f.run({ ...save, expectedVersion })).toEqual({ version: expectedVersion + 1 })
+    await rejected(f.run({ ...save, expectedVersion }), 'CONFLICT')
+    await rejected(f.run({ ...discard, expectedVersion }), 'CONFLICT')
+    expect(await f.run({ ...discard, expectedVersion: expectedVersion + 1 })).toEqual({ discarded: true })
     expect(await f.run(list)).toEqual({ drafts: [] })
+  })
+  it.each(['save', 'discard'])('rejects a stale %s from a version-1 window after discard and recreation', async kind => {
+    const f = fixture()
+    // A legacy draft opened by window A before the rollout.
+    const key = JSON.stringify([actor.tenantId, actor.actorId, list.sheetId, ''])
+    const encrypted = await f.security.encrypt(JSON.stringify({ purpose: 'yida-target-edit-draft', schemaVersion: 1,
+      tenantId: actor.tenantId, ownerId: actor.actorId, sheetId: list.sheetId, targetRef: '', version: 1, content: draft }))
+    f.table.set(key, { tenant_id: actor.tenantId, owner_id: actor.actorId, sheet_id: list.sheetId,
+      target_ref: '', version: 1, payload_encrypted: encrypted, updated_at: f.state.clock })
+    expect(await f.run(list)).toMatchObject({ drafts: [{ version: 1, draft }] })
+    await f.run(discard)
+    const replacement = { ...draft, name: 'window B' }
+    const version = savedVersion(await f.run({ ...save, draft: replacement }))
+    await rejected(f.run(kind === 'save' ? { ...save, expectedVersion: 1 } : discard), 'CONFLICT')
+    expect(await f.run(list)).toMatchObject({ drafts: [{ version, draft: replacement }] })
   })
   it('checks every envelope binding and translates foreign errors to a fixed code', async () => {
     const f = fixture()
-    await f.run(save)
+    const version = savedVersion(await f.run(save))
     const stored = [...f.table.values()][0]
+    expect(stored.version).toBe(version)
     const original = JSON.parse(await f.security.decrypt(String(stored.payload_encrypted)))
-    expect(original).toMatchObject({ tenantId: actor.tenantId, ownerId: actor.actorId, sheetId: list.sheetId, targetRef: '', version: 1 })
+    expect(original).toMatchObject({ tenantId: actor.tenantId, ownerId: actor.actorId, sheetId: list.sheetId, targetRef: '', version })
     for (const key of ['purpose', 'schemaVersion', 'tenantId', 'ownerId', 'sheetId', 'targetRef', 'version', 'extra']) {
       stored.payload_encrypted = await f.security.encrypt(JSON.stringify({ ...original, [key]: 'other' }))
       await rejected(f.run(list), 'UNAVAILABLE')
@@ -174,26 +200,26 @@ describe('YiDa target edit drafts', () => {
     stored.payload_encrypted = JSON.stringify(original)
     await rejected(f.run(list), 'UNAVAILABLE')
     f.security.encrypt.mockRejectedValueOnce(new Error('synthetic value'))
-    await rejected(f.run({ ...save, expectedVersion: 1 }), 'UNAVAILABLE')
+    await rejected(f.run({ ...save, expectedVersion: version }), 'UNAVAILABLE')
   })
   it('clears a revoked or foreign connection without losing the rest of the draft', async () => {
     const f = fixture()
-    await f.run(save)
+    const version = savedVersion(await f.run(save))
     for (const tenant of ['', 'other']) {
       f.state.connectionTenant = tenant
-      expect(await f.run(list)).toEqual({ drafts: [{ targetRef: '', version: 1, connectionRevoked: true,
+      expect(await f.run(list)).toEqual({ drafts: [{ targetRef: '', version, connectionRevoked: true,
         draft: { ...draft, connectionId: '' } }] })
     }
   })
   it('expires only stale rows of this tenant, based on the last write', async () => {
     const f = fixture()
-    await f.run(save)
+    const expectedVersion = savedVersion(await f.run(save))
     await f.run({ ...save, targetRef })
     f.table.set('other', { tenant_id: 'other', updated_at: 0 })
     f.state.clock += 30 * 86400000
-    await f.run({ ...save, expectedVersion: 1 })
+    await f.run({ ...save, expectedVersion })
     f.state.clock++
-    expect(await f.run(list)).toMatchObject({ drafts: [{ targetRef: '', version: 2 }] })
+    expect(await f.run(list)).toMatchObject({ drafts: [{ targetRef: '', version: expectedVersion + 1 }] })
     expect(f.table.size).toBe(2)
   })
 })
@@ -234,10 +260,12 @@ describe('YiDa target edit draft HTTP contract', () => {
   })
   it('passes only edit data through the router and keeps failures values-free', async () => {
     const f = http()
-    expect(await f.post(save)).toEqual({ status: 200, result: { ok: true, data: { version: 1 } } })
+    const created = await f.post(save)
+    const version = Number([...f.table.values()][0].version)
+    expect(created).toEqual({ status: 200, result: { ok: true, data: { version } } })
     expect(await f.post(save)).toEqual({ status: 409, result: { ok: false, error: { code: 'YIDA_SETUP_DRAFT_CONFLICT' } } })
     expect(await f.post(list)).toEqual({ status: 200, result: { ok: true, data: { drafts: [
-      { targetRef: '', draft, version: 1, connectionRevoked: false },
+      { targetRef: '', draft, version, connectionRevoked: false },
     ] } } })
     expect(await f.post({ ...save, token: 'synthetic' })).toEqual({
       status: 400, result: { ok: false, error: { code: 'YIDA_SETUP_DRAFT_INPUT' } },
@@ -248,6 +276,17 @@ describe('YiDa target edit draft HTTP contract', () => {
     expect(await f.post(list, true, badReply)).toEqual({
       status: 503, result: { ok: false, error: { code: 'YIDA_OWNER_HTTP_UNAVAILABLE' } },
     })
-    expect(await f.post(discard)).toEqual({ status: 200, result: { ok: true, data: { discarded: true } } })
+    expect(await f.post({ ...save, expectedVersion: version }))
+      .toEqual({ status: 200, result: { ok: true, data: { version: version + 1 } } })
+    expect(await f.post({ ...discard, expectedVersion: version + 1 })).toEqual({ status: 200, result: { ok: true, data: { discarded: true } } })
+  })
+  it('accepts a positive initial version but rejects invalid versions and skipped updates', async () => {
+    const f = http()
+    const reply = (version: number, expectedVersion = 0) => f.post({ ...save, expectedVersion }, true,
+      { ...f.runtime, execute: async () => ({ version }) })
+    for (const version of [1, 719283, 2147483647]) expect((await reply(version)).status).toBe(200)
+    for (const version of [0, -1, 1.5, 2147483648]) expect((await reply(version)).status).toBe(503)
+    expect((await reply(81, 80)).status).toBe(200)
+    for (const version of [80, 82]) expect((await reply(version, 80)).status).toBe(503)
   })
 })

@@ -969,7 +969,13 @@ export function createIntegrationYidaOwnerRouter(port: YidaOwnerHttpPort, initia
             draft: captureYidaTargetEditDraftContent(row.draft), connectionRevoked: row.connectionRevoked }
         }) }
       }
-      if ('version' in result) return { version: integer(record(result, ['version']).version, 1, 2147483647) }
+      if ('version' in result) {
+        const body = record(req.body, ['kind', 'sheetId', 'targetRef', 'expectedVersion', 'draft'])
+        const expected = integer(body.expectedVersion, 0, 2147483646)
+        const version = integer(record(result, ['version']).version, 1, 2147483647)
+        if (body.kind !== 'save' || (expected !== 0 && version !== expected + 1)) fail()
+        return { version }
+      }
       if (record(result, ['discarded']).discarded !== true) fail()
       return { discarded: true }
     })

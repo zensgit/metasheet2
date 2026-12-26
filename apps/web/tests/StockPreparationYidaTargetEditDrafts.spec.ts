@@ -9,6 +9,8 @@ import { draft, id, catalog, commandId, connection, fields, initialized, list, o
 
 const fetchSpy = vi.fn()
 const drafts = new Map<string, YidaEditDraft>()
+const initialDraftVersion = 123456789
+let nextDraftVersion: number
 const sent = (path: string) => fetchSpy.mock.calls.filter(([url, req]) => url.endsWith(path) && req.method === 'POST')
   .map(([, req]) => JSON.parse(req.body))
 const edits = () => sent('/target-settings/edit-drafts')
@@ -51,6 +53,7 @@ beforeEach(() => {
   vi.stubGlobal('fetch', fetchSpy)
   fetchSpy.mockReset()
   drafts.clear()
+  nextDraftVersion = initialDraftVersion
   version = 1; slots = [1, 2, 3]; form = catalog(2).fields
   unavailable = off = failSave = false
   fetchSpy.mockImplementation(async (url: string, req: RequestInit) => {
@@ -76,7 +79,7 @@ beforeEach(() => {
         if (body.kind === 'list') return ok({ drafts: [...drafts.values()] })
         if (body.expectedVersion !== (drafts.get(body.targetRef)?.version ?? 0)) return refuse('YIDA_SETUP_DRAFT_CONFLICT', 409)
         if (body.kind === 'discard') { drafts.delete(body.targetRef); return ok({ discarded: true }) }
-        const version = body.expectedVersion + 1
+        const version = body.expectedVersion === 0 ? nextDraftVersion++ : body.expectedVersion + 1
         drafts.set(body.targetRef, { targetRef: body.targetRef, version, draft: body.draft, connectionRevoked: false })
         return ok({ version })
       }
@@ -168,7 +171,7 @@ describe('宜搭目标配置的服务端编辑草稿', () => {
     await refresh()
     expect(drafts.size).toBe(2)
     await click('target-discard')
-    expect(edits().at(-1)).toEqual({ kind: 'discard', sheetId: 'sheet1', targetRef: id(2), expectedVersion: 1 })
+    expect(edits().at(-1)).toEqual({ kind: 'discard', sheetId: 'sheet1', targetRef: id(2), expectedVersion: initialDraftVersion })
     await refresh()
     expect(root.textContent).not.toContain('未完成2')
     expect(root.textContent).toContain('未完成3')
@@ -188,6 +191,43 @@ describe('宜搭目标配置的服务端编辑草稿', () => {
     expect(root.textContent).toContain('另一窗口已更新')
     expect(drafts.size).toBe(1)
   })
+  it('reports conflicts on save and discard when another window recreates a legacy draft', async () => {
+    nextDraftVersion = 1
+    await started()
+    await sync()
+    expect(controller.editDrafts.value[0].version).toBe(1)
+    // Window B uses the same HTTP service without refreshing A's open editor.
+    const client = controller.client.value!
+    const scope = { sheetId: 'sheet1', targetRef: '' }
+    const replacement = { ...drafts.get('')!.draft, name: '另一份草稿' }
+    await client.discardEditDraft({ ...scope, expectedVersion: 1 })
+    nextDraftVersion = initialDraftVersion
+    await client.saveEditDraft({ ...scope, expectedVersion: 0, draft: replacement })
+    await type('target-name', '旧窗口修改')
+    await sync()
+    expect(writes().at(-1).expectedVersion).toBe(1)
+    expect(q('target-draft-status').textContent).toContain('另一窗口已更新')
+    await click('target-cancel')
+    await click('target-discard')
+    expect(edits().at(-1)).toMatchObject({ kind: 'discard', expectedVersion: 1 })
+    expect(root.textContent).toContain('另一窗口已更新')
+    expect(drafts.get('')).toMatchObject({ version: initialDraftVersion, draft: replacement })
+  })
+  it('validates positive initial versions and requires exactly one increment on updates', async () => {
+    await started()
+    await sync()
+    const draft = drafts.get('')!.draft
+    const save = (expectedVersion: number, version: number) => {
+      fetchSpy.mockResolvedValueOnce(ok({ version }))
+      return controller.client.value!.saveEditDraft({ sheetId: 'sheet1', targetRef: '', expectedVersion, draft })
+    }
+    for (const version of [1, initialDraftVersion, 2147483647]) await expect(save(0, version)).resolves.toBe(version)
+    for (const version of [0, -1, 1.5, 2147483648]) {
+      await expect(save(0, version)).rejects.toMatchObject({ code: 'YIDA_OWNER_RESPONSE_INVALID' })
+    }
+    await expect(save(80, 81)).resolves.toBe(81)
+    for (const version of [80, 82]) await expect(save(80, version)).rejects.toMatchObject({ code: 'YIDA_OWNER_RESPONSE_INVALID' })
+  })
   it('queues edits behind an in-flight write and uses its acknowledged version', async () => {
     await mount()
     await click('target-edit-2')
@@ -202,7 +242,8 @@ describe('宜搭目标配置的服务端编辑草稿', () => {
     expect(writes()).toHaveLength(1)
     finish()
     await flush()
-    expect(writes().map(item => item.expectedVersion)).toEqual([0, 1])
+    expect(writes().map(item => item.expectedVersion)).toEqual([0, initialDraftVersion])
+    expect(drafts.get(id(2))?.version).toBe(initialDraftVersion + 1)
     expect(drafts.get(id(2))?.draft.name).toBe('第二次')
     expect(root.textContent).toContain('草稿已保存')
   })

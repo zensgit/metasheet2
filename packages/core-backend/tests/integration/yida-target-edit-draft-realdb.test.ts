@@ -25,6 +25,13 @@ const draft = (name: string) => ({
   name, viewId: '', enabled: true, reviewRef: '', connectionId: '', appType: '', formUuid: '',
   rows: [], baseVersion: 0, registeredTargetRef: '',
 })
+function savedVersion(result: object) {
+  if (!('version' in result) || typeof result.version !== 'number') throw new Error('Expected a saved draft version')
+  expect(Number.isSafeInteger(result.version)).toBe(true)
+  expect(result.version).toBeGreaterThan(0)
+  expect(result.version).toBeLessThanOrEqual(2147483647)
+  return result.version
+}
 
 it('sentinel: YiDa target edit drafts require EXPECT_DB=1 and a dedicated DATABASE_URL', () => {
   expect(process.env.EXPECT_DB).toBe('1')
@@ -131,7 +138,7 @@ realdb('YiDa target edit drafts in an isolated PostgreSQL schema', () => {
     const execute = await initializedRuntime()
     const save = { kind: 'save', expectedVersion: 0, sheetId, targetRef: '', draft: draft('new') }
     await execute(save)
-    await execute({ ...save, targetRef, draft: { ...draft('linked'), ...target } })
+    const linkedVersion = savedVersion(await execute({ ...save, targetRef, draft: { ...draft('linked'), ...target } }))
     await execute({ ...save, sheetId: 'other-sheet', draft: draft('other') })
     const list = { kind: 'list', sheetId }
     for (const actor of [otherAdmin, otherTenant]) {
@@ -149,30 +156,51 @@ realdb('YiDa target edit drafts in an isolated PostgreSQL schema', () => {
       expect.objectContaining({ targetRef: '', draft: draft('new') }),
       expect.objectContaining({ targetRef, draft: { ...draft('linked'), ...target } }),
     ]) })
-    await execute({ kind: 'discard', sheetId, targetRef, expectedVersion: 1 })
+    await execute({ kind: 'discard', sheetId, targetRef, expectedVersion: linkedVersion })
     await expect(execute(list)).resolves.toMatchObject({ drafts: [{ targetRef: '', draft: draft('new') }] })
     await expect(execute({ ...list, sheetId: 'other-sheet' })).resolves.toMatchObject({ drafts: [{ draft: draft('other') }] })
     await admin.query('UPDATE users SET is_active=false WHERE id=$1', [owner.actorId])
     await expect(execute(list)).rejects.toMatchObject({ code: 'YIDA_SETUP_DRAFT_DENIED' })
   })
 
-  it('admits one concurrent create, one concurrent update and refuses a stale discard', async () => {
+  it('rejects stale writes and discards across recreation and admits only one concurrent create or update', async () => {
     const execute = await initializedRuntime()
-    for (const expectedVersion of [0, 1]) {
+    const list = { kind: 'list', sheetId }
+    // A legacy window still holds version 1 when another window discards the draft and reuses its key.
+    const old = draft('legacy')
+    const sealed = await new PluginRuntimeSecurityService().encrypt(JSON.stringify({
+      purpose: 'yida-target-edit-draft', schemaVersion: 1, tenantId: owner.tenantId, ownerId: owner.actorId,
+      sheetId, targetRef: '', version: 1, content: old,
+    }))
+    await admin.query(`INSERT INTO integration_yida_target_edit_drafts
+      (tenant_id,owner_id,sheet_id,target_ref,version,payload_encrypted) VALUES ($1,$2,$3,'',1,$4)`,
+      [owner.tenantId, owner.actorId, sheetId, sealed])
+    await expect(execute(list)).resolves.toMatchObject({ drafts: [{ version: 1, draft: old }] })
+    const discard = { kind: 'discard', sheetId, targetRef: '', expectedVersion: 1 }
+    await execute(discard)
+
+    async function race(expectedVersion: number) {
       const writes = ['window-one', 'window-two'].map(name => ({
         kind: 'save', sheetId, targetRef: '', expectedVersion, draft: draft(name + expectedVersion),
       }))
       const results = await Promise.allSettled(writes.map(input => execute(input)))
       const winner = results.findIndex(result => result.status === 'fulfilled')
-      expect(winner).toBeGreaterThanOrEqual(0)
+      const won = results[winner]
+      if (won?.status !== 'fulfilled') throw new Error('No draft write succeeded')
       expect(results[1 - winner]).toMatchObject({ status: 'rejected', reason: { code: 'YIDA_SETUP_DRAFT_CONFLICT' } })
-      await expect(execute({ kind: 'list', sheetId })).resolves.toMatchObject({
-        drafts: [{ targetRef: '', version: expectedVersion + 1, draft: writes[winner].draft }],
-      })
+      const saved = { targetRef: '', version: savedVersion(won.value), draft: writes[winner].draft }
+      await expect(execute(list)).resolves.toMatchObject({ drafts: [saved] })
+      return saved
     }
-    await expect(execute({ kind: 'discard', sheetId, targetRef: '', expectedVersion: 1 }))
+    const created = await race(0)
+    await expect(execute({ ...discard, kind: 'save', draft: old }))
       .rejects.toMatchObject({ code: 'YIDA_SETUP_DRAFT_CONFLICT' })
-    await expect(execute({ kind: 'list', sheetId })).resolves.toMatchObject({ drafts: [{ version: 2 }] })
+    await expect(execute(discard)).rejects.toMatchObject({ code: 'YIDA_SETUP_DRAFT_CONFLICT' })
+    await expect(execute(list)).resolves.toMatchObject({ drafts: [created] })
+    const updated = await race(created.version)
+    expect(updated.version).toBe(created.version + 1)
+    await expect(execute({ ...discard, expectedVersion: created.version })).rejects.toMatchObject({ code: 'YIDA_SETUP_DRAFT_CONFLICT' })
+    await expect(execute(list)).resolves.toMatchObject({ drafts: [updated] })
   })
 
   it('expires only this tenant\'s drafts and leaves another tenant\'s old draft in place', async () => {

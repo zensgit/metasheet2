@@ -610,6 +610,7 @@ export function createYidaOwnerClient(options: { onInvalidated?: (code?: string)
       })
       return request(editDraftPath, 'POST', 200, value => {
         const { version } = object(value, ['version'])
+        if (body.expectedVersion === 0) return integer(version, 1, 2147483647)
         return integer(version, body.expectedVersion + 1, body.expectedVersion + 1)
       }, body, signal)
     },
