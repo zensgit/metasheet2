@@ -41,7 +41,8 @@
 //
 // During a small pull, reparenting a prepared line now carries its prep status to the successor.
 // Only the small apply / dry-run / ledger and archive response digests move. The archive identity,
-// source content and the large plan still pin their original values. Blank predecessors now
+// source content still pin their original values. The large plan refuses the filled
+// status, so its literals are pinned on the same rows with that status blank, captured on dcedc5ce7. Blank predecessors now
 // participate in the versioned replacement too, which changes the small-plan revision.
 //
 // After PR-1 the same legs must reproduce GOLDEN exactly AND the rows the reader returned must carry
@@ -464,9 +465,14 @@ async function observeScenario(harness, scenario, { handle = 'wired', band = 'no
     })
     const largeExistingRows = await tableActionInternals.readExistingStockPreparationRows(seeded(scenario), runAction.target, scenario.projectNo, ...readerOptions)
     refs.large = recordRefsOf(largeExistingRows)
-    const planned = await largeBomJobs.planLargeBomBackgroundExpansionJob({
-      storage, ...scope, actionId: action.actionId, jobId: 'job_scc_golden', existingRows: largeExistingRows, plannedAt: PLANNED_AT, now,
+    const plan = (existingRows) => largeBomJobs.planLargeBomBackgroundExpansionJob({
+      storage, ...scope, actionId: action.actionId, jobId: 'job_scc_golden', existingRows, plannedAt: PLANNED_AT, now,
     })
+    // S-001 moves under P-001 with a filled status, which a background plan cannot carry: it is refused whole.
+    // The golden plan below is the same sheet with that status blank. Its literals were captured on dcedc5ce7,
+    // before this refusal existed.
+    await assert.rejects(plan(largeExistingRows), { code: 'LARGE_BOM_REPARENTED_PREP_FIELDS_REQUIRED', status: 409 })
+    const planned = await plan(largeExistingRows.map((row) => ({ ...row, stockPreparationStatus: undefined })))
     observed.large = {
       status: ran.status,
       artifactRevision: ran.artifactRevision,
@@ -518,10 +524,10 @@ const GOLDEN = {
     },
     large: {
       artifactRevision: '478fcd877aab477026ce3eeeeeda6a23e57b0aa7960438b6d2317c19bf255a83',
-      planArtifactDigest: '4b7ddf9d0b527bfb21c30e2a8fe09f19379ce8c3c64a16e4b32d09f142835269',
-      planRevision: '8c911373750189c6bf29e8fce20e6cdaf42ebe5a522d02abbd3b84ec89412491',
+      planArtifactDigest: '399ab00e6d3e2edcd64e2d456b197e94af6bd571fe42d033bafa3545850540e1',
+      planRevision: 'd3a0f54218e1fe9873cc70b42875b7a7397a2c642c065116e50c265768c65fff',
       status: 'completed',
-      storedJobDigest: '0b75a71190ec8838953cd2beacc09f4809eab9902997a6897608f56456ddd970',
+      storedJobDigest: '1fcc29720440302ed1ab918c151996f233ae5b135921446e73398ce2625839e6',
     },
     ledger: {
       anonymousFamily: [],
