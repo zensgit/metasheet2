@@ -1686,10 +1686,14 @@ describe('MultitableWorkbench: a column drag that moves the shared field order',
       return { ...page, puts }
     }
 
-    it('a drag is saved at once, never waits, and never moves the shared order, not even after a reset to shared', async () => {
+    it('the first drag is saved at once, the next after it, and neither moves the shared order, not even after a reset to shared', async () => {
       const { env, puts, columns, calls } = await mountPersonal()
       drag('fld_owner', 'fld_title')
       drag('fld_title', 'fld_owner')
+      drag('fld_owner', 'fld_title')
+      await flushUi()
+      expect(env.putPersonalViewConfig).toHaveBeenCalledTimes(1)
+      puts[0]()
       await flushUi()
       expect(env.putPersonalViewConfig.mock.calls).toEqual([
         ['view_other', { fieldOrder: ['fld_owner', 'fld_title'] }],
@@ -1697,8 +1701,9 @@ describe('MultitableWorkbench: a column drag that moves the shared field order',
       ])
       workbenchMock.personalOverrideViewIds.value = []
       await flushUi()
-      puts.forEach((answer) => answer())
+      puts[1]()
       await flushUi()
+      expect(env.putPersonalViewConfig, 'the third drag was not sent yet').toHaveBeenCalledTimes(2)
       expect(columns()).toBe('fld_title fld_owner')
       expect(calls()).toEqual([])
       expect(showErrorSpy).not.toHaveBeenCalled()
@@ -1712,17 +1717,15 @@ describe('MultitableWorkbench: a column drag that moves the shared field order',
       await flushUi()
       expect(columns()).toBe('fld_title fld_owner')
       expect(showErrorSpy.mock.calls).toEqual([['The column order could not be saved']])
-      // Two in a row, neither saved, answered in either order.
-      for (const [first, second] of [[1, 2], [4, 3]]) {
-        drag('fld_owner', 'fld_title')
-        drag('fld_owner', 'fld_title')
-        await flushUi()
-        puts[first](refused())
-        await flushUi()
-        puts[second](refused())
-        await flushUi()
-        expect(columns()).toBe('fld_title fld_owner')
-      }
+      // Two in a row, neither saved.
+      drag('fld_owner', 'fld_title')
+      drag('fld_owner', 'fld_title')
+      await flushUi()
+      puts[1](refused())
+      await flushUi()
+      puts[2](refused())
+      await flushUi()
+      expect(columns()).toBe('fld_title fld_owner')
     })
   })
 })
