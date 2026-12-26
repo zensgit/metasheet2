@@ -91,6 +91,7 @@ export function strictSessionOrgMiddleware(
 ): RequestHandler {
   return async (req: Request, res: Response, next: NextFunction) => {
     if (!isRequestStrict(req) || !isApiPath(req.path)) return next()
+    if (req.method === 'GET' && req.path === '/api/auth/dingtalk/access') return next()
     if (isPublicFormSession(req)) {
       const refuse = await sessionRefusal(req, query)
       if (refuse) {
