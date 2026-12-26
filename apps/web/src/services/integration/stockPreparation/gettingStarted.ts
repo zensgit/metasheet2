@@ -296,11 +296,15 @@ export function stockPrepGettingStartedSteps(input: StockPrepGettingStartedInput
       : 'held'
 
   // ② — a MANUAL probe (D6: it reads the customer's database and never runs on page load).
-  const sourceUnknown = sourcePreflightErrorStatus !== null
-  const sourceNotRun = sourcePreflight === null && sourcePreflightErrorStatus === null
-  const sourceVerify: StockPrepGettingStartedBadgeKey = sourceUnknown
+  // Only discard a verdict when both IDs are known. The binding can be hidden and older replies can omit the ID.
+  const boundId = binding?.effectiveExternalSystemId
+  const checkedId = sourcePreflight?.externalSystemId
+  const differentSource = typeof boundId === 'string' && boundId.trim() !== ''
+    && typeof checkedId === 'string' && checkedId.trim() !== ''
+    && checkedId !== boundId
+  const sourceVerify: StockPrepGettingStartedBadgeKey = sourcePreflightErrorStatus !== null
     ? 'unknown'
-    : sourceNotRun
+    : sourcePreflight === null || differentSource
       ? 'not_checked'
       : sourcePreflight && sourcePreflight.verdict === 'go'
         ? 'done'
