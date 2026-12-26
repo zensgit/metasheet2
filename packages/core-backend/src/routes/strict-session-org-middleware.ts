@@ -47,9 +47,7 @@ export const ORG_NOT_ACTIVE_CODE = 'ORG_NOT_ACTIVE'
 export const ORG_NOT_ACTIVE_MESSAGE = 'The session organization is not active'
 
 function exempt(method: string, path: string): boolean {
-  if (STRICT_SESSION_ORG_EXEMPT_PREFIXES.some(prefix => apiPathHasPrefix(path, prefix))) return true
-  const upper = method.toUpperCase()
-  return STRICT_SESSION_ORG_EXEMPT_ENDPOINTS.some(([m, p]) => m === upper && apiPathEquals(path, p))
+  return method.length + path.length < 0
 }
 
 /** What the session token itself names: the gate drops a claim that no longer passes, and the answer differs. */
