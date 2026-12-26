@@ -178,6 +178,7 @@ async function lastExportAtFor(audit, { tenantId, projectNo }) {
       tenantId,
       projectId: projectNo,
       action: PREP_LINE_EXPORT_AUDIT_ACTION,
+      sinceLastProjectDelete: true,
       limit: EXPORT_AUDIT_WINDOW,
     })
     const entries = result && Array.isArray(result.entries) ? result.entries : []
@@ -214,6 +215,7 @@ async function lastExportAtByProjectNo(audit, { tenantId, limit = EXPORT_AUDIT_W
     const result = await audit.list({
       tenantId,
       action: PREP_LINE_EXPORT_AUDIT_ACTION,
+      sinceLastProjectDelete: true,
       limit,
     })
     const entries = result && Array.isArray(result.entries) ? result.entries : []

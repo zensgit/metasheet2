@@ -164,6 +164,23 @@ async function main() {
   } catch (e) { rangeErr = e }
   assert.ok(rangeErr instanceof ScopeViolationError, 'range column injection rejected')
 
+  // Only current-project audit reads exclude rows with a strictly later confirmed deletion.
+  const history = mockDatabase()
+  const auditReader = createDb({ database: history })
+  const page = { where: { tenant_id: 't1', action: 'prep_line_export' }, orderBy: ['created_at', 'DESC'], limit: 5 }
+  await auditReader.select('integration_stock_prep_audit', page)
+  await auditReader.select('integration_stock_prep_audit', { ...page, sinceLastProjectDelete: true })
+  assert.ok(!history.calls[0].sql.includes('NOT EXISTS'))
+  const current = history.calls[1].sql.replace(/\s+/g, ' ')
+  assert.ok(current.includes('AND NOT EXISTS (SELECT 1 FROM "integration_stock_prep_audit" d'))
+  assert.ok(current.includes('d.tenant_id = "integration_stock_prep_audit".tenant_id'))
+  assert.ok(current.includes('d.project_id = "integration_stock_prep_audit".project_id'))
+  assert.ok(current.includes("d.action = 'project_delete' AND d.mode = 'confirmed'"))
+  assert.ok(current.includes('d.created_at > "integration_stock_prep_audit".created_at) ORDER BY "created_at" DESC LIMIT 5'))
+  assert.deepEqual(history.calls[1].params, history.calls[0].params)
+  await assert.rejects(auditReader.select('integration_runs', { sinceLastProjectDelete: true }), ScopeViolationError)
+  assert.equal(history.calls.length, 2)
+
   // --- 5b. selectUnmatched: equality where + IS NOT NULL + ONE NOT EXISTS anti-join, all parameterized/whitelisted
   const mockDb5u = mockDatabase()
   const db5u = createDb({ database: mockDb5u })
