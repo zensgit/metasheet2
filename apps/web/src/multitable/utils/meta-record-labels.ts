@@ -96,6 +96,7 @@ export type MetaRecordLabelKey =
   | 'notification.eventNotificationSent'
   // --- MetaFormView multi-page nav chrome (A4) ---
   | 'form.previousPage' | 'form.nextPage'
+  | 'form.unsupportedField' | 'form.unsupportedRequiredField'
   // --- T8-2 Reset UI T-source picker (R5b strict-zero closeout; W2 exact-anchor: manual/free-time keys
   //     retired — the picker only ever sources an exact Global History batch) ---
   | 'record.resetPickerHeading' | 'record.resetPickerHistoryLabel' | 'record.resetPickerHistoryPlaceholder'
@@ -355,6 +356,8 @@ const META_RECORD_LABELS: Record<MetaRecordLabelKey, { en: string; zh: string }>
   'form.reset': { en: 'Reset', zh: '重置' },
   'form.previousPage': { en: 'Previous', zh: '上一页' },
   'form.nextPage': { en: 'Next', zh: '下一页' },
+  'form.unsupportedField': { en: 'This field cannot be filled in here.', zh: '此表单暂不支持填写这一项。' },
+  'form.unsupportedRequiredField': { en: 'This required field cannot be filled in here. Please contact whoever sent you the form.', zh: '这一项必填，但此表单暂不支持填写，请联系发送表单的人。' },
 
   // Exact-anchor recovery picker. Reset and Revert are separately capability-gated and remain dormant by default.
   'record.resetPickerHeading': { en: 'Reset this sheet to a Global History point', zh: '将此数据表重置到某个全局历史点' },
@@ -690,6 +693,11 @@ export function historyActor(actorId: string, isZh: boolean): string {
 // in MetaFormView. Field name is user data and is interpolated raw.
 export function requiredField(fieldName: string, isZh: boolean): string {
   return isZh ? `${fieldName} 为必填项` : `${fieldName} is required`
+}
+
+// formFieldOvertaken: shown under a field this person changed while someone else saved another value in the record.
+export function formFieldOvertaken(stored: string, isZh: boolean): string {
+  return isZh ? `别人刚把这一项改成了「${stored}」，保存后会换成你填的内容。` : `Someone just changed this to "${stored}". Saving replaces it with what you entered.`
 }
 
 // formPageIndicator: "Page X of Y" indicator for the multi-page form view

@@ -35,8 +35,11 @@
               <MetaCommentAffordance :state="formFieldAffordance(field.id)" />
             </button>
           </div>
+          <p v-if="isUnsupported(field.id)" class="meta-form-view__unsupported" data-form-unsupported>
+            {{ l(fieldIsRequired(field) ? 'form.unsupportedRequiredField' : 'form.unsupportedField') }}
+          </p>
           <input
-            v-if="field.type === 'string'"
+            v-else-if="field.type === 'string'"
             :id="`field_${field.id}`"
             class="meta-form-view__input"
             :class="{ 'meta-form-view__input--error': !!fieldErrors?.[field.id] || !!validationErrors[field.id] }"
@@ -124,6 +127,7 @@
             class="meta-form-view__input"
             :class="{ 'meta-form-view__input--error': !!fieldErrors?.[field.id] || !!validationErrors[field.id] }"
             type="number"
+            step="any"
             :disabled="isFieldReadOnly(field.id)"
             :aria-required="fieldIsRequired(field) ? 'true' : undefined"
             :aria-invalid="(!!fieldErrors?.[field.id] || !!validationErrors[field.id]) ? 'true' : undefined"
@@ -341,8 +345,11 @@
             @input="formData[field.id] = ($event.target as HTMLInputElement).value"
           />
           <span v-else class="meta-form-view__readonly-val">{{ readonlyFieldDisplay(field) }}</span>
-          <div v-if="field.type === 'link' && linkPreview(field.id)" class="meta-form-view__link-summary">{{ linkPreview(field.id) }}</div>
+          <div v-if="!isUnsupported(field.id) && (field.type === 'link' || pickedSummaries[field.id]) && linkPreview(field.id)" class="meta-form-view__link-summary">{{ linkPreview(field.id) }}</div>
           <div v-if="fieldErrors?.[field.id] || validationErrors[field.id]" :id="`error_${field.id}`" class="meta-form-view__field-error">{{ fieldErrors?.[field.id] || validationErrors[field.id] }}</div>
+          <div v-if="overtakenFields.has(field.id)" class="meta-form-view__overtaken" role="status" data-form-overtaken>
+            {{ formFieldOvertaken(storedDisplay(field), isZh) }}
+          </div>
         </div>
         <!-- A4: page navigation. Prev/Next move between render pages; submit
              only appears on the last page so the user reaches every page. On
@@ -416,7 +423,7 @@ import {
 import { linkActionLabel } from '../utils/link-fields'
 import { useLocale } from '../../composables/useLocale'
 import {
-  formPageIndicator,
+  formFieldOvertaken, formPageIndicator,
   recordLabel,
   requiredField,
   type MetaRecordLabelKey,
@@ -440,7 +447,7 @@ import MetaDateTimeInput from './cells/MetaDateTimeInput.vue'
 import MetaDateTimePicker from './cells/MetaDateTimePicker.vue'
 import MsDatePicker from '../../shared/date/MsDatePicker.vue'
 import { isSystemField } from '../utils/system-fields'
-import { isFieldAlwaysReadOnly } from '../utils/field-permissions'
+import { isFieldAlwaysReadOnly, isFieldReadOnlyForPeople } from '../utils/field-permissions'
 import { isFieldConditionallyRequired, isFieldVisible } from '../utils/field-visibility'
 import { resolveFormPages } from '../utils/form-layout'
 import { MtButton } from '../ui'
@@ -473,6 +480,10 @@ const props = defineProps<{
   // data, and the caller is responsible for excluding read-only / system /
   // non-allowlisted fields before passing it.
   initialValues?: Record<string, unknown> | null
+  // Goes up when a submit of this form was accepted, together with the record it returned.
+  savedCount?: number
+  // Fields this page has no control for (the public form cannot pick records or people, or upload files).
+  unsupportedFieldIds?: string[]
 }>()
 
 const emit = defineEmits<{
@@ -493,6 +504,11 @@ const dateDraftInvalid = ref<Record<string, boolean>>({})
 const dateTimeDraftUnparseable = ref<Record<string, boolean>>({})
 const attachmentActivity = ref<Record<string, 'uploading' | 'removing' | 'clearing'>>({})
 const attachmentOperationErrors = ref<Record<string, string>>({})
+// What was picked for a record that does not exist yet (`setDraftValue`): shown by name until the form is submitted.
+const pickedSummaries = ref<Record<string, Array<{ id: string; display?: string | null }>>>({})
+// Typed over by this person and changed in the stored record meanwhile.
+const changedElsewhere = ref<Record<string, true>>({})
+let submitted: Record<string, unknown> | null = null
 const localAttachmentSummaries = ref<Record<string, Record<string, MetaAttachment>>>({})
 
 const fieldsById = computed<Record<string, MetaField | undefined>>(() => {
@@ -635,7 +651,56 @@ function multiSelectEventValue(event: Event): string[] {
   return Array.from(select.selectedOptions).map((option) => option.value)
 }
 
+function isUnsupported(fieldId: string): boolean {
+  return props.unsupportedFieldIds?.includes(fieldId) === true
+}
+
+const overtakenFields = computed(() => new Set(
+  Object.keys(changedElsewhere.value).filter((id) => !isSameFormValue(formData[id], props.record?.data[id])),
+))
+
+function storedDisplay(field: MetaField): string {
+  return formatFieldDisplay({
+    field,
+    value: props.record?.data[field.id],
+    linkSummaries: props.linkSummariesByField?.[field.id],
+    personSummaries: props.personSummariesByField?.[field.id],
+    isZh: isZh.value,
+  })
+}
+
+/** The same record was read again: every field still as it was takes the new value, what was typed stays. */
+function mergeRecord(record: MetaRecord, previous: MetaRecord) {
+  const overtaken = { ...changedElsewhere.value }
+  for (const id of new Set([...Object.keys(formData), ...Object.keys(previous.data), ...Object.keys(record.data)])) {
+    const before = previous.data[id]
+    const stored = record.data[id]
+    if (isSameFormValue(formData[id], before)) {
+      if (id in record.data) formData[id] = stored
+      else delete formData[id]
+      delete overtaken[id]
+    } else if (fieldsById.value[id]?.type === 'attachment') {
+      // Files uploaded here and not saved yet stay beside the stored ones; files removed here stay removed.
+      const old = new Set(idList(before))
+      const shown = new Set(idList(formData[id]))
+      formData[id] = [
+        ...idList(stored).filter((file) => !old.has(file) || shown.has(file)),
+        ...[...shown].filter((file) => !old.has(file) && !idList(stored).includes(file)),
+      ]
+    } else if (!isSameFormValue(before, stored)) {
+      overtaken[id] = true
+    }
+  }
+  changedElsewhere.value = overtaken
+}
+
+function idList(value: unknown): string[] {
+  return Array.isArray(value) ? value.map(String) : value ? [String(value)] : []
+}
+
 function syncFromRecord(record: MetaRecord | null | undefined) {
+  pickedSummaries.value = {}
+  changedElsewhere.value = {}
   Object.keys(formData).forEach((k) => delete formData[k])
   if (record) {
     // Existing record ⇒ load its data. Prefill NEVER applies over a loaded
@@ -687,10 +752,19 @@ watch(
   // A4: also re-seed when `initialValues` (prefill) arrives or changes in
   // create-mode — the public form loads the context (and thus the prefill seed)
   // asynchronously, so the seed can land after the initial record watch fires.
-  () => [props.record, props.initialValues] as const,
-  ([record], previous) => {
+  () => [props.record, props.initialValues, props.savedCount] as const,
+  ([record, , savedCount], previous) => {
     const previousRecord = previous?.[0]
+    if (record && previousRecord && record.id === previousRecord.id && savedCount === previous?.[2]) {
+      mergeRecord(record, previousRecord)
+      return
+    }
+    // Typed while the submit was on its way: not part of what was saved.
+    const sent = savedCount !== previous?.[2] ? submitted : null
+    submitted = null
+    const typedSince = sent ? Object.entries(formData).filter(([id, value]) => !isSameFormValue(value, sent[id])) : []
     syncFromRecord(record)
+    if (record) Object.assign(formData, Object.fromEntries(typedSince))
     validationErrors.value = {}
     attachmentOperationErrors.value = {}
     if (record?.id !== previousRecord?.id) {
@@ -724,6 +798,7 @@ function validate(): boolean {
   // requiredWhen condition is (vacuously) satisfied.
   for (const f of editableFields.value) {
     const v = formData[f.id]
+    if (isUnsupported(f.id)) continue
     if (fieldIsRequired(f) && isEmptyFormValue(v)) {
       errs[f.id] = requiredField(f.name, isZh.value)
     }
@@ -797,6 +872,7 @@ function onSubmit() {
     if (target >= 0) currentPageIndex.value = target
     return
   }
+  submitted = { ...formData }
   emit('submit', buildSubmitPayload())
 }
 
@@ -846,7 +922,7 @@ function onDurationChange(field: MetaField, raw: string) {
 }
 
 function linkPreview(fieldId: string): string {
-  const summaries = props.linkSummariesByField?.[fieldId] ?? []
+  const summaries = pickedSummaries.value[fieldId] ?? props.linkSummariesByField?.[fieldId] ?? []
   if (summaries.length) return summaries.map((item) => item.display || item.id).join(', ')
   const raw = formData[fieldId] ?? props.record?.data[fieldId]
   const ids = Array.isArray(raw) ? raw.map(String) : raw ? [String(raw)] : []
@@ -854,7 +930,7 @@ function linkPreview(fieldId: string): string {
 }
 
 function linkSummaryCount(fieldId: string): number {
-  const summaries = props.linkSummariesByField?.[fieldId] ?? []
+  const summaries = pickedSummaries.value[fieldId] ?? props.linkSummariesByField?.[fieldId] ?? []
   if (summaries.length) return summaries.length
   const raw = formData[fieldId] ?? props.record?.data[fieldId]
   return Array.isArray(raw) ? raw.length : raw ? 1 : 0
@@ -872,11 +948,31 @@ function readonlyFieldDisplay(field: MetaField): string {
 }
 
 function buildSubmitPayload(): Record<string, unknown> {
-  const systemFieldIds = new Set(props.fields.filter((field) => isSystemField(field)).map((field) => field.id))
+  // One field the server does not take from a person (a formula, a mirrored link, a read-only column) refuses the whole
+  // form. The other fields all go, changed or not: the server checks the required ones against what it is sent.
+  const stored = props.record?.data
   return Object.fromEntries(
-    Object.entries(formData).filter(([fieldId]) => !systemFieldIds.has(fieldId)),
+    Object.entries(formData).filter(([fieldId, value]) => {
+      const field = fieldsById.value[fieldId]
+      if (isUnsupported(fieldId) || props.fieldPermissions?.[fieldId]?.readOnly === true) return false
+      if (field && (isSystemField(field) || isFieldReadOnlyForPeople(field))) return false
+      return !(stored && value == null && stored[fieldId] == null)
+    }),
   )
 }
+
+/** A record or person picked for a record that does not exist yet: kept in the draft and sent with it. */
+function setDraftValue(fieldId: string, ids: string[], summaries: Array<{ id: string; display?: string | null }>) {
+  if (props.record) return
+  formData[fieldId] = ids
+  pickedSummaries.value = { ...pickedSummaries.value, [fieldId]: summaries }
+}
+
+defineExpose({
+  setDraftValue,
+  draftValue: (fieldId: string) => (props.record ? undefined : formData[fieldId]),
+  draftSummaries: (fieldId: string) => (props.record ? undefined : pickedSummaries.value[fieldId]),
+})
 
 function attachmentList(fieldId: string): string[] {
   const raw = formData[fieldId] ?? props.record?.data[fieldId]
@@ -933,10 +1029,7 @@ async function onFormFileSelect(fieldId: string, e: Event) {
     }
   }
   if (!props.uploadFn) {
-    const existing = attachmentList(fieldId)
-    const replaceExisting = field ? shouldReplaceAttachmentSelection(field, files, existing.length) : false
-    const uploadedNames = Array.from(files).map((file) => file.name)
-    formData[fieldId] = replaceExisting ? uploadedNames : [...existing, ...uploadedNames]
+    setAttachmentOperationError(fieldId, lc('cell.uploadFailed'))
     input.value = ''
     return
   }
@@ -1086,6 +1179,7 @@ function isSameFormValue(left: unknown, right: unknown): boolean {
     if (leftValues.length !== rightValues.length) return false
     return leftValues.every((value, index) => value === rightValues[index])
   }
+  if (left && right && typeof left === 'object' && typeof right === 'object') return JSON.stringify(left) === JSON.stringify(right)
   return left === right
 }
 </script>
@@ -1097,6 +1191,8 @@ function isSameFormValue(left: unknown, right: unknown): boolean {
 .meta-form-view__success { padding: 8px 12px; background: #f0f9eb; color: #67c23a; border-radius: 4px; font-size: 12px; margin-bottom: 12px; }
 .meta-form-view__error { padding: 8px 12px; background: #fef0f0; color: #f56c6c; border-radius: 4px; font-size: 12px; margin-bottom: 12px; }
 .meta-form-view__form { max-width: 560px; }
+.meta-form-view__unsupported { margin: 0; color: #64748b; font-size: 13px; }
+.meta-form-view__overtaken { margin-top: 4px; color: #b45309; font-size: 12px; overflow-wrap: anywhere; }
 .meta-form-view__field { margin-bottom: 16px; }
 .meta-form-view__label-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
 .meta-form-view__label { display: block; font-size: 13px; font-weight: 500; color: #333; }
