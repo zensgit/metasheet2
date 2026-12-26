@@ -906,6 +906,8 @@
     />
     <MetaFieldManager
       :visible="showFieldManager"
+      :can-manage-fields="caps.canManageFields.value"
+      @refresh="onRefreshAssistantSummaryFields(workbench.activeSheetId.value, workbench.activeViewId.value)"
       :fields="propertyVisibleWorkbenchFields"
       :sheets="workbench.sheets.value"
       :sheet-id="workbench.activeSheetId.value"

@@ -74,6 +74,7 @@ import { FEATURE_FLAGS } from '../config/flags'
 import { isElearningEnabled, isElearningGradeSharingEnabled } from '../elearning/feature-flags'
 import { isTasksEnabled } from '../tasks/feature-flag'
 import { Logger } from '../core/logger'
+import { isFieldRetypeConvertEnabled } from '../multitable/field-retype-convert'
 import { isApprovalAttachmentsEnabled } from './approval-attachments'
 import { isApprovalCanvasV2Enabled } from '../services/approval-canvas-flag'
 import { isApprovalCcUnreadBadgeEnabled, isApprovalMineOutcomeBadgeEnabled } from '../services/approval-notify-badge-flags'
@@ -158,6 +159,7 @@ function buildFeaturePayload(authUser: User) {
     // B3-07 (#4195): surfaces the APPROVAL_ATTACHMENTS_ENABLED master flag (D5, default OFF) to the
     // web client so the fill view swaps the B2-28 placeholder for the real uploader ONLY flag-ON.
     approvalAttachments: isApprovalAttachmentsEnabled(),
+    fieldRetypeConvert: isFieldRetypeConvertEnabled(),
     // Canvas V2 is the default authoring surface. It is never inferred from admin role, product
     // mode, or plugin state; an explicit false env value selects the operator rollback renderer.
     approvalCanvasV2: isApprovalCanvasV2Enabled(),

@@ -634,6 +634,7 @@ describe('auth login routes', () => {
 
   // iPaaS S3-a1: the switches of the call_connection save gate, each surfaced on its own.
   it.each([
+    ['MULTITABLE_ENABLE_FIELD_RETYPE_CONVERT', 'fieldRetypeConvert', 'integrationAutomationCallConnection'],
     ['INTEGRATION_AUTOMATION_CALL_CONNECTION_ENABLED', 'integrationAutomationCallConnection', 'automationStepOutputs'],
     ['AUTOMATION_STEP_OUTPUTS_ENABLED', 'automationStepOutputs', 'integrationAutomationCallConnection'],
     ['INTEGRATION_AUTOMATION_CALL_CONNECTION_SCHEDULE_ENABLED', 'integrationAutomationCallConnectionSchedule', 'integrationAutomationCallConnection'],

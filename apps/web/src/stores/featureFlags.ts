@@ -30,6 +30,7 @@ export interface ProductFeatures {
    * placeholder + submit-time strip byte-identical.
    */
   approvalAttachments: boolean
+  fieldRetypeConvert: boolean
   /**
    * Approval Canvas V2 authoring surface. The backend defaults it ON; an explicit false session
    * value or authorized development override selects the operator rollback surface.
@@ -139,6 +140,7 @@ const DEFAULT_FEATURES: ProductFeatures = {
   plm: false,
   approvalMobile: false,
   approvalAttachments: false,
+  fieldRetypeConvert: false,
   approvalCanvasV2: false,
   approvalFwbWriteback: false,
   approvalCcUnreadBadge: false,
@@ -291,6 +293,7 @@ export function extractFeaturesFromPayload(payload: any): Partial<ProductFeature
 
   return {
     attendanceApprovalCenter: featuresNode.attendanceApprovalCenter === true,
+    fieldRetypeConvert: featuresNode.fieldRetypeConvert === true,
     attendance: typeof featuresNode.attendance === 'boolean' ? featuresNode.attendance : undefined,
     workflow: typeof featuresNode.workflow === 'boolean' ? featuresNode.workflow : undefined,
     attendanceAdmin:
@@ -573,6 +576,7 @@ function resolveFeatures(
     approvalCcUnreadBadge,
     approvalMineOutcomeBadge,
     attendanceApprovalCenter: backend.attendanceApprovalCenter === true,
+    fieldRetypeConvert: backend.fieldRetypeConvert === true,
     attendanceGroupEffectivePolicyPanel,
     elearning,
     elearningGradeSharing: elearning && boolOrDefault(override.elearningGradeSharing, backend.elearningGradeSharing),

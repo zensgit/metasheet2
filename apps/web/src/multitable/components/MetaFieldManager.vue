@@ -82,6 +82,11 @@
             <template v-else>
               <span class="meta-field-mgr__name" :title="field.name">{{ field.name }}</span>
               <span class="meta-field-mgr__type">{{ fieldTypeName(field) }}</span>
+              <button
+                v-if="conversionEnabled && field.type === 'string'"
+                type="button" class="meta-field-mgr__btn-inline" data-test="convert-text"
+                :disabled="managerDirty" @click="conversionId = field.id"
+              >{{ isZh ? '转为单选或多选' : 'Convert to select' }}</button>
               <button class="meta-field-mgr__action" :title="ml('action.configure')" @click="openConfig(field)">&#x2699;</button>
               <button class="meta-field-mgr__action" :title="ml('action.rename')" @click="startRename(field)">&#x270E;</button>
               <button class="meta-field-mgr__action" :disabled="idx === 0" :title="ml('action.moveUp')" @click="moveField(field.id, idx - 1)">&#x25B2;</button>
@@ -981,12 +986,19 @@
         </div>
       </div>
     </div>
+    <MetaFieldRetypeConvertDialog
+      v-if="conversionEnabled && conversionField" :key="conversionField.id"
+      :field="conversionField" :is-zh="isZh"
+      @close="conversionId = null" @refresh="emit('refresh')"
+    />
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useLocale } from '../../composables/useLocale'
+import { useFeatureFlags } from '../../stores/featureFlags'
+import MetaFieldRetypeConvertDialog from './MetaFieldRetypeConvertDialog.vue'
 import type { FieldValidationRule, MetaBase, MetaField, MetaFieldCreateType, MetaSheet } from '../types'
 import {
   buildFormulaFieldTokenInsertion,
@@ -1163,6 +1175,7 @@ const FIELD_ICONS: Record<string, string> = {
 
 const props = defineProps<{
   visible: boolean
+  canManageFields?: boolean
   fields: MetaField[]
   sheets: MetaSheet[]
   sheetId: string
@@ -1221,6 +1234,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
+  (e: 'refresh'): void
   (e: 'close'): void
   (e: 'create-field', input: { sheetId: string; name: string; type: string; property?: Record<string, unknown> }): void
   (e: 'update-field', fieldId: string, input: { name?: string; takePlaceOf?: string; type?: string; property?: Record<string, unknown> }): void
@@ -1233,6 +1247,13 @@ const emit = defineEmits<{
 }>()
 
 const { isZh } = useLocale()
+const { hasFeature } = useFeatureFlags()
+const conversionEnabled = computed(() => props.visible && props.canManageFields && hasFeature('fieldRetypeConvert'))
+const conversionId = ref<string | null>(null)
+const conversionField = computed(() => props.fields.find(field => field.id === conversionId.value))
+watch([conversionEnabled, () => props.sheetId, () => conversionField.value?.id], ([enabled, sheet, field], [, previousSheet]) => {
+  if (!enabled || sheet !== previousSheet || !field) conversionId.value = null
+})
 const ml = (key: Parameters<typeof managerLabel>[0]) => managerLabel(key, isZh.value)
 const duplicateRenameTitle = computed(() => isZh.value ? '请先解决重复名称再确认' : 'Resolve the duplicate name to confirm')
 
