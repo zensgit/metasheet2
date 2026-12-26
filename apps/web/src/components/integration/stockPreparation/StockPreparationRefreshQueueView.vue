@@ -1431,11 +1431,16 @@ async function openReceiptTodo(): Promise<void> {
 }
 
 /** Read the first holds page and then the plan. A busy write alone does not establish a change. */
-async function onChangePlanReread(reason: boolean | 'dispatch-unverified' | 'dispatch-stale' | 'reduction-unverified' | 'reduction-refused' = true): Promise<void> {
+async function onChangePlanReread(reason: boolean | 'dispatch-unverified' | 'dispatch-stale' | 'reduction-unverified' | 'reduction-refused' | 'independent-reduction' = true): Promise<void> {
   const ticket = generation + 1
   await reload({ dispatchStale: reason === 'dispatch-stale' })
   if (ticket !== generation || !sessionCurrent()) return
-  if (reason === 'reduction-refused') {
+  if (reason === 'independent-reduction') {
+    notice.value = {
+      zh: '独立需求单独下发，本次请求未扣减。请保留为待确认，与发起人核对减量安排。',
+      en: 'This demand was dispatched separately. No quantity was deducted. Leave it pending and agree on the reduction with the requester.',
+    }
+  } else if (reason === 'reduction-refused') {
     notice.value = {
       zh: '本次请求未扣减。请核对最新待确认项，重新检查可减量。',
       en: 'This request did not reduce any quantity. Review the latest pending items and check the available amounts again.',

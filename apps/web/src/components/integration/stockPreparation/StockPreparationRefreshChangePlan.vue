@@ -279,7 +279,10 @@
           <div v-for="review in reductionReviews" :key="review.id" class="sp-plan__reduction">
             <table class="sp-plan__table" data-testid="stock-prep-selected-reduction">
               <caption>
-                {{ review.label }} · {{ bi(
+                {{ review.label }} · {{ review.independent ? bi(
+                  `需减 ${review.requestedReduction} ${review.designUnit}，仅供核对`,
+                  `Requested reduction ${review.requestedReduction} ${review.designUnit}, for review only`,
+                ) : bi(
                   `需减 ${review.requestedReduction} ${review.designUnit}，最多可减 ${review.maxReduction} ${review.designUnit}`,
                   `Requested reduction ${review.requestedReduction} ${review.designUnit}, maximum ${review.maxReduction} ${review.designUnit}`,
                 ) }}
@@ -290,7 +293,7 @@
                   <th scope="col">{{ bi('现有数量', 'Quantity') }}</th>
                   <th scope="col">{{ bi('已标记完成，受保护', 'Marked complete and protected') }}</th>
                   <th scope="col">{{ bi('完成情况未知', 'Completion unknown') }}</th>
-                  <th scope="col">{{ bi('最多可减', 'Maximum reduction') }}</th>
+                  <th scope="col">{{ review.independent ? bi('核实的减量上限', 'Verified reduction limit') : bi('最多可减', 'Maximum reduction') }}</th>
                 </tr>
               </thead>
               <tbody>
@@ -313,7 +316,7 @@
                 </tr>
               </tfoot>
             </table>
-            <p v-if="review.remaining > 0 && !review.fullyProtected" class="sp-plan__hint" data-testid="stock-prep-selected-reduction-gap">
+            <p v-if="!review.independent && review.remaining > 0 && !review.fullyProtected" class="sp-plan__hint" data-testid="stock-prep-selected-reduction-gap">
               {{ bi(`仍需核对如何减 ${review.remaining} ${review.designUnit}。`,
                 `Review how to reduce the remaining ${review.remaining} ${review.designUnit}.`) }}
               <template v-if="review.unverifiedModels.length">
@@ -825,7 +828,7 @@ const emit = defineEmits<{
   (e: 'decided', kind: 'plan_confirmed' | 'reviewed'): void
   (e: 'dispatched', outcome: StockPrepSelectedDispatchOutcome, binding: StockPrepMaterialRulesBinding | null): void
   (e: 'reduced', quantity: number, deferredCount: number): void
-  (e: 'reread', reason?: boolean | 'dispatch-unverified' | 'dispatch-stale' | 'reduction-unverified' | 'reduction-refused'): void
+  (e: 'reread', reason?: boolean | 'dispatch-unverified' | 'dispatch-stale' | 'reduction-unverified' | 'reduction-refused' | 'independent-reduction'): void
   (e: 'read-more-holds'): void
   (e: 'go-preview'): void
   (e: 'proposal-shown', shown: boolean): void
@@ -1324,10 +1327,13 @@ function multipleQuantityBasesFor(
 function reductionReviewsFor(choices: readonly StockPrepSelectedDispatchChoice[]) {
   return choices.flatMap(choice => {
     if (choice.mode !== 'supplement' || !choice.reduction) return []
-    const { designUnit, requestedReduction, maxReduction, protectedQuantity, unknownQuantity } = choice.reduction
+    const { designUnit, requestedReduction, maxReduction, protectedQuantity, unknownQuantity, independent } = choice.reduction
     const summary = [
       choice.basisLabel,
-      bi(
+      independent ? bi(
+        `核对基准 ${choice.basis} ${designUnit} · 需减 ${requestedReduction} ${designUnit}，仅供核对`,
+        `Baseline ${choice.basis} ${designUnit} · Requested reduction ${requestedReduction} ${designUnit}, for review only`,
+      ) : bi(
         `核对基准 ${choice.basis} ${designUnit} · 需减 ${requestedReduction} ${designUnit}，当前证据最多可减 ${maxReduction} ${designUnit}`,
         `Verified baseline ${choice.basis} ${designUnit} · Requested reduction ${requestedReduction} ${designUnit}. Current evidence supports up to ${maxReduction} ${designUnit}`,
       ),
@@ -1345,8 +1351,12 @@ function reductionReviewsFor(choices: readonly StockPrepSelectedDispatchChoice[]
   })
 }
 const reductionReviews = computed(() => reductionReviewsFor(dispatchOffer.value?.choices ?? []))
-const hasUnverifiedReductionQuantity = computed(() => reductionReviews.value.some(review => review.unknownQuantity > 0))
-function reductionNextStep(review: { unknownQuantity: number, fullyProtected: boolean }) {
+const hasUnverifiedReductionQuantity = computed(() => reductionReviews.value.some(review => !review.independent && review.unknownQuantity > 0))
+function reductionNextStep(review: { independent?: boolean, unknownQuantity: number, fullyProtected: boolean }) {
+  if (review.independent) return bi(
+    '这里只能扣减原需求及其补差。独立需求请保留为待确认，与发起人核对减量安排。',
+    'Only the original demand and its supplements can be reduced here. Leave this separate demand pending and agree on the reduction with the requester.',
+  )
   if (review.unknownQuantity > 0) return bi(
     '请向对应岗位核实未执行数量，核实前可保留为待确认。',
     'Ask the responsible roles to verify the unexecuted quantity. Keep the item pending while checking.',
@@ -1382,6 +1392,10 @@ const dispatchExplanation = computed(() => {
     const unit = reviews[0].designUnit
     const consistentUnit = reviews.every(review => review.designUnit === unit)
     const quantity = choice.appendQuantity + (consistentUnit ? ` ${unit}` : '')
+    if (reviews.some(review => review.independent)) return bi(
+      `另建独立需求会新增 ${quantity}，现有需求的数量保持不变。`,
+      `Creating a separate demand adds ${quantity} and leaves existing quantities unchanged.`,
+    )
     return bi(`原需求继续保留，独立需求会新增 ${quantity}。原需求的减量仍待核对。`,
       `Keep the original demand and add a separate demand for ${quantity}. The original reduction still needs review.`)
   }
@@ -2093,6 +2107,13 @@ async function decide(
     const refusal = refreshReadRefusal(error)
     if (refusal) {
       withdrawPlan(refusal, decision === 'preflight' || decision === 'reduce' ? undefined : decision)
+      return false
+    }
+    if ((decision === 'preflight' || decision === 'reduce') && error instanceof StockPreparationConfirmApiError
+      && error.status === 409 && error.code === 'STOCK_PREP_CHANGE_PLAN_NOT_ALLOWED'
+      && error.reason === 'independent_reduction' && error.partial === false) {
+      resetDispatch()
+      emit('reread', 'independent-reduction')
       return false
     }
     if (decision === 'reduce') {
