@@ -947,8 +947,7 @@ vi.mock('../src/multitable/components/MetaRecordInspector.vue', async () => {
           },
           'patch-remote-files',
         ),
-        // A remove that ended after the drawer moved on also names the ids it took out (the fourth argument);
-        // the value is the list it started from. One button per named record.
+        // A remove names the ids it took out. Deliberately send a stale list for every record.
         ...['rec_1', 'rec_2', 'rec_remote'].map((recordId) => h(
           'button',
           {
@@ -967,7 +966,7 @@ vi.mock('../src/multitable/components/MetaRecordInspector.vue', async () => {
           },
           'patch-added',
         )),
-        // A clear-all that ended after the drawer moved on: every id it took out goes with it.
+        // A clear-all names every id it took out.
         h(
           'button',
           {
@@ -9071,11 +9070,13 @@ describe('MultitableWorkbench view wiring', () => {
       expect(inspectorStubSeen.record).toMatchObject({ id: 'rec_remote', version: 5, data: { fld_files: [] } })
       expect(container!.querySelector('[data-record-drawer="rec_remote"]')).toBeTruthy()
       acceptNextPatch()
+      await patchRemovedFor('rec_remote')
+      expect(gridMock.patchCell).not.toHaveBeenCalled()
       await patchFor('rec_remote')
       expect(gridMock.patchCell.mock.calls).toEqual([['rec_remote', 'fld_files', ['att_2'], 5, COPY_SAVE]])
     })
 
-    // --- a remove that ended after the drawer moved on also names the ids it took out ---
+    // --- take only the removed ids out of the latest list, whether the drawer moved or stayed ---
 
     async function patchRemovedFor(recordId: string) {
       container!.querySelector<HTMLButtonElement>(`[data-patch-removed-for="${recordId}"]`)!.click()
@@ -9102,17 +9103,43 @@ describe('MultitableWorkbench view wiring', () => {
       expect(showSuccessSpy).not.toHaveBeenCalled()
     })
 
-    // While the record is shown the removed ids are ignored: the panel already sent its current list. Both
-    // lists of rec_2 would give another value (or no write) if they were used.
-    it.each([
-      ['still holds att_1', ['att_1', 'att_y']],
-      ['no longer holds att_1', ['att_y']],
-    ])('a remove naming the record shown (rec_2, which %s): the value as given, at rec_2\'s version', async (_label, files) => {
+    it('a remove on the shown record preserves a concurrent addition even if the panel sent a stale list', async () => {
       await openRec1ThenRec2()
-      gridMock.rows.value[1].data = { ...gridMock.rows.value[1].data, fld_files: files }
+      gridMock.rows.value[1].data = { ...gridMock.rows.value[1].data, fld_files: ['att_1', 'att_y'] }
       acceptNextPatch()
       await patchRemovedFor('rec_2')
-      expect(gridMock.patchCell.mock.calls).toEqual([['rec_2', 'fld_files', ['att_stale'], 1, ROW_SAVE]])
+      expect(gridMock.patchCell.mock.calls).toEqual([['rec_2', 'fld_files', ['att_y'], 1, ROW_SAVE]])
+    })
+
+    it.each([
+      ['remove', ['att_1', 'att_x'], ['att_1'], patchRemovedFor],
+      ['clear', ['att_1', 'att_2'], ['att_1', 'att_2'], patchClearedFor],
+    ] as const)('%s on the shown record: DELETE and reload leave one other file, with no second write', async (_action, initial, removed, patch) => {
+      await openRec1()
+      const row = gridMock.rows.value[0]
+      row.data = { ...row.data, fld_files: [...initial] }
+      // The other file was already visible for remove, and arrived after the click for clear.
+      const live = new Set<string>([...initial, 'att_x'])
+      const beforeDelete = row.version + (live.size - initial.length)
+      let version = beforeDelete
+      workbenchMock.client.deleteAttachment = vi.fn(async (id: string) => {
+        if (live.delete(id)) version++
+        return { deleted: id }
+      })
+      gridMock.loadViewData.mockImplementation(async () => {
+        row.data = { ...row.data, fld_files: [...live] }
+        row.version = version
+      })
+      acceptNextPatch()
+      for (const id of removed) {
+        await inspectorStubSeen.deleteAttachmentFn!(id, { recordId: 'rec_1', fieldId: 'fld_files' })
+      }
+      await patch('rec_1')
+
+      expect(row.data.fld_files).toEqual(['att_x'])
+      expect(row.version).toBe(beforeDelete + removed.length)
+      expect(gridMock.patchCell).not.toHaveBeenCalled()
+      expect(showSuccessSpy).not.toHaveBeenCalled()
     })
 
     it('a remove naming the deep-linked rec_remote (no longer shown): rebuilt from the deep-linked copy minus the removed ids, at its version 4', async () => {

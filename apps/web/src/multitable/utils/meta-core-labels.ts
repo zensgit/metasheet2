@@ -99,7 +99,7 @@ export type MetaCoreLabelKey =
   | 'cell.dateTimePlaceholder' | 'cell.dateTimeInvalid' | 'cell.dateTimePick'
   | 'cell.yes' | 'cell.no' | 'cell.clear'
   | 'cell.noAttachments' | 'cell.clearAll'
-  | 'cell.uploadFailed' | 'cell.removeFailed' | 'cell.clearFailed'
+  | 'cell.uploadFailed' | 'cell.removeFailed' | 'cell.clearFailed' | 'cell.clearPartial'
   // --- MetaCellEditor AI shortcut run button (A3-T6) ---
   | 'cell.aiRun' | 'cell.aiRunning'
   // --- Linked-record popover (A3): clickable link chip → foreign record peek ---
@@ -373,6 +373,7 @@ const META_CORE_LABELS: Record<MetaCoreLabelKey, { en: string; zh: string }> = {
   'cell.uploadFailed': { en: 'Failed to upload attachment', zh: '附件上传失败' },
   'cell.removeFailed': { en: 'Failed to remove attachment', zh: '附件移除失败' },
   'cell.clearFailed': { en: 'Failed to clear attachments', zh: '附件清空失败' },
+  'cell.clearPartial': { en: 'Some attachments could not be removed', zh: '部分附件未能移除' },
   // A3-T6: in-cell AI run trigger (host opt-in; RBAC rides the editor-open invariant).
   'cell.aiRun': { en: 'Run AI', zh: '运行 AI' },
   'cell.aiRunning': { en: 'Running AI...', zh: 'AI 处理中...' },
