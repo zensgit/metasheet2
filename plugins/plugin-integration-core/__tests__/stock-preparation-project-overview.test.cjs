@@ -529,6 +529,85 @@ test('O-06 project fields: the write is locked + compare-and-set, the GET reads 
   } finally { h.restore() }
 })
 
+test('O-06a a draft from before archive / restore cannot overwrite a new note in the registry or overview', async () => {
+  const h = mount()
+  try {
+    await createTarget(h)
+    const old = (await getFields(h, FLOOR)).body.data
+    assert.equal(old.updatedAt, null)
+    assert.equal(old.fields.note, null)
+    assert.equal((await archive(h)).statusCode, 200)
+    assert.equal((await restore(h)).statusCode, 200)
+    // An older client can still save. The new client must detect that write even on its first edit.
+    assert.equal((await patchFields(h, PULLER, { note: NOTE })).statusCode, 200)
+    const version = overviewRows(h)[0].version
+    const audits = h.auditAppends.length
+    h.db.calls.length = 0
+    const stale = await patchFields(h, FLOOR, { note: 'stale', expected: { note: old.fields.note } })
+    assert.equal(stale.statusCode, 409)
+    assert.equal(stale.body.error.code, 'STOCK_PREPARATION_PROJECT_FIELDS_CONFLICT')
+    for (const value of [PROJECT, TENANT, 'stale', NOTE]) assert.ok(!JSON.stringify(stale.body).includes(value))
+    assert.ok(h.db.calls.some((call) => call.startsWith('selectOneForUpdate')))
+    assert.ok(!h.db.calls.some((call) => call.startsWith('updateRow')))
+    assert.equal(h.auditAppends.length, audits)
+    assert.equal(registryRow(h).note, NOTE)
+    assert.equal(logical(overviewRows(h)[0], 'note'), NOTE)
+    assert.equal(overviewRows(h)[0].version, version)
+  } finally { h.restore() }
+})
+
+test('O-06b independent first edits merge, one conflicting field refuses the whole patch, and a fresh clear succeeds', async () => {
+  const h = mount()
+  try {
+    h.seedRegistryRow(PROJECT)
+    const old = (await getFields(h, FLOOR)).body.data.fields
+    const owner = await patchFields(h, PULLER, { responsibleLabel: RESPONSIBLE, expected: { responsibleLabel: old.responsibleLabel } })
+    assert.equal(owner.statusCode, 200)
+    const day = await patchFields(h, FLOOR, { plannedFinishOn: DAY, expected: { plannedFinishOn: old.plannedFinishOn } })
+    assert.equal(day.statusCode, 200)
+    assert.deepEqual(day.body.data.fields, { responsibleLabel: RESPONSIBLE, note: null, plannedFinishOn: DAY })
+    assert.deepEqual(h.auditAppends.at(-1).detail, { updatedFieldCount: 1, fields: { plannedFinishOn: 1 } })
+    for (const [key, value] of [['responsibleLabel', 'another'], ['plannedFinishOn', '2027-01-01']]) {
+      const stale = await patchFields(h, FLOOR, { note: NOTE, [key]: value, expected: { note: null, [key]: old[key] } })
+      assert.equal(stale.statusCode, 409)
+      assert.equal(stale.body.error.code, 'STOCK_PREPARATION_PROJECT_FIELDS_CONFLICT')
+    }
+    assert.deepEqual((await getFields(h, FLOOR)).body.data.fields, day.body.data.fields)
+    const clear = await patchFields(h, FLOOR, { plannedFinishOn: null, expected: { plannedFinishOn: DAY } })
+    assert.equal(clear.statusCode, 200)
+    assert.equal(clear.body.data.fields.plannedFinishOn, null)
+    const afterClear = await patchFields(h, PULLER, { plannedFinishOn: '2027-01-01', expected: { plannedFinishOn: DAY } })
+    assert.equal(afterClear.statusCode, 409)
+    assert.equal(afterClear.body.error.code, 'STOCK_PREPARATION_PROJECT_FIELDS_CONFLICT')
+    assert.ok(!JSON.stringify(afterClear.body).includes(DAY))
+    assert.equal(registryRow(h).planned_finish_on, null)
+  } finally { h.restore() }
+})
+
+test('O-06c malformed or incomplete originals never fall back to a legacy write', async () => {
+  const h = mount()
+  try {
+    h.seedRegistryRow(PROJECT)
+    for (const expected of [null, [], {}, { note: 1 }, { note: null, [NOTE]: null }, { plannedFinishOn: null }]) {
+      const res = await patchFields(h, FLOOR, { note: NOTE, expected })
+      assert.equal(res.statusCode, 422)
+      assert.equal(res.body.error.code, 'STOCK_PREPARATION_PROJECT_FIELDS_INVALID')
+      assert.ok(!JSON.stringify(res.body).includes(NOTE))
+    }
+    assert.equal(h.tenantDirectoryCalls.length, 0)
+    assert.equal(h.auditAppends.length, 0)
+    assert.equal(registryRow(h).note, undefined)
+    const first = { note: NOTE, expected: { note: null } }
+    const absent = await patchFields(h, FLOOR, first, PROJECT_B)
+    assert.equal(absent.statusCode, 409)
+    assert.equal(absent.body.error.code, 'STOCK_PREPARATION_PROJECT_ABSENT')
+    h.seedRegistryRow(PROJECT_B, { archived: true })
+    const archived = await patchFields(h, FLOOR, first, PROJECT_B)
+    assert.equal(archived.statusCode, 409)
+    assert.equal(archived.body.error.code, 'STOCK_PREPARATION_PROJECT_ARCHIVED')
+  } finally { h.restore() }
+})
+
 // ── O-07 ───────────────────────────────────────────────────────────────────────────────────────────
 test('O-07 (R6) only the PULL tier creates the overview — once, stamped, with its views and the G1 READ grant; the refresh never creates and is cooled down', async () => {
   const h = mount({ grantRoleIds: ['stock-prep_frontline', 'stock-prep_puller'] })

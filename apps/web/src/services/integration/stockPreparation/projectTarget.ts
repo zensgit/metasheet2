@@ -46,7 +46,7 @@
 // PROJECT-LEVEL COLUMNS AND THE OVERVIEW (S3, ADR §5 O2(a) / Q5, register R-37). Three texts per
 // project — 负责人 / 备注 / 计划完成 — read and written through their own pair of routes, and a refresh
 // of the host-read-only overview sheet. The PATCH body is the server's CLOSED whitelist and carries
-// ONLY the keys the operator changed (`stockPrepProjectFieldsChangedPatch`); a 422 names the FIELD
+// ONLY the keys the operator changed and their original values in `expected`. A 422 names the FIELD
 // (`details.field`, clamped to the whitelist here) and never echoes the value.
 //
 // VALUES-FREE: states, handles, counts and clamped codes. The business strings are the project
@@ -117,6 +117,7 @@ export const STOCK_PREP_PROJECT_TARGET_ERROR_CODES: readonly string[] = Object.f
   'STOCK_PREPARATION_PROJECT_CONFIRM_MISMATCH',
   // S3 (R-37): the project-fields and overview-refresh refusals.
   'STOCK_PREPARATION_PROJECT_FIELDS_INVALID',
+  'STOCK_PREPARATION_PROJECT_FIELDS_CONFLICT',
   'STOCK_PREPARATION_PROJECT_OVERVIEW_NOT_STAMPED',
   'STOCK_PREPARATION_PROJECT_OVERVIEW_SCHEMA_INCOMPLETE',
   'STOCK_PREPARATION_PROJECT_OVERVIEW_PROVISIONING_UNAVAILABLE',
@@ -143,7 +144,7 @@ export const STOCK_PREP_PROJECT_TARGET_ERROR_CODES: readonly string[] = Object.f
 
 /**
  * S3 (ADR §5 O2(a)): the three project-level columns — the server's CLOSED whitelist, in its order.
- * A fourth key is a 400 at the route; this client never sends one.
+ * The same keys apply to the edits and to their originals.
  */
 export const STOCK_PREP_PROJECT_FIELD_KEYS = Object.freeze(['responsibleLabel', 'note', 'plannedFinishOn'] as const)
 export type StockPrepProjectFieldKey = (typeof STOCK_PREP_PROJECT_FIELD_KEYS)[number]
@@ -691,7 +692,7 @@ export interface StockPreparationProjectTargetApi {
   enablePilot?(projectNo: string, confirmProjectNo: string): Promise<StockPrepProjectPilotEnabled>
   /** S3 (R-37). Optional for the same reason; a double without them simply shows no fields / no refresh. */
   getProjectFields?(projectNo: string): Promise<StockPrepProjectFieldsState>
-  updateProjectFields?(projectNo: string, patch: StockPrepProjectFieldsPatch): Promise<StockPrepProjectFieldsSaved>
+  updateProjectFields?(projectNo: string, patch: StockPrepProjectFieldsPatch, original: StockPrepProjectFields | null): Promise<StockPrepProjectFieldsSaved>
   refreshOverview?(): Promise<StockPrepProjectOverviewRefreshResult | StockPrepProjectOverviewRefreshCooled>
   /** S3 fix round 1 (R6): the PULL tier's explicit overview creation (+ its G1 READ grant). */
   ensureOverview?(): Promise<StockPrepProjectOverviewEnsureResult>
@@ -993,18 +994,20 @@ export function createStockPreparationProjectTargetApi(scope: IntegrationScope):
       const response = await apiFetch(`${TARGET_BASE}/projects/${encodeURIComponent(projectNo)}/target/project-fields${suffix}`)
       return readEnvelope(response, route, clampStockPrepProjectFieldsState)
     },
-    async updateProjectFields(projectNo: string, patch: StockPrepProjectFieldsPatch) {
+    async updateProjectFields(projectNo: string, patch: StockPrepProjectFieldsPatch, original: StockPrepProjectFields | null) {
       const route = 'PATCH …/projects/:projectNo/target/project-fields'
       const body: StockPrepProjectFieldsPatch = {}
+      const expected: StockPrepProjectFieldsPatch = {}
       for (const key of STOCK_PREP_PROJECT_FIELD_KEYS) {
         if (!Object.prototype.hasOwnProperty.call(patch, key)) continue
         const value = patch[key]
         body[key] = typeof value === 'string' && value.trim() !== '' ? value.trim() : null
+        expected[key] = original?.[key] ?? null
       }
       const response = await apiFetch(`${TARGET_BASE}/projects/${encodeURIComponent(projectNo)}/target/project-fields`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
+        body: JSON.stringify({ ...body, expected }),
       })
       return readEnvelope(response, route, clampStockPrepProjectFieldsSaved)
     },
@@ -1458,7 +1461,7 @@ export async function saveStockPreparationProjectFields(
   if (Object.keys(patch).length === 0) return { kind: 'unchanged' }
   if (!api || typeof api.updateProjectFields !== 'function') return { kind: 'refused', status: 0, code: null, field: null }
   try {
-    return { kind: 'saved', saved: await api.updateProjectFields(projectNo.trim(), patch) }
+    return { kind: 'saved', saved: await api.updateProjectFields(projectNo.trim(), patch, original) }
   } catch (error) {
     return { kind: 'refused', status: projectTargetErrorStatus(error), code: projectTargetErrorCode(error), field: projectTargetErrorField(error) }
   }
