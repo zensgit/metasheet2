@@ -45,6 +45,10 @@ services:
       redis:
         condition: service_healthy
     restart: unless-stopped
+    # The server stop drains collaborative documents, then closes client connections and
+    # runs its final shutdown barrier; the worst case exceeds Docker's default 10 s grace.
+    # Give the process time to finish an orderly stop before SIGKILL.
+    stop_grace_period: 30s
 
   web:
     image: ghcr.io/${IMAGE_OWNER:-zensgit}/metasheet2-web:${IMAGE_TAG:-latest}
