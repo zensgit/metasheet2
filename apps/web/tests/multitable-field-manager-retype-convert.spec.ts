@@ -13,9 +13,11 @@ vi.mock('../src/composables/useLocale', () => ({ useLocale: () => ({ isZh: ref(f
 
 const plan = {
   verdict: 'ok', sourceType: 'string', targetType: 'select', previewToken: 'preview', confirm: 'convert-field-type',
+  trash: { scanned: 0, blocking: 0 },
   cells: { converted: 8, empty: 2, rejected: 0 }, options: { new: 3, droppedValidationRuleCount: 1 }, rejections: [],
 }
-const receipt = { convertRevisionId: 'revision', cells: { rewritten: 8 }, undo: { confirm: 'undo-field-type-convert' } }
+const receipt = { sheetId: 'sheet', fieldId: 'text', convertRevisionId: 'revision', cells: { rewritten: 8 }, undo: { confirm: 'undo-field-type-convert' } }
+const restored = { sheetId: 'sheet', fieldId: 'text', cells: { restored: 8 } }
 const success = (data: unknown) => ({ ok: true, status: 200, json: async () => ({ ok: true, data }) })
 const refuse = (status: number, code: string, reason?: string) => ({
   ok: false, status, json: async () => ({ ok: false, error: { code, details: { reason } } }),
@@ -42,16 +44,23 @@ function mount(enabled = true, manage = true) {
     { id: 'long', name: 'Long', type: 'longText' },
     { id: 'choice', name: 'Choice', type: 'select' },
   ])
+  const sheet = ref('sheet')
+  const visible = ref(true)
+  const openRecord = vi.fn()
   const refresh = vi.fn()
   const app = createApp({
     render: () => h(MetaFieldManager, {
-      visible: true, fields: fields.value, sheets: [], sheetId: 'sheet', canManageFields: manage, onRefresh: refresh,
+      visible: visible.value, fields: fields.value, sheets: [], sheetId: sheet.value, canManageFields: manage,
+      captureConversionSession: (sheetId: string) => ({
+        sheetId, isCurrent: () => sheet.value === sheetId, refresh: () => refresh(sheetId),
+      }),
+      onOpenRecord: openRecord, onClose: () => { visible.value = false },
     }),
   })
   document.body.appendChild(root)
   app.mount(root)
   unmount = () => app.unmount()
-  return { fields, refresh }
+  return { fields, refresh, openRecord, sheet, visible }
 }
 afterEach(() => {
   unmount()
@@ -121,7 +130,7 @@ describe('whole-column conversion', () => {
     await nextTick()
     expect(button('confirm')!.textContent).toContain('Undo this conversion')
     expect(button('confirm')!.disabled).toBe(true)
-    request.mockResolvedValueOnce(success({ cells: { restored: 8 } }))
+    request.mockResolvedValueOnce(success(restored))
     await typeConfirm(receipt.undo.confirm)
     await click('confirm')
     expect(refresh).toHaveBeenCalledTimes(2)
@@ -199,21 +208,78 @@ describe('whole-column conversion', () => {
     expect(button('confirm')).toBeNull()
   })
 
-  it.each(['close', 'replace'])('ignores a late execution after %s', async action => {
-    const { fields, refresh } = mount()
+  it('keeps the receipt and requires confirmation again after the column changes', async () => {
+    const { refresh } = mount()
     await preview()
+    await execute()
+    request.mockResolvedValueOnce(refuse(409, 'UNDO_PRECONDITION_FAILED'))
+    await typeConfirm(receipt.undo.confirm)
+    await click('confirm')
+    expect(panel().textContent).toContain('The column changed. Restore the converted values and try again.')
+    expect(button('confirm')!.disabled).toBe(true)
+    expect(refresh).toHaveBeenCalledTimes(1)
+    request.mockResolvedValueOnce(success(restored))
+    await typeConfirm(receipt.undo.confirm)
+    await click('confirm')
+    expect(request.mock.calls[3]![1].body).toBe(request.mock.calls[2]![1].body)
+    expect(panel().textContent).toContain('Cells restored: 8')
+    expect(refresh).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps undo in flight when the manager hides and the source field disappears', async () => {
+    const { fields, refresh, visible } = mount()
+    await preview()
+    await execute()
     let resolve!: (value: ReturnType<typeof success>) => void
     request.mockReturnValueOnce(new Promise(done => { resolve = done }))
-    await typeConfirm(plan.confirm)
+    await typeConfirm(receipt.undo.confirm)
     await click('confirm')
-    if (action === 'close') await click('close')
-    else fields.value[0] = { id: 'other', name: 'Other', type: 'string' }
+    expect(button('close')!.disabled).toBe(true)
+    expect(panel().dispatchEvent(new Event('cancel', { cancelable: true }))).toBe(false)
+    visible.value = false
+    fields.value = []
     await nextTick()
-    await click('convert-text')
-    resolve(success(receipt))
+    expect(panel()).not.toBeNull()
+    resolve(success(restored))
     await flush()
-    expect(refresh).not.toHaveBeenCalled()
-    expect(button('preview')).not.toBeNull()
-    expect(button('confirm')).toBeNull()
+    expect(panel().textContent).toContain('Cells restored: 8')
+    expect(refresh.mock.calls).toEqual([['sheet'], ['sheet']])
+  })
+
+  it.each(['execute', 'undo'])('checks the active sheet just before %s, before Vue re-renders', async action => {
+    const { sheet } = mount()
+    await preview()
+    if (action === 'undo') await execute()
+    await typeConfirm(action === 'undo' ? receipt.undo.confirm : plan.confirm)
+    request.mockClear()
+    sheet.value = 'other'
+    await click('confirm')
+    expect(request).not.toHaveBeenCalled()
+    expect(panel()).toBeNull()
+  })
+
+  it('opens a refused row by position, capped across reasons, with trash shown only as counts', async () => {
+    const { openRecord, visible } = mount()
+    const rows = Array.from({ length: 21 }, (_, i) => 'hidden-' + i)
+    request.mockResolvedValueOnce(success({ ...plan, verdict: 'rejected', trash: { blocking: 2 }, rejections: [
+      { reason: 'non_string_value', recordCount: 1, recordIds: ['hidden-first'] },
+      { reason: 'trashed_rows_with_value', recordCount: 1, recordIds: ['hidden-trash'] },
+      { reason: 'record_data_not_object', recordCount: 2, recordIds: ['hidden-broken', 'hidden-mixed'] },
+      { reason: 'whitespace_only', recordCount: rows.length, recordIds: rows },
+    ] }))
+    await click('convert-text')
+    await click('preview')
+    const actions = panel().querySelectorAll<HTMLButtonElement>('[role="alert"] button')
+    expect(actions).toHaveLength(20)
+    expect(actions[0]!.textContent).toBe('Row 1')
+    expect(actions[19]!.textContent).toBe('Row 20')
+    expect(panel().textContent).toContain('and 2 more')
+    expect(panel().textContent).toContain('recycle bin still have values in this column: 1')
+    expect(panel().innerHTML).not.toContain('hidden-')
+    actions[19]!.click()
+    await nextTick()
+    expect(openRecord).toHaveBeenCalledWith(rows[18])
+    expect(visible.value).toBe(false)
+    expect(panel()).toBeNull()
   })
 })
