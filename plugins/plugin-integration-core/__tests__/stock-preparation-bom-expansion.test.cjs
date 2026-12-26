@@ -319,6 +319,8 @@ async function testFailClosedGuards() {
 }
 
 async function testDecimalQuantitiesAtEveryLevel() {
+  // Some drivers hand over whole numbers as bigint.
+  assert.equal(require('../lib/stock-preparation-quantity.cjs').storableQuantity(3n), 3)
   for (const readConcurrency of [undefined, 3]) {
     for (const [root, child, leaf, totals] of [
       [' +1.00E-1 ', '.2000', '3e-1', [0.1, 0.02, 0.006]],
@@ -329,7 +331,7 @@ async function testDecimalQuantitiesAtEveryLevel() {
       ['9007199254740991', '1', '0', [Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER, 0]],
       // A long fraction takes the nearest number. It is no reason to leave a part out.
       [1.234567, 2.345678, 3.456789, [1.234567, 2.895896651426, 10.010503689786232]],
-      ['0.333333333333333333', 3n, '1', [0.3333333333333333, 0.9999999999999999, 0.9999999999999999]],
+      ['0.333333333333333333', '3', '1', [0.3333333333333333, 0.9999999999999999, 0.9999999999999999]],
       ['100000000000.000001', '1', '1', [1e11, 1e11, 1e11]],
       // Losing whole units, or a real amount turning into zero, holds just that branch.
       ['9007199254740993', '1', '1', []],
