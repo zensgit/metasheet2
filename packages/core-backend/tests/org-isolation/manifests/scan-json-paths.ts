@@ -172,7 +172,7 @@ export const SCAN_JSON_PATHS: Readonly<Record<string, JsonScanDecl>> = {
     ['$.targetUserId', 'actor'], ['$.action.templateId', 'scopeTemplate'], ['$.impact.scopeCleanup[*].id', 'any'],
   ] },
   'automation_rules.action_config': {
-    paths: ruleActionConfig('$'),
+    paths: stepConfig('$'),
     skip: { '$.operation.workspaceId': workspaceHandle, '$.recordLinkFieldId': formField },
   },
   'automation_rules.actions': {
