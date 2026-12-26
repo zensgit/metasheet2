@@ -55,9 +55,9 @@ $env:NODE_ENV = 'production'; $env:LC_ALL = 'C'
 SET default_transaction_read_only = on;
 ```
 
-## 2. 八个开关
+## 2. 九个开关
 
-八个都默认关着。只有小写的 `true` 算打开，写成 `True` 或 `1` 都算关。升级不会替你加上它们，也不会打开它们。
+九个都默认关着。只有小写的 `true` 算打开，写成 `True` 或 `1` 都算关。升级不会替你加上它们，也不会打开它们。
 
 | 编号 | 开关 | 打开后 |
 |---|---|---|
@@ -69,9 +69,10 @@ SET default_transaction_read_only = on;
 | 6 | `INTEGRATION_AUTOMATION_BRANCH_STEPS_ENABLED` | 分支里面也可以读取和转换 |
 | 7 | `INTEGRATION_AUTOMATION_STEP_ON_ERROR_ENABLED` | 一次读取失败后，后面的读取继续。这次运行仍算失败，不会再写入或发送 |
 | 8 | `INTEGRATION_AUTOMATION_ROW_WRITEBACK_ENABLED` | 人看过预览并点确认后，结果写回点选的那一行。**会改业务数据** |
+| 9 | `INTEGRATION_AUTOMATION_ROW_FILL_ENABLED` | 建规则的人勾选之后，同事也能从外部读取，填进自己能改的那一行。**读取用的是建规则的人的账号，也会改业务数据** |
 
-**打开的顺序：1 和 2 一起；5、6、7 需要时再开；然后是 3；然后是 4；8 放最后。**
-只开 1 不开 2，什么都预览不了。8 会写业务数据，所以最后开。
+**打开的顺序：1 和 2 一起；5、6、7 需要时再开；然后是 3；然后是 4；然后是 8；9 放最后。**
+只开 1 不开 2，什么都预览不了。9 要在 1、2、8 都开着时才起作用。8 和 9 会写业务数据，所以最后开。
 
 还有两个名字会碰到：
 
@@ -223,7 +224,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$root\scripts\ops\Resto
 3. 预检只出计划，不会升级。计划得到同意后，才运行执行那一条。
 4. 看到 `PACKAGE_MIGRATION_RECOVERY_REQUIRED`，说明升级中途出了错，数据库多半已经改过。留在新版本，不要换回旧程序，找开发人员。
 
-## 5. 升级之后：八个开关先都关着
+## 5. 升级之后：九个开关先都关着
 
 1. 在操作窗口里看后端是否正常，应该看到 `status` 是 `ok`：
 
@@ -237,10 +238,10 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$root\scripts\ops\Resto
    Select-String -LiteralPath $envFile -Pattern '^\s*(INTEGRATION_AUTOMATION_(CALL|STEP|BRANCH|ROW)_|INTEGRATION_CONNECTION_SHARING_|AUTOMATION_STEP_OUTPUTS_|MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED)' | ForEach-Object Line
    ```
 
-   应该只有 `MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED=true` 一行，另外八个没有出现，或者是 `false`。以前打开过某个开关、后来又删掉它那一行的，后端可能还在用旧值，按第 6 节第 5 步再看一眼。
+   应该只有 `MULTITABLE_STOCK_PREP_PROJECT_SHEETS_ENABLED=true` 一行，另外九个没有出现，或者是 `false`。以前打开过某个开关、后来又删掉它那一行的，后端可能还在用旧值，按第 6 节第 5 步再看一眼。
 3. 打开备料工作台、一张项目表和一条已有的自动化规则，应该都能正常用。
 
-八个开关都关着，下面这些也会变，都是正常的。这里只写和外部连接、自动化有关的；备料等其他页面的改动，看那个版本的发布说明。
+九个开关都关着，下面这些也会变，都是正常的。这里只写和外部连接、自动化有关的；备料等其他页面的改动，看那个版本的发布说明。
 
 **「数据工厂」页面**
 
@@ -324,6 +325,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$root\scripts\ops\Resto
    | 6 | `integrationAutomationBranchSteps` |
    | 7 | `integrationAutomationStepOnError` |
    | 8 | `integrationAutomationRowWriteBack` |
+   | 9 | `integrationAutomationRowFill` |
 
 6. 告诉正在用的人刷新页面，不刷新看不到变化。
 
@@ -465,12 +467,31 @@ $src = "$root\plugins\plugin-integration-core\fixtures\stock-preparation-synthet
 看到「不确定有没有写入。」时，先看这一行有没有变，再决定要不要重试。
 测试完删掉那一行，再用到真实的行上。
 
+### 8.5 开关 9：让同事也能从外部填入
+
+打开以后，建规则的人可以在规则上勾选「让能改这张表的同事也能用」。勾选之后，同事在自己能改的那一行上点「从外部填入」，看过再写入。同事不需要自动化权限，也看不到规则。
+
+勾选前先看清楚三件事：
+
+- **读取用的是建规则的人的账号和连接。** 同事只看得到要写进这一行的那几列，并且正好查到一条时才看得到。
+- **编号取自那一行。** 同事把编号改成别的，就能查到别的编号的这几列。有一列不该让同事看到，就不要写进规则。
+- **规则显示「已停用」时也能用。** 名称旁边有「同事可用」的，就是勾选了的。
+
+做法：
+
+1. 先按 8.4 建好规则，自己预览并写回一次，都正常。规则里的读取都要用自己的连接，用别人共享的连接存不下来。
+2. 打开这条规则，在「预览后，把结果写回这一行」下面勾选「让能改这张表的同事也能用」，保存。规则名称旁边会出现「同事可用」。
+3. 请一位同事试。这个账号只要能改这张测试表，不要给自动化或集成的权限。打开测试的那一行，点「⋯」（更多操作），选「从外部填入」。
+4. 应该看到那几列「现在的值」和「填入后」。核对无误，点「填入」，看到「已填入。」打开这一行的「历史」，修改人应该是这位同事。
+
+以后只有建规则的人能改这条规则的步骤。别的管理员仍然可以停用、改名、删除它，或者取消勾选。
+
 ## 9. 一次能读多少
 
 - 一次最多 99 行。更多就整次失败，不会给一部分。
 - 外部数据库 5 秒内没有答复，就算超时。
 - 同一个连接一次只给一个自动化读取。定时的会排队，连等带读一共最多 30 秒；预览不排队，会直接请你稍后再试。
-- 每人每分钟最多预览 20 次。
+- 每人每分钟最多预览 20 次。「从外部填入」也算在里面：打开一张表、读一次、写一次，各算一次。
 
 更细的见[开发与使用说明](./ipaas-first-release-dev-guide-20261223.md)第 4 节。
 
@@ -479,13 +500,14 @@ $src = "$root\plugins\plugin-integration-core\fixtures\stock-preparation-synthet
 每周一次：
 
 1. **有没有失败的。** 「更多」→「自动化运行」。
-2. **谁预览过。** 预览也有记录，只记结果和行列数，不记读到的内容。它不在规则的日志里，要查数据库：
+2. **谁预览过、谁填入过。** 两种都有记录，只记结果和行列数，不记读到的内容。它们不在规则的日志里，要查数据库。`clicked_by` 是点的人，和 `rule_creator` 不同的，就是同事「从外部填入」：
 
    ```sql
-   SELECT triggered_at, rule_id, initiated_by, status, error, duration
-     FROM multitable_automation_executions
-    WHERE triggered_by = 'steps_preview'
-    ORDER BY triggered_at DESC LIMIT 50;
+   SELECT e.triggered_at, e.rule_id, e.initiated_by AS clicked_by, r.created_by AS rule_creator, e.status, e.error, e.duration
+     FROM multitable_automation_executions e
+     LEFT JOIN automation_rules r ON r.id = e.rule_id
+    WHERE e.triggered_by = 'steps_preview'
+    ORDER BY e.triggered_at DESC LIMIT 50;
    ```
 
 3. **这张表有多大。** 没有任何程序会清理它。记下行数和大小，比上次大很多就告诉开发人员，不要自己删：
@@ -502,6 +524,7 @@ $src = "$root\plugins\plugin-integration-core\fixtures\stock-preparation-synthet
 | 一个连接 | 先问清楚备料是不是也在用它：停用之后，备料经已批准读取的取数会被拒绝；备料的拉取仍会读它，只是不再留归档快照、也不能重新扫描待确认的事，要一起停就先停掉拉取。然后在「数据工厂」里点它的「停用」；按钮是灰的，见 3.2 | 正在跑的规则，到下一次读取就停下 |
 | 别人用我的连接 | 点「取消共享」 | 同上 |
 | 一条规则 | 在「自动化」里取消勾选，让它变成「已停用」 | 不会再有新的运行。正在跑的那一次按原来的设置跑完，最长约四分钟。改规则、删规则也是这样 |
+| 同事的「从外部填入」 | 打开规则，取消勾选「让能改这张表的同事也能用」，保存。只把规则停用没有用 | 马上。正在读的也不会给出结果 |
 | 定时、写回等某一项 | 按第 6 节把它的开关改成 `false`。共享先看 8.2 | 后端重新启动之后 |
 | **所有规则的「读取外部连接」，马上停** | 按第 6 节把开关 1 改成 `false` | 后端重新启动之后，正在跑的也停下 |
 
@@ -593,5 +616,10 @@ SELECT id, name, sheet_id, enabled
 | 「数据太多，超过一次读取的上限」 | 改用「按编号查一条」，或者请对方提供更小的视图 |
 | 「来源里找不到选用的列，可能改过名，请重新设置这个读取」 | 重新做「设置读取」并批准，再打开规则选新的读取 |
 | 「你不能修改这一行，或其中要写入的字段，所以不能写回。」 | 先看自己能不能改这一行。能改，就是其中有一列你不能改：PLM 带来的列谁都不能改，别的列可能对你的账号是只读的。打开规则换一列（见 8.4），或者请管理员放开那一列 |
+| 行的菜单里没有「从外部填入」 | 开关 1、2、8、9 都要打开；规则要勾选「让能改这张表的同事也能用」；这位同事要能改这一行和规则要写的每一列；这一行没有锁定。都对就刷新页面 |
+| 「没有查到可以填的内容：…」 | 核对这一行的编号。请建规则的人用同一行预览，能看到是没有这一条，还是不止一条 |
+| 「现在读不了，请稍后再试。一直这样，请告诉建这条规则的人。」 | 请建规则的人预览这条规则，那里会写明原因。这个人的账号已停用或者离开了组织，就由接手的人重新建规则 |
+| 「这条规则现在不能用了，请刷新页面。」 | 规则刚改过、刚取消了勾选，或者这位同事的权限变了 |
+| 「同事可用时，只有建这条规则的人能改规则里的步骤。」 | 请建规则的人改。或者取消勾选再改，同事就不能再用它 |
 | 「选中的那一行不可用」 | 看这一行还在不在、编号有没有填、自己能不能看和导出它 |
 | 「预览太频繁，请一分钟后再试。」 | 等一分钟 |
