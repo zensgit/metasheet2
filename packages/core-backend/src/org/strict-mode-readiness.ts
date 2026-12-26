@@ -86,7 +86,7 @@ const SWITCHES: readonly SwitchSpec[] = [
   { key: 'DINGTALK_INTEGRATION_SCOPED_CREDENTIALS_ENABLED', requirement: 'on', enabled: () => isDingTalkIntegrationScopedCredentialsEnabled() },
   { key: 'EXTERNAL_LOGIN_REALTIME_REVALIDATION_ENABLED', requirement: 'on', enabled: () => isRealtimeRevalidationEnabled() },
   { key: 'DINGTALK_AUTH_AUTO_LINK_EMAIL', requirement: 'off', enabled: () => shouldAutoLinkEmail() },
-  { key: 'DINGTALK_AUTH_AUTO_PROVISION', requirement: 'off', enabled: () => shouldAutoProvision() },
+  { key: 'DINGTALK_AUTH_AUTO_PROVISION', requirement: 'off', enabled: () => false },
   { key: 'ENABLE_PLM', requirement: 'off', enabled: () => isPlmEnabled() },
   // The core reads it nowhere; the attendance plugin and the test setup take the exact 'true'.
   { key: 'RBAC_BYPASS', requirement: 'unset', enabled: () => process.env.RBAC_BYPASS === 'true' },
