@@ -906,6 +906,10 @@
     />
     <MetaFieldManager
       :visible="showFieldManager"
+      :can-manage-fields="canConvertFields"
+      :form-dirty="formDirty"
+      :capture-conversion-session="captureConversionSession"
+      @open-record="resolveDeepLink($event, { isCurrentEvidence: captureBaseSession() })"
       :fields="propertyVisibleWorkbenchFields"
       :sheets="workbench.sheets.value"
       :sheet-id="workbench.activeSheetId.value"
@@ -1245,6 +1249,7 @@ import MetaLinkPicker from '../components/MetaLinkPicker.vue'
 import MetaPersonPicker from '../components/MetaPersonPicker.vue'
 import MetaTemplateCard from '../components/MetaTemplateCard.vue'
 import MetaFieldManager from '../components/MetaFieldManager.vue'
+import { notifyFieldConversion, onFieldConversion, type ConversionSession } from '../utils/field-retype-convert'
 import MetaAiBulkFillDialog from '../components/MetaAiBulkFillDialog.vue'
 import MetaViewManager from '../components/MetaViewManager.vue'
 import SheetTrashModal from '../components/SheetTrashModal.vue'
@@ -1905,6 +1910,35 @@ const pickerSessions = useFormPickerSession((kind) => {
   visible.value = false
 })
 const showFieldManager = ref(false)
+const canConvertFields = computed(() => Boolean(workbench.activeSheetId.value)
+  && workbench.capabilitiesSheetId?.value === workbench.activeSheetId.value && caps.canManageFields.value)
+
+function captureConversionSession(sheetId: string): ConversionSession {
+  const identity = beginRowEdit()
+  const epoch = demandDateSessionEpoch.value
+  const sameAccount = () => epoch === demandDateSessionEpoch.value && grid.isWriteIdentityCurrent(identity)
+  return {
+    sheetId,
+    isCurrent: () => sameAccount() && canConvertFields.value && workbench.activeSheetId.value === sheetId && !formDirty.value,
+    refresh: () => { if (sameAccount()) notifyFieldConversion(sheetId) },
+  }
+}
+
+// Other sheets reload on navigation. A replacement workbench may already be showing this one.
+const stopConversionRefresh = onFieldConversion(async (sheetId) => {
+  const isCurrentSession = captureBaseSession()
+  const isCurrent = () => isCurrentSession() && workbench.activeSheetId.value === sheetId
+  if (!isCurrent()) return
+  // A manager poll can supersede this metadata read without reloading any rows.
+  await workbench.loadSheetMeta(sheetId)
+  if (!isCurrent()) return
+  await grid.reloadCurrentPage()
+  if (isCurrent() && selectedRecordId.value && !formDirty.value) {
+    await refreshSelectedRecordContext(selectedRecordId.value)
+  }
+})
+onBeforeUnmount(stopConversionRefresh)
+
 const showPermissionManager = ref(false)
 const showAutomationManager = ref(false)
 const showWorkflowLinks = ref(false)

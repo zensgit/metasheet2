@@ -300,6 +300,7 @@ describe('integrationAutomationRunEvent feature flag', () => {
 
   // iPaaS S3-a1: the call_connection switches follow the same rule, each on its own.
   it.each([
+    ['fieldRetypeConvert', 'integrationAutomationCallConnection'],
     ['integrationAutomationCallConnection', 'automationStepOutputs'],
     ['automationStepOutputs', 'integrationAutomationCallConnection'],
     ['integrationAutomationCallConnectionSchedule', 'integrationAutomationCallConnection'],

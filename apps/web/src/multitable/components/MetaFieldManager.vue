@@ -82,6 +82,12 @@
             <template v-else>
               <span class="meta-field-mgr__name" :title="field.name">{{ field.name }}</span>
               <span class="meta-field-mgr__type">{{ fieldTypeName(field) }}</span>
+              <button
+                v-if="conversionEnabled && field.type === 'string'"
+                type="button" class="meta-field-mgr__btn-inline" data-test="convert-text"
+                :disabled="managerDirty || formDirty" :title="formDirty ? conversionDraftHint : undefined"
+                @click="openConversion(field)"
+              >{{ isZh ? '转为单选或多选' : 'Convert to select' }}</button>
               <button class="meta-field-mgr__action" :title="ml('action.configure')" @click="openConfig(field)">&#x2699;</button>
               <button class="meta-field-mgr__action" :title="ml('action.rename')" @click="startRename(field)">&#x270E;</button>
               <button class="meta-field-mgr__action" :disabled="idx === 0" :title="ml('action.moveUp')" @click="moveField(field.id, idx - 1)">&#x25B2;</button>
@@ -90,6 +96,7 @@
             </template>
           </div>
 
+          <div v-if="conversionEnabled && formDirty && fields.some(field => field.type === 'string')" class="meta-field-mgr__hint">{{ conversionDraftHint }}</div>
           <div v-if="!fields.length" class="meta-field-mgr__empty">{{ ml('field.empty') }}</div>
         </div>
       </div>
@@ -982,11 +989,19 @@
       </div>
     </div>
   </div>
+  <MetaFieldRetypeConvertDialog
+    v-if="conversion" :field="conversion.field" :is-zh="isZh"
+    :session="conversion.session" :source-type="conversionSourceType"
+    @close="conversion = null" @open-record="openRejectedRecord"
+  />
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch, watchEffect } from 'vue'
 import { useLocale } from '../../composables/useLocale'
+import { useFeatureFlags } from '../../stores/featureFlags'
+import MetaFieldRetypeConvertDialog from './MetaFieldRetypeConvertDialog.vue'
+import type { ConversionSession } from '../utils/field-retype-convert'
 import type { FieldValidationRule, MetaBase, MetaField, MetaFieldCreateType, MetaSheet } from '../types'
 import {
   buildFormulaFieldTokenInsertion,
@@ -1163,6 +1178,9 @@ const FIELD_ICONS: Record<string, string> = {
 
 const props = defineProps<{
   visible: boolean
+  canManageFields?: boolean
+  formDirty?: boolean
+  captureConversionSession?: (sheetId: string) => ConversionSession
   fields: MetaField[]
   sheets: MetaSheet[]
   sheetId: string
@@ -1221,6 +1239,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
+  (e: 'open-record', recordId: string): void
   (e: 'close'): void
   (e: 'create-field', input: { sheetId: string; name: string; type: string; property?: Record<string, unknown> }): void
   (e: 'update-field', fieldId: string, input: { name?: string; takePlaceOf?: string; type?: string; property?: Record<string, unknown> }): void
@@ -1233,6 +1252,31 @@ const emit = defineEmits<{
 }>()
 
 const { isZh } = useLocale()
+const { hasFeature } = useFeatureFlags()
+const conversionEnabled = computed(() => props.canManageFields && !!props.captureConversionSession && hasFeature('fieldRetypeConvert'))
+const conversionDraftHint = computed(() => isZh.value ? '请先保存或放弃表单修改。' : 'Save or discard form edits first.')
+// A poll may replace or remove the source field before the write returns.
+const conversion = shallowRef<{ field: MetaField; session: ConversionSession } | null>(null)
+const conversionSourceType = computed(() => props.visible
+  ? props.fields.find(field => field.id === conversion.value?.field.id)?.type
+  : undefined)
+
+function openConversion(field: MetaField) {
+  if (conversion.value || !conversionEnabled.value || managerDirty.value || props.formDirty) return
+  const session = props.captureConversionSession?.(props.sheetId)
+  if (session?.isCurrent()) conversion.value = { field, session }
+}
+
+watchEffect(() => {
+  const session = conversion.value?.session
+  if (session && (!conversionEnabled.value || !session.isCurrent())) conversion.value = null
+})
+
+function openRejectedRecord(recordId: string) {
+  requestClose()
+  emit('open-record', recordId)
+}
+
 const ml = (key: Parameters<typeof managerLabel>[0]) => managerLabel(key, isZh.value)
 const duplicateRenameTitle = computed(() => isZh.value ? '请先解决重复名称再确认' : 'Resolve the duplicate name to confirm')
 
@@ -2307,7 +2351,7 @@ function resetTransientState() {
 }
 
 function requestClose() {
-  if (!confirmDiscardFieldManagerChanges()) return
+  if (conversion.value || !confirmDiscardFieldManagerChanges()) return
   resetTransientState()
   emit('close')
 }

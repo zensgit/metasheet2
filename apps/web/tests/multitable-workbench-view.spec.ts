@@ -103,7 +103,8 @@ vi.mock('../src/stores/featureFlags', async () => {
   const actual = await vi.importActual<any>('../src/stores/featureFlags')
   return {
     ...actual,
-    useFeatureFlags: () => ({ ...actual.useFeatureFlags(), hasFeature: (feature: string) => feature === 'workflow' }),
+    useFeatureFlags: () => ({ ...actual.useFeatureFlags(), hasFeature: (feature: string) =>
+      feature === 'workflow' || (feature === 'fieldRetypeConvert' && conversion.real) }),
   }
 })
 let sheetPresenceStateMock: any
@@ -1110,7 +1111,16 @@ vi.mock('../src/multitable/components/MetaPersonPicker.vue', () => ({
     },
   }),
 }))
-vi.mock('../src/multitable/components/MetaFieldManager.vue', () => ({
+const conversion = vi.hoisted(() => ({ real: false, preview: vi.fn(), execute: vi.fn(), undo: vi.fn() }))
+vi.mock('../src/multitable/api/field-retype-convert-client', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../src/multitable/api/field-retype-convert-client')>(),
+  previewConversion: conversion.preview,
+  executeConversion: conversion.execute,
+  undoConversion: conversion.undo,
+}))
+vi.mock('../src/multitable/components/MetaFieldManager.vue', async (importOriginal) => {
+  const actual = await importOriginal<{ default: Component }>()
+  return {
   default: defineComponent({
     name: 'MetaFieldManager',
     props: {
@@ -1120,6 +1130,7 @@ vi.mock('../src/multitable/components/MetaFieldManager.vue', () => ({
     },
     emits: ['create-field', 'update:dirty'],
     render() {
+      if (conversion.real) return h(actual.default, { ...this.$props, ...this.$attrs })
       const fieldIds = (this.$props.fields as Array<{ id?: string }>)
         .map((field) => field.id ?? '')
         .filter((fieldId) => fieldId.length > 0)
@@ -1175,7 +1186,8 @@ vi.mock('../src/multitable/components/MetaFieldManager.vue', () => ({
       )
     },
   }),
-}))
+  }
+})
 vi.mock('../src/multitable/components/MetaViewManager.vue', () => ({
   default: defineComponent({
     name: 'MetaViewManager',
@@ -1785,6 +1797,7 @@ describe('MultitableWorkbench view wiring', () => {
     gridMock = createGridMock()
     toolbarMode.real = false
     alternativeViewMode.real = false
+    conversion.real = false
     inspectorStubSeen.openerEl = null
     inspectorStubSeen.renders = 0
     inspectorStubSeen.fieldLayout = undefined
@@ -2143,6 +2156,197 @@ describe('MultitableWorkbench view wiring', () => {
       status: 'applied',
       context: { baseId: 'base_sales', sheetId: 'sheet_orders', viewId: 'view_grid' },
       requestId: 'req_raced_base',
+    })
+  })
+
+  describe('field conversion in the workbench', () => {
+    const field = { id: 'fld_title', name: 'Title', type: 'string' }
+    const receipt = {
+      sheetId: 'sheet_orders', fieldId: field.id, convertRevisionId: 'revision',
+      cells: { rewritten: 1 }, undo: { confirm: 'undo' },
+    }
+    const button = (name: string) => container!.querySelector<HTMLButtonElement>(`[data-test="${name}"]`)
+    const dialog = () => container!.querySelector<HTMLDialogElement>('dialog.retype')
+    const formContext = (version: number, value: string) => ({
+      fields: [field], record: { id: 'rec_1', version, data: { fld_title: value } },
+    })
+
+    beforeEach(() => {
+      conversion.real = true
+      conversion.preview.mockResolvedValue({
+        verdict: 'ok', targetType: 'select', previewToken: 'preview', confirm: 'convert',
+        cells: { converted: 1, rejected: 0, empty: 0 }, options: { new: 1 }, rejections: [],
+      })
+      conversion.execute.mockResolvedValue(receipt)
+      conversion.undo.mockResolvedValue({ ...receipt, cells: { restored: 1 } })
+      workbenchMock.fields.value = [field]
+      workbenchMock.capabilitiesSheetId = ref(receipt.sheetId)
+    })
+
+    async function openFields(form = false) {
+      if (form) {
+        workbenchMock.views.value = [{ id: 'view_form', sheetId: receipt.sheetId, name: 'Form', type: 'form' }]
+        workbenchMock.client.loadFormContext.mockResolvedValue(formContext(5, 'Text'))
+      }
+      mountWorkbench(form ? { viewId: 'view_form', recordId: 'rec_1' } : undefined)
+      await flushUi(8)
+      const buttons = Array.from(container!.querySelectorAll<HTMLButtonElement>('.mt-workbench__mgr-btn'))
+      buttons.find(b => b.textContent?.includes('Fields'))!.click()
+      await flushUi()
+      workbenchMock.loadSheetMeta.mockClear()
+      gridMock.reloadCurrentPage.mockClear()
+    }
+
+    async function typeConfirmation(value: string) {
+      const input = dialog()!.querySelector('input')!
+      input.value = value
+      input.dispatchEvent(new Event('input'))
+      await nextTick()
+    }
+
+    async function preview() {
+      button('convert-text')!.click()
+      await flushUi()
+      button('preview')!.click()
+      await flushUi()
+      await typeConfirmation('convert')
+      expect(button('confirm')!.disabled).toBe(false)
+    }
+
+    it('keeps the pending write and receipt through dismissal attempts and a poll removing the field', async () => {
+      vi.useFakeTimers()
+      const write = createDeferred<typeof receipt>()
+      conversion.execute.mockReturnValueOnce(write.promise)
+      await openFields()
+      await preview()
+      button('confirm')!.click()
+      await flushUi()
+      expect(button('close')!.disabled).toBe(true)
+      button('close')!.click()
+      dialog()!.dispatchEvent(new Event('cancel', { cancelable: true }))
+      workbenchMock.loadSheetMeta.mockImplementationOnce(async () => {
+        workbenchMock.fields.value = []
+        return true
+      })
+      await vi.advanceTimersByTimeAsync(DIALOG_META_REFRESH_INTERVAL_MS)
+      expect(workbenchMock.loadSheetMeta).toHaveBeenCalledOnce()
+      expect(dialog()).not.toBeNull()
+      expect(gridMock.reloadCurrentPage).not.toHaveBeenCalled()
+      write.resolve(receipt)
+      await flushUi()
+      expect(dialog()!.textContent).toContain('Undo this conversion')
+      expect(gridMock.reloadCurrentPage).toHaveBeenCalledOnce()
+    })
+
+    it('does not deliver the receipt or refresh to another account', async () => {
+      const write = createDeferred<typeof receipt>()
+      conversion.execute.mockReturnValueOnce(write.promise)
+      await openFields()
+      await preview()
+      button('confirm')!.click()
+      await flushUi()
+      gridMock.isWriteIdentityCurrent.mockReturnValue(false)
+      write.resolve(receipt)
+      await flushUi()
+      expect(dialog()).toBeNull()
+      expect(workbenchMock.loadSheetMeta).not.toHaveBeenCalled()
+      expect(gridMock.reloadCurrentPage).not.toHaveBeenCalled()
+    })
+
+    it('refreshes the remounted sheet once when its earlier write completes', async () => {
+      const write = createDeferred<typeof receipt>()
+      conversion.execute.mockReturnValueOnce(write.promise)
+      await openFields()
+      await preview()
+      button('confirm')!.click()
+      await flushUi()
+      app!.unmount()
+      gridMock = createGridMock()
+      mountWorkbench()
+      await flushUi()
+      gridMock.reloadCurrentPage.mockClear()
+      write.resolve(receipt)
+      await flushUi()
+      expect(gridMock.reloadCurrentPage).toHaveBeenCalledOnce()
+    })
+
+    it('reloads rows when a manager poll supersedes the conversion metadata request', async () => {
+      vi.useFakeTimers()
+      await openFields()
+      await preview()
+      const metadata = createDeferred<boolean>()
+      workbenchMock.loadSheetMeta.mockReturnValueOnce(metadata.promise)
+      button('confirm')!.click()
+      await flushUi()
+      expect(workbenchMock.loadSheetMeta).toHaveBeenCalledOnce()
+      await vi.advanceTimersByTimeAsync(DIALOG_META_REFRESH_INTERVAL_MS)
+      expect(workbenchMock.loadSheetMeta).toHaveBeenCalledTimes(2)
+      metadata.resolve(false)
+      await flushUi()
+      expect(gridMock.reloadCurrentPage).toHaveBeenCalledOnce()
+    })
+
+    it('refreshes the open form value and version after both conversion and undo', async () => {
+      await openFields(true)
+      await preview()
+      workbenchMock.client.loadFormContext.mockResolvedValue(formContext(6, 'Option'))
+      button('confirm')!.click()
+      await flushUi()
+      expect(formStubSeen.record).toEqual(formContext(6, 'Option').record)
+      await typeConfirmation('undo')
+      workbenchMock.client.loadFormContext.mockResolvedValue(formContext(7, 'Text'))
+      button('confirm')!.click()
+      await flushUi()
+      expect(formStubSeen.record).toEqual(formContext(7, 'Text').record)
+      expect(gridMock.reloadCurrentPage).toHaveBeenCalledTimes(2)
+    })
+
+    it('opens an off-page refusal in the record drawer', async () => {
+      await openFields()
+      conversion.preview.mockResolvedValueOnce({
+        verdict: 'rejected', targetType: 'select', trash: { scanned: 0, blocking: 0 }, cells: { converted: 0, rejected: 1, empty: 0 }, options: { new: 0 },
+        rejections: [{ reason: 'whitespace_only', recordCount: 1, recordIds: ['off-page'] }],
+      })
+      workbenchMock.client.getRecord.mockResolvedValue({ record: { id: 'off-page', version: 1, data: {} } })
+      button('convert-text')!.click()
+      await flushUi()
+      button('preview')!.click()
+      await flushUi()
+      dialog()!.querySelector<HTMLButtonElement>('[role="alert"] button')!.click()
+      await flushUi()
+      expect(container!.querySelector('.meta-field-mgr__overlay')).toBeNull()
+      expect(inspectorStubSeen.record?.id).toBe('off-page')
+    })
+
+    it('disables conversion without reloading a dirty form', async () => {
+      await openFields(true)
+      const shown = formStubSeen.record
+      workbenchMock.client.loadFormContext.mockClear()
+      container!.querySelector<HTMLButtonElement>('[data-form-dirty]')!.click()
+      await flushUi()
+      const entry = button('convert-text')!
+      expect(entry.disabled).toBe(true)
+      expect(entry.title).toContain('Save or discard')
+      entry.click()
+      await flushUi()
+      expect(dialog()).toBeNull()
+      expect(workbenchMock.client.loadFormContext).not.toHaveBeenCalled()
+      expect(formStubSeen.record).toBe(shown)
+    })
+
+    it.each(['sheet', 'account'])('checks the current %s again before sending a write', async (change) => {
+      workbenchMock.capabilitiesSheetId.value = 'other'
+      await openFields()
+      expect(button('convert-text')).toBeNull()
+      workbenchMock.capabilitiesSheetId.value = receipt.sheetId
+      await flushUi()
+      await preview()
+      if (change === 'sheet') workbenchMock.activeSheetId.value = 'other'
+      else gridMock.isWriteIdentityCurrent.mockReturnValue(false)
+      button('confirm')!.click()
+      await flushUi()
+      expect(conversion.execute).not.toHaveBeenCalled()
+      expect(dialog()).toBeNull()
     })
   })
 
