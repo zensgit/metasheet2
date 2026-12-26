@@ -3239,6 +3239,25 @@ describe('creating a task in the current list', () => {
     expect(creates[1].createKey).not.toBe(creates[0].createKey)
   })
 
+  it('keeps an unconfirmed draft and its people through a failed read of the items', async () => {
+    h_.createReply.mockResolvedValueOnce(jsonResponse(503, {}))
+    const el = await mountAt('/task-lists/tl_1')
+    await pick(el, 'u2')
+    await start(el)
+    const [first] = writeBodies()
+    h_.itemsReply.mockImplementationOnce(() => jsonResponse(503, {}))
+    await typeInto(el, 'list-create-title', 'Another')
+    await click(el, 'list-create-submit')
+    must(el, 'tasks-list-detail-items-unavailable')
+    expect((el.querySelector('[data-testid="list-create-form"]')!.parentElement as HTMLElement).style.display).toBe('none')
+    await click(el, 'tasks-list-detail-items-retry')
+    expect(shown(el, 'tasks-list-detail-items-unavailable')).toBeNull()
+    expect((el.querySelector('[data-testid="list-create-form"]')!.parentElement as HTMLElement).style.display).toBe('')
+    await pick(el, 'u2')
+    await start(el)
+    expect(writeBodies().filter(([path]) => path === '/api/tasks').at(-1)).toEqual(first)
+  })
+
   it('asks for a check after a key conflict, then creates the same draft with a new key', async () => {
     h_.createReply.mockResolvedValueOnce(jsonResponse(503, {}))
       .mockResolvedValueOnce(jsonResponse(409, { error: { code: 'CREATE_KEY_CONFLICT' } }))

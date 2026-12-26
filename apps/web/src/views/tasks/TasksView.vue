@@ -3492,7 +3492,9 @@ async function onCreateComment(): Promise<void> {
       !result.status || (result.status >= 200 && result.status < 300) || result.status >= 500
     )
     if (uncertain) {
-      if (!retry) commentPosts.value.set(text, { body, before, state: 'unchecked', createKey })
+      // A read that began before this send may have marked the retry as missing while it was out.
+      if (retry) retry.state = 'unchecked'
+      else commentPosts.value.set(text, { body, before, state: 'unchecked', createKey })
       await loadComments(id)
       return
     }

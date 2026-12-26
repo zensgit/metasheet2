@@ -2389,6 +2389,25 @@ describe('TasksView detail — comment delivery', () => {
     expect(h_.notifyTasksChanged).toHaveBeenCalledTimes(1)
   })
 
+  it('does not offer a resend from a read that began before the latest send', async () => {
+    const pending = deferred<unknown>()
+    const sending = deferred<unknown>()
+    h_.listComments.mockResolvedValueOnce(thread(old)).mockResolvedValueOnce({ kind: 'error' }).mockResolvedValueOnce({ kind: 'error' })
+      .mockReturnValueOnce(pending.promise).mockResolvedValueOnce({ kind: 'error' })
+    h_.createComment.mockResolvedValueOnce(failed).mockResolvedValueOnce(failed).mockResolvedValueOnce(conflict).mockReturnValueOnce(sending.promise)
+    const el = await mountAt('/tasks/t1')
+    await post(el)
+    await post(el, 'B')
+    await post(el)
+    await post(el, 'B')
+    pending.resolve(thread(old))
+    await flush()
+    sending.resolve(failed)
+    await flush()
+    expect(shown(el, missingId)).toBeNull()
+    expect(shown(el, reloadId)).not.toBeNull()
+  })
+
   it('discards a pending conflict reread after a successful post', async () => {
     const pending = deferred<unknown>()
     h_.listComments.mockResolvedValueOnce(thread(old)).mockResolvedValueOnce(thread(old)).mockReturnValueOnce(pending.promise)

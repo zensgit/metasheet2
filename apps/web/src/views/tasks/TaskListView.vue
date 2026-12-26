@@ -105,12 +105,10 @@
           <p v-if="itemsResult.kind === 'loading'" class="tasks-list-page__message" data-testid="tasks-list-detail-items-loading">
             {{ t.loading }}
           </p>
-          <p
-            v-else-if="itemsResult.kind === 'unavailable'"
-            class="tasks-list-page__message"
-            data-testid="tasks-list-detail-items-unavailable"
-            role="status"
-          >{{ t.listItemsUnavailable }}</p>
+          <template v-else-if="itemsResult.kind === 'unavailable'">
+            <p class="tasks-list-page__message" data-testid="tasks-list-detail-items-unavailable" role="status">{{ t.listItemsUnavailable }}</p>
+            <button type="button" data-testid="tasks-list-detail-items-retry" :disabled="pending" @click="retryItems">{{ t.listItemsRetry }}</button>
+          </template>
           <template v-else>
             <div class="tasks-list-page__filters">
               <div>
@@ -235,19 +233,21 @@
             role="status"
           >{{ t.listItemsTruncated }}</p>
 
-          <TaskListCreateForm
-            v-if="canCreateInList"
-            :key="listId"
-            ref="createForm"
-            :current-user-id="currentUserId"
-            :current-user-status="currentUserStatus"
-            :identity-holds="actorNames.identityHolds"
-            :pending="pending"
-            :run-write="runListTaskCreation"
-            @add-failed="showCreateRetryBanner"
-            @retry-cancelled="clearCreateRetryBanner"
-            @org-missing="orgMissing = true"
-          />
+          <!-- Hidden, not removed, while the items cannot be read: it holds the draft and its create key. -->
+          <div v-if="canManage && !orgMissing && itemsReadFor === listId" v-show="canCreateInList">
+            <TaskListCreateForm
+              :key="listId"
+              ref="createForm"
+              :current-user-id="currentUserId"
+              :current-user-status="currentUserStatus"
+              :identity-holds="actorNames.identityHolds"
+              :pending="pending"
+              :run-write="runListTaskCreation"
+              @add-failed="showCreateRetryBanner"
+              @retry-cancelled="clearCreateRetryBanner"
+              @org-missing="orgMissing = true"
+            />
+          </div>
           <p v-if="hiddenCreatedId" class="tasks-list-page__message" data-testid="tasks-list-detail-created-hidden" role="status">
             {{ t.listCreatedHidden }}
           </p>
@@ -583,6 +583,8 @@ const eventsTotal = ref(0)
 const eventsLastPageEmpty = ref(false)
 const eventsLoadingMore = ref(false)
 const eventsMoreFailed = ref(false)
+/** The list whose items have been read at least once. */
+const itemsReadFor = ref<string | null>(null)
 const createForm = ref<InstanceType<typeof TaskListCreateForm> | null>(null)
 // List actor names from the paged activity, keyed by event id. A row that omits actorName stays on
 // the directory lookup below. Dropped on a route edge and when another account or org is seen.
@@ -835,6 +837,7 @@ function acceptItems(page: Extract<CollectionResult<TaskListItem>, { kind: 'ok' 
       && (done.has(item.id) || item.id === hiddenReopenId.value) && !matchesFilters(item))?.id ?? null
   }
   itemsResult.value = { kind: 'ok', items: page.items, truncated }
+  itemsReadFor.value = listId.value
 }
 
 async function loadItems(options: { quiet?: boolean } = {}): Promise<void> {
@@ -1205,6 +1208,12 @@ function onTaskPicked(picked: TaskPicked): void {
   void addTaskById(picked.id, { clearInput: false })
 }
 
+async function retryItems(): Promise<void> {
+  if (pending.value || !actorNames.identityHolds()) return
+  titleRef.value?.focus()
+  await Promise.all([loadItems(), loadPlacements({ quiet: true })])
+}
+
 async function refreshListItems(): Promise<void> {
   await Promise.all([loadItems({ quiet: true }), loadPlacements({ quiet: true })])
 }
@@ -1323,6 +1332,7 @@ let left = false
 function reloadForAccount(): void {
   if (left) return
   createForm.value?.reset()
+  itemsReadFor.value = null
   resetPage()
   contextState.value = null
   orgMissing.value = false
