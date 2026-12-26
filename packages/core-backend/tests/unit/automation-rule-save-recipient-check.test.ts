@@ -255,9 +255,11 @@ describe('F9c — createRule recipient roster gate', () => {
     expect(rows).toHaveLength(1)
     // Write SHAPE is untouched by this slice: same column set, same serialization.
     expect(Object.keys(rows[0]).sort()).toEqual([
-      'action_config', 'action_type', 'actions', 'conditions', 'created_by', 'enabled',
-      'execution_mode', 'id', 'name', 'sheet_id', 'trigger_config', 'trigger_type',
+      'action_config', 'action_type', 'actions', 'conditions', 'created_at', 'created_by', 'enabled',
+      'execution_mode', 'id', 'name', 'sheet_id', 'trigger_config', 'trigger_type', 'updated_at',
     ])
+    // The editor sends the answered time back as the version of the rule it edits.
+    expect(rows[0]).toMatchObject({ created_at: rule.created_at, updated_at: rule.updated_at })
     expect(JSON.parse(String(rows[0].action_config))).toEqual({ message: 'ping', userIds: ['u1', 'u2'] })
     // The roster is resolved for THE RULE'S SHEET (a wrong key would answer an empty roster here).
     expect(h.rosterCalls()).toHaveLength(1)
