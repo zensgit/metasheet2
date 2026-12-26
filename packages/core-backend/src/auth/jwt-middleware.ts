@@ -237,7 +237,6 @@ export async function jwtAuthMiddleware(req: Request, res: Response, next: NextF
     }
     return sendJwtAuthRefusal(req, res, result.statusCode, result.body)
   }
-  markSessionJwtRequest(req)
   return next()
 }
 
