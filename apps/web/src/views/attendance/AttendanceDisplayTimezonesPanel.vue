@@ -248,9 +248,8 @@ async function save(): Promise<void> {
 }
 
 function edit(index: number, zone: string): void {
-  // The picker reports its value again when it loses focus. For a typed id its list does not have
-  // (`Asia/Kolkata` where the browser lists `Asia/Calcutta`) it reports the label it shows. Neither is an edit.
-  if (saving.value || rows.value[index] === zone || zone === formatTimezoneOptionLabel(rows.value[index], new Date(), locale.value)) return
+  // The picker can report its value again when it loses focus. That is not an edit.
+  if (saving.value || rows.value[index] === zone) return
   rows.value[index] = zone
   confirmed.value = null
   // Choosing another zone answers these two. The others ask for a new read, so they stay.

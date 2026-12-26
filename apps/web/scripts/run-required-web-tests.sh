@@ -1927,6 +1927,8 @@ exec npx vitest run \
   attendanceShellSections.spec.ts \
   attendanceTimezoneLabelGuard.spec.ts \
   attendanceTimezonePolicyPanel \
+  attendanceTimezoneSelect.spec.ts \
+  attendanceTimezoneSelectContract.spec.ts \
   attendanceTimezoneTarget \
   attendanceTodayWorkbench \
   attendanceUserPickerEndpoint \

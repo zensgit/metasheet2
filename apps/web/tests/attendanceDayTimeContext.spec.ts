@@ -252,7 +252,7 @@ describe('shift vs day timezone: both offsets on a DST transition day', () => {
 
   it('reads a +14 local date at its own midday, not noon UTC on the next day', () => {
     expect(formatAttendanceZoneLabel('Pacific/Tongatapu', '2002-01-26', false)).toBe('+14:00 · Pacific/Tongatapu')
-    expect(formatAttendanceZoneLabel('Pacific/Tongatapu', '2002-01-26', true)).toBe('+14:00 · Pacific/Tongatapu')
+    expect(formatAttendanceZoneLabel('Pacific/Tongatapu', '2002-01-26', true)).toBe('+14:00 · 努库阿洛法')
     expect(formatAttendanceZoneLabel('Pacific/Tongatapu', '2002-01-26', false)).not.toMatch(/utc|gmt/i)
   })
 
@@ -283,13 +283,13 @@ describe('shift vs day timezone: both offsets on a DST transition day', () => {
     expect(formatAttendanceEndpointZoneLabel('America/New_York', '-05:00→-04:00', true)).toBe('-05:00→-04:00 · 纽约')
   })
 
-  it('uses the zh city for a legacy alias id and keeps the stored id when the dictionary has no city', () => {
+  it('uses the zh city for a legacy alias, the modern id in English, and the stored id when there is no city', () => {
     expect(formatAttendanceZoneLabel('Asia/Calcutta', '2026-06-01', true)).toBe('+05:30 · 加尔各答')
     expect(formatAttendanceZoneLabel('Asia/Saigon', '2026-06-01', true)).toBe('+07:00 · 胡志明市')
     expect(formatAttendanceZoneLabel('America/Buenos_Aires', '2026-06-01', true)).toBe('-03:00 · 布宜诺斯艾利斯')
-    expect(formatAttendanceZoneLabel('Asia/Calcutta', '2026-06-01', false)).toBe('+05:30 · Asia/Calcutta')
-    expect(formatAttendanceZoneLabel('Asia/Katmandu', '2026-06-01', true)).toBe('+05:45 · Asia/Katmandu')
-    expect(formatAttendanceZoneLabel('Europe/Kiev', '2026-06-01', false)).toContain('Europe/Kiev')
+    expect(formatAttendanceZoneLabel('Asia/Calcutta', '2026-06-01', false)).toBe('+05:30 · Asia/Kolkata')
+    expect(formatAttendanceZoneLabel('Asia/Oral', '2026-06-01', true)).toBe('+05:00 · Asia/Oral')
+    expect(formatAttendanceZoneLabel('Europe/Kiev', '2026-06-01', false)).toBe('+03:00 · Europe/Kyiv')
   })
 
   it('keeps one offset when there is no usable work date to take a day from', () => {

@@ -47,10 +47,15 @@ const values = () => pickers().map(input => input.dataset.attendanceTimezoneValu
 const text = (selector: string) => root.querySelector(selector)?.textContent?.trim() ?? null
 const status = () => text('[data-display-timezones-status]')
 const refusal = () => text('[data-display-timezones-refusal]')
+// The picker adds the ids of its own notes to the same attribute.
 const rowMessage = (index: number) => {
-  const id = pickers()[index]!.getAttribute('aria-describedby')
-  return id ? root.querySelector(`#${id}`)?.textContent ?? 'missing element' : null
+  const ids = (pickers()[index]!.getAttribute('aria-describedby') ?? '').split(' ').filter(Boolean)
+  const notes = ids.map(id => root.querySelector(`#${id}`))
+  if (notes.includes(null)) return 'missing element'
+  return notes.find(note => note!.matches('[data-display-timezones-row-message]'))?.textContent ?? null
 }
+const unmatched = (index: number) =>
+  pickers()[index]!.closest('[data-attendance-timezone-field]')!.querySelector('[data-attendance-timezone-unmatched]')?.textContent ?? null
 const saveButton = () => root.querySelector<HTMLButtonElement>('[data-display-timezones-save]')!
 const canSave = () => saveButton().getAttribute('aria-disabled') !== 'true'
 const readButton = () => root.querySelector<HTMLButtonElement>('[data-display-timezones-read]')!
@@ -244,19 +249,45 @@ describe('the pickers', () => {
     expect(zones.filter(zone => /^(utc|gmt|etc\/)/i.test(zone))).toEqual([])
   })
 
-  it('say when a text is not a city', async () => {
-    await open(['Asia/Tokyo'], 1)
+  it('mark a saved id that is not a city, which the server would refuse in the next save', async () => {
+    await open([], 0)
     // The second line: ids a browser knows and the server refuses, because they do not name a region and a city.
     for (const wrong of ['Atlantis', 'Nowhere/City', 'UTC', 'Etc/GMT-7',
       'Japan', 'Portugal', 'CET', 'PRC', 'asia/kolkata', '+12:34', '-12:00', 'SystemV/EST5']) {
-      await type(1, wrong)
-      expect.soft(rowMessage(1), wrong).toBe('请从列表中选择城市时区。')
+      send.mockResolvedValueOnce(list(['Asia/Tokyo', wrong], 1))
+      readButton().click()
+      await settle()
+      expect.soft([rowMessage(0), rowMessage(1)], wrong).toEqual([null, '请从列表中选择城市时区。'])
+      await pick(2, 'Europe/London')
       expect.soft(canSave(), wrong).toBe(false)
     }
-    expect(rowMessage(0)).toBeNull()
-    await type(1, '')
+    await pick(1, '')
     expect(rowMessage(1)).toBeNull()
-    expect(canSave()).toBe(false)
+    expect(canSave()).toBe(true)
+  })
+
+  it('keep the zone when a typed text matches none, and say so', async () => {
+    await open(['Asia/Tokyo', 'Europe/London'], 1)
+    for (const wrong of ['Atlantis', 'Nowhere/City', 'UTC', 'Etc/GMT-7', 'CET', '+12:34', '-12:00']) {
+      await type(1, wrong)
+      expect.soft([values()[1], unmatched(1), rowMessage(1)], wrong).toEqual(['Europe/London', '没有唯一匹配，已保留原来的值。', null])
+      expect.soft(canSave(), wrong).toBe(false)
+    }
+    await type(1, '')
+    expect([values()[1], unmatched(1)]).toEqual(['', null])
+    expect(canSave()).toBe(true)
+  })
+
+  it.each([
+    ['Portugal', 'Europe/Lisbon', null],
+    ['asia/kolkata', INDIA, null],
+    ['Japan', 'Asia/Tokyo', '与附属时区 1 重复，请改选或选「不显示」。'],
+    ['PRC', 'Asia/Shanghai', '这是公司时区，已作为主要时间显示，请改选或选「不显示」。'],
+  ])('store the city for its other name %s', async (typed, zone, message) => {
+    await open(['Asia/Tokyo'], 1)
+    await type(1, typed)
+    expect([values()[1], unmatched(1), rowMessage(1)]).toEqual([zone, null, message])
+    expect(canSave()).toBe(message === null)
   })
 
   it('mark a saved id in the wrong case, which the server would refuse in the next save', async () => {
@@ -280,7 +311,7 @@ describe('the pickers', () => {
     expect(marked).toEqual([])
   })
 
-  it('keep a typed id their list does not have when the field is left after Enter', async () => {
+  it('store the id of their list for its other name, also when the field is left after Enter', async () => {
     setLocale('en')
     await open([], 0)
     const input = pickers()[0]!
@@ -289,13 +320,13 @@ describe('the pickers', () => {
     input.dispatchEvent(new Event('input'))
     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
     await settle()
-    expect(input.value).toBe(`+05:30 · ${INDIA_ALIAS}`)
+    expect(input.value).toBe('+05:30 · Asia/Kolkata')
     // Enter put this label in place of the typed id, so a browser reports a change when the field is left.
     input.dispatchEvent(new Event('change'))
     input.blur()
     await settle()
-    expect(values()).toEqual([INDIA_ALIAS, '', ''])
-    expect(rowMessage(0)).toBeNull()
+    expect(values()).toEqual([INDIA, '', ''])
+    expect([rowMessage(0), unmatched(0)]).toEqual([null, null])
     expect(canSave()).toBe(true)
   })
 
@@ -534,7 +565,7 @@ it('is English throughout when the page is', async () => {
   await pick(1, 'Europe/London')
   expect(rowMessage(1)).toBe('Same as display timezone 1. Choose another or None.')
   await type(1, 'Atlantis')
-  expect(rowMessage(1)).toBe('Choose a city timezone from the list.')
+  expect(unmatched(1)).toBe('No unique match. Kept the previous value.')
   await pick(1, INDIA)
   await save(refused(409, 'ATTENDANCE_TIMEZONE_CONFIG_CHANGED'))
   expect(refusal()).toBe('Another administrator changed the list. Nothing was saved. Read it again first.')

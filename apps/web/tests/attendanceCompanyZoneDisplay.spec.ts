@@ -161,9 +161,8 @@ describe('device-local line', () => {
   })
 
   it('shows the offset in zh when the city dictionary has no name for the device zone', () => {
-    expect(deviceLocalLine(now, 'Asia/Shanghai', 'Asia/Kathmandu', true)).toBe('当地 05:50（+05:45）')
-    expect(deviceLocalLine(now, 'Asia/Shanghai', 'Asia/Katmandu', true)).toBe('当地 05:50（+05:45）')
-    expect(deviceLocalLine(now, 'Asia/Shanghai', 'Asia/Kathmandu', false)).toBe('Local 05:50 (Asia/Kathmandu)')
+    expect(deviceLocalLine(now, 'Asia/Shanghai', 'Asia/Oral', true)).toBe('当地 05:05（+05:00）')
+    expect(deviceLocalLine(now, 'Asia/Shanghai', 'Asia/Oral', false)).toBe('Local 05:05 (Asia/Oral)')
   })
 
   it('shows only the offset for a device zone without a place', () => {
@@ -268,7 +267,7 @@ describe('company zones with daylight saving time or a half-hour offset', () => 
     ['America/New_York', '纽约'],
     ['Europe/London', '伦敦'],
     ['Australia/Sydney', '悉尼'],
-    ['Africa/Casablanca', 'Africa/Casablanca'],
+    ['Africa/Casablanca', '卡萨布兰卡'],
   ])('a page sentence names %s without an offset, whatever half of the year it is written in', (zone, zh) => {
     for (const at of [new Date('2026-01-15T12:00:00Z'), new Date('2026-07-15T12:00:00Z')]) {
       expect(companyZonePageHint(zone, at, true)).toBe(`以下时间为公司时区 ${zh}`)
@@ -281,7 +280,7 @@ describe('company zones with daylight saving time or a half-hour offset', () => 
   })
 
   it('a page sentence notices a change of a few weeks (Ramadan time in Morocco, 2025)', () => {
-    expect(companyZonePageHint('Africa/Casablanca', new Date('2025-07-15T12:00:00Z'), true)).toBe('以下时间为公司时区 Africa/Casablanca')
+    expect(companyZonePageHint('Africa/Casablanca', new Date('2025-07-15T12:00:00Z'), true)).toBe('以下时间为公司时区 卡萨布兰卡')
   })
 
   it('a page sentence keeps the offset of a zone that has one all year, at the given instant', () => {
@@ -514,10 +513,10 @@ describe('other display zones of an organization', () => {
   })
 
   it('names a city the dictionary does not have by the last part of its id', () => {
-    expect(otherZoneItems(['2026-12-22T01:05:00Z'], ['Asia/Kathmandu', 'America/Argentina/Buenos_Aires'], BEIJING, true, 'clock')?.map(item => item.place))
-      .toEqual(['Kathmandu', '布宜诺斯艾利斯'])
-    expect(otherZoneItems(['2026-12-22T01:05:00Z'], ['Asia/Kathmandu', 'America/Argentina/Buenos_Aires'], BEIJING, false, 'clock')?.map(item => item.place))
-      .toEqual(['Kathmandu', 'Buenos Aires'])
+    expect(otherZoneItems(['2026-12-22T01:05:00Z'], ['Asia/Khandyga', 'America/Argentina/Buenos_Aires'], BEIJING, true, 'clock')?.map(item => item.place))
+      .toEqual(['Khandyga', '布宜诺斯艾利斯'])
+    expect(otherZoneItems(['2026-12-22T01:05:00Z'], ['Asia/Khandyga', 'America/Argentina/Buenos_Aires'], BEIJING, false, 'clock')?.map(item => item.place))
+      .toEqual(['Khandyga', 'Buenos Aires'])
   })
 
   it('shows nothing without a company zone or without a valid instant', () => {

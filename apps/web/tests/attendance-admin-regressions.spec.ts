@@ -5147,17 +5147,9 @@ describe('Attendance admin regressions', () => {
     timezone!.value = 'Not/AZone'
     timezone!.dispatchEvent(new Event('change', { bubbles: true }))
     await flushUi(2)
-    section!.querySelector<HTMLButtonElement>('[data-makeup-punch="save"]')!.click()
-    await flushUi(6)
+    // The field takes only a real zone: the text is refused and the saved zone stays.
+    expect(section!.querySelector('[data-attendance-timezone-unmatched]')).not.toBeNull()
 
-    let settingsPuts = vi.mocked(apiFetch).mock.calls.filter(([url, init]) =>
-      String(url).includes('/api/attendance/settings')
-      && String((init as { method?: string } | undefined)?.method || 'GET').toUpperCase() === 'PUT')
-    expect(settingsPuts).toHaveLength(0)
-
-    timezone!.value = 'Asia/Shanghai'
-    timezone!.dispatchEvent(new Event('input', { bubbles: true }))
-    await flushUi(2)
     const late = section!.querySelector<HTMLInputElement>('[data-makeup-punch-anomaly-type="late"]')
     expect(late).toBeTruthy()
     late!.click()
@@ -5165,7 +5157,7 @@ describe('Attendance admin regressions', () => {
     section!.querySelector<HTMLButtonElement>('[data-makeup-punch="save"]')!.click()
     await flushUi(6)
 
-    settingsPuts = vi.mocked(apiFetch).mock.calls.filter(([url, init]) =>
+    const settingsPuts = vi.mocked(apiFetch).mock.calls.filter(([url, init]) =>
       String(url).includes('/api/attendance/settings')
       && String((init as { method?: string } | undefined)?.method || 'GET').toUpperCase() === 'PUT')
     expect(settingsPuts).toHaveLength(0)
