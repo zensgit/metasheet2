@@ -4555,8 +4555,8 @@ export const STOCK_PREP_SYNC_REASON_PLAIN: Record<string, StockPrepPlainEntry> =
   BATCH_ARCHIVE_SOURCE_SYSTEM_NOT_FOUND: Object.freeze({
     zh: '数据已经写进去了;存档这一步没找到这个项目的 PLM 数据源,这次没有存档',
     en: 'The data is in; the archive step could not find this project’s PLM data source, so nothing was kept',
-    zhNext: '服务器只回了「找不到」(技术详情 status=404),没有给错误码。最常见的原因是存档找数据源的范围和试算、写入不一样:存档不带页面上的工作区,数据源只建在某个工作区里时,它可能找不到。这是部署配置的问题,再同步一般不会改变:请平台管理员检查这个动作绑定的 PLM 数据源建在哪一级(租户级还是某个工作区),绑定还在不在。',
-    enNext: 'The server answered only “not found” (technical detail status=404) and sent no error code. The most common cause is that the archive looks for the data source in a different scope from the trial and the write: it does not carry the page’s workspace, so a data source that exists only inside a workspace may not be found. That is deployment configuration and syncing again usually does not change it: ask a platform administrator to check at which level the PLM data source bound to this action lives (tenant-wide or inside a workspace), and whether the binding is still there.',
+    zhNext: '服务器返回「找不到」（技术详情 status=404）。最常见的原因是存档查找数据源的范围与试算、写入不同。存档请求不带页面的工作区，可能找不到只建在某个工作区里的数据源。再同步一般不会改变这个结果。请平台管理员检查 PLM 数据源建在租户级还是工作区内，以及这个动作是否仍绑定该数据源。',
+    enNext: 'The server returned “not found” (technical details status=404). The most common cause is a difference in how the archive looks up the data source. The archive request omits the page’s workspace, so it may miss a source defined only in that workspace. Syncing again usually does not change this. Ask a platform administrator to check whether the PLM source is tenant-wide or workspace-specific and whether this action is still bound to it.',
   }),
   BATCH_ARCHIVE_SERVICE_UNAVAILABLE: Object.freeze({
     zh: '数据已经写进去了;存档时服务器(或它前面的网关)没能正常答复,这次存档没有确认完成',

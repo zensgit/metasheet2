@@ -165,21 +165,24 @@ function isHydrateFailure(result: HydratedAuthResult): result is JwtAuthRefusal 
   return result.ok === false
 }
 
-const STOCK_PREP_ARCHIVE_PATH = /^\/api\/integration\/table-actions\/[^/]+\/mvp-persist\/?$/i
+const STOCK_PREP_ARCHIVE_ROUTES = [
+  { pattern: /^\/api\/integration\/table-actions\/[^/]+\/mvp-persist\/?$/i, path: '/api/integration/table-actions/:actionId/mvp-persist' },
+  { pattern: /^\/api\/integration\/stock-preparation\/mvp\/sync\/persist\/?$/i, path: '/api/integration/stock-preparation/mvp/sync/persist' },
+]
 const STOCK_PREP_ARCHIVE_AUTH_CODES = new Set(['UNAUTHORIZED', 'SESSION_ORG_NOT_MEMBER', 'PASSWORD_CHANGE_REQUIRED'])
 let archiveAuthLogger: Logger | undefined
 
 function sendJwtAuthRefusal(req: Request, res: Response, status: number, body: JwtAuthRefusal['body']) {
   const response = res.status(status).json(body)
-  if (req.method !== 'POST' || !STOCK_PREP_ARCHIVE_PATH.test(req.path) || (status !== 401 && status !== 403)) {
-    return response
-  }
+  if (req.method !== 'POST' || (status !== 401 && status !== 403)) return response
+  const route = STOCK_PREP_ARCHIVE_ROUTES.find(({ pattern }) => pattern.test(req.path))
+  if (!route) return response
   const code = STOCK_PREP_ARCHIVE_AUTH_CODES.has(body.error.code) ? body.error.code : 'UNLISTED'
   try {
     archiveAuthLogger ??= new Logger('StockPrepArchiveAuth')
     archiveAuthLogger.logWithoutRequestContext(
       'info',
-      '[plugin-integration-core] archive completed: POST /api/integration/table-actions/:actionId/mvp-persist',
+      `[plugin-integration-core] archive completed: POST ${route.path}`,
       { outcome: 'skip', status, code },
     )
   } catch {

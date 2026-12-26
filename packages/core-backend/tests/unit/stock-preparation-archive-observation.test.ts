@@ -12,7 +12,7 @@ const { verifyToken } = vi.hoisted(() => ({ verifyToken: vi.fn() }))
 vi.mock('../../src/auth/AuthService', () => ({ authService: { verifyToken } }))
 
 const route = '/api/integration/table-actions/:actionId/mvp-persist'
-const archiveLog = `[plugin-integration-core] archive completed: POST ${route}`
+const syncRoute = '/api/integration/stock-preparation/mvp/sync/persist'
 const project = 'SYN_PROJECT_ARCHIVE'
 const material = 'SYN_MATERIAL_ARCHIVE'
 const credential = 'SYN_CREDENTIAL_ARCHIVE'
@@ -71,7 +71,7 @@ describe('stock-preparation observations over host HTTP', () => {
     })
     app.use(jwtAuthMiddleware, correlationContextEnrichmentMiddleware)
     const addRoute = (method: string, path: string, handler: RequestHandler) => {
-      if (method !== 'POST' || path !== route) return
+      if (method !== 'POST' || (path !== route && path !== syncRoute)) return
       app.post(path, (req, res, next) => {
         archiveEntered()
         return handler(req, res, next)
@@ -87,13 +87,13 @@ describe('stock-preparation observations over host HTTP', () => {
   }
 
   function outcomeLogs() {
-    return entries.filter(entry => entry.message === archiveLog)
+    return entries.filter(entry => String(entry.message).startsWith('[plugin-integration-core] archive completed:'))
   }
 
-  function expectOutcome(level: string, outcome: string, status: number, code: string) {
+  function expectOutcome(level: string, outcome: string, status: number, code: string, path = route) {
     const [entry] = outcomeLogs()
     expect(outcomeLogs()).toHaveLength(1)
-    expect(entry).toMatchObject({ outcome, status, code })
+    expect(entry).toMatchObject({ message: `[plugin-integration-core] archive completed: POST ${path}`, outcome, status, code })
     expect(entry[Symbol.for('level')]).toBe(level)
     const printed = String(entry[Symbol.for('message')])
     expect(printed).toContain(code)
@@ -125,8 +125,26 @@ describe('stock-preparation observations over host HTTP', () => {
     const archiveEntered = hostApp()
     await request(pinned.url()).post(`${url}/extra`).expect(401)
     await request(pinned.url()).get(url).expect(401)
+    await request(pinned.url()).post(`${syncRoute}/extra`).expect(401)
+    await request(pinned.url()).get(syncRoute).expect(401)
     expect(archiveEntered).not.toHaveBeenCalled()
     expect(outcomeLogs()).toEqual([])
+  })
+
+  it('records one outcome on the direct snapshot route, including refusal before plugin entry', async () => {
+    const archiveEntered = hostApp()
+    await request(pinned.url()).post(`${syncRoute}/`).set('x-request-id', project).expect(401)
+    expect(archiveEntered).not.toHaveBeenCalled()
+    expectOutcome('info', 'skip', 401, 'UNAUTHORIZED', syncRoute)
+
+    entries.length = 0
+    verifyToken.mockResolvedValue({ id: user, tenantId: tenant, role: 'admin' })
+    const res = await request(pinned.url()).post(syncRoute).set('authorization', `Bearer ${credential}`)
+      .set('x-correlation-id', material).send({ [project]: material }).expect(400)
+    expect(archiveEntered).toHaveBeenCalledTimes(1)
+    expect(res.body.error.code).toBe('STOCK_PREPARATION_MVP_SYNC_PERSIST_REQUEST_INVALID')
+    expect(JSON.stringify(res.body)).not.toContain(project)
+    expectOutcome('warn', 'fail', 400, res.body.error.code, syncRoute)
   })
 
   it('reports a password-change refusal with the same code as the HTTP response', async () => {

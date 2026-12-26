@@ -733,7 +733,10 @@ function createStockPreparationPullBatchStore({ db, idGenerator, now } = {}) {
         if (!link) {
           if (input.writerStatus !== 'succeeded' || sourceDigest === null) return Object.freeze({ outcome: 'no_link' })
           const open = assertRowInScope(await trx.selectOneForUpdate(PULL_BATCH_TABLES.batch, { ...sheetWhere(scope), status: 'open' }), scope)
-          if (!open || open.source_digest !== sourceDigest) return Object.freeze({ outcome: 'no_link' })
+          // Only this branch proves there was no older batch to close. A missed close below still warrants a warning.
+          if (!open || open.source_digest !== sourceDigest) {
+            return Object.freeze({ outcome: 'no_link', ...(count === 0 ? { reason: 'no_creates' } : {}) })
+          }
           const closed = rowsOf(await trx.updateRow(PULL_BATCH_TABLES.batch, { status: 'closed', closed_at: atIso, closed_reason: 'completed_by_later_execution', updated_at: atIso }, { id: open.id, status: 'open' }))
           return Object.freeze({ outcome: closed.length === 1 ? 'closed_completed_by_later_execution' : 'no_link' })
         }
