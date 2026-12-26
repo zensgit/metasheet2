@@ -245,6 +245,25 @@ describe('DataSourcesPanel — 无法装载 group and 重新输入凭据', () =>
     expect(q(el, '[data-testid="ds-create-form"]')).toBeNull()
   })
 
+  it.each([
+    ['https://erp.example.com', true],
+    ['https://***@erp.example.com', false],
+  ])('new credentials can be tested before saving only when the address is shown whole: %s', async (baseURL, offered) => {
+    listResponse = listEnvelope([{ id: 'api', name: '接口', type: 'http', connected: false }])
+    apiGetMock.mockImplementation(async (url: string) => url === '/api/data-sources'
+      ? listResponse
+      : { ok: true, data: { id: 'api', name: '接口', type: 'http', connection: { baseURL }, options: {} } })
+    const el = await mountPanel()
+    ;(q<HTMLButtonElement>(el, '[data-testid="ds-credentials"]') as HTMLButtonElement).click()
+    await flush(8)
+    const key = q<HTMLInputElement>(el, '[data-testid="ds-field-apikey"]') as HTMLInputElement
+    key.value = 'fresh-key'
+    key.dispatchEvent(new Event('input'))
+    await flush()
+    expect(q<HTMLButtonElement>(el, '[data-testid="ds-submit"]')?.disabled).toBe(false)
+    expect(q(el, '[data-testid="ds-test-draft"]') !== null).toBe(offered)
+  })
+
   it('restartRequired:true → the panel says a restart is needed for it to take effect', async () => {
     listResponse = listEnvelope([], [CRED])
     const el = await mountPanel()

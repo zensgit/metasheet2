@@ -11,6 +11,7 @@ import crypto from 'crypto'
 import type { NextFunction, Request, Response } from 'express'
 
 import { enrichRequestContext, getCorrelationId, runWithRequestContext } from '../context/request-context'
+import { forwardAsyncRouteRejections } from '../lifecycle/express-async-rejection-forwarding'
 import { isYidaOwnerHttpObservationPath } from '../integration/yida-owner-http-observation'
 
 const CORRELATION_HEADER = 'x-correlation-id'
@@ -107,6 +108,8 @@ export function correlationErrorHandler(
   logger: CorrelationErrorLogger,
   nodeEnv: string | undefined = process.env.NODE_ENV,
 ) {
+  // Without this, a rejected async handler never reaches the handler below: it ends the process.
+  forwardAsyncRouteRejections()
   return (err: unknown, req: Request, res: Response, next: NextFunction): void => {
     const correlationId = req.correlationId ?? getCorrelationId()
     const message = err instanceof Error ? err.message : String(err)
